@@ -126,6 +126,15 @@ jobs:
           $swiftDirectory = Split-Path -Parent $swiftPath
           $swiftDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
+          $swiftRoot = Join-Path $env:LOCALAPPDATA 'Programs\Swift'
+          $runtimeDirectory = Get-ChildItem -LiteralPath (Join-Path $swiftRoot 'Runtimes') `
+            -Filter swiftCore.dll -File -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1 |
+            ForEach-Object { $_.DirectoryName }
+          if (-not $runtimeDirectory) { throw 'Swift runtime DLL was not installed.' }
+          $runtimeDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:PATH = "$runtimeDirectory;$env:PATH"
+
           # The Swift installer writes SDKROOT to the user environment. GitHub
           # Actions steps do not inherit environment changes made by installers,
           # so carry the installed SDK path into every later step explicitly.
@@ -156,13 +165,22 @@ jobs:
           & $swiftPath --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $smokeSource = Join-Path $env:TEMP 'swift-windows-sdk-smoke.swift'
+          $smokeExecutable = Join-Path $env:TEMP 'swift-windows-sdk-smoke.exe'
           'func swiftWindowsSDKSmoke() -> Int { 1 }' |
             Set-Content -LiteralPath $smokeSource -Encoding utf8
           $swiftcPath = Join-Path $swiftDirectory 'swiftc.exe'
-          & $swiftcPath -typecheck $smokeSource
+          & $swiftcPath $smokeSource -o $smokeExecutable
           $compileExitCode = $LASTEXITCODE
+          if ($compileExitCode -eq 0) {
+            & $smokeExecutable
+            $runExitCode = $LASTEXITCODE
+          }
           Remove-Item -LiteralPath $smokeSource -Force
+          if (Test-Path -LiteralPath $smokeExecutable) {
+            Remove-Item -LiteralPath $smokeExecutable -Force
+          }
           if ($compileExitCode -ne 0) { exit $compileExitCode }
+          if ($runExitCode -ne 0) { exit $runExitCode }
 
       - name: Run CLI tests
         working-directory: swift/WendyE2ETests
