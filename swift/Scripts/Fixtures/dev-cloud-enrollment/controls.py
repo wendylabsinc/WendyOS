@@ -275,13 +275,6 @@ if 'images' in args and pathlib.Path(IMAGES).exists():print('unexpected-image')
         self.assertLess(len(os.fsencode(self.runtime.socket)),100)
         self.assertNotIn('synthetic',str(self.runtime.socket))
 
-    def test_inspection_failure_cannot_prevent_independent_reap(self):
-        self.runtime.start();self.fail.touch()
-        with self.assertRaises(AssertionError):self.runtime.stop()
-        self.assertIsNone(self.runtime.process)
-        row=json.loads(self.runtime.receipt.read_text());self.assertEqual(row['exit'],0)
-        self.assertTrue(row['inspectionFailed'])
-
     def test_process_creation_failure_closes_private_logs(self):
         with patch.object(j.subprocess,'Popen',side_effect=OSError('synthetic local exec failure')):
             with self.assertRaises(OSError):self.runtime.start()
