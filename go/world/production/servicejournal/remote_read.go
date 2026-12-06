@@ -57,17 +57,27 @@ type remoteVisible struct {
 // Historical reopening never requires expired proofs to pretend to be current.
 // The host guard covers the complete returned group and all policy mutations.
 func (r *RemoteJournal) Snapshot(ctx context.Context) (out []RecordExport, err error) {
+	return r.SnapshotWithReadScope(ctx, nil, nil)
+}
+
+// SnapshotWithReadScope enters the host's read-only scope after acquiring the
+// journal lock, preserving journal-to-authority lock order. Its durability
+// boundary runs after authority work and before final group freshness checks.
+// Neither callback may mutate this journal or expose records. Scope owns cleanup
+// when an earlier read stage fails. Errors yield no originals.
+func (r *RemoteJournal) SnapshotWithReadScope(ctx context.Context, scope func(context.Context, func(context.Context) error) error, boundary func(context.Context) error) (out []RecordExport, err error) {
 	if r == nil {
 		return nil, ErrClosed
+	}
+	if (scope == nil) != (boundary == nil) {
+		return nil, serviceorigin.ErrDenied
 	}
 	if r.faulted.Load() {
 		return nil, ErrFaulted
 	}
 	committed := false
-	err = guarded(ctx, r.cfg.Guard, func() error {
-		j := r.base
-		j.lock(ctx)
-		defer j.mu.Unlock()
+	j := r.base
+	read := func(ctx context.Context) error {
 		if e := j.usable(); e != nil {
 			return e
 		}
@@ -167,6 +177,11 @@ func (r *RemoteJournal) Snapshot(ctx context.Context) (out []RecordExport, err e
 			candidate.verified, candidate.window = v, grant
 			current = append(current, candidate)
 		}
+		if boundary != nil {
+			if e = boundary(ctx); e != nil {
+				return e
+			}
+		}
 		live, e = j.replica.Snapshot()
 		if e != nil {
 			return j.fault(e)
@@ -200,6 +215,14 @@ func (r *RemoteJournal) Snapshot(ctx context.Context) (out []RecordExport, err e
 			out = append(out, candidate.value)
 		}
 		return nil
+	}
+	err = guarded(ctx, r.cfg.Guard, func() error {
+		j.lock(ctx)
+		defer j.mu.Unlock()
+		if scope != nil {
+			return scope(ctx, read)
+		}
+		return read(ctx)
 	})
 	if err != nil {
 		if committed {

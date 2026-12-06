@@ -446,7 +446,7 @@ func (s *Store) Snapshot(ctx context.Context) (out []servicejournal.RecordExport
 			return e
 		}
 		var e error
-		out, e = s.remote.Snapshot(context.WithValue(ctx, snapshotContextKey{}, s))
+		out, e = s.remote.SnapshotWithReadScope(context.WithValue(ctx, snapshotContextKey{}, s), s.cfg.Authority.WithReadBatch, s.cfg.Authority.FlushReadBatch)
 		if e != nil {
 			return e
 		}

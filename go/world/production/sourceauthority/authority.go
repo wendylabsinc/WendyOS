@@ -102,6 +102,11 @@ func (s *Store) AcceptLease(ctx context.Context, p SignedLease) error {
 	if e != nil {
 		return e
 	}
+	release, gateErr := s.enterUnbatched(ctx)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if e = s.begin(ctx); e != nil {
@@ -134,6 +139,11 @@ func (s *Store) AcceptFloor(ctx context.Context, p SignedFloor) error {
 	if e != nil {
 		return e
 	}
+	release, gateErr := s.enterUnbatched(ctx)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if e = s.begin(ctx); e != nil {
@@ -232,6 +242,11 @@ func (s *Store) IssueLease(ctx context.Context, signer Signer, req LeaseRequest)
 	if canonical(b, &delegation, MaxEnvelopeBytes) != nil {
 		return SignedLease{}, ErrDenied
 	}
+	release, gateErr := s.enterUnbatched(ctx)
+	if gateErr != nil {
+		return SignedLease{}, gateErr
+	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if e = s.begin(ctx); e != nil {
@@ -331,6 +346,11 @@ func (s *Store) issueFloor(ctx context.Context, signer Signer, src Source, minim
 	if e != nil {
 		return SignedFloor{}, e
 	}
+	release, gateErr := s.enterUnbatched(ctx)
+	if gateErr != nil {
+		return SignedFloor{}, gateErr
+	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if e = s.begin(ctx); e != nil {
@@ -394,9 +414,14 @@ func (s *Store) CurrentLease(ctx context.Context, src Source) (SignedLease, erro
 	if s == nil {
 		return SignedLease{}, ErrClosed
 	}
+	release, gateErr := s.enterRead(ctx)
+	if gateErr != nil {
+		return SignedLease{}, gateErr
+	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if e := s.begin(ctx); e != nil {
+	if e := s.beginRead(ctx); e != nil {
 		return SignedLease{}, e
 	}
 	r := s.state.Sources[key(src)]
@@ -407,7 +432,7 @@ func (s *Store) CurrentLease(ctx context.Context, src Source) (SignedLease, erro
 	if e := check(); e != nil {
 		return SignedLease{}, e
 	}
-	if e := s.persist(ctx, s.next(), check); e != nil {
+	if e := s.persistRead(ctx, check); e != nil {
 		return SignedLease{}, e
 	}
 	p, _, e := DecodeLease(r.Lease)
@@ -440,9 +465,14 @@ func (s *Store) AuthorizeDelegation(ctx context.Context, claims serviceorigin.De
 	if s == nil {
 		return ErrClosed
 	}
+	release, gateErr := s.enterRead(ctx)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if e := s.begin(ctx); e != nil {
+	if e := s.beginRead(ctx); e != nil {
 		return e
 	}
 	r := s.state.Sources[key(SourceOf(claims.Scope))]
@@ -459,7 +489,7 @@ func (s *Store) AuthorizeDelegation(ctx context.Context, claims serviceorigin.De
 	if e := check(); e != nil {
 		return e
 	}
-	return s.persist(ctx, s.next(), check)
+	return s.persistRead(ctx, check)
 }
 
 // AuthorizeRecord is an additional remote-authority check on an already
@@ -473,9 +503,14 @@ func (s *Store) AuthorizeRecord(ctx context.Context, p SignedLease, v serviceori
 	if e != nil {
 		return e
 	}
+	release, gateErr := s.enterRead(ctx)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if e = s.begin(ctx); e != nil {
+	if e = s.beginRead(ctx); e != nil {
 		return e
 	}
 	check := func() error {
@@ -503,7 +538,7 @@ func (s *Store) AuthorizeRecord(ctx context.Context, p SignedLease, v serviceori
 	if e = check(); e != nil {
 		return e
 	}
-	return s.persist(ctx, s.next(), check)
+	return s.persistRead(ctx, check)
 }
 
 // Snapshot exports owned historical metadata for host-authorized repair. It
@@ -513,6 +548,11 @@ func (s *Store) Snapshot(ctx context.Context) ([]State, error) {
 	if s == nil {
 		return nil, ErrClosed
 	}
+	release, gateErr := s.enterUnbatched(ctx)
+	if gateErr != nil {
+		return nil, gateErr
+	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if e := s.begin(ctx); e != nil {

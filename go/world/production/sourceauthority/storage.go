@@ -34,6 +34,7 @@ type checked struct {
 	Data   []byte
 }
 type Store struct {
+	readGate        sync.RWMutex
 	mu              sync.Mutex
 	cfg             Config
 	db              *bolt.DB
@@ -401,6 +402,8 @@ func (s *Store) Close() error {
 	if s == nil {
 		return nil
 	}
+	s.readGate.RLock()
+	defer s.readGate.RUnlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
