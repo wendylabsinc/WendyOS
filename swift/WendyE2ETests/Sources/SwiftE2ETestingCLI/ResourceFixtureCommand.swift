@@ -199,11 +199,11 @@ struct ResourceFixtureCommand: AsyncParsableCommand {
                     DWORD(MemoryLayout<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>.size)
                 )
             }
-            guard configured != FALSE else {
+            guard configured != 0 else {
                 _ = CloseHandle(job)
                 throw ValidationError("Could not enable kill-on-close for the resource fixture")
             }
-            guard AssignProcessToJobObject(job, GetCurrentProcess()) != FALSE else {
+            guard AssignProcessToJobObject(job, GetCurrentProcess()) != 0 else {
                 _ = CloseHandle(job)
                 throw ValidationError("Could not assign the resource fixture to its Job Object")
             }
