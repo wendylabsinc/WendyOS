@@ -107,6 +107,58 @@
             #expect(journal.mayRemoveState)
         }
 
+        @Test func replacedPrivateAgentStateIsPreservedWhileProjectionIsCleaned() async throws {
+            let files = FileManager.default
+            let home = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let configDirectory = home.appendingPathComponent(".wendy")
+            let source = home.appendingPathComponent("owner.json")
+            let projection = configDirectory.appendingPathComponent("config.json")
+            let state = home.appendingPathComponent("agent-state")
+            let original = home.appendingPathComponent("original-agent-state")
+            try files.createDirectory(at: home, withIntermediateDirectories: false)
+            try files.createDirectory(at: configDirectory, withIntermediateDirectories: false)
+            try files.createDirectory(at: state, withIntermediateDirectories: false)
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: configDirectory.path)
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: state.path)
+            defer { try? files.removeItem(at: home) }
+            try Data("owner config".utf8).write(to: source)
+            try Data("private copy".utf8).write(to: projection)
+            try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: projection.path)
+            try Data("original private state".utf8).write(to: state.appendingPathComponent("state"))
+            let identity = try DevCloudPrivateStore.Identity(state)
+
+            var failure: (any Error)?
+            do {
+                try await DevCloudEnrollmentProjection.withCleanup(
+                    home: home.path,
+                    work: home.path + "/work",
+                    configDirectory: configDirectory.path,
+                    source: source.path
+                ) {
+                    try files.moveItem(at: state, to: original)
+                    try files.createDirectory(
+                        at: state,
+                        withIntermediateDirectories: false,
+                        attributes: [.posixPermissions: 0o700]
+                    )
+                    try DevCloudSignedJourney.requirePrivateStateRemoval(
+                        at: state,
+                        expectedIdentity: identity,
+                        allowed: true
+                    )
+                }
+            } catch { failure = error }
+
+            #expect(failure is AppTerminalError)
+            #expect(try Data(contentsOf: source) == Data("owner config".utf8))
+            #expect(
+                try Data(contentsOf: original.appendingPathComponent("state"))
+                    == Data("original private state".utf8)
+            )
+            #expect(files.fileExists(atPath: state.path))
+            #expect(!files.fileExists(atPath: projection.path))
+        }
+
         @Test func limitedEnrollmentRunnerRequiresAnExplicitConfigFixture() async throws {
             let runner = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
                 .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
