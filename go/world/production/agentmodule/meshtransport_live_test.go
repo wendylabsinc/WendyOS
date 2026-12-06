@@ -13,12 +13,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/world/internal/world"
 	"github.com/wendylabsinc/wendy/go/world/production/meshtransport"
+	"github.com/wendylabsinc/wendy/go/world/production/replication"
 	"github.com/wendylabsinc/wendy/go/world/production/serviceaccess"
 	"github.com/wendylabsinc/wendy/go/world/production/serviceevidence"
 	"github.com/wendylabsinc/wendy/go/world/production/serviceorigin"
@@ -76,6 +78,18 @@ func TestLiveSensorSnapshotOverAuthenticatedWendyNet(t *testing.T) {
 	if err = os.MkdirAll(output, 0700); err != nil {
 		t.Fatal(err)
 	}
+	batchCount := 1
+	if value := os.Getenv("WENDY_MESH_BATCHES"); value != "" {
+		batchCount, err = strconv.Atoi(value)
+		if err != nil || batchCount < 1 || batchCount > 5 {
+			t.Fatal("WENDY_MESH_BATCHES must be 1..5")
+		}
+	}
+	rootOutput := output
+	var receipts []map[string]any
+	var previousSimulationNS, previousHostNS int64 = -1, -1
+	originals := map[string][]byte{}
+	retainedEvidence := map[string]serviceevidence.Reference{}
 	blueprint := liveSensorGet(t, base, "/api/map")
 	blueprintID, err := spatialcapture.BlueprintID(blueprint)
 	if err != nil {
@@ -129,13 +143,14 @@ func TestLiveSensorSnapshotOverAuthenticatedWendyNet(t *testing.T) {
 	}
 	defer link()
 	// Establish routing/authentication before acquiring the short-lived payload.
+	var liveConnection replication.Connection
 	deadline := time.Now().Add(25 * time.Second)
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		connection, e := hosts[0].Dial(ctx, pair[1].cert.Principal)
 		cancel()
 		if e == nil {
-			connection.Close.Close()
+			liveConnection = connection
 			break
 		}
 		if time.Now().After(deadline) {
@@ -143,96 +158,180 @@ func TestLiveSensorSnapshotOverAuthenticatedWendyNet(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	defer liveConnection.Close.Close()
 	publisher := pair[0].publisher(t, 0, 1)
 	_ = pair[1].publisher(t, 1, 1)
-	var captures []spatialcapture.Capture
-	var raw []byte
-	requireSighting := os.Getenv("WENDY_MESH_REQUIRE_SIGHTING") == "1"
-	deadline = time.Now().Add(60 * time.Second)
-	for time.Now().Before(deadline) {
-		raw = liveSensorGet(t, base, "/api/sensors")
-		captures, err = spatialcapture.Convert(raw, blueprint, cfg)
-		hasSighting := false
-		for _, capture := range captures {
-			hasSighting = hasSighting || capture.Observation.Kind == "sighting"
-		}
-		if err == nil && len(captures) > 0 && (!requireSighting || hasSighting) {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	if err != nil || len(captures) == 0 {
-		t.Fatal("fresh source conversion refused", err)
-	}
-	if requireSighting {
-		found := false
-		for _, capture := range captures {
-			found = found || capture.Observation.Kind == "sighting"
-		}
-		if !found {
-			t.Fatal("no fresh camera sighting before deadline")
-		}
-	}
-	sample.Store(captures[0].Observation.SampleTime().Add(2 * time.Millisecond).UnixNano())
-	source := serviceaccess.Source{Device: pair[0].cert.Principal, App: "com.example.replica", Service: "sensor", ComponentType: spatialrecord.ComponentType, Stream: "spatial"}
-	uploaded := map[string]serviceevidence.Reference{}
-	evidenceBytes := map[string][]byte{}
-	for _, capture := range captures {
-		for _, ref := range capture.Observation.Evidence {
-			data, ok := capture.Evidence[ref.SHA256]
-			sum := sha256.Sum256(data)
-			if !ok || hex.EncodeToString(sum[:]) != ref.SHA256 || int64(len(data)) != ref.Size || ref.MediaType != "application/json" {
-				t.Fatal("capture evidence missing or inconsistent")
-			}
-			if _, done := uploaded[ref.SHA256]; !done {
-				uploaded[ref.SHA256] = putMedia(t, pair[0], source, data, ref.MediaType, time.Now().Add(time.Minute).UnixMilli())
-				evidenceBytes[ref.SHA256] = data
+	for batch := 1; batch <= batchCount; batch++ {
+		output = rootOutput
+		if batchCount > 1 {
+			output = filepath.Join(rootOutput, fmt.Sprintf("batch-%02d", batch))
+			if err := os.MkdirAll(output, 0700); err != nil {
+				t.Fatal(err)
 			}
 		}
-	}
-	originals := map[string][]byte{}
-	signedOriginals := map[string]serviceorigin.SignedRecord{}
-	for _, capture := range captures {
-		proof := pair[0].publish(t, publisher, capture.Publication)
-		originals[capture.Publication.Entity] = proof.Record
-		signedOriginals[capture.Publication.Entity] = proof
-	}
-	meshSync(t, pair[1])
-	live := pair[1].live(t)
-	if len(live) != len(captures) {
-		t.Fatalf("live remote count %d want %d", len(live), len(captures))
-	}
-	for _, proof := range live {
-		matched := false
-		for _, original := range originals {
-			matched = matched || bytes.Equal(proof.Record, original)
+		var captures []spatialcapture.Capture
+		var raw []byte
+		requireSighting := os.Getenv("WENDY_MESH_REQUIRE_SIGHTING") == "1" && batch == 1
+		deadline = time.Now().Add(60 * time.Second)
+		for time.Now().Before(deadline) {
+			raw = liveSensorGet(t, base, "/api/sensors")
+			captures, err = spatialcapture.Convert(raw, blueprint, cfg)
+			if batchCount > 1 && !requireSighting {
+				poses := captures[:0]
+				for _, capture := range captures {
+					if capture.Observation.Kind == "pose" {
+						poses = append(poses, capture)
+					}
+				}
+				captures = poses
+			}
+			hasSighting := false
+			for _, capture := range captures {
+				hasSighting = hasSighting || capture.Observation.Kind == "sighting"
+			}
+			if err == nil && len(captures) > 0 && captures[0].Observation.SimulationNS > previousSimulationNS && captures[0].Observation.CapturedUnixNS > previousHostNS && (!requireSighting || hasSighting) {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
 		}
-		if !matched {
-			t.Fatal("remote original signature payload changed")
+		if err != nil || len(captures) == 0 {
+			t.Fatal("fresh source conversion refused", err)
 		}
-	}
-	// This production path uses authenticated ReadPeerEvidence for every range,
-	// then verifies whole-object digest before accepting any bytes.
-	readerScope := pair[1].config.Policy.scope(pair[1].config.Policy.Grants[1], 1)
-	readerBinding := pair[1].m.bindings[bindingKey(readerScope.App, readerScope.Service)]
-	fetched := map[string]serviceevidence.Reference{}
-	for digest, want := range uploaded {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		got, data, err := pair[1].m.fetchRemoteEvidence(ctx, readerScope, source, digest, readerBinding)
+		if requireSighting {
+			found := false
+			for _, capture := range captures {
+				found = found || capture.Observation.Kind == "sighting"
+			}
+			if !found {
+				t.Fatal("no fresh camera sighting before deadline")
+			}
+		}
+		if captures[0].Observation.SimulationNS <= previousSimulationNS || captures[0].Observation.CapturedUnixNS <= previousHostNS {
+			t.Fatal("no newer original acquisition before deadline")
+		}
+		previousSimulationNS, previousHostNS = captures[0].Observation.SimulationNS, captures[0].Observation.CapturedUnixNS
+		sample.Store(captures[0].Observation.SampleTime().Add(2 * time.Millisecond).UnixNano())
+		if err := os.WriteFile(filepath.Join(output, "source-before-publication.json"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("batch %d acquisition age at publication: %s", batch, time.Since(time.Unix(0, previousHostNS)))
+		source := serviceaccess.Source{Device: pair[0].cert.Principal, App: "com.example.replica", Service: "sensor", ComponentType: spatialrecord.ComponentType, Stream: "spatial"}
+		uploaded := map[string]serviceevidence.Reference{}
+		evidenceBytes := map[string][]byte{}
+		for _, capture := range captures {
+			for _, ref := range capture.Observation.Evidence {
+				data, ok := capture.Evidence[ref.SHA256]
+				sum := sha256.Sum256(data)
+				if !ok || hex.EncodeToString(sum[:]) != ref.SHA256 || int64(len(data)) != ref.Size || ref.MediaType != "application/json" {
+					t.Fatal("capture evidence missing or inconsistent")
+				}
+				if _, done := uploaded[ref.SHA256]; !done {
+					stored, exists := retainedEvidence[ref.SHA256]
+					if !exists {
+						stored = putMedia(t, pair[0], source, data, ref.MediaType, time.Now().Add(time.Minute).UnixMilli())
+						retainedEvidence[ref.SHA256] = stored
+					}
+					uploaded[ref.SHA256] = stored
+					evidenceBytes[ref.SHA256] = data
+				}
+			}
+		}
+		signedOriginals := map[string]serviceorigin.SignedRecord{}
+		for _, capture := range captures {
+			proof := pair[0].publish(t, publisher, capture.Publication)
+			originals[capture.Publication.Entity] = proof.Record
+			signedOriginals[capture.Publication.Entity] = proof
+			pair[0].m.offerReplicaLatest(proof)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		deliveredRecords := 0
+		for drain := 0; drain <= len(captures); drain++ {
+			items, takeErr := pair[0].m.TakeReplicaLatest(ctx, pair[1].cert.Principal)
+			if takeErr != nil {
+				cancel()
+				t.Fatal("fresh latest queue", takeErr)
+			}
+			if len(items) == 0 {
+				break
+			}
+			for _, item := range items {
+				if item.Entry.Kind == replication.Record {
+					deliveredRecords++
+				}
+			}
+			result, sendErr := pair[0].m.SendReplicaLatest(ctx, pair[1].cert.Principal, liveConnection, items)
+			if sendErr != nil || !result.Complete {
+				cancel()
+				t.Fatalf("authenticated latest delivery: %+v %v", result, sendErr)
+			}
+			if deliveredRecords == len(captures) {
+				break
+			}
+		}
 		cancel()
-		sum := sha256.Sum256(data)
-		if err != nil || got != want || hex.EncodeToString(sum[:]) != digest || !bytes.Equal(data, evidenceBytes[digest]) {
-			t.Fatalf("authenticated source evidence transfer %s: %v", digest, err)
+		if deliveredRecords != len(captures) {
+			t.Fatalf("latest records sent %d want %d", deliveredRecords, len(captures))
 		}
-		fetched[digest] = got
+		live := pair[1].live(t)
+		if len(live) < len(captures) || len(live) > len(originals) {
+			for _, proof := range live {
+				var record serviceorigin.Record
+				_ = json.Unmarshal(proof.Record, &record)
+				t.Logf("live entity=%s sequence=%d", record.Publication.Entity, record.Sequence)
+			}
+			t.Fatalf("live remote count %d want %d; capture age %s", len(live), len(captures), time.Since(time.Unix(0, previousHostNS)))
+		}
+		for _, proof := range live {
+			matched := false
+			for _, original := range originals {
+				matched = matched || bytes.Equal(proof.Record, original)
+			}
+			if !matched {
+				t.Fatal("remote original signature payload changed")
+			}
+		}
+		for _, capture := range captures {
+			found := false
+			for _, proof := range live {
+				found = found || bytes.Equal(proof.Record, originals[capture.Publication.Entity])
+			}
+			if !found {
+				t.Fatal("latest captured entity missing from remote replica")
+			}
+		}
+		// This production path uses authenticated ReadPeerEvidence for every range,
+		// then verifies whole-object digest before accepting any bytes.
+		readerScope := pair[1].config.Policy.scope(pair[1].config.Policy.Grants[1], 1)
+		readerBinding := pair[1].m.bindings[bindingKey(readerScope.App, readerScope.Service)]
+		fetched := map[string]serviceevidence.Reference{}
+		for digest, want := range uploaded {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			got, data, err := pair[1].m.fetchRemoteEvidence(ctx, readerScope, source, digest, readerBinding)
+			cancel()
+			sum := sha256.Sum256(data)
+			if err != nil || got != want || hex.EncodeToString(sum[:]) != digest || !bytes.Equal(data, evidenceBytes[digest]) {
+				t.Fatalf("authenticated source evidence transfer %s: %v", digest, err)
+			}
+			fetched[digest] = got
+		}
+		report := map[string]any{"batch": batch, "simulation_ns": previousSimulationNS, "captured_unix_ns": previousHostNS, "authenticated_fetched_source_json": fetched, "evidence_scope": "original sensor and map JSON; RGB/depth images remain Wendy Data references and are not fetched by this test", "passed": true, "transport": "Wendy Net localmesh TLS1.3 carrier + Babel routed gVisor IPv6 + mutually authenticated WorldReplicaService gRPC", "publication": "production agentmodule signed journal and verified remote replica; fixture-local commissioning", "source": base, "run_id": run, "simulation_epoch": cfg.Epoch, "simulation_anchor_unix_ns": cfg.SimulationAnchorUnixNS, "captures": captures, "received_records": len(live), "signed_originals": signedOriginals, "received_signed_originals": live, "fixture_public_roots_der": [][]byte{pair[0].cert.RootDER, pair[1].cert.RootDER}, "source_public_chain_der": pair[0].cert.ChainDER, "sighting_required": requireSighting, "proves": "one fresh captured batch; no mission/planner commands; original acquisition time preserved", "clock_authority": "explicit local test wall-clock fixture; not physical production authority"}
+		encoded, _ := json.MarshalIndent(report, "", "  ")
+		for name, content := range map[string][]byte{"report.json": encoded, "sensors.json": raw, "blueprint.json": blueprint} {
+			path := filepath.Join(output, name)
+			if err = os.WriteFile(path, content, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		receipts = append(receipts, map[string]any{"batch": batch, "simulation_ns": previousSimulationNS, "captured_unix_ns": previousHostNS, "received_records": len(live), "report": filepath.Join(output, "report.json")})
+		t.Log(fmt.Sprintf("live captured spatial records replicated: %d; report %s", len(live), filepath.Join(output, "report.json")))
 	}
-	report := map[string]any{"authenticated_fetched_source_json": fetched, "evidence_scope": "original sensor and map JSON; RGB/depth images remain Wendy Data references and are not fetched by this test", "passed": true, "transport": "Wendy Net localmesh TLS1.3 carrier + Babel routed gVisor IPv6 + mutually authenticated WorldReplicaService gRPC", "publication": "production agentmodule signed journal and verified remote replica; fixture-local commissioning", "source": base, "run_id": run, "simulation_epoch": cfg.Epoch, "simulation_anchor_unix_ns": cfg.SimulationAnchorUnixNS, "captures": captures, "received_records": len(live), "signed_originals": signedOriginals, "received_signed_originals": live, "fixture_public_roots_der": [][]byte{pair[0].cert.RootDER, pair[1].cert.RootDER}, "source_public_chain_der": pair[0].cert.ChainDER, "sighting_required": requireSighting, "proves": "one fresh captured batch; no mission/planner commands; original acquisition time preserved", "clock_authority": "explicit local test wall-clock fixture; not physical production authority"}
-	encoded, _ := json.MarshalIndent(report, "", "  ")
-	for name, content := range map[string][]byte{"report.json": encoded, "sensors.json": raw, "blueprint.json": blueprint} {
-		path := filepath.Join(output, name)
-		if err = os.WriteFile(path, content, 0600); err != nil {
+	if batchCount > 1 {
+		summary, err := json.MarshalIndent(map[string]any{"passed": true, "batches": receipts, "same_nodes_and_publisher": true, "run_id": run, "simulation_epoch": cfg.Epoch}, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(rootOutput, "report.json"), summary, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Log(fmt.Sprintf("live captured spatial records replicated: %d; report %s", len(live), filepath.Join(output, "report.json")))
 }
