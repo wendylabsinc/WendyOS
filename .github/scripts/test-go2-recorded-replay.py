@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare an archived Go2 recording offline, then replay only in a confirmed VM.
+"""Replay a prepared Go2 recording only in an explicitly confirmed VM.
 
 No VM creation, module installation/loading, host service changes or robot access.
 """
@@ -74,15 +74,6 @@ def regular(path, maximum):
     if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= maximum:
         raise ValueError('need bounded regular non-symlink file: '+str(path))
     return path.read_bytes()
-
-
-def prepare(args):
-    result = swift_archive([
-        'prepare', '--archive', args.archive.resolve(), '--plan', args.plan.resolve(),
-        '--provenance', args.provenance.resolve(), '--output', args.output.resolve(),
-        '--confirm-robot-serial', args.confirm_robot_serial,
-    ], timeout=900)
-    print(result, end='')
 
 
 def execute(args):
@@ -224,13 +215,10 @@ def execute(args):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest='command',required=True)
-    prep=sub.add_parser('prepare')
-    for name in ['archive','plan','provenance','output']:prep.add_argument('--'+name,required=True,type=Path)
-    prep.add_argument('--confirm-robot-serial',required=True)
     run=sub.add_parser('run');run.add_argument('--prepared',type=Path,required=True)
     run.add_argument('--confirm-robot-serial',required=True)
     run.add_argument('--confirm-vm-boot-id');run.add_argument('--confirm-vm-product-uuid')
     args=parser.parse_args()
-    (prepare if args.command=='prepare' else execute)(args)
+    execute(args)
 
 if __name__=='__main__':main()

@@ -74,23 +74,25 @@ physical firmware corpus. Keep every recording and decoded video outside Git.
    them against this VM. A reboot invalidates this confirmation. Do not fabricate
    GITHUB_ACTIONS or RUNNER_ENVIRONMENT to bypass admission.
 
-4. Use an owner-reviewed checkout containing test-go2-recorded-replay.py. Record
+4. Use an owner-reviewed checkout containing the Swift E2E CLI. Record
    git rev-parse HEAD and its clean status. As the ordinary VM user, prepare a
    new private directory without accessing any device:
 
-     python3 .github/scripts/test-go2-recorded-replay.py prepare \
+     swift run --package-path swift/WendyE2ETests swift-e2e-testing \
+       go2-recording-archive prepare \
        --archive /absolute/path/to/raw-recording \
        --plan /absolute/path/to/plan.json \
        --provenance /absolute/path/to/new-provenance \
        --confirm-robot-serial EXACT_SERIAL_FROM_REVIEWED_PLAN \
        --output /absolute/path/to/new-prepared-replay
 
-   Preparation verifies copied bytes again, all sample hashes/lengths/layouts,
-   the sealed plan hash, exact robot and target identities, recorded camera
-   inventory, ordered receipt times and all eight provenance hashes. It rejects
-   unexpected archive members, symlinks, duplicate JSON keys and interrupted
-   recordings. The original corpus is not modified. Physical acceptance stays
-   not_run even when this mechanical validation passes.
+   Swift's Go2RecordedArchivePrepare verifies copied bytes again, all sample
+   hashes/lengths/layouts, the sealed plan hash, exact robot and target
+   identities, recorded camera inventory, ordered receipt times and all eight
+   provenance hashes. It rejects unexpected archive members, symlinks,
+   duplicate JSON keys and interrupted recordings. The original corpus is not
+   modified. Physical acceptance stays not_run even when this mechanical
+   validation passes.
 
 5. Run the explicit VM entrypoint as its ordinary user, with noninteractive sudo
    already authorized by the VM owner for this disposable environment:
