@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import signal
+import sys
 import tempfile
 import unittest
 
@@ -70,6 +72,36 @@ class RecordingTests(unittest.TestCase):
             report = resumed.close()
             self.assertEqual(report["records"]["sensors"],2)
             self.assertEqual(report["blobs_verified"],1)
+
+    def test_terminal_interrupt_allows_durable_export(self):
+        # A terminal sends SIGINT to the entire foreground process group.
+        # The journal helper must survive until its owner closes stdin.
+        with tempfile.TemporaryDirectory() as root:
+            script = '''
+import json, signal, sys
+from recording import Recorder
+r = Recorder(sys.argv[1], helper=sys.argv[2])
+r.record("pose", {"estimated": [1,2]}, 100, 1)
+def finish(*_):
+    print(json.dumps(r.close()), flush=True)
+    raise SystemExit(0)
+signal.signal(signal.SIGINT, finish)
+print("ready", flush=True)
+signal.pause()
+'''
+            worker = subprocess.Popen([sys.executable,"-c",script,root,HELPER],
+                cwd=Path(__file__).parents[1], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True,start_new_session=True)
+            try:
+                self.assertEqual(worker.stdout.readline().strip(),"ready")
+                os.killpg(worker.pid,signal.SIGINT)
+                out,err=worker.communicate(timeout=15)
+                self.assertEqual(worker.returncode,0,err)
+                self.assertTrue(json.loads(out)["passed"])
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
+                    worker.wait()
 
 
 if __name__ == "__main__":

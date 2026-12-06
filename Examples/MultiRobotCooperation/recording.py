@@ -53,7 +53,8 @@ class Recorder:
         self.log = (self.root / "helper.log").open("ab")
         self.process = subprocess.Popen([self.helper, "--store", str(self.root / "store"),
             "--export", str(self.export), "--max-bytes", str(max_bytes)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, bufsize=0)
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, bufsize=0,
+            start_new_session=True)
         os.set_blocking(self.process.stdin.fileno(), False)
         self.committed = 0
         self.closed = False

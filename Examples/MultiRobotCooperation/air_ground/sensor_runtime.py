@@ -52,6 +52,8 @@ class SensorRuntime(AirGroundRuntime):
         self.sensor_scan = None
         self.sensor_thread = None
         self.recorder = Recorder(record_dir) if record_dir else None
+        self.sensor_run_id = self.recorder.state['run_id'] if self.recorder else uuid.uuid4().hex
+        self.sensor_anchor_unix_ns = time.time_ns()-round(world.data.time*1e9)
         self.sensor_sequence = 0
         self.survey_route = []
         super().__init__(world)
@@ -134,6 +136,8 @@ class SensorRuntime(AirGroundRuntime):
                                     self.sensor_images = images
                                     self.sensor_state = {'ready':estimate['trusted'],'poses':poses,'observations':observations,
                                         'epoch':stamp[0],'simulation_ns':stamp[1],'error':None,
+                                        'stamp':dict(snapshot.stamp),'run_id':self.sensor_run_id,
+                                        'simulation_anchor_unix_ns':self.sensor_anchor_unix_ns,
                                         'recording':'Wendy Data durable local journal' if self.recorder else 'disabled'}
                                 break
                         self.quit.wait(.005)
@@ -160,6 +164,7 @@ class SensorRuntime(AirGroundRuntime):
             self.sensor_state = {'ready':False,'poses':{},'observations':{},'error':None}
             self.sensor_scan = None
             self.sensor_images = {}
+            self.sensor_anchor_unix_ns = time.time_ns()-round(self.world.data.time*1e9)
             return result
 
     def air_observation(self):
@@ -190,8 +195,8 @@ class SensorRuntime(AirGroundRuntime):
                 if old != digest:
                     raise ValueError('request_id changed content')
                 return {'task_id':identity}
-            if robot in self.active or len(self.tasks) >= 500 or not self.sensor_ready():
-                raise ValueError('inspector busy, history full or sensors unavailable')
+            if robot in self.active or len(self.tasks) >= 500:
+                raise ValueError('inspector busy or history full')
             target,evidence = payload.get('target',{}),payload.get('evidence',{})
             point = [float(target.get(k,math.nan)) for k in ('x','y')]
             if not all(math.isfinite(v) and self.blueprint['bounds'][k][0] <= v <= self.blueprint['bounds'][k][1] for v,k in zip(point,('x','y'))):
@@ -206,7 +211,7 @@ class SensorRuntime(AirGroundRuntime):
             identity = str(uuid.uuid4())
             self.tasks[identity] = dict(task_id=identity,robot=robot,action='investigate',state='running',
                 generation=self.generation,started=time.monotonic(),timeout=timeout,target=point,evidence=evidence,
-                route=[],waypoint=0,next_plan=0.,capture_time_ns=round(self.world.data.time*1e9))
+                route=[],waypoint=0,next_plan=0.,sensors_acquired=False,capture_time_ns=round(self.world.data.time*1e9))
             self.requests[key] = digest,identity
             self.active[robot] = identity
             return {'task_id':identity}
@@ -222,9 +227,15 @@ class SensorRuntime(AirGroundRuntime):
         if time.monotonic()-task['started'] > task['timeout']:
             self._finish(identity,'failed',error='insufficient evidence within investigation budget')
             return
+        if not task['sensors_acquired']:
+            evidence = task['evidence']
+            if evidence.get('epoch') != self.world.epoch or not 0 <= round(self.world.data.time*1e9)-evidence.get('simulation_ns',-10**12) <= 5_000_000_000:
+                self._finish(identity,'failed',error='sighting expired while waiting for fresh ground sensors')
+                return
         if not self.sensor_ready():
             self.world.stop('inspector')
             return
+        task['sensors_acquired'] = True
         estimate = self.sensor_state['poses']['inspector']
         scan = self.sensor_scan
         pose = np.asarray(estimate['pose'])
