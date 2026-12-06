@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -287,7 +288,47 @@ func (b *Bridge) OpenChannel(sourceKey, sourceName string, d *sensorlinkpb.Senso
 	}
 
 	c.id = fmt.Sprintf("%s/%d", sourceKey, d.GetChannelId())
+	b.open(c, base, d.GetName(), func(topic string) encoding { return encodingFor(d.GetSensor(), frameID, topic) })
+	return c, nil
+}
 
+// DeviceSensor is a sensor attached to this device itself, such as the
+// temperatures a USB thermal camera measures. Nothing is paired and no source
+// connects: whatever reads the sensor opens its channel and writes its
+// readings, each with the time it was taken.
+type DeviceSensor struct {
+	// Key identifies the sensor for as long as it stays where it is attached.
+	// Its topic stays its own while the agent runs.
+	Key string
+	// Device and Channel name its topic: /wendy_device/<device>/<channel>.
+	Device, Channel string
+	// Schema is the schema of its readings. Width and Height are the size of
+	// one reading for a grid whose schema leaves its size to the source.
+	Schema        string
+	Width, Height int
+}
+
+// OpenDeviceChannel starts publishing a sensor attached to this device. Its
+// readings go out with WriteReading, to the apps and taps a paired source's
+// channel reaches and under the same sensor-read rule.
+func (b *Bridge) OpenDeviceChannel(s DeviceSensor) (*Channel, error) {
+	device, channel := nameToken(strings.ToLower(s.Device)), nameToken(strings.ToLower(s.Channel))
+	if s.Key == "" || device == "" || channel == "" {
+		return nil, fmt.Errorf("ros2sensor: a device sensor needs an identity, a device name and a channel name: %+v", s)
+	}
+	if grid := gridOf(s.Schema); grid != nil && grid.Width == 0 && (s.Width <= 0 || s.Height <= 0) {
+		return nil, fmt.Errorf("ros2sensor: %s leaves the size of a grid to its source, and %s states none", s.Schema, s.Key)
+	}
+	frameID := strings.Trim(DeviceTopicPrefix, "/") + "/" + device
+	c := &Channel{b: b, source: s.Key, frameID: frameID, opened: b.now(), id: s.Key + "/" + channel}
+	b.open(c, DeviceTopicPrefix+device+"/"+channel, s.Channel, func(topic string) encoding {
+		return encodingOf(s.Schema, 0, s.Width, s.Height, frameID, topic)
+	})
+	return c, nil
+}
+
+// open gives a channel its topic and its message and starts publishing it.
+func (b *Bridge) open(c *Channel, base, name string, encodingAt func(topic string) encoding) {
 	b.mu.Lock()
 	// The first name that is this channel's own or nobody's, and not in use
 	// by another connection of the same channel.
@@ -300,7 +341,7 @@ func (b *Bridge) OpenChannel(sourceKey, sourceName string, d *sensorlinkpb.Senso
 		c.topic = fmt.Sprintf("%s_%d", base, n)
 	}
 	// The message is chosen once the topic is: a header may name it.
-	c.enc = encodingFor(d.GetSensor(), frameID, c.topic)
+	c.enc = encodingAt(c.topic)
 	b.reserved[c.topic] = c.id
 	b.topics[c.topic] = c
 	b.channels[c] = struct{}{}
@@ -311,12 +352,37 @@ func (b *Bridge) OpenChannel(sourceKey, sourceName string, d *sensorlinkpb.Senso
 
 	if fresh {
 		b.logger.Info("publishing sensor channel to ROS 2 apps",
-			zap.String("source", sourceKey), zap.String("channel", d.GetName()),
+			zap.String("source", c.source), zap.String("channel", name),
 			zap.String("topic", c.topic), zap.String("type", c.enc.rosType),
 			zap.String("timing_topic", c.topic+timingSuffix), zap.String("timing_type", timingROSType))
 	}
 	b.wakeUp()
-	return c, nil
+}
+
+// Wanted reports whether a reading written now would reach anyone: a tap, or
+// a subscriber in a ROS 2 app. Whatever has to keep a device running to read
+// a sensor asks this first. Taps do not say which topics they read, so one
+// tap wants every channel.
+func (c *Channel) Wanted() bool {
+	b := c.b
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if c.closed {
+		return false
+	}
+	if len(b.taps) > 0 {
+		return true
+	}
+	for _, gl := range b.leases {
+		w := gl.writers[c]
+		if w == nil || w.readings == nil {
+			continue
+		}
+		if matching, counts := w.readings.(interface{ Matched() int }); !counts || matching.Matched() > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // place works out when the first reading of a frame was taken, on this
@@ -355,8 +421,18 @@ func (c *Channel) WriteFrame(f *sensorlink.SensorFrame) bool {
 	// Read the clock before anything else: the frame is placed by when it
 	// arrived, and time spent waiting for a lock below is not part of that.
 	arrival := c.b.now()
-	when := c.place(f, arrival)
-	messages, err := c.enc.encode(when.stamp, c.period, f.Payload)
+	return c.publish(c.place(f, arrival), arrival, f.Payload)
+}
+
+// WriteReading publishes one reading of a device sensor, taken at taken on
+// this device's clock and numbered sequence by its source, as WriteFrame
+// publishes a paired source's frame.
+func (c *Channel) WriteReading(taken time.Time, sequence uint32, payload []byte) bool {
+	return c.publish(timing{stamp: taken, sequence: sequence, readings: 1}, c.b.now(), payload)
+}
+
+func (c *Channel) publish(when timing, arrival time.Time, payload []byte) bool {
+	messages, err := c.enc.encode(when.stamp, c.period, payload)
 	// A message has to fit one datagram. One that does not would fail on
 	// every writer, so it is dropped here, before its timing goes out.
 	fits := messages[:0]
