@@ -1,4 +1,3 @@
-import CoreFoundation
 import Foundation
 import WendyE2ETesting
 
@@ -47,9 +46,10 @@ enum DoctorPhase: String, CaseIterable {
         guard !privateValues.contains(where: String(decoding: decoded, as: UTF8.self).contains)
         else { throw AppTerminalError("Encoded private fixture detail in doctor report") }
         guard let schema = object["schema_version"] as? NSNumber,
-            CFGetTypeID(schema) != CFBooleanGetTypeID(),
             !["d", "f"].contains(String(cString: schema.objCType)),
-            schema == 1
+            schema == 1,
+            let typedSchema = try? JSONDecoder().decode(Schema.self, from: bytes),
+            typedSchema.schema_version == 1
         else { throw AppTerminalError("Unexpected doctor schema") }
         let report = try JSONDecoder().decode(Report.self, from: bytes)
         guard report.cli_version == version, report.os == "linux", report.arch == arch
@@ -107,6 +107,10 @@ enum DoctorPhase: String, CaseIterable {
             guard let row = rows[id], !row.required, ["pass", "fail"].contains(row.status)
             else { throw AppTerminalError("Invalid optional check for \(id)") }
         }
+    }
+
+    private struct Schema: Decodable {
+        let schema_version: Int
     }
 
     private struct Report: Decodable {
