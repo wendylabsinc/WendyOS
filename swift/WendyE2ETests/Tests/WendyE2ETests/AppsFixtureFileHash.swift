@@ -1,4 +1,3 @@
-import WendyE2EWorkspace
 import Foundation
 
 #if canImport(Crypto)
@@ -18,8 +17,10 @@ extension AppsFixtureFiles.Directory {
     /// descriptor-scoped reader retains its path, cancellation and chunk bounds.
     func sha256(_ path: String, limit: Int64) throws -> AppsFixtureFiles.SHA256Digest {
         #if canImport(Crypto)
-            let digest = try WorkspaceFile.sha256 { try chunks(path, limit: limit, consume: $0) }
-            return .init(hex: digest.hex, size: digest.size)
+            var hasher = SHA256()
+            let size = try chunks(path, limit: limit) { hasher.update(data: $0) }
+            let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+            return .init(hex: hex, size: size)
         #else
             throw AppsFixtureFiles.Failure.unsupportedSession
         #endif
