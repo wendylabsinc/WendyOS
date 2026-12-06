@@ -32,8 +32,12 @@ struct ROS2InteropCommand: AsyncParsableCommand {
                 repository: URL(fileURLWithPath: repository, isDirectory: true)
             )
             let cancellation = ROS2InteropSignalCancellation()
+            let selectedPattern = pattern
+            let selectedScope = scope
             defer { cancellation.restore() }
-            let operation = Task { try await runner.run(pattern: pattern, scope: scope) }
+            let operation = Task {
+                try await runner.run(pattern: selectedPattern, scope: selectedScope)
+            }
             cancellation.install(operation)
             try await operation.value
         #else
