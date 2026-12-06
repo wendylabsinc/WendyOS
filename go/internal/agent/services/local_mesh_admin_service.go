@@ -113,8 +113,7 @@ func (s *LocalMeshAdminService) read(device meshid.Device) (meshsharing.Config, 
 		return meshsharing.Config{}, localmesh.TCPConfig{}, "", err
 	}
 	if carriers == nil {
-		schedule, err := localmesh.ReadNANSchedule(s.carrierPath)
-		return sharing, localmesh.TCPConfig{NANSchedule: schedule}, string(snapshot), err
+		return sharing, localmesh.TCPConfig{NANSchedule: localmesh.LoadNANSchedule(s.carrierPath)}, string(snapshot), nil
 	}
 	return sharing, *carriers, string(snapshot), nil
 }
@@ -310,7 +309,10 @@ func (s *LocalMeshAdminService) ConfigureLocalMesh(ctx context.Context, req *pb.
 			return nil, status.Errorf(codes.Internal, "saving wendy net carriers: %v", err)
 		}
 	}
-	if schedule != previousSchedule {
+	// An explicit band request can repair an unreadable sidecar even when
+	// the requested values match the defaults already in use.
+	bandRequested := req.NanLowBand != nil || req.NanHighBand != nil
+	if schedule != previousSchedule || (bandRequested && carriers.NANSchedule == nil) {
 		if err = meshsharing.SaveNANSchedule(s.carrierPath, schedule); err != nil {
 			err = errors.Join(err, meshsharing.SaveNANSchedule(s.carrierPath, previousSchedule))
 			if carrierChanged {

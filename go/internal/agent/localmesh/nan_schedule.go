@@ -6,7 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
+	"time"
+
+	"golang.org/x/time/rate"
 )
 
 type NANDataBand struct {
@@ -54,6 +58,19 @@ func (s NANSchedule) Validate() error {
 // and downgrades. Older agents can still read the strict carrier document.
 func NANSchedulePath(carrierConfigPath string) string {
 	return carrierConfigPath + ".nan-schedule"
+}
+
+// The carrier supervisor polls this file every two seconds.
+var scheduleWarnings = rate.NewLimiter(rate.Every(time.Minute), 1)
+
+// LoadNANSchedule returns nil to select fleet defaults when the optional
+// schedule is absent or unreadable. Reading never replaces the saved file.
+func LoadNANSchedule(carrierConfigPath string) *NANSchedule {
+	schedule, err := ReadNANSchedule(carrierConfigPath)
+	if err != nil && scheduleWarnings.Allow() {
+		slog.Warn("Using default Wi-Fi Aware schedule", "path", NANSchedulePath(carrierConfigPath), "error", err)
+	}
+	return schedule
 }
 
 func ReadNANSchedule(carrierConfigPath string) (*NANSchedule, error) {

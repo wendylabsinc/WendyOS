@@ -97,9 +97,9 @@ func ReadTCPConfigSnapshot(path string) ([]byte, error) {
 	if err != nil || data == nil {
 		return data, err
 	}
-	schedule, err := ReadNANSchedule(path)
-	if err != nil || schedule == nil {
-		return data, err
+	schedule := LoadNANSchedule(path)
+	if schedule == nil {
+		return data, nil
 	}
 	var settings map[string]json.RawMessage
 	if err = json.Unmarshal(data, &settings); err != nil {
