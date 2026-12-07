@@ -2936,7 +2936,10 @@
         {
           "tests": [
             ".github/regression-coverage/manual/go2-recorded-replay.txt",
-            ".github/scripts/test-go2-recorded-replay.py",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordedReplaySupervisorCommand.swift",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2OwnedCommand.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2RecordedReplaySupervisorTests.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2OwnedCommandTests.swift",
             "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordedReplayRunCommand.swift",
             "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayRecoveryCommand.swift",
             "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2RecordedReplayRunTests.swift",
@@ -2945,7 +2948,7 @@
             "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayAdmissionTests.swift",
             "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2CameraCleanupTests.swift"
           ],
-          "result": "Swift owns sealed archive validation and preparation, VM admission, explicit boot/product identity checks, host/media checks, replay builds, each control case, evidence, and receipt-based exact-label cleanup. The existing Python entrypoint and generic guardian remain only to supervise signals and drain the process group; recovery decisions and cleanup run through a Swift CLI command. Privileged kernel/OCI mechanics retain the existing target shell and recorder workload. Swift CLI controls cover run-output ownership, cleanup decisions, and the evidence boundary. Actual archived firmware, VM kernel replay and physical acceptance remain not_run. Generated replay mechanics reuse existing normal/control CI invocations with no new jobs."
+          "result": "Swift owns sealed archive validation and preparation, VM admission, explicit boot/product identity checks, host/media checks, replay builds, each control case, evidence, exact-label cleanup, and the outer timeout/signal supervisor. The replay entrypoint uses the Swift owned-process API and always attempts receipt-based recovery after an interrupted or failed coordinator. Privileged kernel/OCI mechanics retain the existing target shell and recorder workload; the generic Python process guardian remains shared by unrelated workflows but is no longer used for this Go2 replay. Actual archived firmware, VM kernel replay and physical acceptance remain not_run. Generated replay mechanics reuse existing normal/control CI invocations with no new jobs."
         }
       ]
     },

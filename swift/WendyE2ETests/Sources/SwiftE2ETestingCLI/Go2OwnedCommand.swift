@@ -36,9 +36,12 @@ struct Go2OwnedCommand: AsyncParsableCommand {
     static func execute(
         command: [String],
         timeoutSeconds: Int,
-        log: URL
+        log: URL,
+        environment: [String: String]? = nil,
+        maximumTimeoutSeconds: Int = 600
     ) async throws -> Int32 {
-        guard (1...600).contains(timeoutSeconds), !command.isEmpty,
+        guard (1...86400).contains(maximumTimeoutSeconds),
+            (1...maximumTimeoutSeconds).contains(timeoutSeconds), !command.isEmpty,
             ([log.path] + command).allSatisfy({ !$0.utf8.contains(0) })
         else { throw ValidationError("Invalid timeout, log path, or command.") }
 
@@ -66,6 +69,7 @@ struct Go2OwnedCommand: AsyncParsableCommand {
                 try await session.withProcess(
                     executable: command[0],
                     arguments: Array(command.dropFirst()),
+                    environment: environment,
                     mode: .mergedPipes,
                     capture: .streaming,
                     timeoutSeconds: Double(timeoutSeconds + 15),

@@ -24,6 +24,27 @@ struct Go2OwnedCommandTests {
     }
 
     @Test
+    func `passes the requested isolated environment and permits the replay deadline`() async throws
+    {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = directory.appendingPathComponent("command.log")
+
+        let status = try await Go2OwnedCommand.execute(
+            command: ["/usr/bin/env"],
+            timeoutSeconds: 601,
+            log: log,
+            environment: ["WENDY_GO2_VM_BOOT_ID": "reviewed-boot"],
+            maximumTimeoutSeconds: Go2RecordedReplaySupervisor.runTimeoutSeconds
+        )
+
+        #expect(status == 0)
+        #expect(
+            try String(contentsOf: log, encoding: .utf8) == "WENDY_GO2_VM_BOOT_ID=reviewed-boot\n"
+        )
+    }
+
+    @Test
     func `timeout returns 124 and removes delayed descendant output`() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

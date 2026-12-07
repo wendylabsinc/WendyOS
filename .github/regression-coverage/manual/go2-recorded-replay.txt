@@ -74,9 +74,13 @@ physical firmware corpus. Keep every recording and decoded video outside Git.
    them against this VM. A reboot invalidates this confirmation. Do not fabricate
    GITHUB_ACTIONS or RUNNER_ENVIRONMENT to bypass admission.
 
-4. Use an owner-reviewed checkout containing the Swift E2E CLI. Record
-   git rev-parse HEAD and its clean status. As the ordinary VM user, prepare a
-   new private directory without accessing any device:
+4. Use an owner-reviewed checkout containing the Swift E2E CLI and its owned
+   process runner. Record git rev-parse HEAD and its clean status. Build both
+   products from the checkout root, then as the ordinary VM user prepare a new
+   private directory without accessing any device:
+
+     swift build --package-path swift/WendyE2ETests --product swift-e2e-testing
+     swift build --package-path swift/WendyE2ETests --product wendy-e2e-process
 
      swift run --package-path swift/WendyE2ETests swift-e2e-testing \
        go2-recording-archive prepare \
@@ -94,20 +98,23 @@ physical firmware corpus. Keep every recording and decoded video outside Git.
    modified. Physical acceptance stays not_run even when this mechanical
    validation passes.
 
-5. Run the explicit VM entrypoint as its ordinary user, with noninteractive sudo
-   already authorized by the VM owner for this disposable environment:
+5. Run the explicit Swift supervisor from the checkout root as its ordinary
+   user, with noninteractive sudo already authorized by the VM owner for this
+   disposable environment:
 
-     python3 .github/scripts/test-go2-recorded-replay.py run \
+     swift run --package-path swift/WendyE2ETests swift-e2e-testing \
+       go2-recorded-replay-supervise \
        --prepared /absolute/path/to/new-prepared-replay \
        --confirm-robot-serial EXACT_SERIAL_FROM_REVIEWED_PLAN \
        --confirm-vm-boot-id EXACT_BOOT_UUID_CONFIRMED_ABOVE \
        --confirm-vm-product-uuid EXACT_PRODUCT_UUID_CONFIRMED_ABOVE
 
    The Swift E2E command owns admission, host/media checks, replay builds and
-   per-case execution. The Python entrypoint and generic guardian supervise
-   signals and process-group drain; Swift's recovery command inspects receipts
-   and performs exact-label cleanup after interruption. Swift checks VM
-   identity before compilation and again at kernel mutation/cleanup boundaries.
+   per-case execution. Its owned-process supervisor bounds the run to two hours,
+   drains the process group on timeout or interrupt, and launches the Swift
+   recovery command to inspect receipts and perform exact-label cleanup. Swift
+   checks VM identity before compilation and again at kernel mutation/cleanup
+   boundaries.
    It runs the unchanged CDR bytes through the production parser and V4L2
    writer, then captures with the production native
    service outside and inside an actual camera-entitled OCI task. It independently

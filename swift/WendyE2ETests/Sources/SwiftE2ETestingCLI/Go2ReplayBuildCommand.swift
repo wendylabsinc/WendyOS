@@ -77,13 +77,12 @@ enum Go2ReplayBuild {
     typealias CommandRunner = @Sendable ([String], Int, URL) async throws -> Int32
 
     static let sourcePaths = [
-        ".github/scripts/test-go2-recorded-replay.py",
         ".github/scripts/test-go2-h264-loopback.sh",
         ".github/scripts/run-go2-recorded-kernel.sh",
-        ".github/scripts/run-owned-media-test.py",
         ".github/scripts/go2_record_cdr_test.py",
         "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SwiftE2ETestingCLI.swift",
         "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2OwnedCommand.swift",
+        "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordedReplaySupervisorCommand.swift",
         "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayMutationsCommand.swift",
         "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayResultCommand.swift",
         "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayBuildCommandTests.swift",
