@@ -65,6 +65,9 @@ type DriverInstallSpec struct {
 	// StageOnly stores the add-on for KernelVersion without applying it, so a
 	// rebuild is in place before the OTA that boots into that kernel.
 	StageOnly bool
+	// onlyIfInstalled refuses the place once no copy is installed any more: a
+	// rebuild must not revive an add-on removed while it downloaded.
+	onlyIfInstalled bool
 }
 
 // DriverService implements WendyDriverService: verify a signed driver add-on
@@ -95,6 +98,11 @@ type DriverService struct {
 	loadedModules     func() []string
 	mergedExtensions  func(ctx context.Context) ([]string, error)
 	httpGet           func(ctx context.Context, url string) (io.ReadCloser, error)
+
+	// Seams for staging rebuilds after an OS update (StageForNewSlot).
+	registryOrigin string
+	deviceType     func() string
+	newSlotKernel  func(ctx context.Context) (string, error)
 }
 
 // NewDriverService builds the driver service with production defaults. Signature
@@ -114,6 +122,9 @@ func NewDriverService(logger *zap.Logger) *DriverService {
 		loadedModules:     loadedKernelModules,
 		mergedExtensions:  mergedSysextNames,
 		httpGet:           httpGetBody,
+		registryOrigin:    agentReleaseOrigin,
+		deviceType:        readDeviceType,
+		newSlotKernel:     wendyOSNewSlotKernel,
 	}
 }
 
@@ -219,8 +230,8 @@ func (s *DriverService) InstallDriver(stream grpc.BidiStreamingServer[agentpbv2.
 }
 
 // InstallFromURL installs a driver add-on described by spec, fetching the .raw
-// from spec.ArtifactURL. Used by the first-boot seed; it shares the exact
-// verify/place/apply path as the InstallDriver RPC.
+// from spec.ArtifactURL. Used by the first-boot seed and by staging after an OS
+// update; it shares the exact verify/place/apply path as the InstallDriver RPC.
 func (s *DriverService) InstallFromURL(ctx context.Context, spec DriverInstallSpec) error {
 	// Serialized in finalize, not here — see InstallDriver.
 	if err := validateDriverName(spec.Name); err != nil {
@@ -237,9 +248,15 @@ func (s *DriverService) InstallFromURL(ctx context.Context, spec DriverInstallSp
 		return err
 	}
 	defer os.Remove(tmpPath)
-	// The seed runs at first boot: no operator to tell, nothing resident to conflict.
+	// No operator to tell and nothing resident to conflict: the first-boot seed,
+	// or a rebuild staged for a kernel that is not running.
 	if _, err := s.finalize(ctx, spec, tmpPath, digest); err != nil {
 		return err
+	}
+	if spec.StageOnly {
+		s.logger.Info("driver add-on staged for a future kernel",
+			zap.String("name", spec.Name), zap.String("kernel", spec.KernelVersion), zap.String("sha256", hex.EncodeToString(digest)))
+		return nil
 	}
 	s.logger.Info("driver add-on installed", zap.String("name", spec.Name), zap.String("sha256", hex.EncodeToString(digest)))
 	return nil
@@ -279,6 +296,15 @@ func (s *DriverService) finalize(ctx context.Context, spec DriverInstallSpec, tm
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if spec.onlyIfInstalled {
+		installed, err := s.anyCopyInstalled(spec.Name)
+		if err != nil {
+			return false, err
+		}
+		if !installed {
+			return false, fmt.Errorf("driver %q is no longer installed", spec.Name)
+		}
+	}
 	got := hex.EncodeToString(digest)
 	if spec.SHA256 == "" && spec.ArtifactURL != "" {
 		// Nobody inspected these bytes: the agent chose them from a URL. Without a
@@ -363,7 +389,9 @@ func (s *DriverService) finalize(ctx context.Context, spec DriverInstallSpec, tm
 		// merging it now would do nothing useful and a failure would be reported
 		// against an OS update the operator has not started yet.
 		snap.commit()
-		s.pruneStore(target)
+		if !spec.onlyIfInstalled { // that caller prunes once its whole pass is staged
+			s.pruneStore(target)
+		}
 		return false, nil
 	}
 	previousGeneration := s.activationGeneration(spec.Name)
