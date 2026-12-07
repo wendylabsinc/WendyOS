@@ -549,6 +549,9 @@ func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion
 		if err := refuseClose(*preOpts, "Wendy Lite"); err != nil {
 			return err
 		}
+		if err := checkInstallConfirmable("flashing Wendy Lite", force); err != nil {
+			return err
+		}
 		return runLiteBuildFn(ctx, liteOpts)
 	}
 	if agent != nil {

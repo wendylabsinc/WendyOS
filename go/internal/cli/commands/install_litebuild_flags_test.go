@@ -61,9 +61,16 @@ func runInstallCmd(args ...string) error {
 // without any manifest.
 func TestInstallDeviceTypeESP32(t *testing.T) {
 	calls := stubLiteBuild(t)
-	err := runInstallCmd("--device-type", "esp32", "--no-wifi", "--version", "gab/configurator",
-		"--build-attr", "board=esp32c61_devkit_c_1", "--build-attr", "cloud_tunnel=false")
-	if err != nil {
+	args := []string{"--device-type", "esp32", "--no-wifi", "--version", "gab/configurator",
+		"--build-attr", "board=esp32c61_devkit_c_1", "--build-attr", "cloud_tunnel=false"}
+	if err := runInstallCmd(args...); err == nil || !IsUsageError(err) || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("without --force: %v, want a usage error requiring --force", err)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("Wendy Lite build runs without --force: %d, want none", len(*calls))
+	}
+
+	if err := runInstallCmd(append(args, "--force")...); err != nil {
 		t.Fatal(err)
 	}
 	if len(*calls) != 1 {
