@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -420,9 +421,10 @@ const (
 	refreshRetryMax = 5 * time.Minute
 )
 
-// refreshGate remembers, per token endpoint and refresh token, what this process learned from
-// Auth: a refusal (never present the token again) or a failure that may pass
-// (network, 429, 5xx: wait before presenting it again).
+// refreshGate remembers, per token endpoint and refresh token, what this
+// process learned from Auth: a refusal (never present the token again) or that
+// Auth is busy (429, 5xx: wait as asked before presenting it again). Transport
+// errors are not gated: the next call, often a user's command, tries at once.
 // ponytail: entries for refused tokens are never removed; a process sees few.
 var refreshGate = struct {
 	sync.Mutex
@@ -480,18 +482,67 @@ func refreshOIDCToken(
 		}
 		refreshGate.refused[gateKey] = err
 		if saved != nil {
-			saved.RefreshToken = ""
-			if saveErr := persistOAuthSession(saved); saveErr != nil {
+			if saveErr := forgetRefusedRefreshToken(saved, refreshToken); saveErr != nil {
 				err = errors.Join(err, fmt.Errorf("removing the refused sign-in: %w", saveErr))
 			}
 		}
-	case ctx.Err() != nil:
-		// Our own cancellation says nothing about Auth.
 	default:
+		var busy oidcTokenBusyError
+		if !errors.As(err, &busy) {
+			break
+		}
 		retry.delay = min(max(2*retry.delay, refreshRetryMin), refreshRetryMax)
+		if busy.retryAfter > 0 {
+			retry.delay = min(busy.retryAfter, refreshRetryMax)
+		}
 		refreshGate.retry[gateKey] = refreshRetry{time.Now().Add(retry.delay), retry.delay, err}
 	}
 	return token, err
+}
+
+// forgetRefusedRefreshToken removes a refused refresh token from the saved
+// session, and only that: a login that saved a newer session meanwhile (without
+// the auth-refresh lock) keeps its token and every other field.
+func forgetRefusedRefreshToken(saved *config.AuthConfig, refused string) error {
+	if current, _ := saved.OAuthRefreshToken(); current == refused {
+		saved.RefreshToken = ""
+	}
+	return config.Update(func(cfg *config.Config) (bool, error) {
+		for i := range cfg.Auth {
+			entry := &cfg.Auth[i]
+			if !sameOAuthSession(entry, saved) {
+				continue
+			}
+			// Another process may have stored a new token under the same reference.
+			entry.InvalidateCachedSecrets()
+			if stored, err := entry.OAuthRefreshToken(); err != nil || stored != refused {
+				return false, nil
+			}
+			entry.RefreshToken = ""
+			return true, nil
+		}
+		return false, nil
+	})
+}
+
+// oidcTokenBusyError is a 429 or 5xx from the token endpoint: Auth may accept
+// the same request later, after retryAfter when it said so.
+type oidcTokenBusyError struct {
+	error
+	retryAfter time.Duration
+}
+
+func (e oidcTokenBusyError) Unwrap() error { return e.error }
+
+func retryAfter(h http.Header) time.Duration {
+	v := h.Get("Retry-After")
+	if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
+		return time.Duration(secs) * time.Second
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		return time.Until(at)
+	}
+	return 0
 }
 
 func exchangeDPoPToken(
@@ -553,7 +604,11 @@ func exchangeDPoPToken(
 func parseTokenResponse(resp *http.Response) (*oidcTokenResponse, error) {
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, cloudrequest.Correlate(resp, oidcTokenFailure(resp.StatusCode, body))
+		err := oidcTokenFailure(resp.StatusCode, body)
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			err = oidcTokenBusyError{err, retryAfter(resp.Header)}
+		}
+		return nil, cloudrequest.Correlate(resp, err)
 	}
 	var out oidcTokenResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
