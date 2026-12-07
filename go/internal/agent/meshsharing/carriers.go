@@ -57,15 +57,19 @@ func SaveCarrierConfig(path string, self meshid.Device, config localmesh.TCPConf
 	}
 	dir := filepath.Dir(path)
 	if config.LegacyBaseline == nil && !config.HasCarrier() && len(config.Peers) == 0 && len(config.Limits) == 0 {
-		// Persist the override before removing the active config. The active
+		// Persist the override before changing the active config. The active
 		// file always wins, so an interrupted write preserves the old state.
 		if err := atomicConfigFile(localmesh.DisabledCarrierConfigPath(path), []byte("disabled\n")); err != nil {
 			return err
 		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+		if filepath.Base(path) != localmesh.CarrierConfigName {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return syncConfigDir(dir)
 		}
-		return syncConfigDir(dir)
+		// Keep the versioned document even for all-off. It distinguishes an
+		// absent legacy baseline from an old, unversioned all-off marker.
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err

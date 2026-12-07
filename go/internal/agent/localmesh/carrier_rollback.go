@@ -68,21 +68,22 @@ func (c *TCPConfig) CaptureLegacyBaseline(path string) error {
 }
 
 func reconcileLegacyCarriers(data, legacy []byte) ([]byte, error) {
+	// An unversioned v2 all-off marker predates rollback tracking. There is
+	// no baseline to distinguish an old listener from a rollback edit.
+	if data == nil {
+		return nil, nil
+	}
 	var doc map[string]json.RawMessage
-	if data != nil {
-		if err := json.Unmarshal(data, &doc); err != nil {
-			return nil, err
-		}
-		if doc == nil {
-			return nil, errors.New("wendy net config must be an object")
-		}
-	} else {
-		doc = make(map[string]json.RawMessage)
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	if doc == nil {
+		return nil, errors.New("wendy net config must be an object")
 	}
 	// Older development builds saved a v2 file without recording whether a
 	// legacy file existed. Keep their explicit settings until the next save
 	// captures a baseline. New direct-to-v2 installs record the format only.
-	if data != nil && doc["legacyBaseline"] == nil && doc["formatVersion"] == nil {
+	if doc["legacyBaseline"] == nil && doc["formatVersion"] == nil {
 		return data, nil
 	}
 	current, err := legacyCarrierSnapshot(legacy)
