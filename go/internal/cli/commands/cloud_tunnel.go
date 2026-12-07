@@ -174,8 +174,8 @@ func connectCloudDiscoveryTransport(ctx context.Context, auth *config.AuthConfig
 		}
 		// A new management transport may reach a restarted or rolled-back
 		// agent. Keep a recent negative observation to throttle failed probes.
-		if observed := features.last.Load(); observed != nil && observed.halfClose {
-			features.last.CompareAndSwap(observed, nil)
+		if observed := features.Last.Load(); observed != nil && observed.HalfClose {
+			features.Last.CompareAndSwap(observed, nil)
 		}
 		return asset.openTunnel(carryTunnelSession(tunnelCtx, ctx), brokerConn, auth, defaultAgentPort+1, cloudTCPFlow{})
 	})
@@ -183,7 +183,7 @@ func connectCloudDiscoveryTransport(ctx context.Context, auth *config.AuthConfig
 	expectedIdentity := cloudDiscoveryIdentity(auth, asset)
 	agentConn, err := connectCloudAgentTransport(ctx, cert, expectedIdentity,
 		dialOpt,
-		grpc.WithChainUnaryInterceptor(features.observeVersion),
+		grpc.WithChainUnaryInterceptor(features.ObserveVersion),
 		grpc.WithInitialWindowSize(8*1024*1024),
 		grpc.WithInitialConnWindowSize(16*1024*1024),
 		grpc.WithReadBufferSize(256*1024),
@@ -216,7 +216,7 @@ func connectCloudDiscoveryTransport(ctx context.Context, auth *config.AuthConfig
 	agentConn.RegistryDialer = func(registryCtx context.Context, port int) (net.Conn, error) {
 		var flow cloudTCPFlow
 		if agentConn.IsCloudV2 && port != defaultAgentPort+1 {
-			flow = features.flow(registryCtx, agentConn.AgentService)
+			flow = features.Flow(registryCtx, agentConn.AgentService)
 		}
 		return asset.openTunnel(carryTunnelSession(registryCtx, ctx), brokerConn, auth, uint32(port), flow)
 	}
@@ -225,7 +225,7 @@ func connectCloudDiscoveryTransport(ctx context.Context, auth *config.AuthConfig
 	// ambiguous, and re-running device discovery while the agent is mid-restart
 	// can match whichever other device happens to be reachable.
 	agentConn.Reconnect = func(rctx context.Context) (*grpcclient.AgentConnection, error) {
-		features.last.Store(nil)
+		features.Last.Store(nil)
 		// Rebuild mTLS with the login on disk, not the captured one.
 		current, err := currentCloudLogin(rctx, auth)
 		if err != nil {
