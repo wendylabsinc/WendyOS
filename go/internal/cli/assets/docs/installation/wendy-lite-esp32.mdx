@@ -16,7 +16,7 @@ Wendy supports regular, native [ESP-IDF](https://docs.espressif.com/projects/esp
 Swift and other WebAssembly apps remain available through the optional Wendy Lite WASM runtime, but new projects should start with native ESP-IDF unless they specifically need WASM portability.
 
 <Callout type="info">
-  **Supported targets:** ESP32-C5, ESP32-C6, ESP32-C61, ESP32-P4, and ESP32-S3. When the installer offers multiple firmware variants, choose one labeled **native app support**. ESP32-P4 support is available for the boards listed by the installer.
+  **Supported targets:** ESP32-C5, ESP32-C6, ESP32-C61, ESP32-P4, ESP32-S3, and ESP32-S31. The installer lists the board models available for the selected Wendy Lite version.
 </Callout>
 
 Prefer to follow along with video? This one flashes a board, creates an app and deploys it.
@@ -28,9 +28,10 @@ Prefer to follow along with video? This one flashes a board, creates an app and 
 - A supported ESP32 development board
 - A USB data cable
 - The Wendy CLI ([install it](/docs/installation/cli))
+- Git on your PATH to fetch the Wendy Lite sources
 - An existing ESP-IDF project, or a new project created with the standard ESP-IDF tooling
 
-Wendy uses the [ESP-IDF Installation Manager (`eim`)](https://dl.espressif.com/dl/eim/) to run ESP-IDF 6.0.3. If `eim` is missing, `wendy run` offers to install it with Homebrew (`brew install espressif/eim/eim`); without Homebrew, install it yourself. If ESP-IDF 6.0.3 is not installed, the first `wendy run` installs it for you.
+Wendy uses the [ESP-IDF Installation Manager (`eim`)](https://dl.espressif.com/dl/eim/) to set up the build toolchain. If EIM is missing and Homebrew is available, `wendy install` offers to install it. Without Homebrew, install EIM yourself and make sure `eim` is on your PATH. The first build fetches the firmware sources and installs the ESP-IDF version required for your board if it is missing.
 
 ## Install the Wendy firmware
 
@@ -50,13 +51,11 @@ Wendy uses the [ESP-IDF Installation Manager (`eim`)](https://dl.espressif.com/d
     wendy install
     ```
 
-    <CliShot flow="os-install" step="select-device-type" alt="The Wendy CLI prompting you to choose an ESP32 target and board" />
-
-    Select the target that matches your chip, then choose your board. For generic ESP32-C5, ESP32-C6, and ESP32-S3 boards, select the variant labeled **native app support**.
+    Switch to the **Microcontrollers** tab and select **ESP32 platform**. Choose your board and answer the build questions. If asked for the app type, choose **Native** for the ESP-IDF app in this guide.
 
     If multiple ESP32 USB candidates are connected, choose the device to flash from the serial port picker. Each entry shows its port path and whether it uses native USB or a USB-UART bridge. A single candidate is selected automatically.
 
-    The CLI verifies the chip model before writing and flashes the downloaded Wendy firmware directly. No separate `esptool` installation is required. Flash retries keep your selected port; if it disappears, the CLI asks you to select a device again.
+    The CLI builds Wendy Lite locally from source, then verifies the chip model before writing the firmware. No separate `esptool` installation is required. Flash retries keep your selected port. If it disappears, the CLI asks you to select a device again.
   </Step>
 
   <Step>
@@ -76,11 +75,12 @@ Wendy uses the [ESP-IDF Installation Manager (`eim`)](https://dl.espressif.com/d
 
 ## ESP-Mosaico
 
-Mosaico uses an ESP32-S31 and a dedicated 16 MB firmware layout. Select
-**ESP-Mosaico** in the `wendy install` picker once that firmware has
-been published. From the powered-off state, hold BOOT, briefly press POWER, then
-release BOOT with USB connected. The installer resets the S31 through its
-watchdog after the flash completes.
+Mosaico uses an ESP32-S31 and a dedicated 16 MB firmware layout. Connect USB
+with the board powered off, hold BOOT, briefly press POWER, then release BOOT
+to enter ROM download mode. Run `wendy install` and select **ESP32-S31** on
+the **Detected USB** tab if it appears. Otherwise, select **ESP32 platform**
+on the **Microcontrollers** tab. Choose the Mosaico board in the build
+questions. The installer resets the S31 through its watchdog after flashing.
 
 The running dashboard exposes two USB CDC ports. Use the first for Wendy
 management and native deployment; the second carries independent diagnostics.
