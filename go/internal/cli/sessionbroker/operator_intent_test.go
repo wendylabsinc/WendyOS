@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
@@ -52,7 +53,7 @@ func operatorIntentFixture(t *testing.T, pinned bool) (config.CertificateInfo, s
 
 func TestOperatorExplicitAutomaticDoesNotReuseSavedPinnedFirstHop(t *testing.T) {
 	certificate, directory, launches, selected, stopped := operatorIntentFixture(t, true)
-	if _, err := EnableOperatorAutomatic(context.Background(), certificate); !errors.Is(err, stopped) {
+	if _, err := EnableOperatorAutomatic(context.Background(), certificate, nil); !errors.Is(err, stopped) {
 		t.Fatal(err)
 	}
 	if *launches != 1 || selected.Operator == nil || selected.Operator.Version != 2 || !selected.Operator.Enabled {
@@ -114,7 +115,7 @@ func TestOperatorExplicitConnectResumesAfterDisconnect(t *testing.T) {
 			if err := DisconnectOperator(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			_, err := EnableOperatorAutomatic(context.Background(), certificate)
+			_, err := EnableOperatorAutomatic(context.Background(), certificate, nil)
 			if !errors.Is(err, stopped) || *launches != 1 {
 				t.Fatalf("explicit connect did not launch: %d %v", *launches, err)
 			}
@@ -153,5 +154,37 @@ func TestLegacyDisconnectedRecipeDoesNotRejoin(t *testing.T) {
 	}
 	if *launches != 0 {
 		t.Fatal("legacy disconnected recipe launched a broker")
+	}
+}
+
+func TestOperatorJoinTimeoutBeforeSocketIsActionable(t *testing.T) {
+	certificate, _, _, _, _ := operatorIntentFixture(t, false)
+	launchOperatorBroker = func(Spec) error { return nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	_, err := EnableOperatorAutomatic(ctx, certificate, nil)
+	if !errors.Is(err, ErrCarrierStartupTimeout) || !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), ".sock") {
+		t.Fatalf("unexpected join timeout: %v", err)
+	}
+	retry, steps := OperatorRecovery(err)
+	if !retry || len(steps) == 0 || !strings.Contains(steps[0], "Run 'wendy net connect' to try again") {
+		t.Fatalf("missing recovery after foreground timeout: %v", steps)
+	}
+}
+
+func TestCanceledExplicitConnectWithdrawsSavedIntent(t *testing.T) {
+	certificate, _, _, _, _ := operatorIntentFixture(t, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	launchOperatorBroker = func(Spec) error {
+		cancel()
+		return context.Canceled
+	}
+	_, err := EnableOperatorAutomatic(ctx, certificate, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("connect returned %v", err)
+	}
+	if _, err := PrepareOperatorAutomatic(context.Background(), certificate); !errors.Is(err, errOperatorDisconnected) {
+		t.Fatalf("passive discovery after cancel returned %v", err)
 	}
 }

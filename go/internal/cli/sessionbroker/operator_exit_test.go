@@ -182,8 +182,8 @@ func TestOperatorExitColdStartupRetainsSpecificRecovery(t *testing.T) {
 		retry                         bool
 	}{
 		{"timeout", "timeout", "timed out", "reachable", context.DeadlineExceeded, true},
-		{"issuer", "issuer_chain", "issuer chain", "certificate chain", &certs.IssuerPathError{Err: errors.New("private issuer payload")}, false},
-		{"pin", "device_pin", "saved device identity", "saved certificate pin", operatorFailurePinRejection{}, false},
+		{"issuer", "issuer_chain", "who issued", "check its certificate", &certs.IssuerPathError{Err: errors.New("private issuer payload")}, false},
+		{"pin", "device_pin", "identity has changed", "confirm this is the device", operatorFailurePinRejection{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, spec := operatorDiagnosticsFixture(t)

@@ -454,8 +454,8 @@ says how many video frames were encoded at another one.
 A preset is not applied where no encoder takes it: the device encodes with a
 hardware encoder or another element without presets, the camera produces
 H.264 itself (a network camera, a webcam with H.264 output), or the camera's
-pipeline always runs at the default preset (a SensorLink camera, a Jetson CSI
-sensor). `wendy data campaign deploy` warns of each such camera with the
+pipeline always runs at the default preset (a Jetson CSI sensor).
+`wendy data campaign deploy` warns of each such camera with the
 reason, and the source's detail in the episode manifest gives the same
 reason. Any other `preset` value, `preset` on a source that is not a camera,
 with `store: frames` or with `mode: snapshot` is rejected, and an agent older
@@ -921,9 +921,12 @@ keyframe-aligned encoded frames, so the episode can include footage before the
 trigger. The camera source's manifest entry reports the achieved offset, which
 may be shorter than requested when the campaign was recently armed or the
 ring's byte cap was reached. Snapshot cameras do not maintain this video ring.
-Audio, ROS 2, and telemetry start at the trigger. Every source's manifest entry
+SensorLink sensor topics (`ros2: /sensorlink/...`), which the agent records
+itself, keep pre-roll in memory, up to 16 MiB per campaign; a picture of such a
+topic (`store: picture` or `both`) starts at the trigger. Audio, other ROS 2
+topics, and telemetry start at the trigger. Every source's manifest entry
 preserves both the requested offset and the achieved offset; campaign deployment prints a warning
-when audio or ROS 2 pre-roll was requested. Unknown drop counts are displayed
+naming the sources that keep no pre-roll when a buffer was requested. Unknown drop counts are displayed
 as unknown, never as zero.
 
 A record the ring replays into an Episode is written with

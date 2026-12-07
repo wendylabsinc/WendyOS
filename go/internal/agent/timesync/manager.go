@@ -19,6 +19,8 @@ type Manager struct {
 	clockMu        sync.Mutex
 	latest         *Consensus
 	directObserver func(DirectSyncObservation)
+	directWake     chan struct{}
+	directWakeOnce sync.Once
 
 	// Injection points for tests of time-sync loops. Nil means use the real
 	// network, clock write and retry timer, so a zero-value Manager still behaves.
@@ -74,7 +76,7 @@ func (m *Manager) LatestConsensus() (Consensus, bool) {
 // NewManager creates a Manager. logger may be nil. configPath is the agent
 // config directory (e.g. /etc/wendy-agent).
 func NewManager(logger *zap.Logger, configPath string) *Manager {
-	return &Manager{logger: logger, configPath: configPath}
+	return &Manager{logger: logger, configPath: configPath, directWake: make(chan struct{}, 1)}
 }
 
 // ApplyFloor reads the config-partition floor and advances the clock if it
