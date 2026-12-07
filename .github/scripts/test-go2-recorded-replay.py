@@ -139,29 +139,54 @@ def execute(args):
         evidence['replay_source_commit']=source_log.read_text().strip()
         for name,package in [('capture','services'),('normal','containerd')]:
             command(['env','CGO_ENABLED=0','go','test','-tags','regression_go2_h264','-c','./go/internal/agent/'+package,'-o',str(output/(name+'.test'))],600)
-        mutations=[
-            ('old-cdr','go/internal/agent/ros2camera/frame.go','return decodeGo2Frame(payload)', 'data, width, height, err := decodeGo2FrontVideo(payload)\n\t\treturn Frame{Data: data, Width: width, Height: height, Codec: CodecMJPEG}, err','Go2 resolution H264 decode failed:'),
-            ('wrong-format','go/internal/agent/ros2camera/writer_linux.go','return v4l2PixFmtH264, nil','return v4l2PixFmtMJPEG, nil','Go2 writer kernel format is not H264 640x360'),
-            ('empty-camera-label','go/internal/shared/appconfig/annotation.go','value = "enabled=true"','value = ""','Go2 camera entitlement did not retain active consumer')]
-        for name,path,before,after,_ in mutations:
-            source=(ROOT/path).resolve();raw=source.read_text()
-            if raw.count(before)!=1:raise ValueError('mutation site changed: '+name)
-            replacement=output/(name+'.go');replacement.write_text(raw.replace(before,after))
-            replacements={str(source):str(replacement)}
-            if name=='empty-camera-label':
-                helper=ROOT/'go/internal/agent/containerd/helpers.go'
-                original=helper.read_text()
-                if original.count('v = "present=true"')!=1:raise ValueError('container marker site changed')
-                changed=output/'empty-camera-label-helpers.go'
-                changed.write_text(original.replace('v = "present=true"','v = ""'))
-                replacements[str(helper)]=str(changed)
-            overlay=output/(name+'.json');overlay.write_text(json.dumps({'Replace':replacements}))
+        mutation_command = subprocess.run(
+            [
+                str(admission_cli), 'go2-replay-mutations', '--repository', str(ROOT),
+                '--output', str(output),
+            ],
+            cwd=ROOT, env=env, check=False, capture_output=True, text=True, timeout=120
+        )
+        if mutation_command.returncode:
+            raise ValueError('Swift mutation preparation failed: '+mutation_command.stderr.strip())
+        mutations=json.loads(mutation_command.stdout)
+        for mutation in mutations:
+            name=mutation['name']
+            overlay=output/(name+'.json')
             command(['env','CGO_ENABLED=0','go','test','-tags','regression_go2_h264','-overlay',str(overlay),'-c','./go/internal/agent/containerd','-o',str(output/(name+'.test'))],600)
         evidence['binary_sha256']={path.name:sha(path.read_bytes()) for path in output.glob('*.test')}
-        source_files=['.github/scripts/test-go2-recorded-replay.py','.github/scripts/test-go2-h264-loopback.sh','.github/scripts/run-go2-recorded-kernel.sh','.github/scripts/run-owned-media-test.py','.github/scripts/go2_record_cdr_test.py','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SwiftE2ETestingCLI.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2OwnedCommand.swift','swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2OwnedCommandTests.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordingArchiveCommand.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordingArchiveContract.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2CameraRehearsalPlan.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayAdmission.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayAdmissionCommand.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayCameraCleanup.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2CameraCleanupCommand.swift','swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayAdmissionTests.swift','swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2CameraCleanupTests.swift','go/internal/testfixture/go2video/admission.go','go/internal/testfixture/go2video/recorded.go','go/internal/agent/containerd/go2_h264_loopback_linux_test.go','go/internal/agent/services/go2_h264_capture_linux_test.go','go/internal/agent/containerd/helpers.go',*(row[1] for row in mutations)]
+        source_files = [
+            '.github/scripts/test-go2-recorded-replay.py',
+            '.github/scripts/test-go2-h264-loopback.sh',
+            '.github/scripts/run-go2-recorded-kernel.sh',
+            '.github/scripts/run-owned-media-test.py',
+            '.github/scripts/go2_record_cdr_test.py',
+            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SwiftE2ETestingCLI.swift',
+            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2OwnedCommand.swift',
+            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayMutationsCommand.swift',
+            'swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2OwnedCommandTests.swift',
+            'swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayMutationsTests.swift',
+            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordingArchiveCommand.swift',
+            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordingArchiveContract.swift',
+            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2CameraRehearsalPlan.swift',
+            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayAdmission.swift',
+            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayAdmissionCommand.swift',
+            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayCameraCleanup.swift',
+            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2CameraCleanupCommand.swift',
+            'swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayAdmissionTests.swift',
+            'swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2CameraCleanupTests.swift',
+            'go/internal/testfixture/go2video/admission.go',
+            'go/internal/testfixture/go2video/recorded.go',
+            'go/internal/agent/containerd/go2_h264_loopback_linux_test.go',
+            'go/internal/agent/services/go2_h264_capture_linux_test.go',
+        ]
+        source_files.extend(
+            path for mutation in mutations for path in mutation['source_paths']
+        )
         evidence['source_hashes']={path:sha((ROOT/path).read_bytes()) for path in source_files}
         host_pid_namespace=os.readlink('/proc/self/ns/pid')
-        for name,expected in [('normal',None),*((row[0],row[4]) for row in mutations)]:
+        for replay_case in [{'name':'normal'},*mutations]:
+            name=replay_case['name']
+            expected=replay_case.get('expected_error')
             label='ci-go2-'+uuid.uuid4().hex[:12]
             if Path('/dev/video128').exists() or Path('/dev/video128').is_symlink():raise ValueError('reserved camera was occupied before replay')
             verify_prepared()
