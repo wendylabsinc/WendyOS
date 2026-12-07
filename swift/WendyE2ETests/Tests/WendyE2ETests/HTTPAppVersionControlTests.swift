@@ -116,5 +116,32 @@
             #expect(try Data(contentsOf: peer) == old)
             try await cli.end()
         }
+
+        @Test func stagedRemoteProbePathDoesNotBypassUnsupportedTransport() async throws {
+            let remote = WendyE2EMachine(
+                id: "staged-cli",
+                name: "Staged CLI",
+                os: .linux,
+                tags: [.cli],
+                user: "fixture",
+                address: "fixture.invalid"
+            )
+            let session = try await WendyE2ESession.begin(for: remote)
+            #expect(
+                try HTTPAppFixture.tcpProbePath(
+                    session,
+                    stagedBinDirectory: "/private/staged tools"
+                ) == "/private/staged tools/swift-e2e-testing"
+            )
+            await #expect(throws: AppsFixtureFiles.Failure.unsupportedSession) {
+                try await HTTPAppFixture.checkTCP(
+                    session,
+                    .ready,
+                    host: "127.0.0.1",
+                    port: 49_382
+                )
+            }
+            try await session.end()
+        }
     }
 #endif

@@ -42,13 +42,17 @@ enum NetworkAppRuntime {
         guard condition else { throw fail(message) }
     }
 
+    private static func hasProcessIdentity(_ identity: [Int]) -> Bool {
+        identity.count == 2 && identity[0] > 1 && identity[1] > 0
+    }
+
     static func processIdentities(in text: String) throws -> [[Int]] {
         let receipt: TaskReceipt
         do { receipt = try JSONDecoder().decode(TaskReceipt.self, from: Data(text.utf8)) } catch {
             throw fail("invalid task receipt: \(error)")
         }
         let identities = [receipt.process, receipt.shim]
-        guard identities.allSatisfy({ $0.count == 2 && $0[0] > 1 && $0[1] > 0 }) else {
+        guard identities.allSatisfy(hasProcessIdentity) else {
             throw fail("invalid task process identity")
         }
         return identities
@@ -84,9 +88,17 @@ enum NetworkAppRuntime {
     }
 
     static func savedServices(in text: String) throws -> [String: SavedService] {
+        let services: [String: SavedService]
         do {
-            return try JSONDecoder().decode([String: SavedService].self, from: Data(text.utf8))
+            services = try JSONDecoder().decode(
+                [String: SavedService].self,
+                from: Data(text.utf8)
+            )
         } catch { throw fail("invalid saved network state: \(error)") }
+        guard services.values.allSatisfy({ hasProcessIdentity($0.process) }) else {
+            throw fail("invalid saved process identity")
+        }
+        return services
     }
 
     static func verifyHost(_ cli: WendyE2ESession, app: String) async throws {

@@ -60,6 +60,9 @@ struct NetworkAppRuntimeControlTests {
     @Test(arguments: [
         "not JSON",
         #"{"api":{"process":[42],"netns":55,"ip":"10.0.0.2","ifindex":8}}"#,
+        #"{"api":{"process":[42,100,200],"netns":55,"ip":"10.0.0.2","ifindex":8}}"#,
+        #"{"api":{"process":[1,100],"netns":55,"ip":"10.0.0.2","ifindex":8}}"#,
+        #"{"api":{"process":[42,0],"netns":55,"ip":"10.0.0.2","ifindex":8}}"#,
         #"{"api":{"process":[42,100],"netns":"55","ip":"10.0.0.2","ifindex":8}}"#,
     ])
     func `rejects malformed saved network state`(_ state: String) throws {
