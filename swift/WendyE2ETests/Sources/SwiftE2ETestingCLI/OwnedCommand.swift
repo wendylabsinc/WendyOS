@@ -27,16 +27,28 @@ struct OwnedCommand: AsyncParsableCommand {
     @Option(name: .long, help: "New file that receives merged command output.")
     var log: String
 
+    @Flag(name: .long, help: "Also stream merged output to stdout while recording it.")
+    var streamOutput = false
+
     @Argument(parsing: .remaining, help: "Command and arguments after --.")
     var command: [String]
 
     mutating func run() async throws {
-        let status = try await Self.execute(
-            command: command,
-            timeoutSeconds: timeout,
-            log: URL(fileURLWithPath: log),
-            timeoutMessage: timeoutMessage
-        )
+        let status: Int32
+        do {
+            status = try await Self.execute(
+                command: command,
+                timeoutSeconds: timeout,
+                log: URL(fileURLWithPath: log),
+                timeoutMessage: timeoutMessage,
+                streamOutput: streamOutput
+            )
+        } catch {
+            FileHandle.standardError.write(
+                Data("Owned command supervision failed: \(error)\n".utf8)
+            )
+            throw ExitCode(rawValue: 125)
+        }
         if status != 0 { throw ExitCode(rawValue: status) }
     }
 
@@ -45,6 +57,7 @@ struct OwnedCommand: AsyncParsableCommand {
         timeoutSeconds: Int,
         log: URL,
         timeoutMessage: String? = nil,
+        streamOutput: Bool = false,
         environment: [String: String]? = nil,
         maximumTimeoutSeconds: Int = 600
     ) async throws -> Int32 {
@@ -53,7 +66,11 @@ struct OwnedCommand: AsyncParsableCommand {
             ([log.path] + command).allSatisfy({ !$0.utf8.contains(0) })
         else { throw ValidationError("Invalid timeout, log path, or command.") }
 
-        let output = try OwnedCommandLog(url: log)
+        let output = try OwnedCommandLog(url: log, streamOutput: streamOutput)
+        guard Self.resolvesExecutable(command[0], environment: environment) else {
+            try await output.close()
+            return 125
+        }
         let signals = OwnedCommandSignals()
         #if os(Linux) || os(macOS)
             signal(SIGINT, SIG_IGN)
@@ -125,6 +142,31 @@ struct OwnedCommand: AsyncParsableCommand {
             throw error
         }
     }
+
+    private static func resolvesExecutable(
+        _ executable: String,
+        environment: [String: String]?
+    ) -> Bool {
+        let fileManager = FileManager.default
+        if executable.contains("/") {
+            return fileManager.isExecutableFile(atPath: executable)
+        }
+
+        let path: String
+        if let environment {
+            path = environment["PATH"] ?? "/bin:/usr/bin"
+        } else {
+            path = ProcessInfo.processInfo.environment["PATH"] ?? "/bin:/usr/bin"
+        }
+        return path.split(separator: ":", omittingEmptySubsequences: false).contains { directory in
+            let directoryPath = directory.isEmpty ? "." : String(directory)
+            return fileManager.isExecutableFile(
+                atPath: URL(fileURLWithPath: directoryPath)
+                    .appendingPathComponent(executable)
+                    .path
+            )
+        }
+    }
 }
 
 private actor OwnedCommandSignals {
@@ -144,21 +186,25 @@ private actor OwnedCommandSignals {
 
 private actor OwnedCommandLog {
     private let handle: FileHandle
+    private let streamOutput: Bool
 
-    init(url: URL) throws {
+    init(url: URL, streamOutput: Bool) throws {
         #if os(Linux) || os(macOS)
             let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
             guard descriptor >= 0 else {
                 throw WendyE2ELiveProcessError.systemCall(operation: "create-log", code: errno)
             }
             handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+            self.streamOutput = streamOutput
         #else
             throw WendyOwnedProcessError.unsupportedMachine
         #endif
     }
 
     func append(_ bytes: [UInt8]) throws {
-        try handle.write(contentsOf: Data(bytes))
+        let data = Data(bytes)
+        try handle.write(contentsOf: data)
+        if streamOutput { try FileHandle.standardOutput.write(contentsOf: data) }
     }
 
     func close() throws {

@@ -30,6 +30,30 @@ struct OwnedCommandTests {
     }
 
     @Test
+    func `maps launch failures to 125 while preserving a child's 126`() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let missingLog = directory.appendingPathComponent("missing.log")
+        let childLog = directory.appendingPathComponent("child.log")
+
+        let missingStatus = try await OwnedCommand.execute(
+            command: ["/definitely/missing/wendy-test-command"],
+            timeoutSeconds: 10,
+            log: missingLog
+        )
+        let childStatus = try await OwnedCommand.execute(
+            command: ["/bin/sh", "-c", "exit 126"],
+            timeoutSeconds: 10,
+            log: childLog
+        )
+
+        #expect(missingStatus == 125)
+        #expect(childStatus == 126)
+        #expect(try String(contentsOf: missingLog, encoding: .utf8).isEmpty)
+        #expect(try String(contentsOf: childLog, encoding: .utf8).isEmpty)
+    }
+
+    @Test
     func `passes the requested isolated environment and permits the replay deadline`() async throws
     {
         let directory = try makeTemporaryDirectory()
