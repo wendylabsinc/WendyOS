@@ -1077,8 +1077,10 @@ jobs:
           set -euo pipefail
           package="$GITHUB_WORKSPACE/swift/WendyE2ETests"
           swift build --package-path "$package" --product swift-e2e-testing
+          swift build --package-path "$package" --product wendy-e2e-process
           bin_path="$(swift build --package-path "$package" --show-bin-path)"
           test -x "$bin_path/swift-e2e-testing"
+          test -x "$bin_path/wendy-e2e-process"
           echo "WENDY_SWIFT_E2E_TESTING_BIN=$bin_path/swift-e2e-testing" >> "$GITHUB_ENV"
       - name: Verify V4L2 module provenance controls
         run: swift test --package-path swift/WendyE2ETests --filter V4L2ModuleProvenanceTests

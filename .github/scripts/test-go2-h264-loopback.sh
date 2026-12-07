@@ -36,7 +36,7 @@ export WENDY_GO2_DECODE_FIXTURE=1 WENDY_GO2_RECORDED_DECODE_FIXTURE=1
 run_owned() {
   local timeout="$1" log="$2" result=0
   shift 2
-  "$swift_cli" go2-owned-command --timeout "$timeout" --log "$log" -- "$@" || result=$?
+  "$swift_cli" owned-command --timeout "$timeout" --log "$log" -- "$@" || result=$?
   cat "$log" || return 125
   return "$result"
 }
@@ -71,7 +71,7 @@ run_kernel() {
   label="ci-go2-${label_uuid//-/}"
   label="${label:0:19}"
   [[ ! -e /dev/video128 && ! -L /dev/video128 ]] || return 2
-  "$swift_cli" go2-owned-command --timeout 90 \
+  "$swift_cli" owned-command --timeout 90 \
     --log "$output/kernel-${label#ci-go2-}.log" -- \
     sudo -n env PATH="$PATH" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted WENDY_GO2_CAMERA_LABEL="$label" \
     unshare --mount --pid --fork --kill-child=KILL --mount-proc \

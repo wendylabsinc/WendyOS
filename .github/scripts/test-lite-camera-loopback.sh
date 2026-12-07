@@ -57,7 +57,7 @@ done
 
 run_fixture() {
   local log="$2" result=0
-  "$WENDY_SWIFT_E2E_TESTING_BIN" go2-owned-command --timeout 45 --log "$log" -- \
+  "$WENDY_SWIFT_E2E_TESTING_BIN" owned-command --timeout 45 --log "$log" -- \
     sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
     WENDY_LITE_CAMERA_LOOPBACK=1 WENDY_TEST_LITE_CAMERA_LABEL="$camera_label" \
     "$1" -test.run "^${test_name}$" -test.v -test.count=1 -test.timeout=0 || result=$?
