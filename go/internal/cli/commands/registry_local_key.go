@@ -3,12 +3,15 @@ package commands
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
+	"sync/atomic"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/localkey"
+	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
 // registryDialerFor is how the CLI reaches the device registry when it is not
@@ -23,10 +26,27 @@ func registryDialerFor(conn *grpcclient.AgentConnection) (func(context.Context, 
 	if err != nil {
 		return nil, err
 	}
+	var keylessHTTP atomic.Bool
 	return func(ctx context.Context, port int) (net.Conn, error) {
-		return tlsDialerWith(cfg, func(ctx context.Context) (net.Conn, error) {
+		dial := func(ctx context.Context) (net.Conn, error) {
 			return deviceLinkDialFn(ctx, net.JoinHostPort(conn.Host, strconv.Itoa(port)))
-		})(ctx)
+		}
+		if keylessHTTP.Load() {
+			return dial(ctx)
+		}
+		tlsConn, err := tlsDialerWith(cfg, dial)(ctx)
+		var plainReply tls.RecordHeaderError
+		if err == nil || !errors.As(err, &plainReply) {
+			return tlsConn, err
+		}
+		// Older agents serve their registry only over plain HTTP while keyless
+		// apps are on. Use it only when the verified connection says they are.
+		access, accessErr := agentpbv2.NewWendyAccessServiceClient(conn.Conn).GetAccess(ctx, &agentpbv2.GetAccessRequest{})
+		if accessErr != nil || !access.GetKeylessApps() {
+			return nil, err
+		}
+		keylessHTTP.Store(true)
+		return dial(ctx)
 	}, nil
 }
 
