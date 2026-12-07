@@ -4,15 +4,6 @@ import WendyE2ETesting
 
 @Suite(.serialized, .enabled(if: WendyE2EMachine.cli.isLocal && WendyE2EMachine.cli.os != .windows))
 struct AppsOCIFixtureTests {
-    private struct Layout {
-        let app: String
-        let root: String
-        let manifest: [String: Any]
-        let digest: String
-        let layer: String
-        let layerSize: Int64
-    }
-
     private enum ControlFailure: Error, Equatable { case invalidFixture, intendedBody }
 
     /// Share the actual ARM64 sample/tar/OCI control, including its independent
@@ -272,7 +263,7 @@ struct AppsOCIFixtureTests {
     func `cleans only its OCI entry and tolerates a retry after removal`() async throws {
         try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
             let owned = try await Self.makeLayout(cli)
-            var sibling: Layout?
+            var sibling: AppsOCIControlLayout?
             var primary: (any Error)?
             do {
                 let other = try await Self.makeLayout(cli)
@@ -368,7 +359,7 @@ struct AppsOCIFixtureTests {
         _ cli: WendyE2ESession,
         nested: Bool = false,
         architecture: String = "arm64"
-    ) async throws -> Layout {
+    ) async throws -> AppsOCIControlLayout {
         let app = "sh.wendy.e2e.oci-" + UUID().uuidString.lowercased()
         let root = "ocilayout/\(app)-linux_arm64"
         let source = URL(fileURLWithPath: AppsDeploymentFixture.observerPath)
@@ -468,7 +459,7 @@ struct AppsOCIFixtureTests {
             try writeIndex(cli, root: root, descriptors: [descriptor])
         }
         let manifestDigest = try #require(descriptor["digest"] as? String)
-        return Layout(
+        return AppsOCIControlLayout(
             app: app,
             root: root,
             manifest: manifest,
@@ -589,7 +580,7 @@ struct AppsOCIFixtureTests {
         try #require(absent, "Owned OCI cache entry must be absent after cleanup")
     }
 
-    private static func clean(_ cli: WendyE2ESession, layout: Layout) async throws {
+    private static func clean(_ cli: WendyE2ESession, layout: AppsOCIControlLayout) async throws {
         try await removeCacheEntry(cli, root: layout.root)
         _ = try await AppsSmallLayoutFixture.tool(
             cli,
@@ -598,4 +589,13 @@ struct AppsOCIFixtureTests {
             seconds: 180
         )
     }
+}
+
+private struct AppsOCIControlLayout {
+    let app: String
+    let root: String
+    let manifest: [String: Any]
+    let digest: String
+    let layer: String
+    let layerSize: Int64
 }
