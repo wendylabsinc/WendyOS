@@ -2882,9 +2882,11 @@
           "tests": [
             "go/internal/agent/mcusource/source_restart_fixture_test.go",
             "go/internal/agent/mcusource/source_restart_loopback_linux_test.go",
-            ".github/scripts/test-source-restart-loopback.sh"
+            ".github/scripts/test-sensorlink-audio-loopback.sh",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SourceRestartLoopbackCommand.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/SourceRestartLoopbackTests.swift"
           ],
-          "result": "Actual mTLS/WendyCom camera and microphone protocol fixture passes native race and isolated Linux execution. Hosted gate uses production RunPairing with a resolver changing source IP, actual v4l2loopback decoding and ALSA capture in both phases. Normal and stale-address control compile; actual combined kernel run remains pending."
+          "result": "Actual mTLS/WendyCom camera and microphone protocol fixture passes native race and isolated Linux execution. Hosted gate uses the Swift source-restart command to run production RunPairing with a resolver changing source IP, actual v4l2loopback decoding and ALSA capture in both phases. Normal and stale-address control compile; actual combined kernel run remains pending."
         },
         {
           "url": "https://github.com/wendylabsinc/WendyOS/actions/runs/43320329041/job/131539227305",

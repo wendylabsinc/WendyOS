@@ -106,6 +106,7 @@ daemon_launcher=
 daemon_directory=
 wendy_uid=
 wendy_gid=
+source_restart_label=
 cleanup() {
   result=$?
   trap - EXIT
@@ -141,6 +142,11 @@ cleanup() {
   if [[ -n "$daemon_directory" ]]; then
     # mktemp reserved this exact private subtree; logs remain in $output.
     run_root_bounded 5s rm -rf -- "$daemon_directory" || result=1
+  fi
+  if [[ -n "$source_restart_label" && -f "$output/source-restart-started" ]]; then
+    run_root_bounded 5s env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
+      "$WENDY_SWIFT_E2E_TESTING_BIN" lite-camera-cleanup \
+      --label "$source_restart_label:camera" || result=1
   fi
   if [[ "$loaded_module" == 1 ]]; then
     run_root_bounded 5s modprobe -r snd-aloop || result=1
@@ -280,5 +286,15 @@ grep -q 'Lite microphone did not deliver to its kernel playback writer' "$output
 grep -Eq 'kernel microphone (consumer did not record two seconds|did not preserve fresh authenticated PCM)' "$output/lite-no-pcm.log"
 
 # Reuse both owned modules before this script releases snd-aloop. The media
-# workflow retains v4l2loopback until its final always-run cleanup step.
-bash .github/scripts/test-source-restart-loopback.sh
+# workflow retains v4l2loopback until its final always-run cleanup step. Keep
+# the unique node label here so this exit trap can clean it after interruption.
+IFS= read -r source_restart_uuid < /proc/sys/kernel/random/uuid
+source_restart_uuid="${source_restart_uuid//-/}"
+source_restart_label="ci-lite-${source_restart_uuid:0:12}"
+"$WENDY_SWIFT_E2E_TESTING_BIN" source-restart-loopback \
+  --camera-label "$source_restart_label" --output-directory "$output"
+sudo -n env PATH="$PATH" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
+  WENDY_SOURCE_RESTART_LOOPBACK=1 \
+  WENDY_TEST_SOURCE_RESTART_LABEL="$source_restart_label" \
+  "$WENDY_SWIFT_E2E_TESTING_BIN" source-restart-loopback \
+  --camera-label "$source_restart_label" --output-directory "$output" --execute-tests
