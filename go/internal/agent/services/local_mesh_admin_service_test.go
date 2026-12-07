@@ -809,3 +809,84 @@ func TestLocalMeshRecoversUnreadableNANSchedule(t *testing.T) {
 		})
 	}
 }
+
+func TestCarrierEditsAcrossReupgrade(t *testing.T) {
+	for _, migrated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("migrated-%t", migrated), func(t *testing.T) {
+			dir := t.TempDir()
+			tenant, device := adminTenant(t), adminDevice(t)
+			svc := NewLocalMeshAdminService(nil, dir, func() (meshid.Tenant, meshid.Device) { return tenant, device })
+			ctx := ctxWithIdentity(t, userPrincipal(adminTenantID, "alice"))
+			legacy := filepath.Join(dir, "local-mesh.json")
+			if migrated {
+				if err := os.WriteFile(legacy, []byte(`{"ble":true,"ethernet":true}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Ethernet: proto.Bool(false), Limits: &pb.LocalMeshCarrierLimits{Ble: &pb.LocalMeshLinkLimits{Outgoing: proto.Uint32(2), Max: proto.Uint32(4)}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(svc.carrierPath)
+			if err != nil || strings.Contains(string(raw), "legacyBaseline") != migrated {
+				t.Fatalf("baseline: %s, %v", raw, err)
+			}
+			// The rolled-back operator disables BLE and enables NAN. Ethernet
+			// remains enabled in v1, so its independent v2 choice must survive.
+			if err := os.WriteFile(legacy, []byte(`{"ethernet":true,"nan":true,"infrastructureWifi":true}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			check := func(wantNAN bool) {
+				t.Helper()
+				cfg, err := localmesh.LoadTCPConfig(svc.carrierPath, device)
+				if err != nil || cfg == nil || cfg.BLE || cfg.Ethernet || cfg.NAN != wantNAN || cfg.Limits.Effective("ble").Total != 4 {
+					t.Fatalf("re-upgraded config %+v, %v", cfg, err)
+				}
+			}
+			check(true)
+			if _, err = svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Nan: proto.Bool(false)}); err != nil {
+				t.Fatal(err)
+			}
+			check(false)
+			if err := os.Remove(legacy); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(localmesh.DisabledCarrierConfigPath(legacy), []byte("disabled\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			check(false)
+			cfg, err := localmesh.LoadTCPConfig(svc.carrierPath, device)
+			if err != nil || cfg.HasCarrier() {
+				t.Fatalf("legacy all-off: %+v %v", cfg, err)
+			}
+		})
+	}
+}
+
+func TestCarrierLimitCompatibility(t *testing.T) {
+	tenant, device := adminTenant(t), adminDevice(t)
+	svc := NewLocalMeshAdminService(nil, t.TempDir(), func() (meshid.Tenant, meshid.Device) { return tenant, device })
+	ctx := ctxWithIdentity(t, userPrincipal(adminTenantID, "alice"))
+	if err := os.WriteFile(svc.carrierPath, []byte(`{"limits":{"future":["different format"],"ble":{"outgoing":2,"max":4}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
+	if err != nil || got.GetConfigured().GetLimits().GetBle().GetMax() != 4 {
+		t.Fatalf("saved limits: %v %v", got, err)
+	}
+	_, err = svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Limits: &pb.LocalMeshCarrierLimits{Ble: &pb.LocalMeshLinkLimits{Max: proto.Uint32(1)}}})
+	if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "outgoing=2, max=1") {
+		t.Fatalf("rejected pair: %v", err)
+	}
+}
+
+func TestCarrierUpgradeKeepsNANSchedule(t *testing.T) {
+	dir := t.TempDir()
+	if err := meshsharing.SaveNANSchedule(filepath.Join(dir, "local-mesh.json"), (*localmesh.NANSchedule)(nil).Effective()); err != nil {
+		t.Fatal(err)
+	}
+	schedule, err := localmesh.ReadNANSchedule(filepath.Join(dir, localmesh.CarrierConfigName))
+	if err != nil || schedule == nil {
+		t.Fatalf("upgraded schedule: %+v %v", schedule, err)
+	}
+}
