@@ -6,6 +6,33 @@ import Testing
 @Suite
 struct Go2ReplayCaseTests {
     @Test
+    func `kernel replay command uses the single Swift-owned process boundary`() {
+        let repository = URL(fileURLWithPath: "/repo", isDirectory: true)
+        let output = URL(fileURLWithPath: "/tmp/replay output", isDirectory: true)
+        let arguments = Go2ReplayCaseCommand.kernelArguments(
+            repository: repository,
+            output: output,
+            caseName: "normal",
+            cameraLabel: "ci-go2-abcdef012345",
+            admissionEnvironment: ["env", "PATH=/bin", "WENDY_SWIFT_E2E_TESTING_BIN=/cli"],
+            hostPIDNamespace: "pid:[4026531836]"
+        )
+
+        #expect(
+            arguments == [
+                "sudo", "-n", "env", "PATH=/bin", "WENDY_SWIFT_E2E_TESTING_BIN=/cli",
+                "WENDY_GO2_CAMERA_LABEL=ci-go2-abcdef012345",
+                "unshare", "--mount", "--pid", "--fork", "--kill-child=KILL", "--mount-proc",
+                "bash", "/repo/.github/scripts/run-go2-recorded-kernel.sh",
+                "/tmp/replay output/normal.test", "/tmp/replay output/capture.test",
+                "pid:[4026531836]",
+            ]
+        )
+        #expect(!arguments.contains("python3"))
+        #expect(!arguments.contains(where: { $0.hasSuffix("run-owned-media-test.py") }))
+    }
+
+    @Test
     func `checks admission runs the kernel drains the label and verifies the result in order`()
         async throws
     {
@@ -20,7 +47,7 @@ struct Go2ReplayCaseTests {
 
         #expect(receipt.caseName == "normal")
         #expect(receipt.cleanup == "owned namespace drained and exact-label node removed")
-        #expect(await recorder.commands.map(\.timeout) == [30, 30, 200, 120])
+        #expect(await recorder.commands.map(\.timeout) == [30, 30, 180, 120])
         #expect(await recorder.commands.count == 4)
         #expect(await recorder.cameraChecks == 1)
         #expect(await recorder.preparedChecks == 2)

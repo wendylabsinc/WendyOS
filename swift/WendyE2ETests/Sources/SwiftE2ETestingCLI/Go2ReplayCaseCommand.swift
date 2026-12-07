@@ -34,24 +34,18 @@ struct Go2ReplayCaseCommand: AsyncParsableCommand {
         let manifestHashValue = manifestSHA256
         let serialValue = confirmedRobotSerial
         let expectedErrorValue = expectedError
-        let guardian = root.appendingPathComponent(".github/scripts/run-owned-media-test.py")
-        let kernelScript = root.appendingPathComponent(
-            ".github/scripts/run-go2-recorded-kernel.sh"
-        )
         let admissionEnvironment = Self.admissionEnvironment(cli: cli, environment: environment)
         let hostPIDNamespace = try FileManager.default.destinationOfSymbolicLink(
             atPath: "/proc/self/ns/pid"
         )
-        let kernelArguments =
-            ["sudo", "-n"] + admissionEnvironment + [
-                "WENDY_GO2_CAMERA_LABEL=\(cameraLabel)",
-                "python3", guardian.path, "--timeout", "180", "--",
-                "unshare", "--mount", "--pid", "--fork", "--kill-child=KILL", "--mount-proc",
-                "bash", kernelScript.path,
-                outputRoot.appendingPathComponent("\(caseName).test").path,
-                outputRoot.appendingPathComponent("capture.test").path,
-                hostPIDNamespace,
-            ]
+        let kernelArguments = Self.kernelArguments(
+            repository: root,
+            output: outputRoot,
+            caseName: caseName,
+            cameraLabel: cameraLabel,
+            admissionEnvironment: admissionEnvironment,
+            hostPIDNamespace: hostPIDNamespace
+        )
         let cleanupArguments =
             ["sudo", "-n"] + admissionEnvironment + [
                 cli.path, "go2-camera-cleanup", "--label", cameraLabel,
@@ -125,6 +119,27 @@ struct Go2ReplayCaseCommand: AsyncParsableCommand {
                 errno
             )
         }
+    }
+
+    static func kernelArguments(
+        repository: URL,
+        output: URL,
+        caseName: String,
+        cameraLabel: String,
+        admissionEnvironment: [String],
+        hostPIDNamespace: String
+    ) -> [String] {
+        ["sudo", "-n"] + admissionEnvironment + [
+            "WENDY_GO2_CAMERA_LABEL=\(cameraLabel)",
+            "unshare", "--mount", "--pid", "--fork", "--kill-child=KILL", "--mount-proc",
+            "bash",
+            repository.appendingPathComponent(
+                ".github/scripts/run-go2-recorded-kernel.sh"
+            ).path,
+            output.appendingPathComponent("\(caseName).test").path,
+            output.appendingPathComponent("capture.test").path,
+            hostPIDNamespace,
+        ]
     }
 
     private static func admissionEnvironment(
@@ -274,7 +289,7 @@ struct Go2ReplayCaseWorkflow {
         state.cleanup = "namespace drain pending"
         try await operations.writeState(state)
 
-        let (kernelStatus, kernelLog) = try await run(input.kernelArguments, timeout: 200)
+        let (kernelStatus, kernelLog) = try await run(input.kernelArguments, timeout: 180)
         state.log = kernelLog.path
         guard kernelStatus < 124 else {
             state.cleanup = "namespace drain uncertain; retained owned node \(input.cameraLabel)"
