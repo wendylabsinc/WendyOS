@@ -29,6 +29,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
 const (
@@ -58,6 +59,13 @@ type prImageDevice struct {
 	// SHA-256 of the uploaded agent that runs; empty for the image's own.
 	agent   string
 	uploads []string
+	// The device's driver service; nil serves one with no add-ons.
+	drivers agentpbv2.WendyDriverServiceClient
+	// onUpdate runs as UpdateOS starts, before the device takes the image.
+	onUpdate func()
+	// staleDeviceType is what the image's own agent reports until an agent is
+	// uploaded, like an older agent that reports the machine name.
+	staleDeviceType string
 	// The uploaded agent is still on trial.
 	onTrial bool
 	// The supervisor re-checks the agent the device runs, as after an OS update.
@@ -68,6 +76,9 @@ func (d *prImageDevice) GetAgentVersion(context.Context, *agentpb.GetAgentVersio
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	osVersion, deviceType := cmp.Or(d.osVersion, prImageOSVersion), cmp.Or(d.deviceType, "raspberry-pi-5")
+	if d.staleDeviceType != "" && d.agent == "" && len(d.uploads) == 0 {
+		deviceType = d.staleDeviceType
+	}
 	agent := prImageAgent
 	if d.agent == "" {
 		agent = cmp.Or(d.agentVersion, prImageAgent)
@@ -114,6 +125,9 @@ func (d *prImageDevice) GetOSUpdateStatus(context.Context, *agentpb.GetOSUpdateS
 }
 
 func (d *prImageDevice) UpdateOS(_ *agentpb.UpdateOSRequest, stream grpc.ServerStreamingServer[agentpb.UpdateOSResponse]) error {
+	if d.onUpdate != nil {
+		d.onUpdate()
+	}
 	d.mu.Lock()
 	d.updated, d.agent = true, ""
 	d.mu.Unlock()
@@ -208,9 +222,13 @@ func runPRUpdate(t *testing.T, device *prImageDevice, newCmd func() *cobra.Comma
 				if err != nil {
 					return nil, err
 				}
+				var drivers agentpbv2.WendyDriverServiceClient = &osReconnectDriverClient{}
+				if device.drivers != nil {
+					drivers = device.drivers
+				}
 				return &grpcclient.AgentConnection{
 					Conn: cc, AgentService: agentpb.NewWendyAgentServiceClient(cc),
-					DriverService: &osReconnectDriverClient{}, Reconnect: connect, OperatorMeshTarget: mesh,
+					DriverService: drivers, Reconnect: connect, OperatorMeshTarget: mesh,
 				}, nil
 			}
 

@@ -109,11 +109,14 @@ place, but the kernel runs the old module until you reboot.
 ## Updating across an OS update
 
 An OS update that changes the kernel would leave every add-on unable to load. So
-`wendy os update` runs a pre-flight: for each installed add-on it looks up the rebuild
-published for the target version and **stages** it — stored in the new kernel's bucket,
-not applied — so the add-on merges on the first boot of the new slot.
+`wendy os update` and `wendy device update` run a pre-flight: for each installed add-on
+they look up the rebuild published for the target version and **stage** it — stored in
+the new kernel's bucket, not applied — so the add-on merges on the first boot of the new
+slot. For a published release, the device also stages any rebuild still missing once it
+has written the new slot, so updates from the MCP `os_update` tool or the macOS app keep
+their add-ons too; it reports an add-on it could not stage but does not stop the update.
 
-If an add-on cannot be staged, the update stops rather than quietly proceeding:
+If an add-on cannot be staged, both commands stop rather than quietly proceeding:
 
 ```
 ⚠ 1 driver add-on will not be in place after this update:
@@ -121,8 +124,8 @@ If an add-on cannot be staged, the update stops rather than quietly proceeding:
 ✗ aborted: the device would update without wendyos-hello (re-run with --no-drivers to update anyway)
 ```
 
-Interactively this is a prompt; non-interactively it exits non-zero, so it cannot be
-missed in a script. It blocks on every way of failing — no rebuild published, the
+Interactively this is a prompt; non-interactively, or with `wendy device update --yes`,
+it exits non-zero, so it cannot be missed in a script. It blocks on every way of failing — no rebuild published, the
 manifest unreachable, the download or signature check failing, or the installed set
 being unreadable. `--no-drivers` is the documented way to say you accept the risk.
 

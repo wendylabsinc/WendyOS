@@ -2289,11 +2289,13 @@ type osUpdateOutcome struct {
 // and any failure to re-read or look up an automatic OS update is reported but
 // non-fatal. An explicit --artifact-url or --pr is different: failure before
 // the OS install is an error, so the command cannot claim agent-only success
-// when the requested OS artifact was never applied. The returned outcome
+// when the requested OS artifact was never applied. Either way, a driver add-on
+// that cannot be staged stops the OS step with an error unless noDrivers, as
+// in `os update`. The returned outcome
 // reports whether an OTA was applied and whether the device came back online.
 // With reapplyBinary the caller checks the installed build once the --binary
 // agent is back, and a nightly or PR image stays on the stable channel.
-func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentVersionResponse, priorConn *grpcclient.AgentConnection, nightly, assumeYes bool, artifactURLOverride string, prNumber int, reapplyBinary bool) (osUpdateOutcome, error) {
+func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentVersionResponse, priorConn *grpcclient.AgentConnection, nightly, assumeYes bool, artifactURLOverride string, prNumber int, reapplyBinary, noDrivers bool) (osUpdateOutcome, error) {
 	explicitOS := artifactURLOverride != "" || prNumber > 0
 	if preUpdateVersion == nil {
 		if explicitOS {
@@ -2340,6 +2342,11 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	var otaURL string
 	var wantBuild osBuild
 	var backToRelease bool
+	// What the driver pre-flight needs; an explicit artifact has a target
+	// version only when it is a published one.
+	deviceType := preUpdateVersion.GetDeviceType()
+	var targetVersion string
+	driverPR := prNumber
 	if artifactURLOverride != "" {
 		// Explicit artifact: apply it as-is, no manifest lookup or version
 		// comparison (mirrors `os update --artifact-url`). Still refuse a
@@ -2357,6 +2364,14 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 			}
 		}
 		otaURL = artifactURLOverride
+		if !noDrivers {
+			// The manifest is keyed by the device type the just-installed agent
+			// reports; an older agent may have reported another.
+			if v, err := conn.AgentService.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{}); err == nil && v.GetDeviceType() != "" {
+				deviceType = v.GetDeviceType()
+			}
+			targetVersion, driverPR = releaseOfArtifact(ctx, deviceType, artifactURLOverride)
+		}
 	} else {
 		// Re-read the version from the just-installed agent: its reported
 		// device_type is the value that must match the OTA manifest key, and a
@@ -2370,7 +2385,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 			return osUpdateOutcome{}, nil
 		}
 
-		deviceType := versionResp.GetDeviceType()
+		deviceType = versionResp.GetDeviceType()
 		if deviceType == "" {
 			if prNumber > 0 {
 				return osUpdateOutcome{}, fmt.Errorf("device did not report a device type; cannot resolve the PR %d OS image", prNumber)
@@ -2446,7 +2461,21 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 			}
 		}
 		otaURL = u
+		targetVersion = latestVer
 		wantBuild = osBuild{label: installedOSBuild(prNumber, latestVer), commit: commit}
+	}
+
+	// Last point before the device downloads the image, as in `os update`.
+	pf := warnDriverAddonsBeforeUpdate(ctx, conn, deviceType, targetVersion, "", driverPR, !noDrivers)
+	if !noDrivers && pf.blocking() {
+		// --yes promises no prompts, so it stops where a terminal would ask.
+		if err := confirmDriverPreflight(pf, isInteractiveTerminal() && !assumeYes); err != nil {
+			if errors.Is(err, ErrUserCancelled) {
+				fmt.Println("Skipping OS update.")
+				return osUpdateOutcome{}, nil
+			}
+			return osUpdateOutcome{}, err
+		}
 	}
 
 	if osUpdateThroughCloud(ctx, conn) {
@@ -2583,6 +2612,7 @@ func newDeviceUpdateCmd() *cobra.Command {
 	var assumeYes bool
 	var artifactURL string
 	var prNumber int
+	var noDrivers bool
 
 	cmd := &cobra.Command{
 		Use:   "update",
@@ -2593,6 +2623,7 @@ func newDeviceUpdateCmd() *cobra.Command {
 			"--nightly selects the nightly channel for both the agent and the OS. " +
 			"--artifact-url applies a specific OS update artifact instead of the manifest's latest; this works over the cloud tunnel (the device downloads the artifact directly from the URL). " +
 			"--pr N applies the OS image built by wendyos-builder PR #N instead of the manifest's latest — an unhardened debug build for testing PRs on hardware; it also works over the cloud tunnel. --pr cannot be combined with --artifact-url or an explicit --json. " +
+			"Before applying, installed driver add-ons are staged for the new kernel; --no-drivers updates even if one cannot be. " +
 			"macOS agents receive the signed app-bundle zip (wendy-agent-macos-<arch>.zip) instead of a Linux binary; --binary accepts one of those zips for dev pushes to a Mac agent.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := robotAgentMaintenanceContext(cmd.Context())
@@ -2860,7 +2891,7 @@ func newDeviceUpdateCmd() *cobra.Command {
 				// !isWendyOSUpdateTarget gate rejects a non-"WendyOS-" os_version
 				// and empty device_type before any reconnect/network call, so
 				// `device update` on a Mac only ever updates the agent binary.
-				outcome, err = maybeCheckOSUpdateFn(ctx, preUpdateVersion, conn, nightly, assumeYes, artifactURL, prNumber, binaryPath != "")
+				outcome, err = maybeCheckOSUpdateFn(ctx, preUpdateVersion, conn, nightly, assumeYes, artifactURL, prNumber, binaryPath != "", noDrivers)
 				if err != nil {
 					return err
 				}
@@ -2905,6 +2936,8 @@ func newDeviceUpdateCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&assumeYes, "yes", "y", false, "Apply an available OS update without prompting")
 	cmd.Flags().StringVar(&artifactURL, "artifact-url", "", "Apply this OS update artifact URL instead of the manifest's latest")
 	cmd.Flags().IntVar(&prNumber, "pr", 0, "OTA-update the OS to the image built by wendyos-builder PR #N (debug build; mutually exclusive with --artifact-url and an explicit --json)")
+	cmd.Flags().BoolVar(&noDrivers, "no-drivers", false,
+		"Update the OS even if driver add-ons cannot be staged for the target kernel; skips this command's staging and its confirmation")
 
 	return cmd
 }
