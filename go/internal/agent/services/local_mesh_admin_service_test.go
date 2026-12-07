@@ -341,7 +341,7 @@ func TestLocalMeshAdminCanDisableLastCarrierWithoutTCPConfig(t *testing.T) {
 	if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Ethernet: proto.Bool(true), InfrastructureWifi: proto.Bool(true)}); err != nil {
 		t.Fatal(err)
 	}
-	disableOtherCarriers := &pb.ConfigureLocalMeshRequest{Nan: proto.Bool(false), Ble: proto.Bool(false), Ethernet: proto.Bool(false), LiteUsb: proto.Bool(false)}
+	disableOtherCarriers := &pb.ConfigureLocalMeshRequest{Nan: proto.Bool(false), Ble: proto.Bool(false), Ethernet: proto.Bool(false)}
 	if _, err := svc.ConfigureLocalMesh(ctx, disableOtherCarriers); err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +364,7 @@ func TestLocalMeshAdminCanDisableLastCarrierWithoutTCPConfig(t *testing.T) {
 	clean := NewLocalMeshAdminService(nil, dir, func() (meshid.Tenant, meshid.Device) { return tenant, device })
 	got, err := clean.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
 	cfg := got.GetConfigured()
-	if err != nil || !cfg.GetParticipate() || cfg.GetEthernet() || cfg.GetInfrastructureWifi() || cfg.GetNan() || cfg.GetBle() || cfg.LiteUsb == nil || cfg.GetLiteUsb() ||
+	if err != nil || !cfg.GetParticipate() || cfg.GetEthernet() || cfg.GetInfrastructureWifi() || cfg.GetNan() || cfg.GetBle() || cfg.LiteUsb != nil ||
 		got.GetState() != "waiting" || !strings.Contains(got.GetDetail(), "All carriers are disabled.") {
 		t.Fatalf("saved override fell back to default carriers: %+v %v", got, err)
 	}
@@ -372,39 +372,8 @@ func TestLocalMeshAdminCanDisableLastCarrierWithoutTCPConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	carriers, err = localmesh.LoadTCPConfig(path, device)
-	if err != nil || carriers == nil || !carriers.Ethernet || carriers.NAN || carriers.BLE || carriers.InfrastructureWiFi || carriers.LiteUSBEnabled() {
+	if err != nil || carriers == nil || !carriers.Ethernet || carriers.NAN || carriers.BLE || carriers.InfrastructureWiFi {
 		t.Fatalf("new config did not replace the all-off selection: %+v %v", carriers, err)
-	}
-}
-
-func TestLocalMeshLiteUSBPolicy(t *testing.T) {
-	dir := t.TempDir()
-	tenant, device := adminTenant(t), adminDevice(t)
-	newService := func() *LocalMeshAdminService {
-		return NewLocalMeshAdminService(nil, dir, func() (meshid.Tenant, meshid.Device) { return tenant, device })
-	}
-	ctx := ctxWithIdentity(t, userPrincipal(adminTenantID, "alice"))
-	svc := newService()
-	state, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
-	if err != nil || !state.GetConfigured().GetLiteUsb() {
-		t.Fatalf("fresh USB default: %v, %v", state, err)
-	}
-	state, err = svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{LiteUsb: proto.Bool(false)})
-	if err != nil || state.GetConfigured().LiteUsb == nil || state.GetConfigured().GetLiteUsb() {
-		t.Fatalf("disable USB: %v, %v", state, err)
-	}
-	svc = newService()
-	state, err = svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Ble: proto.Bool(false)})
-	if err != nil || state.GetConfigured().LiteUsb == nil || state.GetConfigured().GetLiteUsb() || !state.GetConfigured().GetEthernet() {
-		t.Fatalf("USB choice after restart and unrelated update: %v, %v", state, err)
-	}
-	state, err = svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{LiteUsb: proto.Bool(true), Ethernet: proto.Bool(false), InfrastructureWifi: proto.Bool(false), Nan: proto.Bool(false)})
-	if err != nil || !state.GetConfigured().GetLiteUsb() {
-		t.Fatalf("enable USB as the sole carrier: %v, %v", state, err)
-	}
-	carriers, err := localmesh.LoadTCPConfig(filepath.Join(dir, localmesh.CarrierConfigName), device)
-	if err != nil || !carriers.HasCarrier() || !carriers.LiteUSBEnabled() || carriers.BLE || carriers.NAN || carriers.Ethernet || carriers.InfrastructureWiFi {
-		t.Fatalf("USB-only runtime config: %v, %v", carriers, err)
 	}
 }
 
@@ -558,7 +527,6 @@ func TestLocalMeshStatusShowsEachCarrier(t *testing.T) {
 		return LocalMeshRuntimeStatus{Available: true, State: "degraded", Carriers: map[string]string{
 			localmesh.CarrierEthernet:           "ok (eth0)",
 			localmesh.CarrierInfrastructureWiFi: "fault (bind failed)",
-			localmesh.CarrierLiteUSB:            "waiting for relay",
 			"ble":                               "no hardware",
 			"nan":                               "ok",
 		}}
@@ -567,7 +535,7 @@ func TestLocalMeshStatusShowsEachCarrier(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
-	detail := "Carriers: Ethernet: ok (eth0); Infrastructure Wi-Fi: fault (bind failed); Bluetooth: no hardware; Wi-Fi Aware: disabled; Lite USB: waiting for relay."
+	detail := "Carriers: Ethernet: ok (eth0); Infrastructure Wi-Fi: fault (bind failed); Bluetooth: no hardware; Wi-Fi Aware: disabled."
 	if err != nil || got.GetDetail() != detail {
 		t.Fatalf("expected %q, got %q, %v", detail, got.GetDetail(), err)
 	}
@@ -613,7 +581,7 @@ func TestLocalMeshJoinDoesNotPublishParticipationWhenCarrierSaveFails(t *testing
 	if err := meshsharing.SaveConfig(svc.sharingPath, meshsharing.Config{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := meshsharing.SaveCarrierConfig(svc.carrierPath, device, localmesh.TCPConfig{Ethernet: true, LiteUSB: proto.Bool(true)}); err != nil {
+	if err := meshsharing.SaveCarrierConfig(svc.carrierPath, device, localmesh.TCPConfig{Ethernet: true}); err != nil {
 		t.Fatal(err)
 	}
 	// The active document is readable, but writing the all-off override
@@ -621,12 +589,12 @@ func TestLocalMeshJoinDoesNotPublishParticipationWhenCarrierSaveFails(t *testing
 	if err := os.Mkdir(localmesh.DisabledCarrierConfigPath(svc.carrierPath), 0700); err != nil {
 		t.Fatal(err)
 	}
-	_, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Participate: proto.Bool(true), Ethernet: proto.Bool(false), LiteUsb: proto.Bool(false)})
+	_, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Participate: proto.Bool(true), Ethernet: proto.Bool(false)})
 	if status.Code(err) != codes.Internal {
 		t.Fatalf("carrier write should fail: %v", err)
 	}
 	got, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
-	if err != nil || got.GetConfigured().GetParticipate() || !got.GetConfigured().GetEthernet() || !got.GetConfigured().GetLiteUsb() {
+	if err != nil || got.GetConfigured().GetParticipate() || !got.GetConfigured().GetEthernet() {
 		t.Fatalf("failed join changed saved policy: %+v %v", got, err)
 	}
 }
@@ -723,13 +691,13 @@ func TestCarrierUpgradeAndRollback(t *testing.T) {
 			if err != nil || status.GetConfigured().GetLiteUsb() || status.GetConfigured().GetEthernet() == disabled {
 				t.Fatalf("upgraded: %v %v", status, err)
 			}
-			for _, usb := range []bool{true, false, true} {
-				_, err = svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{LiteUsb: proto.Bool(usb), Ethernet: proto.Bool(false)})
+			for _, ble := range []bool{true, false, true} {
+				_, err = svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Ble: proto.Bool(ble), Ethernet: proto.Bool(false)})
 				if err != nil {
 					t.Fatal(err)
 				}
 				cfg, err := localmesh.LoadTCPConfig(svc.carrierPath, device)
-				if err != nil || cfg.LiteUSBEnabled() != usb || cfg != nil && cfg.Ethernet {
+				if err != nil || (cfg != nil && cfg.BLE) != ble || cfg != nil && cfg.Ethernet {
 					t.Fatalf("v2 config or disabled marker did not take precedence: %v %v", cfg, err)
 				}
 				got, err := os.ReadFile(legacy)

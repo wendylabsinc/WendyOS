@@ -50,7 +50,7 @@ func configureLiteNet(cmd *cobra.Command, target *SelectedDevice) error {
 	if !ok {
 		return fmt.Errorf("selected provider does not support Wendy Net settings")
 	}
-	for _, name := range []string{"roam", "share-uplink", "lite-usb", "tcp-outgoing-links", "tcp-max-links"} {
+	for _, name := range []string{"roam", "share-uplink", "tcp-outgoing-links", "tcp-max-links"} {
 		if cmd.Flags().Changed(name) {
 			return fmt.Errorf("--%s is not supported by Wendy Lite", name)
 		}

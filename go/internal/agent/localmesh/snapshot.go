@@ -53,7 +53,6 @@ type PeerLink struct {
 // LAN carrier labels. App QUIC startup relies on these exact values through
 // PeerLink.DirectLAN, so the LAN classifiers and carrierName share them.
 const (
-	CarrierLiteUSB            = "lite-usb"
 	CarrierEthernet           = "ethernet"
 	CarrierInfrastructureWiFi = "infrastructure-wifi"
 )

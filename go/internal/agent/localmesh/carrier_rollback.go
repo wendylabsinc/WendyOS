@@ -107,9 +107,6 @@ func reconcileLegacyCarriers(data, legacy []byte) ([]byte, error) {
 			return nil, err
 		}
 	}
-	if current.Disabled {
-		delete(doc, "liteUSB")
-	}
 	doc["legacyBaseline"], err = json.Marshal(current)
 	if err != nil {
 		return nil, err

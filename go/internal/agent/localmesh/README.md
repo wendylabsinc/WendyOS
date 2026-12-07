@@ -12,10 +12,11 @@ It does not open a catalogue connection to every remote device.
 ## Explicit links and activation
 
 Enrolled Linux agents enable Ethernet, infrastructure Wi-Fi, Bluetooth,
-Wi-Fi Aware and Lite USB discovery on fresh installations. The Agent reads
-`local-mesh-v2.json` and its all-off marker (`.disabled`) before checking
-`local-mesh.json` and its marker. A saved configuration must explicitly enable
-Lite USB discovery. In the agent configuration directory
+and Wi-Fi Aware on fresh installations. The Agent saves carrier settings in
+`local-mesh-v2.json`. When upgrading from `local-mesh.json`, it keeps a
+baseline of legacy settings so edits made during a rollback take effect on
+re-upgrade. The legacy file and its all-off marker remain readable by the
+older Agent. In the agent configuration directory
 (`/etc/wendy-agent` by default), both files must be regular and belong to the
 agent's effective user (root for the system service). The directory must have
 the same owner. Group and other write permissions are forbidden, and reads are

@@ -75,7 +75,6 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 	configure.Flags().String("ble-mode", "", "BLE radio profile: off, normal, coded-s2 or coded-s8 (Lite profile changes restart the device)")
 	configure.Flags().Bool("ethernet", false, "Discover local net peers over Ethernet")
 	configure.Flags().Bool("infrastructure-wifi", false, "Discover local net peers over infrastructure Wi-Fi")
-	configure.Flags().Bool("lite-usb", false, "WendyOS: discover attached Wendy Lite relays over USB (enabled on fresh installations)")
 	configure.Flags().Bool("espnow", false, "Lite: connect over ESP-NOW. Supported multi-carrier boards enable it by default. The constrained C6 starts with Wi-Fi.")
 	configure.Flags().Uint32("espnow-channel", 0, "Lite: ESP-NOW 2.4 GHz channel")
 	configure.Flags().String("espnow-rate", "", "Lite: preferred ESP-NOW unicast rate in Mbit/s (default, 1, 2, 6, 12, 24)")
@@ -91,7 +90,7 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 		limitsChanged := hasMeshLimitFlags(cmd)
 		nanScheduleChanged := nanBandChanged(cmd, nanLowBandFlag) || nanBandChanged(cmd, nanHighBandFlag)
 		changed := limitsChanged || nanScheduleChanged
-		for _, name := range append([]string{"participate", "roam", "share-uplink", "nan", "ble", "ble-mode", "ethernet", "infrastructure-wifi", "lite-usb"}, liteNetOnlyFlags...) {
+		for _, name := range append([]string{"participate", "roam", "share-uplink", "nan", "ble", "ble-mode", "ethernet", "infrastructure-wifi"}, liteNetOnlyFlags...) {
 			changed = changed || cmd.Flags().Changed(name)
 		}
 		interactive := !changed && !jsonOutput && isInteractiveTerminal()
@@ -129,13 +128,10 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 			return fmt.Errorf("Wendy Net settings require a WendyOS agent")
 		}
 		client := pb.NewWendyLocalMeshAdminServiceClient(target.Agent.Conn)
-		if nanScheduleChanged || limitsChanged || cmd.Flags().Changed("lite-usb") {
+		if nanScheduleChanged || limitsChanged {
 			current, err := client.GetLocalMeshStatus(cmd.Context(), &pb.GetLocalMeshStatusRequest{})
 			if err != nil {
 				return err
-			}
-			if cmd.Flags().Changed("lite-usb") && (current.GetConfigured() == nil || current.GetConfigured().LiteUsb == nil) {
-				return fmt.Errorf("this agent does not support the Lite USB setting")
 			}
 			if limitsChanged && current.GetConfigured().GetLimits() == nil {
 				return fmt.Errorf("this agent does not support per-carrier link limits")
@@ -399,7 +395,7 @@ func localMeshRequest(cmd *cobra.Command) (*pb.ConfigureLocalMeshRequest, error)
 	for _, field := range []struct {
 		name string
 		dest **bool
-	}{{"participate", &req.Participate}, {"roam", &req.Roam}, {"share-uplink", &req.ShareUplink}, {"nan", &req.Nan}, {"ble", &req.Ble}, {"ethernet", &req.Ethernet}, {"infrastructure-wifi", &req.InfrastructureWifi}, {"lite-usb", &req.LiteUsb}} {
+	}{{"participate", &req.Participate}, {"roam", &req.Roam}, {"share-uplink", &req.ShareUplink}, {"nan", &req.Nan}, {"ble", &req.Ble}, {"ethernet", &req.Ethernet}, {"infrastructure-wifi", &req.InfrastructureWifi}} {
 		if cmd.Flags().Changed(field.name) {
 			value, err := cmd.Flags().GetBool(field.name)
 			if err != nil {
@@ -422,7 +418,7 @@ func localMeshRequest(cmd *cobra.Command) (*pb.ConfigureLocalMeshRequest, error)
 	}
 	req.NanLowBand = nanBandRequest(cmd, nanLowBandFlag)
 	req.NanHighBand = nanBandRequest(cmd, nanHighBandFlag)
-	if req.LiteUsb == nil && req.Limits == nil && req.Participate == nil && req.Roam == nil && req.ShareUplink == nil && req.Nan == nil && req.Ble == nil && req.Ethernet == nil && req.InfrastructureWifi == nil && req.NanLowBand == nil && req.NanHighBand == nil {
+	if req.Limits == nil && req.Participate == nil && req.Roam == nil && req.ShareUplink == nil && req.Nan == nil && req.Ble == nil && req.Ethernet == nil && req.InfrastructureWifi == nil && req.NanLowBand == nil && req.NanHighBand == nil {
 		return nil, errNoLocalMeshSettings
 	}
 	return req, nil
@@ -471,9 +467,6 @@ func printLocalMeshStatus(cmd *cobra.Command, status *pb.LocalMeshStatus) error 
 		return err
 	}
 	configured := status.GetConfigured()
-	if configured != nil && configured.LiteUsb != nil {
-		cmd.Printf("Lite USB: %t\n", configured.GetLiteUsb())
-	}
 	var bands string
 	for _, band := range []struct {
 		label string

@@ -180,12 +180,11 @@ func savedIntent(sharing meshsharing.Config, carriers localmesh.TCPConfig) *pb.L
 			state, detail = "waiting", "All carriers are disabled."
 		}
 	}
-	liteUSB := carriers.LiteUSBEnabled()
 	return &pb.LocalMeshStatus{Configured: &pb.LocalMeshConfiguration{
 		Participate: sharing.Participate, Roam: sharing.Roam, ShareUplink: sharing.ShareUplink,
 		Nan: carriers.NAN, Ble: carriers.BLE, Ethernet: carriers.Ethernet, InfrastructureWifi: carriers.InfrastructureWiFi,
 		NanLowBand: configuredNANBand(schedule.LowBand), NanHighBand: configuredNANBand(schedule.HighBand),
-		LiteUsb: &liteUSB, Limits: reportedLimits(carriers.Limits), TcpListen: carriers.Listen, ConfiguredTcpPeers: uint32(len(carriers.Peers)),
+		Limits: reportedLimits(carriers.Limits), TcpListen: carriers.Listen, ConfiguredTcpPeers: uint32(len(carriers.Peers)),
 	}, State: state, Detail: detail}
 }
 
@@ -220,7 +219,6 @@ func describeCarriers(out *pb.LocalMeshStatus, carriers localmesh.TCPConfig, obs
 		{localmesh.CarrierInfrastructureWiFi, "Infrastructure Wi-Fi", carriers.InfrastructureWiFi},
 		{"ble", "Bluetooth", carriers.BLE},
 		{"nan", "Wi-Fi Aware", carriers.NAN},
-		{localmesh.CarrierLiteUSB, "Lite USB", carriers.LiteUSBEnabled()},
 		{"tcp", "TCP", carriers.Listen != "" || len(carriers.Peers) != 0},
 		{"tls", "TLS", carriers.TLSListen != ""},
 	} {
@@ -298,7 +296,7 @@ func (s *LocalMeshAdminService) ConfigureLocalMesh(ctx context.Context, req *pb.
 		req = &pb.ConfigureLocalMeshRequest{}
 	}
 	shareChanged := req.Participate != nil || req.Roam != nil || req.ShareUplink != nil
-	carrierChanged := req.Limits != nil || req.Nan != nil || req.Ble != nil || req.Ethernet != nil || req.InfrastructureWifi != nil || req.LiteUsb != nil
+	carrierChanged := req.Limits != nil || req.Nan != nil || req.Ble != nil || req.Ethernet != nil || req.InfrastructureWifi != nil
 	if !shareChanged && !carrierChanged && req.NanLowBand == nil && req.NanHighBand == nil {
 		return nil, status.Error(codes.InvalidArgument, "specify at least one wendy net setting")
 	}
@@ -336,9 +334,6 @@ func (s *LocalMeshAdminService) ConfigureLocalMesh(ctx context.Context, req *pb.
 	}
 	if req.InfrastructureWifi != nil {
 		carriers.InfrastructureWiFi = *req.InfrastructureWifi
-	}
-	if req.LiteUsb != nil {
-		carriers.LiteUSB = req.LiteUsb
 	}
 	if req.Limits != nil {
 		carriers.Limits, err = updateCarrierLimits(carriers.Limits, req.Limits)
@@ -394,7 +389,7 @@ func (s *LocalMeshAdminService) ConfigureLocalMesh(ctx context.Context, req *pb.
 		s.logger.Info("wendy net configuration saved", zap.String("actorTenant", actor.TenantUUID), zap.String("actorUser", actor.EntityID),
 			zap.Bool("participate", sharing.Participate), zap.Bool("roam", sharing.Roam), zap.Bool("shareUplink", sharing.ShareUplink),
 			zap.Bool("nan", carriers.NAN), zap.Any("nanSchedule", schedule), zap.Bool("ble", carriers.BLE),
-			zap.Bool("ethernet", carriers.Ethernet), zap.Bool("infrastructureWifi", carriers.InfrastructureWiFi), zap.Bool("liteUSB", carriers.LiteUSBEnabled()))
+			zap.Bool("ethernet", carriers.Ethernet), zap.Bool("infrastructureWifi", carriers.InfrastructureWiFi))
 	}
 	// The runtime polls the saved documents. Even an unchanged request can be
 	// a retry before it applies the previous change. Always acknowledge saved

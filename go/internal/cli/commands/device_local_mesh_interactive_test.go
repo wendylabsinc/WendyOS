@@ -19,13 +19,12 @@ import (
 
 func TestLocalMeshConfigureInteractive(t *testing.T) {
 	failure := errors.New("device unavailable")
+	current := &pb.LocalMeshConfiguration{Participate: true, Nan: true, Ethernet: true}
 	for _, test := range []struct {
 		name                         string
 		selected                     []string
 		promptErr, readErr, writeErr error
 		missingSettings              bool
-		liteUSB                      *bool
-		unsupportedUSB               bool
 		args                         []string
 		json                         bool
 		want                         *pb.ConfigureLocalMeshRequest
@@ -41,14 +40,9 @@ func TestLocalMeshConfigureInteractive(t *testing.T) {
 		{name: "missing settings", missingSettings: true},
 		{name: "save failed", selected: []string{"nan", "ethernet"}, want: &pb.ConfigureLocalMeshRequest{Participate: proto.Bool(false)}, writeErr: failure, wantErr: failure},
 		{name: "explicit flags", args: []string{"--ble=false"}, want: &pb.ConfigureLocalMeshRequest{Ble: proto.Bool(false)}},
-		{name: "uncheck Lite USB", liteUSB: proto.Bool(true), selected: []string{"participate", "nan", "ethernet"}, want: &pb.ConfigureLocalMeshRequest{LiteUsb: proto.Bool(false)}},
-		{name: "explicit USB false", liteUSB: proto.Bool(true), args: []string{"--lite-usb=false"}, want: &pb.ConfigureLocalMeshRequest{LiteUsb: proto.Bool(false)}},
-		{name: "explicit USB true", liteUSB: proto.Bool(false), args: []string{"--lite-usb=true"}, want: &pb.ConfigureLocalMeshRequest{LiteUsb: proto.Bool(true)}},
-		{name: "old agent rejects USB before writing other settings", args: []string{"--lite-usb=false", "--ble=false"}, unsupportedUSB: true},
 		{name: "JSON explicit flags", json: true, args: []string{"--roam=true"}, want: &pb.ConfigureLocalMeshRequest{Roam: proto.Bool(true)}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			current := &pb.LocalMeshConfiguration{Participate: true, Nan: true, Ethernet: true, LiteUsb: test.liteUSB}
 			previousResolve, previousPrompt := resolveLocalMeshTarget, runLocalMeshChecklist
 			previousJSON, previousTerminal := jsonOutput, isInteractiveTerminalFn
 			t.Cleanup(func() {
@@ -102,9 +96,6 @@ func TestLocalMeshConfigureInteractive(t *testing.T) {
 					t.Fatal("prompt must follow read and precede write")
 				}
 				initial := map[string]bool{"participate": true, "roam": false, "share-uplink": false, "nan": true, "ble": false, "ethernet": true, "infrastructure-wifi": false}
-				if test.liteUSB != nil {
-					initial["lite-usb"] = *test.liteUSB
-				}
 				if len(items) != len(initial) {
 					t.Fatalf("items=%v", items)
 				}
@@ -131,19 +122,12 @@ func TestLocalMeshConfigureInteractive(t *testing.T) {
 				if err == nil {
 					t.Fatal("accepted missing saved settings")
 				}
-			} else if test.unsupportedUSB {
-				if err == nil || !strings.Contains(err.Error(), "does not support the Lite USB setting") {
-					t.Fatalf("old agent: %v", err)
-				}
 			} else if !errors.Is(err, test.wantErr) {
 				t.Fatalf("err=%v, want %v", err, test.wantErr)
 			}
 			wantReads, wantPrompts, wantWrites := 1, 1, 0
 			if len(test.args) > 0 {
 				wantReads, wantPrompts = 0, 0
-				if test.liteUSB != nil || test.unsupportedUSB {
-					wantReads = 1
-				}
 			}
 			if test.readErr != nil || test.missingSettings {
 				wantPrompts = 0

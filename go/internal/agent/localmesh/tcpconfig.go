@@ -25,7 +25,7 @@ type TCPConfig struct {
 	Peers          []TCPPeer              `json:"peers" cbor:"p"`
 	NAN            bool                   `json:"nan,omitempty" cbor:"n,omitempty"`
 	BLE            bool                   `json:"ble,omitempty" cbor:"b,omitempty"`
-	LiteUSB        *bool                  `json:"liteUSB,omitempty" cbor:"u,omitempty"`
+
 	// NANSchedule is supplied by the separate, optional settings file.
 	NANSchedule *NANSchedule `json:"nanSchedule,omitempty" cbor:"-"`
 	// TLSListen enables native TLS packet attachments without per-device configuration.
@@ -70,15 +70,9 @@ func (id TCPIdentity) MeshCredentials() (*Credentials, error) {
 	return NewCredentials(id.Certificate, id.Chain, id.Key)
 }
 
-// LiteUSBEnabled reports the saved choice. Existing carrier documents that
-// omit Lite USB keep discovery off.
-func (c *TCPConfig) LiteUSBEnabled() bool {
-	return c != nil && c.LiteUSB != nil && *c.LiteUSB
-}
-
 // HasCarrier reports whether any configured provider should run.
 func (c *TCPConfig) HasCarrier() bool {
-	return c != nil && (c.Listen != "" || c.TLSListen != "" || c.Ethernet || c.InfrastructureWiFi || c.BLE || c.NAN || c.LiteUSBEnabled())
+	return c != nil && (c.Listen != "" || c.TLSListen != "" || c.Ethernet || c.InfrastructureWiFi || c.BLE || c.NAN)
 }
 
 // Devices returns the parsed peers of a config loaded for self.
@@ -146,7 +140,7 @@ func readBaseTCPConfigSnapshot(path string) ([]byte, error) {
 		}
 	}
 	if errors.Is(err, os.ErrNotExist) {
-		data, err = json.Marshal(TCPConfig{Ethernet: true, InfrastructureWiFi: true, BLE: true, NAN: true, LiteUSB: new(true)})
+		data, err = json.Marshal(TCPConfig{Ethernet: true, InfrastructureWiFi: true, BLE: true, NAN: true})
 		return append(data, '\n'), err
 	}
 	return data, err
@@ -205,7 +199,7 @@ func ParseTCPConfig(data []byte, self meshid.Device) (*TCPConfig, error) {
 	}
 	retired := len(stored.LeafListen) != 0 || len(stored.LeafBLEPeers) != 0 || len(stored.LeafTimeURL) != 0
 	hasCarrier := cfg.NAN || cfg.BLE || cfg.Ethernet || cfg.InfrastructureWiFi || cfg.TLSListen != ""
-	if retired && !hasCarrier && cfg.LiteUSB == nil && cfg.Listen == "" && len(cfg.Peers) == 0 {
+	if retired && !hasCarrier && cfg.Listen == "" && len(cfg.Peers) == 0 {
 		return nil, nil
 	}
 	if cfg.Listen == "" {

@@ -20,8 +20,8 @@ while changing network settings.
 
 ## 2. Choose connection types
 
-Enrolled WendyOS devices enable Ethernet, ordinary Wi-Fi, Bluetooth, Wi-Fi
-Aware and Lite USB discovery on fresh installations. Devices with saved carrier settings that omit Lite USB keep USB discovery off.
+Enrolled WendyOS devices enable Ethernet, ordinary Wi-Fi, Bluetooth and Wi-Fi
+Aware on fresh installations.
 To use a Bluetooth or Wi-Fi Aware adapter added after the agent has started,
 restart the agent or change its Wendy Net carrier settings.
 
@@ -203,7 +203,6 @@ Boolean options accept `true` or `false`. Omitted options keep their saved value
 | --- | --- |
 | `--participate` | Join and relay Wendy Net. Required for roaming or sharing. |
 | `--ethernet` | Find and connect to peers on Ethernet. |
-| `--lite-usb` | Let the WendyOS agent discover attached Wendy Lite relays over USB. Use `--lite-usb=false` to turn it off. |
 | `--infrastructure-wifi` | Find and connect to peers on ordinary Wi-Fi networks. |
 | `--nan` | Connect through supported Wi-Fi Aware radios, without an access point. |
 | `--espnow` | Connect over ESP-NOW on a supported Wendy Lite board. |
