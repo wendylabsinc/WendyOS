@@ -147,7 +147,7 @@ func readBaseTCPConfigSnapshot(path string) ([]byte, error) {
 		}
 	}
 	if errors.Is(err, os.ErrNotExist) {
-		data, err = json.Marshal(TCPConfig{Ethernet: true, InfrastructureWiFi: true, BLE: true, NAN: true, LiteUSB: new(true)})
+		data, err = json.Marshal(TCPConfig{FormatVersion: 2, Ethernet: true, InfrastructureWiFi: true, BLE: true, NAN: true, LiteUSB: new(true)})
 		return append(data, '\n'), err
 	}
 	return data, err
