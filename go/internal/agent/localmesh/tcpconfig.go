@@ -19,12 +19,13 @@ const CarrierConfigName = "local-mesh-v2.json"
 // TCPConfig retains explicit TCP simulation links and independently enables
 // discovered wendy net carriers. Each explicit edge is configured at both ends.
 type TCPConfig struct {
-	Limits  CarrierLimits `json:"limits,omitempty" cbor:"L,omitempty"`
-	Listen  string        `json:"listen" cbor:"l"`
-	Peers   []TCPPeer     `json:"peers" cbor:"p"`
-	NAN     bool          `json:"nan,omitempty" cbor:"n,omitempty"`
-	BLE     bool          `json:"ble,omitempty" cbor:"b,omitempty"`
-	LiteUSB *bool         `json:"liteUSB,omitempty" cbor:"u,omitempty"`
+	LegacyBaseline *LegacyCarrierSnapshot `json:"legacyBaseline,omitempty" cbor:"-"`
+	Limits         CarrierLimits          `json:"limits,omitempty" cbor:"L,omitempty"`
+	Listen         string                 `json:"listen" cbor:"l"`
+	Peers          []TCPPeer              `json:"peers" cbor:"p"`
+	NAN            bool                   `json:"nan,omitempty" cbor:"n,omitempty"`
+	BLE            bool                   `json:"ble,omitempty" cbor:"b,omitempty"`
+	LiteUSB        *bool                  `json:"liteUSB,omitempty" cbor:"u,omitempty"`
 	// NANSchedule is supplied by the separate, optional settings file.
 	NANSchedule *NANSchedule `json:"nanSchedule,omitempty" cbor:"-"`
 	// TLSListen enables native TLS packet attachments without per-device configuration.
@@ -134,8 +135,15 @@ func readBaseTCPConfigSnapshot(path string) ([]byte, error) {
 	// Read the new settings (including an all-off marker) first. A rollback
 	// can still read both legacy files exactly as the old Agent left them.
 	data, err := readCarrierOverride(path)
-	if errors.Is(err, os.ErrNotExist) && filepath.Base(path) == CarrierConfigName {
-		data, err = readCarrierOverride(filepath.Join(filepath.Dir(path), "local-mesh.json"))
+	if filepath.Base(path) == CarrierConfigName && (err == nil || errors.Is(err, os.ErrNotExist)) {
+		legacy, legacyErr := readCarrierOverride(filepath.Join(filepath.Dir(path), "local-mesh.json"))
+		if errors.Is(err, os.ErrNotExist) {
+			data, err = legacy, legacyErr
+		} else if legacyErr == nil {
+			return reconcileLegacyCarriers(data, legacy)
+		} else if !errors.Is(legacyErr, os.ErrNotExist) {
+			return nil, legacyErr
+		}
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		data, err = json.Marshal(TCPConfig{Ethernet: true, InfrastructureWiFi: true, BLE: true, NAN: true, LiteUSB: new(true)})
