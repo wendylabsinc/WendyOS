@@ -28,7 +28,7 @@ func TestRadioInvalidEventsIssueNoSetupCommands(t *testing.T) {
 			t.Fatalf("preserve pre-existing fixture path %s: %v", path, err)
 		}
 	}
-	ndi := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: ndiName, HardwareAddr: net.HardwareAddr{2, 0, 0, 0, 0, 1}}}
+	ndi := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: ndiName, HardwareAddr: net.HardwareAddr{2, 0, 0, 0, 0, 7}}}
 	if err := netlink.LinkAdd(ndi); err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +74,8 @@ func TestRadioInvalidEventsIssueNoSetupCommands(t *testing.T) {
 				if err != nil {
 					t.Errorf("unexpected control command %q: %v", cmd, err)
 					reply = "FAIL"
+				} else if cmd == "NAN_STATUS" {
+					reply = "nan_started=1\nnmi=02:00:00:00:00:01\n" + reply
 				}
 			}
 			if _, err := server.WriteToUnix([]byte(reply), addr); err != nil {
@@ -130,8 +132,8 @@ func TestRadioInvalidEventsIssueNoSetupCommands(t *testing.T) {
 		emit(fmt.Sprintf("NAN-NDP-REQUEST publish_inst_id=1 peer_nmi=%s init_ndi=02:00:00:00:00:03 ndp_id=1 ssi=%s", bad, presence(20)))
 		emit(fmt.Sprintf("NAN-NDP-REQUEST publish_inst_id=1 peer_nmi=02:00:00:00:00:05 init_ndi=%s ndp_id=1 ssi=%s", bad, presence(20)))
 	}
-	// Incoming responses are immediate; outgoing candidates are scheduled on
-	// the ticker. Accept either valid command order, but no invalid target.
+	// The valid outgoing peer sorts above our management MAC and below our
+	// data MAC. It is eligible immediately. Accept no invalid target.
 	// Each malformed discovery above claims a distinct device so known-peer
 	// matching cannot hide it if it accidentally enters the candidate queue.
 	emit(fmt.Sprintf("NAN-DISCOVERY-RESULT subscribe_id=2 publish_id=9 address=02:00:00:00:00:04 ssi=%s", presence(200)))

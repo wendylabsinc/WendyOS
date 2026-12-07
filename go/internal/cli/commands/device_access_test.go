@@ -7,8 +7,10 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -167,8 +169,7 @@ func TestDiscoverShowsClosedShape(t *testing.T) {
 }
 
 // An operator pushes to a Closed device's registry over TLS with this
-// computer's key, bound to the device key; with keyless apps on the registry
-// is plain HTTP and no key dialer is used.
+// computer's key, including when the owner enables keyless apps.
 func TestRegistryOverLocalKey(t *testing.T) {
 	setTempConfig(t, &config.Config{})
 	setPinCache(t)
@@ -202,7 +203,7 @@ func TestRegistryOverLocalKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	dial, err := registryDialerFor(ladderCtx(t), conn)
+	dial, err := registryDialerFor(conn)
 	if err != nil || dial == nil {
 		t.Fatalf("registryDialerFor: nil=%v, %v; want a key dialer", dial == nil, err)
 	}
@@ -237,8 +238,71 @@ func TestRegistryOverLocalKey(t *testing.T) {
 	if err := dev.Keys.SetKeylessApps(true, dev.Keys.List()[0].Fingerprint()); err != nil {
 		t.Fatal(err)
 	}
-	if dial, err := registryDialerFor(ladderCtx(t), conn); err != nil || dial != nil {
-		t.Fatalf("keyless apps on: registryDialerFor nil=%v, %v; want plain HTTP (nil)", dial == nil, err)
+	addr, cleanup, _, _, err := resolveRegistryForAppleContainer(ladderCtx(t), conn, regPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if !registryAddrUsesLoopback(addr) {
+		t.Fatalf("Apple Container registry proxy address = %q", addr)
+	}
+	resp, err = http.Get("http://" + addr + "/v2/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET through Apple Container proxy = %d", resp.StatusCode)
+	}
+}
+
+// An agent from before trusted-key pushes serves its registry only over plain
+// HTTP while keyless apps are on. The CLI falls back to it then, and only then.
+func TestRegistryOverLocalKeyFallsBackToKeylessHTTP(t *testing.T) {
+	setTempConfig(t, &config.Config{})
+	setPinCache(t)
+	owner := useLocalKey(t)
+	dev := closedtest.Start(t, closedDir(t, owner))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/" {
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	regPort := srv.Listener.Addr().(*net.TCPAddr).Port
+
+	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", dev.Addr), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	dial, err := registryDialerFor(conn)
+	if err != nil || dial == nil {
+		t.Fatalf("registryDialerFor: nil=%v, %v; want a key dialer", dial == nil, err)
+	}
+	get := func() error {
+		transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dial(ctx, regPort)
+		}}
+		defer transport.CloseIdleConnections()
+		resp, err := (&http.Client{Transport: transport}).Get("http://registry/v2/")
+		if err != nil {
+			return err
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("GET /v2/ = %d", resp.StatusCode)
+		}
+		return nil
+	}
+	if err := get(); err == nil {
+		t.Fatal("pushed over plain HTTP while keyless apps are off")
+	}
+	if err := dev.Keys.SetKeylessApps(true, dev.Keys.List()[0].Fingerprint()); err != nil {
+		t.Fatal(err)
+	}
+	if err := get(); err != nil {
+		t.Fatalf("GET /v2/ from a keyless plain-HTTP registry: %v", err)
 	}
 }
 

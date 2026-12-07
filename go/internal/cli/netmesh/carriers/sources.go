@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,9 +21,17 @@ const quicService = "_wendy-net._udp"
 var browseMDNS = discovery.BrowseMDNSServicesContinuous
 
 func defaultSources(cfg Config) []Source {
-	sources := []Source{usbSource(), lanSource(cfg.Credentials.Device, TCP), lanSource(cfg.Credentials.Device, QUIC)}
-	if source := nativeBLESource(cfg.Credentials.Device); source != nil {
-		sources = append(sources, source)
+	var sources []Source
+	if slices.Contains(cfg.SupportedTransports, TCP) {
+		sources = append(sources, usbSource(), lanSource(cfg.Credentials.Device, TCP))
+	}
+	if slices.Contains(cfg.SupportedTransports, QUIC) {
+		sources = append(sources, lanSource(cfg.Credentials.Device, QUIC))
+	}
+	if slices.Contains(cfg.SupportedTransports, BLE) {
+		if source := nativeBLESource(cfg.Credentials.Device); source != nil {
+			sources = append(sources, source)
+		}
 	}
 	return sources
 }
@@ -83,8 +93,13 @@ func lanSource(self meshid.Device, transport string) Source {
 		service = quicService
 	}
 	return func(ctx context.Context, emit func([]Candidate)) error {
+		defer ReportSourceReady(ctx, transport, false)
 		for ctx.Err() == nil {
 			query, cancel := context.WithTimeout(ctx, 3*time.Second)
+			var once sync.Once
+			query = discovery.WithMDNSBrowseReady(query, func() {
+				once.Do(func() { reportSourceAvailability(ctx, transport, discovery.HasMDNSInterface) })
+			})
 			reports, err := browseMDNS(query, service)
 			if err != nil {
 				cancel()
@@ -92,24 +107,15 @@ func lanSource(self meshid.Device, transport string) Source {
 			}
 			candidates := make([]Candidate, 0, 256)
 			seen := make(map[string]bool)
-			collecting := true
-			for collecting {
-				select {
-				case <-query.Done():
-					collecting = false
-				case report, ok := <-reports:
-					if !ok {
-						collecting = false
-						break
-					}
-					if len(candidates) >= 256 {
-						continue
-					}
-					for _, candidate := range lanCandidates([]discovery.MDNSService{report}, self, transport) {
-						if !seen[candidate.key()] {
-							seen[candidate.key()] = true
-							candidates = append(candidates, candidate)
-						}
+			// The backend closes reports after releasing its browse handle.
+			for report := range reports {
+				if len(candidates) >= 256 {
+					continue
+				}
+				for _, candidate := range lanCandidates([]discovery.MDNSService{report}, self, transport) {
+					if !seen[candidate.key()] {
+						seen[candidate.key()] = true
+						candidates = append(candidates, candidate)
 					}
 				}
 			}
@@ -117,6 +123,8 @@ func lanSource(self meshid.Device, transport string) Source {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			// The browse window may have ended without a usable interface.
+			once.Do(func() { ReportSourceReady(ctx, transport, false) })
 			emit(candidates)
 			timer := time.NewTimer(10 * time.Second)
 			select {

@@ -572,11 +572,14 @@ func (x *WendyComProtocolVersion) GetMinor() uint32 {
 // version, then eventually closes the connection if the host's major version
 // is unsupported. Commands are rejected until the handshake completes.
 type WendyComHandshake struct {
-	state         protoimpl.MessageState   `protogen:"open.v1"`
-	HandshakeId   uint32                   `protobuf:"varint,1,opt,name=handshake_id,json=handshakeId,proto3" json:"handshake_id,omitempty"`
-	Version       *WendyComProtocolVersion `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state       protoimpl.MessageState   `protogen:"open.v1"`
+	HandshakeId uint32                   `protobuf:"varint,1,opt,name=handshake_id,json=handshakeId,proto3" json:"handshake_id,omitempty"`
+	Version     *WendyComProtocolVersion `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
+	// Device reply only. This connection supports the category-1 USB mesh
+	// stream. OPEN negotiates the stream version and current availability.
+	UsbMeshSupported bool `protobuf:"varint,3,opt,name=usb_mesh_supported,json=usbMeshSupported,proto3" json:"usb_mesh_supported,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *WendyComHandshake) Reset() {
@@ -621,6 +624,13 @@ func (x *WendyComHandshake) GetVersion() *WendyComProtocolVersion {
 		return x.Version
 	}
 	return nil
+}
+
+func (x *WendyComHandshake) GetUsbMeshSupported() bool {
+	if x != nil {
+		return x.UsbMeshSupported
+	}
+	return false
 }
 
 // Command parameter messages — empty ones serve as presence markers.
@@ -4931,10 +4941,11 @@ const file_wendy_com_msg_proto_rawDesc = "" +
 	"\x13wendy_com_msg.proto\x1a\x1dwendylite/v1/sensorlink.proto\"E\n" +
 	"\x17WendyComProtocolVersion\x12\x14\n" +
 	"\x05major\x18\x01 \x01(\rR\x05major\x12\x14\n" +
-	"\x05minor\x18\x02 \x01(\rR\x05minor\"j\n" +
+	"\x05minor\x18\x02 \x01(\rR\x05minor\"\x98\x01\n" +
 	"\x11WendyComHandshake\x12!\n" +
 	"\fhandshake_id\x18\x01 \x01(\rR\vhandshakeId\x122\n" +
-	"\aversion\x18\x02 \x01(\v2\x18.WendyComProtocolVersionR\aversion\"\x14\n" +
+	"\aversion\x18\x02 \x01(\v2\x18.WendyComProtocolVersionR\aversion\x12,\n" +
+	"\x12usb_mesh_supported\x18\x03 \x01(\bR\x10usbMeshSupported\"\x14\n" +
 	"\x12WendyComPingParams\"\x85\x01\n" +
 	"\x14WendyComRebootParams\x12)\n" +
 	"\x0eapp_auto_start\x18\x01 \x01(\bH\x00R\fappAutoStart\x88\x01\x01\x12/\n" +

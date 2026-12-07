@@ -30,6 +30,8 @@ type PeerLink struct {
 	Device    meshid.Device
 	Cost      uint16
 	Transport string
+	// InterfaceCarrier identifies the underlying local interface for topology reporting.
+	InterfaceCarrier string
 	// ForwardingReady is local runtime evidence, never a discovery claim. The
 	// authenticated neighbour is Babel-reachable and its current authorized /128
 	// is selected and installed through this exact carrier. Only such a link may

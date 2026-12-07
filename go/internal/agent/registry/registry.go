@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	"io"
 	"net"
 	"net/http"
@@ -31,12 +30,14 @@ import (
 	"github.com/distribution/reference"
 	"github.com/google/uuid"
 	digest "github.com/opencontainers/go-digest"
+	"github.com/soheilhy/cmux"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/status"
 
 	agentcontainerd "github.com/wendylabsinc/wendy/go/internal/agent/containerd"
 	"github.com/wendylabsinc/wendy/go/internal/agent/delivery"
 	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
+	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 )
 
 // Server is the embedded OCI registry HTTP server.
@@ -116,6 +117,8 @@ func Start(ctx context.Context, containerdAddr, listenAddr string, logger *zap.L
 	for _, option := range options {
 		option(&config)
 	}
+	// A Closed device without a TLS config (its TLS identity failed) serves
+	// plain HTTP, which trustedKeyMiddleware admits only for keyless apps.
 	reg.deliverySource = config.source
 	var backend ociregistry.Interface = safeDeleteRegistry{
 		Interface: reg,
@@ -144,11 +147,6 @@ func Start(ctx context.Context, containerdAddr, listenAddr string, logger *zap.L
 		return nil, fmt.Errorf("listening on %s for registry: %w", listenAddr, err)
 	}
 
-	var serveListener net.Listener = tcpLis
-	if tlsConfig != nil {
-		serveListener = tls.NewListener(tcpLis, tlsConfig)
-	}
-
 	// NB: ReadTimeout/WriteTimeout are absolute deadlines on the whole request
 	// body read / whole response body write, NOT idle timeouts. Setting them
 	// caps a single blob transfer to that duration even while bytes are actively
@@ -166,16 +164,8 @@ func Start(ctx context.Context, containerdAddr, listenAddr string, logger *zap.L
 
 	s := &Server{httpServer: srv, client: client, logger: logger}
 
-	scheme := "HTTP"
-	if tlsConfig != nil {
-		scheme = "HTTPS"
-	}
-	go func() {
-		logger.Info("Dev registry listening", zap.String("address", listenAddr), zap.String("scheme", scheme))
-		if err := srv.Serve(serveListener); err != nil && err != http.ErrServerClosed {
-			logger.Error("Dev registry server error", zap.Error(err))
-		}
-	}()
+	keylessHTTP := config.keys != nil && config.keys.KeylessApps()
+	serveRegistry(srv, tcpLis, tlsConfig, keylessHTTP, logger)
 
 	go func() {
 		<-ctx.Done()
@@ -186,6 +176,45 @@ func Start(ctx context.Context, containerdAddr, listenAddr string, logger *zap.L
 
 	return s, nil
 }
+
+// serveRegistry shares the advertised port between trusted TLS and optional
+// keyless HTTP, including on simulators that forward just this one port.
+func serveRegistry(srv *http.Server, listener net.Listener, tlsConfig *tls.Config, keylessHTTP bool, logger *zap.Logger) {
+	serve := func(l net.Listener) {
+		if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+			logger.Error("Dev registry server error", zap.Error(err))
+		}
+	}
+	logger.Info("Dev registry listening", zap.String("address", listener.Addr().String()), zap.Bool("tls", tlsConfig != nil), zap.Bool("keyless_http", keylessHTTP))
+	if tlsConfig == nil {
+		go serve(listener)
+		return
+	}
+	if keylessHTTP {
+		// Both Serve calls close their listener during shutdown. cmux's
+		// child listeners delegate Close to the same underlying socket.
+		m := cmux.New(&sharedRegistryListener{Listener: listener, close: sync.OnceValue(listener.Close)})
+		m.SetReadTimeout(srv.ReadHeaderTimeout)
+		secure := m.Match(cmux.TLS())
+		plain := m.Match(cmux.Any())
+		go serve(tls.NewListener(secure, tlsConfig))
+		go serve(plain)
+		go func() {
+			if err := m.Serve(); err != nil && !errors.Is(err, net.ErrClosed) {
+				logger.Error("Dev registry listener error", zap.Error(err))
+			}
+		}()
+		return
+	}
+	go serve(tls.NewListener(listener, tlsConfig))
+}
+
+type sharedRegistryListener struct {
+	net.Listener
+	close func() error
+}
+
+func (l *sharedRegistryListener) Close() error { return l.close() }
 
 // ---------------------------------------------------------------------------
 // HTTP middleware & handlers

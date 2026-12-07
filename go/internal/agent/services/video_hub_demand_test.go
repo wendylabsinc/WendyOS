@@ -593,6 +593,7 @@ func TestDeviceHub_DerivedFrameKeepsItsSourceIdentity(t *testing.T) {
 	}
 	// Fixed, so the check below cannot pass on a platform whose receipt reads zero.
 	source.receiptBootNanos, source.receiptUncertaintyNanos = 123_456, 7
+	source.placedWithinNanos, source.placedOneWay = 40_000, true
 
 	derived := &videoFrame{data: []byte{1, 2, 3, 4}, codec: agentpb.VideoCodec_VIDEO_CODEC_RAW, native: true}
 	if keepProducing, err := h.broadcastDerivedFrom(source, derived); err != nil || !keepProducing {
@@ -614,6 +615,9 @@ func TestDeviceHub_DerivedFrameKeepsItsSourceIdentity(t *testing.T) {
 	}
 	if got.receiptBootNanos != 123_456 || got.receiptUncertaintyNanos != 7 {
 		t.Errorf("derived receipt = %d±%d, want the source's 123456±7", got.receiptBootNanos, got.receiptUncertaintyNanos)
+	}
+	if got.placedWithinNanos != 40_000 || !got.placedOneWay {
+		t.Errorf("derived placement = within %dns (one way: %v), want the source's 40000ns, one way", got.placedWithinNanos, got.placedOneWay)
 	}
 	if got.nativeNs != 5_000 || got.nativeClock != "CLOCK_MONOTONIC_V4L2" || got.nativeFlags != 0x2000 {
 		t.Errorf("derived native timestamp = %d %q %#x, want the source's", got.nativeNs, got.nativeClock, got.nativeFlags)

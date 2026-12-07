@@ -42,17 +42,16 @@ const NANLinkCost uint16 = 512
 // the shared localmesh Node. Recreate this provider when enrolled identity or
 // trust material changes. Run bounds recovery within each outage; a minute
 // with an authenticated neighbor rearms its private-interface retry. Radio-wide
-// management recovery is limited to one attempt per Run. An error after a
-// recovery attempt waits for cancellation
-// instead of letting a caller restart that budget. It drains owned NDPs before
-// removing the NDI; the caller may retry initial setup and radio failures.
+// management recovery is limited to one attempt per supplicant session.
+// It drains owned NDPs before removing the NDI.
 type Provider struct {
-	Limits      localmesh.CarrierLimits
-	neighbors   *nanNeighborRefs
-	Credentials *localmesh.Credentials
-	Node        LinkNode
-	Selection   *localmesh.PeerSelection
-	Logger      *zap.Logger
+	Limits       localmesh.CarrierLimits
+	neighbors    *nanNeighborRefs
+	Credentials  *localmesh.Credentials
+	Node         LinkNode
+	Selection    *localmesh.PeerSelection
+	Logger       *zap.Logger
+	DataSchedule *localmesh.NANSchedule
 	// Status receives local setup readiness/failure, not peer reachability.
 	// The optional callback must return promptly.
 	Status func(localmesh.CarrierStatus)
@@ -72,6 +71,27 @@ func (p Provider) Run(parent context.Context) error {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
+	schedule := nanSchedule{
+		settings: p.DataSchedule.Effective(),
+		recoverHighBand: func(ctx context.Context, frequency uint32) {
+			scanForNANRegulatoryDomain(ctx, frequency, logger)
+		},
+	}
+	if !schedule.settings.LowBand.Enabled && !schedule.settings.HighBand.Enabled {
+		if p.Status != nil {
+			p.Status(localmesh.CarrierStatus{Waiting: true, Detail: "both Wi-Fi Aware data bands are disabled"})
+		}
+		<-parent.Done()
+		return parent.Err()
+	}
+	if report := p.Status; report != nil {
+		p.Status = func(status localmesh.CarrierStatus) {
+			if status.Ready {
+				status.Detail = schedule.detail
+			}
+			report(status)
+		}
+	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	release, err := reserveNDI(ctx)
@@ -83,7 +103,7 @@ func (p Provider) Run(parent context.Context) error {
 	if err != nil {
 		return err
 	}
-	ownsSession, err := prepareSharedSession(ctx, id)
+	ownsSession, err := prepareSharedSession(ctx, id, &schedule)
 	if ownsSession {
 		defer releaseSharedSession(id, logger)
 	}
@@ -94,6 +114,13 @@ func (p Provider) Run(parent context.Context) error {
 	// still has no RX, an agent-owned nan0 gets one stop/start. The helper's
 	// stop preserves the supplicant and station Wi-Fi; P2P restoration is an
 	// explicit, separate operation. External nan0 is never restarted here.
+	// Pin the global socket across NDI and nan0 resets. Only replacement of
+	// the supplicant itself should give a parked provider a new recovery budget.
+	const globalControl = "/run/wpa_supplicant/global"
+	supplicant := pinControlSocket(globalControl)
+	if supplicant != nil {
+		defer supplicant.Close()
+	}
 	recovery := nanRecovery{ownsSession: ownsSession}
 	for {
 		err := p.runNDIEpoch(ctx, id, logger, &recovery)
@@ -107,24 +134,64 @@ func (p Provider) Run(parent context.Context) error {
 				continue
 			case resetOwnedSession:
 				logger.Warn("NAN data path unavailable after NDI reset; restarting agent-owned NAN interface")
-				if err = restartOwnedNAN(ctx, id); err == nil {
+				if err = restartOwnedNAN(ctx, id, &schedule); err == nil {
 					continue
 				}
-				logger.Error("NAN interface recovery failed; preserving supplicant and Wi-Fi until carrier configuration changes", zap.Error(err))
+				logger.Warn("NAN interface recovery failed", zap.Error(err))
 			}
 		}
 		if recovery.attempted() && err != nil && ctx.Err() == nil {
-			// A failed recovery stays in place until the carrier config changes.
-			// The provider's deferred cleanup will stop only its own nan0.
-			logger.Error("NAN soft recovery failed; keeping supplicant and Wi-Fi up until carrier configuration changes", zap.Error(err))
-			<-ctx.Done()
-			return ctx.Err()
+			logger.Error("NAN recovery exhausted; waiting for supplicant replacement or carrier reconfiguration", zap.Error(err))
+			if err := waitForSupplicantReplacement(ctx, supplicant, globalControl, 2*time.Second); err != nil {
+				return err
+			}
+			return fmt.Errorf("supplicant replaced after NAN recovery: %w", err)
 		}
 		return err
 	}
 }
 
-func prepareSharedSession(ctx context.Context, id meshid.Device) (own bool, err error) {
+// An O_PATH descriptor keeps the old inode from being reused after unlink.
+// It neither connects to the daemon nor changes its control socket permissions.
+func pinControlSocket(path string) *os.File {
+	fd, err := unix.Open(path, unix.O_PATH|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil
+	}
+	f := os.NewFile(uintptr(fd), path)
+	if st, err := f.Stat(); err != nil || st.Mode()&os.ModeSocket == 0 {
+		f.Close()
+		return nil
+	}
+	return f
+}
+
+func waitForSupplicantReplacement(ctx context.Context, original *os.File, path string, interval time.Duration) error {
+	if original == nil {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	previous, err := original.Stat()
+	if err != nil {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		current, err := os.Lstat(path)
+		if err == nil && current.Mode()&os.ModeSocket != 0 && !os.SameFile(previous, current) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func prepareSharedSession(ctx context.Context, id meshid.Device, schedule *nanSchedule) (own bool, err error) {
 	unlock, err := nancontrol.Lock(ctx)
 	if err != nil {
 		return false, err
@@ -197,7 +264,7 @@ func prepareSharedSession(ctx context.Context, id meshid.Device) (own bool, err 
 			return own, err
 		}
 	}
-	if err := runHelper(ctx, "schedule-default"); err != nil {
+	if err := schedule.apply(ctx, own, runHelper); err != nil {
 		return own, err
 	}
 	return own, nil
@@ -255,6 +322,7 @@ const (
 
 type nanRecovery struct {
 	ownsSession, ndiReset, sessionReset bool
+	retryAt                             map[string]time.Time
 }
 
 // rearmAfterStableAuthentication rearms private-interface recovery only after
@@ -298,7 +366,7 @@ func (r *nanRecovery) next(noRX bool) nanResetAction {
 	return resetNone
 }
 
-func restartOwnedNAN(ctx context.Context, id meshid.Device) error {
+func restartOwnedNAN(ctx context.Context, id meshid.Device, schedule *nanSchedule) error {
 	unlock, err := nancontrol.Lock(ctx)
 	if err != nil {
 		return err
@@ -334,7 +402,7 @@ func restartOwnedNAN(ctx context.Context, id meshid.Device) error {
 	if err := markSessionOwner(id, current); err != nil {
 		return err
 	}
-	return runHelper(ctx, "schedule-default")
+	return schedule.apply(ctx, true, runHelper)
 }
 
 var appNANNDIPattern = regexp.MustCompile(`^wa[0-9a-f]{12}$`)
@@ -439,9 +507,9 @@ func (p Provider) runNDIEpoch(parent context.Context, id meshid.Device, logger *
 				defer workers.Done()
 				defer close(done)
 				defer peerCancel()
-				err := p.attachPeer(peerCtx, id, peer, ndi, func(up bool) {
+				err := p.attachPeer(peerCtx, id, peer, ndi, func(up bool, proofs retirementProofs) {
 					select {
-					case health <- radioHealth{Peer: peer, Up: up}:
+					case health <- radioHealth{Peer: peer, Up: up, Proofs: proofs}:
 					case <-ctx.Done():
 					}
 				})
@@ -533,8 +601,8 @@ func boundSocket(iface string) func(string, string, syscall.RawConn) error {
 	}
 }
 
-func (p Provider) attachPeer(ctx context.Context, id meshid.Device, peer radioPeer, ndi netlink.Link, connected func(bool)) error {
-	defer connected(false)
+func (p Provider) attachPeer(ctx context.Context, id meshid.Device, peer radioPeer, ndi netlink.Link, connected func(bool, retirementProofs)) error {
+	defer connected(false, retirementProofs{})
 	mac, err := net.ParseMAC(peer.NDI)
 	if err != nil {
 		return err
@@ -598,6 +666,7 @@ func (p Provider) attachPeer(ctx context.Context, id meshid.Device, peer radioPe
 	}
 	defer conn.CloseWithError(0, "NAN path stopped")
 	peer.Lease.Progress()
-	peer.Lease.ObserveReady(func() { connected(true) })
+	proofs := retirementForSession(conn.ConnectionState().TLS, id, peer.Device)
+	peer.Lease.ObserveReady(func() { connected(true, proofs) })
 	return p.Node.AttachWithCost(localmesh.WithConnectionLease(localmesh.WithCarrier(ctx, "nan"), peer.Lease), peer.Device, conn, NANLinkCost)
 }

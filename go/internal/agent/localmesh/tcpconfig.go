@@ -25,6 +25,8 @@ type TCPConfig struct {
 	NAN     bool          `json:"nan,omitempty" cbor:"n,omitempty"`
 	BLE     bool          `json:"ble,omitempty" cbor:"b,omitempty"`
 	LiteUSB *bool         `json:"liteUSB,omitempty" cbor:"u,omitempty"`
+	// NANSchedule is supplied by the separate, optional settings file.
+	NANSchedule *NANSchedule `json:"nanSchedule,omitempty" cbor:"-"`
 	// TLSListen enables native TLS packet attachments without per-device configuration.
 	TLSListen string `json:"tls_listen,omitempty" cbor:"e,omitempty"`
 
@@ -106,6 +108,29 @@ func DisabledCarrierConfigPath(path string) string { return path + ".disabled" }
 // ReadTCPConfigSnapshot returns the effective carrier document. A nil
 // snapshot means the administrator explicitly disabled all carriers.
 func ReadTCPConfigSnapshot(path string) ([]byte, error) {
+	data, err := readBaseTCPConfigSnapshot(path)
+	if err != nil || data == nil {
+		return data, err
+	}
+	schedule := LoadNANSchedule(path)
+	if schedule == nil {
+		return data, nil
+	}
+	var settings map[string]json.RawMessage
+	if err = json.Unmarshal(data, &settings); err != nil {
+		return nil, fmt.Errorf("reading Wendy Net carrier settings: %w", err)
+	}
+	if settings == nil {
+		return nil, errors.New("Wendy Net carrier settings must be an object")
+	}
+	settings["nanSchedule"], err = json.Marshal(schedule)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(settings)
+}
+
+func readBaseTCPConfigSnapshot(path string) ([]byte, error) {
 	// Read the new settings (including an all-off marker) first. A rollback
 	// can still read both legacy files exactly as the old Agent left them.
 	data, err := readCarrierOverride(path)
@@ -164,6 +189,11 @@ func ParseTCPConfig(data []byte, self meshid.Device) (*TCPConfig, error) {
 	cfg := stored.TCPConfig
 	if err := cfg.Limits.Validate(); err != nil {
 		return nil, err
+	}
+	if cfg.NANSchedule != nil {
+		if err := cfg.NANSchedule.Validate(); err != nil {
+			return nil, err
+		}
 	}
 	retired := len(stored.LeafListen) != 0 || len(stored.LeafBLEPeers) != 0 || len(stored.LeafTimeURL) != 0
 	hasCarrier := cfg.NAN || cfg.BLE || cfg.Ethernet || cfg.InfrastructureWiFi || cfg.TLSListen != ""

@@ -268,6 +268,46 @@ func TestLocalMeshAdminAuthorizationAndPartialUpdates(t *testing.T) {
 	}
 }
 
+func TestLocalMeshNANScheduleDefaultsAndPartialUpdates(t *testing.T) {
+	dir := t.TempDir()
+	tenant, device := adminTenant(t), adminDevice(t)
+	svc := NewLocalMeshAdminService(nil, dir, func() (meshid.Tenant, meshid.Device) { return tenant, device })
+	ctx := ctxWithIdentity(t, userPrincipal(adminTenantID, "alice"))
+
+	initial, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	low, high := initial.GetConfigured().GetNanLowBand(), initial.GetConfigured().GetNanHighBand()
+	if !low.GetEnabled() || low.GetChannel() != 6 || low.GetSlots() != 3 ||
+		!high.GetEnabled() || high.GetChannel() != 44 || high.GetSlots() != 20 {
+		t.Fatalf("unexpected initial schedule: %v, %v", low, high)
+	}
+	changed, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{
+		NanHighBand: &pb.WiFiAwareDataBand{Channel: proto.Uint32(48), Slots: proto.Uint32(28)},
+	})
+	if err != nil || changed.GetConfigured().GetNanHighBand().GetSlots() != 28 {
+		t.Fatalf("saving a valid schedule: %v, %v", changed, err)
+	}
+	if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{
+		NanLowBand: &pb.WiFiAwareDataBand{Slots: proto.Uint32(4)},
+	}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("accepted overlapping schedule: %v", err)
+	}
+	if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Nan: proto.Bool(false)}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
+	if err != nil || saved.GetConfigured().GetNan() || saved.GetConfigured().GetNanLowBand().GetSlots() != 3 ||
+		saved.GetConfigured().GetNanHighBand().GetChannel() != 48 || saved.GetConfigured().GetNanHighBand().GetSlots() != 28 {
+		t.Fatalf("wrong persisted settings: %v, %v", saved, err)
+	}
+	base, err := os.ReadFile(svc.carrierPath)
+	if err != nil || strings.Contains(string(base), "nanSchedule") {
+		t.Fatalf("legacy carrier file contains schedule metadata: %s, %v", base, err)
+	}
+}
+
 func TestLocalMeshAdminCarrierUpdatePreservesConfiguredTCP(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, localmesh.CarrierConfigName)
@@ -714,6 +754,57 @@ func TestCarrierUpgradeAndRollback(t *testing.T) {
 			}
 			if _, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{}); err == nil {
 				t.Fatal("malformed v2 silently fell back to v1")
+			}
+		})
+	}
+}
+
+func TestLocalMeshRecoversUnreadableNANSchedule(t *testing.T) {
+	for name, contents := range map[string]string{
+		"empty file":       "",
+		"damaged":          "{",
+		"future field":     `{"futureBand":true}`,
+		"invalid channels": `{"lowBand":{"enabled":true,"channel":99,"slots":3}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			tenant, device := adminTenant(t), adminDevice(t)
+			svc := NewLocalMeshAdminService(nil, t.TempDir(), func() (meshid.Tenant, meshid.Device) { return tenant, device })
+			ctx := ctxWithIdentity(t, userPrincipal(adminTenantID, "alice"))
+			if err := meshsharing.SaveCarrierConfig(svc.carrierPath, device, localmesh.TCPConfig{Ethernet: true}); err != nil {
+				t.Fatal(err)
+			}
+			path := localmesh.NANSchedulePath(svc.carrierPath)
+			if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := localmesh.LoadTCPConfig(svc.carrierPath, device)
+			if err != nil || cfg == nil || !cfg.Ethernet || cfg.NAN || cfg.NANSchedule != nil {
+				t.Fatalf("carrier config with unreadable schedule: %+v, %v", cfg, err)
+			}
+			// Disable the last carrier. Its schedule must remain repairable even then.
+			if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Ethernet: proto.Bool(false)}); err != nil {
+				t.Fatal(err)
+			}
+			reported, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
+			if err != nil || reported.GetConfigured().GetNanLowBand().GetChannel() != 6 || reported.GetConfigured().GetNanHighBand().GetChannel() != 44 {
+				t.Fatalf("status with unreadable schedule: %v, %v", reported, err)
+			}
+			if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{
+				NanHighBand: &pb.WiFiAwareDataBand{Channel: proto.Uint32(99)},
+			}); status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("invalid repair request: %v", err)
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != contents {
+				t.Fatalf("unrelated carrier update changed saved schedule: %q, %v", data, err)
+			}
+			if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{
+				NanHighBand: &pb.WiFiAwareDataBand{Channel: proto.Uint32(44)},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := localmesh.ReadNANSchedule(svc.carrierPath)
+			if err != nil || saved == nil || *saved != cfg.NANSchedule.Effective() {
+				t.Fatalf("explicit default failed to repair schedule: %+v, %v", saved, err)
 			}
 		})
 	}

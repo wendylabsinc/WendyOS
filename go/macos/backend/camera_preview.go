@@ -170,8 +170,12 @@ func (b *Backend) previewsReset(blocked bool) {
 // RetirePreviews retires every preview before change switches the macOS
 // account, then accepts new previews again. iOS does this in SetMobileState.
 func (b *Backend) RetirePreviews(change func() error) error {
+	b.deviceWiFiReset(true)
 	b.previewsReset(true)
 	defer func() {
+		b.deviceWiFi.mu.Lock()
+		b.deviceWiFi.blocked = false
+		b.deviceWiFi.mu.Unlock()
 		b.previews.mu.Lock()
 		b.previews.blocked = false
 		b.previews.mu.Unlock()
