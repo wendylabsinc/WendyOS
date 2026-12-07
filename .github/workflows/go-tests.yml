@@ -1072,7 +1072,7 @@ jobs:
       - uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9 # v3
         with:
           swift-version: "6.4.3"
-      - name: Build Swift E2E CLI for owned camera cleanup
+      - name: Build Swift E2E CLI for Linux media fixtures
         run: |
           set -euo pipefail
           package="$GITHUB_WORKSPACE/swift/WendyE2ETests"
@@ -1087,8 +1087,7 @@ jobs:
         run: |
           sudo apt-get update --error-on=any
           sudo apt-get install -y "linux-headers-$(uname -r)" build-essential libgstreamer1.0-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-tools strace libasound2-dev libusb-1.0-0-dev libegl-dev libgles-dev alsa-utils pipewire-bin libspa-0.2-modules patch libelf-dev gcc-13 python3-venv
-          python3 .github/scripts/prepare-hosted-audio-modules.py
-          grep -qx 'WENDY_HOSTED_AUDIO=unavailable' "$GITHUB_ENV" || modinfo snd-aloop
+          "$WENDY_SWIFT_E2E_TESTING_BIN" hosted-audio-modules-prepare
           gst-inspect-1.0 fakesrc
           gst-inspect-1.0 fdsink
       - name: Compile the physical EGL probe and reject software fallback
