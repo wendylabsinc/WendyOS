@@ -43,7 +43,7 @@ func TestEnrollmentProxyPortRequiresOffline(t *testing.T) {
 	cmd := newDeviceEnrollCmd()
 	cmd.SetArgs([]string{"--offline-proxy-port", "62040"})
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
-	if err := cmd.ExecuteContext(t.Context()); err == nil || err.Error() != "--offline-proxy-port requires --offline" {
+	if err := cmd.ExecuteContext(t.Context()); err == nil || err.Error() != "select USB enrollment with --offline to use a fixed proxy port" {
 		t.Fatalf("enroll returned %v for a proxy port without --offline", err)
 	}
 }

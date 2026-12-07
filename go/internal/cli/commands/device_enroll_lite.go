@@ -57,12 +57,12 @@ func runSelectedDeviceEnrollment(cmd *cobra.Command, target *SelectedDevice, aut
 		return err
 	}
 	ctx := cmd.Context()
-	if offline {
+	if offline || (auth != nil && auth.OAuthIssuer != "") {
 		proxyPort, _ := cmd.Flags().GetUint16("offline-proxy-port")
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 4*time.Minute)
-		defer cancel()
-		ctx = context.WithValue(ctx, offlineEnrollmentKey{}, proxyPort)
+		network := &enrollmentNetwork{useUSB: offline, proxyPort: proxyPort}
+		ctx = context.WithValue(ctx, enrollmentNetworkKey{}, network)
+		// Carry the selected device through Wi-Fi setup's credential confirmation.
+		ctx = context.WithValue(ctx, wifiCredentialTargetKey{}, target)
 	} else if err := promptEnrollmentWifiFn(ctx, conn); err != nil {
 		return err
 	}

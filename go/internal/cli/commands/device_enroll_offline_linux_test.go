@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"net/http"
@@ -26,7 +27,9 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/services"
 	"github.com/wendylabsinc/wendy/go/internal/agent/usbgadget"
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudenroll"
 	"github.com/wendylabsinc/wendy/go/internal/cli/linklocal"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/enrollmentproxy"
@@ -50,12 +53,18 @@ func TestOfflineEnrollmentCommandOverUSB(t *testing.T) {
 		return
 	}
 	if ns := os.Getenv(fixtureEnv); ns != "" {
-		t.Run("fresh IPv4", func(t *testing.T) {
-			runOfflineEnrollmentCommand(t, ns, "169.254.240.2", "169.254.240.2", false)
-		})
-		t.Run("staged IPv6", func(t *testing.T) {
-			runOfflineEnrollmentCommand(t, ns, "fe80::b%boardgadget7", "fe80::b%usbhost0", true)
-		})
+		for _, auto := range []bool{false, true} {
+			mode := "explicit"
+			if auto {
+				mode = "interactive"
+			}
+			t.Run(mode+"/fresh IPv4", func(t *testing.T) {
+				runOfflineEnrollmentCommand(t, ns, "169.254.240.2", "169.254.240.2", false, auto)
+			})
+			t.Run(mode+"/staged IPv6", func(t *testing.T) {
+				runOfflineEnrollmentCommand(t, ns, "fe80::b%boardgadget7", "fe80::b%usbhost0", true, auto)
+			})
+		}
 		return
 	}
 	if os.Getenv("WENDY_TEST_OFFLINE_ENROLLMENT") != "1" {
@@ -76,6 +85,11 @@ const offlineEnrollmentUSBNetwork = `
 mount --make-rprivate /
 mount -t sysfs sysfs /sys
 ip link set lo up
+# Give the fixture PKI a public-class address only inside this host namespace.
+ip addr add 203.0.113.10/32 dev lo
+cp /etc/hosts "$2/hosts"
+echo '203.0.113.10 pki.example.com' >> "$2/hosts"
+mount --bind "$2/hosts" /etc/hosts
 unshare -n sleep 90 &
 board=$!
 trap 'kill "$board" 2>/dev/null || true' EXIT
@@ -121,10 +135,21 @@ export WENDY_OFFLINE_ENROLLMENT_NAMESPACE="/proc/$board/ns/net"
 const offlineFixtureEAB = "usb-fixture"
 const offlineStagedID = "fcf56094-5921-4833-9695-8a745de1fee7"
 
-func runOfflineEnrollmentCommand(t *testing.T, ns, board, hostTarget string, staged bool) {
+func runOfflineEnrollmentCommand(t *testing.T, ns, board, hostTarget string, staged, auto bool) {
 	t.Helper()
 	isolateEnrollmentTrustIntegration(t)
-	isInteractiveTerminalFn = func() bool { return false }
+	isInteractiveTerminalFn = func() bool { return auto }
+	choices := 0
+	choice := "usb"
+	oldAuthPicker := pickAuthSessionFn
+	t.Cleanup(func() { pickAuthSessionFn = oldAuthPicker })
+	pickAuthSessionFn = func(cfg *config.Config) (*config.AuthConfig, error) { return &cfg.Auth[0], nil }
+	oldPick := pickEnrollmentNetwork
+	t.Cleanup(func() { pickEnrollmentNetwork = oldPick })
+	pickEnrollmentNetwork = func(string, []tui.PickerItem) (string, error) {
+		choices++
+		return choice, nil
+	}
 	t.Setenv("WENDY_NO_UPDATE_CHECK", "1")
 	oldFresh := ensureFreshCertificateFn
 	t.Cleanup(func() { ensureFreshCertificateFn = oldFresh })
@@ -159,12 +184,17 @@ func runOfflineEnrollmentCommand(t *testing.T, ns, board, hostTarget string, sta
 	writeOfflineFixtureFile(t, filepath.Join(state, "trust.pem"), string(pki.serverTrust))
 	writeOfflineFixtureFile(t, filepath.Join(state, "ca.pem"), pki.caPEM)
 
-	args := []string{"device", "enroll", "--offline", "--name", "usb-fixture", "--acme-directory-url", pki.directory, "--device", net.JoinHostPort(hostTarget, "50051")}
+	args := []string{"device", "enroll", "--acme-directory-url", pki.directory, "--device", net.JoinHostPort(hostTarget, "50051")}
+	if !auto {
+		args = append(args, "--offline")
+	}
 	var fixedPort string
 	handoff := filepath.Join(state, "acme-enrollment.json")
 	if staged {
-		fixedPort = "62040"
-		args = append(args, "--offline-proxy-port", fixedPort)
+		if !auto {
+			fixedPort = "62040"
+			args = append(args, "--offline-proxy-port", fixedPort)
+		}
 		bake, err := json.Marshal(map[string]string{
 			"directoryURL": pki.directory, "deviceID": offlineStagedID,
 			"eabKeyID": offlineFixtureEAB, "eabHMACKey": strings.Repeat("ab", 32), "cloudHost": auth.CloudGRPC,
@@ -207,6 +237,25 @@ func runOfflineEnrollmentCommand(t *testing.T, ns, board, hostTarget string, sta
 		cmd.SetArgs(args)
 		return cmd.ExecuteContext(ctx)
 	}
+	if auto {
+		isInteractiveTerminalFn = func() bool { return false }
+		if err := enroll(); !errors.Is(err, cloudenroll.ErrDeviceOffline) || !strings.Contains(err.Error(), "--offline") {
+			t.Fatalf("script without --offline got %v", err)
+		}
+		isInteractiveTerminalFn = func() bool { return true }
+		choice = "cancel"
+		if err := enroll(); !errors.Is(err, ErrUserCancelled) {
+			t.Fatalf("cancel before naming got %v", err)
+		}
+		if choices != 1 || cloudFixture.req != nil || cloudFixture.registered != 0 {
+			t.Fatal("script or cancellation reached Cloud, or the script opened the picker")
+		}
+		choices = 0
+		choice = "usb"
+	}
+	if !staged {
+		args = append(args, "--name", "usb-fixture")
+	}
 	// A custom directory alias can be reachable while advertising operations
 	// on a different host. Reject it before reserving a name or claiming EAB.
 	if err := enroll(); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "canonical ACME directory URL") {
@@ -223,6 +272,9 @@ func runOfflineEnrollmentCommand(t *testing.T, ns, board, hostTarget string, sta
 	pki.mu.Unlock()
 	if err := enroll(); err != nil {
 		t.Fatal(err)
+	}
+	if (auto && choices != 2) || (!auto && choices != 0) {
+		t.Fatalf("interactive=%v, USB choices across two enroll commands=%d", auto, choices)
 	}
 	cloud.GracefulStop()
 	deviceID := offlineStagedID
@@ -261,6 +313,12 @@ func writeOfflineFixtureFile(t *testing.T, path, contents string) {
 	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+type offlineUSBTestAgent struct{ offlineDeviceAgent }
+
+func (offlineUSBTestAgent) GetWiFiStatus(context.Context, *agentpb.GetWiFiStatusRequest) (*agentpb.GetWiFiStatusResponse, error) {
+	return &agentpb.GetWiFiStatusResponse{}, nil
 }
 
 func serveOfflineEnrollmentAgent(t *testing.T, state string) {
@@ -319,7 +377,8 @@ func serveOfflineEnrollmentAgent(t *testing.T, state string) {
 		}
 		return next(ctx, req)
 	}))
-	agentpb.RegisterWendyAgentServiceServer(plain, offlineDeviceAgent{})
+	agentpb.RegisterWendyAgentServiceServer(plain, offlineUSBTestAgent{})
+	agentpbv2.RegisterWendyBuildServiceServer(plain, offlineDeviceAgent{})
 	agentpbv2.RegisterWendyDeviceInfoServiceServer(plain, &acmeProvisioningServer{info: &agentpbv2.GetDeviceInfoResponse{}})
 	agentpbv2.RegisterWendyProvisioningServiceServer(plain, agent)
 	go agent.ApplyACMEEnrollmentFile(t.Context(), handoff)
@@ -374,7 +433,7 @@ func startOfflineEnrollmentPKI(t *testing.T) *offlineEnrollmentPKI {
 		switch r.Method + " " + strings.TrimPrefix(r.URL.Path, tenant) {
 		case "GET directory":
 			if pki.directoryAlias {
-				base = strings.Replace(base, "127.0.0.1", "localhost", 1)
+				base = strings.Replace(base, "pki.example.com", "alias.example.com", 1)
 			}
 			reply(200, map[string]string{"newNonce": base + "nonce", "newAccount": base + "account", "newOrder": base + "order"})
 		case "HEAD nonce":
@@ -432,9 +491,14 @@ func startOfflineEnrollmentPKI(t *testing.T) *offlineEnrollmentPKI {
 			fail("unexpected ACME request " + r.Method + " " + r.URL.Path)
 		}
 	}))
+	server.Listener.Close()
+	server.Listener, err = net.Listen("tcp4", "203.0.113.10:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	server.StartTLS()
 	t.Cleanup(server.Close)
-	pki.directory = server.URL + tenant + "directory"
+	pki.directory = strings.Replace(server.URL, "203.0.113.10", "pki.example.com", 1) + tenant + "directory"
 	pki.serverTrust = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 	return pki
 }

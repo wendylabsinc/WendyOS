@@ -27,18 +27,33 @@ to sign in again, follow the prompt; there is no need to log out first.
 
 ## Enroll over USB
 
-Connect the WendyOS device to an internet-connected computer over USB. Sign in
-and find the device over USB Ethernet.
+Connect the WendyOS device to an internet-connected computer over USB Ethernet.
+Sign in and find the device's USB address. Accept the USB setup prompt if it appears.
 
 ```sh
 wendy cloud login
 wendy discover --timeout 5s
-wendy device enroll --offline --device '<USB address>'
+wendy device enroll --device '<USB address>'
 ```
 
-Follow the USB setup prompt if it appears, and replace `<USB address>` with the
-device's USB Ethernet address, including any interface suffix. This starts a
-fresh enrollment or resumes one staged during installation.
+Replace `<USB address>` with the address from discovery, including any interface
+suffix. When the CLI detects that the device has no route to the internet and
+the agent supports USB enrollment, it offers to use this computer's connection.
+If the device also has a disconnected Wi-Fi adapter, you can choose USB, set up
+Wi-Fi on the device, or cancel. Choose Wi-Fi if the device should keep using
+that network after you unplug it.
+
+Use `--offline` to select USB directly, including when the connectivity check
+is inconclusive. In a noninteractive run, the CLI suggests this flag when it
+detects that USB enrollment is available and the device has no internet route.
+For example, to enroll a new device from a script:
+
+```sh
+wendy device enroll --offline --device '<USB address>' --name lab-pi-01
+```
+
+Keep the computer online until enrollment finishes. USB enrollment also
+completes an identity staged during installation using its existing name.
 
 ## Choose a name
 
@@ -77,7 +92,6 @@ Renaming it does not change that identity.
 | `--device` | Address or selector of the device to enroll. Omit it to use normal device selection. |
 | `--name` | Device name. Defaults to the hostname when available. |
 | `--offline` | Enroll a WendyOS device over USB Ethernet using this computer's internet connection. |
-| `--offline-proxy-port` | Fixed TCP port for USB enrollment. Requires `--offline`. The default, `0`, picks a free port. |
 | `--cloud-grpc` | Select a saved sign-in by its Cloud endpoint. Use this for a self-hosted deployment. |
 | `--org` | Organization ID override for legacy enrollments only. Current sign-ins use their selected organization. |
 | `--acme-directory-url` | Custom certificate enrollment URL supplied by your administrator. Normally selected automatically. |

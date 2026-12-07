@@ -20,6 +20,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/enrollmentproxy"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
@@ -65,14 +66,20 @@ type acmeProvisioningServer struct {
 	wrongIdentity    bool
 	unsupported      bool
 	unknownReadiness bool
+	usb              bool
 }
 
-func (s *acmeProvisioningServer) IsProvisioned(context.Context, *agentpbv2.IsProvisionedRequest) (*agentpbv2.IsProvisionedResponse, error) {
+func (s *acmeProvisioningServer) IsProvisioned(ctx context.Context, _ *agentpbv2.IsProvisionedRequest) (*agentpbv2.IsProvisionedResponse, error) {
 	if s.preflightErr != nil {
 		return nil, s.preflightErr
 	}
 	if s.enrolled {
 		return &agentpbv2.IsProvisionedResponse{ResponseType: &agentpbv2.IsProvisionedResponse_Provisioned{Provisioned: &agentpbv2.ProvisionedResponse{}}}, nil
+	}
+	if s.usb && len(metadata.ValueFromIncomingContext(ctx, enrollmentproxy.VersionHeader)) > 0 {
+		if err := grpc.SetHeader(ctx, metadata.Pairs(enrollmentproxy.VersionHeader, enrollmentproxy.Version)); err != nil {
+			return nil, err
+		}
 	}
 	state := &agentpbv2.NotProvisionedResponse{}
 	if !s.unknownReadiness {
@@ -625,7 +632,7 @@ func TestOfflineEnrollmentRefusesOldAgentBeforeCloudReservation(t *testing.T) {
 	conn, endpoint := enrollmentServers(t, cloud, agent)
 	auth := oidcEnrollmentAuth(t)
 	auth.CloudGRPC = endpoint
-	ctx := context.WithValue(context.Background(), offlineEnrollmentKey{}, uint16(0))
+	ctx := context.WithValue(context.Background(), enrollmentNetworkKey{}, &enrollmentNetwork{useUSB: true})
 	_, _, err := runOIDCEnrollDeviceIdentity(ctx, conn, auth, "offline-device", 0, "")
 	if err == nil || !strings.Contains(err.Error(), "does not support --offline enrollment") {
 		t.Fatalf("old agent refusal = %v", err)

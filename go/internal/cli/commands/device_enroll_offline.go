@@ -2,11 +2,15 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudenroll"
+	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/enrollmentproxy"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc"
@@ -16,11 +20,134 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-type offlineEnrollmentKey struct{}
+type enrollmentNetworkKey struct{}
 
-func offlineEnrollmentRequested(ctx context.Context) bool {
-	_, requested := ctx.Value(offlineEnrollmentKey{}).(uint16)
-	return requested
+// The enroll command records the selected transport so it can report USB
+// enrollment after verifying the issued identity. Other callers use direct PKI.
+type enrollmentNetwork struct {
+	useUSB    bool
+	proxyPort uint16
+}
+
+func enrollmentNetworkFrom(ctx context.Context) *enrollmentNetwork {
+	n, _ := ctx.Value(enrollmentNetworkKey{}).(*enrollmentNetwork)
+	return n
+}
+
+type usbEnrollmentRoute struct {
+	peer   peer.Peer
+	staged string
+}
+
+var (
+	pickEnrollmentNetwork = pickFromItems
+	confirmEnrollmentUSB  = func() (bool, error) {
+		return tui.ConfirmDefaultYes("Use this computer's internet connection to enroll over USB?")
+	}
+	errOfflineUnsupported = errors.New("this agent does not support --offline enrollment. Update the agent and connect over USB Ethernet")
+)
+
+func resolveEnrollmentNetwork(ctx context.Context, conn *grpcclient.AgentConnection, directory string) (*usbEnrollmentRoute, error) {
+	network := enrollmentNetworkFrom(ctx)
+	if network == nil {
+		return nil, cloudenroll.CheckDeviceInternet(ctx, conn.Conn, directory)
+	}
+	interactive := !jsonOutput && isInteractiveTerminal()
+	if network.useUSB {
+		return checkUSBEnrollmentRoute(ctx, conn)
+	}
+
+	online, err := cloudenroll.DeviceInternetStatus(ctx, conn.Conn, directory)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err == nil {
+		// Older agents may lack the uplink check. Keep offering Wi-Fi
+		// setup when they report a disconnected adapter.
+		if !online && interactive {
+			return nil, enrollAfterWifiOffer(ctx, conn, directory, nil)
+		}
+		return nil, nil
+	}
+	if !errors.Is(err, cloudenroll.ErrDeviceOffline) {
+		return nil, err
+	}
+
+	route, err := checkUSBEnrollmentRoute(ctx, conn)
+	if errors.Is(err, errOfflineUnsupported) || status.Code(err) == codes.PermissionDenied {
+		if !interactive {
+			return nil, cloudenroll.ErrDeviceOffline
+		}
+		return nil, enrollAfterWifiOffer(ctx, conn, directory, cloudenroll.ErrDeviceOffline)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !interactive {
+		return nil, withNextSteps(cloudenroll.ErrDeviceOffline, "To use this computer's connection, rerun the enrollment command with --offline.")
+	}
+	useUSB, err := chooseEnrollmentNetwork(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	if !useUSB {
+		return nil, cloudenroll.CheckDeviceInternet(ctx, conn.Conn, directory)
+	}
+	network.useUSB = true
+	return route, nil
+}
+
+// A Wi-Fi attempt can change the route. Otherwise the initial preflight still applies.
+func enrollAfterWifiOffer(ctx context.Context, conn *grpcclient.AgentConnection, directory string, initial error) error {
+	attempted, err := offerEnrollmentWifi(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if !attempted {
+		return initial
+	}
+	return cloudenroll.CheckDeviceInternet(ctx, conn.Conn, directory)
+}
+
+func checkUSBEnrollmentRoute(ctx context.Context, conn *grpcclient.AgentConnection) (*usbEnrollmentRoute, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	agent := agentpbv2.NewWendyProvisioningServiceClient(conn.Conn)
+	observed, staged, err := offlineEnrollmentStatus(ctx, agent)
+	if err != nil {
+		return nil, err
+	}
+	return &usbEnrollmentRoute{peer: observed, staged: staged}, nil
+}
+
+func chooseEnrollmentNetwork(ctx context.Context, conn *grpcclient.AgentConnection) (bool, error) {
+	wifi := enrollmentWifiAvailable(ctx, conn)
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if !wifi {
+		yes, err := confirmEnrollmentUSB()
+		if errors.Is(err, tui.ErrCancelled) || (err == nil && !yes) {
+			return false, ErrUserCancelled
+		}
+		return yes, err
+	}
+	choice, err := pickEnrollmentNetwork("How would you like to connect this device for enrollment?", []tui.PickerItem{
+		{Name: "Use this computer's internet connection over USB", Value: "usb", SortKey: "1"},
+		{Name: "Set up Wi-Fi on the device", Value: "wifi", SortKey: "2"},
+		{Name: "Cancel", Value: "cancel", SortKey: "3"},
+	})
+	if err != nil {
+		return false, err
+	}
+	switch choice {
+	case "usb":
+		return true, nil
+	case "wifi":
+		return false, configureEnrollmentWifi(ctx, conn)
+	default:
+		return false, ErrUserCancelled
+	}
 }
 
 // offlineEnrollmentStatus negotiates support before making a Cloud
@@ -39,7 +166,7 @@ func offlineEnrollmentStatus(ctx context.Context, agent agentpbv2.WendyProvision
 		return observed, "", fmt.Errorf("device is already enrolled; no new enrollment was started")
 	}
 	if v := headers.Get(enrollmentproxy.VersionHeader); len(v) != 1 || v[0] != enrollmentproxy.Version {
-		return observed, "", fmt.Errorf("this agent does not support --offline enrollment. Update the agent and connect over USB Ethernet")
+		return observed, "", errOfflineUnsupported
 	}
 	staged := headers.Get(enrollmentproxy.StagedDeviceHeader)
 	if len(staged) > 1 {
@@ -54,7 +181,7 @@ func offlineEnrollmentStatus(ctx context.Context, agent agentpbv2.WendyProvision
 func prepareOfflineEnrollment(ctx context.Context, agent agentpbv2.WendyProvisioningServiceClient, observed peer.Peer, staged, directory string) (context.Context, error) {
 	local, _ := observed.LocalAddr.(*net.TCPAddr)
 	remote, _ := observed.Addr.(*net.TCPAddr)
-	requestedPort, _ := ctx.Value(offlineEnrollmentKey{}).(uint16)
+	requestedPort := enrollmentNetworkFrom(ctx).proxyPort
 	bind, err := cloudenroll.StartUSBProxy(ctx, local, remote, directory, requestedPort)
 	if err != nil {
 		return nil, err
@@ -68,7 +195,7 @@ func prepareOfflineEnrollment(ctx context.Context, agent agentpbv2.WendyProvisio
 		}
 		device := &net.IPAddr{IP: remote.IP, Zone: remote.Zone}
 		err = fmt.Errorf("USB proxy at %s for device %s: %w", bind, device, err)
-		return nil, withNextSteps(err, "If the host firewall blocks the USB connection, allow that device to reach the proxy over TCP. Set --offline-proxy-port to use a fixed port.")
+		return nil, withNextSteps(err, "If the host firewall blocks the USB connection, allow that device to reach the proxy over TCP.")
 	}
 	if current != staged {
 		return nil, fmt.Errorf("staged enrollment changed while checking the USB proxy. Check the device's enrollment status")

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudenroll"
@@ -14,7 +15,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 )
 
@@ -41,48 +41,45 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 	if err := cloudenroll.CheckAgentEnrollment(ctx, conn.Conn); err != nil {
 		return nil, "", err
 	}
-	offline := offlineEnrollmentRequested(ctx)
-	agent := agentpbv2.NewWendyProvisioningServiceClient(conn.Conn)
-	var observed peer.Peer
-	var staged string
-	if offline {
-		var err error
-		observed, staged, err = offlineEnrollmentStatus(ctx, agent)
-		if err != nil {
-			return nil, "", err
-		}
-	}
-
-	var org string
-	if staged == "" {
-		org = cachedCloudOrganizationName(auth)
-		var err error
-		name, err = enrollmentDeviceName(conn, name, newNameChecker(ctx, auth), org)
-		if err != nil {
-			return nil, "", err
-		}
-	}
-
-	// Keep the UUID already reserved for a first-boot handoff.
-	deviceID := staged
-	if deviceID == "" {
-		deviceID = uuid.NewString()
-	}
-	cfg, err := cloudenroll.EnrollmentConfig(auth, deviceID, directoryURL)
+	cfg, err := cloudenroll.EnrollmentConfig(auth, uuid.NewString(), directoryURL)
 	if err != nil {
 		return nil, "", err
 	}
 	if auth.CloudGRPC == "" {
 		return nil, "", fmt.Errorf("OIDC session has no Cloud gRPC endpoint")
 	}
-
-	rpcCtx := ctx
-	if offline {
-		rpcCtx, err = prepareOfflineEnrollment(ctx, agent, observed, staged, cfg.DirectoryURL)
+	route, err := resolveEnrollmentNetwork(ctx, conn, cfg.DirectoryURL)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	agent := agentpbv2.NewWendyProvisioningServiceClient(conn.Conn)
+	var org string
+	if route == nil || route.staged == "" {
+		org = cachedCloudOrganizationName(auth)
+		name, err = enrollmentDeviceName(conn, name, newNameChecker(ctx, auth), org)
 		if err != nil {
 			return nil, "", err
 		}
-		if staged != "" {
+	}
+
+	rpcCtx := ctx
+	if route != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 4*time.Minute)
+		defer cancel()
+		rpcCtx, err = prepareOfflineEnrollment(ctx, agent, route.peer, route.staged, cfg.DirectoryURL)
+		if err != nil {
+			return nil, "", err
+		}
+		if route.staged != "" {
+			// Keep the identity reserved by the installer.
+			cfg, err = cloudenroll.EnrollmentConfig(auth, route.staged, cfg.DirectoryURL)
+			if err != nil {
+				return nil, "", err
+			}
 			resp, err := agent.StartACMEProvisioning(rpcCtx, &agentpbv2.StartACMEProvisioningRequest{
 				CloudHost: auth.CloudGRPC, DirectoryUrl: cfg.DirectoryURL, DeviceId: cfg.DeviceID,
 			})
@@ -98,11 +95,6 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 		}
 	}
 
-	if !offline {
-		if err := cloudenroll.CheckDeviceInternet(ctx, conn.Conn, cfg.DirectoryURL); err != nil {
-			return nil, "", err
-		}
-	}
 	hw, err := cloudenroll.ReadHardware(ctx, conn.Conn)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: %v; enrolling without hardware details.\n", err)
@@ -146,7 +138,7 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 	if resp.GetPrincipalUri() != expected {
 		return nil, "", fmt.Errorf("agent returned an unexpected enrollment identity")
 	}
-	if !offline {
+	if route == nil {
 		fmt.Printf("Device enrolled (name: %s, identity: %s, asset: %s).\n", name, resp.GetPrincipalUri(), assetID)
 	}
 	identity, err := certs.ParseDevicePrincipal(expected)
