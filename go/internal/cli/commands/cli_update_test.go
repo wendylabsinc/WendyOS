@@ -25,7 +25,7 @@ func cliUpdaterTestDeps(t *testing.T) (cliUpdaterDeps, *[]string) {
 	t.Cleanup(func() { version.Version = old })
 	var events []string
 	d := cliUpdaterDeps{
-		check: func(context.Context) (string, error) {
+		check: func(context.Context, string) (string, error) {
 			events = append(events, "check")
 			return "2026.10.05-134249", nil
 		},
@@ -41,7 +41,7 @@ func cliUpdaterTestDeps(t *testing.T) (cliUpdaterDeps, *[]string) {
 		initialize:  func(*cobra.Command) {},
 		confirm:     func(*cobra.Command) (bool, error) { t.Fatal("unexpected prompt"); return false, nil },
 		track:       func(_ *cobra.Command, event, outcome, code, method string) { events = append(events, event) },
-		record:      func(v string) error { events = append(events, "record:"+v); return nil },
+		record:      func(_ string, v string) error { events = append(events, "record:"+v); return nil },
 	}
 	return d, &events
 }
@@ -150,10 +150,13 @@ func TestCLIUpdateFailedDoesNotClaimSuccess(t *testing.T) {
 
 func TestCLIUpdateNightlyPreservesChannel(t *testing.T) {
 	d, events := cliUpdaterTestDeps(t)
-	d.check = func(context.Context) (string, error) {
-		t.Error("nightly update requested the latest stable release")
-		return "", errors.New("release service unavailable")
+	d.check = func(_ context.Context, channel string) (string, error) {
+		if channel != "nightly" {
+			t.Fatalf("wrong release channel %q", channel)
+		}
+		return "2026.10.05-134249", nil
 	}
+	d.record = func(channel, v string) error { *events = append(*events, channel+":"+v); return nil }
 	d.detect = func(context.Context) (cliupdate.Plan, error) {
 		return cliupdate.Plan{Method: "brew", Channel: "nightly", Supported: true, Commands: [][]string{{"brew", "upgrade", "wendylabsinc/tap/wendy-nightly"}}}, nil
 	}
@@ -161,7 +164,7 @@ func TestCLIUpdateNightlyPreservesChannel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"cli_update_started", "apply:", "cli_update_verified"}
+	want := []string{"cli_update_started", "apply:2026.10.05-134249", "cli_update_verified", "nightly:2026.10.05-134249"}
 	if !reflect.DeepEqual(*events, want) {
 		t.Fatalf("nightly update events=%v", *events)
 	}
@@ -181,7 +184,7 @@ func TestCLIUpdateNightlyCheckIsFreshAndReadOnly(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &report); err != nil {
 		t.Fatal(err)
 	}
-	if report.Status != "nightly_channel_not_checked" || report.UpdateAvailable || report.LatestStableVersion != "2026.10.05-134249" {
+	if report.Status != "update_available" || !report.UpdateAvailable || report.LatestStableVersion != "" || report.LatestNightlyVersion != "2026.10.05-134249" {
 		t.Fatalf("report=%+v", report)
 	}
 	if !reflect.DeepEqual(*events, []string{"check"}) {
@@ -224,12 +227,49 @@ func TestCLIUpdateCheckFailureNeverMeansCurrent(t *testing.T) {
 				return cliupdate.Plan{Method: "brew", Channel: channel, Supported: true}, nil
 			}
 			offline := errors.New("offline")
-			d.check = func(context.Context) (string, error) { return "", offline }
+			d.check = func(context.Context, string) (string, error) { return "", offline }
 			out, _, err := executeCLIUpdater(t, d, "--check", "--json")
 			if !errors.Is(err, offline) || out != "" || len(*events) != 0 {
 				t.Fatalf("out=%q err=%v events=%v", out, err, *events)
 			}
 		})
+	}
+}
+
+func TestCLIUpdateOfflineNightlyUsesOwningFormulaWithConsent(t *testing.T) {
+	d, events := cliUpdaterTestDeps(t)
+	d.detect = func(context.Context) (cliupdate.Plan, error) {
+		return cliupdate.Plan{Method: "brew", Channel: "nightly", Supported: true}, nil
+	}
+	d.check = func(context.Context, string) (string, error) { return "", errors.New("offline") }
+	if _, _, err := executeCLIUpdater(t, d); err == nil || !strings.Contains(err.Error(), "--yes") || len(*events) != 0 {
+		t.Fatalf("missing consent: err=%v events=%v", err, *events)
+	}
+	out, _, err := executeCLIUpdater(t, d, "--yes", "--json")
+	want := []string{"cli_update_started", "apply:", "cli_update_verified", "record:2026.10.05-134249"}
+	var report cliUpdateReport
+	if err != nil || json.Unmarshal([]byte(out), &report) != nil || report.Status != "updated" || !reflect.DeepEqual(*events, want) {
+		t.Fatalf("approved update: out=%q err=%v events=%v", out, err, *events)
+	}
+}
+
+func TestCLIUpdateManifestFallbackRequiresSupportedNightlyBrew(t *testing.T) {
+	offline := errors.New("offline")
+	for _, tc := range []struct {
+		plan cliupdate.Plan
+		err  error
+	}{
+		{cliupdate.Plan{Method: "brew", Channel: "stable", Supported: true}, offline},
+		{cliupdate.Plan{Method: "brew", Channel: "nightly"}, offline},
+		{cliupdate.Plan{Method: "direct", Channel: "nightly"}, offline},
+		{cliupdate.Plan{Method: "brew", Channel: "nightly", Supported: true}, context.Canceled},
+	} {
+		d, events := cliUpdaterTestDeps(t)
+		d.detect = func(context.Context) (cliupdate.Plan, error) { return tc.plan, nil }
+		d.check = func(context.Context, string) (string, error) { return "", tc.err }
+		if _, _, err := executeCLIUpdater(t, d, "--yes"); !errors.Is(err, tc.err) || len(*events) != 0 {
+			t.Fatalf("plan=%+v err=%v events=%v", tc.plan, err, *events)
+		}
 	}
 }
 

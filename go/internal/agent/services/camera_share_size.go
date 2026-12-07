@@ -180,10 +180,24 @@ func (s *VideoService) sizeNotServed(path string, size appconfig.CameraSize) str
 	if whyNot != "" {
 		return whyNot
 	}
-	if !slices.Contains(enumerateRawFrameSizes(path, compressedNodeFormats[own.codec].v4l2), [2]uint32{size.Width, size.Height}) {
+	if !slices.Contains(s.listedSizesOf(path, own.codec), [2]uint32{size.Width, size.Height}) {
 		return fmt.Sprintf(sizeNotListed, compressedNodeFormats[own.codec].name, size)
 	}
 	return ""
+}
+
+// listedSizesOf are the sizes the camera at path lists in the format of its
+// own frames: what its node lists, or, for a camera whose frames come from
+// elsewhere than its node, the size its capture source says it sends.
+func (s *VideoService) listedSizesOf(path string, codec agentpb.VideoCodec) [][2]uint32 {
+	if !s.capturedOffNode(path) {
+		return enumerateRawFrameSizes(path, compressedNodeFormats[codec].v4l2)
+	}
+	own, declined, _ := s.ownFramesAtDefaults(path)
+	if declined != "" {
+		return nil
+	}
+	return [][2]uint32{{own.width, own.height}}
 }
 
 // listedCaptureSizes are the sizes the camera lists in the format the agent
@@ -195,7 +209,7 @@ func (s *VideoService) listedCaptureSizes(path string) (listed [][2]uint32, form
 	if !native || declined != "" {
 		return nil, ""
 	}
-	return enumerateRawFrameSizes(path, compressedNodeFormats[own.codec].v4l2), compressedNodeFormats[own.codec].name
+	return s.listedSizesOf(path, own.codec), compressedNodeFormats[own.codec].name
 }
 
 // captureCovering is the size the camera is captured at for pictures of a

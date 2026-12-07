@@ -21,6 +21,33 @@ var invalidNANTargets = []string{
 	"02:00:00:00:00:01 peer_id=2", " 02:00:00:00:00:01",
 }
 
+func TestWaitForNANClusterBeforeSynchronousDiscovery(t *testing.T) {
+	const ready = "nmi=02:00:00:00:00:01\ncluster_id=50:6f:9a:01:23:fc"
+	const starting = "nmi=02:00:00:00:00:01\ncluster_id=00:00:00:00:00:00"
+	polls := 0
+	control := radioCommandFunc(func(cmd string) (string, error) {
+		if cmd != "NAN_STATUS" {
+			t.Fatalf("unexpected command before joining the cluster: %s", cmd)
+		}
+		polls++
+		if polls == 1 {
+			return starting, nil
+		}
+		return ready, nil
+	})
+	status, err := waitForNANCluster(context.Background(), control)
+	if err != nil || status != ready || polls != 2 {
+		t.Fatalf("wait returned status %q after %d polls, error %v", status, polls, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = waitForNANCluster(ctx, radioCommandFunc(func(string) (string, error) { return starting, nil }))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiting should stop on cancellation, got %v", err)
+	}
+}
+
 func TestNANTargetAddressContract(t *testing.T) {
 	for _, good := range []string{"00:00:00:00:00:01", "e4:4a:e0:e5:ba:15", "02:00:00:00:00:01", "E4:4A:E0:E5:BA:15", "e4:4A:e0:E5:ba:15"} {
 		if !validMAC(good) {

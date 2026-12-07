@@ -240,9 +240,9 @@ func TestLiteTopologyUsesExistingProviderCapability(t *testing.T) {
 		}
 		return &SelectedDevice{External: &models.ExternalDevice{ID: "wendy-lite:physical"}, Provider: provider}, nil
 	}
-	snapshot, platform, err := readLocalMeshReporter(context.Background())
-	if err != nil || platform != "wendy-lite" || snapshot.SelfDeviceId != "selected-lite" || provider.calls != 1 {
-		t.Fatal(snapshot, platform, provider.calls, err)
+	snapshot, reporter, err := readLocalMeshReporter(context.Background())
+	if err != nil || reporter.platform != "wendy-lite" || snapshot.SelfDeviceId != "selected-lite" || provider.calls != 1 {
+		t.Fatal(snapshot, reporter.platform, provider.calls, err)
 	}
 }
 
@@ -277,13 +277,13 @@ func TestLocalMeshTopologyDevicePicker(t *testing.T) {
 				}
 				return &SelectedDevice{External: &models.ExternalDevice{ID: "wendy-lite:physical"}, Provider: provider}, nil
 			}
-			snapshot, platform, err := readLocalMeshReporter(t.Context())
+			snapshot, reporter, err := readLocalMeshReporter(t.Context())
 			if picked != tc.wantPick {
 				t.Fatalf("picker opened = %t, want %t (error: %v)", picked, tc.wantPick, err)
 			}
 			if tc.wantPick {
-				if err != nil || platform != "wendy-lite" || snapshot.GetSelfDeviceId() != "selected-lite" || provider.calls != 1 {
-					t.Fatalf("did not read selected Lite reporter: snapshot=%v platform=%q calls=%d error=%v", snapshot, platform, provider.calls, err)
+				if err != nil || reporter.platform != "wendy-lite" || snapshot.GetSelfDeviceId() != "selected-lite" || provider.calls != 1 {
+					t.Fatalf("did not read selected Lite reporter: snapshot=%v platform=%q calls=%d error=%v", snapshot, reporter.platform, provider.calls, err)
 				}
 			} else if !errors.Is(err, errNoDevice) {
 				t.Fatalf("missing target error = %v, want %v", err, errNoDevice)

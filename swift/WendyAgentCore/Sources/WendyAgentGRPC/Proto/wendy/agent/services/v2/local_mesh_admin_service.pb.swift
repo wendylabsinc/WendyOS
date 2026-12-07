@@ -216,11 +216,73 @@ public nonisolated struct Wendy_Agent_Services_V2_ConfigureLocalMeshRequest: @un
   /// Clears the value of `infrastructureWifi`. Subsequent reads from it will return its default value.
   public mutating func clearInfrastructureWifi() {_uniqueStorage()._infrastructureWifi = nil}
 
+  /// Omitted bands and fields retain their current values.
+  public var nanLowBand: Wendy_Agent_Services_V2_WiFiAwareDataBand {
+    get {_storage._nanLowBand ?? Wendy_Agent_Services_V2_WiFiAwareDataBand()}
+    set {_uniqueStorage()._nanLowBand = newValue}
+  }
+  /// Returns true if `nanLowBand` has been explicitly set.
+  public var hasNanLowBand: Bool {_storage._nanLowBand != nil}
+  /// Clears the value of `nanLowBand`. Subsequent reads from it will return its default value.
+  public mutating func clearNanLowBand() {_uniqueStorage()._nanLowBand = nil}
+
+  public var nanHighBand: Wendy_Agent_Services_V2_WiFiAwareDataBand {
+    get {_storage._nanHighBand ?? Wendy_Agent_Services_V2_WiFiAwareDataBand()}
+    set {_uniqueStorage()._nanHighBand = newValue}
+  }
+  /// Returns true if `nanHighBand` has been explicitly set.
+  public var hasNanHighBand: Bool {_storage._nanHighBand != nil}
+  /// Clears the value of `nanHighBand`. Subsequent reads from it will return its default value.
+  public mutating func clearNanHighBand() {_uniqueStorage()._nanHighBand = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+public nonisolated struct Wendy_Agent_Services_V2_WiFiAwareDataBand: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var enabled: Bool {
+    get {_enabled ?? false}
+    set {_enabled = newValue}
+  }
+  /// Returns true if `enabled` has been explicitly set.
+  public var hasEnabled: Bool {self._enabled != nil}
+  /// Clears the value of `enabled`. Subsequent reads from it will return its default value.
+  public mutating func clearEnabled() {self._enabled = nil}
+
+  public var channel: UInt32 {
+    get {_channel ?? 0}
+    set {_channel = newValue}
+  }
+  /// Returns true if `channel` has been explicitly set.
+  public var hasChannel: Bool {self._channel != nil}
+  /// Clears the value of `channel`. Subsequent reads from it will return its default value.
+  public mutating func clearChannel() {self._channel = nil}
+
+  /// Number of slots in the 32-slot data schedule. At least one slot stays
+  /// outside the data schedule.
+  public var slots: UInt32 {
+    get {_slots ?? 0}
+    set {_slots = newValue}
+  }
+  /// Returns true if `slots` has been explicitly set.
+  public var hasSlots: Bool {self._slots != nil}
+  /// Clears the value of `slots`. Subsequent reads from it will return its default value.
+  public mutating func clearSlots() {self._slots = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _enabled: Bool? = nil
+  fileprivate var _channel: UInt32? = nil
+  fileprivate var _slots: UInt32? = nil
 }
 
 public nonisolated struct Wendy_Agent_Services_V2_GetLocalMeshStatusRequest: Sendable {
@@ -529,6 +591,25 @@ public nonisolated struct Wendy_Agent_Services_V2_LocalMeshConfiguration: @unche
     set {_uniqueStorage()._infrastructureWifi = newValue}
   }
 
+  /// Presence indicates support for saving Wi-Fi Aware data band settings.
+  public var nanLowBand: Wendy_Agent_Services_V2_WiFiAwareDataBand {
+    get {_storage._nanLowBand ?? Wendy_Agent_Services_V2_WiFiAwareDataBand()}
+    set {_uniqueStorage()._nanLowBand = newValue}
+  }
+  /// Returns true if `nanLowBand` has been explicitly set.
+  public var hasNanLowBand: Bool {_storage._nanLowBand != nil}
+  /// Clears the value of `nanLowBand`. Subsequent reads from it will return its default value.
+  public mutating func clearNanLowBand() {_uniqueStorage()._nanLowBand = nil}
+
+  public var nanHighBand: Wendy_Agent_Services_V2_WiFiAwareDataBand {
+    get {_storage._nanHighBand ?? Wendy_Agent_Services_V2_WiFiAwareDataBand()}
+    set {_uniqueStorage()._nanHighBand = newValue}
+  }
+  /// Returns true if `nanHighBand` has been explicitly set.
+  public var hasNanHighBand: Bool {_storage._nanHighBand != nil}
+  /// Clears the value of `nanHighBand`. Subsequent reads from it will return its default value.
+  public mutating func clearNanHighBand() {_uniqueStorage()._nanHighBand = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -672,7 +753,7 @@ nonisolated extension Wendy_Agent_Services_V2_LocalMeshCarrierLimits: SwiftProto
 
 nonisolated extension Wendy_Agent_Services_V2_ConfigureLocalMeshRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ConfigureLocalMeshRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}participate\0\u{1}roam\0\u{3}share_uplink\0\u{1}nan\0\u{1}ble\0\u{1}ethernet\0\u{3}infrastructure_wifi\0\u{2}\u{3}limits\0\u{3}lite_usb\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}participate\0\u{1}roam\0\u{3}share_uplink\0\u{1}nan\0\u{1}ble\0\u{1}ethernet\0\u{3}infrastructure_wifi\0\u{3}nan_low_band\0\u{3}nan_high_band\0\u{1}limits\0\u{3}lite_usb\0")
 
   fileprivate class _StorageClass {
     var _limits: Wendy_Agent_Services_V2_LocalMeshCarrierLimits? = nil
@@ -684,6 +765,8 @@ nonisolated extension Wendy_Agent_Services_V2_ConfigureLocalMeshRequest: SwiftPr
     var _ble: Bool? = nil
     var _ethernet: Bool? = nil
     var _infrastructureWifi: Bool? = nil
+    var _nanLowBand: Wendy_Agent_Services_V2_WiFiAwareDataBand? = nil
+    var _nanHighBand: Wendy_Agent_Services_V2_WiFiAwareDataBand? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -703,6 +786,8 @@ nonisolated extension Wendy_Agent_Services_V2_ConfigureLocalMeshRequest: SwiftPr
       _ble = source._ble
       _ethernet = source._ethernet
       _infrastructureWifi = source._infrastructureWifi
+      _nanLowBand = source._nanLowBand
+      _nanHighBand = source._nanHighBand
     }
   }
 
@@ -728,6 +813,8 @@ nonisolated extension Wendy_Agent_Services_V2_ConfigureLocalMeshRequest: SwiftPr
         case 5: try { try decoder.decodeSingularBoolField(value: &_storage._ble) }()
         case 6: try { try decoder.decodeSingularBoolField(value: &_storage._ethernet) }()
         case 7: try { try decoder.decodeSingularBoolField(value: &_storage._infrastructureWifi) }()
+        case 8: try { try decoder.decodeSingularMessageField(value: &_storage._nanLowBand) }()
+        case 9: try { try decoder.decodeSingularMessageField(value: &_storage._nanHighBand) }()
         case 10: try { try decoder.decodeSingularMessageField(value: &_storage._limits) }()
         case 11: try { try decoder.decodeSingularBoolField(value: &_storage._liteUsb) }()
         default: break
@@ -763,6 +850,12 @@ nonisolated extension Wendy_Agent_Services_V2_ConfigureLocalMeshRequest: SwiftPr
       try { if let v = _storage._infrastructureWifi {
         try visitor.visitSingularBoolField(value: v, fieldNumber: 7)
       } }()
+      try { if let v = _storage._nanLowBand {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
+      } }()
+      try { if let v = _storage._nanHighBand {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
+      } }()
       try { if let v = _storage._limits {
         try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
       } }()
@@ -787,10 +880,56 @@ nonisolated extension Wendy_Agent_Services_V2_ConfigureLocalMeshRequest: SwiftPr
         if _storage._ble != rhs_storage._ble {return false}
         if _storage._ethernet != rhs_storage._ethernet {return false}
         if _storage._infrastructureWifi != rhs_storage._infrastructureWifi {return false}
+        if _storage._nanLowBand != rhs_storage._nanLowBand {return false}
+        if _storage._nanHighBand != rhs_storage._nanHighBand {return false}
         return true
       }
       if !storagesAreEqual {return false}
     }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Wendy_Agent_Services_V2_WiFiAwareDataBand: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".WiFiAwareDataBand"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}enabled\0\u{1}channel\0\u{1}slots\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBoolField(value: &self._enabled) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self._channel) }()
+      case 3: try { try decoder.decodeSingularUInt32Field(value: &self._slots) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._enabled {
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 1)
+    } }()
+    try { if let v = self._channel {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 2)
+    } }()
+    try { if let v = self._slots {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 3)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Wendy_Agent_Services_V2_WiFiAwareDataBand, rhs: Wendy_Agent_Services_V2_WiFiAwareDataBand) -> Bool {
+    if lhs._enabled != rhs._enabled {return false}
+    if lhs._channel != rhs._channel {return false}
+    if lhs._slots != rhs._slots {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1294,7 +1433,7 @@ nonisolated extension Wendy_Agent_Services_V2_LocalMeshService: SwiftProtobuf.Me
 
 nonisolated extension Wendy_Agent_Services_V2_LocalMeshConfiguration: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".LocalMeshConfiguration"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}participate\0\u{1}roam\0\u{3}share_uplink\0\u{1}nan\0\u{1}ble\0\u{3}tcp_listen\0\u{3}configured_tcp_peers\0\u{1}ethernet\0\u{3}infrastructure_wifi\0\u{2}\u{3}limits\0\u{3}lite_usb\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}participate\0\u{1}roam\0\u{3}share_uplink\0\u{1}nan\0\u{1}ble\0\u{3}tcp_listen\0\u{3}configured_tcp_peers\0\u{1}ethernet\0\u{3}infrastructure_wifi\0\u{3}nan_low_band\0\u{3}nan_high_band\0\u{1}limits\0\u{3}lite_usb\0")
 
   fileprivate class _StorageClass {
     var _limits: Wendy_Agent_Services_V2_LocalMeshCarrierLimits? = nil
@@ -1308,6 +1447,8 @@ nonisolated extension Wendy_Agent_Services_V2_LocalMeshConfiguration: SwiftProto
     var _configuredTcpPeers: UInt32 = 0
     var _ethernet: Bool = false
     var _infrastructureWifi: Bool = false
+    var _nanLowBand: Wendy_Agent_Services_V2_WiFiAwareDataBand? = nil
+    var _nanHighBand: Wendy_Agent_Services_V2_WiFiAwareDataBand? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -1329,6 +1470,8 @@ nonisolated extension Wendy_Agent_Services_V2_LocalMeshConfiguration: SwiftProto
       _configuredTcpPeers = source._configuredTcpPeers
       _ethernet = source._ethernet
       _infrastructureWifi = source._infrastructureWifi
+      _nanLowBand = source._nanLowBand
+      _nanHighBand = source._nanHighBand
     }
   }
 
@@ -1356,6 +1499,8 @@ nonisolated extension Wendy_Agent_Services_V2_LocalMeshConfiguration: SwiftProto
         case 7: try { try decoder.decodeSingularUInt32Field(value: &_storage._configuredTcpPeers) }()
         case 8: try { try decoder.decodeSingularBoolField(value: &_storage._ethernet) }()
         case 9: try { try decoder.decodeSingularBoolField(value: &_storage._infrastructureWifi) }()
+        case 10: try { try decoder.decodeSingularMessageField(value: &_storage._nanLowBand) }()
+        case 11: try { try decoder.decodeSingularMessageField(value: &_storage._nanHighBand) }()
         case 12: try { try decoder.decodeSingularMessageField(value: &_storage._limits) }()
         case 13: try { try decoder.decodeSingularBoolField(value: &_storage._liteUsb) }()
         default: break
@@ -1397,6 +1542,12 @@ nonisolated extension Wendy_Agent_Services_V2_LocalMeshConfiguration: SwiftProto
       if _storage._infrastructureWifi != false {
         try visitor.visitSingularBoolField(value: _storage._infrastructureWifi, fieldNumber: 9)
       }
+      try { if let v = _storage._nanLowBand {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
+      } }()
+      try { if let v = _storage._nanHighBand {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
+      } }()
       try { if let v = _storage._limits {
         try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
       } }()
@@ -1423,6 +1574,8 @@ nonisolated extension Wendy_Agent_Services_V2_LocalMeshConfiguration: SwiftProto
         if _storage._configuredTcpPeers != rhs_storage._configuredTcpPeers {return false}
         if _storage._ethernet != rhs_storage._ethernet {return false}
         if _storage._infrastructureWifi != rhs_storage._infrastructureWifi {return false}
+        if _storage._nanLowBand != rhs_storage._nanLowBand {return false}
+        if _storage._nanHighBand != rhs_storage._nanHighBand {return false}
         return true
       }
       if !storagesAreEqual {return false}

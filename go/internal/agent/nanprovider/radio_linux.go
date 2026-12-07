@@ -5,6 +5,7 @@ package nanprovider
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -35,7 +36,7 @@ func openRadio() (*radioControl, error) {
 	if err != nil {
 		return nil, err
 	}
-	conn, err := net.DialUnix("unixgram", &net.UnixAddr{Name: filepath.Join(dir, "socket"), Net: "unixgram"}, &net.UnixAddr{Name: "/run/wpa_supplicant/nan0", Net: "unixgram"})
+	conn, err := net.DialUnix("unixgram", &net.UnixAddr{Name: filepath.Join(dir, "socket"), Net: "unixgram"}, &net.UnixAddr{Name: nanControlPath, Net: "unixgram"})
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, err
@@ -102,40 +103,125 @@ func validHandle(raw string) bool {
 	return err == nil && id > 0
 }
 
-const (
-	radioAttemptCooldown = 15 * time.Second
-	maxRadioAttempts     = 128
-)
+const maxRadioAttempts = 128
 
-func expireRadioAttempts(attempts map[string]time.Time, now time.Time) {
-	for nmi, last := range attempts {
-		if now.Sub(last) >= radioAttemptCooldown {
-			delete(attempts, nmi)
+type radioCandidate struct {
+	device       meshid.Device
+	handle       string
+	seen         time.Time
+	firstAttempt time.Time
+	quickRetries int
+	verifiedNDI  string
+	faultAt      time.Time
+	faultPending bool
+}
+
+func (c *radioCandidate) observe(peer meshid.Device, handle string, localNMI, peerNMI string, now time.Time) {
+	if c.device != peer {
+		c.quickRetries = 0
+		c.verifiedNDI = ""
+		c.faultAt = time.Time{}
+		c.faultPending = false
+		c.firstAttempt = now
+		if localNMI == "" || localNMI >= strings.ToLower(peerNMI) {
+			c.firstAttempt = now.Add(5*time.Second + rand.N(5*time.Second))
+		}
+	}
+	c.device, c.handle, c.seen = peer, handle, now
+}
+
+// A Request can arrive without its transmitter address. Treat its initiator
+// NDI as a hint about an old authenticated neighbor. Only fresh discovery
+// provides the address for a new attempt.
+func noteUnattributedRequest(ndi string, candidates map[string]radioCandidate, active map[string]*radioLink, now time.Time) {
+	if !validMAC(ndi) {
+		return
+	}
+	var match string
+	for nmi, c := range candidates {
+		if !strings.EqualFold(c.verifiedNDI, ndi) || now.Sub(c.seen) > time.Minute {
+			continue
+		}
+		if match != "" {
+			return
+		}
+		match = nmi
+	}
+	c, ok := candidates[match]
+	if !ok || (!c.faultAt.IsZero() && now.Sub(c.faultAt) < time.Minute) {
+		return
+	}
+	for _, link := range active {
+		if link.peer.NMI == match && (link.healthy || link.draining || link.peer.NDI != "") {
+			return
+		}
+	}
+	c.faultAt, c.faultPending = now, true
+	candidates[match] = c
+}
+
+func (c *radioCandidate) retryAfterDiscovery(now time.Time, nmi string, active map[string]*radioLink) bool {
+	if !c.faultPending {
+		return false
+	}
+	if now.Sub(c.faultAt) > 35*time.Second {
+		c.faultPending = false
+		return false
+	}
+	if hasRadioLink(nmi, active) {
+		return false
+	}
+	c.faultPending = false
+	return true
+}
+
+// A previously authenticated neighbor gets two early opportunities to rejoin.
+// Give the two NMIs separate windows so a lost Request is less likely to
+// leave both radios waiting for a Response from the other.
+func (c *radioCandidate) retryDelay(localNMI, peerNMI string) time.Duration {
+	if c.quickRetries == 0 {
+		return 10*time.Second + rand.N(50*time.Second)
+	}
+	c.quickRetries--
+	if localNMI == "" || localNMI >= strings.ToLower(peerNMI) {
+		return 2*time.Second + rand.N(time.Second)
+	}
+	return 500*time.Millisecond + rand.N(time.Second)
+}
+
+func expireRadioBackoffs(retryAt map[string]time.Time, now time.Time) {
+	for nmi, deadline := range retryAt {
+		if !now.Before(deadline) {
+			delete(retryAt, nmi)
 		}
 	}
 }
 
-func rememberRadioAttempt(attempts map[string]time.Time, nmi string, now time.Time) {
-	expireRadioAttempts(attempts, now)
-	// At capacity, shouldInitiate already prevents new requests. Do not retain
-	// unlimited cooldown entries even if incoming peers disconnect rapidly.
-	if _, exists := attempts[nmi]; exists || len(attempts) < maxRadioAttempts {
-		attempts[nmi] = now
+func backOffRadioAttempt(retryAt map[string]time.Time, nmi string, now time.Time, delay time.Duration) {
+	expireRadioBackoffs(retryAt, now)
+	// Limit history even when many inbound peers fail during the backoff window.
+	if _, exists := retryAt[nmi]; exists || len(retryAt) < maxRadioAttempts {
+		retryAt[nmi] = now.Add(delay)
 	}
 }
 
-// shouldInitiate checks discovery identity, underlay and retry safety. UUID
-// ordering never decides eligibility; ConnectionPolicy reserves setup capacity.
-func shouldInitiate(self, peer meshid.Device, nmi string, active map[string]*radioLink, attempts map[string]time.Time, now time.Time, maxLinks int) bool {
-	expireRadioAttempts(attempts, now)
+// shouldInitiate checks eligibility after the initial discovery delay.
+// A pending incoming path already owns the supplicant's setup for this peer.
+func shouldInitiate(self, peer meshid.Device, nmi string, active map[string]*radioLink, retryAt map[string]time.Time, now time.Time, maxLinks int) bool {
 	if self == peer || sameUnderlay(self, peer) ||
-		active[nmi] != nil || !shouldConnect(nmi, peer, active, maxLinks) || len(attempts) >= maxRadioAttempts {
+		!shouldConnect(nmi, peer, active, maxLinks) || len(retryAt) >= maxRadioAttempts || now.Before(retryAt[nmi]) {
 		return false
 	}
-	if last, ok := attempts[nmi]; ok && now.Sub(last) < radioAttemptCooldown {
-		return false
+	return !hasRadioLink(nmi, active)
+}
+
+func hasRadioLink(nmi string, active map[string]*radioLink) bool {
+	for _, link := range active {
+		if link.peer.NMI == nmi {
+			return true
+		}
 	}
-	return true
+	return false
 }
 
 func shouldAccept(self, peer meshid.Device, nmi string, active map[string]*radioLink, maxLinks int) bool {
@@ -258,6 +344,30 @@ func radioPeerKey(p radioPeer, active map[string]*radioLink) string {
 	return ""
 }
 
+func waitForNANCluster(ctx context.Context, control radioCommander) (string, error) {
+	const clusterTimeout = 15 * time.Second
+	ctx, cancel := context.WithTimeout(ctx, clusterTimeout)
+	defer cancel()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		status, err := control.command("NAN_STATUS")
+		if err != nil {
+			return "", fmt.Errorf("read NAN status: %w", err)
+		}
+		// Older supplicants may omit cluster_id. A reported all-zero ID
+		// explicitly means the radio has not joined or started a cluster.
+		if fields(status)["cluster_id"] != "00:00:00:00:00:00" {
+			return status, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("waiting for NAN cluster: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
 // runRadio runs all NDP responses on a persistent local control socket so it
 // meets the firmware deadline. Discovery claims remain untrusted until QUIC TLS.
 func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPeer, health <-chan radioHealth, selection *localmesh.PeerSelection, sessionRecovery *nanRecovery, logger *zap.Logger, status func(localmesh.CarrierStatus), limits localmesh.CarrierLimits) error {
@@ -266,6 +376,19 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 		return err
 	}
 	defer control.close()
+	// The management interface can exist only in nl80211. The supplicant
+	// reports the address it uses for peer discovery in either case.
+	nanStatus, err := waitForNANCluster(ctx, control)
+	if err != nil {
+		return err
+	}
+	capabilities := fields(nanStatus)
+	matchOpenResponse := capabilities["open_response_match"] == "1"
+	localNMI := strings.ToLower(capabilities["nmi"])
+	if !validMAC(localNMI) {
+		localNMI = ""
+		logger.Warn("NAN management MAC unavailable; using a randomized initial delay")
+	}
 	events, err := openRadio()
 	if err != nil {
 		return err
@@ -329,7 +452,10 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 	if status != nil {
 		status(localmesh.CarrierStatus{Ready: true})
 	}
-	attempts := map[string]time.Time{}
+	if sessionRecovery.retryAt == nil {
+		sessionRecovery.retryAt = make(map[string]time.Time)
+	}
+	retryAt := sessionRecovery.retryAt
 	active := map[string]*radioLink{}
 	policy := localmesh.NewConnectionPolicy(ident, true, limits.Effective("nan"))
 	maxLinks := policy.Limits().Total
@@ -343,12 +469,15 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 		}
 	}()
 	queue := &localmesh.CandidateQueue{}
-	type discoveredPeer struct {
-		device meshid.Device
-		handle string
-		seen   time.Time
+	candidates := make(map[string]radioCandidate)
+	markFailure := func(nmi string, now time.Time) {
+		c, known := candidates[nmi]
+		backOffRadioAttempt(retryAt, nmi, now, c.retryDelay(localNMI, nmi))
+		if known {
+			candidates[nmi] = c
+		}
+		queue.Failed(nmi, now)
 	}
-	candidates := make(map[string]discoveredPeer)
 	tryCandidates := func() {
 		var keys []string
 		for nmi, c := range candidates {
@@ -364,19 +493,24 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 		}
 		for _, nmi := range queue.OrderPreferred(keys, time.Now(), view, func(key string) (meshid.Device, uint16) { return candidates[key].device, NANLinkCost }) {
 			c := candidates[nmi]
-			if !shouldInitiate(ident, c.device, nmi, active, attempts, time.Now(), maxLinks) || (selection != nil && !selection.AllowRadio(c.device, localmesh.RadioNAN)) {
+			now := time.Now()
+			if now.Before(c.firstAttempt) || !shouldInitiate(ident, c.device, nmi, active, retryAt, now, maxLinks) ||
+				(selection != nil && !selection.AllowRadio(c.device, localmesh.RadioNAN)) {
 				continue
 			}
-			lease := policy.ReservePreferred(nmi, c.device, true, "", queue.ReclaimEligible(nmi, time.Now()))
+			lease := policy.ReservePreferred(nmi, c.device, true, "", queue.ReclaimEligible(nmi, now))
 			if lease == nil {
 				continue
 			}
-			rememberRadioAttempt(attempts, nmi, time.Now())
-			if _, err := control.command(fmt.Sprintf("NAN_NDP_REQUEST handle=%s ndi=%s peer_nmi=%s peer_id=%s ssi=%s", sub, ndiName, nmi, c.handle, ssi)); err == nil {
+			request := fmt.Sprintf("NAN_NDP_REQUEST handle=%s ndi=%s peer_nmi=%s peer_id=%s ssi=%s", sub, ndiName, nmi, c.handle, ssi)
+			if matchOpenResponse && validMAC(c.verifiedNDI) {
+				request += " expected_peer_ndi=" + c.verifiedNDI
+			}
+			if _, err := control.command(request); err == nil {
 				active[nmi] = &radioLink{peer: radioPeer{Device: c.device, NMI: nmi, Outgoing: true, Lease: lease}, since: time.Now()}
 			} else {
 				lease.Release()
-				queue.Failed(nmi, time.Now())
+				markFailure(nmi, time.Now())
 			}
 		}
 	}
@@ -399,7 +533,13 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 		case <-ctx.Done():
 			return ctx.Err()
 		case h := <-health:
-			if l := handleRadioHealth(h, active, queue, attempts, time.Now(), emit); l != nil && h.Up {
+			if l := handleRadioHealth(h, active, queue, retryAt, time.Now(), emit); l != nil && h.Up {
+				if c, ok := candidates[h.Peer.NMI]; ok && c.device == h.Peer.Device {
+					c.quickRetries = 2
+					c.verifiedNDI = h.Peer.NDI
+					c.faultPending = false
+					candidates[h.Peer.NMI] = c
+				}
 				if selection != nil {
 					selection.Connected(h.Peer.Device, localmesh.RadioNAN)
 				}
@@ -409,7 +549,7 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 			}
 			continue
 		case <-ticker.C:
-			expireRadioAttempts(attempts, time.Now())
+			expireRadioBackoffs(retryAt, time.Now())
 			for _, link := range active {
 				if !link.draining && (selection == nil || selection.AllowRadio(link.peer.Device, localmesh.RadioNAN)) {
 					continue
@@ -463,7 +603,7 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 				lastProbe = time.Now()
 			}
 			for _, link := range active {
-				expireRadioLink(link, time.Now(), queue, attempts, selection, emit)
+				expireRadioLink(link, time.Now(), queue, selection, emit)
 			}
 			tryCandidates()
 			continue
@@ -478,6 +618,19 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 			logger.Info("NAN lifecycle event", zap.String("event", strings.TrimSpace(raw)))
 		}
 		switch kind {
+		case "NAN-RECEIVE":
+			if l := retiredLink(pub, v, active); l != nil {
+				l.proofs = retirementProofs{}
+				l.failed = false
+				now := time.Now()
+				l.beginDrain(now, emit)
+				logger.Info("NAN peer confirmed retirement of its authenticated data path", zap.String("peer", l.peer.NMI))
+				if err := l.drainTick(now, control, local, logger); err != nil {
+					return err
+				}
+			}
+		case "NAN-UNATTRIBUTED-REQUEST":
+			noteUnattributedRequest(v["init_ndi"], candidates, active, time.Now())
 		case "NAN-DISCOVERY-RESULT":
 			if v["subscribe_id"] != sub {
 				continue
@@ -500,8 +653,19 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 			if !validHandle(v["publish_id"]) {
 				continue
 			}
-			if _, exists := candidates[nmi]; exists || len(candidates) < maxRadioAttempts {
-				candidates[nmi] = discoveredPeer{peer, v["publish_id"], time.Now()}
+			if candidate, exists := candidates[nmi]; exists || len(candidates) < maxRadioAttempts {
+				now := time.Now()
+				firstSighting := !exists || candidate.device != peer
+				candidate.observe(peer, v["publish_id"], localNMI, nmi, now)
+				retry := candidate.retryAfterDiscovery(now, nmi, active)
+				if retry {
+					delete(retryAt, nmi)
+					logger.Debug("NAN rediscovered peer after an unattributed Request", zap.String("nmi", nmi))
+				}
+				candidates[nmi] = candidate
+				if retry || (firstSighting && !now.Before(candidate.firstAttempt)) {
+					tryCandidates()
+				}
 			}
 		case "NAN-NDP-REQUEST":
 			nmi := v["peer_nmi"]
@@ -542,6 +706,7 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 				active[key] = &radioLink{peer: radioPeer{Device: peer, NMI: nmi, ID: v["ndp_id"], Lease: lease}, since: time.Now()}
 			} else {
 				lease.Release()
+				markFailure(nmi, time.Now())
 			}
 
 		case "NAN-NDP-COUNTER-REQUEST":
@@ -568,7 +733,7 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 				continue
 			}
 			key, link := radioEventLink(p.NMI, p.ID, active)
-			if link == nil {
+			if link == nil || link.draining {
 				continue
 			}
 			if selection != nil && !selection.AllowRadio(p.Device, localmesh.RadioNAN) {
@@ -591,7 +756,13 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 			}
 			emit(p)
 		case "NAN-NDP-DISCONNECTED":
-			finishRadioDisconnect(v, local, active, &recovery, &setupRecovery, time.Now(), emit)
+			now := time.Now()
+			if announceRetirement(v, local, sub, active, candidates, control, now) {
+				logger.Debug("NAN announced local retirement of an authenticated data path", zap.String("peer", v["peer"]))
+			}
+			if nmi := finishRadioDisconnect(v, local, active, &recovery, &setupRecovery, now, emit); nmi != "" {
+				markFailure(nmi, now)
+			}
 		}
 	}
 }

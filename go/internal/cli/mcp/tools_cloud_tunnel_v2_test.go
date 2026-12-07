@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -341,5 +343,38 @@ func TestHeldMCPCloudConnectionReconnectsWithLoginOnDisk(t *testing.T) {
 	}
 	if n := cloudCalls.Load(); n != 0 {
 		t.Fatalf("Cloud got %d tunnel requests; want none", n)
+	}
+}
+
+// A device whose agent advertises the mux feature gets the raw preamble, so it
+// dials at once; any other device keeps the plain open.
+func TestCloudTunnelV2RawPreambleOnlyWithMuxFeature(t *testing.T) {
+	var opened string
+	oldPlain, oldRaw := openPlainTCP, openRawTCP
+	t.Cleanup(func() { openPlainTCP, openRawTCP = oldPlain, oldRaw })
+	stub := func(name string) func(context.Context, context.Context, *grpc.ClientConn, *cloudrelay.Verifier, string, string, func([]byte) ([]byte, error)) (net.Conn, error) {
+		return func(context.Context, context.Context, *grpc.ClientConn, *cloudrelay.Verifier, string, string, func([]byte) ([]byte, error)) (net.Conn, error) {
+			opened = name
+			return nil, errors.New("stub")
+		}
+	}
+	openPlainTCP, openRawTCP = stub("plain"), stub("raw")
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lis.Close()
+	auth := v2TestAuth(t, lis.Addr().String())
+	device := mcpCloudDevice{name: "edge-one", key: "11111111-1111-4111-8111-111111111111", isV2: true}
+	for _, tc := range []struct {
+		flow cloudrelay.TCPFlow
+		want string
+	}{{cloudrelay.TCPFlow{Mux: true}, "raw"}, {cloudrelay.TCPFlow{}, "plain"}} {
+		opened = ""
+		_, _ = device.openTunnelFlow(t.Context(), nil, auth, 5900, tc.flow)
+		if opened != tc.want {
+			t.Errorf("flow %+v opened %q, want %q", tc.flow, opened, tc.want)
+		}
 	}
 }

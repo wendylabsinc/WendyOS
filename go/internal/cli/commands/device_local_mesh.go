@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,11 @@ var observedLocalMeshTopologyIdentity = func(conn *grpcclient.AgentConnection) (
 
 const localMeshTopologyTimeout = 15 * time.Second
 
+const (
+	nanLowBandFlag  = "nan-2ghz"
+	nanHighBandFlag = "nan-5ghz"
+)
+
 func newNetCmd() *cobra.Command {
 	cmd := newDeviceLocalMeshCmd()
 	cmd.Use = "net"
@@ -60,6 +66,11 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 	configure.Flags().Bool("roam", false, "Use Wendy Net Internet when an independent uplink is unavailable")
 	configure.Flags().Bool("share-uplink", false, "Share this device's own Internet connection with Wendy Net")
 	configure.Flags().Bool("nan", false, "Connect over Wi-Fi Aware (NAN)")
+	for _, band := range []struct{ flag, label string }{{nanLowBandFlag, "2.4 GHz"}, {nanHighBandFlag, "5 GHz"}} {
+		configure.Flags().Bool(band.flag, true, "Enable WendyOS Wi-Fi Aware data on "+band.label)
+		configure.Flags().Uint32(band.flag+"-channel", 0, "Set the WendyOS Wi-Fi Aware "+band.label+" data channel")
+		configure.Flags().Uint32(band.flag+"-slots", 0, "Set the WendyOS Wi-Fi Aware "+band.label+" data slots (1–31)")
+	}
 	configure.Flags().Bool("ble", false, "Connect over Bluetooth Low Energy")
 	configure.Flags().String("ble-mode", "", "BLE radio profile: off, normal, coded-s2 or coded-s8 (Lite profile changes restart the device)")
 	configure.Flags().Bool("ethernet", false, "Discover local net peers over Ethernet")
@@ -78,7 +89,8 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 	}
 	configure.RunE = func(cmd *cobra.Command, _ []string) error {
 		limitsChanged := hasMeshLimitFlags(cmd)
-		changed := limitsChanged
+		nanScheduleChanged := nanBandChanged(cmd, nanLowBandFlag) || nanBandChanged(cmd, nanHighBandFlag)
+		changed := limitsChanged || nanScheduleChanged
 		for _, name := range append([]string{"participate", "roam", "share-uplink", "nan", "ble", "ble-mode", "ethernet", "infrastructure-wifi", "lite-usb"}, liteNetOnlyFlags...) {
 			changed = changed || cmd.Flags().Changed(name)
 		}
@@ -103,6 +115,9 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 		}
 		defer target.Close()
 		if target.External != nil {
+			if nanScheduleChanged {
+				return fmt.Errorf("Wi-Fi Aware data band settings require a WendyOS agent")
+			}
 			return configureLiteNet(cmd, target)
 		}
 		for _, name := range liteNetOnlyFlags {
@@ -110,20 +125,23 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 				return fmt.Errorf("--%s applies to Wendy Lite peers", name)
 			}
 		}
-		if limitsChanged || cmd.Flags().Changed("lite-usb") {
-			if target.Agent == nil || target.Agent.Conn == nil {
-				return fmt.Errorf("these settings require an agent connection")
-			}
-			client := pb.NewWendyLocalMeshAdminServiceClient(target.Agent.Conn)
-			state, err := client.GetLocalMeshStatus(cmd.Context(), &pb.GetLocalMeshStatusRequest{})
+		if target.Agent == nil || target.Agent.Conn == nil {
+			return fmt.Errorf("Wendy Net settings require a WendyOS agent")
+		}
+		client := pb.NewWendyLocalMeshAdminServiceClient(target.Agent.Conn)
+		if nanScheduleChanged || limitsChanged || cmd.Flags().Changed("lite-usb") {
+			current, err := client.GetLocalMeshStatus(cmd.Context(), &pb.GetLocalMeshStatusRequest{})
 			if err != nil {
 				return err
 			}
-			if cmd.Flags().Changed("lite-usb") && (state.GetConfigured() == nil || state.GetConfigured().LiteUsb == nil) {
+			if cmd.Flags().Changed("lite-usb") && (current.GetConfigured() == nil || current.GetConfigured().LiteUsb == nil) {
 				return fmt.Errorf("this agent does not support the Lite USB setting")
 			}
-			if limitsChanged && state.GetConfigured().GetLimits() == nil {
+			if limitsChanged && current.GetConfigured().GetLimits() == nil {
 				return fmt.Errorf("this agent does not support per-carrier link limits")
+			}
+			if nanScheduleChanged && (current.GetConfigured().GetNanLowBand() == nil || current.GetConfigured().GetNanHighBand() == nil) {
+				return fmt.Errorf("this WendyOS agent does not support Wi-Fi Aware data band settings")
 			}
 		}
 		if cmd.Flags().Changed("ble-mode") {
@@ -147,10 +165,6 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 		if err != nil && !interactive {
 			return err
 		}
-		if target.Agent == nil || target.Agent.Conn == nil {
-			return fmt.Errorf("Wendy Net settings require a WendyOS agent")
-		}
-		client := pb.NewWendyLocalMeshAdminServiceClient(target.Agent.Conn)
 		if interactive {
 			req, err = interactiveLocalMeshRequest(cmd.Context(), client)
 			if err != nil {
@@ -164,6 +178,9 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 		response, err := client.ConfigureLocalMesh(cmd.Context(), req)
 		if err != nil {
 			return err
+		}
+		if nanScheduleChanged && (response.GetConfigured().GetNanLowBand() == nil || response.GetConfigured().GetNanHighBand() == nil) {
+			return fmt.Errorf("the agent did not confirm the Wi-Fi Aware data band settings")
 		}
 		return printLocalMeshStatus(cmd, response)
 	}
@@ -202,24 +219,27 @@ func newDeviceLocalMeshTopologyCmd() *cobra.Command {
 				return fmt.Errorf("--observation requires --json")
 			}
 			var topology *pb.LocalMeshTopology
-			var platform string
+			var reporter topologyReporter
 			var err error
 			if localCLI {
 				if cmd.Flags().Changed("device") || cmd.InheritedFlags().Changed("device") {
 					return fmt.Errorf("choose --local-cli for this computer or --device for a device, not both")
 				}
 				topology, err = readCLIReporter(cmd.Context())
-				platform = "wendy-cli"
+				reporter.platform = "wendy-cli"
+				if !jsonOutput {
+					reporter.hostname, _ = os.Hostname()
+				}
 			} else {
-				topology, platform, err = readLocalMeshReporter(cmd.Context())
+				topology, reporter, err = readLocalMeshReporter(cmd.Context())
 			}
 			if observation {
-				return printLocalMeshObservation(cmd, topology, err, platform)
+				return printLocalMeshObservation(cmd, topology, err, reporter.platform)
 			}
 			if err != nil {
 				return err
 			}
-			return printLocalMeshTopology(cmd, topology)
+			return printLocalMeshTopology(cmd, topology, reporter)
 		},
 	}
 	cmd.Flags().BoolVar(&localCLI, "local-cli", false, "Read this computer's running Wendy Net router without starting or enabling it")
@@ -251,7 +271,13 @@ func readCLIReporter(parent context.Context) (*pb.LocalMeshTopology, error) {
 	return snapshot, nil
 }
 
-func readLocalMeshReporter(parent context.Context) (*pb.LocalMeshTopology, string, error) {
+type topologyReporter struct {
+	platform string
+	hostname string
+	fallback string
+}
+
+func readLocalMeshReporter(parent context.Context) (*pb.LocalMeshTopology, topologyReporter, error) {
 	_, cloudCommand := cloudDeviceConfigFromContext(parent)
 	pick := deviceFlag == "" && !cloudCommand && os.Getenv("WENDY_AGENT_SOCKET") == "" && !jsonOutput && isInteractiveTerminal()
 	ctx := parent
@@ -268,10 +294,10 @@ func readLocalMeshReporter(parent context.Context) (*pb.LocalMeshTopology, strin
 	}
 	target, err := resolveLocalMeshTopologyTarget(ctx, options...)
 	if err != nil {
-		return nil, "", err
+		return nil, topologyReporter{}, err
 	}
 	if target == nil {
-		return nil, "", fmt.Errorf("no device selected for mesh topology; discover a device and select it with --device")
+		return nil, topologyReporter{}, fmt.Errorf("no device selected for mesh topology; discover a device and select it with --device")
 	}
 	defer target.Close()
 	if target.External != nil {
@@ -279,19 +305,23 @@ func readLocalMeshReporter(parent context.Context) (*pb.LocalMeshTopology, strin
 			NetTopology(context.Context, models.ExternalDevice) (*pb.LocalMeshTopology, error)
 		})
 		if !ok {
-			return nil, "", status.Error(codes.Unimplemented, "mesh topology is not supported for the selected device or connection")
+			return nil, topologyReporter{}, status.Error(codes.Unimplemented, "mesh topology is not supported for the selected device or connection")
 		}
 		liteCtx, stopLite := context.WithTimeout(parent, litetopology.SetupBudget+litetopology.AggregateBudget)
 		defer stopLite()
 		snapshot, err := provider.NetTopology(liteCtx, *target.External)
-		return snapshot, "wendy-lite", err
+		return snapshot, topologyReporter{
+			platform: "wendy-lite",
+			hostname: target.External.ConnectionInfo["hostname"],
+			fallback: target.External.DisplayName,
+		}, err
 	}
 	conn := target.Agent
 	if conn == nil {
-		return nil, "", fmt.Errorf("mesh topology requires a WendyOS agent or a supported Wendy Lite device")
+		return nil, topologyReporter{}, fmt.Errorf("mesh topology requires a WendyOS agent or a supported Wendy Lite device")
 	}
 	if conn.Conn == nil {
-		return nil, "", fmt.Errorf("mesh topology requires a WendyOS agent or a supported Wendy Lite device")
+		return nil, topologyReporter{}, fmt.Errorf("mesh topology requires a WendyOS agent or a supported Wendy Lite device")
 	}
 	if pick {
 		ctx, cancel = context.WithTimeout(parent, localMeshTopologyTimeout)
@@ -300,16 +330,21 @@ func readLocalMeshReporter(parent context.Context) (*pb.LocalMeshTopology, strin
 	client := pb.NewWendyLocalMeshAdminServiceClient(conn.Conn)
 	topology, err := client.GetLocalMeshTopology(ctx, &pb.GetLocalMeshTopologyRequest{})
 	if err != nil {
-		return nil, "", fmt.Errorf("reading the device's mesh topology: %w", err)
+		return nil, topologyReporter{}, fmt.Errorf("reading the device's mesh topology: %w", err)
 	}
 	peer, verified := observedLocalMeshTopologyIdentity(conn)
 	if !verified {
-		return nil, "", status.Error(codes.Unauthenticated, "the identity of the device returning mesh topology could not be verified")
+		return nil, topologyReporter{}, status.Error(codes.Unauthenticated, "the identity of the device returning mesh topology could not be verified")
 	}
 	if err := browserauth.ValidateTopologyReporter(topology, peer); err != nil {
-		return nil, "", err
+		return nil, topologyReporter{}, err
 	}
-	return topology, "wendyos", nil
+	version, _ := conn.CachedAgentVersion()
+	return topology, topologyReporter{
+		platform: "wendyos",
+		hostname: version.GetHostname(),
+		fallback: cmp.Or(conn.SimulatorName, target.PinKey, conn.DevicePinKey, conn.Host),
+	}, nil
 }
 
 func printLocalMeshObservation(cmd *cobra.Command, topology *pb.LocalMeshTopology, readErr error, platform string) error {
@@ -332,7 +367,7 @@ func printLocalMeshObservation(cmd *cobra.Command, topology *pb.LocalMeshTopolog
 	return encoder.Encode(observation)
 }
 
-func printLocalMeshTopology(cmd *cobra.Command, topology *pb.LocalMeshTopology) error {
+func printLocalMeshTopology(cmd *cobra.Command, topology *pb.LocalMeshTopology, reporter topologyReporter) error {
 	if topology == nil {
 		return fmt.Errorf("agent returned no local topology snapshot")
 	}
@@ -348,11 +383,15 @@ func printLocalMeshTopology(cmd *cobra.Command, topology *pb.LocalMeshTopology) 
 	if topology.GetCapturedAtUnixMs() > 0 {
 		captured = time.UnixMilli(topology.GetCapturedAtUnixMs()).UTC().Format(time.RFC3339Nano)
 	}
-	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Reporter: %s\nNet address: %s\nCaptured: %s\nRuntime available: %t\nState: %s\n%s\nObserved peers: %d\nRoutes: %d\nRoute announcements: %d\nSnapshot truncated: %t\nUse --json for peer, route and proof details.\n",
+	name, peers := topologyNodes(topology, reporter)
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Reporter: %s\nNet address: %s\nCaptured: %s\nRuntime available: %t\nState: %s\n%s\nObserved peers: %d\nDirect links: %d\nRoutes: %d\nRoute announcements: %d\nSnapshot truncated: %t\nUse --json for peer, route and proof details.\n",
 		topology.GetSelfPrincipal(), topology.GetSelfMeshAddress(), captured, topology.GetRuntimeAvailable(),
-		localNetStateLabel(topology.GetStatus().GetState()), topology.GetStatus().GetDetail(), len(topology.GetPeers()),
+		localNetStateLabel(topology.GetStatus().GetState()), topology.GetStatus().GetDetail(), len(peers), len(topology.GetPeers()),
 		len(topology.GetRoutes()), len(topology.GetAnnouncements()), topology.GetTruncated())
-	return err
+	if err != nil {
+		return err
+	}
+	return printTopologyGraph(cmd.OutOrStdout(), name, peers)
 }
 
 func localMeshRequest(cmd *cobra.Command) (*pb.ConfigureLocalMeshRequest, error) {
@@ -381,10 +420,38 @@ func localMeshRequest(cmd *cobra.Command) (*pb.ConfigureLocalMeshRequest, error)
 			req.Limits = limits
 		}
 	}
-	if req.Limits == nil && req.Participate == nil && req.Roam == nil && req.ShareUplink == nil && req.Nan == nil && req.Ble == nil && req.Ethernet == nil && req.InfrastructureWifi == nil && req.LiteUsb == nil {
+	req.NanLowBand = nanBandRequest(cmd, nanLowBandFlag)
+	req.NanHighBand = nanBandRequest(cmd, nanHighBandFlag)
+	if req.LiteUsb == nil && req.Limits == nil && req.Participate == nil && req.Roam == nil && req.ShareUplink == nil && req.Nan == nil && req.Ble == nil && req.Ethernet == nil && req.InfrastructureWifi == nil && req.NanLowBand == nil && req.NanHighBand == nil {
 		return nil, errNoLocalMeshSettings
 	}
 	return req, nil
+}
+
+func nanBandChanged(cmd *cobra.Command, flag string) bool {
+	flags := cmd.Flags()
+	return flags.Changed(flag) || flags.Changed(flag+"-channel") || flags.Changed(flag+"-slots")
+}
+
+func nanBandRequest(cmd *cobra.Command, flag string) *pb.WiFiAwareDataBand {
+	if !nanBandChanged(cmd, flag) {
+		return nil
+	}
+	out := &pb.WiFiAwareDataBand{}
+	flags := cmd.Flags()
+	if flags.Changed(flag) {
+		enabled, _ := flags.GetBool(flag)
+		out.Enabled = &enabled
+	}
+	if flags.Changed(flag + "-channel") {
+		channel, _ := flags.GetUint32(flag + "-channel")
+		out.Channel = &channel
+	}
+	if flags.Changed(flag + "-slots") {
+		slots, _ := flags.GetUint32(flag + "-slots")
+		out.Slots = &slots
+	}
+	return out
 }
 
 func localNetStateLabel(state string) string {
@@ -407,8 +474,17 @@ func printLocalMeshStatus(cmd *cobra.Command, status *pb.LocalMeshStatus) error 
 	if configured != nil && configured.LiteUsb != nil {
 		cmd.Printf("Lite USB: %t\n", configured.GetLiteUsb())
 	}
-	cmd.Printf("Participate: %t\nRoam: %t\nShare uplink: %t\nNAN: %t\nBLE: %t\nEthernet: %t\nInfrastructure Wi-Fi: %t\nTCP listen: %s\nConfigured TCP peers: %d\nAuthenticated peers: %d\nGateway principal: %s\nState: %s\n%s\n",
-		configured.GetParticipate(), configured.GetRoam(), configured.GetShareUplink(), configured.GetNan(), configured.GetBle(), configured.GetEthernet(), configured.GetInfrastructureWifi(), configured.GetTcpListen(), configured.GetConfiguredTcpPeers(),
+	var bands string
+	for _, band := range []struct {
+		label string
+		cfg   *pb.WiFiAwareDataBand
+	}{{"2.4 GHz", configured.GetNanLowBand()}, {"5 GHz", configured.GetNanHighBand()}} {
+		if band.cfg != nil {
+			bands += fmt.Sprintf("NAN %s data: %t (channel %d, %d slots)\n", band.label, band.cfg.GetEnabled(), band.cfg.GetChannel(), band.cfg.GetSlots())
+		}
+	}
+	cmd.Printf("Participate: %t\nRoam: %t\nShare uplink: %t\nNAN: %t\n%sBLE: %t\nEthernet: %t\nInfrastructure Wi-Fi: %t\nTCP listen: %s\nConfigured TCP peers: %d\nAuthenticated peers: %d\nGateway principal: %s\nState: %s\n%s\n",
+		configured.GetParticipate(), configured.GetRoam(), configured.GetShareUplink(), configured.GetNan(), bands, configured.GetBle(), configured.GetEthernet(), configured.GetInfrastructureWifi(), configured.GetTcpListen(), configured.GetConfiguredTcpPeers(),
 		status.GetAuthenticatedPeers(), status.GetGatewayPrincipal(), localNetStateLabel(status.GetState()), status.GetDetail())
 	limits := configured.GetLimits()
 	printMeshLimit(cmd, "Wi-Fi", limits.GetWifi())

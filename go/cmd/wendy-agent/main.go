@@ -259,7 +259,7 @@ func main() {
 	meshCatalog := newMeshCatalogManager(configPath, meshIngress, logger)
 	// One sharing manager per catalog: the Linux carrier runner drives it,
 	// and the admin service reports its live status on every platform.
-	meshSharing := newMeshSharingManager(configPath, meshCatalog, logger)
+	meshSharing := newMeshSharingManager(configPath, meshCatalog, logger, timesyncMgr.RequestDirectSyncOnce)
 	containerdAddr := os.Getenv("WENDY_CONTAINERD_ADDR")
 	if containerdAddr == "" {
 		containerdAddr = agentcontainerd.DefaultAddress
@@ -698,6 +698,9 @@ func main() {
 	sensorFrames := services.NewSensorFrameFeed()
 	videoSvc.SetSensorFrameFeed(sensorFrames)
 	sensorSup := mcusource.NewSupervisor(logger, videoSvc.Loopback(), sensorTransportFor, sensorFrames.WrapWriters(ros2camera.NewFrameWriter), audioLoop)
+	// A camera frame is timed by its board's clock, moved to this device's by
+	// the mapping a sensor reading is placed with.
+	sensorSup.SetFrameClocks(func(opened time.Time) mcusource.FrameClock { return ros2sensor.NewFrameClock(opened) })
 	genericSensorFeed := services.NewGenericSensorFeed(logger, filepath.Join(supervisor.RemoteSeenDir, "sensor-channel-ids"))
 	// A generic sensor channel (a temperature, an IMU) has no device to appear
 	// as. Apps read it from the sensor-read socket, and it is also published
@@ -763,7 +766,7 @@ func main() {
 	)
 
 	// When tlsConfig is non-nil serves HTTPS; nil means plain HTTP (pre-provisioning only).
-	startRegistry := func(tlsConfig *tls.Config) {
+	startRegistry := func(tlsConfig *tls.Config, keys *trustedkeys.Store) {
 		registrySrvMu.Lock()
 		defer registrySrvMu.Unlock()
 
@@ -783,8 +786,8 @@ func main() {
 		}
 
 		options := []registry.Option{registry.WithDeliveryAuthorization(deliverySource, orgMode)}
-		if closedAccess {
-			options = append(options, registry.WithTrustedKeys(accessKeys))
+		if keys != nil {
+			options = append(options, registry.WithTrustedKeys(keys))
 		}
 		srv, err := registry.Start(ctx, containerdAddr, registryAddr, logger, tlsConfig, options...)
 		if err != nil {
@@ -1695,17 +1698,21 @@ func main() {
 	if runtime.GOOS == "linux" && ctrdErr == nil {
 		switch {
 		case alreadyProvisioned:
-			startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM))
-		case closedAccess && !accessKeys.KeylessApps():
-			// Pushes need a trusted key with the operator role.
-			if cfg, err := mtls.NewTrustedKeyTLSConfig(closedCertPEM, closedKeyPEM, accessKeys, trustedkeys.RoleOperator); err != nil {
+			startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM), nil)
+		case closedAccess:
+			// Trusted uploads keep their role even when keyless HTTP is enabled.
+			cfg, err := mtls.NewTrustedKeyTLSConfig(closedCertPEM, closedKeyPEM, accessKeys, trustedkeys.RoleOperator)
+			if err != nil {
 				logger.Error("Failed to build the closed-device registry TLS config", zap.Error(err))
-			} else {
-				startRegistry(cfg)
+				if !accessKeys.KeylessApps() {
+					break
+				}
+				cfg = nil // keyless pushes still work over plain HTTP
 			}
+			startRegistry(cfg, accessKeys)
 		default:
-			// Open, or Closed with the keyless apps set on.
-			startRegistry(nil)
+			// Open device.
+			startRegistry(nil, nil)
 		}
 	}
 
@@ -1927,7 +1934,7 @@ func main() {
 			go stopGRPCServer(agentServer, grpcDrainTimeout)
 		}
 		if runtime.GOOS == "linux" && ctrdErr == nil {
-			go startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM))
+			go startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM), nil)
 		}
 	}
 

@@ -1,0 +1,65 @@
+# Campaign for the Thermal Wall example, as documentation of its parts.
+#
+# For a file that is ready to deploy, use the dashboard: "Campaign file" in
+# the Rules panel (or GET /api/campaign.yaml) writes this same campaign with
+# one source for every temperature sensor the wall sees at that moment, so
+# the placeholder below never has to be filled in by hand. Deploy with:
+#
+#   wendy data campaign deploy campaign.yaml --device <selector>
+#
+# The campaign only captures. It does not watch temperatures: the app's rule
+# engine does, and when a rule fires the app emits the event named under
+# capture.triggers below. That event is the trigger; the same event is what
+# the dashboard's alert hangs off.
+version: 1
+
+name: thermal-wall-alerts
+
+sources:
+  # One entry per thermal topic the episode should hold. Replace the entry
+  # below with the device's own topics before deploying; the names depend on
+  # how the boards were paired, so none are written here. List them with
+  #
+  #   wendy --json data sources --device <selector>
+  #
+  # and copy each ROS 2 topic name, for example the /sensorlink/<source>/<channel>
+  # topic of every paired thermal board. They are the same topics the wall
+  # shows: a tile's tooltip gives its topic.
+  #
+  # A topic that nothing publishes when the campaign is deployed gets a
+  # warning; when it is still absent at a trigger, the episode is recorded
+  # without it and the manifest marks that source absent.
+  #
+  # The application records (the app's events) need no entry: every campaign
+  # captures them.
+  - ros2: /sensorlink/<source>/<channel>
+    # Optional, for a /sensorlink/ topic that carries a thermal grid, on an
+    # agent recent enough to know the key: also store a video rendered from
+    # the readings. "data" (the default) stores the readings as they are.
+    # capture:
+    #   store: both
+
+capture:
+  # Pre-trigger buffer. It covers the application records, so the events of
+  # the ten seconds before the trigger are in the episode. On today's agent
+  # ROS 2 sources have no pre-roll: the thermal topics are recorded from the
+  # trigger onwards. An agent with sensor pre-roll keeps up to this much of
+  # them from before the trigger too, which is what the Moments view replays.
+  buffer: 10s
+
+  # How long the thermal topics are recorded after the trigger. While an
+  # episode is open, further alerts do not start another one; their events
+  # are recorded in the open episode.
+  after_trigger: 20s
+
+  triggers:
+    # The event the app emits when a rule fires. Keep it equal to the app's
+    # THERMAL_WALL_EVENT setting, whose default this is.
+    - event: thermal_alert
+
+upload:
+  # Episodes stay on the device until asked for; "always" uploads them.
+  when: manual
+
+export:
+  annotation: cvat

@@ -4,6 +4,7 @@ package localmesh
 
 import (
 	"net"
+	"slices"
 	"strings"
 	"testing"
 
@@ -68,6 +69,28 @@ func TestLANDiscoveryVersionCompatibility(t *testing.T) {
 	}
 }
 
+func TestLANMDNSLegacyReplyEchoesQuery(t *testing.T) {
+	var query dns.Msg
+	query.SetQuestion(tlsLANService+".local.", dns.TypePTR)
+	query.Id = 1234
+	record := &dns.A{Hdr: dns.RR_Header{Name: "router.local.", Rrtype: dns.TypeA, Class: dns.ClassINET | 1<<15, Ttl: 120}, A: net.IPv4(192, 0, 2, 1)}
+	records := []dns.RR{record}
+	from := &net.UDPAddr{Port: 49152}
+	reply, dest := lanMDNSResponse(&query, query.Question[0], records, from)
+	if dest != from || reply.Answer[0].Header().Ttl != 10 || reply.Answer[0].Header().Class != dns.ClassINET {
+		t.Fatalf("invalid legacy response to %v: %v", dest, reply)
+	}
+	if reply.Id != query.Id || !slices.Equal(reply.Question, query.Question) {
+		t.Fatalf("legacy reply did not echo ID and question: %v", reply)
+	}
+	from.Port = 5353
+	query.Question[0].Qclass |= 1 << 15
+	unicast, dest := lanMDNSResponse(&query, query.Question[0], records, from)
+	if dest != from || unicast.Id != 0 || len(unicast.Question) != 0 || record.Hdr.Ttl != 120 || record.Hdr.Class != dns.ClassINET|1<<15 {
+		t.Fatalf("invalid QU response to %v: %v", dest, unicast)
+	}
+}
+
 func TestLANDiscoveryPublishedDNSRoundTrip(t *testing.T) {
 	self, peer := lanDevice(t, 445), lanDevice(t, 460)
 	selected := lanInterface{iface: net.Interface{Index: 3}, ip: net.IPv4(192, 168, 2, 3)}
@@ -78,8 +101,10 @@ func TestLANDiscoveryPublishedDNSRoundTrip(t *testing.T) {
 	if lanService != "_wendy-net._udp" {
 		t.Fatalf("wrong native UDP discovery service: %s", lanService)
 	}
-	question := dns.Question{Name: lanService + ".local.", Qtype: dns.TypePTR, Qclass: dns.ClassINET}
-	message := &dns.Msg{Answer: zone.Records(question)}
+	var query dns.Msg
+	query.SetQuestion(lanService+".local.", dns.TypePTR)
+	question := query.Question[0]
+	message, _ := lanMDNSResponse(&query, question, zone.Records(question), &net.UDPAddr{Port: 5353})
 	wire, err := message.Pack()
 	if err != nil {
 		t.Fatal(err)
@@ -87,6 +112,9 @@ func TestLANDiscoveryPublishedDNSRoundTrip(t *testing.T) {
 	var received dns.Msg
 	if err := received.Unpack(wire); err != nil {
 		t.Fatal(err)
+	}
+	if len(received.Question) != 0 {
+		t.Fatalf("multicast reply echoed the question: %v", received.Question)
 	}
 	entries := entriesFromLANResponse(&received)
 	if len(entries) != 1 {

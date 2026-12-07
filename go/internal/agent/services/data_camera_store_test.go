@@ -679,6 +679,97 @@ func TestBothRecordsOfOneSampleShareOneCaptureTimeAcrossAMappingRefresh(t *testi
 	}
 }
 
+// A frame its maker placed says when it was taken however long a link then
+// held it. A kernel's stamp that far from the receipt is a driver's mistake.
+func TestCanonicalTimeOfAPlacedFrameIsItsOwnHoweverLongItWaited(t *testing.T) {
+	const received = 20 * time.Second
+	for name, tc := range map[string]struct {
+		clock       string
+		takenBefore time.Duration
+		keepsItsOwn bool
+	}{
+		"placed 7s before its receipt":         {producedFrameClock, 7 * time.Second, true},
+		"placed after its receipt":             {producedFrameClock, -time.Millisecond, false},
+		"kernel-stamped 7s before its receipt": {kernelClock, 7 * time.Second, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newStoreTestCapture(t, &fakeReceipt{}, nil)
+			frame := jpegAt(1, received, testJPEG(1, 20))
+			frame.nativeClock = tc.clock
+			frame.nativeNs = int64(received - tc.takenBefore - scriptedBootMinusMonotonic)
+
+			canonical, _, mappingID, receipt, err := c.computeCanonicalTime(frame)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, wantMapping := int64(received), "receipt-bracket-v1"
+			if tc.keepsItsOwn {
+				want, wantMapping = int64(received-tc.takenBefore), "monotonic-boottime-1"
+			}
+			if canonical != want || mappingID != wantMapping || receipt != int64(received) {
+				t.Fatalf("canonical time %s under %s (receipt %s), want %s under %s",
+					time.Duration(canonical), mappingID, time.Duration(receipt), time.Duration(want), wantMapping)
+			}
+		})
+	}
+}
+
+// A placed frame's time is no better known than its placement, whatever the
+// mapping of the clock it is carried on.
+func TestCanonicalUncertaintyOfAPlacedFrameCoversItsPlacement(t *testing.T) {
+	c := newStoreTestCapture(t, &fakeReceipt{}, nil)
+	placedAt := func(sampleID uint64, received time.Duration, within time.Duration) *videoFrame {
+		frame := jpegAt(sampleID, received, testJPEG(1, 20))
+		frame.nativeClock, frame.placedWithinNanos = producedFrameClock, int64(within)
+		return frame
+	}
+	for i, within := range []time.Duration{3 * time.Millisecond, 0} {
+		_, uncertainty, mappingID, _, err := c.computeCanonicalTime(placedAt(uint64(i+1), time.Duration(i+1)*time.Second, within))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := int64(within) + scriptedMappingHalfWidth; uncertainty != want || mappingID != "monotonic-boottime-1" {
+			t.Fatalf("a frame placed within %s is known within %dns under %s, want %dns: its placement and the mapping's error", within, uncertainty, mappingID, want)
+		}
+	}
+	if want := int64(3*time.Millisecond) + scriptedMappingHalfWidth; c.maxCanonicalError != want {
+		t.Fatalf("the capture's largest error is %dns, want the %dns of its worst placed frame", c.maxCanonicalError, want)
+	}
+	if c.mappingMaxError != scriptedMappingHalfWidth {
+		t.Fatalf("the mapping's own error is %dns, want %dns: a placement says nothing of the mapping", c.mappingMaxError, scriptedMappingHalfWidth)
+	}
+}
+
+const placedWithoutEcho = "capture times placed without a clock echo come from the board's clock by its fastest arrivals and are late by the unmeasured transit time of the link"
+
+// A one-way placement is late by the fastest frame's transit time, which no
+// number in the index covers, so the episode says it in words.
+func TestCaptureSaysWhenPlacedFramesRestOnNoClockEcho(t *testing.T) {
+	for name, tc := range map[string]struct {
+		oneWay []bool
+		says   bool
+	}{
+		"every placed frame rested on an echo": {[]bool{false, false}, false},
+		"one placed frame rested on no echo":   {[]bool{false, true}, true},
+		"no placed frame rested on an echo":    {[]bool{true, true}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newStoreTestCapture(t, &fakeReceipt{}, nil)
+			for i, oneWay := range tc.oneWay {
+				frame := jpegAt(uint64(i+1), time.Duration(i+1)*time.Second, testJPEG(byte(i), 20))
+				frame.nativeClock, frame.placedOneWay = producedFrameClock, oneWay
+				if err := c.handleFrame(frame); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.finishResultDetail(0)
+			if said := strings.Contains(c.result.SourceDetail, placedWithoutEcho); said != tc.says {
+				t.Fatalf("detail %q, want the one-way placement said: %v", c.result.SourceDetail, tc.says)
+			}
+		})
+	}
+}
+
 const gstreamerHasNoWholeFrames = "the camera is read through GStreamer, which delivers no whole frames"
 
 func TestFramesRefusedAtJoinRecordsVideoAndSaysWhy(t *testing.T) {

@@ -157,12 +157,13 @@ func TestControllerCloseRetainsFailedCleanupForRetry(t *testing.T) {
 
 type fakeProbe struct {
 	candidates      map[string]string
+	discoveryErr    error
 	uplink, gateway bool
 	gateways        map[netip.Addr]bool
 }
 
 func (p *fakeProbe) Candidates(context.Context, Config) (map[string]string, error) {
-	return p.candidates, nil
+	return p.candidates, p.discoveryErr
 }
 func (p *fakeProbe) Uplink(context.Context, string, string) bool { return p.uplink }
 func (p *fakeProbe) Gateway(_ context.Context, _, remote netip.Addr) bool {
@@ -519,7 +520,8 @@ func TestControllerKeepsPendingGatewayLeaseAcrossSteps(t *testing.T) {
 	now := time.Now()
 	node := &fakeNode{view: gatewayView(donor, now), offers: []meshcatalog.Record{gatewayOffer(donor, now)}, events: &events}
 	policy := &fakePolicy{events: &events, pendingGateway: 2}
-	c, err := NewWithDeps(policySelf(t), node, policy, &fakeProbe{gateway: true})
+	probe := &fakeProbe{gateway: true}
+	c, err := NewWithDeps(policySelf(t), node, policy, probe)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -530,7 +532,7 @@ func TestControllerKeepsPendingGatewayLeaseAcrossSteps(t *testing.T) {
 	for range 2 {
 		events = nil
 		d, err := c.Step(ctx, cfg)
-		if err != nil || d.Mode != "offline" || d.GatewayDevice != donor || !strings.Contains(d.Reason, "negotiating") {
+		if err != nil || d.RoamingReady || d.Mode != "offline" || d.GatewayDevice != donor || !strings.Contains(d.Reason, "negotiating") {
 			t.Fatalf("pending lease reported as %+v: %v", d, err)
 		}
 		if want := []string{"gateway:" + donor.Principal(), "dns:|"}; !slices.Equal(events, want) {
@@ -538,7 +540,9 @@ func TestControllerKeepsPendingGatewayLeaseAcrossSteps(t *testing.T) {
 		}
 	}
 	events = nil
-	if d, err := c.Step(ctx, cfg); err != nil || d.Mode != "roaming" || d.GatewayDevice != donor {
+	// An independent uplink discovery error can coincide with a usable lease.
+	probe.discoveryErr = errors.New("physical uplink discovery failed")
+	if d, err := c.Step(ctx, cfg); !errors.Is(err, probe.discoveryErr) || !d.RoamingReady || d.Mode != "roaming" || d.GatewayDevice != donor {
 		t.Fatalf("collected lease not used: %+v %v", d, err)
 	}
 	if want := []string{"gateway:" + donor.Principal(), "dns:wlmp8|" + donor.MeshAddress().String()}; !slices.Equal(events, want) {
@@ -568,8 +572,8 @@ func TestControllerGatewayFailureWithdrawsTunnelAndResolver(t *testing.T) {
 			policy.failGateway = failAt == "tunnel"
 			policy.failDNS = failAt == "resolver"
 			policy.cancelOnDNS = cancel
-			if _, err := c.Step(ctx, cfg); err == nil {
-				t.Fatal("partially installed gateway policy reported success")
+			if d, err := c.Step(ctx, cfg); err == nil || d.RoamingReady {
+				t.Fatalf("partially installed gateway policy reported success: %+v, %v", d, err)
 			}
 			want := []string{"gateway:" + donor.Principal()}
 			if failAt == "resolver" {

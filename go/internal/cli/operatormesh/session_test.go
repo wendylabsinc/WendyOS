@@ -1,8 +1,12 @@
 package operatormesh
 
 import (
+	"context"
+	"errors"
+	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshoperator"
 )
@@ -70,5 +74,33 @@ func TestOperatorEndpointStateNormalRestartAndContexts(t *testing.T) {
 	}
 	if len(revisions) != callers {
 		t.Fatal("concurrent invocations repeated a revision")
+	}
+}
+
+func TestCarrierReadinessWithoutPeers(t *testing.T) {
+	session := &Session{started: true, runDone: make(chan struct{}), initialScanDone: make(chan struct{})}
+	lanUp := true
+	session.setSourceReady("usb", nil)
+	session.setSourceReady("tcp", func() bool { return lanUp })
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	if err := session.WaitForStartup(ctx, func() bool { return true }); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("returned before the Bluetooth attempt finished: %v", err)
+	}
+	session.setSourceReady("ble", func() bool { return true })
+	close(session.initialScanDone)
+	if err := session.WaitForStartup(context.Background(), func() bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if got := session.ReadyCarriers(); !slices.Equal(got, []string{"ble", "tcp"}) {
+		t.Fatal(got)
+	}
+	session.setSourceReady("ble", nil)
+	if got := session.ReadyCarriers(); !slices.Equal(got, []string{"tcp"}) {
+		t.Fatal(got)
+	}
+	lanUp = false
+	if got := session.ReadyCarriers(); got == nil || len(got) != 0 {
+		t.Fatalf("lost LAN still reported after scan: %v", got)
 	}
 }

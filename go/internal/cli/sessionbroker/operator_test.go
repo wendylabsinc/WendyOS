@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -113,6 +114,26 @@ func TestOperatorBrokerLegacyPinnedPassiveDiscoveryKeepsEnabled(t *testing.T) {
 func TestOperatorBrokerEnableAutomaticKeepsExistingOwner(t *testing.T) {
 	operatorBrokerNormal(t, "P256-enable", false)
 }
+func TestOperatorConnectReplacesObsoleteBrokerOnce(t *testing.T) {
+	operatorBrokerNormal(t, "P256-upgrade", false)
+}
+
+func TestOperatorCarrierStartsBeforeDevicePowersOn(t *testing.T) {
+	operatorBrokerNormal(t, "P256-late-peer", false)
+}
+
+func TestPassivePeerAvailableDuringCarrierStartup(t *testing.T) {
+	operatorBrokerNormal(t, "P256-early-peer", false)
+}
+
+func TestOperatorTimeoutStopsPartialCarrierStartup(t *testing.T) {
+	operatorBrokerNormal(t, "P256-start-timeout", false)
+}
+
+func TestOperatorStopsWhenEveryCarrierFails(t *testing.T) {
+	operatorBrokerNormal(t, "P256-no-carriers", false)
+}
+
 func TestOperatorBrokerNormalAutomaticLANAttachment(t *testing.T) {
 	operatorBrokerNormal(t, "P256-auto", false)
 }
@@ -511,6 +532,147 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		return ctx.Err()
 	}
 
+	if algorithm == "P256-start-timeout" || algorithm == "P256-no-carriers" {
+		allFailed := algorithm == "P256-no-carriers"
+		stopped := make(chan string, 3)
+		source := func(name string, ready bool) carriers.Source {
+			return func(ctx context.Context, _ func([]carriers.Candidate)) error {
+				if ready || allFailed {
+					carriers.ReportSourceReady(ctx, name, !allFailed)
+				}
+				<-ctx.Done()
+				stopped <- name
+				return ctx.Err()
+			}
+		}
+		fixtureSource = source(carriers.TCP, true)
+		extraSources = []carriers.Source{source(carriers.BLE, false), source("usb", true)}
+		var want error = ErrCarrierStartupTimeout
+		budget := time.Second
+		if allFailed {
+			want = ErrNoReadyCarrier
+			budget = 10 * time.Second
+		}
+		startup, stop := context.WithTimeout(ctx, budget)
+		defer stop()
+		notified := false
+		_, err := EnableOperatorAutomatic(startup, certificate, func(reason error) {
+			notified = errors.Is(reason, want)
+			if len(stopped) != 0 {
+				t.Error("failure notice followed cleanup")
+			}
+		})
+		if !notified {
+			t.Fatal("missing failure notice")
+		}
+		if !errors.Is(err, want) || !strings.Contains(err.Error(), "Wendy Net is stopped.") {
+			t.Fatalf("startup failure: %v", err)
+		}
+		if len(stopped) != 3 {
+			t.Fatalf("returned after only %d of 3 sources stopped", len(stopped))
+		}
+		if _, err := PrepareOperatorAutomatic(ctx, certificate); !errors.Is(err, errOperatorDisconnected) {
+			t.Fatalf("passive discovery after failed startup: %v", err)
+		}
+		return
+	}
+
+	if algorithm == "P256-late-peer" || algorithm == "P256-early-peer" {
+		poweredOn := make(chan struct{})
+		scanning := make(chan struct{})
+		// TCP starts immediately, Bluetooth finishes later, and USB fails.
+		// Connect must report both successes and can finish with USB down.
+		bluetooth := make(chan struct{})
+		extraSources = []carriers.Source{
+			func(ctx context.Context, _ func([]carriers.Candidate)) error {
+				select {
+				case <-bluetooth:
+					carriers.ReportSourceReady(ctx, carriers.BLE, true)
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			},
+			func(context.Context, func([]carriers.Candidate)) error { return errors.New("USB unavailable") },
+		}
+		discoverDevice := fixtureSource
+		fixtureSource = func(ctx context.Context, emit func([]carriers.Candidate)) error {
+			carriers.ReportSourceReady(ctx, carriers.TCP, true)
+			defer carriers.ReportSourceReady(ctx, carriers.TCP, false)
+			close(scanning)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-poweredOn:
+				return discoverDevice(ctx, emit)
+			}
+		}
+		// A passive discover may already hold the startup and discovery locks.
+		// Explicit connect must be able to enable that same scanning owner.
+		passive := make(chan error, 1)
+		go func() {
+			client, err := PrepareOperatorAutomatic(ctx, certificate)
+			if client != nil {
+				client.Close()
+			}
+			passive <- err
+		}()
+		select {
+		case <-scanning:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		waitPassive := func() {
+			t.Helper()
+			select {
+			case err := <-passive:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("passive discovery did not return the available router")
+			}
+		}
+		if algorithm == "P256-early-peer" {
+			close(poweredOn)
+			waitPassive()
+		}
+		releaseBLE := time.AfterFunc(750*time.Millisecond, func() { close(bluetooth) })
+		defer releaseBLE.Stop()
+		client, err := EnableOperatorAutomatic(ctx, certificate, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.Close()
+		if !slices.Equal(client.OperatorCarriers, []string{carriers.BLE, carriers.TCP}) || (algorithm == "P256-late-peer" && admitted.Load() != 0) {
+			t.Fatalf("carrier-only startup: %v, admissions %d", client.OperatorCarriers, admitted.Load())
+		}
+		if algorithm == "P256-late-peer" {
+			waitPassive()
+			close(poweredOn)
+		}
+		spareWait(t, ctx, "same broker attaches when the device powers on", func() bool {
+			view, err := ReadOperatorTopology(ctx)
+			if err != nil {
+				return false
+			}
+			for _, link := range view.Peers {
+				if link.DeviceId == router.UUID().String() {
+					return true
+				}
+			}
+			return false
+		})
+		if starts.Load() != 1 {
+			t.Fatalf("started %d brokers", starts.Load())
+		}
+		if err := DisconnectOperator(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
 	if spare != nil {
 		fixtureSource = spare.source
 		spare.run(t, ctx, certificate, peerNetwork, service, &admitted, &withdrawn)
@@ -546,11 +708,13 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 			} else if algorithm == "P256-enable" || algorithm == "P256-auto" || algorithm == "P256-roam" {
 				client, err = ConnectOperator(ctx, MeshSelector(router))
 			} else {
-				prepare := EnableOperatorAutomatic
+				var ready *grpcclient.AgentConnection
+				var enableErr error
 				if algorithm == "P256-legacy-passive" {
-					prepare = PrepareOperatorAutomatic
+					ready, enableErr = PrepareOperatorAutomatic(ctx, certificate)
+				} else {
+					ready, enableErr = EnableOperatorAutomatic(ctx, certificate, nil)
 				}
-				ready, enableErr := prepare(ctx, certificate)
 				if enableErr != nil {
 					err = enableErr
 				} else {
@@ -586,6 +750,55 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		}
 		c.Close()
 	}
+	if algorithm == "P256-upgrade" {
+		dir, err := brokerDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec, err := operatorSpec(OperatorSpec{Version: 2, Principal: principal}, certificate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, path := spec.paths(dir)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var previous stateFile
+		if err := json.Unmarshal(data, &previous); err != nil {
+			t.Fatal(err)
+		}
+		if err := previous.checkBuild(); err != nil {
+			t.Fatal(err)
+		}
+		previous.BuildID = "older-build-with-the-same-ipc"
+		data, err = json.Marshal(previous)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writePrivateFile(path, data); err != nil {
+			t.Fatal(err)
+		}
+		results := make(chan error, 4)
+		for range cap(results) {
+			go func() {
+				client, err := EnableOperatorAutomatic(ctx, certificate, nil)
+				if client != nil {
+					client.Close()
+				}
+				results <- err
+			}()
+		}
+		for range cap(results) {
+			if err := <-results; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if starts.Load() != 2 {
+			t.Fatalf("got %d launches including the initial owner, want 2", starts.Load())
+		}
+		return
+	}
 	if algorithm == "P256-legacy-passive" {
 		data, err := os.ReadFile(operatorRecipePath(directory, principal))
 		if err != nil {
@@ -617,7 +830,7 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		t.Fatal(err)
 	}
 	if algorithm == "P256-enable" {
-		enabled, e := EnableOperatorAutomatic(ctx, certificate)
+		enabled, e := EnableOperatorAutomatic(ctx, certificate, nil)
 		if e != nil {
 			t.Fatal(e)
 		}

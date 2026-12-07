@@ -20,12 +20,16 @@ wendy discover --type mesh
 wendy net services
 ```
 
-The CLI discovers nearby WendyOS and supported Lite routers on LAN, on
-Bluetooth with a macOS or Linux adapter, and on [native Lite USB](#native-lite-usb).
-It can keep several connections and reconnect as devices come and go. A Lite
-first hop requires firmware that supports operator routing. The standalone C6
-is a leaf. Use `wendy net topology --local-cli` to check this computer’s peers
-and routes. `wendy net connect` can start before the first peer is attached.
+The CLI automatically finds and authenticates nearby WendyOS and supported
+PSRAM Lite routers over LAN, Bluetooth and [native Lite USB](#native-lite-usb). It retries suitable neighbours after
+a connection failure. LAN connections use
+TCP with TLS; macOS and Linux also support outgoing Bluetooth connections.
+Direct Lite connections require firmware with native operator-router support.
+A C5 with PSRAM can route to other devices; C6 remains a leaf and cannot be the
+first router. `wendy net connect` tries every supported local carrier, then
+lists the ones that started successfully. It succeeds if at least one started,
+even before you power on a device. Discovery continues in the background.
+If every carrier fails or startup times out (10 seconds in an interactive terminal), the CLI stops Wendy Net and confirms when cleanup finishes. Run `wendy net connect` again after restoring a connection.
 
 Commands share one background router for the selected sign-in profile. After
 `connect`, it stays running when commands exit and can forward traffic between
@@ -152,6 +156,68 @@ path. Maximum power requires an explicit request.
 
 For existing WendyOS Bluetooth links, see
 [Wendy Net over Bluetooth](/docs/hardware/bluetooth#wendy-net-over-bluetooth).
+
+## Operator routers
+
+An operator router uses your organization's operator certificate rather than an
+enrolled device identity. Each CLI installation has its own persistent router
+identity and address, so multiple computers can participate independently.
+Connections authenticate both the first router and the destination against the
+selected organization and operator credentials. The CLI also needs router startup
+and discovery support; agent-side admission alone does not start it.
+
+On supported WendyOS nodes, an incoming operator connection over Bluetooth uses
+one separate slot, in addition to the device-neighbour slots. The node must trust
+your organization's primary operator certificates. All connections still share
+the adapter's bandwidth and hardware connection limits.
+
+## Application streams
+
+WendyOS agent clients can use `WendyMeshService.MeshDial` on an existing,
+authenticated same-tenant agent connection. Canonical enrolled-device and primary
+operator identities are admitted. The current running-app ingress registry
+still authorizes the requested port; a discovery record alone does not grant
+access.
+
+The first client `MeshDialMessage` carries a `MeshDialOpen` port request in its
+`open` field. The client waits for an empty `MeshDialData` ready frame before
+sending application data. The server sends this frame only after the authorized
+destination connection opens. Later client messages use the `data` field;
+`MeshDialData` carries payload bytes and directional half-close. The application stream
+owns one RPC stream; closing it leaves the shared agent connection available.
+Application bytes remain inside that agent TLS connection, without another TLS
+handshake around it.
+
+Each server allows eight concurrent application streams. The client adapters
+emit payload frames of at most 16 KiB. The client helper and its lifetime,
+deadline and backpressure contract are in `go/internal/shared/meshappstream`.
+
+## Topology service snapshots
+
+For the agent's `GetLocalMeshTopology` RPC, set the request field
+`include_services: true` to request public service descriptions from the same
+verified manifests as the device announcements. Ordinary device polling can
+leave this field unset to keep responses small.
+
+Each announcement's optional `services` list contains `LocalMeshService` rows:
+`mesh`, `app_id`, `service_id`, `type`, `instance`, `port` and `txt`. Each row
+inherits its announcement's device identity, revision and expiry. Service rows
+require an unexpired, non-withdrawn manifest and a matching authorized,
+non-unreachable route. Gateway capabilities without an application socket are
+omitted.
+
+Check `runtime_available`, `services_included` and `truncated` when interpreting
+the result. `services_included: true` confirms that the reporter handled the
+opt-in request. If it is false after requesting services, reporting was not
+handled or its snapshot was unavailable; do not treat that as an empty service
+catalogue. The response bounds service rows to 1024 and their serialized-size
+budget to 256 KiB. `truncated` can also indicate a limit in another topology
+component, so missing rows in a truncated response are an incomplete observation.
+
+Announcements also carry the public `agent_port`, `agent_transport`, `platform`
+and `caps` hints. Authenticate the destination independently before using an
+endpoint. The topology is one local snapshot: its hints and service rows do not
+prove end-to-end reachability or replace current application-port admission.
 
 ## Native Lite USB
 
