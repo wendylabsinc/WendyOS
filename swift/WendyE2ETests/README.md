@@ -9,6 +9,27 @@ suite. Over time, overlapping integration coverage is expected to move into
 Swift E2E specs so orchestration, assertions, artifacts, and reporting can live
 in one place.
 
+## Philosophy
+
+- **Real everything.** Specs run the real CLI against a real agent, real
+  devices and Cloud. No mocks.
+- **Data first.** Every command, its output and its outcome are recorded and
+  aggregated so AI agents can consume and analyze them. The HTML report is for
+  convenience and debugging.
+- **Specs are documentation.** Test names read as behavior sentences and the
+  comment above each test describes the product. The reference documentation is
+  generated from them.
+- **One language, as long as practical.** Fixtures, devices, assertions and
+  reports are expressed in Swift, without external scripts.
+- **Known bugs stay visible.** A known bug gets a spec that asserts the correct
+  behavior inside `withKnownIssue`, linked to its issue. It runs on every pass,
+  shows up as "Known" in the report, and flags an unexpected pass when the fix
+  lands, so the marker can come off.
+- **Why Swift.** Most of the harness and specs were written in early 2026, when
+  the plan was to keep the majority of the product in Swift, including a
+  potential SDK. Now that the product is mostly Go, the harness and specs might
+  be ported to Go, too.
+
 ## Quick start
 
 Building the CLI requires Node.js 22 and npm on the CLI machine's `PATH` for
