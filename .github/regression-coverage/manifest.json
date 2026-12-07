@@ -2752,9 +2752,11 @@
         {
           "tests": [
             "go/internal/agent/services/audio_sensorlink_loopback_integration_test.go",
-            ".github/scripts/test-sensorlink-audio-loopback.sh"
+            ".github/scripts/test-sensorlink-audio-loopback.sh",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SensorLinkAudioPreparationCommand.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/SensorLinkAudioPreparationTests.swift"
           ],
-          "result": "Proposed hosted kernel fixture uses real audioloop Manager writers, two source identities, private live PipeWire, production adapter and ALSA recording, with exact PCM markers in sealed WAVs. Normal and two source-routing mutation variants cross-compile for Linux; offline guards pass. Actual snd-aloop/sample checks remain pending."
+          "result": "Hosted kernel fixture uses real audioloop Manager writers, two source identities, private live PipeWire, production adapter and ALSA recording, with exact PCM markers in sealed WAVs. Swift validates the source-routing mutation sites and builds the normal plus two control binaries before host setup. Actual snd-aloop/sample checks remain pending."
         },
         {
           "url": "https://github.com/wendylabsinc/WendyOS/actions/runs/43320329041/job/131539227305",
@@ -2774,7 +2776,9 @@
         {
           "tests": [
             "go/internal/agent/services/audio_sensorlink_loopback_integration_test.go",
-            ".github/scripts/test-sensorlink-audio-loopback.sh"
+            ".github/scripts/test-sensorlink-audio-loopback.sh",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SensorLinkAudioPreparationCommand.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/SensorLinkAudioPreparationTests.swift"
           ],
           "result": "Microphone portion adds real kernel ALSA/PipeWire identity and sample checks; hosted execution is pending. Does not establish the video portion."
         },
@@ -2790,9 +2794,11 @@
           "tests": [
             "go/internal/agent/mcusource/lite_microphone_loopback_linux_test.go",
             "go/internal/agent/mcusource/lite_camera_fixture_test.go",
-            ".github/scripts/test-sensorlink-audio-loopback.sh"
+            ".github/scripts/test-sensorlink-audio-loopback.sh",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SensorLinkAudioPreparationCommand.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/SensorLinkAudioPreparationTests.swift"
           ],
-          "result": "Adds actual mTLS/WendyCom Audio descriptor, subscription and changing PCM through production Supervisor, real audioloop Manager/aplay and arecord. Asserts fresh exact PCM, identity/channel, one authenticated connection, cancellation/release and exclusive device reopen. Native transport race checks pass and Linux normal plus three regression controls compile. No hosted PCM execution yet: PR2875 Azure kernel lacks sound modules."
+          "result": "Adds actual mTLS/WendyCom Audio descriptor, subscription and changing PCM through production Supervisor, real audioloop Manager/aplay and arecord. Asserts fresh exact PCM, identity/channel, one authenticated connection, cancellation/release and exclusive device reopen. Swift validates the three Lite microphone mutation sites and builds the normal plus control binaries before host setup. No hosted PCM execution is claimed here."
         },
         {
           "url": "https://github.com/wendylabsinc/WendyOS/actions/runs/43315180056/job/131521484536",
@@ -2883,6 +2889,8 @@
             "go/internal/agent/mcusource/source_restart_fixture_test.go",
             "go/internal/agent/mcusource/source_restart_loopback_linux_test.go",
             ".github/scripts/test-sensorlink-audio-loopback.sh",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SensorLinkAudioPreparationCommand.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/SensorLinkAudioPreparationTests.swift",
             "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SourceRestartLoopbackCommand.swift",
             "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/SourceRestartLoopbackTests.swift"
           ],

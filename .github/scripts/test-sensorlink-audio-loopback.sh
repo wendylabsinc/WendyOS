@@ -40,65 +40,10 @@ launcher_is_active() {
   [[ "$status" != 1 ]]
 }
 
-# Compile before allocating any host resources. No production source is edited.
-echo "Compiling SensorLink audio normal and regression binaries: $output"
-go test -race -c -o "$output/services.test" ./go/internal/agent/services
-python3 - "$output" <<'PY'
-import json
-from pathlib import Path
-import sys
-
-out = Path(sys.argv[1])
-source = Path('go/internal/agent/services/audio_service.go').resolve()
-original = source.read_text()
-early = 'if src, ok := sensorLinkCaptureSource(deviceID); ok {'
-if original.count(early) != 2:
-    raise SystemExit('SensorLink capture routing no longer has the two expected sites')
-route = original.replace(early, 'if src, ok := sensorLinkCaptureSource(deviceID); false && ok {', 1)
-before = 'return captureSource{alsaDevice: fmt.Sprintf("plughw:%d,%d,%d", card, device, sub)}, true'
-if original.count(before) != 1:
-    raise SystemExit('SensorLink subdevice selection no longer has one expected site')
-crossed = original.replace(before, 'return captureSource{alsaDevice: fmt.Sprintf("plughw:%d,%d,%d", card, device, (sub+1)%2)}, true')
-for name, content in [('pipewire-only', route), ('crossed-microphones', crossed)]:
-    replacement = out / f'{name}.go'
-    replacement.write_text(content)
-    (out / f'{name}.json').write_text(json.dumps({'Replace': {str(source): str(replacement)}}))
-PY
-for control in pipewire-only crossed-microphones; do
-  go test -race -overlay "$output/$control.json" -c -o "$output/$control.test" ./go/internal/agent/services
-done
-
 # The same owned snd-aloop fixture also verifies the missing authenticated
 # Lite microphone hop: WendyCom -> Supervisor -> aplay -> kernel -> arecord.
 microphone_test=TestLiteMicrophoneDeliversPCMThroughAuthenticatedKernelLoopback
-go test -race -c -o "$output/lite-microphone.test" ./go/internal/agent/mcusource
-python3 - "$output" <<'PY_MICROPHONE'
-import json
-from pathlib import Path
-import sys
-
-out = Path(sys.argv[1])
-source = Path('go/internal/agent/mcusource/supervisor.go').resolve()
-original = source.read_text()
-controls = {
-    'lite-combined-budget': (
-        'if connector, ok := tr.(interface{ Connect(context.Context) error }); ok {',
-        'if connector, ok := tr.(interface{ Connect(context.Context) error }); false && ok {'),
-    'lite-wrong-channel': (
-        '} else if aw := audioWriters[f.ChannelID]; aw != nil {',
-        '} else if aw := audioWriters[f.ChannelID+1]; aw != nil {'),
-    'lite-no-pcm': ('aw.WritePCM(f.Payload)', 'aw.WritePCM(nil)'),
-}
-for name, (before, after) in controls.items():
-    if original.count(before) != 1:
-        raise SystemExit(f'{name} no longer identifies one source site')
-    replacement = out / f'{name}.go'
-    replacement.write_text(original.replace(before, after))
-    (out / f'{name}.json').write_text(json.dumps({'Replace': {str(source): str(replacement)}}))
-PY_MICROPHONE
-for control in lite-combined-budget lite-wrong-channel lite-no-pcm; do
-  go test -race -overlay "$output/$control.json" -c -o "$output/$control.test" ./go/internal/agent/mcusource
-done
+"$WENDY_SWIFT_E2E_TESTING_BIN" sensorlink-audio-prepare --output-directory "$output"
 
 created_user=0
 loaded_module=0
