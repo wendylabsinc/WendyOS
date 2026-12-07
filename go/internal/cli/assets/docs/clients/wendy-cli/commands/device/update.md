@@ -117,6 +117,8 @@ If the available artifact uses the wendyos-update stack (`.wendy` format) but th
 
 An explicit `--artifact-url` pointing to a `.wendy` artifact on an incompatible device is **not** silently skipped: `device update` exits non-zero with the same reflash explanation.
 
+Before applying, the command stages installed driver add-ons for the new kernel, as `wendy os update` does. If one cannot be staged it asks, or exits non-zero with `--yes` or without a terminal; pass `--no-drivers` to update anyway. See [Updating across an OS update](/docs/device/managing-drivers#updating-across-an-os-update).
+
 ## Update the OS to a pull-request build
 
 ```sh
