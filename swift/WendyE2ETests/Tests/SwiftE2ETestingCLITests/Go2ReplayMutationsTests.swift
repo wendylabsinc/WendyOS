@@ -106,6 +106,39 @@ struct Go2ReplayMutationsTests {
     }
 
     @Test
+    func `stages exact V4L2 ledger mutation overlay`() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.writeSources()
+        let original = try fixture.sourceBytes()
+
+        let receipts = try MediaSourceMutations.prepare(
+            repository: fixture.repository,
+            output: fixture.output,
+            suite: "v4l2-ledger"
+        )
+
+        #expect(receipts.map(\.name) == ["receipt-time"])
+        #expect(
+            receipts.map(\.expectedError)
+                == ["V4L2 sample identity does not resolve in recorded camera index:"]
+        )
+        #expect(try fixture.sourceBytes() == original)
+        #expect(
+            Set(try FileManager.default.contentsOfDirectory(atPath: fixture.output.path)) == [
+                "receipt-time.go", "receipt-time.json",
+            ]
+        )
+        #expect(
+            try String(
+                contentsOf: fixture.output.appendingPathComponent("receipt-time.go"),
+                encoding: .utf8
+            )
+                == "before\nreturn stampWithSampleID(uint64(f.receiptBootNanos / 1000))\nafter\n"
+        )
+    }
+
+    @Test
     func `rejects an unknown mutation suite before writing output`() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -213,6 +246,7 @@ struct Go2ReplayMutationsTests {
                 "go/internal/shared/appconfig/annotation.go",
                 "go/internal/agent/containerd/helpers.go",
                 "go/internal/agent/mcusource/supervisor.go",
+                "go/internal/agent/services/camera_share_pump.go",
             ] {
                 let url = sourceURL(path)
                 try FileManager.default.createDirectory(
@@ -232,6 +266,8 @@ struct Go2ReplayMutationsTests {
                 case "go/internal/agent/mcusource/supervisor.go":
                     body =
                         "before\nif connector, ok := tr.(interface{ Connect(context.Context) error }); ok {\nafter\n"
+                case "go/internal/agent/services/camera_share_pump.go":
+                    body = "before\nreturn stampWithSampleID(f.sampleID)\nafter\n"
                 default:
                     Issue.record("unexpected source fixture path: \(path)")
                     body = ""
@@ -248,6 +284,7 @@ struct Go2ReplayMutationsTests {
                     "go/internal/shared/appconfig/annotation.go",
                     "go/internal/agent/containerd/helpers.go",
                     "go/internal/agent/mcusource/supervisor.go",
+                    "go/internal/agent/services/camera_share_pump.go",
                 ].map { ($0, try Data(contentsOf: sourceURL($0))) }
             )
         }

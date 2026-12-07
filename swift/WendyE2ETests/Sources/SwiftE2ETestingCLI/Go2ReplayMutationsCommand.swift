@@ -20,7 +20,7 @@ struct MediaSourceMutationsCommand: ParsableCommand {
     @Option(name: .long, help: "Existing private output directory for this replay.")
     var output: String
 
-    @Option(name: .long, help: "Mutation set to prepare: go2 or lite-camera.")
+    @Option(name: .long, help: "Mutation set to prepare: go2, lite-camera or v4l2-ledger.")
     var suite: String
 
     func run() throws {
@@ -129,6 +129,17 @@ struct MediaSourceMutations {
             secondary: nil,
             expectedError: "V4L2 consumer did not decode ten frames:"
         ),
+        Case(
+            suite: "v4l2-ledger",
+            name: "receipt-time",
+            primary: Replacement(
+                path: "go/internal/agent/services/camera_share_pump.go",
+                before: "return stampWithSampleID(f.sampleID)",
+                after: "return stampWithSampleID(uint64(f.receiptBootNanos / 1000))"
+            ),
+            secondary: nil,
+            expectedError: "V4L2 sample identity does not resolve in recorded camera index:"
+        ),
     ]
 
     enum Failure: Error, LocalizedError {
@@ -151,7 +162,7 @@ struct MediaSourceMutations {
     ) throws
         -> [MediaSourceMutationReceipt]
     {
-        guard ["go2", "lite-camera"].contains(suite) else {
+        guard ["go2", "lite-camera", "v4l2-ledger"].contains(suite) else {
             throw Failure.invalid("unsupported media mutation set: \(suite)")
         }
         let root = repository.standardizedFileURL.resolvingSymlinksInPath()
