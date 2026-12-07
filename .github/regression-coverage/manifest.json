@@ -2752,13 +2752,14 @@
         {
           "tests": [
             "go/internal/agent/services/audio_sensorlink_loopback_integration_test.go",
-            ".github/scripts/test-sensorlink-audio-loopback.sh",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SensorLinkAudioFixtureCommand.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/SensorLinkAudioFixtureTests.swift",
             "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SensorLinkAudioPreparationCommand.swift",
             "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/SensorLinkAudioPreparationTests.swift",
             "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SensorLinkAudioRunCommand.swift",
             "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/SensorLinkAudioRunTests.swift"
           ],
-          "result": "Hosted kernel fixture uses real audioloop Manager writers, two source identities, private live PipeWire, production adapter and ALSA recording, with exact PCM markers in sealed WAVs. Swift validates source-routing mutation sites, builds the normal plus control binaries, runs each named test under the owned process supervisor, and checks normal/control verdicts and diagnostics. Actual snd-aloop/sample execution remains pending for this branch."
+          "result": "Hosted kernel fixture uses real audioloop Manager writers, two source identities, private live PipeWire, production adapter and ALSA recording, with exact PCM markers in sealed WAVs. Swift owns hosted-runner admission, account/module/PipeWire setup and cleanup, bounded readiness, the normal plus mutation builds, each test verdict and diagnostics. Native offline controls pass; the hosted lifecycle rerun for this branch remains pending."
         },
         {
           "url": "https://github.com/wendylabsinc/WendyOS/actions/runs/43320329041/job/131539227305",
@@ -2778,13 +2779,14 @@
         {
           "tests": [
             "go/internal/agent/services/audio_sensorlink_loopback_integration_test.go",
-            ".github/scripts/test-sensorlink-audio-loopback.sh",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SensorLinkAudioFixtureCommand.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/SensorLinkAudioFixtureTests.swift",
             "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SensorLinkAudioPreparationCommand.swift",
             "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/SensorLinkAudioPreparationTests.swift",
             "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SensorLinkAudioRunCommand.swift",
             "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/SensorLinkAudioRunTests.swift"
           ],
-          "result": "Microphone portion adds real kernel ALSA/PipeWire identity and sample checks. Swift now runs each selected microphone test and validates the expected normal or mutation-control result; hosted kernel execution is pending. Does not establish the video portion."
+          "result": "Microphone portion adds real kernel ALSA/PipeWire identity and sample checks. Swift owns the hosted lifecycle, test selection, expected normal/control results and exact resource cleanup; the hosted lifecycle rerun for this branch is pending. Does not establish the video portion."
         },
         {
           "tests": [
@@ -2798,11 +2800,12 @@
           "tests": [
             "go/internal/agent/mcusource/lite_microphone_loopback_linux_test.go",
             "go/internal/agent/mcusource/lite_camera_fixture_test.go",
-            ".github/scripts/test-sensorlink-audio-loopback.sh",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SensorLinkAudioFixtureCommand.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/SensorLinkAudioFixtureTests.swift",
             "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SensorLinkAudioPreparationCommand.swift",
             "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/SensorLinkAudioPreparationTests.swift"
           ],
-          "result": "Adds actual mTLS/WendyCom Audio descriptor, subscription and changing PCM through production Supervisor, real audioloop Manager/aplay and arecord. Asserts fresh exact PCM, identity/channel, one authenticated connection, cancellation/release and exclusive device reopen. Swift validates the three Lite microphone mutation sites and builds the normal plus control binaries before host setup. No hosted PCM execution is claimed here."
+          "result": "Adds actual mTLS/WendyCom Audio descriptor, subscription and changing PCM through production Supervisor, real audioloop Manager/aplay and arecord. Asserts fresh exact PCM, identity/channel, one authenticated connection, cancellation/release and exclusive device reopen. Swift now owns host setup, mutation builds, each normal/control run and cleanup. The hosted lifecycle rerun remains pending."
         },
         {
           "url": "https://github.com/wendylabsinc/WendyOS/actions/runs/43315180056/job/131521484536",
@@ -2892,7 +2895,8 @@
           "tests": [
             "go/internal/agent/mcusource/source_restart_fixture_test.go",
             "go/internal/agent/mcusource/source_restart_loopback_linux_test.go",
-            ".github/scripts/test-sensorlink-audio-loopback.sh",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SensorLinkAudioFixtureCommand.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/SensorLinkAudioFixtureTests.swift",
             "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SensorLinkAudioPreparationCommand.swift",
             "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/SensorLinkAudioPreparationTests.swift",
             "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SensorLinkAudioRunCommand.swift",
@@ -2900,7 +2904,7 @@
             "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SourceRestartLoopbackCommand.swift",
             "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/SourceRestartLoopbackTests.swift"
           ],
-          "result": "Actual mTLS/WendyCom camera and microphone protocol fixture passes native race and isolated Linux execution. Hosted gate uses the Swift source-restart command to run production RunPairing with a resolver changing source IP, actual v4l2loopback decoding and ALSA capture in both phases. The separate SensorLink audio fixture now runs named tests and checks their expected results in Swift; actual audio kernel execution on this branch remains pending."
+          "result": "Actual mTLS/WendyCom camera and microphone protocol fixture passes native race and isolated Linux execution. Hosted gate uses the Swift source-restart command to run production RunPairing with a resolver changing source IP, actual v4l2loopback decoding and ALSA capture in both phases. The SensorLink Swift command owns the account/module/PipeWire lifecycle and named audio checks; its hosted lifecycle rerun remains pending."
         },
         {
           "url": "https://github.com/wendylabsinc/WendyOS/actions/runs/43320329041/job/131539227305",

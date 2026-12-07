@@ -87,7 +87,6 @@ SUITES = (
     "oci_retry_test.py",
     "signing_ci_test.py",
     "stagefile_images_test.py",
-    "sensorlink_audio_loopback_test.py",
     "hosted_audio_modules_test.py",
     "v4l2_output_queue_module_test.py",
     "integration-discover_test.py",

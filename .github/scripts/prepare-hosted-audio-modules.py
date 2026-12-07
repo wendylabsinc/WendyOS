@@ -7,7 +7,7 @@ https://packages.ubuntu.com/source/noble-updates/linux-aws-7.0
 Use its exact source + Ubuntu patches and installed ABI headers/Module.symvers.
 The missing modules are built together with upstream kbuild, so modpost checks both
 kernel imports and ALSA imports. No kernel/header config files are modified.
-Actual loading and PCM verification belong to test-sensorlink-audio-loopback.sh.
+Actual loading and PCM verification belong to swift-e2e-testing sensorlink-audio-fixture.
 """
 import gzip
 import hashlib

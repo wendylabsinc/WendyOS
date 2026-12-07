@@ -28,6 +28,7 @@ struct SwiftE2ETestingCLI: AsyncParsableCommand {
             SourceRestartLoopbackCommand.self,
             SensorLinkAudioPreparationCommand.self,
             SensorLinkAudioRunCommand.self,
+            SensorLinkAudioFixtureCommand.self,
             PacketBackendCommand.self,
             ROSDiscoveryPolicyCommand.self,
             ROSScopePreparationCommand.self,

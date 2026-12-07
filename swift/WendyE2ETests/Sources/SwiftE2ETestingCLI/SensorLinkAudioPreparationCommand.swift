@@ -190,6 +190,16 @@ enum SensorLinkAudioPreparation {
         #endif
     }
 
+    static var effectiveUID: UInt32 {
+        #if os(Linux)
+            Glibc.geteuid()
+        #elseif os(macOS)
+            Darwin.geteuid()
+        #else
+            .max
+        #endif
+    }
+
     static func prepare(repository: URL, output: URL) throws -> [SensorLinkAudioBuild] {
         let root = repository.standardizedFileURL
         let destination = output.standardizedFileURL

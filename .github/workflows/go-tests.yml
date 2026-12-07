@@ -1196,9 +1196,14 @@ jobs:
       - name: Pair derived camera pictures and H264 with their source frames and require a regression control
         run: bash .github/scripts/test-derived-camera-layer.sh
 
+      - name: Verify native SensorLink audio fixture controls
+        if: ${{ env.WENDY_HOSTED_AUDIO != 'unavailable' }}
+        run: |
+          swift test --package-path swift/WendyE2ETests --filter SensorLinkAudioFixtureTests
       - name: Record distinct SensorLink microphones through ALSA with live PipeWire
         if: env.WENDY_HOSTED_AUDIO != 'unavailable'
-        run: bash .github/scripts/test-sensorlink-audio-loopback.sh
+        run: |
+          "$WENDY_SWIFT_E2E_TESTING_BIN" sensorlink-audio-fixture
       - name: Preserve SensorLink audio execution evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
