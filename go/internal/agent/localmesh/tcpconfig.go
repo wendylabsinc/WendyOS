@@ -104,7 +104,7 @@ func DisabledCarrierConfigPath(path string) string { return path + ".disabled" }
 // ReadTCPConfigSnapshot returns the effective carrier document. A nil
 // snapshot means the administrator explicitly disabled all carriers.
 func ReadTCPConfigSnapshot(path string) ([]byte, error) {
-	data, err := readBaseTCPConfigSnapshot(path)
+	data, err := ReadCarrierSettings(path)
 	if err != nil || data == nil {
 		return data, err
 	}
@@ -126,7 +126,8 @@ func ReadTCPConfigSnapshot(path string) ([]byte, error) {
 	return json.Marshal(settings)
 }
 
-func readBaseTCPConfigSnapshot(path string) ([]byte, error) {
+// ReadCarrierSettings reconciles the saved documents without overlaying the NAN schedule.
+func ReadCarrierSettings(path string) ([]byte, error) {
 	// Read the new settings (including an all-off marker) first. A rollback
 	// can still read both legacy files exactly as the old Agent left them.
 	data, err := readCarrierOverride(path)

@@ -1,6 +1,7 @@
 package meshsharing
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -19,6 +20,33 @@ func SaveNANSchedule(path string, schedule localmesh.NANSchedule) error {
 		return err
 	}
 	return atomicConfigFile(localmesh.NANSchedulePath(path), append(data, '\n'))
+}
+
+// ApplyRollbackEdits checkpoints the effective settings once at startup, before
+// the admin service accepts writes. A second rollback then compares against
+// this upgrade even if nobody changes a v2 setting in the meantime.
+func ApplyRollbackEdits(path string, self meshid.Device) error {
+	saved, err := localmesh.ReadTCPConfigFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		// A first upgrade has no v2 state to reconcile.
+		if _, err = localmesh.ReadTCPConfigFile(localmesh.DisabledCarrierConfigPath(path)); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+	}
+	if err != nil {
+		return err
+	}
+	next, err := localmesh.ReadCarrierSettings(path)
+	if err != nil || bytes.Equal(saved, next) {
+		return err
+	}
+	if len(next) > 65536 {
+		return errors.New("reconciled carrier settings exceed the config size limit")
+	}
+	if _, err = localmesh.ParseTCPConfig(next, self); err != nil {
+		return err
+	}
+	return atomicConfigFile(path, next)
 }
 
 // SaveCarrierConfig persists carrier choices independently of participation.
