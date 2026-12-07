@@ -8,9 +8,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 import signal
-import stat
 import subprocess
 import uuid
 
@@ -94,14 +92,23 @@ def swift_replay_build(cli, output, env):
         raise ValueError(f'Swift Go2 replay input build failed({code}): {log}')
     return json.loads(log.read_text())
 
+def swift_replay_preflight(cli, phase, output, env):
+    arguments = [str(cli), 'go2-replay-preflight', '--phase', phase]
+    if output is not None:
+        arguments.extend(['--output', str(output)])
+    result = subprocess.run(
+        arguments,
+        cwd=ROOT, env=env, check=False, capture_output=True, text=True, timeout=90
+    )
+    if result.returncode:
+        raise ValueError('Swift Go2 replay preflight failed: '+result.stderr.strip())
+
 def execute(args):
     prepared = args.prepared.resolve(strict=True)
     prepared_evidence = swift_verify_prepared(prepared, args.confirm_robot_serial)
     manifest = prepared_evidence['manifest']
-    if os.geteuid() == 0:
-        raise ValueError('run coordinator as the ordinary VM user; only private kernel execution uses sudo')
-    for tool in ['sudo','go','python3','unshare','containerd','ctr','runc','busybox','ldd','gst-launch-1.0','gst-inspect-1.0']:
-        if not shutil.which(tool):raise ValueError('missing prerequisite: '+tool)
+    host_preflight_cli = swift_cli_path()
+    swift_replay_preflight(host_preflight_cli, 'host', None, os.environ.copy())
     expected_manifest_hash=prepared_evidence['replay_manifest_sha256']
     def verify_prepared():
         swift_verify_prepared(prepared, args.confirm_robot_serial, expected_manifest_hash)
@@ -134,10 +141,8 @@ def execute(args):
     try:
         _,log=command(['sudo','-n',*admission_env,str(admission_cli),'go2-replay-admission'])
         evidence['admission']=json.loads(log.read_text())
+        swift_replay_preflight(admission_cli, 'media', output, env)
         if Path('/dev/video128').exists() or Path('/dev/video128').is_symlink():raise ValueError('reserved video128 is already occupied')
-        if not stat.S_ISCHR(Path('/dev/v4l2loopback').lstat().st_mode):raise ValueError('loopback control is not an existing character device')
-        if Path('/sys/module/v4l2loopback/version').read_text().strip()!='0.15.4':raise ValueError('already installed loopback0.15.4 is required; no module change is authorized')
-        for element in ['h264parse','avdec_h264','videoconvert','fdsrc','fdsink']:command(['gst-inspect-1.0',element])
         build_evidence=swift_replay_build(admission_cli, output, env)
         evidence['replay_source_commit']=build_evidence['replay_source_commit']
         evidence['binary_sha256']=build_evidence['binary_sha256']
