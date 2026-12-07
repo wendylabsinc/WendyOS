@@ -3,6 +3,12 @@ import Testing
 
 @testable import SwiftE2ETestingCLI
 
+#if os(Linux)
+    import Glibc
+#elseif os(macOS)
+    import Darwin
+#endif
+
 @Suite
 struct Go2OwnedCommandTests {
     @Test
@@ -49,17 +55,24 @@ struct Go2OwnedCommandTests {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let log = directory.appendingPathComponent("command.log")
+        let descendantPID = directory.appendingPathComponent("descendant.pid")
         let delayed = directory.appendingPathComponent("late.txt")
-        let script = "printf started; (sleep 2; printf late > '\(delayed.path)') & wait"
+        let script =
+            "printf started; (sleep 5; printf late > '\(delayed.path)') & "
+            + "printf '%s' \"$!\" > '\(descendantPID.path)'; wait"
 
         let status = try await Go2OwnedCommand.execute(
             command: ["/bin/sh", "-c", script],
-            timeoutSeconds: 1,
+            timeoutSeconds: 2,
             log: log
         )
 
         #expect(status == 124)
         #expect(try String(contentsOf: log, encoding: .utf8) == "started")
+        let pidContents = try String(contentsOf: descendantPID, encoding: .utf8)
+        let pid = try #require(Int32(pidContents))
+        #expect(kill(pid, 0) == -1)
+        #expect(errno == ESRCH)
         try await Task.sleep(for: .seconds(2.2))
         #expect(!FileManager.default.fileExists(atPath: delayed.path))
     }
