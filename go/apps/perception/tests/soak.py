@@ -199,15 +199,23 @@ def supervisor(args):
         with urllib.request.urlopen(req, timeout=5) as response:
             return json.loads(response.read(1 << 20))
 
-    def stop_child(child):
+    def stop_child(child, during_wait=None):
         if child is None or child.poll() is not None:
             return
         os.killpg(child.pid, signal.SIGTERM)
-        try:
-            child.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            os.killpg(child.pid, signal.SIGKILL)
-            child.wait(timeout=5)
+        deadline = time.monotonic() + 15
+        while child.poll() is None:
+            if during_wait is not None:
+                during_wait()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(timeout=5)
+                return
+            try:
+                child.wait(timeout=min(1, remaining))
+            except subprocess.TimeoutExpired:
+                pass
 
     def collect_worker():
         try:
@@ -257,6 +265,16 @@ def supervisor(args):
                        "at": stamp(), "epoch": epoch, "sequence": sequence, "value": value, "unit": unit,
                        "clock_domain": "UTC/test-presentation", "clock_error_ms": 0, "valid_for_ms": 3000,
                        "quality": "good"})
+
+    def keep_equipment_reporting():
+        nonlocal last_sample
+        # Equipment is an independent producer. A slow media shutdown must not
+        # silently add another source outage to the next equipment cycle.
+        observe("soak-cooling", "running", {"bool": False})
+        observe("soak-temperature", "temperature", {"number": 20}, "Cel")
+        now = time.monotonic()
+        report["active_service_seconds"] += min(now - last_sample, 2)
+        last_sample = now
 
     def retained_query(query):
         try:
@@ -373,11 +391,12 @@ def supervisor(args):
                 phase = 0
                 if now >= next_restart:
                     collect_worker()
-                    stop_child(worker)
+                    stop_child(worker, keep_equipment_reporting)
                     stop_child(service)
                     report["planned_restarts"] += 1
                     start_children()
                     next_restart = time.monotonic() + args.restart_seconds
+                    now = time.monotonic()
             try:
                 observe("soak-cooling", "running", {"bool": 40 <= phase < 70})
                 if not 100 <= phase < 112:

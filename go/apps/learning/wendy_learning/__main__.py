@@ -21,7 +21,7 @@ def main():
     serve.add_argument("--listen", default="0.0.0.0")
     serve.add_argument("--port", type=int, default=8099)
     serve.add_argument("--data-dir", default="/data")
-    serve.add_argument("--device", default=os.environ.get("WENDY_LEARNING_DEVICE"))
+    serve.add_argument("--device", default=os.environ.get("LEARNING_DEVICE"))
     serve.add_argument("--interface", default="eth0")
     serve.add_argument("--no-advertise", action="store_true")
     find = sub.add_parser("discover")
@@ -29,10 +29,15 @@ def main():
     find.add_argument("--address")
     call = sub.add_parser("request")
     call.add_argument("--url", required=True)
-    call.add_argument("--token-env", default="WENDY_LEARNING_TOKEN")
+    call.add_argument("--token-env", default="LEARNING_TOKEN")
     call.add_argument("--json-file", type=Path)
     call.add_argument("path")
+    from .watch import add_commands, run as run_watch
+    add_commands(sub)
     args = parser.parse_args()
+    if args.command in ("learn", "label"):
+        run_watch(args)
+        return
     if args.command == "discover":
         print(json.dumps(discover(args.seconds, args.address), indent=2))
         return
@@ -56,8 +61,10 @@ def main():
         signal.signal(sig, lambda *_: stopped.set())
     try:
         service = LearningService(store, recorder)
-        server = Server((args.listen, args.port), service, os.environ.get("WENDY_LEARNING_TOKEN"),
-                        os.environ.get("WENDY_LEARNING_PEER_TOKEN"))
+        from .network import trainer_selector
+        trainer = trainer_selector(os.environ.get("LEARNING_TRAINER_DEVICE"), os.environ.get("LEARNING_PEER_TOKEN"), args.interface)
+        server = Server((args.listen, args.port), service, os.environ.get("LEARNING_TOKEN"),
+                        os.environ.get("LEARNING_PEER_TOKEN"), trainer=trainer)
         if not args.no_advertise:
             announcement = Announcement(interface_ipv4(args.interface), server.server_port, args.device)
         thread = threading.Thread(target=server.serve_forever, name="learning-http")

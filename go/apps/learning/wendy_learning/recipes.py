@@ -307,6 +307,9 @@ def evaluate(model, batch):
                 confusion[y, task.classes.index(row["candidate"]) ] += 1
             result["confusion_matrix"] = confusion.tolist()
             result["classes"] = list(task.classes)
+            result["class_coverage"] = {name: float(accepted[np.asarray(batch.y) == i].mean())
+                                         if np.any(np.asarray(batch.y) == i) else None
+                                         for i, name in enumerate(task.classes)}
             if task.positive_class:
                 negatives = np.array([task.classes[y] != task.positive_class for y in batch.y])
                 false_positive = np.array([row["value"] == task.positive_class for row in outcomes]) & negatives

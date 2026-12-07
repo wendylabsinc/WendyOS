@@ -40,6 +40,11 @@ class Store:
             CREATE TABLE IF NOT EXISTS records(identity BLOB PRIMARY KEY, reference BLOB NOT NULL, payload BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS slots(task TEXT PRIMARY KEY, revision INTEGER NOT NULL, body BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, request BLOB NOT NULL, body BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS automation(kind TEXT NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY(kind,id));
+            CREATE TABLE IF NOT EXISTS learning_samples(identity TEXT PRIMARY KEY, source TEXT NOT NULL, signature TEXT NOT NULL,
+                ordinal INTEGER NOT NULL, body BLOB NOT NULL);
+            CREATE INDEX IF NOT EXISTS learning_samples_signature ON learning_samples(signature,ordinal);
+            CREATE TABLE IF NOT EXISTS learning_labels(identity TEXT PRIMARY KEY, body BLOB NOT NULL);
         """)
 
     def close(self):
@@ -62,6 +67,8 @@ class Store:
         total = self.db.execute("SELECT COALESCE(SUM(length(payload)),0) FROM objects").fetchone()[0]
         total += self.db.execute("SELECT COALESCE(SUM(length(payload)+length(reference)+length(identity)),0) FROM records").fetchone()[0]
         total += self.db.execute("SELECT COALESCE(SUM(length(body)),0) FROM slots").fetchone()[0]
+        for table in ("automation", "learning_samples", "learning_labels"):
+            total += self.db.execute(f"SELECT COALESCE(SUM(length(body)),0) FROM {table}").fetchone()[0]
         if total + additional > self.quota_bytes * .9:
             raise ValueError("learning store quota exhausted")
 
@@ -180,6 +187,76 @@ class Store:
                                   for sha, kind, size in self.db.execute("SELECT digest,kind,length(payload) FROM objects ORDER BY digest LIMIT 1000")],
                     "tasks": [parse_json(row[0]) for row in self.db.execute("SELECT body FROM slots ORDER BY task")],
                     "records": self.db.execute("SELECT COUNT(*) FROM records").fetchone()[0]}
+
+    def automatic_get(self, kind, key):
+        with self.lock:
+            row = self.db.execute("SELECT body FROM automation WHERE kind=? AND id=?", (kind, key)).fetchone()
+        return parse_json(row[0]) if row else None
+
+    def automatic_list(self, kind):
+        with self.lock:
+            return [parse_json(row[0]) for row in self.db.execute("SELECT body FROM automation WHERE kind=? ORDER BY id", (kind,))]
+
+    def automatic_put(self, kind, key, value):
+        if kind not in ("source", "request", "cursor"):
+            raise ValueError("unsupported automation record")
+        payload = canonical(value)
+        if len(payload) > 1024 * 1024:
+            raise ValueError("automation state exceeds its byte budget")
+        with self.transaction():
+            old = self.db.execute("SELECT body FROM automation WHERE kind=? AND id=?", (kind, key)).fetchone()
+            if old and old[0] == payload:
+                return
+            if not old and self.db.execute("SELECT COUNT(*) FROM automation WHERE kind=?", (kind,)).fetchone()[0] >= 128:
+                raise ValueError("automation capacity exhausted")
+            self._capacity(max(0, len(payload) - (len(old[0]) if old else 0)))
+            self.db.execute("INSERT OR REPLACE INTO automation VALUES (?,?,?)", (kind, key, payload))
+
+    def record_rows(self, after=0, limit=128):
+        with self.lock:
+            rows, size = [], 0
+            for row, ref, raw in self.db.execute(
+                    "SELECT rowid,reference,payload FROM records WHERE rowid>? ORDER BY rowid LIMIT ?", (after, limit)):
+                rows.append((row, parse_json(ref), raw))
+                size += len(raw)
+                if size >= 2 * 1024 * 1024:
+                    break
+            return rows
+
+    def record_cursor(self):
+        with self.lock:
+            return self.db.execute("SELECT COALESCE(MAX(rowid),0) FROM records").fetchone()[0]
+
+    def index_sample(self, key, source, signature, ordinal, value):
+        raw = canonical(value)
+        with self.transaction():
+            old = self.db.execute("SELECT body FROM learning_samples WHERE identity=?", (key,)).fetchone()
+            if old:
+                return
+            self._capacity(len(raw))
+            self.db.execute("INSERT INTO learning_samples VALUES (?,?,?,?,?)", (key, source, signature, ordinal, raw))
+
+    def index_label(self, key, value):
+        with self.transaction():
+            old = self.db.execute("SELECT body FROM learning_labels WHERE identity=?", (key,)).fetchone()
+            if old:
+                # Conflicting targets remain visible; neither silently replaces the other.
+                previous = parse_json(old[0])
+                if previous.get("target") != value.get("target"):
+                    value = {"conflict": True}
+                else:
+                    return
+            raw = canonical(value)
+            self._capacity(len(raw))
+            self.db.execute("INSERT OR REPLACE INTO learning_labels VALUES (?,?)", (key, raw))
+
+    def source_samples(self, source, signature, limit=2000):
+        with self.lock:
+            rows = self.db.execute("SELECT s.body,l.body,s.ordinal FROM learning_samples s LEFT JOIN learning_labels l "
+                                   "ON l.identity=s.identity WHERE s.signature=? ORDER BY s.ordinal DESC LIMIT ?",
+                                   (signature, limit)).fetchall()
+        return [{**parse_json(body), "label": parse_json(label) if label else None, "ordinal": ordinal}
+                for body, label, ordinal in reversed(rows)]
 
     def create_job(self, job_id, request):
         identifier(job_id, "job id")

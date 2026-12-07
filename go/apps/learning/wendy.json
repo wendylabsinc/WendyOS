@@ -1,0 +1,28 @@
+{
+  "appId": "dev.wendy.learning",
+  "version": "0.1.0",
+  "platform": "linux",
+  "isolation": "isolated",
+  "env": {
+    "LEARNING_DEVICE": "${LEARNING_DEVICE}",
+    "LEARNING_TOKEN": "${LEARNING_TOKEN}",
+    "LEARNING_PEER_TOKEN": "${LEARNING_PEER_TOKEN}"
+  },
+  "entitlements": [
+    { "type": "network", "mode": "mesh", "serviceCIDR": "10.99.0.0/16",
+      "ports": [{ "host": 18099, "container": 8099, "protocol": "tcp" }] },
+    { "type": "persist", "name": "dev.wendy.learning", "path": "/data" },
+    { "type": "episode-write", "streams": {
+      "inputs": { "mode": "durable", "mediaType": "application/json", "schema": "wendy.learning.v1.input",
+        "storage": { "maxBytes": 134217728, "retentionSeconds": 86400 } },
+      "labels": { "mode": "durable", "mediaType": "application/json", "schema": "wendy.learning.v1.label",
+        "storage": { "maxBytes": 33554432, "retentionSeconds": 86400 } },
+      "media": { "mode": "durable", "mediaType": "application/json",
+        "storage": { "maxBytes": 134217728, "retentionSeconds": 86400 } },
+      "lifecycle": { "mode": "durable", "mediaType": "application/json",
+        "storage": { "maxBytes": 33554432, "retentionSeconds": 86400 } },
+      "predictions": { "mode": "durable", "mediaType": "application/json", "model": "wendy-learning",
+        "schema": "wendy.learning.v1.prediction", "storage": { "maxBytes": 33554432, "retentionSeconds": 86400 } }
+    } }
+  ]
+}

@@ -12,6 +12,8 @@ from urllib.parse import unquote, urlsplit
 from .contracts import FAMILIES, MAX_DOCUMENT, SCHEMA, canonical, exact_fields, parse_json
 from .recording import read_export
 from .store import Conflict
+from .autonomy import Autonomy
+from .sources import register
 
 
 class Jobs:
@@ -69,17 +71,20 @@ class Server(ThreadingHTTPServer):
     daemon_threads = False
     block_on_close = True
 
-    def __init__(self, address, service, token, peer_token=None):
+    def __init__(self, address, service, token, peer_token=None, trainer=None):
         if not isinstance(token, str) or len(token) < 32 or peer_token is not None and len(peer_token) < 32:
             raise ValueError("learning API tokens must contain at least 32 characters")
         self.service, self.token, self.peer_token = service, token, peer_token
         self.requests = threading.BoundedSemaphore(16)
         self.jobs = Jobs(service)
+        self.autonomy = Autonomy(service, trainer=trainer, start=False)
         try:
             super().__init__(address, Handler)
         except BaseException:
             self.jobs.close()
             raise
+        self.autonomy.thread = threading.Thread(target=self.autonomy.run, name="learning-autonomy", daemon=True)
+        self.autonomy.thread.start()
 
     def process_request(self, request, address):
         if not self.requests.acquire(blocking=False):
@@ -99,6 +104,7 @@ class Server(ThreadingHTTPServer):
 
     def server_close(self):
         super().server_close()
+        self.autonomy.close()
         self.jobs.close()
 
 
@@ -155,7 +161,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("query parameters are not supported")
             path = parsed.path
             peer_allowed = (path in ("/healthz", "/v1/capabilities", "/v1/datasets/import", "/v1/jobs")
-                            or path.startswith("/v1/jobs/") or path.startswith("/v1/artifacts/"))
+                            or path.startswith("/v1/jobs/") or path.startswith("/v1/artifacts/candidate/"))
             if role == "peer" and not peer_allowed:
                 raise PermissionError("peer training access cannot activate models or read source records")
             service = self.server.service
@@ -167,6 +173,12 @@ class Handler(BaseHTTPRequestHandler):
                                               "max_dataset_bytes": MAX_DOCUMENT, "training_slots": 1})
                 if path == "/v1/state":
                     return self.respond(200, service.store.inventory())
+                if path == "/v1/sources":
+                    return self.respond(200, {"sources": self.server.autonomy.sources()})
+                if path == "/v1/learn":
+                    return self.respond(200, {"requests": service.store.automatic_list("request")})
+                if path.startswith("/v1/learn/"):
+                    return self.respond(200, self.server.autonomy.get(unquote(path[len("/v1/learn/"):])))
                 if path.startswith("/v1/jobs/"):
                     return self.respond(200, service.store.job(unquote(path[len("/v1/jobs/"):])))
                 if path.startswith("/v1/artifacts/"):
@@ -182,6 +194,29 @@ class Handler(BaseHTTPRequestHandler):
                 service.store.put_records([(ref, payload) for ref, payload, _ in records])
                 return self.respond(200, {"imported": len(records)})
             body = parse_json(raw)
+            if path == "/v1/learn":
+                return self.respond(202, self.server.autonomy.submit(body))
+            if path.startswith("/v1/learn/"):
+                key, _, action = path[len("/v1/learn/"):].rpartition("/")
+                if action == "label":
+                    exact_fields(body, ("input", "target"))
+                    return self.respond(201, self.server.autonomy.feedback(unquote(key), body["input"], body["target"]))
+                if action == "control":
+                    exact_fields(body, ("enabled",))
+                    return self.respond(200, self.server.autonomy.enable(unquote(key), body["enabled"]))
+                raise ValueError("unknown learning request action")
+            if path == "/v1/sources":
+                exact_fields(body, ("task", "name"))
+                if not isinstance(body["name"], str) or not 1 <= len(body["name"]) <= 256:
+                    raise ValueError("source name requires 1..256 characters")
+                with self.server.autonomy.lock:
+                    source = register(service, body["task"], body["name"])
+                    if source is None:
+                        raise ValueError("managed task names cannot register sources")
+                    service.record("lifecycle", {"schema": SCHEMA + ".binding-intent", "task": source["task"], "name": source["name"]})
+                    self.server.autonomy.indexer.rescan()
+                self.server.autonomy.wake.set()
+                return self.respond(201, source)
             if path == "/v1/datasets/import":
                 return self.respond(201, {"sha256": service.import_dataset(body)})
             if path == "/v1/datasets/materialize":
@@ -201,8 +236,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, service.activate(body["candidate_sha256"], body["expected_revision"], body["gate"]))
             if path == "/v1/records":
                 exact_fields(body, ("stream", "value"))
-                if body["stream"] not in ("inputs", "labels"):
-                    raise ValueError("clients can write only input and label records")
+                if body["stream"] not in ("inputs", "labels", "media"):
+                    raise ValueError("clients can write only input, label, and media records")
                 return self.respond(201, {"reference": service.record(body["stream"], body["value"])})
             if path == "/v1/predict":
                 exact_fields(body, ("task", "input", "reference"))

@@ -42,6 +42,9 @@ def check_gate(task, metrics, gate):
                 reasons.append(metric)
     else:
         number(gate.get("min_accuracy"), "minimum accuracy", .01, 1.)
+        if task.family in CLASSIFIERS and any(value is None or value < gate["min_coverage"]
+                                              for value in metrics["class_coverage"].values()):
+            reasons.append("class_coverage")
         if metrics["accepted_accuracy"] is None or metrics["accepted_accuracy"] < gate["min_accuracy"]:
             reasons.append("accuracy")
         if task.positive_class:

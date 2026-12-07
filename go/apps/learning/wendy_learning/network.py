@@ -87,6 +87,24 @@ class NoRedirect(HTTPRedirectHandler):
         raise ValueError("learning service redirects are not accepted")
 
 
+def trainer_selector(device, token, interface="eth0"):
+    if not device:
+        return None
+    if not isinstance(token, str) or len(token) < 32:
+        raise ValueError("a configured trainer requires LEARNING_PEER_TOKEN")
+    def select():
+        matches = [peer for peer in discover(5., interface_ipv4(interface)) if peer["device_hint"] == device]
+        if not matches:
+            return None  # The local CPU remains available when this configured peer is absent.
+        if len(matches) != 1:
+            raise ValueError("configured trainer discovery is ambiguous")
+        client = Client(matches[0]["url"], token, timeout=15.)
+        if client.request("/v1/capabilities")["device"] != device:
+            raise ValueError("trainer capability identity differs from its discovery hint")
+        return client
+    return select
+
+
 class Client:
     def __init__(self, url, token, timeout=15.):
         parsed = urlsplit(url)

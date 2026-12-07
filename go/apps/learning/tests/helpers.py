@@ -60,6 +60,7 @@ def dataset(family="object-state", n=32, dimension=2):
 
 class MemoryRecorder:
     """Test recorder only. Production service requires the actual durable socket."""
+    device = "fixture-device"
     def __init__(self):
         self.fail = False
         self.records = []
