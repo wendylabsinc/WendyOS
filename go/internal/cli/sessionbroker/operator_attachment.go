@@ -78,11 +78,6 @@ func (a *operatorAttachment) open(ctx context.Context) (*operatorAttachmentState
 		session.Close()
 		return nil, err
 	}
-	// A retained broker must keep watching for hardware when started without
-	// a peer. Opportunistic target discovery preserves its normal join timeout.
-	if a.spec.Operator.Enabled {
-		return &operatorAttachmentState{session: session, result: result}, nil
-	}
 	joining, joined := context.WithTimeout(ctx, operatormesh.JoinSetupTimeout)
 	defer joined()
 	enabled := a.spec.Operator.Enabled
