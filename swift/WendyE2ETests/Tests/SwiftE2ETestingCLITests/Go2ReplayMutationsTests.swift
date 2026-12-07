@@ -12,7 +12,7 @@ struct Go2ReplayMutationsTests {
         try fixture.writeSources()
         let original = try fixture.sourceBytes()
 
-        let receipts = try Go2ReplayMutations.prepare(
+        let receipts = try MediaSourceMutations.prepare(
             repository: fixture.repository,
             output: fixture.output
         )
@@ -27,6 +27,13 @@ struct Go2ReplayMutationsTests {
         )
         #expect(receipts[2].sourcePaths.count == 2)
         #expect(try fixture.sourceBytes() == original)
+        #expect(
+            Set(try FileManager.default.contentsOfDirectory(atPath: fixture.output.path)) == [
+                "old-cdr.go", "old-cdr.json", "wrong-format.go", "wrong-format.json",
+                "empty-camera-label.go", "empty-camera-label-helpers.go",
+                "empty-camera-label.json",
+            ]
+        )
 
         #expect(
             try String(
@@ -56,6 +63,65 @@ struct Go2ReplayMutationsTests {
     }
 
     @Test
+    func `stages exact lite camera mutation overlays`() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.writeSources()
+        let original = try fixture.sourceBytes()
+
+        let receipts = try MediaSourceMutations.prepare(
+            repository: fixture.repository,
+            output: fixture.output,
+            suite: "lite-camera"
+        )
+
+        #expect(receipts.map(\.name) == ["combined-setup-budget", "no-kernel-pixels"])
+        #expect(
+            receipts.map(\.expectedError) == [
+                "Lite stream ended before kernel camera became live:",
+                "V4L2 consumer did not decode ten frames:",
+            ]
+        )
+        #expect(try fixture.sourceBytes() == original)
+        #expect(
+            Set(try FileManager.default.contentsOfDirectory(atPath: fixture.output.path)) == [
+                "combined-setup-budget.go", "combined-setup-budget.json",
+                "no-kernel-pixels.go", "no-kernel-pixels.json",
+            ]
+        )
+        #expect(
+            try String(
+                contentsOf: fixture.output.appendingPathComponent("combined-setup-budget.go"),
+                encoding: .utf8
+            )
+                == "before\nif connector, ok := tr.(interface{ Connect(context.Context) error }); false && ok {\nafter\n"
+        )
+        #expect(
+            try String(
+                contentsOf: fixture.output.appendingPathComponent("no-kernel-pixels.go"),
+                encoding: .utf8
+            )
+                == "before\nreturn v4l2PixFmtH264, nil\n\tdata := []byte(nil)\nafter\n"
+        )
+    }
+
+    @Test
+    func `rejects an unknown mutation suite before writing output`() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.writeSources()
+
+        #expect(throws: (any Error).self) {
+            try MediaSourceMutations.prepare(
+                repository: fixture.repository,
+                output: fixture.output,
+                suite: "unknown"
+            )
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.output.path).isEmpty)
+    }
+
+    @Test
     func `rejects source drift before creating that mutation output`() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -67,7 +133,7 @@ struct Go2ReplayMutationsTests {
         )
 
         #expect(throws: (any Error).self) {
-            try Go2ReplayMutations.prepare(repository: fixture.repository, output: fixture.output)
+            try MediaSourceMutations.prepare(repository: fixture.repository, output: fixture.output)
         }
         #expect(
             !FileManager.default.fileExists(
@@ -90,7 +156,7 @@ struct Go2ReplayMutationsTests {
         try Data("keep".utf8).write(to: staged)
 
         #expect(throws: (any Error).self) {
-            try Go2ReplayMutations.prepare(repository: fixture.repository, output: fixture.output)
+            try MediaSourceMutations.prepare(repository: fixture.repository, output: fixture.output)
         }
         #expect(try Data(contentsOf: staged) == Data("keep".utf8))
     }
@@ -104,10 +170,10 @@ struct Go2ReplayMutationsTests {
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture.output)
 
         #expect(throws: (any Error).self) {
-            try Go2ReplayMutations.prepare(repository: fixture.repository, output: alias)
+            try MediaSourceMutations.prepare(repository: fixture.repository, output: alias)
         }
         #expect(throws: (any Error).self) {
-            try Go2ReplayMutations.prepare(
+            try MediaSourceMutations.prepare(
                 repository: fixture.repository,
                 output: fixture.repository.appendingPathComponent("run", isDirectory: true)
             )
@@ -146,6 +212,7 @@ struct Go2ReplayMutationsTests {
                 "go/internal/agent/ros2camera/writer_linux.go",
                 "go/internal/shared/appconfig/annotation.go",
                 "go/internal/agent/containerd/helpers.go",
+                "go/internal/agent/mcusource/supervisor.go",
             ] {
                 let url = sourceURL(path)
                 try FileManager.default.createDirectory(
@@ -157,11 +224,17 @@ struct Go2ReplayMutationsTests {
                 case "go/internal/agent/ros2camera/frame.go":
                     body = "before\nreturn decodeGo2Frame(payload)\nafter\n"
                 case "go/internal/agent/ros2camera/writer_linux.go":
-                    body = "before\nreturn v4l2PixFmtH264, nil\nafter\n"
+                    body = "before\nreturn v4l2PixFmtH264, nil\n\tdata := frame.Data\nafter\n"
                 case "go/internal/shared/appconfig/annotation.go":
                     body = "before\nvalue = \"enabled=true\"\nafter\n"
-                default:
+                case "go/internal/agent/containerd/helpers.go":
                     body = "before\nv = \"present=true\"\nafter\n"
+                case "go/internal/agent/mcusource/supervisor.go":
+                    body =
+                        "before\nif connector, ok := tr.(interface{ Connect(context.Context) error }); ok {\nafter\n"
+                default:
+                    Issue.record("unexpected source fixture path: \(path)")
+                    body = ""
                 }
                 try body.write(to: url, atomically: true, encoding: .utf8)
             }
@@ -174,6 +247,7 @@ struct Go2ReplayMutationsTests {
                     "go/internal/agent/ros2camera/writer_linux.go",
                     "go/internal/shared/appconfig/annotation.go",
                     "go/internal/agent/containerd/helpers.go",
+                    "go/internal/agent/mcusource/supervisor.go",
                 ].map { ($0, try Data(contentsOf: sourceURL($0))) }
             )
         }

@@ -48,7 +48,7 @@ grep -q '^--- PASS: TestGo2ResolutionH264DecodesGeneratedPixels ' "$output/gener
 grep -q '^--- PASS: TestRecordedGo2ReplayDecodesInterFrames ' "$output/generated.log"
 CGO_ENABLED=0 go test -tags regression_go2_h264 -c ./go/internal/agent/services -o "$output/capture.test"
 CGO_ENABLED=0 go test -tags regression_go2_h264 -c ./go/internal/agent/containerd -o "$output/normal.test"
-"$swift_cli" go2-replay-mutations --repository "$PWD" --output "$output" \
+"$swift_cli" media-source-mutations --suite go2 --repository "$PWD" --output "$output" \
   > "$output/mutations.json"
 if run_owned 180 "$output/old-cdr.log" \
   go test -race -overlay "$output/old-cdr.json" ./go/internal/agent/ros2camera \

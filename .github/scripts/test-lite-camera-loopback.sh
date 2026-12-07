@@ -47,28 +47,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 go test -race -c -o "$output/mcusource.test" ./go/internal/agent/mcusource
 
-python3 - "$output" <<'PY'
-import json
-from pathlib import Path
-import sys
-
-out = Path(sys.argv[1])
-controls = [
-    ('combined-setup-budget', Path('go/internal/agent/mcusource/supervisor.go'),
-     'if connector, ok := tr.(interface{ Connect(context.Context) error }); ok {',
-     'if connector, ok := tr.(interface{ Connect(context.Context) error }); false && ok {'),
-    ('no-kernel-pixels', Path('go/internal/agent/ros2camera/writer_linux.go'),
-     '\tdata := frame.Data\n', '\tdata := []byte(nil)\n'),
-]
-for name, source, before, after in controls:
-    source = source.resolve()
-    original = source.read_text()
-    if original.count(before) != 1:
-        raise SystemExit(f'{name} no longer identifies one source site')
-    replacement = out / f'{name}.go'
-    replacement.write_text(original.replace(before, after))
-    (out / f'{name}.json').write_text(json.dumps({'Replace': {str(source): str(replacement)}}))
-PY
+"$WENDY_SWIFT_E2E_TESTING_BIN" media-source-mutations --suite lite-camera \
+  --repository "$PWD" --output "$output" > "$output/mutations.json"
 for control in combined-setup-budget no-kernel-pixels; do
   go test -race -overlay "$output/$control.json" -c -o "$output/$control.test" ./go/internal/agent/mcusource
 done

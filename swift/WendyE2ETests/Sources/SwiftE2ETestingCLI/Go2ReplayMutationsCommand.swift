@@ -7,10 +7,10 @@ import Foundation
     import Darwin
 #endif
 
-struct Go2ReplayMutationsCommand: ParsableCommand {
+struct MediaSourceMutationsCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "go2-replay-mutations",
-        abstract: "Prepare exact Go2 replay mutation overlays.",
+        commandName: "media-source-mutations",
+        abstract: "Prepare exact media source mutation overlays.",
         shouldDisplay: false
     )
 
@@ -20,10 +20,14 @@ struct Go2ReplayMutationsCommand: ParsableCommand {
     @Option(name: .long, help: "Existing private output directory for this replay.")
     var output: String
 
+    @Option(name: .long, help: "Mutation set to prepare: go2 or lite-camera.")
+    var suite: String
+
     func run() throws {
-        let receipts = try Go2ReplayMutations.prepare(
+        let receipts = try MediaSourceMutations.prepare(
             repository: URL(fileURLWithPath: repository, isDirectory: true),
-            output: URL(fileURLWithPath: output, isDirectory: true)
+            output: URL(fileURLWithPath: output, isDirectory: true),
+            suite: suite
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -33,7 +37,7 @@ struct Go2ReplayMutationsCommand: ParsableCommand {
     }
 }
 
-struct Go2ReplayMutationReceipt: Codable, Equatable {
+struct MediaSourceMutationReceipt: Codable, Equatable {
     let name: String
     let expectedError: String
     let sourcePaths: [String]
@@ -45,7 +49,7 @@ struct Go2ReplayMutationReceipt: Codable, Equatable {
     }
 }
 
-struct Go2ReplayMutations {
+struct MediaSourceMutations {
     private struct Replacement {
         let path: String
         let before: String
@@ -53,6 +57,7 @@ struct Go2ReplayMutations {
     }
 
     private struct Case {
+        let suite: String
         let name: String
         let primary: Replacement
         let secondary: Replacement?
@@ -63,6 +68,7 @@ struct Go2ReplayMutations {
 
     private static let cases = [
         Case(
+            suite: "go2",
             name: "old-cdr",
             primary: Replacement(
                 path: "go/internal/agent/ros2camera/frame.go",
@@ -74,6 +80,7 @@ struct Go2ReplayMutations {
             expectedError: "Go2 resolution H264 decode failed:"
         ),
         Case(
+            suite: "go2",
             name: "wrong-format",
             primary: Replacement(
                 path: "go/internal/agent/ros2camera/writer_linux.go",
@@ -84,6 +91,7 @@ struct Go2ReplayMutations {
             expectedError: "Go2 writer kernel format is not H264 640x360"
         ),
         Case(
+            suite: "go2",
             name: "empty-camera-label",
             primary: Replacement(
                 path: "go/internal/shared/appconfig/annotation.go",
@@ -96,6 +104,30 @@ struct Go2ReplayMutations {
                 after: "v = \"\""
             ),
             expectedError: "Go2 camera entitlement did not retain active consumer"
+        ),
+        Case(
+            suite: "lite-camera",
+            name: "combined-setup-budget",
+            primary: Replacement(
+                path: "go/internal/agent/mcusource/supervisor.go",
+                before:
+                    "if connector, ok := tr.(interface{ Connect(context.Context) error }); ok {",
+                after:
+                    "if connector, ok := tr.(interface{ Connect(context.Context) error }); false && ok {"
+            ),
+            secondary: nil,
+            expectedError: "Lite stream ended before kernel camera became live:"
+        ),
+        Case(
+            suite: "lite-camera",
+            name: "no-kernel-pixels",
+            primary: Replacement(
+                path: "go/internal/agent/ros2camera/writer_linux.go",
+                before: "\tdata := frame.Data\n",
+                after: "\tdata := []byte(nil)\n"
+            ),
+            secondary: nil,
+            expectedError: "V4L2 consumer did not decode ten frames:"
         ),
     ]
 
@@ -112,7 +144,16 @@ struct Go2ReplayMutations {
         }
     }
 
-    static func prepare(repository: URL, output: URL) throws -> [Go2ReplayMutationReceipt] {
+    static func prepare(
+        repository: URL,
+        output: URL,
+        suite: String = "go2"
+    ) throws
+        -> [MediaSourceMutationReceipt]
+    {
+        guard ["go2", "lite-camera"].contains(suite) else {
+            throw Failure.invalid("unsupported media mutation set: \(suite)")
+        }
         let root = repository.standardizedFileURL.resolvingSymlinksInPath()
         let destination = output.standardizedFileURL
         try requireDirectory(root, privateOutput: false)
@@ -123,7 +164,7 @@ struct Go2ReplayMutations {
             throw Failure.invalid("mutation output must be outside the reviewed checkout")
         }
 
-        return try cases.map { item in
+        return try cases.filter { $0.suite == suite }.map { item in
             var overlay: [String: String] = [:]
             for replacement in item.replacements {
                 let source = root.appendingPathComponent(replacement.path)
@@ -169,7 +210,7 @@ struct Go2ReplayMutations {
                     options: [.sortedKeys]
                 ) + Data([0x0a])
             try writeExclusive(overlayData, to: overlayURL)
-            return Go2ReplayMutationReceipt(
+            return MediaSourceMutationReceipt(
                 name: item.name,
                 expectedError: item.expectedError,
                 sourcePaths: item.replacements.map(\.path)

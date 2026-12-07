@@ -48,7 +48,7 @@ struct Go2ReplayBuildEvidence: Codable, Equatable {
     let replaySourceCommit: String
     let binarySHA256: [String: String]
     let sourceHashes: [String: String]
-    let mutations: [Go2ReplayMutationReceipt]
+    let mutations: [MediaSourceMutationReceipt]
 
     private enum CodingKeys: String, CodingKey {
         case replaySourceCommit = "replay_source_commit"
@@ -172,7 +172,11 @@ enum Go2ReplayBuild {
             binaries[binary.lastPathComponent] = try hashRegularFile(binary)
         }
 
-        let mutations = try Go2ReplayMutations.prepare(repository: root, output: destination)
+        let mutations = try MediaSourceMutations.prepare(
+            repository: root,
+            output: destination,
+            suite: "go2"
+        )
         for mutation in mutations {
             let overlay = destination.appendingPathComponent("\(mutation.name).json")
             let binary = destination.appendingPathComponent("\(mutation.name).test")

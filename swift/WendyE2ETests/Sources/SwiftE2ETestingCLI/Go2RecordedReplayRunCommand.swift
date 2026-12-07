@@ -225,7 +225,7 @@ enum Go2RecordedReplayRun {
 
             let cases =
                 [
-                    Go2ReplayMutationReceipt(
+                    MediaSourceMutationReceipt(
                         name: "normal",
                         expectedError: "",
                         sourcePaths: []
