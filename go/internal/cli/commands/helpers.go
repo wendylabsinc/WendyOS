@@ -2687,11 +2687,7 @@ func dialAgentLadderWithCerts(ctx context.Context, target dialTarget, allCerts [
 	if tryCloud {
 		// Cloud discovery can bind a different asset under the same name.
 		// Only verified enrollment or an explicit unpin retires a local key.
-		pinned, err := hasSavedLocalDeviceKey(target.PinKey)
-		if err != nil {
-			return nil, nil, err
-		}
-		tryCloud = !pinned
+		tryCloud = !hasSavedLocalDeviceKey(target.PinKey)
 	}
 	if tryCloud {
 		walk.pins = openPinStore()

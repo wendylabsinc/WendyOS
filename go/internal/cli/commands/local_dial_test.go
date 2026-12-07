@@ -540,6 +540,29 @@ func TestLadderRefusesInvalidLocalPinStore(t *testing.T) {
 	}
 }
 
+// A damaged pin store does not block the cloud certificate, which its CA
+// verifies. The local rung still refuses it (above).
+func TestLadderTriesCloudCertificateWithInvalidLocalPinStore(t *testing.T) {
+	setTempConfig(t, &config.Config{})
+	setPinCache(t)
+	forbidPlaintext(t)
+	dir, err := config.ConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "known_devices.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stubMTLSCandidate(t, func(context.Context, *mtlsWalk, string, bool) (*grpcclient.AgentConnection, error) {
+		return &grpcclient.AgentConnection{IsMTLS: true}, nil
+	})
+	credentials := []config.CertificateInfo{selfSignedCLICert(t, 7)}
+	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", closedLoopbackAddr(t)), credentials)
+	if err != nil || conn == nil || !conn.IsMTLS {
+		t.Fatalf("cloud dial with a damaged pin store: conn=%v err=%v", conn, err)
+	}
+}
+
 func TestLadderUsesSavedLocalKeyBeforeUnboundCloudIdentity(t *testing.T) {
 	setTempConfig(t, &config.Config{})
 	setPinCache(t)
