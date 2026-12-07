@@ -23,7 +23,7 @@ fi
 [[ $# == 0 ]]
 [[ -c /dev/v4l2loopback && $(cat /sys/module/v4l2loopback/version) == 0.15.4 ]]
 [[ ! -e /dev/video128 && ! -L /dev/video128 ]]
-for command in go python3 sudo unshare timeout containerd ctr runc busybox ldd gst-launch-1.0 swift; do command -v "$command" >/dev/null; done
+for command in go sudo unshare timeout containerd ctr runc busybox ldd gst-launch-1.0 swift; do command -v "$command" >/dev/null; done
 for element in videotestsrc x264enc h264parse avdec_h264 videoconvert fdsrc fdsink; do gst-inspect-1.0 "$element" >/dev/null; done
 swift build --package-path swift/WendyE2ETests --product swift-e2e-testing
 swift build --package-path swift/WendyE2ETests --product wendy-e2e-process
@@ -33,16 +33,27 @@ swift_cli="$swift_bin_path/swift-e2e-testing"
 output=$(mktemp -d "${RUNNER_TEMP:?}/wendy-go2-h264.XXXXXX")
 trap 'rm -f "$output/"*.test; echo "Go2 H264 logs: $output"' EXIT
 export WENDY_GO2_DECODE_FIXTURE=1 WENDY_GO2_RECORDED_DECODE_FIXTURE=1
-python3 .github/scripts/run-owned-media-test.py --timeout 180 -- \
-  go test -race ./go/internal/agent/ros2camera -run '^Test(Go2ResolutionH264DecodesGeneratedPixels|RecordedGo2ReplayDecodesInterFrames)$' -v -count=1 | tee "$output/generated.log"
+run_owned() {
+  local timeout="$1" log="$2" result=0
+  shift 2
+  "$swift_cli" go2-owned-command --timeout "$timeout" --log "$log" -- "$@" || result=$?
+  cat "$log" || return 125
+  return "$result"
+}
+run_owned 180 "$output/generated.log" \
+  go test -race ./go/internal/agent/ros2camera \
+  -run '^Test(Go2ResolutionH264DecodesGeneratedPixels|RecordedGo2ReplayDecodesInterFrames)$' \
+  -v -count=1
 grep -q '^--- PASS: TestGo2ResolutionH264DecodesGeneratedPixels ' "$output/generated.log"
 grep -q '^--- PASS: TestRecordedGo2ReplayDecodesInterFrames ' "$output/generated.log"
 CGO_ENABLED=0 go test -tags regression_go2_h264 -c ./go/internal/agent/services -o "$output/capture.test"
 CGO_ENABLED=0 go test -tags regression_go2_h264 -c ./go/internal/agent/containerd -o "$output/normal.test"
 "$swift_cli" go2-replay-mutations --repository "$PWD" --output "$output" \
   > "$output/mutations.json"
-if python3 .github/scripts/run-owned-media-test.py --timeout 180 -- \
-  go test -race -overlay "$output/old-cdr.json" ./go/internal/agent/ros2camera -run '^Test(Go2ResolutionH264DecodesGeneratedPixels|RecordedGo2ReplayDecodesInterFrames)$' -v -count=1 > "$output/old-cdr.log" 2>&1; then
+if run_owned 180 "$output/old-cdr.log" \
+  go test -race -overlay "$output/old-cdr.json" ./go/internal/agent/ros2camera \
+  -run '^Test(Go2ResolutionH264DecodesGeneratedPixels|RecordedGo2ReplayDecodesInterFrames)$' \
+  -v -count=1; then
   cat "$output/old-cdr.log"; echo 'Old CDR decoder unexpectedly passed' >&2; exit 1
 fi
 grep -q 'Go2 resolution H264 decode failed:' "$output/old-cdr.log"
@@ -55,12 +66,17 @@ done
 host_pid_namespace=$(readlink /proc/self/ns/pid)
 run_kernel() {
   local label result=0
-  label="ci-go2-$(python3 -c 'import uuid; print(uuid.uuid4().hex[:12])')"
+  local label_uuid
+  label_uuid=$(</proc/sys/kernel/random/uuid)
+  label="ci-go2-${label_uuid//-/}"
+  label="${label:0:19}"
   [[ ! -e /dev/video128 && ! -L /dev/video128 ]] || return 2
-  sudo env PATH="$PATH" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted WENDY_GO2_CAMERA_LABEL="$label" \
-    python3 .github/scripts/run-owned-media-test.py --timeout 90 -- \
+  "$swift_cli" go2-owned-command --timeout 90 \
+    --log "$output/kernel-${label#ci-go2-}.log" -- \
+    sudo -n env PATH="$PATH" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted WENDY_GO2_CAMERA_LABEL="$label" \
     unshare --mount --pid --fork --kill-child=KILL --mount-proc \
     bash .github/scripts/test-go2-h264-loopback.sh --inside "$1" "$output/capture.test" "$host_pid_namespace" || result=$?
+  cat "$output/kernel-${label#ci-go2-}.log" || return 125
   # A normal waited namespace exit drained its PID1 and children. On a signal
   # or watchdog, keep the owned node for disposable-runner teardown instead of
   # racing uncertain pending users of its device descriptor.
