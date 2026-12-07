@@ -6,7 +6,7 @@ if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hoste
   exit 2
 fi
 cd "$(git rev-parse --show-toplevel)"
-for command in go python3 sudo modprobe pipewire pw-dump aplay arecord timeout; do
+for command in go sudo modprobe pipewire pw-dump aplay arecord timeout; do
   command -v "$command" >/dev/null
 done
 if getent passwd wendy >/dev/null || getent group wendy >/dev/null || [[ -d /sys/module/snd_aloop ]]; then
@@ -190,45 +190,37 @@ echo "Private PipeWire graph is ready; enumerating kernel ALSA devices"
 run_root_bounded 3s arecord -l > "$output/arecord-list.log" 2>&1
 # shellcheck disable=SC2024
 run_root_bounded 3s aplay -l > "$output/aplay-list.log" 2>&1
-run_fixture() {
-  echo "Running owned audio fixture: $(basename "$1")" >&2
+run_audio_test() {
+  local binary="$1"
+  local selected_test="$2"
+  local log_name="$3"
+  shift 3
+  echo "Running owned audio fixture: $(basename "$binary")" >&2
   sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
     WENDY_SENSORLINK_AUDIO_LOOPBACK=1 WENDY_TEST_PIPEWIRE_RUNTIME="$daemon_directory/runtime" \
-    python3 .github/scripts/run-owned-media-test.py --timeout 60 -- "$1" \
-      -test.run "^${2:-$test_name}$" -test.v -test.count=1 -test.timeout=0
+    "$WENDY_SWIFT_E2E_TESTING_BIN" sensorlink-audio-run \
+      --binary "$binary" --test-name "$selected_test" \
+      --log "$output/$log_name.log" --output-directory "$output" "$@"
 }
-run_fixture "$output/services.test" | tee "$output/normal.log"
-grep -q "^--- PASS: $test_name " "$output/normal.log"
-if grep -q '^--- SKIP:' "$output/normal.log"; then exit 1; fi
-for control in pipewire-only crossed-microphones; do
-  if run_fixture "$output/$control.test" > "$output/$control.log" 2>&1; then
-    cat "$output/$control.log"
-    echo "SensorLink kernel recording did not reject $control" >&2
-    exit 1
-  fi
-  cat "$output/$control.log"
-  grep -q "^--- FAIL: $test_name " "$output/$control.log"
-done
-grep -q 'live SensorLink recording could not start:' "$output/pipewire-only.log"
-grep -Eq 'kernel recording (crossed microphone identities|did not preserve exact microphone PCM)' "$output/crossed-microphones.log"
+run_audio_test "$output/services.test" "$test_name" normal
+run_audio_test "$output/pipewire-only.test" "$test_name" pipewire-only \
+  --expect-failure --expected-diagnostic 'live SensorLink recording could not start:'
+run_audio_test "$output/crossed-microphones.test" "$test_name" crossed-microphones \
+  --expect-failure \
+  --expected-diagnostic 'kernel recording crossed microphone identities' \
+  --expected-diagnostic 'kernel recording did not preserve exact microphone PCM'
 
 # No extra module, account, daemon or runner: the authenticated source uses the
 # already reserved audio kernel fixture after the direct capture regressions.
-run_fixture "$output/lite-microphone.test" "$microphone_test" | tee "$output/lite-microphone.log"
-grep -q "^--- PASS: $microphone_test " "$output/lite-microphone.log"
-if grep -q '^--- SKIP:' "$output/lite-microphone.log"; then exit 1; fi
-for control in lite-combined-budget lite-wrong-channel lite-no-pcm; do
-  if run_fixture "$output/$control.test" "$microphone_test" > "$output/$control.log" 2>&1; then
-    cat "$output/$control.log"
-    echo "Authenticated Lite microphone did not reject $control" >&2
-    exit 1
-  fi
-  cat "$output/$control.log"
-  grep -q "^--- FAIL: $microphone_test " "$output/$control.log"
-done
-grep -q 'Lite microphone ended before kernel capture became live:' "$output/lite-combined-budget.log"
-grep -q 'Lite microphone did not deliver to its kernel playback writer' "$output/lite-wrong-channel.log"
-grep -Eq 'kernel microphone (consumer did not record two seconds|did not preserve fresh authenticated PCM)' "$output/lite-no-pcm.log"
+run_audio_test "$output/lite-microphone.test" "$microphone_test" lite-microphone
+run_audio_test "$output/lite-combined-budget.test" "$microphone_test" lite-combined-budget \
+  --expect-failure --expected-diagnostic 'Lite microphone ended before kernel capture became live:'
+run_audio_test "$output/lite-wrong-channel.test" "$microphone_test" lite-wrong-channel \
+  --expect-failure --expected-diagnostic 'Lite microphone did not deliver to its kernel playback writer'
+run_audio_test "$output/lite-no-pcm.test" "$microphone_test" lite-no-pcm \
+  --expect-failure \
+  --expected-diagnostic 'kernel microphone consumer did not record two seconds' \
+  --expected-diagnostic 'kernel microphone did not preserve fresh authenticated PCM'
 
 # Reuse both owned modules before this script releases snd-aloop. The media
 # workflow retains v4l2loopback until its final always-run cleanup step. Keep
