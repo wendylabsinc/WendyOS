@@ -719,7 +719,7 @@ func WendyCoreVersionText(version string) string {
 // after the CMake project() name, which may differ from the app ID.
 func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.ExternalDevice, projectPath, product string) (*BuiltApp, error) {
 	// get device info
-	di, err := p.GetDeviceInfo(ctx, device)
+	di, err := p.getDeviceInfo(ctx, device, true)
 	if err != nil {
 		return nil, fmt.Errorf("getting device info: %w", err)
 	}
@@ -1045,6 +1045,10 @@ func (p *MicroWendyProvider) Stop(_ context.Context, app *BuiltApp) error {
 }
 
 func (p *MicroWendyProvider) GetDeviceInfo(ctx context.Context, device models.ExternalDevice) (*ProviderDeviceInfo, error) {
+	return p.getDeviceInfo(ctx, device, false)
+}
+
+func (p *MicroWendyProvider) getDeviceInfo(ctx context.Context, device models.ExternalDevice, nativeBuild bool) (*ProviderDeviceInfo, error) {
 	// An unflashed board has nothing listening on the Wendy Lite protocol, so
 	// attempting to connect would only time out. Report the real reason
 	// directly: this surfaces as AppRequirementsUnsupportedError, which the
@@ -1071,6 +1075,9 @@ func (p *MicroWendyProvider) GetDeviceInfo(ctx context.Context, device models.Ex
 		DeviceType:       di.Target,
 		WasmAppSupport:   di.WasmAppSupport,
 		NativeAppSupport: di.NativeAppSupport,
+	}
+	if !nativeBuild || !info.NativeAppSupport {
+		return info, nil
 	}
 	// A firmware older than get_build_info leaves the Wendy Lite build
 	// unknown; a native build then stops (buildEspIdf).
