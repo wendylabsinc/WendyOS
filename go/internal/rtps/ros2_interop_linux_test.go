@@ -41,6 +41,31 @@ type interopRecord struct {
 	} `json:"graph"`
 }
 
+type interopObservation struct {
+	SchemaVersion int             `json:"schema_version"`
+	Scenario      string          `json:"scenario"`
+	RMW           string          `json:"rmw"`
+	Reliability   string          `json:"reliability,omitempty"`
+	Order         string          `json:"order,omitempty"`
+	FrameID       string          `json:"frame_id,omitempty"`
+	Floor         float64         `json:"floor"`
+	SubscriberOK  bool            `json:"subscriber_succeeded"`
+	SubscriberErr string          `json:"subscriber_error,omitempty"`
+	Records       []interopRecord `json:"records"`
+}
+
+// reportInteropObservation sends raw subscriber output to the Swift E2E
+// contract. The Go publisher and subscriber process are fixtures here; the
+// acceptance assertions live in Swift.
+func reportInteropObservation(t *testing.T, observation interopObservation) {
+	t.Helper()
+	data, err := json.Marshal(observation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("WENDY_E2E_OBSERVATION:%s\n", data)
+}
+
 // interopSubscriber runs the rclpy subscriber and collects what it prints.
 type interopSubscriber struct {
 	cmd   *exec.Cmd
@@ -210,38 +235,25 @@ func TestROS2NodesReceiveTemperatureSamples(t *testing.T) {
 					publishUntil(t, s, write)
 
 					s.mu.Lock()
-					defer s.mu.Unlock()
-					if s.err != nil {
-						t.Fatalf("subscriber did not receive %d messages: %v (%d records)", count, s.err, len(s.records))
+					records := append([]interopRecord(nil), s.records...)
+					subscriberError := ""
+					subscriberOK := s.err == nil
+					if !subscriberOK {
+						subscriberError = s.err.Error()
 					}
-					var previous float64
-					var messages int
-					var graph *interopRecord
-					for i := range s.records {
-						r := &s.records[i]
-						if r.Graph != nil {
-							graph = r
-							continue
-						}
-						if r.Temperature == nil {
-							t.Fatalf("unexpected record %+v", r)
-						}
-						messages++
-						if r.FrameID != frameID || r.Variance != 0.25 || time.Since(time.Unix(r.Sec, 0)) > time.Minute {
-							t.Fatalf("message %d decoded as %+v, want frame %q, variance 0.25 and a current stamp", messages, r, frameID)
-						}
-						value := *r.Temperature
-						if value != float64(int64(value)) || value <= previous || value <= floor {
-							t.Fatalf("message %d has temperature %v after %v (writer was at %v when the reader started)", messages, value, previous, floor)
-						}
-						previous = value
-					}
-					if messages < count {
-						t.Fatalf("received %d messages, want %d", messages, count)
-					}
-					if graph == nil || graph.Graph.Publishers < 1 || len(graph.Graph.Types) != 1 || graph.Graph.Types[0] != "sensor_msgs/msg/Temperature" {
-						t.Fatalf("ROS 2 graph reports %+v for the topic, want one publisher of sensor_msgs/msg/Temperature", graph)
-					}
+					s.mu.Unlock()
+					reportInteropObservation(t, interopObservation{
+						SchemaVersion: 1,
+						Scenario:      "temperature",
+						RMW:           rmw,
+						Reliability:   reliability,
+						Order:         order,
+						FrameID:       frameID,
+						Floor:         floor,
+						SubscriberOK:  subscriberOK,
+						SubscriberErr: subscriberError,
+						Records:       records,
+					})
 				})
 			}
 		}
@@ -279,28 +291,21 @@ func TestROS2NodesReceiveRawByteSamples(t *testing.T) {
 			})
 
 			s.mu.Lock()
-			defer s.mu.Unlock()
-			if s.err != nil {
-				t.Fatalf("subscriber did not receive %d messages: %v (%d records)", count, s.err, len(s.records))
+			records := append([]interopRecord(nil), s.records...)
+			subscriberError := ""
+			subscriberOK := s.err == nil
+			if !subscriberOK {
+				subscriberError = s.err.Error()
 			}
-			var messages int
-			for _, r := range s.records {
-				if r.Graph != nil {
-					continue
-				}
-				messages++
-				if len(r.Data) == 0 || len(r.Data) > 7 || r.DataOffset != 0 || len(r.Dim) != 0 {
-					t.Fatalf("message %d decoded as %+v", messages, r)
-				}
-				for i, b := range r.Data {
-					if b != len(r.Data)*16+i {
-						t.Fatalf("message %d has data %v, want bytes that start at %d", messages, r.Data, len(r.Data)*16)
-					}
-				}
-			}
-			if messages < count {
-				t.Fatalf("received %d messages, want %d", messages, count)
-			}
+			s.mu.Unlock()
+			reportInteropObservation(t, interopObservation{
+				SchemaVersion: 1,
+				Scenario:      "raw-bytes",
+				RMW:           rmw,
+				SubscriberOK:  subscriberOK,
+				SubscriberErr: subscriberError,
+				Records:       records,
+			})
 		})
 	}
 }

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import SwiftE2ETestingCLI
@@ -113,5 +114,142 @@ struct ROS2InteropCommandTests {
                 try result.requirePasses(expected, scope: .loopbackOnly)
             }
         }
+    }
+
+    @Test
+    func `validates complete ROS2 observations in Swift`() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let output = try Self.observationOutput(now: now)
+        try ROS2InteropObservationContract.validate(output, scope: .loopbackOnly, now: now)
+        try ROS2InteropObservationContract.validate(output, scope: .widerDiscovery, now: now)
+    }
+
+    @Test
+    func `rejects missing raw samples and malformed temperature observations`() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let output = try Self.observationOutput(now: now)
+        let withoutRaw =
+            output
+            .split(separator: "\n")
+            .filter { !$0.contains("\"scenario\":\"raw-bytes\"") }
+            .joined(separator: "\n")
+        #expect(throws: (any Error).self) {
+            try ROS2InteropObservationContract.validate(
+                withoutRaw,
+                scope: .loopbackOnly,
+                now: now
+            )
+        }
+
+        var failedSubscriberLines = output.split(separator: "\n").map(String.init)
+        let rawIndex = try #require(
+            failedSubscriberLines.firstIndex { $0.contains("\"scenario\":\"raw-bytes\"") }
+        )
+        failedSubscriberLines[rawIndex] = failedSubscriberLines[rawIndex]
+            .replacingOccurrences(
+                of: "\"scenario\":\"raw-bytes\"",
+                with: "\"scenario\":\"raw-bytes\",\"subscriber_error\":\"timed out\""
+            )
+        #expect(throws: (any Error).self) {
+            try ROS2InteropObservationContract.validate(
+                failedSubscriberLines.joined(separator: "\n"),
+                scope: .loopbackOnly,
+                now: now
+            )
+        }
+
+        var malformedLines = output.split(separator: "\n").map(String.init)
+        let temperatureIndex = try #require(
+            malformedLines.firstIndex { $0.contains("\"scenario\":\"temperature\"") }
+        )
+        malformedLines[temperatureIndex] = malformedLines[temperatureIndex]
+            .replacingOccurrences(of: "\"variance\":0.25", with: "\"variance\":0.5")
+        let malformed = malformedLines.joined(separator: "\n")
+        #expect(throws: (any Error).self) {
+            try ROS2InteropObservationContract.validate(
+                malformed,
+                scope: .loopbackOnly,
+                now: now
+            )
+        }
+
+        var wrongFloorLines = output.split(separator: "\n").map(String.init)
+        let farAheadIndex = try #require(
+            wrongFloorLines.firstIndex { $0.contains("\"order\":\"writer_far_ahead\"") }
+        )
+        wrongFloorLines[farAheadIndex] = wrongFloorLines[farAheadIndex]
+            .replacingOccurrences(of: "\"floor\":400", with: "\"floor\":399")
+        #expect(throws: (any Error).self) {
+            try ROS2InteropObservationContract.validate(
+                wrongFloorLines.joined(separator: "\n"),
+                scope: .loopbackOnly,
+                now: now
+            )
+        }
+    }
+
+    private static func observationOutput(now: Date) throws -> String {
+        let second = Int(now.timeIntervalSince1970) - 10
+        var lines: [String] = []
+        for rmw in ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"] {
+            for reliability in ["reliable", "best_effort"] {
+                for order in ["subscriber_first", "writer_far_ahead"] {
+                    let floor = order == "writer_far_ahead" ? 400 : 0
+                    let frameID = "frame-\(rmw)-\(reliability)-\(order)"
+                    let messages: [[String: Any]] = (1...25).map { offset in
+                        [
+                            "frame_id": frameID,
+                            "sec": second,
+                            "temperature": floor + offset,
+                            "variance": 0.25,
+                        ]
+                    }
+                    let records: [[String: Any]] =
+                        messages + [
+                            [
+                                "graph": [
+                                    "types": ["sensor_msgs/msg/Temperature"],
+                                    "publishers": 1,
+                                ]
+                            ]
+                        ]
+                    lines.append(
+                        try Self.observationLine([
+                            "schema_version": 1,
+                            "scenario": "temperature",
+                            "rmw": rmw,
+                            "reliability": reliability,
+                            "order": order,
+                            "frame_id": frameID,
+                            "floor": floor,
+                            "subscriber_succeeded": true,
+                            "records": records,
+                        ])
+                    )
+                }
+            }
+            let rawMessages: [[String: Any]] = (1...5).map { length in
+                [
+                    "data": (0..<length).map { length * 16 + $0 },
+                    "data_offset": 0,
+                    "dim": [] as [Any],
+                ]
+            }
+            lines.append(
+                try Self.observationLine([
+                    "schema_version": 1,
+                    "scenario": "raw-bytes",
+                    "rmw": rmw,
+                    "subscriber_succeeded": true,
+                    "records": rawMessages,
+                ])
+            )
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func observationLine(_ value: [String: Any]) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+        return ROS2InteropObservationContract.marker + String(decoding: data, as: UTF8.self)
     }
 }

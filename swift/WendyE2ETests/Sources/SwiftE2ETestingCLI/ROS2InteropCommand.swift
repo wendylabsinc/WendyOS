@@ -151,6 +151,223 @@ struct ROS2InteropTestResult {
             }
         }
     }
+
+    func requireSwiftOwnedObservations(scope: ROS2InteropScope, now: Date = Date()) throws {
+        try ROS2InteropObservationContract.validate(output, scope: scope, now: now)
+    }
+}
+
+struct ROS2InteropObservation: Decodable {
+    let schemaVersion: Int
+    let scenario: String
+    let rmw: String
+    let reliability: String?
+    let order: String?
+    let frameID: String?
+    let floor: Double?
+    let subscriberSucceeded: Bool
+    let subscriberError: String?
+    let records: [Record]
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case scenario
+        case rmw
+        case reliability
+        case order
+        case frameID = "frame_id"
+        case floor
+        case subscriberSucceeded = "subscriber_succeeded"
+        case subscriberError = "subscriber_error"
+        case records
+    }
+
+    struct Record: Decodable {
+        let temperature: Double?
+        let variance: Double?
+        let frameID: String?
+        let sec: Int64?
+        let data: [Int]?
+        let dataOffset: Int?
+        let dim: [JSONValue]?
+        let graph: Graph?
+
+        enum CodingKeys: String, CodingKey {
+            case temperature
+            case variance
+            case frameID = "frame_id"
+            case sec
+            case data
+            case dataOffset = "data_offset"
+            case dim
+            case graph
+        }
+    }
+
+    struct Graph: Decodable {
+        let types: [String]
+        let publishers: Int
+    }
+
+    enum JSONValue: Decodable {
+        case array([JSONValue])
+        case object([String: JSONValue])
+        case string(String)
+        case integer(Int64)
+        case decimal(Double)
+        case boolean(Bool)
+        case null
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            if value.decodeNil() {
+                self = .null
+            } else if let boolean = try? value.decode(Bool.self) {
+                self = .boolean(boolean)
+            } else if let integer = try? value.decode(Int64.self) {
+                self = .integer(integer)
+            } else if let decimal = try? value.decode(Double.self) {
+                self = .decimal(decimal)
+            } else if let string = try? value.decode(String.self) {
+                self = .string(string)
+            } else if let array = try? value.decode([JSONValue].self) {
+                self = .array(array)
+            } else if let object = try? value.decode([String: JSONValue].self) {
+                self = .object(object)
+            } else {
+                throw DecodingError.dataCorruptedError(
+                    in: value,
+                    debugDescription: "unsupported JSON value in ROS 2 observation"
+                )
+            }
+        }
+    }
+}
+
+enum ROS2InteropObservationContract {
+    static let marker = "WENDY_E2E_OBSERVATION:"
+    private static let rmws = ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"]
+
+    static func validate(_ output: String, scope: ROS2InteropScope, now: Date) throws {
+        guard scope != .isolatedApp else { return }
+        let observations = try output.split(separator: "\n").compactMap {
+            line -> ROS2InteropObservation? in
+            guard let marker = line.range(of: marker) else { return nil }
+            let json = String(line[marker.upperBound...])
+            return try JSONDecoder().decode(ROS2InteropObservation.self, from: Data(json.utf8))
+        }
+        guard observations.allSatisfy({ ["temperature", "raw-bytes"].contains($0.scenario) }) else {
+            throw ValidationError("\(scope.rawValue) reported an unknown ROS 2 observation")
+        }
+        let temperatures = observations.filter { $0.scenario == "temperature" }
+        let rawBytes = observations.filter { $0.scenario == "raw-bytes" }
+        let expectedTemperatureKeys = Set(
+            rmws.flatMap { rmw in
+                ["reliable", "best_effort"].flatMap { reliability in
+                    ["subscriber_first", "writer_far_ahead"].map { order in
+                        "\(rmw)|\(reliability)|\(order)"
+                    }
+                }
+            }
+        )
+        let actualTemperatureKeys = Set(
+            temperatures.map {
+                "\($0.rmw)|\($0.reliability ?? "")|\($0.order ?? "")"
+            }
+        )
+        guard actualTemperatureKeys == expectedTemperatureKeys,
+            temperatures.count == expectedTemperatureKeys.count
+        else {
+            throw ValidationError("\(scope.rawValue) did not report all temperature cases")
+        }
+        for observation in temperatures {
+            try validateTemperature(observation, now: now, scope: scope)
+        }
+
+        guard rawBytes.count == rmws.count,
+            Set(rawBytes.map(\.rmw)) == Set(rmws)
+        else {
+            throw ValidationError("\(scope.rawValue) did not report both raw-byte cases")
+        }
+        for observation in rawBytes {
+            try validateRawBytes(observation, scope: scope)
+        }
+    }
+
+    private static func validateTemperature(
+        _ observation: ROS2InteropObservation,
+        now: Date,
+        scope: ROS2InteropScope
+    ) throws {
+        guard observation.schemaVersion == 1,
+            let frameID = observation.frameID,
+            let floor = observation.floor,
+            observation.subscriberSucceeded,
+            observation.subscriberError == nil
+        else {
+            throw ValidationError("\(scope.rawValue) temperature observation is incomplete")
+        }
+        let expectedFloor = observation.order == "writer_far_ahead" ? 400.0 : 0.0
+        guard floor == expectedFloor else {
+            throw ValidationError(
+                "\(scope.rawValue) temperature publisher started at the wrong sample"
+            )
+        }
+        let graph = observation.records.compactMap(\.graph)
+        guard let graph = graph.last,
+            graph.publishers >= 1,
+            graph.types == ["sensor_msgs/msg/Temperature"]
+        else {
+            throw ValidationError("\(scope.rawValue) ROS graph has the wrong Temperature writer")
+        }
+        let messages = observation.records.filter { $0.graph == nil }
+        guard messages.count >= 25 else {
+            throw ValidationError("\(scope.rawValue) received fewer than 25 Temperature samples")
+        }
+        var previous = 0.0
+        for message in messages {
+            guard let value = message.temperature,
+                message.frameID == frameID,
+                message.variance == 0.25,
+                let seconds = message.sec,
+                now.timeIntervalSince1970 - Double(seconds) <= 60,
+                value == value.rounded(.towardZero),
+                value > previous,
+                value > floor
+            else {
+                throw ValidationError(
+                    "\(scope.rawValue) Temperature sample differs from its contract"
+                )
+            }
+            previous = value
+        }
+    }
+
+    private static func validateRawBytes(
+        _ observation: ROS2InteropObservation,
+        scope: ROS2InteropScope
+    ) throws {
+        guard observation.schemaVersion == 1 else {
+            throw ValidationError("\(scope.rawValue) raw-byte observation has an unknown schema")
+        }
+        guard observation.subscriberSucceeded, observation.subscriberError == nil else {
+            throw ValidationError("\(scope.rawValue) raw-byte subscriber failed")
+        }
+        let messages = observation.records.filter { $0.graph == nil }
+        guard messages.count >= 5 else {
+            throw ValidationError("\(scope.rawValue) received fewer than five raw-byte samples")
+        }
+        for message in messages {
+            guard let data = message.data,
+                (1...7).contains(data.count),
+                message.dataOffset == 0,
+                message.dim?.isEmpty == true,
+                data.enumerated().allSatisfy({ $0.element == data.count * 16 + $0.offset })
+            else {
+                throw ValidationError("\(scope.rawValue) UInt8MultiArray sample is malformed")
+            }
+        }
+    }
 }
 
 #if os(Linux)
@@ -382,6 +599,14 @@ struct ROS2InteropTestResult {
                 )
                 if !result.status.isSuccess || result.timedOut {
                     throw ValidationError("\(scope.rawValue) failed in \(executable)")
+                }
+                if executable == "rtps.test", pattern == scope.goTestPattern {
+                    try ROS2InteropTestResult(
+                        succeeds: true,
+                        exitCode: 0,
+                        timedOut: false,
+                        output: output
+                    ).requireSwiftOwnedObservations(scope: scope)
                 }
             }
             return results
