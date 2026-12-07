@@ -68,19 +68,6 @@ def swift_verify_prepared(prepared, confirm_serial, expected_manifest_hash=None)
         raise ValueError('Swift prepared replay verification failed: '+result.stderr.strip())
     return json.loads(result.stdout)
 
-def swift_replay_result(name, exit_code, log, manifest_hash, expected_error=None):
-    arguments = [
-        str(swift_cli_path()), 'go2-replay-result', '--name', name,
-        '--exit-code', str(exit_code), '--log', str(log),
-        '--manifest-sha256', manifest_hash,
-    ]
-    if expected_error is not None:
-        arguments.extend(['--expected-error', expected_error])
-    result = subprocess.run(arguments, cwd=ROOT, check=False, capture_output=True,
-                            text=True, timeout=30)
-    if result.returncode:
-        raise ValueError('Swift replay result validation failed: '+result.stderr.strip())
-
 def swift_replay_build(cli, output, env):
     log = output / 'build-inputs.log'
     with log.open('xb') as stream:
@@ -121,8 +108,6 @@ def execute(args):
     host_preflight_cli = swift_cli_path()
     swift_replay_preflight(host_preflight_cli, 'host', None, os.environ.copy())
     expected_manifest_hash=prepared_evidence['replay_manifest_sha256']
-    def verify_prepared():
-        swift_verify_prepared(prepared, args.confirm_robot_serial, expected_manifest_hash)
     output = prepared / ('run-'+uuid.uuid4().hex)
     output.mkdir(mode=0o700)
     env = dict(os.environ, WENDY_GO2_VM_BOOT_ID=args.confirm_vm_boot_id or '',
@@ -132,6 +117,7 @@ def execute(args):
     counter=0
     owned_label=None
     namespace_drained=True
+    case_state_path=None
     def interrupted(signum, _frame):
         raise InterruptedError(f'interrupted by signal {signum}')
     handlers={sig:signal.signal(sig,interrupted) for sig in (signal.SIGINT,signal.SIGTERM)}
@@ -158,34 +144,52 @@ def execute(args):
         evidence['binary_sha256']=build_evidence['binary_sha256']
         evidence['source_hashes']=build_evidence['source_hashes']
         mutations=build_evidence['mutations']
-        host_pid_namespace=os.readlink('/proc/self/ns/pid')
         for replay_case in [{'name':'normal'},*mutations]:
             name=replay_case['name']
             expected=replay_case.get('expected_error')
             label='ci-go2-'+uuid.uuid4().hex[:12]
-            swift_replay_preflight(admission_cli, 'camera', None, env)
-            verify_prepared()
-            _, clean_log=command(['git','status','--porcelain','--untracked-files=all'])
-            _, head_log=command(['git','rev-parse','HEAD'])
-            if clean_log.read_text().strip() or head_log.read_text().strip()!=evidence['replay_source_commit']:
-                raise ValueError('reviewed checkout changed during replay')
+            state_path=output/f'case-state-{name}.json'
+            state_path.unlink(missing_ok=True)
+            case_state_path=state_path
             owned_label=label
             namespace_drained=False
-            code,log=command(['sudo','-n',*admission_env,'WENDY_GO2_CAMERA_LABEL='+label,'python3',str(SCRIPTS/'run-owned-media-test.py'),'--timeout','180','--','unshare','--mount','--pid','--fork','--kill-child=KILL','--mount-proc','bash',str(SCRIPTS/'run-go2-recorded-kernel.sh'),str(output/(name+'.test')),str(output/'capture.test'),host_pid_namespace],200,False)
-            if code>=124:
-                evidence['cleanup']='uncertain namespace drain; retained owned node '+label
-                raise ValueError(evidence['cleanup'])
-            namespace_drained=True
-            command(['sudo','-n',*admission_env,str(admission_cli),'go2-camera-cleanup','--label',label])
+            arguments=[str(admission_cli),'go2-replay-case','--repository',str(ROOT),
+                       '--prepared',str(prepared),'--output',str(output),'--case-name',name,
+                       '--replay-source-commit',evidence['replay_source_commit'],
+                       '--manifest-sha256',expected_manifest_hash,
+                       '--confirmed-robot-serial',args.confirm_robot_serial,
+                       '--camera-label',label]
+            if expected is not None:
+                arguments.extend(['--expected-error',expected])
+            code,command_log=command(arguments,400,False)
+            if state_path.exists():
+                state=json.loads(state_path.read_text())
+                owned_label=state.get('owned_label')
+                namespace_drained=bool(state.get('namespace_drained'))
+                evidence['cleanup']=state.get('cleanup','unknown')
+            if code:
+                raise ValueError(f'Swift replay case failed({code}): {command_log}')
+            state=json.loads(state_path.read_text())
+            if not state.get('passed'):
+                raise ValueError(f'Swift replay case did not record a pass: {state_path}')
             owned_label=None
-            evidence['cleanup']='owned namespace drained and exact-label node removed'
-            verify_prepared()
-            swift_replay_result(name, code, log, expected_manifest_hash, expected)
+            namespace_drained=True
+            evidence['cleanup']=state['cleanup']
+            log=Path(state['log'])
             evidence['cases'][name]={'passed':True,'log':log.name}
         evidence['replay_passed']=True
     finally:
         for sig in handlers:signal.signal(sig,signal.SIG_IGN)
         try:
+            if case_state_path is not None and case_state_path.exists():
+                try:
+                    state=json.loads(case_state_path.read_text())
+                    owned_label=state.get('owned_label')
+                    namespace_drained=bool(state.get('namespace_drained'))
+                    evidence['cleanup']=state.get('cleanup','unknown')
+                except (OSError, ValueError, TypeError) as error:
+                    evidence['cleanup']='case state unreadable; retained owned node '+str(owned_label)
+                    namespace_drained=False
             if owned_label is not None:
                 evidence['replay_passed']=False
                 if namespace_drained:

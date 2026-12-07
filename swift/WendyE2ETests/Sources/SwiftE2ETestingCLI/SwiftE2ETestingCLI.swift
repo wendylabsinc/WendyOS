@@ -17,6 +17,7 @@ struct SwiftE2ETestingCLI: AsyncParsableCommand {
             Go2ReplayAdmissionCommand.self,
             Go2ReplayBuildCommand.self,
             Go2ReplayPreflightCommand.self,
+            Go2ReplayCaseCommand.self,
             Go2ReplayMutationsCommand.self,
             Go2ReplayResultCommand.self,
             Go2OwnedCommand.self,
