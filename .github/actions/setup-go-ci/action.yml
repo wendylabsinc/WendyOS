@@ -23,6 +23,11 @@ runs:
         echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
         echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
 
+    # Routes actions/cache to the runs-on S3 bucket on jobs labelled
+    # extras=s3-cache; no effect elsewhere.
+    - name: Use the runs-on S3 cache
+      uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
+
     # setup-go's dependency-only key is shared by every job and never updated
     # on a hit. A format or non-race build can leave race tests rebuilding the
     # same packages on every run. Save each check's artifacts per commit and

@@ -128,7 +128,7 @@ jobs:
       contents: read
     name: Race tests
     # The whole race suite took 24-30 minutes on 2 CPUs.
-    runs-on: runs-on,runner=4cpu-linux-x64
+    runs-on: runs-on,runner=4cpu-linux-x64,extras=s3-cache
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -1350,7 +1350,7 @@ jobs:
     permissions:
       contents: read
     name: Windows CLI
-    runs-on: runs-on,runner=2cpu-linux-x64
+    runs-on: runs-on,runner=2cpu-linux-x64,extras=s3-cache
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -1872,7 +1872,7 @@ jobs:
     permissions:
       contents: read
     name: Vet
-    runs-on: runs-on,runner=2cpu-linux-x64
+    runs-on: runs-on,runner=2cpu-linux-x64,extras=s3-cache
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
