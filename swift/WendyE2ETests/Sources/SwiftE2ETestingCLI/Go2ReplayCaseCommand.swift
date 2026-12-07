@@ -79,7 +79,7 @@ struct Go2ReplayCaseCommand: AsyncParsableCommand {
                 )
             },
             runCommand: { arguments, timeout, log in
-                try await Go2OwnedCommand.execute(
+                try await OwnedCommand.execute(
                     command: arguments,
                     timeoutSeconds: timeout,
                     log: log

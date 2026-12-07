@@ -54,7 +54,7 @@ struct SensorLinkAudioRunCommand: AsyncParsableCommand {
 
         let status: Int32
         do {
-            status = try await Go2OwnedCommand.execute(
+            status = try await OwnedCommand.execute(
                 command: [binary.path] + SensorLinkAudioRun.testArguments(testName: testName),
                 timeoutSeconds: 60,
                 log: log

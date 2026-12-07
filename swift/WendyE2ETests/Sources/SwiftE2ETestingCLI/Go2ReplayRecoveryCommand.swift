@@ -120,7 +120,7 @@ enum Go2ReplayRecovery {
                     admissionEnvironment(cli: cli, environment: environment) + [
                         cli.path, "go2-camera-cleanup", "--label", label,
                     ]
-                status = try await Go2OwnedCommand.execute(
+                status = try await OwnedCommand.execute(
                     command: ["sudo", "-n"] + arguments,
                     timeoutSeconds: 120,
                     log: log

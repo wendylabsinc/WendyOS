@@ -10,14 +10,14 @@ import Testing
 #endif
 
 @Suite
-struct Go2OwnedCommandTests {
+struct OwnedCommandTests {
     @Test
     func `captures merged output and preserves the command exit status`() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let log = directory.appendingPathComponent("command.log")
 
-        let status = try await Go2OwnedCommand.execute(
+        let status = try await OwnedCommand.execute(
             command: ["/bin/sh", "-c", "printf out; printf err >&2; exit 7"],
             timeoutSeconds: 10,
             log: log
@@ -36,7 +36,7 @@ struct Go2OwnedCommandTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let log = directory.appendingPathComponent("command.log")
 
-        let status = try await Go2OwnedCommand.execute(
+        let status = try await OwnedCommand.execute(
             command: ["/usr/bin/env"],
             timeoutSeconds: 601,
             log: log,
@@ -61,14 +61,18 @@ struct Go2OwnedCommandTests {
             "printf started; (sleep 5; printf late > '\(delayed.path)') & "
             + "printf '%s' \"$!\" > '\(descendantPID.path)'; wait"
 
-        let status = try await Go2OwnedCommand.execute(
+        let status = try await OwnedCommand.execute(
             command: ["/bin/sh", "-c", script],
             timeoutSeconds: 2,
-            log: log
+            log: log,
+            timeoutMessage: "Media fixture exceeded its 2-second wall deadline"
         )
 
         #expect(status == 124)
-        #expect(try String(contentsOf: log, encoding: .utf8) == "started")
+        #expect(
+            try String(contentsOf: log, encoding: .utf8)
+                == "startedMedia fixture exceeded its 2-second wall deadline\n"
+        )
         let pidContents = try String(contentsOf: descendantPID, encoding: .utf8)
         let pid = try #require(Int32(pidContents))
         #expect(kill(pid, 0) == -1)
@@ -79,7 +83,7 @@ struct Go2OwnedCommandTests {
 
     private func makeTemporaryDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("go2-owned-command-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("owned-command-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(
             at: directory,
             withIntermediateDirectories: false,

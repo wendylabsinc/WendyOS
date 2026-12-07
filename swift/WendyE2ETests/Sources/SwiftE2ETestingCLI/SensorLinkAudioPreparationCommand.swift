@@ -44,7 +44,7 @@ struct SensorLinkAudioPreparationCommand: AsyncParsableCommand {
 
         for build in builds {
             let log = output.appendingPathComponent("\(build.name)-build.log")
-            let status = try await Go2OwnedCommand.execute(
+            let status = try await OwnedCommand.execute(
                 command: [go.path] + build.arguments,
                 timeoutSeconds: 600,
                 log: log

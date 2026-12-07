@@ -29,7 +29,7 @@ struct Go2ReplayBuildCommand: AsyncParsableCommand {
                 isDirectory: true
             ),
             runCommand: { command, timeout, log in
-                try await Go2OwnedCommand.execute(
+                try await OwnedCommand.execute(
                     command: command,
                     timeoutSeconds: timeout,
                     log: log
@@ -80,7 +80,7 @@ enum Go2ReplayBuild {
         ".github/scripts/test-go2-h264-loopback.sh",
         ".github/scripts/run-go2-recorded-kernel.sh",
         "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SwiftE2ETestingCLI.swift",
-        "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2OwnedCommand.swift",
+        "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/OwnedCommand.swift",
         "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordedReplaySupervisorCommand.swift",
         "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayMutationsCommand.swift",
         "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayResultCommand.swift",
@@ -90,7 +90,7 @@ enum Go2ReplayBuild {
         "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayCaseCommand.swift",
         "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordedReplayRunCommand.swift",
         "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayRecoveryCommand.swift",
-        "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2OwnedCommandTests.swift",
+        "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/OwnedCommandTests.swift",
         "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2RawCDRRecorderTests.swift",
         "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayMutationsTests.swift",
         "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayPreflightTests.swift",

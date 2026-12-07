@@ -167,7 +167,9 @@ enum V4L2ModuleProvenance {
         let paths = [
             "go/internal/agent/services/ipcam_output_queue_linux_test.go",
             "go/internal/agent/services/v4l2_output_compatibility_linux_test.go",
-            ".github/scripts/run-owned-media-test.py",
+            ".github/scripts/test-v4l2-output-queue-module.sh",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/OwnedCommand.swift",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/V4L2ModuleProvenance.swift",
         ]
         var files: [String: String] = [:]
         for path in paths {

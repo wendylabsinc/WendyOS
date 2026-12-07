@@ -8,15 +8,21 @@ import WendyE2ETesting
     import Darwin
 #endif
 
-struct Go2OwnedCommand: AsyncParsableCommand {
+struct OwnedCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "go2-owned-command",
-        abstract: "Run one bounded Go2 replay command with owned process cleanup.",
+        commandName: "owned-command",
+        abstract: "Run one bounded E2E command with owned process cleanup.",
         shouldDisplay: false
     )
 
     @Option(name: .long, help: "Maximum command runtime in seconds (1–600).")
     var timeout = 120
+
+    @Option(
+        name: .long,
+        help: "Diagnostic appended to the log if the command reaches its deadline."
+    )
+    var timeoutMessage: String?
 
     @Option(name: .long, help: "New file that receives merged command output.")
     var log: String
@@ -28,7 +34,8 @@ struct Go2OwnedCommand: AsyncParsableCommand {
         let status = try await Self.execute(
             command: command,
             timeoutSeconds: timeout,
-            log: URL(fileURLWithPath: log)
+            log: URL(fileURLWithPath: log),
+            timeoutMessage: timeoutMessage
         )
         if status != 0 { throw ExitCode(rawValue: status) }
     }
@@ -37,6 +44,7 @@ struct Go2OwnedCommand: AsyncParsableCommand {
         command: [String],
         timeoutSeconds: Int,
         log: URL,
+        timeoutMessage: String? = nil,
         environment: [String: String]? = nil,
         maximumTimeoutSeconds: Int = 600
     ) async throws -> Int32 {
@@ -66,7 +74,7 @@ struct Go2OwnedCommand: AsyncParsableCommand {
 
         do {
             let status = try await WendyE2ESession.with(.current) { session in
-                try await session.withProcess(
+                return try await session.withProcess(
                     executable: command[0],
                     arguments: Array(command.dropFirst()),
                     environment: environment,
@@ -86,10 +94,13 @@ struct Go2OwnedCommand: AsyncParsableCommand {
                         }
                     }
 
+                    let timedOut: Bool
                     do {
                         _ = try await process.wait(deadline: deadline)
+                        timedOut = false
                     } catch let error as WendyE2ELiveProcessError {
                         guard error == .deadlineExceeded(operation: "wait") else { throw error }
+                        timedOut = true
                         try await process.cleanup()
                     }
 
@@ -97,7 +108,10 @@ struct Go2OwnedCommand: AsyncParsableCommand {
                     if let signal = await signals.received {
                         return 128 + signal
                     }
-                    if ContinuousClock.now >= deadline {
+                    if timedOut || ContinuousClock.now >= deadline {
+                        if let timeoutMessage {
+                            try await output.append(Array((timeoutMessage + "\n").utf8))
+                        }
                         return 124
                     }
                     let exit = try await process.wait(deadline: drainDeadline)

@@ -191,7 +191,7 @@ enum Go2RecordedReplaySupervisor {
             var coordinatorStatus: Int32 = 125
             var coordinatorError: String?
             do {
-                coordinatorStatus = try await Go2OwnedCommand.execute(
+                coordinatorStatus = try await OwnedCommand.execute(
                     command: plan.coordinatorCommand,
                     timeoutSeconds: runTimeoutSeconds,
                     log: plan.supervisorLog,
@@ -206,7 +206,7 @@ enum Go2RecordedReplaySupervisor {
             var recoveryError: String?
             if pathExists(output) {
                 do {
-                    recoveryStatus = try await Go2OwnedCommand.execute(
+                    recoveryStatus = try await OwnedCommand.execute(
                         command: plan.recoveryCommand(coordinatorSucceeded: coordinatorStatus == 0),
                         timeoutSeconds: recoveryTimeoutSeconds,
                         log: plan.recoveryLog,

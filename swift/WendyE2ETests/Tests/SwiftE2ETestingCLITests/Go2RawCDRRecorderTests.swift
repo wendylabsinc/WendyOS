@@ -159,7 +159,7 @@ struct Go2RawCDRRecorderTests {
             let recorder = repository.appendingPathComponent(
                 ".github/regression-coverage/manual/go2-record-cdr.py"
             )
-            let status = try await Go2OwnedCommand.execute(
+            let status = try await OwnedCommand.execute(
                 command: [
                     "/usr/bin/env", "python3", "-c", Go2RawCDRRecorderTests.bridge,
                     recorder.path, request.path,

@@ -24,7 +24,7 @@ struct SwiftE2ETestingCLI: AsyncParsableCommand {
             MediaSourceMutationsCommand.self,
             V4L2ModuleProvenanceCommand.self,
             Go2ReplayResultCommand.self,
-            Go2OwnedCommand.self,
+            OwnedCommand.self,
             Go2CameraCleanupCommand.self,
             LiteCameraCleanupCommand.self,
             SourceRestartLoopbackCommand.self,

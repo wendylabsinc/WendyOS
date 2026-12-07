@@ -94,7 +94,7 @@ struct Go2ReplayPreflightCommand: AsyncParsableCommand {
                 } else {
                     timeout = 120
                 }
-                let status = try await Go2OwnedCommand.execute(
+                let status = try await OwnedCommand.execute(
                     command: ["gst-inspect-1.0", element],
                     timeoutSeconds: timeout,
                     log: log

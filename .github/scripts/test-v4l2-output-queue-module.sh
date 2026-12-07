@@ -27,9 +27,15 @@ go test -race -tags regression_camera_fixture -c -o "$output/services.test" ./go
   "$output/fixture.json" "$PWD" "$output/services.test"
 selection='^TestIPCameraOutputQueueLifecycle$'
 run_queue() {
+  local timeout="$1" log="$2"
+  shift 2
+  local status=0
   sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted WENDY_IPCAM_DELIVERY_DIAGNOSTIC=output-queue-lifecycle \
-    python3 .github/scripts/run-owned-media-test.py --timeout 25 -- \
-    "$output/services.test" -test.run "$selection" -test.v -test.count=1 -test.timeout=0
+    "$WENDY_SWIFT_E2E_TESTING_BIN" owned-command --timeout "$timeout" \
+    --timeout-message "Media fixture exceeded its ${timeout}-second wall deadline" \
+    --log "$log" -- "$output/services.test" "$@" || status=$?
+  sudo chown -- "$(id -u):$(id -g)" "$log" || return 125
+  return "$status"
 }
 # Preserve both modules' actual bytes and kernel ABI identity without putting
 # binaries in the artifact. The workflow loaded this original module itself.
@@ -39,7 +45,7 @@ record_module() {
 }
 record_module original
 status=0
-run_queue > "$output/original.log" 2>&1 || status=$?
+run_queue 25 "$output/original.log" -test.run "$selection" -test.v -test.count=1 -test.timeout=0 || status=$?
 cat "$output/original.log"
 if [[ "$status" != 1 ]] || ! grep -q 'OUTPUT_QUEUE_CONTRACT:' "$output/original.log" || ! grep -q '^--- FAIL: TestIPCameraOutputQueueLifecycle ' "$output/original.log"; then
   echo 'Original module did not fail at the required output completion boundary.' >&2
@@ -73,7 +79,7 @@ sudo insmod "$source/v4l2loopback.ko" devices=0 exclusive_caps=1
 sudo udevadm settle --timeout=10
 test -c /dev/v4l2loopback
 status=0
-run_queue > "$output/candidate.log" 2>&1 || status=$?
+run_queue 25 "$output/candidate.log" -test.run "$selection" -test.v -test.count=1 -test.timeout=0 || status=$?
 cat "$output/candidate.log"
 if [[ "$status" != 0 ]] || ! grep -q '^--- PASS: TestIPCameraOutputQueueLifecycle ' "$output/candidate.log" || ! grep -q 'OUTPUT_QUEUE_LIFECYCLE_VERIFIED' "$output/candidate.log"; then
   echo 'Candidate did not satisfy the actual output queue lifecycle.' >&2
@@ -84,11 +90,12 @@ if grep -Eq -- '--- SKIP:|WARNING: DATA RACE' "$output/candidate.log" || [[ -e /
   exit 1
 fi
 status=0
-# shellcheck disable=SC2024 # The invoking runner owns the output directory/log.
 sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted WENDY_LOOPBACK_JOB_OWNED=1 WENDY_OUTPUT_QUEUE_COMPATIBILITY=1 \
-  python3 .github/scripts/run-owned-media-test.py --timeout 45 -- \
-  "$output/services.test" -test.run '^TestV4L2OutputQueueCompatibility$' -test.v -test.count=1 -test.timeout=0 \
-  > "$output/compatibility.log" 2>&1 || status=$?
+  "$WENDY_SWIFT_E2E_TESTING_BIN" owned-command --timeout 45 \
+  --timeout-message 'Media fixture exceeded its 45-second wall deadline' \
+  --log "$output/compatibility.log" -- \
+  "$output/services.test" -test.run '^TestV4L2OutputQueueCompatibility$' -test.v -test.count=1 -test.timeout=0 || status=$?
+sudo chown -- "$(id -u):$(id -g)" "$output/compatibility.log"
 cat "$output/compatibility.log"
 if [[ "$status" != 0 ]] || ! grep -q '^--- PASS: TestV4L2OutputQueueCompatibility ' "$output/compatibility.log" ||
   ! grep -q 'OUTPUT_SUSTAIN_VERIFIED' "$output/compatibility.log" ||

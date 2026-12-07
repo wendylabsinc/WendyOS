@@ -135,7 +135,9 @@ struct V4L2ModuleProvenanceTests {
         let files = [
             "go/internal/agent/services/ipcam_output_queue_linux_test.go",
             "go/internal/agent/services/v4l2_output_compatibility_linux_test.go",
-            ".github/scripts/run-owned-media-test.py",
+            ".github/scripts/test-v4l2-output-queue-module.sh",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/OwnedCommand.swift",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/V4L2ModuleProvenance.swift",
         ]
         for path in files {
             let file = fixture.builder.appending(path: path)
@@ -158,7 +160,7 @@ struct V4L2ModuleProvenanceTests {
             try JSONSerialization.jsonObject(with: Data(contentsOf: output)) as? [String: Any]
         let digests = report?["files"] as? [String: String]
         #expect(report?["wendyos_revision"] as? String == fixture.pins.builderRevision)
-        #expect(digests?.count == 4)
+        #expect(digests?.count == 6)
         #expect(digests?[binary.path] == sha256Data(try Data(contentsOf: binary)))
         #expect(
             digests?[files[0]]

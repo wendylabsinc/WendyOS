@@ -162,7 +162,7 @@
             guard let executable = SourceRestartLoopback.executable(named: name) else {
                 throw SourceRestartLoopback.Failure.missingTool(name)
             }
-            return try await Go2OwnedCommand.execute(
+            return try await OwnedCommand.execute(
                 command: [executable.path] + arguments,
                 timeoutSeconds: timeoutSeconds,
                 log: log
@@ -171,7 +171,7 @@
 
         private func runBinary(_ binary: URL, testName: String, log: URL) async throws -> Int32 {
             do {
-                let status = try await Go2OwnedCommand.execute(
+                let status = try await OwnedCommand.execute(
                     command: [
                         binary.path,
                         "-test.run", "^\(testName)$",

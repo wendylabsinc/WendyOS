@@ -169,7 +169,7 @@ enum Go2RecordedReplayRun {
             let log = output.appendingPathComponent(
                 name ?? String(format: "command-%02d.log", commandNumber)
             )
-            let status = try await Go2OwnedCommand.execute(
+            let status = try await OwnedCommand.execute(
                 command: arguments,
                 timeoutSeconds: timeout,
                 log: log
@@ -211,7 +211,7 @@ enum Go2RecordedReplayRun {
                         buildClock.now.duration(to: buildDeadline).components.seconds
                     )
                     guard remaining > 15 else { throw Failure.buildBudgetExpired }
-                    return try await Go2OwnedCommand.execute(
+                    return try await OwnedCommand.execute(
                         command: arguments,
                         timeoutSeconds: min(requestedTimeout, remaining - 15),
                         log: log
