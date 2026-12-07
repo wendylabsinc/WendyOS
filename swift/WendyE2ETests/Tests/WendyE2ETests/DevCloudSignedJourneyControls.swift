@@ -255,10 +255,13 @@
                 workingDirectory: root.path
             )
             let arguments = ["device", "unenroll", "--asset-id", "owned", "--yes"]
+            let binary = root.appendingPathComponent("wendy")
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: binary, options: .withoutOverwriting)
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
             let journalURL = root.appendingPathComponent("dev-cloud-signed-journal.json")
             let journey = try DevCloudSignedJourney(
                 cli: session,
-                binary: URL(fileURLWithPath: "/bin/sh"),
+                binary: binary,
                 state: root.appendingPathComponent("state"),
                 artifacts: root,
                 source: root.appendingPathComponent("owner.json"),

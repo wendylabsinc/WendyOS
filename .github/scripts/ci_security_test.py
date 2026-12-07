@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Exercise workflow trust boundaries and reject unsafe artifact identifiers."""
 from pathlib import Path
+import json
 import os
 import re
 import subprocess
+import tempfile
 import textwrap
 import unittest
 
@@ -118,14 +120,34 @@ class WorkflowSecurityTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
 
     def test_artifact_ids_cannot_escape_or_inject_paths(self):
-        analyze = job('swift-e2e-tests.yml', 'swift-e2e-analyze')
-        condition = re.search(r'if (\[\[ ! "\$\{attempt_id\}" =~ .*? \]\]); then', analyze)[1]
-        for identifier, expected in [('swift-e2e-tests.gh123.linux.0001', 1), ('..', 0),
-                                     ('.', 0), ('../outside', 0), ('a/b', 0),
-                                     ('x\ny', 0), ('', 0), ('a' * 201, 0), ('x;echo bad', 0)]:
-            with self.subTest(identifier=identifier):
-                result = subprocess.run(['bash', '-c', condition], env={**os.environ, 'attempt_id': identifier})
-                self.assertEqual(result.returncode, expected)
+        normalize = step_script(
+            job('swift-e2e-tests.yml', 'swift-e2e-analyze'),
+            'Normalize Swift E2E attempt artifact layout',
+        )
+        match = re.search(r"attempt_id=\"\$\(jq -ers '(.*?)' \"\$\{raw_dir\}/attempt.json\"\)\"", normalize, re.S)
+        self.assertIsNotNone(match, 'workflow must read the attempt ID through its jq guard')
+        expression = match[1]
+        cases = [('swift-e2e-tests.gh123.linux.0001', 0), ('..', 1),
+                 ('.', 1), ('../outside', 1), ('a/b', 1),
+                 ('x\\ny', 1), ('', 1), ('a' * 201, 1), ('x;echo bad', 1)]
+        with tempfile.TemporaryDirectory() as directory:
+            attempt_file = Path(directory) / 'attempt.json'
+            for identifier, expected in cases:
+                with self.subTest(identifier=identifier):
+                    attempt_file.write_text(json.dumps({'attemptID': identifier}))
+                    result = subprocess.run(
+                        ['jq', '-ers', expression, str(attempt_file)],
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode == 0, expected == 0, result.stderr)
+                    if expected == 0:
+                        self.assertEqual(result.stdout.strip(), identifier)
+            attempt_file.write_text(json.dumps({'attemptID': 'safe'}) + '\n' + json.dumps({'attemptID': 'also-safe'}))
+            self.assertNotEqual(
+                subprocess.run(['jq', '-ers', expression, str(attempt_file)],
+                               capture_output=True, text=True).returncode,
+                0,
+            )
 
     def test_audit_gates_share_one_script(self):
         for filename, name in [('go-tests.yml', 'workflow-security'),

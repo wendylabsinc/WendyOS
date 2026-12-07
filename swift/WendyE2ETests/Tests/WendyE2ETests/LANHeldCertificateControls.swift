@@ -112,16 +112,27 @@ import WendyE2ETesting
                 let clean = try #require(
                     JSONSerialization.jsonObject(with: actual) as? [String: Any]
                 )
-                let accounts = try #require(clean["auth"] as? [[String: Any]])
-                guard Set(clean.keys) == ["currentContext", "devicePins", "auth", "analytics"],
-                    accounts.count == 1,
-                    Set(accounts[0].keys) == ["name", "cloudGRPC", "certificates"],
-                    let certs = accounts[0]["certificates"] as? [[String: Any]], certs.count == 1,
-                    NSDictionary(dictionary: certs[0]).isEqual(to: held),
-                    clean["devicePins"] as? [String: [String: String]] == [
-                        "fixture.local": ["principal": "fixture"]
+                let expected: [String: Any] = [
+                    "currentContext": "fixture",
+                    "devicePins": ["fixture.local": ["principal": "fixture"]],
+                    "auth": [
+                        [
+                            "name": "fixture",
+                            "cloudGRPC": "unused.invalid:443",
+                            "certificates": [held],
+                        ]
                     ],
-                    clean["analytics"] as? [String: Bool] == ["enabled": false],
+                    "analytics": ["enabled": false],
+                ]
+                let actualJSON = try JSONSerialization.data(
+                    withJSONObject: clean,
+                    options: [.sortedKeys]
+                )
+                let expectedJSON = try JSONSerialization.data(
+                    withJSONObject: expected,
+                    options: [.sortedKeys]
+                )
+                guard actualJSON == expectedJSON,
                     !actual.contains(Data("synthetic-private-marker".utf8))
                 else { throw AppTerminalError("Held identity or sanitized fields differ") }
                 let mode =

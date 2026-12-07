@@ -16,6 +16,9 @@ extension HTTPAppFixture {
         port: Int,
         sandboxProfile: String? = nil
     ) async throws {
+        guard FirstAppWorkspace.local(cli) else {
+            throw AppsFixtureFiles.Failure.unsupportedSession
+        }
         #if os(macOS) || os(Linux)
             let tool = try tcpProbePath(cli)
             let arguments = ["http-app-tcp-probe", expectation.rawValue, host, String(port)]
@@ -46,7 +49,10 @@ extension HTTPAppFixture {
         #endif
     }
 
-    static func tcpProbePath(_ cli: WendyE2ESession) throws -> String {
+    static func tcpProbePath(
+        _ cli: WendyE2ESession,
+        stagedBinDirectory: String? = WendyE2EEnvironment.cliBinDirectory
+    ) throws -> String {
         if FirstAppWorkspace.local(cli) {
             return
                 URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
@@ -54,7 +60,9 @@ extension HTTPAppFixture {
                 .appendingPathComponent("swift-e2e-testing")
                 .path
         }
-        guard let bin = WendyE2EEnvironment.cliBinDirectory,
+        guard !cli.machine.isLocal, cli.machine.tags.contains(.cli),
+            cli.machine.os != .windows,
+            let bin = stagedBinDirectory,
             bin.hasPrefix("/"), !bin.contains("$"), !bin.utf8.contains(0)
         else {
             throw AppsFixtureFiles.Failure.unsupportedSession
