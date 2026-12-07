@@ -24,8 +24,11 @@ func SaveNANSchedule(path string, schedule localmesh.NANSchedule) error {
 // SaveCarrierConfig persists carrier choices independently of participation.
 // An explicit all-off override prevents the defaults from taking effect.
 func SaveCarrierConfig(path string, self meshid.Device, config localmesh.TCPConfig) error {
+	if err := config.CaptureLegacyBaseline(path); err != nil {
+		return err
+	}
 	dir := filepath.Dir(path)
-	if !config.HasCarrier() && len(config.Peers) == 0 && len(config.Limits) == 0 {
+	if config.LegacyBaseline == nil && !config.HasCarrier() && len(config.Peers) == 0 && len(config.Limits) == 0 {
 		// Persist the override before removing the active config. The active
 		// file always wins, so an interrupted write preserves the old state.
 		if err := atomicConfigFile(localmesh.DisabledCarrierConfigPath(path), []byte("disabled\n")); err != nil {

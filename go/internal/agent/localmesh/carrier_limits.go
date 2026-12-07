@@ -1,6 +1,9 @@
 package localmesh
 
-import "fmt"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 // LinkLimits counts reservations during setup and until the connection is released.
 type LinkLimits struct {
@@ -12,6 +15,28 @@ type LinkLimits struct {
 const MaxCarrierConnections = LANMaxConnections
 
 type CarrierLimits map[string]LinkLimits
+
+// UnmarshalJSON recognizes this agent's carriers before decoding their limits.
+// A future carrier may use a different representation.
+func (limits *CarrierLimits) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	known := make(CarrierLimits)
+	for carrier, raw := range fields {
+		if defaultConnectionLimits(carrier).Total == 0 {
+			continue
+		}
+		var pair LinkLimits
+		if err := json.Unmarshal(raw, &pair); err != nil {
+			return fmt.Errorf("%s link limits: %w", carrier, err)
+		}
+		known[carrier] = pair
+	}
+	*limits = known
+	return nil
+}
 
 func defaultConnectionLimits(carrier string) ConnectionLimits {
 	switch carrier {
@@ -40,7 +65,7 @@ func (limits CarrierLimits) Validate() error {
 			return fmt.Errorf("unknown mesh carrier %q", carrier)
 		}
 		if pair.Max < 1 || pair.Max > MaxCarrierConnections || pair.Outgoing > pair.Max {
-			return fmt.Errorf("%s link limits require 0 <= outgoing <= max and 1 <= max <= %d", carrier, MaxCarrierConnections)
+			return fmt.Errorf("%s link limits (outgoing=%d, max=%d) require 0 <= outgoing <= max and 1 <= max <= %d", carrier, pair.Outgoing, pair.Max, MaxCarrierConnections)
 		}
 	}
 	return nil
