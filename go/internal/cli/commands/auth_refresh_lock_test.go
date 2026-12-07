@@ -380,3 +380,58 @@ func TestOAuthCheckpointSerializesWithConfigUpdateAcrossProcesses(t *testing.T) 
 		t.Error("checkpoint discarded the concurrent device choice")
 	}
 }
+
+// Auth never accepts a refused refresh token again. Presenting it twice, from
+// this process or a later one, is the retry storm wendy-auth saw.
+func TestRefusedRefreshTokenIsNeverPresentedAgain(t *testing.T) {
+	auth, calls := rotatingOAuthSession(t)
+	auth.RefreshToken = "refused-1" // the fake Auth refuses every other token
+	seedConfig(t, &config.Config{Auth: []config.AuthConfig{*auth}})
+	ctx := context.Background()
+	for i := range 3 {
+		err := checkRefreshedCloudContext(ctx, auth)
+		if !isOIDCSignInRefused(err) || !strings.Contains(err.Error(), "wendy auth login") {
+			t.Fatalf("attempt %d: err = %v, want a sign-in-again refusal", i, err)
+		}
+	}
+	// A later process has no memory of the refusal; only the saved session does.
+	refreshGate.Lock()
+	clear(refreshGate.refused)
+	clear(refreshGate.retry)
+	refreshGate.Unlock()
+	if err := checkRefreshedCloudContext(ctx, auth); !isOIDCSignInRefused(err) {
+		t.Fatalf("new process: err = %v, want a sign-in-again refusal", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("refused refresh token presented %d times, want 1", calls.Load())
+	}
+	if DesktopFailure(errors.New("x")).Remedy == DesktopFailure(fmt.Errorf("w: %w", oidcSignInRefusedError{errInvalidGrant})).Remedy {
+		t.Fatal("the app is not told to sign in again")
+	}
+}
+
+// Network errors, 429 and 5xx may pass: the token stays saved and is retried,
+// but not before the backoff.
+func TestTransientRefreshFailureBacksOffAndKeepsToken(t *testing.T) {
+	t.Setenv("WENDY_SECRET_STORE", "file")
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	saved := &config.AuthConfig{CloudGRPC: "cloud.example:443", OAuthIssuer: server.URL, RefreshToken: "busy-1"}
+	seedConfig(t, &config.Config{Auth: []config.AuthConfig{*saved}})
+	meta := &oidcProviderMetadata{Issuer: server.URL, TokenEndpoint: server.URL + "/token"}
+	for range 3 {
+		if _, err := refreshOIDCToken(context.Background(), testKey(t), meta, saved, "wendy-cli", "busy-1", ""); err == nil || isOIDCSignInRefused(err) {
+			t.Fatalf("err = %v, want a retryable failure", err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("token endpoint called %d times inside the backoff, want 1", calls.Load())
+	}
+	if saved.RefreshToken != "busy-1" {
+		t.Fatal("a retryable failure removed the refresh token")
+	}
+}

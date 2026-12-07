@@ -12,14 +12,18 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
 // oidcScopes: `groups` is read once at session establishment and drives cloud's
@@ -407,12 +411,55 @@ func exchangeCodeForToken(
 	return exchangeDPoPToken(ctx, key, meta.Issuer, meta.TokenEndpoint, form)
 }
 
+// errInvalidGrant marks Auth's invalid_grant. For a refresh token it is final:
+// a refused refresh token never becomes valid again.
+var errInvalidGrant = errors.New("invalid_grant")
+
+const (
+	refreshRetryMin = time.Second
+	refreshRetryMax = 5 * time.Minute
+)
+
+// refreshGate remembers, per token endpoint and refresh token, what this process learned from
+// Auth: a refusal (never present the token again) or a failure that may pass
+// (network, 429, 5xx: wait before presenting it again).
+// ponytail: entries for refused tokens are never removed; a process sees few.
+var refreshGate = struct {
+	sync.Mutex
+	refused map[string]error
+	retry   map[string]refreshRetry
+}{refused: map[string]error{}, retry: map[string]refreshRetry{}}
+
+type refreshRetry struct {
+	at    time.Time
+	delay time.Duration
+	err   error
+}
+
+// refreshOIDCToken is the only place the CLI presents a refresh token. saved is
+// the stored session the token came from (nil during login); the caller holds
+// the auth-refresh lock. When Auth refuses the token with invalid_grant it is
+// removed from saved and persisted, so no process presents it again, and the
+// error tells the user to sign in again.
 func refreshOIDCToken(
 	ctx context.Context,
 	key crypto.Signer,
 	meta *oidcProviderMetadata,
+	saved *config.AuthConfig,
 	clientID, refreshToken, resource string,
 ) (*oidcTokenResponse, error) {
+	gateKey := meta.TokenEndpoint + " " + refreshToken
+	refreshGate.Lock()
+	refused, isRefused := refreshGate.refused[gateKey]
+	retry, waiting := refreshGate.retry[gateKey]
+	refreshGate.Unlock()
+	if isRefused {
+		return nil, refused
+	}
+	if waiting && time.Now().Before(retry.at) {
+		return nil, fmt.Errorf("%w (next attempt in %s)", retry.err, time.Until(retry.at).Round(time.Second))
+	}
+
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
 	form.Set("client_id", clientID)
@@ -420,7 +467,31 @@ func refreshOIDCToken(
 	if resource != "" {
 		form.Set("resource", resource)
 	}
-	return exchangeDPoPToken(ctx, key, meta.Issuer, meta.TokenEndpoint, form)
+	token, err := exchangeDPoPToken(ctx, key, meta.Issuer, meta.TokenEndpoint, form)
+
+	refreshGate.Lock()
+	defer refreshGate.Unlock()
+	delete(refreshGate.retry, gateKey)
+	switch {
+	case err == nil:
+	case errors.Is(err, errInvalidGrant):
+		if !isOIDCSignInRefused(err) {
+			err = oidcSignInRefusedError{err}
+		}
+		refreshGate.refused[gateKey] = err
+		if saved != nil {
+			saved.RefreshToken = ""
+			if saveErr := persistOAuthSession(saved); saveErr != nil {
+				err = errors.Join(err, fmt.Errorf("removing the refused sign-in: %w", saveErr))
+			}
+		}
+	case ctx.Err() != nil:
+		// Our own cancellation says nothing about Auth.
+	default:
+		retry.delay = min(max(2*retry.delay, refreshRetryMin), refreshRetryMax)
+		refreshGate.retry[gateKey] = refreshRetry{time.Now().Add(retry.delay), retry.delay, err}
+	}
+	return token, err
 }
 
 func exchangeDPoPToken(
@@ -511,6 +582,9 @@ func oidcTokenFailure(status int, body []byte) error {
 		detail = ": " + failure.Error
 	}
 	err := fmt.Errorf("token endpoint returned %d%s", status, detail)
+	if failure.Error == "invalid_grant" {
+		err = fmt.Errorf("token endpoint returned %d: %w", status, errInvalidGrant)
+	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden ||
 		(status == http.StatusBadRequest && (failure.Error == "invalid_grant" || failure.Error == "access_denied")) {
 		return oidcSignInRefusedError{err}
