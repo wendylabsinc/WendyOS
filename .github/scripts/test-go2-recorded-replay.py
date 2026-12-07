@@ -153,7 +153,6 @@ def execute(args):
         _,log=command(['sudo','-n',*admission_env,str(admission_cli),'go2-replay-admission'])
         evidence['admission']=json.loads(log.read_text())
         swift_replay_preflight(admission_cli, 'media', output, env)
-        if Path('/dev/video128').exists() or Path('/dev/video128').is_symlink():raise ValueError('reserved video128 is already occupied')
         build_evidence=swift_replay_build(admission_cli, output, env)
         evidence['replay_source_commit']=build_evidence['replay_source_commit']
         evidence['binary_sha256']=build_evidence['binary_sha256']
@@ -164,7 +163,7 @@ def execute(args):
             name=replay_case['name']
             expected=replay_case.get('expected_error')
             label='ci-go2-'+uuid.uuid4().hex[:12]
-            if Path('/dev/video128').exists() or Path('/dev/video128').is_symlink():raise ValueError('reserved camera was occupied before replay')
+            swift_replay_preflight(admission_cli, 'camera', None, env)
             verify_prepared()
             _, clean_log=command(['git','status','--porcelain','--untracked-files=all'])
             _, head_log=command(['git','rev-parse','HEAD'])

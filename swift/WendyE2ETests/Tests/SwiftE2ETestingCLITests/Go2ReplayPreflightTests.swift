@@ -43,6 +43,20 @@ struct Go2ReplayPreflightTests {
     }
 
     @Test
+    func `checks the reserved camera again immediately before each replay`() throws {
+        #expect(throws: (any Error).self) {
+            try Go2ReplayHostPreflight.validateCameraNode(
+                true,
+                message: "reserved camera was occupied before replay"
+            )
+        }
+        try Go2ReplayHostPreflight.validateCameraNode(
+            false,
+            message: "reserved camera was occupied before replay"
+        )
+    }
+
+    @Test
     func `requires the existing loopback character device and exact version`() throws {
         #expect(throws: (any Error).self) {
             try Self.validateMedia(loopbackControlIsCharacterDevice: false)

@@ -43,6 +43,12 @@ struct Go2ReplayPreflightCommand: AsyncParsableCommand {
                 }
             )
             try Go2ReplayHostPreflight.validateTools(availableTools)
+        case .camera:
+            let videoNodePresent = try Self.pathExistsWithoutFollowingLinks("/dev/video128")
+            try Go2ReplayHostPreflight.validateCameraNode(
+                videoNodePresent,
+                message: "reserved camera was occupied before replay"
+            )
         case .media:
             guard let output else {
                 throw Go2ReplayHostPreflight.Failure.refused(
@@ -132,6 +138,7 @@ struct Go2ReplayPreflightCommand: AsyncParsableCommand {
 struct Go2ReplayHostPreflight {
     enum Phase: String, ExpressibleByArgument {
         case host
+        case camera
         case media
     }
 
@@ -167,9 +174,7 @@ struct Go2ReplayHostPreflight {
         loopbackControlIsCharacterDevice: Bool,
         loopbackVersion: String
     ) throws {
-        guard !videoNodePresent else {
-            throw Failure.refused("reserved video128 is already occupied")
-        }
+        try validateCameraNode(videoNodePresent, message: "reserved video128 is already occupied")
         guard loopbackControlIsCharacterDevice else {
             throw Failure.refused("loopback control is not an existing character device")
         }
@@ -177,6 +182,12 @@ struct Go2ReplayHostPreflight {
             throw Failure.refused(
                 "already installed loopback0.15.4 is required; no module change is authorized"
             )
+        }
+    }
+
+    static func validateCameraNode(_ videoNodePresent: Bool, message: String) throws {
+        guard !videoNodePresent else {
+            throw Failure.refused(message)
         }
     }
 
