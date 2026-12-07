@@ -40,6 +40,7 @@ go/local-pki-test
 vendor/
 # Three.js modules bundled with the macOS app's offline 3D install guide.
 !go/macos/Resources/Install3D/vendor/
+!go/simulator/house-agent/static/vendor/
 
 # Local settings
 *.local.*

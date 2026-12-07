@@ -29,6 +29,7 @@ class SiteArchive:
     reference: dict
     landmarks: bytes
     archive_sha256: str
+    gaussians: bytes = b''
 
     @classmethod
     def read(cls,path):
@@ -58,7 +59,28 @@ class SiteArchive:
         if sys.byteorder!='little':values.byteswap()
         if any(not math.isfinite(v) or (abs(v)>1000 if i%131<3 else not 0<=v<=512) for i,v in enumerate(values)):raise ValueError('invalid_reference_landmarks')
         cls.validate_model_assets(model)
-        return cls(site,model,reference,landmarks,hashlib.sha256(data).hexdigest())
+        return cls(site,model,reference,landmarks,hashlib.sha256(data).hexdigest(),cls.read_gaussians(model))
+
+    @staticmethod
+    def read_gaussians(model):
+        # SiteGaussianLayer packs captured appearance inside the USDZ, separate
+        # from the SIFT visual map. A generic USD scene reader ignores this layer.
+        with zipfile.ZipFile(io.BytesIO(model)) as archive:
+            name='Wendy/Appearance.usda'
+            if name not in archive.namelist():return b''
+            raw=archive.read(name)
+        prefix=b'#usda 1.0\n\ndef Scope "WendyAppearance" {\n    custom string gaussianXYZNormalSigmaRGBv1 = "'
+        suffix=b'"\n}\n'
+        if not raw.startswith(prefix) or not raw.endswith(suffix) or len(raw)>len(prefix)+len(suffix)+100000*32:
+            raise ValueError('invalid_gaussian_layer')
+        packed=base64.b64decode(raw[len(prefix):-len(suffix)],validate=True)
+        if not packed or len(packed)%24 or len(packed)//24>100000:
+            raise ValueError('invalid_gaussian_records')
+        for x,y,z,nx,ny,nz,sigma,r,g,b,padding in struct.iter_unpack('<3f3hH4B',packed):
+            normal=math.sqrt(nx*nx+ny*ny+nz*nz)/32767
+            if not all(math.isfinite(v) for v in (x,y,z)) or x*x+y*y+z*z>=1000000 or not .99<=normal<=1.01 or not 10<=sigma<=2000:
+                raise ValueError('invalid_gaussian_record')
+        return packed
 
     @staticmethod
     def validate_model_assets(model):
@@ -82,6 +104,7 @@ class SiteArchive:
                 'model_sha256':self.reference['modelSHA256'],'model_bytes':len(self.model),
                 'metres_per_model_unit':self.site['metresPerModelUnit'],
                 'reference_frames':self.reference['frameCount'],'reference_landmarks':len(self.landmarks)//524,
+                'gaussian_splats':len(self.gaussians)//24,
                 'reference_captured_at':datetime.fromtimestamp(self.reference['capturedAt']+978307200,timezone.utc).isoformat(),
                 'saved_cameras':len(self.site['cameras']),
                 'camera_sources':[{k:c[k] for k in ('name','sourceID','gatewayID') if k in c}
