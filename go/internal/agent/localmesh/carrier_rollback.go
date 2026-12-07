@@ -54,6 +54,7 @@ func (c *TCPConfig) CaptureLegacyBaseline(path string) error {
 	if filepath.Base(path) != CarrierConfigName {
 		return nil
 	}
+	c.FormatVersion = 2
 	data, err := readCarrierOverride(filepath.Join(filepath.Dir(path), "local-mesh.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		c.LegacyBaseline = nil
@@ -77,6 +78,12 @@ func reconcileLegacyCarriers(data, legacy []byte) ([]byte, error) {
 		}
 	} else {
 		doc = make(map[string]json.RawMessage)
+	}
+	// Older development builds saved a v2 file without recording whether a
+	// legacy file existed. Keep their explicit settings until the next save
+	// captures a baseline. New direct-to-v2 installs record the format only.
+	if data != nil && doc["legacyBaseline"] == nil && doc["formatVersion"] == nil {
+		return data, nil
 	}
 	current, err := legacyCarrierSnapshot(legacy)
 	if err != nil {

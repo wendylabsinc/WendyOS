@@ -19,6 +19,7 @@ const CarrierConfigName = "local-mesh-v2.json"
 // TCPConfig retains explicit TCP simulation links and independently enables
 // discovered wendy net carriers. Each explicit edge is configured at both ends.
 type TCPConfig struct {
+	FormatVersion  uint32                 `json:"formatVersion,omitempty" cbor:"-"`
 	LegacyBaseline *LegacyCarrierSnapshot `json:"legacyBaseline,omitempty" cbor:"-"`
 	Limits         CarrierLimits          `json:"limits,omitempty" cbor:"L,omitempty"`
 	Listen         string                 `json:"listen" cbor:"l"`
