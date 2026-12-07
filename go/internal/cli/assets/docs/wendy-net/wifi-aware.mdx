@@ -86,6 +86,10 @@ wendy net status --device <device>
 wendy net topology --device <device>
 ```
 
+A recently authenticated neighbor gets up to two early retries after a failed
+connection attempt. Other retries wait 10–60 seconds. The agent may wait longer
+for fresh discovery or an outgoing connection slot.
+
 Saving the setting doesn't check the hardware. If the device has no Wi-Fi Aware
 radio, `wendy net status` shows the state as `failed`, or `degraded` when other
 connections still work, and the detail says that no NAN-capable interface is
@@ -100,14 +104,19 @@ meantime.
   [path choice](/docs/wendy-net/rerouting#how-a-path-is-chosen).
 - **Four neighbors.** A device keeps up to four Wi-Fi Aware neighbors at once,
   and starts at most two of those links itself.
-- **Fast failure detection.** The radio reports a lost link straight away, and a
-  silent one is declared dead after 3.5 seconds.
+- **Failure detection.** The radio reports a lost link straight away. Wendy Net
+  allows about 14 seconds without a routing Hello before retiring a silent link.
 - **Visible identity.** Like Wendy Net's other announcements, Wi-Fi Aware
   discovery carries your organization's ID and the device's ID, and anyone
   nearby can read them. A link still needs mutual TLS with your organization's
   certificates before it carries traffic.
-- **Channel.** Wendy Net currently schedules its Wi-Fi Aware links on 2.4 GHz
-  channel 6.
+- **Data schedule.** Both bands are enabled by default, with three slots on
+  2.4 GHz channel 6 and 20 on 5 GHz channel 44. Use `wendy net configure`
+  with `--nan-2ghz`, `--nan-5ghz`, and the matching `-channel` and `-slots`
+  flags to adjust the schedule. Enabled bands can use up to 31 slots in total.
+  Check `wendy net status` for the schedule the radio accepted. If the saved
+  schedule is unreadable, the agent logs a warning and uses the fleet defaults.
+  Setting a band explicitly replaces the unreadable schedule.
 
 ### Alongside the device's Wi-Fi connection
 

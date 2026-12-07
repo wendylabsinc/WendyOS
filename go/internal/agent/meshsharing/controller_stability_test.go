@@ -12,9 +12,9 @@ import (
 // Independent origins renew their manifests every 20s and gateway offers on a
 // different schedule. Freshness is an admission bound, not a reason to destroy
 // an already healthy borrower's tunnel and its established NAT connections.
-func TestControllerRetainsHealthyDonorAcrossSignedRefresh(t *testing.T) {
-	for _, refresh := range []string{"manifest", "offer"} {
-		t.Run(refresh, func(t *testing.T) {
+func TestControllerRetainsHealthyDonorWhenAlternatePreferenceChanges(t *testing.T) {
+	for _, change := range []string{"manifest", "offer", "metric"} {
+		t.Run(change, func(t *testing.T) {
 			var events []string
 			now := time.Now()
 			a, b := policyDonorDevice(t), mustPolicyDevice(t, policyTenant, policyDonorLate)
@@ -22,7 +22,7 @@ func TestControllerRetainsHealthyDonorAcrossSignedRefresh(t *testing.T) {
 			view.Devices = append(view.Devices, other.Devices...)
 			view.Routes = append(view.Routes, other.Routes...)
 			offers := []meshcatalog.Record{gatewayOffer(a, now), gatewayOffer(b, now)}
-			if refresh == "manifest" {
+			if change == "manifest" {
 				for i := range offers {
 					offers[i].Expires = now.Add(meshcatalog.GatewayOfferLease).UnixMilli()
 				}
@@ -48,16 +48,18 @@ func TestControllerRetainsHealthyDonorAcrossSignedRefresh(t *testing.T) {
 			if controller.gatewayDevice != a {
 				t.Fatalf("initial donor = %s, want %s", controller.gatewayDevice.Principal(), a.Principal())
 			}
-			// B renews while A remains authenticated, routed, unexpired and
-			// healthy. Both probes continue succeeding throughout.
-			if refresh == "manifest" {
+			// B becomes preferable while A keeps an active, healthy route.
+			switch change {
+			case "manifest":
 				node.view.Devices[1].Revision++
 				node.view.Devices[1].Issued = now.UnixMilli()
 				node.view.Devices[1].Expires = now.Add(time.Minute).UnixMilli()
-			} else {
+			case "offer":
 				node.offers[1].Generation++
 				node.offers[1].Issued = now.UnixMilli()
 				node.offers[1].Expires = now.Add(time.Minute).UnixMilli()
+			case "metric":
+				node.view.Routes[1].Metric = 512
 			}
 			events = nil
 			decision, err := controller.Step(context.Background(), config)
@@ -65,7 +67,7 @@ func TestControllerRetainsHealthyDonorAcrossSignedRefresh(t *testing.T) {
 				t.Fatal(err)
 			}
 			if decision.GatewayDevice != a {
-				t.Fatalf("healthy established donor changed on %s refresh: got %s, want %s; policy events=%v", refresh, decision.GatewayDevice.Principal(), a.Principal(), events)
+				t.Fatalf("healthy established donor changed after %s update: got %s, want %s; policy events=%v", change, decision.GatewayDevice.Principal(), a.Principal(), events)
 			}
 		})
 	}
