@@ -9,7 +9,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import signal
 import stat
@@ -65,6 +64,19 @@ def swift_archive(arguments, timeout=120):
     if result.returncode:
         raise ValueError('Swift archive validation failed: '+result.stderr.strip())
     return result.stdout
+
+def swift_replay_result(name, exit_code, log, manifest_hash, expected_error=None):
+    arguments = [
+        str(swift_cli_path()), 'go2-replay-result', '--name', name,
+        '--exit-code', str(exit_code), '--log', str(log),
+        '--manifest-sha256', manifest_hash,
+    ]
+    if expected_error is not None:
+        arguments.extend(['--expected-error', expected_error])
+    result = subprocess.run(arguments, cwd=ROOT, check=False, capture_output=True,
+                            text=True, timeout=30)
+    if result.returncode:
+        raise ValueError('Swift replay result validation failed: '+result.stderr.strip())
 
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
@@ -163,6 +175,7 @@ def execute(args):
             'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SwiftE2ETestingCLI.swift',
             'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2OwnedCommand.swift',
             'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayMutationsCommand.swift',
+            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayResultCommand.swift',
             'swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2OwnedCommandTests.swift',
             'swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayMutationsTests.swift',
             'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordingArchiveCommand.swift',
@@ -205,16 +218,7 @@ def execute(args):
             owned_label=None
             evidence['cleanup']='owned namespace drained and exact-label node removed'
             verify_prepared()
-            text=log.read_text(errors='replace')
-            if '--- SKIP:' in text:raise ValueError('recorded replay skipped')
-            if expected is None:
-                reported=re.findall(r'GO2_RECORDED_CAPTURE_VERIFIED phase=[01] frames=[0-9]+ manifest=([a-f0-9]{64})',text)
-                if reported!=[expected_manifest_hash]*3 or f'GO2_RECORDED_KERNEL_CONTAINER_VERIFIED manifest={expected_manifest_hash};' not in text:
-                    raise ValueError('replayed manifest differs from admitted archive')
-                if code or '--- PASS: TestGo2H264KernelServiceAndContainerDelivery ' not in text or text.count('GO2_RECORDED_CAPTURE_VERIFIED')!=3 or 'GO2_RECORDED_KERNEL_CONTAINER_VERIFIED' not in text:
-                    raise ValueError('recorded kernel/native/OCI comparison did not complete: '+str(log))
-            elif code!=1 or expected not in text or '--- FAIL: TestGo2H264KernelServiceAndContainerDelivery ' not in text:
-                raise ValueError('recorded regression control failed outside expected boundary: '+str(log))
+            swift_replay_result(name, code, log, expected_manifest_hash, expected)
             evidence['cases'][name]={'passed':True,'log':log.name}
         evidence['replay_passed']=True
     finally:
