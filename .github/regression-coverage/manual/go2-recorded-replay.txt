@@ -103,9 +103,13 @@ physical firmware corpus. Keep every recording and decoded video outside Git.
        --confirm-vm-boot-id EXACT_BOOT_UUID_CONFIRMED_ABOVE \
        --confirm-vm-product-uuid EXACT_PRODUCT_UUID_CONFIRMED_ABOVE
 
-   The entrypoint checks VM identity before compilation and again at kernel
-   mutation/cleanup boundaries. It runs the unchanged CDR bytes through the
-   production parser and V4L2 writer, then captures with the production native
+   The Swift E2E command owns admission, host/media checks, replay builds and
+   per-case execution. The Python entrypoint and generic guardian supervise
+   signals and process-group drain; Swift's recovery command inspects receipts
+   and performs exact-label cleanup after interruption. Swift checks VM
+   identity before compilation and again at kernel mutation/cleanup boundaries.
+   It runs the unchanged CDR bytes through the production parser and V4L2
+   writer, then captures with the production native
    service outside and inside an actual camera-entitled OCI task. It independently
    decodes the original H264 source and each capture to 640x360 RGB frame hashes.
    All captured content must match the recording in order, with at least 6 decoded

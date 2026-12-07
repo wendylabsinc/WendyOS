@@ -2917,11 +2917,15 @@
           "tests": [
             ".github/regression-coverage/manual/go2-recorded-replay.txt",
             ".github/scripts/test-go2-recorded-replay.py",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordedReplayRunCommand.swift",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayRecoveryCommand.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2RecordedReplayRunTests.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayRecoveryTests.swift",
             "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2RecordingArchiveContractTests.swift",
             "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayAdmissionTests.swift",
             "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2CameraCleanupTests.swift"
           ],
-          "result": "Swift owns sealed archive validation and preparation, VM admission, explicit boot/product identity checks, hosted-runner admission, bounded virtualization probes and exact-label camera cleanup controls. The replay coordinator and privileged kernel/OCI execution still use Python and shell. Admission and cleanup controls run in the Swift CLI test target. Actual archived firmware, VM kernel replay and physical acceptance remain not_run. Generated replay mechanics reuse existing normal/control CI invocations with no new jobs."
+          "result": "Swift owns sealed archive validation and preparation, VM admission, explicit boot/product identity checks, host/media checks, replay builds, each control case, evidence, and receipt-based exact-label cleanup. The existing Python entrypoint and generic guardian remain only to supervise signals and drain the process group; recovery decisions and cleanup run through a Swift CLI command. Privileged kernel/OCI mechanics retain the existing target shell and recorder workload. Swift CLI controls cover run-output ownership, cleanup decisions, and the evidence boundary. Actual archived firmware, VM kernel replay and physical acceptance remain not_run. Generated replay mechanics reuse existing normal/control CI invocations with no new jobs."
         }
       ]
     },

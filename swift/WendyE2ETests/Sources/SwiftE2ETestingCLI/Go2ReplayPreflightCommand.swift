@@ -21,6 +21,17 @@ struct Go2ReplayPreflightCommand: AsyncParsableCommand {
     var output: String?
 
     mutating func run() async throws {
+        try await Self.execute(
+            phase: phase,
+            output: output.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        )
+    }
+
+    static func execute(
+        phase: Go2ReplayHostPreflight.Phase,
+        output: URL? = nil,
+        overallLimitSeconds: Int? = nil
+    ) async throws {
         #if os(Linux)
             let platform = "linux"
             let effectiveUID = Int(Glibc.geteuid())
@@ -44,13 +55,15 @@ struct Go2ReplayPreflightCommand: AsyncParsableCommand {
             )
             try Go2ReplayHostPreflight.validateTools(availableTools)
         case .media:
+            let deadline = overallLimitSeconds.map {
+                ContinuousClock.now.advanced(by: .seconds($0))
+            }
             guard let output else {
                 throw Go2ReplayHostPreflight.Failure.refused(
                     "media preflight requires an output directory for probe logs"
                 )
             }
-            let outputDirectory = URL(fileURLWithPath: output, isDirectory: true)
-                .standardizedFileURL
+            let outputDirectory = output.standardizedFileURL
             try Self.requirePrivateDirectory(outputDirectory)
             let videoNodePresent = try Self.pathExistsWithoutFollowingLinks("/dev/video128")
             let loopbackControl = try Self.isCharacterDevice("/dev/v4l2loopback")
@@ -69,9 +82,21 @@ struct Go2ReplayPreflightCommand: AsyncParsableCommand {
                 let log = outputDirectory.appendingPathComponent(
                     String(format: "preflight-%02d.log", index + 1)
                 )
+                let timeout: Int
+                if let deadline {
+                    let remaining = Int(
+                        ContinuousClock.now.duration(to: deadline).components.seconds
+                    )
+                    guard remaining > 15 else {
+                        throw Go2ReplayHostPreflight.Failure.overallDeadlineExceeded
+                    }
+                    timeout = min(120, remaining - 15)
+                } else {
+                    timeout = 120
+                }
                 let status = try await Go2OwnedCommand.execute(
                     command: ["gst-inspect-1.0", element],
-                    timeoutSeconds: 120,
+                    timeoutSeconds: timeout,
                     log: log
                 )
                 guard status == 0 else {
@@ -139,6 +164,7 @@ struct Go2ReplayHostPreflight {
         case refused(String)
         case elementCheckFailed(String, Int32, String)
         case systemCall(String, Int32)
+        case overallDeadlineExceeded
 
         var errorDescription: String? {
             switch self {
@@ -146,6 +172,7 @@ struct Go2ReplayHostPreflight {
             case .elementCheckFailed(let element, let status, let log):
                 "gst-inspect-1.0 failed for \(element) (\(status)); see \(log)"
             case .systemCall(let operation, let code): "\(operation) failed: errno \(code)"
+            case .overallDeadlineExceeded: "media preflight exceeded its overall deadline"
             }
         }
     }
