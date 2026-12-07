@@ -115,7 +115,7 @@ func runDeviceUpdate(t *testing.T, agent *refusingAgent, json bool, args ...stri
 		return []byte("release agent"), refusalRelease, "test", nil
 	}
 	var run deviceUpdateRun
-	maybeCheckOSUpdateFn = func(_ context.Context, _ *agentpb.GetAgentVersionResponse, conn *grpcclient.AgentConnection, _, yes bool, _ string, pr int) (osUpdateOutcome, error) {
+	maybeCheckOSUpdateFn = func(_ context.Context, _ *agentpb.GetAgentVersionResponse, conn *grpcclient.AgentConnection, _, yes bool, _ string, pr int, _ bool) (osUpdateOutcome, error) {
 		run.osStep, run.osStepOn, run.assumeYes, run.prNumber = true, conn, yes, pr
 		if _, err := conn.AgentService.GetAgentVersion(context.Background(), &agentpb.GetAgentVersionRequest{}); err != nil {
 			t.Errorf("the OS step got a dead connection: %v", err)

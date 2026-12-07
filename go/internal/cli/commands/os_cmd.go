@@ -445,9 +445,14 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 				fmt.Printf("Current OS version: %s\n", osVersionWithBuild(preUpdateOSVersion, osBuildOf(versionResp)))
 			}
 
-			// Only set when the manifest resolved the target; a local artifact or
-			// --artifact-url leaves it empty and limits the pre-flight to a warning.
+			// Only set when the manifest resolved the target; a local artifact or an
+			// unpublished --artifact-url leaves it empty and limits the pre-flight.
 			var targetVersion string
+			driverPR := prNumber
+			if len(args) == 0 && artifactURL != "" && !noDrivers {
+				// Before the URL can be swapped for a locally served copy.
+				targetVersion, driverPR = releaseOfArtifact(ctx, versionResp.GetDeviceType(), artifactURL)
+			}
 
 			// No artifact provided — auto-detect from the reported device type.
 			if len(args) == 0 && artifactURL == "" {
@@ -562,9 +567,9 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 			// Last point before anything transfers. Staging a rebuild that fails is
 			// the case where the device loses a driver it has today, so the operator
 			// decides rather than finding out after the reboot.
-			pf := warnDriverAddonsBeforeUpdate(ctx, conn, versionResp.GetDeviceType(), targetVersion, driversDir, prNumber, !noDrivers)
+			pf := warnDriverAddonsBeforeUpdate(ctx, conn, versionResp.GetDeviceType(), targetVersion, driversDir, driverPR, !noDrivers)
 			if !noDrivers && pf.blocking() {
-				if err := confirmDriverPreflight(pf); err != nil {
+				if err := confirmDriverPreflight(pf, isInteractiveTerminal()); err != nil {
 					return err
 				}
 			}
@@ -594,7 +599,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 	cmd.Flags().StringVar(&driversDir, "drivers-dir", "",
 		"Stage driver add-ons for the target kernel from local .raw files in this directory, instead of the registry (for networks with no internet access)")
 	cmd.Flags().BoolVar(&noDrivers, "no-drivers", false,
-		"Update even though driver add-ons will not be staged for the target kernel; skips staging and the confirmation")
+		"Update even if driver add-ons cannot be staged for the target kernel; skips this command's staging and its confirmation")
 	cmd.Flags().IntVar(&prNumber, "pr", 0, "OTA-update to the image built by wendyos-builder PR #N (debug build; mutually exclusive with a positional artifact path and --artifact-url)")
 
 	return cmd
