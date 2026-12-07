@@ -278,6 +278,62 @@ import Testing
                 ).samples.count == 30
             )
 
+            let verified = try Self.invoke(
+                executable,
+                arguments: [
+                    "go2-recording-archive", "verify-prepared",
+                    "--archive", output.appendingPathComponent("corpus").path,
+                    "--plan", output.appendingPathComponent("plan.json").path,
+                    "--provenance", output.appendingPathComponent("provenance").path,
+                    "--manifest", output.appendingPathComponent("replay.json").path,
+                    "--confirm-robot-serial", fixture.serial,
+                ]
+            )
+            #expect(verified.status == 0)
+            let verifiedObject = try #require(
+                JSONSerialization.jsonObject(with: Data(verified.stdout.utf8)) as? [String: Any]
+            )
+            let verifiedManifest = try #require(verifiedObject["manifest"] as? [String: Any])
+            let verifiedDigest = try #require(
+                verifiedObject["replay_manifest_sha256"] as? String
+            )
+            #expect(
+                verifiedManifest["recording_sha256"] as? String
+                    == manifestObject["recording_sha256"] as? String
+            )
+
+            let repeatedVerification = try Self.invoke(
+                executable,
+                arguments: [
+                    "go2-recording-archive", "verify-prepared",
+                    "--archive", output.appendingPathComponent("corpus").path,
+                    "--plan", output.appendingPathComponent("plan.json").path,
+                    "--provenance", output.appendingPathComponent("provenance").path,
+                    "--manifest", output.appendingPathComponent("replay.json").path,
+                    "--confirm-robot-serial", fixture.serial,
+                    "--expected-manifest-sha256", verifiedDigest,
+                ]
+            )
+            #expect(repeatedVerification.status == 0)
+
+            let changedManifest = output.appendingPathComponent("replay.json")
+            var changedBytes = try Data(contentsOf: changedManifest)
+            changedBytes.append(0x20)
+            try changedBytes.write(to: changedManifest)
+            let changedVerification = try Self.invoke(
+                executable,
+                arguments: [
+                    "go2-recording-archive", "verify-prepared",
+                    "--archive", output.appendingPathComponent("corpus").path,
+                    "--plan", output.appendingPathComponent("plan.json").path,
+                    "--provenance", output.appendingPathComponent("provenance").path,
+                    "--manifest", changedManifest.path,
+                    "--confirm-robot-serial", fixture.serial,
+                    "--expected-manifest-sha256", verifiedDigest,
+                ]
+            )
+            #expect(changedVerification.status != 0)
+
             let repeated = try Self.invoke(executable, arguments: arguments)
             #expect(repeated.status != 0)
         }

@@ -304,6 +304,31 @@ struct Go2RecordingArchiveContract {
         return try decoder.decode(Manifest.self, from: bytes)
     }
 
+    static func verifyPreparedReplay(
+        archive: URL,
+        plan: URL,
+        provenance: URL,
+        replayManifest: URL,
+        confirmedSerial: String,
+        expectedManifestSHA256: String?
+    ) throws -> (manifest: Manifest, manifestSHA256: String) {
+        let manifest = try validate(
+            archive: archive,
+            plan: plan,
+            provenance: provenance,
+            confirmedSerial: confirmedSerial
+        )
+        guard try readManifest(replayManifest) == manifest else {
+            throw Failure.invalid("prepared replay manifest changed")
+        }
+        let bytes = try regular(replayManifest, maximum: maximumDocumentBytes)
+        let digest = try sha256(bytes)
+        if let expectedManifestSHA256, expectedManifestSHA256 != digest {
+            throw Failure.invalid("replay manifest changed after admission")
+        }
+        return (manifest, digest)
+    }
+
     static func sha256(_ data: Data) throws -> String {
         #if canImport(Crypto)
             return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()

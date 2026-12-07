@@ -7,9 +7,56 @@ struct Go2RecordedArchiveCommand: ParsableCommand {
         abstract: "Validate and stage an archived Go2 camera recording.",
         subcommands: [
             Go2RecordedArchiveValidate.self, Go2RecordedArchiveManifest.self,
-            Go2RecordedArchivePrepare.self,
+            Go2RecordedArchivePrepare.self, Go2RecordedArchiveVerifyPrepared.self,
         ]
     )
+}
+
+struct Go2RecordedArchiveVerifyPrepared: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "verify-prepared",
+        abstract: "Revalidate a prepared Go2 replay and its sealed manifest."
+    )
+
+    @Option(name: .long) var archive: String
+    @Option(name: .long) var plan: String
+    @Option(name: .long) var provenance: String
+    @Option(name: .long) var manifest: String
+    @Option(name: .long, help: "Exact robot serial confirmed by the operator.")
+    var confirmRobotSerial: String
+    @Option(name: .long, help: "Digest recorded at the first verification.")
+    var expectedManifestSHA256: String?
+
+    func run() throws {
+        let result = try Go2RecordingArchiveContract.verifyPreparedReplay(
+            archive: URL(fileURLWithPath: archive, isDirectory: true),
+            plan: URL(fileURLWithPath: plan),
+            provenance: URL(fileURLWithPath: provenance, isDirectory: true),
+            replayManifest: URL(fileURLWithPath: manifest),
+            confirmedSerial: confirmRobotSerial,
+            expectedManifestSHA256: expectedManifestSHA256
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        var data = try encoder.encode(
+            Go2PreparedReplayEvidence(
+                manifest: result.manifest,
+                manifestSHA256: result.manifestSHA256
+            )
+        )
+        data.append(0x0a)
+        FileHandle.standardOutput.write(data)
+    }
+}
+
+struct Go2PreparedReplayEvidence: Codable, Equatable {
+    let manifest: Go2RecordingArchiveContract.Manifest
+    let manifestSHA256: String
+
+    private enum CodingKeys: String, CodingKey {
+        case manifest
+        case manifestSHA256 = "replay_manifest_sha256"
+    }
 }
 
 struct Go2RecordedArchiveManifest: ParsableCommand {

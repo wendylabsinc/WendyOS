@@ -58,12 +58,20 @@ def swift_cli_path(require_process_runner=False):
             raise ValueError('Swift package did not produce its sibling wendy-e2e-process')
     return SWIFT_CLI
 
-def swift_archive(arguments, timeout=120):
-    result = subprocess.run([str(swift_cli_path()), 'go2-recording-archive', *map(str, arguments)],
-                            cwd=ROOT, check=False, capture_output=True, text=True, timeout=timeout)
+def swift_verify_prepared(prepared, confirm_serial, expected_manifest_hash=None):
+    arguments = [
+        str(swift_cli_path()), 'go2-recording-archive', 'verify-prepared',
+        '--archive', str(prepared / 'corpus'), '--plan', str(prepared / 'plan.json'),
+        '--provenance', str(prepared / 'provenance'), '--manifest', str(prepared / 'replay.json'),
+        '--confirm-robot-serial', confirm_serial,
+    ]
+    if expected_manifest_hash is not None:
+        arguments.extend(['--expected-manifest-sha256', expected_manifest_hash])
+    result = subprocess.run(arguments, cwd=ROOT, check=False, capture_output=True,
+                            text=True, timeout=120)
     if result.returncode:
-        raise ValueError('Swift archive validation failed: '+result.stderr.strip())
-    return result.stdout
+        raise ValueError('Swift prepared replay verification failed: '+result.stderr.strip())
+    return json.loads(result.stdout)
 
 def swift_replay_result(name, exit_code, log, manifest_hash, expected_error=None):
     arguments = [
@@ -81,37 +89,17 @@ def swift_replay_result(name, exit_code, log, manifest_hash, expected_error=None
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
-def regular(path, maximum):
-    path = Path(path)
-    if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= maximum:
-        raise ValueError('need bounded regular non-symlink file: '+str(path))
-    return path.read_bytes()
-
-
 def execute(args):
     prepared = args.prepared.resolve(strict=True)
-    validation = swift_archive([
-        'validate', '--archive', prepared / 'corpus', '--plan', prepared / 'plan.json',
-        '--provenance', prepared / 'provenance', '--confirm-robot-serial', args.confirm_robot_serial,
-    ])
-    manifest = json.loads(validation)
-    recorded_manifest = json.loads(swift_archive(['manifest', '--path', prepared / 'replay.json']))
-    if recorded_manifest != manifest:
-        raise ValueError('prepared replay manifest changed')
+    prepared_evidence = swift_verify_prepared(prepared, args.confirm_robot_serial)
+    manifest = prepared_evidence['manifest']
     if os.geteuid() == 0:
         raise ValueError('run coordinator as the ordinary VM user; only private kernel execution uses sudo')
     for tool in ['sudo','go','python3','unshare','containerd','ctr','runc','busybox','ldd','gst-launch-1.0','gst-inspect-1.0']:
         if not shutil.which(tool):raise ValueError('missing prerequisite: '+tool)
-    expected_manifest_hash=sha((prepared/'replay.json').read_bytes())
+    expected_manifest_hash=prepared_evidence['replay_manifest_sha256']
     def verify_prepared():
-        if sha(regular(prepared/'replay.json',2*1024*1024))!=expected_manifest_hash:
-            raise ValueError('replay manifest changed after admission')
-        observed=json.loads(swift_archive([
-            'validate', '--archive', prepared/'corpus', '--plan', prepared/'plan.json',
-            '--provenance', prepared/'provenance', '--confirm-robot-serial', args.confirm_robot_serial,
-        ]))
-        if observed!=manifest:
-            raise ValueError('prepared archive/provenance changed after admission')
+        swift_verify_prepared(prepared, args.confirm_robot_serial, expected_manifest_hash)
     output = prepared / ('run-'+uuid.uuid4().hex)
     output.mkdir(mode=0o700)
     env = dict(os.environ, WENDY_GO2_VM_BOOT_ID=args.confirm_vm_boot_id or '',
