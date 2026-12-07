@@ -79,7 +79,6 @@ enum Go2ReplayBuild {
     static let sourcePaths = [
         ".github/scripts/test-go2-h264-loopback.sh",
         ".github/scripts/run-go2-recorded-kernel.sh",
-        ".github/scripts/go2_record_cdr_test.py",
         "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SwiftE2ETestingCLI.swift",
         "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2OwnedCommand.swift",
         "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordedReplaySupervisorCommand.swift",
@@ -92,6 +91,7 @@ enum Go2ReplayBuild {
         "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordedReplayRunCommand.swift",
         "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayRecoveryCommand.swift",
         "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2OwnedCommandTests.swift",
+        "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2RawCDRRecorderTests.swift",
         "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayMutationsTests.swift",
         "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayPreflightTests.swift",
         "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayCaseTests.swift",
