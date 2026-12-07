@@ -189,6 +189,7 @@ struct AppsAuthStatusFixtureTests {
     /** A real CLI blocked in config ReadFile is bounded; the session remains usable. */
     @Test
     func `bounds a real config FIFO and keeps the session usable`() async throws {
+        let recorder = try WendyE2ERecorder(filePath: #filePath, function: #function, line: #line)
         try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
             _ = try await cli.run(executable: "/bin/pwd", arguments: [], timeoutSeconds: 5)
             let directory = try AppsFixtureFiles.withRoot(cli) { files in
@@ -200,14 +201,36 @@ struct AppsAuthStatusFixtureTests {
             try (await cli.run(executable: "/usr/bin/mkfifo", arguments: [fifo], timeoutSeconds: 5))
                 .requireSuccess()
             defer { try? FileManager.default.removeItem(atPath: fifo) }
-            let overrides = ["WENDY_CONFIG_DIR": directory]
-            let before = try await Self.shellStatus(cli, overrides: overrides, timeoutSeconds: 1)
-            let start = ContinuousClock.now
-            let result = try await AppsAuthStatusFixture.request(
+            // SIGKILL cannot flush Go counters. Keep both real terminated CLI
+            // receipts outside the measured interval, never erase or synthesize
+            // counters, and retain the ordinary measured follow-up below.
+            let timeoutRoot = recorder.goCoverageDirectoryPath.map {
+                URL(fileURLWithPath: $0).deletingLastPathComponent()
+                    .appendingPathComponent("expected-timeouts", isDirectory: true)
+            }
+            let shellStart = Date()
+            let before = try await Self.shellStatus(
                 cli,
-                environmentOverrides: overrides,
+                overrides: Self.timeoutOverrides(
+                    timeoutRoot,
+                    name: "shell",
+                    configDirectory: directory
+                ),
                 timeoutSeconds: 1
             )
+            let shellEnd = Date()
+            let start = ContinuousClock.now
+            let nativeStart = Date()
+            let result = try await AppsAuthStatusFixture.request(
+                cli,
+                environmentOverrides: Self.timeoutOverrides(
+                    timeoutRoot,
+                    name: "native",
+                    configDirectory: directory
+                ),
+                timeoutSeconds: 1
+            )
+            let nativeEnd = Date()
             let elapsed = start.duration(to: .now)
             try Self.samePrivateResult(result, before)
             #expect(result.timedOut && result.status.exitCode == 124)
@@ -215,20 +238,131 @@ struct AppsAuthStatusFixtureTests {
             #expect(
                 result.stdout.isEmpty && result.stderr == "E2E command timed out after 1 seconds\n"
             )
-            if let pid = result.processID {
-                let absent = try await cli.run(
-                    executable: "/bin/kill",
-                    arguments: ["-0", pid],
-                    timeoutSeconds: 5
-                )
-                #expect(absent.status.isFailure)
-            } else {
-                throw ControlFailure.status
+            var evidence: [[String: Any]] = []
+            for (name, output, began, ended) in [
+                ("shell", before, shellStart, shellEnd),
+                ("native", result, nativeStart, nativeEnd),
+            ] {
+                if let receipt = try await Self.timeoutEvidence(
+                    cli,
+                    root: timeoutRoot,
+                    name: name,
+                    output: output,
+                    began: began,
+                    ended: ended
+                ) {
+                    evidence.append(receipt)
+                }
             }
+            try FileManager.default.removeItem(atPath: fifo)
+            #expect(!FileManager.default.fileExists(atPath: fifo))
             let next = try await AppsAuthStatusFixture.read(cli)
             let status = try JSONDecoder().decode(Status.self, from: Data(next.stdout.utf8))
             #expect(!status.loggedIn && status.sessions.isEmpty)
+            if let timeoutRoot, let measured = recorder.goCoverageDirectoryPath {
+                let measuredCount = try WendyE2ECoverage.checkCLICounters(
+                    URL(fileURLWithPath: measured)
+                )
+                try #require(measuredCount == 1)
+                let manifest: [String: Any] = [
+                    "executedCLIInvocations": 3, "terminatedUnmeasuredCLIInvocations": 2,
+                    "measuredCLIInvocations": 1, "timeouts": evidence,
+                    "fifoRemoved": true,
+                    "sessionReusable": true,
+                ]
+                try JSONSerialization.data(
+                    withJSONObject: manifest,
+                    options: [.sortedKeys, .prettyPrinted]
+                )
+                .write(to: timeoutRoot.appendingPathComponent("summary.json"), options: .atomic)
+            }
         }
+    }
+
+    private static func timeoutOverrides(
+        _ root: URL?,
+        name: String,
+        configDirectory: String
+    ) throws -> [String: String] {
+        var values = ["WENDY_CONFIG_DIR": configDirectory]
+        if let root {
+            let path = root.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(
+                at: path,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            guard try FileManager.default.contentsOfDirectory(atPath: path.path).isEmpty else {
+                throw ControlFailure.status
+            }
+            values["GOCOVERDIR"] = path.path
+        }
+        return values
+    }
+
+    private static func timeoutEvidence(
+        _ cli: WendyE2ESession,
+        root: URL?,
+        name: String,
+        output: WendyE2EShellResult,
+        began: Date,
+        ended: Date
+    ) async throws -> [String: Any]? {
+        guard output.timedOut, output.status.exitCode == 124, let leader = output.processID else {
+            throw ControlFailure.status
+        }
+        var receipt: (name: String, pid: String)?
+        if let root {
+            receipt = try onlyCLIStart(
+                root.appendingPathComponent(name),
+                began: began,
+                ended: ended
+            )
+        }
+        for pid in Set([leader, receipt?.pid].compactMap { $0 }) {
+            let absent = try await cli.run(
+                executable: "/bin/kill",
+                arguments: ["-0", pid],
+                timeoutSeconds: 5
+            )
+            try #require(absent.status.isFailure)
+        }
+        guard let receipt else { return nil }
+        return [
+            "directory": name, "startReceipt": receipt.name,
+            "cliPID": receipt.pid, "supervisorPID": leader,
+            "exitCode": 124, "timedOut": true, "processAbsent": true,
+            "status": "terminated-unmeasured",
+        ]
+    }
+
+    /// One actual start, inside this command's wall-clock bounds, with no flush.
+    /// Lost/extra starts or an unexpectedly completed invocation remain failures.
+    private static func onlyCLIStart(
+        _ directory: URL,
+        began: Date,
+        ended: Date
+    ) throws -> (name: String, pid: String) {
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        let starts = files.filter { $0.hasPrefix("invocation.") }
+        guard starts.count == 1, !files.contains(where: { $0.hasPrefix("covcounters.") }) else {
+            throw ControlFailure.status
+        }
+        let name = starts[0]
+        let fields = name.split(separator: ".")
+        guard fields.count == 3, let pid = Int32(fields[1]), pid > 0,
+            let timestamp = Int64(fields[2]), timestamp > 0
+        else { throw ControlFailure.status }
+        let instant = Double(timestamp) / 1_000_000_000
+        guard instant >= began.timeIntervalSince1970, instant <= ended.timeIntervalSince1970 else {
+            throw ControlFailure.status
+        }
+        let receipt = directory.appendingPathComponent(name)
+        let attributes = try FileManager.default.attributesOfItem(atPath: receipt.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+            (attributes[.size] as? NSNumber)?.int64Value == 0
+        else { throw ControlFailure.status }
+        return (name, String(pid))
     }
 
     private static func shellStatus(
