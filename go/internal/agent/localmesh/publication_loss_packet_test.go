@@ -248,11 +248,14 @@ func TestPublicationLossDiamondRecoversWithCurrentLeaf(t *testing.T) {
 	mu.Unlock()
 	deadline := started.Add(netgossip.IdleTimeout + 12*time.Second)
 	recovered := func() bool {
+		// A neighbour's Babel seqno request can make the publisher re-sign
+		// during the loss window. The receiver must then hold that exact
+		// current envelope, still supplied only by the alternate.
+		expected := localmesh.PublicationLossAcceptedDigest(a.node, principal)
 		mu.Lock()
-		expected := digest
-		supplied := alternateData[digest] > 0
+		supplied := alternateData[string(expected)] > 0
 		mu.Unlock()
-		return supplied && bytes.Equal(localmesh.PublicationLossAcceptedDigest(d.node, principal), []byte(expected)) && waitAccepted(rotated.Certificate.Certificate[0])
+		return supplied && len(expected) != 0 && bytes.Equal(localmesh.PublicationLossAcceptedDigest(d.node, principal), expected) && waitAccepted(rotated.Certificate.Certificate[0])
 	}
 	for !recovered() {
 		if time.Now().After(deadline) {
