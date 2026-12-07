@@ -4,7 +4,6 @@
 No VM creation, module installation/loading, host service changes or robot access.
 """
 import argparse
-import hashlib
 import importlib.util
 import json
 import os
@@ -13,8 +12,6 @@ import shutil
 import signal
 import stat
 import subprocess
-import sys
-import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -86,8 +83,16 @@ def swift_replay_result(name, exit_code, log, manifest_hash, expected_error=None
     if result.returncode:
         raise ValueError('Swift replay result validation failed: '+result.stderr.strip())
 
-def sha(raw):
-    return hashlib.sha256(raw).hexdigest()
+def swift_replay_build(cli, output, env):
+    log = output / 'build-inputs.log'
+    with log.open('xb') as stream:
+        code = GUARDIAN.run(
+            [str(cli), 'go2-replay-build', '--repository', str(ROOT), '--output', str(output)],
+            3200, cwd=ROOT, env=env, stdout=stream, stderr=stream
+        )
+    if code:
+        raise ValueError(f'Swift Go2 replay input build failed({code}): {log}')
+    return json.loads(log.read_text())
 
 def execute(args):
     prepared = args.prepared.resolve(strict=True)
@@ -133,57 +138,11 @@ def execute(args):
         if not stat.S_ISCHR(Path('/dev/v4l2loopback').lstat().st_mode):raise ValueError('loopback control is not an existing character device')
         if Path('/sys/module/v4l2loopback/version').read_text().strip()!='0.15.4':raise ValueError('already installed loopback0.15.4 is required; no module change is authorized')
         for element in ['h264parse','avdec_h264','videoconvert','fdsrc','fdsink']:command(['gst-inspect-1.0',element])
-        _, clean_log=command(['git','status','--porcelain','--untracked-files=all'])
-        if clean_log.read_text().strip():raise ValueError('replay requires a clean reviewed checkout; keep archives/output outside Git')
-        _, source_log=command(['git','rev-parse','HEAD'])
-        evidence['replay_source_commit']=source_log.read_text().strip()
-        for name,package in [('capture','services'),('normal','containerd')]:
-            command(['env','CGO_ENABLED=0','go','test','-tags','regression_go2_h264','-c','./go/internal/agent/'+package,'-o',str(output/(name+'.test'))],600)
-        mutation_command = subprocess.run(
-            [
-                str(admission_cli), 'go2-replay-mutations', '--repository', str(ROOT),
-                '--output', str(output),
-            ],
-            cwd=ROOT, env=env, check=False, capture_output=True, text=True, timeout=120
-        )
-        if mutation_command.returncode:
-            raise ValueError('Swift mutation preparation failed: '+mutation_command.stderr.strip())
-        mutations=json.loads(mutation_command.stdout)
-        for mutation in mutations:
-            name=mutation['name']
-            overlay=output/(name+'.json')
-            command(['env','CGO_ENABLED=0','go','test','-tags','regression_go2_h264','-overlay',str(overlay),'-c','./go/internal/agent/containerd','-o',str(output/(name+'.test'))],600)
-        evidence['binary_sha256']={path.name:sha(path.read_bytes()) for path in output.glob('*.test')}
-        source_files = [
-            '.github/scripts/test-go2-recorded-replay.py',
-            '.github/scripts/test-go2-h264-loopback.sh',
-            '.github/scripts/run-go2-recorded-kernel.sh',
-            '.github/scripts/run-owned-media-test.py',
-            '.github/scripts/go2_record_cdr_test.py',
-            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/SwiftE2ETestingCLI.swift',
-            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2OwnedCommand.swift',
-            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayMutationsCommand.swift',
-            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayResultCommand.swift',
-            'swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2OwnedCommandTests.swift',
-            'swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayMutationsTests.swift',
-            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordingArchiveCommand.swift',
-            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordingArchiveContract.swift',
-            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2CameraRehearsalPlan.swift',
-            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayAdmission.swift',
-            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayAdmissionCommand.swift',
-            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayCameraCleanup.swift',
-            'swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2CameraCleanupCommand.swift',
-            'swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayAdmissionTests.swift',
-            'swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2CameraCleanupTests.swift',
-            'go/internal/testfixture/go2video/admission.go',
-            'go/internal/testfixture/go2video/recorded.go',
-            'go/internal/agent/containerd/go2_h264_loopback_linux_test.go',
-            'go/internal/agent/services/go2_h264_capture_linux_test.go',
-        ]
-        source_files.extend(
-            path for mutation in mutations for path in mutation['source_paths']
-        )
-        evidence['source_hashes']={path:sha((ROOT/path).read_bytes()) for path in source_files}
+        build_evidence=swift_replay_build(admission_cli, output, env)
+        evidence['replay_source_commit']=build_evidence['replay_source_commit']
+        evidence['binary_sha256']=build_evidence['binary_sha256']
+        evidence['source_hashes']=build_evidence['source_hashes']
+        mutations=build_evidence['mutations']
         host_pid_namespace=os.readlink('/proc/self/ns/pid')
         for replay_case in [{'name':'normal'},*mutations]:
             name=replay_case['name']
