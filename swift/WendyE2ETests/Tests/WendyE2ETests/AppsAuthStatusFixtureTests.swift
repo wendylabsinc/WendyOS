@@ -263,10 +263,11 @@ struct AppsAuthStatusFixtureTests {
                 let measuredCount = try WendyE2ECoverage.checkCLICounters(
                     URL(fileURLWithPath: measured)
                 )
-                try #require(measuredCount == 1)
+                try #require(evidence.count == 2 && measuredCount == 1)
                 let manifest: [String: Any] = [
-                    "executedCLIInvocations": 3, "terminatedUnmeasuredCLIInvocations": 2,
-                    "measuredCLIInvocations": 1, "timeouts": evidence,
+                    "executedCLIInvocations": evidence.count + measuredCount,
+                    "terminatedUnmeasuredCLIInvocations": evidence.count,
+                    "measuredCLIInvocations": measuredCount, "timeouts": evidence,
                     "fifoRemoved": true,
                     "sessionReusable": true,
                 ]
