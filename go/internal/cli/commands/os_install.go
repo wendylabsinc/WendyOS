@@ -258,7 +258,7 @@ or --no-wifi, pick the target with flags, and pass --force to skip confirmations
 			if prepared != nil {
 				versionFlag = prepared.version
 			}
-			if err := runOSInstall(ctx, nightly, deviceType, versionFlag, driveFlag, force, yesOverwriteInternal, noBmap, rootfsOnly, rootfsOnlyExplicit, storageOverride, opts, deviceName, &preOpts, prNumber, agent, buildAttrs); err != nil {
+			if err := runOSInstall(ctx, cmd, nightly, deviceType, versionFlag, driveFlag, force, yesOverwriteInternal, noBmap, rootfsOnly, rootfsOnlyExplicit, storageOverride, opts, deviceName, &preOpts, prNumber, agent, buildAttrs); err != nil {
 				return err
 			}
 			if err := prepared.installAfterBoot(cmd.Context(), deviceName); err != nil {
@@ -540,7 +540,7 @@ func pickWendyLiteBoard(ctx context.Context, target string, nightly bool) (strin
 	return pickFromItems("Select your board model", items)
 }
 
-func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion, flagDrive string, force bool, yesOverwriteInternal bool, noBmap, rootfsOnly, rootfsOnlyExplicit bool, storageOverride string, wifi wifiCLIOptions, deviceName string, preOpts *preEnrollOptions, prNumber int, agent *localInstallAgent, buildAttrs map[string]string) (retErr error) {
+func runOSInstall(ctx context.Context, cmd *cobra.Command, nightly bool, flagDeviceType, flagVersion, flagDrive string, force bool, yesOverwriteInternal bool, noBmap, rootfsOnly, rootfsOnlyExplicit bool, storageOverride string, wifi wifiCLIOptions, deviceName string, preOpts *preEnrollOptions, prNumber int, agent *localInstallAgent, buildAttrs map[string]string) (retErr error) {
 	ctx, finish := startActivationOperation(ctx, "install", "wendy install")
 	defer func() { finish(retErr) }()
 	// The Wendy Lite build clones its sources: no manifest is fetched.
@@ -761,6 +761,9 @@ func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion
 	}
 
 	if o, ok := liteBuildOptionsFor(selected, liteOpts); ok {
+		if err := checkLiteBuildFlags(cmd, liteBuildDeviceType, false, len(buildAttrs) > 0); err != nil {
+			return err
+		}
 		if err := refuseClose(*preOpts, "Wendy Lite"); err != nil {
 			return err
 		}
