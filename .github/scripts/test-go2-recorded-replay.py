@@ -96,6 +96,17 @@ def swift_replay_preflight(cli, phase, output, env):
     arguments = [str(cli), 'go2-replay-preflight', '--phase', phase]
     if output is not None:
         arguments.extend(['--output', str(output)])
+    if phase == 'media':
+        if output is None:
+            raise ValueError('media replay preflight requires an output directory')
+        log = output / 'media-preflight.log'
+        with log.open('xb') as stream:
+            code = GUARDIAN.run(
+                arguments, 720, cwd=ROOT, env=env, stdout=stream, stderr=stream
+            )
+        if code:
+            raise ValueError(f'Swift Go2 replay preflight failed({code}): {log}')
+        return
     result = subprocess.run(
         arguments,
         cwd=ROOT, env=env, check=False, capture_output=True, text=True, timeout=90
