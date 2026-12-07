@@ -2,6 +2,7 @@
     import Foundation
     import Testing
     import WendyE2ETesting
+    import WendyE2EWorkspace
 
     @Suite struct HTTPAppVersionControlTests {
         @Test(
