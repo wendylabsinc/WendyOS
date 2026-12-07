@@ -39,30 +39,8 @@ grep -q '^--- PASS: TestGo2ResolutionH264DecodesGeneratedPixels ' "$output/gener
 grep -q '^--- PASS: TestRecordedGo2ReplayDecodesInterFrames ' "$output/generated.log"
 CGO_ENABLED=0 go test -tags regression_go2_h264 -c ./go/internal/agent/services -o "$output/capture.test"
 CGO_ENABLED=0 go test -tags regression_go2_h264 -c ./go/internal/agent/containerd -o "$output/normal.test"
-python3 - "$output" <<'PY'
-import json
-from pathlib import Path
-import sys
-out=Path(sys.argv[1])
-for name,path,before,after in [
- ('old-cdr','go/internal/agent/ros2camera/frame.go','return decodeGo2Frame(payload)', 'data, width, height, err := decodeGo2FrontVideo(payload)\n\t\treturn Frame{Data: data, Width: width, Height: height, Codec: CodecMJPEG}, err'),
- ('wrong-format','go/internal/agent/ros2camera/writer_linux.go','return v4l2PixFmtH264, nil','return v4l2PixFmtMJPEG, nil'),
- ('empty-camera-label','go/internal/shared/appconfig/annotation.go','value = "enabled=true"','value = ""')]:
- source=Path(path).resolve();original=source.read_text()
- if original.count(before)!=1:raise SystemExit('mutation site changed: '+name)
- replacement=out/(name+'.go');replacement.write_text(original.replace(before,after))
- replacements={str(source):str(replacement)}
- if name=='empty-camera-label':
-  # The stack also retains a defensive marker at container-label persistence.
-  # Reproduce the historical empty persisted value through both layers.
-  helper=Path('go/internal/agent/containerd/helpers.go').resolve()
-  original_helper=helper.read_text()
-  if original_helper.count('v = "present=true"')!=1:raise SystemExit('container marker site changed')
-  changed_helper=out/'empty-camera-label-helpers.go'
-  changed_helper.write_text(original_helper.replace('v = "present=true"','v = ""'))
-  replacements[str(helper)]=str(changed_helper)
- (out/(name+'.json')).write_text(json.dumps({'Replace':replacements}))
-PY
+"$swift_cli" go2-replay-mutations --repository "$PWD" --output "$output" \
+  > "$output/mutations.json"
 if python3 .github/scripts/run-owned-media-test.py --timeout 180 -- \
   go test -race -overlay "$output/old-cdr.json" ./go/internal/agent/ros2camera -run '^Test(Go2ResolutionH264DecodesGeneratedPixels|RecordedGo2ReplayDecodesInterFrames)$' -v -count=1 > "$output/old-cdr.log" 2>&1; then
   cat "$output/old-cdr.log"; echo 'Old CDR decoder unexpectedly passed' >&2; exit 1
