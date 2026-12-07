@@ -117,10 +117,8 @@ func Start(ctx context.Context, containerdAddr, listenAddr string, logger *zap.L
 	for _, option := range options {
 		option(&config)
 	}
-	if config.keys != nil && tlsConfig == nil {
-		client.Close()
-		return nil, errors.New("Closed-device registry requires a trusted-key TLS configuration")
-	}
+	// A Closed device without a TLS config (its TLS identity failed) serves
+	// plain HTTP, which trustedKeyMiddleware admits only for keyless apps.
 	reg.deliverySource = config.source
 	var backend ociregistry.Interface = safeDeleteRegistry{
 		Interface: reg,

@@ -1673,11 +1673,15 @@ func main() {
 			startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM), nil)
 		case closedAccess:
 			// Trusted uploads keep their role even when keyless HTTP is enabled.
-			if cfg, err := mtls.NewTrustedKeyTLSConfig(closedCertPEM, closedKeyPEM, accessKeys, trustedkeys.RoleOperator); err != nil {
+			cfg, err := mtls.NewTrustedKeyTLSConfig(closedCertPEM, closedKeyPEM, accessKeys, trustedkeys.RoleOperator)
+			if err != nil {
 				logger.Error("Failed to build the closed-device registry TLS config", zap.Error(err))
-			} else {
-				startRegistry(cfg, accessKeys)
+				if !accessKeys.KeylessApps() {
+					break
+				}
+				cfg = nil // keyless pushes still work over plain HTTP
 			}
+			startRegistry(cfg, accessKeys)
 		default:
 			// Open device.
 			startRegistry(nil, nil)
