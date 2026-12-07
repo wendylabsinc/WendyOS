@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net"
 	"os"
@@ -28,8 +29,9 @@ import (
 // These tests run the whole path with the real pieces: a simulated SensorLink
 // board that offers only a temperature channel, the agent's supervisor and
 // bridge, and a ROS 2 node subscribed with rclpy. They need a ROS 2 install,
-// so they run through `swift-e2e-testing ros2-interop` and are
-// skipped elsewhere.
+// so they run through `swift-e2e-testing ros2-interop` and are skipped
+// elsewhere. Swift owns the acceptance assertions over observations emitted
+// by these fixtures.
 
 type tcpDialer struct{}
 
@@ -197,120 +199,44 @@ func pairedSensorReachesROS2Node(t *testing.T, subscriber, rmw string, domain in
 			records = append(records, r)
 		}
 	}
+	subscriberError := ""
+	if err := scanner.Err(); err != nil {
+		subscriberError = err.Error()
+	}
 	if err := cmd.Wait(); err != nil {
-		t.Fatalf("ROS 2 node did not receive %d temperature messages: %v (%d records)", count, err, len(records))
-	}
-
-	seen := map[float64]bool{}
-	var messages int
-	var graph *record
-	var stamps []time.Time
-	var timings []*record
-	for i := range records {
-		r := &records[i]
-		if r.Graph != nil {
-			graph = r
-			continue
+		if subscriberError != "" {
+			subscriberError += "; "
 		}
-		if r.Timing != nil {
-			timings = append(timings, r)
-			continue
-		}
-		stamps = append(stamps, time.Unix(r.Sec, r.Nanosec))
-		messages++
-		value := *r.Temperature
-		if value != 20.5 && value != 21 && value != 21.5 {
-			t.Fatalf("message %d carries %v °C, which the board never sent", messages, value)
-		}
-		seen[value] = true
-		if r.FrameID != "sensorlink/porch_board" {
-			t.Fatalf("message %d has frame %q", messages, r.FrameID)
-		}
+		subscriberError += err.Error()
 	}
-	if messages < count || len(seen) != 3 {
-		t.Fatalf("received %d messages covering %v, want at least %d covering all three readings", messages, seen, count)
+	observation := struct {
+		SchemaVersion       int      `json:"schema_version"`
+		ObservedAt          int64    `json:"observed_at_unix_nanos"`
+		Scenario            string   `json:"scenario"`
+		RMW                 string   `json:"rmw"`
+		Isolated            bool     `json:"isolated"`
+		ExpectedSamples     int      `json:"expected_samples"`
+		Topic               string   `json:"topic"`
+		SubscriberSucceeded bool     `json:"subscriber_succeeded"`
+		SubscriberError     string   `json:"subscriber_error,omitempty"`
+		SupervisorConnected bool     `json:"supervisor_connected"`
+		Records             []record `json:"records"`
+	}{
+		SchemaVersion:       1,
+		ObservedAt:          time.Now().UnixNano(),
+		Scenario:            "paired-temperature",
+		RMW:                 rmw,
+		Isolated:            isolated,
+		ExpectedSamples:     count,
+		Topic:               topic,
+		SubscriberSucceeded: subscriberError == "",
+		SubscriberError:     subscriberError,
+		SupervisorConnected: supervisor.IsPairingConnected(pairing),
+		Records:             records,
 	}
-
-	// The readings carry the time the board took them, moved to this device's
-	// clock: close to now although the board's clock counts from its boot, in
-	// order, and 20 ms apart as the board took them, not as they arrived. A
-	// stamp is a wall-clock time, so the spacing is the board's to well under
-	// a microsecond rather than to the nanosecond. The offset between the
-	// clocks still settles now and then, which shows as one gap further off.
-	spaced := 0
-	for i := 1; i < len(stamps); i++ {
-		gap := stamps[i].Sub(stamps[i-1])
-		if gap <= 0 || gap > 200*time.Millisecond {
-			t.Fatalf("reading %d is stamped %s after the one before it", i, gap)
-		}
-		if off := gap - 20*time.Millisecond; off > -time.Microsecond && off < time.Microsecond {
-			spaced++
-		}
+	encoded, err := json.Marshal(observation)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if spaced < (len(stamps)-1)*2/3 {
-		t.Fatalf("%d of %d readings are stamped 20ms after the one before; stamps: %v", spaced, len(stamps)-1, stamps)
-	}
-	if age := time.Since(stamps[len(stamps)-1]); age < -time.Second || age > 30*time.Second {
-		t.Fatalf("the last reading is stamped %s ago", age)
-	}
-
-	// The timing topic says how each of those times is known.
-	if len(timings) < count {
-		t.Fatalf("received %d timing messages, want at least %d", len(timings), count)
-	}
-	readingAt := map[time.Time]bool{}
-	for _, stamp := range stamps {
-		readingAt[stamp] = true
-	}
-	matched := 0
-	for i, r := range timings {
-		timing := r.Timing
-		if timing.Statuses != 1 || timing.FrameID != "sensorlink/porch_board" || timing.Name != topic || timing.HardwareID != "asset:7" {
-			t.Fatalf("timing %d names frame %q, topic %q, source %q in %d statuses", i, timing.FrameID, timing.Name, timing.HardwareID, timing.Statuses)
-		}
-		for key, want := range map[string]string{
-			"readings": "1", "sample_period_nanos": "20000000",
-			"native_clock_domain": "SENSORLINK_SOURCE", "native_uncertainty_nanos": "150000",
-			"mapping_segment": "sensorlink-source-1", "confidence": "source_reported",
-		} {
-			if timing.Values[key] != want {
-				t.Fatalf("timing %d: %s = %q, want %q (all: %v)", i, key, timing.Values[key], want, timing.Values)
-			}
-		}
-		// The board's own time for the frame, as it sent it.
-		sequence, _ := strconv.ParseUint(timing.Values["sequence"], 10, 32)
-		if want := strconv.FormatUint((5_000_000+sequence*20_000)*1000, 10); timing.Values["native_timestamp_nanos"] != want {
-			t.Fatalf("timing %d: frame %d has native_timestamp_nanos %q, want %s", i, sequence, timing.Values["native_timestamp_nanos"], want)
-		}
-		// The bound on the stamp is what the board measured plus what moving
-		// its time to this device's clock adds.
-		mapping, err := strconv.ParseUint(timing.Values["mapping_uncertainty_nanos"], 10, 63)
-		if err != nil {
-			t.Fatalf("timing %d: mapping_uncertainty_nanos = %q", i, timing.Values["mapping_uncertainty_nanos"])
-		}
-		if want := strconv.FormatUint(150_000+mapping, 10); timing.Values["timestamp_uncertainty_nanos"] != want {
-			t.Fatalf("timing %d: timestamp_uncertainty_nanos = %q, want %s", i, timing.Values["timestamp_uncertainty_nanos"], want)
-		}
-		// A stamp with a bound is no warning.
-		if timing.Level != 0 || timing.Message == "" {
-			t.Fatalf("timing %d: level %d, message %q", i, timing.Level, timing.Message)
-		}
-		if readingAt[time.Unix(timing.Sec, timing.Nanosec)] {
-			matched++
-		}
-	}
-	// A timing message is stamped like the reading it describes. The two
-	// subscriptions do not start on the same frame, so a few have no partner.
-	if matched < count/2 {
-		t.Fatalf("%d of %d timing messages carry the stamp of a received reading", matched, len(timings))
-	}
-	if graph == nil || graph.Graph.Publishers < 1 || len(graph.Graph.Types) != 1 || graph.Graph.Types[0] != "sensor_msgs/msg/Temperature" {
-		t.Fatalf("the ROS 2 graph reports %+v for the topic, want a publisher of sensor_msgs/msg/Temperature", graph)
-	}
-	if graph.Graph.TimingPublishers < 1 || len(graph.Graph.TimingTypes) != 1 || graph.Graph.TimingTypes[0] != "diagnostic_msgs/msg/DiagnosticArray" {
-		t.Fatalf("the ROS 2 graph reports %+v for the timing topic, want a publisher of diagnostic_msgs/msg/DiagnosticArray", graph.Graph)
-	}
-	if !supervisor.IsPairingConnected(pairing) {
-		t.Fatal("a source that is delivering its sensor is not reported as connected")
-	}
+	fmt.Printf("WENDY_E2E_OBSERVATION:%s\n", encoded)
 }

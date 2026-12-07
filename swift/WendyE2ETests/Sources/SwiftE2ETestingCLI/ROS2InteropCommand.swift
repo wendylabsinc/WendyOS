@@ -152,61 +152,110 @@ struct ROS2InteropTestResult {
         }
     }
 
-    func requireSwiftOwnedObservations(scope: ROS2InteropScope, now: Date = Date()) throws {
-        try ROS2InteropObservationContract.validate(output, scope: scope, now: now)
+    func requireSwiftOwnedObservations(scope: ROS2InteropScope) throws {
+        try ROS2InteropObservationContract.validate(output, scope: scope)
     }
 }
 
 struct ROS2InteropObservation: Decodable {
     let schemaVersion: Int
+    let observedAtUnixNanos: Int64
     let scenario: String
     let rmw: String
+    let isolated: Bool?
+    let expectedSamples: Int?
+    let topic: String?
     let reliability: String?
     let order: String?
     let frameID: String?
     let floor: Double?
     let subscriberSucceeded: Bool
     let subscriberError: String?
+    let supervisorConnected: Bool?
     let records: [Record]
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
+        case observedAtUnixNanos = "observed_at_unix_nanos"
         case scenario
         case rmw
+        case isolated
+        case expectedSamples = "expected_samples"
+        case topic
         case reliability
         case order
         case frameID = "frame_id"
         case floor
         case subscriberSucceeded = "subscriber_succeeded"
         case subscriberError = "subscriber_error"
+        case supervisorConnected = "supervisor_connected"
         case records
     }
 
     struct Record: Decodable {
+        let ready: Bool?
         let temperature: Double?
         let variance: Double?
         let frameID: String?
         let sec: Int64?
+        let nanosec: Int64?
         let data: [Int]?
         let dataOffset: Int?
         let dim: [JSONValue]?
+        let timing: Timing?
         let graph: Graph?
 
         enum CodingKeys: String, CodingKey {
+            case ready
             case temperature
             case variance
             case frameID = "frame_id"
             case sec
+            case nanosec
             case data
             case dataOffset = "data_offset"
             case dim
+            case timing
             case graph
+        }
+    }
+
+    struct Timing: Decodable {
+        let frameID: String
+        let sec: Int64
+        let nanosec: Int64
+        let statuses: Int
+        let level: Int
+        let name: String
+        let message: String
+        let hardwareID: String
+        let values: [String: String]
+
+        enum CodingKeys: String, CodingKey {
+            case frameID = "frame_id"
+            case sec
+            case nanosec
+            case statuses
+            case level
+            case name
+            case message
+            case hardwareID = "hardware_id"
+            case values
         }
     }
 
     struct Graph: Decodable {
         let types: [String]
         let publishers: Int
+        let timingTypes: [String]?
+        let timingPublishers: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case types
+            case publishers
+            case timingTypes = "timing_types"
+            case timingPublishers = "timing_publishers"
+        }
     }
 
     enum JSONValue: Decodable {
@@ -248,19 +297,57 @@ enum ROS2InteropObservationContract {
     static let marker = "WENDY_E2E_OBSERVATION:"
     private static let rmws = ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"]
 
-    static func validate(_ output: String, scope: ROS2InteropScope, now: Date) throws {
-        guard scope != .isolatedApp else { return }
+    private struct Stamp: Hashable {
+        let seconds: Int64
+        let nanoseconds: Int64
+
+        var epochNanoseconds: Int64? {
+            let (wholeSeconds, multiplyOverflow) = seconds.multipliedReportingOverflow(
+                by: 1_000_000_000
+            )
+            guard !multiplyOverflow else { return nil }
+            let (value, addOverflow) = wholeSeconds.addingReportingOverflow(nanoseconds)
+            return addOverflow ? nil : value
+        }
+    }
+
+    static func validate(_ output: String, scope: ROS2InteropScope) throws {
         let observations = try output.split(separator: "\n").compactMap {
             line -> ROS2InteropObservation? in
             guard let marker = line.range(of: marker) else { return nil }
             let json = String(line[marker.upperBound...])
             return try JSONDecoder().decode(ROS2InteropObservation.self, from: Data(json.utf8))
         }
-        guard observations.allSatisfy({ ["temperature", "raw-bytes"].contains($0.scenario) }) else {
+        guard
+            observations.allSatisfy({
+                ["temperature", "raw-bytes", "paired-temperature"].contains($0.scenario)
+            })
+        else {
             throw ValidationError("\(scope.rawValue) reported an unknown ROS 2 observation")
         }
         let temperatures = observations.filter { $0.scenario == "temperature" }
         let rawBytes = observations.filter { $0.scenario == "raw-bytes" }
+        let pairedTemperatures = observations.filter { $0.scenario == "paired-temperature" }
+        let expectedPairedRMWS = Set(rmws)
+        guard pairedTemperatures.count == expectedPairedRMWS.count,
+            Set(pairedTemperatures.map(\.rmw)) == expectedPairedRMWS
+        else {
+            throw ValidationError("\(scope.rawValue) did not report both paired SensorLink cases")
+        }
+        for observation in pairedTemperatures {
+            try validatePairedTemperature(
+                observation,
+                scope: scope,
+                expectsIsolatedApp: scope == .isolatedApp
+            )
+        }
+
+        if scope == .isolatedApp {
+            guard temperatures.isEmpty, rawBytes.isEmpty else {
+                throw ValidationError("isolated-app scope reported unrelated ROS 2 cases")
+            }
+            return
+        }
         let expectedTemperatureKeys = Set(
             rmws.flatMap { rmw in
                 ["reliable", "best_effort"].flatMap { reliability in
@@ -281,7 +368,7 @@ enum ROS2InteropObservationContract {
             throw ValidationError("\(scope.rawValue) did not report all temperature cases")
         }
         for observation in temperatures {
-            try validateTemperature(observation, now: now, scope: scope)
+            try validateTemperature(observation, scope: scope)
         }
 
         guard rawBytes.count == rmws.count,
@@ -294,9 +381,140 @@ enum ROS2InteropObservationContract {
         }
     }
 
+    private static func validatePairedTemperature(
+        _ observation: ROS2InteropObservation,
+        scope: ROS2InteropScope,
+        expectsIsolatedApp: Bool
+    ) throws {
+        let topic = "/sensorlink/porch_board/chip_temperature"
+        let frameID = "sensorlink/porch_board"
+        let expectedReadings: Set<Double> = [20.5, 21, 21.5]
+        guard observation.schemaVersion == 1,
+            observation.isolated == expectsIsolatedApp,
+            observation.expectedSamples == 12,
+            observation.topic == topic,
+            observation.supervisorConnected == true,
+            observation.subscriberSucceeded,
+            observation.subscriberError == nil
+        else {
+            throw ValidationError("\(scope.rawValue) paired SensorLink observation is incomplete")
+        }
+
+        let messages = observation.records.filter { $0.temperature != nil }
+        guard messages.count >= 12 else {
+            throw ValidationError("\(scope.rawValue) received fewer than 12 SensorLink readings")
+        }
+        var readings = Set<Double>()
+        var stamps: [Stamp] = []
+        for message in messages {
+            guard let value = message.temperature,
+                expectedReadings.contains(value),
+                message.frameID == frameID,
+                let seconds = message.sec,
+                let nanoseconds = message.nanosec
+            else {
+                throw ValidationError(
+                    "\(scope.rawValue) SensorLink reading differs from its contract"
+                )
+            }
+            readings.insert(value)
+            stamps.append(Stamp(seconds: seconds, nanoseconds: nanoseconds))
+        }
+        guard readings == expectedReadings else {
+            throw ValidationError("\(scope.rawValue) SensorLink did not deliver all three readings")
+        }
+
+        var spaced = 0
+        for index in 1..<stamps.count {
+            guard let previous = stamps[index - 1].epochNanoseconds,
+                let current = stamps[index].epochNanoseconds
+            else {
+                throw ValidationError("\(scope.rawValue) SensorLink timestamp overflowed")
+            }
+            let (gap, overflow) = current.subtractingReportingOverflow(previous)
+            guard !overflow, gap > 0, gap <= 200_000_000 else {
+                throw ValidationError("\(scope.rawValue) SensorLink timestamp gap is invalid")
+            }
+            let offset = gap - 20_000_000
+            if offset > -1_000 && offset < 1_000 {
+                spaced += 1
+            }
+        }
+        let spacedRequired = (stamps.count - 1) * 2 / 3
+        guard spaced >= spacedRequired,
+            let lastStamp = stamps.last?.epochNanoseconds
+        else {
+            throw ValidationError("\(scope.rawValue) SensorLink timestamps are not spaced at 20ms")
+        }
+        let nowNanoseconds = observation.observedAtUnixNanos
+        let (age, ageOverflow) = nowNanoseconds.subtractingReportingOverflow(lastStamp)
+        guard !ageOverflow, age >= -1_000_000_000, age <= 30_000_000_000 else {
+            throw ValidationError(
+                "\(scope.rawValue) last SensorLink reading is outside its time window"
+            )
+        }
+
+        let timings = observation.records.compactMap(\.timing)
+        guard timings.count >= 12 else {
+            throw ValidationError(
+                "\(scope.rawValue) received fewer than 12 SensorLink timing records"
+            )
+        }
+        let readingStamps = Set(stamps)
+        var matched = 0
+        for timing in timings {
+            guard timing.statuses == 1,
+                timing.frameID == frameID,
+                timing.name == topic,
+                timing.hardwareID == "asset:7"
+            else {
+                throw ValidationError("\(scope.rawValue) SensorLink timing identity is incorrect")
+            }
+            let fixedValues = [
+                "readings": "1",
+                "sample_period_nanos": "20000000",
+                "native_clock_domain": "SENSORLINK_SOURCE",
+                "native_uncertainty_nanos": "150000",
+                "mapping_segment": "sensorlink-source-1",
+                "confidence": "source_reported",
+            ]
+            guard fixedValues.allSatisfy({ timing.values[$0.key] == $0.value }) else {
+                throw ValidationError("\(scope.rawValue) SensorLink timing metadata is incorrect")
+            }
+            let sequence = UInt32(timing.values["sequence"] ?? "") ?? 0
+            let nativeTimestamp = (5_000_000 + UInt64(sequence) * 20_000) * 1_000
+            guard timing.values["native_timestamp_nanos"] == String(nativeTimestamp),
+                let mappingText = timing.values["mapping_uncertainty_nanos"],
+                let mapping = UInt64(mappingText),
+                mapping <= UInt64(Int64.max),
+                timing.values["timestamp_uncertainty_nanos"] == String(150_000 + mapping),
+                timing.level == 0,
+                !timing.message.isEmpty
+            else {
+                throw ValidationError("\(scope.rawValue) SensorLink timing bounds are incorrect")
+            }
+            if readingStamps.contains(Stamp(seconds: timing.sec, nanoseconds: timing.nanosec)) {
+                matched += 1
+            }
+        }
+        guard matched >= 6 else {
+            throw ValidationError("\(scope.rawValue) fewer than six timing records match readings")
+        }
+
+        let graphs = observation.records.compactMap(\.graph)
+        guard let graph = graphs.last,
+            graph.publishers >= 1,
+            graph.types == ["sensor_msgs/msg/Temperature"],
+            let timingPublishers = graph.timingPublishers,
+            timingPublishers >= 1,
+            graph.timingTypes == ["diagnostic_msgs/msg/DiagnosticArray"]
+        else {
+            throw ValidationError("\(scope.rawValue) ROS graph is missing SensorLink publishers")
+        }
+    }
+
     private static func validateTemperature(
         _ observation: ROS2InteropObservation,
-        now: Date,
         scope: ROS2InteropScope
     ) throws {
         guard observation.schemaVersion == 1,
@@ -330,7 +548,7 @@ enum ROS2InteropObservationContract {
                 message.frameID == frameID,
                 message.variance == 0.25,
                 let seconds = message.sec,
-                now.timeIntervalSince1970 - Double(seconds) <= 60,
+                Double(observation.observedAtUnixNanos) / 1_000_000_000 - Double(seconds) <= 60,
                 value == value.rounded(.towardZero),
                 value > previous,
                 value > floor
@@ -562,6 +780,9 @@ enum ROS2InteropObservationContract {
                 pattern == scope.goTestPattern ? scope.requiredTests : [],
                 scope: scope
             )
+            if pattern == scope.goTestPattern {
+                try result.requireSwiftOwnedObservations(scope: scope)
+            }
         }
 
         private func runPackageTests(
@@ -599,14 +820,6 @@ enum ROS2InteropObservationContract {
                 )
                 if !result.status.isSuccess || result.timedOut {
                     throw ValidationError("\(scope.rawValue) failed in \(executable)")
-                }
-                if executable == "rtps.test", pattern == scope.goTestPattern {
-                    try ROS2InteropTestResult(
-                        succeeds: true,
-                        exitCode: 0,
-                        timedOut: false,
-                        output: output
-                    ).requireSwiftOwnedObservations(scope: scope)
                 }
             }
             return results

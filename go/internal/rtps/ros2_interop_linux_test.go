@@ -43,6 +43,7 @@ type interopRecord struct {
 
 type interopObservation struct {
 	SchemaVersion int             `json:"schema_version"`
+	ObservedAt    int64           `json:"observed_at_unix_nanos"`
 	Scenario      string          `json:"scenario"`
 	RMW           string          `json:"rmw"`
 	Reliability   string          `json:"reliability,omitempty"`
@@ -244,6 +245,7 @@ func TestROS2NodesReceiveTemperatureSamples(t *testing.T) {
 					s.mu.Unlock()
 					reportInteropObservation(t, interopObservation{
 						SchemaVersion: 1,
+						ObservedAt:    time.Now().UnixNano(),
 						Scenario:      "temperature",
 						RMW:           rmw,
 						Reliability:   reliability,
@@ -300,6 +302,7 @@ func TestROS2NodesReceiveRawByteSamples(t *testing.T) {
 			s.mu.Unlock()
 			reportInteropObservation(t, interopObservation{
 				SchemaVersion: 1,
+				ObservedAt:    time.Now().UnixNano(),
 				Scenario:      "raw-bytes",
 				RMW:           rmw,
 				SubscriberOK:  subscriberOK,

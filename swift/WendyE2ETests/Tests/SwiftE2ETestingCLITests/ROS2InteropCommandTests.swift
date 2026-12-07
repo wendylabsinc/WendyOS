@@ -120,8 +120,10 @@ struct ROS2InteropCommandTests {
     func `validates complete ROS2 observations in Swift`() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let output = try Self.observationOutput(now: now)
-        try ROS2InteropObservationContract.validate(output, scope: .loopbackOnly, now: now)
-        try ROS2InteropObservationContract.validate(output, scope: .widerDiscovery, now: now)
+        try ROS2InteropObservationContract.validate(output, scope: .loopbackOnly)
+        try ROS2InteropObservationContract.validate(output, scope: .widerDiscovery)
+        let isolated = try Self.pairedTemperatureOutput(now: now, isolated: true)
+        try ROS2InteropObservationContract.validate(isolated, scope: .isolatedApp)
     }
 
     @Test
@@ -136,8 +138,7 @@ struct ROS2InteropCommandTests {
         #expect(throws: (any Error).self) {
             try ROS2InteropObservationContract.validate(
                 withoutRaw,
-                scope: .loopbackOnly,
-                now: now
+                scope: .loopbackOnly
             )
         }
 
@@ -153,8 +154,7 @@ struct ROS2InteropCommandTests {
         #expect(throws: (any Error).self) {
             try ROS2InteropObservationContract.validate(
                 failedSubscriberLines.joined(separator: "\n"),
-                scope: .loopbackOnly,
-                now: now
+                scope: .loopbackOnly
             )
         }
 
@@ -168,8 +168,7 @@ struct ROS2InteropCommandTests {
         #expect(throws: (any Error).self) {
             try ROS2InteropObservationContract.validate(
                 malformed,
-                scope: .loopbackOnly,
-                now: now
+                scope: .loopbackOnly
             )
         }
 
@@ -182,8 +181,39 @@ struct ROS2InteropCommandTests {
         #expect(throws: (any Error).self) {
             try ROS2InteropObservationContract.validate(
                 wrongFloorLines.joined(separator: "\n"),
-                scope: .loopbackOnly,
-                now: now
+                scope: .loopbackOnly
+            )
+        }
+
+        var disconnectedLines = output.split(separator: "\n").map(String.init)
+        let pairedIndex = try #require(
+            disconnectedLines.firstIndex { $0.contains("\"scenario\":\"paired-temperature\"") }
+        )
+        disconnectedLines[pairedIndex] = disconnectedLines[pairedIndex]
+            .replacingOccurrences(
+                of: "\"supervisor_connected\":true",
+                with: "\"supervisor_connected\":false"
+            )
+        #expect(throws: (any Error).self) {
+            try ROS2InteropObservationContract.validate(
+                disconnectedLines.joined(separator: "\n"),
+                scope: .loopbackOnly
+            )
+        }
+
+        var timingLines = output.split(separator: "\n").map(String.init)
+        let timingIndex = try #require(
+            timingLines.firstIndex { $0.contains("\"scenario\":\"paired-temperature\"") }
+        )
+        timingLines[timingIndex] = timingLines[timingIndex]
+            .replacingOccurrences(
+                of: "\"native_uncertainty_nanos\":\"150000\"",
+                with: "\"native_uncertainty_nanos\":\"149999\""
+            )
+        #expect(throws: (any Error).self) {
+            try ROS2InteropObservationContract.validate(
+                timingLines.joined(separator: "\n"),
+                scope: .loopbackOnly
             )
         }
     }
@@ -216,6 +246,9 @@ struct ROS2InteropCommandTests {
                     lines.append(
                         try Self.observationLine([
                             "schema_version": 1,
+                            "observed_at_unix_nanos": Int64(
+                                now.timeIntervalSince1970 * 1_000_000_000
+                            ),
                             "scenario": "temperature",
                             "rmw": rmw,
                             "reliability": reliability,
@@ -238,6 +271,7 @@ struct ROS2InteropCommandTests {
             lines.append(
                 try Self.observationLine([
                     "schema_version": 1,
+                    "observed_at_unix_nanos": Int64(now.timeIntervalSince1970 * 1_000_000_000),
                     "scenario": "raw-bytes",
                     "rmw": rmw,
                     "subscriber_succeeded": true,
@@ -245,7 +279,84 @@ struct ROS2InteropCommandTests {
                 ])
             )
         }
+        lines.append(contentsOf: try Self.pairedTemperatureOutputLines(now: now, isolated: false))
         return lines.joined(separator: "\n")
+    }
+
+    private static func pairedTemperatureOutput(now: Date, isolated: Bool) throws -> String {
+        try pairedTemperatureOutputLines(now: now, isolated: isolated).joined(separator: "\n")
+    }
+
+    private static func pairedTemperatureOutputLines(now: Date, isolated: Bool) throws -> [String] {
+        let topic = "/sensorlink/porch_board/chip_temperature"
+        let frameID = "sensorlink/porch_board"
+        let base = Int64(now.timeIntervalSince1970) * 1_000_000_000 - 20_000_000_000
+        var lines: [String] = []
+        for rmw in ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"] {
+            var records: [[String: Any]] = []
+            for index in 0..<12 {
+                let stamp = base + Int64(index) * 20_000_000
+                let seconds = stamp / 1_000_000_000
+                let nanoseconds = stamp % 1_000_000_000
+                let sequence = UInt64(index)
+                let mappingUncertainty: UInt64 = 50_000
+                records.append([
+                    "temperature": [20.5, 21.0, 21.5][index % 3],
+                    "frame_id": frameID,
+                    "sec": seconds,
+                    "nanosec": nanoseconds,
+                ])
+                records.append([
+                    "timing": [
+                        "frame_id": frameID,
+                        "sec": seconds,
+                        "nanosec": nanoseconds,
+                        "statuses": 1,
+                        "level": 0,
+                        "name": topic,
+                        "message": "source clock mapped",
+                        "hardware_id": "asset:7",
+                        "values": [
+                            "readings": "1",
+                            "sample_period_nanos": "20000000",
+                            "native_clock_domain": "SENSORLINK_SOURCE",
+                            "native_uncertainty_nanos": "150000",
+                            "mapping_segment": "sensorlink-source-1",
+                            "confidence": "source_reported",
+                            "sequence": String(index),
+                            "native_timestamp_nanos": String(
+                                (5_000_000 + sequence * 20_000) * 1_000
+                            ),
+                            "mapping_uncertainty_nanos": String(mappingUncertainty),
+                            "timestamp_uncertainty_nanos": String(150_000 + mappingUncertainty),
+                        ],
+                    ]
+                ])
+            }
+            records.append([
+                "graph": [
+                    "types": ["sensor_msgs/msg/Temperature"],
+                    "publishers": 1,
+                    "timing_types": ["diagnostic_msgs/msg/DiagnosticArray"],
+                    "timing_publishers": 1,
+                ]
+            ])
+            lines.append(
+                try Self.observationLine([
+                    "schema_version": 1,
+                    "observed_at_unix_nanos": Int64(now.timeIntervalSince1970 * 1_000_000_000),
+                    "scenario": "paired-temperature",
+                    "rmw": rmw,
+                    "isolated": isolated,
+                    "expected_samples": 12,
+                    "topic": topic,
+                    "subscriber_succeeded": true,
+                    "supervisor_connected": true,
+                    "records": records,
+                ])
+            )
+        }
+        return lines
     }
 
     private static func observationLine(_ value: [String: Any]) throws -> String {
