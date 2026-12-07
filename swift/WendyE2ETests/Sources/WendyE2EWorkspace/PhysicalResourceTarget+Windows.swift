@@ -1,6 +1,6 @@
 #if os(Windows)
     import Foundation
-    import WinSDK
+    @preconcurrency import WinSDK
 
     package enum PhysicalResourceTarget {
         package struct Invalid: Error, CustomStringConvertible {
@@ -8,140 +8,140 @@
         }
 
         package static func addresses(_ selector: String) throws -> [String] {
-            let host = try hostname(selector)
+            let host = try hostName(from: selector)
             var startup = WSADATA()
-            guard WSAStartup(WORD(0x0202), &startup) == 0 else { throw invalid }
+            guard WSAStartup(0x0202, &startup) == 0 else { throw Invalid() }
             defer { _ = WSACleanup() }
 
             var hints = ADDRINFOW()
-            hints.ai_family = Int32(AF_UNSPEC)
-            hints.ai_socktype = Int32(SOCK_STREAM)
-            var results: UnsafeMutablePointer<ADDRINFOW>?
-            let node = Array(host.utf16) + [0]
-            let status = node.withUnsafeBufferPointer {
-                GetAddrInfoW($0.baseAddress, nil, &hints, &results)
+            hints.ai_family = 0
+            hints.ai_socktype = SOCK_STREAM
+            var result: UnsafeMutablePointer<ADDRINFOW>?
+            let status = host.withCString(encodedAs: UTF16.self) { node in
+                GetAddrInfoW(node, nil, &hints, &result)
             }
-            guard status == 0, let first = results else { throw invalid }
+            guard status == 0, let first = result else { throw Invalid() }
             defer { FreeAddrInfoW(first) }
 
-            var values = Set<String>()
-            var item: UnsafeMutablePointer<ADDRINFOW>? = first
-            while let current = item {
+            var ipv4: [[UInt8]] = []
+            var ipv6: [[UInt8]] = []
+            var row: UnsafeMutablePointer<ADDRINFOW>? = first
+            while let current = row {
                 let info = current.pointee
-                guard let address = info.ai_addr else { throw invalid }
-                switch info.ai_family {
-                case Int32(AF_INET):
+                guard let address = info.ai_addr else { throw Invalid() }
+                if info.ai_family == AF_INET {
                     guard Int(info.ai_addrlen) >= MemoryLayout<SOCKADDR_IN>.size else {
-                        throw invalid
+                        throw Invalid()
                     }
-                    var socketAddress = UnsafeRawPointer(address)
-                        .assumingMemoryBound(to: SOCKADDR_IN.self).pointee
-                    let numeric = try inetText(
-                        family: Int32(AF_INET),
-                        address: &socketAddress.sin_addr
-                    )
-                    guard validIPv4(numeric) else { throw invalid }
-                    values.insert(numeric)
-                case Int32(AF_INET6):
+                    let socketAddress = address.withMemoryRebound(
+                        to: SOCKADDR_IN.self,
+                        capacity: 1
+                    ) { $0.pointee }
+                    ipv4.append(withUnsafeBytes(of: socketAddress.sin_addr) { Array($0) })
+                } else if info.ai_family == AF_INET6 {
                     guard Int(info.ai_addrlen) >= MemoryLayout<SOCKADDR_IN6>.size else {
-                        throw invalid
+                        throw Invalid()
                     }
-                    var socketAddress = UnsafeRawPointer(address)
-                        .assumingMemoryBound(to: SOCKADDR_IN6.self).pointee
-                    let numeric =
-                        try inetText(
-                            family: Int32(AF_INET6),
-                            address: &socketAddress.sin6_addr
-                        )
-                        .split(separator: "%", maxSplits: 1).first.map(String.init) ?? ""
-                    if let mapped = mappedIPv4(numeric) {
-                        guard validIPv4(mapped) else { throw invalid }
-                        values.insert(mapped)
-                    } else {
-                        guard validIPv6(numeric) else { throw invalid }
-                        values.insert(numeric.lowercased())
-                    }
-                default:
-                    throw invalid
+                    let socketAddress = address.withMemoryRebound(
+                        to: SOCKADDR_IN6.self,
+                        capacity: 1
+                    ) { $0.pointee }
+                    ipv6.append(withUnsafeBytes(of: socketAddress.sin6_addr) { Array($0) })
+                } else {
+                    throw Invalid()
                 }
-                item = info.ai_next
+                row = info.ai_next
             }
-            guard !values.isEmpty else { throw invalid }
+            return try addresses(ipv4: ipv4, ipv6: ipv6)
+        }
+
+        package static func addresses(ipv4: [[UInt8]], ipv6: [[UInt8]]) throws -> [String] {
+            var values = Set<String>()
+            for bytes in ipv4 {
+                try requirePhysicalIPv4(bytes)
+                values.insert(self.ipv4(bytes))
+            }
+            for bytes in ipv6 {
+                if bytes.count == 16,
+                    bytes.starts(with: Array(repeating: 0, count: 10) + [255, 255])
+                {
+                    let mapped = Array(bytes.suffix(4))
+                    try requirePhysicalIPv4(mapped)
+                    values.insert(self.ipv4(mapped))
+                } else {
+                    try requirePhysicalIPv6(bytes)
+                    values.insert(self.ipv6(bytes))
+                }
+            }
+            guard !values.isEmpty else { throw Invalid() }
             return values.sorted()
         }
 
-        private static func hostname(_ selector: String) throws -> String {
-            var host = selector
+        private static func hostName(from selector: String) throws -> String {
+            let host: Substring
+            var port: Substring?
             if selector.first == "[" {
-                guard let close = selector.firstIndex(of: "]") else { throw invalid }
-                host = String(selector[selector.index(after: selector.startIndex)..<close])
+                guard let close = selector.firstIndex(of: "]") else { throw Invalid() }
+                host = selector[selector.index(after: selector.startIndex)..<close]
                 let tail = selector[selector.index(after: close)...]
                 if !tail.isEmpty {
-                    guard tail.first == ":" else { throw invalid }
-                    try validatePort(tail.dropFirst())
+                    guard tail.first == ":" else { throw Invalid() }
+                    port = tail.dropFirst()
                 }
             } else if selector.filter({ $0 == ":" }).count == 1,
-                let colon = selector.firstIndex(of: ":")
+                let split = selector.firstIndex(of: ":")
             {
-                host = String(selector[..<colon])
-                try validatePort(selector[selector.index(after: colon)...])
+                host = selector[..<split]
+                port = selector[selector.index(after: split)...]
+            } else {
+                host = selector[...]
+            }
+            if let port {
+                guard !port.isEmpty, port.utf8.allSatisfy({ (48...57).contains($0) }),
+                    let number = UInt16(port), number > 0
+                else { throw Invalid() }
             }
             guard !host.isEmpty, !host.utf8.contains(0),
                 host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
                     .split(separator: ".").last != "localhost"
-            else { throw invalid }
-            return host
+            else { throw Invalid() }
+            return String(host)
         }
 
-        private static func validatePort(_ port: Substring) throws {
-            guard !port.isEmpty, port.utf8.allSatisfy({ (48...57).contains($0) }),
-                let number = UInt16(port), number > 0
-            else { throw invalid }
-        }
-
-        private static func inetText<T>(family: Int32, address: inout T) throws -> String {
-            var buffer = [WCHAR](repeating: 0, count: 64)
-            let converted = withUnsafePointer(to: &address) { addressPointer in
-                buffer.withUnsafeMutableBufferPointer { output in
-                    InetNtopW(
-                        family,
-                        UnsafeMutableRawPointer(mutating: addressPointer),
-                        output.baseAddress,
-                        UInt(output.count)
-                    )
-                }
+        private static func requirePhysicalIPv4(_ bytes: [UInt8]) throws {
+            guard bytes.count == 4, bytes[0] != 127, bytes.contains(where: { $0 != 0 }) else {
+                throw Invalid()
             }
-            guard converted != nil else { throw invalid }
-            return String(decoding: buffer.prefix { $0 != 0 }, as: UTF16.self)
         }
 
-        private static func validIPv4(_ value: String) -> Bool {
-            let octets = value.split(separator: ".")
-            guard octets.count == 4,
-                let first = UInt8(octets[0]),
-                let bytes = octets.compactMap(UInt8.init), bytes.count == 4
-            else { return false }
-            return first != 127 && bytes != [0, 0, 0, 0]
+        private static func requirePhysicalIPv6(_ bytes: [UInt8]) throws {
+            guard bytes.count == 16, bytes.contains(where: { $0 != 0 }),
+                bytes != Array(repeating: 0, count: 15) + [1]
+            else { throw Invalid() }
         }
 
-        private static func mappedIPv4(_ value: String) -> String? {
-            let address = value.lowercased()
-            guard address.hasPrefix("::ffff:") else { return nil }
-            let suffix = String(address.dropFirst("::ffff:".count))
-            if suffix.contains(".") { return suffix }
-            let words = suffix.split(separator: ":")
-            guard words.count == 2, let high = UInt16(words[0], radix: 16),
-                let low = UInt16(words[1], radix: 16)
-            else { return nil }
-            return [high >> 8, high & 0xff, low >> 8, low & 0xff]
-                .map(String.init).joined(separator: ".")
+        private static func ipv4(_ bytes: [UInt8]) -> String {
+            bytes.map(String.init).joined(separator: ".")
         }
 
-        private static func validIPv6(_ value: String) -> Bool {
-            let address = value.lowercased()
-            return !address.isEmpty && address != "::" && address != "::1"
+        private static func ipv6(_ bytes: [UInt8]) -> String {
+            let words = stride(from: 0, to: 16, by: 2).map {
+                UInt16(bytes[$0]) << 8 | UInt16(bytes[$0 + 1])
+            }
+            let best = words.indices.reduce(into: (start: 0, count: 0)) { best, index in
+                guard words[index] == 0 else { return }
+                var end = index
+                while end < words.count && words[end] == 0 { end += 1 }
+                let count = end - index
+                if count >= 2 && count > best.count { best = (index, count) }
+            }
+            guard best.count > 0 else {
+                return words.map { String($0, radix: 16) }.joined(separator: ":")
+            }
+            let left = words[..<best.start].map { String($0, radix: 16) }.joined(separator: ":")
+            let right = words[(best.start + best.count)...].map { String($0, radix: 16) }
+                .joined(separator: ":")
+            return left + "::" + right
         }
-
-        private static var invalid: Invalid { Invalid() }
     }
 #endif

@@ -102,3 +102,12 @@
         }
     }
 #endif
+
+#if os(Windows)
+    extension WendyE2ESession {
+        /// The owned process runner is available only on local POSIX hosts.
+        public nonisolated static func processRunnerPath() throws -> String {
+            throw WendyOwnedProcessError.unsupportedMachine
+        }
+    }
+#endif
