@@ -32,7 +32,9 @@ if [[ -e /dev/video96 || -L /dev/video96 ]]; then
   echo 'Refusing to reserve an existing video96 node.' >&2
   exit 2
 fi
-camera_label="ci-lite-$(python3 -c 'import uuid; print(uuid.uuid4().hex[:12])')"
+label_uuid=$(</proc/sys/kernel/random/uuid)
+camera_label="ci-lite-${label_uuid//-/}"
+camera_label="${camera_label:0:20}"
 cleanup() {
   result=$?
   trap - EXIT INT TERM
@@ -54,20 +56,22 @@ for control in combined-setup-budget no-kernel-pixels; do
 done
 
 run_fixture() {
-  sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted WENDY_LITE_CAMERA_LOOPBACK=1 WENDY_TEST_LITE_CAMERA_LABEL="$camera_label" \
-    python3 .github/scripts/run-owned-media-test.py --timeout 45 -- \
-    "$1" -test.run "^${test_name}$" -test.v -test.count=1 -test.timeout=0
+  local log="$2" result=0
+  "$WENDY_SWIFT_E2E_TESTING_BIN" go2-owned-command --timeout 45 --log "$log" -- \
+    sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
+    WENDY_LITE_CAMERA_LOOPBACK=1 WENDY_TEST_LITE_CAMERA_LABEL="$camera_label" \
+    "$1" -test.run "^${test_name}$" -test.v -test.count=1 -test.timeout=0 || result=$?
+  cat "$log" || return 125
+  return "$result"
 }
-run_fixture "$output/mcusource.test" | tee "$output/normal.log"
+run_fixture "$output/mcusource.test" "$output/normal.log"
 grep -q "^--- PASS: $test_name " "$output/normal.log"
 if grep -q '^--- SKIP:' "$output/normal.log"; then exit 1; fi
 for control in combined-setup-budget no-kernel-pixels; do
-  if run_fixture "$output/$control.test" > "$output/$control.log" 2>&1; then
-    cat "$output/$control.log"
+  if run_fixture "$output/$control.test" "$output/$control.log"; then
     echo "Lite kernel camera fixture did not reject $control" >&2
     exit 1
   fi
-  cat "$output/$control.log"
   grep -q "^--- FAIL: $test_name " "$output/$control.log"
 done
 grep -q 'Lite stream ended before kernel camera became live:' "$output/combined-setup-budget.log"
