@@ -103,6 +103,15 @@ jobs:
     permissions:
       contents: read
 
+  # Every stable release scans dependencies again, even when it reuses a
+  # passed push build, so an advisory published since then blocks it.
+  dependency-security:
+    name: Dependency security
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    uses: ./.github/workflows/security.yml
+    permissions:
+      contents: read
+
   # A stable release of a commit whose push build on main already passed
   # reuses that result: the validation suites are skipped, while the build,
   # signing, template tests, device integration tests and publishing still run.
@@ -137,7 +146,7 @@ jobs:
 
   pre-release-checks:
     name: Pre-release checks
-    needs: [main-validation, validate-go, validate-swift, validate-e2e, validate-sbom, validate-simulator, test-templates]
+    needs: [main-validation, dependency-security, validate-go, validate-swift, validate-e2e, validate-sbom, validate-simulator, test-templates]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -145,14 +154,17 @@ jobs:
       - name: Require every validation suite to pass
         env:
           RESULTS: ${{ toJSON(needs) }}
+          PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
         # A validate-* suite may be skipped only when main-validation found a
-        # passed push build of this commit.
+        # passed push build of this commit; Dependency security only when this
+        # run does not publish.
         run: |
           jq -e '.["main-validation"] as $found | ($found.outputs.run_id // "") as $reused
             | ($found.result == "success" or $found.result == "skipped") and
               (del(.["main-validation"]) | to_entries
                | all(.[]; .value.result == "success" or
-                   ($reused != "" and (.key | startswith("validate-")) and .value.result == "skipped")))' <<< "$RESULTS"
+                   ($reused != "" and (.key | startswith("validate-")) and .value.result == "skipped") or
+                   (env.PUBLISH != "true" and .key == "dependency-security" and .value.result == "skipped")))' <<< "$RESULTS"
 
   # Push builds only: a failed validation job fails Pre-release checks, so the
   # run can no longer publish; cancel it instead of letting it run on for ~33
