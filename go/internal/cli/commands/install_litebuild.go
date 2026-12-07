@@ -155,14 +155,17 @@ func parseBuildAttrs(items []string) (map[string]string, error) {
 var liteBuildIgnoredFlags = []string{"pr", "driver", "binary", "drive", "storage", "rootfs-only"}
 
 // checkLiteBuildFlags refuses, before anything is fetched, --build-attr
-// for an install that is not the Wendy Lite build, and the flags that
-// --device-type esp32 would ignore.
+// for an install that is not the Wendy Lite build, and positional
+// arguments or incompatible flags with --device-type esp32.
 func checkLiteBuildFlags(cmd *cobra.Command, deviceType string, positional, buildAttrs bool) error {
 	if deviceType != liteBuildDeviceType {
 		if buildAttrs && (deviceType != "" || positional) {
 			return usageErrorf("--build-attr applies only to --device-type %s", liteBuildDeviceType)
 		}
 		return nil
+	}
+	if positional {
+		return usageErrorf("--device-type %s cannot be combined with positional [image] [drive]", liteBuildDeviceType)
 	}
 	// Without a terminal, root turns JSON on by itself: only an explicit
 	// --json is refused.

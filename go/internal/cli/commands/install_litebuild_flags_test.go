@@ -83,6 +83,7 @@ func TestInstallBuildAttrUsageErrors(t *testing.T) {
 	for _, args := range [][]string{
 		{"--device-type", "raspberry-pi-5", "--no-wifi", "--build-attr", "board=x"},
 		{"/nonexistent/wendy-test.img", "/dev/wendy-test-missing", "--build-attr", "board=x"},
+		{"/nonexistent/wendy-test.img", "/dev/wendy-test-missing", "--device-type", "esp32", "--no-wifi", "--build-attr", "board=x"},
 		{"--device-type", "esp32", "--no-wifi", "--build-attr", "board"},
 		{"--device-type", "esp32", "--no-wifi", "--build-attr", "board="},
 		{"--device-type", "esp32", "--no-wifi", "--build-attr", "board=a", "--build-attr", "board=b"},
