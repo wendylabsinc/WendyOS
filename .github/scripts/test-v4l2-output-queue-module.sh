@@ -7,6 +7,8 @@ if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hoste
   exit 2
 fi
 cd "$(git rev-parse --show-toplevel)"
+: "${WENDY_SWIFT_E2E_TESTING_BIN:?Set up Swift E2E CLI before the module comparison}"
+test -x "$WENDY_SWIFT_E2E_TESTING_BIN"
 source="$(realpath "${1:?exact upstream checkout required}")"
 builder="$(realpath "${2:?exact Builder checkout required}")"
 if [[ ! -c /dev/v4l2loopback || "$(cat /sys/module/v4l2loopback/version)" != 0.15.4 ]]; then
@@ -19,7 +21,7 @@ if [[ -e /dev/video200 || -L /dev/video200 ]]; then
 fi
 output="$(mktemp -d "${RUNNER_TEMP:?}/wendy-output-queue.XXXXXX")"
 trap 'rm -f "$output/services.test"' EXIT
-python3 .github/scripts/v4l2-output-queue-provenance.py "$source" "$builder" "$output/provenance.json"
+"$WENDY_SWIFT_E2E_TESTING_BIN" v4l2-module-provenance "$source" "$builder" "$output/provenance.json"
 go test -race -tags regression_camera_fixture -c -o "$output/services.test" ./go/internal/agent/services
 python3 - "$output" <<'PYRECORD'
 import hashlib,json,subprocess,sys

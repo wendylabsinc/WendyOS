@@ -1080,6 +1080,8 @@ jobs:
           bin_path="$(swift build --package-path "$package" --show-bin-path)"
           test -x "$bin_path/swift-e2e-testing"
           echo "WENDY_SWIFT_E2E_TESTING_BIN=$bin_path/swift-e2e-testing" >> "$GITHUB_ENV"
+      - name: Verify V4L2 module provenance controls
+        run: swift test --package-path swift/WendyE2ETests --filter V4L2ModuleProvenanceTests
       - uses: ./.github/actions/setup-go-ci
         with:
           cache-name: media-regressions

@@ -2973,7 +2973,7 @@
           "tests": [
             "go/internal/agent/services/ipcam_output_queue_linux_test.go",
             ".github/scripts/test-v4l2-output-queue-module.sh",
-            ".github/scripts/v4l2-output-queue-provenance.py"
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/V4L2ModuleProvenanceTests.swift"
           ],
           "result": "Existing media job now requires the original module to fail the exact OUTPUT completion contract, drains its owned node/module, and rebuilds pinned Builder candidate4828717a recipe patch byte-for-byte. Candidate must pass completion, capture coexistence, no-DQBUF writer reuse, empty poll, STREAMOFF wake and restart, then every unchanged decoded/shared-consumer gate. Source review, Linux test compile, exact patch application, provenance and four portable checks pass. Actual module build/runtime remains pending; candidate branch is published for immutable checkout only, not released. This does not yet establish a new product defect or close1704."
         },
