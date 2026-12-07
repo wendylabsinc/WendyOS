@@ -198,7 +198,7 @@ func updateLiteNetConfig(cmd *cobra.Command, config *litepb.WendyComNetConfig) e
 			field.limits.Max = total
 		}
 		if field.limits.GetMax() == 0 || field.limits.GetOutgoing() > field.limits.GetMax() {
-			return fmt.Errorf("%s link limits require 0 <= outgoing <= max and max >= 1", field.name)
+			return fmt.Errorf("%s link limits (outgoing=%d, max=%d) require 0 <= outgoing <= max and max >= 1", field.name, field.limits.GetOutgoing(), field.limits.GetMax())
 		}
 	}
 	return nil

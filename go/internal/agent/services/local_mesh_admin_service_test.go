@@ -844,7 +844,23 @@ func TestCarrierEditsAcrossReupgrade(t *testing.T) {
 				}
 			}
 			check(true)
-			if _, err = svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Nan: proto.Bool(false)}); err != nil {
+			if err := meshsharing.ApplyRollbackEdits(svc.carrierPath, device); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(legacy, []byte(`{"ethernet":false,"nan":true,"infrastructureWifi":true}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := meshsharing.ApplyRollbackEdits(svc.carrierPath, device); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(legacy, []byte(`{"ethernet":true,"nan":true,"infrastructureWifi":true}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfgAfterSecond, err := localmesh.LoadTCPConfig(svc.carrierPath, device)
+			if err != nil || !cfgAfterSecond.Ethernet {
+				t.Fatalf("second rollback: %+v %v", cfgAfterSecond, err)
+			}
+			if _, err = svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Nan: proto.Bool(false), Ethernet: proto.Bool(false)}); err != nil {
 				t.Fatal(err)
 			}
 			check(false)
