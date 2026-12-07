@@ -353,13 +353,13 @@ func TestLocalMeshAdminCanDisableLastCarrierWithoutTCPConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	carriers, err = localmesh.LoadTCPConfig(filepath.Join(dir, localmesh.CarrierConfigName), device)
-	if err != nil || carriers != nil {
+	if err != nil || carriers.HasCarrier() {
 		t.Fatalf("explicitly disabled carriers must stay off: %+v %v", carriers, err)
 	}
-	// The marker is the only saved carrier policy when every carrier is off.
+	// Keep the versioned record so a subsequent rollback has a known baseline.
 	path := filepath.Join(dir, localmesh.CarrierConfigName)
-	if _, err := localmesh.ReadTCPConfigFile(path); !os.IsNotExist(err) {
-		t.Fatalf("legacy carrier reader did not see absent settings: %v", err)
+	if _, err := localmesh.ReadTCPConfigFile(path); err != nil {
+		t.Fatal(err)
 	}
 	clean := NewLocalMeshAdminService(nil, dir, func() (meshid.Tenant, meshid.Device) { return tenant, device })
 	got, err := clean.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
@@ -872,5 +872,43 @@ func TestCarrierUpgradeKeepsNANSchedule(t *testing.T) {
 	schedule, err := localmesh.ReadNANSchedule(filepath.Join(dir, localmesh.CarrierConfigName))
 	if err != nil || schedule == nil {
 		t.Fatalf("upgraded schedule: %+v %v", schedule, err)
+	}
+}
+
+func TestRollbackPreservesUnversionedAllOffMarker(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, localmesh.CarrierConfigName)
+	if err := os.WriteFile(localmesh.DisabledCarrierConfigPath(path), []byte("disabled\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "local-mesh.json"), []byte(`{"listen":"127.0.0.1:17700"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	device := adminDevice(t)
+	if err := meshsharing.ApplyRollbackEdits(path, device); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := localmesh.LoadTCPConfig(path, device)
+	if err != nil || cfg.HasCarrier() {
+		t.Fatalf("legacy listener revived after explicit all-off: %+v %v", cfg, err)
+	}
+}
+
+func TestDirectV2AllOffHonorsSubsequentLegacyEdit(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, localmesh.CarrierConfigName)
+	device := adminDevice(t)
+	if err := meshsharing.SaveCarrierConfig(path, device, localmesh.TCPConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "local-mesh.json"), []byte(`{"listen":"127.0.0.1:17700"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := meshsharing.ApplyRollbackEdits(path, device); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := localmesh.LoadTCPConfig(path, device)
+	if err != nil || cfg == nil || cfg.Listen != "127.0.0.1:17700" || cfg.BLE || cfg.Ethernet {
+		t.Fatalf("rollback edit on direct v2: %+v %v", cfg, err)
 	}
 }
