@@ -8,28 +8,24 @@ struct V4L2ModuleProvenanceCommand: ParsableCommand {
         abstract: "Verify the pinned V4L2 module source and Builder recipe."
     )
 
-    @Argument(help: "Exact upstream v4l2loopback checkout.")
-    var source: String
+    @Argument(help: "Paths required by the selected operation.")
+    var arguments: [String]
 
-    @Argument(help: "Exact WendyOS Builder checkout.")
-    var builder: String
-
-    @Argument(help: "New provenance JSON output path.")
-    var output: String
+    @Option(
+        help: "Operation: validate, record-build, record-module, apply-patches or verify-patched."
+    )
+    var mode: Mode = .validate
 
     mutating func run() throws {
-        let report = try V4L2ModuleProvenance.validate(
-            source: URL(fileURLWithPath: source),
-            builder: URL(fileURLWithPath: builder)
-        )
-        let data = try JSONSerialization.data(
-            withJSONObject: report,
-            options: [.prettyPrinted, .sortedKeys]
-        )
-        try (data + Data([0x0a])).write(
-            to: URL(fileURLWithPath: output),
-            options: .withoutOverwriting
-        )
+        try V4L2ModuleProvenance.run(mode: mode, arguments: arguments)
+    }
+
+    enum Mode: String, ExpressibleByArgument {
+        case validate
+        case recordBuild = "record-build"
+        case recordModule = "record-module"
+        case applyPatches = "apply-patches"
+        case verifyPatched = "verify-patched"
     }
 }
 
@@ -59,6 +55,53 @@ enum V4L2ModuleProvenance {
         "recipes-kernel/v4l2loopback/files/0001-output-completion-queue.patch",
         "recipes-kernel/v4l2loopback/files/0002-fresh-capture-start.patch",
     ]
+
+    static func run(mode: V4L2ModuleProvenanceCommand.Mode, arguments: [String]) throws {
+        switch mode {
+        case .validate:
+            guard arguments.count == 3 else {
+                throw Failure("validate requires source, Builder, and output paths")
+            }
+            let report = try validate(
+                source: URL(fileURLWithPath: arguments[0]),
+                builder: URL(fileURLWithPath: arguments[1])
+            )
+            try writeJSON(report, to: URL(fileURLWithPath: arguments[2]))
+        case .recordBuild:
+            guard arguments.count == 3 else {
+                throw Failure("record-build requires output, repository, and test binary paths")
+            }
+            try recordBuild(
+                output: URL(fileURLWithPath: arguments[0]),
+                repository: URL(fileURLWithPath: arguments[1]),
+                binary: URL(fileURLWithPath: arguments[2])
+            )
+        case .recordModule:
+            guard arguments.count == 2 else {
+                throw Failure("record-module requires module and output paths")
+            }
+            try recordModule(
+                module: URL(fileURLWithPath: arguments[0]),
+                output: URL(fileURLWithPath: arguments[1])
+            )
+        case .applyPatches:
+            guard arguments.count == 2 else {
+                throw Failure("apply-patches requires source and provenance paths")
+            }
+            try applyPatches(
+                source: URL(fileURLWithPath: arguments[0]),
+                provenance: URL(fileURLWithPath: arguments[1])
+            )
+        case .verifyPatched:
+            guard arguments.count == 2 else {
+                throw Failure("verify-patched requires source file and provenance paths")
+            }
+            try verifyPatched(
+                source: URL(fileURLWithPath: arguments[0]),
+                provenance: URL(fileURLWithPath: arguments[1])
+            )
+        }
+    }
 
     static func validate(source: URL, builder: URL, pins: Pins = .current) throws -> [String: Any] {
         let source = source.standardizedFileURL.resolvingSymlinksInPath()
@@ -120,6 +163,82 @@ enum V4L2ModuleProvenance {
         ]
     }
 
+    static func recordBuild(output: URL, repository: URL, binary: URL) throws {
+        let paths = [
+            "go/internal/agent/services/ipcam_output_queue_linux_test.go",
+            "go/internal/agent/services/v4l2_output_compatibility_linux_test.go",
+            ".github/scripts/run-owned-media-test.py",
+        ]
+        var files: [String: String] = [:]
+        for path in paths {
+            files[path] = try sha256(repository.appending(path: path))
+        }
+        files[binary.path] = try sha256(binary)
+        try writeJSON(
+            ["wendyos_revision": try git(repository, ["rev-parse", "HEAD"]), "files": files],
+            to: output
+        )
+    }
+
+    static func recordModule(module: URL, output: URL) throws {
+        let version = try command("modinfo", ["-F", "version", module.path])
+        let vermagic = try command("modinfo", ["-F", "vermagic", module.path])
+        let sourceVersion = try command("modinfo", ["-F", "srcversion", module.path])
+        let kernelRelease = try command("uname", ["-r"])
+        try writeJSON(
+            try moduleReceipt(
+                module: module,
+                kernelRelease: kernelRelease,
+                version: version,
+                vermagic: vermagic,
+                sourceVersion: sourceVersion
+            ),
+            to: output
+        )
+    }
+
+    static func moduleReceipt(
+        module: URL,
+        kernelRelease: String,
+        version: String,
+        vermagic: String,
+        sourceVersion: String
+    ) throws -> [String: String] {
+        guard version == "0.15.4",
+            let moduleKernel = vermagic.split(whereSeparator: \.isWhitespace).first,
+            moduleKernel == kernelRelease
+        else {
+            throw Failure("module version/kernel ABI mismatch")
+        }
+        return [
+            "sha256": try sha256(module),
+            "kernel_release": kernelRelease,
+            "version": version,
+            "vermagic": vermagic,
+            "srcversion": sourceVersion,
+        ]
+    }
+
+    static func applyPatches(source: URL, provenance: URL) throws {
+        let report = try readJSON(provenance)
+        guard let patches = report["patches"] as? [String], !patches.isEmpty else {
+            throw Failure("provenance has no patch list")
+        }
+        for patch in patches {
+            try runGit(source, ["apply", "--check", patch])
+            try runGit(source, ["apply", patch])
+        }
+    }
+
+    static func verifyPatched(source: URL, provenance: URL) throws {
+        let report = try readJSON(provenance)
+        guard let expected = report["patched_source_sha256"] as? String,
+            try sha256(source) == expected
+        else {
+            throw Failure("patched source differs from reviewed Builder candidate")
+        }
+    }
+
     private static func recipePatchNames(_ recipe: String) throws -> [String] {
         let pattern = #"file://([\w.-]+\.patch)"#
         let expression = try NSRegularExpression(pattern: pattern)
@@ -139,18 +258,77 @@ enum V4L2ModuleProvenance {
             .joined()
     }
 
+    private static func writeJSON(_ object: [String: Any], to output: URL) throws {
+        let data = try JSONSerialization.data(
+            withJSONObject: object,
+            options: [.prettyPrinted, .sortedKeys]
+        )
+        var bytes = data
+        bytes.append(0x0a)
+        try bytes.write(to: output, options: .withoutOverwriting)
+    }
+
+    private static func readJSON(_ file: URL) throws -> [String: Any] {
+        guard
+            let object = try JSONSerialization.jsonObject(with: Data(contentsOf: file))
+                as? [String: Any]
+        else {
+            throw Failure("invalid provenance JSON")
+        }
+        return object
+    }
+
+    private static func command(_ executable: String, _ arguments: [String]) throws -> String {
+        try run(URL(fileURLWithPath: "/usr/bin/env"), [executable] + arguments, timeoutSeconds: 10)
+    }
+
+    private static func runGit(_ root: URL, _ arguments: [String]) throws {
+        _ = try run(URL(fileURLWithPath: "/usr/bin/env"), ["git", "-C", root.path] + arguments)
+    }
+
     private static func git(_ root: URL, _ arguments: [String]) throws -> String {
+        try run(
+            URL(fileURLWithPath: "/usr/bin/env"),
+            ["git", "-C", root.path] + arguments,
+            timeoutSeconds: 10
+        )
+    }
+
+    private static func run(
+        _ executable: URL,
+        _ arguments: [String],
+        timeoutSeconds: Int? = nil
+    ) throws -> String {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["git", "-C", root.path] + arguments
+        #if os(Linux)
+            if let timeoutSeconds {
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/timeout")
+                process.arguments =
+                    ["--kill-after=1s", "\(timeoutSeconds)s", executable.path] + arguments
+            } else {
+                process.executableURL = executable
+                process.arguments = arguments
+            }
+        #else
+            process.executableURL = executable
+            process.arguments = arguments
+        #endif
         let output = Pipe()
+        let error = Pipe()
         process.standardOutput = output
-        process.standardError = Pipe()
+        process.standardError = error
         try process.run()
         let data = output.fileHandleForReading.readDataToEndOfFile()
+        let errorData = error.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0, let value = String(data: data, encoding: .utf8) else {
-            throw Failure("git command failed: \(arguments.joined(separator: " "))")
+            let detail =
+                String(data: errorData, encoding: .utf8)?.trimmingCharacters(
+                    in: .whitespacesAndNewlines
+                ) ?? ""
+            throw Failure(
+                "command failed: \(arguments.joined(separator: " "))\(detail.isEmpty ? "" : ": \(detail)")"
+            )
         }
         return value.trimmingCharacters(in: .whitespacesAndNewlines)
     }

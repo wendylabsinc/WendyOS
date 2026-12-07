@@ -129,6 +129,121 @@ struct V4L2ModuleProvenanceTests {
     }
 
     @Test
+    func `records the exact build inputs and binary digest`() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let files = [
+            "go/internal/agent/services/ipcam_output_queue_linux_test.go",
+            "go/internal/agent/services/v4l2_output_compatibility_linux_test.go",
+            ".github/scripts/run-owned-media-test.py",
+        ]
+        for path in files {
+            let file = fixture.builder.appending(path: path)
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try Data("fixture \(path)\n".utf8).write(to: file)
+        }
+        let binary = fixture.root.appending(path: "services.test")
+        try Data("compiled fixture binary".utf8).write(to: binary)
+        let output = fixture.root.appending(path: "build.json")
+
+        try V4L2ModuleProvenance.run(
+            mode: .recordBuild,
+            arguments: [output.path, fixture.builder.path, binary.path]
+        )
+
+        let report =
+            try JSONSerialization.jsonObject(with: Data(contentsOf: output)) as? [String: Any]
+        let digests = report?["files"] as? [String: String]
+        #expect(report?["wendyos_revision"] as? String == fixture.pins.builderRevision)
+        #expect(digests?.count == 4)
+        #expect(digests?[binary.path] == sha256Data(try Data(contentsOf: binary)))
+        #expect(
+            digests?[files[0]]
+                == sha256Data(try Data(contentsOf: fixture.builder.appending(path: files[0])))
+        )
+        #expect(throws: (any Error).self) {
+            try V4L2ModuleProvenance.run(
+                mode: .recordBuild,
+                arguments: [output.path, fixture.builder.path, binary.path]
+            )
+        }
+    }
+
+    @Test
+    func `applies reviewed patches in order and verifies the resulting source`() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let expected = Data("synthetic source\nfirst patch\nsecond patch\n".utf8)
+        let provenance = fixture.root.appending(path: "provenance.json")
+        let report: [String: Any] = [
+            "patches": fixture.patchPaths.map { fixture.builder.appending(path: $0).path },
+            "patched_source_sha256": sha256Data(expected),
+        ]
+        try JSONSerialization.data(withJSONObject: report).write(to: provenance)
+
+        try V4L2ModuleProvenance.run(
+            mode: .applyPatches,
+            arguments: [fixture.source.path, provenance.path]
+        )
+        try V4L2ModuleProvenance.run(
+            mode: .verifyPatched,
+            arguments: [fixture.source.appending(path: "v4l2loopback.c").path, provenance.path]
+        )
+        #expect(try Data(contentsOf: fixture.source.appending(path: "v4l2loopback.c")) == expected)
+
+        let wrong = fixture.root.appending(path: "wrong.json")
+        try JSONSerialization.data(withJSONObject: [
+            "patched_source_sha256": String(repeating: "0", count: 64)
+        ]).write(to: wrong)
+        #expect(throws: (any Error).self) {
+            try V4L2ModuleProvenance.run(
+                mode: .verifyPatched,
+                arguments: [fixture.source.appending(path: "v4l2loopback.c").path, wrong.path]
+            )
+        }
+    }
+
+    @Test
+    func `module receipt requires the expected release and kernel ABI`() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let module = fixture.root.appending(path: "v4l2loopback.ko")
+        try Data("module bytes".utf8).write(to: module)
+
+        let receipt = try V4L2ModuleProvenance.moduleReceipt(
+            module: module,
+            kernelRelease: "6.8.0-test",
+            version: "0.15.4",
+            vermagic: "6.8.0-test SMP mod_unload",
+            sourceVersion: "source-version"
+        )
+        #expect(receipt["kernel_release"] == "6.8.0-test")
+        #expect(receipt["version"] == "0.15.4")
+        #expect(receipt["sha256"] == sha256Data(try Data(contentsOf: module)))
+        #expect(throws: (any Error).self) {
+            try V4L2ModuleProvenance.moduleReceipt(
+                module: module,
+                kernelRelease: "6.8.0-test",
+                version: "0.15.3",
+                vermagic: "6.8.0-test SMP mod_unload",
+                sourceVersion: "source-version"
+            )
+        }
+        #expect(throws: (any Error).self) {
+            try V4L2ModuleProvenance.moduleReceipt(
+                module: module,
+                kernelRelease: "6.8.0-test",
+                version: "0.15.4",
+                vermagic: "6.7.0-other SMP mod_unload",
+                sourceVersion: "source-version"
+            )
+        }
+    }
+
+    @Test
     func `rejects local self hosted and unowned output queue invocations before setup`() throws {
         let repository = try Fixture.repositoryRoot()
         let script = repository.appending(path: ".github/scripts/test-v4l2-output-queue-module.sh")
@@ -200,7 +315,7 @@ struct V4L2ModuleProvenanceTests {
                     at: file.deletingLastPathComponent(),
                     withIntermediateDirectories: true
                 )
-                try "synthetic patch \(URL(fileURLWithPath: path).lastPathComponent)\n"
+                try Self.patchText(index: patchPaths.firstIndex(of: path)!)
                     .write(to: file, atomically: true, encoding: .utf8)
             }
             let builderRevision = try Self.commit(builder)
@@ -284,6 +399,30 @@ struct V4L2ModuleProvenanceTests {
             guard result.status == 0 else {
                 throw V4L2ModuleProvenance.Failure("cannot initialize fixture repository")
             }
+        }
+
+        private static func patchText(index: Int) -> String {
+            if index == 0 {
+                return [
+                    "diff --git a/v4l2loopback.c b/v4l2loopback.c",
+                    "--- a/v4l2loopback.c",
+                    "+++ b/v4l2loopback.c",
+                    "@@ -1 +1,2 @@",
+                    " synthetic source",
+                    "+first patch",
+                    "",
+                ].joined(separator: "\n")
+            }
+            return [
+                "diff --git a/v4l2loopback.c b/v4l2loopback.c",
+                "--- a/v4l2loopback.c",
+                "+++ b/v4l2loopback.c",
+                "@@ -1,2 +1,3 @@",
+                " synthetic source",
+                " first patch",
+                "+second patch",
+                "",
+            ].joined(separator: "\n")
         }
     }
 }

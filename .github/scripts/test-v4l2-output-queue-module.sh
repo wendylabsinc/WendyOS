@@ -23,15 +23,8 @@ output="$(mktemp -d "${RUNNER_TEMP:?}/wendy-output-queue.XXXXXX")"
 trap 'rm -f "$output/services.test"' EXIT
 "$WENDY_SWIFT_E2E_TESTING_BIN" v4l2-module-provenance "$source" "$builder" "$output/provenance.json"
 go test -race -tags regression_camera_fixture -c -o "$output/services.test" ./go/internal/agent/services
-python3 - "$output" <<'PYRECORD'
-import hashlib,json,subprocess,sys
-from pathlib import Path
-output=Path(sys.argv[1])
-files=[Path('go/internal/agent/services/ipcam_output_queue_linux_test.go'),Path('go/internal/agent/services/v4l2_output_compatibility_linux_test.go'),Path('.github/scripts/run-owned-media-test.py'),output/'services.test']
-data={'wendyos_revision':subprocess.check_output(['git','rev-parse','HEAD'],text=True,timeout=10).strip(),
-      'files':{str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in files}}
-(output/'fixture.json').write_text(json.dumps(data,indent=2)+'\n')
-PYRECORD
+"$WENDY_SWIFT_E2E_TESTING_BIN" v4l2-module-provenance --mode record-build \
+  "$output/fixture.json" "$PWD" "$output/services.test"
 selection='^TestIPCameraOutputQueueLifecycle$'
 run_queue() {
   sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted WENDY_IPCAM_DELIVERY_DIAGNOSTIC=output-queue-lifecycle \
@@ -41,16 +34,8 @@ run_queue() {
 # Preserve both modules' actual bytes and kernel ABI identity without putting
 # binaries in the artifact. The workflow loaded this original module itself.
 record_module() {
-  python3 - "$source/v4l2loopback.ko" "$output/$1-module.json" <<'PY'
-import hashlib,json,platform,subprocess,sys
-from pathlib import Path
-module=Path(sys.argv[1]); data={'sha256':hashlib.sha256(module.read_bytes()).hexdigest(),'kernel_release':platform.release()}
-for key in ('version','vermagic','srcversion'):
-    data[key]=subprocess.check_output(['modinfo','-F',key,str(module)],text=True,timeout=10).strip()
-if data['version']!='0.15.4' or data['vermagic'].split()[0]!=data['kernel_release']:
-    raise SystemExit('module version/kernel ABI mismatch')
-Path(sys.argv[2]).write_text(json.dumps(data,indent=2)+'\n')
-PY
+  "$WENDY_SWIFT_E2E_TESTING_BIN" v4l2-module-provenance --mode record-module \
+    "$source/v4l2loopback.ko" "$output/$1-module.json"
 }
 record_module original
 status=0
@@ -76,21 +61,10 @@ if [[ -d /sys/module/v4l2loopback ]]; then
   exit 1
 fi
 make -C "$source" clean > "$output/clean.log" 2>&1
-python3 - "$source" "$output/provenance.json" <<'PYAPPLY'
-import json, subprocess, sys
-source, provenance = sys.argv[1:]
-# Apply every reviewed recipe patch in its declared order, never a CI-only fix.
-for patch in json.load(open(provenance))['patches']:
-    subprocess.run(['git', '-C', source, 'apply', '--check', patch], check=True)
-    subprocess.run(['git', '-C', source, 'apply', patch], check=True)
-PYAPPLY
-python3 - "$source/v4l2loopback.c" "$output/provenance.json" <<'PY'
-import hashlib,json,sys
-from pathlib import Path
-actual=hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest()
-expected=json.loads(Path(sys.argv[2]).read_text())['patched_source_sha256']
-if actual!=expected:raise SystemExit('patched source differs from reviewed Builder candidate')
-PY
+"$WENDY_SWIFT_E2E_TESTING_BIN" v4l2-module-provenance --mode apply-patches \
+  "$source" "$output/provenance.json"
+"$WENDY_SWIFT_E2E_TESTING_BIN" v4l2-module-provenance --mode verify-patched \
+  "$source/v4l2loopback.c" "$output/provenance.json"
 # Match the shared Builder recipe's MAKE_TARGETS; never compile a different
 # driver only for the tests or install it into the runner's module tree.
 make -C "$source" v4l2loopback.ko > "$output/candidate-build.log" 2>&1
