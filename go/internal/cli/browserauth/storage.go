@@ -127,7 +127,7 @@ func (s *Session) rotateCloudToken(ctx context.Context) error {
 	return s.saveLocked()
 }
 func (s *Session) Restore(ctx context.Context) (*Profile, error) {
-	return s.restore(ctx, false)
+	return s.restore(ctx, false, nil)
 }
 
 // RestoreRotated restores like Restore but always exchanges the refresh token
@@ -135,10 +135,10 @@ func (s *Session) Restore(ctx context.Context) (*Profile, error) {
 // is never used instead. A stolen refresh token that was already used makes the
 // issuer revoke the family, so this restore fails and the theft surfaces.
 func (s *Session) RestoreRotated(ctx context.Context) (*Profile, error) {
-	return s.restore(ctx, true)
+	return s.restore(ctx, true, nil)
 }
 
-func (s *Session) restore(ctx context.Context, rotate bool) (*Profile, error) {
+func (s *Session) restore(ctx context.Context, rotate bool, dashboard *DashboardLogin) (*Profile, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.Store == nil {
@@ -197,7 +197,7 @@ func (s *Session) restore(ctx context.Context, rotate bool) (*Profile, error) {
 		}
 		log.Print("Saved operator key moved into wrapped storage; the plaintext copy was removed")
 	}
-	if !time.Now().Before(leaf.NotAfter) || time.Now().Before(leaf.NotBefore) {
+	if now := time.Now(); now.Before(leaf.NotBefore) || (dashboard == nil && !now.Before(leaf.NotAfter)) {
 		return nil, errors.New("Saved certificate has expired or is not yet valid. Sign in again")
 	}
 	meta, err := s.discover(ctx, saved.Issuer)
@@ -220,6 +220,9 @@ func (s *Session) restore(ctx context.Context, rotate bool) (*Profile, error) {
 	}
 	if claims["sub"] != saved.Profile.Subject || claims["tenant_uuid"] != saved.Profile.Tenant {
 		return nil, errors.New("Saved sign-in identity does not match its token")
+	}
+	if dashboard != nil {
+		return dashboard.accept(restored, claims, leaf.NotAfter)
 	}
 	s.meta = restored.meta
 	s.key = key

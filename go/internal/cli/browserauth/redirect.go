@@ -176,7 +176,7 @@ func (s *Session) CompleteRedirect(ctx context.Context, callback RedirectCallbac
 	}
 	// Complete on a temporary session: a failed attempt must not replace an
 	// existing sign-in or leave private PKCE/key material on the live Session.
-	attempt := &Session{Settings: s.Settings, Client: s.Client, Store: s.Store, RequireHostedMCPPolicy: s.RequireHostedMCPPolicy,
+	attempt := &Session{LoginProgress: s.LoginProgress, Settings: s.Settings, Client: s.Client, Store: s.Store, RequireHostedMCPPolicy: s.RequireHostedMCPPolicy,
 		verifier: pending.Verifier, redirect: pending.Redirect}
 	if err := attempt.generateKey(); err != nil {
 		return Profile{}, err
