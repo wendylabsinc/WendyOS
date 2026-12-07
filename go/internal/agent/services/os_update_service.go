@@ -14,6 +14,8 @@ type OSUpdateService struct {
 	isWendyOSHost func() bool
 	stateDir      string
 	installer     *AgentInstaller
+	selectUpdater func(requested, artifactURL string) (osUpdater, error)
+	driverStager  DriverSlotStager
 }
 
 func NewOSUpdateService(logger *zap.Logger, installer *AgentInstaller) *OSUpdateService {
@@ -22,8 +24,14 @@ func NewOSUpdateService(logger *zap.Logger, installer *AgentInstaller) *OSUpdate
 		isWendyOSHost: defaultIsWendyOSHost,
 		stateDir:      oshealth.DefaultStateDir,
 		installer:     installer,
+		selectUpdater: func(requested, artifactURL string) (osUpdater, error) {
+			return selectUpdater(logger, requested, artifactURL)
+		},
 	}
 }
+
+// SetDriverStager makes UpdateOS stage driver add-ons for the slot it writes.
+func (s *OSUpdateService) SetDriverStager(d DriverSlotStager) { s.driverStager = d }
 
 func (s *OSUpdateService) UpdateOS(req *agentpbv2.UpdateOSRequest, stream grpc.ServerStreamingServer[agentpbv2.UpdateOSResponse]) error {
 	s.logger.Info("UpdateOS started",
@@ -60,7 +68,7 @@ func (s *OSUpdateService) UpdateOS(req *agentpbv2.UpdateOSRequest, stream grpc.S
 	restoreUpdater := inhibitAutoUpdater(s.logger)
 	defer restoreUpdater()
 
-	updater, err := selectUpdater(s.logger, req.GetUpdaterBackend(), req.GetArtifactUrl())
+	updater, err := s.selectUpdater(req.GetUpdaterBackend(), req.GetArtifactUrl())
 	if err != nil {
 		s.logger.Warn("UpdateOS rejected: no usable updater backend", zap.Error(err))
 		return sendOSUpdateFailureV2(stream, err.Error())
@@ -80,6 +88,7 @@ func (s *OSUpdateService) UpdateOS(req *agentpbv2.UpdateOSRequest, stream grpc.S
 	}
 
 	recordPendingOSUpdate(s.logger, s.stateDir, req.GetArtifactUrl(), updater.name())
+	stageDriversForNewSlot(s.driverStager, req.GetArtifactUrl(), sendProgress)
 
 	return stream.Send(&agentpbv2.UpdateOSResponse{
 		ResponseType: &agentpbv2.UpdateOSResponse_Completed_{
