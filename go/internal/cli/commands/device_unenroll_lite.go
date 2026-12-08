@@ -18,6 +18,7 @@ import (
 type liteUnenrollmentDevice interface {
 	GetDeviceIdentity(time.Duration) (*liteclient.DeviceIdentity, error)
 	EnrollmentChallenge(bool) (*litepb.WendyComEnrollmentChallenge, error)
+	NotifyEnrollment(context.Context) error
 	ResetEnrollment(string, string) error
 	ResetTargetDevice(bool, time.Duration) error
 	WaitReboot(context.Context)
@@ -107,10 +108,14 @@ func runLiteDeviceUnenroll(cmd *cobra.Command, target models.ExternalDevice, clo
 		if state == nil || state.Enrolled || state.GetDeviceId() != "" || state.GetTenantId() != "" {
 			return fmt.Errorf("the board did not confirm that its enrollment identity was cleared")
 		}
+		notifyErr := device.NotifyEnrollment(cmd.Context())
 		if err := device.ResetTargetDevice(true, 0); err != nil {
 			return fmt.Errorf("the enrollment identity was cleared but reboot failed; reboot the board before enrolling again: %w", err)
 		}
 		device.WaitReboot(cmd.Context())
+		if notifyErr != nil {
+			return fmt.Errorf("enrollment cleared but could not notify USB discovery: %w", notifyErr)
+		}
 		return nil
 	})
 }

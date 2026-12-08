@@ -27,7 +27,7 @@ type parkedBoard struct {
 }
 
 func park(gate *serialsession.Lease, reason error) error {
-	changed, err := gate.ProbeChange()
+	changed, err := gate.WatchParkedBoard()
 	if err != nil {
 		return err
 	}
@@ -140,7 +140,7 @@ func connect(ctx context.Context, path string, self meshid.Device, attach Attach
 	client.Close()
 	close(released)
 	<-served
-	if errors.Is(context.Cause(child), errHandoff) {
+	if cause := context.Cause(child); errors.Is(cause, errHandoff) || errors.Is(cause, serialsession.ErrDeviceAccessChanged) {
 		return errHandoff
 	}
 	return err

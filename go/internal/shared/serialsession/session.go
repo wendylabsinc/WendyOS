@@ -108,18 +108,24 @@ func (b Board) CurrentPort() (string, error) {
 }
 
 type Lease struct {
-	Board         Board
-	socket        string
-	privateSocket string
-	privateGate   *os.File
-	sharedGate    *os.File
-	system        bool
+	Board            Board
+	socket           string
+	futureSharedGate string // a system Agent can publish this file after selection
+	privateSocket    string
+	privateGate      *os.File
+	sharedGate       *os.File
+	hostGate         *os.File
+	system           bool
+}
+
+func (b Board) gateName() string {
+	sum := sha256.Sum256([]byte(b.ID))
+	return fmt.Sprintf("%x", sum[:12])
 }
 
 func locate(path string) (*Lease, error) {
 	b := Resolve(path)
-	sum := sha256.Sum256([]byte(b.ID))
-	name := fmt.Sprintf("%x", sum[:12])
+	name := b.gateName()
 	dir, system, err := systemDirectory(b.Port, name)
 	if err != nil {
 		return nil, err
@@ -135,24 +141,29 @@ func locate(path string) (*Lease, error) {
 		// gate, including when the Agent's home is read-only.
 		private = "/run/wendy-usb-root"
 	}
-	if err := os.Mkdir(private, 0700); err == nil {
-		if err := useripc.EnsureDirectory(private); err != nil {
-			return nil, err
+	if err := ensurePrivateDirectory(private); err != nil {
+		return nil, err
+	}
+	privateSocketDir := private
+	if runtime.GOOS != "windows" && runtime.GOOS != "ios" {
+		// Darwin's sockaddr_un fits 103 pathname bytes plus the terminator.
+		// Keep the gate in the user's home, even when the socket needs a
+		// shorter location shared by independent invocations of the CLI.
+		privateSocketDir = unixSocketDirectory(private, name, os.Geteuid())
+		if privateSocketDir != private {
+			if err := ensurePrivateDirectory(privateSocketDir); err != nil {
+				return nil, err
+			}
 		}
-	} else if !os.IsExist(err) {
-		return nil, err
 	}
-	st, err := os.Lstat(private)
-	if err != nil || !st.IsDir() {
-		return nil, fmt.Errorf("invalid USB broker directory")
-	}
-	if err := useripc.ValidateDirectory(private); err != nil {
-		return nil, err
-	}
+	var futureSharedGate string
 	if !system {
-		dir = private
+		if dir != "" {
+			futureSharedGate = filepath.Join(dir, name+".lock")
+		}
+		dir = privateSocketDir
 	}
-	l := &Lease{Board: b, privateSocket: filepath.Join(private, name+".sock"), socket: filepath.Join(dir, name+".sock"), system: system}
+	l := &Lease{Board: b, futureSharedGate: futureSharedGate, privateSocket: filepath.Join(privateSocketDir, name+".sock"), socket: filepath.Join(dir, name+".sock"), system: system}
 	l.privateGate, err = os.OpenFile(filepath.Join(private, name+".lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
@@ -167,6 +178,31 @@ func locate(path string) (*Lease, error) {
 	return l, nil
 }
 
+func ensurePrivateDirectory(path string) error {
+	if err := os.Mkdir(path, 0700); err == nil {
+		return useripc.EnsureDirectory(path)
+	} else if !os.IsExist(err) {
+		return err
+	}
+	st, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() {
+		return fmt.Errorf("invalid USB broker directory %s", path)
+	}
+	return useripc.ValidateDirectory(path)
+}
+
+func unixSocketDirectory(private, name string, uid int) string {
+	if len(filepath.Join(private, name+".sock")) <= 103 {
+		return private
+	}
+	// A fixed sticky parent works across login environments. Reject an
+	// existing directory unless it is private and owned by this uid.
+	return filepath.Join("/tmp", fmt.Sprintf("wendy-lite-usb-%d", uid))
+}
+
 // ProbeChange returns an observation that survives releasing this lease. A
 // parked monitor can check the lock file without touching the serial device.
 func (l *Lease) ProbeChange() (func() bool, error) {
@@ -179,16 +215,51 @@ func (l *Lease) ProbeChange() (func() bool, error) {
 		return nil, err
 	}
 	path := gate.Name()
+	future := l.futureSharedGate
 	return func() bool {
+		if future != "" {
+			// Publication alone is not an enrollment or flash.
+			if info, err := os.Stat(future); err == nil && info.Size() > 0 {
+				return true
+			}
+		}
 		now, err := os.Stat(path)
 		return os.IsNotExist(err) || (err == nil && (now.Size() != info.Size() || !os.SameFile(info, now)))
 	}, nil
 }
 
+// WatchBoardChange observes flash and enrollment updates without opening the
+// tty or acquiring a foreground reservation.
+func WatchBoardChange(port string) (func() bool, error) {
+	l, err := locate(port)
+	if err != nil {
+		return nil, err
+	}
+	defer l.Close()
+	return l.ProbeChange()
+}
+
 // NotifyBoardChanged advances the generation while the flash or enrollment
 // still owns the gate. Signal both scopes if an Agent has published a gate.
 func (l *Lease) NotifyBoardChanged() error {
-	for _, gate := range []*os.File{l.privateGate, l.sharedGate} {
+	shared := l.sharedGate
+	if l.futureSharedGate != "" {
+		// A flash can outlast the first Agent startup. Publish its change to
+		// observers that started after our private lease was acquired.
+		name := strings.TrimSuffix(filepath.Base(l.futureSharedGate), ".lock")
+		dir, published, err := systemDirectory(l.Board.Port, name)
+		if err != nil {
+			return err
+		}
+		if published {
+			shared, err = os.OpenFile(filepath.Join(dir, name+".lock"), os.O_RDWR, 0)
+			if err != nil {
+				return err
+			}
+			defer shared.Close()
+		}
+	}
+	for _, gate := range []*os.File{l.privateGate, shared} {
 		if gate != nil {
 			info, err := gate.Stat()
 			if err != nil {
@@ -202,19 +273,28 @@ func (l *Lease) NotifyBoardChanged() error {
 	return nil
 }
 
-// Always take the same user's gate, even when a system Agent has started
-// publishing shared gates since an earlier foreground operation began.
 func (l *Lease) tryLock() (bool, error) {
-	ok, err := flock.TryLock(l.privateGate)
-	if !ok || err != nil || l.sharedGate == nil {
-		return ok, err
-	}
-	ok, err = flock.TryLock(l.sharedGate)
+	host, ok, err := tryHostReservation(l.Board)
 	if !ok || err != nil {
-		err = errors.Join(err, flock.Unlock(l.privateGate))
+		return false, err
+	}
+	ok, err = flock.TryLock(l.privateGate)
+	if ok && err == nil && l.sharedGate != nil {
+		ok, err = flock.TryLock(l.sharedGate)
+		if !ok || err != nil {
+			err = errors.Join(err, flock.Unlock(l.privateGate))
+		}
+	}
+	if ok && err == nil {
+		l.hostGate = host
+	} else if host != nil {
+		err = errors.Join(err, host.Close())
 	}
 	return ok, err
 }
+
+// ErrDeviceAccessChanged retires the old system endpoint and its clients.
+var ErrDeviceAccessChanged = errors.New("USB device or its access permissions changed")
 
 var ErrBusy = errors.New("USB board is reserved by another operation")
 
@@ -273,10 +353,14 @@ func Acquire(ctx context.Context, path string) (*Lease, error) {
 	return nil, ctx.Err()
 }
 func (l *Lease) Close() error {
+	err := l.privateGate.Close()
 	if l.sharedGate != nil {
-		return errors.Join(l.sharedGate.Close(), l.privateGate.Close())
+		err = errors.Join(err, l.sharedGate.Close())
 	}
-	return l.privateGate.Close()
+	if l.hostGate != nil {
+		err = errors.Join(err, l.hostGate.Close())
+	}
+	return err
 }
 
 // Dial returns nil when the board has no live carrier.
@@ -373,11 +457,22 @@ func Request(ctx context.Context, c net.Conn, op byte) error {
 
 type flashKey struct{}
 
-func ReserveFlash(ctx context.Context, port string) (context.Context, *Lease, error) {
+func ReserveFlash(ctx context.Context, selected Board) (context.Context, *Lease, error) {
+	port, err := selected.CurrentPort()
+	if err != nil {
+		return ctx, nil, err
+	}
 	l, err := Acquire(ctx, port)
 	if err != nil {
 		return ctx, nil, err
 	}
+	// The gate may have been occupied while the original board left. Never
+	// release a carrier or pass a replacement board to the ROM writer.
+	if l.Board.ID != selected.ID || !selected.MatchesPort(port) {
+		l.Close()
+		return ctx, nil, errors.New("selected USB device changed before flashing")
+	}
+	l.Board = selected
 	c, err := l.Dial(ctx)
 	if err == nil && c != nil {
 		err = Request(ctx, c, Release)

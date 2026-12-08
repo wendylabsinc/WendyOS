@@ -14,6 +14,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/ble"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -206,6 +207,19 @@ func TestConnectSerialWithRetrySucceedsAfterTransientFailures(t *testing.T) {
 	}
 	if attempts != serialConnectMaxAttempts {
 		t.Errorf("attempts = %d, want %d", attempts, serialConnectMaxAttempts)
+	}
+}
+
+func TestSerialReservationTimeoutIsReportedOnce(t *testing.T) {
+	previous := connectSerialFn
+	t.Cleanup(func() { connectSerialFn = previous })
+	attempts := 0
+	connectSerialFn = func(context.Context, *liteclient.WendyLiteClient, string) error {
+		attempts++
+		return errors.Join(liteclient.ErrSerialPortUnavailable, serialsession.ErrBusy)
+	}
+	if err := connectSerialWithRetry(t.Context(), nil, "test"); !errors.Is(err, serialsession.ErrBusy) || attempts != 1 {
+		t.Fatalf("busy board: error %v after %d attempts", err, attempts)
 	}
 }
 

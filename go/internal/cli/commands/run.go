@@ -41,8 +41,8 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/browseropen"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile/gpu"
@@ -1866,6 +1866,10 @@ func runWithProvider(ctx context.Context, p providers.DeviceProvider, device mod
 	if opts.builder != "" {
 		return commandErrorf(errConfigInvalid, "--builder is only used when --device selects a WendyOS device; use --device docker or --device apple-container for local provider runs")
 	}
+	var selectedBoard serialsession.Board
+	if port := device.ConnectionInfo["serialPort"]; port != "" && device.ConnectionType() == "USB" {
+		selectedBoard = serialsession.Resolve(port)
+	}
 	projectType, err := resolveRunProjectType(projectPath, opts.buildType)
 	if err != nil {
 		return err
@@ -1922,7 +1926,7 @@ func runWithProvider(ctx context.Context, p providers.DeviceProvider, device mod
 		var err error
 		app, err = providerBuild(ctx, p, device, projectPath, projectType, product, opts)
 		if err != nil {
-			app, err = offerLiteReinstallAndRebuild(ctx, p, device, projectPath, projectType, product, opts, err)
+			app, err = offerLiteReinstallAndRebuild(ctx, p, device, selectedBoard, projectPath, projectType, product, opts, err)
 			if err != nil {
 				return err
 			}
@@ -2061,10 +2065,10 @@ func deviceNeedsInstall(device models.ExternalDevice) bool {
 // builds again. In every other case — including --yes, which must not
 // silently accept a destructive reinstall — it returns the build error
 // unchanged.
-func offerLiteReinstallAndRebuild(ctx context.Context, p providers.DeviceProvider, device models.ExternalDevice, projectPath, projectType, product string, opts runOptions, buildErr error) (*providers.BuiltApp, error) {
+func offerLiteReinstallAndRebuild(ctx context.Context, p providers.DeviceProvider, device models.ExternalDevice, selectedBoard serialsession.Board, projectPath, projectType, product string, opts runOptions, buildErr error) (*providers.BuiltApp, error) {
 	wrapped := commandErrorf(errBuildFailed, "provider build: %w", buildErr)
 	unsupported, ok := shouldOfferLiteReinstall(buildErr, device, !opts.yes && isInteractiveTerminal())
-	if !ok {
+	if !ok || selectedBoard.Port == "" {
 		return nil, wrapped
 	}
 
@@ -2096,11 +2100,7 @@ func offerLiteReinstallAndRebuild(ctx context.Context, p providers.DeviceProvide
 		return nil, err
 	}
 
-	serialDevice := discovery.SerialPortInfo{
-		Port:      device.ConnectionInfo["serialPort"],
-		Transport: discovery.SerialTransportNativeUSB,
-	}
-	if err := installESP32Firmware(ctx, false, "", board, serialDevice, wifiCLIOptions{}, "", preEnrollOptions{mode: preEnrollAuto}); err != nil {
+	if err := installESP32Firmware(ctx, false, "", board, selectedBoard, wifiCLIOptions{}, "", preEnrollOptions{mode: preEnrollAuto}); err != nil {
 		return nil, fmt.Errorf("reinstalling Wendy Lite: %w", err)
 	}
 

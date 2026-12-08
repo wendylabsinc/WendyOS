@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -56,6 +58,29 @@ func (p *MicroWendyProvider) IsAvailable(ctx context.Context) bool {
 
 func (p *MicroWendyProvider) CheckRequirements(ctx context.Context) error {
 	return nil
+}
+
+// FindSelectedLiteUSB resolves an explicit tty or COM selector without
+// waiting for unrelated boards, LAN services or other providers.
+func FindSelectedLiteUSB(ctx context.Context, selector string) (*models.ExternalDevice, bool) {
+	port, ok := strings.CutPrefix(selector, "wendy-lite:")
+	if !ok {
+		return nil, false
+	}
+	if !strings.HasPrefix(port, "/dev/") {
+		number, com := strings.CutPrefix(port, "COM")
+		if _, err := strconv.ParseUint(number, 10, 32); runtime.GOOS != "windows" || !com || err != nil {
+			return nil, false
+		}
+	}
+	scan, cancel := context.WithTimeout(ctx, serialIdleTimeout)
+	defer cancel()
+	device, found := discovery.FindSerialDevice(scan, port)
+	if !found {
+		return nil, true
+	}
+	row := (&MicroWendyProvider{}).serialExternalDevice(device)
+	return &row, true
 }
 
 // DiscoverLiteUSB lists only physical WendyCom boards, including a busy
@@ -1375,8 +1400,8 @@ func connectSerialWithRetry(ctx context.Context, client *liteclient.WendyLiteCli
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if lastErr = connectSerialFn(ctx, client, serialPort); lastErr == nil {
-			return nil
+		if lastErr = connectSerialFn(ctx, client, serialPort); lastErr == nil || errors.Is(lastErr, serialsession.ErrBusy) {
+			return lastErr
 		}
 		if attempt < serialConnectMaxAttempts {
 			fmt.Fprintf(os.Stderr, "connecting to %s failed (%v), retrying (%d/%d)...\n", serialPort, lastErr, attempt+1, serialConnectMaxAttempts)

@@ -73,6 +73,11 @@ func (d *fakeLiteUnenrollmentDevice) ResetEnrollment(id, nonce string) error {
 	return d.resetErr
 }
 
+func (d *fakeLiteUnenrollmentDevice) NotifyEnrollment(context.Context) error {
+	d.calls = append(d.calls, "notify")
+	return nil
+}
+
 func (d *fakeLiteUnenrollmentDevice) ResetTargetDevice(autoStart bool, delay time.Duration) error {
 	if !autoStart || delay != 0 {
 		return errors.New("changed app startup behavior")
@@ -139,7 +144,7 @@ func TestLiteUnenrollResetsAfterCloudCleanup(t *testing.T) {
 			}
 			want := "preflight,cloud"
 			if mode == "success" {
-				want += ",challenge,reset,verify,reboot,wait"
+				want += ",challenge,reset,verify,notify,reboot,wait"
 			}
 			if strings.Join(device.calls, ",") != want || !device.closed {
 				t.Fatalf("reset ordering or close: %v, closed=%v", device.calls, device.closed)
@@ -175,7 +180,7 @@ func TestLiteUnenrollUsesReportedUUIDAndKeepsHardwareResetBinding(t *testing.T) 
 	if err := runLiteDeviceUnenroll(cmd, liteUnenrollUSBTarget(), "", true); err != nil {
 		t.Fatal(err)
 	}
-	if !called || strings.Join(d.calls, ",") != "preflight,challenge,reset,verify,reboot,wait" {
+	if !called || strings.Join(d.calls, ",") != "preflight,challenge,reset,verify,notify,reboot,wait" {
 		t.Fatalf("incomplete UUID unenrollment: %v", d.calls)
 	}
 	d.calls = nil
@@ -305,7 +310,7 @@ func TestLiteUnenrollChecksResetAndReboot(t *testing.T) {
 				wantCalls += ",verify"
 			case "reboot":
 				device.rebootErr = failure
-				wantCalls += ",verify,reboot"
+				wantCalls += ",verify,notify,reboot"
 			}
 			connectLiteUnenrollmentFn = func(context.Context, models.ExternalDevice) (liteUnenrollmentDevice, error) { return device, nil }
 			unenrollLiteCloudFn = func(_ *cobra.Command, _, _, _, _ string, _ bool, reset func() error) error { return reset() }
@@ -351,7 +356,7 @@ func TestLiteUnenrollChecksConfiguredTenantBeforeAbsentAssetReset(t *testing.T) 
 				if err == nil || !strings.Contains(err.Error(), "tenant") || strings.Join(d.calls, ",") != "preflight" {
 					t.Fatalf("other organization's absence authorized reset: err=%v calls=%v", err, d.calls)
 				}
-			} else if err != nil || strings.Join(d.calls, ",") != "preflight,challenge,reset,verify,reboot,wait" {
+			} else if err != nil || strings.Join(d.calls, ",") != "preflight,challenge,reset,verify,notify,reboot,wait" {
 				t.Fatalf("same-tenant/unconfigured recovery failed: err=%v calls=%v", err, d.calls)
 			}
 			var wantDeletes int32

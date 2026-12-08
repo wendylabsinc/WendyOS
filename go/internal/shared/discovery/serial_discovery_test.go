@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	litepb "github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 )
 
@@ -651,5 +652,51 @@ func TestSerialDiscoveryRefreshesIncompleteEnrollment(t *testing.T) {
 		if calls != 2 {
 			t.Fatalf("fully identified board was probed again: %d calls", calls)
 		}
+		time.Sleep(4 * time.Minute)
+		scan()
+		if calls != 3 {
+			t.Fatalf("out-of-band enrollment changes could be missed: %d calls", calls)
+		}
 	})
+}
+
+func TestSelectedUSBProbeAndEnrollmentChangeOnSamePort(t *testing.T) {
+	origResolve, origProbe := resolvePortsFn, probeIdentityFn
+	t.Cleanup(func() { resolvePortsFn, probeIdentityFn = origResolve, origProbe })
+	port := filepath.Join(t.TempDir(), "tty")
+	other := filepath.Join(t.TempDir(), "other")
+	resolvePortsFn = func() ([]SerialPortInfo, error) { return []SerialPortInfo{{Port: other}, {Port: port}}, nil }
+	var probes atomic.Int32
+	probeIdentityFn = func(probed string) (*liteclient.DeviceIdentity, bool, error) {
+		if probed != port {
+			return nil, false, fmt.Errorf("unexpected port %s", probed)
+		}
+		id := fmt.Sprint(probes.Add(1))
+		return &liteclient.DeviceIdentity{EnrolledDeviceID: id, TenantID: "tenant-" + id}, true, nil
+	}
+	if _, ok := FindSerialDevice(t.Context(), "absent"); ok {
+		t.Fatal("absent port found")
+	}
+	d := NewSerialDiscovery()
+	scan := func() []SerialDevice { d.startScan(0, port); return d.WaitForIdle(t.Context()) }
+	before := scan()
+	if len(before) != 1 || before[0].TenantID != "tenant-1" {
+		t.Fatalf("initial %v", before)
+	}
+	if again := scan(); len(again) != 1 || again[0] != before[0] {
+		t.Fatalf("cache %v", again)
+	}
+	l, err := serialsession.TryAcquire(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = l.NotifyBoardChanged()
+	l.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := scan()
+	if len(after) != 1 || after[0].EnrolledDeviceID != "2" || after[0].TenantID != "tenant-2" {
+		t.Fatalf("cached identity survived enrollment update: %v", after)
+	}
 }

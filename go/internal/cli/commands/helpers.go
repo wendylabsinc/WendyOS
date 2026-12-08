@@ -3850,6 +3850,12 @@ var findDeviceByIDFn = findDeviceByID
 // findDeviceByID searches all available providers for a device whose ID
 // matches the given string (e.g. "adb:emulator-5554").
 func findDeviceByID(ctx context.Context, id string) *SelectedDevice {
+	if device, matched := providers.FindSelectedLiteUSB(ctx, id); matched {
+		if device == nil {
+			return nil
+		}
+		return &SelectedDevice{External: device, Provider: &providers.MicroWendyProvider{}}
+	}
 	for _, p := range providers.AvailableProviders() {
 		devices, err := p.DiscoverDevices(ctx)
 		if err != nil {

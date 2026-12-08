@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -47,7 +49,7 @@ func TestFlashWaitsForOwnerAndReservesOnlyItsBoard(t *testing.T) {
 	}()
 	result := make(chan *Lease, 1)
 	go func() {
-		ctx, l, err := ReserveFlash(t.Context(), path)
+		ctx, l, err := ReserveFlash(t.Context(), Resolve(path))
 		if err != nil || Reserved(ctx) != l {
 			result <- nil
 			return
@@ -96,39 +98,6 @@ func TestFlashWaitsForOwnerAndReservesOnlyItsBoard(t *testing.T) {
 	again.Close()
 }
 
-func TestSystemGatePublicationDuringPrivateSession(t *testing.T) {
-	dir := t.TempDir()
-	gate := func(name string) *os.File {
-		t.Helper()
-		f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_RDWR, 0600)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { f.Close() })
-		return f
-	}
-	private := &Lease{privateGate: gate("user")}
-	both := &Lease{privateGate: gate("user"), sharedGate: gate("agent")}
-	other := &Lease{privateGate: gate("other"), sharedGate: gate("agent")}
-	try := func(l *Lease, want bool) {
-		t.Helper()
-		if ok, err := l.tryLock(); ok != want || err != nil {
-			t.Fatalf("tryLock = %v, %v; want %v", ok, err, want)
-		}
-	}
-	try(private, true)
-	try(both, false)
-	private.Close()
-	try(other, true)
-	try(both, false)
-	// A shared-gate conflict must also release the user's gate.
-	private = &Lease{privateGate: gate("user")}
-	try(private, true)
-	private.Close()
-	other.Close()
-	try(both, true)
-}
-
 func TestSelectionWithoutUSBSerialRejectsReusedPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tty")
 	if err := os.WriteFile(path, nil, 0600); err != nil {
@@ -146,5 +115,88 @@ func TestSelectionWithoutUSBSerialRejectsReusedPath(t *testing.T) {
 	}
 	if board.MatchesPort(path) {
 		t.Fatal("replacement board matched selected port")
+	}
+}
+
+func TestFlashRejectsReplacementAfterSelection(t *testing.T) {
+	port := filepath.Join(t.TempDir(), "tty")
+	if err := os.WriteFile(port, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	board := Resolve(port)
+	if err := os.Rename(port, port+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(port, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, lease, err := ReserveFlash(t.Context(), board); err == nil {
+		lease.Close()
+		t.Fatal("admitted replacement board after selection")
+	}
+}
+
+// Keep filesystem socket paths valid even for home directories supplied by a
+// network directory service. The fallback must be predictable across processes.
+func TestLongUnixHomeCanPublishManagementSocket(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "ios" {
+		t.Skip("filesystem Unix sockets only")
+	}
+	private := filepath.Join(t.TempDir(), strings.Repeat("h", 80), ".wendy-usb")
+	name := strings.Repeat("a", 24)
+	dir := unixSocketDirectory(private, name, os.Geteuid())
+	if dir == private || unixSocketDirectory("/short", name, os.Geteuid()) != "/short" {
+		t.Fatal("unexpected socket directory selection", dir)
+	}
+	if err := ensurePrivateDirectory(dir); err != nil {
+		t.Fatal(err)
+	}
+	// Generate a distinct board name so concurrent test runs cannot collide.
+	board := Resolve(private)
+	lease, err := locate(board.Port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	lease.socket = filepath.Join(dir, filepath.Base(lease.socket))
+	lease.privateSocket = lease.socket
+	l, err := lease.Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	c, err := lease.Dial(t.Context())
+	if err != nil || c == nil {
+		t.Fatalf("dial long-home fallback: %v", err)
+	}
+	c.Close()
+}
+
+func TestPrivateObservationSeesChangePublishedBySystemAgent(t *testing.T) {
+	dir := t.TempDir()
+	private, err := os.Create(filepath.Join(dir, "private.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer private.Close()
+	path := filepath.Join(dir, "system.lock")
+	lease := &Lease{privateGate: private, futureSharedGate: path}
+	changed, err := lease.ProbeChange()
+	if err != nil {
+		t.Fatal(err)
+	}
+	system, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer system.Close()
+	if changed() {
+		t.Fatal("first publication retried an unchanged board")
+	}
+	if _, err := system.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	if !changed() {
+		t.Fatal("missed board update after first publication")
 	}
 }

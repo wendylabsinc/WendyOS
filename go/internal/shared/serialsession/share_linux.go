@@ -10,12 +10,32 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
 
 // The root-owned Agent rendezvous inherits tty read/write admission.
 const systemDir = "/run/wendy-lite-usb"
+
+// Bind without listening: the address is solely a kernel lifetime lock, never
+// an IPC endpoint. It is shared by all users before the Agent publishes a
+// filesystem socket and remains owned while the board's tty re-enumerates.
+func tryHostReservation(b Board) (*os.File, bool, error) {
+	name := "@wendy-lite-usb-gate-" + b.gateName()
+	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := unix.Bind(fd, &unix.SockaddrUnix{Name: name}); err != nil {
+		unix.Close(fd)
+		if errors.Is(err, unix.EADDRINUSE) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return os.NewFile(uintptr(fd), name), true, nil
+}
 
 func systemDirectory(port, name string) (string, bool, error) {
 	lock := filepath.Join(systemDir, name+".lock")
@@ -28,7 +48,7 @@ func systemDirectory(port, name string) (string, bool, error) {
 		d, err = os.Lstat(systemDir)
 	}
 	if os.IsNotExist(err) {
-		return "", false, nil
+		return systemDir, false, nil
 	}
 	if err != nil {
 		return "", false, err
@@ -50,7 +70,7 @@ func systemDirectory(port, name string) (string, bool, error) {
 			return "", false, err
 		}
 	} else if _, err = os.Lstat(lock); os.IsNotExist(err) {
-		return "", false, nil
+		return systemDir, false, nil
 	} else if err != nil {
 		return "", false, err
 	}
@@ -62,24 +82,54 @@ func rw(bits uint32) uint32 {
 	}
 	return 0
 }
+
+type ttyAccess struct {
+	stat unix.Stat_t
+	acl  []byte
+}
+
+func readTTYAccess(port string) (ttyAccess, error) {
+	var a ttyAccess
+	if err := unix.Stat(port, &a.stat); err != nil {
+		return a, err
+	}
+	var err error
+	a.acl, err = deviceACL(port)
+	return a, err
+}
+
+func (a ttyAccess) sameNode(b ttyAccess) bool {
+	return a.stat.Dev == b.stat.Dev && a.stat.Ino == b.stat.Ino
+}
+
+func (a ttyAccess) equal(b ttyAccess) bool {
+	return a.sameNode(b) && a.stat.Mode == b.stat.Mode && a.stat.Uid == b.stat.Uid && a.stat.Gid == b.stat.Gid && bytes.Equal(a.acl, b.acl)
+}
+
 func shareEndpoint(port, path string) error {
-	var st unix.Stat_t
-	if err := unix.Stat(port, &st); err != nil {
-		return err
-	}
-	if err := os.Chown(path, 0, int(st.Gid)); err != nil {
-		return err
-	}
-	// POSIX ACL entries store a little-endian tag, permissions and ID.
-	acl, err := deviceACL(port)
+	a, err := readTTYAccess(port)
 	if err != nil {
 		return err
 	}
+	return a.publish(path)
+}
+
+func (a ttyAccess) publish(path string) error {
+	if err := os.Chown(path, 0, int(a.stat.Gid)); err != nil {
+		return err
+	}
+	// Only root-owned ttys have a system broker. Mask any existing named
+	// grants if the tty has since been transferred to another owner.
+	if a.stat.Uid != 0 {
+		return os.Chmod(path, 0600)
+	}
+	// POSIX ACL entries store a little-endian tag, permissions and ID.
+	acl := bytes.Clone(a.acl)
 	if acl == nil {
 		if err := unix.Removexattr(path, "system.posix_acl_access"); err != nil && !errors.Is(err, unix.ENODATA) && !errors.Is(err, unix.ENOTSUP) {
 			return err
 		}
-		return os.Chmod(path, os.FileMode(0600|rw(st.Mode>>3)<<3|rw(st.Mode)))
+		return os.Chmod(path, os.FileMode(0600|rw(a.stat.Mode>>3)<<3|rw(a.stat.Mode)))
 	}
 	n := len(acl)
 	if n < 4 || (n-4)%8 != 0 || binary.LittleEndian.Uint32(acl) != 2 {
@@ -139,40 +189,75 @@ func usbPorts() ([]usbPort, error) {
 	return ports, nil
 }
 
+// WatchParkedBoard keeps the existing shared gate accessible to authorized
+// callers while the Agent is parked. Reading tty metadata cannot reset a
+// board, and a permission change alone never wakes its physical probe.
+func (l *Lease) WatchParkedBoard() (func() bool, error) {
+	changed, err := l.ProbeChange()
+	if err != nil || l.sharedGate == nil || os.Geteuid() != 0 {
+		return changed, err
+	}
+	port, gate := l.Board.Port, l.sharedGate.Name()
+	access, err := readTTYAccess(port)
+	if err != nil {
+		return nil, err
+	}
+	if err := access.publish(gate); err != nil {
+		return nil, err
+	}
+	return func() bool {
+		current, err := readTTYAccess(port)
+		if err == nil && access.sameNode(current) && !access.equal(current) {
+			if err := current.publish(gate); err == nil {
+				access = current
+			}
+		}
+		return changed()
+	}, nil
+}
+
 // A seat ACL may be revoked while the Agent holds an open tty. Retire the
 // published listener when its device node or permission metadata has changed.
 type guardedListener struct {
-	net.Listener
+	*net.UnixListener
 	port   string
-	opened unix.Stat_t
-	acl    []byte
+	opened ttyAccess
 }
 
 func guardEndpoint(l net.Listener, port string) (net.Listener, error) {
-	g := &guardedListener{Listener: l, port: port}
-	if err := unix.Stat(port, &g.opened); err != nil {
+	raw, ok := l.(*net.UnixListener)
+	if !ok {
 		l.Close()
-		return nil, err
+		return nil, fmt.Errorf("the system USB endpoint requires a Unix socket")
 	}
-	acl, err := deviceACL(port)
+	opened, err := readTTYAccess(port)
 	if err != nil {
 		l.Close()
 		return nil, err
 	}
-	g.acl = acl
-	return g, nil
+	return &guardedListener{UnixListener: raw, port: port, opened: opened}, nil
 }
+
 func (g *guardedListener) Accept() (net.Conn, error) {
-	c, err := g.Listener.Accept()
-	if err != nil {
-		return nil, err
+	for {
+		// A user newly granted tty access cannot connect to the old socket
+		// to trigger revalidation. Also check while the listener is idle.
+		if err := g.SetDeadline(time.Now().Add(time.Second)); err != nil {
+			return nil, err
+		}
+		c, err := g.UnixListener.Accept()
+		if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
+			return nil, err
+		}
+		current, accessErr := readTTYAccess(g.port)
+		if accessErr != nil || !g.opened.equal(current) {
+			if c != nil {
+				c.Close()
+			}
+			return nil, ErrDeviceAccessChanged
+		}
+		if err == nil {
+			return c, nil
+		}
 	}
-	var current unix.Stat_t
-	err = unix.Stat(g.port, &current)
-	acl, aclErr := deviceACL(g.port)
-	if err != nil || current.Ino != g.opened.Ino || current.Dev != g.opened.Dev || current.Mode != g.opened.Mode || current.Uid != g.opened.Uid || current.Gid != g.opened.Gid || aclErr != nil || !bytes.Equal(acl, g.acl) {
-		c.Close()
-		return nil, fmt.Errorf("USB device or its access permissions changed")
-	}
-	return c, nil
 }
