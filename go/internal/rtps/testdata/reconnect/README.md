@@ -7,20 +7,15 @@ and RGB image topics. Each phase allows 45 seconds for discovery and delivery.
 The ROS interoperability job runs this fixture via
 `.github/scripts/test-rtps-publisher-ros2.sh`. Normal `go test ./...` does not start ROS.
 
-Run in an isolated Linux environment with ROS 2 Jazzy, Fast DDS, `rclpy` and
-`sensor_msgs` installed and sourced. Pass the Python executable and publisher
-script as arguments. For example, from the WendyOS module root on ARM64:
+To run the same setup locally, execute the ROS interoperability script from
+the repository root with Go and Docker installed:
 
 ```sh
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /tmp/reconnect ./go/internal/rtps/testdata/reconnect
-docker run --rm -e ROS_DOMAIN_ID=42 \
-  -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
-  -v /tmp/reconnect:/reconnect:ro \
-  -v "$PWD/go/internal/rtps/testdata/reconnect/publisher.py:/publisher.py:ro" \
-  ros:jazzy-ros-base /reconnect /usr/bin/python3 /publisher.py
+.github/scripts/test-rtps-publisher-ros2.sh
 ```
 
-Choose a binary architecture that matches the ROS image.
+It builds the fixture for the container architecture and runs it with Fast DDS
+on loopback inside the pinned ROS 2 Humble test image.
 
 Before the subscription-history repair, the initial phase receives 4/4 topics
 but replacement discovers 8/8 and receives 0/8. With the repair, both phases

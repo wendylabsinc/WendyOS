@@ -646,6 +646,9 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 	p.renewPeer(msg.Prefix)
 	addressedToUs := true
 	for _, s := range msg.Submessages {
+		if !addressedToUs && s.Kind != subINFO_DST {
+			continue
+		}
 		switch s.Kind {
 		case subINFO_DST:
 			addressedToUs = false
@@ -655,9 +658,6 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 				addressedToUs = destination == (GUIDPrefix{}) || destination == p.prefix
 			}
 		case subACKNACK:
-			if !addressedToUs {
-				continue
-			}
 			ack, err := ParseAcknack(s)
 			if err != nil {
 				continue
@@ -720,9 +720,6 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 			p.statUserData.Add(1)
 			p.handleUserDataFrag(msg.Prefix, f)
 		case subGAP:
-			if !addressedToUs {
-				continue
-			}
 			gap, err := ParseGap(s)
 			if err != nil {
 				continue

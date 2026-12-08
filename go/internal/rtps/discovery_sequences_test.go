@@ -227,3 +227,21 @@ func TestDiscoveryBeforeSPDPExpires(t *testing.T) {
 		t.Fatal("expired discovery history retained")
 	}
 }
+
+func TestDiscoveryUsesDestinationForDataAndHeartbeat(t *testing.T) {
+	p := wireParticipant(t)
+	peer := GUIDPrefix{1, 15, 97}
+	ep := Endpoint{GUID: GUID{Prefix: peer, EntityID: 0x102}, Topic: "rt/test", Type: "Image"}
+	d := publicationData(ep, 1)
+	data := buildData(entitySEDPPubReader, entitySEDPPubWriter, 1, d.Payload)
+	heartbeat := buildHeartbeat(entitySEDPPubReader, entitySEDPPubWriter, 1, 2, 1, false)
+	key := writerKey{prefix: peer, entity: entitySEDPPubWriter}
+	p.handle(buildMessage(peer, buildInfoDst(GUIDPrefix{99}), data, heartbeat), nil)
+	if p.sedpReceived[key] != nil || len(p.Endpoints()) != 0 {
+		t.Fatal("processed discovery directed to another participant")
+	}
+	p.handle(buildMessage(peer, buildInfoDst(GUIDPrefix{99}), data, buildInfoDst(p.prefix), data), nil)
+	if len(p.Endpoints()) != 1 || !p.sedpReceived[key].contains(1) {
+		t.Fatal("did not resume discovery after our INFO_DST")
+	}
+}
