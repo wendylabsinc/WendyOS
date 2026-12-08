@@ -7,7 +7,7 @@ import (
 	"image"
 	"image/jpeg"
 
-	"github.com/wendylabsinc/wendy/go/internal/agent/data/thermal"
+	"github.com/wendylabsinc/wendy/go/thermal"
 	"github.com/wendylabsinc/wendy/go/internal/agent/ros2sensor"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )

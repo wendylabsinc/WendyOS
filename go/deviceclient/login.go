@@ -1,0 +1,126 @@
+package deviceclient
+
+import (
+	"bytes"
+	"context"
+	"crypto/mldsa"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/cli/browserauth"
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+)
+
+// Rotation is the part of an exported login shared with other credential
+// holders. It deliberately contains no signing key.
+type Rotation struct {
+	Access  string `json:"apiKey"`
+	Expires string `json:"oauthExpiresAt"`
+	Refresh string `json:"refreshToken"`
+	Leaf    string `json:"pemCertificate"`
+	Chain   string `json:"pemCertificateChain"`
+}
+
+// Login is owned by a single renewal coordinator. A previously created Client
+// continues to use its own snapshot until its caller reconnects.
+type Login struct {
+	auth                     config.AuthConfig
+	tenant, principal, keyID string
+	notAfter                 time.Time
+}
+
+func ParseLogin(raw json.RawMessage, tenant string) (*Login, error) {
+	l := &Login{tenant: tenant}
+	if err := json.Unmarshal(raw, &l.auth); err != nil || len(l.auth.Certificates) == 0 {
+		return nil, errors.New("invalid exported Wendy login")
+	}
+	c := &l.auth.Certificates[0]
+	if c.PemPrivateKey == "" {
+		c.PemPrivateKey = l.auth.DPoPPrivateKey
+	}
+	key, err := certs.ParseSigningPrivateKeyPEM([]byte(l.auth.DPoPPrivateKey))
+	if err != nil {
+		return nil, err
+	}
+	m, ok := key.(*mldsa.PrivateKey)
+	if !ok || m.PublicKey().Parameters() != mldsa.MLDSA65() {
+		return nil, errors.New("expected ML-DSA-65 Wendy login")
+	}
+	if _, err = tls.X509KeyPair([]byte(c.PemCertificate), []byte(c.PemPrivateKey)); err != nil {
+		return nil, errors.New("operator private key does not match its certificate")
+	}
+	if l.keyID, err = cloudrequest.OperatorJWKThumbprint(key); err != nil {
+		return nil, err
+	}
+	l.principal = c.PrincipalURI
+	if err = l.Adopt(l.Rotation()); err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+func (l *Login) KeyID() string     { return l.keyID }
+func (l *Login) Principal() string { return l.principal }
+func (l *Login) Rotation() Rotation {
+	a := l.auth
+	c := a.Certificates[0]
+	return Rotation{a.APIKey, a.OAuthExpiresAt, a.RefreshToken, c.PemCertificate, c.PemCertificateChain}
+}
+func (l *Login) Adopt(r Rotation) error {
+	cert, extra := pem.Decode([]byte(r.Leaf))
+	if cert == nil || cert.Type != "CERTIFICATE" {
+		return errors.New("missing operator certificate")
+	}
+	parsed, err := x509.ParseCertificate(cert.Bytes)
+	if err != nil {
+		return err
+	}
+	uri, ok := certs.TenantPrincipalFromCert(parsed)
+	if !ok || !strings.HasPrefix(uri, "spiffe://wendy.sh/tenant/"+l.tenant+"/operator/") || (l.principal != "" && l.principal != uri) {
+		return errors.New("stored operator certificate has a different identity")
+	}
+	key, err := certs.ParseSigningPrivateKeyPEM([]byte(l.auth.DPoPPrivateKey))
+	if err != nil {
+		return err
+	}
+	spki, err := x509.MarshalPKIXPublicKey(key.Public())
+	if err != nil || !bytes.Equal(spki, parsed.RawSubjectPublicKeyInfo) {
+		return errors.New("operator certificate and DPoP key differ")
+	}
+	if _, err = time.Parse(time.RFC3339, r.Expires); err != nil || r.Refresh == "" {
+		return errors.New("invalid stored rotation")
+	}
+	l.principal = uri
+	l.notAfter = parsed.NotAfter
+	a := &l.auth
+	a.APIKey = r.Access
+	a.OAuthExpiresAt = r.Expires
+	a.RefreshToken = r.Refresh
+	c := &a.Certificates[0]
+	c.PrincipalURI = uri
+	c.PemCertificate = string(pem.EncodeToMemory(cert))
+	c.PemCertificateChain = string(extra) + r.Chain
+	return nil
+}
+func (l *Login) Due(now time.Time) bool {
+	exp, _ := time.Parse(time.RFC3339, l.auth.OAuthExpiresAt)
+	return exp.Sub(now) < 90*time.Second || l.notAfter.Sub(now) < 2*time.Hour
+}
+func (l *Login) Renew(ctx context.Context, persist func(Rotation) error) error {
+	return browserauth.RenewExported(ctx, &l.auth, time.Until(l.notAfter) < 2*time.Hour, func() error {
+		r := l.Rotation()
+		if err := l.Adopt(r); err != nil {
+			return err
+		}
+		return persist(r)
+	})
+}
+func (l *Login) Client() (*Client, error) {
+	return newClient(l.auth, l.tenant)
+}
