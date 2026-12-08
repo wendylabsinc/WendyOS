@@ -34,7 +34,7 @@ struct ThermalReading: Sendable {
         }
         if plane.adapter == "topdon-tc001-hik-v1" {
             // Same default-mode metadata decoder as Wendy's desktop viewer:
-            // go/internal/agent/data/thermal/summary.go. This scale applies to
+            // go/thermal/summary.go. This scale applies to
             // the summary temperature codes, NEVER to the raw sensor plane.
             guard layout.fourcc == "YUYV",
                 (layout.width == 256 && layout.height == 392 || layout.width == 96 && layout.height == 200),
