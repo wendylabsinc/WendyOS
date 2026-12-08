@@ -138,8 +138,10 @@ type ownedAppConnection struct {
 func (c *ownedAppConnection) Close() error {
 	c.once.Do(func() {
 		c.closeErr = c.Conn.Close()
-		if err := c.closeTransport(); c.closeErr == nil {
-			c.closeErr = err
+		if c.closeTransport != nil {
+			if err := c.closeTransport(); c.closeErr == nil {
+				c.closeErr = err
+			}
 		}
 		if c.onClose != nil {
 			c.onClose()

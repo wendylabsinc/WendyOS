@@ -256,6 +256,8 @@ func main() {
 	// provisioning identity needed to build the roster becomes available.
 	var meshDNS *mesh.DNSServer
 	meshIngress := meshingress.NewRegistry()
+	appUDPMessages := udpmessage.NewManager()
+	defer appUDPMessages.Close()
 	meshCatalog := newMeshCatalogManager(configPath, meshIngress, logger)
 	// One sharing manager per catalog: the Linux carrier runner drives it,
 	// and the admin service reports its live status on every platform.
@@ -989,6 +991,7 @@ func main() {
 		// refuses admission when this agent has no enrolled tenant.
 		meshSvc := services.NewMeshService(logger, configPath, deviceScope(provisioningSvc))
 		meshSvc.SetIngressAuthorizer(meshIngress)
+		meshSvc.SetUDPIngress(meshIngress, appUDPMessages)
 		buildSvc := services.NewBuildService(logger, services.BuildServiceOptions{
 			DeliverySource: deliverySource,
 			ConfigPath:     configPath,
@@ -1247,8 +1250,7 @@ func main() {
 	if closedAccess {
 		accessShape = configpartition.AccessClosed
 	}
-	appUDPMessages := udpmessage.NewManager()
-	defer appUDPMessages.Close()
+
 	wg.Add(1)
 	go func() { defer wg.Done(); logUDPMessageState(ctx, logger, appUDPMessages) }()
 	var localMeshLife meshLifetime
@@ -1506,8 +1508,8 @@ func main() {
 		}
 		return (&net.Dialer{}).DialContext(dialCtx, "tcp6", net.JoinHostPort(peer.MeshAddress().String(), strconv.Itoa(int(port))))
 	})
-	// VIP dialing prefers the local mesh. Without a route, the app-only Cloud
-	// path verifies the same device identity and published application port.
+	// Remote VIP dialing prefers the physical LAN, then the routed mesh.
+	// The Cloud application relay is the last fallback.
 	// Keep the dialer attached across first enrollment/configuration. Its local
 	// callback resolves the current runtime on every dial and fails closed while
 	// no admitted route exists; a boot-time file check would disable it forever.
@@ -1524,6 +1526,9 @@ func main() {
 		options := meshsession.UDPOptions{Manager: appUDPMessages, Endpoint: request.Endpoint, Done: request.Done, Source: &request.Source}
 		if meshDialer.IsSelf(peer) {
 			return meshsession.DialLocalUDP(dialCtx, meshIngress, port, options)
+		}
+		if flow, err := appDialer.DialUDPOnLAN(dialCtx, peer, port, options); !errors.Is(err, meshsession.ErrNoRoute) {
+			return flow, err
 		}
 		localMeshMu.RLock()
 		snapshot := localMeshSnapshot

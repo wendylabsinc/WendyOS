@@ -134,3 +134,10 @@ func bindToInterface(name string) func(string, string, syscall.RawConn) error {
 		return bindErr
 	}
 }
+
+// IsPhysicalLANInterface reports whether the link is physical Ethernet or
+// managed infrastructure Wi-Fi, independent of enabled overlay carriers.
+func IsPhysicalLANInterface(name string) bool {
+	_, _, ok := classifyLANCarrier(name, "/sys/class/net", true, true, managedWiFi)
+	return ok
+}
