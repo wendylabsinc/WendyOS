@@ -323,7 +323,7 @@ IP networking access.
 ```json
 { "type": "network" }
 { "type": "network", "mode": "host" }
-{ "type": "network", "mode": "bridge" }
+{ "type": "network", "mode": "virtual", "internet": true }
 ```
 
 | `mode` | Description |
@@ -332,20 +332,24 @@ IP networking access.
 | `"host"` | Shares the host network stack (visibility: bind host ports, see interfaces). Does **not** grant the ability to reconfigure host networking. |
 | `"host-admin"` | Host networking **plus** `CAP_NET_ADMIN` — allows reconfiguring interfaces, routes, and netfilter. Only request this if your app genuinely manages the network; it is a high-privilege capability. |
 | `"none"` | Networking fully disabled — no namespace connectivity of any kind. |
-| `"bridge"` | Isolated network namespace with a private IP, outbound internet via NAT, and working DNS — but **no** host/LAN-published ports. Use this for apps that need to reach the internet without exposing anything locally. Use Wendy Net networking for cross-device app access. |
-| `"mesh"` | Private app networking through Wendy Net. Set `serviceCIDR` to `10.99.0.0/16`, the currently supported virtual service address range. `/16` fixes the first 16 address bits; this is not the device's LAN subnet. Publish incoming ports with `ports` to let apps on other devices connect. |
+| `"virtual"` | Private app networking. Wendy names and declared peer ports work independently of internet access. Set `"internet": true` for an IPv4 default route and upstream DNS. The default is `false`. |
+| `"bridge"` | Deprecated. Retains outbound internet and DNS. To migrate, use `"mode": "virtual", "internet": true`. Remove any port mappings you want to keep private before migrating. |
+| `"mesh"` | Deprecated. Retains its isolated Wendy networking and port mappings. Upstream DNS is now refused. Use `"mode": "virtual", "internet": false`. |
 
 > **Security note:** `CAP_NET_ADMIN` (host network reconfiguration) is granted only by `"host-admin"`, never by plain `"host"`. Apps that previously relied on `CAP_NET_ADMIN` under `"host"` must switch to `"host-admin"`.
 
-> **Deprecation notice:** an omitted `mode` maps to host networking today, and the agent logs a `WARN` at container create for any `network` entitlement without an explicit `mode`, flagging that its ports are publicly reachable. This default will change to isolated `"bridge"` networking in a future major release. If you want to keep host networking going forward, set `"mode": "host"` explicitly now; if you want isolated networking with outbound internet, opt in early with `"mode": "bridge"`.
+An omitted mode still selects host networking. Set `"mode": "host"` explicitly if your app needs it. Virtual mode works for single-service apps without an `isolation` setting. Isolated services on the same bridge can choose different internet policies. Services sharing a network namespace declare a common virtual entitlement at app level.
+
+A virtual service defaults to the Wendy service route `10.99.0.0/16`. An explicit `serviceCIDR` must be a private IPv4 subnet. The gateway refuses external DNS queries when internet access is off. This includes private zones served by the device’s upstream resolver. For Compose projects, declare virtual networking and the ports to publish to peers in the companion `wendy.json`.
+
+Update the agent on the target device before using virtual mode. On a capable agent, `wendy run` prints migration advice for legacy modes.
 
 Wendy Net UDP services declare `protocol: "udp"` on each published port:
 
 ```json
 {
   "type": "network",
-  "mode": "mesh",
-  "serviceCIDR": "10.99.0.0/16",
+  "mode": "virtual",
   "ports": [{ "host": 47777, "container": 7777, "protocol": "udp" }]
 }
 ```
@@ -359,7 +363,7 @@ mapping and use service types ending in `._udp`.
 
 #### mDNS service discovery
 
-With isolated mesh networking, apps advertise their container IPv4 address and
+With virtual or isolated mesh networking, apps advertise their container IPv4 address and
 container port using ordinary DNS-SD. Wendy projects the record with a local
 mesh service address and the mapped host port. Clients must use that resolved
 endpoint. Apps with their own mDNS sockets need no UDP 5353 mapping or `avahi`
@@ -490,7 +494,7 @@ namespace. For example, a single-container app with outbound networking can use:
 ```json
 {
   "entitlements": [
-    { "type": "network", "mode": "bridge" },
+    { "type": "network", "mode": "virtual", "internet": true },
     { "type": "avahi" }
   ]
 }
@@ -501,7 +505,7 @@ app image. The agent mounts a filtered D-Bus endpoint at `/var/run/dbus` and set
 `DBUS_SYSTEM_BUS_ADDRESS`; it prepares networking and waits for the private
 daemon before releasing the application entrypoint. Missing host binaries,
 missing IPv4 networking or a daemon readiness failure prevents startup. Host
-networking is refused. Net apps also need their usual `mesh` network entitlement
+networking is refused. Net apps also need their usual `virtual` network entitlement
 and isolated network configuration.
 
 Avahi and Bluetooth entitlements cannot be combined in one container because

@@ -9,8 +9,8 @@
             "entitlements": [
                 {
                     "type": "network",
-                    "mode": "mesh",
-                    "serviceCIDR": "10.99.0.0/16",
+                    "mode": "virtual",
+                    "internet": false,
                     "ports": [
                         { "host": 8080, "container": 8080 }
                     ]

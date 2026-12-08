@@ -213,12 +213,13 @@
             "type": { "const": "network" },
             "mode": {
               "type": "string",
-              "enum": ["host", "host-admin", "none", "bridge", "mesh"],
-              "description": "Network mode. Omitted (and \"host\") shares the host network stack (visibility only) — this implicit default is deprecated and will change to \"bridge\" in a future release; \"host-admin\" additionally grants CAP_NET_ADMIN to reconfigure host networking; \"none\" disables networking; \"bridge\" gives the container its own network namespace with a private IP and outbound internet via NAT, but no host-published ports; \"mesh\" chains the wendy-mesh CNI plugin, giving the container its own network namespace with a route to a mesh service CIDR."
+              "enum": ["host", "host-admin", "none", "virtual", "bridge", "mesh"],
+              "description": "Recommended mode virtual provides isolated Wendy app networking. Omitted mode uses host networking. The bridge and mesh modes are deprecated."
             },
+            "internet": { "type": "boolean", "default": false, "description": "Allow outbound internet and upstream DNS in virtual mode." },
             "serviceCIDR": {
               "type": "string",
-              "description": "The mesh service CIDR the container may reach (must be a valid CIDR, IPv4 or IPv6). Required when mode is \"mesh\"; invalid for any other mode."
+              "description": "Wendy service range. Virtual defaults to 10.99.0.0/16. Legacy mesh requires an explicit range."
             },
             "ports": {
               "type": "array",
@@ -230,7 +231,7 @@
                 "properties": {
                   "host": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Host port to publish on." },
                   "container": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Container port to forward to." },
-                  "protocol": { "type": "string", "enum": ["tcp", "udp"], "description": "Transport protocol; defaults to tcp. UDP is available for mesh mode." }
+                  "protocol": { "type": "string", "enum": ["tcp", "udp"], "description": "Transport protocol; defaults to tcp. UDP is available in virtual and legacy mesh modes." }
                 }
               }
             }
@@ -244,11 +245,10 @@
           "then": {
             "required": ["serviceCIDR"]
           },
-          "else": {
-            "properties": {
-              "serviceCIDR": false
-            }
-          }
+          "allOf": [
+            { "if": { "required": ["internet"] }, "then": { "required": ["mode"], "properties": { "mode": { "const": "virtual" } } } },
+            { "if": { "required": ["serviceCIDR"] }, "then": { "required": ["mode"], "properties": { "mode": { "enum": ["mesh", "virtual"] } } } }
+          ]
         },
         {
           "properties": {

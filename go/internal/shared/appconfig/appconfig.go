@@ -34,8 +34,9 @@ var serviceNamePattern = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,55}[a-z0-9])?$`)
 
 // EntitlementType enumerates the supported entitlement types.
 const (
-	EntitlementNetwork   = "network"
-	EntitlementBluetooth = "bluetooth"
+	VirtualNetworkFeature = "virtual-network"
+	EntitlementNetwork    = "network"
+	EntitlementBluetooth  = "bluetooth"
 	// EntitlementAvahi grants an app its own Avahi mDNS stack: the agent
 	// runs a per-container avahi-daemon inside the app network namespace
 	// and exposes only that instance over a filtered D-Bus socket. Apps use
@@ -140,7 +141,7 @@ var deprecatedEntitlementReplacements = map[string]string{
 
 // allowedKeys maps each entitlement type to the set of JSON keys that are valid for it.
 var allowedKeys = map[string][]string{
-	EntitlementNetwork:       {"type", "mode", "ports", "serviceCIDR"},
+	EntitlementNetwork:       {"type", "mode", "ports", "serviceCIDR", "internet"},
 	EntitlementBluetooth:     {"type", "mode"},
 	EntitlementAvahi:         {"type"},
 	EntitlementNAN:           {"type"},
@@ -907,10 +908,9 @@ type Entitlement struct {
 	User     string `json:"user,omitempty"`     // Camera
 	Password string `json:"password,omitempty"` // Camera
 
-	// ServiceCIDR is the mesh service CIDR policy for network mode "mesh".
-	// The agent derives the gateway from the bridge subnet separately; this
-	// field only carries the service CIDR policy.
-	ServiceCIDR string `json:"serviceCIDR,omitempty"` // Network (mesh mode)
+	// Internet opts a virtual network into ordinary outbound routing and DNS.
+	Internet    *bool  `json:"internet,omitempty"`
+	ServiceCIDR string `json:"serviceCIDR,omitempty"` // Service route for mesh and virtual modes.
 }
 
 // DeprecatedEntitlementReplacement reports the preferred replacement for a deprecated entitlement type.
@@ -1206,6 +1206,9 @@ func validateCameraClaims(entries []locatedEntitlement) error {
 // "entitlement" for top-level or "services[\"foo\"].entitlement" for service-
 // level entitlements).
 func validateEntitlements(entitlements []Entitlement, prefix string) error {
+	if err := ValidateVirtualNetwork(entitlements); err != nil {
+		return fmt.Errorf("%s: %w", prefix, err)
+	}
 	episodeWriteSeen := false
 	for i, e := range entitlements {
 		if e.Type == EntitlementEpisodeWrite {
@@ -1233,25 +1236,25 @@ func validateEntitlements(entitlements []Entitlement, prefix string) error {
 				return fmt.Errorf("%s[%d]: %w", prefix, i, err)
 			}
 		case EntitlementNetwork:
-			if e.Mode != "" && e.Mode != "host" && e.Mode != "host-admin" && e.Mode != "none" && e.Mode != "mesh" && e.Mode != "bridge" {
-				return fmt.Errorf("%s[%d]: network mode must be \"host\", \"host-admin\", \"none\", \"bridge\", or \"mesh\", got %q", prefix, i, e.Mode)
+			if e.Mode != "virtual" && e.Mode != "" && e.Mode != "host" && e.Mode != "host-admin" && e.Mode != "none" && e.Mode != "mesh" && e.Mode != "bridge" {
+				return fmt.Errorf("%s[%d]: network mode must be \"host\", \"host-admin\", \"none\", \"bridge\", \"mesh\", or \"virtual\", got %q", prefix, i, e.Mode)
 			}
-			if e.Mode == "mesh" {
-				if e.ServiceCIDR == "" {
+			if e.Mode == "mesh" || e.Mode == "virtual" {
+				if e.Mode == "mesh" && e.ServiceCIDR == "" {
 					return fmt.Errorf("%s[%d]: network mode \"mesh\" requires a serviceCIDR", prefix, i)
 				}
-				if _, _, err := net.ParseCIDR(e.ServiceCIDR); err != nil {
+				if _, _, err := net.ParseCIDR(e.ServiceCIDR); e.ServiceCIDR != "" && err != nil {
 					return fmt.Errorf("%s[%d]: network serviceCIDR must be a valid CIDR, got %q", prefix, i, e.ServiceCIDR)
 				}
 			} else if e.ServiceCIDR != "" {
-				return fmt.Errorf("%s[%d]: network serviceCIDR is only valid with mode \"mesh\", got mode %q", prefix, i, e.Mode)
+				return fmt.Errorf("%s[%d]: network serviceCIDR is only valid with mode \"mesh\" or \"virtual\", got mode %q", prefix, i, e.Mode)
 			}
 			for _, pm := range e.Ports {
 				if pm.Host == 0 || pm.Container == 0 || (pm.Protocol != "" && pm.Protocol != "tcp" && pm.Protocol != "udp") {
 					return fmt.Errorf("%s[%d]: invalid network port mapping", prefix, i)
 				}
-				if pm.Protocol == "udp" && e.Mode != "mesh" {
-					return fmt.Errorf("%s[%d]: UDP port mappings require network mode \"mesh\"", prefix, i)
+				if pm.Protocol == "udp" && e.Mode != "mesh" && e.Mode != "virtual" {
+					return fmt.Errorf("%s[%d]: UDP port mappings require network mode \"mesh\" or \"virtual\"", prefix, i)
 				}
 			}
 		case EntitlementPersist:
@@ -1584,6 +1587,12 @@ func (c *AppConfig) Validate() error {
 		if err := validateEntitlements(svc.Entitlements, fmt.Sprintf("services[%q].entitlement", name)); err != nil {
 			return err
 		}
+		if err := ValidateVirtualNetwork(c.ContainerEntitlements(svc)); err != nil {
+			return fmt.Errorf("service %q: %w", name, err)
+		}
+		if IsSharedNamespaceIsolation(c.Isolation) && !CompatibleVirtualNetworks(c.Entitlements, c.ContainerEntitlements(svc)) {
+			return fmt.Errorf("service %q shares its network namespace; declare the common virtual network entitlement at app level, or use isolated services for different policies", name)
+		}
 		if err := validateCameraEntries(c.containerEntitlements(name, svc)); err != nil {
 			return err
 		}
@@ -1812,6 +1821,12 @@ func (c *AppConfig) ValidateComposeCompanion() error {
 		}
 		if err := validateEntitlements(svc.Entitlements, fmt.Sprintf("services[%q].entitlement", name)); err != nil {
 			return err
+		}
+		if err := ValidateVirtualNetwork(c.ContainerEntitlements(svc)); err != nil {
+			return fmt.Errorf("service %q: %w", name, err)
+		}
+		if IsSharedNamespaceIsolation(c.Isolation) && !CompatibleVirtualNetworks(c.Entitlements, c.ContainerEntitlements(svc)) {
+			return fmt.Errorf("service %q shares its network namespace; declare the common virtual network entitlement at app level, or use isolated services for different policies", name)
 		}
 		if err := validateCameraEntries(c.containerEntitlements(name, svc)); err != nil {
 			return err

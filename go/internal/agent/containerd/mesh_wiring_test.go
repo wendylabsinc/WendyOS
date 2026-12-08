@@ -471,6 +471,8 @@ type fakeMeshDNS struct {
 	releases   []string
 }
 
+func (f *fakeMeshDNS) StartInternetDNS(path, gateway string) (func(), error) { return func() {}, nil }
+
 func (f *fakeMeshDNS) EnsureListener(gatewayIP string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -1351,6 +1351,14 @@ func pickInitLanguage(target string) (string, error) {
 	}
 }
 
+func initNetworkEntitlement(target string) appconfig.Entitlement {
+	ent := appconfig.Entitlement{Type: appconfig.EntitlementNetwork}
+	if target == targetWendyOS {
+		ent.Mode = "virtual"
+	}
+	return ent
+}
+
 var askEntitlementQuestions = func(target, language string) ([]appconfig.Entitlement, error) {
 	if target == targetDarwin {
 		cliLogln("Native macOS apps do not use WendyOS container entitlements.")
@@ -1359,7 +1367,7 @@ var askEntitlementQuestions = func(target, language string) ([]appconfig.Entitle
 
 	// Always include network for WendyOS/Wendy Lite containerized targets.
 	entitlements := []appconfig.Entitlement{
-		{Type: appconfig.EntitlementNetwork},
+		initNetworkEntitlement(target),
 	}
 
 	if target == targetWendyLite {
@@ -1598,7 +1606,7 @@ func buildInitEntitlementsFromFlags(target string, opts initOptions) ([]appconfi
 		return nil, nil
 	}
 
-	entitlements := []appconfig.Entitlement{{Type: appconfig.EntitlementNetwork}}
+	entitlements := []appconfig.Entitlement{initNetworkEntitlement(target)}
 	seen := map[string]bool{appconfig.EntitlementNetwork: true}
 
 	if opts.noExtraEntitlements {
@@ -2193,7 +2201,7 @@ func defaultEntitlements(projectType, template string) []appconfig.Entitlement {
 	}
 
 	entitlements := []appconfig.Entitlement{
-		{Type: appconfig.EntitlementNetwork},
+		initNetworkEntitlement(targetWendyOS),
 	}
 
 	switch template {

@@ -88,6 +88,9 @@ func EntitlementAnnotationValue(e Entitlement) string {
 		}
 		parts = append(parts, "ports="+strings.Join(pmStrs, ","))
 	}
+	if e.Internet != nil {
+		parts = append(parts, "internet="+strconv.FormatBool(*e.Internet))
+	}
 	if e.ServiceCIDR != "" {
 		// Lowercase key ("servicecidr") to satisfy isAnnotationKey, which only
 		// recognises all-lowercase-alphanumeric identifiers when splitting
@@ -109,6 +112,11 @@ func ParseEntitlementAnnotation(entType, value string) Entitlement {
 		key := param[:eq]
 		val := param[eq+1:]
 		switch key {
+		case "internet":
+			if val == "true" || val == "false" {
+				enabled := val == "true"
+				ent.Internet = &enabled
+			}
 		case "mode":
 			ent.Mode = val
 		case "format":

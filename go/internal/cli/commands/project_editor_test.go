@@ -576,8 +576,15 @@ func TestProjectPreviewReportsOnlyChangedFields(t *testing.T) {
 
 func TestProjectNetworkDefaultsAndModeChange(t *testing.T) {
 	_, path := projectTestSetup(t, `{"appId":"robot"}`)
+	if _, err := projectTestCommand(t, "add", "network", "--internet", "true", "--file", path); err != nil {
+		t.Fatal(err)
+	}
+	saved := readProjectTestFile(t, path)
+	if !strings.Contains(saved, `"mode": "virtual"`) || !strings.Contains(saved, `"internet": true`) {
+		t.Fatal(saved)
+	}
 	for _, args := range [][]string{
-		{"add", "network"},
+
 		{"edit", "network", "--mode", "mesh", "--service-cidr", "10.42.0.0/16"},
 		{"edit", "network", "--mode", "bridge"},
 	} {
@@ -586,7 +593,7 @@ func TestProjectNetworkDefaultsAndModeChange(t *testing.T) {
 		}
 	}
 	data := readProjectTestFile(t, path)
-	if strings.Contains(data, "serviceCIDR") || !strings.Contains(data, `"mode": "bridge"`) {
+	if strings.Contains(data, "internet") || strings.Contains(data, "serviceCIDR") || !strings.Contains(data, `"mode": "bridge"`) {
 		t.Fatal(data)
 	}
 }

@@ -230,6 +230,10 @@ func (s *DNSServer) listenerAddr(gatewayIP string) string {
 }
 
 func (s *DNSServer) handle(w dns.ResponseWriter, r *dns.Msg) {
+	gateway, _, _ := net.SplitHostPort(w.LocalAddr().String())
+	s.handleQuery(w, r, gateway, false)
+}
+func (s *DNSServer) handleQuery(w dns.ResponseWriter, r *dns.Msg, gateway string, internet bool) {
 	if len(r.Question) != 1 {
 		s.reply(w, r, dns.RcodeRefused)
 		return
@@ -242,7 +246,7 @@ func (s *DNSServer) handle(w dns.ResponseWriter, r *dns.Msg) {
 		return c
 	}, q.Name)
 	if m := meshNameRE.FindStringSubmatch(lower); m != nil {
-		s.answerDevice(w, r, q, m[1])
+		s.answerDevice(w, r, q, m[1], gateway)
 		return
 	}
 	if m := friendlyNameRE.FindStringSubmatch(lower); m != nil {
@@ -259,13 +263,17 @@ func (s *DNSServer) handle(w dns.ResponseWriter, r *dns.Msg) {
 		s.reply(w, r, dns.RcodeNameError)
 		return
 	}
+	if !internet {
+		s.reply(w, r, dns.RcodeRefused)
+		return
+	}
 	s.forward(w, r)
 }
 
 // answerDevice resolves the canonical device-<uuid> form. It needs no roster
 // data at all: the name carries the device UUID, and the VIP comes from the
 // host's own table.
-func (s *DNSServer) answerDevice(w dns.ResponseWriter, r *dns.Msg, q dns.Question, uuidText string) {
+func (s *DNSServer) answerDevice(w dns.ResponseWriter, r *dns.Msg, q dns.Question, uuidText, gateway string) {
 	s.mu.Lock()
 	id := s.identity
 	s.mu.Unlock()
@@ -278,7 +286,7 @@ func (s *DNSServer) answerDevice(w dns.ResponseWriter, r *dns.Msg, q dns.Questio
 		s.reply(w, r, dns.RcodeNameError)
 		return
 	}
-	if _, pinned := id.vips.Lookup(device); !pinned && !s.spendDevicePin(w) {
+	if _, pinned := id.vips.Lookup(device); !pinned && !s.spendDevicePin(gateway) {
 		s.reply(w, r, dns.RcodeNameError)
 		return
 	}
@@ -288,11 +296,7 @@ func (s *DNSServer) answerDevice(w dns.ResponseWriter, r *dns.Msg, q dns.Questio
 // spendDevicePin takes one new pin from the budget of the bridge whose
 // listener received the query. The count outlives the listener, so restarting
 // an app does not refill it.
-func (s *DNSServer) spendDevicePin(w dns.ResponseWriter) bool {
-	gateway, _, err := net.SplitHostPort(w.LocalAddr().String())
-	if err != nil {
-		gateway = w.LocalAddr().String()
-	}
+func (s *DNSServer) spendDevicePin(gateway string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	spent := s.devicePins[gateway]

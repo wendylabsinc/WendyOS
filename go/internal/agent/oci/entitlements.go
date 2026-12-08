@@ -1066,7 +1066,7 @@ func applyNetwork(spec *Spec, ent appconfig.Entitlement, hostResolvConfPath stri
 				})
 			}
 		}
-	} else if mode == "none" || mode == "bridge" {
+	} else if mode == "none" || mode == "bridge" || mode == "virtual" {
 		// Ensure the network namespace is present (container gets its own isolated network).
 		// The default spec already has a network namespace, so this is a no-op in most cases,
 		// but we add it explicitly in case it was removed previously.

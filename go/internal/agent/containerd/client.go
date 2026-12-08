@@ -237,6 +237,7 @@ type Client struct {
 	// c.mu would deadlock there, while stopOne runs without c.mu held.
 	meshMu      sync.Mutex
 	meshDNSHeld map[string]bool
+	internetDNS map[string]func()
 
 	// meshIngress is shared with the local mesh session server. Only ports
 	// successfully forwarded for running isolated mesh containers are claimed.
@@ -517,6 +518,13 @@ func (c *Client) Close() error {
 			close(c.meshIngressStop)
 		}
 	})
+	c.meshMu.Lock()
+	listeners := c.internetDNS
+	c.internetDNS = nil
+	c.meshMu.Unlock()
+	for _, stop := range listeners {
+		stop()
+	}
 	c.discardAllPreparedSnapshots()
 	// Do not tear down retained network sandboxes here. Closing an agent client
 	// does not stop its containerd tasks; their nsfs bind mounts and CNI state
@@ -560,10 +568,10 @@ func (c *Client) getPrimaryPID(appID string) (uint32, bool) {
 // one of appID's containers. Used to detect stale primaryPIDs entries left
 // behind when a primary exits or is redeployed without a group stop. ctx must
 // already carry the containerd namespace; caller must hold c.mu.
-func (c *Client) primaryTaskAlive(ctx context.Context, appID string, pid uint32) bool {
+func (c *Client) runningPrimary(ctx context.Context, appID string, pid uint32) containerd.Container {
 	ctrs, err := c.containersForApp(ctx, appID)
 	if err != nil {
-		return false
+		return nil
 	}
 	for _, ctr := range ctrs {
 		task, terr := ctr.Task(ctx, nil)
@@ -574,10 +582,10 @@ func (c *Client) primaryTaskAlive(ctx context.Context, appID string, pid uint32)
 			continue
 		}
 		if task.Pid() == pid {
-			return true
+			return ctr
 		}
 	}
-	return false
+	return nil
 }
 
 // clearPrimaryPID removes the primary PID entry when the app group stops.
@@ -1252,6 +1260,9 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	// Validate before assigning to the named variables so that no unvalidated
 	// RPC-controlled value ever reaches downstream helpers, even if future
 	// refactors reorder code below this block (SOC2-CC6, ISO27001-A.8, NIST-SI-10).
+	if err := appconfig.ValidateVirtualNetwork(appCfg.Entitlements); err != nil {
+		return err
+	}
 	rawAppID := appCfg.AppID
 	if rawAppID == "" {
 		rawAppID = req.GetAppName()
@@ -1652,7 +1663,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	// container creation; it only informs.
 	if hasImplicitHostNetworkMode(entCfg.Entitlements) {
 		c.logger.Warn(
-			`network entitlement without an explicit "mode" currently uses host networking (ports are publicly reachable). This default will change to isolated "bridge" networking in a future release. Set "mode": "host" to keep host networking, or "mode": "bridge" for isolated networking with outbound internet.`,
+			`network entitlement without an explicit "mode" currently uses host networking (ports are publicly reachable). This default will change to isolated networking in a future release. Set "mode": "host" to keep host networking, or use "mode": "virtual" with "internet": true for isolated networking with outbound internet.`,
 			zap.String(logfields.AppID, appID))
 	}
 
@@ -1741,26 +1752,14 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		localoci.InjectHostsMount(spec, hostsPath)
 	}
 
-	// Inject a read-only /etc/resolv.conf bind-mount for containers that need
-	// gateway DNS: meshed multi-service isolated apps (device-N.cloud.wendy.dev
-	// hostnames resolve via the mesh DNS listener on this app's bridge
-	// gateway) and, per specs/2026-07-05-network-bridge-default-design.md,
-	// single-service "bridge"-mode apps too — their isolated namespace has no
-	// other way to reach a working upstream resolver (a host resolv.conf bind
-	// mount is not reachable from inside an isolated netns when it points at a
-	// loopback-scoped stub like systemd-resolved's). appCfg.Entitlements is the
-	// same per-service entitlement slice ApplyEntitlements above already
-	// consumed (entCfg is a shallow copy of appCfg), so this sees exactly the
-	// entitlements this specific service was granted. needsGatewayDNS requires
-	// isolation=="isolated" for the mesh case because meshGateway depends on
-	// the per-app CNI bridge subnet, which only exists once CNI ADD has run
-	// (see needsCNIBridgeWiring in StartContainer); a resolv.conf writer
-	// failure only degrades DNS (VIP literals still work via the REDIRECT rule
-	// applied at start, for meshed apps), so it is logged, not fatal.
+	// Give each private network the resolver at its own bridge gateway.
 	if needsGatewayDNS(appCfg.Isolation, appCfg.Entitlements) {
 		if resolvPath, err := writeMeshResolvConf(appID); err == nil {
 			localoci.InjectResolvMount(spec, resolvPath)
 		} else {
+			if _, virtual := appconfig.VirtualNetwork(appCfg.Entitlements); virtual {
+				return fmt.Errorf("creating virtual network resolv.conf for %q: %w", appID, err)
+			}
 			c.logger.Warn("bridge/wendy net: resolv.conf setup failed; container keeps image resolv.conf",
 				zap.String("app_id", appID), zap.Error(err))
 		}
@@ -1834,7 +1833,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		oldSharedCamera := false
 		if oldLabels, labelErr := existing.Labels(ctx); labelErr == nil {
 			oldSharedCamera = sharesCamera(oldLabels)
-			oldEntitlements := parseEntitlementsFromAnnotations(oldLabels)
+			oldEntitlements := networkWiringEntitlements(oldLabels)
 			oldHadSystemAPI = entitlementsContain(oldEntitlements, appconfig.EntitlementNotifications)
 			oldHadData = entitlementsContain(oldEntitlements, appconfig.EntitlementEpisodeWrite)
 			oldHadNAN = hasNANEntitlement(oldEntitlements)
@@ -2080,13 +2079,27 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		// the wrong namespace — so verify it against a running container task
 		// and promote this service to primary when stale (SOC2-CC6,
 		// NIST-SC-7, ISO27001-A.8).
-		if hasPrimary && !c.primaryTaskAlive(ctx, appID, primaryPID) {
+		var primary containerd.Container
+		if hasPrimary {
+			primary = c.runningPrimary(ctx, appID, primaryPID)
+		}
+		if hasPrimary && primary == nil {
 			c.logger.Info("Recorded primary for app group is stale; this service becomes the new primary",
 				zap.String(logfields.AppID, appID), zap.Uint32("stale_pid", primaryPID))
 			c.clearPrimaryPID(appID)
 			hasPrimary = false
 		}
 		if hasPrimary {
+			primaryLabels, err := primary.Labels(ctx)
+			if err != nil {
+				return fmt.Errorf("reading shared network policy: %w", err)
+			}
+			if !appconfig.CompatibleVirtualNetworks(parseEntitlementsFromAnnotations(primaryLabels), appCfg.Entitlements) {
+				return fmt.Errorf("service %q and primary %q share a network namespace and require the same virtual network policy", serviceName, primary.ID())
+			}
+			if _, virtual := appconfig.VirtualNetwork(appCfg.Entitlements); virtual {
+				labels[labelSharedVirtualNetwork] = "true"
+			}
 			// Secondary service: join the primary's namespaces.
 			// nsAnchors holds open fds for each namespace so the paths embedded
 			// in the spec (/proc/self/fd/{n}) remain valid until runc opens them.
@@ -2695,7 +2708,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	// both its health/identity checks pass and the stored OCI spec explicitly
 	// joins its bind mount. The second condition prevents skipping CNI for a
 	// legacy/private spec that would start in an unrelated fresh namespace.
-	entitlements := parseEntitlementsFromAnnotations(containerLabels)
+	entitlements := networkWiringEntitlements(containerLabels)
 	nanTaskAppID := ""
 	if hasNANEntitlement(entitlements) {
 		nanTaskAppID = appID
@@ -2744,7 +2757,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		// memory claims a sandbox exists for this name.
 		c.destroyNetworkSandbox(ctx, appName)
 		c.purgePersistedNetworkSandbox(ctx, container, containerLabels, storedSpec)
-		if containerLabels[labelKeyNetworkSandboxIP] != "" || runtimeSpecHasNetworkNamespacePath(storedSpec) {
+		if containerLabels[labelSharedVirtualNetwork] != "true" && (containerLabels[labelKeyNetworkSandboxIP] != "" || runtimeSpecHasNetworkNamespacePath(storedSpec)) {
 			if err := c.persistNetworkNamespace(ctx, container, "", "", ""); err != nil {
 				return nil, fmt.Errorf("clearing ineligible reusable network namespace for %q: %w", appName, err)
 			}
@@ -2880,6 +2893,14 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		return c.failTaskStart(taskCtx, task, appName, cause, stdoutR, stderrR, stdoutW, stderrW)
 	}
 
+	if containerLabels[labelSharedVirtualNetwork] == "true" {
+		pid, ok := c.getPrimaryPID(appID)
+		path := fmt.Sprintf("/proc/%d/ns/net", pid)
+		if !ok || c.runningPrimary(ctx, appID, pid) == nil || !runtimeSpecJoinsNetworkSandbox(storedSpec, path) || !taskUsesNetworkSandbox(path, task.Pid()) {
+			return nil, failPreparedTask(fmt.Errorf("service %q could not join the running primary's virtual network; restart the app group", serviceName))
+		}
+	}
+
 	// Entitlements are read back from the container's own labels (written at
 	// create time via wendyLabels/BuildEntitlementAnnotations) rather than
 	// threaded through as a parameter, since StartContainer is only given an
@@ -2926,7 +2947,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 			c.destroyNetworkSandbox(ctx, appName)
 			return nil, failPreparedTask(fmt.Errorf("reusable network sandbox validation failed for app %q before task start", appID))
 		}
-		if isolation == "isolated" {
+		if needsPeerNetwork(isolation, entitlements) {
 			if ent, ok := findMeshEntitlement(entitlements); ok {
 				if err := c.applyMeshIngressPorts(appName, appID, reusedNetworkSandbox.path, reusedNetworkSandbox.ip, ent.Ports); err != nil {
 					return nil, failPreparedTask(fmt.Errorf("wendy net ingress setup failed for reused sandbox %q: %w", appName, err))
@@ -3075,28 +3096,21 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 				c.mu.Unlock()
 			}
 
-			// Gateway DNS listener for single-service bridge-mode apps only
-			// (see needsGatewayDNS, findBridgeEntitlement). Meshed multi-service
-			// isolated apps are intentionally excluded here: applyMeshEgress
-			// below acquires their DNS listener itself, as its last fallible
-			// step, only after route/rule/redirect setup has already
-			// succeeded (see applyMeshEgress). Acquiring it here too, before
-			// applyMeshEgress runs, would hold a DNS-listener ref across a
-			// window where a later applyMeshEgress failure returns without
-			// ever releasing it (the failure path below only deletes the
-			// task) — a refcount leak. ensureMeshDNS is idempotent per
-			// container so this is not about avoiding a double-acquire; it is
-			// about keeping the mesh acquire ordered strictly after mesh
-			// egress's fallible steps, as applyMeshEgress's own comment
-			// requires.
-			//
-			// DNS is a startup prerequisite, just like the assigned address.
-			if _, ok := findBridgeEntitlement(entitlements); ok {
-				if gw, gwErr := meshGateway(appID); gwErr == nil {
-					bridgeDNSHealthy = c.ensureMeshDNS(appName, gw)
-				} else {
-					return nil, failPreparedTask(fmt.Errorf("bridge gateway for app %q: %w", appID, gwErr))
+			if needsInternetDefaultRoute(entitlements) {
+				gw, err := meshGateway(appID)
+				if err != nil {
+					return nil, failPreparedTask(err)
 				}
+				if err := c.refreshInternetDNS(appName, netnsPath, gw); err != nil {
+					return nil, failPreparedTask(err)
+				}
+			}
+			if _, bridge := findBridgeEntitlement(entitlements); bridge {
+				gw, err := meshGateway(appID)
+				if err != nil {
+					return nil, failPreparedTask(err)
+				}
+				bridgeDNSHealthy = c.ensureMeshDNS(appName, gw)
 				if !bridgeDNSHealthy {
 					return nil, failPreparedTask(fmt.Errorf("bridge DNS setup failed for app %q", appID))
 				}
@@ -3106,19 +3120,19 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 			// entitlement must never start believing it has mesh egress it
 			// does not actually have. applyMeshEgress is a complete no-op for
 			// apps without that entitlement (including bridge-mode apps).
-			if isolation == "isolated" {
+			if needsPeerNetwork(isolation, entitlements) {
 				if meshErr := c.applyMeshEgress(entitlements, appName, appID, netnsPath,
 					fmt.Sprintf("/proc/%d/ns/net", task.Pid()), ip); meshErr != nil {
 					c.logger.Error("wendy net egress setup failed; failing container start",
 						zap.String("app_id", appID), zap.Error(meshErr))
 					return nil, failPreparedTask(fmt.Errorf("wendy net egress setup failed for app %q: %w", appID, meshErr))
 				}
-				if _, meshApp := findMeshEntitlement(entitlements); meshApp {
-					// Agent restarts leave the task and CNI namespace alive. Persist
-					// the ADD result so CHECK can prove it before ingress recovery.
-					if err := writeNetworkSandboxResult(appName, cniResult); err != nil {
-						return nil, failPreparedTask(fmt.Errorf("persisting wendy net CNI proof for %q: %w", appName, err))
-					}
+			}
+			// A live task keeps its namespace through an agent restart. Recovery
+			// needs the ADD result to verify ingress and DNS before restoring them.
+			if needsGatewayDNS(isolation, entitlements) && !retainsBridge {
+				if err := writeNetworkSandboxResult(appName, cniResult); err != nil {
+					return nil, failPreparedTask(fmt.Errorf("persisting CNI result for %q: %w", appName, err))
 				}
 			}
 
@@ -3196,7 +3210,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	taskStarted = true
 	if appconfig.IsSharedNamespaceIsolation(isolation) {
 		primaryPID, hasPrimary := c.getPrimaryPID(appID)
-		if !hasPrimary || !c.primaryTaskAlive(ctx, appID, primaryPID) {
+		if !hasPrimary || c.runningPrimary(ctx, appID, primaryPID) == nil {
 			c.setPrimaryPID(appID, task.Pid())
 		}
 	}
@@ -4515,7 +4529,7 @@ func (c *Client) streamOutput(
 		if outputOwner != nil {
 			c.cleanupAppSecretMount(outputOwner.secretMount)
 		}
-		c.releaseMeshIngressRun(appName, meshIngressRun)
+		c.releaseExitedTaskNetwork(appName, meshIngressRun)
 		if nanAppID != "" {
 			go c.releaseNANAfterTaskExit(context.WithoutCancel(ctx), appName, nanAppID, meshIngressRun)
 		}
@@ -4786,7 +4800,7 @@ func (c *Client) stopOne(ctx context.Context, containerID string) error {
 			if sharesCamera(labels) {
 				c.releaseCameraShares(containerID)
 			}
-			if _, meshApp := findMeshEntitlement(parseEntitlementsFromAnnotations(labels)); meshApp && !releasedSandbox {
+			if _, meshApp := findMeshEntitlement(networkWiringEntitlements(labels)); meshApp && !releasedSandbox {
 				if err := c.CNIDel(ctx, owner, containerID, networkSandboxPath(containerID)); err != nil {
 					return errors.Join(clearSandboxErr, err)
 				}
@@ -4808,7 +4822,7 @@ func (c *Client) stopOne(ctx context.Context, containerID string) error {
 		isolation := c.getIsolation(appID)
 		c.mu.Unlock()
 		if labels, lerr := container.Labels(ctx); lerr == nil {
-			entitlements = parseEntitlementsFromAnnotations(labels)
+			entitlements = networkWiringEntitlements(labels)
 			// Prefer this container's own persisted label
 			// (labelKeyIsolation, written at create) over the in-memory
 			// c.appIsolation cache. The cache is only best-effort rebuilt
@@ -5153,7 +5167,7 @@ func (c *Client) deleteOne(ctx context.Context, ctr containerd.Container, wantIm
 	needsBridge := false
 	if parseErr == nil {
 		if labels, lerr := ctr.Labels(ctx); lerr == nil {
-			entitlements = parseEntitlementsFromAnnotations(labels)
+			entitlements = networkWiringEntitlements(labels)
 			if iso, ok := labels[labelKeyIsolation]; ok {
 				isolation = iso
 			}
@@ -5491,21 +5505,19 @@ func (c *Client) rehydrateRunningMeshIngressAttempt(ctx context.Context, ctr con
 			c.retryRunningMeshIngress(ctr, retries-1)
 		}()
 	}
-	entitlements := parseEntitlementsFromAnnotations(labels)
+	entitlements := networkWiringEntitlements(labels)
 	if !needsGatewayDNS(labels[labelKeyIsolation], entitlements) {
 		return
 	}
 	ent, meshTask := findMeshEntitlement(entitlements)
-	if meshTask {
-		if c.meshIngress == nil {
-			return
-		}
-		c.meshIngressMu.Lock()
-		_, alreadyTracked := c.meshIngressRuns[ctr.ID()]
-		c.meshIngressMu.Unlock()
-		if alreadyTracked {
-			return // a normal start or earlier recovery already owns this task
-		}
+	if meshTask && c.meshIngress == nil {
+		return
+	}
+	c.meshIngressMu.Lock()
+	_, alreadyTracked := c.meshIngressRuns[ctr.ID()]
+	c.meshIngressMu.Unlock()
+	if alreadyTracked {
+		return
 	}
 	appID := labels[labelKeyAppID]
 	if appconfig.ValidateAppID(appID) != nil {
@@ -5527,7 +5539,7 @@ func (c *Client) rehydrateRunningMeshIngressAttempt(ctx context.Context, ctr con
 	}
 	result, err := readNetworkSandboxResult(ctr.ID())
 	if err != nil {
-		c.logger.Warn("wendy net ingress: no CNI proof for inherited task; ports remain denied",
+		c.logger.Warn("no saved CNI result for running app; restart the app to restore its networking",
 			zap.String("container_id", ctr.ID()), zap.Error(err))
 		return
 	}
@@ -5552,7 +5564,7 @@ func (c *Client) rehydrateRunningMeshIngressAttempt(ctx context.Context, ctr con
 			zap.String("container_id", ctr.ID()), zap.Error(err))
 		return
 	}
-	if err := c.CNICheck(ctx, appID, ctr.ID(), path, checkResult, false); err != nil {
+	if err := c.CNICheck(ctx, appID, ctr.ID(), path, checkResult, needsInternetDefaultRoute(entitlements)); err != nil {
 		c.logger.Warn("wendy net ingress: inherited task failed CNI CHECK; ports remain denied",
 			zap.String("container_id", ctr.ID()), zap.Error(err))
 		return
@@ -5569,9 +5581,15 @@ func (c *Client) rehydrateRunningMeshIngressAttempt(ctx context.Context, ctr con
 	if err != nil {
 		return
 	}
-	if !meshTask {
-		c.ensureMeshDNS(ctr.ID(), gateway)
+	if !c.ensureMeshDNS(ctr.ID(), gateway) {
+		scheduleRetry("gateway DNS", fmt.Errorf("resolver unavailable on %s", gateway))
 		return
+	}
+	if needsInternetDefaultRoute(entitlements) {
+		if err := c.refreshInternetDNS(ctr.ID(), path, gateway); err != nil {
+			scheduleRetry("internet DNS", err)
+			return
+		}
 	}
 	// The wait channel is required before publishing: without an exit watcher
 	// a crash would leave the in-memory authorization alive indefinitely.
@@ -5584,6 +5602,16 @@ func (c *Client) rehydrateRunningMeshIngressAttempt(ctx context.Context, ctr con
 		return
 	}
 	run := c.beginMeshIngressRun(ctr.ID())
+	watchExit := func() {
+		defer cancelWait()
+		if exit, ok := <-exitCh; ok && exit.Error() == nil {
+			c.releaseExitedTaskNetwork(ctr.ID(), run)
+		}
+	}
+	if !meshTask {
+		go watchExit()
+		return
+	}
 	if err := c.applyMeshIngressPorts(ctr.ID(), appID, path, ip, ent.Ports); err != nil {
 		cancelWait()
 		c.releaseMeshIngressRun(ctr.ID(), run)
@@ -5631,14 +5659,7 @@ func (c *Client) rehydrateRunningMeshIngressAttempt(ctx context.Context, ctr con
 		c.releaseMeshIngressRun(ctr.ID(), run)
 		return
 	}
-	// The previous process owned the listener, so surviving routes and port
-	// rules alone do not restore device-name or upstream DNS for this task.
-	c.ensureMeshDNS(ctr.ID(), gateway)
-	go func() {
-		defer cancelWait()
-		<-exitCh
-		c.releaseMeshIngressRun(ctr.ID(), run)
-	}()
+	go watchExit()
 }
 
 // SetStoppedByUser sets or clears the persisted stopped-by-user label on a

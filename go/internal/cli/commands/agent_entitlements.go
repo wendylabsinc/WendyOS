@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,4 +54,58 @@ func checkAgentEntitlements(resp *agentpb.GetAgentVersionResponse, cfgs ...*appc
 		strings.Join(quoted, ", "), noun, resp.GetVersion(), reason),
 		fix,
 		"Or remove the entitlement from wendy.json if the app does not need it.")
+}
+
+// Check the target's networking feature independently of entitlement types:
+// agents have understood the network type since before virtual was introduced.
+func checkRunNetworkModes(resp *agentpb.GetAgentVersionResponse, target string, cfgs ...*appconfig.AppConfig) error {
+	capable := slices.Contains(resp.GetFeatureset(), appconfig.VirtualNetworkFeature)
+	if target == "" {
+		target = resp.GetHostname()
+	}
+	display := target
+	if display == "" {
+		display = "the selected device"
+	}
+	legacy := make(map[string][]string)
+	var bridgePorts bool
+	for _, cfg := range cfgs {
+		for _, ent := range cfg.Entitlements {
+			if ent.Type != appconfig.EntitlementNetwork {
+				continue
+			}
+			switch ent.Mode {
+			case "virtual":
+				if capable {
+					continue
+				}
+				if strings.EqualFold(resp.GetOs(), appconfig.PlatformDarwin) {
+					return commandErrorf(errProjectTargetMismatch, "%s requests virtual container networking. Select a WendyOS device for this app (target %s runs macOS).", cfg.ContainerName(), display)
+				}
+				fix := "Update the agent on that device with `wendy device update`, then retry `wendy run`."
+				if target != "" {
+					fix = fmt.Sprintf("Update the agent on that device with `wendy --device %s device update`, then retry `wendy run`.", shellQuoteArg(target))
+				}
+				return withNextSteps(commandErrorf(errProjectTargetMismatch, "the device's agent does not support network mode %q requested by %s (device %s, agent version %s). Update the agent on that device before retrying.", ent.Mode, cfg.ContainerName(), display, resp.GetVersion()), fix)
+			case "bridge", "mesh":
+				if capable {
+					name := cfg.ContainerName()
+					if !slices.Contains(legacy[ent.Mode], name) {
+						legacy[ent.Mode] = append(legacy[ent.Mode], name)
+					}
+					bridgePorts = bridgePorts || ent.Mode == "bridge" && len(ent.Ports) > 0
+				}
+			}
+		}
+	}
+	for _, mode := range []string{"bridge", "mesh"} {
+		if names := legacy[mode]; len(names) > 0 {
+			slices.Sort(names)
+			cliLogln("Warning: deprecated network mode %q in %s. In wendy.json, set the network entitlement to \"mode\": \"virtual\" and \"internet\": %t.", mode, strings.Join(names, ", "), mode == "bridge")
+		}
+	}
+	if bridgePorts {
+		cliLogln("Warning: switching to virtual publishes the ports declared in this network entitlement to Wendy peers. Remove any ports you intend to keep private.")
+	}
+	return nil
 }

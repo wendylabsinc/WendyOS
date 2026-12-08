@@ -46,10 +46,7 @@ include `camera`, `audio`, `gpu`, `npu`, `network`, `persist`, `i2c`, `gpio`, `s
 for `persist`. The picker explains the remaining capabilities. Deprecated
 `video` entries remain editable, but new projects should use `camera`.
 
-New network entries default to explicit `bridge` mode, which supplies outbound
-internet access. Use `--mode host` when the app needs the device's host network.
-Mesh networking also requires `--service-cidr`. Changing away from mesh removes
-the mesh-only service CIDR.
+New network entries default to `virtual`. Add `--internet true` to enable outbound internet and upstream DNS. Use `--mode host` when the app needs the device's host network. Virtual networking defaults to the Wendy service range `10.99.0.0/16`. Legacy mesh entries require an explicit `--service-cidr`.
 
 ROS 2 `--scope` sets who can see the app's topics: `app`, `device` (the default),
 `peripherals`, or `network`. `device` and `peripherals` need the host network, so
