@@ -11,6 +11,7 @@ import (
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"go.uber.org/zap"
 
+	localoci "github.com/wendylabsinc/wendy/go/internal/agent/oci"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 )
 
@@ -728,4 +729,38 @@ func TestStartContainerGatewayDNSAcquireOrdering(t *testing.T) {
 			t.Fatalf("after teardown: ensures=%d releases=%d, want 1/1", e, r)
 		}
 	})
+}
+
+func TestRefreshSharedNamespacePaths(t *testing.T) {
+	linux := &specs.Linux{Namespaces: []specs.LinuxNamespace{
+		{Type: specs.MountNamespace},
+		{Type: specs.NetworkNamespace, Path: "/proc/10/ns/net"},
+	}}
+	joins := []localoci.LinuxNamespace{{Type: "network", Path: "/proc/20/ns/net"}, {Type: "uts", Path: "/proc/20/ns/uts"}}
+	if !updateGroupNamespacePaths(linux, joins) || updateGroupNamespacePaths(linux, joins) {
+		t.Fatal("namespace refresh must change a stale join exactly once")
+	}
+	want := []specs.LinuxNamespace{{Type: specs.MountNamespace}, {Type: specs.NetworkNamespace, Path: "/proc/20/ns/net"}, {Type: specs.UTSNamespace, Path: "/proc/20/ns/uts"}}
+	if !reflect.DeepEqual(linux.Namespaces, want) {
+		t.Fatalf("refreshed namespaces = %+v", linux.Namespaces)
+	}
+}
+
+func TestVirtualRestartUsesPersistedNamespaceOwner(t *testing.T) {
+	virtual := []appconfig.Entitlement{{Type: appconfig.EntitlementNetwork, Mode: "virtual"}}
+	primary := wendyLabels("demo", "primary", "", nil, virtual, "shared-network", nil)
+	late := wendyLabels("demo", "late", "", nil, virtual, "shared-network", nil)
+	late[labelSharedVirtualNetwork] = "true"
+	order, _, err := groupRestartOrder("demo", []map[string]string{late, primary})
+	if err != nil || !reflect.DeepEqual(order, []string{"primary", "late"}) {
+		t.Fatalf("restart order = %v, error = %v", order, err)
+	}
+	delete(late, labelSharedVirtualNetwork)
+	if _, _, err := groupRestartOrder("demo", []map[string]string{late, primary}); err == nil {
+		t.Fatal("two virtual owners accepted")
+	}
+	primary[labelSharedVirtualNetwork], late[labelSharedVirtualNetwork] = "true", "true"
+	if _, _, err := groupRestartOrder("demo", []map[string]string{late, primary}); err == nil {
+		t.Fatal("virtual group missing its owner accepted")
+	}
 }

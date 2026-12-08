@@ -2,6 +2,7 @@ package appconfig
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 )
 
@@ -54,18 +55,42 @@ func ValidateVirtualNetwork(entries []Entitlement) error {
 	if !private {
 		return fmt.Errorf("virtual serviceCIDR %q must be a private IPv4 subnet; use internet for public destinations", v.ServiceCIDR)
 	}
-	var first string
 	for _, e := range entries {
 		if e.Type != EntitlementNetwork {
 			continue
 		}
-		value := EntitlementAnnotationValue(e)
-		if e.Mode != "virtual" || first != "" && first != value {
+		same, err := sameVirtualPolicy(v, e)
+		if err != nil {
+			return err
+		}
+		if e.Mode != "virtual" || !same {
 			return fmt.Errorf("virtual requires one network policy per service; remove the conflicting network entitlement")
 		}
-		first = value
 	}
 	return nil
+}
+
+type publishedEndpoint struct {
+	host     uint16
+	protocol string
+}
+
+func virtualPorts(e Entitlement) (map[publishedEndpoint]uint16, error) {
+	ports := make(map[publishedEndpoint]uint16, len(e.Ports))
+	for _, p := range e.Ports {
+		if p.Protocol == "" {
+			p.Protocol = "tcp"
+		}
+		if p.Host == 0 || p.Container == 0 || (p.Protocol != "tcp" && p.Protocol != "udp") {
+			return nil, fmt.Errorf("invalid virtual network port mapping")
+		}
+		key := publishedEndpoint{p.Host, p.Protocol}
+		if _, exists := ports[key]; exists {
+			return nil, fmt.Errorf("virtual network port %d/%s is published more than once", p.Host, p.Protocol)
+		}
+		ports[key] = p.Container
+	}
+	return ports, nil
 }
 
 // Services that join one namespace inherit its routes, DNS and published
@@ -76,9 +101,26 @@ func CompatibleVirtualNetworks(a, b []Entitlement) bool {
 	if !xok || !yok {
 		return xok == yok
 	}
-	if x.AllowsInternet() != y.AllowsInternet() {
-		return false
+	same, err := sameVirtualPolicy(x, y)
+	return err == nil && same
+}
+
+// Compare the routes and published endpoints themselves. Inherited entries
+// can state a default explicitly or declare the same ports in another order.
+func sameVirtualPolicy(x, y Entitlement) (bool, error) {
+	route := func(e Entitlement) string {
+		if e.ServiceCIDR == "" {
+			return DefaultVirtualServiceCIDR
+		}
+		if p, err := netip.ParsePrefix(e.ServiceCIDR); err == nil {
+			return p.Masked().String()
+		}
+		return e.ServiceCIDR
 	}
-	x.Internet, y.Internet = nil, nil
-	return EntitlementAnnotationValue(x) == EntitlementAnnotationValue(y)
+	a, err := virtualPorts(x)
+	if err != nil {
+		return false, err
+	}
+	b, err := virtualPorts(y)
+	return x.AllowsInternet() == y.AllowsInternet() && route(x) == route(y) && maps.Equal(a, b), err
 }

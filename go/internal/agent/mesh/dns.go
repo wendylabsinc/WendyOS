@@ -233,6 +233,7 @@ func (s *DNSServer) handle(w dns.ResponseWriter, r *dns.Msg) {
 	gateway, _, _ := net.SplitHostPort(w.LocalAddr().String())
 	s.handleQuery(w, r, gateway, false)
 }
+
 func (s *DNSServer) handleQuery(w dns.ResponseWriter, r *dns.Msg, gateway string, internet bool) {
 	if len(r.Question) != 1 {
 		s.reply(w, r, dns.RcodeRefused)

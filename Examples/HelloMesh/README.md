@@ -21,13 +21,13 @@ The whole point is one entitlement on the `node` service in
 ```json
 {
   "type": "network",
-  "mode": "virtual",
-  "internet": false,
+  "mode": "mesh",
+  "serviceCIDR": "10.99.0.0/16",
   "ports": [{ "host": 8080, "container": 8080 }]
 }
 ```
 
-- `mode: "virtual"` grants the container **egress to the mesh service CIDR** (so it
+- `mode: "mesh"` grants the container **egress to the mesh service CIDR** (so it
   can *dial* peers), and
 - `ports` publishes **host port 8080** so peers can *reach* this node's server.
 
@@ -42,7 +42,12 @@ On container start, WendyOS:
 `client/app.py` then serves `hello from <name>` on 8080 and polls every peer in
 the fleet, logging each result.
 
-Each node gets a private network namespace. Ordinary internet access and upstream DNS are disabled for this example.
+## Why `isolation: "isolated"`
+
+Mesh egress needs the container to have **its own network namespace and
+bridge** — that only happens on WendyOS's *isolated* networking path. A plain
+host-networked app shares the host stack and has no per-container netns for a
+mesh route to live in.
 
 ## Topology (a fleet, not a pair)
 
@@ -121,7 +126,9 @@ row per peer.
   must run this branch's agent — the serving side's `MeshDial` RPC is new, so
   dialing an older-agent peer fails. Cloud relay fallback requires a cloud-side
   update (not yet shipped).
-
+- **After an agent restart/reboot**, re-run `wendy run` (recreate) to restore
+  mesh networking — the reconcile path recreates the container's resolv.conf so
+  it starts, but does not yet rewire CNI networking/mesh egress.
 
 ## Debugging the plumbing
 

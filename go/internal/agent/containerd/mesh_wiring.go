@@ -171,6 +171,13 @@ func (c *Client) refreshInternetDNS(owner, path, gateway string) error {
 		return fmt.Errorf("enabling internet DNS for %q: %w", owner, err)
 	}
 	c.meshMu.Lock()
+	select {
+	case <-c.meshIngressStop:
+		c.meshMu.Unlock()
+		closeDNS()
+		return fmt.Errorf("agent stopped while starting internet DNS")
+	default:
+	}
 	if c.internetDNS == nil {
 		c.internetDNS = make(map[string]func())
 	}

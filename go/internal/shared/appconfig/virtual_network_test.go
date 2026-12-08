@@ -88,3 +88,24 @@ func TestVirtualNetworkEffectivePolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestVirtualNetworkEquivalentDeclarations(t *testing.T) {
+	one := Entitlement{Type: EntitlementNetwork, Mode: "virtual", Ports: []PortMapping{{Host: 80, Container: 81}, {Host: 82, Container: 83, Protocol: "udp"}}}
+	no := false
+	two := one
+	two.Ports = []PortMapping{one.Ports[1], {Host: 80, Container: 81, Protocol: "tcp"}}
+	two.Internet = &no
+	two.ServiceCIDR = DefaultVirtualServiceCIDR
+	if err := ValidateVirtualNetwork([]Entitlement{one, two}); err != nil {
+		t.Fatal(err)
+	}
+	duplicated := two
+	duplicated.Ports = append(append([]PortMapping{}, two.Ports...), PortMapping{Host: 80, Container: 81})
+	if err := ValidateVirtualNetwork([]Entitlement{one, duplicated}); err == nil {
+		t.Fatal("accepted a repeated inherited port")
+	}
+	two.Ports = append(two.Ports, PortMapping{Host: 80, Container: 90})
+	if err := ValidateVirtualNetwork([]Entitlement{two}); err == nil {
+		t.Fatal("accepted conflicting TCP targets")
+	}
+}

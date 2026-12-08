@@ -67,7 +67,7 @@ func projectFields(name string) []projectField {
 		return []projectField{{"pins", "pins", "GPIO pins", "Comma-separated pins, or empty for all GPIO chips", "pins", "", false}}
 	case "network":
 		return []projectField{
-			{"mode", "mode", "Network mode", "virtual (recommended), host, none, or host-admin", "string", "virtual", false},
+			{"mode", "mode", "Network mode", "virtual, bridge, host, none, or host-admin", "string", "bridge", false},
 			{"internet", "internet", "Internet access", "Allow outbound internet and upstream DNS in virtual mode (true or false)", "bool", "", false},
 			{"serviceCIDR", "service-cidr", "Wendy service CIDR", "Virtual defaults to 10.99.0.0/16. Legacy mesh requires an explicit range.", "string", "", false},
 			{"ports", "ports", "Wendy peer port mappings", "JSON array, for example [{\"host\":8080,\"container\":8080}]; empty for none", "array", "", false},
