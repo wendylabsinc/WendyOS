@@ -63,11 +63,10 @@ func offlineEnrollmentClient(dialer *net.Dialer, remote *net.TCPAddr, md metadat
 func (s *ProvisioningServiceV2) offlineEnrollmentPreflight(ctx context.Context) error {
 	md, _ := metadata.FromIncomingContext(ctx)
 	versions := md.Get(enrollmentproxy.VersionHeader)
-	if len(versions) == 0 {
-		return nil
-	}
+	// Without the version header in the reply, a client that offered a
+	// different version sees USB enrollment as unsupported and can fall back.
 	if len(versions) != 1 || versions[0] != enrollmentproxy.Version {
-		return status.Error(codes.InvalidArgument, "unsupported offline enrollment transport")
+		return nil
 	}
 	dialer, remote, err := offlineUSBPeer(ctx)
 	if err != nil {

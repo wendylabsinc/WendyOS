@@ -74,14 +74,20 @@ func resolveEnrollmentNetwork(ctx context.Context, conn *grpcclient.AgentConnect
 	}
 
 	route, err := checkUSBEnrollmentRoute(ctx, conn)
-	if errors.Is(err, errOfflineUnsupported) || status.Code(err) == codes.PermissionDenied {
-		if !interactive {
-			return nil, cloudenroll.ErrDeviceOffline
-		}
-		return nil, enrollAfterWifiOffer(ctx, conn, directory, cloudenroll.ErrDeviceOffline)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, err
+		// USB is unavailable, so keep the direct-route handling. The agent
+		// can refuse USB, for example while a staged handoff needs recovery.
+		offline := cloudenroll.ErrDeviceOffline
+		if !errors.Is(err, errOfflineUnsupported) && status.Code(err) != codes.PermissionDenied {
+			offline = withNextSteps(offline, "USB enrollment is unavailable: "+usbUnavailableReason(err))
+		}
+		if !interactive {
+			return nil, offline
+		}
+		return nil, enrollAfterWifiOffer(ctx, conn, directory, offline)
 	}
 	if !interactive {
 		return nil, withNextSteps(cloudenroll.ErrDeviceOffline, "To use this computer's connection, rerun the enrollment command with --offline.")
@@ -107,6 +113,15 @@ func enrollAfterWifiOffer(ctx context.Context, conn *grpcclient.AgentConnection,
 		return initial
 	}
 	return cloudenroll.CheckDeviceInternet(ctx, conn.Conn, directory)
+}
+
+// usbUnavailableReason is the agent's own message without the RPC framing.
+func usbUnavailableReason(err error) string {
+	var rpc interface{ GRPCStatus() *status.Status }
+	if errors.As(err, &rpc) {
+		return rpc.GRPCStatus().Message()
+	}
+	return err.Error()
 }
 
 func checkUSBEnrollmentRoute(ctx context.Context, conn *grpcclient.AgentConnection) (*usbEnrollmentRoute, error) {

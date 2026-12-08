@@ -30,6 +30,17 @@ func TestOfflineEnrollmentRejectsNonLinkLocalProxyPeer(t *testing.T) {
 	}
 }
 
+// A client offering another proxy version gets the ordinary status, without
+// the version header, so it can fall back instead of failing.
+func TestOfflineEnrollmentPreflightIgnoresUnknownProxyVersion(t *testing.T) {
+	svc := NewProvisioningServiceV2(NewProvisioningService(zap.NewNop(), t.TempDir()))
+	ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs(enrollmentproxy.VersionHeader, "2"))
+	resp, err := svc.IsProvisioned(ctx, nil)
+	if err != nil || resp.GetNotProvisioned() == nil {
+		t.Fatalf("IsProvisioned with proxy version 2 = %v, %v", resp, err)
+	}
+}
+
 func TestManualStagedEnrollmentReleasesFirstBootWait(t *testing.T) {
 	path := bakedACMEFixture(t)
 	waiting := make(chan struct{})

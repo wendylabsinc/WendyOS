@@ -57,6 +57,7 @@ func TestEnrollmentNetworkSelection(t *testing.T) {
 		row                                                               int
 		decline, escape, wifiWorks                                        bool
 		wantUSB, wantHint                                                 bool
+		wantReason                                                        string
 		wantErr                                                           error
 		probes, connects                                                  int32
 	}{
@@ -75,6 +76,8 @@ func TestEnrollmentNetworkSelection(t *testing.T) {
 		{name: "USB-capable agent over LAN", usbErr: status.Error(codes.PermissionDenied, "requires USB"), noninteractive: true, probes: 1, wantErr: cloudenroll.ErrDeviceOffline},
 		{name: "no USB hint on old agent", noninteractive: true, oldAgent: true, probes: 1, wantErr: cloudenroll.ErrDeviceOffline},
 		{name: "force USB even when online", force: true, online: true, wantUSB: true},
+		{name: "agent refuses USB, Wi-Fi offered", usbErr: status.Error(codes.FailedPrecondition, "previous attempt requires coordinated recovery"), prompt: "wifi", wifiWorks: true, probes: 2, connects: 1},
+		{name: "agent refuses USB in a script", usbErr: status.Error(codes.FailedPrecondition, "invalid baked ACME enrollment file retained"), noninteractive: true, probes: 1, wantErr: cloudenroll.ErrDeviceOffline, wantReason: "USB enrollment is unavailable: invalid baked ACME enrollment file retained"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setInteractive(t, !tc.noninteractive)
@@ -140,6 +143,9 @@ func TestEnrollmentNetworkSelection(t *testing.T) {
 			}
 			if got := err != nil && strings.Contains(err.Error(), "--offline"); got != tc.wantHint {
 				t.Fatalf("USB hint = %v in %v", got, err)
+			}
+			if tc.wantReason != "" && !strings.Contains(err.Error(), tc.wantReason) {
+				t.Fatalf("error %q does not explain %q", err, tc.wantReason)
 			}
 		})
 	}
