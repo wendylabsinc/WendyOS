@@ -6,6 +6,7 @@ import (
 	"crypto/mldsa"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -93,6 +94,19 @@ func (l *Login) Adopt(r Rotation) error {
 	if err != nil || !bytes.Equal(spki, parsed.RawSubjectPublicKeyInfo) {
 		return errors.New("operator certificate and DPoP key differ")
 	}
+	// Detect a rotation from the wrong login before installing any of it.
+	// Cloud verifies this token's signature and proof on each request.
+	if r.Access != "" {
+		parts := strings.Split(r.Access, ".")
+		if len(parts) != 3 {
+			return errors.New("invalid stored access token")
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+		var claims struct{ Cnf struct{ JKT string } }
+		if err != nil || json.Unmarshal(raw, &claims) != nil || claims.Cnf.JKT != l.keyID {
+			return errors.New("stored access token belongs to a different operator key")
+		}
+	}
 	if _, err = time.Parse(time.RFC3339, r.Expires); err != nil || r.Refresh == "" {
 		return errors.New("invalid stored rotation")
 	}
@@ -113,7 +127,7 @@ func (l *Login) leafDue(now time.Time) bool {
 }
 func (l *Login) Due(now time.Time) bool {
 	exp, _ := time.Parse(time.RFC3339, l.auth.OAuthExpiresAt)
-	return exp.Sub(now) < 90*time.Second || l.leafDue(now)
+	return l.auth.APIKey == "" || exp.Sub(now) < 90*time.Second || l.leafDue(now)
 }
 func (l *Login) Renew(ctx context.Context, persist func(Rotation) error) error {
 	return browserauth.RenewExported(ctx, &l.auth, l.leafDue(time.Now()), func() error {

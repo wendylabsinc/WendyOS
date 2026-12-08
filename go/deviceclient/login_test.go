@@ -4,8 +4,10 @@ import (
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"math/big"
 	"net/url"
@@ -34,7 +36,13 @@ func exported(t *testing.T, tenant string) []byte {
 		t.Fatal(err)
 	}
 	key := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: priv}))
-	a := config.AuthConfig{CloudGRPC: "api.test:443", OAuthIssuer: "https://auth.test/realms/test", APIKey: "test-access", OAuthExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), RefreshToken: "test-refresh", DPoPPrivateKey: key, Certificates: []config.CertificateInfo{{PrincipalURI: u.String(), PemCertificate: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), PemPrivateKey: key}}}
+	jkt, err := cloudrequest.OperatorJWKThumbprint(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, _ := json.Marshal(map[string]any{"cnf": map[string]string{"jkt": jkt}})
+	access := "header." + base64.RawURLEncoding.EncodeToString(claims) + ".fixture"
+	a := config.AuthConfig{CloudGRPC: "api.test:443", OAuthIssuer: "https://auth.test/realms/test", APIKey: access, OAuthExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), RefreshToken: "test-refresh", DPoPPrivateKey: key, Certificates: []config.CertificateInfo{{PrincipalURI: u.String(), PemCertificate: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), PemPrivateKey: key}}}
 	b, err := json.Marshal(a)
 	if err != nil {
 		t.Fatal(err)
@@ -69,6 +77,11 @@ func TestLoginValidatesStoredRotationBeforeAdopting(t *testing.T) {
 	}
 	if err := login.Adopt(other.Rotation()); err == nil {
 		t.Fatal("accepted another key's rotation")
+	}
+	wrong := original
+	wrong.Access = other.Rotation().Access
+	if err := login.Adopt(wrong); err == nil {
+		t.Fatal("accepted another operator token")
 	}
 	if login.Rotation() != original {
 		t.Fatal("partially applied invalid rotation")
