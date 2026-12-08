@@ -438,3 +438,19 @@ func TestPruneBuildFolders(t *testing.T) {
 		t.Errorf("warning: "+format, args...)
 	})
 }
+
+func TestParseDeviceVersion(t *testing.T) {
+	for _, tc := range []struct {
+		raw, want string
+		invalid   bool
+	}{
+		{"", "", false}, {"v0.16.0-dirty", "0.16.0", false},
+		{"8368f82cbeaf67a6a61b9e380bd6e189b12ca142", "8368f82cbeaf67a6a61b9e380bd6e189b12ca142", false},
+		{"main", "", true}, {"-dirty", "", true},
+	} {
+		got, err := ParseDeviceVersion(tc.raw)
+		if got != tc.want || (err != nil) != tc.invalid {
+			t.Errorf("ParseDeviceVersion(%q) = %q, %v", tc.raw, got, err)
+		}
+	}
+}

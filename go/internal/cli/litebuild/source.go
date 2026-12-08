@@ -384,6 +384,22 @@ func PruneBuildFolders(root, commit string, logf, warnf func(format string, args
 	}
 }
 
+// ParseDeviceVersion normalizes the release or commit reported by firmware.
+func ParseDeviceVersion(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	version := strings.TrimSuffix(raw, "-dirty")
+	if fullCommit.MatchString(version) {
+		return strings.ToLower(version), nil
+	}
+	release := strings.TrimPrefix(version, "v")
+	if versionTag.MatchString("v" + release) {
+		return release, nil
+	}
+	return "", fmt.Errorf("device reported an invalid Wendy Lite version: expected a release or full commit hash")
+}
+
 // versionTag matches a release tag vX.Y.Z.
 var versionTag = regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)$`)
 

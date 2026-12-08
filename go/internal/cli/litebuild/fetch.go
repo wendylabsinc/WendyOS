@@ -135,7 +135,7 @@ func fetchTree(ctx context.Context, url, ref string, f func(dir string) error) e
 	if _, err := Git(ctx, dir, "remote", "add", "origin", url); err != nil {
 		return err
 	}
-	if _, err := Git(ctx, dir, "fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", ref); err != nil {
+	if _, err := Git(ctx, dir, "fetch", "--quiet", "--depth", "1", "--filter=blob:none", "--", "origin", ref); err != nil {
 		return fmt.Errorf("fetching wendy-lite %q (check the version): %w", ref, err)
 	}
 	return f(dir)

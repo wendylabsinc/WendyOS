@@ -1088,7 +1088,10 @@ func (p *MicroWendyProvider) getDeviceInfo(ctx context.Context, device models.Ex
 		return nil, fmt.Errorf("getting build info: %w", err)
 	default:
 		// A build with uncommitted changes is configured as its commit.
-		info.LiteVersion = strings.TrimSuffix(bi.OSVersion, "-dirty")
+		info.LiteVersion, err = litebuild.ParseDeviceVersion(bi.OSVersion)
+		if err != nil {
+			return nil, err
+		}
 		info.LiteBuildProfile = bi.BuildProfile
 	}
 	return info, nil
