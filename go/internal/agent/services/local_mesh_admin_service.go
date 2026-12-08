@@ -221,6 +221,9 @@ func (s *LocalMeshAdminService) ConfigureLocalMesh(ctx context.Context, req *pb.
 	if err != nil {
 		return nil, err
 	}
+	if req != nil && (req.NanLowBand != nil || req.NanHighBand != nil || req.Limits != nil || req.LiteUsb != nil) {
+		return nil, status.Error(codes.InvalidArgument, "Wi-Fi Aware data bands, carrier limits, and Lite USB are not configurable on this agent")
+	}
 	if req == nil || (req.Participate == nil && req.Roam == nil && req.ShareUplink == nil && req.Nan == nil && req.Ble == nil && req.Ethernet == nil && req.InfrastructureWifi == nil) {
 		return nil, status.Error(codes.InvalidArgument, "specify at least one wendy net setting")
 	}

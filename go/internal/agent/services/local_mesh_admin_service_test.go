@@ -223,6 +223,24 @@ func TestLocalMeshAdminAuthorizationAndPartialUpdates(t *testing.T) {
 	if _, err := svc.ConfigureLocalMesh(ctx, request); err != nil {
 		t.Fatal(err)
 	}
+	for name, update := range map[string]*pb.ConfigureLocalMeshRequest{
+		"low band":  {NanLowBand: &pb.WiFiAwareDataBand{Enabled: proto.Bool(true)}},
+		"high band": {NanHighBand: &pb.WiFiAwareDataBand{Enabled: proto.Bool(true)}},
+		"limits":    {Limits: &pb.LocalMeshCarrierLimits{Wifi: &pb.LocalMeshLinkLimits{Max: proto.Uint32(2)}}},
+		"Lite USB":  {LiteUsb: proto.Bool(false)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			update.Roam = proto.Bool(true)
+			update.Nan = proto.Bool(false)
+			if _, err := svc.ConfigureLocalMesh(ctx, update); status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("mixed update: got %v, want InvalidArgument", err)
+			}
+			got, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
+			if err != nil || !proto.Equal(got.GetConfigured(), defaults) {
+				t.Fatalf("rejected update changed saved configuration: %v, %v", got, err)
+			}
+		})
+	}
 	var wg sync.WaitGroup
 	for _, update := range []*pb.ConfigureLocalMeshRequest{{Roam: proto.Bool(true)}, {ShareUplink: proto.Bool(true)}, {Ble: proto.Bool(true)}, {Ethernet: proto.Bool(true)}, {InfrastructureWifi: proto.Bool(true)}} {
 		wg.Add(1)
