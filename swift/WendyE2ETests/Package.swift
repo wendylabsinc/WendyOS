@@ -14,21 +14,33 @@ let package = Package(
     ],
     products: [
         .library(name: "WendyE2ETesting", targets: ["WendyE2ETesting"]),
+        .executable(name: "wendy-e2e-process", targets: ["WendyE2EProcess"]),
         .executable(name: "swift-e2e-testing", targets: ["SwiftE2ETestingCLI"]),
     ],
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-subprocess.git", from: "0.4.0"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.6.0"),
         .package(url: "https://github.com/apple/swift-system", from: "1.6.0"),
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "4.0.0"),
     ],
     targets: [
         .target(
             name: "WendyE2ETesting",
             dependencies: [
+                .target(name: "CWendyProcess", condition: .when(platforms: [.linux, .macOS])),
                 .product(name: "Subprocess", package: "swift-subprocess"),
                 .product(name: "SystemPackage", package: "swift-system"),
             ],
             path: "Sources/WendyE2ETesting",
+            swiftSettings: swiftSettings
+        ),
+        .target(name: "CWendyProcess"),
+        .executableTarget(
+            name: "WendyE2EProcess",
+            dependencies: [
+                "WendyE2ETesting",
+                .target(name: "CWendyProcess", condition: .when(platforms: [.linux, .macOS])),
+            ],
             swiftSettings: swiftSettings
         ),
         .executableTarget(
@@ -55,7 +67,14 @@ let package = Package(
         ),
         .testTarget(
             name: "WendyE2ETests",
-            dependencies: ["WendyE2ETesting"],
+            dependencies: [
+                "WendyE2ETesting",
+                .product(
+                    name: "Crypto",
+                    package: "swift-crypto",
+                    condition: .when(platforms: [.linux, .macOS])
+                ),
+            ],
             path: "Tests/WendyE2ETests",
             swiftSettings: swiftSettings
         ),
