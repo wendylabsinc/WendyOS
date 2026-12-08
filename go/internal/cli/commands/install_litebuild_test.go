@@ -551,3 +551,39 @@ func TestResetLiteBuildFolder(t *testing.T) {
 		t.Errorf("the build folder stays: %v", err)
 	}
 }
+
+func TestLiteBuildEnrollmentCapabilities(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "config"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		config string
+		want   bool
+	}{
+		{`{"WENDY_PKI":true,"WENDY_CLOUD":true,"WENDY_WIFI_ENABLED":true}`, true},
+		{`{"WENDY_PKI":true,"WENDY_CLOUD":false,"WENDY_WIFI_ENABLED":true}`, false},
+		{`{"WENDY_CLOUD":true,"WENDY_WIFI_ENABLED":true}`, false},
+		{`{"WENDY_PKI":true,"WENDY_CLOUD":true}`, false},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "config", "sdkconfig.json"), []byte(tc.config), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := liteBuildCanEnroll(dir)
+		if err != nil || got != tc.want {
+			t.Fatalf("capability for %s: %v, %v", tc.config, got, err)
+		}
+	}
+}
+
+func TestLiteBuildRefusesUnsupportedEnrollmentBeforeProvisioning(t *testing.T) {
+	previous := buildLiteFirmwareFn
+	t.Cleanup(func() { buildLiteFirmwareFn = previous })
+	buildLiteFirmwareFn = func(context.Context, liteBuildOptions) (*liteFirmware, error) { return &liteFirmware{}, nil }
+	for _, mode := range []preEnrollMode{preEnrollForced, preEnrollChosen} {
+		err := runLiteBuild(context.Background(), liteBuildOptions{preOpts: preEnrollOptions{mode: mode}})
+		if err == nil || !strings.Contains(err.Error(), "cannot enroll") {
+			t.Fatalf("mode %v: %v", mode, err)
+		}
+	}
+}
