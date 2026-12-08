@@ -1,5 +1,8 @@
 # WendyE2ETests
 
+For the dated suite status, draft map and remaining Swift port work, start at
+[the engineer/agent handover](HANDOVER.md).
+
 Swift end-to-end tests for the Wendy CLI and Wendy agent. This package runs the
 real `wendy` binary, records every shell command, and writes artifacts for local
 debugging, CI, and AI review.
