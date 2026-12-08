@@ -38,7 +38,14 @@ func NewLegacy(endpoint string, org int32, user, certPEM, key, chain string) (*L
 	return &Legacy{broker: broker, auth: auth}, nil
 }
 func (l *Legacy) Close() error { return l.broker.Close() }
+
+// DialPort opens a broker tunnel to the device port. Like
+// net.Dialer.DialContext, ctx bounds only the dial.
 func (l *Legacy) DialPort(ctx context.Context, asset string, port uint32) (net.Conn, error) {
+	return clouddefaults.DetachedTunnel(ctx, func(ctx context.Context) (net.Conn, error) { return l.openPort(ctx, asset, port) })
+}
+
+func (l *Legacy) openPort(ctx context.Context, asset string, port uint32) (net.Conn, error) {
 	id, err := strconv.ParseInt(asset, 10, 32)
 	if err != nil || id <= 0 {
 		return nil, errors.New("invalid legacy asset")
@@ -60,7 +67,8 @@ func (l *Legacy) AgentPort(ctx context.Context, asset string, port uint32) (*grp
 	if err != nil {
 		return nil, err
 	}
-	conn, err := grpcclient.ConnectWithTLSExpecting(ctx, "passthrough:///cloud-device", &cert, nil, &identity, clouddefaults.TunnelDialer(func(c context.Context) (net.Conn, error) { return l.DialPort(c, asset, port) }))
+	target, options := agentOptions(&identity, func(c context.Context) (net.Conn, error) { return l.openPort(c, asset, port) })
+	conn, err := grpcclient.ConnectWithTLSExpecting(ctx, target, &cert, nil, &identity, options...)
 	if err != nil {
 		return nil, err
 	}

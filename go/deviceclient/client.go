@@ -5,6 +5,7 @@ package deviceclient
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
@@ -14,11 +15,13 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudunenroll"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 )
 
 // Client owns the authenticated Cloud channel. Close it after closing any
@@ -73,12 +76,25 @@ func newClient(auth config.AuthConfig, tenant string) (*Client, error) {
 func (c *Client) Close() error { return c.cloud.Close() }
 
 // DialPort opens a verified broker grant for the requested device service.
+// Like net.Dialer.DialContext, ctx bounds only the dial: the connection stays
+// open until the caller closes it.
 func (c *Client) DialPort(ctx context.Context, asset string, port uint32) (net.Conn, error) {
+	return clouddefaults.DetachedTunnel(ctx, func(ctx context.Context) (net.Conn, error) { return c.openPort(ctx, asset, port) })
+}
+
+func (c *Client) openPort(ctx context.Context, asset string, port uint32) (net.Conn, error) {
 	service, err := cloudrelay.PortService("tcp", port)
 	if err != nil {
 		return nil, err
 	}
 	return cloudrelay.OpenTCP(ctx, ctx, c.cloud, c.verifier, asset, service, c.sign)
+}
+
+// agentOptions keeps one TLS session ticket per device and allows a slow
+// uplink the same connection setup time as the CLI.
+func agentOptions(identity *certs.WendyIdentity, open func(context.Context) (net.Conn, error)) (string, []grpc.DialOption) {
+	target := fmt.Sprintf("passthrough:///cloud-agent-%x", sha256.Sum256([]byte(identity.IdentityKey())))
+	return target, []grpc.DialOption{clouddefaults.TunnelDialer(open), grpc.WithConnectParams(grpc.ConnectParams{Backoff: backoff.DefaultConfig, MinConnectTimeout: cloudrelay.ConnectionSetupTimeout})}
 }
 
 // Agent returns an mTLS gRPC connection pinned to the enrollment identity
@@ -97,7 +113,8 @@ func (c *Client) AgentPort(ctx context.Context, asset string, port uint32) (*grp
 	if err != nil {
 		return nil, err
 	}
-	agent, err := grpcclient.ConnectWithTLSExpecting(ctx, "passthrough:///cloud-device", &c.certificate, nil, identity, clouddefaults.TunnelDialer(func(dialCtx context.Context) (net.Conn, error) { return c.DialPort(dialCtx, asset, port) }))
+	target, options := agentOptions(identity, func(dialCtx context.Context) (net.Conn, error) { return c.openPort(dialCtx, asset, port) })
+	agent, err := grpcclient.ConnectWithTLSExpecting(ctx, target, &c.certificate, nil, identity, options...)
 	if err != nil {
 		return nil, err
 	}
