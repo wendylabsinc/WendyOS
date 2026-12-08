@@ -3850,6 +3850,12 @@ var findDeviceByIDFn = findDeviceByID
 // findDeviceByID searches all available providers for a device whose ID
 // matches the given string (e.g. "adb:emulator-5554").
 func findDeviceByID(ctx context.Context, id string) *SelectedDevice {
+	if device, matched := providers.FindSelectedLiteUSB(ctx, id); matched {
+		if device == nil {
+			return nil
+		}
+		return &SelectedDevice{External: device, Provider: &providers.MicroWendyProvider{}}
+	}
 	for _, p := range providers.AvailableProviders() {
 		devices, err := p.DiscoverDevices(ctx)
 		if err != nil {
@@ -4769,8 +4775,12 @@ func connectLocalPickerChoice(ctx context.Context, sel *tui.PickerItem, suppress
 			sel.Bluetooth = d.Bluetooth
 		}
 		if len(d.Externals) > 0 {
-			sel.External = d.Externals[0]
-			sel.Provider = providers.ProviderForKey(d.Externals[0].ProviderKey)
+			external := *d.Externals[0]
+			if mesh := d.Mesh; mesh != nil && external.ProviderKey == "wendy-lite" && external.ConnectionType() == "USB" && external.ConnectionInfo["tenantId"] == mesh.Tenant && external.LiteDedupID() == mesh.Device {
+				external.MeshSelector = mesh.Selector
+			}
+			sel.External = &external
+			sel.Provider = providers.ProviderForKey(external.ProviderKey)
 		}
 		if sel.Bluetooth != nil || sel.External != nil {
 			return sel, nil

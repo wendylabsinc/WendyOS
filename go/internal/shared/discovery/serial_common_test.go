@@ -56,3 +56,15 @@ func TestSelectESP32InstallSerialPortUsesRecencyWithinTransport(t *testing.T) {
 		t.Fatalf("selected %q, want most recently connected native port", got.Port)
 	}
 }
+
+func TestSameCOMDeviceDetectsReattachmentBetweenScans(t *testing.T) {
+	first := SerialPortInfo{Port: "COM12", instanceID: "USB-ID", lastArrival: 100}
+	next := first
+	if !first.SameAttachment(next) {
+		t.Fatal("unchanged PnP arrival should remain the same attachment")
+	}
+	next.lastArrival++
+	if first.SameAttachment(next) {
+		t.Fatal("a new PnP arrival must clear the park even when the COM port and instance ID persist")
+	}
+}

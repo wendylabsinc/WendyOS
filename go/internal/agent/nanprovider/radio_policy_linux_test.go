@@ -4,6 +4,7 @@ package nanprovider
 
 import (
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"testing"
 	"time"
 
@@ -38,22 +39,22 @@ func TestRadioFourNeighborBoundWithoutUUIDOrdering(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		nmi := "02:00:00:00:00:0" + string(rune('1'+i))
 		peer := testDevice(t, 461+uint16(i))
-		if !shouldInitiate(self, peer, nmi, active, attempts, now) {
+		if !shouldInitiate(self, peer, nmi, active, attempts, now, localmesh.NANMaxConnections) {
 			t.Fatalf("eligible outgoing neighbor %d rejected", i)
 		}
 		active[nmi] = &radioLink{peer: radioPeer{Device: peer, NMI: nmi}}
 	}
-	if shouldInitiate(self, testDevice(t, 465), "02:00:00:00:00:05", active, attempts, now) ||
-		shouldAccept(self, testDevice(t, 459), "02:00:00:00:00:05", active) ||
-		shouldConnect("02:00:00:00:00:04", testDevice(t, 459), active) {
+	if shouldInitiate(self, testDevice(t, 465), "02:00:00:00:00:05", active, attempts, now, localmesh.NANMaxConnections) ||
+		shouldAccept(self, testDevice(t, 459), "02:00:00:00:00:05", active, localmesh.NANMaxConnections) ||
+		shouldConnect("02:00:00:00:00:04", testDevice(t, 459), active, localmesh.NANMaxConnections) {
 		t.Fatal("fifth neighbor admitted")
 	}
-	if !shouldInitiate(self, testDevice(t, 459), "02:00:00:00:00:04", nil, attempts, now) ||
-		!shouldAccept(self, testDevice(t, 461), "02:00:00:00:00:04", nil) {
+	if !shouldInitiate(self, testDevice(t, 459), "02:00:00:00:00:04", nil, attempts, now, localmesh.NANMaxConnections) ||
+		!shouldAccept(self, testDevice(t, 461), "02:00:00:00:00:04", nil, localmesh.NANMaxConnections) {
 		t.Fatal("UUID order incorrectly gates admission")
 	}
-	if !shouldConnect("02:00:00:00:00:01", testDevice(t, 461), active) ||
-		shouldConnect("02:00:00:00:00:01", testDevice(t, 462), active) {
+	if !shouldConnect("02:00:00:00:00:01", testDevice(t, 461), active, localmesh.NANMaxConnections) ||
+		shouldConnect("02:00:00:00:00:01", testDevice(t, 462), active, localmesh.NANMaxConnections) {
 		t.Fatal("existing path device binding changed")
 	}
 }
@@ -68,9 +69,9 @@ func TestRadioRetryAndInputBounds(t *testing.T) {
 	if deadline.Sub(now) < 10*time.Second || deadline.Sub(now) > time.Minute {
 		t.Fatalf("retry delay %v is outside 10–60 seconds", deadline.Sub(now))
 	}
-	if shouldInitiate(testDevice(t, 1), testDevice(t, 2), nmi, nil, retryAt, deadline.Add(-time.Nanosecond)) ||
-		!shouldInitiate(testDevice(t, 1), testDevice(t, 2), nmi, nil, retryAt, deadline) ||
-		!shouldAccept(testDevice(t, 1), testDevice(t, 2), nmi, nil) {
+	if shouldInitiate(testDevice(t, 1), testDevice(t, 2), nmi, nil, retryAt, deadline.Add(-time.Nanosecond), localmesh.NANMaxConnections) ||
+		!shouldInitiate(testDevice(t, 1), testDevice(t, 2), nmi, nil, retryAt, deadline, localmesh.NANMaxConnections) ||
+		!shouldAccept(testDevice(t, 1), testDevice(t, 2), nmi, nil, localmesh.NANMaxConnections) {
 		t.Fatal("failure backoff must delay only the outgoing attempt")
 	}
 	for _, bad := range []string{"", "0", "256", "1 other=field", "-1"} {
@@ -83,7 +84,7 @@ func TestRadioRetryAndInputBounds(t *testing.T) {
 			t.Fatalf("accepted invalid supplicant handle %q", bad)
 		}
 	}
-	if shouldConnect("not-a-mac", testDevice(t, 2), nil) {
+	if shouldConnect("not-a-mac", testDevice(t, 2), nil, localmesh.NANMaxConnections) {
 		t.Fatal("malformed NMI admitted")
 	}
 }
@@ -116,11 +117,11 @@ func TestRadioDoesNotDialDuringAcceptedIncomingSetup(t *testing.T) {
 	const nmi = "02:00:00:00:00:02"
 	self, peer := testDevice(t, 1), testDevice(t, 2)
 	active := map[string]*radioLink{nmi + "/incoming/7": {peer: radioPeer{NMI: nmi, Device: peer, ID: "7"}}}
-	if shouldInitiate(self, peer, nmi, active, nil, time.Now()) {
+	if shouldInitiate(self, peer, nmi, active, nil, time.Now(), localmesh.NANMaxConnections) {
 		t.Fatal("an accepted incoming setup must keep the outbound attempt on hold")
 	}
 	clear(active)
-	if !shouldInitiate(self, peer, nmi, active, nil, time.Now()) {
+	if !shouldInitiate(self, peer, nmi, active, nil, time.Now(), localmesh.NANMaxConnections) {
 		t.Fatal("a cleared incoming setup must stop blocking outgoing eligibility")
 	}
 }
@@ -131,12 +132,12 @@ func TestCapturedNDPEventsStayOnOwnedNDI(t *testing.T) {
 	const peerNDI = "e4:4a:e0:e7:6f:cd"
 	_, connected := parseEvent("<3>NAN-NDP-CONNECTED peer=" + peerNMI + " ndp_id=2 local_ndi=" + local + " peer_ndi=" + peerNDI + " interface_id=")
 	active := map[string]*radioLink{peerNMI: {peer: radioPeer{Device: testDevice(t, 460), NMI: peerNMI}}}
-	p, ok := connectedPeer(connected, local, active)
+	p, ok := connectedPeer(connected, local, active, localmesh.NANMaxConnections)
 	if !ok || p.Device != testDevice(t, 460) || p.NDI != peerNDI || p.ID != "2" {
 		t.Fatalf("owned connected path rejected: %+v %v", p, ok)
 	}
 	connected["local_ndi"] = "02:00:00:00:00:99"
-	if _, ok := connectedPeer(connected, local, active); ok {
+	if _, ok := connectedPeer(connected, local, active, localmesh.NANMaxConnections); ok {
 		t.Fatal("foreign NDI path adopted")
 	}
 	connected["local_ndi"] = local

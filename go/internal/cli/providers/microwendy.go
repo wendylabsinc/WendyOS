@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -58,6 +60,43 @@ func (p *MicroWendyProvider) CheckRequirements(ctx context.Context) error {
 	return nil
 }
 
+// FindSelectedLiteUSB resolves an explicit tty or COM selector without
+// waiting for unrelated boards, LAN services or other providers.
+func FindSelectedLiteUSB(ctx context.Context, selector string) (*models.ExternalDevice, bool) {
+	port, ok := strings.CutPrefix(selector, "wendy-lite:")
+	if !ok {
+		return nil, false
+	}
+	if !strings.HasPrefix(port, "/dev/") {
+		number, com := strings.CutPrefix(port, "COM")
+		if _, err := strconv.ParseUint(number, 10, 32); runtime.GOOS != "windows" || !com || err != nil {
+			return nil, false
+		}
+	}
+	scan, cancel := context.WithTimeout(ctx, serialIdleTimeout)
+	defer cancel()
+	device, found := discovery.FindSerialDevice(scan, port)
+	if !found {
+		return nil, true
+	}
+	row := (&MicroWendyProvider{}).serialExternalDevice(device)
+	return &row, true
+}
+
+// DiscoverLiteUSB lists only physical WendyCom boards, including a busy
+// candidate when its USB session is reserved by another invocation.
+func DiscoverLiteUSB(ctx context.Context, sd *discovery.SerialDiscovery) []models.ExternalDevice {
+	sd.StartScan(0)
+	scan, stop := context.WithTimeout(ctx, serialIdleTimeout)
+	defer stop()
+	var rows []models.ExternalDevice
+	p := MicroWendyProvider{}
+	for _, dev := range sd.WaitForIdle(scan) {
+		rows = append(rows, p.serialExternalDevice(dev))
+	}
+	return rows
+}
+
 // DiscoverDevices finds Wendy Lite boards plugged in over USB serial and
 // reachable on the LAN via mDNS.
 //
@@ -68,7 +107,7 @@ func (p *MicroWendyProvider) CheckRequirements(ctx context.Context) error {
 // to come up (see startBLELiteSource), so folding it in would stretch this
 // one-shot call far past the wait a caller expects here.
 func (p *MicroWendyProvider) DiscoverDevices(ctx context.Context) ([]models.ExternalDevice, error) {
-	sd := discovery.GetSerialDiscovery()
+	sd := discovery.NewSerialDiscovery()
 	sd.StartScan(0)
 
 	services, err := discovery.BrowseMDNSServices(ctx, microWendyServiceType, 3*time.Second)
@@ -322,7 +361,7 @@ func (p *MicroWendyProvider) DiscoverDevicesContinuous(ctx context.Context) (<-c
 
 	bleCh := startBLELiteSource(ctx)
 
-	sd := discovery.GetSerialDiscovery()
+	sd := discovery.NewSerialDiscovery()
 	sd.StartScan(3 * time.Second)
 
 	// Coalesce serial snapshots into a capacity-1 channel: the listener must
@@ -969,10 +1008,16 @@ func (p *MicroWendyProvider) ConnectSensorLinkContext(ctx context.Context, devic
 // transports, even if a peer claims to support enrollment.
 // The caller must close the client.
 func (p *MicroWendyProvider) ConnectEnrollment(device models.ExternalDevice) (*liteclient.WendyLiteClient, error) {
+	return p.ConnectEnrollmentContext(context.Background(), device)
+}
+
+func (p *MicroWendyProvider) ConnectEnrollmentContext(ctx context.Context, device models.ExternalDevice) (*liteclient.WendyLiteClient, error) {
 	if device.ConnectionType() != "USB" {
 		return nil, fmt.Errorf("Wendy Lite enrollment requires a USB connection; select the board's USB device")
 	}
-	return p.connectClient(context.Background(), device)
+	// Enrollment always uses the physical board, including when the picker
+	// also identified a signed mesh route for it.
+	return connectSelectedUSB(ctx, liteclient.NewWendyLiteClient(), device)
 }
 
 // CloudRelayDialer opens the Wendy Cloud connection that a "Cloud" device's
@@ -1011,13 +1056,19 @@ func (p *MicroWendyProvider) connectClient(ctx context.Context, device models.Ex
 			return nil, fmt.Errorf("connect to mesh Wendy Lite: %w", err)
 		}
 	case "USB":
-		serialPort := device.ConnectionInfo["serialPort"]
-		if serialPort == "" {
-			return nil, fmt.Errorf("wendy-lite provider: missing serial port in connection info")
+		if device.MeshSelector != "" {
+			routed, err := preferredMeshLite(ctx, device)
+			if err != nil {
+				return nil, err
+			}
+			if routed != nil {
+				if err := connectMeshLite(ctx, client, *routed); err != nil {
+					return nil, err
+				}
+				return client, nil
+			}
 		}
-		if err := connectSerialWithRetry(ctx, client, serialPort); err != nil {
-			return nil, fmt.Errorf("connect to device via serial: %w", err)
-		}
+		return connectSelectedUSB(ctx, client, device)
 	case "LAN":
 		ip := device.ConnectionInfo["ip"]
 		port := device.ConnectionInfo["port"]
@@ -1332,11 +1383,34 @@ var connectSerialFn = func(ctx context.Context, client *liteclient.WendyLiteClie
 	return client.ConnectToSerialContext(ctx, port)
 }
 
+func connectSelectedUSB(ctx context.Context, client *liteclient.WendyLiteClient, device models.ExternalDevice) (*liteclient.WendyLiteClient, error) {
+	port := device.ConnectionInfo["serialPort"]
+	if port == "" {
+		return nil, fmt.Errorf("wendy-lite provider: missing serial port in connection info")
+	}
+	if err := connectSerialWithRetry(ctx, client, port); err != nil {
+		return nil, fmt.Errorf("connect to device via serial: %w", err)
+	}
+	if device.MeshSelector != "" {
+		stop := context.AfterFunc(ctx, func() { client.Close() })
+		err := discovery.VerifySelectedSerialIdentity(client, device.ConnectionInfo["deviceId"], device.ConnectionInfo["enrolledDeviceId"], device.ConnectionInfo["tenantId"])
+		if !stop() || err != nil {
+			client.Close()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
+	}
+	return client, nil
+}
+
 // connectSerialWithRetry opens a Wendy Lite serial connection, retrying on
 // failure up to serialConnectMaxAttempts times. ConnectToSerial already
 // leaves the client in a clean state after a failed attempt (port closed,
 // lock released, link cleared), so it's safe to call again on the same
-// client. Prints a short notice to stderr once a retry is actually needed, so
+// client. A busy board and a replaced board are not retried: the latter
+// closes the client. Prints a short notice to stderr once a retry is actually needed, so
 // a transient hiccup doesn't read as a silent hang.
 func connectSerialWithRetry(ctx context.Context, client *liteclient.WendyLiteClient, serialPort string) error {
 	var lastErr error
@@ -1344,8 +1418,8 @@ func connectSerialWithRetry(ctx context.Context, client *liteclient.WendyLiteCli
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if lastErr = connectSerialFn(ctx, client, serialPort); lastErr == nil {
-			return nil
+		if lastErr = connectSerialFn(ctx, client, serialPort); lastErr == nil || errors.Is(lastErr, serialsession.ErrBusy) || errors.Is(lastErr, liteclient.ErrSelectedBoardChanged) {
+			return lastErr
 		}
 		if attempt < serialConnectMaxAttempts {
 			fmt.Fprintf(os.Stderr, "connecting to %s failed (%v), retrying (%d/%d)...\n", serialPort, lastErr, attempt+1, serialConnectMaxAttempts)

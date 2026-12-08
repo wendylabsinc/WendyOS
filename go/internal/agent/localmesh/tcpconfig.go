@@ -1,28 +1,34 @@
 package localmesh
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
+const CarrierConfigName = "local-mesh-v2.json"
+
 // TCPConfig retains explicit TCP simulation links and independently enables
 // discovered wendy net carriers. Each explicit edge is configured at both ends.
 type TCPConfig struct {
-	Listen string    `json:"listen" cbor:"l"`
-	Peers  []TCPPeer `json:"peers" cbor:"p"`
-	NAN    bool      `json:"nan,omitempty" cbor:"n,omitempty"`
+	FormatVersion  uint32                 `json:"formatVersion,omitempty" cbor:"-"`
+	LegacyBaseline *LegacyCarrierSnapshot `json:"legacyBaseline,omitempty" cbor:"-"`
+	Limits         CarrierLimits          `json:"limits,omitempty" cbor:"L,omitempty"`
+	Listen         string                 `json:"listen" cbor:"l"`
+	Peers          []TCPPeer              `json:"peers" cbor:"p"`
+	NAN            bool                   `json:"nan,omitempty" cbor:"n,omitempty"`
+	BLE            bool                   `json:"ble,omitempty" cbor:"b,omitempty"`
+	LiteUSB        *bool                  `json:"liteUSB,omitempty" cbor:"u,omitempty"`
 	// NANSchedule is supplied by the separate, optional settings file.
 	NANSchedule *NANSchedule `json:"nanSchedule,omitempty" cbor:"-"`
-	BLE         bool         `json:"ble,omitempty" cbor:"b,omitempty"`
 	// TLSListen enables native TLS packet attachments without per-device configuration.
 	TLSListen string `json:"tls_listen,omitempty" cbor:"e,omitempty"`
 
@@ -65,6 +71,17 @@ func (id TCPIdentity) MeshCredentials() (*Credentials, error) {
 	return NewCredentials(id.Certificate, id.Chain, id.Key)
 }
 
+// LiteUSBEnabled reports the saved choice. Existing carrier documents that
+// omit Lite USB keep discovery off.
+func (c *TCPConfig) LiteUSBEnabled() bool {
+	return c != nil && c.LiteUSB != nil && *c.LiteUSB
+}
+
+// HasCarrier reports whether any configured provider should run.
+func (c *TCPConfig) HasCarrier() bool {
+	return c != nil && (c.Listen != "" || c.TLSListen != "" || c.Ethernet || c.InfrastructureWiFi || c.BLE || c.NAN || c.LiteUSBEnabled())
+}
+
 // Devices returns the parsed peers of a config loaded for self.
 func (c *TCPConfig) Devices() []meshid.Device { return c.devices }
 
@@ -93,7 +110,7 @@ func DisabledCarrierConfigPath(path string) string { return path + ".disabled" }
 // ReadTCPConfigSnapshot returns the effective carrier document. A nil
 // snapshot means the administrator explicitly disabled all carriers.
 func ReadTCPConfigSnapshot(path string) ([]byte, error) {
-	data, err := readBaseTCPConfigSnapshot(path)
+	data, err := ReadCarrierSettings(path)
 	if err != nil || data == nil {
 		return data, err
 	}
@@ -115,16 +132,34 @@ func ReadTCPConfigSnapshot(path string) ([]byte, error) {
 	return json.Marshal(settings)
 }
 
-func readBaseTCPConfigSnapshot(path string) ([]byte, error) {
+// ReadCarrierSettings reconciles the saved documents without overlaying the NAN schedule.
+func ReadCarrierSettings(path string) ([]byte, error) {
+	// Read the new settings (including an all-off marker) first. A rollback
+	// can still read both legacy files exactly as the old Agent left them.
+	data, err := readCarrierOverride(path)
+	if filepath.Base(path) == CarrierConfigName && (err == nil || errors.Is(err, os.ErrNotExist)) {
+		legacy, legacyErr := readCarrierOverride(filepath.Join(filepath.Dir(path), "local-mesh.json"))
+		if errors.Is(err, os.ErrNotExist) {
+			data, err = legacy, legacyErr
+		} else if legacyErr == nil {
+			return reconcileLegacyCarriers(data, legacy)
+		} else if !errors.Is(legacyErr, os.ErrNotExist) {
+			warnLegacyCarriers(legacyErr)
+		}
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		data, err = json.Marshal(TCPConfig{FormatVersion: 2, Ethernet: true, InfrastructureWiFi: true, BLE: true, NAN: true, LiteUSB: new(true)})
+		return append(data, '\n'), err
+	}
+	return data, err
+}
+
+func readCarrierOverride(path string) ([]byte, error) {
 	data, err := ReadTCPConfigFile(path)
 	if !errors.Is(err, os.ErrNotExist) {
 		return data, err
 	}
 	override, err := ReadTCPConfigFile(DisabledCarrierConfigPath(path))
-	if errors.Is(err, os.ErrNotExist) {
-		data, err := json.Marshal(TCPConfig{Ethernet: true, InfrastructureWiFi: true, BLE: true, NAN: true})
-		return append(data, '\n'), err
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -142,29 +177,29 @@ func LoadTCPConfig(path string, self meshid.Device) (*TCPConfig, error) {
 	return ParseTCPConfig(data, self)
 }
 
-// ParseTCPConfig validates an effective snapshot for this device.
-func ParseTCPConfig(data []byte, self meshid.Device) (*TCPConfig, error) {
+// DecodeTCPConfig reads the carrier policy before a local identity is available.
+func DecodeTCPConfig(data []byte) (*TCPConfig, error) {
 	if data == nil {
 		return nil, nil
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
 	// The disk format accepts leaf-only fields. They do not enable a carrier
 	// and are omitted when settings are saved.
-	var stored struct {
+	var stored *struct {
 		TCPConfig
 		LeafListen   json.RawMessage `json:"leafListen"`
 		LeafBLEPeers json.RawMessage `json:"leafBLEPeers"`
 		LeafTimeURL  json.RawMessage `json:"leafTimeURL"`
 	}
-	if err := dec.Decode(&stored); err != nil {
+	if err := json.Unmarshal(data, &stored); err != nil {
 		return nil, fmt.Errorf("wendy net config: %w", err)
 	}
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return nil, errors.New("wendy net config has trailing data")
+	if stored == nil {
+		return nil, errors.New("wendy net config must be an object")
 	}
 	cfg := stored.TCPConfig
+	if err := cfg.Limits.Validate(); err != nil {
+		return nil, err
+	}
 	if cfg.NANSchedule != nil {
 		if err := cfg.NANSchedule.Validate(); err != nil {
 			return nil, err
@@ -172,51 +207,81 @@ func ParseTCPConfig(data []byte, self meshid.Device) (*TCPConfig, error) {
 	}
 	retired := len(stored.LeafListen) != 0 || len(stored.LeafBLEPeers) != 0 || len(stored.LeafTimeURL) != 0
 	hasCarrier := cfg.NAN || cfg.BLE || cfg.Ethernet || cfg.InfrastructureWiFi || cfg.TLSListen != ""
-	if retired && !hasCarrier && cfg.Listen == "" && len(cfg.Peers) == 0 {
+	if retired && !hasCarrier && cfg.LiteUSB == nil && cfg.Listen == "" && len(cfg.Peers) == 0 {
 		return nil, nil
 	}
-	if cfg.Listen == "" {
-		if !hasCarrier || len(cfg.Peers) != 0 {
-			return nil, errors.New("listen is required for configured TCP peers; enable a carrier for discovery-only networking")
-		}
-	} else if err := validateTCPAddress(cfg.Listen, true); err != nil {
-		return nil, fmt.Errorf("listen: %w", err)
-	}
-	if cfg.TLSListen != "" {
-		if err := validateTCPAddress(cfg.TLSListen, true); err != nil {
-			return nil, fmt.Errorf("tls_listen: %w", err)
-		}
-		if cfg.TLSListen == cfg.Listen {
-			return nil, errors.New("tls_listen must use a separate listener")
-		}
-		host, port, _ := net.SplitHostPort(cfg.TLSListen)
-		ip := net.ParseIP(host)
-		portNumber, _ := strconv.Atoi(port)
-		if (cfg.Ethernet || cfg.InfrastructureWiFi) && portNumber == TLSLANPort &&
-			(host == "" || (ip != nil && ip.IsUnspecified())) {
-			return nil, errors.New("tls_listen wildcard port 43024 conflicts with automatic LAN listeners; use another port or disable LAN discovery")
-		}
+	if err := cfg.validateListeners(); err != nil {
+		return nil, err
 	}
 	if len(cfg.Peers) > 64 {
 		return nil, errors.New("too many configured wendy net peers")
 	}
+	return &cfg, nil
+}
+
+// ParseTCPConfig validates an effective snapshot and resolves its configured peer identities.
+func ParseTCPConfig(data []byte, self meshid.Device) (*TCPConfig, error) {
+	cfg, err := DecodeTCPConfig(data)
+	if err != nil {
+		return nil, err
+	}
+	if err := cfg.ResolvePeers(self); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// ResolvePeers binds the configured TCP peer identifiers to the enrolled tenant.
+func (cfg *TCPConfig) ResolvePeers(self meshid.Device) error {
+	if cfg == nil {
+		return nil
+	}
 	seen := make(map[string]bool, len(cfg.Peers))
-	cfg.devices = make([]meshid.Device, 0, len(cfg.Peers))
+	devices := make([]meshid.Device, 0, len(cfg.Peers))
 	for _, p := range cfg.Peers {
 		device, err := meshid.ParseDevice(self.Tenant(), p.Device)
 		if err != nil {
-			return nil, fmt.Errorf("wendy net peer: %w", err)
+			return fmt.Errorf("wendy net peer: %w", err)
 		}
 		if device.Principal() == self.Principal() || seen[device.Principal()] {
-			return nil, fmt.Errorf("invalid or duplicate wendy net peer device %s", p.Device)
+			return fmt.Errorf("invalid or duplicate wendy net peer device %s", p.Device)
 		}
 		seen[device.Principal()] = true
 		if err := validateTCPAddress(p.Address, false); err != nil {
-			return nil, fmt.Errorf("peer %s: %w", p.Device, err)
+			return fmt.Errorf("peer %s: %w", p.Device, err)
 		}
-		cfg.devices = append(cfg.devices, device)
+		devices = append(devices, device)
 	}
-	return &cfg, nil
+	cfg.devices = devices
+	return nil
+}
+
+// validateListeners checks the rules that combine listeners, peers and LAN
+// carriers. They need no device identity.
+func (c *TCPConfig) validateListeners() error {
+	if c.Listen == "" {
+		if len(c.Peers) != 0 {
+			return errors.New("listen is required for configured TCP peers; enable a carrier for discovery-only networking")
+		}
+	} else if err := validateTCPAddress(c.Listen, true); err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	if c.TLSListen != "" {
+		if err := validateTCPAddress(c.TLSListen, true); err != nil {
+			return fmt.Errorf("tls_listen: %w", err)
+		}
+		if c.TLSListen == c.Listen {
+			return errors.New("tls_listen must use a separate listener")
+		}
+		host, port, _ := net.SplitHostPort(c.TLSListen)
+		ip := net.ParseIP(host)
+		portNumber, _ := strconv.Atoi(port)
+		if (c.Ethernet || c.InfrastructureWiFi) && portNumber == TLSLANPort &&
+			(host == "" || (ip != nil && ip.IsUnspecified())) {
+			return errors.New("tls_listen wildcard port 43024 conflicts with automatic LAN listeners; use another port or disable LAN discovery")
+		}
+	}
+	return nil
 }
 
 func validateTCPAddress(address string, listen bool) error {

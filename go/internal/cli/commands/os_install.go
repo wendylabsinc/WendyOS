@@ -33,6 +33,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
 )
@@ -811,7 +812,7 @@ func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion
 		if err := refuseClose(*preOpts, "Wendy Lite"); err != nil {
 			return err
 		}
-		return installESP32Firmware(ctx, nightly, flagVersion, device.ESP32Board, discovery.SerialPortInfo{}, wifi, deviceName, *preOpts)
+		return installESP32Firmware(ctx, nightly, flagVersion, device.ESP32Board, serialsession.Board{}, wifi, deviceName, *preOpts)
 	}
 	if storageOverride == "emmc" && selected != orinDeviceType {
 		return fmt.Errorf("--storage emmc is supported only for --device-type %s", orinDeviceType)
@@ -3504,9 +3505,9 @@ var resolveESP32InstallSerialPortsFn = discovery.ResolveESP32InstallSerialPorts
 
 // installESP32Firmware handles the ESP32 path: detect device → download → flash.
 // board is a Wendy Lite catalog board name, e.g. "esp32c6_generic_native". An empty
-// serialDevice means the device should be located by scanning install-capable
-// serial ports. A supplied device carries its already-known transport.
-func installESP32Firmware(ctx context.Context, nightly bool, version, board string, serialDevice discovery.SerialPortInfo, wifi wifiCLIOptions, deviceName string, preOpts preEnrollOptions) error {
+// selection scans install-capable serial ports. A device passed by the run
+// command was selected through native USB before the reinstall prompt.
+func installESP32Firmware(ctx context.Context, nightly bool, version, board string, selectedBoard serialsession.Board, wifi wifiCLIOptions, deviceName string, preOpts preEnrollOptions) error {
 	target, err := WendyLiteTargetForBoard(board)
 	if err != nil {
 		return err
@@ -3518,13 +3519,9 @@ func installESP32Firmware(ctx context.Context, nightly bool, version, board stri
 
 	// Find the board before asking for Wi-Fi, name or enrollment: a missing
 	// board must be reported before any question.
-	//
-	// An explicitly supplied device is used verbatim on every attempt. For
-	// discovered devices, preserve the selected port across retries and ask
-	// again if it disappears, since a different port may be another board.
-	autoDiscoverPort := serialDevice.Port == ""
+	serialDevice := discovery.SerialPortInfo{Port: selectedBoard.Port, Transport: discovery.SerialTransportNativeUSB}
 	interactive := !jsonOutput && isInteractiveTerminal()
-	if autoDiscoverPort {
+	if serialDevice.Port == "" {
 		installNote(os.Stdout, "Scanning for ESP32 devices...")
 
 		// A device that's rebooting on its own can drop off and reappear on
@@ -3548,10 +3545,17 @@ func installESP32Firmware(ctx context.Context, nightly bool, version, board stri
 			fmt.Println("To enter bootloader mode: hold the BOOT button, press RESET, then release BOOT.")
 			return fmt.Errorf("ESP32 not found: %w", err)
 		}
+		// Bind each picker row before the operator chooses. Ports can be
+		// recycled while the picker, provisioning prompts or download is open.
+		boards := make(map[string]serialsession.Board, len(devices))
+		for _, device := range devices {
+			boards[device.Port] = serialsession.Resolve(device.Port)
+		}
 		serialDevice, err = selectESP32InstallDevice(devices, discovery.SerialPortInfo{}, interactive, pickFromItems)
 		if err != nil {
 			return err
 		}
+		selectedBoard = boards[serialDevice.Port]
 	}
 
 	if preOpts.mode == preEnrollForced {
@@ -3664,30 +3668,19 @@ func installESP32Firmware(ctx context.Context, nightly bool, version, board stri
 		return fmt.Errorf("writing config to firmware image: %w", err)
 	}
 
+	var flashLease *serialsession.Lease
+	defer func() {
+		if flashLease != nil {
+			flashLease.Close()
+		}
+	}()
+
 	// Flash with progress bar. Retries on failure: a busy port gets an extra
 	// offer to identify and kill whatever holds it; any other failure just
 	// gets the plain retry prompt. Prompting is skipped entirely when the run
 	// isn't interactive or is producing JSON, so those fail immediately on the
 	// first attempt, unchanged from before this loop existed.
 	for attempt := 1; ; attempt++ {
-		// Native USB reset can re-enumerate at a different path (macOS:
-		// /dev/cu.usbmodem101 → /dev/cu.usbmodem1101). Re-scan install-capable
-		// ports before each retry so both the path and transport stay current.
-		// A failed re-scan keeps the last known candidate and lets the attempt
-		// report the real error.
-		if attempt > 1 && autoDiscoverPort {
-			if devices, rescanErr := discovery.ResolveESP32InstallSerialPorts(); rescanErr == nil && len(devices) > 0 {
-				selected, selectErr := selectESP32InstallDevice(devices, serialDevice, interactive, pickFromItems)
-				if selectErr != nil {
-					return selectErr
-				}
-				if selected.Port != serialDevice.Port {
-					fmt.Println(esp32InstallCandidateMessage(selected))
-				}
-				serialDevice = selected
-			}
-		}
-
 		if enrollmentAuth != nil && serialDevice.Transport != discovery.SerialTransportNativeUSB {
 			return fmt.Errorf("ESP32 enrollment requires native USB; select the board's native USB port, or install with --pre-enroll=false")
 		}
@@ -3702,18 +3695,41 @@ func installESP32Firmware(ctx context.Context, nightly bool, version, board stri
 			}
 		}
 
+		if flashLease == nil {
+			notice := time.AfterFunc(2*time.Second, func() {
+				fmt.Fprintf(alsoOnPromptTerminal(os.Stderr), "Waiting for another Wendy command to release %s...\n", selectedBoard.Port)
+			})
+			ctx, flashLease, err = serialsession.ReserveFlash(ctx, selectedBoard)
+			notice.Stop()
+			if errors.Is(err, serialsession.ErrBusy) {
+				return fmt.Errorf("reserving USB board for installation: %w; stop the other command using it, such as `wendy device logs`, and try again", err)
+			}
+			if err != nil {
+				return fmt.Errorf("reserving USB board for installation: %w", err)
+			}
+		}
+		serialDevice.Port, err = flashLease.Board.CurrentPort()
+		if err != nil {
+			return fmt.Errorf("locating selected board for installation: %w", err)
+		}
+
 		fmt.Println()
 		flashProg := tui.NewProgress(fmt.Sprintf("Flashing to %s...", serialDevice.Port))
 		fp := tui.NewProgressProgram(flashProg)
 
+		flashCtx, stopFlash := context.WithCancel(ctx)
+		flashDone := make(chan struct{})
 		go func() {
-			flashErr := flashFirmwareImage(serialDevice.Port, img, serialDevice.Transport, expectedChip, func(pct float64) {
+			defer close(flashDone)
+			flashErr := flashFirmwareBytesContext(flashCtx, serialDevice.Port, img.Bytes(), serialDevice.Transport, expectedChip, func(pct float64) {
 				fp.Send(tui.ProgressUpdateMsg{Percent: pct})
 			})
 			fp.Send(tui.ProgressDoneMsg{Err: flashErr})
 		}()
 
 		flashFinal, err := tui.RunProgram(fp)
+		stopFlash()
+		<-flashDone // keep the physical reservation until the ROM writer has released its port
 		if err != nil {
 			return fmt.Errorf("flash TUI: %w", err)
 		}
@@ -3745,6 +3761,9 @@ func installESP32Firmware(ctx context.Context, nightly bool, version, board stri
 		}
 	}
 
+	if err := flashLease.NotifyBoardChanged(); err != nil {
+		return fmt.Errorf("firmware flashed but could not notify the USB monitor: %w", err)
+	}
 	if asset.Companion != nil {
 		serialDevice, err = installLiteCompanion(ctx, serialDevice, interactive, asset.Companion)
 		if err != nil {

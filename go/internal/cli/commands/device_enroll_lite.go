@@ -33,6 +33,7 @@ type liteEnrollmentDevice interface {
 	PushConf(*litepb.WendyConf, liteclient.ConfPushMode, func(uint32, uint32)) error
 	ResetTargetDevice(bool, time.Duration) error
 	WaitReboot(context.Context)
+	NotifyEnrollment(context.Context) error
 	Close() error
 }
 
@@ -76,8 +77,8 @@ var (
 	errLiteNoCloudEnrollment = errors.New("this board's firmware does not include Wendy Cloud enrollment, so it cannot be enrolled. Install a firmware image that does with 'wendy install'; for an ESP32-C6, choose \"" + wendyLiteCloudImage + "\"")
 	errLiteUUIDUnsupported   = errors.New("this Wendy Lite firmware cannot enroll with a device UUID; update the firmware over USB before enrolling")
 	errLiteAlreadyEnrolled   = errors.New("this board still holds an issued identity, even if its cloud asset was removed; connect it over USB and run 'wendy device unenroll' with that USB device selected, then enroll again; older firmware must be updated first")
-	connectLiteEnrollmentFn  = func(target models.ExternalDevice) (liteEnrollmentDevice, error) {
-		return (&providers.MicroWendyProvider{}).ConnectEnrollment(target)
+	connectLiteEnrollmentFn  = func(ctx context.Context, target models.ExternalDevice) (liteEnrollmentDevice, error) {
+		return (&providers.MicroWendyProvider{}).ConnectEnrollmentContext(ctx, target)
 	}
 	runLiteEnrollmentFn    = runEnrollLiteDevice
 	runAgentEnrollmentFn   = runEnrollDevice
@@ -89,7 +90,7 @@ func runEnrollLiteDevice(cmd *cobra.Command, target models.ExternalDevice, auth 
 		return fmt.Errorf("Wendy Lite enrollment requires a USB connection; connect the board over USB and select its USB device with --device")
 	}
 	ctx := cmd.Context()
-	device, err := connectLiteEnrollmentFn(target)
+	device, err := connectLiteEnrollmentFn(ctx, target)
 	if err != nil {
 		return err
 	}
@@ -234,7 +235,7 @@ func runEnrollLiteDevice(cmd *cobra.Command, target models.ExternalDevice, auth 
 	device.Close()
 	fmt.Fprintln(cmd.OutOrStdout(), "Waiting for the board to obtain and verify its certificate from pki-core...")
 	if err = waitLiteEnrollment(ctx, target); err != nil {
-		return fmt.Errorf("asset %s is reserved, but enrollment is not confirmed: %w", asset, err)
+		return fmt.Errorf("asset %s: %w", asset, err)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Enrolled %s as asset %s. Broker presence is reported after the board establishes mTLS; check 'wendy cloud discover'.\n", name, asset)
 	return nil
@@ -265,25 +266,30 @@ func waitLiteEnrollment(ctx context.Context, target models.ExternalDevice) error
 		select {
 		case <-ctx.Done():
 			if last != nil {
-				return fmt.Errorf("%w; last connection error: %v", ctx.Err(), last)
+				return fmt.Errorf("enrollment is not confirmed: %w; last connection error: %v", ctx.Err(), last)
 			}
-			return fmt.Errorf("%w; check the board's Wi-Fi and PKI logs", ctx.Err())
+			return fmt.Errorf("enrollment is not confirmed: %w; check the board's Wi-Fi and PKI logs", ctx.Err())
 		case <-ticker.C:
-			client, err := connectLiteEnrollmentFn(target)
+			client, err := connectLiteEnrollmentFn(ctx, target)
 			if err != nil {
 				last = err
 				continue
 			}
 			state, err := client.EnrollmentChallenge(true)
+			if err == nil && state.GetEnrolled() {
+				err = client.NotifyEnrollment(ctx)
+				client.Close()
+				if err != nil {
+					return fmt.Errorf("enrollment confirmed, but notifying the local USB monitor failed: %w", err)
+				}
+				return nil
+			}
 			client.Close()
 			if err != nil {
 				last = err
 				continue
 			}
 			last = nil
-			if state.Enrolled {
-				return nil
-			}
 		}
 	}
 }

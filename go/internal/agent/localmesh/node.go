@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -261,7 +262,9 @@ func newNode(parent context.Context, dir string, credentials *Credentials, name 
 	// Neighbor authentication admits a link, not its routing claims. Every
 	// finite remote route needs the origin's current signed address/ID/sequence
 	// binding. step snapshots that policy before entering the Babel engine.
-	config := babel.Config{RouterID: babel.RouterID(state.RouterID), HelloInterval: time.Second, UpdateInterval: 16 * time.Second, AdvertiseLocalRoute: n.advertiseLocalRoute, AcceptRoute: func(_ babel.RouterID, prefix netip.Prefix) bool {
+	// Physical Lite USB attachments are limited by the host's attached ports.
+	// The Node enforces the shared limit for network-discovered connections.
+	config := babel.Config{MaxLinks: math.MaxInt, RouterID: babel.RouterID(state.RouterID), HelloInterval: time.Second, UpdateInterval: 16 * time.Second, AdvertiseLocalRoute: n.advertiseLocalRoute, AcceptRoute: func(_ babel.RouterID, prefix netip.Prefix) bool {
 		return admittedPrefix(prefix)
 	}, AcceptRouteUpdate: func(origin babel.RouterID, prefix netip.Prefix, seqno uint16) bool {
 		return n.routeOrigins[RouteOrigin{Prefix: prefix, RouterID: origin, Seqno: seqno}]
@@ -573,23 +576,26 @@ func (n *Node) handle(e nodeEvent) error {
 		if _, recovering := n.capacityHoldPeers[e.add.device]; recovering {
 			newPeer = false
 		}
+		networkLinks := 0
 		for _, p := range n.peers {
 			if p.device == e.add.device {
 				newPeer = false
-				break
+			}
+			if p.transport != CarrierLiteUSB {
+				networkLinks++
 			}
 		}
-		if n.capacityHoldActive() {
+		if e.add.transport != CarrierLiteUSB && n.capacityHoldActive() {
 			// A normal retry must observe current liveness/proof state before
 			// classifying an incoming carrier as dispensable redundancy.
 			if err := n.step(babel.Tick{}); err != nil {
 				return err
 			}
-			if view := n.view.Load(); len(n.peers) >= 63 && view != nil && view.HasOtherForwardingLink(e.add.device, 0) {
+			if view := n.view.Load(); networkLinks >= 63 && view != nil && view.HasOtherForwardingLink(e.add.device, 0) {
 				return ErrCarrierCapacityRetry
 			}
 		}
-		if len(n.peers) >= 64 {
+		if e.add.transport != CarrierLiteUSB && networkLinks >= 64 {
 			// Refresh elapsed liveness and the verified proof projection before
 			// deciding whether any existing incarnation is safely redundant.
 			if err := n.step(babel.Tick{}); err != nil {
@@ -623,7 +629,7 @@ func (n *Node) handle(e nodeEvent) error {
 		e.add.sync.haveBatches = e.add.haveBatches
 		e.add.sync.seedAnnouncements(n.Credentials.Device.Key(), now)
 		n.flushAnnouncements(e.add, now)
-		if newPeer {
+		if newPeer && e.add.transport != CarrierLiteUSB {
 			// The slot actually admitted a distinct peer. Failed setup or an
 			// old standby's deferred retry must never consume this opportunity.
 			n.capacityHoldUntil = 0

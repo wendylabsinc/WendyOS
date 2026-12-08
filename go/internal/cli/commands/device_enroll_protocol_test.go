@@ -168,7 +168,7 @@ func TestLiteEnrollmentConnectsSelectedUSBDevice(t *testing.T) {
 	target := models.ExternalDevice{ProviderKey: "wendy-lite", ConnectionInfo: map[string]string{"type": "USB", "serialPort": "/dev/ttyUSB0"}}
 	wantErr := errors.New("connection failed")
 	called := false
-	connectLiteEnrollmentFn = func(got models.ExternalDevice) (liteEnrollmentDevice, error) {
+	connectLiteEnrollmentFn = func(_ context.Context, got models.ExternalDevice) (liteEnrollmentDevice, error) {
 		called = true
 		if !reflect.DeepEqual(got, target) {
 			t.Fatalf("connected to %v, want %v", got, target)
