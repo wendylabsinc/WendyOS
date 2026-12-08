@@ -719,6 +719,7 @@ func newDeviceEnrollCmd() *cobra.Command {
 	var cloudGRPC string
 	var orgID int32
 	var acmeDirectoryURL string
+	var offline bool
 	var liteOptions liteEnrollmentOptions
 
 	cmd := &cobra.Command{
@@ -727,6 +728,9 @@ func newDeviceEnrollCmd() *cobra.Command {
 		Short:       "Enroll this device in Wendy Cloud",
 		Long:        "Add the selected device to your organization using your saved sign-in. Run 'wendy cloud login' first. For Wendy Lite, connect over USB and keep it connected while the board reboots and completes enrollment.",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("offline-proxy-port") && !offline {
+				return fmt.Errorf("select USB enrollment with --offline to use a fixed proxy port")
+			}
 			ctx := cmd.Context()
 
 			auth, err := resolveEnrollmentAuthEntry(cloudGRPC, orgID)
@@ -749,6 +753,8 @@ func newDeviceEnrollCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&name, "name", "", "Device name")
+	cmd.Flags().BoolVar(&offline, "offline", false, "Use this computer's internet connection over USB Ethernet without prompting for an enrollment connection")
+	cmd.Flags().Uint16("offline-proxy-port", 0, "Fixed TCP port for USB enrollment (requires --offline, 0 picks a free port)")
 	cmd.Flags().StringVar(&acmeDirectoryURL, "acme-directory-url", "", "ACME directory URL override for custom PKI deployments (OIDC accounts only)")
 	cmd.Flags().Int32Var(&orgID, "org", 0, "Organization ID override for legacy enrollment; OIDC enrollment uses the session's tenant")
 	cmd.Flags().StringVar(&cloudGRPC, "cloud-grpc", "", "Cloud API endpoint of the saved sign-in to use")
@@ -773,30 +779,34 @@ var pickEnrollmentWifiFn = pickWifiNetwork
 // promptWifiIfNeeded offers WiFi setup when an adapter is disconnected.
 // Status failures are optional; cancelling setup aborts enrollment.
 func promptWifiIfNeeded(ctx context.Context, conn *grpcclient.AgentConnection) error {
+	_, err := offerEnrollmentWifi(ctx, conn)
+	return err
+}
+
+func offerEnrollmentWifi(ctx context.Context, conn *grpcclient.AgentConnection) (bool, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
-	if !isInteractiveTerminal() {
-		return nil
+	if !isInteractiveTerminal() || !enrollmentWifiAvailable(ctx, conn) {
+		return false, ctx.Err()
 	}
-
-	statusResp, err := conn.AgentService.GetWiFiStatus(ctx, &agentpb.GetWiFiStatusRequest{})
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err != nil || statusResp == nil || statusResp.GetErrorMessage() != "" || statusResp.GetConnected() {
-		return nil
-	}
-
 	fmt.Println("No WiFi connection detected on the device.")
 	accepted, err := confirmEnrollmentWifiFn()
 	if err != nil {
-		return enrollmentWifiError(err)
+		return false, enrollmentWifiError(err)
 	}
 	if !accepted {
-		return nil
+		return false, nil
 	}
+	return true, configureEnrollmentWifi(ctx, conn)
+}
 
+func enrollmentWifiAvailable(ctx context.Context, conn *grpcclient.AgentConnection) bool {
+	resp, err := conn.AgentService.GetWiFiStatus(ctx, &agentpb.GetWiFiStatusRequest{})
+	return err == nil && resp != nil && resp.GetErrorMessage() == "" && !resp.GetConnected()
+}
+
+func configureEnrollmentWifi(ctx context.Context, conn *grpcclient.AgentConnection) error {
 	target := &SelectedDevice{Agent: conn}
 	ssid, err := pickEnrollmentWifiFn(ctx, target)
 	if err != nil {
@@ -919,6 +929,13 @@ func runEnrollDevice(ctx context.Context, conn *grpcclient.AgentConnection, auth
 	if next != nil && next != conn {
 		next.Close()
 	}
+	if network := enrollmentNetworkFrom(ctx); err == nil && network != nil && network.useUSB {
+		if network.assetID != "" {
+			fmt.Printf("Device enrolled over USB (name: %s, identity: %s, asset: %s).\n", name, identity.Principal, network.assetID)
+		} else {
+			fmt.Printf("Device enrolled over USB (identity: %s).\n", identity.Principal)
+		}
+	}
 	return err
 }
 
@@ -938,6 +955,9 @@ func runEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConnecti
 	acmeDirectoryURL := ""
 	if len(acmeDirectoryURLs) > 0 {
 		acmeDirectoryURL = acmeDirectoryURLs[0]
+	}
+	if network := enrollmentNetworkFrom(ctx); network != nil && network.useUSB && auth.OAuthIssuer == "" {
+		return nil, "", fmt.Errorf("--offline requires a current Wendy Cloud sign-in")
 	}
 	if auth.OAuthIssuer == "" && acmeDirectoryURL != "" {
 		return nil, "", fmt.Errorf("--acme-directory-url requires an OIDC login session")
