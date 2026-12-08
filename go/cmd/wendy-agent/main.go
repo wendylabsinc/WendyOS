@@ -1303,12 +1303,12 @@ func main() {
 		return meshNativeListener.DialContext(dialCtx)
 	})
 	var appDialer *services.MeshAppDialer
-	startConfiguredLocalMesh := func(certPEM, chainPEM, keyPEM string) {
+	// Enrollment starts authenticated app sessions and the mesh supervisor.
+	// The supervisor starts peer links only when participation is enabled.
+	startEnrolledNetworkServices := func(certPEM, chainPEM, keyPEM string) {
 		if runtime.GOOS != "linux" {
 			return
 		}
-		// Enrollment starts the supervisor even before the first wendy net configure.
-		// The participation policy keeps its carrier runner inert until opt-in.
 		if meshBootClock == nil {
 			logger.Error("wendy net identity unavailable: local certificate clock unavailable")
 			return
@@ -1517,7 +1517,7 @@ func main() {
 	// no admitted route exists; a boot-time file check would disable it forever.
 	appDialer = services.NewMeshAppDialer(meshDialer)
 	if alreadyProvisioned {
-		startConfiguredLocalMesh(certPEM, chainPEM, keyPEM)
+		startEnrolledNetworkServices(certPEM, chainPEM, keyPEM)
 	}
 	meshProxy := mesh.NewProxy(logger, appDialer, meshMetrics, meshVIPs)
 	// The proxy listens on bridge addresses because container REDIRECT traffic
@@ -1914,7 +1914,7 @@ func main() {
 		// identity here.
 		meshRoster.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
 		encryptionKey.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
-		startConfiguredLocalMesh(certPEM, chainPEM, keyPEM)
+		startEnrolledNetworkServices(certPEM, chainPEM, keyPEM)
 		if reportedState != nil {
 			reportedState.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
 			postbox.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
