@@ -5,26 +5,22 @@ import WendyE2ETesting
 @Suite
 struct `device cache fixtures` {
     #if os(macOS) || os(Linux)
-        @Test func limitedProfileCopyHandlesRootHelpFromOlderTools() async throws {
+        @Test func limitedAuthCopyUsesTheSwiftToolWithoutScriptFallback() async throws {
             let files = FileManager.default
             let home = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try files.createDirectory(at: home, withIntermediateDirectories: false)
             defer { try? files.removeItem(at: home) }
-            let source = home.appendingPathComponent("inert profile.json")
+            let source = home.appendingPathComponent("source.json")
             let destination = home.appendingPathComponent("private/config.json")
-            let runner = try WendyE2ESession.processRunnerPath()
             let tool = home.appendingPathComponent("swift-e2e-testing")
-            let check = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-                .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("Scripts/E2EReadOnlyAuth.py")
-            try files.createSymbolicLink(
-                atPath: home.appendingPathComponent("wendy-e2e-process").path,
-                withDestinationPath: runner
-            )
             try """
             #!/bin/sh
-            [ "$#" = 2 ] && [ "$1" = _limited-auth ] && [ "$2" = --help ] || exit 64
-            echo 'USAGE: swift-e2e-testing <subcommand>'
+            [ "$#" = 3 ] && [ "$1" = _limited-auth ] || exit 64
+            case "$2" in */*) ;; *) exit 65 ;; esac
+            case "$3" in */config.json) ;; *) exit 66 ;; esac
+                umask 077
+            mkdir -p "$(dirname "$3")"
+            cp "$2" "$3"
             """.write(to: tool, atomically: true, encoding: .utf8)
             try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
             let session = try await WendyE2ESession.begin(for: .current)
@@ -33,7 +29,6 @@ struct `device cache fixtures` {
             func copy() async throws -> WendyE2EShellResult {
                 let command = CLIAndAgentScenario.limitedAuthCopyCommand(
                     tool: tool.path,
-                    check: check.path,
                     source: source.path,
                     destination: destination.path
                 )
@@ -52,10 +47,23 @@ struct `device cache fixtures` {
                     == 0o600
             )
             try files.removeItem(at: destination)
-            try Data(#"{"auth":[{},{}]}"#.utf8).write(to: source)
-            let refused = try await copy()
-            #expect(refused.status.exitCode == 1)
+            try files.removeItem(at: tool)
+            let unavailable = try await copy()
+            #expect(unavailable.status.exitCode == 69)
+            #expect(
+                unavailable.stderr == "ERROR: Swift limited-auth fixture tool is unavailable.\n"
+            )
             #expect(!files.fileExists(atPath: destination.path))
+
+            let powershell = CLIAndAgentScenario.limitedAuthCopyPowerShellCommand(
+                tool: #"C:\E2E tools\swift-e2e-testing.exe"#,
+                source: #"C:\fixture\source.json"#,
+                destination: #"C:\private\config.json"#
+            )
+            #expect(powershell.contains("$tool = 'C:\\E2E tools\\swift-e2e-testing.exe'"))
+            #expect(powershell.contains("Test-Path -LiteralPath $tool -PathType Leaf"))
+            #expect(powershell.contains("_limited-auth 'C:\\fixture\\source.json'"))
+            #expect(!powershell.localizedCaseInsensitiveContains("python"))
         }
     #endif
 

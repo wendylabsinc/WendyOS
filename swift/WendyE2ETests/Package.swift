@@ -23,6 +23,12 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-system", from: "1.6.0"),
         .package(url: "https://github.com/ajevans99/swift-json-schema.git", exact: "0.15.0"),
         .package(url: "https://github.com/apple/swift-crypto.git", from: "4.0.0"),
+        .package(
+            url: "https://github.com/apple/swift-certificates.git",
+            revision: "1c664223f60de3dd625fa2e31092d40167d3b65b",
+            traits: ["MLDSA"]
+        ),
+        .package(url: "https://github.com/apple/swift-asn1.git", from: "1.1.0"),
     ],
     targets: [
         .target(
@@ -36,12 +42,14 @@ let package = Package(
             swiftSettings: swiftSettings
         ),
         .target(name: "CWendyProcess"),
+        .systemLibrary(name: "CLinuxProcess"),
         .target(
             name: "WendyE2EWorkspace",
             dependencies: [
                 .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .macOS])),
             ],
-            swiftSettings: swiftSettings
+            swiftSettings: swiftSettings,
+            linkerSettings: [.linkedLibrary("Ws2_32", .when(platforms: [.windows]))]
         ),
         .executableTarget(
             name: "WendyE2EProcess",
@@ -75,6 +83,7 @@ let package = Package(
             dependencies: [
                 "SwiftE2ETestingCLI",
                 "WendyE2ETests",
+                "WendyE2EWorkspace",
                 .product(name: "JSONSchema", package: "swift-json-schema"),
             ],
             path: "Tests/SwiftE2ETestingCLITests",
@@ -83,9 +92,12 @@ let package = Package(
         .testTarget(
             name: "WendyE2ETests",
             dependencies: [
+                .target(name: "CLinuxProcess", condition: .when(platforms: [.linux])),
                 "WendyE2EWorkspace",
                 "WendyE2ETesting",
                 .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .macOS])),
+                .product(name: "X509", package: "swift-certificates", condition: .when(platforms: [.linux, .macOS])),
+                .product(name: "SwiftASN1", package: "swift-asn1", condition: .when(platforms: [.linux, .macOS])),
             ],
             path: "Tests/WendyE2ETests",
             swiftSettings: swiftSettings

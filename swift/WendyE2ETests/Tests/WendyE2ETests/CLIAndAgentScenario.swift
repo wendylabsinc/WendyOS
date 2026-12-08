@@ -28,7 +28,11 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         _ body: @Sendable (_ cli: WendyE2ESession, _ agent: WendyE2ESession) async throws -> Result
     ) async throws -> Result {
         let recorder = try WendyE2ERecorder(filePath: filePath, function: function, line: line)
-        let capture = try WendyE2ECoverage.begin(recorder: recorder, ownsAgentLifecycle: ownsAgentLifecycle, mesh: mesh)
+        let capture = try WendyE2ECoverage.begin(
+            recorder: recorder,
+            ownsAgentLifecycle: ownsAgentLifecycle,
+            mesh: mesh
+        )
         var result: Result?
         var primaryError: (any Error)?
 
@@ -67,8 +71,50 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         return result!
     }
 
+    func runWithCloudObserver(
+        filePath: String = #filePath,
+        function: String = #function,
+        line: Int = #line,
+        _ body: @Sendable (_ cli: WendyE2ESession, _ observer: WendyE2ESession) async throws -> Void
+    ) async throws {
+        try #require(WendyE2EEnvironment.isolation == .perTest && CloudReferenceFixture.enabled)
+        try await run(filePath: filePath, function: function, line: line) { cli, _ in
+            let home = try #require(cli.env["HOME"])
+            let testDirectory = Self.parentPath(Self.parentPath(home))
+            let sandbox = Self.roleSandbox(
+                role: "cloudObserver",
+                runDirectory: nil,
+                fallbackTestDirectory: testDirectory,
+                testName: "",
+                isolation: .perTest
+            )
+            // Keep the managed binary and per-test counters from the primary CLI.
+            let environment = cli.env.merging(
+                Self.roleEnvironment(sandbox: sandbox, binDirectory: nil, machineOS: cli.machine.os)
+            ) { _, observerValue in observerValue }
+            let observer = try await WendyE2ESession.begin(
+                for: cli.machine,
+                workingDirectory: sandbox.workingDirectory,
+                env: environment,
+                recorder: cli.recorder
+            )
+            var primaryError: (any Error)?
+            do {
+                try await Self.installCLIAuthFixture(into: observer)
+                try await body(cli, observer)
+            } catch { primaryError = error }
+            do { try await CloudReferenceFixture.cleanUp(observer) } catch {
+                Issue.record("Cloud observer cleanup failed: \(error)")
+                primaryError = primaryError ?? error
+            }
+            do { try await observer.end() } catch { primaryError = primaryError ?? error }
+            if let primaryError { throw primaryError }
+        }
+    }
+
     private static var requiresLimitedAuth: Bool {
         CloudReferenceFixture.enabled || CloudReferenceFixture.lanEnabled || httpAppTestsEnabled
+            || DevCloudEnrollmentFixture.enabled
     }
 
     // MARK: - Private
@@ -97,8 +143,12 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         let cacheSource = useDeviceCache ? WendyE2EEnvironment.cliDeviceCachePath : nil
         if cacheSource != nil && !(authenticated && isolation == .perTest) {
             throw NSError(
-                domain: "CLIAndAgentScenario", code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Device cache fixtures require authenticated per-test isolation."]
+                domain: "CLIAndAgentScenario",
+                code: 1,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Device cache fixtures require authenticated per-test isolation."
+                ]
             )
         }
         var cliSession: WendyE2ESession?
@@ -315,33 +365,42 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
 
     static func limitedAuthCopyCommand(
         tool: String,
-        check: String,
         source: String,
         destination: String
     ) -> String {
         """
         set -eu
-        set -- \(shellQuote(source)) \(shellQuote(destination))
         tool=\(shellQuote(tool))
-        os=$(uname -s)
-        case "$os" in
-          Darwin|Linux)
-            if [ -x "$tool" ] && [ -x "${tool%/*}/wendy-e2e-process" ] &&
-               help="$(ulimit -c 0; "$tool" _limited-auth --help 2>/dev/null)" &&
-               printf '%s\\n' "$help" | grep -Fxq 'USAGE: swift-e2e-testing _limited-auth <source> [<destination>]' &&
-               (ulimit -c 0; "${tool%/*}/wendy-e2e-process" --exec-environment 0 /bin/sh -c 'exit 0') >/dev/null 2>&1; then
-              exec "$tool" _limited-auth "$@"
-            fi ;;
-        esac
-        exec python3 -I \(shellQuote(check)) "$@"
+        if [ ! -x "$tool" ]; then
+          echo 'ERROR: Swift limited-auth fixture tool is unavailable.' >&2
+          exit 69
+        fi
+        exec "$tool" _limited-auth \(shellQuote(source)) \(shellQuote(destination))
         """
     }
 
-    private static func installCLIAuthFixture(into cli: WendyE2ESession, filename: String = "config.json") async throws {
+    static func limitedAuthCopyPowerShellCommand(
+        tool: String,
+        source: String,
+        destination: String
+    ) -> String {
+        """
+        $tool = \(powerShellQuote(tool))
+        if (-not (Test-Path -LiteralPath $tool -PathType Leaf)) {
+          [Console]::Error.WriteLine('ERROR: Swift limited-auth fixture tool is unavailable.')
+          exit 69
+        }
+        & $tool _limited-auth \(powerShellQuote(source)) \(powerShellQuote(destination))
+        exit $LASTEXITCODE
+        """
+    }
+
+    private static func installCLIAuthFixture(
+        into cli: WendyE2ESession,
+        filename: String = "config.json"
+    ) async throws {
         let source = WendyE2EEnvironment.cliAuthConfigPath ?? ""
         if Self.requiresLimitedAuth {
-            let repo = WendyE2EEnvironment.cliRepoDirectory ?? repositoryRootDirectoryURL().path
-            let check = repo + "/swift/Scripts/E2EReadOnlyAuth.py"
             // Resolve the destination inside the sandbox. Check and copy as the original
             // CLI user so the validator can recognize that user's default credential file.
             let destination = try await cli.sh(
@@ -351,28 +410,49 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                 try result.requireSuccess()
                 return result.stdout
             }
-            try await WendyE2ESession.with(cli.machine) { caller in
-                var tool: String?
-                #if os(macOS) || os(Linux)
-                    if cli.machine.isLocal, cli.machine.os == .current,
-                        let runner = try? WendyE2ESession.processRunnerPath()
-                    {
-                        tool = URL(fileURLWithPath: runner).deletingLastPathComponent()
-                            .appendingPathComponent("swift-e2e-testing").path
-                    }
-                #endif
-                if !cli.machine.isLocal, let bin = WendyE2EEnvironment.cliBinDirectory {
-                    tool = bin + "/swift-e2e-testing"
+            let executableName =
+                cli.machine.os == .windows
+                ? "swift-e2e-testing.exe" : "swift-e2e-testing"
+            var tool: String?
+            #if os(macOS) || os(Linux)
+                if cli.machine.isLocal, cli.machine.os == .current,
+                    let runner = try? WendyE2ESession.processRunnerPath()
+                {
+                    tool =
+                        URL(fileURLWithPath: runner).deletingLastPathComponent()
+                        .appendingPathComponent(executableName).path
                 }
+            #endif
+            if let directory = WendyE2EEnvironment.cliTestingToolDirectory {
+                tool =
+                    URL(fileURLWithPath: directory, isDirectory: true)
+                    .appendingPathComponent(executableName).path
+            } else if !cli.machine.isLocal, let directory = WendyE2EEnvironment.cliBinDirectory {
+                tool =
+                    URL(fileURLWithPath: directory, isDirectory: true)
+                    .appendingPathComponent(executableName).path
+            }
+            guard let tool, !tool.isEmpty else {
+                throw NSError(
+                    domain: "WendyE2ETests.LimitedAuth",
+                    code: 69,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: "Swift limited-auth fixture tool is unavailable."
+                    ]
+                )
+            }
+            try await WendyE2ESession.with(cli.machine) { caller in
                 try await caller.sh(
                     posix: limitedAuthCopyCommand(
-                        tool: tool ?? "",
-                        check: check,
+                        tool: tool,
                         source: source,
                         destination: destination
                     ),
-                    power:
-                        "python -I \(powerShellQuote(check)) \(powerShellQuote(source)) \(powerShellQuote(destination)); exit $LASTEXITCODE"
+                    power: limitedAuthCopyPowerShellCommand(
+                        tool: tool,
+                        source: source,
+                        destination: destination
+                    )
                 )
             }
             return

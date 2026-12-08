@@ -160,7 +160,7 @@ enum ComposeBuildArguments {
         return Process(pid: pid, birth: birth, instance: uuid, version: response.version)
     }
 
-    private static func sentinel(
+    static func sentinel(
         _ cli: WendyE2ESession,
         peer: HTTPAppFixture
     ) async throws -> Process {

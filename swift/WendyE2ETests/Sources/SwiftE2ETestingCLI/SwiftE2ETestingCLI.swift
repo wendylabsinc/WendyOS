@@ -9,8 +9,11 @@ struct SwiftE2ETestingCLI: AsyncParsableCommand {
         abstract: "Utilities for Swift E2E behavioral specs.",
         subcommands: [
             ReferenceCommand.self,
-            DeviceCacheCommand.self, LimitedAuthCommand.self, ManagedPortCommand.self, BuildFailureLogCommand.self,
-            HTTPAppTCPProbe.self, HTTPAppAddressCommand.self, FirstAppSnapshotCommand.self, FirstAppAuthoringCommand.self,
+            HostSensorLoopbackCommand.self,
+            DeviceCacheCommand.self, LimitedAuthCommand.self, ManagedPortCommand.self,
+            BuildFailureLogCommand.self, HTTPAppTCPProbe.self, HTTPAppAddressCommand.self,
+            FirstAppSnapshotCommand.self, FirstAppAuthoringCommand.self, ManagedAgentCommand.self,
+            DevEnrollmentReceiptCommand.self,
             CaptureCommand.self, SourceCommand.self,
             SuiteWatchdogCommand.self,
             ContextFixtureCommand.self,
@@ -18,6 +21,7 @@ struct SwiftE2ETestingCLI: AsyncParsableCommand {
             AggregateCommand.self,
             ReportCommand.self,
             ResourceFilesCommand.self,
+            ResourceFixtureCommand.self,
             ReviewCommand.self,
         ]
     )

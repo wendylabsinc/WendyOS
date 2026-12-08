@@ -22,12 +22,32 @@
         public let positiveControl: Int
         private let descriptor: Mutex<Int32?>
 
-        public init() throws {
+        public convenience init() throws {
+            try self.init(requestedPort: nil)
+        }
+
+        /// Binds the observer to the selected loopback port and proves a real handshake there.
+        public convenience init(port: UInt16) throws {
+            try self.init(requestedPort: port)
+        }
+
+        private init(requestedPort: UInt16?) throws {
             let fd = try Self.socket()
             var transferred = false
             defer { if !transferred { Self.closeFD(fd) } }
+            var reuseAddress: Int32 = 1
+            guard
+                setsockopt(
+                    fd,
+                    SOL_SOCKET,
+                    SO_REUSEADDR,
+                    &reuseAddress,
+                    socklen_t(MemoryLayout<Int32>.size)
+                ) == 0
+            else { throw Self.failure("reuse address") }
             var address = sockaddr_in()
             address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = in_port_t((requestedPort ?? 0).bigEndian)
             address.sin_addr.s_addr = inet_addr("127.0.0.1")
             #if os(macOS)
                 address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)

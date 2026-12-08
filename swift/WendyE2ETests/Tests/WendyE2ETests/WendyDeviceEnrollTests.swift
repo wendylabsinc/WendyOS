@@ -98,15 +98,29 @@ struct `'wendy device enroll'` {
     func `reports unreachable devices without partial success`() async throws {}
 
     /**
-     Uses the stored auth session to create an enrollment token and provisions
-     the device with mTLS credentials and an optional name.
+     Enrolls one fresh disposable Linux Agent through the selected Dev session.
+     Its run-owned name is absent before the single enrollment. Cloud's actual
+     asset UUID, PKI name and selector must match the installed device leaf and
+     the CLI's verified binding. The fixture never copies an existing device
+     identity or operator credentials into Agent state.
+
+     A read-only unenrollment check preserves the asset and installed leaf.
+     Normal signed unenrollment must report revocation of that exact peer leaf,
+     asset deletion and reset. Cloud discovery independently confirms absence;
+     the same private Agent state restarts Open with enrollment keys removed.
+     A durable journal retains the exact asset or unique name on interruption.
+     CLI credentials are short lived and refresh free; only the separately
+     maintained original owner can refresh. No physical device is selected.
      */
     @Test(
-        .disabled(
-            "WDY-1949: successful enrollment needs isolated auth, token issuance, certificate, and disposable device fixtures."
+        .enabled(
+            if: DevCloudEnrollmentFixture.enabled,
+            "Requires one authorized disposable Dev Linux Agent cycle"
         )
     )
-    func `enrolls the selected device with Wendy Cloud`() async throws {}
+    func `enrolls the selected device with Wendy Cloud`() async throws {
+        try await DevCloudEnrollmentFixture.run()
+    }
 
     /**
      Without a usable auth session, reports that login is required and performs
