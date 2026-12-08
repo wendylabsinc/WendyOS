@@ -44,6 +44,8 @@ var (
 	confirmEnrollmentUSB  = func() (bool, error) {
 		return tui.ConfirmDefaultYes("Use this computer's internet connection to enroll over USB?")
 	}
+	// usbEnrollmentTimeout bounds each agent call that enrolls through the proxy.
+	usbEnrollmentTimeout  = 4 * time.Minute
 	errOfflineUnsupported = errors.New("this agent does not support --offline enrollment. Update the agent and connect over USB Ethernet")
 )
 
@@ -202,7 +204,9 @@ func prepareOfflineEnrollment(ctx context.Context, agent agentpbv2.WendyProvisio
 		return nil, err
 	}
 	port := strconv.Itoa(bind.Port)
-	_, current, err := offlineEnrollmentStatus(ctx, agent,
+	check, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	_, current, err := offlineEnrollmentStatus(check, agent,
 		enrollmentproxy.PortHeader, port, enrollmentproxy.DirectoryHeader, directory)
 	if err != nil {
 		if status.Code(err) != codes.Unavailable {

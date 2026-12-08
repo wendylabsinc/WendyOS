@@ -160,6 +160,18 @@ func runOfflineEnrollmentCommand(t *testing.T, ns, board, hostTarget string, sta
 	cloudFixture := &oidcEnrollmentServer{response: &cloudpbv2.EnrollDeviceResponse{
 		CredentialKind: "eab", EabKeyId: offlineFixtureEAB, EabHmacKey: strings.Repeat("ab", 32),
 	}}
+	if auto && !staged {
+		// Cloud refuses the first name. Time at the rename prompt must not
+		// count against the agent's enrollment through the proxy.
+		cloudFixture.takenName = "usb-fixture"
+		oldTimeout, oldPrompt := usbEnrollmentTimeout, promptDeviceNameDefault
+		t.Cleanup(func() { usbEnrollmentTimeout, promptDeviceNameDefault = oldTimeout, oldPrompt })
+		usbEnrollmentTimeout = 3 * time.Second
+		promptDeviceNameDefault = func(string, string, string, tui.ValidateFunc) (string, error) {
+			time.Sleep(usbEnrollmentTimeout + time.Second)
+			return "usb-fixture-2", nil
+		}
+	}
 	cloudListener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -289,6 +301,9 @@ func runOfflineEnrollmentCommand(t *testing.T, ns, board, hostTarget string, sta
 		deviceID = cloudFixture.req.GetDeviceId()
 		if deviceID == "" || cloudFixture.registered != 1 {
 			t.Fatal("fresh enrollment did not reserve a device under the operator's identity")
+		}
+		if want := map[bool]string{false: "usb-fixture", true: "usb-fixture-2"}[auto]; cloudFixture.req.GetName() != want {
+			t.Fatalf("Cloud reserved %q, want %q", cloudFixture.req.GetName(), want)
 		}
 	}
 	pki.mu.Lock()

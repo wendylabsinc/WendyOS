@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudenroll"
@@ -67,10 +66,11 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 
 	rpcCtx := ctx
 	if route != nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 4*time.Minute)
-		defer cancel()
-		rpcCtx, err = prepareOfflineEnrollment(ctx, agent, route.peer, route.staged, cfg.DirectoryURL)
+		// The proxy serves until the command returns. Only the agent calls
+		// have deadlines, so time at a name prompt does not shorten ACME.
+		proxyCtx, stopProxy := context.WithCancel(ctx)
+		defer stopProxy()
+		rpcCtx, err = prepareOfflineEnrollment(proxyCtx, agent, route.peer, route.staged, cfg.DirectoryURL)
 		if err != nil {
 			return nil, "", err
 		}
@@ -80,7 +80,9 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 			if err != nil {
 				return nil, "", err
 			}
-			resp, err := agent.StartACMEProvisioning(rpcCtx, &agentpbv2.StartACMEProvisioningRequest{
+			stagedCtx, cancel := context.WithTimeout(rpcCtx, usbEnrollmentTimeout)
+			defer cancel()
+			resp, err := agent.StartACMEProvisioning(stagedCtx, &agentpbv2.StartACMEProvisioningRequest{
 				CloudHost: auth.CloudGRPC, DirectoryUrl: cfg.DirectoryURL, DeviceId: cfg.DeviceID,
 			})
 			if err != nil {
@@ -124,7 +126,13 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 		return nil, "", err
 	}
 
-	resp, err := agent.StartACMEProvisioning(rpcCtx, &agentpbv2.StartACMEProvisioningRequest{
+	acmeCtx := rpcCtx
+	if route != nil {
+		var cancel context.CancelFunc
+		acmeCtx, cancel = context.WithTimeout(rpcCtx, usbEnrollmentTimeout)
+		defer cancel()
+	}
+	resp, err := agent.StartACMEProvisioning(acmeCtx, &agentpbv2.StartACMEProvisioningRequest{
 		CloudHost: auth.CloudGRPC, DirectoryUrl: cfg.DirectoryURL, DeviceId: cfg.DeviceID,
 		EabKeyId: cfg.EABKeyID, EabHmacKey: cfg.EABHMACKey,
 	})
