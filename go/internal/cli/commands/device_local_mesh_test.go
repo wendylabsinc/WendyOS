@@ -54,3 +54,24 @@ func TestNetCommandRegistration(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalMeshNANBandFlagsPreserveOmittedFields(t *testing.T) {
+	cmd, _, err := newNetCmd().Find([]string{"configure"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.ParseFlags([]string{"--nan-2ghz=false", "--nan-5ghz-channel=48", "--nan-5ghz-slots=20"}); err != nil {
+		t.Fatal(err)
+	}
+	req, err := localMeshRequest(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	low, high := req.GetNanLowBand(), req.GetNanHighBand()
+	if low == nil || low.Enabled == nil || low.GetEnabled() || low.Channel != nil || low.Slots != nil {
+		t.Fatalf("unexpected 2.4 GHz update: %v", low)
+	}
+	if high == nil || high.Enabled != nil || high.GetChannel() != 48 || high.GetSlots() != 20 || req.Nan != nil {
+		t.Fatalf("unexpected 5 GHz update: %v", high)
+	}
+}

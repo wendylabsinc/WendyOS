@@ -7,13 +7,15 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 )
 
 type nanSchedule struct {
-	settings localmesh.NANSchedule
-	detail   string
+	settings        localmesh.NANSchedule
+	detail          string
+	recoverHighBand func(context.Context, uint32)
 }
 
 func (s *nanSchedule) apply(ctx context.Context, owned bool, run func(context.Context, ...string) error) error {
@@ -33,13 +35,46 @@ func (s *nanSchedule) apply(ctx context.Context, owned bool, run func(context.Co
 		lowSlots = low.Slots
 	}
 	lowMap := nanScheduleMap(lowFrequency, 1, low.Slots)
-	highMap := nanScheduleMap(5000+5*high.Channel, 1+lowSlots, high.Slots)
-	var combinedErr, lowErr error
-	if low.Enabled && high.Enabled {
-		combinedErr = run(ctx, "schedule", "map_id=1", lowMap, highMap)
-		if combinedErr == nil {
-			s.detail = fmt.Sprintf("channel %d (%d slots), channel %d (%d slots)", low.Channel, low.Slots, high.Channel, high.Slots)
+	highFrequency := 5000 + 5*high.Channel
+	highMap := nanScheduleMap(highFrequency, 1+lowSlots, high.Slots)
+	var preferredErr, lowErr error
+	if high.Enabled {
+		args := []string{"schedule", "map_id=1"}
+		if low.Enabled {
+			args = append(args, lowMap)
+		}
+		args = append(args, highMap)
+		// Slot 0 remains available for discovery. Distributing the remaining
+		// opportunities keeps bulk and return traffic from waiting through a
+		// long contiguous gap on the high band.
+		var highBitmap string
+		if low.Enabled && low.Channel == 6 && low.Slots == 3 {
+			switch high.Slots {
+			case 20:
+				highBitmap = "5adbdab6"
+			case 24:
+				highBitmap = "dadbdbdf"
+			}
+		}
+		if highBitmap == "" {
+			preferredErr = s.applyPreferredSchedule(ctx, highFrequency, run, args...)
+		} else {
+			preferredErr = s.applyPreferredSchedule(ctx, highFrequency, run, "schedule", "map_id=1",
+				"2437:04040400", fmt.Sprintf("%d:%s", highFrequency, highBitmap))
+			if preferredErr != nil && ctx.Err() == nil {
+				// Radios that reject a distributed map can still use both bands.
+				preferredErr = run(ctx, args...)
+			}
+		}
+		if preferredErr == nil {
+			s.detail = fmt.Sprintf("channel %d (%d slots)", high.Channel, high.Slots)
+			if low.Enabled {
+				s.detail = fmt.Sprintf("channel %d (%d slots), %s", low.Channel, low.Slots, s.detail)
+			}
 			return nil
+		}
+		if !low.Enabled {
+			return preferredErr
 		}
 	}
 	if low.Enabled && ctx.Err() == nil {
@@ -55,12 +90,36 @@ func (s *nanSchedule) apply(ctx context.Context, owned bool, run func(context.Co
 	}
 	if high.Enabled && ctx.Err() == nil {
 		if err := run(ctx, "schedule", "map_id=1", highMap); err != nil {
-			return errors.Join(combinedErr, lowErr, err)
+			return errors.Join(preferredErr, lowErr, err)
 		}
 		s.detail = fmt.Sprintf("channel %d (%d slots)", high.Channel, high.Slots)
 		return nil
 	}
-	return errors.Join(combinedErr, lowErr, ctx.Err())
+	return errors.Join(preferredErr, lowErr, ctx.Err())
+}
+
+func (s *nanSchedule) applyPreferredSchedule(ctx context.Context, frequency uint32, run func(context.Context, ...string) error, args ...string) error {
+	firstErr := run(ctx, args...)
+	if firstErr == nil {
+		return nil
+	}
+	// A self-managed radio can learn its regulatory domain just after NAN
+	// starts. Retry the preferred schedule once before publishing discovery
+	// or settling on the portable fallback.
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return errors.Join(firstErr, ctx.Err())
+	case <-timer.C:
+		if s.recoverHighBand != nil {
+			s.recoverHighBand(ctx, frequency)
+		}
+		if err := ctx.Err(); err != nil {
+			return errors.Join(firstErr, err)
+		}
+		return run(ctx, args...)
+	}
 }
 
 func nanScheduleMap(frequency, start, slots uint32) string {

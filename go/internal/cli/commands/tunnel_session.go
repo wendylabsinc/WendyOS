@@ -170,9 +170,9 @@ func openAuthorizedTunnel(ctx context.Context, auth *config.AuthConfig, assetID,
 	}
 	open := cloudrelay.OpenTCP
 	switch {
-	case flow.mux:
+	case flow.Mux:
 		open = cloudrelay.OpenRawTCP
-	case flow.halfClose:
+	case flow.HalfClose:
 		open = cloudrelay.OpenTCPWithHalfClose
 	}
 	return open(ctx, cloudCtx, entry.conn, entry.verifier, assetID, service, entry.sign)

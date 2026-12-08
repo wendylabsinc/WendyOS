@@ -66,6 +66,7 @@ require (
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/sirupsen/logrus v1.10.2
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
+	github.com/soheilhy/cmux v0.1.5
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
 	github.com/tonistiigi/fsutil v0.0.0-20261103125000-e075fd9305eb
@@ -201,4 +202,4 @@ replace github.com/wendylabsinc/WendyOS/go/babel => ./go/babel
 
 // Wendy fork exposes bounded TLS-flight, RTT/window/packet-size configuration,
 // nonblocking DATAGRAM admission and conservative current DATAGRAM capacity.
-replace github.com/quic-go/quic-go => github.com/wendylabsinc/quic-go v0.0.0-20261021071220-8632456e04a5
+replace github.com/quic-go/quic-go => github.com/wendylabsinc/quic-go v0.0.0-20261206225755-f0a63960648e

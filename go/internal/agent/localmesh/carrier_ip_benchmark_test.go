@@ -2,6 +2,7 @@ package localmesh
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"sync"
 	"testing"
@@ -17,6 +18,10 @@ type benchmarkCarrierDatagrams struct {
 	full     bool
 	packets  [32][]byte
 	next     int
+}
+
+func (*benchmarkCarrierDatagrams) WaitForDatagramSendSpace(ctx context.Context) error {
+	return ctx.Err()
 }
 
 func (d *benchmarkCarrierDatagrams) CurrentMaxDatagramPayloadSize() (int64, error) {

@@ -32,6 +32,11 @@ var observedLocalMeshTopologyIdentity = func(conn *grpcclient.AgentConnection) (
 
 const localMeshTopologyTimeout = 15 * time.Second
 
+const (
+	nanLowBandFlag  = "nan-2ghz"
+	nanHighBandFlag = "nan-5ghz"
+)
+
 func newNetCmd() *cobra.Command {
 	cmd := newDeviceLocalMeshCmd()
 	cmd.Use = "net"
@@ -53,6 +58,11 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 	configure.Flags().Bool("roam", false, "Use Wendy Net Internet when an independent uplink is unavailable")
 	configure.Flags().Bool("share-uplink", false, "Share this device's own Internet connection with Wendy Net")
 	configure.Flags().Bool("nan", false, "Connect over Wi-Fi Aware (NAN)")
+	for _, band := range []struct{ flag, label string }{{nanLowBandFlag, "2.4 GHz"}, {nanHighBandFlag, "5 GHz"}} {
+		configure.Flags().Bool(band.flag, true, "Enable WendyOS Wi-Fi Aware data on "+band.label)
+		configure.Flags().Uint32(band.flag+"-channel", 0, "Set the WendyOS Wi-Fi Aware "+band.label+" data channel")
+		configure.Flags().Uint32(band.flag+"-slots", 0, "Set the WendyOS Wi-Fi Aware "+band.label+" data slots (1–31)")
+	}
 	configure.Flags().Bool("ble", false, "Connect over Bluetooth Low Energy")
 	configure.Flags().String("ble-mode", "", "BLE radio profile: off, normal, coded-s2 or coded-s8 (Lite profile changes restart the device)")
 	configure.Flags().Bool("ethernet", false, "Discover local net peers over Ethernet")
@@ -66,7 +76,8 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 	configure.Flags().String("espnow-rate", "", "Lite: preferred ESP-NOW unicast rate in Mbit/s (default, 1, 2, 6, 12, 24)")
 	configure.Flags().Uint32("nan-links", 0, "Lite: limit simultaneous Wi-Fi Aware mesh connections")
 	configure.RunE = func(cmd *cobra.Command, _ []string) error {
-		changed := false
+		nanScheduleChanged := nanBandChanged(cmd, nanLowBandFlag) || nanBandChanged(cmd, nanHighBandFlag)
+		changed := nanScheduleChanged
 		for _, name := range append([]string{"participate", "roam", "share-uplink", "nan", "ble", "ble-mode", "ethernet", "infrastructure-wifi"}, liteNetOnlyFlags...) {
 			changed = changed || cmd.Flags().Changed(name)
 		}
@@ -91,11 +102,27 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 		}
 		defer target.Close()
 		if target.External != nil {
+			if nanScheduleChanged {
+				return fmt.Errorf("Wi-Fi Aware data band settings require a WendyOS agent")
+			}
 			return configureLiteNet(cmd, target)
 		}
 		for _, name := range liteNetOnlyFlags {
 			if cmd.Flags().Changed(name) {
 				return fmt.Errorf("--%s applies to Wendy Lite peers", name)
+			}
+		}
+		if target.Agent == nil || target.Agent.Conn == nil {
+			return fmt.Errorf("Wendy Net settings require a WendyOS agent")
+		}
+		client := pb.NewWendyLocalMeshAdminServiceClient(target.Agent.Conn)
+		if nanScheduleChanged {
+			current, err := client.GetLocalMeshStatus(cmd.Context(), &pb.GetLocalMeshStatusRequest{})
+			if err != nil {
+				return err
+			}
+			if current.GetConfigured().GetNanLowBand() == nil || current.GetConfigured().GetNanHighBand() == nil {
+				return fmt.Errorf("this WendyOS agent does not support Wi-Fi Aware data band settings")
 			}
 		}
 		if cmd.Flags().Changed("ble-mode") {
@@ -119,10 +146,6 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 		if err != nil && !interactive {
 			return err
 		}
-		if target.Agent == nil || target.Agent.Conn == nil {
-			return fmt.Errorf("Wendy Net settings require a WendyOS agent")
-		}
-		client := pb.NewWendyLocalMeshAdminServiceClient(target.Agent.Conn)
 		if interactive {
 			req, err = interactiveLocalMeshRequest(cmd.Context(), client)
 			if err != nil {
@@ -136,6 +159,9 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 		response, err := client.ConfigureLocalMesh(cmd.Context(), req)
 		if err != nil {
 			return err
+		}
+		if nanScheduleChanged && (response.GetConfigured().GetNanLowBand() == nil || response.GetConfigured().GetNanHighBand() == nil) {
+			return fmt.Errorf("the agent did not confirm the Wi-Fi Aware data band settings")
 		}
 		return printLocalMeshStatus(cmd, response)
 	}
@@ -363,10 +389,38 @@ func localMeshRequest(cmd *cobra.Command) (*pb.ConfigureLocalMeshRequest, error)
 			*field.dest = &value
 		}
 	}
-	if req.Participate == nil && req.Roam == nil && req.ShareUplink == nil && req.Nan == nil && req.Ble == nil && req.Ethernet == nil && req.InfrastructureWifi == nil {
+	req.NanLowBand = nanBandRequest(cmd, nanLowBandFlag)
+	req.NanHighBand = nanBandRequest(cmd, nanHighBandFlag)
+	if req.Participate == nil && req.Roam == nil && req.ShareUplink == nil && req.Nan == nil && req.Ble == nil && req.Ethernet == nil && req.InfrastructureWifi == nil && req.NanLowBand == nil && req.NanHighBand == nil {
 		return nil, errNoLocalMeshSettings
 	}
 	return req, nil
+}
+
+func nanBandChanged(cmd *cobra.Command, flag string) bool {
+	flags := cmd.Flags()
+	return flags.Changed(flag) || flags.Changed(flag+"-channel") || flags.Changed(flag+"-slots")
+}
+
+func nanBandRequest(cmd *cobra.Command, flag string) *pb.WiFiAwareDataBand {
+	if !nanBandChanged(cmd, flag) {
+		return nil
+	}
+	out := &pb.WiFiAwareDataBand{}
+	flags := cmd.Flags()
+	if flags.Changed(flag) {
+		enabled, _ := flags.GetBool(flag)
+		out.Enabled = &enabled
+	}
+	if flags.Changed(flag + "-channel") {
+		channel, _ := flags.GetUint32(flag + "-channel")
+		out.Channel = &channel
+	}
+	if flags.Changed(flag + "-slots") {
+		slots, _ := flags.GetUint32(flag + "-slots")
+		out.Slots = &slots
+	}
+	return out
 }
 
 func localNetStateLabel(state string) string {
@@ -386,8 +440,17 @@ func printLocalMeshStatus(cmd *cobra.Command, status *pb.LocalMeshStatus) error 
 		return err
 	}
 	configured := status.GetConfigured()
-	cmd.Printf("Participate: %t\nRoam: %t\nShare uplink: %t\nNAN: %t\nBLE: %t\nEthernet: %t\nInfrastructure Wi-Fi: %t\nTCP listen: %s\nConfigured TCP peers: %d\nAuthenticated peers: %d\nGateway principal: %s\nState: %s\n%s\n",
-		configured.GetParticipate(), configured.GetRoam(), configured.GetShareUplink(), configured.GetNan(), configured.GetBle(), configured.GetEthernet(), configured.GetInfrastructureWifi(), configured.GetTcpListen(), configured.GetConfiguredTcpPeers(),
+	var bands string
+	for _, band := range []struct {
+		label string
+		cfg   *pb.WiFiAwareDataBand
+	}{{"2.4 GHz", configured.GetNanLowBand()}, {"5 GHz", configured.GetNanHighBand()}} {
+		if band.cfg != nil {
+			bands += fmt.Sprintf("NAN %s data: %t (channel %d, %d slots)\n", band.label, band.cfg.GetEnabled(), band.cfg.GetChannel(), band.cfg.GetSlots())
+		}
+	}
+	cmd.Printf("Participate: %t\nRoam: %t\nShare uplink: %t\nNAN: %t\n%sBLE: %t\nEthernet: %t\nInfrastructure Wi-Fi: %t\nTCP listen: %s\nConfigured TCP peers: %d\nAuthenticated peers: %d\nGateway principal: %s\nState: %s\n%s\n",
+		configured.GetParticipate(), configured.GetRoam(), configured.GetShareUplink(), configured.GetNan(), bands, configured.GetBle(), configured.GetEthernet(), configured.GetInfrastructureWifi(), configured.GetTcpListen(), configured.GetConfiguredTcpPeers(),
 		status.GetAuthenticatedPeers(), status.GetGatewayPrincipal(), localNetStateLabel(status.GetState()), status.GetDetail())
 	return nil
 }
