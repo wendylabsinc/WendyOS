@@ -167,7 +167,8 @@ func (s *CalibratedFrameService) ListCameraMetadata(_ context.Context, req *pb.L
 		// An older estimated fit may describe a stream mode the board no longer
 		// sends. Keep measured records so the twin can request recalibration.
 		if hint == nil || k != nil && (k.Provenance == pb.CameraIntrinsics_PROVENANCE_MEASURED ||
-			(saved.CaptureMode == hint.CaptureMode && k.Width == hint.Intrinsics.Width && k.Height == hint.Intrinsics.Height)) {
+			(strings.ReplaceAll(saved.CaptureMode, "H264 ", "H.264 ") == hint.CaptureMode &&
+				k.Width == hint.Intrinsics.Width && k.Height == hint.Intrinsics.Height)) {
 			result.Cameras = append(result.Cameras, proto.Clone(saved).(*pb.CameraMetadata))
 			continue
 		}
