@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
-	"github.com/wendylabsinc/wendy/go/thermal"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/thermal"
 	"go.uber.org/zap"
 )
 

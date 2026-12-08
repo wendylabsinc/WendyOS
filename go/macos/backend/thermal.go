@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/thermal"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/thermal"
 	"google.golang.org/protobuf/proto"
 )
 

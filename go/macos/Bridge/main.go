@@ -10,11 +10,11 @@ import (
 	"errors"
 	"unsafe"
 
-	"github.com/wendylabsinc/wendy/go/thermal"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/macos/backend"
 	"github.com/wendylabsinc/wendy/go/macos/vpn"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/thermal"
 )
 
 var desktop = backend.New()
