@@ -39,11 +39,11 @@ import (
 // is rejected: selecting one could shift hot pixels into the picture and
 // metadata into the temperatures without failing the temperature check.
 //
-// There is one exception, because without it the camera is unusable in a dark
-// room. The visible camera's bytes come before a block, and from a dim or
-// colourless scene every second one is 0x80 as well, so a candidate that starts
-// a few bytes early has a grey picture too (iq8-test-1, 2026-12-08: 1064 of
-// 7032 blocks in daylight, and no frame at all the night before). The metadata
+// There is one exception. The visible camera's bytes come before a block, and
+// where its scene is dim or colourless every second one is 0x80 as well, so a
+// candidate that starts a few bytes early has a grey picture too. On iq8-test-1
+// that refused 1064 of 7032 blocks on the evening of 2026-12-08, every one of
+// them for a second boundary; the night before, no frame came through. The metadata
 // row settles it: its words before the frame counter are zero, and a candidate
 // that starts early has temperatures there instead. The candidate at the end of
 // the run is delivered when its metadata row starts with those zeros and no

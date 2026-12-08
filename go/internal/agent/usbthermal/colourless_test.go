@@ -20,7 +20,7 @@ func colourlessBefore(w []byte, pairs int) {
 // or colourless scene every second one of them is 0x80, exactly as in the
 // thermal picture. A candidate that starts a few bytes early then has a grey
 // picture too. Measured on iq8-test-1 (2026-12-08): 1064 of 7032 blocks were
-// refused for this in daylight, and no frame at all came through the night
+// refused for this in one evening, and no frame at all came through the night
 // before. The block is whole and its metadata row marks its true boundary, so
 // it must be delivered.
 func TestParserDeliversABlockAfterColourlessBytes(t *testing.T) {
