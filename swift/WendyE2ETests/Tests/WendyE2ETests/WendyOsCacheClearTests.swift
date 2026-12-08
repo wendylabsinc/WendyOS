@@ -240,22 +240,12 @@ struct `'wendy os cache clear'` {
      repeated. A denied raw removal proves that the POSIX fixture needs cleanup
      permission handling. This does not cover Windows ACLs.
 
-     **CURRENT KNOWN DEFECT:** OS-only clearing currently returns permission
-     denied and leaves readable read-only flashpack content behind. This guarantee
-     does not currently pass. Opt in with `WENDY_E2E_KNOWN_CACHE_DEFECTS=1` and
-     filter `removes read-only extracted flashpacks and remains empty on repeat clear`
-     to reproduce it using the isolated denied-removal fixture below.
      Tracked by [WDY-4298 — wendy os cache clear cannot remove readable read-only flashpack contents](https://linear.app/wendylabsinc/issue/WDY-4298/wendy-os-cache-clear-cannot-remove-readable-read-only-flashpack).
      */
-    @Test(
-        .enabled(if: WendyE2EMachine.cli.os != .windows, "POSIX permissions"),
-        .disabled(
-            if: !CacheCommandFixture.knownDefectsEnabled,
-            "DEFECT: [WDY-4298 — wendy os cache clear cannot remove readable read-only flashpack contents](https://linear.app/wendylabsinc/issue/WDY-4298/wendy-os-cache-clear-cannot-remove-readable-read-only-flashpack). Replay the denied-removal fixture with WENDY_E2E_KNOWN_CACHE_DEFECTS=1."
-        )
-    )
+    @Test(.enabled(if: WendyE2EMachine.cli.os != .windows, "POSIX permissions"))
     func `removes read-only extracted flashpacks and remains empty on repeat clear`() async throws {
-        try await self.scenario.run(authenticated: false) { cli, _ in
+        let scenario = CacheCommandFixture.restoringPermissions(for: "os-images/jetson.flashpack")
+        try await scenario.run(authenticated: false) { cli, _ in
             try await cli.sh(
                 """
                 \(try CacheCommandFixture.environment(cli))
@@ -267,21 +257,37 @@ struct `'wendy os cache clear'` {
                 cp "$cache/buildx/com.example.keep-linux_arm64/layer" expected-layer
                 chmod 444 "$entry/nested/payload"
                 chmod 555 "$entry/nested" "$entry"
-                trap 'if [ -d "$entry" ]; then chmod -R u+rwX "$entry"; fi' EXIT
                 if rm "$entry/nested/payload" 2>/dev/null; then
                   echo 'negative control unexpectedly removed read-only payload' >&2; exit 90
                 fi
-                wendy os cache clear
                 """
-            ) { result in
-                #expect(result.status.isSuccess)
+            )
+            let result = try await cli.sh(
+                "\(try CacheCommandFixture.environment(cli))\nwendy os cache clear"
+            ) { $0 }
+            if result.status.isFailure {
+                try #require(result.stderr.contains("jetson.flashpack/nested/payload"))
+                try #require(result.stderr.lowercased().contains("permission denied"))
+                #expect(result.stdout.isEmpty)
+            } else {
                 #expect(result.stdout == "OS image cache cleared.\n")
                 #expect(result.stderr.isEmpty)
+            }
+            withKnownIssue(
+                "[WDY-4298 — wendy os cache clear cannot remove readable read-only flashpack contents](https://linear.app/wendylabsinc/issue/WDY-4298/wendy-os-cache-clear-cannot-remove-readable-read-only-flashpack)"
+            ) {
+                #expect(result.status.isSuccess)
             }
             try await cli.sh(
                 """
                 \(try CacheCommandFixture.environment(cli))
-                test ! -e "$cache/os-images/jetson.flashpack"
+                entry="$cache/os-images/jetson.flashpack"
+                if [ "\(result.status.isSuccess)" = true ]; then
+                  test ! -e "$entry"
+                else
+                  test "$(cat "$entry/nested/payload")" = downloaded-content
+                  chmod -R u+rwX "$entry"
+                fi
                 cmp expected-layer "$cache/buildx/com.example.keep-linux_arm64/layer"
                 """
             )
