@@ -39,6 +39,19 @@ import (
 // is rejected: selecting one could shift hot pixels into the picture and
 // metadata into the temperatures without failing the temperature check.
 //
+// There is one exception, because without it the camera is unusable in a dark
+// room. The visible camera's bytes come before a block, and from a dim or
+// colourless scene every second one is 0x80 as well, so a candidate that starts
+// a few bytes early has a grey picture too (iq8-test-1, 2026-12-08: 1064 of
+// 7032 blocks in daylight, and no frame at all the night before). The metadata
+// row settles it: its words before the frame counter are zero, and a candidate
+// that starts early has temperatures there instead. The candidate at the end of
+// the run is delivered when its metadata row starts with those zeros and no
+// other valid candidate's does. A candidate elsewhere in the run never wins
+// this way, so the hot-scene case above stays rejected, and neither does one
+// whose first temperature row could be a picture row, which is what a packet
+// lost from or duplicated in the temperatures leaves behind.
+//
 // A block can also straddle two composite frames, and then the next frame's
 // 12-byte header sits INSIDE it: the camera inserts the header into the stream
 // wherever its payload boundary falls, and everything after it moves 12 bytes
@@ -256,24 +269,25 @@ func (p *Parser) Feed(chunk []byte, emit func(block []byte)) {
 // findBlock tries each place the block could end within the run [m, e), the
 // run's own end first. At each, it tries a block exactly BlockBytes long with
 // no composite-frame header inside, then one BlockBytes+12 long with exactly one
-// (see the Parser comment). Only a unique candidate may be delivered. A
-// header immediately before a block is equivalent to the unspliced candidate,
-// not a second boundary. No temperature ceiling or inferred metadata fields
-// are needed to distinguish these cases.
+// (see the Parser comment). Only a unique candidate may be delivered, or the
+// one the metadata row settles. A header immediately before a block is
+// equivalent to the unspliced candidate, not a second boundary.
 func (p *Parser) findBlock(m, e int) (int, int, bool) {
 	rowBytes, blockBytes := p.layout.RowBytes(), p.layout.BlockBytes()
-	foundStart, foundHeader := -1, -1
-	accept := func(start, hdr int) bool {
+	foundStart, foundHeader, foundEnd := -1, -1, -1
+	ambiguous := false
+	accept := func(start, hdr, end int) bool {
 		if hdr == start {
 			start, hdr = start+headerLength, -1
 		}
 		if foundStart >= 0 && (start != foundStart || hdr != foundHeader) {
-			p.stats.Rejected++
+			ambiguous = true
 			return false
 		}
-		foundStart, foundHeader = start, hdr
+		foundStart, foundHeader, foundEnd = start, hdr, end
 		return true
 	}
+search:
 	for end := e; end >= m+rowBytes; end -= 2 {
 		start := end - blockBytes
 		if start < 0 {
@@ -286,8 +300,8 @@ func (p *Parser) findBlock(m, e int) (int, int, bool) {
 			break
 		}
 		if p.pictureIsGrey(p.buf[start:start+p.layout.PictureBytes()]) && p.findHeader(start, end) < 0 {
-			if !accept(start, -1) {
-				return 0, -1, false
+			if !accept(start, -1, end) {
+				break search
 			}
 		}
 		// The same block with a composite-frame header inside it.
@@ -300,16 +314,100 @@ func (p *Parser) findBlock(m, e int) (int, int, bool) {
 		}
 		p.assemble(p.picture, start, hdr)
 		if p.pictureIsGrey(p.picture) {
-			if !accept(start, hdr) {
-				return 0, -1, false
+			if !accept(start, hdr, end) {
+				break search
 			}
 		}
 	}
-	if foundStart >= 0 {
+	if foundStart >= 0 && (!ambiguous || (foundEnd == e && p.metadataSettles(m, e, foundStart, foundHeader))) {
 		return foundStart, foundHeader, true
 	}
 	p.stats.Rejected++
 	return 0, -1, false
+}
+
+// metadataSettles reports whether the candidate that ends the run [m, e),
+// which starts at buf[start] with a header at buf[hdr] (or none), is the only
+// valid one whose metadata row starts with zeros (see the Parser comment).
+//
+// It never settles a candidate whose first temperature row could be a picture
+// row. A packet lost from the temperatures moves the picture's last row there,
+// and a duplicated one moves a hot first row into the picture; both leave the
+// metadata row where a whole block has it.
+func (p *Parser) metadataSettles(m, e, start, hdr int) bool {
+	if !p.metadataStartsWithZeros(e) || p.firstTemperatureRowCouldBePicture(start, hdr) {
+		return false
+	}
+	// A header in a block's first bytes gives two candidates with the same
+	// end, and the metadata row is the same for both.
+	if p.candidatesAt(e) != 1 {
+		return false
+	}
+	for end := e - 2; end >= m+p.layout.RowBytes(); end -= 2 {
+		if p.metadataStartsWithZeros(end) && p.candidatesAt(end) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// metadataStartsWithZeros reports whether a block ending at buf[end] would
+// have zeros in every metadata word before the frame counter. A header inside
+// those words or after them moves them, and then the answer is no.
+func (p *Parser) metadataStartsWithZeros(end int) bool {
+	at := end - 2*p.layout.RowBytes()
+	if at < 0 {
+		return false
+	}
+	for _, b := range p.buf[at : at+2*metadataSequenceWord] {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// firstTemperatureRowCouldBePicture reports whether every second byte of the
+// candidate's first temperature row is 0x80, as in a picture row or in a row of
+// temperatures between 239 and 243 degC. A header inside that row leaves the
+// question open, and then the answer is yes.
+func (p *Parser) firstTemperatureRowCouldBePicture(start, hdr int) bool {
+	at, rowBytes := start+p.layout.PictureBytes(), p.layout.RowBytes()
+	switch {
+	case hdr < 0 || hdr >= at+rowBytes:
+	case hdr <= at:
+		at += headerLength
+	default:
+		return true
+	}
+	return p.pictureIsGrey(p.buf[at : at+rowBytes])
+}
+
+// candidatesAt counts the different valid blocks that end at buf[end]: the
+// whole one, and the one with a composite-frame header inside it.
+func (p *Parser) candidatesAt(end int) int {
+	n := 0
+	start := end - p.layout.BlockBytes()
+	if start < 0 {
+		return 0
+	}
+	if p.pictureIsGrey(p.buf[start:start+p.layout.PictureBytes()]) && p.findHeader(start, end) < 0 {
+		n++
+	}
+	if start -= headerLength; start < 0 {
+		return n
+	}
+	hdr := p.findHeader(start, end)
+	if hdr <= start || p.findHeader(hdr+headerLength, end) >= 0 {
+		// No header, more than one, or one immediately before the block, which
+		// is the whole block counted above.
+		return n
+	}
+	p.assemble(p.picture, start, hdr)
+	if p.pictureIsGrey(p.picture) {
+		n++
+	}
+	return n
 }
 
 // findHeader returns the index in buf of the first composite-frame header
