@@ -78,10 +78,13 @@ func TestBoardReplacedWhileConnectingReportsAClosedClient(t *testing.T) {
 		client.link = newDirectLink(host)
 		client.startReadLoop()
 		// The board re-enumerates as a new device node at the same path.
-		if err := os.Remove(path); err != nil {
+		// Create the replacement before the old node is freed so the
+		// filesystem cannot reuse its inode.
+		replacement := path + ".new"
+		if err := os.WriteFile(replacement, nil, 0600); err != nil {
 			return err
 		}
-		return os.WriteFile(path, nil, 0600)
+		return os.Rename(replacement, path)
 	})
 	if !errors.Is(err, ErrSelectedBoardChanged) || !errors.Is(err, ErrSerialPortUnavailable) {
 		t.Fatalf("replaced board returned %v", err)
