@@ -115,6 +115,13 @@ func (s *Session) rotateCloudToken(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The old refresh token is spent: save the new one before anything else
+	// can fail. The access token stays the verified one until this one is,
+	// and the cleared expiry makes the next use renew.
+	s.tokens.Refresh, s.profile.Expires = refreshed.Refresh, ""
+	if err = s.saveLocked(); err != nil {
+		return err
+	}
 	claims, err := s.verifyAccess(ctx, refreshed.Access, s.settings().CloudResource)
 	if err != nil {
 		return err
