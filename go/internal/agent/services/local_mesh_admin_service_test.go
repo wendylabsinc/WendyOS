@@ -944,3 +944,72 @@ func TestDirectV2AllOffHonorsSubsequentLegacyEdit(t *testing.T) {
 		t.Fatalf("rollback edit on direct v2: %+v %v", cfg, err)
 	}
 }
+
+func TestRollbackEditConflictingWithV2KeepsRollbackCarriers(t *testing.T) {
+	dir := t.TempDir()
+	tenant, device := adminTenant(t), adminDevice(t)
+	svc := NewLocalMeshAdminService(nil, dir, func() (meshid.Tenant, meshid.Device) { return tenant, device })
+	ctx := ctxWithIdentity(t, userPrincipal(adminTenantID, "alice"))
+	legacy := filepath.Join(dir, "local-mesh.json")
+	if err := os.WriteFile(legacy, []byte(`{"listen":"","peers":null,"ble":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Ethernet: proto.Bool(true)}); err != nil {
+		t.Fatal(err)
+	}
+	// Valid on the rollback agent, where Ethernet stayed off, but not with
+	// the v2 Ethernet setting.
+	if err := os.WriteFile(legacy, []byte(`{"listen":"","peers":null,"ble":true,"tls_listen":"0.0.0.0:43024"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := meshsharing.ApplyRollbackEdits(svc.carrierPath, device); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := localmesh.LoadTCPConfig(svc.carrierPath, device)
+	if err != nil || cfg.Ethernet || !cfg.BLE || cfg.TLSListen != "0.0.0.0:43024" {
+		t.Fatalf("conflicting rollback edit: %+v %v", cfg, err)
+	}
+	if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Nan: proto.Bool(true)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnreadableRollbackFileKeepsV2Settings(t *testing.T) {
+	for name, contents := range map[string]string{"empty": "", "malformed": "{not json"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			tenant, device := adminTenant(t), adminDevice(t)
+			svc := NewLocalMeshAdminService(nil, dir, func() (meshid.Tenant, meshid.Device) { return tenant, device })
+			ctx := ctxWithIdentity(t, userPrincipal(adminTenantID, "alice"))
+			legacy := filepath.Join(dir, "local-mesh.json")
+			if err := os.WriteFile(legacy, []byte(`{"listen":"","peers":null,"ble":true}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Ethernet: proto.Bool(true)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(legacy, []byte(contents), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := meshsharing.ApplyRollbackEdits(svc.carrierPath, device); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := localmesh.LoadTCPConfig(svc.carrierPath, device)
+			if err != nil || !cfg.Ethernet || !cfg.BLE {
+				t.Fatalf("v2 settings with unreadable rollback file: %+v %v", cfg, err)
+			}
+			if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Ble: proto.Bool(false)}); err != nil {
+				t.Fatal(err)
+			}
+			// The rollback agent repairs its file and turns Wi-Fi on; that edit
+			// still compares against the last readable baseline.
+			if err := os.WriteFile(legacy, []byte(`{"listen":"","peers":null,"ble":true,"infrastructureWifi":true}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err = localmesh.LoadTCPConfig(svc.carrierPath, device)
+			if err != nil || !cfg.Ethernet || cfg.BLE || !cfg.InfrastructureWiFi {
+				t.Fatalf("rollback edit after repair: %+v %v", cfg, err)
+			}
+		})
+	}
+}

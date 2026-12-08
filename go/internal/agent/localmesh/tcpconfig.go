@@ -144,7 +144,7 @@ func ReadCarrierSettings(path string) ([]byte, error) {
 		} else if legacyErr == nil {
 			return reconcileLegacyCarriers(data, legacy)
 		} else if !errors.Is(legacyErr, os.ErrNotExist) {
-			return nil, legacyErr
+			warnLegacyCarriers(legacyErr)
 		}
 	}
 	if errors.Is(err, os.ErrNotExist) {
@@ -210,27 +210,8 @@ func DecodeTCPConfig(data []byte) (*TCPConfig, error) {
 	if retired && !hasCarrier && cfg.LiteUSB == nil && cfg.Listen == "" && len(cfg.Peers) == 0 {
 		return nil, nil
 	}
-	if cfg.Listen == "" {
-		if len(cfg.Peers) != 0 {
-			return nil, errors.New("listen is required for configured TCP peers; enable a carrier for discovery-only networking")
-		}
-	} else if err := validateTCPAddress(cfg.Listen, true); err != nil {
-		return nil, fmt.Errorf("listen: %w", err)
-	}
-	if cfg.TLSListen != "" {
-		if err := validateTCPAddress(cfg.TLSListen, true); err != nil {
-			return nil, fmt.Errorf("tls_listen: %w", err)
-		}
-		if cfg.TLSListen == cfg.Listen {
-			return nil, errors.New("tls_listen must use a separate listener")
-		}
-		host, port, _ := net.SplitHostPort(cfg.TLSListen)
-		ip := net.ParseIP(host)
-		portNumber, _ := strconv.Atoi(port)
-		if (cfg.Ethernet || cfg.InfrastructureWiFi) && portNumber == TLSLANPort &&
-			(host == "" || (ip != nil && ip.IsUnspecified())) {
-			return nil, errors.New("tls_listen wildcard port 43024 conflicts with automatic LAN listeners; use another port or disable LAN discovery")
-		}
+	if err := cfg.validateListeners(); err != nil {
+		return nil, err
 	}
 	if len(cfg.Peers) > 64 {
 		return nil, errors.New("too many configured wendy net peers")
@@ -272,6 +253,34 @@ func (cfg *TCPConfig) ResolvePeers(self meshid.Device) error {
 		devices = append(devices, device)
 	}
 	cfg.devices = devices
+	return nil
+}
+
+// validateListeners checks the rules that combine listeners, peers and LAN
+// carriers. They need no device identity.
+func (c *TCPConfig) validateListeners() error {
+	if c.Listen == "" {
+		if len(c.Peers) != 0 {
+			return errors.New("listen is required for configured TCP peers; enable a carrier for discovery-only networking")
+		}
+	} else if err := validateTCPAddress(c.Listen, true); err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	if c.TLSListen != "" {
+		if err := validateTCPAddress(c.TLSListen, true); err != nil {
+			return fmt.Errorf("tls_listen: %w", err)
+		}
+		if c.TLSListen == c.Listen {
+			return errors.New("tls_listen must use a separate listener")
+		}
+		host, port, _ := net.SplitHostPort(c.TLSListen)
+		ip := net.ParseIP(host)
+		portNumber, _ := strconv.Atoi(port)
+		if (c.Ethernet || c.InfrastructureWiFi) && portNumber == TLSLANPort &&
+			(host == "" || (ip != nil && ip.IsUnspecified())) {
+			return errors.New("tls_listen wildcard port 43024 conflicts with automatic LAN listeners; use another port or disable LAN discovery")
+		}
+	}
 	return nil
 }
 

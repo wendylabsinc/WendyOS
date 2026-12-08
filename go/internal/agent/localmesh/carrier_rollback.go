@@ -3,11 +3,14 @@ package localmesh
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"time"
+
+	"golang.org/x/time/rate"
 )
 
 // LegacyCarrierSnapshot records only the settings understood by a rollback agent.
@@ -60,11 +63,28 @@ func (c *TCPConfig) CaptureLegacyBaseline(path string) error {
 		c.LegacyBaseline = nil
 		return nil
 	}
-	if err != nil {
-		return err
+	var baseline *LegacyCarrierSnapshot
+	if err == nil {
+		baseline, err = legacyCarrierSnapshot(data)
 	}
-	c.LegacyBaseline, err = legacyCarrierSnapshot(data)
-	return err
+	if err != nil {
+		// Keep the previous baseline until a rollback agent rewrites the file.
+		warnLegacyCarriers(err)
+		return nil
+	}
+	c.LegacyBaseline = baseline
+	return nil
+}
+
+// The carrier supervisor reads the settings every two seconds.
+var legacyWarnings = rate.NewLimiter(rate.Every(time.Minute), 1)
+
+// warnLegacyCarriers reports a rollback file that cannot be read. Only a
+// rollback agent uses that file, so valid v2 settings stay in effect.
+func warnLegacyCarriers(err error) {
+	if legacyWarnings.Allow() {
+		slog.Warn("Ignoring unreadable rollback carrier settings", "path", "local-mesh.json", "error", err)
+	}
 }
 
 func reconcileLegacyCarriers(data, legacy []byte) ([]byte, error) {
@@ -88,7 +108,8 @@ func reconcileLegacyCarriers(data, legacy []byte) ([]byte, error) {
 	}
 	current, err := legacyCarrierSnapshot(legacy)
 	if err != nil {
-		return nil, fmt.Errorf("reading legacy carrier settings: %w", err)
+		warnLegacyCarriers(err)
+		return data, nil
 	}
 	// Before a first legacy file exists a rollback agent uses these defaults.
 	previous := LegacyCarrierSnapshot{Settings: map[string]any{"ethernet": true, "infrastructureWifi": true, "ble": true, "nan": true}}
@@ -101,18 +122,36 @@ func reconcileLegacyCarriers(data, legacy []byte) ([]byte, error) {
 	if previous.Disabled == current.Disabled && maps.EqualFunc(previous.Settings, current.Settings, reflect.DeepEqual) {
 		return data, nil
 	}
-	for _, key := range legacyCarrierFields {
-		value := current.Settings[key]
-		if !current.Disabled && reflect.DeepEqual(value, previous.Settings[key]) {
-			continue
+	merge := func(all bool) error {
+		for _, key := range legacyCarrierFields {
+			value := current.Settings[key]
+			if !all && !current.Disabled && reflect.DeepEqual(value, previous.Settings[key]) {
+				continue
+			}
+			if value == nil {
+				delete(doc, key)
+				continue
+			}
+			raw, err := json.Marshal(value)
+			if err != nil {
+				return err
+			}
+			doc[key] = raw
 		}
-		if value == nil {
-			delete(doc, key)
-			continue
-		}
-		doc[key], err = json.Marshal(value)
-		if err != nil {
-			return nil, err
+		return nil
+	}
+	if err = merge(false); err != nil {
+		return nil, err
+	}
+	// A rollback edit and a later v2 edit can each be valid but conflict, for
+	// example a wildcard tls_listen and Ethernet. Then keep the rollback
+	// agent's carrier settings as one set, which that agent accepted.
+	if merged, err := json.Marshal(doc); err == nil {
+		var cfg TCPConfig
+		if json.Unmarshal(merged, &cfg) == nil && cfg.validateListeners() != nil {
+			if err = merge(true); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if current.Disabled {
