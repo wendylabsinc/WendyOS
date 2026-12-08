@@ -9,9 +9,9 @@ struct `'wendy device apps stop'` {
      Stopping a prebuilt HTTP service confirms the selected app, leaves that
      identity stopped in inventory, and makes its endpoint stop answering.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `stops a prebuilt HTTP app and closes its endpoint`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                 _ = try await app.response(cli)
                 try await app.stop(cli, expectedVersion: nil)
@@ -24,9 +24,9 @@ struct `'wendy device apps stop'` {
      without inventing success or changing the inventory of deployed apps.
      The diagnostic identifies the requested app so the caller can correct it.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `rejects a missing application and preserves deployed app state`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withProject(cli: cli, imageMayBeImported: false) { app in
                 try await cli.sh("\(app.command) device apps stop \(app.app)") { result in
                     #expect(result.status.isFailure)

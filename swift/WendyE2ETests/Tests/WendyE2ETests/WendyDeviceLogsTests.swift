@@ -12,14 +12,14 @@ struct `'wendy device logs'` {
      undrained output freezing an otherwise healthy app; it does not exercise
      crash-loop event attribution or an unlimited sustained output workload.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `keeps serving after output beyond pipe capacity without a log reader`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                 let before = try await app.response(cli)
                 let burst = try await app.response(
                     cli,
-                    endpoint: "http://\(app.device):\(app.port)/burst",
+                    endpoint: "http://\(app.httpHost):\(app.port)/burst",
                     retryStartup: false,
                     timeoutSeconds: 20
                 )
@@ -40,9 +40,9 @@ struct `'wendy device logs'` {
      replay excludes its INFO stdout while retaining its ERROR stderr.
      Reading logs leaves both services serving requests in the same processes.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `replays owned stdout and stderr with app and severity filters`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                 let before = try await app.response(cli)
                 _ = try await app.requireReplay(cli, containing: before)
@@ -58,6 +58,10 @@ struct `'wendy device logs'` {
                         _ = try await other.requireReplay(cli, containing: noise)
                     }
                     let entries = try await app.logs(cli, tail: 2)
+                    if entries.isEmpty && managedHTTPAppTestsEnabled {
+                        // Record what is still retained before teardown emits more logs.
+                        _ = try? await app.logs(cli, tail: 20)
+                    }
                     try #require(!entries.isEmpty, "Replay must contain actual app output")
                     #expect(
                         entries.contains {
@@ -96,9 +100,9 @@ struct `'wendy device logs'` {
      app output still present in a larger replay. A batch may contain several
      records, so `--tail 1` does not promise exactly one JSON line.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `limits stored replay to the recent matching batch`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                 let early = try await app.response(cli)
                 // Prove the early batch already exists before producing the

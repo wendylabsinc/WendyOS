@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import WendyE2ETesting
 
@@ -9,18 +10,42 @@ struct `'wendy device apps start'` {
      Starting a stopped prebuilt HTTP service with --detach confirms the app
      and its saved restart policy. Its endpoint responds from a different
      process instance while retaining the same app identity and payload version.
+     Resource snapshots show the same app running, stopped, and running again.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `restarts a prebuilt HTTP app as a new responding process`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                 let original = try await app.response(cli)
+                try await requireSnapshot(cli, app: app, state: "running")
                 try await app.stop(cli, expectedVersion: nil)
+                try await requireSnapshot(cli, app: app, state: "stopped")
                 try await app.start(cli)
                 let restarted = try await app.response(cli)
                 #expect(restarted.instance != original.instance)
+                try await requireSnapshot(cli, app: app, state: "running")
                 try await app.requireState(cli, "RUNNING", expectedVersion: nil)
             }
+        }
+    }
+
+    private func requireSnapshot(
+        _ cli: WendyE2ESession,
+        app: HTTPAppFixture,
+        state: String
+    ) async throws {
+        struct Snapshot: Decodable {
+            struct Container: Decodable {
+                let name: String
+                let state: String
+            }
+            let containers: [Container]
+        }
+        try await cli.sh("\(app.command) device top") { result in
+            try result.requireSuccess()
+            let snapshot = try JSONDecoder().decode(Snapshot.self, from: Data(result.stdout.utf8))
+            let rows = snapshot.containers.filter { $0.name == app.app }
+            #expect(rows.map(\.state) == [state])
         }
     }
 
@@ -29,9 +54,9 @@ struct `'wendy device apps start'` {
      without inventing success or changing the inventory of deployed apps.
      The diagnostic identifies the requested app so the caller can correct it.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `rejects a missing application and preserves deployed app state`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withProject(cli: cli, imageMayBeImported: false) { app in
                 try await cli.sh("\(app.command) device apps start \(app.app) --detach") { result in
                     #expect(result.status.isFailure)
@@ -131,16 +156,38 @@ struct `'wendy device apps start'` {
     func `reports unreachable devices without partial success`() async throws {}
 
     /**
-     Starts the named deployed application and streams container output until
-     the app exits or the user cancels. Startup failure is reported as command
-     failure.
+     A newly deployed, stopped service prints its app identity on stdout and
+     stderr, then exits 23. An attached JSON start succeeds and puts both lines
+     on stderr. Its single result names the app and reports the crash and exit
+     code observed in containerd and the fresh app listing. A separate HTTP
+     app keeps serving from the same process.
      */
-    @Test(
-        .disabled(
-            "WDY-1952: startup and streamed output need seeded managed-agent application/container state plus process control."
-        )
-    )
-    func `starts an application and streams output`() async throws {}
+    @Test(.enabled(if: managedHTTPAppTestsEnabled))
+    func `starts an application and streams output`() async throws {
+        try #require(WendyE2EMachine.cli.os == .linux && !WendyE2EEnvironment.parallel)
+        try await HTTPAppFixture.runDirect { cli, _ in
+            try await cli.sh("command -v ctr >/dev/null")
+            try await HTTPAppFixture.withComposeApp(cli: cli, allowKeylessInventoryWarning: true) {
+                peer in
+                let before = try await peer.response(cli)
+                try await HTTPAppFixture.withProject(
+                    cli: cli,
+                    imageMayBeImported: false,
+                    mode: .prebuiltCompose,
+                    allowKeylessInventoryWarning: true
+                ) { app in
+                    #if os(Linux) || os(macOS)
+                        try await FiniteAppStart.run(cli, app: app)
+                    #else
+                        throw AppTerminalError("Requires the managed Linux containerd fixture")
+                    #endif
+                }
+                let after = try await peer.response(cli, retryStartup: false)
+                #expect(after.instance == before.instance)
+                #expect(after.requests > before.requests)
+            }
+        }
+    }
 
     /**
      `--detach` starts the app and returns after start-up status is known

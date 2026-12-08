@@ -3,15 +3,9 @@
     import Testing
     import WendyE2ETesting
 
-    // The launcher selects these backends for different CLI host and fixture configurations.
-    enum CacheBackend: String, CaseIterable, Sendable {
-        case stock, swift
-    }
-
     private final class CacheFixture: Sendable {
         // Short enough for the Unix socket control on macOS and Linux.
         let root = URL(fileURLWithPath: "/tmp/wendy-cache-" + UUID().uuidString.prefix(12))
-        let backend: CacheBackend
         let cli: URL
         let auth: URL
         let seed: URL
@@ -26,8 +20,7 @@
             "orgId": 42, "interfaceName": "en0", "lastSeen": "2026-11-13T00:00:00Z",
         ]
 
-        init(_ backend: CacheBackend) async throws {
-            self.backend = backend
+        init() async throws {
             cli = root.appendingPathComponent("controlled wendy")
             auth = root.appendingPathComponent("auth.json")
             seed = root.appendingPathComponent("fixture.json")
@@ -112,28 +105,15 @@
             peerReady: URL? = nil,
             ordinaryProfile: Bool = false
         ) async throws -> WendyE2EShellResult {
-            let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(
-                    "Scripts/E2EDeviceCache.py"
-                )
             var env = environment()
             env["BEHAVIOR"] = behavior
             env["WENDY_AGENT_SOCKET"] = socket
             env["PEER_READY"] = peerReady?.path
-            let tool: String
-            let prefix: [String]
-            switch backend {
-            case .stock:
-                tool = "python3"
-                prefix = [script.path]
-            case .swift:
-                tool =
-                    URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
-                    .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing").path
-                prefix =
-                    ordinaryProfile ? ["_device-cache", "--ordinary-profile"] : ["_device-cache"]
-            }
+            let tool =
+                URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+                .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing").path
+            let prefix =
+                ordinaryProfile ? ["_device-cache", "--ordinary-profile"] : ["_device-cache"]
             return try await session.run(
                 executable: tool,
                 arguments: prefix + [
@@ -170,30 +150,129 @@
 
     @Suite
     struct DeviceCachePreflightTests {
-        @Test(arguments: [false, true])
-        func `stock cache caller preserves scoped refusals and the broader profile contract`(
-            separateShell: Bool
-        )
-            async throws
-        {
-            let f = try await CacheFixture(.swift)
-            let files = FileManager.default
-            let scripts = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-                .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("Scripts")
+        private static let scripts = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Scripts")
+
+        private static func runnerFunctions(_ names: [String]) throws -> String {
             let source = try String(
                 contentsOf: scripts.appendingPathComponent("E2ETest.sh"),
                 encoding: .utf8
             )
-            let names = [
-                "shell_quote", "run_cli_command", "linux_cache_tool_directory", "run_cache_command",
-                "preflight_cli_auth_fixture",
-            ]
-            var functions = try names.map { name in
+            return try names.map { name in
                 let start = try #require(source.range(of: "\n\(name)() {")).lowerBound
                 let end = try #require(source[start...].range(of: "\n}\n")).upperBound
                 return String(source[start..<end])
             }.joined(separator: "\n")
+        }
+
+        @Test func limitedAdmissionAndDirectCopyUseTheOriginalUser() async throws {
+            let f = try await CacheFixture()
+            let fm = FileManager.default
+            let tool = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+                .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
+            let functions = try Self.runnerFunctions([
+                "shell_quote", "run_cli_command", "select_limited_auth_command",
+                "admit_limited_cli_auth_fixture", "preflight_cli_auth_fixture",
+            ])
+            let command = functions + "\nadmit_limited_cli_auth_fixture\n"
+            let bin = f.root.appendingPathComponent("bin")
+            try fm.createDirectory(at: bin, withIntermediateDirectories: false)
+            let observer = bin.appendingPathComponent("wendy")
+            let script = #"""
+                #!/bin/bash
+                set -eu
+                test "$*" = "--json --device fixture.local device info"
+                test "$HOME" != "$CONTROL"
+                cmp "$WENDY_CONFIG_DIR/config.json" "$CONTROL/auth.json"
+                test -n "$(find "$WENDY_CONFIG_DIR/config.json" -perm 0600 -print)"
+                printf done > "$CONTROL/copied"
+                printf '{"version":"fixture"}'
+                """#
+            try script.write(to: observer, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: observer.path)
+            func run(
+                _ source: URL,
+                toolPath: URL,
+                repo: URL,
+                afterAdmission: String = ""
+            ) async throws -> WendyE2EShellResult {
+                var env = f.environment()
+                env.merge([
+                    "CLI_BIN_DIR": bin.path, "CLI_REPO_DIR": repo.path, "CLI_ADDRESS": "",
+                    "CLI_DEVICE_CACHE_FIXTURE": "", "CLI_AUTH_CONFIG_PATH": source.path,
+                    "AGENT_ADDRESS": "fixture.local", "LIMITED_AUTH": "true",
+                    "SUITE_TOOL": toolPath.path,
+                ]) { _, fixture in fixture }
+                return try await f.session.run(
+                    executable: "/bin/bash",
+                    arguments: [
+                        "-eu", "-c", command + afterAdmission + "\npreflight_cli_auth_fixture",
+                    ],
+                    environment: env,
+                    timeoutSeconds: 10,
+                    recording: .privateCommand
+                )
+            }
+            let good = Data("  {\"auth\":[]}\n".utf8)
+            try good.write(to: f.auth)
+            let copied = f.root.appendingPathComponent("copied")
+            let missing = f.root.appendingPathComponent("unprovisioned")
+            let actualRepo = Self.scripts.deletingLastPathComponent().deletingLastPathComponent()
+            // Older parsers accept --help anywhere, even for an unknown subcommand.
+            let stale = bin.appendingPathComponent("swift-e2e-testing")
+            let helpOnly = """
+                #!/bin/sh
+                [ "$#" = 2 ] && [ "$1" = _limited-auth ] && [ "$2" = --help ] || exit 64
+                echo 'USAGE: swift-e2e-testing <subcommand>'
+                """
+            try helpOnly.write(to: stale, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stale.path)
+            try fm.createSymbolicLink(
+                atPath: bin.appendingPathComponent("wendy-e2e-process").path,
+                withDestinationPath: try WendyE2ESession.processRunnerPath()
+            )
+            for (candidate, repo) in [(tool, missing), (missing, actualRepo), (stale, actualRepo)] {
+                let positive = try await run(f.auth, toolPath: candidate, repo: repo)
+                try positive.requireSuccess()
+                try fm.removeItem(at: copied)
+            }
+            let changed = try await run(
+                f.auth,
+                toolPath: tool,
+                repo: missing,
+                afterAdmission:
+                    #"printf '%s' '{"refreshToken":"synthetic"}' > "$CLI_AUTH_CONFIG_PATH""#
+            )
+            #expect(changed.status.isFailure)
+            #expect(!fm.fileExists(atPath: copied.path))
+            let personal = f.root.appendingPathComponent(".wendy/config.json")
+            try fm.createDirectory(
+                at: personal.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try good.write(to: personal)
+            for source in [personal, f.auth] {
+                try Data(#"{"refreshToken":"synthetic"}"#.utf8).write(to: f.auth)
+                let refused = try await run(source, toolPath: tool, repo: missing)
+                #expect(refused.status.isFailure)
+                #expect(!refused.stderr.contains("synthetic"))
+                #expect(!fm.fileExists(atPath: copied.path))
+            }
+        }
+
+        @Test(arguments: [false, true])
+        func `native cache caller preserves scoped refusals and the broader profile contract`(
+            separateShell: Bool
+        )
+            async throws
+        {
+            let f = try await CacheFixture()
+            let files = FileManager.default
+            var functions = try Self.runnerFunctions([
+                "shell_quote", "run_cli_command", "linux_cache_tool_directory", "run_cache_command",
+                "preflight_cli_auth_fixture",
+            ])
             if separateShell {
                 // Exercise helper transfer into an empty CLI bin directory in CI.
                 functions += "\n" + #"run_cli_command() { /bin/bash -c "$1"; }"#
@@ -232,7 +311,7 @@
                 )
             }
 
-            // Successful native calls must work even when the Python driver is absent.
+            // Both the local and staged paths execute the native Swift command.
             let cold = try await launch(limited: true, toolPath: tool, repo: f.root)
             try #require(cold.status.isSuccess && cold.stdout.contains(#""version":"controlled""#))
             let seed = try Data(contentsOf: f.seed)
@@ -242,7 +321,7 @@
             #expect(try Data(contentsOf: f.seed) == seed)
             try f.expectRetired()
             try files.removeItem(at: f.snapshot)
-            let repo = scripts.deletingLastPathComponent().deletingLastPathComponent()
+            let repo = Self.scripts.deletingLastPathComponent().deletingLastPathComponent()
             try CacheFixture.write(
                 [
                     "auth": [[:], [:]],
@@ -250,36 +329,42 @@
                 ],
                 to: f.auth
             )
-            for (path, refusal) in [
-                (tool, "Use a dedicated single-account fixture"),
-                (bin.appendingPathComponent("not-staged"), "at most one Cloud account"),
-            ] {
-                let refused = try await launch(limited: true, toolPath: path, repo: repo)
-                #expect(refused.status.exitCode == 1 && !refused.timedOut)
-                #expect(refused.stderr.contains(refusal))
-                #expect(!files.fileExists(atPath: f.snapshot.path))
-            }
-            // Keep each host configuration independent: native cannot find Python,
-            // fallback cannot find the native pair.
-            for (path, repoPath) in [(tool, f.root), (bin.appendingPathComponent("none"), repo)] {
-                try files.removeItem(at: f.seed)
-                let cold = try await launch(limited: false, toolPath: path, repo: repoPath)
-                try #require(cold.status.isSuccess && cold.stderr.contains("(cold)"))
-                let original = try Data(contentsOf: f.seed)
-                try #require(
-                    try CacheFixture.canonical(f.object(f.snapshot))
-                        == CacheFixture.canonical([
-                            "version": 1, "devices": [CacheFixture.entry],
-                        ])
-                )
-                let warm = try await launch(limited: false, toolPath: path, repo: repoPath)
-                #expect(warm.status.isSuccess && warm.stderr.contains("(seeded)"))
-                #expect(try Data(contentsOf: f.seed) == original)
-                try f.expectRetired()
-            }
+            let refused = try await launch(limited: true, toolPath: tool, repo: repo)
+            #expect(refused.status.exitCode == 1 && !refused.timedOut)
+            #expect(refused.stderr.contains("Use a dedicated single-account fixture"))
+            #expect(!files.fileExists(atPath: f.snapshot.path))
+
+            try files.removeItem(at: f.seed)
+            let ordinaryCold = try await launch(limited: false, toolPath: tool, repo: f.root)
+            try #require(ordinaryCold.status.isSuccess && ordinaryCold.stderr.contains("(cold)"))
+            let original = try Data(contentsOf: f.seed)
+            try #require(
+                try CacheFixture.canonical(f.object(f.snapshot))
+                    == CacheFixture.canonical([
+                        "version": 1, "devices": [CacheFixture.entry],
+                    ])
+            )
+            let ordinaryWarm = try await launch(limited: false, toolPath: tool, repo: f.root)
+            #expect(ordinaryWarm.status.isSuccess && ordinaryWarm.stderr.contains("(seeded)"))
+            #expect(try Data(contentsOf: f.seed) == original)
+            try f.expectRetired()
+
+            try files.removeItem(at: f.seed)
+            try files.removeItem(at: f.snapshot)
+            let absent = f.root.appendingPathComponent("no coordinator binary")
+            let unavailable = try await launch(
+                limited: false,
+                toolPath: absent,
+                repo: f.root
+            )
+            #expect(unavailable.status.exitCode == 1)
+            #expect(
+                unavailable.stderr.contains("the Swift device-cache fixture is unavailable")
+            )
+            f.expectUnpublished()
 
             if separateShell {
-                // A fixture-provisioned pair works without coordinator binaries or a Python driver.
+                // A fixture-provisioned pair works without coordinator binaries.
                 for name in ["swift-e2e-testing", "wendy-e2e-process"] {
                     try files.createSymbolicLink(
                         at: bin.appendingPathComponent(name),
@@ -288,9 +373,8 @@
                         )
                     )
                 }
-                let absent = f.root.appendingPathComponent("no coordinator binary")
                 let installed = try await launch(limited: false, toolPath: absent, repo: f.root)
-                try #require(installed.status.isSuccess && installed.stderr.contains("(seeded)"))
+                try #require(installed.status.isSuccess && installed.stderr.contains("(cold)"))
                 try f.expectRetired()
                 try files.removeItem(at: f.snapshot)
                 let refused = try await launch(limited: true, toolPath: absent, repo: repo)
@@ -319,20 +403,29 @@
                         [.posixPermissions: 0o700],
                         ofItemAtPath: installedTool.path
                     )
-                    let fallback = try await launch(limited: false, toolPath: absent, repo: repo)
-                    #expect(fallback.status.isSuccess && fallback.stderr.contains("(seeded)"))
+                    let unavailable = try await launch(
+                        limited: false,
+                        toolPath: absent,
+                        repo: repo
+                    )
+                    #expect(unavailable.status.exitCode == 1)
+                    #expect(
+                        unavailable.stderr.contains(
+                            "the Swift device-cache fixture is unavailable"
+                        )
+                    )
+                    #expect(!files.fileExists(atPath: f.snapshot.path))
                     try f.expectRetired()
                 }
             }
         }
 
-        @Test(arguments: CacheBackend.allCases)
+        @Test
         func
-            `ordinary profiles retain both accounts and require the selected target pin`(
-                _ backend: CacheBackend
-            ) async throws
+            `ordinary profiles retain both accounts and require the selected target pin`()
+            async throws
         {
-            let f = try await CacheFixture(backend)
+            let f = try await CacheFixture()
             // Preserve a noncanonical, CLI-owned config byte for byte. All values are synthetic.
             let bytes = Data(
                 #" { "auth":[{"name":"first"},{"name":"second","refreshToken":"synthetic-private-marker"}], "currentContext":"second", "devicePins":{"orin":{"principal":"test-principal"}} } "#
@@ -381,12 +474,11 @@
 
         @Test(
             .enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_CACHE_TEST_CLI"] != nil),
-            arguments: CacheBackend.allCases
         )
-        func `real CLI selects the named account or refuses to choose in an ambiguous profile`(
-            _ backend: CacheBackend
-        ) async throws {
-            let f = try await CacheFixture(backend)
+        func `real CLI selects the named account or refuses to choose in an ambiguous profile`()
+            async throws
+        {
+            let f = try await CacheFixture()
             let wendy = try #require(
                 ProcessInfo.processInfo.environment["WENDY_E2E_CACHE_TEST_CLI"]
             )
@@ -441,11 +533,9 @@
             }
         }
 
-        @Test(arguments: CacheBackend.allCases)
-        func `cold preparation emits one target and retires its private HOME`(
-            _ backend: CacheBackend
-        ) async throws {
-            let f = try await CacheFixture(backend)
+        @Test
+        func `cold preparation emits one target and retires its private HOME`() async throws {
+            let f = try await CacheFixture()
             let result = try await f.prepare()
             try #require(result.status.isSuccess)
             #expect(
@@ -483,13 +573,11 @@
             )
         }
 
-        @Test(arguments: CacheBackend.allCases)
-        func `warm preparation consumes an immutable seed and refreshes the snapshot`(
-            _ backend: CacheBackend
-        )
+        @Test
+        func `warm preparation consumes an immutable seed and refreshes the snapshot`()
             async throws
         {
-            let f = try await CacheFixture(backend)
+            let f = try await CacheFixture()
             try #require(try await f.prepare().status.isSuccess)
             var stale = CacheFixture.entry
             stale["ip"] = "192.0.2.99"
@@ -514,16 +602,14 @@
             try f.expectRetired()
         }
 
-        @Test(arguments: CacheBackend.allCases)
-        func `host matching trims whitespace one trailing dot and one local suffix`(
-            _ backend: CacheBackend
-        )
+        @Test
+        func `host matching trims whitespace one trailing dot and one local suffix`()
             async throws
         {
             for (target, key) in [
                 ("Orin.LOCAL.", "orin"), ("orin.local..", "orin.local."), ("orin...", "orin.."),
             ] {
-                let f = try await CacheFixture(backend)
+                let f = try await CacheFixture()
                 try CacheFixture.write(
                     ["devicePins": [key: ["principal": CacheFixture.principal]]],
                     to: f.auth
@@ -538,13 +624,11 @@
             }
         }
 
-        @Test(arguments: CacheBackend.allCases)
-        func `malformed and foreign target fixtures fail before invoking the CLI`(
-            _ backend: CacheBackend
-        )
+        @Test
+        func `malformed and foreign target fixtures fail before invoking the CLI`()
             async throws
         {
-            let f = try await CacheFixture(backend)
+            let f = try await CacheFixture()
             for text in [
                 "{", #"{"version":2}"#, #"{"version":1,"e2eTarget":"foreign","devices":[]}"#,
                 #"{"version":1,"e2eTarget":"orin.local","devices":[{"hostname":"orin","ip":"192.0.2.1","port":50052},]}"#,
@@ -561,11 +645,9 @@
             }
         }
 
-        @Test(arguments: CacheBackend.allCases)
-        func `unusable entries and multiple devices fail before launch`(
-            _ backend: CacheBackend
-        ) async throws {
-            let f = try await CacheFixture(backend)
+        @Test
+        func `unusable entries and multiple devices fail before launch`() async throws {
+            let f = try await CacheFixture()
             let entry = CacheFixture.entry
             var entries = [[entry, entry]]
             for (key, value): (String, any Sendable) in [
@@ -594,21 +676,17 @@
             #expect(!FileManager.default.fileExists(atPath: f.snapshot.path))
         }
 
-        @Test(arguments: CacheBackend.allCases)
-        func `a failed CLI publishes nothing and retires its HOME`(
-            _ backend: CacheBackend
-        ) async throws {
-            let f = try await CacheFixture(backend)
+        @Test
+        func `a failed CLI publishes nothing and retires its HOME`() async throws {
+            let f = try await CacheFixture()
             #expect(try await !f.prepare(behavior: "refuse").status.isSuccess)
             f.expectUnpublished()
             try f.expectRetired()
         }
 
-        @Test(arguments: CacheBackend.allCases)
-        func `the real preflight deadline expires and retires its HOME`(
-            _ backend: CacheBackend
-        ) async throws {
-            let f = try await CacheFixture(backend)
+        @Test
+        func `the real preflight deadline expires and retires its HOME`() async throws {
+            let f = try await CacheFixture()
             let result = try await f.prepare(behavior: "hang")
             #expect(result.status.exitCode == 1 && !result.timedOut)
             #expect(result.stderr.lowercased().contains("timed out"))
@@ -618,13 +696,11 @@
             try f.expectRetired()
         }
 
-        @Test(arguments: CacheBackend.allCases)
-        func `cached metadata and aliases cannot supply a missing selected binding`(
-            _ backend: CacheBackend
-        )
+        @Test
+        func `cached metadata and aliases cannot supply a missing selected binding`()
             async throws
         {
-            let f = try await CacheFixture(backend)
+            let f = try await CacheFixture()
             try #require(try await f.prepare().status.isSuccess)
             try FileManager.default.removeItem(at: f.snapshot)
             try FileManager.default.removeItem(at: f.root.appendingPathComponent("argv"))
@@ -642,11 +718,9 @@
             }
         }
 
-        @Test(arguments: CacheBackend.allCases)
-        func `ambient socket is rejected before explicit target launch`(
-            _ backend: CacheBackend
-        ) async throws {
-            let f = try await CacheFixture(backend)
+        @Test
+        func `ambient socket is rejected before explicit target launch`() async throws {
+            let f = try await CacheFixture()
             #expect(
                 try await !f.prepare(socket: f.root.appendingPathComponent("other.sock").path)
                     .status.isSuccess
@@ -657,11 +731,9 @@
             )
         }
 
-        @Test(arguments: CacheBackend.allCases)
-        func `a competing cold publisher keeps its complete inode and bytes`(
-            _ backend: CacheBackend
-        ) async throws {
-            let f = try await CacheFixture(backend)
+        @Test
+        func `a competing cold publisher keeps its complete inode and bytes`() async throws {
+            let f = try await CacheFixture()
             let other = f.root.appendingPathComponent("other-winner")
             try CacheFixture.write(
                 ["version": 1, "e2eTarget": "orin.local", "devices": [CacheFixture.entry]],
@@ -677,11 +749,9 @@
             )
         }
 
-        @Test(arguments: CacheBackend.allCases)
-        func `scope-qualified IPv6 hints survive a bracketed target`(
-            _ backend: CacheBackend
-        ) async throws {
-            let f = try await CacheFixture(backend)
+        @Test
+        func `scope-qualified IPv6 hints survive a bracketed target`() async throws {
+            let f = try await CacheFixture()
             let host = "fe80::4"
             try CacheFixture.write(
                 ["devicePins": [host: ["principal": CacheFixture.principal]]],
@@ -700,12 +770,12 @@
                     == "fe80::4%en0"
             )
         }
-        @Test(arguments: CacheBackend.allCases)
-        func `two cold preparations publish one complete seed and independent snapshots`(
-            _ backend: CacheBackend
-        ) async throws {
-            let first = try await CacheFixture(backend)
-            let second = try await CacheFixture(backend)
+        @Test
+        func `two cold preparations publish one complete seed and independent snapshots`()
+            async throws
+        {
+            let first = try await CacheFixture()
+            let second = try await CacheFixture()
             var entry = CacheFixture.entry
             entry["ip"] = "192.0.2.2"
             try CacheFixture.write(
@@ -747,7 +817,7 @@
         func `Swift stages only a dedicated limited profile and publishes only routing fields`()
             async throws
         {
-            let f = try await CacheFixture(.swift)
+            let f = try await CacheFixture()
             let canary = "synthetic-private-marker"
             let pins = ["orin": ["principal": CacheFixture.principal]]
             for invalid: [String: Any] in [
@@ -792,7 +862,7 @@
         func `Swift rejects aliased fixtures and does not decode a selector into a saved pin`()
             async throws
         {
-            let f = try await CacheFixture(.swift)
+            let f = try await CacheFixture()
             let files = FileManager.default
             let personal = f.root.appendingPathComponent(".wendy")
             try files.createDirectory(at: personal, withIntermediateDirectories: false)
@@ -815,16 +885,13 @@
                 if: ProcessInfo.processInfo.environment["WENDY_E2E_CACHE_TEST_CLI"] != nil
                     && ProcessInfo.processInfo.environment["WENDY_E2E_CACHE_TEST_SERVER"] != nil
             ),
-            arguments: CacheBackend.allCases
         )
-        func `real CLI retains authority over a cached plaintext address`(
-            _ backend: CacheBackend
-        ) async throws {
+        func `real CLI retains authority over a cached plaintext address`() async throws {
             let cli = try #require(ProcessInfo.processInfo.environment["WENDY_E2E_CACHE_TEST_CLI"])
             let server = try #require(
                 ProcessInfo.processInfo.environment["WENDY_E2E_CACHE_TEST_SERVER"]
             )
-            let f = try await CacheFixture(backend)
+            let f = try await CacheFixture()
             let config = f.root.appendingPathComponent(".wendy")
             try FileManager.default.createDirectory(
                 at: config,
@@ -919,11 +986,7 @@
                             ordinaryProfile: true
                         )
                         #expect(broad.status.exitCode == 1 && !broad.timedOut)
-                        #expect(
-                            broad.stderr.contains(
-                                backend == .swift ? "CLI refused" : "non-zero exit status"
-                            )
-                        )
+                        #expect(broad.stderr.contains("CLI refused"))
                     }
                     #expect(!FileManager.default.fileExists(atPath: f.snapshot.path))
                 }

@@ -6,6 +6,32 @@ struct `'wendy build'` {
     let scenario = CLIAndAgentScenario()
 
     /**
+     A locked standalone Stagefile builds directly through LLB into the local
+     Docker image store. The ARM64 image retains its Python entrypoint and exact
+     source, and serves the API's real HTTP response. Editing the application
+     and rebuilding changes the image and response while preserving the locked
+     build inputs, existing running revision, and an unrelated HTTP sentinel.
+     Requires a private Linux Docker/Buildx runtime selected by
+     `WENDY_E2E_LLB_DOCKER_ROOT`; no Agent, device or Cloud account is required.
+     */
+    @Test(
+        .enabled(
+            if: StagefileLLBFixture.enabled,
+            "Requires an isolated Linux Docker/Buildx fixture"
+        )
+    )
+    func `builds and rebuilds a locked Stagefile through direct LLB`() async throws {
+        let fixture = StagefileLLBFixture()
+        try await fixture.scenario.run(authenticated: false) { cli, _ in
+            try await fixture.build(cli)
+            try await fixture.assertImageAndHTTP(cli, revision: "first")
+            try await fixture.editSource(cli)
+            try await fixture.build(cli)
+            try await fixture.assertImageAndHTTP(cli, revision: "second")
+        }
+    }
+
+    /**
      Invalid capability settings in a recognized project fail before target
      access or builder invocation. The diagnostic identifies the manifest field
      and leaves the source, recipe, and configuration unchanged.
@@ -69,18 +95,20 @@ struct `'wendy build'` {
     }
 
     /**
-     Reads `wendy.json` and project markers from the current directory,
-     selects the build strategy, and produces a container image for the
-     target WendyOS architecture. Success output names the image and build
-     type.
+     Builds the selected worker and its API dependency from locked Stagefiles in
+     the current project. Both local images have their own source and configured
+     entrypoint. An independent service appears only after building the full project.
      */
-    @Test(
-        .disabled(
-            "WDY-1950: successful builds need pinned sample projects, builders/toolchains, image namespaces, and cleanup rather than ambient runner installations."
-        )
-    )
+    @Test(.enabled(if: StagefileBuildFixture.dockerRoot != nil))
     func `builds the project in the current directory`() async throws {
-        // TODO: enable with isolated build fixtures (WDY-1950).
+        let fixture = StagefileBuildFixture()
+        let scenario = CLIAndAgentScenario(
+            before: { cli, _ in try await fixture.prepare(cli) },
+            after: { cli, _ in try await fixture.cleanUp(cli) }
+        )
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await fixture.buildAndInspect(cli)
+        }
     }
 
     /**

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WendyE2ETesting
+import WendyE2EWorkspace
 
 @Suite
 struct `'wendy project edit'` {
@@ -79,15 +80,15 @@ struct `'wendy project edit'` {
     func `edits only the explicitly selected manifest`() async throws {
         try await scenario.run(authenticated: false) { cli, _ in
             try await FirstAppFixture.prepareProject(cli)
-            let setup = try await FirstAppFixture.python(
+            try await FirstAppWorkspace.change(
                 cli,
-                """
-                import pathlib, shutil
-                pathlib.Path('selected app').mkdir()
-                shutil.copyfile('wendy.json', 'selected app/custom.json')
-                """
+                [.directory("selected app"), .copy("wendy.json", to: "selected app/custom.json")],
+                legacy: """
+                    import pathlib, shutil
+                    pathlib.Path('selected app').mkdir()
+                    shutil.copyfile('wendy.json', 'selected app/custom.json')
+                    """
             )
-            try setup.requireSuccess()
             let before = try FirstAppFixture.object(try await FirstAppFixture.snapshot(cli))
             let result = try await FirstAppFixture.run(
                 cli,

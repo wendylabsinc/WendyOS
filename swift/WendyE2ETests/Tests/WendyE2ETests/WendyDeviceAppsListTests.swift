@@ -11,9 +11,9 @@ struct `'wendy device apps list'` {
      HTTP port and running state, and that endpoint returns the same app ID.
      Companion version preservation is specified separately below.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `identifies a responding prebuilt HTTP app and its declared port`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                 try await app.requireState(cli, "RUNNING", expectedVersion: nil)
                 _ = try await app.response(cli)
@@ -40,8 +40,9 @@ struct `'wendy device apps list'` {
     func `preserves the companion version of a prebuilt HTTP app`() async throws {
         try await HTTPAppFixture.scenario().run { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
-                try await app.requireState(cli, "RUNNING")
-                _ = try await app.response(cli)
+                let listed = try await app.requireState(cli, "RUNNING", expectedVersion: nil)
+                let served = try await app.response(cli)
+                #expect(listed.version == served.version, "WDY-4471: Compose inventory must use the declared app version")
             }
         }
     }
