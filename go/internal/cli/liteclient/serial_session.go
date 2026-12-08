@@ -23,14 +23,14 @@ func (l *localManagementLink) preferredChunkSize() int { return chunkSizeForSeri
 func (c *WendyLiteClient) connectPhysicalSession(ctx context.Context, port string, probe bool, open func() error) error {
 	openSelected := func(board serialsession.Board) error {
 		if !board.MatchesPort(port) {
-			return fmt.Errorf("%w: selected USB board changed while waiting", ErrSerialPortUnavailable)
+			return fmt.Errorf("%w: %w while waiting", ErrSerialPortUnavailable, ErrSelectedBoardChanged)
 		}
 		if err := open(); err != nil {
 			return err
 		}
 		if !board.MatchesPort(port) {
 			c.Close()
-			return fmt.Errorf("%w: selected USB board changed while connecting", ErrSerialPortUnavailable)
+			return fmt.Errorf("%w: %w while connecting", ErrSerialPortUnavailable, ErrSelectedBoardChanged)
 		}
 		return nil
 	}

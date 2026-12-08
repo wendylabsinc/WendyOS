@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -220,6 +221,19 @@ func TestSerialReservationTimeoutIsReportedOnce(t *testing.T) {
 	}
 	if err := connectSerialWithRetry(t.Context(), nil, "test"); !errors.Is(err, serialsession.ErrBusy) || attempts != 1 {
 		t.Fatalf("busy board: error %v after %d attempts", err, attempts)
+	}
+}
+
+func TestReplacedBoardIsNotRetriedOnAClosedClient(t *testing.T) {
+	previous := connectSerialFn
+	t.Cleanup(func() { connectSerialFn = previous })
+	attempts := 0
+	connectSerialFn = func(context.Context, *liteclient.WendyLiteClient, string) error {
+		attempts++
+		return fmt.Errorf("%w: %w while connecting", liteclient.ErrSerialPortUnavailable, liteclient.ErrSelectedBoardChanged)
+	}
+	if err := connectSerialWithRetry(t.Context(), nil, "test"); !errors.Is(err, liteclient.ErrSelectedBoardChanged) || attempts != 1 {
+		t.Fatalf("replaced board: error %v after %d attempts", err, attempts)
 	}
 }
 

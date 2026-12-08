@@ -1409,7 +1409,8 @@ func connectSelectedUSB(ctx context.Context, client *liteclient.WendyLiteClient,
 // failure up to serialConnectMaxAttempts times. ConnectToSerial already
 // leaves the client in a clean state after a failed attempt (port closed,
 // lock released, link cleared), so it's safe to call again on the same
-// client. Prints a short notice to stderr once a retry is actually needed, so
+// client. A busy board and a replaced board are not retried: the latter
+// closes the client. Prints a short notice to stderr once a retry is actually needed, so
 // a transient hiccup doesn't read as a silent hang.
 func connectSerialWithRetry(ctx context.Context, client *liteclient.WendyLiteClient, serialPort string) error {
 	var lastErr error
@@ -1417,7 +1418,7 @@ func connectSerialWithRetry(ctx context.Context, client *liteclient.WendyLiteCli
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if lastErr = connectSerialFn(ctx, client, serialPort); lastErr == nil || errors.Is(lastErr, serialsession.ErrBusy) {
+		if lastErr = connectSerialFn(ctx, client, serialPort); lastErr == nil || errors.Is(lastErr, serialsession.ErrBusy) || errors.Is(lastErr, liteclient.ErrSelectedBoardChanged) {
 			return lastErr
 		}
 		if attempt < serialConnectMaxAttempts {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -65,6 +66,33 @@ func TestForegroundManagementUsesOwnerIDsAndLeavesCarrierOpen(t *testing.T) {
 		}
 	}
 }
+func TestBoardReplacedWhileConnectingReportsAClosedClient(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tty")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	client := NewWendyLiteClient()
+	host, device := net.Pipe()
+	defer device.Close()
+	err := client.connectPhysicalSession(t.Context(), path, false, func() error {
+		client.link = newDirectLink(host)
+		client.startReadLoop()
+		// The board re-enumerates as a new device node at the same path.
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		return os.WriteFile(path, nil, 0600)
+	})
+	if !errors.Is(err, ErrSelectedBoardChanged) || !errors.Is(err, ErrSerialPortUnavailable) {
+		t.Fatalf("replaced board returned %v", err)
+	}
+	select {
+	case <-client.Done():
+	case <-time.After(time.Second):
+		t.Fatal("client opened on the replaced board stayed open")
+	}
+}
+
 func TestForegroundCommandReturnsBusyWhileLogsOwnBoard(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tty")
 	lease, err := serialsession.Acquire(t.Context(), path)

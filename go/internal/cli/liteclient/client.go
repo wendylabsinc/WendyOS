@@ -81,6 +81,11 @@ type DeviceInfo struct {
 // failed the WendyCom handshake.
 var ErrSerialPortUnavailable = errors.New("serial port unavailable")
 
+// ErrSelectedBoardChanged reports that the selected USB board was replaced
+// while waiting or connecting. A retry would reach a different board, and a
+// client that already opened it has been closed and cannot be reused.
+var ErrSelectedBoardChanged = errors.New("selected USB board changed")
+
 type AppType int
 
 // ConfPushMode selects how a pushed configuration combines with the one
