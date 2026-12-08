@@ -22,14 +22,16 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/literelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	wendypb "github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"google.golang.org/protobuf/proto"
 )
 
-// Exercise the production resolver hook through a LAN provider connection. The
-// tenant CA signs the ML-DSA primary and device. A cached P-256 relay identity
-// belongs to an unrelated authority and must not replace the LAN credential.
+// Exercise the production resolver hooks through a LAN provider connection. The
+// tenant CA signs the ML-DSA primary and device. The stored P-256 Lite leaf is
+// offered too, but a board that verifies ML-DSA, as Go's TLS server does, must
+// still get the primary.
 func TestLocalLiteDeviceInfoUsesTenantPrimaryIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -38,7 +40,7 @@ func TestLocalLiteDeviceInfoUsesTenantPrimaryIdentity(t *testing.T) {
 		wrongCA  bool
 	}{
 		{name: "ML-DSA tenant primary"},
-		{name: "ignore cached P-256 relay identity", cached: true},
+		{name: "prefer ML-DSA primary over stored Lite leaf", cached: true},
 		{name: "explicit identity override preserves device trust", override: true},
 		{name: "reject unrelated device authority", cached: true, wrongCA: true},
 	} {
@@ -129,6 +131,80 @@ func TestLocalLiteDeviceInfoUsesTenantPrimaryIdentity(t *testing.T) {
 				t.Fatalf("LAN device: %v", err)
 			}
 		})
+	}
+}
+
+// A board that cannot verify the ML-DSA primary gets the P-256 Lite leaf with
+// its chain; one that can keeps the primary. Go's TLS server always advertises
+// ML-DSA, so the board's CertificateRequest is built here.
+func TestLiteDeviceTLSConfigPicksCertificateForBoard(t *testing.T) {
+	auth, _ := localLiteTestPKI(t)
+	primaryInfo := auth.Certificates[0]
+	pair := func(info config.CertificateInfo) tls.Certificate {
+		t.Helper()
+		cert, err := certs.TLSKeyPair(info.PemCertificate, info.PemCertificateChain, info.PemPrivateKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert
+	}
+	primary := pair(primaryInfo)
+	leafInfo, _ := liteRelayTestPKIForPrincipal(t, primaryInfo.PrincipalURI)
+	leaf := pair(leafInfo[0])
+	classical := &tls.CertificateRequestInfo{Version: tls.VersionTLS13, SignatureSchemes: []tls.SignatureScheme{
+		tls.ECDSAWithP256AndSHA256, tls.ECDSAWithP384AndSHA384, tls.PSSWithSHA256, tls.PKCS1WithSHA256}}
+	mldsa := &tls.CertificateRequestInfo{Version: tls.VersionTLS13, SignatureSchemes: []tls.SignatureScheme{
+		tls.MLDSA65, tls.ECDSAWithP256AndSHA256}}
+	for _, tc := range []struct {
+		name       string
+		alternates []tls.Certificate
+		request    *tls.CertificateRequestInfo
+		want       tls.Certificate
+	}{
+		{name: "classical board gets the Lite leaf", alternates: []tls.Certificate{leaf}, request: classical, want: leaf},
+		{name: "ML-DSA board keeps the primary", alternates: []tls.Certificate{leaf}, request: mldsa, want: primary},
+		{name: "without a Lite leaf the primary stays", request: classical, want: primary},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := literelay.DeviceTLSConfig(context.Background(), primary, primaryInfo.PemCertificateChain, liteTestAssetID, nil, tc.alternates...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := cfg.GetClientCertificate(tc.request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Certificate) == 0 || !bytes.Equal(got.Certificate[0], tc.want.Certificate[0]) {
+				t.Fatal("presented the wrong operator certificate")
+			}
+			if bytes.Equal(tc.want.Certificate[0], leaf.Certificate[0]) && len(got.Certificate) != len(leaf.Certificate) {
+				t.Fatalf("Lite leaf sent with %d certificates, want its chain of %d", len(got.Certificate), len(leaf.Certificate))
+			}
+		})
+	}
+	otherInfo, _ := liteRelayTestPKIForPrincipal(t, "spiffe://wendy.sh/tenant/"+liteTestTenant+"/operator/other")
+	if _, err := literelay.DeviceTLSConfig(context.Background(), primary, primaryInfo.PemCertificateChain, liteTestAssetID, nil, pair(otherInfo[0])); err == nil {
+		t.Fatal("accepted a Lite leaf for another operator")
+	}
+}
+
+// localLiteLeaf returns the stored leaf without asking pki-core (the session
+// has no OAuth issuer to ask), and none when an explicit identity is set.
+func TestLocalLiteLeafUsesStoredLeafUnlessOverridden(t *testing.T) {
+	t.Setenv("WENDY_LITE_OPERATOR_CERT", "")
+	t.Setenv("WENDY_LITE_OPERATOR_KEY", "")
+	auth, _ := localLiteTestPKI(t)
+	leafInfo, _ := liteRelayTestPKIForPrincipal(t, auth.Certificates[0].PrincipalURI)
+	auth.LiteCertificate = leafInfo[0].PemCertificate + leafInfo[0].PemCertificateChain
+	auth.LitePrivateKey = leafInfo[0].PemPrivateKey
+	got, err := localLiteLeaf(context.Background(), auth)
+	if err != nil || got.PemCertificate != leafInfo[0].PemCertificate || got.PemPrivateKey != leafInfo[0].PemPrivateKey {
+		t.Fatalf("localLiteLeaf = %q, %v; want the stored Lite leaf", got.PemCertificate, err)
+	}
+	t.Setenv("WENDY_LITE_OPERATOR_CERT", "operator.pem")
+	t.Setenv("WENDY_LITE_OPERATOR_KEY", "operator-key.pem")
+	if got, err := localLiteLeaf(context.Background(), auth); err != nil || got.PemCertificate != "" {
+		t.Fatalf("localLiteLeaf with an explicit identity = %q, %v; want none", got.PemCertificate, err)
 	}
 }
 

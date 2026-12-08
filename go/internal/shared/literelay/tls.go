@@ -13,7 +13,11 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshalpn"
 )
 
-func DeviceTLSConfig(ctx context.Context, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain) (*tls.Config, error) {
+// DeviceTLSConfig presents cert, or the first of alternates the board can
+// verify when its CertificateRequest rules cert out, such as the P-256 Lite
+// operator leaf for a board that cannot verify the ML-DSA primary. Every
+// alternate must name the same operator as cert.
+func DeviceTLSConfig(ctx context.Context, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain, alternates ...tls.Certificate) (*tls.Config, error) {
 	if len(cert.Certificate) == 0 {
 		return nil, fmt.Errorf("missing client certificate")
 	}
@@ -28,6 +32,19 @@ func DeviceTLSConfig(ctx context.Context, cert tls.Certificate, chain, deviceID 
 	}
 	if !hasIdentity || identity.TenantUUID == "" || !strings.HasPrefix(identity.Principal, "spiffe://wendy.sh/tenant/"+identity.TenantUUID+"/operator/") {
 		return nil, fmt.Errorf("Wendy Lite PKI requires a tenant-scoped operator identity")
+	}
+	for _, alternate := range alternates {
+		if len(alternate.Certificate) == 0 {
+			return nil, fmt.Errorf("missing alternate client certificate")
+		}
+		alternateLeaf, err := x509.ParseCertificate(alternate.Certificate[0])
+		if err != nil {
+			return nil, err
+		}
+		other, ok, err := certs.IdentityFromCert(alternateLeaf)
+		if err != nil || !ok || other.Principal != identity.Principal {
+			return nil, fmt.Errorf("alternate client certificate does not belong to the selected operator")
+		}
 	}
 	if deviceID == "" {
 		return nil, fmt.Errorf("missing Wendy Lite device identity")
@@ -70,5 +87,21 @@ func DeviceTLSConfig(ctx context.Context, cert tls.Certificate, chain, deviceID 
 		return nil, err
 	}
 	meshalpn.NewCertificates(cert, known).ConfigureClient(cfg, meshalpn.WendyCom)
+	if len(alternates) > 0 {
+		alternates = append([]tls.Certificate(nil), alternates...)
+		primary := cfg.GetClientCertificate
+		cfg.GetClientCertificate = func(request *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			if request.SupportsCertificate(&cert) != nil {
+				// The ALPN issuer offer describes the primary's chain only, so
+				// an alternate is sent with its own chain unchanged.
+				for i := range alternates {
+					if request.SupportsCertificate(&alternates[i]) == nil {
+						return &alternates[i], nil
+					}
+				}
+			}
+			return primary(request)
+		}
+	}
 	return cfg, nil
 }

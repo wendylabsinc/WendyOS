@@ -148,8 +148,9 @@ func (c *WendyLiteClient) ConnectViaBLEWithPKIAuthentication(address string, psm
 	return c.ConnectViaBLEWithPKIAuthenticationContext(context.Background(), address, psm, cert, chain, deviceID, lite)
 }
 
-func (c *WendyLiteClient) ConnectViaBLEWithPKIAuthenticationContext(ctx context.Context, address string, psm uint16, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain) error {
-	cfg, err := deviceTLSConfig(ctx, cert, chain, deviceID, lite)
+// alternates are presented instead of cert to a board that cannot verify it.
+func (c *WendyLiteClient) ConnectViaBLEWithPKIAuthenticationContext(ctx context.Context, address string, psm uint16, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain, alternates ...tls.Certificate) error {
+	cfg, err := deviceTLSConfig(ctx, cert, chain, deviceID, lite, alternates...)
 	if err != nil {
 		return err
 	}

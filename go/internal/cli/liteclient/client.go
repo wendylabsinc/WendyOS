@@ -1317,8 +1317,8 @@ func (c *WendyLiteClient) ResetEnrollment(deviceID, nonceHex string) error {
 // here, before dialing, in its own goroutine under ctx; only a board issued by
 // the Lite Device CA waits for it, so a board under the session CA never waits
 // on PKI reachability.
-func deviceTLSConfig(ctx context.Context, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain) (*tls.Config, error) {
-	return literelay.DeviceTLSConfig(ctx, cert, chain, deviceID, lite)
+func deviceTLSConfig(ctx context.Context, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain, alternates ...tls.Certificate) (*tls.Config, error) {
+	return literelay.DeviceTLSConfig(ctx, cert, chain, deviceID, lite, alternates...)
 }
 
 func (c *WendyLiteClient) ConnectWithPKIAuthentication(address string, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain) error {
@@ -1327,8 +1327,9 @@ func (c *WendyLiteClient) ConnectWithPKIAuthentication(address string, cert tls.
 
 // ConnectWithPKIAuthenticationContext bounds connection establishment and both
 // the TLS and WendyCom handshakes by ctx. lite may be nil (see deviceTLSConfig).
-func (c *WendyLiteClient) ConnectWithPKIAuthenticationContext(ctx context.Context, address string, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain) error {
-	cfg, err := deviceTLSConfig(ctx, cert, chain, deviceID, lite)
+// alternates are presented instead of cert to a board that cannot verify it.
+func (c *WendyLiteClient) ConnectWithPKIAuthenticationContext(ctx context.Context, address string, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain, alternates ...tls.Certificate) error {
+	cfg, err := deviceTLSConfig(ctx, cert, chain, deviceID, lite, alternates...)
 	if err != nil {
 		return err
 	}

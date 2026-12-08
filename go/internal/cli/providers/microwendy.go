@@ -987,6 +987,11 @@ var CloudRelayDialer func(ctx context.Context, device models.ExternalDevice, ren
 // The commands package owns credential persistence and installs this hook.
 var LiteIdentityResolver func(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error)
 
+// LiteLeafResolver returns the session's P-256 Lite operator leaf, presented
+// over LAN, BLE and mesh only to a board that cannot verify the primary. A zero
+// value means none. The commands package installs this hook.
+var LiteLeafResolver func(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, error)
+
 // LiteBoardIdentityResolver maps the hardware id a Lite board advertises to the
 // tenant and device UUID of its single enrollment in the signed-in Wendy Cloud
 // organization. The commands package installs it.
@@ -1034,14 +1039,14 @@ func (p *MicroWendyProvider) connectClient(ctx context.Context, device models.Ex
 				return nil, fmt.Errorf("this board does not advertise its enrolled identity (mDNS principal=); update its firmware, or connect over USB or Wendy Cloud")
 			}
 			if legacy != nil {
-				if err := connectWithLegacyCLIIdentities(ctx, legacy.orgID, func(cert tls.Certificate, chain string, _ liteclient.LiteDeviceCAChain) error {
+				if err := connectWithLegacyCLIIdentities(ctx, legacy.orgID, func(cert tls.Certificate, chain string, _ liteclient.LiteDeviceCAChain, _ []tls.Certificate) error {
 					return client.ConnectWithLegacyAuthenticationContext(ctx, addr, cert, chain, legacy.orgID, legacy.assetID)
 				}); err != nil {
 					return nil, err
 				}
 				return client, nil
 			}
-			if err := connectWithCLIIdentities(ctx, device.ConnectionInfo["tenantId"], func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain) error {
+			if err := connectWithCLIIdentities(ctx, device.ConnectionInfo["tenantId"], func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain, alternates []tls.Certificate) error {
 				if tenant := device.ConnectionInfo["tenantId"]; tenant != "" {
 					leaf, err := x509.ParseCertificate(cert.Certificate[0])
 					if err != nil {
@@ -1055,7 +1060,7 @@ func (p *MicroWendyProvider) connectClient(ctx context.Context, device models.Ex
 						return fmt.Errorf("client identity does not match advertised PKI tenant; sign in to the board's organization with wendy auth login --email <email>")
 					}
 				}
-				return client.ConnectWithPKIAuthenticationContext(ctx, addr, cert, chain, device.ConnectionInfo["enrolledDeviceId"], lite)
+				return client.ConnectWithPKIAuthenticationContext(ctx, addr, cert, chain, device.ConnectionInfo["enrolledDeviceId"], lite, alternates...)
 			}); err != nil {
 				return nil, err
 			}
@@ -1087,8 +1092,8 @@ func (p *MicroWendyProvider) connectClient(ctx context.Context, device models.Ex
 					return nil, err
 				}
 			}
-			if err := connectWithCLIIdentities(ctx, tenant, func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain) error {
-				return client.ConnectViaBLEWithPKIAuthenticationContext(ctx, address, psm, cert, chain, deviceID, lite)
+			if err := connectWithCLIIdentities(ctx, tenant, func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain, alternates []tls.Certificate) error {
+				return client.ConnectViaBLEWithPKIAuthenticationContext(ctx, address, psm, cert, chain, deviceID, lite, alternates...)
 			}); err != nil {
 				return nil, err
 			}
@@ -1184,27 +1189,45 @@ func legacyLiteIdentity(device models.ExternalDevice) (*liteLegacyIdentity, erro
 	return &liteLegacyIdentity{orgID: int32(org), assetID: int32(asset)}, nil
 }
 
+// liteLeafCertificate loads the session's Lite operator leaf through
+// LiteLeafResolver. A zero certificate and nil error mean the session has none.
+func liteLeafCertificate(ctx context.Context, auth *config.AuthConfig) (tls.Certificate, error) {
+	info, err := LiteLeafResolver(ctx, auth)
+	if err != nil || info.PemCertificate == "" {
+		return tls.Certificate{}, err
+	}
+	keyPEM, err := info.PrivateKeyPEM()
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("loading Lite operator key: %w", err)
+	}
+	cert, err := certs.TLSKeyPair(info.PemCertificate, info.PemCertificateChain, keyPEM)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("parsing Lite operator certificate: %w", err)
+	}
+	return cert, nil
+}
+
 // connectWithCLIIdentities tries eligible operator sessions until one connects.
 // The resolver retains the tenant credential and handles certificate renewal;
 // tenant sessions also get the Lite Device CA chain loader the relay uses.
-func connectWithCLIIdentities(ctx context.Context, advertisedTenant string, connect func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain) error) error {
+func connectWithCLIIdentities(ctx context.Context, advertisedTenant string, connect func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain, alternates []tls.Certificate) error) error {
 	return connectWithScopedCLIIdentities(ctx, advertisedTenant, 0, connect)
 }
 
-func connectWithLegacyCLIIdentities(ctx context.Context, orgID int32, connect func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain) error) error {
+func connectWithLegacyCLIIdentities(ctx context.Context, orgID int32, connect func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain, alternates []tls.Certificate) error) error {
 	if orgID <= 0 {
 		return fmt.Errorf("legacy Wendy Lite connection requires an organization ID")
 	}
 	return connectWithScopedCLIIdentities(ctx, "", orgID, connect)
 }
 
-func connectWithScopedCLIIdentities(ctx context.Context, advertisedTenant string, legacyOrg int32, connect func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain) error) error {
+func connectWithScopedCLIIdentities(ctx context.Context, advertisedTenant string, legacyOrg int32, connect func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain, alternates []tls.Certificate) error) error {
 	return connectWithScopedCLIPrincipal(ctx, advertisedTenant, legacyOrg, "", connect)
 }
 
 // A mesh dial uses the selected primary context, rather than trying unrelated
 // saved logins in the same tenant as physical discovery historically permits.
-func connectWithScopedCLIPrincipal(ctx context.Context, advertisedTenant string, legacyOrg int32, primary string, connect func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain) error) error {
+func connectWithScopedCLIPrincipal(ctx context.Context, advertisedTenant string, legacyOrg int32, primary string, connect func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain, alternates []tls.Certificate) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -1283,9 +1306,23 @@ func connectWithScopedCLIPrincipal(ctx context.Context, advertisedTenant string,
 		if legacyOrg == 0 && LiteDeviceCAChainResolver != nil {
 			lite = LiteDeviceCAChainResolver(auth)
 		}
-		if err := connect(cert, deviceTrust, lite); err != nil {
+		var alternates []tls.Certificate
+		var leafErr error
+		if legacyOrg == 0 && LiteLeafResolver != nil {
+			var leaf tls.Certificate
+			if leaf, leafErr = liteLeafCertificate(ctx, auth); leafErr == nil && len(leaf.Certificate) > 0 {
+				alternates = []tls.Certificate{leaf}
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		if err := connect(cert, deviceTrust, lite, alternates); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if leafErr != nil {
+				err = fmt.Errorf("%w (Lite operator certificate unavailable: %v)", err, leafErr)
 			}
 			connectErrs = append(connectErrs, fmt.Errorf("context %q: %w", name, err))
 			continue
