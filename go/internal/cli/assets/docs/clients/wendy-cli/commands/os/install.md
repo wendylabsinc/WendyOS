@@ -9,6 +9,7 @@ The command presents a device picker with Linux, Mac, and Microcontrollers tabs.
 - **Jetson Orin Nano / AGX Orin** -> download a recovery flashpack -> verify the module/carrier -> update QSPI and NVMe/eMMC together
 - **Raspberry Pi and Orange Pi targets** -> download OS image -> write to SD/NVMe -> write config partition
 - **Jetson AGX Thor** -> download flashpack -> boot over USB recovery -> flash QSPI and internal NVMe
+- **ESP32 chip and board** → download published Wendy Lite firmware → flash over serial
 - **ESP32 platform** (`--device-type esp32`) → download the Wendy Lite sources → answer the build questions → build with ESP-IDF → flash over serial
 
 ```sh

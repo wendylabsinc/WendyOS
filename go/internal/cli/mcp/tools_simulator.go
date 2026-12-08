@@ -129,7 +129,7 @@ func (s *mcpServer) registerSimulatorTools(srv *server.MCPServer) {
 	create := []mcpgo.ToolOption{
 		mcpgo.WithDescription("Create a stopped local simulator from a published or local image. Downloads may take several minutes. Use simulator_start to boot and verify it. wendy-lite runs WASM firmware; wendy-lite-native runs native ESP-IDF firmware with OTA slots. Both use ESP32-C6 with esp-emu. Set from_source to build Wendy Lite on this computer: this needs EIM and git, and a first build installs ESP-IDF and takes many minutes. image must be a merged flash binary."),
 		mcpgo.WithString("name", mcpgo.Required(), mcpgo.Description("1–32 lowercase letters, digits or dashes; starts and ends with a letter or digit")),
-		mcpgo.WithBoolean("from_source", mcpgo.DefaultBool(false), mcpgo.Description("Build a Wendy Lite simulator from source")),
+		mcpgo.WithBoolean("from_source", mcpgo.Description("Build a Wendy Lite simulator from source")),
 		mcpgo.WithString("profile", mcpgo.Enum("generic", "go2", "g1", "so101", "rosmaster-r2", "wendy-lite", "wendy-lite-native"), mcpgo.DefaultString("generic")),
 		mcpgo.WithString("image", mcpgo.Description("Local raw, ZIP, gzip or zstd image path; mutually exclusive with version")),
 		mcpgo.WithString("version", mcpgo.Description("Published version; omitted downloads latest stable. With from_source, selects a Wendy Lite tag, branch or commit")),

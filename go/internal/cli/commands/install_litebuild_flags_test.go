@@ -98,6 +98,8 @@ func TestInstallBuildAttrUsageErrors(t *testing.T) {
 		{"--device-type", "esp32", "--no-wifi", "--drive", "/dev/wendy-test-missing"},
 		{"--device-type", "esp32", "--no-wifi", "--driver", "x", "--device-name", "lab-esp"},
 		{"--device-type", "esp32", "--no-wifi", "--json"},
+		{"--device-type", "esp32", "--no-wifi", "--force", "--yes-overwrite-internal"},
+		{"--device-type", "esp32", "--no-wifi", "--force", "--no-bmap"},
 	} {
 		if err := runInstallCmd(args...); err == nil || !IsUsageError(err) {
 			t.Errorf("%v: %v; want a usage error", args, err)

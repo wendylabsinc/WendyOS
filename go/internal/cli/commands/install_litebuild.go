@@ -145,7 +145,7 @@ func parseBuildAttrs(items []string) (map[string]string, error) {
 
 // liteBuildIgnoredFlags are the install flags that the Wendy Lite build
 // does not use: it builds the firmware and flashes it over USB.
-var liteBuildIgnoredFlags = []string{"pr", "driver", "binary", "drive", "storage", "rootfs-only"}
+var liteBuildIgnoredFlags = []string{"pr", "driver", "binary", "drive", "storage", "rootfs-only", "no-bmap", "yes-overwrite-internal"}
 
 // checkLiteBuildFlags refuses, before anything is fetched, --build-attr
 // for an install that is not the Wendy Lite build, and positional
@@ -244,8 +244,8 @@ func liteBuildPickerItem() tui.PickerItem {
 		Name:        "ESP32 platform",
 		Description: "Build Wendy Lite for your board and flash it",
 		Section:     "Wendy Lite",
-		// Before the "1_lite_<target>" entries: first in its tab.
-		SortKey: "1_lite_0_build",
+		// Published chip targets come first when available.
+		SortKey: "1_lite_zz_build",
 		Value:   liteBuildValue,
 	}
 }
@@ -548,9 +548,7 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (*liteFirmware, 
 			return nil, err
 		}
 	}
-	// The images are in memory: another build can use the cache now, during
-	// the flash for example.
-	release()
+	// Returning releases the cache lock before the caller provisions or flashes.
 	return fw, nil
 }
 

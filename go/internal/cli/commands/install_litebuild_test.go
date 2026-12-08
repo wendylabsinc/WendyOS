@@ -21,9 +21,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 )
 
-// TestInstallPickerLiteBuildFirst checks that the configurator entry is the
-// first entry of the Microcontrollers tab, before the catalog targets.
-func TestInstallPickerLiteBuildFirst(t *testing.T) {
+func TestInstallPickerPrefersPublishedFirmware(t *testing.T) {
 	items := []tui.PickerItem{
 		{Name: "Raspberry Pi 5", Section: "WendyOS", SortKey: "0_wendyos_raspberry pi 5", Value: "raspberry-pi-5"},
 		// The SortKey of runOSInstall's target entries.
@@ -37,13 +35,13 @@ func TestInstallPickerLiteBuildFirst(t *testing.T) {
 	}
 	view := m.View()
 	entry, target := strings.Index(view, "ESP32 platform"), strings.Index(view, "ESP32-C5")
-	if entry < 0 || target < 0 || entry > target {
-		t.Fatalf("the ESP32 platform entry is not first in the tab:\n%s", view)
+	if entry < 0 || target < 0 || entry < target {
+		t.Fatalf("the published chip is not first in the tab:\n%s", view)
 	}
 	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	m = updated.(tabbedPickerModel)
-	if m.selected == nil || m.selected.Value != liteBuildValue {
-		t.Fatalf("selection = %+v, want %q", m.selected, liteBuildValue)
+	if m.selected == nil || m.selected.Value != "wlite_target_esp32c5" {
+		t.Fatalf("selection = %+v, want %q", m.selected, "wlite_target_esp32c5")
 	}
 }
 
