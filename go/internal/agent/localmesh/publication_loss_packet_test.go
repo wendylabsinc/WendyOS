@@ -281,6 +281,14 @@ func TestPublicationLossDiamondRecoversWithCurrentLeaf(t *testing.T) {
 	started, lost := lossAt[current]
 	elapsed := alternateAt[current].Sub(started)
 	pw, aw, drops := primaryWants[current], alternateWants[current], dataDrops
+	// A superseded manifest may be asked of the primary twice: once the
+	// alternate reports it unavailable, the alternate drops out as supplier and
+	// the timed-out primary is the only one left (netgossip/gossip.go:510).
+	for id := range lossAt {
+		if id != current && (primaryWants[id] > 2 || alternateWants[id] > 1) {
+			t.Errorf("superseded manifest %x claimed repeatedly: primary wants=%d alternate wants=%d", id, primaryWants[id], alternateWants[id])
+		}
+	}
 	mu.Unlock()
 	if !lost || aw != 1 || pw != 1 || drops == 0 || elapsed < netgossip.IdleTimeout-time.Second || elapsed > netgossip.IdleTimeout+10*time.Second {
 		t.Fatalf("unbounded/shared claim ownership: lost=%v primary wants=%d alternate wants=%d drops=%d alternate delay=%v", lost, pw, aw, drops, elapsed)
