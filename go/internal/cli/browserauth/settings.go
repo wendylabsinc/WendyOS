@@ -29,18 +29,40 @@ func (s *Session) settings() Settings {
 }
 
 func (c Settings) Validate() error {
-	for _, raw := range []string{c.AuthBase, c.IdentityResource, c.IdentityEndpoint, c.CloudResource, c.RelayIssuer} {
-		u, err := url.Parse(raw)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
-			return fmt.Errorf("Cloud login services require explicit HTTPS URLs")
+	if err := explicitHTTPS(c.RelayIssuer); err != nil {
+		return err
+	}
+	if err := c.validateIdentity(); err != nil {
+		return err
+	}
+	relay, _ := url.Parse(c.RelayIssuer)
+	host, port, err := net.SplitHostPort(c.CloudGRPC)
+	if relay.Path != "" || err != nil || host == "" || port != "443" || strings.ContainsAny(c.CloudGRPC, "/?#@") {
+		return fmt.Errorf("invalid Cloud login client or service authority")
+	}
+	return nil
+}
+
+// validateIdentity checks the issuer, PKI and token audience: everything a
+// token or certificate renewal contacts. It leaves out the Cloud address.
+func (c Settings) validateIdentity() error {
+	for _, raw := range []string{c.AuthBase, c.IdentityResource, c.IdentityEndpoint, c.CloudResource} {
+		if err := explicitHTTPS(raw); err != nil {
+			return err
 		}
 	}
 	auth, _ := url.Parse(c.AuthBase)
-	relay, _ := url.Parse(c.RelayIssuer)
 	identity, _ := url.Parse(c.IdentityEndpoint)
-	host, port, err := net.SplitHostPort(c.CloudGRPC)
-	if c.ClientID == "" || auth.Path != "" || relay.Path != "" || identity.Path != "/v1/identity/certificate" || err != nil || host == "" || port != "443" || strings.ContainsAny(c.CloudGRPC, "/?#@") {
+	if c.ClientID == "" || auth.Path != "" || identity.Path != "/v1/identity/certificate" {
 		return fmt.Errorf("invalid Cloud login client or service authority")
+	}
+	return nil
+}
+
+func explicitHTTPS(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+		return fmt.Errorf("Cloud login services require explicit HTTPS URLs")
 	}
 	return nil
 }

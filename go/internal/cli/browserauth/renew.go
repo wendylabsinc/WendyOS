@@ -3,6 +3,7 @@ package browserauth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -25,9 +26,17 @@ func RenewExported(ctx context.Context, a *config.AuthConfig, leafDue bool, pers
 	if err != nil {
 		return err
 	}
-	settings := Settings{AuthBase: u.Scheme + "://" + u.Host, ClientID: a.OAuthClientID, IdentityResource: a.PKIResource, IdentityEndpoint: a.PKIEndpoint, CloudResource: a.OAuthResource, CloudGRPC: a.CloudGRPC}
-	settings.RelayIssuer = "https://" + strings.TrimSuffix(a.CloudGRPC, ":443")
-	if err = settings.Validate(); err != nil {
+	// Logins saved before the PKI fields existed get the same defaults as the
+	// CLI. Renewal never contacts Cloud, so its address is not checked here.
+	pkiResource, pkiEndpoint := a.PKIResource, a.PKIEndpoint
+	if pkiResource == "" {
+		pkiResource = IdentityResource
+	}
+	if pkiEndpoint == "" {
+		pkiEndpoint = IdentityEndpoint
+	}
+	settings := Settings{AuthBase: u.Scheme + "://" + u.Host, ClientID: a.OAuthClientID, IdentityResource: pkiResource, IdentityEndpoint: pkiEndpoint, CloudResource: a.OAuthResource}
+	if err = settings.validateIdentity(); err != nil {
 		return err
 	}
 	c := a.Certificates[0]
@@ -49,7 +58,7 @@ func RenewExported(ctx context.Context, a *config.AuthConfig, leafDue bool, pers
 		return t, claims, err
 	}
 	if leafDue {
-		t, claims, err := refresh(a.PKIResource)
+		t, claims, err := refresh(pkiResource)
 		if err != nil {
 			return err
 		}
@@ -57,7 +66,7 @@ func RenewExported(ctx context.Context, a *config.AuthConfig, leafDue bool, pers
 		if subject == "" {
 			return errors.New("PKI token has no subject")
 		}
-		leaf, err := requestPKIIdentityCertificate(ctx, s.Client, a.PKIEndpoint, private, key, t.Access, c.TenantUUID(), subject)
+		leaf, err := requestPKIIdentityCertificate(ctx, s.Client, pkiEndpoint, private, key, t.Access, c.TenantUUID(), subject)
 		if err != nil {
 			return err
 		}
@@ -69,9 +78,14 @@ func RenewExported(ctx context.Context, a *config.AuthConfig, leafDue bool, pers
 			return err
 		}
 	}
-	t, _, err := refresh(a.OAuthResource)
+	t, claims, err := refresh(a.OAuthResource)
 	if err != nil {
 		return err
+	}
+	subject, _ := claims["sub"].(string)
+	tenant, _ := claims["tenant_uuid"].(string)
+	if subject == "" || fmt.Sprintf("spiffe://wendy.sh/tenant/%s/operator/%s", tenant, subject) != c.PrincipalURI {
+		return errors.New("refreshed Cloud token names a different operator")
 	}
 	a.APIKey = t.Access
 	a.OAuthExpiresAt = time.Now().Add(time.Duration(t.Expires) * time.Second).UTC().Format(time.RFC3339)

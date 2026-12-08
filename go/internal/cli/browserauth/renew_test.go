@@ -37,3 +37,37 @@ func TestRenewExportedPersistsEverySpentHandle(t *testing.T) {
 		t.Fatal("could not renew the persisted session", err)
 	}
 }
+
+func TestRenewExportedAcceptsAnyCloudPortAndOlderLogins(t *testing.T) {
+	s, _ := setup(t, nil)
+	if _, err := s.Complete(t.Context(), "valid-code", s.state, testIssuer); err != nil {
+		t.Fatal(err)
+	}
+	transport := http.DefaultTransport
+	http.DefaultTransport = renewalTransport{s.Client.Do}
+	t.Cleanup(func() { http.DefaultTransport = transport })
+	cfg := s.settings()
+	// No PKI fields, as saved by older logins, and a Cloud address on another port.
+	a := config.AuthConfig{OAuthIssuer: testIssuer, OAuthClientID: cfg.ClientID, OAuthResource: cfg.CloudResource, CloudGRPC: "cloud.example.test:8443", DPoPPrivateKey: s.privatePEM, Certificates: []config.CertificateInfo{s.certificate}, RefreshToken: s.tokens.Refresh, APIKey: s.tokens.Access}
+	if err := RenewExported(t.Context(), &a, true, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRenewExportedRejectsAnotherOperatorsCloudToken(t *testing.T) {
+	subject := "operator-test"
+	s, _ := setup(t, func(claims map[string]any) { claims["sub"] = subject })
+	if _, err := s.Complete(t.Context(), "valid-code", s.state, testIssuer); err != nil {
+		t.Fatal(err)
+	}
+	transport := http.DefaultTransport
+	http.DefaultTransport = renewalTransport{s.Client.Do}
+	t.Cleanup(func() { http.DefaultTransport = transport })
+	cfg := s.settings()
+	a := config.AuthConfig{OAuthIssuer: testIssuer, OAuthClientID: cfg.ClientID, OAuthResource: cfg.CloudResource, CloudGRPC: cfg.CloudGRPC, PKIEndpoint: cfg.IdentityEndpoint, PKIResource: cfg.IdentityResource, DPoPPrivateKey: s.privatePEM, Certificates: []config.CertificateInfo{s.certificate}, RefreshToken: s.tokens.Refresh, APIKey: s.tokens.Access}
+	previous := a.APIKey
+	subject = "another-operator"
+	if err := RenewExported(t.Context(), &a, false, func() error { return nil }); err == nil || a.APIKey != previous {
+		t.Fatal("installed a Cloud token for a different operator", err)
+	}
+}
