@@ -318,7 +318,7 @@ Run `wendy project` for a guided editor, or use `wendy project add`, `edit`, and
 
 ### `network`
 
-Use `virtual` for private WendyOS app networking. The app can resolve Wendy names and reach published peer ports. For outbound internet and upstream DNS, add `"internet": true`.
+Use `virtual` to give the app an isolated network. Set `"internet": true` when the app needs outbound internet and upstream DNS.
 
 ```json
 { "type": "network", "mode": "virtual" }
@@ -326,7 +326,7 @@ Use `virtual` for private WendyOS app networking. The app can resolve Wendy name
 
 | `mode` | Description |
 |--------|-------------|
-| `"virtual"` | Private app networking. Wendy names and declared peer ports work independently of internet access. Set `"internet": true` for an IPv4 default route and upstream DNS. The default is `false`. |
+| `"virtual"` | Isolated app network. Set `"internet": true` for an IPv4 default route and upstream DNS. The default is `false`. |
 | *(omitted)* | **Currently the same as `"host"`** — shares the host network stack, so every port the app binds is reachable on the device's real interfaces (LAN/internet). This implicit default is **deprecated**: see the note below. |
 | `"host"` | Shares the host network stack (visibility: bind host ports, see interfaces). Does **not** grant the ability to reconfigure host networking. |
 | `"host-admin"` | Host networking **plus** `CAP_NET_ADMIN` — allows reconfiguring interfaces, routes, and netfilter. Only request this if your app genuinely manages the network; it is a high-privilege capability. |
@@ -338,7 +338,9 @@ Use `virtual` for private WendyOS app networking. The app can resolve Wendy name
 
 Set `"mode": "host"` explicitly if your app needs host networking. Virtual mode works for single-service apps without an `isolation` setting. Isolated services on the same bridge can choose different internet policies. Services sharing a network namespace declare a common virtual entitlement at app level.
 
-A virtual service defaults to the Wendy service route `10.99.0.0/16`. An explicit `serviceCIDR` must be a private IPv4 subnet. The gateway refuses external DNS queries when internet access is off. This includes private zones served by the device’s upstream resolver. For Compose projects, declare virtual networking and the ports to publish to peers in the companion `wendy.json`.
+With the current agent, an app on a virtual network can resolve Wendy names and connect to published peer ports with either value of `internet`. Declare `ports` to accept incoming Wendy Net connections.
+
+The default Wendy service route is `10.99.0.0/16`. An explicit `serviceCIDR` must be a private IPv4 subnet. The gateway refuses external DNS queries when internet access is off. This includes private zones served by the device’s upstream resolver. For Compose projects, declare virtual networking and the ports to publish to peers in the companion `wendy.json`.
 
 Virtual mode requires a CLI and a target agent that support it. If the target agent is too old, `wendy run` prints the device-specific update command before building. On a capable agent, it prints the replacement for each legacy mode in use.
 
@@ -361,8 +363,8 @@ mapping and use service types ending in `._udp`.
 
 #### mDNS service discovery
 
-With virtual networking, apps advertise their container IPv4 address and
-container port using ordinary DNS-SD. Wendy projects the record with a local
+To advertise a service on Wendy Net, the app announces its container IPv4
+address and container port using ordinary DNS-SD. Wendy projects the record with a local
 mesh service address and the mapped host port. Clients must use that resolved
 endpoint. Apps with their own mDNS sockets need no UDP 5353 mapping or `avahi`
 entitlement. Apps using Avahi's D-Bus API can add the private `avahi` entitlement.

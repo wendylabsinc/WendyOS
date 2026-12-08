@@ -46,7 +46,7 @@ include `camera`, `audio`, `gpu`, `npu`, `network`, `persist`, `i2c`, `gpio`, `s
 for `persist`. The picker explains the remaining capabilities. Deprecated
 `video` entries remain editable, but new projects should use `camera`.
 
-Use `wendy project add network --mode virtual` for Wendy Net access. Add `--internet true` for outbound internet and upstream DNS, or use `--mode host` for host networking. Omitting `--mode` when adding a network entry still selects legacy `bridge`. See the [network reference](/docs/reference/app-configuration#network) for migration guidance.
+Use `wendy project add network --mode virtual` to give the app an isolated network. Add `--internet true` for outbound internet and upstream DNS, or use `--mode host` for host networking. Omitting `--mode` when adding a network entry still selects legacy `bridge`. See the [network reference](/docs/reference/app-configuration#network) for migration guidance.
 
 ROS 2 `--scope` sets who can see the app's topics: `app`, `device` (the default),
 `peripherals`, or `network`. `device` and `peripherals` need the host network, so

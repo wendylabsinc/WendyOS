@@ -27,8 +27,8 @@ The whole point is one entitlement on the `node` service in
 }
 ```
 
-Virtual networking lets the container reach Wendy Net peers. The `serviceCIDR`
-shown here is the default route. The port mapping lets peers reach this node’s
+The app reaches Wendy Net peers over the default service route, `10.99.0.0/16`.
+The port mapping lets peers reach this node’s
 server on TCP port 8080. The app leaves outbound internet and public DNS disabled.
 
 `client/app.py` then serves `hello from <name>` on 8080 and polls every peer in

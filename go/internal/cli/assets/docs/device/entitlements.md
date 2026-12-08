@@ -114,9 +114,10 @@ still accepted.
 
 ## Network
 
-Use `virtual` for private Wendy Net access. The app can resolve Wendy names
-and reach published peer ports. Add `"internet": true` for outbound internet
-connections and upstream DNS. Both are off by default.
+Use `virtual` to give the app an isolated network. Add `"internet": true` for
+outbound internet connections and upstream DNS. Both are off by default.
+With the current agent, the app can also resolve Wendy names and connect to
+published ports on Wendy Net peers.
 
 ```json
 { "type": "network", "mode": "virtual" }

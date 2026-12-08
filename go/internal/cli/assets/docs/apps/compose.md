@@ -194,7 +194,7 @@ Hook commands may reference `${WENDY_HOSTNAME}` (the device host), `${WENDY_APP_
 
 For a compose file with more than one service, `WENDY_APP_ID` is the project directory name and `WENDY_SERVICE_NAME` is the service name. A **single-service** compose project without a companion `wendy.json` uses `<project>-<service>` as `WENDY_APP_ID` (for example, `myproj-web`) and leaves `WENDY_SERVICE_NAME` empty. When a companion file is present, its `appId` is used and grouped naming applies even when there is only one service.
 
-> Readiness probes and browser URLs dial the device host. Use `network_mode: host` for browser-reachable HTTP. Virtual port mappings are for Wendy peers.
+> Readiness probes and browser URLs dial the device host. Use `network_mode: host` for browser-reachable HTTP. The current agent publishes virtual port mappings to Wendy Net peers.
 
 ## Flags
 

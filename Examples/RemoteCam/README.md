@@ -28,7 +28,7 @@ service in [`wendy.json`](./wendy.json):
 ```
 
 - `camera` grants access to the host's V4L2 device (`/dev/video*`).
-- `mode: "virtual"` lets the app reach Wendy Net peers. The port mapping lets
+- `mode: "virtual"` gives the app an isolated network. The port mapping lets
   peers reach `camserver` on TCP port 9090. The app uses the default service
   route and leaves outbound internet access disabled.
 - `isolation: "isolated"` gives `camserver` its own network namespace.
