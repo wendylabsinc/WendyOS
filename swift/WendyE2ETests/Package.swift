@@ -14,6 +14,7 @@ let package = Package(
     ],
     products: [
         .library(name: "WendyE2ETesting", targets: ["WendyE2ETesting"]),
+        .executable(name: "wendy-e2e-process", targets: ["WendyE2EProcess"]),
         .executable(name: "swift-e2e-testing", targets: ["SwiftE2ETestingCLI"]),
     ],
     dependencies: [
@@ -25,10 +26,20 @@ let package = Package(
         .target(
             name: "WendyE2ETesting",
             dependencies: [
+                .target(name: "CWendyProcess", condition: .when(platforms: [.linux, .macOS])),
                 .product(name: "Subprocess", package: "swift-subprocess"),
                 .product(name: "SystemPackage", package: "swift-system"),
             ],
             path: "Sources/WendyE2ETesting",
+            swiftSettings: swiftSettings
+        ),
+        .target(name: "CWendyProcess"),
+        .executableTarget(
+            name: "WendyE2EProcess",
+            dependencies: [
+                "WendyE2ETesting",
+                .target(name: "CWendyProcess", condition: .when(platforms: [.linux, .macOS])),
+            ],
             swiftSettings: swiftSettings
         ),
         .executableTarget(
@@ -36,6 +47,8 @@ let package = Package(
             dependencies: [
                 "WendyE2ETesting",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
+                .product(name: "Subprocess", package: "swift-subprocess"),
+                .product(name: "SystemPackage", package: "swift-system"),
             ],
             path: "Sources/SwiftE2ETestingCLI",
             swiftSettings: swiftSettings
@@ -49,7 +62,7 @@ let package = Package(
         ),
         .testTarget(
             name: "SwiftE2ETestingCLITests",
-            dependencies: ["SwiftE2ETestingCLI"],
+            dependencies: ["SwiftE2ETestingCLI", "WendyE2ETests"],
             path: "Tests/SwiftE2ETestingCLITests",
             swiftSettings: swiftSettings
         ),
