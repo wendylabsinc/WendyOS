@@ -5,7 +5,6 @@ package deviceclient
 
 import (
 	"context"
-
 	"errors"
 	"fmt"
 	"net"
@@ -85,6 +84,11 @@ func (c *Client) DialPort(ctx context.Context, asset string, port uint32) (net.C
 // Agent returns an mTLS gRPC connection pinned to the enrollment identity
 // returned by authenticated Cloud inventory. The caller closes the connection.
 func (c *Client) Agent(ctx context.Context, asset string) (*grpc.ClientConn, error) {
+	return c.AgentPort(ctx, asset, 50052)
+}
+
+// AgentPort opens an authenticated agent on its configured service port.
+func (c *Client) AgentPort(ctx context.Context, asset string, port uint32) (*grpc.ClientConn, error) {
 	record, err := cloudpb.NewAssetServiceClient(c.cloud).GetAsset(ctx, &cloudpb.GetAssetRequest{Id: asset})
 	if err != nil {
 		return nil, fmt.Errorf("get cloud asset: %w", err)
@@ -93,7 +97,7 @@ func (c *Client) Agent(ctx context.Context, asset string) (*grpc.ClientConn, err
 	if err != nil {
 		return nil, err
 	}
-	agent, err := grpcclient.ConnectWithTLSExpecting(ctx, "passthrough:///cloud-device", &c.certificate, nil, identity, clouddefaults.TunnelDialer(func(dialCtx context.Context) (net.Conn, error) { return c.DialPort(dialCtx, asset, 50052) }))
+	agent, err := grpcclient.ConnectWithTLSExpecting(ctx, "passthrough:///cloud-device", &c.certificate, nil, identity, clouddefaults.TunnelDialer(func(dialCtx context.Context) (net.Conn, error) { return c.DialPort(dialCtx, asset, port) }))
 	if err != nil {
 		return nil, err
 	}

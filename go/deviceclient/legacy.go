@@ -50,12 +50,17 @@ func (l *Legacy) DialPort(ctx context.Context, asset string, port uint32) (net.C
 	return clouddefaults.OpenBrokerTunnel(authCtx, l.broker, int32(id), port)
 }
 func (l *Legacy) Agent(ctx context.Context, asset string) (*grpc.ClientConn, error) {
+	return l.AgentPort(ctx, asset, 50052)
+}
+
+// AgentPort opens an authenticated agent on its configured service port.
+func (l *Legacy) AgentPort(ctx context.Context, asset string, port uint32) (*grpc.ClientConn, error) {
 	cert := l.auth.Certificates[0]
 	identity, err := certs.ParseIdentityURN(fmt.Sprintf("urn:wendy:org:%d:asset:%s", cert.OrganizationID, asset))
 	if err != nil {
 		return nil, err
 	}
-	conn, err := grpcclient.ConnectWithTLSExpecting(ctx, "passthrough:///cloud-device", &cert, nil, &identity, clouddefaults.TunnelDialer(func(c context.Context) (net.Conn, error) { return l.DialPort(c, asset, 50052) }))
+	conn, err := grpcclient.ConnectWithTLSExpecting(ctx, "passthrough:///cloud-device", &cert, nil, &identity, clouddefaults.TunnelDialer(func(c context.Context) (net.Conn, error) { return l.DialPort(c, asset, port) }))
 	if err != nil {
 		return nil, err
 	}
