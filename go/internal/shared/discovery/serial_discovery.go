@@ -101,6 +101,20 @@ func readSerialIdentity(client serialIdentityReader) (*liteclient.DeviceIdentity
 	return identity, nil
 }
 
+// VerifySelectedSerialIdentity checks a physical fallback against a picker
+// row that was joined to a signed mesh identity. Missing enrollment status
+// cannot establish that the board belongs to the selected tenant.
+func VerifySelectedSerialIdentity(client serialIdentityReader, hardware, enrolled, tenant string) error {
+	id, err := readSerialIdentity(client)
+	if err != nil {
+		return fmt.Errorf("reading the selected USB board identity: %w", err)
+	}
+	if id == nil || hardware == "" || enrolled == "" || tenant == "" || id.ID != hardware || id.EnrolledDeviceID != enrolled || id.TenantID != tenant {
+		return errors.New("the USB board identity does not match the selected mesh device; rediscover the board")
+	}
+	return nil
+}
+
 // probeWatchdog bounds how long the scan loop waits on a single port's
 // probeIdentityFn call before giving up on it and reporting the port as
 // unresponsive anyway (WDY-2319). probeIdentityFn's own internal budgets

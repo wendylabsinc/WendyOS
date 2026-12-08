@@ -195,6 +195,8 @@ func (l *directLink) sendKeepAlive(last int64) error {
 	return nil
 }
 
+var errFrameReadTimeout = errors.New("read timeout")
+
 // serialHandshakePort is the narrow slice of serial.Port used by the console
 // mode handshake. Keeping it narrow makes the boot-log interleaving behavior
 // deterministic to test without a physical serial device.
@@ -355,7 +357,7 @@ func serialHandshake(port serialHandshakePort) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("serial handshake: sentinel not received within %s", handshakeBudget)
+	return fmt.Errorf("%w: serial handshake sentinel not received within %s", ErrNoHandshakeResponse, handshakeBudget)
 }
 
 func (l *directLink) send(req *wendypb.WendyComMessage) error {
@@ -444,7 +446,7 @@ func remainingReadTime(deadline time.Time) (time.Duration, error) {
 	}
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
-		return 0, fmt.Errorf("read timeout")
+		return 0, errFrameReadTimeout
 	}
 	return remaining, nil
 }
@@ -623,7 +625,7 @@ func (l *directLink) readFull(buf []byte, timeout time.Duration) error {
 		if !deadline.IsZero() {
 			remaining := time.Until(deadline)
 			if remaining <= 0 {
-				return fmt.Errorf("read timeout")
+				return errFrameReadTimeout
 			}
 			perRead = remaining
 		}
@@ -635,7 +637,7 @@ func (l *directLink) readFull(buf []byte, timeout time.Duration) error {
 			return err
 		}
 		if n == 0 {
-			return fmt.Errorf("read timeout")
+			return errFrameReadTimeout
 		}
 		buf = buf[n:]
 	}

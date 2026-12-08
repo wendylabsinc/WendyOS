@@ -13,6 +13,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,8 +23,25 @@ import (
 
 type Board struct {
 	Port, ID string
-	instance os.FileInfo
+	instance portInstance
 }
+type portInstance struct {
+	node     os.FileInfo
+	com      bool
+	deviceID string
+	arrival  uint64
+}
+
+func (p portInstance) matches(current portInstance) bool {
+	if p.com || current.com {
+		return p.com && current.com && p.deviceID != "" && p.deviceID == current.deviceID && p.arrival != 0 && p.arrival == current.arrival
+	}
+	if p.node == nil || current.node == nil {
+		return p.node == nil && current.node == nil
+	}
+	return os.SameFile(p.node, current.node)
+}
+
 type usbPort struct{ Name, VID, SerialNumber string }
 
 // Resolve uses the USB descriptor across tty renumbering. Ambiguous or absent
@@ -35,24 +53,22 @@ func Resolve(path string) Board {
 	} else if p, err := filepath.EvalSymlinks(path); err == nil {
 		canonical = p
 	}
-	instance, _ := os.Stat(canonical)
-	b := Board{Port: canonical, ID: "port:" + canonical, instance: instance}
-	ports, err := usbPorts()
-	if err != nil {
-		return b
-	}
+	b := Board{Port: canonical, ID: "port:" + canonical}
+	ports, _ := usbPorts()
 	for _, p := range ports {
 		if p.Name != canonical || p.SerialNumber == "" {
 			continue
 		}
-		for _, other := range ports {
-			if other.Name != p.Name && strings.EqualFold(other.VID, p.VID) && other.SerialNumber == p.SerialNumber {
-				return b
-			}
+		duplicate := slices.ContainsFunc(ports, func(other usbPort) bool {
+			return other.Name != p.Name && strings.EqualFold(other.VID, p.VID) && other.SerialNumber == p.SerialNumber
+		})
+		if !duplicate {
+			b.ID = "usb:" + strings.ToLower(p.VID) + ":" + p.SerialNumber
+			return b
 		}
-		b.ID = "usb:" + strings.ToLower(p.VID) + ":" + p.SerialNumber
 		break
 	}
+	b.instance, _ = readPortInstance(canonical)
 	return b
 }
 
@@ -66,22 +82,19 @@ func (b Board) MatchesPort(path string) bool {
 	if strings.HasPrefix(b.ID, "usb:") {
 		return true
 	}
-	if b.instance == nil || current.instance == nil {
-		return b.instance == nil && current.instance == nil
-	}
-	return os.SameFile(b.instance, current.instance)
+	return b.instance.matches(current.instance)
 }
 
 // CurrentPort follows only the selected USB serial number. If the OS exposes
 // no unique identity, the original explicitly selected device path is required.
 func (b Board) CurrentPort() (string, error) {
 	if !strings.HasPrefix(b.ID, "usb:") {
-		if b.instance != nil {
-			current, err := os.Stat(b.Port)
+		if b.instance.node != nil || b.instance.com {
+			current, err := readPortInstance(b.Port)
 			if err != nil {
 				return "", err
 			}
-			if !os.SameFile(b.instance, current) {
+			if !b.instance.matches(current) {
 				return "", errors.New("selected USB device was replaced")
 			}
 		}
@@ -149,11 +162,9 @@ func locate(path string) (*Lease, error) {
 		// Darwin's sockaddr_un fits 103 pathname bytes plus the terminator.
 		// Keep the gate in the user's home, even when the socket needs a
 		// shorter location shared by independent invocations of the CLI.
-		privateSocketDir = unixSocketDirectory(private, name, os.Geteuid())
-		if privateSocketDir != private {
-			if err := ensurePrivateDirectory(privateSocketDir); err != nil {
-				return nil, err
-			}
+		privateSocketDir, err = unixSocketDirectory(private, name)
+		if err != nil {
+			return nil, err
 		}
 	}
 	var futureSharedGate string
@@ -194,13 +205,69 @@ func ensurePrivateDirectory(path string) error {
 	return useripc.ValidateDirectory(path)
 }
 
-func unixSocketDirectory(private, name string, uid int) string {
+func unixSocketDirectory(private, name string) (string, error) {
 	if len(filepath.Join(private, name+".sock")) <= 103 {
-		return private
+		return private, nil
 	}
-	// A fixed sticky parent works across login environments. Reject an
-	// existing directory unless it is private and owned by this uid.
-	return filepath.Join("/tmp", fmt.Sprintf("wendy-lite-usb-%d", uid))
+	uid := os.Geteuid()
+	parent := "/tmp"
+	if runtime.GOOS == "linux" {
+		runtimeDir := filepath.Join("/run/user", fmt.Sprint(uid))
+		if privateSocketDirectoryExists(runtimeDir) {
+			parent = runtimeDir
+		}
+	}
+	legacy := filepath.Join("/tmp", fmt.Sprintf("wendy-lite-usb-%d", uid))
+	return shortSocketDirectory(private, parent, legacy)
+}
+
+func shortSocketDirectory(private, parent, legacy string) (string, error) {
+	// Long homes still keep the rendezvous record and its lock in the
+	// account-owned directory. A tmp cleaner may remove the referenced
+	// directory between logins, so validate it on every lookup.
+	record := filepath.Join(private, "socket-directory")
+	if dir, err := os.Readlink(record); err == nil && privateSocketDirectoryExists(dir) {
+		return dir, nil
+	}
+	lock, err := os.OpenFile(record+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
+	if err := flock.Lock(lock); err != nil {
+		return "", err
+	}
+	if dir, err := os.Readlink(record); err == nil {
+		if privateSocketDirectoryExists(dir) {
+			return dir, nil
+		}
+		if err := os.Remove(record); err != nil {
+			return "", err
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	// Preserve a live older broker when upgrading. Never create or require
+	// the predictable legacy name in the shared temporary directory.
+	dir := legacy
+	if !privateSocketDirectoryExists(legacy) {
+		dir, err = os.MkdirTemp(parent, "wendy-lite-usb-")
+		if err != nil {
+			return "", err
+		}
+	}
+	if err := os.Symlink(dir, record); err != nil {
+		if dir != legacy {
+			os.Remove(dir)
+		}
+		return "", err
+	}
+	return dir, nil
+}
+
+func privateSocketDirectoryExists(dir string) bool {
+	info, err := os.Lstat(dir)
+	return err == nil && info.IsDir() && useripc.ValidateDirectory(dir) == nil
 }
 
 // ProbeChange returns an observation that survives releasing this lease. A
@@ -273,9 +340,38 @@ func (l *Lease) NotifyBoardChanged() error {
 	return nil
 }
 
+// A queued foreground lease can predate the first system Agent. Recheck the
+// root-owned directory under the host reservation before taking file locks so
+// the succeeding command can request the active owner's management or release.
+func (l *Lease) refreshPublishedGate() error {
+	if l.futureSharedGate == "" {
+		return nil
+	}
+	name := l.Board.gateName()
+	dir, published, err := systemDirectory(l.Board.Port, name)
+	if err != nil || !published {
+		return err
+	}
+	gate, err := os.OpenFile(filepath.Join(dir, name+".lock"), os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	l.sharedGate = gate
+	l.futureSharedGate = ""
+	l.system = true
+	l.socket = filepath.Join(dir, name+".sock")
+	return nil
+}
+
 func (l *Lease) tryLock() (bool, error) {
 	host, ok, err := tryHostReservation(l.Board)
 	if !ok || err != nil {
+		return false, err
+	}
+	if err := l.refreshPublishedGate(); err != nil {
+		if host != nil {
+			err = errors.Join(err, host.Close())
+		}
 		return false, err
 	}
 	ok, err = flock.TryLock(l.privateGate)

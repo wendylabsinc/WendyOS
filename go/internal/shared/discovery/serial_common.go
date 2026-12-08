@@ -13,13 +13,14 @@ type SerialPortInfo struct {
 	Transport      SerialTransport
 
 	// Observe OS attachment identity without opening the port.
-	deviceNode os.FileInfo
-	instanceID string
+	deviceNode  os.FileInfo
+	instanceID  string
+	lastArrival uint64 // Windows PnP arrival timestamp for this device instance
 }
 
 // SameAttachment compares the port and the attachment identity exposed by the OS.
 func (p SerialPortInfo) SameAttachment(other SerialPortInfo) bool {
-	if p.Port != other.Port || p.instanceID != other.instanceID {
+	if p.Port != other.Port || p.instanceID != other.instanceID || p.lastArrival != other.lastArrival {
 		return false
 	}
 	if p.deviceNode == nil || other.deviceNode == nil {

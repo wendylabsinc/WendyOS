@@ -81,11 +81,13 @@ func (p meshLitePins) CheckAndUpdate(leaf *x509.Certificate, name string) error 
 	return store.CheckAndUpdate(leaf, name)
 }
 
+var readLiteMeshDirectory = sessionbroker.ReadOperatorDirectory
+
 // A logical picker selection can advertise physical and signed mesh access.
 // Decide before opening a session. Authentication or pin errors after choosing
 // the route are final for this invocation.
 func preferredMeshLite(ctx context.Context, physical models.ExternalDevice) (*models.ExternalDevice, error) {
-	directory, err := sessionbroker.ReadOperatorDirectory(ctx)
+	directory, err := readLiteMeshDirectory(ctx)
 	if errors.Is(err, sessionbroker.ErrUnavailable) {
 		return nil, nil
 	}

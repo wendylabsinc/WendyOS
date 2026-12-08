@@ -196,8 +196,8 @@ func TestSerialHandshakeResendsAfterSwallowedSentinels(t *testing.T) {
 func TestSerialHandshakeBacksOffInsteadOfFlooding(t *testing.T) {
 	shrinkHandshakeTimings(t)
 	port := &noisyHandshakePort{swallow: 1000}
-	if err := serialHandshake(port); err == nil {
-		t.Fatal("serialHandshake() = nil, want a timeout error")
+	if err := serialHandshake(port); !errors.Is(err, ErrNoHandshakeResponse) {
+		t.Fatalf("silent board handshake = %v, want ErrNoHandshakeResponse", err)
 	}
 	if port.modeSwitched {
 		t.Error("handshake switched to WendyCom mode without ever matching a sentinel")

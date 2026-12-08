@@ -227,8 +227,11 @@ saved carrier settings, enable it with `wendy net configure --device <host>
 --lite-usb=true` if the settings omit Lite USB.
 On either host, each board is authenticated independently and
 appears as a `lite-usb` peer. New ports are checked every five seconds. Transient failures retry after
-30 seconds. The host releases an unenrolled board or one whose firmware
-reports that USB mesh is unsupported. It probes again after it observes a
+30 seconds. If a port opens but never answers the WendyCom handshake, the host
+tries once more after 30 seconds to give a booting board time to start. After
+two consecutive unanswered handshakes it stops probing that attachment. It also
+releases an unenrolled board or one whose firmware reports that USB mesh is
+unsupported. It probes again after it observes a
 new attachment, Wendy flashes the board, or USB enrollment completes. On
 a laptop, running `wendy net connect` again also retries these boards.
 

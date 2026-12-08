@@ -3,6 +3,7 @@ package serialsession
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -144,12 +145,23 @@ func TestLongUnixHomeCanPublishManagementSocket(t *testing.T) {
 	}
 	private := filepath.Join(t.TempDir(), strings.Repeat("h", 80), ".wendy-usb")
 	name := strings.Repeat("a", 24)
-	dir := unixSocketDirectory(private, name, os.Geteuid())
-	if dir == private || unixSocketDirectory("/short", name, os.Geteuid()) != "/short" {
+	if err := os.MkdirAll(private, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := unixSocketDirectory(private, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, err := unixSocketDirectory("/short", name)
+	if err != nil || dir == private || short != "/short" {
 		t.Fatal("unexpected socket directory selection", dir)
 	}
-	if err := ensurePrivateDirectory(dir); err != nil {
-		t.Fatal(err)
+	again, err := unixSocketDirectory(private, name)
+	if err != nil || again != dir {
+		t.Fatalf("next process picked %q, %v; want %q", again, err, dir)
+	}
+	if filepath.Base(dir) != fmt.Sprintf("wendy-lite-usb-%d", os.Geteuid()) {
+		t.Cleanup(func() { os.Remove(dir) })
 	}
 	// Generate a distinct board name so concurrent test runs cannot collide.
 	board := Resolve(private)
@@ -198,5 +210,65 @@ func TestPrivateObservationSeesChangePublishedBySystemAgent(t *testing.T) {
 	}
 	if !changed() {
 		t.Fatal("missed board update after first publication")
+	}
+}
+
+func TestLongHomeSharesPrivateDirectoryWhenLegacyNameIsUnavailable(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "ios" {
+		t.Skip("filesystem Unix sockets only")
+	}
+	private, parent := t.TempDir(), t.TempDir()
+	legacy := filepath.Join(parent, "legacy")
+	if err := os.WriteFile(legacy, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// First-use callers from independent invocations must agree on one directory.
+	type result struct {
+		path string
+		err  error
+	}
+	results := make(chan result, 8)
+	for range cap(results) {
+		go func() { path, err := shortSocketDirectory(private, parent, legacy); results <- result{path, err} }()
+	}
+	var first string
+	for range cap(results) {
+		got := <-results
+		if got.err != nil || got.path == legacy || filepath.Dir(got.path) != parent || !privateSocketDirectoryExists(got.path) {
+			t.Fatalf("unexpected socket directory %q: %v", got.path, got.err)
+		}
+		if first != "" && first != got.path {
+			t.Fatalf("concurrent callers picked %q and %q", first, got.path)
+		}
+		first = got.path
+	}
+	// A temporary-directory cleanup must not strand the private record.
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	again, err := shortSocketDirectory(private, parent, legacy)
+	if err != nil || again == first || again == legacy || !privateSocketDirectoryExists(again) {
+		t.Fatalf("recovered directory %q, error %v", again, err)
+	}
+}
+
+func TestSeriallessCOMSelectionRequiresOriginalArrival(t *testing.T) {
+	selected := portInstance{com: true, deviceID: "USB-PNP-A", arrival: 100}
+	if !selected.matches(selected) {
+		t.Fatal("original COM attachment did not match")
+	}
+	for _, current := range []portInstance{
+		{com: true, deviceID: "USB-PNP-B", arrival: 100},
+		{com: true, deviceID: "USB-PNP-A", arrival: 101},
+		{com: true, deviceID: "USB-PNP-A"},
+		{com: true},
+	} {
+		if selected.matches(current) {
+			t.Fatalf("selected board matched unrelated or unverifiable arrival: %+v", current)
+		}
+	}
+	unknown := portInstance{com: true}
+	if unknown.matches(unknown) {
+		t.Fatal("two missing COM observations cannot establish board continuity")
 	}
 }

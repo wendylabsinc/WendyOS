@@ -40,6 +40,10 @@ const (
 	versionMinor = 1
 )
 
+// ErrNoHandshakeResponse marks a completed read budget with no WendyCom
+// handshake response. A port open, write or other transport failure is distinct.
+var ErrNoHandshakeResponse = errors.New("no WendyCom handshake response")
+
 var ErrUnsupportedProtocol = errors.New("unsupported device protocol version")
 
 type protocolVersion struct {
@@ -1255,6 +1259,9 @@ func (c *WendyLiteClient) handshakeWithin(budget time.Duration) error {
 		},
 	}, budget)
 	if err != nil {
+		if errors.Is(err, errFrameReadTimeout) {
+			return fmt.Errorf("%w: WendyCom protocol exchange: %w", ErrNoHandshakeResponse, err)
+		}
 		return fmt.Errorf("WendyCom protocol exchange: %w", err)
 	}
 	hs := reply.GetHandshake()

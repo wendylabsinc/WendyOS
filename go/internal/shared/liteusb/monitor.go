@@ -84,7 +84,7 @@ func connect(ctx context.Context, path string, self meshid.Device, attach Attach
 	setup, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := client.ConnectToUSBRelay(setup, path); err != nil {
-		if errors.Is(err, liteclient.ErrUnsupportedProtocol) {
+		if errors.Is(err, liteclient.ErrUnsupportedProtocol) || errors.Is(err, liteclient.ErrNoHandshakeResponse) {
 			return park(gate, err)
 		}
 		return err
@@ -267,6 +267,10 @@ func run(parent context.Context, list func() ([]discovery.SerialPortInfo, error)
 }
 
 func monitorPort(child context.Context, path string, poll, backoff time.Duration, attempt func() string, connect func(context.Context, string) error, report func(error)) {
+	// Give a booting board one more handshake before parking it. A transport
+	// error, new connect attempt or board change starts a fresh pair of probes.
+	var firstSilent *parkedBoard
+	var firstGeneration string
 	for child.Err() == nil {
 		var generation string
 		if attempt != nil {
@@ -276,11 +280,17 @@ func monitorPort(child context.Context, path string, poll, backoff time.Duration
 		if child.Err() != nil {
 			return
 		}
-		if errors.Is(err, errHandoff) {
-			continue
-		}
 		var parked *parkedBoard
-		if errors.As(err, &parked) {
+		errors.As(err, &parked)
+		silent := parked != nil && errors.Is(parked.error, liteclient.ErrNoHandshakeResponse)
+		retrySilent := silent && (firstSilent == nil || firstGeneration != generation || firstSilent.changed())
+		firstSilent = nil
+		switch {
+		case errors.Is(err, errHandoff):
+			continue
+		case retrySilent:
+			firstSilent, firstGeneration = parked, generation
+		case parked != nil:
 			ticker := time.NewTicker(poll)
 			for !parked.changed() && (attempt == nil || attempt() == generation) {
 				select {
@@ -292,8 +302,7 @@ func monitorPort(child context.Context, path string, poll, backoff time.Duration
 			}
 			ticker.Stop()
 			continue
-		}
-		if err != nil {
+		case err != nil:
 			report(fmt.Errorf("%s: %w", path, err))
 		}
 		timer := time.NewTimer(backoff)

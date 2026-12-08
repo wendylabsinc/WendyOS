@@ -158,3 +158,47 @@ func TestParkedAgentRefreshesTTYAccessWithoutReprobing(t *testing.T) {
 		}
 	}
 }
+
+func TestQueuedPrivateLeaseCanReachNewSystemOwner(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("publishing a system owner requires root")
+	}
+	master, slave, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer master.Close()
+	defer slave.Close()
+	board := Resolve(slave.Name())
+	dir := t.TempDir()
+	private, err := os.Create(filepath.Join(dir, "private.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateSocket := filepath.Join(dir, "private.sock")
+	queued := &Lease{Board: board, privateGate: private, socket: privateSocket, privateSocket: privateSocket,
+		futureSharedGate: filepath.Join(systemDir, board.gateName()+".lock")}
+	defer queued.Close()
+	owner, err := Acquire(t.Context(), slave.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := owner.Listen()
+	owner.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	if ok, err := queued.tryLock(); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	c, err := queued.Dial(t.Context())
+	if c == nil || err != nil {
+		t.Fatal("private waiter missed newly published system owner", err)
+	}
+	c.Close()
+	if queued.sharedGate == nil {
+		t.Fatal("newly published file gate was not acquired")
+	}
+}

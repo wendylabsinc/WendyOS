@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 )
 
@@ -114,6 +115,47 @@ func TestMonitorAllPortsAndRetryIndependently(t *testing.T) {
 		_, _, stopped = observe(0)
 		if stopped["1"] != 2 || stopped["2"] != 1 {
 			t.Fatal("workers not joined", stopped)
+		}
+	})
+}
+
+func TestSilentPortRetriesOncePerAttachmentOrRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var attempts, failures, boardGeneration, connectGeneration atomic.Int32
+		probe := func(context.Context, string) error {
+			if attempts.Add(1) == 2 {
+				return errors.New("transient port error")
+			}
+			seen := boardGeneration.Load()
+			return &parkedBoard{liteclient.ErrNoHandshakeResponse, func() bool { return boardGeneration.Load() != seen }}
+		}
+		go monitorPort(ctx, "tty", 5*time.Second, 30*time.Second, func() string { return fmt.Sprint(connectGeneration.Load()) }, probe, func(error) { failures.Add(1) })
+		check := func(wait time.Duration, want int32) {
+			t.Helper()
+			time.Sleep(wait)
+			synctest.Wait()
+			if got := attempts.Load(); got != want {
+				t.Fatalf("got %d attempts, want %d", got, want)
+			}
+		}
+		check(0, 1)
+		check(29*time.Second, 1)
+		check(time.Second, 2)
+		check(30*time.Second, 3)
+		check(30*time.Second, 4)
+		check(3*time.Minute, 4)
+		connectGeneration.Add(1)
+		check(5*time.Second, 5)
+		check(30*time.Second, 6)
+		check(time.Minute, 6)
+		boardGeneration.Add(1)
+		check(5*time.Second, 7)
+		check(30*time.Second, 8)
+		check(time.Minute, 8)
+		if got := failures.Load(); got != 1 {
+			t.Fatalf("reported %d failures, want only the transient I/O error", got)
 		}
 	})
 }

@@ -1015,8 +1015,9 @@ func (p *MicroWendyProvider) ConnectEnrollmentContext(ctx context.Context, devic
 	if device.ConnectionType() != "USB" {
 		return nil, fmt.Errorf("Wendy Lite enrollment requires a USB connection; select the board's USB device")
 	}
-	device.MeshSelector = "" // enrollment requires the physical selection
-	return p.connectClient(ctx, device)
+	// Enrollment always uses the physical board, including when the picker
+	// also identified a signed mesh route for it.
+	return connectSelectedUSB(ctx, liteclient.NewWendyLiteClient(), device)
 }
 
 // CloudRelayDialer opens the Wendy Cloud connection that a "Cloud" device's
@@ -1067,13 +1068,7 @@ func (p *MicroWendyProvider) connectClient(ctx context.Context, device models.Ex
 				return client, nil
 			}
 		}
-		serialPort := device.ConnectionInfo["serialPort"]
-		if serialPort == "" {
-			return nil, fmt.Errorf("wendy-lite provider: missing serial port in connection info")
-		}
-		if err := connectSerialWithRetry(ctx, client, serialPort); err != nil {
-			return nil, fmt.Errorf("connect to device via serial: %w", err)
-		}
+		return connectSelectedUSB(ctx, client, device)
 	case "LAN":
 		ip := device.ConnectionInfo["ip"]
 		port := device.ConnectionInfo["port"]
@@ -1386,6 +1381,28 @@ var serialConnectRetryDelay = 400 * time.Millisecond
 // tests can simulate transient and permanent failures without real hardware.
 var connectSerialFn = func(ctx context.Context, client *liteclient.WendyLiteClient, port string) error {
 	return client.ConnectToSerialContext(ctx, port)
+}
+
+func connectSelectedUSB(ctx context.Context, client *liteclient.WendyLiteClient, device models.ExternalDevice) (*liteclient.WendyLiteClient, error) {
+	port := device.ConnectionInfo["serialPort"]
+	if port == "" {
+		return nil, fmt.Errorf("wendy-lite provider: missing serial port in connection info")
+	}
+	if err := connectSerialWithRetry(ctx, client, port); err != nil {
+		return nil, fmt.Errorf("connect to device via serial: %w", err)
+	}
+	if device.MeshSelector != "" {
+		stop := context.AfterFunc(ctx, func() { client.Close() })
+		err := discovery.VerifySelectedSerialIdentity(client, device.ConnectionInfo["deviceId"], device.ConnectionInfo["enrolledDeviceId"], device.ConnectionInfo["tenantId"])
+		if !stop() || err != nil {
+			client.Close()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
+	}
+	return client, nil
 }
 
 // connectSerialWithRetry opens a Wendy Lite serial connection, retrying on
