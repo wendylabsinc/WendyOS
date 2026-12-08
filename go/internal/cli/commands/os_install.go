@@ -3696,7 +3696,14 @@ func installESP32Firmware(ctx context.Context, nightly bool, version, board stri
 		}
 
 		if flashLease == nil {
+			notice := time.AfterFunc(2*time.Second, func() {
+				fmt.Fprintf(alsoOnPromptTerminal(os.Stderr), "Waiting for another Wendy command to release %s...\n", selectedBoard.Port)
+			})
 			ctx, flashLease, err = serialsession.ReserveFlash(ctx, selectedBoard)
+			notice.Stop()
+			if errors.Is(err, serialsession.ErrBusy) {
+				return fmt.Errorf("reserving USB board for installation: %w; stop the other command using it, such as `wendy device logs`, and try again", err)
+			}
 			if err != nil {
 				return fmt.Errorf("reserving USB board for installation: %w", err)
 			}

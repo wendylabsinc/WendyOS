@@ -553,12 +553,21 @@ func Request(ctx context.Context, c net.Conn, op byte) error {
 
 type flashKey struct{}
 
+// FlashReserveWait bounds how long an installer waits for another foreground
+// command or a carrier's setup to free the selected board.
+var FlashReserveWait = 30 * time.Second
+
 func ReserveFlash(ctx context.Context, selected Board) (context.Context, *Lease, error) {
 	port, err := selected.CurrentPort()
 	if err != nil {
 		return ctx, nil, err
 	}
-	l, err := Acquire(ctx, port)
+	wait, cancel := context.WithTimeout(ctx, FlashReserveWait)
+	l, err := Acquire(wait, port)
+	cancel()
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		err = fmt.Errorf("%s: %w", port, ErrBusy)
+	}
 	if err != nil {
 		return ctx, nil, err
 	}

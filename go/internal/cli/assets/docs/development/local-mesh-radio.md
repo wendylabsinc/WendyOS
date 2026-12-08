@@ -241,7 +241,7 @@ under its own identity. Use its selector from `wendy discover --type mesh` with
 `wendy --device <camera-selector> device camera list`.
 
 Wendy Lite USB commands share the selected board with the local broker or
-Agent. `wendy os install` waits for foreground USB work, releases that board’s
+Agent. `wendy os install` waits briefly for foreground USB work, releases that board’s
 mesh link for flashing and provisioning, and lets it reconnect afterward.
 Other attached boards stay available. To use an external serial flasher, free
 the port with `wendy net disconnect` on the laptop or

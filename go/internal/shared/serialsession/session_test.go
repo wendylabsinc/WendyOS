@@ -15,6 +15,31 @@ import (
 
 // A flash owns only its selected board, waits for descriptor release, and
 // keeps normal commands and reconnect attempts out for the whole reservation.
+func TestFlashReservationGivesUpBehindAForegroundCommand(t *testing.T) {
+	previous := FlashReserveWait
+	t.Cleanup(func() { FlashReserveWait = previous })
+	FlashReserveWait = 200 * time.Millisecond
+	path := filepath.Join(t.TempDir(), "camera")
+	holder, err := Acquire(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, l, err := ReserveFlash(t.Context(), Resolve(path)); !errors.Is(err, ErrBusy) || l != nil {
+		t.Fatalf("reservation behind a held board returned %v", err)
+	}
+	if waited := time.Since(start); waited > 2*time.Second {
+		t.Fatalf("reservation waited %v", waited)
+	}
+	FlashReserveWait = 5 * time.Second
+	time.AfterFunc(100*time.Millisecond, func() { holder.Close() })
+	_, l, err := ReserveFlash(t.Context(), Resolve(path))
+	if err != nil {
+		t.Fatalf("reservation after release returned %v", err)
+	}
+	l.Close()
+}
+
 func TestFlashWaitsForOwnerAndReservesOnlyItsBoard(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "camera")
 	other := filepath.Join(t.TempDir(), "relay")
