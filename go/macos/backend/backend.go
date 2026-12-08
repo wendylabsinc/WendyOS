@@ -44,6 +44,7 @@ type Event struct {
 type Backend struct {
 	deviceRPCSession        atomic.Pointer[deviceRPCSession]
 	previews                cameraPreviews
+	deviceWiFi              deviceWiFiSessions
 	osUpdate                mobileOSRun
 	recordings              recordingReads
 	gallery                 galleryConnections
@@ -496,6 +497,7 @@ func (b *Backend) stopVPN() {
 	}
 }
 func (b *Backend) Shutdown() error {
+	b.deviceWiFiReset(true)
 	b.previewsReset(true)
 	b.recordings.setActive(false)
 	b.tunnelSession.SetActive(false)

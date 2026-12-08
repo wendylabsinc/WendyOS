@@ -2613,6 +2613,11 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	} else {
 		return nil, fmt.Errorf("reading container labels before start: %w", lerr)
 	}
+	if stdin != nil {
+		if err := entitlementRoleError(ctx, &appconfig.AppConfig{Entitlements: parseEntitlementsFromAnnotations(containerLabels)}); err != nil {
+			return nil, err
+		}
+	}
 	if err := c.validateWorldMount(containerLabels); err != nil {
 		return nil, err
 	}
@@ -2906,6 +2911,9 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 				c.logger.Error("Failed to recreate container", zap.Error(rerr))
 			} else {
 				container, err = c.client.LoadContainer(ctx, appName)
+				if err == nil && stdin != nil {
+					err = roleMayDrive(ctx, container)
+				}
 				if err == nil {
 					task, err = container.NewTask(taskCtx, cio.NewCreator(cio.WithStreams(stdin, stdoutW, stderrW)))
 				}
@@ -3316,15 +3324,6 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 // StartContainerWithStdin uses the same validated task-start lifecycle as
 // StartContainer and only changes the task's stdin stream.
 func (c *Client) StartContainerWithStdin(ctx context.Context, appName string, stdin io.Reader, postStartAgentCommand string, restartPolicy *agentpb.RestartPolicy) (<-chan services.ContainerOutput, error) {
-	// Attach restarts the app with the caller's stdin. A lookup failure is
-	// left to startContainer to report; Open and Enrolled devices skip it.
-	if _, closed := trustedkeys.CallerRole(ctx); closed {
-		if ctr, err := c.runningContainerForApp(c.withNamespace(ctx), appName); err == nil {
-			if err := roleMayDrive(c.withNamespace(ctx), ctr); err != nil {
-				return nil, err
-			}
-		}
-	}
 	return c.startContainer(ctx, appName, stdin, postStartAgentCommand, restartPolicy)
 }
 
@@ -3349,9 +3348,7 @@ var execCounter atomic.Uint64
 // ExecContainer RPC type-asserts for (the assertion there is only runtime).
 var _ services.ContainerExecer = (*Client)(nil)
 
-// runningContainerForApp resolves the single container for appName, mirroring
-// the lookup in StartContainerWithStdin: LoadContainer by name, then the
-// app-label fallback (rejecting ambiguous multi-service apps).
+// runningContainerForApp resolves a single container by its name or app label.
 func (c *Client) runningContainerForApp(ctx context.Context, appName string) (containerd.Container, error) {
 	container, err := c.client.LoadContainer(ctx, appName)
 	if err != nil {
@@ -3384,6 +3381,11 @@ func (c *Client) ExecInContainer(ctx context.Context, appName string, command []
 	if err != nil {
 		return -1, err
 	}
+	// Container handles resolve operations by ID. Keep replacement serialized
+	// from the role check through exec creation, then release before waiting
+	// for the interactive session to finish.
+	unlock := sync.OnceFunc(c.lockNetworkOperation(container.ID()))
+	defer unlock()
 	if err := roleMayDrive(ctx, container); err != nil {
 		return -1, err
 	}
@@ -3413,6 +3415,7 @@ func (c *Client) ExecInContainer(ctx context.Context, appName string, command []
 	if err != nil {
 		return -1, fmt.Errorf("exec in container %q: %w", appName, err)
 	}
+	unlock()
 	return runExecProcess(ctx, proc, tty, resize, 5*time.Second)
 }
 

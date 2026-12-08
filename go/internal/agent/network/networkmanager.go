@@ -800,7 +800,7 @@ func (n *NMCLINetworkManager) connectToWiFi(ctx context.Context, req *agentpb.Co
 	security := securityHintFromProto(req.GetSecurity())
 	var network scannedNetwork
 	scanned := false
-	if security == "" && !hidden && password != "" {
+	if security == "" && !hidden {
 		network, scanned = scanNetwork(ctx, n.nmcliPath, ssid)
 	}
 
@@ -816,7 +816,7 @@ func (n *NMCLINetworkManager) connectToWiFi(ctx context.Context, req *agentpb.Co
 	if err != nil {
 		return fmt.Errorf("checking for existing WiFi profile: %w", err)
 	}
-	if scanned {
+	if scanned && password != "" {
 		return n.connectScanned(ctx, ssid, password, network, saved)
 	}
 	preExistingUUID := ""
@@ -947,14 +947,27 @@ func (s scannedNetwork) accepts(p wifiProfile, device string) bool {
 	return p.joinsWithPassphrase() && (p.KeyMgmt == "wpa-psk" && t.psk || p.KeyMgmt == "sae" && t.sae)
 }
 
-// scanNetwork reads ssid from the cached scan; ok is false when the network is
-// absent or uses anything but a passphrase, leaving nmcli to decide.
+// scanNetwork discovers an explicitly named network even on an unprovisioned
+// station whose access point cache is empty. nmcli's visible-SSID connect
+// looks up the AP in that cache. Ask for one scan on a miss before connecting.
 func scanNetwork(ctx context.Context, nmcliPath, ssid string) (network scannedNetwork, ok bool) {
-	out, err := nmcli.Command(ctx, nmcliPath, "-t", "-f", "SSID,SSID-HEX,SECURITY,DEVICE",
-		"device", "wifi", "list", "--rescan", "no").Output()
-	if err != nil {
-		return scannedNetwork{}, false
+	for _, rescan := range []string{"no", "yes"} {
+		scanCtx, cancel := context.WithTimeout(ctx, scanTimeout)
+		out, err := nmcli.Command(scanCtx, nmcliPath, "-t", "-f", "SSID,SSID-HEX,SECURITY,DEVICE",
+			"device", "wifi", "list", "--rescan", rescan).Output()
+		cancel()
+		if err != nil {
+			return scannedNetwork{}, false
+		}
+		network, ok = scannedSSID(out, ssid)
+		if len(network.devices) > 0 {
+			return network, ok
+		}
 	}
+	return scannedNetwork{}, false
+}
+
+func scannedSSID(out []byte, ssid string) (network scannedNetwork, passphraseOK bool) {
 	rows := map[string][]string{}
 	scanner := bufio.NewScanner(strings.NewReader(string(out)))
 	for scanner.Scan() {
@@ -977,7 +990,7 @@ func scanNetwork(ctx context.Context, nmcliPath, ssid string) (network scannedNe
 	for device, security := range rows {
 		psk, sae, passphrase := passphraseSecurity(security)
 		if !passphrase {
-			return scannedNetwork{}, false
+			return network, false
 		}
 		network.takes[device] = keyMgmts{psk: psk, sae: sae}
 	}

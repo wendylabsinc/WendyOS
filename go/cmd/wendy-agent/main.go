@@ -781,7 +781,7 @@ func main() {
 	)
 
 	// When tlsConfig is non-nil serves HTTPS; nil means plain HTTP (pre-provisioning only).
-	startRegistry := func(tlsConfig *tls.Config) {
+	startRegistry := func(tlsConfig *tls.Config, keys *trustedkeys.Store) {
 		registrySrvMu.Lock()
 		defer registrySrvMu.Unlock()
 
@@ -801,8 +801,8 @@ func main() {
 		}
 
 		options := []registry.Option{registry.WithDeliveryAuthorization(deliverySource, orgMode)}
-		if closedAccess {
-			options = append(options, registry.WithTrustedKeys(accessKeys))
+		if keys != nil {
+			options = append(options, registry.WithTrustedKeys(keys))
 		}
 		srv, err := registry.Start(ctx, containerdAddr, registryAddr, logger, tlsConfig, options...)
 		if err != nil {
@@ -1733,17 +1733,21 @@ func main() {
 	if runtime.GOOS == "linux" && ctrdErr == nil {
 		switch {
 		case alreadyProvisioned:
-			startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM))
-		case closedAccess && !accessKeys.KeylessApps():
-			// Pushes need a trusted key with the operator role.
-			if cfg, err := mtls.NewTrustedKeyTLSConfig(closedCertPEM, closedKeyPEM, accessKeys, trustedkeys.RoleOperator); err != nil {
+			startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM), nil)
+		case closedAccess:
+			// Trusted uploads keep their role even when keyless HTTP is enabled.
+			cfg, err := mtls.NewTrustedKeyTLSConfig(closedCertPEM, closedKeyPEM, accessKeys, trustedkeys.RoleOperator)
+			if err != nil {
 				logger.Error("Failed to build the closed-device registry TLS config", zap.Error(err))
-			} else {
-				startRegistry(cfg)
+				if !accessKeys.KeylessApps() {
+					break
+				}
+				cfg = nil // keyless pushes still work over plain HTTP
 			}
+			startRegistry(cfg, accessKeys)
 		default:
-			// Open, or Closed with the keyless apps set on.
-			startRegistry(nil)
+			// Open device.
+			startRegistry(nil, nil)
 		}
 	}
 
@@ -1965,7 +1969,7 @@ func main() {
 			go stopGRPCServer(agentServer, grpcDrainTimeout)
 		}
 		if runtime.GOOS == "linux" && ctrdErr == nil {
-			go startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM))
+			go startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM), nil)
 		}
 	}
 
