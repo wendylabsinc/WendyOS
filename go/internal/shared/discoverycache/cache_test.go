@@ -361,6 +361,68 @@ func TestRoutingWritesKeepAdvertisedAccess(t *testing.T) {
 	}
 }
 
+func TestFlushOrdersAccessByObservation(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		reconcile      bool
+		pendingIsNewer bool
+	}{
+		{name: "older reconciliation", reconcile: true},
+		{name: "newer reconciliation", reconcile: true, pendingIsNewer: true},
+		{name: "older replacement"},
+		{name: "newer replacement", pendingIsNewer: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "devices.json")
+			now := time.Now()
+			load := func() *Cache {
+				t.Helper()
+				c, err := LoadFrom(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return c
+			}
+			flush := func(c *Cache) {
+				t.Helper()
+				if err := c.Flush(now); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			saved := load()
+			saved.Replace(Entry{ID: "a", Access: "closed"}, now.Add(-3*time.Second))
+			flush(saved)
+			pending := load()
+
+			pendingAt, savedAt := now.Add(-2*time.Second), now.Add(-time.Second)
+			if tc.pendingIsNewer {
+				pendingAt, savedAt = savedAt, pendingAt
+			}
+			if tc.reconcile {
+				pending.ReconcileAccess("a", "closed", pendingAt)
+			} else {
+				pending.Replace(Entry{ID: "a", Access: "closed"}, pendingAt)
+				pending.ReplacePreservingAccess(Entry{ID: "a"}, now)
+			}
+
+			saved.Replace(Entry{ID: "a"}, savedAt) // The next advertisement clears Access.
+			saved.Upsert(Entry{ID: "a", IP: "10.0.0.5"}, now)
+			flush(saved)
+			flush(pending)
+
+			wantAccess, wantObservedAt := "", savedAt
+			if tc.pendingIsNewer {
+				wantAccess, wantObservedAt = "closed", pendingAt
+			}
+			rows := load().Fresh(now)
+			if len(rows) != 1 || rows[0].Access != wantAccess || !rows[0].AccessSeenAt.Equal(wantObservedAt) {
+				t.Fatalf("cached rows = %+v, want access %q observed at %v", rows, wantAccess, wantObservedAt)
+			}
+		})
+	}
+}
+
 // The access shape is an optional field of the same file version: a file an
 // older CLI wrote still loads, and the version an older CLI checks is unchanged.
 func TestAccessShapeKeepsTheFileVersion(t *testing.T) {

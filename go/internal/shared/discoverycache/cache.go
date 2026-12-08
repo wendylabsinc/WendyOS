@@ -37,6 +37,7 @@ type Entry struct {
 	Port            int       `json:"port"`
 	MTLS            bool      `json:"mtls,omitempty"`
 	Access          string    `json:"access,omitempty"`
+	AccessSeenAt    time.Time `json:"accessSeenAt,omitzero"`
 	AssetID         int32     `json:"assetId,omitempty"`
 	OrgID           int32     `json:"orgId,omitempty"`
 	MeshName        string    `json:"meshName,omitempty"`
@@ -68,7 +69,12 @@ type Cache struct {
 	mu           sync.Mutex
 	entries      map[string]Entry
 	dirty        map[string]bool // dirty keys, with true for a pending advertised Access value
-	accessChecks map[string]string
+	accessChecks map[string]accessSighting
+}
+
+type accessSighting struct {
+	value      string
+	observedAt time.Time
 }
 
 // fileSchema is the on-disk representation of the cache file.
@@ -94,7 +100,7 @@ func LoadFrom(path string) (*Cache, error) {
 		path:         path,
 		entries:      make(map[string]Entry),
 		dirty:        make(map[string]bool),
-		accessChecks: make(map[string]string),
+		accessChecks: make(map[string]accessSighting),
 	}
 	for _, e := range readEntries(path) {
 		c.entries[Key(e.ID, e.DisplayName)] = e
@@ -167,7 +173,7 @@ func (c *Cache) Upsert(e Entry, now time.Time) {
 }
 
 // Replace stores the complete device state after a live advertisement,
-// including a cleared Access value, and stamps LastSeen=now.
+// including a cleared Access value, and stamps LastSeen and AccessSeenAt.
 func (c *Cache) Replace(e Entry, now time.Time) {
 	c.replace(e, now, true)
 }
@@ -185,9 +191,11 @@ func (c *Cache) replace(e Entry, now time.Time, advertised bool) {
 	e.LastSeen = now
 	key := Key(e.ID, e.DisplayName)
 	if advertised {
+		e.AccessSeenAt = now
 		delete(c.accessChecks, key)
 	} else {
-		e.Access = c.entries[key].Access
+		stored := c.entries[key]
+		e.Access, e.AccessSeenAt = stored.Access, stored.AccessSeenAt
 	}
 	c.entries[key] = e
 	c.dirty[key] = c.dirty[key] || advertised
@@ -195,11 +203,11 @@ func (c *Cache) replace(e Entry, now time.Time, advertised bool) {
 
 // ReconcileAccess queues an unchanged sighting's access value for comparison
 // with the saved row at Flush, without refreshing its LastSeen or routing.
-func (c *Cache) ReconcileAccess(key, access string) {
+func (c *Cache) ReconcileAccess(key, access string, observedAt time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.accessChecks[key] = access
+	c.accessChecks[key] = accessSighting{value: access, observedAt: observedAt}
 }
 
 // Delete removes the entry stored under key and records the removal so the
@@ -273,8 +281,8 @@ func mergeEntry(stored, incoming Entry) Entry {
 
 // Flush persists: re-reads the file, overlays this cache's dirty entries
 // (dropping any deleted keys), removes expired entries, and writes via a temp
-// file and atomic os.Rename. An entry without a pending advertisement keeps
-// the Access value found on disk, even if empty. When all pending work is
+// file and atomic os.Rename. Access changes require an advertisement at
+// least as recent as the saved access observation. When all pending work is
 // access checks, Flush writes only if a saved value changes. Overlapping
 // flushes may still lose writes, which are re-learned on the next scan.
 func (c *Cache) Flush(now time.Time) error {
@@ -287,8 +295,8 @@ func (c *Cache) Flush(now time.Time) error {
 	}
 	for key, advertised := range c.dirty {
 		if e, ok := c.entries[key]; ok {
-			if saved, exists := merged[key]; exists && !advertised {
-				e.Access = saved.Access
+			if saved, exists := merged[key]; exists && (!advertised || e.AccessSeenAt.Before(saved.AccessSeenAt)) {
+				e.Access, e.AccessSeenAt = saved.Access, saved.AccessSeenAt
 			}
 			merged[key] = e
 		} else {
@@ -297,9 +305,9 @@ func (c *Cache) Flush(now time.Time) error {
 	}
 
 	accessChanged := false
-	for key, access := range c.accessChecks {
-		if e, ok := merged[key]; ok && e.Access != access {
-			e.Access = access
+	for key, sighting := range c.accessChecks {
+		if e, ok := merged[key]; ok && e.Access != sighting.value && !sighting.observedAt.Before(e.AccessSeenAt) {
+			e.Access, e.AccessSeenAt = sighting.value, sighting.observedAt
 			merged[key] = e
 			accessChanged = true
 		}

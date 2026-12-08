@@ -577,6 +577,7 @@ func (s *lanStream) reportNeverListened(listened bool, err error) {
 
 // handleSighting folds one live mDNS answer into the session.
 func (s *lanStream) handleSighting(svc MDNSService) {
+	now := time.Now()
 	dev := lanDeviceFromService(svc)
 	key := discoverycache.Key(dev.ID, dev.DisplayName)
 	if key == "" {
@@ -605,7 +606,6 @@ func (s *lanStream) handleSighting(svc MDNSService) {
 		return
 	}
 	s.annotate(&dev)
-	now := time.Now()
 
 	s.retireCachedHostAliases(key, dev)
 	superseded := s.supersedeHostDerived(key, dev)
@@ -685,7 +685,7 @@ func (s *lanStream) handleSighting(svc MDNSService) {
 			s.persist(st, now, true)
 		} else if s.cache != nil {
 			// Another stream may have saved a different access value.
-			s.cache.ReconcileAccess(key, updated.Access)
+			s.cache.ReconcileAccess(key, updated.Access, now)
 			s.dirty = true
 		}
 	}
