@@ -34,3 +34,22 @@ func TestGo2ColourDecodeKeepsChromaAndRejectsTruncation(t *testing.T) {
 		t.Fatal("truncated chroma accepted")
 	}
 }
+
+func TestGo2PreviewAcceptsMeasuredLumaFromOlderWorkers(t *testing.T) {
+	planes := bytes.Repeat([]byte{155}, 1280*720)
+	jpg, err := go2PreviewJPEG(planes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := jpeg.Decode(bytes.NewReader(jpg))
+	if err != nil || img.Bounds().Dx() != 1280 || img.Bounds().Dy() != 720 {
+		t.Fatal("preview not full size", err)
+	}
+	r, g, b, _ := img.At(50, 50).RGBA()
+	if r != g || g != b || r>>8 != 155 {
+		t.Fatal("incorrect luma", r, g, b)
+	}
+	if _, err := go2JPEG(planes); err == nil {
+		t.Fatal("luma passed as color to object model")
+	}
+}

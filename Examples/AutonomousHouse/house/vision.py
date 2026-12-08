@@ -1,12 +1,15 @@
 """Live or rendered camera exposures and image-only known-map localization."""
+import base64
 import copy
+from dataclasses import dataclass
 import hashlib
 import io
 import json
 import math
+import os
+import select
 from pathlib import Path
 import subprocess
-import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -22,6 +25,40 @@ MAX_FRAME_AGE_SECONDS = 10
 # These are renderer inputs only. They are never supplied to Localizer.infer.
 RIGS = {"living_camera": (-3.4, -2.5, .7), "kitchen_camera": (2.2, -1.7, -.6),
         "bedroom_camera": (1.9, 1.3, 1.)}
+
+
+@dataclass(frozen=True)
+class LiveExposure:
+    row: dict
+    source_jpeg: bytes
+    lens: dict | None
+    display_preview: str
+    source_jpeg_sha256: str | None = None
+
+
+def jpeg_data_url(image, quality):
+    encoded = io.BytesIO()
+    image.save(encoded, format="JPEG", quality=quality)
+    return "data:image/jpeg;base64," + base64.b64encode(encoded.getvalue()).decode("ascii")
+
+
+def live_previews(jpeg, original=False):
+    with Image.open(io.BytesIO(jpeg)) as image:
+        if image.format != "JPEG" or max(image.size) > 4096:
+            raise ValueError("Unsupported live camera frame")
+        source_size = image.size
+        # Ask libjpeg to decode at reduced size. Localization decodes the original
+        # full JPEG only when it is ready to process this particular exposure.
+        target = (480, 360) if original else (960, 720)
+        image.draft("RGB", target)
+        preview = image if image.mode == "RGB" else image.convert("RGB")
+        if original:
+            display = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
+        else:
+            preview.thumbnail(target, Image.Resampling.BICUBIC)
+            display = jpeg_data_url(preview, 75)
+        preview.thumbnail((480, 360), Image.Resampling.BILINEAR)
+        return source_size, display, jpeg_data_url(preview, 85)
 
 
 def scene_hash():
@@ -71,8 +108,18 @@ class LiveCamera:
         if len(matches) != 1 or not matches[0].get("online"):
             raise ValueError("Selected live camera is not online")
         self.name = matches[0]["name"].split(":")[0]
+        self.camera_name = matches[0]["name"]
         self.path = matches[0]["path"]
         self.source = matches[0]["stable_id"]
+        native_id = os.environ.get("HOUSE_NATIVE_CAMERA_ID")
+        if native_id is not None and (not native_id or native_id != self.source):
+            raise ValueError("Selected camera differs from the native camera identity")
+        self.native = None
+        if native_id:
+            from .native_camera import SharedJPEG
+            self.native = SharedJPEG()
+        self.processes = []
+        self.pending = bytearray()
         self.reload_lens()
 
     def reload_lens(self):
@@ -86,40 +133,102 @@ class LiveCamera:
             except (OSError, ValueError, AttributeError):
                 pass
 
+    def _open(self):
+        source = subprocess.Popen(["wendy", "device", "camera", "view", "--device", "127.0.0.1:50052",
+                                   "--stable-id", self.source, "--stdout", "--non-interactive"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.processes.append(source)
+        # Keep real exposures only. An fps filter would synthesize extra frames
+        # on a slow source. The decoder's multipart length bounds each JPEG.
+        decoder = subprocess.Popen(["ffmpeg", "-v", "error", "-probesize", "32768", "-analyzeduration", "0",
+                                    "-fflags", "+discardcorrupt", "-err_detect", "explode", "-thread_type", "slice",
+                                    "-use_wallclock_as_timestamps", "1", "-i", "pipe:0",
+                                    "-vf", "select=isnan(prev_selected_t)+gte(t-prev_selected_t\\,.1)",
+                                    "-vsync", "0", "-flush_packets", "1", "-f", "mpjpeg",
+                                    "-vcodec", "mjpeg", "-threads", "1", "-q:v", "2", "pipe:1"],
+                                   stdin=source.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.processes.append(decoder)
+        source.stdout.close()
+
+    def _jpeg(self):
+        stream = self.processes[-1].stdout
+        deadline = time.monotonic() + 8
+        length = None
+        while True:
+            if length is None:
+                marker = self.pending.find(b"\r\n\r\n")
+                if marker >= 0:
+                    header = bytes(self.pending[:marker]).lower().strip().splitlines()
+                    sizes = [line.partition(b":")[2].strip() for line in header if line.startswith(b"content-length:")]
+                    if b"--ffmpeg" not in header or len(sizes) != 1 or not sizes[0].isdigit():
+                        raise ValueError("Invalid live camera frame header")
+                    length = int(sizes[0])
+                    if not 4 <= length <= 16 << 20:
+                        raise ValueError("Invalid live camera frame length")
+                    del self.pending[:marker+4]
+                elif len(self.pending) > 1024:
+                    raise ValueError("Missing live camera frame header")
+            if length is not None and len(self.pending) >= length:
+                jpeg = bytes(self.pending[:length])
+                del self.pending[:length]
+                return jpeg
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([stream], [], [], remaining)[0]:
+                raise ValueError("Timed out waiting for a real camera frame")
+            chunk = os.read(stream.fileno(), 65536)
+            if not chunk:
+                raise ValueError("Camera stream closed")
+            self.pending.extend(chunk)
+
+    def capture_jpeg(self):
+        try:
+            if not self.processes:
+                self._open()
+            return self._jpeg()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            self.close()
+            raise
+
+    def exposure(self):
+        if self.native is None:
+            jpeg = self.capture_jpeg()
+            return jpeg, time.time()
+        try:
+            if self.native.fd is None:
+                from .native_camera import selected_share
+                result = subprocess.run(["wendy", "--json", "device", "hardware", "list", "--category", "camera",
+                                         "--device", "127.0.0.1:50052"], capture_output=True, text=True,
+                                        timeout=6, check=True)
+                path, size = selected_share(json.loads(result.stdout), self.source, os.getenv("WENDY_APP_ID"))
+                self.native.open(path, self.camera_name, size)
+                self.path = path
+            return self.native.read()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            self.native.close()
+            raise
+
     def capture(self):
-        processes = []
-        with tempfile.TemporaryFile() as logs:
-            try:
-                source = subprocess.Popen(["wendy", "device", "camera", "view", "--device", "127.0.0.1:50052",
-                                           "--stable-id", self.source, "--stdout", "--non-interactive"],
-                                          stdout=subprocess.PIPE, stderr=logs)
-                processes.append(source)
-                decoder = subprocess.Popen(["ffmpeg", "-v", "error", "-probesize", "32768", "-analyzeduration", "0",
-                                            "-i", "pipe:0", "-frames:v", "1",
-                                            "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "2", "pipe:1"],
-                                           stdin=source.stdout, stdout=subprocess.PIPE, stderr=logs)
-                processes.append(decoder)
-                source.stdout.close()
-                raw, _ = decoder.communicate(timeout=8)
-                # Joining an H.264 stream between keyframes can report startup
-                # decode errors and still produce a complete subsequent JPEG.
-                if not raw or not raw.endswith(b'\xff\xd9'):
-                    raise ValueError("Live camera returned no complete RGB frame")
-                return np.asarray(Image.open(io.BytesIO(raw)).convert("RGB"))
-            finally:
-                for process in reversed(processes):
-                    if process.poll() is None:
-                        process.terminate()
-                    try:
-                        process.wait(timeout=.5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
-                    if process.stdout:
-                        process.stdout.close()
+        jpeg, _ = self.exposure()
+        with Image.open(io.BytesIO(jpeg)) as image:
+            if image.format != "JPEG" or max(image.size) > 4096:
+                raise ValueError("Unsupported live camera frame")
+            return np.asarray(image.convert("RGB"))
 
     def close(self):
-        pass
+        if self.native is not None:
+            self.native.close()
+        for process in reversed(self.processes):
+            if process.poll() is None:
+                process.terminate()
+            try:
+                process.wait(timeout=.5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+            if process.stdout:
+                process.stdout.close()
+        self.processes.clear()
+        self.pending.clear()
 
 
 class Vision:
@@ -128,6 +237,9 @@ class Vision:
         self.world, self.directory = world, directory
         self.lock, self.stop = threading.Lock(), threading.Event()
         self.frames, self.rows = {}, []
+        self.capture_changed = threading.Condition(self.lock)
+        self.live_sample = None
+        self.capture_thread = None
         self.status = "loading" if directory else "not_configured"
         self.error = ""
         self.evaluation = None
@@ -147,7 +259,7 @@ class Vision:
             self.thread = threading.Thread(target=self.run, name="camera-localization", daemon=True)
             self.thread.start()
 
-    def snapshot(self):
+    def snapshot(self, with_images=False):
         with self.world.lock:
             run_id = self.world.run_id
         with self.lock:
@@ -155,16 +267,114 @@ class Vision:
             for row in rows:
                 if time.time() - row["captured_at"] > MAX_FRAME_AGE_SECONDS or row["run_id"] != run_id or self.status != "ready":
                     row.update(status="stale", pose=None, candidate_pose=None)
-            return {"status": self.status, "error": self.error, "cameras": rows, "live": bool(self.live_source),
+            result = {"status": self.status, "error": self.error, "cameras": rows, "live": bool(self.live_source),
                     "max_frame_age_seconds": MAX_FRAME_AGE_SECONDS,
                     "evaluation": self.evaluation,
                     "training": self.training.snapshot() if self.training else None,
                     "calibration": self.calibration.snapshot() if self.calibration else None,
                     "references": self.references.snapshot() if self.references else None,
                     "site": self.site.summary() if self.site else None,
-                    "scope": ("Gaussian RGB/depth reference views use ALIKED and LightGlue on this device. The real-landmark matcher is available while references are being built. Geometry uses the measured lens when saved, otherwise nominal or estimated intrinsics. Live position accuracy has not been measured."
+                    "scope": ("Gaussian RGB/depth reference views use ALIKED and LightGlue on this device. When the reference views yield no geometric solution, the camera also checks physical landmarks from the scan. Geometry uses the measured lens when saved, otherwise nominal or estimated intrinsics. Live position accuracy has not been measured."
                               if self.live_source else "Rendered RGB tests against the imported room scan; calibrated height and field of view. Live-camera accuracy is unverified."
                               if self.site else "RGB estimates in a known simulated house; calibrated height and field of view. Not SLAM or real-home calibration.")}
+
+            if with_images:
+                result["images"] = {key: "data:image/jpeg;base64,"+base64.b64encode(value).decode()
+                                    for key, value in self.frames.items()}
+                if self.fresh_exposure(run_id):
+                    result["live_capture"] = self.live_sample.row
+            return result
+
+    def fresh_exposure(self, run_id):
+        sample = self.live_sample
+        return (sample is not None and sample.row["run_id"] == run_id
+                and 0 <= time.time() - sample.row["captured_at"] < MAX_FRAME_AGE_SECONDS)
+
+    def preview_snapshot(self):
+        with self.world.lock, self.lock:
+            result = dict(live=bool(self.live_source), max_frame_age_seconds=MAX_FRAME_AGE_SECONDS,
+                          site=self.site.summary() if self.site else None)
+            if self.fresh_exposure(self.world.run_id):
+                result["live_capture"] = dict(self.live_sample.row, preview=self.live_sample.display_preview)
+                if self.live_sample.source_jpeg_sha256:
+                    result["live_capture"]["source_jpeg_sha256"] = self.live_sample.source_jpeg_sha256
+            return result
+
+    @staticmethod
+    def thumbnail(rgb):
+        image = io.BytesIO()
+        thumb = Image.fromarray(rgb)
+        thumb.thumbnail((480, 360))
+        thumb.save(image, format="JPEG", quality=85)
+        return image.getvalue()
+
+    def capture_live(self, renderer):
+        # This is the single camera owner. Keep only the most recent exposure;
+        # geometric localization consumes it independently at its own rate.
+        seq = 0
+        while not self.stop.is_set():
+            with self.world.lock:
+                run = self.world.run_id
+            try:
+                jpeg, at = renderer.exposure()
+                original = renderer.native is not None
+                size, display, small = live_previews(jpeg, original)
+                renderer.reload_lens()
+                lens = renderer.lens
+                row = dict(id=renderer.name, source=renderer.source, frame=self.site.summary()["coordinate_frame"],
+                           run_id=run, sequence=seq, captured_at=at, origin="live", status="observing",
+                           image_width=size[0], image_height=size[1], preview=small)
+                if original:
+                    row.update(capture_clock="v4l2_monotonic")
+                if lens and lens.get("source") == renderer.source:
+                    if lens.get("measured_calibration") is True:
+                        row.update(calibration_verified=True, lens_profile=lens)
+                    else:
+                        row["nominal_horizontal_fov_deg"] = lens.get("nominal_horizontal_fov_deg")
+                with self.world.lock:
+                    current = self.world.run_id
+                if current != run:
+                    continue
+                with self.capture_changed:
+                    digest = renderer.native.last_digest.hex() if original else None
+                    self.live_sample = LiveExposure(row, jpeg, lens, display, digest)
+                    self.capture_changed.notify_all()
+                seq += 1
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                with self.capture_changed:
+                    self.live_sample = None
+                    self.rows, self.frames, self.status, self.error = [], {}, "unavailable", str(error)
+                    self.capture_changed.notify_all()
+                self.stop.wait(2)
+
+    def localize_live(self, localizer, rgb, lens):
+        """Try both sources of scan landmarks on the same exposure."""
+        localizer.lens_profile = lens
+        reference = None
+        if self.references:
+            try:
+                reference = self.references.infer(rgb, lens)
+            except Exception as error:
+                self.references.state = dict(self.references.state, message="Learned matching failed: "+str(error))
+        if reference is None:
+            return localizer.infer(rgb)
+        if reference["status"] == "estimated":
+            return reference
+        # Two solved but incompatible reference hypotheses must stay ambiguous.
+        if any(c.get("solver_reason") == 0 for c in reference.get("candidates", [])):
+            return reference
+        try:
+            landmarks = localizer.infer(rgb)
+        except Exception as error:
+            reference["landmark_check"] = dict(status="unavailable", reason=type(error).__name__)
+            return reference
+        if (landmarks.get("status") == "estimated" and landmarks.get("solver_reason") == 0
+                and landmarks.get("frame") == reference.get("frame")
+                and landmarks.get("world_from_camera") is not None):
+            return landmarks
+        reference["landmark_check"] = {key: landmarks[key] for key in
+                                       ("status", "reason", "solver_reason", "matches", "inliers") if key in landmarks}
+        return reference
 
     def run(self):
         renderer = None
@@ -188,43 +398,52 @@ class Vision:
                     raise ValueError("camera calibration mismatch")
             rigs = self.site.rigs() if self.site else RIGS
             sequence = 0
+            last_capture = -1
+            if self.live_source:
+                self.capture_thread = threading.Thread(target=self.capture_live, args=(renderer,), name="camera-capture", daemon=True)
+                self.capture_thread.start()
             while not self.stop.is_set():
                 state = self.world.snapshot()
                 rows, frames = [], {}
                 for name, pose in ({renderer.name: None} if self.live_source else rigs).items():
-                    try:
-                        rgb = renderer.capture() if self.live_source else renderer.capture(pose, state["robots"])
-                    except (OSError, ValueError, subprocess.SubprocessError) as error:
-                        with self.lock:
-                            self.rows, self.frames, self.status, self.error = [], {}, "unavailable", str(error)
-                        self.stop.wait(2)
-                        break
-                    captured = time.time()
+                    if self.live_source:
+                        with self.capture_changed:
+                            self.capture_changed.wait_for(lambda: self.stop.is_set() or
+                                self.live_sample is not None and self.live_sample.row["sequence"] != last_capture, timeout=1)
+                            sample = self.live_sample
+                        if self.stop.is_set() or sample is None or sample.row["sequence"] == last_capture:
+                            continue
+                        exposure, lens = sample.row, sample.lens
+                        with Image.open(io.BytesIO(sample.source_jpeg)) as image:
+                            rgb = np.asarray(image.convert("RGB"))
+                        jpeg = self.thumbnail(rgb)
+                        sequence = last_capture = exposure["sequence"]
+                        captured = exposure["captured_at"]
+                        state["run_id"] = exposure["run_id"]
+                    else:
+                        try:
+                            rgb = renderer.capture(pose, state["robots"])
+                        except (OSError, ValueError, subprocess.SubprocessError) as error:
+                            with self.lock:
+                                self.rows, self.frames, self.status, self.error = [], {}, "unavailable", str(error)
+                            self.stop.wait(2)
+                            break
+                        captured = time.time()
+                        jpeg = self.thumbnail(rgb)
                     if self.calibration and self.calibration.snapshot()['state'] in ('collecting', 'solving'):
                         self.calibration.observe(rgb, renderer.source)
                         result = dict(origin='live', method='lens_calibration', status='uncertain', pose=None,
                                       candidate_pose=None, confidence=0., latency_ms=0.,
                                       reason=self.calibration.snapshot()['message'])
                     else:
-                        if self.live_source:
-                            renderer.reload_lens()
-                            localizer.lens_profile = renderer.lens
-                        result = None
-                        if self.references:
-                            try:
-                                result = self.references.infer(rgb, renderer.lens)
-                            except Exception as error:
-                                self.references.state = dict(self.references.state, message='Learned matching failed: '+str(error))
-                        if result is None:
-                            result = localizer.infer(rgb)
+                        result = self.localize_live(localizer, rgb, lens) if self.live_source else localizer.infer(rgb)
                     if self.live_source:
+                        if lens and lens.get("measured_calibration") is True:
+                            result["lens_profile"] = {key: lens.get(key) for key in
+                                                      ("source", "width", "height", "intrinsics", "distortion")}
                         result.update(source=renderer.source, device_path=renderer.path,
                                       image_width=int(rgb.shape[1]), image_height=int(rgb.shape[0]))
-                    image = io.BytesIO()
-                    thumbnail = Image.fromarray(rgb)
-                    thumbnail.thumbnail((480, 360))
-                    thumbnail.save(image, format="JPEG", quality=85)
-                    frames[name] = image.getvalue()
+                    frames[name] = jpeg
                     result.update(id=name, captured_at=captured, sequence=sequence, run_id=state["run_id"],
                                   image_sha256=hashlib.sha256(rgb.tobytes()).hexdigest())
                     rows.append(result)
@@ -245,6 +464,11 @@ class Vision:
             with self.lock:
                 self.status, self.error = "unavailable", str(error)
         finally:
+            self.stop.set()
+            with self.capture_changed:
+                self.capture_changed.notify_all()
+            if self.capture_thread:
+                self.capture_thread.join(timeout=10)
             if renderer:
                 renderer.close()
 

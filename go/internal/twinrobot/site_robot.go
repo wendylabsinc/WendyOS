@@ -87,6 +87,7 @@ type SiteRobotHazard struct {
 // UI polling renews the operator lease. The gateway independently stops
 // unrenewed velocity commands if this process or its transport disappears.
 type SiteRobot struct {
+	routeGuard                      func() error // active for a guarded, operator-supervised route
 	capture                         *twincapture.Recorder
 	geometryCache                   layeredGeometryCache
 	commandFaultSink                func(siteCommandFault)
@@ -182,6 +183,16 @@ func newSiteRobot(ctx context.Context, cancel context.CancelFunc, client pb.Wend
 
 // Open uses the Linux agent's local, entitlement-protected connection.
 func Open(ctx context.Context, conn grpc.ClientConnInterface, serial string, capture *twincapture.Recorder) (*SiteRobot, error) {
+	return openRobotStream(ctx, conn, serial, capture, true)
+}
+
+// OpenSupervised starts a passive sensor stream. Selecting a robot from the
+// room view must preserve its existing onboard avoidance configuration.
+func OpenSupervised(ctx context.Context, conn grpc.ClientConnInterface, serial string, capture *twincapture.Recorder) (*SiteRobot, error) {
+	return openRobotStream(ctx, conn, serial, capture, false)
+}
+
+func openRobotStream(ctx context.Context, conn grpc.ClientConnInterface, serial string, capture *twincapture.Recorder, prepare bool) (*SiteRobot, error) {
 	if !unitree.ValidSerial(serial) {
 		return nil, errors.New("Invalid robot serial")
 	}
@@ -209,7 +220,11 @@ func Open(ctx context.Context, conn grpc.ClientConnInterface, serial string, cap
 	life, cancel := context.WithCancel(ctx)
 	r := newSiteRobot(life, cancel, pb.NewWendyUnitreeRobotServiceClient(conn), serial)
 	r.capture = capture
-	r.prepareDirectMovement(setup)
+	if prepare {
+		r.prepareDirectMovement(setup)
+	} else {
+		r.observed.SetArrivalTiming(false)
+	}
 	r.observed.ClockOffset = measureRobotClock(life, pb.NewWendyTimeSyncServiceClient(conn))
 	openStream := func() (siteRobotStream, error) {
 		return r.client.Stream(life, &pb.UnitreeStreamRequest{Serial: serial, Topics: []string{sitenav.PoseTopic, sitenav.CloudTopic, sitenav.JointTopic}})
@@ -634,6 +649,7 @@ func (r *SiteRobot) stopForReplanLocked() {
 }
 
 func (r *SiteRobot) stopLocked() error {
+	r.routeGuard = nil
 	r.captureDiscoveryDiagnosticsLocked(time.Now(), r.message)
 	r.captureLookDiagnosticsLocked(time.Now(), r.message)
 	if m := r.turnMeasurement(); m != nil {
@@ -690,6 +706,18 @@ func (r *SiteRobot) stopLocked() error {
 	return nil
 }
 func (r *SiteRobot) stepLocked(now time.Time) {
+	if r.routeGuard != nil {
+		if r.observed.UsingArrivalTime || r.observed.TimingUnavailable {
+			r.message = "Waiting for capture-timed Go2 LiDAR and odometry."
+			r.stopLocked()
+			return
+		}
+		if err := r.routeGuard(); err != nil {
+			r.message = err.Error()
+			r.stopLocked()
+			return
+		}
+	}
 	var fault error
 	observationLoss := false
 	switch {
@@ -832,21 +860,39 @@ func (r *SiteRobot) Align(sequence uint64, frame string, x, z, floor, yaw float6
 	return nil
 }
 func (r *SiteRobot) Destination(sequence uint64, frame string, x, z float64, move bool) error {
-	return r.siteDestination(sequence, frame, x, z, nil, move)
+	return r.siteDestination(sequence, frame, x, z, nil, move, nil)
 }
 
 func (r *SiteRobot) SurfaceDestination(sequence uint64, frame string, x, z, height float64, move bool) error {
-	return r.siteDestination(sequence, frame, x, z, &height, move)
+	return r.siteDestination(sequence, frame, x, z, &height, move, nil)
 }
 
-func (r *SiteRobot) siteDestination(sequence uint64, frame string, x, z float64, height *float64, move bool) error {
+// GuardedSurfaceDestination uses the native route planner with a supervisor
+// checked at acceptance and every subsequent movement tick.
+func (r *SiteRobot) GuardedSurfaceDestination(sequence uint64, frame string, x, z, height float64, guard func() error) error {
+	if guard == nil {
+		return errors.New("Route supervisor unavailable.")
+	}
+	return r.siteDestination(sequence, frame, x, z, &height, true, guard)
+}
+
+func (r *SiteRobot) siteDestination(sequence uint64, frame string, x, z float64, height *float64, move bool, guard func() error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if sequence <= r.commandSequence {
 		return errors.New("This robot order was superseded.")
 	}
 	r.commandSequence = sequence
-	return r.planDestinationLocked(frame, x, z, move, false, height)
+	if guard != nil {
+		if err := guard(); err != nil {
+			return err
+		}
+	}
+	err := r.planDestinationLocked(frame, x, z, move, guard != nil, height)
+	if err == nil {
+		r.routeGuard = guard
+	}
+	return err
 }
 
 func (r *SiteRobot) destinationLocked(frame string, x, z float64, move bool) error {

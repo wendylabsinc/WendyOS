@@ -24,6 +24,7 @@ var ErrRobotBusy = errors.New("robot is controlled by another session; close it 
 const desktopSequenceStride = uint64(1_000_000)
 
 type robotSession struct {
+	roomControl    *roomControlOwner // protected by Server.mu
 	cameraTargetMu sync.Mutex
 	cameraViews    map[string]cameraTargetView
 	cameraTargets  map[string]cameraFloorTarget
@@ -105,6 +106,12 @@ type Server struct {
 	cameras      map[string]*cameraAlignment
 	cameraWorker chan struct{}
 	cameraSolver func(context.Context, []byte, twinvision.Frame, [9]float64, int32, bool) (twinvision.Result, error)
+	displayMu    sync.Mutex
+	displayTrack *go2DisplayTrack
+	roomFeedMu   sync.Mutex
+	roomFeeds    map[string]*roomGo2Feed
+	previewMu    sync.Mutex
+	previewFeed  *go2PreviewFeed
 }
 
 func (s *Server) Handler() http.Handler {
@@ -116,6 +123,12 @@ func (s *Server) Handler() http.Handler {
 	if s.capture != nil {
 		s.capture.Register(mux)
 	}
+	mux.HandleFunc("GET /v1/rooms/{id}/go2", s.roomGo2)
+	mux.HandleFunc("POST /v1/rooms/{id}/go2/control", s.roomGo2Control)
+	mux.HandleFunc("POST /v1/rooms/{id}/go2/registration", s.registerDisplayGo2)
+	mux.HandleFunc("GET /v1/rooms/{id}/go2/camera", s.roomGo2Camera(twinvision.DecodeGo2PreviewJPEG))
+	mux.HandleFunc("GET /v1/rooms/{id}/camera-pins", s.roomCameraPins)
+	mux.HandleFunc("GET /v1/rooms/{id}/localization/{reading}", s.roomPoseHandler("http://127.0.0.1:8957"))
 	mux.HandleFunc("POST /v1/camera-alignment", s.cameraRequest)
 	mux.HandleFunc("POST /v1/robot/camera-target", s.robotCameraTarget)
 	mux.HandleFunc("POST /v1/g1-task", s.g1Task)
@@ -236,122 +249,15 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if q.Operation == "open" {
-		s.openMu.Lock()
-		defer s.openMu.Unlock()
-		s.mu.Lock()
-		if s.hasLiveOperator(q.Serial) {
-			s.mu.Unlock()
-			respond(w, nil, ErrRobotBusy)
-			return
-		}
-		previous := s.observers[q.Serial]
-		s.mu.Unlock()
-		if previous != nil {
-			previous.operatorMu.Lock()
-			defer previous.operatorMu.Unlock()
-		}
-		s.mu.Lock()
-		if previous != nil {
-			if controller, ok := previous.robot.(robotCommander); ok && controller.CommandActive() {
-				s.mu.Unlock()
-				respond(w, nil, ErrRobotBusy)
-				return
-			}
-		}
-		if s.hasLiveOperator(q.Serial) {
-			s.mu.Unlock()
-			respond(w, nil, ErrRobotBusy)
-			return
-		}
-		if previous != nil && q.Frame != "" {
-			state := previous.robot.Status()
-			sameFrame := strings.EqualFold(state.Frame, q.Frame)
-			if state.Aligned && !state.Disconnected && !sameFrame && r.Header.Get("Wendy-Preserve-Room-Alignment") == "true" {
-				// Localization can finish between observe and open. Keep the live
-				// observer unless its room revision is obsolete. The open and
-				// operator locks protect this handoff during the catalog read.
-				s.mu.Unlock()
-				_, err := s.Store.Frame(state.Frame)
-				if err == nil {
-					respond(w, nil, errors.New("Go2's tracked room changed. Reconnect to open its current room."))
-					return
-				}
-				if !errors.Is(err, errRoomFrameChanged) && !errors.Is(err, fs.ErrNotExist) {
-					respond(w, nil, err)
-					return
-				}
-				s.mu.Lock()
-			}
-			if state.Aligned && !state.Disconnected && sameFrame {
-				// The gateway still tracks this exact room revision. Keep its live
-				// odometry transform and give the new handle its own order numbers.
-				previous.searchMu.Lock()
-				searching := previous.searchState == "searching"
-				previous.searchMu.Unlock()
-				previous.findMu.Lock()
-				finding := previous.find.State == "searching"
-				previous.findMu.Unlock()
-				if searching || finding {
-					s.mu.Unlock()
-					respond(w, nil, ErrRobotBusy)
-					return
-				}
-				base, e := previous.robot.ResumeOperator(q.Frame, previous.lastReserved)
-				if e != nil {
-					s.mu.Unlock()
-					respond(w, nil, e)
-					return
-				}
-				for handle, owner := range s.robots {
-					if owner == previous {
-						delete(s.robots, handle)
-					}
-				}
-				previous.sequenceBase, previous.lastReserved = base, base
-				previous.lastActivity = time.Now()
-				out.Handle = uuid.NewString()
-				s.robots[out.Handle] = previous
-				s.mu.Unlock()
-				respond(w, out, nil)
-				return
-			}
-		}
-		for key, v := range s.robots {
-			if v.serial == q.Serial {
-				delete(s.robots, key)
-			}
-		}
-		delete(s.observers, q.Serial)
-		s.mu.Unlock()
-		if previous != nil {
-			previous.searchMu.Lock()
-			if previous.searchCancel != nil {
-				previous.searchCancel()
-			}
-			previous.searchMu.Unlock()
-			previous.cancelFind()
-			// Drain any mapping sample captured by the old operator before a new
-			// session can reset that robot's persisted localization history.
-			previous.pendingMu.Lock()
-			previous.robot.Close()
-			previous.pendingMu.Unlock()
-		}
-
-		var robot *twinrobot.SiteRobot
-		robot, err = twinrobot.Open(s.Context, s.Conn, q.Serial, s.capture)
-		if err == nil {
-			out.Handle = uuid.NewString()
-			s.mu.Lock()
-			session := &robotSession{robot: robot, serial: q.Serial, lastActivity: time.Now()}
-			s.robots[out.Handle] = session
-			s.observers[q.Serial] = session
-			s.mu.Unlock()
-		}
+		out.Handle, err = s.openRobot(q, r.Header.Get("Wendy-Preserve-Room-Alignment") == "true", false)
 		respond(w, out, err)
 		return
 	}
 	s.mu.Lock()
 	session := s.robots[q.Handle]
+	if session != nil && session.roomControl != nil && session.roomControl.handle == q.Handle {
+		session = nil
+	}
 	s.mu.Unlock()
 	if session == nil {
 		respond(w, nil, errors.New("robot session expired"))
@@ -582,6 +488,119 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		err = errors.New("unknown robot operation")
 	}
 	respond(w, out, err)
+}
+
+func (s *Server) openRobot(q twinrobot.Request, preserve, supervised bool) (string, error) {
+	var out twinrobot.Response
+	var err error
+	s.openMu.Lock()
+	defer s.openMu.Unlock()
+	s.mu.Lock()
+	if s.hasLiveOperator(q.Serial) {
+		s.mu.Unlock()
+		return "", ErrRobotBusy
+	}
+	previous := s.observers[q.Serial]
+	s.mu.Unlock()
+	if previous != nil {
+		previous.operatorMu.Lock()
+		defer previous.operatorMu.Unlock()
+	}
+	s.mu.Lock()
+	if previous != nil {
+		if controller, ok := previous.robot.(robotCommander); ok && controller.CommandActive() {
+			s.mu.Unlock()
+			return "", ErrRobotBusy
+		}
+	}
+	if s.hasLiveOperator(q.Serial) {
+		s.mu.Unlock()
+		return "", ErrRobotBusy
+	}
+	if previous != nil && q.Frame != "" {
+		state := previous.robot.Status()
+		sameFrame := strings.EqualFold(state.Frame, q.Frame)
+		if state.Aligned && !state.Disconnected && !sameFrame && preserve {
+			// Localization can finish between observe and open. Keep the live
+			// observer unless its room revision is obsolete. The open and
+			// operator locks protect this handoff during the catalog read.
+			s.mu.Unlock()
+			_, err := s.Store.Frame(state.Frame)
+			if err == nil {
+				return "", errors.New("Go2's tracked room changed. Reconnect to open its current room.")
+			}
+			if !errors.Is(err, errRoomFrameChanged) && !errors.Is(err, fs.ErrNotExist) {
+				return "", err
+			}
+			s.mu.Lock()
+		}
+		if state.Aligned && !state.Disconnected && sameFrame {
+			// The gateway still tracks this exact room revision. Keep its live
+			// odometry transform and give the new handle its own order numbers.
+			previous.searchMu.Lock()
+			searching := previous.searchState == "searching"
+			previous.searchMu.Unlock()
+			previous.findMu.Lock()
+			finding := previous.find.State == "searching"
+			previous.findMu.Unlock()
+			if searching || finding {
+				s.mu.Unlock()
+				return "", ErrRobotBusy
+			}
+			base, e := previous.robot.ResumeOperator(q.Frame, previous.lastReserved)
+			if e != nil {
+				s.mu.Unlock()
+				return "", e
+			}
+			for handle, owner := range s.robots {
+				if owner == previous {
+					delete(s.robots, handle)
+				}
+			}
+			previous.sequenceBase, previous.lastReserved = base, base
+			previous.lastActivity = time.Now()
+			out.Handle = uuid.NewString()
+			s.robots[out.Handle] = previous
+			s.mu.Unlock()
+			return out.Handle, nil
+		}
+	}
+	for key, v := range s.robots {
+		if v.serial == q.Serial {
+			delete(s.robots, key)
+		}
+	}
+	delete(s.observers, q.Serial)
+	s.mu.Unlock()
+	if previous != nil {
+		previous.searchMu.Lock()
+		if previous.searchCancel != nil {
+			previous.searchCancel()
+		}
+		previous.searchMu.Unlock()
+		previous.cancelFind()
+		// Drain any mapping sample captured by the old operator before a new
+		// session can reset that robot's persisted localization history.
+		previous.pendingMu.Lock()
+		previous.robot.Close()
+		previous.pendingMu.Unlock()
+	}
+
+	var robot *twinrobot.SiteRobot
+	if supervised {
+		robot, err = twinrobot.OpenSupervised(s.Context, s.Conn, q.Serial, s.capture)
+	} else {
+		robot, err = twinrobot.Open(s.Context, s.Conn, q.Serial, s.capture)
+	}
+	if err == nil {
+		out.Handle = uuid.NewString()
+		s.mu.Lock()
+		session := &robotSession{robot: robot, serial: q.Serial, lastActivity: time.Now()}
+		s.robots[out.Handle] = session
+		s.observers[q.Serial] = session
+		s.mu.Unlock()
+	}
+	return out.Handle, err
 }
 
 // RunMapping keeps capturing when no renderer is connected. It must never call

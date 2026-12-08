@@ -18,14 +18,17 @@ const roomCacheMaxEntries = 8
 const roomCacheMaxBytes int64 = 32 << 20
 
 type cachedRoom struct {
-	room       Room
-	info       os.FileInfo
-	change     [2]int64
-	used       uint64
-	bytes      int64
-	floor      []Point
-	floorReady bool
-	gzipState  []byte
+	poseModelHash   string
+	poseModelInfo   os.FileInfo
+	poseModelChange [2]int64
+	room            Room
+	info            os.FileInfo
+	change          [2]int64
+	used            uint64
+	bytes           int64
+	floor           []Point
+	floorReady      bool
+	gzipState       []byte
 }
 
 func (s *Store) forgetRoom(id string) {

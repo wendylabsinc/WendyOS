@@ -1,3 +1,4 @@
+import base64
 import json
 from pathlib import Path
 import sys
@@ -6,7 +7,6 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 import io
-import subprocess
 
 import numpy as np
 from PIL import Image
@@ -14,42 +14,125 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "go/simulator/g1/tools"))
 from camera_runtime import Localizer, ambiguity_margin, sha
 from camera_scorer import camera_descriptor
-from house.vision import Vision, LiveCamera
+from house.vision import LiveCamera, LiveExposure, Vision
 from house.world import World
 from house.site import SiteScene
 
 
 class VisionTests(unittest.TestCase):
-    def test_live_capture_keeps_full_sensor_resolution(self):
+    def test_real_landmarks_can_locate_a_view_after_gaussian_rejection(self):
+        vision = Vision.__new__(Vision)
+        vision.references = MagicMock()
+        localizer = MagicMock()
+        rgb = np.arange(60, dtype=np.uint8).reshape(4,5,3)
+        lens = dict(source="camera-02", nominal_horizontal_fov_deg=85)
+        reference = dict(frame="scan", status="uncertain", solver_reason=3, pose=None)
+        vision.references.infer.return_value = reference
+        solved = dict(frame="scan", status="estimated", solver_reason=0, world_from_camera=np.eye(4).tolist())
+        localizer.infer.return_value = solved
+        self.assertIs(vision.localize_live(localizer, rgb, lens), solved)
+        self.assertIs(localizer.infer.call_args.args[0], rgb)
+        self.assertIs(vision.references.infer.call_args.args[0], rgb)
+        self.assertIs(localizer.lens_profile, lens)
+        for result in (dict(solved, frame="other"), dict(solved,status="uncertain"),
+                       dict(solved,solver_reason=8), dict(solved,world_from_camera=None)):
+            localizer.infer.return_value = result
+            self.assertIs(vision.localize_live(localizer,rgb,lens),reference)
+            self.assertIsNone(reference["pose"])
+
+    def test_accepted_or_conflicting_gaussian_solutions_are_preserved(self):
+        vision = Vision.__new__(Vision)
+        vision.references = MagicMock()
+        localizer = MagicMock()
+        for result in (dict(status="estimated"), dict(status="uncertain",candidates=[dict(solver_reason=0)])):
+            vision.references.infer.return_value = result
+            self.assertIs(vision.localize_live(localizer,None,None),result)
+        localizer.infer.assert_not_called()
+
+    def test_live_capture_keeps_full_sensor_resolution_and_one_subscription(self):
         camera = LiveCamera.__new__(LiveCamera)
+        camera.native = None
         camera.source = "sensorlink:camera"
+        camera.processes, camera.pending = [], bytearray()
         source, decoder = MagicMock(), MagicMock()
         source.stdout, decoder.stdout = io.BytesIO(), io.BytesIO()
         source.poll.return_value = decoder.poll.return_value = 0
         encoded = io.BytesIO()
-        Image.new('RGB', (2048, 1536), (100, 120, 140)).save(encoded, format='JPEG')
-        decoder.communicate.return_value = encoded.getvalue(), b''
-        # FFmpeg may return 69 for missing initial H.264 headers even when a
-        # subsequent keyframe decoded and produced a complete JPEG.
-        decoder.returncode = 69
-        with patch("house.vision.subprocess.Popen", side_effect=[source, decoder]) as popen:
-            rgb = camera.capture()
-        self.assertEqual(rgb.shape, (1536,2048,3))
-        self.assertNotIn('-vf', popen.call_args_list[1].args[0])
+        Image.new("RGB", (2048, 1536), (100, 120, 140)).save(encoded,format="JPEG")
+        jpeg = encoded.getvalue()
+        part = b"--ffmpeg\r\nContent-type: image/jpeg\r\nContent-length: "+str(len(jpeg)).encode()+b"\r\n\r\n"+jpeg+b"\r\n"
+        camera.pending.extend(part*2)
+        with patch("house.vision.subprocess.Popen", side_effect=[source,decoder]) as popen:
+            for _ in range(2):
+                self.assertEqual(camera.capture().shape,(1536,2048,3))
+        self.assertEqual(popen.call_count,2)
+        camera.close()
 
     def test_live_capture_timeout_releases_source_and_decoder(self):
         camera = LiveCamera.__new__(LiveCamera)
+        camera.native = None
         camera.source = "sensorlink:camera"
-        source, decoder = MagicMock(), MagicMock()
-        source.stdout, decoder.stdout = io.BytesIO(), io.BytesIO()
-        source.poll.return_value = decoder.poll.return_value = None
-        decoder.communicate.side_effect = subprocess.TimeoutExpired("ffmpeg", 8)
-        with patch("house.vision.subprocess.Popen", side_effect=[source, decoder]):
-            with self.assertRaises(subprocess.TimeoutExpired):
+        camera.processes,camera.pending=[],bytearray()
+        source,decoder = MagicMock(),MagicMock()
+        source.stdout,decoder.stdout=io.BytesIO(),io.BytesIO()
+        source.poll.return_value=decoder.poll.return_value=None
+        with patch("house.vision.subprocess.Popen",side_effect=[source,decoder]), patch("house.vision.select.select",return_value=([],[],[])):
+            with self.assertRaisesRegex(ValueError,"Timed out"):
                 camera.capture()
-        for process in (source, decoder):
+        for process in (source,decoder):
             process.terminate.assert_called_once()
             self.assertTrue(process.stdout.closed)
+
+    def test_atomic_preview_uses_its_own_run_frame_and_expiry(self):
+        world=World()
+        vision=Vision(world,"")
+        vision.live_source="camera"
+        row=dict(run_id=world.run_id,captured_at=100,sequence=8,preview="the captured bytes")
+        vision.live_sample=LiveExposure(row,b"source",None,"larger captured bytes")
+        with patch("house.vision.time.time",return_value=102):
+            self.assertEqual(vision.snapshot(with_images=True)["live_capture"],row)
+            self.assertNotIn("live_capture",vision.snapshot())
+            preview = vision.preview_snapshot()
+            self.assertEqual(preview["live_capture"],dict(row,preview="larger captured bytes"))
+            self.assertEqual(set(preview),{"live","max_frame_age_seconds","site","live_capture"})
+        with patch("house.vision.time.time",return_value=111):
+            self.assertNotIn("live_capture",vision.snapshot(with_images=True))
+            self.assertNotIn("live_capture",vision.preview_snapshot())
+        world.reset()
+        with patch("house.vision.time.time",return_value=102):
+            self.assertNotIn("live_capture",vision.snapshot(with_images=True))
+            self.assertNotIn("live_capture",vision.preview_snapshot())
+
+    def test_owner_publishes_two_preview_sizes_from_one_real_exposure(self):
+        vision = Vision(World(), "")
+        vision.live_source = "sensorlink:camera"
+        vision.site = MagicMock()
+        vision.site.summary.return_value = {"coordinate_frame": "real-scan"}
+        camera = MagicMock()
+        camera.native = None
+        camera.name, camera.source, camera.lens = "camera-02", vision.live_source, None
+        encoded = io.BytesIO()
+        image = Image.new("RGB", (2048, 1536), "red")
+        image.paste("blue", (1024, 0, 2048, 1536))
+        image.save(encoded, format="JPEG")
+
+        def capture():
+            vision.stop.set()
+            return encoded.getvalue(), time.time()
+
+        camera.exposure.side_effect = capture
+        vision.capture_live(camera)
+        camera.exposure.assert_called_once()
+        self.assertEqual(vision.live_sample.source_jpeg, encoded.getvalue())
+        display = vision.preview_snapshot()["live_capture"]
+        small = vision.snapshot(with_images=True)["live_capture"]
+        self.assertEqual((display["image_width"], display["image_height"]), image.size)
+        self.assertEqual(dict(display, preview=small["preview"]), small)
+        for row, size in ((display, (960, 720)), (small, (480, 360))):
+            with Image.open(io.BytesIO(base64.b64decode(row["preview"].split(",")[1]))) as preview:
+                self.assertEqual(preview.size, size)
+                self.assertGreater(preview.getpixel((3, 5))[0], 240)
+                self.assertGreater(preview.getpixel((size[0]-5, 5))[2], 240)
 
     def test_scan_coordinates_floor_and_obstacle_clearance(self):
         preview = {"bounds": [[-2, -2, -1.5], [2, 2, 1.5]], "meshes": [

@@ -7,6 +7,7 @@
     { "type": "http", "port": 8791 },
     { "type": "persist", "name": "dev.wendy.digital-twin", "path": "/data" },
     { "type": "persist", "name": "dev.wendy.go2-perception", "path": "/perception" },
+    { "type": "persist", "name": "esp32-camera-config", "path": "/camera-config" },
     { "type": "admin" }
   ],
   "readiness": { "tcpSocket": { "port": 8791 }, "timeoutSeconds": 30 }

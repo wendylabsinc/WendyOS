@@ -1,0 +1,25 @@
+version: 1
+stages:
+  - name: dependencies
+    from: python:3.11-slim-bookworm
+    install:
+      pip:
+        - packages: ["numpy==1.26.4", "Pillow==11.3.0", "onnxruntime==1.23.2"]
+          index: https://pypi.org/simple/
+  - name: app
+    from: dependencies
+    workdir: /app
+    env:
+      PYTHONUNBUFFERED: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    copy:
+      - from: local
+        paths: [service.py]
+        dest: /app/
+      - from: local
+        paths: [model/]
+        dest: /app/model/
+      - from: local
+        paths: [viewer/]
+        dest: /app/viewer/
+    cmd: [python3, /app/service.py]

@@ -11,6 +11,7 @@ import (
 )
 
 type voxelMetadata struct {
+	Width      []int       `json:"width"`
 	Size       int         `json:"src_size"`
 	Origin     []float64   `json:"origin"`
 	Resolution float64     `json:"resolution"`
@@ -61,14 +62,21 @@ func (m voxelMetadata) decode(payload []byte) (VoxelMap, error) {
 	if err != nil || decoded != m.Size {
 		return VoxelMap{}, errors.New("Could not decode Go2 LiDAR.")
 	}
-	return VoxelMap{Origin: [3]float64(m.Origin), Resolution: m.Resolution, Occupancy: buf}, nil
+	voxelMap := VoxelMap{Origin: [3]float64(m.Origin), Resolution: m.Resolution, Occupancy: buf}
+	if len(m.Width) == 3 && m.Width[0] == 128 && m.Width[1] == 128 && m.Width[2] == len(buf)/2048 && len(buf)%2048 == 0 {
+		voxelMap.CaptureSeconds, _ = m.Capture.Float64()
+		voxelMap.CapturePrecision = timestampResolution(m.Capture.String())
+	}
+	return voxelMap, nil
 }
 
 // VoxelMap retains every occupied bit in the original Z-up odometry grid.
 type VoxelMap struct {
-	Origin     [3]float64
-	Resolution float64
-	Occupancy  []byte
+	// Clock precision is preserved for display registration of measured 128×128 voxel layers.
+	CaptureSeconds, CapturePrecision float64
+	Origin                           [3]float64
+	Resolution                       float64
+	Occupancy                        []byte
 }
 
 func DecodeVoxelMap(packet []byte, isBinary bool) (VoxelMap, error) {

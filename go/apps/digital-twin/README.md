@@ -13,6 +13,8 @@ The `admin` entitlement gives this trusted app access to the agent's local gRPC
 socket through `WENDY_AGENT_SOCKET`. The `persist` entitlement mounts the named
 `dev.wendy.digital-twin` volume at `/data`. Executables stay in the image.
 
+Read `GET /v1/rooms/{id}/go2/camera` for the paired Go2's latest front-camera JPEG. Its gateway receipt expires after four seconds. The preview is available while room localization is pending.
+
 While observing a Go2, the twin records odometry, joints, LiDAR, camera frames, commands and navigation decisions in rolling MCAP files under `/data/robot-captures`. Segments close after 30 seconds or 16 MiB of input. The gateway keeps up to 512 MiB across all robots. List completed files with `GET /v1/robot/captures` and download one with `GET /v1/robot/captures/{name}` through the authenticated twin connection.
 
 ## Deploy
@@ -46,6 +48,10 @@ captures stay removed. The client keeps only disposable render assets and node
 calibration locally. A service outage is shown as an error, not a new empty room.
 
 For Grounding DINO object checks, run `go/apps/go2-perception/prepare.sh /tmp/go2-perception`, then `wendy run --prefix /tmp/go2-perception --device DEVICE --detach`. The service uses SAM 3 when available and falls back to SAM 2.1 Hiera Tiny. To include SAM 3, sign in with `hf auth login` using an account approved for [Meta's checkpoint](https://huggingface.co/facebook/sam3). Install a local Ollama vision model to verify sightings.
+
+For a room with the fixed-camera worker, read `GET /v1/rooms/{id}/localization/preview` for the scan and `localization/camera` for the camera pose. In `ml_only` display mode, a room-trained RGB model supplies position and orientation from a fresh camera frame. In `corroborated` mode, scan landmarks must also agree. People projection requires corroboration in both modes. An uncertain view returns `unverified` with a reason. The independent `localization/frame` endpoint serves the timestamped image. All reads must match the saved room revision and model digest.
+
+Bridge reads `GET /v1/rooms/{id}/go2` to show the connected Go2's onboard camera, LiDAR and odometry status. Viewers share the sensor feed. A stationary Go2 holds its registered position while its sensors confirm it is parked. If tracking drops, the API can return the timestamped `last_known` position for that robot and room. The optional fixed-camera perception worker supplies calibrated object sightings through `GET /v1/rooms/{id}/camera-pins`. Both reads leave robot control with the operator.
 
 ## Start with a robot
 

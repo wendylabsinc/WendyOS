@@ -140,11 +140,15 @@ func (h *house) call(ctx context.Context, method, path string, body any, out any
 		return err
 	}
 	defer response.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
+	limit := int64(1 << 20)
+	if path == "/vision/frame" {
+		limit = 12 << 20 // A SensorLink JPEG of up to 8 MiB plus base64 and capture metadata.
+	}
+	raw, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil {
 		return err
 	}
-	if len(raw) > 1<<20 {
+	if int64(len(raw)) > limit {
 		return errors.New("simulator response too large")
 	}
 	if response.StatusCode != 200 {
@@ -492,7 +496,7 @@ func (h *house) handler() http.Handler {
 			writeJSON(w, 403, map[string]string{"error": "same-origin loopback access required"})
 			return
 		}
-		if r.Method == "GET" && (r.URL.Path == "/api/vision" || r.URL.Path == "/api/site") {
+		if r.Method == "GET" && (r.URL.Path == "/api/vision" || r.URL.Path == "/api/vision/frame" || r.URL.Path == "/api/site") {
 			var state map[string]any
 			if err := h.call(r.Context(), "GET", strings.TrimPrefix(r.URL.Path, "/api"), nil, &state); err != nil {
 				writeJSON(w, 502, map[string]string{"error": err.Error()})

@@ -50,12 +50,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(state)
                 return
             if self.command == "GET" and self.path == "/vision":
-                import base64
-                state = self.server.vision.snapshot()
-                with self.server.vision.lock:
-                    state["images"] = {key: "data:image/jpeg;base64," + base64.b64encode(value).decode()
-                                       for key, value in self.server.vision.frames.items()}
-                self.reply(state)
+                self.reply(self.server.vision.snapshot(with_images=True))
+                return
+            if self.command == "GET" and self.path == "/vision/frame":
+                self.reply(self.server.vision.preview_snapshot())
                 return
             if self.command == "GET" and self.path == "/site":
                 site = self.server.vision.site

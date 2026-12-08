@@ -21,6 +21,8 @@ Add `--site '/path/Room.wendysite'` with `usd-core==26.11` installed to train on
 
 Set `HOUSE_LIVE_CAMERA` to a gateway camera name or stable ID to use live input, then select **Train on this device** to learn landmark matching with captured Gaussian RGB when it improves validation. Reports and models persist under `/data/camera-training`; poses require geometric validation and frames at most 10 seconds old, and **Show unconfirmed candidate** displays ambiguous positions in orange.
 
+For a paired camera that supplies native MJPEG, set `HOUSE_NATIVE_CAMERA_ID` to the same camera’s exact stable ID. Place the camera entitlement before `build` in the House manifest and set `"format": "native"`, `"stamp": "time"`, and the camera ID in `allowlist`. House reads one shared camera node. The geometric matcher decodes the original JPEG, and `GET /api/vision/frame` serves the same bytes with their SHA-256 digest and gateway timestamp. The legacy vision snapshot continues to include a small preview.
+
 Live matching uses full-resolution tiles plus coarse features. Use **Build on this device** for up to 2,048 wall-mounted Gaussian reference candidates plus open-floor views, with ALIKED/LightGlue matching; **Calibrate this lens** saves a measured lens after checkerboard validation. Without calibration, a source-matched `/data/camera-lens.json` supplies the nominal field of view.
 
 ## Run on a Jetson

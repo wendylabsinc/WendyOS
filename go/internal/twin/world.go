@@ -59,7 +59,12 @@ func (s *Server) ServeWithWorld(ctx context.Context, listener net.Listener, opti
 	}
 	s.capture = twincapture.New(filepath.Join(s.Store.directory, "robot-captures"))
 	defer s.capture.Close()
-	server := &http.Server{Handler: s.Handler(), BaseContext: func(net.Listener) context.Context { return ctx }, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
+	// The loopback tunnel can carry every Bridge feed and operator action
+	// concurrently over one HTTP/2 session. Existing clients use HTTP/1.
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	server := &http.Server{Protocols: protocols, Handler: s.Handler(), BaseContext: func(net.Listener) context.Context { return ctx }, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
 	mappingDone := make(chan struct{})
 	go func() { defer close(mappingDone); s.RunMapping() }()
 	httpDone := make(chan error, 1)

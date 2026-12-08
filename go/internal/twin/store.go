@@ -297,11 +297,12 @@ func (s *Store) Put(r Room) (Room, error) {
 		if r.VisualMap == nil {
 			r.VisualMap = old.VisualMap
 		}
-		if !bytes.Equal(r.Model, old.Model) || !bytes.Equal(r.VisualMap, old.VisualMap) || r.Site.MetresPerModelUnit != old.Site.MetresPerModelUnit {
+		if !bytes.Equal(r.Model, old.Model) || !sameJSONAsset(r.VisualMap, old.VisualMap) || r.Site.MetresPerModelUnit != old.Site.MetresPerModelUnit {
 			return r, errors.New("room geometry and scale are immutable; contribute registered observations or create a new room")
 		}
 		r.LocalizationGeometry = old.LocalizationGeometry
 		r.HasLocalizationGeometry = old.HasLocalizationGeometry
+		r.VisualMap = old.VisualMap
 		r.HasModel = old.HasModel
 		r.HasVisualMap = old.HasVisualMap
 		r.References = old.References
