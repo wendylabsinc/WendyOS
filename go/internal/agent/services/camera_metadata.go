@@ -164,11 +164,10 @@ func (s *CalibratedFrameService) ListCameraMetadata(_ context.Context, req *pb.L
 		saved := store.state.Cameras[key]
 		hint := store.mountedLenses[key]
 		k := saved.GetIntrinsics()
-		// An older estimated fit may describe a stream mode the board no longer
-		// sends. Keep measured records so the twin can request recalibration.
-		if hint == nil || k != nil && (k.Provenance == pb.CameraIntrinsics_PROVENANCE_MEASURED ||
-			(strings.ReplaceAll(saved.CaptureMode, "H264 ", "H.264 ") == hint.CaptureMode &&
-				k.Width == hint.Intrinsics.Width && k.Height == hint.Intrinsics.Height)) {
+		// A saved calibration applies only to the capture mode it describes.
+		// Overlay the mounted estimate without changing the stored measurement.
+		if hint == nil || k != nil && strings.ReplaceAll(saved.CaptureMode, "H264 ", "H.264 ") == hint.CaptureMode &&
+			k.Width == hint.Intrinsics.Width && k.Height == hint.Intrinsics.Height {
 			result.Cameras = append(result.Cameras, proto.Clone(saved).(*pb.CameraMetadata))
 			continue
 		}
@@ -220,6 +219,10 @@ func (s *CalibratedFrameService) SetCameraMetadata(ctx context.Context, req *pb.
 	current := store.state.Cameras[req.StableId]
 	if current.GetRevision() != req.ExpectedRevision {
 		return nil, status.Error(codes.Aborted, "camera metadata changed; read the current revision before replacing it")
+	}
+	if current.GetIntrinsics().GetProvenance() == pb.CameraIntrinsics_PROVENANCE_MEASURED &&
+		next.GetIntrinsics().GetProvenance() == pb.CameraIntrinsics_PROVENANCE_ASSUMED && store.mountedLenses[req.StableId] != nil {
+		return nil, status.Error(codes.FailedPrecondition, "a measured lens is saved; calibrate the active mode before replacing it")
 	}
 	if next == nil && current == nil {
 		return nil, status.Error(codes.NotFound, "camera metadata not found")

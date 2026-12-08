@@ -862,7 +862,7 @@ adapter or localization service publish intrinsics, Brown-Conrady distortion and
 poses. Metadata is keyed by the exact `VideoDevice.stable_id`, scoped to the
 authenticated gateway, and stored at `/var/lib/wendy/camera-metadata.json`.
 
-A paired XIAO Sense running firmware that advertises its stock lens shows an estimated FOV until a lens calibration is saved.
+A paired XIAO Sense running firmware that advertises its stock lens shows an estimated FOV when it has no saved lens calibration matching the active stream mode.
 
 FOV comes from lens edge rays, including off-center principal points and
 supported distortion. The model draws a wireframe cone only when both usable lens

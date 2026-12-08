@@ -284,10 +284,19 @@ func TestMountedLensAndMeasuredCalibration(t *testing.T) {
 		t.Fatalf("expected only the reported pose, got %v", poses)
 	}
 	measured := metadataFixture()
+	measured.CaptureMode = "H264 640x480"
 	_, err = svc.SetCameraMetadata(ctx, &pb.SetCameraMetadataRequest{StableId: id, ExpectedRevision: 1, Metadata: measured})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got := list(); len(got) != 1 || got[0].Revision != 2 || !proto.Equal(got[0].Intrinsics, hint.Intrinsics) {
+		t.Fatalf("missing active-mode estimate: %v", got)
+	}
+	if _, err := svc.SetCameraMetadata(ctx, &pb.SetCameraMetadataRequest{StableId: id, ExpectedRevision: 2, Metadata: old}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("estimated lens could replace saved measurement: %v", err)
+	}
+	video.Width, video.Height = 640, 480
+	defer svc.MountSensorLens(id, video)()
 	if got := list(); len(got) != 1 || got[0].Revision != 2 || !proto.Equal(got[0].Intrinsics, measured.Intrinsics) {
 		t.Fatalf("lost measured calibration: %v", got)
 	}
