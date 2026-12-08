@@ -100,8 +100,14 @@ desktop viewer changes. The `Pre-release
 checks` job requires every suite and the template tests to succeed. A failed,
 cancelled or skipped suite blocks GitHub releases, agent uploads, installer
 uploads and Linux repository publication. This applies to both pre-releases on
-main and manually published stable releases. The stable release's separate
-hardware-integration gate and its explicit override remain in place.
+main and manually published stable releases. One exception: a stable release of
+a commit whose push build on main already passed skips the validation suites and
+reuses that result. The passed run is found through the GitHub API (same
+workflow file, push event, main, success, same head SHA); everything else,
+including the template and device integration tests, still runs. The stable
+release's separate hardware-integration gate and its explicit override remain in
+place. A push build is cancelled at its first failed validation job, because it
+can no longer publish; dispatch with `publish: false` to see every failure.
 
 Each suite can still be dispatched manually. To run the complete build and
 validation without publishing, dispatch **Build products and release** with
