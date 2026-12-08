@@ -246,7 +246,7 @@ struct `'wendy project optimize'` {
     }
 }
 
-private enum OptimizeFixture {
+enum OptimizeFixture {
     static let knownDefectsEnabled =
         ProcessInfo.processInfo.environment["WENDY_E2E_KNOWN_OPTIMIZE_DEFECTS"] == "1"
 

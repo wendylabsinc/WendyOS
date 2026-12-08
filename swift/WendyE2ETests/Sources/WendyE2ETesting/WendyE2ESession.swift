@@ -12,6 +12,7 @@ import Subprocess
 #endif
 
 public actor WendyE2ESession {
+    package nonisolated let recorder: WendyE2ERecorder?
     public nonisolated let machine: WendyE2EMachine
     public nonisolated let workingDirectory: String?
     public nonisolated let env: [String: String]
@@ -373,7 +374,6 @@ public actor WendyE2ESession {
 
     private let resetDirectoriesOnFirstCommand: Bool
     private var didRunCommand = false
-    private let recorder: WendyE2ERecorder?
     private let verbose: Bool
 
     private static func end(_ sessions: [WendyE2ESession]) async throws {

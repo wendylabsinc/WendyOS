@@ -78,6 +78,18 @@ struct `aggregate saved coverage` {
         }
         try aggregate(base + "..." + head)
         let run = output.appendingPathComponent("swift.123")
+        let overviewURL = run.appendingPathComponent("overview.json")
+        let overviewSchema = try CoverageArtifactSchema("overview")
+        try overviewSchema.check(file: overviewURL)
+        var malformedOverview = try CoverageIO.read(overviewURL)
+        var counts = try #require(malformedOverview["summary"] as? [String: Any])
+        counts["passed"] = -1
+        malformedOverview["summary"] = counts
+        #expect(try !overviewSchema.accepts(malformedOverview))
+        try CoverageArtifactSchema("diff").check(file: run.appendingPathComponent("diff.json"))
+        let coverageSchema = try CoverageArtifactSchema("coverage")
+        try coverageSchema.check(file: input.appendingPathComponent("coverage/source.json"))
+        try coverageSchema.check(file: run.appendingPathComponent("coverage/summary.json"))
         let summary = try CoverageIO.read(run.appendingPathComponent("coverage/summary.json"))
         #expect(summary["status"] as? String == "collected")
         let total = summary["summary"] as! [String: Any]
