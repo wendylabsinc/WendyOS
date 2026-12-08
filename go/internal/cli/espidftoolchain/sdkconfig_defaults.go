@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 // SdkconfigDefaultsList is the SDKCONFIG_DEFAULTS of a Wendy Lite native app
@@ -22,9 +23,13 @@ const SdkconfigDefaultsList = "sdkconfig.defaults.wendy;sdkconfig.defaults"
 const SdkconfigDefaultsLine = `set(SDKCONFIG_DEFAULTS "` + SdkconfigDefaultsList + `")`
 
 const (
-	prependSdkconfigDefaultsLine = `list(PREPEND SDKCONFIG_DEFAULTS "sdkconfig.defaults.wendy")`
-	sdkconfigDefaultsComment     = "# Wendy Lite: the configuration of the device (sdkconfig.defaults.wendy), then the app's own defaults, which win."
-	appDefaultsContent           = "# The app's own sdkconfig defaults. A line here wins over sdkconfig.defaults.wendy.\n"
+	prependSdkconfigDefaultsLine = `if(NOT DEFINED SDKCONFIG_DEFAULTS AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults")
+    set(SDKCONFIG_DEFAULTS "sdkconfig.defaults")
+endif()
+list(REMOVE_ITEM SDKCONFIG_DEFAULTS "sdkconfig.defaults.wendy")
+list(PREPEND SDKCONFIG_DEFAULTS "sdkconfig.defaults.wendy")`
+	sdkconfigDefaultsComment = "# Wendy Lite: the configuration of the device (sdkconfig.defaults.wendy), then the app's own defaults, which win."
+	appDefaultsContent       = "# The app's own sdkconfig defaults. A line here wins over sdkconfig.defaults.wendy.\n"
 )
 
 var (
@@ -73,32 +78,18 @@ func PrepareSdkconfigDefaultsList(projectPath string) (*SdkconfigDefaultsSetup, 
 		return nil, fmt.Errorf("CMakeLists.txt uses SDKCONFIG_DEFAULTS after the include of project.cmake; assemble the defaults list before that include")
 	}
 	s := &SdkconfigDefaultsSetup{projectPath: projectPath, original: data, updated: data}
-	line := SdkconfigDefaultsLine
+	// A command inside a conditional may not execute. Only a final,
+	// unconditional assignment or our complete block establishes the order.
+	normalized := strings.TrimSpace(strings.ReplaceAll(string(before), "\r\n", "\n"))
+	lastLine := normalized[strings.LastIndexByte(normalized, '\n')+1:]
+	canonical := wantSdkconfigDefaults.MatchString(strings.TrimSpace(lastLine))
 	custom := sdkconfigDefaultsWord.Match(before)
+	needsLocalFile := !custom || canonical
+	line := SdkconfigDefaultsLine
 	if custom {
 		line = prependSdkconfigDefaultsLine
 	}
-	needsLocalFile := !custom
-	found := false
-	for _, command := range bytes.Split(before, []byte("\n")) {
-		command = bytes.TrimSpace(command)
-		if wantSdkconfigDefaults.Match(command) {
-			needsLocalFile = true
-			found = true
-			continue
-		}
-		if bytes.Equal(command, []byte(prependSdkconfigDefaultsLine)) {
-			found = true
-			continue
-		}
-		if sdkconfigDefaultsWord.Match(command) {
-			// A later assignment may have replaced a previously composed list.
-			if found || bytes.Contains(command, []byte("sdkconfig.defaults.wendy")) {
-				return nil, fmt.Errorf("keep the existing SDKCONFIG_DEFAULTS list and place %s after assembling it, immediately before the project.cmake include", prependSdkconfigDefaultsLine)
-			}
-		}
-	}
-	if !found {
+	if !canonical && !strings.HasSuffix(normalized, prependSdkconfigDefaultsLine) {
 		s.addedLine = line
 		newline := "\n"
 		if bytes.Contains(data, []byte("\r\n")) {
@@ -107,7 +98,7 @@ func PrepareSdkconfigDefaultsList(projectPath string) (*SdkconfigDefaultsSetup, 
 		lineStart := bytes.LastIndexByte(data[:include[0]], '\n') + 1
 		var b bytes.Buffer
 		b.Write(data[:lineStart])
-		b.WriteString(sdkconfigDefaultsComment + newline + line + newline + newline)
+		b.WriteString(sdkconfigDefaultsComment + newline + strings.ReplaceAll(line, "\n", newline) + newline + newline)
 		b.Write(data[lineStart:])
 		s.updated = b.Bytes()
 	}

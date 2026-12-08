@@ -2,6 +2,7 @@ package espidftoolchain
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -90,6 +91,42 @@ func TestPrepareSdkconfigDefaultsList(t *testing.T) {
 			// Once applied, the project needs no setup.
 			if again, err := PrepareSdkconfigDefaultsList(dir); err != nil || again != nil {
 				t.Errorf("after Apply: %+v, %v; want no setup", again, err)
+			}
+		})
+	}
+}
+
+func TestCustomDefaultsOrderInCMake(t *testing.T) {
+	cmake, err := exec.LookPath("cmake")
+	if err != nil {
+		t.Skip("cmake unavailable")
+	}
+	for _, tc := range []struct{ name, commands, want string }{
+		{"conditional unset", "if(FALSE)\nset(SDKCONFIG_DEFAULTS custom)\nendif()", "sdkconfig.defaults.wendy;sdkconfig.defaults"},
+		{"assembled list", "set(SDKCONFIG_DEFAULTS sdkconfig.defaults.wendy shared)\nlist(APPEND SDKCONFIG_DEFAULTS board)", "sdkconfig.defaults.wendy;shared;board"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeCoreFixture(t, dir, map[string]string{"CMakeLists.txt": cmakeHead + tc.commands + "\n" + cmakeTail, "sdkconfig.defaults": ""})
+			setup, err := PrepareSdkconfigDefaultsList(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := setup.Apply(); err != nil {
+				t.Fatal(err)
+			}
+			contents, err := os.ReadFile(filepath.Join(dir, "CMakeLists.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			script := strings.Replace(string(contents), cmakeTail, `file(WRITE "${CMAKE_CURRENT_LIST_DIR}/result" "${SDKCONFIG_DEFAULTS}")`, 1)
+			writeCoreFixture(t, dir, map[string]string{"verify.cmake": script})
+			if out, err := exec.Command(cmake, "-P", filepath.Join(dir, "verify.cmake")).CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v", out, err)
+			}
+			got, err := os.ReadFile(filepath.Join(dir, "result"))
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("effective list = %q, %v; want %q", got, err, tc.want)
 			}
 		})
 	}
