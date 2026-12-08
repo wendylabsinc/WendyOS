@@ -107,8 +107,15 @@ func (l *Login) Adopt(r Rotation) error {
 			return errors.New("stored access token belongs to a different operator key")
 		}
 	}
-	if _, err = time.Parse(time.RFC3339, r.Expires); err != nil || r.Refresh == "" {
-		return errors.New("invalid stored rotation")
+	// Older exports omit the expiry. Due treats it as expired so the
+	// coordinator renews before the credential is used.
+	if r.Expires != "" {
+		if _, err = time.Parse(time.RFC3339, r.Expires); err != nil {
+			return errors.New("invalid stored token expiry")
+		}
+	}
+	if r.Refresh == "" {
+		return errors.New("missing stored refresh token")
 	}
 	l.principal = uri
 	l.notAfter = parsed.NotAfter

@@ -91,3 +91,33 @@ func TestLoginValidatesStoredRotationBeforeAdopting(t *testing.T) {
 		t.Fatal("rotation includes private key")
 	}
 }
+
+func TestExportWithoutExpiryRequiresRenewal(t *testing.T) {
+	const tenant = "11111111-1111-4111-8111-111111111111"
+	var a config.AuthConfig
+	if err := json.Unmarshal(exported(t, tenant), &a); err != nil {
+		t.Fatal(err)
+	}
+	a.OAuthExpiresAt = ""
+	a.Certificates[0].PemCertificateChain = a.Certificates[0].PemCertificate
+	raw, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := ParseLogin(raw, tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !l.Due(time.Now()) {
+		t.Fatal("unspecified expiry did not trigger renewal")
+	}
+	r := l.Rotation()
+	r.Expires = "invalid"
+	if err := l.Adopt(r); err == nil {
+		t.Fatal("accepted malformed expiry")
+	}
+	r.Expires = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	if err := l.Adopt(r); err != nil || l.Due(time.Now()) {
+		t.Fatal("could not adopt renewed login", err)
+	}
+}
