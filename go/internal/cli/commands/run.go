@@ -2122,7 +2122,7 @@ func offerLiteReinstallAndRebuild(ctx context.Context, p providers.DeviceProvide
 		return nil, wrapped
 	}
 
-	// The published firmware only with liteCatalogInstallEnv; otherwise
+	// Use published firmware by default. With the catalog disabled,
 	// Wendy Lite is built for the board and the app.
 	catalog := liteCatalogInstallEnabled()
 	var board string

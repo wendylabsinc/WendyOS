@@ -51,11 +51,11 @@ Wendy uses the [ESP-IDF Installation Manager (`eim`)](https://dl.espressif.com/d
     wendy install
     ```
 
-    Switch to the **Microcontrollers** tab and select **ESP32 platform**. Choose your board and answer the build questions. If asked for the app type, choose **Native** for the ESP-IDF app in this guide.
+    Switch to the **Microcontrollers** tab. Select a chip and board for published firmware, or choose **ESP32 platform** to build from source. Choose your board and answer the build questions. If asked for the app type, choose **Native** for the ESP-IDF app in this guide.
 
     If multiple ESP32 USB candidates are connected, choose the device to flash from the serial port picker. Each entry shows its port path and whether it uses native USB or a USB-UART bridge. A single candidate is selected automatically.
 
-    The CLI builds Wendy Lite locally from source, then verifies the chip model before writing the firmware. No separate `esptool` installation is required. Flash retries keep your selected port. If it disappears, the CLI asks you to select a device again.
+    The CLI downloads the selected firmware or builds it locally, then verifies the chip model before writing the firmware. No separate `esptool` installation is required. Flash retries keep your selected port. If it disappears, the CLI asks you to select a device again.
   </Step>
 
   <Step>

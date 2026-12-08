@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -85,7 +86,7 @@ func TestLiteSimulatorBuildsFirmware(t *testing.T) {
 		t.Run(tc.profile, func(t *testing.T) {
 			calls := stubLiteSimulatorBuild(t, tc.image)
 			store := &vm.Store{Root: t.TempDir()}
-			info, err := createLiteSimulator(context.Background(), store, wendymcp.SimulatorCreateOptions{Name: "lite", Profile: tc.profile, Version: "feature/x"})
+			info, err := createLiteSimulator(context.Background(), store, wendymcp.SimulatorCreateOptions{Name: "lite", Profile: tc.profile, FromSource: true, Version: "feature/x"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -102,7 +103,7 @@ func TestLiteSimulatorBuildsFirmware(t *testing.T) {
 			if o.out != os.Stderr {
 				t.Fatal("the build output does not go to stderr")
 			}
-			if !strings.Contains(o.versionHint, "wendy vm create lite --profile "+tc.profile+" --version") {
+			if !strings.Contains(o.versionHint, "wendy vm create lite --profile "+tc.profile+" --from-source --version") {
 				t.Fatalf("version hint: %q", o.versionHint)
 			}
 			if info.Profile != tc.profile || info.Version != strings.Repeat("ab", 20) || info.Source != "build" || info.State != "stopped" {
@@ -132,7 +133,7 @@ func TestLiteSimulatorBuildChecks(t *testing.T) {
 	store := &vm.Store{Root: t.TempDir()}
 
 	// A WASM build has no OTA slots: the native profile refuses it.
-	_, err := createLiteSimulator(context.Background(), store, wendymcp.SimulatorCreateOptions{Name: "native", Profile: vm.ProfileWendyLiteNative, Nightly: true})
+	_, err := createLiteSimulator(context.Background(), store, wendymcp.SimulatorCreateOptions{Name: "native", Profile: vm.ProfileWendyLiteNative, FromSource: true, Nightly: true})
 	if err == nil || !strings.Contains(err.Error(), "OTA slots") {
 		t.Fatalf("got %v", err)
 	}
@@ -533,4 +534,68 @@ func TestLiteSimulatorFirmware(t *testing.T) {
 	if strings.Contains(string(log), "invalid WASM binary") || !strings.Contains(string(log), "WASM module finished") {
 		t.Fatalf("app was not persisted: %s", log)
 	}
+}
+func TestLiteSimulatorDownloadBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		manifestSize, contentLength int64
+		bodySize, wantRead          int64
+		wantError                   string
+		wantRequest                 bool
+	}{
+		{name: "known size", manifestSize: 1024, contentLength: 1024, bodySize: 1024, wantRead: 1024, wantRequest: true},
+		{name: "unknown size", contentLength: -1, bodySize: 1024, wantRead: 1024, wantRequest: true},
+		{name: "negative manifest", manifestSize: -1, wantError: "manifest size"},
+		{name: "oversized manifest", manifestSize: maxLiteFirmwareBytes + 1, wantError: "manifest size"},
+		{name: "oversized declared size", contentLength: maxLiteFirmwareBytes + 1, wantRequest: true, wantError: "Content-Length"},
+		{name: "declared size exceeds manifest", manifestSize: 1024, contentLength: 1025, wantRequest: true, wantError: "Content-Length"},
+		{name: "stream exceeds manifest", manifestSize: 1024, contentLength: -1, bodySize: 2048, wantRead: 1025, wantRequest: true, wantError: "download limit"},
+		{name: "stream exceeds absolute limit", contentLength: -1, bodySize: maxLiteFirmwareBytes + 1024, wantRead: maxLiteFirmwareBytes + 1, wantRequest: true, wantError: "download limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			previous := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = previous })
+			body := &liteDownloadBody{}
+			requested := false
+			http.DefaultTransport = cliUpdateTransport(func(req *http.Request) (*http.Response, error) {
+				requested = true
+				return &http.Response{
+					StatusCode: http.StatusOK, ContentLength: tc.contentLength,
+					Body: io.NopCloser(io.LimitReader(body, tc.bodySize)), Header: make(http.Header),
+				}, nil
+			})
+			path, err := downloadLiteSimulatorImage(context.Background(), dir, &imageInfo{
+				DownloadURL: "https://example.test/firmware.bin", ImageSize: tc.manifestSize,
+			})
+			if requested != tc.wantRequest || body.read != tc.wantRead {
+				t.Fatalf("requested=%v bytes read=%d; want requested=%v bytes read=%d", requested, body.read, tc.wantRequest, tc.wantRead)
+			}
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || path != "" {
+					t.Fatalf("path=%q error=%v; want %q and no path", path, err, tc.wantError)
+				}
+				files, err := os.ReadDir(dir)
+				if err != nil || len(files) != 0 {
+					t.Fatalf("failed download left files: %v, %v", files, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			stat, err := os.Stat(path)
+			if err != nil || stat.Size() != tc.bodySize {
+				t.Fatalf("downloaded file: %v, %v", stat, err)
+			}
+		})
+	}
+}
+
+type liteDownloadBody struct{ read int64 }
+
+func (r *liteDownloadBody) Read(p []byte) (int, error) {
+	clear(p)
+	r.read += int64(len(p))
+	return len(p), nil
 }

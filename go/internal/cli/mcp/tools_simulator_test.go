@@ -91,12 +91,12 @@ func TestSimulatorCreateLiteVersionIsABuildRef(t *testing.T) {
 		return &SimulatorInfo{Name: opts.Name, Profile: opts.Profile}, nil
 	}})
 	// A Wendy Lite branch has slashes; a WendyOS release tag has none.
-	r, err := s.handleSimulatorCreate(context.Background(), callToolReq("simulator_create", map[string]any{"name": "lite", "profile": "wendy-lite-native", "version": "gab/configurator"}))
+	r, err := s.handleSimulatorCreate(context.Background(), callToolReq("simulator_create", map[string]any{"name": "lite", "profile": "wendy-lite-native", "version": "gab/configurator", "from_source": true}))
 	if err != nil || r.IsError || len(got) != 1 || got[0].Version != "gab/configurator" {
 		t.Fatalf("Wendy Lite branch: %v %v %+v", r, err, got)
 	}
 	for _, args := range []map[string]any{
-		{"name": "dev", "version": "gab/configurator"},
+		{"name": "dev", "version": "gab/configurator", "from_source": true},
 		{"name": "lite", "profile": "wendy-lite", "version": "/main"},
 	} {
 		r, err := s.handleSimulatorCreate(context.Background(), callToolReq("simulator_create", args))
