@@ -108,12 +108,15 @@ func (l *Login) Adopt(r Rotation) error {
 	c.PemCertificateChain = string(extra) + r.Chain
 	return nil
 }
+func (l *Login) leafDue(now time.Time) bool {
+	return l.auth.Certificates[0].PemCertificateChain == "" || l.notAfter.Sub(now) < 2*time.Hour
+}
 func (l *Login) Due(now time.Time) bool {
 	exp, _ := time.Parse(time.RFC3339, l.auth.OAuthExpiresAt)
-	return exp.Sub(now) < 90*time.Second || l.notAfter.Sub(now) < 2*time.Hour
+	return exp.Sub(now) < 90*time.Second || l.leafDue(now)
 }
 func (l *Login) Renew(ctx context.Context, persist func(Rotation) error) error {
-	return browserauth.RenewExported(ctx, &l.auth, time.Until(l.notAfter) < 2*time.Hour, func() error {
+	return browserauth.RenewExported(ctx, &l.auth, l.leafDue(time.Now()), func() error {
 		r := l.Rotation()
 		if err := l.Adopt(r); err != nil {
 			return err

@@ -51,6 +51,14 @@ func TestLoginValidatesStoredRotationBeforeAdopting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !login.Due(time.Now()) {
+		t.Fatal("trimmed export must renew the leaf to recover its issuer chain")
+	}
+	r := login.Rotation()
+	r.Chain = r.Leaf
+	if err := login.Adopt(r); err != nil {
+		t.Fatal(err)
+	}
 	if login.Due(time.Now()) {
 		t.Fatal("fresh credentials due")
 	}
