@@ -420,3 +420,33 @@ func TestACMEFirstBootStandsDownWhenEnrolledWhileWaiting(t *testing.T) {
 		t.Fatalf("stand-down was not logged: %v", logs.All())
 	}
 }
+
+// Another enrollment can finish between the caller's check and the
+// provisioning lock. The staged attempt reports that instead of a retry.
+func TestStagedEnrollmentReportsEnrollmentByAnotherRequest(t *testing.T) {
+	path := bakedACMEFixture(t)
+	dir := t.TempDir()
+	svc := NewProvisioningService(zap.NewNop(), dir)
+	v2 := NewProvisioningServiceV2(svc)
+	bake, err := v2.readStagedACME(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stubACMEEnroll(t, func(context.Context, acmeenroll.Config, string, []byte) (string, string, error) {
+		t.Fatal("handoff spent after another enrollment completed")
+		return "", "", nil
+	})
+	svc.mu.Lock()
+	svc.enrolled = true
+	svc.mu.Unlock()
+	_, err = v2.applyStagedACME(t.Context(), path, bake)
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "enrolled by another request") {
+		t.Fatalf("staged attempt after another enrollment = %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("unused handoff was not retained: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "acme-first-boot-attempt.json")); !os.IsNotExist(err) {
+		t.Fatal("unused handoff recorded an attempt")
+	}
+}

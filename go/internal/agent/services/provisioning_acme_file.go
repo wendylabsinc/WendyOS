@@ -79,6 +79,10 @@ func (s *ProvisioningServiceV2) ApplyACMEEnrollmentFile(ctx context.Context, pat
 		return
 	}
 	if _, err := s.applyStagedACME(ctx, path, bake); err != nil {
+		if _, _, _, enrolled := svc.ProvisioningInfo(); enrolled {
+			svc.logger.Warn("Baked ACME enrollment not used: the device was enrolled by another request; credential retained")
+			return
+		}
 		// Upstream errors are not guaranteed secret-free.
 		svc.logger.Warn("Baked ACME enrollment failed. Credential retained")
 	}
@@ -132,6 +136,9 @@ func (s *ProvisioningServiceV2) applyStagedACME(ctx context.Context, path string
 		}
 		if claimErr != nil {
 			return nil, claimErr
+		}
+		if _, _, _, enrolled := s.v1.ProvisioningInfo(); enrolled {
+			return nil, status.Error(codes.FailedPrecondition, "the device was enrolled by another request. The staged credential was not used")
 		}
 		return nil, status.Error(status.Code(err), "staged enrollment stopped before account registration. The credential can be retried")
 	}
