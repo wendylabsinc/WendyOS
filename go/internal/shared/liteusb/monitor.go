@@ -21,7 +21,18 @@ import (
 
 var errHandoff = errors.New("USB released for installer")
 
-var errUnenrolled = errors.New("Lite USB board is not enrolled")
+type parkedBoard struct {
+	error
+	changed func() bool
+}
+
+func park(gate *serialsession.Lease, reason error) error {
+	changed, err := gate.ProbeChange()
+	if err != nil {
+		return err
+	}
+	return &parkedBoard{reason, changed}
+}
 
 type admittedKey struct{}
 
@@ -37,9 +48,16 @@ func MarkAdmitted(ctx context.Context) {
 // authenticate that peer with its own mesh TLS role before admitting the link.
 type Attach func(ctx context.Context, port string, peer meshid.Device, stream net.Conn) error
 
+type Options struct {
+	// ConnectAttempt identifies the operator's most recent explicit connect.
+	ConnectAttempt func() string
+	// InitialScan reports whether the first scan found a physical candidate.
+	InitialScan func(bool)
+}
+
 // Run joins every worker and releases every serial port on cancellation.
-func Run(ctx context.Context, self meshid.Device, attach Attach, report func(error)) {
-	run(ctx, discovery.ResolveESP32SerialPorts, 5*time.Second, 30*time.Second,
+func Run(ctx context.Context, self meshid.Device, attach Attach, options Options, report func(error)) {
+	run(ctx, discovery.ResolveESP32SerialPorts, 5*time.Second, 30*time.Second, options,
 		func(ctx context.Context, path string) error { return connect(ctx, path, self, attach) }, report)
 }
 
@@ -66,11 +84,17 @@ func connect(ctx context.Context, path string, self meshid.Device, attach Attach
 	setup, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := client.ConnectToUSBRelay(setup, path); err != nil {
+		if errors.Is(err, liteclient.ErrUnsupportedProtocol) {
+			return park(gate, err)
+		}
 		return err
 	}
 	defer client.Close()
 	if !gate.Board.MatchesPort(path) {
 		return errors.New("USB device changed during carrier setup")
+	}
+	if !client.SupportsUSBMesh() {
+		return park(gate, liteclient.ErrUSBMeshUnsupported)
 	}
 	child, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
@@ -81,13 +105,16 @@ func connect(ctx context.Context, path string, self meshid.Device, attach Attach
 		return err
 	}
 	if identity.EnrolledDeviceID == "" {
-		return errUnenrolled
+		return park(gate, errors.New("Lite USB board is not enrolled"))
 	}
 	peer, err := meshid.ParseDevice(self.Tenant(), identity.EnrolledDeviceID)
 	if err != nil || peer == self {
 		return errors.New("Lite USB needs another enrolled device")
 	}
 	stream, err := client.OpenUSBMesh(child)
+	if errors.Is(err, liteclient.ErrUSBMeshUnsupported) {
+		return park(gate, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -175,12 +202,13 @@ func serveForeground(ctx context.Context, l net.Listener, c *liteclient.WendyLit
 }
 
 type portWorker struct {
-	stop context.CancelFunc
-	done chan struct{}
+	attachment discovery.SerialPortInfo
+	stop       context.CancelFunc
+	done       chan struct{}
 }
 
 func run(parent context.Context, list func() ([]discovery.SerialPortInfo, error), poll, backoff time.Duration,
-	connect func(context.Context, string) error, report func(error)) {
+	options Options, connect func(context.Context, string) error, report func(error)) {
 	ctx, cancel := context.WithCancel(parent)
 	var workers sync.WaitGroup
 	defer func() { cancel(); workers.Wait() }()
@@ -188,18 +216,22 @@ func run(parent context.Context, list func() ([]discovery.SerialPortInfo, error)
 	for ctx.Err() == nil {
 		delay := poll
 		current, err := list()
+		if options.InitialScan != nil {
+			options.InitialScan(err == nil && len(current) > 0)
+			options.InitialScan = nil
+		}
 		if err != nil {
 			report(err)
 			delay = backoff
 		} else {
-			present := make(map[string]bool, len(current))
+			present := make(map[string]discovery.SerialPortInfo, len(current))
 			for _, port := range current {
 				if port.Port != "" && port.Transport == discovery.SerialTransportNativeUSB {
-					present[port.Port] = true
+					present[port.Port] = port
 				}
 			}
 			for path, worker := range ports {
-				if !present[path] {
+				if next, ok := present[path]; !ok || !worker.attachment.SameAttachment(next) {
 					worker.stop()
 				}
 				select {
@@ -208,46 +240,65 @@ func run(parent context.Context, list func() ([]discovery.SerialPortInfo, error)
 				default:
 				}
 			}
-			for path := range present {
+			for path, port := range present {
 				if _, exists := ports[path]; exists {
 					continue
 				}
 				child, stop := context.WithCancel(ctx)
-				worker := portWorker{stop: stop, done: make(chan struct{})}
+				worker := portWorker{attachment: port, stop: stop, done: make(chan struct{})}
 				ports[path] = worker
 				workers.Add(1)
+				attempt := options.ConnectAttempt
 				go func() {
 					defer workers.Done()
 					defer close(worker.done)
-					for child.Err() == nil {
-						err := connect(child, path)
-						if child.Err() != nil {
-							return
-						}
-						if errors.Is(err, errHandoff) {
-							continue
-						}
-						if err != nil {
-							report(fmt.Errorf("%s: %w", path, err))
-						}
-						retry := backoff
-						if errors.Is(err, errUnenrolled) {
-							retry = time.Minute
-						}
-						timer := time.NewTimer(retry)
-						select {
-						case <-child.Done():
-							timer.Stop()
-							return
-						case <-timer.C:
-						}
-					}
+					monitorPort(child, path, poll, backoff, attempt, connect, report)
 				}()
 			}
 		}
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func monitorPort(child context.Context, path string, poll, backoff time.Duration, attempt func() string, connect func(context.Context, string) error, report func(error)) {
+	for child.Err() == nil {
+		var generation string
+		if attempt != nil {
+			generation = attempt()
+		}
+		err := connect(child, path)
+		if child.Err() != nil {
+			return
+		}
+		if errors.Is(err, errHandoff) {
+			continue
+		}
+		var parked *parkedBoard
+		if errors.As(err, &parked) {
+			ticker := time.NewTicker(poll)
+			for !parked.changed() && (attempt == nil || attempt() == generation) {
+				select {
+				case <-child.Done():
+					ticker.Stop()
+					return
+				case <-ticker.C:
+				}
+			}
+			ticker.Stop()
+			continue
+		}
+		if err != nil {
+			report(fmt.Errorf("%s: %w", path, err))
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-child.Done():
 			timer.Stop()
 			return
 		case <-timer.C:

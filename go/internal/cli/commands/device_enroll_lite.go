@@ -33,6 +33,7 @@ type liteEnrollmentDevice interface {
 	PushConf(*litepb.WendyConf, liteclient.ConfPushMode, func(uint32, uint32)) error
 	ResetTargetDevice(bool, time.Duration) error
 	WaitReboot(context.Context)
+	NotifyEnrollment(context.Context) error
 	Close() error
 }
 
@@ -224,7 +225,7 @@ func runEnrollLiteDevice(cmd *cobra.Command, target models.ExternalDevice, auth 
 	device.Close()
 	fmt.Fprintln(cmd.OutOrStdout(), "Waiting for the board to obtain and verify its certificate from pki-core...")
 	if err = waitLiteEnrollment(ctx, target); err != nil {
-		return fmt.Errorf("asset %s is reserved, but enrollment is not confirmed: %w", asset, err)
+		return fmt.Errorf("asset %s: %w", asset, err)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Enrolled %s as asset %s. Broker presence is reported after the board establishes mTLS; check 'wendy cloud discover'.\n", name, asset)
 	return nil
@@ -255,9 +256,9 @@ func waitLiteEnrollment(ctx context.Context, target models.ExternalDevice) error
 		select {
 		case <-ctx.Done():
 			if last != nil {
-				return fmt.Errorf("%w; last connection error: %v", ctx.Err(), last)
+				return fmt.Errorf("enrollment is not confirmed: %w; last connection error: %v", ctx.Err(), last)
 			}
-			return fmt.Errorf("%w; check the board's Wi-Fi and PKI logs", ctx.Err())
+			return fmt.Errorf("enrollment is not confirmed: %w; check the board's Wi-Fi and PKI logs", ctx.Err())
 		case <-ticker.C:
 			client, err := connectLiteEnrollmentFn(ctx, target)
 			if err != nil {
@@ -265,15 +266,20 @@ func waitLiteEnrollment(ctx context.Context, target models.ExternalDevice) error
 				continue
 			}
 			state, err := client.EnrollmentChallenge(true)
+			if err == nil && state.GetEnrolled() {
+				err = client.NotifyEnrollment(ctx)
+				client.Close()
+				if err != nil {
+					return fmt.Errorf("enrollment confirmed, but notifying the local USB monitor failed: %w", err)
+				}
+				return nil
+			}
 			client.Close()
 			if err != nil {
 				last = err
 				continue
 			}
 			last = nil
-			if state.Enrolled {
-				return nil
-			}
 		}
 	}
 }

@@ -629,7 +629,7 @@ func (n *Node) handle(e nodeEvent) error {
 		e.add.sync.haveBatches = e.add.haveBatches
 		e.add.sync.seedAnnouncements(n.Credentials.Device.Key(), now)
 		n.flushAnnouncements(e.add, now)
-		if newPeer {
+		if newPeer && e.add.transport != CarrierLiteUSB {
 			// The slot actually admitted a distinct peer. Failed setup or an
 			// old standby's deferred retry must never consume this opportunity.
 			n.capacityHoldUntil = 0

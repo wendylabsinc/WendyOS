@@ -45,12 +45,10 @@ Discovery and device commands leave the mesh disconnected until you explicitly
 run `wendy net connect` again. Ordinary LAN management remains
 available while this computer is disconnected from the mesh.
 
-A requested Nearby or mesh discovery can also start a temporary router using the
-selected sign-in profile. Unless explicitly enabled with
-`connect`, an automatic router can stop after five minutes without command
-activity or transit traffic. Later discovery can start it again unless you explicitly disconnected. Reading local
-router status or opening the Wendy Client Networks view only observes an
-existing router.
+Nearby discovery can find directly attached USB boards before you run
+`wendy net connect`. Mesh discovery uses the router enabled for the selected
+sign-in profile. Local router status and the Wendy Client Networks view
+observe the existing router.
 
 ## Backup connections and recovery
 
@@ -228,9 +226,11 @@ New installations enable USB discovery by default. On an upgraded Agent with
 saved carrier settings, enable it with `wendy net configure --device <host>
 --lite-usb=true` if the settings omit Lite USB.
 On either host, each board is authenticated independently and
-appears as a `lite-usb` peer. New ports are checked every five seconds. A failed
-connection is retried after 30 seconds. An unenrolled board is checked once a
-minute and the port is free for enrollment between checks.
+appears as a `lite-usb` peer. New ports are checked every five seconds. Transient failures retry after
+30 seconds. The host releases an unenrolled board or one whose firmware
+reports that USB mesh is unsupported. It probes again after it observes a
+new attachment, Wendy flashes the board, or USB enrollment completes. On
+a laptop, running `wendy net connect` again also retries these boards.
 
 Use `wendy net topology --local-cli` on the laptop, or `wendy net topology
 --device <host>` for the WendyOS Agent. A camera behind the USB relay appears

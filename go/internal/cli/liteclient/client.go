@@ -40,6 +40,8 @@ const (
 	versionMinor = 1
 )
 
+var ErrUnsupportedProtocol = errors.New("unsupported device protocol version")
+
 type protocolVersion struct {
 	Major uint32
 	Minor uint32
@@ -928,7 +930,7 @@ func (c *WendyLiteClient) ConsoleAttach(rollingMode bool, blockingMode bool) (<-
 			close(done)
 			c.unsubscribe(sub)
 			renewer.Wait() // no renewal may land after the detach command
-			detachErr = c.sendConsoleDetach(eventID, abrupt)
+			detachErr = c.sendConsoleDetach(context.Background(), eventID, abrupt)
 		})
 		return detachErr
 	}
@@ -955,7 +957,7 @@ func (c *WendyLiteClient) sendConsoleAttach(eventID uint32, duration time.Durati
 	return nil
 }
 
-func (c *WendyLiteClient) sendConsoleDetach(eventID uint32, abrupt bool) error {
+func (c *WendyLiteClient) sendConsoleDetach(ctx context.Context, eventID uint32, abrupt bool) error {
 	cmd := &wendypb.WendyComCommand{
 		RequestId: c.requestIdGen.Add(1),
 		Params: &wendypb.WendyComCommand_ConsoleDetach{
@@ -967,7 +969,7 @@ func (c *WendyLiteClient) sendConsoleDetach(eventID uint32, abrupt bool) error {
 			Msg: &wendypb.WendyComMessage_Command{Command: cmd},
 		})
 	}
-	resp, err := c.sendCommand(cmd, 0)
+	resp, err := c.sendCommandContext(ctx, cmd, 0)
 	if err != nil {
 		return err
 	}
@@ -1264,7 +1266,7 @@ func (c *WendyLiteClient) handshakeWithin(budget time.Duration) error {
 	case hs.GetVersion() == nil:
 		return fmt.Errorf("handshake missing version")
 	case hs.GetVersion().GetMajor() != versionMajor:
-		return fmt.Errorf("unsupported device protocol version %d.%d",
+		return fmt.Errorf("%w %d.%d", ErrUnsupportedProtocol,
 			hs.GetVersion().GetMajor(), hs.GetVersion().GetMinor())
 	}
 	ver := hs.GetVersion()

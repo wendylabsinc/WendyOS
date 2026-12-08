@@ -128,13 +128,13 @@ func locate(path string) (*Lease, error) {
 	if err != nil {
 		return nil, err
 	}
-	owner := sha256.Sum256([]byte(current.Uid))
-	root := os.TempDir()
-	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
-		// CLI and broker may inherit different TMPDIR values.
-		root = "/tmp"
+	// Independent CLI and broker processes use the same account-owned parent.
+	private := filepath.Join(current.HomeDir, ".wendy-usb")
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		// Use the same private gate before and after publishing a shared
+		// gate, including when the Agent's home is read-only.
+		private = "/run/wendy-usb-root"
 	}
-	private := filepath.Join(root, fmt.Sprintf("wendy-usb-%x", owner[:6]))
 	if err := os.Mkdir(private, 0700); err == nil {
 		if err := useripc.EnsureDirectory(private); err != nil {
 			return nil, err
@@ -165,6 +165,41 @@ func locate(path string) (*Lease, error) {
 		}
 	}
 	return l, nil
+}
+
+// ProbeChange returns an observation that survives releasing this lease. A
+// parked monitor can check the lock file without touching the serial device.
+func (l *Lease) ProbeChange() (func() bool, error) {
+	gate := l.privateGate
+	if l.sharedGate != nil {
+		gate = l.sharedGate
+	}
+	info, err := gate.Stat()
+	if err != nil {
+		return nil, err
+	}
+	path := gate.Name()
+	return func() bool {
+		now, err := os.Stat(path)
+		return os.IsNotExist(err) || (err == nil && (now.Size() != info.Size() || !os.SameFile(info, now)))
+	}, nil
+}
+
+// NotifyBoardChanged advances the generation while the flash or enrollment
+// still owns the gate. Signal both scopes if an Agent has published a gate.
+func (l *Lease) NotifyBoardChanged() error {
+	for _, gate := range []*os.File{l.privateGate, l.sharedGate} {
+		if gate != nil {
+			info, err := gate.Stat()
+			if err != nil {
+				return err
+			}
+			if _, err := gate.WriteAt([]byte{1}, info.Size()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Always take the same user's gate, even when a system Agent has started

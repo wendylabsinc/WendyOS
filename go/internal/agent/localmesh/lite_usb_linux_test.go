@@ -121,9 +121,6 @@ func TestLiteUSBInterop(t *testing.T) {
 func TestLiteUSBAuthenticatedRoute(t *testing.T) {
 	a, b := testCredentials(t)
 	camera := testCredentialsFor(t, testPrincipal(testTenantUUID, testDeviceCID))
-	if os.Getenv("WENDY_LITE_USB_BRIDGE") == "" {
-		t.Skip("requires the matching C fixture")
-	}
 	host := runStaleClockNode(t, t.TempDir(), a).node
 	relay := runStaleClockNode(t, t.TempDir(), b).node
 	source := runStaleClockNode(t, t.TempDir(), camera, func(n *Node) {
@@ -140,10 +137,20 @@ func TestLiteUSBAuthenticatedRoute(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
-			client, remote, unplug := openLiteUSBFixture(t, ctx)
-			stream, err := client.OpenUSBMesh(ctx)
-			if err != nil {
-				t.Fatal(err)
+			var stream, remote net.Conn
+			var unplug func()
+			var client *liteclient.WendyLiteClient
+			if os.Getenv("WENDY_LITE_USB_BRIDGE") != "" {
+				client, remote, unplug = openLiteUSBFixture(t, ctx)
+				var err error
+				stream, err = client.OpenUSBMesh(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				left, right := net.Pipe()
+				stream, remote = bufferedStaleClockConn(left), bufferedStaleClockConn(right)
+				unplug = func() { stream.Close() }
 			}
 			defer stream.Close()
 			config, err := b.PeerTLS(a.Device)
@@ -211,8 +218,10 @@ func TestLiteUSBAuthenticatedRoute(t *testing.T) {
 			if len(links) != 1 || links[0].Transport != CarrierLiteUSB || links[0].Cost != 64 || links[0].Device != b.Device {
 				t.Fatalf("host links: %+v", links)
 			}
-			if err := client.Ping(); err != nil {
-				t.Fatal(err)
+			if client != nil {
+				if err := client.Ping(); err != nil {
+					t.Fatal(err)
+				}
 			}
 			unplug()
 			select {

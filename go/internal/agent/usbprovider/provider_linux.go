@@ -19,6 +19,6 @@ func Run(ctx context.Context, node *localmesh.Node, status func(localmesh.Carrie
 			liteusb.MarkAdmitted(ctx)
 			status(localmesh.CarrierStatus{Ready: true})
 		}), peer, stream)
-	}, func(err error) { status(localmesh.CarrierStatus{Ready: true, Detail: err.Error()}) })
+	}, liteusb.Options{}, func(err error) { status(localmesh.CarrierStatus{Ready: true, Detail: err.Error()}) })
 	return ctx.Err()
 }

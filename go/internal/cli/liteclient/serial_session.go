@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -40,7 +42,12 @@ func (c *WendyLiteClient) connectPhysicalSession(ctx context.Context, port strin
 	if probe {
 		lease, err = serialsession.TryAcquire(port)
 	} else {
-		lease, err = serialsession.Acquire(ctx, port)
+		wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+		lease, err = serialsession.Acquire(wait, port)
+		cancel()
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			err = fmt.Errorf("%s: %w", port, serialsession.ErrBusy)
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrSerialPortUnavailable, err)
@@ -79,6 +86,18 @@ func (c *WendyLiteClient) connectPhysicalSession(ctx context.Context, port strin
 	return nil
 }
 
+// NotifyEnrollment wakes monitors parked on this board. Post-flash enrollment
+// borrows the installer's reservation for its physical connection.
+func (c *WendyLiteClient) NotifyEnrollment(ctx context.Context) error {
+	if l := serialsession.Reserved(ctx); l != nil {
+		return l.NotifyBoardChanged()
+	}
+	if c.foregroundLease == nil {
+		return errors.New("USB enrollment has no physical board reservation")
+	}
+	return c.foregroundLease.NotifyBoardChanged()
+}
+
 // The serial client assigns unique wire request IDs across foreground sessions.
 // Its read loop never waits for a slow local caller while carrying mesh traffic.
 type foreground struct {
@@ -91,6 +110,7 @@ type foreground struct {
 	transfer   bool
 	needsReset bool
 	closing    map[uint32]bool
+	responses  chan struct{}
 }
 
 func (f *foreground) deliver(m *pb.WendyComMessage) bool {
@@ -108,6 +128,10 @@ func (f *foreground) deliver(m *pb.WendyComMessage) bool {
 		}
 		delete(f.closing, r.RequestId)
 		delete(f.ids, r.RequestId)
+		select {
+		case f.responses <- struct{}{}:
+		default:
+		}
 		r.RequestId = id
 	case m.GetEvent() != nil:
 		e := m.GetEvent()
@@ -148,6 +172,7 @@ func (f *foreground) prepare(c *WendyLiteClient, m *pb.WendyComMessage) error {
 	f.ids[id] = cmd.RequestId
 	cmd.RequestId = id
 	if a := cmd.GetConsoleAttach(); a != nil {
+		f.closing[id] = true // A rolling log subscription may be renewing as its CLI exits.
 		var wire uint32
 		for k, v := range f.events {
 			if v == a.EventId {
@@ -195,21 +220,50 @@ func (f *foreground) prepare(c *WendyLiteClient, m *pb.WendyComMessage) error {
 	return nil
 }
 
+// A CLI interrupted during logs may have sent a final detach without waiting
+// for its reply, or exited with a console subscription still on the device.
+func (f *foreground) finishConsole(parent context.Context, c *WendyLiteClient) bool {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	defer cancel()
+	for {
+		f.mu.Lock()
+		if f.needsReset || f.transfer || len(f.sensors) != 0 || len(f.ids) != len(f.closing) {
+			f.mu.Unlock()
+			return false
+		}
+		if len(f.ids) == 0 {
+			events := slices.Collect(maps.Keys(f.events))
+			f.mu.Unlock()
+			for _, id := range events {
+				if err := c.sendConsoleDetach(ctx, id, false); err != nil {
+					return false
+				}
+			}
+			return true
+		}
+		f.mu.Unlock()
+		select {
+		case <-f.responses:
+		case <-ctx.Done():
+			return false
+		case <-c.Done():
+			return false
+		}
+	}
+}
+
 // ServeUSBManagement forwards one foreground invocation on category zero.
 // Unfinished firmware-owned state is cleared by closing the physical session.
 func (c *WendyLiteClient) ServeUSBManagement(parent context.Context, conn net.Conn, reset func()) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	f := &foreground{ids: map[uint32]uint32{}, closing: map[uint32]bool{}, events: map[uint32]uint32{}, sensors: map[uint32]bool{}, frames: make(chan *pb.WendyComMessage, 16), cancel: cancel}
+	f := &foreground{responses: make(chan struct{}, 1), ids: map[uint32]uint32{}, closing: map[uint32]bool{}, events: map[uint32]uint32{}, sensors: map[uint32]bool{}, frames: make(chan *pb.WendyComMessage, 16), cancel: cancel}
 	if !c.foreground.CompareAndSwap(nil, f) {
 		return
 	}
 	defer func() {
-		c.foreground.CompareAndSwap(f, nil)
-		f.mu.Lock()
-		dirty := len(f.ids) != 0 || len(f.events) != 0 || len(f.sensors) != 0 || f.transfer || f.needsReset
-		f.mu.Unlock()
-		if dirty {
+		defer c.foreground.CompareAndSwap(f, nil)
+		if !f.finishConsole(parent, c) {
 			reset()
 		}
 	}()

@@ -24,6 +24,10 @@ func TestFlashWaitsForOwnerAndReservesOnlyItsBoard(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
+	changed, err := gate.ProbeChange()
+	if err != nil {
+		t.Fatal(err)
+	}
 	gate.Close()
 	requested := make(chan struct{})
 	release := make(chan struct{})
@@ -77,6 +81,12 @@ func TestFlashWaitsForOwnerAndReservesOnlyItsBoard(t *testing.T) {
 	defer cancel()
 	if _, err := Acquire(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("wait behind flash: %v", err)
+	}
+	if changed() {
+		t.Fatal("reservation alone woke the monitor")
+	}
+	if err := reserved.NotifyBoardChanged(); err != nil || !changed() {
+		t.Fatal("finished firmware change did not wake the parked monitor", err)
 	}
 	reserved.Close()
 	again, err := TryAcquire(path)

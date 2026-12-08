@@ -17,7 +17,8 @@ type SerialPortInfo struct {
 	instanceID string
 }
 
-func (p SerialPortInfo) sameAttachment(other SerialPortInfo) bool {
+// SameAttachment compares the port and the attachment identity exposed by the OS.
+func (p SerialPortInfo) SameAttachment(other SerialPortInfo) bool {
 	if p.Port != other.Port || p.instanceID != other.instanceID {
 		return false
 	}

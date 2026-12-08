@@ -122,7 +122,7 @@ func TestOperatorCarrierStartsBeforeDevicePowersOn(t *testing.T) {
 	operatorBrokerNormal(t, "P256-late-peer", false)
 }
 
-func TestPassivePeerAvailableDuringCarrierStartup(t *testing.T) {
+func TestOperatorPeerAvailableDuringCarrierStartup(t *testing.T) {
 	operatorBrokerNormal(t, "P256-early-peer", false)
 }
 
@@ -579,7 +579,6 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 
 	if algorithm == "P256-late-peer" || algorithm == "P256-early-peer" {
 		poweredOn := make(chan struct{})
-		scanning := make(chan struct{})
 		// TCP starts immediately, Bluetooth finishes later, and USB fails.
 		// Connect must report both successes and can finish with USB down.
 		bluetooth := make(chan struct{})
@@ -600,7 +599,6 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		fixtureSource = func(ctx context.Context, emit func([]carriers.Candidate)) error {
 			carriers.ReportSourceReady(ctx, carriers.TCP, true)
 			defer carriers.ReportSourceReady(ctx, carriers.TCP, false)
-			close(scanning)
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -608,35 +606,11 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 				return discoverDevice(ctx, emit)
 			}
 		}
-		// A passive discover may already hold the startup and discovery locks.
-		// Explicit connect must be able to enable that same scanning owner.
-		passive := make(chan error, 1)
-		go func() {
-			client, err := PrepareOperatorAutomatic(ctx, certificate)
-			if client != nil {
-				client.Close()
-			}
-			passive <- err
-		}()
-		select {
-		case <-scanning:
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-		waitPassive := func() {
-			t.Helper()
-			select {
-			case err := <-passive:
-				if err != nil {
-					t.Fatal(err)
-				}
-			case <-ctx.Done():
-				t.Fatal("passive discovery did not return the available router")
-			}
+		if _, err := PrepareOperatorAutomatic(ctx, certificate); !errors.Is(err, errOperatorDisconnected) || starts.Load() != 0 {
+			t.Fatalf("discovery before connect: %v, launches %d", err, starts.Load())
 		}
 		if algorithm == "P256-early-peer" {
 			close(poweredOn)
-			waitPassive()
 		}
 		releaseBLE := time.AfterFunc(750*time.Millisecond, func() { close(bluetooth) })
 		defer releaseBLE.Stop()
@@ -649,7 +623,6 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 			t.Fatalf("carrier-only startup: %v, admissions %d", client.OperatorCarriers, admitted.Load())
 		}
 		if algorithm == "P256-late-peer" {
-			waitPassive()
 			close(poweredOn)
 		}
 		spareWait(t, ctx, "same broker attaches when the device powers on", func() bool {
@@ -696,6 +669,14 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 	}
 	if view, err := ReadOperatorTopology(ctx); view != nil || !errors.Is(err, ErrUnavailable) || starts.Load() != 0 {
 		t.Fatal("read-only topology started an operator context", view, err, starts.Load())
+	}
+	switch algorithm {
+	case "P256-nearby", "P256-nearby-paths", "P256-enable", "P256-auto", "P256-roam":
+		ready, err := EnableOperatorAutomatic(ctx, certificate, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ready.Close()
 	}
 	clients := make(chan *grpcclient.AgentConnection, 3)
 	failures := make(chan error, 3)
@@ -1030,7 +1011,7 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		transit.roundTrip(t)
 	}
 	warm.Close()
-	if !disconnect && !strings.Contains(algorithm, "auto") && !strings.Contains(algorithm, "roam") && !strings.Contains(algorithm, "nearby") {
+	if !disconnect {
 		time.Sleep(1200 * time.Millisecond)
 		// Both remote routers still use this actual broker Node as their only
 		// path, despite every command IPC channel having been closed.

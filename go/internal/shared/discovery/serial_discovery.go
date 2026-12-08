@@ -300,7 +300,7 @@ func (d *SerialDiscovery) StartScan(repeatInterval time.Duration) {
 				present := make(map[string]*SerialPortInfo, len(ports))
 				for i := range ports {
 					p := &ports[i]
-					if old := d.attachments[p.Port]; old != nil && p.sameAttachment(*old) {
+					if old := d.attachments[p.Port]; old != nil && p.SameAttachment(*old) {
 						present[p.Port] = old
 					} else {
 						present[p.Port] = p

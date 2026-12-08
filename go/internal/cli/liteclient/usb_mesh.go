@@ -23,8 +23,15 @@ const (
 	usbUnsupported
 )
 
+var ErrUSBMeshUnsupported = errors.New("firmware does not support Lite USB mesh")
+
 type usbMailbox struct {
 	reply chan []byte
+}
+
+// SupportsUSBMesh reports the firmware capability negotiated at handshake.
+func (c *WendyLiteClient) SupportsUSBMesh() bool {
+	return c.peerProtocolVersion.Minor >= 1 && c.peerUSBMeshSupported
 }
 
 // OpenUSBMesh opens one ordered byte stream on an already connected serial
@@ -36,8 +43,8 @@ func (c *WendyLiteClient) OpenUSBMesh(ctx context.Context) (net.Conn, error) {
 	if !ok || !l.isSerial {
 		return nil, errors.New("Lite USB mesh requires a direct serial connection")
 	}
-	if c.peerProtocolVersion.Minor < 1 || !c.peerUSBMeshSupported {
-		return nil, errors.New("this WendyCom connection does not advertise USB mesh support")
+	if !c.SupportsUSBMesh() {
+		return nil, ErrUSBMeshUnsupported
 	}
 	m := &usbMailbox{reply: make(chan []byte, 1)}
 	if !l.mesh.CompareAndSwap(nil, m) {
@@ -70,7 +77,7 @@ func (c *WendyLiteClient) OpenUSBMesh(ctx context.Context) (net.Conn, error) {
 	if len(reply) != 2 || reply[0] != usbAccept || reply[1] != 1 {
 		if len(reply) == 1 && reply[0] == usbUnsupported {
 			l.mesh.CompareAndSwap(m, nil)
-			return nil, errors.New("Lite USB mesh version unsupported")
+			return nil, ErrUSBMeshUnsupported
 		}
 		if len(reply) == 1 && reply[0] == usbBusy {
 			l.mesh.CompareAndSwap(m, nil)

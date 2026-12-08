@@ -84,12 +84,12 @@ func TestCarrierReadinessWithoutPeers(t *testing.T) {
 	session.setSourceReady("tcp", func() bool { return lanUp })
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
 	defer cancel()
-	if err := session.WaitForStartup(ctx, func() bool { return true }); !errors.Is(err, context.DeadlineExceeded) {
+	if err := session.WaitForStartup(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("returned before the Bluetooth attempt finished: %v", err)
 	}
 	session.setSourceReady("ble", func() bool { return true })
 	close(session.initialScanDone)
-	if err := session.WaitForStartup(context.Background(), func() bool { return true }); err != nil {
+	if err := session.WaitForStartup(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := session.ReadyCarriers(); !slices.Equal(got, []string{"ble", "tcp"}) {

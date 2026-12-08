@@ -3750,6 +3750,9 @@ func installESP32Firmware(ctx context.Context, nightly bool, version, board stri
 		}
 	}
 
+	if err := flashLease.NotifyBoardChanged(); err != nil {
+		return fmt.Errorf("firmware flashed but could not notify the USB monitor: %w", err)
+	}
 	if asset.Companion != nil {
 		serialDevice, err = installLiteCompanion(ctx, serialDevice, interactive, asset.Companion)
 		if err != nil {

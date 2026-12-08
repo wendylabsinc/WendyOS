@@ -46,12 +46,10 @@ through the mesh.
 
 ## Wendy Net mesh discovery
 
-With a selected organization and a valid saved sign-in certificate,
-`wendy discover` can automatically join that organization's Wendy Net from this
-computer. It does not enroll the computer as a device or start a Cloud login or
-credential renewal. Select an existing organization with `wendy auth use` if
-needed. Mesh devices appear in Nearby; JSON output lists them under `meshDevices`
-and reports discovery state under `meshDiscovery`.
+Run `wendy net connect` to enable mesh discovery for the selected organization.
+Discovery uses your saved sign-in certificate. You can select an existing
+organization with `wendy auth use`. Direct USB discovery works before you connect.
+Mesh devices appear in Nearby. JSON output lists them under `meshDevices` and reports discovery state under `meshDiscovery`.
 
 Highlight a mesh row and press Enter to copy its details. Use its
 `mesh://TENANT_UUID/DEVICE_UUID` selector with device commands:
@@ -68,13 +66,7 @@ organization end to end, independently of intermediate routers. Devices appear
 only while they have a current signed announcement and an authorized route.
 An announcement does not prove that the target's application is ready.
 
-Commands share a private background router. An automatic session can stop after
-five minutes without command activity or transit traffic. To keep your computer
-available as a router between commands, enable it explicitly:
-
-```sh
-wendy net connect
-```
+Commands share the enabled router, which stays available between commands.
 
 Stop this computer's mesh router and its connections with
 `wendy net disconnect`. Discovery and device commands leave it

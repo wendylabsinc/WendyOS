@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -26,6 +27,7 @@ func TestMonitorAllPortsAndRetryIndependently(t *testing.T) {
 		var mu sync.Mutex
 		var ports []discovery.SerialPortInfo
 		scans := 0
+		var generation atomic.Int32
 		attempts, stops := map[string]int{}, map[string]int{}
 		setPorts := func(next []discovery.SerialPortInfo) {
 			mu.Lock()
@@ -51,7 +53,7 @@ func TestMonitorAllPortsAndRetryIndependently(t *testing.T) {
 			attemptsForPort := attempts[path]
 			mu.Unlock()
 			if path == "3" && attemptsForPort == 1 {
-				return errUnenrolled
+				return &parkedBoard{errors.New("unenrolled"), func() bool { return false }}
 			}
 			if path == "0" {
 				return errors.New("busy")
@@ -67,7 +69,7 @@ func TestMonitorAllPortsAndRetryIndependently(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			run(ctx, list, 5*time.Second, 30*time.Second, connect, func(error) {})
+			run(ctx, list, 5*time.Second, 30*time.Second, Options{ConnectAttempt: func() string { return fmt.Sprint(generation.Load()) }}, connect, func(error) {})
 		}()
 		_, tried, _ := observe(0)
 		if len(tried) != 80 || tried["1"] != 1 || tried["uart"] != 0 {
@@ -96,11 +98,16 @@ func TestMonitorAllPortsAndRetryIndependently(t *testing.T) {
 			t.Fatal("busy port retried early")
 		}
 		_, tried, _ = observe(time.Second)
-		if tried["3"] != 2 {
-			t.Fatal("newly enrolled board was not retried after one minute")
+		if tried["3"] != 1 {
+			t.Fatal("parked board retried on a timer")
 		}
 		if tried["0"] != before+1 {
 			t.Fatal("busy port not retried after 30 seconds")
+		}
+		generation.Add(1)
+		_, tried, _ = observe(10 * time.Second)
+		if tried["3"] != 2 || tried["2"] != 1 {
+			t.Fatal("explicit reconnect did not retry only the parked board", tried)
 		}
 		cancel()
 		<-done

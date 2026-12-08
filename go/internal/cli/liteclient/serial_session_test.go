@@ -2,8 +2,10 @@ package liteclient
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -63,6 +65,83 @@ func TestForegroundManagementUsesOwnerIDsAndLeavesCarrierOpen(t *testing.T) {
 		}
 	}
 }
+func TestForegroundCommandReturnsBusyWhileLogsOwnBoard(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tty")
+	lease, err := serialsession.Acquire(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	client := NewWendyLiteClient()
+	err = client.connectPhysicalSession(t.Context(), path, false, func() error {
+		t.Fatal("opened a reserved port")
+		return nil
+	})
+	if !errors.Is(err, serialsession.ErrBusy) {
+		t.Fatalf("foreground command returned %v", err)
+	}
+}
+
+func TestForegroundLogExitDetachesWithoutRetiringCarrier(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		client, device := connectedOverPipe(t)
+		device.SetDeadline(time.Now().Add(5 * time.Second))
+		firmware := newDirectLink(device)
+		local, server := net.Pipe()
+		local.SetDeadline(time.Now().Add(5 * time.Second))
+		done := make(chan bool, 1)
+		go func() {
+			reset := false
+			client.ServeUSBManagement(t.Context(), server, func() { reset = true })
+			done <- reset
+		}()
+		var ack [9]byte
+		if _, err := io.ReadFull(local, ack[:]); err != nil {
+			t.Fatal(err)
+		}
+		peer := newDirectLink(local)
+		send := func(cmd *pb.WendyComCommand) {
+			t.Helper()
+			if err := peer.send(&pb.WendyComMessage{Msg: &pb.WendyComMessage_Command{Command: cmd}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reply := func(id uint32) {
+			t.Helper()
+			if err := firmware.send(&pb.WendyComMessage{Msg: &pb.WendyComMessage_Response{Response: &pb.WendyComResponse{RequestId: id}}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		send(&pb.WendyComCommand{RequestId: 9, Params: &pb.WendyComCommand_ConsoleAttach{ConsoleAttach: &pb.WendyComConsoleAttachParams{EventId: 45}}})
+		msg, err := firmware.recv(time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire := msg.GetCommand().GetConsoleAttach().GetEventId()
+		reply(msg.GetCommand().GetRequestId())
+		if _, err := peer.recv(time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if explicit {
+			send(&pb.WendyComCommand{RequestId: 10, Params: &pb.WendyComCommand_ConsoleDetach{ConsoleDetach: &pb.WendyComConsoleDetachParams{EventId: 45}}})
+		}
+		local.Close()
+		msg, err = firmware.recv(time.Second)
+		if err != nil || msg.GetCommand().GetConsoleDetach().GetEventId() != wire {
+			t.Fatal("missing wire detach", err)
+		}
+		reply(msg.GetCommand().GetRequestId())
+		select {
+		case reset := <-done:
+			if reset {
+				t.Fatalf("log exit retired carrier (explicit detach %v)", explicit)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("log exit did not finish")
+		}
+	}
+}
+
 func TestForegroundTracksUnfinishedFirmwareUpload(t *testing.T) {
 	f := foreground{ids: map[uint32]uint32{}, events: map[uint32]uint32{}, sensors: map[uint32]bool{}, frames: make(chan *pb.WendyComMessage), cancel: func() {}}
 	c := NewWendyLiteClient()

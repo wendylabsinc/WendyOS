@@ -84,16 +84,27 @@ func (s *Session) runCarriers(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
+	usbScan := make(chan bool, 1)
+	options := liteusb.Options{ConnectAttempt: s.options.USBConnectAttempt, InitialScan: func(found bool) { usbScan <- found }}
 	go func() {
 		defer close(done)
-		liteusb.Run(ctx, s.Node.Credentials.Device, s.connectUSB, func(err error) {
+		liteusb.Run(ctx, s.Node.Credentials.Device, s.connectUSB, options, func(err error) {
 			if s.options.ReportCarrierFailure != nil {
 				s.options.ReportCarrierFailure(localmesh.CarrierLiteUSB, err)
 			}
 		})
 	}()
 	defer func() { cancel(); <-done }()
-	return carriers.Run(ctx, s.carrierConfig())
+	cfg := s.carrierConfig()
+	complete := cfg.InitialScanComplete
+	cfg.InitialScanComplete = func(pending bool) {
+		select {
+		case usb := <-usbScan:
+			complete(usb || pending)
+		case <-ctx.Done():
+		}
+	}
+	return carriers.Run(ctx, cfg)
 }
 
 func (s *Session) connectUSB(ctx context.Context, port string, peer meshid.Device, stream net.Conn) error {

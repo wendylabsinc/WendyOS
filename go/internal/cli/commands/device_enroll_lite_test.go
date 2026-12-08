@@ -50,6 +50,8 @@ func (d *enrollingLiteDevice) ResetTargetDevice(bool, time.Duration) error {
 	return nil
 }
 
+func (*enrollingLiteDevice) NotifyEnrollment(context.Context) error { return nil }
+
 func (*enrollingLiteDevice) WaitReboot(context.Context) {}
 
 func (*enrollingLiteDevice) Close() error { return nil }

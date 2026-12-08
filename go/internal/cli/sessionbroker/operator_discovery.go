@@ -14,7 +14,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
-// PrepareOperatorAutomatic joins with native neighbour discovery over LAN and BLE.
+// PrepareOperatorAutomatic resumes native neighbour discovery for an enabled profile.
 func PrepareOperatorAutomatic(ctx context.Context, certificate config.CertificateInfo) (*grpcclient.AgentConnection, error) {
 	return prepareOperatorAutomatic(ctx, certificate, nil)
 }
@@ -61,15 +61,21 @@ func prepareOperatorAutomatic(ctx context.Context, certificate config.Certificat
 	if err != nil {
 		return nil, err
 	}
-	// Own discovery/recipe creation across independent processes, not merely
-	// startup after selecting a peer. Concurrent cold callers can see different
-	// multicast answers; the first recipe wins and the others reuse that owner.
 	if !configDirOwnershipSafe() {
 		return nil, errors.New("the Wendy settings directory is owned by another user; use a profile owned by your account")
 	}
 	directory, err := configDir()
 	if err != nil {
 		return nil, err
+	}
+	recipe := OperatorSpec{Version: 2, Principal: operator.Principal()}
+	path := operatorRecipePath(directory, recipe.Principal)
+	if attempt == nil {
+		recipe, err := readEnabledOperatorRecipe(path)
+		if err != nil {
+			return nil, err
+		}
+		return prepareOperatorRecipe(ctx, certificate, recipe)
 	}
 	brokerDirectory, err := brokerDir()
 	if err != nil {
@@ -78,54 +84,22 @@ func prepareOperatorAutomatic(ctx context.Context, certificate config.Certificat
 	if err := ensurePrivateDir(brokerDirectory); err != nil {
 		return nil, err
 	}
-	socket, _ := paths(brokerDirectory, operatorKey(operator.Principal()), certs.WendyIdentity{})
-	recipe := OperatorSpec{Version: 2, Principal: operator.Principal()}
-	path := operatorRecipePath(directory, recipe.Principal)
-	if attempt != nil {
-		if err := attempt.enable(ctx, path, socket, recipe, certificate); err != nil {
-			return nil, err
-		}
-		return connectBroker(ctx, attempt.spec, true, func(ctx context.Context, dir string) (*grpcclient.AgentConnection, error) {
-			client, err := connectOperatorProxy(ctx, dir, attempt.spec, &certificate)
-			if err == nil && client.OperatorCarriers == nil {
-				client.Close()
-				return nil, errors.New("Wendy Net is still checking its local connections")
-			}
-			return client, err
-		})
-	}
-	var lock *os.File
-	for lock == nil {
-		file, acquired, err := acquireIdentityLock(socket + ".discovery")
-		if err != nil {
-			return nil, err
-		}
-		if acquired {
-			lock = file
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-	defer func() { releaseLock(lock); _ = lock.Close() }()
-	if recipe, err := readOperatorRecipe(path); err == nil {
-		if recipe.Disconnected {
-			return nil, errOperatorDisconnected
-		}
-		return prepareOperatorRecipe(ctx, certificate, recipe)
-	} else if !os.IsNotExist(err) {
+	socket, _ := paths(brokerDirectory, operatorKey(recipe.Principal), certs.WendyIdentity{})
+	if err := attempt.enable(ctx, path, socket, recipe, certificate); err != nil {
 		return nil, err
 	}
-	// The detached broker creates its own signed origin before discovering any
-	// first hop. Ordinary bounded LAN/BLE candidates then establish verified TLS.
-	return prepareOperatorRecipe(ctx, certificate, recipe)
+	return connectBroker(ctx, attempt.spec, true, func(ctx context.Context, dir string) (*grpcclient.AgentConnection, error) {
+		client, err := connectOperatorProxy(ctx, dir, attempt.spec, &certificate)
+		if err == nil && client.OperatorCarriers == nil {
+			client.Close()
+			return nil, errors.New("Wendy Net is still checking its local connections")
+		}
+		return client, err
+	})
 }
 
 // The latest explicit connect owns cleanup. Multiple clients can still
-// share the same broker and an explicit connect can promote passive discovery.
+// share the same enabled broker.
 type operatorConnectAttempt struct {
 	path, socket string
 	spec         Spec
