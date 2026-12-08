@@ -18,6 +18,11 @@ import (
 
 func exported(t *testing.T, tenant string) []byte {
 	t.Helper()
+	return exportedLeaf(t, tenant, time.Now().Add(-time.Hour), time.Now().Add(24*time.Hour))
+}
+
+func exportedLeaf(t *testing.T, tenant string, notBefore, notAfter time.Time) []byte {
+	t.Helper()
 	k, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatal(err)
@@ -26,7 +31,7 @@ func exported(t *testing.T, tenant string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf := &x509.Certificate{SerialNumber: big.NewInt(22), URIs: []*url.URL{u}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(22), URIs: []*url.URL{u}, NotBefore: notBefore, NotAfter: notAfter, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, leaf, leaf, k.Public(), k)
 	if err != nil {
 		t.Fatal(err)
@@ -119,5 +124,49 @@ func TestExportWithoutExpiryRequiresRenewal(t *testing.T) {
 	r.Expires = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	if err := l.Adopt(r); err != nil || l.Due(time.Now()) {
 		t.Fatal("could not adopt renewed login", err)
+	}
+}
+
+func withChain(t *testing.T, raw []byte, leafSuffix string, chain bool) []byte {
+	t.Helper()
+	var a config.AuthConfig
+	if err := json.Unmarshal(raw, &a); err != nil {
+		t.Fatal(err)
+	}
+	c := &a.Certificates[0]
+	if chain {
+		c.PemCertificateChain = c.PemCertificate
+	}
+	c.PemCertificate += leafSuffix
+	out, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestShortLivedLeafIsNotDueWhenIssued(t *testing.T) {
+	const tenant = "11111111-1111-4111-8111-111111111111"
+	issued := time.Now().Add(-time.Minute)
+	l, err := ParseLogin(withChain(t, exportedLeaf(t, tenant, issued, issued.Add(time.Hour)), "", true), tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Due(issued.Add(time.Minute)) {
+		t.Fatal("a new one-hour leaf is already due")
+	}
+	if !l.Due(issued.Add(45 * time.Minute)) {
+		t.Fatal("a one-hour leaf in its last third is not due")
+	}
+}
+
+func TestBlankLineAfterLeafIsNotAChain(t *testing.T) {
+	const tenant = "11111111-1111-4111-8111-111111111111"
+	l, err := ParseLogin(withChain(t, exported(t, tenant), "\n\n", false), tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !l.Due(time.Now()) || l.Rotation().Chain != "" {
+		t.Fatal("blank lines after the leaf hid the missing issuer chain")
 	}
 }

@@ -34,7 +34,7 @@ type Rotation struct {
 type Login struct {
 	auth                     config.AuthConfig
 	tenant, principal, keyID string
-	notAfter                 time.Time
+	notBefore, notAfter      time.Time
 }
 
 func ParseLogin(raw json.RawMessage, tenant string) (*Login, error) {
@@ -118,7 +118,7 @@ func (l *Login) Adopt(r Rotation) error {
 		return errors.New("missing stored refresh token")
 	}
 	l.principal = uri
-	l.notAfter = parsed.NotAfter
+	l.notBefore, l.notAfter = parsed.NotBefore, parsed.NotAfter
 	a := &l.auth
 	a.APIKey = r.Access
 	a.OAuthExpiresAt = r.Expires
@@ -126,11 +126,19 @@ func (l *Login) Adopt(r Rotation) error {
 	c := &a.Certificates[0]
 	c.PrincipalURI = uri
 	c.PemCertificate = string(pem.EncodeToMemory(cert))
-	c.PemCertificateChain = string(extra) + r.Chain
+	// Blank lines after the leaf are not an issuer chain.
+	c.PemCertificateChain = strings.TrimSpace(string(extra) + r.Chain)
+	if c.PemCertificateChain != "" {
+		c.PemCertificateChain += "\n"
+	}
 	return nil
 }
+
+// leafDue leaves two thirds of a short-lived leaf usable, so a new leaf is
+// never due as soon as it is issued.
 func (l *Login) leafDue(now time.Time) bool {
-	return l.auth.Certificates[0].PemCertificateChain == "" || l.notAfter.Sub(now) < 2*time.Hour
+	margin := min(2*time.Hour, l.notAfter.Sub(l.notBefore)/3)
+	return l.auth.Certificates[0].PemCertificateChain == "" || l.notAfter.Sub(now) < margin
 }
 func (l *Login) Due(now time.Time) bool {
 	exp, _ := time.Parse(time.RFC3339, l.auth.OAuthExpiresAt)
