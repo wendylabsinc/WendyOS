@@ -1,10 +1,11 @@
 # Fast DDS publisher replacement regression
 
-This opt-in test retains one Wendy RTPS participant while a real ROS 2
+This test retains one Wendy RTPS participant while a real ROS 2
 publisher process is replaced. It receives four raw image topics, unsubscribes
 the old writers, and requires two samples from each of eight replacement raw
 and RGB image topics. Each phase allows 45 seconds for discovery and delivery.
-Normal `go test ./...` does not run this fixture.
+The ROS interoperability job runs this fixture via
+`.github/scripts/test-rtps-publisher-ros2.sh`. Normal `go test ./...` does not start ROS.
 
 Run in an isolated Linux environment with ROS 2 Jazzy, Fast DDS, `rclpy` and
 `sensor_msgs` installed and sourced. Pass the Python executable and publisher

@@ -118,7 +118,11 @@ func TestDiscoveryGapAndSparseReplay(t *testing.T) {
 		p.peers[peer] = []Locator{loc}
 		p.noteSEDPReceived(peer, entitySEDPPubWriter, 10)
 		// Missing/disposed history 1,2,3,7,9 cannot be retransmitted.
-		p.handleDiscoveryGap(peer, discoveryGap(order, 1, 3, 7, 0x8a000000))
+		gap, err := ParseGap(discoveryGap(order, 1, 3, 7, 0x8a000000))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.handleDiscoveryGap(peer, gap)
 		hb := discoveryHeartbeat(1, 10)
 		p.handleHeartbeat(peer, hb, nil)
 		if got := requestedDiscovery(t, receiver); !reflect.DeepEqual(got, []SequenceNumber{4, 5, 6, 8}) {
@@ -163,7 +167,7 @@ func TestDiscoveryRejectsInvalidGap(t *testing.T) {
 		discoveryGap(binary.LittleEndian, 1, 2, 32),
 		discoveryGap(binary.LittleEndian, 1, 1<<63-1, 2, 0xc0000000),
 	} {
-		if _, err := parseGap(s); err == nil {
+		if _, err := ParseGap(s); err == nil {
 			t.Fatal("accepted malformed GAP")
 		}
 	}
@@ -206,5 +210,20 @@ func TestDiscoverySequenceBookkeepingBounded(t *testing.T) {
 	s.add(1<<63-1, 1<<63-1)
 	if _, missing := s.firstMissing(1<<63-1, 1<<63-1); missing {
 		t.Fatal("maximum sequence overflow")
+	}
+}
+
+func TestDiscoveryBeforeSPDPExpires(t *testing.T) {
+	p := wireParticipant(t)
+	peer := GUIDPrefix{1, 15, 96}
+	gap := discoveryGap(binary.LittleEndian, 1, 11, 0)
+	p.handle(buildMessage(peer, buildSubmessage(subGAP, 0, gap.Body)), nil)
+	key := writerKey{prefix: peer, entity: entitySEDPPubWriter}
+	if p.sedpReceived[key] == nil || p.peerExpiry[peer].IsZero() {
+		t.Fatal("discovery history without SPDP needs a lease")
+	}
+	p.expirePeersLocked(p.peerExpiry[peer].Add(time.Second))
+	if p.sedpReceived[key] != nil {
+		t.Fatal("expired discovery history retained")
 	}
 }

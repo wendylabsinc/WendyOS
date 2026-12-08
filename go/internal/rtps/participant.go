@@ -168,11 +168,6 @@ type Participant struct {
 	seenHB    map[uint32]int
 	unmatched map[GUID]int
 
-	// subAnnounce holds the SEDP subscription datagrams to re-send on the
-	// announce tick. A single announcement is one UDP datagram: if it is lost,
-	// or arrives before the peer has finished discovering us, the subscription
-	// never matches and no data ever flows.
-	subAnnounce  map[GUID][]byte
 	subSequence  map[GUID]SequenceNumber
 	subHistory   map[SequenceNumber][]byte
 	subDisposals []SequenceNumber
@@ -264,7 +259,6 @@ func newParticipant(cfg Config) *Participant {
 		endpointSN:   map[GUID]SequenceNumber{},
 		leases:       map[*Lease]struct{}{},
 		closed:       make(chan struct{}),
-		subAnnounce:  map[GUID][]byte{},
 		subSequence:  map[GUID]SequenceNumber{},
 		subHistory:   map[SequenceNumber][]byte{},
 		subAckCount:  map[GUIDPrefix]uint32{},
@@ -664,9 +658,14 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 			if !addressedToUs {
 				continue
 			}
-			p.handleSubscriptionAck(msg.Prefix, s)
-			if p.cfg.Publish {
-				p.handleAcknack(msg.Prefix, s)
+			ack, err := ParseAcknack(s)
+			if err != nil {
+				continue
+			}
+			if ack.WriterID == entitySEDPSubWriter {
+				p.handleSubscriptionAck(msg.Prefix, ack)
+			} else if p.cfg.Publish {
+				p.handleAcknack(msg.Prefix, ack)
 			}
 		case subHEARTBEAT:
 			p.statHeartbeat.Add(1)
@@ -724,11 +723,13 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 			if !addressedToUs {
 				continue
 			}
-			p.handleDiscoveryGap(msg.Prefix, s)
-			if !p.cfg.Publish {
+			gap, err := ParseGap(s)
+			if err != nil {
 				continue
 			}
-			if gap, err := ParseGap(s); err == nil && gap.WriterID == entitySEDPSubWriter {
+			if gap.WriterID == entitySEDPPubWriter {
+				p.handleDiscoveryGap(msg.Prefix, gap)
+			} else if gap.WriterID == entitySEDPSubWriter && p.cfg.Publish {
 				p.handleSubscriptionGap(msg.Prefix, gap)
 			}
 		}
@@ -808,9 +809,20 @@ type writerKey struct {
 	entity uint32
 }
 
+func (p *Participant) ensureDiscoveryLeaseLocked(prefix GUIDPrefix) {
+	if _, exists := p.peerExpiry[prefix]; !exists {
+		lease := time.Duration(leaseSeconds) * time.Second
+		p.peerLease[prefix] = lease
+		p.peerExpiry[prefix] = time.Now().Add(lease)
+	}
+}
+
 func (p *Participant) discoverySequencesLocked(key writerKey) *discoverySequences {
 	state := p.sedpReceived[key]
 	if state == nil {
+		// Discovery DATA, GAP or HEARTBEAT can precede SPDP. Give that
+		// history a lease even if this participant never announces itself.
+		p.ensureDiscoveryLeaseLocked(key.prefix)
 		state = &discoverySequences{}
 		p.sedpReceived[key] = state
 	}
@@ -825,20 +837,15 @@ func (p *Participant) noteSEDPReceived(prefix GUIDPrefix, entity uint32, sn Sequ
 
 // GAP marks history that the writer cannot replay. Without it a missing
 // disposed/replaced publication could be requested forever.
-func (p *Participant) handleDiscoveryGap(prefix GUIDPrefix, s Submessage) {
-	gap, err := parseGap(s)
-	if err != nil || gap.writerID != entitySEDPPubWriter ||
-		(gap.readerID != entityUnknown && gap.readerID != entitySEDPPubReader) {
+func (p *Participant) handleDiscoveryGap(prefix GUIDPrefix, gap *GapSubmessage) {
+	if gap.ReaderID != entityUnknown && gap.ReaderID != entitySEDPPubReader {
 		return
 	}
 	p.mu.Lock()
-	state := p.discoverySequencesLocked(writerKey{prefix: prefix, entity: gap.writerID})
-	state.add(gap.start, gap.base-1)
-	for i := uint32(0); i < gap.numBits; i++ {
-		if gap.bitmap[i/32]&(1<<(31-i%32)) != 0 {
-			sn := gap.base + SequenceNumber(i)
-			state.add(sn, sn)
-		}
+	state := p.discoverySequencesLocked(writerKey{prefix: prefix, entity: gap.WriterID})
+	state.add(gap.Start, gap.ListBase-1)
+	for _, sn := range gap.Extra {
+		state.add(sn, sn)
 	}
 	p.mu.Unlock()
 }
@@ -999,10 +1006,7 @@ func (p *Participant) handleSEDPPublication(d *DataSubmessage) {
 	p.endpointSN[ep.GUID] = d.WriterSN
 	_, seen := p.endpoints[ep.GUID]
 	p.endpoints[ep.GUID] = ep
-	if _, ok := p.peerExpiry[ep.GUID.Prefix]; !ok {
-		p.peerLease[ep.GUID.Prefix] = time.Duration(leaseSeconds) * time.Second
-		p.peerExpiry[ep.GUID.Prefix] = time.Now().Add(p.peerLease[ep.GUID.Prefix])
-	}
+	p.ensureDiscoveryLeaseLocked(ep.GUID.Prefix)
 	p.discoveryChangedLocked()
 	p.mu.Unlock()
 	if seen {
@@ -1188,7 +1192,6 @@ func (p *Participant) Subscribe(ep Endpoint) error {
 	payload := p.subscriptionPayload(reader, ep)
 	p.seqByWriter[entitySEDPSubWriter]++
 	dgram := buildMessage(p.prefix, buildData(entityUnknown, entitySEDPSubWriter, p.seqByWriter[entitySEDPSubWriter], payload))
-	p.subAnnounce[ep.GUID] = dgram
 	p.subSequence[ep.GUID] = p.seqByWriter[entitySEDPSubWriter]
 	p.subHistory[p.seqByWriter[entitySEDPSubWriter]] = dgram
 	p.sendDiscoveryLocked(dgram)
@@ -1204,7 +1207,6 @@ func (p *Participant) Unsubscribe(writer GUID) {
 		return
 	}
 	delete(p.subWriters, writer)
-	delete(p.subAnnounce, writer)
 	delete(p.subHistory, p.subSequence[writer])
 	delete(p.subSequence, writer)
 	for entity, guid := range p.subs {

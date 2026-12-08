@@ -29,4 +29,3 @@ jobs:
           # Trust only this checkout so Go can read its VCS build metadata.
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           python3 .github/scripts/test-agent-tls.py
-

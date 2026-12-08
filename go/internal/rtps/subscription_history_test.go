@@ -84,11 +84,11 @@ func TestSubscriptionReplayCoversRetiredHistoryAndBoundsDisposals(t *testing.T) 
 				}
 				seen[d.WriterSN] = true
 			case subGAP:
-				g, err := parseGap(s)
+				g, err := ParseGap(s)
 				if err != nil {
 					t.Fatal(err)
 				}
-				for n := g.start; n < g.base; n++ {
+				for n := g.Start; n < g.ListBase; n++ {
 					seen[n] = true
 				}
 			}
@@ -163,7 +163,7 @@ func TestSubscriptionAckRejectsMalformedOrForeignRequests(t *testing.T) {
 		msg, _ := ParseMessage(buildMessage(peer, buildAcknack(entitySEDPSubReader, entitySEDPSubWriter, 1, 1, 1)))
 		s := msg.Submessages[0]
 		change(s.Body)
-		p.handleSubscriptionAck(peer, s)
+		p.handle(buildMessage(peer, buildSubmessage(subACKNACK, 0, s.Body)), nil)
 	}
 	p.handle(buildMessage(peer, buildInfoDst(GUIDPrefix{99}), buildAcknack(entitySEDPSubReader, entitySEDPSubWriter, 1, 1, 1)), nil)
 	if len(p.subAckCount) != 0 {

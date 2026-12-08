@@ -498,36 +498,3 @@ func buildDispose(writer uint32, sn SequenceNumber, guid GUID) []byte {
 	body := append(data[4:], qos.finish()[4:]...)
 	return buildSubmessage(subDATA, 0x02, body)
 }
-
-// GAP contains an unavailable contiguous interval [start, base), followed by
-// a sparse SequenceNumberSet. Validate the entire bitmap before changing state.
-type gapSubmessage struct {
-	readerID, writerID uint32
-	start, base        SequenceNumber
-	numBits            uint32
-	bitmap             []uint32
-}
-
-func parseGap(s Submessage) (*gapSubmessage, error) {
-	b, order := s.Body, s.Endian
-	if len(b) < 28 {
-		return nil, ErrShort
-	}
-	sn := func(off int) SequenceNumber {
-		return SequenceNumber(int64(int32(order.Uint32(b[off:off+4])))<<32 | int64(order.Uint32(b[off+4:off+8])))
-	}
-	g := &gapSubmessage{readerID: binary.BigEndian.Uint32(b[:4]), writerID: binary.BigEndian.Uint32(b[4:8]), start: sn(8), base: sn(16), numBits: order.Uint32(b[24:28])}
-	if g.start < 1 || g.base < g.start || g.numBits > acknackMaxBits ||
-		(g.numBits > 0 && g.base > SequenceNumber(1<<63-1)-SequenceNumber(g.numBits-1)) {
-		return nil, errors.New("rtps: invalid discovery GAP range")
-	}
-	words := int((g.numBits + 31) / 32)
-	if len(b) < 28+4*words {
-		return nil, ErrShort
-	}
-	g.bitmap = make([]uint32, words)
-	for i := range g.bitmap {
-		g.bitmap[i] = order.Uint32(b[28+4*i : 32+4*i])
-	}
-	return g, nil
-}
