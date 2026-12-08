@@ -731,7 +731,7 @@ func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.Exte
 	// A native app is built for the Wendy Lite version and build profile of
 	// the device.
 	if di.LiteVersion == "" {
-		return nil, errors.New("the device does not report its Wendy Lite version, which a native app is built for: its Wendy Lite firmware is older than the get_build_info command, or was not configured with tools/configure.py; install a newer Wendy Lite build, for example with 'wendy os install'")
+		return nil, errors.New("the device does not report its Wendy Lite version; it probably runs an old or custom version of Wendy Lite; use the command 'wendy install' to reinstall the board")
 	}
 
 	target := di.DeviceType
