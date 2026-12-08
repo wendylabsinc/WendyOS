@@ -282,8 +282,10 @@ func runOfflineEnrollmentCommand(t *testing.T, ns, board, hostTarget string, sta
 	pki.mu.Lock()
 	pki.directoryAlias = false
 	pki.mu.Unlock()
-	if err := enroll(); err != nil {
-		t.Fatal(err)
+	var enrollErr error
+	output := captureStdout(t, func() { enrollErr = enroll() })
+	if enrollErr != nil {
+		t.Fatal(enrollErr)
 	}
 	if (auto && choices != 2) || (!auto && choices != 0) {
 		t.Fatalf("interactive=%v, USB choices across two enroll commands=%d", auto, choices)
@@ -304,6 +306,10 @@ func runOfflineEnrollmentCommand(t *testing.T, ns, board, hostTarget string, sta
 		}
 		if want := map[bool]string{false: "usb-fixture", true: "usb-fixture-2"}[auto]; cloudFixture.req.GetName() != want {
 			t.Fatalf("Cloud reserved %q, want %q", cloudFixture.req.GetName(), want)
+		}
+		// The fixture adopts the device ID as the asset ID.
+		if !strings.Contains(output, "name: "+cloudFixture.req.GetName()+",") || !strings.Contains(output, "asset: "+deviceID+")") {
+			t.Fatalf("USB enrollment did not report the reserved name and asset:\n%s", output)
 		}
 	}
 	pki.mu.Lock()

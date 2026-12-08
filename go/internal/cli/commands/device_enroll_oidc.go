@@ -75,7 +75,10 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 			return nil, "", err
 		}
 		if route.staged != "" {
-			// Keep the identity reserved by the installer.
+			// Keep the identity reserved by the installer, and its name.
+			if name != "" {
+				fmt.Fprintf(os.Stderr, "Completing the identity staged during installation, which keeps its name; --name %q is not used.\n", name)
+			}
 			cfg, err = cloudenroll.EnrollmentConfig(auth, route.staged, cfg.DirectoryURL)
 			if err != nil {
 				return nil, "", err
@@ -148,6 +151,8 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 	}
 	if route == nil {
 		fmt.Printf("Device enrolled (name: %s, identity: %s, asset: %s).\n", name, resp.GetPrincipalUri(), assetID)
+	} else {
+		enrollmentNetworkFrom(ctx).assetID = assetID
 	}
 	identity, err := certs.ParseDevicePrincipal(expected)
 	return &identity, name, err

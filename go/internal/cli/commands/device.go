@@ -930,7 +930,11 @@ func runEnrollDevice(ctx context.Context, conn *grpcclient.AgentConnection, auth
 		next.Close()
 	}
 	if network := enrollmentNetworkFrom(ctx); err == nil && network != nil && network.useUSB {
-		fmt.Printf("Device enrolled over USB (identity: %s).\n", identity.Principal)
+		if network.assetID != "" {
+			fmt.Printf("Device enrolled over USB (name: %s, identity: %s, asset: %s).\n", name, identity.Principal, network.assetID)
+		} else {
+			fmt.Printf("Device enrolled over USB (identity: %s).\n", identity.Principal)
+		}
 	}
 	return err
 }

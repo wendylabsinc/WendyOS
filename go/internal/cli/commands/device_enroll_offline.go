@@ -27,6 +27,7 @@ type enrollmentNetworkKey struct{}
 type enrollmentNetwork struct {
 	useUSB    bool
 	proxyPort uint16
+	assetID   string // the Cloud asset a fresh USB enrollment reserved
 }
 
 func enrollmentNetworkFrom(ctx context.Context) *enrollmentNetwork {
