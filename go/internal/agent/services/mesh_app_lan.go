@@ -33,23 +33,25 @@ type appLANDiscovery struct {
 
 const (
 	lanHintFresh     = 5 * time.Second
-	lanHintMaxAge    = 30 * time.Second
 	lanFirstHintWait = 250 * time.Millisecond
 )
 
 func (d *appLANDiscovery) addresses(ctx context.Context, peer meshid.Device) []netip.AddrPort {
 	d.mu.Lock()
-	if age := time.Since(d.refreshed); age > lanHintFresh && d.changed == nil {
-		if age > lanHintMaxAge {
-			clear(d.rows)
-		}
+	if time.Since(d.refreshed) > lanHintFresh && d.changed == nil {
 		d.changed = make(chan struct{})
 		d.request <- struct{}{}
 	}
-	// Keep a usable recent hint while refreshing. If we have none, an exact
-	// sighting wakes the dial immediately; an absent device has a bounded wait.
-	wait, cancel := context.WithTimeout(ctx, lanFirstHintWait)
-	defer cancel()
+	// Keep the last completed snapshot until the new browse replaces it.
+	// Every hint still needs an on-link route and an exact mTLS identity.
+	// During startup there is no prior snapshot, so allow the initial browse
+	// to deliver a late first sighting. Later misses briefly await a refresh.
+	wait := ctx
+	if !d.refreshed.IsZero() {
+		var cancel context.CancelFunc
+		wait, cancel = context.WithTimeout(ctx, lanFirstHintWait)
+		defer cancel()
+	}
 	for {
 		addrs := lanAddresses(d.rows, peer)
 		changed := d.changed

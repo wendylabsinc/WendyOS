@@ -74,6 +74,12 @@ func TestAppLANDiscoveryPublishesEarlyAndReplacesStaleHints(t *testing.T) {
 	answered := make(chan []netip.AddrPort, 1)
 	go func() { answered <- d.addresses(context.Background(), peer) }()
 	row := models.LANDevice{ID: "camera", PrincipalURI: peer.Principal(), IsMTLS: true, Port: 50052, IPAddress: "192.0.2.9"}
+	// The initial discovery can take longer than the normal fallback grace.
+	select {
+	case <-answered:
+		t.Fatal("initial lookup returned before the first browse found the peer")
+	case <-time.After(2 * lanFirstHintWait):
+	}
 	events <- discovery.LANEvent{Kind: discovery.LANFound, Device: row}
 	select {
 	case got := <-answered:
@@ -102,10 +108,10 @@ func TestAppLANDiscoveryPublishesEarlyAndReplacesStaleHints(t *testing.T) {
 func TestAppLANColdMissCoalescesAndDoesNotBlockFallback(t *testing.T) {
 	peer := appTestMeshDevice(t)
 	row := models.LANDevice{ID: "camera", PrincipalURI: peer.Principal(), IsMTLS: true, Port: 50052, IPAddress: "192.0.2.9"}
-	d := appLANDiscovery{rows: map[string]models.LANDevice{"camera": row}, request: make(chan struct{}, 1), refreshed: time.Now().Add(-2 * lanHintFresh)}
+	d := appLANDiscovery{rows: map[string]models.LANDevice{"camera": row}, request: make(chan struct{}, 1), refreshed: time.Now().Add(-24 * time.Hour)}
 	for range 2 {
 		if hints := d.addresses(t.Context(), peer); len(hints) != 1 {
-			t.Fatal("recent authenticated-dial hint unavailable during refresh")
+			t.Fatal("last known hint unavailable on the first dial after idle")
 		}
 	}
 	if len(d.request) != 1 {
@@ -115,9 +121,8 @@ func TestAppLANColdMissCoalescesAndDoesNotBlockFallback(t *testing.T) {
 	empty := make(chan discovery.LANEvent)
 	close(empty)
 	d.collect(empty)
-	// Long-idle stale hints must not delay routed fallback for a full browse.
-	d.refreshed = time.Now().Add(-2 * lanHintMaxAge)
-	d.rows["camera"] = row
+	// A peer missing from the last completed snapshot must not delay fallback for a full browse.
+	d.refreshed = time.Now().Add(-2 * lanHintFresh)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	if hints := d.addresses(ctx, peer); len(hints) != 0 || ctx.Err() != nil {
