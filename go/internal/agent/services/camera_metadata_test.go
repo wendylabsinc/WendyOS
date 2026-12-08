@@ -265,11 +265,23 @@ func TestMountedLensAndMeasuredCalibration(t *testing.T) {
 	defer svc.MountSensorLens(id, video)()
 	old := metadataFixture()
 	old.Intrinsics.Provenance = pb.CameraIntrinsics_PROVENANCE_ASSUMED
+	reported := old.SitePoses[0]
+	localized := proto.Clone(reported).(*pb.SiteCameraPose)
+	localized.ModelRevision = "af2d6d4e-8ace-46ac-aaf2-98a9e93f1ff5"
+	localized.Method = pb.SiteCameraPose_METHOD_VISUAL_LOCALIZATION
+	localized.Provenance = "test visual localization"
+	localized.ReprojectionRmsPixels = proto.Float64(1)
+	localized.InlierCount = 8
+	old.SitePoses = append(old.SitePoses, localized)
 	if _, err := svc.SetCameraMetadata(ctx, &pb.SetCameraMetadataRequest{StableId: id, Metadata: old}); err != nil {
 		t.Fatal(err)
 	}
-	if got := list(); len(got) != 1 || got[0].Revision != 1 || got[0].Intrinsics.Width != 2048 || len(got[0].SitePoses) != 0 {
+	got := list()
+	if len(got) != 1 || got[0].Revision != 1 || got[0].CaptureMode != hint.CaptureMode || !proto.Equal(got[0].Intrinsics, hint.Intrinsics) {
 		t.Fatalf("reused old capture mode: %v", got)
+	}
+	if poses := got[0].SitePoses; len(poses) != 1 || !proto.Equal(poses[0], reported) {
+		t.Fatalf("expected only the reported pose, got %v", poses)
 	}
 	measured := metadataFixture()
 	_, err = svc.SetCameraMetadata(ctx, &pb.SetCameraMetadataRequest{StableId: id, ExpectedRevision: 1, Metadata: measured})

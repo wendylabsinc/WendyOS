@@ -174,8 +174,11 @@ func (s *CalibratedFrameService) ListCameraMetadata(_ context.Context, req *pb.L
 		}
 		m := proto.Clone(hint).(*pb.CameraMetadata)
 		m.Revision = saved.GetRevision()
-		if saved != nil && k == nil {
-			m.SitePoses = proto.Clone(saved).(*pb.CameraMetadata).SitePoses
+		// A reported transform is independent of the lens calibration.
+		for _, pose := range saved.GetSitePoses() {
+			if k == nil || pose.Method == pb.SiteCameraPose_METHOD_REPORTED {
+				m.SitePoses = append(m.SitePoses, proto.Clone(pose).(*pb.SiteCameraPose))
+			}
 		}
 		result.Cameras = append(result.Cameras, m)
 	}
