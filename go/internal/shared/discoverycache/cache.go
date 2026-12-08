@@ -64,10 +64,11 @@ func Key(id, displayName string) string {
 // safe for concurrent use within a process; across processes, Flush merges
 // with whatever is on disk at flush time.
 type Cache struct {
-	path    string
-	mu      sync.Mutex
-	entries map[string]Entry
-	dirty   map[string]bool // dirty keys, with true for a pending advertised Access value
+	path         string
+	mu           sync.Mutex
+	entries      map[string]Entry
+	dirty        map[string]bool // dirty keys, with true for a pending advertised Access value
+	accessChecks map[string]string
 }
 
 // fileSchema is the on-disk representation of the cache file.
@@ -90,9 +91,10 @@ func Load() (*Cache, error) {
 // files yield an empty cache and a nil error — the cache never fails a scan.
 func LoadFrom(path string) (*Cache, error) {
 	c := &Cache{
-		path:    path,
-		entries: make(map[string]Entry),
-		dirty:   make(map[string]bool),
+		path:         path,
+		entries:      make(map[string]Entry),
+		dirty:        make(map[string]bool),
+		accessChecks: make(map[string]string),
 	}
 	for _, e := range readEntries(path) {
 		c.entries[Key(e.ID, e.DisplayName)] = e
@@ -182,11 +184,22 @@ func (c *Cache) replace(e Entry, now time.Time, advertised bool) {
 
 	e.LastSeen = now
 	key := Key(e.ID, e.DisplayName)
-	if !advertised {
+	if advertised {
+		delete(c.accessChecks, key)
+	} else {
 		e.Access = c.entries[key].Access
 	}
 	c.entries[key] = e
 	c.dirty[key] = c.dirty[key] || advertised
+}
+
+// ReconcileAccess queues an unchanged sighting's access value for comparison
+// with the saved row at Flush, without refreshing its LastSeen or routing.
+func (c *Cache) ReconcileAccess(key, access string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.accessChecks[key] = access
 }
 
 // Delete removes the entry stored under key and records the removal so the
@@ -200,6 +213,7 @@ func (c *Cache) Delete(key string) {
 	defer c.mu.Unlock()
 
 	delete(c.entries, key)
+	delete(c.accessChecks, key)
 	c.dirty[key] = false
 }
 
@@ -260,8 +274,9 @@ func mergeEntry(stored, incoming Entry) Entry {
 // Flush persists: re-reads the file, overlays this cache's dirty entries
 // (dropping any deleted keys), removes expired entries, and writes via a temp
 // file and atomic os.Rename. An entry without a pending advertisement keeps
-// the Access value found on disk, even if empty. Overlapping flushes may still
-// lose writes, which are re-learned on the next scan.
+// the Access value found on disk, even if empty. When all pending work is
+// access checks, Flush writes only if a saved value changes. Overlapping
+// flushes may still lose writes, which are re-learned on the next scan.
 func (c *Cache) Flush(now time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -279,6 +294,19 @@ func (c *Cache) Flush(now time.Time) error {
 		} else {
 			delete(merged, key)
 		}
+	}
+
+	accessChanged := false
+	for key, access := range c.accessChecks {
+		if e, ok := merged[key]; ok && e.Access != access {
+			e.Access = access
+			merged[key] = e
+			accessChanged = true
+		}
+	}
+	if len(c.dirty) == 0 && len(c.accessChecks) > 0 && !accessChanged {
+		clear(c.accessChecks)
+		return nil
 	}
 
 	kept := make(map[string]Entry, len(merged))
@@ -318,6 +346,7 @@ func (c *Cache) Flush(now time.Time) error {
 
 	c.entries = kept
 	c.dirty = make(map[string]bool)
+	clear(c.accessChecks)
 	return nil
 }
 

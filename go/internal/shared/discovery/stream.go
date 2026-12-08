@@ -139,10 +139,8 @@ var (
 	// single sweep.
 	probeRetryInterval = 5 * time.Second
 	// cacheRefreshInterval is how often an unchanged, still-announcing device
-	// re-stamps its cache entry's LastSeen. Repeat announcements otherwise
-	// write nothing (see handleSighting), which is what keeps a long-lived
-	// picker session from rewriting the cache file on every sweep; this bounds
-	// how stale a still-present device's entry can get in such a session.
+	// re-stamps its cache entry's LastSeen. Between refreshes, a repeat
+	// announcement updates only the saved access value if it differs.
 	cacheRefreshInterval = 5 * time.Minute
 )
 
@@ -683,11 +681,12 @@ func (s *lanStream) handleSighting(svc MDNSService) {
 		s.persist(st, now, true)
 		s.emitConfirmation(LANEvent{Kind: LANUpdated, Device: updated, Probed: st.probeConfirmed, Supersedes: superseded}, st)
 	default:
-		// An unchanged re-announcement: no event, and no cache write beyond
-		// the occasional LastSeen refresh, so a long-lived session does not
-		// flush the cache file on every sweep.
 		if now.Sub(st.persisted) >= cacheRefreshInterval {
 			s.persist(st, now, true)
+		} else if s.cache != nil {
+			// Another stream may have saved a different access value.
+			s.cache.ReconcileAccess(key, updated.Access)
+			s.dirty = true
 		}
 	}
 

@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -85,5 +86,71 @@ func TestStreamAccessShapeChangeUpdatesAndPersists(t *testing.T) {
 	fresh := reloaded.Fresh(time.Now())
 	if len(fresh) != 1 || fresh[0].Device().Access != "" {
 		t.Fatalf("the stale access shape must not stay cached: %+v", fresh)
+	}
+}
+
+func TestStreamUnchangedSightingReconcilesCachedAccess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	load := func() *discoverycache.Cache {
+		t.Helper()
+		cache, err := discoverycache.LoadFrom(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cache
+	}
+	newStream := func(out chan<- LANEvent) *lanStream {
+		return &lanStream{
+			ctx:       context.Background(),
+			out:       out,
+			states:    make(map[string]*lanDeviceState),
+			cache:     load(),
+			annotator: func() func(*models.LANDevice) { return func(*models.LANDevice) {} },
+		}
+	}
+	fileInfo := func() os.FileInfo {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+
+	events := make(chan LANEvent, 4)
+	first := newStream(events)
+	closed := wendyService("dev-32", "box", "box.local", "10.0.0.32", 50051)
+	closed.TXTRecords["access"] = "closed"
+	first.handleSighting(closed)
+	first.flush()
+
+	info := fileInfo()
+	first.handleSighting(closed)
+	first.flush()
+	if !os.SameFile(info, fileInfo()) {
+		t.Fatal("a sighting rewrote the cache while access already agreed")
+	}
+
+	// Only the second stream hears and saves the Open advertisement.
+	second := newStream(make(chan LANEvent, 1))
+	opened := wendyService("dev-32", "box", "box.local", "10.0.0.32", 50051)
+	opened.TXTRecords["access"] = "open"
+	opened.TXTRecords["assetid"] = "7"
+	second.handleSighting(opened)
+	second.finish()
+	before := load().Fresh(time.Now())
+	if len(before) != 1 || before[0].Access != "open" || before[0].AssetID != 7 {
+		t.Fatalf("expected the second stream to save Open with asset ID 7, got %+v", before)
+	}
+
+	first.handleSighting(closed)
+	first.finish()
+	if len(events) != 1 {
+		t.Fatalf("expected only the original sighting event, got %d events", len(events))
+	}
+	after := load().Fresh(time.Now())
+	if len(after) != 1 || after[0].Access != "closed" || after[0].AssetID != before[0].AssetID ||
+		!after[0].LastSeen.Equal(before[0].LastSeen) {
+		t.Fatalf("expected only the saved access to change to Closed, before %+v, after %+v", before, after)
 	}
 }
