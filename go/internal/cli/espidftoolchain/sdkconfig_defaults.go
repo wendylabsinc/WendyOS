@@ -22,15 +22,14 @@ const SdkconfigDefaultsList = "sdkconfig.defaults.wendy;sdkconfig.defaults"
 const SdkconfigDefaultsLine = `set(SDKCONFIG_DEFAULTS "` + SdkconfigDefaultsList + `")`
 
 const (
-	sdkconfigDefaultsComment = "# Wendy Lite: the configuration of the device (sdkconfig.defaults.wendy), then the app's own defaults, which win."
-	appDefaultsContent       = "# The app's own sdkconfig defaults. A line here wins over sdkconfig.defaults.wendy.\n"
+	prependSdkconfigDefaultsLine = `list(PREPEND SDKCONFIG_DEFAULTS "sdkconfig.defaults.wendy")`
+	sdkconfigDefaultsComment     = "# Wendy Lite: the configuration of the device (sdkconfig.defaults.wendy), then the app's own defaults, which win."
+	appDefaultsContent           = "# The app's own sdkconfig defaults. A line here wins over sdkconfig.defaults.wendy.\n"
 )
 
 var (
 	// The include of project.cmake: SDKCONFIG_DEFAULTS must be set before it.
 	projectInclude = regexp.MustCompile(`(?im)^[\t ]*include[\t ]*\([\t ]*"?\$ENV\{IDF_PATH\}/tools/cmake/project\.cmake"?[\t ]*\)`)
-	// A set(SDKCONFIG_DEFAULTS ...) command, in comment-masked text.
-	setSdkconfigDefaults = regexp.MustCompile(`(?i)\bset[\t ]*\([\t ]*SDKCONFIG_DEFAULTS\b[^)]*\)`)
 	// The command that SdkconfigDefaultsLine gives, with any spacing.
 	wantSdkconfigDefaults = regexp.MustCompile(`(?i)^set[\t ]*\([\t ]*SDKCONFIG_DEFAULTS[\t ]+"sdkconfig\.defaults\.wendy;sdkconfig\.defaults"[\t ]*\)$`)
 	sdkconfigDefaultsWord = regexp.MustCompile(`\bSDKCONFIG_DEFAULTS\b`)
@@ -41,6 +40,7 @@ var (
 type SdkconfigDefaultsSetup struct {
 	projectPath string
 	original    []byte // CMakeLists.txt
+	addedLine   string
 	updated     []byte
 	// CreateDefaults is true when the project has no sdkconfig.defaults:
 	// ESP-IDF stops when a file of SDKCONFIG_DEFAULTS does not exist, so
@@ -52,45 +52,54 @@ type SdkconfigDefaultsSetup struct {
 // CMakeLists.txt.
 func (s *SdkconfigDefaultsSetup) AddsLine() bool { return !bytes.Equal(s.original, s.updated) }
 
-// PrepareSdkconfigDefaultsList checks that the top-level CMakeLists.txt of
-// the project in projectPath sets SdkconfigDefaultsLine before the include
-// of project.cmake, and that the files of the list exist. It returns nil
-// when they do. Otherwise it prepares the changes without writing them.
-//
-// It does not guess: a CMakeLists.txt that uses SDKCONFIG_DEFAULTS in
-// another way, or that has no include of project.cmake, gives an error that
-// asks for the change by hand. sdkconfig.defaults.wendy is not checked
-// here.
+// AddedLine is the CMake command shown for confirmation before editing.
+func (s *SdkconfigDefaultsSetup) AddedLine() string { return s.addedLine }
+
+// PrepareSdkconfigDefaultsList prepends the device defaults after the project
+// has assembled its list and before ESP-IDF consumes it.
 func PrepareSdkconfigDefaultsList(projectPath string) (*SdkconfigDefaultsSetup, error) {
 	path := filepath.Join(projectPath, "CMakeLists.txt")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading CMakeLists.txt: %w", err)
 	}
-	manual := fmt.Errorf("add %s to CMakeLists.txt before include($ENV{IDF_PATH}/tools/cmake/project.cmake), and use SDKCONFIG_DEFAULTS nowhere else", SdkconfigDefaultsLine)
-
 	masked := maskCMakeComments(data)
 	include := projectInclude.FindIndex(masked)
 	if include == nil {
-		return nil, fmt.Errorf("CMakeLists.txt has no include($ENV{IDF_PATH}/tools/cmake/project.cmake): %w", manual)
+		return nil, fmt.Errorf("CMakeLists.txt has no include of project.cmake; load the device defaults before ESP-IDF reads the project")
 	}
-	found := false
-	sets := setSdkconfigDefaults.FindAllIndex(masked, -1)
-	for _, m := range sets {
-		if !wantSdkconfigDefaults.Match(masked[m[0]:m[1]]) {
-			return nil, fmt.Errorf("CMakeLists.txt sets SDKCONFIG_DEFAULTS to another value: %w", manual)
-		}
-		if m[0] > include[0] {
-			return nil, fmt.Errorf("CMakeLists.txt sets SDKCONFIG_DEFAULTS after the include of project.cmake: %w", manual)
-		}
-		found = true
+	before := masked[:include[0]]
+	if sdkconfigDefaultsWord.Match(masked[include[1]:]) {
+		return nil, fmt.Errorf("CMakeLists.txt uses SDKCONFIG_DEFAULTS after the include of project.cmake; assemble the defaults list before that include")
 	}
-	if words := sdkconfigDefaultsWord.FindAllIndex(masked, -1); len(words) != len(sets) {
-		return nil, fmt.Errorf("CMakeLists.txt uses SDKCONFIG_DEFAULTS in another way: %w", manual)
-	}
-
 	s := &SdkconfigDefaultsSetup{projectPath: projectPath, original: data, updated: data}
+	line := SdkconfigDefaultsLine
+	custom := sdkconfigDefaultsWord.Match(before)
+	if custom {
+		line = prependSdkconfigDefaultsLine
+	}
+	needsLocalFile := !custom
+	found := false
+	for _, command := range bytes.Split(before, []byte("\n")) {
+		command = bytes.TrimSpace(command)
+		if wantSdkconfigDefaults.Match(command) {
+			needsLocalFile = true
+			found = true
+			continue
+		}
+		if bytes.Equal(command, []byte(prependSdkconfigDefaultsLine)) {
+			found = true
+			continue
+		}
+		if sdkconfigDefaultsWord.Match(command) {
+			// A later assignment may have replaced a previously composed list.
+			if found || bytes.Contains(command, []byte("sdkconfig.defaults.wendy")) {
+				return nil, fmt.Errorf("keep the existing SDKCONFIG_DEFAULTS list and place %s after assembling it, immediately before the project.cmake include", prependSdkconfigDefaultsLine)
+			}
+		}
+	}
 	if !found {
+		s.addedLine = line
 		newline := "\n"
 		if bytes.Contains(data, []byte("\r\n")) {
 			newline = "\r\n"
@@ -98,14 +107,16 @@ func PrepareSdkconfigDefaultsList(projectPath string) (*SdkconfigDefaultsSetup, 
 		lineStart := bytes.LastIndexByte(data[:include[0]], '\n') + 1
 		var b bytes.Buffer
 		b.Write(data[:lineStart])
-		b.WriteString(sdkconfigDefaultsComment + newline + SdkconfigDefaultsLine + newline + newline)
+		b.WriteString(sdkconfigDefaultsComment + newline + line + newline + newline)
 		b.Write(data[lineStart:])
 		s.updated = b.Bytes()
 	}
-	if _, err := os.Stat(filepath.Join(projectPath, "sdkconfig.defaults")); errors.Is(err, fs.ErrNotExist) {
-		s.CreateDefaults = true
-	} else if err != nil {
-		return nil, err
+	if needsLocalFile {
+		if _, err := os.Stat(filepath.Join(projectPath, "sdkconfig.defaults")); errors.Is(err, fs.ErrNotExist) {
+			s.CreateDefaults = true
+		} else if err != nil {
+			return nil, err
+		}
 	}
 	if !s.AddsLine() && !s.CreateDefaults {
 		return nil, nil

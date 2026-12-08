@@ -675,7 +675,7 @@ func (e *LiteAppDefaultsError) Error() string {
 type MissingSdkconfigDefaultsListError struct{}
 
 func (*MissingSdkconfigDefaultsListError) Error() string {
-	return fmt.Sprintf("the project must use %s: add %s to CMakeLists.txt before include($ENV{IDF_PATH}/tools/cmake/project.cmake), and create sdkconfig.defaults if it is missing, or run 'wendy run' interactively to do it", litebuild.AppDefaultsFile, espidftoolchain.SdkconfigDefaultsLine)
+	return fmt.Sprintf("the project must use %s first in SDKCONFIG_DEFAULTS, before the project.cmake include; run 'wendy run' interactively to set this up while preserving the project defaults", litebuild.AppDefaultsFile)
 }
 
 // WendyCoreVersionError reports that the wendy_core dependency of

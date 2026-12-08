@@ -149,7 +149,7 @@ func setupSdkconfigDefaultsList(projectPath string, assumeYes bool) error {
 	var question string
 	if setup.AddsLine() {
 		cliLogln("The build must use %s: Wendy will add this line to CMakeLists.txt, before include($ENV{IDF_PATH}/tools/cmake/project.cmake):", litebuild.AppDefaultsFile)
-		cliLogln("  %s", espidftoolchain.SdkconfigDefaultsLine)
+		cliLogln("  %s", setup.AddedLine())
 		question = "Add it to CMakeLists.txt now?"
 	}
 	if setup.CreateDefaults {

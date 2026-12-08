@@ -172,7 +172,7 @@ void app_main(void)
 }
 ```
 
-Finally, list `sdkconfig.defaults.wendy` in `SDKCONFIG_DEFAULTS` in the top-level `CMakeLists.txt`, before the include of `project.cmake`. Your own `sdkconfig.defaults` comes last, so its settings win. Keep that file, even empty: ESP-IDF stops when a listed file is missing.
+Finally, list `sdkconfig.defaults.wendy` in `SDKCONFIG_DEFAULTS` in the top-level `CMakeLists.txt`, before the include of `project.cmake`. For an existing list, prepend the Wendy defaults after the project assembles its list so shared, local, and version-specific overrides keep their order. Keep that file, even empty: ESP-IDF stops when a listed file is missing.
 
 ```cmake
 cmake_minimum_required(VERSION 3.16)

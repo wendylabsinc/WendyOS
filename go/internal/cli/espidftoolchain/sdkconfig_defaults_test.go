@@ -9,6 +9,11 @@ import (
 )
 
 const cmakeHead = "cmake_minimum_required(VERSION 3.16)\n"
+const mosaicoDefaults = `set(SDKCONFIG_DEFAULTS "${WENDY_LITE_ROOT}/sdkconfig.defaults;${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults")
+if(WENDY_VERSION_DEFAULTS)
+    list(APPEND SDKCONFIG_DEFAULTS "${WENDY_VERSION_DEFAULTS}")
+endif()
+`
 const cmakeTail = "include($ENV{IDF_PATH}/tools/cmake/project.cmake)\nproject(blink-rgb)\n"
 
 func TestPrepareSdkconfigDefaultsList(t *testing.T) {
@@ -34,8 +39,7 @@ func TestPrepareSdkconfigDefaultsList(t *testing.T) {
 		{name: "no sdkconfig.defaults", cmake: cmakeHead + SdkconfigDefaultsLine + "\n" + cmakeTail, noDefaults: true, want: cmakeHead + SdkconfigDefaultsLine + "\n" + cmakeTail, wantCreation: true},
 		{name: "missing, no sdkconfig.defaults", cmake: cmakeHead + cmakeTail, noDefaults: true, want: cmakeHead + inserted + cmakeTail, wantCreation: true},
 		{name: "after the include", cmake: cmakeHead + cmakeTail + SdkconfigDefaultsLine + "\n", wantErr: "after the include"},
-		{name: "other value", cmake: cmakeHead + "set(SDKCONFIG_DEFAULTS \"sdkconfig.defaults;my.defaults\")\n" + cmakeTail, wantErr: "another value"},
-		{name: "other use", cmake: cmakeHead + SdkconfigDefaultsLine + "\nlist(APPEND SDKCONFIG_DEFAULTS my.defaults)\n" + cmakeTail, wantErr: "another way"},
+		{name: "Mosaico shared, local and version defaults", cmake: cmakeHead + mosaicoDefaults + cmakeTail, want: cmakeHead + mosaicoDefaults + sdkconfigDefaultsComment + "\n" + prependSdkconfigDefaultsLine + "\n\n" + cmakeTail},
 		{name: "no include", cmake: cmakeHead + "project(x)\n", wantErr: "has no include"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -47,7 +51,7 @@ func TestPrepareSdkconfigDefaultsList(t *testing.T) {
 			writeCoreFixture(t, dir, files)
 			setup, err := PrepareSdkconfigDefaultsList(dir)
 			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), SdkconfigDefaultsLine) {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("error = %v, want %q and the line to add", err, tc.wantErr)
 				}
 				return
