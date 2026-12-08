@@ -179,25 +179,18 @@ name, use its UUID or local hostname where supported. A missing, invalid, or
 ambiguous Cloud label leaves the local advertisement unchanged.
 
 One unambiguous binding from either source is enough. If both sources bind the
-name, they must identify the same device. If the client starts without either
-source, use the UUID hostname until it learns the friendly name.
+name, they must identify the same device.
 
 The calling host allocates virtual IPs from the app's `serviceCIDR`, the
 `10.99.0.0/16` range configured in [step 1](#1-give-the-publishing-app-wendy-net-access).
-For a remote published port, the agent first tries the enrolled device directly
-on Ethernet or infrastructure Wi-Fi. Both hostname forms use this path even
-when a multihop mesh route exists. The destination agent must advertise its
-LAN endpoint and authenticate as the requested tenant and device. The app
-needs only a published TCP or UDP port. It can omit a DNS-SD advertisement.
-On the physical LAN the agents use the existing authenticated app sessions.
-TCP uses TLS on TCP port 43022. UDP uses QUIC DATAGRAM frames on UDP port
-43021, so a lost packet can be skipped while later datagrams arrive.
-The LAN firewall must allow the corresponding transport. If the agent cannot
-establish that app session, it tries the routed mesh and then the
-authorized Cloud relay. Devices that only listen for app sessions on their mesh address
-use the existing fallback paths. An authenticated port denial ends the request. Keep the hostname in
-configuration because the virtual IP belongs to the calling host. Follow the
-[Wendy Net setup guide](/docs/guides/wendy-net) to establish a local mesh route.
+Both hostname forms prefer a direct Ethernet or infrastructure Wi-Fi connection,
+even when a multihop mesh route exists. The destination agent advertises its
+LAN address and authenticates as the requested device. Its app only needs a
+published port. Allow TCP 43022 for TLS or UDP 43021 for QUIC on the LAN firewall.
+If the direct path is unavailable, the agent tries routed mesh and then the
+authorized Cloud relay. A destination port denial ends the dial. Keep the
+hostname in configuration because the virtual IP belongs to the calling host.
+Follow the [Wendy Net setup guide](/docs/guides/wendy-net) to establish a local mesh route.
 
 For Cloud fallback, both agents need `wendy-app` support and the source
 device needs a `tunnel:request` grant scoped to the destination. See the

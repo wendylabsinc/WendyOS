@@ -17,9 +17,13 @@ import (
 // MeshAppDialer prefers an authenticated on-link connection to the peer,
 // then a routed mesh session, then the authorized Cloud application relay.
 type MeshAppDialer struct {
-	mesh      *MeshDialer
-	lan       appLANDiscovery
-	lanClient atomic.Pointer[meshsession.Client]
+	mesh *MeshDialer
+	lan  atomic.Pointer[appLANRuntime]
+}
+
+type appLANRuntime struct {
+	client    *meshsession.Client
+	discovery appLANDiscovery
 }
 
 var _ mesh.PeerDialer = (*MeshAppDialer)(nil)

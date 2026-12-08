@@ -21,6 +21,7 @@ import (
 
 type lanBinding struct {
 	iface   string
+	index   int
 	address netip.Addr
 }
 
@@ -46,7 +47,7 @@ func scopedLANAddress(addr netip.Addr, iface string) netip.Addr {
 	return addr
 }
 
-func lanRoute(endpoint netip.AddrPort) (lanBinding, netip.AddrPort, error) {
+func lanRoute(ctx context.Context, endpoint netip.AddrPort) (lanBinding, netip.AddrPort, error) {
 	ip := endpoint.Addr()
 	opts := &netlink.RouteGetOptions{Oif: ip.Zone()}
 	routes, err := netlink.RouteGetWithOptions(net.IP(ip.AsSlice()), opts)
@@ -56,16 +57,19 @@ func lanRoute(endpoint netip.AddrPort) (lanBinding, netip.AddrPort, error) {
 	for _, r := range routes {
 		iface, err := net.InterfaceByIndex(r.LinkIndex)
 		src, ok := netip.AddrFromSlice(r.Src)
-		if err != nil || !ok || len(r.Gw) != 0 || !localmesh.IsPhysicalLANInterface(iface.Name) {
+		if err != nil || !ok || len(r.Gw) != 0 {
 			continue
 		}
-		return lanBinding{iface.Name, scopedLANAddress(src, iface.Name)}, netip.AddrPortFrom(scopedLANAddress(ip, iface.Name), endpoint.Port()), nil
+		if eligible, err := localmesh.IsPhysicalLANInterface(ctx, iface.Name); err != nil || !eligible {
+			continue
+		}
+		return lanBinding{iface.Name, iface.Index, scopedLANAddress(src, iface.Name)}, netip.AddrPortFrom(scopedLANAddress(ip, iface.Name), endpoint.Port()), nil
 	}
 	return lanBinding{}, endpoint, ErrNoRoute
 }
 
 func NewPhysicalLANClient(credentials *localmesh.Credentials, messages *udpmessage.Manager) (*Client, error) {
-	c, err := NewClient(credentials, messages)
+	c, err := newClient(credentials, true, messages)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +78,7 @@ func NewPhysicalLANClient(credentials *localmesh.Credentials, messages *udpmessa
 		if err != nil {
 			return nil, err
 		}
-		b, dst, err := lanRoute(dst)
+		b, dst, err := lanRoute(ctx, dst)
 		if err != nil {
 			return nil, err
 		}
@@ -82,7 +86,7 @@ func NewPhysicalLANClient(credentials *localmesh.Credentials, messages *udpmessa
 		return d.DialContext(ctx, network, dst.String())
 	}
 	c.dial = func(ctx context.Context, dst netip.AddrPort, tlsConfig *tls.Config, config *quic.Config) (*quic.Conn, error) {
-		b, dst, err := lanRoute(dst)
+		b, dst, err := lanRoute(ctx, dst)
 		if err != nil {
 			return nil, err
 		}
@@ -96,29 +100,50 @@ func NewPhysicalLANClient(credentials *localmesh.Credentials, messages *udpmessa
 	return c, nil
 }
 
-func physicalLANBindings() ([]lanBinding, error) {
-	ifaces, err := net.Interfaces()
+// An inconclusive poll preserves last-known bindings for that interface only.
+// Confirmed link/address removal and explicit disablement still retire sessions.
+type lanBindings map[lanBinding]bool // true when this poll confirmed the binding
+
+func (previous lanBindings) refresh(ctx context.Context, ifaces []net.Interface, observe func(context.Context, net.Interface) ([]netip.Addr, error)) lanBindings {
+	next := lanBindings{}
+	for _, iface := range ifaces {
+		if iface.Flags&(net.FlagUp|net.FlagRunning) != net.FlagUp|net.FlagRunning {
+			continue
+		}
+		addrs, err := observe(ctx, iface)
+		if err != nil {
+			for b := range previous {
+				if b.index == iface.Index && b.iface == iface.Name {
+					next[b] = false
+				}
+			}
+			continue
+		}
+		for _, addr := range addrs {
+			next[lanBinding{iface.Name, iface.Index, scopedLANAddress(addr, iface.Name)}] = true
+		}
+	}
+	return next
+}
+
+func physicalLANAddresses(ctx context.Context, iface net.Interface) ([]netip.Addr, error) {
+	eligible, err := localmesh.IsPhysicalLANInterface(ctx, iface.Name)
+	if err != nil || !eligible {
+		return nil, err
+	}
+	addrs, err := iface.Addrs()
 	if err != nil {
 		return nil, err
 	}
-	var result []lanBinding
-	for _, iface := range ifaces {
-		if iface.Flags&(net.FlagUp|net.FlagRunning) != net.FlagUp|net.FlagRunning || !localmesh.IsPhysicalLANInterface(iface.Name) {
-			continue
-		}
-		addrs, err := iface.Addrs()
+	var result []netip.Addr
+	for _, a := range addrs {
+		prefix, err := netip.ParsePrefix(a.String())
 		if err != nil {
-			continue
+			return nil, err
 		}
-		for _, a := range addrs {
-			prefix, err := netip.ParsePrefix(a.String())
-			if err != nil {
-				continue
-			}
-			addr := prefix.Addr()
-			if addr.IsGlobalUnicast() || addr.IsLinkLocalUnicast() {
-				result = append(result, lanBinding{iface.Name, scopedLANAddress(addr, iface.Name)})
-			}
+		addr := prefix.Addr()
+		if addr.IsGlobalUnicast() || addr.IsLinkLocalUnicast() {
+			result = append(result, addr)
 		}
 	}
 	return result, nil
@@ -153,7 +178,6 @@ func (k lanListener) serve(ctx context.Context, credentials *localmesh.Credentia
 // Keep physical sockets pinned to their ingress interface. The overlay listeners
 // retain their stable mesh address and can follow Babel across changing links.
 func ServePhysicalLAN(ctx context.Context, credentials *localmesh.Credentials, ingress Authorizer, messages *udpmessage.Manager, enabled func() bool, logger *zap.Logger) {
-
 	type worker struct {
 		stop context.CancelFunc
 		done chan struct{}
@@ -168,17 +192,20 @@ func ServePhysicalLAN(ctx context.Context, credentials *localmesh.Credentials, i
 	}()
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
+	var bindings lanBindings
 	for ctx.Err() == nil {
-		var bindings []lanBinding
-		if enabled() {
-			var err error
-			bindings, err = physicalLANBindings()
-			if err != nil {
-				logger.Debug("enumerating physical LAN listeners", zap.Error(err))
+		if !enabled() {
+			bindings = nil
+		} else if ifaces, err := net.Interfaces(); err == nil {
+			bindings = bindings.refresh(ctx, ifaces, physicalLANAddresses)
+		} else {
+			logger.Debug("enumerating physical LAN listeners", zap.Error(err))
+			for b := range bindings {
+				bindings[b] = false
 			}
 		}
 		want := map[lanListener]bool{}
-		for _, b := range bindings {
+		for b, confirmed := range bindings {
 			for _, udp := range []bool{false, true} {
 				k := lanListener{b, udp}
 				want[k] = true
@@ -189,6 +216,9 @@ func ServePhysicalLAN(ctx context.Context, credentials *localmesh.Credentials, i
 					default:
 						continue
 					}
+				}
+				if !confirmed {
+					continue
 				}
 				life, stop := context.WithCancel(ctx)
 				w := worker{stop, make(chan struct{})}

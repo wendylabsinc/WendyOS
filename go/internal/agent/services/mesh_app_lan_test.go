@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"net/netip"
 	"testing"
 	"time"
@@ -22,12 +23,13 @@ func TestAppLANDialPaths(t *testing.T) {
 	ca, issue := newRPCPolicyIssuer(t)
 	cert, key := issue(3, "", source.Principal())
 	app := NewMeshAppDialer(NewMeshDialer(zap.NewNop(), cert, key, ca, nil))
-	app.lanClient.Store(new(meshsession.Client))
-	app.lan.rows = []models.LANDevice{
-		{IsMTLS: true, PrincipalURI: source.Principal(), IPAddress: "192.0.2.1", Port: 50052},
-		{IsMTLS: true, PrincipalURI: peer.Principal(), IPAddress: "192.0.2.5", Addresses: []string{"192.0.2.5", "192.0.2.6"}, Port: 50052},
+	lan := &appLANRuntime{client: new(meshsession.Client)}
+	app.lan.Store(lan)
+	lan.discovery.refreshed = time.Now()
+	lan.discovery.rows = map[string]models.LANDevice{
+		"other":  {IsMTLS: true, PrincipalURI: source.Principal(), IPAddress: "192.0.2.1", Port: 50052},
+		"target": {IsMTLS: true, PrincipalURI: peer.Principal(), IPAddress: "192.0.2.5", Addresses: []string{"192.0.2.5", "192.0.2.6"}, Port: 50052},
 	}
-	app.lan.expires = time.Now().Add(time.Hour)
 	for _, udp := range []bool{false, true} {
 		var attempts []netip.AddrPort
 		wantPort := uint16(meshsession.TLSPort)
@@ -60,5 +62,68 @@ func TestAppLANDialPaths(t *testing.T) {
 	})
 	if !errors.Is(err, meshsession.ErrNoRoute) {
 		t.Fatal(err)
+	}
+}
+
+func TestAppLANDiscoveryPublishesEarlyAndReplacesStaleHints(t *testing.T) {
+	peer := appTestMeshDevice(t)
+	d := appLANDiscovery{rows: make(map[string]models.LANDevice), changed: make(chan struct{})}
+	events := make(chan discovery.LANEvent)
+	done := make(chan struct{})
+	go func() { d.collect(events); close(done) }()
+	answered := make(chan []netip.AddrPort, 1)
+	go func() { answered <- d.addresses(context.Background(), peer) }()
+	row := models.LANDevice{ID: "camera", PrincipalURI: peer.Principal(), IsMTLS: true, Port: 50052, IPAddress: "192.0.2.9"}
+	events <- discovery.LANEvent{Kind: discovery.LANFound, Device: row}
+	select {
+	case got := <-answered:
+		if len(got) != 1 || got[0].Addr().String() != row.IPAddress {
+			t.Fatalf("early hints %v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("lookup waited for browse completion")
+	}
+	close(events)
+	<-done
+	// A refresh preserves the previous visible snapshot while it is collecting.
+	empty := make(chan discovery.LANEvent)
+	go func() {
+		if len(d.addresses(context.Background(), peer)) != 1 {
+			t.Error("lost cached hint before refresh finished")
+		}
+		close(empty)
+	}()
+	d.collect(empty)
+	if got := d.addresses(context.Background(), peer); len(got) != 0 {
+		t.Fatalf("stale hints %v", got)
+	}
+}
+
+func TestAppLANColdMissCoalescesAndDoesNotBlockFallback(t *testing.T) {
+	peer := appTestMeshDevice(t)
+	row := models.LANDevice{ID: "camera", PrincipalURI: peer.Principal(), IsMTLS: true, Port: 50052, IPAddress: "192.0.2.9"}
+	d := appLANDiscovery{rows: map[string]models.LANDevice{"camera": row}, request: make(chan struct{}, 1), refreshed: time.Now().Add(-2 * lanHintFresh)}
+	for range 2 {
+		if hints := d.addresses(t.Context(), peer); len(hints) != 1 {
+			t.Fatal("recent authenticated-dial hint unavailable during refresh")
+		}
+	}
+	if len(d.request) != 1 {
+		t.Fatal("concurrent refresh requests were not coalesced")
+	}
+	<-d.request
+	empty := make(chan discovery.LANEvent)
+	close(empty)
+	d.collect(empty)
+	// Long-idle stale hints must not delay routed fallback for a full browse.
+	d.refreshed = time.Now().Add(-2 * lanHintMaxAge)
+	d.rows["camera"] = row
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if hints := d.addresses(ctx, peer); len(hints) != 0 || ctx.Err() != nil {
+		t.Fatalf("cold miss: %v, %v", hints, ctx.Err())
+	}
+	if len(d.request) != 1 {
+		t.Fatal("missing asynchronous refresh")
 	}
 }

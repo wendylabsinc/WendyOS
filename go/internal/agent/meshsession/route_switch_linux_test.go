@@ -171,7 +171,7 @@ func TestPooledAppSurvivesSameAddressRouteSwitch(t *testing.T) {
 			err = fmt.Errorf("wrong echo")
 		}
 		c.mu.Lock()
-		session := c.peers[b.Device]
+		session := c.peers[sessionPoolKey{peer: b.Device}]
 		c.mu.Unlock()
 		return session, err
 	}

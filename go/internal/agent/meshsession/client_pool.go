@@ -43,8 +43,8 @@ func (r appRetirement) close(reason string) {
 	}
 }
 
-// Client reuses one authenticated QUIC session per destination device
-// principal. Each flow opens a separately authorized stream. Build a new
+// Client pools authenticated QUIC sessions by device principal. Physical LAN
+// clients also distinguish individual destination addresses. Each flow opens a separately authorized stream. Build a new
 // Client whenever credentials or trust change; Close stops the pool at agent
 // shutdown.
 type Client struct {
@@ -52,7 +52,8 @@ type Client struct {
 	udpManager     *udpmessage.Manager
 	ownsUDPManager bool
 	mu             sync.Mutex
-	peers          map[meshid.Device]*pooledSession
+	poolByAddress  bool // physical LAN client only, set before publication
+	peers          map[sessionPoolKey]*pooledSession
 	udpSessions    map[*udpSession]struct{} // QUIC/TLS datagram flows, including pending setup
 	tlsApps        map[*tlsAppConn]struct{}
 	tlsDials       map[*tlsAppDial]struct{}
@@ -63,6 +64,20 @@ type Client struct {
 	dial           func(context.Context, netip.AddrPort, *tls.Config, *quic.Config) (*quic.Conn, error)
 	tcpDial        func(context.Context, string, string) (net.Conn, error) // optional carrier-bound socket
 	portACKLimit   time.Duration                                           // test override; zero uses pooledPortACKLimit
+}
+
+// A signed overlay route has one current endpoint per peer. On the physical LAN
+// several on-link addresses can be valid simultaneously, each with live flows.
+type sessionPoolKey struct {
+	peer    meshid.Device
+	address netip.AddrPort
+}
+
+func (c *Client) poolKey(peer meshid.Device, address netip.AddrPort) sessionPoolKey {
+	if c.poolByAddress {
+		return sessionPoolKey{peer: peer, address: address}
+	}
+	return sessionPoolKey{peer: peer}
 }
 
 type pooledSession struct {
@@ -83,10 +98,14 @@ type pooledSession struct {
 }
 
 func NewClient(credentials *localmesh.Credentials, managers ...*udpmessage.Manager) (*Client, error) {
+	return newClient(credentials, false, managers...)
+}
+
+func newClient(credentials *localmesh.Credentials, poolByAddress bool, managers ...*udpmessage.Manager) (*Client, error) {
 	if credentials == nil {
 		return nil, errors.New("missing wendy net app credentials")
 	}
-	c := &Client{credentials: credentials, peers: make(map[meshid.Device]*pooledSession), udpSessions: make(map[*udpSession]struct{}), stop: make(chan struct{}), done: make(chan struct{}), closeDone: make(chan struct{}),
+	c := &Client{credentials: credentials, poolByAddress: poolByAddress, peers: make(map[sessionPoolKey]*pooledSession), udpSessions: make(map[*udpSession]struct{}), stop: make(chan struct{}), done: make(chan struct{}), closeDone: make(chan struct{}),
 		dial: func(ctx context.Context, endpoint netip.AddrPort, tlsConfig *tls.Config, config *quic.Config) (*quic.Conn, error) {
 			return dialAppQUIC(ctx, credentials, endpoint, tlsConfig, config)
 		}}
@@ -249,8 +268,8 @@ func (c *Client) PruneRoutes(snapshot localmesh.NodeSnapshot) {
 		}
 	}
 	peers := make(map[meshid.Device]netip.AddrPort)
-	for peer, entry := range c.peers {
-		peers[peer] = entry.address
+	for _, entry := range c.peers {
+		peers[entry.peer] = entry.address
 	}
 	for entry := range c.udpSessions {
 		endpoint, err := ResolveApp(snapshot, entry.peer)
@@ -317,8 +336,8 @@ func (c *Client) retireEntryLocked(entry *pooledSession) []appRetirement {
 		return nil // the handshake/closure owner releases its own barrier
 	}
 	if entry.conn == nil {
-		if c.peers[entry.peer] == entry {
-			delete(c.peers, entry.peer)
+		if c.peers[c.poolKey(entry.peer, entry.address)] == entry {
+			delete(c.peers, c.poolKey(entry.peer, entry.address))
 		}
 		return nil
 	}
@@ -326,8 +345,8 @@ func (c *Client) retireEntryLocked(entry *pooledSession) []appRetirement {
 	done := entry.closing
 	return []appRetirement{{quic: entry.conn, finish: func() {
 		c.mu.Lock()
-		if c.peers[entry.peer] == entry {
-			delete(c.peers, entry.peer)
+		if c.peers[c.poolKey(entry.peer, entry.address)] == entry {
+			delete(c.peers, c.poolKey(entry.peer, entry.address))
 		}
 		entry.closing = nil
 		close(done)
@@ -347,13 +366,22 @@ func (c *Client) retirePeerLocked(peer meshid.Device, preserveActiveTCP bool) []
 		}
 	}
 	var conns []appRetirement
-	if entry := c.peers[peer]; entry != nil {
+	retire := func(entry *pooledSession) {
 		if preserveActiveTCP && (entry.ready != nil || entry.closing != nil) {
 			entry.withdrawn = true
 		}
 		if !preserveActiveTCP || entry.ready != nil {
 			conns = append(conns, c.retireEntryLocked(entry)...)
 		}
+	}
+	if c.poolByAddress {
+		for key, entry := range c.peers {
+			if key.peer == peer {
+				retire(entry)
+			}
+		}
+	} else if entry := c.peers[sessionPoolKey{peer: peer}]; entry != nil {
+		retire(entry)
 	}
 	for entry := range c.udpSessions {
 		if entry.peer != peer {
@@ -454,6 +482,7 @@ func (c *Client) acquireWithConfig(ctx context.Context, peer meshid.Device, addr
 	if peer == c.credentials.Device {
 		return nil, false, ErrNoRoute
 	}
+	key := c.poolKey(peer, address)
 	for {
 		now := time.Now()
 		c.mu.Lock()
@@ -461,7 +490,7 @@ func (c *Client) acquireWithConfig(ctx context.Context, peer meshid.Device, addr
 			c.mu.Unlock()
 			return nil, false, net.ErrClosed
 		}
-		entry := c.peers[peer]
+		entry := c.peers[key]
 		if entry != nil && (entry.ready != nil || entry.closing != nil) {
 			ready := entry.ready
 			if entry.closing != nil {
@@ -507,7 +536,7 @@ func (c *Client) acquireWithConfig(ctx context.Context, peer meshid.Device, addr
 		dialCtx, dialCancel := context.WithCancel(ctx)
 		newEntry := &pooledSession{peer: peer, address: address, ready: make(chan struct{}), cancel: dialCancel, born: now, used: now}
 		ready := newEntry.ready
-		c.peers[peer] = newEntry
+		c.peers[key] = newEntry
 		c.mu.Unlock()
 		cfg, err := c.credentials.PeerTLSWithTickets(peer, multiplexALPN, "app-quic")
 		var conn *quic.Conn
@@ -530,7 +559,7 @@ func (c *Client) acquireWithConfig(ctx context.Context, peer meshid.Device, addr
 		c.mu.Lock()
 		newEntry.conn, newEntry.err = conn, err
 		newEntry.cancel = nil
-		valid := err == nil && !newEntry.retired && !c.closed && c.peers[peer] == newEntry
+		valid := err == nil && !newEntry.retired && !c.closed && c.peers[key] == newEntry
 		if valid {
 			newEntry.active = 1
 			if localmesh.ApplicationProtocol(conn.ConnectionState().TLS.NegotiatedProtocol) == multiplexALPN {
@@ -548,8 +577,8 @@ func (c *Client) acquireWithConfig(ctx context.Context, peer meshid.Device, addr
 				_ = conn.CloseWithError(0, "wendy net app session replaced")
 			}
 			c.mu.Lock()
-			if c.peers[peer] == newEntry {
-				delete(c.peers, peer)
+			if c.peers[key] == newEntry {
+				delete(c.peers, key)
 			}
 			newEntry.ready = nil
 			close(ready)

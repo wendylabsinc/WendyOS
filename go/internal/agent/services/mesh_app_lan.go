@@ -16,44 +16,103 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshsession"
 	"github.com/wendylabsinc/wendy/go/internal/agent/udpmessage"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
-	"golang.org/x/sync/singleflight"
 )
 
-// One short browse supplies hints for all local devices. Never learn a
-// friendly-name binding from this cache. TLS verifies the requested principal.
+// Prime the LAN hints once at enrollment. Further browses are demand-driven and
+// coalesced across all callers. Addresses are hints until the peer proves its identity.
 type appLANDiscovery struct {
-	mu      sync.Mutex
-	rows    []models.LANDevice
-	expires time.Time
-	refresh singleflight.Group
+	mu        sync.Mutex
+	rows      map[string]models.LANDevice
+	refreshed time.Time
+	request   chan struct{}
+	changed   chan struct{} // non-nil while a browse is pending or in progress
 }
+
+const (
+	lanHintFresh     = 5 * time.Second
+	lanHintMaxAge    = 30 * time.Second
+	lanFirstHintWait = 250 * time.Millisecond
+)
 
 func (d *appLANDiscovery) addresses(ctx context.Context, peer meshid.Device) []netip.AddrPort {
 	d.mu.Lock()
-	rows, expires := d.rows, d.expires
-	d.mu.Unlock()
-	if time.Now().After(expires) {
-		ch := d.refresh.DoChan("browse", func() (any, error) {
-			rows, err := discovery.CollectLANUntilTimeout(context.Background(), discovery.StreamOptions{}, 2*time.Second)
-			if err == nil {
-				d.mu.Lock()
-				d.rows, d.expires = rows, time.Now().Add(5*time.Second)
-				d.mu.Unlock()
-			}
-			return rows, err
-		})
+	if age := time.Since(d.refreshed); age > lanHintFresh && d.changed == nil {
+		if age > lanHintMaxAge {
+			clear(d.rows)
+		}
+		d.changed = make(chan struct{})
+		d.request <- struct{}{}
+	}
+	// Keep a usable recent hint while refreshing. If we have none, an exact
+	// sighting wakes the dial immediately; an absent device has a bounded wait.
+	wait, cancel := context.WithTimeout(ctx, lanFirstHintWait)
+	defer cancel()
+	for {
+		addrs := lanAddresses(d.rows, peer)
+		changed := d.changed
+		d.mu.Unlock()
+		if len(addrs) > 0 || changed == nil {
+			return addrs
+		}
+		select {
+		case <-changed:
+		case <-wait.Done():
+			return nil
+		}
+		d.mu.Lock()
+	}
+}
+
+func (d *appLANDiscovery) run(ctx context.Context) {
+	for ctx.Err() == nil {
+		scan, stop := context.WithTimeout(ctx, 2*time.Second)
+		d.collect(discovery.StreamLAN(scan, discovery.StreamOptions{}))
+		stop()
 		select {
 		case <-ctx.Done():
-			return nil
-		case result := <-ch:
-			if result.Err != nil {
-				return nil
-			}
-			rows = result.Val.([]models.LANDevice)
+			return
+		case <-d.request:
 		}
 	}
+}
+
+func (d *appLANDiscovery) collect(events <-chan discovery.LANEvent) {
+	next := make(map[string]models.LANDevice)
+	for e := range events {
+		key := discoverycache.Key(e.Device.ID, e.Device.DisplayName)
+		d.mu.Lock()
+		if e.Supersedes != "" {
+			delete(next, e.Supersedes)
+			delete(d.rows, e.Supersedes)
+		}
+		switch e.Kind {
+		case discovery.LANFound, discovery.LANUpdated:
+			next[key] = e.Device
+			d.rows[key] = e.Device
+		case discovery.LANRetracted, discovery.LANOffline:
+			delete(next, key)
+			delete(d.rows, key)
+		}
+		if d.changed != nil {
+			close(d.changed)
+			d.changed = make(chan struct{})
+		}
+		d.mu.Unlock()
+	}
+	d.mu.Lock()
+	d.rows = next
+	d.refreshed = time.Now()
+	if d.changed != nil {
+		close(d.changed)
+		d.changed = nil
+	}
+	d.mu.Unlock()
+}
+
+func lanAddresses(rows map[string]models.LANDevice, peer meshid.Device) []netip.AddrPort {
 	var result []netip.AddrPort
 	for _, row := range rows {
 		if !row.IsMTLS || row.WendyLite || row.PrincipalURI != peer.Principal() || row.Port <= 0 || row.Port > 65535 {
@@ -79,10 +138,17 @@ func (a *MeshAppDialer) RunPhysicalLAN(ctx context.Context, credentials *localme
 	if err != nil {
 		return
 	}
-	a.lanClient.Store(client)
+	lan := &appLANRuntime{client: client}
+	lan.discovery.rows = make(map[string]models.LANDevice)
+	lan.discovery.request = make(chan struct{}, 1)
+	lan.discovery.changed = make(chan struct{})
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); lan.discovery.run(ctx) }()
+	a.lan.Store(lan)
 	defer func() {
-		a.lanClient.CompareAndSwap(client, nil)
+		a.lan.CompareAndSwap(lan, nil)
 		client.Close()
+		<-stopped
 	}()
 	enabled := func() bool {
 		_, err := os.Stat(filepath.Join(configDir, meshDisabledFile))
@@ -93,13 +159,13 @@ func (a *MeshAppDialer) RunPhysicalLAN(ctx context.Context, credentials *localme
 
 func dialLANApplication[T any](ctx context.Context, a *MeshAppDialer, peer meshid.Device, port uint16, udp bool, open func(context.Context, *meshsession.Client, netip.AddrPort) (T, error)) (T, error) {
 	var zero T
-	client := a.lanClient.Load()
+	lan := a.lan.Load()
 	identity := a.mesh.identity()
-	if client == nil || !identity.device.IsValid() || peer.Tenant() != identity.device.Tenant() {
+	if lan == nil || !identity.device.IsValid() || peer.Tenant() != identity.device.Tenant() {
 		return zero, meshsession.ErrNoRoute
 	}
-	addresses := a.lan.addresses(ctx, peer)
 	started := a.mesh.now()
+	addresses := lan.discovery.addresses(ctx, peer)
 	setup, stop := context.WithTimeout(ctx, 3*lanBudget)
 	defer stop()
 	for _, addr := range addresses {
@@ -114,7 +180,7 @@ func dialLANApplication[T any](ctx context.Context, a *MeshAppDialer, peer meshi
 			continue
 		}
 		attempt, cancel := context.WithTimeout(setup, lanBudget)
-		result, err := open(attempt, client, netip.AddrPortFrom(addr.Addr(), servicePort))
+		result, err := open(attempt, lan.client, netip.AddrPortFrom(addr.Addr(), servicePort))
 		cancel()
 		elapsed := float64(a.mesh.now().Sub(started).Milliseconds())
 		if err == nil {
@@ -129,6 +195,7 @@ func dialLANApplication[T any](ctx context.Context, a *MeshAppDialer, peer meshi
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
 	}
+	a.mesh.metrics.RecordDial(peer, "lan-direct", "no_route", float64(a.mesh.now().Sub(started).Milliseconds()))
 	return zero, meshsession.ErrNoRoute
 }
 

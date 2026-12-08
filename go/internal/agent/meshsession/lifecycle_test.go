@@ -165,7 +165,7 @@ func TestAgedActivePoolSessionReusedAndRevokedOnCloseAndInvalidation(t *testing.
 			client := lifecycleClient(t, a)
 			old := lifecycleDial(t, client, b.Device, endpoint, port)
 			client.mu.Lock()
-			client.peers[b.Device].born = time.Now().Add(-2 * clientAgeLimit)
+			client.peers[sessionPoolKey{peer: b.Device}].born = time.Now().Add(-2 * clientAgeLimit)
 			client.mu.Unlock()
 			fresh := lifecycleDial(t, client, b.Device, endpoint, port)
 			if old.conn != fresh.conn {
@@ -364,7 +364,7 @@ func TestInactivePoolLimitsCloseBeforeReplacement(t *testing.T) {
 			lifecycleExchange(t, first)
 			first.Close()
 			client.mu.Lock()
-			entry := client.peers[b.Device]
+			entry := client.peers[sessionPoolKey{peer: b.Device}]
 			if entry.active != 0 {
 				client.mu.Unlock()
 				t.Fatal("closed flow retained its pool reference")

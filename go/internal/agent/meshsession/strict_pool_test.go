@@ -44,7 +44,7 @@ func TestStrictPoolReplacementWaitsForConnectionClosure(t *testing.T) {
 	}
 	old := lifecycleDial(t, client, b.Device, address, port)
 	client.mu.Lock()
-	retirement := client.retireEntryLocked(client.peers[b.Device])
+	retirement := client.retireEntryLocked(client.peers[sessionPoolKey{peer: b.Device}])
 	client.mu.Unlock()
 	if len(retirement) != 1 {
 		t.Fatalf("retirement owners = %d", len(retirement))
@@ -326,7 +326,7 @@ func TestStrictPoolWithdrawalDuringClosureRequiresFreshAdmission(t *testing.T) {
 	first := lifecycleDial(t, client, b.Device, address, port)
 	old.Store(first.conn)
 	client.mu.Lock()
-	retirement := client.retireEntryLocked(client.peers[b.Device])
+	retirement := client.retireEntryLocked(client.peers[sessionPoolKey{peer: b.Device}])
 	client.mu.Unlock()
 	if len(retirement) != 1 {
 		t.Fatalf("retirement owners = %d", len(retirement))
