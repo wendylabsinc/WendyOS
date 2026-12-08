@@ -47,11 +47,12 @@ const NANLinkCost uint16 = 512
 // instead of letting a caller restart that budget. It drains owned NDPs before
 // removing the NDI; the caller may retry initial setup and radio failures.
 type Provider struct {
-	neighbors   *nanNeighborRefs
-	Credentials *localmesh.Credentials
-	Node        LinkNode
-	Selection   *localmesh.PeerSelection
-	Logger      *zap.Logger
+	neighbors    *nanNeighborRefs
+	Credentials  *localmesh.Credentials
+	Node         LinkNode
+	Selection    *localmesh.PeerSelection
+	Logger       *zap.Logger
+	DataSchedule *localmesh.NANSchedule
 	// Status receives local setup readiness/failure, not peer reachability.
 	// The optional callback must return promptly.
 	Status func(localmesh.CarrierStatus)
@@ -71,6 +72,22 @@ func (p Provider) Run(parent context.Context) error {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
+	schedule := nanSchedule{settings: p.DataSchedule.Effective()}
+	if !schedule.settings.LowBand.Enabled && !schedule.settings.HighBand.Enabled {
+		if p.Status != nil {
+			p.Status(localmesh.CarrierStatus{Waiting: true, Detail: "both Wi-Fi Aware data bands are disabled"})
+		}
+		<-parent.Done()
+		return parent.Err()
+	}
+	if report := p.Status; report != nil {
+		p.Status = func(status localmesh.CarrierStatus) {
+			if status.Ready {
+				status.Detail = schedule.detail
+			}
+			report(status)
+		}
+	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	release, err := reserveNDI(ctx)
@@ -82,7 +99,7 @@ func (p Provider) Run(parent context.Context) error {
 	if err != nil {
 		return err
 	}
-	ownsSession, err := prepareSharedSession(ctx, id)
+	ownsSession, err := prepareSharedSession(ctx, id, &schedule)
 	if ownsSession {
 		defer releaseSharedSession(id, logger)
 	}
@@ -106,7 +123,7 @@ func (p Provider) Run(parent context.Context) error {
 				continue
 			case resetOwnedSession:
 				logger.Warn("NAN data path unavailable after NDI reset; restarting agent-owned NAN interface")
-				if err = restartOwnedNAN(ctx, id); err == nil {
+				if err = restartOwnedNAN(ctx, id, &schedule); err == nil {
 					continue
 				}
 				logger.Error("NAN interface recovery failed; preserving supplicant and Wi-Fi until carrier configuration changes", zap.Error(err))
@@ -123,7 +140,7 @@ func (p Provider) Run(parent context.Context) error {
 	}
 }
 
-func prepareSharedSession(ctx context.Context, id meshid.Device) (own bool, err error) {
+func prepareSharedSession(ctx context.Context, id meshid.Device, schedule *nanSchedule) (own bool, err error) {
 	unlock, err := nancontrol.Lock(ctx)
 	if err != nil {
 		return false, err
@@ -196,7 +213,7 @@ func prepareSharedSession(ctx context.Context, id meshid.Device) (own bool, err 
 			return own, err
 		}
 	}
-	if err := runHelper(ctx, "schedule-default"); err != nil {
+	if err := schedule.apply(ctx, own, runHelper); err != nil {
 		return own, err
 	}
 	return own, nil
@@ -297,7 +314,7 @@ func (r *nanRecovery) next(noRX bool) nanResetAction {
 	return resetNone
 }
 
-func restartOwnedNAN(ctx context.Context, id meshid.Device) error {
+func restartOwnedNAN(ctx context.Context, id meshid.Device, schedule *nanSchedule) error {
 	unlock, err := nancontrol.Lock(ctx)
 	if err != nil {
 		return err
@@ -333,7 +350,7 @@ func restartOwnedNAN(ctx context.Context, id meshid.Device) error {
 	if err := markSessionOwner(id, current); err != nil {
 		return err
 	}
-	return runHelper(ctx, "schedule-default")
+	return schedule.apply(ctx, true, runHelper)
 }
 
 var appNANNDIPattern = regexp.MustCompile(`^wa[0-9a-f]{12}$`)

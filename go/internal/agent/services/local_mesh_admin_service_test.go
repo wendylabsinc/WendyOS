@@ -224,14 +224,14 @@ func TestLocalMeshAdminAuthorizationAndPartialUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, update := range map[string]*pb.ConfigureLocalMeshRequest{
-		"low band":  {NanLowBand: &pb.WiFiAwareDataBand{Enabled: proto.Bool(true)}},
-		"high band": {NanHighBand: &pb.WiFiAwareDataBand{Enabled: proto.Bool(true)}},
-		"limits":    {Limits: &pb.LocalMeshCarrierLimits{Wifi: &pb.LocalMeshLinkLimits{Max: proto.Uint32(2)}}},
-		"Lite USB":  {LiteUsb: proto.Bool(false)},
+		"limits":   {Limits: &pb.LocalMeshCarrierLimits{Wifi: &pb.LocalMeshLinkLimits{Max: proto.Uint32(2)}}},
+		"Lite USB": {LiteUsb: proto.Bool(false)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			update.Roam = proto.Bool(true)
 			update.Nan = proto.Bool(false)
+			update.NanLowBand = &pb.WiFiAwareDataBand{Channel: proto.Uint32(11)}
+			update.NanHighBand = &pb.WiFiAwareDataBand{Channel: proto.Uint32(48)}
 			if _, err := svc.ConfigureLocalMesh(ctx, update); status.Code(err) != codes.InvalidArgument {
 				t.Fatalf("mixed update: got %v, want InvalidArgument", err)
 			}
@@ -282,6 +282,50 @@ func TestLocalMeshAdminAuthorizationAndPartialUpdates(t *testing.T) {
 	}
 	if _, err = svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("stale user tenant accepted: %v", err)
+	}
+}
+
+func TestLocalMeshNANScheduleDefaultsAndPartialUpdates(t *testing.T) {
+	dir := t.TempDir()
+	tenant, device := adminTenant(t), adminDevice(t)
+	svc := NewLocalMeshAdminService(nil, dir, func() (meshid.Tenant, meshid.Device) { return tenant, device })
+	ctx := ctxWithIdentity(t, userPrincipal(adminTenantID, "alice"))
+
+	initial, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	low, high := initial.GetConfigured().GetNanLowBand(), initial.GetConfigured().GetNanHighBand()
+	if !low.GetEnabled() || low.GetChannel() != 6 || low.GetSlots() != 3 ||
+		!high.GetEnabled() || high.GetChannel() != 44 || high.GetSlots() != 20 {
+		t.Fatalf("unexpected initial schedule: %v, %v", low, high)
+	}
+	changed, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{
+		NanHighBand: &pb.WiFiAwareDataBand{Channel: proto.Uint32(48), Slots: proto.Uint32(28)},
+	})
+	if err != nil || changed.GetConfigured().GetNanHighBand().GetSlots() != 28 {
+		t.Fatalf("saving a valid schedule: %v, %v", changed, err)
+	}
+	if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{
+		NanLowBand: &pb.WiFiAwareDataBand{Slots: proto.Uint32(4)},
+	}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("accepted overlapping schedule: %v", err)
+	}
+	if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{
+		Nan:        proto.Bool(false),
+		NanLowBand: &pb.WiFiAwareDataBand{Channel: proto.Uint32(11)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
+	if err != nil || saved.GetConfigured().GetNan() ||
+		saved.GetConfigured().GetNanLowBand().GetChannel() != 11 || saved.GetConfigured().GetNanLowBand().GetSlots() != 3 ||
+		saved.GetConfigured().GetNanHighBand().GetChannel() != 48 || saved.GetConfigured().GetNanHighBand().GetSlots() != 28 {
+		t.Fatalf("wrong persisted settings: %v, %v", saved, err)
+	}
+	base, err := os.ReadFile(svc.carrierPath)
+	if err != nil || strings.Contains(string(base), "nanSchedule") {
+		t.Fatalf("legacy carrier file contains schedule metadata: %s, %v", base, err)
 	}
 }
 
