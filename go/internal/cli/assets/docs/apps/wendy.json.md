@@ -125,7 +125,7 @@ Every field is optional — `"frameworks": { "ros2": {} }` is a valid way to say
 
 Peripheral interfaces are detected, not configured: a robot on its own cable is found, but a robot on the same switch as the device's uplink, or one reached over Wi-Fi, is not; use `network` for those. A second ordinary network port without a default route counts as a peripheral interface.
 
-`device`, `peripherals`, and `network` connect apps through the device's loopback, so they require host networking. The current runtime provides it when the app has no `network` entitlement, or when that entitlement uses mode `host` or `host-admin`; isolated modes such as `bridge` are rejected. Apps that share a bus through `device`, `peripherals` or `network` set the same `domainId`; without one each app gets its own domain.
+`device`, `peripherals`, and `network` connect apps through the device's loopback, so they require host networking. The current runtime provides it when the app has no `network` entitlement, or when that entitlement uses mode `host` or `host-admin`; isolated modes such as `virtual` are rejected. Apps that share a bus through `device`, `peripherals` or `network` set the same `domainId`; without one each app gets its own domain.
 
 > **CycloneDDS participant indexes:** Each CycloneDDS participant using `device`, `peripherals`, or `network` relies on the automatic participant-index range for its host and domain. CycloneDDS checks through `MaxAutoParticipantIndex` (default `9`). If one domain has enough participants to exhaust that range, split apps across explicit `domainId` values; Wendy does not yet expose this limit in its generated discovery config.
 
@@ -318,31 +318,29 @@ Run `wendy project` for a guided editor, or use `wendy project add`, `edit`, and
 
 ### `network`
 
-IP networking access.
+Use `virtual` for private WendyOS app networking. The app can resolve Wendy names and reach published peer ports. For outbound internet and upstream DNS, add `"internet": true`.
 
 ```json
-{ "type": "network" }
-{ "type": "network", "mode": "host" }
-{ "type": "network", "mode": "virtual", "internet": true }
+{ "type": "network", "mode": "virtual" }
 ```
 
 | `mode` | Description |
 |--------|-------------|
+| `"virtual"` | Private app networking. Wendy names and declared peer ports work independently of internet access. Set `"internet": true` for an IPv4 default route and upstream DNS. The default is `false`. |
 | *(omitted)* | **Currently the same as `"host"`** — shares the host network stack, so every port the app binds is reachable on the device's real interfaces (LAN/internet). This implicit default is **deprecated**: see the note below. |
 | `"host"` | Shares the host network stack (visibility: bind host ports, see interfaces). Does **not** grant the ability to reconfigure host networking. |
 | `"host-admin"` | Host networking **plus** `CAP_NET_ADMIN` — allows reconfiguring interfaces, routes, and netfilter. Only request this if your app genuinely manages the network; it is a high-privilege capability. |
 | `"none"` | Networking fully disabled — no namespace connectivity of any kind. |
-| `"virtual"` | Private app networking. Wendy names and declared peer ports work independently of internet access. Set `"internet": true` for an IPv4 default route and upstream DNS. The default is `false`. |
 | `"bridge"` | Deprecated. Retains outbound internet and DNS. To migrate, use `"mode": "virtual", "internet": true`. Remove any port mappings you want to keep private before migrating. |
 | `"mesh"` | Deprecated. Retains its isolated Wendy networking and port mappings. Upstream DNS is now refused. Use `"mode": "virtual", "internet": false`. |
 
 > **Security note:** `CAP_NET_ADMIN` (host network reconfiguration) is granted only by `"host-admin"`, never by plain `"host"`. Apps that previously relied on `CAP_NET_ADMIN` under `"host"` must switch to `"host-admin"`.
 
-An omitted mode still selects host networking. Set `"mode": "host"` explicitly if your app needs it. Virtual mode works for single-service apps without an `isolation` setting. Isolated services on the same bridge can choose different internet policies. Services sharing a network namespace declare a common virtual entitlement at app level.
+Set `"mode": "host"` explicitly if your app needs host networking. Virtual mode works for single-service apps without an `isolation` setting. Isolated services on the same bridge can choose different internet policies. Services sharing a network namespace declare a common virtual entitlement at app level.
 
 A virtual service defaults to the Wendy service route `10.99.0.0/16`. An explicit `serviceCIDR` must be a private IPv4 subnet. The gateway refuses external DNS queries when internet access is off. This includes private zones served by the device’s upstream resolver. For Compose projects, declare virtual networking and the ports to publish to peers in the companion `wendy.json`.
 
-Update the agent on the target device before using virtual mode. On a capable agent, `wendy run` prints migration advice for legacy modes.
+Virtual mode requires a CLI and a target agent that support it. If the target agent is too old, `wendy run` prints the device-specific update command before building. On a capable agent, it prints the replacement for each legacy mode in use.
 
 Wendy Net UDP services declare `protocol: "udp"` on each published port:
 
@@ -363,7 +361,7 @@ mapping and use service types ending in `._udp`.
 
 #### mDNS service discovery
 
-With virtual or isolated mesh networking, apps advertise their container IPv4 address and
+With virtual networking, apps advertise their container IPv4 address and
 container port using ordinary DNS-SD. Wendy projects the record with a local
 mesh service address and the mapped host port. Clients must use that resolved
 endpoint. Apps with their own mDNS sockets need no UDP 5353 mapping or `avahi`
@@ -494,7 +492,7 @@ namespace. For example, a single-container app with outbound networking can use:
 ```json
 {
   "entitlements": [
-    { "type": "network", "mode": "bridge" },
+    { "type": "network", "mode": "virtual", "internet": true },
     { "type": "avahi" }
   ]
 }
@@ -505,8 +503,7 @@ app image. The agent mounts a filtered D-Bus endpoint at `/var/run/dbus` and set
 `DBUS_SYSTEM_BUS_ADDRESS`; it prepares networking and waits for the private
 daemon before releasing the application entrypoint. Missing host binaries,
 missing IPv4 networking or a daemon readiness failure prevents startup. Host
-networking is refused. Net apps also need their usual `mesh` network entitlement
-and isolated network configuration.
+networking is refused.
 
 Avahi and Bluetooth entitlements cannot be combined in one container because
 both use `/var/run/dbus`. The current bridge supports root D-Bus clients, matching
@@ -698,7 +695,7 @@ host loopback forwarding for user-networked VMs. Reporting does not check HTTP
 health or open a browser. A TCP readiness port alone does not declare an HTTP
 endpoint; an explicit hostname-based HTTP(S) `openURL` can also supply one.
 
-> **Networking:** Browser reachability currently requires `{ "type": "network", "mode": "host" }`. Bridge mode provides outbound NAT only and does not publish host/LAN ports. A `network.ports` mapping in mesh mode serves mesh-peer traffic; it does not make the URL reachable from the developer's browser.
+> **Networking:** Browser reachability currently requires `{ "type": "network", "mode": "host" }`. Use `network.ports` in virtual mode for incoming connections from Wendy peers.
 
 If the app configures an explicit hostname-templated `hooks.postStart.openURL`, that URL wins for display and browser opening. Otherwise the HTTP entitlement port wins, followed by `readiness.tcpSocket.port`. An explicit readiness TCP port remains the probe target, so an app can probe port `9000` while advertising and opening its HTTP UI on port `8080`.
 

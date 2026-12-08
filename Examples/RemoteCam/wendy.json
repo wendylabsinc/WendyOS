@@ -13,7 +13,7 @@
                 },
                 {
                     "type": "network",
-                    "mode": "mesh",
+                    "mode": "virtual",
                     "serviceCIDR": "10.99.0.0/16",
                     "ports": [
                         { "host": 9090, "container": 9090 }

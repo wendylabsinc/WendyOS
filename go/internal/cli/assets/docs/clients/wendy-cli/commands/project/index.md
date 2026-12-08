@@ -46,11 +46,11 @@ include `camera`, `audio`, `gpu`, `npu`, `network`, `persist`, `i2c`, `gpio`, `s
 for `persist`. The picker explains the remaining capabilities. Deprecated
 `video` entries remain editable, but new projects should use `camera`.
 
-New network entries default to `bridge`. Use `--mode virtual` for virtual networking and add `--internet true` for outbound internet and upstream DNS. Use `--mode host` when the app needs the device's host network. Virtual networking defaults to the Wendy service range `10.99.0.0/16`. Legacy mesh entries require an explicit `--service-cidr`.
+Use `wendy project add network --mode virtual` for Wendy Net access. Add `--internet true` for outbound internet and upstream DNS, or use `--mode host` for host networking. Omitting `--mode` when adding a network entry still selects legacy `bridge`. See the [network reference](/docs/reference/app-configuration#network) for migration guidance.
 
 ROS 2 `--scope` sets who can see the app's topics: `app`, `device` (the default),
 `peripherals`, or `network`. `device` and `peripherals` need the host network, so
-validation rejects them next to a `bridge` network entry. Manifests that still set
+validation rejects them next to a `virtual` network entry. Manifests that still set
 the deprecated `discoveryScope` keep working; `wendy project show` reports the scope
 it behaves as.
 

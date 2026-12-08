@@ -33,7 +33,7 @@ Entitlements are configured in your project's `wendy.json` file. This file defin
   "platform": "linux",
   "version": "1.0.0",
   "entitlements": [
-    { "type": "network", "mode": "host" }
+    { "type": "network", "mode": "virtual" }
   ]
 }
 ```
@@ -48,21 +48,22 @@ Entitlements are configured in your project's `wendy.json` file. This file defin
 
 ### Network Entitlement
 
-The network entitlement controls how your application accesses the network.
+Use `virtual` for private Wendy Net access. Apps can resolve Wendy names and reach published peer ports. Add `"internet": true` to allow outbound internet connections and upstream DNS, including public DNS lookups.
 
 ```json
 {
   "type": "network",
-  "mode": "host"
+  "mode": "virtual"
 }
 ```
 
 | Mode | Description |
 |------|-------------|
+| `virtual` | Private app networking. Declare `ports` for incoming peer connections. Internet access defaults to `false`. |
 | `host` | Shares the device's interfaces, IP addresses, and listening ports. Use for services that need direct LAN access. Does not grant network administration. |
 | `host-admin` | Host networking plus `CAP_NET_ADMIN`, for apps that reconfigure the host network. |
-| `bridge` | Private network namespace with outbound connectivity, including DNS and downloads, through NAT. Ports are not published on the device's LAN address. |
-| `mesh` | Private Wendy Net service networking. Requires `serviceCIDR: "10.99.0.0/16"`, the supported virtual service range, and isolated networking. This is not the LAN subnet. Declare incoming TCP or UDP ports explicitly. Does not grant an Internet default route. |
+| `bridge` | Deprecated. Use `"mode": "virtual", "internet": true`. Remove port mappings you want to keep private before migrating. |
+| `mesh` | Deprecated. Use `"mode": "virtual", "internet": false` and keep any published ports. |
 | `none` | Application runs in an isolated network namespace with no network access. Use this for applications that should be completely offline, such as data processing tasks that don't need external connectivity. |
 
 Omitting the network entitlement gives an ordinary container only loopback.
@@ -70,12 +71,12 @@ Declare `none` explicitly when that is intentional; otherwise `wendy run` warns
 before building. Declaring a network entitlement with no `mode` currently means
 `host`; choose a mode explicitly. Isolated service groups receive their CNI bridge.
 With `shared-network` (or `shared-ipc`), secondary services inherit the primary
-service's network namespace, so set networking on the primary service or at app level.
+service's network namespace. Declare a shared virtual network entitlement at app level.
 
 <Callout type="info">
   Use `host` for a server that must be reachable on the device's LAN address.
-  Use `mesh` with published ports for access from other Wendy Net apps. A mesh
-  port mapping does not expose a browser URL on the device's LAN address.
+  Use `virtual` with published ports for access from other Wendy Net apps. These
+  ports are reachable through the device’s Wendy name.
 </Callout>
 
 <Callout type="warning">
@@ -91,12 +92,10 @@ records between devices. For example:
 {
   "appId": "com.example.net-api",
   "platform": "linux",
-  "isolation": "isolated",
   "entitlements": [
     {
       "type": "network",
-      "mode": "mesh",
-      "serviceCIDR": "10.99.0.0/16",
+      "mode": "virtual",
       "ports": [{ "host": 18080, "container": 8080, "protocol": "tcp" }]
     }
   ]
@@ -675,8 +674,8 @@ wendy json schema > wendy-schema.json
 3. **Test without entitlements first**: Start with an empty entitlements array and add permissions as needed when you encounter access errors.
 
 4. Choose networking for the caller. Use `host` for direct LAN listeners,
-   `mesh` with published ports for Wendy Net peers, and `bridge` for outbound
-   Internet access. Declare the mode explicitly.
+   `virtual` with published ports for Wendy Net peers, and `"internet": true` when
+   a virtual app needs outbound internet access.
 
 5. A camera streaming server needs both the appropriate `network` mode and
    the `camera` entitlement. Ordinary Wendy Net apps do not need direct radio
@@ -686,15 +685,14 @@ wendy json schema > wendy-schema.json
 
 ### Application can't access the network
 
-For outbound Internet access, use bridge mode:
+For outbound internet and public DNS, set `internet` on the network entitlement.
 
 ```json
-{ "type": "network", "mode": "bridge" }
+{ "type": "network", "mode": "virtual", "internet": true }
 ```
 
-For Wendy Net, check device participation and topology, the app's mesh network
-and published ports, and the resolved mDNS endpoint. Mesh service access does
-not provide a default route for Internet downloads. See the
+For Wendy Net, check device participation and topology, the app’s virtual network
+and published ports, and the resolved mDNS endpoint. See the
 [discovery troubleshooting steps](/docs/guides/wendy-net-services#troubleshoot-discovery).
 
 ### GPU not detected in container
@@ -761,7 +759,7 @@ The TCP socket probe checks whether your application is accepting connections on
   "platform": "linux",
   "version": "1.0.0",
   "entitlements": [
-    { "type": "network", "mode": "host" }
+    { "type": "network", "mode": "virtual" }
   ],
   "readiness": {
     "tcpSocket": { "port": 3002 },

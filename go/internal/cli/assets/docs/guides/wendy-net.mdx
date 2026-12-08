@@ -180,14 +180,12 @@ do not support it.
 Use this entitlement in the app's `wendy.json`, then redeploy with `wendy run`:
 
 ```json
-{ "type": "network", "mode": "bridge" }
+{ "type": "network", "mode": "virtual", "internet": true }
 ```
 
-This gives the app outbound connections and DNS through the device's available
-Internet path, including a borrowed gateway. It does not publish the app's ports.
-Wendy Net service mode is separate and does not grant an Internet default route.
-Host-networked apps share the host's network access and expose ports they bind;
-use host mode only when the app needs that access.
+This gives the app outbound connections and upstream DNS through the device’s
+available internet path, including a borrowed gateway. The app can still use
+Wendy names with internet access off. Add `ports` to publish a service to peers.
 
 ### Recover after a clock or certificate error
 

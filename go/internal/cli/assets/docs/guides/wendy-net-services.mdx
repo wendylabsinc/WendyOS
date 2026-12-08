@@ -25,12 +25,10 @@ Merge this into its `wendy.json`:
   "appId": "com.example.net-api",
   "platform": "linux",
   "version": "1.0.0",
-  "isolation": "isolated",
   "entitlements": [
     {
       "type": "network",
-      "mode": "mesh",
-      "serviceCIDR": "10.99.0.0/16",
+      "mode": "virtual",
       "ports": [
         { "host": 18080, "container": 8080, "protocol": "tcp" }
       ]
@@ -39,13 +37,9 @@ Merge this into its `wendy.json`:
 }
 ```
 
-Keep the literal configuration value `"mesh"`; it selects Wendy Net service
-networking. Use `10.99.0.0/16`, the currently supported service address range.
-`serviceCIDR` is the virtual address block for mesh services. `/16` fixes the
-first 16 bits, so this block spans `10.99.0.0` through `10.99.255.255`.
-It is not a single server address and does not change the LAN or container IP.
-Use the supported range on both apps; connect to the address returned by discovery,
-not an address invented within the range.
+Virtual mode gives the app a route to Wendy Net services at `10.99.0.0/16`.
+Connect to the address returned by discovery. This example leaves `internet`
+at its default of `false` because it only needs to reach Wendy Net peers.
 
 Run your server on the container's address or `0.0.0.0:8080`, not loopback alone.
 The example publishes TCP port 18080 for other Wendy Net apps. Choose an unused
@@ -119,12 +113,10 @@ it only makes outbound service connections:
   "appId": "com.example.net-client",
   "platform": "linux",
   "version": "1.0.0",
-  "isolation": "isolated",
   "entitlements": [
     {
       "type": "network",
-      "mode": "mesh",
-      "serviceCIDR": "10.99.0.0/16"
+      "mode": "virtual"
     }
   ]
 }
@@ -148,7 +140,7 @@ organization. The client agent must support short device DNS. Run the
 client directly. For offline friendly names learned through mesh, the destination
 agent also needs support for publishing its Cloud-registered name to the signed
 directory. See the [WendyOS release notes](https://github.com/wendylabsinc/WendyOS/releases)
-for availability. Keep the client in network mode `mesh` and
+for availability. Keep the client in network mode `virtual` and
 [publish the server's incoming ports](#1-give-the-publishing-app-wendy-net-access).
 Use the destination's certificate UUID for `<device-uuid>`. The
 [inventory lookup below](#look-up-a-device-uuid) shows how to
@@ -181,8 +173,8 @@ ambiguous Cloud label leaves the local advertisement unchanged.
 One unambiguous binding from either source is enough. If both sources bind the
 name, they must identify the same device.
 
-The calling host allocates virtual IPs from the app's `serviceCIDR`, the
-`10.99.0.0/16` range configured in [step 1](#1-give-the-publishing-app-wendy-net-access).
+The calling host assigns Wendy names virtual IPs in `10.99.0.0/16`.
+Virtual mode routes this range by default.
 The connection still needs a usable local mesh or Cloud route, must authenticate
 the exact tenant/device principal, and must pass the destination's running-app
 port authorization. Keep the hostname in configuration because the virtual IP
@@ -245,8 +237,8 @@ For a UUID-based DNS check, [look up the destination's UUID](#look-up-a-device-u
 in Cloud inventory. If the device has only a numeric ID, skip to the
 [friendly-name check](#check-a-friendly-hostname) if it has an enrolled Cloud name.
 
-Confirm the enrolled client's `wendy.json` uses network mode `mesh` and
-`serviceCIDR` set to `10.99.0.0/16`. Inside its app container, set
+Confirm the enrolled client's `wendy.json` uses `virtual` networking with the
+default service route. Inside its app container, set
 `DEVICE_UUID` to the copied UUID and run the lookup.
 
 ```sh
@@ -291,12 +283,10 @@ destination's published port in [Troubleshoot discovery](#troubleshoot-discovery
 
 ### Connect through Wendy Cloud
 
-Cloud app relay requires the source and destination apps to use network mode
-`mesh` in their `wendy.json`. The destination app must publish its incoming port.
-The device's [Wendy Net participation setting](/docs/guides/wendy-net#2-choose-connection-types)
-controls local peer routes independently of the app's network mode. With
-participation disabled, the source app can still use its `mesh` network and
-virtual IP to reach Cloud.
+Configure `virtual` networking on both apps and publish the destination app’s
+incoming port. The relay works with `internet: false` when the devices can reach
+Wendy Cloud. The device’s [Wendy Net participation setting](/docs/guides/wendy-net#2-choose-connection-types)
+controls local peer routes independently.
 
 Wendy Net tries Cloud for TCP or UDP when the source has no active local mesh
 route to the destination. Local connection failures such as an identity or
@@ -467,10 +457,6 @@ cannot recover. A redeploy rejected during validation leaves the running app's
 discovery intact. An accepted replacement prepares a new private service before
 starting the new app.
 
-For an ordinary isolated app that needs Avahi only on its own bridge, `network`
-mode `bridge` plus `avahi` is also supported. Use mode `mesh` for cross-device
-Wendy Net discovery and access.
-
 ## Services on the physical LAN
 
 When Ethernet or ordinary Wi-Fi is enabled for Wendy Net, entitled apps can also
@@ -491,21 +477,21 @@ where the peer participates as a Wendy Net app with all required ports published
 
 | App needs | Configuration |
 | --- | --- |
-| Browse Wendy Net services with its own mDNS socket | `network` mode `mesh`, `serviceCIDR`, and isolated networking. |
+| Browse Wendy Net services with its own mDNS socket | `network` mode `virtual`. |
 | Publish an incoming Wendy Net service | The same, plus a matching TCP or UDP port mapping and a live app announcement. |
 | Use Avahi or `dns_sd.h` client APIs | Add `avahi` and the client libraries in the image. |
-| Make outbound Internet requests | `network` mode `bridge`; device roaming is configured separately. |
+| Make outbound Internet requests | `network` mode `virtual` with `"internet": true`. |
 | Manage Wi-Fi Aware connections itself | Direct `nan` access, usually with host networking; this is a separate radio-control workflow. |
 
 Neither `http` nor `avahi` alone grants Wendy Net access. Ordinary Wendy Net apps
 do not need the administrative `admin` entitlement or direct Bluetooth/NAN access.
-For multi-service apps, keep Wendy Net services in isolated networking and declare
-the applicable entitlements per service. Shared host networking is a different mode.
+In multi-service apps with isolated services, declare the entitlement on each
+service that needs it. With shared networking, declare it at app level.
 
 ## Troubleshoot discovery
 
 1. Check `wendy net status` and `topology` on both devices.
-2. Confirm both apps run with the intended private network and `serviceCIDR`.
+2. Confirm both apps use `virtual` networking and have a route to `10.99.0.0/16`.
 3. Check the publisher listens on the container port and advertises its own IPv4
    address, a complete service record, and the matching transport type.
 4. Check the declared port mapping. Publishing TCP does not authorize UDP.

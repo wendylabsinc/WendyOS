@@ -214,7 +214,7 @@
             "mode": {
               "type": "string",
               "enum": ["host", "host-admin", "none", "virtual", "bridge", "mesh"],
-              "description": "Virtual mode provides isolated Wendy app networking. Omitted mode uses host networking. The bridge and mesh modes are deprecated."
+              "description": "Virtual mode provides isolated Wendy app networking. Omitted mode uses host networking. Replace deprecated bridge with virtual and internet: true, or deprecated mesh with virtual and internet: false."
             },
             "internet": { "type": "boolean", "default": false, "description": "Allow outbound internet and upstream DNS in virtual mode." },
             "serviceCIDR": {
