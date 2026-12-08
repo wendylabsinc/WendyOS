@@ -630,7 +630,7 @@ func (s *lanStream) handleSighting(svc MDNSService) {
 		st = &lanDeviceState{dev: dev, advertised: advertised, heard: unionAddresses(nil, dev.IPAddress), confirmed: true, sighted: true}
 		st.dev.WiredAddresses = st.cables()
 		s.states[key] = st
-		s.persist(st, now)
+		s.persist(st, now, true)
 		s.emit(LANEvent{Kind: LANFound, Device: st.dev, Supersedes: superseded})
 		s.scheduleProbe(key, st)
 		s.askCables(key, st)
@@ -677,17 +677,17 @@ func (s *lanStream) handleSighting(svc MDNSService) {
 		// A cached (or offlined) row just proved it is on the network.
 		st.confirmed = true
 		st.offline = false
-		s.persist(st, now)
+		s.persist(st, now, true)
 		s.emitConfirmation(LANEvent{Kind: LANFound, Device: updated, Probed: st.probeConfirmed, Supersedes: superseded}, st)
 	case changed || superseded != "":
-		s.persist(st, now)
+		s.persist(st, now, true)
 		s.emitConfirmation(LANEvent{Kind: LANUpdated, Device: updated, Probed: st.probeConfirmed, Supersedes: superseded}, st)
 	default:
 		// An unchanged re-announcement: no event, and no cache write beyond
 		// the occasional LastSeen refresh, so a long-lived session does not
 		// flush the cache file on every sweep.
 		if now.Sub(st.persisted) >= cacheRefreshInterval {
-			s.persist(st, now)
+			s.persist(st, now, true)
 		}
 	}
 
@@ -762,7 +762,7 @@ func (s *lanStream) handleCableAnswer(a cableAnswer) {
 		return
 	}
 	st.dev.WiredAddresses = wired
-	s.persist(st, time.Now())
+	s.persist(st, time.Now(), false)
 	s.emit(LANEvent{Kind: LANUpdated, Device: st.dev, Probed: st.probeConfirmed, ProbeFailed: st.reportedFailure})
 }
 
@@ -975,7 +975,7 @@ func (s *lanStream) handleProbeResult(res lanProbeResult) {
 		s.retract(res.key)
 		return
 	}
-	s.persist(st, time.Now())
+	s.persist(st, time.Now(), false)
 
 	kind := LANUpdated
 	if !st.confirmed {
@@ -1114,16 +1114,19 @@ func (s *lanStream) emit(ev LANEvent) {
 // persist records a device in the cache; the write itself is debounced by the
 // flush ticker. A session without a cache keeps everything in memory.
 //
-// Replace, not Upsert: dev is the session's complete current view of the
-// device (a live sighting's fields plus whatever a probe confirmed), so
-// Upsert's non-zero-wins merge would only ever resurrect a value the device
-// has since dropped — an mTLS flag or an orgid TXT record that went away.
-func (s *lanStream) persist(st *lanDeviceState, now time.Time) {
+// The session's complete view replaces the cached row so fields that were
+// cleared stay cleared. Access is refreshed only by an mDNS sighting.
+func (s *lanStream) persist(st *lanDeviceState, now time.Time, advertised bool) {
 	if s.cache == nil {
 		return
 	}
 	st.persisted = now
-	s.cache.Replace(discoverycache.EntryFromDevice(st.dev), now)
+	entry := discoverycache.EntryFromDevice(st.dev)
+	if advertised {
+		s.cache.Replace(entry, now)
+	} else {
+		s.cache.ReplacePreservingAccess(entry, now)
+	}
 	s.dirty = true
 }
 

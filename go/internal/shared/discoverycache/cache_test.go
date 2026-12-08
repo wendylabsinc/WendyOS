@@ -304,22 +304,60 @@ func TestAccessShapeSurvivesTheCache(t *testing.T) {
 	}
 }
 
-// A connect-success write knows nothing about the access shape and must not
-// erase it; a fresh advertisement replaces it.
-func TestUpsertKeepsAccessShapeUnlessReplaced(t *testing.T) {
-	c, err := LoadFrom(filepath.Join(t.TempDir(), "devices.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	c.Upsert(EntryFromDevice(models.LANDevice{ID: "a", DisplayName: "pi", IPAddress: "10.0.0.5", Access: "closed"}), now)
-	c.Upsert(Entry{ID: "a", DisplayName: "pi", IP: "192.168.2.9"}, now)
-	if got := c.Fresh(now)[0].Device().Access; got != "closed" {
-		t.Fatalf("upsert without an access shape erased it: %q", got)
-	}
-	c.Upsert(EntryFromDevice(models.LANDevice{ID: "a", DisplayName: "pi", Access: "open"}), now)
-	if got := c.Fresh(now)[0].Device().Access; got != "open" {
-		t.Fatalf("newer access shape not applied: %q", got)
+func TestRoutingWritesKeepAdvertisedAccess(t *testing.T) {
+	for _, transition := range []struct {
+		name, before, after string
+	}{
+		{"opening", "closed", "open"},
+		{"closing", "open", "closed"},
+		{"access record removed", "closed", ""},
+	} {
+		for _, writer := range []struct {
+			name  string
+			write func(*Cache, Entry, time.Time)
+		}{
+			{"replace", (*Cache).ReplacePreservingAccess},
+			{"upsert", (*Cache).Upsert},
+		} {
+			t.Run(transition.name+"/"+writer.name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "devices.json")
+				now := time.Now()
+				load := func() *Cache {
+					c, err := LoadFrom(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return c
+				}
+				flush := func(c *Cache) {
+					if err := c.Flush(now); err != nil {
+						t.Fatal(err)
+					}
+				}
+				check := func(wantIP string) {
+					fresh := load().Fresh(now)
+					if len(fresh) != 1 || fresh[0].Access != transition.after || fresh[0].IP != wantIP {
+						t.Fatalf("cached devices = %+v, want access %q and IP %q", fresh, transition.after, wantIP)
+					}
+				}
+
+				current := load()
+				current.Replace(Entry{ID: "a", Access: transition.before}, now)
+				flush(current)
+				stale := load()
+
+				// A routing update must preserve the pending advertisement.
+				current.Replace(Entry{ID: "a", Access: transition.after}, now)
+				writer.write(current, Entry{ID: "a", IP: "10.0.0.5"}, now)
+				flush(current)
+				check("10.0.0.5")
+
+				// A cache loaded before the transition may still refresh routing.
+				writer.write(stale, Entry{ID: "a", IP: "10.0.0.6"}, now)
+				flush(stale)
+				check("10.0.0.6")
+			})
+		}
 	}
 }
 

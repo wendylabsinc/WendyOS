@@ -155,7 +155,7 @@ func forgetCable(host, cable string) {
 		return
 	}
 	e.WiredAddresses = slices.DeleteFunc(slices.Clone(e.WiredAddresses), func(a string) bool { return a == cable })
-	cache.Replace(e, e.LastSeen)
+	cache.ReplacePreservingAccess(e, e.LastSeen)
 	_ = cache.Flush(time.Now())
 }
 

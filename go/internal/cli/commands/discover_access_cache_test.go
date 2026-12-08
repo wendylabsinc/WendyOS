@@ -26,11 +26,20 @@ func TestDiscoverShowsCachedClosedDeviceAsClosed(t *testing.T) {
 	host, portStr, _ := net.SplitHostPort(startLocalOnlyAgent(t, owner))
 	port, _ := strconv.Atoi(portStr)
 
-	// What the first discovery stored from the device's advertisement.
-	setPinCache(t, discoverycache.EntryFromDevice(models.LANDevice{
-		ID: "box-id", DisplayName: "box", IPAddress: host, Port: port, Access: "closed", IsWendyDevice: true,
-	}))
+	setPinCache(t)
 	cache, err := deviceCacheLoadFn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What the first discovery stored from the device's advertisement.
+	now := time.Now()
+	cache.Replace(discoverycache.EntryFromDevice(models.LANDevice{
+		ID: "box-id", DisplayName: "box", IPAddress: host, Port: port, Access: "closed", IsWendyDevice: true,
+	}), now)
+	if err := cache.Flush(now); err != nil {
+		t.Fatal(err)
+	}
+	cache, err = deviceCacheLoadFn()
 	if err != nil {
 		t.Fatal(err)
 	}
