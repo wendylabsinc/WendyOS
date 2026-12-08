@@ -1,0 +1,18 @@
+{
+  "appId": "sh.wendy.examples.thermalnotify",
+  "version": "1.4.0-local",
+  "platform": "linux",
+  "frameworks": {"ros2": {"distro": "jazzy", "rmw": "rmw_fastrtps_cpp", "domainId": 42, "scope": "device"}},
+  "entitlements": [
+    {"type": "sensor-read"},
+    {"type": "notifications"},
+    {"type": "episode-write"}
+  ],
+  "env": {
+    "THERMAL_SENSOR_TOPIC": "/wendy_device/tc001_max/temperature",
+    "THERMAL_NOTIFY_THRESHOLD_CELSIUS": "50",
+    "THERMAL_NOTIFY_HOLD_SECONDS": "2",
+    "THERMAL_NOTIFY_DELIVERY": "monitor-only",
+    "THERMAL_RECORDING_CAMPAIGN": "exxon-thermal-alerts"
+  }
+}

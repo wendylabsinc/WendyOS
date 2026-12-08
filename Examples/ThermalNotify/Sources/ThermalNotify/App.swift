@@ -29,8 +29,26 @@ struct ThermalNotify {
         let sender: NotificationSender? = delivery == "cloud"
             ? NotificationSender(socketPath: try requiredSocket("WENDY_SYSTEM_SOCKET", entitlement: "notifications")) : nil
         let threshold = try thermalThreshold(ProcessInfo.processInfo.environment["THERMAL_NOTIFY_THRESHOLD_CELSIUS"])
-        let alerts = AlertCoordinator(sender: sender, recipients: recipients, threshold: threshold)
+        let recording = try ThermalRecording.configured()
+        let alerts = AlertCoordinator(sender: sender, recipients: recipients, threshold: threshold, recording: recording)
         if sender == nil { log("Monitor-only mode: no Cloud notifications will be sent.") }
+        if CommandLine.arguments.contains("--sensor-stdin") {
+            guard !CommandLine.arguments.contains("--test-notification"),
+                  let topic = ProcessInfo.processInfo.environment["THERMAL_SENSOR_TOPIC"],
+                  topic.hasPrefix("/wendy_device/"), topic.hasSuffix("/temperature"),
+                  topic.range(of: "^[A-Za-z0-9_/]+$", options: .regularExpression) != nil,
+                  let hold = Double(ProcessInfo.processInfo.environment["THERMAL_NOTIFY_HOLD_SECONDS"] ?? "2"),
+                  hold.isFinite, (0...60).contains(hold) else {
+                throw MonitorError("Sensor mode needs an exact /wendy_device/.../temperature topic and a hold of 0–60 seconds; test pushes are not supported")
+            }
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask { try await alerts.run() }
+                group.addTask { try await SensorSource.monitor(topic: topic, threshold: threshold, hold: hold, alerts: alerts) }
+                defer { group.cancelAll() }
+                try await group.waitForAll()
+            }
+            return
+        }
         if let address = ProcessInfo.processInfo.environment["THERMAL_VIEWER_URL"] {
             guard let url = URL(string: address), url.scheme == "http", url.host == "127.0.0.1", url.port == 18842,
                 url.path == "/api/frame", url.user == nil, url.password == nil, url.query == nil else {

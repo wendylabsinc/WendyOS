@@ -25,6 +25,12 @@ is not available through the narrower notification socket. The app does not
 open camera nodes itself. Its raw-stream request leaves width, height, and FPS
 at zero to share the current capture without conflicting with existing viewers.
 
+## TC001 Max sensor topic and recording
+
+Use the [Exxon thermal-only profile](Deployments/exxon/README.md) with an Agent
+containing PR #3258. It reads the temperature topic, confirms sustained heat,
+and emits Wendy Data events independently of Cloud delivery.
+
 ## Trigger behavior
 
 - Each camera has independent alert state, keyed by its stable ID when available.

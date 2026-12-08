@@ -1129,10 +1129,12 @@ jobs:
         if: matrix.platform == 'macos'
         timeout-minutes: 15
         run: swift test --package-path Examples/WendyNotify
-      - name: Exercise thermal metadata, freshness and notification thresholds
+      - name: Exercise thermal metadata, sensor grids, recording and notification thresholds
         if: matrix.platform == 'macos'
         timeout-minutes: 15
-        run: swift test --package-path Examples/ThermalNotify --force-resolved-versions
+        run: |
+          swift test --package-path Examples/ThermalNotify --force-resolved-versions
+          python3 -m unittest discover -s Examples/ThermalNotify/Tests/Python -v
       - name: Upload native test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
