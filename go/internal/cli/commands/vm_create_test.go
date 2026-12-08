@@ -256,7 +256,7 @@ func TestVMCreateWendyLiteFlags(t *testing.T) {
 	}
 
 	cmd := newVMCreateCmd()
-	cmd.SetArgs([]string{"lite1", "--profile", "wendy-lite", "--nightly"})
+	cmd.SetArgs([]string{"lite1", "--profile", "wendy-lite", "--nightly", "--from-source"})
 	out := &strings.Builder{}
 	cmd.SetOut(out)
 	cmd.SetErr(&strings.Builder{})
