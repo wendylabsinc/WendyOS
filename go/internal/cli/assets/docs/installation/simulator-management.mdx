@@ -204,9 +204,12 @@ to skip that prompt.
 For scripts, pass the name explicitly; the profile defaults to `generic` without
 an interactive terminal, with `--json`, or with `--yes`.
 
-The Wendy Lite profiles download published ESP32-C6 firmware by default. Select a
-release with `--version` or the nightly with `--nightly`. To build locally with
-Git and EIM, add `--from-source`; `--version` can then select a branch or commit.
+The Wendy Lite profiles download published ESP32-C6 firmware. The WASM profile
+uses the 8 MiB Wendy Net image, and the native profile uses the OTA image.
+Select a release with `--version` or a published nightly with `--nightly`.
+If the catalog has no nightly image, use `--from-source --nightly` to build the
+nightly tag locally with Git and EIM. With `--from-source`, `--version` also
+accepts a branch or commit.
 Use `--image` for an existing merged ESP32-C6 image.
 
 The VM name is optional for `start`, `stop`, `logs`, and `rm` in an interactive

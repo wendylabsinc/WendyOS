@@ -415,6 +415,11 @@ func TestLiteNativeSimulatorFirmware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	nextSlot, err := flash.findPartition("ota_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBoot := fmt.Sprintf("Loaded app from partition at offset 0x%x", nextSlot.Offset)
 	if uint64(slot.Offset)+uint64(slot.Size) > uint64(len(flash.Bytes())) {
 		t.Fatal("truncated native app partition")
 	}
@@ -440,7 +445,7 @@ func TestLiteNativeSimulatorFirmware(t *testing.T) {
 	client.Close()
 	for {
 		log, _ := os.ReadFile(store.LogPath("native"))
-		if strings.Contains(string(log), "Loaded app from partition at offset 0x1f0000") {
+		if strings.Contains(string(log), wantBoot) {
 			break
 		}
 		select {
@@ -535,6 +540,27 @@ func TestLiteSimulatorFirmware(t *testing.T) {
 		t.Fatalf("app was not persisted: %s", log)
 	}
 }
+
+func TestPublishedLiteSimulatorImage(t *testing.T) {
+	serveManifests(t, map[string]string{
+		"manifests/master.json": `{"firmware":{"esp32c6_net":{"latest":"0.16.0","manifest_path":"net.json"},"esp32c6":{"latest":"0.9.0","manifest_path":"legacy.json"}}}`,
+		"net.json":              `{"chip_id":"esp32c6_net","versions":{"0.16.0":{"path":"new.bin"}}}`,
+		"legacy.json":           `{"chip_id":"esp32c6","versions":{"0.9.0":{"path":"old.bin"}}}`,
+	})
+	for _, tc := range []struct{ version, file string }{{"", "new.bin"}, {"0.9.0", "old.bin"}} {
+		info, err := publishedLiteSimulatorImage(context.Background(), vm.ProfileWendyLite, tc.version, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(info.DownloadURL, "/"+tc.file) {
+			t.Errorf("version %q resolved to %s", tc.version, info.DownloadURL)
+		}
+	}
+	if _, err := publishedLiteSimulatorImage(context.Background(), vm.ProfileWendyLite, "", true); err == nil || !strings.Contains(err.Error(), "--from-source") {
+		t.Fatalf("missing nightly: %v", err)
+	}
+}
+
 func TestLiteSimulatorDownloadBounds(t *testing.T) {
 	for _, tc := range []struct {
 		name                        string

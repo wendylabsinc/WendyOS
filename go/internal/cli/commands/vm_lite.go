@@ -126,37 +126,7 @@ func createLiteSimulator(ctx context.Context, store *vm.Store, opts wendymcp.Sim
 }
 
 func publishedLiteSimulatorFirmware(ctx context.Context, profile, version string, nightly bool) ([]byte, string, error) {
-	firmwareID := "esp32c6"
-	if profile == vm.ProfileWendyLiteNative {
-		firmwareID = "esp32c6_native"
-	}
-
-	manifest, err := fetchMainManifestContext(ctx)
-	if err != nil {
-		return nil, "", err
-	}
-	firmware, ok := manifest.Firmware[firmwareID]
-	if !ok {
-		return nil, "", fmt.Errorf("no published %s firmware; supply a merged --image", firmwareID)
-	}
-
-	if version == "" {
-		version = firmware.Latest
-		if nightly {
-			version = firmware.LatestNightly
-		}
-		if version == "" {
-			return nil, "", fmt.Errorf("no published firmware in the selected channel for %s", firmwareID)
-		}
-	}
-	fm, err := fetchFirmwareManifestContext(ctx, firmware.ManifestPath)
-	if err != nil {
-		return nil, "", err
-	}
-	if (fm.FirmwareID != "" && fm.FirmwareID != firmwareID) || (fm.ChipID != "" && fm.ChipID != firmwareID) {
-		return nil, "", fmt.Errorf("firmware manifest does not describe %s", firmwareID)
-	}
-	info, err := getFirmwareInfo(fm, version)
+	info, err := publishedLiteSimulatorImage(ctx, profile, version, nightly)
 	if err != nil {
 		return nil, "", err
 	}
@@ -174,8 +144,51 @@ func publishedLiteSimulatorFirmware(ctx context.Context, profile, version string
 		return nil, "", err
 	}
 	data, err := readLiteFirmwareFile(ctx, path)
-	return data, version, err
+	return data, info.Version, err
 }
+
+func publishedLiteSimulatorImage(ctx context.Context, profile, version string, nightly bool) (*imageInfo, error) {
+	manifest, err := fetchMainManifestContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// The maintained C6 WASM release is the 8 MiB Wendy Net build.
+	ids := []string{"esp32c6_net"}
+	if profile == vm.ProfileWendyLiteNative {
+		ids = []string{"esp32c6_native"}
+	} else if version != "" {
+		// Older explicitly requested WASM releases used the original catalog ID.
+		ids = append(ids, "esp32c6")
+	}
+	for _, id := range ids {
+		entry, ok := manifest.Firmware[id]
+		if !ok {
+			continue
+		}
+		selected := version
+		if selected == "" {
+			selected = entry.Latest
+			if nightly {
+				selected = entry.LatestNightly
+			}
+			if selected == "" {
+				return nil, fmt.Errorf("no published firmware in the selected channel for %s; use --from-source to build this channel", id)
+			}
+		}
+		fm, err := fetchFirmwareManifestContext(ctx, entry.ManifestPath)
+		if err != nil {
+			return nil, err
+		}
+		if (fm.FirmwareID != "" && fm.FirmwareID != id) || (fm.FirmwareID == "" && fm.ChipID != "" && fm.ChipID != id) {
+			return nil, fmt.Errorf("firmware manifest does not describe %s", id)
+		}
+		if _, ok := fm.Versions[selected]; ok {
+			return getFirmwareInfo(fm, selected)
+		}
+	}
+	return nil, fmt.Errorf("no published firmware for %s matching the requested version %q; use --from-source or supply a merged --image", profile, version)
+}
+
 func downloadLiteSimulatorImage(ctx context.Context, dir string, info *imageInfo) (string, error) {
 	if info.ImageSize < 0 || info.ImageSize > maxLiteFirmwareBytes {
 		return "", fmt.Errorf("Lite firmware manifest size must be at most 16 MiB")
