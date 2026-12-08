@@ -331,7 +331,7 @@ Use `virtual` for private WendyOS app networking. The app can resolve Wendy name
 | `"host"` | Shares the host network stack (visibility: bind host ports, see interfaces). Does **not** grant the ability to reconfigure host networking. |
 | `"host-admin"` | Host networking **plus** `CAP_NET_ADMIN` — allows reconfiguring interfaces, routes, and netfilter. Only request this if your app genuinely manages the network; it is a high-privilege capability. |
 | `"none"` | Networking fully disabled — no namespace connectivity of any kind. |
-| `"bridge"` | Deprecated. Retains outbound internet and DNS. To migrate, use `"mode": "virtual", "internet": true`. Remove any port mappings you want to keep private before migrating. |
+| `"bridge"` | Deprecated. Use `"mode": "virtual", "internet": true`. |
 | `"mesh"` | Deprecated. Retains its isolated Wendy networking and port mappings. Upstream DNS is now refused. Use `"mode": "virtual", "internet": false`. |
 
 > **Security note:** `CAP_NET_ADMIN` (host network reconfiguration) is granted only by `"host-admin"`, never by plain `"host"`. Apps that previously relied on `CAP_NET_ADMIN` under `"host"` must switch to `"host-admin"`.

@@ -62,7 +62,7 @@ Use `virtual` for private Wendy Net access. Apps can resolve Wendy names and rea
 | `virtual` | Private app networking. Declare `ports` for incoming peer connections. Internet access defaults to `false`. |
 | `host` | Shares the device's interfaces, IP addresses, and listening ports. Use for services that need direct LAN access. Does not grant network administration. |
 | `host-admin` | Host networking plus `CAP_NET_ADMIN`, for apps that reconfigure the host network. |
-| `bridge` | Deprecated. Use `"mode": "virtual", "internet": true`. Remove port mappings you want to keep private before migrating. |
+| `bridge` | Deprecated. Use `"mode": "virtual", "internet": true`. |
 | `mesh` | Deprecated. Use `"mode": "virtual", "internet": false` and keep any published ports. |
 | `none` | Application runs in an isolated network namespace with no network access. Use this for applications that should be completely offline, such as data processing tasks that don't need external connectivity. |
 

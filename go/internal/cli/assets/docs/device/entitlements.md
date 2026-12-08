@@ -128,8 +128,7 @@ the entitlement gives an ordinary container only loopback. Omitting `mode` from
 a network entitlement selects host networking.
 
 Legacy `bridge` maps to `virtual` with `"internet": true`, and legacy `mesh` to
-`virtual` with `"internet": false`. Review any bridge port mappings before migrating:
-virtual mode publishes them to Wendy peers. See the
+`virtual` with `"internet": false`. See the
 [network reference](/docs/reference/app-configuration#network) and
 [service sharing guide](/docs/guides/wendy-net-services).
 
