@@ -189,9 +189,13 @@ on Ethernet or infrastructure Wi-Fi. Both hostname forms use this path even
 when a multihop mesh route exists. The destination agent must advertise its
 LAN endpoint and authenticate as the requested tenant and device. The app
 needs only a published TCP or UDP port. It can omit a DNS-SD advertisement.
-If direct LAN is unavailable, the agent tries the routed mesh and then the
-authorized Cloud relay. Older destination agents can require mesh or Cloud
-for UDP. An authenticated port denial ends the request. Keep the hostname in
+On the physical LAN the agents use the existing authenticated app sessions.
+TCP uses TLS on TCP port 43022. UDP uses QUIC DATAGRAM frames on UDP port
+43021, so a lost packet can be skipped while later datagrams arrive.
+The LAN firewall must allow the corresponding transport. If the agent cannot
+establish that app session, it tries the routed mesh and then the
+authorized Cloud relay. Devices that only listen for app sessions on their mesh address
+use the existing fallback paths. An authenticated port denial ends the request. Keep the hostname in
 configuration because the virtual IP belongs to the calling host. Follow the
 [Wendy Net setup guide](/docs/guides/wendy-net) to establish a local mesh route.
 

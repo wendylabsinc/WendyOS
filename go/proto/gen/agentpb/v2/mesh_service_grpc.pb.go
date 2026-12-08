@@ -26,10 +26,11 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// WendyMeshService carries published application traffic over an authenticated
-// agent connection. TCP admits same-tenant devices and primary operators.
-// UDP admits same-tenant devices. The destination confirms live application
-// port admission with an empty MeshDialData before either end sends payload.
+// WendyMeshService carries running-app TCP streams on an authenticated agent
+// connection. Canonical same-tenant device and primary operator identities are
+// admitted; the current running-app ingress registry owns port authorization.
+// The first response is an empty MeshDialData acknowledging the actual admitted
+// destination connection; later responses carry data and directional half-close.
 type WendyMeshServiceClient interface {
 	MeshDial(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[MeshDialMessage, MeshDialData], error)
 }
@@ -59,10 +60,11 @@ type WendyMeshService_MeshDialClient = grpc.BidiStreamingClient[MeshDialMessage,
 // All implementations must embed UnimplementedWendyMeshServiceServer
 // for forward compatibility.
 //
-// WendyMeshService carries published application traffic over an authenticated
-// agent connection. TCP admits same-tenant devices and primary operators.
-// UDP admits same-tenant devices. The destination confirms live application
-// port admission with an empty MeshDialData before either end sends payload.
+// WendyMeshService carries running-app TCP streams on an authenticated agent
+// connection. Canonical same-tenant device and primary operator identities are
+// admitted; the current running-app ingress registry owns port authorization.
+// The first response is an empty MeshDialData acknowledging the actual admitted
+// destination connection; later responses carry data and directional half-close.
 type WendyMeshServiceServer interface {
 	MeshDial(grpc.BidiStreamingServer[MeshDialMessage, MeshDialData]) error
 	mustEmbedUnimplementedWendyMeshServiceServer()

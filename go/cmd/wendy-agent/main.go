@@ -256,8 +256,6 @@ func main() {
 	// provisioning identity needed to build the roster becomes available.
 	var meshDNS *mesh.DNSServer
 	meshIngress := meshingress.NewRegistry()
-	appUDPMessages := udpmessage.NewManager()
-	defer appUDPMessages.Close()
 	meshCatalog := newMeshCatalogManager(configPath, meshIngress, logger)
 	// One sharing manager per catalog: the Linux carrier runner drives it,
 	// and the admin service reports its live status on every platform.
@@ -991,7 +989,6 @@ func main() {
 		// refuses admission when this agent has no enrolled tenant.
 		meshSvc := services.NewMeshService(logger, configPath, deviceScope(provisioningSvc))
 		meshSvc.SetIngressAuthorizer(meshIngress)
-		meshSvc.SetUDPIngress(meshIngress, appUDPMessages)
 		buildSvc := services.NewBuildService(logger, services.BuildServiceOptions{
 			DeliverySource: deliverySource,
 			ConfigPath:     configPath,
@@ -1251,6 +1248,8 @@ func main() {
 		accessShape = configpartition.AccessClosed
 	}
 
+	appUDPMessages := udpmessage.NewManager()
+	defer appUDPMessages.Close()
 	wg.Add(1)
 	go func() { defer wg.Done(); logUDPMessageState(ctx, logger, appUDPMessages) }()
 	var localMeshLife meshLifetime
@@ -1303,6 +1302,7 @@ func main() {
 		defer cancel()
 		return meshNativeListener.DialContext(dialCtx)
 	})
+	var appDialer *services.MeshAppDialer
 	startConfiguredLocalMesh := func(certPEM, chainPEM, keyPEM string) {
 		if runtime.GOOS != "linux" {
 			return
@@ -1341,6 +1341,9 @@ func main() {
 			return
 		}
 		localMeshLife.Start(ctx, func(identityCtx context.Context, launch func(func())) {
+			if accessPolicy.AllowsNetwork {
+				launch(func() { appDialer.RunPhysicalLAN(identityCtx, credentials, meshIngress, appUDPMessages, configPath) })
+			}
 			applicationListener, retireEndpoint := startCloudApplicationEndpoint(identityCtx, credentials, meshIngress, appUDPMessages, logger, launch)
 			applicationRelayMu.Lock()
 			applicationRelayListener = applicationListener
@@ -1454,7 +1457,6 @@ func main() {
 	var activeProvisioningIdentity provisioningIdentityTracker
 	if alreadyProvisioned {
 		activeProvisioningIdentity.Changed(certPEM, chainPEM, keyPEM, orgID, assetID)
-		startConfiguredLocalMesh(certPEM, chainPEM, keyPEM)
 	}
 	meshMetrics := services.NewMeshMetrics(telemetryBuf, logger)
 	wg.Add(1)
@@ -1513,7 +1515,10 @@ func main() {
 	// Keep the dialer attached across first enrollment/configuration. Its local
 	// callback resolves the current runtime on every dial and fails closed while
 	// no admitted route exists; a boot-time file check would disable it forever.
-	appDialer := services.NewMeshAppDialer(meshDialer)
+	appDialer = services.NewMeshAppDialer(meshDialer)
+	if alreadyProvisioned {
+		startConfiguredLocalMesh(certPEM, chainPEM, keyPEM)
+	}
 	meshProxy := mesh.NewProxy(logger, appDialer, meshMetrics, meshVIPs)
 	// The proxy listens on bridge addresses because container REDIRECT traffic
 	// cannot reach a loopback-only listener. It accepts only mesh VIP targets;

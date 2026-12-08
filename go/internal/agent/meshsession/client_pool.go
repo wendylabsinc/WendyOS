@@ -61,7 +61,8 @@ type Client struct {
 	done           chan struct{}
 	closeDone      chan struct{}
 	dial           func(context.Context, netip.AddrPort, *tls.Config, *quic.Config) (*quic.Conn, error)
-	portACKLimit   time.Duration // test override; zero uses pooledPortACKLimit
+	tcpDial        func(context.Context, string, string) (net.Conn, error) // optional carrier-bound socket
+	portACKLimit   time.Duration                                           // test override; zero uses pooledPortACKLimit
 }
 
 type pooledSession struct {

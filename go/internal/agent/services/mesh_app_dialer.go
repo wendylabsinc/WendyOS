@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -17,15 +17,15 @@ import (
 // MeshAppDialer prefers an authenticated on-link connection to the peer,
 // then a routed mesh session, then the authorized Cloud application relay.
 type MeshAppDialer struct {
-	mesh       *MeshDialer
-	lan        appLANDiscovery
-	connectLAN func(context.Context, netip.AddrPort) (net.Conn, error)
+	mesh      *MeshDialer
+	lan       appLANDiscovery
+	lanClient atomic.Pointer[meshsession.Client]
 }
 
 var _ mesh.PeerDialer = (*MeshAppDialer)(nil)
 
 func NewMeshAppDialer(d *MeshDialer) *MeshAppDialer {
-	return &MeshAppDialer{mesh: d, connectLAN: dialOnPhysicalLAN}
+	return &MeshAppDialer{mesh: d}
 }
 
 func (a *MeshAppDialer) DialDevice(ctx context.Context, device meshid.Device, port uint16) (net.Conn, string, error) {

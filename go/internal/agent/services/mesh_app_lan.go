@@ -2,24 +2,23 @@ package services
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"github.com/wendylabsinc/wendy/go/internal/agent/mesh"
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshsession"
-	"github.com/wendylabsinc/wendy/go/internal/agent/mtls"
+	"github.com/wendylabsinc/wendy/go/internal/agent/udpmessage"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
-	"github.com/wendylabsinc/wendy/go/internal/shared/meshappstream"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"golang.org/x/sync/singleflight"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/status"
 )
 
 // One short browse supplies hints for all local devices. Never learn a
@@ -74,73 +73,58 @@ func (d *appLANDiscovery) addresses(ctx context.Context, peer meshid.Device) []n
 	return result
 }
 
-// dialLANApplication opens a device-pinned gRPC transport only to an on-link
-// address. A successful open owns cc. A failure before admission can try
-// another address, while a refusal from the verified app endpoint is final.
-func dialLANApplication[T any](ctx context.Context, a *MeshAppDialer, peer meshid.Device, port uint16, udp bool, open func(context.Context, *grpc.ClientConn, meshIdentity) (T, error)) (T, error) {
+// The LAN pool follows enrollment, independently of overlay participation and route pruning.
+func (a *MeshAppDialer) RunPhysicalLAN(ctx context.Context, credentials *localmesh.Credentials, ingress meshsession.Authorizer, messages *udpmessage.Manager, configDir string) {
+	client, err := meshsession.NewPhysicalLANClient(credentials, messages)
+	if err != nil {
+		return
+	}
+	a.lanClient.Store(client)
+	defer func() {
+		a.lanClient.CompareAndSwap(client, nil)
+		client.Close()
+	}()
+	enabled := func() bool {
+		_, err := os.Stat(filepath.Join(configDir, meshDisabledFile))
+		return errors.Is(err, os.ErrNotExist)
+	}
+	meshsession.ServePhysicalLAN(ctx, credentials, ingress, messages, enabled, a.mesh.logger)
+}
+
+func dialLANApplication[T any](ctx context.Context, a *MeshAppDialer, peer meshid.Device, port uint16, udp bool, open func(context.Context, *meshsession.Client, netip.AddrPort) (T, error)) (T, error) {
 	var zero T
+	client := a.lanClient.Load()
 	identity := a.mesh.identity()
-	if !identity.device.IsValid() || peer.Tenant() != identity.device.Tenant() {
+	if client == nil || !identity.device.IsValid() || peer.Tenant() != identity.device.Tenant() {
 		return zero, meshsession.ErrNoRoute
 	}
 	addresses := a.lan.addresses(ctx, peer)
-	if err := ctx.Err(); err != nil {
-		return zero, err
-	}
-	if len(addresses) == 0 {
-		return zero, meshsession.ErrNoRoute
-	}
-	config, err := mtls.NewClientTLSConfigExpectingDevice(identity.certPEM, identity.chainPEM, identity.keyPEM, a.mesh.logger, peer)
-	if err != nil {
-		return zero, err
-	}
-	// Bound total setup even when discovery returned many stale addresses.
+	started := a.mesh.now()
 	setup, stop := context.WithTimeout(ctx, 3*lanBudget)
 	defer stop()
-	started := a.mesh.now()
 	for _, addr := range addresses {
-		// The native management endpoint has its own authenticated routing
-		// contract. Never treat its advertised port as a published app port.
-		if !udp && port == addr.Port() {
-			continue
-		}
 		if setup.Err() != nil {
 			break
 		}
+		servicePort := uint16(meshsession.TLSPort)
+		if udp {
+			servicePort = meshsession.Port
+		} else if port == addr.Port() {
+			// The native agent has its own authenticated management path.
+			continue
+		}
 		attempt, cancel := context.WithTimeout(setup, lanBudget)
-		dial := func(ctx context.Context, _ string) (net.Conn, error) {
-			conn, err := a.connectLAN(ctx, addr)
-			if err != nil {
-				return nil, err
-			}
-			// Enrollment replacement also retires any pending or established LAN RPC.
-			return a.mesh.ownApplicationConnection(conn, nil, identity)
-		}
-		cc, err := grpc.NewClient(meshDialTarget, grpc.WithContextDialer(dial), grpc.WithTransportCredentials(credentials.NewTLS(config)))
-		if err != nil {
-			cancel()
-			return zero, err
-		}
-		flow, err := open(attempt, cc, identity)
-		timedOut := attempt.Err() != nil
+		result, err := open(attempt, client, netip.AddrPortFrom(addr.Addr(), servicePort))
 		cancel()
 		elapsed := float64(a.mesh.now().Sub(started).Milliseconds())
 		if err == nil {
 			a.mesh.metrics.RecordDial(peer, "lan-direct", "ok", elapsed)
-			return flow, nil
+			return result, nil
 		}
-		_ = cc.Close()
-		code := status.Code(err)
-		if code == codes.Unavailable || code == codes.Unimplemented || (timedOut && (code == codes.Canceled || code == codes.DeadlineExceeded)) {
-			continue
+		if errors.Is(err, meshsession.ErrDenied) || errors.Is(err, udpmessage.ErrCapacity) || errors.Is(err, udpmessage.ErrClosed) || errors.Is(err, udpmessage.ErrMalformed) {
+			a.mesh.metrics.RecordDial(peer, "lan-direct", "error", elapsed)
+			return zero, err
 		}
-		// Receivers predating open_udp reject the unknown first frame before
-		// opening a socket. New peers report port denials as PermissionDenied.
-		if udp && code == codes.InvalidArgument && status.Convert(err).Message() == "first MeshDial message must be open" {
-			continue
-		}
-		a.mesh.metrics.RecordDial(peer, "lan-direct", "error", elapsed)
-		return zero, err
 	}
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
@@ -149,17 +133,13 @@ func dialLANApplication[T any](ctx context.Context, a *MeshAppDialer, peer meshi
 }
 
 func (a *MeshAppDialer) dialTCPOnLAN(ctx context.Context, peer meshid.Device, port uint16) (net.Conn, error) {
-	return dialLANApplication(ctx, a, peer, port, false, func(attempt context.Context, cc *grpc.ClientConn, identity meshIdentity) (net.Conn, error) {
-		stream, err := meshappstream.Dial(attempt, cc, port)
-		if err != nil {
-			return nil, err
-		}
-		return a.mesh.ownApplicationConnection(stream, cc.Close, identity)
+	return dialLANApplication(ctx, a, peer, port, false, func(attempt context.Context, c *meshsession.Client, addr netip.AddrPort) (net.Conn, error) {
+		return c.DialTLS(attempt, peer, addr, port)
 	})
 }
 
 func (a *MeshAppDialer) DialUDPOnLAN(ctx context.Context, peer meshid.Device, port uint16, opts meshsession.UDPOptions) (mesh.UDPFlow, error) {
-	return dialLANApplication(ctx, a, peer, port, true, func(attempt context.Context, cc *grpc.ClientConn, _ meshIdentity) (mesh.UDPFlow, error) {
-		return openLANDatagrams(attempt, cc, port, opts)
+	return dialLANApplication(ctx, a, peer, port, true, func(attempt context.Context, c *meshsession.Client, addr netip.AddrPort) (mesh.UDPFlow, error) {
+		return c.DialUDP(attempt, peer, addr, port, opts)
 	})
 }

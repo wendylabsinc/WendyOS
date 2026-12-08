@@ -21,7 +21,7 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// Published destination port, interpreted using the opening frame type.
+// First client message on a MeshDial stream: which local TCP port to connect.
 type MeshDialOpen struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Port          uint32                 `protobuf:"varint,1,opt,name=port,proto3" json:"port,omitempty"`
@@ -118,15 +118,14 @@ func (x *MeshDialData) GetHalfClose() bool {
 	return false
 }
 
-// The first message selects a port with open or open_udp. Later messages
-// carry data. Only TCP supports directional half-close.
+// Client → server framing: first message must be `open`, all subsequent
+// messages must be `data`.
 type MeshDialMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Content:
 	//
 	//	*MeshDialMessage_Open
 	//	*MeshDialMessage_Data
-	//	*MeshDialMessage_OpenUdp
 	Content       isMeshDialMessage_Content `protobuf_oneof:"content"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -187,21 +186,11 @@ func (x *MeshDialMessage) GetData() *MeshDialData {
 	return nil
 }
 
-func (x *MeshDialMessage) GetOpenUdp() *MeshDialOpen {
-	if x != nil {
-		if x, ok := x.Content.(*MeshDialMessage_OpenUdp); ok {
-			return x.OpenUdp
-		}
-	}
-	return nil
-}
-
 type isMeshDialMessage_Content interface {
 	isMeshDialMessage_Content()
 }
 
 type MeshDialMessage_Open struct {
-	// Opens a TCP stream.
 	Open *MeshDialOpen `protobuf:"bytes,1,opt,name=open,proto3,oneof"`
 }
 
@@ -209,19 +198,9 @@ type MeshDialMessage_Data struct {
 	Data *MeshDialData `protobuf:"bytes,2,opt,name=data,proto3,oneof"`
 }
 
-type MeshDialMessage_OpenUdp struct {
-	// Opens a UDP flow to a published UDP port. Older servers reject this
-	// unknown open before connecting. After the empty admission response,
-	// each data message carries exactly one datagram (including an empty
-	// datagram), up to 65507 bytes. Ending the RPC closes the flow.
-	OpenUdp *MeshDialOpen `protobuf:"bytes,3,opt,name=open_udp,json=openUdp,proto3,oneof"`
-}
-
 func (*MeshDialMessage_Open) isMeshDialMessage_Content() {}
 
 func (*MeshDialMessage_Data) isMeshDialMessage_Content() {}
-
-func (*MeshDialMessage_OpenUdp) isMeshDialMessage_Content() {}
 
 var File_wendy_agent_services_v2_mesh_service_proto protoreflect.FileDescriptor
 
@@ -233,11 +212,10 @@ const file_wendy_agent_services_v2_mesh_service_proto_rawDesc = "" +
 	"\fMeshDialData\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\x12\x1d\n" +
 	"\n" +
-	"half_close\x18\x02 \x01(\bR\thalfClose\"\xda\x01\n" +
+	"half_close\x18\x02 \x01(\bR\thalfClose\"\x96\x01\n" +
 	"\x0fMeshDialMessage\x12;\n" +
 	"\x04open\x18\x01 \x01(\v2%.wendy.agent.services.v2.MeshDialOpenH\x00R\x04open\x12;\n" +
-	"\x04data\x18\x02 \x01(\v2%.wendy.agent.services.v2.MeshDialDataH\x00R\x04data\x12B\n" +
-	"\bopen_udp\x18\x03 \x01(\v2%.wendy.agent.services.v2.MeshDialOpenH\x00R\aopenUdpB\t\n" +
+	"\x04data\x18\x02 \x01(\v2%.wendy.agent.services.v2.MeshDialDataH\x00R\x04dataB\t\n" +
 	"\acontent2s\n" +
 	"\x10WendyMeshService\x12_\n" +
 	"\bMeshDial\x12(.wendy.agent.services.v2.MeshDialMessage\x1a%.wendy.agent.services.v2.MeshDialData(\x010\x01BAZ?github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2;agentpbv2b\x06proto3"
@@ -263,14 +241,13 @@ var file_wendy_agent_services_v2_mesh_service_proto_goTypes = []any{
 var file_wendy_agent_services_v2_mesh_service_proto_depIdxs = []int32{
 	0, // 0: wendy.agent.services.v2.MeshDialMessage.open:type_name -> wendy.agent.services.v2.MeshDialOpen
 	1, // 1: wendy.agent.services.v2.MeshDialMessage.data:type_name -> wendy.agent.services.v2.MeshDialData
-	0, // 2: wendy.agent.services.v2.MeshDialMessage.open_udp:type_name -> wendy.agent.services.v2.MeshDialOpen
-	2, // 3: wendy.agent.services.v2.WendyMeshService.MeshDial:input_type -> wendy.agent.services.v2.MeshDialMessage
-	1, // 4: wendy.agent.services.v2.WendyMeshService.MeshDial:output_type -> wendy.agent.services.v2.MeshDialData
-	4, // [4:5] is the sub-list for method output_type
-	3, // [3:4] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	2, // 2: wendy.agent.services.v2.WendyMeshService.MeshDial:input_type -> wendy.agent.services.v2.MeshDialMessage
+	1, // 3: wendy.agent.services.v2.WendyMeshService.MeshDial:output_type -> wendy.agent.services.v2.MeshDialData
+	3, // [3:4] is the sub-list for method output_type
+	2, // [2:3] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_wendy_agent_services_v2_mesh_service_proto_init() }
@@ -281,7 +258,6 @@ func file_wendy_agent_services_v2_mesh_service_proto_init() {
 	file_wendy_agent_services_v2_mesh_service_proto_msgTypes[2].OneofWrappers = []any{
 		(*MeshDialMessage_Open)(nil),
 		(*MeshDialMessage_Data)(nil),
-		(*MeshDialMessage_OpenUdp)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

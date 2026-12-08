@@ -17,8 +17,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshingress"
-	"github.com/wendylabsinc/wendy/go/internal/agent/meshsession"
-	"github.com/wendylabsinc/wendy/go/internal/agent/udpmessage"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshappstream"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
@@ -33,8 +31,10 @@ import (
 const meshDisabledFile = "mesh-disabled"
 const meshApplicationStreams = 8
 
-// MeshService admits application TCP streams and UDP flows against the
-// destination's running-app registry. UDP requires a same-tenant device.
+// MeshService serves application streams on an authenticated agent connection.
+// An enrolled device or primary operator opens MeshDial; the stream carries one
+// TCP connection admitted by the current running-app ingress registry. The cloud-relay serving path needs no service —
+// it reuses the existing tunnel broker DialRequest handling.
 type MeshService struct {
 	agentpbv2.UnimplementedWendyMeshServiceServer
 	logger           *zap.Logger
@@ -43,8 +43,6 @@ type MeshService struct {
 	// expectedScope is the current device's tenant. Unknown or legacy scopes
 	// cannot authorize mesh access, even if the general mTLS interceptor is off.
 	expectedScope certs.Scope
-	udpIngress    meshsession.UDPAuthorizer
-	udpMessages   *udpmessage.Manager
 	dialLocal     func(addr string, timeout time.Duration) (net.Conn, error) // swapped in tests
 	ingress       interface {
 		DialAuthorized(uint16, func(string) (net.Conn, error)) (net.Conn, error)
@@ -88,9 +86,6 @@ func (s *MeshService) MeshDial(stream agentpbv2.WendyMeshService_MeshDialServer)
 	first, err := stream.Recv()
 	if err != nil {
 		return status.Errorf(codes.InvalidArgument, "reading open message: %v", err)
-	}
-	if open := first.GetOpenUdp(); open != nil {
-		return s.serveLANDatagrams(stream, open.Port)
 	}
 	open := first.GetOpen()
 	if open == nil {
