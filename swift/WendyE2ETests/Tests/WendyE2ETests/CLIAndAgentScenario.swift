@@ -141,7 +141,9 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
             )
             cliSession = cli
             if authenticated {
-                try await Self.installCLIAuthFixture(into: cli)
+                try await Self.installCLIAuthFixture(
+                    into: cli, source: WendyE2EEnvironment.cliAuthConfigPath ?? ""
+                )
             }
             if useDeviceCache, let source = WendyE2EEnvironment.cliDeviceCachePath {
                 guard authenticated, isolation == .perTest else {
@@ -222,8 +224,7 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         let workingDirectory: String?
     }
 
-    private static func installCLIAuthFixture(into cli: WendyE2ESession) async throws {
-        let source = WendyE2EEnvironment.cliAuthConfigPath ?? ""
+    static func installCLIAuthFixture(into cli: WendyE2ESession, source: String) async throws {
         try await cli.sh(
             posix: """
                 auth_config_source=
