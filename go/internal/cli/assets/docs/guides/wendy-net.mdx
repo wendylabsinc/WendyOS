@@ -211,7 +211,7 @@ Boolean options accept `true` or `false`. Omitted options keep their saved value
 | `--share-uplink` | Offer a healthy independent Internet connection. |
 | `--roam` | Use a shared gateway when an independent Internet connection is unavailable. |
 
-The Ethernet, Wi-Fi Aware (`--nan`), roaming and Internet sharing options are WendyOS-only.
+The roaming and Internet sharing options are WendyOS-only. Lite boards accept `--ethernet` when their firmware supports Ethernet.
 
 `status --json` returns saved choices separately from current runtime state.
 `topology --json` returns the selected device's observed links and routes.
@@ -234,8 +234,9 @@ Connections count as soon as setup starts. Set outgoing to zero to accept only
 incoming connections. The maximum must be positive and at least as large as
 the outgoing limit.
 
-Use `wifi` or `ble` in the flag names on either platform. WendyOS also supports
-`ethernet`, `nan` (Wi-Fi Aware) and `tcp` for explicitly configured TCP peers.
+Use `wifi` or `ble` in the flag names on either platform, and `ethernet` or `nan`
+(Wi-Fi Aware) on devices with that carrier. WendyOS also supports `tcp` for
+explicitly configured TCP peers.
 On a Lite board that supports ESP-NOW, use `--espnow-outgoing-links` and
 `--espnow-max-links`. Lite’s connection types share the board capacity shown
 by `wendy net status`.
