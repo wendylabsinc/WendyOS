@@ -19,7 +19,8 @@ class PrereleaseGatesTests(unittest.TestCase):
         suites = {'validate-go': 'go-tests.yml', 'validate-swift': 'swift-tests.yml',
                   'validate-e2e': 'swift-e2e-tests.yml', 'validate-sbom': 'sbom.yml'}
         # These suites also keep a narrow PR trigger for the files only they test.
-        scoped = {'validate-simulator': 'so101-simulator.yml'}
+        scoped = {'validate-simulator': 'so101-simulator.yml',
+                  'validate-lite-simulator': 'wendy-lite-simulator.yml'}
         self.assertEqual(set(build['pre-release-checks']['needs']),
                          set(suites) | set(scoped) | {'test-templates', 'main-validation', 'dependency-security'})
         for name, filename in {**suites, **scoped}.items():

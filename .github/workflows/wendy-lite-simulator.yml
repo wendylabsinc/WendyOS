@@ -3,28 +3,56 @@ name: Wendy Lite Simulator
 # Builds a Wendy Lite native simulator with the CLI, creates the blink-rgb-led
 # template and runs it on the simulator. See
 # .github/scripts/test-lite-simulator-blink.sh, which also runs locally.
-# Runs on pushes that change the Wendy Lite build, simulator or run code.
+# Runs on PRs that change Wendy Lite commands or WendyCom, and before every
+# release: build.yml calls it as "Wendy Lite simulator validation".
 on:
-  push:
+  pull_request:
     paths:
+      # This test
       - '.github/workflows/wendy-lite-simulator.yml'
       - '.github/scripts/test-lite-simulator-blink.sh'
+      # WendyCom protocol and generated code
+      - 'Proto/wendy/lite/**'
+      - 'Proto/conformance/lite-relay/**'
+      - 'go/proto/gen/litepb/**'
+      - 'go/proto/gen/wcomrelaypb/**'
+      - 'go/proto/gen/sensorlinkpb/**'
+      # Host-side WendyCom client and transports (serial, USB, BLE, Cloud relay)
+      - 'go/internal/cli/liteclient/**'
+      - 'go/internal/cli/liteenroll/**'
+      - 'go/internal/shared/literelay/**'
+      - 'go/internal/shared/litetopology/**'
+      - 'go/internal/shared/liteusb/**'
+      - 'go/internal/shared/serialsession/**'
+      - 'go/internal/shared/seriallock/**'
+      - 'go/internal/shared/discovery/serial_*'
+      - 'go/internal/shared/discovery/*lite*'
+      - 'go/internal/cli/sessionbroker/operator_lite*'
+      - 'go/internal/cli/browserauth/lite_topology*'
+      # Wendy Lite build, provider and simulator
       - 'go/internal/cli/litebuild/**'
       - 'go/internal/cli/espidftoolchain/**'
-      - 'go/internal/cli/liteclient/**'
-      - 'go/internal/cli/providers/microwendy.go'
-      - 'go/internal/cli/vm/lite.go'
-      - 'go/internal/cli/commands/vm_lite.go'
-      - 'go/internal/cli/commands/vm_esp_emulator.go'
-      - 'go/internal/cli/commands/install_litebuild.go'
-      - 'go/internal/cli/commands/run_lite_setup.go'
+      - 'go/internal/cli/providers/microwendy*'
+      - 'go/internal/cli/vm/lite*'
+      # Wendy Lite commands
+      - 'go/internal/cli/commands/*lite*'
+      - 'go/internal/cli/commands/espflash*'
+      - 'go/internal/cli/commands/*esp32*'
+      - 'go/internal/cli/commands/vm_esp_*'
+      - 'go/internal/cli/commands/cloud_relay_*'
+      - 'go/internal/cli/commands/device_enrollment_status*'
+  workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# A newer push to a PR cancels its older run. A called workflow sees the
+# caller's event, so runs inside build.yml, like manual runs, each get their own
+# group and are never cancelled.
 concurrency:
-  group: wendy-lite-simulator-${{ github.ref }}
-  cancel-in-progress: true
+  group: wendy-lite-simulator-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   blink-native:
