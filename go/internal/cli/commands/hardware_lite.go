@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/agent/sensorlink"
 	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
@@ -191,6 +192,16 @@ func writeLiteHardwareText(w io.Writer, hw liteHardware) {
 			fmt.Sprint(ch.GetChannelId()), fmt.Sprint(ch.GetInputId()), ch.GetName(),
 			kind, format, liteSensorSource(ch.GetSource()),
 		})
+		// A composed sensor gets one row per field, drawn as a tree. Any
+		// other schema, malformed composed ones included, has none.
+		fields, _ := sensorlink.ParseComposedSchema(ch.GetSensor().GetSchema())
+		for i, f := range fields {
+			branch := "├─"
+			if i == len(fields)-1 {
+				branch = "└─"
+			}
+			rows = append(rows, []string{"", "", "  " + branch + " " + f.Name, "", f.Schema + " " + liteComposedAddress(f), ""})
+		}
 	}
 	fmt.Fprint(w, tui.RenderTable([]string{"ID", "Input", "Name", "Type", "Format", "Source"}, rows))
 }
@@ -245,10 +256,24 @@ func liteSensorFormat(ch *sensorlinkpb.SensorDescriptor) (kind, format string) {
 		return "audio", fmt.Sprintf("%s %d Hz, %d ch", a.GetCodec(), a.GetSampleRate(), a.GetChannels())
 	case ch.GetSensor() != nil:
 		s := ch.GetSensor()
-		return "sensor", strings.TrimSpace(fmt.Sprintf("%s %d Hz, %d B/sample", s.GetSchema(), s.GetRateHz(), s.GetSampleBytes()))
+		schema := s.GetSchema()
+		// A composed schema's fields get rows of their own.
+		if _, err := sensorlink.ParseComposedSchema(schema); err == nil {
+			schema = ""
+		}
+		return "sensor", strings.TrimSpace(fmt.Sprintf("%s %d Hz, %d B/sample", schema, s.GetRateHz(), s.GetSampleBytes()))
 	default:
 		return "unknown", ""
 	}
+}
+
+// liteComposedAddress writes a composed field's address as the schema does:
+// "@index", or "@index.length" when the field has a length of its own.
+func liteComposedAddress(f sensorlink.ComposedField) string {
+	if f.Length == 0 {
+		return fmt.Sprintf("@%d", f.Index)
+	}
+	return fmt.Sprintf("@%d.%d", f.Index, f.Length)
 }
 
 func liteSensorSource(src *sensorlinkpb.SensorSource) string {

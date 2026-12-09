@@ -186,6 +186,78 @@ func TestLiteHardwareListBuildProfileNotJSON(t *testing.T) {
 	}
 }
 
+const liteComposedTestSchema = "[cpu_temp@0:wendy.temperature.celsius.f32le.v1," +
+	"ambient_temp@32:wendy.temperature.celsius.f32le.v1," +
+	"encoder@64.12:wendy.raw.i32le.v1,push_button@76.1:wendy.raw.bool.v1]"
+
+func addLiteSensor(client *fakeLiteHardwareClient, name, schema string) {
+	client.manifest.Sensors = append(client.manifest.Sensors, &sensorlinkpb.SensorDescriptor{
+		ChannelId: 4, InputId: 4, Name: name, Format: &sensorlinkpb.SensorDescriptor_Sensor{
+			Sensor: &sensorlinkpb.SensorFormat{Schema: schema, RateHz: 0, SampleBytes: 10},
+		},
+	})
+}
+
+func TestLiteHardwareListComposedSensor(t *testing.T) {
+	client := fakeLiteHardware()
+	addLiteSensor(client, "packed", liteComposedTestSchema)
+
+	out, _, err := runLiteHardware(t, client, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "[cpu_temp@") {
+		t.Errorf("raw composed schema still printed:\n%s", out)
+	}
+	lines := strings.Split(out, "\n")
+	want := []struct{ name, format string }{
+		{"packed", "0 Hz, 10 B/sample"},
+		{"│   ├─ cpu_temp ", "wendy.temperature.celsius.f32le.v1 @0 "},
+		{"│   ├─ ambient_temp ", "wendy.temperature.celsius.f32le.v1 @32 "},
+		{"│   ├─ encoder ", "wendy.raw.i32le.v1 @64.12 "},
+		{"│   └─ push_button ", "wendy.raw.bool.v1 @76.1 "},
+	}
+	// The channel row, then one row per field in the schema's order.
+	at := -1
+	for i, line := range lines {
+		if strings.Contains(line, want[0].name) && strings.Contains(line, want[0].format) {
+			at = i
+			break
+		}
+	}
+	if at < 0 || at+len(want) > len(lines) {
+		t.Fatalf("composed channel row not found:\n%s", out)
+	}
+	for i, w := range want[1:] {
+		line := lines[at+1+i]
+		if !strings.Contains(line, w.name) || !strings.Contains(line, w.format) {
+			t.Errorf("row %d = %q, want %q and %q", i+1, line, w.name, w.format)
+		}
+	}
+
+	// --json keeps the raw schema.
+	out, _, err = runLiteHardware(t, client, true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"`+liteComposedTestSchema+`"`) {
+		t.Errorf("raw schema missing from JSON:\n%s", out)
+	}
+}
+
+func TestLiteHardwareListMalformedComposedSchema(t *testing.T) {
+	client := fakeLiteHardware()
+	addLiteSensor(client, "packed", "[a@x:wendy.raw.bool.v1]")
+
+	out, _, err := runLiteHardware(t, client, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "[a@x:wendy.raw.bool.v1] 0 Hz, 10 B/sample") || strings.Contains(out, "─ a ") {
+		t.Errorf("malformed schema not printed as is:\n%s", out)
+	}
+}
+
 func TestLiteHardwareListRejectsCategory(t *testing.T) {
 	_, connected, err := runLiteHardware(t, fakeLiteHardware(), false, "gpu")
 	if err == nil || !strings.Contains(err.Error(), "--category") {
