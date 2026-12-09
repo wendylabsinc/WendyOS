@@ -97,7 +97,9 @@ func newDriversInstallCmd() *cobra.Command {
 			"<name> for the device's kernel against the manifest for its OS version, or the latest\n" +
 			"nightly with --nightly, or a PR build with --pr. Either way the add-on is verified\n" +
 			"(sha256 + signature) before it is applied. <name> is the extension name and must\n" +
-			"match the .raw's embedded extension-release, or the device refuses to merge it.",
+			"match the .raw's embedded extension-release, or the device refuses to merge it.\n\n" +
+			"If the device's image has <name> built in, a plain install (no --file, --nightly or\n" +
+			"--pr) turns the built-in copy back on with no download and deletes any /data copy.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -164,6 +166,13 @@ func newDriversInstallCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				// A bundled copy is re-enabled in place; a channel flag asks for a download.
+				if !source.nightly && source.pr == 0 && findBuiltinDriver(dl, name) != nil {
+					err := enableBuiltinDriver(ctx, target.Agent.DriverService, name)
+					if !errors.Is(err, errEnableUnsupported) {
+						return err
+					}
+				}
 				e, err := resolveDriver(ctx, deviceType, dl.GetBaseVersion(), dl.GetKernelVersion(), name, source)
 				if err != nil {
 					return err
@@ -183,6 +192,15 @@ func newDriversInstallCmd() *cobra.Command {
 	source.addFlags(cmd)
 	cmd.Flags().StringArrayVar(&modules, "module", nil, "Override the add-on's built-in module list (repeatable; --file only; normally the driver declares its own)")
 	return cmd
+}
+
+func findBuiltinDriver(dl *agentpbv2.ListDriversResponse, name string) *agentpbv2.BuiltinDriver {
+	for _, b := range dl.GetBuiltinDrivers() {
+		if b.GetName() == name {
+			return b
+		}
+	}
+	return nil
 }
 
 func publishedDriverSpec(e extensionEntry) (*agentpbv2.DriverSpec, error) {
