@@ -75,11 +75,11 @@ func confirmUnverifiedWiFiCredentials(target *SelectedDevice) error {
 	if target.Agent != nil {
 		name = target.Agent.DevicePinKey
 	}
+	warning := fmt.Sprintf("For %q, Wendy will send the Wi-Fi password over an unencrypted connection and cannot verify which device will receive it.", name)
 	if jsonOutput || !isInteractiveTerminal() {
-		return fmt.Errorf("%w: %q answered as an unenrolled device, but its identity cannot be verified and the password would be sent unencrypted; unless it is connected to this computer by USB, claim the device first with 'wendy device enroll' or 'wendy device access close', or pass --allow-unverified-device to send it anyway", errUnverifiedWiFiCredentials, name)
+		return fmt.Errorf("%w. %s Unless it is connected to this computer by USB, claim the device first with 'wendy device enroll' or 'wendy device access close', or pass --allow-unverified-device to send it anyway", errUnverifiedWiFiCredentials, warning)
 	}
-	fmt.Fprintf(os.Stderr, "Device %q has no verified identity yet. Wi-Fi credentials are sent to it unencrypted,\n", name)
-	fmt.Fprintln(os.Stderr, "and any host answering that name on this network would receive them.")
+	fmt.Fprintln(os.Stderr, warning)
 	fmt.Fprintln(os.Stderr, "Unless it is connected to this computer by USB, claim the device first with")
 	fmt.Fprintln(os.Stderr, "'wendy device enroll' or 'wendy device access close'.")
 	accepted, err := confirmUnverifiedWiFiFn()

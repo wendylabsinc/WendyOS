@@ -119,7 +119,7 @@ func TestWiFiConnectAsksToClaimOverUnverifiedSession(t *testing.T) {
 	}
 	text, _ := result.Content[0].(mcpgo.TextContent)
 	if resultErrorCode(result) != string(errCodeConfirmationRequired) || fake.connects != 0 ||
-		!strings.Contains(text.Text, "wendyos-robot.local answered as an unenrolled device") ||
+		!strings.Contains(text.Text, `For "wendyos-robot.local", Wendy will send the Wi-Fi password over an unencrypted connection and cannot verify which device will receive it.`) ||
 		!strings.Contains(text.Text, "claim it first with 'wendy device enroll' or 'wendy device access close'") {
 		t.Fatalf("ConnectToWiFi calls = %d, result: %v", fake.connects, result.Content)
 	}

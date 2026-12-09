@@ -155,7 +155,7 @@ func (s *mcpServer) handleWiFiConnect(ctx context.Context, req mcpgo.CallToolReq
 			device = conn.Host
 		}
 		return errResultf(errCodeConfirmationRequired,
-			"%s answered as an unenrolled device, but its identity cannot be verified and the Wi-Fi password would be sent unencrypted to whichever host answered; ask the user: unless the device is connected to their computer by USB they should claim it first with 'wendy device enroll' or 'wendy device access close', and retry with allow_unverified_device=true only if they agree to send the password anyway",
+			"For %q, Wendy will send the Wi-Fi password over an unencrypted connection and cannot verify which device will receive it. Ask the user: unless the device is connected to their computer by USB they should claim it first with 'wendy device enroll' or 'wendy device access close', and retry with allow_unverified_device=true only if they agree to send the password anyway",
 			device), nil
 	}
 	resp, err := conn.AgentService.ConnectToWiFi(ctx, &agentpb.ConnectToWiFiRequest{

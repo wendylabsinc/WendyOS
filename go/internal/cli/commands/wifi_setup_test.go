@@ -244,6 +244,7 @@ func TestWiFiSetupKeepsOrdinaryResolution(t *testing.T) {
 				t.Fatalf("logged-out Wi-Fi credentials sent without consent: %v", err)
 			}
 			if err := confirmUnverifiedWiFiCredentials(target); !errors.Is(err, errUnverifiedWiFiCredentials) ||
+				!strings.Contains(err.Error(), "Wendy will send the Wi-Fi password over an unencrypted connection and cannot verify which device will receive it.") ||
 				!strings.Contains(err.Error(), "claim the device first with 'wendy device enroll' or 'wendy device access close'") {
 				t.Fatalf("refusal = %v, want one that asks to claim the device first", err)
 			}
