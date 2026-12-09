@@ -73,7 +73,7 @@ func TestLegacyLiteSelectsMatchingUserCertificate(t *testing.T) {
 		t.Fatal("a legacy connection asked for a Lite operator leaf")
 		return config.CertificateInfo{}, nil
 	}
-	err := connectWithLegacyCLIIdentities(context.Background(), 2, func(_ tls.Certificate, trust string, _ liteclient.LiteDeviceCAChain, _ []tls.Certificate) error {
+	err := connectWithLegacyCLIIdentities(context.Background(), 2, func(_ tls.Certificate, trust string, _ liteclient.LiteDeviceCAChain, _ liteclient.LiteOperatorLeaf) error {
 		if trust != "device trust" {
 			t.Fatal("lost the selected device trust")
 		}

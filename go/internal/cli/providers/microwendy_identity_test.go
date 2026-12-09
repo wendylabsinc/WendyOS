@@ -75,62 +75,38 @@ func localLiteTestSessions(t *testing.T, sessions ...config.AuthConfig) {
 	t.Cleanup(func() { LiteIdentityResolver, LiteLeafResolver = previous, previousLeaf })
 }
 
-// The Lite leaf reaches the connection as an alternate to the primary. A failed
-// lookup still connects with the primary, and is named if that connection fails.
 func TestLocalLiteOffersLiteLeafAsAlternate(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		leafErr       error
-		connectErr    error
-		wantAlternate bool
-		wantErr       string
-	}{
-		{name: "leaf offered", wantAlternate: true},
-		{name: "lookup failure keeps the primary", leafErr: errors.New("pki-core unreachable")},
-		{name: "lookup failure named when the primary is refused", leafErr: errors.New("pki-core unreachable"),
-			connectErr: errors.New("bad certificate"), wantErr: `context "work": bad certificate (Lite operator certificate unavailable: pki-core unreachable)`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			primary := localLiteTestCertificate(t, localLiteOperator, true)
-			leaf := localLiteTestCertificate(t, localLiteOperator, false)
-			localLiteTestSessions(t, config.AuthConfig{Name: "work", Certificates: []config.CertificateInfo{primary}})
-			LiteIdentityResolver = func(context.Context, *config.AuthConfig) (config.CertificateInfo, string, error) {
-				return primary, "device trust", nil
-			}
-			LiteLeafResolver = func(_ context.Context, auth *config.AuthConfig) (config.CertificateInfo, error) {
-				if auth.Name != "work" {
-					t.Fatal("leaf resolver did not receive the selected session")
-				}
-				return leaf, tc.leafErr
-			}
-			var primaryDER []byte
-			var alternates []tls.Certificate
-			err := connectWithCLIIdentities(context.Background(), "", func(cert tls.Certificate, _ string, _ liteclient.LiteDeviceCAChain, got []tls.Certificate) error {
-				primaryDER, alternates = cert.Certificate[0], got
-				return tc.connectErr
-			})
-			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("error = %v, want it to contain %q", err, tc.wantErr)
-				}
-			} else if err != nil {
-				t.Fatal(err)
-			}
-			primaryBlock, _ := pem.Decode([]byte(primary.PemCertificate))
-			if !bytes.Equal(primaryDER, primaryBlock.Bytes) {
-				t.Fatal("connection did not keep the primary as its certificate")
-			}
-			if !tc.wantAlternate {
-				if len(alternates) != 0 {
-					t.Fatalf("got %d alternates after a failed lookup, want none", len(alternates))
-				}
-				return
-			}
-			leafBlock, _ := pem.Decode([]byte(leaf.PemCertificate))
-			if len(alternates) != 1 || !bytes.Equal(alternates[0].Certificate[0], leafBlock.Bytes) {
-				t.Fatal("connection did not receive the Lite leaf as its alternate")
-			}
-		})
+	primary := localLiteTestCertificate(t, localLiteOperator, true)
+	leaf := localLiteTestCertificate(t, localLiteOperator, false)
+	localLiteTestSessions(t, config.AuthConfig{Name: "work", Certificates: []config.CertificateInfo{primary}})
+	LiteIdentityResolver = func(context.Context, *config.AuthConfig) (config.CertificateInfo, string, error) {
+		return primary, "device trust", nil
+	}
+	handshake, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	LiteLeafResolver = func(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, error) {
+		if ctx != handshake || auth.Name != "work" {
+			t.Fatal("leaf resolver lost the handshake context or selected session")
+		}
+		return leaf, nil
+	}
+	err := connectWithCLIIdentities(context.Background(), "", func(cert tls.Certificate, _ string, _ liteclient.LiteDeviceCAChain, fallback liteclient.LiteOperatorLeaf) error {
+		primaryBlock, _ := pem.Decode([]byte(primary.PemCertificate))
+		if !bytes.Equal(cert.Certificate[0], primaryBlock.Bytes) {
+			t.Fatal("connection did not keep the primary as its certificate")
+		}
+		got, err := fallback(handshake)
+		if err != nil {
+			return err
+		}
+		leafBlock, _ := pem.Decode([]byte(leaf.PemCertificate))
+		if len(got.Certificate) == 0 || !bytes.Equal(got.Certificate[0], leafBlock.Bytes) {
+			t.Fatal("connection did not receive its session's Lite leaf")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -158,7 +134,7 @@ func TestLocalLiteIdentityAndTrust(t *testing.T) {
 				return selected, auth.Certificates[0].PemCertificateChain, nil
 			}
 			connected := false
-			err := connectWithCLIIdentities(context.Background(), "", func(cert tls.Certificate, trust string, _ liteclient.LiteDeviceCAChain, _ []tls.Certificate) error {
+			err := connectWithCLIIdentities(context.Background(), "", func(cert tls.Certificate, trust string, _ liteclient.LiteDeviceCAChain, _ liteclient.LiteOperatorLeaf) error {
 				connected = true
 				leaf, _ := pem.Decode([]byte(selected.PemCertificate))
 				ca, _ := pem.Decode([]byte(selected.PemCertificateChain))
@@ -206,7 +182,7 @@ func TestLocalLiteSkipsIneligibleSessionsAndTriesOtherContexts(t *testing.T) {
 		}
 		return primary, auth.Name, nil
 	}
-	err := connectWithCLIIdentities(context.Background(), "", func(cert tls.Certificate, trust string, _ liteclient.LiteDeviceCAChain, _ []tls.Certificate) error {
+	err := connectWithCLIIdentities(context.Background(), "", func(cert tls.Certificate, trust string, _ liteclient.LiteDeviceCAChain, _ liteclient.LiteOperatorLeaf) error {
 		connected = append(connected, trust)
 		if trust == "wrong-issuer" {
 			return errors.New("untrusted issuer")
@@ -233,7 +209,7 @@ func TestLocalLiteErrorsNameContexts(t *testing.T) {
 		}
 		return primary, "device trust", nil
 	}
-	err := connectWithCLIIdentities(context.Background(), "", func(tls.Certificate, string, liteclient.LiteDeviceCAChain, []tls.Certificate) error {
+	err := connectWithCLIIdentities(context.Background(), "", func(tls.Certificate, string, liteclient.LiteDeviceCAChain, liteclient.LiteOperatorLeaf) error {
 		return errors.New("connection reset by peer")
 	})
 	if err == nil || !strings.Contains(err.Error(), `context "old": operator certificate expired`) || !strings.Contains(err.Error(), `context "work": connection reset by peer`) || strings.Contains(err.Error(), "identity 1") {
@@ -266,7 +242,9 @@ func TestLocalLiteTenantSelection(t *testing.T) {
 				resolved = append(resolved, auth.Name)
 				return auth.Certificates[0], "device trust", nil
 			}
-			err := connectWithCLIIdentities(context.Background(), tc.tenant, func(tls.Certificate, string, liteclient.LiteDeviceCAChain, []tls.Certificate) error { return nil })
+			err := connectWithCLIIdentities(context.Background(), tc.tenant, func(tls.Certificate, string, liteclient.LiteDeviceCAChain, liteclient.LiteOperatorLeaf) error {
+				return nil
+			})
 			if (err != nil) != tc.wantError || !slices.Equal(resolved, tc.want) {
 				t.Fatalf("tenant selection: resolved=%v want=%v err=%v", resolved, tc.want, err)
 			}
@@ -301,7 +279,7 @@ func TestLocalLiteCancellationStopsIdentityFallback(t *testing.T) {
 				}
 				return primary, "device trust", nil
 			}
-			err := connectWithCLIIdentities(ctx, "", func(tls.Certificate, string, liteclient.LiteDeviceCAChain, []tls.Certificate) error {
+			err := connectWithCLIIdentities(ctx, "", func(tls.Certificate, string, liteclient.LiteDeviceCAChain, liteclient.LiteOperatorLeaf) error {
 				connected++
 				cancel()
 				return errors.New("transport closed")
@@ -320,7 +298,7 @@ func TestLocalLiteRequiresIdentityResolver(t *testing.T) {
 	primary := localLiteTestCertificate(t, localLiteOperator, true)
 	localLiteTestSessions(t, config.AuthConfig{Name: "work", Certificates: []config.CertificateInfo{primary}})
 	LiteIdentityResolver = nil
-	err := connectWithCLIIdentities(context.Background(), "", func(tls.Certificate, string, liteclient.LiteDeviceCAChain, []tls.Certificate) error {
+	err := connectWithCLIIdentities(context.Background(), "", func(tls.Certificate, string, liteclient.LiteDeviceCAChain, liteclient.LiteOperatorLeaf) error {
 		t.Fatal("connection bypassed the configured identity resolver")
 		return nil
 	})
@@ -336,7 +314,7 @@ func TestLocalLiteRequiresTenantOperatorSession(t *testing.T) {
 		t.Fatal("attempted operator refresh for a legacy login")
 		return config.CertificateInfo{}, "", nil
 	}
-	err := connectWithCLIIdentities(context.Background(), "", func(tls.Certificate, string, liteclient.LiteDeviceCAChain, []tls.Certificate) error {
+	err := connectWithCLIIdentities(context.Background(), "", func(tls.Certificate, string, liteclient.LiteDeviceCAChain, liteclient.LiteOperatorLeaf) error {
 		t.Fatal("attempted a connection without an operator login")
 		return nil
 	})

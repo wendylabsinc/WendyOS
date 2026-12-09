@@ -34,7 +34,7 @@ func TestMeshLiteUsesSelectedPrimaryContextAndLiteCredential(t *testing.T) {
 		return lane, "device trust", nil
 	}
 	connected := false
-	err = connectWithScopedCLIPrincipal(context.Background(), localLiteTenant, 0, localLiteOperator, func(cert tls.Certificate, chain string, _ liteclient.LiteDeviceCAChain, _ []tls.Certificate) error {
+	err = connectWithScopedCLIPrincipal(context.Background(), localLiteTenant, 0, localLiteOperator, func(cert tls.Certificate, chain string, _ liteclient.LiteDeviceCAChain, _ liteclient.LiteOperatorLeaf) error {
 		leaf, err := x509.ParseCertificate(cert.Certificate[0])
 		if err != nil {
 			return err

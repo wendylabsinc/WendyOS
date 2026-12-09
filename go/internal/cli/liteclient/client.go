@@ -285,7 +285,7 @@ func (c *WendyLiteClient) handshakeSerialContext(ctx context.Context, link *dire
 // This method owns cc on every path, including invalid local credentials.
 func (c *WendyLiteClient) ConnectViaRelay(ctx context.Context, cc *grpc.ClientConn, assetID string,
 	cert tls.Certificate, deviceTrustChain, deviceID string, options RelayOptions) error {
-	cfg, err := deviceTLSConfig(ctx, cert, deviceTrustChain, deviceID, options.DeviceTrustFallback)
+	cfg, err := deviceTLSConfig(ctx, cert, deviceTrustChain, deviceID, options.DeviceTrustFallback, nil)
 	if err != nil {
 		cc.Close()
 		return err
@@ -1317,19 +1317,19 @@ func (c *WendyLiteClient) ResetEnrollment(deviceID, nonceHex string) error {
 // here, before dialing, in its own goroutine under ctx; only a board issued by
 // the Lite Device CA waits for it, so a board under the session CA never waits
 // on PKI reachability.
-func deviceTLSConfig(ctx context.Context, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain, alternates ...tls.Certificate) (*tls.Config, error) {
-	return literelay.DeviceTLSConfig(ctx, cert, chain, deviceID, lite, alternates...)
+func deviceTLSConfig(ctx context.Context, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain, fallback LiteOperatorLeaf) (*tls.Config, error) {
+	return literelay.DeviceTLSConfig(ctx, cert, chain, deviceID, lite, fallback)
 }
 
 func (c *WendyLiteClient) ConnectWithPKIAuthentication(address string, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain) error {
-	return c.ConnectWithPKIAuthenticationContext(context.Background(), address, cert, chain, deviceID, lite)
+	return c.ConnectWithPKIAuthenticationContext(context.Background(), address, cert, chain, deviceID, lite, nil)
 }
 
 // ConnectWithPKIAuthenticationContext bounds connection establishment and both
 // the TLS and WendyCom handshakes by ctx. lite may be nil (see deviceTLSConfig).
-// alternates are presented instead of cert to a board that cannot verify it.
-func (c *WendyLiteClient) ConnectWithPKIAuthenticationContext(ctx context.Context, address string, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain, alternates ...tls.Certificate) error {
-	cfg, err := deviceTLSConfig(ctx, cert, chain, deviceID, lite, alternates...)
+// fallback may supply a Lite leaf when the board cannot verify cert.
+func (c *WendyLiteClient) ConnectWithPKIAuthenticationContext(ctx context.Context, address string, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain, fallback LiteOperatorLeaf) error {
+	cfg, err := deviceTLSConfig(ctx, cert, chain, deviceID, lite, fallback)
 	if err != nil {
 		return err
 	}

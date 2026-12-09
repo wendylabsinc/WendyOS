@@ -35,13 +35,14 @@ import (
 // still get the primary.
 func TestLocalLiteDeviceInfoUsesTenantPrimaryIdentity(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		cached   bool
-		fallback bool
-		override bool
-		wrongCA  bool
+		name        string
+		cached      bool
+		stallIssuer bool
+		fallback    bool
+		override    bool
+		wrongCA     bool
 	}{
-		{name: "ML-DSA tenant primary"},
+		{name: "ML-DSA tenant primary with stalled Lite issuer", stallIssuer: true},
 		{name: "prefer ML-DSA primary over stored Lite leaf", cached: true},
 		{name: "automatic Lite fallback sends one leaf", cached: true, fallback: true},
 		{name: "explicit identity override preserves device trust", override: true},
@@ -58,6 +59,15 @@ func TestLocalLiteDeviceInfoUsesTenantPrimaryIdentity(t *testing.T) {
 			if tc.cached {
 				auth.LiteCertificate = liteIdentity[0].PemCertificate + liteIdentity[0].PemCertificateChain
 				auth.LitePrivateKey = liteIdentity[0].PemPrivateKey
+			}
+			if tc.stallIssuer {
+				previous := providers.LiteLeafResolver
+				t.Cleanup(func() { providers.LiteLeafResolver = previous })
+				providers.LiteLeafResolver = func(ctx context.Context, _ *config.AuthConfig) (config.CertificateInfo, error) {
+					t.Error("requested a Lite credential for a primary-capable board")
+					<-ctx.Done()
+					return config.CertificateInfo{}, ctx.Err()
+				}
 			}
 			presented := auth.Certificates[0]
 			if tc.fallback || tc.override {
@@ -163,18 +173,21 @@ func TestLiteDeviceTLSConfigPicksCertificateForBoard(t *testing.T) {
 		tls.ECDSAWithP256AndSHA256, tls.ECDSAWithP384AndSHA384, tls.PSSWithSHA256, tls.PKCS1WithSHA256}}
 	mldsa := &tls.CertificateRequestInfo{Version: tls.VersionTLS13, SignatureSchemes: []tls.SignatureScheme{
 		tls.MLDSA65, tls.ECDSAWithP256AndSHA256}}
+	resolve := func(cert tls.Certificate) literelay.LiteOperatorLeaf {
+		return func(context.Context) (tls.Certificate, error) { return cert, nil }
+	}
 	for _, tc := range []struct {
-		name       string
-		alternates []tls.Certificate
-		request    *tls.CertificateRequestInfo
-		want       tls.Certificate
+		name     string
+		fallback literelay.LiteOperatorLeaf
+		request  *tls.CertificateRequestInfo
+		want     tls.Certificate
 	}{
-		{name: "classical board gets the Lite leaf", alternates: []tls.Certificate{leaf}, request: classical, want: leaf},
-		{name: "ML-DSA board keeps the primary", alternates: []tls.Certificate{leaf}, request: mldsa, want: primary},
+		{name: "classical board gets the Lite leaf", fallback: resolve(leaf), request: classical, want: leaf},
+		{name: "ML-DSA board keeps the primary", fallback: resolve(leaf), request: mldsa, want: primary},
 		{name: "without a Lite leaf the primary stays", request: classical, want: primary},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := literelay.DeviceTLSConfig(context.Background(), primary, primaryInfo.PemCertificateChain, liteTestAssetID, nil, tc.alternates...)
+			cfg, err := literelay.DeviceTLSConfig(context.Background(), primary, primaryInfo.PemCertificateChain, liteTestAssetID, nil, tc.fallback)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -190,8 +203,21 @@ func TestLiteDeviceTLSConfigPicksCertificateForBoard(t *testing.T) {
 			}
 		})
 	}
+	issuerErr := errors.New("issuer unavailable")
+	failLookup := func(context.Context) (tls.Certificate, error) { return tls.Certificate{}, issuerErr }
+	cfg, err := literelay.DeviceTLSConfig(context.Background(), primary, primaryInfo.PemCertificateChain, liteTestAssetID, nil, failLookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.GetClientCertificate(classical); !errors.Is(err, issuerErr) {
+		t.Fatalf("classical fallback lookup error = %v, want %v", err, issuerErr)
+	}
 	otherInfo, _ := liteRelayTestPKIForPrincipal(t, "spiffe://wendy.sh/tenant/"+liteTestTenant+"/operator/other")
-	if _, err := literelay.DeviceTLSConfig(context.Background(), primary, primaryInfo.PemCertificateChain, liteTestAssetID, nil, pair(otherInfo[0])); err == nil {
+	cfg, err = literelay.DeviceTLSConfig(context.Background(), primary, primaryInfo.PemCertificateChain, liteTestAssetID, nil, resolve(pair(otherInfo[0])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.GetClientCertificate(classical); err == nil {
 		t.Fatal("accepted a Lite leaf for another operator")
 	}
 }

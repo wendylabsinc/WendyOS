@@ -12,9 +12,9 @@ import (
 // ConnectWithPKIDialerContext runs the normal device mTLS and WendyCom
 // handshake over a caller-owned routed TCP dialer. The dialer supplies bytes;
 // it does not terminate another TLS layer or change either authenticated role.
-// alternates are presented instead of cert to a board that cannot verify it.
-func (c *WendyLiteClient) ConnectWithPKIDialerContext(ctx context.Context, address string, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain, pins certs.PinChecker, dial func(context.Context, string, string) (net.Conn, error), alternates ...tls.Certificate) error {
-	cfg, err := deviceTLSConfig(ctx, cert, chain, deviceID, lite, alternates...)
+// fallback may supply a Lite leaf when the board cannot verify cert.
+func (c *WendyLiteClient) ConnectWithPKIDialerContext(ctx context.Context, address string, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain, pins certs.PinChecker, dial func(context.Context, string, string) (net.Conn, error), fallback LiteOperatorLeaf) error {
+	cfg, err := deviceTLSConfig(ctx, cert, chain, deviceID, lite, fallback)
 	if err != nil {
 		return err
 	}
