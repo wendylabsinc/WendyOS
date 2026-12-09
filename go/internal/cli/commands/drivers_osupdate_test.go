@@ -94,7 +94,7 @@ func TestWarnDriverAddons_ListDriversFailureBlocks(t *testing.T) {
 	conn := &grpcclient.AgentConnection{
 		DriverService: fakeDriverClient{listErr: status.Error(codes.DeadlineExceeded, "context deadline exceeded")},
 	}
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	if !pf.blocking() {
 		t.Fatal("a ListDrivers failure did not block the update")
 	}
@@ -110,14 +110,14 @@ func TestWarnDriverAddons_UnimplementedBlocks(t *testing.T) {
 	conn := &grpcclient.AgentConnection{
 		DriverService: fakeDriverClient{listErr: status.Error(codes.Unimplemented, "unknown service")},
 	}
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	if !pf.blocking() || pf.unreadable == "" {
 		t.Error("an unavailable driver service did not block the update")
 	}
 }
 
 func TestWarnDriverAddons_MissingClientBlocks(t *testing.T) {
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), &grpcclient.AgentConnection{}, "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), &grpcclient.AgentConnection{}, "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	if !pf.blocking() || pf.unreadable == "" {
 		t.Error("a connection with no driver client did not block the update")
 	}
@@ -135,12 +135,12 @@ func TestWarnDriverAddons_NoManifestBlocksPerAddon(t *testing.T) {
 			},
 		},
 	}}
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "", "", "", 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "", "", "", 0, true, registryImageURL)
 	if len(pf.unstaged) != 2 || !pf.blocking() {
 		t.Fatalf("unstaged = %+v, want both add-ons blocking", pf.unstaged)
 	}
 	// --no-drivers is the explicit opt-out and must never block.
-	if pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "", "", "", 0, false, deviceDownloadsImage); pf.blocking() {
+	if pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "", "", "", 0, false, registryImageURL); pf.blocking() {
 		t.Error("--no-drivers blocked the update")
 	}
 }
@@ -194,7 +194,7 @@ func connWith(c fakeDriverClient, names ...string) *grpcclient.AgentConnection {
 func TestWarnDriverAddons_ManifestFailureBlocks(t *testing.T) {
 	stubDriverExtensionsFor(t, nil, errors.New("fetching manifest: 503 Service Unavailable"))
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithAddons("acme-nic"), "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithAddons("acme-nic"), "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	if !pf.blocking() {
 		t.Fatal("a manifest failure did not block the update")
 	}
@@ -202,7 +202,7 @@ func TestWarnDriverAddons_ManifestFailureBlocks(t *testing.T) {
 		t.Errorf("unstaged = %+v, want the add-on named with the underlying cause", pf.unstaged)
 	}
 	// --no-drivers stays the explicit opt-out.
-	if pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithAddons("acme-nic"), "raspberry-pi-5", "0.20.0", "", 0, false, deviceDownloadsImage); pf.blocking() {
+	if pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithAddons("acme-nic"), "raspberry-pi-5", "0.20.0", "", 0, false, registryImageURL); pf.blocking() {
 		t.Error("--no-drivers blocked on a manifest failure")
 	}
 }
@@ -214,7 +214,7 @@ func TestWarnDriverAddons_NoRebuildPublishedBlocks(t *testing.T) {
 		{Name: "someone-else", KernelVersion: "6.19.0", Path: "p"},
 	}, nil)
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithAddons("acme-nic"), "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithAddons("acme-nic"), "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	if !pf.blocking() || len(pf.unstaged) != 1 {
 		t.Fatalf("unstaged = %+v, want acme-nic blocking", pf.unstaged)
 	}
@@ -230,7 +230,7 @@ func TestWarnDriverAddons_UnaffectedAddonDoesNotBlock(t *testing.T) {
 		{Name: "acme-nic", KernelVersion: "6.18.33-v8-16k", Path: "p"},
 	}, nil)
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithAddons("acme-nic"), "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithAddons("acme-nic"), "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	if pf.blocking() {
 		t.Errorf("an unaffected add-on blocked the update: %+v", pf.unstaged)
 	}
@@ -245,7 +245,7 @@ func TestWarnDriverAddons_StagesRebuildForReleaseKernel(t *testing.T) {
 	var installs []*fakeInstallStream
 	conn := connWith(fakeDriverClient{installs: &installs}, "acme-nic")
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	if pf.blocking() {
 		t.Fatalf("verified rebuild blocked: %+v", pf.unstaged)
 	}
@@ -270,7 +270,7 @@ func TestWarnDriverAddons_InUseBuiltinOnSameKernelLeftToTheAgent(t *testing.T) {
 
 	var pf driverPreflight
 	out := captureStderr(t, func() {
-		pf = warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+		pf = warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	})
 	if pf.blocking() {
 		t.Fatalf("published rebuild blocked: %+v", pf.unstaged)
@@ -292,7 +292,7 @@ func TestWarnDriverAddons_ServedImageStagesInUseBuiltinOnSameKernel(t *testing.T
 	var installs []*fakeInstallStream
 	conn := connWithBuiltin(fakeDriverClient{installs: &installs}, "intel-be202", true)
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, cliServesImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, localImageURL)
 	if pf.blocking() {
 		t.Fatalf("staged rebuild blocked: %+v", pf.unstaged)
 	}
@@ -309,10 +309,30 @@ func TestWarnDriverAddons_ServedImageUnstagedBundledCopyBlocks(t *testing.T) {
 	}, nil)
 	conn := connWithBuiltin(fakeDriverClient{installFail: "signature verification failed"}, "intel-be202", true)
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, cliServesImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, localImageURL)
 	if !pf.blocking() || len(pf.unstaged) != 1 || pf.unstaged[0].name != "intel-be202" ||
 		!strings.Contains(pf.unstaged[0].reason, "signature verification failed") {
 		t.Fatalf("unstaged = %+v, want intel-be202 blocking with the agent's cause", pf.unstaged)
+	}
+}
+
+func TestWarnDriverAddons_MirrorImageStagesInUseBuiltinOnSameKernel(t *testing.T) {
+	stubDriverExtensionsFor(t, []extensionEntry{
+		{Name: "intel-be202", KernelVersion: "6.18.33-v8-16k", Path: "intel-be202.raw"},
+	}, nil)
+	var installs []*fakeInstallStream
+	conn := connWithBuiltin(fakeDriverClient{installs: &installs}, "intel-be202", true)
+
+	var pf driverPreflight
+	out := captureStderr(t, func() {
+		pf = warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, "https://mirror.example.com/wendyos-images-public/os/rpi5.wendy")
+	})
+	if pf.blocking() || len(installs) != 1 {
+		t.Fatalf("blocking=%v installs=%d, want the CLI to stage one copy", pf.blocking(), len(installs))
+	}
+	want := "intel-be202: staged for kernel 6.18.33-v8-16k — it replaces the built-in copy from the next boot"
+	if !strings.Contains(out, want) {
+		t.Errorf("output %q lacks %q", out, want)
 	}
 }
 
@@ -323,7 +343,7 @@ func TestWarnDriverAddons_StagesInUseBuiltinForANewKernel(t *testing.T) {
 	var installs []*fakeInstallStream
 	conn := connWithBuiltin(fakeDriverClient{installs: &installs}, "intel-be202", true)
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	if pf.blocking() {
 		t.Fatalf("staged rebuild blocked: %+v", pf.unstaged)
 	}
@@ -344,7 +364,7 @@ func TestWarnDriverAddons_InUseBuiltinUnstagedWhenNoRebuildOrUnreadableRelease(t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubTargetRelease(t, tc.exts, nil, tc.err)
-			pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithBuiltin(fakeDriverClient{}, "intel-be202", true), "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+			pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithBuiltin(fakeDriverClient{}, "intel-be202", true), "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 			if !pf.blocking() || len(pf.unstaged) != 1 || pf.unstaged[0].name != "intel-be202" {
 				t.Fatalf("unstaged = %+v, want the bundled add-on blocking", pf.unstaged)
 			}
@@ -359,7 +379,7 @@ func TestWarnDriverAddons_BuiltinBundledByTargetIsUnaffected(t *testing.T) {
 	var installs []*fakeInstallStream
 	conn := connWithBuiltin(fakeDriverClient{installs: &installs}, "intel-be202", true)
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	if pf.blocking() || len(installs) != 0 {
 		t.Fatalf("pf = %+v installs = %d, want nothing staged and no block", pf, len(installs))
 	}
@@ -370,7 +390,7 @@ func TestWarnDriverAddons_DataCopyNotBlockingWhenTargetBundlesIt(t *testing.T) {
 		{Name: "someone-else", KernelVersion: "6.19.0", Path: "p"},
 	}, []string{"acme-nic"}, nil)
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithAddons("acme-nic"), "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithAddons("acme-nic"), "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	if pf.blocking() {
 		t.Fatalf("a /data copy the target bundles blocked: %+v", pf.unstaged)
 	}
@@ -381,7 +401,7 @@ func TestWarnDriverAddons_DataCopyNotBlockingWhenTargetBundlesIt(t *testing.T) {
 func TestWarnDriverAddons_InUseBuiltinPrintedUnderAHeading(t *testing.T) {
 	stubTargetRelease(t, nil, []string{"intel-be202"}, nil)
 	out := captureStderr(t, func() {
-		warnDriverAddonsBeforeUpdate(context.Background(), connWithBuiltin(fakeDriverClient{}, "intel-be202", true), "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+		warnDriverAddonsBeforeUpdate(context.Background(), connWithBuiltin(fakeDriverClient{}, "intel-be202", true), "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	})
 	want := []string{"1 built-in driver in use: intel-be202.", "  intel-be202: bundled in the target image"}
 	if got := strings.Split(strings.TrimRight(out, "\n"), "\n"); !reflect.DeepEqual(got, want) {
@@ -392,12 +412,12 @@ func TestWarnDriverAddons_InUseBuiltinPrintedUnderAHeading(t *testing.T) {
 // With no release manifest the bundled copy cannot be checked, so it warns only.
 func TestWarnDriverAddons_BuiltinWithNoManifestDoesNotBlock(t *testing.T) {
 	stubTargetRelease(t, nil, nil, nil)
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithBuiltin(fakeDriverClient{}, "intel-be202", true), "", "", "", 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithBuiltin(fakeDriverClient{}, "intel-be202", true), "", "", "", 0, true, registryImageURL)
 	if pf.blocking() {
 		t.Fatalf("a bundled copy blocked a manifest-less update: %+v", pf.unstaged)
 	}
 	// A /data copy is still blocking in the same situation.
-	if pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithAddons("acme-nic"), "", "", "", 0, true, deviceDownloadsImage); !pf.blocking() {
+	if pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithAddons("acme-nic"), "", "", "", 0, true, registryImageURL); !pf.blocking() {
 		t.Error("a /data copy stopped blocking without a manifest")
 	}
 }
@@ -413,7 +433,7 @@ func TestWarnDriverAddons_ShadowedBuiltinNotAtRisk(t *testing.T) {
 	b := conn.DriverService.(fakeDriverClient).list.BuiltinDrivers[0]
 	b.Overridden, b.Active = true, false
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	if pf.blocking() || len(installs) != 0 {
 		t.Fatalf("pf = %+v installs = %d, want the /data copy unaffected and nothing staged", pf, len(installs))
 	}
@@ -427,7 +447,7 @@ func TestWarnDriverAddons_ReadsTargetReleaseOnce(t *testing.T) {
 	conn := connWithBuiltin(fakeDriverClient{}, "intel-be202", true,
 		&agentpbv2.InstalledDriver{Name: "acme-nic", KernelVersion: "6.18.33-v8-16k"})
 
-	warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+	warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	if *reads != 1 {
 		t.Errorf("target release read %d times, want 1", *reads)
 	}
@@ -444,7 +464,7 @@ func TestWarnDriverAddons_TargetReleaseUsesCallerContext(t *testing.T) {
 	t.Cleanup(func() { targetReleaseFn = orig })
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	pf := warnDriverAddonsBeforeUpdate(ctx, connWithAddons("acme-nic"), "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(ctx, connWithAddons("acme-nic"), "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	if got != ctx {
 		t.Fatalf("release read with %v, want the caller's cancelled context", got)
 	}
@@ -498,7 +518,7 @@ func TestWarnDriverAddons_StagesInactiveBuiltinWithCard(t *testing.T) {
 	conn := connWithBuiltin(fakeDriverClient{installs: &installs}, "intel-be202", true)
 	conn.DriverService.(fakeDriverClient).list.BuiltinDrivers[0].Active = false
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	if pf.blocking() || len(installs) != 1 {
 		t.Fatalf("pf = %+v installs = %d, want the inactive copy's rebuild staged", pf, len(installs))
 	}
@@ -509,7 +529,7 @@ func TestWarnDriverAddons_BuiltinWithoutHardwareIgnored(t *testing.T) {
 	var installs []*fakeInstallStream
 	conn := connWithBuiltin(fakeDriverClient{installs: &installs}, "intel-be202", false)
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	if pf.blocking() || len(installs) != 0 || *reads != 0 {
 		t.Fatalf("pf = %+v installs = %d reads = %d, want a card-less copy ignored", pf, len(installs), *reads)
 	}
@@ -521,7 +541,7 @@ func TestWarnDriverAddons_AmbiguousReleaseKernelBlocks(t *testing.T) {
 		{Name: "acme-nic", KernelVersion: "6.20.0", Path: "b.raw"},
 	}, nil)
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithAddons("acme-nic"), "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithAddons("acme-nic"), "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	if !pf.blocking() || len(pf.unstaged) != 1 || !strings.Contains(pf.unstaged[0].reason, "several kernels") {
 		t.Fatalf("unstaged = %+v, want ambiguous release to block", pf.unstaged)
 	}
@@ -532,7 +552,7 @@ func TestWarnDriverAddons_UnpinnedDriverNeedsNoKernelProof(t *testing.T) {
 		KernelVersion: "6.18.33-v8-16k",
 		Installed:     []*agentpbv2.InstalledDriver{{Name: "acme-firmware", KernelVersion: ""}},
 	}}}
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "", "", "", 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "", "", "", 0, true, registryImageURL)
 	if pf.blocking() {
 		t.Fatalf("unpinned add-on blocked a kernel update: %+v", pf.unstaged)
 	}
@@ -607,7 +627,7 @@ func TestWarnDriverAddons_DriversDirStagesEveryImage(t *testing.T) {
 	conn := connWith(fakeDriverClient{installs: &installs}, "acme-nic")
 	dir := driversDirWith(t, "acme-nic", "acme-npu")
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", dir, 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", dir, 0, true, registryImageURL)
 	if pf.blocking() {
 		t.Fatalf("staging every image still blocked: %+v", pf)
 	}
@@ -629,12 +649,34 @@ func TestWarnDriverAddons_DriversDirStagesEveryImage(t *testing.T) {
 
 // A device with nothing installed is the pre-load case: the directory must still
 // be staged rather than the flag silently doing nothing.
+// The built-in heading and its lines come out together, before the staging
+// block, so nothing is left dangling under it.
+func TestWarnDriverAddons_DriversDirPrintsBuiltinBlockBeforeStaging(t *testing.T) {
+	stubDriverExtensionsFor(t, []extensionEntry{
+		{Name: "intel-be202", KernelVersion: "6.18.33-v8-16k", Path: "intel-be202.raw"},
+	}, nil)
+	conn := connWithBuiltin(fakeDriverClient{}, "intel-be202", true)
+	dir := driversDirWith(t, "intel-be202")
+
+	out := captureStderr(t, func() {
+		warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", dir, 0, true, registryImageURL)
+	})
+	heading := strings.Index(out, "in use: intel-be202.")
+	staging := strings.Index(out, "Staging driver add-ons from")
+	if heading < 0 || staging < 0 || heading > staging {
+		t.Fatalf("built-in block must precede the staging block:\n%s", out)
+	}
+	if strings.HasSuffix(strings.TrimSpace(out), "in use: intel-be202.") {
+		t.Errorf("built-in heading is last with nothing under it:\n%s", out)
+	}
+}
+
 func TestWarnDriverAddons_DriversDirPreloadsAnEmptyDevice(t *testing.T) {
 	var installs []*fakeInstallStream
 	conn := connWith(fakeDriverClient{installs: &installs})
 	dir := driversDirWith(t, "acme-nic")
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", dir, 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", dir, 0, true, registryImageURL)
 	if pf.blocking() {
 		t.Errorf("pre-loading blocked the update: %+v", pf)
 	}
@@ -652,7 +694,7 @@ func TestWarnDriverAddons_DriversDirMissingAnInstalledAddonBlocks(t *testing.T) 
 	conn := connWith(fakeDriverClient{}, "acme-nic", "acme-npu")
 	dir := driversDirWith(t, "acme-nic")
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", dir, 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", dir, 0, true, registryImageURL)
 	if !pf.blocking() || len(pf.unstaged) != 1 {
 		t.Fatalf("unstaged = %+v, want only acme-npu blocking", pf.unstaged)
 	}
@@ -668,7 +710,7 @@ func TestWarnDriverAddons_DriversDirMissingAddonBundledByTargetDoesNotBlock(t *t
 	conn := connWith(fakeDriverClient{}, "acme-nic", "acme-npu")
 	dir := driversDirWith(t, "acme-nic")
 
-	if pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", dir, 0, true, deviceDownloadsImage); pf.blocking() {
+	if pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", dir, 0, true, registryImageURL); pf.blocking() {
 		t.Fatalf("unstaged = %+v, want the bundled add-on not blocking", pf.unstaged)
 	}
 }
@@ -682,7 +724,7 @@ func TestWarnDriverAddons_DriversDirStagingFailureBlocksOnce(t *testing.T) {
 	conn := connWith(fakeDriverClient{installFail: "signature verification failed"}, "acme-nic")
 	dir := driversDirWith(t, "acme-nic")
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", dir, 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", dir, 0, true, registryImageURL)
 	if !pf.blocking() || len(pf.unstaged) != 1 {
 		t.Fatalf("unstaged = %+v, want acme-nic blocking exactly once", pf.unstaged)
 	}
@@ -699,7 +741,7 @@ func TestWarnDriverAddons_DriversDirUnknownTargetStillBlocks(t *testing.T) {
 	conn := connWith(fakeDriverClient{installs: &installs}, "acme-nic")
 	dir := driversDirWith(t, "acme-nic")
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "", dir, 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "", dir, 0, true, registryImageURL)
 	if !pf.blocking() || len(pf.unstaged) != 1 {
 		t.Fatalf("unstaged = %+v, want the unverified acme-nic to block", pf.unstaged)
 	}
@@ -721,7 +763,7 @@ func TestWarnDriverAddons_DriversDirAmbiguousTargetStillBlocks(t *testing.T) {
 	conn := connWith(fakeDriverClient{}, "acme-nic")
 	dir := driversDirWith(t, "acme-nic")
 
-	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", dir, 0, true, deviceDownloadsImage)
+	pf := warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", dir, 0, true, registryImageURL)
 	if !pf.blocking() || len(pf.unstaged) != 1 || !strings.Contains(pf.unstaged[0].reason, "several kernels") {
 		t.Fatalf("unstaged = %+v, want an ambiguous-target blocker", pf.unstaged)
 	}
@@ -792,7 +834,7 @@ func TestWarnDriverAddons_DataAndBuiltinOutputOrder(t *testing.T) {
 	conn := connWithBuiltin(fakeDriverClient{}, "intel-be202", true,
 		&agentpbv2.InstalledDriver{Name: "acme-nic", KernelVersion: "6.18.33-v8-16k"})
 	out := captureStderr(t, func() {
-		warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+		warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	})
 	want := []string{
 		"\u26a0 1 driver add-on installed: acme-nic.",
@@ -809,7 +851,7 @@ func TestWarnDriverAddons_DataAndBuiltinOutputOrder(t *testing.T) {
 func preflightLines(t *testing.T, conn *grpcclient.AgentConnection) []string {
 	t.Helper()
 	out := captureStderr(t, func() {
-		warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, deviceDownloadsImage)
+		warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
 	})
 	return strings.Split(strings.TrimRight(out, "\n"), "\n")
 }
@@ -889,3 +931,8 @@ func TestWarnDriverAddons_DataOnlyOutputUnchanged(t *testing.T) {
 		})
 	}
 }
+
+const (
+	registryImageURL = gcsBaseURL + "/os/rpi5/0.20.0/image.wendy"
+	localImageURL    = "http://192.168.1.5:8123/image.wendy"
+)
