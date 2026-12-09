@@ -41,13 +41,17 @@ const liteBuildDeviceType = "esp32"
 // ROM download mode: the Wendy Lite build with the S31 chip given.
 const liteBuildS31Value = "wlite_build_esp32s31"
 
-// Published firmware is available by default alongside the source configurator.
+// liteCatalogInstallEnv brings back the installs of the published Wendy
+// Lite firmware: the ESP32 targets of the install picker (then a board
+// model), a detected ESP32-S31 leading to them, and the reinstall offer of
+// wendy run. Without it, all of them build Wendy Lite (runLiteBuild).
+// Deliberately undocumented.
 const liteCatalogInstallEnv = "WENDY_LITE_CATALOG_INSTALL"
 
 // liteCatalogInstallEnabled reports whether liteCatalogInstallEnv is true.
 func liteCatalogInstallEnabled() bool {
 	enabled, err := strconv.ParseBool(os.Getenv(liteCatalogInstallEnv))
-	return err != nil || enabled
+	return err == nil && enabled
 }
 
 // litePickerItems returns the Microcontrollers entries of the install
@@ -244,8 +248,8 @@ func liteBuildPickerItem() tui.PickerItem {
 		Name:        "ESP32 platform",
 		Description: "Build Wendy Lite for your board and flash it",
 		Section:     "Wendy Lite",
-		// Published chip targets come first when available.
-		SortKey: "1_lite_zz_build",
+		// Before the "1_lite_<target>" entries: first in its tab.
+		SortKey: "1_lite_0_build",
 		Value:   liteBuildValue,
 	}
 }

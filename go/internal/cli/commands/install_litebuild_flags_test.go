@@ -174,7 +174,7 @@ func TestLiteBuildGiven(t *testing.T) {
 }
 
 func TestLiteCatalogInstallEnabled(t *testing.T) {
-	for value, want := range map[string]bool{"": true, "1": true, "true": true, "0": false, "nope": true} {
+	for value, want := range map[string]bool{"": false, "1": true, "true": true, "0": false, "nope": false} {
 		t.Setenv(liteCatalogInstallEnv, value)
 		if got := liteCatalogInstallEnabled(); got != want {
 			t.Errorf("%s=%q: %v, want %v", liteCatalogInstallEnv, value, got, want)
@@ -199,13 +199,13 @@ func stubLiteCatalog(t *testing.T) *int {
 
 func TestLitePickerItems(t *testing.T) {
 	fetches := stubLiteCatalog(t)
-	t.Setenv(liteCatalogInstallEnv, "0")
+	t.Setenv(liteCatalogInstallEnv, "")
 	items, boards := litePickerItems(context.Background(), false)
 	if len(items) != 1 || items[0].Value != liteBuildValue || len(boards) != 0 || *fetches != 0 {
 		t.Fatalf("catalog off: items %+v, boards %+v, %d fetches; want only the ESP32 platform entry and no fetch", items, boards, *fetches)
 	}
 
-	t.Setenv(liteCatalogInstallEnv, "")
+	t.Setenv(liteCatalogInstallEnv, "1")
 	items, boards = litePickerItems(context.Background(), false)
 	var values []any
 	for _, item := range items {
@@ -259,7 +259,7 @@ func TestLiteBuildVersionHint(t *testing.T) {
 	for _, tc := range []struct{ hint, want string }{
 		{"", "Wendy Lite 0.15.0 needs a newer version of the CLI. Update the CLI or specify a Wendy Lite version with --version"},
 		{liteRunBuildVersionHint, "Wendy Lite 0.15.0 needs a newer version of the CLI. Update the CLI or install a Wendy Lite version with 'wendy install --device-type esp32 --version <version>'"},
-		{liteSimulatorVersionHint("sim", "wendy-lite-native"), "Wendy Lite 0.15.0 needs a newer version of the CLI. Update the CLI or specify a Wendy Lite version: wendy vm create sim --profile wendy-lite-native --from-source --version <version>"},
+		{liteSimulatorVersionHint("sim", "wendy-lite-native"), "Wendy Lite 0.15.0 needs a newer version of the CLI. Update the CLI or specify a Wendy Lite version: wendy vm create sim --profile wendy-lite-native --version <version>"},
 	} {
 		err := liteBuildOptions{versionHint: tc.hint}.withVersionHint(newer)
 		if err.Error() != tc.want {
@@ -281,7 +281,7 @@ func TestLiteBuildVersionHint(t *testing.T) {
 	for _, tc := range []struct{ hint, want string }{
 		{"", "Wendy Lite 0.15.0 is not compatible with this version of the CLI. Verify that the CLI is up-to-date or specify a Wendy Lite version with --version"},
 		{liteRunBuildVersionHint, "Wendy Lite 0.15.0 is not compatible with this version of the CLI. Verify that the CLI is up-to-date or install a Wendy Lite version with 'wendy install --device-type esp32 --version <version>'"},
-		{liteSimulatorVersionHint("sim", "wendy-lite-native"), "Wendy Lite 0.15.0 is not compatible with this version of the CLI. Verify that the CLI is up-to-date or specify a Wendy Lite version: wendy vm create sim --profile wendy-lite-native --from-source --version <version>"},
+		{liteSimulatorVersionHint("sim", "wendy-lite-native"), "Wendy Lite 0.15.0 is not compatible with this version of the CLI. Verify that the CLI is up-to-date or specify a Wendy Lite version: wendy vm create sim --profile wendy-lite-native --version <version>"},
 	} {
 		err := liteBuildOptions{versionHint: tc.hint}.withVersionHint(rejected)
 		if err.Error() != tc.want {

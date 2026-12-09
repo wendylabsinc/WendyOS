@@ -41,13 +41,13 @@ func newVMCmd() *cobra.Command {
 func newVMCreateCmd() *cobra.Command {
 	var image, version, profile, arch string
 	var diskGiB, prNumber int
-	var nightly, fromSource bool
+	var nightly bool
 
 	cmd := &cobra.Command{
 		Use:   "create [name]",
 		Short: "Create a VM, downloading the WendyOS image if needed",
 		Long: "Create a VM, downloading the WendyOS image if needed. The wendy-lite and " +
-			"wendy-lite-native profiles download ESP32-C6 firmware by default. Use --from-source to build locally, " +
+			"wendy-lite-native profiles build Wendy Lite for ESP32-C6 on this computer instead, " +
 			"as wendy install --device-type esp32 does.\n\n" +
 			"In an interactive terminal, prompts for the VM name and simulator profile " +
 			"when omitted. Pass a name and --profile to skip the prompts. " +
@@ -58,9 +58,6 @@ func newVMCreateCmd() *cobra.Command {
 			name, selectedProfile, err := resolveVMCreateInputs(args, profile, cmd.Flags().Changed("profile"))
 			if err != nil {
 				return err
-			}
-			if fromSource && !vm.IsLiteProfile(selectedProfile) {
-				return fmt.Errorf("--from-source requires a Wendy Lite profile")
 			}
 			if vm.IsLiteProfile(selectedProfile) {
 				if cmd.Flags().Changed("arch") {
@@ -79,7 +76,7 @@ func newVMCreateCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				info, err := createLiteSimulator(cmd.Context(), store, wendymcp.SimulatorCreateOptions{Name: name, Profile: selectedProfile, Image: image, Version: version, Nightly: nightly, FromSource: fromSource})
+				info, err := createLiteSimulator(cmd.Context(), store, wendymcp.SimulatorCreateOptions{Name: name, Profile: selectedProfile, Image: image, Version: version, Nightly: nightly})
 				if err == nil {
 					fmt.Fprintf(cmd.OutOrStdout(), "Created Wendy Lite simulator %q. Connect with --device %s.\n", name, info.Device)
 				}
@@ -91,10 +88,9 @@ func newVMCreateCmd() *cobra.Command {
 			return attachSimulatorProfile(name, selectedProfile)
 		},
 	}
-	cmd.Flags().BoolVar(&fromSource, "from-source", false, "Build Wendy Lite firmware locally with the configurator")
 	cmd.Flags().StringVar(&image, "image", "", "Local WendyOS disk image or merged ESP32-C6 firmware for wendy-lite or wendy-lite-native")
-	cmd.Flags().StringVar(&version, "version", "", "Version to download, or Wendy Lite ref with --from-source (default: latest release)")
-	cmd.Flags().BoolVar(&nightly, "nightly", false, "Use nightly/prerelease builds")
+	cmd.Flags().StringVar(&version, "version", "", "WendyOS version to download, or Wendy Lite version, branch or commit to build (default: latest release)")
+	cmd.Flags().BoolVar(&nightly, "nightly", false, "Use nightly/prerelease builds (Wendy Lite: build the nightly tag)")
 	cmd.Flags().IntVar(&prNumber, "pr", 0, "Create from a pull request's build, so a change can be tried before it merges")
 	cmd.Flags().IntVar(&diskGiB, "disk", 16, "Disk size in GiB (the image is grown to this size)")
 	cmd.Flags().StringVar(&arch, "arch", "", "Guest architecture: arm64 or amd64 (default: this computer's default; a local --image is treated as arm64)")

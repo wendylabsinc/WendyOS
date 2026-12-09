@@ -53,11 +53,11 @@ func prepareLiteFlash(name string, data []byte) ([]byte, error) {
 	return img.Bytes(), nil
 }
 
-// createLiteSimulator uses published firmware unless a source build or local image is requested.
+// createLiteSimulator creates a stopped Wendy Lite simulator. Without
+// opts.Image, it builds Wendy Lite from source for the simulator profile, as
+// wendy install builds it for a board (buildLiteFirmware): the latest
+// release, the nightly tag with opts.Nightly, or opts.Version.
 func createLiteSimulator(ctx context.Context, store *vm.Store, opts wendymcp.SimulatorCreateOptions) (*wendymcp.SimulatorInfo, error) {
-	if opts.Image != "" && opts.FromSource {
-		return nil, fmt.Errorf("image and from-source cannot be combined")
-	}
 	if opts.Image != "" && opts.Version != "" {
 		return nil, fmt.Errorf("image and version cannot be combined")
 	}
@@ -77,7 +77,7 @@ func createLiteSimulator(ctx context.Context, store *vm.Store, opts wendymcp.Sim
 	}
 	var data []byte
 	version, source := "", "local"
-	if opts.FromSource {
+	if opts.Image == "" {
 		// The build output goes to stderr: stdout is the JSON-RPC channel of
 		// the MCP server and the desktop app.
 		fw, err := buildLiteFirmwareFn(ctx, liteBuildOptions{
@@ -91,13 +91,6 @@ func createLiteSimulator(ctx context.Context, store *vm.Store, opts wendymcp.Sim
 			return nil, err
 		}
 		data, version, source = fw.img.Bytes(), fw.src.Version, "build"
-	} else if opts.Image == "" {
-		var err error
-		data, version, err = publishedLiteSimulatorFirmware(ctx, profile, opts.Version, opts.Nightly)
-		if err != nil {
-			return nil, err
-		}
-		source = "release"
 	} else {
 		var err error
 		if data, err = readLiteFirmwareFile(ctx, opts.Image); err != nil {
@@ -125,81 +118,6 @@ func createLiteSimulator(ctx context.Context, store *vm.Store, opts wendymcp.Sim
 	return readMCPSimulator(store, opts.Name)
 }
 
-func publishedLiteSimulatorFirmware(ctx context.Context, profile, version string, nightly bool) ([]byte, string, error) {
-	info, err := publishedLiteSimulatorImage(ctx, profile, version, nightly)
-	if err != nil {
-		return nil, "", err
-	}
-
-	dir, err := os.MkdirTemp("", "wendy-lite-simulator-")
-	if err != nil {
-		return nil, "", err
-	}
-	defer os.RemoveAll(dir)
-	path, err := downloadLiteSimulatorImage(ctx, dir, info)
-	if err != nil {
-		return nil, "", err
-	}
-	if err := verifyMCPSimulatorImage(ctx, path, info.Checksum); err != nil {
-		return nil, "", err
-	}
-	data, err := readLiteFirmwareFile(ctx, path)
-	return data, info.Version, err
-}
-
-func publishedLiteSimulatorImage(ctx context.Context, profile, version string, nightly bool) (*imageInfo, error) {
-	manifest, err := fetchMainManifestContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	// The maintained C6 WASM release is the 8 MiB Wendy Net build.
-	ids := []string{"esp32c6_net"}
-	if profile == vm.ProfileWendyLiteNative {
-		ids = []string{"esp32c6_native"}
-	} else if version != "" {
-		// Older explicitly requested WASM releases used the original catalog ID.
-		ids = append(ids, "esp32c6")
-	}
-	for _, id := range ids {
-		entry, ok := manifest.Firmware[id]
-		if !ok {
-			continue
-		}
-		selected := version
-		if selected == "" {
-			selected = entry.Latest
-			if nightly {
-				selected = entry.LatestNightly
-			}
-			if selected == "" {
-				return nil, fmt.Errorf("no published firmware in the selected channel for %s; use --from-source to build this channel", id)
-			}
-		}
-		fm, err := fetchFirmwareManifestContext(ctx, entry.ManifestPath)
-		if err != nil {
-			return nil, err
-		}
-		if (fm.FirmwareID != "" && fm.FirmwareID != id) || (fm.FirmwareID == "" && fm.ChipID != "" && fm.ChipID != id) {
-			return nil, fmt.Errorf("firmware manifest does not describe %s", id)
-		}
-		if _, ok := fm.Versions[selected]; ok {
-			return getFirmwareInfo(fm, selected)
-		}
-	}
-	return nil, fmt.Errorf("no published firmware for %s matching the requested version %q; use --from-source or supply a merged --image", profile, version)
-}
-
-func downloadLiteSimulatorImage(ctx context.Context, dir string, info *imageInfo) (string, error) {
-	if info.ImageSize < 0 || info.ImageSize > maxLiteFirmwareBytes {
-		return "", fmt.Errorf("Lite firmware manifest size must be at most 16 MiB")
-	}
-	limit := int64(maxLiteFirmwareBytes)
-	if info.ImageSize > 0 {
-		limit = info.ImageSize
-	}
-	return downloadMCPSimulatorImageWithLimit(ctx, dir, info.DownloadURL, limit)
-}
-
 // readLiteFirmwareFile reads a local merged firmware image, up to one byte
 // more than prepareLiteFlash accepts.
 func readLiteFirmwareFile(ctx context.Context, path string) ([]byte, error) {
@@ -221,7 +139,7 @@ func readLiteFirmwareFile(ctx context.Context, path string) ([]byte, error) {
 // liteSimulatorVersionHint is the hint of a Wendy Lite version that cannot
 // be built, for the simulator name of the profile.
 func liteSimulatorVersionHint(name, profile string) string {
-	return fmt.Sprintf("Specify a Wendy Lite version: wendy vm create %s --profile %s --from-source --version <version>", name, profile)
+	return fmt.Sprintf("Specify a Wendy Lite version: wendy vm create %s --profile %s --version <version>", name, profile)
 }
 
 // liteSimulatorGiven returns the configurator values of a simulator profile:
