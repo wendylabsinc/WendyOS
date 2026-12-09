@@ -115,6 +115,9 @@ type liteBuildOptions struct {
 	simulator string
 	// out receives the build output; nil is stdout.
 	out io.Writer
+	// beforeBuild gathers provisioning after the configurator questions.
+	// Its result requests an enrollment capability check on the built firmware.
+	beforeBuild func(defaults []string) (enroll bool, err error)
 }
 
 // output returns the writer of the build output.
@@ -258,7 +261,7 @@ func liteBuildPickerItem() tui.PickerItem {
 var (
 	runLiteBuildFn = runLiteBuild
 
-	// buildLiteFirmwareFn builds the firmware of a Wendy Lite simulator.
+	// buildLiteFirmwareFn builds firmware for a board or simulator.
 	buildLiteFirmwareFn = buildLiteFirmware
 
 	// fetchLiteCatalog returns the boards with published firmware and their
@@ -311,8 +314,8 @@ var (
 	}
 )
 
-// runLiteBuild builds the firmware, resolves provisioning against the capabilities
-// of that build, and flashes the board. Wi-Fi credentials stay out of the build cache.
+// runLiteBuild collects the first-boot settings before the toolchain install
+// and firmware build. The Wi-Fi credentials stay in memory until flashing.
 func runLiteBuild(ctx context.Context, o liteBuildOptions) error {
 	interactive := isInteractiveTerminal()
 	// In a terminal, JSON is on only with an explicit --json (see
@@ -322,26 +325,32 @@ func runLiteBuild(ctx context.Context, o liteBuildOptions) error {
 		return usageErrorf("the Wendy Lite build does not support --json")
 	}
 
+	var prov *liteProvisioning
+	var payload []byte
+	o.beforeBuild = func(defaults []string) (bool, error) {
+		preOpts := o.preOpts
+		if liteDefaultsDisableEnrollment(defaults) {
+			switch preOpts.mode {
+			case preEnrollForced, preEnrollChosen:
+				return false, errLiteBuildCannotEnroll
+			case preEnrollAuto:
+				preOpts.mode = preEnrollSkip
+			}
+		}
+		var err error
+		prov, err = resolveLiteProvisioning(ctx, o.wifi, o.deviceName, preOpts)
+		if err != nil {
+			return false, err
+		}
+		payload, err = wendyConfPayload(prov.conf)
+		if err != nil {
+			return false, fmt.Errorf("serializing device config: %w", err)
+		}
+		return prov.auth != nil, nil
+	}
 	fw, err := buildLiteFirmwareFn(ctx, o)
 	if err != nil {
 		return err
-	}
-	preOpts := o.preOpts
-	if !fw.cloudEnrollment {
-		switch preOpts.mode {
-		case preEnrollForced, preEnrollChosen:
-			return fmt.Errorf("this Wendy Lite build cannot enroll in Wendy Cloud; choose a build with PKI, Cloud and Wi-Fi enabled or install with --pre-enroll=false")
-		case preEnrollAuto:
-			preOpts.mode = preEnrollSkip
-		}
-	}
-	prov, err := resolveLiteProvisioning(ctx, o.wifi, o.deviceName, preOpts)
-	if err != nil {
-		return err
-	}
-	payload, err := wendyConfPayload(prov.conf)
-	if err != nil {
-		return fmt.Errorf("serializing device config: %w", err)
 	}
 	if err := fw.img.SetPartition("wendy_conf", payload); err != nil {
 		return fmt.Errorf("writing config to firmware image: %w", err)
@@ -365,21 +374,39 @@ func runLiteBuild(ctx context.Context, o liteBuildOptions) error {
 // liteFirmware is a Wendy Lite build: the merged flash image, without the
 // wendy_conf partition, and the ESP-NOW companion of the board.
 type liteFirmware struct {
-	img             *EspFlashImage
-	chip            chipModel
-	src             litebuild.Source
-	cloudEnrollment bool
+	img  *EspFlashImage
+	chip chipModel
+	src  litebuild.Source
 	// companion is the firmware of the board's radio chip, which the device
 	// installs; nil when the board has none.
 	companion *liteCompanionDownload
 }
 
-// liteBuildCanEnroll mirrors the capability reported by Wendy Lite firmware.
+var errLiteBuildCannotEnroll = errors.New("this Wendy Lite build cannot enroll in Wendy Cloud; choose a build with PKI, Cloud and Wi-Fi enabled or install with --pre-enroll=false")
+
+// liteDefaultsDisableEnrollment checks the configurator's explicit choices.
+// Omitted options inherit Kconfig defaults. Check the compiled settings when
+// enrollment was requested, since dependencies can affect the effective values.
+func liteDefaultsDisableEnrollment(defaults []string) bool {
+	for _, key := range []string{"CONFIG_WENDY_PKI", "CONFIG_WENDY_CLOUD", "CONFIG_WENDY_WIFI_ENABLED"} {
+		for _, line := range slices.Backward(defaults) {
+			if line == key+"=n" || line == "# "+key+" is not set" {
+				return true
+			}
+			if strings.HasPrefix(line, key+"=") {
+				break
+			}
+		}
+	}
+	return false
+}
+
+// checkLiteBuildEnrollment mirrors the capability reported by Wendy Lite firmware.
 // ESP-IDF writes the effective Kconfig values after applying all defaults.
-func liteBuildCanEnroll(buildDir string) (bool, error) {
+func checkLiteBuildEnrollment(buildDir string) error {
 	data, err := os.ReadFile(filepath.Join(buildDir, "config", "sdkconfig.json"))
 	if err != nil {
-		return false, err
+		return fmt.Errorf("reading built firmware enrollment capabilities: %w", err)
 	}
 	var options struct {
 		PKI   bool `json:"WENDY_PKI"`
@@ -387,12 +414,15 @@ func liteBuildCanEnroll(buildDir string) (bool, error) {
 		WiFi  bool `json:"WENDY_WIFI_ENABLED"`
 	}
 	if err := json.Unmarshal(data, &options); err != nil {
-		return false, err
+		return fmt.Errorf("reading built firmware enrollment capabilities: %w", err)
 	}
-	return options.PKI && options.Cloud && options.WiFi, nil
+	if !options.PKI || !options.Cloud || !options.WiFi {
+		return errLiteBuildCannotEnroll
+	}
+	return nil
 }
 
-// buildLiteFirmware returns the merged image and releases the build cache before provisioning.
+// buildLiteFirmware returns the merged image and releases the build cache before flashing.
 func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (*liteFirmware, error) {
 	out := o.output()
 	interactive := isInteractiveTerminal()
@@ -500,6 +530,14 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (*liteFirmware, 
 		return nil, err
 	}
 
+	enroll := false
+	if o.beforeBuild != nil {
+		enroll, err = o.beforeBuild(result.Solution.Sdkconfig)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	fmt.Fprintln(out)
 	if err := espidftoolchain.EnsureIDFTo(ctx, build.eimVersion, out); err != nil {
 		return nil, err
@@ -529,6 +567,11 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (*liteFirmware, 
 	if err := runLiteBuildCommand(ctx, out, dir, build.eimVersion, "idf.py", build.idfArgs("build")...); err != nil {
 		return nil, fmt.Errorf("idf.py build: %w", err)
 	}
+	if enroll {
+		if err := checkLiteBuildEnrollment(filepath.Join(dir, "build")); err != nil {
+			return nil, err
+		}
+	}
 	if err := runLiteBuildCommand(ctx, out, dir, build.eimVersion, "idf.py", build.idfArgs("merge-bin")...); err != nil {
 		return nil, fmt.Errorf("idf.py merge-bin: %w", err)
 	}
@@ -538,12 +581,6 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (*liteFirmware, 
 		return nil, fmt.Errorf("loading the merged image: %w", err)
 	}
 	fw := &liteFirmware{img: img, chip: chip, src: src}
-	if o.simulator == "" && o.preOpts.mode != preEnrollSkip {
-		fw.cloudEnrollment, err = liteBuildCanEnroll(filepath.Join(dir, "build"))
-		if err != nil {
-			return nil, fmt.Errorf("reading built firmware enrollment capabilities: %w", err)
-		}
-	}
 	if build.companionIDF != "" {
 		// After the main build: it fetches the ESP-Hosted sources that the
 		// companion build uses.
@@ -552,7 +589,6 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (*liteFirmware, 
 			return nil, err
 		}
 	}
-	// Returning releases the cache lock before the caller provisions or flashes.
 	return fw, nil
 }
 

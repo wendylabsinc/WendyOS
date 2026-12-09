@@ -5,10 +5,12 @@ package commands
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/litebuild"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 )
 
@@ -569,21 +572,116 @@ func TestLiteBuildEnrollmentCapabilities(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "config", "sdkconfig.json"), []byte(tc.config), 0600); err != nil {
 			t.Fatal(err)
 		}
-		got, err := liteBuildCanEnroll(dir)
-		if err != nil || got != tc.want {
-			t.Fatalf("capability for %s: %v, %v", tc.config, got, err)
+		err := checkLiteBuildEnrollment(dir)
+		if (tc.want && err != nil) || (!tc.want && !errors.Is(err, errLiteBuildCannotEnroll)) {
+			t.Fatalf("capability for %s: got %v, want enrollment supported = %v", tc.config, err, tc.want)
 		}
 	}
 }
 
-func TestLiteBuildRefusesUnsupportedEnrollmentBeforeProvisioning(t *testing.T) {
+func TestLiteBuildProvisioningBeforeCompilation(t *testing.T) {
+	stubSessionTerminals(t, true, true, nil)
+	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
+	t.Setenv("WENDY_SECRET_STORE", "file")
+	auth := oidcEnrollmentAuth(t)
+	auth.CloudGRPC = "prod.example.com:443"
+	if err := config.Save(&config.Config{Auth: []config.AuthConfig{*auth}}); err != nil {
+		t.Fatal(err)
+	}
+	stubOrgDeviceNames(t, nil, nil)
 	previous := buildLiteFirmwareFn
 	t.Cleanup(func() { buildLiteFirmwareFn = previous })
-	buildLiteFirmwareFn = func(context.Context, liteBuildOptions) (*liteFirmware, error) { return &liteFirmware{}, nil }
-	for _, mode := range []preEnrollMode{preEnrollForced, preEnrollChosen} {
-		err := runLiteBuild(context.Background(), liteBuildOptions{preOpts: preEnrollOptions{mode: mode}})
-		if err == nil || !strings.Contains(err.Error(), "cannot enroll") {
-			t.Fatalf("mode %v: %v", mode, err)
-		}
+	stop := errors.New("stop at start of compilation")
+	for _, tc := range []struct {
+		name         string
+		defaults     []string
+		mode         preEnrollMode
+		accessChoice string
+		wantEnroll   bool
+		wantErr      error
+	}{
+		{name: "forced with inherited defaults", mode: preEnrollForced, wantEnroll: true},
+		{name: "last Cloud setting wins", defaults: []string{"CONFIG_WENDY_CLOUD=n", "CONFIG_WENDY_CLOUD=y", "CONFIG_WENDY_CLOUD_TUNNEL=n"}, mode: preEnrollForced, wantEnroll: true},
+		{name: "skip", mode: preEnrollSkip},
+		{name: "choose Cloud", mode: preEnrollAuto, accessChoice: accessCloud, wantEnroll: true},
+		{name: "choose open", mode: preEnrollAuto, accessChoice: accessOpen},
+		{name: "Wi-Fi disabled", defaults: []string{"CONFIG_WENDY_WIFI_ENABLED=n"}, mode: preEnrollForced, wantErr: errLiteBuildCannotEnroll},
+		{name: "PKI disabled", defaults: []string{"# CONFIG_WENDY_PKI is not set"}, mode: preEnrollChosen, wantErr: errLiteBuildCannotEnroll},
+		{name: "Cloud disabled", defaults: []string{"CONFIG_WENDY_CLOUD=y", "CONFIG_WENDY_CLOUD=n"}, mode: preEnrollAuto},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubEnrollPrompts(t)
+			asked := 0
+			if tc.accessChoice != "" {
+				promptInstallAccess = func(bool) (string, error) {
+					asked++
+					return tc.accessChoice, nil
+				}
+			}
+			buildLiteFirmwareFn = func(_ context.Context, o liteBuildOptions) (*liteFirmware, error) {
+				if o.beforeBuild == nil {
+					t.Fatal("install did not request provisioning before the build")
+				}
+				enroll, err := o.beforeBuild(tc.defaults)
+				if err != nil {
+					return nil, err
+				}
+				if enroll != tc.wantEnroll {
+					t.Fatalf("compiled enrollment check requested = %v, want %v", enroll, tc.wantEnroll)
+				}
+				return nil, stop
+			}
+			err := runLiteBuild(t.Context(), liteBuildOptions{
+				wifi:       wifiCLIOptions{NoWifi: true},
+				deviceName: "test-board",
+				preOpts:    preEnrollOptions{mode: tc.mode},
+			})
+			if tc.accessChoice != "" && asked != 1 {
+				t.Fatalf("access picker called %d times, want once", asked)
+			}
+			want := tc.wantErr
+			if want == nil {
+				want = stop
+			}
+			if !errors.Is(err, want) {
+				t.Fatalf("got %v, want %v", err, want)
+			}
+		})
+	}
+}
+
+// An invalid provisioning answer must stop a real install before EIM starts
+// setting up ESP-IDF. Seed the build cache so the test works offline.
+func TestLiteInstallStopsBeforeToolchain(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test EIM executable is a shell script")
+	}
+	url, commits := liteTestRepo(t)
+	setLiteBuildRoot(t)
+	dir, _, release, err := openLiteBuildFolder(t.Context(), io.Discard, url, false, commits.release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if err := os.WriteFile(litebuild.MasterConfPath(dir), []byte(liteBuildStepsConf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	eim := filepath.Join(bin, "eim")
+	if err := os.WriteFile(eim, []byte("#!/bin/sh\n[ \"$1\" = --version ]\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	stubSessionTerminals(t, false, false, nil)
+	err = runLiteBuild(t.Context(), liteBuildOptions{
+		version:    commits.release,
+		attrs:      map[string]string{"board": "seeed_xiao", "app_type": "native"},
+		wifi:       wifiCLIOptions{NoWifi: true},
+		preOpts:    preEnrollOptions{mode: preEnrollSkip},
+		deviceName: "invalid name",
+		out:        io.Discard,
+	})
+	if err == nil || !strings.Contains(err.Error(), "--device-name") {
+		t.Fatalf("got %v, want a device-name error before toolchain setup", err)
 	}
 }
