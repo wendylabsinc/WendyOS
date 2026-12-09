@@ -142,10 +142,8 @@ func (s *Service) RemoveTrustedKey(ctx context.Context, req *agentpbv2.RemoveTru
 	if err != nil {
 		return nil, keyError(err)
 	}
+	// The authorizer ends the removed key's open streams.
 	s.audit("key removed", actor, removed.Fingerprint())
-	// The role table runs when a call or stream opens; the restart ends the
-	// removed key's open shells, execs, attaches and log streams.
-	s.restart()
 	return &agentpbv2.RemoveTrustedKeyResponse{}, nil
 }
 

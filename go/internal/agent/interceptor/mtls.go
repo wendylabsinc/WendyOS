@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"strings"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"go.uber.org/zap"
@@ -240,6 +241,34 @@ func StreamMTLSInterceptor(logger *zap.Logger, expected certs.Scope, mode OrgMod
 		if err := CheckMTLS(ss.Context(), logger, expected, mode); err != nil {
 			return err
 		}
-		return handler(srv, ss)
+		// The handshake checked the chain once; end the stream when it expires.
+		expiry := chainExpiry(ss.Context())
+		return runUntilAccessEnds(srv, ss, ss.Context(), handler, func(done <-chan struct{}) error {
+			t := time.NewTimer(time.Until(expiry))
+			defer t.Stop()
+			select {
+			case <-done:
+				return nil
+			case <-t.C:
+				return errCertificateExpired
+			}
+		})
 	}
+}
+
+var errCertificateExpired = status.Error(codes.PermissionDenied,
+	"your certificate expired while this stream was open; sign in again and reconnect")
+
+// chainExpiry is the earliest NotAfter of the peer's certificates. CheckMTLS
+// has already required at least one.
+func chainExpiry(ctx context.Context) time.Time {
+	p, _ := peer.FromContext(ctx)
+	tlsInfo, _ := p.AuthInfo.(credentials.TLSInfo)
+	expiry := tlsInfo.State.PeerCertificates[0].NotAfter
+	for _, c := range tlsInfo.State.PeerCertificates[1:] {
+		if c.NotAfter.Before(expiry) {
+			expiry = c.NotAfter
+		}
+	}
+	return expiry
 }

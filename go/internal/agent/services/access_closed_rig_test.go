@@ -10,7 +10,6 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
 	"github.com/wendylabsinc/wendy/go/internal/agent/mtls"
-	"github.com/wendylabsinc/wendy/go/internal/agent/services/access"
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -104,22 +103,4 @@ func TestClosedTrustedKeyPassesHandlerIdentityChecks(t *testing.T) {
 	viewer := agentpb.NewWendyContainerServiceClient(r.conn(t, r.trust(t, trustedkeys.RoleViewer)))
 	_, err := viewer.QueryChunks(ctx, &agentpb.QueryChunksRequest{})
 	wantCode(t, "viewer QueryChunks", err, codes.PermissionDenied)
-}
-
-// Removing a key restarts the agent, which ends that key's open streams: the
-// role table only runs when a call or stream opens.
-func TestRemovingAKeyEndsItsOpenStreams(t *testing.T) {
-	r := newClosedRig(t)
-	restarts := 0
-	agentpbv2.RegisterWendyAccessServiceServer(r.srv, access.NewService(zap.NewNop(), r.keys, func() bool { return false }, func() { restarts++ }))
-	r.start()
-	r.trust(t, trustedkeys.RoleOperator)
-	victim := r.keys.List()[1].Fingerprint()
-	owner := agentpbv2.NewWendyAccessServiceClient(r.conn(t, r.owner))
-	if _, err := owner.RemoveTrustedKey(context.Background(), &agentpbv2.RemoveTrustedKeyRequest{Fingerprint: victim}); err != nil {
-		t.Fatal(err)
-	}
-	if restarts != 1 {
-		t.Fatalf("restarts = %d after removing a key, want 1", restarts)
-	}
 }

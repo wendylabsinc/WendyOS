@@ -125,6 +125,8 @@ type Store struct {
 	path string
 	mu   sync.RWMutex
 	file *fileFormat // nil: Open
+	// changed is closed and replaced at each change of the file.
+	changed chan struct{}
 }
 
 // Fingerprint returns "sha256:<hex>" of a SubjectPublicKeyInfo DER.
@@ -288,6 +290,25 @@ func (s *Store) Lookup(spki []byte) (Role, string) {
 	return RoleNone, fp
 }
 
+// Changed returns a channel that is closed at the next change of the access
+// setting, so open streams can check their caller again.
+func (s *Store) Changed() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.changed == nil {
+		s.changed = make(chan struct{})
+	}
+	return s.changed
+}
+
+// notify runs under the write lock after every change.
+func (s *Store) notify() {
+	if s.changed != nil {
+		close(s.changed)
+		s.changed = nil
+	}
+}
+
 // List returns a copy of the trusted keys.
 func (s *Store) List() []Entry {
 	s.mu.RLock()
@@ -361,6 +382,7 @@ func (s *Store) Reopen(actor string) error {
 		return fmt.Errorf("removing %s: %w", s.path, err)
 	}
 	s.file = nil
+	s.notify()
 	return nil
 }
 
@@ -453,6 +475,7 @@ func (s *Store) write(f *fileFormat) error {
 		return fmt.Errorf("writing trusted keys: %w", err)
 	}
 	s.file = f
+	s.notify()
 	return nil
 }
 
