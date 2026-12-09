@@ -80,7 +80,7 @@ card is present, with no download. It shows up under **Built-in** in
 | --- | --- |
 | `active` | The card is present and the driver is merged. |
 | `inactive` | The card is present but the driver is not running, for example because it failed to start. |
-| `no card` | The card is not present, so nothing is merged. |
+| `no card` | The card is not present, so nothing is merged. In JSON the value is `no_card`. |
 | `off` | You removed it. It stays off across reboots and OS updates. |
 | `overridden` | A copy installed to `/data` for the running kernel wins over it. |
 
@@ -145,9 +145,9 @@ slot. For a published release, the device also stages any rebuild still missing 
 has written the new slot, so updates from the MCP `os_update` tool or the macOS app keep
 their add-ons too; it reports an add-on it could not stage but does not stop the update.
 If you update to an image that does not include a built-in driver you are using, the
-update stages the published copy on `/data` for you, also when `wendy os update` serves
-the image to a device with no internet. If you update from a local file, the copy is not
-staged: run `wendy device drivers install <name>` afterwards.
+update stages the published copy on `/data` for you. When the device cannot download the
+image from the release registry (a local file, an image the CLI serves, or a mirror set
+with `--artifact-url`), the CLI stages the driver itself before the update starts.
 Back on an image with the driver built in, `list` shows the built-in one as
 `overridden`, and `install <name>` switches back to it.
 
