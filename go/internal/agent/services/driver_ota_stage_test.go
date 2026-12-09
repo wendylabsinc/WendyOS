@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,15 +56,26 @@ func (r *fakeRegistry) putJSON(t *testing.T, url string, v any) {
 // ships the given extensions, the way the publisher writes it.
 func (r *fakeRegistry) publish(t *testing.T, root, version string, exts ...registryExtension) {
 	t.Helper()
+	r.publishBundling(t, root, version, nil, exts...)
+}
+
+// publishBundling is publish for an image that bundles builtins; nil leaves the
+// field out, as releases from before bundling do.
+func (r *fakeRegistry) publishBundling(t *testing.T, root, version string, builtins []string, exts ...registryExtension) {
+	t.Helper()
 	devPath := root + "manifests/" + stageDeviceType + ".json"
 	r.putJSON(t, stageOrigin+"/"+root+"manifests/master.json", map[string]any{
 		"devices": map[string]any{stageDeviceType: map[string]any{"manifest_path": devPath}},
 	})
+	entry := map[string]any{
+		"ota_update_path": root + "images/" + version + "/os.wendy",
+		"extensions":      exts,
+	}
+	if builtins != nil {
+		entry["builtin_drivers"] = builtins
+	}
 	r.putJSON(t, stageOrigin+"/"+devPath, map[string]any{
-		"versions": map[string]any{version: map[string]any{
-			"ota_update_path": root + "images/" + version + "/os.wendy",
-			"extensions":      exts,
-		}},
+		"versions": map[string]any{version: entry},
 	})
 }
 
@@ -560,5 +572,305 @@ func TestStageForNewSlot_PruningWaitsForTheWholePass(t *testing.T) {
 	}
 	if _, err := os.Stat(svc.rawPath("", "nokernel")); err != nil {
 		t.Errorf("nokernel's rebuild was not staged: %v (report %q)", err, lines)
+	}
+}
+
+// activeBuiltin bundles name in the image and makes it the running driver of a
+// present card, as ListDrivers would report it active.
+func activeBuiltin(t *testing.T, svc *DriverService, name string) {
+	t.Helper()
+	writeBuiltin(t, svc, name, driverImage(t, "a"), "pci 8086:272b\n")
+	writePCI(t, svc, "0000:01:00.0", "0x8086", "0x272b")
+	if err := os.MkdirAll(filepath.Join(svc.privatePayloadDir, name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(svc.activeStateDir, name, "files"), "")
+	writeTestFile(t, filepath.Join(svc.bakedModulesDir, name+".conf"), "wendyos_hello\n")
+	svc.loadedModules = func() []string { return []string{"wendyos_hello"} }
+}
+
+// An image from before bundling would boot with no driver for the card.
+func TestStageForNewSlot_StagesInUseBuiltinWhenTargetLacksIt(t *testing.T) {
+	image := driverImage(t, "a")
+	svc, reg, _ := newStagingDriverService(t, testKernel)
+	activeBuiltin(t, svc, "wendyos-hello")
+	reg.publish(t, "", "0.23.0", helloRebuild("", "0.23.0", image))
+	reg.files[stageOrigin+"/images/0.23.0/wendyos-hello.raw"] = image
+
+	var lines []string
+	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+
+	if _, err := os.Stat(svc.rawPath(testKernel, "wendyos-hello")); err != nil {
+		t.Fatalf("the bundled driver's rebuild was not staged: %v (report %q)", err, lines)
+	}
+	if !strings.Contains(strings.Join(lines, "\n"), "staged driver add-on wendyos-hello") {
+		t.Errorf("report %q does not name the staged add-on", lines)
+	}
+}
+
+// In use means linked at boot (enabled, card present, not overridden): a copy
+// whose modules happen to be unloaded still drives the card after a reboot.
+func TestStageForNewSlot_StagesInactiveBuiltinWithCard(t *testing.T) {
+	image := driverImage(t, "a")
+	svc, reg, _ := newStagingDriverService(t, testKernel)
+	activeBuiltin(t, svc, "wendyos-hello")
+	svc.loadedModules = func() []string { return nil }
+	reg.publish(t, "", "0.23.0", helloRebuild("", "0.23.0", image))
+	reg.files[stageOrigin+"/images/0.23.0/wendyos-hello.raw"] = image
+
+	var lines []string
+	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+
+	if !hasFile(svc.rawPath(testKernel, "wendyos-hello")) {
+		t.Fatalf("an inactive bundled copy with its card was not staged (report %q)", lines)
+	}
+}
+
+func TestStageForNewSlot_SkipsBuiltinBundledByTarget(t *testing.T) {
+	image := driverImage(t, "a")
+	svc, reg, _ := newStagingDriverService(t, testKernel)
+	activeBuiltin(t, svc, "wendyos-hello")
+	reg.publishBundling(t, "", "0.23.0", []string{"wendyos-hello"}, helloRebuild("", "0.23.0", image))
+	rawURL := stageOrigin + "/images/0.23.0/wendyos-hello.raw"
+	reg.files[rawURL] = image
+
+	var lines []string
+	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+
+	if len(reg.fetched) == 0 {
+		t.Fatal("the release manifest was never read, so nothing says what the new image bundles")
+	}
+	if slices.Contains(reg.fetched, rawURL) || hasFile(svc.rawPath(testKernel, "wendyos-hello")) {
+		t.Errorf("fetched %q: staged a rebuild the new image already bundles", reg.fetched)
+	}
+	if len(lines) != 0 {
+		t.Errorf("report %q, want nothing: the new image brings its own copy", lines)
+	}
+}
+
+func TestStageForNewSlot_IgnoresBuiltinWithoutCard(t *testing.T) {
+	svc, reg, probes := newStagingDriverService(t, testKernel)
+	activeBuiltin(t, svc, "wendyos-hello")
+	if err := os.RemoveAll(svc.pciDevicesDir); err != nil {
+		t.Fatal(err)
+	}
+	reg.publish(t, "", "0.23.0", helloRebuild("", "0.23.0", driverImage(t, "a")))
+
+	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(string) {})
+
+	if *probes != 0 || len(reg.fetched) != 0 {
+		t.Errorf("probes=%d fetched=%q, want nothing: no card uses the bundled copy", *probes, reg.fetched)
+	}
+}
+
+func TestStageForNewSlot_IgnoresDisabledBuiltin(t *testing.T) {
+	svc, reg, probes := newStagingDriverService(t, testKernel)
+	activeBuiltin(t, svc, "wendyos-hello")
+	writeMarker(t, svc, "wendyos-hello")
+	reg.publish(t, "", "0.23.0", helloRebuild("", "0.23.0", driverImage(t, "a")))
+
+	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(string) {})
+
+	if *probes != 0 || len(reg.fetched) != 0 {
+		t.Errorf("probes=%d fetched=%q, want nothing: the operator removed the driver", *probes, reg.fetched)
+	}
+}
+
+// A /data copy is the operator's pick; staging the bundled one instead would
+// swap their version on the new slot.
+func TestStageForNewSlot_StagesDataCopyEvenWhenTargetBundlesIt(t *testing.T) {
+	image := driverImage(t, "a")
+	svc, reg, _ := newStagingDriverService(t, testKernel)
+	activeBuiltin(t, svc, "wendyos-hello")
+	installRunning(t, svc, "wendyos-hello", image)
+	reg.publishBundling(t, "", "0.23.0", []string{"wendyos-hello"}, helloRebuild("", "0.23.0", image))
+	reg.files[stageOrigin+"/images/0.23.0/wendyos-hello.raw"] = image
+
+	var lines []string
+	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+
+	if _, err := os.Stat(svc.rawPath(testKernel, "wendyos-hello")); err != nil {
+		t.Errorf("the /data copy's rebuild was not staged: %v (report %q)", err, lines)
+	}
+}
+
+// The operator removed the bundled driver while its rebuild downloaded: the
+// rebuild must not bring it back on the new slot.
+func TestStageForNewSlot_BuiltinDisabledMeanwhileIsNotStaged(t *testing.T) {
+	image := driverImage(t, "a")
+	svc, reg, _ := newStagingDriverService(t, testKernel)
+	activeBuiltin(t, svc, "wendyos-hello")
+	reg.publish(t, "", "0.23.0", helloRebuild("", "0.23.0", image))
+	rawURL := stageOrigin + "/images/0.23.0/wendyos-hello.raw"
+	reg.files[rawURL] = image
+	reg.onFetch = map[string]func(){rawURL: func() { writeMarker(t, svc, "wendyos-hello") }}
+
+	var lines []string
+	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+
+	if !slices.Contains(reg.fetched, rawURL) {
+		t.Fatalf("fetched %q: the rebuild download never started", reg.fetched)
+	}
+	if hasFile(svc.rawPath(testKernel, "wendyos-hello")) {
+		t.Errorf("a removed bundled driver was staged for the new slot (report %q)", lines)
+	}
+	if !strings.Contains(strings.Join(lines, "\n"), "bundled copy of driver \"wendyos-hello\" is disabled") {
+		t.Errorf("report %q does not say the bundled copy was disabled", lines)
+	}
+}
+
+// Kernel strings often survive a release, so a downgrade to an image without
+// the bundled copy can keep the running kernel and still lose the driver.
+func TestStageForNewSlot_StagesInUseBuiltinOnSameKernel(t *testing.T) {
+	image := driverImage(t, "a") // pins testKernel
+	svc, reg, _ := newStagingDriverService(t, testKernel)
+	svc.unameR = func() string { return testKernel }
+	activeBuiltin(t, svc, "wendyos-hello")
+	applied := argsApply(t, svc)
+	reg.publish(t, "", "0.19.0", helloRebuild("", "0.19.0", image))
+	reg.files[stageOrigin+"/images/0.19.0/wendyos-hello.raw"] = image
+
+	var lines []string
+	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.19.0/os.wendy", collect(&lines))
+
+	if _, err := os.Stat(svc.rawPath(testKernel, "wendyos-hello")); err != nil {
+		t.Fatalf("the bundled driver's rebuild was not staged: %v (report %q)", err, lines)
+	}
+	if !strings.Contains(strings.Join(lines, "\n"), "staged driver add-on wendyos-hello") {
+		t.Errorf("report %q does not name the staged add-on", lines)
+	}
+	if hasFile(applied) {
+		t.Error("staging ran an apply: the running system must stay on the bundled copy until the reboot")
+	}
+}
+
+// The probe mounts the inactive slot; when the new image bundles every copy in
+// use there is nothing to stage, so neither it nor its failure may surface.
+func TestStageForNewSlot_BundledByTargetSkipsTheSlotProbe(t *testing.T) {
+	svc, reg, _ := newStagingDriverService(t, testKernel)
+	probes := 0
+	svc.newSlotKernel = func(context.Context) (string, error) {
+		probes++
+		return "", errors.New("slot not mountable")
+	}
+	activeBuiltin(t, svc, "wendyos-hello")
+	reg.publishBundling(t, "", "0.23.0", []string{"wendyos-hello"}, helloRebuild("", "0.23.0", driverImage(t, "a")))
+
+	var lines []string
+	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+
+	if probes != 0 || len(lines) != 0 {
+		t.Errorf("probes=%d report=%q, want neither: the new image bundles the driver", probes, lines)
+	}
+}
+
+// A /data copy left in an old kernel's bucket makes the name an operator pick,
+// even while the bundled copy is the one running.
+func TestStageForNewSlot_StaleDataCopyBeatsInUseBuiltin(t *testing.T) {
+	image := driverImage(t, "a")
+	svc, reg, _ := newStagingDriverService(t, testKernel)
+	activeBuiltin(t, svc, "wendyos-hello")
+	stale := svc.rawPath("5.0.0-old", "wendyos-hello")
+	writeTestFile(t, stale, string(image))
+	reg.publishBundling(t, "", "0.23.0", []string{"wendyos-hello"}, helloRebuild("", "0.23.0", image))
+	rawURL := stageOrigin + "/images/0.23.0/wendyos-hello.raw"
+	reg.files[rawURL] = image
+
+	var lines []string
+	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+
+	if _, err := os.Stat(svc.rawPath(testKernel, "wendyos-hello")); err != nil {
+		t.Errorf("the /data copy's rebuild was not staged: %v (report %q)", err, lines)
+	}
+	n := 0
+	for _, u := range reg.fetched {
+		if u == rawURL {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("rebuild fetched %d times, want once (fetched %q)", n, reg.fetched)
+	}
+}
+
+// A copy left in an old kernel's bucket does not load on this kernel, so on a
+// same-kernel update the bundled copy in use still needs its rebuild.
+func TestStageForNewSlot_StaleDataCopyOnSameKernelKeepsInUseBuiltin(t *testing.T) {
+	image := driverImage(t, "a") // pins testKernel
+	svc, reg, _ := newStagingDriverService(t, testKernel)
+	svc.unameR = func() string { return testKernel }
+	activeBuiltin(t, svc, "wendyos-hello")
+	applied := argsApply(t, svc)
+	writeTestFile(t, svc.rawPath("5.0.0-old", "wendyos-hello"), string(image))
+	reg.publish(t, "", "0.19.0", helloRebuild("", "0.19.0", image))
+	reg.files[stageOrigin+"/images/0.19.0/wendyos-hello.raw"] = image
+
+	var lines []string
+	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.19.0/os.wendy", collect(&lines))
+
+	if _, err := os.Stat(svc.rawPath(testKernel, "wendyos-hello")); err != nil {
+		t.Fatalf("the bundled driver's rebuild was not staged: %v (report %q)", err, lines)
+	}
+	if hasFile(applied) {
+		t.Error("staging ran an apply: the running system must stay on the bundled copy until the reboot")
+	}
+}
+
+// With no rebuild for a /data copy the target bundles, the agent says what the
+// CLI pre-flight says rather than reporting a loss.
+func TestStageForNewSlot_DataCopyWithoutRebuildUsesTheBundledCopy(t *testing.T) {
+	svc, reg, _ := newStagingDriverService(t, testKernel)
+	installRunning(t, svc, "wendyos-hello", driverImage(t, "a"))
+	reg.publishBundling(t, "", "0.23.0", []string{"wendyos-hello"}) // no rebuild
+
+	var lines []string
+	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+
+	report := strings.Join(lines, "\n")
+	if strings.Contains(report, "not staged") || !strings.Contains(report, "wendyos-hello: no rebuild published; the image's bundled copy will be used") {
+		t.Errorf("report %q, want the bundled copy named as the replacement", lines)
+	}
+}
+
+// A local build usually bundles the driver as well, so an unchecked bundled
+// copy goes to the journal only; old clients would show it as a loss.
+func TestStageForNewSlot_BundledOutsideTheRegistryOnlyLogs(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	svc, reg, _ := newStagingDriverService(t, testKernel)
+	svc.logger = zap.New(core)
+	activeBuiltin(t, svc, "wendyos-hello")
+	installRunning(t, svc, "acme-nic", []byte("not a squashfs image"))
+
+	var lines []string
+	svc.StageForNewSlot(context.Background(), "http://192.168.1.5:8000/os.wendy", collect(&lines))
+
+	report := strings.Join(lines, "\n")
+	if strings.Contains(report, "wendyos-hello") {
+		t.Errorf("report %q names the bundled copy", lines)
+	}
+	if !strings.Contains(report, "acme-nic") || !strings.Contains(report, "registry") {
+		t.Errorf("report %q must still name the /data copy that was not staged", lines)
+	}
+	if logs.FilterField(zap.String("name", "wendyos-hello")).Len() == 0 {
+		t.Errorf("the journal does not name the bundled copy; logged %v", logs.All())
+	}
+	if len(reg.fetched) != 0 {
+		t.Errorf("fetched %q for an artifact outside the registry", reg.fetched)
+	}
+}
+
+// A bundled-only update outside the registry has nothing to stage, so the new
+// slot is not probed (a failed probe would only report noise).
+func TestStageForNewSlot_BundledOnlyOutsideRegistrySkipsProbe(t *testing.T) {
+	svc, _, probes := newStagingDriverService(t, testKernel)
+	svc.newSlotKernel = func(context.Context) (string, error) {
+		*probes++
+		return "", errors.New("slot not mountable")
+	}
+	activeBuiltin(t, svc, "wendyos-hello")
+	var lines []string
+	svc.StageForNewSlot(context.Background(), "http://192.168.1.5:8000/os.wendy", collect(&lines))
+	if *probes != 0 || len(lines) != 0 {
+		t.Errorf("probes=%d report=%q, want nothing done", *probes, lines)
 	}
 }
