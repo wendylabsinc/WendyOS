@@ -241,34 +241,46 @@ func StreamMTLSInterceptor(logger *zap.Logger, expected certs.Scope, mode OrgMod
 		if err := CheckMTLS(ss.Context(), logger, expected, mode); err != nil {
 			return err
 		}
-		// The handshake checked the chain once; end the stream when it expires.
-		expiry := chainExpiry(ss.Context())
-		return runUntilAccessEnds(srv, ss, ss.Context(), handler, func(done <-chan struct{}) error {
-			t := time.NewTimer(time.Until(expiry))
-			defer t.Stop()
-			select {
-			case <-done:
-				return nil
-			case <-t.C:
-				return errCertificateExpired
-			}
-		})
+		// The handshake checked the certificate once; end the stream when it
+		// expires.
+		return runUntilAccessEnds(srv, ss, ss.Context(), handler, expiryWatch(leafExpiry(ss.Context()), time.Now, maxExpiryWait))
 	}
 }
 
 var errCertificateExpired = status.Error(codes.PermissionDenied,
 	"your certificate expired while this stream was open; sign in again and reconnect")
 
-// chainExpiry is the earliest NotAfter of the peer's certificates. CheckMTLS
-// has already required at least one.
-func chainExpiry(ctx context.Context) time.Time {
-	p, _ := peer.FromContext(ctx)
-	tlsInfo, _ := p.AuthInfo.(credentials.TLSInfo)
-	expiry := tlsInfo.State.PeerCertificates[0].NotAfter
-	for _, c := range tlsInfo.State.PeerCertificates[1:] {
-		if c.NotAfter.Before(expiry) {
-			expiry = c.NotAfter
+// maxExpiryWait bounds each wait, so a clock step (NTP correcting a device
+// that booted without a real-time clock) is noticed: a timer counts monotonic
+// time, not the wall clock NotAfter is in.
+const maxExpiryWait = time.Minute
+
+// expiryWatch returns once the wall clock now passes expiry or done closes,
+// looking at the clock at least every maxWait.
+func expiryWatch(expiry time.Time, now func() time.Time, maxWait time.Duration) func(done <-chan struct{}) error {
+	return func(done <-chan struct{}) error {
+		for {
+			left := expiry.Sub(now())
+			if left <= 0 {
+				return errCertificateExpired
+			}
+			t := time.NewTimer(min(left, maxWait))
+			select {
+			case <-done:
+				t.Stop()
+				return nil
+			case <-t.C:
+			}
 		}
 	}
-	return expiry
+}
+
+// leafExpiry is the NotAfter of the caller's certificate; CheckMTLS has
+// already required one. ponytail: leaf only; an intermediate that expires
+// earlier ends the connection at its next handshake, not mid-stream. Carry the
+// handshake's verified window here if that gap matters.
+func leafExpiry(ctx context.Context) time.Time {
+	p, _ := peer.FromContext(ctx)
+	tlsInfo, _ := p.AuthInfo.(credentials.TLSInfo)
+	return tlsInfo.State.PeerCertificates[0].NotAfter
 }

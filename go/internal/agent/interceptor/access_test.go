@@ -9,6 +9,7 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -241,19 +242,24 @@ func TestStreamsEndWithTheirAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	spkiByName := map[string][]byte{"owner": ownerKey, "victim": victimKey}
-	expiry := map[string]time.Time{"owner": time.Now().Add(time.Hour), "victim": time.Now().Add(time.Hour), "expiring": time.Now().Add(300 * time.Millisecond)}
+	expiry := map[string]time.Time{"owner": time.Now().Add(time.Hour), "victim": time.Now().Add(time.Hour), "unrelated expired": time.Now().Add(time.Hour), "expiring": time.Now().Add(300 * time.Millisecond)}
 	// Stands in for the TLS handshake: the peer carries the key named in the
 	// metadata.
 	asKey := func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, h grpc.StreamHandler) error {
 		name := metadata.ValueFromIncomingContext(ss.Context(), "key")[0]
-		p := &peer.Peer{AuthInfo: credentials.TLSInfo{State: tls.ConnectionState{PeerCertificates: []*x509.Certificate{
+		offer := []*x509.Certificate{
 			{RawSubjectPublicKeyInfo: spkiByName[name], NotAfter: expiry[name], ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}},
-		}}}}
+		}
+		if name == "unrelated expired" {
+			// The client also sent a certificate the verified path does not use.
+			offer = append(offer, &x509.Certificate{NotAfter: time.Now().Add(-time.Hour)})
+		}
+		p := &peer.Peer{AuthInfo: credentials.TLSInfo{State: tls.ConnectionState{PeerCertificates: offer}}}
 		return h(srv, &callerStream{ServerStream: ss, ctx: peer.NewContext(ss.Context(), p)})
 	}
 	authz := &ClosedAuthorizer{Logger: zap.NewNop(), Listener: ClosedKeyListener, Keys: keys}
 	certExpiry := func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, h grpc.StreamHandler) error {
-		if name := metadata.ValueFromIncomingContext(ss.Context(), "key")[0]; name != "expiring" {
+		if name := metadata.ValueFromIncomingContext(ss.Context(), "key")[0]; name == "owner" || name == "victim" {
 			return authz.Stream()(srv, ss, info, h)
 		}
 		return StreamMTLSInterceptor(zap.NewNop(), certs.Scope{}, OrgModeOff)(srv, ss, info, h)
@@ -312,7 +318,10 @@ func TestStreamsEndWithTheirAccess(t *testing.T) {
 		"removed key, handler only sends":      open("victim", "only sends"),
 		"expired certificate":                  open("expiring", "only sends"),
 	}
-	survivor := open("owner", "only sends")
+	survivors := map[string]grpc.ClientStream{
+		"another key": open("owner", "only sends"),
+		"an unrelated expired certificate offered": open("unrelated expired", "only sends"),
+	}
 
 	if _, err := keys.Remove(victim.Fingerprint(), o.Fingerprint()); err != nil {
 		t.Fatal(err)
@@ -326,7 +335,27 @@ func TestStreamsEndWithTheirAccess(t *testing.T) {
 			t.Errorf("%s: stream ended with %v, want PermissionDenied", name, err)
 		}
 	}
-	if err := survivor.RecvMsg(new(wrapperspb.StringValue)); err != nil {
-		t.Errorf("the owner's stream ended with another key: %v", err)
+	for name, st := range survivors {
+		if err := st.RecvMsg(new(wrapperspb.StringValue)); err != nil {
+			t.Errorf("stream with %s ended: %v", name, err)
+		}
+	}
+}
+
+// A clock stepped forward past NotAfter (NTP on a device that booted with a
+// stale clock) ends the stream without waiting out the original timer.
+func TestExpiryWatchFollowsClockSteps(t *testing.T) {
+	var step atomic.Int64
+	now := func() time.Time { return time.Now().Add(time.Duration(step.Load())) }
+	ended := make(chan error, 1)
+	go func() { ended <- expiryWatch(time.Now().Add(time.Hour), now, 10*time.Millisecond)(make(chan struct{})) }()
+	step.Store(int64(2 * time.Hour))
+	select {
+	case err := <-ended:
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("ended with %v, want PermissionDenied", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream outlived its certificate after the clock stepped forward")
 	}
 }
