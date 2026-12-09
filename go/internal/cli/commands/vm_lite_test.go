@@ -442,23 +442,27 @@ func TestLiteNativeSimulatorFirmware(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.Close()
+	// An 8 MiB image has a nearly 4 MiB OTA slot. Uploading it in the
+	// emulator can outlast the first boot's deadline.
+	rebootCtx, cancelReboot := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancelReboot()
 	for {
 		log, _ := os.ReadFile(store.LogPath("native"))
 		if strings.Contains(string(log), wantBoot) {
 			break
 		}
 		select {
-		case <-ctx.Done():
+		case <-rebootCtx.Done():
 			t.Fatalf("native OTA did not boot: %s", log)
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	reconnected, err := connectSimulatorChoice(ctx, &simulatorChoice{Name: "native"}, true)
+	reconnected, err := connectSimulatorChoice(rebootCtx, &simulatorChoice{Name: "native"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	reconnected.Close()
-	if err := store.StopContext(ctx, "native", false, 10*time.Second); err != nil {
+	if err := store.StopContext(rebootCtx, "native", false, 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
 }
