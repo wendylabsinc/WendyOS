@@ -12,7 +12,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WENDY="$ROOT/go/bin/wendy"
-VERSION="gab/configurator"
+VERSION=""
 TEMPLATES_BRANCH="main"
 VM="lite-blink-ci"
 OUT=""
@@ -25,7 +25,7 @@ Usage: $0 --output DIR [--wendy PATH] [--version REF] [--templates-branch NAME] 
 
   --output DIR             Folder for logs and the generated project (required)
   --wendy PATH             Wendy CLI binary (default: go/bin/wendy)
-  --version REF            Wendy Lite version, branch or commit (default: $VERSION)
+  --version REF            Wendy Lite version, branch or commit (default: latest release)
   --templates-branch NAME  Branch of the templates repo (default: $TEMPLATES_BRANCH)
   --name VM                Simulator name (default: $VM)
 EOF
@@ -107,10 +107,14 @@ finish() {
     echo "Test failed at: $STAGE (exit $status)" >&2
   fi
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    local built=""
+    if [[ -s "$OUT/device-info.json" ]]; then
+      built="$(sed -nE 's/.*"osVersion"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' "$OUT/device-info.json")"
+    fi
     {
       echo "### Wendy Lite simulator: blink-rgb-led"
       echo
-      echo "- Wendy Lite version: \`$VERSION\`"
+      echo "- Wendy Lite version: \`${built:-${VERSION:-latest release}}\`"
       echo "- Templates branch: \`$TEMPLATES_BRANCH\`"
       echo "- Result: $result"
       if [[ -s "$OUT/device-logs.txt" ]]; then
@@ -127,11 +131,11 @@ trap finish EXIT
 
 [[ -n "${GITHUB_ACTIONS:-}" ]] && echo "::group::Prepare"
 w vm rm "$VM" --force >/dev/null 2>&1 || true
-rm -rf "$OUT/work" "$OUT/project"
+rm -rf "$OUT/work" "$OUT/project" "$OUT/device-info.json"
 mkdir -p "$OUT/work"
 
 group "Create the simulator (wendy vm create)"
-w vm create "$VM" --profile wendy-lite-native --version "$VERSION"
+w vm create "$VM" --profile wendy-lite-native ${VERSION:+--version "$VERSION"}
 
 group "Start the simulator (wendy vm start)"
 w vm start "$VM" -d --yes
