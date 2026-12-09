@@ -405,9 +405,11 @@ struct `'wendy device info'` {
     }
 
     /// The notice a signed-out CLI prints on a plaintext connection to a device
-    /// it has no saved identity for.
-    private static func unverifiedNotice(_ host: String) -> String {
-        "The connection to \(host) is unencrypted and Wendy could not verify the identity of the device.\n"
+    /// it has no saved identity for. It names the host without the port.
+    private static func unverifiedNotice(_ address: String) -> String {
+        let parts = address.split(separator: ":")
+        let host = parts.count == 2 ? String(parts[0]) : address
+        return "The connection to \(host) is unencrypted and Wendy could not verify the identity of the device.\n"
     }
 
     /// The command with `WENDY_DEVICE` set to `device` for that command only.
