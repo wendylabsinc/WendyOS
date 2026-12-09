@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -200,8 +201,10 @@ func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.
 		if cfg.NAN {
 			provider := nanprovider.Provider{Limits: cfg.Limits, Credentials: node.Credentials, Node: node, Selection: selection, Logger: logger, DataSchedule: cfg.NANSchedule}
 			start([]string{"nan"}, func(ctx context.Context, status func(localmesh.CarrierStatus)) error {
-				provider.Status = status
-				return provider.Run(ctx)
+				return retryOnNewRadio(ctx, wifiRadios, 30*time.Second, status, func(ctx context.Context, status func(localmesh.CarrierStatus)) error {
+					provider.Status = status
+					return provider.Run(ctx)
+				})
 			})
 		}
 		// The BLE runtime owns the physical adapter setup and connection limits.
@@ -235,6 +238,16 @@ func lanCarrierNames(cfg *localmesh.TCPConfig) []string {
 	}
 	if cfg.InfrastructureWiFi {
 		names = append(names, localmesh.CarrierInfrastructureWiFi)
+	}
+	return names
+}
+
+// wifiRadios lists the wireless PHYs, sorted by name.
+func wifiRadios() []string {
+	entries, _ := os.ReadDir("/sys/class/ieee80211")
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
 	}
 	return names
 }
