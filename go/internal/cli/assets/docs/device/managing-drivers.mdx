@@ -145,9 +145,10 @@ slot. For a published release, the device also stages any rebuild still missing 
 has written the new slot, so updates from the MCP `os_update` tool or the macOS app keep
 their add-ons too; it reports an add-on it could not stage but does not stop the update.
 If you update to an image that does not include a built-in driver you are using, the
-update stages the published copy on `/data` for you. When the device cannot download the
-image from the release registry (a local file, an image the CLI serves, or a mirror set
-with `--artifact-url`), the CLI stages the driver itself before the update starts.
+update stages the published copy on `/data` for you. When the CLI downloads a registry
+image and serves it to a device with no internet, the CLI stages the driver itself
+before the update starts. If you update from a local file or a mirror, the copy is not
+staged: run `wendy device drivers install <name>` afterwards.
 Back on an image with the driver built in, `list` shows the built-in one as
 `overridden`, and `install <name>` switches back to it.
 
