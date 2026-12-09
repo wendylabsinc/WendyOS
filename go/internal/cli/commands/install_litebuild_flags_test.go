@@ -61,7 +61,7 @@ func runInstallCmd(args ...string) error {
 // without any manifest.
 func TestInstallDeviceTypeESP32(t *testing.T) {
 	calls := stubLiteBuild(t)
-	args := []string{"--device-type", "esp32", "--no-wifi", "--version", "gab/configurator",
+	args := []string{"--device-type", "esp32", "--no-wifi", "--version", "feature/x",
 		"--build-attr", "board=esp32c61_devkit_c_1", "--build-attr", "cloud_tunnel=false"}
 	if err := runInstallCmd(args...); err == nil || !IsUsageError(err) || !strings.Contains(err.Error(), "--force") {
 		t.Fatalf("without --force: %v, want a usage error requiring --force", err)
@@ -80,8 +80,8 @@ func TestInstallDeviceTypeESP32(t *testing.T) {
 	if want := map[string]string{"board": "esp32c61_devkit_c_1", "cloud_tunnel": "false"}; !maps.Equal(call.attrs, want) {
 		t.Errorf("attrs = %v, want %v", call.attrs, want)
 	}
-	if call.version != "gab/configurator" || !call.wifi.NoWifi {
-		t.Errorf("version %q, wifi %+v; want gab/configurator and --no-wifi", call.version, call.wifi)
+	if call.version != "feature/x" || !call.wifi.NoWifi {
+		t.Errorf("version %q, wifi %+v; want feature/x and --no-wifi", call.version, call.wifi)
 	}
 }
 
