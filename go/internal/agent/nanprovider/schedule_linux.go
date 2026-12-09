@@ -54,6 +54,8 @@ func (s *nanSchedule) apply(ctx context.Context, owned bool, run func(context.Co
 				highBitmap = "5adbdab6"
 			case 24:
 				highBitmap = "dadbdbdf"
+			default:
+				highBitmap = spreadHighBitmap(high.Slots)
 			}
 		}
 		if highBitmap == "" {
@@ -126,4 +128,30 @@ func nanScheduleMap(frequency, start, slots uint32) string {
 	var bitmap [4]byte
 	binary.LittleEndian.PutUint32(bitmap[:], ((1<<slots)-1)<<start)
 	return fmt.Sprintf("%d:%x", frequency, bitmap)
+}
+
+// The distributed low-band map uses slots 2, 10 and 18; slot 0 stays free
+// for discovery.
+const distributedLowSlots = 1<<0 | 1<<2 | 1<<10 | 1<<18
+
+// spreadHighBitmap spreads slots evenly over the slots the distributed low
+// map leaves free. The low band then keeps the same slots for every high-band
+// size, so resizing the schedule never moves a slot between bands.
+func spreadHighBitmap(slots uint32) string {
+	var free []uint32
+	for slot := uint32(0); slot < 32; slot++ {
+		if distributedLowSlots&(1<<slot) == 0 {
+			free = append(free, slot)
+		}
+	}
+	if slots == 0 || slots > uint32(len(free)) {
+		return ""
+	}
+	var mask uint32
+	for i := uint32(0); i < slots; i++ {
+		mask |= 1 << free[i*uint32(len(free))/slots]
+	}
+	var bitmap [4]byte
+	binary.LittleEndian.PutUint32(bitmap[:], mask)
+	return fmt.Sprintf("%x", bitmap)
 }

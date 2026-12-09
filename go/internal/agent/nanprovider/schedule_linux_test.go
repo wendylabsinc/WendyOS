@@ -4,7 +4,10 @@ package nanprovider
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
+	"math/bits"
 	"reflect"
 	"strings"
 	"testing"
@@ -87,7 +90,7 @@ func TestNANDistributedScheduleUsesConfiguredHighBand(t *testing.T) {
 	}{
 		{20, "schedule map_id=1 2437:04040400 5765:5adbdab6"},
 		{24, "schedule map_id=1 2437:04040400 5765:dadbdbdf"},
-		{12, "schedule map_id=1 2437:0e000000 5765:f0ff0000"},
+		{12, "schedule map_id=1 2437:04040400 5765:5252522a"},
 	} {
 		var defaults *localmesh.NANSchedule
 		schedule := nanSchedule{settings: defaults.Effective()}
@@ -101,5 +104,43 @@ func TestNANDistributedScheduleUsesConfiguredHighBand(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(calls, []string{tc.command}) {
 			t.Fatalf("%d slots: %v, %v", tc.slots, calls, err)
 		}
+	}
+}
+
+func TestNANHighBandSizesKeepLowBandSlots(t *testing.T) {
+	const low = uint32(1<<2 | 1<<10 | 1<<18)
+	for slots := uint32(1); slots <= 28; slots++ {
+		got := spreadHighBitmap(slots)
+		raw, err := hex.DecodeString(got)
+		if err != nil || len(raw) != 4 {
+			t.Fatalf("%d slots: bitmap %q", slots, got)
+		}
+		mask := binary.LittleEndian.Uint32(raw)
+		if bits.OnesCount32(mask) != int(slots) || mask&low != 0 || mask&1 != 0 {
+			t.Fatalf("%d slots: %032b overlaps the low band or discovery slot, or has the wrong size", slots, mask)
+		}
+	}
+	if got := spreadHighBitmap(28); got != "fafbfbff" {
+		t.Fatalf("28 slots = %s, want every free slot", got)
+	}
+	if spreadHighBitmap(0) != "" || spreadHighBitmap(29) != "" {
+		t.Fatal("out-of-range sizes must fall back to the contiguous map")
+	}
+}
+
+func TestNANTwentyEightSlotsKeepTheDistributedLowBand(t *testing.T) {
+	var calls []string
+	run := func(_ context.Context, args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		return nil
+	}
+	var defaults *localmesh.NANSchedule
+	schedule := nanSchedule{settings: defaults.Effective()}
+	schedule.settings.HighBand.Slots = 28
+	if err := schedule.apply(context.Background(), true, run); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"schedule map_id=1 2437:04040400 5220:fafbfbff"}; !reflect.DeepEqual(calls, want) {
+		t.Fatalf("calls %v, want %v", calls, want)
 	}
 }
