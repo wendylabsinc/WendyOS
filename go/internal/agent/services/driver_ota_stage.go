@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"time"
 
 	"go.uber.org/zap"
@@ -48,6 +49,7 @@ type registryVersion struct {
 	OTAUpdatePath     string              `json:"ota_update_path"`
 	NVMEOTAUpdatePath string              `json:"nvme_ota_update_path"`
 	Extensions        []registryExtension `json:"extensions"`
+	BuiltinDrivers    []string            `json:"builtin_drivers,omitempty"`
 }
 
 type registryExtension struct {
@@ -80,8 +82,9 @@ func stageDriversForNewSlot(d DriverSlotStager, artifactURL string, sendProgress
 
 // StageForNewSlot puts each installed add-on's rebuild in place for the kernel
 // of the slot an OS update just wrote, so it merges on the first boot of that
-// slot whichever client started the update. Best effort: every add-on that will
-// be missing is reported, and nothing here fails the update.
+// slot whichever client started the update. A bundled copy in use is covered
+// too unless the new image bundles it as well. Best effort: every add-on that
+// will be missing is reported, and nothing here fails the update.
 func (s *DriverService) StageForNewSlot(ctx context.Context, artifactURL string, report func(string)) {
 	// The client may be gone, so the journal is the only lasting record.
 	fail := func(msg string, name string) {
@@ -93,8 +96,30 @@ func (s *DriverService) StageForNewSlot(ctx context.Context, artifactURL string,
 		fail(fmt.Sprintf("driver add-ons not staged: %v", err), "")
 		return
 	}
-	if len(names) == 0 || s.newSlotKernel == nil {
+	builtins := s.inUseBuiltins()
+	if len(names)+len(builtins) == 0 || s.newSlotKernel == nil {
 		return
+	}
+	artifactPath := releaseregistry.ArtifactPath(s.registryOrigin, artifactURL)
+	if len(names) == 0 && artifactPath == "" {
+		for _, name := range builtins {
+			s.logger.Warn("bundled driver add-on not staged: the update is not from the release registry", zap.String("name", name))
+		}
+		return
+	}
+
+	var dm *registryDevice
+	var dmErr error
+	if len(names) == 0 && artifactPath != "" {
+		// Read before the probe, which mounts the inactive slot: usually the new
+		// image bundles every copy in use and nothing needs staging.
+		dm, dmErr = s.fetchRegistryDevice(ctx, artifactPath)
+		if dmErr == nil {
+			builtins = slices.DeleteFunc(builtins, func(name string) bool { return targetBundles(dm, artifactPath, name) })
+			if len(builtins) == 0 {
+				return
+			}
+		}
 	}
 	target, err := s.newSlotKernel(ctx)
 	if err == nil {
@@ -105,13 +130,29 @@ func (s *DriverService) StageForNewSlot(ctx context.Context, artifactURL string,
 		return
 	}
 	if target == s.unameR() {
-		return
+		// The store carries over, so only a bundled copy can go missing; one in
+		// use has no /data copy that loads on this kernel (shadowedByData).
+		// The stand-in goes into this bucket and shadows the bundled copy right away
+		// (overridden, not active until the reboot; any apply before it links the stand-in).
+		names = nil
 	}
-	artifactPath := releaseregistry.ArtifactPath(s.registryOrigin, artifactURL)
+	bundled := map[string]bool{}
+	for _, name := range builtins {
+		if !slices.Contains(names, name) { // a /data copy is the operator's pick and always staged
+			bundled[name] = true
+			names = append(names, name)
+		}
+	}
 
-	var dm *registryDevice
-	var dmErr error
-	staged := false
+	announced, staged := false, false
+	// Deferred for a bundled copy: usually the new image ships it too, and then
+	// there is nothing to announce.
+	announce := func() {
+		if !announced {
+			announced = true
+			report(fmt.Sprintf("staging driver add-ons for kernel %s", target))
+		}
+	}
 	defer func() {
 		// Only now: pruning per add-on could drop another one's only copy first.
 		if staged {
@@ -126,18 +167,39 @@ func (s *DriverService) StageForNewSlot(ctx context.Context, artifactURL string,
 		}
 		if artifactPath == "" {
 			// Nothing names the release, and the device may be offline.
-			fail(fmt.Sprintf("driver add-on %s not staged for kernel %s: the update is not from the release registry", name, target), name)
+			msg := fmt.Sprintf("driver add-on %s not staged for kernel %s: the update is not from the release registry", name, target)
+			if bundled[name] {
+				// A local build likely bundles it too; old clients would show a loss.
+				s.logger.Warn(msg, zap.String("name", name))
+				continue
+			}
+			fail(msg, name)
 			continue
 		}
+		if !bundled[name] {
+			announce()
+		}
 		if dm == nil && dmErr == nil {
-			report(fmt.Sprintf("staging driver add-ons for kernel %s", target))
 			dm, dmErr = s.fetchRegistryDevice(ctx, artifactPath)
 		}
 		if dmErr != nil {
 			fail(fmt.Sprintf("driver add-on %s not staged for kernel %s: %v", name, target, dmErr), name)
 			continue
 		}
+		if bundled[name] {
+			if targetBundles(dm, artifactPath, name) {
+				continue // the new image brings its own copy
+			}
+			announce()
+		}
 		e, n := pickRebuild(dm, name, target, artifactPath)
+		if n == 0 && targetBundles(dm, artifactPath, name) {
+			// Same wording as the CLI pre-flight: nothing is lost.
+			msg := fmt.Sprintf("driver add-on %s: no rebuild published; the image's bundled copy will be used", name)
+			s.logger.Info(msg, zap.String("name", name))
+			report(msg)
+			continue
+		}
 		if n != 1 {
 			reason := "no rebuild published for kernel " + target
 			switch {
@@ -149,7 +211,7 @@ func (s *DriverService) StageForNewSlot(ctx context.Context, artifactURL string,
 			fail(fmt.Sprintf("driver add-on %s not staged for kernel %s: %s", name, target, reason), name)
 			continue
 		}
-		if err := s.stageRebuild(ctx, e); err != nil {
+		if err := s.stageRebuild(ctx, e, bundled[name]); err != nil {
 			fail(fmt.Sprintf("driver add-on %s not staged for kernel %s: %v", name, target, err), name)
 			continue
 		}
@@ -176,7 +238,9 @@ func (s *DriverService) addonsPinningAKernel() ([]string, error) {
 	return names, nil
 }
 
-func (s *DriverService) stageRebuild(ctx context.Context, e registryExtension) error {
+// stageRebuild places e for its kernel; builtin marks a rebuild standing in for
+// a bundled copy rather than a /data one.
+func (s *DriverService) stageRebuild(ctx context.Context, e registryExtension, builtin bool) error {
 	if e.Path == "" {
 		return errors.New("the published rebuild has no artifact path")
 	}
@@ -185,14 +249,15 @@ func (s *DriverService) stageRebuild(ctx context.Context, e registryExtension) e
 		return errors.New("the published rebuild has an unreadable signature")
 	}
 	return s.InstallFromURL(ctx, DriverInstallSpec{
-		Name:            e.Name,
-		KernelVersion:   e.KernelVersion,
-		SHA256:          e.SHA256,
-		Signature:       sig,
-		ArtifactURL:     s.registryOrigin + "/" + e.Path,
-		ModulesLoad:     e.ModulesLoad,
-		StageOnly:       true,
-		onlyIfInstalled: true,
+		Name:                 e.Name,
+		KernelVersion:        e.KernelVersion,
+		SHA256:               e.SHA256,
+		Signature:            sig,
+		ArtifactURL:          s.registryOrigin + "/" + e.Path,
+		ModulesLoad:          e.ModulesLoad,
+		StageOnly:            true,
+		onlyIfInstalled:      !builtin,
+		onlyIfBuiltinEnabled: builtin,
 	})
 }
 
@@ -261,6 +326,17 @@ func pickRebuild(dm *registryDevice, name, kernel, artifactPath string) (registr
 		}
 	}
 	return match, n
+}
+
+// targetBundles reports whether the release that published the artifact ships
+// name inside its image. Releases from before bundling carry no list.
+func targetBundles(dm *registryDevice, artifactPath, name string) bool {
+	for _, v := range dm.Versions {
+		if publishes(v, artifactPath) && slices.Contains(v.BuiltinDrivers, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // releaseListed reports whether any version in the manifest publishes the artifact.
