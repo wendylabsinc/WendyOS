@@ -71,9 +71,9 @@ func installedDriverAddons(ctx context.Context, conn *grpcclient.AgentConnection
 }
 
 // warnDriverAddonsBeforeUpdate names the installed add-ons and what this update
-// may do to them. imageURL is the final URL the device downloads the image from:
-// the agent stages what is missing only when it sits in the release registry. An empty targetVersion (a local artifact or --artifact-url
-// resolves no manifest) limits it to the generic warning.
+// may do to them. imageURL is the final image URL: only a release-registry one
+// is staged by the agent. An empty targetVersion (a local artifact or
+// --artifact-url resolves no manifest) limits it to the generic warning.
 func warnDriverAddonsBeforeUpdate(ctx context.Context, conn *grpcclient.AgentConnection, deviceType, targetVersion, driversDir string, pr int, stageDrivers bool, imageURL string) driverPreflight {
 	var pf driverPreflight
 	dl, err := installedDriverAddons(ctx, conn)

@@ -316,7 +316,26 @@ func TestWarnDriverAddons_ServedImageUnstagedBundledCopyBlocks(t *testing.T) {
 	}
 }
 
-func TestWarnDriverAddons_MirrorImageStagesInUseBuiltinOnSameKernel(t *testing.T) {
+// A mirror or local file resolves no manifest, so nothing can be staged: the
+// bundled copy only gets the warning and does not block.
+func TestWarnDriverAddons_MirrorImageWithoutManifestWarnsOnly(t *testing.T) {
+	var installs []*fakeInstallStream
+	conn := connWithBuiltin(fakeDriverClient{installs: &installs}, "intel-be202", true)
+
+	var pf driverPreflight
+	out := captureStderr(t, func() {
+		pf = warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "", "", 0, true, "https://mirror.example.com/wendyos-images-public/os/rpi5.wendy")
+	})
+	if pf.blocking() || len(installs) != 0 {
+		t.Fatalf("blocking=%v installs=%d, want a warning only", pf.blocking(), len(installs))
+	}
+	if !strings.Contains(out, "can't be checked — keep a cable handy") {
+		t.Errorf("output %q lacks the keep-a-cable line", out)
+	}
+}
+
+// A registry image the CLI serves locally has a known version: the CLI stages.
+func TestWarnDriverAddons_ServedRegistryImageReplacesBuiltinFromNextBoot(t *testing.T) {
 	stubDriverExtensionsFor(t, []extensionEntry{
 		{Name: "intel-be202", KernelVersion: "6.18.33-v8-16k", Path: "intel-be202.raw"},
 	}, nil)
@@ -325,7 +344,7 @@ func TestWarnDriverAddons_MirrorImageStagesInUseBuiltinOnSameKernel(t *testing.T
 
 	var pf driverPreflight
 	out := captureStderr(t, func() {
-		pf = warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, "https://mirror.example.com/wendyos-images-public/os/rpi5.wendy")
+		pf = warnDriverAddonsBeforeUpdate(context.Background(), conn, "raspberry-pi-5", "0.20.0", "", 0, true, localImageURL)
 	})
 	if pf.blocking() || len(installs) != 1 {
 		t.Fatalf("blocking=%v installs=%d, want the CLI to stage one copy", pf.blocking(), len(installs))
