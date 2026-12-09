@@ -313,7 +313,7 @@ func (r *liteRelayStub) WendyComRelay(stream wcomrelaypb.WendyComRelayService_We
 			reply = &wendypb.WendyComMessage{Msg: &wendypb.WendyComMessage_Response{Response: &wendypb.WendyComResponse{
 				RequestId: req.GetCommand().GetRequestId(),
 				Data: &wendypb.WendyComResponse_DeviceInfo{DeviceInfo: &wendypb.WendyComDeviceInfo{
-					Os: "wendy-lite", OsVersion: "0.9.1", CpuArchitecture: "riscv32", Target: "esp32c6",
+					Os: "wendy-lite", OsVersion: "0.9.1", CpuArchitecture: "riscv32", Target: "esp32c6", Board: "seeed_xiao",
 				}},
 			}}}
 		case req.GetCommand().GetGetBuildInfo() != nil:
@@ -425,7 +425,7 @@ func TestCloudLiteDeviceInfoGoesThroughTheRelayWithTheSession(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetDeviceInfo: %v", err)
 			}
-			if info.OS != "wendy-lite" || info.OSVersion != "0.9.1" || info.DeviceType != "esp32c6" {
+			if info.OS != "wendy-lite" || info.OSVersion != "0.9.1" || info.DeviceType != "esp32c6" || info.Board != "seeed_xiao" {
 				t.Errorf("device info = %+v, want the board's", info)
 			}
 			open := <-relay.opened
