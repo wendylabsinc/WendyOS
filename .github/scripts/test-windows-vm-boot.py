@@ -5,6 +5,8 @@ Hosted Windows only. No machine-wide installer, Hyper-V, driver, or user VM stat
 The NSIS package is extracted as data. Every subprocess belongs to a retained Job.
 """
 import argparse
+import ctypes
+from ctypes import wintypes
 import hashlib
 import importlib.util
 import json
@@ -187,6 +189,75 @@ def validate_restart(state,identity,disk,first_state,first_identity,first_disk):
         raise ValueError('restart did not produce a new kernel boot ID')
 
 
+def loopback_listener_pid(table, port):
+    # MIB_TCPTABLE_OWNER_PID has a DWORD count followed by IPv4 rows.
+    if len(table) < 4:
+        raise ValueError('Windows returned a truncated TCP owner table')
+    count, = struct.unpack_from('<I', table)
+    # State, network-order local address and port, remote endpoint, owner PID.
+    row = struct.Struct('<I4s2s10xI')
+    end = 4 + count * row.size
+    if end > len(table):
+        raise ValueError('Windows returned a truncated TCP owner table')
+    local_address = socket.inet_aton('127.0.0.1')
+    local_port = port.to_bytes(2, 'big')
+    listen_state = 2  # MIB_TCP_STATE_LISTEN
+    owners = [
+        pid for state, address, port_bytes, pid in row.iter_unpack(memoryview(table)[4:end])
+        if state == listen_state and address == local_address and port_bytes == local_port
+    ]
+    if len(owners) != 1:
+        raise ValueError(f'expected one IPv4 listener on 127.0.0.1:{port}; found {len(owners)}')
+    return owners[0]
+
+
+def listener_record(port):
+    # Read IP Helper and Kernel32 directly. The PowerShell query timed out
+    # even after the guest was answering the CLI.
+    ip_helper = ctypes.WinDLL('iphlpapi', use_last_error=True)
+    get_tcp_table = ip_helper.GetExtendedTcpTable
+    get_tcp_table.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL,
+        wintypes.ULONG, ctypes.c_int, wintypes.ULONG,
+    ]
+    get_tcp_table.restype = wintypes.DWORD
+    size = wintypes.DWORD()
+    table = None
+    owner_pid_listener = 3  # TCP_TABLE_OWNER_PID_LISTENER
+    insufficient_buffer = 122  # ERROR_INSUFFICIENT_BUFFER
+    # The table may grow between the size query and the read.
+    for _ in range(4):
+        status = get_tcp_table(table, ctypes.byref(size), False, socket.AF_INET, owner_pid_listener, 0)
+        if status != insufficient_buffer:
+            break
+        table = ctypes.create_string_buffer(size.value)
+    if status:
+        raise ctypes.WinError(status)
+    pid = loopback_listener_pid(table, port)
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    query_limited_information = 0x1000  # PROCESS_QUERY_LIMITED_INFORMATION
+    handle = kernel.OpenProcess(query_limited_information, False, pid)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        image = ctypes.create_unicode_buffer(32768)
+        length = wintypes.DWORD(len(image))
+        if not kernel.QueryFullProcessImageNameW(handle, 0, image, ctypes.byref(length)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return {'pid': pid, 'path': image.value, 'port': port}
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def validate_listener(record,state,qemu,port):
     if record.get('pid')!=state.get('pid') or record.get('port')!=port:
         raise ValueError('forwarded listener does not belong to recorded QEMU PID')
@@ -260,7 +331,6 @@ def execute(output):
     if not Path(seven).is_file():raise RuntimeError('existing Windows runner7-Zip missing; do not install machine-wide')
     go=shutil.which('go');git=shutil.which('git')
     if not go or not git:raise RuntimeError('existing Go/Git toolchain missing')
-    powershell=Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
     output.mkdir();(output/'empty-path').mkdir()
     spec=importlib.util.spec_from_file_location('owned_windows_vm_job',Path(__file__).with_name('test-linklocal-windows.py'))
     helper=importlib.util.module_from_spec(spec);spec.loader.exec_module(helper)
@@ -362,19 +432,15 @@ def execute(output):
                 port=state.get('agentPort')
                 validate_lifecycle_port(phase,port,metadata,first_state)
                 # Observe actual kernel TCP ownership, not only private records.
-                query=("$ErrorActionPreference='Stop'; "
-                       +f"$r=@(Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort {port} -State Listen); "
-                       +"if($r.Count -ne 1){throw 'ambiguous listener'}; "
-                       +"$p=Get-Process -Id $r[0].OwningProcess; "
-                       +"@{pid=$p.Id;path=$p.Path;port=$r[0].LocalPort}|ConvertTo-Json -Compress")
-                listener=json.loads(owner.run(phase+'-listener',[powershell,'-NoProfile','-NonInteractive','-Command',query],20,env))
+                probe_listener=[sys.executable,__file__,'--listener',str(port)]
+                listener=json.loads(owner.run(phase+'-listener',probe_listener,20,env))
                 validate_listener(listener,state,qemu,port)
                 # device info has no hostname field. Read it and the actual
                 # kernel boot ID from read-only RPCs, only after kernel ownership
                 # has bound this literal loopback port to our packaged QEMU.
                 identity=json.loads(owner.run(phase+'-identity',[identity_probe,'127.0.0.1:'+str(port),identity_nonce],15,env))
                 validate_identity(identity,info,port,identity_nonce)
-                confirmed=json.loads(owner.run(phase+'-listener-after-identity',[powershell,'-NoProfile','-NonInteractive','-Command',query],20,env))
+                confirmed=json.loads(owner.run(phase+'-listener-after-identity',probe_listener,20,env))
                 validate_listener(confirmed,state,qemu,port)
                 disk=vm_dir/'disk.img'
                 if disk.is_symlink():raise RuntimeError('owned VM disk was replaced by a symlink')
@@ -420,6 +486,9 @@ def execute(output):
 def main():
     if len(sys.argv)>1 and sys.argv[1]=='--child':return admitted_child(sys.argv[2],sys.argv[3],sys.argv[4:])
     if len(sys.argv)>1 and sys.argv[1]=='--download':download(sys.argv[2],sys.argv[3]);return 0
+    if len(sys.argv) > 1 and sys.argv[1] == '--listener':
+        print(json.dumps(listener_record(int(sys.argv[2]))))
+        return 0
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('output',type=Path)
     args=parser.parse_args();execute(args.output)
 

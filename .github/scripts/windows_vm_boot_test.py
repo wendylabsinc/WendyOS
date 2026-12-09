@@ -4,6 +4,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -227,6 +229,43 @@ class WindowsVMBootTests(unittest.TestCase):
         VM.validate_listener(listener,state,qemu,12345)
         for key,value in (('pid',999),('port',54321),('path','/foreign/qemu.exe')):
             with self.subTest(key=key),self.assertRaises(ValueError):VM.validate_listener(dict(listener,**{key:value}),state,qemu,12345)
+
+    def test_tcp_owner_table_requires_one_listener_on_exact_loopback_port(self):
+        def row(address, port, pid, state=2):
+            # The port occupies the first two bytes of a DWORD in network order.
+            return (struct.pack('<I', state) + socket.inet_aton(address) +
+                    struct.pack('!H', port) + b'\xaa\xbb' + bytes(8) + struct.pack('<I', pid))
+
+        port = 50053
+        listen = row('127.0.0.1', port, 123)
+        unrelated = (
+            row('127.0.0.1', port, 234, state=5),
+            row('0.0.0.0', port, 345),
+            row('127.0.0.1', port + 1, 456),
+        )
+        table = struct.pack('<I', 4) + b''.join((*unrelated, listen))
+        self.assertEqual(VM.loopback_listener_pid(table, port), 123)
+        with self.assertRaisesRegex(ValueError, 'found 0'):
+            VM.loopback_listener_pid(struct.pack('<I', 3) + b''.join(unrelated), port)
+        with self.assertRaisesRegex(ValueError, 'found 2'):
+            VM.loopback_listener_pid(struct.pack('<I', 2) + listen + listen, port)
+        with self.assertRaisesRegex(ValueError, 'truncated'):
+            VM.loopback_listener_pid(table[:-1], port)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'requires Windows TCP owner table')
+    def test_native_probe_reports_real_loopback_listener_and_process_image(self):
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), '--listener', str(port)],
+                check=True, capture_output=True, text=True, timeout=20,
+            )
+            record = json.loads(result.stdout)
+            self.assertEqual(record['pid'], os.getpid())
+            self.assertEqual(record['port'], port)
+            self.assertTrue(os.path.samefile(record['path'], sys.executable))
 
     def test_identity_uses_actual_rpc_and_must_match_the_owned_cli_guest(self):
         # Fields match actual collision-info-38.log from job131729254510.
