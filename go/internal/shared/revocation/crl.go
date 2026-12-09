@@ -635,9 +635,17 @@ func (m *Manager) adopt(issuer *x509.Certificate, raw []byte, fetched bool) erro
 		// with an earlier ThisUpdate, so one list dated ahead cannot block
 		// the issuer's correct later lists. Some deployed issuers reuse the
 		// number when reissuing: then a strictly later issue time is needed.
-		// Equal-time conflicts and lower numbers remain rejected.
+		// One bad high-numbered list must not stick: once the current list
+		// is past NextUpdate, a lower number with a strictly later signed
+		// ThisUpdate replaces it. A replayed old list always has an earlier
+		// ThisUpdate, and once replaced, an expired list with an earlier
+		// ThisUpdate is refused whatever its number.
+		trusted := m.trustedLocked(time.Now())
 		order := crl.Number.Cmp(previous.crl.Number)
-		older := order < 0 || order == 0 && crl.ThisUpdate.Before(previous.crl.ThisUpdate)
+		later := crl.ThisUpdate.After(previous.crl.ThisUpdate)
+		older := order < 0 && !(later && trusted.After(previous.crl.NextUpdate)) ||
+			order == 0 && crl.ThisUpdate.Before(previous.crl.ThisUpdate) ||
+			order > 0 && crl.ThisUpdate.Before(previous.crl.ThisUpdate) && trusted.After(crl.NextUpdate)
 		same := order == 0 && crl.ThisUpdate.Equal(previous.crl.ThisUpdate)
 		switch {
 		case older && fetched:
@@ -664,10 +672,12 @@ func (m *Manager) adopt(issuer *x509.Certificate, raw []byte, fetched bool) erro
 		revoked[r.SerialNumber.String()] = true
 	}
 	m.latest[key] = snapshot{crl: crl, revoked: revoked}
-	// An authentic list dated ahead (an issuer clock running fast) may raise
-	// the shared floor by at most maxFloorSkew past current trusted time, so
-	// it cannot make every issuer's evidence stale.
-	m.raiseFloorLocked(minTime(crl.ThisUpdate, m.trustedLocked(time.Now()).Add(maxFloorSkew)))
+	// A list dated more than maxFloorSkew past current trusted time (an
+	// issuer clock running fast) leaves the floor alone, so neither repeated
+	// lists nor restarts can walk the shared floor toward that clock.
+	if !crl.ThisUpdate.After(m.trustedLocked(time.Now()).Add(maxFloorSkew)) {
+		m.raiseFloorLocked(crl.ThisUpdate)
+	}
 	m.revision.Add(1)
 	file := m.path(key)
 	defer m.mu.Unlock()
@@ -741,11 +751,4 @@ func issuerCacheKey(issuer *x509.Certificate) [sha256.Size]byte {
 	var key [sha256.Size]byte
 	copy(key[:], h.Sum(nil))
 	return key
-}
-
-func minTime(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-	return b
 }

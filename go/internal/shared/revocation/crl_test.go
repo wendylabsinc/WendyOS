@@ -625,3 +625,83 @@ func TestCRLDatedAheadDoesNotStaleOtherIssuers(t *testing.T) {
 		t.Fatal("lower-numbered CRL accepted")
 	}
 }
+
+// An issuer whose clock runs ahead signs list after list; neither those lists
+// nor restarts that re-adopt the persisted one move the shared floor.
+func TestFutureDatedCRLsDoNotWalkFloor(t *testing.T) {
+	a, b := crltest.New(t, false), crltest.New(t, false)
+	bLeaf := b.Issue(t, 43, "spiffe://wendy.sh/tenant/t/operator/b")
+	dir := t.TempDir()
+	cfg := Config{Dir: dir, Grace: time.Minute}
+	m := configured(t, offline(), cfg)
+	now := time.Now()
+	if err := m.adopt(b.CA, b.Sign(t, &x509.RevocationList{Number: big.NewInt(2), ThisUpdate: now, NextUpdate: now.Add(time.Hour)}), true); err != nil {
+		t.Fatal(err)
+	}
+	ahead := now.Add(24 * time.Hour)
+	for i := int64(0); i < 30; i++ {
+		at := ahead.Add(time.Duration(i) * time.Hour)
+		if err := m.adopt(a.CA, a.Sign(t, &x509.RevocationList{Number: big.NewInt(10 + i), ThisUpdate: at, NextUpdate: at.Add(time.Hour)}), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for restart := 0; restart < 30; restart++ {
+		m.saveFloor()
+		m = configured(t, offline(), cfg)
+		// The first check restores every persisted list, A's included.
+		_ = m.Check(bLeaf.Cert, b.CA, now, RevokedOnly)
+	}
+	// B's list expires at now+1h, +1 min grace. With a floor walked by
+	// 30 x 5 min it would be stale.
+	if err := m.Check(bLeaf.Cert, b.CA, now.Add(59*time.Minute), Fresh); err != nil {
+		t.Fatalf("future-dated CRLs moved the floor: %v", err)
+	}
+}
+
+// One bad high-numbered list must not stick: once it is past NextUpdate a
+// lower-numbered list with a later ThisUpdate replaces it, while replays of
+// older lists, the bad one included, stay refused.
+func TestBadHighNumberCRLIsReplacedAfterNextUpdate(t *testing.T) {
+	p := crltest.New(t, false)
+	leaf := p.Issue(t, 42, "spiffe://wendy.sh/tenant/t/operator/o")
+	m := configured(t, offline(), Config{Dir: t.TempDir(), Grace: time.Minute})
+	var uptime atomic.Int64
+	m.since = func(time.Time) time.Duration { return time.Duration(uptime.Load()) }
+	sign := func(number int64, at time.Time, revoked bool) []byte {
+		crl := &x509.RevocationList{Number: big.NewInt(number), ThisUpdate: at, NextUpdate: at.Add(time.Hour)}
+		if revoked {
+			crl.RevokedCertificateEntries = []x509.RevocationListEntry{{SerialNumber: big.NewInt(42), RevocationTime: at}}
+		}
+		return p.Sign(t, crl)
+	}
+	now := time.Now()
+	old := sign(5, now.Add(-90*time.Minute), false)
+	bad := sign(1_000_000, now.Add(-30*time.Minute), false) // Current until now+30m.
+	if err := m.adopt(p.CA, old, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.adopt(p.CA, bad, true); err != nil {
+		t.Fatal(err)
+	}
+	early := sign(6, now.Add(-20*time.Minute), true)
+	if err := m.adopt(p.CA, early, true); err == nil {
+		t.Fatal("lower number replaced a list still within NextUpdate")
+	}
+	uptime.Store(int64(2 * time.Hour)) // The bad list is now past NextUpdate.
+	later := now.Add(time.Hour + 20*time.Minute)
+	if err := m.adopt(p.CA, sign(7, later, true), true); err != nil {
+		t.Fatalf("correct list after an expired high-numbered one refused: %v", err)
+	}
+	if err := m.Check(leaf.Cert, p.CA, now, Fresh); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("new revocation not in effect: %v", err)
+	}
+	for name, raw := range map[string][]byte{"bad": bad, "old": old, "early": early} {
+		if err := m.adopt(p.CA, raw, true); err == nil {
+			t.Errorf("replayed %s CRL accepted", name)
+		}
+		m.Offer(raw)
+		if err := m.Check(leaf.Cert, p.CA, now, Fresh); !errors.Is(err, ErrRevoked) {
+			t.Fatalf("replayed %s CRL undid a revocation: %v", name, err)
+		}
+	}
+}

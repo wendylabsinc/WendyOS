@@ -116,7 +116,9 @@ issuers, 4 MiB per response and 32 MiB of cached DER.
   judged before authenticated time: the newest verified CRL ThisUpdate,
   advanced by the monotonic clock and persisted as `crl/floor`. Setting the
   wall clock back cannot make an expired CRL current again. Wall time never
-  raises this floor, so a wrong forward jump cannot lock operators out.
+  raises this floor. A wrong forward wall-clock jump can still make evidence
+  look stale and refuse new operator sessions and destructive RPCs; that
+  clears once the clock is corrected.
 - A wendy net operator attachment is a new operator session: the device reads
   its staple and applies the same session rule as direct mTLS.
 - Clients staple per handshake, so a long-lived `wendy net` session sends the
