@@ -113,6 +113,7 @@ type snapshot struct {
 // transports, such as an in-process test.
 type Manager struct {
 	mu       sync.Mutex
+	loadMu   sync.Mutex // Serializes the one-time disk restore per issuer.
 	cfg      Config
 	latest   map[[sha256.Size]byte]snapshot
 	loaded   map[[sha256.Size]byte]bool   // Disk consulted once per issuer.
@@ -123,6 +124,15 @@ type Manager struct {
 	mirror   *http.Client
 	revision atomic.Uint64
 	slots    chan struct{}
+	// Freshness is never judged before authenticated time: the newest CRL
+	// ThisUpdate seen, or the persisted floor, advanced by the monotonic
+	// clock since it was observed. Setting the wall clock back cannot make
+	// an expired CRL current again. Only signed or monotonic time moves it,
+	// so a wrong wall-clock jump forward never raises it.
+	floorAt  time.Time
+	floorObs time.Time                     // Local monotonic reading when floorAt was observed.
+	since    func(time.Time) time.Duration // time.Since; tests replace it.
+	saved    time.Time
 }
 
 func New(client *http.Client) *Manager {
@@ -133,7 +143,7 @@ func New(client *http.Client) *Manager {
 			Transport: &http.Transport{TLSHandshakeTimeout: 5 * time.Second, MaxResponseHeaderBytes: 16 << 10, DisableKeepAlives: true}}
 	}
 	return &Manager{cfg: Config{Grace: -1}, entries: make(map[string]*entry), latest: make(map[[sha256.Size]byte]snapshot),
-		loaded: make(map[[sha256.Size]byte]bool), pending: make(map[[sha256.Size]byte][]byte), client: client, mirror: mirror, slots: make(chan struct{}, 4)}
+		loaded: make(map[[sha256.Size]byte]bool), pending: make(map[[sha256.Size]byte][]byte), client: client, mirror: mirror, slots: make(chan struct{}, 4), since: time.Since}
 }
 
 // Configure must run before the first check.
@@ -150,9 +160,52 @@ func (m *Manager) Configure(c Config) error {
 		}
 	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.cfg = c
-	m.mu.Unlock()
+	if raw, err := os.ReadFile(m.floorPath()); err == nil {
+		if floor, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(raw))); err == nil {
+			m.raiseFloorLocked(floor)
+		}
+	}
 	return nil
+}
+
+// trustedLocked returns now, raised to the authenticated time floor.
+func (m *Manager) trustedLocked(now time.Time) time.Time {
+	if m.floorAt.IsZero() {
+		return now
+	}
+	if floor := m.floorAt.Add(m.since(m.floorObs)); floor.After(now) {
+		return floor
+	}
+	return now
+}
+
+func (m *Manager) raiseFloorLocked(t time.Time) {
+	if t.After(m.trustedLocked(time.Time{})) {
+		m.floorAt, m.floorObs = t, time.Now()
+	}
+}
+
+func (m *Manager) floorPath() string {
+	if m.cfg.Dir == "" {
+		return ""
+	}
+	return filepath.Join(m.cfg.Dir, "floor")
+}
+
+// saveFloor persists the time floor so a restart keeps it. Best effort.
+func (m *Manager) saveFloor() {
+	m.mu.Lock()
+	file, floor := m.floorPath(), m.trustedLocked(time.Time{})
+	m.saved = time.Now()
+	m.mu.Unlock()
+	if file == "" || floor.IsZero() {
+		return
+	}
+	if os.WriteFile(file+".tmp", []byte(floor.UTC().Format(time.RFC3339Nano)), 0o600) == nil {
+		_ = os.Rename(file+".tmp", file)
+	}
 }
 
 // Enforcing reports whether a grace is configured, so that Session and Fresh
@@ -215,6 +268,7 @@ func (m *Manager) Check(child, issuer *x509.Certificate, now time.Time, level Le
 func (m *Manager) decide(child *x509.Certificate, key [sha256.Size]byte, now time.Time, level Level) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now = m.trustedLocked(now)
 	current := m.latest[key]
 	if current.revoked[child.SerialNumber.String()] {
 		return fmt.Errorf("%w: serial %s", ErrRevoked, child.SerialNumber)
@@ -285,18 +339,29 @@ func refreshAfter(crl *x509.RevocationList, now time.Time) time.Duration {
 func (m *Manager) restore(issuer *x509.Certificate, key [sha256.Size]byte) {
 	name := sha256.Sum256(issuer.RawSubject)
 	m.mu.Lock()
-	first := !m.loaded[key]
-	m.loaded[key] = true
+	loaded := m.loaded[key]
 	stapled := m.pending[name]
 	delete(m.pending, name)
-	file := m.path(key)
 	m.mu.Unlock()
-	if first && file != "" {
-		if info, err := os.Stat(file); err == nil && info.Size() <= maxCRLBytes {
-			if raw, err := os.ReadFile(file); err == nil {
-				_ = m.adopt(issuer, raw, false)
+	if !loaded {
+		// Mark the issuer loaded only once its persisted CRL is adopted, so a
+		// concurrent first check after a restart cannot decide on nothing.
+		m.loadMu.Lock()
+		m.mu.Lock()
+		loaded = m.loaded[key]
+		file := m.path(key)
+		m.mu.Unlock()
+		if !loaded && file != "" {
+			if info, err := os.Stat(file); err == nil && info.Size() <= maxCRLBytes {
+				if raw, err := os.ReadFile(file); err == nil {
+					_ = m.adopt(issuer, raw, false)
+				}
 			}
 		}
+		m.mu.Lock()
+		m.loaded[key] = true
+		m.mu.Unlock()
+		m.loadMu.Unlock()
 	}
 	if stapled != nil {
 		_ = m.adopt(issuer, stapled, false)
@@ -391,6 +456,12 @@ func (m *Manager) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			m.refreshEntries(ctx, false)
+			m.mu.Lock()
+			due := time.Since(m.saved) >= time.Minute
+			m.mu.Unlock()
+			if due {
+				m.saveFloor()
+			}
 		}
 	}
 }
@@ -568,6 +639,7 @@ func (m *Manager) adopt(issuer *x509.Certificate, raw []byte, fetched bool) erro
 		revoked[r.SerialNumber.String()] = true
 	}
 	m.latest[key] = snapshot{crl: crl, revoked: revoked}
+	m.raiseFloorLocked(crl.ThisUpdate)
 	m.revision.Add(1)
 	file := m.path(key)
 	defer m.mu.Unlock()

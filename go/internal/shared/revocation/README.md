@@ -112,8 +112,15 @@ issuers, 4 MiB per response and 32 MiB of cached DER.
 - The gRPC transport retains issuer candidates for each connection so live
   checks can verify chains shortened by issuer hints, including resumed TLS.
 - The agent judges operator ingress by its monotonic boot clock (the same as
-  mesh ingress) when one is available, so setting the wall clock back cannot
-  make an expired CRL current again.
+  mesh ingress) when one is available. Independently, freshness is never
+  judged before authenticated time: the newest verified CRL ThisUpdate,
+  advanced by the monotonic clock and persisted as `crl/floor`. Setting the
+  wall clock back cannot make an expired CRL current again. Wall time never
+  raises this floor, so a wrong forward jump cannot lock operators out.
+- A wendy net operator attachment is a new operator session: the device reads
+  its staple and applies the same session rule as direct mTLS.
+- Clients staple per handshake, so a long-lived `wendy net` session sends the
+  newest CRL its process holds.
 
 ## Diagnosing a refusal
 

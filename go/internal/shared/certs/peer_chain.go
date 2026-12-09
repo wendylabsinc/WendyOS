@@ -54,10 +54,28 @@ func TLSKeyPair(leafPEM, chainPEM, keyPEM string) (tls.Certificate, error) {
 	// Carry the issuer CRL this machine already holds, so an offline peer can
 	// judge the credential without fetching. The roots dropped from the bundle
 	// above still identify which CRL that is.
-	if parsed, err := x509.ParseCertificate(leafBlock.Bytes); err == nil {
-		pair.OCSPStaple = revocation.Default.Staple(append(append([]*x509.Certificate{parsed}, embedded...), chain...))
+	return *WithCurrentStaple(pair, append(embedded, chain...)), nil
+}
+
+// WithCurrentStaple returns a copy of certificate carrying the newest issuer
+// CRL this machine holds now. Clients call it per handshake, so a long-lived
+// process staples the CRLs it fetched after loading its credential. issuers
+// supplies CA certificates the presented chain omits, such as roots. A
+// certificate keeps its previous staple when no CRL is known.
+func WithCurrentStaple(certificate tls.Certificate, issuers []*x509.Certificate) *tls.Certificate {
+	chain := make([]*x509.Certificate, 0, len(certificate.Certificate)+len(issuers))
+	for _, der := range certificate.Certificate {
+		if parsed, err := x509.ParseCertificate(der); err == nil {
+			chain = append(chain, parsed)
+		}
 	}
-	return pair, nil
+	if len(chain) == 0 {
+		return &certificate
+	}
+	if staple := revocation.Default.Staple(append(chain, issuers...)); len(staple) != 0 {
+		certificate.OCSPStaple = staple
+	}
+	return &certificate
 }
 
 // VerifyPeerCertificateChain verifies signatures through peer-supplied issuers

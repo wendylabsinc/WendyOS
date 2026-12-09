@@ -515,3 +515,73 @@ func TestUnreachableSourceNeverStallsAdmission(t *testing.T) {
 		t.Fatalf("%d fetches, want one bounded attempt", fetches.Load())
 	}
 }
+
+// Right after a restart, concurrent first checks for one issuer must all see
+// the persisted CRL. None may decide on an empty cache and admit a listed
+// certificate while another check is still loading it.
+func TestConcurrentFirstChecksAfterRestartSeePersistedRevocation(t *testing.T) {
+	p := crltest.New(t, false)
+	leaf := p.Issue(t, 42, "spiffe://wendy.sh/tenant/t/device/d")
+	dir := t.TempDir()
+	p.Publish(t, 2, 42)
+	first := configured(t, p.Client, Config{Dir: dir})
+	_ = first.Check(leaf.Cert, p.CA, time.Now(), RevokedOnly) // Registers the source.
+	first.Refresh(context.Background())
+	if err := first.Check(leaf.Cert, p.CA, time.Now(), RevokedOnly); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("revocation not learned: %v", err)
+	}
+	for round := 0; round < 200; round++ {
+		restarted := configured(t, offline(), Config{Dir: dir})
+		start := make(chan struct{})
+		errs := make(chan error, 8)
+		for range 8 {
+			go func() {
+				<-start
+				errs <- restarted.Check(leaf.Cert, p.CA, time.Now(), RevokedOnly)
+			}()
+		}
+		close(start)
+		for range 8 {
+			if err := <-errs; !errors.Is(err, ErrRevoked) {
+				t.Fatalf("round %d: a first check after restart admitted a revoked certificate: %v", round, err)
+			}
+		}
+	}
+}
+
+// With a grace set: the device fetched CRL C, the operator was then revoked,
+// the CRL source is blocked and the wall clock is set back to inside C's
+// validity. C must not count as current again, within one boot or after a
+// restart, on any path that judges freshness through this manager.
+func TestWallClockSetBackCannotRefreshExpiredCRL(t *testing.T) {
+	p := crltest.New(t, false)
+	leaf := p.Issue(t, 42, "spiffe://wendy.sh/tenant/t/operator/o")
+	dir := t.TempDir()
+	issued := time.Now()
+	p.Respond(p.Sign(t, &x509.RevocationList{Number: big.NewInt(2), ThisUpdate: issued, NextUpdate: issued.Add(2 * time.Minute)}), 200)
+	m := configured(t, p.Client, Config{Dir: dir, Grace: 30 * time.Second})
+	var uptime atomic.Int64
+	m.since = func(time.Time) time.Duration { return time.Duration(uptime.Load()) }
+	if err := m.Check(leaf.Cert, p.CA, issued, Fresh); err != nil {
+		t.Fatal(err)
+	}
+	p.Respond(nil, 503)
+	uptime.Store(int64(10 * time.Minute)) // The device runs on; C expires.
+	setBack := issued.Add(time.Minute)    // Inside C's validity.
+	for _, level := range []Level{Session, Fresh} {
+		if err := m.Check(leaf.Cert, p.CA, setBack, level); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("level %d: clock set back made an expired CRL current: %v", level, err)
+		}
+	}
+	// A device certificate still never fails for missing evidence.
+	if err := m.Check(leaf.Cert, p.CA, setBack, RevokedOnly); err != nil {
+		t.Fatalf("revoked-only refused on age: %v", err)
+	}
+
+	// Restart with the clock still set back: the persisted floor holds.
+	m.saveFloor()
+	restarted := configured(t, offline(), Config{Dir: dir, Grace: 30 * time.Second})
+	if err := restarted.Check(leaf.Cert, p.CA, setBack, Session); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("restart with clock set back made an expired CRL current: %v", err)
+	}
+}
