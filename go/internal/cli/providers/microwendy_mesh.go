@@ -53,7 +53,7 @@ func connectMeshLite(ctx context.Context, client *liteclient.WendyLiteClient, de
 	if err != nil {
 		return err
 	}
-	return connectWithScopedCLIPrincipal(ctx, info.Tenant, 0, info.OperatorPrincipal, func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain) error {
+	return connectWithScopedCLIPrincipal(ctx, info.Tenant, 0, info.OperatorPrincipal, func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain, fallback liteclient.LiteOperatorLeaf) error {
 		leaf, err := x509.ParseCertificate(cert.Certificate[0])
 		if err != nil {
 			return err
@@ -65,7 +65,7 @@ func connectMeshLite(ctx context.Context, client *liteclient.WendyLiteClient, de
 		return client.ConnectWithPKIDialerContext(ctx, info.Address, cert, chain, info.Device, lite, meshLitePins{directory},
 			func(dial context.Context, _, _ string) (net.Conn, error) {
 				return sessionbroker.DialOperatorLite(dial, selector)
-			})
+			}, fallback)
 	})
 }
 
