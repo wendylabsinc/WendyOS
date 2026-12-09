@@ -16,6 +16,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/releaseregistry"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -69,19 +70,11 @@ func installedDriverAddons(ctx context.Context, conn *grpcclient.AgentConnection
 	return resp, nil
 }
 
-// imageDelivery says how the device gets the OS image. The agent stages what is
-// still missing only for an image it downloads from the release registry.
-type imageDelivery int
-
-const (
-	deviceDownloadsImage imageDelivery = iota
-	cliServesImage
-)
-
 // warnDriverAddonsBeforeUpdate names the installed add-ons and what this update
-// may do to them. An empty targetVersion (a local artifact or --artifact-url
+// may do to them. imageURL is the final URL the device downloads the image from:
+// the agent stages what is missing only when it sits in the release registry. An empty targetVersion (a local artifact or --artifact-url
 // resolves no manifest) limits it to the generic warning.
-func warnDriverAddonsBeforeUpdate(ctx context.Context, conn *grpcclient.AgentConnection, deviceType, targetVersion, driversDir string, pr int, stageDrivers bool, delivery imageDelivery) driverPreflight {
+func warnDriverAddonsBeforeUpdate(ctx context.Context, conn *grpcclient.AgentConnection, deviceType, targetVersion, driversDir string, pr int, stageDrivers bool, imageURL string) driverPreflight {
 	var pf driverPreflight
 	dl, err := installedDriverAddons(ctx, conn)
 	if err != nil {
@@ -165,6 +158,7 @@ func warnDriverAddonsBeforeUpdate(ctx context.Context, conn *grpcclient.AgentCon
 		// Files the operator supplied are also how a fresh air-gapped device is
 		// pre-loaded, so stage them even though there is nothing installed to lose.
 		if driversDir != "" {
+			printBuiltinLines()
 			stageFromDir(ctx, conn, installed, driversDir, "", "", targetBundles, &pf)
 		}
 		return pf
@@ -181,6 +175,7 @@ func warnDriverAddonsBeforeUpdate(ctx context.Context, conn *grpcclient.AgentCon
 	// is unknown, staging still helps an offline operator, but the verdict remains
 	// blocking until they explicitly accept that it could not be verified.
 	if driversDir != "" {
+		printBuiltinLines()
 		stageFromDir(ctx, conn, installed, driversDir, targetKernel, targetErr, targetBundles, &pf)
 		return pf
 	}
@@ -189,6 +184,7 @@ func warnDriverAddonsBeforeUpdate(ctx context.Context, conn *grpcclient.AgentCon
 	for _, e := range exts {
 		byName[e.Name] = append(byName[e.Name], e)
 	}
+	deviceStages := releaseregistry.ArtifactPath(gcsBaseURL, imageURL) != ""
 	// Two passes so every bundled-only line follows the built-in heading.
 	check := func(bundled bool) {
 		var group []*agentpbv2.InstalledDriver
@@ -223,12 +219,12 @@ func warnDriverAddonsBeforeUpdate(ctx context.Context, conn *grpcclient.AgentCon
 				if stageDrivers {
 					pf.unstaged = append(pf.unstaged, unstagedAddon{name, "no rebuild published for " + targetVersion})
 				}
-			case targetKernel == dl.GetKernelVersion() && delivery == deviceDownloadsImage:
+			case targetKernel == dl.GetKernelVersion() && deviceStages:
 				// Staged now, the rebuild would shadow the bundled copy at once; the agent
 				// stages it after the install, which it cannot do for an image the CLI serves.
 				cliLogln("  %s: rebuild published for kernel %s — the device stages it once the update is written", name, targetKernel)
 			case stageDrivers:
-				if reason := stageRebuild(ctx, conn, name, targetKernel, byName[name]); reason != "" {
+				if reason := stageRebuild(ctx, conn, name, targetKernel, byName[name], bundledOnly[name] && targetKernel == dl.GetKernelVersion()); reason != "" {
 					pf.unstaged = append(pf.unstaged, unstagedAddon{name, reason})
 				}
 			default:
@@ -321,7 +317,7 @@ func hasDriverForKernel(entries []extensionEntry, kernel string) bool {
 // stageRebuild puts the published rebuild in place for the kernel the update is
 // about to boot into, so the add-on loads on the first boot of the new slot.
 // Returns "" on success, or why it could not be staged.
-func stageRebuild(ctx context.Context, conn *grpcclient.AgentConnection, name, targetKernel string, entries []extensionEntry) string {
+func stageRebuild(ctx context.Context, conn *grpcclient.AgentConnection, name, targetKernel string, entries []extensionEntry, replacesBuiltin bool) string {
 	var matches []extensionEntry
 	for _, e := range entries {
 		if e.KernelVersion == targetKernel {
@@ -359,6 +355,10 @@ func stageRebuild(ctx context.Context, conn *grpcclient.AgentConnection, name, t
 		reason := fmt.Sprintf("staging failed: %v", err)
 		cliLogln("  %s: %s", name, reason)
 		return reason
+	}
+	if replacesBuiltin {
+		cliLogln("  %s: staged for kernel %s — it replaces the built-in copy from the next boot", name, e.KernelVersion)
+		return ""
 	}
 	cliLogln("  %s: staged for kernel %s — it will load on the first boot of the new slot", name, e.KernelVersion)
 	return ""

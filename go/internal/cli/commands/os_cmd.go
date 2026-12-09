@@ -506,7 +506,6 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 			}
 
 			// If a local path is provided, resolve and serve it.
-			delivery := deviceDownloadsImage
 			if len(args) > 0 {
 				localPath, err := resolveArtifactPath(args[0])
 				if err != nil {
@@ -525,7 +524,6 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 				}
 				defer cleanup()
 				artifactURL = servedURL
-				delivery = cliServesImage
 				fmt.Printf("Serving artifact at: %s\n", artifactURL)
 			} else if artifactURL != "" && shouldServeOSArtifactLocally(ctx, conn, versionResp) {
 				// Check the route before downloading a multi-gigabyte image.
@@ -546,7 +544,6 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 				}
 				defer cleanup()
 				artifactURL = servedURL
-				delivery = cliServesImage
 				fmt.Printf("Serving artifact at: %s\n", artifactURL)
 			}
 
@@ -570,7 +567,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 			// Last point before anything transfers. Staging a rebuild that fails is
 			// the case where the device loses a driver it has today, so the operator
 			// decides rather than finding out after the reboot.
-			pf := warnDriverAddonsBeforeUpdate(ctx, conn, versionResp.GetDeviceType(), targetVersion, driversDir, driverPR, !noDrivers, delivery)
+			pf := warnDriverAddonsBeforeUpdate(ctx, conn, versionResp.GetDeviceType(), targetVersion, driversDir, driverPR, !noDrivers, artifactURL)
 			if !noDrivers && pf.blocking() {
 				if err := confirmDriverPreflight(pf, isInteractiveTerminal()); err != nil {
 					return err
