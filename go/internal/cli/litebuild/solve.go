@@ -12,6 +12,14 @@ import (
 // wendy-lite) that stores the input values.
 const BuildProfileOption = "CONFIG_WENDY_BUILD_PROFILE"
 
+// Board is the board attribute. BoardOption is the Kconfig option
+// (components/wendy_core/Kconfig in wendy-lite) that stores its value: the
+// board that the device reports in get_device_info.
+const (
+	Board       = "board"
+	BoardOption = "CONFIG_WENDY_BOARD"
+)
+
 // The attributes that configure.py needs besides the sdkconfig lines (its
 // extra_required).
 const (
@@ -416,12 +424,27 @@ func BuildProfileLine(text string) string {
 	return BuildProfileOption + "=" + kconfigString(text)
 }
 
+// BoardLine returns the sdkconfig line that gives the board to BoardOption.
+// values are the solved values. The text is the board value, for example
+// "seeed_xiao" or "custom", or "" when the board is undefined, as
+// board_line of the wendy-lite configurator (tools/configurator/conf_model.py)
+// gives it.
+func BoardLine(values map[string]any) string {
+	text := ""
+	if v := values[Board]; v != nil {
+		text = fmt.Sprint(v)
+	}
+	return BoardOption + "=" + kconfigString(text)
+}
+
 // SdkconfigText returns the text of sdkconfig.wendy: the header comments,
-// the CONFIG_WENDY_BUILD_PROFILE line and the rule lines.
+// the CONFIG_WENDY_BUILD_PROFILE line, the CONFIG_WENDY_BOARD line and the
+// rule lines.
 func (m *Model) SdkconfigText(header []string, inputs map[string]any, sol *Solution) string {
 	var lines []string
 	lines = append(lines, header...)
 	lines = append(lines, BuildProfileLine(m.BuildProfile(inputs)))
+	lines = append(lines, BoardLine(sol.Values))
 	lines = append(lines, sol.Sdkconfig...)
 	return strings.Join(lines, "\n") + "\n"
 }
