@@ -162,16 +162,20 @@ listed by `sources` with its message type. The agent records these topics
 itself, so `ros2: /sensorlink/porch/thermal` works whether or not a ROS 2 app
 is running. The episode holds them as one MCAP bag with a `metadata.yaml`, which
 `ros2 bag info` and `ros2 bag play` open like any other bag, and each channel's
-`/timing` topic is recorded with it.
+`/timing` topic is recorded with it. A sensor attached to the device itself is
+recorded the same way from `/wendy_device/<device>/<channel>`: a TOPDON TC001
+Max thermal camera is the camera source `TC001 Max (thermal)` for its picture
+and `ros2: /wendy_device/tc001_max/temperature` for its temperatures.
 
 Add `model.uncertainty: "> 0.65"` as another trigger to capture uncertain
 predictions. The app must supply the prediction's uncertainty. Any matching
 trigger starts an episode; manual triggering remains available.
 
 Set `capture.buffer: 10s` for history before the trigger and
-`capture.after_trigger: 20s` for capture afterward. Application records and
-continuous camera streams support pre-trigger history. Audio, ROS 2, and
-telemetry begin at the trigger; snapshot cameras do not keep a video pre-buffer.
+`capture.after_trigger: 20s` for capture afterward. Application records,
+continuous camera streams, and sensor topics the device publishes itself
+(`/sensorlink/...` and `/wendy_device/...`) support pre-trigger history. Audio, other ROS 2 topics, and telemetry begin at the trigger; snapshot
+cameras do not keep a video pre-buffer.
 The manifest reports the history each source actually retained.
 
 A camera source's `capture` block can set `store` to choose what the episode
@@ -215,8 +219,8 @@ frames of a webcam captured as JPEG without encoding; a camera that hands on
 no frames of its own is recorded as video whatever `store` says.
 
 A sensor source (a `ros2` source naming a sensor topic the device publishes
-itself, under `/sensorlink/`) records its readings as they are, in the ROS 2
-bag. Its `capture` block can set `store` too: `data` (the default), `picture`
+itself, under `/sensorlink/` or `/wendy_device/`) records its readings as they
+are, in the ROS 2 bag. Its `capture` block can set `store` too: `data` (the default), `picture`
 or `both`. A picture is a video rendered from the readings, made only where a
 source asks for it: each reading of a grid of temperatures is coloured,
 scaled up and recorded under `cameras/<source>/` like a camera, one frame per

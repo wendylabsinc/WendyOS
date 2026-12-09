@@ -11,6 +11,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/analytics"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 )
 
 // stubWifiChoice fakes the keychain and the Wi-Fi prompts of
@@ -289,7 +290,7 @@ func TestInstallESP32FirmwareScansForBoardBeforeQuestions(t *testing.T) {
 	orig := resolveESP32InstallSerialPortsFn
 	t.Cleanup(func() { resolveESP32InstallSerialPortsFn = orig })
 	resolveESP32InstallSerialPortsFn = func() ([]discovery.SerialPortInfo, error) { return nil, nil }
-	err := installESP32Firmware(context.Background(), false, "", "esp32c6_generic_native", discovery.SerialPortInfo{},
+	err := installESP32Firmware(context.Background(), false, "", "esp32c6_generic_native", serialsession.Board{},
 		wifiCLIOptions{Entries: []string{"not-key-value"}}, "", preEnrollOptions{mode: preEnrollSkip})
 	if err == nil || !strings.Contains(err.Error(), "ESP32 not found") {
 		t.Fatalf("no board: %v; want ESP32 not found before any Wi-Fi question", err)
@@ -319,7 +320,7 @@ func TestWiFiPromptWithMaximumOneDoesNotOfferAnother(t *testing.T) {
 func TestInstallESP32FirmwareRefusesTooManyNetworksBeforeTheNameQuestion(t *testing.T) {
 	stubSessionTerminals(t, false, false, nil)
 	err := installESP32Firmware(context.Background(), false, "", "esp32c6_generic_native",
-		discovery.SerialPortInfo{Port: "/dev/ttyACM0"},
+		serialsession.Resolve("/dev/ttyACM0"),
 		wifiCLIOptions{Entries: []string{"ssid=A,password=pw1", "ssid=B,password=pw2"}}, "", preEnrollOptions{mode: preEnrollSkip})
 	if err == nil || !strings.Contains(err.Error(), "supports one Wi-Fi network") || !IsUsageError(err) {
 		t.Fatalf("two networks: %v; want the one-network usage error", err)
@@ -331,7 +332,7 @@ func TestInstallESP32FirmwareRefusesTooManyNetworksBeforeTheNameQuestion(t *test
 func TestInstallESP32FirmwareRefusesPreEnrollForImageWithoutCloudEnrollment(t *testing.T) {
 	stubSessionTerminals(t, false, false, nil)
 	err := installESP32Firmware(context.Background(), false, "", "esp32c6_net",
-		discovery.SerialPortInfo{Port: "/dev/ttyACM0"},
+		serialsession.Resolve("/dev/ttyACM0"),
 		wifiCLIOptions{Entries: []string{"not-key-value"}}, "", preEnrollOptions{mode: preEnrollForced})
 	if err == nil || !strings.Contains(err.Error(), "does not include Wendy Cloud enrollment") ||
 		!strings.Contains(err.Error(), "Nothing was flashed") || !strings.Contains(err.Error(), wendyLiteCloudImage) {

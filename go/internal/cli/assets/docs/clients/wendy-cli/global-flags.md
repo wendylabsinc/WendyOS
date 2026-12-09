@@ -17,7 +17,7 @@ See [`wendy run` — Detached output](./commands/run.md#detached-output) for the
 result shape and supported modes. Attached run and build commands still emit
 progress/log output.
 
-When stdout is not a TTY (for example, when piping output, running in CI, or executing from a script), `--json` is automatically enabled. An explicit `--json` or `--json=false` always takes precedence over the automatic detection.
+When stdout is not a TTY (for example, when piping output, running in CI, or executing from a script), `--json` is automatically enabled. An explicit `--json` or `--json=false` always takes precedence over the automatic detection. `wendy device update` with `--yes`, `--pr` or `--artifact-url` turns the automatic JSON back off so its OS update step runs; see [device update](./commands/device/update.md).
 
 ```sh
 # JSON output without passing --json explicitly
@@ -64,7 +64,7 @@ Earlier stderr lines can hold progress output and notices, so read the last line
 | 5 | The device could not be reached: it refused or did not answer the connection, its host name did not resolve, it rejected the TLS handshake, or an unrecovered Cloud v2 connection loss interrupted an upload or app startup | `device_unreachable`, `device_offline`, `device_not_resolved`, `device_tls_rejected`, `simulator_unavailable` |
 | 6 | The build failed, or a build tool is missing | `build_failed`, `builder_unavailable`, `tool_not_found` |
 | 7 | The app was deployed but did not start or stay up | `container_start_failed` |
-| 8 | The app started but did not become ready in time | `readiness_timeout` |
+| 8 | A readiness check timed out, or Wendy Net finished startup with no usable carrier | `readiness_timeout`, `no_ready_carrier` |
 | 10 | A trust decision only a person can make: the device's identity or organization changed | `device_identity_mismatch`, `device_org_mismatch` |
 | 70 | An internal error: a bug in `wendy` itself. The stack trace is printed on stderr (in JSON mode before the envelope line, otherwise after the message); include it when you report the bug. Only a panic in the command's own goroutine is caught: one in a background goroutine still crashes with Go's own output and exit status | `internal_error` |
 
@@ -75,7 +75,7 @@ not the whole stderr stream or message wording.
 
 `device_not_resolved` means DNS reported that the host name does not exist. That can also happen while this machine is offline, so check the network before the name. A device name resolved over mDNS (a `.local` name, or a bare name such as `wendyos-abc`) that does not resolve is `device_unreachable` instead, since it resolves only while the device is on the network.
 
-`retryable` is `true` for `device_unreachable`, `device_offline`, `transfer_failed`, `registry_unavailable`, `readiness_timeout`, and the timeouts `grpc_deadline` and `network_timeout`.
+`retryable` is `true` for `device_unreachable`, `device_offline`, `transfer_failed`, `registry_unavailable`, `readiness_timeout`, `no_ready_carrier`, and the timeouts `grpc_deadline` and `network_timeout`.
 
 ## `--device`
 

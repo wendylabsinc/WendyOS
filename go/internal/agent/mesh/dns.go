@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -77,7 +76,21 @@ type DNSServer struct {
 	listeners map[string]*gatewayListener
 	resolver  Resolver      // friendly-name resolver; nil until SetResolver
 	identity  *meshIdentity // tenant + VIP table; nil until SetMeshIdentity
+
+	devicePinBudget int            // see defaultDevicePinBudget
+	devicePins      map[string]int // gateway IP -> new VIPs pinned by device-<uuid> names
 }
+
+// defaultDevicePinBudget is how many VIPs one app bridge may pin through
+// device-<uuid> names in one agent run. Such a name pins a VIP for any UUID,
+// a pin is never released, and the pool is the whole host's, so without a
+// bound one app could use it up by asking for devices that do not exist. A
+// device already pinned costs nothing, and names the roster vouches for are
+// not counted.
+//
+// ponytail: a fixed count per bridge. Make it roster-aware (free for devices
+// the signed directory lists) if a fleet names more new devices by UUID.
+const defaultDevicePinBudget = 256
 
 type gatewayListener struct {
 	closing chan struct{}
@@ -95,6 +108,9 @@ func NewDNSServer(logger *zap.Logger, upstream string) *DNSServer {
 		upstream:  upstream,
 		port:      53,
 		listeners: make(map[string]*gatewayListener),
+
+		devicePinBudget: defaultDevicePinBudget,
+		devicePins:      make(map[string]int),
 	}
 }
 
@@ -138,7 +154,7 @@ func (s *DNSServer) EnsureListener(gatewayIP string) error {
 			s.mu.Unlock()
 			return nil
 		}
-		pc, err := net.ListenPacket("udp", net.JoinHostPort(gatewayIP, strconv.Itoa(s.port)))
+		pc, err := listenGateway(gatewayIP, s.port)
 		if err != nil {
 			s.mu.Unlock()
 			return fmt.Errorf("wendy net DNS: listen %s: %w", gatewayIP, err)
@@ -262,7 +278,34 @@ func (s *DNSServer) answerDevice(w dns.ResponseWriter, r *dns.Msg, q dns.Questio
 		s.reply(w, r, dns.RcodeNameError)
 		return
 	}
+	if _, pinned := id.vips.Lookup(device); !pinned && !s.spendDevicePin(w) {
+		s.reply(w, r, dns.RcodeNameError)
+		return
+	}
 	s.answerAllocated(w, r, q, id.vips, device)
+}
+
+// spendDevicePin takes one new pin from the budget of the bridge whose
+// listener received the query. The count outlives the listener, so restarting
+// an app does not refill it.
+func (s *DNSServer) spendDevicePin(w dns.ResponseWriter) bool {
+	gateway, _, err := net.SplitHostPort(w.LocalAddr().String())
+	if err != nil {
+		gateway = w.LocalAddr().String()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	spent := s.devicePins[gateway]
+	if spent < s.devicePinBudget {
+		s.devicePins[gateway] = spent + 1
+		return true
+	}
+	if spent == s.devicePinBudget { // warn once, not per query
+		s.devicePins[gateway] = spent + 1
+		s.logger.Warn("wendy net DNS: bridge reached its limit of new device-<uuid> names; further unknown devices will not resolve until the agent restarts",
+			zap.String("gateway", gateway), zap.Int("limit", s.devicePinBudget))
+	}
+	return false
 }
 
 // answerShortFriendly needs only the enrolled tenant, not a Cloud-learned org

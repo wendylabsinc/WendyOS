@@ -41,10 +41,11 @@ import (
 const JoinSetupTimeout = 60 * time.Second
 
 type Options struct {
-	CarrierSources  []carriers.Source
-	StateDirectory  string
-	Certificate     config.CertificateInfo
-	LiteIssuerChain string
+	USBConnectAttempt func() string
+	CarrierSources    []carriers.Source
+	StateDirectory    string
+	Certificate       config.CertificateInfo
+	LiteIssuerChain   string
 	// ReportCarrierFailure is an optional local diagnostics sink. It receives
 	// no certificate or request payload and must not change attachment policy.
 	ReportCarrierFailure func(transport string, err error)
@@ -55,9 +56,13 @@ type Info struct {
 	Revision uint64 `json:"revision" cbor:"R"`
 }
 type Session struct {
-	agentMu      sync.Mutex
-	agentClients map[meshid.Device]*grpcclient.AgentConnection
-	certificate  config.CertificateInfo
+	carrierMu         sync.Mutex
+	readySources      map[string]func() bool
+	initialScanDone   chan struct{}
+	pendingCandidates bool // published by closing initialScanDone
+	agentMu           sync.Mutex
+	agentClients      map[meshid.Device]*grpcclient.AgentConnection
+	certificate       config.CertificateInfo
 
 	runMu           sync.Mutex
 	started, closed bool
@@ -155,6 +160,7 @@ func (s *Session) Start(ctx context.Context) (<-chan error, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	result := make(chan error, 1)
+	s.initialScanDone = make(chan struct{})
 	s.started = true
 	s.runCancel = cancel
 	s.runDone = done

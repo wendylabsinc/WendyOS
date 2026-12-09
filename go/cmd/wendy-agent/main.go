@@ -53,6 +53,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/mesh"
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshingress"
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshsession"
+	"github.com/wendylabsinc/wendy/go/internal/agent/meshsharing"
 	"github.com/wendylabsinc/wendy/go/internal/agent/mtls"
 	agentnet "github.com/wendylabsinc/wendy/go/internal/agent/network"
 	"github.com/wendylabsinc/wendy/go/internal/agent/networkaccess"
@@ -259,7 +260,7 @@ func main() {
 	meshCatalog := newMeshCatalogManager(configPath, meshIngress, logger)
 	// One sharing manager per catalog: the Linux carrier runner drives it,
 	// and the admin service reports its live status on every platform.
-	meshSharing := newMeshSharingManager(configPath, meshCatalog, logger)
+	meshSharing := newMeshSharingManager(configPath, meshCatalog, logger, timesyncMgr.RequestDirectSyncOnce)
 	containerdAddr := os.Getenv("WENDY_CONTAINERD_ADDR")
 	if containerdAddr == "" {
 		containerdAddr = agentcontainerd.DefaultAddress
@@ -578,6 +579,12 @@ func main() {
 		videoROSRuntime = append(videoROSRuntime, ctrdClient)
 	}
 	videoSvc := services.NewVideoService(ctx, logger, discoveryPool, videoROSRuntime...)
+	// USB thermal cameras with no kernel driver: their pictures are cameras
+	// of the video service, their temperatures sensors of the sensor bridge.
+	// Closed after videoSvc.Shutdown, deferred below, has ended every capture.
+	usbThermal := services.NewUSBThermalDriver(ctx, logger)
+	defer usbThermal.Close()
+	videoSvc.SetUSBThermalDriver(usbThermal)
 	if err := videoSvc.LoadCameraDHCPAllowlist(filepath.Join(configPath, "camera-dhcp-interfaces")); err != nil {
 		logger.Warn("loading camera DHCP configuration failed", zap.Error(err))
 	}
@@ -698,6 +705,9 @@ func main() {
 	sensorFrames := services.NewSensorFrameFeed()
 	videoSvc.SetSensorFrameFeed(sensorFrames)
 	sensorSup := mcusource.NewSupervisor(logger, videoSvc.Loopback(), sensorTransportFor, sensorFrames.WrapWriters(ros2camera.NewFrameWriter), audioLoop)
+	// A camera frame is timed by its board's clock, moved to this device's by
+	// the mapping a sensor reading is placed with.
+	sensorSup.SetFrameClocks(func(opened time.Time) mcusource.FrameClock { return ros2sensor.NewFrameClock(opened) })
 	genericSensorFeed := services.NewGenericSensorFeed(logger, filepath.Join(supervisor.RemoteSeenDir, "sensor-channel-ids"))
 	// A generic sensor channel (a temperature, an IMU) has no device to appear
 	// as. Apps read it from the sensor-read socket, and it is also published
@@ -710,6 +720,7 @@ func main() {
 		// A campaign records the bridge's topics from the bridge itself, so
 		// a sensor is recordable with no ROS 2 app running.
 		dataSvc.SetSensorBridge(sensorBridge)
+		go services.NewUSBThermalSensors(logger, usbThermal, sensorBridge).Run(ctx)
 	}
 	sensorSup.SetGenericSink(mcusource.GenericSinks(genericSensorSinks...))
 	videoSvc.SetSensorCameraIdentities(sensorSup.CameraIdentities)
@@ -763,7 +774,7 @@ func main() {
 	)
 
 	// When tlsConfig is non-nil serves HTTPS; nil means plain HTTP (pre-provisioning only).
-	startRegistry := func(tlsConfig *tls.Config) {
+	startRegistry := func(tlsConfig *tls.Config, keys *trustedkeys.Store) {
 		registrySrvMu.Lock()
 		defer registrySrvMu.Unlock()
 
@@ -783,8 +794,8 @@ func main() {
 		}
 
 		options := []registry.Option{registry.WithDeliveryAuthorization(deliverySource, orgMode)}
-		if closedAccess {
-			options = append(options, registry.WithTrustedKeys(accessKeys))
+		if keys != nil {
+			options = append(options, registry.WithTrustedKeys(keys))
 		}
 		srv, err := registry.Start(ctx, containerdAddr, registryAddr, logger, tlsConfig, options...)
 		if err != nil {
@@ -961,6 +972,12 @@ func main() {
 	// their locks so a local-socket build cannot race an mTLS build for the same
 	// app and replace its source tree while buildctl is reading it.
 	buildContextLocks := services.NewBuildContextLockSet()
+
+	if tenant, device := deviceIdentity(provisioningSvc); tenant.IsValid() {
+		if err := meshsharing.ApplyRollbackEdits(filepath.Join(configPath, localmesh.CarrierConfigName), device); err != nil {
+			logger.Warn("Could not checkpoint rolled-back carrier settings", zap.Error(err))
+		}
+	}
 
 	// Share the read-modify-write lock across listener creation and replacement.
 	// Local mesh administration is authorized against this device's own
@@ -1665,7 +1682,7 @@ func main() {
 			defer wg.Done()
 			logger.Info("closed device: trusted-key TLS server listening",
 				zap.Int("port", mtlsPortNum), zap.Int("keys", len(accessKeys.List())), zap.Bool("keyless_apps", accessKeys.KeylessApps()))
-			if err := srv.Serve(lis); err != nil {
+			if err := srv.Serve(usbgadget.ObserveIngress(lis)); err != nil {
 				logger.Error("closed-device TLS server error", zap.Error(err))
 			}
 		}()
@@ -1695,17 +1712,21 @@ func main() {
 	if runtime.GOOS == "linux" && ctrdErr == nil {
 		switch {
 		case alreadyProvisioned:
-			startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM))
-		case closedAccess && !accessKeys.KeylessApps():
-			// Pushes need a trusted key with the operator role.
-			if cfg, err := mtls.NewTrustedKeyTLSConfig(closedCertPEM, closedKeyPEM, accessKeys, trustedkeys.RoleOperator); err != nil {
+			startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM), nil)
+		case closedAccess:
+			// Trusted uploads keep their role even when keyless HTTP is enabled.
+			cfg, err := mtls.NewTrustedKeyTLSConfig(closedCertPEM, closedKeyPEM, accessKeys, trustedkeys.RoleOperator)
+			if err != nil {
 				logger.Error("Failed to build the closed-device registry TLS config", zap.Error(err))
-			} else {
-				startRegistry(cfg)
+				if !accessKeys.KeylessApps() {
+					break
+				}
+				cfg = nil // keyless pushes still work over plain HTTP
 			}
+			startRegistry(cfg, accessKeys)
 		default:
-			// Open, or Closed with the keyless apps set on.
-			startRegistry(nil)
+			// Open device.
+			startRegistry(nil, nil)
 		}
 	}
 
@@ -1759,7 +1780,7 @@ func main() {
 		go func() {
 			defer wg.Done()
 			logger.Info("Agent gRPC server listening", zap.String("port", agentPort))
-			if err := agentServer.Serve(agentLis); err != nil {
+			if err := agentServer.Serve(usbgadget.ObserveIngress(agentLis)); err != nil {
 				logger.Error("Agent gRPC server error", zap.Error(err))
 			}
 		}()
@@ -1927,7 +1948,7 @@ func main() {
 			go stopGRPCServer(agentServer, grpcDrainTimeout)
 		}
 		if runtime.GOOS == "linux" && ctrdErr == nil {
-			go startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM))
+			go startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM), nil)
 		}
 	}
 
@@ -2018,7 +2039,7 @@ func main() {
 	// A baked ACME credential must not fall through to legacy enrollment when
 	// invalid or already attempted. Conflicting handoffs require operator recovery.
 	go func() {
-		const bakedACMEPath = "/config/acme-enrollment.json"
+		const bakedACMEPath = services.StagedACMEEnrollmentPath
 		if _, err := os.Stat(bakedACMEPath); err == nil {
 			pending := configpartition.EnrollmentPending(configPath)
 			provisioningSvcV2.ApplyACMEEnrollmentFile(ctx, bakedACMEPath)

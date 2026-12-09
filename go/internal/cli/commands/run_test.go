@@ -13,8 +13,8 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/litebuild"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
-	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 )
 
 func TestResolveStagefileGPUTargetKeepsWatchTarget(t *testing.T) {
@@ -632,9 +632,10 @@ func TestResolveStagefileGPUTargetIgnoresUnselectedCUDAStagefile(t *testing.T) {
 func TestLiteRunBuildOptions(t *testing.T) {
 	device := models.ExternalDevice{DisplayName: "lite", ConnectionInfo: map[string]string{"type": "USB", "serialPort": "/dev/cu.usbmodem1101"}}
 	reinstall := &providers.AppRequirementsUnsupportedError{Device: device, Missing: "native apps", Target: "esp32c61"}
-	o := liteRunBuildOptions(device, reinstall, "esp-idf")
-	if o.port.Port != "/dev/cu.usbmodem1101" || o.port.Transport != discovery.SerialTransportNativeUSB {
-		t.Errorf("port = %+v", o.port)
+	board := serialsession.Board{Port: "/dev/cu.usbmodem1101", ID: "port:/dev/cu.usbmodem1101"}
+	o := liteRunBuildOptions(board, reinstall, "esp-idf")
+	if o.board.Port != board.Port || o.board.ID != board.ID {
+		t.Errorf("board = %+v, want %+v", o.board, board)
 	}
 	if o.required[litebuild.AppType] != "native" || o.required[litebuild.Chip] != "esp32c61" {
 		t.Errorf("required = %v, want a native app on the esp32c61", o.required)
@@ -644,7 +645,7 @@ func TestLiteRunBuildOptions(t *testing.T) {
 	}
 
 	fresh := &providers.AppRequirementsUnsupportedError{Device: device, Missing: "Wendy Lite firmware (none installed)"}
-	o = liteRunBuildOptions(device, fresh, "swift")
+	o = liteRunBuildOptions(board, fresh, "swift")
 	if _, ok := o.required[litebuild.Chip]; ok || o.required[litebuild.AppType] != "wasm" {
 		t.Errorf("required = %v, want a WASM app and no chip", o.required)
 	}

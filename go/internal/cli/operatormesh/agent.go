@@ -12,13 +12,11 @@ import (
 	"google.golang.org/grpc"
 )
 
-// WaitForPeer waits for the local routing actor, rather than assuming that
-// every first hop exposes the WendyOS gRPC agent. Lite uses native WendyCom.
-// Readiness requires the authenticated link and a usable signed first-hop
-// route, so an immediately following management call does not race gossip.
-func (s *Session) WaitForPeer(ctx context.Context) error {
+// WaitForStartup publishes a reachable peer as soon as it can serve requests.
+// An enabled router can also publish once all local source attempts finish.
+func (s *Session) WaitForStartup(ctx context.Context) error {
 	s.runMu.Lock()
-	started, done := s.started, s.runDone
+	started, done, scanned := s.started, s.runDone, s.initialScanDone
 	s.runMu.Unlock()
 	if !started {
 		return io.ErrClosedPipe
@@ -29,28 +27,37 @@ func (s *Session) WaitForPeer(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if peer, ok := s.AdjacentPeer(); ok {
-			snapshot := s.Snapshot()
-			for _, manifest := range snapshot.Devices {
-				owner, err := manifest.Peer(peer.Tenant())
-				if err != nil || owner != peer || manifest.Withdraw || manifest.Expires <= time.Now().UnixMilli() || manifest.Route == nil || !snapshot.RouteAuthorizations[*manifest.Route] {
-					continue
-				}
-				for _, route := range snapshot.ForwardingRoutes {
-					if !route.Unreachable && !route.Local && route.Prefix == manifest.Route.Prefix && route.RouterID == manifest.Route.RouterID && route.Seqno == manifest.Route.Seqno {
-						return nil
-					}
-				}
-			}
+		if s.hasPeerRoute() || (scanned == nil && (!s.pendingCandidates || len(s.ReadyCarriers()) > 0)) {
+			return nil
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-done:
 			return io.ErrClosedPipe
+		case <-scanned:
+			scanned = nil
 		case <-tick.C:
 		}
 	}
+}
+
+func (s *Session) hasPeerRoute() bool {
+	if peer, ok := s.AdjacentPeer(); ok {
+		snapshot := s.Snapshot()
+		for _, manifest := range snapshot.Devices {
+			owner, err := manifest.Peer(peer.Tenant())
+			if err != nil || owner != peer || manifest.Withdraw || manifest.Expires <= time.Now().UnixMilli() || manifest.Route == nil || !snapshot.RouteAuthorizations[*manifest.Route] {
+				continue
+			}
+			for _, route := range snapshot.ForwardingRoutes {
+				if !route.Unreachable && !route.Local && route.Prefix == manifest.Route.Prefix && route.RouterID == manifest.Route.RouterID && route.Seqno == manifest.Route.Seqno {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // AgentConnection reuses the actual adjacent router's pinned operator TLS

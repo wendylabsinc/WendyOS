@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	"net/http"
 	"testing"
@@ -206,5 +207,38 @@ func TestWrappedStorageRefusesAKeyThatIsNotMLDSA65(t *testing.T) {
 		if err := saveWrapped(store, savedSession{Version: 1}, key); err == nil || store.seed != nil || store.raw != nil {
 			t.Fatalf("%s key was wrapped", name)
 		}
+	}
+}
+
+// The exchange spends the old refresh token: a failure after it (here the JWKS
+// fetch) must leave the new one saved, or the next restore reuses the spent
+// one and the issuer revokes the family.
+func TestRotatedRefreshTokenIsSavedBeforeVerification(t *testing.T) {
+	s, calls := setup(t, nil)
+	store := &wrappedStore{}
+	s.Store = store
+	if _, err := s.Complete(context.Background(), "valid-code", s.state, testIssuer); err != nil {
+		t.Fatal(err)
+	}
+	oldAccess, before := s.tokens.Access, *calls
+	exchanged := false
+	failJWKS := doerFunc(func(r *http.Request) (*http.Response, error) {
+		if exchanged && r.URL.String() == testIssuer+"/.well-known/jwks.json" {
+			return nil, errors.New("network down")
+		}
+		exchanged = exchanged || r.URL.String() == testIssuer+"/oauth2/token"
+		return s.Client.Do(r)
+	})
+	if _, err := (&Session{Client: failJWKS, Store: store}).RestoreRotated(context.Background()); err == nil || *calls != before+1 {
+		t.Fatalf("restore did not fail after one exchange: %v", err)
+	}
+	var saved savedSession
+	if err := json.Unmarshal(store.raw, &saved); err != nil || saved.Tokens.Refresh != "refresh-"+fmt.Sprint(*calls) || saved.Tokens.Access != oldAccess || saved.Profile.Expires != "" {
+		t.Fatalf("store does not hold the new refresh token with the verified access token: %+v", saved.Tokens)
+	}
+	// The test issuer refuses any refresh token but the newest.
+	next := &Session{Client: s.Client, Store: store}
+	if _, err := next.Restore(context.Background()); err != nil || *calls != before+2 {
+		t.Fatalf("next restore did not renew with the saved token: %v", err)
 	}
 }

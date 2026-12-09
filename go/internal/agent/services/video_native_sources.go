@@ -41,6 +41,11 @@ type ownFrames struct {
 // nativeCaptureSources, and a derivedTransform if its format has none.
 type nativeCaptureSource struct {
 	format string
+	// applies, when set, says whether this source is one that captures the
+	// camera at path at all. A source without it is asked about every camera.
+	// A source that has it takes the camera's frames from elsewhere than its
+	// node, so what that node lists says nothing of them (capturedOffNode).
+	applies func(s *VideoService, path string) bool
 	// frames answers for a request without capturing: the frames this source
 	// hands on, or why it hands on none. passes says the capture then goes to
 	// the next source; without it this source captures the camera all the same
@@ -52,13 +57,22 @@ type nativeCaptureSource struct {
 	// gaveWay reports that capture ended with nothing to show for this camera,
 	// so the next source may have it, and why.
 	gaveWay func(s *VideoService, cam localCamera, err error) (why string, ok bool)
+	// nodeless, when set, is why no app gets a node of its own for a camera
+	// this source captures: such a node stands at the camera's own path, and
+	// this source's cameras have no node there.
+	nodeless string
 }
 
-var nativeCaptureSources = []nativeCaptureSource{nativeH264Source, nativeJPEGSource}
+// A source that takes its frames from elsewhere than the camera's node goes
+// before the ones that read the node.
+var nativeCaptureSources = []nativeCaptureSource{nativeSensorLinkSource, nativeUSBThermalSource, nativeH264Source, nativeJPEGSource}
 
 func (s *VideoService) captureNatively(ctx context.Context, cam localCamera) (whyNotNative string, err error) {
 	var reasons []string
 	for _, source := range nativeCaptureSources {
+		if source.applies != nil && !source.applies(s, cam.path) {
+			continue
+		}
 		if why, refused := s.sourceRefusals.recent(s.sourceRefusalKey(cam.path, source.format)); refused {
 			reasons = append(reasons, source.format+": "+why)
 			continue
@@ -87,6 +101,9 @@ func (s *VideoService) captureNatively(ctx context.Context, cam localCamera) (wh
 func (s *VideoService) ownFramesFor(path string, req *agentpb.StreamVideoRequest) (frames ownFrames, declined string, native bool) {
 	var reasons []string
 	for _, source := range nativeCaptureSources {
+		if source.applies != nil && !source.applies(s, path) {
+			continue
+		}
 		if why, refused := s.sourceRefusals.recent(s.sourceRefusalKey(path, source.format)); refused {
 			reasons = append(reasons, source.format+": "+why)
 			continue
@@ -101,6 +118,33 @@ func (s *VideoService) ownFramesFor(path string, req *agentpb.StreamVideoRequest
 		}
 	}
 	return ownFrames{}, strings.Join(reasons, "; "), false
+}
+
+// capturedOffNode reports that a source which takes the camera's frames from
+// elsewhere than its node captures the camera at path. What such a camera
+// has, at which sizes, is that source's to state: its node lists what the
+// agent wrote into it, or nothing.
+func (s *VideoService) capturedOffNode(path string) bool {
+	for _, source := range nativeCaptureSources {
+		if source.applies == nil || !source.applies(s, path) {
+			continue
+		}
+		if _, _, passes := source.frames(s, path, &agentpb.StreamVideoRequest{}); !passes {
+			return true
+		}
+	}
+	return false
+}
+
+// whyNodeless is why the camera at path, captured off its node, can have no
+// app's node, or "".
+func (s *VideoService) whyNodeless(path string) string {
+	for _, source := range nativeCaptureSources {
+		if source.nodeless != "" && source.applies != nil && source.applies(s, path) {
+			return source.nodeless
+		}
+	}
+	return ""
 }
 
 func (s *VideoService) nativeH264Frames(path string, req *agentpb.StreamVideoRequest) (frames ownFrames, declined string, passes bool) {

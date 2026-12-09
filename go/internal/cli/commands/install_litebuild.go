@@ -27,6 +27,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 )
 
 // liteBuildValue is the install picker value of the entry that builds Wendy
@@ -101,8 +102,8 @@ type liteBuildOptions struct {
 	wifi       wifiCLIOptions
 	deviceName string
 	preOpts    preEnrollOptions
-	// port is the board to flash; empty, the ESP32 ports are scanned.
-	port discovery.SerialPortInfo
+	// board is the board to flash; empty, the ESP32 ports are scanned.
+	board serialsession.Board
 	// versionHint replaces "Specify a Wendy Lite version with --version" in
 	// the error of a Wendy Lite version that cannot be built.
 	versionHint string
@@ -357,7 +358,7 @@ func runLiteBuild(ctx context.Context, o liteBuildOptions) error {
 	}
 	fmt.Printf("\nBuilt Wendy Lite %s for the %s.\n", fw.src, chipModelName(fw.chip))
 
-	port, autoDiscover, err := detectLiteInstallPort(o.port, interactive)
+	port, board, err := detectLiteInstallPort(o.board, interactive)
 	if err != nil {
 		return err
 	}
@@ -368,7 +369,7 @@ func runLiteBuild(ctx context.Context, o liteBuildOptions) error {
 		return fmt.Errorf("this firmware includes an ESP-Hosted companion update. Connect the P4's native USB port to install both images")
 	}
 	// No version: the device reports the version it was built with.
-	return flashLiteImage(ctx, fw.img, fw.chip, port, autoDiscover, prov, "", fw.companion)
+	return flashLiteImage(ctx, fw.img, fw.chip, port, board, prov, "", fw.companion)
 }
 
 // liteFirmware is a Wendy Lite build: the merged flash image, without the

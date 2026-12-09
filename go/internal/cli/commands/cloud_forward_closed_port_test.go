@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"errors"
+	"github.com/wendylabsinc/wendy/go/internal/cli/clouddefaults"
 	"io"
 	"net"
 	"sync"
@@ -64,7 +65,7 @@ func legacyTunnel(t *testing.T, end func() (payload []byte, halfClose bool, err 
 	t.Helper()
 	sent := make(chan int, 16)
 	ended := make(chan struct{})
-	tunnel = pipeBrokerTunnel(
+	tunnel = clouddefaults.PipeBrokerTunnel(
 		func() ([]byte, bool, error) { <-ended; return end() },
 		func(payload []byte, _ bool) error { sent <- len(payload); return nil },
 		func() error { return nil },

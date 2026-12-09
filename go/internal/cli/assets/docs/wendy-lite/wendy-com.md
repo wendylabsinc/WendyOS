@@ -8,7 +8,7 @@ The host sends a `WendyComCommand` and the device replies with a `WendyComRespon
 
 In addition to the request-response exchange, either side can send unsolicited `WendyComEvent` messages at any time. Events are not tied to a request: they carry an `event_id` instead of a `request_id` and receive no reply. The device uses them, for example, to stream console output after a `ConsoleAttach` command (the `event_id` given in the attach params tags the resulting events).
 
-Each message consists of an 8-byte header followed by a protobuf-encoded body.
+Each frame has an 8-byte header. Management frames carry a protobuf body. USB mesh frames carry the ordered stream described below.
 
 ### Message Header
 
@@ -16,7 +16,7 @@ Each message consists of an 8-byte header followed by a protobuf-encoded body.
 |------|-----|----|-----------|
 |0|`magic`|`uint8_t`|Fixed sync byte `0xA5`, used to detect framing errors|
 |1|`version`|`uint8_t`|Protocol version, currently always `2`|
-|2|`category`|`uint8_t`|Message category; only `0` is accepted (non-zero triggers a receive reset)|
+|2|`category`|`uint8_t`|Management uses `0`. On a native USB link with mesh support, `1` carries the Wendy Net stream on channel 0.|
 |3|`channel`|`uint8_t`|Sub-channel within the link — see [WendyCom via Cloud](#wendycom-via-cloud)|
 |4–5|`reserved`|`uint16_t`|Unused, set to `0` on send|
 |6–7|`body_size`|`uint16_t`|Length of the body that follows, in network byte order|
@@ -124,9 +124,15 @@ the steps above, collapsing 2-5 into a single retry loop:
 In addition to the modes described above, the host can reset the device into program mode via the DTR and RTS signals exposed by the USB Serial JTAG peripheral. The `wendy os install` command uses this to flash the firmware.
 See [wendy os install](../clients/wendy-cli/commands/os/install.md)
 
-### Caveat
+### Flow control on native USB
 
-USB Serial JTAG currently has no flow control. If the host sends data faster than the device can consume it, bytes may be silently dropped. To avoid this, messages must be kept below 1024 bytes, and the host must wait for a response before sending the next message.
+For management, wait for the board’s response before sending another request.
+WendyCom 2.1 devices set `usb_mesh_supported` in the handshake reply when
+the serial connection supports USB mesh. Open category 1 only when this flag
+is true. Its stream grants credit in each direction for chunks up to 1 KiB.
+The same serial owner can continue issuing category 0 management requests.
+Wendy Net authenticates the relay with mutual TLS over the stream. See
+[Connect to a native Lite USB relay](/docs/advanced/development/local-mesh-radio#native-lite-usb).
 
 ## WendyCom via Cloud
 
@@ -207,13 +213,13 @@ The device answers channel management with a `WendyComChannelState` message, sen
 
 ## WendyCom Handshake
 
-A handshake message is sent automatically when a connection is established. The host sends the protocol version it supports (e.g. `major=1, minor=0`) along with a fresh `handshake_id`; the device replies with the same kind of message, echoing the `handshake_id` and carrying its own protocol version. The major version must match on both sides — the device closes the connection if the host's major version is unsupported. Commands sent before the handshake completes are rejected.
+The host sends its protocol version and a fresh `handshake_id`. The device echoes the ID and reports its own version. Both use major version 2 and negotiate before exchanging commands. A major mismatch closes the connection. The minor version identifies the protocol features each peer understands. Optional capabilities identify which features this connection offers.
 
 ## WendyCom Commands
 
 ### Ping
 
-Checks that the device is reachable and responsive. The device replies with `OK` and no payload.
+Checks that the device is reachable and responsive. The device replies with `OK` and a `ping` payload holding `rx_us` and `tx_us`: its clock when the command arrived and when the reply left, in microseconds on the clock that stamps `SensorData.ts_us`. The host pairs the reply with its command by `request_id` and keeps its own send time, so it can relate the device's clock to its own. Firmware from before this reply answers `OK` with no payload, and refuses the command from a paired device with `BAD_STATE`.
 
 ### Reboot
 
@@ -280,8 +286,8 @@ not an all-false configuration. It also reports:
 
 - `state`: `off`, `starting`, `running`, `stopping` or `failed` (the corresponding
   `WendyComNetState` enum values).
-- `ble_supported`, `wifi_supported` and `nan_supported`: the board's carrier
-  capabilities, rather than proof that any carrier is connected.
+- `ble_supported`, `wifi_supported`, `nan_supported` and the optional
+  `espnow_supported` report which connection types the board supports.
 - `psram` and `memory_limit_bytes`: resource profile information.
 - Optional `allocated_bytes` and `internal_bytes`: current network allocation
   measurements. An absent measurement is unknown, not zero.
@@ -293,10 +299,12 @@ not an all-false configuration. It also reports:
 ### NetSet
 
 Applies the complete `WendyComNetConfig` supplied in `net_set.config` (command
-field 23). The policy contains `enabled`, `ble`, `infrastructure_wifi` and `nan`,
-plus `max_links`, `ble_links`, `wifi_links` and `nan_links`. Firmware validates
-carrier support and profile limits before saving the policy. The response's
-`net_status` distinguishes the saved policy from the currently applied policy.
+field 23). Look for a carrier’s limit pair in `desired` to see whether the board
+supports configuring it. Current Lite firmware reports `wifi_limits`,
+`ble_limits` and `espnow_limits` where supported. Each pair contains
+`outgoing` (connections the board starts) and `max`
+(connections in both directions), including setup. In a shared topology report,
+the ESP-NOW pair appears as `LocalMeshCarrierLimits.espnow`.
 
 A direct protocol client must read the current desired policy with `NetGet` and
 preserve options it is not changing. `NetSet` is a complete configuration, not a

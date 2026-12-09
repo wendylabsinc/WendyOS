@@ -41,9 +41,8 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/browseropen"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
-	"github.com/wendylabsinc/wendy/go/internal/shared/seriallock"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile/gpu"
@@ -1867,6 +1866,10 @@ func runWithProvider(ctx context.Context, p providers.DeviceProvider, device mod
 	if opts.builder != "" {
 		return commandErrorf(errConfigInvalid, "--builder is only used when --device selects a WendyOS device; use --device docker or --device apple-container for local provider runs")
 	}
+	var selectedBoard serialsession.Board
+	if port := device.ConnectionInfo["serialPort"]; port != "" && device.ConnectionType() == "USB" {
+		selectedBoard = serialsession.Resolve(port)
+	}
 	projectType, err := resolveRunProjectType(projectPath, opts.buildType)
 	if err != nil {
 		return err
@@ -1923,7 +1926,7 @@ func runWithProvider(ctx context.Context, p providers.DeviceProvider, device mod
 		var err error
 		app, err = providerBuild(ctx, p, device, projectPath, projectType, product, opts)
 		if err != nil {
-			app, err = offerLiteReinstallAndRebuild(ctx, p, device, projectPath, projectType, product, opts, err)
+			app, err = offerLiteReinstallAndRebuild(ctx, p, device, selectedBoard, projectPath, projectType, product, opts, err)
 			if err != nil {
 				return err
 			}
@@ -2055,37 +2058,6 @@ func deviceNeedsInstall(device models.ExternalDevice) bool {
 	return device.ConnectionInfo["needsInstall"] == "true"
 }
 
-var (
-	serialPortFreeBudget = 6 * time.Second // probe worst case: 3s handshake + 3s identity
-	serialPortFreePoll   = 200 * time.Millisecond
-)
-
-// waitForSerialPortFree reports whether port is free of an advisory lock, waiting
-// up to serialPortFreeBudget for a holder to release it. Only ErrLocked is waited
-// on; other Acquire failures aren't contention and the caller's own open reports
-// them better. Always true on Windows, where Acquire is a no-op.
-func waitForSerialPortFree(ctx context.Context, port string) bool {
-	deadline := time.Now().Add(serialPortFreeBudget)
-	for {
-		lock, err := seriallock.Acquire(port)
-		if err == nil {
-			lock.Release()
-			return true
-		}
-		if !errors.Is(err, seriallock.ErrLocked) {
-			return true
-		}
-		if !time.Now().Before(deadline) {
-			return false
-		}
-		select {
-		case <-time.After(serialPortFreePoll):
-		case <-ctx.Done():
-			return false
-		}
-	}
-}
-
 // offerLiteReinstallAndRebuild handles a provider build that failed because
 // the device cannot host the app: either its existing firmware does not
 // support the app's requirements (native or WASM apps), or it has no Wendy
@@ -2095,10 +2067,10 @@ func waitForSerialPortFree(ctx context.Context, port string) bool {
 // is back, builds again. In every other case — including --yes, which must
 // not silently accept a destructive reinstall — it returns the build error
 // unchanged.
-func offerLiteReinstallAndRebuild(ctx context.Context, p providers.DeviceProvider, device models.ExternalDevice, projectPath, projectType, product string, opts runOptions, buildErr error) (*providers.BuiltApp, error) {
+func offerLiteReinstallAndRebuild(ctx context.Context, p providers.DeviceProvider, device models.ExternalDevice, selectedBoard serialsession.Board, projectPath, projectType, product string, opts runOptions, buildErr error) (*providers.BuiltApp, error) {
 	wrapped := commandErrorf(errBuildFailed, "provider build: %w", buildErr)
 	unsupported, ok := shouldOfferLiteReinstall(buildErr, device, !opts.yes && isInteractiveTerminal())
-	if !ok {
+	if !ok || selectedBoard.Port == "" {
 		return nil, wrapped
 	}
 
@@ -2136,26 +2108,11 @@ func offerLiteReinstallAndRebuild(ctx context.Context, p providers.DeviceProvide
 		}
 	}
 
-	if freshInstall {
-		// Improbable, but the picker's scanner may still be probing this port,
-		// so wait until the port is free. The lock is released immediately:
-		// the flash takes its own, and flock is per-descriptor, so holding
-		// ours would block it.
-		port := device.ConnectionInfo["serialPort"]
-		if !waitForSerialPortFree(ctx, port) {
-			cliNotice("Serial port %s is still in use; attempting the install anyway.", port)
-		}
-	}
-
 	if catalog {
-		serialDevice := discovery.SerialPortInfo{
-			Port:      device.ConnectionInfo["serialPort"],
-			Transport: discovery.SerialTransportNativeUSB,
-		}
-		if err := installESP32Firmware(ctx, false, "", board, serialDevice, wifiCLIOptions{}, "", preEnrollOptions{mode: preEnrollAuto}); err != nil {
+		if err := installESP32Firmware(ctx, false, "", board, selectedBoard, wifiCLIOptions{}, "", preEnrollOptions{mode: preEnrollAuto}); err != nil {
 			return nil, fmt.Errorf("reinstalling Wendy Lite: %w", err)
 		}
-	} else if err := runLiteBuildFn(ctx, liteRunBuildOptions(device, unsupported, projectType)); err != nil {
+	} else if err := runLiteBuildFn(ctx, liteRunBuildOptions(selectedBoard, unsupported, projectType)); err != nil {
 		if errors.Is(err, ErrUserCancelled) {
 			return nil, wrapped
 		}
@@ -2196,10 +2153,10 @@ func offerLiteReinstallAndRebuild(ctx context.Context, p providers.DeviceProvide
 const liteRunBuildVersionHint = "Install a Wendy Lite version with 'wendy install --device-type esp32 --version <version>'"
 
 // liteRunBuildOptions returns the Wendy Lite build that wendy run offers for
-// device: the latest release, for the app type of the project and, on a
-// reinstall, for the chip of the board, flashed to the device's port. The
+// the device at board: the latest release, for the app type of the project
+// and, on a reinstall, for the chip of the board, flashed to board. The
 // questions (board, Wi-Fi, name, enrollment) are asked as in wendy install.
-func liteRunBuildOptions(device models.ExternalDevice, unsupported *providers.AppRequirementsUnsupportedError, projectType string) liteBuildOptions {
+func liteRunBuildOptions(board serialsession.Board, unsupported *providers.AppRequirementsUnsupportedError, projectType string) liteBuildOptions {
 	required := map[string]string{}
 	switch projectType {
 	case "esp-idf":
@@ -2211,12 +2168,9 @@ func liteRunBuildOptions(device models.ExternalDevice, unsupported *providers.Ap
 		required[litebuild.Chip] = unsupported.Target
 	}
 	return liteBuildOptions{
-		required: required,
-		preOpts:  preEnrollOptions{mode: preEnrollAuto},
-		port: discovery.SerialPortInfo{
-			Port:      device.ConnectionInfo["serialPort"],
-			Transport: discovery.SerialTransportNativeUSB,
-		},
+		required:    required,
+		preOpts:     preEnrollOptions{mode: preEnrollAuto},
+		board:       board,
 		versionHint: liteRunBuildVersionHint,
 	}
 }

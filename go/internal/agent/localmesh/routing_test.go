@@ -325,7 +325,8 @@ func bringUpMesh(t *testing.T, r *Routing, io *routingRecorder, self, peer meshD
 	engine, peerOut := newPeerEngine(t, peer, peerLink)
 	deliver := func(at time.Duration) {
 		for _, d := range io.sent {
-			stepPeer(t, engine, at, babel.Receive{ID: peerLink.ID, Packet: d.Payload})
+			effects := stepPeer(t, engine, at, babel.Receive{ID: peerLink.ID, Packet: d.Payload})
+			peerOut = append(peerOut, effects.Datagrams...)
 		}
 		io.sent = nil
 		for _, d := range peerOut {

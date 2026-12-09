@@ -224,7 +224,11 @@ func dnssdBrowseStream(ctx context.Context, serviceType string, onResult func(br
 	}
 
 	err := runDNSSDSession(ctx, session, func(ref *C.DNSServiceRef, handle C.uintptr_t) C.DNSServiceErrorType {
-		return C.wendy_dnssd_browse(ref, cServiceType, handle)
+		code := C.wendy_dnssd_browse(ref, cServiceType, handle)
+		if code == 0 {
+			reportMDNSBrowseReady(ctx, nil)
+		}
+		return code
 	})
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return nil

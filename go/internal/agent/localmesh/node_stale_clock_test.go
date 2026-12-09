@@ -71,7 +71,7 @@ type staleClockNodeRun struct {
 	stopped bool
 }
 
-func runStaleClockNode(t *testing.T, dir string, credentials *Credentials) *staleClockNodeRun {
+func runStaleClockNode(t *testing.T, dir string, credentials *Credentials, configure ...func(*Node)) *staleClockNodeRun {
 	t.Helper()
 	seedActorTestIdentity(t, dir, credentials)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -81,6 +81,9 @@ func runStaleClockNode(t *testing.T, dir string, credentials *Credentials) *stal
 		t.Fatal(err)
 	}
 	n.advertisement.Services = []ManifestService{{Mesh: "lab", AppID: "sh.wendy.fixture", ServiceID: "sensor", Type: "_sensorlink._tcp", Instance: "Clock fixture", Port: 28080}}
+	for _, configureNode := range configure {
+		configureNode(n)
+	}
 	r := &staleClockNodeRun{node: n, cancel: cancel, done: make(chan error, 1)}
 	go func() { r.done <- n.Run() }()
 	t.Cleanup(func() { r.stop(t) })
@@ -152,7 +155,12 @@ func (c *staleClockBufferedConn) Close() error {
 // hello/control/gossip/Babel readers still execute, with no OS network traffic.
 func connectStaleClockNodes(t *testing.T, a, b *Node) func() {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	return connectTestNodesFor(t, a, b, 15*time.Second)
+}
+
+func connectTestNodesFor(t *testing.T, a, b *Node, duration time.Duration) func() {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), duration)
 	aConfig, err := a.Credentials.PeerTLS(b.Credentials.Device)
 	if err != nil {
 		cancel()
@@ -229,7 +237,12 @@ func waitStaleClockSnapshot(t *testing.T, node *Node, want int) NodeSnapshot {
 
 func waitStaleClockForwarding(t *testing.T, node *Node, peer meshid.Device) {
 	t.Helper()
-	deadline := time.Now().Add(8 * time.Second)
+	waitForPeerRoute(t, node, peer, 8*time.Second)
+}
+
+func waitForPeerRoute(t *testing.T, node *Node, peer meshid.Device, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		s := node.Snapshot()
 		for _, r := range s.ForwardingRoutes {

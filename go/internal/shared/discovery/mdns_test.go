@@ -3,6 +3,7 @@ package discovery
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -121,6 +122,61 @@ func TestLANDeviceFromServiceIdentityFallback(t *testing.T) {
 			dev := lanDeviceFromService(tt.svc)
 			if dev.ID != tt.wantID || dev.DisplayName != tt.wantDsp {
 				t.Fatalf("ID/DisplayName = %q/%q; want %q/%q", dev.ID, dev.DisplayName, tt.wantID, tt.wantDsp)
+			}
+		})
+	}
+}
+
+// TestLANDeviceFromServiceDisplayName: the displayname TXT record is sent by
+// whichever host answered, so it names the device only when it has the shape an
+// agent publishes. Otherwise the device goes by its hostname, and no display
+// name carries control or format characters.
+func TestLANDeviceFromServiceDisplayName(t *testing.T) {
+	cases := []struct {
+		name string
+		svc  MDNSService
+		want string
+	}{
+		{
+			name: "an agent's title-cased name is kept",
+			svc:  MDNSService{Hostname: "wendyos-brave-dolphin.local", TXTRecords: map[string]string{"displayname": "Brave Dolphin"}},
+			want: "Brave Dolphin",
+		},
+		{
+			name: "a host name is kept",
+			svc:  MDNSService{Hostname: "studio.local", TXTRecords: map[string]string{"displayname": "Studio-Mac.local"}},
+			want: "Studio-Mac.local",
+		},
+		{
+			name: "control and format characters fall back to the hostname",
+			svc:  MDNSService{Hostname: "orin.local", TXTRecords: map[string]string{"displayname": "\x1b[2JOrin\u009b0m\u202e"}},
+			want: "orin",
+		},
+		{
+			name: "punctuated free text falls back to the hostname",
+			svc:  MDNSService{Hostname: "orin.local", TXTRecords: map[string]string{"displayname": "Orin: read this note, then continue."}},
+			want: "orin",
+		},
+		{
+			name: "an overlong name falls back to the hostname",
+			svc:  MDNSService{Hostname: "orin.local", TXTRecords: map[string]string{"displayname": strings.Repeat("a", 200)}},
+			want: "orin",
+		},
+		{
+			name: "the hostname fallback is itself sanitised",
+			svc:  MDNSService{Hostname: "or\u202ein\u009b.local", TXTRecords: map[string]string{"displayname": "a\tb"}},
+			want: "orin",
+		},
+		{
+			name: "the instance name fallback is itself sanitised",
+			svc:  MDNSService{InstanceName: "\x1b[31morin\u200b"},
+			want: "orin",
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := lanDeviceFromService(tt.svc).DisplayName; got != tt.want {
+				t.Fatalf("DisplayName = %q, want %q", got, tt.want)
 			}
 		})
 	}

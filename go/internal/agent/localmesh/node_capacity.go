@@ -8,7 +8,7 @@ import (
 
 // ErrCarrierCapacityRetry is a local scheduling deferral, not a failed peer.
 // Callers retry through their existing poll/backoff after owned cleanup frees
-// capacity. It adds no wire field and never permits a 65th Node attachment.
+// capacity. The shared pool admits up to 64 network-discovered links.
 var ErrCarrierCapacityRetry = errors.New("Wendy Net is closing a backup connection to free a slot; retry shortly")
 
 // reclaimGlobalRedundancy runs only on the Node actor, after its liveness tick
@@ -30,7 +30,7 @@ func (n *Node) reclaimGlobalRedundancy(candidate meshid.Device) bool {
 	// Any already-closing incarnation will release this same global ceiling.
 	// Provider pressure and liveness expiry must not provoke another eviction.
 	for _, p := range n.peers {
-		if p.retiring() {
+		if p.transport != CarrierLiteUSB && p.retiring() {
 			if !recovering {
 				n.rememberCapacityHoldPeer(p.device)
 			}
@@ -55,7 +55,7 @@ func (n *Node) reclaimGlobalRedundancy(candidate meshid.Device) bool {
 	var victim *nodePeer
 	for _, link := range view.Links {
 		p := n.peers[link.ID]
-		if p == nil || p.retire == nil || p.retiring() || p.id != link.ID || p.device != link.Device || p.cost != link.Cost || view.HasInstalledRouteOnLink(link.ID) {
+		if p == nil || p.transport == CarrierLiteUSB || p.retire == nil || p.retiring() || p.id != link.ID || p.device != link.Device || p.cost != link.Cost || view.HasInstalledRouteOnLink(link.ID) {
 			continue
 		}
 		for _, alternate := range view.Links {

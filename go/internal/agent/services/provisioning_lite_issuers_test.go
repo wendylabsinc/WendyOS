@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"math/big"
+	"net/http"
 	"net/url"
 	"testing"
 	"time"
@@ -49,7 +50,7 @@ func TestLiteIssuerRefreshCommitsBeforePublishingAndSurvivesOfflineRestart(t *te
 
 	fetch := fetchLiteIssuers
 	t.Cleanup(func() { fetchLiteIssuers = fetch })
-	fetchLiteIssuers = func(_ context.Context, endpoint *url.URL) (string, error) {
+	fetchLiteIssuers = func(_ context.Context, endpoint *url.URL, _ *http.Client) (string, error) {
 		if endpoint.Host != "est.pki.test" || endpoint.Path != "/.well-known/est/"+tenant+"/cacerts" {
 			t.Errorf("unexpected EST endpoint: %v", endpoint)
 		}
@@ -70,7 +71,7 @@ func TestLiteIssuerRefreshCommitsBeforePublishingAndSurvivesOfflineRestart(t *te
 		t.Fatal("new issuers were not committed before the live reload callback")
 	}
 
-	fetchLiteIssuers = func(context.Context, *url.URL) (string, error) { return "", io.EOF }
+	fetchLiteIssuers = func(context.Context, *url.URL, *http.Client) (string, error) { return "", io.EOF }
 	restarted := NewProvisioningService(zap.NewNop(), dir)
 	changed, err := restarted.refreshLiteIssuers(t.Context())
 	if changed || !errors.Is(err, io.EOF) || restarted.LitePeerIssuers() != bundle {

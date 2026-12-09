@@ -9,12 +9,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/agent/data/thermal"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/macos/vpn"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/thermal"
 )
 
 type EventKind uint32
@@ -44,6 +44,7 @@ type Event struct {
 type Backend struct {
 	deviceRPCSession        atomic.Pointer[deviceRPCSession]
 	previews                cameraPreviews
+	deviceWiFi              deviceWiFiSessions
 	osUpdate                mobileOSRun
 	recordings              recordingReads
 	gallery                 galleryConnections
@@ -496,6 +497,7 @@ func (b *Backend) stopVPN() {
 	}
 }
 func (b *Backend) Shutdown() error {
+	b.deviceWiFiReset(true)
 	b.previewsReset(true)
 	b.recordings.setActive(false)
 	b.tunnelSession.SetActive(false)

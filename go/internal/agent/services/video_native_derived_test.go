@@ -16,7 +16,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
-	"github.com/wendylabsinc/wendy/go/internal/agent/ros2camera"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -359,8 +358,12 @@ func TestDerivedLayerFailures_AreForgottenAfterABoundedTime(t *testing.T) {
 }
 
 func TestCaptureNatively_TriesSourcesInOrderAndSaysWhyNoneDelivered(t *testing.T) {
-	if len(nativeCaptureSources) != 2 || nativeCaptureSources[0].format != "H.264" || nativeCaptureSources[1].format != "JPEG" {
-		t.Fatalf("native capture sources = %d, want H.264 then JPEG", len(nativeCaptureSources))
+	var formats []string
+	for _, source := range nativeCaptureSources {
+		formats = append(formats, source.format)
+	}
+	if want := []string{"SensorLink JPEG", "USB thermal picture", "H.264", "JPEG"}; !reflect.DeepEqual(formats, want) {
+		t.Fatalf("native capture sources = %q, want %q: the sources that do not read the node, then the ones that do", formats, want)
 	}
 	prev := nativeCaptureSources
 	t.Cleanup(func() { nativeCaptureSources = prev })
@@ -394,6 +397,19 @@ func TestCaptureNatively_TriesSourcesInOrderAndSaysWhyNoneDelivered(t *testing.T
 	why, err = (&VideoService{}).captureNatively(context.Background(), localCamera{})
 	if want := "first: no frame came; second: not for this camera"; why != want || err != nil {
 		t.Fatalf("captureNatively = %q, %v; want %q", why, err, want)
+	}
+
+	// A source for another kind of camera is not tried and gives no reason.
+	elsewhere := source("elsewhere", "", delivered, false)
+	elsewhere.applies = func(_ *VideoService, path string) bool { return path == "/dev/video96" }
+	nativeCaptureSources = []nativeCaptureSource{elsewhere, source("second", "not for this camera", nil, false)}
+	tried = nil
+	why, err = (&VideoService{}).captureNatively(context.Background(), localCamera{path: "/dev/video4"})
+	if want := "second: not for this camera"; why != want || err != nil || tried != nil {
+		t.Fatalf("captureNatively = %q, %v after trying %v; want %q", why, err, tried, want)
+	}
+	if why, err = (&VideoService{}).captureNatively(context.Background(), localCamera{path: "/dev/video96"}); why != "" || err != delivered {
+		t.Fatalf("captureNatively of the camera the source is for = %q, %v; want its result", why, err)
 	}
 }
 
@@ -663,22 +679,6 @@ func TestNativeSubscriberIsTurnedAwayOnEveryPathWithoutNativeFrames(t *testing.T
 			plan, err := planSharedJPEGPipeline("gst", "/dev/video4", &agentpb.StreamVideoRequest{}, gstEncoderResult{element: "x264enc"},
 				sharedCameraJPEG{width: 64, height: 48})
 			return throughPipeline(t, plan, err)
-		}},
-		"SensorLink": {sensorLinkNativeWhy, func(t *testing.T) func(context.Context, *deviceHub) {
-			fakeGStreamer(t, 0)
-			feed := NewSensorFrameFeed()
-			svc := &VideoService{logger: zap.NewNop(), sensorFrames: feed}
-			writer := feed.WrapWriters(func(string) ros2camera.CameraWriter { return &recordingCameraWriter{} })("/dev/video96")
-			frame := ros2camera.Frame{Data: sharedTestJPEG(t), Width: 64, Height: 48, Codec: ros2camera.CodecMJPEG}
-			return func(ctx context.Context, h *deviceHub) {
-				go func() {
-					for ctx.Err() == nil {
-						_ = writer.WriteFrame(frame)
-						time.Sleep(10 * time.Millisecond)
-					}
-				}()
-				svc.streamSensorLinkCamera(ctx, ignoreFrames, "/dev/video96", &agentpb.StreamVideoRequest{}, h) //nolint:errcheck
-			}
 		}},
 		"CSI": {csiNativeWhy, func(t *testing.T) func(context.Context, *deviceHub) {
 			fakeGStreamer(t, 0, "libcamerasrc")
