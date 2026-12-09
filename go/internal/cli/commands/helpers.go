@@ -2836,8 +2836,15 @@ func dialAgentLadderWithCerts(ctx context.Context, target dialTarget, allCerts [
 		fmt.Fprintf(os.Stderr, "Warning: this computer's local key was not used: %v\n", local.keyErr)
 	}
 	conn, err := plaintextConnectFn(ctx, target.Addr)
-	if err != nil || len(allCerts) == 0 {
+	if err != nil {
 		return conn, walk.lastMTLSErr, err
+	}
+	if len(allCerts) == 0 {
+		// Signed out: nothing authenticated this peer either, so it carries the
+		// same mark as the signed-in connection below. It is not probed first:
+		// a signed-out CLI reaches whatever answers without TLS.
+		conn.NoSavedIdentity = true
+		return conn, walk.lastMTLSErr, nil
 	}
 	// Signed in, no saved binding, and no TLS endpoint accepted us: use the
 	// plaintext setup port only when the device says it is not enrolled. An
