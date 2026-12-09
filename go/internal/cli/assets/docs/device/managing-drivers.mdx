@@ -23,7 +23,7 @@ wendy device drivers install wendyos-hello --file ./wendyos-hello.raw
 wendy device drivers remove wendyos-hello --force
 ```
 
-Without a subcommand, `drivers` opens a picker showing installed drivers and published
+Without a subcommand, `drivers` opens a picker showing installed, built-in and published
 drivers compatible with the running kernel. Select a driver, then choose an action.
 Removal asks for confirmation. With `--json` or without an interactive terminal, the
 bare command lists installed drivers instead and rejects `--nightly` and `--pr`; use
@@ -69,6 +69,34 @@ they run as written on any device whose OS version is in the registry.
 an add-on is `stale` — built for a kernel this device no longer runs, or an image that
 cannot be read at all. Either way it is on disk and will not load.
 
+## Built-in drivers
+
+Newer WendyOS images include some driver add-ons, such as `intel-be202` for
+[Wi-Fi Aware](/docs/wendy-net/wifi-aware). A built-in driver turns on by itself when its
+card is present, with no download. It shows up under **Built-in** in
+`wendy device drivers list`, never under the installed add-ons.
+
+| State | Meaning |
+| --- | --- |
+| `active` | The card is present and the driver is merged. |
+| `inactive` | The card is present but the driver is not running, for example because it failed to start. |
+| `no card` | The card is not present, so nothing is merged. |
+| `off` | You removed it. It stays off across reboots and OS updates. |
+| `overridden` | A copy installed to `/data` for the running kernel wins over it. |
+
+```sh
+wendy device drivers remove intel-be202 --force   # turn it off
+wendy device drivers install intel-be202          # turn it back on, no download
+wendy device drivers install intel-be202 --nightly   # install the nightly copy on /data instead
+```
+
+Turning a built-in driver off lasts across reboots and OS updates until you run
+`install`. If you reach the device over the card's own Wi-Fi, that link drops at the
+next reboot. A reflash also turns the driver back on, because it wipes `/data`.
+
+`--nightly`, `--pr <number>` and `--file` install a copy on `/data`, which overrides
+the built-in one.
+
 ## An add-on is pinned to one exact kernel
 
 This is the fact everything else follows from. A module built for `6.18.33-v8-16k`
@@ -104,7 +132,8 @@ and restored on any failure.
 Modules are never force-unloaded. If the module is in use, `remove` unmerges the
 extension but the old code keeps running until a reboot, and the command says so.
 Installing a replacement in that state reports the same thing — the new `.raw` is in
-place, but the kernel runs the old module until you reboot.
+place, but the kernel runs the old module until you reboot. Removing a built-in driver
+works the same way.
 
 ## Updating across an OS update
 
@@ -115,6 +144,12 @@ the new kernel's bucket, not applied — so the add-on merges on the first boot 
 slot. For a published release, the device also stages any rebuild still missing once it
 has written the new slot, so updates from the MCP `os_update` tool or the macOS app keep
 their add-ons too; it reports an add-on it could not stage but does not stop the update.
+If you update to an image that does not include a built-in driver you are using, the
+update stages the published copy on `/data` for you, also when `wendy os update` serves
+the image to a device with no internet. If you update from a local file, the copy is not
+staged: run `wendy device drivers install <name>` afterwards.
+Back on an image with the driver built in, `list` shows the built-in one as
+`overridden`, and `install <name>` switches back to it.
 
 If an add-on cannot be staged, both commands stop rather than quietly proceeding:
 
@@ -125,9 +160,12 @@ If an add-on cannot be staged, both commands stop rather than quietly proceeding
 ```
 
 Interactively this is a prompt; non-interactively, or with `wendy device update --yes`,
-it exits non-zero, so it cannot be missed in a script. It blocks on every way of failing — no rebuild published, the
-manifest unreachable, the download or signature check failing, or the installed set
-being unreadable. `--no-drivers` is the documented way to say you accept the risk.
+it exits non-zero, so it cannot be missed in a script. It blocks when no rebuild is
+published (unless the new image has that driver built in), the manifest is unreachable,
+the download or signature check fails, or the installed set is unreadable. `--no-drivers`
+is the documented way to say you accept the risk. An update from a local file, or from an
+`--artifact-url` the release manifest does not list, cannot check a built-in driver you
+are using, so for that driver it only warns.
 
 An add-on the target publishes for the kernel you are already running is reported as
 `unaffected` and never blocks.
