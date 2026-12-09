@@ -94,7 +94,7 @@ func TestDuplicateCarrierPreservesLiveRoute(t *testing.T) {
 		}
 	})
 	go func() {
-		attached <- node.attachLink(WithConnectionLease(ctx, incumbent), peer.Device, EthernetLinkCost, link)
+		attached <- node.attachLink(WithConnectionLease(ctx, incumbent), peer.Device, EthernetLinkCost, linkCertificateLifetime{}, link)
 	}()
 	var registration nodeEvent
 	select {

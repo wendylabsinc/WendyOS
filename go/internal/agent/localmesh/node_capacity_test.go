@@ -111,7 +111,7 @@ func TestNodeCapacityDeferralDoesNotPenalizeVerifiedProviderCandidate(t *testing
 	ctx := WithConnectionLease(context.Background(), lease)
 	link := &handoffActorLink{}
 	done := make(chan error, 1)
-	go func() { done <- n.attachLink(ctx, next, 128, link) }()
+	go func() { done <- n.attachLink(ctx, next, 128, linkCertificateLifetime{}, link) }()
 	select {
 	case add := <-n.events:
 		add.result <- n.handle(add)
