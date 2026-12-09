@@ -307,6 +307,72 @@ func (x *SensorFormat) GetSampleBytes() uint32 {
 	return 0
 }
 
+// Identity attached by a forwarding agent to a channel in its manifest.
+// Absent on directly advertised channels and manifests from older agents.
+// This describes the authenticated immediate upstream pairing, not an identity
+// assertion supplied by the sensor itself. Receivers must not use it as a grant.
+type SensorSource struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Stable pairing key: device SPIFFE principal, or "asset:<id>" for legacy
+	// numeric pairings. Display names and forwarded routing IDs are not identities.
+	PairingKey    string `protobuf:"bytes,1,opt,name=pairing_key,json=pairingKey,proto3" json:"pairing_key,omitempty"`
+	ChannelId     uint32 `protobuf:"varint,2,opt,name=channel_id,json=channelId,proto3" json:"channel_id,omitempty"` // channel_id in the paired source's manifest; zero is valid
+	InputId       uint32 `protobuf:"varint,3,opt,name=input_id,json=inputId,proto3" json:"input_id,omitempty"`       // input_id in the paired source's manifest; zero is valid
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SensorSource) Reset() {
+	*x = SensorSource{}
+	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SensorSource) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SensorSource) ProtoMessage() {}
+
+func (x *SensorSource) ProtoReflect() protoreflect.Message {
+	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SensorSource.ProtoReflect.Descriptor instead.
+func (*SensorSource) Descriptor() ([]byte, []int) {
+	return file_wendylite_v1_sensorlink_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *SensorSource) GetPairingKey() string {
+	if x != nil {
+		return x.PairingKey
+	}
+	return ""
+}
+
+func (x *SensorSource) GetChannelId() uint32 {
+	if x != nil {
+		return x.ChannelId
+	}
+	return 0
+}
+
+func (x *SensorSource) GetInputId() uint32 {
+	if x != nil {
+		return x.InputId
+	}
+	return 0
+}
+
 type SensorDescriptor struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	ChannelId uint32                 `protobuf:"varint,1,opt,name=channel_id,json=channelId,proto3" json:"channel_id,omitempty"`
@@ -317,14 +383,18 @@ type SensorDescriptor struct {
 	//	*SensorDescriptor_Video
 	//	*SensorDescriptor_Audio
 	//	*SensorDescriptor_Sensor
-	Format        isSensorDescriptor_Format `protobuf_oneof:"format"`
+	Format isSensorDescriptor_Format `protobuf_oneof:"format"`
+	// The forwarding agent remaps channel_id/input_id for local routing, preserves
+	// the display name and format, and sets source from the authenticated pairing.
+	// It must replace any upstream-provided source rather than trusting it.
+	Source        *SensorSource `protobuf:"bytes,7,opt,name=source,proto3" json:"source,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SensorDescriptor) Reset() {
 	*x = SensorDescriptor{}
-	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[3]
+	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -336,7 +406,7 @@ func (x *SensorDescriptor) String() string {
 func (*SensorDescriptor) ProtoMessage() {}
 
 func (x *SensorDescriptor) ProtoReflect() protoreflect.Message {
-	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[3]
+	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -349,7 +419,7 @@ func (x *SensorDescriptor) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SensorDescriptor.ProtoReflect.Descriptor instead.
 func (*SensorDescriptor) Descriptor() ([]byte, []int) {
-	return file_wendylite_v1_sensorlink_proto_rawDescGZIP(), []int{3}
+	return file_wendylite_v1_sensorlink_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *SensorDescriptor) GetChannelId() uint32 {
@@ -407,6 +477,13 @@ func (x *SensorDescriptor) GetSensor() *SensorFormat {
 	return nil
 }
 
+func (x *SensorDescriptor) GetSource() *SensorSource {
+	if x != nil {
+		return x.Source
+	}
+	return nil
+}
+
 type isSensorDescriptor_Format interface {
 	isSensorDescriptor_Format()
 }
@@ -438,7 +515,7 @@ type SensorManifest struct {
 
 func (x *SensorManifest) Reset() {
 	*x = SensorManifest{}
-	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[4]
+	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -450,7 +527,7 @@ func (x *SensorManifest) String() string {
 func (*SensorManifest) ProtoMessage() {}
 
 func (x *SensorManifest) ProtoReflect() protoreflect.Message {
-	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[4]
+	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -463,7 +540,7 @@ func (x *SensorManifest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SensorManifest.ProtoReflect.Descriptor instead.
 func (*SensorManifest) Descriptor() ([]byte, []int) {
-	return file_wendylite_v1_sensorlink_proto_rawDescGZIP(), []int{4}
+	return file_wendylite_v1_sensorlink_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *SensorManifest) GetSensors() []*SensorDescriptor {
@@ -481,7 +558,7 @@ type GetSensorManifest struct {
 
 func (x *GetSensorManifest) Reset() {
 	*x = GetSensorManifest{}
-	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[5]
+	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -493,7 +570,7 @@ func (x *GetSensorManifest) String() string {
 func (*GetSensorManifest) ProtoMessage() {}
 
 func (x *GetSensorManifest) ProtoReflect() protoreflect.Message {
-	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[5]
+	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -506,7 +583,7 @@ func (x *GetSensorManifest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSensorManifest.ProtoReflect.Descriptor instead.
 func (*GetSensorManifest) Descriptor() ([]byte, []int) {
-	return file_wendylite_v1_sensorlink_proto_rawDescGZIP(), []int{5}
+	return file_wendylite_v1_sensorlink_proto_rawDescGZIP(), []int{6}
 }
 
 type Subscribe struct {
@@ -518,7 +595,7 @@ type Subscribe struct {
 
 func (x *Subscribe) Reset() {
 	*x = Subscribe{}
-	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[6]
+	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -530,7 +607,7 @@ func (x *Subscribe) String() string {
 func (*Subscribe) ProtoMessage() {}
 
 func (x *Subscribe) ProtoReflect() protoreflect.Message {
-	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[6]
+	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -543,7 +620,7 @@ func (x *Subscribe) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Subscribe.ProtoReflect.Descriptor instead.
 func (*Subscribe) Descriptor() ([]byte, []int) {
-	return file_wendylite_v1_sensorlink_proto_rawDescGZIP(), []int{6}
+	return file_wendylite_v1_sensorlink_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Subscribe) GetChannelId() []uint32 {
@@ -562,7 +639,7 @@ type Unsubscribe struct {
 
 func (x *Unsubscribe) Reset() {
 	*x = Unsubscribe{}
-	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[7]
+	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -574,7 +651,7 @@ func (x *Unsubscribe) String() string {
 func (*Unsubscribe) ProtoMessage() {}
 
 func (x *Unsubscribe) ProtoReflect() protoreflect.Message {
-	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[7]
+	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -587,7 +664,7 @@ func (x *Unsubscribe) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Unsubscribe.ProtoReflect.Descriptor instead.
 func (*Unsubscribe) Descriptor() ([]byte, []int) {
-	return file_wendylite_v1_sensorlink_proto_rawDescGZIP(), []int{7}
+	return file_wendylite_v1_sensorlink_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Unsubscribe) GetChannelId() []uint32 {
@@ -598,20 +675,35 @@ func (x *Unsubscribe) GetChannelId() []uint32 {
 }
 
 type SensorData struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ChannelId     uint32                 `protobuf:"varint,1,opt,name=channel_id,json=channelId,proto3" json:"channel_id,omitempty"`
-	FrameSeq      uint32                 `protobuf:"varint,2,opt,name=frame_seq,json=frameSeq,proto3" json:"frame_seq,omitempty"` // wraps at 32 bits
-	ChunkSeq      uint32                 `protobuf:"varint,3,opt,name=chunk_seq,json=chunkSeq,proto3" json:"chunk_seq,omitempty"`
-	TsUs          uint64                 `protobuf:"varint,4,opt,name=ts_us,json=tsUs,proto3" json:"ts_us,omitempty"`
-	Flags         uint32                 `protobuf:"varint,5,opt,name=flags,proto3" json:"flags,omitempty"` // bit0 = keyframe, bit1 = last chunk in frame
-	Payload       []byte                 `protobuf:"bytes,6,opt,name=payload,proto3" json:"payload,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	ChannelId uint32                 `protobuf:"varint,1,opt,name=channel_id,json=channelId,proto3" json:"channel_id,omitempty"`
+	FrameSeq  uint32                 `protobuf:"varint,2,opt,name=frame_seq,json=frameSeq,proto3" json:"frame_seq,omitempty"` // wraps at 32 bits
+	ChunkSeq  uint32                 `protobuf:"varint,3,opt,name=chunk_seq,json=chunkSeq,proto3" json:"chunk_seq,omitempty"`
+	// When the first sample in the frame was taken, in microseconds on the
+	// source's own clock. That clock need not be wall time: a Wendy Lite counts
+	// from its boot. A source that does not stamp its frames leaves this zero.
+	// A forwarding agent passes it through unchanged.
+	TsUs    uint64 `protobuf:"varint,4,opt,name=ts_us,json=tsUs,proto3" json:"ts_us,omitempty"`
+	Flags   uint32 `protobuf:"varint,5,opt,name=flags,proto3" json:"flags,omitempty"` // bit0 = keyframe, bit1 = last chunk in frame
+	Payload []byte `protobuf:"bytes,6,opt,name=payload,proto3" json:"payload,omitempty"`
+	// How far ts_us may be from the instant that sample was really taken, in
+	// microseconds on the same clock: the sample was taken no earlier than
+	// ts_us - ts_uncertainty_us and no later than ts_us + ts_uncertainty_us.
+	// The source that took the sample measures it, for example as half the time
+	// the read took. It says nothing about how the source's clock relates to any
+	// other clock; a receiver that places the sample on its own clock adds the
+	// uncertainty of doing so. Absent means the source makes no claim, which is
+	// not the same as zero. Receivers read it from the first chunk of a frame,
+	// as they do ts_us. A forwarding agent passes it through unchanged and never
+	// adds one of its own.
+	TsUncertaintyUs *uint32 `protobuf:"varint,7,opt,name=ts_uncertainty_us,json=tsUncertaintyUs,proto3,oneof" json:"ts_uncertainty_us,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *SensorData) Reset() {
 	*x = SensorData{}
-	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[8]
+	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -623,7 +715,7 @@ func (x *SensorData) String() string {
 func (*SensorData) ProtoMessage() {}
 
 func (x *SensorData) ProtoReflect() protoreflect.Message {
-	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[8]
+	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -636,7 +728,7 @@ func (x *SensorData) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SensorData.ProtoReflect.Descriptor instead.
 func (*SensorData) Descriptor() ([]byte, []int) {
-	return file_wendylite_v1_sensorlink_proto_rawDescGZIP(), []int{8}
+	return file_wendylite_v1_sensorlink_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *SensorData) GetChannelId() uint32 {
@@ -681,16 +773,38 @@ func (x *SensorData) GetPayload() []byte {
 	return nil
 }
 
+func (x *SensorData) GetTsUncertaintyUs() uint32 {
+	if x != nil && x.TsUncertaintyUs != nil {
+		return *x.TsUncertaintyUs
+	}
+	return 0
+}
+
+// A keep-alive, and the way one end relates the other's clock to its own.
+// SensorData.ts_us is on the source's clock, and arrival time alone is late by
+// however long the frame travelled. A ping and its reply bracket that time.
+//
+// A peer that gets a Ping without rx_us sends it back with ts_us unchanged and
+// rx_us and tx_us set. It never answers one that has rx_us, and an older peer
+// answers nothing. The sender of the ping notes on its own clock when it sent
+// (s) and when the reply arrived (r). The replier's clock is then ahead of its
+// own by ((rx_us - s) + (tx_us - r)) / 2, known to within
+// ((r - s) - (tx_us - rx_us)) / 2. A ping is between the two ends of one
+// connection; a forwarding agent does not relay it.
 type Ping struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TsUs          uint64                 `protobuf:"varint,1,opt,name=ts_us,json=tsUs,proto3" json:"ts_us,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	TsUs  uint64                 `protobuf:"varint,1,opt,name=ts_us,json=tsUs,proto3" json:"ts_us,omitempty"` // the sender's choice, usually its send time; a reply returns it
+	// Set only on a reply: the replier's clock, the one its ts_us in SensorData
+	// is on, in microseconds.
+	RxUs          *uint64 `protobuf:"varint,2,opt,name=rx_us,json=rxUs,proto3,oneof" json:"rx_us,omitempty"` // when the ping arrived
+	TxUs          *uint64 `protobuf:"varint,3,opt,name=tx_us,json=txUs,proto3,oneof" json:"tx_us,omitempty"` // when the reply was sent
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Ping) Reset() {
 	*x = Ping{}
-	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[9]
+	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -702,7 +816,7 @@ func (x *Ping) String() string {
 func (*Ping) ProtoMessage() {}
 
 func (x *Ping) ProtoReflect() protoreflect.Message {
-	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[9]
+	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -715,12 +829,26 @@ func (x *Ping) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Ping.ProtoReflect.Descriptor instead.
 func (*Ping) Descriptor() ([]byte, []int) {
-	return file_wendylite_v1_sensorlink_proto_rawDescGZIP(), []int{9}
+	return file_wendylite_v1_sensorlink_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Ping) GetTsUs() uint64 {
 	if x != nil {
 		return x.TsUs
+	}
+	return 0
+}
+
+func (x *Ping) GetRxUs() uint64 {
+	if x != nil && x.RxUs != nil {
+		return *x.RxUs
+	}
+	return 0
+}
+
+func (x *Ping) GetTxUs() uint64 {
+	if x != nil && x.TxUs != nil {
+		return *x.TxUs
 	}
 	return 0
 }
@@ -741,7 +869,7 @@ type Envelope struct {
 
 func (x *Envelope) Reset() {
 	*x = Envelope{}
-	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[10]
+	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -753,7 +881,7 @@ func (x *Envelope) String() string {
 func (*Envelope) ProtoMessage() {}
 
 func (x *Envelope) ProtoReflect() protoreflect.Message {
-	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[10]
+	mi := &file_wendylite_v1_sensorlink_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -766,7 +894,7 @@ func (x *Envelope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Envelope.ProtoReflect.Descriptor instead.
 func (*Envelope) Descriptor() ([]byte, []int) {
-	return file_wendylite_v1_sensorlink_proto_rawDescGZIP(), []int{10}
+	return file_wendylite_v1_sensorlink_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Envelope) GetMsg() isEnvelope_Msg {
@@ -866,7 +994,13 @@ const file_wendylite_v1_sensorlink_proto_rawDesc = "" +
 	"\fSensorFormat\x12\x16\n" +
 	"\x06schema\x18\x01 \x01(\tR\x06schema\x12\x17\n" +
 	"\arate_hz\x18\x02 \x01(\rR\x06rateHz\x12!\n" +
-	"\fsample_bytes\x18\x03 \x01(\rR\vsampleBytes\"\x86\x02\n" +
+	"\fsample_bytes\x18\x03 \x01(\rR\vsampleBytes\"i\n" +
+	"\fSensorSource\x12\x1f\n" +
+	"\vpairing_key\x18\x01 \x01(\tR\n" +
+	"pairingKey\x12\x1d\n" +
+	"\n" +
+	"channel_id\x18\x02 \x01(\rR\tchannelId\x12\x19\n" +
+	"\binput_id\x18\x03 \x01(\rR\ainputId\"\xba\x02\n" +
 	"\x10SensorDescriptor\x12\x1d\n" +
 	"\n" +
 	"channel_id\x18\x01 \x01(\rR\tchannelId\x12\x19\n" +
@@ -874,7 +1008,8 @@ const file_wendylite_v1_sensorlink_proto_rawDesc = "" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x121\n" +
 	"\x05video\x18\x04 \x01(\v2\x19.wendylite.v1.VideoFormatH\x00R\x05video\x121\n" +
 	"\x05audio\x18\x05 \x01(\v2\x19.wendylite.v1.AudioFormatH\x00R\x05audio\x124\n" +
-	"\x06sensor\x18\x06 \x01(\v2\x1a.wendylite.v1.SensorFormatH\x00R\x06sensorB\b\n" +
+	"\x06sensor\x18\x06 \x01(\v2\x1a.wendylite.v1.SensorFormatH\x00R\x06sensor\x122\n" +
+	"\x06source\x18\a \x01(\v2\x1a.wendylite.v1.SensorSourceR\x06sourceB\b\n" +
 	"\x06format\"J\n" +
 	"\x0eSensorManifest\x128\n" +
 	"\asensors\x18\x01 \x03(\v2\x1e.wendylite.v1.SensorDescriptorR\asensors\"\x13\n" +
@@ -884,7 +1019,7 @@ const file_wendylite_v1_sensorlink_proto_rawDesc = "" +
 	"channel_id\x18\x01 \x03(\rR\tchannelId\",\n" +
 	"\vUnsubscribe\x12\x1d\n" +
 	"\n" +
-	"channel_id\x18\x01 \x03(\rR\tchannelId\"\xaa\x01\n" +
+	"channel_id\x18\x01 \x03(\rR\tchannelId\"\xf1\x01\n" +
 	"\n" +
 	"SensorData\x12\x1d\n" +
 	"\n" +
@@ -893,9 +1028,15 @@ const file_wendylite_v1_sensorlink_proto_rawDesc = "" +
 	"\tchunk_seq\x18\x03 \x01(\rR\bchunkSeq\x12\x13\n" +
 	"\x05ts_us\x18\x04 \x01(\x04R\x04tsUs\x12\x14\n" +
 	"\x05flags\x18\x05 \x01(\rR\x05flags\x12\x18\n" +
-	"\apayload\x18\x06 \x01(\fR\apayload\"\x1b\n" +
+	"\apayload\x18\x06 \x01(\fR\apayload\x12/\n" +
+	"\x11ts_uncertainty_us\x18\a \x01(\rH\x00R\x0ftsUncertaintyUs\x88\x01\x01B\x14\n" +
+	"\x12_ts_uncertainty_us\"c\n" +
 	"\x04Ping\x12\x13\n" +
-	"\x05ts_us\x18\x01 \x01(\x04R\x04tsUs\"\xe0\x01\n" +
+	"\x05ts_us\x18\x01 \x01(\x04R\x04tsUs\x12\x18\n" +
+	"\x05rx_us\x18\x02 \x01(\x04H\x00R\x04rxUs\x88\x01\x01\x12\x18\n" +
+	"\x05tx_us\x18\x03 \x01(\x04H\x01R\x04txUs\x88\x01\x01B\b\n" +
+	"\x06_rx_usB\b\n" +
+	"\x06_tx_us\"\xe0\x01\n" +
 	"\bEnvelope\x12:\n" +
 	"\bmanifest\x18\x01 \x01(\v2\x1c.wendylite.v1.SensorManifestH\x00R\bmanifest\x127\n" +
 	"\tsubscribe\x18\x02 \x01(\v2\x17.wendylite.v1.SubscribeH\x00R\tsubscribe\x12.\n" +
@@ -916,21 +1057,22 @@ func file_wendylite_v1_sensorlink_proto_rawDescGZIP() []byte {
 }
 
 var file_wendylite_v1_sensorlink_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_wendylite_v1_sensorlink_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_wendylite_v1_sensorlink_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_wendylite_v1_sensorlink_proto_goTypes = []any{
 	(VideoFormat_Codec)(0),    // 0: wendylite.v1.VideoFormat.Codec
 	(AudioFormat_Codec)(0),    // 1: wendylite.v1.AudioFormat.Codec
 	(*VideoFormat)(nil),       // 2: wendylite.v1.VideoFormat
 	(*AudioFormat)(nil),       // 3: wendylite.v1.AudioFormat
 	(*SensorFormat)(nil),      // 4: wendylite.v1.SensorFormat
-	(*SensorDescriptor)(nil),  // 5: wendylite.v1.SensorDescriptor
-	(*SensorManifest)(nil),    // 6: wendylite.v1.SensorManifest
-	(*GetSensorManifest)(nil), // 7: wendylite.v1.GetSensorManifest
-	(*Subscribe)(nil),         // 8: wendylite.v1.Subscribe
-	(*Unsubscribe)(nil),       // 9: wendylite.v1.Unsubscribe
-	(*SensorData)(nil),        // 10: wendylite.v1.SensorData
-	(*Ping)(nil),              // 11: wendylite.v1.Ping
-	(*Envelope)(nil),          // 12: wendylite.v1.Envelope
+	(*SensorSource)(nil),      // 5: wendylite.v1.SensorSource
+	(*SensorDescriptor)(nil),  // 6: wendylite.v1.SensorDescriptor
+	(*SensorManifest)(nil),    // 7: wendylite.v1.SensorManifest
+	(*GetSensorManifest)(nil), // 8: wendylite.v1.GetSensorManifest
+	(*Subscribe)(nil),         // 9: wendylite.v1.Subscribe
+	(*Unsubscribe)(nil),       // 10: wendylite.v1.Unsubscribe
+	(*SensorData)(nil),        // 11: wendylite.v1.SensorData
+	(*Ping)(nil),              // 12: wendylite.v1.Ping
+	(*Envelope)(nil),          // 13: wendylite.v1.Envelope
 }
 var file_wendylite_v1_sensorlink_proto_depIdxs = []int32{
 	0,  // 0: wendylite.v1.VideoFormat.codec:type_name -> wendylite.v1.VideoFormat.Codec
@@ -938,16 +1080,17 @@ var file_wendylite_v1_sensorlink_proto_depIdxs = []int32{
 	2,  // 2: wendylite.v1.SensorDescriptor.video:type_name -> wendylite.v1.VideoFormat
 	3,  // 3: wendylite.v1.SensorDescriptor.audio:type_name -> wendylite.v1.AudioFormat
 	4,  // 4: wendylite.v1.SensorDescriptor.sensor:type_name -> wendylite.v1.SensorFormat
-	5,  // 5: wendylite.v1.SensorManifest.sensors:type_name -> wendylite.v1.SensorDescriptor
-	6,  // 6: wendylite.v1.Envelope.manifest:type_name -> wendylite.v1.SensorManifest
-	8,  // 7: wendylite.v1.Envelope.subscribe:type_name -> wendylite.v1.Subscribe
-	10, // 8: wendylite.v1.Envelope.data:type_name -> wendylite.v1.SensorData
-	11, // 9: wendylite.v1.Envelope.ping:type_name -> wendylite.v1.Ping
-	10, // [10:10] is the sub-list for method output_type
-	10, // [10:10] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	5,  // 5: wendylite.v1.SensorDescriptor.source:type_name -> wendylite.v1.SensorSource
+	6,  // 6: wendylite.v1.SensorManifest.sensors:type_name -> wendylite.v1.SensorDescriptor
+	7,  // 7: wendylite.v1.Envelope.manifest:type_name -> wendylite.v1.SensorManifest
+	9,  // 8: wendylite.v1.Envelope.subscribe:type_name -> wendylite.v1.Subscribe
+	11, // 9: wendylite.v1.Envelope.data:type_name -> wendylite.v1.SensorData
+	12, // 10: wendylite.v1.Envelope.ping:type_name -> wendylite.v1.Ping
+	11, // [11:11] is the sub-list for method output_type
+	11, // [11:11] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_wendylite_v1_sensorlink_proto_init() }
@@ -955,12 +1098,14 @@ func file_wendylite_v1_sensorlink_proto_init() {
 	if File_wendylite_v1_sensorlink_proto != nil {
 		return
 	}
-	file_wendylite_v1_sensorlink_proto_msgTypes[3].OneofWrappers = []any{
+	file_wendylite_v1_sensorlink_proto_msgTypes[4].OneofWrappers = []any{
 		(*SensorDescriptor_Video)(nil),
 		(*SensorDescriptor_Audio)(nil),
 		(*SensorDescriptor_Sensor)(nil),
 	}
-	file_wendylite_v1_sensorlink_proto_msgTypes[10].OneofWrappers = []any{
+	file_wendylite_v1_sensorlink_proto_msgTypes[9].OneofWrappers = []any{}
+	file_wendylite_v1_sensorlink_proto_msgTypes[10].OneofWrappers = []any{}
+	file_wendylite_v1_sensorlink_proto_msgTypes[11].OneofWrappers = []any{
 		(*Envelope_Manifest)(nil),
 		(*Envelope_Subscribe)(nil),
 		(*Envelope_Data)(nil),
@@ -972,7 +1117,7 @@ func file_wendylite_v1_sensorlink_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wendylite_v1_sensorlink_proto_rawDesc), len(file_wendylite_v1_sensorlink_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   11,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

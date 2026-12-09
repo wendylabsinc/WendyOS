@@ -3,7 +3,6 @@ package services
 import (
 	"bytes"
 	"context"
-	"crypto/mldsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -21,17 +20,17 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/estcacerts"
 )
 
 // Pre-expiry device certificate renewal against pki-core's renew frontend
 // (registry plan T10).
 //
-// Every renewal uses a fresh ML-DSA-65 key, whatever key the device holds
-// today: that is how existing tier A/B devices leave P-256 (sem 2026-10-20
-// 21:29). The agent never chooses an algorithm by tier. pki-core's per-tier
-// policy is the only validator, so a refusal is reported as an error and never
-// retried with P-256 (HARD rule 1). The Go agent is never tier C: Wendy Lite is
-// separate firmware.
+// A renewal certifies the key the device already holds, whatever its
+// algorithm; no key is made at renewal, and pki-core refuses a renewal CSR for
+// another key (sem 2026-12-01). A P-256 device stays P-256 until it enrols
+// again. A refusal is reported as an error and never retried with another key
+// (HARD rule 1). The Go agent is never tier C: Wendy Lite is separate firmware.
 //
 // Possession is proven by the mTLS handshake with the current leaf; pki-core
 // needs no body proof for a device lineage. An expired leaf cannot renew here
@@ -52,8 +51,9 @@ const (
 	// clock (maxClockSkewTolerance).
 	renewClockSkew = 24 * time.Hour
 
-	// pendingDeviceKeyFile holds the renewal key until the renewed certificate
-	// and device-key.pem are both durable; see finishInterruptedRenewal.
+	// pendingDeviceKeyFile is the new key an older agent's renewal held until
+	// the renewed certificate and device-key.pem were both durable; one left
+	// behind is finished or dropped by finishInterruptedRenewal.
 	pendingDeviceKeyFile = "device-key.pem.next"
 )
 
@@ -99,12 +99,10 @@ func (s *ProvisioningService) RunRenewal(ctx context.Context, onRenewed func()) 
 		case err != nil:
 			s.logger.Error("Device certificate renewal failed; retrying at the next check",
 				zap.String("event", "device_cert_renewal_failed"),
-				zap.String("requested_key_algorithm", "ML-DSA-65"),
 				zap.Error(err))
 		case renewed:
 			s.logger.Info("Device certificate renewed",
-				zap.String("event", "device_cert_renewed"),
-				zap.String("key_algorithm", "ML-DSA-65"))
+				zap.String("event", "device_cert_renewed"))
 			onRenewed()
 			return
 		}
@@ -116,8 +114,8 @@ func (s *ProvisioningService) RunRenewal(ctx context.Context, onRenewed func()) 
 	}
 }
 
-// RenewIfDue renews a pki-core device certificate that is due at now with a
-// fresh ML-DSA-65 key. It returns false without error when there is nothing to
+// RenewIfDue renews a pki-core device certificate that is due at now for the
+// device's existing key. It returns false without error when there is nothing to
 // renew: not enrolled, a legacy (non pki-core) enrollment, or not yet due.
 func (s *ProvisioningService) RenewIfDue(ctx context.Context, now time.Time) (bool, error) {
 	s.mu.Lock()
@@ -142,28 +140,31 @@ func (s *ProvisioningService) RenewIfDue(ctx context.Context, now time.Time) (bo
 		return false, fmt.Errorf("no pki-core renew endpoint derivable from %q; set %s", directory, renewEndpointEnv)
 	}
 
-	newKey, err := certs.GenerateMLDSAKeyPair()
-	if err != nil {
-		return false, err
+	// Fetch the optional issuer material before asking PKI to issue an
+	// identity. Once the response arrives, only local validation and durable
+	// writes stand between us and a recoverable renewal.
+	tenant, issuerEndpoint := estcacerts.LiteIssuerEndpoint(directory)
+	var liteBundle string
+	if issuerEndpoint != nil {
+		liteBundle, _ = fetchLiteIssuers(ctx, issuerEndpoint, nil)
 	}
-	csrPEM, err := certs.GenerateCSR([]byte(newKey), leaf.Subject.CommonName, nil,
+	csrPEM, err := certs.GenerateCSR([]byte(keyPEM), leaf.Subject.CommonName, nil,
 		x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth)
 	if err != nil {
 		return false, fmt.Errorf("building renewal CSR: %w", err)
-	}
-	// The key must outlive a crash between the response and the state write.
-	if err := writeProvisioningFile(s.configPath, pendingDeviceKeyFile, []byte(newKey)); err != nil {
-		return false, err
 	}
 	bundle, err := postRenewal(ctx, endpoint, certPEM, chainPEM, keyPEM, csrPEM)
 	if err != nil {
 		return false, err
 	}
-	newLeaf, newChain, err := checkRenewedIdentity(bundle, newKey, principal, chainPEM, now)
+	newLeaf, newChain, err := checkRenewedIdentity(bundle, keyPEM, principal, chainPEM, now)
 	if err != nil {
 		return false, err
 	}
-	if err := s.commitRenewal(certPEM, newLeaf, newChain, []byte(newKey)); err != nil {
+	if liteBundle != "" {
+		liteBundle, _ = validatedLiteIssuers(liteBundle, newChain, tenant)
+	}
+	if err := s.commitRenewal(certPEM, newLeaf, newChain, liteBundle, []byte(keyPEM)); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -237,12 +238,12 @@ func postRenewal(ctx context.Context, endpoint, certPEM, chainPEM, keyPEM, csrPE
 }
 
 // checkRenewedIdentity splits the bundle and refuses a leaf that is not for
-// newKey, is not ML-DSA-65, or names another principal. The returned chain
+// keyPEM, the device's existing key, or names another principal. The returned chain
 // becomes the agent's mTLS trust, so the leaf and every certificate in it must
 // verify to the top of the chain the device already holds (its trust anchor);
 // a renewal can never introduce a new CA. With no chain returned the current
 // one is kept.
-func checkRenewedIdentity(bundle, newKey, principal, currentChainPEM string, now time.Time) (leafPEM, chainPEM string, err error) {
+func checkRenewedIdentity(bundle, keyPEM, principal, currentChainPEM string, now time.Time) (leafPEM, chainPEM string, err error) {
 	var leaf []byte
 	var chain strings.Builder
 	for rest := []byte(bundle); ; {
@@ -262,15 +263,12 @@ func checkRenewedIdentity(bundle, newKey, principal, currentChainPEM string, now
 	if leaf == nil {
 		return "", "", errors.New("pki-core renewal carried no certificate")
 	}
-	if _, err := certs.TLSKeyPair(string(leaf), "", newKey); err != nil {
-		return "", "", fmt.Errorf("renewed certificate does not match the renewal key: %w", err)
+	if _, err := certs.TLSKeyPair(string(leaf), "", keyPEM); err != nil {
+		return "", "", fmt.Errorf("renewed certificate is not for the device's key: %w", err)
 	}
 	parsed, err := storedDeviceLeaf(string(leaf))
 	if err != nil {
 		return "", "", err
-	}
-	if pub, ok := parsed.PublicKey.(*mldsa.PublicKey); !ok || pub.Parameters() != mldsa.MLDSA65() {
-		return "", "", fmt.Errorf("renewed certificate key is %T, want ML-DSA-65", parsed.PublicKey)
 	}
 	if got, _ := certs.TenantPrincipalFromCert(parsed); got != principal {
 		return "", "", fmt.Errorf("renewed certificate names %q, want %q", got, principal)
@@ -313,7 +311,7 @@ func checkRenewedIdentity(bundle, newKey, principal, currentChainPEM string, now
 // so replacing the leaf in between would strand the reset. Order: certificate
 // first, then device-key.pem, then the pending key goes; a crash in between
 // is finished by finishInterruptedRenewal at the next start.
-func (s *ProvisioningService) commitRenewal(previousCertPEM, certPEM, chainPEM string, keyPEM []byte) error {
+func (s *ProvisioningService) commitRenewal(previousCertPEM, certPEM, chainPEM, liteBundle string, keyPEM []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.enrolled || s.certPEM != previousCertPEM {
@@ -331,6 +329,9 @@ func (s *ProvisioningService) commitRenewal(previousCertPEM, certPEM, chainPEM s
 		return errors.New("device unenrollment is pending; renewed certificate discarded")
 	}
 	state.CertPEM, state.ChainPEM = certPEM, chainPEM
+	if liteBundle != "" {
+		state.LitePeerIssuers = liteBundle
+	}
 	if err := s.saveState(&state); err != nil {
 		return fmt.Errorf("saving renewed certificate: %w", err)
 	}
@@ -347,6 +348,7 @@ func (s *ProvisioningService) commitRenewal(previousCertPEM, certPEM, chainPEM s
 		s.keyPEM[i] = 0
 	}
 	s.certPEM, s.chainPEM, s.keyPEM = certPEM, chainPEM, keyPEM
+	s.litePeerIssuers = state.LitePeerIssuers
 	return nil
 }
 

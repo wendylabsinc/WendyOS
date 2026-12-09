@@ -55,10 +55,14 @@ func NewTLSConfigWithTimePolicy(certPEM, chainPEM, keyPEM string, logger *zap.Lo
 }
 
 func newPolicyTLSConfig(certPEM, chainPEM, keyPEM string, logger *zap.Logger, policy certs.CertificateTimePolicy) (*tls.Config, peerCheck, error) {
-	return newTLSConfig(certPEM, chainPEM, keyPEM, logger, func(wall, nb time.Time) (time.Time, time.Time) {
+	return newTLSConfig(certPEM, chainPEM, keyPEM, logger, policyClock(policy), policy.WallTime, true, false)
+}
+
+func policyClock(policy certs.CertificateTimePolicy) func(time.Time, time.Time) (time.Time, time.Time) {
+	return func(wall, nb time.Time) (time.Time, time.Time) {
 		base := policy.BaseTime(wall)
 		return base, policy.LeafTimeAtBase(base, nb)
-	}, policy.WallTime, true, false)
+	}
 }
 
 // peerCheck re-verifies a presented chain at the given evidence level.
@@ -259,29 +263,55 @@ func NewServer(certPEM, chainPEM, keyPEM string, logger *zap.Logger, notBeforeFl
 		return nil, fmt.Errorf("creating TLS config: %w", err)
 	}
 
-	return newServerWithTLSConfig(tlsConfig, check, chainPEM, logger, expected, orgMode, extraOpts...)
+	return newServerWithTLSConfig(tlsConfig, check, chainPEM, nil, nil, logger, expected, orgMode, extraOpts...)
+}
+
+// NewOperatorServer is NewServer judged by a local boot-clock policy instead of
+// raw wall time, so a clock set backwards cannot make expired revocation
+// evidence current again. Trust anchors and rejection logging match NewServer.
+func NewOperatorServer(certPEM, chainPEM, keyPEM string, logger *zap.Logger, policy certs.CertificateTimePolicy, expected certs.Scope, orgMode interceptor.OrgMode, extraOpts ...grpc.ServerOption) (*grpc.Server, error) {
+	tlsConfig, check, err := newTLSConfig(certPEM, chainPEM, keyPEM, logger, policyClock(policy), policy.WallTime, false, true)
+	if err != nil {
+		return nil, fmt.Errorf("creating TLS config: %w", err)
+	}
+	return newServerWithTLSConfig(tlsConfig, check, chainPEM, nil, nil, logger, expected, orgMode, extraOpts...)
 }
 
 func NewServerWithTimePolicy(certPEM, chainPEM, keyPEM string, logger *zap.Logger, policy certs.CertificateTimePolicy, expected certs.Scope, orgMode interceptor.OrgMode, extraOpts ...grpc.ServerOption) (*grpc.Server, error) {
+	return NewMeshServer(certPEM, chainPEM, keyPEM, logger, policy, expected, orgMode, nil, nil, extraOpts...)
+}
+
+// NewMeshServer admits peers using the enrolled trust anchors and the same
+// provisioned intermediate candidates as the mesh carrier. candidates completes
+// a shortened presentation from that material; the completed chain stays with
+// the connection for the live revocation checks of its later RPCs.
+func NewMeshServer(certPEM, chainPEM, keyPEM string, logger *zap.Logger, policy certs.CertificateTimePolicy, expected certs.Scope, orgMode interceptor.OrgMode, configureIssuers func(*tls.Config), candidates func([][]byte, time.Time) [][]byte, extraOpts ...grpc.ServerOption) (*grpc.Server, error) {
 	cfg, check, err := newPolicyTLSConfig(certPEM, chainPEM, keyPEM, logger, policy)
 	if err != nil {
 		return nil, fmt.Errorf("creating TLS config: %w", err)
 	}
-	return newServerWithTLSConfig(cfg, check, chainPEM, logger, expected, orgMode, extraOpts...)
+	return newServerWithTLSConfig(cfg, check, chainPEM, configureIssuers, candidates, logger, expected, orgMode, extraOpts...)
 }
 
-func newServerWithTLSConfig(tlsConfig *tls.Config, check peerCheck, chainPEM string, logger *zap.Logger, expected certs.Scope, orgMode interceptor.OrgMode, extraOpts ...grpc.ServerOption) (*grpc.Server, error) {
-
-	known, err := parseCertsFromPEM([]byte(chainPEM))
-	if err != nil {
-		return nil, fmt.Errorf("parsing agent issuer material: %w", err)
-	}
+func newServerWithTLSConfig(tlsConfig *tls.Config, check peerCheck, chainPEM string, configureIssuers func(*tls.Config), candidates func([][]byte, time.Time) [][]byte, logger *zap.Logger, expected certs.Scope, orgMode interceptor.OrgMode, extraOpts ...grpc.ServerOption) (*grpc.Server, error) {
 	tlsConfig.NextProtos = []string{"h2"}
-	material := meshalpn.NewCertificates(tlsConfig.Certificates[0], known)
-	material.ConfigureServer(tlsConfig)
+	if configureIssuers != nil {
+		configureIssuers(tlsConfig)
+	} else {
+		known, err := parseCertsFromPEM([]byte(chainPEM))
+		if err != nil {
+			return nil, fmt.Errorf("parsing agent issuer material: %w", err)
+		}
+		material := meshalpn.NewCertificates(tlsConfig.Certificates[0], known)
+		material.ConfigureServer(tlsConfig)
+		candidates = material.Candidates
+	}
+	if candidates == nil {
+		candidates = func(raw [][]byte, _ time.Time) [][]byte { return raw }
+	}
 
 	checkLive := livePeerCheck(check)
-	creds := meshoperatorlink.AgentTransportCredentials(&liveCredentials{TransportCredentials: credentials.NewTLS(tlsConfig), material: material})
+	creds := meshoperatorlink.AgentTransportCredentials(&liveCredentials{TransportCredentials: credentials.NewTLS(tlsConfig), candidates: candidates})
 	opts := []grpc.ServerOption{
 		grpc.Creds(creds),
 		// mTLS interceptors are mandatory: they run before caller-provided chained interceptors

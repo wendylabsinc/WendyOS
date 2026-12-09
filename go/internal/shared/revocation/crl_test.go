@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -473,5 +474,44 @@ func TestIssuerHistoryUsesSigningIdentity(t *testing.T) {
 	other := crltest.New(t, false)
 	if issuerCacheKey(other.CA) == issuerCacheKey(p.CA) {
 		t.Fatal("different issuer keys share history")
+	}
+}
+
+// An offline site must not stall handshakes or mesh dials on CRL fetches.
+// Decisions that cannot refuse for lack of evidence never wait on the network,
+// and one that can waits at most once per retry window.
+func TestUnreachableSourceNeverStallsAdmission(t *testing.T) {
+	p := crltest.New(t, false)
+	leaf := p.Issue(t, 42, "spiffe://wendy.sh/tenant/t/device/d")
+	path := []*x509.Certificate{leaf.Cert, p.CA}
+	var fetches atomic.Int64
+	hang := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		fetches.Add(1)
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})}
+	quick := func(m *Manager, level Level) {
+		t.Helper()
+		started := time.Now()
+		_ = m.CheckPath(path, started, level)
+		if waited := time.Since(started); waited > time.Second {
+			t.Fatalf("level %d waited %s on an unreachable CRL source", level, waited)
+		}
+	}
+	open := configured(t, hang, Config{Grace: -1})
+	for _, level := range []Level{RevokedOnly, Session, Fresh} {
+		quick(open, level)
+	}
+	graced := configured(t, hang, Config{Grace: time.Hour})
+	quick(graced, RevokedOnly)
+	if fetches.Load() != 0 {
+		t.Fatalf("%d synchronous fetches for decisions that cannot refuse", fetches.Load())
+	}
+	if err := graced.CheckPath(path, time.Now(), Session); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("cold session: %v", err)
+	}
+	quick(graced, Session) // Backoff: the next attempt is not due yet.
+	if fetches.Load() != 1 {
+		t.Fatalf("%d fetches, want one bounded attempt", fetches.Load())
 	}
 }

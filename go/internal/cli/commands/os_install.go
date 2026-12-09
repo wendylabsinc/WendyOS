@@ -6,6 +6,7 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -32,6 +33,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
 )
@@ -47,14 +49,17 @@ type t234InstallOptions struct {
 	Force         bool
 	WiFi          wifiCLIOptions
 	RequestedName string
-	PreEnroll     preEnrollOptions
+	PreEnroll     *preEnrollOptions
 	Agent         *localInstallAgent
+	// Nightly picks the agent seeded on /config from the same channel as the image.
+	Nightly bool
 }
 
 const (
-	preEnrollAuto   preEnrollMode = iota // prompt if interactive terminal + auth session exists
+	preEnrollAuto   preEnrollMode = iota // prompt for device access in a terminal
 	preEnrollForced                      // --pre-enroll explicitly set to true
-	preEnrollSkip                        // --pre-enroll explicitly set to false
+	preEnrollSkip                        // open or privately owned
+	preEnrollChosen                      // selected Cloud Enrolled in the access picker
 )
 
 var errESP32DeviceType = errors.New("--device-type does not support ESP32 targets; use the interactive picker for Wendy Lite devices")
@@ -67,6 +72,7 @@ func newOSInstallCmd() *cobra.Command {
 	var storageOverride string
 	var yesOverwriteInternal bool
 	var preEnroll bool
+	var closeDevice bool
 	var deviceType string
 	var versionFlag string
 	var driveFlag string
@@ -181,6 +187,17 @@ or --no-wifi, pick the target with flags, and pass --force to skip confirmations
 				}
 			}
 
+			if closeDevice && len(args) == 2 {
+				return usageErrorf("--close cannot be combined with positional [image] [drive]; install, then run 'wendy device access close'")
+			}
+			// A desktop target named by --device-type is refused here, before
+			// --close asks for a name or says the device will start Closed.
+			if label, desktop := desktopMachineLabel(deviceType); closeDevice && desktop {
+				return errCloseUnsupported(label)
+			}
+			if closeDevice && deviceName == "" {
+				return usageErrorf("--close requires --device-name: the install finds the device by that name after first boot to check that it came up Closed")
+			}
 			if len(args) == 2 {
 				return runOSInstallDirect(cmd.Context(), args[0], args[1], force, yesOverwriteInternal, agent)
 			}
@@ -192,13 +209,36 @@ or --no-wifi, pick the target with flags, and pass --force to skip confirmations
 					mode = preEnrollSkip
 				}
 			}
-			rootfsOnlyExplicit := cmd.Flags().Changed("rootfs-only")
-			// Map an alias first so driver lookup and the install checks see the device it stands for.
-			var aliasErr error
-			if deviceType, storageOverride, aliasErr = resolveInstallDeviceType(cmd.Context(), deviceType, storageOverride, prNumber); aliasErr != nil {
-				return aliasErr
+			// --close keeps the device to this computer's key; enrolling it
+			// is the owner's later step ('wendy device enroll'), so it is
+			// neither combined nor offered.
+			if closeDevice && mode == preEnrollForced {
+				return usageErrorf("--close cannot be combined with --pre-enroll: a Closed device is enrolled by its owner afterwards with 'wendy device enroll'")
 			}
-			prepared, err := prepareOSInstallDrivers(cmd.Context(), deviceType, versionFlag, nightly, prNumber, drivers)
+			if closeDevice {
+				mode = preEnrollSkip
+			}
+			preOpts := preEnrollOptions{mode: mode, cloudGRPC: enrollCloudGRPC}
+			if closeDevice {
+				seed, err := buildOwnerKeysSeed(cmd.OutOrStdout())
+				if err != nil {
+					return err
+				}
+				preOpts.ownerKeys = seed
+			}
+			rootfsOnlyExplicit := cmd.Flags().Changed("rootfs-only")
+			// The alias lookup, the driver lookup and the device list all read the
+			// master manifest; they share one download of it.
+			ctx := withMainManifestMemo(cmd.Context())
+			// Map an alias first so driver lookup and the install checks see the device it stands for.
+			// A desktop target is not a manifest device, so it has no alias to look up.
+			if _, desktop := desktopMachineLabel(deviceType); !desktop {
+				var aliasErr error
+				if deviceType, storageOverride, aliasErr = resolveInstallDeviceType(ctx, deviceType, storageOverride, prNumber); aliasErr != nil {
+					return aliasErr
+				}
+			}
+			prepared, err := prepareOSInstallDrivers(ctx, deviceType, versionFlag, nightly, prNumber, drivers)
 			if err != nil {
 				return err
 			}
@@ -206,10 +246,16 @@ or --no-wifi, pick the target with flags, and pass --force to skip confirmations
 			if prepared != nil {
 				versionFlag = prepared.version
 			}
-			if err := runOSInstall(cmd.Context(), nightly, deviceType, versionFlag, driveFlag, force, yesOverwriteInternal, noBmap, rootfsOnly, rootfsOnlyExplicit, storageOverride, opts, deviceName, preEnrollOptions{mode: mode, cloudGRPC: enrollCloudGRPC}, prNumber, agent); err != nil {
+			if err := runOSInstall(ctx, nightly, deviceType, versionFlag, driveFlag, force, yesOverwriteInternal, noBmap, rootfsOnly, rootfsOnlyExplicit, storageOverride, opts, deviceName, &preOpts, prNumber, agent); err != nil {
 				return err
 			}
-			return prepared.installAfterBoot(cmd.Context(), deviceName)
+			if err := prepared.installAfterBoot(cmd.Context(), deviceName); err != nil {
+				return err
+			}
+			if len(preOpts.ownerKeys) > 0 {
+				return verifyClosedAfterBoot(cmd.Context(), preOpts.closedDeviceName)
+			}
+			return nil
 		},
 	}
 
@@ -219,7 +265,7 @@ or --no-wifi, pick the target with flags, and pass --force to skip confirmations
 	cmd.Flags().BoolVar(&rootfsOnly, "rootfs-only", false, "Write only the SD/NVMe rootfs image; does not update Jetson QSPI boot firmware")
 	cmd.Flags().StringVar(&storageOverride, "storage", "", "Force image storage variant: nvme or sd (default: auto-detect — real NVMe drives use nvme; a USB-attached drive uses the device's published image, SD for Raspberry Pi / NVMe for Jetson SSD enclosures). For jetson-agx-orin, emmc flashes the onboard eMMC over USB recovery instead of writing a drive")
 	cmd.Flags().BoolVar(&yesOverwriteInternal, "yes-overwrite-internal", false, "Required to wipe an internal (non-removable) drive in non-interactive mode")
-	cmd.Flags().StringVar(&deviceType, "device-type", "", "Device type from manifest (e.g. raspberry-pi-5)")
+	cmd.Flags().StringVar(&deviceType, "device-type", "", "Device type from manifest (e.g. raspberry-pi-5), linux-desktop or headless-mac")
 	cmd.Flags().StringVar(&versionFlag, "version", "", "WendyOS version to install (interactive if omitted)")
 	cmd.Flags().StringVar(&driveFlag, "drive", "", "Target drive path (e.g. /dev/disk4)")
 	cmd.Flags().StringVar(&wifiSSID, "wifi-ssid", "", "Pre-configure a single WiFi SSID on first boot (shortcut for --wifi)")
@@ -228,6 +274,7 @@ or --no-wifi, pick the target with flags, and pass --force to skip confirmations
 	cmd.Flags().BoolVar(&noWifi, "no-wifi", false, "Install without WiFi (reach the device over Ethernet or USB); without a terminal, pass this or --wifi/--wifi-ssid")
 	cmd.Flags().StringVar(&deviceName, "device-name", "", "Set device name on first boot (e.g. brave-dolphin)")
 	cmd.Flags().BoolVar(&preEnroll, "pre-enroll", false, "Enroll with Wendy Cloud during imaging, or after reboot for ESP32 (requires 'wendy auth login')")
+	cmd.Flags().BoolVar(&closeDevice, "close", false, "Start the device Closed: only this computer's local key (as owner) and keys it adds get in. Needs --device-name; USB-flashed boards only, checked after first boot; see 'wendy device access'")
 	cmd.Flags().StringVar(&enrollCloudGRPC, "cloud-grpc", "", "Cloud gRPC endpoint of the auth session to use for pre-enrollment (optional when a default is set via 'wendy auth use')")
 	cmd.Flags().IntVar(&prNumber, "pr", 0, "Install the image built by wendyos-builder PR #N (debug build; mutually exclusive with --nightly, --version, and positional [image] [drive])")
 	cmd.Flags().StringVar(&binaryPath, "binary", "", "Path to a local Linux ELF wendy-agent binary to install instead of downloading the latest release; must match the image architecture")
@@ -299,19 +346,23 @@ func runOSInstallDirect(ctx context.Context, imagePath string, driveID string, f
 	if err != nil {
 		return err
 	}
-	noteImageFit(fit, layout, *targetDrive)
 
 	activationStep(ctx, "flash", map[string]string{"target_selected": "true"})
-	fmt.Printf("Writing image to %s...\n", targetDrive.DevicePath)
-	fmt.Println(elevationHint())
+	if hint := elevationHint(); hint != "" {
+		installNote(os.Stdout, "%s", hint)
+	}
 	if err := unmountBeforeWrite(*targetDrive); err != nil {
 		return err
 	}
+	// This mode has no progress bar; say what the long write is doing.
+	installNote(os.Stdout, "Writing image to %s...", targetDrive.DevicePath)
+	writeStart := time.Now()
 	if err := writeImageToDisk(stream, stream.uncompressedSize, *targetDrive, fit, nil); err != nil {
 		return fmt.Errorf("writing image: %w", err)
 	}
+	installDone(os.Stdout, "Image written", writtenDetail(fit.sequentialTotal(stream.uncompressedSize), time.Since(writeStart)))
 	if agent != nil {
-		updated, attached, err := provisionConfigWithRetry(ctx, *targetDrive, nil, "", nil, true, agent)
+		updated, attached, err := provisionConfigWithRetry(ctx, *targetDrive, nil, "", nil, true, agentSeed{local: agent})
 		var ejectErr error
 		if attached {
 			markFATVolumes(updated)
@@ -332,7 +383,9 @@ func runOSInstallDirect(ctx context.Context, imagePath string, driveID string, f
 	}
 
 	analytics.TrackStage(ctx, "image_written", "wendy install", "completed", "", nil)
-	fmt.Printf("\nSuccessfully installed image on %s.\n", targetDrive.Name)
+	fmt.Println()
+	installResult(os.Stdout, fmt.Sprintf("Installed image on %s.", targetDrive.Name))
+	installNext(os.Stdout, "put the drive in the board, power it on, then run", "wendy discover")
 	return nil
 }
 
@@ -343,7 +396,10 @@ type pickerDevice struct {
 	RawVersion string // exact version key for manifest lookup
 	IsESP32    bool
 	ESP32Board string
-	Manifest   *deviceManifest // cached manifest for Linux devices
+	// ManifestPath is where a Linux device's own manifest is published. Manifest
+	// is nil until loadPickedManifest reads it, once the device is chosen.
+	ManifestPath string
+	Manifest     *deviceManifest
 }
 
 // installedFromFlashBundle reports whether a device's manifest image is a flash
@@ -354,7 +410,8 @@ type pickerDevice struct {
 // installer).
 //
 // The device-type prefix is a floor, not a fallback, so the manifest can only
-// widen the set: a new EDL board is excluded without a code change here.
+// widen the set: a new EDL board is excluded without a code change here. Until
+// a device's manifest is loaded, only its type can answer.
 func installedFromFlashBundle(dev deviceInfo) bool {
 	if isFlashBundleDeviceType(dev.Key) {
 		return true
@@ -384,12 +441,21 @@ func isFlashBundleDeviceType(deviceType string) bool {
 	return strings.HasPrefix(deviceType, dragonwingDeviceTypePrefix)
 }
 
-// pickLinuxDevice fetches available Linux devices from the manifest and presents
-// an interactive picker. Returns the selected device key and its deviceInfo.
-func pickLinuxDevice() (string, deviceInfo, error) {
-	fmt.Println("Fetching available devices...")
+// warnDeviceNotLoaded says why the device just chosen in a picker cannot be
+// used yet. The picker opens again after it, so the person can retry or choose
+// another device.
+func warnDeviceNotLoaded(name string, cause error) {
+	fmt.Fprintln(os.Stderr, tui.WarningMessage(fmt.Sprintf("Could not load the WendyOS versions for %s: %v.", name, cause)))
+	fmt.Fprintln(os.Stderr, "Check your network connection, then choose it again or choose another device.")
+}
 
-	devices, err := getAvailableDevices()
+// pickLinuxDevice fetches available Linux devices from the manifest and presents
+// an interactive picker. Returns the selected device key and its deviceInfo,
+// with the device's own manifest loaded.
+func pickLinuxDevice() (string, deviceInfo, error) {
+	installNote(os.Stdout, "Fetching available devices...")
+
+	devices, err := getAvailableDevices(context.Background())
 	if err != nil {
 		log.Printf("WARNING: could not fetch Linux device manifest: %v", err)
 	}
@@ -413,12 +479,28 @@ func pickLinuxDevice() (string, deviceInfo, error) {
 		return "", deviceInfo{}, fmt.Errorf("no devices available")
 	}
 
-	fmt.Println()
-	key, err := pickFromItems("Select a device", items)
-	if err != nil {
-		return "", deviceInfo{}, err
+	// The rows came from the master manifest alone. The chosen device's own
+	// manifest is read now; when it cannot be used the list opens again.
+	for {
+		fmt.Println()
+		key, err := pickListedDeviceFn("Select a device", items)
+		if err != nil {
+			return "", deviceInfo{}, err
+		}
+		dev := deviceMap[key]
+		fmt.Printf("Fetching WendyOS versions for %s...\n", dev.Name)
+		if err := dev.loadManifest(context.Background()); err != nil {
+			warnDeviceNotLoaded(dev.Name, err)
+			continue
+		}
+		// Only its manifest can say that a device outside the known flash-bundle
+		// types installs from a bundle, so that check waits until here.
+		if installedFromFlashBundle(dev) {
+			fmt.Fprintln(os.Stderr, tui.WarningMessage(fmt.Sprintf("%s installs from a flash bundle that this version of wendy cannot download. Choose another device, or update wendy.", dev.Name)))
+			continue
+		}
+		return key, dev, nil
 	}
-	return key, deviceMap[key], nil
 }
 
 // pickWendyLiteBoard asks which Wendy Lite board to install. When target is
@@ -426,8 +508,8 @@ func pickLinuxDevice() (string, deviceInfo, error) {
 // lists every catalog board with published firmware. nightly selects which
 // release channel a board's firmware must be published on to be offered.
 // Returns ErrUserCancelled when the user quits the picker.
-func pickWendyLiteBoard(target string, nightly bool) (string, error) {
-	boards, err := WendyLiteBoardsWithFirmware(nightly)
+func pickWendyLiteBoard(ctx context.Context, target string, nightly bool) (string, error) {
+	boards, err := WendyLiteBoardsWithFirmware(ctx, nightly)
 	if err != nil {
 		return "", err
 	}
@@ -442,11 +524,10 @@ func pickWendyLiteBoard(target string, nightly bool) (string, error) {
 			Value:   v.Board,
 		})
 	}
-	fmt.Println()
 	return pickFromItems("Select your board model", items)
 }
 
-func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion, flagDrive string, force bool, yesOverwriteInternal bool, noBmap, rootfsOnly, rootfsOnlyExplicit bool, storageOverride string, wifi wifiCLIOptions, deviceName string, preOpts preEnrollOptions, prNumber int, agent *localInstallAgent) (retErr error) {
+func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion, flagDrive string, force bool, yesOverwriteInternal bool, noBmap, rootfsOnly, rootfsOnlyExplicit bool, storageOverride string, wifi wifiCLIOptions, deviceName string, preOpts *preEnrollOptions, prNumber int, agent *localInstallAgent) (retErr error) {
 	ctx, finish := startActivationOperation(ctx, "install", "wendy install")
 	defer func() { finish(retErr) }()
 	if agent != nil {
@@ -501,45 +582,28 @@ func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion
 		}
 		return installDragonwing(ctx, board, flagVersion, nightly, force, prNumber, wifi, deviceName, preOpts, agent)
 	}
-	fmt.Println("Fetching available devices...")
+
+	// Linux Desktop and Headless Mac print an agent.sh command, so they need no
+	// manifest. Not under --pr, where the picker does not offer them either: a
+	// PR builds no agent installer, and the device list below says so.
+	if label, ok := desktopMachineLabel(flagDeviceType); ok && prNumber == 0 {
+		return installDesktop(ctx, *preOpts, deviceName, label)
+	}
+	installNote(os.Stdout, "Fetching available devices...")
 
 	// Fetch Linux devices from GCS manifest — the per-PR manifest when --pr is
-	// set, otherwise the standard release manifest.
+	// set, otherwise the standard release manifest. Only the master manifest is
+	// read here: the device that gets chosen has its own manifest read then.
 	var linuxDevices []deviceInfo
 	var err error
 	if prNumber > 0 {
-		linuxDevices, err = getAvailablePRDevices(prNumber)
+		linuxDevices, err = getAvailablePRDevices(ctx, prNumber)
 	} else {
-		linuxDevices, err = getAvailableDevices()
+		linuxDevices, err = getAvailableDevices(ctx)
 	}
 	if err != nil {
 		log.Printf("WARNING: could not fetch Linux device manifest: %v", err)
 	}
-
-	// Fetch Wendy Lite boards and targets, keeping only boards with published
-	// firmware — a catalog entry with no build yet would otherwise reach the
-	// picker and fail immediately after selection.
-	wliteBoards, err := WendyLiteBoardsWithFirmware(nightly)
-	if err != nil {
-		log.Printf("WARNING: could not fetch Wendy Lite board catalog: %v", err)
-	}
-	wliteTargets, err := WendyLiteTargets()
-	if err != nil {
-		log.Printf("WARNING: could not fetch Wendy Lite target catalog: %v", err)
-	}
-	// Drop targets with no board left so the picker never offers a target
-	// that leads to an empty second picker.
-	boardTargets := make(map[string]bool, len(wliteBoards))
-	for _, b := range wliteBoards {
-		boardTargets[b.Target] = true
-	}
-	var targetsWithBoards []WendyLiteTarget
-	for _, t := range wliteTargets {
-		if boardTargets[t.Name] {
-			targetsWithBoards = append(targetsWithBoards, t)
-		}
-	}
-	wliteTargets = targetsWithBoards
 
 	// Build picker items.
 	var items []tui.PickerItem
@@ -557,10 +621,10 @@ func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion
 		}
 
 		pd := pickerDevice{
-			Name:       dev.Name,
-			Version:    displayVersion,
-			RawVersion: rawVersion,
-			Manifest:   dev.Manifest,
+			Name:         dev.Name,
+			Version:      displayVersion,
+			RawVersion:   rawVersion,
+			ManifestPath: dev.ManifestPath,
 		}
 		deviceMap[dev.Key] = pd
 
@@ -578,6 +642,32 @@ func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion
 	// ignores prNumber, so offering ESP32 here would silently install release
 	// firmware instead of a PR build.
 	if flagDeviceType == "" && prNumber == 0 {
+		// Fetch Wendy Lite boards and targets, keeping only boards with published
+		// firmware — a catalog entry with no build yet would otherwise reach the
+		// picker and fail immediately after selection. The firmware list is in
+		// the master manifest the device list above was built from.
+		wliteBoards, err := WendyLiteBoardsWithFirmware(ctx, nightly)
+		if err != nil {
+			log.Printf("WARNING: could not fetch Wendy Lite board catalog: %v", err)
+		}
+		wliteTargets, err := WendyLiteTargets()
+		if err != nil {
+			log.Printf("WARNING: could not fetch Wendy Lite target catalog: %v", err)
+		}
+		// Drop targets with no board left so the picker never offers a target
+		// that leads to an empty second picker.
+		boardTargets := make(map[string]bool, len(wliteBoards))
+		for _, b := range wliteBoards {
+			boardTargets[b.Target] = true
+		}
+		var targetsWithBoards []WendyLiteTarget
+		for _, t := range wliteTargets {
+			if boardTargets[t.Name] {
+				targetsWithBoards = append(targetsWithBoards, t)
+			}
+		}
+		wliteTargets = targetsWithBoards
+
 		for _, v := range wliteBoards {
 			deviceMap["wlite_"+v.Board] = pickerDevice{
 				Name:       v.DisplayName,
@@ -630,26 +720,38 @@ func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion
 			return fmt.Errorf("device type %q not found in manifest; available: %s", flagDeviceType, strings.Join(available, ", "))
 		}
 		selected = flagDeviceType
+		if err := loadPickedManifest(ctx, deviceMap, selected); err != nil {
+			return deviceManifestError(deviceMap[selected].Name, err)
+		}
 	} else {
 		if len(items) == 0 {
 			return fmt.Errorf("no devices available")
 		}
 
-		fmt.Println()
-		selected, err = pickInstallDevice(items)
-		if err != nil {
-			return err
-		}
-
-		if target, ok := strings.CutPrefix(selected, "wlite_target_"); ok {
-			if err := requireInstallChoice("choosing a Wendy Lite board", "Wendy Lite installs only from the interactive picker"); err != nil {
-				return err
-			}
-			board, err := pickWendyLiteBoard(target, nightly)
+		// The rows came from the master manifest alone. The chosen device's own
+		// manifest is read now; when that fails the list opens again.
+		for {
+			selected, err = pickInstallDeviceFn(items)
 			if err != nil {
 				return err
 			}
-			selected = "wlite_" + board
+
+			if target, ok := strings.CutPrefix(selected, "wlite_target_"); ok {
+				if err := requireInstallChoice("choosing a Wendy Lite board", "Wendy Lite installs only from the interactive picker"); err != nil {
+					return err
+				}
+				board, err := pickWendyLiteBoard(ctx, target, nightly)
+				if err != nil {
+					return err
+				}
+				selected = "wlite_" + board
+			}
+
+			err = loadPickedManifest(ctx, deviceMap, selected)
+			if err == nil {
+				break
+			}
+			warnDeviceNotLoaded(deviceMap[selected].Name, err)
 		}
 	}
 
@@ -697,17 +799,20 @@ func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion
 	}
 
 	if selected == linuxDesktopValue {
-		return installDesktop(ctx, preOpts, deviceName, linuxDesktopMachineLabel)
+		return installDesktop(ctx, *preOpts, deviceName, linuxDesktopMachineLabel)
 	}
 
 	if selected == headlessMacValue {
-		return installDesktop(ctx, preOpts, deviceName, headlessMacMachineLabel)
+		return installDesktop(ctx, *preOpts, deviceName, headlessMacMachineLabel)
 	}
 
 	device := deviceMap[selected]
 
 	if device.IsESP32 {
-		return installESP32Firmware(ctx, nightly, device.ESP32Board, discovery.SerialPortInfo{}, wifi, deviceName, preOpts)
+		if err := refuseClose(*preOpts, "Wendy Lite"); err != nil {
+			return err
+		}
+		return installESP32Firmware(ctx, nightly, flagVersion, device.ESP32Board, serialsession.Board{}, wifi, deviceName, *preOpts)
 	}
 	if storageOverride == "emmc" && selected != orinDeviceType {
 		return fmt.Errorf("--storage emmc is supported only for --device-type %s", orinDeviceType)
@@ -791,10 +896,10 @@ func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion
 		if err != nil {
 			return err
 		}
-		return installOrin(ctx, t234InstallOptions{
+		return installOrinRestartable(ctx, t234InstallOptions{
 			DeviceType: selected, DeviceName: device.Name, Version: selectedVersion,
 			Storage: storage, Artifact: artifact, Force: force, WiFi: wifi,
-			RequestedName: deviceName, PreEnroll: preOpts, Agent: agent,
+			RequestedName: deviceName, PreEnroll: preOpts, Agent: agent, Nightly: nightly,
 		})
 	}
 	if isT234RecoveryDevice(selected) && rootfsOnly {
@@ -802,14 +907,33 @@ func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion
 		// recommending full recovery would be wrong there — the version has
 		// no flashpack to recover with.
 		if ver.InstallMode == "recovery" {
-			fmt.Fprintln(os.Stderr, tui.WarningMessage("Rootfs-only imaging does not update Jetson QSPI boot firmware; use full recovery to guarantee matching boot firmware and rootfs."))
+			installWarn(os.Stderr, "Rootfs only: Jetson boot firmware (QSPI) is not updated. Use full recovery to update it.")
 		}
 		storageOverride, err = chooseT234RootfsOnlyStorage(selected, storageOverride)
 		if err != nil {
 			return err
 		}
 	}
-	return installLinuxImage(ctx, selected, device, nightly, flagVersion, flagDrive, force, yesOverwriteInternal, noBmap, rootfsOnly, storageOverride, wifi, deviceName, preOpts, agent)
+	return installLinuxImage(ctx, selected, device, nightly, flagVersion, flagDrive, force, yesOverwriteInternal, noBmap, rootfsOnly, storageOverride, wifi, deviceName, *preOpts, agent)
+}
+
+// loadPickedManifest reads the chosen device's own manifest when the rest of
+// runOSInstall reads it: for a disk image or an Orin. Thor and the flash-bundle
+// boards resolve their artifact themselves, and the other choices have no
+// manifest.
+func loadPickedManifest(ctx context.Context, deviceMap map[string]pickerDevice, selected string) error {
+	device, ok := deviceMap[selected]
+	if !ok || device.IsESP32 || device.Manifest != nil || selected == thorDeviceType || isFlashBundleDeviceType(selected) {
+		return nil
+	}
+	fmt.Printf("Fetching WendyOS versions for %s...\n", device.Name)
+	dm, err := fetchDeviceManifestContext(ctx, device.ManifestPath)
+	if err != nil {
+		return err
+	}
+	device.Manifest = dm
+	deviceMap[selected] = device
+	return nil
 }
 
 func rejectRecoveryDriveFlags(drive string, noBmap, overwriteInternal bool) error {
@@ -914,6 +1038,9 @@ func chooseT234RootfsOnlyStorage(device, override string) (string, error) {
 // installLinuxImage handles the Linux device path: pick version → pick drive → download → write.
 // nightly, flagVersion, flagDrive, and force allow skipping the corresponding interactive prompts.
 func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevice, nightly bool, flagVersion, flagDrive string, force bool, yesOverwriteInternal bool, noBmap, rootfsOnly bool, storageOverride string, wifi wifiCLIOptions, deviceName string, preOpts preEnrollOptions, agent *localInstallAgent) error {
+	if len(preOpts.ownerKeys) > 0 {
+		return errCloseOnDrive
+	}
 	// Authenticate elevation up front so we don't pay for the multi-hundred-MB
 	// image download just to discover the user can't write to a raw disk. On
 	// Windows this offers a UAC re-launch when not elevated; on Unix it
@@ -959,7 +1086,6 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 			return fmt.Errorf("drive %s not found", flagDrive)
 		}
 	} else {
-		fmt.Println()
 		selectedDrive, err := pickExternalDrive(ctx)
 		if err != nil {
 			return err
@@ -1019,7 +1145,6 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 	if err != nil {
 		return err
 	}
-	noteImageFit(fit, layout, targetDrive)
 
 	if err := unmountBeforeWrite(targetDrive); err != nil {
 		return err
@@ -1027,13 +1152,12 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 
 	activationStep(ctx, "flash", nil)
 	// Step 6: Write image to drive with progress bar.
-	fmt.Printf("Writing image to %s...\n", targetDrive.DevicePath)
-	writeProg := tui.NewProgress(fmt.Sprintf("Writing to %s...", targetDrive.DevicePath))
+	writeProg := tui.NewProgress("Writing to " + targetDrive.DevicePath).Transient()
 	if seekableZst != "" || bmapPath != "" {
 		// a bmap failure falls back and its reason is printed then; suppress the TUI error render
 		writeProg = writeProg.WithoutErrorView()
 	}
-	wp := tui.NewProgressProgram(writeProg)
+	writeStart := time.Now()
 
 	// Track how far the fast path got and which path ran, so a failure can
 	// report the offset it reached and frame the primary error (WDY-1841).
@@ -1044,12 +1168,12 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 	case seekableZst != "":
 		writeTotal, fastPathLabel = seekableTotal, "seekable block-map write"
 	case bmapPath != "":
-		writeTotal, fastPathLabel = stream.uncompressedSize, "block-map write"
+		writeTotal, fastPathLabel = imageSize, "block-map write"
 	default:
 		writeTotal, fastPathLabel = fit.sequentialTotal(stream.uncompressedSize), "image write"
 	}
 
-	go func() {
+	primaryErr, uiErr := runProgress("Writing to "+targetDrive.DevicePath, writeProg, func(send func(tui.ProgressUpdateMsg)) error {
 		progress := func(written int64) {
 			lastWritten.Store(written)
 			if seekableZst != "" {
@@ -1057,43 +1181,36 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 				if seekableTotal > 0 {
 					pct = float64(written) / float64(seekableTotal)
 				}
-				wp.Send(tui.ProgressUpdateMsg{
+				send(tui.ProgressUpdateMsg{
 					Percent: pct,
 					Written: written,
 					Total:   seekableTotal,
 				})
 			} else if bmapPath == "" && writeTotal < stream.uncompressedSize {
 				// The sequential write stops at the drive's end.
-				wp.Send(tui.ProgressUpdateMsg{
+				send(tui.ProgressUpdateMsg{
 					Percent: float64(written) / float64(writeTotal),
 					Written: written,
 					Total:   writeTotal,
 				})
 			} else if msg, ok := stream.writeProgressMsg(written); ok {
-				wp.Send(msg)
+				send(msg)
 			}
 		}
-		var writeErr error
 		switch {
 		case seekableZst != "":
-			fmt.Println("Using seekable block map for faster flashing.")
-			writeErr = writeImageWithBmapSeekable(seekableZst, seekableBmap, targetDrive, fit, progress)
+			return writeImageWithBmapSeekable(seekableZst, seekableBmap, targetDrive, fit, progress)
 		case bmapPath != "":
-			fmt.Println("Using block map for faster flashing.")
-			writeErr = writeImageWithBmap(stream, stream.uncompressedSize, targetDrive, bmapPath, fit, progress)
+			return writeImageWithBmap(stream, stream.uncompressedSize, targetDrive, bmapPath, fit, progress)
 		default:
-			writeErr = writeImageToDisk(stream, stream.uncompressedSize, targetDrive, fit, progress)
+			return writeImageToDisk(stream, stream.uncompressedSize, targetDrive, fit, progress)
 		}
-		wp.Send(tui.ProgressDoneMsg{Err: writeErr})
-	}()
-
-	writeFinal, err := tui.RunProgram(wp)
-	if err != nil {
-		return fmt.Errorf("progress TUI: %w", err)
+	})
+	if uiErr != nil {
+		return uiErr
 	}
 
-	writeModel := writeFinal.(tui.ProgressModel)
-	if primaryErr := writeModel.Err(); primaryErr != nil {
+	if primaryErr != nil {
 		// User cancellation is not a write failure: don't classify it, and
 		// don't start a full-image fallback write on a flash the user just
 		// cancelled (same handling as the measure step above).
@@ -1126,19 +1243,31 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 		// bmap and the actual image). Fall back to a full sequential dd write.
 		// For the seekable-zstd path the .zst is already on disk — open it as a
 		// sequential reader to avoid re-downloading the full image. For the regular
-		// bmap path the zip is also already cached.
+		// bmap path the zip is also already cached. Either file is hashed again
+		// first: the mismatch may be the cached file's, and then it must not be
+		// written in full.
 		var fallbackReader io.Reader
 		var fallbackSize int64
 		var fallbackCloser io.Closer
 		switch {
 		case seekableZst != "":
+			if verr := recheckCachedImage(seekableZst, imgInfo.ZstChecksum); verr != nil {
+				return fmt.Errorf("%w; full-image fallback skipped: %v", primary, verr)
+			}
 			si, ferr := openSeekableZstd(seekableZst)
 			if ferr != nil {
 				return fmt.Errorf("%w; could not open image for full-image fallback: %v", primary, ferr)
 			}
 			fallbackReader, fallbackSize, fallbackCloser = si, si.Size(), si
 		case bmapPath != "":
-			fs, ferr := openOSImageStream(deviceKey, imgInfo)
+			cachePath, ferr := resolveOSImage(deviceKey, imgInfo)
+			if ferr != nil {
+				return fmt.Errorf("%w; could not open image for full-image fallback: %v", primary, ferr)
+			}
+			if verr := recheckCachedImage(cachePath, imgInfo.Checksum); verr != nil {
+				return fmt.Errorf("%w; full-image fallback skipped: %v", primary, verr)
+			}
+			fs, ferr := openLocalImageStream(cachePath)
 			if ferr != nil {
 				return fmt.Errorf("%w; could not open image for full-image fallback: %v", primary, ferr)
 			}
@@ -1155,33 +1284,33 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 		}
 		announceFastWriteFallback(os.Stdout, primary)
 		fallbackTotal := fallbackFit.sequentialTotal(fallbackSize)
-		fallbackProg := tui.NewProgress(fmt.Sprintf("Writing to %s...", targetDrive.DevicePath))
-		fp := tui.NewProgressProgram(fallbackProg)
-		go func() {
-			fp.Send(tui.ProgressDoneMsg{Err: writeImageToDisk(fallbackReader, fallbackSize, targetDrive, fallbackFit, func(written int64) {
+		writeTotal = fallbackTotal
+		fallbackProg := tui.NewProgress("Writing to " + targetDrive.DevicePath).Transient()
+		fallbackErr, uiErr := runProgress("Writing to "+targetDrive.DevicePath, fallbackProg, func(send func(tui.ProgressUpdateMsg)) error {
+			return writeImageToDisk(fallbackReader, fallbackSize, targetDrive, fallbackFit, func(written int64) {
 				if fallbackTotal > 0 {
-					fp.Send(tui.ProgressUpdateMsg{
+					send(tui.ProgressUpdateMsg{
 						Percent: float64(written) / float64(fallbackTotal),
 						Written: written,
 						Total:   fallbackTotal,
 					})
 				}
-			})})
-		}()
-		fallbackFinal, ferr := tui.RunProgram(fp)
-		if ferr != nil {
-			return fmt.Errorf("progress TUI: %w", ferr)
+			})
+		})
+		if uiErr != nil {
+			return uiErr
 		}
-		if fm := fallbackFinal.(tui.ProgressModel); fm.Err() != nil {
+		if fallbackErr != nil {
 			// Both writes failed: surface the primary (real) error AND the
 			// fallback's, clearly labeled, so we never again debug the wrong one.
-			return combineFlashFailure(primary, fm.Err())
+			return combineFlashFailure(primary, fallbackErr)
 		}
 	}
 
+	installDone(os.Stdout, "Image written", writtenDetail(writeTotal, time.Since(writeStart)))
 	analytics.TrackStage(ctx, "image_written", "wendy install", "completed", "", nil)
 	activationStep(ctx, "provision", nil)
-	hasProvisioningData := agent != nil || provisioningRequired(provCreds, provDeviceName, provisioningJSON)
+	hasProvisioningData := agent != nil || len(preOpts.ownerKeys) > 0 || provisioningRequired(provCreds, provDeviceName, provisioningJSON)
 	var provisionErr error
 	// The drive can drop off the bus during provisioning and come back under a
 	// new device path; provisionConfigWithRetry reports where it is now, or
@@ -1193,18 +1322,19 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 		// agent download — paying 5–30s of network for a guaranteed-skipped
 		// step is the bug from WDY-1118.
 		if hasProvisioningData {
-			return errors.Join(fmt.Errorf("the OS image was written to %s, but --binary, --wifi, --device-name, and --pre-enroll cannot be applied on this platform: writing to the device's config partition is not supported here. Re-run on a platform that supports config-partition provisioning to apply provisioning, or omit those flags to image without provisioning", targetDrive.Name), ejectDisk(targetDrive))
+			return errors.Join(fmt.Errorf("the OS image was written to %s, but --binary, --wifi, --device-name, --pre-enroll and --close cannot be applied on this platform: writing to the device's config partition is not supported here. Re-run on a platform that supports config-partition provisioning to apply provisioning, or omit those flags to image without provisioning", targetDrive.Name), ejectDisk(targetDrive))
 		}
-		fmt.Println("\nNote: config-partition provisioning is not yet supported on this platform; skipping. The device will run the agent baked into the image and fetch updates after first boot.")
+		fmt.Println()
+		installWarn(os.Stdout, "First-boot settings can't be written on this platform. The device will run the agent in the image and update it after first boot.")
 	} else {
-		fmt.Printf("\nWriting provisioning data to config partition...\n")
 		// A provisioning failure is not a flash failure: the OS image already
 		// landed on the drive above. provisionConfigWithRetry warns and offers
 		// an interactive retry rather than aborting, so the user knows the
 		// device still boots. It returns an error only when the user asked for
 		// provisioning and it was not applied — reported below, after the eject,
 		// so the drive is still safe to remove.
-		targetDrive, attached, provisionErr = provisionConfigWithRetry(ctx, targetDrive, provCreds, provDeviceName, provisioningJSON, hasProvisioningData, agent)
+		seed := agentSeed{local: agent, nightly: nightly, arch: installDeviceArchitecture(deviceKey), ownerKeys: preOpts.ownerKeys}
+		targetDrive, attached, provisionErr = provisionConfigWithRetry(ctx, targetDrive, provCreds, provDeviceName, provisioningJSON, hasProvisioningData, seed)
 	}
 
 	var ejectErr error
@@ -1217,9 +1347,9 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 		return err
 	}
 
-	fmt.Printf("\nSuccessfully installed %s %s on %s.\n", device.Name, imgInfo.Version, targetDrive.Name)
-	fmt.Println("You can now insert the drive into your device and power it on.")
-	printFirstBootVerification(deviceKey, imgInfo.Version)
+	fmt.Println()
+	installResult(os.Stdout, fmt.Sprintf("Installed WendyOS %s on %s.", imgInfo.Version, targetDrive.Name))
+	installNext(os.Stdout, "put the drive in the board, power it on, then run", "wendy discover")
 	return nil
 }
 
@@ -1271,28 +1401,35 @@ func resolveFlashSource(deviceKey, version, storage string, img *imageInfo, noBm
 	// download only the .zst + bmap and write mapped ranges, skipping holes —
 	// and crucially we do NOT download the full .zip image at all.
 	if !noBmap && img.ZstURL != "" && img.BmapURL != "" {
-		zstPath, zerr := resolveSeekableZst(deviceKey, version, storage, img.ZstURL)
+		zstPath, zerr := resolveSeekableZst(deviceKey, version, storage, img.ZstURL, img.ZstChecksum)
+		// A download that is not the published image is an error, not a reason
+		// to fetch the full image: current manifests publish the same file as
+		// both, so that download would fail the same way.
+		var mismatch *imageChecksumError
+		if errors.As(zerr, &mismatch) {
+			return nil, zerr
+		}
 		bmapCandidate, berr := osCachedBmapPath(deviceKey, version, storage)
 		if zerr == nil {
 			localZst = zstPath
 		}
 		switch {
 		case zerr != nil:
-			fmt.Printf("Note: could not fetch seekable image (%v); flashing the full image.\n", zerr)
+			installNote(os.Stdout, "could not fetch seekable image (%v); flashing the full image.", zerr)
 		case berr != nil:
-			fmt.Printf("Note: cannot resolve block-map cache path (%v); flashing the full image.\n", berr)
+			installNote(os.Stdout, "cannot resolve block-map cache path (%v); flashing the full image.", berr)
 		default:
 			var parsed *Bmap
 			if derr := downloadBmap(img.BmapURL, bmapCandidate); derr != nil {
 				// A block map an earlier run cached will do if it is for an image
 				// of this size; the write still checks every range's checksum.
 				if parsed = cachedBmapFor(bmapCandidate, zstPath); parsed != nil {
-					fmt.Printf("Note: could not fetch block map (%v); using the cached copy.\n", derr)
+					installNote(os.Stdout, "could not fetch block map (%v); using the cached copy.", derr)
 				} else {
-					fmt.Printf("Note: could not fetch block map (%v); flashing the full image.\n", derr)
+					installNote(os.Stdout, "could not fetch block map (%v); flashing the full image.", derr)
 				}
 			} else if b, perr := parseBmap(readFileOrNil(bmapCandidate)); perr != nil {
-				fmt.Printf("Note: block map unusable (%v); flashing the full image.\n", perr)
+				installNote(os.Stdout, "block map unusable (%v); flashing the full image.", perr)
 			} else {
 				parsed = b
 			}
@@ -1303,11 +1440,9 @@ func resolveFlashSource(deviceKey, version, storage string, img *imageInfo, noBm
 		}
 	} else if img.ZstURL != "" {
 		// --no-bmap, or no block map published: a cached .zst is still the image.
-		if cached, err := osCachedZstPath(deviceKey, version, storage); err == nil {
-			if info, err := os.Stat(cached); err == nil && info.Size() > 0 {
-				fmt.Printf("Using cached seekable image (%s)\n", cached)
-				localZst = cached
-			}
+		if cached, err := osCachedZstPath(deviceKey, version, storage); err == nil && cachedImageUsable(cached, img.ZstChecksum) {
+			installDone(os.Stdout, "Image ready", "(cached)")
+			localZst = cached
 		}
 	}
 
@@ -1323,7 +1458,7 @@ func resolveFlashSource(deviceKey, version, storage string, img *imageInfo, noBm
 			src.stream = stream
 			return src, nil
 		}
-		fmt.Printf("Note: could not open %s (%v); flashing the full image.\n", localZst, err)
+		installNote(os.Stdout, "could not open %s (%v); flashing the full image.", localZst, err)
 	}
 	stream, err := openOSImageStream(deviceKey, img)
 	if err != nil {
@@ -1333,13 +1468,13 @@ func resolveFlashSource(deviceKey, version, storage string, img *imageInfo, noBm
 	if !noBmap && img.BmapURL != "" {
 		candidate, derr := osCachedBmapPath(deviceKey, version, storage)
 		if derr != nil {
-			fmt.Printf("Note: cannot resolve block-map cache path (%v); flashing the full image.\n", derr)
+			installNote(os.Stdout, "cannot resolve block-map cache path (%v); flashing the full image.", derr)
 		} else if derr := downloadBmap(img.BmapURL, candidate); derr != nil {
-			fmt.Printf("Note: could not fetch block map (%v); flashing the full image.\n", derr)
+			installNote(os.Stdout, "could not fetch block map (%v); flashing the full image.", derr)
 		} else if parsed, perr := parseBmap(readFileOrNil(candidate)); perr != nil {
-			fmt.Printf("Note: block map unusable (%v); flashing the full image.\n", perr)
+			installNote(os.Stdout, "block map unusable (%v); flashing the full image.", perr)
 		} else if stream.uncompressedSize > 0 && parsed.ImageSize != stream.uncompressedSize {
-			fmt.Printf("Note: block map is for a %d-byte image but this image is %d bytes; flashing the full image.\n", parsed.ImageSize, stream.uncompressedSize)
+			installNote(os.Stdout, "block map is for a %d-byte image but this image is %d bytes; flashing the full image.", parsed.ImageSize, stream.uncompressedSize)
 		} else {
 			src.bmapPath = candidate
 			src.imageSize = parsed.ImageSize
@@ -1567,16 +1702,33 @@ func probeRangeSupportContext(ctx context.Context, client *http.Client, img *ima
 // progress-bar TUI. Prefer downloadImageInto when embedding the download inside
 // another progress UI (it takes a plain byte callback and owns no TUI).
 func downloadImage(img *imageInfo) (string, error) {
-	return downloadImageContext(context.Background(), img)
+	return downloadImageWithProgress(context.Background(), img, tui.NewProgress("Downloading WendyOS "+img.Version).Transient())
+}
+
+// downloadedDetail is the downloaded file's size for its ✓ line, or "".
+func downloadedDetail(path string) string {
+	info, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	return "· " + tui.FormatBytes(info.Size())
 }
 
 func downloadImageContext(ctx context.Context, img *imageInfo, opts ...tea.ProgramOption) (string, error) {
+	return downloadImageWithProgress(ctx, img, tui.NewProgress(fmt.Sprintf("Downloading %s...", img.Version)), opts...)
+}
+
+func downloadImageWithProgress(ctx context.Context, img *imageInfo, prog tui.ProgressModel, opts ...tea.ProgramOption) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	// JSON and headless invocations cannot open /dev/tty. Keep cancellation,
+	// transfer retries and partial-file cleanup in the shared downloader.
+	if jsonOutput || !isInteractiveTerminal() {
+		return downloadImageIntoContext(ctx, img, nil)
+	}
 	downloadCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	prog := tui.NewProgress(fmt.Sprintf("Downloading %s...", img.Version))
 	p := tui.NewProgressProgram(prog, append([]tea.ProgramOption{tea.WithContext(downloadCtx)}, opts...)...)
 	sendProgress := throttledProgress(p, 33*time.Millisecond)
 
@@ -1853,25 +2005,29 @@ var downloadOSImage = downloadImage
 
 // resolveSeekableZst downloads (or cache-hits) the seekable .img.zst for
 // deviceKey+version from zstURL, returning the cached path. Reuses downloadImage
-// (streams to a temp file with progress) then renames into the cache.
-func resolveSeekableZst(deviceKey, version, storage, zstURL string) (string, error) {
+// (streams to a temp file with progress) then renames into the cache. checksum
+// is the manifest's checksum for that file, or "" when it publishes none: both
+// a cached file and a download are used only when they match it.
+func resolveSeekableZst(deviceKey, version, storage, zstURL, checksum string) (string, error) {
 	cached, err := osCachedZstPath(deviceKey, version, storage)
 	if err != nil {
 		return "", err
 	}
-	if info, statErr := os.Stat(cached); statErr == nil && info.Size() > 0 {
-		fmt.Printf("Using cached seekable image (%s)\n", cached)
+	if cachedImageUsable(cached, checksum) {
+		installDone(os.Stdout, "Image ready", "(cached)")
 		return cached, nil
 	}
 	downloadPath, err := downloadOSImage(&imageInfo{DownloadURL: zstURL, Version: version})
 	if err != nil {
 		return "", fmt.Errorf("downloading seekable image: %w", err)
 	}
-	os.Remove(cached) // clear stale/0-byte so Rename succeeds on Windows
-	if err := os.Rename(downloadPath, cached); err != nil {
-		os.Remove(downloadPath)
+	if err := verifyDownloadedImage(downloadPath, checksum); err != nil {
+		return "", err
+	}
+	if err := moveToImageCache(downloadPath, cached, checksum); err != nil {
 		return "", fmt.Errorf("caching seekable image: %w", err)
 	}
+	installDone(os.Stdout, "Image downloaded", downloadedDetail(cached))
 	return cached, nil
 }
 
@@ -1944,8 +2100,8 @@ func resolveOSImage(deviceKey string, img *imageInfo) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if info, statErr := os.Stat(imgCached); statErr == nil && info.Size() > 0 {
-		fmt.Printf("Using cached image (%s)\n", imgCached)
+	if cachedImageUsable(imgCached, img.Checksum) {
+		installDone(os.Stdout, "Image ready", "(cached)")
 		return imgCached, nil
 	}
 
@@ -1955,8 +2111,8 @@ func resolveOSImage(deviceKey string, img *imageInfo) (string, error) {
 		if zipErr != nil {
 			return "", zipErr
 		}
-		if info, statErr := os.Stat(zipCached); statErr == nil && info.Size() > 0 {
-			fmt.Printf("Using cached image (%s)\n", zipCached)
+		if cachedImageUsable(zipCached, img.Checksum) {
+			installDone(os.Stdout, "Image ready", "(cached)")
 			return zipCached, nil
 		}
 		// Cache miss: download zip, rename to zip cache path.
@@ -1964,11 +2120,13 @@ func resolveOSImage(deviceKey string, img *imageInfo) (string, error) {
 		if dlErr != nil {
 			return "", fmt.Errorf("downloading image: %w", dlErr)
 		}
-		os.Remove(zipCached) // remove stale/0-byte file if present so Rename succeeds on Windows
-		if renameErr := os.Rename(downloadPath, zipCached); renameErr != nil {
-			os.Remove(downloadPath)
+		if err := verifyDownloadedImage(downloadPath, img.Checksum); err != nil {
+			return "", err
+		}
+		if renameErr := moveToImageCache(downloadPath, zipCached, img.Checksum); renameErr != nil {
 			return "", fmt.Errorf("caching image: %w", renameErr)
 		}
+		installDone(os.Stdout, "Image downloaded", downloadedDetail(zipCached))
 		return zipCached, nil
 	}
 
@@ -1977,11 +2135,13 @@ func resolveOSImage(deviceKey string, img *imageInfo) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("downloading image: %w", err)
 	}
-	os.Remove(imgCached) // remove stale/0-byte file if present so Rename succeeds on Windows
-	if err := os.Rename(downloadPath, imgCached); err != nil {
-		os.Remove(downloadPath)
+	if err := verifyDownloadedImage(downloadPath, img.Checksum); err != nil {
+		return "", err
+	}
+	if err := moveToImageCache(downloadPath, imgCached, img.Checksum); err != nil {
 		return "", fmt.Errorf("caching image: %w", err)
 	}
+	installDone(os.Stdout, "Image downloaded", downloadedDetail(imgCached))
 	return imgCached, nil
 }
 
@@ -2068,19 +2228,25 @@ func measureGzipImage(path string, progress func(read, total int64)) (int64, err
 // progress bar tracking compressed bytes read. Returns context.Canceled when
 // the user quits the bar.
 func measureImageWithProgress(stream *imageStream) error {
-	prog := tui.NewProgress("Determining image size (one-time per image)...")
-	p := tui.NewProgressProgram(prog)
-	sendProgress := throttledProgress(p, 33*time.Millisecond)
-
-	go func() {
-		p.Send(tui.ProgressDoneMsg{Err: stream.measureUncompressedSize(sendProgress)})
-	}()
-
-	final, err := tui.RunProgram(p)
-	if err != nil {
-		return fmt.Errorf("progress TUI: %w", err)
+	const title = "Determining image size (one-time per image)"
+	measureErr, uiErr := runProgress(title, tui.NewProgress(title+"..."), func(send func(tui.ProgressUpdateMsg)) error {
+		last := time.Time{}
+		return stream.measureUncompressedSize(func(read, total int64) {
+			if time.Since(last) < 33*time.Millisecond && read < total {
+				return
+			}
+			last = time.Now()
+			var pct float64
+			if total > 0 {
+				pct = float64(read) / float64(total)
+			}
+			send(tui.ProgressUpdateMsg{Percent: pct, Written: read, Total: total})
+		})
+	})
+	if uiErr != nil {
+		return uiErr
 	}
-	return final.(tui.ProgressModel).Err()
+	return measureErr
 }
 
 // imageSizeSidecar caches a measured decompressed size next to the compressed
@@ -2575,7 +2741,6 @@ func selectWifiNetworkStreaming() (wifiScanSelection, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	p := tui.NewProgram(newLocalWifiPickerModel(ctx))
-	fmt.Fprintln(tui.PromptWriter())
 	finalModel, runErr := tui.RunProgram(p)
 	if errors.Is(runErr, tea.ErrInterrupted) {
 		return wifiScanSelection{}, ErrUserCancelled
@@ -2640,10 +2805,10 @@ func promptAddOneCredential(index int) (c wendyconf.WifiCredential, added bool, 
 		}
 		if useKeychain {
 			if pw, kerr := lookupKeychainPassword(c.SSID); kerr == nil && pw != "" {
-				fmt.Println("Using saved password from keychain.")
+				installNote(os.Stdout, "Using saved password from keychain.")
 				c.Password = pw
 			} else {
-				fmt.Println("Password not available from keychain.")
+				installNote(os.Stdout, "Password not available from keychain.")
 			}
 		}
 	}
@@ -2684,7 +2849,7 @@ var promptDeviceName = func(prompt, hint string, validate tui.ValidateFunc) (str
 	return tui.PromptText(prompt, hint, validate)
 }
 
-func resolveDeviceName(flagName string) (string, error) {
+func resolveDeviceName(flagName string, required bool) (string, error) {
 	if flagName != "" {
 		if err := validateDeviceName(flagName); err != nil {
 			return "", fmt.Errorf("--device-name: %w", err)
@@ -2693,23 +2858,42 @@ func resolveDeviceName(flagName string) (string, error) {
 	}
 
 	if !isInteractiveTerminal() {
+		if required {
+			return "", errors.New("private ownership requires --device-name to verify the device after first boot")
+		}
 		return "", nil
 	}
 
-	fmt.Println()
-	name, err := promptDeviceName(
-		"Device name",
-		fmt.Sprintf("(a-z, 0-9 and hyphens, starts with a letter, 3–%d chars; empty = auto-generate)", maxDeviceNameLen),
-		optionalDeviceNameValidator,
-	)
+	validate := optionalDeviceNameValidator
+	hint := fmt.Sprintf("(a-z, 0-9 and hyphens, starts with a letter, 3–%d chars; empty = auto-generate)", maxDeviceNameLen)
+	if required {
+		validate = validateDeviceName
+		hint = "(required to check private ownership after first boot)"
+	}
+	name, err := promptDeviceName("Device name", hint, validate)
 	if err != nil {
 		if errors.Is(err, tui.ErrCancelled) {
 			return "", ErrUserCancelled
 		}
 		return "", fmt.Errorf("device-name prompt: %w", err)
 	}
-	return strings.TrimSpace(name), nil
+	name = strings.TrimSpace(name)
+	printNameAnswer(name)
+	return name, nil
 }
+
+// printNameAnswer leaves the answered device-name question on screen.
+func printNameAnswer(name string) {
+	if name == "" {
+		name = "auto-generated"
+	}
+	printAnswer(alsoOnPromptTerminal(os.Stdout), "Device name", name, false)
+}
+
+// wifiWillBeAsked and nameWillBeAsked say whether the person answers these at a
+// prompt; when both are answered, no first-boot summary repeats them.
+func wifiWillBeAsked(wifi wifiCLIOptions) bool { return !wifi.chosen() && isInteractiveTerminal() }
+func nameWillBeAsked(flagName string) bool     { return flagName == "" && isInteractiveTerminal() }
 
 // resolveProvisioningJSON runs EAB pre-enrollment per preOpts and returns the
 // marshaled acme-enrollment.json, or nil when enrollment is skipped or not
@@ -2718,16 +2902,124 @@ func resolveDeviceName(flagName string) (string, error) {
 // *deviceName is filled in when the device is pre-enrolled, so the caller
 // writes the name Cloud reserved.
 func resolveProvisioningJSON(ctx context.Context, preOpts preEnrollOptions, deviceName *string) ([]byte, error) {
-	plan, err := planProvisioning(preOpts, deviceName)
-	if err != nil || plan == nil {
+	name, plan, err := resolveFirstBootChoices(ctx, *deviceName, preOpts)
+	if err != nil {
 		return nil, err
 	}
+	*deviceName = name
 	return mintProvisioningJSON(ctx, plan, deviceName)
 }
 
-// planProvisioning is the question half of resolveProvisioningJSON: it may
-// prompt and fill a blank *deviceName, but reserves nothing in Cloud.
-func planProvisioning(preOpts preEnrollOptions, deviceName *string) (*acmePreEnrollPlan, error) {
+// resolveFirstBootChoices asks whether to enroll in Wendy Cloud, then for the
+// device name, which an enrolling install checks against the organization.
+func resolveFirstBootChoices(ctx context.Context, deviceName string, preOpts preEnrollOptions) (string, *acmePreEnrollPlan, error) {
+	plan, err := planProvisioning(ctx, preOpts)
+	if err != nil {
+		return "", nil, err
+	}
+	var auth *config.AuthConfig
+	if plan != nil {
+		auth = plan.auth
+	}
+	if len(preOpts.ownerKeys) > 0 {
+		name, err := resolveDeviceName(deviceName, true)
+		return name, nil, err
+	}
+	name, err := resolveInstallDeviceName(ctx, deviceName, auth, true)
+	return name, plan, err
+}
+
+// settleRecoveryFirstBoot reserves the name in Cloud only after the flash is
+// confirmed, so a declined flash leaves nothing reserved.
+func settleRecoveryFirstBoot(ctx context.Context, c recoveryFlashConfirm, creds []wendyconf.WifiCredential, wifiAsked bool, requestedName string, preOpts *preEnrollOptions, force bool) (string, []byte, error) {
+	summary := !(wifiAsked && nameWillBeAsked(requestedName) && preOpts.mode != preEnrollForced)
+	if err := preOpts.chooseAccess(isInteractiveTerminal(), true); err != nil {
+		return "", nil, err
+	}
+	name, plan, err := resolveFirstBootChoices(ctx, requestedName, *preOpts)
+	if err != nil {
+		return "", nil, err
+	}
+	cloud := cloudNotEnrolled
+	if plan != nil {
+		cloud = cloudWillPreEnroll
+	}
+	if len(preOpts.ownerKeys) > 0 {
+		preOpts.closedDeviceName = name
+	}
+	if err := confirmRecoveryFlash(c, name, creds, cloud, summary, force); err != nil {
+		return "", nil, err
+	}
+	fmt.Println() // the work starts a new stage
+	provJSON, err := mintProvisioningJSON(ctx, plan, &name)
+	return name, provJSON, err
+}
+
+// resolveInstallDeviceName refuses, when auth is set (the install enrolls), a
+// name another device in the organization holds, before anything is erased.
+func resolveInstallDeviceName(ctx context.Context, flagName string, auth *config.AuthConfig, required bool) (string, error) {
+	if auth == nil {
+		return resolveDeviceName(flagName, false)
+	}
+	taken := newNameChecker(ctx, auth)
+	org := cachedCloudOrganizationName(auth)
+	interactive := isInteractiveTerminal()
+	suggestion := ""
+	if flagName != "" {
+		if err := validateDeviceName(flagName); err != nil {
+			return "", fmt.Errorf("--device-name: %w", err)
+		}
+		if !taken(flagName) {
+			return flagName, nil
+		}
+		if !interactive {
+			return "", takenNameRefusal(flagName, org, noTTYHintInstall)
+		}
+		printTakenName(alsoOnPromptTerminal(os.Stdout), flagName, org)
+		suggestion = suggestFreeName(flagName, maxDeviceNameLen, taken)
+	} else if !interactive {
+		if required {
+			return "", fmt.Errorf("--pre-enroll requires --device-name: Wendy Cloud registers the device under that name")
+		}
+		return "", nil
+	}
+
+	rule := tui.ValidateFunc(validateDeviceName)
+	hint := fmt.Sprintf("(required to pre-enroll; a-z, 0-9 and hyphens, starts with a letter, 3–%d chars)", maxDeviceNameLen)
+	if !required {
+		rule = optionalDeviceNameValidator
+		hint = fmt.Sprintf("(a-z, 0-9 and hyphens, starts with a letter, 3–%d chars; empty = auto-generate)", maxDeviceNameLen)
+	}
+	validate := func(n string) error {
+		if err := rule(n); err != nil {
+			return err
+		}
+		if n = strings.TrimSpace(n); n != "" && taken(n) {
+			return takenNameValidationError{msg: takenNameMessage(n, org) + " Try another name.", hint: takenNameHint(n)}
+		}
+		return nil
+	}
+	var name string
+	var err error
+	if suggestion != "" {
+		name, err = promptDeviceNameDefault("Device name", hint, suggestion, validate)
+	} else {
+		name, err = promptDeviceName("Device name", hint, validate)
+	}
+	if err != nil {
+		if errors.Is(err, tui.ErrCancelled) {
+			return "", ErrUserCancelled
+		}
+		return "", fmt.Errorf("device-name prompt: %w", err)
+	}
+	name = strings.TrimSpace(name)
+	printNameAnswer(name)
+	return name, nil
+}
+
+// planProvisioning asks whether and with which session to pre-enroll; it
+// reserves nothing in Cloud.
+func planProvisioning(ctx context.Context, preOpts preEnrollOptions) (*acmePreEnrollPlan, error) {
 	if preOpts.mode == preEnrollSkip {
 		return nil, nil
 	}
@@ -2738,7 +3030,7 @@ func planProvisioning(preOpts preEnrollOptions, deviceName *string) (*acmePreEnr
 		}
 		cfg = &config.Config{} // auto mode: treat an unreadable config as not logged in
 	}
-	return planACMEPreEnrollment(cfg, preOpts, isInteractiveTerminal(), deviceName)
+	return planACMEPreEnrollment(ctx, cfg, preOpts, isInteractiveTerminal())
 }
 
 // mintProvisioningJSON mints plan's credential as acme-enrollment.json; a nil
@@ -2799,7 +3091,7 @@ func eraseDriveStep(d drive) string { return fmt.Sprintf("erasing %s (%s)", d.Na
 // confirmEraseDrive asks before d is erased; --force skips the question.
 func confirmEraseDrive(d drive, force bool) error {
 	if !force && isInteractiveTerminal() {
-		fmt.Fprintln(tui.PromptWriter())
+		fmt.Fprintln(alsoOnPromptTerminal(os.Stdout))
 	}
 	ok, err := confirmInstallStep(eraseDriveStep(d),
 		fmt.Sprintf("Writing will ERASE ALL DATA on %s (%s). Continue?", d.Name, d.DevicePath), false, force)
@@ -2810,7 +3102,33 @@ func confirmEraseDrive(d drive, force bool) error {
 		fmt.Println("Cancelled.")
 		return ErrUserCancelled
 	}
+	if !force {
+		printAnswer(alsoOnPromptTerminal(os.Stdout), fmt.Sprintf("Erase %s (%s)?", d.DevicePath, eraseDriveLabel(d)), "yes", true)
+	}
 	return nil
+}
+
+// eraseDriveLabel names the drive and its size for the answered erase question.
+func eraseDriveLabel(d drive) string {
+	if d.SizeBytes > 0 {
+		return d.Name + ", " + formatBytes(d.SizeBytes)
+	}
+	return d.Name
+}
+
+// resolveFirstBootWiFi resolves first-boot Wi-Fi and, when it was asked,
+// leaves the answer on screen.
+func resolveFirstBootWiFi(wifi wifiCLIOptions) ([]wendyconf.WifiCredential, error) {
+	asked := wifiWillBeAsked(wifi)
+	creds, err := resolveWiFiCredentialsList(wifi)
+	if err == nil && asked {
+		answer := "none"
+		if len(creds) > 0 {
+			answer = strings.Join(wifiSummaryNames(creds), ", ")
+		}
+		printAnswer(alsoOnPromptTerminal(os.Stdout), "Wi-Fi", answer, false)
+	}
+	return creds, err
 }
 
 // diskInstallSettled is what installLinuxImage writes, settled before the download.
@@ -2856,10 +3174,12 @@ func settleDiskInstall(ctx context.Context, deviceKey string, device pickerDevic
 	} else if storageOverride == "" && d.MediaFixed && storage == "nvme" {
 		// Auto-detected an SSD enclosure. Surface the inference and the override
 		// so a surprising choice is at least visible and reversible.
-		fmt.Printf("Detected a fixed SSD on %s — using the NVMe image (pass --storage sd to override).\n", d.DevicePath)
+		installNote(os.Stdout, "Detected a fixed SSD on %s — using the NVMe image (pass --storage sd to override).", d.DevicePath)
 	}
 
-	fmt.Printf("\nPreparing %s %s image...\n", device.Name, version)
+	fmt.Println()
+	installHeader(os.Stdout, device.Name, version, d.DevicePath, installImageDetail(d, storage))
+	fmt.Println()
 	var imgInfo *imageInfo
 	var err error
 	if rootfsOnly && ver.InstallMode == "recovery" {
@@ -2876,10 +3196,11 @@ func settleDiskInstall(ctx context.Context, deviceKey string, device pickerDevic
 		return diskInstallSettled{}, err
 	}
 
-	creds, name, plan, err := confirmDiskInstall(d, wifi, deviceName, preOpts, force, yesOverwriteInternal)
+	creds, name, plan, err := confirmDiskInstall(ctx, d, wifi, deviceName, preOpts, force, yesOverwriteInternal)
 	if err != nil {
 		return diskInstallSettled{}, err
 	}
+	fmt.Println() // the work starts a new stage
 	// Reserving the name in Cloud waits for the erase confirm, so a declined
 	// install leaves nothing reserved and its retry can use the same name.
 	provisioningJSON, err := mintProvisioningJSON(ctx, plan, &name)
@@ -2892,24 +3213,20 @@ func settleDiskInstall(ctx context.Context, deviceKey string, device pickerDevic
 // confirmDiskInstall settles what first boot will apply, including whether to
 // pre-enroll, and shows it before asking to erase d, so nothing that changes
 // the result is asked afterwards. The returned plan is minted only after this.
-func confirmDiskInstall(d drive, wifi wifiCLIOptions, deviceName string, preOpts preEnrollOptions, force, yesOverwriteInternal bool) ([]wendyconf.WifiCredential, string, *acmePreEnrollPlan, error) {
-	creds, err := resolveWiFiCredentialsList(wifi)
+func confirmDiskInstall(ctx context.Context, d drive, wifi wifiCLIOptions, deviceName string, preOpts preEnrollOptions, force, yesOverwriteInternal bool) ([]wendyconf.WifiCredential, string, *acmePreEnrollPlan, error) {
+	answered := wifiWillBeAsked(wifi) && nameWillBeAsked(deviceName) && preOpts.mode != preEnrollForced
+	creds, err := resolveFirstBootWiFi(wifi)
 	if err != nil {
 		return nil, "", nil, err
 	}
-	name, err := resolveDeviceName(deviceName)
-	if err != nil {
-		return nil, "", nil, err
-	}
-	// Answers to the pre-enrollment questions are wasted if the erase cannot be confirmed.
+	// Answers to the enrollment and name questions are wasted if the erase cannot be confirmed.
 	if err := internalDriveRefusal(d, force, yesOverwriteInternal); err != nil {
 		return nil, "", nil, err
 	}
 	if err := checkInstallConfirmable(eraseDriveStep(d), force); err != nil {
 		return nil, "", nil, err
 	}
-	// It may ask for the name to enroll, which the summary then shows.
-	plan, err := planProvisioning(preOpts, &name)
+	name, plan, err := resolveFirstBootChoices(ctx, deviceName, preOpts)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -2917,7 +3234,9 @@ func confirmDiskInstall(d drive, wifi wifiCLIOptions, deviceName string, preOpts
 	if plan != nil {
 		cloud = cloudWillPreEnroll
 	}
-	printProvisioningSummary(alsoOnPromptTerminal(os.Stdout), name, creds, cloud)
+	if !answered {
+		printProvisioningSummary(alsoOnPromptTerminal(os.Stdout), name, creds, cloud)
+	}
 	if err := confirmOverwriteInternalDrive(d, force, yesOverwriteInternal); err != nil {
 		return nil, "", nil, err
 	}
@@ -3032,7 +3351,7 @@ var confirmProvisioningRetry = func() (bool, error) {
 // more than one drive. It returns the drive where it is now attached, and
 // attached=false when it disconnected and was not found again: its old path
 // must not be touched (marked, ejected) then.
-func provisionConfigWithRetry(ctx context.Context, d drive, creds []wendyconf.WifiCredential, deviceName string, provisioningJSON []byte, requested bool, agent *localInstallAgent) (_ drive, attached bool, _ error) {
+func provisionConfigWithRetry(ctx context.Context, d drive, creds []wendyconf.WifiCredential, deviceName string, provisioningJSON []byte, requested bool, seed agentSeed) (_ drive, attached bool, _ error) {
 	// Fingerprint the drive while it is certainly the one just imaged. Only an
 	// interactive run retries, so only it needs this.
 	var id driveIdentity
@@ -3047,7 +3366,8 @@ func provisionConfigWithRetry(ctx context.Context, d drive, creds []wendyconf.Wi
 	// again by identity: while set, d's device path is not known to be ours.
 	relocate := false
 
-	err := provisionConfigPartitionFn(d, creds, deviceName, provisioningJSON, agent)
+	installNote(os.Stdout, "Writing first-boot settings...")
+	agentVersion, err := provisionConfigPartitionFn(d, creds, deviceName, provisioningJSON, seed)
 	// skip ends the loop when the user declines a retry.
 	skip := func() (drive, bool, error) {
 		if requested {
@@ -3060,13 +3380,15 @@ func provisionConfigWithRetry(ctx context.Context, d drive, creds []wendyconf.Wi
 		notApplied, stillMounted := splitStillMounted(err)
 		if notApplied == nil {
 			// Only the unmount failed; the caller reports the mount.
-			fmt.Println(provisioningWrittenLine(deviceName, creds, len(provisioningJSON) > 0))
+			installDone(os.Stdout, "First-boot settings written", firstBootWrittenDetail(agentVersion))
 			return d, !relocate, stillMounted
 		}
 		if requested {
-			fmt.Printf("\nWarning: could not apply provisioning data — --binary / --wifi / --device-name / --pre-enroll were requested but not written: %v\n", err)
+			fmt.Println()
+			installWarn(os.Stdout, "Could not apply provisioning data — --binary / --wifi / --device-name / --pre-enroll were requested but not written: %v", err)
 		} else {
-			fmt.Printf("\nWarning: could not pre-configure the agent on the config partition: %v\n", err)
+			fmt.Println()
+			installWarn(os.Stdout, "Could not pre-configure the agent on the config partition: %v", err)
 		}
 		fmt.Println("The OS image itself was written successfully — the device will still boot, run the agent baked into the image, and fetch updates after first boot.")
 
@@ -3128,26 +3450,23 @@ func provisionConfigWithRetry(ctx context.Context, d drive, creds []wendyconf.Wi
 			}
 			d, relocate = found, false
 		}
-		err = provisionConfigPartitionFn(d, creds, deviceName, provisioningJSON, agent)
+		agentVersion, err = provisionConfigPartitionFn(d, creds, deviceName, provisioningJSON, seed)
 	}
-	fmt.Println(provisioningWrittenLine(deviceName, creds, len(provisioningJSON) > 0))
+	installDone(os.Stdout, "First-boot settings written", firstBootWrittenDetail(agentVersion))
 	return d, true, nil
 }
 
-// provisionConfigPartition seeds the local agent or downloads the latest stable agent.
-func provisionConfigPartition(d drive, creds []wendyconf.WifiCredential, deviceName string, provisioningJSON []byte, agent *localInstallAgent) error {
-	if agent != nil {
-		fmt.Printf("Using local wendy-agent %s (%s)\n", agent.path, agent.arch)
-		return writeConfigPartition(d, agent.data, creds, deviceName, provisioningJSON)
+// provisionConfigPartition seeds the local agent or downloads the latest one
+// for the image's channel, and returns the seeded agent's version.
+func provisionConfigPartition(d drive, creds []wendyconf.WifiCredential, deviceName string, provisioningJSON []byte, seed agentSeed) (string, error) {
+	if agent := seed.local; agent != nil {
+		return "local", writeConfigPartition(d, configAgent{data: agent.data, local: true, ownerKeys: seed.ownerKeys}, creds, deviceName, provisioningJSON)
 	}
-	fmt.Printf("Downloading wendy-agent for device...\n")
-	agentBinary, agentVer, _, err := resolveAgentArtifact("linux", "arm64", false)
+	agentBinary, agentVer, err := seedAgent(seed)
 	if err != nil {
-		return fmt.Errorf("resolving agent binary: %w", err)
+		return "", fmt.Errorf("resolving agent binary: %w", err)
 	}
-	fmt.Printf("Using wendy-agent %s\n", agentVer)
-
-	return writeConfigPartition(d, agentBinary, creds, deviceName, provisioningJSON)
+	return agentVer, writeConfigPartition(d, configAgent{data: agentBinary, ownerKeys: seed.ownerKeys}, creds, deviceName, provisioningJSON)
 }
 
 // maxFlashAttempts bounds installESP32Firmware's retry loop so a permanently
@@ -3186,9 +3505,9 @@ var resolveESP32InstallSerialPortsFn = discovery.ResolveESP32InstallSerialPorts
 
 // installESP32Firmware handles the ESP32 path: detect device → download → flash.
 // board is a Wendy Lite catalog board name, e.g. "esp32c6_generic_native". An empty
-// serialDevice means the device should be located by scanning install-capable
-// serial ports. A supplied device carries its already-known transport.
-func installESP32Firmware(ctx context.Context, nightly bool, board string, serialDevice discovery.SerialPortInfo, wifi wifiCLIOptions, deviceName string, preOpts preEnrollOptions) error {
+// selection scans install-capable serial ports. A device passed by the run
+// command was selected through native USB before the reinstall prompt.
+func installESP32Firmware(ctx context.Context, nightly bool, version, board string, selectedBoard serialsession.Board, wifi wifiCLIOptions, deviceName string, preOpts preEnrollOptions) error {
 	target, err := WendyLiteTargetForBoard(board)
 	if err != nil {
 		return err
@@ -3200,14 +3519,10 @@ func installESP32Firmware(ctx context.Context, nightly bool, board string, seria
 
 	// Find the board before asking for Wi-Fi, name or enrollment: a missing
 	// board must be reported before any question.
-	//
-	// An explicitly supplied device is used verbatim on every attempt. For
-	// discovered devices, preserve the selected port across retries and ask
-	// again if it disappears, since a different port may be another board.
-	autoDiscoverPort := serialDevice.Port == ""
+	serialDevice := discovery.SerialPortInfo{Port: selectedBoard.Port, Transport: discovery.SerialTransportNativeUSB}
 	interactive := !jsonOutput && isInteractiveTerminal()
-	if autoDiscoverPort {
-		fmt.Println("\nScanning for ESP32 devices...")
+	if serialDevice.Port == "" {
+		installNote(os.Stdout, "Scanning for ESP32 devices...")
 
 		// A device that's rebooting on its own can drop off and reappear on
 		// the USB bus as it re-enumerates, so a single scan can miss it.
@@ -3230,10 +3545,17 @@ func installESP32Firmware(ctx context.Context, nightly bool, board string, seria
 			fmt.Println("To enter bootloader mode: hold the BOOT button, press RESET, then release BOOT.")
 			return fmt.Errorf("ESP32 not found: %w", err)
 		}
+		// Bind each picker row before the operator chooses. Ports can be
+		// recycled while the picker, provisioning prompts or download is open.
+		boards := make(map[string]serialsession.Board, len(devices))
+		for _, device := range devices {
+			boards[device.Port] = serialsession.Resolve(device.Port)
+		}
 		serialDevice, err = selectESP32InstallDevice(devices, discovery.SerialPortInfo{}, interactive, pickFromItems)
 		if err != nil {
 			return err
 		}
+		selectedBoard = boards[serialDevice.Port]
 	}
 
 	if preOpts.mode == preEnrollForced {
@@ -3243,12 +3565,8 @@ func installESP32Firmware(ctx context.Context, nightly bool, board string, seria
 	}
 
 	wifi.MaxNetworks = liteMaxWiFiNetworks
-	provCreds, err := resolveWiFiCredentialsList(wifi)
-	if err != nil {
-		return err
-	}
-
-	provDeviceName, err := resolveDeviceName(deviceName)
+	fmt.Println() // the first-boot questions start a new stage
+	provCreds, err := resolveFirstBootWiFi(wifi)
 	if err != nil {
 		return err
 	}
@@ -3263,7 +3581,7 @@ func installESP32Firmware(ctx context.Context, nightly bool, board string, seria
 			cfg = &config.Config{} // auto mode: treat an unreadable config as not logged in
 		}
 		var resolveErr error
-		enrollmentAuth, resolveErr = resolveLiteInstallEnrollment(cfg, preOpts, isInteractiveTerminal())
+		enrollmentAuth, resolveErr = resolveLiteInstallEnrollment(ctx, cfg, preOpts, isInteractiveTerminal())
 		if resolveErr != nil {
 			return resolveErr
 		}
@@ -3272,6 +3590,16 @@ func installESP32Firmware(ctx context.Context, nightly bool, board string, seria
 				return err
 			}
 		}
+	}
+
+	// A blank name stays allowed: the board then enrolls under its own name,
+	// which only it can report after the flash.
+	provDeviceName, err := resolveInstallDeviceName(ctx, deviceName, enrollmentAuth, false)
+	if err != nil {
+		return err
+	}
+	if !(wifiWillBeAsked(wifi) && nameWillBeAsked(deviceName) && preOpts.mode != preEnrollForced) {
+		printProvisioningSummary(alsoOnPromptTerminal(os.Stdout), provDeviceName, provCreds, "")
 	}
 
 	wendyConf, err := buildWendyConf(provCreds, provDeviceName, nil)
@@ -3286,23 +3614,32 @@ func installESP32Firmware(ctx context.Context, nightly bool, board string, seria
 	if enrollmentAuth != nil && serialDevice.Transport != discovery.SerialTransportNativeUSB {
 		return fmt.Errorf("ESP32 enrollment requires native USB after flashing; connect the board's native USB port, or install with --pre-enroll=false and run 'wendy device enroll' over native USB later")
 	}
+	fmt.Println() // the work starts a new stage
 	fmt.Println(esp32InstallCandidateMessage(serialDevice))
-
-	fmt.Println("Fetching latest Wendy Lite firmware...")
+	installNote(os.Stdout, "Fetching Wendy Lite firmware...")
 	firmwareID, err := WendyLiteFirmwareID(board)
 	if err != nil {
 		return err
 	}
-	asset, err := fetchFirmwareFromManifest(firmwareID, nightly)
+	asset, err := fetchFirmwareFromManifest(ctx, firmwareID, version, nightly)
 	if err != nil {
 		return fmt.Errorf("fetching firmware: %w", err)
 	}
-	fmt.Printf("Found firmware: %s v%s\n", asset.Name, asset.Version)
+	installNote(os.Stdout, "Found firmware: %s v%s", asset.Name, asset.Version)
+	if asset.Companion != nil && asset.Size > maxFlashSize {
+		return fmt.Errorf("host firmware is too large (%d bytes, maximum %d)", asset.Size, maxFlashSize)
+	}
+	if asset.Companion != nil && expectedChip != chipESP32P4 {
+		return fmt.Errorf("firmware %s v%s has companion metadata for a board without an ESP32-P4 host", asset.Name, asset.Version)
+	}
+	if asset.Companion != nil && serialDevice.Transport != discovery.SerialTransportNativeUSB {
+		return fmt.Errorf("this firmware includes an ESP-Hosted companion update. Connect the P4's native USB port to install both images")
+	}
 
 	// Reuse a cached download from a previous run when one exists; otherwise
 	// download with a progress bar. The cached file persists across runs and
 	// is only removed via `wendy cache clear`/`cache list`.
-	fwPath, err := resolveFirmware(asset)
+	fwPath, err := resolveFirmware(ctx, asset)
 	if err != nil {
 		return fmt.Errorf("resolving firmware: %w", err)
 	}
@@ -3312,6 +3649,11 @@ func installESP32Firmware(ctx context.Context, nightly bool, board string, seria
 	img, err := LoadEspFlashImage(fwPath)
 	if err != nil {
 		return fmt.Errorf("loading firmware image: %w", err)
+	}
+
+	if asset.Checksum != "" && (int64(len(img.Bytes())) != asset.Size ||
+		fmt.Sprintf("%x", sha256.Sum256(img.Bytes())) != asset.Checksum) {
+		return fmt.Errorf("host firmware changed before flashing")
 	}
 
 	confBytes, err := proto.Marshal(wendyConf)
@@ -3326,7 +3668,12 @@ func installESP32Firmware(ctx context.Context, nightly bool, board string, seria
 		return fmt.Errorf("writing config to firmware image: %w", err)
 	}
 
-	printProvisioningSummary(alsoOnPromptTerminal(os.Stdout), provDeviceName, provCreds, "")
+	var flashLease *serialsession.Lease
+	defer func() {
+		if flashLease != nil {
+			flashLease.Close()
+		}
+	}()
 
 	// Flash with progress bar. Retries on failure: a busy port gets an extra
 	// offer to identify and kill whatever holds it; any other failure just
@@ -3334,26 +3681,11 @@ func installESP32Firmware(ctx context.Context, nightly bool, board string, seria
 	// isn't interactive or is producing JSON, so those fail immediately on the
 	// first attempt, unchanged from before this loop existed.
 	for attempt := 1; ; attempt++ {
-		// Native USB reset can re-enumerate at a different path (macOS:
-		// /dev/cu.usbmodem101 → /dev/cu.usbmodem1101). Re-scan install-capable
-		// ports before each retry so both the path and transport stay current.
-		// A failed re-scan keeps the last known candidate and lets the attempt
-		// report the real error.
-		if attempt > 1 && autoDiscoverPort {
-			if devices, rescanErr := discovery.ResolveESP32InstallSerialPorts(); rescanErr == nil && len(devices) > 0 {
-				selected, selectErr := selectESP32InstallDevice(devices, serialDevice, interactive, pickFromItems)
-				if selectErr != nil {
-					return selectErr
-				}
-				if selected.Port != serialDevice.Port {
-					fmt.Println(esp32InstallCandidateMessage(selected))
-				}
-				serialDevice = selected
-			}
-		}
-
 		if enrollmentAuth != nil && serialDevice.Transport != discovery.SerialTransportNativeUSB {
 			return fmt.Errorf("ESP32 enrollment requires native USB; select the board's native USB port, or install with --pre-enroll=false")
+		}
+		if asset.Companion != nil && serialDevice.Transport != discovery.SerialTransportNativeUSB {
+			return fmt.Errorf("this firmware includes an ESP-Hosted companion update. Select the P4's native USB port")
 		}
 		if serialDevice.Transport == discovery.SerialTransportUARTBridge {
 			fmt.Fprintln(alsoOnPromptTerminal(os.Stderr), tui.WarningMessage(esp32UARTBridgeInstallWarning(len(provCreds) > 0)))
@@ -3363,18 +3695,41 @@ func installESP32Firmware(ctx context.Context, nightly bool, board string, seria
 			}
 		}
 
+		if flashLease == nil {
+			notice := time.AfterFunc(2*time.Second, func() {
+				fmt.Fprintf(alsoOnPromptTerminal(os.Stderr), "Waiting for another Wendy command to release %s...\n", selectedBoard.Port)
+			})
+			ctx, flashLease, err = serialsession.ReserveFlash(ctx, selectedBoard)
+			notice.Stop()
+			if errors.Is(err, serialsession.ErrBusy) {
+				return fmt.Errorf("reserving USB board for installation: %w; stop the other command using it, such as `wendy device logs`, and try again", err)
+			}
+			if err != nil {
+				return fmt.Errorf("reserving USB board for installation: %w", err)
+			}
+		}
+		serialDevice.Port, err = flashLease.Board.CurrentPort()
+		if err != nil {
+			return fmt.Errorf("locating selected board for installation: %w", err)
+		}
+
 		fmt.Println()
 		flashProg := tui.NewProgress(fmt.Sprintf("Flashing to %s...", serialDevice.Port))
 		fp := tui.NewProgressProgram(flashProg)
 
+		flashCtx, stopFlash := context.WithCancel(ctx)
+		flashDone := make(chan struct{})
 		go func() {
-			flashErr := flashFirmwareImage(serialDevice.Port, img, serialDevice.Transport, expectedChip, func(pct float64) {
+			defer close(flashDone)
+			flashErr := flashFirmwareBytesContext(flashCtx, serialDevice.Port, img.Bytes(), serialDevice.Transport, expectedChip, func(pct float64) {
 				fp.Send(tui.ProgressUpdateMsg{Percent: pct})
 			})
 			fp.Send(tui.ProgressDoneMsg{Err: flashErr})
 		}()
 
 		flashFinal, err := tui.RunProgram(fp)
+		stopFlash()
+		<-flashDone // keep the physical reservation until the ROM writer has released its port
 		if err != nil {
 			return fmt.Errorf("flash TUI: %w", err)
 		}
@@ -3406,12 +3761,22 @@ func installESP32Firmware(ctx context.Context, nightly bool, board string, seria
 		}
 	}
 
-	fmt.Printf("\nSuccessfully flashed Wendy Lite %s!\n", asset.Version)
-	fmt.Println("The device will reboot automatically.")
-	if enrollmentAuth != nil {
-		return enrollInstalledLite(ctx, serialDevice, enrollmentAuth, provDeviceName, asset.Version, interactive)
+	if err := flashLease.NotifyBoardChanged(); err != nil {
+		return fmt.Errorf("firmware flashed but could not notify the USB monitor: %w", err)
 	}
-	return nil
+	if asset.Companion != nil {
+		serialDevice, err = installLiteCompanion(ctx, serialDevice, interactive, asset.Companion)
+		if err != nil {
+			return fmt.Errorf("P4 firmware was flashed, but the ESP-Hosted companion install could not be verified: %w", err)
+		}
+	}
+	var enroll func() error
+	if enrollmentAuth != nil {
+		enroll = func() error {
+			return enrollInstalledLite(ctx, serialDevice, enrollmentAuth, provDeviceName, asset.Version, interactive)
+		}
+	}
+	return finishLiteInstall(os.Stdout, asset.Version, enroll)
 }
 
 func esp32InstallCandidateMessage(device discovery.SerialPortInfo) string {

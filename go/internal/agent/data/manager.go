@@ -112,11 +112,14 @@ type Manager struct {
 	// supposed to name what THAT episode's window lost. A cumulative counter
 	// reported every episode's number as the agent's total since boot, which
 	// grows forever and is never that episode's loss.
-	preRollEvicted []int64
+	preRollEvicted receiptHistory
 	downloads      map[string]int
 	sourceProvider func(context.Context) []Source
-	appObserver    func(string, ApplicationRecord)
-	warn           func(string)
+	// keepsPreRoll says whether this device keeps a pre-trigger buffer of a
+	// campaign's audio or ROS 2 source. See SetPreRollSources.
+	keepsPreRoll func(CampaignSource) bool
+	appObserver  func(string, ApplicationRecord)
+	warn         func(string)
 	// deferredWarnings holds warnings raised before a logger was attached.
 	// NewManager recovers crash-interrupted episodes, and quarantining or
 	// deleting one is precisely the kind of event an operator must see, but
@@ -199,6 +202,15 @@ func (m *Manager) SetSourceProvider(provider func(context.Context) []Source) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.sourceProvider = provider
+}
+
+// SetPreRollSources tells the manager which audio and ROS 2 sources of a
+// campaign a capture adapter keeps a pre-trigger buffer of. A deploy warns
+// about the others. Application records and cameras are not asked about.
+func (m *Manager) SetPreRollSources(keeps func(CampaignSource) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.keepsPreRoll = keeps
 }
 
 // Sources returns a fresh, stable snapshot of all built-in and adapter sources.
@@ -1262,21 +1274,17 @@ func (m *Manager) evictPreRoll(now int64) {
 	cutoff := now - preRollWindow.Nanoseconds()
 	for len(m.preRoll) > 0 && (m.preRoll[0].receiptNanos < cutoff || m.preRollBytes > preRollLimit) {
 		if m.preRoll[0].receiptNanos >= cutoff {
-			m.preRollEvicted = append(m.preRollEvicted, m.preRoll[0].receiptNanos)
+			m.preRollEvicted.add(m.preRoll[0].receiptNanos)
 		}
 		m.preRollBytes -= len(m.preRoll[0].encoded)
+		// Slicing alone leaves the payload reachable through the backing array.
+		m.preRoll[0] = bufferedRecord{}
 		m.preRoll = m.preRoll[1:]
 	}
 	// The eviction log is itself a pre-roll window's worth of history: an
 	// eviction older than the widest window an episode can ask for can no
 	// longer be any episode's loss, so it is forgotten rather than accumulated.
-	kept := m.preRollEvicted[:0]
-	for _, receipt := range m.preRollEvicted {
-		if receipt >= cutoff {
-			kept = append(kept, receipt)
-		}
-	}
-	m.preRollEvicted = kept
+	m.preRollEvicted.expireBefore(cutoff)
 }
 
 // preRollLostInWindowLocked counts the records the ring dropped, while they
@@ -1832,7 +1840,7 @@ func (m *Manager) List() ([]EpisodeInfo, error) {
 		for _, f := range mf.Files {
 			size += f.Size
 		}
-		out = append(out, EpisodeInfo{ID: mf.ID, Name: mf.Name, State: mf.State, StartedUnixNanos: mf.StartedUnixNanos, SizeBytes: size, BootID: mf.BootID})
+		out = append(out, EpisodeInfo{MediaFiles: episodeMediaFiles(mf.Files), ID: mf.ID, Name: mf.Name, State: mf.State, StartedUnixNanos: mf.StartedUnixNanos, SizeBytes: size, BootID: mf.BootID})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartedUnixNanos > out[j].StartedUnixNanos })
 	return out, nil
@@ -2198,6 +2206,8 @@ func payloadFormat(path string) (string, string) {
 		return "h264", "video/h264"
 	case ".h265", ".hevc":
 		return "h265", "video/h265"
+	case ".mjpeg":
+		return "mjpeg", "video/x-motion-jpeg"
 	case ".mp4":
 		return "mp4", "video/mp4"
 	case ".wav":
@@ -2271,7 +2281,10 @@ func associateFileSources(files []File, sources []SourceStats) {
 		if files[i].SourceID != "" {
 			continue
 		}
-		path := strings.TrimPrefix(files[i].Path, "cameras/")
+		// A camera-style recording is one source's, whatever kind the source
+		// is, so it is keyed by the whole identifier: a picture recorded of
+		// one ROS 2 topic is that topic's and not its domain's.
+		path, cameraStyle := strings.CutPrefix(files[i].Path, "cameras/")
 		path = strings.TrimPrefix(path, "ros2/")
 		path = strings.TrimPrefix(path, "audio/")
 		var matched []string
@@ -2279,7 +2292,11 @@ func associateFileSources(files []File, sources []SourceStats) {
 		primary := -1
 		for _, stats := range sources {
 			id := stats.Source.ID
-			if !fileHasSourceKey(path, fileSourceKey(id)) {
+			key := fileSourceKey(id)
+			if cameraStyle {
+				key = safeName(id)
+			}
+			if !fileHasSourceKey(path, key) {
 				continue
 			}
 			if _, topic, isROS2 := ParseROS2SourceID(id); isROS2 && topic == "" && primary < 0 {

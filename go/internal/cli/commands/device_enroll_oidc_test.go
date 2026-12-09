@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -16,8 +17,10 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudenroll"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/enrollmentproxy"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
@@ -63,14 +66,20 @@ type acmeProvisioningServer struct {
 	wrongIdentity    bool
 	unsupported      bool
 	unknownReadiness bool
+	usb              bool
 }
 
-func (s *acmeProvisioningServer) IsProvisioned(context.Context, *agentpbv2.IsProvisionedRequest) (*agentpbv2.IsProvisionedResponse, error) {
+func (s *acmeProvisioningServer) IsProvisioned(ctx context.Context, _ *agentpbv2.IsProvisionedRequest) (*agentpbv2.IsProvisionedResponse, error) {
 	if s.preflightErr != nil {
 		return nil, s.preflightErr
 	}
 	if s.enrolled {
 		return &agentpbv2.IsProvisionedResponse{ResponseType: &agentpbv2.IsProvisionedResponse_Provisioned{Provisioned: &agentpbv2.ProvisionedResponse{}}}, nil
+	}
+	if s.usb && len(metadata.ValueFromIncomingContext(ctx, enrollmentproxy.VersionHeader)) > 0 {
+		if err := grpc.SetHeader(ctx, metadata.Pairs(enrollmentproxy.VersionHeader, enrollmentproxy.Version)); err != nil {
+			return nil, err
+		}
 	}
 	state := &agentpbv2.NotProvisionedResponse{}
 	if !s.unknownReadiness {
@@ -109,6 +118,7 @@ type oidcEnrollmentServer struct {
 	md            metadata.MD
 	err           error
 	response      *cloudpbv2.EnrollDeviceResponse
+	takenName     string // refused as held by another device
 }
 
 // EnrollDevice behaves like the WDY-3458 broker gate: a signature carried in a
@@ -124,6 +134,9 @@ func (s *oidcEnrollmentServer) EnrollDevice(ctx context.Context, in *cloudpbv2.S
 	s.signed, s.req = in, &cloudpbv2.EnrollDeviceRequest{}
 	if err := proto.Unmarshal(in.GetPayload(), s.req); err != nil {
 		return nil, status.Error(codes.PermissionDenied, "payload does not decode")
+	}
+	if s.takenName != "" && s.req.GetName() == s.takenName {
+		return nil, status.Error(codes.AlreadyExists, "another device in this organization is already named "+s.takenName)
 	}
 	// Like Cloud, adopt the requested device UUID as the asset id unless the
 	// test names one.
@@ -153,7 +166,7 @@ func (s *oidcEnrollmentServer) RegisterOperatorLeaf(_ context.Context, in *cloud
 	return &cloudpbv2.RegisterOperatorLeafResponse{Kid: base64.RawURLEncoding.EncodeToString(sum[:])}, nil
 }
 
-func enrollmentServers(t *testing.T, cloud *oidcEnrollmentServer, agent *acmeProvisioningServer) (*grpcclient.AgentConnection, string) {
+func enrollmentServers(t *testing.T, cloud *oidcEnrollmentServer, agent *acmeProvisioningServer, register ...func(*grpc.Server)) (*grpcclient.AgentConnection, string) {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -164,6 +177,9 @@ func enrollmentServers(t *testing.T, cloud *oidcEnrollmentServer, agent *acmePro
 	cloudpbv2.RegisterOperatorSessionServiceServer(srv, cloud)
 	agentpbv2.RegisterWendyProvisioningServiceServer(srv, agent)
 	agentpbv2.RegisterWendyDeviceInfoServiceServer(srv, agent)
+	for _, add := range register {
+		add(srv)
+	}
 	go srv.Serve(lis) //nolint:errcheck
 	t.Cleanup(srv.Stop)
 	client, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -244,7 +260,7 @@ func TestOIDCEnrollmentAutomaticCloudRelay(t *testing.T) {
 			auth.CloudGRPC = host
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if _, err := runEnrollDeviceIdentity(ctx, conn, auth, name, 0); err != nil {
+			if _, _, err := runEnrollDeviceIdentity(ctx, conn, auth, name, 0); err != nil {
 				t.Fatal(err)
 			}
 			if name == "" {
@@ -505,12 +521,123 @@ func TestOIDCEnrollmentSendsDeviceHardware(t *testing.T) {
 			auth.CloudGRPC = host
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if _, err := runEnrollDeviceIdentity(ctx, conn, auth, "sim", 0); err != nil {
+			if _, _, err := runEnrollDeviceIdentity(ctx, conn, auth, "sim", 0); err != nil {
 				t.Fatal(err)
 			}
 			if got := cloud.req.GetHardware(); !proto.Equal(got, tc.want) {
 				t.Fatalf("hardware = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// withStdin feeds input to code that reads os.Stdin.
+func withStdin(t *testing.T, input string) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.WriteString(input); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	orig := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() { os.Stdin = orig; r.Close() })
+}
+
+func takenSetOf(names ...string) func(string) bool {
+	return func(n string) bool {
+		for _, m := range names {
+			if strings.EqualFold(m, n) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+func TestEnrollmentNameTakenDefaultSuggestsFree(t *testing.T) {
+	setInteractive(t, true)
+	withStdin(t, "\n")
+	var name string
+	var err error
+	out := captureStdout(t, func() {
+		name, err = enrollmentName("wendyos-orin-nano-bk.local", "", takenSetOf("wendyos-orin-nano-bk"), "")
+	})
+	if err != nil || name != "wendyos-orin-nano-bk-2" {
+		t.Fatalf("name %q, err %v; want the suggested free name", name, err)
+	}
+	if !strings.Contains(out, "Another device in your organization already uses wendyos-orin-nano-bk.") {
+		t.Fatalf("output %q; want the taken message", out)
+	}
+}
+
+func TestEnrollmentNameTakenDefaultNoTerminal(t *testing.T) {
+	setInteractive(t, false)
+	_, err := enrollmentName("wendyos-orin-nano-bk.local", "", takenSetOf("wendyos-orin-nano-bk"), "Wendy Labs, Inc.")
+	want := "Another device in Wendy Labs, Inc. already uses wendyos-orin-nano-bk. Pass a different --name.\n  If that is this device's old entry, remove it with: wendy cloud device unenroll --device wendyos-orin-nano-bk"
+	if err == nil || err.Error() != want {
+		t.Fatalf("got %v; want %q", err, want)
+	}
+}
+
+func TestEnrollmentNameFreeDefaultUnchanged(t *testing.T) {
+	setInteractive(t, false)
+	name, err := enrollmentName("wendyos-orin-nano-bk.local", "", takenSetOf(), "")
+	if err != nil || name != "wendyos-orin-nano-bk" {
+		t.Fatalf("name %q, err %v", name, err)
+	}
+}
+
+func TestOIDCEnrollReturnsRetriedName(t *testing.T) {
+	cloud := &oidcEnrollmentServer{takenName: "sim", response: &cloudpbv2.EnrollDeviceResponse{CredentialKind: "eab", EabKeyId: "eab-id", EabHmacKey: strings.Repeat("ab", 32)}}
+	conn, host := enrollmentServers(t, cloud, &acmeProvisioningServer{})
+	auth := oidcEnrollmentAuth(t)
+	auth.CloudGRPC = host
+	setInteractive(t, true)
+	stubOrgDeviceNames(t, nil, nil)
+	stubPromptDeviceNameDefault(t, func(_, _, def string, _ tui.ValidateFunc) (string, error) { return def, nil })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var name string
+	var err error
+	captureStdout(t, func() { _, name, err = runEnrollDeviceIdentity(ctx, conn, auth, "sim", 0) })
+	if err != nil || name != "sim-2" || cloud.req.GetName() != "sim-2" {
+		t.Fatalf("name %q, Cloud got %q, err %v; want the retried name returned for saving", name, cloud.req.GetName(), err)
+	}
+}
+
+// An enrolled board still holds its own name in Cloud; it must hear that it is
+// enrolled, not that its name is taken.
+func TestOIDCEnrollAlreadyEnrolledIsNotANameProblem(t *testing.T) {
+	cloud := &oidcEnrollmentServer{response: &cloudpbv2.EnrollDeviceResponse{CredentialKind: "eab", EabKeyId: "eab-id", EabHmacKey: strings.Repeat("ab", 32)}}
+	conn, host := enrollmentServers(t, cloud, &acmeProvisioningServer{enrolled: true})
+	auth := oidcEnrollmentAuth(t)
+	auth.CloudGRPC = host
+	setInteractive(t, false)
+	stubOrgDeviceNames(t, []string{"sim"}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _, err := runEnrollDeviceIdentity(ctx, conn, auth, "", 0)
+	if err == nil || !strings.Contains(err.Error(), "already enrolled") || strings.Contains(err.Error(), "already uses") {
+		t.Fatalf("got %v; want the already-enrolled refusal", err)
+	}
+}
+
+func TestOfflineEnrollmentRefusesOldAgentBeforeCloudReservation(t *testing.T) {
+	agent := &acmeProvisioningServer{}
+	cloud := &oidcEnrollmentServer{}
+	conn, endpoint := enrollmentServers(t, cloud, agent)
+	auth := oidcEnrollmentAuth(t)
+	auth.CloudGRPC = endpoint
+	ctx := context.WithValue(context.Background(), enrollmentNetworkKey{}, &enrollmentNetwork{useUSB: true})
+	_, _, err := runOIDCEnrollDeviceIdentity(ctx, conn, auth, "offline-device", 0, "")
+	if err == nil || !strings.Contains(err.Error(), "does not support --offline enrollment") {
+		t.Fatalf("old agent refusal = %v", err)
+	}
+	if cloud.req != nil || agent.req != nil {
+		t.Fatal("CLI attempted enrollment without negotiated proxy support")
 	}
 }

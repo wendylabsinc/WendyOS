@@ -67,6 +67,10 @@ type CalibratedFrameService struct {
 	logger   *zap.Logger
 	registry *framesource.Registry
 	metadata *CameraMetadataStore
+	// stableNames reads the udev names local cameras are identified by, so the
+	// metadata RPCs can refuse a "by-id:" name two connected cameras share
+	// (see video_stable_id.go). Nil in tests that do not exercise that.
+	stableNames func() map[string]stableNames
 
 	// ctx is cancelled by Shutdown and every hub's context derives from it, so
 	// a SIGTERM ends each capture instead of waiting on subscribers that
@@ -90,6 +94,9 @@ func NewCalibratedFrameService(ctx context.Context, logger *zap.Logger, registry
 		ctx:      svcCtx,
 		cancel:   cancel,
 		hubs:     map[string]*frameHub{},
+		stableNames: func() map[string]stableNames {
+			return readStableNames(v4lByIDDir, v4lByPathDir, v4lSysDir)
+		},
 	}
 }
 
@@ -193,8 +200,7 @@ func (s *CalibratedFrameService) joinRunning(name string, opts framesource.Optio
 // Canceled, finish closes the newcomer with no error, and the client sees a
 // clean EOF with zero frames. So an ending hub is evicted, its producer waited
 // for (the old capture must release the camera before a fresh one can claim
-// it), and the lookup retried -- the same dance VideoService.getOrCreateHub
-// does.
+// it), and the lookup retried.
 func (s *CalibratedFrameService) getOrCreateHub(ctx context.Context, desc *agentpbv2.CalibratedSource, src framesource.Source, opts framesource.Options, require []agentpbv2.FrameRequirement, clientLimit uint64) (*frameHub, int, *frameSub, error) {
 	name := desc.GetSource()
 	for retries := 0; ; retries++ {

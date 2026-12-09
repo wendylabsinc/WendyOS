@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -134,6 +135,66 @@ func TestDeviceInfoUsesPersistedStatusAndConnectionVersion(t *testing.T) {
 	}
 }
 
+func TestDeviceInfoShowsTheOSBuild(t *testing.T) {
+	const sha = "4db3514d8971c00739d0831ae04ee6f663e09484"
+	for _, tc := range []struct {
+		name          string
+		build, commit string
+		wantOSLine    string
+	}{
+		{"pull request image", "pr-375", sha, "OS: linux WendyOS-0.21.0 (pr-375, 4db3514)"},
+		{"nightly image", "nightly-20261121T165425", sha, "OS: linux WendyOS-0.21.0 (nightly-20261121T165425, 4db3514)"},
+		// A release is stamped with its own version: the line stays as it was.
+		{"release image", "0.21.0", sha, "OS: linux WendyOS-0.21.0"},
+		{"agent that reports no build", "", "", "OS: linux WendyOS-0.21.0"},
+	} {
+		for _, asJSON := range []bool{false, true} {
+			name := tc.name + "/text"
+			if asJSON {
+				name = tc.name + "/json"
+			}
+			t.Run(name, func(t *testing.T) {
+				osVersion := "WendyOS-0.21.0"
+				version := &agentpb.GetAgentVersionResponse{Version: "2026.11.23", Os: "linux", OsVersion: &osVersion}
+				if tc.build != "" {
+					version.OsBuild = &tc.build
+				}
+				if tc.commit != "" {
+					version.OsCommit = &tc.commit
+				}
+				client := &deviceInfoClient{updateStatus: func(context.Context, *agentpb.GetOSUpdateStatusRequest) (*agentpb.GetOSUpdateStatusResponse, error) {
+					return nil, status.Error(codes.Unimplemented, "no update status")
+				}}
+				out, err := runDeviceInfoWithClient(t, client, version, asJSON, context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !asJSON {
+					if out = ansi.Strip(out); !strings.Contains(out, tc.wantOSLine+"\n") {
+						t.Fatalf("want the line %q in:\n%s", tc.wantOSLine, out)
+					}
+					return
+				}
+				var data map[string]any
+				if err := json.Unmarshal([]byte(out), &data); err != nil {
+					t.Fatal(err)
+				}
+				if data["osVersion"] != "WendyOS-0.21.0" {
+					t.Errorf("osVersion = %v, want it unchanged", data["osVersion"])
+				}
+				// The values as the device reports them, and no key at all
+				// when it reports none.
+				for key, want := range map[string]string{"osBuild": tc.build, "osCommit": tc.commit} {
+					got, present := data[key]
+					if present != (want != "") || (present && got != want) {
+						t.Errorf("%s = %v (present: %v), want %q", key, got, present, want)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestDeviceInfoOptionalStatusFailure(t *testing.T) {
 	for _, code := range []codes.Code{codes.Unimplemented, codes.Unavailable, codes.DeadlineExceeded} {
 		t.Run(code.String(), func(t *testing.T) {
@@ -160,13 +221,68 @@ func TestDeviceInfoOptionalStatusFailure(t *testing.T) {
 
 func TestDeviceInfoUncachedVersionFailure(t *testing.T) {
 	wantErr := errors.New("agent unavailable")
-	client := &deviceInfoClient{versionErr: wantErr}
+	client := &deviceInfoClient{versionErr: wantErr, updateStatus: func(ctx context.Context, _ *agentpb.GetOSUpdateStatusRequest) (*agentpb.GetOSUpdateStatusResponse, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
 	_, err := runDeviceInfoWithClient(t, client, nil, true, context.Background())
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("error = %v, want wrapped version RPC error", err)
 	}
-	if client.statusCalls != 0 {
-		t.Fatal("queried optional status after mandatory metadata failed")
+	if client.statusCalls != 1 {
+		t.Fatal("optional request did not finish after mandatory metadata failed")
+	}
+}
+
+func TestDeviceInfoQueriesOverlap(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	started := make(chan string, 3)
+	release := make(chan struct{})
+	transport, err := grpc.NewClient("passthrough:///concurrent-device-info",
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithUnaryInterceptor(func(ctx context.Context, method string, _, reply any, _ *grpc.ClientConn, _ grpc.UnaryInvoker, _ ...grpc.CallOption) error {
+			started <- method
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			switch response := reply.(type) {
+			case *agentpb.GetAgentVersionResponse:
+				response.Version = "concurrent"
+			case *agentpb.GetOSUpdateStatusResponse:
+				response.HasResult = true
+			case *agentpbv2.IsProvisionedResponse:
+				response.ResponseType = &agentpbv2.IsProvisionedResponse_NotProvisioned{NotProvisioned: &agentpbv2.NotProvisionedResponse{}}
+			default:
+				t.Errorf("unexpected query %s", method)
+			}
+			return nil
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer transport.Close()
+	conn := &grpcclient.AgentConnection{Conn: transport, AgentService: agentpb.NewWendyAgentServiceClient(transport)}
+	finished := make(chan error, 1)
+	go func() {
+		version, update, organization, err := fetchDeviceInfo(ctx, conn)
+		if err == nil && (version.GetVersion() != "concurrent" || !update.GetHasResult() || organization == nil || organization.ID != "") {
+			err = errors.New("parallel queries lost metadata")
+		}
+		finished <- err
+	}()
+	for range 3 {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal("queries did not all start before any completed")
+		}
+	}
+	close(release)
+	if err := <-finished; err != nil {
+		t.Fatal(err)
 	}
 }
 

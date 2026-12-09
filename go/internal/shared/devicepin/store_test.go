@@ -615,3 +615,31 @@ func TestStore_FlushWritesThroughASymlinkedPinFile(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalFirstUsePreservesAnotherClientsPin(t *testing.T) {
+	dir := t.TempDir()
+	first, err := devicepin.OpenForLocalKeys(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := devicepin.OpenForLocalKeys(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"box"}
+	cert := makeCert(t, "")
+	if err := first.CheckLocal(names, cert); err != nil {
+		t.Fatal(err)
+	}
+	var mismatch *devicepin.PinMismatchError
+	if err := second.CheckLocal(names, makeCert(t, "")); !errors.As(err, &mismatch) {
+		t.Fatalf("expected the first client's pin to win, got %v", err)
+	}
+	saved, err := devicepin.OpenForLocalKeys(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saved.CheckLocal(names, cert); err != nil {
+		t.Fatal(err)
+	}
+}

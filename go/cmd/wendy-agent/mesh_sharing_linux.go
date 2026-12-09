@@ -25,6 +25,7 @@ type meshSharingManager struct {
 	path           string
 	logger         *zap.Logger
 	catalog        *meshCatalogManager
+	onRoamingReady func()
 	cancel         context.CancelFunc
 	done           chan struct{}
 	state          services.LocalMeshRuntimeStatus
@@ -43,8 +44,8 @@ func (n sharingNode) SetGatewayOffer(ctx context.Context, iface string) error {
 	return n.catalog.SetGatewayOffer(iface != "")
 }
 
-func newMeshSharingManager(dir string, catalog *meshCatalogManager, logger *zap.Logger) *meshSharingManager {
-	return &meshSharingManager{path: filepath.Join(dir, "nan-mesh.json"), catalog: catalog, logger: logger}
+func newMeshSharingManager(dir string, catalog *meshCatalogManager, logger *zap.Logger, onRoamingReady func()) *meshSharingManager {
+	return &meshSharingManager{path: filepath.Join(dir, "nan-mesh.json"), catalog: catalog, logger: logger, onRoamingReady: onRoamingReady}
 }
 
 func (m *meshSharingManager) Status() services.LocalMeshRuntimeStatus {
@@ -151,7 +152,8 @@ func (m *meshSharingManager) run(ctx context.Context, node *localmesh.Node) {
 				controller, closing = nil, false
 			}
 		}
-		if config.Participate && controller == nil {
+		sharingEnabled := config.Participate && (config.Roam || config.ShareUplink)
+		if sharingEnabled && controller == nil {
 			var err error
 			controller, err = meshsharing.NewLinux(ctx, node.Credentials, sharingNode{node, m.catalog})
 			if err != nil {
@@ -171,8 +173,13 @@ func (m *meshSharingManager) run(ctx context.Context, node *localmesh.Node) {
 		if controller != nil && !closing {
 			controller.SetLogger(m.logger)
 			stepCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			decision, stepErr := controller.Step(stepCtx, config)
+			sharingConfig := config
+			sharingConfig.Participate = sharingEnabled
+			decision, stepErr := controller.Step(stepCtx, sharingConfig)
 			cancel()
+			if decision.RoamingReady && m.onRoamingReady != nil {
+				m.onRoamingReady()
+			}
 			if stepErr != nil && !errors.Is(stepErr, context.Canceled) {
 				m.logger.Warn("Wendy Net Internet sharing reconciliation failed", zap.Error(stepErr))
 			}
@@ -187,15 +194,15 @@ func (m *meshSharingManager) run(ctx context.Context, node *localmesh.Node) {
 				state.State, state.Detail = "error", loadErr.Error()
 			}
 			m.setState(state)
-			if !config.Participate {
+			if !sharingEnabled {
 				if closeErr := m.closeController(controller); closeErr != nil {
 					closing = true
 				} else {
 					controller = nil
 				}
 			}
-		} else if !config.Participate && !closing {
-			state := services.LocalMeshRuntimeStatus{Available: true, State: "mesh-active", Detail: "Wendy Net transport is active; Internet sharing is disabled.",
+		} else if !sharingEnabled && !closing {
+			state := services.LocalMeshRuntimeStatus{Available: true, State: "disabled",
 				AuthenticatedPeers: node.Snapshot().Peers}
 			if loadErr != nil {
 				state.State, state.Detail = "error", loadErr.Error()

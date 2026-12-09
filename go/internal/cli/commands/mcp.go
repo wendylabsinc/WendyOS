@@ -108,7 +108,7 @@ func newMCPServer(deviceFlag string, toolGroups []string) (*wendymcp.Server, err
 	})
 	srv.SetLoginStarter(mcpLoginStarter)
 	srv.SetUSBSetupNotice(pendingUSBSetupNotice)
-	address := mcpStartupDevice(deviceFlag, cfg)
+	address := mcpStartupDevice(deviceFlag)
 	switch {
 	case os.Getenv("WENDY_AGENT_SOCKET") != "":
 		// Admin-entitled on-device container: connect over the local
@@ -166,6 +166,9 @@ func enterLocalMCPChannel() error {
 }
 
 func mcpStartupAddress(address string) string {
+	if _, matched, _ := parsePrivateDeviceAlias(address); matched {
+		return address
+	}
 	if _, matched, _ := sessionbroker.ParseMeshSelector(address); matched {
 		return address
 	}

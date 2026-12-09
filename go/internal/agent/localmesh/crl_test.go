@@ -92,7 +92,7 @@ func TestCRLRefreshRemovesMeshCarrierAndCachedRoutes(t *testing.T) {
 				}
 			}
 			link := &crlLink{}
-			peer := &nodePeer{device: peerCreds.Device, cost: 256, link: link, authenticatedChain: [][]byte{remote.Cert.Raw}, control: make(chan ControlMessage, 128), done: make(chan struct{})}
+			peer := &nodePeer{device: peerCreds.Device, cost: 256, link: link, certificateLifetime: linkCertificateLifetime{chain: [][]byte{remote.Cert.Raw}}, control: make(chan ControlMessage, 128), done: make(chan struct{})}
 			if err = node.handle(nodeEvent{add: peer}); err != nil {
 				t.Fatal(err)
 			}

@@ -18,6 +18,12 @@ import (
 	"google.golang.org/grpc"
 )
 
+// Variables so a test can see which preamble a tunnel asks for.
+var (
+	openPlainTCP = cloudrelay.OpenTCP
+	openRawTCP   = cloudrelay.OpenRawTCP
+)
+
 // mcpCloudDevice is a cloud device resolved from either the v1 (int32 asset id)
 // or v2 (UUID) asset surface, with the relay dispatch behind openTunnel: legacy
 // sessions ride the v1 TunnelBrokerService by int32 id; v2/tenant-UUID sessions
@@ -78,10 +84,21 @@ func (d mcpCloudDevice) expectedIdentity(cert config.CertificateInfo) certs.Wend
 // (brokerConn) by int32 id; v2 sessions ignore brokerConn and go through the v2
 // relay, which selects the broker itself, routing by asset UUID + service name.
 func (d mcpCloudDevice) openTunnel(ctx context.Context, brokerConn *grpc.ClientConn, auth *config.AuthConfig, remotePort uint32) (net.Conn, error) {
+	return d.openTunnelFlow(ctx, brokerConn, auth, remotePort, cloudrelay.TCPFlow{})
+}
+
+// openTunnelFlow is openTunnel for a device whose authenticated agent features
+// are known: one that advertises TCPMuxFeature gets the raw preamble, so it
+// dials at once instead of waiting for a possible mux client.
+func (d mcpCloudDevice) openTunnelFlow(ctx context.Context, brokerConn *grpc.ClientConn, auth *config.AuthConfig, remotePort uint32, flow cloudrelay.TCPFlow) (net.Conn, error) {
 	if !d.isV2 {
 		return mcpOpenBrokerTunnel(ctx, brokerConn, auth, d.legacyID, remotePort)
 	}
 	service, err := mcpTunnelService(remotePort)
+	if err != nil {
+		return nil, err
+	}
+	auth, err = mcpCurrentAuth(auth)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +119,42 @@ func (d mcpCloudDevice) openTunnel(ctx context.Context, brokerConn *grpc.ClientC
 	if err != nil {
 		return nil, err
 	}
-	return cloudrelay.OpenTCP(ctx, cloudCtx, conn, &cloudrelay.Verifier{Issuer: issuer}, d.key, service, signer)
+	open := openPlainTCP
+	if flow.Mux {
+		open = openRawTCP
+	}
+	return open(ctx, cloudCtx, conn, &cloudrelay.Verifier{Issuer: issuer}, d.key, service, signer)
+}
+
+// mcpCurrentAuth returns the held session as it is on disk now: connections
+// and forwards redial with the login they captured (WDY-4396). Same session
+// identity as config.AddAuth. An expired leaf fails here, before Cloud.
+func mcpCurrentAuth(held *config.AuthConfig) (*config.AuthConfig, error) {
+	auth := held
+	if reloadConfigFn != nil {
+		cfg, err := reloadConfigFn()
+		if err != nil {
+			return nil, err
+		}
+		auth = nil
+		for i := range cfg.Auth {
+			a := &cfg.Auth[i]
+			if a.CloudDashboard == held.CloudDashboard && a.CloudGRPC == held.CloudGRPC && a.OAuthIssuer == held.OAuthIssuer &&
+				a.ServiceAccount == held.ServiceAccount && a.OrganizationKey() == held.OrganizationKey() {
+				auth = a
+				break
+			}
+		}
+		if auth == nil {
+			return nil, fmt.Errorf("this Wendy Cloud login is gone; %s", signInAgainHint)
+		}
+	}
+	if len(auth.Certificates) > 0 {
+		if leaf, err := certs.ParseStoredLeaf(auth.Certificates[0].PemCertificate); err == nil && time.Now().After(leaf.NotAfter) {
+			return nil, fmt.Errorf("your Wendy Cloud certificate has expired; %s", signInAgainHint)
+		}
+	}
+	return auth, nil
 }
 
 // mcpAgentRPCPingSession measures a real request/response over the authorized

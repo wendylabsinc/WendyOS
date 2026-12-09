@@ -357,7 +357,7 @@ func downloadAndExtractDragonwingBundle(plan dragonwingPlan, detail func(string)
 
 // installDragonwing flashes a Dragonwing board over EDL.
 func installDragonwing(ctx context.Context, board dragonwingBoard, version string, nightly, force bool, prNumber int,
-	wifi wifiCLIOptions, deviceName string, preOpts preEnrollOptions, agent *localInstallAgent) error {
+	wifi wifiCLIOptions, deviceName string, preOpts *preEnrollOptions, agent *localInstallAgent) error {
 	if err := agent.checkArchitecture("arm64"); err != nil {
 		return err
 	}
@@ -406,21 +406,13 @@ func installDragonwing(ctx context.Context, board dragonwingBoard, version strin
 	// Resolve what the flash will write up front, as Thor does: the prompts
 	// must run before the flash UI takes over the terminal, and a bad flag
 	// should abort before the board is written.
-	creds, err := resolveWiFiCredentialsList(wifi)
+	fmt.Println() // the first-boot questions start a new stage
+	wifiAsked := wifiWillBeAsked(wifi)
+	creds, err := resolveFirstBootWiFi(wifi)
 	if err != nil {
 		return err
 	}
-	name, err := resolveDeviceName(deviceName)
-	if err != nil {
-		return err
-	}
-	provJSON, err := resolveProvisioningJSON(ctx, preOpts, &name)
-	if err != nil {
-		return err
-	}
-	enrolled := provJSON != nil
-
-	if err := confirmRecoveryFlash(recoveryFlashConfirm{
+	name, provJSON, err := settleRecoveryFirstBoot(ctx, recoveryFlashConfirm{
 		target: dragonwingTargetLabel(dev),
 		warning: []string{
 			tui.WarningMessage("This rewrites " + board.guide().rewrites + ": both OS slots, the config partition, and /data. Device identity, enrollment, saved Wi-Fi and app data are discarded — the board comes back as a new device."),
@@ -428,9 +420,11 @@ func installDragonwing(ctx context.Context, board dragonwingBoard, version strin
 			tui.Dim("  the model from its chip id during the flash, not here."),
 		},
 		question: fmt.Sprintf("Write the %s bundle to %s?", humanReadableDeviceType(board.deviceType), dragonwingTargetLabel(dev)),
-	}, name, creds, enrolled, force); err != nil {
+	}, creds, wifiAsked, deviceName, preOpts, force)
+	if err != nil {
 		return err
 	}
+	enrolled := provJSON != nil
 
 	// On Windows this rebinds the board's driver for good, and the flash needs
 	// the interface it claims, so neither may run before the go-ahead.
@@ -461,7 +455,8 @@ func installDragonwing(ctx context.Context, board dragonwingBoard, version strin
 	run := &dragonwingFlashRun{
 		plan: plan, dev: dev, board: board,
 		seedDir: seedDir, zerosPath: zerosPath,
-		creds: creds, name: name, provJSON: provJSON, agent: agent,
+		creds: creds, name: name, provJSON: provJSON, agent: agent, nightly: nightly,
+		ownerKeys: preOpts.ownerKeys,
 	}
 	failedID, err := runFlashSteps(fmt.Sprintf("Flashing WendyOS %s", plan.version),
 		run.steps(flashCtx), cancelFlash, logW)
@@ -481,6 +476,8 @@ type dragonwingFlashRun struct {
 	name      string
 	provJSON  []byte
 	agent     *localInstallAgent
+	nightly   bool
+	ownerKeys []byte
 
 	bundleDir string
 	flash     *qdl.FlashPlan
@@ -522,7 +519,7 @@ func (r *dragonwingFlashRun) steps(ctx context.Context) []flashStep {
 			// first write command: a failure discovered mid-flash leaves the
 			// board half-written with the GPT still unpatched.
 			flash, err := planDragonwingFlash(r.seedDir, r.bundleDir, r.zerosPath,
-				r.creds, r.name, r.provJSON, out, detail, r.warn, r.agent)
+				r.creds, r.name, r.provJSON, out, detail, r.warn, agentSeed{local: r.agent, nightly: r.nightly, arch: "arm64", ownerKeys: r.ownerKeys})
 			if err != nil {
 				return false, errors.Join(err, errDragonwingNothingWritten)
 			}
@@ -586,8 +583,8 @@ func openDragonwingFlashLog(board dragonwingBoard, version string) (io.Writer, f
 // config image, and the zeros that blank /data. Non-fatal problems go to warn,
 // which the caller surfaces once the steps UI has released the terminal.
 func planDragonwingFlash(seedDir, bundleDir, zerosPath string, creds []wendyconf.WifiCredential, deviceName string, provJSON []byte,
-	out io.Writer, detail func(string), warn func(string), local *localInstallAgent) (*qdl.FlashPlan, error) {
-	if err := local.checkArchitecture("arm64"); err != nil {
+	out io.Writer, detail func(string), warn func(string), seed agentSeed) (*qdl.FlashPlan, error) {
+	if err := seed.local.checkArchitecture("arm64"); err != nil {
 		return nil, err
 	}
 	plan, err := qdl.LoadFlashPlan(bundleDir)
@@ -595,7 +592,7 @@ func planDragonwingFlash(seedDir, bundleDir, zerosPath string, creds []wendyconf
 		return nil, err
 	}
 
-	agent, agentWarning := resolveSeedAgent(out, detail, local)
+	agent, agentWarning := resolveSeedAgent(out, detail, seed)
 	if agentWarning != "" {
 		warn(agentWarning)
 	}
@@ -607,7 +604,7 @@ func planDragonwingFlash(seedDir, bundleDir, zerosPath string, creds []wendyconf
 	// factory reset, and a surviving provisioning.json would re-enrol the fresh
 	// install as the previous device.
 	if err != nil {
-		if local != nil || provisioningRequired(creds, deviceName, provJSON) {
+		if seed.local != nil || len(seed.ownerKeys) > 0 || provisioningRequired(creds, deviceName, provJSON) {
 			return nil, err
 		}
 		// Worded for both outcomes: the warning is printed whether or not the

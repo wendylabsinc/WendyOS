@@ -149,7 +149,20 @@ func normalizeStatus(page *lite.WendyComNetTopologyPage) *pb.LocalMeshStatus {
 	}
 	var configured *pb.LocalMeshConfiguration
 	if config != nil {
-		configured = &pb.LocalMeshConfiguration{Participate: config.GetEnabled(), Ble: config.GetBle(), Nan: config.GetNan(), InfrastructureWifi: config.GetInfrastructureWifi()}
+		configured = &pb.LocalMeshConfiguration{Participate: config.GetEnabled(), Ble: config.GetBle(), Nan: config.GetNan(), InfrastructureWifi: config.GetInfrastructureWifi(), Ethernet: config.GetEthernet()}
+		if config.WifiLimits != nil || config.BleLimits != nil || config.NanLimits != nil || config.EspnowLimits != nil || config.EthernetLimits != nil {
+			pair := func(limits *lite.WendyComNetLinkLimits) *pb.LocalMeshLinkLimits {
+				if limits == nil {
+					return nil
+				}
+				return &pb.LocalMeshLinkLimits{Outgoing: limits.Outgoing, Max: limits.Max}
+			}
+			configured.Limits = &pb.LocalMeshCarrierLimits{
+				Wifi: pair(config.WifiLimits), Ble: pair(config.BleLimits),
+				Nan: pair(config.NanLimits), Espnow: pair(config.EspnowLimits),
+				Ethernet: pair(config.EthernetLimits),
+			}
+		}
 	}
 	return &pb.LocalMeshStatus{RuntimeAvailable: page.RuntimeAvailable, State: state, Detail: detail, AuthenticatedPeers: net.GetActiveLinks(), Configured: configured}
 }
@@ -232,7 +245,7 @@ func appendRecord(out *pb.LocalMeshTopology, row *lite.WendyComNetTopologyRecord
 		if origin == "" || addr == "" {
 			return status.Error(codes.DataLoss, "incomplete Lite peer")
 		}
-		transport := map[uint32]string{1: "infrastructure-wifi", 2: "ble", 3: "nan"}[row.Transport]
+		transport := map[uint32]string{1: "infrastructure-wifi", 2: "ble", 3: "nan", 4: "espnow", 5: "lite-usb"}[row.Transport]
 		out.Peers = append(out.Peers, &pb.LocalMeshPeerLink{LinkId: row.LinkId, Principal: origin, DeviceId: id, MeshAddress: addr, Transport: transport, Cost: row.Metric})
 	case 2:
 		if addr == "" {

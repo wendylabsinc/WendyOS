@@ -22,7 +22,9 @@ class DependencyGatesTests(unittest.TestCase):
         self.assertNotIn("push", parent["on"])
         self.assertEqual(release["jobs"]["validate-go"]["uses"],
                          "./.github/workflows/go-tests.yml")
-        self.assertNotIn("if", release["jobs"]["validate-go"])
+        # Skipped only when a stable release reuses a passed push build.
+        self.assertEqual(release["jobs"]["validate-go"]["if"],
+                         "${{ !cancelled() && needs.main-validation.outputs.run_id == '' }}")
         self.assertNotIn("continue-on-error", release["jobs"]["validate-go"])
         self.assertIn("validate-go", release["jobs"]["pre-release-checks"]["needs"])
         routes = {
@@ -44,13 +46,12 @@ class DependencyGatesTests(unittest.TestCase):
                 self.assertNotIn("pull_request", child["on"])
                 self.assertNotIn("push", child["on"])
                 self.assertEqual(parent["jobs"][job]["uses"], "./.github/workflows/" + filename)
-                self.assertNotIn("if", parent["jobs"][job])
+                self.assertEqual(parent["jobs"][job].get("if"), "${{ !inputs.media_only }}")
                 self.assertNotIn("continue-on-error", parent["jobs"][job])
                 self.assertIn(job, parent["jobs"]["test"]["needs"])
-                result_name = job.replace("-", "_").upper() + "_RESULT"
                 gate = parent["jobs"]["test"]["steps"][0]
-                self.assertEqual(gate["env"][result_name], "${{ needs." + job + ".result }}")
-                self.assertIn('test "$' + result_name + '" = success', gate["run"])
+                self.assertEqual(gate["env"]["RESULTS"], "${{ toJSON(needs.*.result) }}")
+                self.assertEqual(gate["run"], "jq -e 'all(.[]; . == \"success\")' <<<\"$RESULTS\"")
                 config = release["on"]["push"]
                 self.assertNotIn("paths-ignore", config)
                 self.assertFalse(any(path.startswith("!") for path in config["paths"]))
@@ -66,13 +67,12 @@ class DependencyGatesTests(unittest.TestCase):
         jobs = workflow("go-tests.yml")["jobs"]
         scan = jobs["dependency-security"]
         self.assertEqual(scan["uses"], "./.github/workflows/security.yml")
-        self.assertNotIn("if", scan)
+        self.assertEqual(scan.get("if"), "${{ !inputs.media_only }}")
         self.assertNotIn("continue-on-error", scan)
         self.assertIn("dependency-security", jobs["test"]["needs"])
         gate = jobs["test"]["steps"][0]
-        self.assertEqual(gate["env"]["DEPENDENCY_SECURITY_RESULT"],
-                         "${{ needs.dependency-security.result }}")
-        self.assertIn('test "$DEPENDENCY_SECURITY_RESULT" = success', gate["run"])
+        self.assertEqual(gate["env"]["RESULTS"], "${{ toJSON(needs.*.result) }}")
+        self.assertEqual(gate["run"], "jq -e 'all(.[]; . == \"success\")' <<<\"$RESULTS\"")
         security = workflow("security.yml")
         self.assertIn("workflow_call", security["on"])
         self.assertIn("schedule", security["on"])

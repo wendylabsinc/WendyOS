@@ -48,8 +48,8 @@ func TestLANAuthGatePeer(t *testing.T) {
 			done <- RunConfiguredWithNode(ctx, cfg.Dir, cfg.Identity, func(node *Node, _ *TCPConfig) {
 				if node != nil {
 					nodeReady <- node
-					go runLANWithScan(ctx, LANConfig{Credentials: node.Credentials, Node: node, Ethernet: true}, func() ([]lanInterface, error) {
-						return []lanInterface{{iface: *iface, ip: net.IPv4(10, 201, 0, 2), net: &net.IPNet{IP: net.IPv4(10, 201, 0, 0), Mask: net.CIDRMask(30, 32)}, cost: EthernetLinkCost}}, nil
+					go runLANWithScan(ctx, LANConfig{Credentials: node.Credentials, Node: node, Ethernet: true}, func() (lanScan, error) {
+						return lanScan{interfaces: []lanInterface{{iface: *iface, ip: net.IPv4(10, 201, 0, 2), net: &net.IPNet{IP: net.IPv4(10, 201, 0, 0), Mask: net.CIDRMask(30, 32)}, cost: EthernetLinkCost}}}, nil
 					})
 				}
 			})
@@ -131,7 +131,7 @@ func TestLANRejectsSpoofedHelloGate(t *testing.T) {
 		if err := os.MkdirAll(configDir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(configDir, tcpConfigName), []byte("{\"ethernet\":true}"), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(configDir, CarrierConfigName), []byte("{\"ethernet\":true}"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		processData, _ := json.Marshal(lanProcessConfig{Identity: TCPIdentity{Name: "auth-gate", AgentPort: 50052, Certificate: cert, Chain: chain, Key: key}, Dir: configDir})

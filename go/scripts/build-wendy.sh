@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # the go module root
 
-LDFLAGS="-s -w -X github.com/wendylabsinc/wendy/go/internal/shared/version.Version=${VERSION:-dev}"
+LDFLAGS="-s -w -X github.com/wendylabsinc/wendy/go/internal/shared/version.Version=${VERSION:-dev} -X github.com/wendylabsinc/wendy/go/internal/shared/version.ReleaseChannel=${RELEASE_CHANNEL:-stable}"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
     # Linux links the system libusb dynamically (dev builds; releases are static
@@ -25,7 +25,8 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 # --- macOS: static libusb -------------------------------------------------------
-LIBUSB_PREFIX="$(brew --prefix libusb 2>/dev/null || echo /opt/homebrew/opt/libusb)"
+# Release builds provide a library compiled for their deployment target.
+LIBUSB_PREFIX="${LIBUSB_PREFIX:-$(brew --prefix libusb 2>/dev/null || echo /opt/homebrew/opt/libusb)}"
 ARCHIVE="$LIBUSB_PREFIX/lib/libusb-1.0.a"
 HEADERS="$LIBUSB_PREFIX/include/libusb-1.0"
 [[ -f "$ARCHIVE" ]] || { echo "error: $ARCHIVE not found (brew install libusb)"; exit 1; }

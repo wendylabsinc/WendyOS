@@ -294,13 +294,13 @@ func Run(ctx context.Context, cfg Config) error {
 	payload, _ := adv.MarshalBinary()
 	bus, closeTransport, err := connectProviderBus(runCtx)
 	if err != nil {
-		return fmt.Errorf("BlueZ system bus: %w", err)
+		return bluezStartupError(fmt.Errorf("BlueZ system bus: %w", err), "/sys/class/bluetooth")
 	}
 	stopBusGuard := guardProviderBusShutdown(runCtx, 3*time.Second, closeTransport)
 	defer func() { _ = closeTransport(); _ = bus.Close(); stopBusGuard() }()
 	owner, err := bluezOwner(runCtx, bus)
 	if err != nil {
-		return err
+		return bluezStartupError(err, "/sys/class/bluetooth")
 	}
 	adapter, err := selectAdapter(runCtx, bus, cfg.AdapterPath)
 	if err != nil {
@@ -451,7 +451,7 @@ func (r *runtime) acceptTimeLoop(ctx context.Context, listener *l2Listener) erro
 func (r *runtime) acceptLoop(ctx context.Context, listener *l2Listener) error {
 	// Bound unauthenticated workers too; policy reservations also include
 	// established and pending outgoing connections.
-	sem := make(chan struct{}, localmesh.BLEMaxConnections)
+	sem := make(chan struct{}, r.connectionPolicy().Limits().Total)
 	for ctx.Err() == nil {
 		conn, err := listener.Accept(ctx)
 		if err != nil {
@@ -833,7 +833,7 @@ const scanToggleDwell = 10 * time.Second
 // advertising (inbound joins still work) but stop spending ~half the radio
 // on active scanning. Returns whether scanning is currently enabled.
 func (r *runtime) governDiscovery(ctx context.Context, bus *dbus.Conn, adapter dbus.ObjectPath) bool {
-	target := localmesh.BLEMaxOutgoing
+	target := r.connectionPolicy().Limits().Outgoing
 	paused := r.scanPaused
 	if now := time.Now(); now.Sub(r.lastScanToggle) >= scanToggleDwell {
 		if wantPaused := !r.connectionPolicy().OutgoingDiscoveryAvailable(); wantPaused != paused {
@@ -889,6 +889,7 @@ func (r *runtime) scanOnce(ctx context.Context, bus *dbus.Conn, adapter dbus.Obj
 		cancel()
 		return err
 	}
+	snapshotStarted := time.Now()
 	objects, err := getManaged(query, bus)
 	cancel()
 	if err != nil {
@@ -902,7 +903,7 @@ func (r *runtime) scanOnce(ctx context.Context, bus *dbus.Conn, adapter dbus.Obj
 		return nil
 	}
 	now := time.Now()
-	peers := r.discoveredCandidates(objects, now)
+	peers := r.discoveredCandidates(objects, snapshotStarted, now)
 	r.startCandidates(ctx, peers, now)
 
 	r.maybeRestartDiscovery(ctx, bus, adapter, now)
@@ -952,11 +953,12 @@ func (r *runtime) startCandidates(ctx context.Context, peers []candidate, now ti
 
 }
 
-func (r *runtime) discoveredCandidates(objects managedObjects, at time.Time) []candidate {
+func (r *runtime) discoveredCandidates(objects managedObjects, started, at time.Time) []candidate {
 	// Device1.ServiceData is retained by BlueZ after an advertiser stops.
-	// Only live validated advertising observations may refresh radio selection
-	// or initiate a new CoC dial.
-	peers, newlySeen := r.freshness.candidates(objects, at)
+	// Only live validated advertising observations refresh radio selection.
+	// Connected ACLs may also supply tentative CoC bootstrap targets; those
+	// never count as newly heard advertisements.
+	peers, newlySeen := r.freshness.candidatesFromSnapshot(objects, started, at)
 	if len(newlySeen) > 0 {
 		r.discovery.observed(at)
 	}

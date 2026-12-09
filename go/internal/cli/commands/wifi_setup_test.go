@@ -47,7 +47,7 @@ func (s *firstBootWiFiProbe) ConnectToWiFi(_ context.Context, req *agentpb.Conne
 }
 
 func TestWiFiFirstBootSetup(t *testing.T) {
-	for _, selection := range []string{"explicit", "default", "picker"} {
+	for _, selection := range []string{"explicit", "env", "picker"} {
 		for _, state := range []string{"unprovisioned", "enrolled", "unknown", "error", "saved identity", "legacy pin"} {
 			t.Run(selection+"/"+state, func(t *testing.T) {
 				restoreDeviceGlobals(t)
@@ -77,8 +77,9 @@ func TestWiFiFirstBootSetup(t *testing.T) {
 				if state == "legacy pin" {
 					cfg.SetDevicePin(key, 2, "cloud.test:443", "", "")
 				}
-				if selection == "default" {
-					cfg.DefaultDevice = listener.Addr().String()
+				if selection == "env" {
+					t.Setenv(deviceEnvVar, listener.Addr().String())
+					applyDeviceEnv()
 				}
 				setTempConfig(t, cfg)
 				setPinCache(t)
@@ -203,11 +204,10 @@ func closedLoopbackAddr(t *testing.T) string {
 // Every other outcome keeps the ordinary resolver's typed errors and fallbacks.
 func TestWiFiSetupKeepsOrdinaryResolution(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		loggedIn  bool
-		state     string // "" means nothing listens
-		isDefault bool
-		check     func(*testing.T, *SelectedDevice, error)
+		name     string
+		loggedIn bool
+		state    string // "" means nothing listens
+		check    func(*testing.T, *SelectedDevice, error)
 	}{
 		{name: "logged in, unreachable", loggedIn: true, check: func(t *testing.T, _ *SelectedDevice, err error) {
 			if err == nil || errors.Is(err, certs.ErrExpectedDeviceIdentity) {
@@ -228,10 +228,33 @@ func TestWiFiSetupKeepsOrdinaryResolution(t *testing.T) {
 			if err != nil || target == nil || target.unverifiedSetup {
 				t.Fatalf("logged-out Wi-Fi left the ordinary plaintext path: target=%+v err=%v", target, err)
 			}
-		}},
-		{name: "logged out, offline default", isDefault: true, check: func(t *testing.T, _ *SelectedDevice, err error) {
-			if err == nil || !strings.Contains(err.Error(), "is set but could not be reached") {
-				t.Fatalf("offline default lost its default-device error: %v", err)
+			// That path marks the connection unverified too, so a password is
+			// refused with how to claim the device first.
+			if !target.Agent.UnverifiedPlaintext() {
+				t.Fatal("logged-out connection to an unenrolled device is not marked unverified")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			client, err := newWifiClient(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			if err := client.Connect(ctx, &agentpb.ConnectToWiFiRequest{Ssid: "Setup WiFi", Password: "fixture-password"}); !errors.Is(err, errUnverifiedWiFiCredentials) {
+				t.Fatalf("logged-out Wi-Fi credentials sent without consent: %v", err)
+			}
+			if err := confirmUnverifiedWiFiCredentials(target); !errors.Is(err, errUnverifiedWiFiCredentials) ||
+				!strings.Contains(err.Error(), "Wendy will send the Wi-Fi password over an unencrypted connection and cannot verify which device will receive it.") ||
+				!strings.Contains(err.Error(), "claim the device first with 'wendy device enroll' or 'wendy device access close'") {
+				t.Fatalf("refusal = %v, want one that asks to claim the device first", err)
+			}
+			// MCP's device_connect dials the same way; its Wi-Fi tool reads the mark.
+			session, err := connectMCPDevice(ctx, target.Agent.Addr)
+			if session != nil {
+				defer session.Close()
+			}
+			if err != nil || !session.UnverifiedPlaintext() {
+				t.Fatalf("device_connect: unverified=%v err=%v", session.UnverifiedPlaintext(), err)
 			}
 		}},
 		{name: "logged in, unprovisioned", loggedIn: true, state: "unprovisioned", check: func(t *testing.T, target *SelectedDevice, err error) {
@@ -251,17 +274,12 @@ func TestWiFiSetupKeepsOrdinaryResolution(t *testing.T) {
 			if tc.loggedIn {
 				cfg.Auth = []config.AuthConfig{{Certificates: []config.CertificateInfo{selfSignedCLICert(t, 2)}}}
 			}
-			if tc.isDefault {
-				cfg.DefaultDevice = addr
-			}
 			setTempConfig(t, cfg)
 			setPinCache(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			target, err := resolveWifiTarget(ctx, func(c *resolveConfig) {
-				if !tc.isDefault {
-					c.device = addr
-				}
+				c.device = addr
 				c.disableSessionBroker, c.suppressUpdateCheck, c.nonInteractive = true, true, true
 			})
 			if target != nil {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 )
 
@@ -28,6 +29,9 @@ type errorBody struct {
 	Message   string   `json:"message"`
 	Retryable bool     `json:"retryable"`
 	NextSteps []string `json:"next_steps"`
+	// CorrelationID is the correlation id of the failed service call, for
+	// support.
+	CorrelationID string `json:"correlation_id,omitempty"`
 }
 
 // reportFailure reports err the way the invocation asked for (a JSON envelope
@@ -41,7 +45,7 @@ func reportFailure(stderr io.Writer, err error, executed *cobra.Command, args []
 		}
 		return 0
 	}
-	if err == nil || errors.Is(err, commands.ErrDefaultCleared) {
+	if err == nil {
 		return 0
 	}
 	var reported *commands.ReportedExitError
@@ -64,7 +68,11 @@ func reportFailure(stderr io.Writer, err error, executed *cobra.Command, args []
 		// Encoding strings cannot realistically fail; if it does, fall
 		// through so the failure is still reported, as text.
 	}
-	fmt.Fprintln(stderr, renderError(err))
+	text := renderError(err)
+	if id := cloudrequest.ErrorCorrelationID(err); id != "" {
+		text += "\n  (correlation id: " + id + ")"
+	}
+	fmt.Fprintln(stderr, text)
 	if isInternal {
 		fmt.Fprintf(stderr, "\n%s", internal.stack)
 	}
@@ -81,11 +89,12 @@ func newErrorEnvelope(err error, class string, outcome errorOutcome, executed *c
 		steps = append(steps, fmt.Sprintf("Run '%s --help' for usage.", executed.CommandPath()))
 	}
 	return errorEnvelope{Error: errorBody{
-		Code:      code,
-		Exit:      outcome.exit,
-		Message:   message,
-		Retryable: outcome.retryable,
-		NextSteps: steps,
+		Code:          code,
+		Exit:          outcome.exit,
+		Message:       message,
+		Retryable:     outcome.retryable,
+		NextSteps:     steps,
+		CorrelationID: cloudrequest.ErrorCorrelationID(err),
 	}}
 }
 

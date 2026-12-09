@@ -9,7 +9,9 @@ import (
 	"time"
 
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 type NetworkSettings struct {
@@ -22,11 +24,46 @@ type NetworkSettings struct {
 	WiFiError, ScanError, KnownError, MeshError string
 }
 
+type liteMeshConnection interface {
+	GetNetStatus(time.Duration) (*litepb.WendyComNetStatus, error)
+	SetNetConfig(*litepb.WendyComNetConfig, time.Duration) (*litepb.WendyComNetStatus, error)
+}
+
 func (b *Backend) NetworkSettings(session uint64) (NetworkSettings, error) {
 	ctx, done := b.begin()
 	defer done()
 	if session == 0 {
 		return NetworkSettings{}, errors.New("select a device first")
+	}
+	if err := b.validSession(session); err != nil {
+		return NetworkSettings{}, err
+	}
+	if b.lite != nil {
+		client, ok := b.lite.(liteMeshConnection)
+		if !ok {
+			return NetworkSettings{}, errors.New("mesh settings are unavailable on this connection")
+		}
+		status, err := client.GetNetStatus(10 * time.Second)
+		if err != nil {
+			return NetworkSettings{}, err
+		}
+		if status.GetDesired() == nil {
+			return NetworkSettings{}, errors.New("device returned no saved mesh settings")
+		}
+		config := status.GetDesired()
+		state := strings.ToLower(strings.TrimPrefix(status.GetState().String(), "WENDY_COM_NET_"))
+		if status.GetState() == litepb.WendyComNetState_WENDY_COM_NET_RUNNING && status.GetActiveLinks() == 0 {
+			state = "Waiting for peers"
+		}
+		mesh := &pb.LocalMeshStatus{
+			Configured: &pb.LocalMeshConfiguration{Participate: config.Enabled, Ble: config.Ble, InfrastructureWifi: config.InfrastructureWifi, Nan: config.Nan},
+			State:      state, RuntimeAvailable: status.GetState() == litepb.WendyComNetState_WENDY_COM_NET_RUNNING,
+			AuthenticatedPeers: status.GetActiveLinks(),
+		}
+		if status.GetErrorCode() != 0 {
+			mesh.Detail = fmt.Sprintf("Device reported mesh error %d.", status.GetErrorCode())
+		}
+		return NetworkSettings{Mesh: mesh}, nil
 	}
 	conn, err := b.connection(session)
 	if err != nil {
@@ -109,30 +146,51 @@ func (b *Backend) JoinWiFi(session uint64, ssid, password string, security int32
 	if err != nil {
 		return err
 	}
+	_, err = joinAgentWiFi(ctx, conn.Conn, ssid, password, security, hidden)
+	return err
+}
+
+// WiFiJoinOutcome says how far a join got. Only a request the device never
+// answered leaves its Wi-Fi in doubt.
+type WiFiJoinOutcome int32
+
+const (
+	// WiFiJoinUnconfirmed is a request with no reply: the device may have
+	// joined. It is the zero value, so an outcome nobody set stays in doubt.
+	WiFiJoinUnconfirmed WiFiJoinOutcome = iota
+	// WiFiJoinNotSent is a request that never left the app.
+	WiFiJoinNotSent
+	// WiFiJoinRejected is the device replying that it did not join.
+	WiFiJoinRejected
+	// WiFiJoinAccepted is the device replying that it joined.
+	WiFiJoinAccepted
+)
+
+func joinAgentWiFi(ctx context.Context, conn grpc.ClientConnInterface, ssid, password string, security int32, hidden bool) (WiFiJoinOutcome, error) {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	if strings.TrimSpace(ssid) == "" || len([]byte(ssid)) > 32 || strings.ContainsRune(ssid, 0) {
-		return errors.New("enter a Wi-Fi network name of 1–32 bytes")
+		return WiFiJoinNotSent, errors.New("enter a Wi-Fi network name of 1–32 bytes")
 	}
 	if security < 0 || security > 6 {
-		return errors.New("unsupported Wi-Fi security")
+		return WiFiJoinNotSent, errors.New("unsupported Wi-Fi security")
 	}
 	if security == 6 {
-		return errors.New("enterprise Wi-Fi credentials are not supported by this connection form")
+		return WiFiJoinNotSent, errors.New("enterprise Wi-Fi credentials are not supported by this connection form")
 	}
 	if err := validateWiFiPassword(password, security); err != nil {
-		return err
+		return WiFiJoinNotSent, err
 	}
 	req := &pb.ConnectToWiFiRequest{Ssid: ssid, Password: password, Hidden: &hidden}
 	if security != 0 {
 		value := pb.WiFiSecurityType(security)
 		req.Security = &value
 	}
-	wifi := pb.NewWendyWiFiServiceClient(conn.Conn)
+	wifi := pb.NewWendyWiFiServiceClient(conn)
 	if password == "" && security > 1 {
 		known, err := wifi.ListKnownWiFiNetworks(ctx, &pb.ListKnownWiFiNetworksRequest{})
 		if err != nil {
-			return err
+			return WiFiJoinNotSent, err
 		}
 		found := false
 		for _, network := range known.GetNetworks() {
@@ -142,16 +200,19 @@ func (b *Backend) JoinWiFi(session uint64, ssid, password string, security int32
 			}
 		}
 		if !found {
-			return errors.New("enter the password for this Wi-Fi network")
+			return WiFiJoinNotSent, errors.New("enter the password for this Wi-Fi network")
 		}
 		// Security hints update saved profiles. Omit them to reuse stored credentials.
 		req.Security, req.Hidden = nil, nil
 	}
 	value, err := wifi.ConnectToWiFi(ctx, req)
 	if err != nil {
-		return err
+		return WiFiJoinUnconfirmed, err
 	}
-	return wifiActionResult(value.GetSuccess(), value.GetErrorMessage())
+	if err := wifiActionResult(value.GetSuccess(), value.GetErrorMessage()); err != nil {
+		return WiFiJoinRejected, err
+	}
+	return WiFiJoinAccepted, nil
 }
 func (b *Backend) DisconnectWiFi(session uint64) error {
 	ctx, done := b.begin()
@@ -294,6 +355,36 @@ func (b *Backend) ConfigureMesh(session uint64, changed, enabled uint32) error {
 	defer done()
 	if session == 0 {
 		return errors.New("select a device first")
+	}
+	if err := b.validSession(session); err != nil {
+		return err
+	}
+	if b.lite != nil {
+		if changed != 1 || enabled & ^uint32(1) != 0 {
+			return errors.New("only mesh participation can be changed here on Wendy Lite")
+		}
+		client, ok := b.lite.(liteMeshConnection)
+		if !ok {
+			return errors.New("mesh settings are unavailable on this connection")
+		}
+		status, err := client.GetNetStatus(10 * time.Second)
+		if err != nil {
+			return err
+		}
+		if status.GetDesired() == nil {
+			return errors.New("device returned no saved mesh settings")
+		}
+		// Read immediately before writing and preserve carriers, limits, and unknown fields.
+		config := proto.Clone(status.Desired).(*litepb.WendyComNetConfig)
+		config.Enabled = enabled&1 != 0
+		updated, err := client.SetNetConfig(config, 20*time.Second)
+		if err != nil {
+			return err
+		}
+		if updated.GetDesired() == nil || updated.GetDesired().Enabled != config.Enabled {
+			return errors.New("device did not confirm the mesh participation setting")
+		}
+		return nil
 	}
 	conn, err := b.connection(session)
 	if err != nil {

@@ -8,10 +8,13 @@ advertises a service using normal mDNS/DNS-SD, the discovery protocol used by
 Bonjour and Avahi. Wendy Net carries admitted service information between devices;
 apps browse it through their own network interface.
 
+To connect by hostname without browsing, see
+[Connect to a known device](#connect-to-a-known-device).
+
 Start by [connecting the devices](/docs/guides/wendy-net) and checking their peers.
 Use current Linux WendyOS images with full Wendy Net support.
 
-Run these commands in an interactive terminal. Select the intended device when prompted and check any automatically selected default.
+Run these commands in an interactive terminal. Select the intended device when prompted, or check the target `WENDY_DEVICE` selects automatically.
 
 ## 1. Give the publishing app Wendy Net access
 
@@ -136,6 +139,229 @@ Service discovery can cross intermediate Wendy Net devices without a direct
 connection to the publishing device. Discovery is not an application health
 check: verify an actual request to the discovered server.
 
+## Connect to a known device
+
+An app can also connect to a specific enrolled device without browsing or
+publishing a DNS-SD service. Enroll both devices in the same Wendy Cloud
+organization. The client agent must support short device DNS. Run the
+[DNS check below](#verify-short-dns-from-the-client-app) to check the installed
+client directly. For offline friendly names learned through mesh, the destination
+agent also needs support for publishing its Cloud-registered name to the signed
+directory. See the [WendyOS release notes](https://github.com/wendylabsinc/WendyOS/releases)
+for availability. Keep the client in network mode `mesh` and
+[publish the server's incoming ports](#1-give-the-publishing-app-wendy-net-access).
+Use the destination's certificate UUID for `<device-uuid>`. The
+[inventory lookup below](#look-up-a-device-uuid) shows how to
+retrieve it. Use either name with the **published** port:
+
+```text
+jetson.wendy.internal:18080
+device-<device-uuid>.wendy.internal:18080
+```
+
+The friendly name is scoped to the client's enrolled organization. Device
+names are registered as lowercase DNS labels of up to 63 characters. A label
+starts with a letter, uses ASCII letters, digits, and hyphens, and ends with
+a letter or digit. DNS queries are case-insensitive. Hyphens are preserved,
+so `jetson-a` and `jetson--a` name different devices. The `device-<uuid>` form
+is reserved for UUID lookups. Use it in app configuration that must survive
+a device rename.
+
+The agent checks the signed Wendy Net directory and the organization's
+authenticated Cloud roster for short friendly names. Older agents publish a
+local name in the signed directory. Agents with Cloud name support publish their
+Cloud-registered name in the signed directory and in the optional LAN
+discovery `cloud-name` TXT record after their first roster sync. They retain the
+last confirmed name during an outage, including after reboot. The LAN
+`name` record continues to carry the local device name, which can change
+immediately on a local rename. If the device has never confirmed a Cloud
+name, use its UUID or local hostname where supported. A missing, invalid, or
+ambiguous Cloud label leaves the local advertisement unchanged.
+
+One unambiguous binding from either source is enough. If both sources bind the
+name, they must identify the same device.
+
+The calling host allocates virtual IPs from the app's `serviceCIDR`, the
+`10.99.0.0/16` range configured in [step 1](#1-give-the-publishing-app-wendy-net-access).
+The connection still needs a usable local mesh or Cloud route, must authenticate
+the exact tenant/device principal, and must pass the destination's running-app
+port authorization. Keep the hostname in configuration because the virtual IP
+belongs to the calling host. Follow the
+[Wendy Net setup guide](/docs/guides/wendy-net) to establish a local mesh route.
+
+For Cloud fallback, both agents need `wendy-app` support and the source
+device needs a `tunnel:request` grant scoped to the destination. See the
+[Cloud relay prerequisites](#connect-through-wendy-cloud).
+
+`device-<uuid>.mesh.wendy.internal` and `device-<uuid>.cloud.wendy.dev` are
+existing UUID aliases. Short DNS support adds `device-<uuid>.wendy.internal`.
+When the client's resolver supports all three spellings, they share one VIP
+allocation. Existing apps can keep using the two older spellings or the older
+org-qualified friendly aliases.
+
+An unenrolled client gets NXDOMAIN for both short hostname forms. An enrolled
+client can get a virtual address for a well-formed UUID even when no device
+has that UUID. A friendly-name lookup returns NXDOMAIN if neither the signed
+directory nor the Cloud roster knows the name, or if the sources tie it to
+more than one device. Use `device-<uuid>.wendy.internal` to select one device
+explicitly.
+
+### Select a device in the CLI
+
+Use the same `*.wendy.internal` hostname with `--device` on the Wendy CLI.
+First sign in through the browser with `wendy cloud login`, then select the
+device's organization with `wendy auth use` if you have multiple contexts.
+This obtains the operator certificate used to authenticate the CLI connection;
+a service-account login does not provide it. CLI device selection does not require
+a desktop VPN or an app network entitlement on your computer. See the
+[CLI device selection guide](/docs/advanced/clients/wendy-cli/device-selection#private-wendy-net-hostnames).
+
+{/* scripts/prepare-content.mjs publishes clients/wendy-cli/device-selection.md
+    under advanced/clients/wendy-cli/device-selection; the export crawl checks this link. */}
+
+### Look up a device UUID
+
+From a terminal signed in to the destination's Wendy Cloud organization, list
+its enrolled devices, including offline devices:
+
+```sh
+wendy cloud discover --all --json
+```
+
+Find the destination by its `name` and copy the UUID in `pkiDeviceName`.
+For example, a device entry can contain
+`"pkiDeviceName": "00000000-0000-4000-8000-000000000001"`.
+If `pkiDeviceName` is missing, use the `id` field if it contains a UUID.
+For a device with only a numeric ID, use a Cloud selector in the CLI. From an
+app, skip to the [friendly-name check](#check-a-friendly-hostname) if the device
+has an enrolled Cloud name.
+
+### Verify short DNS from the client app
+
+{/* Keep this heading's existing #verify-short-dns-from-the-client-app anchor.
+    UUID inventory lookup has its own heading above; existing DNS links still land here. */}
+
+For a UUID-based DNS check, [look up the destination's UUID](#look-up-a-device-uuid)
+in Cloud inventory. If the device has only a numeric ID, skip to the
+[friendly-name check](#check-a-friendly-hostname) if it has an enrolled Cloud name.
+
+Confirm the enrolled client's `wendy.json` uses network mode `mesh` and
+`serviceCIDR` set to `10.99.0.0/16`. Inside its app container, set
+`DEVICE_UUID` to the copied UUID and run the lookup.
+
+```sh
+getent ahostsv4 "device-${DEVICE_UUID}.wendy.internal"
+```
+
+Expect an address in `10.99.0.0/16`. The resolver allocates a virtual
+address for a well-formed UUID even if no device has that UUID. Verify the
+device in the inventory and connect to the published port to confirm
+reachability. If the lookup returns no address, check client enrollment,
+network mode, and short DNS support in the [WendyOS release notes](https://github.com/wendylabsinc/WendyOS/releases).
+
+#### Check a friendly hostname
+
+For an offline friendly-name check, verify the destination agent's support
+for Cloud-registered name publication before running the next command.
+Run [`wendy device info`](/docs/advanced/clients/wendy-cli/commands/device/info)
+against the destination and read **Agent Version** in the text output.
+Look for short device DNS and the `cloud-name` mDNS record in the
+[WendyOS release notes](https://github.com/wendylabsinc/WendyOS/releases)
+at or before that version.
+
+To check the destination's friendly name, replace `jetson` in the examples
+with the target's enrolled DNS label.
+
+```sh
+getent ahostsv4 jetson.wendy.internal
+```
+
+If the friendly name returns no address, check whether the signed directory or
+Cloud roster has learned that name. Conflicting bindings also prevent a
+friendly-name answer. Use the UUID hostname to select the device in that case.
+
+For an HTTP app, verify the connection on the published TCP port.
+
+```sh
+curl --fail http://jetson.wendy.internal:18080/
+```
+
+If DNS returns an address and the request fails, check the route and the
+destination's published port in [Troubleshoot discovery](#troubleshoot-discovery).
+
+### Connect through Wendy Cloud
+
+Cloud app relay requires the source and destination apps to use network mode
+`mesh` in their `wendy.json`. The destination app must publish its incoming port.
+The device's [Wendy Net participation setting](/docs/guides/wendy-net#2-choose-connection-types)
+controls local peer routes independently of the app's network mode. With
+participation disabled, the source app can still use its `mesh` network and
+virtual IP to reach Cloud.
+
+Wendy Net tries Cloud for TCP or UDP when the source has no active local mesh
+route to the destination. Local connection failures such as an identity or
+published-port refusal end the attempt.
+
+Keep both devices enrolled in the same Wendy Cloud organization. The backend
+must support `wendy-app` device-originated app connections. Both the source
+agent that makes the request and the destination agent that receives it must
+run the WendyOS release that introduces `wendy-app` support or a later release.
+
+Run `wendy device info` against the source device, then against the destination.
+Check **Agent Version** for each device against the release that introduces
+`wendy-app` in the [WendyOS release notes](https://github.com/wendylabsinc/WendyOS/releases).
+Update the destination agent before updating the source. An older destination
+rejects `wendy-app` connections, including requests from an updated source.
+
+The source device needs an ML-DSA signing certificate. If the Cloud relay
+error says it requires an ML-DSA device request-signing certificate, check
+the source agent's enrollment and renewal logs:
+
+- A device enrolled through pki-core keeps its key when its certificate
+  renews, so renewal never changes a P-256 device to ML-DSA. Enroll the
+  device again: [remove the old enrollment](/docs/advanced/clients/wendy-cli/commands/device/unenroll),
+  then [enroll it](/docs/advanced/clients/wendy-cli/commands/device/enroll)
+  with an updated agent, which creates an ML-DSA-65 key.
+- For a device enrolled through the older Cloud issuer, arrange enrollment
+  through pki-core with your Wendy Cloud administrator. If a pki-core
+  device's certificate has already expired, ask the administrator for
+  certificate recovery.
+
+In Wendy Cloud, grant the **source device** `tunnel:request` permission scoped
+to the **destination device's UUID**. Cloud may return `target device not found`
+when it denies the grant. Check the destination's enrollment and the source's
+active grant for that destination UUID.
+
+To verify Cloud relay, use test devices that can reach Wendy Cloud and have no
+local mesh route to each other. Run
+[`wendy net topology`](/docs/guides/wendy-net#3-check-the-result) against the
+source to confirm it has no route to the destination. Then retry the request
+from the source app to the destination's published port. A successful request
+in this setup verifies the Cloud path. A backend without `wendy-app` support
+returns this relay error.
+
+```text
+Cloud does not offer device-originated application relays; the Cloud backend must support the wendy-app service
+```
+
+If the destination agent version is correct and the connection still fails,
+check its logs for Wendy Net identity or native TLS ingress startup errors,
+`Cloud application admission unavailable`, and
+`Cloud application admission stopped`. These indicate problems preparing or
+serving the app listener. Use the accompanying error to diagnose the cause.
+The destination agent's relay dial can also fail with
+`application relay admission is unavailable` when the app listener is not
+configured. Check that Wendy Net and app relay admission started on the
+destination.
+
+Cloud relay sessions last at most one hour. When Cloud closes an expired
+TCP stream, the app opens a new connection to the same hostname and
+published port. Wendy Net selects a route again for that connection and
+opens a fresh relay if Cloud is still needed.
+
+The app connects through its device's relay grant. The `wendy cloud tunnel`
+command opens an operator session with separate permissions.
+
 ## Try the complete Python example
 
 [Download the publisher and client](/media/mesh-mdns.zip), or use
@@ -185,8 +411,8 @@ cd ../client
 wendy run --device "$CLIENT_DEVICE"
 ```
 
-The explicit selectors keep both apps on their intended devices, even if you have
-a saved default. Expect a resolved `10.99.x.x:18080` endpoint and JSON with `instance` and
+The explicit selectors keep both apps on their intended devices, even if
+`WENDY_DEVICE` is set. Expect a resolved `10.99.x.x:18080` endpoint and JSON with `instance` and
 `status: "ok"`. The client exits after success or a 60-second discovery timeout.
 Its manifest sets `restartPolicy: "no"` so it stays stopped after exiting.
 To check recovery, run `wendy run --device "$PUBLISHER_DEVICE" --detach` again

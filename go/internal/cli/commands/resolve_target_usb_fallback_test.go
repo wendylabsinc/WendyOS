@@ -334,34 +334,25 @@ func TestResolveTargetDoesNotFallBackToUSB(t *testing.T) {
 	})
 }
 
-// A saved default that is on USB is used before the user is asked to pick
-// another device.
-func TestResolveTargetReachesTheDefaultDeviceOverUSBBeforeRecovery(t *testing.T) {
+// A device selected through WENDY_DEVICE uses the same USB fallback as --device.
+func TestResolveTargetReachesTheEnvDeviceOverUSB(t *testing.T) {
 	for _, interactive := range []bool{false, true} {
 		t.Run(map[bool]string{false: "no terminal", true: "terminal"}[interactive], func(t *testing.T) {
-			d := stubUSBOnlyDevice(t, &config.Config{DefaultDevice: "wendy-thor.local"}, errors.New("device offline in test"), "wendy-thor", assetObs("42"))
-			origSpinner, origConfirm, origPicker := runAgentConnectionSpinner, confirmDefaultRecoveryFn, pickDefaultRecoveryDeviceFn
-			t.Cleanup(func() {
-				runAgentConnectionSpinner, confirmDefaultRecoveryFn, pickDefaultRecoveryDeviceFn = origSpinner, origConfirm, origPicker
-			})
+			d := stubUSBOnlyDevice(t, &config.Config{}, errors.New("device offline in test"), "wendy-thor", assetObs("42"))
+			t.Setenv(deviceEnvVar, "wendy-thor.local")
+			applyDeviceEnv()
+			origSpinner := runAgentConnectionSpinner
+			t.Cleanup(func() { runAgentConnectionSpinner = origSpinner })
 			isInteractiveTerminalFn = func() bool { return interactive }
 			runAgentConnectionSpinner = func(ctx context.Context, _ string, connect func(context.Context) (*grpcclient.AgentConnection, error)) (*grpcclient.AgentConnection, error) {
 				return connect(ctx)
-			}
-			confirmDefaultRecoveryFn = func(string) (bool, error) {
-				t.Error("asked to pick another device although the default is on USB")
-				return false, nil
-			}
-			pickDefaultRecoveryDeviceFn = func(context.Context, map[string]bool, bool, bool, bool) (*SelectedDevice, error) {
-				t.Error("opened the device picker although the default is on USB")
-				return nil, errors.New("no picker in test")
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			sel, err := resolveTarget(ctx)
 			if err != nil {
-				t.Fatalf("resolveTarget = %v, want the default device on USB", err)
+				t.Fatalf("resolveTarget = %v, want the env device on USB", err)
 			}
 			defer sel.Close()
 			if sel.Agent != d.conn {
@@ -585,8 +576,7 @@ func TestConnectToAgentKeepsAUSBConnectionAsTheRequestedDevice(t *testing.T) {
 // authenticated connection. A plaintext board answering for a saved name is
 // refused by the pin check; this is what holds if it ever got past that (the
 // identity forgotten by another wendy process in between): it is still marked
-// as unverified. Nothing gains the mark either: a signed-out CLI's plaintext
-// connection never carried it.
+// as unverified. Nothing gains the mark either.
 func TestKeepAsRequestedDeviceOnlyClearsFirstContactForASavedAuthenticatedDevice(t *testing.T) {
 	const saved, unsaved = "wendy-thor.local", "wendy-pi.local"
 	setTempConfig(t, &config.Config{DevicePins: map[string]config.DevicePin{"wendy-thor": pinA}})
@@ -600,7 +590,7 @@ func TestKeepAsRequestedDeviceOnlyClearsFirstContactForASavedAuthenticatedDevice
 		{"saved name, plaintext", saved, false, true, true},
 		{"unsaved name, authenticated", unsaved, true, true, true},
 		{"unsaved name, plaintext", unsaved, false, true, true},
-		{"unsaved name, plaintext from a signed-out CLI", unsaved, false, false, false},
+		{"unsaved name, unmarked plaintext", unsaved, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := &grpcclient.AgentConnection{DevicePinKey: usbGadgetKey, IsMTLS: tc.mTLS, NoSavedIdentity: tc.dialled}
@@ -615,5 +605,25 @@ func TestKeepAsRequestedDeviceOnlyClearsFirstContactForASavedAuthenticatedDevice
 				t.Errorf("treated as unverified plaintext = %v, want %v as dialled", got, want)
 			}
 		})
+	}
+}
+
+// A signed-out CLI marks an unenrolled board at its fixed USB address the way a
+// signed-in one does, so Wi-Fi credentials need the same consent over USB
+// whether or not the user is signed in.
+func TestSignedOutUSBConnectionIsUnverifiedPlaintext(t *testing.T) {
+	setTempConfig(t, &config.Config{})
+	setPinCache(t)
+	origLocal, origPlaintext := dialLocalOperatorFn, plaintextConnectFn
+	t.Cleanup(func() { dialLocalOperatorFn, plaintextConnectFn = origLocal, origPlaintext })
+	dialLocalOperatorFn = func(context.Context, dialTarget, []string) (*grpcclient.AgentConnection, localDialResult, error) {
+		return nil, localDialResult{}, nil
+	}
+	plaintextConnectFn = func(_ context.Context, addr string) (*grpcclient.AgentConnection, error) {
+		return &grpcclient.AgentConnection{Addr: addr}, nil
+	}
+	conn, _, err := dialAgentLadderWithCerts(context.Background(), newDialTarget(usbGadgetKey, usbGadgetAddr), nil)
+	if err != nil || !conn.UnverifiedPlaintext() {
+		t.Fatalf("unverified plaintext = %v, err = %v; want the mark a signed-in CLI leaves", conn.UnverifiedPlaintext(), err)
 	}
 }

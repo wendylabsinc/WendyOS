@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
+	"github.com/wendylabsinc/wendy/go/internal/agent/ros2sensor"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/codes"
@@ -89,6 +90,9 @@ type DataService struct {
 	// post-episode paths can arm and disarm campaigns; nil until a video service
 	// is registered.
 	armingAdapter dataArmingAdapter
+	// sourceArming holds the other adapters that keep pre-roll, each with the
+	// rule that picks its sources out of a campaign.
+	sourceArming []campaignArming
 	// adHocDrain is the post-seal drain applied to episodes started through the
 	// Start RPC, which carry no campaign to declare one. Campaign episodes take
 	// their own value from the plan.
@@ -109,13 +113,46 @@ type dataCaptureAdapter interface {
 // keeps a standby ring of the last `buffer` of encoded payload WITHOUT writing
 // an episode, so that when the campaign triggers the episode opens BEFORE the
 // trigger instant. The armed ring is consumed by the adapter's own Start, which
-// finds it by the episode's CaptureSession.CampaignKey. Only the camera adapter
-// implements it this round; audio and ROS 2 still begin at the trigger and
-// report their achieved offset honestly.
+// finds it by the episode's CaptureSession.CampaignKey. The camera adapter
+// implements it, and so does the recorder of the SensorLink sensor topics;
+// audio and the ROS 2 topics of apps still begin at the trigger and report
+// their achieved offset honestly.
 type dataArmingAdapter interface {
 	Arm(campaignKey string, buffer time.Duration, selected []data.Source)
 	Disarm(campaignKey string)
 }
+
+// dataPreRollHoldingAdapter is the optional part of the capture-adapter
+// contract for an adapter whose pre-roll ages by the clock. The adapters of an
+// episode start one after another, and one of them may take seconds, so an
+// adapter that only learned of the trigger in its own Start would by then have
+// let go of part of the buffer before it. HoldPreRoll is called for every such
+// adapter, with the session whose RequestBootNanos is the trigger, before any
+// adapter starts; ReleasePreRoll is called when that episode then fails to
+// start. An adapter's own Start ends the hold for what it records.
+type dataPreRollHoldingAdapter interface {
+	HoldPreRoll(session data.CaptureSession)
+	ReleasePreRoll(campaignKey string)
+}
+
+// campaignArming is an adapter that keeps pre-roll and the rule that picks,
+// out of a campaign, the sources it is armed for.
+type campaignArming struct {
+	adapter dataArmingAdapter
+	sources func(data.Campaign) []data.Source
+}
+
+// dataDeployAdvisingAdapter is the optional part of the capture-adapter
+// contract for an adapter that knows something of this device a campaign's
+// author should hear when the campaign is deployed. The adapter finds its own
+// sources, and only when the plan gives it something to say.
+type dataDeployAdvisingAdapter interface {
+	DeployWarnings(ctx context.Context, campaign data.Campaign) []string
+}
+
+// campaignDeployWarningBudget is how long a deploy waits for what the adapters
+// say of it.
+var campaignDeployWarningBudget = 2 * time.Second
 
 type runningDataCapture interface {
 	Stop(context.Context) ([]data.CaptureResult, error)
@@ -124,6 +161,7 @@ type runningDataCapture interface {
 func NewDataService(m *data.Manager) *DataService {
 	s := &DataService{manager: m, activeCaptures: make(map[string][]runningDataCapture), autoStopCancel: make(map[string]context.CancelFunc), keyLocks: make(map[string]*sync.Mutex), adHocDrain: data.DefaultSealDrain}
 	m.SetSourceProvider(s.discoverAdapterSources)
+	m.SetPreRollSources(s.keepsPreRoll)
 	m.SetApplicationObserver(s.observeApplicationRecord)
 	return s
 }
@@ -175,6 +213,26 @@ func (s *DataService) SetROS2Service(ros2 *ROS2Service) {
 	}
 }
 
+// SetSensorBridge enables recording the SensorLink sensor topics in the agent
+// itself, with or without a ROS 2 app running, including their pre-roll.
+func (s *DataService) SetSensorBridge(bridge *ros2sensor.Bridge) {
+	if bridge != nil {
+		adapter := newSensorROS2DataAdapter(bridge).(*sensorROS2DataAdapter)
+		adapter.pictures.video = func() *VideoService {
+			video, _ := s.video.(*VideoService)
+			return video
+		}
+		s.addAdapter(adapter)
+		arming := campaignArming{adapter: adapter, sources: sensorBridgeSourcesIn}
+		s.adapterMu.Lock()
+		s.sourceArming = append(s.sourceArming, arming)
+		s.adapterMu.Unlock()
+		// The bridge is made after ReconcileArming has run, so the campaigns
+		// stored by an earlier run are armed for it here.
+		s.reconcileArming([]campaignArming{arming})
+	}
+}
+
 func (s *DataService) adapterSnapshot() []dataCaptureAdapter {
 	s.adapterMu.RLock()
 	defer s.adapterMu.RUnlock()
@@ -195,31 +253,71 @@ func (s *DataService) arming() dataArmingAdapter {
 	return s.armingAdapter
 }
 
+// armings lists every adapter that keeps pre-roll: the camera adapter, then
+// the others.
+func (s *DataService) armings() []campaignArming {
+	s.adapterMu.RLock()
+	defer s.adapterMu.RUnlock()
+	var armings []campaignArming
+	if s.armingAdapter != nil {
+		armings = append(armings, campaignArming{adapter: s.armingAdapter, sources: s.cameraSourcesFor})
+	}
+	return append(armings, s.sourceArming...)
+}
+
+// keepsPreRoll reports whether an adapter other than the camera's keeps the
+// pre-roll of one source of a campaign.
+func (s *DataService) keepsPreRoll(source data.CampaignSource) bool {
+	s.adapterMu.RLock()
+	armings := append([]campaignArming(nil), s.sourceArming...)
+	s.adapterMu.RUnlock()
+	for _, arming := range armings {
+		if len(arming.sources(data.Campaign{Sources: []data.CampaignSource{source}})) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// disarmPreRoll releases whatever pre-roll any adapter keeps for a campaign.
+func (s *DataService) disarmPreRoll(name string) {
+	for _, arming := range s.armings() {
+		arming.adapter.Disarm(name)
+	}
+}
+
 // ReconcileArming arms every deployed campaign that requests a buffer and names
-// at least one camera source. It is called once at startup, after the video
-// service is registered, so campaigns deployed in a previous agent lifetime
-// have their pre-roll rings running again before the first trigger.
+// at least one source that keeps pre-roll. It is called once at startup, after
+// the video service is registered, so campaigns deployed in a previous agent
+// lifetime have their pre-roll rings running again before the first trigger.
 func (s *DataService) ReconcileArming(context.Context) {
-	if s.arming() == nil {
+	s.reconcileArming(s.armings())
+}
+
+func (s *DataService) reconcileArming(armings []campaignArming) {
+	if len(armings) == 0 {
 		return
 	}
 	campaigns, err := s.manager.Campaigns()
 	if err != nil {
-		s.manager.Warnf("reconciling camera pre-roll arming: reading campaigns failed; armed campaigns will not pre-roll until redeployed: %v", err)
+		s.manager.Warnf("reconciling pre-roll arming: reading campaigns failed; armed campaigns will not pre-roll until redeployed: %v", err)
 		return
 	}
 	for _, campaign := range campaigns {
-		s.armCampaign(campaign)
+		s.armCampaignWith(campaign, armings)
 	}
 }
 
-// armCampaign (re)arms one campaign's camera sources for pre-roll. It is safe to
-// call repeatedly: the adapter disarms any prior ring for the same campaign key
-// before installing a fresh one. Campaigns without a buffer or without a camera
-// source are left untouched.
+// armCampaign (re)arms one campaign's sources for pre-roll. It is safe to call
+// repeatedly: an adapter's prior ring for the same campaign key is disarmed
+// before a fresh one is installed. Campaigns without a buffer are left
+// untouched, and so is an adapter the campaign names no source of.
 func (s *DataService) armCampaign(campaign data.Campaign) {
-	arming := s.arming()
-	if arming == nil || campaign.State != "armed" || campaign.BufferDuration() <= 0 {
+	s.armCampaignWith(campaign, s.armings())
+}
+
+func (s *DataService) armCampaignWith(campaign data.Campaign, armings []campaignArming) {
+	if len(armings) == 0 || campaign.State != "armed" || campaign.BufferDuration() <= 0 {
 		return
 	}
 	// The caller's copy can be stale: an inference worker keeps the plan it
@@ -230,17 +328,26 @@ func (s *DataService) armCampaign(campaign data.Campaign) {
 	if err != nil || current.State != data.CampaignStateArmed || current.BufferDuration() <= 0 {
 		return
 	}
-	cameras := s.cameraSourcesFor(current)
-	if len(cameras) == 0 {
+	var armed []dataArmingAdapter
+	for _, arming := range armings {
+		sources := arming.sources(current)
+		if len(sources) == 0 {
+			continue
+		}
+		arming.adapter.Disarm(current.Name)
+		arming.adapter.Arm(current.Name, current.BufferDuration(), sources)
+		armed = append(armed, arming.adapter)
+	}
+	if len(armed) == 0 {
 		return
 	}
-	arming.Disarm(current.Name)
-	arming.Arm(current.Name, current.BufferDuration(), cameras)
 	// A disarm can still land while the rings start. It stores its state
 	// before it releases the rings, so either it released these, or reading
 	// the state again here finds it and releases them.
 	if after, err := s.manager.Campaign(current.Name); err != nil || after.State != data.CampaignStateArmed {
-		arming.Disarm(current.Name)
+		for _, adapter := range armed {
+			adapter.Disarm(current.Name)
+		}
 	}
 }
 
@@ -248,7 +355,7 @@ func (s *DataService) armCampaign(campaign data.Campaign) {
 // finalized, so the next trigger again opens with pre-roll. A missing or
 // non-armed campaign simply leaves nothing armed.
 func (s *DataService) rearmByName(name string) {
-	if name == data.AdHocEpisodeKey || s.arming() == nil {
+	if name == data.AdHocEpisodeKey || len(s.armings()) == 0 {
 		return
 	}
 	campaign, err := s.manager.Campaign(name)
@@ -283,6 +390,52 @@ func (s *DataService) cameraSourcesFor(campaign data.Campaign) []data.Source {
 		out = append(out, source)
 	}
 	return out
+}
+
+// sensorBridgeSourcesIn lists the campaign's sources that name a topic the
+// sensor bridge publishes, by the topic or by its full identifier. Nothing is
+// discovered: a sensor that connects after the campaign is armed is kept from
+// its first message on.
+func sensorBridgeSourcesIn(campaign data.Campaign) []data.Source {
+	var out []data.Source
+	for _, requested := range campaign.Sources {
+		topic := requested.ROS2
+		for _, id := range []string{topic, data.ROS2SourcePrefix + topic} {
+			if named, ok := sensorBridgeTopic(id); ok {
+				topic = named
+			}
+		}
+		if ros2sensor.IsBridgeTopic(topic) {
+			out = append(out, data.Source{ID: sensorBridgeSourceID(topic), Kind: "ros2", Capture: requested.Capture})
+		}
+	}
+	return out
+}
+
+// deviceDeployWarnings is what the capture adapters say of the campaign on
+// this device, or nothing when they do not answer within
+// campaignDeployWarningBudget: a camera listing or a GStreamer element listing
+// that hangs costs the deploy its warnings and no more.
+func (s *DataService) deviceDeployWarnings(ctx context.Context, campaign data.Campaign) []string {
+	var advising []dataDeployAdvisingAdapter
+	for _, adapter := range s.adapterSnapshot() {
+		if adapter, ok := adapter.(dataDeployAdvisingAdapter); ok {
+			advising = append(advising, adapter)
+		}
+	}
+	if len(advising) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, campaignDeployWarningBudget)
+	defer cancel()
+	warnings, _ := withinBudget(ctx, func() []string {
+		var warnings []string
+		for _, adapter := range advising {
+			warnings = append(warnings, adapter.DeployWarnings(ctx, campaign)...)
+		}
+		return warnings
+	})
+	return warnings
 }
 
 func (s *DataService) Sources(ctx context.Context, _ *agentpbv2.DataSourcesRequest) (*agentpbv2.DataSourcesResponse, error) {
@@ -356,14 +509,25 @@ func (s *DataService) startCapture(ctx context.Context, opts data.StartOptions) 
 	for _, stats := range m.Sources {
 		selected = append(selected, stats.Source)
 	}
+	adapters := s.adapterSnapshot()
+	var holding []dataPreRollHoldingAdapter
+	for _, adapter := range adapters {
+		if adapter, ok := adapter.(dataPreRollHoldingAdapter); ok {
+			adapter.HoldPreRoll(session)
+			holding = append(holding, adapter)
+		}
+	}
 	var captures []runningDataCapture
-	for _, adapter := range s.adapterSnapshot() {
+	for _, adapter := range adapters {
 		capture, startErr := adapter.Start(ctx, session, selected)
 		if startErr == nil {
 			if capture != nil {
 				captures = append(captures, capture)
 			}
 			continue
+		}
+		for _, adapter := range holding {
+			adapter.ReleasePreRoll(key)
 		}
 		var results []data.CaptureResult
 		for i := len(captures) - 1; i >= 0; i-- {
@@ -500,29 +664,46 @@ func campaignMessage(campaign data.Campaign) (*agentpbv2.DataCampaign, error) {
 	return &agentpbv2.DataCampaign{Name: campaign.Name, Fleet: campaign.Fleet, State: campaign.State, Revision: campaign.Revision, DeployedUnixNanos: campaign.DeployedUnixNanos, PlanJson: append(b, '\n'), Warnings: campaign.Warnings}, nil
 }
 
-func (s *DataService) CampaignDeploy(_ context.Context, req *agentpbv2.DataCampaignDeployRequest) (*agentpbv2.DataCampaign, error) {
+func (s *DataService) CampaignDeploy(ctx context.Context, req *agentpbv2.DataCampaignDeployRequest) (*agentpbv2.DataCampaign, error) {
+	campaign, reported, err := s.storeAndArmCampaign(req)
+	if err != nil {
+		return nil, err
+	}
+	// Asked once the plan is stored and its arming started, and without the
+	// deploy lock, so a device that is slow to answer holds up neither. Said to
+	// this deploy only, not stored with the plan: it holds for the cameras
+	// plugged in now.
+	reported.Warnings = append(reported.Warnings, s.deviceDeployWarnings(ctx, campaign)...)
+	message, err := campaignMessage(reported)
+	if err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	return message, nil
+}
+
+// storeAndArmCampaign stores the plan and starts what an armed campaign runs.
+// reported is the stored campaign as the deploy answers with it, with the
+// inference status it had before the deploy woke the inference.
+func (s *DataService) storeAndArmCampaign(req *agentpbv2.DataCampaignDeployRequest) (campaign, reported data.Campaign, err error) {
 	s.deploymentMu.Lock()
 	defer s.deploymentMu.Unlock()
 	parsed, parseErr := data.ParseCampaign(req.GetCampaignYaml())
 	if parseErr != nil {
-		return nil, status.Error(codes.InvalidArgument, parseErr.Error())
+		return data.Campaign{}, data.Campaign{}, status.Error(codes.InvalidArgument, parseErr.Error())
 	}
 	if parsed.Inference.IsEnabled() && (s.inference == nil || s.video == nil) {
-		return nil, status.Error(codes.FailedPrecondition, "agent campaign inference runtime is unavailable")
+		return data.Campaign{}, data.Campaign{}, status.Error(codes.FailedPrecondition, "agent campaign inference runtime is unavailable")
 	}
 
 	if parsed.Notify != nil && parsed.Notify.On == data.NotifyOnEvent && s.inference == nil {
-		return nil, status.Error(codes.FailedPrecondition, "agent campaign notification runtime is unavailable")
+		return data.Campaign{}, data.Campaign{}, status.Error(codes.FailedPrecondition, "agent campaign notification runtime is unavailable")
 	}
 
-	campaign, err := s.manager.DeployCampaign(req.GetCampaignYaml())
+	campaign, err = s.manager.DeployCampaign(req.GetCampaignYaml())
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return data.Campaign{}, data.Campaign{}, status.Error(codes.InvalidArgument, err.Error())
 	}
-	message, err := s.campaignMessage(campaign)
-	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
-	}
+	reported = s.withInferenceStatus(campaign)
 	// Arm the campaign's camera sources for pre-roll so the very first trigger
 	// opens BEFORE the trigger instant. Arming subscribes to camera hubs, so it
 	// runs off the request path.
@@ -533,7 +714,7 @@ func (s *DataService) CampaignDeploy(_ context.Context, req *agentpbv2.DataCampa
 		default:
 		}
 	}
-	return message, nil
+	return campaign, reported, nil
 }
 
 func (s *DataService) Campaigns(context.Context, *agentpbv2.DataCampaignsRequest) (*agentpbv2.DataCampaignsResponse, error) {
@@ -639,12 +820,26 @@ func (s *DataService) triggerCampaign(ctx context.Context, campaign data.Campaig
 	if err != nil {
 		return nil, err
 	}
+	s.scheduleAutoStop(campaign.Name, episode.GetId(), campaign.AfterTriggerDuration())
+	return episode, nil
+}
+
+// A trigger can be delayed after startCapture releases the campaign lock. Do
+// not let that stale trigger replace the timer belonging to a newer episode.
+func (s *DataService) scheduleAutoStop(key, episodeID string, after time.Duration) {
+	lock := s.keyLock(key)
+	lock.Lock()
+	defer lock.Unlock()
+	session, ok := s.manager.ActiveSession(key)
+	if !ok || session.ID != episodeID {
+		return
+	}
 	timerContext, cancel := context.WithCancel(context.Background())
 	s.captureMu.Lock()
-	if previous := s.autoStopCancel[campaign.Name]; previous != nil {
+	if previous := s.autoStopCancel[key]; previous != nil {
 		previous()
 	}
-	s.autoStopCancel[campaign.Name] = cancel
+	s.autoStopCancel[key] = cancel
 	s.captureMu.Unlock()
 	go func(episodeID string, after time.Duration) {
 		timer := time.NewTimer(after)
@@ -653,10 +848,9 @@ func (s *DataService) triggerCampaign(ctx context.Context, campaign data.Campaig
 		case <-timerContext.Done():
 			return
 		case <-timer.C:
-			s.stopCaptureIfCurrent(context.Background(), campaign.Name, episodeID)
+			s.stopCaptureIfCurrent(context.Background(), key, episodeID)
 		}
-	}(episode.GetId(), campaign.AfterTriggerDuration())
-	return episode, nil
+	}(episodeID, after)
 }
 
 func (s *DataService) observeApplicationRecord(_ string, record data.ApplicationRecord) {
@@ -717,7 +911,7 @@ func (s *DataService) Status(context.Context, *agentpbv2.DataStatusRequest) (*ag
 	return r, nil
 }
 
-func (s *DataService) Episodes(context.Context, *agentpbv2.DataEpisodesRequest) (*agentpbv2.DataEpisodesResponse, error) {
+func (s *DataService) Episodes(_ context.Context, req *agentpbv2.DataEpisodesRequest) (*agentpbv2.DataEpisodesResponse, error) {
 	// In-progress episodes are read before the store. An episode that finishes
 	// its seal in between is then in both lists, and is dropped from the
 	// in-progress one below; read the other way round, it would be in neither.
@@ -729,7 +923,7 @@ func (s *DataService) Episodes(context.Context, *agentpbv2.DataEpisodesRequest) 
 	r := &agentpbv2.DataEpisodesResponse{ReportsInProgress: true}
 	finalized := make(map[string]bool, len(list))
 	for _, e := range list {
-		r.Episodes = append(r.Episodes, infoEpisode(e))
+		r.Episodes = append(r.Episodes, infoEpisode(e, req.GetIncludeMedia()))
 		finalized[e.ID] = true
 	}
 	for _, e := range open {
@@ -796,8 +990,15 @@ func (s *DataService) Download(req *agentpbv2.DataDownloadRequest, stream agentp
 func manifestEpisode(m data.Manifest) *agentpbv2.DataEpisode {
 	return &agentpbv2.DataEpisode{Id: m.ID, Name: m.Name, State: m.State, StartedUnixNanos: m.StartedUnixNanos, BootId: m.BootID}
 }
-func infoEpisode(e data.EpisodeInfo) *agentpbv2.DataEpisode {
-	return &agentpbv2.DataEpisode{Id: e.ID, Name: e.Name, State: e.State, StartedUnixNanos: e.StartedUnixNanos, SizeBytes: e.SizeBytes, BootId: e.BootID}
+func infoEpisode(e data.EpisodeInfo, includeMedia bool) *agentpbv2.DataEpisode {
+	var media *agentpbv2.DataEpisodeMedia
+	if includeMedia {
+		media = &agentpbv2.DataEpisodeMedia{}
+		for _, f := range e.MediaFiles {
+			media.Files = append(media.Files, &agentpbv2.DataEpisodeFileMedia{Path: f.Path, MediaType: f.MediaType})
+		}
+	}
+	return &agentpbv2.DataEpisode{Id: e.ID, Name: e.Name, State: e.State, StartedUnixNanos: e.StartedUnixNanos, SizeBytes: e.SizeBytes, BootId: e.BootID, Media: media}
 }
 func inProgressEpisode(e data.InProgressEpisode) *agentpbv2.DataEpisode {
 	return &agentpbv2.DataEpisode{Id: e.ID, Name: e.Name, State: e.State, StartedUnixNanos: e.StartedUnixNanos, SizeBytes: e.SizeBytes, BootId: e.BootID,

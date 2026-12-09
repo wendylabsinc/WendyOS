@@ -31,8 +31,8 @@ type osCacheEntry struct {
 }
 
 // listOSCacheEntries lists cached images and extracted Jetson flashpacks, the
-// latter sized as the sum of their files. Flashpack checksum stamps are
-// bookkeeping, not downloads, so they are left out.
+// latter sized as the sum of their files. The checksum stamps of flashpacks
+// and images are bookkeeping, not downloads, so they are left out.
 func listOSCacheEntries(dir string) ([]osCacheEntry, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -48,7 +48,7 @@ func listOSCacheEntries(dir string) ([]osCacheEntry, error) {
 			if err != nil {
 				return nil, fmt.Errorf("sizing cached flashpack %s: %w", name, err)
 			}
-		case entry.IsDir(), strings.HasSuffix(name, ".flashpack.sha256"):
+		case entry.IsDir(), strings.HasSuffix(name, ".sha256"):
 			continue
 		default:
 			info, err := entry.Info()
@@ -76,13 +76,11 @@ func newOSCacheListCmd() *cobra.Command {
 	}
 
 	return &cobra.Command{
-		Use:   "list",
-		Short: "List cached OS images",
-		Args:  cobra.NoArgs,
+		Use:         "list",
+		Annotations: map[string]string{textByDefault: "true"},
+		Short:       "List cached OS images",
+		Args:        cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// jsonOutput is auto-enabled for non-interactive commands; os cache list
-			// keeps plain text there unless --json was explicitly requested.
-			explicitJSON := jsonOutput && cmd.Root().PersistentFlags().Changed("json")
 			dir, err := osCacheDir()
 			if err != nil {
 				return err
@@ -91,7 +89,7 @@ func newOSCacheListCmd() *cobra.Command {
 			items, err := listOSCacheEntries(dir)
 			if err != nil {
 				if os.IsNotExist(err) {
-					if explicitJSON {
+					if jsonOutput {
 						return printJSON(nil)
 					}
 					fmt.Println("No cached OS images.")
@@ -100,7 +98,7 @@ func newOSCacheListCmd() *cobra.Command {
 				return fmt.Errorf("reading cache: %w", err)
 			}
 
-			if explicitJSON {
+			if jsonOutput {
 				return printJSON(items)
 			}
 

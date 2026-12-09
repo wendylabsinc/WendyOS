@@ -1,10 +1,45 @@
 package commands
 
 import (
+	"bytes"
+	"context"
+	"strings"
+	"testing"
+	"time"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
-	"testing"
+	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+	"google.golang.org/grpc"
 )
+
+type emptySensorPairingService struct {
+	agentpbv2.UnimplementedWendySensorPairingServiceServer
+}
+
+func (emptySensorPairingService) DiscoverSensorSources(context.Context, *agentpbv2.DiscoverSensorSourcesRequest) (*agentpbv2.DiscoverSensorSourcesResponse, error) {
+	return &agentpbv2.DiscoverSensorSourcesResponse{}, nil
+}
+
+func TestDeviceSensorsListEmptyOutputsJSONArray(t *testing.T) {
+	startUDSAgentWithOS(t, "linux", func(s *grpc.Server) {
+		agentpbv2.RegisterWendySensorPairingServiceServer(s, emptySensorPairingService{})
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	root := newDeviceSensorsCmd()
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetContext(ctx)
+	root.SetArgs([]string{"list"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("device sensors list: %v", err)
+	}
+	if got := strings.TrimSpace(out.String()); got != "[]" {
+		t.Fatalf("output = %q, want \"[]\"", got)
+	}
+}
 
 func TestSelectSensorPrincipalRefusesAmbiguousOrUnenrolledSources(t *testing.T) {
 	const tenant = "5c9e14bb-49c0-4178-9cc5-493a151f9885"

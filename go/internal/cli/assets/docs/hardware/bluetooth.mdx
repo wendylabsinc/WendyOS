@@ -34,8 +34,11 @@ Use `kernel` for low-level HCI socket access. Use `bluez` for standard Linux Blu
 
 [Wendy Net](/docs/guides/wendy-net) can connect nearby WendyOS devices over Bluetooth Low Energy (BLE)
 when a faster connection is unavailable. Devices must be enrolled in the same
-organization and use a WendyOS image with full Wendy Net support. Bluetooth
-pairing is automatic; your apps need no Bluetooth entitlement for these links.
+organization and use a WendyOS image with full Wendy Net support. No Bluetooth
+pairing is needed: devices authenticate each other with their enrollment
+certificates over TLS. Your apps need no Bluetooth entitlement for these links.
+[Wendy Net over Bluetooth](/docs/wendy-net/bluetooth) explains how the links work
+and what they can carry.
 
 Devices automatically avoid retransmitting certificate authorities they already
 have. Initial connections or connections after a certificate change may take
@@ -84,11 +87,10 @@ restart the device.
 
 ### Capacity and recovery
 
-Bluetooth has limited bandwidth and connection capacity. WendyOS supports up to
-three simultaneous Wendy Net Bluetooth neighbours. Lite discovers peers
-automatically; its own connection limit depends on its firmware and memory
-profile. Prefer Ethernet or Wi-Fi for large transfers. Cold connections across
-several Bluetooth hops can be slow.
+Use `wendy net status` to see how many Bluetooth connections your device allows.
+You can [adjust the Bluetooth link limits](/docs/guides/wendy-net#peer-connection-limits).
+Prefer Ethernet or Wi-Fi for large transfers. A new connection across several
+Bluetooth hops can be slow.
 
 The agent retries when an adapter or peer returns, but a powered-off or faulty
 controller may need attention. Check agent logs if no link appears. A full agent

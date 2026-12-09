@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/ble"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -120,6 +122,7 @@ func TestSerialExternalDeviceResponsive(t *testing.T) {
 		Port: "/dev/cu.usbmodem2101", Responsive: true,
 		ID: "esp", Name: "esp", DisplayName: "esp",
 		EnrolledDeviceID: "0b8e3a52-6f1d-4c8e-9a47-2d5f1e6c7b90",
+		TenantID:         "11111111-1111-4111-8111-111111111111",
 	})
 
 	if dev.ConnectionInfo["needsInstall"] != "" {
@@ -132,6 +135,9 @@ func TestSerialExternalDeviceResponsive(t *testing.T) {
 	// row dedups with the board's LAN and BLE rows.
 	if dev.ConnectionInfo["deviceId"] != "esp" {
 		t.Errorf("deviceId = %q, want the hardware id %q", dev.ConnectionInfo["deviceId"], "esp")
+	}
+	if dev.ConnectionInfo["tenantId"] != "11111111-1111-4111-8111-111111111111" {
+		t.Fatalf("lost enrollment tenant: %+v", dev.ConnectionInfo)
 	}
 	if got, want := dev.ConnectionInfo["enrolledDeviceId"], "0b8e3a52-6f1d-4c8e-9a47-2d5f1e6c7b90"; got != want {
 		t.Errorf("enrolledDeviceId = %q, want %q", got, want)
@@ -202,6 +208,32 @@ func TestConnectSerialWithRetrySucceedsAfterTransientFailures(t *testing.T) {
 	}
 	if attempts != serialConnectMaxAttempts {
 		t.Errorf("attempts = %d, want %d", attempts, serialConnectMaxAttempts)
+	}
+}
+
+func TestSerialReservationTimeoutIsReportedOnce(t *testing.T) {
+	previous := connectSerialFn
+	t.Cleanup(func() { connectSerialFn = previous })
+	attempts := 0
+	connectSerialFn = func(context.Context, *liteclient.WendyLiteClient, string) error {
+		attempts++
+		return errors.Join(liteclient.ErrSerialPortUnavailable, serialsession.ErrBusy)
+	}
+	if err := connectSerialWithRetry(t.Context(), nil, "test"); !errors.Is(err, serialsession.ErrBusy) || attempts != 1 {
+		t.Fatalf("busy board: error %v after %d attempts", err, attempts)
+	}
+}
+
+func TestReplacedBoardIsNotRetriedOnAClosedClient(t *testing.T) {
+	previous := connectSerialFn
+	t.Cleanup(func() { connectSerialFn = previous })
+	attempts := 0
+	connectSerialFn = func(context.Context, *liteclient.WendyLiteClient, string) error {
+		attempts++
+		return fmt.Errorf("%w: %w while connecting", liteclient.ErrSerialPortUnavailable, liteclient.ErrSelectedBoardChanged)
+	}
+	if err := connectSerialWithRetry(t.Context(), nil, "test"); !errors.Is(err, liteclient.ErrSelectedBoardChanged) || attempts != 1 {
+		t.Fatalf("replaced board: error %v after %d attempts", err, attempts)
 	}
 }
 

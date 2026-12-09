@@ -19,6 +19,8 @@ func (b *Backend) SetMobileState(active bool, account, organization string) erro
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if !active || changed {
+		b.deviceWiFiReset(true)
+		b.previewsReset(true)
 		b.recordings.setActive(false)
 		b.tunnelSession.SetActive(false)
 		b.resetNearbyDiscovery(true)
@@ -48,6 +50,12 @@ func (b *Backend) SetMobileState(active bool, account, organization string) erro
 		b.gallery.mu.Unlock()
 	}
 	if err == nil && active {
+		b.deviceWiFi.mu.Lock()
+		b.deviceWiFi.blocked = false
+		b.deviceWiFi.mu.Unlock()
+		b.previews.mu.Lock()
+		b.previews.blocked = false
+		b.previews.mu.Unlock()
 		b.allowNearbyDiscovery()
 	}
 	if err == nil {

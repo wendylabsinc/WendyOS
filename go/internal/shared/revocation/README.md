@@ -12,7 +12,7 @@ partition a site.
 | --- | --- | --- |
 | `RevokedOnly` | Established connections, mesh carriers, device and server certificates, the CLI verifying a device | Accepted |
 | `Session` | A new operator session on the agent's gRPC server, full or resumed | Accepted within the grace; refused beyond it or when there is no CRL at all |
-| `Fresh` | Destructive RPCs: unprovision, OS and agent update, volume removal | Refused |
+| `Fresh` | Destructive RPCs: unprovision, OS and agent update (v1 and v2), volume and episode deletion | Refused |
 
 `Session` and `Fresh` only refuse when the fleet configures a grace with
 `WENDY_CRL_GRACE` (a Go duration; `0` demands a current CRL). Without it, aged
@@ -111,6 +111,9 @@ issuers, 4 MiB per response and 32 MiB of cached DER.
   and destructive-operation freshness is evaluated on every admission.
 - The gRPC transport retains issuer candidates for each connection so live
   checks can verify chains shortened by issuer hints, including resumed TLS.
+- The agent judges operator ingress by its monotonic boot clock (the same as
+  mesh ingress) when one is available, so setting the wall clock back cannot
+  make an expired CRL current again.
 
 ## Diagnosing a refusal
 

@@ -22,6 +22,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshname"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -41,6 +42,7 @@ type mcpCloudTunnel struct {
 	session    interface{ close() }
 	brokerConn *grpc.ClientConn
 	brokerURL  string
+	agent      *grpcclient.AgentConnection // management channel for the TCP feature probe
 }
 
 func (t *mcpCloudTunnel) Close() error {
@@ -63,6 +65,9 @@ func (t *mcpCloudTunnel) Close() error {
 		}
 		if t.brokerConn != nil {
 			errs = append(errs, t.brokerConn.Close())
+		}
+		if t.agent != nil {
+			errs = append(errs, t.agent.Close())
 		}
 		for _, err := range errs {
 			if err != nil && !errors.Is(err, net.ErrClosed) {
@@ -279,12 +284,18 @@ func (s *mcpServer) handleCloudEnrollDevice(ctx context.Context, req mcpgo.CallT
 	if err := cloudenroll.CheckAgentEnrollment(ctx, conn.Conn); err != nil {
 		return cloudErrResult(err), nil
 	}
+	if err := cloudenroll.RequireClosedDeviceOwner(ctx, conn.Conn); err != nil {
+		return cloudErrResult(err), nil
+	}
 
 	// Same EAB path as the CLI: mint device_id, operator-sign the enrollment
 	// request, EnrollDevice -> EAB, then have the connected agent ACME-enroll.
 	deviceID := uuid.NewString()
 	cfg, err := cloudenroll.EnrollmentConfig(auth, deviceID, "")
 	if err != nil {
+		return cloudErrResult(err), nil
+	}
+	if err := checkDeviceInternet(ctx, conn.Conn, cfg.DirectoryURL); err != nil {
 		return cloudErrResult(err), nil
 	}
 	cloudConn, err := mcpDialCloudGRPC(auth)
@@ -299,7 +310,7 @@ func (s *mcpServer) handleCloudEnrollDevice(ctx context.Context, req mcpgo.CallT
 	hw, hwErr := cloudenroll.ReadHardware(ctx, conn.Conn)
 	cfg, assetID, err := cloudenroll.MintEAB(tokenCtx, cloudConn, auth, cfg, name, hw)
 	if err != nil {
-		return cloudErrResult(err), nil
+		return enrollMintErrResult(name, err), nil
 	}
 
 	resp, err := agentpbv2.NewWendyProvisioningServiceClient(conn.Conn).StartACMEProvisioning(ctx, &agentpbv2.StartACMEProvisioningRequest{
@@ -307,7 +318,7 @@ func (s *mcpServer) handleCloudEnrollDevice(ctx context.Context, req mcpgo.CallT
 		EabKeyId: cfg.EABKeyID, EabHmacKey: cfg.EABHMACKey,
 	})
 	if err != nil {
-		return errResult(codeFromGRPC(err), grpcErrString(err)), nil
+		return reservedEnrollmentFailure(assetID, err), nil
 	}
 	out := map[string]any{
 		"asset_id":      assetID,
@@ -319,6 +330,20 @@ func (s *mcpServer) handleCloudEnrollDevice(ctx context.Context, req mcpgo.CallT
 		out["hardware_warning"] = hwErr.Error()
 	}
 	return okResult(out), nil
+}
+
+// checkDeviceInternet is cloudenroll.CheckDeviceInternet; a variable so a test
+// can refuse without a device that reports its network.
+var checkDeviceInternet = cloudenroll.CheckDeviceInternet
+
+// reservedEnrollmentFailure reports a device that failed PKI enrollment after
+// Cloud reserved its asset. The EAB is single-use, so the reservation cannot
+// be resumed, and a retry under the same name is refused as taken until the
+// asset is removed. No MCP tool removes one, so the CLI command is named.
+func reservedEnrollmentFailure(assetID string, err error) *mcpgo.CallToolResult {
+	return errResultf(codeFromGRPC(err),
+		"Cloud registered asset %s and reserved the device name, but device PKI enrollment failed: %s. Before enrolling again, remove the reserved asset by running 'wendy cloud device unenroll --device %s' in a terminal.",
+		assetID, grpcErrString(err), assetID)
 }
 
 func (s *mcpServer) handleCloudTunnel(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
@@ -423,7 +448,18 @@ func (s *mcpServer) handleCloudTunnel(ctx context.Context, req mcpgo.CallToolReq
 		return errResultf(errCodeInternal, "listening on %s: %s", listenAddr, err.Error()), nil
 	}
 	info.LocalAddr = ln.Addr().String()
-	tunnel := &mcpCloudTunnel{info: info, cancel: cancel, listener: ln, brokerConn: brokerConn, brokerURL: stringParam(req, "broker_url")}
+	// Whether the device's agent advertises the raw preamble is learned from its
+	// authenticated GetAgentVersion, as wendy cloud forward does. The channel is
+	// lazy; any failure to probe keeps the plain OpenTCP behaviour.
+	features := new(cloudrelay.TCPFeatures)
+	var managementAgent *grpcclient.AgentConnection
+	if device.isV2 {
+		if agent, _, _, err := connectPinnedMCPCloudAgent(tunnelCtx, auth, device, "", grpc.WithChainUnaryInterceptor(features.ObserveVersion)); err == nil {
+			managementAgent = agent
+		}
+	}
+
+	tunnel := &mcpCloudTunnel{info: info, cancel: cancel, listener: ln, brokerConn: brokerConn, agent: managementAgent, brokerURL: stringParam(req, "broker_url")}
 	if !s.addCloudTunnel(key, tunnel) {
 		return errResult(errCodeInternal, "MCP server is shutting down"), nil
 	}
@@ -436,7 +472,11 @@ func (s *mcpServer) handleCloudTunnel(ctx context.Context, req mcpgo.CallToolReq
 				return
 			}
 			go mcpServeTunnelConn(tunnelCtx, tcpConn, func(c context.Context) (net.Conn, error) {
-				return device.openTunnel(c, brokerConn, auth, uint32(remotePort))
+				var flow cloudrelay.TCPFlow
+				if tunnel.agent != nil {
+					flow = features.Flow(c, tunnel.agent.AgentService)
+				}
+				return device.openTunnelFlow(c, brokerConn, auth, uint32(remotePort), flow)
 			})
 		}
 	}()
@@ -525,6 +565,14 @@ func (e *cloudResolveErr) Error() string { return e.msg }
 // signInAgainHint ends the message for a session Wendy Cloud no longer accepts.
 const signInAgainHint = "sign in again: call auth_login and show the user the link (or run 'wendy auth login' in a terminal)"
 
+// enrollMintErrResult tells the assistant plainly when the name is the problem.
+func enrollMintErrResult(name string, err error) *mcpgo.CallToolResult {
+	if errors.Is(err, cloudenroll.ErrDeviceNameTaken) {
+		return errResult(errCodeInvalidArgument, fmt.Sprintf("device name %s is already used by another device in this organization; call again with a different name", name))
+	}
+	return cloudErrResult(err)
+}
+
 // cloudErrResult maps an error from the cloud auth/asset-resolution helpers
 // (cloudAuthEntry, pickCloudAsset, connectToCloudAgent, mcpListCloudAssets) to
 // an MCP error result with the correct error_code.
@@ -543,6 +591,10 @@ func cloudErrDetail(err error) (errorCode, string) {
 	code, msg := codeFromGRPC(err), grpcErrString(err)
 	if code == errCodeAuthRequired {
 		msg = fmt.Sprintf("Wendy Cloud did not accept the session (%s); %s", msg, signInAgainHint)
+	}
+	// The id travels on the error only: this server outlives any one call.
+	if id := cloudrequest.ErrorCorrelationID(err); id != "" {
+		msg += " (correlation id: " + id + ")"
 	}
 	return code, msg
 }
@@ -615,7 +667,7 @@ func (s *mcpServer) connectToCloudAgent(ctx context.Context, cloudGRPC, deviceNa
 	return connectPinnedMCPCloudAgent(ctx, auth, device, brokerURL)
 }
 
-func connectPinnedMCPCloudAgent(ctx context.Context, auth *config.AuthConfig, device mcpCloudDevice, brokerURL string) (*grpcclient.AgentConnection, mcpCloudDevice, commandTarget, error) {
+func connectPinnedMCPCloudAgent(ctx context.Context, auth *config.AuthConfig, device mcpCloudDevice, brokerURL string, extra ...grpc.DialOption) (*grpcclient.AgentConnection, mcpCloudDevice, commandTarget, error) {
 	var err error
 
 	// Legacy sessions dial the v1 broker; the v2 relay picks its own broker, so
@@ -637,11 +689,20 @@ func connectPinnedMCPCloudAgent(ctx context.Context, auth *config.AuthConfig, de
 	}()
 
 	// Provisioned agents serve mTLS on agentPort+1 (50052) for remote clients.
+	certInfo := auth.Certificates[0]
+	// The device mTLS inside the tunnel presents this captured leaf; once it
+	// expires the device refuses it, so stop before asking Cloud (WDY-4396).
+	var notAfter time.Time
+	if leaf, err := certs.ParseStoredLeaf(certInfo.PemCertificate); err == nil {
+		notAfter = leaf.NotAfter
+	}
 	dialOpt := clouddefaults.TunnelDialer(func(tunnelCtx context.Context) (net.Conn, error) {
+		if !notAfter.IsZero() && time.Now().After(notAfter) {
+			return nil, errors.New("this connection's sign-in expired; reconnect")
+		}
 		return device.openTunnel(tunnelCtx, brokerConn, auth, 50052)
 	})
 
-	certInfo := auth.Certificates[0]
 	var verifiedIdentity grpcclient.VerifiedServerIdentity
 	tlsCfg, err := mcpCloudAgentTLSConfig(certInfo, device, &verifiedIdentity)
 	if err != nil {
@@ -649,8 +710,7 @@ func connectPinnedMCPCloudAgent(ctx context.Context, auth *config.AuthConfig, de
 	}
 	grpcConn, err := grpc.NewClient(
 		"passthrough:///cloud-tunnel",
-		dialOpt,
-		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
+		append([]grpc.DialOption{dialOpt, grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg))}, extra...)...,
 	)
 	if err != nil {
 		return nil, mcpCloudDevice{}, commandTarget{}, fmt.Errorf("creating tunnelled gRPC connection: %w", err)
@@ -666,7 +726,12 @@ func connectPinnedMCPCloudAgent(ctx context.Context, auth *config.AuthConfig, de
 		return device.openTunnel(ctx, brokerConn, auth, uint32(port))
 	}
 	agentConn.Reconnect = func(ctx context.Context) (*grpcclient.AgentConnection, error) {
-		next, _, _, err := connectPinnedMCPCloudAgent(ctx, auth, device, brokerURL)
+		// Rebuild mTLS with the login on disk, not the captured one.
+		current, err := mcpCurrentAuth(auth)
+		if err != nil {
+			return nil, err
+		}
+		next, _, _, err := connectPinnedMCPCloudAgent(ctx, current, device, brokerURL)
 		return next, err
 	}
 	if brokerConn != nil {
@@ -853,6 +918,7 @@ func mcpDialCloudGRPC(auth *config.AuthConfig) (*grpc.ClientConn, error) {
 	dialOptions := []grpc.DialOption{grpc.WithTransportCredentials(creds)}
 	// Per-RPC DPoP proof for a cnf-bound token; nil for unbound sessions.
 	dialOptions = append(dialOptions, cloudrequest.DPoPDialOptions(auth, cloudTokenProvider(auth))...)
+	dialOptions = append(dialOptions, cloudrequest.CorrelationIDDialOptions()...)
 	conn, err := grpc.NewClient(auth.CloudGRPC, dialOptions...)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to cloud: %w", err)

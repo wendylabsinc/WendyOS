@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -33,13 +35,19 @@ import (
 // Agent owns the authenticated Cloud control connection and an identity-free
 // broker presence stream. Credentials are reloaded on each lease request.
 type Agent struct {
-	dialCloud           func(string, string, string, []byte) (*grpc.ClientConn, error)
-	Endpoint            string
-	Verifier            *Verifier
-	StateDir            string
-	Credentials         func() (string, string, []byte)
-	Logger              *zap.Logger
-	MTLSPort            int
+	dialCloud    func(string, string, string, []byte) (*grpc.ClientConn, error)
+	Endpoint     string
+	Verifier     *Verifier
+	StateDir     string
+	Credentials  func() (string, string, []byte)
+	Logger       *zap.Logger
+	MTLSPort     int
+	OnRegistered func() // the device is reachable through the relay again
+	OnLost       func() // the relay stayed down after a registration; the device is not reachable
+	// ApplicationDial reaches only the dedicated end-to-end authenticated app
+	// admission protocol. An absent callback refuses ApplicationService; it
+	// must never fall through to an administrative or arbitrary local socket.
+	ApplicationDial     func(context.Context) (net.Conn, error)
 	signing, encryption *ecdsa.PrivateKey
 	lease               *pb.IssuePresenceLeaseResponse
 	leaseClaims         claims
@@ -51,33 +59,69 @@ type Agent struct {
 	// reconnecting.
 	leases              map[string]claims
 	slots               chan struct{}
+	sshReserve          chan struct{}
+	agentReserve        chan struct{}
 	sourceAddresses     func() ([]net.Addr, error)
 	sourceCheckInterval time.Duration
 	preferredSource     func(*net.TCPAddr) (net.IP, error)
 	pathReachable       func(context.Context, string) bool
 	presenceMaxAge      time.Duration
+	// lostAfter is how long a registered relay must stay down before OnLost.
+	lostAfter    time.Duration
+	registeredAt time.Time
+	// ForwardTLS is the endpoint mTLS config of multiplexed forwards
+	// (TCPMuxFeature). Nil serves every TCP session as one raw connection.
+	ForwardTLS func() (*tls.Config, error)
 }
 
 var errPresenceRefresh = errors.New("refreshing Cloud presence before transport timeout")
 
+// lostAfterDefault outlasts a broker deploy and the reconnect backoff, so only
+// a real outage takes the cloud mark back.
+const lostAfterDefault = 2 * time.Minute
+
+// lostConnection: a session ended in a way that leaves the device unreachable
+// until it registers again. A planned rotation reconnects at once.
+func lostConnection(err error) bool {
+	return !errors.Is(err, errPresenceRefresh) && !errors.Is(err, errPresencePathMoved) && !errors.Is(err, errPresenceSourceRemoved)
+}
+
 func (a *Agent) Run(ctx context.Context) {
 	backoff := time.Second
+	lostAfter := a.lostAfter
+	if lostAfter <= 0 {
+		lostAfter = lostAfterDefault
+	}
+	var downSince time.Time // a registered session ended and none came back yet
 	for ctx.Err() == nil {
 		started := time.Now()
 		err := a.runOnce(ctx)
 		if ctx.Err() != nil {
 			return
 		}
-		if errors.Is(err, errPresenceRefresh) || errors.Is(err, errPresencePathMoved) || errors.Is(err, errPresenceSourceRemoved) {
+		wasUp := a.registeredAt.After(started)
+		if !lostConnection(err) {
+			if wasUp {
+				downSince = time.Time{}
+			}
 			a.Logger.Info("reconnecting cloud presence", zap.Error(err))
 			backoff = time.Second
 			continue
+		}
+		if wasUp {
+			downSince = time.Now()
 		}
 		if time.Since(started) > time.Minute {
 			backoff = time.Second
 		}
 		if err != nil {
 			a.Logger.Warn("cloud relay connection failed, reconnecting", zap.Error(err), zap.Duration("backoff", backoff))
+		}
+		if !downSince.IsZero() && time.Since(downSince) >= lostAfter {
+			downSince = time.Time{}
+			if a.OnLost != nil {
+				a.OnLost()
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -116,9 +160,16 @@ func writeState(path string, data []byte) error {
 	defer dir.Close()
 	return dir.Sync()
 }
+
+const sharedRelayLimit, operatorRelayReserve = 64, 4
+
 func (a *Agent) keys() error {
 	if a.slots == nil {
-		a.slots = make(chan struct{}, 64)
+		a.slots = make(chan struct{}, sharedRelayLimit)
+	}
+	if a.sshReserve == nil {
+		a.sshReserve = make(chan struct{}, operatorRelayReserve)
+		a.agentReserve = make(chan struct{}, operatorRelayReserve)
 	}
 	if a.signing != nil {
 		return nil
@@ -404,6 +455,10 @@ func (a *Agent) runOnce(parent context.Context) error {
 		return fmt.Errorf("invalid presence acceptance")
 	}
 	a.Logger.Info("registered presence with cloud relay", zap.String("endpoint", lease.Broker.Endpoint))
+	a.registeredAt = time.Now()
+	if a.OnRegistered != nil {
+		a.OnRegistered()
+	}
 	// Cloud Run closes even active streaming requests at one hour. Rotate
 	// presence deliberately before that deadline, keeping its lease and the
 	// independently owned data sessions rather than treating it as a failure.
@@ -677,9 +732,8 @@ func (a *Agent) runOnce(parent context.Context) error {
 					return fmt.Errorf("unknown relay offer acknowledgement")
 				}
 				if !s.started {
-					select {
-					case a.slots <- struct{}{}:
-					default:
+					slot := a.takeSessionSlot(string(s.d.ServiceDescriptor))
+					if slot == nil {
 						// Only this session waits out its grant; presence and
 						// the sessions already running are unaffected.
 						a.Logger.Warn("refused cloud relay session", zap.String("offer_id", s.o.OfferId), zap.String("reason", "too many active relay sessions"))
@@ -688,7 +742,7 @@ func (a *Agent) runOnce(parent context.Context) error {
 					s.started = true
 					broker := lease.Broker
 					go func() {
-						defer func() { <-a.slots }()
+						defer func() { <-slot }()
 						// Sessions belong to the agent, so replacing its presence
 						// connection must not cancel their independent relay streams.
 						if e := a.serve(parent, broker, s.o, s.c, s.d); e != nil && parent.Err() == nil {
@@ -705,10 +759,36 @@ func (a *Agent) runOnce(parent context.Context) error {
 
 // offerState is an offer the agent retained and acknowledged.
 type offerState struct {
-	o       *pb.SessionOffer
-	c       claims
-	d       *pb.DialInstruction
-	started bool
+	o        *pb.SessionOffer
+	c        claims
+	d        *pb.DialInstruction
+	started  bool
+	reserved bool
+}
+
+func operatorReserveService(service string) bool {
+	return service == "ssh" || service == "wendy-agent"
+}
+
+func (a *Agent) takeSessionSlot(service string) chan struct{} {
+	select {
+	case a.slots <- struct{}{}:
+		return a.slots
+	default:
+	}
+	var reserve chan struct{}
+	switch service {
+	case "ssh":
+		reserve = a.sshReserve
+	case "wendy-agent":
+		reserve = a.agentReserve
+	}
+	select {
+	case reserve <- struct{}{}:
+		return reserve
+	default:
+		return nil
+	}
 }
 
 var errUnknownPresenceLease = errors.New("relay offer presence lease is not yet known")
@@ -717,7 +797,7 @@ var errUnknownPresenceLease = errors.New("relay offer presence lease is not yet 
 // checks its dial instruction, and retains it durably, as tunnel/v2 requires
 // before an acknowledgement. An error refuses this offer only.
 func (a *Agent) admitOffer(ctx context.Context, o *pb.SessionOffer, lease claims, leases map[string]claims, pending map[string]*offerState, now time.Time) (*offerState, error) {
-	if len(pending) >= 64 {
+	if len(pending) >= sharedRelayLimit+2*operatorRelayReserve {
 		return nil, status.Error(codes.ResourceExhausted, "too many relay offers")
 	}
 	g, err := a.Verifier.verify(ctx, o.SessionGrantJws, grantType, lease.Aud, now)
@@ -746,10 +826,21 @@ func (a *Agent) admitOffer(ctx context.Context, o *pb.SessionOffer, lease claims
 	if err != nil {
 		return nil, err
 	}
+	shared, reserved := 0, 0
+	service := string(d.ServiceDescriptor)
 	for _, prior := range pending {
 		if prior.c.Session == g.Session {
 			return nil, fmt.Errorf("duplicate relay session offer")
 		}
+		if !prior.reserved {
+			shared++
+		} else if string(prior.d.ServiceDescriptor) == service {
+			reserved++
+		}
+	}
+	useReserve := shared >= sharedRelayLimit
+	if useReserve && (!operatorReserveService(service) || reserved >= operatorRelayReserve) {
+		return nil, status.Error(codes.ResourceExhausted, "too many relay offers")
 	}
 	raw, err := proto.Marshal(o)
 	if err != nil {
@@ -768,7 +859,7 @@ func (a *Agent) admitOffer(ctx context.Context, o *pb.SessionOffer, lease claims
 	if err = writeState(path, raw); err != nil {
 		return nil, err
 	}
-	return &offerState{o: o, c: g, d: d}, nil
+	return &offerState{o: o, c: g, d: d, reserved: useReserve}, nil
 }
 
 func (a *Agent) serve(ctx context.Context, broker *pb.BrokerInstance, o *pb.SessionOffer, c claims, d *pb.DialInstruction) error {
@@ -780,17 +871,30 @@ func (a *Agent) serve(ctx context.Context, broker *pb.BrokerInstance, o *pb.Sess
 	if d.Transport == pb.DialTransport_DIAL_TRANSPORT_DATAGRAM {
 		return serveDatagrams(session, d)
 	}
-	port := int(d.Port)
-	if string(d.ServiceDescriptor) == "wendy-agent" && a.MTLSPort > 0 {
-		port = a.MTLSPort
+	// The caller's first frame tells a multiplexed forward from one raw
+	// connection, so a mux-capable agent reads it before dialing the port.
+	first := make(chan relayFrame, 1)
+	go func() { b, half, e := session.Recv(); first <- relayFrame{b, half, e} }()
+	service := string(d.ServiceDescriptor)
+	muxCapable := a.ForwardTLS != nil && service != ApplicationService && !a.isAgentSession(service, int(d.Port))
+	if muxCapable {
+		select {
+		case f := <-first:
+			if f.err == nil && bytes.Equal(f.data, muxPreamble) {
+				return a.serveMux(session, c, d)
+			}
+			first <- f
+		case <-time.After(muxWait):
+		case <-session.ctx.Done():
+			return session.ctx.Err()
+		}
 	}
-	dialer := net.Dialer{Timeout: 5 * time.Second}
-	local, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(d.Host, strconv.Itoa(port)))
+	local, err := a.dialInstruction(ctx, d)
 	if err != nil {
 		return err
 	}
 	defer local.Close()
-	done := make(chan error, 1)
+	done := make(chan error, 2)
 	go func() {
 		buf := make([]byte, 65536)
 		for {
@@ -803,53 +907,86 @@ func (a *Agent) serve(ctx context.Context, broker *pb.BrokerInstance, o *pb.Sess
 			}
 			if e != nil {
 				if e == io.EOF {
-					e = session.Send(nil, true)
+					if e = session.Send(nil, true); e == nil {
+						// The caller closes the join after receiving the response.
+						// Closing here could discard frames still queued at the broker.
+						return
+					}
 				}
 				done <- e
 				return
 			}
 		}
 	}()
-	incoming := make(chan error, 1)
 	go func() {
-		for {
-			b, half, e := session.Recv()
+		f := <-first
+		// A preamble after muxWait is a mux caller this session no longer
+		// serves; end it rather than send the caller's handshake to the port.
+		if muxCapable && f.err == nil && bytes.Equal(f.data, muxPreamble) {
+			done <- fmt.Errorf("multiplexed forward started after %s", muxWait)
+			return
+		}
+		if muxCapable && f.err == nil && bytes.Equal(f.data, rawPreamble) {
+			f.data, f.half, f.err = session.Recv()
+		}
+		for b, half, e := f.data, f.half, f.err; ; b, half, e = session.Recv() {
 			if e != nil {
-				incoming <- e
+				if e == io.EOF {
+					e = nil
+				}
+				done <- e
 				return
 			}
 			if half {
 				if tcp, ok := local.(*net.TCPConn); ok {
-					_ = tcp.CloseWrite()
+					if e = tcp.CloseWrite(); e != nil {
+						done <- e
+						return
+					}
 				}
-				incoming <- nil
-				return
+				// Keep watching the join so a caller disconnect still closes
+				// the local socket if the service never ends its response.
+				continue
 			}
 			if _, e = local.Write(b); e != nil {
-				incoming <- e
+				done <- e
 				return
 			}
 		}
 	}()
-	// Both half-closes finish independently. Errors or cancellation close the
-	// connection and unblock both pumps.
-	for i := 0; i < 2; i++ {
-		select {
-		case e := <-done:
-			if e != nil {
-				return e
-			}
-			done = nil
-		case e := <-incoming:
-			if e != nil {
-				return e
-			}
-			incoming = nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	select {
+	case e := <-done:
+		return e
+	case <-session.ctx.Done():
+		return session.ctx.Err()
 	}
-	return nil
+}
+
+func (a *Agent) dialInstruction(ctx context.Context, instruction *pb.DialInstruction) (net.Conn, error) {
+	// The sealed descriptor selects the TCP port or UDP destination rule.
+	// validateService requires the exact loopback host for every TCP service.
+	// The wendy-app descriptor uses the in-memory listener after validation.
+	if err := validateService(instruction); err != nil {
+		return nil, err
+	}
+	if string(instruction.ServiceDescriptor) == ApplicationService {
+		if a.ApplicationDial == nil {
+			return nil, fmt.Errorf("application relay admission is unavailable")
+		}
+		return a.ApplicationDial(ctx)
+	}
+	port := int(instruction.Port)
+	agentSession := a.isAgentSession(string(instruction.ServiceDescriptor), port)
+	if agentSession {
+		port = a.MTLSPort
+	}
+	return dialLocalService(ctx, instruction.Host, strconv.Itoa(port), agentSession)
+}
+
+type relayFrame struct {
+	data []byte
+	half bool
+	err  error
 }
 
 // Admission lasts at most 60 seconds. Files older than the maximum relay
@@ -868,4 +1005,29 @@ func (a *Agent) expireSavedOffers() {
 			_ = os.Remove(filepath.Join(a.StateDir, entry.Name()))
 		}
 	}
+}
+
+// isAgentSession covers an app tunnel aimed at the agent's own port too, so
+// no relay session reaches the agent looking like an on-device caller.
+func (a *Agent) isAgentSession(descriptor string, port int) bool {
+	return a.MTLSPort > 0 && (descriptor == "wendy-agent" || port == a.MTLSPort)
+}
+
+// RelaySourceIP is the loopback address relay sessions to the agent come
+// from, so the agent can tell a cloud session from other loopback callers.
+var RelaySourceIP = net.IPv4(127, 0, 0, 2)
+
+// dialLocalService dials the agent's own sessions from RelaySourceIP so it can
+// tell them apart; app tunnels dial plainly, as their NAT rules match 127.0.0.1.
+func dialLocalService(ctx context.Context, host, port string, agentSession bool) (net.Conn, error) {
+	addr := net.JoinHostPort(host, port)
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	if ip := net.ParseIP(host); agentSession && runtime.GOOS == "linux" && ip != nil && ip.To4() != nil && ip.IsLoopback() {
+		tagged := dialer
+		tagged.LocalAddr = &net.TCPAddr{IP: RelaySourceIP}
+		if c, err := tagged.DialContext(ctx, "tcp", addr); err == nil {
+			return c, nil
+		}
+	}
+	return dialer.DialContext(ctx, "tcp", addr)
 }

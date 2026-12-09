@@ -3,6 +3,8 @@ package commands
 import (
 	"context"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -153,7 +155,12 @@ var (
 func discoverLocalTargets(ctx context.Context, opts discovery.DiscoveryOptions) (*models.DevicesCollection, error) {
 	var vms []models.LANDevice
 	var mesh sessionbroker.OperatorDirectory
+	var liteUSB []models.ExternalDevice
 	var wg sync.WaitGroup
+	if slices.Contains(opts.Types, models.InterfaceUSB) && !shouldIncludeExternal(opts) {
+		wg.Add(1)
+		go func() { defer wg.Done(); liteUSB = providers.DiscoverLiteUSB(ctx, discovery.NewSerialDiscovery()) }()
+	}
 	if includeMeshDiscovery(opts) {
 		wg.Add(1)
 		go func() { defer wg.Done(); mesh = readMeshDiscovery(ctx) }()
@@ -172,6 +179,7 @@ func discoverLocalTargets(ctx context.Context, opts discovery.DiscoveryOptions) 
 	if collection == nil {
 		collection = &models.DevicesCollection{}
 	}
+	collection.ExternalDevices = append(collection.ExternalDevices, liteUSB...)
 	// Merged in even when LAN discovery failed, so the rows are there for a
 	// caller that renders a partial result. Both of today's callers surface
 	// the error instead, which is why the error is still returned.
@@ -195,7 +203,7 @@ func attachSimulators(collection *models.DevicesCollection, vms []models.LANDevi
 }
 
 // isSimulatorBoard reports whether a device type names one of the Builder's
-// VM boards (vmDeviceKey and its x86 sibling). A positive signal: no physical
+// VM boards (vm-arm64 and vm-x86-64). A positive signal: no physical
 // board id starts this way, so a real device can never be filed as a VM.
 func isSimulatorBoard(deviceType string) bool {
 	return strings.HasPrefix(deviceType, "vm-")
@@ -289,7 +297,7 @@ func (f *simulatorFilter) Changed() <-chan struct{} { return f.changed }
 // re-check what it has listed. Bounded by the boot budget: a VM that never
 // answers is one that never announced itself either.
 func (f *simulatorFilter) learn(ctx context.Context, name string, port int) {
-	deadline := time.Now().Add(simulatorBootTimeout())
+	deadline := time.Now().Add(simulatorBootTimeout(name))
 	for {
 		if hostname := askVMHostname(ctx, name, port); hostname != "" {
 			// Best-effort: a store that cannot be written costs the next

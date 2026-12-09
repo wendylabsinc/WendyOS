@@ -86,6 +86,7 @@ func executeInvocation(ctx context.Context, root *cobra.Command, args []string) 
 	if args == nil {
 		args = []string{} // Cobra treats nil as a request to read os.Args.
 	}
+	args = normalizeLeadingConfirmationFlag(args)
 	root.SetContext(ctx)
 	root.SetArgs(args)
 	var target *cobra.Command
@@ -307,7 +308,8 @@ func formatError(err error) error {
 
 func formatErrorParts(err error) formattedError {
 	msg := err.Error()
-	if !strings.Contains(msg, "rpc error: code = ") {
+	// A verdict can quote a gRPC error about the new agent, not about this connection.
+	if !strings.Contains(msg, "rpc error: code = ") || strings.HasPrefix(msg, commands.AgentVerdictPrefix) {
 		return formattedError{text: msg}
 	}
 

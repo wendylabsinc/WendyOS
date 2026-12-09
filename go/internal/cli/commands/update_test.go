@@ -65,13 +65,26 @@ func TestCLIUpdateCheckUsesFreshCacheAndThrottles(t *testing.T) {
 	}
 }
 
+func TestMissingNightlyNeverFallsBackToStable(t *testing.T) {
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	for _, nightly := range []string{"", "2026.12.01-120000-dev", "invalid"} {
+		http.DefaultTransport = cliUpdateTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"latest":"2026.12.01-120000","latest_nightly":"` + nightly + `"}`))}, nil
+		})
+		if tag, err := checkLatestReleaseContext(context.Background(), "nightly"); err == nil || tag != "" {
+			t.Fatalf("invalid nightly %q returned %q, %v", nightly, tag, err)
+		}
+	}
+}
+
 func TestCLIUpdateCheckCancellationLeavesCacheUntouched(t *testing.T) {
 	enableCLIUpdateChecks(t)
 	oldVersion := version.Version
 	version.Version = "2026.09.29-120000"
 	t.Cleanup(func() { version.Version = oldVersion })
 	t.Setenv("SUDO_UID", "")
-	setTempConfig(t, &config.Config{AvailableCLIUpdate: "2026.09.30-120000"})
+	setTempConfig(t, &config.Config{CLIUpdateCache: config.CLIUpdateCache{AvailableCLIUpdate: "2026.09.30-120000"}})
 	previous := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = previous })
 	started := make(chan struct{})
@@ -126,11 +139,10 @@ func TestDueCLIUpdateCheckSkipsDevBuilds(t *testing.T) {
 }
 
 // The background update check used to save the config root loaded at startup,
-// seconds later — reverting a default device, pin or login the command itself
-// had just saved. It must change only its own two fields on the current config.
+// seconds later — reverting a pin or login the command itself had just saved. It must change only its own two fields on the current config.
 func TestPersistCLIUpdateCheckResultKeepsNewerConfig(t *testing.T) {
 	setTempConfig(t, &config.Config{})
-	if err := config.Save(&config.Config{DefaultDevice: "saved-by-the-command.local"}); err != nil {
+	if err := config.Save(&config.Config{DefaultBuildHost: "saved-by-the-command.local"}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
@@ -141,8 +153,8 @@ func TestPersistCLIUpdateCheckResultKeepsNewerConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.DefaultDevice != "saved-by-the-command.local" {
-		t.Fatalf("the update check reverted DefaultDevice to %q", cfg.DefaultDevice)
+	if cfg.DefaultBuildHost != "saved-by-the-command.local" {
+		t.Fatalf("the update check reverted DefaultBuildHost to %q", cfg.DefaultBuildHost)
 	}
 	if cfg.LastCLIUpdateCheck != "" || cfg.LastCLIUpdateAttempt != "2026-09-28T12:00:00Z" {
 		t.Fatalf("failed check incorrectly recorded success: %+v", cfg)
@@ -188,7 +200,7 @@ func TestCLIUpdateFailureRetriesSoonerAndKeepsLastSuccess(t *testing.T) {
 	version.Version = "2026.09.29-120000"
 	t.Cleanup(func() { version.Version = old })
 	now := time.Now().UTC()
-	cfg := &config.Config{LastCLIUpdateCheck: now.Add(-25 * time.Hour).Format(time.RFC3339), LatestCLIRelease: "2026.09.30-120000"}
+	cfg := &config.Config{CLIUpdateCache: config.CLIUpdateCache{LastCLIUpdateCheck: now.Add(-25 * time.Hour).Format(time.RFC3339), LatestCLIRelease: "2026.09.30-120000"}}
 	setTempConfig(t, cfg)
 	if err := persistCLIUpdateCheckResult(now.Add(-61*time.Minute), "", errors.New("offline")); err != nil {
 		t.Fatal(err)
@@ -210,7 +222,7 @@ func TestCLIUpdateCurrentVersionKeepsLatestForOlderMCP(t *testing.T) {
 	old := version.Version
 	version.Version = "2026.10.05-134249"
 	t.Cleanup(func() { version.Version = old })
-	setTempConfig(t, &config.Config{AvailableCLIUpdate: version.Version})
+	setTempConfig(t, &config.Config{CLIUpdateCache: config.CLIUpdateCache{AvailableCLIUpdate: version.Version}})
 	if err := persistCLIUpdateCheckResult(time.Now(), version.Version, nil); err != nil {
 		t.Fatal(err)
 	}

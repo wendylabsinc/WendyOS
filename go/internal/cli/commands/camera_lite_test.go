@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
@@ -138,6 +139,10 @@ func TestLiteCameraViewAndWatch(t *testing.T) {
 	for _, name := range []string{"view", "watch"} {
 		t.Run(name, func(t *testing.T) {
 			c := fakeLiteCamera()
+			vga := liteVideoChannel(0, sensorlinkpb.VideoFormat_MJPEG)
+			full := c.manifest.Sensors[1].GetVideo()
+			full.Width, full.Height = 2048, 1536
+			c.manifest.Sensors = append(c.manifest.Sensors, vga)
 			stubLiteCameraTarget(t, c)
 			// Data arrives before the subscribe reply, including another channel.
 			c.onSubscribe = func() {
@@ -201,6 +206,13 @@ func TestLiteCameraList(t *testing.T) {
 }
 
 func TestLiteCameraSelection(t *testing.T) {
+	vga := liteVideoChannel(0, sensorlinkpb.VideoFormat_MJPEG)
+	full := liteVideoChannel(8, sensorlinkpb.VideoFormat_MJPEG)
+	full.GetVideo().Width, full.GetVideo().Height = 2048, 1536
+	secondInput := liteVideoChannel(9, sensorlinkpb.VideoFormat_MJPEG)
+	secondInput.InputId = 2
+	unsupported := liteVideoChannel(10, sensorlinkpb.VideoFormat_CODEC_UNSPECIFIED)
+	unsupported.GetVideo().Width, unsupported.GetVideo().Height = 2592, 1944
 	for _, tc := range []struct {
 		name     string
 		channels []*sensorlinkpb.SensorDescriptor
@@ -210,8 +222,12 @@ func TestLiteCameraSelection(t *testing.T) {
 	}{
 		{name: "empty", err: "no cameras"},
 		{name: "automatic", channels: []*sensorlinkpb.SensorDescriptor{liteVideoChannel(8, sensorlinkpb.VideoFormat_H264)}, want: 8},
-		{name: "explicit zero", channels: []*sensorlinkpb.SensorDescriptor{liteVideoChannel(0, sensorlinkpb.VideoFormat_MJPEG), liteVideoChannel(8, sensorlinkpb.VideoFormat_H264)}, opts: liteCameraOptions{idSet: true}, want: 0},
-		{name: "ambiguous", channels: []*sensorlinkpb.SensorDescriptor{liteVideoChannel(0, sensorlinkpb.VideoFormat_MJPEG), liteVideoChannel(8, sensorlinkpb.VideoFormat_H264)}, err: "multiple cameras"},
+		{name: "highest resolution", channels: []*sensorlinkpb.SensorDescriptor{vga, full}, want: 8},
+		{name: "highest independent of order and unsupported codec", channels: []*sensorlinkpb.SensorDescriptor{unsupported, full, vga}, want: 8},
+		{name: "tie prefers lower channel ID", channels: []*sensorlinkpb.SensorDescriptor{liteVideoChannel(4, sensorlinkpb.VideoFormat_MJPEG), vga}, want: 0},
+		{name: "explicit zero", channels: []*sensorlinkpb.SensorDescriptor{vga, full}, opts: liteCameraOptions{idSet: true}, want: 0},
+		{name: "explicit size", channels: []*sensorlinkpb.SensorDescriptor{full, vga}, opts: liteCameraOptions{width: 640, height: 480}, want: 0},
+		{name: "ambiguous physical inputs", channels: []*sensorlinkpb.SensorDescriptor{vga, full, secondInput}, err: "multiple cameras"},
 		{name: "unknown ID", channels: []*sensorlinkpb.SensorDescriptor{liteVideoChannel(8, sensorlinkpb.VideoFormat_H264)}, opts: liteCameraOptions{idSet: true, id: 1}, err: "no SensorLink video channel matches"},
 		{name: "matching format", channels: []*sensorlinkpb.SensorDescriptor{liteVideoChannel(8, sensorlinkpb.VideoFormat_H264)}, opts: liteCameraOptions{width: 640, height: 480, fps: 15}, want: 8},
 		{name: "unsupported width", channels: []*sensorlinkpb.SensorDescriptor{liteVideoChannel(8, sensorlinkpb.VideoFormat_H264)}, opts: liteCameraOptions{width: 1280}, err: "no SensorLink video channel matches"},
@@ -417,6 +433,73 @@ func TestLiteCameraCancelBeforeFirstFrame(t *testing.T) {
 	default:
 		t.Fatal("connection leaked")
 	}
+}
+
+// Serial shutdown can stall in a write or Drain even after cancellation.
+// Keep these operations blocked until the command has returned, so a fake
+// that closes immediately cannot hide a Ctrl+C regression.
+func TestLiteCameraCancelWithStalledCleanup(t *testing.T) {
+	for _, operation := range []string{"unsubscribe", "close"} {
+		for _, stdout := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stdout=%t", operation, stdout), func(t *testing.T) {
+				c := fakeLiteCamera()
+				stubLiteCameraTarget(t, c)
+				release := make(chan struct{})
+				defer func() {
+					close(release)
+					select {
+					case <-c.Done():
+					case <-time.After(time.Second):
+						t.Error("connection did not close after releasing stalled cleanup")
+					}
+				}()
+				stalled := &stalledLiteCameraClient{fakeLiteCameraClient: c, operation: operation, release: release}
+				connectLiteCameraFn = func(*SelectedDevice) (liteCameraClient, error) { return stalled, nil }
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				c.onSubscribe = cancel
+				cmd := newCameraViewCmd()
+				cmd.SetOut(io.Discard)
+				cmd.SetErr(io.Discard)
+				args := []string{"--non-interactive"}
+				if stdout {
+					args = append(args, "--stdout")
+				}
+				cmd.SetArgs(args)
+				result := make(chan error, 1)
+				go func() { result <- cmd.ExecuteContext(ctx) }()
+				select {
+				case err := <-result:
+					if err != nil {
+						t.Fatalf("cancelled playback: %v", err)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("camera view did not return after cancellation with stalled " + operation)
+				}
+			})
+		}
+	}
+}
+
+type stalledLiteCameraClient struct {
+	*fakeLiteCameraClient
+	operation string
+	release   <-chan struct{}
+}
+
+func (c *stalledLiteCameraClient) SensorLinkUnsubscribe(ids []uint32, timeout time.Duration) error {
+	if c.operation == "unsubscribe" {
+		<-c.release
+	}
+	return c.fakeLiteCameraClient.SensorLinkUnsubscribe(ids, timeout)
+}
+
+func (c *stalledLiteCameraClient) Close() error {
+	// Keep Done open as a real serial client does until its read loop exits.
+	// That also makes the unsubscribe case deterministic when cancellation
+	// races the deferred stream cleanup.
+	<-c.release
+	return c.fakeLiteCameraClient.Close()
 }
 
 func TestLiteCameraConcurrentDeliveryAndClose(t *testing.T) {

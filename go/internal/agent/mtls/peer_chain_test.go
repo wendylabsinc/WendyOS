@@ -1,11 +1,15 @@
 package mtls
 
 import (
+	"crypto/mldsa"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/pem"
+	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -112,6 +116,58 @@ func TestPeerMLDSAIntermediateChains(t *testing.T) {
 	if err := serverVerify(tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}}); err == nil {
 		t.Fatal("missing issuer accepted")
 	}
+}
+
+// The client-certificate verifiers build paths with a bounded number of
+// signature checks: a chain needing more is a final rejection, and ordinary
+// ML-DSA chains still verify.
+func TestPeerVerifierBoundedSignatureChecks(t *testing.T) {
+	root := testCA(t, "Tenant CA", nil, true)
+	t.Run("limit", func(t *testing.T) {
+		// Each level holds several issuers sharing one subject and key; the top
+		// level's issuer is not presented.
+		parent := testCA(t, "not presented", nil, true)
+		var issuers [][]byte
+		for level := range 5 {
+			key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var issued *testIssuer
+			for range 3 {
+				issued = issueTestCert(t, &x509.Certificate{Subject: pkix.Name{CommonName: fmt.Sprint("level ", level)}, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}, parent, key.PublicKey(), key)
+				issuers = append(issuers, issued.cert.Raw)
+			}
+			parent = issued
+		}
+		chain := slices.Concat(testLeaf(t, parent, true, "", nil)[:1], issuers)
+		meshErr, generalErr := verifyBoth(t, testChainPEM(root), chain)
+		for name, err := range map[string]error{"mesh": meshErr, "general": generalErr} {
+			if !errors.Is(err, certs.ErrSignatureCheckLimit) || certs.IsIssuerPathError(err) {
+				t.Errorf("%s verifier: %v", name, err)
+			}
+		}
+	})
+	// An empty standard pool sends these chains through the shared path
+	// builder even on Go versions that verify ML-DSA natively.
+	verify := func(chain [][]byte, roots ...*x509.Certificate) error {
+		return buildVerifyPeerCertificate(x509.NewCertPool(), roots, nil, time.Time{})(chain, nil)
+	}
+	t.Run("intermediate", func(t *testing.T) {
+		chain := testLeaf(t, testCA(t, "Device Authority", root, true), true, "", nil)
+		if err := verify(chain, root.cert); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("same-subject trust anchors", func(t *testing.T) {
+		rotated := testCA(t, "Tenant CA", nil, true)
+		chain := testLeaf(t, testCA(t, "Device Authority", rotated, true), true, "", nil)
+		for _, roots := range [][]*x509.Certificate{{root.cert, rotated.cert}, {rotated.cert, root.cert}} {
+			if err := verify(chain, roots...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 }
 
 func TestDirectMLDSAChainsEnforcePolicy(t *testing.T) {

@@ -8,6 +8,75 @@ import os
 
 @MainActor
 final class ConcurrencyTests: XCTestCase {
+    func testPairingTabChangeStartsNewScanBeforePreviousScanFinishes() async {
+        let scan = PairingScan()
+        let liteStarted = AsyncCallback<Void>()
+        let liteResult = AsyncCallback<PairingSnapshot>()
+        let cameraStarted = AsyncCallback<Void>()
+        let cameraResult = AsyncCallback<PairingSnapshot>()
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                await scan.refresh(session: 1) { _, kind in
+                    XCTAssertEqual(kind, .lite)
+                    liteStarted.finish(.success(()))
+                    return try await liteResult.value()
+                }
+            }
+            _ = try? await liteStarted.value()
+            XCTAssertTrue(scan.loading)
+            scan.kind = .camera
+            XCTAssertFalse(scan.loading)
+            group.addTask {
+                await scan.refresh(session: 1) { _, kind in
+                    XCTAssertEqual(kind, .camera)
+                    cameraStarted.finish(.success(()))
+                    return try await cameraResult.value()
+                }
+            }
+            _ = try? await cameraStarted.value()
+            // A cancelled native scan may still finish after the next tab starts.
+            liteResult.finish(.success(PairingSnapshot(devices: [Self.pairingDevice("old sensor")], warning: "old warning")))
+            await group.next()
+            XCTAssertTrue(scan.loading)
+            XCTAssertTrue(scan.devices.isEmpty)
+            XCTAssertEqual(scan.warning, "")
+            cameraResult.finish(.success(PairingSnapshot(devices: [Self.pairingDevice("camera")], warning: "camera warning")))
+            await group.next()
+        }
+        XCTAssertFalse(scan.loading)
+        XCTAssertEqual(scan.devices.map(\.id), ["camera"])
+        XCTAssertEqual(scan.warning, "camera warning")
+    }
+
+    func testPairingLateFailureDoesNotReplaceNewTabResults() async {
+        let scan = PairingScan()
+        let started = AsyncCallback<Void>()
+        let staleResult = AsyncCallback<PairingSnapshot>()
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                await scan.refresh(session: 1) { _, _ in
+                    started.finish(.success(()))
+                    return try await staleResult.value()
+                }
+            }
+            _ = try? await started.value()
+            scan.kind = .camera
+            await scan.refresh(session: 1) { _, _ in
+                PairingSnapshot(devices: [Self.pairingDevice("camera")], warning: "")
+            }
+            staleResult.finish(.failure(WendyError(message: "Old scan timed out")))
+            await group.next()
+        }
+        XCTAssertNil(scan.error)
+        XCTAssertFalse(scan.loading)
+        XCTAssertEqual(scan.devices.map(\.id), ["camera"])
+    }
+
+    private static func pairingDevice(_ id: String) -> PairingDevice {
+        PairingDevice(id: id, name: id, address: "", detail: "", cameraID: 0,
+                      paired: false, connected: false, canPair: true)
+    }
+
     func testSettingsDetailLoadsAfterCancelledMenuReadDrains() async {
         let probe = SettingsNavigationProbe()
         await withTaskGroup(of: Void.self) { group in
@@ -203,4 +272,254 @@ private final class SettingsNavigationProbe {
             detailPublished = true
         }
     }
+}
+
+@MainActor
+extension ConcurrencyTests {
+    func testWiFiLostJoinReplyVerifiesSSIDWithoutRepeatingMutation() async throws {
+        let transport = WiFiTransportFixture(snapshots: [
+            DeviceWiFiSnapshot(connected: true, ssid: "Old"),
+            DeviceWiFiSnapshot(connected: true, ssid: "New")
+        ], loseJoinReply: true)
+        let settings = DeviceWiFiSettings(client: transport)
+        await settings.open(selector: "mesh:test", secure: false)
+        try await settings.join(ssid: "New", password: "password", security: 4, hidden: false)
+        XCTAssertEqual(settings.notice, "Connected to New.")
+        XCTAssertNil(settings.error)
+        let counts = await transport.counts()
+        XCTAssertEqual(counts.joins, 1)
+        XCTAssertEqual(counts.scans, [true, false])
+        await settings.close()
+    }
+
+    func testWiFiUnconfirmedJoinRetainsRequestedSSIDForReadOnlyRetry() async {
+        let transport = WiFiTransportFixture(snapshots: [
+            DeviceWiFiSnapshot(connected: true, ssid: "Old"),
+            DeviceWiFiSnapshot(connected: true, ssid: "Old"),
+            DeviceWiFiSnapshot(connected: true, ssid: "New")
+        ], loseJoinReply: true)
+        let settings = DeviceWiFiSettings(client: transport)
+        await settings.open(selector: "mesh:test", secure: false)
+        do {
+            try await settings.join(ssid: "New", password: "password", security: 4, hidden: false)
+            XCTFail("Unchanged SSID must not report success")
+        } catch { }
+        XCTAssertEqual(settings.requestedSSID, "New")
+        XCTAssertTrue(settings.notice?.contains("Still connected to Old") == true)
+        await settings.refresh(scan: false)
+        XCTAssertEqual(settings.notice, "Connected to New.")
+        let counts = await transport.counts()
+        XCTAssertEqual(counts.joins, 1)
+        await settings.close()
+    }
+
+    func testWiFiSavedNetworkCheckmarkUsesLatestStatus() async throws {
+        let old = DeviceWiFiNetwork(ssid: "Old", security: 4, signal: nil, known: true, connected: true, priority: 0)
+        let new = DeviceWiFiNetwork(ssid: "New", security: 4, signal: nil, known: true, connected: false, priority: 0)
+        let transport = WiFiTransportFixture(snapshots: [
+            DeviceWiFiSnapshot(connected: true, ssid: "Old", known: [old, new]),
+            DeviceWiFiSnapshot(connected: true, ssid: "New")
+        ])
+        let settings = DeviceWiFiSettings(client: transport)
+        await settings.open(selector: "mesh:test", secure: false)
+        try await settings.join(ssid: "New", password: "", security: 4, hidden: false)
+        XCTAssertEqual(settings.networks.filter(\.connected).map(\.ssid), ["New"])
+        await settings.close()
+    }
+
+    func testWiFiJoinWaitsForAVerifiedStatus() async throws {
+        let transport = WiFiTransportFixture(snapshots: [
+            DeviceWiFiSnapshot(connected: true, ssid: "Old"),
+            DeviceWiFiSnapshot(connected: true, ssid: "Old"),
+            DeviceWiFiSnapshot(connected: true, ssid: "New")
+        ], failReadAt: 2)
+        let settings = DeviceWiFiSettings(client: transport)
+        await settings.open(selector: "mesh:test", secure: false)
+        await settings.refresh(scan: true)
+        XCTAssertFalse(settings.statusVerified)
+        do {
+            try await settings.join(ssid: "New", password: "password", security: 4, hidden: false)
+            XCTFail("A change must wait for a status read that succeeded")
+        } catch { }
+        var counts = await transport.counts()
+        XCTAssertEqual(counts.joins, 0)
+        XCTAssertNil(settings.requestedSSID)
+        XCTAssertNil(settings.notice)
+        await settings.refresh(scan: true)
+        XCTAssertTrue(settings.statusVerified)
+        try await settings.join(ssid: "New", password: "password", security: 4, hidden: false)
+        counts = await transport.counts()
+        XCTAssertEqual(counts.joins, 1)
+        XCTAssertEqual(settings.notice, "Connected to New.")
+        await settings.close()
+    }
+
+    func testWiFiRejectedJoinIsNotConfirmedByAStatusThatAlreadyMatched() async {
+        let rejection = "The network did not accept the password."
+        let transport = WiFiTransportFixture(snapshots: [
+            DeviceWiFiSnapshot(connected: true, ssid: "Home"),
+            DeviceWiFiSnapshot(connected: true, ssid: "Home")
+        ], joinFailure: DeviceWiFiJoinFailure(stage: .rejected, underlying: WendyError(message: rejection)))
+        let settings = DeviceWiFiSettings(client: transport)
+        await settings.open(selector: "mesh:test", secure: false)
+        do {
+            try await settings.join(ssid: "Home", password: "mistyped", security: 4, hidden: false)
+            XCTFail("A join the device rejected must not report success")
+        } catch { XCTAssertEqual(error.localizedDescription, rejection) }
+        XCTAssertEqual(settings.error, rejection)
+        XCTAssertNil(settings.notice)
+        XCTAssertTrue(settings.statusVerified)
+        let counts = await transport.counts()
+        XCTAssertEqual(counts.scans, [true, false])
+        await settings.close()
+    }
+
+    func testWiFiUnsentJoinLeavesStatusAndRequestAsTheyWere() async {
+        let transport = WiFiTransportFixture(snapshots: [
+            DeviceWiFiSnapshot(connected: true, ssid: "Old")
+        ], joinFailure: DeviceWiFiJoinFailure(stage: .notSent, underlying: WendyError(message: "Enter the password.")))
+        let settings = DeviceWiFiSettings(client: transport)
+        await settings.open(selector: "mesh:test", secure: false)
+        do {
+            try await settings.join(ssid: "New", password: "", security: 4, hidden: false)
+            XCTFail("A join that was not sent must not report success")
+        } catch { }
+        XCTAssertEqual(settings.error, "Enter the password.")
+        XCTAssertNil(settings.requestedSSID)
+        XCTAssertTrue(settings.statusVerified)
+        let counts = await transport.counts()
+        XCTAssertEqual(counts.scans, [true])
+        await settings.close()
+    }
+
+    func testWiFiRefreshOnlyChecksStatusWhileAChangeIsInDoubt() async {
+        let transport = WiFiTransportFixture(snapshots: [
+            DeviceWiFiSnapshot(connected: true, ssid: "Old"),
+            DeviceWiFiSnapshot(),
+            DeviceWiFiSnapshot(connected: true, ssid: "New")
+        ], loseJoinReply: true)
+        let settings = DeviceWiFiSettings(client: transport)
+        await settings.open(selector: "mesh:test", secure: false)
+        XCTAssertFalse(settings.awaitingConfirmation)
+        _ = try? await settings.join(ssid: "New", password: "password", security: 4, hidden: false)
+        XCTAssertTrue(settings.awaitingConfirmation)
+        await settings.refresh(scan: false)
+        XCTAssertEqual(settings.notice, "Connected to New.")
+        XCTAssertFalse(settings.awaitingConfirmation)
+        await settings.close()
+    }
+
+    func testWiFiRefreshRescansAfterAJoinTheDeviceDidNotMake() async {
+        // The reply was lost and the device still reports its old network.
+        var transport = WiFiTransportFixture(snapshots: [
+            DeviceWiFiSnapshot(connected: true, ssid: "Old"),
+            DeviceWiFiSnapshot(connected: true, ssid: "Old")
+        ], loseJoinReply: true)
+        var settings = DeviceWiFiSettings(client: transport)
+        await settings.open(selector: "mesh:test", secure: false)
+        _ = try? await settings.join(ssid: "New", password: "password", security: 4, hidden: false)
+        XCTAssertTrue(settings.notice?.contains("Still connected to Old") == true)
+        XCTAssertFalse(settings.awaitingConfirmation)
+        await settings.close()
+        // A device without Wi-Fi answered that it did not join.
+        transport = WiFiTransportFixture(snapshots: [DeviceWiFiSnapshot(), DeviceWiFiSnapshot()],
+            joinFailure: DeviceWiFiJoinFailure(stage: .rejected, underlying: WendyError(message: "Rejected.")))
+        settings = DeviceWiFiSettings(client: transport)
+        await settings.open(selector: "mesh:test", secure: false)
+        _ = try? await settings.join(ssid: "New", password: "mistyped", security: 4, hidden: false)
+        XCTAssertEqual(settings.error, "Rejected.")
+        XCTAssertFalse(settings.awaitingConfirmation)
+        await settings.close()
+    }
+
+    func testWiFiUnverifiedStatusMarksNoNetworkConnected() async {
+        let old = DeviceWiFiNetwork(ssid: "Old", security: 4, signal: nil, known: true, connected: true, priority: 0)
+        let transport = WiFiTransportFixture(snapshots: [
+            DeviceWiFiSnapshot(connected: true, ssid: "Old", networks: [old], known: [old])
+        ], loseJoinReply: true, failReadAt: 2)
+        let settings = DeviceWiFiSettings(client: transport)
+        await settings.open(selector: "mesh:test", secure: false)
+        XCTAssertEqual(settings.networks.filter(\.connected).map(\.ssid), ["Old"])
+        do {
+            try await settings.join(ssid: "New", password: "password", security: 4, hidden: false)
+            XCTFail("A join that could not be read back must not report success")
+        } catch { }
+        XCTAssertEqual(settings.networks.map(\.ssid), ["Old"])
+        XCTAssertTrue(settings.networks.filter(\.connected).isEmpty)
+        await settings.close()
+    }
+
+    func testWiFiFailedRefreshDoesNotKeepReportingVerifiedConnection() async throws {
+        let transport = WiFiTransportFixture(snapshots: [
+            DeviceWiFiSnapshot(connected: true, ssid: "Old"),
+            DeviceWiFiSnapshot(connected: true, ssid: "New")
+        ], failReadAt: 3)
+        let settings = DeviceWiFiSettings(client: transport)
+        await settings.open(selector: "mesh:test", secure: false)
+        try await settings.join(ssid: "New", password: "password", security: 4, hidden: false)
+        XCTAssertEqual(settings.notice, "Connected to New.")
+        await settings.refresh(scan: false)
+        XCTAssertNotEqual(settings.notice, "Connected to New.")
+        XCTAssertNotNil(settings.error)
+        await settings.close()
+    }
+
+    func testWiFiClosedSheetRejectsLateReadAndFurtherMutations() async {
+        let started = AsyncCallback<Void>()
+        let response = AsyncCallback<DeviceWiFiSnapshot>()
+        let transport = WiFiTransportFixture(snapshots: [], readStarted: started, delayedRead: response)
+        let settings = DeviceWiFiSettings(client: transport)
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await settings.open(selector: "mesh:test", secure: false) }
+            _ = try? await started.value()
+            settings.cancel()
+            await settings.close()
+            response.finish(.success(DeviceWiFiSnapshot(connected: true, ssid: "Late")))
+            await group.waitForAll()
+        }
+        XCTAssertFalse(settings.isOpen)
+        XCTAssertNil(settings.snapshot)
+        do {
+            try await settings.join(ssid: "Other", password: "password", security: 4, hidden: false)
+            XCTFail("Closed settings must not mutate the device")
+        } catch { }
+        let counts = await transport.counts()
+        XCTAssertEqual(counts.joins, 0)
+        XCTAssertEqual(counts.closes, 1)
+    }
+}
+
+private actor WiFiTransportFixture: DeviceWiFiTransport {
+    var snapshots: [DeviceWiFiSnapshot]
+    let loseJoinReply: Bool
+    let joinFailure: DeviceWiFiJoinFailure?
+    let failReadAt: Int?
+    let readStarted: AsyncCallback<Void>?
+    let delayedRead: AsyncCallback<DeviceWiFiSnapshot>?
+    var scans: [Bool] = []
+    var joins = 0
+    var closes = 0
+    init(snapshots: [DeviceWiFiSnapshot], loseJoinReply: Bool = false, joinFailure: DeviceWiFiJoinFailure? = nil,
+         failReadAt: Int? = nil, readStarted: AsyncCallback<Void>? = nil, delayedRead: AsyncCallback<DeviceWiFiSnapshot>? = nil) {
+        self.snapshots = snapshots; self.loseJoinReply = loseJoinReply; self.joinFailure = joinFailure; self.failReadAt = failReadAt
+        self.readStarted = readStarted; self.delayedRead = delayedRead
+    }
+    nonisolated func create(selector: String, secure: Bool) -> UInt64 { 1 }
+    func read(_ handle: UInt64, scan: Bool) async throws -> DeviceWiFiSnapshot {
+        scans.append(scan)
+        if scans.count == failReadAt { throw WendyError(message: "Device unreachable") }
+        if let delayedRead {
+            readStarted?.finish(.success(()))
+            return try await delayedRead.value()
+        }
+        return snapshots.removeFirst()
+    }
+    func join(_ handle: UInt64, ssid: String, password: String, security: Int32, hidden: Bool) async throws {
+        joins += 1
+        if loseJoinReply { throw WendyError(message: "The connection dropped before the reply arrived.") }
+        if let joinFailure { throw joinFailure }
+    }
+    nonisolated func cancel(_ handle: UInt64) { }
+    func close(_ handle: UInt64) async { closes += 1 }
+    func counts() -> (joins: Int, scans: [Bool], closes: Int) { (joins, scans, closes) }
 }

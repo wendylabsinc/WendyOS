@@ -1,0 +1,21 @@
+name: Install Syft
+description: Install the pinned Syft binary for Linux x64 SBOM jobs.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        version=1.18.1
+        archive="syft_${version}_linux_amd64.tar.gz"
+        sha256=066c251652221e4d44fcc4d115ce3df33a91769da38c830a8533199db2f65aab
+        install_dir=$(mktemp -d "$RUNNER_TEMP/syft.XXXXXXXX")
+        cd "$install_dir"
+        # Request a fresh release-asset redirect for each job attempt.
+        curl --fail --location --silent --show-error --retry 3 --retry-all-errors \
+          --connect-timeout 10 --max-time 120 --output "$archive" \
+          "https://github.com/anchore/syft/releases/download/v${version}/${archive}?job=${install_dir##*/}"
+        echo "$sha256  $archive" | sha256sum -c -
+        tar -xzf "$archive" syft
+        rm "$archive"
+        echo "$install_dir" >> "$GITHUB_PATH"

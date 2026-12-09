@@ -141,6 +141,10 @@ type liteCameraOptions struct {
 func selectLiteCamera(manifest *sensorlinkpb.SensorManifest, opts liteCameraOptions, picker cameraPicker) (*sensorlinkpb.SensorDescriptor, error) {
 	var candidates []*agentpb.VideoDevice
 	channels := make(map[uint32]*sensorlinkpb.SensorDescriptor)
+	var inputID uint32
+	singleInput := true
+	var preferred *sensorlinkpb.SensorDescriptor
+	var preferredPixels uint64
 	for _, ch := range liteVideoChannels(manifest) {
 		v := ch.GetVideo()
 		if opts.idSet && ch.GetChannelId() != opts.id {
@@ -151,6 +155,17 @@ func selectLiteCamera(manifest *sensorlinkpb.SensorManifest, opts liteCameraOpti
 			(opts.fps != 0 && opts.fps != v.GetFps()) {
 			continue
 		}
+		if len(candidates) == 0 {
+			inputID = ch.GetInputId()
+		}
+		singleInput = singleInput && ch.GetInputId() == inputID
+		if v.GetCodec() == sensorlinkpb.VideoFormat_MJPEG || v.GetCodec() == sensorlinkpb.VideoFormat_H264 {
+			pixels := uint64(v.GetWidth()) * uint64(v.GetHeight())
+			if preferred == nil || pixels > preferredPixels ||
+				(pixels == preferredPixels && ch.GetChannelId() < preferred.GetChannelId()) {
+				preferred, preferredPixels = ch, pixels
+			}
+		}
 		channels[ch.GetChannelId()] = ch
 		candidates = append(candidates, &agentpb.VideoDevice{
 			Id:   ch.GetChannelId(),
@@ -160,6 +175,11 @@ func selectLiteCamera(manifest *sensorlinkpb.SensorManifest, opts liteCameraOpti
 	}
 	if len(candidates) == 0 && (opts.idSet || opts.width != 0 || opts.height != 0 || opts.fps != 0) {
 		return nil, fmt.Errorf("no SensorLink video channel matches the requested ID or format; see `wendy device camera list`")
+	}
+	// Modes of one input are alternate formats of the same camera. Keep the
+	// normal picker when the matching streams belong to multiple inputs.
+	if !opts.idSet && singleInput && preferred != nil {
+		return preferred, nil
 	}
 	id, err := resolveCameraID(candidates, opts.id, opts.idSet, picker)
 	if err != nil {
@@ -177,6 +197,28 @@ func selectLiteCamera(manifest *sensorlinkpb.SensorManifest, opts liteCameraOpti
 	}
 }
 
+// A serial write or Drain can remain blocked after Ctrl+C. Give graceful
+// teardown time to unsubscribe and leave WendyCom mode, but do not keep the
+// CLI alive indefinitely waiting for the USB device. The cleanup goroutine
+// retains ownership of the connection until it finishes or the process exits.
+func closeLiteCameraView(stream *liteCameraStream, closeClient func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer closeClient()
+		if stream != nil {
+			stream.Close()
+		}
+	}()
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		cliLogln("Camera connection cleanup timed out; exiting.")
+	}
+}
+
 func viewLiteCamera(cmd *cobra.Command, target *SelectedDevice, opts liteCameraOptions) error {
 	if opts.stableID != "" {
 		return fmt.Errorf("Wendy Lite cameras use SensorLink channel IDs; use --id from `wendy device camera list` instead of --stable-id")
@@ -190,7 +232,8 @@ func viewLiteCamera(cmd *cobra.Command, target *SelectedDevice, opts liteCameraO
 	if err != nil {
 		return err
 	}
-	defer closeClient()
+	var stream *liteCameraStream
+	defer func() { closeLiteCameraView(stream, closeClient) }()
 	manifest, err := client.GetSensorManifest(3 * time.Second)
 	if err != nil {
 		return fmt.Errorf("listing SensorLink cameras: %w", err)
@@ -203,11 +246,10 @@ func viewLiteCamera(cmd *cobra.Command, target *SelectedDevice, opts liteCameraO
 	if err != nil {
 		return err
 	}
-	stream, err := subscribeLiteCamera(ctx, client, ch)
+	stream, err = subscribeLiteCamera(ctx, client, ch)
 	if err != nil {
 		return err
 	}
-	defer stream.Close()
 	codec := ch.GetVideo().GetCodec()
 	cliLogln("Streaming SensorLink channel %d (%s, %dx%d, %d fps). Ctrl+C to stop.",
 		ch.GetChannelId(), codec, ch.GetVideo().GetWidth(), ch.GetVideo().GetHeight(), ch.GetVideo().GetFps())

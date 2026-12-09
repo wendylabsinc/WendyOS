@@ -91,7 +91,10 @@ type AgentConnection struct {
 	IsMTLS         bool                    // true when connected via mutual TLS
 	IsSessionProxy bool                    // true when Conn reaches a local session broker retaining the mTLS transport
 	CertInfo       *config.CertificateInfo // cert used to establish mTLS; nil for plaintext
-	RegistryDialer func(context.Context, int) (net.Conn, error)
+	// IsLocalOperator is true when the connection proved this computer's
+	// local key to a Closed device (ConnectWithLocalKey). CertInfo is nil then.
+	IsLocalOperator bool
+	RegistryDialer  func(context.Context, int) (net.Conn, error)
 	// IsCloudV2 identifies Cloud v2 connections, where the CLI surfaces
 	// transport drops without an automatic registry fallback. LAN and legacy Cloud
 	// connections leave it false.
@@ -100,7 +103,9 @@ type AgentConnection struct {
 	// hop and Cloud's reconnect marker. AppDialer reuses its authenticated agent
 	// stream and running-app admission, rather than dialing a reported LAN IP.
 	OperatorMeshTarget meshid.Device
-	AppDialer          func(context.Context, uint16) (net.Conn, error)
+	// OperatorCarriers is the local broker's carrier snapshot at connection time.
+	OperatorCarriers []string
+	AppDialer        func(context.Context, uint16) (net.Conn, error)
 
 	ExtraClosers []io.Closer
 	extraMu      sync.Mutex
@@ -170,9 +175,21 @@ type AgentConnection struct {
 	// out of gRPC's handshake-failure string. nil for connections that never
 	// install the sink.
 	pinMismatch *atomic.Pointer[devicepin.PinMismatchError]
+	// notLocalDevice is set when a local-key dial met a cloud-enrolled
+	// device (see NotLocalDevice). nil for every other connection.
+	notLocalDevice *atomic.Bool
+	localPinErr    *atomic.Pointer[error]
+	// localDeviceVerified holds the device key a local-key dial verified
+	// (see LocalDeviceKey).
+	localDeviceVerified *atomic.Pointer[[]byte]
+	// deviceRefusedKey is set when a device that proved its key answered a
+	// local-key dial with a TLS alert (see DeviceRefusedKey).
+	deviceRefusedKey *atomic.Bool
 	// tcpDial records failures before TCP connected, separately from TLS errors.
 	// nil when gRPC owns dialing, including HTTP CONNECT proxy transports.
 	tcpDial *agentTCPDialState
+	// A pooled lease releases its owner instead of closing the shared channel.
+	release func() error
 }
 
 type agentTCPDialState struct {
@@ -608,6 +625,22 @@ func connectWithTLS(ctx context.Context, address string, certInfo *config.Certif
 	return ac, nil
 }
 
+// SecureTunnel runs the agent mTLS client handshake over conn, a relay byte
+// stream, with the certificate and expected-identity checks of an agent
+// connection. target keys the TLS session cache.
+func SecureTunnel(ctx context.Context, conn net.Conn, target string, certInfo *config.CertificateInfo, expected *certs.WendyIdentity) (net.Conn, error) {
+	tlsCfg, err := newAgentTLSConfig(target, certInfo, nil, new(atomic.Int32), new(atomic.Pointer[certs.WendyIdentity]), expected, false, new(atomic.Pointer[certs.IdentityMismatchError]), new(atomic.Pointer[devicepin.PinMismatchError]))
+	if err != nil {
+		return nil, err
+	}
+	transport, err := newIssuerTransport(tlsCfg, certInfo.PemCertificateChain)
+	if err != nil {
+		return nil, err
+	}
+	secured, _, err := transport.ClientHandshake(ctx, target, conn)
+	return secured, err
+}
+
 // UnverifiedPlaintext reports a plaintext connection to an unenrolled device
 // that nothing authenticated (see NoSavedIdentity). Secrets such as Wi-Fi
 // passwords need the user's consent before they go over it.
@@ -689,12 +722,18 @@ func (c *AgentConnection) Close() error {
 		return nil
 	}
 	c.extraMu.Lock()
+	if c.extraClosed {
+		c.extraMu.Unlock()
+		return nil
+	}
 	c.extraClosed = true
 	closers := c.ExtraClosers
 	c.ExtraClosers = nil
 	c.extraMu.Unlock()
 	var errs []error
-	if c.Conn != nil {
+	if c.release != nil {
+		errs = append(errs, c.release())
+	} else if c.Conn != nil {
 		errs = append(errs, c.Conn.Close())
 	}
 	for _, closer := range closers {

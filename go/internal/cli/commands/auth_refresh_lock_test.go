@@ -144,7 +144,7 @@ func TestOAuthRefreshProcessHelper(t *testing.T) {
 			if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
 				return false, err
 			}
-			cfg.DefaultDevice = "chosen-during-checkpoint"
+			cfg.DefaultBuildHost = "chosen-during-checkpoint"
 			return true, nil
 		}); err != nil {
 			t.Fatal(err)
@@ -376,7 +376,112 @@ func TestOAuthCheckpointSerializesWithConfigUpdateAcrossProcesses(t *testing.T) 
 	if cfg.Auth[0].RefreshToken != "successor" {
 		t.Error("config writer restored a consumed refresh token")
 	}
-	if cfg.DefaultDevice != "chosen-during-checkpoint" {
+	if cfg.DefaultBuildHost != "chosen-during-checkpoint" {
 		t.Error("checkpoint discarded the concurrent device choice")
+	}
+}
+
+// Auth never accepts a refused refresh token again. Presenting it twice, from
+// this process or a later one, is the retry storm wendy-auth saw.
+func TestRefusedRefreshTokenIsNeverPresentedAgain(t *testing.T) {
+	auth, calls := rotatingOAuthSession(t)
+	auth.RefreshToken = "refused-1" // the fake Auth refuses every other token
+	seedConfig(t, &config.Config{Auth: []config.AuthConfig{*auth}})
+	ctx := context.Background()
+	for i := range 3 {
+		err := checkRefreshedCloudContext(ctx, auth)
+		if !isOIDCSignInRefused(err) || !strings.Contains(err.Error(), "wendy auth login") {
+			t.Fatalf("attempt %d: err = %v, want a sign-in-again refusal", i, err)
+		}
+	}
+	// A later process has no memory of the refusal; only the saved session does.
+	refreshGate.Lock()
+	clear(refreshGate.refused)
+	clear(refreshGate.retry)
+	refreshGate.Unlock()
+	if err := checkRefreshedCloudContext(ctx, auth); !isOIDCSignInRefused(err) {
+		t.Fatalf("new process: err = %v, want a sign-in-again refusal", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("refused refresh token presented %d times, want 1", calls.Load())
+	}
+	if DesktopFailure(errors.New("x")).Remedy == DesktopFailure(fmt.Errorf("w: %w", oidcSignInRefusedError{errInvalidGrant})).Remedy {
+		t.Fatal("the app is not told to sign in again")
+	}
+}
+
+// A refusal of an old token must not touch a newer session that a login saved
+// meanwhile without the auth-refresh lock.
+func TestRefusedRefreshTokenLeavesNewerSessionAlone(t *testing.T) {
+	auth, _ := rotatingOAuthSession(t)
+	stale := *auth
+	stale.RefreshToken = "refused-1"
+	newer := *auth
+	newer.RefreshToken, newer.APIKey = "fresh-b", "api-b"
+	seedConfig(t, &config.Config{Auth: []config.AuthConfig{newer}})
+	meta := &oidcProviderMetadata{Issuer: auth.OAuthIssuer, TokenEndpoint: auth.OAuthIssuer + "/token"}
+	key, err := certs.ParseSigningPrivateKeyPEM([]byte(auth.DPoPPrivateKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := refreshOIDCToken(context.Background(), key, meta, &stale, "wendy-cli", "refused-1", ""); !isOIDCSignInRefused(err) {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.Auth[0]
+	if token, _ := got.OAuthRefreshToken(); token != "fresh-b" {
+		t.Fatalf("newer session's refresh token = %q, want fresh-b", token)
+	}
+	if apiKey, _ := got.BearerToken(); apiKey != "api-b" {
+		t.Fatalf("newer session's access token = %q, want api-b", apiKey)
+	}
+}
+
+// 429 and 5xx wait as Auth asks; the token stays saved. A transport error is
+// not gated: the next command contacts Auth at once.
+func TestRefreshBackoffOnlyWhenAuthIsBusy(t *testing.T) {
+	t.Setenv("WENDY_SECRET_STORE", "file")
+	var busy, dropped atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/drop" {
+			dropped.Add(1)
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			_ = conn.Close()
+			return
+		}
+		busy.Add(1)
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	saved := &config.AuthConfig{CloudGRPC: "cloud.example:443", OAuthIssuer: server.URL, RefreshToken: "busy-1"}
+	seedConfig(t, &config.Config{Auth: []config.AuthConfig{*saved}})
+	for _, tc := range []struct {
+		path  string
+		calls *atomic.Int32
+		want  int32
+	}{{"/token", &busy, 1}, {"/drop", &dropped, 3}} {
+		meta := &oidcProviderMetadata{Issuer: server.URL, TokenEndpoint: server.URL + tc.path}
+		for range 3 {
+			_, err := refreshOIDCToken(context.Background(), testKey(t), meta, saved, "wendy-cli", "busy-1", "")
+			if err == nil || isOIDCSignInRefused(err) {
+				t.Fatalf("%s: err = %v, want a retryable failure", tc.path, err)
+			}
+		}
+		if got := tc.calls.Load(); got != tc.want {
+			t.Fatalf("%s: Auth contacted %d times, want %d", tc.path, got, tc.want)
+		}
+	}
+	refreshGate.Lock()
+	wait := time.Until(refreshGate.retry[server.URL+"/token busy-1"].at)
+	refreshGate.Unlock()
+	if wait < 100*time.Second {
+		t.Fatalf("Retry-After: 120 not honoured, waiting %s", wait)
+	}
+	if saved.RefreshToken != "busy-1" {
+		t.Fatal("a retryable failure removed the refresh token")
 	}
 }

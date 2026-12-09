@@ -89,6 +89,7 @@ Enables GPU or board-telemetry access on supported devices.
 When enabled:
 - **NVIDIA Jetson**: Adds application to video group, injects NVIDIA CDI specs, sets CUDA env vars
 - **Raspberry Pi**: Exposes `/dev/vcio` (VideoCore mailbox) for board telemetry (power, voltage, temperature)
+- **Qualcomm Adreno, Arm Mali (Orange Pi 5 Pro)**: Grants the DRM render node (`/dev/dri/renderD*`) and the render and video groups
 
 **Note**: GPU entitlement behavior is hardware-specific.
 
@@ -102,6 +103,7 @@ Enables on-SoC neural accelerator access for on-device inference.
 
 When enabled:
 - **Qualcomm (Hexagon DSP)**: Bind-mounts the non-secure `/dev/fastrpc-*` nodes and `/dev/dma_heap/system`, and adds the app to the `fastrpc` and `dmaheap` groups
+- **Rockchip (Orange Pi 5 Pro)**: Bind-mounts the mainline `rocket` NPU's `/dev/accel/accel*` node and adds the app to the `render` group
 - **Other hardware**: No grant; the entitlement is inert
 
 **Note**: the `-secure` FastRPC nodes are the signed-PD path and are never granted.
@@ -112,15 +114,24 @@ Camera / V4L2 device access.
 
 ```json
 { "type": "camera" }
-{ "type": "camera", "allowlist": ["/dev/video0"] }
+{ "type": "camera", "allowlist": ["by-id:usb-046d_HD_Pro_Webcam_C920-video-index0"], "format": "native" }
+{ "type": "camera", "format": "pixels", "stamp": "time" }
+{ "type": "camera", "format": "h264", "preset": "veryfast" }
+{ "type": "camera", "format": "native", "size": "1920x1080" }
 { "type": "camera", "user": "admin", "password": "secret" }
 ```
 
 | Field | Description |
 |-------|-------------|
-| `allowlist` | Restrict access to specific device paths. Omit to allow all cameras. |
+| `allowlist` | Names the cameras that this entry's `format`, `stamp`, `preset` and `size` apply to, each by its `stable_id` (a `by-id:` one preferred), device path or camera name as `wendy device camera list --json` prints them. Omit to apply them to every camera. |
+| `format` | What the app's camera node carries. `"pixels"` (default): decoded pictures. `"native"`: the camera's own frames, for example Motion JPEG (MJPEG) or H.264. `"h264"`: H.264, one whole frame per buffer. Where the device encodes the `"h264"` of a camera that produces JPEG in software, the encoder runs for as long as the app reads its node. |
+| `stamp` | What each frame's timestamp field holds on the node. `"time"` (default): the capture time. `"frame"`: the agent's frame number, the frame's `sample_id` in a Wendy Data episode. |
+| `preset` | Only with `"format": "h264"`: how fast the software H.264 encoder works, one of `"ultrafast"`, `"superfast"`, `"veryfast"`, `"faster"`, `"fast"`, `"medium"`, fastest first. A slower preset spends more CPU on each frame for fewer bits. It applies only where the device encodes H.264 in software. One encoder serves every consumer of a camera and runs at the fastest preset any of them states, `"ultrafast"` when none states one. |
+| `size` | The size the app asks of the camera, as `"WxH"`, for example `"1920x1080"`: width and height even and at least 16, at most 1920x1080. A stated size is scaled to exactly; keeping the aspect ratio is the app's business. Without the key the app has the default size. `pixels`, and `h264` the device encodes, have a `size` the camera does not list by scaling down from the smallest size it lists that covers it; `native`, and `h264` the camera produces, have only a size it lists. A `size` that is not served, or one above 1920x1080, leaves the app at the default size, and the camera's status says why. Each app has its own size: the camera is captured at the largest size the apps on it need, a `pixels` node is scaled down to its app's size, a `native` node has the capture's size, and an `h264` node the largest size among the apps that ask for H.264. |
 | `user` | Username for a registered IP camera. Ignored for local cameras. |
 | `password` | Password for a registered IP camera. Ignored for local cameras. |
+
+An app gets one node per camera, at the camera's own device path. An entry's `allowlist` selects which cameras its `format`, `stamp`, `preset` and `size` apply to; an entry without one applies to every camera. An allowlist entry names a camera by any identifier `wendy device camera list --json` prints for it: its `stable_id` (`by-id:usb-046d_HD_Pro_Webcam_C920-video-index0`, with or without the `by-id:` prefix), its `path` (`/dev/video0`, or `v4l2:/dev/video0` as a campaign file writes it) or its `name`. An entry cannot be empty. Prefer a `by-id:` stable id: it follows the camera across reboots and replugging. A `by-path:` stable id follows the port the camera is plugged into, a device path can pass to another camera at a reboot or a replug, and a name is shared by every camera of the model. Two cameras of one model without distinct serial numbers share one `by-id:` name: one is listed with it and the other with a `by-path:` id, and which is which can change. Name such cameras by device path, and expect a reboot or a replug to move the settings. When the device's agent reports that it shares cameras, `wendy run` prints a line for each allowlist entry that selects no shared camera's node, and for each that names a camera that is not shared through a node, such as a network camera: such an entry configures nothing. It prints none for a Compose project, on a device that lists no camera, or when the agent does not answer within three seconds. An agent from before stable id and `v4l2:` entries matches only the exact device path or name, and an agent from before `format` and `stamp` reads neither of them nor the allowlist and gives every camera pictures stamped with the capture time; `wendy run` says so when the app asks for something the device's agent does not read. Two `camera` or `video` entries that claim the same camera must agree on `format`, `stamp`, `preset` and `size`; an entry that states a preset or a size and one that states none do not agree. Validation compares allowlist entries as written, and also knows `/dev/video0` and `v4l2:/dev/video0` for one camera, and a `by-id:` stable id with and without its prefix. Entries that name one camera by different identifiers, such as its stable id and its path, are only found on the device: there the stable id decides before the path and the path before the name, and `wendy run`, the agent's log and the camera's status say which entry decided and which was passed over. None of the four keys can be used when any of the app's camera entries has `"mode": "direct"`, and `preset` only on an entry with `"format": "h264"`.
 
 > **Security:** `user`/`password` set here are stored in **plaintext** in `wendy.json` and deployed as-is. Prefer the interactive `wendy device camera login` command, which keeps credentials out of the app config.
 

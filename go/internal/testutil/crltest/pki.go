@@ -33,6 +33,7 @@ type PKI struct {
 	Client *http.Client
 	Hits   atomic.Int64
 	reply  atomic.Pointer[response]
+	pq     bool // Leaves get ML-DSA keys, as agents require of operators under a PQ root.
 }
 type roundTrip func(*http.Request) (*http.Response, error)
 
@@ -65,7 +66,7 @@ func New(t testing.TB, pq bool) *PKI {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &PKI{CA: ca, Key: key, PEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw}))}
+	p := &PKI{CA: ca, Key: key, pq: pq, PEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw}))}
 	p.Client = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		p.Hits.Add(1)
 		if r.URL.String() != Endpoint {
@@ -83,7 +84,13 @@ func New(t testing.TB, pq bool) *PKI {
 
 func (p *PKI) Issue(t testing.TB, serial int64, principal string) Leaf {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	var key crypto.Signer
+	var err error
+	if p.pq {
+		key, err = mldsa.GenerateKey(mldsa.MLDSA65())
+	} else {
+		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +99,7 @@ func (p *PKI) Issue(t testing.TB, serial int64, principal string) Leaf {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	template := &x509.Certificate{SerialNumber: big.NewInt(serial), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), URIs: []*url.URL{u}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}, CRLDistributionPoints: []string{Endpoint}}
+	template := &x509.Certificate{SerialNumber: big.NewInt(serial), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), URIs: []*url.URL{u}, DNSNames: []string{"localhost"}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}, CRLDistributionPoints: []string{Endpoint}}
 	raw, err := x509.CreateCertificate(rand.Reader, template, p.CA, key.Public(), p.Key)
 	if err != nil {
 		t.Fatal(err)

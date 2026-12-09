@@ -118,7 +118,7 @@ class Owned:
 def mutant_overlay(output):
     source=ROOT/'go/internal/cli/vm/spec.go';text=source.read_text()
     before='''\tif runtime.GOOS == "windows" {
-\t\tif path, err := FindQEMU(runtime.GOOS); err == nil {
+\t\tif path, err := FindQEMU(s.Arch, runtime.GOOS); err == nil {
 \t\t\treturn path
 \t\t}
 \t}
@@ -211,6 +211,33 @@ def validate_path_only_control(code,stderr):
     return record
 
 
+def matching_port_collision(code,stderr,port):
+    try:record=json.loads(stderr)['error']
+    except (ValueError,KeyError,TypeError):return False
+    if not isinstance(record,dict):return False
+    if code!=1 or type(record.get('exit')) is not int or record['exit']!=1 or record.get('code')!='error' or record.get('retryable') is not False:
+        return False
+    message=record.get('message')
+    if not isinstance(message,str):return False
+    return any(message.startswith(f'host port already in use: {p} is taken (listen tcp 127.0.0.1:{p}: bind: ')
+               and message.endswith('); pass --port to pick another') for p in (port,port+1))
+
+
+def run_path_only_control(owner,control,name,env,attempts):
+    # Probing cannot reserve the span across the CLI launch. Retry only this
+    # pre-launch bind failure; an unexpected error must not hide a regression.
+    for attempt in range(1,6):
+        port=free_port_span()
+        label='path-only-control'+(f'-{attempt}' if attempt>1 else '')
+        child=owner.start(label,[control,'vm','start',name,'--port',str(port),'--memory','2048','--cpus','2'],env)
+        code=owner.wait(child,30)
+        stderr=(owner.root/(label+'.stderr.log')).read_text(errors='replace')
+        attempts.append({'port':port,'exit':code,'stderr':label+'.stderr.log'})
+        if matching_port_collision(code,stderr,port) and attempt<5:continue
+        if code!=6:raise RuntimeError(f'{label}: exit{code}, expected6; see {label}.stderr.log')
+        return port,validate_path_only_control(code,stderr)
+
+
 def validate_lifecycle_port(phase,port,metadata,first_state):
     if type(port) is not int or metadata.get('agentPort')!=port:
         raise ValueError('automatic start did not persist actual agent port')
@@ -287,8 +314,7 @@ def execute(output):
         if 'QEMU emulator version 11.1.0' not in qemu_version:raise RuntimeError('unexpected packaged QEMU version')
         evidence['qemu_version']=qemu_version.strip()
         name='reg2325-'+uuid.uuid4().hex[:12]
-        port=free_port_span()
-        evidence.update(name=name,port=port)
+        evidence['name']=name
         owner.run('create',[cli,'vm','create',name,'--image',output/'guest.wic.zst','--disk','16'],300,env)
         evidence['guest_updater_mask']=json.loads(owner.run('freeze-guest',[freeze,env['WENDY_CONFIG_DIR'],name],30,env))
         # Run the unchanged production lookup in the same owned process chain
@@ -296,8 +322,9 @@ def execute(output):
         owner.run('qemu-lookup',[lookup,qemu],20,env)
         # Restore historical bare executable launch. Private ProgramFiles is
         # populated, but PATH deliberately lacks QEMU. It must fail before boot.
-        owner.run('path-only-control',[control,'vm','start',name,'--port',str(port),'--memory','2048','--cpus','2'],30,env,expected=6)
-        evidence['control_error']=validate_path_only_control(6,(output/'path-only-control.stderr.log').read_text(errors='replace'))
+        evidence['control_attempts']=[]
+        port,error=run_path_only_control(owner,control,name,env,evidence['control_attempts'])
+        evidence.update(port=port,control_error=error)
         control_listing=json.loads(owner.run('control-stopped',[cli,'vm','list','--json'],20,env))
         if len(control_listing)!=1 or control_listing[0].get('name')!=name or control_listing[0].get('state')!='stopped':
             raise RuntimeError('historical launch failure left an active VM')

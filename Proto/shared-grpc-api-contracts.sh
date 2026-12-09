@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # One immutable source pin for Go and embedded Swift generation.
-SHARED_GRPC_API_CONTRACTS_REF="a1d6fc3d292fcff219d8d8be9f4d71d7c5373755"
+SHARED_GRPC_API_CONTRACTS_REF="0117cbfc721711e64c2eba5b28fff6545a6d57da"
 # Canonical root files are staged under cloud/ to preserve existing descriptors.
 SHARED_GRPC_API_CONTRACTS_CLOUD_V1_PROTOS=(
     "apps.proto"
@@ -25,6 +25,7 @@ SHARED_GRPC_API_CONTRACTS_AGENT_V2_PROTOS=(
     "wendy/agent/services/v2/device_info_service.proto"
     "wendy/agent/services/v2/agent_update_service.proto"
     "wendy/agent/services/v2/os_update_service.proto"
+    "wendy/agent/services/v2/power_service.proto"
     "wendy/agent/services/v2/driver_service.proto"
     "wendy/agent/services/v2/arduino_mcu_service.proto"
     "wendy/agent/services/v2/wifi_service.proto"
@@ -48,6 +49,7 @@ SHARED_GRPC_API_CONTRACTS_AGENT_V2_PROTOS=(
     "wendy/agent/services/v2/sensor_service.proto"
     "wendy/agent/services/v2/tunnel_service.proto"
     "wendy/agent/services/v2/data_service.proto"
+    "wendy/agent/services/v2/access_service.proto"
 )
 SHARED_GRPC_API_CONTRACTS_AGENT_PROTOS=(
     "${SHARED_GRPC_API_CONTRACTS_AGENT_V1_PROTOS[@]}"
@@ -57,6 +59,8 @@ SHARED_GRPC_API_CONTRACTS_AGENT_PROTOS=(
     "wendylite/v1/sensorlink.proto"
 )
 SHARED_GRPC_API_CONTRACTS_INPUT="https://github.com/wendylabsinc/service-protos.git#ref=$SHARED_GRPC_API_CONTRACTS_REF"
+
+SHARED_GRPC_API_CONTRACTS_WENDYCOM_PROTO="wendylite/v1/wendy_com_msg.proto"
 
 SHARED_GRPC_API_CONTRACTS_RELAY_PROTOS=(
     "wendycloud/tunnel/v2/tunnel.proto"
@@ -150,7 +154,8 @@ check_shared_grpc_api_contracts_sources() {
         alias=""
         # Root catalogue files are staged under cloud/ by legacy consumers.
         case "$proto" in
-            wendylite/v1/sensorlink.proto) alias="wendy/lite/sensorlink.proto" ;;
+            wendylite/v1/sensorlink.proto|wendylite/v1/wendy_com_msg.proto)
+                alias="wendy/lite/${proto##*/}" ;;
             */*) ;;
             *) alias="cloud/$proto" ;;
         esac

@@ -5,7 +5,6 @@ import (
 	"net"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/meshalpn"
 	"google.golang.org/grpc/credentials"
 )
 
@@ -14,7 +13,7 @@ import (
 // Candidates remain untrusted: live checks use the original verifier's roots.
 type liveCredentials struct {
 	credentials.TransportCredentials
-	material *meshalpn.Certificates
+	candidates func([][]byte, time.Time) [][]byte
 }
 
 func (c *liveCredentials) ServerHandshake(conn net.Conn) (net.Conn, credentials.AuthInfo, error) {
@@ -30,7 +29,7 @@ func (c *liveCredentials) ServerHandshake(conn net.Conn) (net.Conn, credentials.
 	for i, cert := range info.State.PeerCertificates {
 		raw[i] = cert.Raw
 	}
-	complete := c.material.Candidates(raw, time.Now())
+	complete := c.candidates(raw, time.Now())
 	info.State.PeerCertificates = append([]*x509.Certificate(nil), info.State.PeerCertificates...)
 	for _, der := range complete[len(raw):] {
 		cert, err := x509.ParseCertificate(der)
@@ -44,5 +43,5 @@ func (c *liveCredentials) ServerHandshake(conn net.Conn) (net.Conn, credentials.
 }
 
 func (c *liveCredentials) Clone() credentials.TransportCredentials {
-	return &liveCredentials{TransportCredentials: c.TransportCredentials.Clone(), material: c.material}
+	return &liveCredentials{TransportCredentials: c.TransportCredentials.Clone(), candidates: c.candidates}
 }

@@ -30,7 +30,11 @@ func newDeviceSensorsCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("discovering sensors on the gateway: %w", err)
 			}
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(response.GetSources())
+			sources := response.GetSources()
+			if sources == nil {
+				sources = []*agentpbv2.DiscoveredSensorSource{}
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(sources)
 		},
 	})
 	cmd.AddCommand(&cobra.Command{

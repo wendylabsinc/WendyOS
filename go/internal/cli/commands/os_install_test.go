@@ -675,7 +675,7 @@ func TestResolveWiFiCredentialsListFlags(t *testing.T) {
 }
 
 func TestResolveDeviceNameFlag(t *testing.T) {
-	got, err := resolveDeviceName("wendy-pi-5")
+	got, err := resolveDeviceName("wendy-pi-5", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -689,7 +689,7 @@ func TestResolveDeviceNameNoFlagNonInteractive(t *testing.T) {
 	isInteractiveTerminalFn = func() bool { return false }
 	t.Cleanup(func() { isInteractiveTerminalFn = origInteractive })
 
-	got, err := resolveDeviceName("")
+	got, err := resolveDeviceName("", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -710,7 +710,7 @@ func TestResolveDeviceNameInteractiveCancelled(t *testing.T) {
 		promptDeviceName = origPrompt
 	})
 
-	_, err := resolveDeviceName("")
+	_, err := resolveDeviceName("", false)
 	if !errors.Is(err, ErrUserCancelled) {
 		t.Fatalf("expected ErrUserCancelled, got %v", err)
 	}
@@ -728,7 +728,7 @@ func TestResolveDeviceNameInteractiveBlankReturnsEmpty(t *testing.T) {
 		promptDeviceName = origPrompt
 	})
 
-	got, err := resolveDeviceName("")
+	got, err := resolveDeviceName("", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -929,7 +929,7 @@ func TestResolveDeviceNameFlagValidation(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := resolveDeviceName(tc.in)
+			_, err := resolveDeviceName(tc.in, false)
 			if err == nil {
 				t.Fatal("expected validation error")
 			}
@@ -1352,7 +1352,7 @@ func TestResolveDeviceNamePromptStatesConstraints(t *testing.T) {
 		promptDeviceName = origPrompt
 	})
 
-	if _, err := resolveDeviceName(""); err != nil {
+	if _, err := resolveDeviceName("", false); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 

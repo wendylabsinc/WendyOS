@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,12 +16,16 @@ import (
 	"go.uber.org/zap"
 )
 
-var meshDNSSuffixRE = `(?:` + regexp.QuoteMeta(meshname.Suffix) + `|` + regexp.QuoteMeta(meshname.LegacySuffix) + `)`
+var meshDNSSuffixRE = func() string {
+	var suffixes []string
+	for _, suffix := range meshname.Suffixes() {
+		suffixes = append(suffixes, regexp.QuoteMeta(suffix))
+	}
+	return `(?:` + strings.Join(suffixes, `|`) + `)`
+}()
 
-// canonicalUUIDRE matches the canonical textual UUID form (lowercase,
-// hyphenated) that meshid enforces at every identity boundary. Uppercase or
-// unhyphenated spellings are deliberately not accepted: they would resolve to
-// a device the peer's own identity never produces.
+// canonicalUUIDRE matches the canonical hyphenated UUID form after DNS ASCII
+// case folding. Device identity parsing still receives the canonical spelling.
 const canonicalUUIDRE = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
 
 // meshNameRE accepts the canonical device-<uuid> form of the private mesh
@@ -32,7 +35,15 @@ var meshNameRE = regexp.MustCompile(`^device-(` + canonicalUUIDRE + `)\.` + mesh
 // friendlyNameRE matches <devicename>.<org-slug>.mesh.wendy.internal. and its
 // legacy alias. It never overlaps meshNameRE: the device form has one label
 // before the suffix, while this form has two.
-var friendlyNameRE = regexp.MustCompile(`^([a-z0-9-]+)\.([a-z0-9-]+)\.` + meshDNSSuffixRE + `\.$`)
+var friendlyNameRE = regexp.MustCompile(`^([a-z0-9-]+)\.([a-z0-9-]+)\.(?:` + regexp.QuoteMeta(meshname.Suffix) + `|` + regexp.QuoteMeta(meshname.LegacySuffix) + `)\.$`)
+
+var shortFriendlyNameRE = regexp.MustCompile(`^([a-z0-9-]+)\.` + regexp.QuoteMeta(meshname.ShortSuffix) + `\.$`)
+
+// ExactResolver resolves short names without collapsing valid repeated hyphens.
+// Legacy org-qualified aliases continue to use Resolver.Resolve.
+type ExactResolver interface {
+	ResolveExact(name string) (meshid.Device, bool)
+}
 
 // Resolver maps a normalized device name to that device's principal within
 // this device's own tenant, and reports this device's own org slug. It is
@@ -52,8 +63,8 @@ type meshIdentity struct {
 	vips   *VIPTable
 }
 
-// DNSServer answers device-<uuid>.mesh.wendy.internal with the device's mesh
-// VIP and forwards every other query to the host's upstream resolver. One UDP
+// DNSServer answers short device names under wendy.internal and compatibility
+// aliases with the device's VIP, forwarding other zones to the host resolver. One UDP
 // listener is bound per app bridge gateway address, refcounted by the number
 // of running meshed containers behind that bridge.
 type DNSServer struct {
@@ -65,7 +76,21 @@ type DNSServer struct {
 	listeners map[string]*gatewayListener
 	resolver  Resolver      // friendly-name resolver; nil until SetResolver
 	identity  *meshIdentity // tenant + VIP table; nil until SetMeshIdentity
+
+	devicePinBudget int            // see defaultDevicePinBudget
+	devicePins      map[string]int // gateway IP -> new VIPs pinned by device-<uuid> names
 }
+
+// defaultDevicePinBudget is how many VIPs one app bridge may pin through
+// device-<uuid> names in one agent run. Such a name pins a VIP for any UUID,
+// a pin is never released, and the pool is the whole host's, so without a
+// bound one app could use it up by asking for devices that do not exist. A
+// device already pinned costs nothing, and names the roster vouches for are
+// not counted.
+//
+// ponytail: a fixed count per bridge. Make it roster-aware (free for devices
+// the signed directory lists) if a fleet names more new devices by UUID.
+const defaultDevicePinBudget = 256
 
 type gatewayListener struct {
 	closing chan struct{}
@@ -83,6 +108,9 @@ func NewDNSServer(logger *zap.Logger, upstream string) *DNSServer {
 		upstream:  upstream,
 		port:      53,
 		listeners: make(map[string]*gatewayListener),
+
+		devicePinBudget: defaultDevicePinBudget,
+		devicePins:      make(map[string]int),
 	}
 }
 
@@ -126,7 +154,7 @@ func (s *DNSServer) EnsureListener(gatewayIP string) error {
 			s.mu.Unlock()
 			return nil
 		}
-		pc, err := net.ListenPacket("udp", net.JoinHostPort(gatewayIP, strconv.Itoa(s.port)))
+		pc, err := listenGateway(gatewayIP, s.port)
 		if err != nil {
 			s.mu.Unlock()
 			return fmt.Errorf("wendy net DNS: listen %s: %w", gatewayIP, err)
@@ -207,13 +235,28 @@ func (s *DNSServer) handle(w dns.ResponseWriter, r *dns.Msg) {
 		return
 	}
 	q := r.Question[0]
-	lower := strings.ToLower(q.Name)
+	lower := strings.Map(func(c rune) rune {
+		if c >= 'A' && c <= 'Z' {
+			return c + ('a' - 'A')
+		}
+		return c
+	}, q.Name)
 	if m := meshNameRE.FindStringSubmatch(lower); m != nil {
 		s.answerDevice(w, r, q, m[1])
 		return
 	}
 	if m := friendlyNameRE.FindStringSubmatch(lower); m != nil {
 		s.answerFriendly(w, r, q, m[1], m[2])
+		return
+	}
+	if m := shortFriendlyNameRE.FindStringSubmatch(lower); m != nil {
+		s.answerShortFriendly(w, r, q, m[1])
+		return
+	}
+	// The private namespace is owned locally. Invalid shapes must not leak to
+	// an upstream resolver or acquire an unrelated public answer.
+	if lower == meshname.ShortSuffix+"." || strings.HasSuffix(lower, "."+meshname.ShortSuffix+".") {
+		s.reply(w, r, dns.RcodeNameError)
 		return
 	}
 	s.forward(w, r)
@@ -235,6 +278,61 @@ func (s *DNSServer) answerDevice(w dns.ResponseWriter, r *dns.Msg, q dns.Questio
 		s.reply(w, r, dns.RcodeNameError)
 		return
 	}
+	if _, pinned := id.vips.Lookup(device); !pinned && !s.spendDevicePin(w) {
+		s.reply(w, r, dns.RcodeNameError)
+		return
+	}
+	s.answerAllocated(w, r, q, id.vips, device)
+}
+
+// spendDevicePin takes one new pin from the budget of the bridge whose
+// listener received the query. The count outlives the listener, so restarting
+// an app does not refill it.
+func (s *DNSServer) spendDevicePin(w dns.ResponseWriter) bool {
+	gateway, _, err := net.SplitHostPort(w.LocalAddr().String())
+	if err != nil {
+		gateway = w.LocalAddr().String()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	spent := s.devicePins[gateway]
+	if spent < s.devicePinBudget {
+		s.devicePins[gateway] = spent + 1
+		return true
+	}
+	if spent == s.devicePinBudget { // warn once, not per query
+		s.devicePins[gateway] = spent + 1
+		s.logger.Warn("wendy net DNS: bridge reached its limit of new device-<uuid> names; further unknown devices will not resolve until the agent restarts",
+			zap.String("gateway", gateway), zap.Int("limit", s.devicePinBudget))
+	}
+	return false
+}
+
+// answerShortFriendly needs only the enrolled tenant, not a Cloud-learned org
+// slug. Signed mesh names can therefore work before the first roster sync.
+// Resolution supplies a name binding; dialing still authenticates
+// the exact principal and separately authorizes the destination port.
+func (s *DNSServer) answerShortFriendly(w dns.ResponseWriter, r *dns.Msg, q dns.Question, name string) {
+	name, valid := meshname.FriendlyLabel(name)
+	s.mu.Lock()
+	resolver, id := s.resolver, s.identity
+	s.mu.Unlock()
+	if !valid || resolver == nil || id == nil {
+		s.reply(w, r, dns.RcodeNameError)
+		return
+	}
+	exact, supports := resolver.(ExactResolver)
+	if !supports {
+		// A legacy normalizing resolver cannot distinguish valid repeated
+		// hyphens, so it must not answer the exact short-name namespace.
+		s.reply(w, r, dns.RcodeNameError)
+		return
+	}
+	device, ok := exact.ResolveExact(name)
+	if !ok || device.Tenant() != id.tenant {
+		s.reply(w, r, dns.RcodeNameError)
+		return
+	}
 	s.answerAllocated(w, r, q, id.vips, device)
 }
 
@@ -248,7 +346,7 @@ func (s *DNSServer) answerFriendly(w dns.ResponseWriter, r *dns.Msg, q dns.Quest
 	// unaffected.
 	name = Normalize(name)
 	orgSlug = Normalize(orgSlug)
-	if resolver == nil || id == nil || resolver.OrgSlug() == "" || orgSlug != resolver.OrgSlug() {
+	if name == "" || resolver == nil || id == nil || resolver.OrgSlug() == "" || orgSlug != resolver.OrgSlug() {
 		s.reply(w, r, dns.RcodeNameError)
 		return
 	}

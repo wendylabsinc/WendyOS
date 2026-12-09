@@ -25,12 +25,15 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/board"
 	"github.com/wendylabsinc/wendy/go/internal/agent/gpudiscovery"
 	"github.com/wendylabsinc/wendy/go/internal/agent/hoststats"
+	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
 	"github.com/wendylabsinc/wendy/go/internal/agent/oci"
 	"github.com/wendylabsinc/wendy/go/internal/agent/oshealth"
 	"github.com/wendylabsinc/wendy/go/internal/agent/powermode"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sigverify"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
+	"github.com/wendylabsinc/wendy/go/internal/supervisor"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -45,6 +48,7 @@ type AgentService struct {
 	installer                *AgentInstaller
 	isWendyOSHost            func() bool
 	osUpdateStateDir         string
+	meshRoster               *MeshRoster
 
 	// powerModes, isJetson and rebootFn back GetPowerMode/SetPowerMode;
 	// settable within-package so tests need neither nvpmodel nor a reboot.
@@ -81,10 +85,15 @@ type AgentService struct {
 
 	// Settable within-package so tests need neither a WendyOS image nor its disks.
 	deviceTypePath string
+	osIssuePath    string
+	osCommitPath   string
 	rootMedium     func() (medium, disk string, err error)
 	rootMediumOnce sync.Once
 	rootMediumName string
 }
+
+// SetMeshRoster connects hostname updates to the Cloud roster before serving.
+func (s *AgentService) SetMeshRoster(roster *MeshRoster) { s.meshRoster = roster }
 
 func NewAgentService(
 	logger *zap.Logger,
@@ -130,11 +139,21 @@ func (s *AgentService) GetAgentVersion(ctx context.Context, _ *agentpb.GetAgentV
 	if hn, err := os.Hostname(); err == nil {
 		resp.Hostname = hn
 	}
+	resp.Supervision = supervisionStatus()
 
 	if v, ok := wendyOSVersion(); ok {
 		resp.OsVersion = &v
 	} else if _, distroVer := detectDistro(); distroVer != "" {
 		resp.OsVersion = &distroVer
+	}
+	// The version names only the release an image is based on. The stamp
+	// says which build of it runs: a release, a nightly or a pull request's.
+	build := s.osBuildStamp()
+	if build.label != "" {
+		resp.OsBuild = &build.label
+	}
+	if build.commit != "" {
+		resp.OsCommit = &build.commit
 	}
 
 	if data, err := os.ReadFile(s.deviceTypeFile()); err == nil {
@@ -271,6 +290,9 @@ func (s *AgentService) SetHostname(_ context.Context, req *agentpb.SetHostnameRe
 		}
 		return nil, status.Errorf(codes.Internal, "applying hostname: %v", err)
 	}
+	if s.meshRoster != nil {
+		s.meshRoster.RequestSync()
+	}
 
 	return &agentpb.SetHostnameResponse{Hostname: hostname}, nil
 }
@@ -341,22 +363,26 @@ type npuInfo struct {
 	backends []string
 }
 
+// accelNPUs lists the DRM accel NPUs the npu entitlement grants. Behind a var so
+// tests can use a fixture tree.
+var accelNPUs = func() []oci.AccelNPU { return oci.AccelNPUs("/") }
+
 // detectNPUInfo probes on every call, for the same reason detectGPUInfo does: the
-// FastRPC nodes are live state and can appear after the agent starts.
+// FastRPC and accel nodes are live state and can appear after the agent starts.
 //
 // Only the non-secure nodes count. The signed-PD nodes are root:root 0600, so their
 // presence says nothing about whether an app can reach the DSP.
 func detectNPUInfo() npuInfo {
-	nodes, err := filepath.Glob(fastrpcDeviceGlob)
-	if err != nil {
-		return npuInfo{}
-	}
+	nodes, _ := filepath.Glob(fastrpcDeviceGlob)
 	for _, node := range nodes {
 		if strings.HasSuffix(node, fastrpcSecureSuffix) || !isComputeDSPNode(node) {
 			continue
 		}
 		vendor := dspVendor()
 		return npuInfo{hasNPU: true, vendor: vendor, backends: npuBackends(vendor)}
+	}
+	if npus := accelNPUs(); len(npus) > 0 {
+		return npuInfo{hasNPU: true, vendor: npus[0].Vendor, backends: npuBackends(npus[0].Vendor)}
 	}
 	return npuInfo{}
 }
@@ -594,7 +620,7 @@ func advertisedEntitlementTypes() []string {
 }
 
 func detectFeatureset() []string {
-	features := []string{"data-inference-classification"}
+	features := []string{"data-inference-classification", cloudrelay.TCPHalfCloseFeature, cloudrelay.TCPMuxFeature}
 
 	if _, err := os.Stat("/dev/nvidia0"); err == nil {
 		features = append(features, "gpu")
@@ -712,9 +738,14 @@ func (s *AgentService) RunContainer(stream grpc.BidiStreamingServer[agentpb.RunC
 }
 
 func (s *AgentService) UpdateAgent(stream grpc.BidiStreamingServer[agentpb.UpdateAgentRequest, agentpb.UpdateAgentResponse]) error {
+	if err := refuseUpdates(); err != nil {
+		return err
+	}
 	if !s.installer.TryLock() {
 		return status.Error(codes.FailedPrecondition, "an update is already in progress")
 	}
+	// A wake now would restart this agent and cut the upload off.
+	defer holdSupervisorWake()()
 	// committed is declared before the defer so the closure captures it.
 	// On success the lock is intentionally NOT released: the process exits
 	// soon after and holding the lock prevents a concurrent update from
@@ -733,7 +764,7 @@ func (s *AgentService) UpdateAgent(stream grpc.BidiStreamingServer[agentpb.Updat
 		return err
 	}
 
-	tmpFile, tmpPath, cleanupTmp, err := createUpdateTempFile(execPath)
+	tmpFile, tmpPath, cleanupTmp, err := createUpdateTempFile(updateTempTarget(execPath))
 	if err != nil {
 		return err
 	}
@@ -794,7 +825,11 @@ func (s *AgentService) UpdateAgent(stream grpc.BidiStreamingServer[agentpb.Updat
 					}
 				}
 
-				if _, err := commitBinaryUpdate(tmpFile, tmpPath, execPath, computedHash, originalPerm, s.logger); err != nil {
+				if inbox, ok := supervisor.InboxFromEnv(); ok {
+					if err := stageForSupervisor(stream.Context(), tmpFile, tmpPath, inbox, computedHash, expectedHash, interceptor.RemoteVia(stream.Context())); err != nil {
+						return err
+					}
+				} else if _, err := commitBinaryUpdate(tmpFile, tmpPath, execPath, computedHash, originalPerm, s.logger); err != nil {
 					if errors.Is(err, ErrDirFsync) {
 						// Binary is installed; only directory-entry durability is at risk.
 						s.logger.Warn("Update dir fsync failed; binary installed but rename may not survive power loss", zap.Error(err))
@@ -1019,6 +1054,10 @@ func inhibitAutoUpdater(logger *zap.Logger) func() {
 	if _, err := sysctl("cat", updaterTimerUnit); err != nil {
 		return func() {}
 	}
+	// A masked updater (local agent builds) can never run.
+	if out, _ := sysctl("is-enabled", updaterTimerUnit); strings.TrimSpace(string(out)) == "masked" {
+		return func() {}
+	}
 	run("stop", updaterTimerUnit, updaterServiceUnit)
 	// Restore only the timer: it re-triggers the oneshot service itself, and a
 	// stopped timer re-arms on the next boot regardless.
@@ -1056,6 +1095,106 @@ func readWendyOSVersionFrom(paths ...string) (string, bool) {
 	return "", false
 }
 
+// osBuildStamp is what the WendyOS Builder writes into an image to say which
+// build it is. Either part is empty when the image has none.
+type osBuildStamp struct {
+	// "pr-<N>" for an image built from a Builder pull request,
+	// "nightly-<timestamp>" for a nightly, and the release version for a
+	// release and for an image built outside CI.
+	label string
+	// The Builder commit, in lower-case hexadecimal. Images built outside CI
+	// have none.
+	commit string
+}
+
+const (
+	// The Builder appends "Build: <label>" to the console banner.
+	osIssuePath = "/etc/issue"
+	// The image's own copy. /etc/wendyos/commit is the same file except on a
+	// Jetson, where /etc/wendyos lives on /data and a boot script copies the
+	// commit in: an image that predates that script leaves the commit of the
+	// image that ran before it.
+	osCommitPath = "/usr/lib/wendyos/commit"
+
+	// Both files are far smaller. A larger one is not what the Builder wrote.
+	osBuildStampMaxBytes = 64 << 10
+	osBuildLabelMaxLen   = 64
+)
+
+// osBuildStamp reads the stamp of the running image. Only WendyOS has one:
+// another distribution's /etc/issue is not ours to interpret.
+func (s *AgentService) osBuildStamp() osBuildStamp {
+	isWendyOS := s.isWendyOSHost
+	if isWendyOS == nil {
+		isWendyOS = defaultIsWendyOSHost
+	}
+	if !isWendyOS() {
+		return osBuildStamp{}
+	}
+	issuePath, commitPath := s.osIssuePath, s.osCommitPath
+	if issuePath == "" {
+		issuePath = osIssuePath
+	}
+	if commitPath == "" {
+		commitPath = osCommitPath
+	}
+	return osBuildStamp{label: readOSBuildLabel(issuePath), commit: readOSBuildCommit(commitPath)}
+}
+
+// readOSBuildLabel returns the label on the last "Build:" line of the issue
+// file, or "" when there is none or it is not a plain label. The value goes
+// to terminals and logs, so anything but printable ASCII without spaces is
+// refused rather than cleaned up.
+func readOSBuildLabel(issuePath string) string {
+	var label string
+	for _, line := range strings.Split(readOSBuildStampFile(issuePath), "\n") {
+		if rest, ok := strings.CutPrefix(line, "Build:"); ok {
+			label = strings.TrimSpace(rest)
+		}
+	}
+	if label == "" || len(label) > osBuildLabelMaxLen {
+		return ""
+	}
+	for i := 0; i < len(label); i++ {
+		if label[i] <= ' ' || label[i] > '~' {
+			return ""
+		}
+	}
+	return label
+}
+
+// readOSBuildCommit returns the Git hash in the commit file in lower case, or
+// "" when the file is missing, empty or holds anything else. Seven characters
+// is the shortest hash Git abbreviates to, 64 a full SHA-256.
+func readOSBuildCommit(commitPath string) string {
+	commit := strings.ToLower(strings.TrimSpace(readOSBuildStampFile(commitPath)))
+	if len(commit) < 7 || len(commit) > 64 {
+		return ""
+	}
+	for i := 0; i < len(commit); i++ {
+		if c := commit[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return ""
+		}
+	}
+	return commit
+}
+
+// readOSBuildStampFile returns a stamp file's content, or "" when it cannot
+// be read or is larger than a stamp file can be: a cut-off read could end in
+// the middle of the label.
+func readOSBuildStampFile(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, osBuildStampMaxBytes+1))
+	if err != nil || len(data) > osBuildStampMaxBytes {
+		return ""
+	}
+	return string(data)
+}
+
 // Older clients never cancel on Completed and always wait this out, so it must
 // end well before they start polling for the rebooted device.
 const osUpdateAckWait = 3 * time.Second
@@ -1064,11 +1203,21 @@ func (s *AgentService) UpdateOS(req *agentpb.UpdateOSRequest, stream grpc.Server
 	s.logger.Info("UpdateOS started",
 		zap.String("artifact_url", req.GetArtifactUrl()), zap.String("updater", req.GetUpdaterBackend()))
 
+	verifying := func() {
+		_ = stream.Send(&agentpb.UpdateOSResponse{ResponseType: &agentpb.UpdateOSResponse_Progress_{
+			Progress: &agentpb.UpdateOSResponse_Progress{Phase: "Verifying the agent update"},
+		}})
+	}
+	if msg := osUpdateTrialGate(stream.Context(), verifying); msg != "" {
+		return sendOSUpdateFailure(stream, msg)
+	}
+
 	if !s.installer.TryLock() {
 		s.logger.Warn("UpdateOS rejected: another update is already in progress")
 		return sendOSUpdateFailure(stream, updateInProgressMessage)
 	}
 	defer s.installer.Unlock()
+	defer holdSupervisorWake()()
 
 	if !s.isWendyOSHost() {
 		s.logger.Warn("UpdateOS rejected: host is not a WendyOS OTA target", zap.String("artifact_url", req.GetArtifactUrl()))

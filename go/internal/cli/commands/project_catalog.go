@@ -33,7 +33,8 @@ func projectCatalog() []projectFeature {
 		"input": "Input devices", "display": "Display access", "bluetooth": "Bluetooth access",
 		"avahi": "Private mDNS (Avahi)", "nan": "Wi-Fi Aware control",
 		"episode-write": "Episode recording", "notifications": "Notifications", "admin": "Agent administration",
-		"build": "Container builds", "video": "Video access (deprecated; use camera)",
+		"sensor-read": "SensorLink readings",
+		"build":       "Container builds", "video": "Video access (deprecated; use camera)",
 		"arduino-bridge": "Arduino UNO Q microcontroller bridge",
 	}
 	for _, name := range appconfig.ValidEntitlementTypes {
@@ -73,7 +74,13 @@ func projectFields(name string) []projectField {
 	case "bluetooth":
 		return []projectField{{"mode", "mode", "Bluetooth mode", "Optional Bluetooth access mode", "string", "", false}}
 	case "camera", "video":
-		return []projectField{{"allowlist", "allowlist", "Allowed cameras", "Comma-separated camera names or paths; empty for all", "list", "", false}}
+		return []projectField{
+			{"allowlist", "allowlist", "Allowed cameras", "Comma-separated camera names or paths; empty for all", "list", "", false},
+			{"format", "format", "Camera node format", cameraNodeFieldHint(appconfig.CameraFormats), "string", "", false},
+			{"stamp", "stamp", "Camera node stamp", cameraNodeFieldHint(appconfig.CameraStamps), "string", "", false},
+			{"preset", "preset", "Encoder preset of an h264 camera node", strings.Join(appconfig.EncodePresets, ", ") + ", fastest first; only with format h264; empty to state none", "string", "", false},
+			{"size", "size", "Camera node size", "WxH in pixels, for example 1920x1080; even, at least 16x16; a size above 1920x1080 is not served and the node gets the default size; empty for the default size", "string", "", false},
+		}
 	case "episode-write":
 		return []projectField{{"streams", "streams", "Recording streams", "JSON object of recording streams; use edit --raw for larger configurations", "object", "", false}}
 	case "ros2":
@@ -85,6 +92,10 @@ func projectFields(name string) []projectField {
 		}
 	}
 	return nil
+}
+
+func cameraNodeFieldHint(accepted []string) string {
+	return strings.Join(accepted, " or ") + "; empty for " + accepted[0]
 }
 
 func findProjectFeature(name string) (projectFeature, bool) {

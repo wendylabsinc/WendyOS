@@ -20,6 +20,9 @@ import (
 
 const DiscordSupportPrompt = "Get support in our Discord community: https://discord.gg/wendylabsinc"
 
+// textByDefault marks commands whose piped output is text unless --json is set.
+const textByDefault = "textByDefault"
+
 var (
 	jsonOutput bool
 	deviceFlag string
@@ -38,8 +41,7 @@ func NewRootCmd() *cobra.Command {
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			// First, before the early returns below, so every command sees one
-			// answer to "which device": --device, else WENDY_DEVICE, else the
-			// saved default.
+			// answer to "which device": --device, else WENDY_DEVICE.
 			applyDeviceEnv()
 			// Progress tips never recommend the command already running.
 			tui.SetRunningCommand(cmd.CommandPath())
@@ -55,7 +57,7 @@ func NewRootCmd() *cobra.Command {
 			}
 
 			if !cmd.Root().PersistentFlags().Changed("json") && !isInteractiveTerminal() {
-				jsonOutput = true
+				jsonOutput = cmd.Annotations[textByDefault] != "true"
 			}
 
 			// Provider availability is probed lazily on first use (see
@@ -64,11 +66,12 @@ func NewRootCmd() *cobra.Command {
 			// provider at all.
 			premark := phaseTimer()
 
-			cfg, err := config.Load()
+			cfg, err := loadCLISettings()
 			if err != nil {
 				return err
 			}
 			premark("  prerun: config.Load")
+			noteLegacyDefaultDevice(cmd, cfg)
 
 			firstRun = initializeCommandAnalytics(cmd, cfg, true)
 			premark("  prerun: analytics.Init")
@@ -95,7 +98,7 @@ func NewRootCmd() *cobra.Command {
 			}
 
 			// mcp serve owns a cancellable periodic checker for its lifetime.
-			if cmd.CommandPath() != "wendy mcp serve" && cmd.Name() != cobra.ShellCompRequestCmd && !backgroundCLIUpdatesDisabled() && !strings.HasPrefix(cmd.CommandPath(), "wendy completion") {
+			if cmd.CommandPath() != "wendy mcp serve" && cmd.Name() != cobra.ShellCompRequestCmd && !jsonOutput && !backgroundCLIUpdatesDisabled() && !strings.HasPrefix(cmd.CommandPath(), "wendy completion") {
 				cmd.SetContext(context.WithValue(cmd.Context(), cliUpdateNoticeEligible{}, true))
 				if dueCLIUpdateCheck(cfg) {
 					scheduleCLIUpdateCheck()
@@ -131,7 +134,7 @@ func NewRootCmd() *cobra.Command {
 	//
 	// pflag shows the first `backticked` word of a usage string as the flag's
 	// placeholder ("--device host"), so quote commands here with '...'.
-	root.PersistentFlags().StringVar(&deviceFlag, "device", "", "Target device `host` (hostname, IP, or host:port); 'wendy run' accepts a comma-separated list to deploy one build to several devices (needs a remote build host and --detach). Defaults to $WENDY_DEVICE, then the saved default device")
+	root.PersistentFlags().StringVar(&deviceFlag, "device", "", "Target device `host` (hostname, IP, or host:port); 'wendy run' accepts a comma-separated list to deploy one build to several devices (needs a remote build host and --detach). Defaults to $WENDY_DEVICE")
 
 	// Render the top-level command groups in the deliberate order below rather
 	// than alphabetically, so e.g. "project" lists before "device".

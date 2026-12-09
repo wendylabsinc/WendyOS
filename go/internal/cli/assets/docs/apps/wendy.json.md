@@ -41,14 +41,14 @@ Target platform. One of:
 | `linux` | Linux edge device; the device architecture is inferred |
 | `wendyos` | Compatibility alias for `linux`; passed to container builders as `linux` |
 | `wendy-lite` | ESP32 target for native ESP-IDF or WASM apps |
-| `darwin` | Native macOS app running through Headless Mac |
+| `darwin` | Native macOS app running through Headless Mac; Linux values also work on a Mac target (see below) |
 | `linux/arm64`, `linux/amd64`, etc. | Explicit Linux architecture target |
 
 Use `"linux"` for WendyOS/Linux container targets. Omit to target the default Linux platform. Existing `"wendyos"` configs are accepted as an alias and resolve to `linux` before Docker or Apple Container builds.
 
-Use `"darwin"` for native macOS targets managed by [Headless Mac](/docs/installation/wendy-agent-macos). The CLI builds the app on a Mac development machine, syncs the build output to the Mac agent, and launches it as a native macOS process. Darwin apps run natively and non-containerized; they do not use the WendyOS Linux container runtime.
+Use `"darwin"` for native macOS apps on a [Headless Mac](/docs/installation/wendy-agent-macos) target. The CLI builds the app on a Mac development machine, syncs the build output to the Mac agent, and launches it as a native macOS process. Darwin apps run natively and non-containerized; they do not use a Linux container runtime.
 
-> **Headless Mac:** If the selected target is Headless Mac, `wendy run` rejects any `platform` value that does not resolve to `darwin` (for example, `linux/arm64` or `wendyos`). Set `platform: "darwin"` and use a native SwiftPM or Xcode project.
+> **Headless Mac:** A Mac target accepts `"darwin"` and the Linux values (`"linux"`, `"linux/<arch>"`, `"wendyos"`). With a Linux value the app is built as a container image, pushed to the registry embedded in the Mac agent, and run through Apple `container` or Docker on the Mac. Any other `platform` value is rejected as a project/target mismatch before any build. See [Headless Mac — supported project types](/docs/advanced/clients/wendy-cli/commands/run#headless-mac--supported-project-types).
 
 Minimal SwiftPM/Linux container configuration:
 
@@ -228,7 +228,7 @@ An Arduino sketch for the board's microcontroller (Arduino UNO Q). `wendy run` c
 
 ### `resources`
 
-Optional CPU, memory, and process-count ceilings the agent enforces on the container via cgroups. Edge devices are resource-constrained and often run several apps side by side, so capping a service keeps one busy or leaky app from starving its neighbours. Every field is optional. Omitting `memory` or `cpus` leaves that resource **unbounded** (the historical behaviour), so adding `resources` is backward compatible. `pids` is the exception: when omitted, a conservative default ceiling (4096) is applied as a fork-bomb guard — set it explicitly to raise or lower that ceiling.
+Optional CPU, memory, and process-count ceilings the agent enforces on the container via cgroups. Edge devices are resource-constrained and often run several apps side by side, so capping a service keeps one busy or leaky app from starving its neighbours. Every field is optional. Omitting `memory` or `cpus` sets no limit of its own for that resource (the historical behaviour), so adding `resources` is backward compatible. `pids` is the exception: when omitted, a conservative default ceiling (4096) is applied as a fork-bomb guard — set it explicitly to raise or lower that ceiling. Apps also share one host memory budget on most devices; see [Host memory protection](#host-memory-protection).
 
 ```json
 {
@@ -260,6 +260,14 @@ For multi-service apps, set `resources` at the top level as the default and/or p
 ```
 
 Here `web` inherits the full app-level limits (`1Gi`, `pids: 512`). `worker` uses its own `256Mi` and `0.5` cores, and still **inherits** the app-level `pids: 512` it did not override.
+
+#### Host memory protection
+
+On cgroup v2 devices with a memory controller and at least about 512 MiB of RAM, apps share a hard memory limit. Wendy reserves 768 MiB plus 3% of RAM for the host, capped at half the total RAM. Apps and ROS 2 helpers share the rest. Set `resources.memory` to limit an individual container.
+
+To change the reserve, write a size such as `768Mi` to `/etc/wendy-agent/host-memory-reserve`, or `off` to disable it. Invalid values fall back to the default. Changes apply at the next app start or agent restart. Increasing the reserve can kill running app processes if their memory use exceeds the new limit.
+
+Restart existing apps after an agent update to apply the shared limit. When apps reach it, the kernel may kill a process in any app. GPU memory counts toward the limit on Jetson Orin, but not on Thor.
 
 ### `env`
 
@@ -432,15 +440,26 @@ Camera / V4L2 device access.
 
 ```json
 { "type": "camera" }
-{ "type": "camera", "allowlist": ["/dev/video0"] }
+{ "type": "camera", "mode": "direct" }
+{ "type": "camera", "allowlist": ["by-id:usb-046d_HD_Pro_Webcam_C920-video-index0"], "format": "native" }
+{ "type": "camera", "format": "pixels", "stamp": "time" }
+{ "type": "camera", "format": "h264", "preset": "veryfast" }
+{ "type": "camera", "format": "native", "size": "1920x1080" }
 { "type": "camera", "user": "admin", "password": "secret" }
 ```
 
 | Field | Description |
 |-------|-------------|
-| `allowlist` | Restrict access to specific device paths. Omit to allow all cameras. |
+| `mode` | Omit to share the camera with other apps at its shared mode (one size, up to 1280x720 unless `size` states another, one rate, YUYV for MJPEG cameras). `"direct"` gives this app the real device, with its own formats, sizes and controls. Only the exact value `"direct"` does; any other value also shares. |
+| `allowlist` | Names the cameras that this entry's `format`, `stamp`, `preset` and `size` apply to, each by its `stable_id` (a `by-id:` one preferred), device path or camera name as `wendy device camera list --json` prints them. Omit to apply them to every camera. |
+| `format` | What the app's camera node carries. `"pixels"` (default): decoded pictures. `"native"`: the camera's own frames, for example MJPEG or H.264. `"h264"`: H.264, one whole frame per buffer. Where the device encodes the `"h264"` of a camera that produces JPEG in software, the encoder runs for as long as the app reads its node. |
+| `stamp` | What each frame's timestamp field holds on the node. `"time"` (default): the capture time. `"frame"`: the agent's frame number. |
+| `preset` | Only with `"format": "h264"`: how fast the software H.264 encoder works, one of `"ultrafast"`, `"superfast"`, `"veryfast"`, `"faster"`, `"fast"`, `"medium"`, fastest first. A slower preset spends more CPU on each frame for fewer bits. It applies only where the device encodes H.264 in software. One encoder serves every consumer of a camera and runs at the fastest preset any of them states, `"ultrafast"` when none states one. |
+| `size` | The size the app asks of the camera, as `"WxH"`, for example `"1920x1080"`: width and height even and at least 16, at most 1920x1080. A stated size is scaled to exactly; keeping the aspect ratio is the app's business. Without the key the app has the default size. `pixels`, and `h264` the device encodes, have a `size` the camera does not list by scaling down from the smallest size it lists that covers it; `native`, and `h264` the camera produces, have only a size it lists. A `size` that is not served, or one above 1920x1080, leaves the app at the default size, and the camera's status says why. Each app has its own size: the camera is captured at the largest size the apps on it need, a `pixels` node is scaled down to its app's size, a `native` node has the capture's size, and an `h264` node the largest size among the apps that ask for H.264. |
 | `user` | Username for a registered IP camera. Ignored for local cameras. |
 | `password` | Password for a registered IP camera. Ignored for local cameras. |
+
+An app gets one node per camera. An entry's `allowlist` selects which cameras its `format`, `stamp`, `preset` and `size` apply to; an entry without one applies to every camera. An allowlist entry names a camera by any identifier `wendy device camera list --json` prints for it: its `stable_id` (`by-id:usb-046d_HD_Pro_Webcam_C920-video-index0`, with or without the `by-id:` prefix), its `path` (`/dev/video0`, or `v4l2:/dev/video0` as a campaign file writes it) or its `name`. An entry cannot be empty. Prefer a `by-id:` stable id: it follows the camera across reboots and replugging. A `by-path:` stable id follows the port the camera is plugged into, a device path can pass to another camera at a reboot or a replug, and a name is shared by every camera of the model. Two cameras of one model without distinct serial numbers share one `by-id:` name: one is listed with it and the other with a `by-path:` id, and which is which can change. Name such cameras by device path, and expect a reboot or a replug to move the settings. When the device's agent reports that it shares cameras, `wendy run` prints a line for each allowlist entry that selects no shared camera's node, and for each that names a camera that is not shared through a node, such as a network camera: such an entry configures nothing. It prints none for a Compose project, on a device that lists no camera, or when the agent does not answer within three seconds. An agent from before stable id and `v4l2:` entries matches only the exact device path or name, and an agent from before `format` and `stamp` reads neither of them nor the allowlist and gives every camera pictures stamped with the capture time; `wendy run` says so when the app asks for something the device's agent does not read. Two `camera` or `video` entries that claim the same camera must agree on `format`, `stamp`, `preset` and `size`; an entry that states a preset or a size and one that states none do not agree. Validation compares allowlist entries as written, and also knows `/dev/video0` and `v4l2:/dev/video0` for one camera, and a `by-id:` stable id with and without its prefix. Entries that name one camera by different identifiers, such as its stable id and its path, are only found on the device: there the stable id decides before the path and the path before the name, and `wendy run`, the agent's log and the camera's status say which entry decided and which was passed over. None of the four keys can be used when any of the app's camera entries has `"mode": "direct"`, and `preset` only on an entry with `"format": "h264"`.
 
 > **Security:** `user`/`password` set here are stored in **plaintext** in `wendy.json` and deployed as-is. Prefer the interactive `wendy device camera login` command, which keeps credentials out of the app config.
 

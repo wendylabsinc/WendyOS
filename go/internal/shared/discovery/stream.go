@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
 
@@ -58,8 +59,9 @@ type LANEvent struct {
 
 // LANProber verifies a device by talking to its agent. On success the
 // returned device carries refreshed AgentVersion/DeviceType/OS/OSVersion/
-// CPUArchitecture and IsMTLS reflecting the actual connection. On failure it
-// may carry a safe ProbeFailure diagnostic; all other returned fields are ignored.
+// CPUArchitecture and IsMTLS reflecting the actual connection, and the
+// PrincipalURI/TenantUUID TLS proved (empty if none). On failure it may carry
+// a safe ProbeFailure diagnostic; all other returned fields are ignored.
 // It must bound its connection attempts and return when ctx is cancelled.
 // The stream supplies the session context without an additional timeout:
 // the budget needed for each address and credential belongs to the prober.
@@ -191,13 +193,25 @@ var collectSettle = 500 * time.Millisecond
 // confirmed *something*: arming it on an empty cache would conclude an empty
 // scan long before mDNS has had a chance to answer.
 func CollectLAN(ctx context.Context, opts StreamOptions, timeout time.Duration) ([]models.LANDevice, error) {
+	return collectLAN(ctx, opts, timeout, true)
+}
+
+// CollectLANUntilTimeout collects confirmed LAN sightings for the entire
+// bounded window, without settling when an unrelated device answers first.
+// Name resolvers need this window to observe delayed conflicting name claims.
+// Cache-only rows remain excluded, and retracted sightings are removed.
+func CollectLANUntilTimeout(ctx context.Context, opts StreamOptions, timeout time.Duration) ([]models.LANDevice, error) {
+	return collectLAN(ctx, opts, timeout, false)
+}
+
+func collectLAN(ctx context.Context, opts StreamOptions, timeout time.Duration, batch bool) ([]models.LANDevice, error) {
 	sessionCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	out := make(chan LANEvent, streamEventBuffer)
 	go func() {
 		defer close(out)
-		runLANStream(sessionCtx, opts, out, true)
+		runLANStream(sessionCtx, opts, out, batch)
 	}()
 
 	devices := make(map[string]models.LANDevice)
@@ -290,6 +304,30 @@ type lanDeviceState struct {
 	probeGen       int
 	offline        bool
 	retryScheduled bool
+	// hint is the identity the latest sighting advertised; proven is the one
+	// the latest successful probe's TLS handshake verified.
+	hint, proven deviceIdentity
+}
+
+type deviceIdentity struct{ principal, tenant string }
+
+func identityOf(dev models.LANDevice) deviceIdentity {
+	return deviceIdentity{dev.PrincipalURI, dev.TenantUUID}
+}
+
+// setIdentity stamps the row's identity: the advertised one when the device
+// advertises one, otherwise the one TLS proved if it names the row's own id.
+func (st *lanDeviceState) setIdentity(dev *models.LANDevice) {
+	id := st.hint
+	if id.principal == "" && provesDeviceID(st.proven.principal, dev.ID) {
+		id = st.proven
+	}
+	dev.PrincipalURI, dev.TenantUUID = id.principal, id.tenant
+}
+
+func provesDeviceID(principal, id string) bool {
+	d, err := meshid.DeviceFromPrincipal(principal)
+	return err == nil && d.UUID().String() == id
 }
 
 // cableAnswer is whether one advertised cable answered as its device.
@@ -615,7 +653,7 @@ func (s *lanStream) handleSighting(svc MDNSService) {
 
 	st, known := s.states[key]
 	if !known {
-		st = &lanDeviceState{dev: dev, advertised: advertised, heard: unionAddresses(nil, dev.IPAddress), confirmed: true, sighted: true}
+		st = &lanDeviceState{dev: dev, advertised: advertised, heard: unionAddresses(nil, dev.IPAddress), confirmed: true, sighted: true, hint: identityOf(dev)}
 		st.dev.WiredAddresses = st.cables()
 		s.states[key] = st
 		s.persist(st, now)
@@ -636,6 +674,8 @@ func (s *lanStream) handleSighting(svc MDNSService) {
 		updated = preferStableTarget(st.dev, updated)
 	}
 	targetMoved := probeTargetChanged(st.dev, updated)
+	st.hint = identityOf(dev)
+	st.setIdentity(&updated)
 	changed := mdnsFieldsChanged(st.dev, updated)
 	returning := !st.confirmed
 	// preferStableTarget picks ONE primary IPAddress, but a multi-homed device
@@ -955,7 +995,9 @@ func (s *lanStream) handleProbeResult(res lanProbeResult) {
 	st.probeFailed = false
 	st.probeConfirmed = true
 	st.offline = false
+	st.proven = identityOf(res.dev)
 	st.dev = applyProbe(st.dev, res.dev)
+	st.setIdentity(&st.dev)
 	if s.excluded(st.dev) {
 		// The probe is what revealed it -- an agent that reports a VM board
 		// but advertises no devicetype record -- so the row shown on the
@@ -1134,7 +1176,8 @@ func (s *lanStream) flush() {
 // orgid, name) is actually cleared rather than kept alive by a stale value.
 // Only the fields no mDNS answer can speak for, the ones an agent probe fills
 // in, survive from the previous view: a re-announcement must not blank a
-// probed agent version until the next probe replaces it.
+// probed agent version until the next probe replaces it. The principal is
+// then reconciled with any probe proof by lanDeviceState.setIdentity.
 func applySighting(stored, sighted models.LANDevice) models.LANDevice {
 	dev := sighted
 	dev.ProbeFailure = stored.ProbeFailure
@@ -1276,6 +1319,7 @@ func mdnsFieldsChanged(old, updated models.LANDevice) bool {
 		old.AssetID != updated.AssetID ||
 		old.OrgID != updated.OrgID ||
 		old.MeshName != updated.MeshName ||
+		old.CloudName != updated.CloudName ||
 		old.DeviceType != updated.DeviceType ||
 		old.NetworkInterface != updated.NetworkInterface
 }

@@ -28,7 +28,7 @@ does not verify detection or delivery.
 With a terminal, check `wendy data --help` and relevant subcommand help.
 Use explicit `--device <selector>` on device commands.
 Local CLI commands reconnect independently of an MCP session, so preserve the
-connected target and transport instead of relying on the default device.
+connected target and transport instead of relying on implicit device selection.
 
 The MCP server uses `wendy_status`, `device_list`, and `device_connect`.
 Inspect its actual tool list. General campaign/episode management uses the CLI,
@@ -80,8 +80,8 @@ the campaign immediately, unless it is disarmed.
 An armed plan proves configuration, not successful capture. For CLI capture,
 inspect a finalized episode to check source status, requested versus achieved pre-roll, capture
 mode notes, drop accounting, trigger evidence, and payload checksums. Unknown
-drops remain unknown. Continuous camera capture and application records support
-pre-roll; snapshots, audio, and ROS 2 start at the trigger. Check the actual
+drops remain unknown. Continuous cameras, application records and SensorLink
+sensors keep pre-roll; snapshots, audio and other ROS 2 do not. Check the actual
 manifest before promising history.
 
 Keep local capture, durable acknowledgements, upload, labeling, and notification

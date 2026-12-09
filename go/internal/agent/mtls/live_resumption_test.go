@@ -56,7 +56,7 @@ func TestLiveRPCAfterHintedAndResumedTLS(t *testing.T) {
 				t.Fatal(err)
 			}
 			states := make(chan tls.ConnectionState, 8)
-			srv, err := newServerWithTLSConfig(cfg, check, root.PEM, nil, certs.Scope{TenantUUID: tenant}, interceptor.OrgModeStrict, grpc.ChainUnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+			srv, err := newServerWithTLSConfig(cfg, check, root.PEM, nil, nil, nil, certs.Scope{TenantUUID: tenant}, interceptor.OrgModeStrict, grpc.ChainUnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
 				p, _ := peer.FromContext(ctx)
 				states <- p.AuthInfo.(credentials.TLSInfo).State
 				return next(ctx, req)

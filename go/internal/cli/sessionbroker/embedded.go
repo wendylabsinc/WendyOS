@@ -156,6 +156,29 @@ func (h *embeddedRuntime) updateActive(ctx context.Context, active bool) error {
 	return nil
 }
 
+// Local workers must exit before start admits a new identity for this key.
+// Run handles the filesystem lock when the old owner was in another process.
+func (h *embeddedRuntime) drainForReplacement(ctx context.Context, key string) error {
+	h.mu.Lock()
+	entry := h.entries[key]
+	h.mu.Unlock()
+	if entry == nil {
+		return nil
+	}
+	entry.cancel()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-entry.done:
+	}
+	h.mu.Lock()
+	if h.entries[key] == entry {
+		delete(h.entries, key)
+	}
+	h.mu.Unlock()
+	return nil
+}
+
 func (h *embeddedRuntime) start(spec Spec) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()

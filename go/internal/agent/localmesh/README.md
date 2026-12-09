@@ -1,21 +1,25 @@
 Mesh control messages and signed artifacts use the binary CBOR protocol
 documented in [netwire](../netwire/README.md). Certificates travel as raw DER.
-There is no old-wire compatibility path. JSON examples below are host configuration.
+Host configuration uses JSON.
 
 # Wendy net peer transport and routing
 
-This stage adds a Linux router using enrolled Wendy device certificates,
+The Linux router uses enrolled Wendy device certificates,
 authenticated neighbour links, a Babel route engine and Wendy-owned TUNs.
 Device presence travels over each neighbour's existing control channel.
 It does not open a catalogue connection to every remote device.
 
 ## Explicit links and activation
 
-`local-mesh.json` in the agent configuration directory (`/etc/wendy-agent` by
-default) enables the router. A missing file leaves it disabled. On Linux, the
-file and its directory must belong to the agent's effective user (root for the
-system service), and neither may be writable by group or others. The file must
-be regular; symlinks and special files are refused. Reads are bounded to 64 KiB.
+Enrolled Linux agents enable Ethernet, infrastructure Wi-Fi, Bluetooth,
+Wi-Fi Aware and Lite USB discovery on fresh installations. The Agent reads
+`local-mesh-v2.json` and its all-off marker (`.disabled`) before checking
+`local-mesh.json` and its marker. A saved configuration must explicitly enable
+Lite USB discovery. In the agent configuration directory
+(`/etc/wendy-agent` by default), both files must be regular and belong to the
+agent's effective user (root for the system service). The directory must have
+the same owner. Group and other write permissions are forbidden, and reads are
+bounded to 64 KiB.
 
 For a chosen test topology, configure both ends of each edge:
 
@@ -62,16 +66,17 @@ pending handshakes and attached links before restart. Existing link costs,
 control stream, carrier DATAGRAM framing, Babel/TUN and MTU remain unchanged.
 
 Connection scheduling shares `ConnectionPolicy` and `CandidateQueue` across all
-providers, with separate limits:
+providers, with these default limits:
 
 | Transport | Outgoing connections | Concurrent outgoing setup | Total incoming + outgoing |
 | --- | ---: | ---: | ---: |
 | BLE | 2 | 1 | 3 |
 | Wi-Fi Aware | 2 | 2 | 4 |
-| Ethernet + infrastructure Wi-Fi | 2 | 2 | 64 |
+| Ethernet, infrastructure Wi-Fi or configured TCP (each) | 2 | 2 | 64 |
 
-Ethernet and infrastructure Wi-Fi share their budget across interfaces. The
-configured TCP test carrier uses the LAN limits in its own policy instance.
+Interfaces of the same carrier share a budget. Ethernet and infrastructure
+Wi-Fi use independent policies. The CLI can change outgoing and total limits
+independently for each carrier.
 Pending setup reserves outgoing and total capacity, preventing concurrent
 attempts from overshooting the established-connection limits. Incoming attempts
 can use remaining total capacity after the outgoing target is reached. The node
@@ -513,21 +518,61 @@ replies share the existing maintenance tick and control queue. LAN also exposes
 the fixed signed-time relay on port 43025 for bootstrap, and BLE advertises a
 separate ciphertext-only HTTPS relay on PSM 130.
 
-Changed records immediately advertise a HAVE digest. Duplicate revisions do not
-renew their expiry. Reconciliation advertises live digests periodically to repair
-reconnects; full signed records are sent only on request between routers. A repair
-pass uses only free control-queue slots and resumes from its last admitted
-principal on the existing maintenance tick; it stops when the pass completes.
-Insufficient queue space does not consume a certificate-description stamp.
+Each authenticated router carrier advertises the current inventory once on
+attach, starting with the local proof. Later directory changes schedule HAVE
+messages only for the changed origins. Each carrier retains pending origin
+keys while replies or a full control queue block them, then advertises the
+latest live digest for each pending origin as the writer frees queue capacity.
+Coalesced actor notifications resume this work while preserving reply priority;
+the maintenance tick remains a fallback when the actor event queue is full.
+A temporary signing identity miss leaves that origin pending while other
+origins can still be advertised.
+
+Router QUIC and TLS stream hellos advertise optional `hb: true` when their
+Node accepts compact manifest inventories. Operator-router hello/ready frames
+negotiate the same capability; raw operator-link consumers must explicitly opt
+in with `meshoperatorlink.WithManifestHaveBatches`. Both authenticated endpoints
+must advertise support. Missing/false capabilities retain ordinary singleton
+HAVEs, because older readers consume unknown operations without replying.
+
+After the initial singleton local proof, negotiated carriers pack queued HAVEs
+into `manifest-haves` controls: `a` holds concatenated 32-byte manifest
+SHA-256 digests. Writers group at most two entries to keep individual
+inventory frames short on slow carriers; receivers accept up to eight. A singleton
+retains the ordinary gossip representation.
+Repeated digests, incorrect lengths, more than eight entries and unrelated fields
+are rejected before consuming hints. Each digest follows the same HAVE/WANT
+path and signed-manifest admission rules. This is transport compression only:
+all live origins are advertised on every carrier attach, with no assumption
+that another carrier, a previous session or the receiver still holds them.
+
+The sender retains independent origin, cancellation and deadline ownership for
+each packed entry and rechecks them, including current signing identity trust,
+at queue admission, maintenance pruning and transport write. Invalid entries
+are removed individually; temporary identity failures keep their normal retry.
+The receiver reserves the worst-case one reply per digest before consuming any
+entry. The eight credits kept free from bulk producers cover the maximum accepted
+batch, so paired receivers can progress without waiting for extra credit from
+each other. Its carrier-independent 32-frame/64 KiB reply reserve also covers
+that bound, even with a constrained writer channel. A pressured frame waits
+as the single pending ingress and resumes unchanged once sufficient credit is
+available; it never retries a partly consumed prefix. This can delay the first
+WANT behind older replies, while reducing total inventory bytes and frames. At 8 kB/s a two-entry
+control serializes in 11.25 ms, compared with 8.25 ms for a singleton HAVE.
+This increases the maximum per-frame serialization delay by 3 ms.
+The smaller writer limit preserves interleaving opportunities compared with
+filling every frame to the protocol maximum.
+Full signed records are sent only on request between routers. Duplicate
+revisions do not renew their expiry.
+
 The node uses one 15-minute manifest lease for route, presence and services.
-An edit publishes immediately when idle; edits within one second coalesce into
-the latest complete state. Five quiet minutes after a successful publication
-trigger refresh. Reconciliation runs every five minutes, with bounded repair
-continuation on the one-second maintenance tick. These intervals are separate
-from Babel's one-second datagram Hello and 16-second Update intervals;
-reliable stream links can use a longer per-link Hello interval. Origin revisions
-remain durable; receiver payloads and ten-duration watermarks are RAM state, so
-restart can first-learn a delayed record for one local lease.
+An edit publishes immediately when idle. Edits within one second coalesce into
+the latest complete state. After five quiet minutes the node renews its own
+signed manifest, which schedules a HAVE for that origin. Babel sends datagram
+Hellos every second and Updates every 16 seconds. Reliable stream links can
+use a longer per-link Hello interval. Origin revisions remain durable.
+Receiver payloads and ten-duration watermarks are RAM state, so after a restart
+a receiver can learn a delayed record for one local lease.
 
 The payload path is IPv6 through peer TUNs and the selected Babel next hop. A
 1320-byte logical packet uses the negotiated whole form when current capacity
@@ -555,6 +600,40 @@ metrics or proof of delivery.
 Application services derive from the same verified manifest directory.
 Internet-sharing overlays and physical LAN service projection retain their own
 policy and runtime layers.
+
+## Application names and direct app paths
+
+The app DNS resolver accepts `device-<uuid>.wendy.internal` and one-label
+`<device-name>.wendy.internal` within the enrolled tenant. UUID names pin a local
+VIP; exact friendly labels merge currently admitted signed device manifests
+and authenticated Cloud roster entries. Conflicting principals fail closed.
+Valid enrolled names retain repeated hyphens. Compatibility org-qualified
+aliases keep their legacy normalization. Updated WendyOS devices publish the
+registered name from their authenticated Cloud roster in the existing manifest
+name field. Republished names use the durable revision gate. An empty name
+withdraws the alias while preserving the route.
+Custom DNS resolvers answer short friendly names with
+[`mesh.ExactResolver`](../mesh/dns.go)'s
+`ResolveExact(name string) (meshid.Device, bool)` method.
+The UUID form uses the enrolled identity and
+VIP table. All supported UUID hostname spellings for a device share one VIP
+allocation.
+
+## Cloud app relay
+
+The VIP dialer prefers the local mesh. A missing local route permits Cloud
+fallback. A local port or identity refusal is terminal.
+
+The device-originated Cloud relay uses the symbolic `wendy-app` service. Cloud
+checks the current same-tenant enrollment, binds the request signature to the
+device certificate, and checks live destination-scoped `tunnel:request`
+access. The destination validates the signed instruction against the service
+catalog and dispatches it to its in-memory application TLS listener.
+The listener verifies the peer and looks up a live published app port.
+The existing operator relay has separate authorization and dispatch.
+See the [Cloud admission design](https://github.com/wendylabsinc/cloud/blob/de2ef3c6999db2bab6a0f3be0417e5835fc58ee0/docs/tunnel-port-forwarding.md#device-application-sessions)
+and the [receiver-first rollout contract](https://github.com/wendylabsinc/service-protos/blob/95aac79ceeaf3bf62ee586f711e225af4c39cd75/docs/contract-ledger.md)
+for version and deployment requirements.
 
 ## Cloud relay presence
 
@@ -596,6 +675,9 @@ the claim, so certificate repair cannot start another full download. Only a
 verified, admitted object is advertised onward. Unsolicited full records are
 rejected on router links. Digests, availability hints and download completion
 never advance signed revision/generation receipts or grant route authority.
+When the per-carrier limit for manifests awaiting identity verification is
+reached, excess bodies are dropped. A later publication from that origin
+gives the receiver another chance to download and verify its manifest.
 
 Disconnect immediately releases an owner's claim. Thirty idle seconds without
 an accepted DATA chunk permits an alternate; polling and repeated HAVEs do not

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/atomicfile"
@@ -77,13 +78,24 @@ type Store struct {
 
 // Open loads the pin store from dir/known_devices.json, creating it if absent.
 func Open(dir string) (*Store, error) {
+	return open(dir, false)
+}
+
+// OpenForLocalKeys requires a readable pin history because a Closed device's
+// self-signed certificate has no independent certificate authority.
+func OpenForLocalKeys(dir string) (*Store, error) {
+	return open(dir, true)
+}
+
+func open(dir string, requireValid bool) (*Store, error) {
 	path := filepath.Join(dir, pinFileName)
-	devices, _, err := readPinFile(path)
+	devices, parsed, err := readPinFile(path)
 	if err != nil {
 		return nil, err
 	}
-	// A corrupt file opens as empty (readPinFile's nil map): start fresh
-	// rather than block all connections.
+	if requireValid && !parsed {
+		return nil, fmt.Errorf("invalid device pin store %s", path)
+	}
 	if devices == nil {
 		devices = make(map[string]PinnedDevice)
 	}
@@ -189,6 +201,103 @@ func (s *Store) CheckAndUpdate(leaf *x509.Certificate, displayName string) error
 	return s.flush()
 }
 
+// LocalPinKey is the key a Closed device's key is pinned under: the name the
+// user dials it by, since its certificate carries no identity.
+func LocalPinKey(name string) string {
+	return "local:" + strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), "."), ".local")
+}
+
+// CheckLocal pins the key of a Closed device: it serves a certificate
+// self-signed over its device key, so the key is the device's only identity
+// (pinned like an SSH host key). names[0] is the name being dialled, the rest
+// are other names the device is known by; the key must match a pin under any
+// of them (a PinMismatchError naming the key that differs otherwise, since
+// the device key never rotates), and is recorded under names[0] on first use.
+func (s *Store) CheckLocal(names []string, leaf *x509.Certificate) error {
+	if len(names) == 0 {
+		return nil
+	}
+	fingerprint := spkiFingerprint(leaf)
+	check := func(devices map[string]PinnedDevice) error {
+		for _, name := range names {
+			key := LocalPinKey(name)
+			if existing, pinned := devices[key]; pinned && existing.SPKIFingerprint != fingerprint {
+				return &PinMismatchError{Key: key, DisplayName: name, Want: existing.SPKIFingerprint, Got: fingerprint}
+			}
+		}
+		return nil
+	}
+	if err := check(s.devices); err != nil {
+		return err
+	}
+	key := LocalPinKey(names[0])
+	if s.Has(key) {
+		return nil
+	}
+	// Serialize first use across CLI processes. Another client may have
+	// recorded a different key after this one opened the store.
+	release, err := flock.Acquire(s.path+".lock", storeLockTimeout)
+	if err != nil {
+		return fmt.Errorf("locking pin store: %w", err)
+	}
+	defer release()
+	current, err := OpenForLocalKeys(filepath.Dir(s.path))
+	if err != nil {
+		return err
+	}
+	if err := check(current.devices); err != nil {
+		return err
+	}
+	if !current.Has(key) {
+		current.devices[key] = PinnedDevice{
+			SPKIFingerprint: fingerprint,
+			DisplayName:     names[0],
+			LastSeen:        time.Now().UTC().Format(time.RFC3339),
+		}
+		current.dirty[key] = true
+		if err := current.flushLocked(); err != nil {
+			return err
+		}
+	}
+	s.devices[key] = current.devices[key]
+	return nil
+}
+
+// ForgetLocal retires local pins matching spki. Enrollment supplies the names
+// now bound to the cloud identity. Opening a device retires all its local pins.
+func (s *Store) ForgetLocal(spki []byte, names ...string) error {
+	release, err := flock.Acquire(s.path+".lock", storeLockTimeout)
+	if err != nil {
+		return fmt.Errorf("locking pin store: %w", err)
+	}
+	defer release()
+	current, err := OpenForLocalKeys(filepath.Dir(s.path))
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(spki)
+	fingerprint := "sha256:" + hex.EncodeToString(sum[:])
+	keys := make(map[string]bool, len(names))
+	for _, name := range names {
+		if name != "" {
+			keys[LocalPinKey(name)] = true
+		}
+	}
+	for key, d := range current.devices {
+		if strings.HasPrefix(key, "local:") && d.SPKIFingerprint == fingerprint && (len(names) == 0 || keys[key]) {
+			delete(current.devices, key)
+			current.dirty[key] = true
+		}
+	}
+	if len(current.dirty) > 0 {
+		if err := current.flushLocked(); err != nil {
+			return err
+		}
+	}
+	s.devices = current.devices
+	return nil
+}
+
 // Has reports whether a pin is recorded for an identity key. Remove treats an
 // absent key as success, which is right for the caller's contract but leaves it
 // unable to say what it actually removed — and an unpin that reports clearing
@@ -231,7 +340,10 @@ func (s *Store) flush() error {
 		return fmt.Errorf("locking pin store: %w", err)
 	}
 	defer release()
+	return s.flushLocked()
+}
 
+func (s *Store) flushLocked() error {
 	// A symlinked known_devices.json (a dotfiles repo) is written through to
 	// its target, so the rename below does not replace the link.
 	path, err := atomicfile.ResolveWritePath(s.path)

@@ -95,7 +95,7 @@ func TestPKILANHandshakeCancellation(t *testing.T) {
 	defer cancel()
 	completed := make(chan error, 1)
 	go func() {
-		completed <- NewWendyLiteClient().ConnectWithPKIAuthenticationContext(ctx, listener.Addr().String(), cert, chain, liteTestDevice, nil)
+		completed <- NewWendyLiteClient().ConnectWithPKIAuthenticationContext(ctx, listener.Addr().String(), cert, chain, liteTestDevice, nil, nil)
 	}()
 	conn, err := listener.Accept()
 	if err != nil {
@@ -122,7 +122,7 @@ func TestPKITLSFlightCanOutlastTCPBudget(t *testing.T) {
 	chain := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	cfg, err := deviceTLSConfig(ctx, pair, chain, liteTestDevice, nil)
+	cfg, err := deviceTLSConfig(ctx, pair, chain, liteTestDevice, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestPKIWendyComCanOutlastLocalHandshakeBudget(t *testing.T) {
 	}()
 	client := NewWendyLiteClient()
 	defer client.Close()
-	if err := client.ConnectWithPKIAuthenticationContext(ctx, listener.Addr().String(), pair, chain, liteTestDevice, nil); err != nil {
+	if err := client.ConnectWithPKIAuthenticationContext(ctx, listener.Addr().String(), pair, chain, liteTestDevice, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-completed; err != nil {

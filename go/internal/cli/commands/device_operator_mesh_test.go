@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
@@ -16,7 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-func TestMeshSelectorDefaultBothPathsMCPAndOrdinaryDeviceInfo(t *testing.T) {
+func TestMeshSelectorBothPathsMCPAndOrdinaryDeviceInfo(t *testing.T) {
 	for _, device := range []string{"22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"} {
 		t.Run(device, func(t *testing.T) {
 			meshSelectorOrdinaryDeviceInfo(t, "mesh://11111111-1111-4111-8111-111111111111/"+device)
@@ -24,13 +25,13 @@ func TestMeshSelectorDefaultBothPathsMCPAndOrdinaryDeviceInfo(t *testing.T) {
 	}
 }
 func meshSelectorOrdinaryDeviceInfo(t *testing.T, selector string) {
-	setTempConfig(t, &config.Config{DefaultDevice: selector})
+	setTempConfig(t, &config.Config{})
 	t.Setenv("WENDY_AGENT_SOCKET", "")
 	oldFlag, oldJSON, oldConnect, oldDescribe := deviceFlag, jsonOutput, connectOperatorMeshSelector, describeOperatorMeshTarget
 	t.Cleanup(func() {
 		deviceFlag, jsonOutput, connectOperatorMeshSelector, describeOperatorMeshTarget = oldFlag, oldJSON, oldConnect, oldDescribe
 	})
-	deviceFlag, jsonOutput = "", true
+	deviceFlag, jsonOutput = selector, true
 	describeOperatorMeshTarget = func(context.Context, string) (sessionbroker.OperatorTargetInfo, error) {
 		return sessionbroker.OperatorTargetInfo{Platform: "WendyOS"}, nil
 	}
@@ -67,8 +68,8 @@ func meshSelectorOrdinaryDeviceInfo(t *testing.T, selector string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored, err := defaultDeviceNameFor(target); err != nil || stored != selector {
-		t.Fatal("default replaced full mesh identity", stored, err)
+	if target.Selector != selector {
+		t.Fatal("selection replaced full mesh identity", target.Selector)
 	}
 	target.Close()
 	client, err = connectMCPDevice(ctx, mcpStartupAddress(selector))
@@ -96,10 +97,10 @@ func meshSelectorOrdinaryDeviceInfo(t *testing.T, selector string) {
 
 func TestMeshLiteSelectorChoosesNativeProvider(t *testing.T) {
 	const selector = "mesh://11111111-1111-4111-8111-111111111111/33333333-3333-4333-8333-333333333333"
-	setTempConfig(t, &config.Config{DefaultDevice: selector})
-	oldFlag, oldDescribe, oldConnect := deviceFlag, describeOperatorMeshTarget, connectOperatorMeshSelector
+	setTempConfig(t, &config.Config{})
+	oldFlag, oldFromEnv, oldDescribe, oldConnect := deviceFlag, deviceFlagFromEnv, describeOperatorMeshTarget, connectOperatorMeshSelector
 	t.Cleanup(func() {
-		deviceFlag, describeOperatorMeshTarget, connectOperatorMeshSelector = oldFlag, oldDescribe, oldConnect
+		deviceFlag, deviceFlagFromEnv, describeOperatorMeshTarget, connectOperatorMeshSelector = oldFlag, oldFromEnv, oldDescribe, oldConnect
 	})
 	deviceFlag = ""
 	describeOperatorMeshTarget = func(context.Context, string) (sessionbroker.OperatorTargetInfo, error) {
@@ -109,10 +110,13 @@ func TestMeshLiteSelectorChoosesNativeProvider(t *testing.T) {
 		t.Fatal("Lite target must not receive a gRPC agent probe")
 		return nil, nil
 	}
-	for _, explicit := range []bool{false, true} {
-		deviceFlag = ""
-		if explicit {
-			deviceFlag = selector
+	// --device, then WENDY_DEVICE, which the root pre-run copies into deviceFlag.
+	for _, fromEnv := range []bool{false, true} {
+		deviceFlag = selector
+		if fromEnv {
+			deviceFlag = ""
+			t.Setenv(deviceEnvVar, selector)
+			applyDeviceEnv()
 		}
 		picked, err := resolveTargetInner(context.Background(), NonInteractive())
 		if err != nil {
@@ -121,8 +125,8 @@ func TestMeshLiteSelectorChoosesNativeProvider(t *testing.T) {
 		if picked.Agent != nil || picked.External == nil || picked.Provider == nil || picked.Provider.Key() != "wendy-lite" || picked.External.ConnectionType() != "Mesh" || picked.External.ConnectionInfo["caps"] != "sensors,future-optional" {
 			t.Fatalf("Lite selection %#v", picked)
 		}
-		if stored, err := defaultDeviceNameFor(picked); err != nil || stored != selector {
-			t.Fatal(stored, err)
+		if picked.Selector != selector {
+			t.Fatal("selection replaced full mesh identity", picked.Selector)
 		}
 		picked.Close()
 	}
@@ -144,5 +148,20 @@ func TestOperatorMeshConnectRejectsManualTargeting(t *testing.T) {
 				t.Fatalf("manual targeting must be rejected before loading credentials: %v", err)
 			}
 		})
+	}
+}
+
+func TestNetConnectFailureMessage(t *testing.T) {
+	for _, tc := range []struct {
+		reason error
+		want   string
+	}{
+		{sessionbroker.ErrCarrierStartupTimeout, "Failed to start Wendy Net within 10 seconds."},
+		{context.Canceled, "Connecting to Wendy Net was canceled."},
+		{sessionbroker.ErrNoReadyCarrier, sessionbroker.ErrNoReadyCarrier.Error()},
+	} {
+		if got := netConnectFailureMessage(tc.reason, 10*time.Second); got != tc.want {
+			t.Errorf("message for %v = %q, want %q", tc.reason, got, tc.want)
+		}
 	}
 }

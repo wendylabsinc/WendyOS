@@ -82,3 +82,29 @@ func TestTopologyNormalOperatorInstallationsKeepRealPrincipalAndRoutes(t *testin
 	}
 
 }
+
+func TestTopologyReportsInterfaceCarrierPerLink(t *testing.T) {
+	tenant, err := meshid.ParseTenant("11111111-1111-4111-8111-111111111111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	self := meshid.NewDevice(tenant, uuid.MustParse("22222222-2222-4222-8222-222222222222"))
+	peer := meshid.NewDevice(tenant, uuid.MustParse("33333333-3333-4333-8333-333333333333"))
+	now := time.Now()
+	snapshot := localmesh.NodeSnapshot{Self: self, CapturedAt: now, Links: []localmesh.PeerLink{
+		{ID: 1, Device: peer, Transport: "tcp", InterfaceCarrier: localmesh.CarrierInfrastructureWiFi},
+		{ID: 2, Device: peer, Transport: "ble"},
+		{ID: 3, Device: peer, Transport: "tcp"},
+		{ID: 4, Device: peer, Transport: "tcp", InterfaceCarrier: localmesh.CarrierEthernet},
+	}}
+	view := Topology(self, snapshot, now)
+	want := []string{"infrastructure-wifi", "ble", "tcp", "ethernet"}
+	if len(view.Peers) != len(want) {
+		t.Fatalf("got %d links, want %d", len(view.Peers), len(want))
+	}
+	for i, carrier := range want {
+		if got := view.Peers[i].Transport; got != carrier {
+			t.Errorf("link %d transport = %q, want %q", view.Peers[i].LinkId, got, carrier)
+		}
+	}
+}

@@ -106,6 +106,13 @@ Record some: wendy data record --source <ID> [--source <ID> ...]
 More:        wendy data sources --json
 ```
 
+A USB thermal camera the agent drives itself, such as the TOPDON TC001 Max,
+is two sources: a camera for its picture, with an ID such as
+`v4l2:/dev/video88` although no such device node exists, and under ROS 2 the
+topic of its temperatures,
+`ros2:sensorlink:domain-0:/wendy_device/tc001_max/temperature`. Both are
+listed while the camera is plugged in.
+
 The status says what the agent actually checked, which differs by kind:
 
 | Status | Source | What was checked |
@@ -175,6 +182,12 @@ exactly as the `.proto` declares them, and unpopulated fields omitted. That
 covers `sources`, `episodes`, `record`, `stop`, `status`, `campaign list`,
 `campaign trigger`, `campaign arm`, `campaign disarm` and `campaign remove`.
 
+Two commands add to that line and change nothing else in it. `episodes` writes
+its lists as `[]` when they are empty, so a script can iterate them without
+testing for the key (see [Episodes in progress](#episodes-in-progress)).
+`delete` prints one line per deleted Episode: the agent's response, led by
+`"deleted":true`.
+
 Some payloads are already a JSON document the device produced, and those bytes
 are written through untouched so they stay checkable against the device:
 `inspect` emits the episode manifest, and `campaign deploy` and
@@ -215,6 +228,10 @@ EPISODE                            STATE      SIZE     NAME           DURATION  
 20261027T115329Z-e4418826f638364e  complete   7245349  manual-test
 ```
 
+On a device with no Episodes, finalized or in progress, it prints
+`No episodes on this device yet. Record one with 'wendy data record'.` in place
+of the table.
+
 `wendy data status` prints each of them in full, including the trigger reason
 and the sources, and prints `No recording in progress.` when there is none.
 
@@ -234,6 +251,18 @@ of `episodes` keeps working. Both commands' responses set `reports_in_progress`
 when the agent fills `in_progress`, so an empty `in_progress` then means nothing
 is in progress. `status` prints the agent's response: every Episode in
 `in_progress`, and `active` for older clients.
+
+`episodes` writes an empty list as `[]`. The `episodes` key is always there.
+`in_progress` is there whenever the agent sets `reports_in_progress`; from an
+older agent an empty `in_progress` is left out, because that agent does not say
+what is in progress. A device with no Episodes prints:
+
+```json
+{"episodes":[],"in_progress":[],"reports_in_progress":true}
+```
+
+`status` is the agent's response unchanged, so it leaves an empty `in_progress`
+out.
 
 An agent that predates `in_progress` reports at most one Episode in progress,
 with no trigger, sources or size. The CLI still shows that one, estimates its
@@ -356,7 +385,7 @@ and are ignored when `notify.on` is `episode_committed`. The immediate modes
 | `fleet` | no | Fleet selector retained with the plan. A direct device deployment applies to the connected device, and so do `campaign disarm` and `campaign remove`. |
 | `sources` | yes | One or more source entries. |
 | `capture` | yes | Buffer, post-trigger duration, and triggers. |
-| `upload` | yes | Upload condition, optional logical destination, and optional rate cap. |
+| `upload` | yes | Upload condition, optional destination (empty uploads nothing; `wendy` is Wendy Cloud), and optional rate cap. |
 | `retention` | no | Optional on-device storage bounds. |
 | `export` | yes | Annotation integration lifecycle intent. |
 | `models` | no | Map of model name to deployed version, copied into Episodes. |
@@ -391,6 +420,53 @@ Fields belonging to a different mode than the declared one are rejected.
 | `trigger` | `threshold` | Required expression `<field> <op> <number>`, for example `model.uncertainty > 0.9` or `level_db > -20`. Only `model.uncertainty` is bounded to 0 through 1; other fields carry their own units. |
 | `fragment` | `threshold` | Optional captured duration per threshold crossing. |
 | `max_resolution` | any | Camera sources only: `WxH` cap such as `1280x720`. |
+| `store` | not `snapshot` | Camera sources only: what the episode stores of the camera's continuous recording. `video` (default) stores video, `frames` stores single frames, each with its frame number and capture time, and `both` stores video and frames. |
+| `preset` | not `snapshot` | Camera sources that store video only: how fast the software H.264 encoder works, one of `ultrafast`, `superfast`, `veryfast`, `faster`, `fast`, `medium`, fastest first. Without it the source states no preset. |
+
+Any other `store` value, `store` on a source that is not a camera, or `store`
+with `mode: snapshot` is rejected; snapshot mode always stores single frames.
+Each snapshot still is one of the camera's own frames. A webcam the agent
+captures natively as JPEG stores that JPEG frame, unchanged, in a
+`snapshot-NNNNNN.jpg` file, and the source asks for no encoding. A camera
+whose own frames are H.264 stores a key frame with its parameter sets in a
+`snapshot-NNNNNN.h264` file. `index.jsonl` gives each still's sample ID,
+capture time, file, and codec. A source that holds only JPEG stills has no
+`playable.mp4`.
+Use `store: both` instead of listing a camera twice: a camera is
+recorded once per episode, only its last `capture` block applies, and
+deployment warns when the same camera selector is listed more than once. An
+agent older than the release that added `store` rejects a campaign that uses
+the key, because campaign parsing rejects unknown fields; leave it out to get
+`video` on those agents. `wendy data campaign deploy` warns when a camera's
+video would be encoded as H.264 in software and the device's GStreamer
+elements could be listed: the encoder runs while the campaign records or
+buffers, and for as long as the campaign's inference runs when it has
+`inference`. Without inference, `store: frames` keeps the own frames of a
+webcam captured as JPEG without encoding; a camera that hands on no frames of
+its own is recorded as video whatever `store` says.
+
+`preset` applies only where the device encodes the camera's video in
+software with an encoder that takes one; a slower preset spends more CPU on
+each frame for fewer bits. A camera has one encoder for all its consumers:
+recordings, apps and viewers. It runs at the fastest preset any of them
+states, so the encoder never costs more than the cheapest request on that
+camera allows, and at `ultrafast` when none states one. The encoder restarts
+to change preset: at once to a faster one, and to a slower one after 30
+seconds in which no consumer called for the faster one. A recording goes on
+in a new segment file from the new encoder's first key frame, and the camera
+frames that became no stored video meanwhile count as drops. The deployment
+warning names the preset, and the source's detail in the episode manifest
+says how many video frames were encoded at another one.
+
+A preset is not applied where no encoder takes it: the device encodes with a
+hardware encoder or another element without presets, the camera produces
+H.264 itself (a network camera, a webcam with H.264 output), or the camera's
+pipeline always runs at the default preset (a Jetson CSI sensor).
+`wendy data campaign deploy` warns of each such camera with the
+reason, and the source's detail in the episode manifest gives the same
+reason. Any other `preset` value, `preset` on a source that is not a camera,
+with `store: frames` or with `mode: snapshot` is rejected, and an agent older
+than the release that added `preset` rejects a campaign that uses the key.
 
 What each adapter honors today: cameras implement `continuous` and `snapshot`,
 audio implements `continuous` and `threshold`, and the ROS 2 and telemetry
@@ -399,10 +475,12 @@ deploys, and deployment prints a warning naming each source whose requested
 mode is not implemented for its kind; those sources record continuously for
 now.
 
-Camera snapshots and the continuous capture-rate cap require a stream that
-delivers whole encoded frames, currently local V4L2 cameras with native H.264.
+Camera snapshots and the continuous capture-rate cap require a camera that
+delivers whole frames, currently local V4L2 cameras the agent captures
+natively: those with H.264 output and webcams whose JPEG it captures whole.
 IP cameras and GStreamer-encoded streams record continuously at their stream
-rate instead; the episode's source detail reports the unapplied policy.
+rate instead; the episode's source detail reports the unapplied policy and,
+for a snapshot source, why the camera's own frames were not used.
 Snapshot cameras do not maintain a video pre-buffer. Audio threshold capture
 uses `level_db`, for example `trigger: "level_db > -20"`, to retain WAV
 fragments during an active episode. It does not itself start a campaign.
@@ -492,7 +570,7 @@ The `upload` and `retention` blocks:
 | Field | Required | Description |
 |---|---|---|
 | `upload.when` | yes | One of `always`, `wifi`, or `manual`. |
-| `upload.destination` | no | Logical dataset name the fleet backend maps to storage. Not a URL; devices never receive bucket layouts or credentials through campaign plans. |
+| `upload.destination` | no | Where this campaign's episodes upload. **Empty (the default) means they do NOT upload** — they stay on the device, so a campaign never sends data to the cloud without asking. `wendy` (or `default`) uploads to the production Wendy Data Platform; any other value is a host or `host:port` of a staging or self-hosted platform (any URL scheme and path are stripped). Never a credential or a bucket layout: the device's tenant and bucket are resolved from its certificate identity, so a plan carries no storage secret even when it names where episodes go. |
 | `upload.max_rate` | no | Upload bandwidth cap in bytes per second; plain integers and rates such as `5MB/s` are accepted. |
 | `retention.local_quota` | no | Declared on-device episode storage bound in bytes; plain integers and sizes such as `10GiB` are accepted. Stored with the plan; this release enforces only the device-wide quota and deployment prints a warning. |
 
@@ -728,7 +806,8 @@ capture:
 
 upload:
   when: wifi
-  destination: forklift-episodes
+  destination: wendy   # upload to Wendy Cloud; omit to keep episodes on the
+                       # device, or name a host for a staging/self-hosted ingest.
   max_rate: 5MB/s
 
 retention:
@@ -849,9 +928,14 @@ keyframe-aligned encoded frames, so the episode can include footage before the
 trigger. The camera source's manifest entry reports the achieved offset, which
 may be shorter than requested when the campaign was recently armed or the
 ring's byte cap was reached. Snapshot cameras do not maintain this video ring.
-Audio, ROS 2, and telemetry start at the trigger. Every source's manifest entry
+SensorLink sensor topics (`ros2: /sensorlink/...`) and the topics of sensors
+attached to the device (`ros2: /wendy_device/...`), which the agent records
+itself, keep pre-roll in memory, up to 16 MiB per campaign, which is about six
+seconds of the 256x192 temperatures of a TOPDON TC001 Max; a picture of such a
+topic (`store: picture` or `both`) starts at the trigger. Audio, other ROS 2
+topics, and telemetry start at the trigger. Every source's manifest entry
 preserves both the requested offset and the achieved offset; campaign deployment prints a warning
-when audio or ROS 2 pre-roll was requested. Unknown drop counts are displayed
+naming the sources that keep no pre-roll when a buffer was requested. Unknown drop counts are displayed
 as unknown, never as zero.
 
 A record the ring replays into an Episode is written with
@@ -911,9 +995,16 @@ Deleted 2 episodes, 19.8 MB in all.
   agent next starts; it is never left half done.
 - Removing a campaign with `wendy data campaign remove` keeps its Episodes.
   Delete them separately.
-- With `--json`, each deleted Episode is one line of protobuf JSON: the Episode
-  as it was listed, and its `upload_state` (`uploaded` means a copy exists at
-  its upload destination).
+- With `--json`, each deleted Episode is one line: `"deleted":true`, then the
+  agent's response as protobuf JSON, which is the Episode as it was listed and
+  its `upload_state` (`uploaded` means a copy exists at its upload
+  destination). Nothing else goes to stdout, so no lines means nothing was
+  deleted. `--all` on a device with no finalized Episodes says so on stderr and
+  exits 0.
+
+  ```json
+  {"deleted":true,"episode":{"id":"20261027T104210Z-91ad","name":"c920-yolo-live","state":"complete","started_unix_nanos":"1793097730000000000","size_bytes":"10485760","boot_id":"7c1d9f4e-2b6a-4d0c-9e35-51a8f0b3c2d7"},"upload_state":"pending"}
+  ```
 - An agent that predates `delete` answers with
   `this device's agent does not support \`wendy data delete\`; update it with \`wendy device update\``.
 
@@ -944,9 +1035,14 @@ Wendy Data can't record: the disk holding /var/lib/wendy-agent/data/episodes has
 - Upload policy: `upload.when` and `upload.max_rate` are applied by the agent's
   episode transfer worker, which uploads sealed episodes to the cloud ingest
   service. `wifi` is currently treated as `always` because no device
-  network-type signal is plumbed to the worker yet. `upload.destination` is a
-  logical dataset name stored with the plan; the device never receives bucket
-  layouts or credentials.
+  network-type signal is plumbed to the worker yet. `upload.destination` names
+  where this campaign's episodes upload; when it is empty they do NOT upload and
+  stay on the device, so a campaign never sends data to the cloud without asking.
+  `wendy` (or `default`) uploads to the production Wendy Data Platform; any other
+  value is a host of a staging or self-hosted platform. It is only a host, never
+  a credential or a bucket layout: the device's tenant and bucket come from its
+  certificate identity, so a plan carries no storage secret even when it names
+  where episodes go.
 - Per-source capture modes other than `continuous` are validated and stored,
   with camera `snapshot` and audio `threshold` implemented. Other combinations
   record continuously and deployment warns per source. Camera snapshot and

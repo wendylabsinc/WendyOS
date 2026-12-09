@@ -147,9 +147,12 @@ type loopbackDeps struct {
 	// call here, so callers (and their tests) only ever see one attempt.
 	modprobe func(ctx context.Context) error
 
-	addNode    func(nr int, label string) error
-	removeNode func(nr int) error
-	nodeExists func(nr int) bool // stat /dev/video<nr>
+	addNode func(nr int, label string) error
+	// addShareNode is addNode with announce_all_caps=1, for per-app share
+	// nodes that must stay a capture device while their writer is away.
+	addShareNode func(nr int, label string) error
+	removeNode   func(nr int) error
+	nodeExists   func(nr int) bool // stat /dev/video<nr>
 }
 
 // Loopback manages the v4l2loopback nodes that back container-visible camera
@@ -816,17 +819,19 @@ func (l *Loopback) fireIdleGrace(camID uint32, cp *camPump, gen uint64) {
 // Auxiliary nodes: v4l2loopback nodes that are NOT backed by a registered
 // network camera.
 //
-// The two-plane camera path needs a node for a LOCAL camera, fed from the
-// agent's own producer hub rather than from an RTSP pump. Everything above is
-// keyed to the network camera registry (the node number IS the camera's
-// registry ID), so those nodes have no registry entry to hang off. Rather than
-// stand up a second node manager beside this one, they reuse the same module
-// detection, the same create and remove primitives, and the same "module
-// missing is not an error" posture. Only the numbering and the lifetime differ,
-// and both belong to the caller.
+// An app's camera share node is fed from the agent's own producer hub rather
+// than from an RTSP pump. Everything above is keyed to the network camera
+// registry (the node number IS the camera's registry ID), so those nodes have
+// no registry entry to hang off. Rather than stand up a second node manager
+// beside this one, they reuse the same module detection, the same create and
+// remove primitives, and the same "module missing is not an error" posture.
+// Only the numbering and the lifetime differ, and both belong to the caller.
 
-// AllocateAuxNodeNumber returns a free v4l2loopback node number for a node that
-// has no camera registry entry, or ErrBandExhausted if there is none.
+// AllocateAuxNodeNumberSkipping returns a free v4l2loopback node number for a
+// node that has no camera registry entry, or ErrBandExhausted if there is none.
+// It passes over every number skip reports (nil skips nothing more): a camera
+// share's record keeps its number across a reboot, which removes every node,
+// until the container's next start makes the node again.
 //
 // Numbers come from the TOP of the same reserved band the registry allocates
 // from, downward, because the registry allocates the lowest free number upward.
@@ -838,13 +843,16 @@ func (l *Loopback) fireIdleGrace(camID uint32, cp *camPump, gen uint64) {
 // room above it to give auxiliary nodes a band of their own. Sharing with a
 // skip check is the honest option; silently reusing a camera's number would
 // point an app at the wrong camera's frames.
-func (l *Loopback) AllocateAuxNodeNumber() (int, error) {
+func (l *Loopback) AllocateAuxNodeNumberSkipping(skip func(nr int) bool) (int, error) {
 	taken := map[int]struct{}{}
 	for _, cam := range l.reg.List() {
 		taken[int(cam.ID)] = struct{}{}
 	}
 	for nr := IDBandEnd; nr >= IDBandStart; nr-- {
 		if _, ok := taken[nr]; ok {
+			continue
+		}
+		if skip != nil && skip(nr) {
 			continue
 		}
 		if l.deps.nodeExists(nr) {
@@ -858,8 +866,7 @@ func (l *Loopback) AllocateAuxNodeNumber() (int, error) {
 // EnsureAuxNode creates the node at nr if it does not already exist.
 //
 // Like EnsureNodes it is idempotent and treats a missing module as "nothing to
-// do" rather than an error, so a build without v4l2loopback simply has no data
-// plane instead of failing container start.
+// do" rather than an error.
 func (l *Loopback) EnsureAuxNode(_ context.Context, nr int, label string) error {
 	if err := l.Available(); err != nil {
 		return nil
@@ -868,6 +875,21 @@ func (l *Loopback) EnsureAuxNode(_ context.Context, nr int, label string) error 
 		return nil
 	}
 	return l.deps.addNode(nr, label)
+}
+
+// EnsureShareNode creates the node at nr for an app's camera share if it does
+// not already exist. It is EnsureAuxNode with one difference: the node is
+// created with announce_all_caps=1, so it stays a capture device (with the
+// format its writer locked in) while no writer is attached, e.g. during an
+// agent restart. A missing module is "nothing to do", as for EnsureAuxNode.
+func (l *Loopback) EnsureShareNode(_ context.Context, nr int, label string) error {
+	if err := l.Available(); err != nil {
+		return nil
+	}
+	if l.deps.nodeExists(nr) {
+		return nil
+	}
+	return l.deps.addShareNode(nr, label)
 }
 
 // RemoveAuxNode deletes the node at nr. Unlike RemoveCamera there is no pump

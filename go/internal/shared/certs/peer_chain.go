@@ -78,6 +78,16 @@ func VerifyPeerCertificateChainExpiry(leaf *x509.Certificate, peers, roots []*x5
 	return window.NotAfter, err
 }
 
+// maxChainSignatureChecks bounds the signature verifications of one path
+// search. The deepest path the search accepts needs 8; the rest is room for
+// same-subject issuers while a CA key rotates.
+const maxChainSignatureChecks = 15
+
+// ErrSignatureCheckLimit rejects a chain whose path search needed more than
+// maxChainSignatureChecks signature verifications. It is a final rejection,
+// never an IssuerPathError.
+var ErrSignatureCheckLimit = errors.New("signature check limit reached while verifying certificate chain")
+
 // VerifyPeerCertificateChainWindow additionally returns the latest NotBefore
 // on the exact successful path, for signed claim validity-window checks.
 func VerifyPeerCertificateChainWindow(leaf *x509.Certificate, peers, roots []*x509.Certificate, usage x509.ExtKeyUsage, now, leafNow time.Time) (CertificateWindow, error) {
@@ -125,6 +135,7 @@ func verifyPeerCertificateChainWindow(leaf *x509.Certificate, peers, roots []*x5
 	}
 	candidates := append(append([]*x509.Certificate(nil), roots...), peers...)
 	seen := map[string]bool{}
+	checks := 0 // shared by every branch of the search
 	var walk func(*x509.Certificate, int) (CertificateWindow, error)
 	walk = func(child *x509.Certificate, depth int) (CertificateWindow, error) {
 		if depth >= 8 || seen[string(child.Raw)] {
@@ -140,6 +151,9 @@ func verifyPeerCertificateChainWindow(leaf *x509.Certificate, peers, roots []*x5
 			if err := checkPeerCA(ca, usage, now, depth); err != nil {
 				lastErr = err
 				continue
+			}
+			if checks++; checks > maxChainSignatureChecks {
+				return CertificateWindow{}, ErrSignatureCheckLimit
 			}
 			var err error
 			if oid, oidErr := mldsaCertSigAlgOID(child); oidErr == nil {
@@ -165,6 +179,8 @@ func verifyPeerCertificateChainWindow(leaf *x509.Certificate, peers, roots []*x5
 			}
 			if window, err := walk(ca, depth+1); err == nil {
 				return revoked(window.Intersect(CertificateWindow{child.NotBefore, child.NotAfter}), child, ca)
+			} else if errors.Is(err, ErrSignatureCheckLimit) {
+				return CertificateWindow{}, err // stop the whole search
 			} else {
 				lastErr = err
 			}

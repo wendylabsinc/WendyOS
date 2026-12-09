@@ -9,7 +9,7 @@ ordinary Wi-Fi; Bluetooth is useful when a faster connection is unavailable.
 The numbered setup below is for WendyOS. For Wendy Lite firmware with Wendy Net
 support, use the [Lite configuration instructions](#configure-wendy-net-on-wendy-lite).
 
-Run these commands in an interactive terminal. Select the intended device when prompted and check any automatically selected default.
+Run these commands in an interactive terminal. Select the intended device when prompted, or check the target `WENDY_DEVICE` selects automatically.
 
 ## 1. Prepare your devices
 
@@ -18,17 +18,12 @@ same Wendy Cloud organization. Sign in with `wendy cloud login`;
 `wendy auth login` is an equivalent command. Keep a working management connection
 while changing network settings.
 
-## 2. Enable the connections you want
+## 2. Choose connection types
 
-For devices on the same Ethernet or ordinary Wi-Fi network, run this for each one:
-
-```sh
-wendy net configure \
-  --participate=true --ethernet=true --infrastructure-wifi=true
-```
-
-For Bluetooth, add `--ble=true`.
-For supported Wi-Fi Aware hardware, add `--nan=true`.
+Enrolled WendyOS devices enable Ethernet, ordinary Wi-Fi, Bluetooth, Wi-Fi
+Aware and Lite USB discovery on fresh installations. Devices with saved carrier settings that omit Lite USB keep USB discovery off.
+To use a Bluetooth or Wi-Fi Aware adapter added after the agent has started,
+restart the agent or change its Wendy Net carrier settings.
 
 Start with the normal Bluetooth profile and firmware/controller-default power.
 Supported WendyOS adapters and Lite C5/C6 firmware also offer coded profiles,
@@ -38,12 +33,12 @@ and keep a working management connection. See
 for selection, limits and recovery. Power settings are independent of Wendy Net
 participation.
 
-You can enable more than one connection type. Only the options you supply change;
-other saved settings are preserved.
+You can enable more than one connection type. To control how many peers can
+connect over each one, see [Peer connection limits](#peer-connection-limits).
 
 `configure` confirms saved settings, including when you repeat the same command.
-It reports `pending-runtime` when participation is enabled and `disabled` when
-it is off, with no runtime observations. Use `status` to check runtime state
+It reports `pending-runtime` while an enabled configuration awaits runtime
+observations and `disabled` when participation is off. Use `status` to check runtime state
 after the agent has had time to apply the settings.
 
 Changing settings restarts local routing and may interrupt existing connections.
@@ -59,9 +54,13 @@ wendy net status
 wendy net topology
 ```
 
-`status` shows saved settings and current runtime state. `topology` shows the
-selected device's observed peers and routes. Check each device you are testing;
-one local view does not prove that every device is reachable.
+For each carrier, `status` shows whether it is disabled, operating, missing
+hardware, or experiencing a fault. A carrier can also be starting or waiting
+for an eligible interface. A ready carrier can operate while others are
+missing or waiting. `topology` summarizes the selected device's routes and
+draws a graph of its direct peers, with a labeled line for each active link.
+Use `--local-cli` to see the graph from this computer. The JSON response
+keeps the carrier breakdown in its human-readable `detail` field.
 
 If no peer appears, confirm that both devices participate, belong to the same
 organization, and share an enabled connection type. On Ethernet or ordinary
@@ -73,38 +72,20 @@ For slow or missing Bluetooth connections, see
 ## Configure Wendy Net on Wendy Lite
 
 `wendy net configure` and `wendy net status` also work
-with Wendy Lite devices. Select the board explicitly, for example with
-`--device wendy-lite:<device>`, and read its current status before changing it.
+with Wendy Lite devices. Firmware with a supported carrier enables Wendy Net
+by default. The device joins after enrollment when a peer is reachable.
+Select the board explicitly, for example with `--device wendy-lite:<device>`,
+and read its current status before changing it.
 
-For Lite, `--participate`, `--ble`, `--infrastructure-wifi` and `--nan` update the
-saved configuration. The CLI reads the current desired configuration first and
-changes only the flags you supply. Omitted booleans and link limits retain their
-saved values, including when you explicitly change another option to `false` or
-`0`. Firmware validates the resulting configuration against its capabilities and
-resource limits; accepting a flag in the CLI does not mean that the board
-supports that carrier.
+On a fresh Lite board with PSRAM, Wi-Fi defaults to two outgoing connections
+and four in total. Multi-carrier boards also enable ESP-NOW when supported,
+with two outgoing connections and three in total. The constrained C6 defaults
+to Wi-Fi and allows one connection on its selected carrier. Run
+`wendy net status` to see the board’s current settings.
 
-These link-limit options apply only to Lite and are rejected for WendyOS targets:
-
-| Option | Purpose |
-| --- | --- |
-| `--max-links` | Limit the total simultaneous mesh carriers. |
-| `--ble-links` | Limit simultaneous Bluetooth mesh carriers. |
-| `--wifi-links` | Limit simultaneous infrastructure Wi-Fi mesh carriers. |
-| `--nan-links` | Limit simultaneous NAN mesh carriers. |
-
-Lite rejects `--ethernet`, `--roam` and `--share-uplink`, even when explicitly set
-to `false`. To stop Lite participation while retaining its carrier choices, set
-only `--participate=false`. Internet sharing in the next section applies to
-WendyOS.
-
-`status --json` separates the desired policy from the applied policy when
-available, along with the runtime state, active link count, capability flags and
-available memory measurements. Missing optional memory measurements are unknown, rather than
-zero. Some carrier changes require a board restart: the CLI prints a warning and
-reports `restarting: true` in JSON when the firmware accepts such a change.
-Reconnect after the board boots, then recheck status and actual traffic. A saved
-policy or a restart warning does not establish working connectivity.
+To leave the mesh and keep your connection settings, use `--participate=false`.
+Some radio changes restart the board. If the CLI reports a restart, reconnect
+after it boots and check `wendy net status`.
 
 ## 4. Share an Internet connection
 
@@ -129,16 +110,22 @@ Both devices still need enabled Wendy Net connection types and a working route
 between them; the route can pass through other participating devices. A healthy
 Internet connection on the travelling device takes priority. It uses a shared
 gateway only when no healthy independent uplink is available.
+[Reach the Internet through another device](/docs/wendy-net/internet-sharing)
+explains how the borrowed connection travels and how a gateway is chosen.
 
 Sharing and roaming are independent opt-ins. Enabling a Bluetooth or Wi-Fi link
 does not share Internet access. A device cannot offer an Internet connection it
 is itself borrowing from Wendy Net. The selected gateway carries Internet traffic
 and DNS, so choose one you trust to provide that service.
 
-Check `State` and `Gateway principal` in status. Allow time for connectivity checks
-and route recovery after a change; a saved setting is not a connectivity test.
+Check `Gateway principal` and the Internet sharing state in status. While any
+Wendy Net connection type is running, `State` summarizes those connections
+(for example `Local peers active`), and the sharing state appears in the line
+below it as `Internet sharing: <value>`. Otherwise `State` shows the sharing
+value itself. Allow time for connectivity checks and route recovery after a
+change; a saved setting is not a connectivity test.
 
-| State | What it means |
+| Internet sharing | What it means |
 | --- | --- |
 | `local` | The device has a healthy Internet connection of its own. It offers it if sharing is enabled. |
 | `relay` | It participates in Wendy Net, but Internet roaming is off. |
@@ -210,24 +197,47 @@ only to applications that manage the hardware themselves.
 ## Settings reference
 
 Use `wendy net configure` with just the options you want to change.
-Every boolean accepts `true` or `false`; omitted options retain their saved values.
+Boolean options accept `true` or `false`. Omitted options keep their saved values.
 
 | Option | Purpose |
 | --- | --- |
 | `--participate` | Join and relay Wendy Net. Required for roaming or sharing. |
 | `--ethernet` | Find and connect to peers on Ethernet. |
+| `--lite-usb` | Let the WendyOS agent discover attached Wendy Lite relays over USB. Use `--lite-usb=false` to turn it off. |
 | `--infrastructure-wifi` | Find and connect to peers on ordinary Wi-Fi networks. |
 | `--nan` | Connect through supported Wi-Fi Aware radios, without an access point. |
+| `--espnow` | Connect over ESP-NOW on a supported Wendy Lite board. |
 | `--ble` | Enable or disable Bluetooth Low Energy, preserving its saved profile. |
 | `--ble-mode` | Enable Bluetooth with `normal`, `coded-s2`, or `coded-s8`, or disable it with `off` while retaining the saved profile. Coded profiles require support on both peers; WendyOS reports adapter capabilities and coding-selection limits. Cannot be combined with `--ble`; participation is preserved unless explicitly changed. |
 | `--share-uplink` | Offer a healthy independent Internet connection. |
 | `--roam` | Use a shared gateway when an independent Internet connection is unavailable. |
 
-The `--ethernet`, `--share-uplink` and `--roam` options in this table apply to
-WendyOS. Lite-specific limits and capability checks are described above.
+The roaming and Internet sharing options are WendyOS-only. Lite boards accept `--ethernet` when their firmware supports Ethernet.
 
 `status --json` returns saved choices separately from current runtime state.
 `topology --json` returns the selected device's observed links and routes.
 Changing settings requires an authenticated user in the device's organization.
 An app on the device that holds the [`admin` entitlement](/docs/reference/app-configuration#admin)
 can read status and topology through the local agent socket, but cannot change settings.
+
+### Peer connection limits
+
+To let a device start up to two Wi-Fi connections and have up to three in total,
+replace `DEVICE` with your device from `wendy discover`.
+
+```sh
+wendy net configure --device DEVICE --wifi-outgoing-links=2 --wifi-max-links=3
+wendy net status --device DEVICE
+```
+
+With two outgoing connections, one more peer can connect to the device.
+Connections count as soon as setup starts. Set outgoing to zero to accept only
+incoming connections. The maximum must be positive and at least as large as
+the outgoing limit.
+
+Use `wifi` or `ble` in the flag names on either platform, and `ethernet` or `nan`
+(Wi-Fi Aware) on devices with that carrier. WendyOS also supports `tcp` for
+explicitly configured TCP peers.
+On a Lite board that supports ESP-NOW, use `--espnow-outgoing-links` and
+`--espnow-max-links`. Lite’s connection types share the board capacity shown
+by `wendy net status`.

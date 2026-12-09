@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -42,6 +43,10 @@ type fakeWendycomClient struct {
 	subscribed   [][]uint32
 	unsubscribed [][]uint32
 	subscribeErr error
+	// ping answers a ping command as the board's firmware does; nil refuses
+	// it, as firmware from before the ping reply does for a device peer.
+	ping  func(ctx context.Context) (liteclient.ClockPing, error)
+	pings int
 	// onSubscribe runs inside SensorLinkSubscribe, before it returns: the
 	// window in which a board may already be sending frames.
 	onSubscribe func()
@@ -99,6 +104,23 @@ func (c *fakeWendycomClient) AddSensorDataListener(fn func(*sensorlinkpb.SensorD
 	}
 }
 
+func (c *fakeWendycomClient) ClockPing(ctx context.Context, _ time.Duration) (liteclient.ClockPing, error) {
+	c.mu.Lock()
+	c.pings++
+	ping := c.ping
+	c.mu.Unlock()
+	if ping == nil {
+		return liteclient.ClockPing{}, fmt.Errorf("device returned error: %w", liteclient.ErrBadState)
+	}
+	return ping(ctx)
+}
+
+func (c *fakeWendycomClient) pingCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pings
+}
+
 func (c *fakeWendycomClient) send(d *sensorlinkpb.SensorData) {
 	c.mu.Lock()
 	fns := make([]func(*sensorlinkpb.SensorData), 0, len(c.listeners))
@@ -150,7 +172,7 @@ func TestNewWendyComTransportRejectsMissingIdentity(t *testing.T) {
 		{"no key", "cert", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := NewWendyComTransport(zap.NewNop(), tc.cert, "chain", tc.key, SensorPairing{SourceAssetID: 7}, "board:5054"); err == nil {
+			if _, err := NewWendyComTransport(zap.NewNop(), tc.cert, "chain", tc.key, SensorPairing{SourceAssetID: 7}, "board:5054", ""); err == nil {
 				t.Fatal("expected an error when the agent has no mTLS identity")
 			}
 		})
@@ -158,7 +180,7 @@ func TestNewWendyComTransportRejectsMissingIdentity(t *testing.T) {
 }
 
 func TestNewWendyComTransportRejectsMissingChain(t *testing.T) {
-	if _, err := NewWendyComTransport(zap.NewNop(), "cert", "", "key", SensorPairing{SourceAssetID: 7}, "board:5054"); err == nil {
+	if _, err := NewWendyComTransport(zap.NewNop(), "cert", "", "key", SensorPairing{SourceAssetID: 7}, "board:5054", ""); err == nil {
 		t.Fatal("expected an error when the agent has no CA chain to verify the board against")
 	}
 }
@@ -166,7 +188,7 @@ func TestNewWendyComTransportRejectsMissingChain(t *testing.T) {
 // Credentials are parsed at connect time, as mtlsDialer does, so a broken
 // identity surfaces from FetchManifest before anything is dialed.
 func TestWendyComTransportReportsBadClientCertificate(t *testing.T) {
-	tr, err := NewWendyComTransport(zap.NewNop(), "cert", "chain", "key", SensorPairing{SourceAssetID: 7}, "board.invalid:5054")
+	tr, err := NewWendyComTransport(zap.NewNop(), "cert", "chain", "key", SensorPairing{SourceAssetID: 7}, "board.invalid:5054", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,7 +538,8 @@ func TestSupervisorWendycomConnectionHasSeparateManifestDeadline(t *testing.T) {
 			}
 		}}
 		sup := NewSupervisor(zap.NewNop(), nil, func(SensorPairing, string) (SensorTransport, error) { return tr, nil }, nil, nil)
-		if _, err := sup.streamOnce(context.Background(), SensorPairing{SourceAssetID: 7, Transport: "wendycom"}, "board:5054"); err != nil {
+		// The empty manifest is fetched, so the only outcome is nothing to mount.
+		if _, err := sup.streamOnce(context.Background(), SensorPairing{SourceAssetID: 7, Transport: "wendycom"}, "board:5054"); !errors.Is(err, errNothingToMount) {
 			t.Fatalf("valid slow connection failed before fetching its manifest: %v", err)
 		}
 	})

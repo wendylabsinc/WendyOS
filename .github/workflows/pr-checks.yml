@@ -26,7 +26,7 @@ jobs:
         run: |
           source Proto/shared-grpc-api-contracts.sh
           check_shared_grpc_api_contracts_ancestry
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -73,7 +73,8 @@ jobs:
         if: steps.scope.outputs.go == 'true'
         uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: pr-unit
+          # PRs only read caches; main's vet job builds the same packages.
+          cache-name: vet
       - name: Install system dependencies
         if: steps.scope.outputs.go == 'true'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libusb-1.0-0-dev

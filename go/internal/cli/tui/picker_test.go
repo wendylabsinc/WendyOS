@@ -1261,8 +1261,8 @@ func TestPickerModel_EnrollHintAndAvailability(t *testing.T) {
 			if cmd != nil || m.Selected() != nil || m.Cancelled() {
 				t.Fatal("picker unexpectedly closed or selected an item")
 			}
-			if tc.filterable && m.filter != "e" {
-				t.Fatalf("filter = %q, want e", m.filter)
+			if tc.filterable && m.search.query != "e" {
+				t.Fatalf("filter = %q, want e", m.search.query)
 			}
 		})
 	}
@@ -1510,7 +1510,7 @@ func TestPickerModel_FilterSpaceAndBackspace(t *testing.T) {
 
 	updated, _ = pm.Update(tea.KeyMsg{Type: tea.KeyBackspace})
 	pm = updated.(PickerModel)
-	if got := pm.filter; got != "my home" {
+	if got := pm.search.query; got != "my home" {
 		t.Fatalf("filter after backspace = %q, want %q", got, "my home")
 	}
 	if got := len(pm.visibleItems()); got != 1 {
@@ -1536,8 +1536,8 @@ func TestPickerModel_EscClearsFilterThenQuits(t *testing.T) {
 
 	updated, _ := pm.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	pm = updated.(PickerModel)
-	if pm.filter != "" {
-		t.Fatalf("first esc should clear the filter, got %q", pm.filter)
+	if pm.search.query != "" {
+		t.Fatalf("first esc should clear the filter, got %q", pm.search.query)
 	}
 	if pm.Cancelled() {
 		t.Fatal("first esc must not quit while a filter is active")
@@ -1558,8 +1558,8 @@ func TestPickerModel_FilterableRoutesQToQuery(t *testing.T) {
 	if pm.Cancelled() {
 		t.Fatal("'q' must filter, not quit, when Filterable is set")
 	}
-	if pm.filter != "q" {
-		t.Fatalf("filter = %q, want %q", pm.filter, "q")
+	if pm.search.query != "q" {
+		t.Fatalf("filter = %q, want %q", pm.search.query, "q")
 	}
 }
 

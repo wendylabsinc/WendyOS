@@ -4,6 +4,7 @@ package commands
 
 import (
 	"bytes"
+	"context"
 	"debug/elf"
 	"fmt"
 	"os"
@@ -17,6 +18,30 @@ type localInstallAgent struct {
 	path string
 	data []byte
 	arch string
+}
+
+// agentSeed is the agent os install leaves on /config for the first boot: a
+// local --binary, or the latest release for the image's channel and CPU, so a
+// nightly image is not handed an older stable agent.
+type agentSeed struct {
+	local     *localInstallAgent
+	nightly   bool
+	arch      string
+	ownerKeys []byte // preEnrollOptions.ownerKeys
+}
+
+// seedArtifactFn is a variable so tests can stub the download.
+var seedArtifactFn = resolveAgentArtifact
+
+// seedAgent downloads the release seed; without a known CPU it is arm64, as before.
+func seedAgent(seed agentSeed) (binary []byte, version string, err error) {
+	arch := seed.arch
+	if arch == "" {
+		arch = "arm64"
+	}
+	// os install passes no context this far, so Ctrl+C cannot stop this download.
+	binary, version, _, err = seedArtifactFn(context.Background(), "linux", arch, seed.nightly)
+	return binary, version, err
 }
 
 func readInstallAgent(path string) (*localInstallAgent, error) {
@@ -63,7 +88,7 @@ func (a *localInstallAgent) checkArchitecture(arch string) error {
 
 func installDeviceArchitecture(device string) string {
 	switch device {
-	case "raspberry-pi-3", "raspberry-pi-4", "raspberry-pi-5",
+	case "raspberry-pi-3", "raspberry-pi-4", "raspberry-pi-5", "orange-pi-5-pro",
 		"jetson-agx-orin", "jetson-orin-nano", "jetson-agx-thor", "vm-arm64":
 		return "arm64"
 	case "x86_64", "vm-x86-64":

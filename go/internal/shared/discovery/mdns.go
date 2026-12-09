@@ -32,7 +32,9 @@ type MDNSService struct {
 // lanDeviceFromService converts a resolved mDNS service entry into a
 // models.LANDevice, applying the TXT-record precedence shared by every
 // platform's LAN discovery backend: "displayname" wins over
-// the hostname with ".local" trimmed; the device ID prefers "wendyosdevice"
+// the hostname with ".local" trimmed, but only when it has the shape agents
+// publish (IsPlainLabel), since any host on the network can send the record;
+// the device ID prefers "wendyosdevice"
 // then "id" then falls back to the resolved display name; mTLS is signaled
 // by tls=="true"; assetid/orgid are accepted only when they parse as
 // positive integers (0 or unparseable stays the zero value, meaning
@@ -44,12 +46,12 @@ type MDNSService struct {
 // the id, so an unresolvable answer still yields a named row rather than an
 // empty identity (which every cache and dedup key would collapse together).
 func lanDeviceFromService(svc MDNSService) models.LANDevice {
-	displayName := strings.TrimSuffix(svc.Hostname, ".local")
-	if dn, ok := svc.TXTRecords["displayname"]; ok {
+	displayName := SanitiseDisplayName(strings.TrimSuffix(svc.Hostname, ".local"))
+	if dn := svc.TXTRecords["displayname"]; IsPlainLabel(dn) {
 		displayName = dn
 	}
 	if displayName == "" {
-		displayName = svc.InstanceName
+		displayName = SanitiseDisplayName(svc.InstanceName)
 	}
 
 	id := ""
@@ -96,12 +98,14 @@ func lanDeviceFromService(svc MDNSService) models.LANDevice {
 	if v, ok := svc.TXTRecords["name"]; ok {
 		dev.MeshName = v
 	}
+	dev.CloudName = svc.TXTRecords["cloud-name"]
 	// The agent stamps its board id here so a sighting can be classified
 	// before any probe -- in particular a local VM, whose announcement may
 	// carry an address nothing on the host can reach.
 	if v, ok := svc.TXTRecords["devicetype"]; ok {
 		dev.DeviceType = v
 	}
+	dev.Access = svc.TXTRecords["access"]
 	if v, ok := svc.TXTRecords["wired"]; ok {
 		dev.WiredAddresses = ParseWiredTXT(v)
 	}
@@ -190,6 +194,46 @@ var browseSettle = 500 * time.Millisecond
 // default, but a test that scripts one seam must not accidentally affect the
 // other. Tests swap it for a scripted backend.
 var browseBackendFn = mdnsStreamBackend
+
+type mdnsReadyKey struct{}
+
+// WithMDNSBrowseReady observes successful backend startup, including on a quiet LAN.
+// The callback can be invoked concurrently by multiple interfaces.
+func WithMDNSBrowseReady(ctx context.Context, ready func()) context.Context {
+	return context.WithValue(ctx, mdnsReadyKey{}, ready)
+}
+
+func reportMDNSBrowseReady(ctx context.Context, iface *net.Interface) {
+	ready, ok := ctx.Value(mdnsReadyKey{}).(func())
+	if ok && ctx.Err() == nil && mdnsInterfaceAvailable(iface) {
+		ready()
+	}
+}
+
+// HasMDNSInterface reports whether any local interface can carry IPv4 multicast.
+func HasMDNSInterface() bool { return mdnsInterfaceAvailable(nil) }
+
+func mdnsInterfaceAvailable(iface *net.Interface) bool {
+	var interfaces []net.Interface
+	if iface != nil {
+		interfaces = []net.Interface{*iface}
+	} else {
+		interfaces, _ = net.Interfaces()
+	}
+	for _, it := range interfaces {
+		if it.Flags&(net.FlagUp|net.FlagMulticast|net.FlagLoopback) != net.FlagUp|net.FlagMulticast {
+			continue
+		}
+		addrs, _ := it.Addrs()
+		for _, addr := range addrs {
+			ip, _, err := net.ParseCIDR(addr.String())
+			if err == nil && ip.To4() != nil && ip.IsGlobalUnicast() {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // BrowseMDNSServicesContinuous streams every service of serviceType the
 // platform mdns backend discovers to the returned channel until ctx is

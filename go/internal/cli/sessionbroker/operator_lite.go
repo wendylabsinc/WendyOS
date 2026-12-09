@@ -30,16 +30,18 @@ const (
 
 // OperatorTargetInfo describes the authenticated adjacent router's current
 // observation. Destination TLS still authenticates the exact selected device.
-const operatorIPCVersion = 7
+// Version 8 publishes locally ready carriers before any peer attaches.
+const operatorIPCVersion = 8
 
 // Both principal fields can contain a complete valid operator URI.
 const operatorContextBytes = 2*operatorJSONPrincipalBytes + 256
 
 type operatorContextStatus struct {
-	Version   int    `json:"version"`
-	Principal string `json:"principal"`
-	State     string `json:"state"`
-	Source    string `json:"source,omitempty"`
+	Version   int      `json:"version"`
+	Principal string   `json:"principal"`
+	State     string   `json:"state"`
+	Source    string   `json:"source,omitempty"`
+	Carriers  []string `json:"carriers"` // null while starting, [] when all attempts failed
 }
 
 type OperatorTargetInfo struct {
@@ -134,6 +136,9 @@ func (r *operatorTargets) localManagement(stream grpc.ServerStream, a *activity)
 		context := operatorContextStatus{Version: operatorIPCVersion, Principal: operator.Principal(), State: "reconnecting"}
 		if _, peer, err := r.adjacentPeer(); err == nil {
 			context.State, context.Source = "ready", peer.Principal()
+		}
+		if r.readyCarriers != nil {
+			context.Carriers = r.readyCarriers()
 		}
 		data, err := json.Marshal(context)
 		if err != nil {
@@ -285,12 +290,9 @@ func operatorControl(ctx context.Context, selector string) (*grpcclient.AgentCon
 	if err != nil {
 		return nil, err
 	}
-	recipe, err := readOperatorRecipe(operatorRecipePath(directory, operator.Principal()))
+	recipe, err := readEnabledOperatorRecipe(operatorRecipePath(directory, operator.Principal()))
 	if err != nil {
-		if !os.IsNotExist(err) {
-			return nil, err
-		}
-		return PrepareOperatorAutomatic(ctx, certificate)
+		return nil, err
 	}
 	spec, err := operatorSpec(recipe, certificate)
 	if err != nil {
@@ -305,9 +307,29 @@ func DescribeOperatorTarget(ctx context.Context, selector string) (OperatorTarge
 		return OperatorTargetInfo{}, err
 	}
 	defer client.Close()
+	return describeOperatorTarget(ctx, client.Conn, selector)
+}
+
+// ConnectedOperatorAgentAddress resolves the management endpoint through the
+// connection's existing router and sign-in context, including custom agent ports.
+func ConnectedOperatorAgentAddress(ctx context.Context, client *grpcclient.AgentConnection) (string, error) {
+	if _, matched, err := ParseMeshSelector(client.Addr); err != nil || !matched || !client.IsSessionProxy {
+		return "", errors.New("connection is not a mesh session proxy")
+	}
+	info, err := describeOperatorTarget(ctx, client.Conn, client.Addr)
+	if err != nil {
+		return "", err
+	}
+	if info.Platform != "WendyOS" || info.Transport != "mtls-v1" || info.Address == "" {
+		return "", errors.New("the mesh device has not advertised a WendyOS management endpoint")
+	}
+	return info.Address, nil
+}
+
+func describeOperatorTarget(ctx context.Context, conn grpc.ClientConnInterface, selector string) (OperatorTargetInfo, error) {
 	ctx = metadata.AppendToOutgoingContext(ctx, operatorTargetHeader, selector)
 	request, reply := rawMessage{}, rawMessage{}
-	if err = client.Conn.Invoke(ctx, operatorDescribeMethod, &request, &reply, grpc.ForceCodec(rawCodec{})); err != nil {
+	if err := conn.Invoke(ctx, operatorDescribeMethod, &request, &reply, grpc.ForceCodec(rawCodec{})); err != nil {
 		return OperatorTargetInfo{}, err
 	}
 	var info OperatorTargetInfo

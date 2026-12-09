@@ -21,7 +21,7 @@ func TestOperatorDisconnectPersistsIntentDuringStartup(t *testing.T) {
 	joining, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { _, err := EnableOperatorAutomatic(joining, certificate); done <- err }()
+	go func() { _, err := EnableOperatorAutomatic(joining, certificate, nil); done <- err }()
 	select {
 	case <-started:
 	case <-time.After(2 * time.Second):
@@ -72,7 +72,11 @@ func TestOperatorDisconnectCancelsInitialAttachmentJoin(t *testing.T) {
 	}
 	callerDone := make(chan error, 1)
 	workers.Add(1)
-	go func() { defer workers.Done(); _, err := EnableOperatorAutomatic(ctx, certificate); callerDone <- err }()
+	go func() {
+		defer workers.Done()
+		_, err := EnableOperatorAutomatic(ctx, certificate, nil)
+		callerDone <- err
+	}()
 	select {
 	case <-entered:
 	case <-ctx.Done():

@@ -6,8 +6,6 @@
     "dashboard",
     "top",
     "info",
-    "set-default",
-    "unset-default",
     "update",
     "volumes",
     "wifi",
@@ -17,11 +15,13 @@
     "---Reference---",
     "enroll",
     "unenroll",
+    "access",
+    "keys",
     "rename",
     "power-mode",
+    "reboot",
     "setup",
     "push-agent",
-    "get-default",
     "telemetry-stream",
     "version"
   ]

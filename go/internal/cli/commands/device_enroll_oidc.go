@@ -18,7 +18,7 @@ import (
 )
 
 func runOIDCEnrollDevice(ctx context.Context, conn *grpcclient.AgentConnection, auth *config.AuthConfig, name string, orgOverride int32, directoryURL string) error {
-	identity, err := runOIDCEnrollDeviceIdentity(ctx, conn, auth, name, orgOverride, directoryURL)
+	identity, name, err := runOIDCEnrollDeviceIdentity(ctx, conn, auth, name, orgOverride, directoryURL)
 	if err != nil {
 		return err
 	}
@@ -29,35 +29,77 @@ func runOIDCEnrollDevice(ctx context.Context, conn *grpcclient.AgentConnection, 
 	return err
 }
 
-func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConnection, auth *config.AuthConfig, name string, orgOverride int32, directoryURL string) (*certs.WendyIdentity, error) {
+func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConnection, auth *config.AuthConfig, name string, orgOverride int32, directoryURL string) (*certs.WendyIdentity, string, error) {
 	if orgOverride != 0 {
-		return nil, fmt.Errorf("--org is for legacy enrollment; OIDC enrollment uses the selected session's tenant")
+		return nil, "", fmt.Errorf("--org is for legacy enrollment; OIDC enrollment uses the selected session's tenant")
 	}
 	if conn == nil || conn.Conn == nil {
-		return nil, fmt.Errorf("no device connection for ACME enrollment")
+		return nil, "", fmt.Errorf("no device connection for ACME enrollment")
 	}
-	name, err := enrollmentDeviceName(conn, name)
-	if err != nil {
-		return nil, err
+	// An enrolled board's own name is taken by itself; say it is enrolled instead.
+	if err := cloudenroll.CheckAgentEnrollment(ctx, conn.Conn); err != nil {
+		return nil, "", err
 	}
-	// The identity is minted here and never derived from the name. device_id is
-	// irreversible -- it becomes the SPIFFE SAN for the life of the device --
-	// while the name is a renameable, organization-unique discovery key, so
-	// deriving one from the other would make a relabelling rewrite an identity
-	// that pki-core has already stamped into certificates.
-	deviceID := uuid.NewString()
-	cfg, err := cloudenroll.EnrollmentConfig(auth, deviceID, directoryURL)
+	cfg, err := cloudenroll.EnrollmentConfig(auth, uuid.NewString(), directoryURL)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if auth.CloudGRPC == "" {
-		return nil, fmt.Errorf("OIDC session has no Cloud gRPC endpoint")
+		return nil, "", fmt.Errorf("OIDC session has no Cloud gRPC endpoint")
 	}
-
-	if err := cloudenroll.CheckAgentEnrollment(ctx, conn.Conn); err != nil {
-		return nil, err
+	route, err := resolveEnrollmentNetwork(ctx, conn, cfg.DirectoryURL)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
 	}
 	agent := agentpbv2.NewWendyProvisioningServiceClient(conn.Conn)
+	var org string
+	if route == nil || route.staged == "" {
+		org = cachedCloudOrganizationName(auth)
+		name, err = enrollmentDeviceName(conn, name, newNameChecker(ctx, auth), org)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+
+	rpcCtx := ctx
+	if route != nil {
+		// The proxy serves until the command returns. Only the agent calls
+		// have deadlines, so time at a name prompt does not shorten ACME.
+		proxyCtx, stopProxy := context.WithCancel(ctx)
+		defer stopProxy()
+		rpcCtx, err = prepareOfflineEnrollment(proxyCtx, agent, route.peer, route.staged, cfg.DirectoryURL)
+		if err != nil {
+			return nil, "", err
+		}
+		if route.staged != "" {
+			// Keep the identity reserved by the installer, and its name.
+			if name != "" {
+				fmt.Fprintf(os.Stderr, "Completing the identity staged during installation, which keeps its name; --name %q is not used.\n", name)
+			}
+			cfg, err = cloudenroll.EnrollmentConfig(auth, route.staged, cfg.DirectoryURL)
+			if err != nil {
+				return nil, "", err
+			}
+			stagedCtx, cancel := context.WithTimeout(rpcCtx, usbEnrollmentTimeout)
+			defer cancel()
+			resp, err := agent.StartACMEProvisioning(stagedCtx, &agentpbv2.StartACMEProvisioningRequest{
+				CloudHost: auth.CloudGRPC, DirectoryUrl: cfg.DirectoryURL, DeviceId: cfg.DeviceID,
+			})
+			if err != nil {
+				return nil, "", fmt.Errorf("completing staged enrollment: %w", err)
+			}
+			expected, _ := cfg.PrincipalURI()
+			if resp.GetPrincipalUri() != expected {
+				return nil, "", fmt.Errorf("agent returned an unexpected enrollment identity")
+			}
+			identity, err := certs.ParseDevicePrincipal(expected)
+			return &identity, "", err
+		}
+	}
+
 	hw, err := cloudenroll.ReadHardware(ctx, conn.Conn)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: %v; enrolling without hardware details.\n", err)
@@ -65,42 +107,75 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 
 	tokenCtx, err := cloudContext(ctx, auth)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	cloudConn, err := dialCloudGRPC(auth)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer cloudConn.Close()
 
 	fmt.Printf("Enrolling %s with PKI...\n", name)
 	var assetID string
-	err = retryTakenDeviceName(&name, isInteractiveTerminal(), "--name", func(name string) (err error) {
+	retry := nameRetry{interactive: isInteractiveTerminal(), noTTYHint: noTTYHintEnroll, validate: validateHostnameArg, maxLen: maxHostnameLen, org: org}
+	err = retryTakenDeviceName(&name, retry, func(name string) (err error) {
 		cfg, assetID, err = cloudenroll.MintEAB(tokenCtx, cloudConn, auth, cfg, name, hw)
 		return err
 	})
 	if errors.Is(err, tui.ErrCancelled) {
-		return nil, ErrUserCancelled
+		return nil, "", ErrUserCancelled
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
-	resp, err := agent.StartACMEProvisioning(ctx, &agentpbv2.StartACMEProvisioningRequest{
+	acmeCtx := rpcCtx
+	if route != nil {
+		var cancel context.CancelFunc
+		acmeCtx, cancel = context.WithTimeout(rpcCtx, usbEnrollmentTimeout)
+		defer cancel()
+	}
+	resp, err := agent.StartACMEProvisioning(acmeCtx, &agentpbv2.StartACMEProvisioningRequest{
 		CloudHost: auth.CloudGRPC, DirectoryUrl: cfg.DirectoryURL, DeviceId: cfg.DeviceID,
 		EabKeyId: cfg.EABKeyID, EabHmacKey: cfg.EABHMACKey,
 	})
 	if status.Code(err) == codes.Unimplemented {
-		return nil, fmt.Errorf("Cloud registered asset %s, but this agent does not support direct PKI enrollment; update the agent (the device name is now reserved in Cloud)", assetID)
+		return nil, "", reservedEnrollmentError(auth, assetID, fmt.Errorf("Cloud registered asset %s, but this agent does not support direct PKI enrollment; update the agent (the device name is now reserved in Cloud)", assetID))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("Cloud registered asset %s, but device PKI enrollment failed (the device name is now reserved in Cloud): %w", assetID, err)
+		return nil, "", reservedEnrollmentError(auth, assetID, fmt.Errorf("Cloud registered asset %s, but device PKI enrollment failed (the device name is now reserved in Cloud): %w", assetID, err))
 	}
 	expected, _ := cfg.PrincipalURI()
 	if resp.GetPrincipalUri() != expected {
-		return nil, fmt.Errorf("agent returned an unexpected enrollment identity")
+		return nil, "", fmt.Errorf("agent returned an unexpected enrollment identity")
 	}
-	fmt.Printf("Device enrolled (name: %s, identity: %s, asset: %s).\n", name, resp.GetPrincipalUri(), assetID)
+	if route == nil {
+		fmt.Printf("Device enrolled (name: %s, identity: %s, asset: %s).\n", name, resp.GetPrincipalUri(), assetID)
+	} else {
+		enrollmentNetworkFrom(ctx).assetID = assetID
+	}
 	identity, err := certs.ParseDevicePrincipal(expected)
-	return &identity, err
+	return &identity, name, err
+}
+
+// reservedEnrollmentError attaches the command that removes the asset Cloud
+// reserved for an enrollment the device then failed. The EAB is single-use and
+// gone with this process, so the reservation cannot be resumed, and a retry
+// under the same name is refused as taken until the asset is removed.
+func reservedEnrollmentError(auth *config.AuthConfig, assetID string, err error) error {
+	return withNextSteps(err, "Remove the reserved asset before enrolling again: wendy cloud device unenroll --device "+shellQuoteArg(reservedAssetSelector(auth, assetID)))
+}
+
+// reservedAssetSelector names the asset together with its Cloud endpoint and
+// tenant, so the removal reaches the session that reserved it whichever
+// sign-in is current. An asset that cannot be scoped is named by its ID.
+func reservedAssetSelector(auth *config.AuthConfig, assetID string) string {
+	if auth == nil || len(auth.Certificates) == 0 {
+		return assetID
+	}
+	scoped := (cloudDeviceSelector{Endpoint: auth.CloudGRPC, TenantUUID: auth.Certificates[0].TenantUUID(), AssetUUID: assetID}).String()
+	if selector, ok, err := parseCloudDeviceSelector(scoped); !ok || err != nil || selector.TenantUUID == "" {
+		return assetID
+	}
+	return scoped
 }

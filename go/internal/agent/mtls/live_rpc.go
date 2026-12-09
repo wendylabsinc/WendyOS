@@ -24,6 +24,9 @@ func destructive(method string) bool {
 		agentpb.WendyAgentService_UpdateOS_FullMethodName,
 		agentpbv2.WendyOSUpdateService_UpdateOS_FullMethodName,
 		agentpbv2.WendyAgentUpdateService_StartOnlineUpdate_FullMethodName,
+		agentpb.WendyAgentService_UpdateAgent_FullMethodName,
+		agentpbv2.WendyAgentUpdateService_UpdateAgent_FullMethodName,
+		agentpbv2.DataService_DeleteEpisode_FullMethodName,
 		agentpb.WendyContainerService_RemoveVolume_FullMethodName,
 		agentpbv2.WendyContainerService_RemoveVolume_FullMethodName:
 		return true

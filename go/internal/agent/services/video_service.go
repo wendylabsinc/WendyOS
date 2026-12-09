@@ -32,6 +32,8 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/ipcam"
 	"github.com/wendylabsinc/wendy/go/internal/agent/ros2camera"
 	"github.com/wendylabsinc/wendy/go/internal/rtps"
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/oomscore"
 	"github.com/wendylabsinc/wendy/go/internal/shared/streamreason"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -65,6 +67,8 @@ const (
 	vidiocSExtCtrls = 0xC0205648 // _IOWR('V', 72, struct v4l2_ext_controls), 32 bytes
 	// _IOWR('V', 74, struct v4l2_frmsizeenum): 4+4+4 + 24 (stepwise union) + 8 = 44 bytes.
 	vidiocEnumFramesizes = 0xC02C564A
+	// _IOWR('V', 2, struct v4l2_fmtdesc), 64 bytes.
+	vidiocEnumFmt = 0xC0405602
 
 	v4l2FrmsizeTypeDiscrete = 1
 
@@ -205,6 +209,43 @@ func bestDefaultFrameSize(fd int, pixfmt uint32) (uint32, uint32) {
 	return fallbackW, fallbackH
 }
 
+// defaultedCaptureSize fills in the width and height a capture request left
+// unset. "No preference" must not become "smallest mode the driver has" (see
+// bestDefaultFrameSize); what the caller named is kept verbatim.
+func defaultedCaptureSize(fd int, pixfmt, width, height uint32) (uint32, uint32) {
+	if width != 0 && height != 0 {
+		return width, height
+	}
+	bestW, bestH := bestDefaultFrameSize(fd, pixfmt)
+	if bestW == 0 || bestH == 0 {
+		return width, height
+	}
+	if width == 0 {
+		width = bestW
+	}
+	if height == 0 {
+		height = bestH
+	}
+	return width, height
+}
+
+// captureSizeFor is the size a request's width and height come to for pixfmt,
+// read without taking the camera: what the request names, else the camera's
+// default within the default limit, and zero where it lists none there. The
+// native H.264 source chooses past that (nativeH264CaptureSize). Behind a var
+// so tests can describe a camera without a V4L2 node.
+var captureSizeFor = func(path string, pixfmt, width, height uint32) (uint32, uint32) {
+	if width != 0 && height != 0 {
+		return width, height
+	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return 0, 0
+	}
+	defer unix.Close(fd) //nolint:errcheck
+	return defaultedCaptureSize(fd, pixfmt, width, height)
+}
+
 // frameSizeProbeFormats lists the pixel formats worth asking a camera about when
 // enumerating its frame sizes: every raw format the capture path can actually
 // negotiate (rawPixelFormats), plus MJPEG.
@@ -302,6 +343,43 @@ var deviceSupportsMJPEGSize = func(path string, width, height uint32) bool {
 	return false
 }
 
+// v4l2FmtDesc matches struct v4l2_fmtdesc (64 bytes).
+type v4l2FmtDesc struct {
+	Index       uint32
+	Type        uint32
+	Flags       uint32
+	Description [32]byte
+	PixelFormat uint32
+	MbusCode    uint32
+	_           [3]uint32
+}
+
+// v4l2CapturePixelFormats lists the pixel formats a node's capture queue
+// offers, and false when the driver would not say (the node cannot be opened,
+// or it lists nothing for this queue).
+//
+// VIDIOC_ENUM_FMT is a query: it works on a read-only descriptor and while
+// another process is streaming, and it changes nothing. That is the point of
+// asking this way. VIDIOC_S_FMT answers the same question only by taking the
+// device, which fails while an app has it and gets in the app's way otherwise.
+func v4l2CapturePixelFormats(path string) ([]uint32, bool) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, false
+	}
+	defer unix.Close(fd) //nolint:errcheck
+	var formats []uint32
+	for index := uint32(0); index < 64; index++ {
+		desc := v4l2FmtDesc{Index: index, Type: v4l2BufTypeVideoCapture}
+		if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), vidiocEnumFmt,
+			uintptr(unsafe.Pointer(&desc))); errno != 0 {
+			break // EINVAL marks the end of the list
+		}
+		formats = append(formats, desc.PixelFormat)
+	}
+	return formats, len(formats) > 0
+}
+
 // v4l2ReqBuffers matches struct v4l2_requestbuffers (20 bytes).
 type v4l2ReqBuffers struct {
 	Count        uint32
@@ -333,12 +411,18 @@ func (b *v4l2Buf) timestampNanos() int64 {
 //
 // The microsecond field truncates: struct timeval has no finer resolution. The
 // truncation is exact rather than lossy-and-rounded, because 1e9 is divisible
-// by 1000, so sec*1e6 + usec == nanos/1000 for any non-negative nanos. That
-// identity is what lets a consumer derive the expected buffer value from
-// FrameIdentity.boottime_nanos without a second field on the wire.
+// by 1000, so sec*1e6 + usec == nanos/1000 for any non-negative nanos.
 func (b *v4l2Buf) setTimestampNanos(nanos int64) {
 	*(*int64)(unsafe.Pointer(&b[24])) = nanos / int64(time.Second)
 	*(*int64)(unsafe.Pointer(&b[32])) = (nanos % int64(time.Second)) / int64(time.Microsecond)
+}
+
+// setLoopbackSampleID encodes the exact hub ID in the copied timeval. This is
+// an identity carrier, not a clock: readers recover tv_sec*1e6 + tv_usec.
+// Splitting before conversion preserves all 64 bits without nanosecond overflow.
+func setLoopbackSampleID(buffer *v4l2Buf, sampleID uint64) {
+	*(*int64)(unsafe.Pointer(&buffer[24])) = int64(sampleID / 1_000_000)
+	*(*int64)(unsafe.Pointer(&buffer[32])) = int64(sampleID % 1_000_000)
 }
 func (b *v4l2Buf) sequence() uint32   { return *(*uint32)(unsafe.Pointer(&b[56])) }
 func (b *v4l2Buf) setMemory(m uint32) { *(*uint32)(unsafe.Pointer(&b[60])) = m }
@@ -411,10 +495,11 @@ type videoFrame struct {
 	sequence      uint32
 	sequenceValid bool
 	// auAligned reports that data holds exactly one whole encoded access unit.
-	// Only the native V4L2 path delivers this (one V4L2 buffer per encoded
-	// frame); the GStreamer and IP camera producers read a byte stream from a
-	// pipe, so their frames are arbitrary chunk-sized slices of the stream that
-	// can begin or end mid-access-unit. Consumers that cut the stream at frame
+	// Native V4L2 capture delivers this (one V4L2 buffer per encoded frame), and
+	// so does the derived layer (one access unit per packet from its child); the
+	// GStreamer and IP camera producers read a byte stream from a pipe, so their
+	// frames are arbitrary chunk-sized slices of the stream that can begin or
+	// end mid-access-unit. Consumers that cut the stream at frame
 	// boundaries (snapshot stills, GOP-granularity rate capping) must require
 	// this flag: a chunk that merely contains an SPS/PPS/IDR prefix may still
 	// be truncated mid-IDR.
@@ -433,11 +518,32 @@ type videoFrame struct {
 	// half-width is receiptUncertaintyNanos. Zero when the clock read failed.
 	receiptBootNanos        int64
 	receiptUncertaintyNanos int64
+	// placedWithinNanos is how well the time a SensorLink source's clock
+	// placed this frame at is known. placedOneWay says no ping the source
+	// answered measured the link, so its transit time is left out of that.
+	placedWithinNanos int64
+	placedOneWay      bool
 	// rawFmt describes a VIDEO_CODEC_RAW frame's layout; nil for encoded video.
 	rawFmt *agentpb.RawFormat
 	// webmJoin, on a VP8 frame, is where a viewer that joined after the stream
 	// began can start; nil when it cannot start in this frame (see webmJoins).
 	webmJoin *webmJoinPoint
+	// webmWhole, on a VP8 frame, is how many of its leading bytes end between
+	// two WebM elements; the rest open an element a later frame completes.
+	webmWhole int
+	// native marks a whole frame from a native capture path. A keyframe with the
+	// stream's own parameter sets prepended stays native, because a consumer
+	// needs them to decode it.
+	native bool
+	// encodedAt is the preset the agent's encoder made this frame at, as its
+	// producer reported it to the hub; unset for a frame no such encoder made.
+	encodedAt appconfig.EncodePreset
+	// encodedSize is the size the agent's encoder scaled its pictures down to
+	// for this frame; unset for an encoder that runs at the capture's size.
+	encodedSize appconfig.CameraSize
+	// scaled marks a picture a derived layer scaled down from the capture's
+	// size. Only the subscribers that state its size are handed it.
+	scaled bool
 }
 
 type frameTimestamp struct {
@@ -448,20 +554,60 @@ type frameTimestamp struct {
 	sequence      uint32
 	sequenceValid bool
 	auAligned     bool
+	native        bool
+	// See videoFrame.
+	placedWithinNanos int64
+	placedOneWay      bool
 }
 
 func realtimeFrameTimestamp(now time.Time) frameTimestamp {
 	return frameTimestamp{wallNs: uint64(now.UnixNano()), nativeNs: now.UnixNano(), nativeClock: "CLOCK_REALTIME_AGENT_CAPTURE"}
 }
 
-// hubSubscriber is one gRPC stream attached to a hub. Encoded and raw subscribers
-// share the producer but receive different frames (see broadcast), and a raw
-// subscriber can be turned away by the producer alone — hence its own error.
+type frameKind uint8
+
+const (
+	encodedFrames frameKind = iota
+	rawFrames
+	// pixelFrames are the same VIDEO_CODEC_RAW frames, for an in-agent consumer
+	// that only needs a picture it can read: decoded MJPEG serves it, and it is
+	// offered and refused on its own terms (video_hub_demand.go).
+	pixelFrames
+	nativeFrames
+)
+
+func (k frameKind) receives(frame *videoFrame) bool {
+	switch k {
+	case encodedFrames:
+		return frame.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 || frame.codec == agentpb.VideoCodec_VIDEO_CODEC_VP8
+	case rawFrames:
+		return frame.codec == agentpb.VideoCodec_VIDEO_CODEC_RAW && len(frame.data) <= maxRawFrameBytes
+	case pixelFrames:
+		return frame.codec == agentpb.VideoCodec_VIDEO_CODEC_RAW
+	case nativeFrames:
+		return frame.native
+	}
+	return false
+}
+
+func (k frameKind) readsTap() bool { return k == rawFrames || k == pixelFrames }
+
+// hubSubscriber is one consumer attached to a hub. Subscribers share the
+// producer but receive the frames their kind asked for (see frameKind.receives),
+// and any kind but encoded can be turned away by the producer alone — hence
+// its own error.
 type hubSubscriber struct {
-	ch  chan *videoFrame
-	raw bool // wants VIDEO_CODEC_RAW frames instead of encoded video
+	ch   chan *videoFrame
+	kind frameKind
+	// preset is what the subscriber states for the camera's encoder. Only an
+	// encoded subscriber's counts (statedPreset).
+	preset appconfig.EncodePreset
+	// size is the size the subscriber states: of the pictures a pixel
+	// subscriber is handed, and for the camera's encoder by an encoded one
+	// (statedEncodeSize). Unset for a subscriber that takes the capture's.
+	size appconfig.CameraSize
 	// closed and err are set together, under h.mu, when the producer closes this
-	// subscriber early (raw was asked for and is not offered). closed keeps
+	// subscriber early (its kind was asked for and is not offered). closed keeps
 	// broadcast and the final teardown from touching the channel twice.
 	closed bool
 	err    error
@@ -507,23 +653,42 @@ type deviceHub struct {
 	width, height, framerate uint32
 	// subExplicit records, per subscriber id, the label of the consumer kind
 	// that joined with EXPLICITLY asserted stream parameters; subscribers that
-	// asserted none (a model app on the sensor socket, the two-plane loopback
-	// pump) have no entry. This is the bit the parameter-priority rules pivot
+	// asserted none (a camera share's pump, a default viewer) have no entry.
+	// This is the bit the parameter-priority rules pivot
 	// on, tracked as hub state at subscribe time rather than inferred later
 	// from the parameter values: the hub's parameters count as explicitly held
 	// only while at least one such subscriber remains, so a camera whose
 	// explicit consumer has left degrades back to a defaulted hub that episode
 	// capture may restart. Protected by h.mu.
 	subExplicit map[int]string
-	// restarted marks that this hub's producer was torn down by an episode
-	// capture takeover (takeOverDefaultedHub) rather than by a fault or a
-	// normal last-unsubscribe. Parameter-less subscribers use it to reattach
-	// to the replacement hub after their channel closes. Protected by h.mu.
-	restarted bool
-	// sampleSeq is the per-device sample counter, shared with every hub that
-	// has served the same device key. It outlives the hub so sample identities
-	// stay monotonic across producer restarts within one episode.
+	// restarted marks that this hub's producer was torn down by a takeover
+	// (an episode capture's, takeOverDefaultedHub, or a camera share's,
+	// takeOverHubForShare) rather than by a fault or a normal
+	// last-unsubscribe. Parameter-less subscribers use it to reattach to the
+	// replacement hub after their channel closes. restartedForShare says the
+	// takeover was a share's, so the ended streams name the right cause.
+	// Protected by h.mu.
+	restarted         bool
+	restartedForShare bool
+	// restartedBecause is the cause of a restart that is not a takeover at
+	// another client's parameters: the size the camera is captured at for the
+	// apps that share it changed. Protected by h.mu.
+	restartedBecause string
+	// startedForShares says the hub was started at the size the apps that
+	// share the camera called for, not at one its first client named.
+	startedForShares bool
+	// captureFree is made on demand for a share waiting on a recording
+	// (camera_share_mode.go) and closed by unsubscribe once no subscriber
+	// holds the hub's parameters as an episode capture. Protected by h.mu.
+	captureFree chan struct{}
+	// sampleSeq is the per-camera sample counter, shared with every hub that
+	// has served the same camera (sampleSeqKey). It outlives the hub so sample
+	// identities stay monotonic across producer restarts within one episode.
+	// The hub's capture sets it again once it has the camera, before it
+	// produces a frame (captureSource).
 	sampleSeq *atomic.Uint64
+	// receipt is the service's receiptClock; nil stamps by data.CaptureReceipt.
+	receipt func() (before, midpoint, after int64, err error)
 	// Whether this producer tees raw capture frames (video_raw_tap.go). Undecided
 	// until the producer has chosen its capture path; a raw subscriber that joins
 	// before then waits, one that joins after a refusal is turned away up front.
@@ -536,6 +701,60 @@ type deviceHub struct {
 	// webmJoins follows a VP8 stream, beside webmInit, to find where late
 	// viewers can start. Protected by h.mu.
 	webmJoins webmJoins
+	// demand holds the pixel offer and encoder demand (video_hub_demand.go).
+	// Protected by h.mu.
+	demand  hubDemand
+	derived atomic.Pointer[derivedLayer]
+	// cameraWait is the producer's wait for the camera's previous capture to
+	// release it (holdCamera).
+	cameraWait cameraWait
+}
+
+// cameraWait is one capture's wait for its turn at the camera. The zero value
+// is a capture that has not waited.
+type cameraWait struct {
+	mu sync.Mutex
+	// ended is when the capture had the camera. gaveUp says its hub ended
+	// first, so that it never had it.
+	began, ended time.Time
+	gaveUp       bool
+}
+
+func (w *cameraWait) begin() (began time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.began = time.Now()
+	return w.began
+}
+
+func (w *cameraWait) cameraTaken() (waited time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.ended = time.Now()
+	return w.ended.Sub(w.began)
+}
+
+func (w *cameraWait) giveUp() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.gaveUp = true
+}
+
+// read is the whole wait in one look, so that no reader sees a wait that is
+// neither going on nor over. waiting says it began and has not ended either
+// way.
+func (w *cameraWait) read() (began, ended time.Time, waiting bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.began, w.ended, !w.began.IsZero() && w.ended.IsZero() && !w.gaveUp
+}
+
+// receipt is now on the clock the service's frames are stamped by.
+func (s *VideoService) receipt() (before, midpoint, after int64, err error) {
+	if s.receiptClock != nil {
+		return s.receiptClock()
+	}
+	return data.CaptureReceipt()
 }
 
 // maxSubscribersPerHub caps the number of concurrent gRPC streams sharing one
@@ -548,7 +767,7 @@ const maxSubscribersPerHub = 16
 // (checked atomically under h.mu so no subscriber can be added to a dying hub),
 // or codes.ResourceExhausted if the hub already has maxSubscribersPerHub active subscribers.
 func (h *deviceHub) subscribe() (int, chan *videoFrame, error) {
-	return h.subscribeAsKind("", false)
+	return h.subscribeAsKind("", encodedFrames, noPreset)
 }
 
 // subscribeAs is subscribe, additionally recording that this subscriber's join
@@ -556,25 +775,53 @@ func (h *deviceHub) subscribe() (int, chan *videoFrame, error) {
 // non-empty. The label names the kind of consumer (see the hubHolder
 // constants) so a refused campaign can be told exactly who holds the camera.
 func (h *deviceHub) subscribeAs(explicitHolder string) (int, chan *videoFrame, error) {
-	return h.subscribeAsKind(explicitHolder, false)
+	return h.subscribeAsKind(explicitHolder, encodedFrames, noPreset)
 }
 
-// subscribeKind is subscribe with a choice of frames: encoded video (the default)
-// or the raw capture frames the producer tees for analytic consumers.
-func (h *deviceHub) subscribeKind(raw bool) (int, chan *videoFrame, error) {
-	return h.subscribeAsKind("", raw)
+func (h *deviceHub) subscribeKind(kind frameKind) (int, chan *videoFrame, error) {
+	return h.subscribeAsKind("", kind, noPreset)
 }
 
-// subscribeAsKind is the single implementation behind subscribe, subscribeAs and
-// subscribeKind. The two dimensions are independent: explicitHolder records who,
-// if anyone, asserted the hub's stream parameters, while raw selects which kind
-// of frame this subscriber receives.
-func (h *deviceHub) subscribeAsKind(explicitHolder string, raw bool) (int, chan *videoFrame, error) {
+// subscribeAsKind is the single implementation behind subscribe, subscribeAs,
+// subscribeKind and subscribePixels. The dimensions are independent:
+// explicitHolder records who, if anyone, asserted the hub's stream parameters,
+// kind selects which frames this subscriber receives, and preset is what it
+// states for the encoder. The preset is taken with the subscription, under one
+// lock: stated a moment later, the producer could start the encoder at the
+// default in between and switch again after the idle grace.
+//
+// A join on a hub whose producer has already refused its kind is turned away
+// here, under h.mu, so it cannot slip in after the refusal closed the others.
+// For raw this matters beyond the wait: a camera captured as MJPEG refuses raw
+// but still publishes decoded frames for pixel subscribers, and broadcast
+// hands those to every open raw subscriber. getOrCreateHub's up-front
+// rawRefusal check runs in a separate h.mu section, so a producer's
+// rawNotOffered can land between it and this one.
+func (h *deviceHub) subscribeAsKind(explicitHolder string, kind frameKind, preset appconfig.EncodePreset) (int, chan *videoFrame, error) {
+	return h.subscribeSized(explicitHolder, kind, preset, noSize)
+}
+
+// subscribeSized is subscribeAsKind for a subscriber that states a size
+// (hubSubscriber.size), stated under the same lock as its preset is.
+func (h *deviceHub) subscribeSized(explicitHolder string, kind frameKind, preset appconfig.EncodePreset, size appconfig.CameraSize) (int, chan *videoFrame, error) {
 	ch := make(chan *videoFrame, 4)
 	h.mu.Lock()
 	if h.ctx.Err() != nil {
 		h.mu.Unlock()
 		return 0, nil, status.Errorf(codes.Unavailable, "video hub is shutting down")
+	}
+	if reason := h.rawReason; kind == rawFrames && h.rawState == rawUnavailable {
+		h.mu.Unlock()
+		return 0, nil, errRawUnavailable(reason())
+	}
+	if refused := h.demand.refused; kind == pixelFrames && refused != nil {
+		held := h.demand.refusedHeld
+		h.mu.Unlock()
+		return 0, nil, pixelRefusal(refused, held)
+	}
+	if refused := h.demand.nativeRefused; kind == nativeFrames && refused != nil {
+		h.mu.Unlock()
+		return 0, nil, errNativeUnavailable(refused())
 	}
 	if len(h.subs) >= maxSubscribersPerHub {
 		h.mu.Unlock()
@@ -582,7 +829,7 @@ func (h *deviceHub) subscribeAsKind(explicitHolder string, raw bool) (int, chan 
 	}
 	id := h.nextID
 	h.nextID++
-	h.subs[id] = &hubSubscriber{ch: ch, raw: raw}
+	h.subs[id] = &hubSubscriber{ch: ch, kind: kind, preset: preset, size: size}
 	if h.subDrops == nil {
 		h.subDrops = make(map[int]uint64)
 	}
@@ -593,6 +840,7 @@ func (h *deviceHub) subscribeAsKind(explicitHolder string, raw bool) (int, chan 
 		}
 		h.subExplicit[id] = explicitHolder
 	}
+	h.pokeDemandLocked()
 	h.mu.Unlock()
 	return id, ch, nil
 }
@@ -617,9 +865,11 @@ func (h *deviceHub) unsubscribe(id int) uint64 {
 	delete(h.subs, id)
 	delete(h.subDrops, id)
 	delete(h.subExplicit, id)
+	h.releaseCaptureHoldLocked()
 	if len(h.subs) == 0 {
 		h.cancel()
 	}
+	h.pokeDemandLocked()
 	h.mu.Unlock()
 	return drops
 }
@@ -641,14 +891,30 @@ func (h *deviceHub) heldExplicitly() (holder string, held bool) {
 	return holder, lowest != -1
 }
 
-// wasRestarted reports whether this hub's producer was torn down by an
-// episode-capture takeover. Subscribers that observe their channel closed
-// check it to distinguish "the stream is being restarted at the campaign's
-// parameters, reattach" from "the producer stopped, give up".
+// wasRestarted reports whether this hub's producer was torn down by a
+// takeover. Subscribers that observe their channel closed check it to
+// distinguish "the stream is being restarted at other parameters, reattach"
+// from "the producer stopped, give up".
 func (h *deviceHub) wasRestarted() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.restarted
+}
+
+// wasRestartedForShare reports whether the takeover that restarted this hub
+// was a camera share's rather than an episode capture's.
+// restartCause is why this hub's producer was restarted, when the cause is
+// one a subscriber is told in its own words, and "" otherwise.
+func (h *deviceHub) restartCause() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.restartedBecause
+}
+
+func (h *deviceHub) wasRestartedForShare() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.restarted && h.restartedForShare
 }
 
 // drops reports how many frames the hub has dropped for one subscriber so far.
@@ -717,12 +983,12 @@ const maxFrameBytes = 2 * 1024 * 1024 // 2 MiB
 // minted in produce and the delivery done by broadcast can never disagree
 // about which frames exist.
 func frameTooLarge(frame *videoFrame) bool {
-	// Raw capture frames are uncompressed and legitimately far larger than an
-	// encoded access unit, so they carry their own ceiling. Applying the
-	// encoded limit to them would drop every raw frame silently.
+	// Uncompressed frames are legitimately far larger than an encoded access
+	// unit, so they carry their own ceiling: a picture's, the higher of the
+	// two. frameKind.receives holds a raw subscriber to its lower one.
 	limit := maxFrameBytes
 	if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_RAW {
-		limit = maxRawFrameBytes
+		limit = maxPictureBytes
 	}
 	return len(frame.data) > limit
 }
@@ -734,15 +1000,15 @@ func frameTooLarge(frame *videoFrame) bool {
 //
 // Minting belongs to the arrival of a frame, not to a delivery of it. The hub
 // can deliver one physical frame on more than one plane — encoded video to
-// viewers, to the sensor subscribers a model app reads, and to episode capture;
-// and, where the producer tees it, the uncompressed capture frame to analytic
-// subscribers — and each plane is a separate broadcast call. Minting inside
-// broadcast made a single camera frame consume one identifier per plane, so the
-// encoded stream's identifiers came out [2 4 6] with no drops recorded. That
-// breaks two contracts at once: hub_loopback_binding reads a jump in sample_id
-// on a dense loopback sequence as a producer-side drop, so every frame read as
-// a drop; and the model-input ledger's sample_id is supposed to name the
-// episode index entry for the same frame, so the join returned nothing at all.
+// viewers, to the camera nodes apps read, and to episode capture; and, where
+// the producer tees it, the uncompressed capture frame to analytic subscribers
+// — and each plane is a separate broadcast call. Minting inside broadcast made
+// a single camera frame consume one identifier per plane, so the encoded
+// stream's identifiers came out [2 4 6] with no drops recorded. That breaks two
+// contracts at once: a jump in sample_id reads as a lost frame (sampleGap), so
+// every frame read as a loss; and the sample_id an app reads off its camera
+// node is supposed to name the episode index entry for the same frame, so the
+// join returned nothing at all.
 //
 // An oversized frame is dropped here without consuming an identifier, so a gap
 // in sample_id always means a sample that existed and was lost, never one that
@@ -757,24 +1023,69 @@ func (h *deviceHub) produce(frame *videoFrame) bool {
 	if h.sampleSeq != nil {
 		frame.sampleID = h.sampleSeq.Add(1)
 	}
-	if before, receipt, after, err := data.CaptureReceipt(); err == nil {
+	stamp := data.CaptureReceipt
+	if h.receipt != nil {
+		stamp = h.receipt
+	}
+	if before, receipt, after, err := stamp(); err == nil {
 		frame.receiptBootNanos, frame.receiptUncertaintyNanos = receipt, (after-before+1)/2
 	}
-	return h.broadcast(frame)
+	keepProducing := h.broadcast(frame)
+	if layer := h.derived.Load(); layer != nil {
+		layer.take(frame)
+	}
+	return keepProducing
 }
 
-// broadcast delivers a frame to the subscribers that want its kind — encoded
-// video to viewers, VIDEO_CODEC_RAW frames to raw subscribers — dropping for
-// slow consumers. Returns false when there are no subscribers left (producer
-// should stop). Late-joining subscribers receive whatever frame the producer
-// sends next; for H.264 they will not see an IDR/keyframe until the next one
-// arrives naturally (at most one GOP interval away for GStreamer pipelines with
-// key-int-max set). The producers repeat SPS and PPS ahead of each IDR so that
-// it is one a late joiner can start on: h264parse config-interval=-1 in the
-// GStreamer and IP camera pipelines, h264ParameterSets on the native V4L2
-// path. VP8 is one WebM container rather than a run of frames, so
-// each VP8 frame also carries the stream's initialization and, where a Cluster
-// opening on a key frame was found, a join point for late viewers.
+func (h *deviceHub) feedDerivedLayer(layer *derivedLayer) (detach func()) {
+	h.derived.Store(layer)
+	return func() { h.derived.CompareAndSwap(layer, nil) }
+}
+
+var errSourceHasNoSampleID = errors.New("derived frame's source has no sample ID")
+
+func (h *deviceHub) broadcastDerivedFrom(source, derived *videoFrame) (keepProducing bool, err error) {
+	if source.sampleID == 0 {
+		return true, errSourceHasNoSampleID
+	}
+	derived.sampleID = source.sampleID
+	derived.tsNs = source.tsNs
+	derived.native = false
+	derived.nativeNs, derived.nativeClock, derived.nativeFlags = source.nativeNs, source.nativeClock, source.nativeFlags
+	derived.sequence, derived.sequenceValid = source.sequence, source.sequenceValid
+	derived.receiptBootNanos, derived.receiptUncertaintyNanos = source.receiptBootNanos, source.receiptUncertaintyNanos
+	derived.placedWithinNanos, derived.placedOneWay = source.placedWithinNanos, source.placedOneWay
+	return h.broadcast(derived), nil
+}
+
+func (h *deviceHub) produceCaptured(payload []byte, stamp frameTimestamp, codec agentpb.VideoCodec) bool {
+	return h.produce(&videoFrame{data: payload, tsNs: stamp.wallNs, codec: codec, nativeNs: stamp.nativeNs, nativeClock: stamp.nativeClock, nativeFlags: stamp.nativeFlags, sequence: stamp.sequence, sequenceValid: stamp.sequenceValid, auAligned: stamp.auAligned, native: stamp.native,
+		placedWithinNanos: stamp.placedWithinNanos, placedOneWay: stamp.placedOneWay})
+}
+
+// sampleGap reports that frames were lost between two a subscriber took in
+// turn. produce numbers a source's frames without a break, so the hub dropping
+// one for a slow subscriber, or a producer restart, shows as a jump in the
+// identities that subscriber sees. Unlike dequeueDrops it needs no call paired
+// with the channel receive, so it still holds for frames that waited in a ring
+// or a drain buffer. Zero is a frame nobody numbered and proves nothing.
+func sampleGap(prev, next uint64) bool {
+	return prev != 0 && next != 0 && next != prev+1
+}
+
+// broadcast delivers a frame to the subscribers whose kind receives it (see
+// frameKind.receives), dropping for slow consumers. Returns false when there
+// are no subscribers left (producer should stop). Late-joining subscribers
+// receive whatever frame the producer sends next; for H.264 they will not see
+// an IDR/keyframe until the next one arrives naturally (at most one GOP
+// interval away for GStreamer pipelines with key-int-max set). The producers
+// repeat SPS and PPS ahead of each IDR so that it is one a late joiner can
+// start on: h264parse config-interval=-1 in the GStreamer and IP camera
+// pipelines, h264ParameterSets on the native V4L2 path. VP8 is one WebM
+// container rather than a run of frames, so each VP8 frame also carries the
+// stream's initialization and, where a Cluster opening on a key frame was
+// found, a join point for late viewers. It carries how much of the frame ends
+// between two elements too (see webmViewer).
 //
 // This is delivery only: it mints nothing. Call produce for a frame arriving
 // from the producer, and broadcast to put an existing frame onto a further
@@ -786,7 +1097,6 @@ func (h *deviceHub) produce(frame *videoFrame) bool {
 // maxSubscribersPerHub = 16 and non-blocking selects, the lock is held for
 // O(16) nanoseconds, making the contention cost negligible.
 func (h *deviceHub) broadcast(frame *videoFrame) bool {
-	raw := frame.codec == agentpb.VideoCodec_VIDEO_CODEC_RAW
 	if frameTooLarge(frame) {
 		return true // oversized frame: drop silently, keep the hub alive
 	}
@@ -798,9 +1108,13 @@ func (h *deviceHub) broadcast(frame *videoFrame) bool {
 	if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_VP8 {
 		frame.decoderInit = h.webmInit.feed(frame.data)
 		frame.webmJoin = h.webmJoins.feed(frame.data, frame.decoderInit)
+		frame.webmWhole = h.webmJoins.whole
+	}
+	if !frame.native && encodedFrames.receives(frame) {
+		frame.encodedAt, frame.encodedSize = h.demand.preset, h.demand.encodeSize
 	}
 	for id, sub := range h.subs {
-		if sub.closed || sub.raw != raw {
+		if sub.closed || !sub.kind.receives(frame) || !sub.takes(frame) {
 			continue
 		}
 		select {
@@ -819,31 +1133,37 @@ func (h *deviceHub) broadcast(frame *videoFrame) bool {
 	return true
 }
 
-// wantRaw reports whether any live subscriber is waiting for raw frames, so the
-// raw tap can skip the per-frame copy when nobody is.
+// wantRaw reports whether any live subscriber is waiting for the tap's frames —
+// a raw subscriber or a pixel one, which read the same frames — so the raw tap
+// can skip the per-frame copy when nobody is.
 func (h *deviceHub) wantRaw() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, sub := range h.subs {
-		if sub.raw && !sub.closed {
+		if sub.kind.readsTap() && !sub.closed {
 			return true
 		}
 	}
 	return false
 }
 
-// publishRaw hands one raw capture frame to the hub's raw subscribers.
+// publishRaw hands one frame from the tap to the hub's raw and pixel
+// subscribers, which receive the same VIDEO_CODEC_RAW frames (see broadcast).
+// It reports false once the hub has no subscribers of any kind.
 func (h *deviceHub) publishRaw(data []byte, tsNs uint64, format *agentpb.RawFormat) bool {
 	format = describeThermalCapture(h.thermalProfile, format)
 	return h.broadcast(&videoFrame{data: data, tsNs: tsNs, codec: agentpb.VideoCodec_VIDEO_CODEC_RAW, rawFmt: format})
 }
 
 // rawOffered records that this producer tees raw frames of the given layout.
+// It is this start's raw decision, so it consumes this start's pixelsOffered.
 func (h *deviceHub) rawOffered(format *agentpb.RawFormat) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.rawState = rawAvailable
 	h.rawFormat = format
+	h.demand.tap = false
+	h.demand.held = false
 }
 
 // rawNotOffered records that this producer has no raw frames to give, and turns
@@ -856,17 +1176,27 @@ func (h *deviceHub) rawOffered(format *agentpb.RawFormat) {
 // The reason is a function: the refusals for a depth node probe the device to
 // say what it is, and that probe should run only if a raw subscriber ever
 // asks. It is evaluated here only when one is already waiting.
+//
+// Pixel subscribers get the same treatment, with the same reason, unless the
+// producer called pixelsOffered first: a camera captured as MJPEG has decoded
+// frames for them although it has no raw ones. Every producer without a tap
+// already calls this, so none of them has to know pixels exist.
 func (h *deviceHub) rawNotOffered(reason func() string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.rawState = rawUnavailable
 	h.rawReason = memoiseReason(reason)
+	closed := false
 	for _, sub := range h.subs {
-		if sub.raw && !sub.closed {
+		if sub.kind == rawFrames && !sub.closed {
 			sub.err = errRawUnavailable(h.rawReason())
 			sub.closed = true
 			close(sub.ch)
+			closed = true
 		}
+	}
+	if h.pixelsNotOfferedLocked(h.rawReason) || closed {
+		h.pokeDemandLocked()
 	}
 }
 
@@ -889,6 +1219,8 @@ const (
 	sourceV4L2 videoSourceKind = iota
 	sourceIP
 	sourceROS2
+	// sourceProduced is a source whose frames are made inside the agent.
+	sourceProduced
 )
 
 // videoSource is what a device ID resolves to. Introducing it removes the
@@ -936,12 +1268,16 @@ type cameraLoopback interface {
 	RemoveCamera(camID uint32)
 	EnsureNode(ctx context.Context, id uint32, label string) error
 	Shutdown()
-	// Auxiliary nodes back the two-plane camera data path: v4l2loopback nodes
-	// fed from the producer hub rather than from a registered network camera.
-	// See video_service_two_plane.go.
-	AllocateAuxNodeNumber() (int, error)
-	EnsureAuxNode(ctx context.Context, nr int, label string) error
+	// Auxiliary nodes are v4l2loopback nodes fed from the producer hub rather
+	// than from a registered network camera: the camera share nodes
+	// (camera_share.go). EnsureShareNode makes one that announces CAPTURE even
+	// while no writer streams.
+	EnsureShareNode(ctx context.Context, nr int, label string) error
 	RemoveAuxNode(nr int)
+	// AllocateAuxNodeNumberSkipping returns a free node number, passing over
+	// the numbers skip reports: share records hold numbers whose nodes a
+	// reboot removed.
+	AllocateAuxNodeNumberSkipping(skip func(nr int) bool) (int, error)
 }
 
 // VideoService implements agentpb.WendyVideoServiceServer.
@@ -951,9 +1287,16 @@ type VideoService struct {
 	globDevices     func() ([]string, error)
 	readDeviceName  func(base string) (string, error)
 	hasVideoCapture func(path string) bool
+	// capturePixelFormats lists the pixel formats a camera offers without
+	// claiming it; see v4l2CapturePixelFormats. Injectable so tests can
+	// describe a camera without a V4L2 node.
+	capturePixelFormats func(path string) ([]uint32, bool)
+	// gstMemo caches a successful element listing; see gstElements.
+	gstMemo gstElementsMemo
 	// readStableNames returns the udev by-id / by-path names keyed by resolved
-	// device path. Injectable so the enumeration can be tested without
-	// /dev/v4l. See video_stable_id.go for why these exist.
+	// device path, with same-serial twins marked. Injectable so the enumeration
+	// can be tested without /dev/v4l or sysfs. See video_stable_id.go for why
+	// these exist.
 	readStableNames func() map[string]stableNames
 
 	// Network camera state. registry and credentials are nil-safe throughout: a
@@ -964,14 +1307,20 @@ type VideoService struct {
 	links       *ipcam.LinkManager
 	loopback    cameraLoopback
 	ros2Cameras *ros2camera.Manager
+	// ros2Graphs lists the running ROS 2 apps; nil without a container runtime.
+	ros2Graphs ros2camera.GraphSource
 	// sensorFrames carries SensorLink camera frames to the hub in-process, so
 	// the hub never opens an MCU-band node (see sensorlink_camera_feed.go). Nil
 	// in tests and builds without sensor pairing, which read the node as before.
 	sensorFrames           *SensorFrameFeed
 	sensorCameraIdentities func() map[uint32]string
-
-	// twoPlaneState holds the two-plane camera data path's nodes and pumps.
-	twoPlaneState
+	// usbThermal drives the USB thermal cameras that have no kernel driver
+	// (video_usbthermal.go). Nil without one.
+	usbThermal usbThermalDriver
+	// produced holds the sources whose frames are made inside the agent, by
+	// hub key (see video_produced_source.go).
+	producedMu sync.Mutex
+	produced   map[string]*producedSource
 
 	// runGStreamer is the injection seam for the network capture subprocess.
 	runGStreamer func(ctx context.Context, args []string, onFrame func([]byte)) error
@@ -1028,16 +1377,64 @@ type VideoService struct {
 	// stored control even when the write fails -- must be testable without one.
 	controlDefaultsFor func(path string, names []string) (map[string]int32, error)
 
+	// derivedFailures holds, by camera (cameraIdentityKey), why the derived
+	// layer gave its frames up; sourceRefusals, by camera and native source,
+	// why a capture from that source handed nothing on.
+	derivedFailures captureFailures
+	sourceRefusals  captureFailures
+
+	// captureV4L2 replaces captureV4L2Native, so the choice between capture
+	// paths is testable without a /dev/video node.
+	captureV4L2 func(ctx context.Context, emit func([]byte, frameTimestamp) bool, path string, cfg v4l2CaptureConfig) error
+
+	// encoderIdleGrace is how long a local camera's pipeline keeps its H.264
+	// encoder after the last viewer or recording leaves while raw or pixel
+	// subscribers remain (runShapedPipelines). Zero means defaultEncoderIdleGrace.
+	encoderIdleGrace time.Duration
+
+	// receiptClock, when set, stamps the frames of this service's hubs in
+	// place of data.CaptureReceipt. A test that runs on a clock of its own
+	// sets it: on Linux a receipt is CLOCK_BOOTTIME, which no such clock
+	// moves. nil in production.
+	receiptClock func() (before, midpoint, after int64, err error)
+
+	// tapFrameRead, when set, is called each time a tap pump reads a whole frame
+	// off its pipe, whether it then delivers, discards or drains it. A test hook
+	// for counting reads; nil in production.
+	tapFrameRead func(device string)
+
 	ctx    context.Context    // cancelled on Shutdown; hub contexts are derived from this
 	cancel context.CancelFunc // cancels ctx
 	wg     sync.WaitGroup     // tracks active runProducer goroutines
 
 	mu   sync.Mutex
 	hubs map[string]*deviceHub
-	// sampleSeqs holds one sample counter per device key, outliving the hubs so
-	// a producer restart does not reissue sample identities the harness has
-	// already handed out for that source.
+	// cameraHolds has, per hub key, the turn its captures take (holdCamera).
+	cameraHolds map[string]chan struct{}
+	// ownCameraRelease has, per camera node, until when the camera can be busy
+	// by the agent's own doing (noteOwnCameraUse).
+	ownCameraRelease map[string]time.Time
+	// sampleSeqs holds one sample counter per source (sampleSeqKey), outliving
+	// the hubs so a producer restart, or a camera that comes back at another
+	// device path, does not reissue sample identities the harness has already
+	// handed out for that source.
 	sampleSeqs map[string]*atomic.Uint64
+
+	// shares holds the cameras containers share (camera_share_mode.go). Its
+	// zero value shares nothing. Its lock is never held with mu.
+	shares cameraShares
+	// cameraIdentity and presentCameras read camera identities from sysfs
+	// (camera.IdentityOf, camera.PresentIdentities) for the share manager.
+	// Seams so tests describe cameras without sysfs; nil means the defaults.
+	cameraIdentity func(base string) (camera.Identity, error)
+	presentCameras func() map[string]camera.Identity
+	// cameraUSB reads what a camera's USB device says of itself
+	// (camera.USBOf); nil reads nothing, so a service whose cameras a test
+	// describes does not read the machine's sysfs for them.
+	cameraUSB func(base string) (camera.USB, error)
+	// cameras names each camera for cameraIdentityKey. Nothing else is locked
+	// while its lock is held.
+	cameras knownCameras
 }
 
 // NewVideoService creates a VideoService whose producer goroutines are tied to ctx.
@@ -1045,11 +1442,12 @@ type VideoService struct {
 func NewVideoService(ctx context.Context, logger *zap.Logger, pool *rtps.Pool, rosRuntime ...ROS2Runtime) *VideoService {
 	svcCtx, cancel := context.WithCancel(ctx)
 	svc := &VideoService{
-		logger:     logger,
-		ctx:        svcCtx,
-		cancel:     cancel,
-		hubs:       make(map[string]*deviceHub),
-		sampleSeqs: make(map[string]*atomic.Uint64),
+		logger:           logger,
+		ctx:              svcCtx,
+		cancel:           cancel,
+		hubs:             make(map[string]*deviceHub),
+		sampleSeqs:       make(map[string]*atomic.Uint64),
+		encoderIdleGrace: defaultEncoderIdleGrace, // 30 s
 		globDevices: func() ([]string, error) {
 			return filepath.Glob("/dev/video*")
 		},
@@ -1070,10 +1468,14 @@ func NewVideoService(ctx context.Context, logger *zap.Logger, pool *rtps.Pool, r
 			_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), vidiocQueryCap, uintptr(unsafe.Pointer(&cap)))
 			return errno == 0 && cap.hasVideoCapture()
 		},
+		capturePixelFormats: v4l2CapturePixelFormats,
 		readStableNames: func() map[string]stableNames {
-			return readStableNames(v4lByIDDir, v4lByPathDir)
+			return readStableNames(v4lByIDDir, v4lByPathDir, v4lSysDir)
 		},
 		classifyTransport:  camera.Classify,
+		cameraIdentity:     camera.IdentityOf,
+		cameraUSB:          camera.USBOf,
+		presentCameras:     camera.PresentIdentities,
 		enumerateLibcamera: camera.EnumerateLibcamera,
 		findCameraSource:   audio.FindCameraSource,
 		isJetson:           func() bool { return board.Detect().IsJetson() },
@@ -1096,6 +1498,9 @@ func NewVideoService(ctx context.Context, logger *zap.Logger, pool *rtps.Pool, r
 	if err := svc.controls.Load(); err != nil {
 		logger.Warn("loading camera controls failed", zap.Error(err))
 	}
+	// Share nodes made before an agent restart: known as share nodes from
+	// here on, and adopted by the first SyncCameraShares.
+	svc.loadCameraShares()
 	svc.discoverer = ipcam.NewDiscoverer(svc.registry, logger)
 	// ONVIF stream-path lookups use the same login `camera login` stored, so a
 	// camera that protects ONVIF still tells us its paths once it has one.
@@ -1122,43 +1527,56 @@ func NewVideoService(ctx context.Context, logger *zap.Logger, pool *rtps.Pool, r
 	svc.loopback = loopback
 	var graphs ros2camera.GraphSource
 	if len(rosRuntime) != 0 && rosRuntime[0] != nil {
-		graphs = func(ctx context.Context) ([]ros2camera.Graph, error) {
-			targets, err := rosRuntime[0].FindROS2Containers(ctx)
-			if err != nil {
-				return nil, err
-			}
-			out := make([]ros2camera.Graph, 0, len(targets))
-			for _, target := range targets {
-				if target.Running && target.TaskPID != 0 {
-					target := target
-					key := target.AppID
-					if key == "" {
-						key = target.ContainerID
-					}
-					out = append(out, ros2camera.Graph{
-						Key: key, InstanceKey: target.ContainerID, DomainID: target.DomainID, NetworkNamespacePID: target.TaskPID,
-						HostNetwork: target.HostNetwork,
-						Verify: func(ctx context.Context) bool {
-							current, err := rosRuntime[0].FindROS2Containers(ctx)
-							if err != nil {
-								return false
-							}
-							for _, candidate := range current {
-								if candidate.ContainerID == target.ContainerID && candidate.Running && candidate.TaskPID == target.TaskPID {
-									return true
-								}
-							}
-							return false
-						},
-					})
-				}
-			}
-			return out, nil
-		}
+		graphs = ros2GraphSource(rosRuntime[0])
 	}
+	svc.ros2Graphs = graphs
 	svc.ros2Cameras = ros2camera.NewManager(svcCtx, logger, svc.loopback, ros2CameraRegistryPath, graphs, pool)
 	return svc
 }
+
+// ros2GraphSource lists the running ROS 2 apps as the graphs the agent's own
+// ROS 2 participants join: each app's network and domain, and what the app
+// may read there.
+func ros2GraphSource(runtime ROS2Runtime) ros2camera.GraphSource {
+	return func(ctx context.Context) ([]ros2camera.Graph, error) {
+		targets, err := runtime.FindROS2Containers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]ros2camera.Graph, 0, len(targets))
+		for _, target := range targets {
+			if target.Running && target.TaskPID != 0 {
+				target := target
+				key := target.AppID
+				if key == "" {
+					key = target.ContainerID
+				}
+				out = append(out, ros2camera.Graph{
+					Key: key, InstanceKey: target.ContainerID, DomainID: target.DomainID, NetworkNamespacePID: target.TaskPID,
+					HostNetwork: target.HostNetwork, SensorRead: target.SensorRead,
+					Verify: func(ctx context.Context) bool {
+						current, err := runtime.FindROS2Containers(ctx)
+						if err != nil {
+							return false
+						}
+						for _, candidate := range current {
+							if candidate.ContainerID == target.ContainerID && candidate.Running && candidate.TaskPID == target.TaskPID {
+								return true
+							}
+						}
+						return false
+					},
+				})
+			}
+		}
+		return out, nil
+	}
+}
+
+// ROS2Graphs returns the source of running ROS 2 apps that ROS 2 camera
+// discovery uses, so other producers join the same apps. It is nil when the
+// agent has no container runtime.
+func (s *VideoService) ROS2Graphs() ros2camera.GraphSource { return s.ros2Graphs }
 
 // LoadCameraDHCPAllowlist loads saved permissions, migrating legacy camera links
 // with MAC-matched stored credentials once if no configuration exists. The file
@@ -1192,6 +1610,27 @@ func (s *VideoService) StartDiscovery() {
 		go func() {
 			defer s.wg.Done()
 			s.links.Run(s.ctx)
+		}()
+	}
+	// A replugged camera shared with apps gets their nodes over it again.
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.watchCameraReplugs(s.serviceContext())
+	}()
+	// The first camera app's create decides each camera's share with the
+	// GStreamer element listing, which is memoised but can take a second or
+	// more the first time; listed now, at agent start, it is normally ready
+	// before that create's budget (cameraShareCreateBudget) is spent on it. A
+	// create that comes first waits for this listing rather than starting
+	// another. The listing is bounded by gstInspectTimeout.
+	if s.loopback != nil {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			if _, _, err := s.gstElements(); err != nil {
+				s.logger.Debug("camera share: listing GStreamer elements ahead of the first camera app failed", zap.Error(err))
+			}
 		}()
 	}
 	if s.discoverer == nil {
@@ -1238,11 +1677,9 @@ func (s *VideoService) Loopback() interface {
 }
 
 func (s *VideoService) Shutdown() {
-	// Two-plane pumps go first, and are waited for, because each one holds a hub
-	// subscription and an open v4l2loopback node. Cancelling s.ctx alone would
-	// stop them eventually but would not wait, so a pump could still be
-	// releasing its node after Shutdown returned.
-	s.stopAllTwoPlane()
+	// Share pumps hold hub subscriptions. Their nodes and records stay for the
+	// next agent to adopt.
+	s.stopCameraSharePumps()
 	if s.ros2Cameras != nil {
 		s.ros2Cameras.Shutdown()
 	}
@@ -1251,11 +1688,13 @@ func (s *VideoService) Shutdown() {
 	}
 	s.cancel()
 	s.wg.Wait()
+	// The replug watch has stopped: the share namespaces can go.
+	s.closeCameraShareNamespaces()
 }
 
 // listCameras enumerates every camera the device can offer: local V4L2 nodes
 // first, then paired network cameras. It is the listing apps, the data service
-// and the two-plane path see.
+// and camera sharing see.
 func (s *VideoService) listCameras(ctx context.Context) ([]*agentpb.VideoDevice, error) {
 	return s.listCamerasWithUnpaired(ctx, false)
 }
@@ -1288,6 +1727,12 @@ func (s *VideoService) listCamerasWithUnpaired(ctx context.Context, includeUnpai
 		csiDeviceIdxs []int
 	)
 	for _, path := range paths {
+		// An app's share node announces CAPTURE (announce_all_caps), so it is
+		// told apart by identity before anything opens or probes it: it is
+		// never one of the agent's own cameras.
+		if s.IsShareNode(path) {
+			continue
+		}
 		base := filepath.Base(path)
 		numStr := strings.TrimPrefix(base, "video")
 		id, err := strconv.ParseUint(numStr, 10, 32)
@@ -1353,6 +1798,7 @@ func (s *VideoService) listCamerasWithUnpaired(ctx context.Context, includeUnpai
 	}
 	devices = append(devices, s.listROS2Cameras()...)
 	devices = append(devices, s.listIPCameras(includeUnpaired)...)
+	devices = append(devices, s.listUSBThermalCameras()...)
 	return devices, nil
 }
 
@@ -1687,8 +2133,8 @@ func (s *VideoService) ipCameraCredentials(cam ipcam.Camera) (ipcam.Credential, 
 // maxHubRetries is the maximum number of times getOrCreateHub will retry after
 // observing a race between subscribe() and the last subscriber's cancel() call.
 // Exceeding this indicates pathological churn and we return Unavailable.
-// hubTeardownTimeout caps how long each retry waits for a dying hub to release
-// the device fd, bounding the worst-case total wait to maxHubRetries * timeout.
+// hubTeardownTimeout caps how long a calibrated frame hub waits for the one
+// before it to release its camera (CalibratedFrameService.awaitTeardown).
 const (
 	maxHubRetries      = 3
 	hubTeardownTimeout = 500 * time.Millisecond
@@ -1717,10 +2163,27 @@ func streamRequestAssertsParams(req *agentpb.StreamVideoRequest) bool {
 // is recorded against the subscription only when req asserts parameters
 // explicitly.
 func (s *VideoService) getOrCreateHub(ctx context.Context, path string, req *agentpb.StreamVideoRequest, origin string) (h *deviceHub, id int, ch chan *videoFrame, err error) {
+	kind := encodedFrames
+	if req.GetCodec() == agentpb.VideoCodec_VIDEO_CODEC_RAW {
+		kind = rawFrames
+	}
+	return s.getOrCreateHubKind(ctx, path, req, origin, kind, noPreset)
+}
+
+func (s *VideoService) getOrCreateHubKind(ctx context.Context, path string, req *agentpb.StreamVideoRequest, origin string, kind frameKind, preset appconfig.EncodePreset) (h *deviceHub, id int, ch chan *videoFrame, err error) {
+	return s.getOrCreateHubSized(ctx, path, req, origin, kind, preset, noSize)
+}
+
+// getOrCreateHubSized is getOrCreateHubKind for a subscriber that states a
+// size. Whoever starts the camera without parameters starts it at the size
+// the apps that share it call for (atSharedSize).
+func (s *VideoService) getOrCreateHubSized(ctx context.Context, path string, req *agentpb.StreamVideoRequest, origin string, kind frameKind, preset appconfig.EncodePreset, size appconfig.CameraSize) (h *deviceHub, id int, ch chan *videoFrame, err error) {
 	explicitHolder := ""
 	if streamRequestAssertsParams(req) {
 		explicitHolder = origin
 	}
+	seqKey := s.sampleSeqKey(path)
+	start := s.atSharedSize(path, req)
 	for retries := 0; ; retries++ {
 		if retries >= maxHubRetries {
 			s.logger.Warn("hub retry limit exceeded", zap.String("device", path), zap.Int("retries", retries))
@@ -1746,33 +2209,20 @@ func (s *VideoService) getOrCreateHub(ctx context.Context, path string, req *age
 					zap.Uint32("existing_fps", h.framerate))
 				return nil, 0, nil, status.Errorf(codes.InvalidArgument, "device already in use with different stream parameters")
 			}
-			if req.GetCodec() == agentpb.VideoCodec_VIDEO_CODEC_RAW {
+			if kind == rawFrames {
 				if refusal := h.rawRefusal(); refusal != nil {
 					s.mu.Unlock()
 					return nil, 0, nil, refusal
 				}
 			}
-			id, ch, err = h.subscribeAsKind(explicitHolder, req.GetCodec() == agentpb.VideoCodec_VIDEO_CODEC_RAW)
+			// subscribeAsKind checks every refusal again under h.mu: the
+			// producer may refuse raw after the check above, and refuses
+			// the other kinds only there.
+			id, ch, err = h.subscribeSized(explicitHolder, kind, preset, size)
 			s.mu.Unlock()
 			if err != nil {
 				if st, _ := status.FromError(err); st.Code() == codes.Unavailable {
 					// subscribe() detected a cancelled hub atomically under h.mu.
-					// Wait for the producer to release the device fd, evict the stale
-					// hub, and retry so we create a fresh one.
-					waitCtx, waitCancel := context.WithTimeout(ctx, hubTeardownTimeout)
-					select {
-					case <-h.done:
-					case <-ctx.Done():
-						waitCancel()
-						return nil, 0, nil, ctx.Err()
-					case <-waitCtx.Done():
-						if ctx.Err() != nil {
-							waitCancel()
-							return nil, 0, nil, ctx.Err()
-						}
-						s.logger.Warn("timed out waiting for hub teardown", zap.String("device", path))
-					}
-					waitCancel()
 					s.mu.Lock()
 					if s.hubs[path] == h {
 						delete(s.hubs, path)
@@ -1784,47 +2234,35 @@ func (s *VideoService) getOrCreateHub(ctx context.Context, path string, req *age
 			}
 			return h, id, ch, nil
 		}
-		// Hub is cancelling. Evict it and wait for the producer to release
-		// the device fd before opening a new one — otherwise VIDIOC_S_FMT
-		// returns EBUSY while the old streaming session is still active.
+		// The hub is ending and its producer may still have the device open.
+		// The join does not wait for that: the producer of the hub made next
+		// does (holdCamera).
 		delete(s.hubs, path)
-		done := h.done
 		s.mu.Unlock()
-		waitCtx, waitCancel := context.WithTimeout(ctx, hubTeardownTimeout)
-		select {
-		case <-done:
-		case <-ctx.Done():
-			waitCancel()
-			return nil, 0, nil, ctx.Err()
-		case <-waitCtx.Done():
-			if ctx.Err() != nil {
-				waitCancel()
-				return nil, 0, nil, ctx.Err()
-			}
-			s.logger.Warn("timed out waiting for hub teardown", zap.String("device", path))
-		}
-		waitCancel()
 	}
 	// s.mu is held here (broke out of loop with no hub in map).
 
 	hctx, cancel := context.WithCancel(s.ctx)
 	h = &deviceHub{
-		subs:      make(map[int]*hubSubscriber),
-		subDrops:  make(map[int]uint64),
-		ctx:       hctx,
-		cancel:    cancel,
-		done:      make(chan struct{}),
-		width:     req.GetWidth(),
-		height:    req.GetHeight(),
-		framerate: req.GetFramerate(),
-		sampleSeq: s.sampleSeqLocked(path),
+		subs:             make(map[int]*hubSubscriber),
+		subDrops:         make(map[int]uint64),
+		ctx:              hctx,
+		cancel:           cancel,
+		done:             make(chan struct{}),
+		width:            start.GetWidth(),
+		height:           start.GetHeight(),
+		framerate:        start.GetFramerate(),
+		startedForShares: start != req,
+		sampleSeq:        s.sampleSeqLocked(seqKey),
+		receipt:          s.receiptClock,
 	}
-	// New hub: the first subscriber is always within the cap.
-	id, ch, _ = h.subscribeAsKind(explicitHolder, req.GetCodec() == agentpb.VideoCodec_VIDEO_CODEC_RAW)
+	// New hub: the first subscriber is always within the cap, and nothing has
+	// been refused yet.
+	id, ch, _ = h.subscribeSized(explicitHolder, kind, preset, size)
 	s.hubs[path] = h
 	s.mu.Unlock()
 
-	s.startProducer(hctx, h, path, req)
+	s.startProducer(hctx, h, path, start)
 	return h, id, ch, nil
 }
 
@@ -1835,15 +2273,19 @@ func (s *VideoService) getOrCreateHub(ctx context.Context, path string, req *age
 // joining the running hub as it is. Callers that care about the difference
 // compare the returned parameters against what they asked for and report it.
 func (s *VideoService) joinHub(ctx context.Context, key string, req *agentpb.StreamVideoRequest) (*deviceHub, int, chan *videoFrame, error) {
-	hub, id, ch, _, _, _, err := s.joinHubReportingParams(ctx, key, req)
+	return s.joinHubKind(ctx, key, req, encodedFrames, noPreset)
+}
+
+func (s *VideoService) joinHubKind(ctx context.Context, key string, req *agentpb.StreamVideoRequest, kind frameKind, preset appconfig.EncodePreset) (*deviceHub, int, chan *videoFrame, error) {
+	hub, id, ch, _, _, _, err := s.joinHubReportingParams(ctx, key, req, kind, preset)
 	return hub, id, ch, err
 }
 
 // joinHubReportingParams is joinHub, additionally reporting the stream
 // parameters the subscription actually runs at.
-func (s *VideoService) joinHubReportingParams(ctx context.Context, key string, req *agentpb.StreamVideoRequest) (*deviceHub, int, chan *videoFrame, uint32, uint32, uint32, error) {
+func (s *VideoService) joinHubReportingParams(ctx context.Context, key string, req *agentpb.StreamVideoRequest, kind frameKind, preset appconfig.EncodePreset) (*deviceHub, int, chan *videoFrame, uint32, uint32, uint32, error) {
 	for attempt := 0; attempt < maxHubRetries; attempt++ {
-		hub, id, ch, err := s.getOrCreateHub(ctx, key, req, hubHolderStreamClient)
+		hub, id, ch, err := s.getOrCreateHubKind(ctx, key, req, hubHolderStreamClient, kind, preset)
 		if err == nil {
 			// Report the hub's ACTUAL parameters, never the request's. A
 			// request that asserts none now joins whatever the camera is
@@ -1857,7 +2299,7 @@ func (s *VideoService) joinHubReportingParams(ctx context.Context, key string, r
 		if status.Code(err) != codes.InvalidArgument {
 			return nil, 0, nil, 0, 0, 0, err
 		}
-		hub, id, ch, w, h, fps, ok, err := s.subscribeExistingHub(key)
+		hub, id, ch, w, h, fps, ok, err := s.subscribeExistingHub(key, kind, preset)
 		if err != nil {
 			return nil, 0, nil, 0, 0, 0, err
 		}
@@ -1876,22 +2318,12 @@ func (s *VideoService) joinHubReportingParams(ctx context.Context, key string, r
 // the wrapped message names the holder and both parameter sets.
 var errCameraHeldExplicitly = errors.New("camera is held at explicitly requested stream parameters")
 
-// errCameraReleaseTimeout is the named refusal for a capture takeover whose
-// outgoing producer did not release the device within hubTeardownTimeout.
-// Starting the replacement anyway is worse than refusing: the old producer
-// still holds the file descriptor, VIDIOC_S_FMT returns EBUSY, and the
-// replacement hub fails to produce anything at all, so every parameter-less
-// subscriber that reattached to it loses the camera as well as the campaign
-// losing its capture. Refusing costs this one campaign source its clip and
-// leaves the running stream untouched.
-var errCameraReleaseTimeout = errors.New("camera did not release in time for a capture takeover")
-
 // isCameraCaptureRefusal reports whether err is one of the named camera
 // refusals a campaign records in its manifest instead of failing the whole
-// episode. Both mean "this one source was not captured, and here is exactly
-// why"; neither means the episode is broken.
+// episode. Each means "this one source was not captured, and here is exactly
+// why"; none means the episode is broken.
 func isCameraCaptureRefusal(err error) bool {
-	return errors.Is(err, errCameraHeldExplicitly) || errors.Is(err, errCameraReleaseTimeout)
+	return errors.Is(err, errCameraHeldExplicitly) || errors.Is(err, errCameraShared)
 }
 
 // joinHubForCapture is the episode-capture join. It implements the parameter
@@ -1908,20 +2340,32 @@ func isCameraCaptureRefusal(err error) bool {
 //   - A capture with explicit parameters that conflict with a hub held at
 //     parameters ANOTHER consumer asserted explicitly is refused with
 //     errCameraHeldExplicitly, never silently downgraded.
-func (s *VideoService) joinHubForCapture(ctx context.Context, key string, req *agentpb.StreamVideoRequest) (hub *deviceHub, id int, ch chan *videoFrame, width, height, framerate uint32, restarted bool, err error) {
+//   - On a camera apps share, explicit parameters other than the shared mode
+//     are refused with errCameraShared, and the shared mode itself joins as a
+//     parameter-less capture (applySharedModeToCapture).
+func (s *VideoService) joinHubForCapture(ctx context.Context, key string, req *agentpb.StreamVideoRequest, kind frameKind, preset appconfig.EncodePreset) (hub *deviceHub, id int, ch chan *videoFrame, width, height, framerate uint32, restarted bool, err error) {
+	req, admitted, err := s.applySharedModeToCapture(key, req)
+	if err != nil {
+		return nil, 0, nil, 0, 0, 0, false, err
+	}
 	if !streamRequestAssertsParams(req) {
-		hub, id, ch, width, height, framerate, err = s.joinHubReportingParams(ctx, key, req)
+		hub, id, ch, width, height, framerate, err = s.joinHubReportingParams(ctx, key, req, kind, preset)
+		if err == nil && admitted != nil && framerate == 0 && ((width == 0 && height == 0) || (width == admitted.Width && height == admitted.Height)) {
+			// A shared camera's defaults are its shared mode, which is what this
+			// capture asked for; reporting 0x0@0 would note a mismatch that is not.
+			width, height, framerate = admitted.Width, admitted.Height, admitted.FPS
+		}
 		return hub, id, ch, width, height, framerate, false, err
 	}
 	for attempt := 0; attempt < maxHubRetries; attempt++ {
-		hub, id, ch, err := s.getOrCreateHub(ctx, key, req, hubHolderEpisodeCapture)
+		hub, id, ch, err := s.getOrCreateHubKind(ctx, key, req, hubHolderEpisodeCapture, kind, preset)
 		if err == nil {
 			return hub, id, ch, req.GetWidth(), req.GetHeight(), req.GetFramerate(), false, nil
 		}
 		if status.Code(err) != codes.InvalidArgument {
 			return nil, 0, nil, 0, 0, 0, false, err
 		}
-		hub, id, ch, retry, err := s.takeOverDefaultedHub(ctx, key, req)
+		hub, id, ch, retry, err := s.takeOverDefaultedHub(key, req, kind, preset)
 		if err != nil {
 			return nil, 0, nil, 0, 0, 0, false, err
 		}
@@ -1952,8 +2396,10 @@ func (s *VideoService) joinHubForCapture(ctx context.Context, key string, req *a
 //
 // The replacement hub is installed in s.hubs BEFORE the old producer is
 // cancelled, so every reattaching subscriber lands on it rather than racing
-// this takeover to create a competing defaulted hub.
-func (s *VideoService) takeOverDefaultedHub(ctx context.Context, key string, req *agentpb.StreamVideoRequest) (h *deviceHub, id int, ch chan *videoFrame, retry bool, err error) {
+// this takeover to create a competing defaulted hub. Its producer captures in
+// its turn, once the old one has released the camera (holdCamera).
+func (s *VideoService) takeOverDefaultedHub(key string, req *agentpb.StreamVideoRequest, kind frameKind, preset appconfig.EncodePreset) (h *deviceHub, id int, ch chan *videoFrame, retry bool, err error) {
+	seqKey := s.sampleSeqKey(key)
 	s.mu.Lock()
 	old, exists := s.hubs[key]
 	if !exists || old.ctx.Err() != nil {
@@ -1985,9 +2431,10 @@ func (s *VideoService) takeOverDefaultedHub(ctx context.Context, key string, req
 		width:     req.GetWidth(),
 		height:    req.GetHeight(),
 		framerate: req.GetFramerate(),
-		sampleSeq: s.sampleSeqLocked(key),
+		sampleSeq: s.sampleSeqLocked(seqKey),
+		receipt:   s.receiptClock,
 	}
-	id, ch, _ = h.subscribeAs(hubHolderEpisodeCapture)
+	id, ch, _ = h.subscribeAsKind(hubHolderEpisodeCapture, kind, preset)
 	s.hubs[key] = h
 	old.mu.Lock()
 	old.restarted = true
@@ -2000,81 +2447,43 @@ func (s *VideoService) takeOverDefaultedHub(ctx context.Context, key string, req
 		zap.Uint32("width", req.GetWidth()), zap.Uint32("height", req.GetHeight()),
 		zap.Uint32("framerate", req.GetFramerate()))
 
-	// abort dismantles the replacement hub when the caller's context ends
-	// before its producer was started. No runProducer exists for it yet, so
-	// the cleanup runProducer would normally perform (evict from the map,
-	// close subscriber channels, close done) must happen here; otherwise a
-	// subscriber that reattached in the interim would wait forever on a
-	// channel nothing will ever close.
-	abort := func() {
-		s.mu.Lock()
-		if s.hubs[key] == h {
-			delete(s.hubs, key)
-		}
-		s.mu.Unlock()
-		cancel()
-		h.mu.Lock()
-		for _, sub := range h.subs {
-			// Guarded exactly as runProducer's teardown is: a raw subscriber
-			// the producer already turned away (rawNotOffered) has had its
-			// channel closed under h.mu, and closing it a second time panics.
-			if !sub.closed {
-				sub.closed = true
-				close(sub.ch)
-			}
-		}
-		h.mu.Unlock()
-		close(h.done)
-	}
-
-	// Wait for the old producer to release the device fd before starting the
-	// replacement, exactly like getOrCreateHub's teardown wait; otherwise
-	// VIDIOC_S_FMT returns EBUSY while the old streaming session is active.
-	waitCtx, waitCancel := context.WithTimeout(ctx, hubTeardownTimeout)
-	select {
-	case <-old.done:
-	case <-ctx.Done():
-		waitCancel()
-		abort()
-		return nil, 0, nil, false, ctx.Err()
-	case <-waitCtx.Done():
-		if ctx.Err() != nil {
-			waitCancel()
-			abort()
-			return nil, 0, nil, false, ctx.Err()
-		}
-		// The old producer still holds the device. Starting the replacement now
-		// would bind nothing (EBUSY on VIDIOC_S_FMT) and take the camera away
-		// from every parameter-less subscriber that reattached to the hub
-		// installed above, so the takeover is abandoned instead: abort() puts
-		// the subscribers back on the "producer stopped" path rather than
-		// leaving them on a hub whose producer will never start, and the
-		// campaign gets a named refusal for its manifest.
-		waitCancel()
-		abort()
-		s.logger.Warn("abandoning capture takeover: camera did not release in time",
-			zap.String("device", key), zap.Duration("waited", hubTeardownTimeout))
-		return nil, 0, nil, false, fmt.Errorf(
-			"%w: %s was still held by the previous producer after %s; refusing to start a replacement that cannot bind the device",
-			errCameraReleaseTimeout, key, hubTeardownTimeout)
-	}
-	waitCancel()
-
 	s.startProducer(hctx, h, key, req)
 	return h, id, ch, false, nil
 }
 
-// sampleSeqLocked returns the sample counter for a device key, creating it on
-// first use. Callers must hold s.mu. Counters are never removed: a device that
-// comes back must not restart identities a consumer has already seen.
-func (s *VideoService) sampleSeqLocked(path string) *atomic.Uint64 {
+// sampleSeqKey is the key of the sample counter of the hub at hubKey. A local
+// video node is keyed by the camera that answers there now (cameraIdentityKey),
+// so the counter goes with the camera to whatever path it comes back at and
+// another camera at this path has its own. Any other source is keyed by its
+// hub key. It reads sysfs, so it is called before s.mu is taken.
+func (s *VideoService) sampleSeqKey(hubKey string) string {
+	base, local := strings.CutPrefix(hubKey, "/dev/")
+	if _, node := videoNodeNumber(base); !local || !node {
+		return hubKey
+	}
+	return s.cameraIdentityKey(hubKey)
+}
+
+// sampleSeqFor is the sample counter of what answers at hubKey now.
+func (s *VideoService) sampleSeqFor(hubKey string) *atomic.Uint64 {
+	key := s.sampleSeqKey(hubKey)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sampleSeqLocked(key)
+}
+
+// sampleSeqLocked returns the sample counter for a key (sampleSeqKey), creating
+// it on first use. Callers must hold s.mu. Counters are never removed: a
+// device that comes back must not restart identities a consumer has already
+// seen.
+func (s *VideoService) sampleSeqLocked(key string) *atomic.Uint64 {
 	if s.sampleSeqs == nil {
 		s.sampleSeqs = make(map[string]*atomic.Uint64)
 	}
-	seq := s.sampleSeqs[path]
+	seq := s.sampleSeqs[key]
 	if seq == nil {
 		seq = new(atomic.Uint64)
-		s.sampleSeqs[path] = seq
+		s.sampleSeqs[key] = seq
 	}
 	return seq
 }
@@ -2085,14 +2494,14 @@ func (s *VideoService) sampleSeqLocked(path string) *atomic.Uint64 {
 // in which case the caller should create one via getOrCreateHub. Episode
 // capture uses this to coexist with a live viewer instead of failing the
 // episode when the viewer's stream parameters differ from the campaign's caps.
-func (s *VideoService) subscribeExistingHub(path string) (h *deviceHub, id int, ch chan *videoFrame, width, height, framerate uint32, ok bool, err error) {
+func (s *VideoService) subscribeExistingHub(path string, kind frameKind, preset appconfig.EncodePreset) (h *deviceHub, id int, ch chan *videoFrame, width, height, framerate uint32, ok bool, err error) {
 	s.mu.Lock()
 	h, exists := s.hubs[path]
 	if !exists || h.ctx.Err() != nil {
 		s.mu.Unlock()
 		return nil, 0, nil, 0, 0, 0, false, nil
 	}
-	id, ch, err = h.subscribe()
+	id, ch, err = h.subscribeAsKind("", kind, preset)
 	s.mu.Unlock()
 	if err != nil {
 		if st, _ := status.FromError(err); st.Code() == codes.Unavailable {
@@ -2104,32 +2513,13 @@ func (s *VideoService) subscribeExistingHub(path string) (h *deviceHub, id int, 
 	return h, id, ch, h.width, h.height, h.framerate, true, nil
 }
 
-// runProducer drives the capture loop for a single device hub.
-// It tries native V4L2 H.264 first, falling back to GStreamer when unsupported.
-// When the hub loses its last subscriber the context is cancelled and this goroutine exits.
+// runProducer feeds one hub from its camera until the hub ends or the capture
+// fails, then takes the hub out of the map and ends its subscribers' streams.
+// The hub ends, and its context with it, when its last subscriber leaves.
 func (s *VideoService) runProducer(ctx context.Context, h *deviceHub, path string, req *agentpb.StreamVideoRequest) {
 	defer s.wg.Done()
-	broadcast := func(payload []byte, stamp frameTimestamp, codec agentpb.VideoCodec) bool {
-		return h.produce(&videoFrame{data: payload, tsNs: stamp.wallNs, codec: codec, nativeNs: stamp.nativeNs, nativeClock: stamp.nativeClock, nativeFlags: stamp.nativeFlags, sequence: stamp.sequence, sequenceValid: stamp.sequenceValid, auAligned: stamp.auAligned})
-	}
 
-	// The hub key carries the source kind: network cameras key on "ip:<id>" and
-	// have no device node to classify.
-	var err error
-	if strings.HasPrefix(path, ipHubKeyPrefix) {
-		// The camera sends H.264 and the producer depayloads it without ever
-		// holding a decoded frame, so there is nothing raw to offer.
-		h.rawNotOffered(fixedReason("network cameras deliver encoded video only"))
-		err = s.runIPProducer(ctx, broadcast, path, req)
-	} else if s.sensorFrames != nil && isSensorLinkCameraPath(path) {
-		err = s.streamSensorLinkCamera(ctx, broadcast, path, req, h)
-		if errors.Is(err, errSensorFeedNotJPEG) {
-			s.logger.Info("SensorLink camera sends H.264, reading its node", zap.String("device", path))
-			err = s.captureNode(ctx, broadcast, path, req, h)
-		}
-	} else {
-		err = s.captureNode(ctx, broadcast, path, req, h)
-	}
+	err := s.captureSource(ctx, h, path, req)
 	if err != nil && ctx.Err() == nil {
 		s.logger.Error("video producer exited with error", zap.String("device", path), zap.Error(err))
 	}
@@ -2158,9 +2548,151 @@ func (s *VideoService) runProducer(ctx context.Context, h *deviceHub, path strin
 	}
 	h.mu.Unlock()
 
-	// Signal that the device fd is fully released. getOrCreateHub waits on
-	// this before opening a new producer to avoid EBUSY on reconnect.
 	close(h.done)
+}
+
+// captureSource captures the camera a hub key names, in its turn (holdCamera),
+// until ctx ends or the capture fails: a network camera's stream, or a local
+// camera, by the native sources in order (nativeCaptureSources) and by
+// GStreamer when none delivers. The device is
+// released when it returns. A hub that ends before its turn captures nothing.
+func (s *VideoService) captureSource(ctx context.Context, h *deviceHub, path string, req *agentpb.StreamVideoRequest) error {
+	release, held := s.holdCamera(ctx, path, &h.cameraWait)
+	if !held {
+		return nil
+	}
+	defer release()
+	// The hub was made before the wait, when path may have named no camera or
+	// another one.
+	h.sampleSeq = s.sampleSeqFor(path)
+
+	broadcast := h.produceCaptured
+	// The hub key carries the source kind: network cameras key on "ip:<id>" and
+	// have no device node to classify.
+	if strings.HasPrefix(path, ipHubKeyPrefix) {
+		// The camera sends H.264 and the producer depayloads it without ever
+		// holding a decoded frame, so there is nothing raw to offer.
+		h.rawNotOffered(fixedReason("network cameras deliver encoded video only"))
+		h.nativeNotOffered(fixedReason("network cameras are read as an RTSP byte stream, not as whole frames"))
+		return s.runIPProducer(ctx, broadcast, path, req)
+	}
+	if strings.HasPrefix(path, producedHubKeyPrefix) {
+		return s.captureProducedSource(ctx, h, path)
+	}
+	return s.captureNode(ctx, broadcast, path, req, h)
+}
+
+// cameraReleaseWarnEvery is how often a capture that waits for the camera's
+// previous capture to release it says so in the log.
+const cameraReleaseWarnEvery = 10 * time.Second
+
+// holdCamera makes a hub key's captures take turns. A capture keeps its device
+// open until it has returned, which can be long after its hub ended, and one
+// started before then is refused the device as busy: the agent would take its
+// own earlier capture for another client. It returns once every earlier
+// capture has released the device, with no limit on the wait, which it records
+// in wait. held is false when ctx ended first.
+func (s *VideoService) holdCamera(ctx context.Context, key string, wait *cameraWait) (release func(), held bool) {
+	s.mu.Lock()
+	if s.cameraHolds == nil {
+		s.cameraHolds = make(map[string]chan struct{})
+	}
+	hold := s.cameraHolds[key]
+	if hold == nil {
+		hold = make(chan struct{}, 1)
+		s.cameraHolds[key] = hold
+	}
+	s.mu.Unlock()
+
+	select {
+	case hold <- struct{}{}:
+	default:
+		waiting := wait.begin()
+		stillHeld := time.NewTicker(cameraReleaseWarnEvery)
+		defer stillHeld.Stop()
+		for taken := false; !taken; {
+			select {
+			case hold <- struct{}{}:
+				taken = true
+			case <-ctx.Done():
+				wait.giveUp()
+				return nil, false
+			case <-stillHeld.C:
+				s.logger.Warn("previous capture has not released the camera; the next capture starts when it does",
+					zap.String("device", key), zap.Duration("waited", time.Since(waiting)))
+			}
+		}
+		// The turn and the hub's end can come together, and a hub that has
+		// ended did not get the camera.
+		if ctx.Err() != nil {
+			wait.giveUp()
+			<-hold
+			return nil, false
+		}
+		s.logger.Info("previous capture released the camera",
+			zap.String("device", key), zap.Duration("waited", wait.cameraTaken()))
+	}
+	if ctx.Err() != nil {
+		<-hold
+		return nil, false
+	}
+	return func() { <-hold }, true
+}
+
+// How long after a use of its own the agent takes a busy camera to be busy by
+// that use, and how often a capture start asks again meanwhile.
+const (
+	// A capture has closed the camera by the time it returns; the kernel's
+	// release of it is given a moment.
+	ownCaptureRelease = time.Second
+	// PipeWire keeps the camera it opened for the agent's client (the format
+	// probe nodeServesJPEG, or the capture of a held camera) after that client
+	// has left, until the session manager suspends the idle node: 5 s by
+	// WirePlumber's default. A capture start in that time is refused as busy,
+	// and one that took PipeWire for another client would capture through it
+	// again and keep it there for as long as captures follow each other.
+	pipeWireRelease       = 6 * time.Second
+	ownCameraReleaseEvery = 500 * time.Millisecond
+)
+
+// noteOwnCameraUse records that a use of the camera at path by the agent, or
+// by PipeWire for the agent, has just ended, and that the camera can be busy
+// by it for within from now.
+func (s *VideoService) noteOwnCameraUse(path string, within time.Duration) {
+	until := time.Now().Add(within)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ownCameraRelease == nil {
+		s.ownCameraRelease = make(map[string]time.Time)
+	}
+	if until.After(s.ownCameraRelease[path]) {
+		s.ownCameraRelease[path] = until
+	}
+}
+
+// awaitOwnCameraRelease is asked by a capture start that found the camera
+// busy. It reports whether the agent's own last use of the camera can still be
+// what has it, after a pause, so the start is made again; false says the
+// holder is another client, or that ctx ended. first is the start's first
+// refusal, which is the one logged.
+func (s *VideoService) awaitOwnCameraRelease(ctx context.Context, path string, first bool) bool {
+	s.mu.Lock()
+	until := s.ownCameraRelease[path]
+	s.mu.Unlock()
+	left := time.Until(until)
+	if left <= 0 {
+		return false
+	}
+	if first {
+		s.logger.Info("camera busy after the agent's own use of it; starting the capture again until it is released",
+			zap.String("device", path), zap.Duration("at_most", left))
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(min(left, ownCameraReleaseEvery)):
+		return true
+	}
 }
 
 // captureNode captures a camera by opening its /dev/video node.
@@ -2182,9 +2714,65 @@ func (s *VideoService) captureNode(ctx context.Context, broadcast func([]byte, f
 		// The ISP pipeline (libcamerasrc / Argus) produces processed video for
 		// the encoder; the sensor's own frames never reach the agent as bytes.
 		h.rawNotOffered(fixedReason("CSI cameras are captured through the ISP pipeline; raw frames are not offered"))
+		h.nativeNotOffered(fixedReason(csiNativeWhy))
 		return s.streamGStreamer(ctx, broadcast, path, req, transport, libcameraID, pipeWireSource{}, noRawSink{})
 	}
 	return s.captureLocalCamera(ctx, broadcast, path, req, transport, libcameraID, h)
+}
+
+// hubSink is everything a hub offers the producer that feeds it.
+type hubSink interface {
+	rawSink
+	pixelSink
+	nativeSink
+	encodeDemand
+}
+
+var _ hubSink = (*deviceHub)(nil)
+
+type derivingHub interface {
+	hubSink
+	broadcastDerivedFrom(source, derived *videoFrame) (keepProducing bool, err error)
+	feedDerivedLayer(layer *derivedLayer) (detach func())
+}
+
+var _ derivingHub = (*deviceHub)(nil)
+
+// tapDeliveries passes everything through to the hub and records when the tap
+// has handed a frame to subscribers. A pipeline without the encoder delivers
+// only through the tap, so without this a camera that failed mid-stream under
+// pixel subscribers would look as if it had never started, and another source
+// would take over under them.
+type tapDeliveries struct {
+	hubSink
+	delivered *atomic.Bool
+	// whyNotNative, when set, is the reason the caller turned to a pipeline
+	// instead of a native capture. It replaces the pipeline's own, which can
+	// only say what the pipeline does.
+	whyNotNative func() string
+}
+
+func (t tapDeliveries) nativeNotOffered(reason func() string) {
+	if t.whyNotNative != nil {
+		reason = t.whyNotNative
+	}
+	t.hubSink.nativeNotOffered(reason)
+}
+
+// pixelsFromHeldCamera passes the held-camera mark on to the hub; the embedded
+// interface does not carry it.
+func (t tapDeliveries) pixelsFromHeldCamera() {
+	if h, ok := t.hubSink.(heldCameraSink); ok {
+		h.pixelsFromHeldCamera()
+	}
+}
+
+func (t tapDeliveries) publishRaw(data []byte, tsNs uint64, format *agentpb.RawFormat) bool {
+	ok := t.hubSink.publishRaw(data, tsNs, format)
+	if ok {
+		t.delivered.Store(true)
+	}
+	return ok
 }
 
 // captureLocalCamera reads a USB/unknown camera, preferring the cheapest source: raw V4L2
@@ -2196,30 +2784,59 @@ func (s *VideoService) captureLocalCamera(ctx context.Context, broadcast func([]
 	}
 	// A second source may only take over before a frame has reached subscribers: restarting
 	// mid-stream splices a new resolution and SPS into what downstream reads as one timeline.
-	// Plain bool, not atomic: send runs on this producer goroutine's capture loop, and every
-	// read below happens after that loop has returned.
-	var delivered bool
-	// The native path hands us the camera's own H.264 and never sees a decoded
-	// frame, so it is the one local source with no raw frames to offer. Its first
-	// delivered frame is the proof it is the path in use, and the moment a raw
-	// subscriber can be told rather than left waiting.
-	nativePhase := true
-	send := func(data []byte, stamp frameTimestamp, codec agentpb.VideoCodec) bool {
-		ok := broadcast(data, stamp, codec)
-		if ok && nativePhase && !delivered {
-			sink.rawNotOffered(fixedReason("camera streams H.264 natively; raw frames are not offered"))
+	// Frames the tap hands to subscribers count too (tapDeliveries): a pipeline without the
+	// encoder delivers nothing else. Atomic, because the tap's pump runs on a goroutine of
+	// its own.
+	var delivered atomic.Bool
+	cam := localCamera{path: path, req: req, sink: sink}
+	cam.hub, _ = sink.(derivingHub)
+	gstSink := func(string) rawSink { return sink }
+	if hub, ok := sink.(hubSink); ok {
+		sink = tapDeliveries{hubSink: hub, delivered: &delivered}
+		cam.sink = sink
+		gstSink = func(whyNotNative string) rawSink {
+			return tapDeliveries{hubSink: hub, delivered: &delivered, whyNotNative: fixedReason(whyNotNative)}
 		}
-		delivered = delivered || ok
-		return ok
 	}
+	// A native capture hands on the camera's own frames and never sees a decoded
+	// one. Its first delivered frame is the proof it is the path in use, and the
+	// moment its raw, pixel and native subscribers can be told rather than left
+	// waiting.
+	cam.sendDeciding = func(decideOnFirstNativeFrame func()) func([]byte, frameTimestamp, agentpb.VideoCodec) bool {
+		return func(data []byte, stamp frameTimestamp, codec agentpb.VideoCodec) bool {
+			ok := broadcast(data, stamp, codec)
+			if ok && decideOnFirstNativeFrame != nil && !delivered.Load() {
+				decideOnFirstNativeFrame()
+				if native, isNative := sink.(nativeSink); isNative {
+					native.nativeOffered()
+				}
+			}
+			if ok {
+				delivered.Store(true)
+			}
+			return ok
+		}
+	}
+	send := cam.sendDeciding(nil)
 
-	err := s.streamV4L2Native(ctx, send, path, req)
-	nativePhase = false
-	if _, ok := err.(nativeH264NotSupported); ok {
-		s.logger.Info("native H.264 not supported, falling back to GStreamer", zap.String("device", path))
-		err = s.streamGStreamer(ctx, send, path, req, transport, libcameraID, pipeWireSource{}, sink)
+	capture := func() error {
+		whyNotNative, err := s.captureNatively(ctx, cam)
+		if whyNotNative != "" {
+			s.logger.Info("no native capture, falling back to GStreamer", zap.String("device", path), zap.String("reason", whyNotNative))
+			err = s.streamGStreamer(ctx, send, path, req, transport, libcameraID, pipeWireSource{}, gstSink(whyNotNative))
+		}
+		return err
 	}
-	if !isCameraInUse(err) || delivered || ctx.Err() != nil {
+	err := capture()
+	// Busy just after the agent's own use of the camera is not yet another
+	// client: the capture starts again until that use has had its time to end.
+	for refused := 0; isCameraInUse(err) && !delivered.Load() && s.awaitOwnCameraRelease(ctx, path, refused == 0); refused++ {
+		err = capture()
+	}
+	if !isCameraInUse(err) {
+		s.noteOwnCameraUse(path, ownCaptureRelease)
+	}
+	if !isCameraInUse(err) || delivered.Load() || ctx.Err() != nil {
 		return err
 	}
 
@@ -2239,12 +2856,18 @@ func (s *VideoService) captureLocalCamera(ctx context.Context, broadcast func([]
 	}
 	s.logger.Info("camera held by another client, capturing through PipeWire",
 		zap.String("device", path), zap.Uint64("node_serial", serial))
+	// That start has no tap, and its pixel refusal is because of the holder:
+	// a share pump then says the camera is held, not that PipeWire is in use.
+	if held, ok := sink.(heldCameraSink); ok {
+		held.pixelsFromHeldCamera()
+	}
 
 	// Contention stays the answer when sharing fails outright: it is the cause an operator
 	// can act on, and a graph error names a pipeline they did not ask for. Once the shared
 	// stream has shipped frames the camera is demonstrably readable, so its own error wins.
 	pwErr := s.streamGStreamer(ctx, send, path, req, transport, libcameraID, pipeWireSource{serial: serial}, sink)
-	if pwErr == nil || ctx.Err() != nil || isCameraInUse(pwErr) || delivered {
+	s.noteOwnCameraUse(path, pipeWireRelease)
+	if pwErr == nil || ctx.Err() != nil || isCameraInUse(pwErr) || delivered.Load() {
 		return pwErr
 	}
 	s.logger.Warn("PipeWire capture failed for a held camera",
@@ -2464,6 +3087,9 @@ func (s *VideoService) streamDeviceID(req *agentpb.StreamVideoRequest) (uint32, 
 		}
 		return matched, nil
 	}
+	if devID, ok := s.usbThermalDeviceID(stableID); ok {
+		return devID, nil
+	}
 	if s.readStableNames == nil {
 		return 0, status.Errorf(codes.Unimplemented,
 			"stable_id is not supported on this agent")
@@ -2471,6 +3097,13 @@ func (s *VideoService) streamDeviceID(req *agentpb.StreamVideoRequest) (uint32, 
 	names := s.readStableNames()
 	devID, ok := resolveStableID(names, stableID)
 	if !ok {
+		// Not the same failure as an absent camera, and not the same fix: the
+		// name is one two connected cameras share, so resolving it to whichever
+		// holds udev's link today would be the silent wrong-camera failure
+		// again, one reboot later.
+		if err := sharedByIDRefusal(names, stableID); err != nil {
+			return 0, err
+		}
 		return 0, status.Errorf(codes.NotFound,
 			"no camera with stable id %q; ListVideoDevices reports %v",
 			stableID, knownStableIDs(names))
@@ -2550,12 +3183,15 @@ func (s *VideoService) StreamVideo(req *agentpb.StreamVideoRequest, stream grpc.
 	// is unavoidable in the current architecture; O_NOFOLLOW + major-number
 	// enforcement together bound it to physical device substitution by a
 	// privileged local process, which is outside the threat model for this agent.
-	var stat unix.Stat_t
-	if err := unix.Lstat(path, &stat); err != nil {
-		return status.Errorf(codes.NotFound, "video device not found")
-	}
-	if stat.Mode&unix.S_IFMT != unix.S_IFCHR || unix.Major(uint64(stat.Rdev)) != v4l2MajorDevice {
-		return status.Errorf(codes.InvalidArgument, "path is not a V4L2 video device")
+	// A camera whose capture source says it has no node is not asked for one.
+	if s.whyNodeless(path) == "" {
+		var stat unix.Stat_t
+		if err := unix.Lstat(path, &stat); err != nil {
+			return status.Errorf(codes.NotFound, "video device not found")
+		}
+		if stat.Mode&unix.S_IFMT != unix.S_IFCHR || unix.Major(uint64(stat.Rdev)) != v4l2MajorDevice {
+			return status.Errorf(codes.InvalidArgument, "path is not a V4L2 video device")
+		}
 	}
 	// hasVideoCapture is intentionally not called here: it would open the device
 	// a second time before streamV4L2Native opens it, adding an extra TOCTOU
@@ -2563,6 +3199,12 @@ func (s *VideoService) StreamVideo(req *agentpb.StreamVideoRequest, stream grpc.
 	// use for streaming, so capability verification and streaming happen atomically
 	// on a single fd rather than across separate opens.
 
+	if src.kind == sourceV4L2 {
+		// A camera apps share runs only at its shared mode (camera_share_mode.go).
+		if req, err = s.applySharedMode(path, req); err != nil {
+			return err
+		}
+	}
 	h, id, ch, err := s.getOrCreateHub(ctx, path, req, hubHolderStreamClient)
 	if err != nil {
 		return err
@@ -2581,8 +3223,9 @@ func (s *VideoService) pumpFrames(stream grpc.ServerStreamingServer[agentpb.Vide
 	adapt := len(adaptive) > 0 && adaptive[0]
 	// A VP8 viewer that joined after the stream began waits for a join point,
 	// where it is sent the WebM initialization and a Cluster opening on a key
-	// frame: nothing before that could be demuxed or decoded.
-	joined := false
+	// frame: nothing before that could be demuxed or decoded. One the hub
+	// dropped frames for waits for the next join point in the same way.
+	var vp8 webmViewer
 	for {
 		select {
 		case <-ctx.Done():
@@ -2599,15 +3242,22 @@ func (s *VideoService) pumpFrames(stream grpc.ServerStreamingServer[agentpb.Vide
 				if err := h.terminalErr(); err != nil {
 					return err
 				}
-				// A capture takeover ends this stream rather than splicing new
+				// A takeover ends this stream rather than splicing new
 				// sequence parameter sets into it mid-timeline; the client
 				// reconnects and joins the restarted producer as a new stream.
 				if h.wasRestarted() {
+					cause := "episode capture restarted the camera producer at the campaign's requested parameters"
+					if h.wasRestartedForShare() {
+						cause = shareRestartCause
+					}
+					if because := h.restartCause(); because != "" {
+						cause = because
+					}
 					// Machine-readable so a client can tell this apart from
 					// every other Unavailable and rejoin by itself; the CLI's
 					// `camera view` does exactly that.
 					return streamreason.New(codes.Unavailable,
-						"video stream ended: episode capture restarted the camera producer at the campaign's requested parameters; reconnect to join the new stream",
+						"video stream ended: "+cause+"; reconnect to join the new stream",
 						streamreason.CameraProducerRestarted, nil)
 				}
 				// If the hub context was cancelled (e.g. service shutdown), propagate that.
@@ -2628,13 +3278,14 @@ func (s *VideoService) pumpFrames(stream grpc.ServerStreamingServer[agentpb.Vide
 					continue
 				}
 			}
+			if !codecIsOnTheWire(frame.codec) {
+				continue
+			}
 			data := frame.data
-			if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_VP8 && !joined {
-				if frame.webmJoin == nil {
+			if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_VP8 {
+				if data = vp8.next(frame); len(data) == 0 {
 					continue
 				}
-				joined = true
-				data = frame.webmJoin.join(frame.data)
 			}
 			started := time.Now()
 			// frame.data is an immutable, per-frame allocation produced by the
@@ -2773,10 +3424,14 @@ type v4l2CaptureConfig struct {
 	tuneKeyframes bool
 	framerate     uint32
 	// setFrameInterval asks the driver for framerate via VIDIOC_S_PARM.
-	// Best-effort, raw formats only: H.264 keeps its historical behaviour
-	// (interval untouched), but a RealSense depth node left at its default
-	// interval runs Z16 at ~90 fps and triples the USB bandwidth asked of it.
+	// Best-effort: H.264 keeps its historical behaviour (interval untouched),
+	// but a RealSense depth node left at its default interval runs Z16 at
+	// ~90 fps and triples the USB bandwidth asked of it.
 	setFrameInterval bool
+	// stallLimit ends a capture that has received no frame for this long, with
+	// the error a GStreamer capture gives for a camera that went quiet. Zero
+	// waits for the camera indefinitely, as native H.264 capture always has.
+	stallLimit time.Duration
 	// formatUnsupported wraps the three "device cannot produce this format"
 	// exits (S_FMT EINVAL, a silently switched format, DQBUF dying before the
 	// first frame), so the H.264 caller keeps its typed software-encoder
@@ -2809,13 +3464,13 @@ func (s *VideoService) setV4L2FrameInterval(fd int, path string, fps uint32) {
 	}
 }
 
-func (s *VideoService) streamV4L2Native(ctx context.Context, broadcast func([]byte, frameTimestamp, agentpb.VideoCodec) bool, path string, req *agentpb.StreamVideoRequest) error {
-	return s.captureV4L2Native(ctx, s.nativeH264Emit(path, broadcast), path, v4l2CaptureConfig{
+func (s *VideoService) streamV4L2Native(ctx context.Context, broadcast func([]byte, frameTimestamp, agentpb.VideoCodec) bool, path string, width, height, framerate uint32) error {
+	return s.v4l2Capture(ctx, s.nativeH264Emit(path, broadcast), path, v4l2CaptureConfig{
 		pixelFormat:   v4l2PixFmtH264,
-		width:         req.GetWidth(),
-		height:        req.GetHeight(),
+		width:         width,
+		height:        height,
 		tuneKeyframes: true,
-		framerate:     req.GetFramerate(),
+		framerate:     framerate,
 		formatUnsupported: func(msg string) error {
 			return nativeH264NotSupported{msg: msg}
 		},
@@ -2846,6 +3501,28 @@ func fourccName(pixfmt uint32) string {
 	return string([]byte{byte(pixfmt), byte(pixfmt >> 8), byte(pixfmt >> 16), byte(pixfmt >> 24)})
 }
 
+type captureStall struct {
+	limit     time.Duration
+	lastFrame time.Time
+	sawFrame  bool
+}
+
+func (c *captureStall) frame(now time.Time) { c.lastFrame, c.sawFrame = now, true }
+
+func (c *captureStall) expired(now time.Time) error {
+	if c.limit <= 0 || now.Sub(c.lastFrame) <= c.limit {
+		return nil
+	}
+	return gstTimeoutError(c.sawFrame, c.limit, c.limit)
+}
+
+func (s *VideoService) v4l2Capture(ctx context.Context, emit func([]byte, frameTimestamp) bool, path string, cfg v4l2CaptureConfig) error {
+	if s.captureV4L2 != nil {
+		return s.captureV4L2(ctx, emit, path, cfg)
+	}
+	return s.captureV4L2Native(ctx, emit, path, cfg)
+}
+
 // captureV4L2Native owns one V4L2 capture from open to close: S_FMT, two mmap
 // buffers, STREAMON and the dequeue loop, emitting each frame until emit
 // returns false or the context ends. Extracted from the H.264-only
@@ -2864,23 +3541,11 @@ func (s *VideoService) captureV4L2Native(ctx context.Context, emit func([]byte, 
 	// Configure the capture format.
 	var vfmt v4l2Format
 	vfmt.Type = v4l2BufTypeVideoCapture
-	vfmt.Width = cfg.width
-	vfmt.Height = cfg.height
-	// "No preference" must not become "smallest mode the driver has" — see
-	// bestDefaultFrameSize. Only fills in what the caller left unset, so an
-	// explicit request is still honoured verbatim.
-	if vfmt.Width == 0 || vfmt.Height == 0 {
-		if w, h := bestDefaultFrameSize(fd, cfg.pixelFormat); w > 0 && h > 0 {
-			if vfmt.Width == 0 {
-				vfmt.Width = w
-			}
-			if vfmt.Height == 0 {
-				vfmt.Height = h
-			}
-			s.logger.Info("selected default capture size",
-				zap.String("device", path), zap.Uint32("width", vfmt.Width),
-				zap.Uint32("height", vfmt.Height))
-		}
+	vfmt.Width, vfmt.Height = defaultedCaptureSize(fd, cfg.pixelFormat, cfg.width, cfg.height)
+	if vfmt.Width != cfg.width || vfmt.Height != cfg.height {
+		s.logger.Info("selected default capture size",
+			zap.String("device", path), zap.Uint32("width", vfmt.Width),
+			zap.Uint32("height", vfmt.Height))
 	}
 	vfmt.PixelFormat = cfg.pixelFormat
 	vfmt.Field = v4l2FieldNone
@@ -2976,11 +3641,15 @@ func (s *VideoService) captureV4L2Native(ctx context.Context, emit func([]byte, 
 	}
 	pollFds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 	var framesSent int
+	stall := captureStall{limit: cfg.stallLimit, lastFrame: time.Now()}
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		default:
+		}
+		if err := stall.expired(time.Now()); err != nil {
+			return err
 		}
 
 		// Poll with a short timeout so context cancellation is noticed quickly.
@@ -3053,6 +3722,7 @@ func (s *VideoService) captureV4L2Native(ctx context.Context, emit func([]byte, 
 				return nil
 			}
 			framesSent++
+			stall.frame(time.Now())
 		}
 
 		// Re-queue the buffer.
@@ -3232,7 +3902,25 @@ func (s *VideoService) streamGStreamer(ctx context.Context, broadcast func([]byt
 	}
 	s.logger.Info("GStreamer encoder selected", zap.String("encoder", enc.element), zap.String("codec", enc.codec.String()))
 
-	var plan gstPipelinePlan
+	// run starts one planned pipeline. Each launch gets its own command, bound to
+	// that launch's ctx, so cancelling a launch kills only its process.
+	run := func(ctx context.Context, plan gstPipelinePlan) error {
+		args := plan.args
+		var cmd *exec.Cmd
+		if pw.serial != 0 {
+			// The agent runs as root outside any session, so a PipeWire client it
+			// spawns must be pointed at the wendy session. Without it the client
+			// reaches the system-wide daemon, whose graph is empty.
+			var envErr error
+			if cmd, envErr = audio.Command(ctx, args[0], args[1:]...); envErr != nil {
+				return status.Errorf(codes.Unavailable, "PipeWire session unavailable: %v", envErr)
+			}
+		} else {
+			cmd = exec.CommandContext(ctx, args[0], args[1:]...)
+		}
+		return s.runCameraPipeline(ctx, broadcast, path, enc, plan, cmd, sink, nil)
+	}
+
 	if useArgusSource(transport, s.hostIsJetson(), available) {
 		// Argus indexes sensors by sensor-id; /dev/videoN maps to sensor-id N for
 		// the common single-CSI-camera case. The device id was already range-checked
@@ -3242,28 +3930,57 @@ func (s *VideoService) streamGStreamer(ctx context.Context, broadcast func([]byt
 		sensorID := int(req.GetDeviceId())
 		s.logger.Info("CSI camera on Jetson — capturing via nvarguscamerasrc (Argus)",
 			zap.Int("sensor_id", sensorID), zap.String("encoder", enc.element))
+		var plan gstPipelinePlan
 		plan.args = buildArgusGStreamerArgs(gstPath, req, sensorID, enc.element, enc.hasH264Parse, available)
 		plan.rawWhy = "CSI cameras on Jetson are captured through Argus; raw frames are not offered"
-	} else {
-		plan, err = planGStreamerPipeline(gstPath, path, req, enc.element, enc.hasH264Parse, transport, libcameraID, pw, available)
+		// Argus has no tap, so it always encodes: one launch, as before.
+		return run(ctx, plan)
+	}
+
+	// The element set and the encoder stay as chosen above; only the shape is
+	// planned again for each launch. A sink that is not a hub has no demand to
+	// read, and gets one launch with the encoder.
+	demand, _ := sink.(encodeDemand)
+	// started counts the pipelines this call has run. Launches happen one after
+	// another (runShapedPipelines waits for each to return), so it needs no lock.
+	started := 0
+	return runShapedPipelines(ctx, demand, s.encoderGrace(), enc.element, func(ctx context.Context, shape pipelineShape) error {
+		plan, err := planGStreamerPipelineShaped(shape, gstPath, path, req, enc.element, enc.hasH264Parse, transport, libcameraID, pw, available)
+		if errors.Is(err, errNoTapOnlyPipeline) {
+			return err // unwrapped: runShapedPipelines relaunches with the encoder
+		}
 		if err != nil {
 			return status.Errorf(codes.Internal, "failed to build GStreamer pipeline: %v", err)
 		}
-	}
-	args := plan.args
-	var cmd *exec.Cmd
-	if pw.serial != 0 {
-		// The agent runs as root outside any session, so a PipeWire client it
-		// spawns must be pointed at the wendy session. Without it the client
-		// reaches the system-wide daemon, whose graph is empty.
-		var envErr error
-		if cmd, envErr = audio.Command(ctx, args[0], args[1:]...); envErr != nil {
-			return status.Errorf(codes.Unavailable, "PipeWire session unavailable: %v", envErr)
+		relaunch := started > 0
+		started++
+		if relaunch {
+			// The previous pipeline closed the camera and this one opens it again,
+			// as a reconnect does: a driver that resets its controls on reopen
+			// would lose the operator's exposure and gain whenever a viewer
+			// arrives or the grace ends. The first launch has them from
+			// captureNode.
+			s.applyStoredCameraControls(path)
 		}
-	} else {
-		cmd = exec.CommandContext(ctx, args[0], args[1:]...)
+		s.logger.Info("starting camera pipeline", zap.String("device", path), zap.Bool("encodes", shape.encode), zap.Stringer("preset", shape.preset))
+		err = run(ctx, plan)
+		if relaunch && isCameraInUse(err) {
+			// The camera was free between the two pipelines, for about a second,
+			// and another process opened it then.
+			s.logger.Warn("camera pipeline could not restart: another process opened the camera while it was released",
+				zap.String("device", path), zap.Bool("encodes", shape.encode), zap.Error(err))
+		}
+		return err
+	})
+}
+
+// encoderGrace is how long a pipeline keeps its encoder with no encoded
+// subscriber. Zero, as in a service built as a struct literal, means the default.
+func (s *VideoService) encoderGrace() time.Duration {
+	if s.encoderIdleGrace > 0 {
+		return s.encoderIdleGrace
 	}
-	return s.runCameraPipeline(ctx, broadcast, path, enc, plan, cmd, sink, nil)
+	return defaultEncoderIdleGrace
 }
 
 // runCameraPipeline owns both subprocess pipes and an optional app-provided
@@ -3276,6 +3993,7 @@ func (s *VideoService) runCameraPipeline(ctx context.Context, broadcast func([]b
 	if cmd == nil {
 		cmd = exec.CommandContext(ctx, plan.args[0], plan.args[1:]...)
 	}
+	oomscore.ResetChild(cmd)
 	if input != nil {
 		cmd.Stdin = input
 		defer input.Close() // also close if Start fails
@@ -3294,8 +4012,11 @@ func (s *VideoService) runCameraPipeline(ctx context.Context, broadcast func([]b
 	// first ExtraFiles slot). It is created before Start so the child inherits it,
 	// and the parent's write end is closed right after, so EOF reaches the reader
 	// when the child exits.
+	// An MJPEG pipeline tees decoded frames there too (plan.pixels), so the pipe
+	// must exist and be drained even though raw subscribers are refused.
+	tapFmt := tapFormat(plan)
 	var rawR, rawW *os.File
-	if plan.raw != nil {
+	if tapFmt != nil {
 		rawR, rawW, err = os.Pipe()
 		if err != nil {
 			return status.Errorf(codes.Internal, "failed to create raw frame pipe: %v", err)
@@ -3309,14 +4030,32 @@ func (s *VideoService) runCameraPipeline(ctx context.Context, broadcast func([]b
 		}
 		return status.Errorf(codes.Internal, "failed to start GStreamer: %v", err)
 	}
-	if plan.raw != nil {
+	if tapFmt != nil {
 		rawW.Close() //nolint:errcheck
+	}
+	// This start's pixel offer goes immediately before the raw decision, which
+	// consumes it (video_hub_demand.go): a start that never offered pixels is read
+	// as having no tap, and its pixel subscribers are turned away.
+	if ps, ok := sink.(pixelSink); ok && plan.pixels != nil {
+		ps.pixelsOffered(plan.pixels)
+	}
+	if plan.raw != nil {
 		sink.rawOffered(plan.raw)
 		s.logger.Info("raw frame tap open", zap.String("device", path),
 			zap.String("format", describeRawFormat(plan.raw)))
-		go s.pumpRawTap(ctx, rawR, plan.raw, sink, path)
 	} else {
 		sink.rawNotOffered(plan.rawRefusalReason())
+	}
+	if native, ok := sink.(nativeSink); ok {
+		native.nativeNotOffered(plan.nativeRefusalReason())
+	}
+	if tapFmt != nil && !plan.tapOnly {
+		go s.pumpRawTap(ctx, rawR, tapFmt, sink, path, nil) //nolint:errcheck // nil liveness: the pump only logs
+	}
+	// A pipeline without the encoder must not be reported as failing in one.
+	encoderLabel := enc.element
+	if plan.tapOnly {
+		encoderLabel = "no encoder (uncompressed frames only)"
 	}
 
 	defer func() {
@@ -3334,12 +4073,19 @@ func (s *VideoService) runCameraPipeline(ctx context.Context, broadcast func([]b
 			return
 		}
 		msg := strings.TrimSpace(stderrBuf.buf.String())
-		runErr = gstCameraPipelineError(path, enc.element, msg, waitErr, runErr)
+		runErr = gstCameraPipelineError(path, encoderLabel, msg, waitErr, runErr)
 		if runErr != nil {
 			s.logger.Error("GStreamer pipeline failed", zap.String("device", path),
-				zap.String("encoder", enc.element), zap.String("stderr", msg), zap.Error(runErr))
+				zap.String("encoder", encoderLabel), zap.String("stderr", msg), zap.Error(runErr))
 		}
 	}()
+
+	if plan.tapOnly {
+		// No encoder, so stdout carries nothing and the tap is this pipeline's only
+		// output. The pump is its watchdog, with the deadlines the encoded read
+		// below has; its error goes through the same teardown.
+		return s.pumpRawTap(ctx, rawR, tapFmt, sink, path, &tapLiveness{first: firstFrameTimeout, idle: cameraIdleTimeout})
+	}
 
 	// StdoutPipe is an os.Pipe. Bound every read, including after startup:
 	// a UVC transfer failure can leave gst alive with both output pipes silent.
@@ -3377,6 +4123,17 @@ func (r *cameraPipeReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// gstTimeoutError is the error for a capture that went quiet: it never started
+// (nothing within first) or it stopped (nothing for idle).
+func gstTimeoutError(sawChunk bool, first, idle time.Duration) error {
+	if sawChunk {
+		return status.Errorf(codes.DeadlineExceeded,
+			"camera stopped producing video for %s; reconnect to restart capture", idle)
+	}
+	return status.Errorf(codes.DeadlineExceeded,
+		"camera produced no video within %s", first)
+}
+
 // gstStreamEnd distinguishes startup failure from a capture that stopped
 // delivering video. Cancellation takes precedence over either timeout.
 func gstStreamEnd(readErr error, timedOut, sawChunk bool, ctxErr error) error {
@@ -3384,12 +4141,7 @@ func gstStreamEnd(readErr error, timedOut, sawChunk bool, ctxErr error) error {
 		return ctxErr
 	}
 	if timedOut {
-		if sawChunk {
-			return status.Errorf(codes.DeadlineExceeded,
-				"camera stopped producing video for %s; reconnect to restart capture", cameraIdleTimeout)
-		}
-		return status.Errorf(codes.DeadlineExceeded,
-			"camera produced no video within %s", firstFrameTimeout)
+		return gstTimeoutError(sawChunk, firstFrameTimeout, cameraIdleTimeout)
 	}
 	if readErr == nil {
 		return nil
@@ -3473,6 +4225,49 @@ var v4l2NodeUsable = func(path string) bool {
 	return errno == 0
 }
 
+// h264EncoderPreference is the order in which an installed H.264 encoder is
+// chosen.
+var h264EncoderPreference = []string{
+	"nvv4l2h264enc", // NVIDIA V4L2 hardware (Jetson L4T, gstreamer1.0-plugins-nvvideo4linux2)
+	"v4l2h264enc",   // V4L2 M2M hardware (gst-plugins-good)
+	"omxh264enc",    // OpenMAX hardware (Broadcom, Qualcomm)
+	"avenc_h264",    // libavcodec bridge (gst-libav)
+	"x264enc",       // software (gst-plugins-ugly)
+	"openh264enc",   // software (gst-plugins-bad)
+	"vaapih264enc",  // Intel VA-API
+	"nvh264enc",     // NVIDIA NVENC (desktop)
+	"msdkh264enc",   // Intel Media SDK
+}
+
+type h264EncoderKind int
+
+const (
+	hardwareH264Encoder h264EncoderKind = iota + 1
+	softwareH264Encoder
+)
+
+// h264EncoderKinds says of each H.264 encoder element whether it runs on
+// hardware or in software. Selection also takes any installed element named
+// like an H.264 encoder, so an element can be chosen that has no row: nothing
+// is said of that one. vtenc_h264 has none because VideoToolbox runs it on
+// hardware or in software as it sees fit.
+var h264EncoderKinds = map[string]h264EncoderKind{
+	"nvv4l2h264enc": hardwareH264Encoder,
+	"v4l2h264enc":   hardwareH264Encoder,
+	"omxh264enc":    hardwareH264Encoder,
+	"avenc_h264":    softwareH264Encoder,
+	"x264enc":       softwareH264Encoder,
+	"openh264enc":   softwareH264Encoder,
+	"vaapih264enc":  hardwareH264Encoder,
+	"nvh264enc":     hardwareH264Encoder,
+	"msdkh264enc":   hardwareH264Encoder,
+	"vtenc_h264_hw": hardwareH264Encoder,
+}
+
+func encodesH264InSoftware(element string) bool {
+	return h264EncoderKinds[element] == softwareH264Encoder
+}
+
 // findGStreamerEncoderFromSet performs encoder selection against a precomputed
 // element availability map. When available is nil (e.g. gst-inspect listing
 // failed), it falls back to attempting x264enc.
@@ -3502,23 +4297,11 @@ func findGStreamerEncoderFromSet(available map[string]bool) (gstEncoderResult, e
 	}
 	h264Parse := hasElem("h264parse")
 
-	h264Encoders := []string{
-		"nvv4l2h264enc", // NVIDIA V4L2 hardware (Jetson L4T, gstreamer1.0-plugins-nvvideo4linux2)
-		"v4l2h264enc",   // V4L2 M2M hardware (gst-plugins-good)
-		"omxh264enc",    // OpenMAX hardware (Broadcom, Qualcomm)
-		"avenc_h264",    // libavcodec bridge (gst-libav)
-		"x264enc",       // software (gst-plugins-ugly)
-		"openh264enc",   // software (gst-plugins-bad)
-		"vaapih264enc",  // Intel VA-API
-		"nvh264enc",     // NVIDIA NVENC (desktop)
-		"msdkh264enc",   // Intel Media SDK
-	}
-
 	// H.264 is preferred when h264parse is available to normalize output to Annex B
 	// byte-stream. Without h264parse, encoders like x264enc emit stream-format=avc
 	// which discards SPS/PPS when piped raw over gRPC, making the stream undecodable.
 	if h264Parse {
-		for _, enc := range h264Encoders {
+		for _, enc := range h264EncoderPreference {
 			if hasElem(enc) {
 				return gstEncoderResult{element: enc, codec: agentpb.VideoCodec_VIDEO_CODEC_H264, hasH264Parse: true}, nil
 			}
@@ -3551,7 +4334,7 @@ func findGStreamerEncoderFromSet(available map[string]bool) (gstEncoderResult, e
 
 	// Last resort: attempt H.264 without normalization. Hardware encoders such as
 	// nvv4l2h264enc and v4l2h264enc typically emit byte-stream natively.
-	for _, enc := range h264Encoders {
+	for _, enc := range h264EncoderPreference {
 		if hasElem(enc) {
 			return gstEncoderResult{element: enc, codec: agentpb.VideoCodec_VIDEO_CODEC_H264, hasH264Parse: false}, nil
 		}
@@ -3628,6 +4411,30 @@ type gstPipelinePlan struct {
 	// Deferred so the probe runs only when a raw subscriber is actually
 	// refused, not on every pipeline start for viewers that never ask.
 	rawWhyLazy func() string
+	// pixels describes the frames on rawTapFD for consumers inside the agent. It
+	// equals raw for a raw capture; an MJPEG capture sets pixels but not raw,
+	// because a gRPC raw subscriber must never be offered decoded MJPEG. nil when
+	// the pipeline has no tap.
+	pixels *agentpb.RawFormat
+	// tapOnly is true only for a pipeline the shaped planner built without an
+	// encoder. Its zero value means "encodes", so plans built elsewhere
+	// (planSharedJPEGPipeline, planJPEGFeedPipeline, the Argus branch) stay valid.
+	tapOnly   bool
+	nativeWhy string
+}
+
+const (
+	csiNativeWhy        = "CSI cameras are captured through the ISP pipeline, which hands the agent no camera frames"
+	pipeWireNativeWhy   = "another client holds the camera, so it is read through PipeWire"
+	gstDecodedNativeWhy = "the camera's JPEG frames are decoded inside its GStreamer pipeline"
+	gstEncodedNativeWhy = "the camera sends uncompressed frames, which a GStreamer pipeline encodes"
+)
+
+func (p gstPipelinePlan) nativeRefusalReason() func() string {
+	if p.nativeWhy == "" {
+		return fixedReason("the camera is captured through a GStreamer pipeline")
+	}
+	return fixedReason(p.nativeWhy)
 }
 
 // rawRefusalReason is the reason a raw subscriber is refused with, as a
@@ -3642,6 +4449,10 @@ func (p gstPipelinePlan) rawRefusalReason() func() string {
 // rawReason evaluates rawRefusalReason. Tests read this; production hands the
 // function to the hub instead.
 func (p gstPipelinePlan) rawReason() string { return p.rawRefusalReason()() }
+
+// pipeWireRawWhy is the raw refusal of a camera read through PipeWire, which the
+// agent does only when another client holds it (captureLocalCamera).
+const pipeWireRawWhy = "camera is shared through PipeWire; raw frames are not offered"
 
 // fixedReason wraps a reason already in hand for rawSink.rawNotOffered.
 func fixedReason(reason string) func() string { return func() string { return reason } }
@@ -3675,6 +4486,43 @@ func buildGStreamerArgs(gstPath, devicePath string, req *agentpb.StreamVideoRequ
 // this pipeline can also hand out the camera's uncompressed frames, and if not,
 // why (see video_raw_tap.go for the policy).
 func planGStreamerPipeline(gstPath, devicePath string, req *agentpb.StreamVideoRequest, encoder string, hasH264Parse bool, transport camera.Transport, libcameraID string, pw pipeWireSource, available map[string]bool) (gstPipelinePlan, error) {
+	return planGStreamerPipelineShaped(pipelineShape{encode: true}, gstPath, devicePath, req, encoder, hasH264Parse, transport, libcameraID, pw, available)
+}
+
+func resolveV4L2CaptureSize(devicePath string, req *agentpb.StreamVideoRequest, thermalCapture *agentpb.ThermalCamera, stackedRowsCroppable bool) (capW, capH uint32) {
+	// "Default" must not mean "smallest": with no width/height the source
+	// negotiates its first mode, which on UVC is the smallest.
+	capW, capH = req.GetWidth(), req.GetHeight()
+	if capW == 0 || capH == 0 {
+		if bw, bh := bestDefaultFrameSizeForDevice(devicePath); bw > 0 && bh > 0 {
+			if capW == 0 {
+				capW = bw
+			}
+			if capH == 0 {
+				capH = bh
+			}
+			// A stacked thermal module's "device default" is its stacked mode —
+			// the picture plus the metadata rows — as long as videocrop can hide
+			// those rows from viewers. Then one capture serves both audiences: the
+			// companion app sees exactly the picture it saw before, and a raw
+			// subscriber joining at the default gets the temperature rows too,
+			// instead of being refused because a viewer already pinned the plain
+			// mode. Only for a true default: a caller naming a size gets that size.
+			if req.GetWidth() == 0 && req.GetHeight() == 0 && stackedRowsCroppable {
+				if thermalCapture != nil {
+					capW, capH = thermalCapture.CaptureWidth, thermalCapture.CaptureHeight
+				} else if sw, sh := stackedModeAbove(devicePath, capW, capH); sh > 0 {
+					capW, capH = sw, sh
+				}
+			}
+		}
+	}
+	return capW, capH
+}
+
+// planGStreamerPipelineShaped is planGStreamerPipeline with a choice of shape
+// (see video_pipeline_shape.go): with and without the encoder branch.
+func planGStreamerPipelineShaped(shape pipelineShape, gstPath, devicePath string, req *agentpb.StreamVideoRequest, encoder string, hasH264Parse bool, transport camera.Transport, libcameraID string, pw pipeWireSource, available map[string]bool) (gstPipelinePlan, error) {
 	var plan gstPipelinePlan
 	// Validate numeric request parameters here (not only at StreamVideo entry) so
 	// buildGStreamerArgs is safe regardless of call site — prevents injection via
@@ -3731,32 +4579,9 @@ func planGStreamerPipeline(gstPath, devicePath string, req *agentpb.StreamVideoR
 				fmt.Sprintf("video/x-raw,width=%d,height=%d", req.GetWidth(), req.GetHeight()))
 		}
 	} else {
-		// "Default" must not mean "smallest": with no width/height the source
-		// negotiates its first mode, which on UVC is the smallest.
 		capW, capH = req.GetWidth(), req.GetHeight()
-		if (capW == 0 || capH == 0) && !strings.HasPrefix(src, "libcamerasrc") {
-			if bw, bh := bestDefaultFrameSizeForDevice(devicePath); bw > 0 && bh > 0 {
-				if capW == 0 {
-					capW = bw
-				}
-				if capH == 0 {
-					capH = bh
-				}
-				// A stacked thermal module's "device default" is its stacked mode —
-				// the picture plus the metadata rows — as long as videocrop can hide
-				// those rows from viewers. Then one capture serves both audiences: the
-				// companion app sees exactly the picture it saw before, and a raw
-				// subscriber joining at the default gets the temperature rows too,
-				// instead of being refused because a viewer already pinned the plain
-				// mode. Only for a true default: a caller naming a size gets that size.
-				if req.GetWidth() == 0 && req.GetHeight() == 0 && available["videocrop"] {
-					if thermalCapture != nil {
-						capW, capH = thermalCapture.CaptureWidth, thermalCapture.CaptureHeight
-					} else if sw, sh := stackedModeAbove(devicePath, capW, capH); sh > 0 {
-						capW, capH = sw, sh
-					}
-				}
-			}
+		if !strings.HasPrefix(src, "libcamerasrc") {
+			capW, capH = resolveV4L2CaptureSize(devicePath, req, thermalCapture, available["videocrop"])
 		}
 		if capW > 0 {
 			capsParts = append(capsParts, fmt.Sprintf("width=%d", capW))
@@ -3781,21 +4606,30 @@ func planGStreamerPipeline(gstPath, devicePath string, req *agentpb.StreamVideoR
 	// The PipeWire path negotiates whatever the graph serves, so it selects no
 	// capture format of its own.
 	useMJPEG := !strings.HasPrefix(src, "libcamerasrc") && !usingPipeWire &&
-		capW > 0 && capH > 0 &&
 		available["jpegdec"] &&
-		deviceSupportsMJPEGSize(devicePath, capW, capH)
+		cameraOffersJPEGAt(devicePath, capW, capH)
 
 	// Raw tap: only a v4l2src pipeline that already captures raw video has frames
 	// worth promising (see video_raw_tap.go). The format is pinned to what the tap
 	// reports, so the bytes on fd 3 are exactly what RawFormat says they are.
 	rawCapture := !strings.HasPrefix(src, "libcamerasrc") && !usingPipeWire && !useMJPEG
+	plan.nativeWhy = gstEncodedNativeWhy
 	switch {
 	case strings.HasPrefix(src, "libcamerasrc"):
 		plan.rawWhy = "CSI cameras are captured through the ISP pipeline; raw frames are not offered"
+		plan.nativeWhy = csiNativeWhy
 	case usingPipeWire:
-		plan.rawWhy = "camera is shared through PipeWire; raw frames are not offered"
+		plan.rawWhy = pipeWireRawWhy
+		plan.nativeWhy = pipeWireNativeWhy
 	case useMJPEG:
-		plan.rawWhy = fmt.Sprintf("camera is captured as MJPEG at %dx%d; raw frames are not offered", capW, capH)
+		plan.rawWhy = mjpegRawWhy(capW, capH)
+		plan.nativeWhy = gstDecodedNativeWhy
+		// Decoded frames still reach in-agent consumers, as YUYV, when one fits.
+		// A pipeline writes its tap whether or not anyone reads it, so only a
+		// picture within a raw frame's size is put on one.
+		if pictures := yuyvPictureFormat(capW, capH); rawFormatBytes(pictures) <= maxRawFrameBytes {
+			plan.pixels = pictures
+		}
 	case capW == 0 || capH == 0:
 		plan.rawWhyLazy = func() string { return rawWhyNoCaptureSize(devicePath) }
 	case rawFormatFor(devicePath, capW, capH) == nil:
@@ -3813,6 +4647,10 @@ func planGStreamerPipeline(gstPath, devicePath string, req *agentpb.StreamVideoR
 			BytesPerLine: f.bytesPerLine(capW),
 		}
 		capsParts = append(capsParts, "format="+f.gstFormat)
+		plan.pixels = plan.raw
+	}
+	if !shape.encode && plan.pixels == nil {
+		return plan, errNoTapOnlyPipeline
 	}
 
 	// The leaky queue goes as early as the source allows, so a backlog is shed
@@ -3822,6 +4660,11 @@ func planGStreamerPipeline(gstPath, devicePath string, req *agentpb.StreamVideoR
 	switch {
 	case useMJPEG:
 		stages = append(stages, "image/jpeg,"+strings.Join(capsParts, ","), leakyRawQueue, "jpegdec")
+		if plan.pixels != nil && shape.encode {
+			// Branch the decoded frames off for in-agent consumers; the encoder
+			// branch gets its own leaky queue, as it does after the raw tee.
+			stages = append(stages, "tee name="+rawTeeName, leakyRawQueue)
+		}
 	case usingPipeWire && pw.jpeg:
 		// Name the type and decode it: videoconvert cannot take compressed input.
 		stages = append(stages, "image/jpeg", leakyRawQueue, "jpegdec")
@@ -3829,7 +4672,7 @@ func planGStreamerPipeline(gstPath, devicePath string, req *agentpb.StreamVideoR
 		if len(capsParts) > 0 {
 			stages = append(stages, "video/x-raw,"+strings.Join(capsParts, ","))
 		}
-		if plan.raw != nil {
+		if plan.raw != nil && shape.encode {
 			// Branch the untouched capture off BEFORE the queue, crop and encoder,
 			// so the raw subscriber sees the camera's frame and the viewer's path
 			// is unchanged from here on. Each branch gets its own leaky queue: a
@@ -3837,12 +4680,14 @@ func planGStreamerPipeline(gstPath, devicePath string, req *agentpb.StreamVideoR
 			// depend on how fast an analytic reader drains fd 3.
 			stages = append(stages, "tee name="+rawTeeName)
 		}
-		stages = append(stages, leakyRawQueue)
+		if shape.encode {
+			stages = append(stages, leakyRawQueue)
+		}
 	}
 	// A stacked thermal mode carries metadata rows a viewer must not see (they
 	// render as a stripe of noise). Encoded subscribers get the picture rows; the
 	// raw tap, branched off above, keeps the whole frame for analytic readers.
-	if rawCapture && capW > 0 && capH > 0 && available["videocrop"] {
+	if shape.encode && rawCapture && capW > 0 && capH > 0 && available["videocrop"] {
 		if top, bottom, ok := thermalPreviewCrop(thermalCapture, capW, capH); ok {
 			stages = append(stages, fmt.Sprintf("videocrop top=%d bottom=%d", top, bottom))
 		} else if rows := stackedMetadataRows(devicePath, capW, capH); rows > 0 {
@@ -3853,11 +4698,26 @@ func planGStreamerPipeline(gstPath, devicePath string, req *agentpb.StreamVideoR
 			stages = append(stages, fmt.Sprintf("videocrop %s=%d", edge, rows))
 		}
 	}
-	stages = append(stages, convertStages...)
-	stages = append(stages, encoderSegment(encoder, hasH264Parse, gop), "fdsink fd=1")
-	pipeline := strings.Join(stages, " ! ")
-	if plan.raw != nil {
-		pipeline += fmt.Sprintf(" %s. ! %s ! fdsink fd=%d", rawTeeName, rawTapQueue, rawTapFD)
+	var pipeline string
+	if shape.encode {
+		stages = append(stages, convertStages...)
+		stages = append(stages, encoderSegment(encoder, hasH264Parse, gop, shape.preset), "fdsink fd=1")
+		pipeline = strings.Join(stages, " ! ")
+		if plan.raw != nil {
+			pipeline += fmt.Sprintf(" %s. ! %s ! fdsink fd=%d", rawTeeName, rawTapQueue, rawTapFD)
+		} else if plan.pixels != nil {
+			pipeline += fmt.Sprintf(" %s. ! %s ! %s", rawTeeName, rawTapQueue, mjpegTapTail)
+		}
+	} else {
+		// No encoder: the capture feeds the tap directly, with no tee.
+		plan.tapOnly = true
+		stages = append(stages, rawTapQueue)
+		if plan.raw == nil {
+			stages = append(stages, mjpegTapTail)
+		} else {
+			stages = append(stages, fmt.Sprintf("fdsink fd=%d", rawTapFD))
+		}
+		pipeline = strings.Join(stages, " ! ")
 	}
 	// -q suppresses gst-launch's status messages (e.g. "Setting pipeline to PLAYING")
 	// from being written to stdout and corrupting the binary H264 stream.
@@ -3986,7 +4846,7 @@ func buildArgusGStreamerArgs(gstPath string, req *agentpb.StreamVideoRequest, se
 	} else {
 		// Any other encoder needs frames in system memory; nvvidconv does the
 		// NVMM->CPU copy, then the shared encoderSegment handles the rest.
-		tail = "nvvidconv ! video/x-raw,format=NV12 ! " + encoderSegment(encoder, hasH264Parse, gop)
+		tail = "nvvidconv ! video/x-raw,format=NV12 ! " + encoderSegment(encoder, hasH264Parse, gop, noPreset)
 	}
 
 	pipeline := fmt.Sprintf("nvarguscamerasrc sensor-id=%d ! %s ! %s ! fdsink fd=1", sensorID, nvmmCaps, tail)
@@ -4007,6 +4867,36 @@ func buildArgusGStreamerArgs(gstPath string, req *agentpb.StreamVideoRequest, se
 // repeated SPS/PPS also lets the client sync mid-stream.
 const h264ByteStream = " ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au"
 
+// x264Settings are what every x264enc stage the agent builds starts with.
+// tune=zerolatency hands each picture back as it comes, which the derived
+// layer's frame numbering rests on, together with bframes=0 in keyframeArg.
+const x264Settings = " tune=zerolatency"
+
+const noPreset = appconfig.EncodePresetUnset
+
+// presetArg is the property through which an encoder takes a preset, and ""
+// for an encoder that takes none. x264enc's speed-preset takes the names of
+// appconfig.EncodePresets as they are; without a stated one it runs at the
+// default, because at x264's own default, medium, it cannot keep up with
+// 1280x720 at 30 frames per second on a Jetson Orin Nano and drops frames.
+func presetArg(encoder string, preset appconfig.EncodePreset) string {
+	switch encoder {
+	case "x264enc":
+		return " speed-preset=" + preset.OrDefault().String()
+	default:
+		return ""
+	}
+}
+
+// encoderPreset is the preset an encoder runs at when stated is the fastest
+// one its consumers state: unset for an encoder that takes none.
+func encoderPreset(encoder string, stated appconfig.EncodePreset) appconfig.EncodePreset {
+	if presetArg(encoder, stated) == "" {
+		return noPreset
+	}
+	return stated.OrDefault()
+}
+
 func keyframeArg(encoder string, gop int) string {
 	switch encoder {
 	case "x264enc":
@@ -4023,6 +4913,9 @@ func keyframeArg(encoder string, gop int) string {
 		// An unknown control name is warned-and-ignored by the v4l2 element,
 		// so this is safe even where the driver names the control differently.
 		return fmt.Sprintf(" extra-controls=\"controls,h264_i_frame_period=%d\"", gop)
+	case "vtenc_h264", "vtenc_h264_hw":
+		// VideoToolbox reorders frames unless told not to.
+		return fmt.Sprintf(" max-keyframe-interval=%d realtime=true allow-frame-reordering=false", gop)
 	default:
 		return ""
 	}
@@ -4070,7 +4963,7 @@ func isValidGSTElementName(name string) bool {
 // VideoToolbox and most hardware decoders reject. This input cap does not by itself
 // enforce a specific H.264 output profile; explicit profile caps are added only where needed
 // (for example, v4l2h264enc is capped to baseline below).
-func encoderSegment(encoder string, hasH264Parse bool, gop int) string {
+func encoderSegment(encoder string, hasH264Parse bool, gop int, preset appconfig.EncodePreset) string {
 	if encoder == "vp8enc" {
 		// webmmux streamable=true writes headers that matroskademux can parse from a pipe.
 		// keyframe-max-dist caps the GOP so a dropped frame self-heals quickly.
@@ -4103,7 +4996,7 @@ func encoderSegment(encoder string, hasH264Parse bool, gop int) string {
 			// emit Annex B itself; it then repeats SPS/PPS before every IDR.
 			caps += ",stream-format=byte-stream,alignment=au"
 		}
-		enc = "videoconvert ! video/x-raw,format=I420 ! x264enc tune=zerolatency" + kf + " ! " + caps
+		enc = "videoconvert ! video/x-raw,format=I420 ! x264enc" + x264Settings + presetArg(encoder, preset) + kf + " ! " + caps
 	case "openh264enc":
 		enc = "videoconvert ! video/x-raw,format=I420 ! openh264enc" + kf
 	case "avenc_h264":

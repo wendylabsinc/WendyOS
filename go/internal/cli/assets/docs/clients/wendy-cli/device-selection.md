@@ -1,7 +1,7 @@
 Many CLI operations run on the remote device. When a connection is to be
 established, the CLI goes down a list in order to connect to this device.
 
-For interactive examples, start with `wendy run` or `wendy device info` and choose a target when prompted. The picker is a fallback: `WENDY_DEVICE` or a saved default may already select a device. Check the displayed target.
+For interactive examples, start with `wendy run` or `wendy device info` and choose a target when prompted. The picker is a fallback: `WENDY_DEVICE` may already select a device. Check the displayed target.
 
 Use `--device` when scripting, running without a terminal, or deliberately addressing several devices. The sections below document selection precedence, not required setup steps.
 
@@ -20,10 +20,111 @@ Failing to connect to an explicit device results in a failure.
 
 A value made only of digits, such as `283`, is rejected: it is not a hostname or IP address, and the system resolver would turn it into an unrelated address. If it is a Wendy Cloud asset ID, use its cloud selector (`--device cloud://<cloud-grpc-host:port>/org/<org-id>/asset/283`) or `wendy cloud device <command> --device 283`. The error prints the exact selector when you are logged in.
 
+### Private Wendy Net hostnames
+
+Sign in with [`wendy cloud login`](./commands/cloud/login.md). If you have
+multiple Cloud contexts, run [`wendy auth use`](./commands/auth/use.md) and
+select the context for the device's enrolled organization. The CLI searches
+for the hostname through mesh, LAN, and Cloud within that organization.
+
+The selected context must hold an operator certificate for that organization
+on this computer. Personal browser sign-in with `wendy cloud login` obtains
+and saves this certificate. A [service-account login](./commands/auth/login.md#service-account-login) supplies Cloud API access
+without this certificate and cannot select private hostnames. If the
+certificate is missing, sign in again using the personal browser flow before
+retrying; the CLI rejects a missing certificate before discovery starts.
+
+To use the UUID hostname, follow
+[Look up a device UUID](/docs/guides/wendy-net-services#look-up-a-device-uuid)
+and set `DEVICE_UUID` to the returned certificate UUID. This inventory lookup
+requires an active Cloud login and includes offline devices. Devices with
+only a numeric asset ID use a Cloud selector.
+
+```sh
+wendy --device jetson.wendy.internal device info
+wendy --device "device-${DEVICE_UUID}.wendy.internal" device info
+```
+
+The first example uses a friendly hostname; the second uses the device's
+certificate UUID. A successful `device info` command prints the selected
+device's information.
+
+Valid enrolled DNS labels keep their repeated hyphens, so `jetson--a` and
+`jetson-a` refer to different names. A legacy display name such as `Jetson A`
+becomes `jetson-a.wendy.internal`.
+
+The CLI gathers LAN, Wendy Net, and Cloud candidates in parallel. For UUID
+hostnames, direct LAN gets a 500 ms head start before the CLI chooses another
+ready route. If the initial scan finds no matching LAN candidate, reports no
+discovery error, and no mesh or Cloud route is ready, the CLI can scan LAN
+for up to another 2.5 seconds. It can stop early when another route is ready.
+It does not extend the scan after a discovered LAN candidate fails to connect.
+For friendly hostnames, the CLI allows up to 3 seconds for LAN
+and Cloud discovery to check for conflicts. If it still needs a route, Wendy
+Net discovery can run for up to 15 seconds, including over Bluetooth. Probing
+a discovered mesh route can take another 15 seconds.
+
+Bluetooth-only management remains unverified: hardware validation timed out
+with BLE as the device's only active Wendy Net carrier, despite a visible
+signed route. If a BLE-only connection times out, make the device reachable
+over LAN or Cloud and retry.
+
+Friendly hostnames require a trusted binding from the signed Wendy Net
+directory, authenticated Cloud inventory, or a saved pin. If the directory
+reports incomplete results, it may have omitted another device with the same
+name. In that case, the CLI refuses the name even when Cloud inventory or a
+saved pin has a match. Use the UUID form when a name is ambiguous or the
+directory is incomplete.
+
+For LAN access when Cloud is unavailable, use the credentials for the device's
+organization and choose the hostname form:
+
+- **Friendly hostname.** When LAN discovery is the only available source, the
+  CLI requires a saved pin for that private hostname in the selected
+  organization. An ordinary LAN pin, such as `jetson.local` or a bare
+  hostname, does not establish the binding.
+  To save it, connect once by the exact friendly hostname while Cloud
+  inventory is reachable or the device appears in the signed Wendy Net
+  directory. The CLI verifies the peer's certificate before saving the
+  binding.
+- **UUID hostname.** A reachable LAN sighting is enough. The CLI verifies
+  the peer's certificate against the UUID in the hostname, so you can connect
+  without a prior online connection or saved pin.
+
+See [Device identity](#device-identity) for unexpected identity changes.
+
+The CLI refuses a saved selector from another organization before starting
+discovery. Switch back to the original organization with `wendy auth use` and
+retry. A pin under the selected organization's key that points to a device in
+another organization also causes a refusal before discovery.
+
+When LAN discovery is the only available source, a saved private hostname
+can still reach its original device. If Cloud inventory or a complete Wendy
+Net directory identifies a different device by that name, the CLI refuses
+the connection and asks you to verify the change.
+
+After verifying an intentional replacement or an invalid saved pin, use the
+[sign-in context commands](./commands/auth/login.md#auth-contexts) to find the
+intended organization with `wendy auth status` and select it with `wendy auth use`.
+Then unpin the hostname:
+
+```sh
+wendy device unpin jetson.wendy.internal
+```
+
+The CLI clears the selected organization's binding. It also clears the exact
+legacy hostname pin if it belongs to that organization or has no recorded
+organization UUID. With no enrolled organization selected, the command can
+still clear the exact legacy hostname pin. To clear a scoped binding in another
+organization, switch to its context first. Check the replacement's UUID
+using the inventory lookup above, then reconnect by hostname while Cloud
+inventory is reachable or the device appears in the signed Wendy Net
+directory. If the replacement has yet to be enrolled, complete enrollment
+first.
 
 ## 2. `WENDY_DEVICE`
 
-If `--device` is not given and the `WENDY_DEVICE` environment variable is set, the CLI connects to that device exactly as if it had been passed with `--device`. Use it to give one terminal, script or AI session its own target without changing the saved default that every session shares:
+If `--device` is not given and the `WENDY_DEVICE` environment variable is set, the CLI connects to that device exactly as if it had been passed with `--device`. Use it to give one terminal, script or AI session its own target:
 
 ```sh
 WENDY_DEVICE=my-pi.local wendy run
@@ -31,26 +132,7 @@ WENDY_DEVICE=my-pi.local wendy run
 
 `--device` still takes precedence. A blank value is ignored.
 
-## 3. Default Device
-
-If a Default Device is set using [`wendy device set-default`](./commands/device/set-default.md),
-the CLI attempts to connect to it. The saved value may be a hostname, IP
-address, provider key, or explicit `host:port` value.
-
-```sh
-wendy device set-default my-mac.local:50051
-wendy device info --json
-wendy run
-```
-
-Use [`wendy device get-default`](./commands/device/get-default.md) to check
-the current default. If the default device cannot be reached from an
-interactive terminal, the CLI shows the picker so you can select another
-device. In non-interactive shells, the command fails with a clear message
-that the default is set but unreachable instead of opening a picker.
-
-
-## 4. Show Picker
+## 3. Show Picker
 
 The picker finds nearby [WendyOS](/docs/installation), Wendy Agent and
 [Wendy Lite](/docs/advanced/wendy-lite/) devices using local-network and Bluetooth discovery.
@@ -74,14 +156,12 @@ Network permissions.
 
 The picker table shows the same columns as
 [`wendy discover`](./commands/discover.md#interactive-tui). The leading
-marker column displays provisioned state (`●`/`○`) for LAN devices alongside
-the `✦` default marker. If the CLI cannot verify the highlighted device's agent,
+marker column displays provisioned state (`●`/`○`) for LAN devices. If the CLI cannot verify the highlighted device's agent,
 a footer hint explains what went wrong and what to try next.
 
 In scripts, CI, SSH sessions without a TTY, or any other non-interactive
-context, no picker is shown. Pass `--device`, or configure a default with
-`wendy device set-default` (confirm it with `wendy device get-default`),
-before running commands that need a target.
+context, no picker is shown. Pass `--device` or set `WENDY_DEVICE` before
+running commands that need a target.
 
 > If the terminal is interactive, a prompt will be made to update the device right now.
 
@@ -111,18 +191,36 @@ If the CLI reports that the expected device identity is missing:
   identity before saving the binding.
 - If the device is already enrolled under a different local name, use a name
   with an existing trusted binding or its Cloud selector.
+- If the error says the saved identity names an organization but no device, an
+  older CLI saved it and no connection can satisfy it. Run the
+  `wendy device unpin <name>` command the error prints, then connect again.
 
 Retrying, refreshing client certificates, and synchronizing the device clock
 do not supply a missing device identity. The CLI does not retry this failure
 with weaker certificate checks.
 
+Routine certificate renewal is accepted when the device identity stays the
+same. A different organisation, issuing Cloud, asset, or device identity is
+refused. A previously pinned device that no longer presents an enrolled
+identity is also refused. These checks apply in interactive, `--json`, and
+non-interactive runs, without a trust override prompt.
+
 `wendy device unpin <hostname>` clears saved trust for an intentional reset or
-replacement. Setting a LAN or VM default also clears its saved pin. Neither
-action authorizes learning an identity from the next connection: refresh the
-trusted inventory binding, or complete enrollment if the device is
-unprovisioned. Keep the pin and verify the device if the change was unexpected.
-See [certificate pinning](./commands/device/set-default.md#certificate-pinning)
-for default-device behavior.
+replacement. It does not authorize learning an identity from the next
+connection: refresh the trusted inventory binding, or complete enrollment if
+the device is unprovisioned. Keep the pin and verify the device if the change
+was unexpected.
+
+For organization-scoped pins, see
+[Private Wendy Net hostnames](#private-wendy-net-hostnames).
+
+Loopback addresses share the pin of their bare host, whatever the port:
+`127.0.0.1:50051` and `127.0.0.1:50061` are both checked against the
+`127.0.0.1` pin, and `localhost:50051` against the `localhost` pin. The
+exception is a running local VM: `127.0.0.1` on its forwarded agent port, or on
+the mTLS port after it, is that VM, pinned as `vm:<name>` like
+`--device vm:<name>`, so each VM keeps its own pin. `wendy device unpin
+vm:<name>` clears only that VM's pin, never the shared `127.0.0.1` pin.
 
 ## Simulator startup and authentication failures
 
@@ -146,8 +244,8 @@ diagnose guest startup problems.
 
 After a possible clock-related TLS failure, the CLI broadcasts a signed time
 proof on the LAN and retries the connection, sending the proof again before
-each of three retries over about 10 seconds. This applies to a saved default
-device, a device named with `--device`, and a device chosen in the picker.
+each of three retries over about 10 seconds. This applies to a device named
+with `--device` or `WENDY_DEVICE`, and to a device chosen in the picker.
 Nothing acknowledges the proof, so the CLI counts it as accepted only when the
 device accepts the connection. If the device still rejects it, the CLI says so
 and names the next step: give the device internet access so it sets its own
@@ -243,3 +341,14 @@ You can select it directly with:
 ```sh
 wendy run --device local
 ```
+
+## Migrating from a saved default
+
+The CLI no longer saves or selects a default device. An old `defaultDevice`
+config entry is ignored; commands without an explicit target print a migration
+notice to stderr while that entry remains. The next normal config save removes
+it. Use `--device <device>` or set `WENDY_DEVICE` for the current shell instead.
+
+`wendy device set-default`, `get-default`, and `unset-default` remain hidden
+migration commands: they fail with this replacement guidance and do not change
+configuration or connect to a device.

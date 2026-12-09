@@ -8,21 +8,31 @@ limited to that repository and contents/pull-request writes.
 
 Swift lint runs PR code without a write token. A separate job posts its bounded
 output as data, without checking out the PR. The E2E analyzer builds and runs its
-tools from the PR base commit. It fetches the proposed commit only as data: the
-review diff and the PR's E2E test sources, copied in as regular files, which the
-report and AI review parse but never compile. A PR's script, Swift, or
+tools from the PR base commit. It materializes the actual tested `github.sha` (including a PR's synthetic
+merge) as validated raw Git blobs in an isolated read-only data repository.
+Private Git metadata disables hooks and working-tree conversions. No tested
+files enter the trusted package; aggregation/review receive `--repo` and report
+also receives `--repo` for tested identities while templates stay trusted. Review harness startup remains in the tooling repository. A PR's script, Swift, or
 dependency changes therefore never run beside the review credentials. This does
 not stop a same-repository PR that edits the workflow itself (see below). The
 base aggregator reads the PR's attempt artifacts, so a change to their format
 must stay readable by the previous aggregator, or that PR's analysis fails until
 it merges. Artifact identifiers must be a single bounded path component.
 
-Actions use full commit SHAs, and Dependabot proposes their updates. The Arch
+Actions use full commit SHAs, and Renovate proposes their updates. The Arch
 Linux release container is pinned by digest. Dependabot does not update
 `docker://` references, so refresh that digest by hand. The AUR job runs a full
 `pacman -Syu` so the aging image cannot fail as a partial upgrade. Version tags
 were resolved through their upstream repositories; this change does not upgrade
 action major versions.
+
+Renovate (`renovate.json5`) opens version updates for the directories Dependabot
+covered and advisory fixes for every manifest in the repository, from the
+repository's Dependabot alerts and from OSV. It replaces Dependabot fully:
+"Dependabot security updates" is off and "Dependabot alerts" stays on as
+Renovate's data source. A weekly lockfile refresh covers npm and uv dependencies
+that appear only in a lockfile, within their allowed ranges. Renovate opens no
+fix for Swift packages: their advisories show as Dependabot alerts, fixed by hand.
 
 The pre-release `Local: Ubuntu 24` check audits all workflows and composite actions
 with zizmor 1.32.0, blocking high-severity, high-confidence findings. It runs the
@@ -56,7 +66,12 @@ prevent that. Signing, release, and cloud credentials need protected environment
 or cloud-side trust conditions bound to approved refs and workflows. Never accept
 an arbitrary branch's OIDC token merely because its repository name matches.
 
-Persistent runners and caches require separate review. Restrict runner groups to
+Persistent runners and caches require separate review. The self-hosted Macs
+share no build output between runs through artifacts or caches; each job builds
+incrementally in a directory on that Mac's disk, one folder per ref; a run
+deletes only inside its own ref's folder (`.github/scripts/mac-build-dir.sh`).
+This separates refs only for unmodified workflows: a modified workflow on
+another branch runs arbitrary code on the Mac, as it already could. Restrict runner groups to
 approved workflows and refs; do not share a writable cache or machine between
 unreviewed PR code and releases. Workflow `if` conditions alone cannot enforce
 this because a contributor can propose changes to those conditions.
@@ -74,7 +89,7 @@ including the nested Babel module. Race tests and platform fixtures stay at
 pre-release. Swift
 lint, documentation previews, and the offline agent-evaluation harness retain
 their own relevant path filters. The AI security review runs when a PR carries
-the `review: security` label; Dependabot PRs still run the secretless dependency
+the `review: security` label; Renovate PRs still run the secretless dependency
 policy on every push. The other AI review triggers are unchanged.
 
 The full Go suite (including race tests, cross-platform regressions, plugin
@@ -85,12 +100,17 @@ desktop viewer changes. The `Pre-release
 checks` job requires every suite and the template tests to succeed. A failed,
 cancelled or skipped suite blocks GitHub releases, agent uploads, installer
 uploads and Linux repository publication. This applies to both pre-releases on
-main and manually published stable releases. The stable release's separate
-hardware-integration gate and its explicit override remain in place.
+main and manually published stable releases. One exception: a stable release of
+a commit whose push build on main already passed skips the validation suites and
+reuses that result. The passed run is found through the GitHub API (same
+workflow file, push event, main, success, same head SHA); everything else,
+including the template and device integration tests, still runs. The stable
+release's separate hardware-integration gate and its explicit override remain in
+place. A push build is cancelled at its first failed validation job, because it
+can no longer publish; dispatch with `publish: false` to see every failure.
 
 Each suite can still be dispatched manually. To run the complete build and
 validation without publishing, dispatch **Build products and release** with
-`publish: false`. Daily dependency scans and Swift cache refreshes remain
-scheduled. Nested Go, Swift, security and SBOM suites use per-run concurrency
+`publish: false`. Daily dependency scans remain scheduled. Nested Go, Swift, security and SBOM suites use per-run concurrency
 groups so a manual check or scheduled refresh cannot cancel release validation;
 the parent build controls cancellation of superseded main builds.

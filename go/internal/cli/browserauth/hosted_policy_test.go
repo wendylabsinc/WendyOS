@@ -2,6 +2,7 @@ package browserauth
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -81,13 +82,16 @@ func TestHostedMCPRefreshRechecksTenantPolicy(t *testing.T) {
 	if _, err := s.Complete(context.Background(), "valid-code", s.state, testIssuer); err != nil {
 		t.Fatal(err)
 	}
-	oldAccess, oldSaved := s.tokens.Access, string(store.raw)
+	oldAccess := s.tokens.Access
 	allowed = false
 	s.profile.Expires = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
 	if err := s.refreshCloudToken(context.Background()); err == nil || !strings.Contains(err.Error(), "does not allow hosted MCP") {
 		t.Fatalf("policy change was not enforced on refresh: %v", err)
 	}
-	if s.tokens.Access != oldAccess || string(store.raw) != oldSaved {
+	// Only the spent refresh token is replaced; the cleared expiry makes the
+	// next use refresh and check the policy again.
+	var saved savedSession
+	if err := json.Unmarshal(store.raw, &saved); err != nil || s.tokens.Access != oldAccess || saved.Tokens.Access != oldAccess || saved.Profile.Expires != "" {
 		t.Fatal("disallowed refreshed token replaced the previous credentials")
 	}
 }

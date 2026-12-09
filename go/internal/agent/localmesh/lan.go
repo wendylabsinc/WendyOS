@@ -37,6 +37,7 @@ const (
 // infrastructure Wi-Fi. Advertisements are only hints: the QUIC TLS handshake
 // authenticates the full enrolled tenant/device principal before Node admits a link.
 type LANConfig struct {
+	Limits             CarrierLimits
 	Credentials        *Credentials
 	Node               *Node
 	Ethernet           bool
@@ -46,6 +47,8 @@ type LANConfig struct {
 	// Status receives local setup readiness/failure, not peer reachability.
 	// The optional callback must return promptly.
 	Status func(CarrierStatus)
+	// TransportStatus reports Ethernet and infrastructure Wi-Fi independently.
+	TransportStatus func(string, CarrierStatus)
 	// OperatorCandidates supplies untrusted agent-discovery hints to a desktop
 	// operator. Each hint still requires the native QUIC protocol and an exact
 	// same-tenant TLS principal before any mesh traffic is exchanged.
@@ -96,6 +99,11 @@ type lanInterface struct {
 	transport string
 }
 
+type lanScan struct {
+	interfaces []lanInterface
+	hardware   map[string]bool
+}
+
 type lanClaims struct {
 	policy     *ConnectionPolicy
 	candidates CandidateQueue
@@ -113,18 +121,30 @@ func RunLAN(ctx context.Context, cfg LANConfig) error {
 	if cfg.Credentials == nil || cfg.Node == nil {
 		return errors.New("LAN carrier requires credentials and node")
 	}
-	return runLANWithScan(ctx, cfg, func() ([]lanInterface, error) {
+	return runLANWithScan(ctx, cfg, func() (lanScan, error) {
 		return scanLANInterfaces(cfg.Ethernet, cfg.InfrastructureWiFi)
 	})
 }
 
-func runLANWithScan(ctx context.Context, cfg LANConfig, scan func() ([]lanInterface, error)) error {
+func runLANWithScan(ctx context.Context, cfg LANConfig, scan func() (lanScan, error)) error {
 	if cfg.Selection == nil {
 		cfg.Selection = NewPeerSelection(cfg.Node.Snapshot)
 	}
-	claims := &lanClaims{policy: NewConnectionPolicy(cfg.Credentials.Device, true, ConnectionLimits{LANMaxOutgoing, LANMaxOutgoingAttempts, LANMaxConnections})}
-	claims.policy.SetSnapshot(cfg.Node.Snapshot)
-	health := &lanCarrierHealth{report: cfg.Status}
+	claims := make(map[string]*lanClaims)
+	for _, carrier := range []string{CarrierEthernet, CarrierInfrastructureWiFi} {
+		policy := NewConnectionPolicy(cfg.Credentials.Device, true, cfg.Limits.Effective(carrier))
+		policy.SetSnapshot(cfg.Node.Snapshot)
+		claims[carrier] = &lanClaims{policy: policy}
+	}
+	// The USB gadget link is part of the Ethernet carrier and shares its limits.
+	claims["usb"] = claims[CarrierEthernet]
+	health := &lanCarrierHealth{report: cfg.Status, reportTransport: cfg.TransportStatus}
+	if cfg.Ethernet {
+		health.transports = append(health.transports, CarrierEthernet)
+	}
+	if cfg.InfrastructureWiFi {
+		health.transports = append(health.transports, CarrierInfrastructureWiFi)
+	}
 	type worker struct {
 		cancel context.CancelFunc
 		done   chan struct{}
@@ -141,11 +161,12 @@ func runLANWithScan(ctx context.Context, cfg LANConfig, scan func() ([]lanInterf
 	ticker := time.NewTicker(lanInterfacePeriod)
 	defer ticker.Stop()
 	for {
-		interfaces, err := scan()
+		observed, err := scan()
 		if err != nil {
 			return err
 		}
-		health.wanted(interfaces)
+		health.wanted(observed)
+		interfaces := observed.interfaces
 		wanted := make(map[string]lanInterface, len(interfaces))
 		for _, iface := range interfaces {
 			wanted[iface.key()] = iface
@@ -176,7 +197,7 @@ func runLANWithScan(ctx context.Context, cfg LANConfig, scan func() ([]lanInterf
 			go func() {
 				defer close(done)
 				// A failed bind or mDNS join can recover on the next scan.
-				err := runLANInterface(workerCtx, workerConfig, iface, claims)
+				err := runLANInterface(workerCtx, workerConfig, iface, claims[iface.transport])
 				if workerCtx.Err() == nil {
 					if err == nil {
 						err = errors.New("LAN interface worker exited unexpectedly")
@@ -262,7 +283,7 @@ func listenLANQUIC(ctx context.Context, selected lanInterface, address string) (
 	return (&net.ListenConfig{Control: bindToInterface(selected.iface.Name)}).ListenPacket(ctx, "udp4", address)
 }
 
-// Reserve the shared LAN budget before TLS allocates a connection. The peer
+// Reserve the interface carrier’s budget before TLS allocates a connection. The peer
 // stays unknown until verified TLS, so a spoofed hint cannot suppress its dials.
 // QUIC's connection context ends after failed handshakes and peer teardown.
 // Off-link sources must pass lanPeerAddressAllowed after TLS proves an operator.
@@ -502,25 +523,40 @@ func serveLANMDNS(ctx context.Context, selected lanInterface, conn *net.UDPConn,
 			if len(records) == 0 {
 				continue
 			}
-			response := new(dns.Msg)
-			response.SetReply(&query)
-			response.Authoritative = true
-			response.RecursionDesired = false
-			response.Compress = true
-			response.Answer = records
-			unicast := question.Qclass&(1<<15) != 0 || from.Port != 5353
-			destination := &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
-			if unicast {
-				destination = from
-			} else {
-				response.Id = 0
-			}
+			response, destination := lanMDNSResponse(&query, question, records, from)
 			packet, err := response.Pack()
 			if err == nil {
 				_, _ = conn.WriteToUDP(packet, destination)
 			}
 		}
 	}
+}
+
+func lanMDNSResponse(query *dns.Msg, question dns.Question, records []dns.RR, from *net.UDPAddr) (*dns.Msg, *net.UDPAddr) {
+	response := &dns.Msg{
+		MsgHdr:   dns.MsgHdr{Response: true, Authoritative: true},
+		Compress: true,
+		Answer:   records,
+	}
+	// Only legacy unicast replies echo the query ID and questions (RFC 6762 §§6, 6.7).
+	if from.Port != 5353 {
+		response.Id = query.Id
+		response.Question = query.Question
+		// Legacy resolvers cannot process multicast cache flushes or goodbyes.
+		response.Answer = make([]dns.RR, len(records))
+		for i, record := range records {
+			answer := dns.Copy(record)
+			header := answer.Header()
+			header.Class &^= 1 << 15
+			header.Ttl = min(header.Ttl, 10)
+			response.Answer[i] = answer
+		}
+		return response, from
+	}
+	if question.Qclass&(1<<15) != 0 {
+		return response, from
+	}
+	return response, &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
 }
 
 // queryLAN uses an ephemeral, interface-bound UDP socket and requests unicast

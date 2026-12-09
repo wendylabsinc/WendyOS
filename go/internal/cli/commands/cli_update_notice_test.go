@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -50,7 +52,7 @@ func setAvailableCLIUpdate(t *testing.T, tag string) {
 	}
 }
 
-// In non-interactive/JSON mode the notice used to print after every single
+// In non-interactive text mode the notice used to print after every single
 // command, because only the interactive prompt cleared the stored version.
 func TestNotifyCLIUpdate_NonInteractiveShowsOncePerRelease(t *testing.T) {
 	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
@@ -134,7 +136,7 @@ func setupInteractiveCLIUpdate(t *testing.T) {
 		return cliupdate.Plan{Method: "brew", Channel: "stable", Supported: true}, nil
 	}
 	t.Cleanup(func() { jsonOutput, version.Version, detectCLIUpdate = oldJSON, oldVersion, oldDetect })
-	setTempConfig(t, &config.Config{Analytics: &config.AnalyticsConfig{Enabled: false}, LatestCLIRelease: "2026.10.05-134249", LastCLIUpdateCheck: time.Now().UTC().Format(time.RFC3339)})
+	setTempConfig(t, &config.Config{Analytics: &config.AnalyticsConfig{Enabled: false}, CLIUpdateCache: config.CLIUpdateCache{LatestCLIRelease: "2026.10.05-134249", LastCLIUpdateCheck: time.Now().UTC().Format(time.RFC3339)}})
 }
 
 func TestCLIUpdateDeclineSnoozesWithoutLosingReleaseOrConfig(t *testing.T) {
@@ -145,7 +147,7 @@ func TestCLIUpdateDeclineSnoozesWithoutLosingReleaseOrConfig(t *testing.T) {
 	confirmCLIUpdate = func(*cobra.Command, string) (bool, error) {
 		prompts++
 		err := config.Update(func(cfg *config.Config) (bool, error) {
-			cfg.DefaultDevice = "chosen-while-prompt-open"
+			cfg.DefaultBuildHost = "chosen-while-prompt-open"
 			return true, nil
 		})
 		if err != nil {
@@ -160,7 +162,7 @@ func TestCLIUpdateDeclineSnoozesWithoutLosingReleaseOrConfig(t *testing.T) {
 		t.Fatal("snoozed prompt repeated")
 	}
 	cfg, _ := config.Load()
-	if cfg.LatestCLIRelease != "2026.10.05-134249" || cfg.DefaultDevice != "chosen-while-prompt-open" {
+	if cfg.LatestCLIRelease != "2026.10.05-134249" || cfg.DefaultBuildHost != "chosen-while-prompt-open" {
 		t.Fatal("prompt lost release or concurrent config")
 	}
 	cfg.CLIUpdatePromptedAt = time.Now().Add(-25 * time.Hour).UTC().Format(time.RFC3339)
@@ -218,6 +220,39 @@ func TestFailedCommandUpdateNoticeNeverPrompts(t *testing.T) {
 	FinishInvocation(cmd, errors.New("command failed"))
 	if !strings.Contains(stderr.String(), "wendy update") {
 		t.Fatal("failed command omitted update guidance")
+	}
+}
+
+func TestDocsCommandUpdateNoticeNeverOpensBlockingModal(t *testing.T) {
+	setupInteractiveCLIUpdate(t)
+	previous := confirmCLIUpdate
+	t.Cleanup(func() { confirmCLIUpdate = previous })
+	confirmCLIUpdate = func(*cobra.Command, string) (bool, error) {
+		t.Fatal("wendy docs must not open a blocking CLI update modal")
+		return false, nil
+	}
+
+	root := NewRootCmd()
+	root.SetArgs([]string{"docs"})
+	var stdout, stderr bytes.Buffer
+	root.SetOut(&stdout)
+	root.SetErr(&stderr)
+	cmd, err := root.ExecuteC()
+	if err != nil {
+		t.Fatalf("wendy docs failed: %v", err)
+	}
+	FinishInvocation(cmd, err)
+	if !strings.Contains(stdout.String(), "Available doc topics") {
+		t.Fatalf("expected docs output, got %q", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "wendy update") {
+		t.Fatalf("expected non-blocking update notice on stderr, got %q", stderr.String())
+	}
+	if !completionExemptCmd(cmd) {
+		t.Fatal("expected wendy docs to be exempt from ambient completion prompts")
+	}
+	if !completionExemptCmd(&cobra.Command{Use: cobra.ShellCompRequestCmd}) {
+		t.Fatal("expected __complete to be exempt from ambient completion prompts")
 	}
 }
 
@@ -280,6 +315,70 @@ func TestCLIUpdateNightlyIsNotOfferedStable(t *testing.T) {
 	}
 }
 
+func TestNightlyCLIUpdateChecksCacheAndInteractiveNotice(t *testing.T) {
+	setupInteractiveCLIUpdate(t)
+	previousChannel := version.ReleaseChannel
+	version.ReleaseChannel = "nightly"
+	t.Cleanup(func() { version.ReleaseChannel = previousChannel })
+	// Setup seeded a newer stable and a fresh stable check. Neither applies to this nightly.
+	if shown, out := runNotifyCLIUpdate(t); shown || out != "" {
+		t.Fatalf("stable release leaked into nightly: %q", out)
+	}
+	detectCLIUpdate = func(context.Context) (cliupdate.Plan, error) {
+		return cliupdate.Plan{Method: "brew", Channel: "nightly", Supported: true}, nil
+	}
+	const latest = "2026.10.01-120000"
+	previousTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previousTransport })
+	t.Setenv("GITHUB_TOKEN", "test-only")
+	calls := 0
+	http.DefaultTransport = cliUpdateTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.URL.String() != cliInstallManifestURL || req.Header.Get("Authorization") != "" {
+			t.Fatal("wrong nightly request")
+		}
+		body := `{"latest":"2026.10.05-134249","latest_nightly":"` + latest + `"}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	checkCLIUpdateIfDue(context.Background())
+	checkCLIUpdateIfDue(context.Background())
+	if calls != 1 {
+		t.Fatalf("nightly made %d requests", calls)
+	}
+	previousConfirm, previousApply := confirmCLIUpdate, applyCLIUpdate
+	t.Cleanup(func() { confirmCLIUpdate, applyCLIUpdate = previousConfirm, previousApply })
+	confirmCLIUpdate = func(_ *cobra.Command, offered string) (bool, error) { return offered == latest, nil }
+	applied := ""
+	applyCLIUpdate = func(_ *cobra.Command, target string) error { applied = target; return nil }
+	if shown, out := runNotifyCLIUpdate(t); !shown || !strings.Contains(out, latest) || applied != latest {
+		t.Fatalf("shown=%t applied=%q out=%q", shown, applied, out)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nightly, err := cfg.LoadCLIUpdates("nightly")
+	if err != nil || cfg.LatestCLIRelease != "2026.10.05-134249" || nightly.LatestCLIRelease != latest {
+		t.Fatalf("stable/nightly cache: %q, %+v, %v", cfg.LatestCLIRelease, nightly, err)
+	}
+
+	confirmCLIUpdate = func(*cobra.Command, string) (bool, error) { return false, nil }
+	if shown, _ := runNotifyCLIUpdate(t); !shown {
+		t.Fatal("nightly prompt missing")
+	}
+	// A stable client saves only the fields it knows to config.json.
+	if err := config.Save(&config.Config{DefaultBuildHost: "changed-by-stable"}); err != nil {
+		t.Fatal(err)
+	}
+	checkCLIUpdateIfDue(context.Background())
+	if calls != 1 {
+		t.Fatal("stable settings save erased the nightly check timestamp")
+	}
+	if shown, _ := runNotifyCLIUpdate(t); shown {
+		t.Fatal("stable settings save erased the nightly snooze")
+	}
+}
+
 func TestVerifiedCLIUpdateKeepsNewerConcurrentRelease(t *testing.T) {
 	setupInteractiveCLIUpdate(t)
 	cfg, _ := config.Load()
@@ -288,7 +387,7 @@ func TestVerifiedCLIUpdateKeepsNewerConcurrentRelease(t *testing.T) {
 	if err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordVerifiedCLIUpdate("2026.10.05-134249"); err != nil {
+	if err := recordVerifiedCLIUpdate("stable", "2026.10.05-134249"); err != nil {
 		t.Fatal(err)
 	}
 	saved, _ := config.Load()
@@ -342,7 +441,7 @@ func TestVerifiedCLIUpdateInformsAnOlderMCPProcess(t *testing.T) {
 	if err := config.Save(&config.Config{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordVerifiedCLIUpdate("2026.10.05-134249"); err != nil {
+	if err := recordVerifiedCLIUpdate("stable", "2026.10.05-134249"); err != nil {
 		t.Fatal(err)
 	}
 	cfg, _ := config.Load()
@@ -407,9 +506,13 @@ func TestNotifyCLIUpdate_PluginManagedCLI(t *testing.T) {
 		t.Errorf("notice points at wendy update or promises the new version from the plugin:\n%s", out)
 	}
 
-	// Like the non-interactive notice, it shows once per release.
+	// It does not repeat straight away, and comes back a day later.
 	if shown, again := runUpdateNotice(t, managed, true); shown || again != "" {
 		t.Errorf("second run repeated the plugin notice: shown=%v out=%q", shown, again)
+	}
+	setCLIUpdateNoticeAge(t, 25*time.Hour)
+	if shown, again := runUpdateNotice(t, managed, true); !shown || !strings.Contains(again, cliupdate.PluginAdvice(runtime.GOOS)) {
+		t.Errorf("a day later the plugin notice did not come back: shown=%v out=%q", shown, again)
 	}
 }
 
@@ -523,7 +626,181 @@ func TestCLIUpdateJSONNeverPrompts(t *testing.T) {
 	previous := confirmCLIUpdate
 	t.Cleanup(func() { confirmCLIUpdate = previous })
 	confirmCLIUpdate = func(*cobra.Command, string) (bool, error) { t.Fatal("JSON opened popup"); return false, nil }
-	if shown, out := runNotifyCLIUpdate(t); !shown || !strings.Contains(out, "wendy update") {
-		t.Fatal("JSON mode lost its noninteractive guidance")
+	if shown, out := runNotifyCLIUpdate(t); shown || out != "" {
+		t.Fatalf("JSON mode emitted a reminder: %q", out)
+	}
+}
+
+// noPopupNoticeRunners are the ways a person at a terminal gets the plain
+// update notice instead of the popup. Each returns whether a notice was shown
+// and what was printed.
+func noPopupNoticeRunners() map[string]func(*testing.T) (bool, string) {
+	withDetect := func(plan cliupdate.Plan, err error) func(*testing.T) (bool, string) {
+		return func(t *testing.T) (bool, string) {
+			detectCLIUpdate = func(context.Context) (cliupdate.Plan, error) { return plan, err }
+			return runNotifyCLIUpdate(t)
+		}
+	}
+	return map[string]func(*testing.T) (bool, string){
+		"installation wendy update cannot update": withDetect(cliupdate.Plan{Method: "direct", Channel: "stable"}, nil),
+		"installation not identified in time":     withDetect(cliupdate.Plan{}, context.DeadlineExceeded),
+		"failed command": func(t *testing.T) (bool, string) {
+			cmd := &cobra.Command{}
+			cmd.SetContext(context.WithValue(context.Background(), cliUpdateNoticeEligible{}, true))
+			var stderr bytes.Buffer
+			cmd.SetErr(&stderr)
+			FinishInvocation(cmd, errors.New("command failed"))
+			return stderr.Len() > 0, stderr.String()
+		},
+	}
+}
+
+// failOnCLIUpdatePopup fails the test if the update popup opens.
+func failOnCLIUpdatePopup(t *testing.T) {
+	t.Helper()
+	previous := confirmCLIUpdate
+	confirmCLIUpdate = func(*cobra.Command, string) (bool, error) {
+		t.Error("the notice opened an update popup")
+		return false, nil
+	}
+	t.Cleanup(func() { confirmCLIUpdate = previous })
+}
+
+// setCLIUpdateNoticeAge moves the last plain notice age into the past.
+func setCLIUpdateNoticeAge(t *testing.T, age time.Duration) {
+	t.Helper()
+	if err := config.Update(func(cfg *config.Config) (bool, error) {
+		cfg.CLIUpdateNoticeShownAt = time.Now().Add(-age).UTC().Format(time.RFC3339)
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A person at a terminal whose update popup cannot open used to get one plain
+// line per release and then nothing, however long they stayed on the old
+// version. The line now comes back once a day until they update.
+func TestCLIUpdateNoticeRepeatsDailyInTerminal(t *testing.T) {
+	for name, run := range noPopupNoticeRunners() {
+		t.Run(name, func(t *testing.T) {
+			setupInteractiveCLIUpdate(t)
+			failOnCLIUpdatePopup(t)
+			if shown, out := run(t); !shown || !strings.Contains(out, "2026.10.05-134249") || !strings.Contains(out, "wendy update") {
+				t.Fatalf("first run: shown=%v out=%q, want the notice", shown, out)
+			}
+			if shown, out := run(t); shown || out != "" {
+				t.Fatalf("the notice repeated straight away: shown=%v out=%q", shown, out)
+			}
+			setCLIUpdateNoticeAge(t, 23*time.Hour)
+			if shown, out := run(t); shown || out != "" {
+				t.Fatalf("the notice repeated within a day: shown=%v out=%q", shown, out)
+			}
+			setCLIUpdateNoticeAge(t, 25*time.Hour)
+			if shown, out := run(t); !shown || !strings.Contains(out, "2026.10.05-134249") {
+				t.Fatalf("a day later: shown=%v out=%q, want the notice again", shown, out)
+			}
+			if shown, out := run(t); shown || out != "" {
+				t.Fatalf("the notice repeated twice in a day: shown=%v out=%q", shown, out)
+			}
+		})
+	}
+}
+
+func TestCLIUpdateNoticeStaysOncePerReleaseWithoutAPerson(t *testing.T) {
+	setupInteractiveCLIUpdate(t)
+	failOnCLIUpdatePopup(t)
+	stubNonInteractive(t)
+	if shown, out := runNotifyCLIUpdate(t); !shown || !strings.Contains(out, "2026.10.05-134249") {
+		t.Fatalf("first run: shown=%v out=%q, want the notice", shown, out)
+	}
+	setCLIUpdateNoticeAge(t, 25*time.Hour)
+	if shown, out := runNotifyCLIUpdate(t); shown || out != "" {
+		t.Fatalf("the notice repeated a day later: %q", out)
+	}
+}
+
+// "Ask again later" promises a day without reminders. The plain notice after a
+// failed command keeps that promise too.
+func TestCLIUpdateSnoozeCoversTheTerminalNotice(t *testing.T) {
+	setupInteractiveCLIUpdate(t)
+	previous := confirmCLIUpdate
+	t.Cleanup(func() { confirmCLIUpdate = previous })
+	confirmCLIUpdate = func(*cobra.Command, string) (bool, error) { return false, nil }
+	if shown, _ := runNotifyCLIUpdate(t); !shown {
+		t.Fatal("first prompt missing")
+	}
+	failed := noPopupNoticeRunners()["failed command"]
+	if shown, out := failed(t); shown {
+		t.Fatalf("a snoozed reminder came back after a failed command: %q", out)
+	}
+	if err := config.Update(func(cfg *config.Config) (bool, error) {
+		cfg.CLIUpdatePromptedAt = time.Now().Add(-25 * time.Hour).UTC().Format(time.RFC3339)
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if shown, out := failed(t); !shown || !strings.Contains(out, "wendy update") {
+		t.Fatalf("after the snooze: shown=%v out=%q, want the notice", shown, out)
+	}
+}
+
+// The popup used to open only when the installation was identified within one
+// second. "brew info" alone takes about half a second on a fast Mac and longer
+// on a slower one, and those people got one plain line per release instead.
+func TestCLIUpdatePopupSurvivesASlowInstallationLookup(t *testing.T) {
+	setupInteractiveCLIUpdate(t)
+	const lookup = 2 * time.Second // what Homebrew can take to answer
+	detectCLIUpdate = func(ctx context.Context) (cliupdate.Plan, error) {
+		deadline, bounded := ctx.Deadline()
+		if !bounded {
+			t.Error("the installation lookup has no time limit")
+		}
+		if time.Until(deadline) < lookup {
+			return cliupdate.Plan{}, context.DeadlineExceeded
+		}
+		return cliupdate.Plan{Method: "brew", Channel: "stable", Supported: true}, nil
+	}
+	previous := confirmCLIUpdate
+	t.Cleanup(func() { confirmCLIUpdate = previous })
+	prompts := 0
+	confirmCLIUpdate = func(*cobra.Command, string) (bool, error) {
+		prompts++
+		return false, nil
+	}
+	if shown, out := runNotifyCLIUpdate(t); !shown || prompts != 1 {
+		t.Fatalf("shown=%v popups=%d, want the popup: %q", shown, prompts, out)
+	}
+}
+
+// A package manager too slow even for the long wait must not hold up every
+// later command: once the plain notice has told the person, the lookup gets
+// only the short wait again until the next day's reminder is due.
+func TestCLIUpdateSlowInstallationLookupWaitsLongOnlyOncePerDay(t *testing.T) {
+	setupInteractiveCLIUpdate(t)
+	failOnCLIUpdatePopup(t)
+	var waits []time.Duration
+	detectCLIUpdate = func(ctx context.Context) (cliupdate.Plan, error) {
+		deadline, _ := ctx.Deadline()
+		waits = append(waits, time.Until(deadline))
+		return cliupdate.Plan{}, context.DeadlineExceeded // never answers in time
+	}
+	if shown, _ := runNotifyCLIUpdate(t); !shown {
+		t.Fatal("first run: want the plain notice")
+	}
+	if shown, _ := runNotifyCLIUpdate(t); shown {
+		t.Fatal("the notice repeated straight away")
+	}
+	setCLIUpdateNoticeAge(t, 25*time.Hour)
+	if shown, _ := runNotifyCLIUpdate(t); !shown {
+		t.Fatal("a day later: want the plain notice again")
+	}
+	if len(waits) != 3 {
+		t.Fatalf("installation lookups = %d, want 3", len(waits))
+	}
+	if waits[0] < 2*time.Second || waits[2] < 2*time.Second {
+		t.Fatalf("waits = %v: the day's first lookup must get the long wait", waits)
+	}
+	if waits[1] > cliUpdateExitWait {
+		t.Fatalf("waits = %v: a lookup that already failed today held up another command", waits)
 	}
 }

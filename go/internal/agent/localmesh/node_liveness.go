@@ -3,6 +3,7 @@ package localmesh
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/wendylabsinc/WendyOS/go/babel"
 	"github.com/wendylabsinc/wendy/go/internal/shared/asyncdiag"
@@ -29,6 +30,46 @@ func (n *Node) retireExpiredBabelPeers(snapshot babel.Snapshot) {
 		p.signalRetire()
 		asyncdiag.Print(fmt.Sprintf("wendy net local carrier retirement peer=%q link=%d transport=%q reason=%q",
 			p.device.Principal(), p.id, diagnosticText(p.transport, 32), "babel-liveness-expired"))
+	}
+}
+
+// notAfter belongs to the certificate clock. deadline carries a monotonic
+// reading so a backward clock correction cannot buy the link more time.
+type linkCertificateLifetime struct {
+	notAfter time.Time
+	deadline time.Time
+	// chain is the carrier's authenticated presentation, rechecked for
+	// revocation while the link lives.
+	chain [][]byte
+}
+
+func (n *Node) certificateClocks() (now, certificateNow time.Time) {
+	now = time.Now()
+	policy := n.Credentials.CertificateTimePolicy()
+	return now, policy.BaseTime(policy.WallTime())
+}
+
+func (l *linkCertificateLifetime) expired(now, certificateNow time.Time) bool {
+	if l.notAfter.IsZero() {
+		return false
+	}
+	l.deadline = minTime(l.deadline, now.Add(l.notAfter.Sub(certificateNow)))
+	return !now.Before(l.deadline)
+}
+
+// Handshake verification admits a link; it does not keep it. Like operator
+// links, a device link ends with the earlier certificate that admitted it. The
+// maintenance tick compares that end with the local certificate clock, never a
+// peer-supplied time, and signals the same per-link lifetime owner.
+func (n *Node) retireExpiredCertificatePeers() {
+	now, certificateNow := n.certificateClocks()
+	for _, p := range n.peers {
+		if p.retiring() || !p.certificateLifetime.expired(now, certificateNow) {
+			continue
+		}
+		p.signalRetire()
+		asyncdiag.Print(fmt.Sprintf("wendy net local carrier retirement peer=%q link=%d transport=%q reason=%q",
+			p.device.Principal(), p.id, diagnosticText(p.transport, 32), "certificate-expired"))
 	}
 }
 

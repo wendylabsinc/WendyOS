@@ -16,6 +16,14 @@ import (
 	"go.uber.org/zap"
 )
 
+// ErrSourceRejectedCertificate reports that a source refused this agent's
+// certificate.
+var ErrSourceRejectedCertificate = liteclient.ErrSourceRejectedCertificate
+
+// ErrSourceMayHaveRejectedCertificate reports an ambiguous TLS read failure
+// while connecting to a source.
+var ErrSourceMayHaveRejectedCertificate = liteclient.ErrSourceMayHaveRejectedCertificate
+
 const (
 	// Wendy Lite TLS and protocol handshakes need their own connection budget.
 	wendycomConnectTimeout = 15 * time.Second
@@ -27,6 +35,12 @@ const (
 	// wendycomUnsubscribeTimeout bounds the best-effort Unsubscribe on
 	// teardown, which Runner.Stop ends up waiting for.
 	wendycomUnsubscribeTimeout = time.Second
+	// wendycomPingTimeout bounds the wait for a board's answer to one ping.
+	// An answer that takes longer says nothing useful of its clock.
+	wendycomPingTimeout = 2 * time.Second
+	// wendycomPingsUnanswered is how many pings in a row go unanswered
+	// before the transport says so. It keeps pinging.
+	wendycomPingsUnanswered = 3
 )
 
 // wendycomClient is the part of liteclient.WendyLiteClient the transport
@@ -36,6 +50,7 @@ type wendycomClient interface {
 	SensorLinkSubscribe(channelIDs []uint32, timeout time.Duration) error
 	SensorLinkUnsubscribe(channelIDs []uint32, timeout time.Duration) error
 	AddSensorDataListener(fn func(*sensorlinkpb.SensorData)) func()
+	ClockPing(ctx context.Context, timeout time.Duration) (liteclient.ClockPing, error)
 	PeerCertificate() *x509.Certificate
 	Done() <-chan struct{}
 	Close() error
@@ -50,6 +65,10 @@ type wendycomTransport struct {
 	connect            func(context.Context) (wendycomClient, error)
 	sourceAssetID      int32 // the asset the board's certificate must name
 	sourcePrincipalURI string
+	// bracketed takes each ping the board answered with its clock's readings;
+	// nil when nothing places the board's frames by them. Set before a stream
+	// is opened (clockTransport).
+	bracketed func(sensorlink.ClockBracket)
 
 	mu     sync.Mutex
 	client wendycomClient // nil until the first successful connect
@@ -69,7 +88,7 @@ type wendycomTransport struct {
 // chains to the agent's CA, so the transport also refuses a board whose
 // certificate does not name p.SourceAssetID, as mtlsDialer does for the other
 // transports.
-func NewWendyComTransport(logger *zap.Logger, certPEM, chainPEM, keyPEM string, p SensorPairing, addr string) (SensorTransport, error) {
+func NewWendyComTransport(logger *zap.Logger, certPEM, chainPEM, keyPEM string, p SensorPairing, addr, liteIssuers string) (SensorTransport, error) {
 	if p.SourcePrincipalURI != "" {
 		if err := p.Validate(); err != nil {
 			return nil, err
@@ -82,7 +101,7 @@ func NewWendyComTransport(logger *zap.Logger, certPEM, chainPEM, keyPEM string, 
 		return nil, errors.New("mcusource: agent has no CA chain to verify a Wendy Lite board against")
 	}
 	return &wendycomTransport{
-		logger:             logger.With(zap.Int32("source", p.SourceAssetID), zap.String("addr", addr)),
+		logger:             logger.With(zap.String("name", p.Name), zap.String("source", p.Key()), zap.String("addr", addr)),
 		sourceAssetID:      p.SourceAssetID,
 		sourcePrincipalURI: p.SourcePrincipalURI,
 		connect: func(ctx context.Context) (wendycomClient, error) {
@@ -92,7 +111,7 @@ func NewWendyComTransport(logger *zap.Logger, certPEM, chainPEM, keyPEM string, 
 			}
 			if p.SourcePrincipalURI != "" {
 				c := liteclient.NewWendyLiteClient()
-				if err := c.ConnectSensorSource(ctx, addr, cert, chainPEM, p.SourcePrincipalURI); err != nil {
+				if err := c.ConnectSensorSourceWithLiteIssuers(ctx, addr, cert, chainPEM, p.SourcePrincipalURI, liteIssuers); err != nil {
 					return nil, err
 				}
 				return c, nil
@@ -227,6 +246,76 @@ func (t *wendycomTransport) Stream(ctx context.Context, channels []uint32) (<-ch
 	return frames, closeStream, nil
 }
 
+func (t *wendycomTransport) setClockBrackets(bracketed func(sensorlink.ClockBracket)) {
+	t.bracketed = bracketed
+}
+
+// errNoClockFromPings ends the pinging of a board whose answers bring no
+// reading of its clock.
+var errNoClockFromPings = errors.New("mcusource: wendycom ping answer has no clock readings")
+
+// pingClock pings the board at the pace a raw TCP source is pinged at and
+// hands on each ping it answered with its clock's readings, until ctx is done.
+// A ping is a command of its own beside the frames: the client sends it from
+// this goroutine and its answer is one more message on the client's read
+// loop, so no frame waits for a ping or its answer.
+//
+// It stops for the rest of the connection, saying so once, when the board
+// refuses a peer's ping (firmware from before the ping reply) or answers
+// without readings: the board's frames are then placed by their arrival, as
+// they were before.
+//
+// It does not stop for pings left unanswered. Firmware that gives no clock
+// still answers, so silence means a link that is slow or lossy now, and that
+// can change while the connection lasts; a silent board costs one ping per
+// period. One line says when wendycomPingsUnanswered in a row went
+// unanswered, and one when the board answers: the first time, and again
+// after such a run.
+func (t *wendycomTransport) pingClock(ctx context.Context, c wendycomClient, bracketed func(sensorlink.ClockBracket)) {
+	const placedByArrival = "; its samples are placed by their arrival"
+	answered := false
+	unanswered := 0
+	sensorlink.RunPings(ctx, func() error {
+		ping, err := c.ClockPing(ctx, wendycomPingTimeout)
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case errors.Is(err, liteclient.ErrBadState):
+			t.logger.Info("sensor source refuses a ping from this device, as firmware from before the ping reply does" + placedByArrival)
+			return err
+		case err != nil:
+			if unanswered++; unanswered == wendycomPingsUnanswered {
+				t.logger.Info("sensor source leaves pings unanswered; it is still pinged"+placedByArrival+" until it answers again",
+					zap.Int("pings", unanswered), zap.Error(err))
+			}
+			return nil
+		}
+		// The answer's own ts_us is not used: the command carries no time,
+		// and this end kept when it sent it.
+		var readings sensorlinkpb.Ping
+		if reply := ping.Reply; reply != nil {
+			readings.RxUs, readings.TxUs = reply.RxUs, reply.TxUs
+		}
+		roundTrip := ping.Received.Sub(ping.Sent)
+		bracket, ok := sensorlink.Bracket(&readings, ping.Sent, roundTrip)
+		if !ok {
+			t.logger.Info("sensor source answers a ping without its clock's readings" + placedByArrival)
+			return errNoClockFromPings
+		}
+		switch {
+		case !answered:
+			t.logger.Info("sensor source answers pings with readings of its clock; its samples are placed by them",
+				zap.Duration("round_trip", roundTrip))
+		case unanswered >= wendycomPingsUnanswered:
+			t.logger.Info("sensor source answers pings again; its samples are placed by the readings of its clock",
+				zap.Duration("round_trip", roundTrip), zap.Int("unanswered", unanswered))
+		}
+		answered, unanswered = true, 0
+		bracketed(bracket)
+		return nil
+	})
+}
+
 func (t *wendycomTransport) streamFrames(ctx context.Context, channels []uint32, frames frameSink) (func() error, error) {
 	c, err := t.clientFor(ctx)
 	if err != nil {
@@ -243,6 +332,10 @@ func (t *wendycomTransport) streamFrames(ctx context.Context, channels []uint32,
 		return nil, fmt.Errorf("mcusource: wendycom subscribe: %w", err)
 	}
 	stop := make(chan struct{})
+	pingCtx, stopPings := context.WithCancel(ctx)
+	if t.bracketed != nil {
+		go t.pingClock(pingCtx, c, t.bracketed)
+	}
 	go func() {
 		// Frames carry no end-of-stream marker, so the stream ends when the
 		// board drops off, when ctx is cancelled, or when closeFn runs.
@@ -251,11 +344,13 @@ func (t *wendycomTransport) streamFrames(ctx context.Context, channels []uint32,
 		case <-ctx.Done():
 		case <-stop:
 		}
+		stopPings()
 		s.finish()
 	}()
 	var once sync.Once
 	closeFn := func() error {
 		once.Do(func() {
+			stopPings()
 			removeListener()
 			s.finish()
 			close(stop)

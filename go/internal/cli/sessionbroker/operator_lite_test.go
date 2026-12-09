@@ -231,7 +231,7 @@ func TestOperatorLiteRoutedTLSWendyComAndSetupCancellation(t *testing.T) {
 	}, pins,
 		func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return openOperatorLite(ctx, cc, MeshSelector(target), nil)
-		})
+		}, nil)
 	if err != nil {
 		cancel()
 		t.Fatal(err)

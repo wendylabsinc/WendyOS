@@ -19,6 +19,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
@@ -338,15 +339,15 @@ func TestResolveLANAgentVersionFallsBackAcrossAddresses(t *testing.T) {
 		mu    sync.Mutex
 		calls []string
 	)
-	getAgentVersionAtAddress = func(_ context.Context, address string) (bool, *agentpb.GetAgentVersionResponse, error) {
+	getAgentVersionAtAddress = func(_ context.Context, address string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
 		mu.Lock()
 		calls = append(calls, address)
 		mu.Unlock()
 
 		if address == "192.168.1.23:50051" {
-			return false, nil, errors.New("dial tcp 192.168.1.23:50051: i/o timeout")
+			return false, nil, certs.WendyIdentity{}, errors.New("dial tcp 192.168.1.23:50051: i/o timeout")
 		}
-		return false, &agentpb.GetAgentVersionResponse{Version: "1.2.3"}, nil
+		return false, &agentpb.GetAgentVersionResponse{Version: "1.2.3"}, certs.WendyIdentity{}, nil
 	}
 
 	dev := models.LANDevice{
@@ -355,7 +356,7 @@ func TestResolveLANAgentVersionFallsBackAcrossAddresses(t *testing.T) {
 		Port:      defaultAgentPort,
 	}
 
-	address, _, resp, err := resolveLANAgentVersion(context.Background(), dev)
+	address, _, resp, _, err := resolveLANAgentVersion(context.Background(), dev)
 	if err != nil {
 		t.Fatalf("resolveLANAgentVersion() error = %v", err)
 	}
@@ -376,6 +377,26 @@ func TestResolveLANAgentVersionFallsBackAcrossAddresses(t *testing.T) {
 	}
 }
 
+// A probe can be answered by any host on the network, and the picker, `wendy
+// discover` and MCP render what it says, so the strings it supplies are
+// sanitised where they are read.
+func TestResolveLANVersionSanitisesProbeStrings(t *testing.T) {
+	orig := getAgentVersionAtAddress
+	defer func() { getAgentVersionAtAddress = orig }()
+	osVersion := "0.20.1\u009b0m"
+	getAgentVersionAtAddress = func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
+		return false, &agentpb.GetAgentVersionResponse{Version: "\x1b[31m1.2.3\u202e", Os: "linux\x07", OsVersion: &osVersion}, certs.WendyIdentity{}, nil
+	}
+
+	dev, _, err := resolveLANVersion(context.Background(), models.LANDevice{IPAddress: "192.168.1.50", Port: defaultAgentPort})
+	if err != nil {
+		t.Fatalf("resolveLANVersion() error = %v", err)
+	}
+	if dev.AgentVersion != "1.2.3" || dev.OS != "linux" || dev.OSVersion != "0.20.10m" {
+		t.Fatalf("AgentVersion/OS/OSVersion = %q/%q/%q, want 1.2.3/linux/0.20.10m", dev.AgentVersion, dev.OS, dev.OSVersion)
+	}
+}
+
 // TestResolveLANAgentVersionAllowsMTLSHandshakeTime guards against the
 // nested-timeout inversion that left provisioned devices stuck on the failure
 // glyph in the discover picker: the per-address probe budget
@@ -391,18 +412,18 @@ func TestResolveLANAgentVersionAllowsMTLSHandshakeTime(t *testing.T) {
 	// Simulate a provisioned device whose autoTLS handshake takes longer than
 	// the old 1500ms budget but well within a single mtlsProbeTimeout.
 	const handshake = 2200 * time.Millisecond
-	getAgentVersionAtAddress = func(ctx context.Context, _ string) (bool, *agentpb.GetAgentVersionResponse, error) {
+	getAgentVersionAtAddress = func(ctx context.Context, _ string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
 		select {
 		case <-time.After(handshake):
-			return true, &agentpb.GetAgentVersionResponse{Version: "9.9.9"}, nil
+			return true, &agentpb.GetAgentVersionResponse{Version: "9.9.9"}, certs.WendyIdentity{}, nil
 		case <-ctx.Done():
-			return false, nil, ctx.Err()
+			return false, nil, certs.WendyIdentity{}, ctx.Err()
 		}
 	}
 
 	dev := models.LANDevice{IPAddress: "192.168.1.50", Port: defaultAgentPort}
 
-	_, _, resp, err := resolveLANAgentVersion(context.Background(), dev)
+	_, _, resp, _, err := resolveLANAgentVersion(context.Background(), dev)
 	if err != nil {
 		t.Fatalf("resolveLANAgentVersion() error = %v; per-address probe budget too short to complete an mTLS handshake", err)
 	}
@@ -501,12 +522,9 @@ func TestResolveDeviceAddress_Flag(t *testing.T) {
 	defer func() { deviceFlag = origFlag }()
 	deviceFlag = "my-device.local"
 
-	addr, pinKey, isDefault, err := resolveDeviceAddress()
+	addr, pinKey, err := resolveDeviceAddress()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
-	}
-	if isDefault {
-		t.Fatal("expected isDefault=false when --device flag is set")
 	}
 	if addr != "my-device.local:50051" {
 		t.Fatalf("addr = %q, want %q", addr, "my-device.local:50051")
@@ -516,61 +534,14 @@ func TestResolveDeviceAddress_Flag(t *testing.T) {
 	}
 }
 
-func TestResolveDeviceAddress_DefaultDevice(t *testing.T) {
-	origFlag := deviceFlag
-	defer func() { deviceFlag = origFlag }()
-	deviceFlag = ""
-
-	setTempConfig(t, &config.Config{DefaultDevice: "wendy-thor.local"})
-
-	addr, pinKey, isDefault, err := resolveDeviceAddress()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !isDefault {
-		t.Fatal("expected isDefault=true when using default device from config")
-	}
-	if addr != "wendy-thor.local:50051" {
-		t.Fatalf("addr = %q, want %q", addr, "wendy-thor.local:50051")
-	}
-	if pinKey != "wendy-thor.local" {
-		t.Fatalf("pinKey = %q, want %q — the pin must be filed under the name the user typed, not the dialled address", pinKey, "wendy-thor.local")
-	}
-}
-
 func TestResolveDeviceAddress_ExplicitHostPortFlag(t *testing.T) {
 	origFlag := deviceFlag
 	defer func() { deviceFlag = origFlag }()
 	deviceFlag = "my-mac.local:50051"
 
-	addr, pinKey, isDefault, err := resolveDeviceAddress()
+	addr, pinKey, err := resolveDeviceAddress()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
-	}
-	if isDefault {
-		t.Fatal("expected isDefault=false when --device flag is set")
-	}
-	if addr != "my-mac.local:50051" {
-		t.Fatalf("addr = %q, want %q", addr, "my-mac.local:50051")
-	}
-	if pinKey != "my-mac.local" {
-		t.Fatalf("pinKey = %q, want %q — the pin must be filed under the name the user typed, not the dialled address", pinKey, "my-mac.local")
-	}
-}
-
-func TestResolveDeviceAddress_ExplicitHostPortDefault(t *testing.T) {
-	origFlag := deviceFlag
-	defer func() { deviceFlag = origFlag }()
-	deviceFlag = ""
-
-	setTempConfig(t, &config.Config{DefaultDevice: "my-mac.local:50051"})
-
-	addr, pinKey, isDefault, err := resolveDeviceAddress()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !isDefault {
-		t.Fatal("expected isDefault=true when using default device from config")
 	}
 	if addr != "my-mac.local:50051" {
 		t.Fatalf("addr = %q, want %q", addr, "my-mac.local:50051")
@@ -585,12 +556,9 @@ func TestResolveDeviceAddress_IPv6ZoneFlag(t *testing.T) {
 	defer func() { deviceFlag = origFlag }()
 	deviceFlag = "fe80::8c13:12bf:4df8:b976%en24"
 
-	addr, pinKey, isDefault, err := resolveDeviceAddress()
+	addr, pinKey, err := resolveDeviceAddress()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
-	}
-	if isDefault {
-		t.Fatal("expected isDefault=false when --device flag is set")
 	}
 	if addr != "[fe80::8c13:12bf:4df8:b976%en24]:50051" {
 		t.Fatalf("addr = %q, want %q", addr, "[fe80::8c13:12bf:4df8:b976%en24]:50051")
@@ -600,34 +568,12 @@ func TestResolveDeviceAddress_IPv6ZoneFlag(t *testing.T) {
 	}
 }
 
-func TestResolveDeviceAddress_IPv6DefaultDevice(t *testing.T) {
-	origFlag := deviceFlag
-	defer func() { deviceFlag = origFlag }()
-	deviceFlag = ""
-
-	setTempConfig(t, &config.Config{DefaultDevice: "fe80::1%en0"})
-
-	addr, pinKey, isDefault, err := resolveDeviceAddress()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !isDefault {
-		t.Fatal("expected isDefault=true when using default device from config")
-	}
-	if addr != "[fe80::1%en0]:50051" {
-		t.Fatalf("addr = %q, want %q", addr, "[fe80::1%en0]:50051")
-	}
-	if pinKey != "fe80::1%en0" {
-		t.Fatalf("pinKey = %q, want %q — the pin must be filed under the name the user typed, not the dialled address", pinKey, "fe80::1%en0")
-	}
-}
-
 func TestResolveDeviceAddress_IPv6GlobalFlag(t *testing.T) {
 	origFlag := deviceFlag
 	defer func() { deviceFlag = origFlag }()
 	deviceFlag = "2001:db8::1"
 
-	addr, pinKey, _, err := resolveDeviceAddress()
+	addr, pinKey, err := resolveDeviceAddress()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -644,7 +590,7 @@ func TestResolveDeviceAddress_IPv4Flag(t *testing.T) {
 	defer func() { deviceFlag = origFlag }()
 	deviceFlag = "192.168.1.42"
 
-	addr, pinKey, _, err := resolveDeviceAddress()
+	addr, pinKey, err := resolveDeviceAddress()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -663,82 +609,27 @@ func TestResolveDeviceAddress_NoDevice(t *testing.T) {
 
 	setTempConfig(t, &config.Config{})
 
-	_, _, _, err := resolveDeviceAddress()
+	_, _, err := resolveDeviceAddress()
 	if err == nil {
 		t.Fatal("expected error when no device is specified")
 	}
 }
 
-func TestDefaultDeviceSearchLabel(t *testing.T) {
-	got := defaultDeviceSearchLabel("wendyos-daring-razorbill.local")
-	want := `Searching for default device "wendyos-daring-razorbill.local"...`
-	if got != want {
-		t.Fatalf("defaultDeviceSearchLabel() = %q, want %q", got, want)
-	}
-}
+// A config.json written by an older CLI can still name a default device. It is
+// no longer read: without --device or WENDY_DEVICE there is no target.
+func TestResolveDeviceAddress_IgnoresSavedDefaultDevice(t *testing.T) {
+	origFlag := deviceFlag
+	defer func() { deviceFlag = origFlag }()
+	deviceFlag = ""
 
-func TestFormatElapsedSeconds(t *testing.T) {
-	tests := []struct {
-		name    string
-		elapsed time.Duration
-		want    string
-	}{
-		{name: "fractional seconds", elapsed: 3420 * time.Millisecond, want: "3.42 seconds"},
-		{name: "rounding", elapsed: 3449 * time.Millisecond, want: "3.45 seconds"},
-		{name: "singular", elapsed: time.Second, want: "1.00 second"},
-		{name: "rounds to singular", elapsed: 1004 * time.Millisecond, want: "1.00 second"},
+	dir := t.TempDir()
+	t.Setenv("WENDY_CONFIG_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"defaultDevice":"wendy-thor.local"}`), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := formatElapsedSeconds(tt.elapsed); got != tt.want {
-				t.Fatalf("formatElapsedSeconds(%v) = %q, want %q", tt.elapsed, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestConnectResolvedAgent_UsesSpinnerForInteractiveDefaultDevice(t *testing.T) {
-	origInteractive := isInteractiveTerminalFn
-	origSpinner := runAgentConnectionSpinner
-	origJSON := jsonOutput
-	defer func() {
-		isInteractiveTerminalFn = origInteractive
-		runAgentConnectionSpinner = origSpinner
-		jsonOutput = origJSON
-	}()
-
-	isInteractiveTerminalFn = func() bool { return true }
-	jsonOutput = false
-
-	wantConn := &grpcclient.AgentConnection{Host: "wendyos-daring-razorbill.local"}
-	var (
-		gotLabel       string
-		spinnerInvoked bool
-	)
-	runAgentConnectionSpinner = func(_ context.Context, label string, _ func(context.Context) (*grpcclient.AgentConnection, error)) (*grpcclient.AgentConnection, error) {
-		spinnerInvoked = true
-		gotLabel = label
-		return wantConn, nil
-	}
-
-	gotConn, err := connectResolvedAgent(
-		context.Background(),
-		"wendyos-daring-razorbill.local",
-		hostPort("wendyos-daring-razorbill.local", defaultAgentPort),
-		true,
-	)
-	if err != nil {
-		t.Fatalf("connectResolvedAgent() error = %v", err)
-	}
-	if !spinnerInvoked {
-		t.Fatal("expected interactive default-device connection to use spinner")
-	}
-	if gotLabel != `Searching for default device "wendyos-daring-razorbill.local"...` {
-		t.Fatalf("spinner label = %q, want %q", gotLabel, `Searching for default device "wendyos-daring-razorbill.local"...`)
-	}
-	if gotConn != wantConn {
-		t.Fatal("connectResolvedAgent() did not return spinner result")
+	if _, _, err := resolveDeviceAddress(); !errors.Is(err, errNoDevice) {
+		t.Fatalf("err = %v, want errNoDevice", err)
 	}
 }
 
@@ -760,7 +651,7 @@ func TestConnectResolvedAgent_NoAuthProvisionedAgentRequiresLogin(t *testing.T) 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	conn, err := connectResolvedAgentWithProvisionedHint(ctx, "127.0.0.1", plaintextAddr, false, func() bool { return knownProvisionedMTLS })
+	conn, err := connectResolvedAgentWithProvisionedHint(ctx, "127.0.0.1", plaintextAddr, func() bool { return knownProvisionedMTLS })
 	if conn != nil {
 		conn.Close()
 		t.Fatal("connectResolvedAgent() returned a connection for an auth-only agent")
@@ -803,7 +694,7 @@ func TestConnectResolvedAgent_ExpectedDevicePreservesMTLSError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	conn, err := connectResolvedAgentWithProvisionedHint(ctx, "127.0.0.1", plaintextAddr, false, func() bool { return knownProvisionedMTLS })
+	conn, err := connectResolvedAgentWithProvisionedHint(ctx, "127.0.0.1", plaintextAddr, func() bool { return knownProvisionedMTLS })
 	if conn != nil {
 		conn.Close()
 		t.Fatal("connectResolvedAgent() returned a connection for an auth-only agent")

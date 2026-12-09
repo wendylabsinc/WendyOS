@@ -48,8 +48,8 @@ func TestDiscoveryFailureSurfaces(t *testing.T) {
 			setTempConfig(t, &config.Config{Auth: []config.AuthConfig{{Certificates: certsForOrgs(1)}}})
 			old := getAgentVersionAtAddress
 			t.Cleanup(func() { getAgentVersionAtAddress = old })
-			getAgentVersionAtAddress = func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, error) {
-				return false, nil, tc.err
+			getAgentVersionAtAddress = func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
+				return false, nil, certs.WendyIdentity{}, tc.err
 			}
 			dev := models.LANDevice{ID: "board", DisplayName: "board", IPAddress: "192.0.2.1", Port: 50052, IsMTLS: true, AgentVersion: "cached-version"}
 			failed, err := lanProber(context.Background(), dev)
@@ -89,8 +89,8 @@ func TestDiscoveryFailureSurfaces(t *testing.T) {
 			}
 			// The same target recovering removes stale diagnostics even if passed back
 			// into the prober with its previous failure attached.
-			getAgentVersionAtAddress = func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, error) {
-				return true, &agentpb.GetAgentVersionResponse{Version: "1.2.3"}, nil
+			getAgentVersionAtAddress = func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
+				return true, &agentpb.GetAgentVersionResponse{Version: "1.2.3"}, certs.WendyIdentity{}, nil
 			}
 			recovered, err := lanProber(context.Background(), failed)
 			if err != nil || recovered.ProbeFailure != nil {
@@ -167,15 +167,15 @@ func TestDiscoveryMultipleAddressFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			getAgentVersionAtAddress = func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, error) {
+			getAgentVersionAtAddress = func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
 				calls++
 				err := tc.first
 				if calls > 1 {
 					err = tc.second
 				}
-				return true, &agentpb.GetAgentVersionResponse{Version: "1.2.3"}, err
+				return true, &agentpb.GetAgentVersionResponse{Version: "1.2.3"}, certs.WendyIdentity{}, err
 			}
-			_, _, _, err := resolveLANAgentVersion(context.Background(), dev)
+			_, _, _, _, err := resolveLANAgentVersion(context.Background(), dev)
 			if calls != tc.calls {
 				t.Fatalf("calls = %d, want %d", calls, tc.calls)
 			}
@@ -219,7 +219,7 @@ func TestDiscoveryKeepsMTLSFailureWhenPlaintextProbeFails(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			_, _, err := getAgentVersionAtAddress(ctx, listener.Addr().String())
+			_, _, _, err := getAgentVersionAtAddress(ctx, listener.Addr().String())
 			if !errors.Is(err, tc.cause) {
 				t.Fatalf("plaintext RPC swallowed mTLS failure: %v", err)
 			}

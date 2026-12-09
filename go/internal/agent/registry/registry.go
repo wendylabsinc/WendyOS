@@ -30,10 +30,14 @@ import (
 	"github.com/distribution/reference"
 	"github.com/google/uuid"
 	digest "github.com/opencontainers/go-digest"
+	"github.com/soheilhy/cmux"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/status"
 
+	agentcontainerd "github.com/wendylabsinc/wendy/go/internal/agent/containerd"
 	"github.com/wendylabsinc/wendy/go/internal/agent/delivery"
 	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
+	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 )
 
 // Server is the embedded OCI registry HTTP server.
@@ -75,11 +79,19 @@ func LocalImagePrefix(listenAddr string) (string, error) { return imagePrefixFor
 type authorizationOptions struct {
 	source delivery.Source
 	mode   interceptor.OrgMode
+	keys   *trustedkeys.Store
 }
 type Option func(*authorizationOptions)
 
 func WithDeliveryAuthorization(source delivery.Source, mode interceptor.OrgMode) Option {
 	return func(o *authorizationOptions) { o.source = source; o.mode = mode }
+}
+
+// WithTrustedKeys makes the registry a Closed device's: a push needs a
+// trusted key with at least the operator role, or, over plain HTTP, the
+// owner's keyless apps switch. It replaces the enrolled-device checks.
+func WithTrustedKeys(keys *trustedkeys.Store) Option {
+	return func(o *authorizationOptions) { o.keys = keys }
 }
 
 func Start(ctx context.Context, containerdAddr, listenAddr string, logger *zap.Logger, tlsConfig *tls.Config, options ...Option) (*Server, error) {
@@ -105,6 +117,8 @@ func Start(ctx context.Context, containerdAddr, listenAddr string, logger *zap.L
 	for _, option := range options {
 		option(&config)
 	}
+	// A Closed device without a TLS config (its TLS identity failed) serves
+	// plain HTTP, which trustedKeyMiddleware admits only for keyless apps.
 	reg.deliverySource = config.source
 	var backend ociregistry.Interface = safeDeleteRegistry{
 		Interface: reg,
@@ -120,7 +134,9 @@ func Start(ctx context.Context, containerdAddr, listenAddr string, logger *zap.L
 	mux.Handle("/", ociHandler)
 
 	var handler http.Handler = mux
-	if config.source != nil {
+	if config.keys != nil {
+		handler = trustedKeyMiddleware(config.keys)(handler)
+	} else if config.source != nil {
 		handler = authorizationMiddleware(config.source, config.mode)(handler)
 	}
 	handler = loggingMiddleware(logger)(securityHeadersMiddleware(handler))
@@ -129,11 +145,6 @@ func Start(ctx context.Context, containerdAddr, listenAddr string, logger *zap.L
 	if err != nil {
 		client.Close()
 		return nil, fmt.Errorf("listening on %s for registry: %w", listenAddr, err)
-	}
-
-	var serveListener net.Listener = tcpLis
-	if tlsConfig != nil {
-		serveListener = tls.NewListener(tcpLis, tlsConfig)
 	}
 
 	// NB: ReadTimeout/WriteTimeout are absolute deadlines on the whole request
@@ -153,16 +164,8 @@ func Start(ctx context.Context, containerdAddr, listenAddr string, logger *zap.L
 
 	s := &Server{httpServer: srv, client: client, logger: logger}
 
-	scheme := "HTTP"
-	if tlsConfig != nil {
-		scheme = "HTTPS"
-	}
-	go func() {
-		logger.Info("Dev registry listening", zap.String("address", listenAddr), zap.String("scheme", scheme))
-		if err := srv.Serve(serveListener); err != nil && err != http.ErrServerClosed {
-			logger.Error("Dev registry server error", zap.Error(err))
-		}
-	}()
+	keylessHTTP := config.keys != nil && config.keys.KeylessApps()
+	serveRegistry(srv, tcpLis, tlsConfig, keylessHTTP, logger)
 
 	go func() {
 		<-ctx.Done()
@@ -173,6 +176,45 @@ func Start(ctx context.Context, containerdAddr, listenAddr string, logger *zap.L
 
 	return s, nil
 }
+
+// serveRegistry shares the advertised port between trusted TLS and optional
+// keyless HTTP, including on simulators that forward just this one port.
+func serveRegistry(srv *http.Server, listener net.Listener, tlsConfig *tls.Config, keylessHTTP bool, logger *zap.Logger) {
+	serve := func(l net.Listener) {
+		if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+			logger.Error("Dev registry server error", zap.Error(err))
+		}
+	}
+	logger.Info("Dev registry listening", zap.String("address", listener.Addr().String()), zap.Bool("tls", tlsConfig != nil), zap.Bool("keyless_http", keylessHTTP))
+	if tlsConfig == nil {
+		go serve(listener)
+		return
+	}
+	if keylessHTTP {
+		// Both Serve calls close their listener during shutdown. cmux's
+		// child listeners delegate Close to the same underlying socket.
+		m := cmux.New(&sharedRegistryListener{Listener: listener, close: sync.OnceValue(listener.Close)})
+		m.SetReadTimeout(srv.ReadHeaderTimeout)
+		secure := m.Match(cmux.TLS())
+		plain := m.Match(cmux.Any())
+		go serve(tls.NewListener(secure, tlsConfig))
+		go serve(plain)
+		go func() {
+			if err := m.Serve(); err != nil && !errors.Is(err, net.ErrClosed) {
+				logger.Error("Dev registry listener error", zap.Error(err))
+			}
+		}()
+		return
+	}
+	go serve(tls.NewListener(listener, tlsConfig))
+}
+
+type sharedRegistryListener struct {
+	net.Listener
+	close func() error
+}
+
+func (l *sharedRegistryListener) Close() error { return l.close() }
 
 // ---------------------------------------------------------------------------
 // HTTP middleware & handlers
@@ -783,6 +825,11 @@ func (r containerdRegistry) MountBlob(ctx context.Context, fromRepo, toRepo stri
 }
 
 func (r containerdRegistry) PushManifest(ctx context.Context, repo string, tag string, contents []byte, mediaType string) (ociregistry.Descriptor, error) {
+	if tag != "" {
+		if err := agentcontainerd.ImageReplaceError(ctx, r.client, r.imageName(repo, tag)); err != nil {
+			return ociregistry.Descriptor{}, ociregistry.NewError(status.Convert(err).Message(), ociregistry.ErrDenied.Code(), nil)
+		}
+	}
 	desc := ociregistry.Descriptor{
 		Digest:    digest.FromBytes(contents),
 		Size:      int64(len(contents)),

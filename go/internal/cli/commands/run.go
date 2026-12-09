@@ -41,9 +41,8 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/browseropen"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
-	"github.com/wendylabsinc/wendy/go/internal/shared/seriallock"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile/gpu"
@@ -700,7 +699,7 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().Lookup("build-host").NoOptDefVal = optionalDevicePickerValue
 	cmd.Flags().BoolVar(&opts.debug, "debug", false, "Enable debug logging")
 	cmd.Flags().BoolVar(&opts.deploy, "deploy", false, "Create container but do not start it")
-	cmd.Flags().BoolVar(&opts.skipCloudRegistration, "skip-cloud-registration", false, "Deploy without registering apps in Cloud (offline use)")
+	cmd.Flags().BoolVar(&opts.skipCloudRegistration, "skip-cloud-registration", false, "Offline use: skip the Cloud lookup for a replaced deployment (wendy run no longer registers apps in Cloud)")
 	cmd.Flags().StringVar(&opts.recordRelease, "record-release", "", "Record this deploy in Cloud as a release with this tag (off by default)")
 	cmd.Flags().BoolVar(&opts.detach, "detach", false, "Start container and return without streaming logs or opening the app URL; waits for readiness only with --wait-ready")
 	addReadinessFlags(cmd, &opts)
@@ -808,8 +807,7 @@ func runWithInterruptChannel(parent context.Context, sigCh <-chan os.Signal, run
 
 // resolveRunTarget resolves the target device for the run command. It first
 // tries resolveTarget (direct/picker). If that fails and cloud auth entries
-// exist, it retries via the cloud tunnel using the device name from --device
-// or the configured default.
+// exist, it retries via the cloud tunnel using the device name from --device.
 func resolveRunTarget(ctx context.Context, opts ...resolveOption) (*SelectedDevice, error) {
 	return resolveWithCloudFallback(ctx, "", opts...)
 }
@@ -819,24 +817,21 @@ func resolveRunTarget(ctx context.Context, opts ...resolveOption) (*SelectedDevi
 // An explicit name always wins, and must never be silently replaced by
 // deviceFlag: those name two different machines during `wendy run --build-host`,
 // and preferring the flag would build on the deploy target.
-func cloudFallbackDeviceName(explicit, flagValue, configDefault string) string {
+func cloudFallbackDeviceName(explicit, flagValue string) string {
 	if explicit != "" {
 		return explicit
 	}
-	if flagValue != "" {
-		return flagValue
-	}
-	return configDefault
+	return flagValue
 }
 
 // A LAN hostname often differs from the Cloud display name. When the name has
 // a saved asset identity, look up that exact asset through Cloud; the identity
 // check still verifies the selected org and asset before connecting.
-func cloudDefaultSelector(defaultName string, expected *certs.WendyIdentity) string {
+func cloudNameSelector(name string, expected *certs.WendyIdentity) string {
 	if expected != nil && expected.EntityType == certs.EntityAsset && expected.EntityID != "" {
 		return expected.EntityID
 	}
-	return defaultName
+	return name
 }
 
 // resolveWithCloudFallback is resolveRunTarget with the cloud-tunnel device name
@@ -853,46 +848,14 @@ func cloudDefaultSelector(defaultName string, expected *certs.WendyIdentity) str
 // An empty cloudName preserves the original behaviour for the deploy target,
 // where --device IS the device being resolved.
 func resolveWithCloudFallback(ctx context.Context, cloudName string, opts ...resolveOption) (*SelectedDevice, error) {
-	// A saved default that fails on LAN should get its existing Cloud route
-	// before the picker asks to move this run to another device. The hook is
-	// only called for an implicit default, so explicit --device and build-host
-	// selectors retain their normal fallback behavior.
-	cloudCheckedBeforePicker := false
-	resolveOpts := append(append([]resolveOption(nil), opts...), func(c *resolveConfig) {
-		c.sameTargetFallback = func(ctx context.Context, defaultName string) (*SelectedDevice, error) {
-			cloudCheckedBeforePicker = true
-			cfg, err := config.Load()
-			if err != nil {
-				return nil, err
-			}
-			if len(cfg.Auth) == 0 {
-				return nil, fmt.Errorf("no Wendy Cloud session available")
-			}
-			conn, err := connectToPinnedCloudName(ctx, cfg, defaultName)
-			if err != nil {
-				return nil, err
-			}
-			return &SelectedDevice{Agent: conn}, nil
-		}
-	})
-	target, err := resolveTarget(ctx, resolveOpts...)
+	target, err := resolveTarget(ctx, opts...)
 	if err == nil {
 		return target, nil
-	}
-	// If Cloud was already checked, the error came from the ensuing recovery
-	// flow (possibly after the user selected another device). Retrying Cloud
-	// here could silently replace that selection with the saved default.
-	if cloudCheckedBeforePicker {
-		return nil, err
 	}
 	// An MCP-spawned run deploys to the MCP session's device or fails. An
 	// explicit name already checked in Cloud must keep that session's result.
 	var cloudNameErr *cloudNameResolutionError
 	if stopConnectionRecovery(err) || errors.As(err, &cloudNameErr) || cloudFallbackDisabled(cloudName) {
-		return nil, err
-	}
-	var stopped *defaultDeviceRecoveryStoppedError
-	if errors.As(err, &stopped) {
 		return nil, err
 	}
 	// The user picked a local VM. Falling back to a cloud device here would
@@ -906,13 +869,13 @@ func resolveWithCloudFallback(ctx context.Context, cloudName string, opts ...res
 		return nil, err
 	}
 
-	deviceName := cloudFallbackDeviceName(cloudName, deviceFlag, cfg.DefaultDevice)
+	deviceName := cloudFallbackDeviceName(cloudName, deviceFlag)
 	if deviceName == "" {
 		return nil, err
 	}
 
 	// An explicit --device or build host whose dial failed without a DNS miss
-	// is pinned here just as the default is.
+	// is pinned here.
 	cloudConn, cloudErr := cloudFallbackConnectFn(ctx, cfg, deviceName)
 	if cloudErr != nil {
 		if errors.Is(cloudErr, errDeviceIdentityRefused) {
@@ -1192,6 +1155,9 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 
 	if err := appCfg.Validate(); err != nil {
 		return invalidAppConfigError(err)
+	}
+	if err := checkAppID(appCfg.AppID); err != nil {
+		cliNotice("Warning: %v. It runs here, but wendy app publish will refuse it until you rename appId in wendy.json.", err)
 	}
 	activationStep(ctx, "connect", map[string]string{"project_recognized": "true"})
 	if err := warnAppConfigFile(cfgPath); err != nil {
@@ -1900,6 +1866,10 @@ func runWithProvider(ctx context.Context, p providers.DeviceProvider, device mod
 	if opts.builder != "" {
 		return commandErrorf(errConfigInvalid, "--builder is only used when --device selects a WendyOS device; use --device docker or --device apple-container for local provider runs")
 	}
+	var selectedBoard serialsession.Board
+	if port := device.ConnectionInfo["serialPort"]; port != "" && device.ConnectionType() == "USB" {
+		selectedBoard = serialsession.Resolve(port)
+	}
 	projectType, err := resolveRunProjectType(projectPath, opts.buildType)
 	if err != nil {
 		return err
@@ -1956,7 +1926,7 @@ func runWithProvider(ctx context.Context, p providers.DeviceProvider, device mod
 		var err error
 		app, err = providerBuild(ctx, p, device, projectPath, projectType, product, opts)
 		if err != nil {
-			app, err = offerLiteReinstallAndRebuild(ctx, p, device, projectPath, projectType, product, opts, err)
+			app, err = offerLiteReinstallAndRebuild(ctx, p, device, selectedBoard, projectPath, projectType, product, opts, err)
 			if err != nil {
 				return err
 			}
@@ -2087,37 +2057,6 @@ func deviceNeedsInstall(device models.ExternalDevice) bool {
 	return device.ConnectionInfo["needsInstall"] == "true"
 }
 
-var (
-	serialPortFreeBudget = 6 * time.Second // probe worst case: 3s handshake + 3s identity
-	serialPortFreePoll   = 200 * time.Millisecond
-)
-
-// waitForSerialPortFree reports whether port is free of an advisory lock, waiting
-// up to serialPortFreeBudget for a holder to release it. Only ErrLocked is waited
-// on; other Acquire failures aren't contention and the caller's own open reports
-// them better. Always true on Windows, where Acquire is a no-op.
-func waitForSerialPortFree(ctx context.Context, port string) bool {
-	deadline := time.Now().Add(serialPortFreeBudget)
-	for {
-		lock, err := seriallock.Acquire(port)
-		if err == nil {
-			lock.Release()
-			return true
-		}
-		if !errors.Is(err, seriallock.ErrLocked) {
-			return true
-		}
-		if !time.Now().Before(deadline) {
-			return false
-		}
-		select {
-		case <-time.After(serialPortFreePoll):
-		case <-ctx.Done():
-			return false
-		}
-	}
-}
-
 // offerLiteReinstallAndRebuild handles a provider build that failed because
 // the device cannot host the app: either its existing firmware does not
 // support the app's requirements (native or WASM apps), or it has no Wendy
@@ -2126,10 +2065,10 @@ func waitForSerialPortFree(ctx context.Context, port string) bool {
 // builds again. In every other case — including --yes, which must not
 // silently accept a destructive reinstall — it returns the build error
 // unchanged.
-func offerLiteReinstallAndRebuild(ctx context.Context, p providers.DeviceProvider, device models.ExternalDevice, projectPath, projectType, product string, opts runOptions, buildErr error) (*providers.BuiltApp, error) {
+func offerLiteReinstallAndRebuild(ctx context.Context, p providers.DeviceProvider, device models.ExternalDevice, selectedBoard serialsession.Board, projectPath, projectType, product string, opts runOptions, buildErr error) (*providers.BuiltApp, error) {
 	wrapped := commandErrorf(errBuildFailed, "provider build: %w", buildErr)
 	unsupported, ok := shouldOfferLiteReinstall(buildErr, device, !opts.yes && isInteractiveTerminal())
-	if !ok {
+	if !ok || selectedBoard.Port == "" {
 		return nil, wrapped
 	}
 
@@ -2153,7 +2092,7 @@ func offerLiteReinstallAndRebuild(ctx context.Context, p providers.DeviceProvide
 		return nil, wrapped
 	}
 
-	board, err := pickWendyLiteBoard("", false)
+	board, err := pickWendyLiteBoard(ctx, "", false)
 	if err != nil {
 		if errors.Is(err, ErrUserCancelled) {
 			return nil, wrapped
@@ -2161,22 +2100,7 @@ func offerLiteReinstallAndRebuild(ctx context.Context, p providers.DeviceProvide
 		return nil, err
 	}
 
-	if freshInstall {
-		// Improbable, but the picker's scanner may still be probing this port,
-		// so wait until the port is free. The lock is released immediately:
-		// installESP32Firmware takes its own, and flock is per-descriptor, so
-		// holding ours would block it.
-		port := device.ConnectionInfo["serialPort"]
-		if !waitForSerialPortFree(ctx, port) {
-			cliNotice("Serial port %s is still in use; attempting the install anyway.", port)
-		}
-	}
-
-	serialDevice := discovery.SerialPortInfo{
-		Port:      device.ConnectionInfo["serialPort"],
-		Transport: discovery.SerialTransportNativeUSB,
-	}
-	if err := installESP32Firmware(ctx, false, board, serialDevice, wifiCLIOptions{}, "", preEnrollOptions{mode: preEnrollAuto}); err != nil {
+	if err := installESP32Firmware(ctx, false, "", board, selectedBoard, wifiCLIOptions{}, "", preEnrollOptions{mode: preEnrollAuto}); err != nil {
 		return nil, fmt.Errorf("reinstalling Wendy Lite: %w", err)
 	}
 
@@ -2261,8 +2185,9 @@ func runWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cwd str
 	if err != nil {
 		return err
 	}
-	if err := registerCloudAppsFn(ctx, conn, []string{appCfg.AppID}, opts.skipCloudRegistration); err != nil {
-		return err
+	// Offline use: no Cloud lookup either.
+	if !opts.skipCloudRegistration {
+		noticeReplacedDeployment(ctx, conn, appCfg.AppID)
 	}
 	if opts.release != nil {
 		if err := opts.release.prepare(ctx, deploymentProvisioningService{conn}, config.Load); err != nil {
@@ -2358,6 +2283,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 
 	if isContainerPlatform(platform) && projectType != "compose" {
 		printMissingNetworkWarnings(appCfg)
+		printCameraShareNotice(ctx, conn, appCfg)
 	}
 
 	if appCfg.Run != nil && appCfg.Run.Command != "" {

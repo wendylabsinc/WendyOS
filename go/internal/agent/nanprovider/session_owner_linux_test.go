@@ -3,6 +3,7 @@
 package nanprovider
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
@@ -10,7 +11,58 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 )
+
+func TestParkedRecoveryWaitsForANewSupplicantSocket(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "global")
+	addr := &net.UnixAddr{Name: path, Net: "unixgram"}
+	control, err := net.ListenUnixgram("unixgram", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	original := pinControlSocket(path)
+	if original == nil {
+		t.Fatal("could not pin original global control socket")
+	}
+	defer original.Close()
+	staysParked := func() {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		defer cancel()
+		if err := waitForSupplicantReplacement(ctx, original, path, time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("recovery resumed without a replacement socket: %v", err)
+		}
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	staysParked()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	staysParked()
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	staysParked()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := net.ListenUnixgram("unixgram", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replacement.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := waitForSupplicantReplacement(ctx, original, path, time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestAbsentNANStatusRequiresExactHelperResponse(t *testing.T) {
 	for _, tc := range []struct {
@@ -160,5 +212,25 @@ func TestControlSocketIdentityChangesAcrossRecreate(t *testing.T) {
 	}
 	if _, err := controlSocketIdentity(regular); err == nil {
 		t.Fatal("regular file accepted as NAN control socket")
+	}
+}
+
+func TestNANStartupDistinguishesMissingHardwareFromHelperFault(t *testing.T) {
+	const missing = "No NAN-capable parent interface is available"
+	for _, tc := range []struct {
+		output      string
+		exitCode    int
+		wantMissing bool
+	}{
+		{missing, 1, true},
+		{missing, 2, false},
+		{"Cannot query NAN capabilities for wlan0", 1, false},
+		{"global control socket missing", 1, false},
+	} {
+		cmd := exec.Command("sh", "-c", "printf '%s\n' \"$1\" >&2; exit \"$2\"", "sh", tc.output, strconv.Itoa(tc.exitCode))
+		out, err := cmd.CombinedOutput()
+		if got := nanStartupError(string(out), err); errors.Is(got, localmesh.ErrNoCarrierHardware) != tc.wantMissing {
+			t.Fatalf("helper output %q (exit %d): %v", out, tc.exitCode, got)
+		}
 	}
 }

@@ -6,15 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/WendyOS/go/babel"
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/netmesh/carriers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteusb"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshoperatorlink"
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
@@ -25,25 +29,110 @@ type managedCarrier struct {
 	cost uint16
 }
 
+func (s *Session) setSourceReady(name string, available func() bool) {
+	s.carrierMu.Lock()
+	defer s.carrierMu.Unlock()
+	if available != nil {
+		if s.readySources == nil {
+			s.readySources = make(map[string]func() bool)
+		}
+		s.readySources[name] = available
+	} else {
+		delete(s.readySources, name)
+	}
+}
+
+// ReadyCarriers returns nil until every source finishes its initial attempt.
+// A completed scan with no usable carriers returns an empty list.
+func (s *Session) ReadyCarriers() []string {
+	s.runMu.Lock()
+	scanned := s.initialScanDone
+	s.runMu.Unlock()
+	select {
+	case <-scanned:
+	default:
+		return nil
+	}
+	names := []string{}
+	s.carrierMu.Lock()
+	sources := maps.Clone(s.readySources)
+	s.carrierMu.Unlock()
+	for name, available := range sources {
+		if available() {
+			names = append(names, name)
+		}
+	}
+	for _, link := range s.Snapshot().Links {
+		if link.ForwardingReady && !link.Retiring && link.Transport != "" {
+			names = append(names, link.Transport)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 func (s *Session) carrierConfig() carriers.Config {
-	return carriers.Config{Credentials: s.Node.Credentials, Snapshot: s.Snapshot, Connect: s.connectCandidate, Sources: s.options.CarrierSources, Limits: carriers.Limits{AuthenticatedTTL: 15 * time.Minute}}
+	return carriers.Config{InitialScanComplete: func(pendingCandidates bool) {
+		s.pendingCandidates = pendingCandidates
+		close(s.initialScanDone)
+	}, SourceReady: s.setSourceReady, Credentials: s.Node.Credentials, Snapshot: s.Snapshot, Connect: s.connectCandidate, Sources: s.options.CarrierSources, Limits: carriers.Limits{AuthenticatedTTL: 15 * time.Minute}}
 }
 
 func (s *Session) runCarriers(ctx context.Context) error {
-	return carriers.Run(ctx, s.carrierConfig())
+	if s.options.CarrierSources != nil {
+		return carriers.Run(ctx, s.carrierConfig())
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	usbScan := make(chan bool, 1)
+	options := liteusb.Options{ConnectAttempt: s.options.USBConnectAttempt, InitialScan: func(found bool) { usbScan <- found }}
+	go func() {
+		defer close(done)
+		liteusb.Run(ctx, s.Node.Credentials.Device, s.connectUSB, options, func(err error) {
+			if s.options.ReportCarrierFailure != nil {
+				s.options.ReportCarrierFailure(localmesh.CarrierLiteUSB, err)
+			}
+		})
+	}()
+	defer func() { cancel(); <-done }()
+	cfg := s.carrierConfig()
+	complete := cfg.InitialScanComplete
+	cfg.InitialScanComplete = func(pending bool) {
+		select {
+		case usb := <-usbScan:
+			complete(usb || pending)
+		case <-ctx.Done():
+		}
+	}
+	return carriers.Run(ctx, cfg)
 }
 
-func (s *Session) connectCandidate(ctx context.Context, candidate carriers.Candidate) (result error) {
+func (s *Session) connectUSB(ctx context.Context, port string, peer meshid.Device, stream net.Conn) error {
+	candidate := carriers.Candidate{Address: port, Device: peer, Transport: localmesh.CarrierLiteUSB, Cost: localmesh.EthernetLinkCost}
+	return s.connectRouter(ctx, candidate, func(config *tls.Config) (*tls.Conn, error) {
+		setup, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		secure := tls.Client(stream, config)
+		return secure, secure.HandshakeContext(setup)
+	})
+}
+
+func (s *Session) connectCandidate(ctx context.Context, candidate carriers.Candidate) error {
+	err := s.connectRouter(ctx, candidate, func(config *tls.Config) (*tls.Conn, error) {
+		return dialOperatorTLS(ctx, candidate, config)
+	})
+	if err != nil && ctx.Err() == nil && !errors.Is(err, carriers.ErrUnsupportedPeer) && s.options.ReportCarrierFailure != nil {
+		s.options.ReportCarrierFailure(candidate.Transport, err)
+	}
+	return err
+}
+
+func (s *Session) connectRouter(ctx context.Context, candidate carriers.Candidate, dial func(*tls.Config) (*tls.Conn, error)) (result error) {
 	if os.Getenv("WENDY_MESH_DEBUG") == "1" {
 		defer func() {
 			fmt.Fprintf(terminaloutput.Stderr, "wendy: mesh %s candidate %s hint=%x capabilities=%02x finished: %v\n", candidate.Transport, candidate.Address, candidate.Hint, candidate.Capabilities, result)
 		}()
 	}
-	defer func() {
-		if result != nil && ctx.Err() == nil && !errors.Is(result, carriers.ErrUnsupportedPeer) && s.options.ReportCarrierFailure != nil {
-			s.options.ReportCarrierFailure(candidate.Transport, result)
-		}
-	}()
 	var peer meshid.Device
 	config := &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, NextProtos: []string{meshoperatorlink.RouterALPN}, Certificates: []tls.Certificate{s.Node.Credentials.Certificate}, InsecureSkipVerify: true, SessionTicketsDisabled: true,
 		VerifyConnection: func(state tls.ConnectionState) error {
@@ -83,13 +172,11 @@ func (s *Session) connectCandidate(ctx context.Context, candidate carriers.Candi
 			peer = actual
 			return nil
 		}}
-	// Router binding independently verifies the TLS wire chain at both ends.
-	// Known-issuer ALPN can omit cached CAs from that chain even though the
-	// handshake's cache-aware verifier passed. Retain the full-chain role
-	// until binding also consumes that exact issuer snapshot. Ordinary mesh
-	// TLS continues to use known-issuer negotiation.
+	// Use the base router ALPN so older routers still receive the full operator
+	// chain for role binding. A classical Lite router sends only its leaf, so
+	// both client verification steps use the provisioned issuer candidates.
 	config.NextProtos = []string{meshoperatorlink.RouterALPN}
-	secure, err := dialOperatorTLS(ctx, candidate, config)
+	secure, err := dial(config)
 	if err != nil {
 		// BLE's existing advertisement has no platform/role bit. A first
 		// ordinary ALPN mismatch is remembered for this exact radio hint;
@@ -101,8 +188,7 @@ func (s *Session) connectCandidate(ctx context.Context, candidate carriers.Candi
 	}
 	cfg := s.routerConfig
 	cfg.Router = peer
-	cfg.IssuerCandidates = s.Node.Credentials.TLSIssuerCandidates
-	link, err := meshoperatorlink.RouterClient(ctx, secure, cfg)
+	link, err := meshoperatorlink.RouterClient(meshoperatorlink.WithManifestHaveBatches(ctx), secure, cfg)
 	if err != nil {
 		return err
 	}
@@ -135,7 +221,12 @@ func (s *Session) connectCandidate(ctx context.Context, candidate carriers.Candi
 			_ = retired.Close()
 		}
 	}()
-	ctx = localmesh.WithLinkAttachmentReceiver(ctx, candidate.AttachedLink)
+	ctx = localmesh.WithLinkAttachmentReceiver(ctx, func(id babel.LinkID) {
+		candidate.AttachedLink(id)
+		if candidate.Transport == localmesh.CarrierLiteUSB {
+			liteusb.MarkAdmitted(ctx)
+		}
+	})
 	return s.Node.AttachOperatorRouterLink(localmesh.WithCarrier(ctx, candidate.Transport), link, candidate.Cost)
 }
 
