@@ -198,6 +198,7 @@ func newTLSConfig(certPEM, chainPEM, keyPEM string, logger *zap.Logger, clockTim
 		}
 		return check(raw, revocation.Session)
 	}
+	declineStaleResumption(cfg, func() time.Time { base, _ := clockTimes(now(), time.Time{}); return base })
 
 	// Direct PKI device certificates carry a tenant SPIFFE identity instead
 	// of a legacy numeric org. Keep tenant enforcement active even when the

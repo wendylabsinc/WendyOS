@@ -585,3 +585,43 @@ func TestWallClockSetBackCannotRefreshExpiredCRL(t *testing.T) {
 		t.Fatalf("restart with clock set back made an expired CRL current: %v", err)
 	}
 }
+
+// One authentic CRL dated far ahead (an issuer clock running fast once) must
+// not make other issuers' evidence stale, and its issuer's correct later lists
+// (higher number, earlier ThisUpdate) must still be adopted.
+func TestCRLDatedAheadDoesNotStaleOtherIssuers(t *testing.T) {
+	a, b := crltest.New(t, false), crltest.New(t, false)
+	aLeaf := a.Issue(t, 42, "spiffe://wendy.sh/tenant/t/operator/a")
+	bLeaf := b.Issue(t, 43, "spiffe://wendy.sh/tenant/t/operator/b")
+	m := configured(t, offline(), Config{Dir: t.TempDir(), Grace: time.Hour})
+	now := time.Now()
+	ahead := now.Add(30 * time.Hour)
+	if err := m.adopt(a.CA, a.Sign(t, &x509.RevocationList{Number: big.NewInt(2), ThisUpdate: ahead, NextUpdate: ahead.Add(time.Hour)}), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.adopt(b.CA, b.Sign(t, &x509.RevocationList{Number: big.NewInt(2), ThisUpdate: now, NextUpdate: now.Add(time.Hour)}), true); err != nil {
+		t.Fatal(err)
+	}
+	for _, level := range []Level{Session, Fresh} {
+		if err := m.Check(bLeaf.Cert, b.CA, now, level); err != nil {
+			t.Fatalf("level %d: issuer B refused after A's CRL dated ahead: %v", level, err)
+		}
+	}
+	m.saveFloor()
+	restarted := configured(t, offline(), Config{Dir: m.cfg.Dir, Grace: time.Hour})
+	if err := restarted.Check(bLeaf.Cert, b.CA, now, Session); err != nil {
+		t.Fatalf("issuer B refused after restart: %v", err)
+	}
+	// A's correct later list: higher number, issued now.
+	if err := m.adopt(a.CA, a.Sign(t, &x509.RevocationList{Number: big.NewInt(3), ThisUpdate: now, NextUpdate: now.Add(time.Hour),
+		RevokedCertificateEntries: []x509.RevocationListEntry{{SerialNumber: big.NewInt(42), RevocationTime: now}}}), true); err != nil {
+		t.Fatalf("correct later CRL rejected: %v", err)
+	}
+	if err := m.Check(aLeaf.Cert, a.CA, now, RevokedOnly); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("correct later CRL not in effect: %v", err)
+	}
+	// A lower number stays a rollback, whatever its date.
+	if err := m.adopt(a.CA, a.Sign(t, &x509.RevocationList{Number: big.NewInt(1), ThisUpdate: ahead.Add(time.Hour), NextUpdate: ahead.Add(2 * time.Hour)}), true); err == nil {
+		t.Fatal("lower-numbered CRL accepted")
+	}
+}

@@ -63,7 +63,7 @@ func TestReissuedNumberAdvancesEvidenceAndPersistsFloor(t *testing.T) {
 				if err := restarted.CheckPath(path, now, Session); !errors.Is(err, ErrRevoked) {
 					t.Fatalf("restart lost renewal: %v", err)
 				}
-				for _, raw := range [][]byte{old, sign(0, now, true), sign(2, now.Add(-time.Hour), false), sign(1, now.Add(-time.Minute), false)} {
+				for _, raw := range [][]byte{old, sign(0, now, true), sign(1, now.Add(-time.Minute), false)} {
 					if err := restarted.adopt(p.CA, raw, true); err == nil {
 						t.Error("accepted rollback or equal-time conflict")
 					}

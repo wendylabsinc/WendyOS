@@ -39,6 +39,9 @@ const (
 	// staple is the upgrade path if a tenant outgrows it.
 	maxStapleBytes = 128 << 10
 	maxPending     = 16
+	// maxFloorSkew bounds how far one CRL's ThisUpdate may move the time floor
+	// past current trusted time.
+	maxFloorSkew = 5 * time.Minute
 )
 
 var (
@@ -293,6 +296,25 @@ func (m *Manager) decide(child *x509.Certificate, key [sha256.Size]byte, now tim
 		m.cfg.Logf("revocation evidence for issuer %q is %s; accepting without a current CRL", child.Issuer.String(), state)
 	}
 	return nil
+}
+
+// SessionCurrent reports whether a new operator session from a certificate
+// issued by the named issuer (SHA-256 of its raw subject) would pass the
+// session evidence rule now. It is always true without a configured grace.
+// Only this machine's known CRLs count; it never fetches.
+func (m *Manager) SessionCurrent(issuer [sha256.Size]byte, now time.Time) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cfg.Grace < 0 {
+		return true
+	}
+	now = m.trustedLocked(now)
+	for _, current := range m.latest {
+		if current.crl != nil && sha256.Sum256(current.crl.RawIssuer) == issuer && !now.After(current.crl.NextUpdate.Add(m.cfg.Grace)) {
+			return true
+		}
+	}
+	return false
 }
 
 // register schedules background refresh of the child's distribution points.
@@ -609,11 +631,14 @@ func (m *Manager) adopt(issuer *x509.Certificate, raw []byte, fetched bool) erro
 	previous := m.latest[key]
 	size := len(crl.Raw)
 	if previous.crl != nil {
-		older := crl.Number.Cmp(previous.crl.Number) < 0 || crl.ThisUpdate.Before(previous.crl.ThisUpdate)
-		// Some deployed issuers reuse the number when reissuing. Require
-		// a strictly later signed issue time in that case. Equal-time
-		// conflicts and either kind of rollback remain rejected.
-		same := crl.Number.Cmp(previous.crl.Number) == 0 && crl.ThisUpdate.Equal(previous.crl.ThisUpdate)
+		// The CRL number orders an issuer's lists. A higher number wins even
+		// with an earlier ThisUpdate, so one list dated ahead cannot block
+		// the issuer's correct later lists. Some deployed issuers reuse the
+		// number when reissuing: then a strictly later issue time is needed.
+		// Equal-time conflicts and lower numbers remain rejected.
+		order := crl.Number.Cmp(previous.crl.Number)
+		older := order < 0 || order == 0 && crl.ThisUpdate.Before(previous.crl.ThisUpdate)
+		same := order == 0 && crl.ThisUpdate.Equal(previous.crl.ThisUpdate)
 		switch {
 		case older && fetched:
 			err = errors.New("CRL rollback")
@@ -639,7 +664,10 @@ func (m *Manager) adopt(issuer *x509.Certificate, raw []byte, fetched bool) erro
 		revoked[r.SerialNumber.String()] = true
 	}
 	m.latest[key] = snapshot{crl: crl, revoked: revoked}
-	m.raiseFloorLocked(crl.ThisUpdate)
+	// An authentic list dated ahead (an issuer clock running fast) may raise
+	// the shared floor by at most maxFloorSkew past current trusted time, so
+	// it cannot make every issuer's evidence stale.
+	m.raiseFloorLocked(minTime(crl.ThisUpdate, m.trustedLocked(time.Now()).Add(maxFloorSkew)))
 	m.revision.Add(1)
 	file := m.path(key)
 	defer m.mu.Unlock()
@@ -713,4 +741,11 @@ func issuerCacheKey(issuer *x509.Certificate) [sha256.Size]byte {
 	var key [sha256.Size]byte
 	copy(key[:], h.Sum(nil))
 	return key
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }

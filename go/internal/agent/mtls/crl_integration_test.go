@@ -386,3 +386,51 @@ func TestRPCFreshnessUsesTrustedClockAfterWallRollback(t *testing.T) {
 		t.Fatalf("wall rollback made expired CRL fresh on retry: %v", err)
 	}
 }
+
+// A resumed TLS 1.3 session carries no certificate and so no staple. With the
+// device's CRL stale beyond the grace, a client holding a current CRL must not
+// fail on its resumption attempt: the device declines the ticket and the same
+// connection completes a full handshake carrying the staple.
+func TestStaleEvidenceDeclinesResumptionForStapledFullHandshake(t *testing.T) {
+	p := crltest.New(t, true)
+	m := useCRLManager(t, p, 30*time.Second)
+	operator := p.Issue(t, 42, crlPrincipal+"operator/alice")
+	var floor atomic.Int64
+	server := startCRLRPCServer(t, p, certs.CertificateTimePolicy{Floor: func() time.Time { return time.Unix(0, floor.Load()) }})
+	pair, err := certs.TLSKeyPair(operator.PEM, p.PEM, operator.KeyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	p.Respond(p.Sign(t, &x509.RevocationList{Number: big.NewInt(2), ThisUpdate: now, NextUpdate: now.Add(2 * time.Minute)}), 200)
+	m.Refresh(context.Background())
+	cfg := &tls.Config{Certificates: []tls.Certificate{pair}, RootCAs: server.roots, ServerName: "localhost", MinVersion: tls.VersionTLS13, ClientSessionCache: tls.NewLRUClientSessionCache(4), NextProtos: []string{"h2"}}
+	handshake := func() (bool, error) {
+		raw, err := net.DialTimeout("tcp", server.address, time.Second)
+		if err != nil {
+			return false, err
+		}
+		defer raw.Close()
+		_ = raw.SetDeadline(time.Now().Add(3 * time.Second))
+		conn := tls.Client(raw, cfg)
+		err = conn.Handshake()
+		if err == nil {
+			_, err = conn.Read(make([]byte, 1))
+		}
+		return conn.ConnectionState().DidResume, err
+	}
+	if _, err := handshake(); err != nil {
+		t.Fatal(err)
+	}
+	if resumed, err := handshake(); err != nil || !resumed {
+		t.Fatalf("current evidence must keep resumption: resumed=%v err=%v", resumed, err)
+	}
+	// The device's CRL is now 8 minutes past NextUpdate, beyond the grace,
+	// and its source is unreachable. The client holds a current CRL.
+	p.Respond(nil, 503)
+	floor.Store(now.Add(10 * time.Minute).UnixNano())
+	cfg.Certificates[0].OCSPStaple = p.Sign(t, &x509.RevocationList{Number: big.NewInt(3), ThisUpdate: now.Add(9 * time.Minute), NextUpdate: now.Add(time.Hour)})
+	if resumed, err := handshake(); err != nil || resumed {
+		t.Fatalf("stapling client after a stale ticket: resumed=%v err=%v", resumed, err)
+	}
+}
