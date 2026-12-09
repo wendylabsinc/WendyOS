@@ -41,6 +41,9 @@ func newTestDriverService(t *testing.T, payload []byte) *DriverService {
 		bakedModulesDir:   filepath.Join(tmp, "baked-modules-load.d"),
 		privatePayloadDir: filepath.Join(tmp, "private-payloads"),
 		activeStateDir:    filepath.Join(tmp, "active-state"),
+		builtinDir:        filepath.Join(tmp, "builtin-drivers"),
+		disabledDir:       filepath.Join(tmp, "disabled"),
+		pciDevicesDir:     filepath.Join(tmp, "pci-devices"),
 		applyScript:       testExecutable(t, "true"),
 		unameR:            func() string { return "6.6.0-test" },
 		// Nothing resident by default, so a test never inherits the host's modules.
@@ -566,8 +569,10 @@ func TestCheckDialAddress(t *testing.T) {
 type fakeRemoveStream struct {
 	grpc.ServerStreamingServer[agentpbv2.DriverApplyResponse]
 	failed         bool
+	failMsg        string
 	completed      bool
 	rebootRequired bool
+	phases         []string
 	ctx            context.Context // nil means a live client
 }
 
@@ -575,6 +580,9 @@ func (f *fakeRemoveStream) Send(resp *agentpbv2.DriverApplyResponse) error {
 	switch resp.GetResponseType().(type) {
 	case *agentpbv2.DriverApplyResponse_Failed_:
 		f.failed = true
+		f.failMsg = resp.GetFailed().GetErrorMessage()
+	case *agentpbv2.DriverApplyResponse_Progress_:
+		f.phases = append(f.phases, resp.GetProgress().GetPhase())
 	case *agentpbv2.DriverApplyResponse_Completed_:
 		f.completed = true
 		f.rebootRequired = resp.GetCompleted().GetRebootRequired()
