@@ -579,6 +579,12 @@ func main() {
 		videoROSRuntime = append(videoROSRuntime, ctrdClient)
 	}
 	videoSvc := services.NewVideoService(ctx, logger, discoveryPool, videoROSRuntime...)
+	// USB thermal cameras with no kernel driver: their pictures are cameras
+	// of the video service, their temperatures sensors of the sensor bridge.
+	// Closed after videoSvc.Shutdown, deferred below, has ended every capture.
+	usbThermal := services.NewUSBThermalDriver(ctx, logger)
+	defer usbThermal.Close()
+	videoSvc.SetUSBThermalDriver(usbThermal)
 	if err := videoSvc.LoadCameraDHCPAllowlist(filepath.Join(configPath, "camera-dhcp-interfaces")); err != nil {
 		logger.Warn("loading camera DHCP configuration failed", zap.Error(err))
 	}
@@ -714,6 +720,7 @@ func main() {
 		// A campaign records the bridge's topics from the bridge itself, so
 		// a sensor is recordable with no ROS 2 app running.
 		dataSvc.SetSensorBridge(sensorBridge)
+		go services.NewUSBThermalSensors(logger, usbThermal, sensorBridge).Run(ctx)
 	}
 	sensorSup.SetGenericSink(mcusource.GenericSinks(genericSensorSinks...))
 	videoSvc.SetSensorCameraIdentities(sensorSup.CameraIdentities)

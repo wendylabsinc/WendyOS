@@ -26,6 +26,19 @@ type fakeWriter struct {
 	samples [][]byte
 	closed  bool
 	fail    error
+	matched int
+}
+
+func (w *fakeWriter) Matched() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.matched
+}
+
+func (w *fakeWriter) setMatched(readers int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.matched = readers
 }
 
 func (w *fakeWriter) Write(payload []byte) error {
@@ -822,22 +835,24 @@ func TestMappingSegmentsAreNumberedOnWhenASourceReconnects(t *testing.T) {
 	}
 }
 
-func TestFrameTooLargeForOneROS2MessageIsNotPublished(t *testing.T) {
+func TestFrameLargerThanAWriterSendsIsNotPublished(t *testing.T) {
 	b, d := testBridge(isolatedApp("robot", 4242, 17))
 	ch, _ := b.OpenChannel("asset:7", "porch", &sensorlinkpb.SensorDescriptor{ChannelId: 4, Name: "scan",
 		Format: &sensorlinkpb.SensorDescriptor_Sensor{Sensor: &sensorlinkpb.SensorFormat{Schema: "example.scan.v1", SampleBytes: 1}}})
 	b.reconcile(context.Background())
 	lease := d.openLeases()[0]
-	// A source may send frames of up to 64 KiB; a ROS 2 message the agent
-	// sends fits one datagram. Nothing of such a frame goes out, not even
-	// its timing, and the frame is not counted as delivered.
-	if ch.WriteFrame(&sensorlink.SensorFrame{TsUs: 5_000_000, Payload: make([]byte, 62_000)}) {
+	// A writer sends a message of up to rtps.MaxPayload, in fragments past
+	// one datagram. Nothing of a larger one goes out, not even its timing,
+	// and the frame is not counted as delivered.
+	if ch.WriteFrame(&sensorlink.SensorFrame{TsUs: 5_000_000, Payload: make([]byte, rtps.MaxPayload)}) {
 		t.Fatal("a frame too large to publish was reported as published")
 	}
 	if lease.open()[0].count() != 0 || lease.timing()[0].count() != 0 {
 		t.Fatalf("%d readings and %d timing messages went out for a frame too large to publish", lease.open()[0].count(), lease.timing()[0].count())
 	}
-	if !ch.WriteFrame(&sensorlink.SensorFrame{Seq: 1, TsUs: 5_100_000, Payload: make([]byte, 50_000)}) || lease.open()[0].count() != 1 {
+	// 62,000 bytes is more than one datagram carries and less than a source
+	// may send in one frame.
+	if !ch.WriteFrame(&sensorlink.SensorFrame{Seq: 1, TsUs: 5_100_000, Payload: make([]byte, 62_000)}) || lease.open()[0].count() != 1 {
 		t.Fatal("a frame that fits was not published")
 	}
 }

@@ -281,7 +281,7 @@ func TestROS2RecorderLeavesBridgeTopicsToTheBridgeRecorder(t *testing.T) {
 	// bridge's. The domain's bag leaves the bridge's topics out.
 	results, _ := startROS2Capture(t, adapter, []data.Source{domain, chatter, bridgeSource})
 	recorded := runtime.recorded()
-	if len(recorded) != 1 || strings.Join(recorded[0][4:], " ") != "-a -x ^/sensorlink/.*" {
+	if len(recorded) != 1 || strings.Join(recorded[0][4:], " ") != "-a -x ^/(sensorlink|wendy_device)/.*" {
 		t.Fatalf("recorded %v", recorded)
 	}
 	for _, result := range results {
