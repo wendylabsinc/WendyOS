@@ -127,6 +127,22 @@ func driverInstalledFor(installed []*agentpbv2.InstalledDriver, e extensionEntry
 	return false
 }
 
+// builtinState names what a bundled driver is doing. Order matters: an explicit
+// removal and a /data override both hide whatever the card is doing.
+func builtinState(b *agentpbv2.BuiltinDriver) string {
+	switch {
+	case !b.GetEnabled():
+		return "off"
+	case b.GetOverridden():
+		return "overridden"
+	case !b.GetHardwarePresent():
+		return "no card"
+	case b.GetActive():
+		return "active"
+	}
+	return "inactive"
+}
+
 func newDriversListCmd() *cobra.Command {
 	var available bool
 	var source driverManifestOptions
@@ -191,7 +207,9 @@ func renderAvailableDrivers(ctx context.Context, target *SelectedDevice, source 
 		if !kernelMatches(e, kernel) {
 			continue
 		}
-		rows = append(rows, avail{e, driverInstalledFor(dl.GetInstalled(), e)})
+		b := findBuiltinDriver(dl, e.Name)
+		local := driverInstalledFor(dl.GetInstalled(), e) || (b != nil && builtinState(b) == "active")
+		rows = append(rows, avail{e, local})
 	}
 
 	if jsonOutput {
@@ -242,6 +260,12 @@ func renderAvailableDrivers(ctx context.Context, target *SelectedDevice, source 
 
 func renderDriversList(resp *agentpbv2.ListDriversResponse) error {
 	if jsonOutput {
+		type jsonBuiltin struct {
+			Name          string `json:"name"`
+			Version       string `json:"version,omitempty"`
+			KernelVersion string `json:"kernelVersion,omitempty"`
+			State         string `json:"state"`
+		}
 		type jsonDriver struct {
 			Name          string   `json:"name"`
 			KernelVersion string   `json:"kernelVersion,omitempty"`
@@ -252,10 +276,11 @@ func renderDriversList(resp *agentpbv2.ListDriversResponse) error {
 			Stale bool `json:"stale"`
 		}
 		out := struct {
-			BaseVersion   string       `json:"baseVersion"`
-			KernelVersion string       `json:"kernelVersion"`
-			Installed     []jsonDriver `json:"installed"`
-			LoadedModules []string     `json:"loadedModules,omitempty"`
+			BaseVersion   string        `json:"baseVersion"`
+			KernelVersion string        `json:"kernelVersion"`
+			Installed     []jsonDriver  `json:"installed"`
+			BuiltIn       []jsonBuiltin `json:"builtIn,omitempty"`
+			LoadedModules []string      `json:"loadedModules,omitempty"`
 		}{
 			BaseVersion:   resp.GetBaseVersion(),
 			KernelVersion: resp.GetKernelVersion(),
@@ -272,6 +297,15 @@ func renderDriversList(resp *agentpbv2.ListDriversResponse) error {
 				Stale:         driverStale(d, resp.GetKernelVersion()),
 			})
 		}
+		for _, b := range resp.GetBuiltinDrivers() {
+			out.BuiltIn = append(out.BuiltIn, jsonBuiltin{
+				Name:          b.GetName(),
+				Version:       b.GetVersion(),
+				KernelVersion: b.GetKernelVersion(),
+				// JSON values are snake_case; the table keeps "no card".
+				State: strings.ReplaceAll(builtinState(b), " ", "_"),
+			})
+		}
 		data, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
 			return err
@@ -281,8 +315,12 @@ func renderDriversList(resp *agentpbv2.ListDriversResponse) error {
 	}
 
 	cliLogln("OS %s · kernel %s", resp.GetBaseVersion(), resp.GetKernelVersion())
-	if len(resp.GetInstalled()) == 0 {
+	if len(resp.GetInstalled()) == 0 && len(resp.GetBuiltinDrivers()) == 0 {
 		cliLogln("No driver add-ons installed.")
+		return nil
+	}
+	if len(resp.GetInstalled()) == 0 {
+		renderBuiltinTable(resp)
 		return nil
 	}
 	// A filled dot marks a driver whose modules are loaded, an empty dot one that
@@ -320,7 +358,26 @@ func renderDriversList(resp *agentpbv2.ListDriversResponse) error {
 		cliLogln("%s", tui.WarningMessage(subject+" not usable on this kernel and will not load until reinstalled."))
 		cliLogln("Reinstall with %s", tui.Command("wendy device drivers install <name>"))
 	}
+	renderBuiltinTable(resp)
 	return nil
+}
+
+func renderBuiltinTable(resp *agentpbv2.ListDriversResponse) {
+	if len(resp.GetBuiltinDrivers()) == 0 {
+		return
+	}
+	var rows [][]string
+	for _, b := range resp.GetBuiltinDrivers() {
+		state := builtinState(b)
+		icon := stateIconStopped
+		if state == "active" {
+			icon = stateIconRunning
+		}
+		rows = append(rows, []string{icon, b.GetName(), b.GetVersion(), state})
+	}
+	cliLogln("")
+	cliLogln("Built-in")
+	fmt.Print(tui.RenderTable([]string{"", "Name", "Version", "State"}, rows))
 }
 
 func newDriversRemoveCmd() *cobra.Command {
@@ -370,6 +427,43 @@ func removeDriver(ctx context.Context, client agentpbv2.WendyDriverServiceClient
 		return fmt.Errorf("removing driver: %w", driverServiceErr(err))
 	}
 	return consumeDriverApply(stream, name, "removed")
+}
+
+// enableBuiltinDriver turns a bundled driver back on. The agent sends a
+// progress phase when no card is present, which consumeDriverApply prints.
+func enableBuiltinDriver(ctx context.Context, client agentpbv2.WendyDriverServiceClient, name string) error {
+	stream, err := client.EnableBuiltinDriver(ctx, &agentpbv2.EnableBuiltinDriverRequest{Name: name})
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			return errEnableUnsupported
+		}
+		return fmt.Errorf("enabling driver: %w", driverServiceErr(err))
+	}
+	probe := &unimplementedProbe{stream: stream}
+	if err := consumeDriverApply(probe, name, "enabled"); err != nil {
+		if probe.unimplemented {
+			return errEnableUnsupported
+		}
+		return err
+	}
+	return nil
+}
+
+// errEnableUnsupported marks an agent that predates bundled drivers.
+var errEnableUnsupported = errors.New("agent does not support enabling bundled drivers")
+
+// unimplementedProbe keeps the gRPC code that consumeDriverApply rewrites.
+type unimplementedProbe struct {
+	stream        driverApplyRecvStream
+	unimplemented bool
+}
+
+func (p *unimplementedProbe) Recv() (*agentpbv2.DriverApplyResponse, error) {
+	r, err := p.stream.Recv()
+	if status.Code(err) == codes.Unimplemented {
+		p.unimplemented = true
+	}
+	return r, err
 }
 
 // driverApplyRecvStream is satisfied by both the InstallDriver (bidi) and

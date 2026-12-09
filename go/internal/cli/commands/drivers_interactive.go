@@ -36,12 +36,16 @@ func runDriversInteractive(ctx context.Context, source driverManifestOptions) er
 	exts, err := driverExtensionsForChannelFn(ctx, deviceType, dl.GetBaseVersion(), source.nightly, source.pr)
 	if err != nil {
 		// An interrupt ends the command rather than reading as an outage.
-		if len(dl.GetInstalled()) == 0 || ctx.Err() != nil {
+		if (len(dl.GetInstalled()) == 0 && len(dl.GetBuiltinDrivers()) == 0) || ctx.Err() != nil {
 			return err
 		}
-		// A registry outage must not prevent removal of an installed add-on.
+		// A registry outage must not prevent managing what is already on the device.
 		cliLogln("%s", tui.WarningMessage(fmt.Sprintf("Could not list published drivers: %v", err)))
-		cliLogln("Installed drivers can still be removed.")
+		if len(dl.GetBuiltinDrivers()) > 0 {
+			cliLogln("Installed and built-in drivers can still be turned on or removed.")
+		} else {
+			cliLogln("Installed drivers can still be removed.")
+		}
 		exts = nil
 	}
 	return runDriversScreen(ctx, target.Agent, dl, exts, source)
@@ -49,6 +53,7 @@ func runDriversInteractive(ctx context.Context, source driverManifestOptions) er
 
 // driverPickerItems includes installed-only drivers so local, stale and
 // unreadable add-ons remain manageable without a published replacement.
+// Bundled drivers show their state as `drivers list` does.
 func driverPickerItems(dl *agentpbv2.ListDriversResponse, exts []extensionEntry) []tui.PickerItem {
 	rows := map[string]tui.PickerItem{}
 	for _, d := range dl.GetInstalled() {
@@ -87,6 +92,13 @@ func driverPickerItems(dl *agentpbv2.ListDriversResponse, exts []extensionEntry)
 		}
 		rows[e.Name] = row
 	}
+	for _, b := range dl.GetBuiltinDrivers() {
+		row := rows[b.GetName()]
+		row.Name, row.Value = b.GetName(), b.GetName()
+		row.Type, row.AgentVersion = builtinState(b), b.GetVersion()
+		row.Hint = "Built-in driver. Select to turn it on or off."
+		rows[b.GetName()] = row
+	}
 	items := make([]tui.PickerItem, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, row)
@@ -113,18 +125,35 @@ func runDriversScreen(ctx context.Context, conn *grpcclient.AgentConnection, dl 
 		}
 	}
 	e, available := selectExtension(exts, name, dl.GetKernelVersion())
+	builtin := findBuiltinDriver(dl, name)
 	var actions []tui.PickerItem
-	if available {
+	// As with `drivers install`, only a channel flag downloads a bundled name.
+	if available && (builtin == nil || source.nightly || source.pr > 0) {
 		label := "Install"
 		if installed {
 			label = "Reinstall"
 		}
 		actions = append(actions, tui.PickerItem{Name: label, Description: e.Version, Value: "install", SortKey: "1"})
 	}
-	if installed {
-		actions = append(actions, tui.PickerItem{Name: "Remove", Value: "remove", SortKey: "2"})
+	removeLabel, removeNote := "Remove", ""
+	if builtin != nil {
+		switch builtinState(builtin) {
+		case "off", "overridden", "inactive":
+			actions = append(actions, tui.PickerItem{Name: "Turn on", Value: "enable", SortKey: "2"})
+		}
+		switch {
+		case builtin.GetEnabled() && installed:
+			// RemoveDriver deletes every /data copy as well, so the prompt says so.
+			removeNote = " This removes the /data copy and turns the built-in copy off."
+		case builtin.GetEnabled():
+			removeLabel = "Turn off"
+		}
 	}
-	actions = append(actions, tui.PickerItem{Name: "Cancel", Value: "cancel", SortKey: "3"})
+	removable := installed || (builtin != nil && builtin.GetEnabled())
+	if removable {
+		actions = append(actions, tui.PickerItem{Name: removeLabel, Value: "remove", SortKey: "3"})
+	}
+	actions = append(actions, tui.PickerItem{Name: "Cancel", Value: "cancel", SortKey: "4"})
 	action, err := pickDriverActionFn("Manage driver "+name, actions)
 	if err != nil {
 		return err
@@ -139,11 +168,38 @@ func runDriversScreen(ctx context.Context, conn *grpcclient.AgentConnection, dl 
 			return err
 		}
 		return installDriver(ctx, conn, spec, "")
+	case "enable":
+		if builtin == nil {
+			return fmt.Errorf("driver %q is not built in", name)
+		}
+		// Enabling drops every /data copy of the name, so ask first.
+		if installed {
+			confirmed, err := confirmDriverRemovalFn(fmt.Sprintf("Turn on the built-in %s? This removes the /data copy.", name))
+			if errors.Is(err, tui.ErrCancelled) {
+				return ErrUserCancelled
+			}
+			if err != nil {
+				return err
+			}
+			if !confirmed {
+				cliNotice("Cancelled.")
+				return nil
+			}
+		}
+		err := enableBuiltinDriver(ctx, conn.DriverService, name)
+		if !errors.Is(err, errEnableUnsupported) || !available {
+			return err
+		}
+		spec, err := publishedDriverSpec(e)
+		if err != nil {
+			return err
+		}
+		return installDriver(ctx, conn, spec, "")
 	case "remove":
-		if !installed {
+		if !removable {
 			return fmt.Errorf("driver %q is not installed", name)
 		}
-		confirmed, err := confirmDriverRemovalFn(fmt.Sprintf("Remove driver %s?", name))
+		confirmed, err := confirmDriverRemovalFn(fmt.Sprintf("%s driver %s?%s", removeLabel, name, removeNote))
 		if errors.Is(err, tui.ErrCancelled) {
 			return ErrUserCancelled
 		}
