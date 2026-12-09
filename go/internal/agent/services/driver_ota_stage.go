@@ -30,6 +30,7 @@ type registryDevice struct {
 }
 
 type registryVersion struct {
+	BuiltinDrivers    []string            `json:"builtin_drivers,omitempty"`
 	OTAUpdatePath     string              `json:"ota_update_path"`
 	NVMEOTAUpdatePath string              `json:"nvme_ota_update_path"`
 	Extensions        []registryExtension `json:"extensions"`
@@ -63,7 +64,9 @@ func (s *DriverService) addonsPinningAKernel() ([]string, error) {
 	return names, nil
 }
 
-func (s *DriverService) stageRebuild(ctx context.Context, e registryExtension) error {
+// stageRebuild places e for its kernel; builtin marks a rebuild standing in for
+// a bundled copy rather than a /data one.
+func (s *DriverService) stageRebuild(ctx context.Context, e registryExtension, builtin bool) error {
 	if e.Path == "" {
 		return errors.New("the published rebuild has no artifact path")
 	}
@@ -72,14 +75,15 @@ func (s *DriverService) stageRebuild(ctx context.Context, e registryExtension) e
 		return errors.New("the published rebuild has an unreadable signature")
 	}
 	return s.InstallFromURL(ctx, DriverInstallSpec{
-		Name:            e.Name,
-		KernelVersion:   e.KernelVersion,
-		SHA256:          e.SHA256,
-		Signature:       sig,
-		ArtifactURL:     s.registryOrigin + "/" + e.Path,
-		ModulesLoad:     e.ModulesLoad,
-		StageOnly:       true,
-		onlyIfInstalled: true,
+		Name:                 e.Name,
+		KernelVersion:        e.KernelVersion,
+		SHA256:               e.SHA256,
+		Signature:            sig,
+		ArtifactURL:          s.registryOrigin + "/" + e.Path,
+		ModulesLoad:          e.ModulesLoad,
+		StageOnly:            true,
+		onlyIfInstalled:      !builtin,
+		onlyIfBuiltinEnabled: builtin,
 	})
 }
 
