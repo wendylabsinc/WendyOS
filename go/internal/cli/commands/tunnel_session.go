@@ -151,7 +151,7 @@ func tunnelAuthorizationFor(ctx context.Context, auth *config.AuthConfig) (*tunn
 	return entry, func() { entry.conn.Close() }, nil
 }
 
-func openAuthorizedTunnel(ctx context.Context, auth *config.AuthConfig, assetID, service string, halfClose bool) (net.Conn, error) {
+func openAuthorizedTunnel(ctx context.Context, auth *config.AuthConfig, assetID, service string, flow cloudTCPFlow) (net.Conn, error) {
 	// Held connections and forwards redial with the login they captured. Sign
 	// with the login on disk now, renewed where possible, never an expired one.
 	auth, err := currentCloudLogin(ctx, auth)
@@ -169,7 +169,10 @@ func openAuthorizedTunnel(ctx context.Context, auth *config.AuthConfig, assetID,
 		return nil, err
 	}
 	open := cloudrelay.OpenTCP
-	if halfClose {
+	switch {
+	case flow.Mux:
+		open = cloudrelay.OpenRawTCP
+	case flow.HalfClose:
 		open = cloudrelay.OpenTCPWithHalfClose
 	}
 	return open(ctx, cloudCtx, entry.conn, entry.verifier, assetID, service, entry.sign)

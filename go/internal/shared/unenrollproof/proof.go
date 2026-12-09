@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"golang.org/x/crypto/ocsp"
 )
@@ -190,10 +191,15 @@ func rejectOCSPRedirect(*http.Request, []*http.Request) error { return http.ErrU
 func FetchRevocation(ctx context.Context, leaf, issuer *x509.Certificate) ([]byte, error) {
 	transport := &http.Transport{DialContext: dialOCSP, TLSHandshakeTimeout: 10 * time.Second}
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Timeout: 15 * time.Second, Transport: transport,
+	return fetchRevocation(ctx, leaf, issuer, revocationClient(transport))
+}
+
+// revocationClient sends OCSP requests through transport with a correlation id
+// and follows no redirect.
+func revocationClient(transport http.RoundTripper) *http.Client {
+	return &http.Client{Timeout: 15 * time.Second, Transport: cloudrequest.CorrelationIDTransport(transport),
 		CheckRedirect: rejectOCSPRedirect,
 	}
-	return fetchRevocation(ctx, leaf, issuer, client)
 }
 
 func fetchRevocation(ctx context.Context, leaf, issuer *x509.Certificate, client *http.Client) ([]byte, error) {
@@ -203,6 +209,7 @@ func fetchRevocation(ctx context.Context, leaf, issuer *x509.Certificate, client
 	if err != nil {
 		return nil, err
 	}
+	var last *http.Response // the last responder that answered, for its correlation id
 	for _, endpoint := range leaf.OCSPServer {
 		parsed, err := url.Parse(endpoint)
 		if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil {
@@ -220,13 +227,14 @@ func fetchRevocation(ctx context.Context, leaf, issuer *x509.Certificate, client
 		if err != nil {
 			continue
 		}
+		last = response
 		body, readErr := io.ReadAll(io.LimitReader(response.Body, MaxProofBytes+1))
 		response.Body.Close()
 		if readErr == nil && response.StatusCode == http.StatusOK && VerifyRevocation(body, leaf, issuer, time.Now()) == nil {
 			return body, nil
 		}
 	}
-	return nil, fmt.Errorf("PKI has not supplied authenticated installed-leaf revocation evidence; keys retained")
+	return nil, cloudrequest.Correlate(last, fmt.Errorf("PKI has not supplied authenticated installed-leaf revocation evidence; keys retained"))
 }
 
 // Completion is public, device-signed evidence, never a private key or bearer

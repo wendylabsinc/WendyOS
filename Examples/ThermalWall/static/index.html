@@ -1,0 +1,2032 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thermal Wall</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #090b0f;
+    --panel: #11141b;
+    --panel-2: #191d27;
+    --line: #262c3a;
+    --text: #eef1f6;
+    --muted: #93a0b4;
+    --accent: #ffb224;
+    --hot: #ff5533;
+    --live: #3ecf8e;
+    --sim: #8fb4ff;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    display: flex;
+    flex-direction: column;
+  }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* Header */
+  .top {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+    gap: 10px 24px; padding: 12px 18px; border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  .brand { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 26px; font-weight: 700; letter-spacing: 0.01em; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border-radius: 999px;
+    font-size: 14px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; border: 1.5px solid;
+  }
+  .badge { white-space: nowrap; }
+  .badge::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+  .badge.live { color: var(--live); }
+  .badge.sim { color: var(--sim); border-style: dashed; }
+  .badge.error { color: var(--hot); }
+  .online { font-size: 17px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .online b { color: var(--text); font-weight: 650; }
+
+  .scale { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .scale-label { font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { background: transparent; border: 0; padding: 5px 12px; color: var(--muted); font-weight: 600; }
+  .seg button.on { background: var(--panel-2); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+  .range { display: none; align-items: center; gap: 6px; color: var(--muted); }
+  .scale.fixed .range { display: inline-flex; }
+  .range input { width: 68px; }
+  .legend { display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .legend canvas { width: 170px; height: 14px; border-radius: 4px; border: 1px solid var(--line); image-rendering: pixelated; }
+  .legend .unit { color: var(--muted); font-weight: 500; }
+
+  input[type="number"], input[type="text"], select {
+    background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; padding: 5px 8px; min-width: 0;
+  }
+  input.invalid { border-color: var(--hot); }
+
+  /* Banners */
+  .banner { margin: 12px 18px 0; padding: 10px 14px; border-radius: 10px; font-size: 17px; font-weight: 600; border: 1.5px solid; }
+  .banner.error { color: #ffd9d0; background: rgba(255, 85, 51, 0.14); border-color: var(--hot); }
+  .banner.warn { color: #ffe9bd; background: rgba(255, 178, 36, 0.12); border-color: var(--accent); }
+  .banner small { display: block; font-weight: 400; font-size: 14px; margin-top: 2px; opacity: 0.9; }
+
+  /* Layout */
+  main {
+    flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 390px; grid-template-rows: minmax(0, 1fr);
+    gap: 16px; padding: 16px 18px;
+  }
+  .wall-wrap { min-height: 0; overflow: auto; padding: 4px; margin: -4px; }
+  .wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; align-content: start; }
+  body.offline .wall { opacity: 0.45; }
+  .wall-empty {
+    border: 1.5px dashed var(--line); border-radius: var(--radius); padding: 40px 28px; text-align: center; color: var(--muted);
+  }
+  .wall-empty h2 { margin: 0 0 8px; color: var(--text); font-size: 24px; }
+  .wall-empty p { margin: 6px auto; max-width: 620px; font-size: 17px; }
+  .wall-empty p.graph-note { margin-top: 18px; font-size: 14px; }
+  .wall-empty.error { border-color: var(--hot); }
+  .wall-empty.error h2 { color: var(--hot); }
+  .side { display: flex; flex-direction: column; gap: 16px; min-height: 0; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); display: flex; flex-direction: column; min-height: 0; }
+  .panel h2 { margin: 0; padding: 10px 14px; font-size: 15px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; }
+  .panel h2 span { letter-spacing: 0; text-transform: none; font-weight: 500; }
+  .panel-body { overflow: auto; min-height: 0; }
+  #rules-panel { flex: 0 1 auto; max-height: 80%; }
+  #rules-panel .panel-body { flex: 1 1 auto; }
+  #rules-panel .rule-form { flex: 0 0 auto; }
+  #alerts-panel { flex: 1 1 0; min-height: 120px; }
+  .empty { padding: 12px 14px; color: var(--muted); margin: 0; }
+
+  /* Tiles */
+  .tile {
+    background: var(--panel); border: 2px solid var(--line); border-radius: var(--radius); overflow: hidden;
+    display: flex; flex-direction: column; transition: border-color 0.2s, box-shadow 0.2s;
+  }
+  .tile.firing { border-color: var(--hot); animation: firing 1.2s ease-in-out infinite; }
+  @keyframes firing {
+    0%, 100% { box-shadow: 0 0 0 2px rgba(255, 85, 51, 0.35), 0 0 14px rgba(255, 85, 51, 0.35); }
+    50% { box-shadow: 0 0 0 3px rgba(255, 85, 51, 0.75), 0 0 30px rgba(255, 85, 51, 0.7); }
+  }
+  .tile-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 6px; min-height: 40px; }
+  .tile-name {
+    flex: 1; min-width: 0; text-align: left; background: none; border: 1px solid transparent; border-radius: 7px; padding: 3px 6px;
+    font-size: 18px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: text;
+  }
+  .tile-name:hover { background: var(--panel-2); border-color: var(--line); }
+  .tile-rename { flex: 1; min-width: 0; font-size: 17px; font-weight: 600; }
+  .tile-flag {
+    display: none; background: var(--hot); color: #fff; font-size: 12px; font-weight: 800; letter-spacing: 0.1em;
+    padding: 3px 9px; border-radius: 999px;
+  }
+  .tile.firing .tile-flag { display: inline-block; }
+  .tile.firing .tile-chip { display: none; }
+  .tile-chip { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .view { position: relative; background: #000; aspect-ratio: 4 / 3; }
+  .view canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; image-rendering: crisp-edges; image-rendering: pixelated; }
+  .marker {
+    position: absolute; width: 20px; height: 20px; margin: -10px 0 0 -10px; border: 2px solid #fff; border-radius: 50%;
+    box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.9), inset 0 0 0 1.5px rgba(0, 0, 0, 0.9); pointer-events: none; display: none;
+  }
+  .marker::after { content: ""; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px; background: #fff; border-radius: 50%; box-shadow: 0 0 0 1px #000; }
+  .big { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; font-size: 46px; font-weight: 700; font-variant-numeric: tabular-nums; text-shadow: 0 2px 10px #000, 0 0 3px #000; }
+  .tile.scalar .big { display: flex; }
+  .overlay {
+    position: absolute; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 14px;
+    background: rgba(8, 10, 14, 0.8); font-size: 18px; font-weight: 650;
+  }
+  .tile.quiet .overlay { display: flex; }
+  .tile.unreadable .overlay { color: var(--accent); background: #0c0e13; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 7px 12px 9px; }
+  .tile.quiet .stats { opacity: 0.35; }
+  .stat .k { display: block; font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+  .stat .v { font-size: 23px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .stat .v small { font-size: 13px; font-weight: 500; color: var(--muted); margin-left: 2px; }
+  .stat.max .v { color: var(--accent); }
+  .tile.firing .stat.max .v { color: var(--hot); }
+
+  /* Camera tiles: the same card, a picture in place of a grid */
+  .view img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+  .view img:not([src]) { visibility: hidden; }
+  .view canvas.scene { image-rendering: auto; }
+  .view .tag { position: absolute; top: 8px; left: 8px; z-index: 2; background: rgba(9, 11, 15, 0.82); }
+  .tile.camera .stats { grid-template-columns: 1fr 1fr 1.25fr; }
+  .tile.camera .stat .v.small { font-size: 17px; line-height: 1.6; }
+
+  /* Rules */
+  .rules { list-style: none; margin: 0; padding: 0; }
+  .rule { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); align-items: start; }
+  .rule.firing { background: rgba(255, 85, 51, 0.1); box-shadow: inset 3px 0 0 var(--hot); }
+  .rule.off .rule-text { color: var(--muted); }
+  .rule-text { margin: 0; font-size: 16px; font-weight: 550; }
+  .rule-foot { grid-column: 2; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .rule-note { font-size: 13px; color: var(--muted); margin-right: auto; }
+  .rule.firing .rule-note { color: var(--hot); font-weight: 700; }
+  .link { background: none; border: 0; padding: 2px 4px; color: var(--muted); font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
+  .link:hover { color: var(--text); }
+  .link.danger.armed { color: var(--hot); font-weight: 700; }
+  .switch { position: relative; width: 38px; height: 22px; margin-top: 1px; flex: none; }
+  .switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; width: 100%; height: 100%; }
+  .switch span { position: absolute; inset: 0; border-radius: 999px; background: var(--line); transition: background 0.15s; pointer-events: none; }
+  .switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--muted); transition: transform 0.15s, background 0.15s; }
+  .switch input:checked + span { background: rgba(62, 207, 142, 0.35); }
+  .switch input:checked + span::after { transform: translateX(16px); background: var(--live); }
+  .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .rule-form { padding: 12px 14px 14px; border-top: 1px solid var(--line); background: var(--panel-2); border-radius: 0 0 var(--radius) var(--radius); }
+  .rule-form h3 { margin: 0 0 8px; font-size: 13px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+  .sentence { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 6px; font-size: 15px; }
+  .sentence input, .sentence select { background: var(--panel); }
+  .sentence input[type="number"] { width: 66px; }
+  .sentence select[name="sensor"] { max-width: 190px; }
+  .sentence input[name="recipient"] { flex: 1 1 130px; }
+  .form-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+  .primary { background: var(--accent); color: #1a1200; border: 0; border-radius: 8px; padding: 7px 16px; font-weight: 700; }
+  .primary:hover { filter: brightness(1.08); }
+  .ghost { background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; }
+  .error-text { color: #ff9d8a; font-size: 14px; font-weight: 600; }
+
+  /* Alerts */
+  .alerts { list-style: none; margin: 0; padding: 0; }
+  .alert { padding: 10px 14px; border-bottom: 1px solid var(--line); box-shadow: inset 3px 0 0 var(--hot); }
+  .alert.acked { box-shadow: inset 3px 0 0 var(--line); }
+  .alert-top { display: flex; align-items: baseline; gap: 10px; }
+  .alert-top time { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 14px; }
+  .alert-sensor { font-weight: 700; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .alert-value { font-weight: 700; color: var(--hot); font-variant-numeric: tabular-nums; }
+  .alert.acked .alert-value { color: var(--text); }
+  .alert p { margin: 3px 0 0; font-size: 14px; }
+  .alert .meta { color: var(--muted); }
+  .alert .meta b { color: var(--text); font-weight: 600; }
+  .alert-foot { display: flex; justify-content: flex-end; margin-top: 4px; font-size: 13px; color: var(--muted); }
+
+  /* Toasts */
+  .toasts { position: fixed; top: 16px; right: 16px; width: min(440px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 12px; z-index: 10; }
+  .toast {
+    background: #1d1210; border: 2px solid var(--hot); border-radius: 14px; padding: 14px 16px 16px; position: relative; overflow: hidden;
+    box-shadow: 0 16px 50px rgba(0, 0, 0, 0.65), 0 0 34px rgba(255, 85, 51, 0.35); animation: toast-in 0.25s ease-out;
+  }
+  @keyframes toast-in { from { transform: translateY(-14px); opacity: 0; } to { transform: none; opacity: 1; } }
+  .toast-kicker { font-size: 13px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; color: var(--hot); }
+  .toast-title { margin: 2px 0 6px; font-size: 22px; font-weight: 700; line-height: 1.2; }
+  .toast-title b { color: var(--hot); font-variant-numeric: tabular-nums; }
+  .toast p { margin: 3px 0; font-size: 15px; }
+  .toast dl { margin: 8px 0 12px; display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 15px; }
+  .toast dt { color: var(--muted); }
+  .toast dd { margin: 0; font-weight: 600; }
+  .toast-bar { position: absolute; left: 0; bottom: 0; height: 4px; width: 100%; background: var(--hot); transform-origin: left; animation: toast-bar linear forwards; }
+  @keyframes toast-bar { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+
+
+  /* View switch */
+  .views { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+  .views button { background: transparent; border: 0; padding: 6px 16px; color: var(--muted); font-weight: 650; font-size: 16px; }
+  .views button.on { background: var(--panel-2); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+  .badge.replay-only { color: var(--muted); }
+  [hidden] { display: none !important; }
+
+  /* Campaign file */
+  .campaign-file { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); font-size: 14px; color: var(--muted); }
+  .campaign-file p { margin: 0 0 8px; }
+  .campaign-file .sentence { font-size: 14px; color: var(--text); }
+  .campaign-file code { color: var(--text); font-size: 13px; word-break: break-all; }
+
+  /* Moments */
+  .moments { grid-template-columns: 300px minmax(0, 1fr); }
+  .moment-list { list-style: none; margin: 0; padding: 0; }
+  .moment-item { display: block; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 10px 14px; }
+  .moment-item:hover { background: var(--panel-2); }
+  .moment-item.on { background: var(--panel-2); box-shadow: inset 3px 0 0 var(--accent); }
+  .moment-when { display: flex; align-items: baseline; gap: 8px; font-weight: 700; font-size: 16px; font-variant-numeric: tabular-nums; }
+  .moment-why, .moment-span { display: block; font-size: 14px; color: var(--muted); margin-top: 2px; }
+  .moment-why b { color: var(--text); font-weight: 600; }
+  .moment-problem { display: block; font-size: 13px; color: var(--accent); margin-top: 3px; }
+  .tag { font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; padding: 1px 7px; border-radius: 999px; border: 1.5px dashed var(--sim); color: var(--sim); }
+  .fetch-status { margin: 0; padding: 8px 14px; font-size: 13px; border-bottom: 1px solid var(--line); color: var(--muted); }
+  .fetch-status.bad { color: #ffe9bd; background: rgba(255, 178, 36, 0.12); }
+
+  .replay { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+  .replay-body { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; }
+  .replay-head { display: flex; align-items: baseline; gap: 6px 14px; flex-wrap: wrap; }
+  .replay-when { font-size: 21px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .replay-what { font-size: 16px; color: var(--muted); }
+  .replay-what b { color: var(--text); font-weight: 600; }
+  .replay-notes { display: flex; flex-direction: column; gap: 4px; }
+  .replay-notes p { margin: 0; font-size: 15px; }
+  .replay-notes .sim { color: var(--sim); font-weight: 700; }
+  .replay-notes .warn { color: #ffe9bd; background: rgba(255, 178, 36, 0.12); border: 1px solid var(--accent); border-radius: 8px; padding: 3px 10px; font-weight: 600; }
+  .replay-notes .quiet { color: var(--muted); font-size: 13px; }
+  .replay-wall-wrap { flex: 1; min-height: 110px; }
+  .replay-wall { grid-template-columns: repeat(auto-fit, minmax(190px, 248px)); }
+  .replay-wall .stats { padding: 5px 12px 5px; }
+  .replay-wall .stat .v { font-size: 21px; }
+  .replay-wall .tile-head { min-height: 36px; padding-top: 4px; padding-bottom: 4px; }
+  .tile.trigger { border-color: var(--accent); }
+  .tile.trigger .tile-flag { display: inline-block; background: var(--accent); color: #1a1200; }
+  .view .tile-flag { position: absolute; top: 8px; left: 8px; z-index: 2; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6); }
+  .swatch { flex: none; width: 12px; height: 12px; border-radius: 3px; }
+  .tile-foot { padding: 0 12px 8px; font-size: 12px; line-height: 1.35; color: var(--muted); min-height: 16px; }
+  .tile-foot .taken { color: var(--text); font-variant-numeric: tabular-nums; min-height: 16px; }
+  .replay-wall .tile-chip { display: none; }
+
+  .transport { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .transport .primary { min-width: 84px; }
+  .transport label { color: var(--muted); font-size: 14px; display: inline-flex; align-items: center; gap: 6px; }
+  .playhead-time { margin-left: auto; font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; }
+  .playhead-side { font-size: 14px; color: var(--muted); min-width: 122px; }
+  .playhead-side.before { color: var(--sim); font-weight: 600; }
+
+  .timeline { --pad: 10px; }
+  .scrub { position: relative; height: 30px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--line); cursor: pointer; touch-action: none; overflow: hidden; }
+  .scrub-before {
+    position: absolute; left: 0; top: 0; bottom: 0; overflow: hidden; white-space: nowrap;
+    background: repeating-linear-gradient(135deg, rgba(143, 180, 255, 0.30) 0 6px, rgba(143, 180, 255, 0.12) 6px 12px);
+    border-right: 1px solid rgba(143, 180, 255, 0.6);
+  }
+  .scrub-before span, .scrub-after span { position: absolute; top: 6px; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+  .scrub-before span { left: 10px; color: #d6e3ff; }
+  .scrub-after { position: absolute; top: 0; bottom: 0; right: 0; overflow: hidden; white-space: nowrap; }
+  .scrub-after span { right: 10px; color: var(--muted); }
+  .scrub-trigger { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #eef1f6; }
+  .scrub-head { position: absolute; top: -1px; bottom: -1px; width: 4px; margin-left: -2px; border-radius: 2px; background: #fff; box-shadow: 0 0 0 2px #090b0f; pointer-events: none; }
+  .scrub-ends { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; padding: 2px var(--pad) 0; position: relative; height: 16px; }
+  .scrub-ends .zero { position: absolute; transform: translateX(-50%); color: var(--text); font-weight: 600; }
+  .chart-wrap { position: relative; height: 66px; margin-top: 2px; }
+  .chart-wrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+  .chart-tip {
+    position: absolute; bottom: 100%; margin-bottom: 4px; transform: translateX(-50%); background: #05070a; border: 1px solid var(--line); border-radius: 8px;
+    padding: 6px 9px; font-size: 13px; white-space: nowrap; pointer-events: none; z-index: 5; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  }
+  .chart-tip .row { display: flex; align-items: center; gap: 7px; }
+  .chart-tip .row b { margin-left: auto; padding-left: 12px; font-variant-numeric: tabular-nums; }
+  .chart-tip .at { color: var(--muted); margin-bottom: 2px; font-variant-numeric: tabular-nums; }
+  .chart-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: var(--muted); padding: 2px var(--pad) 0; }
+  .chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .chart-legend .title { color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; font-size: 11px; }
+  .chart-legend .name { color: var(--text); }
+
+  /* The header stays on one line at 1280: the legend speaks for itself. */
+  @media (min-width: 901px) and (max-width: 1380px) {
+    .scale-label { display: none; }
+  }
+  @media (min-width: 901px) {
+    body { height: 100vh; overflow: hidden; }
+  }
+  @media (max-width: 900px) {
+    html, body { height: auto; }
+    body { display: block; }
+    main { display: block; padding: 12px; }
+    .wall-wrap { overflow: visible; }
+    .wall { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+    .side { margin-top: 16px; }
+    #rules-panel { max-height: none; }
+    #alerts-panel { min-height: 0; }
+    .panel-body { overflow: visible; }
+    h1 { font-size: 22px; }
+    .tile-name { font-size: 15px; }
+    .tile-chip { display: none; }
+    .stat .v { font-size: 18px; }
+    .stat .v small { display: none; }
+    .big { font-size: 30px; }
+    .legend canvas { width: 110px; }
+    .top { padding: 10px 12px; }
+    .moment-list-panel .panel-body { max-height: 190px; overflow: auto; }
+    .replay { margin-top: 14px; }
+    .replay-wall-wrap { min-height: 0; }
+    .replay-wall { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+    .playhead-time { font-size: 22px; }
+    .playhead-side { min-width: 0; }
+    .tile-foot { padding: 0 8px 6px; }
+    .tile.camera .stats { grid-template-columns: 1fr 1fr; }
+    .tile.camera .stat:nth-child(3) { display: none; }   /* the capture time stays in the tile's tooltip */
+    .replay-wall .stats { padding: 5px 8px; gap: 4px; }
+    .replay-wall .stat .v { font-size: 16px; }
+    .replay-wall .stat .k { font-size: 10px; letter-spacing: 0.04em; }
+    .transport .ghost, .transport .primary { padding: 6px 10px; min-width: 0; }
+    .playhead-time { margin-left: 0; }
+  }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <h1>Thermal Wall</h1>
+    <span id="mode" class="badge">Connecting</span>
+    <span id="online" class="online"></span>
+    <div class="views" role="group" aria-label="View">
+      <button type="button" id="view-live" class="on" title="The sensors as they are now">Live</button>
+      <button type="button" id="view-moments" title="Recorded moments, replayed around their trigger">Moments</button>
+    </div>
+  </div>
+  <div id="scale" class="scale">
+    <span class="scale-label">Colour scale</span>
+    <div class="seg" role="group" aria-label="Colour scale mode">
+      <button type="button" id="scale-auto" class="on" title="Stretch the colours over the coldest and hottest pixel on the wall">Auto</button>
+      <button type="button" id="scale-fixed" title="Use the range you type">Fixed</button>
+    </div>
+    <span class="range">
+      <input id="scale-min" type="number" step="0.5" aria-label="Scale minimum in degrees Celsius">
+      <span>to</span>
+      <input id="scale-max" type="number" step="0.5" aria-label="Scale maximum in degrees Celsius">
+    </span>
+    <span class="legend">
+      <span id="legend-min">--</span>
+      <canvas id="legend" width="256" height="1" aria-hidden="true"></canvas>
+      <span id="legend-max">--</span>
+      <span class="unit">&deg;C</span>
+    </span>
+  </div>
+</header>
+
+<div id="banners"></div>
+
+<main id="live-view">
+  <section class="wall-wrap" aria-label="Sensors">
+    <div id="wall-empty" class="wall-empty" hidden></div>
+    <div id="wall" class="wall"></div>
+  </section>
+
+  <aside class="side">
+    <section class="panel" id="rules-panel">
+      <h2>Rules <span id="rules-count"></span></h2>
+      <div class="panel-body">
+        <ul id="rules" class="rules"></ul>
+        <p id="rules-empty" class="empty">No rules yet. Add one below.</p>
+      </div>
+      <form id="rule-form" class="rule-form" autocomplete="off">
+        <h3 id="rule-form-title">New rule</h3>
+        <div class="sentence">
+          <span>If the</span>
+          <select name="metric" aria-label="Metric">
+            <option value="max">maximum</option>
+            <option value="average">average</option>
+            <option value="min">minimum</option>
+          </select>
+          <span>of</span>
+          <select name="sensor" aria-label="Sensor"></select>
+          <span>is</span>
+          <select name="comparison" aria-label="Comparison">
+            <option value="above">above</option>
+            <option value="below">below</option>
+          </select>
+          <input name="threshold" type="number" step="0.1" value="30" required aria-label="Threshold in degrees Celsius">
+          <span>&deg;C for</span>
+          <input name="hold_seconds" type="number" min="0" step="1" value="5" required aria-label="Hold time in seconds">
+          <span>s, alert</span>
+          <input name="recipient" type="text" maxlength="120" placeholder="a name or an address" required aria-label="Recipient">
+        </div>
+        <div class="form-row">
+          <button type="submit" class="primary" id="rule-submit">Add rule</button>
+          <button type="button" class="ghost" id="rule-cancel" hidden>Cancel</button>
+          <span id="rule-error" class="error-text" role="alert"></span>
+          <button type="button" class="link" id="campaign-toggle" style="margin-left:auto" title="A Wendy Data campaign for the sensors on the wall now">Campaign file</button>
+        </div>
+        <div class="campaign-file" id="campaign-box" hidden>
+          <p>A Wendy Data campaign for the sensors on the wall now.</p>
+          <div class="sentence">
+            <span>Record</span>
+            <input id="campaign-buffer" type="number" min="0" max="300" step="1" value="5" aria-label="Seconds before the trigger">
+            <span>s before the trigger and</span>
+            <input id="campaign-after" type="number" min="1" max="86400" step="1" value="5" aria-label="Seconds after the trigger">
+            <span>s after.</span>
+            <button type="button" class="ghost" id="campaign-download">Download campaign.yaml</button>
+          </div>
+          <p id="campaign-error" class="error-text" role="alert" style="margin:8px 0 0"></p>
+          <p style="margin:8px 0 0">Then: <code>wendy data campaign deploy campaign.yaml --device &lt;selector&gt;</code></p>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel" id="alerts-panel">
+      <h2>Alert log <span id="alerts-count"></span></h2>
+      <div class="panel-body">
+        <ol id="alerts" class="alerts"></ol>
+        <p id="alerts-empty" class="empty">No alerts. Alert delivery in this demo is a mock: nothing is sent to anyone.</p>
+      </div>
+    </section>
+  </aside>
+</main>
+
+<main id="moments-view" class="moments" hidden>
+  <aside class="panel moment-list-panel">
+    <h2>Moments <span id="moments-count"></span></h2>
+    <p id="fetch-status" class="fetch-status" hidden></p>
+    <div class="panel-body">
+      <ul id="moment-list" class="moment-list"></ul>
+      <p id="moments-empty" class="empty"></p>
+    </div>
+  </aside>
+
+  <section class="replay" aria-label="Replay">
+    <div id="replay-empty" class="wall-empty">
+      <h2>Replay a moment</h2>
+      <p>Pick a moment from the list. All its sensors play on one timeline, with the trigger at zero.</p>
+    </div>
+    <div id="replay-body" class="replay-body" hidden>
+      <div class="replay-head">
+        <span id="replay-when" class="replay-when"></span>
+        <span id="replay-what" class="replay-what"></span>
+      </div>
+      <div id="replay-notes" class="replay-notes"></div>
+      <div class="wall-wrap replay-wall-wrap"><div id="replay-wall" class="wall replay-wall"></div></div>
+      <div class="transport">
+        <button type="button" class="primary" id="play" title="Play or pause (Space)">Play</button>
+        <button type="button" class="ghost" id="step-back" title="Previous reading (Left arrow)">Previous</button>
+        <button type="button" class="ghost" id="step-forward" title="Next reading (Right arrow)">Next</button>
+        <button type="button" class="ghost" id="to-trigger" title="Jump to the trigger">Trigger</button>
+        <label>Speed
+          <select id="speed" aria-label="Playback speed">
+            <option value="0.25">0.25x</option>
+            <option value="0.5">0.5x</option>
+            <option value="1" selected>1x</option>
+            <option value="2">2x</option>
+          </select>
+        </label>
+        <span id="playhead-time" class="playhead-time">0.0 s</span>
+        <span id="playhead-side" class="playhead-side"></span>
+      </div>
+      <div class="timeline">
+        <div class="scrub" id="scrub" role="slider" tabindex="0" aria-label="Time relative to the trigger, in seconds">
+          <div class="scrub-before" id="scrub-before"><span>before the trigger</span></div>
+          <div class="scrub-after" id="scrub-after"><span>after</span></div>
+          <div class="scrub-trigger" id="scrub-trigger" title="The trigger"></div>
+          <div class="scrub-head" id="scrub-head"></div>
+        </div>
+        <div class="scrub-ends"><span id="scrub-min"></span><span id="scrub-zero" class="zero">trigger</span><span id="scrub-max"></span></div>
+        <div class="chart-wrap" id="chart-wrap">
+          <canvas id="chart" aria-label="Maximum temperature of each sensor over the moment"></canvas>
+          <div id="chart-tip" class="chart-tip" hidden></div>
+        </div>
+        <div id="chart-legend" class="chart-legend"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toasts" class="toasts" aria-live="assertive"></div>
+
+<script>
+'use strict';
+
+const POLL_MS = 330;          // about three polls a second
+const TOAST_SECONDS = 20;     // a pop-up stays this long unless acknowledged
+const ANY_SENSOR = '*';
+const METRIC_WORDS = { max: 'maximum', average: 'average', min: 'minimum' };
+const RULE_FIELDS = ['sensor', 'metric', 'comparison', 'threshold', 'hold_seconds', 'recipient', 'enabled'];
+
+const $ = (id) => document.getElementById(id);
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+// ---- Colour map ---------------------------------------------------------
+// A perceptual heat map, dark for cold through to bright for hot: eleven
+// evenly spaced anchors of the "inferno" map, interpolated into 256 steps.
+const HEAT_ANCHORS = ['#000004', '#160b39', '#420a68', '#6a176e', '#932667', '#bc3754',
+                      '#dd513a', '#f37819', '#fca50a', '#f6d746', '#fcffa4'];
+const NO_VALUE_RGB = [38, 43, 56];
+
+function buildLut(anchors) {
+  const rgb = anchors.map((hex) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16)));
+  const lut = new Uint8ClampedArray(256 * 3);
+  for (let i = 0; i < 256; i++) {
+    const position = (i / 255) * (rgb.length - 1);
+    const low = Math.floor(position);
+    const high = Math.min(rgb.length - 1, low + 1);
+    const mix = position - low;
+    for (let c = 0; c < 3; c++) lut[i * 3 + c] = rgb[low][c] + (rgb[high][c] - rgb[low][c]) * mix;
+  }
+  return lut;
+}
+const LUT = buildLut(HEAT_ANCHORS);
+
+function drawLegend() {
+  const canvas = $('legend');
+  const ctx = canvas.getContext('2d');
+  const image = ctx.createImageData(256, 1);
+  for (let i = 0; i < 256; i++) {
+    image.data[i * 4] = LUT[i * 3];
+    image.data[i * 4 + 1] = LUT[i * 3 + 1];
+    image.data[i * 4 + 2] = LUT[i * 3 + 2];
+    image.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+function drawGrid(tile, sensor, low, high) {
+  const { width, height, grid } = sensor;
+  if (tile.canvas.width !== width || tile.canvas.height !== height) {
+    tile.canvas.width = width;
+    tile.canvas.height = height;
+    tile.image = null;
+  }
+  if (!tile.image) tile.image = tile.ctx.createImageData(width, height);
+  const pixels = tile.image.data;
+  const span = high - low || 1;
+  for (let i = 0; i < grid.length; i++) {
+    const value = grid[i];
+    let r, g, b;
+    if (value === null) {
+      [r, g, b] = NO_VALUE_RGB;
+    } else {
+      const index = Math.max(0, Math.min(255, Math.round(((value - low) / span) * 255))) * 3;
+      r = LUT[index]; g = LUT[index + 1]; b = LUT[index + 2];
+    }
+    pixels[i * 4] = r; pixels[i * 4 + 1] = g; pixels[i * 4 + 2] = b; pixels[i * 4 + 3] = 255;
+  }
+  tile.ctx.putImageData(tile.image, 0, 0);
+}
+
+// ---- Colour scale -------------------------------------------------------
+const scale = { mode: 'auto', fixedMin: 15, fixedMax: 40, low: null, high: null };
+try {
+  const saved = JSON.parse(localStorage.getItem('thermal-wall-scale') || 'null');
+  if (saved && (saved.mode === 'auto' || saved.mode === 'fixed') &&
+      Number.isFinite(saved.fixedMin) && Number.isFinite(saved.fixedMax) && saved.fixedMin < saved.fixedMax) {
+    Object.assign(scale, { mode: saved.mode, fixedMin: saved.fixedMin, fixedMax: saved.fixedMax });
+  }
+} catch (error) { /* no storage: the defaults stand */ }
+
+function saveScale() {
+  try {
+    localStorage.setItem('thermal-wall-scale',
+      JSON.stringify({ mode: scale.mode, fixedMin: scale.fixedMin, fixedMax: scale.fixedMax }));
+  } catch (error) { /* not remembered, still applied */ }
+}
+
+function showScaleControls() {
+  $('scale').classList.toggle('fixed', scale.mode === 'fixed');
+  $('scale-auto').classList.toggle('on', scale.mode === 'auto');
+  $('scale-fixed').classList.toggle('on', scale.mode === 'fixed');
+  $('scale-min').value = scale.fixedMin;
+  $('scale-max').value = scale.fixedMax;
+}
+
+function setScaleMode(mode) {
+  scale.mode = mode;
+  scale.low = scale.high = null;
+  saveScale();
+  showScaleControls();
+  render();
+}
+
+function readFixedRange() {
+  const low = parseFloat($('scale-min').value);
+  const high = parseFloat($('scale-max').value);
+  const valid = Number.isFinite(low) && Number.isFinite(high) && low < high;
+  $('scale-min').classList.toggle('invalid', !valid);
+  $('scale-max').classList.toggle('invalid', !valid);
+  if (!valid) return;
+  scale.fixedMin = low;
+  scale.fixedMax = high;
+  saveScale();
+  render();
+}
+
+// The range the wall is drawn with right now.
+function currentRange(sensors) {
+  if (scale.mode === 'fixed') return [scale.fixedMin, scale.fixedMax];
+  let low = Infinity, high = -Infinity;
+  for (const sensor of sensors) {
+    if (sensor.status !== 'ok' || sensor.stale || sensor.min === null) continue;
+    low = Math.min(low, sensor.min);
+    high = Math.max(high, sensor.max);
+  }
+  if (!Number.isFinite(low)) return scale.low === null ? [15, 40] : [scale.low, scale.high];
+  low = Math.floor(low);
+  high = Math.ceil(high);
+  if (high - low < 4) { const middle = (low + high) / 2; low = middle - 2; high = middle + 2; }
+  if (scale.low === null) {
+    scale.low = low; scale.high = high;
+  } else {
+    // Ease towards the new range so the whole wall does not flicker.
+    scale.low += (low - scale.low) * 0.25;
+    scale.high += (high - scale.high) * 0.25;
+  }
+  return [scale.low, scale.high];
+}
+
+// ---- Talking to the app -------------------------------------------------
+let state = null;
+let online = false;
+
+async function api(method, path, body) {
+  const response = await fetch(path, {
+    method,
+    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  if (!response.ok) throw new Error(text.trim() || 'The app answered ' + response.status);
+  return text ? JSON.parse(text) : null;
+}
+
+let pollTimer = null;
+let polling = false;
+async function poll() {
+  if (polling) return;
+  polling = true;
+  clearTimeout(pollTimer);
+  try {
+    state = await api('GET', '/api/state');
+    online = true;
+  } catch (error) {
+    online = false;
+  }
+  polling = false;
+  render();
+  pollTimer = setTimeout(poll, POLL_MS);
+}
+
+// ---- Rendering ----------------------------------------------------------
+function fmt(value) { return value === null || value === undefined ? '--' : value.toFixed(1); }
+
+function render() {
+  document.body.classList.toggle('offline', !online);
+  renderBanners();
+  if (!state) return;
+  chooseFirstView();
+  renderHeader();
+  renderWall();
+  renderSensorOptions();
+  renderRules();
+  renderAlerts();
+  renderToasts();
+  if (view === 'moments') renderReplay();
+}
+
+function renderHeader() {
+  const badge = $('mode');
+  $('online').hidden = state.mode === 'none';
+  if (state.mode === 'none') {
+    badge.className = 'badge replay-only';
+    badge.textContent = 'Replay only';
+    badge.title = 'No live source is configured. This dashboard replays recorded moments.';
+  } else if (state.mode === 'sim') {
+    badge.className = 'badge sim';
+    badge.textContent = 'Simulated';
+    badge.title = 'These sensors are simulated. No board and no ROS 2 are involved.';
+  } else if (state.source_error) {
+    badge.className = 'badge error';
+    badge.textContent = 'Live ROS 2: no data';
+    badge.title = state.source_error;
+  } else {
+    badge.className = 'badge live';
+    badge.textContent = 'Live ROS 2';
+    badge.title = 'Sensors arrive as ROS 2 topics from paired boards.';
+  }
+  const total = state.sensors.length;
+  const live = state.sensors.filter((sensor) => sensor.status === 'ok' && !sensor.stale).length;
+  const label = $('online');
+  label.textContent = '';
+  label.append(el('b', '', String(live)), ' of ' + total + (total === 1 ? ' sensor' : ' sensors'));
+  // Cameras are counted on their own, when the wall has any.
+  const cameras = state.cameras || [];
+  if (cameras.length) {
+    const seeing = cameras.filter((camera) => camera.frame > 0 && !camera.stale).length;
+    label.append(' · ', el('b', '', String(seeing)), ' of ' + cameras.length + (cameras.length === 1 ? ' camera' : ' cameras'));
+  }
+  label.append(' online');
+}
+
+function renderBanners() {
+  const wanted = [];
+  if (!online) {
+    wanted.push(['warn', 'No contact with the Thermal Wall app.', state ? 'The wall shows the last state it received.' : 'Trying again.']);
+  }
+  if (state && state.source_error) wanted.push(['error', 'Live sensor data is unavailable.', state.source_error]);
+  if (state && state.storage_error) wanted.push(['warn', 'Changes will not survive a restart.', state.storage_error]);
+  const signature = JSON.stringify(wanted);
+  const box = $('banners');
+  if (box.dataset.signature === signature) return;
+  box.dataset.signature = signature;
+  box.textContent = '';
+  for (const [kind, title, detail] of wanted) {
+    const banner = el('div', 'banner ' + kind, title);
+    banner.setAttribute('role', 'alert');
+    if (detail) banner.append(el('small', '', detail));
+    box.append(banner);
+  }
+}
+
+// ---- The wall -----------------------------------------------------------
+const tiles = new Map();
+
+function makeTile(sensorId) {
+  const tile = { id: sensorId, editing: false, image: null, sensor: null, onRenamed: null };
+  tile.root = el('article', 'tile');
+  const head = el('div', 'tile-head');
+  tile.name = el('button', 'tile-name');
+  tile.name.type = 'button';
+  tile.name.addEventListener('click', () => startRename(tile));
+  tile.flag = el('span', 'tile-flag', 'ALERT');
+  tile.chip = el('span', 'tile-chip');
+  head.append(tile.name, tile.flag, tile.chip);
+  tile.view = el('div', 'view');
+  tile.canvas = el('canvas');
+  tile.canvas.width = 1;
+  tile.canvas.height = 1;
+  tile.ctx = tile.canvas.getContext('2d');
+  tile.marker = el('div', 'marker');
+  tile.marker.title = 'Hottest pixel';
+  tile.big = el('div', 'big');
+  tile.overlay = el('div', 'overlay');
+  tile.view.append(tile.canvas, tile.marker, tile.big, tile.overlay);
+  tile.stats = el('div', 'stats');
+  tile.values = {};
+  for (const [key, label] of [['min', 'min'], ['average', 'average'], ['max', 'max']]) {
+    const cell = el('div', 'stat ' + key);
+    const value = el('span', 'v', '--');
+    cell.append(el('span', 'k', label), value);
+    tile.values[key] = value;
+    tile.stats.append(cell);
+  }
+  tile.root.append(head, tile.view, tile.stats);
+  tile.head = head;
+  return tile;
+}
+
+function setStat(node, value) {
+  node.textContent = fmt(value);
+  if (value !== null && value !== undefined) node.append(el('small', '', '°C'));
+}
+
+function updateTile(tile, sensor, low, high) {
+  tile.sensor = sensor;
+  const readable = sensor.status === 'ok' && sensor.grid !== null;
+  const scalar = readable && sensor.width * sensor.height === 1;
+  const firing = sensor.firing_rules.length > 0;
+
+  if (!tile.editing) {
+    tile.name.textContent = sensor.name;
+    tile.name.title = 'Click to rename. Topic: ' + sensor.id;
+  }
+  tile.root.classList.toggle('firing', firing);
+  tile.root.classList.toggle('scalar', scalar);
+
+  // What the tile has to say instead of, or on top of, its picture.
+  let message = '';
+  let unreadable = false;
+  if (sensor.status === 'unsupported' || sensor.status === 'malformed') {
+    message = sensor.detail;       // "unsupported format <encoding>": no numbers are shown
+    unreadable = true;
+  } else if (sensor.status === 'waiting' || sensor.stale) {
+    message = 'no data for ' + Math.round(sensor.age_seconds) + ' s';
+  } else if (readable && sensor.max === null) {
+    message = sensor.detail || 'no usable values';
+  } else if (sensor.replay_message) {
+    message = sensor.replay_message;   // replay: nothing taken yet at the playhead
+  }
+  tile.overlay.textContent = message;
+  tile.root.classList.toggle('quiet', message !== '');
+  tile.root.classList.toggle('unreadable', unreadable);
+
+  tile.chip.textContent = readable && !scalar ? sensor.width + ' x ' + sensor.height : '';
+  if (readable) {
+    tile.view.style.aspectRatio = scalar ? '4 / 3' : sensor.width + ' / ' + sensor.height;
+    drawGrid(tile, sensor, low, high);
+  } else {
+    tile.ctx.clearRect(0, 0, tile.canvas.width, tile.canvas.height);
+  }
+  if (readable && !scalar && sensor.hot) {
+    tile.marker.style.display = 'block';
+    tile.marker.style.left = ((sensor.hot[0] + 0.5) / sensor.width) * 100 + '%';
+    tile.marker.style.top = ((sensor.hot[1] + 0.5) / sensor.height) * 100 + '%';
+  } else {
+    tile.marker.style.display = 'none';
+  }
+  tile.big.textContent = scalar && sensor.max !== null ? fmt(sensor.max) + ' °C' : '';
+  setStat(tile.values.min, readable ? sensor.min : null);
+  setStat(tile.values.average, readable ? sensor.average : null);
+  setStat(tile.values.max, readable ? sensor.max : null);
+}
+
+function renderWall() {
+  const wall = $('wall');
+  const [low, high] = currentRange(state.sensors);
+  $('legend-min').textContent = low.toFixed(1);
+  $('legend-max').textContent = high.toFixed(1);
+
+  const present = new Set();
+  state.sensors.forEach((sensor, index) => {
+    present.add(sensor.id);
+    let tile = tiles.get(sensor.id);
+    if (!tile) {
+      tile = makeTile(sensor.id);
+      tiles.set(sensor.id, tile);
+    }
+    if (wall.children[index] !== tile.root) wall.insertBefore(tile.root, wall.children[index] || null);
+    updateTile(tile, sensor, low, high);
+  });
+  for (const [id, tile] of tiles) {
+    if (!present.has(id)) {
+      tile.root.remove();
+      tiles.delete(id);
+    }
+  }
+  renderCameras(wall, state.sensors.length);
+
+  const empty = $('wall-empty');
+  let signature = '';
+  const note = state.sensors.length === 0 ? graphNote(state.graph) : '';
+  if (state.sensors.length === 0) signature = state.source_error ? 'error:' + state.source_error : 'waiting:' + state.mode + ':' + note;
+  if (state.mode === 'none') signature = 'none';
+  if (empty.dataset.signature === signature) return;
+  empty.dataset.signature = signature;
+  empty.hidden = signature === '';
+  empty.textContent = '';
+  if (signature === '') return;
+  if (state.mode === 'none') {
+    empty.className = 'wall-empty';
+    const open = el('button', 'primary', 'Open Moments');
+    open.type = 'button';
+    open.addEventListener('click', () => setView('moments'));
+    empty.append(
+      el('h2', '', 'No live source is configured'),
+      el('p', '', 'This dashboard was started with THERMAL_WALL_SOURCE=none. It shows no live sensors; it replays recorded moments.'),
+      open);
+  } else if (state.source_error) {
+    empty.className = 'wall-empty error';
+    empty.append(el('h2', '', 'No live sensor data'), el('p', '', state.source_error));
+  } else {
+    empty.className = 'wall-empty';
+    empty.append(
+      el('h2', '', 'Waiting for thermal sensors'),
+      el('p', '', 'Every ROS 2 topic of type sensor_msgs/msg/Image or sensor_msgs/msg/Temperature gets a tile here as soon as it has a publisher.'),
+      el('p', '', 'After the app starts, the topics of paired boards can take about 20 seconds to appear.'));
+    if (note) empty.append(el('p', 'graph-note', note));
+  }
+}
+
+// One quiet line under an empty live wall: what the ROS 2 graph shows, so
+// "nobody is publishing where this app can see it" and "topics, but no
+// thermal sensor among them" do not look the same.
+function graphNote(graph) {
+  if (!graph) return '';
+  const where = 'domain ' + graph.domain + ', ' + graph.middleware + (graph.localhost_only ? ', this device only' : '');
+  if (graph.read_at === null) return 'The ROS 2 graph has not been read yet (' + where + ').';
+  if (graph.sensors > 0) return '';   // sensors are on their way to the wall
+  if (graph.topics === 0) {
+    return 'The ROS 2 graph shows no topics from anyone else (' + where + '): nothing is publishing where this app can see it.';
+  }
+  return 'The ROS 2 graph shows ' + graph.topics + (graph.topics === 1 ? ' topic' : ' topics') + ' from other participants (' + where +
+    '), none of them a thermal sensor. The app\'s log lists each topic and why it was ignored.';
+}
+
+// ---- Cameras on the wall ---------------------------------------------------
+// A camera gets the same card as a sensor, after the sensors. Its picture is
+// not in the state: it is fetched on its own, one request at a time.
+const cameraTiles = new Map();
+const CAMERA_REFRESH_MS = 500;   // about two pictures a second
+
+function makeCameraTile(camera) {
+  const tile = { id: camera.id, editing: false, sensor: null, onRenamed: null, busy: false, loaded: 0, url: null };
+  tile.root = el('article', 'tile camera');
+  const head = el('div', 'tile-head');
+  tile.name = el('button', 'tile-name');
+  tile.name.type = 'button';
+  tile.name.addEventListener('click', () => startRename(tile));
+  tile.tag = el('span', 'tag', 'simulated');
+  tile.chip = el('span', 'tile-chip');
+  head.append(tile.name, tile.chip);
+  tile.view = el('div', 'view');
+  tile.img = el('img');
+  tile.img.alt = '';
+  tile.scene = el('canvas', 'scene');   // a simulated camera's picture is drawn here
+  tile.scene.hidden = true;
+  tile.overlay = el('div', 'overlay');
+  tile.view.append(tile.img, tile.scene, tile.tag, tile.overlay);   // the tag sits on the picture: the name keeps its room
+  tile.stats = el('div', 'stats');
+  tile.values = {};
+  for (const [key, label] of [['rate', 'frames/s'], ['age', 'age'], ['taken', 'taken at']]) {
+    const cell = el('div', 'stat');
+    const value = el('span', key === 'taken' ? 'v small' : 'v', '--');
+    cell.append(el('span', 'k', label), value);
+    tile.values[key] = value;
+    tile.stats.append(cell);
+  }
+  tile.root.append(head, tile.view, tile.stats);
+  return tile;
+}
+
+function updateCameraTile(tile, camera) {
+  tile.sensor = camera;   // what renaming reads: the names, like a sensor's
+  if (!tile.editing) {
+    tile.name.textContent = camera.name;
+    tile.name.title = 'Click to rename. Camera: ' + camera.default_name + (camera.simulated ? '' : ', node ' + camera.node);
+  }
+  tile.tag.hidden = !camera.simulated;
+  tile.img.hidden = camera.simulated;
+  tile.scene.hidden = !camera.simulated;
+  if (camera.simulated) drawSimulatedScene(tile.scene, camera);
+  const sized = camera.width > 0 && camera.height > 0;
+  tile.chip.textContent = sized ? camera.width + ' x ' + camera.height : '';
+  tile.view.style.aspectRatio = sized ? camera.width + ' / ' + camera.height : '4 / 3';
+
+  // The same quiet state as a sensor's tile, with the camera's own trouble if it has any.
+  let message = '';
+  if (camera.stale || camera.frame === 0) {
+    message = 'no data for ' + Math.round(camera.quiet_seconds) + ' s';
+    if (camera.problem) message += ': ' + camera.problem;
+  } else if (camera.problem) {
+    message = camera.problem;
+  }
+  tile.overlay.textContent = message;
+  tile.root.classList.toggle('quiet', message !== '');
+
+  const fresh = camera.frame > 0 && !camera.stale;
+  tile.values.rate.textContent = fresh ? camera.frames_per_second.toFixed(1) : '--';
+  tile.values.age.textContent = '';
+  if (camera.age_seconds === null) {
+    tile.values.age.textContent = '--';
+  } else {
+    tile.values.age.append(camera.age_seconds.toFixed(1), el('small', '', 's'));
+  }
+  tile.values.taken.textContent = camera.capture_time === null ? '--' : clock(camera.capture_time);
+  const stamped = camera.capture_clock === 'arrival'
+    ? 'The time this picture arrived; its own time stamp could not be used.'
+    : 'The capture time stamped on this picture.';
+  tile.values.taken.title = stamped;
+  tile.view.title = camera.capture_time === null ? '' : 'Taken at ' + clock(camera.capture_time) + '. ' + stamped;
+}
+
+// A simulated camera has no picture to fetch: the app ships no image files.
+// The page draws one, a dim room with a lamp that swings as the simulated
+// frames come in, and the tile tags it "simulated".
+function drawSimulatedScene(canvas, camera) {
+  const width = camera.width || 320, height = camera.height || 240;
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  const ctx = canvas.getContext('2d');
+  const wall = ctx.createLinearGradient(0, 0, 0, height);
+  wall.addColorStop(0, '#0e1422');
+  wall.addColorStop(1, '#263449');
+  ctx.fillStyle = wall;
+  ctx.fillRect(0, 0, width, height);
+
+  // The floor: lines running to a vanishing point.
+  const horizon = height * 0.62;
+  ctx.strokeStyle = 'rgba(128, 156, 186, 0.45)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let i = -9; i <= 9; i++) {
+    ctx.moveTo(width / 2 + i * width * 0.02, horizon);
+    ctx.lineTo(width / 2 + i * width * 0.2, height);
+  }
+  for (let k = 0; k <= 5; k++) {
+    const y = horizon + (height - horizon) * (k / 5) ** 2;
+    ctx.moveTo(0, y);
+    ctx.lineTo(width, y);
+  }
+  ctx.stroke();
+
+  // The lamp, placed by the capture time of the latest simulated frame.
+  const phase = (((camera.capture_time || 0) % 8) / 8) * Math.PI * 2;
+  const x = width * (0.5 + 0.34 * Math.sin(phase));
+  const y = height * (0.34 + 0.06 * Math.cos(2 * phase));
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, width * 0.22);
+  glow.addColorStop(0, 'rgba(255, 236, 190, 1)');
+  glow.addColorStop(0.12, 'rgba(255, 170, 70, 0.9)');
+  glow.addColorStop(1, 'rgba(255, 140, 40, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, width, height);
+
+  ctx.fillStyle = 'rgba(214, 227, 255, 0.85)';
+  ctx.font = '600 ' + Math.round(height * 0.055) + 'px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+  ctx.textBaseline = 'bottom';
+  ctx.fillText('simulated picture, drawn by this page', width * 0.03, height * 0.97);
+}
+
+function renderCameras(wall, after) {
+  const cameras = state.cameras || [];
+  const present = new Set();
+  cameras.forEach((camera, offset) => {
+    present.add(camera.id);
+    let tile = cameraTiles.get(camera.id);
+    if (!tile) {
+      tile = makeCameraTile(camera);
+      cameraTiles.set(camera.id, tile);
+    }
+    const index = after + offset;
+    if (wall.children[index] !== tile.root) wall.insertBefore(tile.root, wall.children[index] || null);
+    updateCameraTile(tile, camera);
+  });
+  for (const [id, tile] of cameraTiles) {
+    if (!present.has(id)) {
+      tile.root.remove();
+      if (tile.url) URL.revokeObjectURL(tile.url);
+      cameraTiles.delete(id);
+    }
+  }
+}
+
+// One picture at a time for each camera, and only when there is a new one:
+// the page is often watched through a slow tunnel.
+async function loadCameraFrame(tile, camera) {
+  if (camera.simulated) return;   // nothing to fetch: its picture is drawn here
+  if (tile.busy || camera.frame === 0 || camera.frame === tile.loaded) return;
+  tile.busy = true;
+  const wanted = camera.frame;
+  try {
+    const response = await fetch('/api/cameras/' + encodeURIComponent(camera.id) + '/frame.jpg', { cache: 'no-store' });
+    if (!response.ok) throw new Error('no picture');
+    const url = URL.createObjectURL(await response.blob());
+    await new Promise((resolve) => {
+      tile.img.onload = tile.img.onerror = resolve;
+      tile.img.src = url;
+    });
+    if (tile.url) URL.revokeObjectURL(tile.url);
+    tile.url = url;
+    tile.loaded = wanted;
+  } catch (error) { /* the next round asks again */ }
+  tile.busy = false;
+}
+
+setInterval(() => {
+  if (!state || !online || view !== 'live' || document.hidden) return;
+  for (const camera of state.cameras || []) {
+    const tile = cameraTiles.get(camera.id);
+    if (tile) loadCameraFrame(tile, camera);
+  }
+}, CAMERA_REFRESH_MS);
+
+function startRename(tile) {
+  if (tile.editing || !tile.sensor) return;
+  tile.editing = true;
+  const input = el('input', 'tile-rename');
+  input.type = 'text';
+  input.maxLength = 80;
+  input.value = tile.sensor.custom_name || '';
+  input.placeholder = tile.sensor.default_name;
+  input.title = 'Enter saves, Escape cancels, an empty name restores the default';
+  input.setAttribute('aria-label', 'Name for ' + tile.sensor.default_name);
+  tile.name.replaceWith(input);
+  input.focus();
+  input.select();
+  let finished = false;
+  const finish = async (save) => {
+    if (finished) return;
+    finished = true;
+    if (save) {
+      try {
+        const saved = await api('PUT', '/api/sensors/name', { id: tile.id, name: input.value });
+        tile.name.textContent = saved.name;
+        if (tile.onRenamed) tile.onRenamed(saved);
+      } catch (error) {
+        window.alert('The name was not saved: ' + error.message);
+      }
+    }
+    input.replaceWith(tile.name);
+    tile.editing = false;
+    poll();
+  };
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') finish(true);
+    if (event.key === 'Escape') finish(false);
+  });
+  input.addEventListener('blur', () => finish(true));
+}
+
+// ---- Rules --------------------------------------------------------------
+let editingRuleId = null;
+
+function ruleFields(rule, changes) {
+  const fields = {};
+  for (const key of RULE_FIELDS) fields[key] = rule[key];
+  return Object.assign(fields, changes || {});
+}
+
+function renderSensorOptions() {
+  const select = $('rule-form').elements.sensor;
+  // Rules are about temperatures: the list holds sensors, never cameras.
+  const options = [[ANY_SENSOR, 'any sensor']].concat(state.sensors.map((sensor) => [sensor.id, sensor.name]));
+  // A rule being edited may point at a sensor that is not on the wall now.
+  const editing = editingRuleId && state.rules.find((rule) => rule.id === editingRuleId);
+  if (editing && !options.some(([id]) => id === editing.sensor)) {
+    options.push([editing.sensor, editing.sensor_name + ' (not on the wall)']);
+  }
+  const signature = JSON.stringify(options);
+  if (select.dataset.signature === signature) return;
+  select.dataset.signature = signature;
+  const chosen = select.value;
+  select.textContent = '';
+  for (const [id, name] of options) {
+    const option = el('option', '', name);
+    option.value = id;
+    select.append(option);
+  }
+  if (options.some(([id]) => id === chosen)) select.value = chosen;
+}
+
+function renderRules() {
+  const signature = JSON.stringify(state.rules);
+  const list = $('rules');
+  if (list.dataset.signature === signature) return;
+  list.dataset.signature = signature;
+  list.textContent = '';
+  $('rules-empty').hidden = state.rules.length > 0;
+  $('rules-count').textContent = state.rules.length ? String(state.rules.length) : '';
+
+  for (const rule of state.rules) {
+    const firing = rule.firing_sensors.length > 0;
+    const item = el('li', 'rule' + (rule.enabled ? '' : ' off') + (firing ? ' firing' : ''));
+
+    const toggle = el('label', 'switch');
+    toggle.title = rule.enabled ? 'Enabled: click to switch this rule off' : 'Disabled: click to switch this rule on';
+    const box = el('input');
+    box.type = 'checkbox';
+    box.checked = rule.enabled;
+    box.setAttribute('aria-label', 'Rule enabled');
+    box.addEventListener('change', () => saveRule(rule.id, ruleFields(rule, { enabled: box.checked })));
+    toggle.append(box, el('span'));
+
+    const text = el('p', 'rule-text', rule.text);
+
+    const foot = el('div', 'rule-foot');
+    let note = '';
+    if (firing) note = 'Firing now';
+    else if (!rule.enabled) note = 'Switched off';
+    else if (!rule.sensor_present) note = 'Sensor is not on the wall';
+    foot.append(el('span', 'rule-note', note));
+    const edit = el('button', 'link', 'Edit');
+    edit.type = 'button';
+    edit.addEventListener('click', () => startEdit(rule));
+    const remove = el('button', 'link danger', 'Delete');
+    remove.type = 'button';
+    remove.addEventListener('click', () => {
+      if (!remove.classList.contains('armed')) {
+        remove.classList.add('armed');
+        remove.textContent = 'Really delete?';
+        setTimeout(() => { remove.classList.remove('armed'); remove.textContent = 'Delete'; }, 4000);
+        return;
+      }
+      deleteRule(rule.id);
+    });
+    foot.append(edit, remove);
+
+    item.append(toggle, text, foot);
+    list.append(item);
+  }
+}
+
+function showRuleError(message) { $('rule-error').textContent = message || ''; }
+
+async function saveRule(ruleId, fields) {
+  try {
+    if (ruleId) await api('PUT', '/api/rules/' + encodeURIComponent(ruleId), fields);
+    else await api('POST', '/api/rules', fields);
+    showRuleError('');
+    return true;
+  } catch (error) {
+    showRuleError(error.message);
+    return false;
+  } finally {
+    poll();
+  }
+}
+
+async function deleteRule(ruleId) {
+  try {
+    await api('DELETE', '/api/rules/' + encodeURIComponent(ruleId));
+    if (editingRuleId === ruleId) stopEdit();
+  } catch (error) {
+    showRuleError(error.message);
+  }
+  poll();
+}
+
+function startEdit(rule) {
+  editingRuleId = rule.id;
+  renderSensorOptions();
+  const form = $('rule-form');
+  form.elements.metric.value = rule.metric;
+  form.elements.sensor.value = rule.sensor;
+  form.elements.comparison.value = rule.comparison;
+  form.elements.threshold.value = rule.threshold;
+  form.elements.hold_seconds.value = rule.hold_seconds;
+  form.elements.recipient.value = rule.recipient;
+  form.dataset.enabled = rule.enabled ? 'yes' : 'no';
+  $('rule-form-title').textContent = 'Edit rule';
+  $('rule-submit').textContent = 'Save rule';
+  $('rule-cancel').hidden = false;
+  showRuleError('');
+  form.elements.threshold.focus();
+}
+
+function stopEdit() {
+  editingRuleId = null;
+  const form = $('rule-form');
+  form.elements.recipient.value = '';
+  delete form.dataset.enabled;
+  $('rule-form-title').textContent = 'New rule';
+  $('rule-submit').textContent = 'Add rule';
+  $('rule-cancel').hidden = true;
+  showRuleError('');
+}
+
+$('rule-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const fields = {
+    sensor: form.elements.sensor.value,
+    metric: form.elements.metric.value,
+    comparison: form.elements.comparison.value,
+    threshold: parseFloat(form.elements.threshold.value),
+    hold_seconds: parseFloat(form.elements.hold_seconds.value),
+    recipient: form.elements.recipient.value,
+    enabled: form.dataset.enabled !== 'no',
+  };
+  if (!Number.isFinite(fields.threshold) || !Number.isFinite(fields.hold_seconds)) {
+    showRuleError('The threshold and the hold time must be numbers.');
+    return;
+  }
+  if (await saveRule(editingRuleId, fields)) stopEdit();
+});
+$('rule-cancel').addEventListener('click', stopEdit);
+
+// ---- Alerts -------------------------------------------------------------
+function clock(seconds) {
+  return new Date(seconds * 1000).toLocaleTimeString([], { hour12: false });
+}
+
+// What became of the Wendy Data event, in words. The agent acknowledges an
+// event as buffered (accepted while no episode was open; an armed campaign
+// can still trigger on it), recorded (accepted into an open episode) or
+// rejected. Anything else is the app's own sentence, shown as it is.
+function eventWords(alert) {
+  const outcome = {
+    buffered: 'accepted (buffered)',
+    recorded: 'accepted (recorded in the open episode)',
+    rejected: 'rejected by the agent',
+  }[alert.wendy_data] || alert.wendy_data || 'unknown';
+  return state.event_name + ': ' + outcome;
+}
+
+function measured(alert) {
+  return METRIC_WORDS[alert.metric] + ' ' + alert.value.toFixed(1) + ' °C';
+}
+
+async function acknowledge(alertId) {
+  try { await api('POST', '/api/alerts/' + encodeURIComponent(alertId) + '/ack'); } catch (error) { /* the next poll tells */ }
+  poll();
+}
+
+function renderAlerts() {
+  const signature = JSON.stringify(state.alerts);
+  const list = $('alerts');
+  if (list.dataset.signature === signature) return;
+  list.dataset.signature = signature;
+  list.textContent = '';
+  $('alerts-empty').hidden = state.alerts.length > 0;
+  const open = state.alerts.filter((alert) => !alert.acknowledged).length;
+  $('alerts-count').textContent = state.alerts.length ? (open ? open + ' open' : 'all acknowledged') : '';
+
+  for (const alert of state.alerts) {
+    const item = el('li', 'alert' + (alert.acknowledged ? ' acked' : ''));
+    const top = el('div', 'alert-top');
+    top.append(el('time', '', clock(alert.time)), el('span', 'alert-sensor', alert.sensor_name), el('span', 'alert-value', measured(alert)));
+    const meta = el('p', 'meta');
+    meta.append('To ', el('b', '', alert.recipient), ' · delivery ', el('b', '', alert.delivery), ' · event ', el('b', '', eventWords(alert)));
+    const foot = el('div', 'alert-foot');
+    if (alert.moment_id) {
+      // Simulated mode keeps a simulated moment for each alert.
+      if (alert.moment_ready) {
+        const replayLink = el('button', 'link', 'Replay this moment');
+        replayLink.type = 'button';
+        replayLink.style.marginRight = 'auto';
+        replayLink.addEventListener('click', () => { setView('moments'); openMoment(alert.moment_id); });
+        foot.append(replayLink);
+      } else {
+        const waiting = el('span', '', 'Keeping a simulated moment...');
+        waiting.style.marginRight = 'auto';
+        foot.append(waiting);
+      }
+    }
+    if (alert.acknowledged) {
+      foot.append('Acknowledged');
+    } else {
+      const button = el('button', 'link', 'Acknowledge');
+      button.type = 'button';
+      button.addEventListener('click', () => acknowledge(alert.id));
+      foot.append(button);
+    }
+    item.append(top, el('p', '', alert.rule_text), meta, foot);
+    list.append(item);
+  }
+}
+
+// ---- Pop-ups ------------------------------------------------------------
+const seenAlerts = new Set();
+const toasts = new Map();
+
+function closeToast(alertId) {
+  const toast = toasts.get(alertId);
+  if (!toast) return;
+  clearTimeout(toast.timer);
+  toast.root.remove();
+  toasts.delete(alertId);
+}
+
+function renderToasts() {
+  for (const alert of state.alerts) {
+    if (alert.acknowledged) closeToast(alert.id);
+    if (seenAlerts.has(alert.id)) continue;
+    seenAlerts.add(alert.id);
+    const remaining = TOAST_SECONDS - (state.server_time - alert.time);
+    if (alert.acknowledged || remaining <= 0.5) continue;   // old news: the log has it
+
+    const root = el('div', 'toast');
+    root.setAttribute('role', 'alertdialog');
+    const title = el('p', 'toast-title');
+    title.append(alert.sensor_name + ': ', el('b', '', measured(alert)));
+    const facts = el('dl');
+    facts.append(
+      el('dt', '', 'Alert to'), el('dd', '', alert.recipient),
+      el('dt', '', 'Delivery'), el('dd', '', alert.delivery),
+      el('dt', '', 'Event'), el('dd', '', eventWords(alert)));
+    const button = el('button', 'primary', 'Acknowledge');
+    button.type = 'button';
+    button.addEventListener('click', () => { closeToast(alert.id); acknowledge(alert.id); });
+    const bar = el('div', 'toast-bar');
+    bar.style.animationDuration = remaining + 's';
+    root.append(el('div', 'toast-kicker', 'Thermal alert · ' + clock(alert.time)), title, el('p', '', alert.rule_text), facts, button, bar);
+    $('toasts').prepend(root);
+    toasts.set(alert.id, { root, timer: setTimeout(() => closeToast(alert.id), remaining * 1000) });
+  }
+}
+
+// ---- Campaign file --------------------------------------------------------
+$('campaign-toggle').addEventListener('click', () => { $('campaign-box').hidden = !$('campaign-box').hidden; });
+$('campaign-download').addEventListener('click', async () => {
+  const query = 'buffer=' + encodeURIComponent($('campaign-buffer').value) + '&after=' + encodeURIComponent($('campaign-after').value);
+  $('campaign-error').textContent = '';
+  try {
+    const response = await fetch('/api/campaign.yaml?' + query, { cache: 'no-store' });
+    const text = await response.text();
+    if (!response.ok) throw new Error(text.trim());
+    const link = el('a');
+    link.href = URL.createObjectURL(new Blob([text], { type: 'application/yaml' }));
+    link.download = 'campaign.yaml';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  } catch (error) {
+    $('campaign-error').textContent = error.message;
+  }
+});
+
+// ---- Views: Live and Moments ----------------------------------------------
+let view = 'live';
+let viewChosen = false;
+
+function writeHash() {
+  const hash = view === 'moments' ? '#moments' + (replay.moment ? '/' + replay.moment.id : '') : '#live';
+  try { history.replaceState(null, '', hash); } catch (error) { /* no history: not kept */ }
+}
+
+function setView(next) {
+  view = next;
+  viewChosen = true;
+  $('live-view').hidden = view !== 'live';
+  $('moments-view').hidden = view !== 'moments';
+  $('view-live').classList.toggle('on', view === 'live');
+  $('view-moments').classList.toggle('on', view === 'moments');
+  if (view === 'moments') loadMoments(); else pause();
+  writeHash();
+  render();
+}
+
+// A dashboard with no live source opens on Moments.
+function chooseFirstView() {
+  if (viewChosen) return;
+  viewChosen = true;
+  if (state.mode === 'none') setView('moments');
+}
+
+function readHash() {
+  const match = /^#moments(?:\/([A-Za-z0-9._-]+))?$/.exec(location.hash);
+  if (!match) return;
+  setView('moments');
+  if (match[1]) openMoment(match[1]);
+}
+
+$('view-live').addEventListener('click', () => setView('live'));
+$('view-moments').addEventListener('click', () => setView('moments'));
+
+// ---- Moments: the list -----------------------------------------------------
+// Series colours for the chart, in fixed order (blue, orange, aqua, yellow,
+// magenta, green, violet, red): chosen to stay apart for colour-blind readers
+// on this dark surface. A wall with more sensors than colours draws the rest
+// in grey; they are still named in the chart's readout.
+const SERIES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
+const SERIES_REST = '#9c9c9c';
+const seriesColour = (index) => (index < SERIES.length ? SERIES[index] : SERIES_REST);
+
+let momentsData = null;
+let momentsTimer = null;
+
+async function loadMoments() {
+  clearTimeout(momentsTimer);
+  if (view !== 'moments') return;
+  try {
+    momentsData = await api('GET', '/api/moments');
+  } catch (error) { /* the banner already says the app is out of reach */ }
+  renderMomentList();
+  momentsTimer = setTimeout(loadMoments, 3000);
+}
+
+function whenText(seconds) {
+  if (!seconds) return 'time unknown';
+  return new Date(seconds * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+}
+
+// Why a moment was recorded, in words.
+function whyParts(moment) {
+  if (moment.kind === 'simulated') return ['rule', moment.trigger_reason];
+  const reason = moment.trigger_reason || '';
+  const why = reason.startsWith('event:') ? ['event', reason.slice(6)] : ['trigger', reason || 'not recorded'];
+  return why;
+}
+
+function spanText(moment) {
+  const count = moment.sensors.length;
+  return count + (count === 1 ? ' sensor' : ' sensors') + ' · ' + moment.before_seconds.toFixed(1) + ' s before, ' + moment.after_seconds.toFixed(1) + ' s after';
+}
+
+function renderMomentList() {
+  if (!momentsData) return;
+  const fetchLine = $('fetch-status');
+  fetchLine.hidden = !momentsData.fetch;
+  if (momentsData.fetch) {
+    const said = momentsData.fetch.text.replace(/\.?$/, '.');
+    fetchLine.textContent = said + (momentsData.fetch.checked ? ' Checked at ' + clock(momentsData.fetch.checked) + '.' : '');
+    fetchLine.classList.toggle('bad', !momentsData.fetch.ok);
+  }
+  const selected = replay.moment ? replay.moment.id : '';
+  const signature = JSON.stringify([momentsData.moments, selected]);
+  const list = $('moment-list');
+  if (list.dataset.signature === signature) return;
+  list.dataset.signature = signature;
+  list.textContent = '';
+  $('moments-count').textContent = momentsData.moments.length ? String(momentsData.moments.length) : '';
+
+  const empty = $('moments-empty');
+  empty.hidden = momentsData.moments.length > 0;
+  if (momentsData.mode === 'sim') {
+    empty.textContent = 'No moments yet. Let a rule fire on the Live wall: a simulated moment appears here a few seconds later. Downloaded episodes in ' + momentsData.episodes_dir + ' are listed too.';
+  } else if (momentsData.fetch) {
+    empty.textContent = 'No moments yet. Episodes of ' + momentsData.fetch.device + ' appear here once they are downloaded.';
+  } else if (momentsData.mode === 'ros2') {
+    empty.textContent = 'An app on the device cannot read recorded episodes, so they are replayed on a laptop next to it. There, run: THERMAL_WALL_SOURCE=none THERMAL_WALL_DEVICE=<selector> python3 app.py';
+  } else {
+    empty.textContent = 'No moments in ' + momentsData.episodes_dir + '. Download an episode into it with "wendy data download", or start the app with THERMAL_WALL_DEVICE set to fetch them.';
+  }
+
+  for (const moment of momentsData.moments) {
+    const item = el('li');
+    const button = el('button', 'moment-item' + (moment.id === selected ? ' on' : ''));
+    button.type = 'button';
+    const when = el('span', 'moment-when', whenText(moment.trigger_time));
+    if (moment.kind === 'simulated') when.append(el('span', 'tag', 'simulated'));
+    const [kind, what] = whyParts(moment);
+    const why = el('span', 'moment-why');
+    if (moment.campaign) why.append('Campaign ', el('b', '', moment.campaign), ', ');
+    why.append(kind + ' ', el('b', '', what));
+    button.append(when, why, el('span', 'moment-span', spanText(moment)));
+    if (moment.problem) button.append(el('span', 'moment-problem', moment.problem));
+    button.addEventListener('click', () => openMoment(moment.id));
+    item.append(button);
+    list.append(item);
+  }
+}
+
+// ---- Moments: the replay ---------------------------------------------------
+const replay = {
+  moment: null,      // the payload of GET /api/moments/<id>
+  t: 0,              // the playhead, seconds from the trigger
+  tmin: 0, tmax: 0,  // earliest and latest reading
+  times: [],         // every reading time of every sensor, sorted
+  playing: false,
+  speed: 1,
+  frame: 0,          // requestAnimationFrame handle
+  timer: 0,          // the fallback timer that keeps playback moving
+  last: 0,
+  tiles: new Map(),
+  hover: null,       // time under the pointer on the chart
+};
+
+async function openMoment(id) {
+  pause();
+  let moment;
+  try {
+    moment = await api('GET', '/api/moments/' + encodeURIComponent(id));
+  } catch (error) {
+    replay.moment = null;
+    $('replay-body').hidden = true;
+    $('replay-empty').hidden = false;
+    $('replay-empty').textContent = '';
+    $('replay-empty').append(el('h2', '', 'This moment cannot be shown'), el('p', '', error.message));
+    return;
+  }
+  replay.moment = moment;
+  const all = [];
+  for (const sensor of moment.sensors) for (const t of sensor.times) all.push(t);
+  replay.times = Array.from(new Set(all)).sort((a, b) => a - b);
+  replay.tmin = replay.times.length ? replay.times[0] : 0;
+  replay.tmax = replay.times.length ? replay.times[replay.times.length - 1] : 0;
+  // Open where every sensor has a reading, a few hundredths after the first.
+  const firsts = moment.sensors.filter((sensor) => sensor.times.length).map((sensor) => sensor.times[0]);
+  replay.t = firsts.length ? Math.min(replay.tmax, Math.max(...firsts)) : replay.tmin;
+  replay.hover = null;
+  buildReplay();
+  writeHash();
+  renderMomentList();
+  renderReplay();
+}
+
+function buildReplay() {
+  const moment = replay.moment;
+  $('replay-empty').hidden = true;
+  $('replay-body').hidden = false;
+  $('replay-when').textContent = whenText(moment.trigger_time);
+  const what = $('replay-what');
+  what.textContent = '';
+  const [kind, reason] = whyParts(moment);
+  if (moment.campaign) what.append('Campaign ', el('b', '', moment.campaign), ', triggered by the ' + kind + ' ', el('b', '', reason));
+  else what.append('Triggered by the ' + kind + ' ', el('b', '', reason));
+
+  const notes = $('replay-notes');
+  notes.textContent = '';
+  if (moment.label) notes.append(el('p', 'sim', moment.label.charAt(0).toUpperCase() + moment.label.slice(1) + '.'));
+  if (moment.note) notes.append(el('p', 'warn', moment.note));
+  if (moment.problem) notes.append(el('p', 'warn', moment.problem));
+  if (moment.capped) notes.append(el('p', 'quiet', moment.capped));
+  if (!replay.times.length && !moment.problem) notes.append(el('p', 'warn', 'This moment holds no readings.'));
+
+  const wall = $('replay-wall');
+  wall.textContent = '';
+  replay.tiles.clear();
+  moment.sensors.forEach((sensor, index) => {
+    const tile = makeTile(sensor.id);
+    const swatch = el('span', 'swatch');
+    swatch.style.background = seriesColour(index);
+    tile.head.prepend(swatch);
+    tile.flag.textContent = 'TRIGGER';
+    tile.view.append(tile.flag);   // over the picture, so the name keeps its room
+    tile.flag.title = 'The rule that triggered this moment fired on this sensor';
+    tile.root.classList.toggle('trigger', sensor.is_trigger);
+    tile.foot = el('div', 'tile-foot');
+    tile.taken = el('div', 'taken');
+    tile.foot.append(tile.taken);
+    if (sensor.timing) tile.foot.append(el('div', '', sensor.timing.text));   // absent: say nothing
+    tile.root.append(tile.foot);
+    tile.onRenamed = (saved) => { sensor.name = saved.name; buildLegend(); loadMoments(); };
+    replay.tiles.set(sensor.id, tile);
+    wall.append(tile.root);
+  });
+  buildLegend();
+  $('scrub-min').textContent = timeText(replay.tmin);
+  $('scrub-max').textContent = timeText(replay.tmax);
+}
+
+function buildLegend() {
+  const legend = $('chart-legend');
+  legend.textContent = '';
+  const sensors = replay.moment.sensors;
+  legend.append(el('span', 'title', sensors.length > 1 ? 'Maximum of each sensor' : 'Maximum'));
+  sensors.forEach((sensor, index) => {
+    const entry = el('span');
+    const swatch = el('span', 'swatch');
+    swatch.style.background = seriesColour(index);
+    entry.append(swatch, el('span', 'name', sensor.name));
+    legend.append(entry);
+  });
+}
+
+// Seconds from the trigger, as "-2.4 s".
+function timeText(t, digits) {
+  const places = digits === undefined ? 1 : digits;
+  const rounded = Math.abs(t).toFixed(places);
+  const sign = Number(rounded) === 0 ? '' : (t < 0 ? '-' : '+');
+  return sign + rounded + ' s';
+}
+
+// The reading that was current at time t: the latest one taken at or before it.
+function indexAt(times, t) {
+  let low = 0, high = times.length - 1, found = -1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    if (times[middle] <= t + 1e-6) { found = middle; low = middle + 1; } else { high = middle - 1; }
+  }
+  return found;
+}
+
+function replayRange(frames) {
+  if (scale.mode === 'fixed') return [scale.fixedMin, scale.fixedMax];
+  let low = Infinity, high = -Infinity;
+  for (const frame of frames) {
+    if (!frame || frame.min === null) continue;
+    low = Math.min(low, frame.min);
+    high = Math.max(high, frame.max);
+  }
+  if (!Number.isFinite(low)) return [15, 40];
+  low = Math.floor(low);
+  high = Math.ceil(high);
+  if (high - low < 4) { const middle = (low + high) / 2; low = middle - 2; high = middle + 2; }
+  return [low, high];
+}
+
+function renderReplay() {
+  const moment = replay.moment;
+  if (!moment || view !== 'moments') return;
+  const t = replay.t;
+
+  // What each sensor shows at the playhead.
+  const frames = moment.sensors.map((sensor) => {
+    const index = indexAt(sensor.times, t);
+    if (index < 0) return null;
+    return { index, min: sensor.min[index], max: sensor.max[index] };
+  });
+  const [low, high] = replayRange(frames);
+  $('legend-min').textContent = low.toFixed(1);
+  $('legend-max').textContent = high.toFixed(1);
+
+  moment.sensors.forEach((sensor, i) => {
+    const tile = replay.tiles.get(sensor.id);
+    const frame = frames[i];
+    const readable = sensor.status === 'ok';
+    updateTile(tile, {
+      id: sensor.id,
+      name: sensor.name,
+      default_name: sensor.default_name,
+      custom_name: sensor.name !== sensor.default_name ? sensor.name : null,
+      status: sensor.status,
+      detail: sensor.detail,
+      width: sensor.width,
+      height: sensor.height,
+      grid: readable && frame ? sensor.grids[frame.index] : null,
+      min: frame ? sensor.min[frame.index] : null,
+      average: frame ? sensor.average[frame.index] : null,
+      max: frame ? sensor.max[frame.index] : null,
+      hot: frame ? sensor.hot[frame.index] : null,
+      age_seconds: 0,
+      stale: false,
+      firing_rules: [],
+      // A sensor with no reading yet at this time says so; it never shows a later one.
+      replay_message: readable && !frame ? 'no reading yet at this time' : '',
+    }, low, high);
+    tile.taken.textContent = frame ? 'Reading taken at ' + timeText(sensor.times[frame.index], 2) : '';
+  });
+
+  // Transport and scrubber.
+  $('play').textContent = replay.playing ? 'Pause' : 'Play';
+  $('playhead-time').textContent = timeText(t);
+  const side = $('playhead-side');
+  side.textContent = Math.abs(t) < 0.05 ? 'at the trigger' : (t < 0 ? 'before the trigger' : 'after the trigger');
+  side.classList.toggle('before', t < -0.05);
+  const scrub = $('scrub');
+  const width = scrub.clientWidth;
+  const zero = xOf(0, width);
+  const hasBefore = replay.tmin < -0.05;
+  $('scrub-before').style.width = (hasBefore ? Math.max(0, zero) : 0) + 'px';
+  $('scrub-before').hidden = !hasBefore;
+  $('scrub-after').style.left = Math.max(0, zero) + 'px';
+  const zeroVisible = replay.tmin <= 0 && replay.tmax >= 0;
+  $('scrub-trigger').hidden = !zeroVisible;
+  $('scrub-trigger').style.left = zero + 'px';
+  $('scrub-zero').hidden = !zeroVisible || zero < 70 || zero > width - 70;
+  $('scrub-zero').style.left = zero + 'px';
+  $('scrub-head').style.left = xOf(t, width) + 'px';
+  scrub.setAttribute('aria-valuemin', replay.tmin.toFixed(2));
+  scrub.setAttribute('aria-valuemax', replay.tmax.toFixed(2));
+  scrub.setAttribute('aria-valuenow', t.toFixed(2));
+  scrub.setAttribute('aria-valuetext', timeText(t) + ' ' + side.textContent);
+  drawChart();
+}
+
+// The scrubber and the chart share one horizontal scale.
+const PAD = 10;
+function xOf(t, width) {
+  const span = replay.tmax - replay.tmin || 1;
+  return PAD + ((t - replay.tmin) / span) * (width - 2 * PAD);
+}
+function tOf(x, width) {
+  const span = replay.tmax - replay.tmin;
+  const t = replay.tmin + ((x - PAD) / Math.max(1, width - 2 * PAD)) * span;
+  return Math.max(replay.tmin, Math.min(replay.tmax, t));
+}
+function nearestReading(t) {
+  let best = replay.times.length ? replay.times[0] : t;
+  for (const time of replay.times) if (Math.abs(time - t) < Math.abs(best - t)) best = time;
+  return best;
+}
+
+function drawChart() {
+  const canvas = $('chart');
+  const wrap = $('chart-wrap');
+  const width = wrap.clientWidth, height = wrap.clientHeight;
+  const ratio = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  const sensors = replay.moment.sensors;
+
+  let low = Infinity, high = -Infinity;
+  for (const sensor of sensors) for (const value of sensor.max) {
+    if (value === null) continue;
+    low = Math.min(low, value);
+    high = Math.max(high, value);
+  }
+  if (!Number.isFinite(low)) return;
+  if (high - low < 1) { low -= 0.5; high += 0.5; }
+  const top = 14, bottom = height - 6;
+  const yOf = (value) => bottom - ((value - low) / (high - low)) * (bottom - top);
+
+  // Before the trigger, tinted like the scrubber; the trigger; the baseline.
+  const zero = xOf(0, width);
+  if (replay.tmin < -0.05) {
+    ctx.fillStyle = 'rgba(143, 180, 255, 0.10)';
+    ctx.fillRect(0, 0, Math.max(0, zero), height);
+  }
+  ctx.strokeStyle = '#303746';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, bottom + 0.5); ctx.lineTo(width, bottom + 0.5); ctx.stroke();
+  if (replay.tmin <= 0 && replay.tmax >= 0) {
+    ctx.strokeStyle = '#eef1f6';
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(zero, 0); ctx.lineTo(zero, height); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // One line a sensor: its maximum over the moment.
+  ctx.lineWidth = 2;
+  ctx.lineJoin = 'round';
+  let peak = null;
+  sensors.forEach((sensor, i) => {
+    ctx.strokeStyle = seriesColour(i);
+    ctx.beginPath();
+    let started = false;
+    sensor.times.forEach((time, k) => {
+      const value = sensor.max[k];
+      if (value === null) { started = false; return; }
+      if (peak === null || value > peak.value) peak = { value, time, name: sensor.name };
+      const x = xOf(time, width), y = yOf(value);
+      if (started) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+      started = true;
+    });
+    ctx.stroke();
+  });
+
+  // The hottest reading of the whole moment is named on the chart.
+  ctx.font = '600 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+  ctx.textBaseline = 'top';
+  if (peak) {
+    const label = peak.name + ' ' + peak.value.toFixed(1) + ' °C';
+    const px = xOf(peak.time, width);
+    const textWidth = ctx.measureText(label).width;
+    const left = px + 8 + textWidth < width ? px + 8 : px - 8 - textWidth;
+    ctx.fillStyle = 'rgba(17, 20, 27, 0.85)';   // keeps the label readable over a line
+    ctx.fillRect(Math.max(2, left) - 3, 0, textWidth + 6, 15);
+    ctx.fillStyle = '#eef1f6';
+    ctx.fillText(label, Math.max(2, left), 1);
+  }
+  ctx.fillStyle = '#93a0b4';
+  ctx.textBaseline = 'bottom';
+  const floor = low.toFixed(0) + ' °C';
+  ctx.fillText(floor, width - ctx.measureText(floor).width - 2, bottom - 2);
+
+  // The pointer's crosshair, then the playhead with a dot on every line.
+  if (replay.hover !== null) {
+    const hx = xOf(replay.hover, width);
+    ctx.strokeStyle = '#93a0b4';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(hx, 0); ctx.lineTo(hx, height); ctx.stroke();
+  }
+  const x = xOf(replay.t, width);
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke();
+  sensors.forEach((sensor, i) => {
+    const index = indexAt(sensor.times, replay.t);
+    if (index < 0 || sensor.max[index] === null) return;
+    ctx.beginPath();
+    ctx.arc(xOf(sensor.times[index], width), yOf(sensor.max[index]), 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = seriesColour(i);
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#11141b';
+    ctx.stroke();
+  });
+}
+
+// Hovering the chart reads out every sensor at that time; clicking goes there.
+function showChartTip(t) {
+  const tip = $('chart-tip');
+  tip.textContent = '';
+  tip.append(el('div', 'at', timeText(t, 2) + (t < 0 ? ' before the trigger' : ' after the trigger')));
+  replay.moment.sensors.forEach((sensor, i) => {
+    const index = indexAt(sensor.times, t);
+    const row = el('div', 'row');
+    const swatch = el('span', 'swatch');
+    swatch.style.background = seriesColour(i);
+    row.append(swatch, el('span', '', sensor.name), el('b', '', index < 0 || sensor.max[index] === null ? 'no reading yet' : sensor.max[index].toFixed(1) + ' °C'));
+    tip.append(row);
+  });
+  tip.hidden = false;
+  const width = $('chart-wrap').clientWidth;
+  const half = tip.offsetWidth / 2;
+  tip.style.left = Math.max(half, Math.min(width - half, xOf(t, width))) + 'px';
+}
+
+function pointerTime(event, element) {
+  const box = element.getBoundingClientRect();
+  return tOf(event.clientX - box.left, box.width);
+}
+
+function seek(t) {
+  replay.t = Math.max(replay.tmin, Math.min(replay.tmax, t));
+  renderReplay();
+}
+
+// One step of playback: the playhead follows real time, however often it is
+// called.
+function advance(now) {
+  if (!replay.playing) return;
+  const elapsed = (now - replay.last) / 1000;
+  replay.last = now;
+  replay.t += elapsed * replay.speed;
+  if (replay.t >= replay.tmax) {
+    replay.t = replay.tmax;
+    pause();
+    return;
+  }
+  renderReplay();
+}
+
+function tick() {
+  if (!replay.playing) return;
+  advance(performance.now());
+  if (replay.playing) replay.frame = requestAnimationFrame(tick);
+}
+
+function play() {
+  if (!replay.moment || !replay.times.length) return;
+  if (replay.t >= replay.tmax - 1e-6) replay.t = replay.tmin;   // at the end: from the top
+  replay.playing = true;
+  replay.last = performance.now();
+  replay.frame = requestAnimationFrame(tick);
+  // Some embedded browsers deliver animation frames only about once a second.
+  // A timer keeps the replay moving there, ten steps a second.
+  clearInterval(replay.timer);
+  replay.timer = setInterval(() => { if (performance.now() - replay.last > 90) advance(performance.now()); }, 100);
+  renderReplay();
+}
+
+function pause() {
+  replay.playing = false;
+  cancelAnimationFrame(replay.frame);
+  clearInterval(replay.timer);
+  if (replay.moment) renderReplay();
+}
+
+// To the previous or next reading of any sensor.
+function step(direction) {
+  if (!replay.moment) return;
+  pause();
+  const t = replay.t;
+  let target = null;
+  if (direction > 0) {
+    for (const time of replay.times) if (time > t + 1e-6) { target = time; break; }
+  } else {
+    for (let i = replay.times.length - 1; i >= 0; i--) if (replay.times[i] < t - 1e-6) { target = replay.times[i]; break; }
+  }
+  if (target !== null) seek(target);
+}
+
+$('play').addEventListener('click', () => (replay.playing ? pause() : play()));
+$('step-back').addEventListener('click', () => step(-1));
+$('step-forward').addEventListener('click', () => step(1));
+$('to-trigger').addEventListener('click', () => { pause(); seek(0); });
+$('speed').addEventListener('change', (event) => { replay.speed = parseFloat(event.target.value) || 1; });
+
+function dragToSeek(element, onMove, onLeave) {
+  let dragging = false;
+  element.addEventListener('pointerdown', (event) => {
+    if (!replay.moment) return;
+    dragging = true;
+    element.setPointerCapture(event.pointerId);
+    seek(onMove(event, true));
+  });
+  element.addEventListener('pointermove', (event) => {
+    if (!replay.moment) return;
+    const t = onMove(event, dragging);
+    if (dragging) seek(t);
+  });
+  const end = () => { dragging = false; };
+  element.addEventListener('pointerup', end);
+  element.addEventListener('pointercancel', end);
+  if (onLeave) element.addEventListener('pointerleave', onLeave);
+}
+dragToSeek($('scrub'), (event) => pointerTime(event, $('scrub')));
+dragToSeek($('chart'), (event, dragging) => {
+  // The crosshair snaps to a reading, so the readout is of real data.
+  const t = nearestReading(pointerTime(event, $('chart')));
+  replay.hover = t;
+  showChartTip(t);
+  if (!dragging) drawChart();
+  return t;
+}, () => { replay.hover = null; $('chart-tip').hidden = true; if (replay.moment) drawChart(); });
+
+// Space plays and pauses; the arrow keys step from reading to reading.
+document.addEventListener('keydown', (event) => {
+  if (view !== 'moments' || !replay.moment || event.altKey || event.ctrlKey || event.metaKey) return;
+  const tag = (event.target.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
+  if (event.key === ' ' || event.code === 'Space') {
+    if (tag === 'button') return;   // a focused button already takes the space bar
+    event.preventDefault();
+    if (replay.playing) pause(); else play();
+  } else if (event.key === 'ArrowRight') {
+    event.preventDefault();
+    step(1);
+  } else if (event.key === 'ArrowLeft') {
+    event.preventDefault();
+    step(-1);
+  } else if (event.key === 'Home') {
+    event.preventDefault();
+    pause();
+    seek(replay.tmin);
+  } else if (event.key === 'End') {
+    event.preventDefault();
+    pause();
+    seek(replay.tmax);
+  }
+});
+window.addEventListener('resize', () => { if (view === 'moments') renderReplay(); });
+
+// ---- Start --------------------------------------------------------------
+$('scale-auto').addEventListener('click', () => setScaleMode('auto'));
+$('scale-fixed').addEventListener('click', () => setScaleMode('fixed'));
+$('scale-min').addEventListener('input', readFixedRange);
+$('scale-max').addEventListener('input', readFixedRange);
+drawLegend();
+showScaleControls();
+readHash();
+poll();
+</script>
+</body>
+</html>

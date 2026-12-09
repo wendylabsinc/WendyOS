@@ -57,6 +57,7 @@ func offerManifestHaveBatches(ctx context.Context) bool {
 func (l *RouterLink) ManifestHaveBatches() bool { return l.haveBatches }
 
 func (l *RouterLink) Peer() meshid.Device                  { return l.peer }
+func (l *RouterLink) LocalAddr() net.Addr                  { return l.conn.LocalAddr() }
 func (l *RouterLink) ConnectionState() tls.ConnectionState { return l.conn.ConnectionState() }
 
 func routerBegin(ctx context.Context, c *tls.Conn) (func(), error) {

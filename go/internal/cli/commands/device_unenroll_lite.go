@@ -18,6 +18,7 @@ import (
 type liteUnenrollmentDevice interface {
 	GetDeviceIdentity(time.Duration) (*liteclient.DeviceIdentity, error)
 	EnrollmentChallenge(bool) (*litepb.WendyComEnrollmentChallenge, error)
+	NotifyEnrollment(context.Context) error
 	ResetEnrollment(string, string) error
 	ResetTargetDevice(bool, time.Duration) error
 	WaitReboot(context.Context)
@@ -25,8 +26,8 @@ type liteUnenrollmentDevice interface {
 }
 
 var (
-	connectLiteUnenrollmentFn = func(target models.ExternalDevice) (liteUnenrollmentDevice, error) {
-		return (&providers.MicroWendyProvider{}).ConnectEnrollment(target)
+	connectLiteUnenrollmentFn = func(ctx context.Context, target models.ExternalDevice) (liteUnenrollmentDevice, error) {
+		return (&providers.MicroWendyProvider{}).ConnectEnrollmentContext(ctx, target)
 	}
 	unenrollLiteCloudFn = runCloudDeviceUnenrollWithResetForTenant
 )
@@ -35,7 +36,7 @@ func runLiteDeviceUnenroll(cmd *cobra.Command, target models.ExternalDevice, clo
 	if target.ConnectionType() != "USB" {
 		return fmt.Errorf("clearing a Wendy Lite enrollment requires a USB connection; select the USB device with --device, or use --cloud-only to revoke its cloud enrollment while keeping its local identity")
 	}
-	device, err := connectLiteUnenrollmentFn(target)
+	device, err := connectLiteUnenrollmentFn(cmd.Context(), target)
 	if err != nil {
 		return fmt.Errorf("connecting to Wendy Lite device: %w; if its firmware is unavailable, use 'wendy device unenroll --cloud-only --device <asset-id-or-name>'", err)
 	}
@@ -107,10 +108,14 @@ func runLiteDeviceUnenroll(cmd *cobra.Command, target models.ExternalDevice, clo
 		if state == nil || state.Enrolled || state.GetDeviceId() != "" || state.GetTenantId() != "" {
 			return fmt.Errorf("the board did not confirm that its enrollment identity was cleared")
 		}
+		notifyErr := device.NotifyEnrollment(cmd.Context())
 		if err := device.ResetTargetDevice(true, 0); err != nil {
 			return fmt.Errorf("the enrollment identity was cleared but reboot failed; reboot the board before enrolling again: %w", err)
 		}
 		device.WaitReboot(cmd.Context())
+		if notifyErr != nil {
+			return fmt.Errorf("enrollment cleared but could not notify USB discovery: %w", notifyErr)
+		}
 		return nil
 	})
 }

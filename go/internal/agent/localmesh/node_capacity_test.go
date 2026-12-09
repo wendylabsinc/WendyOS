@@ -137,3 +137,30 @@ func TestNodeCapacityDeferralDoesNotPenalizeVerifiedProviderCandidate(t *testing
 		t.Fatal("deferred candidate did not release through its owner")
 	}
 }
+
+func TestNativeUSBLinksDoNotConsumeNetworkSlots(t *testing.T) {
+	f := newCarrierStandbyFixture(t)
+	n := f.nodes[0]
+	add := func(id int, transport string) error {
+		p := &nodePeer{device: selectionDevice(id), cost: EthernetLinkCost, transport: transport,
+			link: &handoffActorLink{}, control: make(chan ControlMessage, 128), done: make(chan struct{}), retire: make(chan struct{})}
+		return n.handle(nodeEvent{add: p})
+	}
+	for i := range 65 {
+		if err := add(200+i, CarrierLiteUSB); err != nil {
+			t.Fatalf("USB attachment %d: %v", i+1, err)
+		}
+	}
+	// The fixture starts with one non-USB link.
+	for i := range 63 {
+		if err := add(300+i, CarrierEthernet); err != nil {
+			t.Fatalf("Ethernet attachment %d: %v", i+1, err)
+		}
+	}
+	if err := add(400, CarrierEthernet); err == nil {
+		t.Fatal("network limit lost")
+	}
+	if err := add(401, CarrierLiteUSB); err != nil {
+		t.Fatalf("full network pool blocked USB: %v", err)
+	}
+}

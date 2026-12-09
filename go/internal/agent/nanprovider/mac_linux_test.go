@@ -5,6 +5,7 @@ package nanprovider
 import (
 	"context"
 	"errors"
+	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,33 @@ var invalidNANTargets = []string{
 	"02-00-00-00-00-01", "0200.0000.0001", "020000000001",
 	"", "not-a-mac", "02:00:00:00:00", "02:00:00:00:00:gg",
 	"02:00:00:00:00:01 peer_id=2", " 02:00:00:00:00:01",
+}
+
+func TestWaitForNANClusterBeforeSynchronousDiscovery(t *testing.T) {
+	const ready = "nmi=02:00:00:00:00:01\ncluster_id=50:6f:9a:01:23:fc"
+	const starting = "nmi=02:00:00:00:00:01\ncluster_id=00:00:00:00:00:00"
+	polls := 0
+	control := radioCommandFunc(func(cmd string) (string, error) {
+		if cmd != "NAN_STATUS" {
+			t.Fatalf("unexpected command before joining the cluster: %s", cmd)
+		}
+		polls++
+		if polls == 1 {
+			return starting, nil
+		}
+		return ready, nil
+	})
+	status, err := waitForNANCluster(context.Background(), control)
+	if err != nil || status != ready || polls != 2 {
+		t.Fatalf("wait returned status %q after %d polls, error %v", status, polls, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = waitForNANCluster(ctx, radioCommandFunc(func(string) (string, error) { return starting, nil }))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiting should stop on cancellation, got %v", err)
+	}
 }
 
 func TestNANTargetAddressContract(t *testing.T) {
@@ -39,11 +67,11 @@ func TestInvalidNANTargetsCannotAcquirePeerWorkers(t *testing.T) {
 	self, lower, higher := testDevice(t, 10), testDevice(t, 9), testDevice(t, 11)
 	active := map[string]*radioLink{nmi: {peer: radioPeer{Device: higher, NMI: nmi, ID: "1"}}}
 	for _, bad := range invalidNANTargets {
-		if shouldInitiate(self, higher, bad, nil, nil, time.Now()) || shouldAccept(self, lower, bad, nil) {
+		if shouldInitiate(self, higher, bad, nil, nil, time.Now(), localmesh.NANMaxConnections) || shouldAccept(self, lower, bad, nil, localmesh.NANMaxConnections) {
 			t.Errorf("invalid discovery/request NMI admitted: %q", bad)
 		}
 		event := map[string]string{"peer": nmi, "local_ndi": local, "peer_ndi": bad, "ndp_id": "1"}
-		if p, ok := connectedPeer(event, local, active); ok {
+		if p, ok := connectedPeer(event, local, active, localmesh.NANMaxConnections); ok {
 			t.Errorf("invalid connected NDI acquired a peer worker: %q %+v", bad, p)
 		}
 	}

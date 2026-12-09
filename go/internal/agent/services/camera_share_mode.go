@@ -11,7 +11,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,16 +22,16 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
 	"github.com/wendylabsinc/wendy/go/internal/agent/devcover"
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
 // cameraShares holds the share records of every container that shares a
 // camera. Its zero value shares nothing; its maps are made on first use.
 //
-// Lock order: ops or the service's twoPlaneStartMu (never both: node
-// allocation and removal hold twoPlaneStartMu, removal, adoption and shutdown
-// of shares hold ops), then fileMu, then mu. mu is never held with the
-// service's mu, and never across I/O or a wait.
+// Lock order: ops or nodeMu (never both: node allocation and removal hold
+// nodeMu, removal, adoption and shutdown of shares hold ops), then fileMu, then
+// mu. mu is never held with the service's mu, and never across I/O or a wait.
 type cameraShares struct {
 	mu         sync.Mutex
 	containers map[string]*shareContainer // by container ID
@@ -64,11 +63,17 @@ type cameraShares struct {
 	coverWG sync.WaitGroup
 	nsWG    sync.WaitGroup
 
+	// nodeMu serialises making and removing share nodes. The loopback module's
+	// search for a free node number cannot see a number picked and not yet
+	// made, so two allocations at once would be handed the same one.
+	nodeMu sync.Mutex
 	// ops serialises removal, adoption and shutdown (camera_share.go), so a
 	// record is never stopped twice or adopted while it is being removed. A
 	// start's cover never takes it, because it must not wait: it claims a
 	// record it makes a node for with shareRecord.opening instead.
 	ops sync.Mutex
+	// adoptChecks counts the checks that follow adoptions and still run.
+	adoptChecks sync.WaitGroup
 	// fileMu orders state file writes; statePath is cameraSharesPath, read
 	// once under it. stateNewer, also under it, is set when the file was
 	// written by a newer agent in a version this one does not read: it is
@@ -101,12 +106,14 @@ type shareContainer struct {
 }
 
 // shareRecord is one camera shared with one container through one node.
-// cameraName and mode never change once the record is stored. Everything else
+// cameraName, mode, stamp, askedFormat and askedWhyNot never change once the
+// record is stored. Everything else
 // is guarded by cameraShares.mu: cameraPath follows the camera, and
 // cameraAbsent says its last resolve did not find it; camera moves to the
 // camera's new port when it is followed there; node and nodeMade change when
 // a start makes a node lost in a reboot again; and siblings, io, pump, cancel,
-// done, adoptErr, tookRealCamera, coverFailed, modeNote, opening and retired.
+// done, adoptErr, tookRealCamera, coverFailed, modeNote, settingsNote, opening
+// and retired.
 type shareRecord struct {
 	cameraName, cameraPath string
 	// cameraAbsent is set when the record's camera was not among the present
@@ -117,8 +124,29 @@ type shareRecord struct {
 	// different camera that takes the path does not inherit them.
 	cameraAbsent bool
 	mode         sharedMode
-	node         int
-	camera       camera.Identity
+	// size is the size the app has for the camera: the one its entitlement
+	// states when that is served (sized), and otherwise the size a capture
+	// that names none chooses. A pixels node is at it. encoded says the node
+	// carries frames the agent encodes, and so is at the largest size among
+	// the camera's records that do. needs is the listed size the camera is
+	// captured at for a size it does not list, which the derived layer scales
+	// down to size, and noSize for an app whose own size is captured.
+	size, needs    appconfig.CameraSize
+	sized, encoded bool
+	// askedSize is the size the app's entitlement states when it is not
+	// served, and askedSizeWhyNot is why. Both are empty otherwise.
+	askedSize       appconfig.CameraSize
+	askedSizeWhyNot string
+	stamp           string
+	// preset is what the app states for the encoder of its h264 node; unset
+	// for a node of another format.
+	preset appconfig.EncodePreset
+	// askedFormat is the format the app's entitlement asked for when the
+	// camera could not be declared in it and the node serves another format
+	// instead; askedWhyNot is why it could not. Both are empty otherwise.
+	askedFormat, askedWhyNot string
+	node                     int
+	camera                   camera.Identity
 	// siblings are the ports (Identity.Device) of cameras of the same name and
 	// index seen present while this record's camera was present too, sorted.
 	// A camera on one of them is another camera, so the record never follows
@@ -151,6 +179,12 @@ type shareRecord struct {
 	// keeps the mode an earlier agent stored (keep_format locks it), and a
 	// share of its camera made today would get another (checkAdoptedMode).
 	modeNote string
+	// settingsNote says which of the node's settings the app's entitlement
+	// entries disagree on for this camera (appconfig.CameraNodeSettings), as
+	// of the container's last create; empty when they agree, and when that
+	// create did not get to the camera. It quotes allowlist entries as
+	// written, which says nothing of where the camera is now.
+	settingsNote string
 	// opening is set while a writer is being opened for the record (a start
 	// making its node again, or a sync adopting it), so only one ever is.
 	// retired is set when stopShare has run: nothing attaches to it after.
@@ -175,30 +209,8 @@ const shareRestartCause = "an app started sharing the camera, so its producer re
 // path); the records are resolved on every camera node that appears, on every
 // pump join, by every sync and by the camera listing.
 func (s *VideoService) sharedModeOf(path string) (mode sharedMode, apps []string, ok bool) {
-	s.shares.mu.Lock()
-	defer s.shares.mu.Unlock()
-	modes := make(map[string]sharedMode)
-	for id, c := range s.shares.containers {
-		if c == nil {
-			continue
-		}
-		for _, r := range c.shares {
-			if r != nil && r.cameraPath == path && !r.cameraAbsent {
-				modes[id] = r.mode
-				break
-			}
-		}
-	}
-	if len(modes) == 0 {
-		return sharedMode{}, nil, false
-	}
-	for id := range modes {
-		apps = append(apps, id)
-	}
-	slices.Sort(apps)
-	// Every record of one camera carries the mode the planner chose for it;
-	// taking the first container's keeps the answer deterministic regardless.
-	return modes[apps[0]], apps, true
+	capture, ok := s.sharedCaptureOf(path)
+	return capture.mode, capture.apps, ok
 }
 
 // withoutStreamParams returns a copy of req with no width, height or
@@ -251,7 +263,26 @@ func (s *VideoService) applySharedModeToCapture(path string, req *agentpb.Stream
 // viewer's. A hub at defaults runs at the shared mode, which is the camera's
 // default mode; so does one a viewer started with only --fps 30.
 func runsAtSharedMode(h *deviceHub, mode sharedMode) bool {
-	return mode.admits(&agentpb.StreamVideoRequest{Width: h.width, Height: h.height, Framerate: h.framerate})
+	return sharedCapture{mode: mode}.runs(h)
+}
+
+// runsAsShared reports whether a hub's producer captures the camera at path as
+// the containers that share it call for (sharedCapture.runs).
+func (s *VideoService) runsAsShared(h *deviceHub, path string, mode sharedMode) bool {
+	if capture, shared := s.sharedCaptureOf(path); shared {
+		return capture.runs(h)
+	}
+	return runsAtSharedMode(h, mode)
+}
+
+// subscriberSizeOf is the size a node of mode states to the camera's hub: its
+// own for pictures and for H.264, which are made at it, and none for the
+// camera's own frames.
+func subscriberSizeOf(mode sharedMode, kind frameKind) appconfig.CameraSize {
+	if kind == nativeFrames {
+		return noSize
+	}
+	return mode.size()
 }
 
 // heldByCaptureLocked reports whether any current subscriber is an episode
@@ -301,38 +332,51 @@ func firstClosed(a, b <-chan struct{}) <-chan struct{} {
 	return out
 }
 
-// joinHubForShare is a share node's join. It subscribes for pixels at
-// defaults; a hub that already runs at the shared mode is joined as it is. A
-// hub that runs at another mode is waited for when a recording holds it
-// (*shareWaitError, at once) and otherwise taken over: its explicit viewers'
-// streams end with a message that names the shared mode, its parameter-less
-// subscribers rejoin, and the camera restarts at defaults.
+var shareFrameKinds = map[string]frameKind{
+	appconfig.CameraFormatPixels: pixelFrames,
+	appconfig.CameraFormatNative: nativeFrames,
+	appconfig.CameraFormatH264:   encodedFrames,
+}
+
+func hubLacksFramesFor(err error) bool {
+	return errors.Is(err, errPixelsUnavailable) || isNativeRefusal(err)
+}
+
+// joinHubForShare is a share node's join. It subscribes for the frames of the
+// mode's format at defaults; a hub that already runs at the shared mode is
+// joined as it is. A hub that runs at another mode is waited for when a
+// recording holds it (*shareWaitError, at once) and otherwise taken over: its
+// explicit viewers' streams end with a message that names the shared mode, its
+// parameter-less subscribers rejoin, and the camera restarts at defaults.
 //
-// It never waits on a recording, but it is not instant: each of its
-// maxHubRetries attempts can wait on a dying hub inside getOrCreateHubKind (up
-// to maxHubRetries × hubTeardownTimeout), and a takeover waits up to one more
-// hubTeardownTimeout for the old producer to let go. With today's constants
-// the worst case is about 6 s; the usual case is no wait, or one takeover.
-func (s *VideoService) joinHubForShare(ctx context.Context, path string, devID uint32, mode sharedMode) (shareSubscription, error) {
+// It never waits: a recording that holds the camera is reported at once, and
+// a takeover's replacement captures once the old producer has released the
+// camera (holdCamera).
+func (s *VideoService) joinHubForShare(ctx context.Context, path string, devID uint32, mode sharedMode, preset appconfig.EncodePreset) (shareSubscription, error) {
+	kind, known := shareFrameKinds[mode.Format]
+	if !known {
+		return nil, status.Errorf(codes.Internal, "camera share has no subscription for format %q", mode.Format)
+	}
 	req := &agentpb.StreamVideoRequest{DeviceId: devID}
 	for attempt := 0; attempt < maxHubRetries; attempt++ {
-		h, id, ch, err := s.getOrCreateHubKind(ctx, path, req, hubHolderStreamClient, true)
+		h, id, ch, err := s.getOrCreateHubSized(ctx, path, req, hubHolderStreamClient, kind, preset, subscriberSizeOf(mode, kind))
 		switch {
-		case err == nil && runsAtSharedMode(h, mode):
+		case err == nil && s.runsAsShared(h, path, mode):
 			return &hubShareSubscription{hub: h, id: id, ch: ch}, nil
 		case err == nil:
 			h.unsubscribe(id)
-		case errors.Is(err, errPixelsUnavailable) && s.liveHubAtOtherMode(path, mode):
-			// The producer has no decoded tap at the mode a viewer chose: a
-			// size MJPEG does not cover and whose raw frame is too large, say.
-			// The shared mode has one (shareDecisionFor chose it from the tap),
-			// so the camera is taken over exactly as for any other mode.
+		case hubLacksFramesFor(err) && s.liveHubAtOtherMode(path, mode):
+			// The producer has none of the node's frames at the mode a viewer
+			// chose: no decoded tap at a size MJPEG does not cover, say, or
+			// no whole frames of the camera's own. The shared mode has them
+			// (shareDecisionFor chose it from them), so the camera is taken
+			// over exactly as for any other mode.
 		default:
-			// Any other failure, or a pixel refusal at the shared mode itself:
-			// a takeover would change nothing, so the pump is told why.
+			// Any other failure, or a refusal at the shared mode itself: a
+			// takeover would change nothing, so the pump is told why.
 			return nil, err
 		}
-		sub, retry, err := s.takeOverHubForShare(ctx, path, req, mode)
+		sub, retry, err := s.takeOverHubForShare(path, req, mode, kind, preset)
 		if err != nil {
 			return nil, err
 		}
@@ -347,10 +391,15 @@ func (s *VideoService) joinHubForShare(ctx context.Context, path string, devID u
 // liveHubAtOtherMode reports whether a live hub for path runs at a mode the
 // shared mode does not admit.
 func (s *VideoService) liveHubAtOtherMode(path string, mode sharedMode) bool {
+	// Read before s.mu: the share records have their own lock, never nested.
+	capture, shared := s.sharedCaptureOf(path)
+	if !shared {
+		capture = sharedCapture{mode: mode}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	h, ok := s.hubs[path]
-	return ok && h.ctx.Err() == nil && !runsAtSharedMode(h, mode)
+	return ok && h.ctx.Err() == nil && !capture.runs(h)
 }
 
 // takeOverHubForShare is takeOverDefaultedHub with the roles swapped: the
@@ -358,16 +407,22 @@ func (s *VideoService) liveHubAtOtherMode(path string, mode sharedMode) bool {
 // mode. It returns retry when the hub is gone or no longer conflicts, and a
 // *shareWaitError when a recording holds it. The check and the takeover happen
 // under s.mu and the old hub's mu, so no recording can join between them.
-func (s *VideoService) takeOverHubForShare(ctx context.Context, path string, req *agentpb.StreamVideoRequest, mode sharedMode) (sub shareSubscription, retry bool, err error) {
+func (s *VideoService) takeOverHubForShare(path string, req *agentpb.StreamVideoRequest, mode sharedMode, kind frameKind, preset appconfig.EncodePreset) (sub shareSubscription, retry bool, err error) {
 	// Read before s.mu: the share records have their own lock, never nested.
-	_, apps, _ := s.sharedModeOf(path)
+	capture, shared := s.sharedCaptureOf(path)
+	if !shared {
+		capture = sharedCapture{mode: mode}
+	}
+	apps := capture.apps
+	req = capture.startRequest(req)
+	seqKey := s.sampleSeqKey(path)
 	ended := status.Errorf(codes.InvalidArgument,
 		"video stream ended: camera %s is now shared with %s and runs only at its shared mode, %s; reconnect without a size or rate",
 		path, strings.Join(apps, ", "), mode)
 
 	s.mu.Lock()
 	old, exists := s.hubs[path]
-	if !exists || old.ctx.Err() != nil || runsAtSharedMode(old, mode) {
+	if !exists || old.ctx.Err() != nil || capture.runs(old) {
 		s.mu.Unlock()
 		return nil, true, nil
 	}
@@ -388,14 +443,18 @@ func (s *VideoService) takeOverHubForShare(ctx context.Context, path string, req
 
 	hctx, cancel := context.WithCancel(s.ctx)
 	h := &deviceHub{
-		subs:      make(map[int]*hubSubscriber),
-		subDrops:  make(map[int]uint64),
-		ctx:       hctx,
-		cancel:    cancel,
-		done:      make(chan struct{}),
-		sampleSeq: s.sampleSeqLocked(path),
+		subs:             make(map[int]*hubSubscriber),
+		subDrops:         make(map[int]uint64),
+		ctx:              hctx,
+		cancel:           cancel,
+		done:             make(chan struct{}),
+		width:            req.GetWidth(),
+		height:           req.GetHeight(),
+		startedForShares: true,
+		sampleSeq:        s.sampleSeqLocked(seqKey),
+		receipt:          s.receiptClock,
 	}
-	id, ch, _ := h.subscribePixels()
+	id, ch, _ := h.subscribeSized("", kind, preset, subscriberSizeOf(mode, kind))
 	s.hubs[path] = h
 	// End each viewer that asked for its mode, with the reason; it is told
 	// before the producer stops, so pumpFrames reads this, not a restart.
@@ -411,6 +470,7 @@ func (s *VideoService) takeOverHubForShare(ctx context.Context, path string, req
 	}
 	old.restarted = true
 	old.restartedForShare = true
+	old.restartedBecause = capture.restartCauseFor(old)
 	old.mu.Unlock()
 	old.cancel()
 	s.mu.Unlock()
@@ -418,13 +478,10 @@ func (s *VideoService) takeOverHubForShare(ctx context.Context, path string, req
 	s.logger.Info("camera share restarting camera producer at its shared mode",
 		zap.String("device", path), zap.Strings("containers", apps), zap.Stringer("mode", mode))
 
-	if err := s.startReplacementHub(ctx, path, old, h, req, "camera share takeover"); err != nil {
-		return nil, false, err
-	}
+	s.startProducer(hctx, h, path, req)
 	return &hubShareSubscription{hub: h, id: id, ch: ch}, false, nil
 }
 
-// hubShareSubscription is a share pump's pixel subscription on a hub.
 type hubShareSubscription struct {
 	hub   *deviceHub
 	id    int
@@ -436,8 +493,8 @@ func (s *hubShareSubscription) Frames() <-chan *videoFrame { return s.ch }
 
 func (s *hubShareSubscription) Restarted() bool { return s.hub.wasRestarted() }
 
-// Err is the reason the producer turned this subscriber away (no tap), or the
-// producer's terminal error.
+// Err is the reason the producer turned this subscriber away (it does not
+// offer the subscription's frames), or the producer's terminal error.
 func (s *hubShareSubscription) Err() error {
 	if err := s.hub.subscriberErr(s.id); err != nil {
 		return err
@@ -449,4 +506,12 @@ func (s *hubShareSubscription) Leave() {
 	s.leave.Do(func() { s.hub.unsubscribe(s.id) })
 }
 
-var _ shareSubscription = (*hubShareSubscription)(nil)
+func (s *hubShareSubscription) AwaitsCamera() bool {
+	_, _, waiting := s.hub.cameraWait.read()
+	return waiting
+}
+
+var (
+	_ shareSubscription = (*hubShareSubscription)(nil)
+	_ cameraAwaiter     = (*hubShareSubscription)(nil)
+)

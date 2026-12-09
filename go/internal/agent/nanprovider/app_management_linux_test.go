@@ -21,9 +21,9 @@ func TestProviderManagementWaitsForAppPreparation(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		var err error
 		if start {
-			_, err = prepareSharedSession(ctx, testDevice(t, 1))
+			_, err = prepareSharedSession(ctx, testDevice(t, 1), &nanSchedule{})
 		} else {
-			err = restartOwnedNAN(ctx, testDevice(t, 1))
+			err = restartOwnedNAN(ctx, testDevice(t, 1), &nanSchedule{})
 		}
 		cancel()
 		if !errors.Is(err, context.DeadlineExceeded) {

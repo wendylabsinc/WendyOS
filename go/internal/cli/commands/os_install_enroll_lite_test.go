@@ -13,6 +13,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 )
 
 func TestLiteInstallEnrollmentSelectsSessionWithoutLegacyRPCs(t *testing.T) {
@@ -25,7 +26,7 @@ func TestLiteInstallEnrollmentSelectsSessionWithoutLegacyRPCs(t *testing.T) {
 	auth.CloudGRPC = "grpc.wendy.sh:443"
 	cfg := &config.Config{Auth: []config.AuthConfig{*auth}}
 	for _, mode := range []preEnrollMode{preEnrollAuto, preEnrollForced} {
-		confirmPreEnroll = func() (bool, error) { return true, nil }
+		promptInstallAccess = func(bool) (string, error) { return accessCloud, nil }
 		got, err := resolveLiteInstallEnrollment(context.Background(), cfg, preEnrollOptions{mode: mode}, mode == preEnrollAuto)
 		if err != nil || got == nil || got.CloudGRPC != auth.CloudGRPC {
 			t.Fatalf("session = %v, error = %v", got, err)
@@ -51,7 +52,12 @@ func TestLiteInstallEnrollmentSkipAndFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubEnrollPrompts(t)
-			confirmPreEnroll = func() (bool, error) { return tc.confirm, nil }
+			promptInstallAccess = func(bool) (string, error) {
+				if tc.confirm {
+					return accessCloud, nil
+				}
+				return accessOpen, nil
+			}
 			confirmContinueUnenrolled = func() (bool, error) { return tc.ack, nil }
 			// A legacy session cannot supply the tenant operator identity.
 			cfg := &config.Config{Auth: twoSessionConfig().Auth[:1]}
@@ -260,7 +266,7 @@ func TestLiteInstallChecksGivenNameBeforeFlashing(t *testing.T) {
 	}
 	stubOrgDeviceNames(t, []string{"brave-dolphin"}, nil)
 	err := installESP32Firmware(context.Background(), false, "", "esp32c6_generic_native",
-		discovery.SerialPortInfo{Port: "/dev/ttyACM0"}, wifiCLIOptions{NoWifi: true}, "brave-dolphin",
+		serialsession.Resolve("/dev/ttyACM0"), wifiCLIOptions{NoWifi: true}, "brave-dolphin",
 		preEnrollOptions{mode: preEnrollForced, cloudGRPC: "prod.example.com:443"})
 	want := "Another device in your organization already uses brave-dolphin. Pass a different --device-name.\n  If that is this device's old entry, remove it with: wendy cloud device unenroll --device brave-dolphin"
 	if err == nil || err.Error() != want {

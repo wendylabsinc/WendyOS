@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/sensorlink"
 	sensorlinkpb "github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
@@ -38,7 +39,7 @@ func (s *Stream) Close() error {
 // streams frames until Close or a read error.
 func Connect(ctx context.Context, d Dialer, addr string, channels []uint32) (*Stream, error) {
 	frames := make(channelFrameSink, sensorFIFOFrames)
-	s, err := connectFrames(ctx, d, addr, channels, frames)
+	s, err := connectFrames(ctx, d, addr, channels, frames, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +47,11 @@ func Connect(ctx context.Context, d Dialer, addr string, channels []uint32) (*St
 	return s, nil
 }
 
-func connectFrames(ctx context.Context, d Dialer, addr string, channels []uint32, frames frameSink) (*Stream, error) {
+// connectFrames is Connect with the frames going to a sink. With bracketed
+// set it also pings the source on the connection and hands on every ping the
+// source answered. Either way it answers the source's own pings, as the
+// SensorLink contract asks of both ends.
+func connectFrames(ctx context.Context, d Dialer, addr string, channels []uint32, frames frameSink, bracketed func(sensorlink.ClockBracket)) (*Stream, error) {
 	conn, err := d.Dial(ctx, addr)
 	if err != nil {
 		return nil, fmt.Errorf("mcusource: dial %s: %w", addr, err)
@@ -70,6 +75,18 @@ func connectFrames(ctx context.Context, d Dialer, addr string, channels []uint32
 		return nil, fmt.Errorf("mcusource: subscribe: %w", err)
 	}
 	s.Manifest = manifest
+	// The clock both this end's pings and its answers to the source's are
+	// read from. Pings and answers come from two goroutines.
+	start := time.Now()
+	var writing sync.Mutex
+	send := func(env *sensorlinkpb.Envelope) error {
+		writing.Lock()
+		defer writing.Unlock()
+		return sensorlink.WriteMessage(conn, env)
+	}
+	if bracketed != nil {
+		go sensorlink.RunPings(sctx, func() error { return send(sensorlink.NewPing(time.Since(start))) })
+	}
 	go func() {
 		defer frames.finish()
 		defer s.Close()
@@ -78,6 +95,15 @@ func connectFrames(ctx context.Context, d Dialer, addr string, channels []uint32
 			env, err := sensorlink.ReadMessage(conn)
 			if err != nil {
 				return
+			}
+			if p := env.GetPing(); p != nil {
+				at := time.Since(start)
+				if b, ok := sensorlink.Bracket(p, start, at); ok && bracketed != nil {
+					bracketed(b)
+				} else if reply := sensorlink.PingReply(p, at, time.Since(start)); reply != nil && send(reply) != nil {
+					return
+				}
+				continue
 			}
 			d := env.GetData()
 			if d == nil {

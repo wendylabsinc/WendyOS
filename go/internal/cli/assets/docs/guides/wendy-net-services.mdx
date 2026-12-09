@@ -317,12 +317,11 @@ The source device needs an ML-DSA signing certificate. If the Cloud relay
 error says it requires an ML-DSA device request-signing certificate, check
 the source agent's enrollment and renewal logs:
 
-- A device enrolled through pki-core renews automatically. Keep the source
-  agent online with access to Wendy Cloud. It checks at startup and every
-  six hours, and requests an ML-DSA-65 certificate when less than a third of
-  its current certificate's lifetime remains. Retry after the agent logs
-  `device_cert_renewed` and restarts. If it logs
-  `device_cert_renewal_failed`, use the accompanying error to troubleshoot.
+- A device enrolled through pki-core keeps its key when its certificate
+  renews, so renewal never changes a P-256 device to ML-DSA. Enroll the
+  device again: [remove the old enrollment](/docs/advanced/clients/wendy-cli/commands/device/unenroll),
+  then [enroll it](/docs/advanced/clients/wendy-cli/commands/device/enroll)
+  with an updated agent, which creates an ML-DSA-65 key.
 - For a device enrolled through the older Cloud issuer, arrange enrollment
   through pki-core with your Wendy Cloud administrator. If a pki-core
   device's certificate has already expired, ask the administrator for

@@ -16,8 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest/cloudrequesttest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -361,4 +363,18 @@ func TestDialBroker_ReturnsLazyConn(t *testing.T) {
 	if err := conn.Close(); err != nil {
 		t.Errorf("conn.Close() error = %v, want nil", err)
 	}
+}
+
+// A failed broker call is marked with the correlation id the broker received.
+func TestDialBroker_CorrelatesCalls(t *testing.T) {
+	certInfo, ca := testCertInfo(t)
+	certInfo.UserID = "test-user"
+	serverCert := ca.serverCert(t, 3, nil, []net.IP{net.IPv4(127, 0, 0, 1)})
+	srv := cloudrequesttest.GRPC(t, grpc.Creds(credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{serverCert}})))
+	conn, err := DialBroker(&config.AuthConfig{CloudGRPC: "localhost:50051", Certificates: []config.CertificateInfo{certInfo}}, srv.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	srv.Check(t, cloudrequesttest.Call(conn))
 }

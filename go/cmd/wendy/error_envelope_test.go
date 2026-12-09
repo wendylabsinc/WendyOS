@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"google.golang.org/grpc/codes"
@@ -234,5 +237,78 @@ func TestReportFailure_AdviceInTheMessageBecomesNextSteps(t *testing.T) {
 	if got.Message != "connecting: Unauthorized.\nLast mTLS error: tls: expired certificate" ||
 		!reflect.DeepEqual(got.NextSteps, []string{login, refresh}) {
 		t.Errorf("unauthorized envelope = %+v", got)
+	}
+}
+
+// A failed call ends with its correlation id, after the message and its
+// steps; JSON mode carries it as correlation_id. Without one nothing changes.
+func TestReportFailure_CorrelationID(t *testing.T) {
+	prevProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.Ascii)
+	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+
+	cause := status.Error(codes.PermissionDenied, "not a member of this organization")
+	failed := fmt.Errorf("listing devices: %w", &cloudrequest.CorrelatedError{Err: cause, ID: "3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71"})
+
+	var text strings.Builder
+	reportFailure(&text, failed, nil, []string{"--json=false"})
+	if !strings.HasSuffix(text.String(), "\n  (correlation id: 3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71)\n") {
+		t.Errorf("text output does not end with the correlation id: %q", text.String())
+	}
+
+	var plain strings.Builder
+	reportFailure(&plain, fmt.Errorf("listing devices: %w", cause), nil, []string{"--json=false"})
+	if want := strings.TrimSuffix(text.String(), "  (correlation id: 3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71)\n"); plain.String() != want {
+		t.Errorf("without a correlation id: %q, want %q", plain.String(), want)
+	}
+
+	var js strings.Builder
+	reportFailure(&js, failed, nil, []string{"--json"})
+	if got := decodeEnvelope(t, js.String()); got.CorrelationID != "3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71" || strings.Contains(got.Message, "correlation id") {
+		t.Errorf("envelope = %+v, want correlation_id set and the message unchanged", got)
+	}
+	js.Reset()
+	reportFailure(&js, fmt.Errorf("listing devices: %w", cause), nil, []string{"--json"})
+	if strings.Contains(js.String(), "correlation_id") {
+		t.Errorf("envelope without a correlation id names one: %s", js.String())
+	}
+}
+
+// An error shows only the id of the call it came from: a refused HTTP call
+// earlier in the command does not lend its id to a later, unrelated failure.
+func TestReportFailure_NoBorrowedCorrelationID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
+	t.Cleanup(srv.Close)
+	req, _ := http.NewRequest(http.MethodPost, srv.URL, nil)
+	resp, err := cloudrequest.HTTPClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	refused := cloudrequest.Correlate(resp, errors.New("token endpoint returned 401"))
+
+	var text strings.Builder
+	reportFailure(&text, refused, nil, []string{"--json=false"})
+	if !strings.Contains(text.String(), "(correlation id: "+cloudrequest.ErrorCorrelationID(refused)+")") {
+		t.Errorf("the refused call's own error lacks its id: %q", text.String())
+	}
+	text.Reset()
+	reportFailure(&text, errors.New("could not open project file"), nil, []string{"--json=false"})
+	if strings.Contains(text.String(), "correlation id") {
+		t.Errorf("an unrelated failure shows a correlation id: %q", text.String())
+	}
+}
+
+// In a joined HTTP + gRPC failure (auth refresh --all), an HTTP call's
+// correlation id must not make the HTTP error pass for the gRPC one: the gRPC
+// rewrite and the error class both belong to the gRPC error.
+func TestJoinedHTTPAndGRPCFailure_GRPCErrorKeepsItsRole(t *testing.T) {
+	httpErr := &cloudrequest.CorrelatedError{Err: errors.New("token endpoint returned 500"), ID: "3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71"}
+	err := errors.Join(httpErr, status.Error(codes.Unavailable, "transport closing"))
+	if got := formatErrorParts(err).text; !strings.HasPrefix(got, "token endpoint returned 500\n") {
+		t.Fatalf("formatted = %q, want the HTTP text kept and only the gRPC text rewritten", got)
+	}
+	if got := errorClass(err); got != "grpc_unavailable" {
+		t.Fatalf("errorClass = %q, want grpc_unavailable", got)
 	}
 }

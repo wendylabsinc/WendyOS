@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"strings"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/rtps/cdr"
 )
@@ -40,6 +41,22 @@ type Frame struct {
 	Data          []byte
 	Width, Height int
 	Codec         Codec
+	// Captured is when the frame was taken, on this device's clock. Zero means
+	// its producer does not say, and the frame is timed by whoever takes it.
+	// SourceTimed says Captured is the time its source stamped it with, moved
+	// to this device's clock; otherwise it is when the frame arrived here.
+	Captured    time.Time
+	SourceTimed bool
+	// CaptureUncertainty is how well a SourceTimed Captured is known. It
+	// covers the link's transit time only when EchoPlaced, when a ping the
+	// source answered placed the frame; otherwise that time is unmeasured.
+	CaptureUncertainty time.Duration
+	EchoPlaced         bool
+	// Sequence is the frame's number at its source, when Sequenced.
+	Sequence  uint32
+	Sequenced bool
+	// FrameRate is the rate its source declared, zero when it declared none.
+	FrameRate uint32
 }
 
 // SupportsType reports whether typeName carries a video frame this package can

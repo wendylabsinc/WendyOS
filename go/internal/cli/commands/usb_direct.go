@@ -128,7 +128,7 @@ func probeUSBDirectDevices(ctx context.Context) []models.LANDevice {
 			if !usbDirectPreDialFn(pctx, cand) {
 				return
 			}
-			isMTLS, resp, err := getAgentVersionAtAddress(pctx, cand.HostPort(defaultAgentPort))
+			isMTLS, resp, proved, err := getAgentVersionAtAddress(pctx, cand.HostPort(defaultAgentPort))
 			if err != nil || resp == nil {
 				return
 			}
@@ -142,11 +142,13 @@ func probeUSBDirectDevices(ctx context.Context) []models.LANDevice {
 				NetworkInterface: cand.Interface,
 				USB:              cand.Interface,
 				IsWendyDevice:    true,
-				AgentVersion:     resp.GetVersion(),
-				OS:               resp.GetOs(),
-				OSVersion:        resp.GetOsVersion(),
+				AgentVersion:     discovery.SanitiseDisplayName(resp.GetVersion()),
+				OS:               discovery.SanitiseDisplayName(resp.GetOs()),
+				OSVersion:        discovery.SanitiseDisplayName(resp.GetOsVersion()),
 				CPUArchitecture:  resp.GetCpuArchitecture(),
 				DeviceType:       resp.GetDeviceType(),
+				PrincipalURI:     proved.Principal,
+				TenantUUID:       proved.TenantUUID,
 			}
 			if hostname != "" {
 				dev.Hostname = hostname + ".local"

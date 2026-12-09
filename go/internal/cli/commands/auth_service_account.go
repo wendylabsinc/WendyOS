@@ -92,7 +92,7 @@ func mintServiceAccountToken(ctx context.Context, key crypto.Signer, issuer, sub
 	if resource != "" {
 		form.Set("resource", resource)
 	}
-	token, err := postForToken(ctx, meta.TokenEndpoint, "application/x-www-form-urlencoded", []byte(form.Encode()))
+	token, err := postForToken(ctx, issuer, meta.TokenEndpoint, "application/x-www-form-urlencoded", []byte(form.Encode()))
 	if err != nil {
 		return nil, fmt.Errorf("minting service-account token: %w", err)
 	}
@@ -102,13 +102,13 @@ func mintServiceAccountToken(ctx context.Context, key crypto.Signer, issuer, sub
 	return token, nil
 }
 
-func postForToken(ctx context.Context, endpoint, contentType string, body []byte) (*oidcTokenResponse, error) {
+func postForToken(ctx context.Context, issuer, endpoint, contentType string, body []byte) (*oidcTokenResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", contentType)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := oidcHTTPClient(issuer, endpoint).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -244,7 +244,7 @@ func enrollServiceAccount(ctx context.Context, issuer, secret, outPath string) (
 	if err != nil {
 		return err
 	}
-	token, err := postForToken(ctx, enrollURL, "application/json", body)
+	token, err := postForToken(ctx, issuer, enrollURL, "application/json", body)
 	if err != nil {
 		return fmt.Errorf("enrolling service account: %w", err)
 	}

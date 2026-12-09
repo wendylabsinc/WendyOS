@@ -719,6 +719,7 @@ func newDeviceEnrollCmd() *cobra.Command {
 	var cloudGRPC string
 	var orgID int32
 	var acmeDirectoryURL string
+	var offline bool
 	var liteOptions liteEnrollmentOptions
 
 	cmd := &cobra.Command{
@@ -727,6 +728,9 @@ func newDeviceEnrollCmd() *cobra.Command {
 		Short:       "Enroll this device in Wendy Cloud",
 		Long:        "Add the selected device to your organization using your saved sign-in. Run 'wendy cloud login' first. For Wendy Lite, connect over USB and keep it connected while the board reboots and completes enrollment.",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("offline-proxy-port") && !offline {
+				return fmt.Errorf("select USB enrollment with --offline to use a fixed proxy port")
+			}
 			ctx := cmd.Context()
 
 			auth, err := resolveEnrollmentAuthEntry(cloudGRPC, orgID)
@@ -749,6 +753,8 @@ func newDeviceEnrollCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&name, "name", "", "Device name")
+	cmd.Flags().BoolVar(&offline, "offline", false, "Use this computer's internet connection over USB Ethernet without prompting for an enrollment connection")
+	cmd.Flags().Uint16("offline-proxy-port", 0, "Fixed TCP port for USB enrollment (requires --offline, 0 picks a free port)")
 	cmd.Flags().StringVar(&acmeDirectoryURL, "acme-directory-url", "", "ACME directory URL override for custom PKI deployments (OIDC accounts only)")
 	cmd.Flags().Int32Var(&orgID, "org", 0, "Organization ID override for legacy enrollment; OIDC enrollment uses the session's tenant")
 	cmd.Flags().StringVar(&cloudGRPC, "cloud-grpc", "", "Cloud API endpoint of the saved sign-in to use")
@@ -773,30 +779,34 @@ var pickEnrollmentWifiFn = pickWifiNetwork
 // promptWifiIfNeeded offers WiFi setup when an adapter is disconnected.
 // Status failures are optional; cancelling setup aborts enrollment.
 func promptWifiIfNeeded(ctx context.Context, conn *grpcclient.AgentConnection) error {
+	_, err := offerEnrollmentWifi(ctx, conn)
+	return err
+}
+
+func offerEnrollmentWifi(ctx context.Context, conn *grpcclient.AgentConnection) (bool, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
-	if !isInteractiveTerminal() {
-		return nil
+	if !isInteractiveTerminal() || !enrollmentWifiAvailable(ctx, conn) {
+		return false, ctx.Err()
 	}
-
-	statusResp, err := conn.AgentService.GetWiFiStatus(ctx, &agentpb.GetWiFiStatusRequest{})
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err != nil || statusResp == nil || statusResp.GetErrorMessage() != "" || statusResp.GetConnected() {
-		return nil
-	}
-
 	fmt.Println("No WiFi connection detected on the device.")
 	accepted, err := confirmEnrollmentWifiFn()
 	if err != nil {
-		return enrollmentWifiError(err)
+		return false, enrollmentWifiError(err)
 	}
 	if !accepted {
-		return nil
+		return false, nil
 	}
+	return true, configureEnrollmentWifi(ctx, conn)
+}
 
+func enrollmentWifiAvailable(ctx context.Context, conn *grpcclient.AgentConnection) bool {
+	resp, err := conn.AgentService.GetWiFiStatus(ctx, &agentpb.GetWiFiStatusRequest{})
+	return err == nil && resp != nil && resp.GetErrorMessage() == "" && !resp.GetConnected()
+}
+
+func configureEnrollmentWifi(ctx context.Context, conn *grpcclient.AgentConnection) error {
 	target := &SelectedDevice{Agent: conn}
 	ssid, err := pickEnrollmentWifiFn(ctx, target)
 	if err != nil {
@@ -919,6 +929,13 @@ func runEnrollDevice(ctx context.Context, conn *grpcclient.AgentConnection, auth
 	if next != nil && next != conn {
 		next.Close()
 	}
+	if network := enrollmentNetworkFrom(ctx); err == nil && network != nil && network.useUSB {
+		if network.assetID != "" {
+			fmt.Printf("Device enrolled over USB (name: %s, identity: %s, asset: %s).\n", name, identity.Principal, network.assetID)
+		} else {
+			fmt.Printf("Device enrolled over USB (identity: %s).\n", identity.Principal)
+		}
+	}
 	return err
 }
 
@@ -938,6 +955,9 @@ func runEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConnecti
 	acmeDirectoryURL := ""
 	if len(acmeDirectoryURLs) > 0 {
 		acmeDirectoryURL = acmeDirectoryURLs[0]
+	}
+	if network := enrollmentNetworkFrom(ctx); network != nil && network.useUSB && auth.OAuthIssuer == "" {
+		return nil, "", fmt.Errorf("--offline requires a current Wendy Cloud sign-in")
 	}
 	if auth.OAuthIssuer == "" && acmeDirectoryURL != "" {
 		return nil, "", fmt.Errorf("--acme-directory-url requires an OIDC login session")
@@ -2238,6 +2258,10 @@ type osUpdateOutcome struct {
 	// It is only ever set on the LAN path; the cloud path returns without
 	// waiting for the reboot, so the caller cannot re-apply inline there.
 	online bool
+	// wantBuild is the build label of the --pr image that was installed
+	// ("pr-343"). The caller checks it once the agent that stays on the device
+	// is running. Empty when there is no build to check.
+	wantBuild string
 }
 
 // maybeCheckOSUpdate runs the OS-update step for `device update` after the
@@ -2303,7 +2327,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	preUpdateOSVersion := preUpdateVersion.GetOsVersion()
 
 	var otaURL string
-	// The build label of a --pr image, checked once the device is back.
+	// The build label of a --pr image, for the caller to check.
 	var wantBuild string
 	if artifactURLOverride != "" {
 		// Explicit artifact: apply it as-is, no manifest lookup or version
@@ -2411,9 +2435,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 		}
 		otaURL = u
 		if prNumber > 0 {
-			// The PR manifest names its image by the label the image is
-			// stamped with ("pr-<N>").
-			wantBuild = latestVer
+			wantBuild = prBuildLabel(prNumber)
 		}
 	}
 
@@ -2426,7 +2448,6 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	}
 	baseline := readOSUpdateBaseline(ctx, conn)
 	baseline.preVersion = preUpdateOSVersion
-	baseline.wantBuild = wantBuild
 	recordCleared, err := applyOSUpdate(ctx, conn, otaURL)
 	baseline.recordCleared = recordCleared
 	if err != nil {
@@ -2444,7 +2465,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	if err := reportOSUpdateOutcome(ctx, conn, preUpdateOSVersion, baseline); err != nil {
 		return osUpdateOutcome{applied: true, online: true}, err
 	}
-	return osUpdateOutcome{applied: true, online: true}, nil
+	return osUpdateOutcome{applied: true, online: true, wantBuild: wantBuild}, nil
 }
 
 // ensureDeviceWiFiForOSUpdate passively checks the device's WiFi before the
@@ -2518,17 +2539,23 @@ func shouldReapplyBinary(binaryProvided bool, outcome osUpdateOutcome) bool {
 	return binaryProvided && outcome.applied && outcome.online
 }
 
-// The root command enables JSON automatically when there is no terminal.
-// Device update's JSON path reports agent status and intentionally stops before
-// OS work, so an explicitly requested artifact must use the full update path.
-// An explicit --json request cannot be silently overridden; fail before any
-// agent upload instead. --json=false remains an explicit way to select text.
-func prepareExplicitDeviceOSOutput(cmd *cobra.Command, artifactURL string) error {
-	if artifactURL == "" || !jsonOutput {
+// The root command enables JSON automatically when there is no terminal, and
+// device update's JSON path stops before OS work. --artifact-url, --pr and
+// --yes ask for the OS step, so they switch automatic JSON back to text. An
+// explicit --json stays agent-only: it refuses an OS artifact before any agent
+// upload and keeps --yes agent-only, which scripts rely on.
+func prepareExplicitDeviceOSOutput(cmd *cobra.Command, artifactURL string, prNumber int, assumeYes bool) error {
+	if !jsonOutput || (artifactURL == "" && prNumber <= 0 && !assumeYes) {
 		return nil
 	}
 	if cmd.Root().PersistentFlags().Changed("json") {
-		return fmt.Errorf("--artifact-url cannot be combined with --json: device update JSON mode skips OS updates")
+		switch {
+		case artifactURL != "":
+			return fmt.Errorf("--artifact-url cannot be combined with --json: device update JSON mode skips OS updates")
+		case prNumber > 0:
+			return fmt.Errorf("--pr cannot be combined with --json: the OS-update step is skipped in JSON mode")
+		}
+		return nil
 	}
 	jsonOutput = false
 	return nil
@@ -2545,31 +2572,38 @@ func newDeviceUpdateCmd() *cobra.Command {
 		Use:   "update",
 		Short: "Update the agent binary and WendyOS on the target device",
 		Long: "Updates the agent binary on the device (downloaded from GitHub, or --binary for a local file), then checks for a newer WendyOS image. " +
-			"When an OS update is available it prompts before applying (default no); use --yes to apply without prompting. Non-interactive automatic updates report the available update without applying it. " +
+			"When an OS update is available it prompts before applying (default no); use --yes to apply without prompting. " +
+			"Without a terminal, output is JSON and only the agent is updated unless --yes, --pr or --artifact-url asks for the OS step (--pr and --artifact-url then also need --yes); with --json=false and none of those flags, it reports the available update without applying it. An explicit --json updates only the agent: --yes does not reach the OS step, and --pr or --artifact-url is refused. " +
 			"--nightly selects the nightly channel for both the agent and the OS. " +
 			"--artifact-url applies a specific OS update artifact instead of the manifest's latest; this works over the cloud tunnel (the device downloads the artifact directly from the URL). " +
-			"--pr N applies the OS image built by wendyos-builder PR #N instead of the manifest's latest — an unhardened debug build for testing PRs on hardware; it also works over the cloud tunnel. --pr cannot be combined with --artifact-url or --json. " +
+			"--pr N applies the OS image built by wendyos-builder PR #N instead of the manifest's latest — an unhardened debug build for testing PRs on hardware; it also works over the cloud tunnel. --pr cannot be combined with --artifact-url or an explicit --json. " +
 			"macOS agents receive the signed app-bundle zip (wendy-agent-macos-<arch>.zip) instead of a Linux binary; --binary accepts one of those zips for dev pushes to a Mac agent.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := robotAgentMaintenanceContext(cmd.Context())
 
-			if prNumber > 0 {
-				if artifactURL != "" {
-					return fmt.Errorf("--pr cannot be combined with --artifact-url")
-				}
-				// The OS step is the whole point of --pr, and JSON mode skips it
-				// (see the jsonOutput returns below) — refuse rather than let the
-				// user believe they tested the PR's image.
-				if jsonOutput {
-					return fmt.Errorf("--pr cannot be combined with --json: the OS-update step is skipped in JSON mode")
-				}
-				fmt.Fprintln(cmd.ErrOrStderr(), tui.WarningMessage("PR images are unhardened debug builds (passwordless root, SSH on). Do not use in production."))
+			if prNumber > 0 && artifactURL != "" {
+				return fmt.Errorf("--pr cannot be combined with --artifact-url")
 			}
-			if err := prepareExplicitDeviceOSOutput(cmd, artifactURL); err != nil {
+			autoJSON := jsonOutput && !cmd.Root().PersistentFlags().Changed("json")
+			if err := prepareExplicitDeviceOSOutput(cmd, artifactURL, prNumber, assumeYes); err != nil {
 				return err
 			}
+			// Without a terminal the PR image could only be reported, which
+			// would exit 0 without installing it; fail before touching the device.
+			if prNumber > 0 && !assumeYes && !isInteractiveTerminal() {
+				return usageErrorf("--pr requires --yes when not run from a terminal")
+			}
+			if prNumber > 0 {
+				fmt.Fprintln(cmd.ErrOrStderr(), tui.WarningMessage("PR images are unhardened debug builds (passwordless root, SSH on). Do not use in production."))
+			}
 
-			conn, err := connectToAgent(ctx, ExcludeProviders("local", "docker", "wendy-lite"), SuppressUpdateCheck())
+			connectOpts := []resolveOption{ExcludeProviders("local", "docker", "wendy-lite"), SuppressUpdateCheck()}
+			// Leaving automatic JSON must not open the device picker: like the
+			// JSON run it replaces, a missing --device stays a no_device error.
+			if autoJSON && !jsonOutput {
+				connectOpts = append(connectOpts, NonInteractive())
+			}
+			conn, err := connectToAgent(ctx, connectOpts...)
 			if err != nil {
 				return err
 			}
@@ -2843,7 +2877,10 @@ func newDeviceUpdateCmd() *cobra.Command {
 							"so the re-apply could not be verified — it may still be the OS image's bundled agent.", reapplied.Version)))
 				}
 			}
-			return nil
+			// The build of a --pr image is checked last, by the agent that stays
+			// on the device: another build must not stop the re-apply above, and
+			// the --binary agent may report a build the image's own agent cannot.
+			return reportRunningOSBuild(ctx, conn, outcome.wantBuild)
 		},
 	}
 
@@ -2851,7 +2888,7 @@ func newDeviceUpdateCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&nightly, "nightly", false, "Use the latest nightly (prerelease) build for both the agent and the OS")
 	cmd.Flags().BoolVarP(&assumeYes, "yes", "y", false, "Apply an available OS update without prompting")
 	cmd.Flags().StringVar(&artifactURL, "artifact-url", "", "Apply this OS update artifact URL instead of the manifest's latest")
-	cmd.Flags().IntVar(&prNumber, "pr", 0, "OTA-update the OS to the image built by wendyos-builder PR #N (debug build; mutually exclusive with --artifact-url and --json)")
+	cmd.Flags().IntVar(&prNumber, "pr", 0, "OTA-update the OS to the image built by wendyos-builder PR #N (debug build; mutually exclusive with --artifact-url and an explicit --json)")
 
 	return cmd
 }

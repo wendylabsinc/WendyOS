@@ -31,7 +31,7 @@ device-nonce-bound replies; the firmware requires two agreeing pinned servers.`,
 					return fmt.Errorf("Wendy Lite time sync requires its physical USB connection")
 				}
 				client := liteclient.NewWendyLiteClient()
-				if err := client.ConnectToSerial(target.External.ConnectionInfo["serialPort"]); err != nil {
+				if err := client.ConnectToSerialContext(cmd.Context(), target.External.ConnectionInfo["serialPort"]); err != nil {
 					return err
 				}
 				defer client.Close()

@@ -22,9 +22,13 @@ Use the existing `wendy.agent.services.v2.WendySensorService` generated client:
 4. If a source disconnects, refresh the manifest and retry with backoff. There is
    no manifest-watch RPC; rediscover periodically to find newly connected sources.
 
-The agent forwards opaque payloads. Thermal conversion, units, calibration,
-heatmaps, ROS topics and application-specific alarms belong in your app.
+The agent forwards opaque payloads on this socket. Thermal conversion, units,
+calibration, heatmaps and application-specific alarms belong in your app.
 Neither four channels nor any particular sensor model is assumed.
+
+A ROS 2 app that holds this entitlement also gets the channels as ROS 2 topics,
+with each reading stamped with the time the source took it. See
+[Sensor channels in ROS 2 apps](/docs/advanced/clients/wendy-cli/commands/device/pair#sensor-channels-in-ros-2-apps).
 
 ## Source identity
 
@@ -77,6 +81,12 @@ flags. `ts_us` is the timestamp for the frame and remains in the source's time
 domain (for Wendy Lite, uptime in microseconds). Equal, zero or decreasing
 timestamps are passed through. Apps decide how to handle source clocks and
 frame-sequence gaps or wraparound.
+
+`ts_uncertainty_us` is forwarded with it, unchanged: how far `ts_us` may be from
+the moment the first reading was really taken, on the same clock, as the source
+measured it. It is absent when the source makes no claim, which is not the same
+as zero. Check its presence before using it. The agent never adds one of its
+own.
 
 Subscriptions share the pairing's upstream connection. For this first version,
 paired channels are captured even without app readers, matching existing media

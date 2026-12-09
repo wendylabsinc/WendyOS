@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/estcacerts"
 	litepb "github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 )
@@ -84,6 +85,10 @@ func discoverTrustForProfile(ctx context.Context, client *http.Client, cfg *lite
 		seen[string(block.Bytes)] = true
 		rest = tail
 	}
+	// Only the EST calls go to pki-core; the CSR and time targets are probed
+	// for their TLS roots only, and the time service may be a third party.
+	est := *client
+	est.Transport = cloudrequest.CorrelationIDTransport(client.Transport)
 	var targets []string
 	if discoverDevice {
 		targets = append(targets, endpoint, cfg.CsrUrl)
@@ -117,7 +122,11 @@ func discoverTrustForProfile(ctx context.Context, client *http.Client, cfg *lite
 		if err != nil {
 			return err
 		}
-		resp, err := client.Do(req)
+		c := client
+		if fetchDeviceRoots {
+			c = &est
+		}
+		resp, err := c.Do(req)
 		if err != nil {
 			return fmt.Errorf("discovering PKI trust from %s: %w", u.Host, err)
 		}
@@ -146,7 +155,7 @@ func discoverTrustForProfile(ctx context.Context, client *http.Client, cfg *lite
 				return readErr
 			}
 			if resp.StatusCode != http.StatusOK {
-				return fmt.Errorf("CA discovery returned HTTP %d", resp.StatusCode)
+				return cloudrequest.Correlate(resp, fmt.Errorf("CA discovery returned HTTP %d", resp.StatusCode))
 			}
 			if len(body) > 128*1024 {
 				return fmt.Errorf("CA discovery response too large")
@@ -183,7 +192,7 @@ func discoverTrustForProfile(ctx context.Context, client *http.Client, cfg *lite
 					return err
 				}
 				meshRoots, intermediates, meshErr :=
-					discoverMeshTrust(ctx, client, u, cfg.TenantId, profile, discovered, deviceRoots)
+					discoverMeshTrust(ctx, &est, u, cfg.TenantId, profile, discovered, deviceRoots)
 				if meshErr == nil {
 					meshErr = validateTrustBundleForProfile(meshRoots, profile)
 				}

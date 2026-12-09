@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/url"
 	"strings"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 )
 
 // Settings pins the identity, PKI and Cloud services for a deployment. Tool
@@ -27,18 +29,40 @@ func (s *Session) settings() Settings {
 }
 
 func (c Settings) Validate() error {
-	for _, raw := range []string{c.AuthBase, c.IdentityResource, c.IdentityEndpoint, c.CloudResource, c.RelayIssuer} {
-		u, err := url.Parse(raw)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
-			return fmt.Errorf("Cloud login services require explicit HTTPS URLs")
+	if err := explicitHTTPS(c.RelayIssuer); err != nil {
+		return err
+	}
+	if err := c.validateIdentity(); err != nil {
+		return err
+	}
+	relay, _ := url.Parse(c.RelayIssuer)
+	host, port, err := net.SplitHostPort(c.CloudGRPC)
+	if relay.Path != "" || err != nil || host == "" || port != "443" || strings.ContainsAny(c.CloudGRPC, "/?#@") {
+		return fmt.Errorf("invalid Cloud login client or service authority")
+	}
+	return nil
+}
+
+// validateIdentity checks the issuer, PKI and token audience: everything a
+// token or certificate renewal contacts. It leaves out the Cloud address.
+func (c Settings) validateIdentity() error {
+	for _, raw := range []string{c.AuthBase, c.IdentityResource, c.IdentityEndpoint, c.CloudResource} {
+		if err := explicitHTTPS(raw); err != nil {
+			return err
 		}
 	}
 	auth, _ := url.Parse(c.AuthBase)
-	relay, _ := url.Parse(c.RelayIssuer)
 	identity, _ := url.Parse(c.IdentityEndpoint)
-	host, port, err := net.SplitHostPort(c.CloudGRPC)
-	if c.ClientID == "" || auth.Path != "" || relay.Path != "" || identity.Path != "/v1/identity/certificate" || err != nil || host == "" || port != "443" || strings.ContainsAny(c.CloudGRPC, "/?#@") {
+	if c.ClientID == "" || auth.Path != "" || identity.Path != "/v1/identity/certificate" {
 		return fmt.Errorf("invalid Cloud login client or service authority")
+	}
+	return nil
+}
+
+func explicitHTTPS(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+		return fmt.Errorf("Cloud login services require explicit HTTPS URLs")
 	}
 	return nil
 }
@@ -66,4 +90,25 @@ func (s *Session) validIssuer(raw string) bool {
 // still the system realm.
 func (s *Session) orgIssuer(raw string) bool {
 	return s.validIssuer(raw) && !strings.EqualFold(raw, s.settings().AuthBase+"/realms/system")
+}
+
+// WebSocketURL selects a fixed route at the configured Cloud origin. The
+// verified grant still supplies the gRPC authority, never a relay destination.
+func (c Settings) WebSocketURL(endpoint string) (string, error) {
+	if err := c.Validate(); err != nil {
+		return "", err
+	}
+	path := "/v2/transport/cloud"
+	if endpoint != c.CloudGRPC {
+		if _, err := cloudrelay.BrowserBrokerTarget(endpoint); err != nil {
+			return "", err
+		}
+		path = "/v2/transport/broker"
+	}
+	origin, err := url.Parse(c.RelayIssuer)
+	if err != nil {
+		return "", err
+	}
+	origin.Scheme, origin.Path = "wss", path
+	return origin.String(), nil
 }

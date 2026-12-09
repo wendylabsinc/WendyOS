@@ -11,7 +11,10 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshoperatorlink"
 )
 
-type operatorRouterNodeLink struct{ *meshoperatorlink.RouterLink }
+type operatorRouterNodeLink struct {
+	*meshoperatorlink.RouterLink
+	interfaceCarrier string
+}
 
 func (l *operatorRouterNodeLink) WriteControl(m ControlMessage) error {
 	var data bytes.Buffer
@@ -40,7 +43,14 @@ func (n *Node) AttachOperatorRouterLink(ctx context.Context, link *meshoperatorl
 	if err != nil {
 		return err
 	}
-	return n.attachLink(WithCarrier(ctx, carrierName(ctx, "tls-stream")), link.Peer(), cost, certificateEnd, &operatorRouterNodeLink{link}, link.ManifestHaveBatches())
+	transport := carrierName(ctx, "tls-stream")
+	nodeLink := &operatorRouterNodeLink{RouterLink: link}
+	if transport == "tcp" || transport == "tls-stream" {
+		if addr, ok := link.LocalAddr().(*net.TCPAddr); ok {
+			nodeLink.interfaceCarrier = tcpInterfaceCarrier(addr)
+		}
+	}
+	return n.attachLink(WithCarrier(ctx, transport), link.Peer(), cost, certificateEnd, nodeLink, link.ManifestHaveBatches())
 }
 
 func (n *Node) AttachOperatorRouterStream(ctx context.Context, c *tls.Conn, cost uint16) error {

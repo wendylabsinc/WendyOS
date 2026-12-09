@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -42,6 +43,10 @@ type fakeWendycomClient struct {
 	subscribed   [][]uint32
 	unsubscribed [][]uint32
 	subscribeErr error
+	// ping answers a ping command as the board's firmware does; nil refuses
+	// it, as firmware from before the ping reply does for a device peer.
+	ping  func(ctx context.Context) (liteclient.ClockPing, error)
+	pings int
 	// onSubscribe runs inside SensorLinkSubscribe, before it returns: the
 	// window in which a board may already be sending frames.
 	onSubscribe func()
@@ -97,6 +102,23 @@ func (c *fakeWendycomClient) AddSensorDataListener(fn func(*sensorlinkpb.SensorD
 		defer c.mu.Unlock()
 		delete(c.listeners, id)
 	}
+}
+
+func (c *fakeWendycomClient) ClockPing(ctx context.Context, _ time.Duration) (liteclient.ClockPing, error) {
+	c.mu.Lock()
+	c.pings++
+	ping := c.ping
+	c.mu.Unlock()
+	if ping == nil {
+		return liteclient.ClockPing{}, fmt.Errorf("device returned error: %w", liteclient.ErrBadState)
+	}
+	return ping(ctx)
+}
+
+func (c *fakeWendycomClient) pingCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pings
 }
 
 func (c *fakeWendycomClient) send(d *sensorlinkpb.SensorData) {

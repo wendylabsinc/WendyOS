@@ -28,6 +28,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/devcover"
 	"github.com/wendylabsinc/wendy/go/internal/agent/devwatch"
 	"github.com/wendylabsinc/wendy/go/internal/agent/ipcam"
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -51,6 +52,12 @@ func csH264Cam() csCamera {
 		camera.Identity{Device: csPort("1-2.2"), Index: "0", Name: "Logi H264"}}
 }
 
+// csFormatlessCam lists no formats, so no policy shares it.
+func csFormatlessCam() csCamera {
+	return csCamera{"video2", "Blank Cam", nil,
+		camera.Identity{Device: csPort("1-2.2"), Index: "0", Name: "Blank Cam"}}
+}
+
 func csC920() csCamera {
 	return csCamera{"video4", "C920", []uint32{v4l2PixFmtYUYV, v4l2PixFmtMJPEG},
 		camera.Identity{Device: csPort("1-2.3"), Index: "0", Name: "C920"}}
@@ -64,11 +71,14 @@ func csCam6() csCamera {
 // csNode is a share node writer double: the pump's fake node, plus Close.
 type csNode struct {
 	*spFakeNode
-	h      *csHarness
-	path   string
-	mode   sharedMode
-	closes atomic.Int32
+	h    *csHarness
+	path string
+	// mode is what the node was opened in, and taken what its kernel made of it.
+	mode, taken sharedMode
+	closes      atomic.Int32
 }
+
+func (n *csNode) Mode() sharedMode { return n.taken }
 
 func (n *csNode) Close() error {
 	n.closes.Add(1)
@@ -115,6 +125,8 @@ type csHarness struct {
 	loop  *fakeLoopback
 	logs  *observer.ObservedLogs
 	clock *csClock
+	// listingHeld, when set, is closed to let camera listings go on. Guarded by mu.
+	listingHeld chan struct{}
 
 	mu            sync.Mutex
 	cams          map[string]csCamera // by base
@@ -124,10 +136,13 @@ type csHarness struct {
 	openHook      func(path string)
 	events        []string
 	probed        []string // paths hasVideoCapture or capturePixelFormats saw
-	udev          func(nr int) bool
-	held          map[string][]deviceHolder // by path
-	holderErr     error                     // the holder scan fails with it
-	removedAt     map[int]time.Time         // fake time of each node's RemoveAuxNode
+	// kernelImageBytes, when set, is the image size the fake kernel gives a
+	// compressed node, whatever size it was asked for.
+	kernelImageBytes func(asked sharedMode) uint32
+	udev             func(nr int) bool
+	held             map[string][]deviceHolder // by path
+	holderErr        error                     // the holder scan fails with it
+	removedAt        map[int]time.Time         // fake time of each node's RemoveAuxNode
 
 	// Covering (Task 9). Each fake namespace stands for one pid, with the
 	// inode 1000+pid; the agent's own is csAgentNS, init's csInitNS.
@@ -214,9 +229,55 @@ func (h *csHarness) vanish(nr int) {
 // newCSHarness builds a service whose /dev holds cams, whose loopback is the
 // recording fake, whose share nodes open as csNodes, and whose state file is
 // in a temporary directory.
+// holdCameraListings makes every camera listing wait until the returned
+// function is called.
+func (h *csHarness) holdCameraListings() (release func()) {
+	held := make(chan struct{})
+	h.mu.Lock()
+	h.listingHeld = held
+	h.mu.Unlock()
+	return sync.OnceFunc(func() { close(held) })
+}
+
+// csLive are the harnesses whose services still run. What a harness and its
+// helpers stub are package variables that its pump goroutines read with no
+// lock, so they are written only while no harness is live.
+var csLive struct {
+	mu        sync.Mutex
+	harnesses []*csHarness
+}
+
+// csQuiesce shuts down every live harness and waits for its pumps. A new
+// harness calls it before it writes its stubs, so a test has one live harness
+// at a time and making another ends the one before, as an agent restart does;
+// a helper that puts a stub back calls it first with csRestoreStubs.
+func csQuiesce() {
+	csLive.mu.Lock()
+	live := csLive.harnesses
+	csLive.harnesses = nil
+	csLive.mu.Unlock()
+	for _, h := range live {
+		h.s.Shutdown()
+	}
+}
+
+// csRestoreStubs registers restore to run at the end of the test, once no
+// harness is live. A cleanup registered after a harness runs before the
+// harness's own, which is while its pumps still read the stubs.
+func csRestoreStubs(t *testing.T, restore func()) {
+	t.Helper()
+	t.Cleanup(func() {
+		csQuiesce()
+		restore()
+	})
+}
+
 func newCSHarness(t *testing.T, cams ...csCamera) *csHarness {
 	t.Helper()
-	s := shareTestService(t, []uint32{v4l2PixFmtYUYV, v4l2PixFmtMJPEG}, brioSizes(), []uint32{30})
+	csQuiesce()
+	sizes := brioSizes()
+	sizes[v4l2PixFmtH264] = sizes[v4l2PixFmtYUYV]
+	s := shareTestService(t, []uint32{v4l2PixFmtYUYV, v4l2PixFmtMJPEG}, sizes, []uint32{30})
 	h := &csHarness{t: t, s: s, loop: s.loopback.(*fakeLoopback), cams: map[string]csCamera{}, openErr: map[string]error{},
 		freshStartErr: map[string]error{},
 		clock:         &csClock{now: time.Unix(1_000_000, 0)}, held: map[string][]deviceHolder{}, removedAt: map[int]time.Time{},
@@ -340,6 +401,12 @@ func newCSHarness(t *testing.T, cams ...csCamera) *csHarness {
 	s.readStableNames = func() map[string]stableNames { return nil }
 	s.classifyTransport = func(string) (camera.Transport, string) { return camera.TransportUSB, "uvcvideo" }
 	s.globDevices = func() ([]string, error) {
+		h.mu.Lock()
+		held := h.listingHeld
+		h.mu.Unlock()
+		if held != nil {
+			<-held
+		}
 		var paths []string
 		h.mu.Lock()
 		for base := range h.cams {
@@ -395,7 +462,10 @@ func newCSHarness(t *testing.T, cams ...csCamera) *csHarness {
 		}
 		return out
 	}
-	t.Cleanup(s.Shutdown)
+	csLive.mu.Lock()
+	csLive.harnesses = append(csLive.harnesses, h)
+	csLive.mu.Unlock()
+	t.Cleanup(csQuiesce)
 	return h
 }
 
@@ -410,8 +480,11 @@ func (h *csHarness) open(_ *zap.Logger, path string, mode sharedMode) (shareNode
 	if err != nil {
 		return nil, err
 	}
-	n := &csNode{spFakeNode: newSpFakeNode(), h: h, path: path, mode: mode}
+	n := &csNode{spFakeNode: newSpFakeNode(), h: h, path: path, mode: mode, taken: mode}
 	h.mu.Lock()
+	if h.kernelImageBytes != nil && mode.compressed() {
+		n.taken.MaxFrameBytes = h.kernelImageBytes(mode)
+	}
 	h.opened = append(h.opened, n)
 	h.mu.Unlock()
 	return n, nil
@@ -502,6 +575,14 @@ func (h *csHarness) logged(substr string) int {
 	return n
 }
 
+// adopt syncs the shares with the containers that exist and waits for the
+// checks that follow the adoptions, which rewrite and remake records: a test
+// that reads a record afterwards reads one that has settled.
+func (h *csHarness) adopt(containers []CameraShareContainer) {
+	h.s.SyncCameraShares(context.Background(), containers)
+	h.s.shares.adoptChecks.Wait()
+}
+
 func (h *csHarness) records(containerID string) []*shareRecord {
 	h.s.shares.mu.Lock()
 	defer h.s.shares.mu.Unlock()
@@ -552,30 +633,27 @@ func csStateRecord(c csCamera, path string, mode sharedMode, node int) string {
 }
 
 func TestCreateCameraShares_OneNodePerSharedCameraLabelledWithItsName(t *testing.T) {
-	h := newCSHarness(t, csBrio(), csH264Cam())
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h := newCSHarness(t, csBrio(), csFormatlessCam())
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 
 	if got, want := h.loop.shareCalls(), []auxCall{{255, "Brio 101"}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("EnsureShareNode calls = %+v, want %+v", got, want)
 	}
-	if got := h.loop.auxCreatedCount(); got != 0 {
-		t.Errorf("EnsureAuxNode called %d times; share nodes come from EnsureShareNode", got)
-	}
 	nodes := h.openedNodes()
-	if len(nodes) != 1 || nodes[0].path != "/dev/video255" || nodes[0].mode != (sharedMode{1280, 720, "YUYV", 2560, 30}) {
+	if len(nodes) != 1 || nodes[0].path != "/dev/video255" || nodes[0].mode != (sharedMode{1280, 720, "YUYV", 2560, 30, "pixels", 0}) {
 		t.Fatalf("opened = %+v, want one /dev/video255 at 1280x720 YUYV 2560 30", nodes)
 	}
 	if n := h.logged("camera share: cv-a shares Brio 101 (/dev/video0) through /dev/video255 at 1280x720 YUYV, 30 fps"); n != 1 {
 		t.Errorf("shares line logged %d times, want 1; logs: %v", n, h.logs.All())
 	}
-	if n := h.logged("camera share: cv-a gets the real camera Logi H264 (/dev/video2): the camera produces H.264 itself; sharing it comes in a later release"); n != 1 {
-		t.Errorf("H.264 line logged %d times, want 1; logs: %v", n, h.logs.All())
+	if n := h.logged("camera share: cv-a gets the real camera Blank Cam (/dev/video2): the camera's formats could not be read"); n != 1 {
+		t.Errorf("the unshared camera's line logged %d times, want 1; logs: %v", n, h.logs.All())
 	}
 	if _, apps, ok := h.s.sharedModeOf("/dev/video0"); !ok || !reflect.DeepEqual(apps, []string{"cv-a"}) {
 		t.Errorf("sharedModeOf(/dev/video0) = %v, %v; want [cv-a]", apps, ok)
 	}
 	if _, _, ok := h.s.sharedModeOf("/dev/video2"); ok {
-		t.Error("the H.264 camera is shared")
+		t.Error("the camera without formats is shared")
 	}
 
 	state := h.stateFile()
@@ -603,7 +681,7 @@ func TestCreateCameraShares_OneNodePerSharedCameraLabelledWithItsName(t *testing
 func TestCreateCameraShares_NoFreeNodeGivesTheRealCamera(t *testing.T) {
 	h := newCSHarness(t, csBrio())
 	h.loop.auxErr = ipcam.ErrBandExhausted
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 
 	if n := h.logged("camera share: cv-a gets the real camera Brio 101 (/dev/video0): no free v4l2loopback node number (200-255 are in use)"); n != 1 {
 		t.Errorf("no-free-node line logged %d times, want 1; logs: %v", n, h.logs.All())
@@ -619,7 +697,7 @@ func TestCreateCameraShares_NoFreeNodeGivesTheRealCamera(t *testing.T) {
 func TestCreateCameraShares_NoModuleSaysSoOnce(t *testing.T) {
 	h := newCSHarness(t, csBrio(), csC920())
 	h.loop.availableErr = errors.New("no module")
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 
 	if n := h.logged("camera share: cv-a gets the real cameras: no compatible v4l2loopback module on this device"); n != 1 {
 		t.Errorf("no-module line logged %d times, want 1; logs: %v", n, h.logs.All())
@@ -632,7 +710,7 @@ func TestCreateCameraShares_NoModuleSaysSoOnce(t *testing.T) {
 func TestCreateCameraShares_NodeThatWillNotOpenIsRemoved(t *testing.T) {
 	h := newCSHarness(t, csBrio())
 	h.openErr["/dev/video255"] = errors.New("VIDIOC_S_FMT on /dev/video255: device or resource busy")
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	h.drainRemovals()
 
 	if got, want := h.eventLog(), []string{"open /dev/video255", "remove 255"}; !reflect.DeepEqual(got, want) {
@@ -674,7 +752,7 @@ func TestCreateCameraShares_StaysWithinItsBudget(t *testing.T) {
 		}
 
 		start := time.Now()
-		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 		if elapsed := time.Since(start); elapsed > 2200*time.Millisecond {
 			t.Errorf("CreateCameraShares took %s, want at most 2.2s", elapsed)
 		}
@@ -703,7 +781,7 @@ func TestCreateCameraShares_StaysWithinItsBudget(t *testing.T) {
 				time.Sleep(time.Until(start.Add(cameraShareCreateBudget + 50*time.Millisecond)))
 			}
 		}
-		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 		if elapsed := time.Since(start); elapsed > 2200*time.Millisecond {
 			t.Errorf("CreateCameraShares took %s, want at most 2.2s", elapsed)
 		}
@@ -732,7 +810,7 @@ func TestCreateCameraShares_StaysWithinItsBudget(t *testing.T) {
 
 func TestRemoveCameraShares_StopsPumpsRemovesNodesAndForgets(t *testing.T) {
 	h := newCSHarness(t, csBrio(), csC920())
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	recs := h.records("cv-a")
 	if len(recs) != 2 {
 		t.Fatalf("%d records, want 2", len(recs))
@@ -827,7 +905,7 @@ func TestCameraShares_RedeployCyclesLeakNothing(t *testing.T) {
 	t.Run("drained between redeploys", func(t *testing.T) {
 		h := newCSHarness(t, csBrio())
 		for i := 0; i < 60; i++ {
-			h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+			h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 			if n := len(h.records("cv-a")); n != 1 {
 				t.Fatalf("cycle %d: %d records, want 1", i, n)
 			}
@@ -845,7 +923,7 @@ func TestCameraShares_RedeployCyclesLeakNothing(t *testing.T) {
 	t.Run("back to back", func(t *testing.T) {
 		h := newCSHarness(t, csBrio())
 		for i := 0; i < 60; i++ {
-			h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+			h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 			if n := len(h.records("cv-a")); n != 1 {
 				t.Fatalf("cycle %d: %d records, want 1", i, n)
 			}
@@ -859,8 +937,11 @@ func TestCameraShares_RedeployCyclesLeakNothing(t *testing.T) {
 func TestSyncCameraShares_AdoptsNodesAfterAgentRestart(t *testing.T) {
 	h := newCSHarness(t, csBrio())
 	// A mode the policy would not pick today: adoption must reopen the node at
-	// the mode its writer locked in, never a recomputed one.
-	stored := sharedMode{Width: 640, Height: 480, Fourcc: "YUYV", BytesPerLine: 1280, FPS: 15}
+	// the mode its writer locked in, never a recomputed one. The check that
+	// follows adoption makes such a node again at today's mode, so its camera
+	// listing is held until what adoption itself did has been looked at.
+	defer h.holdCameraListings()()
+	stored := sharedMode{Width: 640, Height: 480, Fourcc: "YUYV", BytesPerLine: 1280, FPS: 15, Format: appconfig.CameraFormatPixels}
 	h.writeState(`{"version":1,"containers":{"cv-a":{"app":"sh.wendy.cv-a","shares":[` +
 		csStateRecord(csBrio(), "/dev/video0", stored, 254) + `]}}}`)
 	h.loop.addLiveAux(254, "Brio 101")
@@ -876,9 +957,9 @@ func TestSyncCameraShares_AdoptsNodesAfterAgentRestart(t *testing.T) {
 	if len(nodes) != 1 || nodes[0].path != "/dev/video254" || nodes[0].mode != stored {
 		t.Fatalf("opened %+v, want /dev/video254 at the stored mode %v", nodes, stored)
 	}
-	if len(h.loop.shareCalls()) != 0 || h.loop.auxCreatedCount() != 0 || len(h.loop.removedAux()) != 0 || len(h.loop.allocations()) != 0 {
-		t.Errorf("adoption made or removed nodes: share %v, aux %d, removed %v, allocated %v",
-			h.loop.shareCalls(), h.loop.auxCreatedCount(), h.loop.removedAux(), h.loop.allocations())
+	if len(h.loop.shareCalls()) != 0 || len(h.loop.removedAux()) != 0 || len(h.loop.allocations()) != 0 {
+		t.Errorf("adoption made or removed nodes: share %v, removed %v, allocated %v",
+			h.loop.shareCalls(), h.loop.removedAux(), h.loop.allocations())
 	}
 	// Idle adoption publishes no placeholder frame. A second count is a
 	// barrier: the pump finished handling the first before accepting it.
@@ -903,7 +984,7 @@ func TestSyncCameraShares_LeavesANodeLostInARebootForTheStart(t *testing.T) {
 		csStateRecord(csBrio(), "/dev/video0", testSharedMode, 254) + `]}}}`)
 	h.s.loadCameraShares()
 
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a"}})
+	h.adopt([]CameraShareContainer{{ID: "cv-a"}})
 
 	if len(h.openedNodes()) != 0 || len(h.loop.shareCalls()) != 0 || len(h.loop.removedAux()) != 0 {
 		t.Errorf("sync acted on a node that is gone: opened %v, made %v, removed %v",
@@ -929,7 +1010,7 @@ func TestSyncCameraShares_DropsContainersDeletedWhileAgentWasDown(t *testing.T) 
 		t.Fatalf("before the sync, 1920x1080 on /dev/video0 = %v, want the shared-mode refusal", err)
 	}
 
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a", Running: true, PID: 7}})
+	h.adopt([]CameraShareContainer{{ID: "cv-a", Running: true, PID: 7}})
 	h.drainRemovals()
 
 	if got := h.loop.removedAux(); !reflect.DeepEqual(got, []int{254}) {
@@ -953,9 +1034,9 @@ func TestSyncCameraShares_DropsContainersDeletedWhileAgentWasDown(t *testing.T) 
 
 func TestSyncCameraShares_KeepsSharesCreatedAfterItsListing(t *testing.T) {
 	h := newCSHarness(t, csBrio())
-	h.s.CreateCameraShares(context.Background(), "cv-new", "sh.wendy.cv-new")
+	h.s.CreateCameraShares(context.Background(), "cv-new", "sh.wendy.cv-new", nil)
 	// A sync whose container listing was taken just before cv-new existed.
-	h.s.SyncCameraShares(context.Background(), nil)
+	h.adopt(nil)
 	if n := len(h.records("cv-new")); n != 1 || len(h.loop.removedAux()) != 0 {
 		t.Errorf("sync dropped a container created after its listing: %d records, removed %v", n, h.loop.removedAux())
 	}
@@ -963,7 +1044,7 @@ func TestSyncCameraShares_KeepsSharesCreatedAfterItsListing(t *testing.T) {
 
 func TestShutdown_StopsSharePumpsAndKeepsNodesForTheNextAgent(t *testing.T) {
 	h := newCSHarness(t, csBrio())
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	recs := h.records("cv-a")
 	if len(recs) != 1 {
 		t.Fatalf("%d records, want 1", len(recs))
@@ -1000,8 +1081,8 @@ func TestShutdown_StopsSharePumpsAndKeepsNodesForTheNextAgent(t *testing.T) {
 
 func TestCameraShareState_SurvivesReload(t *testing.T) {
 	h := newCSHarness(t, csBrio(), csC920())
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
-	h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
+	h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b", nil)
 
 	type rec struct {
 		App, Name, Path string
@@ -1077,8 +1158,7 @@ func TestListCameras_NeverProbesShareNodes(t *testing.T) {
 	if len(devices) != 1 || devices[0].GetPath() != "/dev/video0" {
 		t.Errorf("listCameras = %v, want /dev/video0 only", devices)
 	}
-	h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b")
-	h.s.ensureTwoPlaneForLocalCameras(context.Background())
+	h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b", nil)
 
 	h.mu.Lock()
 	probed := append([]string(nil), h.probed...)
@@ -1110,7 +1190,7 @@ func TestResolveShareCamera_NeverPicksAShareNodeOrAnAmbiguousCamera(t *testing.T
 
 	t.Run("a moved camera is followed and its path recorded", func(t *testing.T) {
 		h := newCSHarness(t, brio)
-		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 		h.mu.Lock()
 		delete(h.cams, "video0")
 		h.cams["video2"] = moved
@@ -1143,7 +1223,7 @@ func TestResolveShareCamera_NeverPicksAShareNodeOrAnAmbiguousCamera(t *testing.T
 
 	t.Run("a share node is never the camera", func(t *testing.T) {
 		h := newCSHarness(t, brio)
-		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 		h.mu.Lock()
 		delete(h.cams, "video0")
 		// As if the loopback node had a device link: same name and index.
@@ -1169,7 +1249,7 @@ func TestRemoveShareNode_WaitsForUdevAndOneSecond(t *testing.T) {
 			h := newCSHarness(t, csBrio())
 			t0 := h.clock.Now()
 			h.setUdev(func(int) bool { return !h.clock.Now().Before(t0.Add(tc.udevAt)) })
-			h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+			h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 			h.s.RemoveCameraShares("cv-a")
 			h.drainRemovals()
 			at, ok := h.removalTime(255)
@@ -1188,7 +1268,7 @@ func TestRemoveShareNode_ProceedsAfterTheBound(t *testing.T) {
 		h := newCSHarness(t, csBrio())
 		t0 := h.clock.Now()
 		h.setUdev(func(int) bool { return false })
-		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 		h.s.RemoveCameraShares("cv-a")
 		h.drainRemovals()
 		at, ok := h.removalTime(255)
@@ -1210,7 +1290,7 @@ func TestRemoveShareNode_ProceedsAfterTheBound(t *testing.T) {
 		h.loop.addLiveAux(254, "Brio 101")
 		h.s.loadCameraShares()
 		t0 := h.clock.Now()
-		h.s.SyncCameraShares(context.Background(), nil)
+		h.adopt(nil)
 		h.drainRemovals()
 		if at, ok := h.removalTime(254); !ok || !at.Equal(t0) {
 			t.Errorf("removed at %v (%v), want at once, with no wait for its age", at.Sub(t0), ok)
@@ -1220,7 +1300,7 @@ func TestRemoveShareNode_ProceedsAfterTheBound(t *testing.T) {
 
 func TestRemoveShareNode_HeldNodeIsLeftAndRetriedOnTheNextSync(t *testing.T) {
 	h := newCSHarness(t, csBrio())
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	h.setHeld("/dev/video255", deviceHolder{PID: 4321, Comm: "wireplumber"})
 	h.s.RemoveCameraShares("cv-a")
 	h.drainRemovals()
@@ -1244,13 +1324,13 @@ func TestRemoveShareNode_HeldNodeIsLeftAndRetriedOnTheNextSync(t *testing.T) {
 	}
 
 	// Its number is not reused while it waits.
-	h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b")
+	h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b", nil)
 	if recs := h.records("cv-b"); len(recs) != 1 || recs[0].node != 254 {
 		t.Errorf("cv-b's records = %+v, want node 254", recs)
 	}
 
 	// Still held at the next sync: still there, and said once.
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-b", Running: true}})
+	h.adopt([]CameraShareContainer{{ID: "cv-b", Running: true}})
 	h.drainRemovals()
 	if got := h.loop.removedAux(); len(got) != 0 || h.logged(line) != 1 {
 		t.Errorf("after a sync while held: removed %v, held line %d times", got, h.logged(line))
@@ -1258,7 +1338,7 @@ func TestRemoveShareNode_HeldNodeIsLeftAndRetriedOnTheNextSync(t *testing.T) {
 
 	// The holder lets go; the next sync removes it.
 	h.setHeld("/dev/video255")
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-b", Running: true}})
+	h.adopt([]CameraShareContainer{{ID: "cv-b", Running: true}})
 	h.drainRemovals()
 	if got := h.loop.removedAux(); !reflect.DeepEqual(got, []int{255}) {
 		t.Errorf("removed %v, want [255]", got)
@@ -1276,13 +1356,13 @@ func TestRemoveShareNode_HeldNodeIsLeftAndRetriedOnTheNextSync(t *testing.T) {
 
 func TestRemoveShareNode_ARemovalTheDriverRefusesIsRetried(t *testing.T) {
 	h := newCSHarness(t, csBrio())
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	h.loop.mu.Lock()
 	h.loop.refuseRemove = true // opened after the holder check
 	h.loop.mu.Unlock()
 	h.s.RemoveCameraShares("cv-a")
 	h.drainRemovals()
-	h.s.SyncCameraShares(context.Background(), nil) // refused again: said once
+	h.adopt(nil) // refused again: said once
 	h.drainRemovals()
 	if n := h.logged("camera share: left /dev/video255 in place: removing it did not take; it is removed later"); n != 1 {
 		t.Errorf("refusal line logged %d times, want 1; logs: %v", n, h.logs.All())
@@ -1294,7 +1374,7 @@ func TestRemoveShareNode_ARemovalTheDriverRefusesIsRetried(t *testing.T) {
 	h.loop.mu.Lock()
 	h.loop.refuseRemove = false
 	h.loop.mu.Unlock()
-	h.s.SyncCameraShares(context.Background(), nil)
+	h.adopt(nil)
 	h.drainRemovals()
 	if got := h.loop.liveAux(); len(got) != 0 || len(h.pendingRemovals()) != 0 {
 		t.Errorf("live %v, pending %v; want the node gone", got, h.pendingRemovals())
@@ -1311,7 +1391,7 @@ func TestRemoveShareNode_NeverRemovedTwice(t *testing.T) {
 	h.s.loadCameraShares()
 	h.setHeld("/dev/video254", deviceHolder{PID: 99, Comm: "v4l_id"})
 
-	h.s.SyncCameraShares(context.Background(), nil)
+	h.adopt(nil)
 	h.drainRemovals()
 	h.setHeld("/dev/video254")
 	var wg sync.WaitGroup
@@ -1319,7 +1399,7 @@ func TestRemoveShareNode_NeverRemovedTwice(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			h.s.SyncCameraShares(context.Background(), nil)
+			h.adopt(nil)
 			h.s.RemoveCameraShares("cv-gone")
 		}()
 	}
@@ -1332,7 +1412,7 @@ func TestRemoveShareNode_NeverRemovedTwice(t *testing.T) {
 
 func TestShutdown_DoesNotHangOnARemovalWaitingToSettle(t *testing.T) {
 	h := newCSHarness(t, csBrio())
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	h.setUdev(func(int) bool { return false })
 	h.clock.setFrozen(true) // the settle wait never ends on its own
 
@@ -1447,14 +1527,14 @@ func TestCreateCameraShares_NeverTakesANumberAnotherShareHolds(t *testing.T) {
 		csStateRecord(csBrio(), "/dev/video0", testSharedMode, 255) + `]}}}`)
 	h.s.loadCameraShares()
 
-	h.s.CreateCameraShares(context.Background(), "cv-w", "sh.wendy.cv-w")
+	h.s.CreateCameraShares(context.Background(), "cv-w", "sh.wendy.cv-w", nil)
 	recs := h.records("cv-w")
 	if len(recs) != 1 || recs[0].node == 255 {
 		t.Fatalf("cv-w's records = %+v; it must not get 255, which cv-x holds", recs)
 	}
 	w := recs[0].node
 
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-x"}, {ID: "cv-w", Running: true}})
+	h.adopt([]CameraShareContainer{{ID: "cv-x"}, {ID: "cv-w", Running: true}})
 	if n := h.opensOf("/dev/video255"); n > 1 {
 		t.Errorf("/dev/video255 opened %d times", n)
 	}
@@ -1484,8 +1564,8 @@ func TestSyncCameraShares_TwoRecordsOnOneNumberNeverShareANode(t *testing.T) {
 	h.s.loadCameraShares()
 
 	listed := []CameraShareContainer{{ID: "cv-w", Running: true}, {ID: "cv-x", Running: true}}
-	h.s.SyncCameraShares(context.Background(), listed)
-	h.s.SyncCameraShares(context.Background(), listed)
+	h.adopt(listed)
+	h.adopt(listed)
 	if n := h.opensOf("/dev/video255"); n != 1 {
 		t.Errorf("/dev/video255 opened %d times, want once", n)
 	}
@@ -1510,7 +1590,7 @@ func TestResolveShareCamera_ASameModelCameraSeenBesideItIsNeverFollowed(t *testi
 
 	t.Run("plugged in after create, then the shared one unplugged", func(t *testing.T) {
 		h := newCSHarness(t, brio)
-		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 		r := h.records("cv-a")[0]
 		h.mu.Lock()
 		h.cams["video2"] = other
@@ -1539,7 +1619,7 @@ func TestResolveShareCamera_ASameModelCameraSeenBesideItIsNeverFollowed(t *testi
 
 	t.Run("present at create", func(t *testing.T) {
 		h := newCSHarness(t, brio, other)
-		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 		for _, r := range h.records("cv-a") {
 			want := other.id.Device
 			if r.camera == other.id {
@@ -1553,7 +1633,7 @@ func TestResolveShareCamera_ASameModelCameraSeenBesideItIsNeverFollowed(t *testi
 
 	t.Run("a camera only ever seen alone is followed to a new port", func(t *testing.T) {
 		h := newCSHarness(t, brio)
-		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 		r := h.records("cv-a")[0]
 		if _, ok := h.s.currentSharePath(r); !ok {
 			t.Fatal("the camera does not resolve while present")
@@ -1571,14 +1651,14 @@ func TestResolveShareCamera_ASameModelCameraSeenBesideItIsNeverFollowed(t *testi
 // Fix round 1, M1: once Shutdown begins, nothing is stored or adopted.
 func TestShutdown_NothingIsStoredOrAdoptedAfterIt(t *testing.T) {
 	h := newCSHarness(t, csBrio())
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	h.s.Shutdown()
 
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a", Running: true}})
+	h.adopt([]CameraShareContainer{{ID: "cv-a", Running: true}})
 	if n := h.opensOf("/dev/video255"); n != 1 {
 		t.Errorf("a sync after Shutdown opened the node again (%d opens)", n)
 	}
-	h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b")
+	h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b", nil)
 	if n := h.logged("camera share: cv-b gets the real cameras: the video service is shutting down"); n != 1 {
 		t.Errorf("Create after Shutdown: line logged %d times; logs: %v", n, h.logs.All())
 	}
@@ -1602,7 +1682,7 @@ func TestRemoveCameraShares_DuringItsCreateLeavesNoShare(t *testing.T) {
 	created := make(chan struct{})
 	go func() {
 		defer close(created)
-		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	}()
 	<-entered
 	h.s.RemoveCameraShares("cv-a") // nothing stored yet: it returns at once
@@ -1641,7 +1721,7 @@ func TestCreateCameraShares_ADecisionAtTheDeadlineMakesNothing(t *testing.T) {
 		cancel() // the setup ends as the decision is made
 		return prev(path, pixfmt, w, ht)
 	}
-	h.s.CreateCameraShares(ctx, "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(ctx, "cv-a", "sh.wendy.cv-a", nil)
 	if n := len(h.loop.shareCalls()); n != 0 {
 		t.Errorf("%d nodes made after the setup ended", n)
 	}
@@ -1653,13 +1733,13 @@ func TestCreateCameraShares_ADecisionAtTheDeadlineMakesNothing(t *testing.T) {
 // Fix round 1, M3: a camera the policy refuses is logged with the policy's
 // reason, even when its identity cannot be read.
 func TestCreateCameraShares_PolicyReasonComesBeforeTheIdentity(t *testing.T) {
-	h := newCSHarness(t, csBrio(), csH264Cam())
+	h := newCSHarness(t, csBrio(), csFormatlessCam())
 	h.s.cameraIdentity = func(string) (camera.Identity, error) { return camera.Identity{}, errors.New("no device link") }
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
-	if n := h.logged("camera share: cv-a gets the real camera Logi H264 (/dev/video2): the camera produces H.264 itself; sharing it comes in a later release"); n != 1 {
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
+	if n := h.logged("camera share: cv-a gets the real camera Blank Cam (/dev/video2): the camera's formats could not be read"); n != 1 {
 		t.Errorf("policy line logged %d times; logs: %v", n, h.logs.All())
 	}
-	if n := h.logged("Logi H264 (/dev/video2): its sysfs identity could not be read"); n != 0 {
+	if n := h.logged("Blank Cam (/dev/video2): its sysfs identity could not be read"); n != 0 {
 		t.Errorf("the refused camera got an identity warning; logs: %v", h.logs.All())
 	}
 	if n := h.logged("camera share: cv-a gets the real camera Brio 101 (/dev/video0): its sysfs identity could not be read: no device link"); n != 1 {
@@ -1673,7 +1753,7 @@ func TestCreateCameraShares_NeverTakesANumberARemovalHolds(t *testing.T) {
 	h := newCSHarness(t, csBrio())
 	h.writeState(`{"version":1,"containers":{},"removing":[{"node":255,"name":"Brio 101"}]}`)
 	h.s.loadCameraShares()
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	if recs := h.records("cv-a"); len(recs) != 1 || recs[0].node != 254 {
 		t.Errorf("cv-a's records = %+v, want node 254: 255 is queued for removal", recs)
 	}
@@ -1684,7 +1764,7 @@ func TestCreateCameraShares_NeverTakesANumberARemovalHolds(t *testing.T) {
 func TestRemoveShareNode_AStaleEntryNeverRemovesANewNode(t *testing.T) {
 	setup := func(t *testing.T) *csHarness {
 		h := newCSHarness(t, csBrio())
-		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 		h.setHeld("/dev/video255", deviceHolder{PID: 7, Comm: "app"})
 		h.s.RemoveCameraShares("cv-a")
 		h.drainRemovals()
@@ -1698,11 +1778,11 @@ func TestRemoveShareNode_AStaleEntryNeverRemovesANewNode(t *testing.T) {
 
 	t.Run("a share made meanwhile takes another number", func(t *testing.T) {
 		h := setup(t)
-		h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b")
+		h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b", nil)
 		if recs := h.records("cv-b"); len(recs) != 1 || recs[0].node != 254 {
 			t.Fatalf("cv-b's records = %+v, want node 254", recs)
 		}
-		h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-b", Running: true}})
+		h.adopt([]CameraShareContainer{{ID: "cv-b", Running: true}})
 		h.drainRemovals()
 		if got := h.loop.removedAux(); len(got) != 0 {
 			t.Errorf("RemoveAuxNode called on %v", got)
@@ -1714,8 +1794,8 @@ func TestRemoveShareNode_AStaleEntryNeverRemovesANewNode(t *testing.T) {
 
 	t.Run("another kind of node took the number", func(t *testing.T) {
 		h := setup(t)
-		h.loop.addLiveAux(255, "Wendy sensor 0") // as the two-plane path could
-		h.s.SyncCameraShares(context.Background(), nil)
+		h.loop.addLiveAux(255, "Wendy IP camera 255") // as a network camera could
+		h.adopt(nil)
 		h.drainRemovals()
 		if got := h.loop.removedAux(); len(got) != 0 {
 			t.Errorf("RemoveAuxNode called on %v", got)
@@ -1738,7 +1818,7 @@ func TestSyncCameraShares_ARecordWinsOverARemovalOfItsNumber(t *testing.T) {
 	h.loop.addLiveAux(255, "Brio 101")
 	h.s.loadCameraShares()
 
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a", Running: true}})
+	h.adopt([]CameraShareContainer{{ID: "cv-a", Running: true}})
 	h.drainRemovals()
 	if got := h.loop.removedAux(); len(got) != 0 {
 		t.Errorf("the record's node was removed: %v", got)
@@ -1757,11 +1837,11 @@ func TestSyncCameraShares_ARecordWinsOverARemovalOfItsNumber(t *testing.T) {
 // Fix round 1, 8b review: when who holds a node cannot be told, it is kept.
 func TestRemoveShareNode_AHolderScanThatFailsKeepsTheNode(t *testing.T) {
 	h := newCSHarness(t, csBrio())
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	h.setHolderErr(errors.New("open /proc: permission denied"))
 	h.s.RemoveCameraShares("cv-a")
 	h.drainRemovals()
-	h.s.SyncCameraShares(context.Background(), nil)
+	h.adopt(nil)
 	h.drainRemovals()
 	line := "camera share: left /dev/video255 in place: what has it open could not be read (open /proc: permission denied); it is removed later"
 	if n := h.logged(line); n != 1 {
@@ -1771,7 +1851,7 @@ func TestRemoveShareNode_AHolderScanThatFailsKeepsTheNode(t *testing.T) {
 		t.Errorf("removed %v, pending %v; want nothing removed and 255 kept", got, h.pendingRemovals())
 	}
 	h.setHolderErr(nil)
-	h.s.SyncCameraShares(context.Background(), nil)
+	h.adopt(nil)
 	h.drainRemovals()
 	if got := h.loop.removedAux(); !reflect.DeepEqual(got, []int{255}) {
 		t.Errorf("removed %v once the scan works, want [255]", got)
@@ -1782,13 +1862,13 @@ func TestRemoveShareNode_AHolderScanThatFailsKeepsTheNode(t *testing.T) {
 // often it is retried.
 func TestRemoveShareNode_RepeatedNotesAreLoggedOnce(t *testing.T) {
 	h := newCSHarness(t, csBrio())
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	h.setUdev(func(int) bool { return false })
 	h.setHeld("/dev/video255", deviceHolder{PID: 7, Comm: "app"})
 	h.s.RemoveCameraShares("cv-a")
 	for i := 0; i < 3; i++ {
 		h.drainRemovals()
-		h.s.SyncCameraShares(context.Background(), nil)
+		h.adopt(nil)
 	}
 	h.drainRemovals()
 	for _, line := range []string{
@@ -1807,7 +1887,7 @@ func TestShutdown_IsBoundedWhenARemovalIsStuck(t *testing.T) {
 	prevWait := shareRemovalShutdownWait
 	shareRemovalShutdownWait = 100 * time.Millisecond
 	t.Cleanup(func() { shareRemovalShutdownWait = prevWait })
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 
 	scanning, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -2166,7 +2246,7 @@ func csC922() csCamera {
 
 func TestCoverCameraShares_CoversEachSharedCameraAtItsCurrentPath(t *testing.T) {
 	h := newCSHarness(t, csBrio(), csC922())
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 
 	if errs := h.s.CoverCameraShares(context.Background(), "cv-a", 4242); len(errs) != 0 {
 		t.Fatalf("CoverCameraShares errors: %v", errs)
@@ -2218,7 +2298,7 @@ func TestCoverCameraShares_RetainedNodeRequiresVerifiedFreshStart(t *testing.T) 
 			h.openErr["/dev/video254"] = tc.controlErr
 			h.mu.Unlock()
 			if tc.adopt {
-				h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a", Running: true, PID: 4242}})
+				h.adopt([]CameraShareContainer{{ID: "cv-a", Running: true, PID: 4242}})
 				if events := h.eventLog(); !slices.Contains(events, "open /dev/video254") || h.opensOf("/dev/video254") != 0 {
 					t.Fatal("expected failed writer adoption without an opened writer")
 				}
@@ -2243,7 +2323,7 @@ func TestCoverCameraShares_RetainedNodeRequiresVerifiedFreshStart(t *testing.T) 
 					t.Errorf("unverified retained node covered the real camera: %+v", got)
 				}
 			}
-			if len(h.loop.shareCalls()) != 0 || h.loop.auxCreatedCount() != 0 || len(h.loop.removedAux()) != 0 || len(h.loop.allocations()) != 0 {
+			if len(h.loop.shareCalls()) != 0 || len(h.loop.removedAux()) != 0 || len(h.loop.allocations()) != 0 {
 				t.Error("checking a retained node created, removed, or allocated nodes")
 			}
 		})
@@ -2253,7 +2333,7 @@ func TestCoverCameraShares_RetainedNodeRequiresVerifiedFreshStart(t *testing.T) 
 func TestCoverCameraShares_StaysWithinTheStartBudget(t *testing.T) {
 	t.Run("a cover that blocks", func(t *testing.T) {
 		h := newCSHarness(t, csBrio())
-		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 		release := make(chan struct{})
 		t.Cleanup(func() { close(release) })
 		h.setCoverHook(func(string, string) {
@@ -2315,7 +2395,7 @@ func TestCoverCameraShares_StaysWithinTheStartBudget(t *testing.T) {
 func TestCoverCameraShares_FailureLeavesTheRealCameraAndSaysWhy(t *testing.T) {
 	t.Run("the cover fails", func(t *testing.T) {
 		h := newCSHarness(t, csBrio())
-		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 		h.setCoverErr("/dev/video0", fmt.Errorf("move_mount(-> /dev/video0): %w", unix.EINVAL))
 
 		errs := h.s.CoverCameraShares(context.Background(), "cv-a", 4242)
@@ -2332,7 +2412,7 @@ func TestCoverCameraShares_FailureLeavesTheRealCameraAndSaysWhy(t *testing.T) {
 
 	t.Run("the namespace cannot be opened", func(t *testing.T) {
 		h := newCSHarness(t, csBrio())
-		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 		h.mu.Lock()
 		h.nsOpenErr = fmt.Errorf("open /proc/4242/ns/mnt: %w", syscall.ENOENT)
 		h.mu.Unlock()
@@ -2362,7 +2442,7 @@ func TestCoverCameraShares_FailureLeavesTheRealCameraAndSaysWhy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newCSHarness(t, csBrio())
-			h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+			h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 			h.mu.Lock()
 			h.hostNSErr = tc.hostErr
 			h.mu.Unlock()
@@ -2381,7 +2461,7 @@ func TestCoverCameraShares_FailureLeavesTheRealCameraAndSaysWhy(t *testing.T) {
 }
 
 func TestCoverCameraShares_RecreatesNodesLostInAReboot(t *testing.T) {
-	stored := sharedMode{Width: 640, Height: 480, Fourcc: "YUYV", BytesPerLine: 1280, FPS: 15}
+	stored := sharedMode{Width: 640, Height: 480, Fourcc: "YUYV", BytesPerLine: 1280, FPS: 15, Format: appconfig.CameraFormatPixels}
 	rebooted := func(t *testing.T, containers, top string) *csHarness {
 		h := newCSHarness(t, csBrio())
 		h.writeState(`{"version":1,"containers":{"cv-a":{"app":"sh.wendy.cv-a","shares":[` +
@@ -2398,9 +2478,6 @@ func TestCoverCameraShares_RecreatesNodesLostInAReboot(t *testing.T) {
 		}
 		if got, want := h.loop.shareCalls(), []auxCall{{254, "Brio 101"}}; !reflect.DeepEqual(got, want) {
 			t.Errorf("EnsureShareNode calls = %+v, want %+v", got, want)
-		}
-		if n := h.loop.auxCreatedCount(); n != 0 {
-			t.Errorf("EnsureAuxNode called %d times; share nodes come from EnsureShareNode", n)
 		}
 		nodes := h.openedNodes()
 		if len(nodes) != 1 || nodes[0].path != "/dev/video254" || nodes[0].mode != stored {
@@ -2433,7 +2510,7 @@ func TestCoverCameraShares_RecreatesNodesLostInAReboot(t *testing.T) {
 
 	t.Run("a node of another kind has its number", func(t *testing.T) {
 		h := rebooted(t, "", "")
-		h.loop.addLiveAux(254, "Wendy sensor 0") // as the two-plane path could
+		h.loop.addLiveAux(254, "Wendy IP camera 254") // as a network camera could
 		if errs := h.s.CoverCameraShares(context.Background(), "cv-a", 11); len(errs) != 0 {
 			t.Fatalf("errors: %v", errs)
 		}
@@ -2450,7 +2527,7 @@ func TestCoverCameraShares_RecreatesNodesLostInAReboot(t *testing.T) {
 		if node := h.stateShares("cv-a")[0]["node"]; node != float64(255) {
 			t.Errorf("state file node = %v, want 255", node)
 		}
-		if label, _ := h.loop.auxLabel(254); label != "Wendy sensor 0" || len(h.loop.removedAux()) != 0 || h.opensOf("/dev/video254") != 0 {
+		if label, _ := h.loop.auxLabel(254); label != "Wendy IP camera 254" || len(h.loop.removedAux()) != 0 || h.opensOf("/dev/video254") != 0 {
 			t.Errorf("the other node was touched: label %q, removed %v, opened %d times", label, h.loop.removedAux(), h.opensOf("/dev/video254"))
 		}
 		if n := h.logged("camera share: made /dev/video255 again for cv-a's share of Brio 101 (its number 254 is taken)"); n != 1 {
@@ -2554,7 +2631,7 @@ func TestCoverCameraShares_RecreationMeetsARemovalOrASync(t *testing.T) {
 		go func() { returned <- h.s.CoverCameraShares(context.Background(), "cv-a", 11) }()
 		<-entered
 		// The node is there now, a share node of the camera, without a writer.
-		h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a", Running: true, PID: 11}})
+		h.adopt([]CameraShareContainer{{ID: "cv-a", Running: true, PID: 11}})
 		close(release)
 		if errs := <-returned; len(errs) != 0 {
 			t.Fatalf("errors = %v", errs)
@@ -2570,7 +2647,7 @@ func TestCoverCameraShares_RecreationMeetsARemovalOrASync(t *testing.T) {
 
 func TestCoverCameraShares_AbsentCameraIsCoveredWhenPluggedIn(t *testing.T) {
 	h := newCSHarness(t, csBrio())
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	h.takeOut("video0")
 	h.watch()
 
@@ -2598,7 +2675,7 @@ func TestCoverCameraShares_AbsentCameraIsCoveredWhenPluggedIn(t *testing.T) {
 func TestRecover_CoversEveryRunningSharingContainer(t *testing.T) {
 	h := newCSHarness(t, csBrio())
 	for i, id := range []string{"cv-a", "cv-b", "cv-c"} {
-		h.s.CreateCameraShares(context.Background(), id, "sh.wendy."+id)
+		h.s.CreateCameraShares(context.Background(), id, "sh.wendy."+id, nil)
 		if errs := h.s.CoverCameraShares(context.Background(), id, uint32(11+i)); len(errs) != 0 {
 			t.Fatalf("%s: %v", id, errs)
 		}
@@ -2632,7 +2709,7 @@ func TestRecover_SameModelCamerasStayApart(t *testing.T) {
 	p1 := csBrio()
 	p2 := csCamera{"video2", "Brio 101", p1.formats, camera.Identity{Device: csPort("1-2.2"), Index: "0", Name: "Brio 101"}}
 	h := newCSHarness(t, p1, p2)
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	if errs := h.s.CoverCameraShares(context.Background(), "cv-a", 11); len(errs) != 0 {
 		t.Fatalf("errors: %v", errs)
 	}
@@ -2662,7 +2739,7 @@ func TestRecover_CameraMovedToAnotherPortIsFollowed(t *testing.T) {
 	moved := csCamera{"video2", "Brio 101", brio.formats, camera.Identity{Device: csPort("1-3"), Index: "0", Name: "Brio 101"}}
 	h := newCSHarness(t, brio)
 	for i, id := range []string{"cv-a", "cv-b"} {
-		h.s.CreateCameraShares(context.Background(), id, "sh.wendy."+id)
+		h.s.CreateCameraShares(context.Background(), id, "sh.wendy."+id, nil)
 		if errs := h.s.CoverCameraShares(context.Background(), id, uint32(11+i)); len(errs) != 0 {
 			t.Fatalf("%s: %v", id, errs)
 		}
@@ -2702,8 +2779,8 @@ func TestRecover_LearnsASameModelCameraPluggedInBesideAnyShare(t *testing.T) {
 	brio := csBrio()
 	twin := csCamera{"video2", "Brio 101", brio.formats, camera.Identity{Device: csPort("1-3"), Index: "0", Name: "Brio 101"}}
 	h := newCSHarness(t, brio)
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a") // never started
-	h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil) // never started
+	h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b", nil)
 	if errs := h.s.CoverCameraShares(context.Background(), "cv-b", 12); len(errs) != 0 {
 		t.Fatalf("errors: %v", errs)
 	}
@@ -2733,7 +2810,7 @@ func TestRecover_LearnsASameModelCameraPluggedInBesideAnyShare(t *testing.T) {
 
 func TestRecover_IgnoresShareNodesAndUnknownNodes(t *testing.T) {
 	h := newCSHarness(t, csBrio())
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	if errs := h.s.CoverCameraShares(context.Background(), "cv-a", 11); len(errs) != 0 {
 		t.Fatalf("errors: %v", errs)
 	}
@@ -2759,7 +2836,7 @@ func TestRecover_NamesAnAppThatTookTheRealCamera(t *testing.T) {
 	h := newCSHarness(t, csBrio())
 	installFakeProducers(h.s)
 	for i, id := range []string{"cv-a", "cv-b"} {
-		h.s.CreateCameraShares(context.Background(), id, "sh.wendy."+id)
+		h.s.CreateCameraShares(context.Background(), id, "sh.wendy."+id, nil)
 		if errs := h.s.CoverCameraShares(context.Background(), id, uint32(11+i)); len(errs) != 0 {
 			t.Fatalf("%s: %v", id, errs)
 		}
@@ -2819,7 +2896,7 @@ func TestSyncCameraShares_RecoversAReplugMissedWhileTheAgentWasDown(t *testing.T
 			h.setCovered(tc.covered)
 
 			listed := []CameraShareContainer{{ID: "cv-a", Running: true, PID: 4242}}
-			h.s.SyncCameraShares(context.Background(), listed)
+			h.adopt(listed)
 			if got := h.coverList(); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("covers = %+v, want %+v", got, tc.want)
 			}
@@ -2828,7 +2905,7 @@ func TestSyncCameraShares_RecoversAReplugMissedWhileTheAgentWasDown(t *testing.T
 					t.Errorf("missed-replug line logged %d times; logs: %v", n, h.logs.All())
 				}
 			}
-			h.s.SyncCameraShares(context.Background(), listed)
+			h.adopt(listed)
 			if n := h.nsOpens(4242); n != 1 || !reflect.DeepEqual(h.coverList(), tc.want) {
 				t.Errorf("a second sync: %d namespaces opened, covers %+v", n, h.coverList())
 			}
@@ -2844,18 +2921,18 @@ func TestSyncCameraShares_RecoversAReplugMissedWhileTheAgentWasDown(t *testing.T
 
 func TestSyncCameraShares_ReleasesTheNamespaceOfAStoppedContainer(t *testing.T) {
 	h := newCSHarness(t, csBrio())
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	if errs := h.s.CoverCameraShares(context.Background(), "cv-a", 11); len(errs) != 0 {
 		t.Fatalf("errors: %v", errs)
 	}
 	stopped := []CameraShareContainer{{ID: "cv-a"}}
 	// A listing taken before this start says it is stopped: the namespace stays.
-	h.s.SyncCameraShares(context.Background(), stopped)
+	h.adopt(stopped)
 	if got := h.nsCloses(); len(got) != 0 {
 		t.Fatalf("a sync closed a namespace opened just now: %v", got)
 	}
 	h.ageNamespaces(cameraShareSyncGrace)
-	h.s.SyncCameraShares(context.Background(), stopped)
+	h.adopt(stopped)
 	if got := h.nsCloses(); !reflect.DeepEqual(got, []uint32{11}) {
 		t.Fatalf("closed = %v, want 11's", got)
 	}
@@ -2871,7 +2948,7 @@ func TestSyncCameraShares_ReleasesTheNamespaceOfAStoppedContainer(t *testing.T) 
 func TestReleaseCameraShares_EndsRecoversForTheContainer(t *testing.T) {
 	h := newCSHarness(t, csBrio())
 	for i, id := range []string{"cv-a", "cv-b"} {
-		h.s.CreateCameraShares(context.Background(), id, "sh.wendy."+id)
+		h.s.CreateCameraShares(context.Background(), id, "sh.wendy."+id, nil)
 		if errs := h.s.CoverCameraShares(context.Background(), id, uint32(11+i)); len(errs) != 0 {
 			t.Fatalf("%s: %v", id, errs)
 		}
@@ -2902,7 +2979,7 @@ func TestReleaseCameraShares_EndsRecoversForTheContainer(t *testing.T) {
 
 func TestCoverCameraShares_ClosesTheEarlierNamespaceOffTheStartPath(t *testing.T) {
 	h := newCSHarness(t, csBrio())
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	if errs := h.s.CoverCameraShares(context.Background(), "cv-a", 11); len(errs) != 0 {
 		t.Fatalf("errors: %v", errs)
 	}
@@ -2946,14 +3023,14 @@ func TestCoverCameraShares_ClosesTheEarlierNamespaceOffTheStartPath(t *testing.T
 	}
 }
 
-// csTakenNumber is a reboot after which two-plane took the number of cv-a's
-// share: node 254 is now "Wendy sensor 0", another device's stream.
+// csTakenNumber is a reboot after which a network camera took the number of
+// cv-a's share: node 254 is now "Wendy IP camera 254", another device's stream.
 func csTakenNumber(t *testing.T) *csHarness {
 	t.Helper()
 	h := newCSHarness(t, csBrio())
 	h.writeState(`{"version":1,"containers":{"cv-a":{"app":"sh.wendy.cv-a","shares":[` +
 		csStateRecord(csBrio(), "/dev/video0", testSharedMode, 254) + `]}}}`)
-	h.loop.addLiveAux(254, "Wendy sensor 0")
+	h.loop.addLiveAux(254, "Wendy IP camera 254")
 	h.s.loadCameraShares()
 	return h
 }
@@ -3027,7 +3104,7 @@ func TestRecover_NeverPutsANodeThatIsNotTheSharesOverTheCamera(t *testing.T) {
 func TestSyncCameraShares_NeverPutsANodeThatIsNotTheSharesOverTheCamera(t *testing.T) {
 	h := csTakenNumber(t)
 	h.setCovered(false)
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a", Running: true, PID: 4242}})
+	h.adopt([]CameraShareContainer{{ID: "cv-a", Running: true, PID: 4242}})
 	noCoverFrom(t, h, "/dev/video254")
 	if got := h.coverList(); len(got) != 0 {
 		t.Errorf("covers = %+v, want none", got)
@@ -3041,17 +3118,17 @@ func TestSyncCameraShares_NeverPutsANodeThatIsNotTheSharesOverTheCamera(t *testi
 // for one opened through its (older) listing's pid.
 func TestSyncCameraShares_KeepsANamespaceAStartHeldJustNow(t *testing.T) {
 	h := newCSHarness(t, csBrio())
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	if errs := h.s.CoverCameraShares(context.Background(), "cv-a", 11); len(errs) != 0 {
 		t.Fatalf("errors: %v", errs)
 	}
 	listed := []CameraShareContainer{{ID: "cv-a", Running: true, PID: 99}} // the task before, its pid since reused
-	h.s.SyncCameraShares(context.Background(), listed)
+	h.adopt(listed)
 	if n, closed := h.nsOpens(99), h.nsCloses(); n != 0 || len(closed) != 0 {
 		t.Fatalf("a sync opened %d namespaces through pid 99 and closed %v", n, closed)
 	}
 	h.ageNamespaces(cameraShareSyncGrace)
-	h.s.SyncCameraShares(context.Background(), listed)
+	h.adopt(listed)
 	if n := h.nsOpens(99); n != 1 {
 		t.Errorf("an old namespace held through another pid: %d opened through 99, want 1", n)
 	}
@@ -3067,13 +3144,13 @@ func TestRecover_AFollowedCameraLearnsTheCamerasBesideItsNewPort(t *testing.T) {
 	other := csCamera{"video2", "Brio 101", brio.formats, camera.Identity{Device: csPort("1-4"), Index: "0", Name: "Brio 101"}}
 	moved := csCamera{"video4", "Brio 101", brio.formats, camera.Identity{Device: csPort("1-3"), Index: "0", Name: "Brio 101"}}
 	h := newCSHarness(t, brio)
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	// cv-b shares another camera of the model, never seen beside cv-a's.
 	h.mu.Lock()
 	delete(h.cams, brio.base)
 	h.cams[other.base] = other
 	h.mu.Unlock()
-	h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b")
+	h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b", nil)
 	if a, b := h.view("cv-a"), h.view("cv-b"); len(a) != 1 || len(b) != 1 || len(a[0].siblings) != 0 {
 		t.Fatalf("records: cv-a %+v, cv-b %+v", a, b)
 	}
@@ -3093,7 +3170,7 @@ func TestRecover_AFollowedCameraLearnsTheCamerasBesideItsNewPort(t *testing.T) {
 // the watch starts, the cover it took is made again.
 func TestRecover_AReplugWhileTheWatchWasDownIsCoveredWhenItStarts(t *testing.T) {
 	h := newCSHarness(t, csBrio())
-	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a")
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	if errs := h.s.CoverCameraShares(context.Background(), "cv-a", 11); len(errs) != 0 {
 		t.Fatalf("errors: %v", errs)
 	}
@@ -3124,9 +3201,9 @@ func TestCoverCameraShares_ARemakeChecksAgainAfterWaitingForTheNodeLock(t *testi
 
 	t.Run("the start's budget ran out", func(t *testing.T) {
 		h := rebooted(t)
-		h.s.twoPlaneStartMu.Lock()
+		h.s.shares.nodeMu.Lock()
 		errs := h.s.CoverCameraShares(context.Background(), "cv-a", 11)
-		h.s.twoPlaneStartMu.Unlock()
+		h.s.shares.nodeMu.Unlock()
 		if len(errs) != 1 || !errors.Is(errs[0], devcover.ErrTimeout) {
 			t.Fatalf("errors = %v, want the timeout", errs)
 		}
@@ -3145,15 +3222,15 @@ func TestCoverCameraShares_ARemakeChecksAgainAfterWaitingForTheNodeLock(t *testi
 
 	t.Run("the share was removed", func(t *testing.T) {
 		h := rebooted(t)
-		h.s.twoPlaneStartMu.Lock()
+		h.s.shares.nodeMu.Lock()
 		returned := make(chan []error, 1)
 		go func() { returned <- h.s.CoverCameraShares(context.Background(), "cv-a", 11) }()
 		if !csWaitFor(time.Second, func() bool { v := h.view("cv-a"); return len(v) == 1 && v[0].opening }) {
-			h.s.twoPlaneStartMu.Unlock()
+			h.s.shares.nodeMu.Unlock()
 			t.Fatal("the start never reached the node lock")
 		}
 		h.s.RemoveCameraShares("cv-a")
-		h.s.twoPlaneStartMu.Unlock()
+		h.s.shares.nodeMu.Unlock()
 		<-returned
 		h.drainCovers()
 		h.drainRemovals()

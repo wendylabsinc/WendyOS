@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
+	"github.com/wendylabsinc/wendy/go/internal/agent/ros2sensor"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"golang.org/x/sys/unix"
 )
@@ -211,7 +212,12 @@ func (a *ros2DataAdapter) enumerate(ctx context.Context, sc ros2SC) []data.Sourc
 			a.rmwLabel(sc), sc.domainID, truncateROS2Detail(err.Error()),
 		), "topic listing failed")}
 	}
-	topics := parseROS2TopicList(out)
+	// The sensor bridge's topics on this graph are not this recorder's: the
+	// bridge recorder offers and records them (data_sensor_ros2_adapter.go),
+	// and listing them here too would make one campaign entry select both.
+	topics := slices.DeleteFunc(parseROS2TopicList(out), func(topic *agentpbv2.ROS2Topic) bool {
+		return ros2sensor.IsBridgeTopic(topic.GetName())
+	})
 	sources := make([]data.Source, 0, len(topics)+1)
 	// The domain-level source stays listed. It is the handle for "record
 	// everything on this graph", it is what a campaign written before per-topic
@@ -304,12 +310,21 @@ type ros2DomainSelection struct {
 	wholeDomain bool
 	sources     []data.Source
 	topics      []string
+	// excludeSensorBridge is set when the episode also records the sensor
+	// bridge's topics in the agent. A whole-domain recording then leaves them
+	// out of its bag, so that no message is in the episode twice.
+	excludeSensorBridge bool
 }
 
 func (a *ros2DataAdapter) Start(ctx context.Context, session data.CaptureSession, selected []data.Source) (runningDataCapture, error) {
 	wanted := map[string]*ros2DomainSelection{}
+	sensorBridgeSelected := false
 	for _, source := range selected {
 		if !strings.HasPrefix(source.ID, data.ROS2SourcePrefix) {
+			continue
+		}
+		if _, ok := sensorBridgeTopic(source.ID); ok {
+			sensorBridgeSelected = true
 			continue
 		}
 		domainID, topic, ok := data.ParseROS2SourceID(source.ID)
@@ -330,6 +345,9 @@ func (a *ros2DataAdapter) Start(ctx context.Context, session data.CaptureSession
 	}
 	if len(wanted) == 0 {
 		return nil, nil
+	}
+	for _, selection := range wanted {
+		selection.excludeSensorBridge = sensorBridgeSelected
 	}
 	scs, err := a.service.resolveSidecars(ctx, nil)
 	if err != nil {
@@ -379,7 +397,11 @@ func (a *ros2DataAdapter) Start(ctx context.Context, session data.CaptureSession
 func ros2RecordArgs(staging string, selection *ros2DomainSelection) []string {
 	args := []string{"bag", "record", "-o", staging}
 	if selection.wholeDomain {
-		return append(args, "-a")
+		args = append(args, "-a")
+		if selection.excludeSensorBridge {
+			args = append(args, "-x", sensorBridgeExcludeRegex)
+		}
+		return args
 	}
 	return append(args, sortedUniqueStrings(selection.topics)...)
 }

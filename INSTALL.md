@@ -4,7 +4,7 @@ For most users, the recommended installation method is the install script docume
 
 ## Keep the CLI current
 
-Check your installed version against the latest stable release:
+Check your installed version against the latest release on its channel:
 
 ```sh
 wendy update --check

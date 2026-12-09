@@ -10,8 +10,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 )
 
@@ -36,7 +40,8 @@ func Fetch(ctx context.Context, client *http.Client, endpoint *url.URL) ([]*x509
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || resp.TLS == nil || len(resp.TLS.VerifiedChains) == 0 {
-		return nil, "", fmt.Errorf("EST CA discovery failed (HTTP %d)", resp.StatusCode)
+		// Marked only when the caller's client sent a correlation id.
+		return nil, "", cloudrequest.Correlate(resp, fmt.Errorf("EST CA discovery failed (HTTP %d)", resp.StatusCode))
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 128<<10|1))
 	if err != nil {
@@ -121,4 +126,21 @@ func PEM(certificates []*x509.Certificate) string {
 		_ = pem.Encode(&out, &pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
 	}
 	return out.String()
+}
+
+// LiteIssuerEndpoint derives the public EST issuer lookup for a hosted ACME directory.
+func LiteIssuerEndpoint(directory string) (tenant string, endpoint *url.URL) {
+	u, err := url.Parse(directory)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
+		return "", nil
+	}
+	host, ok := strings.CutPrefix(u.Hostname(), "acme.")
+	tenant, okPath := strings.CutSuffix(strings.TrimPrefix(u.Path, "/"), "/acme/directory")
+	parsedTenant, err := uuid.Parse(tenant)
+	if !ok || !okPath || host == "" || err != nil || parsedTenant.String() != tenant {
+		return "", nil
+	}
+	return tenant, &url.URL{Scheme: "https", Host: "est." + host,
+		Path:     "/.well-known/est/" + tenant + "/cacerts",
+		RawQuery: "chain_algorithm=ECDSA_P256&full_chain=true"}
 }

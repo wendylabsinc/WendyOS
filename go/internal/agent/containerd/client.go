@@ -37,6 +37,7 @@ import (
 	"github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/typeurl/v2"
+	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	digest "github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -928,6 +929,23 @@ const maxImageConfigBytes = 1 << 20
 // for an agent that dies mid-assemble; the happy path releases immediately.
 const assembleLeaseExpiration = 30 * time.Minute
 
+// assembledImageConfig is the image config AssembleImage writes: ocispec.Image
+// with a config that also keeps the fields Docker adds to one (Healthcheck,
+// OnBuild, Shell), so a deployed image still has the healthcheck its build
+// declared (WDY-4447).
+//
+// The fields repeat ocispec.Image's, in its order. dockerspec.DockerOCIImage
+// has the same fields but marshals "config" last, which would change the
+// digest of every assembled image, not only of one that has a Docker field.
+type assembledImageConfig struct {
+	Created *time.Time `json:"created,omitempty"`
+	Author  string     `json:"author,omitempty"`
+	ocispec.Platform
+	Config  dockerspec.DockerOCIImageConfig `json:"config,omitempty"`
+	RootFS  ocispec.RootFS                  `json:"rootfs"`
+	History []ocispec.History               `json:"history,omitempty"`
+}
+
 func (c *Client) AssembleImage(ctx context.Context, imageName string, layers []*agentpb.RunContainerLayerHeader, imageConfig []byte) error {
 	// The release prefix belongs to verified registry releases
 	// (ImportRelease): a direct run may not write an image under it.
@@ -1000,7 +1018,7 @@ func (c *Client) AssembleImage(ctx context.Context, imageName string, layers []*
 	// immediately. We override RootFS.DiffIDs with the diff IDs we just computed
 	// so the config always matches the layers in this manifest. When no config
 	// is supplied we fall back to a minimal synthesized config (legacy callers).
-	imgConfig := ocispec.Image{
+	imgConfig := assembledImageConfig{
 		Platform: ocispec.Platform{
 			Architecture: "arm64",
 			OS:           "linux",
@@ -2213,7 +2231,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	// never made, so its app would get the real cameras.
 	if sharesCamera(labels) {
 		c.mu.Unlock()
-		c.createCameraShares(context.WithoutCancel(ctx), containerName, appID)
+		c.createCameraShares(context.WithoutCancel(ctx), containerName, appID, labels)
 		c.mu.Lock()
 	}
 
@@ -2525,6 +2543,11 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	} else {
 		return nil, fmt.Errorf("reading container labels before start: %w", lerr)
 	}
+	if stdin != nil {
+		if err := entitlementRoleError(ctx, &appconfig.AppConfig{Entitlements: parseEntitlementsFromAnnotations(containerLabels)}); err != nil {
+			return nil, err
+		}
+	}
 	// The parsed name above can be ambiguous when app IDs contain underscores;
 	// repeat the check after authoritative labels resolve the actual app ID.
 	// Since StopContainer sets appStopping while holding this same mutex, a
@@ -2815,6 +2838,9 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 				c.logger.Error("Failed to recreate container", zap.Error(rerr))
 			} else {
 				container, err = c.client.LoadContainer(ctx, appName)
+				if err == nil && stdin != nil {
+					err = roleMayDrive(ctx, container)
+				}
 				if err == nil {
 					task, err = container.NewTask(taskCtx, cio.NewCreator(cio.WithStreams(stdin, stdoutW, stderrW)))
 				}
@@ -3225,15 +3251,6 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 // StartContainerWithStdin uses the same validated task-start lifecycle as
 // StartContainer and only changes the task's stdin stream.
 func (c *Client) StartContainerWithStdin(ctx context.Context, appName string, stdin io.Reader, postStartAgentCommand string, restartPolicy *agentpb.RestartPolicy) (<-chan services.ContainerOutput, error) {
-	// Attach restarts the app with the caller's stdin. A lookup failure is
-	// left to startContainer to report; Open and Enrolled devices skip it.
-	if _, closed := trustedkeys.CallerRole(ctx); closed {
-		if ctr, err := c.runningContainerForApp(c.withNamespace(ctx), appName); err == nil {
-			if err := roleMayDrive(c.withNamespace(ctx), ctr); err != nil {
-				return nil, err
-			}
-		}
-	}
 	return c.startContainer(ctx, appName, stdin, postStartAgentCommand, restartPolicy)
 }
 
@@ -3258,9 +3275,7 @@ var execCounter atomic.Uint64
 // ExecContainer RPC type-asserts for (the assertion there is only runtime).
 var _ services.ContainerExecer = (*Client)(nil)
 
-// runningContainerForApp resolves the single container for appName, mirroring
-// the lookup in StartContainerWithStdin: LoadContainer by name, then the
-// app-label fallback (rejecting ambiguous multi-service apps).
+// runningContainerForApp resolves a single container by its name or app label.
 func (c *Client) runningContainerForApp(ctx context.Context, appName string) (containerd.Container, error) {
 	container, err := c.client.LoadContainer(ctx, appName)
 	if err != nil {
@@ -3293,6 +3308,11 @@ func (c *Client) ExecInContainer(ctx context.Context, appName string, command []
 	if err != nil {
 		return -1, err
 	}
+	// Container handles resolve operations by ID. Keep replacement serialized
+	// from the role check through exec creation, then release before waiting
+	// for the interactive session to finish.
+	unlock := sync.OnceFunc(c.lockNetworkOperation(container.ID()))
+	defer unlock()
 	if err := roleMayDrive(ctx, container); err != nil {
 		return -1, err
 	}
@@ -3322,6 +3342,7 @@ func (c *Client) ExecInContainer(ctx context.Context, appName string, command []
 	if err != nil {
 		return -1, fmt.Errorf("exec in container %q: %w", appName, err)
 	}
+	unlock()
 	return runExecProcess(ctx, proc, tty, resize, 5*time.Second)
 }
 

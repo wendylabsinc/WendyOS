@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 )
 
 type oidcJWK map[string]string
@@ -36,13 +38,13 @@ func loadOIDCTokenVerifier(ctx context.Context, meta *oidcProviderMetadata) (*oi
 	if err != nil {
 		return nil, fmt.Errorf("building JWKS request: %w", err)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := oidcHTTPClient(meta.Issuer, meta.JWKSURI).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetching issuer signing keys: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("issuer JWKS returned %d", resp.StatusCode)
+		return nil, cloudrequest.Correlate(resp, fmt.Errorf("issuer JWKS returned %d", resp.StatusCode))
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	if err != nil {

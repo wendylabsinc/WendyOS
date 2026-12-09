@@ -1,24 +1,13 @@
 name: Swift Tests
 
-# Build caching: every run restores the SwiftPM build directory and Xcode
-# DerivedData archived by the latest scheduled or manual run on main, so it
-# recompiles only first-party code instead of every dependency. Only those
-# trusted runs archive; pull requests, including forks, never do. Archives are
-# run artifacts, not actions/cache entries, because other workflows running in
-# main's context could write main-scoped cache entries (see
-# .github/scripts/restore-trusted-build-cache.sh). Restored outputs are only
-# reusable at the same absolute path, so archives are also scoped to the
-# self-hosted runner name.
-#
-# SECURITY: Pull requests reuse dependency outputs compiled by main's own
-# workflow. The wendy-mac group must enforce the isolation described in
-# .github/CI_SECURITY.md between PR jobs and release credentials.
-# The restore verifies GitHub's recorded SHA-256 digest of each archive and
-# rejects entries that could escape the workspace before and after extracting
-# it into a staging directory. First-party code is always rebuilt.
+# Mac jobs build incrementally in a directory on the Mac's own disk
+# (.github/scripts/mac-build-dir.sh). No build output is shared between runs
+# through artifacts or caches, so there is nothing to restore or to poison.
+# The signed WendyAgentMac app is built once per run, by build.yml.
 
 on:
   workflow_call:
+  # Daily run on unchanged main catches breakage from runner or Xcode updates.
   schedule:
     - cron: '37 3 * * *'
   workflow_dispatch:
@@ -28,7 +17,6 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  actions: read
   contents: read
 
 jobs:
@@ -38,7 +26,6 @@ jobs:
       group: wendy-mac
       labels: [self-hosted, macOS, ARM64]
     permissions:
-      actions: read
       contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -46,15 +33,6 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-macos-ci
-
-      - name: Install build cache tools
-        shell: bash
-        run: |
-          missing=()
-          for formula in gh gnu-tar zstd; do
-            brew list --versions "$formula" >/dev/null 2>&1 || missing+=("$formula")
-          done
-          if (( ${#missing[@]} )); then brew install "${missing[@]}"; fi
 
       - name: Verify documented Swift Agent configuration
         timeout-minutes: 4
@@ -71,21 +49,12 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-      - name: Capture active Xcode version
-        id: xcode
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "version=$(xcodebuild -version | awk '/Xcode/ { print $2 }')" >> "$GITHUB_OUTPUT"
-
-      - name: Restore SwiftPM build cache from main
-        # Best effort: a missing or unusable archive means a cold build.
-        continue-on-error: true
+      - name: Use this Mac's build directory
+        id: build_dir
         env:
-          GH_TOKEN: ${{ github.token }}
-          BUILD_CACHE_WORKFLOW_FILE: swift-tests.yml
+          DEPENDENCY_HASH: ${{ hashFiles('swift/**/Package.resolved', 'swift/**/Package.swift') }}
         shell: bash
-        run: .github/scripts/restore-trusted-build-cache.sh swiftpm-build-${{ runner.name }}-xcode-${{ steps.xcode.outputs.version }} swift/Build/SwiftPM
+        run: bash .github/scripts/mac-build-dir.sh swiftpm "$DEPENDENCY_HASH"
 
       - uses: bufbuild/buf-action@37ac33d8960807670a6e9719080e885197b09cc6 # v1.7.0
         with:
@@ -180,6 +149,8 @@ jobs:
 
       - name: Run swift test
         working-directory: swift
+        env:
+          SCRATCH_PATH: ${{ steps.build_dir.outputs.path }}
         shell: bash
         run: bash ./Scripts/Test.sh
 
@@ -216,17 +187,22 @@ jobs:
           print("Original default/search list restored and verified; temporary Keychain deleted.")
           PYTHON
 
+      # Go keeps its build cache on this Mac's disk; uploading it cost 94 s.
       - name: Set up Go for the watch transport fixture
-        uses: ./.github/actions/setup-go-ci
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          cache-name: swift-watch
+          go-version-file: go.mod
+          cache: false
 
       - name: Install watch CLI build dependencies
-        run: brew install pkg-config libusb
+        # Install only what is missing: parallel runners on one Mac share Homebrew.
+        run: for f in pkg-config libusb; do brew list --versions "$f" >/dev/null || brew install "$f"; done
 
       - name: Require live watch redeployment and interrupt cleanup
         timeout-minutes: 25
-        run: bash .github/scripts/test-watch-session.sh "$RUNNER_TEMP/watch-session" "$GITHUB_WORKSPACE/swift/Build/SwiftPM"
+        env:
+          SCRATCH_PATH: ${{ steps.build_dir.outputs.path }}
+        run: bash .github/scripts/test-watch-session.sh "$RUNNER_TEMP/watch-session" "$SCRATCH_PATH"
 
       - name: Retain watch transport evidence
         if: always()
@@ -237,129 +213,23 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Archive SwiftPM build cache
-        id: archive_swiftpm
-        if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          # GNU tar keeps the nanosecond mtimes incremental builds compare.
-          gtar --posix -cf - swift/Build/SwiftPM \
-            | zstd -T0 -3 -q -o "$RUNNER_TEMP/swiftpm-build-${{ runner.name }}-xcode-${{ steps.xcode.outputs.version }}.tar.zst"
+      - name: Require CLI enrollment through production Mac provisioning
+        timeout-minutes: 25
+        env:
+          SCRATCH_PATH: ${{ steps.build_dir.outputs.path }}
+        run: bash .github/scripts/test-mac-enrollment.sh "$RUNNER_TEMP/mac-enrollment" "$SCRATCH_PATH" "$RUNNER_TEMP/watch-session/wendy"
 
-      - name: Upload SwiftPM build cache
-        if: ${{ !cancelled() && steps.archive_swiftpm.outcome == 'success' }}
+      - name: Retain Mac enrollment evidence
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: swiftpm-build-${{ runner.name }}-xcode-${{ steps.xcode.outputs.version }}
-          path: ${{ runner.temp }}/swiftpm-build-${{ runner.name }}-xcode-${{ steps.xcode.outputs.version }}.tar.zst
-          compression-level: 0
-          retention-days: 2
-          if-no-files-found: error
-
-  build:
-    permissions:
-      actions: read
-      contents: read
-    name: Build WendyAgentMac app
-    runs-on:
-      group: wendy-mac
-      labels: [self-hosted, macOS, ARM64]
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup-macos-ci
-
-      - name: Install build cache tools
-        shell: bash
-        run: |
-          missing=()
-          for formula in gh gnu-tar zstd; do
-            brew list --versions "$formula" >/dev/null 2>&1 || missing+=("$formula")
-          done
-          if (( ${#missing[@]} )); then brew install "${missing[@]}"; fi
-
-      - name: Capture active Xcode version
-        id: xcode
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "version=$(xcodebuild -version | awk '/Xcode/ { print $2 }')" >> "$GITHUB_OUTPUT"
-
-      - name: Restore Xcode build cache from main
-        # Best effort: a missing or unusable archive means a cold build.
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BUILD_CACHE_WORKFLOW_FILE: swift-tests.yml
-        shell: bash
-        run: |
-          .github/scripts/restore-trusted-build-cache.sh \
-            xcode-build-${{ runner.name }}-xcode-${{ steps.xcode.outputs.version }} \
-            swift/Build/CI/PackageCache swift/Build/CI/SourcePackages swift/Build/Xcode
-
-      - name: Resolve Swift package dependencies
-        working-directory: swift
-        env:
-          PACKAGE_CACHE_DIR: ${{ github.workspace }}/swift/Build/CI/PackageCache
-          SOURCE_PACKAGES_DIR: ${{ github.workspace }}/swift/Build/CI/SourcePackages
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$PACKAGE_CACHE_DIR" "$SOURCE_PACKAGES_DIR"
-
-          xcodebuild -resolvePackageDependencies \
-            -workspace WendyAgent.xcworkspace \
-            -scheme WendyAgentMac \
-            -clonedSourcePackagesDirPath "$SOURCE_PACKAGES_DIR" \
-            -packageCachePath "$PACKAGE_CACHE_DIR" \
-            -skipMacroValidation
-
-      - name: Build WendyAgentMac app
-        id: build_wendy_agent_mac_app
-        working-directory: swift
-        env:
-          DERIVED_DATA_PATH: ${{ github.workspace }}/swift/Build/Xcode
-          PACKAGE_CACHE_DIR: ${{ github.workspace }}/swift/Build/CI/PackageCache
-          SOURCE_PACKAGES_DIR: ${{ github.workspace }}/swift/Build/CI/SourcePackages
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          xcodebuild build \
-            -workspace WendyAgent.xcworkspace \
-            -scheme WendyAgentMac \
-            -configuration Debug \
-            -destination 'platform=macOS' \
-            -derivedDataPath "$DERIVED_DATA_PATH" \
-            -clonedSourcePackagesDirPath "$SOURCE_PACKAGES_DIR" \
-            -packageCachePath "$PACKAGE_CACHE_DIR" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            -skipMacroValidation
-
-      - name: Archive Xcode build cache
-        id: archive_xcode
-        if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          # GNU tar keeps the nanosecond mtimes incremental builds compare.
-          gtar --posix -cf - --exclude=swift/Build/Xcode/Logs \
-            swift/Build/CI/PackageCache swift/Build/CI/SourcePackages swift/Build/Xcode \
-            | zstd -T0 -3 -q -o "$RUNNER_TEMP/xcode-build-${{ runner.name }}-xcode-${{ steps.xcode.outputs.version }}.tar.zst"
-
-      - name: Upload Xcode build cache
-        if: ${{ !cancelled() && steps.archive_xcode.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: xcode-build-${{ runner.name }}-xcode-${{ steps.xcode.outputs.version }}
-          path: ${{ runner.temp }}/xcode-build-${{ runner.name }}-xcode-${{ steps.xcode.outputs.version }}.tar.zst
-          compression-level: 0
-          retention-days: 2
-          if-no-files-found: error
+          name: mac-enrollment
+          path: |
+            ${{ runner.temp }}/mac-enrollment/build.log
+            ${{ runner.temp }}/mac-enrollment/runtime.log
+            ${{ runner.temp }}/mac-enrollment/evidence.json
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Test macOS provisioning validation
         working-directory: swift
@@ -368,10 +238,15 @@ jobs:
 
       - name: Test launch agent supervision
         working-directory: swift
-        env:
-          APP_PATH: ${{ github.workspace }}/swift/Build/Xcode/Build/Products/Debug/WendyAgentMac.app
         shell: bash
         run: |
           set -euo pipefail
-          plutil -lint "$APP_PATH/Contents/Library/LaunchAgents/sh.wendy.WendyAgentMac.plist"
+          plutil -lint WendyAgentMac/LaunchAgents/sh.wendy.WendyAgentMac.plist
           bash ./Scripts/TestLaunchAgentSupervision.sh
+
+      - name: Delete the build directory after a failure
+        if: ${{ (failure() || cancelled()) && steps.build_dir.outputs.path != '' }}
+        shell: bash
+        env:
+          BUILD_DIR: ${{ steps.build_dir.outputs.path }}
+        run: rm -rf -- "$BUILD_DIR"

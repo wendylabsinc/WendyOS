@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
@@ -147,5 +148,20 @@ func TestOperatorMeshConnectRejectsManualTargeting(t *testing.T) {
 				t.Fatalf("manual targeting must be rejected before loading credentials: %v", err)
 			}
 		})
+	}
+}
+
+func TestNetConnectFailureMessage(t *testing.T) {
+	for _, tc := range []struct {
+		reason error
+		want   string
+	}{
+		{sessionbroker.ErrCarrierStartupTimeout, "Failed to start Wendy Net within 10 seconds."},
+		{context.Canceled, "Connecting to Wendy Net was canceled."},
+		{sessionbroker.ErrNoReadyCarrier, sessionbroker.ErrNoReadyCarrier.Error()},
+	} {
+		if got := netConnectFailureMessage(tc.reason, 10*time.Second); got != tc.want {
+			t.Errorf("message for %v = %q, want %q", tc.reason, got, tc.want)
+		}
 	}
 }

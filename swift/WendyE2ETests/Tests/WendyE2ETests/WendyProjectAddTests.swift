@@ -124,4 +124,92 @@ struct `'wendy project add'` {
             try await FirstAppFixture.sameManifest(cli, expected)
         }
     }
+
+    /**
+     `camera --format` and `--stamp` state what the app's camera node carries
+     and what each frame's timestamp holds. Both keys are saved on the new
+     camera entry, and the saved manifest validates.
+     */
+    @Test
+    func `'camera --format' and '--stamp' write the camera node settings`() async throws {
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await FirstAppFixture.prepareProject(cli)
+            let result = try await FirstAppFixture.run(
+                cli,
+                ["project", "add", "camera", "--format", "native", "--stamp", "frame", "--json"]
+            )
+            let entry = ["type": "camera", "format": "native", "stamp": "frame"]
+            try await Self.expectCameraEntry(cli, result, entry)
+        }
+    }
+
+    /**
+     `camera --size` states the size the app asks of the camera, and `--preset`
+     the encoder preset of an `h264` node. Both keys are saved next to the
+     format, and the saved manifest validates.
+     */
+    @Test
+    func `'camera --size' and '--preset' write the size and encoder preset`() async throws {
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await FirstAppFixture.prepareProject(cli)
+            let result = try await FirstAppFixture.run(
+                cli,
+                [
+                    "project", "add", "camera", "--format", "h264", "--preset", "veryfast",
+                    "--size", "1280x720", "--json",
+                ]
+            )
+            let entry = [
+                "type": "camera", "format": "h264", "preset": "veryfast", "size": "1280x720",
+            ]
+            try await Self.expectCameraEntry(cli, result, entry)
+        }
+    }
+
+    /**
+     Invalid camera node settings fail with a diagnostic that names the key and
+     the accepted values. A preset is refused unless the entry states format
+     `h264`. A failed add leaves every project file unchanged.
+     */
+    @Test
+    func `rejects invalid camera node settings before saving`() async throws {
+        try await scenario.run(authenticated: false) { cli, _ in
+            for (options, diagnostic) in [
+                (["--format", "mjpeg"], "camera format must be one of"),
+                (["--stamp", "clock"], "camera stamp must be one of"),
+                (["--size", "15x15"], "even width and height of at least 16 pixels"),
+                (["--size", "1920"], "camera size must be WxH in pixels"),
+                (["--format", "h264", "--preset", "slow"], "camera preset must be one of"),
+                (["--format", "native", "--preset", "veryfast"], "preset applies only to format"),
+            ] {
+                try await FirstAppFixture.prepareProject(cli)
+                let before = try await FirstAppFixture.snapshot(cli)
+                let result = try await FirstAppFixture.run(
+                    cli,
+                    ["project", "add", "camera"] + options + ["--json"],
+                    succeeds: false
+                )
+                #expect(result.stdout == "")
+                #expect(try FirstAppFixture.object(result.stderr)["error"] != nil)
+                #expect(result.readableStderr.contains(diagnostic))
+                #expect(try await FirstAppFixture.snapshot(cli) == before)
+            }
+        }
+    }
+
+    private static func expectCameraEntry(
+        _ cli: WendyE2ESession,
+        _ result: WendyE2EShellResult,
+        _ entry: [String: String]
+    ) async throws {
+        let changes = try FirstAppFixture.editSummary(result, saved: true, dryRun: false)
+        let expectedChanges: [[String: Any]] = entry.sorted { $0.key < $1.key }.map {
+            ["path": "/entitlements/1/\($0.key)", "before": NSNull(), "after": $0.value]
+        }
+        #expect(changes as NSArray == expectedChanges as NSArray)
+        var expected = try FirstAppFixture.object(FirstAppFixture.project)
+        expected["entitlements"] = [["type": "network", "mode": "host"], entry]
+        try await FirstAppFixture.sameManifest(cli, expected)
+        try await FirstAppFixture.validate(cli)
+    }
 }

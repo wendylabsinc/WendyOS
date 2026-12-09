@@ -76,3 +76,7 @@ PATH="$(brew --prefix python@3.12)/libexec/bin:$(brew --prefix)/bin:$PATH" \
 Dispatch `build.yml` with `publish: false` after pushing workflow changes to
 verify the complete build and validation. A successful setup check alone does
 not verify Swift compilation, native app tests, or release packaging.
+
+Swift jobs keep their build directories under `~/Library/Caches/wendy-ci` on
+each Mac (see `.github/scripts/mac-build-dir.sh`). Delete that folder to force
+a clean build.
