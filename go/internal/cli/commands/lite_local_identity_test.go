@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"encoding/pem"
 	"errors"
@@ -36,11 +37,13 @@ func TestLocalLiteDeviceInfoUsesTenantPrimaryIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		cached   bool
+		fallback bool
 		override bool
 		wrongCA  bool
 	}{
 		{name: "ML-DSA tenant primary"},
 		{name: "prefer ML-DSA primary over stored Lite leaf", cached: true},
+		{name: "automatic Lite fallback sends one leaf", cached: true, fallback: true},
 		{name: "explicit identity override preserves device trust", override: true},
 		{name: "reject unrelated device authority", cached: true, wrongCA: true},
 	} {
@@ -57,9 +60,15 @@ func TestLocalLiteDeviceInfoUsesTenantPrimaryIdentity(t *testing.T) {
 				auth.LitePrivateKey = liteIdentity[0].PemPrivateKey
 			}
 			presented := auth.Certificates[0]
-			if tc.override {
+			if tc.fallback || tc.override {
 				presented = liteIdentity[0]
 				serverTLS.ClientCAs = liteTLS.ClientCAs
+			}
+			if tc.fallback {
+				// Surplus cached material must never be sent with the pinned Lite leaf.
+				auth.LiteCertificate += auth.Certificates[0].PemCertificate
+			}
+			if tc.override {
 				dir := t.TempDir()
 				certPath, keyPath := filepath.Join(dir, "operator.pem"), filepath.Join(dir, "operator-key.pem")
 				if err := os.WriteFile(certPath, []byte(presented.PemCertificate+presented.PemCertificateChain), 0600); err != nil {
@@ -134,8 +143,7 @@ func TestLocalLiteDeviceInfoUsesTenantPrimaryIdentity(t *testing.T) {
 	}
 }
 
-// A board that cannot verify the ML-DSA primary gets the P-256 Lite leaf with
-// its chain; one that can keeps the primary. Go's TLS server always advertises
+// A board that cannot verify the ML-DSA primary gets only the P-256 Lite leaf; one that can keeps the primary. Go's TLS server always advertises
 // ML-DSA, so the board's CertificateRequest is built here.
 func TestLiteDeviceTLSConfigPicksCertificateForBoard(t *testing.T) {
 	auth, _ := localLiteTestPKI(t)
@@ -177,8 +185,8 @@ func TestLiteDeviceTLSConfigPicksCertificateForBoard(t *testing.T) {
 			if len(got.Certificate) == 0 || !bytes.Equal(got.Certificate[0], tc.want.Certificate[0]) {
 				t.Fatal("presented the wrong operator certificate")
 			}
-			if bytes.Equal(tc.want.Certificate[0], leaf.Certificate[0]) && len(got.Certificate) != len(leaf.Certificate) {
-				t.Fatalf("Lite leaf sent with %d certificates, want its chain of %d", len(got.Certificate), len(leaf.Certificate))
+			if bytes.Equal(tc.want.Certificate[0], leaf.Certificate[0]) && len(got.Certificate) != 1 {
+				t.Fatalf("Lite leaf sent with %d certificates, want 1", len(got.Certificate))
 			}
 		})
 	}
@@ -242,6 +250,7 @@ func localLiteTestPKIForTenant(t *testing.T, deviceTenant string) (*config.AuthC
 	t.Helper()
 	_, caKey := newP256KeyPEM(t)
 	ca := &x509.Certificate{
+		Subject:      pkix.Name{CommonName: "Test primary CA"},
 		SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
 	}

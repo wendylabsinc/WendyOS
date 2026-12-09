@@ -92,11 +92,12 @@ func DeviceTLSConfig(ctx context.Context, cert tls.Certificate, chain, deviceID 
 		primary := cfg.GetClientCertificate
 		cfg.GetClientCertificate = func(request *tls.CertificateRequestInfo) (*tls.Certificate, error) {
 			if request.SupportsCertificate(&cert) != nil {
-				// The ALPN issuer offer describes the primary's chain only, so
-				// an alternate is sent with its own chain unchanged.
+				// The device already pins the Lite operator's direct issuer.
 				for i := range alternates {
 					if request.SupportsCertificate(&alternates[i]) == nil {
-						return &alternates[i], nil
+						selected := alternates[i]
+						selected.Certificate = selected.Certificate[:1]
+						return &selected, nil
 					}
 				}
 			}
