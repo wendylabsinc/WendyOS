@@ -258,22 +258,25 @@ func TestPublicationLossDiamondRecoversWithCurrentLeaf(t *testing.T) {
 	}
 	echo(b, "unrelated-neighbor-during-publication-loss")
 	t.Log("new key verified; old publication authority and application TCP withdrawn while unrelated TCP works")
+	const recoveryWindow = netgossip.IdleTimeout + 12*time.Second
+	// Allow a replacement manifest its own idle timeout, but bound the whole
+	// recovery wait even if the publisher keeps replacing manifests.
 	mu.Lock()
-	deadline := lossTime.Add(netgossip.IdleTimeout + 12*time.Second)
+	overallDeadline := lossTime.Add(2 * recoveryWindow)
 	mu.Unlock()
 	var current string
-	recovered := func() bool {
-		// The receiver must hold the publisher's exact current envelope,
-		// supplied only by the alternate.
+	for {
 		current = string(localmesh.PublicationLossAcceptedDigest(a.node, principal))
 		mu.Lock()
+		lostAt, lost := lossAt[current]
 		supplied := alternateData[current] > 0
 		mu.Unlock()
-		return supplied && current != "" && string(localmesh.PublicationLossAcceptedDigest(d.node, principal)) == current && waitAccepted(rotated.Certificate.Certificate[0])
-	}
-	for !recovered() {
-		if time.Now().After(deadline) {
-			t.Fatal("timed-out primary claim did not recover current-leaf publication through alternate supplier")
+		if supplied && current != "" && string(localmesh.PublicationLossAcceptedDigest(d.node, principal)) == current && waitAccepted(rotated.Certificate.Certificate[0]) {
+			break
+		}
+		now := time.Now()
+		if now.After(overallDeadline) || (lost && now.After(lostAt.Add(recoveryWindow))) {
+			t.Fatalf("timed-out primary claim did not recover current-leaf publication through alternate supplier: digest=%x lost=%t", current, lost)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
