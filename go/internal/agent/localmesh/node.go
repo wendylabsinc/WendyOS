@@ -27,16 +27,16 @@ import (
 )
 
 type nodePeer struct {
-	haveBatches     bool // Immutable, authenticated carrier capability.
-	babelConfirmed  bool // Actor-owned: this incarnation once had two-way Babel liveness.
-	babelRetiring   bool // Actor-owned: expiry already signalled the existing lifetime owner.
-	retire          chan struct{}
-	retireOnce      sync.Once
-	capacityRetire  atomic.Bool      // Local cause survives asynchronous owned cleanup.
-	capacityLease   *ConnectionLease // Immutable: signal-only publication to the owning provider.
-	certificateEnd  time.Time        // Immutable: earlier verified path end of the peer's and our own certificate; zero is unbounded.
-	closeDiagnostic sync.Once
-	ingress         *nodeEvent // One actor-owned input; its reader awaits acknowledgement.
+	haveBatches         bool // Immutable, authenticated carrier capability.
+	babelConfirmed      bool // Actor-owned: this incarnation once had two-way Babel liveness.
+	babelRetiring       bool // Actor-owned: expiry already signalled the existing lifetime owner.
+	retire              chan struct{}
+	retireOnce          sync.Once
+	capacityRetire      atomic.Bool             // Local cause survives asynchronous owned cleanup.
+	capacityLease       *ConnectionLease        // Immutable: signal-only publication to the owning provider.
+	certificateLifetime linkCertificateLifetime // Actor-owned after registration.
+	closeDiagnostic     sync.Once
+	ingress             *nodeEvent // One actor-owned input; its reader awaits acknowledgement.
 
 	assembler      IPAssembler
 	id             babel.LinkID
@@ -571,6 +571,9 @@ func (n *Node) handle(e nodeEvent) error {
 		return nil
 	}
 	if e.add != nil {
+		if e.add.certificateLifetime.expired(n.certificateClocks()) {
+			return errors.New("wendy net link certificate expired before registration")
+		}
 		if e.add.device == n.Credentials.Device {
 			return errors.New("self link")
 		}
@@ -1075,7 +1078,7 @@ func (n *Node) Attach(ctx context.Context, peer meshid.Device, conn *quic.Conn) 
 // TCP uses 256, NAN 512, and slower carriers may supply a higher cost.
 func (n *Node) AttachWithCost(ctx context.Context, peer meshid.Device, conn *quic.Conn, cost uint16) error {
 	defer conn.CloseWithError(0, "wendy net link ended")
-	certificateEnd, err := n.verifyPeerCertificates(peer, conn.ConnectionState().TLS.PeerCertificates)
+	certificateLifetime, err := n.verifyPeerCertificates(peer, conn.ConnectionState().TLS.PeerCertificates)
 	if err != nil {
 		return err
 	}
@@ -1088,7 +1091,7 @@ func (n *Node) AttachWithCost(ctx context.Context, peer meshid.Device, conn *qui
 	if transport == "nan" {
 		link.babelOut = make(chan []byte, 16)
 	}
-	return n.attachLink(WithCarrier(ctx, transport), peer, cost, certificateEnd, link, batches)
+	return n.attachLink(WithCarrier(ctx, transport), peer, cost, certificateLifetime, link, batches)
 }
 
 // AttachStream admits a mutually authenticated TLS 1.3 byte stream. The
@@ -1099,7 +1102,7 @@ func (n *Node) AttachStream(ctx context.Context, peer meshid.Device, conn net.Co
 	if !ok {
 		return errors.New("wendy net stream requires TLS")
 	}
-	certificateEnd, err := n.verifyPeerCertificates(peer, tlsConn.ConnectionState().PeerCertificates)
+	certificateLifetime, err := n.verifyPeerCertificates(peer, tlsConn.ConnectionState().PeerCertificates)
 	if err != nil {
 		return err
 	}
@@ -1108,29 +1111,30 @@ func (n *Node) AttachStream(ctx context.Context, peer meshid.Device, conn net.Co
 		return err
 	}
 	peer = boundPeer
-	return n.attachLink(WithCarrier(ctx, carrierName(ctx, "tls-stream")), peer, cost, certificateEnd, newStreamNodeLink(conn), batches)
+	return n.attachLink(WithCarrier(ctx, carrierName(ctx, "tls-stream")), peer, cost, certificateLifetime, newStreamNodeLink(conn), batches)
 }
 
 // verifyPeerCertificates returns when the admitted link must end: the earlier
 // verified path end of the peer's certificate and our own.
-func (n *Node) verifyPeerCertificates(peer meshid.Device, certs []*x509.Certificate) (time.Time, error) {
+func (n *Node) verifyPeerCertificates(peer meshid.Device, certs []*x509.Certificate) (linkCertificateLifetime, error) {
 	if len(certs) == 0 || len(certs) > 16 {
-		return time.Time{}, errors.New("wendy net peer certificate missing")
+		return linkCertificateLifetime{}, errors.New("wendy net peer certificate missing")
 	}
 	chain := make([][]byte, len(certs))
 	for i, cert := range certs {
 		chain[i] = cert.Raw
 	}
-	id, err := n.Credentials.VerifyTLS(chain, time.Now())
+	now, certificateNow := n.certificateClocks()
+	id, err := n.Credentials.VerifyTLS(chain, now)
 	if err != nil {
-		return time.Time{}, err
+		return linkCertificateLifetime{}, err
 	}
 	if id.Device.Principal() != peer.Principal() {
-		return time.Time{}, errors.New("wendy net peer certificate does not match expected device")
+		return linkCertificateLifetime{}, errors.New("wendy net peer certificate does not match expected device")
 	}
 	own, err := n.Credentials.Verify(n.Credentials.Certificate.Certificate, time.Now())
 	if err != nil {
-		return time.Time{}, err
+		return linkCertificateLifetime{}, err
 	}
 	if n.cache != nil {
 		// The authenticated handshake already supplied these exact bytes.
@@ -1138,7 +1142,8 @@ func (n *Node) verifyPeerCertificates(peer meshid.Device, certs []*x509.Certific
 		// and issuers again on the control channel.
 		n.cache.rememberCertificates(chain, id.NotAfter, time.Now())
 	}
-	return minTime(id.NotAfter, own.NotAfter), nil
+	end := minTime(id.NotAfter, own.NotAfter)
+	return linkCertificateLifetime{notAfter: end, deadline: now.Add(end.Sub(certificateNow))}, nil
 }
 
 // writeControls validates queued manifests again at the final node export
@@ -1180,13 +1185,13 @@ func (p *nodePeer) wakeControl() {
 	}
 }
 
-func (n *Node) attachLink(ctx context.Context, peer meshid.Device, cost uint16, certificateEnd time.Time, link nodeLink, batches ...bool) error {
+func (n *Node) attachLink(ctx context.Context, peer meshid.Device, cost uint16, certificateLifetime linkCertificateLifetime, link nodeLink, batches ...bool) error {
 	defer link.Close()
 	if cost == 0 || cost == ^uint16(0) {
 		return errors.New("invalid wendy net link cost")
 	}
 	lease, _ := ctx.Value(connectionLeaseKey{}).(*ConnectionLease)
-	p := &nodePeer{device: peer, cost: cost, transport: carrierName(ctx, "unknown"), link: link, control: make(chan ControlMessage, 128), done: make(chan struct{}), retire: make(chan struct{}), capacityLease: lease, certificateEnd: certificateEnd}
+	p := &nodePeer{device: peer, cost: cost, transport: carrierName(ctx, "unknown"), link: link, control: make(chan ControlMessage, 128), done: make(chan struct{}), retire: make(chan struct{}), capacityLease: lease, certificateLifetime: certificateLifetime}
 	p.haveBatches = len(batches) != 0 && batches[0]
 	if !connectionReadyForCarrier(ctx, peer, cost, func() { _ = link.Close() }) {
 		return nil

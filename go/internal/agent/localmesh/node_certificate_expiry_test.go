@@ -43,13 +43,13 @@ func TestDeviceLinkEndsAtEarlierCertificateExpiry(t *testing.T) {
 			t.Fatal(err)
 		}
 		device := testDevice(t, principal)
-		certificateEnd, err := n.verifyPeerCertificates(device, []*x509.Certificate{leaf})
+		certificateLifetime, err := n.verifyPeerCertificates(device, []*x509.Certificate{leaf})
 		if err != nil {
 			t.Fatal(err)
 		}
 		link := &capacityCauseLink{done: make(chan struct{}), started: make(chan struct{})}
 		done := make(chan error, 1)
-		go func() { done <- n.attachLink(context.Background(), device, 256, certificateEnd, link) }()
+		go func() { done <- n.attachLink(context.Background(), device, 256, certificateLifetime, link) }()
 		var add nodeEvent
 		select {
 		case add = <-n.events:
@@ -70,8 +70,8 @@ func TestDeviceLinkEndsAtEarlierCertificateExpiry(t *testing.T) {
 	}
 	expiring, _, expiringDone := attach(testDeviceBID, peerEnd)
 	valid, validLink, _ := attach(testDeviceCID, now.Add(3*time.Hour))
-	if !expiring.certificateEnd.Equal(peerEnd) || !valid.certificateEnd.Equal(ownEnd) {
-		t.Fatalf("link ends: peer-bound=%s own-bound=%s", expiring.certificateEnd, valid.certificateEnd)
+	if !expiring.certificateLifetime.notAfter.Equal(peerEnd) || !valid.certificateLifetime.notAfter.Equal(ownEnd) {
+		t.Fatalf("link ends: peer-bound=%s own-bound=%s", expiring.certificateLifetime.notAfter, valid.certificateLifetime.notAfter)
 	}
 	maintain := func(at time.Time) {
 		wall.Store(at.UnixNano())
@@ -115,5 +115,47 @@ func TestDeviceLinkEndsAtEarlierCertificateExpiry(t *testing.T) {
 	case <-validLink.done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("link outlived this device's own certificate")
+	}
+}
+
+func TestDeviceLinkCertificateClockRollback(t *testing.T) {
+	start := time.Now()
+	wall := start.UTC()
+	end := wall.Add(time.Hour)
+	lifetime := linkCertificateLifetime{notAfter: end, deadline: start.Add(time.Hour)}
+
+	// A forward correction leaves ten seconds on the certificate. A subsequent
+	// rollback during those ten seconds must not restore the original hour.
+	if lifetime.expired(start, end.Add(-10*time.Second)) {
+		t.Fatal("forward correction retired a still-valid link")
+	}
+	if lifetime.expired(start.Add(9*time.Second), wall) {
+		t.Fatal("link retired before its shortened deadline")
+	}
+	if !lifetime.expired(start.Add(10*time.Second), wall) {
+		t.Fatal("clock rollback extended the link past its shortened deadline")
+	}
+}
+
+func TestDeviceLinkExpiresBeforeRegistration(t *testing.T) {
+	self, peer := testCredentials(t)
+	leaf, err := x509.ParseCertificate(peer.Certificate.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	wall := time.Now()
+	self.timePolicy = &certs.CertificateTimePolicy{Now: func() time.Time { return wall }}
+	n := &Node{Credentials: self}
+	lifetime, err := n.verifyPeerCertificates(peer.Device, []*x509.Certificate{leaf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wall = lifetime.notAfter
+	p := &nodePeer{device: peer.Device, certificateLifetime: lifetime}
+	if err := n.handle(nodeEvent{add: p}); err == nil {
+		t.Fatal("registered a link whose certificate expired after verification")
+	}
+	if n.nextLink != 0 || len(n.peers) != 0 {
+		t.Fatal("expired link consumed a link ID or peer slot")
 	}
 }

@@ -39,7 +39,7 @@ func (n *Node) AttachOperatorRouterLink(ctx context.Context, link *meshoperatorl
 		return errors.New("missing operator router link")
 	}
 	defer link.Close()
-	certificateEnd, err := n.verifyPeerCertificates(link.Peer(), link.ConnectionState().PeerCertificates)
+	certificateLifetime, err := n.verifyPeerCertificates(link.Peer(), link.ConnectionState().PeerCertificates)
 	if err != nil {
 		return err
 	}
@@ -50,7 +50,7 @@ func (n *Node) AttachOperatorRouterLink(ctx context.Context, link *meshoperatorl
 			nodeLink.interfaceCarrier = tcpInterfaceCarrier(addr)
 		}
 	}
-	return n.attachLink(WithCarrier(ctx, transport), link.Peer(), cost, certificateEnd, nodeLink, link.ManifestHaveBatches())
+	return n.attachLink(WithCarrier(ctx, transport), link.Peer(), cost, certificateLifetime, nodeLink, link.ManifestHaveBatches())
 }
 
 func (n *Node) AttachOperatorRouterStream(ctx context.Context, c *tls.Conn, cost uint16) error {
