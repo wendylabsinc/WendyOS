@@ -4,13 +4,32 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/miekg/dns"
 	"github.com/wendylabsinc/WendyOS/go/babel"
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
+	"github.com/wendylabsinc/wendy/go/internal/agent/mesh"
 )
+
+func newCatalogBridge(scope AppScope, catalog *Catalog, vips *mesh.VIPTable, policy BrowsePolicy, emit func(Record), snapshot func() localmesh.NodeSnapshot) (*MDNSBridge, error) {
+	bridge, err := NewMDNSBridge(catalogPublicationScope(scope, catalog), vips, policy, emit)
+	if err != nil {
+		return nil, err
+	}
+	bridge.SetMeshProjection(func() (*Catalog, localmesh.NodeSnapshot) { return catalog, snapshot() })
+	return bridge, nil
+}
+
+func projectWendyNetDNS(records []Record, requester string, policy BrowsePolicy, vips *mesh.VIPTable, now time.Time) ([]dns.RR, error) {
+	services := make([]projectedService, len(records))
+	for i, record := range records {
+		services[i] = projectedService{record: record, source: "wendy-net"}
+	}
+	return projectDNS(services, requester, policy, vips, now)
+}
 
 func bridgeRouteView(t *testing.T, now time.Time, principal string) localmesh.NodeSnapshot {
 	t.Helper()
@@ -101,7 +120,7 @@ func TestProjectionGoodbyesAndScopedAnswer(t *testing.T) {
 	catalog, _ := f.newCatalog(t, p533, "default", nil, nil)
 	scope := AppScope{AppID: "com.wendy.test", AppIP: net.IPv4(10, 77, 0, 2), BridgeIndex: 7,
 		AllowedTypes: []string{"_http._tcp"}, Ports: map[uint16]uint16{8080: 18080}}
-	bridge, err := NewMDNSBridge(scope, catalog, testVIPs(t), func(_ string, _ Record) bool { return true }, func(Record) {}, emptyBridgeRouteView)
+	bridge, err := newCatalogBridge(scope, catalog, testVIPs(t), func(_ string, _ Record) bool { return true }, func(Record) {}, emptyBridgeRouteView)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +160,78 @@ func TestProjectionGoodbyesAndScopedAnswer(t *testing.T) {
 	}
 }
 
+func TestMergedProjectionPrefersWendyNetAndLabelsCloudFallback(t *testing.T) {
+	f := newFixture(t)
+	local, cache := f.newCatalog(t, p533, "default", nil, nil)
+	remote, _ := f.newCatalog(t, p535, "default", nil, nil)
+	if _, err := cache.Put(f.creds[p535].Certificate.Certificate, f.now); err != nil {
+		t.Fatal(err)
+	}
+	spec := testSpec()
+	spec.TXT = []string{"version=net-old", "WENDY-SOURCE=cloud"}
+	advertised, err := remote.Publish(spec, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := local.acceptTestRecord(advertised, f.now); err != nil {
+		t.Fatal(err)
+	}
+
+	scope := AppScope{AppID: "com.wendy.browse", AppIP: net.IPv4(10, 77, 0, 2), BridgeIndex: 7}
+	allow := func(string, Record) bool { return true }
+	var view localmesh.NodeSnapshot
+	bridge, err := newCatalogBridge(scope, local, testVIPs(t), allow, func(Record) {},
+		func() localmesh.NodeSnapshot { return view })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud := advertised
+	cloud.Issued = f.now.Add(time.Second).UnixMilli()
+	cloud.Expires = f.now.Add(3 * time.Second).UnixMilli()
+	cloud.TXT = []string{"version=cloud-new", "wendy-source", "\\119endy-source\\=wendy-net"}
+	other := cloud
+	other.Key.ServiceID = "cloud-exclusive"
+	other.TXT = nil
+	bridge.SetCloudProjection(func(time.Time) []Record { return []Record{cloud, other} }, allow)
+
+	assertProjection := func(wantTTL uint32, want ...string) {
+		t.Helper()
+		records, err := bridge.projection(f.now.Add(2 * time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var texts []*dns.TXT
+		for _, record := range records {
+			if text, ok := record.(*dns.TXT); ok {
+				texts = append(texts, text)
+			}
+		}
+		if len(texts) != 2 {
+			t.Fatalf("expected one TXT per service in the merged view, got %v", texts)
+		}
+		for _, text := range texts {
+			switch text.Hdr.Name {
+			case projectedInstanceName(advertised):
+				if !slices.Equal(text.Txt, want) || text.Hdr.Ttl != wantTTL {
+					t.Errorf("overlapping service has TXT %q and TTL %d, want %q and %d", text.Txt, text.Hdr.Ttl, want, wantTTL)
+				}
+			case projectedInstanceName(other):
+				if !slices.Equal(text.Txt, []string{"wendy-source=cloud"}) {
+					t.Errorf("Cloud-exclusive service has TXT %q", text.Txt)
+				}
+			default:
+				t.Errorf("unexpected TXT record %v", text)
+			}
+		}
+	}
+
+	assertProjection(1, "wendy-source=cloud", "version=cloud-new")
+	view = bridgeRouteView(t, f.now, p535)
+	assertProjection(uint32(advertised.LeaseRemaining(f.now.Add(2*time.Second))/time.Second), "wendy-source=wendy-net", "version=net-old")
+	view.Routes[0].Unreachable = true
+	assertProjection(1, "wendy-source=cloud", "version=cloud-new")
+}
+
 func TestRemoteProjectionFollowsSignedRouteWithoutChangingService(t *testing.T) {
 	f := newFixture(t)
 	local, cache := f.newCatalog(t, p533, "default", nil, nil)
@@ -160,7 +251,7 @@ func TestRemoteProjectionFollowsSignedRouteWithoutChangingService(t *testing.T) 
 	}
 	scope := AppScope{AppID: "com.wendy.browse", AppIP: net.IPv4(10, 77, 0, 2), BridgeIndex: 7}
 	var view localmesh.NodeSnapshot
-	bridge, err := NewMDNSBridge(scope, local, testVIPs(t), func(string, Record) bool { return true },
+	bridge, err := newCatalogBridge(scope, local, testVIPs(t), func(string, Record) bool { return true },
 		func(Record) {}, func() localmesh.NodeSnapshot { return view })
 	if err != nil {
 		t.Fatal(err)
@@ -237,7 +328,7 @@ func TestRemoteProjectionFollowsSignedRouteWithoutChangingService(t *testing.T) 
 func TestBridgeLearnsBoundedServiceTypes(t *testing.T) {
 	f := newFixture(t)
 	catalog, _ := f.newCatalog(t, p533, "default", nil, nil)
-	bridge, err := NewMDNSBridge(AppScope{AppID: "com.wendy.test", AppIP: net.IPv4(10, 77, 0, 2),
+	bridge, err := newCatalogBridge(AppScope{AppID: "com.wendy.test", AppIP: net.IPv4(10, 77, 0, 2),
 		BridgeIndex: 7, Ports: map[uint16]uint16{8080: 18080}}, catalog, testVIPs(t),
 		func(string, Record) bool { return true }, func(Record) {}, emptyBridgeRouteView)
 	if err != nil {
@@ -274,7 +365,7 @@ func TestAppResponderTakesPrecedenceOverProjectedName(t *testing.T) {
 	}
 	scope := AppScope{AppID: "com.wendy.test", AppIP: net.IPv4(10, 77, 0, 2), BridgeIndex: 7,
 		Ports: map[uint16]uint16{8080: 18080}}
-	bridge, err := NewMDNSBridge(scope, local, testVIPs(t), func(_ string, r Record) bool { return r.Key.Device != p533 }, func(Record) {}, func() localmesh.NodeSnapshot { return bridgeRouteView(t, f.now, p535) })
+	bridge, err := newCatalogBridge(scope, local, testVIPs(t), func(_ string, r Record) bool { return r.Key.Device != p533 }, func(Record) {}, func() localmesh.NodeSnapshot { return bridgeRouteView(t, f.now, p535) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +493,7 @@ func TestMDNSResponseWireCacheFlushAndLegacyUnicast(t *testing.T) {
 	if _, err := catalog.Publish(testSpec(), f.now); err != nil {
 		t.Fatal(err)
 	}
-	projected, err := ProjectDNS(catalog.Snapshot(f.now), "com.wendy.client", func(string, Record) bool { return true }, testVIPs(t), f.now)
+	projected, err := projectWendyNetDNS(catalog.Snapshot(f.now), "com.wendy.client", func(string, Record) bool { return true }, testVIPs(t), f.now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +534,7 @@ func TestAppClaimLimitSuppressesProjectionUntilClaimsExpire(t *testing.T) {
 	}
 	scope := AppScope{AppID: "com.wendy.test", AppIP: net.IPv4(10, 77, 0, 2), BridgeIndex: 7,
 		Ports: map[uint16]uint16{8080: 18080}}
-	bridge, err := NewMDNSBridge(scope, catalog, testVIPs(t), func(string, Record) bool { return true }, func(Record) {}, emptyBridgeRouteView)
+	bridge, err := newCatalogBridge(scope, catalog, testVIPs(t), func(string, Record) bool { return true }, func(Record) {}, emptyBridgeRouteView)
 	if err != nil {
 		t.Fatal(err)
 	}

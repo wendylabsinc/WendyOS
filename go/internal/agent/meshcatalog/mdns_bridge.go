@@ -17,40 +17,55 @@ import (
 // the app identity, bridge index, container IP and declared port mapping.
 // emit observes local intent changes already submitted to the complete manifest.
 type MDNSBridge struct {
-	vips      *mesh.VIPTable
-	scope     AppScope
-	collector *Collector
-	catalog   *Catalog
-	policy    BrowsePolicy
-	snapshot  func() localmesh.NodeSnapshot
-	lanSource func(time.Time) []LANService
-	lanAccess *LANProjector
-	emit      func(Record)
-	projected map[string]dns.RR
-	seenTypes map[string]time.Time
+	vips                 *mesh.VIPTable
+	scope                AppScope
+	collector            *Collector
+	meshSource           func() (*Catalog, localmesh.NodeSnapshot)
+	policy               BrowsePolicy
+	lanSource            func(time.Time) []LANService
+	cloudSource          func(time.Time) []Record
+	cloudPolicy          BrowsePolicy
+	lanAccess            func([]LANService) []dns.RR
+	emit                 func(Record)
+	maintainPublications func(time.Time)
+	projected            map[string]dns.RR
+	seenTypes            map[string]time.Time
 	// App-owned mDNS names take precedence on this app's bridge. Claims are
 	// learned only from its container IP/interface and expire with their TTL.
 	appClaims          map[string]map[uint16]time.Time
 	claimsOverflowTill time.Time
 }
 
-func NewMDNSBridge(scope AppScope, catalog *Catalog, vips *mesh.VIPTable, policy BrowsePolicy, emit func(Record), snapshot func() localmesh.NodeSnapshot) (*MDNSBridge, error) {
-	if policy == nil || emit == nil || vips == nil || snapshot == nil {
+func NewMDNSBridge(scope AppScope, vips *mesh.VIPTable, policy BrowsePolicy, emit func(Record)) (*MDNSBridge, error) {
+	if policy == nil || emit == nil {
 		return nil, errors.New("missing scoped mDNS policy or relay")
 	}
-	collector, err := NewCollector(scope, catalog)
+	collector, err := NewCollector(scope)
 	if err != nil {
 		return nil, err
 	}
-	return &MDNSBridge{scope: collector.scope, collector: collector, catalog: catalog, vips: vips, snapshot: snapshot,
+	return &MDNSBridge{scope: collector.scope, collector: collector, vips: vips,
 		policy: policy, emit: emit, projected: map[string]dns.RR{}, seenTypes: map[string]time.Time{},
 		appClaims: map[string]map[uint16]time.Time{}}, nil
 }
 
-// SetLANProjection adds unsigned, directly reachable physical-LAN services
-// to this app's multicast bridge. They never enter the signed device manifest.
-func (b *MDNSBridge) SetLANProjection(source func(time.Time) []LANService, access *LANProjector) {
+// SetHostProjection injects eligible unsigned DNS-SD observations through
+// app-local endpoints. These observations never enter either peer catalogue.
+func (b *MDNSBridge) SetHostProjection(source func(time.Time) []LANService, access func([]LANService) []dns.RR) {
 	b.lanSource, b.lanAccess = source, access
+}
+
+func (b *MDNSBridge) SetMeshProjection(source func() (*Catalog, localmesh.NodeSnapshot)) {
+	b.meshSource = source
+}
+
+func (b *MDNSBridge) SetCloudProjection(source func(time.Time) []Record, policy BrowsePolicy) {
+	b.cloudSource, b.cloudPolicy = source, policy
+}
+
+// SetPublicationRefresh registers app-lifetime publications with the bridge's sweep.
+func (b *MDNSBridge) SetPublicationRefresh(refresh func(time.Time)) {
+	b.maintainPublications = refresh
 }
 
 const maxDiscoveredTypes = 32
@@ -224,6 +239,9 @@ func (b *MDNSBridge) observe(msg *dns.Msg, source net.IP, ifindex int, now time.
 }
 
 func (b *MDNSBridge) sweep(now time.Time) error {
+	if b.maintainPublications != nil {
+		b.maintainPublications(now)
+	}
 	changed, err := b.collector.Sweep(now)
 	if err != nil {
 		return err
@@ -250,33 +268,66 @@ func (b *MDNSBridge) projection(now time.Time) ([]dns.RR, error) {
 	// A catalog record can outlive its origin's route. Keep the directory's
 	// admitted lease, but withdraw its DNS projection until the manifest and
 	// exact host route are both live again. The directory owns lease cleanup.
-	view := b.snapshot()
-	reachable := make(map[meshid.Device]bool)
-	signed, err := ProjectDNS(b.catalog.Snapshot(now), b.scope.AppID, func(appID string, r Record) bool {
-		device, err := meshid.DeviceFromPrincipal(r.Key.Device)
-		if err != nil {
-			return false
-		}
-		if device != b.catalog.device {
-			ok, checked := reachable[device]
-			if !checked {
-				ok = eligibleSnapshot(view, device, now)
-				reachable[device] = ok
-			}
-			if !ok {
-				return false
+	records := make(map[Key]projectedService)
+	if b.cloudSource != nil {
+		for _, record := range b.cloudSource(now) {
+			if b.cloudPolicy(b.scope.AppID, record) {
+				records[record.Key] = projectedService{record: record, source: "cloud"}
 			}
 		}
-		return b.policy(appID, r) && !b.claimsOverflowTill.After(now) &&
-			!b.appClaimsName(projectedInstanceName(r)) && !b.appClaimsName(projectedHostName(r))
-	}, b.vips, now)
-	if err != nil || b.lanSource == nil || b.lanAccess == nil {
-		return signed, err
 	}
-	// Native app publishers and signed mesh projections take precedence over
+	if b.meshSource != nil {
+		if catalog, view := b.meshSource(); catalog != nil {
+			reachable := make(map[meshid.Device]bool)
+			for _, record := range catalog.Snapshot(now) {
+				device, err := meshid.DeviceFromPrincipal(record.Key.Device)
+				if err != nil || !b.policy(b.scope.AppID, record) {
+					continue
+				}
+				if device != catalog.device {
+					ok, checked := reachable[device]
+					if !checked {
+						ok = eligibleSnapshot(view, device, now)
+						reachable[device] = ok
+					}
+					if !ok {
+						continue
+					}
+				}
+				// A reachable Wendy Net service supersedes its Cloud copy.
+				records[record.Key] = projectedService{record: record, source: "wendy-net"}
+			}
+		}
+	}
+	merged := make([]projectedService, 0, len(records))
+	for _, record := range records {
+		merged = append(merged, record)
+	}
+	slices.SortFunc(merged, func(a, b projectedService) int {
+		switch {
+		case lessKey(a.record.Key, b.record.Key):
+			return -1
+		case lessKey(b.record.Key, a.record.Key):
+			return 1
+		default:
+			return 0
+		}
+	})
+	var projected []dns.RR
+	var err error
+	if len(merged) != 0 {
+		projected, err = projectDNS(merged, b.scope.AppID, func(_ string, r Record) bool {
+			return !b.claimsOverflowTill.After(now) &&
+				!b.appClaimsName(projectedInstanceName(r)) && !b.appClaimsName(projectedHostName(r))
+		}, b.vips, now)
+	}
+	if err != nil || b.lanSource == nil || b.lanAccess == nil {
+		return projected, err
+	}
+	// Native app publishers and Wendy catalogue records take precedence over
 	// an unsigned LAN name. Suppressed names never receive LAN egress grants.
-	owned := make(map[string]bool, len(signed))
-	for _, rr := range signed {
+	owned := make(map[string]bool, len(projected))
+	for _, rr := range projected {
 		if rr.Header().Rrtype != dns.TypePTR {
 			owned[strings.ToLower(rr.Header().Name)] = true
 		}
@@ -294,8 +345,8 @@ func (b *MDNSBridge) projection(now time.Time) ([]dns.RR, error) {
 			name := rr.Header().Name
 			if ptr, ok := rr.(*dns.PTR); ok {
 				// The PTR owner is a shared service type. Only its target
-				// instance can conflict with a native publisher or a signed
-				// mesh projection on this app bridge.
+				// instance can conflict with a native publisher or a Wendy
+				// catalogue projection on this app bridge.
 				name = ptr.Ptr
 			}
 			if b.appClaimsName(name) || owned[strings.ToLower(name)] {
@@ -307,7 +358,7 @@ func (b *MDNSBridge) projection(now time.Time) ([]dns.RR, error) {
 			allowed = append(allowed, service)
 		}
 	}
-	return append(signed, b.lanAccess.Sync(allowed)...), nil
+	return append(projected, b.lanAccess(allowed)...), nil
 }
 
 func projectionKey(rr dns.RR) string {

@@ -5,10 +5,8 @@ description: Use when creating, reviewing, or debugging `wendy.json` entitlement
 
 # Wendy Entitlements Workflow
 
-Use this for an application's `wendy.json` capabilities. Check the installed CLI's
-`wendy json --help`, validate the app with `wendy json validate`, and inspect the
-selected device's hardware with `wendy-device-ops`. End-users do not need a Wendy
-source checkout to configure an app.
+Validate with `wendy json validate` and inspect the target using
+`wendy-device-ops`.
 
 ## Platform scope
 
@@ -46,7 +44,7 @@ capabilities and installed CLI validation:
 
 | Type | Required keys | Common optional keys | Runtime effect |
 | --- | --- | --- | --- |
-| `network` | none | `mode` as `host` or `none` | Defaults to host networking when `mode` is empty; `host` removes the network namespace and mounts host DNS config. |
+| `network` | none | `mode`, `serviceCIDR` and `ports` for mesh | Use `host` for LAN listeners, `bridge` for outbound NAT, or `mesh` for private Wendy Net apps. |
 | `http` | `port` | none | Declares the app's HTTP port for clients and VM forwarding; the app must listen on that port. It does not start a server or establish readiness. |
 | `gpu` | none | none | Jetson: adds NVIDIA device nodes, env vars, CDI wiring. Raspberry Pi: exposes `/dev/vcio` for board telemetry. Adreno/Mali: DRM render node only. |
 | `display` | none | none | Grants `/dev/dri` (GPU render nodes) and the WendyOS compositor's Wayland socket; allows the container to present to a locally-attached monitor as a Wayland client. Requires a display-enabled WendyOS image; on headless images the socket is absent so nothing renders. On Jetson, GPU graphics userspace is injected from the host via CDI. At most one per app. |
@@ -66,9 +64,6 @@ capabilities and installed CLI validation:
 | `mcp` | `port` | none | Exposes an MCP server port for agentic tool access. |
 | `episode-write` | none | `streams` | Grants app-scoped Wendy Data sockets. `WENDY_DATA_SOCKET` accepts legacy events/predictions; `WENDY_DATA_STREAM_DIR` contains declared lightweight or durable stream sockets. At most one entitlement per app. |
 | `admin` | none | none | Grants the container the wendy-agent's local control socket (exposed as `WENDY_AGENT_SOCKET`, currently `/run/wendy/agent/agent.sock` — read the env var, don't hard-code). This is the agent's **full gRPC with no authentication** — an app with `admin` can start, stop, and delete apps and read all device data locally. **Grant it only to fully-trusted first-party apps.** At most one per app. Requires an agent build that serves the local socket. |
-
-`network.ports` being accepted by validation does not establish port forwarding.
-For host networking, verify the app's listening address and port directly.
 
 Use the `wendy-data` workflow for stream configuration, event triggers, durable
 acknowledgements, and export. Recording data does not require `admin`.

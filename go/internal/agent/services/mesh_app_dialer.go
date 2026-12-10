@@ -43,6 +43,9 @@ func (a *MeshAppDialer) DialDevice(ctx context.Context, device meshid.Device, po
 		return conn, mode, err
 	}
 	if conn, err := a.dialTCPOnLAN(ctx, device, port); !errors.Is(err, meshsession.ErrNoRoute) {
+		if errors.Is(err, meshsession.ErrDenied) {
+			return a.dialCloudAfterDenial(ctx, device, port, "lan-direct", err)
+		}
 		return conn, "lan-direct", err
 	}
 	a.mesh.mu.Lock()
@@ -67,17 +70,27 @@ func (a *MeshAppDialer) DialDevice(ctx context.Context, device meshid.Device, po
 	}
 	ms := float64(a.mesh.now().Sub(started).Milliseconds())
 	if err != nil {
-		// Use Cloud only when there is no local mesh route. A mesh denial,
-		// identity failure, or transport failure is returned to the app.
+		// Each transport checks its own port grant, including for known addresses.
 		if errors.Is(err, meshsession.ErrNoRoute) {
 			a.mesh.metrics.RecordDial(device, "local-mesh", "no_route", ms)
 			return a.dialCloud(ctx, device, port)
 		}
 		a.mesh.metrics.RecordDial(device, "local-mesh", "error", ms)
+		if errors.Is(err, meshsession.ErrDenied) {
+			return a.dialCloudAfterDenial(ctx, device, port, "local-mesh", err)
+		}
 		return nil, "local-mesh", err
 	}
 	a.mesh.metrics.RecordDial(device, "local-mesh", "ok", ms)
 	return conn, "local-mesh", nil
+}
+
+func (a *MeshAppDialer) dialCloudAfterDenial(ctx context.Context, device meshid.Device, port uint16, localMode string, denial error) (net.Conn, string, error) {
+	conn, mode, err := a.dialCloud(ctx, device, port)
+	if errors.Is(err, meshsession.ErrNoRoute) {
+		return nil, localMode, denial
+	}
+	return conn, mode, err
 }
 
 func (a *MeshAppDialer) dialCloud(ctx context.Context, device meshid.Device, port uint16) (net.Conn, string, error) {
@@ -95,7 +108,7 @@ func (a *MeshAppDialer) dialCloud(ctx context.Context, device meshid.Device, por
 	}
 	a.mesh.metrics.RecordDial(device, "cloud-app", result, float64(a.mesh.now().Sub(started).Milliseconds()))
 	if err != nil {
-		return nil, "cloud-app", fmt.Errorf("no authenticated local Wendy Net route; Cloud app relay: %w", err)
+		return nil, "cloud-app", fmt.Errorf("Cloud app relay: %w", err)
 	}
 	return conn, "cloud-app", nil
 }

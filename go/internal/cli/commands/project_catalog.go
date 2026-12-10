@@ -70,7 +70,9 @@ func projectFields(name string) []projectField {
 			{"mode", "mode", "Network mode", "Use virtual, host, host-admin, or none. Replace legacy bridge with virtual --internet true and legacy mesh with virtual --internet false.", "string", "bridge", false},
 			{"internet", "internet", "Internet access", "Allow outbound internet and upstream DNS in virtual mode (true or false)", "bool", "", false},
 			{"serviceCIDR", "service-cidr", "Wendy service CIDR", "Virtual defaults to 10.99.0.0/16. Legacy mesh requires an explicit range.", "string", "", false},
-			{"ports", "ports", "Wendy peer port mappings", "JSON array, for example [{\"host\":8080,\"container\":8080}]; empty for none", "array", "", false},
+			{"ports", "ports", "Port mappings", `JSON array, for example [{"containerPort":8080,"externalPort":80,"expose":["host"]}]`, "array", "", false},
+			{"browse", "browse", "Services to browse", `JSON array, for example [{"service":"_http._tcp","sources":["wendy-net","host"]}]`, "array", "", false},
+			{"publish", "publish", "Services to publish", `JSON array, for example [{"service":"_http._tcp","containerPort":8080,"expose":["cloud"]}]`, "array", "", false},
 		}
 	case "bluetooth":
 		return []projectField{{"mode", "mode", "Bluetooth mode", "Optional Bluetooth access mode", "string", "", false}}

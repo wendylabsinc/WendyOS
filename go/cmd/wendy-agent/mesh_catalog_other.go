@@ -23,9 +23,12 @@ func newMeshCatalogManager(string, *meshingress.Registry, *zap.Logger) *meshCata
 func (*meshCatalogManager) Activate(context.Context, *localmesh.Credentials, func() localmesh.NodeSnapshot, *mesh.VIPTable, bool, bool, *localmesh.ControlHub) error {
 	return nil
 }
-func (*meshCatalogManager) Deactivate()                   {}
-func (*meshCatalogManager) DisablePhysicalLANProjection() {}
-func (*meshCatalogManager) StartMeshApp(string, string, string, string, string, string, []appconfig.PortMapping) error {
+func (*meshCatalogManager) CloudCatalogue() *meshcatalog.CloudCatalogue                    { return nil }
+func (*meshCatalogManager) Enroll(context.Context, *localmesh.Credentials, *mesh.VIPTable) {}
+func (*meshCatalogManager) Unenroll(context.Context)                                       {}
+func (*meshCatalogManager) Deactivate()                                                    {}
+func (*meshCatalogManager) DisablePhysicalLANProjection()                                  {}
+func (*meshCatalogManager) StartMeshApp(string, string, string, string, string, string, []appconfig.PortMapping, appconfig.ServiceDiscoveryPolicy) error {
 	return nil
 }
 func (*meshCatalogManager) StopMeshApp(string) {}
@@ -38,3 +41,5 @@ func (*meshCatalogManager) SetGatewayOffer(enabled bool) error {
 func (*meshCatalogManager) GatewayOffers() []meshcatalog.Record { return nil }
 
 func (*meshCatalogManager) SensorSources() []models.LANDevice { return nil }
+
+func (*meshCatalogManager) RunHostDiscovery(context.Context) {}
