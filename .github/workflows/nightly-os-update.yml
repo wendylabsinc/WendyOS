@@ -24,8 +24,8 @@ concurrency:
   cancel-in-progress: false
   queue: max
 
-# All wendy CLI invocations in this workflow run via "ssh localhost" rather than
-# directly. The self-hosted runner runs as a macOS LaunchAgent which does not
+# The device jobs invoke wendy via "ssh localhost". The self-hosted runner runs
+# as a macOS LaunchAgent which does not
 # hold the Local Network TCC permission that macOS requires for mDNS (.local)
 # resolution and link-local connections. SSHing to localhost spawns a shell
 # under the logged-in user session, which does have that permission.
@@ -217,4 +217,5 @@ jobs:
           $SSH "$SSH_ENV && cd '$WORKDIR' && ./go/bin/wendy device info --json --device '$DEVICE_HOSTNAME'" \
             | jq '{osVersion, agentVersion: .version}'
 
-          $SSH "$SSH_ENV && cd '$WORKDIR' && go/scripts/test-templates.sh -w ./go/bin/wendy -h '$DEVICE_HOSTNAME'"
+          # Nightly Build-Only Examples covers Pipecat, which needs a real key and audio hardware to run.
+          $SSH "$SSH_ENV && cd '$WORKDIR' && go/scripts/test-templates.sh -w ./go/bin/wendy -h '$DEVICE_HOSTNAME' --exclude-template voice-ai-pipecat"
