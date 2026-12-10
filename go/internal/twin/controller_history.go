@@ -22,7 +22,11 @@ type savedCommand struct {
 }
 
 func (s *Store) controllerHistory(write bool, fn func(*bolt.Tx) error) error {
-	path := filepath.Join(s.directory, "controller-history.db")
+	return s.database("controller-history.db", write, fn)
+}
+
+func (s *Store) database(name string, write bool, fn func(*bolt.Tx) error) error {
+	path := filepath.Join(s.directory, name)
 	// Short-lived transactions allow a replacement process to access the same
 	// volume. Bolt serializes reservations even across overlapping processes.
 	db, err := bolt.Open(path, 0600, &bolt.Options{ReadOnly: !write, Timeout: 2 * time.Second})
@@ -30,7 +34,7 @@ func (s *Store) controllerHistory(write bool, fn func(*bolt.Tx) error) error {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("open controller history: %w", err)
+		return fmt.Errorf("open %s: %w", name, err)
 	}
 	defer db.Close()
 	if !write {

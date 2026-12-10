@@ -62,7 +62,7 @@ func (s *Server) g1Task(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, err)
 		return
 	}
-	full, err := s.Store.Get(room.Site.ID)
+	full, err := s.Store.assets(room)
 	if err != nil || len(full.Model) == 0 {
 		respond(w, nil, errors.New("G1 requires the saved room model"))
 		return
@@ -203,7 +203,12 @@ func (s *Server) g1Task(w http.ResponseWriter, r *http.Request) {
 	if parent == nil {
 		parent = context.Background()
 	}
-	out, err := c.start(parent, q.ID, q.Frame, sha, q.Kind, q.Drink, q.Arm, [2]float64{point.X, -point.Z}, task)
+	var out robotTaskStatus
+	err = s.Store.withFrame(q.Frame, func() error {
+		var startErr error
+		out, startErr = c.start(parent, q.ID, q.Frame, sha, q.Kind, q.Drink, q.Arm, [2]float64{point.X, -point.Z}, task)
+		return startErr
+	})
 	respond(w, out, err)
 }
 

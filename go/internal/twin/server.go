@@ -57,6 +57,7 @@ type robotSession struct {
 	roomCamera                 *roomCameraAttempt // protected by searchMu
 	searchMu                   sync.Mutex
 	searchCancel               context.CancelFunc
+	searchFrames               []string
 	searchRoot                 uint64
 	searchState, searchMessage string
 	searchTurns, searchMoves   int
@@ -128,6 +129,8 @@ func (s *Server) initialize() {
 func (s *Server) Handler() http.Handler {
 	s.initialize()
 	mux := http.NewServeMux()
+	s.registerRoomAttachments(mux)
+	s.registerRoomFrames(mux)
 	if s.capture != nil {
 		s.capture.Register(mux)
 	}
@@ -181,13 +184,14 @@ func (s *Server) Handler() http.Handler {
 		if !decode(w, r, &input, 1<<20) {
 			return
 		}
-		room, e := s.Store.Frame(r.PathValue("id") + "/" + input.ModelRevision)
-		if e != nil {
-			respond(w, nil, e)
-			return
-		}
-		result, e := s.people.Update(strings.ToLower(room.Site.ID), input.Observations, time.Now())
-		respond(w, result, e)
+		frame := strings.ToLower(r.PathValue("id") + "/" + input.ModelRevision)
+		var result []PersonTrack
+		err := s.Store.withFrame(frame, func() error {
+			var err error
+			result, err = s.people.Update(frame, input.Observations, time.Now())
+			return err
+		})
+		respond(w, result, err)
 	})
 	mux.HandleFunc("POST /v1/robot", s.robotRead)
 	return mux
@@ -442,7 +446,9 @@ func (s *Server) runRobotRequest(w http.ResponseWriter, r *http.Request, q twinr
 		}
 	case "align":
 		if len(q.Fusion) == 0 {
-			err = robot.Align(q.Sequence, q.Frame, q.X, q.Z, q.Floor, q.Yaw)
+			err = s.Store.withFrame(q.Frame, func() error {
+				return robot.Align(q.Sequence, q.Frame, q.X, q.Z, q.Floor, q.Yaw)
+			})
 		} else {
 			var geometry twinrobot.SiteFusionRequest
 			if err = json.Unmarshal(q.Fusion, &geometry); err == nil {
@@ -453,7 +459,9 @@ func (s *Server) runRobotRequest(w http.ResponseWriter, r *http.Request, q twinr
 						err = s.Store.SaveLocalizationGeometry(geometry)
 					}
 					if err == nil {
-						err = robot.AlignWithGeometry(q.Sequence, q.Frame, q.X, q.Z, q.Floor, q.Yaw, geometry)
+						err = s.Store.withFrame(q.Frame, func() error {
+							return robot.AlignWithGeometry(q.Sequence, q.Frame, q.X, q.Z, q.Floor, q.Yaw, geometry)
+						})
 					}
 				}
 			}
@@ -478,7 +486,9 @@ func (s *Server) runRobotRequest(w http.ResponseWriter, r *http.Request, q twinr
 		if session.pendingRoot == match {
 			match = session.pendingSequence
 		}
-		err = robot.ConfirmLocalization(q.Sequence, match, q.Frame, q.Index)
+		err = s.Store.withFrame(q.Frame, func() error {
+			return robot.ConfirmLocalization(q.Sequence, match, q.Frame, q.Index)
+		})
 		if err == nil && (session.pendingSequence == q.MatchSequence || session.pendingRoot == q.MatchSequence) && session.pendingFrame == q.Frame {
 			err = s.Store.SaveReferences(q.Frame, session.serial, session.pending.Reference)
 		}

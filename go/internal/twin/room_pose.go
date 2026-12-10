@@ -42,7 +42,7 @@ func (s *Store) poseRoomIdentity(id string) (string, string, error) {
 	if room.Removed || !room.HasModel {
 		return "", "", errRoomFrameChanged
 	}
-	path, err := s.path(id, ".usdz")
+	path, err := s.roomAssetPath(*room, ".usdz")
 	if err != nil {
 		return "", "", err
 	}

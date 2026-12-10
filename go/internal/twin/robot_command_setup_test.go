@@ -29,6 +29,13 @@ func (r *setupTestRobot) Status() twinrobot.SiteRobotSnapshot {
 	defer r.mu.Unlock()
 	return r.state
 }
+func (r *setupTestRobot) RetireRoomFrame(frame string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if strings.EqualFold(r.state.Frame, frame) {
+		r.state.Frame, r.state.Aligned, r.state.Moving = "", false, false
+	}
+}
 func (r *setupTestRobot) CommandActive() bool { return false }
 func (r *setupTestRobot) Close()              { r.mu.Lock(); defer r.mu.Unlock(); r.closed = true }
 func (r *setupTestRobot) ExecuteCommand(ctx context.Context, q twinrobot.Command) twinrobot.CommandResult {

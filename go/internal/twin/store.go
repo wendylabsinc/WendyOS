@@ -34,6 +34,9 @@ type Site struct {
 	CaptureLocation    *json.RawMessage  `json:"captureLocation,omitempty"`
 }
 type Room struct {
+	siteEditRevision uint64
+	// Committed frames in chronological order, excluding the current frame.
+	PreviousModelRevisions  []string                  `json:"previousModelRevisions,omitempty"`
 	HasLocalizationGeometry bool                      `json:"hasLocalizationGeometry"`
 	LocalizationGeometry    *RoomLocalizationGeometry `json:"localizationGeometry,omitempty"`
 
@@ -59,6 +62,13 @@ type Room struct {
 	Waypoints map[string]RoomObject `json:"waypoints,omitempty"`
 	// Each recognized place is anchored to a localized camera viewpoint.
 	RecognizedPlaces map[string][]RoomObject `json:"recognizedPlaces,omitempty"`
+}
+
+// siteEditRevision is local concurrency metadata. A scan can span many automatic
+// mapping revisions, while a rename, camera edit or removal invalidates that scan.
+type storedRoom struct {
+	Room
+	SiteEditRevision uint64 `json:"siteEditRevision"`
 }
 type RoomObject struct {
 	X         float64 `json:"x"`
@@ -150,7 +160,7 @@ func (s *Store) assets(r Room) (Room, error) {
 	}
 	var e error
 	if r.HasModel {
-		path, err := s.path(r.Site.ID, ".usdz")
+		path, err := s.roomAssetPath(r, ".usdz")
 		if err != nil {
 			return r, err
 		}
@@ -160,7 +170,7 @@ func (s *Store) assets(r Room) (Room, error) {
 		}
 	}
 	if r.HasVisualMap {
-		path, err := s.path(r.Site.ID, ".visual-map")
+		path, err := s.roomAssetPath(r, ".visual-map")
 		if err != nil {
 			return r, err
 		}
@@ -237,7 +247,11 @@ func (s *Store) write(r Room) error {
 	r.FloorTiles = nil
 	r.Model = nil
 	r.VisualMap = nil
-	b, e := json.Marshal(r)
+	siteEditRevision := r.siteEditRevision
+	if siteEditRevision == 0 {
+		siteEditRevision = r.Revision
+	}
+	b, e := json.Marshal(storedRoom{Room: r, SiteEditRevision: siteEditRevision})
 	if e != nil {
 		return e
 	}
@@ -273,8 +287,8 @@ func (s *Store) Put(r Room) (Room, error) {
 	if e := validateSite(r.Site); e != nil {
 		return r, e
 	}
-	if len(r.Model) > 128<<20 || (len(r.Model) > 0 && (len(r.Model) < 4 || string(r.Model[:4]) != "PK\x03\x04")) {
-		return r, errors.New("invalid model")
+	if err := validateRoomAssets(r); err != nil {
+		return r, err
 	}
 	old, e := s.read(r.Site.ID)
 	if e != nil && !os.IsNotExist(e) {
@@ -286,7 +300,7 @@ func (s *Store) Put(r Room) (Room, error) {
 	// Clients cannot rewrite robot observations, sequence guards, or geometry frames.
 	if e == nil {
 		if !strings.EqualFold(old.Site.ModelRevision, r.Site.ModelRevision) {
-			return r, errors.New("create a new room for a different coordinate frame")
+			return r, errors.New("use the room's frames endpoint for a different coordinate frame")
 		}
 		// Older clients omit the original scan's GPS and compass on room edits.
 		if r.Site.CaptureLocation == nil {
@@ -303,8 +317,9 @@ func (s *Store) Put(r Room) (Room, error) {
 			r.VisualMap = old.VisualMap
 		}
 		if !bytes.Equal(r.Model, old.Model) || !sameJSONAsset(r.VisualMap, old.VisualMap) || r.Site.MetresPerModelUnit != old.Site.MetresPerModelUnit {
-			return r, errors.New("room geometry and scale are immutable; contribute registered observations or create a new room")
+			return r, errors.New("room geometry and scale are immutable within a frame. Contribute registered observations or create a new frame")
 		}
+		r.PreviousModelRevisions = old.PreviousModelRevisions
 		r.LocalizationGeometry = old.LocalizationGeometry
 		r.HasLocalizationGeometry = old.HasLocalizationGeometry
 		r.VisualMap = old.VisualMap
@@ -320,6 +335,7 @@ func (s *Store) Put(r Room) (Room, error) {
 		r.LegacyPoints = old.LegacyPoints
 		r.Sources = old.Sources
 	} else {
+		r.PreviousModelRevisions = nil
 		r.LocalizationGeometry = nil
 		r.HasLocalizationGeometry = false
 		r.HasModel = len(r.Model) > 0
@@ -330,7 +346,7 @@ func (s *Store) Put(r Room) (Room, error) {
 			}
 		}
 		if r.HasVisualMap {
-			if !r.HasModel || len(r.VisualMap) > 64<<20 {
+			if !r.HasModel {
 				return r, errors.New("invalid visual map")
 			}
 			if e = s.writeAsset(r.Site.ID, ".visual-map", r.VisualMap); e != nil {
@@ -348,6 +364,7 @@ func (s *Store) Put(r Room) (Room, error) {
 		r.Sources = nil
 	}
 	r.Revision++
+	r.siteEditRevision = r.Revision
 	r.FloorTiles = FloorTiles(r.Points)
 	return r, s.write(r)
 }

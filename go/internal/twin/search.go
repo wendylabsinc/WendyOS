@@ -154,6 +154,7 @@ func (s *Server) startSearch(session *robotSession, q twinrobot.Request) error {
 		return errors.New("search superseded")
 	}
 	session.searchCancel = cancel
+	session.searchFrames = input.Frames()
 	session.searchRoot = q.Sequence
 	session.searchState = "searching"
 	session.searchMessage = "Checking robot observations"
@@ -242,6 +243,16 @@ func (s *Server) runSearch(ctx context.Context, cancel context.CancelFunc, sessi
 			session.robot.Stop(root + 999999)
 		}
 		finish("failed", message, lastReport)
+	}
+	// A rescan during geometry preparation may finish before the session's
+	// cancellation callback was registered. Check once before any search step.
+	if s.Store != nil {
+		for _, frame := range input.Frames() {
+			if _, err := s.Store.Frame(frame); err != nil {
+				finish("failed", err.Error(), nil)
+				return
+			}
+		}
 	}
 	phase := func(value string) {
 		session.searchMu.Lock()

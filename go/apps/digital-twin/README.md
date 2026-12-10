@@ -26,8 +26,9 @@ Opening Digital Twin in the macOS or iOS app automatically installs the bundled
 Linux service on the selected device, starts it when stopped, and waits for its
 health endpoint. When the installed version differs, macOS asks whether to
 update or keep the installed version for this connection. Updates preserve the
-named room-data volume. ARM64 and x86-64 bundles ship with the Apple app; no
-separate CLI or registry download is required.
+named room-data volume. After the first in-place rescan, the volume requires a
+gateway twin with frame-history support. The Apple app includes both ARM64 and
+x86-64 bundles.
 
 For standalone deployment, prepare a build context and use the Wendy CLI or MCP:
 
@@ -110,12 +111,11 @@ ROS and can use an installed mapper for attended movement through the web contro
 
 ## State and control rules
 
-Room writes use optimistic revisions. A stale editor receives HTTP 409 instead
-of overwriting another node. Contributions carry a source, monotonic sequence and
-model revision. Linux merges ten-centimetre voxels, up to 200,000 per room, and
-atomically replaces and fsyncs the room file. Confirmed localization references
-are persisted with their room. People positions expire after 1.25 seconds and
-are never restored as live readings after a restart.
+To rescan a room, `PUT /v1/rooms/{id}/frames/{modelRevision}` with the existing room ID, the numeric `revision` from the start of the scan, and the new scan in the usual room payload. Mapping can continue during capture. A competing room edit or rescan returns HTTP 409. Read earlier scans with `GET` at the same path using an ID from `previousModelRevisions`. Each frame keeps its own coordinates and waypoints.
+
+Attach data with `PUT /v1/rooms/{id}/attachments/{uuid}`, supplying `id`, `type`, a positive integer `version`, `source`, and an absolute URI in `contentRef`. Spatial data also supplies `frame` (`room UUID/model revision UUID`) and `units`. Use `GET` on the same path to read a reference, or on `/v1/rooms/{id}/attachments` to list references and pass `nextCursor` as `after` for the next page. Retrying an identical attachment is safe. The producer owns its content and access permissions.
+
+Registered point contributions carry a source, monotonic sequence and model revision. Linux merges ten-centimetre voxels, up to 200,000 per room, and atomically replaces and fsyncs the room file. It saves confirmed localization references with their frame. Live people positions expire after 1.25 seconds and are cleared on restart.
 
 Linux retains observations after a UI disconnect, but background mapping and
 search status reads cannot renew the operator's motion lease. The existing

@@ -10,6 +10,39 @@ import (
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
+func TestRetireRoomFrameInvalidatesMotionAndPreservesStopFailure(t *testing.T) {
+	for _, mode := range []string{"idle", "moving", "stop fails"} {
+		t.Run(mode, func(t *testing.T) {
+			r, transport := readySiteRobot()
+			frame := r.frame
+			r.intentActive, r.moving = mode != "idle", mode != "idle"
+			r.preview = []sitenav.Point{{X: 2}}
+			if mode == "stop fails" {
+				transport.stopError = errors.New("offline")
+			}
+			r.RetireRoomFrame("another/room")
+			if r.frame != frame || len(transport.commands) != 0 {
+				t.Fatal("rescan affected another room")
+			}
+			r.RetireRoomFrame(frame)
+			r.RetireRoomFrame(frame)
+			s := r.Status()
+			if !s.Pose || s.Aligned || s.Frame != "" || s.Moving || len(s.Route) != 0 || r.intentActive || s.StopUnconfirmed != (mode == "stop fails") {
+				t.Fatalf("invalid state after rescan: %+v", s)
+			}
+			if mode == "idle" && len(transport.commands) != 0 {
+				t.Fatal("idle retirement sent a robot command")
+			}
+			if mode != "idle" && (len(transport.commands) != 1 || transport.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP) {
+				t.Fatalf("expected one stop: %+v", transport.commands)
+			}
+			if err := r.Destination(100, frame, 2, 0, true); err == nil {
+				t.Fatal("retired coordinates accepted for movement")
+			}
+		})
+	}
+}
+
 func TestResetLocalizationStopsAndDiscardsConfirmedPosition(t *testing.T) {
 	r, commands := readySiteRobot()
 	r.commandSequence, r.localizationSequence = 5, 4

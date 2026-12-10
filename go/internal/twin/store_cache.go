@@ -73,9 +73,15 @@ func (s *Store) roomSnapshot(id string) (*cachedRoom, error) {
 		return nil, err
 	}
 	change, hasChange = roomFileChange(info)
-	var room Room
-	if err = json.Unmarshal(bytes, &room); err != nil {
+	var record storedRoom
+	if err = json.Unmarshal(bytes, &record); err != nil {
 		return nil, err
+	}
+	room := record.Room
+	room.siteEditRevision = record.SiteEditRevision
+	if room.siteEditRevision == 0 {
+		// Earlier versions stored only the total room revision.
+		room.siteEditRevision = room.Revision
 	}
 	entry := &cachedRoom{room: room, info: info, change: change, used: s.roomTick, bytes: roomRetainedBytes(room)}
 	if hasChange && entry.bytes <= roomCacheMaxBytes {
@@ -103,6 +109,7 @@ func (s *Store) roomFloor(id string, entry *cachedRoom) []Point {
 }
 
 func cloneRoom(room Room) Room {
+	room.PreviousModelRevisions = slices.Clone(room.PreviousModelRevisions)
 	if location := room.Site.CaptureLocation; location != nil {
 		copy := slices.Clone(*location)
 		room.Site.CaptureLocation = &copy
@@ -165,6 +172,10 @@ func roomListItem(room Room) Room {
 // cache is also entry-bounded so tiny rooms cannot retain unbounded metadata.
 func roomRetainedBytes(room Room) int64 {
 	n := int64(2048) + int64(unsafe.Sizeof(cachedRoom{})) + int64(len(room.Site.ID)+len(room.Site.Name)+len(room.Site.ModelRevision))
+	n += int64(cap(room.PreviousModelRevisions)) * int64(unsafe.Sizeof(""))
+	for _, revision := range room.PreviousModelRevisions {
+		n += int64(len(revision))
+	}
 	n += int64(cap(room.Model) + cap(room.VisualMap))
 	if location := room.Site.CaptureLocation; location != nil {
 		n += int64(cap(*location))

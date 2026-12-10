@@ -129,6 +129,7 @@ func (s *Server) startRoomLocalization(session *robotSession, q twinrobot.Reques
 	session.cancelFind()
 	ctx, cancel := context.WithTimeout(s.Context, 5*time.Minute)
 	session.searchCancel, session.searchRoot = cancel, q.Sequence
+	session.searchFrames = input.Frames()
 	session.searchState, session.searchPhase, session.searchMessage = "searching", "matching", "Checking robot observations"
 	session.searchTurns, session.searchMoves, session.searchReport = 0, 0, nil
 	session.roomCamera, session.localizationCamera = nil, nil

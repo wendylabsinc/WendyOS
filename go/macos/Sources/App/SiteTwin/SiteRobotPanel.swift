@@ -605,7 +605,8 @@ final class SiteRobotMapModel: ObservableObject {
         candidates = []
         selected = true; anchor = nil; lastPosition = nil; destination = nil; placing = true
     }
-    func point(_ point: SitePoint, immediate: Bool) {
+    func point(_ point: SitePoint, frame sceneFrame: String, immediate: Bool) {
+        guard frame.caseInsensitiveCompare(sceneFrame) == .orderedSame else { return }
         guard selected, point.isValid, handle != 0, !lensCalibrating else { return }
         if !candidates.isEmpty { error = "Confirm the suggested Go2 position before choosing a destination."; return }
         if placing {

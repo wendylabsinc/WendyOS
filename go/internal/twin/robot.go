@@ -1,9 +1,31 @@
 package twin
 
 import (
+	"slices"
+	"strings"
+
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 )
+
+// Drop the superseded frame after its replacement is committed. A controller
+// may have localized elsewhere meanwhile, so it checks its frame under lock.
+func (s *Server) retireGo2Frame(frame string) {
+	s.mu.Lock()
+	sessions := make([]*robotSession, 0, len(s.observers))
+	for _, observer := range s.observers {
+		sessions = append(sessions, observer)
+	}
+	s.mu.Unlock()
+	for _, session := range sessions {
+		session.searchMu.Lock()
+		if session.searchCancel != nil && slices.ContainsFunc(session.searchFrames, func(f string) bool { return strings.EqualFold(f, frame) }) {
+			session.searchCancel()
+		}
+		session.searchMu.Unlock()
+		session.robot.RetireRoomFrame(frame)
+	}
+}
 
 // robotControl separates the HTTP/job lifecycle from the live transport.
 // Production uses the same tested Go2 engine for every operation.
@@ -17,6 +39,7 @@ type robotControl interface {
 	ReleaseOperator()
 	ResumeOperator(frame string, lastReserved uint64) (uint64, error)
 	Stop(uint64)
+	RetireRoomFrame(string)
 	ResetLocalization(uint64, string) error
 	StartRoomFromOdometry(uint64, string) error
 	Align(uint64, string, float64, float64, float64, float64) error

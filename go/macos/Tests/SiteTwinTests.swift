@@ -482,14 +482,23 @@ private actor CachedRoomServer {
         let url = request.url!
         paths.append(url.path)
         if request.httpMethod == "PUT" {
-            struct Update: Decodable { var site: Site; var revision: UInt64; var removed: Bool }
+            struct Update: Decodable { var site: Site; var revision: UInt64; var removed: Bool; var model: Data?; var visualMap: SiteVisualMap? }
             let data = try #require(request.httpBody)
             let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-            #expect(Set(fields.keys) == ["site", "revision", "removed"])
             let update = try JSONDecoder().decode(Update.self, from: data)
-            #expect(url.lastPathComponent == room.site.id.uuidString.lowercased())
             guard update.revision == room.revision else {
                 return (Data(), HTTPURLResponse(url: url, statusCode: 409, httpVersion: nil, headerFields: nil)!)
+            }
+            if url.deletingLastPathComponent().lastPathComponent == "frames" {
+                #expect(url.path == "/v1/rooms/\(room.site.id.uuidString.lowercased())/frames/\(update.site.modelRevision.uuidString.lowercased())")
+                let model: Data = try #require(update.model)
+                room.model = model
+                room.visualMap = update.visualMap
+                room.hasVisualMap = update.visualMap != nil
+                room.points = []
+            } else {
+                #expect(Set(fields.keys) == ["site", "revision", "removed"])
+                #expect(url.lastPathComponent == room.site.id.uuidString.lowercased())
             }
             room.site = update.site
             room.removed = update.removed
@@ -616,4 +625,31 @@ private actor CachedRoomServer {
     #expect(renamed.modelURL == original.modelURL)
     #expect(renamed.visualMapURL == original.visualMapURL)
     #expect(try await store.load(id: site.id).site == site)
+}
+
+@Test func replacingRoomScanRetainsIdentityAndChecksOriginalRevision() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let camera = SiteCamera(gatewayID: "gateway", sourceID: "door", name: "Door", position: SitePoint(x: 2, y: 1, z: 0))
+    let site = Site(name: "Workshop", cameras: [camera])
+    let server = CachedRoomServer(site: site)
+    let store = SiteStore(directory: directory, endpoint: URL(string: "http://localhost")!,
+                          fetch: { try await server.fetch($0) })
+    let original = try await store.load(id: site.id)
+    let current = try await store.renameRoom(id: original.id, to: "West workshop")
+    var scan = Site(name: "Phone scan", metresPerModelUnit: 0.1)
+    scan.captureLocation = SiteCaptureLocation(position: .init(latitude: 52, longitude: 5, horizontalAccuracyMeters: 3, timestampUnixMilliseconds: 10), heading: nil)
+    let model = Data([0x50, 0x4b, 0x03, 0x04, 2])
+    let map = SiteVisualMap(modelRevision: scan.modelRevision, modelSHA256: SiteVisualMap.digest(model), capturedAt: Date(),
+                            frameCount: 1, landmarks: Data(count: 120 * 131 * 4))
+    let archive = try SiteArchive(site: scan, model: model, visualMap: map)
+    await #expect(throws: (any Error).self) { try await store.replaceScan(in: original, with: archive) }
+    let updated = try await store.replaceScan(in: current, with: archive)
+    #expect(updated.id == current.id && updated.site.name == current.site.name)
+    #expect(updated.site.modelRevision != current.site.modelRevision && updated.revision == current.revision + 1)
+    #expect(updated.site.captureLocation == scan.captureLocation && updated.site.metresPerModelUnit == 0.1)
+    #expect(updated.site.cameras.first?.id == camera.id && updated.site.cameras.first?.position == nil)
+    #expect(updated.modelURL != current.modelURL && updated.points.isEmpty)
+    let mapURL = try #require(updated.visualMapURL)
+    _ = try SiteVisualMap.read(mapURL, revision: updated.site.modelRevision, model: model)
 }

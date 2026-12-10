@@ -206,6 +206,7 @@ func (s *Server) prepareActiveLocalization(requestContext context.Context, sessi
 	session.searchState, session.searchPhase, session.searchMessage = "searching", "matching", "Starting movement-assisted localization"
 	session.searchTurns, session.searchMoves = 0, 0
 	session.searchCancel = cancelOwner
+	session.searchFrames = input.Frames()
 	session.searchMu.Unlock()
 	s.checkpointLocalization(session.serial, record, true)
 	initial := twinrobot.CommandResult{State: "running", Message: "Movement-assisted localization started: matching current observations, then bounded turns and nearby viewpoints as needed. Go2 checks new headings for up to five minutes and may start up to three viewpoint moves. Stop cancels it; a running receipt is not confirmed alignment.", Snapshot: session.robot.Status()}

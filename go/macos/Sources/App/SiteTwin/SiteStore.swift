@@ -9,9 +9,8 @@ public struct StoredSite: Sendable, Identifiable {
     public var floorTiles: [SitePoint] = []
     public var revision: UInt64 = 0
     public var id: UUID { site.id }
-    func matches(frame: String) -> Bool {
-        frame.caseInsensitiveCompare("\(id)/\(site.modelRevision)") == .orderedSame
-    }
+    var frame: String { "\(id)/\(site.modelRevision)" }
+    func matches(frame: String) -> Bool { self.frame.caseInsensitiveCompare(frame) == .orderedSame }
 }
 
 /// Site data contains no connection credentials. Import never initiates network
@@ -192,6 +191,8 @@ public actor SiteStore {
 
     private func cache(_ room: RemoteRoom) throws -> StoredSite {
         try room.site.validate()
+        // A poll begun before a rescan may arrive after the new frame.
+        if let latest = rendered[room.site.id], latest.revision > room.revision { return latest }
         guard room.hasModel != true || room.model != nil,
               room.hasVisualMap != true || room.visualMap != nil else { throw SiteError.invalidSite }
         let folder = assetFolder(room.site)
@@ -231,6 +232,20 @@ public actor SiteStore {
     private func putRemote(_ room: RemoteRoom) async throws -> StoredSite {
         let data = try await request("v1/rooms/" + room.site.id.uuidString.lowercased(), method: "PUT", body: JSONEncoder().encode(room))
         return try cache(JSONDecoder().decode(RemoteRoom.self, from: data))
+    }
+
+    func replaceScan(in original: StoredSite, with archive: SiteArchive) async throws -> StoredSite {
+        var site = original.site
+        site.replaceModel(metresPerUnit: archive.site.metresPerModelUnit)
+        site.captureLocation = archive.site.captureLocation
+        var map = archive.visualMap
+        map?.modelRevision = site.modelRevision
+        let update = RemoteRoom(site: site, revision: original.revision, model: archive.model, visualMap: map, removed: false)
+        let path = "v1/rooms/\(site.id.uuidString.lowercased())/frames/\(site.modelRevision.uuidString.lowercased())"
+        let data = try await request(path, method: "PUT", body: JSONEncoder().encode(update))
+        let room = try JSONDecoder().decode(RemoteRoom.self, from: data)
+        guard room.site.id == original.id, room.site.modelRevision == site.modelRevision else { throw SiteError.invalidSite }
+        return try cache(room)
     }
 
     public func contribute(model: URL, to site: Site, transform: [Double]) async throws {

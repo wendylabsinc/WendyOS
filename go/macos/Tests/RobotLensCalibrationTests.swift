@@ -321,7 +321,10 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
 @MainActor @Test func moveUsesTheAcceptedDestinationInTheCurrentRoom() async throws {
     try await withRotationModel(aligned: true) { model, robot in
         let goal = SitePoint(x: 2, y: 1.2, z: -4)
-        model.point(goal, immediate: false)
+        let frame = try #require(await robot.openedFrames.first)
+        model.point(goal, frame: UUID().uuidString, immediate: true)
+        #expect(model.destination == nil)
+        model.point(goal, frame: frame, immediate: false)
         for _ in 0..<100 {
             if model.canMoveToDestination { break }
             try await Task.sleep(for: .milliseconds(10))
@@ -332,7 +335,7 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
             if await robot.destinations.count == 2 { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        model.point(SitePoint(x: -1, y: 1.2, z: 0), immediate: false)
+        model.point(SitePoint(x: -1, y: 1.2, z: 0), frame: frame, immediate: false)
         model.moveToPreviewedDestination()
         for _ in 0..<100 {
             if model.error == "The route is blocked." { break }

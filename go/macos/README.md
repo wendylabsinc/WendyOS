@@ -223,8 +223,9 @@ camera inventory. Cameras with stable identities can be previewed before a model
 is available.
 
 Import a textured USDZ scan, or choose **Sites > Reconstruct from Photos** on
-supported hardware. iPhones and iPads with RoomPlan support also offer **Scan
-Room**, which produces room geometry without photographic textures. **Add Camera**
+supported hardware. On iPhones and iPads with RoomPlan support, **Scan Room**
+creates a room and **Rescan This Room** saves a new scan under the existing room ID.
+**Replace Room Scan from File…** accepts a scan on either platform. **Add Camera**
 previews the feed, then uses an existing valid pose or starts automatic alignment
 against the room's visual references. It saves no placeholder location. If references
 are missing, capture them on iPhone; if matching fails, the camera stays unpositioned.
