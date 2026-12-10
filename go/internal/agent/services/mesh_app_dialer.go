@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -24,6 +25,8 @@ type MeshAppDialer struct {
 type appLANRuntime struct {
 	client    *meshsession.Client
 	discovery appLANDiscovery
+	missMu    sync.Mutex
+	misses    map[lanMissKey]time.Time // when each remembered miss expires
 }
 
 var _ mesh.PeerDialer = (*MeshAppDialer)(nil)

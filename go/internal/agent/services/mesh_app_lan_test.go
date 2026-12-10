@@ -132,3 +132,60 @@ func TestAppLANColdMissCoalescesAndDoesNotBlockFallback(t *testing.T) {
 		t.Fatal("missing asynchronous refresh")
 	}
 }
+
+func TestAppLANRemembersPeerWithoutListener(t *testing.T) {
+	peer := appTestMeshDevice(t)
+	source, err := meshid.ParseDevice(peer.Tenant(), "33333333-3333-4333-8333-333333333333")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, issue := newRPCPolicyIssuer(t)
+	cert, key := issue(3, "", source.Principal())
+	app := NewMeshAppDialer(NewMeshDialer(zap.NewNop(), cert, key, ca, nil))
+	now := time.Now()
+	app.mesh.now = func() time.Time { return now }
+	lan := &appLANRuntime{client: new(meshsession.Client)}
+	app.lan.Store(lan)
+	lan.discovery.refreshed = time.Now()
+	lan.discovery.rows = map[string]models.LANDevice{
+		"target": {IsMTLS: true, PrincipalURI: peer.Principal(), IPAddress: "192.0.2.5", Addresses: []string{"192.0.2.6"}, Port: 50052},
+	}
+	attempts, fail := 0, error(context.DeadlineExceeded)
+	open := func(context.Context, *meshsession.Client, netip.AddrPort) (bool, error) {
+		attempts++
+		return fail == nil, fail
+	}
+	dial := func(udp bool) error {
+		_, err := dialLANApplication(context.Background(), app, peer, 9000, udp, open)
+		return err
+	}
+	// An older or mesh-disabled peer is visible on the LAN but never answers.
+	if err := dial(true); !errors.Is(err, meshsession.ErrNoRoute) || attempts != 2 {
+		t.Fatalf("first dial: attempts=%d err=%v", attempts, err)
+	}
+	if err := dial(true); !errors.Is(err, meshsession.ErrNoRoute) || attempts != 2 {
+		t.Fatalf("repeat dial tried the silent peer again: attempts=%d err=%v", attempts, err)
+	}
+	// TCP and UDP use different listeners and are remembered separately.
+	if err := dial(false); !errors.Is(err, meshsession.ErrNoRoute) || attempts != 4 {
+		t.Fatalf("TCP dial: attempts=%d err=%v", attempts, err)
+	}
+	now = now.Add(lanMissTTL + time.Second)
+	fail = nil
+	if err := dial(true); err != nil || attempts != 5 {
+		t.Fatalf("dial after the miss expired: attempts=%d err=%v", attempts, err)
+	}
+	// A caller that gives up proves nothing about the peer.
+	fail = context.Canceled
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := dialLANApplication(ctx, app, peer, 9000, false, open); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	now = now.Add(lanMissTTL + time.Second)
+	fail = nil
+	before := attempts
+	if err := dial(false); err != nil || attempts != before+1 {
+		t.Fatalf("cancelled dial was remembered as a miss: attempts=%d err=%v", attempts-before, err)
+	}
+}

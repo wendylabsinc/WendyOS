@@ -34,7 +34,42 @@ type appLANDiscovery struct {
 const (
 	lanHintFresh     = 5 * time.Second
 	lanFirstHintWait = 250 * time.Millisecond
+	// lanMissTTL is how long a peer that answered on none of its LAN addresses
+	// goes straight to the routed mesh.
+	lanMissTTL = 30 * time.Second
 )
+
+// A UDP attempt to a peer without a physical listener gets no error back and
+// spends its whole budget, so the outcome is remembered per transport.
+type lanMissKey struct {
+	peer meshid.Device
+	udp  bool
+}
+
+func (l *appLANRuntime) missed(key lanMissKey, now time.Time) bool {
+	l.missMu.Lock()
+	defer l.missMu.Unlock()
+	until, ok := l.misses[key]
+	if ok && !now.Before(until) {
+		delete(l.misses, key)
+		return false
+	}
+	return ok
+}
+
+// A zero deadline forgets the miss.
+func (l *appLANRuntime) setMiss(key lanMissKey, until time.Time) {
+	l.missMu.Lock()
+	defer l.missMu.Unlock()
+	if until.IsZero() {
+		delete(l.misses, key)
+		return
+	}
+	if l.misses == nil {
+		l.misses = make(map[lanMissKey]time.Time)
+	}
+	l.misses[key] = until
+}
 
 func (d *appLANDiscovery) addresses(ctx context.Context, peer meshid.Device) []netip.AddrPort {
 	d.mu.Lock()
@@ -167,6 +202,11 @@ func dialLANApplication[T any](ctx context.Context, a *MeshAppDialer, peer meshi
 		return zero, meshsession.ErrNoRoute
 	}
 	started := a.mesh.now()
+	miss := lanMissKey{peer, udp}
+	if lan.missed(miss, started) {
+		return zero, meshsession.ErrNoRoute
+	}
+	tried := false
 	addresses := lan.discovery.addresses(ctx, peer)
 	setup, stop := context.WithTimeout(ctx, 3*lanBudget)
 	defer stop()
@@ -181,11 +221,13 @@ func dialLANApplication[T any](ctx context.Context, a *MeshAppDialer, peer meshi
 			// The native agent has its own authenticated management path.
 			continue
 		}
+		tried = true
 		attempt, cancel := context.WithTimeout(setup, lanBudget)
 		result, err := open(attempt, lan.client, netip.AddrPortFrom(addr.Addr(), servicePort))
 		cancel()
 		elapsed := float64(a.mesh.now().Sub(started).Milliseconds())
 		if err == nil {
+			lan.setMiss(miss, time.Time{})
 			a.mesh.metrics.RecordDial(peer, "lan-direct", "ok", elapsed)
 			return result, nil
 		}
@@ -196,6 +238,9 @@ func dialLANApplication[T any](ctx context.Context, a *MeshAppDialer, peer meshi
 	}
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
+	}
+	if tried {
+		lan.setMiss(miss, a.mesh.now().Add(lanMissTTL))
 	}
 	a.mesh.metrics.RecordDial(peer, "lan-direct", "no_route", float64(a.mesh.now().Sub(started).Milliseconds()))
 	return zero, meshsession.ErrNoRoute
