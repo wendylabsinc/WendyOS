@@ -62,7 +62,7 @@ func (s *Server) newRoomControl(id string, q roomControlRequest) *roomControlOwn
 	ctx, cancel := context.WithCancel(s.Context)
 	t := &bridgeTemperatures{singleBody: q.Serial != "" && os.Getenv("BRIDGE_GO2_SINGLE_BODY_SERIAL") == q.Serial}
 	g := &bridgeOrinThermal{}
-	go t.monitor(ctx, s.Conn, q.Serial)
+	go t.monitor(ctx, s.Conn, q.Serial, s.capture)
 	if t.singleBody {
 		go g.monitor(ctx, s.Conn)
 	}

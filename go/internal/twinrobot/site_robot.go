@@ -324,7 +324,7 @@ func (r *SiteRobot) receiveObservationBatch(stream siteRobotStream) (bool, error
 			return delivered, err
 		}
 		if t := m.GetTopic(); t != nil {
-			r.capture.Input(r.serial, "input/"+t.Topic, t.ReceivedUnixNanos, t, len(t.Data))
+			r.capture.Topic(r.serial, t)
 			if !mailbox.push(t) {
 				return delivered, nil
 			}
@@ -460,8 +460,6 @@ func (r *SiteRobot) receiveVideo() {
 		if len(frame) == 0 {
 			continue
 		}
-		video := message.GetVideo()
-		r.capture.Input(r.serial, "input/camera", video.ReceivedUnixNanos, video, len(frame))
 		if buffer := r.localizationVideo.Load(); buffer != nil {
 			buffer.capture(message.GetVideo())
 		}

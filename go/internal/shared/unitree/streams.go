@@ -42,6 +42,7 @@ type TopicMessage struct {
 
 // VideoFrame is one H.264 access unit in Annex-B format.
 type VideoFrame struct {
+	SampleID     uint64 // Per connection, assigned once before fan-out to readers.
 	AnnexB       []byte
 	RTPTimestamp uint32
 	Received     time.Time
@@ -189,6 +190,8 @@ func (c *Connection) dispatchTopic(topic string, data []byte, isBinary bool) {
 func (c *Connection) dispatchVideo(frame VideoFrame, lostReference bool) {
 	requestIDR := false
 	c.subMu.Lock()
+	c.videoSampleID++
+	frame.SampleID = c.videoSampleID
 	for s := range c.subscribers {
 		if s.video == nil {
 			continue

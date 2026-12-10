@@ -5,7 +5,7 @@ Apple and web clients capture full-range grayscale frames, display the response,
 and confirm that their selected camera and room are still current before commit.
 They do not choose lens candidates, validate poses, or write solved metadata.
 
-`POST /v1/camera-alignment` has four operations:
+The twin's `camera_alignment` MCP tool has four operations:
 
 1. `begin`: send `camera`, `roomFrame`, and `frame` with width, height, codec,
    sequence, ageMS and base64 gray bytes. The service reads the exact room map
@@ -45,13 +45,13 @@ The replay does not connect to a camera or robot or modify metadata.
 Chat's `localize_active` also uses the Linux worker before the shared LiDAR
 search. Its receipt can contain `localization_camera` with a `view_id`, state,
 and message. MCP responds to each opaque demand with one fresh native Go2 JPEG
-at `POST /v1/robot/localize-view`, preserving the original command identity.
+through `robot_localize_view`, preserving the original command identity.
 The service verifies two frames, their odometry and controller ownership, and
 the room revision before passing a body-pose hint to LiDAR fusion. A camera
 failure leaves the bounded LiDAR search available and remains in its diagnostic
 receipt. Camera evidence alone never confirms alignment.
 
-Apple viewers use `match-room` for stationary localization and `search-room` for discovery on `POST /v1/robot`. They contribute geometry when requested and answer a `search-poll` camera demand with `room-camera-frame` and the matching local lens measurement, when available. Chat uses the native Go2 preset.
+Apple viewers use the `robot_session` tool's `match-room` operation for stationary localization and `search-room` for discovery. They contribute geometry when requested and answer a `search-poll` camera demand with `room-camera-frame` and the matching local lens measurement, when available. Chat uses the native Go2 preset.
 
 Robot diagnostics should call `POST /v1/robot` with
 `{"Operation":"observe","Serial":"..."}`. This reads the existing observation

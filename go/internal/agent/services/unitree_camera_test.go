@@ -3,6 +3,13 @@ package services
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/wendylabsinc/wendy/go/internal/agent/data"
+	v2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"net"
 	"testing"
 	"time"
@@ -84,8 +91,8 @@ func TestUnitreeCameraListUsesPairingAndRetainsIdentity(t *testing.T) {
 		t.Fatalf("restart: %v %v", again, err)
 	}
 	sources := newCameraDataAdapter(video).Discover(unitreeTestContext())
-	if len(sources) != 1 || sources[0].ID != "v4l2:/dev/video0" {
-		t.Fatalf("advertised an unsupported RTSP/data source: %v", sources)
+	if len(sources) != 2 || sources[0].ID != "v4l2:/dev/video0" || sources[1].ID != camera.StableId || sources[1].Healthy || sources[1].UnusableReason == "" {
+		t.Fatalf("unexpected camera data sources: %v", sources)
 	}
 }
 
@@ -256,5 +263,59 @@ func TestUnitreeCameraIDCollisionCannotSelectWrongRobot(t *testing.T) {
 	}
 	if _, err := video.listUnitreeCameras(unitreeTestContext()); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("ambiguous IDs: %v", err)
+	}
+}
+
+func TestDataRecordsPairedGo2ByExplicitSource(t *testing.T) {
+	_, video, _, link := unitreeVideoFixture(t, unitreeTestContext())
+	manager, err := data.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewDataService(manager)
+	svc.adHocDrain = 0
+	svc.SetVideoService(video)
+	id := unitreeCameraIdentity("GO2TEST1")
+	// The ROS 2 bridge already exposes a camera for default capture.
+	if data.RecordedByDefault(data.Source{Kind: "camera", ID: id, Healthy: true}) || !data.RecordedByDefault(data.Source{Kind: "camera", ID: "v4l2:/dev/video128", Healthy: true}) {
+		t.Fatal("implicit selection must keep the ROS camera and skip the direct feed")
+	}
+	if _, err := svc.Start(context.Background(), &v2.DataStartRequest{Sources: []string{id}}); err == nil {
+		t.Fatal("an unauthenticated caller selected the paired camera")
+	}
+	payload := []byte{0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 2, 0, 0, 1, 0x65, 3}
+	received := time.Now()
+	link.video <- unitree.VideoFrame{AnnexB: payload, RTPTimestamp: 90000, Received: received, SampleID: 17}
+	ctx := unitreeTestContext()
+	if _, err := svc.Start(ctx, &v2.DataStartRequest{Sources: []string{id}}); err != nil {
+		t.Fatal(err)
+	}
+	session, ok := manager.ActiveSession(data.AdHocEpisodeKey)
+	if !ok {
+		t.Fatal("episode did not start")
+	}
+	if _, err := svc.Stop(ctx, &v2.DataStopRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	dir := strings.TrimSuffix(session.Directory, ".partial")
+	raw, err := os.ReadFile(filepath.Join(dir, "cameras", safeCaptureName(id), "index.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var index cameraIndexRecord
+	if err := json.Unmarshal(raw, &index); err != nil {
+		t.Fatal(err)
+	}
+	if index.NativeClockDomain != unitreeVideoClock || index.NativeTimestampNanos != int64(time.Second) || index.AgentCaptureRealtimeNanos != uint64(received.UnixNano()) || index.SampleID != 17 || index.Codec != agentpb.VideoCodec_VIDEO_CODEC_H264.String() {
+		t.Fatalf("camera index: %+v", index)
+	}
+	segment, err := os.ReadFile(filepath.Join(dir, index.Segment))
+	if err != nil || !bytes.Equal(segment, payload) {
+		t.Fatalf("stored camera frame %x, error %v", segment, err)
+	}
+	link.mu.Lock()
+	defer link.mu.Unlock()
+	if !link.videoSub.cancelled || len(link.calls) != 0 {
+		t.Fatalf("capture left a subscription or issued commands: %+v %v", link.videoSub, link.calls)
 	}
 }

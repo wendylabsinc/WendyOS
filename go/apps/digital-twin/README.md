@@ -6,16 +6,17 @@ macOS, iOS and the web client's Robots tab connect through the selected gateway'
 They render snapshots, contribute scans and camera observations, and send user
 intent. There is no fallback to a locally running robot engine.
 
-The app binds `127.0.0.1:8791`. Its `http` entitlement declares the service
-port. Apple clients reach it through authenticated container exec, using the
-bundled binary’s fixed `--proxy` mode to forward bytes to that loopback listener. Do not publish this port directly to a LAN.
+The app serves room state and live observations on `127.0.0.1:8791` through its `http` entitlement.
+Its `mcp` entitlement exposes robot commands, task queues, registration and calibration on `127.0.0.1:8792/mcp`. Remote clients use the gateway's authenticated app transport for both.
 The `admin` entitlement gives this trusted app access to the agent's local gRPC
 socket through `WENDY_AGENT_SOCKET`. The `persist` entitlement mounts the named
 `dev.wendy.digital-twin` volume at `/data`. Executables stay in the image.
 
 Read `GET /v1/rooms/{id}/go2/camera` for the paired Go2's latest front-camera JPEG. Its gateway receipt expires after four seconds. The preview is available while room localization is pending.
 
-While observing a Go2, the twin records odometry, joints, LiDAR, camera frames, commands and navigation decisions in rolling MCAP files under `/data/robot-captures`. Segments close after 30 seconds or 16 MiB of input. The gateway keeps up to 512 MiB across all robots. List completed files with `GET /v1/robot/captures` and download one with `GET /v1/robot/captures/{name}` through the authenticated twin connection.
+While the twin observes a Go2, Wendy Data retains its native odometry, joint and LiDAR packets. Export them with `wendy data export-stream dev.wendy.digital-twin go2-telemetry --output go2.wdr`. Each `wendy.go2.topic-chunk.v1` record identifies the robot, topic and gateway receipt time. To recover the original packet, group by `packet_id`, base64-decode `data` at each byte `offset` and verify coverage through `total_bytes`.
+
+Record video with `wendy data record` using the gateway's camera sources. Commands, navigation decisions and earlier captures remain available as MCAP through `GET /v1/robot/captures` and `GET /v1/robot/captures/{name}`.
 
 ## Deploy
 
@@ -62,7 +63,7 @@ app. Run on the gateway or use an authenticated forwarded endpoint:
 python3 start_go2_room.py GO2_SERIAL
 ```
 
-This creates a new room at the current odometry origin. It does not command a
+Use `--mcp-endpoint` to select an authenticated forwarded MCP endpoint. This creates a new room at the current odometry origin. It does not command a
 journey or rotation. Opening the robot retains the existing control preparation,
 which sends Stop and configures onboard avoidance. After creation, the helper
 releases control; the Linux observation subscription keeps collecting the map.
@@ -127,7 +128,7 @@ Position search can cross unmeasured floor when the unobserved-floor setting is 
 
 ## Find an object
 
-`POST /v1/robot` with `{"Operation":"find","Frame":…,"Query":"toolbox","Bark":true}`
+Calling the `robot_session` MCP tool with `{"Operation":"find","Frame":…,"Query":"toolbox","Bark":true}`
 starts a mission on an aligned, ready Go2. Linux does the looking and walking:
 
 1. If this room remembers the object, Go2 first walks back to where it was last seen.
@@ -181,8 +182,7 @@ operator or sensor loss. Local tests do not establish physical robot readiness.
 
 Terminal `wendy chat` exposes `unitree_pairings`, `robot_status`, and
 `robot_command` through the robotics MCP group. The CLI and this Linux service
-both need the chat-control update. The CLI uses the authenticated container
-stream to reach `POST /v1/robot/command`; no new public port is needed.
+both need the chat-control update. The CLI calls the twin's `robot_command` tool over the authenticated app MCP stream.
 
 Try "connect to my Go2", "turn left 90 degrees", "turn around", or "stop".
 Connect starts observations using the same preparation as the robot map. Turning

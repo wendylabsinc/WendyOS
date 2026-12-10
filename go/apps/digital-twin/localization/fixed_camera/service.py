@@ -16,6 +16,8 @@ from urllib.error import HTTPError
 from urllib.request import urlopen
 from uuid import UUID
 
+from twin_mcp import call_action
+
 import numpy as np
 import onnxruntime as ort
 from PIL import Image
@@ -437,26 +439,23 @@ class Handler(SimpleHTTPRequestHandler):
         if (urlsplit("//" + host).hostname not in ("localhost", "127.0.0.1", "::1")
                 or self.headers.get("Origin") != "http://" + host):
             return self.send_error(403)
-        paths = {"/api/go2/registration": "go2/registration", "/api/go2/control": "go2/control"}
-        if self.path not in paths:
+        tools = {"/api/go2/registration": "room_go2_registration", "/api/go2/control": "room_go2_control"}
+        if self.path not in tools:
             return self.send_error(404)
         length = self.headers.get("Content-Length", "")
         if self.headers.get_content_type() != "application/json" or not length.isdecimal() or not 0 < int(length) <= 4096:
             return self.send_error(400)
-        twin = HTTPConnection("127.0.0.1", 8791, timeout=10)
         try:
             room = UUID(self.server.predictor.meta["frame"].split("/", 1)[0])
-            twin.request("POST", f"/v1/rooms/{room}/" + paths[self.path], self.rfile.read(int(length)),
-                         {"Content-Type": "application/json"})
-            with twin.getresponse() as response:
-                raw = response.read((64 << 10) + 1)
-                if len(raw) > (64 << 10) or response.headers.get_content_type() != "application/json":
-                    raise ValueError("Invalid twin response")
-                self.reply_json(response.status, json.loads(raw))
+            args = json.loads(self.rfile.read(int(length)))
+            if not isinstance(args, dict):
+                return self.send_error(400)
+            args["room_id"] = str(room)
+            status, body = call_action("http://127.0.0.1:8792/mcp", tools[self.path], args,
+                                       timeout=10, limit=128 << 10)
+            self.reply_json(status, json.loads(body))
         except (HTTPException, OSError, ValueError):
             self.reply_json(503, {"status": "unavailable", "reason": "The digital twin is unavailable."})
-        finally:
-            twin.close()
 
     def do_GET(self):
         if urlsplit("//"+self.headers.get("Host", "")).hostname not in ("127.0.0.1", "localhost", "::1"):

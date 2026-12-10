@@ -55,13 +55,13 @@ func taskFixture(t *testing.T) (*Server, *taskRobot, func(robotTaskRequest) *htt
 	}
 	robot := &taskRobot{state: twinrobot.SiteRobotSnapshot{Ready: true, Aligned: true, Frame: frame, X: 1, Z: 2, CommandSequence: 12, OdometryEpoch: 7}}
 	s := &Server{Store: store, Context: context.Background()}
-	h := s.Handler()
+	s.initialize()
 	s.robots["operator"] = &robotSession{robot: robot}
 	return s, robot, func(q robotTaskRequest) *httptest.ResponseRecorder {
 		q.Handle = "operator"
 		b, _ := json.Marshal(q)
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest("POST", "/v1/robot/tasks", bytes.NewReader(b)))
+		s.robotTasks(w, httptest.NewRequest("POST", "/v1/robot/tasks", bytes.NewReader(b)))
 		return w
 	}
 }

@@ -474,7 +474,7 @@ for up to the agent's 15-second first-frame window.
 
 ## Paired Go2 cameras
 
-Go2 robots paired with `wendy device pair --unitree` appear in `camera list` with their connection status. Use the listed ID with `camera view --id <id>` or the `unitree:<serial>:front` identity with `--stable-id` to view H.264 video at the robot's default mode; these cameras do not expose a `/dev/video` node or a Wendy Data capture source.
+Go2 robots paired with `wendy device pair --unitree` appear in `camera list` with their connection status. Use the listed ID with `camera view --id <id>` or the stable ID `unitree:<serial>:front` with `--stable-id` to view the robot's H.264 stream. To record it directly over WebRTC, run `wendy data record --source 'unitree:<serial>:front'` with your robot's serial. Default recordings use the ROS 2 loopback camera when available.
 
 ## IP Cameras
 

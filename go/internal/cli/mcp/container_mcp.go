@@ -317,7 +317,7 @@ func (m *containerMCPManager) publish(ctx context.Context, revision uint64, appN
 			defer cancel()
 			inner := mcpgo.CallToolRequest{}
 			inner.Params.Name = original
-			inner.Params.Arguments = req.Params.Arguments
+			inner.Params.Arguments = req.GetRawArguments()
 			result, err := app.client.CallTool(callCtx, inner)
 			if toolsCtx.Err() != nil || !m.s.isConnRevision(revision) {
 				return errResult(errCodeNotConnected, "device or app changed during the call; its result is no longer current"), nil

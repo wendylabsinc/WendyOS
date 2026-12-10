@@ -109,9 +109,9 @@ func TestCameraHandshakePreservesLargeReceipt(t *testing.T) {
 	defer endpoint.Close()
 	out, err := provideRobotSearchView(context.Background(), "robot-a", "same-command-1", receipt,
 		func(context.Context, string) (string, cameraSnapshot, int64, error) { return "robot-a", shot, 100, nil },
-		func(ctx context.Context) (net.Conn, error) {
+		robotHTTPClient(nil, func(ctx context.Context) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "tcp", endpoint.Listener.Addr().String())
-		})
+		}))
 	if err != nil || out["state"] != "running" {
 		t.Fatal("camera response truncated valid receipt", err)
 	}

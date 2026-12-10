@@ -41,9 +41,9 @@ func TestLocalizationCameraSuppliesOnlyRequestedView(t *testing.T) {
 			captures++
 			return "robot-a", shot, 100, nil
 		},
-		func(ctx context.Context) (net.Conn, error) {
+		robotHTTPClient(nil, func(ctx context.Context) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "tcp", endpoint.Listener.Addr().String())
-		})
+		}))
 	if err != nil || captures != 1 || posts != 1 {
 		t.Fatalf("unbounded or failed localization capture: %v captures=%d posts=%d", err, captures, posts)
 	}

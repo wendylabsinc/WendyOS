@@ -80,6 +80,7 @@ func main() {
 	log.Print("digital twin listening on 127.0.0.1:8791")
 	if err = service.ServeWithWorld(ctx, listener, twin.WorldOptions{
 		ConfigPath: os.Getenv("WENDY_TWIN_WORLD_CONFIG"),
+		MCPAddress: "127.0.0.1:8792",
 		Ready:      func(address string) { log.Printf("digital twin World simulation service listening on %s", address) },
 	}); err != nil {
 		log.Fatal(err)

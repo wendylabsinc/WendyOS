@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -51,7 +50,7 @@ func (s *mcpServer) handleRobotFindObject(ctx context.Context, req mcpgo.CallToo
 	if err != nil {
 		return errResult(codeFromGRPC(err), fmt.Sprintf("Go2 camera capture failed: %v", err)), nil
 	}
-	result, err := requestRobotFind(ctx, serial, query, model, shot, func(ctx context.Context) (net.Conn, error) { return s.robotDial(ctx, conn) })
+	result, err := requestRobotFind(ctx, serial, query, model, shot, s.robotHTTP(conn))
 	if err != nil {
 		return errResult(errCodeInvalidArgument, err.Error()), nil
 	}
@@ -60,7 +59,7 @@ func (s *mcpServer) handleRobotFindObject(ctx context.Context, req mcpgo.CallToo
 	return response, nil
 }
 
-func requestRobotFind(ctx context.Context, serial, query, model string, shot cameraSnapshot, dial func(context.Context) (net.Conn, error)) (map[string]any, error) {
+func requestRobotFind(ctx context.Context, serial, query, model string, shot cameraSnapshot, client *http.Client) (map[string]any, error) {
 	if shot.timestampNS == 0 || shot.timestampNS > math.MaxInt64 {
 		return nil, errors.New("Go2 camera frame has no valid gateway receipt timestamp")
 	}
@@ -68,9 +67,6 @@ func requestRobotFind(ctx context.Context, serial, query, model string, shot cam
 	if err != nil {
 		return nil, err
 	}
-	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) }}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("digital-twin redirect refused") }}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://digital-twin/v1/robot/find-object", bytes.NewReader(data))
 	if err != nil {
 		return nil, err

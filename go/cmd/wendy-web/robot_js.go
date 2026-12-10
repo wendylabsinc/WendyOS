@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/twinclient"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	v2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
@@ -41,16 +42,25 @@ func robotTwin(ctx context.Context, conn *grpcclient.AgentConnection, data json.
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, "http://digital-twin"+q.Path, bytes.NewReader(q.Body))
+	if err != nil {
+		return nil, err
+	}
+	if method == http.MethodPost {
+		response, err := twinclient.Call(req, conn.ContainerService, q.Body)
+		if err != nil {
+			return nil, err
+		}
+		if response != nil {
+			return readRobotResponse(response)
+		}
+	}
 	stream, err := conn.ContainerService.ExecContainer(ctx)
 	if err != nil {
 		return nil, err
 	}
 	start := &pb.ExecContainerRequest_ExecStart{AppName: "dev.wendy.digital-twin", Command: []string{"/usr/local/bin/wendy-twin", "--proxy"}}
 	if err = stream.Send(&pb.ExecContainerRequest{RequestType: &pb.ExecContainerRequest_Start{Start: start}}); err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://digital-twin"+q.Path, bytes.NewReader(q.Body))
-	if err != nil {
 		return nil, err
 	}
 	req.Close = true
@@ -89,6 +99,10 @@ func robotTwin(ctx context.Context, conn *grpcclient.AgentConnection, data json.
 	if err != nil {
 		return nil, err
 	}
+	return readRobotResponse(response)
+}
+
+func readRobotResponse(response *http.Response) (any, error) {
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 2048))

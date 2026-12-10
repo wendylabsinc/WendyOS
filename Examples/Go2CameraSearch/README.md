@@ -48,7 +48,7 @@ trusted LAN. Cross-site browser requests are rejected; this is not authenticatio
 The same gateway needs:
 
 - A paired, connected Go2 and fixed ESP32 SensorLink camera.
-- The PR stack's `dev.wendy.digital-twin` service on loopback port 8791, with a
+- The `dev.wendy.digital-twin` service on loopback ports 8791 (room state) and 8792 (MCP actions), with a
   saved room model and visual camera placement for this exact room revision.
 - Ollama on loopback port 11434 with `qwen3-vl:4b` installed. `VLM_MODEL` can select
   another compatible vision model. This app never pulls a model automatically.
@@ -160,7 +160,7 @@ This is an operator-confirmed manual alignment, not an automatic camera detectio
 
 Choose **Recalibrate camera** beneath the live image to rerun room-reference
 alignment. The web app and Apple clients send full-range luminance frames to
-`POST /v1/camera-alignment` on the Linux twin. The service chooses the lens,
+the Linux twin's `camera_alignment` MCP tool. The service chooses the lens,
 checks two fresh frames, and saves metadata with a revision check. Keep the
 camera fixed. After success, review the new floor grid. Stop or changing the
 selected room/camera cancels pending work. A failed solve keeps saved metadata.

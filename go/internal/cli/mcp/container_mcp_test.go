@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -79,7 +80,20 @@ func TestContainerMCP_ConnectAfterStartupRefreshesSchemasAndCleansUp(t *testing.
 	}
 	s.SetConn(&grpcclient.AgentConnection{})
 	waitContainerMCP(t, func() bool { return srv.GetTool("robot__camera") != nil })
-	result, err := srv.GetTool("robot__camera").Handler(context.Background(), mcpgo.CallToolRequest{})
+	// Observations carry nanosecond timestamps that cannot round-trip via float64.
+	const ts = uint64(1800000000000000001)
+	client.call = func(_ context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		var sample struct{ Timestamp uint64 }
+		if err := req.BindArguments(&sample); err != nil || sample.Timestamp != ts {
+			t.Fatalf("forwarded timestamp: %d, err=%v", sample.Timestamp, err)
+		}
+		return mcpgo.NewToolResultText(req.Params.Name), nil
+	}
+	var incoming mcpgo.CallToolRequest
+	if err := json.Unmarshal([]byte(`{"params":{"name":"robot__camera","arguments":{"Timestamp":1800000000000000001}}}`), &incoming); err != nil {
+		t.Fatal(err)
+	}
+	result, err := srv.GetTool("robot__camera").Handler(context.Background(), incoming)
 	if err != nil || result.Content[0].(mcpgo.TextContent).Text != "camera" {
 		t.Fatalf("original tool name was not forwarded: result=%+v, error=%v", result, err)
 	}

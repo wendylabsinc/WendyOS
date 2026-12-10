@@ -32,12 +32,12 @@ func TestRobotCommandNamedDestinationsAndRetry(t *testing.T) {
 	}
 	r := &commandRobot{state: twinrobot.SiteRobotSnapshot{MeasurementsReady: true, Frame: room.Site.ID + "/" + room.Site.ModelRevision, Pose: true, Aligned: true, X: 1.25, Z: 2.5}}
 	s := &Server{Store: store}
-	h := s.Handler()
+	s.initialize()
 	s.observers["go2"] = &robotSession{robot: r, serial: "go2"}
 	call := func(q robotCommandRequest) *httptest.ResponseRecorder {
 		b, _ := json.Marshal(q)
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/robot/command", bytes.NewReader(b)))
+		s.robotCommand(w, httptest.NewRequest(http.MethodPost, "/v1/robot/command", bytes.NewReader(b)))
 		return w
 	}
 	remember := robotCommandRequest{Serial: "go2", Action: "remember", RequestID: "remember-1", Destination: "Kitchen"}
@@ -74,7 +74,7 @@ func TestRobotCommandRejectsStaleMapAndSearch(t *testing.T) {
 	store, _ := NewStore(t.TempDir())
 	r := &commandRobot{state: twinrobot.SiteRobotSnapshot{MeasurementsReady: true}}
 	s := &Server{Store: store}
-	h := s.Handler()
+	s.initialize()
 	s.observers["go2"] = &robotSession{robot: r, serial: "go2"}
 	for _, q := range []robotCommandRequest{
 		{Serial: "go2", Action: "remember", RequestID: "remember-1", Destination: "Kitchen"},
@@ -82,7 +82,7 @@ func TestRobotCommandRejectsStaleMapAndSearch(t *testing.T) {
 	} {
 		b, _ := json.Marshal(q)
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/robot/command", bytes.NewReader(b)))
+		s.robotCommand(w, httptest.NewRequest(http.MethodPost, "/v1/robot/command", bytes.NewReader(b)))
 		if !bytes.Contains(w.Body.Bytes(), []byte(`"state":"rejected"`)) {
 			t.Fatal(w.Body.String())
 		}
@@ -96,11 +96,11 @@ func TestRobotCommandForwardRetryAndObjectEvidence(t *testing.T) {
 	store, _ := NewStore(t.TempDir())
 	robot := &commandRobot{state: twinrobot.SiteRobotSnapshot{MeasurementsReady: true}}
 	s := &Server{Store: store}
-	h := s.Handler()
+	s.initialize()
 	s.observers["go2"] = &robotSession{robot: robot, serial: "go2"}
 	call := func(body string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/robot/command", bytes.NewBufferString(body)))
+		s.robotCommand(w, httptest.NewRequest(http.MethodPost, "/v1/robot/command", bytes.NewBufferString(body)))
 		return w
 	}
 	body := `{"serial":"go2","action":"forward","request_id":"forward-one","distance_meters":1.25}`

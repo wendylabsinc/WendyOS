@@ -205,6 +205,12 @@ func (a *cameraDataAdapter) DeployWarnings(ctx context.Context, campaign data.Ca
 	}
 	inference := campaign.Inference.IsEnabled()
 	var warnings []string
+	if slices.ContainsFunc(campaign.Sources, func(source data.CampaignSource) bool {
+		_, ok := unitreeVideoSerial(strings.TrimSpace(source.Camera))
+		return ok
+	}) {
+		warnings = append(warnings, "A paired Go2 camera starts recording at a manual trigger by the pairing owner. Background triggers and pre-roll lack pairing credentials.")
+	}
 	for _, source := range recorded {
 		if ctx.Err() != nil {
 			return warnings

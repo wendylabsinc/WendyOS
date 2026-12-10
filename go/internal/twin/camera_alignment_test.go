@@ -215,7 +215,12 @@ func TestObserversCannotReplaceOrRenewOperator(t *testing.T) {
 	for _, operation := range []string{"observe", "open"} {
 		body, _ := json.Marshal(twinrobot.Request{Operation: operation, Serial: "robot"})
 		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/robot", bytes.NewReader(body)))
+		req := httptest.NewRequest(http.MethodPost, "/v1/robot", bytes.NewReader(body))
+		if operation == "open" {
+			s.robotSessionAction(w, req)
+		} else {
+			handler.ServeHTTP(w, req)
+		}
 		want := 200
 		if operation == "open" {
 			want = 409

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -15,13 +14,12 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/twinvision"
 )
 
-// Use the same HTTP client and sequence translation as the Apple bridge.
+// Exercise camera evidence and request ordering over the entitled action surface.
 func TestViewerRoomLocalization(t *testing.T) {
 	for _, scenario := range []string{"lidar", "verified camera", "camera misses", "excluded references", "no frame", "stop during match", "superseded upload"} {
 		t.Run(scenario, func(t *testing.T) {
 			s, _, frame := cameraTestServer(t)
-			server := httptest.NewServer(s.Handler())
-			defer server.Close()
+			send := viewerRobotMCP(t, s)
 			robot := &searchRobot{ready: true, matchAfter: -1}
 			robot.fusionHook = func() (twinrobot.SiteFusionReport, error) {
 				report := twinrobot.SiteFusionReport{}
@@ -33,10 +31,9 @@ func TestViewerRoomLocalization(t *testing.T) {
 			}
 			session := &robotSession{robot: robot, serial: "test"}
 			s.robots["operator"] = session
-			client := twinrobot.Remote{Handle: "operator", URL: server.URL + "/", Client: server.Client()}
 			call := func(q twinrobot.Request) twinrobot.Response {
 				t.Helper()
-				result, err := client.Call(q)
+				result, err := send(q)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -68,7 +65,7 @@ func TestViewerRoomLocalization(t *testing.T) {
 			stop := twinrobot.Request{Operation: "stop", Sequence: 2}
 			if scenario == "superseded upload" {
 				call(stop)
-				if _, err := client.Call(command); err == nil {
+				if _, err := send(command); err == nil {
 					t.Fatal("upload restarted a stopped request")
 				}
 				return
@@ -109,7 +106,7 @@ func TestViewerRoomLocalization(t *testing.T) {
 						view.CameraSample = &twinrobot.RoomCameraSample{Frame: cameraFrame(uint64(demands)), MeasuredLens: []float64{500, 500, 16, 16, 0, 0, 0, 0, 0}}
 					}
 					call(view)
-					if _, err := client.Call(view); err == nil {
+					if _, err := send(view); err == nil {
 						t.Fatal("accepted duplicate frame")
 					}
 				}
@@ -204,14 +201,12 @@ func TestViewerSearchIncludesOtherSavedRoom(t *testing.T) {
 	other := saveLocalizeTestRoom(t, s.Store, "Office", true)
 	saveLocalizeTestRoom(t, s.Store, "Unmapped", false)
 	otherFrame := other.Site.ID + "/" + other.Site.ModelRevision
-	server := httptest.NewServer(s.Handler())
-	defer server.Close()
+	send := viewerRobotMCP(t, s)
 	robot := &viewerRoomRobot{searchRobot: &searchRobot{ready: true}, frames: make(chan []string, 1), winner: otherFrame}
 	s.robots["operator"] = &robotSession{robot: robot, serial: "test"}
-	client := twinrobot.Remote{Handle: "operator", URL: server.URL + "/", Client: server.Client()}
 	for i, all := range []bool{false, true} {
 		seq := uint64(i + 1)
-		_, err := client.Call(twinrobot.Request{Operation: "search-room", Frame: frame, ConfirmedFrameAvailable: all, Sequence: seq})
+		_, err := send(twinrobot.Request{Operation: "search-room", Frame: frame, ConfirmedFrameAvailable: all, Sequence: seq})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -231,7 +226,7 @@ func TestViewerSearchIncludesOtherSavedRoom(t *testing.T) {
 		}
 		deadline := time.Now().Add(3 * time.Second)
 		for {
-			result, err := client.Call(twinrobot.Request{Operation: "search-poll", MatchSequence: seq})
+			result, err := send(twinrobot.Request{Operation: "search-poll", MatchSequence: seq})
 			if err != nil {
 				t.Fatal(err)
 			}

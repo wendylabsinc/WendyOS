@@ -237,7 +237,7 @@ const sourceDiscoveryTimeout = 3 * time.Second
 // discoverSources snapshots the built-in and adapter sources for an episode
 // start. It MUST be called without m.mu held: the provider is foreign code
 // that may call back into the manager.
-func (m *Manager) discoverSources() []Source {
+func (m *Manager) discoverSources(ctx context.Context) []Source {
 	m.mu.Lock()
 	provider := m.sourceProvider
 	m.mu.Unlock()
@@ -245,7 +245,7 @@ func (m *Manager) discoverSources() []Source {
 	if provider == nil {
 		return out
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), sourceDiscoveryTimeout)
+	ctx, cancel := context.WithTimeout(ctx, sourceDiscoveryTimeout)
 	defer cancel()
 	return append(out, provider(ctx)...)
 }
@@ -463,6 +463,11 @@ func observeUTC(origin int64, _ string, source string) (UTCObservation, error) {
 // may record one active episode at a time, and one ad-hoc (campaign-less)
 // episode may record beside them.
 func (m *Manager) Start(opts StartOptions) (Manifest, error) {
+	return m.StartContext(context.Background(), opts)
+}
+
+// StartContext preserves the caller's identity when discovering scoped sources.
+func (m *Manager) StartContext(ctx context.Context, opts StartOptions) (Manifest, error) {
 	key := opts.Trigger.CampaignName
 	// Two things happen before the lock is taken, both of which used to happen
 	// under it. Scanning the store walks every file of every sealed episode,
@@ -477,7 +482,10 @@ func (m *Manager) Start(opts StartOptions) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, err
 	}
-	discovered := m.discoverSources()
+	discovered := m.discoverSources(ctx)
+	if err := ctx.Err(); err != nil {
+		return Manifest{}, err
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -2052,7 +2060,9 @@ func (m *Manager) recoverPartial(dir string) error {
 // applies, exported so `wendy data sources` marks the same sources it would
 // record rather than restating the rule and drifting from it.
 func RecordedByDefault(s Source) bool {
-	return s.Healthy
+	// A paired Go2 can also publish the same front camera on a ROS 2 loopback.
+	// Select the pairing-owner WebRTC feed only when its source is named.
+	return s.Healthy && !(s.Kind == "camera" && strings.HasPrefix(s.ID, "unitree:"))
 }
 
 func selectSources(all []Source, include, exclude []string) ([]Source, error) {

@@ -89,6 +89,7 @@ func (s *Server) streamDisplayGo2(t *go2DisplayTrack) {
 			return
 		}
 		packet := m.GetTopic()
+		s.capture.Topic(t.serial, packet)
 		if packet == nil || (packet.Topic != displayOdometryTopic && packet.Topic != sitenav.PoseTopic) {
 			continue
 		}
@@ -328,7 +329,7 @@ func (s *Server) registerDisplayGo2(w http.ResponseWriter, r *http.Request) {
 			fail(409, "The Go2 moved or odometry restarted. Read its current position again.")
 			return
 		}
-		reading, err := twinrobot.ReadGo2Sensors(ctx, s.Conn, q.Serial, nil)
+		reading, err := twinrobot.ReadGo2Sensors(ctx, s.Conn, q.Serial, nil, s.capture)
 		var ok bool
 		if err == nil {
 			measured, ok = fitDisplayAisle(reading, *q.Aisle)

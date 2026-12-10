@@ -1,4 +1,4 @@
-// Package twincapture records the inputs and decisions of live Go2 observers.
+// Package twincapture records Go2 telemetry in Wendy Data and controller decisions in MCAP.
 package twincapture
 
 import (
@@ -15,10 +15,6 @@ import (
 	"time"
 
 	"github.com/foxglove/mcap/go/mcap"
-	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protodesc"
-	"google.golang.org/protobuf/types/descriptorpb"
 )
 
 const (
@@ -30,13 +26,13 @@ const (
 
 type record struct {
 	serial, topic string
-	at, published int64
-	message       proto.Message // Immutable gRPC receive object, marshaled off the control loop.
+	at            int64
 	data          []byte
 	size          int
 }
 
 type Recorder struct {
+	topics  *topicRecorder
 	dir     string
 	queue   chan record
 	done    chan struct{}
@@ -46,8 +42,13 @@ type Recorder struct {
 	dropped atomic.Uint64
 }
 
-func New(dir string) *Recorder {
+func New(dir, streamDir string) *Recorder {
 	r := &Recorder{dir: dir, queue: make(chan record, 512), done: make(chan struct{})}
+	if streamDir != "" {
+		r.topics = newTopicRecorder(filepath.Join(streamDir, "go2-telemetry.sock"))
+	} else {
+		log.Print("Go2 telemetry recording is unavailable: WENDY_DATA_STREAM_DIR is missing")
+	}
 	go r.run()
 	return r
 }
@@ -59,6 +60,7 @@ func (r *Recorder) Close() {
 		close(r.queue)
 	}
 	r.mu.Unlock()
+	r.topics.close()
 	<-r.done
 }
 
@@ -68,16 +70,7 @@ func (r *Recorder) enqueue(v record) {
 	if r.closed {
 		return
 	}
-	// Leave slots for decisions and STOP responses during sensor bursts.
-	limit := queueBytes
-	if v.message != nil {
-		limit -= 64 << 10
-		if len(r.queue) >= cap(r.queue)-16 {
-			r.dropped.Add(1)
-			return
-		}
-	}
-	if r.bytes+v.size <= limit {
+	if r.bytes+v.size <= queueBytes {
 		select {
 		case r.queue <- v:
 			r.bytes += v.size
@@ -86,12 +79,6 @@ func (r *Recorder) enqueue(v record) {
 		}
 	}
 	r.dropped.Add(1)
-}
-
-func (r *Recorder) Input(serial, topic string, published int64, message proto.Message, payloadBytes int) {
-	if r != nil {
-		r.enqueue(record{serial: serial, topic: topic, at: time.Now().UnixNano(), published: published, message: message, size: payloadBytes + 256})
-	}
 }
 
 // Event snapshots small controller values before the caller releases its lock.
@@ -105,7 +92,7 @@ func (r *Recorder) Event(serial, topic string, value any) {
 		r.dropped.Add(1)
 		return
 	}
-	r.enqueue(record{serial: serial, topic: topic, at: at, published: at, data: data, size: len(data) + 256})
+	r.enqueue(record{serial: serial, topic: topic, at: at, data: data, size: len(data) + 256})
 }
 
 func (r *Recorder) release(v record) {
@@ -161,12 +148,6 @@ func (r *Recorder) writeSegment(first record) (err error) {
 	if err := writer.WriteHeader(&mcap.Header{}); err != nil {
 		return err
 	}
-	schemas := []string{"wendy.agent.services.v2.UnitreeTopicMessage", "wendy.agent.services.v2.UnitreeVideoFrame"}
-	for index, name := range schemas {
-		if err := writer.WriteSchema(&mcap.Schema{ID: uint16(index + 1), Name: name, Encoding: "protobuf", Data: unitreeDescriptor}); err != nil {
-			return err
-		}
-	}
 	if err := writer.WriteSchema(&mcap.Schema{ID: 3, Name: "wendy.Go2Behavior", Encoding: "jsonschema", Data: []byte(`{"type":"object","additionalProperties":true}`)}); err != nil {
 		return err
 	}
@@ -177,18 +158,6 @@ func (r *Recorder) writeSegment(first record) (err error) {
 	size := 0
 	v := first
 	for {
-		schema, encoding := uint16(3), "json"
-		data := v.data
-		if v.message != nil {
-			schema, encoding = 1, "protobuf"
-			if _, video := v.message.(*pb.UnitreeVideoFrame); video {
-				schema = 2
-			}
-			data, err = proto.Marshal(v.message)
-			if err != nil {
-				return err
-			}
-		}
 		topic := "/go2/" + url.PathEscape(v.serial) + "/" + v.topic
 		id := channels[topic]
 		if id == 0 {
@@ -196,19 +165,15 @@ func (r *Recorder) writeSegment(first record) (err error) {
 			if id == 0 {
 				return fmt.Errorf("too many channels")
 			}
-			if err := writer.WriteChannel(&mcap.Channel{ID: id, SchemaID: schema, Topic: topic, MessageEncoding: encoding, Metadata: map[string]string{"serial": v.serial}}); err != nil {
+			if err := writer.WriteChannel(&mcap.Channel{ID: id, SchemaID: 3, Topic: topic, MessageEncoding: "json", Metadata: map[string]string{"serial": v.serial}}); err != nil {
 				return err
 			}
 			channels[topic] = id
 		}
-		published := v.published
-		if published <= 0 {
-			published = v.at
-		}
-		if err := writer.WriteMessage(&mcap.Message{ChannelID: id, LogTime: uint64(v.at), PublishTime: uint64(published), Data: data}); err != nil {
+		if err := writer.WriteMessage(&mcap.Message{ChannelID: id, LogTime: uint64(v.at), PublishTime: uint64(v.at), Data: v.data}); err != nil {
 			return err
 		}
-		size += len(data) + 32
+		size += len(v.data) + 32
 		if size >= segmentBytes {
 			break
 		}
@@ -240,12 +205,3 @@ func (r *Recorder) writeSegment(first record) (err error) {
 	count, previousDrops = 0, 0
 	return r.prune(retainedBytes)
 }
-
-// The Unitree stream definitions have no imported protobuf dependencies.
-var unitreeDescriptor = func() []byte {
-	data, err := proto.Marshal(&descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{protodesc.ToFileDescriptorProto(pb.File_wendy_agent_services_v2_unitree_robot_service_proto)}})
-	if err != nil {
-		panic(err)
-	}
-	return data
-}()

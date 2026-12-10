@@ -1,12 +1,10 @@
 package chat
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -14,13 +12,37 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/twin"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 )
 
+func recallGateway(t *testing.T, store *twin.Store) func(map[string]string) string {
+	t.Helper()
+	server := httptest.NewServer((&twin.Server{Store: store}).ActionMCPHandler())
+	t.Cleanup(server.Close)
+	client := sdk.NewClient(&sdk.Implementation{Name: "chat-recall-test", Version: "1"}, nil)
+	session, err := client.Connect(t.Context(), &sdk.StreamableClientTransport{Endpoint: server.URL, DisableStandaloneSSE: true}, &sdk.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return func(args map[string]string) string {
+		t.Helper()
+		result, err := session.CallTool(t.Context(), &sdk.CallToolParams{Name: "robot_command", Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.IsError || result.Meta["httpStatus"] != float64(200) || len(result.Content) != 1 {
+			t.Fatal(result)
+		}
+		return result.Content[0].(*sdk.TextContent).Text
+	}
+}
+
 // Replay real detector boxes over simulated scans, close and reopen the room
-// store, then ask the device-control engine through the twin's HTTP handler.
+// store, then ask the device-control engine through the twin's MCP server.
 func TestHistoricalQuestionsAcrossTenSetups(t *testing.T) {
 	var setups []struct {
 		Boxes                [][4]float64
@@ -73,7 +95,7 @@ func TestHistoricalQuestionsAcrossTenSetups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gateway := (&twin.Server{Store: store}).Handler()
+	gateway := recallGateway(t, store)
 	tool := Tool{Name: "robot_recall_object", Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"room":{"type":"string"},"serial":{"type":"string"}},"required":["query"],"additionalProperties":false}`)}
 	executor := &commandMetadataExecutor{engineTestExecutor: &engineTestExecutor{tools: []Tool{tool}}}
 	executor.runResult = func(_ context.Context, c ToolCall) (ToolResult, error) {
@@ -84,13 +106,8 @@ func TestHistoricalQuestionsAcrossTenSetups(t *testing.T) {
 		if err := json.Unmarshal(c.Arguments, &q); err != nil {
 			t.Fatal(err)
 		}
-		raw, _ := json.Marshal(map[string]string{"action": "recall_object", "query": q.Query, "destination": q.Room, "serial": "test-go2"})
-		w := httptest.NewRecorder()
-		gateway.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/robot/command", bytes.NewReader(raw)))
-		if w.Code != 200 {
-			t.Fatal(w.Body.String())
-		}
-		return ToolResult{Text: w.Body.String(), RobotSerial: "test-go2"}, nil
+		text := gateway(map[string]string{"action": "recall_object", "query": q.Query, "destination": q.Room, "serial": "test-go2"})
+		return ToolResult{Text: text, RobotSerial: "test-go2"}, nil
 	}
 	provider := engineTestProvider(func(context.Context, []Message, []Tool, func(string)) (Message, error) {
 		t.Fatal("historical question went to the model")

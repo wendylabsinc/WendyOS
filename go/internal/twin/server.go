@@ -88,6 +88,7 @@ func (s *Server) hasLiveOperator(serial string) bool {
 }
 
 type Server struct {
+	initializeOnce sync.Once
 	G1             *G1Controller
 	g1Camera       *robotSession
 	capture        *twincapture.Recorder
@@ -114,26 +115,27 @@ type Server struct {
 	previewFeed  *go2PreviewFeed
 }
 
+func (s *Server) initialize() {
+	s.initializeOnce.Do(func() {
+		s.robots = map[string]*robotSession{}
+		s.observers = map[string]*robotSession{}
+		s.cameras = map[string]*cameraAlignment{}
+		s.cameraWorker = make(chan struct{}, 1)
+	})
+}
+
 func (s *Server) Handler() http.Handler {
-	s.robots = map[string]*robotSession{}
-	s.observers = map[string]*robotSession{}
-	s.cameras = map[string]*cameraAlignment{}
-	s.cameraWorker = make(chan struct{}, 1)
+	s.initialize()
 	mux := http.NewServeMux()
 	if s.capture != nil {
 		s.capture.Register(mux)
 	}
 	mux.HandleFunc("GET /v1/rooms/{id}/go2", s.roomGo2)
-	mux.HandleFunc("POST /v1/rooms/{id}/go2/control", s.roomGo2Control)
-	mux.HandleFunc("POST /v1/rooms/{id}/go2/registration", s.registerDisplayGo2)
 	mux.HandleFunc("GET /v1/rooms/{id}/go2/camera", s.roomGo2Camera(twinvision.DecodeGo2PreviewJPEG))
 	mux.HandleFunc("GET /v1/rooms/{id}/camera-pins", s.roomCameraPins)
 	mux.HandleFunc("GET /v1/rooms/{id}/localization/{reading}", s.roomPoseHandler("http://127.0.0.1:8957"))
-	mux.HandleFunc("POST /v1/camera-alignment", s.cameraRequest)
-	mux.HandleFunc("POST /v1/robot/camera-target", s.robotCameraTarget)
-	mux.HandleFunc("POST /v1/g1-task", s.g1Task)
+	mux.HandleFunc("POST /v1/robot/camera-target", s.cameraTargetRead)
 	mux.HandleFunc("GET /v1/robot/localization-diagnostics", s.localizationDiagnostics)
-	mux.HandleFunc("POST /v1/robot/localize-view", s.localizationCameraView)
 	mux.HandleFunc("PUT /v1/rooms/{id}/localization-geometry", s.localizationGeometry)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	mux.HandleFunc("GET /v1/rooms", func(w http.ResponseWriter, r *http.Request) { v, e := s.Store.List(); respondRoom(w, r, v, e) })
@@ -186,12 +188,7 @@ func (s *Server) Handler() http.Handler {
 		result, e := s.people.Update(strings.ToLower(room.Site.ID), input.Observations, time.Now())
 		respond(w, result, e)
 	})
-	mux.HandleFunc("POST /v1/robot", s.robotRequest)
-	mux.HandleFunc("POST /v1/robot/command", s.robotCommand)
-	mux.HandleFunc("POST /v1/robot/tasks", s.robotTasks)
-	mux.HandleFunc("POST /v1/robot/find-object", s.robotFindObject)
-	mux.HandleFunc("POST /v1/robot/snapshot-place", s.robotSnapshotPlace)
-	mux.HandleFunc("POST /v1/robot/find-view", s.activeObjectView)
+	mux.HandleFunc("POST /v1/robot", s.robotRead)
 	return mux
 }
 func decode(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
@@ -220,19 +217,20 @@ func respond(w http.ResponseWriter, v any, e error) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(v)
 }
-func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
+func (s *Server) robotRead(w http.ResponseWriter, r *http.Request) {
 	var q twinrobot.Request
 	if !decode(w, r, &q, 16<<20) {
 		return
 	}
-	q.ConfirmedFrameAvailable = r.Header.Get("Wendy-Localization-Result") == "confirmed-frame"
-	if lens := r.Header.Get("Wendy-Go2-Native-Lens"); q.ConfirmedFrameAvailable && lens != "" {
-		if err := json.Unmarshal([]byte(lens), &q.NativeLens); err != nil {
-			respond(w, nil, err)
-			return
-		}
+	if q.Operation != "observe" && q.Operation != "video" {
+		http.Error(w, "Use the digital twin robot_session MCP tool for operator requests.", http.StatusGone)
+		return
 	}
-	q.ChairGeometryAvailable = q.ChairGeometryAvailable || r.Header.Get("Wendy-Room-Geometry") == "chairs"
+	// A media reader must not reserve an operator sequence or renew a lease.
+	s.runRobotRequest(w, r, twinrobot.Request{Operation: q.Operation, Serial: q.Serial, Handle: q.Handle})
+}
+
+func (s *Server) runRobotRequest(w http.ResponseWriter, r *http.Request, q twinrobot.Request) {
 	var out twinrobot.Response
 	var err error
 	// Observers read the existing stream without acquiring or replacing control.
@@ -249,7 +247,7 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if q.Operation == "open" {
-		out.Handle, err = s.openRobot(q, r.Header.Get("Wendy-Preserve-Room-Alignment") == "true", false)
+		out.Handle, err = s.openRobot(q, q.PreserveRoomAlignment, false)
 		respond(w, out, err)
 		return
 	}
@@ -271,7 +269,9 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, errors.New("robot session expired"))
 		return
 	}
-	session.lastActivity = time.Now()
+	if q.Operation != "video" {
+		session.lastActivity = time.Now()
+	}
 	// Each order reserves a range for its asynchronous search steps and final Stop.
 	remaining := (^uint64(0) - session.sequenceBase) / desktopSequenceStride
 	if (q.Sequence != 0 && q.Sequence >= remaining) || q.MatchSequence > remaining {

@@ -349,16 +349,16 @@ func TestSnapshotLabelBackgroundRequestIsBoundedAndUsesExactFrame(t *testing.T) 
 	defer server.Close()
 	defer close(release)
 	var s mcpServer
-	s.labelSnapshot(t.Context(), "go2", shot, func(ctx context.Context) (net.Conn, error) {
+	s.labelSnapshot(t.Context(), "go2", shot, robotHTTPClient(nil, func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
-	})
+	}))
 	select {
 	case <-started:
 	case <-time.After(time.Second):
 		t.Fatal("no background upload")
 	}
-	s.labelSnapshot(t.Context(), "go2", shot, func(context.Context) (net.Conn, error) {
+	s.labelSnapshot(t.Context(), "go2", shot, robotHTTPClient(nil, func(context.Context) (net.Conn, error) {
 		t.Error("queued a second label")
 		return nil, context.Canceled
-	})
+	}))
 }

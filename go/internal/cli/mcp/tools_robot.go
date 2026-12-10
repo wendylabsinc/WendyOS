@@ -15,6 +15,8 @@ import (
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/twinclient"
+	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -22,6 +24,17 @@ import (
 // model-supplied host, port, shell command, or credential reaches this dialer.
 func (s *mcpServer) SetRobotDialer(dial func(context.Context, *grpcclient.AgentConnection) (net.Conn, error)) {
 	s.robotDial = dial
+}
+
+func (s *mcpServer) robotHTTP(conn *grpcclient.AgentConnection) *http.Client {
+	return robotHTTPClient(conn.ContainerService, func(ctx context.Context) (net.Conn, error) {
+		return s.robotDial(ctx, conn)
+	})
+}
+
+func robotHTTPClient(containers agentpb.WendyContainerServiceClient, dial func(context.Context) (net.Conn, error)) *http.Client {
+	legacy := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) }}
+	return &http.Client{Transport: twinclient.Transport{Containers: containers, HTTP: legacy}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("digital-twin redirect refused") }}
 }
 
 func (s *mcpServer) registerRobotTools(srv *server.MCPServer) {
@@ -138,9 +151,7 @@ func (s *mcpServer) handleRobotTool(ctx context.Context, req mcpgo.CallToolReque
 	}
 	ctx, done := context.WithTimeout(ctx, 40*time.Second)
 	defer done()
-	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(_ context.Context, _, _ string) (net.Conn, error) { return s.robotDial(ctx, conn) }}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("digital-twin redirect refused") }}
+	client := s.robotHTTP(conn)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://digital-twin/v1/robot/command", bytes.NewReader(body))
 	if err != nil {
 		return errResult(errCodeInvalidArgument, err.Error()), nil
@@ -187,7 +198,7 @@ func (s *mcpServer) handleRobotTool(ctx context.Context, req mcpgo.CallToolReque
 		next, captureErr := provideRobotCameraView(ctx, serial, stringParam(req, "request_id"), out, field, path,
 			func(ctx context.Context, serial string) (string, cameraSnapshot, int64, error) {
 				return captureGo2SnapshotOnConn(ctx, conn, serial, true)
-			}, func(ctx context.Context) (net.Conn, error) { return s.robotDial(ctx, conn) })
+			}, client)
 		if captureErr != nil {
 			if action == "localize_active" && ctx.Err() == nil {
 				// Camera support is optional for localization. The controller may

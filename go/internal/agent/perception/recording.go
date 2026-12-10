@@ -6,12 +6,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/recording"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/recordingpb"
-	"google.golang.org/protobuf/proto"
 )
 
 type RecordingReceipt struct {
@@ -56,11 +55,6 @@ func (r WendyRecorder) RecordEvidence(ctx context.Context, payload []byte) (Reco
 }
 
 func (r WendyRecorder) commit(ctx context.Context, record *pb.Record) (RecordingReceipt, error) {
-	id := record.Id
-	packet, err := proto.Marshal(record)
-	if err != nil {
-		return RecordingReceipt{}, err
-	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var dialer net.Dialer
@@ -75,27 +69,9 @@ func (r WendyRecorder) commit(ctx context.Context, record *pb.Record) (Recording
 	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	n, err := conn.Write(packet)
+	state, err := recording.Commit(conn, record)
 	if err != nil {
 		return RecordingReceipt{}, err
 	}
-	if n != len(packet) {
-		return RecordingReceipt{}, io.ErrShortWrite
-	}
-	response := make([]byte, 8192)
-	n, err = conn.Read(response)
-	if err != nil {
-		return RecordingReceipt{}, err
-	}
-	var ack pb.Ack
-	if err := proto.Unmarshal(response[:n], &ack); err != nil {
-		return RecordingReceipt{}, fmt.Errorf("decoding Wendy Data acknowledgement: %w", err)
-	}
-	if ack.Id != id {
-		return RecordingReceipt{}, errors.New("Wendy Data acknowledgement ID mismatch")
-	}
-	if ack.State != pb.Ack_COMMITTED && ack.State != pb.Ack_DUPLICATE {
-		return RecordingReceipt{}, fmt.Errorf("Wendy Data rejected observation: %s", ack.Error)
-	}
-	return RecordingReceipt{RecordID: id, State: ack.State.String()}, nil
+	return RecordingReceipt{RecordID: record.Id, State: state.String()}, nil
 }

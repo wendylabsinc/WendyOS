@@ -62,9 +62,21 @@ func (s *Server) cameraRecord(ctx context.Context, source string) (*pb.CameraMet
 	return record, nil
 }
 
+func (s *Server) cameraTargetRead(w http.ResponseWriter, r *http.Request) {
+	s.cameraTargetRequest(w, r, true)
+}
+
 func (s *Server) robotCameraTarget(w http.ResponseWriter, r *http.Request) {
+	s.cameraTargetRequest(w, r, false)
+}
+
+func (s *Server) cameraTargetRequest(w http.ResponseWriter, r *http.Request, readOnly bool) {
 	var q cameraTargetRequest
 	if !decode(w, r, &q, 4096) {
+		return
+	}
+	if readOnly && q.Operation != "sources" && q.Operation != "snapshot" {
+		http.Error(w, "Use the digital twin robot_camera_target MCP tool to select a target.", http.StatusGone)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

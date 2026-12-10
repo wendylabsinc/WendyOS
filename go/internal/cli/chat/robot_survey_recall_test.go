@@ -1,15 +1,12 @@
 package chat
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/chairsurvey"
 	"github.com/wendylabsinc/wendy/go/internal/twin"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -114,7 +111,7 @@ func TestNamedSurveysAfterGatewayRestartWithoutRobot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gateway := (&twin.Server{Store: store}).Handler()
+	gateway := recallGateway(t, store)
 	tool := Tool{Name: "robot_recall_object", Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"room":{"type":"string"},"serial":{"type":"string"},"survey":{"type":"boolean"}},"required":["query","survey"],"additionalProperties":false}`)}
 	executor := &commandMetadataExecutor{engineTestExecutor: &engineTestExecutor{tools: []Tool{tool}}}
 	executor.runResult = func(_ context.Context, c ToolCall) (ToolResult, error) {
@@ -122,13 +119,8 @@ func TestNamedSurveysAfterGatewayRestartWithoutRobot(t *testing.T) {
 		if c.Name != tool.Name || json.Unmarshal(c.Arguments, &q) != nil || !q.Survey {
 			t.Fatalf("unexpected lookup: %+v", c)
 		}
-		body, _ := json.Marshal(map[string]string{"action": "recall_survey", "query": q.Query, "destination": q.Room, "serial": "go2"})
-		w := httptest.NewRecorder()
-		gateway.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/robot/command", bytes.NewReader(body)))
-		if w.Code != 200 {
-			t.Fatal(w.Code, w.Body.String())
-		}
-		return ToolResult{RobotSerial: "go2", Text: w.Body.String()}, nil
+		text := gateway(map[string]string{"action": "recall_survey", "query": q.Query, "destination": q.Room, "serial": "go2"})
+		return ToolResult{Text: text, RobotSerial: "go2"}, nil
 	}
 	profile, err := ResolveProfile("general")
 	if err != nil {

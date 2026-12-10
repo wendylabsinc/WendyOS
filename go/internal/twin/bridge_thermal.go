@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/twincapture"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc"
@@ -214,7 +215,7 @@ func computeThermal(root string) error {
 	return nil
 }
 
-func (t *bridgeTemperatures) monitor(ctx context.Context, conn grpc.ClientConnInterface, serial string) {
+func (t *bridgeTemperatures) monitor(ctx context.Context, conn grpc.ClientConnInterface, serial string, capture *twincapture.Recorder) {
 	client := pb.NewWendyUnitreeRobotServiceClient(conn)
 	for ctx.Err() == nil {
 		topics := []string{bridgeLowstate, bridgeFullLowstate}
@@ -227,6 +228,7 @@ func (t *bridgeTemperatures) monitor(ctx context.Context, conn grpc.ClientConnIn
 			msg, err = stream.Recv()
 			if err == nil {
 				packet := msg.GetTopic()
+				capture.Topic(serial, packet)
 				if packet != nil && !packet.Binary {
 					t.ingest(packet.Topic, packet.Data, time.Unix(0, packet.ReceivedUnixNanos))
 				}

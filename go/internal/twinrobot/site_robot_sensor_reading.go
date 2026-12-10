@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
+	"github.com/wendylabsinc/wendy/go/internal/twincapture"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/displayregistration"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -30,7 +31,7 @@ type SensorReading struct {
 
 // ReadGo2Sensors releases the subscription on return or request cancellation.
 // This observer has no command transport, controller loop or operator lease.
-func ReadGo2Sensors(ctx context.Context, conn grpc.ClientConnInterface, serial string, geometry *SiteFusionRequest) (SensorReading, error) {
+func ReadGo2Sensors(ctx context.Context, conn grpc.ClientConnInterface, serial string, geometry *SiteFusionRequest, capture *twincapture.Recorder) (SensorReading, error) {
 	var out SensorReading
 	sample, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -95,6 +96,7 @@ func ReadGo2Sensors(ctx context.Context, conn grpc.ClientConnInterface, serial s
 			}
 		}
 		if t := m.GetTopic(); t != nil {
+			capture.Topic(serial, t)
 			received := time.Unix(0, t.ReceivedUnixNanos).Add(-offset)
 			if !received.After(clockSent) || !sitenav.Fresh(received, now) {
 				continue

@@ -66,7 +66,7 @@ func TestSearchViewHandshakeBoundToReceiptAndOneFreshFrame(t *testing.T) {
 			t.Fatal("unbounded capture")
 		}
 		return serial, shot, 100, nil
-	}, dial)
+	}, robotHTTPClient(nil, dial))
 	if err != nil || out["state"] != "running" || captures != 1 || posts != 1 || captureCtx.Err() != context.Canceled {
 		t.Fatalf("unbounded or failed handshake: %v", err)
 	}
@@ -107,10 +107,10 @@ func TestSearchViewRejectsUnboundOrInvalidFrames(t *testing.T) {
 					return serial, shot, cutoff, errors.New("decoder failed")
 				}
 				return serial, shot, cutoff, nil
-			}, func(context.Context) (net.Conn, error) {
+			}, robotHTTPClient(nil, func(context.Context) (net.Conn, error) {
 				t.Error("invalid capture reached HTTP")
 				return nil, errors.New("unexpected")
-			})
+			}))
 			if err == nil {
 				t.Fatal("invalid evidence accepted")
 			}
@@ -138,9 +138,9 @@ func TestSearchViewSkipsUnrequestedCameraAndRefusesRedirect(t *testing.T) {
 		http.Redirect(w, r, "https://example.invalid/leak", http.StatusTemporaryRedirect)
 	}))
 	defer endpoint.Close()
-	_, err := provideRobotSearchView(context.Background(), "robot-a", "search-once", receipt, func(context.Context, string) (string, cameraSnapshot, int64, error) { return "robot-a", shot, 100, nil }, func(ctx context.Context) (net.Conn, error) {
+	_, err := provideRobotSearchView(context.Background(), "robot-a", "search-once", receipt, func(context.Context, string) (string, cameraSnapshot, int64, error) { return "robot-a", shot, 100, nil }, robotHTTPClient(nil, func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", endpoint.Listener.Addr().String())
-	})
+	}))
 	if err == nil || calls != 1 {
 		t.Fatal("followed frame redirect")
 	}

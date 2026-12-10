@@ -38,11 +38,11 @@ func TestRobotFindUploadsCameraReceiptAndUsesBoundTransport(t *testing.T) {
 		calls++
 		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
 	}
-	result, err := requestRobotFind(context.Background(), "robot", "blue chair", "vision", cameraSnapshot{jpeg: []byte("jpeg"), timestampNS: 123}, dial)
+	result, err := requestRobotFind(context.Background(), "robot", "blue chair", "vision", cameraSnapshot{jpeg: []byte("jpeg"), timestampNS: 123}, robotHTTPClient(nil, dial))
 	if err != nil || result["seen"] != true || result["robot_serial"] != "robot" || calls != 1 {
 		t.Fatalf("%+v %v calls%d", result, err, calls)
 	}
-	if _, err := requestRobotFind(context.Background(), "robot", "chair", "", cameraSnapshot{}, dial); err == nil || calls != 1 {
+	if _, err := requestRobotFind(context.Background(), "robot", "chair", "", cameraSnapshot{}, robotHTTPClient(nil, dial)); err == nil || calls != 1 {
 		t.Fatal("sent unknown receipt")
 	}
 }

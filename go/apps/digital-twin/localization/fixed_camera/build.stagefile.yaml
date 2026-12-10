@@ -14,7 +14,7 @@ stages:
       PYTHONDONTWRITEBYTECODE: "1"
     copy:
       - from: local
-        paths: [service.py]
+        paths: [service.py, twin_mcp.py]
         dest: /app/
       - from: local
         paths: [model/]

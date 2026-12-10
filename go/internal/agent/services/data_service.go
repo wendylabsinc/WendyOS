@@ -497,7 +497,7 @@ func (s *DataService) startCapture(ctx context.Context, opts data.StartOptions) 
 			return nil, err
 		}
 	}
-	m, err := s.manager.Start(opts)
+	m, err := s.manager.StartContext(ctx, opts)
 	if err != nil {
 		return nil, status.Error(codes.FailedPrecondition, err.Error())
 	}
@@ -770,7 +770,7 @@ func (s *DataService) triggerCampaign(ctx context.Context, campaign data.Campaig
 	// of the trigger costs the episode that source, not the camera, the telemetry
 	// and the application records of the event that fired it. The unresolved
 	// selectors are carried into the manifest as absent sources.
-	sources, topics, captures, unresolved, err := s.manager.ResolveCampaignSourcesDegrading(campaign)
+	sources, topics, captures, unresolved, err := s.manager.ResolveCampaignSourcesDegrading(ctx, campaign)
 	if err != nil {
 		return nil, status.Error(codes.FailedPrecondition, err.Error())
 	}

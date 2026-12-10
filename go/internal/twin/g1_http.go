@@ -23,16 +23,18 @@ func (s *Server) g1CameraSession() *robotSession {
 
 var g1Drink = regexp.MustCompile(`^[a-z0-9_-]{1,30}$`)
 
+type g1TaskRequest struct {
+	robotTaskRequest
+	Frame string  `json:"frame"`
+	Kind  string  `json:"kind,omitempty"`
+	Drink string  `json:"drink,omitempty"`
+	Arm   string  `json:"arm,omitempty"`
+	X     float64 `json:"x,omitempty"`
+	Z     float64 `json:"z,omitempty"`
+}
+
 func (s *Server) g1Task(w http.ResponseWriter, r *http.Request) {
-	var q struct {
-		robotTaskRequest
-		Frame string  `json:"frame"`
-		Kind  string  `json:"kind,omitempty"`
-		Drink string  `json:"drink,omitempty"`
-		Arm   string  `json:"arm,omitempty"`
-		X     float64 `json:"x,omitempty"`
-		Z     float64 `json:"z,omitempty"`
-	}
+	var q g1TaskRequest
 	if !decode(w, r, &q, 8192) {
 		return
 	}

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net"
 	"net/http"
 	"os/exec"
 	"strings"
@@ -45,7 +44,7 @@ func (s *mcpServer) handleRobotCameraSnapshot(ctx context.Context, req mcpgo.Cal
 	return robotCameraSnapshotResult(ctx, req, func(captureCtx context.Context, requested string) (string, cameraSnapshot, int64, error) {
 		serial, shot, cutoff, err := captureGo2SnapshotOnConn(captureCtx, conn, requested, false)
 		if err == nil && s.robotDial != nil {
-			s.labelSnapshot(ctx, serial, shot, func(ctx context.Context) (net.Conn, error) { return s.robotDial(ctx, conn) })
+			s.labelSnapshot(ctx, serial, shot, s.robotHTTP(conn))
 		}
 		return serial, shot, cutoff, err
 	})
@@ -53,7 +52,7 @@ func (s *mcpServer) handleRobotCameraSnapshot(ctx context.Context, req mcpgo.Cal
 
 // Keep snapshot delivery independent of installed gateway models and twin version.
 // Bind the background request to the same authenticated gateway as the image.
-func (s *mcpServer) labelSnapshot(ctx context.Context, serial string, shot cameraSnapshot, dial func(context.Context) (net.Conn, error)) {
+func (s *mcpServer) labelSnapshot(ctx context.Context, serial string, shot cameraSnapshot, client *http.Client) {
 	if ctx.Err() != nil || shot.timestampNS == 0 || shot.timestampNS > math.MaxInt64 || !s.snapshotLabelMu.TryLock() {
 		return
 	}
@@ -70,9 +69,7 @@ func (s *mcpServer) labelSnapshot(ctx context.Context, serial string, shot camer
 			return
 		}
 		request.Header.Set("Content-Type", "application/json")
-		transport := &http.Transport{DisableKeepAlives: true, DialContext: func(context.Context, string, string) (net.Conn, error) { return dial(ctx) }}
-		defer transport.CloseIdleConnections()
-		response, err := transport.RoundTrip(request)
+		response, err := client.Do(request)
 		if err == nil {
 			response.Body.Close()
 		}

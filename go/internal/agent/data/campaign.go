@@ -896,7 +896,7 @@ func (m *Manager) Campaigns() ([]Campaign, error) {
 // ROS 2 and telemetry policies are not plumbed because those adapters
 // implement only continuous capture (deployment warns).
 func (m *Manager) ResolveCampaignSources(campaign Campaign) ([]string, []string, map[string]*SourceCapture, error) {
-	ids, topics, captures, _, err := m.resolveCampaignSources(campaign, false)
+	ids, topics, captures, _, err := m.resolveCampaignSources(context.Background(), campaign, false)
 	return ids, topics, captures, err
 }
 
@@ -911,16 +911,16 @@ func (m *Manager) ResolveCampaignSources(campaign Campaign) ([]string, []string,
 // missing one source. The unresolved selectors come back as unhealthy Source
 // entries so the caller can record them in the manifest, where the episode says
 // plainly which source was absent and why.
-func (m *Manager) ResolveCampaignSourcesDegrading(campaign Campaign) ([]string, []string, map[string]*SourceCapture, []Source, error) {
-	return m.resolveCampaignSources(campaign, true)
+func (m *Manager) ResolveCampaignSourcesDegrading(ctx context.Context, campaign Campaign) ([]string, []string, map[string]*SourceCapture, []Source, error) {
+	return m.resolveCampaignSources(ctx, campaign, true)
 }
 
 // ROS2AbsentDetail explains a ROS 2 source entry that names a selector nothing
 // published when the episode opened.
 const ROS2AbsentDetail = "no healthy ROS 2 graph published this selector when the episode was triggered; the episode recorded its other sources"
 
-func (m *Manager) resolveCampaignSources(campaign Campaign, degradeROS2 bool) ([]string, []string, map[string]*SourceCapture, []Source, error) {
-	all := m.Sources(context.Background())
+func (m *Manager) resolveCampaignSources(ctx context.Context, campaign Campaign, degradeROS2 bool) ([]string, []string, map[string]*SourceCapture, []Source, error) {
+	all := m.Sources(ctx)
 	selected := map[string]bool{"applications": true}
 	captures := map[string]*SourceCapture{}
 	var topics []string
@@ -1023,7 +1023,7 @@ func camerasNamedBy(all []Source, selector string) ([]string, error) {
 	}
 	var cameras []string
 	for _, source := range all {
-		if source.Kind == "camera" && source.Healthy {
+		if source.Kind == "camera" && RecordedByDefault(source) {
 			cameras = append(cameras, source.ID)
 		}
 	}
@@ -1295,12 +1295,22 @@ func resolveCameraSelector(all []Source, selector string) (string, error) {
 		if source.Kind != "camera" || !source.Healthy {
 			continue
 		}
+		if !RecordedByDefault(source) {
+			// A pairing-owner source requires its exact, case-sensitive ID.
+			if source.ID == selector {
+				return source.ID, nil
+			}
+			continue
+		}
 		healthy = append(healthy, source)
 		for _, alias := range aliases {
 			if source.ID == alias || strings.EqualFold(source.ID, alias) {
 				return source.ID, nil
 			}
 		}
+	}
+	if strings.HasPrefix(selector, "unitree:") {
+		return "", fmt.Errorf("no healthy camera matches %q", selector)
 	}
 	var matches []string
 	for _, source := range healthy {

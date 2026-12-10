@@ -9,7 +9,6 @@ import (
 	"image/jpeg"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"time"
 
@@ -20,14 +19,14 @@ import (
 // frame for the opaque view token in this receipt, never coordinates or moves.
 func provideRobotSearchView(ctx context.Context, serial, requestID string, receipt map[string]any,
 	capture func(context.Context, string) (string, cameraSnapshot, int64, error),
-	dial func(context.Context) (net.Conn, error),
+	client *http.Client,
 ) (map[string]any, error) {
-	return provideRobotCameraView(ctx, serial, requestID, receipt, "object_search", "/v1/robot/find-view", capture, dial)
+	return provideRobotCameraView(ctx, serial, requestID, receipt, "object_search", "/v1/robot/find-view", capture, client)
 }
 
 func provideRobotCameraView(ctx context.Context, serial, requestID string, receipt map[string]any, field, path string,
 	capture func(context.Context, string) (string, cameraSnapshot, int64, error),
-	dial func(context.Context) (net.Conn, error),
+	client *http.Client,
 ) (map[string]any, error) {
 	search, ok := receipt[field].(map[string]any)
 	if receipt["state"] != "running" || !ok {
@@ -72,11 +71,6 @@ func provideRobotCameraView(ctx context.Context, serial, requestID string, recei
 	}
 	postCtx, done := context.WithTimeout(ctx, 5*time.Second)
 	defer done()
-	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) }}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return errors.New("robot camera frame redirect refused")
-	}}
 	request, err := http.NewRequestWithContext(postCtx, http.MethodPost, "http://digital-twin"+path, bytes.NewReader(data))
 	if err != nil {
 		return nil, err

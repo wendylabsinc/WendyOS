@@ -146,7 +146,7 @@ func sourceStatus(s *agentpbv2.DataSource) string {
 	}
 	id, kind := s.GetId(), strings.ToLower(s.GetKind())
 	switch {
-	case kind == "camera" && strings.HasPrefix(id, "v4l2:"):
+	case kind == "camera" && (strings.HasPrefix(id, "v4l2:") || strings.HasPrefix(id, "unitree:")):
 		return "connected"
 	case kind == "camera" && strings.HasPrefix(id, "ipcamera:"):
 		return "online"

@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
-
-	"github.com/wendylabsinc/wendy/go/internal/twincapture"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/twincapture"
 	"github.com/wendylabsinc/wendy/go/world/gateway"
 )
 
@@ -20,13 +20,13 @@ import (
 // block. It does not certify the presence of observations or an executor.
 type WorldOptions struct {
 	ConfigPath string
+	// MCPAddress configures a dedicated loopback listener for entitled action calls.
+	MCPAddress string
 	Ready      func(string)
 }
 
-// ServeWithWorld owns listener and the shared lifetime of room mapping and the
-// optional World service. World keeps its configured listener, signed paths,
-// identities and storage. Existing room and physical robot APIs are unchanged;
-// simulation World grants never enter their robot-control sessions.
+// ServeWithWorld runs the room, MCP and optional signed World listeners with
+// the same lifetime. World uses its own identities and storage.
 func (s *Server) ServeWithWorld(ctx context.Context, listener net.Listener, options WorldOptions) error {
 	if listener == nil {
 		return errors.New("digital twin listener required")
@@ -57,17 +57,26 @@ func (s *Server) ServeWithWorld(ctx context.Context, listener net.Listener, opti
 			options.Ready(world.Address())
 		}
 	}
-	s.capture = twincapture.New(filepath.Join(s.Store.directory, "robot-captures"))
+	s.capture = twincapture.New(filepath.Join(s.Store.directory, "robot-captures"), os.Getenv("WENDY_DATA_STREAM_DIR"))
 	defer s.capture.Close()
-	// The loopback tunnel can carry every Bridge feed and operator action
-	// concurrently over one HTTP/2 session. Existing clients use HTTP/1.
+	// Bridge multiplexes its room feeds over the loopback HTTP/2 tunnel.
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	protocols.SetUnencryptedHTTP2(true)
 	server := &http.Server{Protocols: protocols, Handler: s.Handler(), BaseContext: func(net.Listener) context.Context { return ctx }, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
+	httpDone := make(chan error, 2)
+	var mcpServer *http.Server
+	if options.MCPAddress != "" {
+		mcpListener, err := net.Listen("tcp", options.MCPAddress)
+		if err != nil {
+			return fmt.Errorf("start twin MCP listener: %w", err)
+		}
+		defer mcpListener.Close()
+		mcpServer = &http.Server{Handler: s.ActionMCPHandler(), BaseContext: server.BaseContext, ReadHeaderTimeout: server.ReadHeaderTimeout, IdleTimeout: server.IdleTimeout}
+		go func() { httpDone <- mcpServer.Serve(mcpListener) }()
+	}
 	mappingDone := make(chan struct{})
 	go func() { defer close(mappingDone); s.RunMapping() }()
-	httpDone := make(chan error, 1)
 	go func() { httpDone <- server.Serve(listener) }()
 	var result error
 	select {
@@ -88,6 +97,12 @@ func (s *Server) ServeWithWorld(ctx context.Context, listener net.Listener, opti
 	if err := server.Shutdown(shutdown); err != nil {
 		_ = server.Close()
 		result = errors.Join(result, err)
+	}
+	if mcpServer != nil {
+		if err := mcpServer.Shutdown(shutdown); err != nil {
+			_ = mcpServer.Close()
+			result = errors.Join(result, err)
+		}
 	}
 	<-mappingDone
 	if world != nil {

@@ -38,19 +38,18 @@ func TestMapReopensWithLiveRoomPoseAndNewHandle(t *testing.T) {
 	}
 	frame := tracked.Site.ID + "/" + tracked.Site.ModelRevision
 	s := &Server{Store: store}
-	h := s.Handler()
+	s.initialize()
 	robot := &reopenRobot{state: twinrobot.SiteRobotSnapshot{Frame: frame, Pose: true, Aligned: true, X: 2, Z: 3, Yaw: .4}}
 	s.observers["go2"] = &robotSession{robot: robot, serial: "go2"}
 	call := func(q twinrobot.Request, status int) twinrobot.Response {
 		t.Helper()
-		b, err := json.Marshal(q)
+		b, err := json.Marshal(robotSessionAction{Request: q, PreserveRoomAlignment: true})
 		if err != nil {
 			t.Fatal(err)
 		}
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/v1/robot", bytes.NewReader(b))
-		req.Header.Set("Wendy-Preserve-Room-Alignment", "true")
-		h.ServeHTTP(w, req)
+		s.robotSessionAction(w, req)
 		if w.Code != status {
 			t.Fatalf("%s: %d %s", q.Operation, w.Code, w.Body.String())
 		}
@@ -80,7 +79,7 @@ func TestMapReopensWithLiveRoomPoseAndNewHandle(t *testing.T) {
 	released := make(chan struct{})
 	go func() {
 		defer close(released)
-		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/robot", bytes.NewReader(body)))
+		s.robotSessionAction(w, httptest.NewRequest(http.MethodPost, "/v1/robot", bytes.NewReader(body)))
 	}()
 	select {
 	case <-released:

@@ -13,6 +13,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	"github.com/wendylabsinc/wendy/go/internal/agent/ipcam"
+	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
@@ -60,6 +61,46 @@ func (p encoderPlan) yaml() []byte {
 }
 
 func recording(sources ...[]string) encoderPlan { return encoderPlan{sources: sources} }
+
+func TestPairedGo2CampaignUsesTheManualTriggerIdentity(t *testing.T) {
+	ctx := unitreeTestContext()
+	_, video, _, link := unitreeVideoFixture(t, ctx)
+	manager, err := data.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := NewDataService(manager)
+	service.SetVideoService(video)
+	id := unitreeCameraIdentity("GO2TEST1")
+	plan := recording(cameraSource(id))
+	deployed, err := service.CampaignDeploy(ctx, &agentpbv2.DataCampaignDeployRequest{CampaignYaml: plan.yaml()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(deployed.GetWarnings(), " "), "pairing owner") {
+		t.Fatalf("campaign warnings = %v", deployed.GetWarnings())
+	}
+	req := &agentpbv2.DataCampaignTriggerRequest{Name: deployed.GetName()}
+	if _, err := service.CampaignTrigger(context.Background(), req); err == nil {
+		t.Fatal("trigger without a pairing owner started a camera episode")
+	}
+	link.video <- unitree.VideoFrame{AnnexB: []byte{0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 2, 0, 0, 1, 0x65, 3}, Received: time.Now(), SampleID: 1}
+	episode, err := service.CampaignTrigger(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.stopCaptureIfCurrent(ctx, req.GetName(), episode.GetId())
+	manifest, failures, err := manager.Inspect(episode.GetId(), true)
+	if err != nil || len(failures) != 0 {
+		t.Fatalf("campaign episode %s: %v, %v", episode.GetId(), err, failures)
+	}
+	for _, source := range manifest.Sources {
+		if source.Source.ID == id && source.Count == 1 {
+			return
+		}
+	}
+	t.Fatalf("camera sample absent: %+v", manifest.Sources)
+}
 
 // encoderCameras is a device with a camera that produces H.264 at /dev/video2,
 // a webcam captured as JPEG at /dev/video4 and one at /dev/video6 that offers
