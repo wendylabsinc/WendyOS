@@ -23,6 +23,49 @@ import (
 // errLANLinkIdle marks a physical link that cannot carry traffic right now.
 var errLANLinkIdle = errors.New("physical LAN link idle")
 
+const lanPollInterval = 5 * time.Second
+
+// A Wi-Fi eligibility check runs iw twice. Dials reuse a recent answer, which
+// the listener poll keeps current, instead of checking on every connection.
+type lanLinkCache struct {
+	ttl   time.Duration
+	now   func() time.Time
+	check func(context.Context, string) (bool, error)
+	mu    sync.Mutex
+	seen  map[string]lanLinkAnswer
+}
+
+type lanLinkAnswer struct {
+	eligible bool
+	at       time.Time
+}
+
+var physicalLinks = lanLinkCache{ttl: 2 * lanPollInterval, now: time.Now, check: localmesh.IsPhysicalLANInterface}
+
+func (c *lanLinkCache) eligible(ctx context.Context, name string) (bool, error) {
+	c.mu.Lock()
+	answer, ok := c.seen[name]
+	c.mu.Unlock()
+	if ok && c.now().Sub(answer.at) < c.ttl {
+		return answer.eligible, nil
+	}
+	eligible, err := c.check(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	c.store(name, eligible)
+	return eligible, nil
+}
+
+func (c *lanLinkCache) store(name string, eligible bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.seen == nil {
+		c.seen = make(map[string]lanLinkAnswer)
+	}
+	c.seen[name] = lanLinkAnswer{eligible, c.now()}
+}
+
 type lanBinding struct {
 	iface   string
 	index   int
@@ -64,7 +107,7 @@ func lanRoute(ctx context.Context, endpoint netip.AddrPort) (lanBinding, netip.A
 		if err != nil || !ok || len(r.Gw) != 0 {
 			continue
 		}
-		if eligible, err := localmesh.IsPhysicalLANInterface(ctx, iface.Name); err != nil || !eligible {
+		if eligible, err := physicalLinks.eligible(ctx, iface.Name); err != nil || !eligible {
 			continue
 		}
 		return lanBinding{iface.Name, iface.Index, scopedLANAddress(src, iface.Name)}, netip.AddrPortFrom(scopedLANAddress(ip, iface.Name), endpoint.Port()), nil
@@ -142,6 +185,7 @@ func physicalLANAddresses(ctx context.Context, iface net.Interface) ([]netip.Add
 	if err != nil {
 		return nil, err
 	}
+	physicalLinks.store(iface.Name, physical && ready)
 	if !physical {
 		return nil, nil
 	}
@@ -207,7 +251,7 @@ func ServePhysicalLAN(ctx context.Context, credentials *localmesh.Credentials, i
 		}
 		wg.Wait()
 	}()
-	tick := time.NewTicker(5 * time.Second)
+	tick := time.NewTicker(lanPollInterval)
 	defer tick.Stop()
 	var bindings lanBindings
 	for ctx.Err() == nil {

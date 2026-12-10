@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"testing"
+	"time"
 )
 
 func TestLANBindingRefreshPreservesOnlyIndeterminateInterfaces(t *testing.T) {
@@ -75,5 +76,39 @@ func TestLANBindingRefreshHoldsListenersThroughOneIdlePoll(t *testing.T) {
 	}
 	if got := held.refresh(t.Context(), []net.Interface{noCarrier}, unused); len(got) != 0 {
 		t.Fatalf("second poll without a carrier retained the binding: %v", got)
+	}
+}
+
+func TestLANLinkCacheReusesRecentChecks(t *testing.T) {
+	now := time.Now()
+	checks, fail := 0, error(nil)
+	links := lanLinkCache{ttl: 10 * time.Second, now: func() time.Time { return now }, check: func(context.Context, string) (bool, error) {
+		checks++
+		return fail == nil, fail
+	}}
+	for range 50 { // one dial each
+		if ok, err := links.eligible(t.Context(), "wlan0"); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+	}
+	if checks != 1 {
+		t.Fatalf("50 dials checked the interface %d times", checks)
+	}
+	if _, _ = links.eligible(t.Context(), "eth0"); checks != 2 {
+		t.Fatal("interfaces share one answer")
+	}
+	now = now.Add(11 * time.Second)
+	fail = errors.New("iw unavailable")
+	if _, err := links.eligible(t.Context(), "wlan0"); err == nil || checks != 3 {
+		t.Fatalf("stale answer reused: checks=%d err=%v", checks, err)
+	}
+	fail = nil
+	if ok, err := links.eligible(t.Context(), "wlan0"); !ok || err != nil || checks != 4 {
+		t.Fatalf("failed check was remembered: checks=%d", checks)
+	}
+	// The listener poll already knows the answer and shares it.
+	links.store("wlan0", false)
+	if ok, _ := links.eligible(t.Context(), "wlan0"); ok || checks != 4 {
+		t.Fatalf("stored answer ignored: checks=%d", checks)
 	}
 }
