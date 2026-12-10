@@ -231,9 +231,11 @@ are missing, capture them on iPhone; if matching fails, the camera stays unposit
 **Place Manually** remains available in the camera menu. Selecting a positioned
 camera opens its live feed through the app's authenticated Go connection.
 
-With location access, an iOS room scan saves the phone's coordinates and compass
-heading when available. **Sites > Share Digital Twin… > AirDrop** includes these
-readings with the model, camera placements and visual references in the `.wendysite` file.
+An iOS room scan saves the coordinates with the smallest reported uncertainty and
+the phone's initial compass heading when available. If Wendy has approximate
+location access, iOS may ask to use Precise Location for the scan.
+**Sites > Share Digital Twin… > AirDrop** includes these readings with the model,
+camera placements and visual references in the `.wendysite` file.
 On the receiving device, use **Sites > Import Model or Site** to open it.
 **Sites > Export Site** saves the same archive to a folder.
 Import that file on the other platform while connected to the same Cloud gateway.
@@ -403,7 +405,9 @@ Sites, organization management, apps, activity, logs, live cameras, pairing,
 campaigns and clips, device-local chat, and recorded data. Compact layouts use
 stacked panes and touch controls. Recorded video, images, events and plots share
 the episode cursor; the timeline supports playback, seeking, ruler panning and
-pinch zoom, with a capped scrollable channel list.
+pinch zoom, with a capped scrollable channel list. On iOS and macOS, select a
+recorded camera frame to see its estimated room position and model revision
+when Wendy Data has a matching annotation.
 
 Accounts and device identity pins live in the app's Application Support directory,
 separate from the Mac CLI. Browser sign-in stays inside an in-app Safari sheet.

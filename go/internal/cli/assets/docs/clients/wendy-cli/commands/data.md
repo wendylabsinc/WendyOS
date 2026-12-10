@@ -1067,6 +1067,15 @@ and custom binary layouts. Time-series streams declare their channels and clock;
 sample timestamps remain separate from agent receipt time. See the repository's
 `Examples/WendyRecording` for configuration, senders and an export reader.
 
+To annotate a camera frame, declare a durable JSON stream with schema
+`wendy.camera-frame-position.v1` and send its source, sample ID and exact
+`agent_capture_realtime_nanos` from the camera index, with the same sample in
+`Record.inputs`. Supply `room_id`, `model_revision` and `position_m: {x,y,z}`
+for the estimated optical center in right-handed, Y-up room metres, optionally
+including `estimator` and `uncertainty_m`. For native Go2 video without a sample
+ID, use the index's `native_timestamp_nanos` alongside the exact gateway timestamp
+and omit `Record.inputs`.
+
 ```sh
 wendy data export-stream <app-id> <stream> --service <service-name> -o records.wdr
 ```

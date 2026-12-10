@@ -118,8 +118,8 @@ func (s *Server) commandHistory(session *robotSession, q robotCommandRequest) (*
 }
 
 func replyWithReceipt(w http.ResponseWriter, q robotCommandRequest, record *savedCommand) {
-	if q.Action != "receipt" && record.Request != q {
-		respond(w, nil, errors.New("request_id was already used for a different command"))
+	if q.Action != "receipt" && !record.Request.sameCommand(q) {
+		respond(w, nil, actionFailure("request_id_conflict", "request_id was already used for a different command"))
 		return
 	}
 	respond(w, record.Result, nil)

@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
-	"github.com/wendylabsinc/wendy/go/internal/twinvision"
 	"io"
 	"net/http"
+	"strings"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
+	"github.com/wendylabsinc/wendy/go/internal/shared/twinaction"
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
+	"github.com/wendylabsinc/wendy/go/internal/twinvision"
 )
 
 // Request carries intent. Planning, freshness checks and movement stay on Linux.
@@ -138,7 +142,20 @@ func (r *Remote) Call(q Request) (Response, error) {
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return result, fmt.Errorf("digital twin: %s", message)
+		cause := fmt.Errorf("digital twin: %s", strings.TrimSpace(string(message)))
+		switch response.Header.Get(twinaction.ErrorCodeHeader) {
+		case "unauthenticated":
+			return result, failure.Wrap(cause, failure.AuthenticationRequired, failure.SignIn)
+		case "permission_denied":
+			return result, failure.Wrap(cause, failure.AccessDenied, failure.None)
+		case "rate_limited", "robot_busy":
+			return result, failure.Wrap(cause, failure.ServiceBusy, failure.Wait)
+		case "unavailable", "timeout", "lease_expired", "observation_unavailable":
+			return result, failure.Wrap(cause, failure.ServiceBusy, failure.Retry)
+		case "cancelled":
+			return result, failure.Wrap(cause, failure.Cancelled, failure.None)
+		}
+		return result, cause
 	}
 	err = json.NewDecoder(io.LimitReader(response.Body, 32<<20)).Decode(&result)
 	return result, err

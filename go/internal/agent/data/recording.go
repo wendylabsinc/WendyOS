@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/recording"
 	recordingpb "github.com/wendylabsinc/wendy/go/proto/gen/recordingpb"
 	"google.golang.org/protobuf/proto"
 )
@@ -84,9 +85,12 @@ func validateStreamRecord(cfg appconfig.RecordingStream, r *recordingpb.Record) 
 	if r.Uncertainty != nil && (math.IsNaN(*r.Uncertainty) || math.IsInf(*r.Uncertainty, 0) || *r.Uncertainty < 0 || *r.Uncertainty > 1) {
 		return errors.New("uncertainty must be finite and in 0..1")
 	}
-	if len(r.Inputs) > 0 || r.Uncertainty != nil {
-		if cfg.Model == "" {
-			return errors.New("input references and uncertainty require a model stream")
+	if cfg.Model == "" && (r.Uncertainty != nil || len(r.Inputs) > 0 && cfg.Schema != recording.CameraFramePositionSchema) {
+		return errors.New("input references and uncertainty require a model stream")
+	}
+	if cfg.Schema == recording.CameraFramePositionSchema {
+		if _, err := recording.DecodeCameraFramePosition(r); err != nil {
+			return err
 		}
 	}
 	if err := ValidateSampleTiming(r.Timing); err != nil {

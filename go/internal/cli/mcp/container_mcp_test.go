@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/twinaction"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -462,5 +464,37 @@ func TestContainerMCP_FullNameCollisionPreservesNativeTool(t *testing.T) {
 	result, err := tool.Handler(context.Background(), mcpgo.CallToolRequest{})
 	if err != nil || result.Content[0].(mcpgo.TextContent).Text != "native" {
 		t.Fatal("app collision replaced native tool")
+	}
+}
+
+func TestOversizedTwinActionReceiptAtProxy(t *testing.T) {
+	s := New(&config.Config{}, nil)
+	s.SetConn(&grpcclient.AgentConnection{})
+	srv := server.NewMCPServer("test", "0")
+	m := newContainerMCPManager(s, srv)
+	m.interval = time.Hour
+	const appID = "dev.wendy.digital-twin"
+	m.listApps = func(context.Context, *grpcclient.AgentConnection) ([]*agentpb.AppContainer, error) {
+		return []*agentpb.AppContainer{runningMCPApp(appID)}, nil
+	}
+	client := &lifecycleAppClient{
+		tools: []mcpgo.Tool{mcpgo.NewTool("robot_command", mcpgo.WithRawOutputSchema(json.RawMessage(`{"type":"object"}`)))},
+		call: func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+			return mcpgo.NewToolResultText(strings.Repeat("x", defaultProxyMaxBytes+1)), nil
+		},
+	}
+	m.connectApp = func(context.Context, context.Context, *grpcclient.AgentConnection, string) (appMCPClient, error) {
+		return client, nil
+	}
+	t.Cleanup(s.startContainerMCPManager(t.Context(), m))
+	name := sanitizeMCPPrefix(appID) + "__robot_command"
+	waitContainerMCP(t, func() bool { return srv.GetTool(name) != nil })
+	result, err := srv.GetTool(name).Handler(t.Context(), mcpgo.CallToolRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, ok := result.StructuredContent.(twinaction.Result)
+	if !result.IsError || !ok || envelope.OK || envelope.Error.Code != "result_too_large" || client.calls.Load() != 1 {
+		t.Fatalf("unexpected proxy result: %+v", result)
 	}
 }

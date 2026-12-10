@@ -382,6 +382,19 @@ func canonicalRobotGoal(input map[string]any) (map[string]any, string, string, e
 		}
 		fields = append(fields, "distance_meters")
 	case "go_to", "remember":
+		_, hasFrame := input["room_frame"]
+		_, hasX := input["x_m"]
+		_, hasZ := input["z_m"]
+		if hasFrame || hasX || hasZ {
+			frame, _ := input["room_frame"].(string)
+			_, xOK := input["x_m"].(float64)
+			_, zOK := input["z_m"].(float64)
+			if action != "go_to" || frame == "" || !xOK || !zOK || input["destination"] != nil {
+				return nil, "", "", errors.New("coordinate go_to requires room_frame, x_m and z_m without a destination name")
+			}
+			fields = append(fields, "room_frame", "x_m", "z_m")
+			break
+		}
 		destination, _ := input["destination"].(string)
 		name := strings.TrimSpace(destination)
 		if name == "" || len(name) > 80 || strings.ContainsFunc(name, unicode.IsControl) {
@@ -432,6 +445,9 @@ func canonicalRobotGoal(input map[string]any) (map[string]any, string, string, e
 	}
 	if destination, ok := identity["destination"].(string); ok {
 		identity["destination"] = strings.ToLower(strings.TrimSpace(destination))
+	}
+	if frame, ok := identity["room_frame"].(string); ok {
+		identity["room_frame"] = strings.ToLower(frame)
 	}
 	selection, err := json.Marshal(identity)
 	if err != nil {

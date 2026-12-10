@@ -456,12 +456,18 @@ func (r *SiteRobot) receiveVideo() {
 			continue
 		}
 		delay = 200 * time.Millisecond
-		frame := message.GetVideo().GetAnnexb()
+		video := message.GetVideo()
+		frame := video.GetAnnexb()
 		if len(frame) == 0 {
 			continue
 		}
 		if buffer := r.localizationVideo.Load(); buffer != nil {
-			buffer.capture(message.GetVideo())
+			buffer.capture(video)
+		}
+		if r.capture != nil {
+			if annotation, ok := r.cameraFramePosition(video, time.Now()); ok {
+				r.capture.CameraFramePosition(annotation)
+			}
 		}
 		queueSiteVideo(r.videoFrames, frame, &waitingForKeyframe)
 	}

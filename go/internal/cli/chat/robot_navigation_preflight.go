@@ -186,12 +186,20 @@ func (t *robotCommandTools) preflightNavigation(ctx context.Context, call ToolCa
 		}
 		serial = requested
 	}
-	var result struct{ Snapshot struct{ Aligned *bool } }
+	var result struct {
+		Snapshot struct {
+			Aligned *bool
+			Frame   string
+		}
+	}
 	if json.Unmarshal([]byte(status.Text), &result) != nil || result.Snapshot.Aligned == nil {
 		return serial, errors.New("movement not started: robot_status did not provide verified alignment state")
 	}
 	if !*result.Snapshot.Aligned {
 		return serial, errors.New("movement not started: saved-destination navigation needs alignment. The movement request permits one bounded localize_active prerequisite unless the user forbids extra motion. Announce it, call robot_command action localize_active, wait for completed and Aligned=true, then retry the original go_to arguments in this turn. No movement receipt was created. Do not proceed after failed, canceled or unknown localization.")
+	}
+	if frame, ok := args["room_frame"].(string); ok && !strings.EqualFold(frame, result.Snapshot.Frame) {
+		return serial, errors.New("movement not started: the coordinates belong to a different room or model revision")
 	}
 	return serial, nil
 }

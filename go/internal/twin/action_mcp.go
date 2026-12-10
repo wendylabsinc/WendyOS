@@ -7,13 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/wendylabsinc/wendy/go/internal/shared/chairsurvey"
+	"github.com/wendylabsinc/wendy/go/internal/shared/twinaction"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
 )
 
@@ -37,6 +38,7 @@ type twinAction struct {
 	name        string
 	description string
 	input       any
+	outputs     []any
 	handler     http.HandlerFunc
 	required    string
 	selector    string
@@ -49,20 +51,20 @@ func (s *Server) ActionMCPHandler() http.Handler {
 	s.initialize()
 	protocol := mcpserver.NewMCPServer("dev.wendy.digital-twin", "1", mcpserver.WithToolCapabilities(false))
 	actions := []twinAction{
-		{name: "robot_command", description: "Send an operator command to the paired Go2, inspect its state, or recover the receipt of an earlier request. Reuse request_id when retrying a command.", input: robotCommandRequest{}, handler: s.robotCommand, required: "serial action", selector: "action",
+		{name: "robot_command", description: "Send an operator command to the paired Go2, inspect its state, or recover the receipt of an earlier request. Reuse request_id when retrying a command.", input: robotCommandRequest{}, outputs: []any{twinrobot.CommandResult{}, commandStatusOutput{}, recalledObject{}, chairsurvey.Recall{}}, handler: s.robotCommand, required: "serial action", selector: "action",
 			operations: "status connect map_room stop turn forward backward left right go_to remember go_to_object receipt localize localize_active find_active count_active recall_object recall_survey"},
-		{name: "robot_session", description: "Open, operate or close the map controller. Open takes Serial. Subsequent calls take Handle. Orders take an increasing Sequence. Poll renews the operator lease.", input: robotSessionAction{}, handler: s.robotSessionAction, required: "Operation", selector: "Operation",
+		{name: "robot_session", description: "Open, operate or close the map controller. Open takes Serial. Subsequent calls take Handle. Orders take an increasing Sequence. Poll renews the operator lease.", input: robotSessionAction{}, outputs: []any{twinrobot.Response{}}, handler: s.robotSessionAction, required: "Operation", selector: "Operation",
 			operations: "open close poll stop align start-room destination surface-destination local-destination look timing underbody floor localize confirm reset-localization fuse match-room search-room room-camera-frame search search-poll find find-poll find-view"},
-		{name: "robot_tasks", description: "Start an attended Go2 task queue or renew, inspect or stop the run by ID.", input: robotTaskRequest{}, handler: s.robotTasks, required: "operation handle id", selector: "operation", operations: "start renew status stop"},
-		{name: "g1_task", description: "Inspect G1 mapper readiness, recover position, select a floor target or run an attended walk or fetch.", input: g1TaskRequest{}, handler: s.g1Task, required: "operation", selector: "operation", operations: "inspect recover floor floor-target start renew status stop"},
-		{name: "robot_camera_target", description: "Project a pixel in a current calibrated camera view onto measured floor. Returns a short-lived target for an attended task.", input: cameraTargetRequest{}, handler: s.robotCameraTarget, required: "operation handle view u v", selector: "operation", operations: "target"},
-		{name: "robot_find_object", description: "Check a Go2 JPEG for an object. Include serial, camera_mode and gateway_received_unix_nanos to locate a navigable target.", input: robotFindRequest{}, handler: s.robotFindObject, required: "query image"},
-		{name: "robot_snapshot_place", description: "Recognize and remember the place seen from a localized Go2 camera observation.", input: placeSnapshot{}, handler: s.robotSnapshotPlace, required: "serial image gateway_received_unix_nanos"},
-		{name: "robot_find_view", description: "Answer an active object search's pending view request with the corresponding fresh observation.", input: activeObjectViewRequest{}, handler: s.activeObjectView, required: "serial request_id view_id image gateway_received_unix_nanos camera_mode"},
-		{name: "robot_localize_view", description: "Answer a localization job's pending camera request using its original request and view IDs.", input: activeObjectViewRequest{}, handler: s.localizationCameraView, required: "serial request_id view_id image gateway_received_unix_nanos camera_mode"},
-		{name: "camera_alignment", description: "Begin, verify, commit or cancel a fixed camera's pose and lens calibration for a room.", input: cameraAlignmentRequest{}, handler: s.cameraRequest, required: "operation", selector: "operation", operations: "begin verify commit cancel"},
-		{name: "room_go2_control", description: "Acquire, poll or release the room controller, move to a room coordinate or stop Go2.", input: roomControlRequest{}, handler: s.roomGo2Control, required: "room_id action", selector: "action", operations: "select poll release move stop", roomScoped: true},
-		{name: "room_go2_registration", description: "Register the paired Go2 pose in a saved room using a measured odometry sample and room-model digest.", input: displayRegistration{}, handler: s.registerDisplayGo2, required: "room_id serial frame room_sha256 odometry_sample_id x_m y_m heading_rad", roomScoped: true},
+		{name: "robot_tasks", description: "Start an attended Go2 task queue or renew, inspect or stop the run by ID.", input: robotTaskRequest{}, outputs: []any{robotTaskStatus{}}, handler: s.robotTasks, required: "operation handle id", selector: "operation", operations: "start renew status stop"},
+		{name: "g1_task", description: "Inspect G1 mapper readiness, recover position, select a floor target or run an attended walk or fetch.", input: g1TaskRequest{}, outputs: []any{g1InspectOutput{}, robotTaskStatus{}, g1Floor{}, floorTargetOutput{}, recoveryOutputSchema()}, handler: s.g1Task, required: "operation", selector: "operation", operations: "inspect recover floor floor-target start renew status stop"},
+		{name: "robot_camera_target", description: "Project a pixel in a current calibrated camera view onto measured floor. Returns a short-lived target for an attended task.", input: cameraTargetRequest{}, outputs: []any{floorTargetOutput{}}, handler: s.robotCameraTarget, required: "operation handle view u v", selector: "operation", operations: "target"},
+		{name: "robot_find_object", description: "Check a Go2 JPEG for an object. Include serial, camera_mode and gateway_received_unix_nanos to locate a navigable target.", input: robotFindRequest{}, outputs: []any{robotFindResponse{}}, handler: s.robotFindObject, required: "query image"},
+		{name: "robot_snapshot_place", description: "Recognize and remember the place seen from a localized Go2 camera observation.", input: placeSnapshot{}, outputs: []any{nil}, handler: s.robotSnapshotPlace, required: "serial image gateway_received_unix_nanos"},
+		{name: "robot_find_view", description: "Answer an active object search's pending view request with the corresponding fresh observation.", input: activeObjectViewRequest{}, outputs: []any{twinrobot.CommandResult{}}, handler: s.activeObjectView, required: "serial request_id view_id image gateway_received_unix_nanos camera_mode"},
+		{name: "robot_localize_view", description: "Answer a localization job's pending camera request using its original request and view IDs.", input: activeObjectViewRequest{}, outputs: []any{twinrobot.CommandResult{}}, handler: s.localizationCameraView, required: "serial request_id view_id image gateway_received_unix_nanos camera_mode"},
+		{name: "camera_alignment", description: "Begin, verify, commit or cancel a fixed camera's pose and lens calibration for a room.", input: cameraAlignmentRequest{}, outputs: []any{cameraAlignmentReply{}}, handler: s.cameraRequest, required: "operation", selector: "operation", operations: "begin verify commit cancel"},
+		{name: "room_go2_control", description: "Acquire, poll or release the room controller, move to a room coordinate or stop Go2.", input: roomControlRequest{}, outputs: []any{roomControlReply{}}, handler: s.roomGo2Control, required: "room_id action", selector: "action", operations: "select poll release move stop", roomScoped: true},
+		{name: "room_go2_registration", description: "Register the paired Go2 pose in a saved room using a measured odometry sample and room-model digest.", input: displayRegistration{}, outputs: []any{registrationOutput{}}, handler: s.registerDisplayGo2, required: "room_id serial frame room_sha256 odometry_sample_id x_m y_m heading_rad", roomScoped: true},
 	}
 	for _, action := range actions {
 		protocol.AddTool(action.tool(), action.call)
@@ -78,13 +80,7 @@ func (s *Server) ActionMCPHandler() http.Handler {
 }
 
 func (a twinAction) tool() mcp.Tool {
-	schema, err := jsonschema.ForType(reflect.TypeOf(a.input), &jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{
-		reflect.TypeFor[[]byte]():          {Types: []string{"string", "null"}, ContentEncoding: "base64"},
-		reflect.TypeFor[json.RawMessage](): {},
-	}})
-	if err != nil {
-		panic(fmt.Sprintf("schema for MCP tool %s: %v", a.name, err))
-	}
+	schema := actionSchema(a.input)
 	// Several request types carry fields shared by alternative operations.
 	// Only require the fields that every operation of this tool takes.
 	schema.Required = strings.Fields(a.required)
@@ -100,7 +96,9 @@ func (a twinAction) tool() mcp.Tool {
 	if err != nil {
 		panic(fmt.Sprintf("encode schema for MCP tool %s: %v", a.name, err))
 	}
-	return mcp.NewToolWithRawSchema(a.name, a.description, raw)
+	tool := mcp.NewToolWithRawSchema(a.name, a.description, raw)
+	tool.RawOutputSchema = actionOutputSchema(a.outputs)
+	return tool
 }
 
 func (a twinAction) call(ctx context.Context, call mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -113,14 +111,14 @@ func (a twinAction) call(ctx context.Context, call mcp.CallToolRequest) (*mcp.Ca
 			selected = choice.Action
 		}
 		if err != nil || !slices.Contains(strings.Fields(a.operations), selected) {
-			return actionResult(400, "Unsupported "+a.selector+" for "+a.name), nil
+			return actionResult(400, "Unsupported "+a.selector+" for "+a.name, "unsupported_operation"), nil
 		}
 	}
 	var roomID string
 	if a.roomScoped {
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(body, &fields) != nil || json.Unmarshal(fields["room_id"], &roomID) != nil || !validID(roomID) {
-			return actionResult(400, "Invalid room_id"), nil
+			return actionResult(400, "Invalid room_id", "invalid_argument"), nil
 		}
 		delete(fields, "room_id")
 		var err error
@@ -139,12 +137,5 @@ func (a twinAction) call(ctx context.Context, call mcp.CallToolRequest) (*mcp.Ca
 	}
 	response := httptest.NewRecorder()
 	a.handler(response, r)
-	return actionResult(response.Code, response.Body.String()), nil
-}
-
-func actionResult(status int, body string) *mcp.CallToolResult {
-	result := mcp.NewToolResultText(body)
-	result.Meta = &mcp.Meta{AdditionalFields: map[string]any{"httpStatus": status}}
-	result.IsError = status < 200 || status >= 300
-	return result
+	return actionResult(response.Code, response.Body.String(), response.Header().Get(twinaction.ErrorCodeHeader)), nil
 }

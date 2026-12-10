@@ -87,7 +87,7 @@ func (s *Server) cameraTargetRequest(w http.ResponseWriter, r *http.Request, rea
 		session = s.g1CameraSession()
 	}
 	if session == nil {
-		respond(w, nil, errors.New("Robot session expired."))
+		respond(w, nil, actionFailure("session_expired", "Robot session expired."))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -103,7 +103,7 @@ func (s *Server) cameraTargetRequest(w http.ResponseWriter, r *http.Request, rea
 	}
 	room, err = s.Store.State(room.Site.ID)
 	if err != nil || room.Site.ID+"/"+room.Site.ModelRevision != state.Frame {
-		respond(w, nil, errors.New("Room revision changed."))
+		respond(w, nil, actionFailure("room_changed", "Room revision changed."))
 		return
 	}
 	if s.Conn == nil {

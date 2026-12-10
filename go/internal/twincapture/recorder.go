@@ -32,22 +32,24 @@ type record struct {
 }
 
 type Recorder struct {
-	topics  *topicRecorder
-	dir     string
-	queue   chan record
-	done    chan struct{}
-	mu      sync.Mutex // protects admission and shutdown; never held across file I/O
-	closed  bool
-	bytes   int
-	dropped atomic.Uint64
+	topics    *streamRecorder
+	positions *streamRecorder
+	dir       string
+	queue     chan record
+	done      chan struct{}
+	mu        sync.Mutex // protects admission and shutdown; never held across file I/O
+	closed    bool
+	bytes     int
+	dropped   atomic.Uint64
 }
 
 func New(dir, streamDir string) *Recorder {
 	r := &Recorder{dir: dir, queue: make(chan record, 512), done: make(chan struct{})}
 	if streamDir != "" {
-		r.topics = newTopicRecorder(filepath.Join(streamDir, "go2-telemetry.sock"))
+		r.positions = newStreamRecorder(filepath.Join(streamDir, "camera-frame-positions.sock"))
+		r.topics = newStreamRecorder(filepath.Join(streamDir, "go2-telemetry.sock"))
 	} else {
-		log.Print("Go2 telemetry recording is unavailable: WENDY_DATA_STREAM_DIR is missing")
+		log.Print("Wendy Data twin recording is unavailable: WENDY_DATA_STREAM_DIR is missing")
 	}
 	go r.run()
 	return r
@@ -61,6 +63,7 @@ func (r *Recorder) Close() {
 	}
 	r.mu.Unlock()
 	r.topics.close()
+	r.positions.close()
 	<-r.done
 }
 

@@ -82,9 +82,10 @@ protocol SiteRobotObserving: Sendable {
     func close(_ handle: UInt64) async
 }
 
-protocol SiteRobotTurning: Sendable {
+protocol SiteRobotMoving: Sendable {
+    func destination(_ handle: UInt64, sequence: UInt64, frame: String, point: SitePoint, move: Bool) async throws
     func look(_ handle: UInt64, sequence: UInt64, direction: Int32) async throws
-    func stop(_ handle: UInt64, sequence: UInt64) async
+    func stop(_ handle: UInt64, sequence: UInt64) async throws
 }
 
 protocol SiteRobotSearching: Sendable {
@@ -95,7 +96,7 @@ protocol SiteRobotSearching: Sendable {
     func supplyCamera(_ handle: UInt64, sequence: UInt64, demand: UInt64, requestedAt: Date, frame: CameraCalibrationFrame?, lens: SiteCameraLens?) async throws
 }
 
-final class SiteRobotClient: SiteRobotObserving, SiteRobotTurning, SiteRobotSearching {
+final class SiteRobotClient: SiteRobotObserving, SiteRobotMoving, SiteRobotSearching {
     static let shared = SiteRobotClient()
     private let queue = DispatchQueue(label: "dev.wendy.site-robot", attributes: .concurrent)
     private func perform<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
@@ -242,7 +243,10 @@ final class SiteRobotClient: SiteRobotObserving, SiteRobotTurning, SiteRobotSear
     func look(_ handle: UInt64, sequence: UInt64, direction: Int32) async throws {
         try await perform { try GoClient.finish(WDSiteRobotLook(handle, sequence, direction)) }
     }
-    func stop(_ handle: UInt64, sequence: UInt64) async { try? await perform { WDSiteRobotStop(handle, sequence) } }
+    func stop(_ handle: UInt64, sequence: UInt64) async throws {
+        struct Command: Encodable { var Operation = "stop"; var Sequence: UInt64 }
+        let _: RemoteReply = try await remoteRequest(handle, data: JSONEncoder().encode(Command(Sequence: sequence)))
+    }
     func confirmLocalization(_ handle: UInt64, sequence: UInt64, matchSequence: UInt64, frame: String, candidate: Int) async throws {
         try await perform { try GoClient.withCString(frame) { try GoClient.finish(WDSiteRobotConfirmLocalization(handle, sequence, matchSequence, $0, Int32(candidate))) } }
     }

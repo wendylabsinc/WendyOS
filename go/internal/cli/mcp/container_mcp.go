@@ -12,6 +12,8 @@ import (
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/twinaction"
+	"github.com/wendylabsinc/wendy/go/internal/twinclient"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -307,8 +309,12 @@ func (m *containerMCPManager) publish(ctx context.Context, revision uint64, appN
 	entries := make([]server.ServerTool, 0, len(prefixed))
 	for name, tool := range prefixed {
 		original := originals[name]
+		typedTwin := appName == twinclient.AppID && (tool.OutputSchema.Type != "" || len(tool.RawOutputSchema) != 0)
 		entries = append(entries, server.ServerTool{Tool: tool, Handler: func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 			if toolsCtx.Err() != nil || !m.s.isConnRevision(revision) {
+				if typedTwin {
+					return twinProxyError("unavailable", "The twin changed before the call. Refresh the tool list.", 503), nil
+				}
 				return errResult(errCodeNotConnected, "app tools changed — refresh the tool list before retrying"), nil
 			}
 			callCtx, cancel := context.WithCancel(ctx)
@@ -320,13 +326,21 @@ func (m *containerMCPManager) publish(ctx context.Context, revision uint64, appN
 			inner.Params.Arguments = req.GetRawArguments()
 			result, err := app.client.CallTool(callCtx, inner)
 			if toolsCtx.Err() != nil || !m.s.isConnRevision(revision) {
+				if typedTwin {
+					return twinProxyError("outcome_unknown", "The twin connection changed during the call. Check status before issuing another command.", 502), nil
+				}
 				return errResult(errCodeNotConnected, "device or app changed during the call; its result is no longer current"), nil
 			}
 			if err != nil {
 				m.signal()
 				return result, err
 			}
-			return capProxiedResult(result, defaultProxyMaxBytes), nil
+			bounded := capProxiedResult(result, defaultProxyMaxBytes)
+			if bounded != result && typedTwin {
+				const message = "The twin replied, but the result exceeded the proxy limit. Check status before issuing another command."
+				bounded = twinProxyError("result_too_large", message, 502)
+			}
+			return bounded, nil
 		}})
 		m.registered[name] = app
 	}
@@ -334,6 +348,13 @@ func (m *containerMCPManager) publish(ctx context.Context, revision uint64, appN
 		m.srv.AddTools(entries...)
 	}
 	app.tools = prefixed
+}
+
+func twinProxyError(code, message string, status int) *mcpgo.CallToolResult {
+	reply := mcpgo.NewToolResultError(message)
+	reply.StructuredContent = twinaction.Result{Error: &twinaction.Error{Code: code, Message: message}}
+	reply.Meta = &mcpgo.Meta{AdditionalFields: map[string]any{"httpStatus": status}}
+	return reply
 }
 
 func (s *mcpServer) isConnRevision(revision uint64) bool {

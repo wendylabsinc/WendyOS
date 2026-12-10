@@ -159,6 +159,8 @@ targets:
         CFBundleDisplayName: Wendy
         NSCameraUsageDescription: Wendy uses the camera to recognize devices and scan your site into a 3D model.
         NSLocationWhenInUseUsageDescription: Wendy saves your location and compass heading with your digital twin room scan.
+        NSLocationTemporaryUsageDescriptionDictionary:
+          RoomScanLocation: Allow precise location so Wendy can save a more accurate position for this room.
         NSBonjourServices: ["_wendyos._udp", "_wendyos._tcp", "_wendy-lite._tcp", "_wendy-net._tcp", "_wendy-net._udp"]
         NSLocalNetworkUsageDescription: Wendy discovers and connects to your nearby devices.
         NSBluetoothAlwaysUsageDescription: Wendy uses Bluetooth to discover nearby Wendy devices.

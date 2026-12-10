@@ -13,6 +13,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/recording"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"github.com/wendylabsinc/wendy/go/proto/gen/recordingpb"
 	"google.golang.org/protobuf/proto"
@@ -79,6 +80,26 @@ func TestLargeTopicReassembledFromWendyData(t *testing.T) {
 // Exercise the actual SOCK_SEQPACKET producer and the agent's durable journal,
 // including a committed packet whose socket closed before it was acknowledged.
 func TestTopicSocketRetriesCommittedPacket(t *testing.T) {
+	msg := &pb.UnitreeTopicMessage{Topic: "rt/lowstate", ReceivedUnixNanos: 12, Data: []byte("raw")}
+	testSocketRetry(t, "go2-telemetry", telemetryStream, func(rec *Recorder) {
+		rec.Topic("GO2TEST1", msg)
+	})
+}
+
+func TestCameraFramePositionSocketRetriesCommittedEstimate(t *testing.T) {
+	position := recording.CameraFramePosition{
+		RoomID: "0590a9ef-135c-4c7e-813a-b397b26fc4a5", ModelRevision: "e7724260-a91b-4a2d-b2de-62bb9a18107d",
+		SourceID: "unitree:GO2TEST1:front", AgentCaptureRealtimeNanos: 12, NativeTimestampNanos: proto.Int64(0),
+		PositionMeters: recording.PositionMeters{X: 2, Y: 0.4, Z: -1}, Estimator: "test",
+	}
+	cfg := appconfig.RecordingStream{Mode: "durable", MediaType: "application/json", Schema: recording.CameraFramePositionSchema}
+	testSocketRetry(t, "camera-frame-positions", cfg, func(rec *Recorder) {
+		rec.CameraFramePosition(position)
+	})
+}
+
+func testSocketRetry(t *testing.T, stream string, cfg appconfig.RecordingStream, publish func(*Recorder)) {
+	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("WendyOS recording uses Linux SOCK_SEQPACKET")
 	}
@@ -91,7 +112,7 @@ func TestTopicSocketRetriesCommittedPacket(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(streamDir) })
-	socket := filepath.Join(streamDir, "go2-telemetry.sock")
+	socket := filepath.Join(streamDir, stream+".sock")
 	l, err := net.Listen("unixpacket", socket)
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +134,7 @@ func TestTopicSocketRetriesCommittedPacket(t *testing.T) {
 			}
 			if err == nil {
 				var found bool
-				found, err = m.RecordStream(twinAppID, "", "go2-telemetry", telemetryStream, &r)
+				found, err = m.RecordStream(twinAppID, "", stream, cfg, &r)
 				if err == nil && found != duplicate {
 					err = errors.New("retry did not use identical content and ID")
 				}
@@ -132,9 +153,8 @@ func TestTopicSocketRetriesCommittedPacket(t *testing.T) {
 	}()
 	dir := t.TempDir()
 	rec := New(dir, streamDir)
-	msg := &pb.UnitreeTopicMessage{Topic: "rt/lf/lowstate", Data: []byte("raw"), ReceivedUnixNanos: 12}
-	rec.Topic("GO2TEST1", msg)
-	rec.Topic("GO2TEST1", msg)
+	publish(rec)
+	publish(rec)
 	rec.Close()
 	select {
 	case err := <-done:
@@ -146,6 +166,6 @@ func TestTopicSocketRetriesCommittedPacket(t *testing.T) {
 	}
 	segments, err := rec.segments()
 	if err != nil || len(segments) != 0 {
-		t.Fatal("raw topic appeared in private capture", segments, err)
+		t.Fatal("Wendy Data record appeared in private capture", segments, err)
 	}
 }

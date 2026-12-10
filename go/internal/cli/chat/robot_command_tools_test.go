@@ -278,6 +278,32 @@ func TestRobotCommandCanonicalGoalAndLocalValidation(t *testing.T) {
 	}
 }
 
+func TestCoordinateGoalPreservesAxesAndBindsRetryToLocation(t *testing.T) {
+	input := map[string]any{"action": "go_to", "room_frame": "099274e3-7ae4-41bc-be57-45cd1042cc46/660c505e-9745-4333-be4b-f0e96471bb27", "x_m": 0.0, "z_m": -1.5}
+	args, first, _, err := canonicalRobotGoal(input)
+	if err != nil || args["room_frame"] != input["room_frame"] || args["x_m"] != 0.0 || args["z_m"] != -1.5 {
+		t.Fatalf("coordinate goal: %+v, %v", args, err)
+	}
+	input["room_frame"] = strings.ToUpper(input["room_frame"].(string))
+	if _, key, _, err := canonicalRobotGoal(input); err != nil || key != first {
+		t.Fatal("casing of a room UUID changed the movement identity")
+	}
+	input["z_m"] = 2.0
+	_, second, _, err := canonicalRobotGoal(input)
+	if err != nil || first == second {
+		t.Fatalf("different coordinate reused goal identity: %v", err)
+	}
+	input["destination"] = "workbench"
+	if _, _, _, err := canonicalRobotGoal(input); err == nil {
+		t.Fatal("accepted a destination with both a name and coordinates")
+	}
+	delete(input, "destination")
+	delete(input, "x_m")
+	if _, _, _, err := canonicalRobotGoal(input); err == nil {
+		t.Fatal("accepted a coordinate goal with no X axis")
+	}
+}
+
 type commandMetadataExecutor struct {
 	*engineTestExecutor
 	runResult func(context.Context, ToolCall) (ToolResult, error)

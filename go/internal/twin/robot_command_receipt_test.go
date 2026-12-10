@@ -106,3 +106,43 @@ func TestRobotCommandReceiptValidatesIdentityFirst(t *testing.T) {
 		}
 	}
 }
+
+func TestCoordinateDestinationUsesCurrentFrameAndOriginalReceipt(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	room, err := store.Put(room())
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := room.Site.ID + "/" + room.Site.ModelRevision
+	robot := &setupTestRobot{state: twinrobot.SiteRobotSnapshot{Pose: true, Aligned: true, MeasurementsReady: true, Frame: frame}}
+	s := &Server{Store: store, observers: map[string]*robotSession{"go2": {robot: robot, serial: "go2"}}}
+	x, z := 0.0, -2.0
+	q := robotCommandRequest{Action: "go_to", Serial: "go2", RequestID: "coordinate-test", RoomFrame: frame, XMeters: &x, ZMeters: &z}
+	for range 2 {
+		w := setupCommandCall(s, t.Context(), nil, q)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "completed") {
+			t.Fatalf("go_to response %d: %s", w.Code, w.Body)
+		}
+	}
+	commands := robot.recorded()
+	if len(commands) != 1 || commands[0].Action != "navigate" || commands[0].Frame != frame ||
+		commands[0].X != x || commands[0].Z != z || !commands[0].MeasuredFloor {
+		t.Fatalf("coordinate dispatch: %+v", commands)
+	}
+	z = 3
+	if w := setupCommandCall(s, t.Context(), nil, q); w.Code != 400 {
+		t.Fatalf("reused ID with different coordinates: %s", w.Body)
+	}
+	q.RequestID = "different-frame"
+	q.RoomFrame = room.Site.ID + "/" + room.Site.ID
+	if w := setupCommandCall(s, t.Context(), nil, q); !strings.Contains(w.Body.String(), "different room or model revision") {
+		t.Fatalf("wrong room response: %s", w.Body)
+	}
+	q.ZMeters = nil
+	if w := setupCommandCall(s, t.Context(), nil, q); w.Code != 400 || len(robot.recorded()) != 1 {
+		t.Fatalf("incomplete point dispatched: %s", w.Body)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/twinaction"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -209,7 +210,8 @@ func exchange(stream pb.WendyContainerService_StreamMCPClient, body []byte) ([]b
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("twin MCP transport returned HTTP %d", resp.StatusCode)
 	}
-	return readBounded(resp.Body, 64<<20)
+	// Updated twins include both the structured payload and the legacy text.
+	return readBounded(resp.Body, 128<<20)
 }
 
 func readBounded(r io.Reader, limit int64) ([]byte, error) {
@@ -223,17 +225,27 @@ func readBounded(r io.Reader, limit int64) ([]byte, error) {
 	return data, nil
 }
 
+// RPCError indicates a JSON-RPC failure before a tool result was delivered.
+type RPCError struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+func (err *RPCError) Error() string { return fmt.Sprintf("twin MCP (%d): %s", err.Code, err.Message) }
+
 func actionResult(body []byte) (*http.Response, error) {
 	var reply struct {
-		JSONRPC string                    `json:"jsonrpc"`
-		ID      int                       `json:"id"`
-		Error   *struct{ Message string } `json:"error"`
+		JSONRPC string    `json:"jsonrpc"`
+		ID      int       `json:"id"`
+		Error   *RPCError `json:"error"`
 		Result  *struct {
 			Meta struct {
 				HTTPStatus int `json:"httpStatus"`
 			} `json:"_meta"`
-			Content []struct{ Type, Text string }
-			IsError bool
+			Structured json.RawMessage `json:"structuredContent"`
+			Content    []struct{ Type, Text string }
+			IsError    bool
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(body, &reply); err != nil {
@@ -243,21 +255,48 @@ func actionResult(body []byte) (*http.Response, error) {
 		return nil, errors.New("invalid twin MCP response identity")
 	}
 	if reply.Error != nil {
-		return nil, fmt.Errorf("twin MCP: %s", reply.Error.Message)
+		return nil, reply.Error
 	}
 	r := reply.Result
 	if r == nil {
 		return nil, errors.New("missing twin MCP result")
 	}
 	code := r.Meta.HTTPStatus
-	if len(r.Content) != 1 || r.Content[0].Type != "text" {
-		return nil, errors.New("invalid twin MCP content")
-	}
 	if code < 200 || code > 599 || r.IsError != (code >= 300) {
 		return nil, fmt.Errorf("invalid twin MCP result status %d", code)
 	}
-	data := r.Content[0].Text
 	header := http.Header{}
 	header.Set("Content-Type", "application/json")
-	return &http.Response{StatusCode: code, Status: fmt.Sprintf("%d %s", code, http.StatusText(code)), Header: header, Body: io.NopCloser(strings.NewReader(data)), ContentLength: int64(len(data))}, nil
+	var data []byte
+	if len(r.Structured) != 0 {
+		var result twinaction.Result
+		if err := json.Unmarshal(r.Structured, &result); err != nil {
+			return nil, fmt.Errorf("invalid structured twin action result: %w", err)
+		}
+		if result.OK == r.IsError || result.OK != (result.Error == nil) {
+			return nil, errors.New("inconsistent twin MCP action result")
+		}
+		data = result.Payload
+		if result.Error != nil {
+			if result.Error.Code == "" || result.Error.Message == "" {
+				return nil, errors.New("invalid twin MCP action error")
+			}
+			header.Set(twinaction.ErrorCodeHeader, result.Error.Code)
+			if len(data) == 0 {
+				header.Set("Content-Type", "text/plain; charset=utf-8")
+				data = []byte(result.Error.Message)
+			}
+		} else if len(data) == 0 {
+			return nil, errors.New("missing structured twin action result")
+		} else if code == http.StatusNoContent {
+			data = nil
+		}
+	} else {
+		// Deployed twins predating structured results only return a text block.
+		if len(r.Content) != 1 || r.Content[0].Type != "text" {
+			return nil, errors.New("invalid twin MCP content")
+		}
+		data = []byte(r.Content[0].Text)
+	}
+	return &http.Response{StatusCode: code, Status: fmt.Sprintf("%d %s", code, http.StatusText(code)), Header: header, Body: io.NopCloser(bytes.NewReader(data)), ContentLength: int64(len(data))}, nil
 }

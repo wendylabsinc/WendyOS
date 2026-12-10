@@ -32,14 +32,14 @@ struct SiteRobotCameraHost: View {
 @MainActor
 final class SiteRobotMapModel: ObservableObject {
     private let observationClient: any SiteRobotObserving
-    private let turningClient: any SiteRobotTurning
+    private let movementClient: any SiteRobotMoving
     private let searchClient: any SiteRobotSearching
 
     init(observationClient: any SiteRobotObserving = SiteRobotClient.shared,
-         turningClient: any SiteRobotTurning = SiteRobotClient.shared,
+         movementClient: any SiteRobotMoving = SiteRobotClient.shared,
          searchClient: any SiteRobotSearching = SiteRobotClient.shared) {
         self.observationClient = observationClient
-        self.turningClient = turningClient
+        self.movementClient = movementClient
         self.searchClient = searchClient
     }
 
@@ -92,6 +92,11 @@ final class SiteRobotMapModel: ObservableObject {
     @Published var placing = false
     @Published var anchor: SitePoint?
     @Published var destination: SitePoint?
+    @Published private var previewedOrder: UInt64?
+    var canMoveToDestination: Bool {
+        destination != nil && previewedOrder == actionGeneration && reading?.aligned == true &&
+            reading?.ready == true && reading?.disconnected == false && reading?.route.isEmpty == false
+    }
     @Published private(set) var handle: UInt64 = 0
     private var pendingReset: (epoch: Int, sequence: UInt64, due: Date, delay: Int)?
     private var nextStopRetry = Date.distantPast
@@ -305,7 +310,7 @@ final class SiteRobotMapModel: ObservableObject {
         } catch {
             if epoch == generation, !Task.isCancelled {
                 self.error = error.localizedDescription
-                retry = owned != 0 || Self.isRetryableConnectionError(error.localizedDescription)
+                retry = Self.shouldRetryConnection(error, wasConnected: owned != 0)
             }
         }
         if owned != 0 { await observationClient.close(owned) }
@@ -317,6 +322,13 @@ final class SiteRobotMapModel: ObservableObject {
         }
         return retry && epoch == generation && !Task.isCancelled
     }
+    static func shouldRetryConnection(_ error: Error, wasConnected: Bool = false) -> Bool {
+        if let failure = error as? WendyError, failure.code != .unknown {
+            return failure.remedy == .retry || failure.remedy == .wait
+        }
+        return wasConnected || isRetryableConnectionError(error.localizedDescription)
+    }
+
     private static func isRetryableConnectionError(_ message: String) -> Bool {
         ["unavailable", "disconnect", "interrupted", "timed out", "timeout", "deadline exceeded",
          "connection", "session expired", "map is no longer active", "map changed", "tracked room changed", "room frame changed",
@@ -331,7 +343,7 @@ final class SiteRobotMapModel: ObservableObject {
                 result = try await observationClient.poll(owned)
                 failures = 0
             } catch {
-                guard failures < 3, Self.isRetryableConnectionError(error.localizedDescription) else { throw error }
+                guard failures < 3, Self.shouldRetryConnection(error) else { throw error }
                 failures += 1
                 try await Task.sleep(for: .milliseconds(100 * (1 << (failures - 1))))
                 continue
@@ -363,7 +375,7 @@ final class SiteRobotMapModel: ObservableObject {
                     failures = 0
                 } catch {
                     guard remoteSearching, searchSequence == actionGeneration else { continue }
-                    guard failures < 3, Self.isRetryableConnectionError(error.localizedDescription) else { throw error }
+                    guard failures < 3, Self.shouldRetryConnection(error) else { throw error }
                     failures += 1
                     try await Task.sleep(for: .milliseconds(100 * (1 << (failures - 1))))
                     continue
@@ -439,9 +451,11 @@ final class SiteRobotMapModel: ObservableObject {
         // only to the room revision confirmed by the controller.
         if result.aligned, !result.disconnected, !result.roomFrame.isEmpty,
            result.roomFrame.caseInsensitiveCompare(frame) != .orderedSame {
+            if destination != nil { destination = nil }
             if confirmedRoomFrame != result.roomFrame { confirmedRoomFrame = result.roomFrame }
             return
         }
+        if destination != nil, result.disconnected || !result.aligned { destination = nil }
         lastReadingAt = .now
         if result.moving || !result.pose || result.disconnected || telemetry.reading?.moving == true {
             stationarySince = lastReadingAt
@@ -478,7 +492,7 @@ final class SiteRobotMapModel: ObservableObject {
             let sequence = actionGeneration, h = handle, epoch = generation
             actions.submit {
                 guard sequence == self.actionGeneration, epoch == self.generation else { return }
-                await self.turningClient.stop(h, sequence: sequence)
+                await self.sendStop(h, sequence: sequence, epoch: epoch)
             }
         }
         if result.pose, result.measurementsReady, !result.disconnected, !result.moving, !result.aligned,
@@ -669,15 +683,23 @@ final class SiteRobotMapModel: ObservableObject {
         }
     }
 
-    func command(move: Bool) {
+    func moveToPreviewedDestination() {
+        guard canMoveToDestination else { return }
+        command(move: true)
+    }
+
+    private func command(move: Bool) {
         guard let destination, handle != 0, !lensCalibrating else { return }
         actionGeneration += 1
         let request = actionGeneration, h = handle, f = frame, epoch = generation
         actions.submit {
             guard request == self.actionGeneration, epoch == self.generation else { return }
             do {
-                try await SiteRobotClient.shared.destination(h, sequence: request, frame: f, point: destination, move: move)
-                if request == self.actionGeneration, epoch == self.generation { self.error = nil }
+                try await self.movementClient.destination(h, sequence: request, frame: f, point: destination, move: move)
+                if request == self.actionGeneration, epoch == self.generation {
+                    if !move { self.previewedOrder = request }
+                    self.error = nil
+                }
             } catch { if request == self.actionGeneration, epoch == self.generation { self.error = error.localizedDescription } }
         }
     }
@@ -702,8 +724,18 @@ final class SiteRobotMapModel: ObservableObject {
         searchConclusion = nil; searchTurns = 0; searchMoves = 0
         rotationState = .idle; rotationStartPending = false
         dismissRotationPrompt()
-        let h = handle, request = actionGeneration
-        actions.submit { if h != 0 { await self.turningClient.stop(h, sequence: request) } }
+        let h = handle, request = actionGeneration, epoch = generation
+        actions.submit { if h != 0 { await self.sendStop(h, sequence: request, epoch: epoch) } }
+    }
+
+    private func sendStop(_ handle: UInt64, sequence: UInt64, epoch: Int) async {
+        do {
+            try await movementClient.stop(handle, sequence: sequence)
+        } catch {
+            if sequence == actionGeneration, epoch == generation {
+                self.error = "Couldn’t confirm Stop. " + error.localizedDescription
+            }
+        }
     }
 
     private func scheduleAutomaticLocalization() {
@@ -989,9 +1021,9 @@ struct SiteRobotPanel: View {
                     }
                     SiteRobotLocalizationControls(model: model)
                     if model.destination != nil {
-                        Button("Move here", systemImage: "arrow.up.right") { model.command(move: true) }
+                        Button("Move here", systemImage: "arrow.up.right") { model.moveToPreviewedDestination() }
                             .buttonStyle(.borderedProminent).tint(.green)
-                            .disabled(model.reading?.ready != true || model.reading?.route.isEmpty != false)
+                            .disabled(!model.canMoveToDestination)
                     }
                     if model.reading?.moving == true || model.destination != nil {
                         SiteRobotSupervisionSummary(model: model)

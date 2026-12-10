@@ -6,20 +6,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
+	"github.com/wendylabsinc/wendy/go/internal/shared/unitree/identity"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
-const unitreeVideoClock = "UNITREE_RTP_90KHZ/AGENT_RECEIPT"
+const unitreeVideoClock = identity.VideoClock
 
 func unitreeVideoSerial(id string) (string, bool) {
-	serial, prefix := strings.CutPrefix(id, unitreeCameraPrefix)
-	serial, suffix := strings.CutSuffix(serial, ":front")
-	return serial, prefix && suffix && unitree.ValidSerial(serial)
+	return identity.FrontCameraSerial(id)
 }
 
 // The pairing owner opens a video-only subscription. The episode keeps that

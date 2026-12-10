@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 )
 
 type robotCommander interface {
@@ -20,16 +22,25 @@ type robotCommander interface {
 }
 
 type robotCommandRequest struct {
-	LocalizeOnFloorGap bool    `json:"localize_on_floor_gap,omitempty"`
-	Query              string  `json:"query,omitempty"`
-	Model              string  `json:"model,omitempty"`
-	EvidenceID         string  `json:"evidence_id,omitempty"`
-	Serial             string  `json:"serial"`
-	Action             string  `json:"action"`
-	RequestID          string  `json:"request_id,omitempty"`
-	Destination        string  `json:"destination,omitempty"`
-	Degrees            int     `json:"degrees,omitempty"`
-	DistanceMeters     float64 `json:"distance_meters,omitempty"`
+	LocalizeOnFloorGap bool     `json:"localize_on_floor_gap,omitempty"`
+	Query              string   `json:"query,omitempty"`
+	Model              string   `json:"model,omitempty"`
+	EvidenceID         string   `json:"evidence_id,omitempty"`
+	Serial             string   `json:"serial"`
+	Action             string   `json:"action"`
+	RequestID          string   `json:"request_id,omitempty"`
+	Destination        string   `json:"destination,omitempty"`
+	RoomFrame          string   `json:"room_frame,omitempty"`
+	XMeters            *float64 `json:"x_m,omitempty"`
+	ZMeters            *float64 `json:"z_m,omitempty"`
+	Degrees            int      `json:"degrees,omitempty"`
+	DistanceMeters     float64  `json:"distance_meters,omitempty"`
+}
+
+// Coordinates are optional so zero is distinct from a missing axis. Receipts
+// compare their values across decoding and persisted history.
+func (q robotCommandRequest) sameCommand(other robotCommandRequest) bool {
+	return reflect.DeepEqual(q, other)
 }
 
 // The chat transport reaches this through the selected agent's authenticated
@@ -181,8 +192,8 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 	session.commandMu.Lock()
 	if old, exists := session.commandReceipts[q.RequestID]; exists {
 		session.commandMu.Unlock()
-		if old.request != q {
-			respond(w, nil, errors.New("request_id was already used for a different command"))
+		if !old.request.sameCommand(q) {
+			respond(w, nil, actionFailure("request_id_conflict", "request_id was already used for a different command"))
 			return
 		}
 		respond(w, old.result, nil)
@@ -298,11 +309,6 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	if q.Action == "go_to" || q.Action == "remember" {
-		name := strings.TrimSpace(q.Destination)
-		if name == "" || len(name) > 80 || strings.ContainsFunc(name, unicode.IsControl) {
-			reject("Name a destination using 1 to 80 printable characters.")
-			return
-		}
 		if !state.Pose || !state.Aligned || state.Frame == "" || state.Moving {
 			reject("Go2 needs a current map position and must be stationary.")
 			return
@@ -312,6 +318,17 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 			reject(err.Error())
 			return
 		}
+		if q.RoomFrame != "" {
+			if !strings.EqualFold(q.RoomFrame, state.Frame) {
+				reject("The destination belongs to a different room or model revision.")
+				return
+			}
+			command.Action, command.Frame = "navigate", state.Frame
+			command.X, command.Z, command.MeasuredFloor = *q.XMeters, *q.ZMeters, true
+			finish(controller.ExecuteCommand(r.Context(), command))
+			return
+		}
+		name := strings.TrimSpace(q.Destination)
 		label, target, err := room.namedWaypoint(name)
 		if err != nil {
 			reject(err.Error())
@@ -367,6 +384,14 @@ type robotCommandReceipt struct {
 // validateRobotCommand runs before opening subscriptions or preparing control.
 // Controller checks remain authoritative for live geometry and readiness.
 func validateRobotCommand(q robotCommandRequest) error {
+	coordinates := q.RoomFrame != "" || q.XMeters != nil || q.ZMeters != nil
+	if coordinates {
+		id, revision, _ := strings.Cut(q.RoomFrame, "/")
+		if q.Action != "go_to" || q.Destination != "" || !validID(id) || !validID(revision) ||
+			q.XMeters == nil || q.ZMeters == nil || !(sitenav.Point{X: *q.XMeters, Y: *q.ZMeters}).Valid() {
+			return errors.New("coordinate go_to requires room_frame (room UUID/model revision UUID) and finite x_m and z_m on the room floor, without a destination name")
+		}
+	}
 	if q.LocalizeOnFloorGap && !twinrobot.IsWalkAction(q.Action) {
 		return errors.New("floor-gap localization requires a manual walk")
 	}
@@ -405,7 +430,7 @@ func validateRobotCommand(q robotCommandRequest) error {
 	if (q.Action == "localize" || q.Action == "localize_active") && (len(strings.TrimSpace(q.Destination)) > 80 || strings.ContainsFunc(q.Destination, unicode.IsControl)) {
 		return errors.New("room name must contain at most 80 printable characters")
 	}
-	if q.Action == "go_to" || q.Action == "remember" {
+	if q.Action == "go_to" && !coordinates || q.Action == "remember" {
 		name := strings.TrimSpace(q.Destination)
 		if name == "" || len(name) > 80 || strings.ContainsFunc(name, unicode.IsControl) {
 			return errors.New("name a destination using 1 to 80 printable characters")

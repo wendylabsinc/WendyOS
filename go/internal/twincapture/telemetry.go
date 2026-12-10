@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -81,11 +82,17 @@ func (p topicPacket) write(id string, commit func(*recordingpb.Record) error) er
 	}
 }
 
-type topicRecorder struct {
+type streamPacket interface {
+	size() int
+	id() (string, error)
+	write(string, func(*recordingpb.Record) error) error
+}
+
+type streamRecorder struct {
 	socket  string
 	ctx     context.Context
 	cancel  context.CancelFunc
-	queue   chan topicPacket
+	queue   chan streamPacket
 	done    chan struct{}
 	mu      sync.Mutex
 	closed  bool
@@ -93,9 +100,9 @@ type topicRecorder struct {
 	dropped atomic.Uint64
 }
 
-func newTopicRecorder(socket string) *topicRecorder {
+func newStreamRecorder(socket string) *streamRecorder {
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &topicRecorder{socket: socket, ctx: ctx, cancel: cancel, queue: make(chan topicPacket, 512), done: make(chan struct{})}
+	r := &streamRecorder{socket: socket, ctx: ctx, cancel: cancel, queue: make(chan streamPacket, 512), done: make(chan struct{})}
 	go r.run()
 	return r
 }
@@ -106,8 +113,10 @@ func (r *Recorder) Topic(serial string, msg *pb.UnitreeTopicMessage) {
 	if r == nil || r.topics == nil || msg == nil {
 		return
 	}
-	t := r.topics
-	p := topicPacket{serial, msg}
+	r.topics.enqueue(topicPacket{serial, msg})
+}
+
+func (t *streamRecorder) enqueue(p streamPacket) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.closed {
@@ -124,7 +133,7 @@ func (r *Recorder) Topic(serial string, msg *pb.UnitreeTopicMessage) {
 	t.dropped.Add(1)
 }
 
-func (r *topicRecorder) close() {
+func (r *streamRecorder) close() {
 	if r == nil {
 		return
 	}
@@ -142,14 +151,14 @@ func (r *topicRecorder) close() {
 	r.cancel()
 }
 
-func (r *topicRecorder) run() {
+func (r *streamRecorder) run() {
 	defer close(r.done)
 	var conn net.Conn
 	var lastWarning time.Time
 	report := func(err error) {
 		drops := r.dropped.Swap(0)
 		if err != nil || drops > 0 {
-			log.Printf("Go2 Wendy Data telemetry: dropped %d packets; stream error: %v", drops, err)
+			log.Printf("Wendy Data stream %s: dropped %d packets; stream error: %v", filepath.Base(r.socket), drops, err)
 		}
 		lastWarning = time.Now()
 	}
@@ -210,7 +219,7 @@ func (r *topicRecorder) run() {
 			if r.ctx.Err() != nil {
 				// close() has stopped admission before canceling this context.
 				r.dropped.Add(uint64(len(r.queue)))
-				report(fmt.Errorf("stopped with uncommitted telemetry: %w", err))
+				report(fmt.Errorf("stopped with uncommitted records: %w", err))
 				return
 			}
 			report(err)

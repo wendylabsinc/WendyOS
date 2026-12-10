@@ -8,7 +8,7 @@ final class SiteCaptureLocationRecorder: NSObject, SiteCaptureLocationRecording,
     private let makeManager: () -> CLLocationManager
     private var manager: CLLocationManager?
     private var startedAt = Date.distantFuture
-    private var position: SiteCaptureLocation.Position?
+    private var position: (sample: SiteCaptureLocation.Position, requiresFullAccuracy: Bool)?
     private var heading: SiteCaptureLocation.Heading?
 
     init(makeManager: @escaping () -> CLLocationManager = CLLocationManager.init) {
@@ -21,10 +21,14 @@ final class SiteCaptureLocationRecorder: NSObject, SiteCaptureLocationRecording,
         let manager = makeManager()
         self.manager = manager
         manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.distanceFilter = kCLDistanceFilterNone
+        manager.pausesLocationUpdatesAutomatically = false
         manager.headingFilter = kCLHeadingFilterNone
         manager.delegate = self
         if manager.authorizationStatus == .notDetermined {
             manager.requestWhenInUseAuthorization()
+        } else if authorized(manager), manager.accuracyAuthorization == .reducedAccuracy {
+            manager.requestTemporaryFullAccuracyAuthorization(withPurposeKey: "RoomScanLocation", completion: nil)
         }
         // Core Location calls locationManagerDidChangeAuthorization on creation
         // as well as after the user answers the permission prompt.
@@ -38,12 +42,19 @@ final class SiteCaptureLocationRecorder: NSObject, SiteCaptureLocationRecording,
         manager.stopUpdatingHeading()
         manager.stopUpdatingLocation()
         defer { position = nil; heading = nil }
+        discardRevokedPosition(manager)
         guard authorized(manager), position != nil || heading != nil else { return nil }
-        return SiteCaptureLocation(position: position, heading: heading)
+        return SiteCaptureLocation(position: position?.sample, heading: heading)
     }
 
     private func authorized(_ manager: CLLocationManager) -> Bool {
         manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways
+    }
+
+    private func discardRevokedPosition(_ manager: CLLocationManager) {
+        if position?.requiresFullAccuracy == true, manager.accuracyAuthorization != .fullAccuracy {
+            position = nil
+        }
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
@@ -55,27 +66,25 @@ final class SiteCaptureLocationRecorder: NSObject, SiteCaptureLocationRecording,
             heading = nil
             return
         }
-        manager.startUpdatingLocation() // Core Location uses this to calculate true north.
+        discardRevokedPosition(manager)
+        manager.startUpdatingLocation()
         if CLLocationManager.headingAvailable() { manager.startUpdatingHeading() }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard self.manager === manager, authorized(manager) else { return }
         let now = Date()
-        if position == nil {
-            for location in locations where location.timestamp >= startedAt && location.timestamp <= now {
-                let fix = SiteCaptureLocation.Position(
-                    latitude: location.coordinate.latitude, longitude: location.coordinate.longitude,
-                    horizontalAccuracyMeters: location.horizontalAccuracy,
-                    timestampUnixMilliseconds: Int64(location.timestamp.timeIntervalSince1970 * 1000)
-                )
-                if fix.isValid {
-                    position = fix
-                    break
-                }
+        discardRevokedPosition(manager)
+        for location in locations where location.timestamp >= startedAt && location.timestamp <= now {
+            let fix = SiteCaptureLocation.Position(
+                latitude: location.coordinate.latitude, longitude: location.coordinate.longitude,
+                horizontalAccuracyMeters: location.horizontalAccuracy,
+                timestampUnixMilliseconds: Int64(location.timestamp.timeIntervalSince1970 * 1000)
+            )
+            if fix.isValid, fix.horizontalAccuracyMeters < (position?.sample.horizontalAccuracyMeters ?? .infinity) {
+                position = (fix, manager.accuracyAuthorization == .fullAccuracy)
             }
         }
-        stopIfComplete(manager, now: now)
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateHeading reading: CLHeading) {
@@ -100,16 +109,11 @@ final class SiteCaptureLocationRecorder: NSObject, SiteCaptureLocationRecording,
                 heading = fix
             }
         }
-        stopIfComplete(manager, now: now)
-    }
-
-    private func stopIfComplete(_ manager: CLLocationManager, now: Date) {
-        if CLLocationManager.headingAvailable() {
-            guard let heading else { return }
+        if let heading {
             let elapsed = Int64(now.timeIntervalSince1970 * 1000) - heading.timestampUnixMilliseconds
-            guard heading.reference == .trueNorth || elapsed > Self.trueNorthWaitMilliseconds else { return }
-            manager.stopUpdatingHeading()
+            if heading.reference == .trueNorth || elapsed > Self.trueNorthWaitMilliseconds {
+                manager.stopUpdatingHeading()
+            }
         }
-        if position != nil { manager.stopUpdatingLocation() }
     }
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	wire "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -32,8 +33,21 @@ func TestTwinMCPActionCatalogAndReceipts(t *testing.T) {
 		t.Fatal(err)
 	}
 	tools := map[string]*sdk.Tool{}
+	outputs := map[string]*jsonschema.Resolved{}
 	for _, tool := range catalog.Tools {
 		tools[tool.Name] = tool
+		var schema jsonschema.Schema
+		b, err := json.Marshal(tool.OutputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(b, &schema); err != nil || len(schema.OneOf) != 2 {
+			t.Fatalf("%s output schema: %v", tool.Name, err)
+		}
+		outputs[tool.Name], err = schema.Resolve(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	for name, prop := range map[string]string{"robot_tasks": "tasks", "robot_session": "PreserveRoomAlignment", "g1_task": "operation", "camera_alignment": "frame", "room_go2_control": "room_id"} {
 		if tools[name] == nil {
@@ -52,6 +66,7 @@ func TestTwinMCPActionCatalogAndReceipts(t *testing.T) {
 		{"robot_command", `{"action":"turn","serial":"go2","request_id":"existing-command","degrees":90}`, "different command", 400},
 		{"room_go2_control", `{"action":"select","room_id":"bad-id"}`, "Invalid room_id", 400},
 		{"g1_task", `{"operation":"inspect"}`, `"configured":false`, 200},
+		{"robot_snapshot_place", `{"serial":"go2","image":"","gateway_received_unix_nanos":1}`, "", 204},
 		{"robot_session", `{"Operation":"video"}`, "Unsupported Operation", 400},
 		{"robot_camera_target", `{"operation":"snapshot"}`, "Unsupported operation", 400},
 	} {
@@ -59,7 +74,24 @@ func TestTwinMCPActionCatalogAndReceipts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result.Meta["httpStatus"] != float64(test.code) || result.IsError != (test.code != 200) || len(result.Content) != 1 || !strings.Contains(result.Content[0].(*sdk.TextContent).Text, test.text) {
+		if err := outputs[test.tool].Validate(result.StructuredContent); err != nil {
+			t.Fatalf("%s output schema did not describe result: %v", test.tool, err)
+		}
+		envelope := result.StructuredContent.(map[string]any)
+		if envelope["ok"] != (test.code < 300) {
+			t.Fatalf("%s unexpected result: %+v", test.tool, envelope)
+		}
+		if test.code < 300 {
+			if _, present := envelope["result"]; !present || (envelope["result"] == nil) != (test.code == 204) {
+				t.Fatal(envelope)
+			}
+		} else if failure, ok := envelope["error"].(map[string]any); !ok || failure["code"] == "" || !strings.Contains(failure["message"].(string), test.text) {
+			t.Fatal(envelope)
+		}
+		if test.tool == "robot_command" && result.IsError && envelope["error"].(map[string]any)["code"] != "request_id_conflict" {
+			t.Fatalf("missing receipt conflict classification: %v", envelope)
+		}
+		if result.Meta["httpStatus"] != float64(test.code) || result.IsError != (test.code >= 300) || len(result.Content) != 1 || !strings.Contains(result.Content[0].(*sdk.TextContent).Text, test.text) {
 			t.Fatalf("%s: %+v", test.tool, result)
 		}
 	}
@@ -79,7 +111,7 @@ func TestTwinMCPForwardsExactSensorTimeAndCancelsOnDisconnect(t *testing.T) {
 	type input struct{ Timestamp uint64 }
 	started := make(chan uint64, 1)
 	stopped := make(chan struct{})
-	action := twinAction{name: "check", input: input{}, required: "Timestamp", handler: func(w http.ResponseWriter, r *http.Request) {
+	action := twinAction{name: "check", input: input{}, outputs: []any{nil}, required: "Timestamp", handler: func(w http.ResponseWriter, r *http.Request) {
 		var in input
 		if !decode(w, r, &in, 256) {
 			return

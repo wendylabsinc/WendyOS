@@ -20,6 +20,13 @@ import AVFoundation
     #expect(!isCancelledSiteOperation(WendyError(message: "Device unavailable", code: .networkUnavailable)))
 }
 
+@MainActor @Test func robotConnectionUsesTheReportedRecovery() {
+    let denied = WendyError(message: "Connection unavailable", code: .accessDenied)
+    #expect(!SiteRobotMapModel.shouldRetryConnection(denied, wasConnected: true))
+    let busy = WendyError(message: "Another controller holds the lease", code: .serviceBusy, remedy: .wait)
+    #expect(SiteRobotMapModel.shouldRetryConnection(busy))
+}
+
 @Suite @MainActor struct CameraWallPlacementTests {
     private func room() -> SCNScene {
         let scene = SCNScene()

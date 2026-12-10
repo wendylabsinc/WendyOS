@@ -9,10 +9,12 @@ package main
 import "C"
 import (
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
-	"github.com/wendylabsinc/wendy/go/macos/backend"
 	"sync"
 	"unsafe"
+
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
+	"github.com/wendylabsinc/wendy/go/macos/backend"
 )
 
 // Serialize replacement so a previous window cannot continue commanding the same robot.
@@ -81,11 +83,15 @@ func WDSiteRobotOpen(session C.uint64_t, serial, frame *C.char) *C.WDUnitreeConn
 func WDSiteRobotPoll(handle C.uint64_t) *C.WDSiteRobotState {
 	p := alloc[C.WDSiteRobotState](1)
 	r, err := siteRobot(handle)
+	var reply twinrobot.Response
+	if err == nil {
+		reply, err = r.Call(twinrobot.Request{Operation: "poll", Enabled: true})
+	}
 	p.status = status(err)
 	if err != nil {
 		return p
 	}
-	s := r.Snapshot()
+	s := reply.Snapshot
 	if s.Disconnected {
 		p.disconnected = 1
 	}

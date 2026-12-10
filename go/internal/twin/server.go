@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/twinaction"
 	"github.com/wendylabsinc/wendy/go/internal/twincapture"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
@@ -196,20 +197,44 @@ func decode(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
 	if e := d.Decode(v); e != nil {
+		w.Header().Set(twinaction.ErrorCodeHeader, "invalid_argument")
 		http.Error(w, e.Error(), 400)
 		return false
 	}
 	if e := d.Decode(new(any)); e != io.EOF {
+		w.Header().Set(twinaction.ErrorCodeHeader, "invalid_argument")
 		http.Error(w, "expected one JSON value", 400)
 		return false
 	}
 	return true
 }
+func actionFailure(code, message string) error {
+	return &twinaction.Error{Code: code, Message: message}
+}
+
 func respond(w http.ResponseWriter, v any, e error) {
 	if e != nil {
 		code := 400
-		if errors.Is(e, ErrConflict) || errors.Is(e, ErrRobotBusy) {
-			code = 409
+		var failure *twinaction.Error
+		switch {
+		case errors.As(e, &failure):
+			w.Header().Set(twinaction.ErrorCodeHeader, failure.Code)
+		case errors.Is(e, ErrConflict):
+			code = http.StatusConflict
+			w.Header().Set(twinaction.ErrorCodeHeader, "room_changed")
+		case errors.Is(e, ErrRobotBusy):
+			code = http.StatusConflict
+			w.Header().Set(twinaction.ErrorCodeHeader, "robot_busy")
+		case errors.Is(e, twinrobot.ErrLocalMapChanged):
+			w.Header().Set(twinaction.ErrorCodeHeader, "map_changed")
+		case errors.Is(e, twinrobot.ErrOperatorLease):
+			w.Header().Set(twinaction.ErrorCodeHeader, "lease_expired")
+		case errors.Is(e, twinrobot.ErrObservationUnavailable):
+			w.Header().Set(twinaction.ErrorCodeHeader, "observation_unavailable")
+		case errors.Is(e, context.DeadlineExceeded):
+			w.Header().Set(twinaction.ErrorCodeHeader, "timeout")
+		case errors.Is(e, context.Canceled):
+			w.Header().Set(twinaction.ErrorCodeHeader, "cancelled")
 		}
 		http.Error(w, e.Error(), code)
 		return
@@ -258,7 +283,7 @@ func (s *Server) runRobotRequest(w http.ResponseWriter, r *http.Request, q twinr
 	}
 	s.mu.Unlock()
 	if session == nil {
-		respond(w, nil, errors.New("robot session expired"))
+		respond(w, nil, actionFailure("session_expired", "robot session expired"))
 		return
 	}
 	session.operatorMu.RLock()
@@ -266,7 +291,7 @@ func (s *Server) runRobotRequest(w http.ResponseWriter, r *http.Request, q twinr
 	s.mu.Lock()
 	if s.robots[q.Handle] != session {
 		s.mu.Unlock()
-		respond(w, nil, errors.New("robot session expired"))
+		respond(w, nil, actionFailure("session_expired", "robot session expired"))
 		return
 	}
 	if q.Operation != "video" {

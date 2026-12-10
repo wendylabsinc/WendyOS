@@ -137,7 +137,7 @@ func (s *Server) robotTasks(w http.ResponseWriter, r *http.Request) {
 	session := s.robots[q.Handle]
 	s.mu.Unlock()
 	if session == nil {
-		respond(w, nil, errors.New("robot session expired"))
+		respond(w, nil, actionFailure("session_expired", "robot session expired"))
 		return
 	}
 	session.operatorMu.RLock()
@@ -146,7 +146,7 @@ func (s *Server) robotTasks(w http.ResponseWriter, r *http.Request) {
 	current := s.robots[q.Handle] == session
 	s.mu.Unlock()
 	if !current {
-		respond(w, nil, errors.New("robot session expired"))
+		respond(w, nil, actionFailure("session_expired", "robot session expired"))
 		return
 	}
 	session.tasksMu.Lock()
@@ -155,7 +155,7 @@ func (s *Server) robotTasks(w http.ResponseWriter, r *http.Request) {
 	if q.Operation != "start" {
 		run = session.taskRuns[q.ID]
 		if run == nil {
-			respond(w, nil, errors.New("Unknown task run."))
+			respond(w, nil, actionFailure("not_found", "Unknown task run."))
 			return
 		}
 		switch q.Operation {
@@ -191,7 +191,7 @@ func (s *Server) robotTasks(w http.ResponseWriter, r *http.Request) {
 	encoded, _ := json.Marshal(q.Tasks)
 	if previous := session.taskRuns[q.ID]; previous != nil {
 		if previous.request != string(encoded) {
-			respond(w, nil, errors.New("Task request ID was reused with different tasks."))
+			respond(w, nil, actionFailure("request_id_conflict", "Task request ID was reused with different tasks."))
 			return
 		}
 		respond(w, previous.snapshot(), nil)

@@ -146,13 +146,16 @@ private func measuredRobotLens() -> SiteCameraLens {
     #expect(!progress.shouldSolve(after: 100))
 }
 
-private actor RotationTestRobot: SiteRobotObserving, SiteRobotTurning, SiteRobotSearching {
+private actor RotationTestRobot: SiteRobotObserving, SiteRobotMoving, SiteRobotSearching {
     var measurements: Bool
     let rejectTurns: Bool
     var searches: [UInt64] = []
     var searchRequests: [RobotRoomLocalization] = []
     var turns: [UInt64] = []
     var stops: [UInt64] = []
+    private(set) var destinations: [(handle: UInt64, sequence: UInt64, frame: String, point: SitePoint, move: Bool)] = []
+    private var route: [SitePoint] = []
+    private var rejectStop = false
     var openedFrames: [String] = []
     var opens: Int { openedFrames.count }
     var closed: [UInt64] = []
@@ -179,9 +182,9 @@ private actor RotationTestRobot: SiteRobotObserving, SiteRobotTurning, SiteRobot
     func failNextProgressPoll() { failProgressPoll = true }
     func poll(_ handle: UInt64) async throws -> SiteRobotReading {
         if pollFailures > 0 { pollFailures -= 1; throw WendyError(message: "The connection was interrupted.") }
-        return SiteRobotReading(message: "Live LiDAR and odometry.", pose: true, ready: false, aligned: aligned, moving: progress.SearchState == "searching" && progress.SearchTurns > 0,
+        return SiteRobotReading(message: "Live LiDAR and odometry.", pose: true, ready: !route.isEmpty, aligned: aligned, moving: progress.SearchState == "searching" && progress.SearchTurns > 0,
             arrivalTiming: true, usingArrivalTiming: true, timingUnavailable: false, scanReady: false, measurementsReady: measurements,
-            underBodyAllowance: true, x: 0, z: 0, yaw: 0, floorY: 0, observationRevision: observationRevision, route: [], joints: [])
+            underBodyAllowance: true, x: 0, z: 0, yaw: 0, floorY: 0, observationRevision: observationRevision, route: route, joints: [])
     }
     func setAligned(_ value: Bool) { aligned = value }
     func setRejectConfirmation(_ value: Bool) { rejectConfirmation = value }
@@ -211,7 +214,16 @@ private actor RotationTestRobot: SiteRobotObserving, SiteRobotTurning, SiteRobot
             waitingForObservations: false, visualUsed: false, observationRevision: observationRevision, requestConfirmation: fusionHasCandidate)
     }
     func look(_ handle: UInt64, sequence: UInt64, direction: Int32) async throws { turns.append(sequence) }
-    func stop(_ handle: UInt64, sequence: UInt64) async { stops.append(sequence) }
+    func stop(_ handle: UInt64, sequence: UInt64) async throws {
+        stops.append(sequence)
+        if rejectStop { throw WendyError(message: "Gateway unavailable.") }
+    }
+    func setRejectStop() { rejectStop = true }
+    func destination(_ handle: UInt64, sequence: UInt64, frame: String, point: SitePoint, move: Bool) async throws {
+        destinations.append((handle, sequence, frame, point, move))
+        if point.x < 0 { throw WendyError(message: "The route is blocked.") }
+        route = [point]
+    }
     private var passiveReports: [UInt64: RobotFusionReport] = [:]
     var gatewayDiscovery = false
     func useGatewayDiscovery() { gatewayDiscovery = true }
@@ -281,7 +293,7 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
                                _ body: @MainActor (SiteRobotMapModel, RotationTestRobot) async throws -> Void) async throws {
     let robot = RotationTestRobot(measurements: measurements, rejectTurns: rejectTurns)
     await robot.setAligned(aligned)
-    let model = SiteRobotMapModel(observationClient: robot, turningClient: robot, searchClient: robot)
+    let model = SiteRobotMapModel(observationClient: robot, movementClient: robot, searchClient: robot)
     model.serial = "rotation-test-\(UUID())"
     if reconnecting { model.reconnectRobot() }
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -303,6 +315,45 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
         try #require(model.reading?.pose == true)
         #expect(await robot.openedFrames == ["\(site.id.uuidString)/\(site.modelRevision.uuidString)"])
         try await body(model, robot)
+    }
+}
+
+@MainActor @Test func moveUsesTheAcceptedDestinationInTheCurrentRoom() async throws {
+    try await withRotationModel(aligned: true) { model, robot in
+        let goal = SitePoint(x: 2, y: 1.2, z: -4)
+        model.point(goal, immediate: false)
+        for _ in 0..<100 {
+            if model.canMoveToDestination { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(model.canMoveToDestination)
+        model.moveToPreviewedDestination()
+        for _ in 0..<100 {
+            if await robot.destinations.count == 2 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        model.point(SitePoint(x: -1, y: 1.2, z: 0), immediate: false)
+        model.moveToPreviewedDestination()
+        for _ in 0..<100 {
+            if model.error == "The route is blocked." { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!model.canMoveToDestination)
+        #expect(model.error == "The route is blocked.")
+        let calls = await robot.destinations
+        try #require(calls.count == 3)
+        #expect(calls.map(\.move) == [false, true, false])
+        #expect(calls[1].point == goal && calls[1].handle == model.handle && calls[1].frame == calls[0].frame)
+        #expect(calls[1].frame == (await robot.openedFrames.first))
+        #expect(calls[0].sequence < calls[1].sequence && calls[1].sequence < calls[2].sequence)
+
+        await robot.setRejectStop()
+        model.stop()
+        for _ in 0..<100 {
+            if model.error?.contains("Gateway unavailable.") == true { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.error?.contains("confirm Stop") == true)
     }
 }
 
@@ -398,7 +449,7 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
 
 @MainActor @Test func preselectingAnotherRoomSkipsOpeningTheDisplayedRoom() async {
     let robot = RotationTestRobot(measurements: true, rejectTurns: false)
-    let model = SiteRobotMapModel(observationClient: robot, turningClient: robot, searchClient: robot)
+    let model = SiteRobotMapModel(observationClient: robot, movementClient: robot, searchClient: robot)
     model.serial = "dog"
     let tracked = Site(name: "Office")
     var selected: UUID?
@@ -1003,7 +1054,7 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
 
 @MainActor @Test func reconnectRobotRequestsTelemetryWithoutStartingDiscovery() async throws {
     let robot = RotationTestRobot(measurements: true, rejectTurns: false)
-    let model = SiteRobotMapModel(observationClient: robot, turningClient: robot, searchClient: robot)
+    let model = SiteRobotMapModel(observationClient: robot, movementClient: robot, searchClient: robot)
     model.serial = "reconnect-test"
     model.localizing = true
     model.error = "The robot session expired."

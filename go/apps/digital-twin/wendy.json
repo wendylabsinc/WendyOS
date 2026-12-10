@@ -9,6 +9,12 @@
     {
       "type": "episode-write",
       "streams": {
+        "camera-frame-positions": {
+          "mode": "durable",
+          "mediaType": "application/json",
+          "schema": "wendy.camera-frame-position.v1",
+          "storage": { "maxBytes": 67108864 }
+        },
         "go2-telemetry": {
           "mode": "durable",
           "mediaType": "application/json",

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -238,5 +239,43 @@ func TestRoomScopedActionRoutes(t *testing.T) {
 				t.Fatal(resp, string(got), err)
 			}
 		})
+	}
+}
+
+func TestStructuredActionResultThroughHTTPAdapter(t *testing.T) {
+	const number = "18446744073709551600"
+	for _, test := range []struct {
+		name       string
+		structured string
+		status     int
+		want       string
+		code       string
+	}{
+		{"exact sequence", `{"ok":true,"result":{"sequence":` + number + `}}`, 200, `{"sequence":` + number + `}`, ""},
+		{"no content", `{"ok":true,"result":null}`, 204, "", ""},
+		{"typed failure", `{"ok":false,"error":{"code":"robot_busy","message":"Robot is controlled by another session."}}`, 409, "Robot is controlled by another session.", "robot_busy"},
+		{"structured refusal", `{"ok":false,"error":{"code":"conflict","message":"The scan changed."},"result":{"status":"unavailable","reason":"The scan changed."}}`, 409, `{"status":"unavailable","reason":"The scan changed."}`, "conflict"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// A new client uses structured content even when the text fallback differs.
+			reply := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"result":{"_meta":{"httpStatus":%d},"isError":%t,"structuredContent":%s,"content":[{"type":"text","text":"old representation"}]}}`, test.status, test.status >= 300, test.structured)
+			response, err := actionResult([]byte(reply))
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(response.Body)
+			if err != nil || string(data) != test.want || response.Header.Get("Wendy-Action-Error-Code") != test.code {
+				t.Fatalf("status %d, headers %v, body %s, error %v", response.StatusCode, response.Header, data, err)
+			}
+		})
+	}
+}
+
+func TestMalformedStructuredReplyDoesNotFallBackToText(t *testing.T) {
+	for _, structured := range []string{`null`, `{}`, `{"ok":true}`, `{"ok":true,"result":{},"error":{"code":"bad","message":"bad"}}`, `{"ok":false,"error":{"code":"bad","message":"bad"}}`} {
+		reply := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"result":{"_meta":{"httpStatus":200},"structuredContent":%s,"content":[{"type":"text","text":"success"}]}}`, structured)
+		if _, err := actionResult([]byte(reply)); err == nil {
+			t.Fatal("accepted", structured)
+		}
 	}
 }

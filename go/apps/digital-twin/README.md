@@ -7,7 +7,7 @@ They render snapshots, contribute scans and camera observations, and send user
 intent. There is no fallback to a locally running robot engine.
 
 The app serves room state and live observations on `127.0.0.1:8791` through its `http` entitlement.
-Its `mcp` entitlement exposes robot commands, task queues, registration and calibration on `127.0.0.1:8792/mcp`. Remote clients use the gateway's authenticated app transport for both.
+Its `mcp` entitlement exposes robot commands, task queues, registration and calibration on `127.0.0.1:8792/mcp`. Each tool advertises an output schema. Read `structuredContent.result` for the domain receipt and its state, or `structuredContent.error.code` and `.message` when `ok` is false.
 The `admin` entitlement gives this trusted app access to the agent's local gRPC
 socket through `WENDY_AGENT_SOCKET`. The `persist` entitlement mounts the named
 `dev.wendy.digital-twin` volume at `/data`. Executables stay in the image.
@@ -17,6 +17,8 @@ Read `GET /v1/rooms/{id}/go2/camera` for the paired Go2's latest front-camera JP
 While the twin observes a Go2, Wendy Data retains its native odometry, joint and LiDAR packets. Export them with `wendy data export-stream dev.wendy.digital-twin go2-telemetry --output go2.wdr`. Each `wendy.go2.topic-chunk.v1` record identifies the robot, topic and gateway receipt time. To recover the original packet, group by `packet_id`, base64-decode `data` at each byte `offset` and verify coverage through `total_bytes`.
 
 Record video with `wendy data record` using the gateway's camera sources. Commands, navigation decisions and earlier captures remain available as MCAP through `GET /v1/robot/captures` and `GET /v1/robot/captures/{name}`.
+
+Export estimated camera positions with `wendy data export-stream dev.wendy.digital-twin camera-frame-positions -o positions.wdr`. Each annotation identifies its frame and room-model revision.
 
 ## Deploy
 
@@ -195,7 +197,8 @@ facing a mapped corner or doorway, then retry. Say "remember this spot as the
 kitchen", then "go to the kitchen" to return. Named positions belong to the map
 revision and are stored separately from object sightings. Chat does not infer
 traversable coordinates from a name or image. The planner checks live route
-and destination clearance. Unknown names and missing localization return a reason.
+and destination clearance. For a point on the current room's measured floor, send
+`go_to` with `room_frame` from the aligned snapshot and `x_m`, `z_m` in metres.
 
 A motion call waits at most 30 seconds and reports completion, cancellation,
 failure, or replacement by a newer operator command. Interrupting the call stops

@@ -277,7 +277,7 @@ func (c *G1Controller) operation(id, op string) (robotTaskStatus, error) {
 		}
 	}
 	if run == nil {
-		return robotTaskStatus{}, errors.New("Unknown G1 task run")
+		return robotTaskStatus{}, actionFailure("not_found", "Unknown G1 task run")
 	}
 	switch op {
 	case "status":
@@ -306,7 +306,7 @@ func (c *G1Controller) start(parent context.Context, id, frame, sha, kind, drink
 	key := string(encoded)
 	if run := c.runs[id]; run != nil {
 		if run.request != key {
-			return robotTaskStatus{}, errors.New("G1 request ID was reused with different tasks")
+			return robotTaskStatus{}, actionFailure("request_id_conflict", "G1 request ID was reused with different tasks")
 		}
 		return c.snapshot(run), nil
 	}

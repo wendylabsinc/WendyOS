@@ -93,9 +93,9 @@ struct MobileSiteRobotPanel: View {
                     } else {
                         HStack {
                             if model.destination != nil {
-                                Button("Move here", systemImage: "location.fill") { model.command(move: true) }
+                                Button("Move here", systemImage: "location.fill") { model.moveToPreviewedDestination() }
                                     .buttonStyle(.borderedProminent).tint(.green)
-                                    .disabled(model.reading?.ready != true || model.reading?.route.isEmpty != false)
+                                    .disabled(!model.canMoveToDestination)
                             }
                         }.buttonStyle(.bordered)
                     }
