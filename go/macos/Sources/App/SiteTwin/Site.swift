@@ -43,6 +43,43 @@ public struct SiteCamera: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+/// Core Location readings made by the device during the original room scan.
+public struct SiteCaptureLocation: Codable, Equatable, Sendable {
+    public struct Position: Codable, Equatable, Sendable {
+        public let latitude: Double
+        public let longitude: Double
+        public let horizontalAccuracyMeters: Double
+        public let timestampUnixMilliseconds: Int64
+
+        var isValid: Bool {
+            (-90...90).contains(latitude) && (-180...180).contains(longitude)
+                && horizontalAccuracyMeters.isFinite && horizontalAccuracyMeters >= 0
+                && timestampUnixMilliseconds > 0
+        }
+    }
+
+    public struct Heading: Codable, Equatable, Sendable {
+        public enum Reference: String, Codable, Sendable { case trueNorth, magneticNorth }
+        /// Clockwise degrees from the indicated north to the device's heading.
+        public let degrees: Double
+        public let reference: Reference
+        public let accuracyDegrees: Double
+        public let timestampUnixMilliseconds: Int64
+
+        var isValid: Bool {
+            (0..<360).contains(degrees) && accuracyDegrees.isFinite && accuracyDegrees >= 0
+                && timestampUnixMilliseconds > 0
+        }
+    }
+
+    public let position: Position?
+    public let heading: Heading?
+
+    var isValid: Bool {
+        (position != nil || heading != nil) && position?.isValid != false && heading?.isValid != false
+    }
+}
+
 public struct Site: Codable, Identifiable, Equatable, Sendable {
     public static let currentVersion = 1
     public var version = currentVersion
@@ -51,6 +88,7 @@ public struct Site: Codable, Identifiable, Equatable, Sendable {
     public var modelRevision: UUID
     public var metresPerModelUnit: Double
     public var cameras: [SiteCamera]
+    public var captureLocation: SiteCaptureLocation?
 
     public init(
         id: UUID = UUID(),
@@ -69,7 +107,7 @@ public struct Site: Codable, Identifiable, Equatable, Sendable {
         guard version == Self.currentVersion else { throw SiteError.unsupportedVersion }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.count <= 200,
             metresPerModelUnit.isFinite, metresPerModelUnit > 0, metresPerModelUnit <= 1_000,
-            cameras.count <= 256
+            cameras.count <= 256, captureLocation?.isValid != false
         else { throw SiteError.invalidSite }
         var ids = Set<UUID>()
         var sources = Set<String>()
@@ -93,6 +131,7 @@ public struct Site: Codable, Identifiable, Equatable, Sendable {
     public mutating func replaceModel(metresPerUnit: Double = 1) {
         modelRevision = UUID()
         metresPerModelUnit = metresPerUnit
+        captureLocation = nil
         for index in cameras.indices { cameras[index].position = nil; cameras[index].manualAlignment = nil }
     }
 }

@@ -103,6 +103,10 @@ func (s *Store) roomFloor(id string, entry *cachedRoom) []Point {
 }
 
 func cloneRoom(room Room) Room {
+	if location := room.Site.CaptureLocation; location != nil {
+		copy := slices.Clone(*location)
+		room.Site.CaptureLocation = &copy
+	}
 	room.Site.Cameras = slices.Clone(room.Site.Cameras)
 	for i := range room.Site.Cameras {
 		room.Site.Cameras[i] = slices.Clone(room.Site.Cameras[i])
@@ -162,6 +166,9 @@ func roomListItem(room Room) Room {
 func roomRetainedBytes(room Room) int64 {
 	n := int64(2048) + int64(unsafe.Sizeof(cachedRoom{})) + int64(len(room.Site.ID)+len(room.Site.Name)+len(room.Site.ModelRevision))
 	n += int64(cap(room.Model) + cap(room.VisualMap))
+	if location := room.Site.CaptureLocation; location != nil {
+		n += int64(cap(*location))
+	}
 	n += int64(cap(room.Site.Cameras)) * int64(unsafe.Sizeof(json.RawMessage{}))
 	for _, camera := range room.Site.Cameras {
 		n += int64(cap(camera))

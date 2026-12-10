@@ -51,7 +51,12 @@ data class SiteCamera(val id: String = uuid(), val gatewayID: String, val source
 }
 
 /** One 3D model of a site with its camera placements (iOS Site). */
-data class Site(val id: String = uuid(), val name: String, val modelRevision: String = uuid(), val metresPerModelUnit: Double = 1.0, val cameras: List<SiteCamera> = emptyList(), val version: Int = 1) {
+data class Site(
+    val id: String = uuid(), val name: String, val modelRevision: String = uuid(),
+    val metresPerModelUnit: Double = 1.0, val cameras: List<SiteCamera> = emptyList(), val version: Int = 1,
+    // Kept with the original iOS scan when editing or sharing it on Android.
+    private val captureLocationJson: String? = null,
+) {
     fun validate() {
         if (version != 1) throw SiteException("This site uses a newer file format. Update Wendy and try again.")
         if (name.isBlank() || name.length > 200 || !metresPerModelUnit.isFinite() || metresPerModelUnit <= 0 || metresPerModelUnit > 1000 || cameras.size > 256 || !validUUID(id) || !validUUID(modelRevision)) throw invalid()
@@ -64,10 +69,12 @@ data class Site(val id: String = uuid(), val name: String, val modelRevision: St
     }
     fun json(): JSONObject = JSONObject().put("version", version).put("id", id).put("name", name).put("modelRevision", modelRevision)
         .put("metresPerModelUnit", metresPerModelUnit).put("cameras", JSONArray(cameras.map { it.json() }))
+        .also { json -> captureLocationJson?.let { json.put("captureLocation", JSONObject(it)) } }
     companion object {
         fun invalid() = SiteException("The site contains invalid settings. Choose a valid site file and try again.")
         fun parse(value: JSONObject) = Site(value.getString("id"), value.getString("name"), value.getString("modelRevision"), value.getDouble("metresPerModelUnit"),
-            value.optJSONArray("cameras")?.let { a -> (0 until a.length()).map { SiteCamera.parse(a.getJSONObject(it)) } }.orEmpty(), value.getInt("version"))
+            value.optJSONArray("cameras")?.let { a -> (0 until a.length()).map { SiteCamera.parse(a.getJSONObject(it)) } }.orEmpty(), value.getInt("version"),
+            if (value.isNull("captureLocation")) null else value.getJSONObject("captureLocation").toString())
     }
 }
 

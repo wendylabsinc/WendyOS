@@ -70,6 +70,10 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
     #if os(iOS)
     @State private var showingRobotControls = false
     @State private var showingMobileCameras = false
+    @State private var unsavedScan: URL?
+    @State private var scanFailure = ""
+    @State private var showingScanRecovery = false
+    @State private var savingScanToFiles = false
     @State private var pendingMobileCameraAction: MobileCameraAction?
     private enum MobileCameraAction {
         case add, align(SiteCamera), place(UUID)
@@ -409,18 +413,37 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
             .fullScreenCover(isPresented: $scanning, onDismiss: dismissRoomScan) {
                 roomScan
             }
+            .alert("Couldn’t Add Room Scan", isPresented: $showingScanRecovery) {
+                Button("Save Scan to Files…") { savingScanToFiles = true }
+                Button("Discard Scan", role: .destructive) { clearUnsavedScan() }
+            } message: {
+                Text("\(scanFailure)\n\nSave the .wendysite file to import it later.")
+            }
+            .fileMover(isPresented: $savingScanToFiles, file: unsavedScan) { result in
+                switch result {
+                case .success: clearUnsavedScan()
+                case .failure(let cause):
+                    scanFailure = cause.localizedDescription
+                    showingScanRecovery = true
+                }
+            } onCancellation: { showingScanRecovery = true }
         #endif
     }
 
     #if os(iOS)
     private var roomScan: some View {
-        SiteRoomCapture(requiresVisualReferences: alignmentScanCamera != nil, completion: completeRoomScan)
-            .onAppear { scanPresentationActive = true }
+        SiteRoomCapture(
+            requiresVisualReferences: alignmentScanCamera != nil,
+            recordsCaptureLocation: contributionTarget == nil,
+            completion: completeRoomScan
+        )
+        .onAppear { scanPresentationActive = true }
     }
 
     private func dismissRoomScan() {
         alignmentScanCamera = nil
         scanPresentationActive = false
+        if unsavedScan != nil { showingScanRecovery = true }
         if let pendingAlignment {
             self.pendingAlignment = nil
             calibrate?(pendingAlignment.0, pendingAlignment.1)
@@ -434,12 +457,21 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
         switch result {
         case .success(let url):
             actions.submit {
-                await importModel(url, scoped: false, alignmentCamera: alignmentCamera)
-                try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+                let saved = await importModel(url, scoped: false, alignmentCamera: alignmentCamera) { cause in
+                    unsavedScan = url
+                    scanFailure = cause.localizedDescription
+                    if !scanPresentationActive { showingScanRecovery = true }
+                }
+                if saved { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
             }
         case .failure(let cause):
             report(cause, message: "The room scan could not be saved. Scan the room again.")
         }
+    }
+
+    private func clearUnsavedScan() {
+        if let unsavedScan { try? FileManager.default.removeItem(at: unsavedScan.deletingLastPathComponent()) }
+        unsavedScan = nil
     }
     #endif
 
@@ -1068,14 +1100,22 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
         }
     }
 
-    private func importModel(_ url: URL, scoped: Bool, alignmentCamera: SiteCamera? = nil) async {
-        guard !busy, let store else { return }
+    @discardableResult
+    private func importModel(
+        _ url: URL, scoped: Bool, alignmentCamera: SiteCamera? = nil,
+        onImportFailure: ((any Error) -> Void)? = nil
+    ) async -> Bool {
+        guard !busy, let store else {
+            onImportFailure?(WendyError(message: "The room store is unavailable."))
+            return false
+        }
         busy = true
         let access = scoped && url.startAccessingSecurityScopedResource()
         defer {
             if access { url.stopAccessingSecurityScopedResource() }
             busy = false
         }
+        var saved = false
         do {
             if let target = contributionTarget {
                 defer { contributionTarget = nil }
@@ -1084,8 +1124,9 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                     throw WendyError(message: "Enter a finite position and heading for the scan.")
                 }
                 try await store.contribute(model: url, to: target, transform: [x,y,z,yaw * .pi / 180])
+                saved = true
                 sites = try await store.list()
-                return
+                return true
             }
             var created: StoredSite
             if url.pathExtension.lowercased() == "wendysite" {
@@ -1122,6 +1163,7 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                     model: url
                 )
             }
+            saved = true
             if let camera = alignmentCamera, created.visualMapURL != nil {
                 var placed = camera
                 placed.position = nil
@@ -1136,12 +1178,16 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
             selectedCamera = nil
             placingCamera = nil
         } catch {
-            report(
-                error,
-                message: (error as? SiteError)?.errorDescription
-                    ?? "The model could not be imported. Choose a valid USDZ file and try again."
-            )
+            if !saved, let onImportFailure { onImportFailure(error) }
+            else {
+                report(
+                    error,
+                    message: (error as? SiteError)?.errorDescription
+                        ?? "The model could not be imported. Choose a valid USDZ file and try again."
+                )
+            }
         }
+        return saved
     }
 
     private func exportSite(_ id: UUID) async {

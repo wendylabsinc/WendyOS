@@ -45,6 +45,8 @@
 	<string>Wendy uses the camera to recognize devices and scan your site into a 3D model.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Wendy discovers and connects to your nearby devices.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Wendy saves your location and compass heading with your digital twin room scan.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>processing</string>

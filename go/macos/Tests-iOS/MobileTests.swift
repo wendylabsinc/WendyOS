@@ -681,7 +681,8 @@ extension MobileTests {
 @MainActor
 final class SiteRoomCaptureTests: XCTestCase {
     func testFinishThenDismissalStopsTheSessionOnlyOnce() {
-        let controller = SiteRoomCaptureController()
+        let location = CaptureLocationSpy()
+        let controller = SiteRoomCaptureController(locationRecorder: location)
         let session = RoomCaptureSessionSpy()
         XCTAssertTrue(controller.start(session))
         XCTAssertFalse(controller.start(session))
@@ -691,27 +692,39 @@ final class SiteRoomCaptureTests: XCTestCase {
         XCTAssertFalse(controller.start(session))
         XCTAssertEqual(session.starts, 1)
         XCTAssertEqual(session.stops, 1)
+        XCTAssertEqual(location.starts, 1)
+        XCTAssertEqual(location.stops, 1)
+        XCTAssertEqual(controller.captureLocation, location.reading)
     }
 
     func testMemoryWarningThenDismissalStopsTheSessionOnlyOnce() {
-        let controller = SiteRoomCaptureController()
+        let location = CaptureLocationSpy()
+        let controller = SiteRoomCaptureController(locationRecorder: location)
         let session = RoomCaptureSessionSpy()
         controller.start(session)
+        controller.finishLocationCapture() // Leaving the foreground freezes the observations.
+        XCTAssertEqual(controller.captureLocation, location.reading)
+        XCTAssertEqual(session.stops, 0)
         controller.memoryWarning()
         controller.cancel()
         controller.cancel()
         XCTAssertEqual(session.starts, 1)
         XCTAssertEqual(session.stops, 1)
+        XCTAssertEqual(location.stops, 1)
+        XCTAssertNil(controller.captureLocation)
         XCTAssertFalse(controller.shouldProcess(error: nil))
     }
 
     func testDismissalBeforeViewCreationNeverStartsTheSession() {
-        let controller = SiteRoomCaptureController()
+        let location = CaptureLocationSpy()
+        let controller = SiteRoomCaptureController(locationRecorder: location)
         let session = RoomCaptureSessionSpy()
         controller.cancel()
         XCTAssertFalse(controller.start(session))
         XCTAssertEqual(session.starts, 0)
         XCTAssertEqual(session.stops, 0)
+        XCTAssertEqual(location.starts, 0)
+        XCTAssertEqual(location.stops, 0)
     }
 
     func testMemoryWarningStopsCaptureWithoutStartingReconstruction() async {
@@ -858,6 +871,18 @@ private final class RoomCaptureSessionSpy: SiteRoomCaptureSession {
     var stops = 0
     func run(configuration: RoomCaptureSession.Configuration) { starts += 1 }
     func stop() { stops += 1 }
+}
+
+@MainActor
+private final class CaptureLocationSpy: SiteCaptureLocationRecording {
+    let reading = SiteCaptureLocation(
+        position: .init(latitude: 52.3, longitude: 4.9, horizontalAccuracyMeters: 3, timestampUnixMilliseconds: 1_700_000_000_100),
+        heading: .init(degrees: 20, reference: .trueNorth, accuracyDegrees: 4, timestampUnixMilliseconds: 1_700_000_000_200)
+    )
+    var starts = 0
+    var stops = 0
+    func start() { starts += 1 }
+    func stop() -> SiteCaptureLocation? { stops += 1; return reading }
 }
 
 final class MobileInventoryPresenceTests: XCTestCase {

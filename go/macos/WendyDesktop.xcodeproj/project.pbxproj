@@ -75,7 +75,9 @@
 		3328E3ADBD51C86460BC5F8B /* LiteTemperatureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBC0B11A4A7AAAF5F0758714 /* LiteTemperatureView.swift */; };
 		3329EDF5CE8BF76ABB9C58D0 /* CampaignEventTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83ADC08CA4A40489983BE485 /* CampaignEventTests.swift */; };
 		349726133520742C203814D7 /* InstallGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = 671BA86D948522533FE7CC9D /* InstallGuide.swift */; };
+		34D09E3C148577A90765227E /* DeviceWiFiSettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 446A3766A46271739224C0FF /* DeviceWiFiSettingsSheet.swift */; };
 		3545F19729154214C27C954A /* WorldWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99EBA9D269600205C923DCFF /* WorldWorkspaceView.swift */; };
+		3575FE4C59E88146C2342160 /* DeviceWiFiSettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 446A3766A46271739224C0FF /* DeviceWiFiSettingsSheet.swift */; };
 		363601C538600C81C5FDB6B3 /* Go2NavigationMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEE0F85B6C0521B01C53A133 /* Go2NavigationMapView.swift */; };
 		36ABCD2BDD34D7B61468F7C2 /* CampaignRecordingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2CB41B67FAE017DE765E2F8 /* CampaignRecordingsView.swift */; };
 		37CD9AD08E158AFD5D0A1BF1 /* UnitreePairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE99209CE4290965133EBC3F /* UnitreePairingView.swift */; };
@@ -102,6 +104,7 @@
 		47ABC6CA509F2EE8BF043394 /* DeviceRecognitionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E9CE1C6D1084CCB62982FA7 /* DeviceRecognitionTests.swift */; };
 		47CAB401721ADCE7E33E0BAE /* AsyncActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BB8F41D151BA6EEF15734B2 /* AsyncActions.swift */; };
 		480C1EADE95D469CEBB3D5A9 /* ModelLibraryClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBDFC9A8D0ACA603DCD08924 /* ModelLibraryClient.swift */; };
+		48DD9336F60EEF89BD8254BA /* SiteCaptureLocationRecorderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F71A7800859176B57D6C4C6 /* SiteCaptureLocationRecorderTests.swift */; };
 		4A1345EEAED9C6E0EBB65FB1 /* Go2Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5053B8DBCF5201A242050865 /* Go2Model.swift */; };
 		4A4BD1F2B729376FC082F5A5 /* AVKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BD12126A6ACB334462BB3EA1 /* AVKit.framework */; };
 		4A590D1DC8C589E0F8A15C82 /* MobileDeviceAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0625D664D50040D51695D39B /* MobileDeviceAppearance.swift */; };
@@ -157,6 +160,7 @@
 		6FD3EF6A632B76884FA7319E /* ActivityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0DDA1A07827F3064598323B /* ActivityView.swift */; };
 		6FE367532D1AF4A4ED353037 /* SiteRealityProjection.metal in Sources */ = {isa = PBXBuildFile; fileRef = B300B334EB44105C3A135D2D /* SiteRealityProjection.metal */; };
 		71846A8760424BBAF272EE30 /* SiteChaseViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D378D671FEBCE8A8FB471E83 /* SiteChaseViewTests.swift */; };
+		720399440E0FA826BDD6ED27 /* SiteCaptureLocationRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B567A3570858974C854AF164 /* SiteCaptureLocationRecorder.swift */; };
 		72F278CD4596A3810B62747E /* WorldOperator in Frameworks */ = {isa = PBXBuildFile; productRef = 21BA138168AE526E1A20AB4F /* WorldOperator */; };
 		76A42584B2D5A4BCA51FAFA9 /* DeviceAudioView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0038357CF8976FBB01A9221 /* DeviceAudioView.swift */; };
 		76E5D9279EC8FE76BB7AE4BC /* H264VideoDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C93776C64F09D31D72C65AD /* H264VideoDecoder.swift */; };
@@ -489,6 +493,7 @@
 		414F5BCA328D3D1A4C0A5537 /* MobileDeviceApps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileDeviceApps.swift; sourceTree = "<group>"; };
 		4263F7B880A586994FB72A3D /* ChatDeviceCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatDeviceCardView.swift; sourceTree = "<group>"; };
 		42D36152E204290965912BE5 /* SiteRobotHazards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiteRobotHazards.swift; sourceTree = "<group>"; };
+		446A3766A46271739224C0FF /* DeviceWiFiSettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceWiFiSettingsSheet.swift; sourceTree = "<group>"; };
 		453C94DF8A0078EC17B2D427 /* SiteVisualMap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiteVisualMap.swift; sourceTree = "<group>"; };
 		4749AF6EB1435827581A9E20 /* SetupConnectivityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupConnectivityTests.swift; sourceTree = "<group>"; };
 		47D54A45314391201FF3B935 /* MobileCameraTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileCameraTests.swift; sourceTree = "<group>"; };
@@ -548,6 +553,7 @@
 		7B10FC85047A5E2FEDBDDE41 /* NetworkTrafficTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkTrafficTests.swift; sourceTree = "<group>"; };
 		7BB8F41D151BA6EEF15734B2 /* AsyncActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AsyncActions.swift; sourceTree = "<group>"; };
 		7DEAEE88B9129990D3810958 /* SimulatorsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SimulatorsView.swift; sourceTree = "<group>"; };
+		7F71A7800859176B57D6C4C6 /* SiteCaptureLocationRecorderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiteCaptureLocationRecorderTests.swift; sourceTree = "<group>"; };
 		81E3C4300F1E2222E4ECCA7F /* MobileSiteRealityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileSiteRealityView.swift; sourceTree = "<group>"; };
 		829A1E6AE4DE470155273B26 /* RobotFindCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RobotFindCard.swift; sourceTree = "<group>"; };
 		82AC2E778CCB1834490684FD /* MobileLensViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileLensViews.swift; sourceTree = "<group>"; };
@@ -591,6 +597,7 @@
 		AEC266E17CA48D89E2A7DA57 /* SiteStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiteStore.swift; sourceTree = "<group>"; };
 		B300B334EB44105C3A135D2D /* SiteRealityProjection.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = SiteRealityProjection.metal; sourceTree = "<group>"; };
 		B51F4E867CC0B70E8A1C6FE0 /* DataVisualizerTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataVisualizerTimeline.swift; sourceTree = "<group>"; };
+		B567A3570858974C854AF164 /* SiteCaptureLocationRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiteCaptureLocationRecorder.swift; sourceTree = "<group>"; };
 		B5EEDDF6B4AA3E5169763239 /* InstallSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstallSession.swift; sourceTree = "<group>"; };
 		B709AF3886D5AA315D17DFD6 /* GoClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoClient.swift; sourceTree = "<group>"; };
 		B9DD586337A858C401C64055 /* DevicesLensUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevicesLensUITests.swift; sourceTree = "<group>"; };
@@ -791,6 +798,7 @@
 				A08F325BB22813193B75ED5F /* DeviceRecognition.swift */,
 				2D87C37A4E1EEEA08AC4E951 /* DeviceSettingsRead.swift */,
 				7648529217A2937BE2590CE6 /* DeviceSettingsView.swift */,
+				446A3766A46271739224C0FF /* DeviceWiFiSettingsSheet.swift */,
 				D3CD823A6389034877654656 /* Go2VoxelMapView.swift */,
 				B709AF3886D5AA315D17DFD6 /* GoClient.swift */,
 				2C93776C64F09D31D72C65AD /* H264VideoDecoder.swift */,
@@ -933,6 +941,7 @@
 				D5B2D6E09E17A33A168BD805 /* RealityProjectionTests.swift */,
 				7B0E3F194BE38E6E52C85C51 /* RememberedAIDeviceTests.swift */,
 				4749AF6EB1435827581A9E20 /* SetupConnectivityTests.swift */,
+				7F71A7800859176B57D6C4C6 /* SiteCaptureLocationRecorderTests.swift */,
 			);
 			path = "Tests-iOS";
 			sourceTree = "<group>";
@@ -1029,6 +1038,7 @@
 				BA23B0D7727ED3129258D1B9 /* MobileVPNController.swift */,
 				5614EC4C3387E7E193E9BE32 /* MobileVPNView.swift */,
 				91E03E29F774A31822696188 /* PhoneLensCalibrationView.swift */,
+				B567A3570858974C854AF164 /* SiteCaptureLocationRecorder.swift */,
 				B300B334EB44105C3A135D2D /* SiteRealityProjection.metal */,
 				7657AD677FD62BAD21CB002E /* SiteReferenceCapture.swift */,
 				97B878F9B8525136814A1077 /* WendyMobileApp.swift */,
@@ -1675,6 +1685,7 @@
 				10B131E8F39984EDA6802FF1 /* DeviceSettingsView.swift in Sources */,
 				AEC62CE279318FE73303E500 /* DeviceViewfinder.swift in Sources */,
 				67BB10C89FBFFB29C73A96A3 /* DeviceViewfinderController.swift in Sources */,
+				3575FE4C59E88146C2342160 /* DeviceWiFiSettingsSheet.swift in Sources */,
 				99918F76AF4F87C55CA2A39F /* Go2Model.swift in Sources */,
 				9DF9B5AE0814E201D15C8D63 /* Go2NavigationMapView.swift in Sources */,
 				9E25ADE27F9DB9D9D1185195 /* Go2VoxelMapView.swift in Sources */,
@@ -1747,6 +1758,7 @@
 				C68163BD2DFAA408828CAE13 /* SiteCameraColor.swift in Sources */,
 				452AA0C896C23599C41011E4 /* SiteCameraGeometry.swift in Sources */,
 				0EAC09E60BB332D21E0B19E0 /* SiteCameraPicker.swift in Sources */,
+				720399440E0FA826BDD6ED27 /* SiteCaptureLocationRecorder.swift in Sources */,
 				C4874C0F7C83E80549A88881 /* SiteFogControls.swift in Sources */,
 				EA0B28F708A603CE1318916D /* SiteFogOfWar.swift in Sources */,
 				6B4230D162D2856CCBD26053 /* SiteFogRenderer.swift in Sources */,
@@ -1804,6 +1816,7 @@
 				F1C015CFB0B33DA98C73936F /* RealityProjectionTests.swift in Sources */,
 				EA45271F574840B94264193E /* RememberedAIDeviceTests.swift in Sources */,
 				BEF50250E18D26E944E8FA3C /* SetupConnectivityTests.swift in Sources */,
+				48DD9336F60EEF89BD8254BA /* SiteCaptureLocationRecorderTests.swift in Sources */,
 				AF7E4000003DC6763697795B /* SiteTwinTests.swift in Sources */,
 				00038EEF3EBF0704734DA832 /* ThermalCameraTests.swift in Sources */,
 			);
@@ -1873,6 +1886,7 @@
 				E7359C63C25197BB2F7EA6FC /* DeviceRecognition.swift in Sources */,
 				C30F5E187BE8FE155793277F /* DeviceSettingsRead.swift in Sources */,
 				CB95B7C465AB92F998A08000 /* DeviceSettingsView.swift in Sources */,
+				34D09E3C148577A90765227E /* DeviceWiFiSettingsSheet.swift in Sources */,
 				4A1345EEAED9C6E0EBB65FB1 /* Go2Model.swift in Sources */,
 				363601C538600C81C5FDB6B3 /* Go2NavigationMapView.swift in Sources */,
 				62E04F265D596CC7A0396EB6 /* Go2VoxelMapView.swift in Sources */,

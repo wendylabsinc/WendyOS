@@ -231,8 +231,9 @@ are missing, capture them on iPhone; if matching fails, the camera stays unposit
 **Place Manually** remains available in the camera menu. Selecting a positioned
 camera opens its live feed through the app's authenticated Go connection.
 
-**Sites > Share Digital Twin… > AirDrop** sends the model, saved camera placements,
-and visual references as a `.wendysite` file through the system share sheet.
+With location access, an iOS room scan saves the phone's coordinates and compass
+heading when available. **Sites > Share Digital Twin… > AirDrop** includes these
+readings with the model, camera placements and visual references in the `.wendysite` file.
 On the receiving device, use **Sites > Import Model or Site** to open it.
 **Sites > Export Site** saves the same archive to a folder.
 Import that file on the other platform while connected to the same Cloud gateway.

@@ -197,7 +197,10 @@ import AVFoundation
         name: "Entrance",
         position: .init(x: 2, y: 3, z: -1)
     )
-    let original = Site(name: "Room", cameras: [camera])
+    var original = Site(name: "Room", cameras: [camera])
+    original.captureLocation = .init(
+        position: .init(latitude: 52.37, longitude: 4.89, horizontalAccuracyMeters: 4.5, timestampUnixMilliseconds: 1700000000100),
+        heading: .init(degrees: 0, reference: .trueNorth, accuracyDegrees: 3, timestampUnixMilliseconds: 1700000000200))
     let archive = try SiteArchive(site: original, model: Data([0x50, 0x4b, 0x03, 0x04, 1]))
     let bytes = try archive.data()
     let decoded = try SiteArchive(data: bytes)
@@ -207,6 +210,8 @@ import AVFoundation
     #expect(first.id != second.id)
     #expect(first.site.cameras == original.cameras)
     #expect(first.site.modelRevision == original.modelRevision)
+    #expect(first.site.captureLocation == original.captureLocation)
+    #expect(try await store.archive(id: second.id).site.captureLocation == original.captureLocation)
     #expect(try await store.list().count == 2)
     #expect(throws: SiteError.self) { try SiteArchive(data: bytes.prefix(13)) }
     var corrupt = bytes

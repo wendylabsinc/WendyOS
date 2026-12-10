@@ -44,6 +44,29 @@ class SitesTest {
         assertEquals("Digital Twin.wendysite", SiteModelStore.shareFilename(" .. "))
     }
 
+    @Test fun editingAnImportedScanPreservesItsCaptureLocation() {
+        val location = JSONObject("""{
+            "position":{"latitude":52.37,"longitude":4.89,"horizontalAccuracyMeters":4.5,"timestampUnixMilliseconds":1700000000100},
+            "heading":{"degrees":2.5,"reference":"trueNorth","accuracyDegrees":3.0,"timestampUnixMilliseconds":1700000000200}
+        }""")
+        val site = Site.parse(Site(name = "Room").json().put("captureLocation", location))
+        val store = SiteModelStore(temporary())
+        val saved = store.importArchive(SiteArchive(site, fixture("room.usdz")))
+        store.save(saved.site.copy(name = "Workshop"))
+        val shared = SiteArchive.parse(store.archive(saved.id).data())
+        val restored = shared.site.json().getJSONObject("captureLocation")
+        val position = restored.getJSONObject("position")
+        assertEquals(52.37, position.getDouble("latitude"), 0.0)
+        assertEquals(4.89, position.getDouble("longitude"), 0.0)
+        assertEquals(4.5, position.getDouble("horizontalAccuracyMeters"), 0.0)
+        assertEquals(1700000000100L, position.getLong("timestampUnixMilliseconds"))
+        val heading = restored.getJSONObject("heading")
+        assertEquals(2.5, heading.getDouble("degrees"), 0.0)
+        assertEquals("trueNorth", heading.getString("reference"))
+        assertEquals(3.0, heading.getDouble("accuracyDegrees"), 0.0)
+        assertEquals(1700000000200L, heading.getLong("timestampUnixMilliseconds"))
+    }
+
     @Test fun importedMapUsesRawLandmarksAndSharesWithOlderReaders() {
         val site = Site(name = "Lab")
         val model = fixture("room.usdz")

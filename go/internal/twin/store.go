@@ -31,6 +31,7 @@ type Site struct {
 	ModelRevision      string            `json:"modelRevision"`
 	MetresPerModelUnit float64           `json:"metresPerModelUnit"`
 	Cameras            []json.RawMessage `json:"cameras"`
+	CaptureLocation    *json.RawMessage  `json:"captureLocation,omitempty"`
 }
 type Room struct {
 	HasLocalizationGeometry bool                      `json:"hasLocalizationGeometry"`
@@ -286,6 +287,10 @@ func (s *Store) Put(r Room) (Room, error) {
 	if e == nil {
 		if !strings.EqualFold(old.Site.ModelRevision, r.Site.ModelRevision) {
 			return r, errors.New("create a new room for a different coordinate frame")
+		}
+		// Older clients omit the original scan's GPS and compass on room edits.
+		if r.Site.CaptureLocation == nil {
+			r.Site.CaptureLocation = old.Site.CaptureLocation
 		}
 		old, e = s.assets(old)
 		if e != nil {
