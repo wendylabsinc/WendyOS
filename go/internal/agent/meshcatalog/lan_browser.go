@@ -2,24 +2,60 @@ package meshcatalog
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 )
 
-// LANBrowser reads unsigned DNS-SD only on the same enabled physical links
-// used for Wendy's LAN carrier. It never accepts packets from an app bridge.
+// LANBrowser reads unsigned DNS-SD from eligible physical links.
 type LANBrowser struct {
-	cache    *LANCache
-	ethernet bool
-	wifi     bool
-	mu       sync.RWMutex
-	current  []localmesh.PhysicalLANInterface
+	cache        *LANCache
+	ethernet     bool
+	wifi         bool
+	mu           sync.RWMutex
+	current      []localmesh.PhysicalLANInterface
+	publications map[string]LANPublication
+	browse       map[string][]string
 }
 
 func NewLANBrowser(ethernet, wifi bool) *LANBrowser {
-	return &LANBrowser{cache: NewLANCache(), ethernet: ethernet, wifi: wifi}
+	return &LANBrowser{cache: NewLANCache(), ethernet: ethernet, wifi: wifi, browse: make(map[string][]string)}
+}
+
+func (b *LANBrowser) Browse(owner string, types []string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(types) == 0 {
+		delete(b.browse, owner)
+		return
+	}
+	b.browse[owner] = slices.Clone(types)
+}
+
+func (b *LANBrowser) queryTypes(iface localmesh.PhysicalLANInterface, now time.Time) []string {
+	b.mu.RLock()
+	wanted := make(map[string]bool)
+	for _, types := range b.browse {
+		for _, typ := range types {
+			wanted[typ] = true
+		}
+	}
+	b.mu.RUnlock()
+	if wanted["*"] {
+		delete(wanted, "*")
+		wanted["_services._dns-sd._udp"] = true
+		for _, typ := range b.cache.Types(iface, now) {
+			wanted[typ] = true
+		}
+	}
+	var result []string
+	for typ := range wanted {
+		result = append(result, typ)
+	}
+	slices.Sort(result)
+	return result
 }
 
 func (b *LANBrowser) Snapshot(now time.Time) []LANService {
@@ -41,8 +77,20 @@ func (b *LANBrowser) Snapshot(now time.Time) []LANService {
 			selected[key] = service
 		}
 	}
-	result := make([]LANService, 0, len(selected))
+	// A dual-stack responder can advertise the same instance and target
+	// from either family. Expose one VIP on that link and prefer IPv4 when
+	// both families were validated.
+	byInstance := make(map[string]LANService, len(selected))
 	for _, service := range selected {
+		key := fmt.Sprintf("%d/%s/%s", service.Interface.Index, projectionKey(service.Records[0]), projectionKey(service.Records[1]))
+		old, exists := byInstance[key]
+		if !exists || service.Address.To4() != nil && old.Address.To4() == nil ||
+			(service.Address.To4() != nil) == (old.Address.To4() != nil) && service.Address.String() < old.Address.String() {
+			byInstance[key] = service
+		}
+	}
+	result := make([]LANService, 0, len(byInstance))
+	for _, service := range byInstance {
 		result = append(result, service)
 	}
 	return result

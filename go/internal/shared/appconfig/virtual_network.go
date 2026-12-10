@@ -73,6 +73,8 @@ func ValidateVirtualNetwork(entries []Entitlement) error {
 type publishedEndpoint struct {
 	host     uint16
 	protocol string
+	bind     netip.Addr
+	scope    DiscoveryScope
 }
 
 func virtualPorts(e Entitlement) (map[publishedEndpoint]uint16, error) {
@@ -84,7 +86,11 @@ func virtualPorts(e Entitlement) (map[publishedEndpoint]uint16, error) {
 		if p.Host == 0 || p.Container == 0 || (p.Protocol != "tcp" && p.Protocol != "udp") {
 			return nil, fmt.Errorf("invalid virtual network port mapping")
 		}
-		key := publishedEndpoint{p.Host, p.Protocol}
+		bind, err := HostBindAddress(p.BindAddress)
+		if err != nil {
+			return nil, err
+		}
+		key := publishedEndpoint{p.Host, p.Protocol, bind, p.Scope()}
 		if _, exists := ports[key]; exists {
 			return nil, fmt.Errorf("virtual network port %d/%s is published more than once", p.Host, p.Protocol)
 		}
@@ -122,5 +128,31 @@ func sameVirtualPolicy(x, y Entitlement) (bool, error) {
 		return false, err
 	}
 	b, err := virtualPorts(y)
-	return x.AllowsInternet() == y.AllowsInternet() && route(x) == route(y) && maps.Equal(a, b), err
+	return x.AllowsInternet() == y.AllowsInternet() && route(x) == route(y) && maps.Equal(a, b) && sameDiscoveryPolicy(x.ServiceDiscoveryPolicy, y.ServiceDiscoveryPolicy), err
+}
+
+func sameDiscoveryPolicy(a, b ServiceDiscoveryPolicy) bool {
+	type rule struct {
+		service             string
+		container, external uint16
+		scope               DiscoveryScope
+		bind                netip.Addr
+		generate            bool
+	}
+	publish := func(p ServiceDiscoveryPolicy) map[rule]bool {
+		set := make(map[rule]bool, len(p.Publish))
+		for _, r := range p.Publish {
+			bind, _ := HostBindAddress(r.BindAddress)
+			set[rule{r.Service, r.ContainerPort, r.ExternalPort, r.Scope(), bind, r.GenerateService}] = true
+		}
+		return set
+	}
+	browse := func(p ServiceDiscoveryPolicy) map[rule]bool {
+		set := make(map[rule]bool, len(p.Browse))
+		for _, r := range p.Browse {
+			set[rule{service: r.Service, scope: r.Scope()}] = true
+		}
+		return set
+	}
+	return maps.Equal(publish(a), publish(b)) && maps.Equal(browse(a), browse(b))
 }

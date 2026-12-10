@@ -35,7 +35,7 @@ func TestRetainedRouteBoundsCatalogAndDNSTTL(t *testing.T) {
 	if records[0].Expires != view.Devices[0].Expires {
 		t.Fatal("signed metadata dates rewritten")
 	}
-	projected, err := ProjectDNS(records, "com.wendy.browser", func(string, Record) bool { return true }, testVIPs(t), now)
+	projected, err := projectWendyNetDNS(records, "com.wendy.browser", func(string, Record) bool { return true }, testVIPs(t), now)
 	if err != nil || len(projected) != 4 {
 		t.Fatal(projected, err)
 	}

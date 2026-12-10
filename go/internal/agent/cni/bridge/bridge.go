@@ -70,6 +70,7 @@ type NetConf struct {
 	BrName                    string       `json:"bridge"`
 	IsGW                      bool         `json:"isGateway"`
 	IsDefaultGW               bool         `json:"isDefaultGateway"`
+	VirtualIngressGuard       bool         `json:"virtualIngressGuard,omitempty"`
 	ForceAddress              bool         `json:"forceAddress"`
 	IPMasq                    bool         `json:"ipMasq"`
 	IPMasqBackend             *string      `json:"ipMasqBackend,omitempty"`
@@ -651,6 +652,15 @@ func CmdAdd(args *skel.CmdArgs) error {
 			return errors.New("IPAM plugin returned missing IP config")
 		}
 
+		if n.VirtualIngressGuard {
+			if err := ensureVirtualIngressGuard(n, args, result); err != nil {
+				return err
+			}
+			// On failed ADD, DEL removes the veth and guard in that order
+			// and then releases the IPAM lease.
+			releaseIPAM = false
+		}
+
 		// Gather gateway information for each IP family
 		gwsV4, gwsV6, err := calcGateways(result, n)
 		if err != nil {
@@ -795,7 +805,9 @@ func CmdAdd(args *skel.CmdArgs) error {
 			if !success {
 				// Keep the lease quarantined if firewall cleanup fails. A new
 				// app must never inherit a stale grant for this bridge and IP.
-				releaseIPAM = hostnetwork.RevokeBridgeInternetAccess(owner) == nil
+				if err := hostnetwork.RevokeBridgeInternetAccess(owner); err != nil {
+					releaseIPAM = false
+				}
 			}
 		}()
 		if err := hostnetwork.EnsureBridgeInternetAccess(owner, n.BrName, ips); err != nil {
@@ -816,6 +828,13 @@ func dnsConfSet(dnsConf types.DNS) bool {
 		dnsConf.Domain != ""
 }
 
+func ensureVirtualIngressGuard(n *NetConf, args *skel.CmdArgs, result *current.Result) error {
+	if len(result.IPs) != 1 {
+		return fmt.Errorf("virtual bridge requires one IPv4 address")
+	}
+	return hostnetwork.EnsureVirtualIngressGuard(n.Name+"/"+args.ContainerID+"/"+args.IfName, n.BrName, result.IPs[0].Address.IP)
+}
+
 func CmdDel(args *skel.CmdArgs) (resultErr error) {
 	n, _, err := loadNetConf(args.StdinData, args.Args)
 	if err != nil {
@@ -824,11 +843,15 @@ func CmdDel(args *skel.CmdArgs) (resultErr error) {
 
 	// Continue veth/NAT cleanup on a grant-revocation error, but retain the
 	// IPAM lease until retry succeeds so another app cannot inherit its grant.
-	grantErr := hostnetwork.RevokeBridgeInternetAccess(n.Name + "/" + args.ContainerID + "/" + args.IfName)
+	owner := n.Name + "/" + args.ContainerID + "/" + args.IfName
+	grantErr := hostnetwork.RevokeBridgeInternetAccess(owner)
 	defer func() { resultErr = errors.Join(resultErr, grantErr) }()
 	isLayer3 := n.IPAM.Type != ""
 
 	ipamDel := func() error {
+		if isLayer3 {
+			grantErr = errors.Join(grantErr, hostnetwork.RevokeVirtualIngressGuard(owner))
+		}
 		if isLayer3 && grantErr == nil {
 			// In-process call (see the Allocate doc-comment in
 			// internal/agent/cni/hostlocal for why: exec'ing host-local as a
@@ -1146,19 +1169,19 @@ func CmdCheck(args *skel.CmdArgs) error {
 		return fmt.Errorf("CNI veth created for bridge %s was not found", n.BrName)
 	}
 
-	// Check prevResults for ips, routes and dns against values found in the container
-	return netns.Do(func(_ ns.NetNS) error {
-		err = ip.ValidateExpectedInterfaceIPs(args.IfName, result.IPs)
-		if err != nil {
+	// Check prevResults for ips and routes against values found in the container.
+	if err := netns.Do(func(_ ns.NetNS) error {
+		if err := ip.ValidateExpectedInterfaceIPs(args.IfName, result.IPs); err != nil {
 			return err
 		}
-
-		err = ip.ValidateExpectedRoute(result.Routes)
-		if err != nil {
-			return err
-		}
-		return nil
-	})
+		return ip.ValidateExpectedRoute(result.Routes)
+	}); err != nil {
+		return err
+	}
+	if n.VirtualIngressGuard {
+		return ensureVirtualIngressGuard(n, args, result)
+	}
+	return nil
 }
 
 func uniqueID(containerID, cniIface string) string {

@@ -20,7 +20,7 @@ func TestBuildCNIConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("allocateSubnet: %v", err)
 	}
-	cfg := buildBridgeCNIConfig("com.example.myapp", subnet, false)
+	cfg := buildBridgeCNIConfig("com.example.myapp", subnet, false, false)
 	var m map[string]interface{}
 	if err := json.Unmarshal([]byte(cfg), &m); err != nil {
 		t.Fatalf("invalid JSON: %v", err)
@@ -50,7 +50,7 @@ func TestBuildCNIConfig(t *testing.T) {
 
 func TestBuildBridgeCNICheckConfigCarriesPreviousResult(t *testing.T) {
 	result := `{"cniVersion":"0.4.0","ips":[{"version":"4","address":"10.1.2.3/28","gateway":"10.1.2.1"}]}`
-	cfgJSON, err := buildBridgeCNICheckConfig("com.example.myapp", "10.1.2.0/28", result, false)
+	cfgJSON, err := buildBridgeCNICheckConfig("com.example.myapp", "10.1.2.0/28", result, false, false)
 	if err != nil {
 		t.Fatalf("build check config: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestBuildBridgeCNICheckConfigCarriesPreviousResult(t *testing.T) {
 	if !ok || prev["cniVersion"] != "0.4.0" {
 		t.Fatalf("prevResult not preserved: %#v", cfg["prevResult"])
 	}
-	if _, err := buildBridgeCNICheckConfig("com.example.myapp", "10.1.2.0/28", `{broken`, false); err == nil {
+	if _, err := buildBridgeCNICheckConfig("com.example.myapp", "10.1.2.0/28", `{broken`, false, false); err == nil {
 		t.Fatal("malformed previous result was accepted")
 	}
 }
@@ -224,7 +224,7 @@ func TestBridgeCheckRequiresDefaultRouteProof(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := `{"cniVersion":"0.4.0","routes":` + tc.routes + `}`
-			_, err := buildBridgeCNICheckConfig("com.example.myapp", "10.1.2.0/28", result, tc.internet)
+			_, err := buildBridgeCNICheckConfig("com.example.myapp", "10.1.2.0/28", result, tc.internet, false)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("CHECK route proof error=%v", err)
 			}
