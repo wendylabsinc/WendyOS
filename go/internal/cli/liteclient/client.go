@@ -14,6 +14,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -274,10 +275,20 @@ func (c *WendyLiteClient) ConnectToSerialProbe(ctx context.Context, device strin
 	return c.connectSerialSession(ctx, device, true)
 }
 
+func wendySerialMode() *serial.Mode {
+	mode := &serial.Mode{BaudRate: 115200, DataBits: 8, Parity: serial.NoParity, StopBits: serial.OneStopBit}
+	if runtime.GOOS == "windows" {
+		// The Windows driver asserts both lines by default. Opening an ESP32
+		// native USB serial port that way can reset the chip.
+		mode.InitialStatusBits = &serial.ModemOutputBits{}
+	}
+	return mode
+}
+
 func (c *WendyLiteClient) connectSerialSession(ctx context.Context, device string, probe bool) error {
 	return c.connectPhysicalSession(ctx, device, probe, func() error {
 		return c.connectToSerial(ctx, device, func(device string) (io.ReadWriteCloser, error) {
-			return serial.Open(device, &serial.Mode{BaudRate: 115200, DataBits: 8, Parity: serial.NoParity, StopBits: serial.OneStopBit})
+			return serial.Open(device, wendySerialMode())
 		})
 	})
 }

@@ -15,10 +15,7 @@ import (
 // control lines deasserted while probing for WendyCom.
 func (c *WendyLiteClient) ConnectToUSBRelay(ctx context.Context, path string) error {
 	return c.connectToSerial(ctx, path, func(path string) (io.ReadWriteCloser, error) {
-		port, err := serial.Open(path, &serial.Mode{
-			BaudRate: 115200, DataBits: 8, StopBits: serial.OneStopBit,
-			InitialStatusBits: &serial.ModemOutputBits{},
-		})
+		port, err := serial.Open(path, wendySerialMode())
 		if err != nil {
 			return nil, err
 		}
