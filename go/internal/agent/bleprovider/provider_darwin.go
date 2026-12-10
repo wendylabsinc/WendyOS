@@ -134,33 +134,14 @@ func dialDarwin(ctx context.Context, cfg Config, address string, adv Advertiseme
 	defer raw.Close()
 	stop := context.AfterFunc(ctx, func() { raw.Close() })
 	defer stop()
-	var peer meshid.Device
-	secure := tls.Client(raw, &tls.Config{
-		Certificates: []tls.Certificate{cfg.Credentials.Certificate}, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, NextProtos: []string{ALPN},
-		// Wendy's verifier checks issuer trust and tenant/principal instead of DNS.
-		InsecureSkipVerify: true,
-		CurvePreferences:   localmesh.BLEKeyExchangeGroups(),
-		VerifyConnection: func(state tls.ConnectionState) error {
-			chain := make([][]byte, len(state.PeerCertificates))
-			for i, c := range state.PeerCertificates {
-				chain[i] = c.Raw
-			}
-			identity, err := cfg.Credentials.VerifyTLS(chain, time.Now())
-			if err != nil {
-				return err
-			}
-			peer = identity.Device
-			if peer == cfg.Credentials.Device || peer.Tenant() != cfg.Credentials.Device.Tenant() || deviceHint(peer.UUID()) != adv.DeviceHint || state.NegotiatedProtocol != ALPN {
-				return errors.New("BLE mesh peer mismatch")
-			}
-			return nil
-		},
-	})
+	tlsConfig, authenticatedPeer := darwinClientTLS(cfg.Credentials, adv)
+	secure := tls.Client(raw, tlsConfig)
 	_, err = handshakeMeshOutbound(ctx, secure)
 	if err != nil {
 		return fmt.Errorf("TLS handshake: %w", err)
 	}
 	defer secure.Close()
+	peer := *authenticatedPeer
 	if authenticated != nil {
 		authenticated(peer)
 	}
@@ -171,4 +152,30 @@ func dialDarwin(ctx context.Context, cfg Config, address string, adv Advertiseme
 		return fmt.Errorf("mesh stream: %w", err)
 	}
 	return nil
+}
+
+func darwinClientTLS(credentials *localmesh.Credentials, adv Advertisement) (*tls.Config, *meshid.Device) {
+	var peer meshid.Device
+	return &tls.Config{
+		Certificates: []tls.Certificate{credentials.Certificate}, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, NextProtos: []string{ALPN},
+		// Wendy's verifier checks issuer trust and tenant/principal instead of DNS.
+		InsecureSkipVerify: true,
+		CurvePreferences:   localmesh.BLEKeyExchangeGroups(),
+		VerifyConnection: func(state tls.ConnectionState) error {
+			chain := make([][]byte, len(state.PeerCertificates))
+			for i, c := range state.PeerCertificates {
+				chain[i] = c.Raw
+			}
+			identity, err := credentials.VerifyTLS(chain, time.Now())
+			if err != nil {
+				return err
+			}
+			device := identity.Device
+			if device == credentials.Device || device.Tenant() != credentials.Device.Tenant() || deviceHint(device.UUID()) != adv.DeviceHint || state.NegotiatedProtocol != ALPN {
+				return errors.New("BLE mesh peer mismatch")
+			}
+			peer = device
+			return nil
+		},
+	}, &peer
 }
