@@ -32,8 +32,7 @@ type appLANDiscovery struct {
 }
 
 const (
-	lanHintFresh     = 5 * time.Second
-	lanFirstHintWait = 250 * time.Millisecond
+	lanHintFresh = 5 * time.Second
 	// lanMissTTL is how long a peer that answered on none of its LAN addresses
 	// goes straight to the routed mesh.
 	lanMissTTL = 30 * time.Second
@@ -80,23 +79,19 @@ func (d *appLANDiscovery) addresses(ctx context.Context, peer meshid.Device) []n
 	// Keep the last completed snapshot until the new browse replaces it.
 	// Every hint still needs an on-link route and an exact mTLS identity.
 	// During startup there is no prior snapshot, so allow the initial browse
-	// to deliver a late first sighting. Later misses briefly await a refresh.
-	wait := ctx
-	if !d.refreshed.IsZero() {
-		var cancel context.CancelFunc
-		wait, cancel = context.WithTimeout(ctx, lanFirstHintWait)
-		defer cancel()
-	}
+	// to deliver a late first sighting. Afterwards a peer absent from the
+	// snapshot is answered at once; the refresh serves the next dial.
 	for {
 		addrs := lanAddresses(d.rows, peer)
 		changed := d.changed
+		known := !d.refreshed.IsZero()
 		d.mu.Unlock()
-		if len(addrs) > 0 || changed == nil {
+		if len(addrs) > 0 || changed == nil || known {
 			return addrs
 		}
 		select {
 		case <-changed:
-		case <-wait.Done():
+		case <-ctx.Done():
 			return nil
 		}
 		d.mu.Lock()

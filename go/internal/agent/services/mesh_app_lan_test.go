@@ -74,11 +74,11 @@ func TestAppLANDiscoveryPublishesEarlyAndReplacesStaleHints(t *testing.T) {
 	answered := make(chan []netip.AddrPort, 1)
 	go func() { answered <- d.addresses(context.Background(), peer) }()
 	row := models.LANDevice{ID: "camera", PrincipalURI: peer.Principal(), IsMTLS: true, Port: 50052, IPAddress: "192.0.2.9"}
-	// The initial discovery can take longer than the normal fallback grace.
+	// The initial discovery has no earlier snapshot to answer from.
 	select {
 	case <-answered:
 		t.Fatal("initial lookup returned before the first browse found the peer")
-	case <-time.After(2 * lanFirstHintWait):
+	case <-time.After(500 * time.Millisecond):
 	}
 	events <- discovery.LANEvent{Kind: discovery.LANFound, Device: row}
 	select {
@@ -187,5 +187,22 @@ func TestAppLANRemembersPeerWithoutListener(t *testing.T) {
 	before := attempts
 	if err := dial(false); err != nil || attempts != before+1 {
 		t.Fatalf("cancelled dial was remembered as a miss: attempts=%d err=%v", attempts-before, err)
+	}
+}
+
+func TestAppLANPeerAbsentFromSnapshotDoesNotWait(t *testing.T) {
+	peer := appTestMeshDevice(t)
+	d := appLANDiscovery{rows: map[string]models.LANDevice{}, request: make(chan struct{}, 1), refreshed: time.Now().Add(-time.Minute)}
+	for range 2 { // the second dial finds the refresh already pending
+		started := time.Now()
+		if hints := d.addresses(t.Context(), peer); len(hints) != 0 {
+			t.Fatalf("hints %v", hints)
+		}
+		if waited := time.Since(started); waited > 50*time.Millisecond {
+			t.Fatalf("dial to a peer outside the LAN waited %s for discovery", waited)
+		}
+	}
+	if len(d.request) != 1 {
+		t.Fatal("missing asynchronous refresh")
 	}
 }
