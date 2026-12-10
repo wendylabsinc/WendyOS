@@ -20,6 +20,7 @@ wendy project show --json
 # Add capabilities or integrations without choosing a manifest section.
 wendy project add camera
 wendy project add http --port 8080
+wendy project edit network --publish '[{"service":"_http._tcp","containerPort":8080}]'
 wendy project add persist --name recordings --path /data
 wendy project add i2c --bus i2c-1
 wendy project add serial --serial-device ttyACM0

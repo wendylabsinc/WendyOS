@@ -293,3 +293,77 @@ func runBridgeInternetNativeAndBorrowedPolicy(t *testing.T, internetFirst bool) 
 		t.Fatalf("release failed to remove its fallback while preserving the LAN dispatcher and foreign rule: %s", text)
 	}
 }
+
+func TestVirtualIngressGuardWithForwardingAlreadyEnabled(t *testing.T) {
+	if os.Getenv("WENDY_BRIDGE_INTERNET_NAMESPACE_TEST") != "1" {
+		t.Skip("disposable privileged network-none container only")
+	}
+	if os.Getenv("WENDY_VIRTUAL_INGRESS_CHILD") != "1" {
+		cmd := exec.Command("unshare", "--net", os.Args[0], "-test.run=^TestVirtualIngressGuardWithForwardingAlreadyEnabled$", "-test.v")
+		cmd.Env = append(os.Environ(), "WENDY_VIRTUAL_INGRESS_CHILD=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	run := func(name string, args ...string) {
+		t.Helper()
+		if out, err := exec.Command(name, args...).CombinedOutput(); err != nil {
+			t.Fatalf("%s %v: %v (%s)", name, args, err, out)
+		}
+	}
+	forwardingMarker = filepath.Join(t.TempDir(), "forwarding")
+	for _, pair := range []struct{ ns, iface, host, peer string }{
+		{"vi-app", "viapph", "10.42.120.1", "10.42.120.2"},
+		{"vi-peer", "vipeerh", "192.168.120.1", "192.168.120.2"},
+	} {
+		run("ip", "netns", "add", pair.ns)
+		t.Cleanup(func() { run("ip", "netns", "del", pair.ns) })
+		run("ip", "link", "add", pair.iface, "type", "veth", "peer", "name", "vin")
+		run("ip", "link", "set", "vin", "netns", pair.ns)
+		run("ip", "addr", "add", pair.host+"/24", "dev", pair.iface)
+		run("ip", "link", "set", pair.iface, "up")
+		run("ip", "-n", pair.ns, "addr", "add", pair.peer+"/24", "dev", "vin")
+		run("ip", "-n", pair.ns, "link", "set", "vin", "up")
+		run("ip", "-n", pair.ns, "route", "add", "default", "via", pair.host)
+	}
+	run("sysctl", "-w", "net.ipv4.ip_forward=1")
+	run("iptables", "-I", "FORWARD", "-j", "ACCEPT")
+	app := exec.Command("ip", "netns", "exec", "vi-app", os.Args[0], "-test.run=^TestBridgeInternetEndpoint$")
+	app.Env = append(os.Environ(), "WENDY_BRIDGE_ENDPOINT=app")
+	if err := app.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = app.Process.Kill(); _ = app.Wait() }()
+	probe := func() error {
+		return exec.Command("ip", "netns", "exec", "vi-peer", "curl", "--noproxy", "*", "-fsS", "--max-time", "0.3", "http://10.42.120.2:9000/").Run()
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if err := probe(); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("control app port was unreachable before the guard")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	const owner = "vi-app/eth0"
+	for range 2 {
+		if err := EnsureVirtualIngressGuard(owner, "viapph", net.ParseIP("10.42.120.2")); err != nil {
+			t.Fatal(err)
+		}
+		if err := probe(); err == nil {
+			t.Fatal("forwarded connection bypassed the virtual ingress guard")
+		}
+		if err := exec.Command("curl", "--noproxy", "*", "-fsS", "--max-time", "0.3", "http://10.42.120.2:9000/").Run(); err != nil {
+			t.Fatalf("guard blocked the host relay's local dial: %v", err)
+		}
+	}
+	if err := RevokeVirtualIngressGuard(owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := probe(); err != nil {
+		t.Fatalf("guard was not removed: %v", err)
+	}
+}

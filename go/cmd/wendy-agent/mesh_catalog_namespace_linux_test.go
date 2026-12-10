@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+
 	"go.uber.org/zap"
 )
 
@@ -20,7 +22,7 @@ func TestCatalogAppPinsNamespaceUntilStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.StartMeshApp("app", "app", "10.42.2.2", "wendy0", path, "10.42.2.1", nil); err != nil {
+	if err := manager.StartMeshApp("app", "app", "10.42.2.2", "wendy0", path, "10.42.2.1", nil, appconfig.ServiceDiscoveryPolicy{}); err != nil {
 		t.Fatal(err)
 	}
 	app := manager.apps["app"]
@@ -50,7 +52,7 @@ func TestCatalogAppPinsNamespaceUntilStop(t *testing.T) {
 	if got, err := borrowed.Stat(); err != nil || !os.SameFile(want, got) {
 		t.Fatalf("bridge lost its namespace during stop: %v", err)
 	}
-	if err := manager.StartMeshApp("app", "app", "10.42.2.2", "wendy0", "/missing-task-namespace", "10.42.2.1", nil); err == nil {
+	if err := manager.StartMeshApp("app", "app", "10.42.2.2", "wendy0", "/missing-task-namespace", "10.42.2.1", nil, appconfig.ServiceDiscoveryPolicy{}); err == nil {
 		t.Fatal("missing task namespace accepted")
 	}
 }

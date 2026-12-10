@@ -254,7 +254,7 @@ func validateCNIInputs(appID, containerID, netnsPath string) error {
 }
 
 // buildBridgeCNIConfig returns the JSON config string for the CNI bridge plugin.
-func buildBridgeCNIConfig(appID, subnet string, defaultGateway bool) string {
+func buildBridgeCNIConfig(appID, subnet string, defaultGateway, virtual bool) string {
 	cfg := map[string]interface{}{
 		"cniVersion": "0.4.0",
 		"name":       "wendy-" + appID,
@@ -264,9 +264,10 @@ func buildBridgeCNIConfig(appID, subnet string, defaultGateway bool) string {
 		// route in the app namespace. The vendored bridge plugin adds and
 		// verifies that route only with isDefaultGateway. Only Internet-enabled
 		// bridge apps receive it; mesh apps retain their scoped service routes.
-		"isGateway":        true,
-		"isDefaultGateway": defaultGateway,
-		"ipMasq":           true,
+		"isGateway":           true,
+		"isDefaultGateway":    defaultGateway,
+		"virtualIngressGuard": virtual,
+		"ipMasq":              true,
 		"ipam": map[string]interface{}{
 			"type":    "host-local",
 			"subnet":  subnet,
@@ -277,7 +278,7 @@ func buildBridgeCNIConfig(appID, subnet string, defaultGateway bool) string {
 	return string(b)
 }
 
-func buildBridgeCNICheckConfig(appID, subnet, result string, defaultGateway bool) (string, error) {
+func buildBridgeCNICheckConfig(appID, subnet, result string, defaultGateway, virtual bool) (string, error) {
 	var prevResult any
 	if len(result) == 0 || len(result) > cniStdoutLimit || json.Unmarshal([]byte(result), &prevResult) != nil {
 		return "", fmt.Errorf("invalid CNI previous result")
@@ -304,7 +305,7 @@ func buildBridgeCNICheckConfig(appID, subnet, result string, defaultGateway bool
 		}
 	}
 	var cfg map[string]any
-	if err := json.Unmarshal([]byte(buildBridgeCNIConfig(appID, subnet, defaultGateway)), &cfg); err != nil {
+	if err := json.Unmarshal([]byte(buildBridgeCNIConfig(appID, subnet, defaultGateway, virtual)), &cfg); err != nil {
 		return "", err
 	}
 	cfg["prevResult"] = prevResult
@@ -372,7 +373,7 @@ func warnSubnetCollision(logger *zap.Logger, appID, subnet string) {
 // ensureCNIBinDir in cmd/wendy-agent), so the vendored bridge plugin's IPAM
 // delegation (it execs "host-local" via CNI_PATH) also resolves back into
 // this same binary instead of a third-party binary.
-func (c *Client) CNIAdd(ctx context.Context, appID, containerID, netnsPath string, defaultGateway bool) (string, string, error) {
+func (c *Client) CNIAdd(ctx context.Context, appID, containerID, netnsPath string, defaultGateway, virtual bool) (string, string, error) {
 	if err := validateCNIInputs(appID, containerID, netnsPath); err != nil {
 		return "", "", err
 	}
@@ -383,7 +384,7 @@ func (c *Client) CNIAdd(ctx context.Context, appID, containerID, netnsPath strin
 	}
 	c.reconcileLANReplyGuards(ctx)
 	warnSubnetCollision(c.logger, appID, subnet)
-	cfgJSON := buildBridgeCNIConfig(appID, subnet, defaultGateway)
+	cfgJSON := buildBridgeCNIConfig(appID, subnet, defaultGateway, virtual)
 
 	// Defence-in-depth NUL guard: validateCNIInputs uses allowlist regexes
 	// that already exclude NUL, but an explicit check at the exec boundary
@@ -482,7 +483,7 @@ func (c *Client) CNIAdd(ctx context.Context, appID, containerID, netnsPath strin
 
 // CNICheck asks the same vendored bridge and host-local plugins used for ADD
 // to verify the complete persisted setup before it is reused.
-func (c *Client) CNICheck(ctx context.Context, appID, containerID, netnsPath, result string, defaultGateway bool) error {
+func (c *Client) CNICheck(ctx context.Context, appID, containerID, netnsPath, result string, defaultGateway, virtual bool) error {
 	if err := validateCNIInputs(appID, containerID, netnsPath); err != nil {
 		return err
 	}
@@ -490,7 +491,7 @@ func (c *Client) CNICheck(ctx context.Context, appID, containerID, netnsPath, re
 	if err != nil {
 		return err
 	}
-	cfgJSON, err := buildBridgeCNICheckConfig(appID, subnet, result, defaultGateway)
+	cfgJSON, err := buildBridgeCNICheckConfig(appID, subnet, result, defaultGateway, virtual)
 	if err != nil {
 		return err
 	}
@@ -620,7 +621,7 @@ func (c *Client) cniDelChecked(ctx context.Context, appID, containerID, netnsPat
 	if err != nil {
 		return fmt.Errorf("allocating CNI DEL subnet: %w", err)
 	}
-	cfgJSON := buildBridgeCNIConfig(appID, subnet, false)
+	cfgJSON := buildBridgeCNIConfig(appID, subnet, false, false)
 
 	cmd := exec.CommandContext(ctx, selfExePath)
 	cmd.Args = []string{"bridge"} // argv0 the multiplexer dispatches on; see CNIAdd

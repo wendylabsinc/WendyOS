@@ -100,7 +100,7 @@ type meshDNSService interface {
 // meshMDNSService owns a per-app multicast bridge. It is injected by the
 // local-mesh runtime; containerd supplies trusted CNI and port-map state.
 type meshMDNSService interface {
-	StartMeshApp(containerName, appID, ip, bridge, netnsPath, gateway string, ports []appconfig.PortMapping) error
+	StartMeshApp(containerName, appID, ip, bridge, netnsPath, gateway string, ports []appconfig.PortMapping, discovery appconfig.ServiceDiscoveryPolicy) error
 	StopMeshApp(containerName string)
 }
 
@@ -279,9 +279,10 @@ func meshGateway(appID string) (string, error) {
 // subnet, and the serviceCIDR normalized once so every downstream call
 // (SetMeshRoute, AddMeshRule, RemoveMeshRule) sees an identical string.
 type meshEgressParams struct {
-	gateway string
-	cidr    string
-	ports   []appconfig.PortMapping
+	gateway   string
+	cidr      string
+	ports     []appconfig.PortMapping
+	discovery appconfig.ServiceDiscoveryPolicy
 }
 
 // writeMeshResolvConfIn writes the resolv.conf for one app under baseDir and
@@ -435,7 +436,7 @@ func resolveMeshEgress(entitlements []appconfig.Entitlement, appID string) (para
 	if err != nil {
 		return meshEgressParams{}, true, fmt.Errorf("deriving wendy net gateway: %w", err)
 	}
-	return meshEgressParams{gateway: gateway, cidr: cidr, ports: ent.Ports}, true, nil
+	return meshEgressParams{gateway: gateway, cidr: cidr, ports: ent.Ports, discovery: ent.ServiceDiscoveryPolicy}, true, nil
 }
 
 // applyMeshEgress wires mesh egress for a just-started container: a route
@@ -517,8 +518,8 @@ func (c *Client) applyMeshEgress(entitlements []appconfig.Entitlement, container
 
 	// CNI's bind mount is released after app startup. The mDNS bridge remains
 	// alive for the task and must use that task's live namespace path when it
-	// later installs a newly discovered physical-LAN service route.
-	if err := c.applyMeshIngressPorts(containerName, appID, projectionNetnsPath, ip, params.ports); err != nil {
+	// later opens an app-local listener for a discovered host service.
+	if err := c.applyMeshIngressPorts(containerName, appID, projectionNetnsPath, ip, params.ports, params.discovery); err != nil {
 		return err
 	}
 	if err := c.claimMeshSource(containerName, appID, ip, params.cidr); err != nil {
@@ -538,13 +539,13 @@ func (c *Client) claimMeshSource(containerName, appID, ip, cidr string) error {
 	return c.meshIngress.ClaimSource(containerName, appID, ip, cidr, bridge.Index)
 }
 
-// applyMeshIngressPorts publishes only declared host ports for an isolated
+// applyMeshIngressPorts installs explicit host ports and starts discovery for an isolated
 // mesh task whose CNI setup has completed. It also runs when StartContainer
 // reuses a validated network sandbox, because that path skips applyMeshEgress.
-// A failed individual iptables forward remains unavailable to remote peers;
+// A failed iptables forward has no independent explicit ingress grant;
 // a conflicting host port fails the second task's start before iptables can
 // replace the first task's rule.
-func (c *Client) applyMeshIngressPorts(containerName, appID, netnsPath, ip string, ports []appconfig.PortMapping) error {
+func (c *Client) applyMeshIngressPorts(containerName, appID, netnsPath, ip string, ports []appconfig.PortMapping, policy appconfig.ServiceDiscoveryPolicy) error {
 	if ip == "" {
 		return fmt.Errorf("wendy net ingress: container %q has no CNI IP", containerName)
 	}
@@ -554,7 +555,7 @@ func (c *Client) applyMeshIngressPorts(containerName, appID, netnsPath, ip strin
 	c.meshIngressMu.Lock()
 	defer c.meshIngressMu.Unlock()
 	if len(ports) == 0 {
-		return c.startMeshMDNS(containerName, appID, netnsPath, ip, nil)
+		return c.startMeshMDNS(containerName, appID, netnsPath, ip, nil, policy)
 	}
 
 	seen := make(map[string]struct{}, len(ports))
@@ -568,6 +569,9 @@ func (c *Client) applyMeshIngressPorts(containerName, appID, netnsPath, ip strin
 		}
 		if protocol != "tcp" && protocol != "udp" {
 			return fmt.Errorf("wendy net ingress: invalid protocol %q", protocol)
+		}
+		if pm.Scope()&appconfig.DiscoveryPeers == 0 {
+			continue
 		}
 		key := fmt.Sprintf("%s/%d", protocol, pm.Host)
 		if _, duplicate := seen[key]; duplicate {
@@ -588,8 +592,19 @@ func (c *Client) applyMeshIngressPorts(containerName, appID, netnsPath, ip strin
 		c.logger.Warn("wendy net ingress: could not enable route_localnet on bridge; ingress replies may fail",
 			zap.String("app_id", appID), zap.Error(err))
 	}
-	forwarded := make([]appconfig.PortMapping, 0, len(ports))
+	var readyPorts []appconfig.PortMapping
 	for _, pm := range ports {
+		if pm.Scope()&appconfig.DiscoveryPeers == 0 {
+			readyPorts = append(readyPorts, pm)
+			continue
+		}
+		if pm.Expose != nil {
+			if err := c.meshIngress.ClaimPort(containerName, appID, ip, pm.Host, pm.Container, pm.Protocol == "udp", pm.Scope()); err != nil {
+				return err
+			}
+			readyPorts = append(readyPorts, pm)
+			continue
+		}
 		add, remove := addMeshIngressPortForward, removeMeshIngressPortForward
 		if pm.Protocol == "udp" {
 			add, remove = addMeshUDPIngressPortForward, removeMeshUDPIngressPortForward
@@ -619,18 +634,15 @@ func (c *Client) applyMeshIngressPorts(containerName, appID, netnsPath, ip strin
 			_ = remove(pm.Host, ip, pm.Container)
 			return fmt.Errorf("wendy net ingress: claiming host port %d: %w", pm.Host, err)
 		}
-		forwarded = append(forwarded, pm)
+		readyPorts = append(readyPorts, pm)
 		c.logger.Info("wendy net ingress: port forward authorized",
 			zap.String("app_id", appID), zap.String("ip", ip),
 			zap.Uint16("host_port", pm.Host), zap.Uint16("container_port", pm.Container))
 	}
-	// The collector must see only live forwards. Otherwise an app announcing
-	// an unforwarded declared port causes authorization to fail and tears down
-	// the bridge, including unrelated services that did forward successfully.
-	return c.startMeshMDNS(containerName, appID, netnsPath, ip, forwarded)
+	return c.startMeshMDNS(containerName, appID, netnsPath, ip, readyPorts, policy)
 }
 
-func (c *Client) startMeshMDNS(containerName, appID, netnsPath, ip string, ports []appconfig.PortMapping) error {
+func (c *Client) startMeshMDNS(containerName, appID, netnsPath, ip string, ports []appconfig.PortMapping, policy appconfig.ServiceDiscoveryPolicy) error {
 	if c.meshMDNS == nil {
 		return nil
 	}
@@ -641,12 +653,7 @@ func (c *Client) startMeshMDNS(containerName, appID, netnsPath, ip string, ports
 	gatewayIP := append(net.IP(nil), address...)
 	gatewayIP[3] = gatewayIP[3]&0xf0 | 1 // CNI bridge uses a /28 and its first address.
 	gateway := gatewayIP.String()
-	if err := c.meshMDNS.StartMeshApp(containerName, appID, ip, bridgeName(appID), netnsPath, gateway, ports); err != nil {
-		// Direct VIP traffic remains usable if an app multicast bridge cannot
-		// start. The catalog never publishes this app without its bridge.
-		c.logger.Warn("wendy net app mDNS bridge unavailable", zap.String("app_id", appID), zap.Error(err))
-	}
-	return nil
+	return c.meshMDNS.StartMeshApp(containerName, appID, ip, bridgeName(appID), netnsPath, gateway, ports, policy)
 }
 
 // beginMeshIngressRun revokes any claim from the previous task before its
@@ -749,6 +756,9 @@ func (c *Client) teardownMeshEgress(entitlements []appconfig.Entitlement, contai
 			removeMeshUDPEgressIntercept(ip, cidr, containerName, mesh.UDPProxyPort),
 		)
 		for _, pm := range ent.Ports {
+			if pm.Expose != nil {
+				continue
+			}
 			remove := removeMeshIngressPortForward
 			if pm.Protocol == "udp" {
 				remove = removeMeshUDPIngressPortForward

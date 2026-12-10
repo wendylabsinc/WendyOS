@@ -9,7 +9,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshsession"
 )
 
-func TestApplicationUDPCloudFallbackOnlyForMissingRoute(t *testing.T) {
+func TestApplicationUDPCloudFallbackForMissingRouteOrPortGrant(t *testing.T) {
 	cloudResult := errors.New("Cloud result")
 	for _, tt := range []struct {
 		name      string
@@ -19,7 +19,7 @@ func TestApplicationUDPCloudFallbackOnlyForMissingRoute(t *testing.T) {
 		{"local success", nil, false},
 		{"no initial route", meshsession.ErrNoRoute, true},
 		{"route withdrawn during setup", fmt.Errorf("rechecking route: %w", meshsession.ErrNoRoute), true},
-		{"port refused", meshsession.ErrDenied, false},
+		{"port refused", meshsession.ErrDenied, true},
 		{"transport unsupported", meshsession.ErrUDPUnsupported, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -36,5 +36,15 @@ func TestApplicationUDPCloudFallbackOnlyForMissingRoute(t *testing.T) {
 				t.Fatalf("Cloud called = %v, error = %v; want %v, %v", cloudCalled, err, tt.wantCloud, wantErr)
 			}
 		})
+	}
+}
+
+func TestApplicationUDPReturnsLocalDenialWhenCloudHasNoRoute(t *testing.T) {
+	_, err := dialApplicationUDPWithCloudFallback(
+		func() (mesh.UDPFlow, error) { return nil, meshsession.ErrDenied },
+		func() (mesh.UDPFlow, error) { return nil, meshsession.ErrNoRoute },
+	)
+	if !errors.Is(err, meshsession.ErrDenied) {
+		t.Fatalf("wanted the receiving port denial, got %v", err)
 	}
 }

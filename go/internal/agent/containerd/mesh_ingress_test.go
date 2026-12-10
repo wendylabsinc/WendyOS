@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"testing"
 
@@ -22,7 +23,7 @@ type recordingMDNS struct {
 	onStop func()
 }
 
-func (m *recordingMDNS) StartMeshApp(containerName, appID, ip, bridge, netnsPath, gateway string, ports []appconfig.PortMapping) error {
+func (m *recordingMDNS) StartMeshApp(containerName, appID, ip, bridge, netnsPath, gateway string, ports []appconfig.PortMapping, _ appconfig.ServiceDiscoveryPolicy) error {
 	m.starts = append(m.starts, containerName+":"+appID+":"+ip+":"+bridge)
 	m.netns = append(m.netns, netnsPath)
 	m.ports = append(m.ports, append([]appconfig.PortMapping(nil), ports...))
@@ -31,7 +32,7 @@ func (m *recordingMDNS) StartMeshApp(containerName, appID, ip, bridge, netnsPath
 
 // Mesh apps release CNI's temporary namespace bind mount after startup. The
 // long-lived mDNS/LAN projector must retain the task's procfs namespace path
-// so a service discovered later can still install its scoped route.
+// so a service discovered later can still open its app-local listener.
 func TestMeshMDNSUsesLiveTaskNamespaceAfterTemporaryPathRemoval(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("requires Linux procfs network namespace")
@@ -43,7 +44,7 @@ func TestMeshMDNSUsesLiveTaskNamespaceAfterTemporaryPathRemoval(t *testing.T) {
 	live := fmt.Sprintf("/proc/%d/ns/net", os.Getpid())
 	mdns := &recordingMDNS{}
 	c := &Client{logger: zap.NewNop(), meshIngress: meshingress.NewRegistry(), meshMDNS: mdns}
-	if err := c.applyMeshIngressPorts("app", "app", live, "10.79.99.162", nil); err != nil {
+	if err := c.applyMeshIngressPorts("app", "app", live, "10.79.99.162", nil, appconfig.ServiceDiscoveryPolicy{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(temporary); err != nil {
@@ -78,13 +79,13 @@ func TestMeshIngressPublishesOnlySuccessfullyForwardedPorts(t *testing.T) {
 	mdns := &recordingMDNS{}
 	c := &Client{logger: zap.NewNop(), meshIngress: r, meshMDNS: mdns}
 	ports := []appconfig.PortMapping{{Host: 8080, Container: 80}, {Host: 8081, Container: 81}}
-	if err := c.applyMeshIngressPorts("app_a", "app", "/proc/self/ns/net", "10.3.0.2", ports); err != nil {
+	if err := c.applyMeshIngressPorts("app_a", "app", "/proc/self/ns/net", "10.3.0.2", ports, appconfig.ServiceDiscoveryPolicy{}); err != nil {
 		t.Fatal(err)
 	}
 	if !r.Allowed(8080) || r.Allowed(8081) {
 		t.Fatal("a port without a successful forward was authorized")
 	}
-	if len(mdns.ports) != 1 || len(mdns.ports[0]) != 1 || mdns.ports[0][0] != ports[0] {
+	if !reflect.DeepEqual(mdns.ports, [][]appconfig.PortMapping{ports[:1]}) {
 		t.Fatalf("collector received unforwarded ports: %+v", mdns.ports)
 	}
 	c.teardownMeshEgress(nil, "app_a", "app", "")
@@ -99,7 +100,7 @@ func TestMeshIngressConflictFailsBeforeChangingForward(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &Client{logger: zap.NewNop(), meshIngress: r}
-	if err := c.applyMeshIngressPorts("second", "app", "/proc/self/ns/net", "10.3.0.3", []appconfig.PortMapping{{Host: 8080, Container: 80}}); err == nil {
+	if err := c.applyMeshIngressPorts("second", "app", "/proc/self/ns/net", "10.3.0.3", []appconfig.PortMapping{{Host: 8080, Container: 80}}, appconfig.ServiceDiscoveryPolicy{}); err == nil {
 		t.Fatal("conflicting container was allowed to start ingress")
 	}
 	if !r.Allowed(8080) {
@@ -109,14 +110,14 @@ func TestMeshIngressConflictFailsBeforeChangingForward(t *testing.T) {
 
 func TestMeshIngressRequiresRegistryAndValidPorts(t *testing.T) {
 	c := &Client{logger: zap.NewNop()}
-	if err := c.applyMeshIngressPorts("app", "app", "/proc/self/ns/net", "10.3.0.2", []appconfig.PortMapping{{Host: 8080, Container: 80}}); err == nil {
+	if err := c.applyMeshIngressPorts("app", "app", "/proc/self/ns/net", "10.3.0.2", []appconfig.PortMapping{{Host: 8080, Container: 80}}, appconfig.ServiceDiscoveryPolicy{}); err == nil {
 		t.Fatal("missing registry allowed ingress")
 	}
 	c.meshIngress = meshingress.NewRegistry()
-	if err := c.applyMeshIngressPorts("app", "app", "/proc/self/ns/net", "10.3.0.2", []appconfig.PortMapping{{Host: 0, Container: 80}}); err == nil {
+	if err := c.applyMeshIngressPorts("app", "app", "/proc/self/ns/net", "10.3.0.2", []appconfig.PortMapping{{Host: 0, Container: 80}}, appconfig.ServiceDiscoveryPolicy{}); err == nil {
 		t.Fatal("port zero allowed ingress")
 	}
-	if err := c.applyMeshIngressPorts("app", "app", "/proc/self/ns/net", "10.3.0.2", []appconfig.PortMapping{{Host: 8080, Container: 80}, {Host: 8080, Container: 81}}); err == nil {
+	if err := c.applyMeshIngressPorts("app", "app", "/proc/self/ns/net", "10.3.0.2", []appconfig.PortMapping{{Host: 8080, Container: 80}, {Host: 8080, Container: 81}}, appconfig.ServiceDiscoveryPolicy{}); err == nil {
 		t.Fatal("duplicate host port allowed ingress")
 	}
 }
@@ -194,7 +195,7 @@ func TestMeshMDNSLifecycleUsesIsolatedAppAndWithdrawsBeforePortRelease(t *testin
 	r := meshingress.NewRegistry()
 	mdns := &recordingMDNS{}
 	c := &Client{logger: zap.NewNop(), meshIngress: r, meshMDNS: mdns}
-	if err := c.applyMeshIngressPorts("browse", "app", "/proc/self/ns/net", "10.3.0.2", nil); err != nil {
+	if err := c.applyMeshIngressPorts("browse", "app", "/proc/self/ns/net", "10.3.0.2", nil, appconfig.ServiceDiscoveryPolicy{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(mdns.starts) != 1 || mdns.starts[0] != "browse:app:10.3.0.2:"+bridgeName("app") {

@@ -5,7 +5,6 @@ package localmesh
 import (
 	"context"
 	"errors"
-	"golang.org/x/sys/unix"
 	"net"
 	"os"
 	"os/exec"
@@ -13,6 +12,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 )
 
 func tcpLANCarrier(name string) string {
@@ -24,6 +26,10 @@ func tcpLANCarrier(name string) string {
 }
 
 func scanLANInterfaces(ethernet, wifi bool) (lanScan, error) {
+	return scanLANAddresses(ethernet, wifi, false)
+}
+
+func scanLANAddresses(ethernet, wifi, includeIPv6 bool) (lanScan, error) {
 	interfaces, err := net.Interfaces()
 	if err != nil {
 		return lanScan{}, err
@@ -65,8 +71,29 @@ func scanLANInterfaces(ethernet, wifi bool) (lanScan, error) {
 			}
 			result.interfaces = append(result.interfaces, lanInterface{iface: iface, ip: append(net.IP(nil), ip...), net: ipnet, cost: cost, transport: transport})
 		}
+		if includeIPv6 && eligible {
+			link := &netlink.Device{LinkAttrs: netlink.LinkAttrs{Index: iface.Index}}
+			addresses, err := netlink.AddrList(link, netlink.FAMILY_V6)
+			if err != nil {
+				continue
+			}
+			for _, address := range addresses {
+				if usableLANIPv6(address) {
+					result.interfaces = append(result.interfaces, lanInterface{
+						iface: iface, ip: address.IP, net: address.IPNet, cost: cost, transport: transport,
+					})
+				}
+			}
+		}
 	}
 	return result, nil
+}
+
+func usableLANIPv6(address netlink.Addr) bool {
+	const unavailable = unix.IFA_F_TENTATIVE | unix.IFA_F_DADFAILED | unix.IFA_F_DEPRECATED
+	return address.IPNet != nil && address.Flags&unavailable == 0 &&
+		address.IP.To16() != nil && address.IP.To4() == nil &&
+		(address.IP.IsGlobalUnicast() || address.IP.IsLinkLocalUnicast())
 }
 
 func classifyLANInterface(name, sysfs string, ethernet, wifi bool, isManaged func(string) bool) (uint16, bool) {

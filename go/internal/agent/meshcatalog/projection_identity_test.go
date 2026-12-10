@@ -19,7 +19,7 @@ func TestProjectionSeparatesSameServiceOnDevicesWithSharedUUIDPrefix(t *testing.
 	// on these devices must still have independent DNS-SD instance RRsets.
 	second.Key.Device = strings.Replace(p533, "000000000533", "000000000534", 1)
 	vips := testVIPs(t)
-	rrs, err := ProjectDNS([]Record{first, second}, "com.wendy.browser", func(string, Record) bool { return true }, vips, now)
+	rrs, err := projectWendyNetDNS([]Record{first, second}, "com.wendy.browser", func(string, Record) bool { return true }, vips, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestProjectionSeparatesSameServiceOnDevicesWithSharedUUIDPrefix(t *testing.
 	if len(added) != 8 {
 		t.Fatalf("initial projection collapsed records: %d", len(added))
 	}
-	remaining, err := ProjectDNS([]Record{second}, "com.wendy.browser", func(string, Record) bool { return true }, vips, now)
+	remaining, err := projectWendyNetDNS([]Record{second}, "com.wendy.browser", func(string, Record) bool { return true }, vips, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestProjectedInstanceKeepsUTF8AndDNSLabelBounds(t *testing.T) {
 		if !utf8.ValidString(label) || len(label) > 63 || !strings.HasPrefix(label, "Camera") {
 			t.Fatalf("invalid or unreadable bounded label: %q", label)
 		}
-		rrs, err := ProjectDNS([]Record{r}, "com.wendy.browser", func(string, Record) bool { return true }, testVIPs(t), now)
+		rrs, err := projectWendyNetDNS([]Record{r}, "com.wendy.browser", func(string, Record) bool { return true }, testVIPs(t), now)
 		if err != nil {
 			t.Fatal(err)
 		}

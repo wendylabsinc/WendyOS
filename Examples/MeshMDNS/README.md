@@ -1,6 +1,6 @@
 # Discover an HTTP service
 
-Use two connected Linux WendyOS devices with Wendy Net enabled.
+Use two connected Linux WendyOS devices with virtual networking and DNS-SD support. The manifests opt into publishing and browsing `_http._tcp` over Wendy Net and Cloud. For a Wendy Net-only run, set `"expose": ["wendy-net"]` on the publish rule and `"sources": ["wendy-net"]` on the browse rule.
 Run `wendy run --device <publisher-hostname> --detach` from publisher/.
 Run `wendy run --device <client-hostname>` from client/ on the other device.
 Replace the selectors with hostnames or IP addresses from `wendy discover`.

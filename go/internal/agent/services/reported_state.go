@@ -19,7 +19,10 @@ import (
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/meshcatalog"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -55,6 +58,7 @@ type ReportedState struct {
 	retry     time.Duration
 	dial      func(cloudURL, certPEM, keyPEM, chainPEM string) (grpc.ClientConnInterface, io.Closer, error)
 	postbox   *Postbox // nil: no postbox client
+	discovery *meshcatalog.CloudCatalogue
 
 	mu                                  sync.Mutex
 	cloudURL, certPEM, keyPEM, chainPEM string
@@ -92,6 +96,9 @@ func dialDeviceCloud(cloudURL, certPEM, keyPEM, chainPEM string) (grpc.ClientCon
 // AttachPostbox routes nudges to p and reports its outcomes. Call before Run.
 func (r *ReportedState) AttachPostbox(p *Postbox) { r.postbox = p }
 
+// AttachServiceDiscovery shares this reporter's device channel. Call before Run.
+func (r *ReportedState) AttachServiceDiscovery(c *meshcatalog.CloudCatalogue) { r.discovery = c }
+
 // UpdateIdentity swaps the device identity (enrollment or unenrollment while
 // running); an open stream is dropped and reopened under the new identity.
 func (r *ReportedState) UpdateIdentity(cloudURL, certPEM, keyPEM, chainPEM string) {
@@ -104,7 +111,7 @@ func (r *ReportedState) UpdateIdentity(cloudURL, certPEM, keyPEM, chainPEM strin
 	}
 }
 
-// Run reports until ctx is done, reconnecting after any stream failure.
+// Run keeps a device API channel open for each enrolled identity.
 func (r *ReportedState) Run(ctx context.Context) {
 	for {
 		err := r.session(ctx)
@@ -112,7 +119,7 @@ func (r *ReportedState) Run(ctx context.Context) {
 			continue
 		}
 		if err != nil && ctx.Err() == nil {
-			r.logger.Warn("reported state stream ended", zap.Error(err))
+			r.logger.Warn("device API channel unavailable", zap.Error(err))
 		}
 		select {
 		case <-ctx.Done():
@@ -125,8 +132,7 @@ func (r *ReportedState) Run(ctx context.Context) {
 
 var errIdentityChanged = errors.New("device identity changed")
 
-// session runs one stream; it returns nil when there is no identity to report
-// under.
+// session owns the device channel until cancellation or an identity change.
 func (r *ReportedState) session(ctx context.Context) error {
 	r.mu.Lock()
 	cloudURL, certPEM, keyPEM, chainPEM := r.cloudURL, r.certPEM, r.keyPEM, r.chainPEM
@@ -140,6 +146,47 @@ func (r *ReportedState) session(ctx context.Context) error {
 	}
 	defer func() { _ = closer.Close() }()
 
+	sessionCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	identityDone := make(chan struct{})
+	go func() {
+		defer close(identityDone)
+		select {
+		case <-r.identityChanged:
+			cancel()
+		case <-sessionCtx.Done():
+		}
+	}()
+	defer func() { cancel(); <-identityDone }()
+	if r.discovery != nil {
+		if chain, err := certs.ParseCertsFromPEM([]byte(certPEM)); err == nil && len(chain) != 0 {
+			if device, err := meshid.DeviceFromCert(chain[0]); err == nil {
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					r.discovery.Run(sessionCtx, conn, device, r.logger)
+				}()
+				defer func() { cancel(); <-done }()
+			}
+		}
+	}
+	for sessionCtx.Err() == nil {
+		err := r.report(sessionCtx, conn)
+		if err != nil && sessionCtx.Err() == nil {
+			r.logger.Warn("reported state stream ended", zap.Error(err))
+		}
+		select {
+		case <-sessionCtx.Done():
+		case <-time.After(r.retry + rand.N(r.retry)):
+		}
+	}
+	if ctx.Err() == nil {
+		return errIdentityChanged
+	}
+	return nil
+}
+
+func (r *ReportedState) report(ctx context.Context, conn grpc.ClientConnInterface) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream, err := cloudpbv2.NewDeploymentServiceClient(conn).HandleReportedState(ctx)
@@ -192,8 +239,6 @@ func (r *ReportedState) session(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-r.identityChanged:
-			return errIdentityChanged
 		case err := <-recvErr:
 			return err
 		case <-answered:
