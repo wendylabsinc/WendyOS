@@ -2,14 +2,18 @@ package discovery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"slices"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	litepb "github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 )
 
@@ -48,7 +52,26 @@ var resolvePortsFn = ResolveESP32SerialPorts
 // tests can simulate each outcome without real hardware.
 var probeIdentityFn = func(port string) (identity *liteclient.DeviceIdentity, opened bool, err error) {
 	client := liteclient.NewWendyLiteClient()
-	if err := client.ConnectToSerial(port); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), probeWatchdog)
+	defer cancel()
+	conn, err := serialsession.Observe(ctx, port)
+	if err != nil {
+		return nil, false, err
+	}
+	if conn != nil {
+		defer conn.Close()
+		deadline, _ := ctx.Deadline()
+		conn.SetDeadline(deadline)
+		if err := serialsession.Request(ctx, conn, serialsession.Identify); err != nil {
+			return nil, false, err
+		}
+		var id liteclient.DeviceIdentity
+		if err := json.NewDecoder(io.LimitReader(conn, 16<<10)).Decode(&id); err != nil {
+			return nil, false, err
+		}
+		return &id, true, nil
+	}
+	if err := client.ConnectToSerialProbe(ctx, port); err != nil {
 		// ConnectToSerial also performs the WendyCom handshake. A handshake
 		// failure means the port did open and should surface as an unresponsive
 		// (potentially unflashed) ESP32; only a pre-open failure is contention.
@@ -76,6 +99,20 @@ func readSerialIdentity(client serialIdentityReader) (*liteclient.DeviceIdentity
 		identity.TenantID = status.GetTenantId()
 	}
 	return identity, nil
+}
+
+// VerifySelectedSerialIdentity checks a physical fallback against a picker
+// row that was joined to a signed mesh identity. Missing enrollment status
+// cannot establish that the board belongs to the selected tenant.
+func VerifySelectedSerialIdentity(client serialIdentityReader, hardware, enrolled, tenant string) error {
+	id, err := readSerialIdentity(client)
+	if err != nil {
+		return fmt.Errorf("reading the selected USB board identity: %w", err)
+	}
+	if id == nil || hardware == "" || enrolled == "" || tenant == "" || id.ID != hardware || id.EnrolledDeviceID != enrolled || id.TenantID != tenant {
+		return errors.New("the USB board identity does not match the selected mesh device; rediscover the board")
+	}
+	return nil
 }
 
 // probeWatchdog bounds how long the scan loop waits on a single port's
@@ -159,6 +196,15 @@ func probeWithWatchdog(port string) (identity *liteclient.DeviceIdentity, opened
 	}
 }
 
+type serialAttachment struct {
+	SerialPortInfo
+	changed func() bool
+}
+
+func (a *serialAttachment) boardChanged() bool {
+	return a.changed != nil && a.changed()
+}
+
 // ListenerID identifies a registered listener and is used to remove it.
 type ListenerID uint64
 
@@ -166,15 +212,17 @@ type ListenerID uint64
 // reachable Wendy Lite devices. Each port is probed concurrently; all
 // registered listeners are invoked (serially) whenever the list changes.
 type SerialDiscovery struct {
-	mu             sync.Mutex
-	notifyMu       sync.Mutex
-	running        bool
-	repeatInterval time.Duration
-	probing        map[string]bool
-	probeSem       chan struct{} // limits concurrent probes
-	devices        []SerialDevice
-	listeners      map[ListenerID]func([]SerialDevice)
-	nextID         ListenerID
+	mu                sync.Mutex
+	notifyMu          sync.Mutex
+	running           bool
+	repeatInterval    time.Duration
+	attachments       map[string]*serialAttachment
+	lastIdentityProbe map[string]time.Time
+	probing           map[string]*serialAttachment
+	probeSem          chan struct{} // limits concurrent probes
+	devices           []SerialDevice
+	listeners         map[ListenerID]func([]SerialDevice)
+	nextID            ListenerID
 	// contended tracks ESP32 ports whose most recent open attempt failed
 	// because something else currently holds them (see ContendedPorts).
 	// Kept separate from devices: a port already listed there keeps its entry
@@ -196,24 +244,18 @@ type SerialDiscovery struct {
 	scanFinished int
 }
 
-var (
-	serialDiscoveryInstance     *SerialDiscovery
-	serialDiscoveryInstanceOnce sync.Once
-)
-
-// GetSerialDiscovery returns the singleton SerialDiscovery.
-func GetSerialDiscovery() *SerialDiscovery {
-	serialDiscoveryInstanceOnce.Do(func() {
-		serialDiscoveryInstance = &SerialDiscovery{
-			probing:         make(map[string]bool),
-			probeSem:        make(chan struct{}, 4),
-			listeners:       make(map[ListenerID]func([]SerialDevice)),
-			contended:       make(map[string]bool),
-			watchdogStrikes: make(map[string]int),
-			wedgedUntil:     make(map[string]time.Time),
-		}
-	})
-	return serialDiscoveryInstance
+// NewSerialDiscovery creates an independent scanner for one discovery session.
+func NewSerialDiscovery() *SerialDiscovery {
+	return &SerialDiscovery{
+		attachments:       make(map[string]*serialAttachment),
+		lastIdentityProbe: make(map[string]time.Time),
+		probing:           make(map[string]*serialAttachment),
+		probeSem:          make(chan struct{}, 4),
+		listeners:         make(map[ListenerID]func([]SerialDevice)),
+		contended:         make(map[string]bool),
+		watchdogStrikes:   make(map[string]int),
+		wedgedUntil:       make(map[string]time.Time),
+	}
 }
 
 // AddListener registers a function to be called whenever the device list
@@ -243,6 +285,25 @@ func (d *SerialDiscovery) RemoveListener(id ListenerID) {
 // again while a scan loop is active updates the interval immediately; the
 // change takes effect after the current iteration completes.
 func (d *SerialDiscovery) StartScan(repeatInterval time.Duration) {
+	d.startScan(repeatInterval, "")
+}
+
+// FindSerialDevice probes only the requested native USB port, using the same
+// attachment and contention checks as the device picker.
+func FindSerialDevice(ctx context.Context, port string) (SerialDevice, bool) {
+	if port == "" {
+		return SerialDevice{}, false
+	}
+	d := NewSerialDiscovery()
+	d.startScan(0, port)
+	devices := d.WaitForIdle(ctx)
+	if len(devices) == 0 {
+		return SerialDevice{}, false
+	}
+	return devices[0], true
+}
+
+func (d *SerialDiscovery) startScan(repeatInterval time.Duration, onlyPort string) {
 	d.mu.Lock()
 	d.repeatInterval = repeatInterval
 	// Bumped synchronously, before this call returns, so a caller that calls
@@ -263,6 +324,7 @@ func (d *SerialDiscovery) StartScan(repeatInterval time.Duration) {
 		for {
 			d.mu.Lock()
 			gen := d.scanStarted
+			previous := d.attachments
 			d.mu.Unlock()
 			// finishGen marks this pass done unless spawned probes below take
 			// over that job (passing the remaining count they must reach zero
@@ -277,35 +339,44 @@ func (d *SerialDiscovery) StartScan(repeatInterval time.Duration) {
 			}
 
 			ports, err := resolvePortsFn()
+			if onlyPort != "" {
+				i := slices.IndexFunc(ports, func(info SerialPortInfo) bool { return info.Port == onlyPort })
+				if i < 0 {
+					ports = nil
+				} else {
+					ports = ports[i : i+1]
+				}
+			}
 			if err == nil {
-				portSet := make(map[string]bool, len(ports))
-				for _, p := range ports {
-					portSet[p.Port] = true
-				}
-
-				// Remove devices whose ports are no longer present.
-				d.mu.Lock()
-				kept := make([]SerialDevice, 0, len(d.devices))
-				var removed int
-				for _, dev := range d.devices {
-					if portSet[dev.Port] {
-						kept = append(kept, dev)
+				present := make(map[string]*serialAttachment, len(ports))
+				for i := range ports {
+					p := &ports[i]
+					if old := previous[p.Port]; old != nil && p.SameAttachment(old.SerialPortInfo) && !old.boardChanged() {
+						present[p.Port] = old
 					} else {
-						removed++
+						changed, _ := serialsession.WatchBoardChange(p.Port)
+						present[p.Port] = &serialAttachment{SerialPortInfo: *p, changed: changed}
 					}
 				}
-				d.devices = kept
-				for port := range d.contended {
-					if !portSet[port] {
+				d.mu.Lock()
+				for port, old := range previous {
+					if present[port] != old {
+						delete(d.probing, port)
+						delete(d.lastIdentityProbe, port)
 						delete(d.contended, port)
-					}
-				}
-				for port := range d.watchdogStrikes {
-					if !portSet[port] {
 						delete(d.watchdogStrikes, port)
 						delete(d.wedgedUntil, port)
 					}
 				}
+				kept := make([]SerialDevice, 0, len(d.devices))
+				for _, dev := range d.devices {
+					if present[dev.Port] != nil && present[dev.Port] == d.attachments[dev.Port] {
+						kept = append(kept, dev)
+					}
+				}
+				removed := len(d.devices) - len(kept)
+				d.devices = kept
+				d.attachments = present
 				d.mu.Unlock()
 
 				if removed > 0 {
@@ -321,24 +392,33 @@ func (d *SerialDiscovery) StartScan(repeatInterval time.Duration) {
 				responsive := make(map[string]bool, len(d.devices))
 				for _, dev := range d.devices {
 					if dev.Responsive {
-						responsive[dev.Port] = true
+						// Enrollment and owner admission can complete without USB
+						// re-enumeration. Retry when metadata or its watcher is missing.
+						refreshAfter := time.Minute
+						if dev.EnrolledDeviceID != "" && dev.TenantID != "" && present[dev.Port].changed != nil {
+							// A different user or an external flasher can update a
+							// board without touching this account's generation file.
+							refreshAfter = 5 * time.Minute
+						}
+						responsive[dev.Port] = time.Since(d.lastIdentityProbe[dev.Port]) < refreshAfter
 					}
 				}
 				d.mu.Unlock()
 
-				var toProbe []string
+				var toProbe []*serialAttachment
 				for _, p := range ports {
 					d.mu.Lock()
 					wedged := time.Now().Before(d.wedgedUntil[p.Port])
-					skip := responsive[p.Port] || d.probing[p.Port] || wedged
+					skip := responsive[p.Port] || d.probing[p.Port] != nil || wedged
 					if !skip {
-						d.probing[p.Port] = true
+						d.probing[p.Port] = present[p.Port]
+						d.lastIdentityProbe[p.Port] = time.Now()
 					}
 					d.mu.Unlock()
 					if skip {
 						continue
 					}
-					toProbe = append(toProbe, p.Port)
+					toProbe = append(toProbe, present[p.Port])
 				}
 
 				if len(toProbe) == 0 {
@@ -351,13 +431,16 @@ func (d *SerialDiscovery) StartScan(repeatInterval time.Duration) {
 				// pass as done before every probe it started has landed.
 				remaining := len(toProbe)
 
-				for _, port := range toProbe {
-					go func(port string) {
+				for _, attachment := range toProbe {
+					go func() {
+						port := attachment.Port
 						d.probeSem <- struct{}{}
 						defer func() {
 							<-d.probeSem
 							d.mu.Lock()
-							delete(d.probing, port)
+							if d.probing[port] == attachment {
+								delete(d.probing, port)
+							}
 							remaining--
 							if remaining == 0 && d.scanFinished < gen {
 								d.scanFinished = gen
@@ -368,6 +451,10 @@ func (d *SerialDiscovery) StartScan(repeatInterval time.Duration) {
 						identity, opened, err := probeWithWatchdog(port)
 
 						d.mu.Lock()
+						if d.attachments[port] != attachment || attachment.boardChanged() {
+							d.mu.Unlock()
+							return
+						}
 						if errors.Is(err, errProbeWatchdogTimeout) {
 							d.watchdogStrikes[port]++
 							if d.watchdogStrikes[port] >= maxWatchdogStrikes {
@@ -377,7 +464,6 @@ func (d *SerialDiscovery) StartScan(repeatInterval time.Duration) {
 							delete(d.watchdogStrikes, port)
 							delete(d.wedgedUntil, port)
 						}
-						d.mu.Unlock()
 
 						if !opened {
 							// Something else currently holds the port (a
@@ -389,7 +475,6 @@ func (d *SerialDiscovery) StartScan(repeatInterval time.Duration) {
 							// with no entry is listed as Busy: the board is
 							// plugged in, and dropping it reads as "not
 							// connected" whenever any other device is found.
-							d.mu.Lock()
 							d.contended[port] = true
 							changed := !d.hasDeviceLocked(port) &&
 								d.upsertDeviceLocked(SerialDevice{Port: port, Busy: true})
@@ -400,9 +485,7 @@ func (d *SerialDiscovery) StartScan(repeatInterval time.Duration) {
 							return
 						}
 
-						d.mu.Lock()
 						delete(d.contended, port)
-						d.mu.Unlock()
 
 						var dev SerialDevice
 						if err != nil || identity == nil {
@@ -419,19 +502,22 @@ func (d *SerialDiscovery) StartScan(repeatInterval time.Duration) {
 							}
 						}
 
-						d.mu.Lock()
 						changed := d.upsertDeviceLocked(dev)
 						d.mu.Unlock()
 						if changed {
 							d.notify()
 						}
-					}(port)
+					}()
 				}
 			} else {
 				finishGen()
 			}
 
 			d.mu.Lock()
+			if gen != d.scanStarted {
+				d.mu.Unlock()
+				continue
+			}
 			next := d.repeatInterval
 			if next <= 0 {
 				d.running = false
@@ -443,7 +529,7 @@ func (d *SerialDiscovery) StartScan(repeatInterval time.Duration) {
 			time.Sleep(next)
 
 			d.mu.Lock()
-			if d.repeatInterval == 0 {
+			if d.repeatInterval == 0 && gen == d.scanStarted {
 				d.running = false
 				d.mu.Unlock()
 				return
@@ -461,6 +547,8 @@ func (d *SerialDiscovery) StopScan() {
 
 // notify snapshots the device list and calls all registered listeners serially.
 func (d *SerialDiscovery) notify() {
+	d.notifyMu.Lock()
+	defer d.notifyMu.Unlock()
 	d.mu.Lock()
 	snap := d.snapshotLocked()
 	cbs := make([]func([]SerialDevice), 0, len(d.listeners))
@@ -469,11 +557,9 @@ func (d *SerialDiscovery) notify() {
 	}
 	d.mu.Unlock()
 
-	d.notifyMu.Lock()
 	for _, cb := range cbs {
 		callListener(cb, snap)
 	}
-	d.notifyMu.Unlock()
 }
 
 func callListener(cb func([]SerialDevice), snap []SerialDevice) {
@@ -531,7 +617,7 @@ func (d *SerialDiscovery) WaitForIdle(ctx context.Context) []SerialDevice {
 
 	for {
 		d.mu.Lock()
-		finished := d.scanFinished >= target
+		finished := d.scanFinished >= target && len(d.probing) == 0
 		snap := d.snapshotLocked()
 		d.mu.Unlock()
 		if finished {

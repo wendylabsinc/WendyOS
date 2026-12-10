@@ -53,7 +53,15 @@ func newLegacyDeviceLocalMeshCmd() *cobra.Command {
 func newDeviceLocalMeshCmd() *cobra.Command {
 	root := &cobra.Command{Use: "wendy-net", Aliases: []string{"local-mesh", "nan-mesh"}, Short: "Manage Wendy Net connections and Internet sharing",
 		Long: "Use connect and disconnect to join or leave Wendy Net from this computer. Use configure and status with --device to manage a device discovered by wendy discover. Omitted device settings are preserved; reading status does not enable mesh participation."}
-	configure := &cobra.Command{Use: "configure", Short: "Update selected Wendy Net settings", Args: cobra.NoArgs}
+	configure := &cobra.Command{
+		Use:   "configure",
+		Short: "Update selected Wendy Net settings",
+		Long: "Set link limits per carrier. Outgoing counts connections this device starts. " +
+			"The maximum counts incoming and outgoing connections together.\n\n" +
+			"Omitted options keep their saved values. Run wendy net status to see the current settings.",
+		Example: "  wendy net configure --device my-device --wifi-outgoing-links=2 --wifi-max-links=3",
+		Args:    cobra.NoArgs,
+	}
 	configure.Flags().Bool("participate", false, "Join and relay Wendy Net (false leaves the mesh; saved connection settings are retained)")
 	configure.Flags().Bool("roam", false, "Use Wendy Net Internet when an independent uplink is unavailable")
 	configure.Flags().Bool("share-uplink", false, "Share this device's own Internet connection with Wendy Net")
@@ -67,18 +75,23 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 	configure.Flags().String("ble-mode", "", "BLE radio profile: off, normal, coded-s2 or coded-s8 (Lite profile changes restart the device)")
 	configure.Flags().Bool("ethernet", false, "Discover local net peers over Ethernet")
 	configure.Flags().Bool("infrastructure-wifi", false, "Discover local net peers over infrastructure Wi-Fi")
-	configure.Flags().Uint32("max-links", 0, "Lite: limit simultaneous mesh connections")
-	configure.Flags().Uint32("ble-links", 0, "Lite: limit simultaneous Bluetooth mesh connections")
-	configure.Flags().Uint32("wifi-links", 0, "Lite: limit simultaneous infrastructure Wi-Fi mesh connections")
-	configure.Flags().Bool("espnow", false, "Lite: enable the ESP-NOW carrier")
+	configure.Flags().Bool("lite-usb", false, "WendyOS: discover attached Wendy Lite relays over USB (enabled on fresh installations)")
+	configure.Flags().Bool("espnow", false, "Lite: connect over ESP-NOW. Supported multi-carrier boards enable it by default. The constrained C6 starts with Wi-Fi.")
 	configure.Flags().Uint32("espnow-channel", 0, "Lite: ESP-NOW 2.4 GHz channel")
-	configure.Flags().Uint32("espnow-links", 0, "Lite: limit outgoing ESP-NOW mesh connections")
 	configure.Flags().String("espnow-rate", "", "Lite: preferred ESP-NOW unicast rate in Mbit/s (default, 1, 2, 6, 12, 24)")
-	configure.Flags().Uint32("nan-links", 0, "Lite: limit simultaneous Wi-Fi Aware mesh connections")
+	for _, carrier := range meshLimitCarriers {
+		configure.Flags().Uint32(carrier.flag+"-outgoing-links", 0, carrier.platform+"Limit how many "+carrier.label+" mesh connections this device starts")
+		configure.Flags().Uint32(carrier.flag+"-max-links", 0, carrier.platform+"Limit the total number of "+carrier.label+" mesh connections in both directions")
+	}
+	for _, flag := range legacyLiteLimitFlags {
+		configure.Flags().Uint32(flag.name, 0, flag.help)
+		_ = configure.Flags().MarkDeprecated(flag.name, flag.help)
+	}
 	configure.RunE = func(cmd *cobra.Command, _ []string) error {
+		limitsChanged := hasMeshLimitFlags(cmd)
 		nanScheduleChanged := nanBandChanged(cmd, nanLowBandFlag) || nanBandChanged(cmd, nanHighBandFlag)
-		changed := nanScheduleChanged
-		for _, name := range append([]string{"participate", "roam", "share-uplink", "nan", "ble", "ble-mode", "ethernet", "infrastructure-wifi"}, liteNetOnlyFlags...) {
+		changed := limitsChanged || nanScheduleChanged
+		for _, name := range append([]string{"participate", "roam", "share-uplink", "nan", "ble", "ble-mode", "ethernet", "infrastructure-wifi", "lite-usb"}, liteNetOnlyFlags...) {
 			changed = changed || cmd.Flags().Changed(name)
 		}
 		interactive := !changed && !jsonOutput && isInteractiveTerminal()
@@ -116,12 +129,18 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 			return fmt.Errorf("Wendy Net settings require a WendyOS agent")
 		}
 		client := pb.NewWendyLocalMeshAdminServiceClient(target.Agent.Conn)
-		if nanScheduleChanged {
+		if nanScheduleChanged || limitsChanged || cmd.Flags().Changed("lite-usb") {
 			current, err := client.GetLocalMeshStatus(cmd.Context(), &pb.GetLocalMeshStatusRequest{})
 			if err != nil {
 				return err
 			}
-			if current.GetConfigured().GetNanLowBand() == nil || current.GetConfigured().GetNanHighBand() == nil {
+			if cmd.Flags().Changed("lite-usb") && (current.GetConfigured() == nil || current.GetConfigured().LiteUsb == nil) {
+				return fmt.Errorf("this agent does not support the Lite USB setting")
+			}
+			if limitsChanged && current.GetConfigured().GetLimits() == nil {
+				return fmt.Errorf("this agent does not support per-carrier link limits")
+			}
+			if nanScheduleChanged && (current.GetConfigured().GetNanLowBand() == nil || current.GetConfigured().GetNanHighBand() == nil) {
 				return fmt.Errorf("this WendyOS agent does not support Wi-Fi Aware data band settings")
 			}
 		}
@@ -380,7 +399,7 @@ func localMeshRequest(cmd *cobra.Command) (*pb.ConfigureLocalMeshRequest, error)
 	for _, field := range []struct {
 		name string
 		dest **bool
-	}{{"participate", &req.Participate}, {"roam", &req.Roam}, {"share-uplink", &req.ShareUplink}, {"nan", &req.Nan}, {"ble", &req.Ble}, {"ethernet", &req.Ethernet}, {"infrastructure-wifi", &req.InfrastructureWifi}} {
+	}{{"participate", &req.Participate}, {"roam", &req.Roam}, {"share-uplink", &req.ShareUplink}, {"nan", &req.Nan}, {"ble", &req.Ble}, {"ethernet", &req.Ethernet}, {"infrastructure-wifi", &req.InfrastructureWifi}, {"lite-usb", &req.LiteUsb}} {
 		if cmd.Flags().Changed(field.name) {
 			value, err := cmd.Flags().GetBool(field.name)
 			if err != nil {
@@ -389,9 +408,21 @@ func localMeshRequest(cmd *cobra.Command) (*pb.ConfigureLocalMeshRequest, error)
 			*field.dest = &value
 		}
 	}
+	limits := &pb.LocalMeshCarrierLimits{}
+	for _, field := range []struct {
+		name string
+		dest **pb.LocalMeshLinkLimits
+	}{
+		{"wifi", &limits.Wifi}, {"ethernet", &limits.Ethernet}, {"ble", &limits.Ble}, {"nan", &limits.Nan}, {"tcp", &limits.Tcp},
+	} {
+		if out, total := meshLimitFlags(cmd, field.name); out != nil || total != nil {
+			*field.dest = &pb.LocalMeshLinkLimits{Outgoing: out, Max: total}
+			req.Limits = limits
+		}
+	}
 	req.NanLowBand = nanBandRequest(cmd, nanLowBandFlag)
 	req.NanHighBand = nanBandRequest(cmd, nanHighBandFlag)
-	if req.Participate == nil && req.Roam == nil && req.ShareUplink == nil && req.Nan == nil && req.Ble == nil && req.Ethernet == nil && req.InfrastructureWifi == nil && req.NanLowBand == nil && req.NanHighBand == nil {
+	if req.LiteUsb == nil && req.Limits == nil && req.Participate == nil && req.Roam == nil && req.ShareUplink == nil && req.Nan == nil && req.Ble == nil && req.Ethernet == nil && req.InfrastructureWifi == nil && req.NanLowBand == nil && req.NanHighBand == nil {
 		return nil, errNoLocalMeshSettings
 	}
 	return req, nil
@@ -440,6 +471,9 @@ func printLocalMeshStatus(cmd *cobra.Command, status *pb.LocalMeshStatus) error 
 		return err
 	}
 	configured := status.GetConfigured()
+	if configured != nil && configured.LiteUsb != nil {
+		cmd.Printf("Lite USB: %t\n", configured.GetLiteUsb())
+	}
 	var bands string
 	for _, band := range []struct {
 		label string
@@ -452,5 +486,47 @@ func printLocalMeshStatus(cmd *cobra.Command, status *pb.LocalMeshStatus) error 
 	cmd.Printf("Participate: %t\nRoam: %t\nShare uplink: %t\nNAN: %t\n%sBLE: %t\nEthernet: %t\nInfrastructure Wi-Fi: %t\nTCP listen: %s\nConfigured TCP peers: %d\nAuthenticated peers: %d\nGateway principal: %s\nState: %s\n%s\n",
 		configured.GetParticipate(), configured.GetRoam(), configured.GetShareUplink(), configured.GetNan(), bands, configured.GetBle(), configured.GetEthernet(), configured.GetInfrastructureWifi(), configured.GetTcpListen(), configured.GetConfiguredTcpPeers(),
 		status.GetAuthenticatedPeers(), status.GetGatewayPrincipal(), localNetStateLabel(status.GetState()), status.GetDetail())
+	limits := configured.GetLimits()
+	printMeshLimit(cmd, "Wi-Fi", limits.GetWifi())
+	printMeshLimit(cmd, "Ethernet", limits.GetEthernet())
+	printMeshLimit(cmd, "BLE", limits.GetBle())
+	printMeshLimit(cmd, "NAN", limits.GetNan())
+	printMeshLimit(cmd, "TCP", limits.GetTcp())
+	printMeshLimit(cmd, "ESP-NOW", limits.GetEspnow())
 	return nil
+}
+
+var meshLimitCarriers = []struct{ flag, label, platform string }{
+	{"wifi", "Wi-Fi", ""}, {"ble", "BLE", ""},
+	{"ethernet", "Ethernet", ""}, {"nan", "Wi-Fi Aware", ""},
+	{"tcp", "configured TCP", "WendyOS: "}, {"espnow", "ESP-NOW", "Lite: "},
+}
+
+func meshLimitFlags(cmd *cobra.Command, carrier string) (outgoing, total *uint32) {
+	read := func(flag string) *uint32 {
+		if !cmd.Flags().Changed(flag) {
+			return nil
+		}
+		value, _ := cmd.Flags().GetUint32(flag)
+		return &value
+	}
+	return read(carrier + "-outgoing-links"), read(carrier + "-max-links")
+}
+
+func hasMeshLimitFlags(cmd *cobra.Command) bool {
+	for _, carrier := range meshLimitCarriers {
+		if out, total := meshLimitFlags(cmd, carrier.flag); out != nil || total != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func printMeshLimit(cmd *cobra.Command, name string, limits interface {
+	GetOutgoing() uint32
+	GetMax() uint32
+}) {
+	if limits.GetMax() != 0 {
+		cmd.Printf("%s mesh links: %d outgoing / %d max\n", name, limits.GetOutgoing(), limits.GetMax())
+	}
 }

@@ -37,6 +37,7 @@ const (
 // infrastructure Wi-Fi. Advertisements are only hints: the QUIC TLS handshake
 // authenticates the full enrolled tenant/device principal before Node admits a link.
 type LANConfig struct {
+	Limits             CarrierLimits
 	Credentials        *Credentials
 	Node               *Node
 	Ethernet           bool
@@ -47,7 +48,6 @@ type LANConfig struct {
 	// The optional callback must return promptly.
 	Status func(CarrierStatus)
 	// TransportStatus reports Ethernet and infrastructure Wi-Fi independently.
-	// Both transports still share the LAN connection budget.
 	TransportStatus func(string, CarrierStatus)
 	// OperatorCandidates supplies untrusted agent-discovery hints to a desktop
 	// operator. Each hint still requires the native QUIC protocol and an exact
@@ -130,8 +130,14 @@ func runLANWithScan(ctx context.Context, cfg LANConfig, scan func() (lanScan, er
 	if cfg.Selection == nil {
 		cfg.Selection = NewPeerSelection(cfg.Node.Snapshot)
 	}
-	claims := &lanClaims{policy: NewConnectionPolicy(cfg.Credentials.Device, true, ConnectionLimits{LANMaxOutgoing, LANMaxOutgoingAttempts, LANMaxConnections})}
-	claims.policy.SetSnapshot(cfg.Node.Snapshot)
+	claims := make(map[string]*lanClaims)
+	for _, carrier := range []string{CarrierEthernet, CarrierInfrastructureWiFi} {
+		policy := NewConnectionPolicy(cfg.Credentials.Device, true, cfg.Limits.Effective(carrier))
+		policy.SetSnapshot(cfg.Node.Snapshot)
+		claims[carrier] = &lanClaims{policy: policy}
+	}
+	// The USB gadget link is part of the Ethernet carrier and shares its limits.
+	claims["usb"] = claims[CarrierEthernet]
 	health := &lanCarrierHealth{report: cfg.Status, reportTransport: cfg.TransportStatus}
 	if cfg.Ethernet {
 		health.transports = append(health.transports, CarrierEthernet)
@@ -191,7 +197,7 @@ func runLANWithScan(ctx context.Context, cfg LANConfig, scan func() (lanScan, er
 			go func() {
 				defer close(done)
 				// A failed bind or mDNS join can recover on the next scan.
-				err := runLANInterface(workerCtx, workerConfig, iface, claims)
+				err := runLANInterface(workerCtx, workerConfig, iface, claims[iface.transport])
 				if workerCtx.Err() == nil {
 					if err == nil {
 						err = errors.New("LAN interface worker exited unexpectedly")
@@ -277,7 +283,7 @@ func listenLANQUIC(ctx context.Context, selected lanInterface, address string) (
 	return (&net.ListenConfig{Control: bindToInterface(selected.iface.Name)}).ListenPacket(ctx, "udp4", address)
 }
 
-// Reserve the shared LAN budget before TLS allocates a connection. The peer
+// Reserve the interface carrier’s budget before TLS allocates a connection. The peer
 // stays unknown until verified TLS, so a spoofed hint cannot suppress its dials.
 // QUIC's connection context ends after failed handshakes and peer teardown.
 // Off-link sources must pass lanPeerAddressAllowed after TLS proves an operator.

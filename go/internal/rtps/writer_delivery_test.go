@@ -272,7 +272,7 @@ func TestWriteRejectsPayloadsItCannotFrame(t *testing.T) {
 		t.Error("accepted a payload without an encapsulation header")
 	}
 	if err := w.Write(make([]byte, maxWriterPayload+1)); err == nil {
-		t.Error("accepted a payload that does not fit one datagram")
+		t.Error("accepted a payload larger than a writer sends")
 	}
 	if got := readSubmessages(t, user); len(got) != 0 {
 		t.Fatalf("%d submessages sent for rejected payloads", len(got))

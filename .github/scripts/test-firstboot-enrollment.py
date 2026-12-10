@@ -20,7 +20,7 @@ def main():
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     source = ROOT / "go/internal/agent/services/provisioning_acme_file.go"
-    needle = "waitForFirstBootACME(ctx, bake.DirectoryURL, svc.logger)"
+    needle = "waitForFirstBootACME(waitCtx, bake.DirectoryURL, svc.logger)"
     original = source.read_text()
     if original.count(needle) != 1:
         raise SystemExit("production first-boot wait changed; review control")
@@ -28,7 +28,7 @@ def main():
     results = {}
     with tempfile.TemporaryDirectory(prefix="wendy-firstboot-control-") as tmp:
         mutation = Path(tmp) / source.name
-        mutation.write_text(original.replace(needle, "func() error { return nil }()"))
+        mutation.write_text(original.replace(needle, "func(context.Context) error { return nil }(waitCtx)"))
         overlay = Path(tmp) / "overlay.json"
         overlay.write_text(json.dumps({"Replace": {str(source): str(mutation)}}))
         for name, argv in (("normal", command), ("no-wait-control", command[:2] + ["-overlay", str(overlay)] + command[2:])):
@@ -39,7 +39,7 @@ def main():
             if name == "normal":
                 valid = code == 0 and "--- PASS: " + TEST in text and "--- SKIP:" not in text
             else:
-                valid = code != 0 and "--- FAIL: " + TEST in text and "offline boot created acme-first-boot-attempt.json" in text
+                valid = code != 0 and "--- FAIL: " + TEST in text and "offline boot created device-key.pem" in text
             results[name] = {"exit_code": code, "expected_result_observed": valid, "log": str(log)}
             (out / "evidence.json").write_text(json.dumps({"audit_entry":"2805", "scope":"real loopback ACME and gRPC; no NetworkManager or physical boot", "results":results}, indent=2) + "\n")
             if not valid:

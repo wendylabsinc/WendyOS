@@ -29,13 +29,13 @@ not a process-wide collection of unrelated operator identities.
 
 ## Carriers and reconnect
 
-The CLI discovers nearby routers over LAN and Bluetooth automatically and
+The CLI discovers nearby routers over LAN, Bluetooth and native Lite USB automatically and
 authenticates them with the primary operator certificate, organization chain
 and profile pins. It does not accept a manually selected first-hop router,
 address, transport or Bluetooth PSM. Legacy pinned recipes migrate to automatic
 discovery while preserving the saved intent to stay connected.
 
-The same shared node can own additional authenticated carriers. The bounded
+The broker enumerates native ESP32 serial ports every five seconds and waits at least 30 seconds after a failed USB attachment. An unenrolled board, or one whose firmware lacks USB mesh, is left alone until it is reattached, flashed or enrolled, or `wendy net connect` runs again. USB discovery reads identity from the live owner. Physical WendyCom invocations queue per board and share category zero with active mesh traffic. The installer holds an exclusive reservation through reset and provisioning. Disconnect releases the carrier’s serial ports. The radio and LAN
 scheduler holds at most 256 candidates, eight connections, two BLE connections
 and two concurrent setup attempts. macOS and Linux support outgoing BLE. A nearby
 router may be WendyOS or a PSRAM Lite router with operator-router support.

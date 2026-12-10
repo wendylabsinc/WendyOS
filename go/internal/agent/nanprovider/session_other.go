@@ -19,6 +19,7 @@ type LinkNode interface {
 const NANLinkCost uint16 = 512
 
 type Provider struct {
+	Limits      localmesh.CarrierLimits
 	Credentials *localmesh.Credentials
 	Node        LinkNode
 	Selection   *localmesh.PeerSelection

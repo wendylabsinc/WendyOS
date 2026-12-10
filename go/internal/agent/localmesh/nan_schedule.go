@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -57,6 +58,9 @@ func (s NANSchedule) Validate() error {
 // NANSchedulePath keeps the separate settings readable across agent upgrades
 // and downgrades. Older agents can still read the strict carrier document.
 func NANSchedulePath(carrierConfigPath string) string {
+	if filepath.Base(carrierConfigPath) == CarrierConfigName {
+		carrierConfigPath = filepath.Join(filepath.Dir(carrierConfigPath), "local-mesh.json")
+	}
 	return carrierConfigPath + ".nan-schedule"
 }
 

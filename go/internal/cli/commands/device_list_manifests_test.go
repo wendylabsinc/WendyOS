@@ -193,6 +193,8 @@ func TestInstallListsBoardsAfterOneMasterManifestRequest(t *testing.T) {
 func TestInstallPickerOpensAfterOneMasterManifestRequest(t *testing.T) {
 	stubSessionTerminals(t, true, true, nil)
 	analytics.Disable()
+	// The published-firmware entries read the master manifest too.
+	t.Setenv(liteCatalogInstallEnv, "1")
 	server := serveCountedManifests(t, listedManifests())
 	calls := stubInstallPicker(t, func(_ int, rows []tui.PickerItem) (string, error) {
 		server.wantRequests(t, map[string]int{masterManifestPath: 1})
@@ -204,6 +206,7 @@ func TestInstallPickerOpensAfterOneMasterManifestRequest(t *testing.T) {
 			"acme-board":           "(1.0.0)",
 			"dragonwing-iq-9075":   "(1.0.0)",
 			"wlite_target_esp32c6": "",
+			liteBuildValue:         liteBuildPickerItem().Description,
 			linuxDesktopValue:      "Install wendy-agent on an existing Linux machine",
 			headlessMacValue:       "Install wendy-agent on an existing Mac (Apple Silicon)",
 		})

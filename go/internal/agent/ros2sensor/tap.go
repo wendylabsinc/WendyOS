@@ -6,15 +6,26 @@ import (
 	"time"
 )
 
-// TopicPrefix starts the name of every topic this package publishes.
-const TopicPrefix = "/sensorlink/"
+// TopicPrefix starts the name of every topic of a paired SensorLink source,
+// and DeviceTopicPrefix that of every topic of a sensor attached to this
+// device. This package publishes no other topic.
+const (
+	TopicPrefix       = "/sensorlink/"
+	DeviceTopicPrefix = "/wendy_device/"
+)
+
+// TopicsPattern is a regular expression that matches the whole name of
+// every topic this package publishes and of no other.
+const TopicsPattern = "^/(sensorlink|wendy_device)/.*"
 
 // TimingType is the message type of a channel's timing topic.
 const TimingType = timingROSType
 
 // IsBridgeTopic reports whether a ROS 2 topic is one this package publishes: a
 // channel's readings or its timing.
-func IsBridgeTopic(topic string) bool { return strings.HasPrefix(topic, TopicPrefix) }
+func IsBridgeTopic(topic string) bool {
+	return strings.HasPrefix(topic, TopicPrefix) || strings.HasPrefix(topic, DeviceTopicPrefix)
+}
 
 // TimingTopic names the topic that says how the time of each frame published
 // on a channel's topic is known.

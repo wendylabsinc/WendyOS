@@ -290,12 +290,9 @@ func operatorControl(ctx context.Context, selector string) (*grpcclient.AgentCon
 	if err != nil {
 		return nil, err
 	}
-	recipe, err := readOperatorRecipe(operatorRecipePath(directory, operator.Principal()))
+	recipe, err := readEnabledOperatorRecipe(operatorRecipePath(directory, operator.Principal()))
 	if err != nil {
-		if !os.IsNotExist(err) {
-			return nil, err
-		}
-		return PrepareOperatorAutomatic(ctx, certificate)
+		return nil, err
 	}
 	spec, err := operatorSpec(recipe, certificate)
 	if err != nil {

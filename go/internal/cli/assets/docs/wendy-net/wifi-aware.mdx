@@ -102,8 +102,8 @@ meantime.
 - **Cost 512.** A Wi-Fi Aware link is preferred over Bluetooth (4096), and an
   ordinary Wi-Fi network (128) or Ethernet (64) is preferred over it. See
   [path choice](/docs/wendy-net/rerouting#how-a-path-is-chosen).
-- **Four neighbors.** A device keeps up to four Wi-Fi Aware neighbors at once,
-  and starts at most two of those links itself.
+- **Neighbor limit.** By default, a WendyOS device can start two Wi-Fi Aware links
+  and have four in total. You can [change those limits](/docs/guides/wendy-net#peer-connection-limits).
 - **Failure detection.** The radio reports a lost link straight away. Wendy Net
   allows about 14 seconds without a routing Hello before retiring a silent link.
 - **Visible identity.** Like Wendy Net's other announcements, Wi-Fi Aware

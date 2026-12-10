@@ -59,6 +59,11 @@ other than letters and digits become `_`, so a pairing named `porch-board` with 
 `/sensorlink/porch_board/chip_temperature`. The agent logs each topic when it
 starts publishing it; see `wendy device logs --service wendy-agent`.
 
+`/sensorlink/` is for paired sources only. A sensor attached to the device
+itself, such as the temperatures of a TOPDON TC001 Max thermal camera, is
+published on `/wendy_device/<device>/<channel>` under the same entitlement; see
+[Sensors attached to the device](/docs/integrations/ros2#sensors-attached-to-the-device).
+
 Give the app the entitlement in `wendy.json`:
 
 ```json

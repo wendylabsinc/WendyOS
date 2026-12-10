@@ -20,7 +20,7 @@ func TestOperatorStalePassiveRecipeCannotClearDisconnectedIntent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stale := OperatorSpec{Version: 2, Principal: operator.Principal()}
+	stale := OperatorSpec{Version: 2, Enabled: true, Principal: operator.Principal()}
 	spec, err := operatorSpec(stale, certificate)
 	if err != nil {
 		t.Fatal(err)

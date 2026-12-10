@@ -303,13 +303,8 @@ jobs:
               echo "No applicable tests requested, skipping."
               exit 0
             fi
-          else
-            for t in swift-hello swift-start-detach swift-network swift-bluetooth swift-resources python-hello python-network python-gpu python-onnx-gpu python-bluetooth python-audio python-notifications python-no-notifications python-no-network python-no-bluetooth python-no-ptrace python-no-unshare python-no-kexec-module python-network-host-admin python-no-net-admin python-resources python-multiservice python-multiservice-resources python-servicename python-env python-env-flag python-multiservice-env python-device-top otel-localhost-only; do
-              TEST_ARGS+=(-t "$t")
-            done
           fi
-          # No else branch: with no -t the harness runs its own ALL_TESTS, so a
-          # newly added test cannot be registered there and silently never run.
+          # With no -t, the harness runs its registered tests and handles applicability.
 
           builder_slug="$(printf '%s' "$INPUT_HOSTNAME" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_.-]+/-/g; s/^-+//; s/-+$//')"
           BUILDER="wendy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-${builder_slug}"
@@ -448,15 +443,8 @@ jobs:
               echo "No applicable tests requested, skipping."
               exit 0
             fi
-          else
-            for t in python-hello python-network python-gpu python-onnx-gpu python-bluetooth python-audio python-notifications python-no-notifications python-no-network python-no-bluetooth python-no-ptrace python-no-unshare python-no-kexec-module python-network-host-admin python-no-net-admin python-resources python-multiservice python-multiservice-resources python-servicename python-env python-env-flag python-multiservice-env python-device-top otel-localhost-only; do
-              TEST_ARGS+=(-t "$t")
-            done
           fi
-          # No else branch: with no -t the harness runs its own ALL_TESTS and
-          # skips the Swift tests itself when the host has no Swift toolchain.
-          # Keeping a second copy of the list here is how a registered test came
-          # to never run in CI.
+          # With no -t, the harness runs its registered tests and skips Swift when swiftly is absent.
 
           builder_slug="$(printf '%s' "$INPUT_HOSTNAME" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_.-]+/-/g; s/^-+//; s/-+$//')"
           BUILDER="wendy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-${builder_slug}"

@@ -1,9 +1,7 @@
 package providers
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,25 +9,27 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/espidftoolchain"
 )
 
+const simulatorUARTBuildRoot = ".wendy-build/sim-uart"
+
 // A native app reboots the device into the uploaded image. Its WendyCom
 // driver must therefore own UART0 again after installation.
-func configureSimulatorUART(ctx context.Context, projectPath, target, configuredTarget string, toolchain *espidftoolchain.ProjectToolchain) (string, []string, error) {
+func prepareSimulatorUART(projectPath, target, configuredTarget string, regenerate bool) (string, []string, error) {
 	current, err := espidftoolchain.ReadSdkconfig(projectPath, []string{"CONFIG_WENDY_USJ_USE_UART", "CONFIG_IDF_TARGET"})
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", nil, err
 	}
-	if target == configuredTarget && current["CONFIG_WENDY_USJ_USE_UART"] == true {
+	if !regenerate && target == configuredTarget && current["CONFIG_WENDY_USJ_USE_UART"] == true {
 		return projectPath, nil, nil
 	}
 	// Keep the hardware build and sdkconfig available for a subsequent hardware run.
 	// Relative IDF arguments work both on the host and in its container toolchain.
-	const root = ".wendy-build/sim-uart"
+	const root = simulatorUARTBuildRoot
 	buildRoot := filepath.Join(projectPath, root)
 	if err := os.MkdirAll(buildRoot, 0o755); err != nil {
 		return "", nil, err
 	}
 	var seed []byte
-	if current["CONFIG_IDF_TARGET"] == target {
+	if !regenerate && current["CONFIG_IDF_TARGET"] == target {
 		seed, err = os.ReadFile(filepath.Join(projectPath, "sdkconfig"))
 		if err != nil {
 			return "", nil, err
@@ -41,9 +41,6 @@ func configureSimulatorUART(ctx context.Context, projectPath, target, configured
 		return "", nil, err
 	}
 	args := []string{"-B", root + "/build", "-D", "SDKCONFIG=" + root + "/sdkconfig", "-D", "IDF_TARGET=" + target}
-	if err := toolchain.Run(ctx, projectPath, append(args, "reconfigure")...); err != nil {
-		return "", nil, fmt.Errorf("configure app for simulator UART0: %w", err)
-	}
 	return buildRoot, args, nil
 }
 

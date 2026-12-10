@@ -280,7 +280,7 @@ func (a *sensorROS2DataAdapter) DeployWarnings(_ context.Context, campaign data.
 		// name is absolute.
 		slash := strings.Index(source.ROS2, "/")
 		if slash < 0 || !ros2sensor.IsBridgeTopic(source.ROS2[slash:]) {
-			warnings = append(warnings, fmt.Sprintf("ros2: %s asks for store: %s, but a picture is made only of a sensor topic this agent publishes itself (%s...); its readings are recorded as data and no picture is made", source.ROS2, source.Capture.Store, ros2sensor.TopicPrefix))
+			warnings = append(warnings, fmt.Sprintf("ros2: %s asks for store: %s, but a picture is made only of a sensor topic this agent publishes itself (%s... or %s...); its readings are recorded as data and no picture is made", source.ROS2, source.Capture.Store, ros2sensor.TopicPrefix, ros2sensor.DeviceTopicPrefix))
 			continue
 		}
 		topic := source.ROS2[slash:]

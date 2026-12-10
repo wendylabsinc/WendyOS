@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"image/color"
 	"image/jpeg"
+	"math"
 	"testing"
 	"time"
 
@@ -60,6 +61,25 @@ func TestRenderSensorGridScalesUpByAWholeFactorAndColoursByTemperature(t *testin
 	}
 	if mid := picture.RGBAAt(0, 0); mid == thermalPaletteHotEnd || mid == thermalPaletteColdEnd {
 		t.Fatalf("a cell between the extremes is drawn as an extreme: %v", mid)
+	}
+}
+
+// A pixel with no reading is no temperature: it is drawn grey and does not
+// stretch the range the palette is spread over.
+func TestRenderSensorGridLeavesAPixelWithNoReadingOutOfTheRange(t *testing.T) {
+	grid := &ros2sensor.Grid{Width: 4, Height: 3, PerDegreeCelsius: 50, NoReading: math.MinInt16, HasNoReading: true}
+	values := gridValues(grid, 2, 1, 0, 2)
+	binary.LittleEndian.PutUint16(values[(0*grid.Width+3)*2:], uint16(grid.NoReading)&0xffff)
+	picture, err := renderSensorGrid(grid, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scale := sensorPictureScale(grid)
+	if got := picture.RGBAAt(3*scale, 0); got != (color.RGBA{80, 80, 80, 255}) {
+		t.Fatalf("the pixel with no reading is %v, want grey", got)
+	}
+	if got := picture.RGBAAt(0, 2*scale); got != thermalPaletteColdEnd {
+		t.Fatalf("the coldest reading is %v, want the palette's cold end: the pixel with no reading took it", got)
 	}
 }
 

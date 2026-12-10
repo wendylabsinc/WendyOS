@@ -24,6 +24,8 @@ only use Nearby discovery.
 
 Local discovery combines these mechanisms and merges their results:
 
+- **Wendy Lite USB discovery** lists attached boards with `wendy discover --type usb`. An active USB mesh link supplies the board’s identity. A fresh scan shows a port reserved for flashing as busy. Keep the picker open during enrollment and it checks for the new identity once a minute.
+
 - **Ethernet (USB NCM) discovery** — enumerates host network adapters and
   returns those whose name or interface description contains "wendy"
   (case-insensitive).
@@ -44,12 +46,10 @@ through the mesh.
 
 ## Wendy Net mesh discovery
 
-With a selected organization and a valid saved sign-in certificate,
-`wendy discover` can automatically join that organization's Wendy Net from this
-computer. It does not enroll the computer as a device or start a Cloud login or
-credential renewal. Select an existing organization with `wendy auth use` if
-needed. Mesh devices appear in Nearby; JSON output lists them under `meshDevices`
-and reports discovery state under `meshDiscovery`.
+Run `wendy net connect` to enable mesh discovery for the selected organization.
+Discovery uses your saved sign-in certificate. You can select an existing
+organization with `wendy auth use`. Direct USB discovery works before you connect.
+Mesh devices appear in Nearby. JSON output lists them under `meshDevices` and reports discovery state under `meshDiscovery`.
 
 Highlight a mesh row and press Enter to copy its details. Use its
 `mesh://TENANT_UUID/DEVICE_UUID` selector with device commands:
@@ -66,13 +66,7 @@ organization end to end, independently of intermediate routers. Devices appear
 only while they have a current signed announcement and an authorized route.
 An announcement does not prove that the target's application is ready.
 
-Commands share a private background router. An automatic session can stop after
-five minutes without command activity or transit traffic. To keep your computer
-available as a router between commands, enable it explicitly:
-
-```sh
-wendy net connect
-```
+Commands share the enabled router, which stays available between commands.
 
 Stop this computer's mesh router and its connections with
 `wendy net disconnect`. Discovery and device commands leave it
@@ -82,8 +76,8 @@ end a session. Each installation has an independent, persistent router identity,
 so multiple computers can participate with the same operator account. Routing
 stays inside the private session; it does not install host routes or change DNS.
 
-The CLI discovers nearby routers over LAN and Bluetooth, then follows routes
-across the mesh. When capacity allows, it can keep both connections to a neighbour,
+The CLI discovers nearby routers over LAN, supported Bluetooth adapters, and
+[native Lite USB](/docs/advanced/development/local-mesh-radio#native-lite-usb). It then follows routes across the mesh. When capacity allows, it can keep both connections to a neighbour,
 with the slower connection ready as a backup. See
 [backup connections and recovery](/docs/advanced/development/local-mesh-radio#backup-connections-and-recovery)
 for connection limits and recovery timing.

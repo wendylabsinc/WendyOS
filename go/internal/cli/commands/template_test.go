@@ -818,6 +818,30 @@ func TestRenderTemplateContentExecuteError(t *testing.T) {
 	}
 }
 
+func TestCollectTemplateValues_NonInteractiveMissingVariable(t *testing.T) {
+	origFn := isInteractiveTerminalFn
+	isInteractiveTerminalFn = func() bool { return false }
+	t.Cleanup(func() { isInteractiveTerminalFn = origFn })
+
+	manifest := &templateManifest{Variables: []templateVariable{
+		{Name: "APP_ID", Type: "string"},
+		{Name: "PORT", Type: "integer", Default: float64(8080)},
+		{Name: "GOOGLE_API_KEY", Type: "string", Required: true},
+	}}
+	_, err := collectTemplateValues(manifest, "test-app", nil)
+	if err == nil || !strings.Contains(err.Error(), "--var GOOGLE_API_KEY=VALUE") {
+		t.Fatalf("missing variable should report the override flag, got %v", err)
+	}
+
+	values, err := collectTemplateValues(manifest, "test-app", map[string]string{"GOOGLE_API_KEY": "test-value"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if values["APP_ID"] != "test-app" || values["PORT"] != float64(8080) || values["GOOGLE_API_KEY"] != "test-value" {
+		t.Errorf("unexpected template values: %v", values)
+	}
+}
+
 // TestCollectSchemaAnswers_NonInteractiveDefaults verifies that in non-interactive
 // mode, schema questions are answered using their declared defaults without
 // launching TUI prompts.

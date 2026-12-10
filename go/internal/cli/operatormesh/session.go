@@ -41,10 +41,11 @@ import (
 const JoinSetupTimeout = 60 * time.Second
 
 type Options struct {
-	CarrierSources  []carriers.Source
-	StateDirectory  string
-	Certificate     config.CertificateInfo
-	LiteIssuerChain string
+	USBConnectAttempt func() string
+	CarrierSources    []carriers.Source
+	StateDirectory    string
+	Certificate       config.CertificateInfo
+	LiteIssuerChain   string
 	// ReportCarrierFailure is an optional local diagnostics sink. It receives
 	// no certificate or request payload and must not change attachment policy.
 	ReportCarrierFailure func(transport string, err error)

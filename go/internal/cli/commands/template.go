@@ -525,6 +525,9 @@ func collectTemplateValues(manifest *templateManifest, appID string, varOverride
 			continue
 		}
 		if v.Default == nil {
+			if !isInteractiveTerminal() {
+				return nil, fmt.Errorf("template variable %q has no default; supply it with --var %s=VALUE", v.Name, v.Name)
+			}
 			needsPrompt = true
 			break
 		}

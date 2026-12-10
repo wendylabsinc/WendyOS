@@ -66,7 +66,12 @@ prevent that. Signing, release, and cloud credentials need protected environment
 or cloud-side trust conditions bound to approved refs and workflows. Never accept
 an arbitrary branch's OIDC token merely because its repository name matches.
 
-Persistent runners and caches require separate review. Restrict runner groups to
+Persistent runners and caches require separate review. The self-hosted Macs
+share no build output between runs through artifacts or caches; each job builds
+incrementally in a directory on that Mac's disk, one folder per ref; a run
+deletes only inside its own ref's folder (`.github/scripts/mac-build-dir.sh`).
+This separates refs only for unmodified workflows: a modified workflow on
+another branch runs arbitrary code on the Mac, as it already could. Restrict runner groups to
 approved workflows and refs; do not share a writable cache or machine between
 unreviewed PR code and releases. Workflow `if` conditions alone cannot enforce
 this because a contributor can propose changes to those conditions.
@@ -95,12 +100,17 @@ desktop viewer changes. The `Pre-release
 checks` job requires every suite and the template tests to succeed. A failed,
 cancelled or skipped suite blocks GitHub releases, agent uploads, installer
 uploads and Linux repository publication. This applies to both pre-releases on
-main and manually published stable releases. The stable release's separate
-hardware-integration gate and its explicit override remain in place.
+main and manually published stable releases. One exception: a stable release of
+a commit whose push build on main already passed skips the validation suites and
+reuses that result. The passed run is found through the GitHub API (same
+workflow file, push event, main, success, same head SHA); everything else,
+including the template and device integration tests, still runs. The stable
+release's separate hardware-integration gate and its explicit override remain in
+place. A push build is cancelled at its first failed validation job, because it
+can no longer publish; dispatch with `publish: false` to see every failure.
 
 Each suite can still be dispatched manually. To run the complete build and
 validation without publishing, dispatch **Build products and release** with
-`publish: false`. Daily dependency scans and Swift cache refreshes remain
-scheduled. Nested Go, Swift, security and SBOM suites use per-run concurrency
+`publish: false`. Daily dependency scans remain scheduled. Nested Go, Swift, security and SBOM suites use per-run concurrency
 groups so a manual check or scheduled refresh cannot cancel release validation;
 the parent build controls cancellation of superseded main builds.

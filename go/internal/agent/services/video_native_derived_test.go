@@ -362,8 +362,8 @@ func TestCaptureNatively_TriesSourcesInOrderAndSaysWhyNoneDelivered(t *testing.T
 	for _, source := range nativeCaptureSources {
 		formats = append(formats, source.format)
 	}
-	if want := []string{"SensorLink JPEG", "H.264", "JPEG"}; !reflect.DeepEqual(formats, want) {
-		t.Fatalf("native capture sources = %q, want %q: the source that does not read the node, then the ones that do", formats, want)
+	if want := []string{"SensorLink JPEG", "USB thermal picture", "H.264", "JPEG"}; !reflect.DeepEqual(formats, want) {
+		t.Fatalf("native capture sources = %q, want %q: the sources that do not read the node, then the ones that do", formats, want)
 	}
 	prev := nativeCaptureSources
 	t.Cleanup(func() { nativeCaptureSources = prev })
