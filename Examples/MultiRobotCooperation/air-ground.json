@@ -1,0 +1,11 @@
+{
+  "mission_mode": "air_ground",
+  "listen": "127.0.0.1:8916",
+  "simulator_url": "http://127.0.0.1:8915",
+  "state_dir": "/tmp/wendy-air-ground-cooperation-state",
+  "robots": ["scout", "inspector"],
+  "bounds": {"xmin": -4, "xmax": 4, "ymin": -3, "ymax": 3},
+  "clear": {"x": -2, "y": -1},
+  "standoff": 0.8,
+  "timeout_seconds": 180
+}

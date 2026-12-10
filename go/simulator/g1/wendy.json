@@ -6,6 +6,22 @@
     {
       "type": "network",
       "mode": "host-admin"
+    },
+    {
+      "type": "persist",
+      "name": "g1-background-maps",
+      "path": "/var/lib/g1-mapping"
+    },
+    {
+      "type": "episode-write",
+      "streams": {
+        "mapping": {
+          "mode": "durable",
+          "mediaType": "application/json",
+          "schema": "wendy.background-map.v1",
+          "storage": { "maxBytes": 536870912, "retentionSeconds": 900 }
+        }
+      }
     }
   ],
   "readiness": {

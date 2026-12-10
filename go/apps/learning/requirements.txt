@@ -1,0 +1,4 @@
+numpy==2.5.1
+pillow==13.0.0
+protobuf==7.36.2
+zeroconf==0.154.0

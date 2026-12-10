@@ -18,14 +18,14 @@ func TestSlowVideoSubscriberRecoversAtIDRWithoutDamagingFastSubscriber(t *testin
 	inter := []byte{0, 0, 1, 0x41, 0x80}
 	for i, frame := range [][]byte{keyframe, inter, inter, inter, keyframe, inter} {
 		c.dispatchVideo(VideoFrame{AnnexB: frame, RTPTimestamp: uint32(i)}, false)
-		if got := <-fast.video; !bytes.Equal(got.AnnexB, frame) || got.RTPTimestamp != uint32(i) {
+		if got := <-fast.video; !bytes.Equal(got.AnnexB, frame) || got.RTPTimestamp != uint32(i) || got.SampleID != uint64(i+1) {
 			t.Fatalf("fast subscriber lost picture %d: %+v", i, got)
 		}
 		if (i == 2 || i == 3) && len(slow.video) != 0 {
 			t.Fatal("slow subscriber received a picture after losing its reference")
 		}
 	}
-	if got := <-slow.video; got.RTPTimestamp != 4 || !bytes.Equal(got.AnnexB, keyframe) {
+	if got := <-slow.video; got.RTPTimestamp != 4 || got.SampleID != 5 || !bytes.Equal(got.AnnexB, keyframe) {
 		t.Fatalf("recovery did not preserve complete keyframe and parameter sets: %+v", got)
 	}
 	if got := <-slow.video; got.RTPTimestamp != 5 {

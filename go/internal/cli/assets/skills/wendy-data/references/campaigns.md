@@ -161,9 +161,9 @@ file, verifies checksums, and publishes the completed local directory atomically
 Use a destination that preserves existing local data.
 
 For one-off capture, select returned source IDs explicitly when only a subset
-is wanted. With no source flags, `record` selects every healthy source: the
-table marks them `*`, and in `--json` an unhealthy source's `unusable_reason`
-says why it is left out.
+is wanted. With no source flags, `record` selects the sources marked `*` in
+the table. In `--json`, an unhealthy source's `unusable_reason` explains why
+it is unavailable.
 
 Microphone IDs are stable: `audio:<PipeWire node name>`, or
 `audio:alsa:<card>:<device>` without PipeWire. The old `audio:<number>` form

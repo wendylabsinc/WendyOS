@@ -288,6 +288,13 @@ var connectOperatorMeshSelector = sessionbroker.ConnectOperator
 var describeOperatorMeshTarget = sessionbroker.DescribeOperatorTarget
 
 func connectNamedDeviceSelector(ctx context.Context, device string, suppressUpdate bool) (*SelectedDevice, bool, error) {
+	if endpoint, ok := strings.CutPrefix(device, "sim-uart:"); ok {
+		external, err := providers.SimulatedLiteDevice(endpoint)
+		if err != nil {
+			return nil, true, err
+		}
+		return &SelectedDevice{External: &external, Provider: &providers.MicroWendyProvider{}, Selector: device}, true, nil
+	}
 	if selected, matched, err := connectPrivateDeviceAlias(ctx, device, suppressUpdate); matched {
 		return selected, true, err
 	}

@@ -4,34 +4,92 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"math"
+	"os"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 )
 
 type SiteFusionRequest struct {
-	Explore      bool                `json:"explore,omitempty"`
-	Frame        string              `json:"frame"`
-	Architecture []float64           `json:"architecture"`
-	Furniture    []float64           `json:"furniture"`
-	Visual       *sitenav.VisualHint `json:"visual"`
-	Reference    []sitenav.Surface   `json:"reference"`
+	GatewayConfirms bool `json:"-"`
+	// PreviewOnly keeps an interrupted desktop search matching without issuing commands.
+	PreviewOnly   bool `json:"-"`
+	preparedModel *sitenav.LayeredRoom
+	Alternatives  []SiteFusionRequest   `json:"-"`
+	Explore       bool                  `json:"explore,omitempty"`
+	Frame         string                `json:"frame"`
+	Architecture  []float64             `json:"architecture"`
+	Chairs        []sitenav.ChairVolume `json:"chairs"`
+	Furniture     []float64             `json:"furniture"`
+	Visual        *sitenav.VisualHint   `json:"visual"`
+	Reference     []sitenav.Surface     `json:"reference"`
 }
 type SiteScanPoint struct {
 	X, Y, Z float64
 	Class   int
 }
+
+// ScanAgeMS uses the accepted scan clock. With arrival timing, scan-to-pose
+// skew compares receipt times because the firmware rounds scan capture times.
+type LocalizationSampleTiming struct {
+	PoseArrivalAgeMS *float64 `json:"poseArrivalAgeMS"`
+	PoseCaptureAgeMS *float64 `json:"poseCaptureAgeMS"`
+	ScanAgeMS        *float64 `json:"scanAgeMS"`
+	ScanMinusPoseMS  *float64 `json:"scanMinusLatestPoseMS"`
+	ArrivalTiming    bool     `json:"arrivalTiming"`
+}
+
+func localizationSampleTiming(p sitenav.Pose, scan time.Time, arrival bool, now time.Time) LocalizationSampleTiming {
+	pose := p.Captured
+	if arrival {
+		pose = p.Received
+	}
+	var skew *float64
+	if !scan.IsZero() {
+		skew = observationAgeMS(pose, scan)
+	}
+	return LocalizationSampleTiming{
+		PoseArrivalAgeMS: observationAgeMS(p.Received, now),
+		PoseCaptureAgeMS: observationAgeMS(p.Captured, now),
+		ScanAgeMS:        observationAgeMS(scan, now),
+		ScanMinusPoseMS:  skew,
+		ArrivalTiming:    arrival,
+	}
+}
+
+type LocalizationMatchTiming struct {
+	Before         LocalizationSampleTiming  `json:"before"`
+	After          *LocalizationSampleTiming `json:"after,omitempty"`
+	RegistrationMS *float64                  `json:"registrationMS,omitempty"`
+}
+
 type SiteFusionReport struct {
-	Message                string                 `json:"message"`
-	Candidates             []SiteRobotCandidate   `json:"candidates"`
-	Tracking               sitenav.TrackingResult `json:"tracking"`
-	Overlay                []SiteScanPoint        `json:"overlay"`
-	Reference              []sitenav.Surface      `json:"reference"`
+	ConfirmedFrame      string `json:"confirmedFrame,omitempty"`
+	RequestConfirmation bool   `json:"requestConfirmation,omitempty"`
+	// Predicted differences between competing poses looking ahead, left, and
+	// right by one nominal search turn. These only guide the current search.
+	LookScores             []float64                `json:"-"`
+	Frame                  string                   `json:"frame,omitempty"`
+	Timing                 *LocalizationMatchTiming `json:"timing,omitempty"`
+	Message                string                   `json:"message"`
+	Candidates             []SiteRobotCandidate     `json:"candidates"`
+	Tracking               sitenav.TrackingResult   `json:"tracking"`
+	Overlay                []SiteScanPoint          `json:"overlay"`
+	Reference              []sitenav.Surface        `json:"reference"`
 	Accepted, Rejected     int
 	VisualUsed             bool   `json:"visualUsed"`
 	WaitingForObservations bool   `json:"waitingForObservations"`
 	ObservationRevision    uint64 `json:"observationRevision"`
+	PoseCapturedUnixNanos  int64  `json:"poseCapturedUnixNanos,omitempty"`
+	DeclaredUnixNanos      int64  `json:"declaredUnixNanos,omitempty"`
+}
+
+// A viewer can acknowledge this candidate while it still owns the live session.
+func (r SiteFusionReport) HasUniqueFit() bool {
+	i := r.Tracking.Selected
+	return !r.WaitingForObservations && len(r.Candidates) == 1 && i >= 0 && i < len(r.Tracking.Fits) && r.Tracking.Fits[i].Valid
 }
 
 func fusionTriangles(values []float64) ([]sitenav.Triangle, error) {
@@ -51,25 +109,60 @@ func fusionTriangles(values []float64) ([]sitenav.Triangle, error) {
 // FuseLocalization binds all evidence to the live handle, model revision and
 // odometry epoch. It produces a preview only, never a movement command.
 func (r *SiteRobot) FuseLocalization(sequence uint64, request SiteFusionRequest) (SiteFusionReport, error) {
-	var report SiteFusionReport
+	return r.fuseLocalization(sequence, request, nil)
+}
+
+func (r *SiteRobot) fuseLocalization(sequence uint64, request SiteFusionRequest, passive *passiveLocalizationRequest) (SiteFusionReport, error) {
+	return r.fuseLocalizationOwned(sequence, request, passive, nil)
+}
+
+func (r *SiteRobot) fuseLocalizationOwned(sequence uint64, request SiteFusionRequest, passive *passiveLocalizationRequest, owner *LocalizationSearchOwner) (report SiteFusionReport, err error) {
 	if len(request.Frame) == 0 || len(request.Frame) > 200 || len(request.Reference) > 3000 {
 		return report, errors.New("Invalid localization request.")
 	}
-	architecture, err := fusionTriangles(request.Architecture)
-	if err != nil {
-		return report, err
-	}
-	furniture, err := fusionTriangles(request.Furniture)
-	if err != nil {
-		return report, err
+	if len(request.Architecture)%9 != 0 || len(request.Furniture)%9 != 0 || len(request.Architecture) > 90000 || len(request.Furniture) > 90000 {
+		return report, errors.New("Unsupported localization geometry.")
 	}
 	r.mu.Lock()
-	if sequence <= r.commandSequence || r.closed || r.ctx.Err() != nil {
+	if owner != nil {
+		if err := owner.nextLocked(sequence, true); err != nil {
+			r.mu.Unlock()
+			return report, err
+		}
+		owner.matchLogical = sequence
+		owner.matchToken++
+		sequence = owner.matchToken
+	}
+	if passive != nil {
+		if err := r.passiveLocalizationReadyLocked(passive.ctx); err != nil {
+			r.mu.Unlock()
+			return report, err
+		}
+		if r.commandSequence >= ^uint64(0)-1 {
+			r.mu.Unlock()
+			return report, errors.New("Robot command sequence is exhausted.")
+		}
+		sequence = r.commandSequence + 1
+		passive.sequence, passive.generation, passive.epoch = sequence, r.intentGeneration, r.poseEpoch
+	}
+	if owner == nil && sequence <= r.commandSequence || r.closed || r.ctx.Err() != nil {
 		r.mu.Unlock()
 		return report, errors.New("This localization request is no longer active.")
 	}
-	r.commandSequence = sequence
-	if r.moving || r.stopUnconfirmed {
+	if r.intentActive && owner == nil {
+		r.mu.Unlock()
+		return report, errChatLocalizationBusy
+	}
+	if owner == nil {
+		r.commandSequence = sequence
+	}
+	previewOnly := request.PreviewOnly
+	if previewOnly {
+		if r.moving {
+			r.mu.Unlock()
+			return report, errors.New("Waiting for a stationary view to match.")
+		}
+	} else if r.moving || r.stopUnconfirmed {
 		if err = r.stopLocked(); err != nil {
 			r.mu.Unlock()
 			return report, err
@@ -77,40 +170,98 @@ func (r *SiteRobot) FuseLocalization(sequence uint64, request SiteFusionRequest)
 	}
 	r.localizations = nil
 	r.preview = nil
-	if err = r.observed.MeasurementsReady(time.Now()); err != nil {
+	measurementsReady, surfaceReady := r.observed.MeasurementsReady, r.observed.SurfaceReady
+	if passive != nil {
+		measurementsReady, surfaceReady = r.observed.IdleMeasurementsReady, r.observed.IdleSurfaceReady
+	}
+	before := time.Now()
+	inputPose, inputScan, arrival := r.observed.Pose, r.observed.CloudAt, r.observed.UsingArrivalTime
+	timing := &LocalizationMatchTiming{Before: localizationSampleTiming(inputPose, inputScan, arrival, before)}
+	report.Timing = timing
+	defer func() {
+		// Readiness failures return a separate, empty candidate report.
+		report.Timing = timing
+		if owner != nil || os.Getenv("WENDY_LOCALIZATION_DIAGNOSTICS") == "1" {
+			data, _ := json.Marshal(timing)
+			log.Printf("localization timing frame=%q match=%d timing=%s reason=%q error=%v", request.Frame, sequence, data, report.Message, err)
+		}
+	}()
+	if err = measurementsReady(before); err != nil {
 		r.mu.Unlock()
 		return waitingForFusionObservations(err), nil
 	}
-	if err = r.observed.SurfaceReady(time.Now()); err != nil {
+	if err = surfaceReady(time.Now()); err != nil {
 		r.mu.Unlock()
 		return report, err
 	}
 	pose, cloud, epoch := r.observed.Pose, r.observed.Surfaces, r.poseEpoch
-	report.ObservationRevision = cloud.Fingerprint()
-	input := sitenav.RegistrationInput{Cloud: cloud, Pose: pose, ClearFloor: r.observed.Grid.ObservedClearFloor(), Reference: request.Reference}
+	report.ObservationRevision = r.observed.LocalizationRevision()
+	input := sitenav.RegistrationInput{Cloud: cloud, Pose: pose, ClearFloor: r.observed.Grid.ObservedClearFloor(), Obstacles: r.observed.Grid.LocalizationObstacles(), Reference: request.Reference}
 	input.Visual = pairedVisualHint(request.Visual, r.poseHistory, pose, time.Now())
 	report.VisualUsed = input.Visual != nil
 
 	r.mu.Unlock()
-	model, err := sitenav.NewLayeredRoom(architecture, furniture)
-	if err != nil {
-		return report, err
+	parent := r.ctx
+	if passive != nil {
+		parent = passive.ctx
 	}
-	ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+	if owner != nil {
+		parent = owner.ctx
+	}
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	fits, err := sitenav.RegisterSurfaces(ctx, model, input)
-	if err != nil {
-		return report, err
+	stopRuntimeCancel := context.AfterFunc(r.ctx, cancel)
+	defer stopRuntimeCancel()
+	started := time.Now()
+	timing.Before = localizationSampleTiming(inputPose, inputScan, arrival, started)
+	matched, rivalCost, err := r.registerRoomSet(ctx, request, input)
+	// Only compare predictions in one coordinate frame. A rival room with a
+	// plausible fit needs more evidence before either map can guide a look.
+	guidedLook := err == nil && request.Explore && math.IsInf(rivalCost, 1)
+	if guidedLook {
+		report.LookScores = sitenav.ScoreLocalizationHeadings(&matched.model, matched.fits, pose.Yaw, []float64{0, lookAngle, -lookAngle})
 	}
+	request, model, fits := matched.request, matched.model, matched.fits
+	input.Reference = request.Reference
+	if input.Visual != nil && input.Visual.Frame != "" && input.Visual.Frame != request.Frame {
+		input.Visual = nil
+	}
+	report.VisualUsed = input.Visual != nil
+	elapsedMS := time.Since(started).Seconds() * 1000
+	timing.RegistrationMS = &elapsedMS
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed || r.ctx.Err() != nil || r.commandSequence != sequence || r.poseEpoch != epoch {
+	after := localizationSampleTiming(r.observed.Pose, r.observed.CloudAt, r.observed.UsingArrivalTime, time.Now())
+	timing.After = &after
+	if err != nil {
+		return report, localizationMatchError(parent, r.ctx, err)
+	}
+	if owner != nil {
+		if err := owner.checkLocked(true); err != nil {
+			return report, err
+		}
+		if owner.matchToken != sequence || owner.logical != owner.matchLogical {
+			return report, ErrLocalizationSearchSuperseded
+		}
+	}
+	if passive != nil {
+		if err := r.passiveLocalizationReadyLocked(passive.ctx); err != nil {
+			return report, err
+		}
+		if r.intentGeneration != passive.generation {
+			return report, errors.New("Passive localization was superseded by another robot command.")
+		}
+	}
+	if r.intentActive && owner == nil {
+		return report, errChatLocalizationBusy
+	}
+	if r.closed || r.ctx.Err() != nil || owner == nil && r.commandSequence != sequence || r.poseEpoch != epoch {
 		return report, errors.New("This localization request was superseded.")
 	}
-	if err = r.observed.MeasurementsReady(time.Now()); err != nil {
+	if err = measurementsReady(time.Now()); err != nil {
 		return waitingForFusionObservations(err), nil
 	}
-	if err = r.observed.SurfaceReady(time.Now()); err != nil {
+	if err = surfaceReady(time.Now()); err != nil {
 		return report, err
 	}
 	if !sameLocalizationPose(pose, r.observed.Pose) {
@@ -118,7 +269,9 @@ func (r *SiteRobot) FuseLocalization(sequence uint64, request SiteFusionRequest)
 	}
 	// Waiting, failed, stale, or superseded passive matches must not erase
 	// the motion fault. Only completed matching acknowledges that result.
-	r.clearMotionFailureLocked()
+	if !previewOnly {
+		r.clearMotionFailureLocked()
+	}
 	if r.fusionFrame != request.Frame || r.fusionEpoch != epoch {
 		r.fusionTracker = sitenav.PoseTracker{}
 		r.fusionFrame = request.Frame
@@ -126,17 +279,30 @@ func (r *SiteRobot) FuseLocalization(sequence uint64, request SiteFusionRequest)
 	}
 	r.roomTracking = &roomTracking{model: model, frame: request.Frame, epoch: epoch}
 	report.Tracking = r.fusionTracker.Update(pose, cloud, fits, time.Now())
+	// Use the cost of the pose the tracker would actually confirm, including
+	// its history, rather than the cheapest hypothesis in this room.
+	if i := report.Tracking.Selected; i >= 0 && sitenav.CompetingFit(report.Tracking.Fits[i].Cost, rivalCost) {
+		report.Tracking.Selected = -1
+		report.Tracking.Message = "More than one saved room fits this view. I don't know where I am."
+	}
+	report.Frame = request.Frame
 	report.Message = report.Tracking.Message
 	report.Accepted = len(cloud.Surfaces)
 	report.Rejected = len(cloud.Rejected)
 	selected := report.Tracking.Selected
 	if selected >= 0 {
-		c := report.Tracking.Fits[selected].Pose
+		fit := report.Tracking.Fits[selected]
+		if guidedLook && fit.WallDirections == 1 {
+			report.LookScores = model.WallLookScores(fit, pose.Yaw, []float64{0, lookAngle, -lookAngle})
+		}
+		c := fit.Pose
 		alignment := sitenav.Alignment{Origin: pose.Position, Site: c.Position, Rotation: c.Rotation}
 		r.localizations = []siteRobotLocalization{{alignment: alignment, pose: pose, frame: request.Frame, floorY: model.Base.FloorY, rms: c.RMS, coverage: c.Coverage, created: time.Now(), surfaceBased: true}}
 		r.localizationSequence = sequence
 		p := alignment.ToSite(r.observed.Pose.Position)
 		report.Candidates = []SiteRobotCandidate{{p.X, -p.Y, r.observed.Pose.Yaw + c.Rotation, model.Base.FloorY, c.RMS, c.Coverage}}
+		report.PoseCapturedUnixNanos = r.observed.Pose.Captured.UnixNano()
+		report.DeclaredUnixNanos = time.Now().UnixNano()
 		referenceCloud := cloud
 		referenceCloud.Surfaces = append([]sitenav.Surface(nil), cloud.Surfaces...)
 		classes := report.Tracking.Fits[selected].Classes
@@ -169,6 +335,21 @@ func (r *SiteRobot) FuseLocalization(sequence uint64, request SiteFusionRequest)
 	}
 	r.recordLocalizationEvidence(request, input, report, time.Now())
 	return report, nil
+}
+
+// Preserve cancellation identity while explaining a compute timeout separately
+// from transport cancellation or observation readiness failures.
+type localizationComputeLimitError struct{}
+
+func (localizationComputeLimitError) Error() string {
+	return "Room matching reached its five-second compute limit; no alignment was confirmed."
+}
+func (localizationComputeLimitError) Unwrap() error { return context.DeadlineExceeded }
+func localizationMatchError(request, runtime context.Context, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) && request.Err() == nil && runtime.Err() == nil {
+		return localizationComputeLimitError{}
+	}
+	return err
 }
 
 // Waiting never exposes an old candidate or allows confirmation. A later fresh
@@ -229,14 +410,6 @@ func (r *SiteRobot) FuseLocalizationJSON(sequence uint64, data []byte) ([]byte, 
 
 // ValidateSearchGeometry rejects unusable maps before any autonomous turn.
 func ValidateSearchGeometry(request SiteFusionRequest) error {
-	architecture, err := fusionTriangles(request.Architecture)
-	if err != nil {
-		return err
-	}
-	furniture, err := fusionTriangles(request.Furniture)
-	if err != nil {
-		return err
-	}
-	_, err = sitenav.NewLayeredRoom(architecture, furniture)
+	_, err := request.layeredRoom(nil)
 	return err
 }

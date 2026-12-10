@@ -4,6 +4,9 @@ import AppKit
 import UIKit
 #endif
 import SwiftUI
+#if os(macOS)
+import WorldOperator
+#endif
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -16,6 +19,9 @@ final class AppModel: ObservableObject {
     @Published var cloud: [Device] = []
     @Published var selection: Device?
     @Published var requestedDevice: Device?
+    #if os(macOS)
+    @Published var requestedWorldSection: WorldWorkspaceSection?
+    #endif
     var setupSessions = 0
     private var experienceObserver: UUID?
     @Published private(set) var experienceEvents: [ExperienceEvent] = []
@@ -393,7 +399,8 @@ final class AppModel: ObservableObject {
             let raw = error.localizedDescription
             let denied = (error as? WendyError)?.code == .networkUnavailable ? await LocalNetworkAccess.denied(selector: device.selector) : false
             guard connectionAttempt == attempt, !Task.isCancelled else { return }
-            detailError = denied ? WendyError(message: raw, code: .localNetworkDenied, remedy: .openNetworkSettings) : WendyError(error)
+            detailError = denied ? WendyError(message: raw, code: .localNetworkDenied, remedy: .openNetworkSettings)
+                : ConnectionRecovery.activeAttemptFailure(WendyError(error))
         }
     }
 
@@ -423,7 +430,7 @@ final class AppModel: ObservableObject {
         } catch {
             guard connectionAttempt == previous, !Task.isCancelled else { return }
             connectingDevice = nil
-            detailError = WendyError(error)
+            detailError = ConnectionRecovery.activeAttemptFailure(WendyError(error))
         }
     }
 

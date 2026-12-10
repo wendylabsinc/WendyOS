@@ -397,7 +397,7 @@ Each `sources` item selects exactly one source:
 
 | Source | Description |
 |---|---|
-| `camera: <selector>` | A stable source ID, `/dev/videoN` path, or unambiguous name fragment. `front` and `default` select the only healthy camera when exactly one exists. `camera: "*"` selects every healthy camera, including cameras discovered after deployment. Quote the wildcard in YAML. |
+| `camera: <selector>` | A stable source ID, `/dev/videoN` path, or unambiguous name fragment. `front` and `default` select the sole eligible camera. `camera: "*"` includes healthy default cameras discovered after deployment. For direct Go2 WebRTC capture, use the exact source ID and trigger the campaign manually as the pairing owner. |
 | `audio: <selector>` | A microphone ID or unambiguous name fragment from `wendy data sources --kind audio`, for example `audio:alsa_input.usb-046d_HD_Pro_Webcam_C920_C2DD0F9F-02.analog-stereo` or `C920`. The selector must resolve to a usable capture source at deployment. The old `audio:<number>` form still resolves, with a deployment warning naming the stable ID to use instead; see [Microphone IDs](#microphone-ids). |
 | `ros2: <topic>` | A ROS 2 topic name such as `/lidar/points`. Selects that topic on every healthy ROS 2 graph publishing it. A full per-topic source ID such as `ros2:rmw_cyclonedds_cpp:domain-42:/lidar/points` selects that one source. A domain-level source ID such as `ros2:rmw_cyclonedds_cpp:domain-42` selects all topics in that domain. Missing topics warn at deployment; a triggered episode records available sources and reports missing sources in its manifest. Requested topics remain in the manifest. |
 | `telemetry: true` | Records uptime, system load, and total/free RAM once per second on Linux. Other sensor measurements need ROS 2 or application streams. |
@@ -585,6 +585,7 @@ disabled.
 
 | Field | Required | Description |
 |---|---|---|
+| `task` | no | `object-detection` (default), `image-classification`, or `grounded-segmentation` for Grounding DINO object prompts and SAM 2.1 masks on sampled camera frames. |
 | `backend` | no | `transformers` by default, or `yolo_onnx` for a compatible YOLO ONNX detection export. |
 | `model` | yes | `owner/repository` or `https://huggingface.co/owner/repository`; the repository containing the checkpoint or ONNX export. |
 | `model_file` | for `yolo_onnx` | Relative `.onnx` file path inside the pinned repository. Not accepted with `transformers`. |
@@ -597,6 +598,8 @@ disabled.
 | `clear_after` | yes | Continuous absence needed to clear presence; positive duration, at most 24h. |
 | `cooldown` | yes | Minimum interval between detection events; positive duration, at most 24h. |
 | `enabled` | no | Defaults to `true`; `false` keeps the configuration but stops inference. |
+
+Deploy [the camera labeling campaign](https://github.com/wendylabsinc/WendyOS/blob/main/Examples/WendyDataCameraLabels/campaign.yaml) with your camera selector and object names, then run `wendy data labels <campaign> --follow`; `--json` includes the latest picture size, scores, boxes and masks for each camera. Each prediction in `events.jsonl` stores up to eight detections with a box-relative, 64 × 64 mask (base64, row-major bits, most significant bit first), plus the input sample ID when the decoder can match a complete H.264 access unit.
 
 Inference requires a camera source and a trigger matching its event in
 `capture.triggers`. Predictions and events are attributed to
@@ -641,9 +644,9 @@ values the agent published. Read them with the `telemetry_metrics` MCP tool
 metric: for a metric with several points, such as the frame duration, its last.
 
 Each scored frame produces a `prediction` record, which an Episode that
-records applications keeps in its `events.jsonl`. A frame that raises the
-inference event also writes an `event` record with the same attributes, which
-the device event journal keeps too.
+records applications keeps in its `events.jsonl`. A frame that triggers detection
+also writes an `event` to the device journal. Grounded-segmentation events
+summarize the five highest-scoring detections by label and score.
 
 ```json
 {"version":1,"type":"prediction","model":"webnn/yolo11n","attributes":{
@@ -1072,6 +1075,15 @@ Supported payloads include text, CSV, JSON, CBOR, Protobuf, Arrow IPC, JPEG, PNG
 and custom binary layouts. Time-series streams declare their channels and clock;
 sample timestamps remain separate from agent receipt time. See the repository's
 `Examples/WendyRecording` for configuration, senders and an export reader.
+
+To annotate a camera frame, declare a durable JSON stream with schema
+`wendy.camera-frame-position.v1` and send its source, sample ID and exact
+`agent_capture_realtime_nanos` from the camera index, with the same sample in
+`Record.inputs`. Supply `room_id`, `model_revision` and `position_m: {x,y,z}`
+for the estimated optical center in right-handed, Y-up room metres, optionally
+including `estimator` and `uncertainty_m`. For native Go2 video without a sample
+ID, use the index's `native_timestamp_nanos` alongside the exact gateway timestamp
+and omit `Record.inputs`.
 
 ```sh
 wendy data export-stream <app-id> <stream> --service <service-name> -o records.wdr

@@ -100,3 +100,23 @@ func TestOppositeForwardOdometryStopsWithoutChangingAlignment(t *testing.T) {
 		}
 	}
 }
+
+func TestMapOrderReplansAfterMissingCorner(t *testing.T) {
+	r, commands := readySiteRobot()
+	r.frame = ""
+	goal := sitenav.Point{X: 2}
+	if err := r.LocalDestination(1, r.poseEpoch, goal, true); err != nil {
+		t.Fatal(err)
+	}
+	// Odometry passed a lateral waypoint outside the accepted corridor.
+	r.route = []sitenav.Point{{Y: .5}, goal}
+	r.routeGaits = []routeGait{routeLeft, routeForward}
+	r.observed.Pose.Position = sitenav.Point{X: .12, Y: .56}
+	r.stepLocked(r.started)
+	if !r.moving || r.routeOrigin != r.observed.Pose.Position || len(r.route) == 0 || r.route[len(r.route)-1] != goal {
+		t.Fatalf("lost goal after missing corner: %s %v", r.message, r.route)
+	}
+	if len(commands.commands) != 1 || commands.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+		t.Fatal("moved while replacing the route")
+	}
+}

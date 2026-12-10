@@ -49,7 +49,7 @@ type inferenceTestSubscription struct{ sent bool }
 func (s *inferenceTestSubscription) Next(ctx context.Context) (SensorSample, error) {
 	if !s.sent {
 		s.sent = true
-		return SensorSample{SampleID: 1, Payload: []byte("encoded frame"), Encoding: "h264"}, nil
+		return SensorSample{SampleID: 1, BootNanos: 2100, SelfContained: true, Payload: []byte("encoded frame"), Encoding: "h264"}, nil
 	}
 	<-ctx.Done()
 	return SensorSample{}, ctx.Err()

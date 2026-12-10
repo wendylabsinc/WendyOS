@@ -69,7 +69,12 @@ func (o runOptions) reportDetachedRun(ctx context.Context, conn *grpcclient.Agen
 	// Bound best-effort routing lookups independently of app boot time.
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	name, err := userVMForConnection(conn)
+	scene := sceneAgentName(conn.Addr)
+	var name string
+	var err error
+	if scene == "" {
+		name, err = userVMForConnection(conn)
+	}
 	if conn.SimulatorName != "" {
 		result.Device = "vm:" + conn.SimulatorName
 	}
@@ -80,6 +85,8 @@ func (o runOptions) reportDetachedRun(ctx context.Context, conn *grpcclient.Agen
 	cloudNoRoute := false
 	if err != nil {
 		cliNotice("App started, but its URL could not be determined: %v", err)
+	} else if scene != "" {
+		result.Device = "scene:" + scene
 	} else {
 		host := conn.Host
 		if name != "" {

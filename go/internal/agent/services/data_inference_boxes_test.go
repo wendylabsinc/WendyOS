@@ -2,15 +2,18 @@ package services
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	"github.com/wendylabsinc/wendy/go/internal/agent/inference"
+	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
 // A detection as a reader decodes it from a recorded prediction.
@@ -221,5 +224,109 @@ func TestAgentInferenceRecordsNormalisedBoxesAndPictureSize(t *testing.T) {
 	}
 	if predictions == 0 {
 		t.Fatal("the episode holds no prediction")
+	}
+}
+
+func TestGroundedLabelsInspectAndRecord(t *testing.T) {
+	service, factory, _, _ := newInferenceTestService(t, false)
+	receiveInference(t, factory.sessions)
+	raw, err := os.ReadFile("../../../../Examples/WendyDataCameraLabels/campaign.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.Replace(raw, []byte(`"front"`), []byte(`"v4l2:/dev/video0"`), 1)
+	_, err = service.CampaignDeploy(t.Context(), &agentpbv2.DataCampaignDeployRequest{CampaignYaml: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := receiveInference(t, factory.sessions)
+	input := receiveInference(t, session.inputs)
+	if input.SampleID != 1 || input.SampleBootNanos != 2100 {
+		t.Fatalf("missing access unit identity: %+v", input)
+	}
+	mask := bytes.Repeat([]byte{0xaa}, 512)
+	result := inference.Result{Type: "prediction", SourceID: input.SourceID, Generation: input.Generation,
+		SampleID: input.SampleID, SampleBootNanos: input.SampleBootNanos, DecodedBootNanos: 2600, Width: 100, Height: 80,
+		SegmenterRevision: "de431c4043854a71d8101e17995dfe596bf101a5",
+		Detections:        []inference.Detection{{Label: "carton", Score: .9, Box: [4]float64{10, 20, 60, 70}, Mask64: mask}}}
+	session.results <- result
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if _, active := service.manager.ActiveSession("camera-labels"); active {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("detection did not start an episode")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	reply, err := service.CampaignInspect(t.Context(), &agentpbv2.DataCampaignInspectRequest{Name: "camera-labels"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan data.Campaign
+	if err := json.Unmarshal(reply.GetPlanJson(), &plan); err != nil {
+		t.Fatal(err)
+	}
+	frame := plan.InferenceStatus.LatestLabels[input.SourceID]
+	if frame.SampleID != input.SampleID || frame.ReceivedAt.IsZero() || len(frame.Detections) != 1 || !bytes.Equal(frame.Detections[0].Mask64, mask) {
+		t.Fatalf("unexpected latest frame: %+v", frame)
+	}
+	// No sample reference for a byte-chunk stream, and an empty frame clears the previous labels.
+	result.SampleID, result.SampleBootNanos, result.Detections = 0, 0, nil
+	session.results <- result
+	session.results <- inference.Result{Type: "source_error", SourceID: input.SourceID, Generation: input.Generation, Error: "after empty frame"}
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		status := service.inference.snapshot(plan.Name, plan.Revision)
+		if status.Sources[input.SourceID] == "after empty frame" {
+			latest := status.LatestLabels[input.SourceID]
+			if latest.Detections == nil || len(latest.Detections) != 0 || latest.SampleID != 0 {
+				t.Fatal(latest)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("empty prediction was not handled")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	episode, err := service.stopCapture(t.Context(), plan.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, _, err := service.manager.OpenFile(episode.Id, "events.jsonl", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	found, empty := false, false
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		var record struct {
+			Type       string           `json:"type"`
+			Inputs     []data.SampleRef `json:"inputs"`
+			Attributes struct {
+				Task       string                  `json:"task"`
+				Revision   string                  `json:"segmenter_revision"`
+				Detections []data.PictureDetection `json:"detections"`
+			} `json:"attributes"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
+			t.Fatal(err)
+		}
+		if record.Type != "prediction" || record.Attributes.Task != data.GroundedSegmentation {
+			continue
+		}
+		if len(record.Attributes.Detections) == 0 {
+			empty = len(record.Inputs) == 0
+		} else {
+			found = len(record.Inputs) == 1 && record.Inputs[0] == (data.SampleRef{SourceID: input.SourceID, SampleID: input.SampleID}) &&
+				record.Attributes.Revision == result.SegmenterRevision && bytes.Equal(record.Attributes.Detections[0].Mask64, mask)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !found || !empty {
+		t.Fatalf("recorded matched frame: %v, recorded empty frame: %v", found, empty)
 	}
 }

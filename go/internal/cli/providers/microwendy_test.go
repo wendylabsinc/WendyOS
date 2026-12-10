@@ -67,7 +67,7 @@ func TestEspIdfBinaryPath(t *testing.T) {
 				}
 			}
 
-			binPath, err := espIdfBinaryPath(dir, tt.product)
+			binPath, err := espIdfBinaryPath(dir, dir, tt.product)
 			if tt.wantBin == "" {
 				if err == nil {
 					t.Fatal("espIdfBinaryPath() expected an error for a missing binary")

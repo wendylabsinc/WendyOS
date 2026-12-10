@@ -7,6 +7,8 @@ struct MobileSiteRobotPanel: View {
     let gatewayName: String
     let site: Site
     let modelURL: URL
+    let robotRoom: (String) async throws -> Site?
+    let selectRoom: (UUID) -> Void
     @Binding var isPresented: Bool
     @Environment(\.scenePhase) private var scenePhase
     @State private var pairing = false
@@ -24,7 +26,7 @@ struct MobileSiteRobotPanel: View {
                 isPresented = true
             }.buttonStyle(.bordered)
             Spacer(minLength: 8)
-            if !model.robots.isEmpty {
+            if !model.robots.isEmpty && model.otherRoomName == nil {
                 Button("Stop", systemImage: "stop.fill") { model.stop() }
                     .buttonStyle(.borderedProminent).tint(.red)
             }
@@ -40,7 +42,7 @@ struct MobileSiteRobotPanel: View {
         .task { await model.actions.run() }
         .task(id: session) { await model.load(session: session) }
         .task(id: "\(session)/\(model.serial)/\(site.id)/\(site.modelRevision)/\(scenePhase)/\(model.reconnectGeneration)") {
-            await model.observe(session: session, site: site, modelURL: modelURL, active: scenePhase == .active)
+            await model.observe(session: session, site: site, modelURL: modelURL, active: scenePhase == .active, robotRoom: robotRoom, selectRoom: selectRoom)
         }
         .modifier(SiteRobotRotationPrompt(model: model, enabled: !isPresented, onStart: { sheetDetent = .medium; isPresented = true }))
         .sheet(isPresented: $isPresented, onDismiss: { sheetDetent = .height(320) }) {
@@ -70,6 +72,8 @@ struct MobileSiteRobotPanel: View {
                 Text("Pair Go2 with \(gatewayName) to locate it on this floor.").font(.caption).foregroundStyle(.secondary)
                 Button("Pair Go2", systemImage: "link") { pairing = true }
                     .buttonStyle(.borderedProminent).disabled(session == 0)
+            } else if let room = model.otherRoomName {
+                Text("Go2 is in " + room)
             } else {
                 SiteRobotStatus(model: model, showsDetails: showsDetails)
                 SiteRobotCameraView(handle: model.handle, onFrame: model.acceptCameraFrame, onDecoder: model.acceptCameraDecoder)
@@ -89,9 +93,9 @@ struct MobileSiteRobotPanel: View {
                     } else {
                         HStack {
                             if model.destination != nil {
-                                Button("Move here", systemImage: "location.fill") { model.command(move: true) }
+                                Button("Move here", systemImage: "location.fill") { model.moveToPreviewedDestination() }
                                     .buttonStyle(.borderedProminent).tint(.green)
-                                    .disabled(model.reading?.ready != true || model.reading?.route.isEmpty != false)
+                                    .disabled(!model.canMoveToDestination)
                             }
                         }.buttonStyle(.bordered)
                     }

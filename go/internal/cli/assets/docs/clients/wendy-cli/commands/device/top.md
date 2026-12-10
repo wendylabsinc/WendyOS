@@ -10,8 +10,7 @@ wendy device top [flags]
 
 ## Description
 
-Network rows show receive/send rates in bytes per second and cumulative byte
-totals for each physical interface. These include all device traffic and count
+Press `n` to view live receive/send rates and byte totals for each physical interface. Press `Esc` to return to the dashboard. These include all device traffic and count
 since the interface was created or its counters reset, usually at boot. The
 separate **Wendy agent service** row counts IPv4/IPv6 traffic belonging to the
 agent's systemd service, including helper processes, relayed traffic and IP
@@ -130,9 +129,7 @@ Plain snapshots include a `STATE` column. JSON snapshots have this shape:
 
 - `host.containerStorage` reports `mountpoint`, `usedBytes`, and `totalBytes` for the container filesystem, and is omitted when unavailable. Plain snapshots also show this disk usage.
 
-`host.battery` is omitted entirely on a device with no battery, and
-`secondsRemaining` is omitted when the device reports no usable
-charge/discharge rate.
+- If the host and ROS report no battery, `host.battery` uses fresh WebRTC telemetry from a single connected, paired Go2. The agent omits `host.battery` when no reading is available and omits `secondsRemaining` when it cannot estimate runtime.
 - `host.gpus` is omitted on devices that report no GPU.
 - `host.thermalZones` is omitted when the agent has no readable temperature source.
 - `host.maximumTemperature` is the hottest valid thermal-zone or GPU reading and is omitted when no temperature is available.

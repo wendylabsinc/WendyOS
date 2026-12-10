@@ -35,6 +35,67 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(result, [b""])
 
 
+class CameraLabelTests(unittest.TestCase):
+    def test_only_exact_access_unit_boundaries_supply_a_sample(self):
+        stream = StreamBytes()
+        stream.feed(b"abcd", (17, 1000))
+        stream.feed(b"ef")
+        stream.feed(b"gh", (19, 3000))
+        self.assertIsNone(stream.packet_sample(None, 4))
+        self.assertIsNone(stream.packet_sample(0, 2))
+        self.assertIsNone(stream.packet_sample(2, 4))
+        self.assertIsNone(stream.packet_sample(4, 2))
+        self.assertEqual(stream.packet_sample(6, 2), (19, 3000))
+        self.assertIsNone(stream.packet_sample(6, 2))
+
+    def test_row_major_box_relative_mask(self):
+        import base64
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("requires numpy")
+        from worker import box_mask64
+
+        mask = np.zeros((8, 16), dtype=bool)
+        mask[2:4, 4:8] = True
+        packed = base64.b64decode(box_mask64(mask, (4, 2, 12, 6)))
+        self.assertEqual(packed, (b"\xff" * 4 + b"\x00" * 4) * 32 + bytes(256))
+
+    def test_b_frames_keep_packet_identity_after_reordering(self):
+        import io
+        import shutil
+        import subprocess
+        try:
+            import av
+        except ImportError:
+            self.skipTest("requires PyAV")
+        if shutil.which("ffmpeg") is None:
+            self.skipTest("requires ffmpeg")
+        from worker import Decoder
+
+        video = subprocess.check_output([
+            "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=8",
+            "-frames:v", "12", "-c:v", "libx264", "-x264-params", "bframes=3:b-adapt=0",
+            "-f", "h264", "pipe:1",
+        ])
+        # Use packet PTS as an independent oracle for the source sample of
+        # each decoded picture. Wendy uses FFmpeg's opaque packet metadata.
+        expected = []
+        stream = StreamBytes()
+        with av.open(io.BytesIO(video), format="h264") as container:
+            for sample_id, packet in enumerate(container.demux(video=0), start=1):
+                if packet.size:
+                    stream.feed(bytes(packet), (sample_id, 1000 * sample_id))
+                    packet.pts = sample_id
+                expected.extend(frame.pts for frame in packet.decode())
+        self.assertNotEqual(expected, sorted(expected))
+        decoder = Decoder.__new__(Decoder)
+        decoder.encoding, decoder.label_frames, decoder.stream = "h264", True, stream
+        with av.open(io.BytesIO(video), format="h264") as container:
+            observed = [frame.opaque for frame in decoder.pictures(container)]
+        self.assertEqual(observed, [(i, i * 1000) for i in expected])
+
+
 class YOLOTests(unittest.TestCase):
     def setUp(self):
         try:
@@ -183,15 +244,15 @@ class DetectorFailureTests(unittest.TestCase):
             width, height = 64, 48
 
         class FakeDecoder:
-            def __init__(self, source_id, generation, encoding, initialization=b""):
+            def __init__(self, source_id, generation, encoding, initialization=b"", *, label_frames=False):
                 self.source_id, self.generation, self.encoding = source_id, generation, encoding
-                self.stream = types.SimpleNamespace(stopped=False, feed=lambda payload: True)
+                self.stream = types.SimpleNamespace(stopped=False, feed=lambda payload, sample=None: True)
 
             def take(self, now, interval):
                 if frame_count is not None and len(taken) >= frame_count:
                     return None
                 taken.append(1)
-                return Frame(len(taken))
+                return Frame(len(taken)), None
 
             def stop(self):
                 self.stream.stopped = True

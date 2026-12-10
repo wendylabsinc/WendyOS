@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/hoststats"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -37,9 +38,11 @@ type unitreeLink interface {
 }
 
 type unitreeSession struct {
-	cancel context.CancelFunc
-	link   unitreeLink // guarded by UnitreeService.mu
-	done   chan struct{}
+	cancel    context.CancelFunc
+	link      unitreeLink // guarded by UnitreeService.mu
+	done      chan struct{}
+	battery   *hoststats.Battery // guarded by UnitreeService.mu
+	batteryAt time.Time
 }
 
 // UnitreeService retains connections independently of the CLI's RPC lifetime.
@@ -466,15 +469,15 @@ func (s *UnitreeService) maintain(ctx context.Context, p unitree.Pairing, sessio
 	}
 	for {
 		if link != nil {
-			select {
-			case <-ctx.Done():
+			s.monitorBattery(ctx, session, link)
+			if ctx.Err() != nil {
 				return
-			case <-link.Done():
 			}
 			_ = link.Close()
 			link = nil
 			s.mu.Lock()
 			session.link = nil
+			session.battery = nil
 			s.mu.Unlock()
 			// A robot that validates and then drops the channel must not
 			// cause an unbounded reconnect loop.

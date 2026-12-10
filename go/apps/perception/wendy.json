@@ -1,0 +1,38 @@
+{
+  "appId": "dev.wendy.perception",
+  "version": "0.1.0",
+  "platform": "linux",
+  "entitlements": [
+    { "type": "network", "mode": "host" },
+    { "type": "persist", "name": "dev.wendy.perception", "path": "/data" },
+    { "type": "camera", "format": "native", "stamp": "frame" },
+    { "type": "audio" },
+    { "type": "gpu" },
+  { "type": "notifications" },
+    {
+      "type": "episode-write",
+      "streams": {
+    "timeline": {
+      "mode": "durable", "mediaType": "application/json",
+      "schema": "wendy.perception.v1.TimelineEntry",
+      "storage": { "maxBytes": 268435456, "retentionSeconds": 3600 }
+    },
+        "frames": {
+          "mode": "durable", "mediaType": "image/jpeg",
+          "storage": { "maxBytes": 2147483648, "retentionSeconds": 900 }
+        },
+        "audio": {
+          "mode": "durable", "mediaType": "audio/wav",
+          "storage": { "maxBytes": 536870912, "retentionSeconds": 3600 }
+        },
+        "observations": {
+          "mode": "durable",
+          "mediaType": "application/json",
+          "schema": "wendy.perception.v1.Observation",
+          "model": "wendy-perception",
+          "storage": { "maxBytes": 1073741824, "retentionSeconds": 3600 }
+        }
+      }
+    }
+  ]
+}

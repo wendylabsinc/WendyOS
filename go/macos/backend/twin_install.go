@@ -28,9 +28,19 @@ type twinBundle struct {
 	AppConfig   json.RawMessage `json:"appConfig"`
 }
 
+type TwinUpdatePolicy int
+
+const (
+	TwinAskBeforeUpdate TwinUpdatePolicy = iota
+	TwinKeepInstalled
+	TwinAllowUpdate
+)
+
+var ErrTwinUpdateAvailable = errors.New("the installed Digital Twin differs from the bundled version")
+
 // OpenTwin installs the service carried by this signed Apple app. Installation
 // is serialized with device operations and cancelled when the session changes.
-func (b *Backend) OpenTwin(session uint64, directory string) (string, error) {
+func (b *Backend) OpenTwin(session uint64, directory string, policy TwinUpdatePolicy) (string, error) {
 	err := func() error {
 		ctx, done := b.beginWithTimeout(10 * time.Minute)
 		defer done()
@@ -38,7 +48,7 @@ func (b *Backend) OpenTwin(session uint64, directory string) (string, error) {
 		if err != nil {
 			return err
 		}
-		return ensureTwin(ctx, conn, directory)
+		return ensureTwin(ctx, conn, directory, policy)
 	}()
 	if err != nil {
 		return "", fmt.Errorf("preparing Digital Twin on the selected device: %w", err)
@@ -82,7 +92,37 @@ func loadTwinBundle(directory, arch string) (twinBundle, []byte, string, error) 
 	}
 	return bundle, layer, cfg.Version, nil
 }
-func ensureTwin(ctx context.Context, conn *grpcclient.AgentConnection, directory string) error {
+func installedTwin(apps []*pb.AppContainer) (*pb.AppContainer, error) {
+	var installed *pb.AppContainer
+	for _, app := range apps {
+		if app.GetAppName() != TwinAppID {
+			if app.GetHttpPort() == 8791 {
+				return nil, errors.New("another app declares Digital Twin's port 8791")
+			}
+			continue
+		}
+		if app.GetHttpPort() != 8791 || len(app.GetServices()) != 0 {
+			return nil, errors.New("an app with incompatible settings already uses the Digital Twin service name")
+		}
+		installed = app
+	}
+	return installed, nil
+}
+
+func shouldInstallTwin(installed *pb.AppContainer, version string, policy TwinUpdatePolicy) (bool, error) {
+	if installed == nil {
+		return true, nil
+	}
+	if installed.GetAppVersion() == version || policy == TwinKeepInstalled {
+		return false, nil
+	}
+	if policy == TwinAllowUpdate {
+		return true, nil
+	}
+	return false, ErrTwinUpdateAvailable
+}
+
+func ensureTwin(ctx context.Context, conn *grpcclient.AgentConnection, directory string, policy TwinUpdatePolicy) error {
 	hardware := commands.DesktopModelHardware(ctx, conn)
 	if hardware.OS != "linux" {
 		return errors.New("select a Linux device for Digital Twin")
@@ -102,24 +142,17 @@ func ensureTwin(ctx context.Context, conn *grpcclient.AgentConnection, directory
 	if err != nil {
 		return err
 	}
-	install := true
-	for _, app := range apps {
-		if app.GetAppName() != TwinAppID {
-			if app.GetHttpPort() == 8791 {
-				return errors.New("another app declares Digital Twin's port 8791")
-			}
-			continue
-		}
-		if app.GetHttpPort() != 8791 || len(app.GetServices()) != 0 {
-			return errors.New("an app with incompatible settings already uses the Digital Twin service name")
-		}
-		if app.GetAppVersion() == version {
-			install = false
-			if app.GetRunningState() != pb.AppRunningState_RUNNING {
-				if err = commands.DesktopStartApp(ctx, conn, TwinAppID); err != nil {
-					return err
-				}
-			}
+	installed, err := installedTwin(apps)
+	if err != nil {
+		return err
+	}
+	install, err := shouldInstallTwin(installed, version, policy)
+	if err != nil {
+		return err
+	}
+	if !install && installed.GetRunningState() != pb.AppRunningState_RUNNING {
+		if err := commands.DesktopStartApp(ctx, conn, TwinAppID); err != nil {
+			return err
 		}
 	}
 	if install {

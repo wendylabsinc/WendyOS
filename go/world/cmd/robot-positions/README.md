@@ -1,0 +1,5 @@
+From `go/`, run `WENDY_WORLD_SOCKET=/absolute/commissioned/service.sock go run ./world/cmd/robot-positions --config /absolute/robots.json --operation list` to read current peer poses. `robots.json` matches `robotspatial.Config` and binds each robot ID to an exact signed device/app/service/stream, trusted roots, map frame/revision, and simulation run/epoch/anchor. The config must be a regular file that other users cannot write.
+
+Use `--operation get --robot scout`, `--operation nearby --robot inspector --radius 5`, or `--operation pair --robot scout --peer inspector`. JSON output includes original capture times, covariance, signed source references, and explicit unavailable results. Add `--duration 60s` for bounded repeated queries, up to five minutes.
+
+For the local peer-awareness simulator, pair queries can use `--relay-url http://127.0.0.1:8935/api/peers --generation <current-start-generation>` with `PEER_BRIDGE_TOKEN` set. Relaying supplies estimates; the simulator requires a separate bounded task before moving. This command uses the commissioned World app socket and does not create device credentials or bypass Linux app attribution.

@@ -54,6 +54,16 @@ func (a *cameraDataAdapter) Discover(ctx context.Context) []data.Source {
 	}
 	out := make([]data.Source, 0, len(devices))
 	for _, dev := range devices {
+		if dev.GetDriver() == unitreeCameraDriver {
+			reason := ""
+			if !dev.GetOnline() {
+				reason = "robot disconnected"
+			}
+			out = append(out, data.Source{ID: dev.GetStableId(), Kind: "camera", Name: dev.GetName(),
+				ClockDomain: unitreeVideoClock, Healthy: dev.GetOnline(), UnusableReason: reason,
+				Detail: "Paired Go2 front camera (H.264)"})
+			continue
+		}
 		if dev.GetTransport() == agentpb.VideoTransport_VIDEO_TRANSPORT_IP {
 			// listCameras lists only paired network cameras, which have a
 			// stored login, so being offline is the one reason left to report.
@@ -121,6 +131,16 @@ func (a *cameraDataAdapter) Start(ctx context.Context, session data.CaptureSessi
 	group := &cameraCaptureGroup{}
 	armed := a.takeArmed(session.CampaignKey)
 	for _, source := range selected {
+		if serial, ok := unitreeVideoSerial(source.ID); ok {
+			capture, err := a.startUnitreeCamera(ctx, session, source, serial)
+			if err != nil {
+				_, _ = group.Stop(context.Background())
+				a.disarmAll(armed)
+				return nil, fmt.Errorf("%s: %w", source.ID, err)
+			}
+			group.captures = append(group.captures, capture)
+			continue
+		}
 		devID, ok := cameraDeviceID(source.ID)
 		if !ok {
 			continue

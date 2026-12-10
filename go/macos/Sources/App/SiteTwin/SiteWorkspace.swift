@@ -58,6 +58,7 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
     @State private var fogSummary = SiteFogSummary()
     @State private var cameraColorEnabled = false
     #if os(macOS)
+    @State private var browsingRoom = false
     @State private var showingCameraDetails = false
     #endif
     @State private var peopleEnabled = false
@@ -69,6 +70,10 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
     #if os(iOS)
     @State private var showingRobotControls = false
     @State private var showingMobileCameras = false
+    @State private var unsavedScan: URL?
+    @State private var scanFailure = ""
+    @State private var showingScanRecovery = false
+    @State private var savingScanToFiles = false
     @State private var pendingMobileCameraAction: MobileCameraAction?
     private enum MobileCameraAction {
         case add, align(SiteCamera), place(UUID)
@@ -86,7 +91,17 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
     @State private var setupPreviewID: String?
     @State private var placingCamera: UUID?
     @State private var importing = false
-    @State private var contributionTarget: Site?
+    private enum ScanDestination {
+        case newRoom
+        case contribution(Site)
+        case replacement(StoredSite, SiteStore)
+
+        var recordsCaptureLocation: Bool {
+            if case .contribution = self { return false }
+            return true
+        }
+    }
+    @State private var scanDestination = ScanDestination.newRoom
     @State private var registeringContribution = false
     @State private var contributionUsesLiDAR = false
     @State private var contributionX = "0"
@@ -114,6 +129,7 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
     @State private var choosingCamera = false
     @State private var cameraToAdd: (camera: SiteCamera, siteID: UUID)?
     @State private var pendingCamera: SiteCamera?
+    @State private var roomToRename: StoredSite?
     @State private var removalCandidate: StoredSite?
     @State private var removedSites: [StoredSite] = []
     @State private var showingRemoved = false
@@ -208,6 +224,7 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                let floorY = peopleFloorY, let current, let store {
                 SitePeopleCapture(site: current.site, store: store, sources: videoSources(current.site),
                     geometry: cameraGeometry(current.site), floorY: floorY) { tracks, statuses in
+                        guard self.current?.matches(frame: current.frame) == true else { return }
                         people = tracks; peopleStatuses = statuses
                     }
             }
@@ -219,6 +236,7 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
             if old?.id != new?.id || old?.modelRevision != new?.modelRevision
                 || old?.metresPerModelUnit != new?.metresPerModelUnit {
                 people = []; peopleStatuses = [:]; peopleFloorY = nil; selectingPeopleFloor = peopleEnabled
+                placingCamera = nil; pendingCamera = nil; cameraToAdd = nil
             }
         }
         .onChange(of: peopleEnabled) { _, enabled in
@@ -260,6 +278,17 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
             Button("Cancel", role: .cancel) {}
         } message: { candidate in
             Text("Move \(candidate.site.name) and its camera placements to Recently Removed on this device? You can restore it later.")
+        }
+        .sheet(item: $roomToRename) { room in
+            if let store {
+                RenameRoomView(name: room.site.name) { name in
+                    let updated = try await store.renameRoom(id: room.id, to: name)
+                    guard self.store === store,
+                          let index = sites.firstIndex(where: { $0.id == room.id }),
+                          sites[index].revision <= updated.revision else { return }
+                    sites[index] = updated
+                }
+            }
         }
         .sheet(isPresented: $showingRemoved) { removedCaptures }
 
@@ -312,10 +341,11 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
             allowedContentTypes: [.usdz, .data],
             allowsMultipleSelection: false
         ) { result in
+            let destination = scanDestination
             switch result {
             case .success(let urls):
                 guard let url = urls.first else { return }
-                actions.submit { await importModel(url, scoped: true) }
+                actions.submit { await importModel(url, scoped: true, destination: destination) }
             case .failure(let failure):
                 if (failure as NSError).code != NSUserCancelledError {
                     report(
@@ -334,7 +364,7 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                 if contributionUsesLiDAR { scanning = true }
                 else { importing = true }
             }
-            Button("Cancel", role: .cancel) { contributionTarget = nil }
+            Button("Cancel", role: .cancel) { scanDestination = .newRoom }
         } message: {
             Text("Enter this scan's origin and heading in the shared room. Only use zero when both scans share the same origin. The Linux service combines the registered geometry.")
         }
@@ -396,18 +426,37 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
             .fullScreenCover(isPresented: $scanning, onDismiss: dismissRoomScan) {
                 roomScan
             }
+            .alert("Couldn’t Add Room Scan", isPresented: $showingScanRecovery) {
+                Button("Save Scan to Files…") { savingScanToFiles = true }
+                Button("Discard Scan", role: .destructive) { clearUnsavedScan() }
+            } message: {
+                Text("\(scanFailure)\n\nSave the .wendysite file to import it later.")
+            }
+            .fileMover(isPresented: $savingScanToFiles, file: unsavedScan) { result in
+                switch result {
+                case .success: clearUnsavedScan()
+                case .failure(let cause):
+                    scanFailure = cause.localizedDescription
+                    showingScanRecovery = true
+                }
+            } onCancellation: { showingScanRecovery = true }
         #endif
     }
 
     #if os(iOS)
     private var roomScan: some View {
-        SiteRoomCapture(requiresVisualReferences: alignmentScanCamera != nil, completion: completeRoomScan)
-            .onAppear { scanPresentationActive = true }
+        SiteRoomCapture(
+            requiresVisualReferences: alignmentScanCamera != nil,
+            recordsCaptureLocation: scanDestination.recordsCaptureLocation,
+            completion: completeRoomScan
+        )
+        .onAppear { scanPresentationActive = true }
     }
 
     private func dismissRoomScan() {
         alignmentScanCamera = nil
         scanPresentationActive = false
+        if unsavedScan != nil { showingScanRecovery = true }
         if let pendingAlignment {
             self.pendingAlignment = nil
             calibrate?(pendingAlignment.0, pendingAlignment.1)
@@ -416,17 +465,27 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
 
     private func completeRoomScan(_ result: Result<URL, Error>) {
         let alignmentCamera = alignmentScanCamera
+        let destination = scanDestination
         alignmentScanCamera = nil
         scanning = false
         switch result {
         case .success(let url):
             actions.submit {
-                await importModel(url, scoped: false, alignmentCamera: alignmentCamera)
-                try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+                let saved = await importModel(url, scoped: false, destination: destination, alignmentCamera: alignmentCamera) { cause in
+                    unsavedScan = url
+                    scanFailure = cause.localizedDescription
+                    if !scanPresentationActive { showingScanRecovery = true }
+                }
+                if saved { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
             }
         case .failure(let cause):
             report(cause, message: "The room scan could not be saved. Scan the room again.")
         }
+    }
+
+    private func clearUnsavedScan() {
+        if let unsavedScan { try? FileManager.default.removeItem(at: unsavedScan.deletingLastPathComponent()) }
+        unsavedScan = nil
     }
     #endif
 
@@ -450,7 +509,7 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
             }
             Divider()
             Button("Import Model or Site", systemImage: "square.and.arrow.down") {
-                contributionTarget = nil; importing = true
+                scanDestination = .newRoom; importing = true
             }
             Button("New robot space", systemImage: "plus") {
                     actions.submit {
@@ -467,13 +526,26 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                 }
             }
             if let current {
+                Button("Rename Room…", systemImage: "pencil") { roomToRename = current }
+                if let store {
+                    Button("Replace Room Scan from File…") {
+                        scanDestination = .replacement(current, store); importing = true
+                    }
+                    #if os(iOS)
+                    if SiteRoomCapture.isSupported {
+                        Button("Rescan This Room", systemImage: "viewfinder") {
+                            scanDestination = .replacement(current, store); alignmentScanCamera = nil; scanning = true
+                        }
+                    }
+                    #endif
+                }
                 Button("Contribute model to this room") {
-                    contributionTarget = current.site; contributionUsesLiDAR = false; registeringContribution = true
+                    scanDestination = .contribution(current.site); contributionUsesLiDAR = false; registeringContribution = true
                 }
                 #if os(iOS)
                 if SiteRoomCapture.isSupported {
                     Button("Contribute LiDAR to this room") {
-                        contributionTarget = current.site; contributionUsesLiDAR = true; registeringContribution = true
+                        scanDestination = .contribution(current.site); contributionUsesLiDAR = true; registeringContribution = true
                     }
                 }
                 #endif
@@ -496,7 +568,7 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
             }
             #if os(iOS)
                 if SiteRoomCapture.isSupported {
-                    Button("Scan Room", systemImage: "viewfinder") { contributionTarget = nil; alignmentScanCamera = nil; scanning = true }
+                    Button("Scan Room", systemImage: "viewfinder") { scanDestination = .newRoom; alignmentScanCamera = nil; scanning = true }
                 }
             #endif
             if !removedSites.isEmpty {
@@ -520,10 +592,10 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                     catch { report(error, message: "The space could not be created on Linux.") }
                 }
             }
-            Button("Import Model") { contributionTarget = nil; importing = true }.buttonStyle(.borderedProminent)
+            Button("Import Model") { scanDestination = .newRoom; importing = true }.buttonStyle(.borderedProminent)
             #if os(iOS)
                 if SiteRoomCapture.isSupported {
-                    Button("Scan Room") { contributionTarget = nil; alignmentScanCamera = nil; scanning = true }.buttonStyle(.bordered)
+                    Button("Scan Room") { scanDestination = .newRoom; alignmentScanCamera = nil; scanning = true }.buttonStyle(.bordered)
                 }
             #endif
         }
@@ -563,6 +635,7 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                     people: peopleEnabled && !selectingPeopleFloor && placingCamera == nil ? people : [],
                     selectingPeopleFloor: peopleEnabled && selectingPeopleFloor,
                     selectPeopleFloor: { point in
+                        guard self.current?.matches(frame: current.frame) == true else { return }
                         peopleFloorY = point.y; selectingPeopleFloor = false; people = []
                     },
                     placingCamera: placingCamera,
@@ -574,6 +647,7 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                     },
                     place: { id, point in
                         actions.submit {
+                            guard self.current?.matches(frame: current.frame) == true else { return }
                             let saved = await edit { site in
                                 if var pending = pendingCamera, pending.id == id {
                                     pending.position = point
@@ -587,7 +661,8 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                     },
                     robot: robotRender,
                     robotPoint: { point, immediate in
-                        robots.point(point, immediate: immediate)
+                        guard self.current?.matches(frame: current.frame) == true else { return }
+                        robots.point(point, frame: current.frame, immediate: immediate)
                         if !robots.placing, robots.destination != nil { showingRobotControls = true }
                     },
                     selectRobot: {
@@ -597,14 +672,41 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                     fog: fogConfiguration(current, robot: robotRender),
                     fogSummary: { fogSummary = $0 }
                 )
-                #if os(iOS)
+                #if os(macOS)
+                .overlay {
+                    if robots.canUseLocalMap, placingCamera == nil, !selectingPeopleFloor, selectedCamera == nil {
+                        if browsingRoom {
+                            VStack {
+                                HStack {
+                                    Spacer()
+                                    Button("Go2 local map", systemImage: "map") { browsingRoom = false }
+                                }
+                                Spacer()
+                            }.padding(16)
+                        } else if let reading = robots.telemetry.reading {
+                            Go2NavigationMapView(model: robots, reading: reading, showRoom: { browsingRoom = true })
+                                .id(robots.handle)
+                        }
+                    }
+                }
+                .onChange(of: robots.handle) { browsingRoom = false }
+                .onChange(of: robots.reading?.aligned) { browsingRoom = false }
+                #else
                 .ignoresSafeArea(.container, edges: .bottom)
                 #endif
+            }
+            .onReceive(robots.$confirmedRoomFrame.compactMap { $0 }) { frame in
+                if let room = sites.first(where: { $0.matches(frame: frame) }), room.id != selectedSite {
+                    openRobotRoom(room.id)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             #if os(macOS)
             .overlay(alignment: .bottomLeading) {
-                SiteRobotPanel(model: robots, session: robotSession, gatewayName: robotGatewayName, site: current.site, modelURL: current.modelURL, availableHeight: geometry.size.height - 32)
+                SiteRobotPanel(model: robots, session: robotSession, gatewayName: robotGatewayName, site: current.site, modelURL: current.modelURL,
+                    availableHeight: geometry.size.height - 32, robotRoom: { serial in
+                        try await store?.robotRoom(serial: serial, among: sites)
+                    }, selectRoom: openRobotRoom)
                     .padding(16)
             }
             .overlay(alignment: .bottomTrailing) {
@@ -618,7 +720,9 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                         Button("Cancel Placement") { placingCamera = nil; pendingCamera = nil }
                     }
                     HStack {
-                        MobileSiteRobotPanel(model: robots, session: robotSession, gatewayName: robotGatewayName, site: current.site, modelURL: current.modelURL, isPresented: $showingRobotControls)
+                        MobileSiteRobotPanel(model: robots, session: robotSession, gatewayName: robotGatewayName, site: current.site, modelURL: current.modelURL, robotRoom: { serial in
+                            try await store?.robotRoom(serial: serial, among: sites)
+                        }, selectRoom: openRobotRoom, isPresented: $showingRobotControls)
                         Button("Cameras", systemImage: "video") {
                             robots.stop(); showingRobotControls = false; robots.selected = false
                             camerasExpanded = true
@@ -858,6 +962,7 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
             return
         }
         if onGateway(camera), current.visualMapURL == nil, SiteRoomCapture.isSupported {
+            scanDestination = .newRoom
             alignmentScanCamera = camera
             scanning = true
             return
@@ -987,9 +1092,17 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
         }
     }
 
+    private func openRobotRoom(_ id: UUID) {
+        selectedSite = id
+        selectedCamera = nil
+        placingCamera = nil
+        pendingCamera = nil
+    }
+
     private func load() async {
         let attempt = UUID()
         loadID = attempt
+        roomToRename = nil
         loading = true
         loadError = false
         store = nil
@@ -1017,24 +1130,37 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
         }
     }
 
-    private func importModel(_ url: URL, scoped: Bool, alignmentCamera: SiteCamera? = nil) async {
-        guard !busy, let store else { return }
+    @discardableResult
+    private func importModel(
+        _ url: URL, scoped: Bool, destination: ScanDestination = .newRoom, alignmentCamera: SiteCamera? = nil,
+        onImportFailure: ((any Error) -> Void)? = nil
+    ) async -> Bool {
+        guard !busy, let store else {
+            onImportFailure?(WendyError(message: "The room store is unavailable."))
+            return false
+        }
         busy = true
         let access = scoped && url.startAccessingSecurityScopedResource()
         defer {
             if access { url.stopAccessingSecurityScopedResource() }
             busy = false
         }
+        var saved = false
+        var replacement: StoredSite?
         do {
-            if let target = contributionTarget {
-                defer { contributionTarget = nil }
+            if case let .replacement(room, gateway) = destination {
+                guard gateway === store else { throw WendyError(message: "The selected gateway changed. Open the original room to replace its scan.") }
+                replacement = room
+            }
+            if case let .contribution(target) = destination {
                 guard let x = Double(contributionX), let y = Double(contributionY), let z = Double(contributionZ),
                       let yaw = Double(contributionYaw), [x,y,z,yaw].allSatisfy({ $0.isFinite }) else {
                     throw WendyError(message: "Enter a finite position and heading for the scan.")
                 }
                 try await store.contribute(model: url, to: target, transform: [x,y,z,yaw * .pi / 180])
+                saved = true
                 sites = try await store.list()
-                return
+                return true
             }
             var created: StoredSite
             if url.pathExtension.lowercased() == "wendysite" {
@@ -1056,7 +1182,8 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                         .checkConsistency: true, .convertToYUp: true, .convertUnitsToMeters: 1.0,
                     ]
                 )
-                created = try await store.importArchive(archive)
+                if let replacement { created = try await store.replaceScan(in: replacement, with: archive) }
+                else { created = try await store.importArchive(archive) }
             } else {
                 // Fail before saving if the USDZ is not a renderable scene.
                 try SiteStore.validateModel(url)
@@ -1066,11 +1193,15 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                         .checkConsistency: true, .convertToYUp: true, .convertUnitsToMeters: 1.0,
                     ]
                 )
-                created = try await store.create(
-                    name: url.deletingPathExtension().lastPathComponent,
-                    model: url
-                )
+                let name = url.deletingPathExtension().lastPathComponent
+                if let replacement {
+                    let archive = try SiteArchive(site: Site(name: name), model: Data(contentsOf: url))
+                    created = try await store.replaceScan(in: replacement, with: archive)
+                } else {
+                    created = try await store.create(name: name, model: url)
+                }
             }
+            saved = true
             if let camera = alignmentCamera, created.visualMapURL != nil {
                 var placed = camera
                 placed.position = nil
@@ -1080,17 +1211,25 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                 if scanPresentationActive { pendingAlignment = (created, placed) }
                 else { calibrate?(created, placed) }
             }
-            sites.append(created)
+            guard self.store === store else { return saved }
+            if let index = sites.firstIndex(where: { $0.id == created.id }) {
+                if sites[index].revision <= created.revision { sites[index] = created }
+            } else { sites.append(created) }
             selectedSite = created.id
             selectedCamera = nil
             placingCamera = nil
         } catch {
-            report(
-                error,
-                message: (error as? SiteError)?.errorDescription
-                    ?? "The model could not be imported. Choose a valid USDZ file and try again."
-            )
+            if !saved, let onImportFailure { onImportFailure(error) }
+            else if case .replacement = destination { report(error, message: error.localizedDescription) }
+            else {
+                report(
+                    error,
+                    message: (error as? SiteError)?.errorDescription
+                        ?? "The model could not be imported. Choose a valid USDZ file and try again."
+                )
+            }
         }
+        return saved
     }
 
     private func exportSite(_ id: UUID) async {
@@ -1113,9 +1252,9 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
         change(&site)
         do {
             try await store.save(site)
-            if let index = sites.firstIndex(where: { $0.id == site.id }) {
-                sites[index].site = site
-            }
+            guard self.store === store, let index = sites.firstIndex(where: { $0.id == site.id }),
+                  sites[index].site.modelRevision == site.modelRevision else { return false }
+            sites[index].site = site
             return true
         } catch {
             report(error, message: "Your changes could not be saved. Try again.")
@@ -1143,6 +1282,74 @@ func isCancelledSiteOperation(_ error: any Error) -> Bool {
     error is CancellationError
         || (error as? URLError)?.code == .cancelled
         || (error as? WendyError)?.code == .cancelled
+}
+
+private struct RenameRoomView: View {
+    let originalName: String
+    let save: (String) async throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+    @State private var name: String
+    @State private var saving = false
+    @State private var error: String?
+    @State private var actions = AsyncActions()
+
+    init(name: String, save: @escaping (String) async throws -> Void) {
+        originalName = name
+        _name = State(initialValue: name)
+        self.save = save
+    }
+
+    private var newName: String? {
+        guard let value = SiteStore.roomName(name), value != originalName else { return nil }
+        return value
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Room name", text: $name)
+                    .focused($focused)
+                    .onSubmit(submit)
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+            .formStyle(.grouped)
+            .disabled(saving)
+            .navigationTitle("Rename Room")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: submit)
+                        .disabled(saving || newName == nil)
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 360, minHeight: 180)
+        #else
+        .presentationDetents([.medium])
+        #endif
+        .interactiveDismissDisabled(saving)
+        .onAppear { focused = true }
+        .task { await actions.run() }
+    }
+
+    private func submit() {
+        guard !saving, let name = newName else { return }
+        saving = true
+        error = nil
+        actions.submit {
+            defer { saving = false }
+            do {
+                try await save(name)
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
 }
 
 private struct SiteFileDocument: FileDocument {

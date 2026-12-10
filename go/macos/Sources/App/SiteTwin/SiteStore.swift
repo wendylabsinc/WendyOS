@@ -9,6 +9,8 @@ public struct StoredSite: Sendable, Identifiable {
     public var floorTiles: [SitePoint] = []
     public var revision: UInt64 = 0
     public var id: UUID { site.id }
+    var frame: String { "\(id)/\(site.modelRevision)" }
+    func matches(frame: String) -> Bool { self.frame.caseInsensitiveCompare(frame) == .orderedSame }
 }
 
 /// Site data contains no connection credentials. Import never initiates network
@@ -76,6 +78,12 @@ public actor SiteStore {
         self.directory = directory; self.endpoint = endpoint; self.fetch = fetch
     }
 
+    private struct RequestRejected: LocalizedError {
+        var status: Int?
+        var detail: String
+        var errorDescription: String? { "The Linux digital twin rejected the request. Refresh the room before retrying. " + detail }
+    }
+
     private func request(_ path: String, method: String = "GET", body: Data? = nil) async throws -> Data {
         guard let endpoint else { throw SiteError.missingSite }
         var request = URLRequest(url: endpoint.appendingPathComponent(path))
@@ -85,9 +93,27 @@ public actor SiteStore {
         request.timeoutInterval = 30
         let (data, response) = try await fetch(request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw WendyError(message: "The Linux digital twin rejected the request. Refresh the room before retrying. " + String(decoding: data.prefix(1024), as: UTF8.self))
+            throw RequestRejected(status: (response as? HTTPURLResponse)?.statusCode, detail: String(decoding: data.prefix(1024), as: UTF8.self))
         }
         return data
+    }
+
+    func robotRoom(serial: String, among rooms: [StoredSite]) async throws -> Site? {
+        struct Observation: Encodable { var Operation = "observe"; var Serial: String }
+        struct Reply: Decodable {
+            struct State: Decodable { var Frame: String; var Aligned, Disconnected: Bool }
+            var Snapshot: State
+        }
+        let body = try JSONEncoder().encode(Observation(Serial: serial))
+        do {
+            let data = try await request("v1/robot", method: "POST", body: body)
+            let state = try JSONDecoder().decode(Reply.self, from: data).Snapshot
+            guard state.Aligned, !state.Disconnected else { return nil }
+            return rooms.first { $0.matches(frame: state.Frame) }?.site
+        } catch let error as RequestRejected where error.status == 400 &&
+            error.detail.trimmingCharacters(in: .whitespacesAndNewlines) == "robot observation is not available" {
+            return nil
+        }
     }
 
     private func remoteList(removed: Bool) async throws -> [StoredSite] {
@@ -147,9 +173,9 @@ public actor SiteStore {
         }
         var map: SiteVisualMap?
         if hasMap {
-            let data = try readCacheFile(folder.appendingPathComponent("visual-map.json"), maximumBytes: SiteVisualMap.maximumBytes)
+            let data = try readCacheFile(SiteVisualMap.storedURL(in: folder), maximumBytes: SiteVisualMap.maximumBytes)
             guard SiteVisualMap.digest(data) == manifest.visualMapDigest, let model else { throw SiteError.invalidSite }
-            let value = try JSONDecoder().decode(SiteVisualMap.self, from: data)
+            let value = try SiteVisualMap.decodeFile(data)
             try value.validate(modelRevision: room.site.modelRevision, model: model)
             map = value
         }
@@ -165,6 +191,8 @@ public actor SiteStore {
 
     private func cache(_ room: RemoteRoom) throws -> StoredSite {
         try room.site.validate()
+        // A poll begun before a rescan may arrive after the new frame.
+        if let latest = rendered[room.site.id], latest.revision > room.revision { return latest }
         guard room.hasModel != true || room.model != nil,
               room.hasVisualMap != true || room.visualMap != nil else { throw SiteError.invalidSite }
         let folder = assetFolder(room.site)
@@ -185,15 +213,16 @@ public actor SiteStore {
         if let visualMap = room.visualMap {
             guard let bytes = room.model else { throw SiteError.invalidSite }
             try visualMap.validate(modelRevision: room.site.modelRevision, model: bytes)
-            let mapURL = folder.appendingPathComponent("visual-map.json")
+            let mapURL = folder.appendingPathComponent(SiteVisualMap.filename)
             map = mapURL
-            let data = try JSONEncoder().encode(visualMap)
+            let data = try visualMap.fileData()
             mapDigest = SiteVisualMap.digest(data)
             if (try? Data(contentsOf: mapURL)) != data { try data.write(to: mapURL, options: .atomic) }
         }
         let manifest = CachedAssets(modelRevision: room.site.modelRevision,
                                     modelDigest: room.model.map(SiteVisualMap.digest), visualMapDigest: mapDigest)
         try JSONEncoder().encode(manifest).write(to: folder.appendingPathComponent("assets.json"), options: .atomic)
+        if map != nil { try? FileManager.default.removeItem(at: folder.appendingPathComponent(SiteVisualMap.legacyFilename)) }
         remoteRooms[room.site.id] = room
         let stored = StoredSite(site: room.site, modelURL: model, visualMapURL: map, points: room.points ?? [], floorTiles: room.floorTiles ?? [], revision: room.revision)
         rendered[room.site.id] = stored
@@ -203,6 +232,20 @@ public actor SiteStore {
     private func putRemote(_ room: RemoteRoom) async throws -> StoredSite {
         let data = try await request("v1/rooms/" + room.site.id.uuidString.lowercased(), method: "PUT", body: JSONEncoder().encode(room))
         return try cache(JSONDecoder().decode(RemoteRoom.self, from: data))
+    }
+
+    func replaceScan(in original: StoredSite, with archive: SiteArchive) async throws -> StoredSite {
+        var site = original.site
+        site.replaceModel(metresPerUnit: archive.site.metresPerModelUnit)
+        site.captureLocation = archive.site.captureLocation
+        var map = archive.visualMap
+        map?.modelRevision = site.modelRevision
+        let update = RemoteRoom(site: site, revision: original.revision, model: archive.model, visualMap: map, removed: false)
+        let path = "v1/rooms/\(site.id.uuidString.lowercased())/frames/\(site.modelRevision.uuidString.lowercased())"
+        let data = try await request(path, method: "PUT", body: JSONEncoder().encode(update))
+        let room = try JSONDecoder().decode(RemoteRoom.self, from: data)
+        guard room.site.id == original.id, room.site.modelRevision == site.modelRevision else { throw SiteError.invalidSite }
+        return try cache(room)
     }
 
     public func contribute(model: URL, to site: Site, transform: [Double]) async throws {
@@ -327,7 +370,7 @@ public actor SiteStore {
         guard site.id == id else { throw SiteError.invalidSite }
         let model = folder.appendingPathComponent("model.usdz")
         try Self.validateModel(model)
-        let map = folder.appendingPathComponent("visual-map.json")
+        let map = SiteVisualMap.storedURL(in: folder)
         return StoredSite(site: site, modelURL: model, visualMapURL: FileManager.default.fileExists(atPath: map.path) ? map : nil)
     }
 
@@ -411,6 +454,27 @@ public actor SiteStore {
         )
     }
 
+    static func roomName(_ input: String) -> String? {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 200, name.utf8.count <= 800 else { return nil }
+        return name
+    }
+
+    func renameRoom(id: UUID, to input: String) async throws -> StoredSite {
+        guard let name = Self.roomName(input) else { throw SiteError.invalidSite }
+        if endpoint != nil {
+            guard let room = remoteRooms[id], !room.removed else { throw SiteError.missingSite }
+            var site = room.site
+            site.name = name
+            // A revision-checked metadata update keeps the gateway's existing scan assets.
+            return try await putRemote(RemoteRoom(site: site, revision: room.revision, removed: false))
+        }
+        var stored = try read(id: id, folder: folder(id))
+        stored.site.name = name
+        try await save(stored.site)
+        return stored
+    }
+
     public func archive(id: UUID) async throws -> SiteArchive {
         if endpoint != nil {
             _ = try await remoteLoad(id)
@@ -468,7 +532,7 @@ public actor SiteStore {
                 options: .atomic
             )
             if let map = archive.visualMap {
-                try JSONEncoder().encode(map).write(to: destination.appendingPathComponent("visual-map.json"), options: .atomic)
+                try map.fileData().write(to: destination.appendingPathComponent(SiteVisualMap.filename), options: .atomic)
             }
             try await save(site)
             return try await load(id: site.id)

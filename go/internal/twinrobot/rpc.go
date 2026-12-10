@@ -4,13 +4,38 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 	"io"
 	"net/http"
+	"strings"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
+	"github.com/wendylabsinc/wendy/go/internal/shared/twinaction"
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
+	"github.com/wendylabsinc/wendy/go/internal/twinvision"
 )
 
 // Request carries intent. Planning, freshness checks and movement stay on Linux.
+type RoomCameraSample struct {
+	AfterDemandMS float64
+	Frame         twinvision.Frame
+	MeasuredLens  []float64
+}
+
+type NativeGo2Lens struct {
+	MeasuredAt float64
+	Values     [9]float64
+}
+
 type Request struct {
+	NativeLens              *NativeGo2Lens    `json:",omitempty"`
+	MapEpoch                *uint64           `json:",omitempty"`
+	PreserveRoomAlignment   bool              `json:"-"`
+	CameraSample            *RoomCameraSample `json:",omitempty"`
+	ConfirmedFrameAvailable bool              `json:",omitempty"`
+	ChairGeometryAvailable  bool              `json:",omitempty"`
+	CameraAvailable         bool              `json:",omitempty"`
+	Explore                 bool              `json:",omitempty"`
+	ExcludedLandmarks       *[]int            `json:",omitempty"`
 	Operation               string
 	Handle                  string
 	Serial                  string
@@ -21,19 +46,53 @@ type Request struct {
 	Direction, Index        int
 	Mesh                    []sitenav.Triangle
 	Fusion                  json.RawMessage
+	// find: what to look for, whether to bark, and the gateway's loopback
+	// Ollama port and preferred vision model. find-view: one JPEG camera frame
+	// answering FindStatus.WantsView.
+	Query     string
+	Bark      bool
+	Model     string
+	ModelPort uint32
+	View      uint64
+	Image     []byte
+}
+
+// FindStatus is the progress of one "find this object" mission. Linux owns the
+// search, perception and movement; the client renders this and supplies the
+// decoded camera frames Linux asks for.
+type FindStatus struct {
+	State     string // "", searching, found, not-found, failed
+	Phase     string // recalling, looking, thinking, turning, moving, approaching, barking
+	Message   string
+	Query     string
+	WantsView uint64 // nonzero: upload a camera frame captured after this request
+	// Viewpoints counts places searched; Views counts camera frames examined.
+	Viewpoints, Views int
+	Remembered        bool // started at a location saved by an earlier find
+	Seen, Located     bool // seen by the camera; placed in the room by LiDAR or floor geometry
+	X, Z              float64
+	Box               [4]float64 // x, y, width, height as fractions of frame BoxView
+	BoxView           uint64
+	Barked            bool
+	BarkFailure       string
 }
 type Response struct {
-	SearchState   string
-	SearchMessage string
-	SearchTurns   int
-	SearchMoves   int
-	SearchPhase   string
-	RoomID        string
-	Handle        string
-	Snapshot      SiteRobotSnapshot
-	Candidates    []SiteRobotCandidate
-	Fusion        json.RawMessage
-	Video         []byte
+	GatewayDiscovery bool   `json:",omitempty"`
+	NeedsGeometry    bool   `json:",omitempty"`
+	CameraDemand     uint64 `json:",omitempty"`
+	CameraMessage    string `json:",omitempty"`
+	Find             FindStatus
+	SearchState      string
+	SearchMessage    string
+	SearchTurns      int
+	SearchMoves      int
+	SearchPhase      string
+	RoomID           string
+	Handle           string
+	Snapshot         SiteRobotSnapshot
+	Candidates       []SiteRobotCandidate
+	Fusion           json.RawMessage
+	Video            []byte
 }
 type Remote struct {
 	Client      *http.Client
@@ -42,6 +101,14 @@ type Remote struct {
 
 func (r *Remote) Call(q Request) (Response, error) {
 	q.Handle = r.Handle
+	// Older controllers reject unknown JSON fields. Advertise the desktop
+	// export capability on HTTP while retaining the typed local bridge field.
+	chairGeometryAvailable := q.ChairGeometryAvailable
+	q.ChairGeometryAvailable = false
+	nativeLens := q.NativeLens
+	q.NativeLens = nil
+	confirmedFrameAvailable := q.ConfirmedFrameAvailable
+	q.ConfirmedFrameAvailable = false
 	var result Response
 	body, err := json.Marshal(q)
 	if err != nil {
@@ -52,6 +119,22 @@ func (r *Remote) Call(q Request) (Response, error) {
 		return result, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if q.PreserveRoomAlignment {
+		req.Header.Set("Wendy-Preserve-Room-Alignment", "true")
+	}
+	if confirmedFrameAvailable {
+		req.Header.Set("Wendy-Localization-Result", "confirmed-frame")
+		if nativeLens != nil {
+			raw, err := json.Marshal(nativeLens)
+			if err != nil {
+				return result, err
+			}
+			req.Header.Set("Wendy-Go2-Native-Lens", string(raw))
+		}
+	}
+	if chairGeometryAvailable {
+		req.Header.Set("Wendy-Room-Geometry", "chairs")
+	}
 	response, err := r.Client.Do(req)
 	if err != nil {
 		return result, err
@@ -59,13 +142,26 @@ func (r *Remote) Call(q Request) (Response, error) {
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return result, fmt.Errorf("digital twin: %s", message)
+		cause := fmt.Errorf("digital twin: %s", strings.TrimSpace(string(message)))
+		switch response.Header.Get(twinaction.ErrorCodeHeader) {
+		case "unauthenticated":
+			return result, failure.Wrap(cause, failure.AuthenticationRequired, failure.SignIn)
+		case "permission_denied":
+			return result, failure.Wrap(cause, failure.AccessDenied, failure.None)
+		case "rate_limited", "robot_busy":
+			return result, failure.Wrap(cause, failure.ServiceBusy, failure.Wait)
+		case "unavailable", "timeout", "lease_expired", "observation_unavailable":
+			return result, failure.Wrap(cause, failure.ServiceBusy, failure.Retry)
+		case "cancelled":
+			return result, failure.Wrap(cause, failure.Cancelled, failure.None)
+		}
+		return result, cause
 	}
 	err = json.NewDecoder(io.LimitReader(response.Body, 32<<20)).Decode(&result)
 	return result, err
 }
 func (r *Remote) Snapshot() SiteRobotSnapshot {
-	v, e := r.Call(Request{Operation: "poll"})
+	v, e := r.Call(Request{Operation: "poll", Enabled: true})
 	if e != nil {
 		return SiteRobotSnapshot{Disconnected: true, Message: e.Error()}
 	}

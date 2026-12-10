@@ -546,15 +546,17 @@ func TestProviderBuildOffersFullclean(t *testing.T) {
 		name                string
 		interactive, accept bool
 		opts                runOptions
+		buildDir            string
 		wantBuilds          int
-		wantClean           bool
+		wantCommand         string
 		wantErr             bool
 		wantCancelled       bool
 	}{
-		{name: "accept", interactive: true, accept: true, wantBuilds: 2, wantClean: true},
+		{name: "accept", interactive: true, accept: true, wantBuilds: 2, wantCommand: "run idf.py --preview fullclean v6.1"},
 		{name: "decline", interactive: true, wantBuilds: 1, wantErr: true, wantCancelled: true},
 		{name: "noninteractive", wantBuilds: 1, wantErr: true},
-		{name: "yes", opts: runOptions{yes: true}, wantBuilds: 2, wantClean: true},
+		{name: "yes", opts: runOptions{yes: true}, wantBuilds: 2, wantCommand: "run idf.py --preview fullclean v6.1"},
+		{name: "simulator", opts: runOptions{yes: true}, buildDir: ".wendy-build/sim-uart/build", wantBuilds: 2, wantCommand: "run idf.py --preview -B .wendy-build/sim-uart/build fullclean v6.1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -569,7 +571,7 @@ func TestProviderBuildOffersFullclean(t *testing.T) {
 
 			toolchain := &espidftoolchain.ProjectToolchain{}
 			toolchain.UseIDF("v6.1", true)
-			changed := &providers.IDFVersionChangedError{Configured: "v6.0.3", Version: "v6.1", Toolchain: toolchain}
+			changed := &providers.IDFVersionChangedError{Configured: "v6.0.3", Version: "v6.1", Toolchain: toolchain, BuildDir: tc.buildDir}
 			p := &sequenceProvider{errs: []error{changed}}
 			_, err := providerBuild(context.Background(), p, models.ExternalDevice{}, dir, "esp-idf", "test", tc.opts)
 			if (err != nil) != tc.wantErr || (tc.wantCancelled && !errors.Is(err, ErrUserCancelled)) || (tc.wantErr && !tc.wantCancelled && !errors.Is(err, changed)) {
@@ -581,9 +583,12 @@ func TestProviderBuildOffersFullclean(t *testing.T) {
 			if tc.interactive && (len(*prompts) != 1 || (*prompts)[0] != "Clean the build folder with idf.py fullclean now?") {
 				t.Errorf("prompts = %q", *prompts)
 			}
-			commands, _ := os.ReadFile(filepath.Join(dir, "idf-commands"))
-			if cleaned := strings.Contains(string(commands), "run idf.py --preview fullclean v6.1"); cleaned != tc.wantClean {
-				t.Errorf("fullclean ran = %v, want %v; commands: %s", cleaned, tc.wantClean, commands)
+			commands, err := os.ReadFile(filepath.Join(dir, "idf-commands"))
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSpace(string(commands)); got != tc.wantCommand {
+				t.Errorf("commands = %q, want %q", got, tc.wantCommand)
 			}
 		})
 	}

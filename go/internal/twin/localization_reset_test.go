@@ -56,7 +56,7 @@ func TestResetLocalizationClearsOnlyRobotReferencesAndPendingSearch(t *testing.T
 	other := resetTestRoom(t, store)
 	frame := before.Site.ID + "/" + before.Site.ModelRevision
 	server := &Server{Store: store}
-	handler := server.Handler()
+	server.initialize()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	robot := &resetRobot{sequence: 2_000_003}
@@ -64,7 +64,7 @@ func TestResetLocalizationClearsOnlyRobotReferencesAndPendingSearch(t *testing.T
 	server.robots["handle"] = session
 	body, _ := json.Marshal(twinrobot.Request{Operation: "reset-localization", Handle: "handle", Sequence: 3, Frame: frame})
 	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, httptest.NewRequest("POST", "/v1/robot", bytes.NewReader(body)))
+	server.robotSessionAction(w, httptest.NewRequest("POST", "/v1/robot", bytes.NewReader(body)))
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
@@ -126,5 +126,33 @@ func TestResetLocalizationFailurePreservesReferencesAndNewerSearch(t *testing.T)
 				t.Fatal("failed reset erased data or cancelled newer search")
 			}
 		})
+	}
+}
+
+type staleLocalDestinationRobot struct{ robotControl }
+
+func (*staleLocalDestinationRobot) LocalDestination(uint64, uint64, sitenav.Point, bool) error {
+	return twinrobot.ErrLocalMapChanged
+}
+
+func TestStaleLocalMapRequestPreservesJobsAndReservation(t *testing.T) {
+	srv := &Server{}
+	srv.initialize()
+	search, cancelSearch := context.WithCancel(t.Context())
+	defer cancelSearch()
+	find, cancelFind := context.WithCancel(t.Context())
+	defer cancelFind()
+	const previous = 2*desktopSequenceStride - 1
+	session := &robotSession{robot: &staleLocalDestinationRobot{}, lastReserved: previous, searchRoot: desktopSequenceStride, searchCancel: cancelSearch, findRoot: desktopSequenceStride, findCancel: cancelFind}
+	srv.robots["h"] = session
+	epoch := uint64(1)
+	body, err := json.Marshal(twinrobot.Request{Operation: "local-destination", Handle: "h", Sequence: 3, MapEpoch: &epoch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	srv.robotSessionAction(w, httptest.NewRequest("POST", "/v1/robot", bytes.NewReader(body)))
+	if w.Code == 200 || search.Err() != nil || find.Err() != nil || session.lastReserved != previous {
+		t.Fatalf("stale local point interrupted work: response=%d search=%v find=%v reservation=%d", w.Code, search.Err(), find.Err(), session.lastReserved)
 	}
 }

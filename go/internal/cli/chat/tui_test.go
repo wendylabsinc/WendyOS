@@ -779,3 +779,49 @@ func TestUIReconfigureRetainsTranscriptForResume(t *testing.T) {
 		t.Fatalf("conversation disappeared after returning from setup: %#v", resumed.transcript)
 	}
 }
+
+func TestUIStationaryLocalizationApprovalDoesNotCarryOverToMotion(t *testing.T) {
+	base := &engineTestExecutor{tools: []Tool{robotCommandTestTool()}}
+	base.run = func(_ context.Context, call ToolCall) (string, error) {
+		var args struct{ Action string }
+		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.Action != "localize" {
+			return "", fmt.Errorf("unexpected command %s", call.Arguments)
+		}
+		return `{"state":"rejected","message":"Only parallel surface directions match. No alignment was confirmed and no movement was requested.","snapshot":{"Aligned":false}}`, nil
+	}
+	provider := uiProviderFunc(func(_ context.Context, messages []Message, _ []Tool, _ func(string)) (Message, error) {
+		last := messages[len(messages)-1]
+		if last.Role == "tool" {
+			return Message{Content: "Motion declined."}, nil
+		}
+		action := "localize"
+		if last.Content == "localize with movement" {
+			action = "localize_active"
+		}
+		return Message{ToolCalls: []ToolCall{{Name: "robot_command", Arguments: json.RawMessage(`{"action":"` + action + `"}`)}}}, nil
+	})
+	m := uiModel(t, provider, &robotCommandTools{base: base}, false)
+	m.opts.Engine.robotControlMode = true
+	for _, turn := range []struct {
+		prompt, action, key string
+		alreadySent         int
+	}{
+		{"localize", "localize", "y", 0},
+		{"localize with movement", "localize_active", "n", 1},
+	} {
+		m.startTurn(turn.prompt)
+		uiWaitForApproval(t, m)
+		var approved struct{ Action string }
+		if err := json.Unmarshal(m.approval.call.Arguments, &approved); err != nil {
+			t.Fatal(err)
+		}
+		if approved.Action != turn.action || len(base.calls) != turn.alreadySent || !strings.Contains(ansi.Strip(m.View()), turn.action) {
+			t.Fatalf("expected approval for %s before dispatch, got %d commands and screen %s", turn.action, len(base.calls), m.View())
+		}
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(turn.key)})
+		uiDrainTurn(t, m)
+	}
+	if len(base.calls) != 1 {
+		t.Fatalf("declined movement reached the controller: %v", base.calls)
+	}
+}

@@ -35,7 +35,7 @@ func TestV1CatalogDoesNotChangePermissionOrPreviousProfiles(t *testing.T) {
 	if readOnlyTool(srv.GetTool("job_inspect").Tool) {
 		t.Fatal("V1 granted automatic host read authority")
 	}
-	for profile, want := range map[string]int{"workflow": 9, "training": 11, "": 16} {
+	for profile, want := range map[string]int{"workflow": 9, "training": 11, "": 17} {
 		if err := s.SetToolProfile(profile); err != nil {
 			t.Fatal(err)
 		}

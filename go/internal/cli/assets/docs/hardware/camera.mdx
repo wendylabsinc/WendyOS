@@ -474,6 +474,10 @@ device immediately at startup may briefly find it output-only while the first
 ROS 2 frame configures the capture format. Retry the initial format/open step
 for up to the agent's 15-second first-frame window.
 
+## Paired Go2 cameras
+
+Go2 robots paired with `wendy device pair --unitree` appear in `camera list` with their connection status. Use the listed ID with `camera view --id <id>` or the stable ID `unitree:<serial>:front` with `--stable-id` to view the robot's H.264 stream. To record it directly over WebRTC, run `wendy data record --source 'unitree:<serial>:front'` with your robot's serial. Default recordings use the ROS 2 loopback camera when available.
+
 ## IP Cameras
 
 WendyOS also manages network (RTSP/ONVIF) cameras alongside local USB and CSI ones. A discovered camera is registered by its MAC address — the one identity that survives a DHCP address change — and given a device ID from a reserved band, `200`–`255`.

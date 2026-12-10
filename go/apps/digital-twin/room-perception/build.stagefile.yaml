@@ -1,0 +1,26 @@
+version: 1
+stages:
+  - name: dependencies
+    from: python:3.11-slim-bookworm
+    install:
+      pip:
+        - packages: ["numpy==1.26.4", "Pillow==11.3.0", "onnxruntime==1.23.2", "protobuf==6.33.0", "websockets==15.0.1"]
+          index: https://pypi.org/simple/
+  - name: model
+    from: dependencies
+    copy:
+      - from: local
+        paths: [models/yolo11n.onnx]
+        dest: /models/
+  - name: app
+    from: model
+    user: "0:0"
+    workdir: /app
+    env:
+      PYTHONUNBUFFERED: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    copy:
+      - from: local
+        paths: [service.py, registry.py, detector.py, navigation.py, color_proposals.py, console.py, height_map.py, calibration_console.py, floor_calibration.py, map_objects.py, site_archive.py, reference_map.py, go2_localization.py, g1_site_localization.py, g1_route.py, site_route.py, site_camera.py, site_find.py, site_visibility.py, camera_video.py, walkable_map.py]
+        dest: /app/
+    cmd: [python3, /app/service.py]

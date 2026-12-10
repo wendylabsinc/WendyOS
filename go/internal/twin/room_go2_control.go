@@ -1,0 +1,405 @@
+package twin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
+	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+)
+
+type roomControlOwner struct {
+	handle              string
+	ctx                 context.Context
+	sealed, matching    bool
+	lastMatch           time.Time
+	matchMessage        string
+	room, frame, digest string
+	sequence            uint64
+	token               string
+	tokenAt             time.Time
+	guard               func() error
+	cancel              context.CancelFunc
+	idle                *time.Timer
+}
+type roomControlRequest struct {
+	Action   string   `json:"action"`
+	Serial   string   `json:"serial"`
+	Frame    string   `json:"frame"`
+	Digest   string   `json:"room_sha256"`
+	Handle   string   `json:"handle"`
+	Sequence uint64   `json:"sequence"`
+	Token    string   `json:"control_token"`
+	X        *float64 `json:"x_m"`
+	Y        *float64 `json:"y_m"`
+	Floor    *float64 `json:"floor_m"`
+}
+type roomRoutePoint struct {
+	X float64 `json:"x_m"`
+	Y float64 `json:"y_m"`
+}
+type roomControlReply struct {
+	Status string           `json:"status"`
+	Handle string           `json:"handle,omitempty"`
+	Token  string           `json:"control_token,omitempty"`
+	Reason string           `json:"reason,omitempty"`
+	Pose   *roomGo2Pose     `json:"pose,omitempty"`
+	Route  []roomRoutePoint `json:"route,omitempty"`
+}
+
+func roomControlBlocked(reason string) roomControlReply {
+	return roomControlReply{Status: "blocked", Reason: reason}
+}
+
+func (s *Server) newRoomControl(id string, q roomControlRequest) *roomControlOwner {
+	ctx, cancel := context.WithCancel(s.Context)
+	t := &bridgeTemperatures{singleBody: q.Serial != "" && os.Getenv("BRIDGE_GO2_SINGLE_BODY_SERIAL") == q.Serial}
+	g := &bridgeOrinThermal{}
+	go t.monitor(ctx, s.Conn, q.Serial, s.capture)
+	if t.singleBody {
+		go g.monitor(ctx, s.Conn)
+	}
+	guard := func() error {
+		if ctx.Err() != nil {
+			return errors.New("Controller session expired.")
+		}
+		now := time.Now()
+		if t.singleBody {
+			g.request(now)
+		}
+		if err := t.check(now); err != nil {
+			return err
+		}
+		if t.singleBody {
+			return g.check(now)
+		}
+		return computeThermal("/sys/class/thermal")
+	}
+	return &roomControlOwner{ctx: ctx, room: id, frame: q.Frame, digest: q.Digest, guard: guard, cancel: cancel, idle: time.AfterFunc(15*time.Second, cancel)}
+}
+func (s *Server) roomControlPaired(ctx context.Context, serial string) bool {
+	if serial == "" || s.Conn == nil {
+		return false
+	}
+	list, err := pb.NewWendyUnitreeServiceClient(s.Conn).ListUnitreePairings(ctx, &pb.ListUnitreePairingsRequest{})
+	if err != nil {
+		return false
+	}
+	for _, r := range list.GetRobots() {
+		if r.GetSerial() == serial && r.GetPaired() && r.GetConnected() {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) selectRoomControl(ctx context.Context, id string, q roomControlRequest) roomControlReply {
+	if q.Serial == "" || q.Handle != "" || s.Store.matchesPoseRoom(id, q.Frame, q.Digest) != nil {
+		return roomControlBlocked("Select the paired Go2 in the current room revision.")
+	}
+	if !s.roomControlPaired(ctx, q.Serial) {
+		return roomControlBlocked("The selected Go2 is not connected to this gateway.")
+	}
+	// An observed hardware limitation can be reported on selection without
+	// acquiring a controller. The controller still checks its own sensors.
+	s.roomFeedMu.Lock()
+	feed := s.roomFeeds[strings.ToLower(id)]
+	s.roomFeedMu.Unlock()
+	if feed != nil && feed.track.serial == q.Serial && strings.EqualFold(feed.frame, q.Frame) && feed.digest == q.Digest {
+		select {
+		case <-feed.ready:
+			if reason := feed.read(ctx).NavigationBlockedReason; reason != "" {
+				return roomControlBlocked(reason)
+			}
+		default:
+		}
+	}
+	handle, err := s.openRobot(twinrobot.Request{Serial: q.Serial, Frame: q.Frame}, true, true)
+	if err != nil {
+		return roomControlBlocked(err.Error())
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	owner := s.robots[handle]
+	if owner == nil || owner.serial != q.Serial {
+		return roomControlBlocked("Controller session expired.")
+	}
+	if owner.roomControl != nil {
+		owner.roomControl.cancel()
+		owner.roomControl.idle.Stop()
+	}
+	owner.roomControl = s.newRoomControl(id, q)
+	owner.roomControl.handle = handle
+	return roomControlReply{Status: "selected", Handle: handle}
+}
+
+func roomControllerState(v twinrobot.SiteRobotSnapshot, frame string) roomControlReply {
+	if v.Disconnected {
+		return roomControlBlocked("Go2 disconnected from its controller.")
+	}
+	if v.StopUnconfirmed {
+		return roomControlBlocked(v.Message)
+	}
+	if v.UsingArrivalTiming || v.TimingUnavailable {
+		return roomControlBlocked("Waiting for capture-timed Go2 LiDAR and odometry.")
+	}
+	if !v.Aligned || !strings.EqualFold(v.Frame, frame) {
+		return roomControlBlocked("Waiting for a stationary room match from the Go2 controller.")
+	}
+	if !v.Pose || !v.Ready || !v.MeasurementsReady || v.UsingArrivalTiming || v.TimingUnavailable {
+		msg := v.ReadinessMessage
+		if msg == "" || (!v.Ready && v.MeasurementsReady) {
+			msg = v.Message
+		}
+
+		if msg == "" {
+			msg = "Waiting for current Go2 pose, LiDAR and floor clearance."
+		}
+		return roomControlBlocked(msg)
+	}
+	out := roomControlReply{Status: "ready", Pose: &roomGo2Pose{v.X, -v.Z, v.Yaw}}
+	if v.Moving {
+		out.Status = "moving"
+	}
+	for _, p := range v.Route {
+		out.Route = append(out.Route, roomRoutePoint{p.X, p.Y})
+	}
+	return out
+}
+
+func (s *Server) roomGo2Control(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var q roomControlRequest
+	if !decode(w, r, &q, 4096) {
+		return
+	}
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	var out roomControlReply
+	switch q.Action {
+	case "select":
+		out = s.selectRoomControl(ctx, id, q)
+	case "poll", "move", "stop", "release":
+		out = s.useRoomControl(ctx, id, q)
+	default:
+		out = roomControlBlocked("Unknown Go2 control action.")
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+func (s *Server) useRoomControl(ctx context.Context, id string, q roomControlRequest) roomControlReply {
+	s.mu.Lock()
+	session := s.robots[q.Handle]
+	s.mu.Unlock()
+	if session == nil {
+		return roomControlBlocked("Controller session expired. Select Go2 again.")
+	}
+	session.operatorMu.RLock()
+	defer session.operatorMu.RUnlock()
+	s.mu.Lock()
+	c := session.roomControl
+	if s.robots[q.Handle] != session || c == nil || c.room != id {
+		s.mu.Unlock()
+		return roomControlBlocked("Controller session expired. Select Go2 again.")
+	}
+	if q.Action == "release" {
+		delete(s.robots, q.Handle)
+		c.token = ""
+		c.cancel()
+		c.idle.Stop()
+		s.mu.Unlock()
+		session.robot.ReleaseOperator()
+		if v := session.robot.Status(); v.StopUnconfirmed {
+			return roomControlBlocked(v.Message)
+		}
+		return roomControlReply{Status: "released"}
+	}
+	now := time.Now()
+	if q.Action == "stop" {
+		c.sealed = true
+		c.cancel()
+		c.idle.Stop()
+		// Stop remains valid when the room, selection or prior click token is stale.
+		// Locally generated Stop uses the next native order even for an old browser packet.
+		next := max(c.sequence+1, q.Sequence)
+		if next >= (^uint64(0)-session.sequenceBase)/desktopSequenceStride {
+			next = c.sequence + 1
+		}
+		if next >= (^uint64(0)-session.sequenceBase)/desktopSequenceStride {
+			delete(s.robots, q.Handle)
+			c.cancel()
+			c.idle.Stop()
+			s.mu.Unlock()
+			session.robot.ReleaseOperator()
+			if v := session.robot.Status(); v.StopUnconfirmed {
+				return roomControlBlocked(v.Message)
+			}
+			return roomControlReply{Status: "released"}
+		}
+		c.sequence, c.token = next, ""
+		sequence := session.sequenceBase + next*desktopSequenceStride
+		session.lastReserved = max(session.lastReserved, sequence+desktopSequenceStride-1)
+		s.mu.Unlock()
+		session.robot.Stop(sequence)
+		if v := session.robot.Status(); v.StopUnconfirmed {
+			return roomControlBlocked(v.Message)
+		}
+		return roomControlReply{Status: "stopped", Handle: q.Handle}
+	}
+	if c.sealed || c.ctx.Err() != nil || time.Since(session.lastActivity) >= 15*time.Second || session.serial != q.Serial || !strings.EqualFold(c.frame, q.Frame) || c.digest != q.Digest {
+		s.mu.Unlock()
+		return roomControlBlocked("Selection changed or expired.")
+	}
+	seq := uint64(0)
+	clickAt := c.tokenAt
+	if q.Action == "move" {
+		if q.Sequence <= c.sequence || q.Sequence >= (^uint64(0)-session.sequenceBase)/desktopSequenceStride ||
+			c.token == "" || c.token != q.Token || now.Sub(c.tokenAt) >= 3*time.Second {
+			s.mu.Unlock()
+			return roomControlBlocked("Floor click expired or superseded.")
+		}
+		c.sequence, c.token = q.Sequence, ""
+		seq = session.sequenceBase + q.Sequence*desktopSequenceStride
+		session.lastReserved = max(session.lastReserved, seq+desktopSequenceStride-1)
+	}
+	s.mu.Unlock()
+	if err := s.Store.matchesPoseRoom(id, q.Frame, q.Digest); err != nil {
+		return roomControlBlocked("The selected room changed.")
+	}
+	s.mu.Lock()
+	if s.robots[q.Handle] != session || c.sealed || c.ctx.Err() != nil || !c.idle.Reset(15*time.Second) {
+		s.mu.Unlock()
+		return roomControlBlocked("Controller session expired. Select Go2 again.")
+	}
+	session.lastActivity = time.Now()
+	s.mu.Unlock()
+	if q.Action == "poll" {
+		v := session.robot.Snapshot()
+		out := roomControllerState(v, c.frame)
+		if out.Status == "blocked" {
+			if !v.Aligned && !v.Moving && !v.Disconnected && !v.StopUnconfirmed && v.Pose && v.IdleMeasurementsReady && v.ScanReady && !v.UsingArrivalTiming && !v.TimingUnavailable {
+				out.Reason = s.matchRoomForControl(session, c)
+			}
+			return out
+		}
+		if err := c.guard(); err != nil {
+			return roomControlBlocked(err.Error())
+		}
+		s.mu.Lock()
+		if s.robots[q.Handle] != session || c.sealed || c.ctx.Err() != nil {
+			s.mu.Unlock()
+			return roomControlBlocked("Controller session expired.")
+		}
+		if c.token == "" || time.Since(c.tokenAt) > 2*time.Second {
+			c.token, c.tokenAt = uuid.NewString(), time.Now()
+		}
+		out.Token = c.token
+		out.Handle = q.Handle
+		s.mu.Unlock()
+		return out
+	}
+	if q.X == nil || q.Y == nil || q.Floor == nil || math.Hypot(*q.X, *q.Y) > 1500 || math.Abs(*q.Floor) > 1000 {
+		return roomControlBlocked("Choose a floor point in this room.")
+	}
+	if !s.roomControlPaired(ctx, q.Serial) {
+		return roomControlBlocked("The selected Go2 is no longer connected.")
+	}
+	room, err := s.Store.Frame(c.frame)
+	if err != nil || room.LocalizationGeometry == nil || !strings.EqualFold(room.LocalizationGeometry.Frame, c.frame) ||
+		!roomFloorPoint(room.LocalizationGeometry.Architecture, *q.X, *q.Y, *q.Floor) {
+		return roomControlBlocked("Choose a point on the saved room floor.")
+	}
+	v := session.robot.Status()
+	out := roomControllerState(v, c.frame)
+	if out.Status == "blocked" {
+		return out
+	}
+	if v.OperatorLeaseExpired {
+		return roomControlBlocked("Go2 controller heartbeat expired.")
+	}
+	driver, ok := session.robot.(interface {
+		GuardedSurfaceDestination(uint64, string, float64, float64, float64, func() error) error
+	})
+	if !ok {
+		return roomControlBlocked("Guarded Go2 navigation is unavailable on this controller.")
+	}
+	s.mu.Lock()
+	valid := s.robots[q.Handle] == session && !c.sealed && c.sequence == q.Sequence && c.ctx.Err() == nil && time.Since(clickAt) < 3*time.Second
+	s.mu.Unlock()
+	if !valid {
+		return roomControlBlocked("Floor click expired or superseded.")
+	}
+	if err = driver.GuardedSurfaceDestination(seq, c.frame, *q.X, -*q.Y, *q.Floor, c.guard); err != nil {
+		return roomControlBlocked(err.Error())
+	}
+	return roomControllerState(session.robot.Status(), c.frame)
+}
+
+// The native room geometry is metric Y-up. Accept a hit on an architectural
+// surface at the submitted elevation. The native route engine additionally
+// checks that elevation against the robot's actual floor or measured ramp.
+func roomFloorPoint(mesh []float64, x, y, height float64) bool {
+	z := -y
+	for i := 0; i+8 < len(mesh); i += 9 {
+		ax, ay, az := mesh[i], mesh[i+1], mesh[i+2]
+		bx, by, bz := mesh[i+3]-ax, mesh[i+4]-ay, mesh[i+5]-az
+		cx, cy, cz := mesh[i+6]-ax, mesh[i+7]-ay, mesh[i+8]-az
+		det := bx*cz - bz*cx
+		if math.Abs(det) < 1e-8 {
+			continue
+		}
+		u := ((x-ax)*cz - (z-az)*cx) / det
+		v := (bx*(z-az) - bz*(x-ax)) / det
+		if u >= -1e-6 && v >= -1e-6 && u+v <= 1.000001 && math.Abs(ay+u*by+v*cy-height) <= .04 {
+			return true
+		}
+	}
+	return false
+}
+
+// The same stationary scan matcher used by native commands can confirm its
+// own unique fresh result. A display registration never enters this path.
+func (s *Server) matchRoomForControl(session *robotSession, c *roomControlOwner) string {
+	matcher, ok := session.robot.(interface {
+		LocalizeCommand(context.Context, twinrobot.SiteFusionRequest) twinrobot.CommandResult
+	})
+	if !ok {
+		return "Waiting for the native controller to confirm the room pose."
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c.sealed || c.ctx.Err() != nil {
+		return "Controller session expired."
+	}
+	if !c.matching && time.Since(c.lastMatch) > 2*time.Second {
+		c.matching = true
+		c.lastMatch = time.Now()
+		go func() {
+			ctx, cancel := context.WithTimeout(c.ctx, 2*time.Second)
+			defer cancel()
+			reason := "Waiting for saved room geometry."
+			room, err := s.Store.Frame(c.frame)
+			if err == nil && room.LocalizationGeometry != nil && strings.EqualFold(room.LocalizationGeometry.Frame, c.frame) && ctx.Err() == nil {
+				input := room.localizationMap(c.frame, session.serial)
+				reason = matcher.LocalizeCommand(ctx, input).Message
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			c.matchMessage = reason
+			c.matching = false
+		}()
+	}
+	if c.matchMessage != "" {
+		return c.matchMessage
+	}
+	return "Matching the stationary Go2 LiDAR to this room."
+}

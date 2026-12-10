@@ -1,7 +1,7 @@
 #ifndef WENDY_SITE_ROBOT_TYPES_H
 #define WENDY_SITE_ROBOT_TYPES_H
 #include "UnitreeTypes.h"
-typedef struct { double x, z; } WDSiteRoutePoint;
+typedef struct { double x, z, y; } WDSiteRoutePoint;
 typedef struct { double x, z, size, yaw; int32_t drop; } WDSiteRobotHazard;
 typedef struct { double x, z, yaw, floor_y, rms, coverage; } WDSiteRobotCandidate;
 typedef struct { WDStatus status; WDSiteRobotCandidate *items; size_t count; } WDSiteRobotCandidates;
@@ -21,8 +21,15 @@ typedef struct {
     WDSiteRobotHazard *hazards;
     size_t hazard_count;
     int32_t hazards_ready;
+    int32_t local_map_supported, local_navigable;
+    uint64_t local_epoch;
+    double local_x, local_y, local_yaw, local_origin_x, local_origin_y, local_resolution;
+    uint8_t *local_cells;
+    size_t local_count, local_width;
+    int32_t local_viewpoint_route;
+    char *room_frame;
 } WDSiteRobotState;
-WDUnitreeConnection *WDSiteRobotOpen(uint64_t session, char *serial);
+WDUnitreeConnection *WDSiteRobotOpen(uint64_t session, char *serial, char *frame);
 WDSiteRobotState *WDSiteRobotPoll(uint64_t handle);
 WDUnitreeVideoFrame *WDSiteRobotVideoNext(uint64_t handle);
 void WDSiteRobotStateFree(WDSiteRobotState *state);

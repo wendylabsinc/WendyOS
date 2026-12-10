@@ -32,7 +32,7 @@ func TestSiteRobotStreamDisconnectStopsAndSurvivesSnapshot(t *testing.T) {
 			if stopFails {
 				commands.stopError = errors.New("offline")
 			}
-			r.receiveObservations(endedSiteObservationStream{})
+			r.observeStreams(endedSiteObservationStream{}, nil)
 			if r.ctx.Err() == nil || !r.closed || r.moving || r.frame != "" || r.lookTurn != nil || len(r.route)+len(r.preview) != 0 {
 				t.Fatal("disconnect retained active state")
 			}
@@ -59,11 +59,42 @@ func TestSiteRobotStreamDisconnectStopsAndSurvivesSnapshot(t *testing.T) {
 	}
 }
 
+func TestObservationStreamBriefOutageKeepsMapAndResumesWithFreshScans(t *testing.T) {
+	r, commands := readySiteRobot()
+	r.ctx, r.cancel = context.WithCancel(t.Context())
+	r.lastPosePacket = time.Now()
+	beforeDrop := r.lastPosePacket.UnixNano()
+	done := make(chan struct{})
+	defer func() { r.cancel(); <-done }()
+	go func() {
+		defer close(done)
+		r.observeStreams(endedSiteObservationStream{}, func() (siteRobotStream, error) {
+			now := time.Now()
+			return &mailboxTestStream{ctx: r.ctx, drained: make(chan struct{}), finish: make(chan struct{}),
+				messages: []*pb.UnitreeTopicMessage{mailboxPose(t, now.Add(-time.Millisecond), 0), mailboxCloud(t, now)}}, nil
+		})
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		s := r.Status()
+		if s.ScanReceivedUnixNanos > beforeDrop && s.MeasurementsReady {
+			if s.Disconnected || s.Frame != "site/revision" || len(commands.commands) != 0 {
+				t.Fatal("reconnect discarded the map or dispatched movement", s)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("did not receive a fresh scan on the original observer", s)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestSiteRobotDeliberateCloseDoesNotRequestReconnect(t *testing.T) {
 	r, commands := readySiteRobot()
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	r.cancel()
-	r.receiveObservations(endedSiteObservationStream{})
+	r.observeStreams(endedSiteObservationStream{}, nil)
 	s := r.Snapshot()
 	if s.Disconnected || s.Pose || s.Aligned || s.Ready || s.Message != "Go2 connection closed." || len(commands.commands) != 0 {
 		t.Fatal("deliberate replacement would reopen or expose stale state", s)
@@ -91,5 +122,24 @@ func TestSiteRobotSilentStreamTimesOutWithoutWeakeningFreshness(t *testing.T) {
 	r.receiveObservationLocked(sitenav.PoseTopic, nil, false, now, now.Add(7*time.Second))
 	if r.lastPosePacket != now {
 		t.Fatal("late packet revived closed subscription")
+	}
+}
+
+func TestRetiredObserverCannotSendCapturedStopToReplacement(t *testing.T) {
+	old, transport := readySiteRobot()
+	old.ctx, old.cancel = context.WithCancel(context.Background())
+	old.done = make(chan struct{})
+	close(old.done)
+	old.Retire()
+	replacement, _ := readySiteRobot()
+	replacement.client = transport
+	replacement.Stop(1)
+	if len(transport.commands) != 1 {
+		t.Fatal("replacement cannot stop")
+	}
+	old.Stop(999999)
+	result := old.ExecuteCommand(context.Background(), Command{Action: "stop"})
+	if len(transport.commands) != 1 || result.State == "completed" {
+		t.Fatal("expired observer sent a command to replacement", transport.commands, result)
 	}
 }

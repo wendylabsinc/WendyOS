@@ -43,6 +43,8 @@ jobs:
       - uses: ./.github/actions/setup-go-ci
         with:
           cache-name: linux-fixtures
+      - name: Simulate Go2 search viewpoints and turn recovery
+        run: go test -race -count=5 -run '^TestGo2(ViewpointFootShadowSimulation|SearchBeforeFirstOdometry|SettledDiscoveryFloorGap|DiscoveryTurnDriftRecovery|SearchTurnOverCenterLowerReturn)$' ./go/internal/twinrobot
       - run: go test -race ./go/internal/twin ./go/internal/twinvision ./go/internal/twinrobot/...
   camera-search:
     runs-on: ubuntu-24.04

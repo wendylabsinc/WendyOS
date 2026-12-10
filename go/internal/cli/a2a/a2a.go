@@ -5,6 +5,8 @@ package a2a
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -110,7 +113,19 @@ type Client struct {
 	HTTP       *http.Client
 }
 
+// ClientOptions applies only to this peer. Wendy Net uses direct app networking,
+// never an environment HTTP proxy. CAFile adds a private issuing CA without
+// disabling certificate hostname or chain verification.
+type ClientOptions struct {
+	CAFile string
+	Direct bool
+}
+
 func NewClient(endpoint, token string) (*Client, error) {
+	return NewClientWithOptions(endpoint, token, ClientOptions{})
+}
+
+func NewClientWithOptions(endpoint, token string, opts ClientOptions) (*Client, error) {
 	if err := ValidateURL(endpoint); err != nil {
 		return nil, err
 	}
@@ -126,9 +141,35 @@ func NewClient(endpoint, token string) (*Client, error) {
 		}
 		endpoint = u.String()
 	}
-	return &Client{URL: strings.TrimRight(endpoint, "/"), Token: token, HTTP: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if opts.Direct {
+		transport.Proxy = nil
+	}
+	if opts.CAFile != "" {
+		if u.Scheme != "https" {
+			return nil, errors.New("a private CA requires an HTTPS agent endpoint")
+		}
+		data, err := os.ReadFile(opts.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("reading agent CA: %w", err)
+		}
+		roots, err := x509.SystemCertPool()
+		if err != nil {
+			roots = x509.NewCertPool()
+		}
+		if !roots.AppendCertsFromPEM(data) {
+			return nil, errors.New("agent CA file contains no certificates")
+		}
+		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	}
+	return &Client{URL: strings.TrimRight(endpoint, "/"), Token: token, HTTP: &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
+func (c *Client) Close() { c.HTTP.CloseIdleConnections() }
+
 func (c *Client) Do(ctx context.Context, method, path string, input, output any) error {
+	return c.do(ctx, method, path, input, output, true)
+}
+func (c *Client) do(ctx context.Context, method, path string, input, output any, authenticate bool) error {
 	var body io.Reader
 	if input != nil {
 		data, err := json.Marshal(input)
@@ -143,7 +184,7 @@ func (c *Client) Do(ctx context.Context, method, path string, input, output any)
 	}
 	req.Header.Set("Content-Type", "application/a2a+json")
 	req.Header.Set("A2A-Version", Version)
-	if c.Token != "" {
+	if authenticate && c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
 	resp, err := c.HTTP.Do(req)
@@ -157,7 +198,14 @@ func (c *Client) Do(ctx context.Context, method, path string, input, output any)
 	if output == nil {
 		return nil
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, MaxResponseBytes)).Decode(output)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > MaxResponseBytes {
+		return errors.New("agent response exceeds 1 MiB")
+	}
+	return json.Unmarshal(data, output)
 }
 func (c *Client) Send(ctx context.Context, req SendRequest) (SendResponse, error) {
 	var result SendResponse

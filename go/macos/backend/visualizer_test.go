@@ -16,6 +16,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	"github.com/wendylabsinc/wendy/go/internal/episodeexport"
+	recordstream "github.com/wendylabsinc/wendy/go/internal/shared/recording"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	recording "github.com/wendylabsinc/wendy/go/proto/gen/recordingpb"
 	"google.golang.org/grpc"
@@ -175,6 +176,75 @@ func TestVisualEpisodeAlignsCameraAndEventAndRetainsLimits(t *testing.T) {
 	}
 	if len(v.Warnings) != 1 || !strings.Contains(v.Warnings[0], "limit") {
 		t.Fatalf("download limit not reported: %v", v.Warnings)
+	}
+}
+
+func TestVisualEpisodePlacesCameraEstimateOnlyOnItsExactRecordedFrame(t *testing.T) {
+	const source = "unitree:B42:front"
+	const captured uint64 = 1_798_000_000_000_000_000
+	c := &visualFixtureClient{manifest: data.Manifest{ID: "test", State: "complete", CanonicalClock: "CLOCK_BOOTTIME"}, files: map[string][]byte{}}
+	rtp := int64(0)
+	base := recordstream.CameraFramePosition{
+		RoomID: "43ce0556-29de-4aa3-96cf-67c6998ac298", ModelRevision: "fab387f5-2351-445a-a1fc-e6d8346eef43",
+		SourceID: source, AgentCaptureRealtimeNanos: captured + 100, NativeTimestampNanos: &rtp, PositionMeters: recordstream.PositionMeters{X: 3},
+	}
+	var log bytes.Buffer
+	for _, estimate := range []recordstream.CameraFramePosition{
+		base,
+		{RoomID: base.RoomID, ModelRevision: base.ModelRevision, SourceID: source, AgentCaptureRealtimeNanos: captured + 200, SampleID: 8},
+		{RoomID: base.RoomID, ModelRevision: base.ModelRevision, SourceID: source, AgentCaptureRealtimeNanos: captured + 300, NativeTimestampNanos: &rtp},
+	} {
+		payload, err := estimate.Record()
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = data.WriteRecording(&log, &recording.StoredRecord{AppId: "estimator", Stream: "poses", Record: payload,
+			StreamDescriptor: &recording.StreamDescriptor{Schema: recordstream.CameraFramePositionSchema}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	addVisualFile(c, data.RecordingLogFile, "", log.Bytes())
+	var rows bytes.Buffer
+	writeRow := func(capture uint64, sample uint64, native int64, clock string) {
+		err := json.NewEncoder(&rows).Encode(map[string]any{"canonical_episode_nanos": capture, "sample_id": sample,
+			"agent_capture_realtime_nanos": captured + capture, "native_clock_domain": clock, "native_timestamp_nanos": native})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeRow(100, 1, 0, "OTHER")
+	writeRow(100, 2, 1, recordstream.UnitreeVideoClock)
+	writeRow(100, 3, 0, recordstream.UnitreeVideoClock)
+	writeRow(199, 8, 0, recordstream.UnitreeVideoClock)
+	writeRow(200, 8, 0, recordstream.UnitreeVideoClock)
+	writeRow(300, 10, 0, recordstream.UnitreeVideoClock)
+	writeRow(300, 11, 0, recordstream.UnitreeVideoClock)
+	addVisualFile(c, "cameras/go2/index.jsonl", source, rows.Bytes())
+	addVisualFile(c, "cameras/usb/index.jsonl", "usb:camera", rows.Bytes())
+	snapshot, err := readVisualEpisode(context.Background(), c, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var linked, annotations int
+	for _, sample := range snapshot.Samples {
+		if sample.Label == "Estimated camera position" {
+			annotations++
+			continue
+		}
+		if !strings.Contains(sample.Detail, "Estimated camera position") {
+			continue
+		}
+		linked++
+		if sample.Track != source || (sample.Label != "Frame 3" && sample.Label != "Frame 8") || !strings.Contains(sample.Detail, base.ModelRevision) {
+			t.Fatalf("misidentified frame: %+v", sample)
+		}
+		if sample.Label == "Frame 8" && sample.Time != 200 {
+			t.Errorf("matched the reused sample ID at %d ns", sample.Time)
+		}
+	}
+	if linked != 2 || annotations != 3 {
+		t.Fatalf("linked %d camera frames and showed %d estimates", linked, annotations)
 	}
 }
 

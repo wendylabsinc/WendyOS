@@ -1,0 +1,7 @@
+{
+  "model": "YOLO11n",
+  "dataset": "COCO80",
+  "source_local": "Lab-provided pinned ONNX export; supply with scripts/stage-yolo.py",
+  "sha256": "062096b1ae58f809430e8c2f24d0155a34495a69ac81ae15c154fb2e669d7da3",
+  "bytes": 10644221
+}

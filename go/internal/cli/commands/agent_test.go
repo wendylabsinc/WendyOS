@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"github.com/wendylabsinc/wendy/go/internal/cli/a2a"
+	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -170,5 +172,94 @@ func TestAgentServeAdvertisesAssignedEphemeralPort(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("shutdown timed out")
+	}
+}
+
+func TestAgentReadOnlyExampleAndPeerSelection(t *testing.T) {
+	example := newAgentExampleCmd()
+	out := new(bytes.Buffer)
+	example.SetOut(out)
+	example.SetArgs([]string{"--read-only"})
+	if err := example.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var config agentservice.Config
+	if err := json.Unmarshal(out.Bytes(), &config); err != nil {
+		t.Fatal(err)
+	}
+	if !config.ReadOnly || config.Embodiment == nil || config.Embodiment.Kind != "unknown" {
+		t.Fatal(config)
+	}
+	for _, args := range [][]string{
+		{"--peer", "go2"},
+		{"--peers", "peers.json"},
+		{"--peers", "peers.json", "--peer", "go2", "--url", "https://different.example"},
+	} {
+		cmd := newAgentClientCmd("tasks")
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err == nil {
+			t.Fatal("accepted ambiguous peer selection", args)
+		}
+	}
+}
+
+func TestAgentDiscoverAndSendUseSameConfiguredPeer(t *testing.T) {
+	credential := rand.Text()
+	t.Setenv("A2A_CLI_TEST_TOKEN", credential)
+	var endpoint string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/agent-card.json":
+			if r.Header.Get("Authorization") != "" {
+				t.Error("credential sent to public card")
+			}
+			json.NewEncoder(w).Encode(a2a.AgentCard{Name: "observer", Skills: []a2a.AgentSkill{{ID: "observe"}}, SupportedInterfaces: []a2a.AgentInterface{{URL: endpoint, ProtocolVersion: a2a.Version, ProtocolBinding: "HTTP+JSON"}}, Capabilities: a2a.AgentCapabilities{Extensions: []a2a.AgentExtension{{URI: a2a.EmbodimentExtension, Params: map[string]any{"kind": "simulated"}}}}})
+		case "/message:send":
+			if r.Header.Get("Authorization") != "Bearer "+credential {
+				t.Error("missing configured credential")
+			}
+			var req a2a.SendRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			if req.Message.MessageID != "stable-observation" || req.Message.Parts[0].Text != "observe" {
+				t.Error(req)
+			}
+			json.NewEncoder(w).Encode(a2a.SendResponse{Task: &a2a.Task{ID: "observation-task", Status: a2a.Status{State: a2a.Submitted}}})
+		default:
+			t.Error("unexpected path", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	endpoint = server.URL
+	file := filepath.Join(t.TempDir(), "peers.json")
+	data, _ := json.Marshal(map[string]chat.PeerSpec{"observer": {URL: endpoint, TokenEnv: "A2A_CLI_TEST_TOKEN"}})
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	discover := newAgentDiscoverCmd()
+	output := new(bytes.Buffer)
+	discover.SetOut(output)
+	discover.SetArgs([]string{"--peers", file})
+	if err := discover.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var results []chat.PeerDiscovery
+	if err := json.Unmarshal(output.Bytes(), &results); err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || !results[0].Reachable || results[0].Embodiment.Kind != "simulated" {
+		t.Fatal(results)
+	}
+	send := newAgentClientCmd("send")
+	output.Reset()
+	send.SetOut(output)
+	send.SetArgs([]string{"--peers", file, "--peer", "observer", "--prompt", "observe", "--request-id", "stable-observation"})
+	if err := send.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "observation-task") {
+		t.Fatal(output.String())
 	}
 }

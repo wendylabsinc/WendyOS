@@ -9,10 +9,12 @@ package main
 import "C"
 import (
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
-	"github.com/wendylabsinc/wendy/go/macos/backend"
 	"sync"
 	"unsafe"
+
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
+	"github.com/wendylabsinc/wendy/go/macos/backend"
 )
 
 // Serialize replacement so a previous window cannot continue commanding the same robot.
@@ -52,7 +54,7 @@ func WDSiteRobotVideoNext(handle C.uint64_t) *C.WDUnitreeVideoFrame {
 }
 
 //export WDSiteRobotOpen
-func WDSiteRobotOpen(session C.uint64_t, serial *C.char) *C.WDUnitreeConnection {
+func WDSiteRobotOpen(session C.uint64_t, serial, frame *C.char) *C.WDUnitreeConnection {
 	p := alloc[C.WDUnitreeConnection](1)
 	siteRobotOpenMu.Lock()
 	defer siteRobotOpenMu.Unlock()
@@ -63,7 +65,7 @@ func WDSiteRobotOpen(session C.uint64_t, serial *C.char) *C.WDUnitreeConnection 
 	if previous != nil {
 		previous.Close()
 	}
-	r, err := desktop.OpenSiteRobot(uint64(session), key)
+	r, err := desktop.OpenSiteRobot(uint64(session), key, C.GoString(frame))
 	p.status = status(err)
 	if err != nil {
 		return p
@@ -81,11 +83,15 @@ func WDSiteRobotOpen(session C.uint64_t, serial *C.char) *C.WDUnitreeConnection 
 func WDSiteRobotPoll(handle C.uint64_t) *C.WDSiteRobotState {
 	p := alloc[C.WDSiteRobotState](1)
 	r, err := siteRobot(handle)
+	var reply twinrobot.Response
+	if err == nil {
+		reply, err = r.Call(twinrobot.Request{Operation: "poll", Enabled: true})
+	}
 	p.status = status(err)
 	if err != nil {
 		return p
 	}
-	s := r.Snapshot()
+	s := reply.Snapshot
 	if s.Disconnected {
 		p.disconnected = 1
 	}
@@ -113,6 +119,7 @@ func WDSiteRobotPoll(handle C.uint64_t) *C.WDSiteRobotState {
 	}
 	if s.Aligned {
 		p.aligned = 1
+		p.room_frame = C.CString(s.Frame)
 	}
 	if s.Moving {
 		p.moving = 1
@@ -143,12 +150,34 @@ func WDSiteRobotPoll(handle C.uint64_t) *C.WDSiteRobotState {
 			out.drop = 1
 		}
 	}
+	if m := s.LocalMap; m != nil {
+		p.local_map_supported = 1
+		if m.Navigable {
+			p.local_navigable = 1
+		}
+		p.local_epoch = C.uint64_t(m.Epoch)
+		p.local_x, p.local_y, p.local_yaw = C.double(m.Position.X), C.double(m.Position.Y), C.double(m.Yaw)
+		p.local_origin_x, p.local_origin_y, p.local_resolution = C.double(m.Origin.X), C.double(m.Origin.Y), C.double(m.Resolution)
+		p.local_count, p.local_width = C.size_t(len(m.Cells)), C.size_t(m.Width)
+		if len(m.Cells) > 0 {
+			p.local_cells = (*C.uint8_t)(C.CBytes(m.Cells))
+		}
+		s.Route = m.Route
+		if len(m.ViewpointRoute) > 0 {
+			s.Route = m.ViewpointRoute
+			p.local_viewpoint_route = 1
+		}
+	}
 	p.route_count = C.size_t(len(s.Route))
 	p.route = alloc[C.WDSiteRoutePoint](len(s.Route))
 	for i, v := range s.Route {
 		out := &unsafe.Slice(p.route, len(s.Route))[i]
 		out.x = C.double(v.X)
 		out.z = C.double(-v.Y)
+		out.y = C.double(s.FloorY)
+		if len(s.RouteHeights) == len(s.Route) {
+			out.y = C.double(s.RouteHeights[i])
+		}
 	}
 	p.joint_count = C.size_t(len(s.Joints))
 	p.joints = alloc[C.double](len(s.Joints))
@@ -166,9 +195,11 @@ func WDSiteRobotStateFree(p *C.WDSiteRobotState) {
 	free(p.status.message)
 	free(p.message)
 	free(p.control_warning)
+	free(p.room_frame)
 	free(p.route)
 	free(p.joints)
 	free(p.hazards)
+	free(p.local_cells)
 	free(p)
 }
 

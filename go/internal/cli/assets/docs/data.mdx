@@ -81,8 +81,8 @@ episodes include a browser-playable MP4 when the captured stream can be
 remuxed; the manifest explains when that file could not be created.
 
 Use the source IDs returned by `sources` to add a camera or microphone. Repeat
-`--source` for multiple sources. With no source flags, `record` selects every
-healthy discovered source, which can include cameras and microphones.
+`--source` for multiple sources. With no source flags, `record` selects healthy
+sources marked for default recording by `wendy data sources`.
 
 ## Deploy a campaign
 
@@ -154,7 +154,7 @@ The camera and audio IDs above are examples; use your device's IDs. An audio
 selector must resolve to a healthy capture source at deployment. Camera and
 ROS 2 sources can be absent when you deploy. Cameras must resolve when recording
 starts; a missing ROS 2 topic is reported in the manifest while other sources
-record. `camera: "*"` selects all healthy agent cameras, including cameras added
+record. `camera: "*"` selects healthy cameras eligible for default recording, including cameras added
 later, and needs at least one camera when recording starts.
 
 A paired SensorLink sensor is a ROS 2 topic too: `/sensorlink/<source>/<channel>`,

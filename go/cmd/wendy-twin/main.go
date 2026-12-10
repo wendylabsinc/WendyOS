@@ -7,9 +7,9 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"log"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -46,16 +46,43 @@ func main() {
 	}
 	defer conn.Close()
 	service := &twin.Server{Store: store, Conn: conn, Context: ctx}
-	server := &http.Server{Addr: "127.0.0.1:8791", Handler: service.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
-	go service.RunMapping()
-	go func() {
-		<-ctx.Done()
-		shutdown, done := context.WithTimeout(context.Background(), 5*time.Second)
-		defer done()
-		server.Shutdown(shutdown)
-	}()
+	ca, token := "", ""
+	if path := os.Getenv("WENDY_G1_DOORWAY_CA"); path != "" {
+		data, e := os.ReadFile(path)
+		if e != nil {
+			log.Fatal(e)
+		}
+		ca = string(data)
+	}
+	if path := os.Getenv("WENDY_G1_DOORWAY_TOKEN_FILE"); path != "" {
+		data, e := os.ReadFile(path)
+		if e != nil {
+			log.Fatal(e)
+		}
+		token = strings.TrimSpace(string(data))
+	}
+	poseToken := ""
+	if path := os.Getenv("WENDY_G1_POSE_TOKEN_FILE"); path != "" {
+		data, e := os.ReadFile(path)
+		if e != nil {
+			log.Fatal(e)
+		}
+		poseToken = strings.TrimSpace(string(data))
+	}
+	service.G1, err = twin.NewG1Controller(twin.G1Config{PoseURL: os.Getenv("WENDY_G1_POSE_URL"), MapperURL: os.Getenv("WENDY_G1_MAPPER_URL"), DoorwayURL: os.Getenv("WENDY_G1_DOORWAY_URL"), DoorwayCA: ca, DoorwayToken: token, PoseToken: poseToken})
+	if err != nil {
+		log.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:8791")
+	if err != nil {
+		log.Fatal(err)
+	}
 	log.Print("digital twin listening on 127.0.0.1:8791")
-	if err = server.ListenAndServe(); err != http.ErrServerClosed {
+	if err = service.ServeWithWorld(ctx, listener, twin.WorldOptions{
+		ConfigPath: os.Getenv("WENDY_TWIN_WORLD_CONFIG"),
+		MCPAddress: "127.0.0.1:8792",
+		Ready:      func(address string) { log.Printf("digital twin World simulation service listening on %s", address) },
+	}); err != nil {
 		log.Fatal(err)
 	}
 }

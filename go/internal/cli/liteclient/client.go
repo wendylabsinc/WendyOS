@@ -306,14 +306,20 @@ func (c *WendyLiteClient) connectToSerial(ctx context.Context, device string, op
 		lock.Release()
 		return fmt.Errorf("%w: open serial: %w", ErrSerialPortUnavailable, err)
 	}
-	link := newSerialLinkConn(port)
-	c.link = link
 	c.serialLock = lock
-	if err := c.handshakeSerialContext(ctx, link); err != nil {
-		link.close() // also stops the keep-alive loop linkHandshake may have started
+	if err := c.connectSerialLink(ctx, newSerialLinkConn(port)); err != nil {
 		lock.Release()
-		c.link = nil
 		c.serialLock = nil
+		return err
+	}
+	return nil
+}
+
+func (c *WendyLiteClient) connectSerialLink(ctx context.Context, link *directLink) error {
+	c.link = link
+	if err := c.handshakeSerialContext(ctx, link); err != nil {
+		link.close()
+		c.link = nil
 		return fmt.Errorf("handshake: %w", err)
 	}
 	c.startReadLoop()
@@ -371,11 +377,11 @@ func (c *WendyLiteClient) ConnectViaRelay(ctx context.Context, cc *grpc.ClientCo
 	var ack [4]byte
 	if _, err := io.ReadFull(conn, ack[:]); err != nil {
 		raw.Close()
-		return fmt.Errorf("device refused Lite session grant: %w", err)
+		return fmt.Errorf("read Lite session grant acknowledgement: %w", err)
 	}
 	if string(ack[:]) != "WLA2" {
 		raw.Close()
-		return fmt.Errorf("device refused Lite session grant")
+		return fmt.Errorf("device returned invalid Lite session grant acknowledgement")
 	}
 	if err := raw.Established(); err != nil {
 		raw.Close()

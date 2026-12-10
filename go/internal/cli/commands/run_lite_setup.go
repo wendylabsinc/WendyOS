@@ -194,12 +194,14 @@ func setupWendyCoreVersion(projectPath string, e *providers.WendyCoreVersionErro
 // build.
 func cleanBuildForIDF(ctx context.Context, projectPath string, e *providers.IDFVersionChangedError, assumeYes bool) error {
 	cliLogln("The build folder was configured with ESP-IDF %s, but the Wendy Lite build of the device uses ESP-IDF %s.", e.Configured, e.Version)
-	cliLogln("Wendy will clean it with idf.py fullclean. The build then configures the project again.")
-	if !assumeYes && !confirmFn("Clean the build folder with idf.py fullclean now?") {
+	args := e.FullcleanArgs()
+	command := "idf.py " + strings.Join(args, " ")
+	cliLogln("Wendy will clean it with %s. The build then configures the project again.", command)
+	if !assumeYes && !confirmFn("Clean the build folder with "+command+" now?") {
 		return ErrUserCancelled
 	}
-	if err := e.Toolchain.Run(ctx, projectPath, "fullclean"); err != nil {
-		return fmt.Errorf("idf.py fullclean: %w", err)
+	if err := e.Toolchain.Run(ctx, projectPath, args...); err != nil {
+		return fmt.Errorf("%s: %w", command, err)
 	}
 	cliLogln("Build folder cleaned.")
 	return nil

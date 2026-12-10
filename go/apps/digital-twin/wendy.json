@@ -5,7 +5,27 @@
   "entitlements": [
     { "type": "network", "mode": "host" },
     { "type": "http", "port": 8791 },
+    { "type": "mcp", "port": 8792 },
+    {
+      "type": "episode-write",
+      "streams": {
+        "camera-frame-positions": {
+          "mode": "durable",
+          "mediaType": "application/json",
+          "schema": "wendy.camera-frame-position.v1",
+          "storage": { "maxBytes": 67108864 }
+        },
+        "go2-telemetry": {
+          "mode": "durable",
+          "mediaType": "application/json",
+          "schema": "wendy.go2.topic-chunk.v1",
+          "storage": { "maxBytes": 536870912 }
+        }
+      }
+    },
     { "type": "persist", "name": "dev.wendy.digital-twin", "path": "/data" },
+    { "type": "persist", "name": "dev.wendy.go2-perception", "path": "/perception" },
+    { "type": "persist", "name": "esp32-camera-config", "path": "/camera-config" },
     { "type": "admin" }
   ],
   "readiness": { "tcpSocket": { "port": 8791 }, "timeoutSeconds": 30 }

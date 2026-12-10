@@ -27,8 +27,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 const (
@@ -640,15 +638,15 @@ func (p *MicroWendyProvider) buildSwift(ctx context.Context, device models.Exter
 }
 
 // espIdfBinaryPath returns the path of the firmware binary an ESP-IDF build
-// produces in projectPath's build folder. The binary is named after the CMake
+// produces in buildRoot's build folder. The binary is named after the CMake
 // project() name, falling back to product when no project() declaration is
 // found. It returns an error if the binary does not exist.
-func espIdfBinaryPath(projectPath, product string) (string, error) {
+func espIdfBinaryPath(projectPath, buildRoot, product string) (string, error) {
 	binName := espidftoolchain.ProjectName(projectPath)
 	if binName == "" {
 		binName = product
 	}
-	binPath := filepath.Join(projectPath, "build", binName+".bin")
+	binPath := filepath.Join(buildRoot, "build", binName+".bin")
 	if _, err := os.Stat(binPath); err != nil {
 		return "", fmt.Errorf("expected ESP-IDF app binary at %s: %w", binPath, err)
 	}
@@ -738,10 +736,18 @@ type IDFVersionChangedError struct {
 	Configured string // the ESP-IDF of the build folder, such as "v6.0.3"
 	Version    string // the ESP-IDF of the build, such as "v6.1"
 	Toolchain  *espidftoolchain.ProjectToolchain
+	BuildDir   string // relative to the project, empty for the default build
+}
+
+func (e *IDFVersionChangedError) FullcleanArgs() []string {
+	if e.BuildDir != "" {
+		return []string{"-B", e.BuildDir, "fullclean"}
+	}
+	return []string{"fullclean"}
 }
 
 func (e *IDFVersionChangedError) Error() string {
-	return fmt.Sprintf("the build folder was configured with ESP-IDF %s, but the Wendy Lite build of the device uses ESP-IDF %s; run 'idf.py fullclean', or run 'wendy run' interactively to clean it", e.Configured, e.Version)
+	return fmt.Sprintf("the build folder was configured with ESP-IDF %s, but the Wendy Lite build of the device uses ESP-IDF %s; run 'idf.py %s', or run 'wendy run' interactively to clean it", e.Configured, e.Version, strings.Join(e.FullcleanArgs(), " "))
 }
 
 // WendyCoreVersionText describes the version of a wendy_core dependency:
@@ -809,23 +815,37 @@ func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.Exte
 	if err := toolchain.Ensure(ctx); err != nil {
 		return nil, err
 	}
-	if eim {
-		if configured := espidftoolchain.BuildIDFVersion(projectPath); configured != "" && !espidftoolchain.SameIDFVersion(configured, toolchain.IDFVersion()) {
-			return nil, &IDFVersionChangedError{Configured: configured, Version: toolchain.IDFVersion(), Toolchain: toolchain}
+	configuredTarget := espidftoolchain.ProjectTarget(projectPath)
+	buildRoot := projectPath
+	var buildArgs []string
+	if device.ConnectionType() == "sim-uart" {
+		buildRoot, buildArgs, err = prepareSimulatorUART(projectPath, target, configuredTarget, regenerate)
+		if err != nil {
+			return nil, err
 		}
 	}
-
-	configuredTarget := espidftoolchain.ProjectTarget(projectPath)
-	if target != "" && (target != configuredTarget || regenerate) {
+	if eim {
+		if configured := espidftoolchain.BuildIDFVersion(buildRoot); configured != "" && !espidftoolchain.SameIDFVersion(configured, toolchain.IDFVersion()) {
+			changed := &IDFVersionChangedError{Configured: configured, Version: toolchain.IDFVersion(), Toolchain: toolchain}
+			if buildRoot != projectPath {
+				changed.BuildDir = simulatorUARTBuildRoot + "/build"
+			}
+			return nil, changed
+		}
+	}
+	if buildRoot != projectPath {
+		if err := toolchain.Run(ctx, projectPath, append(buildArgs, "reconfigure")...); err != nil {
+			return nil, fmt.Errorf("configure app for simulator UART0: %w", err)
+		}
+	} else if target != "" && (target != configuredTarget || regenerate) {
 		if err := toolchain.Run(ctx, projectPath, "set-target", target); err != nil {
 			return nil, fmt.Errorf("idf.py set-target %s: %w", target, err)
 		}
 	}
 
-	// verify the configuration
-	sdkconfig, err := espidftoolchain.ReadSdkconfig(projectPath, []string{
-		"CONFIG_WENDY_CORE",
-		"CONFIG_WENDY_USJ",
+	// Read the effective configuration before uploading a rebootable image.
+	sdkconfig, err := espidftoolchain.ReadSdkconfig(buildRoot, []string{
+		"CONFIG_WENDY_CORE", "CONFIG_WENDY_USJ", "CONFIG_WENDY_USJ_USE_UART",
 		"CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED",
 	})
 	if err != nil {
@@ -837,7 +857,7 @@ func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.Exte
 	if sdkconfig["CONFIG_WENDY_CORE"] != true {
 		// Some wendy_core versions do not declare CONFIG_WENDY_CORE. The
 		// configured component list still records whether they are linked.
-		hasCore, err := espidftoolchain.HasBuildComponent(projectPath, "wendy_core")
+		hasCore, err := espidftoolchain.HasBuildComponent(buildRoot, "wendy_core")
 		if err != nil {
 			return nil, err
 		}
@@ -846,14 +866,18 @@ func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.Exte
 		}
 	}
 
+	if device.ConnectionType() == "sim-uart" && sdkconfig["CONFIG_WENDY_USJ_USE_UART"] != true {
+		return nil, errors.New("the simulator app requires a wendy_core component with CONFIG_WENDY_USJ_USE_UART support for WendyCom after reboot")
+	}
+
 	// build the project
 	// Build only the app binary, not the whole firmware image.
-	if err := toolchain.Run(ctx, projectPath, "gen_project_binary"); err != nil {
+	if err := toolchain.Run(ctx, projectPath, append(buildArgs, "gen_project_binary")...); err != nil {
 		return nil, fmt.Errorf("build: idf.py gen_project_binary: %w", err)
 	}
 
 	// verify the presence of the output bin file
-	binPath, err := espIdfBinaryPath(projectPath, product)
+	binPath, err := espIdfBinaryPath(projectPath, buildRoot, product)
 	if err != nil {
 		return nil, err
 	}
@@ -1230,6 +1254,19 @@ var LiteBoardIdentityResolver func(ctx context.Context, hardwareID string) (tena
 // The commands package installs it; nil leaves only the session's trust.
 var LiteDeviceCAChainResolver func(auth *config.AuthConfig) liteclient.LiteDeviceCAChain
 
+// SimulatedLiteDevice selects one emulator's UART without scanning for boards.
+func SimulatedLiteDevice(endpoint string) (models.ExternalDevice, error) {
+	addr, err := liteclient.ParseSimulatorUART(endpoint)
+	if err != nil {
+		return models.ExternalDevice{}, err
+	}
+	return models.ExternalDevice{
+		ID: "sim-uart:" + addr.String(), DisplayName: "Wendy Lite simulator " + addr.String(),
+		ProviderKey: "wendy-lite", IsWendyDevice: true,
+		ConnectionInfo: map[string]string{"type": "sim-uart", "address": addr.String()},
+	}, nil
+}
+
 // connectClient opens a WendyLiteClient connection to the device over serial,
 // LAN or BLE (with mTLS when the device advertises it), or through the Wendy
 // Cloud relay. The caller must Close the client.
@@ -1239,6 +1276,10 @@ func (p *MicroWendyProvider) connectClient(ctx context.Context, device models.Ex
 	}
 	client := liteclient.NewWendyLiteClient()
 	switch device.ConnectionInfo["type"] {
+	case "sim-uart":
+		if err := client.ConnectSimulatorUART(ctx, device.ConnectionInfo["address"]); err != nil {
+			return nil, fmt.Errorf("connect to simulated UART: %w", err)
+		}
 	case "Mesh":
 		if err := connectMeshLite(ctx, client, device); err != nil {
 			return nil, fmt.Errorf("connect to mesh Wendy Lite: %w", err)
@@ -1345,12 +1386,16 @@ func (p *MicroWendyProvider) connectClient(ctx context.Context, device models.Ex
 			return nil, fmt.Errorf("wendy-lite provider: Wendy Cloud connections are not available")
 		}
 		connect := func(renew bool) (err error) {
+			// Clients and grants belong to one session; never reuse either after
+			// a failed setup, even when the previous connection reached WendyCom.
+			client = liteclient.NewWendyLiteClient()
 			cc, ctx, options, err := CloudRelayDialer(ctx, device, renew)
 			if err != nil {
 				return err
 			}
 			defer func() {
 				if err != nil {
+					client.Close()
 					cc.Close()
 				}
 			}()
@@ -1387,12 +1432,7 @@ func (p *MicroWendyProvider) connectClient(ctx context.Context, device models.Ex
 			}
 			return client.ConnectViaRelay(ctx, cc, assetID, cert, options.DeviceTrustChainPEM, device.ConnectionInfo["deviceId"], options)
 		}
-		err := connect(false)
-		// Cloud refuses a Lite leaf it no longer accepts (revoked, or not
-		// pki-core's Lite profile) before attestation: request a fresh one once.
-		if s := status.Convert(err); s.Code() == codes.PermissionDenied && s.Message() == "invalid Lite principal request" {
-			err = connect(true)
-		}
+		err := connectLiteCloudWithRetry(ctx, connect, []time.Duration{2 * time.Second, 5 * time.Second})
 		if err != nil {
 			return nil, fmt.Errorf("connect to device via Wendy Cloud: %w", err)
 		}

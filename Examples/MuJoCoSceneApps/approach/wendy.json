@@ -1,0 +1,9 @@
+{
+  "$schema": "https://wendy.dev/schemas/wendy.json",
+  "appId": "sh.wendy.examples.go2-approach",
+  "version": "0.1.0",
+  "platform": "linux",
+  "entitlements": [
+    {"type": "network", "mode": "host"}
+  ]
+}

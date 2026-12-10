@@ -40,6 +40,8 @@ type commandTarget struct {
 }
 
 type mcpServer struct {
+	snapshotLabelMu      sync.Mutex
+	robotDial            func(context.Context, *grpcclient.AgentConnection) (net.Conn, error)
 	cfg                  *config.Config
 	connectFn            ConnectFunc
 	startupConnectFn     func(context.Context)
@@ -348,6 +350,11 @@ func (s *mcpServer) newProtocolServer() (*server.MCPServer, error) {
 	s.registerContainerTools(srv)
 	s.registerTelemetryTools(srv)
 	s.registerROS2Tools(srv)
+	s.registerRobotTools(srv)
+	s.registerWorldTools(srv)
+	s.registerPerceptionTools(srv)
+	s.registerRobotCameraTools(srv)
+	s.registerRobotFindTools(srv)
 	s.registerWiFiTools(srv)
 	s.registerBluetoothTools(srv)
 	s.registerHardwareTools(srv)

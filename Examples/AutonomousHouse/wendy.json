@@ -1,0 +1,107 @@
+{
+  "appId": "dev.wendy.house",
+  "version": "0.1.0",
+  "platform": "linux",
+  "env": {
+    "HOUSE_ON_DEVICE": "1",
+    "HOUSE_MODEL": "qwen3:4b-instruct",
+    "HOUSE_MODEL_URL": "http://127.0.0.1:11445/v1"
+  },
+  "entitlements": [
+    {
+      "type": "admin"
+    },
+    {
+      "type": "build"
+    },
+    {
+      "type": "gpu"
+    },
+    {
+      "type": "network",
+      "mode": "host"
+    },
+    {
+      "type": "http",
+      "port": 8956
+    },
+    {
+      "type": "persist",
+      "name": "dev.wendy.house.state",
+      "path": "/data"
+    },
+    {
+      "type": "episode-write",
+      "streams": {
+        "camera_estimates": {
+          "mode": "durable",
+          "mediaType": "application/json",
+          "schema": "wendy.perception.v1.Observation",
+          "model": "house-camera-localization",
+          "storage": { "maxBytes": 33554432, "retentionSeconds": 86400 }
+        },
+        "observations": {
+          "mode": "durable",
+          "mediaType": "application/json",
+          "schema": "wendy.perception.v1.Observation",
+          "storage": {
+            "maxBytes": 33554432,
+            "retentionSeconds": 86400
+          }
+        },
+        "timeline": {
+          "mode": "durable",
+          "mediaType": "application/json",
+          "schema": "wendy.perception.v1.TimelineEntry",
+          "storage": {
+            "maxBytes": 33554432,
+            "retentionSeconds": 86400
+          }
+        },
+        "inputs": {
+          "mode": "durable",
+          "mediaType": "application/json",
+          "storage": {
+            "maxBytes": 33554432,
+            "retentionSeconds": 86400
+          }
+        },
+        "labels": {
+          "mode": "durable",
+          "mediaType": "application/json",
+          "storage": {
+            "maxBytes": 16777216,
+            "retentionSeconds": 86400
+          }
+        },
+        "lifecycle": {
+          "mode": "durable",
+          "mediaType": "application/json",
+          "storage": {
+            "maxBytes": 16777216,
+            "retentionSeconds": 86400
+          }
+        },
+        "predictions": {
+          "mode": "durable",
+          "mediaType": "application/json",
+          "storage": {
+            "maxBytes": 16777216,
+            "retentionSeconds": 86400
+          },
+          "model": "wendy-learning",
+          "schema": "wendy.learning.v1.prediction"
+        }
+      }
+    }
+  ],
+  "readiness": {
+    "tcpSocket": {
+      "port": 8956
+    },
+    "timeoutSeconds": 600
+  },
+  "resources": {
+    "memory": "6Gi"
+  }
+}
