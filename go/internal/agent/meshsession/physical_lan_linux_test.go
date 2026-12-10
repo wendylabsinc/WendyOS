@@ -43,3 +43,37 @@ func TestLANBindingRefreshPreservesOnlyIndeterminateInterfaces(t *testing.T) {
 		t.Fatalf("retained confirmed removal: %v", got)
 	}
 }
+
+func TestLANBindingRefreshHoldsListenersThroughOneIdlePoll(t *testing.T) {
+	wlan := net.Interface{Name: "wlan0", Index: 2, Flags: net.FlagUp | net.FlagRunning}
+	bound := lanBinding{wlan.Name, wlan.Index, netip.MustParseAddr("192.0.2.3")}
+	idle := func(context.Context, net.Interface) ([]netip.Addr, error) { return nil, errLANLinkIdle }
+	associated := func(context.Context, net.Interface) ([]netip.Addr, error) {
+		return []netip.Addr{bound.address}, nil
+	}
+	// One poll that lands in a roam between access points keeps the sockets.
+	held := lanBindings{bound: true}.refresh(t.Context(), []net.Interface{wlan}, idle)
+	if !maps.Equal(held, lanBindings{bound: false}) {
+		t.Fatalf("idle poll: %v", held)
+	}
+	if got := held.refresh(t.Context(), []net.Interface{wlan}, associated); !maps.Equal(got, lanBindings{bound: true}) {
+		t.Fatalf("reassociated: %v", got)
+	}
+	if got := held.refresh(t.Context(), []net.Interface{wlan}, idle); len(got) != 0 {
+		t.Fatalf("second idle poll retained the binding: %v", got)
+	}
+	// The same applies while the link is up without a carrier.
+	noCarrier := wlan
+	noCarrier.Flags = net.FlagUp
+	unused := func(context.Context, net.Interface) ([]netip.Addr, error) {
+		t.Fatal("observed an interface without a carrier")
+		return nil, nil
+	}
+	held = lanBindings{bound: true}.refresh(t.Context(), []net.Interface{noCarrier}, unused)
+	if !maps.Equal(held, lanBindings{bound: false}) {
+		t.Fatalf("carrier lost: %v", held)
+	}
+	if got := held.refresh(t.Context(), []net.Interface{noCarrier}, unused); len(got) != 0 {
+		t.Fatalf("second poll without a carrier retained the binding: %v", got)
+	}
+}

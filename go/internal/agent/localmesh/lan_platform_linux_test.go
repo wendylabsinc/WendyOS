@@ -105,3 +105,29 @@ exit 1
 		})
 	}
 }
+
+func TestWiFiLinkStatusSeparatesIdleFromOtherModes(t *testing.T) {
+	dir := t.TempDir()
+	tool := "#!/bin/sh\ncase \"$3\" in\n info) echo \"type $IW_TYPE\" ;;\n link) echo \"$IW_LINK\" ;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(dir, "iw"), []byte(tool), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	for _, tc := range []struct {
+		name, kind, link    string
+		managed, associated bool
+	}{
+		{"associated", "managed", "Connected to 00:11:22:33:44:55", true, true},
+		{"between access points", "managed", "Not connected.", true, false},
+		{"access point", "AP", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("IW_TYPE", tc.kind)
+			t.Setenv("IW_LINK", tc.link)
+			managed, associated, err := wifiLinkStatus(t.Context(), "wlan0")
+			if err != nil || managed != tc.managed || associated != tc.associated {
+				t.Fatalf("managed=%v associated=%v err=%v", managed, associated, err)
+			}
+		})
+	}
+}

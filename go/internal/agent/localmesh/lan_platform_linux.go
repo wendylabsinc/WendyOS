@@ -122,6 +122,13 @@ func managedWiFi(name string) bool {
 }
 
 func managedWiFiStatus(parent context.Context, name string) (bool, error) {
+	managed, associated, err := wifiLinkStatus(parent, name)
+	return managed && associated, err
+}
+
+// wifiLinkStatus separates a station that is between access points from an
+// interface in another mode, such as an access point.
+func wifiLinkStatus(parent context.Context, name string) (managed, associated bool, err error) {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
 	iw, err := exec.LookPath("iw")
@@ -130,7 +137,7 @@ func managedWiFiStatus(parent context.Context, name string) (bool, error) {
 	}
 	info, err := exec.CommandContext(ctx, iw, "dev", name, "info").Output()
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	for _, line := range strings.Split(string(info), "\n") {
 		kind, ok := strings.CutPrefix(strings.TrimSpace(line), "type ")
@@ -138,22 +145,22 @@ func managedWiFiStatus(parent context.Context, name string) (bool, error) {
 			continue
 		}
 		if kind != "managed" {
-			return false, nil
+			return false, false, nil
 		}
 		link, err := exec.CommandContext(ctx, iw, "dev", name, "link").Output()
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		switch {
 		case strings.Contains(string(link), "Connected to "):
-			return true, nil
+			return true, true, nil
 		case strings.Contains(string(link), "Not connected"):
-			return false, nil
+			return true, false, nil
 		default:
-			return false, errors.New("unknown Wi-Fi association state")
+			return false, false, errors.New("unknown Wi-Fi association state")
 		}
 	}
-	return false, errors.New("missing Wi-Fi interface type")
+	return false, false, errors.New("missing Wi-Fi interface type")
 }
 
 func bindToInterface(name string) func(string, string, syscall.RawConn) error {
@@ -171,12 +178,19 @@ func bindToInterface(name string) func(string, string, syscall.RawConn) error {
 // IsPhysicalLANInterface reports whether the link is physical Ethernet or
 // managed infrastructure Wi-Fi, independent of enabled overlay carriers.
 func IsPhysicalLANInterface(ctx context.Context, name string) (bool, error) {
+	physical, ready, err := PhysicalLANLink(ctx, name)
+	return physical && ready, err
+}
+
+// PhysicalLANLink also reports a physical link that cannot carry traffic at
+// the moment: a Wi-Fi station that is not associated.
+func PhysicalLANLink(ctx context.Context, name string) (physical, ready bool, err error) {
 	carrier, err := physicalLANCarrier(name, "/sys/class/net")
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if carrier == CarrierInfrastructureWiFi {
-		return managedWiFiStatus(ctx, name)
+		return wifiLinkStatus(ctx, name)
 	}
-	return carrier == CarrierEthernet, nil
+	return carrier == CarrierEthernet, carrier == CarrierEthernet, nil
 }

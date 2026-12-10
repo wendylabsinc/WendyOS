@@ -5,6 +5,7 @@ package meshsession
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net"
 	"net/netip"
 	"sync"
@@ -18,6 +19,9 @@ import (
 	"go.uber.org/zap"
 	"golang.org/x/sys/unix"
 )
+
+// errLANLinkIdle marks a physical link that cannot carry traffic right now.
+var errLANLinkIdle = errors.New("physical LAN link idle")
 
 type lanBinding struct {
 	iface   string
@@ -101,19 +105,26 @@ func NewPhysicalLANClient(credentials *localmesh.Credentials, messages *udpmessa
 }
 
 // An inconclusive poll preserves last-known bindings for that interface only.
-// Confirmed link/address removal and explicit disablement still retire sessions.
+// A link that is up but idle, such as Wi-Fi between access points, keeps its
+// bindings for one poll. Confirmed link/address removal and explicit
+// disablement still retire sessions.
 type lanBindings map[lanBinding]bool // true when this poll confirmed the binding
 
 func (previous lanBindings) refresh(ctx context.Context, ifaces []net.Interface, observe func(context.Context, net.Interface) ([]netip.Addr, error)) lanBindings {
 	next := lanBindings{}
 	for _, iface := range ifaces {
-		if iface.Flags&(net.FlagUp|net.FlagRunning) != net.FlagUp|net.FlagRunning {
+		if iface.Flags&net.FlagUp == 0 {
 			continue
 		}
-		addrs, err := observe(ctx, iface)
+		var addrs []netip.Addr
+		err := errLANLinkIdle
+		if iface.Flags&net.FlagRunning != 0 {
+			addrs, err = observe(ctx, iface)
+		}
 		if err != nil {
-			for b := range previous {
-				if b.index == iface.Index && b.iface == iface.Name {
+			idle := errors.Is(err, errLANLinkIdle)
+			for b, confirmed := range previous {
+				if b.index == iface.Index && b.iface == iface.Name && (confirmed || !idle) {
 					next[b] = false
 				}
 			}
@@ -127,9 +138,15 @@ func (previous lanBindings) refresh(ctx context.Context, ifaces []net.Interface,
 }
 
 func physicalLANAddresses(ctx context.Context, iface net.Interface) ([]netip.Addr, error) {
-	eligible, err := localmesh.IsPhysicalLANInterface(ctx, iface.Name)
-	if err != nil || !eligible {
+	physical, ready, err := localmesh.PhysicalLANLink(ctx, iface.Name)
+	if err != nil {
 		return nil, err
+	}
+	if !physical {
+		return nil, nil
+	}
+	if !ready {
+		return nil, errLANLinkIdle
 	}
 	addrs, err := iface.Addrs()
 	if err != nil {
