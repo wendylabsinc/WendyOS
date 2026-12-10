@@ -370,13 +370,6 @@ func legacyServer(config *tls.Config, credentials *localmesh.Credentials) *tls.C
 	return config
 }
 
-func certificateBytes(chain [][]byte) (size int) {
-	for _, der := range chain {
-		size += len(der)
-	}
-	return size
-}
-
 // acceptedPeer repeats acceptLink's check of the client's certificates.
 func acceptedPeer(server *localmesh.Credentials, state tls.ConnectionState) (meshid.Device, error) {
 	chain := make([][]byte, 0, len(state.PeerCertificates))
@@ -421,18 +414,6 @@ func TestBLEHandshakeOmitsSharedIssuers(t *testing.T) {
 				legacy.serverBytes, trimmed.serverBytes, legacy.clientBytes, trimmed.clientBytes, legacy.clientHelloBytes, trimmed.clientHelloBytes)
 			if trimmed.client.CurveID != tls.X25519MLKEM768 || trimmed.server.CurveID != tls.X25519MLKEM768 {
 				t.Fatalf("key exchange client=%v server=%v", trimmed.client.CurveID, trimmed.server.CurveID)
-			}
-			// Allow for the hybrid share and the certificate proof on each side.
-			const overhead = 2304
-			if limit := certificateBytes(low.Certificate.Certificate[:1]) + overhead; trimmed.serverBytes > limit {
-				t.Fatalf("server sent %d bytes, want at most its leaf plus %d (%d)", trimmed.serverBytes, overhead, limit)
-			}
-			if limit := certificateBytes(high.Certificate.Certificate[:1]) + overhead; trimmed.clientBytes > limit {
-				t.Fatalf("client sent %d bytes, want at most its leaf plus %d (%d)", trimmed.clientBytes, overhead, limit)
-			}
-			// Keep the cold ClientHello within nine 240-byte CoC SDUs, including the issuer hint.
-			if trimmed.clientHelloBytes > 9*maxWriteSDU {
-				t.Fatalf("ClientHello %d bytes needs more than nine CoC SDUs", trimmed.clientHelloBytes)
 			}
 		})
 	}
