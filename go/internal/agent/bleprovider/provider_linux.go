@@ -5,7 +5,6 @@ package bleprovider
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -529,18 +528,15 @@ func (r *runtime) makeServerTLS() *tls.Config {
 		ClientAuth: tls.RequireAnyClientCert, NextProtos: []string{ALPN},
 		CurvePreferences: localmesh.BLEKeyExchangeGroups(),
 		VerifyConnection: func(state tls.ConnectionState) error {
-			now := time.Now()
 			chain := make([][]byte, 0, len(state.PeerCertificates))
 			for _, cert := range state.PeerCertificates {
 				chain = append(chain, cert.Raw)
 			}
 			if localmesh.ApplicationProtocol(state.NegotiatedProtocol) == meshoperatorlink.RouterALPN {
-				if _, err := r.cfg.Credentials.VerifyPrimaryOperator(chain, now); err != nil {
-					return err
-				}
-				return r.cfg.Credentials.CheckBLEKeyExchange(state, meshid.Device{}, now, x509.ExtKeyUsageClientAuth)
+				_, err := r.cfg.Credentials.VerifyPrimaryOperator(chain, time.Now())
+				return err
 			}
-			id, err := r.cfg.Credentials.VerifyTLS(chain, now)
+			id, err := r.cfg.Credentials.VerifyTLS(chain, time.Now())
 			if err != nil {
 				return err
 			}
@@ -550,7 +546,7 @@ func (r *runtime) makeServerTLS() *tls.Config {
 			if id.Device == r.cfg.Credentials.Device {
 				return errors.New("BLE self connection")
 			}
-			return r.cfg.Credentials.CheckBLEKeyExchange(state, id.Device, now, x509.ExtKeyUsageClientAuth)
+			return nil
 		},
 	}
 	r.cfg.Credentials.ServerTicketStore(ALPN, "ble-tls").Configure(config)
@@ -1235,8 +1231,7 @@ func (r *runtime) clientTLS(peer candidate) (*tls.Config, *meshid.Device, error)
 		for i, cert := range state.PeerCertificates {
 			raw[i] = cert.Raw
 		}
-		now := time.Now()
-		identity, err := r.cfg.Credentials.VerifyTLS(raw, now)
+		identity, err := r.cfg.Credentials.VerifyTLS(raw, time.Now())
 		if err != nil {
 			return err
 		}
@@ -1246,9 +1241,6 @@ func (r *runtime) clientTLS(peer candidate) (*tls.Config, *meshid.Device, error)
 		}
 		if deviceHint(device.UUID()) != peer.hint {
 			return errors.New("BLE certificate does not match discovery hint")
-		}
-		if err := r.cfg.Credentials.CheckBLEKeyExchange(state, device, now, x509.ExtKeyUsageClientAuth); err != nil {
-			return err
 		}
 		if firstContact != nil && localmesh.ApplicationProtocol(state.NegotiatedProtocol) == ALPN {
 			// The verified principal, not the radio address or truncated hint,

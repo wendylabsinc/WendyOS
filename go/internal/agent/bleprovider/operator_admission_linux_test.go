@@ -148,7 +148,7 @@ func TestBLEOperatorAdmissionAlongsideFullRouterCapacity(t *testing.T) {
 			defer listener.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			for range 2 {
+			for _, group := range []tls.CurveID{tls.X25519MLKEM768, tls.X25519} {
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
@@ -158,7 +158,7 @@ func TestBLEOperatorAdmissionAlongsideFullRouterCapacity(t *testing.T) {
 					}
 					r.acceptLink(ctx, raw)
 				}()
-				client, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp4", listener.Addr().String(), &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, Certificates: []tls.Certificate{certificate}, RootCAs: roots, ServerName: "unused", InsecureSkipVerify: true, NextProtos: []string{meshoperatorlink.RouterALPN}, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}, VerifyConnection: func(state tls.ConnectionState) error {
+				client, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp4", listener.Addr().String(), &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, Certificates: []tls.Certificate{certificate}, RootCAs: roots, ServerName: "unused", InsecureSkipVerify: true, NextProtos: []string{meshoperatorlink.RouterALPN}, CurvePreferences: []tls.CurveID{group}, VerifyConnection: func(state tls.ConnectionState) error {
 					chain := make([][]byte, len(state.PeerCertificates))
 					for i, certificate := range state.PeerCertificates {
 						chain[i] = certificate.Raw
@@ -168,6 +168,9 @@ func TestBLEOperatorAdmissionAlongsideFullRouterCapacity(t *testing.T) {
 				}})
 				if err != nil {
 					t.Fatal(err)
+				}
+				if got := client.ConnectionState().CurveID; got != group {
+					t.Fatalf("operator key exchange = %v, want %v", got, group)
 				}
 				if got := <-node.attached; got != principal {
 					t.Fatalf("operator=%s", got)

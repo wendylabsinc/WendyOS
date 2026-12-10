@@ -3,7 +3,6 @@ package operatormesh
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -73,11 +72,6 @@ func (s *Session) connectCandidate(ctx context.Context, candidate carriers.Candi
 			}
 			if err = pinned.VerifyConnection(state); err != nil {
 				return err
-			}
-			if candidate.Transport == carriers.BLE {
-				if err := s.Node.Credentials.CheckBLEKeyExchange(state, actual, time.Now(), x509.ExtKeyUsageServerAuth); err != nil {
-					return err
-				}
 			}
 			pins, err := devicepin.Open(s.options.StateDirectory)
 			if err != nil {

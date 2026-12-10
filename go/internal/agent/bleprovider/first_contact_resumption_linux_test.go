@@ -12,12 +12,10 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"io"
 	"math/big"
 	"net"
 	"net/url"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -156,45 +154,43 @@ func bleResumptionHandshake(t *testing.T, clientConfig, serverConfig *tls.Config
 	return resumptionState{client.ConnectionState(), result.state, err}
 }
 
-func TestBLERejectsX25519ForRegularP256Device(t *testing.T) {
-	for _, role := range []string{"inbound", "outbound"} {
-		for _, resume := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/resumed=%t", role, resume), func(t *testing.T) {
-				_, high, low := resumptionCredentials(t)
-				peer := issuerPeer(low)
-				client := &runtime{cfg: Config{Credentials: high}, known: map[string]meshid.Device{peer.key(): low.Device}}
-				outbound, _ := bleClientConfig(t, client, peer)
-				inbound := (&runtime{cfg: Config{Credentials: low}}).makeServerTLS()
-				if resume {
-					initial := bleResumptionHandshake(t, outbound, inbound)
-					if initial.err != nil || initial.client.CurveID != tls.X25519MLKEM768 {
-						t.Fatalf("establishing hybrid ticket: %v", initial.err)
-					}
-				}
-				enforcing, fallback := inbound, outbound
-				if role == "outbound" {
-					enforcing, fallback = outbound, inbound
-				}
-				fallback.CurvePreferences = []tls.CurveID{tls.X25519}
-				fallback.VerifyConnection = nil // Only the endpoint under test enforces admission.
-				verify := enforcing.VerifyConnection
-				var checked tls.ConnectionState
-				var verificationError error
-				enforcing.VerifyConnection = func(state tls.ConnectionState) error {
-					checked = state
-					verificationError = verify(state)
-					return verificationError
-				}
+func TestBLEDeviceKeyExchangeDuringRollout(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		legacyClient, legacyServer bool
+		group                      tls.CurveID
+	}{
+		{name: "hybrid peers", group: tls.X25519MLKEM768},
+		{name: "legacy client", legacyClient: true, group: tls.X25519},
+		{name: "legacy server", legacyServer: true, group: tls.X25519},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, high, low := resumptionCredentials(t)
+			peer := issuerPeer(low)
+			client := &runtime{cfg: Config{Credentials: high}, known: map[string]meshid.Device{peer.key(): low.Device}}
+			outbound, authenticated := bleClientConfig(t, client, peer)
+			inbound := (&runtime{cfg: Config{Credentials: low}}).makeServerTLS()
+			if tc.legacyClient {
+				outbound.CurvePreferences = []tls.CurveID{tls.X25519}
+			}
+			if tc.legacyServer {
+				inbound.CurvePreferences = []tls.CurveID{tls.X25519}
+			}
+			for _, resume := range []bool{false, true} {
 				result := bleResumptionHandshake(t, outbound, inbound)
-				if result.err == nil || verificationError == nil ||
-					!strings.Contains(verificationError.Error(), "requires an authenticated classical Lite peer") {
-					t.Fatalf("handshake=%v verification=%v", result.err, verificationError)
+				if result.err != nil {
+					t.Fatalf("resumed=%t: handshake: %v", resume, result.err)
 				}
-				if checked.CurveID != tls.X25519 || checked.DidResume != resume {
-					t.Fatalf("tested group %v, resumed=%v", checked.CurveID, checked.DidResume)
+				if result.client.CurveID != tc.group || result.server.CurveID != tc.group ||
+					result.client.DidResume != resume || result.server.DidResume != resume {
+					t.Fatalf("want group=%v resumed=%t, got groups=%v/%v resumed=%t/%t",
+						tc.group, resume, result.client.CurveID, result.server.CurveID, result.client.DidResume, result.server.DidResume)
 				}
-			})
-		}
+				if *authenticated != low.Device {
+					t.Fatalf("authenticated device = %v, want %v", *authenticated, low.Device)
+				}
+			}
+		})
 	}
 }
 

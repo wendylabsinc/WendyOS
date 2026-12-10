@@ -5,7 +5,6 @@ package bleprovider
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"sync"
@@ -146,8 +145,7 @@ func dialDarwin(ctx context.Context, cfg Config, address string, adv Advertiseme
 			for i, c := range state.PeerCertificates {
 				chain[i] = c.Raw
 			}
-			now := time.Now()
-			identity, err := cfg.Credentials.VerifyTLS(chain, now)
+			identity, err := cfg.Credentials.VerifyTLS(chain, time.Now())
 			if err != nil {
 				return err
 			}
@@ -155,7 +153,7 @@ func dialDarwin(ctx context.Context, cfg Config, address string, adv Advertiseme
 			if peer == cfg.Credentials.Device || peer.Tenant() != cfg.Credentials.Device.Tenant() || deviceHint(peer.UUID()) != adv.DeviceHint || state.NegotiatedProtocol != ALPN {
 				return errors.New("BLE mesh peer mismatch")
 			}
-			return cfg.Credentials.CheckBLEKeyExchange(state, peer, now, x509.ExtKeyUsageClientAuth)
+			return nil
 		},
 	})
 	_, err = handshakeMeshOutbound(ctx, secure)
