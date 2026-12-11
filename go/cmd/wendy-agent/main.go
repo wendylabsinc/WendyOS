@@ -1261,6 +1261,7 @@ func main() {
 	if closedAccess {
 		accessShape = configpartition.AccessClosed
 	}
+
 	appUDPMessages := udpmessage.NewManager()
 	defer appUDPMessages.Close()
 	wg.Add(1)
@@ -1315,12 +1316,13 @@ func main() {
 		defer cancel()
 		return meshNativeListener.DialContext(dialCtx)
 	})
-	startConfiguredLocalMesh := func(certPEM, chainPEM, keyPEM string) {
+	var appDialer *services.MeshAppDialer
+	// Enrollment starts authenticated app sessions and the mesh supervisor.
+	// The supervisor starts peer links only when participation is enabled.
+	startEnrolledNetworkServices := func(certPEM, chainPEM, keyPEM string) {
 		if runtime.GOOS != "linux" {
 			return
 		}
-		// Enrollment starts the supervisor even before the first wendy net configure.
-		// The participation policy keeps its carrier runner inert until opt-in.
 		if meshBootClock == nil {
 			logger.Error("wendy net identity unavailable: local certificate clock unavailable")
 			return
@@ -1353,6 +1355,9 @@ func main() {
 			return
 		}
 		localMeshLife.Start(ctx, func(identityCtx context.Context, launch func(func())) {
+			if accessPolicy.AllowsNetwork {
+				launch(func() { appDialer.RunPhysicalLAN(identityCtx, credentials, meshIngress, appUDPMessages, configPath) })
+			}
 			applicationListener, retireEndpoint := startCloudApplicationEndpoint(identityCtx, credentials, meshIngress, appUDPMessages, logger, launch)
 			applicationRelayMu.Lock()
 			applicationRelayListener = applicationListener
@@ -1466,7 +1471,6 @@ func main() {
 	var activeProvisioningIdentity provisioningIdentityTracker
 	if alreadyProvisioned {
 		activeProvisioningIdentity.Changed(certPEM, chainPEM, keyPEM, orgID, assetID)
-		startConfiguredLocalMesh(certPEM, chainPEM, keyPEM)
 	}
 	meshMetrics := services.NewMeshMetrics(telemetryBuf, logger)
 	wg.Add(1)
@@ -1520,12 +1524,15 @@ func main() {
 		}
 		return (&net.Dialer{}).DialContext(dialCtx, "tcp6", net.JoinHostPort(peer.MeshAddress().String(), strconv.Itoa(int(port))))
 	})
-	// VIP dialing prefers the local mesh. Without a route, the app-only Cloud
-	// path verifies the same device identity and published application port.
+	// Remote VIP dialing prefers the physical LAN, then the routed mesh.
+	// The Cloud application relay is the last fallback.
 	// Keep the dialer attached across first enrollment/configuration. Its local
 	// callback resolves the current runtime on every dial and fails closed while
 	// no admitted route exists; a boot-time file check would disable it forever.
-	appDialer := services.NewMeshAppDialer(meshDialer)
+	appDialer = services.NewMeshAppDialer(meshDialer)
+	if alreadyProvisioned {
+		startEnrolledNetworkServices(certPEM, chainPEM, keyPEM)
+	}
 	meshProxy := mesh.NewProxy(logger, appDialer, meshMetrics, meshVIPs)
 	// The proxy listens on bridge addresses because container REDIRECT traffic
 	// cannot reach a loopback-only listener. It accepts only mesh VIP targets;
@@ -1538,6 +1545,9 @@ func main() {
 		options := meshsession.UDPOptions{Manager: appUDPMessages, Endpoint: request.Endpoint, Done: request.Done, Source: &request.Source}
 		if meshDialer.IsSelf(peer) {
 			return meshsession.DialLocalUDP(dialCtx, meshIngress, port, options)
+		}
+		if flow, err := appDialer.DialUDPOnLAN(dialCtx, peer, port, options); !errors.Is(err, meshsession.ErrNoRoute) {
+			return flow, err
 		}
 		localMeshMu.RLock()
 		snapshot := localMeshSnapshot
@@ -1918,7 +1928,7 @@ func main() {
 		// identity here.
 		meshRoster.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
 		encryptionKey.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
-		startConfiguredLocalMesh(certPEM, chainPEM, keyPEM)
+		startEnrolledNetworkServices(certPEM, chainPEM, keyPEM)
 		if reportedState != nil {
 			reportedState.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
 			postbox.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
