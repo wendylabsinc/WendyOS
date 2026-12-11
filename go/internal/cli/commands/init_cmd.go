@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/cli/espidftoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 )
@@ -24,6 +25,7 @@ const (
 	targetDarwin    = "darwin"
 
 	langSwift  = "swift"
+	langC      = "c"
 	langPython = "python"
 	langRust   = "rust"
 	langNode   = "node"
@@ -48,14 +50,6 @@ var wendyOSLanguages = []struct {
 }{
 	{langSwift, "Swift", "Native Swift application (no container needed)"},
 	{langPython, "Python", "Python application using uv (containerized)"},
-}
-
-var wendyLiteLanguages = []struct {
-	key         string
-	name        string
-	description string
-}{
-	{langSwift, "Swift", "Swift compiled to WASM"},
 }
 
 var darwinLanguages = []struct {
@@ -187,11 +181,11 @@ func newInitCmd() *cobra.Command {
     --i2c-device /dev/i2c-1 \
     --assistant skip
 
-  # Wendy Lite defaults to Swift; use this to avoid entitlement prompts
+  # Native ESP-IDF app for Wendy Lite
   wendy init \
     --app-id lite-app \
     --target wendy-lite \
-    --no-extra-entitlements \
+    --language c \
     --assistant skip
 
   # Native macOS app for Wendy Agent for Mac
@@ -263,7 +257,7 @@ func newInitCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.appID, "app-id", "", "Application ID to write into wendy.json")
 	cmd.Flags().BoolVar(&opts.here, "here", false, "Scaffold into the current directory instead of creating a subdirectory")
 	cmd.Flags().StringVar(&opts.target, "target", "", "Target platform: wendyos (writes \"linux\" to wendy.json), wendy-lite, or darwin")
-	cmd.Flags().StringVar(&opts.language, "language", "", "Project language: python, swift, rust, node, cpp, or mojo")
+	cmd.Flags().StringVar(&opts.language, "language", "", "Project language: swift, c (Wendy Lite native), python, rust, node, cpp, or mojo")
 	cmd.Flags().StringVar(&opts.template, "template", "", "Project template (e.g. simple-api, fullstack)")
 	cmd.Flags().BoolVar(&opts.force, "force", false, "Overwrite template files in an existing directory (requires --template)")
 	cmd.Flags().StringVar(&opts.branch, "branch", "", fmt.Sprintf("Branch of the templates repo to use (default: %s)", templateRepoBranch))
@@ -425,7 +419,19 @@ func runInitWizard(args []string, opts initOptions) error {
 	}
 	data = append(data, '\n')
 
-	if err := os.WriteFile(cfgPath, data, 0o644); err != nil {
+	if language == langC {
+		projectType, err := detectProjectType(cwd)
+		if err != nil {
+			return err
+		}
+		if projectType != "unknown" {
+			return fmt.Errorf("cannot scaffold a native ESP-IDF app in %s: an existing %s project was detected", cwd, projectType)
+		}
+		if err := espidftoolchain.ScaffoldNativeProject(cwd, appID, data); err != nil {
+			return fmt.Errorf("scaffolding native ESP-IDF project: %w", err)
+		}
+		cliSuccess("Created native ESP-IDF project for %s", appID)
+	} else if err := os.WriteFile(cfgPath, data, 0o644); err != nil {
 		return fmt.Errorf("writing wendy.json: %w", err)
 	}
 
@@ -435,8 +441,10 @@ func runInitWizard(args []string, opts initOptions) error {
 	}
 
 	// Step 5: Scaffold project files.
-	if err := scaffoldProject(cwd, appID, target, language); err != nil {
-		return err
+	if language != langC {
+		if err := scaffoldProject(cwd, appID, target, language); err != nil {
+			return err
+		}
 	}
 	scaffoldInitAgentsFiles(cwd, appID, target, language)
 
@@ -1156,7 +1164,7 @@ func resolveInitAppID(cwd string, args []string, opts initOptions) (string, erro
 var initTargetItems = []tui.PickerItem{
 	{Name: "WendyOS", Description: "Full Linux-based edge device (Jetson, Raspberry Pi, ...)", Value: targetWendyOS, SortKey: "0"},
 	{Name: "macOS", Description: "Native macOS app deployed to Wendy Agent for Mac", Value: targetDarwin, SortKey: "1"},
-	{Name: "ESP32", Description: "Microcontroller running WASM (ESP32)", Value: targetWendyLite, SortKey: "2"},
+	{Name: "ESP32", Description: "Native ESP-IDF and WebAssembly apps", Value: targetWendyLite, SortKey: "2"},
 }
 
 func newInitTargetPickerModel(items []tui.PickerItem) tabbedPickerModel {
@@ -1273,6 +1281,12 @@ func printPickerItemsPlainText(title string, items []tui.PickerItem) {
 func resolveInitLanguage(target string, opts initOptions) (string, error) {
 	if opts.languageSet {
 		language := normalizeInitChoice(opts.language)
+		if target == targetWendyLite {
+			if language != langSwift && language != langC {
+				return "", fmt.Errorf("invalid language %q for %s (valid: c, swift)", opts.language, target)
+			}
+			return language, nil
+		}
 		if !isValidInitLanguage(language) {
 			return "", fmt.Errorf("invalid language %q (valid: %s, %s)", opts.language, langSwift, langPython)
 		}
@@ -1287,6 +1301,12 @@ func resolveInitLanguage(target string, opts initOptions) (string, error) {
 }
 
 func resolveInitEntitlements(target, language string, opts initOptions) ([]appconfig.Entitlement, error) {
+	if target == targetWendyLite && language == langC {
+		if opts.entitlementsSet || opts.allEntitlements || opts.gpioPinsSet || opts.i2cDeviceSet || opts.persistNameSet || opts.persistPathSet {
+			return nil, fmt.Errorf("native Wendy Lite apps do not use container entitlements")
+		}
+		return nil, nil
+	}
 	if initEntitlementsProvided(opts) {
 		return buildInitEntitlementsFromFlags(target, opts)
 	}
@@ -1327,9 +1347,13 @@ func resolveInitAssistant(appID, target, language string, entitlements []appconf
 func pickInitLanguage(target string) (string, error) {
 	switch target {
 	case targetWendyLite:
-		// Only WASM-capable languages (currently just Swift).
-		cliNotice("Wendy Lite requires a WASM-compatible language.")
-		return langSwift, nil
+		if !isInteractiveTerminal() {
+			return langSwift, nil
+		}
+		return pickFromItems("What language will you use?", []tui.PickerItem{
+			{Name: "Swift (WebAssembly)", Value: langSwift, SortKey: "1"},
+			{Name: "C (native ESP-IDF)", Value: langC, SortKey: "2"},
+		})
 	case targetDarwin:
 		cliNotice("Wendy Agent for Mac currently supports native Swift apps.")
 		return langSwift, nil
@@ -1901,9 +1925,6 @@ func isValidInitLanguage(language string) bool {
 }
 
 func validateInitLanguage(target, language string) error {
-	if target == targetWendyLite && language != langSwift {
-		return fmt.Errorf("%s requires %s", targetWendyLite, langSwift)
-	}
 	if target == targetDarwin && language != langSwift && language != langMojo {
 		return fmt.Errorf("%s requires swift or mojo", targetDarwin)
 	}
@@ -2153,7 +2174,9 @@ func buildAssistantPrompt(appID, target, language string, entitlements []appconf
 
 	sb.WriteString(fmt.Sprintf("I just initialized a Wendy edge computing project called %q.\n", appID))
 
-	if target == targetWendyLite {
+	if target == targetWendyLite && language == langC {
+		sb.WriteString("It targets Wendy Lite as a native ESP-IDF app.\n")
+	} else if target == targetWendyLite {
 		sb.WriteString("It targets Wendy Lite (ESP32 microcontroller running WASM).\n")
 	} else if target == targetDarwin {
 		sb.WriteString("It targets Wendy Agent for Mac as a native macOS app.\n")
