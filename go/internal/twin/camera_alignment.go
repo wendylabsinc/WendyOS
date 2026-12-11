@@ -307,11 +307,12 @@ func alignmentMetadata(old *pb.CameraMetadata, r twinvision.Result, f twinvision
 		m.Distortion = append([]float64(nil), r.Distortion[:]...)
 		m.CaptureMode = f.Mode()
 		m.CalibratedAtUnixMs = now.UnixMilli()
-		m.SitePoses = nil
 	}
 	poses := m.SitePoses[:0]
 	for _, p := range m.SitePoses {
-		if !strings.EqualFold(p.ModelRevision, revision) && p.ValidUntilUnixMs > now.UnixMilli() {
+		// A reported transform is independent of the lens calibration.
+		if !strings.EqualFold(p.ModelRevision, revision) && p.ValidUntilUnixMs > now.UnixMilli() &&
+			(r.FittedLens == 0 || p.Method == pb.SiteCameraPose_METHOD_REPORTED) {
 			poses = append(poses, p)
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+	"github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -219,5 +220,84 @@ func TestCameraMetadataRefusesANameTwoCamerasShare(t *testing.T) {
 	}
 	if _, err := svc.SetCameraMetadata(ctx, &pb.SetCameraMetadataRequest{StableId: shared, ExpectedRevision: 1}); err != nil {
 		t.Fatalf("removing the record under the shared name: %v", err)
+	}
+}
+
+func TestMountedLensAndMeasuredCalibration(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenCameraMetadataStore(filepath.Join(t.TempDir(), "metadata.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &CalibratedFrameService{metadata: store}
+	id := metadataFixture().StableId
+	video := &sensorlinkpb.VideoFormat{Width: 2048, Height: 1536, Codec: sensorlinkpb.VideoFormat_MJPEG}
+	list := func() []*pb.CameraMetadata {
+		res, err := svc.ListCameraMetadata(ctx, &pb.ListCameraMetadataRequest{StableIds: []string{id}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Cameras
+	}
+	svc.MountSensorLens(id, video)()
+	if len(list()) != 0 {
+		t.Fatal("older firmware should have no lens hint")
+	}
+	video.NominalHorizontalFovDeg = 85
+	release := svc.MountSensorLens(id, video)
+	replacement := svc.MountSensorLens(id, video)
+	release()
+	records := list()
+	if len(records) != 1 {
+		t.Fatalf("got %d camera records", len(records))
+	}
+	hint := records[0]
+	k := hint.GetIntrinsics()
+	if hint.Revision != 0 || hint.CaptureMode != "H.264 2048x1536" || len(hint.SitePoses) != 0 ||
+		k.Provenance != pb.CameraIntrinsics_PROVENANCE_ASSUMED || k.Cx != 1024 || k.Cy != 768 ||
+		math.Abs(2*math.Atan(1024/float64(k.Fx))*180/math.Pi-85) > 0.001 {
+		t.Fatalf("unexpected nominal profile: %v", hint)
+	}
+	replacement()
+	if len(list()) != 0 {
+		t.Fatal("disconnected source still advertises a lens")
+	}
+	defer svc.MountSensorLens(id, video)()
+	old := metadataFixture()
+	old.Intrinsics.Provenance = pb.CameraIntrinsics_PROVENANCE_ASSUMED
+	reported := old.SitePoses[0]
+	localized := proto.Clone(reported).(*pb.SiteCameraPose)
+	localized.ModelRevision = "af2d6d4e-8ace-46ac-aaf2-98a9e93f1ff5"
+	localized.Method = pb.SiteCameraPose_METHOD_VISUAL_LOCALIZATION
+	localized.Provenance = "test visual localization"
+	localized.ReprojectionRmsPixels = proto.Float64(1)
+	localized.InlierCount = 8
+	old.SitePoses = append(old.SitePoses, localized)
+	if _, err := svc.SetCameraMetadata(ctx, &pb.SetCameraMetadataRequest{StableId: id, Metadata: old}); err != nil {
+		t.Fatal(err)
+	}
+	got := list()
+	if len(got) != 1 || got[0].Revision != 1 || got[0].CaptureMode != hint.CaptureMode || !proto.Equal(got[0].Intrinsics, hint.Intrinsics) {
+		t.Fatalf("reused old capture mode: %v", got)
+	}
+	if poses := got[0].SitePoses; len(poses) != 1 || !proto.Equal(poses[0], reported) {
+		t.Fatalf("expected only the reported pose, got %v", poses)
+	}
+	measured := metadataFixture()
+	measured.CaptureMode = "H264 640x480"
+	_, err = svc.SetCameraMetadata(ctx, &pb.SetCameraMetadataRequest{StableId: id, ExpectedRevision: 1, Metadata: measured})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := list(); len(got) != 1 || got[0].Revision != 2 || !proto.Equal(got[0].Intrinsics, hint.Intrinsics) {
+		t.Fatalf("missing active-mode estimate: %v", got)
+	}
+	if _, err := svc.SetCameraMetadata(ctx, &pb.SetCameraMetadataRequest{StableId: id, ExpectedRevision: 2, Metadata: old}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("estimated lens could replace saved measurement: %v", err)
+	}
+	video.Width, video.Height = 640, 480
+	defer svc.MountSensorLens(id, video)()
+	if got := list(); len(got) != 1 || got[0].Revision != 2 || !proto.Equal(got[0].Intrinsics, measured.Intrinsics) {
+		t.Fatalf("lost measured calibration: %v", got)
 	}
 }

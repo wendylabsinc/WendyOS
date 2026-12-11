@@ -120,13 +120,17 @@ func (AudioFormat_Codec) EnumDescriptor() ([]byte, []int) {
 }
 
 type VideoFormat struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Codec         VideoFormat_Codec      `protobuf:"varint,1,opt,name=codec,proto3,enum=wendylite.v1.VideoFormat_Codec" json:"codec,omitempty"`
-	Width         uint32                 `protobuf:"varint,2,opt,name=width,proto3" json:"width,omitempty"`
-	Height        uint32                 `protobuf:"varint,3,opt,name=height,proto3" json:"height,omitempty"`
-	Fps           uint32                 `protobuf:"varint,4,opt,name=fps,proto3" json:"fps,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Codec  VideoFormat_Codec      `protobuf:"varint,1,opt,name=codec,proto3,enum=wendylite.v1.VideoFormat_Codec" json:"codec,omitempty"`
+	Width  uint32                 `protobuf:"varint,2,opt,name=width,proto3" json:"width,omitempty"`
+	Height uint32                 `protobuf:"varint,3,opt,name=height,proto3" json:"height,omitempty"`
+	Fps    uint32                 `protobuf:"varint,4,opt,name=fps,proto3" json:"fps,omitempty"`
+	// Nominal horizontal field of view of this lens at the advertised image
+	// size, in degrees. Zero means unknown. A stock-lens estimate is not a
+	// measured calibration and does not specify pose or lens distortion.
+	NominalHorizontalFovDeg float32 `protobuf:"fixed32,5,opt,name=nominal_horizontal_fov_deg,json=nominalHorizontalFovDeg,proto3" json:"nominal_horizontal_fov_deg,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *VideoFormat) Reset() {
@@ -183,6 +187,13 @@ func (x *VideoFormat) GetHeight() uint32 {
 func (x *VideoFormat) GetFps() uint32 {
 	if x != nil {
 		return x.Fps
+	}
+	return 0
+}
+
+func (x *VideoFormat) GetNominalHorizontalFovDeg() float32 {
+	if x != nil {
+		return x.NominalHorizontalFovDeg
 	}
 	return 0
 }
@@ -972,12 +983,13 @@ var File_wendylite_v1_sensorlink_proto protoreflect.FileDescriptor
 
 const file_wendylite_v1_sensorlink_proto_rawDesc = "" +
 	"\n" +
-	"\x1dwendylite/v1/sensorlink.proto\x12\fwendylite.v1\"\xb9\x01\n" +
+	"\x1dwendylite/v1/sensorlink.proto\x12\fwendylite.v1\"\xf6\x01\n" +
 	"\vVideoFormat\x125\n" +
 	"\x05codec\x18\x01 \x01(\x0e2\x1f.wendylite.v1.VideoFormat.CodecR\x05codec\x12\x14\n" +
 	"\x05width\x18\x02 \x01(\rR\x05width\x12\x16\n" +
 	"\x06height\x18\x03 \x01(\rR\x06height\x12\x10\n" +
-	"\x03fps\x18\x04 \x01(\rR\x03fps\"3\n" +
+	"\x03fps\x18\x04 \x01(\rR\x03fps\x12;\n" +
+	"\x1anominal_horizontal_fov_deg\x18\x05 \x01(\x02R\x17nominalHorizontalFovDeg\"3\n" +
 	"\x05Codec\x12\x15\n" +
 	"\x11CODEC_UNSPECIFIED\x10\x00\x12\t\n" +
 	"\x05MJPEG\x10\x01\x12\b\n" +

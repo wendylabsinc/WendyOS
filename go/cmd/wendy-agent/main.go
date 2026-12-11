@@ -705,6 +705,7 @@ func main() {
 	sensorFrames := services.NewSensorFrameFeed()
 	videoSvc.SetSensorFrameFeed(sensorFrames)
 	sensorSup := mcusource.NewSupervisor(logger, videoSvc.Loopback(), sensorTransportFor, sensorFrames.WrapWriters(ros2camera.NewFrameWriter), audioLoop)
+	sensorSup.SetCameraLensMount(calibratedFrameSvc.MountSensorLens)
 	// A camera frame is timed by its board's clock, moved to this device's by
 	// the mapping a sensor reading is placed with.
 	sensorSup.SetFrameClocks(func(opened time.Time) mcusource.FrameClock { return ros2sensor.NewFrameClock(opened) })

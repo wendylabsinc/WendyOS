@@ -1,9 +1,11 @@
 package mcusource
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image/jpeg"
 	"sort"
 	"strings"
 	"sync"
@@ -35,6 +37,7 @@ type AudioLoop interface {
 // Supervisor runs one reconcile goroutine per pairing: dial the source, mount
 // its camera, microphone and generic channels, and pump frames with backoff.
 type Supervisor struct {
+	mountLens     func(string, *sensorlinkpb.VideoFormat) func()
 	generic       GenericSink
 	logger        *zap.Logger
 	lb            Loopback
@@ -73,6 +76,12 @@ func mountGeneric(sink GenericSink, p SensorPairing, descriptors []*sensorlinkpb
 	}
 	accepted, publish, release := sink.Mount(p, descriptors)
 	return accepted, publish, release, nil
+}
+
+// SetCameraLensMount installs the publisher for frame-confirmed nominal lenses.
+// Set it before starting pairings.
+func (s *Supervisor) SetCameraLensMount(mount func(string, *sensorlinkpb.VideoFormat) func()) {
+	s.mountLens = mount
 }
 
 // SetGenericSink must be called before starting pairings.
@@ -418,6 +427,7 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 			aw.Close()
 		}
 	}()
+	lensObservers := make(map[uint32]func([]byte))
 	clocks := make(map[uint32]FrameClock, len(cams))
 	subs := make([]uint32, 0, len(cams)+len(mics))
 	usedInputs := make(map[uint32]bool)
@@ -439,6 +449,31 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 		}
 		path, _ := s.lb.NodePath(id)
 		writers[ch.ChannelId] = s.newWriter(path)
+		video := ch.GetVideo()
+		if s.mountLens != nil && video.GetCodec() == sensorlinkpb.VideoFormat_MJPEG &&
+			video.GetNominalHorizontalFovDeg() > 0 && video.GetNominalHorizontalFovDeg() < 180 {
+			stableID := fmt.Sprintf("sensorlink:%s:%d", p.Key(), ch.ChannelId)
+			var release func()
+			defer func() {
+				if release != nil {
+					release()
+				}
+			}()
+			lensObservers[ch.ChannelId] = func(data []byte) {
+				cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
+				if err != nil {
+					return
+				}
+				if cfg.Width == int(video.GetWidth()) && cfg.Height == int(video.GetHeight()) {
+					if release == nil {
+						release = s.mountLens(stableID, video)
+					}
+				} else if release != nil {
+					release()
+					release = nil
+				}
+			}
+		}
 		if s.newFrameClock != nil {
 			clocks[ch.ChannelId] = s.newFrameClock(time.Now())
 		}
@@ -559,6 +594,9 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 					period = time.Second / time.Duration(frame.FrameRate)
 				}
 				frame.Captured, frame.CaptureUncertainty, frame.EchoPlaced, frame.SourceTimed = clock.Place(f.TsUs, arrival, period)
+			}
+			if observe := lensObservers[f.ChannelID]; observe != nil {
+				observe(frame.Data)
 			}
 			if err := w.WriteFrame(frame); err != nil {
 				return delivered, err
