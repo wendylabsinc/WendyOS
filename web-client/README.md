@@ -304,10 +304,15 @@ release commit reproduces the pin.
 | `auth-redirect-cancel` | `{pending}` | `true`; removes this attempt |
 | `auth-restore` | `{tenant?, subject?, refresh?}` | that organization's profile, or `null`; `refresh: true` always rotates the refresh token once and fails the restore if that exchange fails |
 | `credential` | `{tenant?}` | `{profile, algorithm, chainDER, accessToken, publicJWK}`; refreshes a token with under a minute left |
+| `dashboard-restore` | `{tenant?, subject?, refresh?}` | A dashboard credential with Unix deadlines `expiresAt` and `operatorExpiresAt`, or `null`. The chain is empty after operator expiry. |
+| `dashboard-proof` | `{tenant, subject, htu}` | `{accessToken, proof}` for a POST to a gRPC method on the configured Cloud broker |
 | `sign` | `{tenant?, bytes: Uint8Array}` | `{signature: Uint8Array}` with the operator key |
 | `valid-until` | `{validForSeconds?}` | `{seconds}`: Unix time to sign as a postbox-relayed payload's `valid_until` (`expires_at` on `DeviceAssignment`) |
 | `head-ack-verify` | `{response, rootDER, device, organizationId, kept?}` | `{entryId, entryHash, observedAt}`: the device's verified signed head ack, or an error naming the refused check |
 | `auth-signout` | `{tenant?}` | `true`; no tenant signs out of every organization |
+
+Workers that support the dashboard calls advertise `dashboardLogin: true` in the ready message.
+During redirect completion, `auth-progress` events report `certificate` while requesting the operator certificate and `dashboard` while opening the Cloud session.
 
 Call `init` once, first, before any sign-in, `credential` or `sign` call; a
 second `init` fails. Without it the worker keeps the development dashboard's

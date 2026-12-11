@@ -8,11 +8,16 @@ import (
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -106,6 +111,91 @@ func TestRestoreRotatedAlwaysExchangesAndFailsClosed(t *testing.T) {
 		t.Fatalf("revoked OAuth session lost its recovery metadata: %+v", info)
 	}
 }
+func TestDashboardRestoreWithExpiredOperatorCertificate(t *testing.T) {
+	for _, grant := range []bool{false, true} {
+		s, exchanges := setup(t, func(claims map[string]any) {
+			if grant {
+				claims["dashboard_session_exp"] = time.Now().Add(7 * 24 * time.Hour).Unix()
+			}
+		})
+		store := &memoryStore{}
+		s.Store = store
+		var phases []string
+		s.LoginProgress = func(phase string) { phases = append(phases, phase) }
+		if _, err := s.Complete(t.Context(), "valid-code", s.state, testIssuer); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Join(phases, ",") != "certificate,dashboard" {
+			t.Fatalf("sign-in phases %v", phases)
+		}
+		// Replace the test leaf with an expired leaf for the same key and identity.
+		_, _, leaf, err := splitCertificateChainPEM([]byte(s.certificate.PemCertificate))
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf.NotBefore, leaf.NotAfter = time.Now().Add(-48*time.Hour), time.Now().Add(-time.Hour)
+		der, err := x509.CreateCertificate(rand.Reader, leaf, leaf, s.key.Public(), s.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.certificate.PemCertificate = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+		if err := s.saveLocked(); err != nil {
+			t.Fatal(err)
+		}
+
+		next := &Session{Client: s.Client, Store: store}
+		if _, err := next.Restore(t.Context()); err == nil {
+			t.Fatal("operator restore accepted the expired certificate")
+		}
+		before := *exchanges
+		login, err := next.RestoreDashboard(t.Context(), true)
+		if !grant {
+			if err == nil || login != nil {
+				t.Fatal("expired certificate restored without a signed dashboard deadline")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *exchanges != before+1 || next.key != nil || len(login.ChainDER) != 0 {
+			t.Fatal("dashboard restore exposed an operator credential or failed to rotate")
+		}
+		htu := next.settings().RelayIssuer + "/cloud.v2.Fleet/ListDevices"
+		proof, err := login.Proof(htu, login.Profile, s.certificate.PemCertificate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := base64.RawURLEncoding.DecodeString(strings.Split(proof, ".")[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var claims map[string]any
+		if err := json.Unmarshal(body, &claims); err != nil {
+			t.Fatal(err)
+		}
+		hash := sha256.Sum256([]byte(login.AccessToken))
+		if claims["htu"] != htu || claims["htm"] != "POST" || claims["ath"] != base64.RawURLEncoding.EncodeToString(hash[:]) {
+			t.Fatal("incorrect Cloud proof")
+		}
+		for _, invalid := range []string{"https://other.example/cloud.v2.Fleet/ListDevices", htu + "?q=1", next.settings().RelayIssuer + "/../token"} {
+			if _, err := login.Proof(invalid, login.Profile, s.certificate.PemCertificate); err == nil {
+				t.Fatal("accepted a non-broker RPC")
+			}
+		}
+		if _, err := login.Proof(htu, Profile{}, s.certificate.PemCertificate); err == nil {
+			t.Fatal("accepted a different account")
+		}
+		if _, err := login.Proof(htu, login.Profile, ""); err == nil {
+			t.Fatal("accepted a retired certificate slot")
+		}
+		login.accessUntil = time.Now().Unix()
+		if _, err := login.Proof(htu, login.Profile, s.certificate.PemCertificate); err == nil {
+			t.Fatal("accepted an expired token")
+		}
+	}
+}
+
 func TestSavedSignInRejectsMismatchedCertificate(t *testing.T) {
 	s, _ := setup(t, nil)
 	store := &memoryStore{}
