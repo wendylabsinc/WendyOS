@@ -103,6 +103,14 @@ jobs:
     permissions:
       contents: read
 
+  validate-lite-simulator:
+    name: Wendy Lite simulator validation
+    needs: [main-validation]
+    if: ${{ !cancelled() && needs.main-validation.outputs.run_id == '' }}
+    uses: ./.github/workflows/wendy-lite-simulator.yml
+    permissions:
+      contents: read
+
   # Every stable release scans dependencies again, even when it reuses a
   # passed push build, so an advisory published since then blocks it.
   dependency-security:
@@ -146,7 +154,7 @@ jobs:
 
   pre-release-checks:
     name: Pre-release checks
-    needs: [main-validation, dependency-security, validate-go, validate-swift, validate-e2e, validate-sbom, validate-simulator, test-templates]
+    needs: [main-validation, dependency-security, validate-go, validate-swift, validate-e2e, validate-sbom, validate-simulator, validate-lite-simulator, test-templates]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -191,7 +199,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: |
           set -uo pipefail
-          validation='^(Go validation|Swift validation|SBOM validation|SO-101 simulator validation|Template Tests) / '
+          validation='^(Go validation|Swift validation|SBOM validation|SO-101 simulator validation|Wendy Lite simulator validation|Template Tests) / '
           e2e_final='^E2E validation / (Record E2E Pass|Analyze E2E Results)$'
           while (( SECONDS < 21000 )); do
             sleep 30
