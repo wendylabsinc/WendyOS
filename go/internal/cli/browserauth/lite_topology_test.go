@@ -240,6 +240,20 @@ type topologyAssetServer struct {
 func (s topologyAssetServer) GetAsset(context.Context, *cloud.GetAssetRequest) (*cloud.Asset, error) {
 	return s.asset, nil
 }
+
+type topologyRelayDiscovery struct {
+	wcomrelaypb.UnimplementedWendyComRelayDiscoveryServiceServer
+	assetID string
+}
+
+func (d topologyRelayDiscovery) Resolve(ctx context.Context, req *wcomrelaypb.ResolveRequest) (*wcomrelaypb.WendyComRelayRoute, error) {
+	md, _ := grpcmetadata.FromIncomingContext(ctx)
+	if req.GetAssetId() != d.assetID || len(md.Get("dpop")) != 1 {
+		return nil, status.Error(codes.PermissionDenied, "invalid discovery request")
+	}
+	return &wcomrelaypb.WendyComRelayRoute{Endpoint: "https://tunnel.wendy.dev"}, nil
+}
+
 func topologyReadFrame(conn net.Conn) (*lite.WendyComMessage, error) {
 	var header [8]byte
 	if _, err := io.ReadFull(conn, header[:]); err != nil {
@@ -276,7 +290,7 @@ func TestBrowserCloudLiteTopologyEncryptedReporter(t *testing.T) {
 		name           string
 		enabled, typed bool
 	}{
-		{"off", false, false}, {"partial", true, false}, {"typed-operators", true, true},
+		{"bi-device-info", false, false}, {"off", false, false}, {"partial", true, false}, {"typed-operators", true, true},
 	} {
 		t.Run(report.name, func(t *testing.T) {
 			enabled := report.enabled
@@ -338,6 +352,18 @@ func TestBrowserCloudLiteTopologyEncryptedReporter(t *testing.T) {
 				request, err := topologyReadFrame(conn)
 				if err != nil {
 					deviceDone <- err
+					return
+				}
+				if report.name == "bi-device-info" {
+					cmd := request.GetCommand()
+					if cmd.GetGetDeviceInfo() == nil {
+						deviceDone <- fmt.Errorf("expected GetDeviceInfo")
+						return
+					}
+					info := &lite.WendyComDeviceInfo{Os: "wendy-lite", Board: "sense"}
+					response := &lite.WendyComResponse{RequestId: cmd.RequestId, Data: &lite.WendyComResponse_DeviceInfo{DeviceInfo: info}}
+					deviceDone <- topologyWriteFrame(conn, &lite.WendyComMessage{Msg: &lite.WendyComMessage_Response{Response: response}})
+					io.Copy(io.Discard, conn)
 					return
 				}
 				tenant := uuid.MustParse(session.profile.Tenant)
@@ -410,14 +436,55 @@ func TestBrowserCloudLiteTopologyEncryptedReporter(t *testing.T) {
 			server := grpc.NewServer()
 			defer server.Stop()
 			cloud.RegisterAssetServiceServer(server, topologyAssetServer{asset: &cloud.Asset{Id: device, OrganizationId: session.profile.Tenant, OsType: proto.String("wendy-lite")}})
-			wcomrelaypb.RegisterWendyComRelayServiceServer(server, relay)
+			wcomrelaypb.RegisterWendyComRelayDiscoveryServiceServer(server, topologyRelayDiscovery{assetID: device})
+			brokerListener := bufconn.Listen(1 << 20)
+			defer brokerListener.Close()
+			broker := grpc.NewServer(grpc.StreamInterceptor(func(srv any, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+				md, _ := grpcmetadata.FromIncomingContext(stream.Context())
+				if len(md.Get("dpop")) != 1 || len(md.Get("authorization")) != 1 {
+					return status.Error(codes.Unauthenticated, "missing broker authentication")
+				}
+				return handler(srv, stream)
+			}))
+			defer broker.Stop()
+			wcomrelaypb.RegisterWendyComRelayServiceServer(broker, relay)
+			go broker.Serve(brokerListener)
 			go server.Serve(listener)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/pem-certificate-chain"}}, Body: io.NopCloser(bytes.NewBufferString(rootPEM))}, nil
 			})}
-			observation := session.MeshTopology(ctx, device, func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }, client)
+			dial := func(ctx context.Context, target string) (net.Conn, error) {
+				switch target {
+				case session.settings().CloudGRPC:
+					return listener.DialContext(ctx)
+				case "tunnel.wendy.dev:443":
+					return brokerListener.DialContext(ctx)
+				default:
+					return nil, fmt.Errorf("unexpected dial target %q", target)
+				}
+			}
+			if report.name == "bi-device-info" {
+				agent, conn, err := session.ConnectBIDevice(ctx, device, dial, client)
+				if agent != nil || conn == nil || err != nil {
+					t.Fatalf("expected Lite transport: %v", err)
+				}
+				defer conn.Close()
+				cmd := &lite.WendyComCommand{RequestId: 41, Params: &lite.WendyComCommand_GetDeviceInfo{GetDeviceInfo: &lite.WendyComGetDeviceInfoParams{}}}
+				if err := topologyWriteFrame(conn, &lite.WendyComMessage{Msg: &lite.WendyComMessage_Command{Command: cmd}}); err != nil {
+					t.Fatal(err)
+				}
+				msg, err := topologyReadFrame(conn)
+				if err != nil || msg.GetResponse().GetDeviceInfo().GetBoard() != "sense" {
+					t.Fatalf("firmware query failed: %v %v", msg, err)
+				}
+				if err := <-deviceDone; err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			observation := session.MeshTopology(ctx, device, dial, client)
 			if observation.Status != "ok" || observation.Platform != "wendy-lite" {
 				t.Fatal(observation)
 			}

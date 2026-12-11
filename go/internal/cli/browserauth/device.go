@@ -24,11 +24,27 @@ import (
 // ConnectDevice keeps tunnel authorization, grant verification and device mTLS
 // in the caller. dial carries public Cloud/broker HTTP/2 over verified TLS.
 func (s *Session) ConnectDevice(ctx context.Context, asset string, dial func(context.Context, string) (net.Conn, error), client *http.Client) (*grpcclient.AgentConnection, error) {
-	conn, _, _, err := s.connectReporter(ctx, asset, dial, client, false)
+	conn, _, _, err := s.connectReporter(ctx, asset, dial, client, false, false)
 	return conn, err
 }
 
-func (s *Session) connectReporter(ctx context.Context, asset string, dial func(context.Context, string) (net.Conn, error), httpClient *http.Client, topology bool) (*grpcclient.AgentConnection, *liteReporter, context.Context, error) {
+// ConnectBIDevice selects the wire protocol from the authenticated Cloud asset.
+func (s *Session) ConnectBIDevice(ctx context.Context, asset string, dial func(context.Context, string) (net.Conn, error), client *http.Client) (*grpcclient.AgentConnection, net.Conn, error) {
+	agent, lite, _, err := s.connectReporter(ctx, asset, dial, client, false, true)
+	if lite != nil {
+		return nil, &managedLiteConn{Conn: lite.Conn, owner: lite}, err
+	}
+	return agent, nil, err
+}
+
+type managedLiteConn struct {
+	net.Conn
+	owner *liteReporter
+}
+
+func (c *managedLiteConn) Close() error { return c.owner.Close() }
+
+func (s *Session) connectReporter(ctx context.Context, asset string, dial func(context.Context, string) (net.Conn, error), httpClient *http.Client, topology, allowLite bool) (*grpcclient.AgentConnection, *liteReporter, context.Context, error) {
 	lifetime := ctx
 	cancelNormal := func() {}
 	retained := false
@@ -101,7 +117,8 @@ func (s *Session) connectReporter(ctx context.Context, asset string, dial func(c
 		return nil, nil, nil, err
 	}
 
-	if topology && liteAsset(record) {
+	if (topology || allowLite) && liteAsset(record) {
+		defer cloud.Close()
 		cancelNormal()
 		setup, finishSetup, cancelSetup := litetopology.BeginSetup(lifetime, browserLiteSetupBudget)
 		reporter, err := s.connectLiteReporter(setup, cloud, asset, expected, dial, httpClient)
@@ -109,12 +126,14 @@ func (s *Session) connectReporter(ctx context.Context, asset string, dial func(c
 			err = finishSetup()
 		}
 		if err != nil {
+			if reporter != nil {
+				reporter.Close()
+			}
 			cancelSetup()
 		} else {
 			reporter.cancel = cancelSetup
 		}
 		if err != nil {
-			cloud.Close()
 			return nil, nil, nil, err
 		}
 		return nil, reporter, lifetime, nil

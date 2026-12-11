@@ -750,13 +750,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir wendy-web
-          cp web-client/public/{wendy.wasm.gz,wasm_exec.js,wendy-worker.js,wendy-credentials.js} wendy-web/
+          cp web-client/public/{wendy.wasm.gz,wasm_exec.js,wendy-worker.js,wendy-credentials.js,wendy-bridge-worker.js,wendy-flash.wasm.gz,flash-worker.js,flash-fs.js} wendy-web/
           cd wendy-web
           {
             # Rebuilding the pin needs the same toolchain; sha256sum -c skips this line.
             echo "# built with $(go version)"
-            sha256sum wendy.wasm.gz wasm_exec.js wendy-worker.js wendy-credentials.js
+            sha256sum *.gz *.js
             echo "$(gunzip -c wendy.wasm.gz | sha256sum | cut -d' ' -f1)  wendy.wasm"
+            echo "$(gunzip -c wendy-flash.wasm.gz | sha256sum | cut -d' ' -f1)  wendy-flash.wasm"
           } > MANIFEST
           cat MANIFEST
           tar -czf "../wendy-web-${VERSION}.tar.gz" *

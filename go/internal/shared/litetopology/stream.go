@@ -127,12 +127,25 @@ const (
 )
 
 type stream struct {
-	conn             net.Conn
-	limitDiscards    bool
-	discardRemaining int
-	frameBytes       int
-	frameDiscarded   bool
+	conn              net.Conn
+	allowSensorChunks bool
+	limitDiscards     bool
+	discardRemaining  int
+	frameBytes        int
+	frameDiscarded    bool
 }
+
+// DeviceWire uses the negotiated default WendyCom channel on an already
+// authenticated and handshaken stream. Sensor chunks can fill a uint16 frame.
+type DeviceWire struct{ wire stream }
+
+func NewDeviceWire(conn net.Conn) *DeviceWire {
+	return &DeviceWire{wire: stream{conn: conn, allowSensorChunks: true}}
+}
+func (d *DeviceWire) SendCommand(command *lite.WendyComCommand) error {
+	return d.wire.send(&lite.WendyComMessage{Msg: &lite.WendyComMessage_Command{Command: command}})
+}
+func (d *DeviceWire) Receive() (*lite.WendyComMessage, error) { return d.wire.receive() }
 
 func (s *stream) discardFrame() error {
 	if s.frameDiscarded {
@@ -190,7 +203,7 @@ func (s *stream) receive() (*lite.WendyComMessage, error) {
 		}
 		return nil, nil
 	}
-	if size == 0 || size > 4096 {
+	if size == 0 || (!s.allowSensorChunks && size > 4096) {
 		return nil, fmt.Errorf("invalid WendyCom topology frame")
 	}
 	body := make([]byte, size)
