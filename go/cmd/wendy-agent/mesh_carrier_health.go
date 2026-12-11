@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -191,5 +192,29 @@ func runMeshCarrier(ctx context.Context, retry time.Duration, report func(localm
 			return
 		case <-timer.C:
 		}
+	}
+}
+
+// retryOnNewRadio keeps a carrier whose radio can appear at runtime, such as a
+// Wi-Fi add-on installed without a reboot. It reports missing hardware, then
+// runs again once the set of radios changes instead of stopping for good.
+func retryOnNewRadio(ctx context.Context, radios func() []string, every time.Duration, status func(localmesh.CarrierStatus), run func(context.Context, func(localmesh.CarrierStatus)) error) error {
+	for {
+		before := radios()
+		err := run(ctx, status)
+		if ctx.Err() != nil || !errors.Is(err, localmesh.ErrNoCarrierHardware) {
+			return err
+		}
+		status(localmesh.CarrierStatus{NoHardware: true, Detail: strings.TrimPrefix(err.Error(), localmesh.ErrNoCarrierHardware.Error()+": ")})
+		ticker := time.NewTicker(every)
+		for slices.Equal(radios(), before) {
+			select {
+			case <-ctx.Done():
+				ticker.Stop()
+				return ctx.Err()
+			case <-ticker.C:
+			}
+		}
+		ticker.Stop()
 	}
 }
