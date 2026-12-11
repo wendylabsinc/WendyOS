@@ -33,7 +33,8 @@ func TestDiscoveryFailureSurfaces(t *testing.T) {
 		name, code, phrase string
 		err                error
 	}{
-		{"refused", "connection_refused", "connection refused", errors.New("rpc error: code = Unavailable desc = dial tcp: connection refused")},
+		{"refused", "connection_refused", "An agent connection was refused", errors.New("rpc error: code = Unavailable desc = dial tcp: connection refused")},
+		{"refused with address", "connection_refused", "[fe80::1%en0]:50051", errors.Join(mtlsAttemptError{addr: "192.0.2.1:50052", err: context.DeadlineExceeded}, refusedMTLSDial("[fe80::1%en0]:50051"))},
 		{"timeout", "timeout", "probe deadline", context.DeadlineExceeded},
 		{"grpc timeout", "timeout", "probe deadline", status.Error(codes.DeadlineExceeded, "context deadline exceeded")},
 		{"identity", "device_identity_mismatch", "identity changed, so the connection was blocked", identityRefusal("board.local", &certs.IdentityMismatchError{WantOrg: 2, WantAsset: "344", GotOrg: 76, GotAsset: "472"})},
@@ -48,8 +49,8 @@ func TestDiscoveryFailureSurfaces(t *testing.T) {
 			setTempConfig(t, &config.Config{Auth: []config.AuthConfig{{Certificates: certsForOrgs(1)}}})
 			old := getAgentVersionAtAddress
 			t.Cleanup(func() { getAgentVersionAtAddress = old })
-			getAgentVersionAtAddress = func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, error) {
-				return false, nil, tc.err
+			getAgentVersionAtAddress = func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
+				return false, nil, certs.WendyIdentity{}, tc.err
 			}
 			dev := models.LANDevice{ID: "board", DisplayName: "board", IPAddress: "192.0.2.1", Port: 50052, IsMTLS: true, AgentVersion: "cached-version"}
 			failed, err := lanProber(context.Background(), dev)
@@ -74,7 +75,8 @@ func TestDiscoveryFailureSurfaces(t *testing.T) {
 				t.Fatal(err)
 			}
 			for surface, output := range map[string]string{"TUI": ansi.Strip(dm.View()), "text": ansi.Strip(renderDeviceTable(collection)), "picker": ansi.Strip(pm.(tui.PickerModel).View()), "JSON": string(data), "clipboard": string(clipboard)} {
-				if !strings.Contains(strings.Join(strings.Fields(output), " "), tc.phrase) {
+				normalized := strings.Join(strings.Fields(output), " ")
+				if !strings.Contains(normalized, tc.phrase) {
 					t.Errorf("%s missing %q: %s", surface, tc.phrase, output)
 				}
 				if strings.Contains(output, "secret-token") || strings.Contains(output, "ssh wendy") {
@@ -83,14 +85,17 @@ func TestDiscoveryFailureSurfaces(t *testing.T) {
 				if tc.code != "credentials_missing" && tc.code != "device_org_mismatch" && strings.Contains(output, "auth login") {
 					t.Errorf("%s incorrectly suggests login: %s", surface, output)
 				}
+				if tc.code == "connection_refused" && (!strings.Contains(normalized, "could not read the current agent or OS version") || !strings.Contains(normalized, "wendy discover --json")) {
+					t.Errorf("%s missing the limits or next step for a refusal: %s", surface, output)
+				}
 			}
 			if !strings.Contains(string(data), `"code":"`+tc.code+`"`) {
 				t.Fatalf("missing JSON failure code: %s", data)
 			}
 			// The same target recovering removes stale diagnostics even if passed back
 			// into the prober with its previous failure attached.
-			getAgentVersionAtAddress = func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, error) {
-				return true, &agentpb.GetAgentVersionResponse{Version: "1.2.3"}, nil
+			getAgentVersionAtAddress = func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
+				return true, &agentpb.GetAgentVersionResponse{Version: "1.2.3"}, certs.WendyIdentity{}, nil
 			}
 			recovered, err := lanProber(context.Background(), failed)
 			if err != nil || recovered.ProbeFailure != nil {
@@ -137,6 +142,8 @@ func TestDiscoveryCredentialEvidence(t *testing.T) {
 		{"expired", []config.CertificateInfo{expired}, rejected, "credentials_expired"},
 		{"valid alternative", []config.CertificateInfo{expired, valid}, rejected, "tls_rejected"},
 		{"expired does not explain refusal", []config.CertificateInfo{expired}, errors.New("connection refused"), "connection_refused"},
+		{"known secure refusal without certificates", nil, provisionedAgentConnectError(refusedMTLSDial("192.0.2.1:50052")), "connection_refused"},
+		{"plaintext refusal with no cert for secure endpoint", nil, errors.New("connection refused"), "credentials_missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := lanProbeFailure(dev, tc.err, tc.certs)
@@ -167,15 +174,15 @@ func TestDiscoveryMultipleAddressFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			getAgentVersionAtAddress = func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, error) {
+			getAgentVersionAtAddress = func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
 				calls++
 				err := tc.first
 				if calls > 1 {
 					err = tc.second
 				}
-				return true, &agentpb.GetAgentVersionResponse{Version: "1.2.3"}, err
+				return true, &agentpb.GetAgentVersionResponse{Version: "1.2.3"}, certs.WendyIdentity{}, err
 			}
-			_, _, _, err := resolveLANAgentVersion(context.Background(), dev)
+			_, _, _, _, err := resolveLANAgentVersion(context.Background(), dev)
 			if calls != tc.calls {
 				t.Fatalf("calls = %d, want %d", calls, tc.calls)
 			}
@@ -219,7 +226,7 @@ func TestDiscoveryKeepsMTLSFailureWhenPlaintextProbeFails(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			_, _, err := getAgentVersionAtAddress(ctx, listener.Addr().String())
+			_, _, _, err := getAgentVersionAtAddress(ctx, listener.Addr().String())
 			if !errors.Is(err, tc.cause) {
 				t.Fatalf("plaintext RPC swallowed mTLS failure: %v", err)
 			}
@@ -238,6 +245,7 @@ func TestDiscoveryRecoveryAdviceFitsTerminal(t *testing.T) {
 		err    error
 		advice string
 	}{
+		{"refused", errors.Join(context.DeadlineExceeded, refusedMTLSDial("[fe80::1%en0]:50052")), "wendy discover --json"},
 		{"TLS", newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate")), "wendy device sync-time"},
 		{"identity", identityRefusal("saved-board.local", &certs.IdentityMismatchError{WantOrg: 2, WantAsset: "344", GotOrg: 76, GotAsset: "472"}), "wendy device unpin saved-board.local"},
 		// The tallest hint: two key fingerprints and a principal, each on a line.

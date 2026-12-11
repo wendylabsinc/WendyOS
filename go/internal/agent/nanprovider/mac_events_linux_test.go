@@ -90,7 +90,7 @@ func TestRadioInvalidEventsIssueNoSetupCommands(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	radioDone := make(chan error, 1)
 	go func() {
-		radioDone <- runRadio(ctx, testDevice(t, 100), make(chan radioPeer, 8), nil, nil, &nanRecovery{}, zap.NewNop(), nil)
+		radioDone <- runRadio(ctx, testDevice(t, 100), make(chan radioPeer, 8), nil, nil, &nanRecovery{}, zap.NewNop(), nil, nil)
 	}()
 	t.Cleanup(func() {
 		cancel()

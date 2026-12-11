@@ -14,6 +14,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/literelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshalpn"
 	"github.com/wendylabsinc/wendy/go/internal/shared/seriallock"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	wendypb "github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
 	"go.bug.st/serial"
@@ -36,8 +38,14 @@ import (
 // The major number must match the device's; minor is informational.
 const (
 	versionMajor = 2
-	versionMinor = 0
+	versionMinor = 1
 )
+
+// ErrNoHandshakeResponse marks a completed read budget with no WendyCom
+// handshake response. A port open, write or other transport failure is distinct.
+var ErrNoHandshakeResponse = errors.New("no WendyCom handshake response")
+
+var ErrUnsupportedProtocol = errors.New("unsupported device protocol version")
 
 type protocolVersion struct {
 	Major uint32
@@ -68,11 +76,36 @@ type DeviceInfo struct {
 	NativeAppSupport bool
 }
 
+// BuildInfo tells how the Wendy Lite firmware of a device was built. A field
+// is "" when the build does not know it, typically when wendy-lite was not
+// configured with its tools/configure.py.
+type BuildInfo struct {
+	// OSVersion is the version of the wendy-lite source
+	// (CONFIG_WENDY_VERSION): "X.Y.Z" for the tag vX.Y.Z, else the full
+	// commit hash, with "-dirty" when the source had uncommitted changes.
+	OSVersion string
+	// BuildProfile is the configurator input values
+	// (CONFIG_WENDY_BUILD_PROFILE), a JSON object on one line.
+	BuildProfile string
+	// BuildTool is "idf-" followed by the ESP-IDF version, e.g. "idf-v6.0.3".
+	BuildTool string
+}
+
+// ErrBuildInfoUnsupported reports that the firmware of the device is older
+// than the get_build_info command: it answers an unknown command with
+// WENDY_COM_RESULT_UNKNOWN_ERROR.
+var ErrBuildInfoUnsupported = errors.New("the device firmware does not support get_build_info")
+
 // ErrSerialPortUnavailable marks failures that happened before a serial port
 // was successfully opened. Callers that probe for Wendy Lite firmware use it
 // to distinguish a busy/missing/inaccessible port from a port that opened but
 // failed the WendyCom handshake.
 var ErrSerialPortUnavailable = errors.New("serial port unavailable")
+
+// ErrSelectedBoardChanged reports that the selected USB board was replaced
+// while waiting or connecting. A retry would reach a different board, and a
+// client that already opened it has been closed and cannot be reused.
+var ErrSelectedBoardChanged = errors.New("selected USB board changed")
 
 type AppType int
 
@@ -121,12 +154,15 @@ type sensorDataListener struct {
 // WendyLiteClient drives one connection to one device: connect once, then
 // Close is terminal — create a new client to reconnect.
 type WendyLiteClient struct {
-	link                wcomLink
-	serialLock          *seriallock.Lock
-	requestIdGen        atomic.Uint32
-	eventIdGen          atomic.Uint32
-	peerProtocolVersion protocolVersion
-	peerCert            *x509.Certificate // set by a verified connect; see PeerCertificate
+	link                 wcomLink
+	serialLock           *seriallock.Lock
+	foregroundLease      *serialsession.Lease
+	foreground           atomic.Pointer[foreground]
+	requestIdGen         atomic.Uint32
+	eventIdGen           atomic.Uint32
+	peerProtocolVersion  protocolVersion
+	peerUSBMeshSupported bool
+	peerCert             *x509.Certificate // set by a verified connect; see PeerCertificate
 
 	closeOnce sync.Once
 	closeErr  error
@@ -232,6 +268,32 @@ func (c *WendyLiteClient) ConnectToSerial(device string) error {
 
 // ConnectToSerialContext allows cancellation of the serial WendyCom handshake.
 func (c *WendyLiteClient) ConnectToSerialContext(ctx context.Context, device string) error {
+	return c.connectSerialSession(ctx, device, false)
+}
+
+func (c *WendyLiteClient) ConnectToSerialProbe(ctx context.Context, device string) error {
+	return c.connectSerialSession(ctx, device, true)
+}
+
+func wendySerialMode() *serial.Mode {
+	mode := &serial.Mode{BaudRate: 115200, DataBits: 8, Parity: serial.NoParity, StopBits: serial.OneStopBit}
+	if runtime.GOOS == "windows" {
+		// The Windows driver asserts both lines by default. Opening an ESP32
+		// native USB serial port that way can reset the chip.
+		mode.InitialStatusBits = &serial.ModemOutputBits{}
+	}
+	return mode
+}
+
+func (c *WendyLiteClient) connectSerialSession(ctx context.Context, device string, probe bool) error {
+	return c.connectPhysicalSession(ctx, device, probe, func() error {
+		return c.connectToSerial(ctx, device, func(device string) (io.ReadWriteCloser, error) {
+			return serial.Open(device, wendySerialMode())
+		})
+	})
+}
+
+func (c *WendyLiteClient) connectToSerial(ctx context.Context, device string, open func(string) (io.ReadWriteCloser, error)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -239,18 +301,12 @@ func (c *WendyLiteClient) ConnectToSerialContext(ctx context.Context, device str
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrSerialPortUnavailable, err)
 	}
-	mode := &serial.Mode{
-		BaudRate: 115200,
-		DataBits: 8,
-		Parity:   serial.NoParity,
-		StopBits: serial.OneStopBit,
-	}
-	port, err := serial.Open(device, mode)
+	port, err := open(device)
 	if err != nil {
 		lock.Release()
 		return fmt.Errorf("%w: open serial: %w", ErrSerialPortUnavailable, err)
 	}
-	link := newSerialLink(port)
+	link := newSerialLinkConn(port)
 	c.link = link
 	c.serialLock = lock
 	if err := c.handshakeSerialContext(ctx, link); err != nil {
@@ -285,7 +341,7 @@ func (c *WendyLiteClient) handshakeSerialContext(ctx context.Context, link *dire
 // This method owns cc on every path, including invalid local credentials.
 func (c *WendyLiteClient) ConnectViaRelay(ctx context.Context, cc *grpc.ClientConn, assetID string,
 	cert tls.Certificate, deviceTrustChain, deviceID string, options RelayOptions) error {
-	cfg, err := deviceTLSConfig(ctx, cert, deviceTrustChain, deviceID, options.DeviceTrustFallback)
+	cfg, err := deviceTLSConfig(ctx, cert, deviceTrustChain, deviceID, options.DeviceTrustFallback, nil)
 	if err != nil {
 		cc.Close()
 		return err
@@ -357,6 +413,9 @@ func (c *WendyLiteClient) Close() error {
 		c.closeErr = c.link.close()
 		c.readDone.Wait()
 		c.serialLock.Release()
+		if c.foregroundLease != nil {
+			c.foregroundLease.Close()
+		}
 	})
 	return c.closeErr
 }
@@ -446,7 +505,8 @@ const rebootDrainTimeout = 5 * time.Second
 // once the peer drops the link, after rebootDrainTimeout, or when ctx ends.
 // Other transports send no escape, so it returns at once.
 func (c *WendyLiteClient) WaitReboot(ctx context.Context) {
-	if link, ok := c.link.(*directLink); !ok || !link.isSerial {
+	_, local := c.link.(*localManagementLink)
+	if link, ok := c.link.(*directLink); !local && (!ok || !link.isSerial) {
 		return
 	}
 	timer := time.NewTimer(rebootDrainTimeout)
@@ -755,6 +815,36 @@ func (c *WendyLiteClient) GetDeviceInfo(timeout time.Duration) (*DeviceInfo, err
 	}, nil
 }
 
+// GetBuildInfo asks the device how its firmware was built. The values are
+// returned as the device gives them. A firmware older than the command gives
+// ErrBuildInfoUnsupported.
+func (c *WendyLiteClient) GetBuildInfo(timeout time.Duration) (*BuildInfo, error) {
+	resp, err := c.sendCommand(&wendypb.WendyComCommand{
+		RequestId: c.requestIdGen.Add(1),
+		Params: &wendypb.WendyComCommand_GetBuildInfo{
+			GetBuildInfo: &wendypb.WendyComGetBuildInfoParams{},
+		},
+	}, timeout)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Result == wendypb.WendyComResult_WENDY_COM_RESULT_UNKNOWN_ERROR {
+		return nil, ErrBuildInfoUnsupported
+	}
+	if err := resultToError(resp.Result); err != nil {
+		return nil, fmt.Errorf("device returned error: %w", err)
+	}
+	bi := resp.GetBuildInfo()
+	if bi == nil {
+		return nil, fmt.Errorf("device returned no build info")
+	}
+	return &BuildInfo{
+		OSVersion:    bi.GetOsVersion(),
+		BuildProfile: bi.GetBuildProfile(),
+		BuildTool:    bi.GetBuildTool(),
+	}, nil
+}
+
 // GetSensorManifest asks the device for its sensor-link manifest. The
 // returned type is the generated wendypb type directly, not a mirrored
 // client-package struct: sensor-link is a wire contract shared across
@@ -910,7 +1000,7 @@ func (c *WendyLiteClient) ConsoleAttach(rollingMode bool, blockingMode bool) (<-
 			close(done)
 			c.unsubscribe(sub)
 			renewer.Wait() // no renewal may land after the detach command
-			detachErr = c.sendConsoleDetach(eventID, abrupt)
+			detachErr = c.sendConsoleDetach(context.Background(), eventID, abrupt)
 		})
 		return detachErr
 	}
@@ -937,7 +1027,7 @@ func (c *WendyLiteClient) sendConsoleAttach(eventID uint32, duration time.Durati
 	return nil
 }
 
-func (c *WendyLiteClient) sendConsoleDetach(eventID uint32, abrupt bool) error {
+func (c *WendyLiteClient) sendConsoleDetach(ctx context.Context, eventID uint32, abrupt bool) error {
 	cmd := &wendypb.WendyComCommand{
 		RequestId: c.requestIdGen.Add(1),
 		Params: &wendypb.WendyComCommand_ConsoleDetach{
@@ -949,7 +1039,7 @@ func (c *WendyLiteClient) sendConsoleDetach(eventID uint32, abrupt bool) error {
 			Msg: &wendypb.WendyComMessage_Command{Command: cmd},
 		})
 	}
-	resp, err := c.sendCommand(cmd, 0)
+	resp, err := c.sendCommandContext(ctx, cmd, 0)
 	if err != nil {
 		return err
 	}
@@ -1119,6 +1209,9 @@ func (c *WendyLiteClient) readLoop(link wcomLink) {
 }
 
 func (c *WendyLiteClient) dispatch(msg *wendypb.WendyComMessage) {
+	if f := c.foreground.Load(); f != nil && f.deliver(msg) {
+		return
+	}
 	// Sensor data arrives at video rates and goes to its listeners right
 	// here, on this goroutine: the subscription path below would put a mutex
 	// and a blocking channel send in front of every chunk. Handling it before
@@ -1232,6 +1325,9 @@ func (c *WendyLiteClient) handshakeWithin(budget time.Duration) error {
 		},
 	}, budget)
 	if err != nil {
+		if errors.Is(err, errFrameReadTimeout) {
+			return fmt.Errorf("%w: WendyCom protocol exchange: %w", ErrNoHandshakeResponse, err)
+		}
 		return fmt.Errorf("WendyCom protocol exchange: %w", err)
 	}
 	hs := reply.GetHandshake()
@@ -1243,11 +1339,12 @@ func (c *WendyLiteClient) handshakeWithin(budget time.Duration) error {
 	case hs.GetVersion() == nil:
 		return fmt.Errorf("handshake missing version")
 	case hs.GetVersion().GetMajor() != versionMajor:
-		return fmt.Errorf("unsupported device protocol version %d.%d",
+		return fmt.Errorf("%w %d.%d", ErrUnsupportedProtocol,
 			hs.GetVersion().GetMajor(), hs.GetVersion().GetMinor())
 	}
 	ver := hs.GetVersion()
 	c.peerProtocolVersion = protocolVersion{Major: ver.GetMajor(), Minor: ver.GetMinor()}
+	c.peerUSBMeshSupported = hs.GetUsbMeshSupported()
 	return nil
 }
 
@@ -1317,18 +1414,19 @@ func (c *WendyLiteClient) ResetEnrollment(deviceID, nonceHex string) error {
 // here, before dialing, in its own goroutine under ctx; only a board issued by
 // the Lite Device CA waits for it, so a board under the session CA never waits
 // on PKI reachability.
-func deviceTLSConfig(ctx context.Context, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain) (*tls.Config, error) {
-	return literelay.DeviceTLSConfig(ctx, cert, chain, deviceID, lite)
+func deviceTLSConfig(ctx context.Context, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain, fallback LiteOperatorLeaf) (*tls.Config, error) {
+	return literelay.DeviceTLSConfig(ctx, cert, chain, deviceID, lite, fallback)
 }
 
 func (c *WendyLiteClient) ConnectWithPKIAuthentication(address string, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain) error {
-	return c.ConnectWithPKIAuthenticationContext(context.Background(), address, cert, chain, deviceID, lite)
+	return c.ConnectWithPKIAuthenticationContext(context.Background(), address, cert, chain, deviceID, lite, nil)
 }
 
 // ConnectWithPKIAuthenticationContext bounds connection establishment and both
 // the TLS and WendyCom handshakes by ctx. lite may be nil (see deviceTLSConfig).
-func (c *WendyLiteClient) ConnectWithPKIAuthenticationContext(ctx context.Context, address string, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain) error {
-	cfg, err := deviceTLSConfig(ctx, cert, chain, deviceID, lite)
+// fallback may supply a Lite leaf when the board cannot verify cert.
+func (c *WendyLiteClient) ConnectWithPKIAuthenticationContext(ctx context.Context, address string, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain, fallback LiteOperatorLeaf) error {
+	cfg, err := deviceTLSConfig(ctx, cert, chain, deviceID, lite, fallback)
 	if err != nil {
 		return err
 	}

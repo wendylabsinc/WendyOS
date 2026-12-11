@@ -121,11 +121,13 @@ func TestPublicationLossDiamondRecoversWithCurrentLeaf(t *testing.T) {
 	dropped := make(chan struct{})
 	var dropOnce sync.Once
 	var lossTime time.Time
-	digest := ""
+	var publisher *localmesh.Node
+	// A neighbour's Babel seqno request can make the restarted publisher
+	// re-sign during the loss window, so track each lost manifest separately.
+	lossAt, alternateAt := make(map[string]time.Time), make(map[string]time.Time)
 	primaryWants, alternateWants := make(map[string]int), make(map[string]int)
 	dataDrops := 0
 	alternateData := make(map[string]int)
-	var alternateAt time.Time
 	target := func(m localmesh.ControlMessage, origin string) bool {
 		return m.Gossip != nil && m.Gossip.Type == netgossip.Manifest && origin == principal
 	}
@@ -133,11 +135,14 @@ func TestPublicationLossDiamondRecoversWithCurrentLeaf(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		if armed && target(m, origin) && m.Gossip.Op == "data" {
-			if digest == "" {
-				digest = string(m.Gossip.Digest)
-				lossTime = time.Now()
-				dropOnce.Do(func() { close(dropped) })
+			id := string(m.Gossip.Digest)
+			if _, ok := lossAt[id]; !ok {
+				lossAt[id] = time.Now()
 			}
+			dropOnce.Do(func() {
+				lossTime = lossAt[id]
+				close(dropped)
+			})
 			dataDrops++
 			return true // No other primary publication may bypass this loss window.
 		}
@@ -149,10 +154,20 @@ func TestPublicationLossDiamondRecoversWithCurrentLeaf(t *testing.T) {
 		if armed && target(m, origin) && m.Gossip.Op == "data" {
 			alternateData[string(m.Gossip.Digest)]++
 		}
+		node := publisher
 		mu.Unlock()
-		if hold {
+		// Offer each publication through the alternate only after the primary
+		// lost it, or once the publisher has already superseded it.
+		for hold {
+			id := string(m.Gossip.Digest)
+			mu.Lock()
+			_, lost := lossAt[id]
+			mu.Unlock()
+			if lost || string(localmesh.PublicationLossAcceptedDigest(node, principal)) != id {
+				break
+			}
 			select {
-			case <-dropped:
+			case <-time.After(20 * time.Millisecond):
 			case <-ctx.Done():
 				return true
 			}
@@ -169,8 +184,8 @@ func TestPublicationLossDiamondRecoversWithCurrentLeaf(t *testing.T) {
 					primaryWants[id]++
 				} else {
 					alternateWants[id]++
-					if id == digest && alternateAt.IsZero() {
-						alternateAt = time.Now()
+					if _, ok := alternateAt[id]; !ok {
+						alternateAt[id] = time.Now()
 					}
 				}
 			}
@@ -220,7 +235,7 @@ func TestPublicationLossDiamondRecoversWithCurrentLeaf(t *testing.T) {
 	publish(a)
 	closeEcho = clockEchoServer(t, a.network)
 	mu.Lock()
-	armed = true
+	armed, publisher = true, a.node
 	mu.Unlock()
 	ab = connectPublicationLossRuntimes(t, a, b, nil, nil)
 	ac = connectPublicationLossRuntimes(t, a, c, nil, nil)
@@ -243,29 +258,43 @@ func TestPublicationLossDiamondRecoversWithCurrentLeaf(t *testing.T) {
 	}
 	echo(b, "unrelated-neighbor-during-publication-loss")
 	t.Log("new key verified; old publication authority and application TCP withdrawn while unrelated TCP works")
+	const recoveryWindow = netgossip.IdleTimeout + 12*time.Second
+	// Allow a replacement manifest its own idle timeout, but bound the whole
+	// recovery wait even if the publisher keeps replacing manifests.
 	mu.Lock()
-	started := lossTime
+	overallDeadline := lossTime.Add(2 * recoveryWindow)
 	mu.Unlock()
-	deadline := started.Add(netgossip.IdleTimeout + 12*time.Second)
-	recovered := func() bool {
+	var current string
+	for {
+		current = string(localmesh.PublicationLossAcceptedDigest(a.node, principal))
 		mu.Lock()
-		expected := digest
-		supplied := alternateData[digest] > 0
+		lostAt, lost := lossAt[current]
+		supplied := alternateData[current] > 0
 		mu.Unlock()
-		return supplied && bytes.Equal(localmesh.PublicationLossAcceptedDigest(d.node, principal), []byte(expected)) && waitAccepted(rotated.Certificate.Certificate[0])
-	}
-	for !recovered() {
-		if time.Now().After(deadline) {
-			t.Fatal("timed-out primary claim did not recover current-leaf publication through alternate supplier")
+		if supplied && current != "" && string(localmesh.PublicationLossAcceptedDigest(d.node, principal)) == current && waitAccepted(rotated.Certificate.Certificate[0]) {
+			break
+		}
+		now := time.Now()
+		if now.After(overallDeadline) || (lost && now.After(lostAt.Add(recoveryWindow))) {
+			t.Fatalf("timed-out primary claim did not recover current-leaf publication through alternate supplier: digest=%x lost=%t", current, lost)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	mu.Lock()
-	elapsed := alternateAt.Sub(started)
-	pw, aw, drops := primaryWants[digest], alternateWants[digest], dataDrops
+	started, lost := lossAt[current]
+	elapsed := alternateAt[current].Sub(started)
+	pw, aw, drops := primaryWants[current], alternateWants[current], dataDrops
+	// A superseded manifest may be asked of the primary twice: once the
+	// alternate reports it unavailable, the alternate drops out as supplier and
+	// the timed-out primary is the only one left (netgossip/gossip.go:510).
+	for id := range lossAt {
+		if id != current && (primaryWants[id] > 2 || alternateWants[id] > 1) {
+			t.Errorf("superseded manifest %x claimed repeatedly: primary wants=%d alternate wants=%d", id, primaryWants[id], alternateWants[id])
+		}
+	}
 	mu.Unlock()
-	if aw != 1 || pw != 1 || drops == 0 || elapsed < netgossip.IdleTimeout-time.Second || elapsed > netgossip.IdleTimeout+10*time.Second {
-		t.Fatalf("unbounded/shared claim ownership: primary wants=%d alternate wants=%d drops=%d alternate delay=%v", pw, aw, drops, elapsed)
+	if !lost || aw != 1 || pw != 1 || drops == 0 || elapsed < netgossip.IdleTimeout-time.Second || elapsed > netgossip.IdleTimeout+10*time.Second {
+		t.Fatalf("unbounded/shared claim ownership: lost=%v primary wants=%d alternate wants=%d drops=%d alternate delay=%v", lost, pw, aw, drops, elapsed)
 	}
 	if localmesh.ClockRuntimeRevision(t, a.node) <= revision {
 		t.Fatal("publisher restart did not advance durable origin")

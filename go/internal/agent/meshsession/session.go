@@ -287,12 +287,16 @@ func (s *Server) TLSConfig() *tls.Config {
 
 // Run calls ready, when supplied, after binding the QUIC listener.
 func (s *Server) Run(ctx context.Context, addr string, ready ...func()) error {
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	packets, err := listenAppPackets(runCtx, s.credentials, addr)
+	packets, err := listenAppPackets(ctx, s.credentials, addr)
 	if err != nil {
 		return err
 	}
+	return s.serveQUIC(ctx, packets, ready...)
+}
+
+func (s *Server) serveQUIC(ctx context.Context, packets net.PacketConn, ready ...func()) error {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	defer packets.Close()
 	listener, err := quic.Listen(packets, s.TLSConfig(), s.listenConfig())
 	if err != nil {

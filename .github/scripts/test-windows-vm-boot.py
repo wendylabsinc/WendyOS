@@ -187,6 +187,23 @@ def validate_restart(state,identity,disk,first_state,first_identity,first_disk):
         raise ValueError('restart did not produce a new kernel boot ID')
 
 
+def listener_probe_command(port):
+    powershell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    # Use netstat's numeric TCP table for the listener PID without opening a CIM session.
+    query = (
+        "$ErrorActionPreference='Stop'; "
+        '$rows=@(& "$env:SystemRoot\\System32\\netstat.exe" -ano -p tcp | '
+        rf"Select-String '^\s*TCP\s+127\.0\.0\.1:{port}\s+0\.0\.0\.0:0\s+LISTENING\s+(\d+)\s*$'); "
+        "if($LASTEXITCODE -ne 0){throw 'netstat failed'}; "
+        "if($rows.Count -ne 1){throw 'expected one IPv4 loopback TCP listener'}; "
+        "$listenerPid=[int]$rows[0].Matches[0].Groups[1].Value; "
+        "$process=Get-Process -Id $listenerPid; "
+        "if(!$process.Path){throw 'listener executable path unavailable'}; "
+        f"@{{pid=$process.Id;path=$process.Path;port={port}}}|ConvertTo-Json -Compress"
+    )
+    return [str(powershell), '-NoProfile', '-NonInteractive', '-Command', query]
+
+
 def validate_listener(record,state,qemu,port):
     if record.get('pid')!=state.get('pid') or record.get('port')!=port:
         raise ValueError('forwarded listener does not belong to recorded QEMU PID')
@@ -260,7 +277,6 @@ def execute(output):
     if not Path(seven).is_file():raise RuntimeError('existing Windows runner7-Zip missing; do not install machine-wide')
     go=shutil.which('go');git=shutil.which('git')
     if not go or not git:raise RuntimeError('existing Go/Git toolchain missing')
-    powershell=Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
     output.mkdir();(output/'empty-path').mkdir()
     spec=importlib.util.spec_from_file_location('owned_windows_vm_job',Path(__file__).with_name('test-linklocal-windows.py'))
     helper=importlib.util.module_from_spec(spec);spec.loader.exec_module(helper)
@@ -362,19 +378,15 @@ def execute(output):
                 port=state.get('agentPort')
                 validate_lifecycle_port(phase,port,metadata,first_state)
                 # Observe actual kernel TCP ownership, not only private records.
-                query=("$ErrorActionPreference='Stop'; "
-                       +f"$r=@(Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort {port} -State Listen); "
-                       +"if($r.Count -ne 1){throw 'ambiguous listener'}; "
-                       +"$p=Get-Process -Id $r[0].OwningProcess; "
-                       +"@{pid=$p.Id;path=$p.Path;port=$r[0].LocalPort}|ConvertTo-Json -Compress")
-                listener=json.loads(owner.run(phase+'-listener',[powershell,'-NoProfile','-NonInteractive','-Command',query],20,env))
+                probe_listener=listener_probe_command(port)
+                listener=json.loads(owner.run(phase+'-listener',probe_listener,20,env))
                 validate_listener(listener,state,qemu,port)
                 # device info has no hostname field. Read it and the actual
                 # kernel boot ID from read-only RPCs, only after kernel ownership
                 # has bound this literal loopback port to our packaged QEMU.
                 identity=json.loads(owner.run(phase+'-identity',[identity_probe,'127.0.0.1:'+str(port),identity_nonce],15,env))
                 validate_identity(identity,info,port,identity_nonce)
-                confirmed=json.loads(owner.run(phase+'-listener-after-identity',[powershell,'-NoProfile','-NonInteractive','-Command',query],20,env))
+                confirmed=json.loads(owner.run(phase+'-listener-after-identity',probe_listener,20,env))
                 validate_listener(confirmed,state,qemu,port)
                 disk=vm_dir/'disk.img'
                 if disk.is_symlink():raise RuntimeError('owned VM disk was replaced by a symlink')

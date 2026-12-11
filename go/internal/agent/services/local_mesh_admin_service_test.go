@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -108,7 +109,7 @@ func TestLocalMeshAdminCallerMatrix(t *testing.T) {
 				t.Fatalf("configure: got %v, want %v", err, tc.write)
 			}
 			if tc.write != codes.OK {
-				for _, name := range []string{"nan-mesh.json", "local-mesh.json"} {
+				for _, name := range []string{"nan-mesh.json", localmesh.CarrierConfigName} {
 					if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
 						t.Fatalf("refused configure saved %s: %v", name, err)
 					}
@@ -223,24 +224,6 @@ func TestLocalMeshAdminAuthorizationAndPartialUpdates(t *testing.T) {
 	if _, err := svc.ConfigureLocalMesh(ctx, request); err != nil {
 		t.Fatal(err)
 	}
-	for name, update := range map[string]*pb.ConfigureLocalMeshRequest{
-		"limits":   {Limits: &pb.LocalMeshCarrierLimits{Wifi: &pb.LocalMeshLinkLimits{Max: proto.Uint32(2)}}},
-		"Lite USB": {LiteUsb: proto.Bool(false)},
-	} {
-		t.Run(name, func(t *testing.T) {
-			update.Roam = proto.Bool(true)
-			update.Nan = proto.Bool(false)
-			update.NanLowBand = &pb.WiFiAwareDataBand{Channel: proto.Uint32(11)}
-			update.NanHighBand = &pb.WiFiAwareDataBand{Channel: proto.Uint32(48)}
-			if _, err := svc.ConfigureLocalMesh(ctx, update); status.Code(err) != codes.InvalidArgument {
-				t.Fatalf("mixed update: got %v, want InvalidArgument", err)
-			}
-			got, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
-			if err != nil || !proto.Equal(got.GetConfigured(), defaults) {
-				t.Fatalf("rejected update changed saved configuration: %v, %v", got, err)
-			}
-		})
-	}
 	var wg sync.WaitGroup
 	for _, update := range []*pb.ConfigureLocalMeshRequest{{Roam: proto.Bool(true)}, {ShareUplink: proto.Bool(true)}, {Ble: proto.Bool(true)}, {Ethernet: proto.Bool(true)}, {InfrastructureWifi: proto.Bool(true)}} {
 		wg.Add(1)
@@ -331,7 +314,7 @@ func TestLocalMeshNANScheduleDefaultsAndPartialUpdates(t *testing.T) {
 
 func TestLocalMeshAdminCarrierUpdatePreservesConfiguredTCP(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "local-mesh.json")
+	path := filepath.Join(dir, localmesh.CarrierConfigName)
 	tenant, device := adminTenant(t), adminDevice(t)
 	before := localmesh.TCPConfig{Listen: "127.0.0.1:17700", Peers: []localmesh.TCPPeer{{Device: adminPeerID, Address: "127.0.0.1:17701"}}}
 	if err := meshsharing.SaveCarrierConfig(path, device, before); err != nil {
@@ -362,30 +345,30 @@ func TestLocalMeshAdminCanDisableLastCarrierWithoutTCPConfig(t *testing.T) {
 	if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Ethernet: proto.Bool(true), InfrastructureWifi: proto.Bool(true)}); err != nil {
 		t.Fatal(err)
 	}
-	disableOtherCarriers := &pb.ConfigureLocalMeshRequest{Nan: proto.Bool(false), Ble: proto.Bool(false), Ethernet: proto.Bool(false)}
+	disableOtherCarriers := &pb.ConfigureLocalMeshRequest{Nan: proto.Bool(false), Ble: proto.Bool(false), Ethernet: proto.Bool(false), LiteUsb: proto.Bool(false)}
 	if _, err := svc.ConfigureLocalMesh(ctx, disableOtherCarriers); err != nil {
 		t.Fatal(err)
 	}
-	carriers, err := localmesh.LoadTCPConfig(filepath.Join(dir, "local-mesh.json"), device)
+	carriers, err := localmesh.LoadTCPConfig(filepath.Join(dir, localmesh.CarrierConfigName), device)
 	if err != nil || carriers == nil || !carriers.InfrastructureWiFi || carriers.NAN || carriers.BLE || carriers.Ethernet {
 		t.Fatalf("partial update must preserve the remaining Wi-Fi carrier: %+v %v", carriers, err)
 	}
 	if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{InfrastructureWifi: proto.Bool(false)}); err != nil {
 		t.Fatal(err)
 	}
-	carriers, err = localmesh.LoadTCPConfig(filepath.Join(dir, "local-mesh.json"), device)
-	if err != nil || carriers != nil {
+	carriers, err = localmesh.LoadTCPConfig(filepath.Join(dir, localmesh.CarrierConfigName), device)
+	if err != nil || carriers.HasCarrier() {
 		t.Fatalf("explicitly disabled carriers must stay off: %+v %v", carriers, err)
 	}
-	// The marker is the only saved carrier policy when every carrier is off.
-	path := filepath.Join(dir, "local-mesh.json")
-	if _, err := localmesh.ReadTCPConfigFile(path); !os.IsNotExist(err) {
-		t.Fatalf("legacy carrier reader did not see absent settings: %v", err)
+	// Keep the versioned record so a subsequent rollback has a known baseline.
+	path := filepath.Join(dir, localmesh.CarrierConfigName)
+	if _, err := localmesh.ReadTCPConfigFile(path); err != nil {
+		t.Fatal(err)
 	}
 	clean := NewLocalMeshAdminService(nil, dir, func() (meshid.Tenant, meshid.Device) { return tenant, device })
 	got, err := clean.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
 	cfg := got.GetConfigured()
-	if err != nil || !cfg.GetParticipate() || cfg.GetEthernet() || cfg.GetInfrastructureWifi() || cfg.GetNan() || cfg.GetBle() ||
+	if err != nil || !cfg.GetParticipate() || cfg.GetEthernet() || cfg.GetInfrastructureWifi() || cfg.GetNan() || cfg.GetBle() || cfg.LiteUsb == nil || cfg.GetLiteUsb() ||
 		got.GetState() != "waiting" || !strings.Contains(got.GetDetail(), "All carriers are disabled.") {
 		t.Fatalf("saved override fell back to default carriers: %+v %v", got, err)
 	}
@@ -393,8 +376,39 @@ func TestLocalMeshAdminCanDisableLastCarrierWithoutTCPConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	carriers, err = localmesh.LoadTCPConfig(path, device)
-	if err != nil || carriers == nil || !carriers.Ethernet || carriers.NAN || carriers.BLE || carriers.InfrastructureWiFi {
+	if err != nil || carriers == nil || !carriers.Ethernet || carriers.NAN || carriers.BLE || carriers.InfrastructureWiFi || carriers.LiteUSBEnabled() {
 		t.Fatalf("new config did not replace the all-off selection: %+v %v", carriers, err)
+	}
+}
+
+func TestLocalMeshLiteUSBPolicy(t *testing.T) {
+	dir := t.TempDir()
+	tenant, device := adminTenant(t), adminDevice(t)
+	newService := func() *LocalMeshAdminService {
+		return NewLocalMeshAdminService(nil, dir, func() (meshid.Tenant, meshid.Device) { return tenant, device })
+	}
+	ctx := ctxWithIdentity(t, userPrincipal(adminTenantID, "alice"))
+	svc := newService()
+	state, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
+	if err != nil || !state.GetConfigured().GetLiteUsb() {
+		t.Fatalf("fresh USB default: %v, %v", state, err)
+	}
+	state, err = svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{LiteUsb: proto.Bool(false)})
+	if err != nil || state.GetConfigured().LiteUsb == nil || state.GetConfigured().GetLiteUsb() {
+		t.Fatalf("disable USB: %v, %v", state, err)
+	}
+	svc = newService()
+	state, err = svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Ble: proto.Bool(false)})
+	if err != nil || state.GetConfigured().LiteUsb == nil || state.GetConfigured().GetLiteUsb() || !state.GetConfigured().GetEthernet() {
+		t.Fatalf("USB choice after restart and unrelated update: %v, %v", state, err)
+	}
+	state, err = svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{LiteUsb: proto.Bool(true), Ethernet: proto.Bool(false), InfrastructureWifi: proto.Bool(false), Nan: proto.Bool(false)})
+	if err != nil || !state.GetConfigured().GetLiteUsb() {
+		t.Fatalf("enable USB as the sole carrier: %v, %v", state, err)
+	}
+	carriers, err := localmesh.LoadTCPConfig(filepath.Join(dir, localmesh.CarrierConfigName), device)
+	if err != nil || !carriers.HasCarrier() || !carriers.LiteUSBEnabled() || carriers.BLE || carriers.NAN || carriers.Ethernet || carriers.InfrastructureWiFi {
+		t.Fatalf("USB-only runtime config: %v, %v", carriers, err)
 	}
 }
 
@@ -527,7 +541,7 @@ func TestLocalMeshAdminReportsPendingLANCarriers(t *testing.T) {
 				t.Fatal(err)
 			}
 			tenant, device := adminTenant(t), adminDevice(t)
-			if err := meshsharing.SaveCarrierConfig(filepath.Join(dir, "local-mesh.json"), device, carriers); err != nil {
+			if err := meshsharing.SaveCarrierConfig(filepath.Join(dir, localmesh.CarrierConfigName), device, carriers); err != nil {
 				t.Fatal(err)
 			}
 			svc := NewLocalMeshAdminService(nil, dir, func() (meshid.Tenant, meshid.Device) { return tenant, device })
@@ -548,6 +562,7 @@ func TestLocalMeshStatusShowsEachCarrier(t *testing.T) {
 		return LocalMeshRuntimeStatus{Available: true, State: "degraded", Carriers: map[string]string{
 			localmesh.CarrierEthernet:           "ok (eth0)",
 			localmesh.CarrierInfrastructureWiFi: "fault (bind failed)",
+			localmesh.CarrierLiteUSB:            "waiting for relay",
 			"ble":                               "no hardware",
 			"nan":                               "ok",
 		}}
@@ -556,7 +571,7 @@ func TestLocalMeshStatusShowsEachCarrier(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
-	detail := "Carriers: Ethernet: ok (eth0); Infrastructure Wi-Fi: fault (bind failed); Bluetooth: no hardware; Wi-Fi Aware: disabled."
+	detail := "Carriers: Ethernet: ok (eth0); Infrastructure Wi-Fi: fault (bind failed); Bluetooth: no hardware; Wi-Fi Aware: disabled; Lite USB: waiting for relay."
 	if err != nil || got.GetDetail() != detail {
 		t.Fatalf("expected %q, got %q, %v", detail, got.GetDetail(), err)
 	}
@@ -567,7 +582,7 @@ func TestLocalMeshStatusWaitsForNewCarrierSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	svc := NewLocalMeshAdminService(nil, dir, func() (meshid.Tenant, meshid.Device) { return tenant, device })
 	ctx := ctxWithIdentity(t, userPrincipal(adminTenantID, "alice"))
-	path := filepath.Join(dir, "local-mesh.json")
+	path := filepath.Join(dir, localmesh.CarrierConfigName)
 	snapshot, err := localmesh.ReadTCPConfigSnapshot(path)
 	if err != nil {
 		t.Fatal(err)
@@ -602,7 +617,7 @@ func TestLocalMeshJoinDoesNotPublishParticipationWhenCarrierSaveFails(t *testing
 	if err := meshsharing.SaveConfig(svc.sharingPath, meshsharing.Config{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := meshsharing.SaveCarrierConfig(svc.carrierPath, device, localmesh.TCPConfig{Ethernet: true}); err != nil {
+	if err := meshsharing.SaveCarrierConfig(svc.carrierPath, device, localmesh.TCPConfig{Ethernet: true, LiteUSB: proto.Bool(true)}); err != nil {
 		t.Fatal(err)
 	}
 	// The active document is readable, but writing the all-off override
@@ -610,12 +625,12 @@ func TestLocalMeshJoinDoesNotPublishParticipationWhenCarrierSaveFails(t *testing
 	if err := os.Mkdir(localmesh.DisabledCarrierConfigPath(svc.carrierPath), 0700); err != nil {
 		t.Fatal(err)
 	}
-	_, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Participate: proto.Bool(true), Ethernet: proto.Bool(false)})
+	_, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Participate: proto.Bool(true), Ethernet: proto.Bool(false), LiteUsb: proto.Bool(false)})
 	if status.Code(err) != codes.Internal {
 		t.Fatalf("carrier write should fail: %v", err)
 	}
 	got, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
-	if err != nil || got.GetConfigured().GetParticipate() || !got.GetConfigured().GetEthernet() {
+	if err != nil || got.GetConfigured().GetParticipate() || !got.GetConfigured().GetEthernet() || !got.GetConfigured().GetLiteUsb() {
 		t.Fatalf("failed join changed saved policy: %+v %v", got, err)
 	}
 }
@@ -642,6 +657,109 @@ func TestLocalMeshSavingInheritedCarriersKeepsRuntimeCurrent(t *testing.T) {
 	got, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
 	if err != nil || got.GetState() != "mesh-active" || !got.GetRuntimeAvailable() {
 		t.Fatalf("persisting the current policy invalidated its runtime: %+v %v", got, err)
+	}
+}
+
+func TestCarrierLimitsPersistPartialUpdatesAndRejectInvalidBatch(t *testing.T) {
+	dir := t.TempDir()
+	identity := func() (meshid.Tenant, meshid.Device) { return adminTenant(t), adminDevice(t) }
+	svc := NewLocalMeshAdminService(nil, dir, identity)
+	ctx := ctxWithIdentity(t, userPrincipal(adminTenantID, "alice"))
+	request := &pb.ConfigureLocalMeshRequest{
+		Ethernet: proto.Bool(false), InfrastructureWifi: proto.Bool(false), Nan: proto.Bool(false), Ble: proto.Bool(false),
+		Limits: &pb.LocalMeshCarrierLimits{
+			Wifi:     &pb.LocalMeshLinkLimits{Outgoing: proto.Uint32(2), Max: proto.Uint32(3)},
+			Ethernet: &pb.LocalMeshLinkLimits{Outgoing: proto.Uint32(0), Max: proto.Uint32(8)},
+		},
+	}
+	if _, err := svc.ConfigureLocalMesh(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	svc = NewLocalMeshAdminService(nil, dir, identity)
+	result, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{InfrastructureWifi: proto.Bool(true),
+		Limits: &pb.LocalMeshCarrierLimits{Wifi: &pb.LocalMeshLinkLimits{Outgoing: proto.Uint32(1)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := result.GetConfigured().GetLimits()
+	if limits.GetWifi().GetOutgoing() != 1 || limits.GetWifi().GetMax() != 3 ||
+		limits.GetEthernet().Outgoing == nil || limits.GetEthernet().GetOutgoing() != 0 || limits.GetEthernet().GetMax() != 8 {
+		t.Fatalf("unexpected saved limits %v", limits)
+	}
+	_, err = svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{
+		InfrastructureWifi: proto.Bool(false),
+		Limits: &pb.LocalMeshCarrierLimits{Wifi: &pb.LocalMeshLinkLimits{Max: proto.Uint32(7)},
+			Ble: &pb.LocalMeshLinkLimits{Outgoing: proto.Uint32(4), Max: proto.Uint32(3)}},
+	})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("invalid limits returned %v", err)
+	}
+	if limits.GetEspnow() != nil {
+		t.Fatal("agent advertised unsupported ESP-NOW limits")
+	}
+	request.Limits.Espnow = &pb.LocalMeshLinkLimits{Max: proto.Uint32(3)}
+	if _, err = svc.ConfigureLocalMesh(ctx, request); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("batch containing unsupported ESP-NOW limits returned %v", err)
+	}
+	result, err = svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
+	if err != nil || !result.GetConfigured().GetInfrastructureWifi() || !proto.Equal(limits, result.GetConfigured().GetLimits()) {
+		t.Fatalf("invalid batch changed saved state %v, %v", result, err)
+	}
+}
+
+func TestCarrierUpgradeAndRollback(t *testing.T) {
+	for _, disabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy-disabled-%t", disabled), func(t *testing.T) {
+			dir := t.TempDir()
+			tenant, device := adminTenant(t), adminDevice(t)
+			svc := NewLocalMeshAdminService(nil, dir, func() (meshid.Tenant, meshid.Device) { return tenant, device })
+			ctx := ctxWithIdentity(t, userPrincipal(adminTenantID, "alice"))
+			legacy := filepath.Join(dir, "local-mesh.json")
+			raw := "{\"ethernet\":true}\n"
+			if disabled {
+				legacy = localmesh.DisabledCarrierConfigPath(legacy)
+				raw = "disabled\n"
+			}
+			if err := os.WriteFile(legacy, []byte(raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			status, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
+			if err != nil || status.GetConfigured().GetLiteUsb() || status.GetConfigured().GetEthernet() == disabled {
+				t.Fatalf("upgraded: %v %v", status, err)
+			}
+			for _, usb := range []bool{true, false, true} {
+				_, err = svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{LiteUsb: proto.Bool(usb), Ethernet: proto.Bool(false)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg, err := localmesh.LoadTCPConfig(svc.carrierPath, device)
+				if err != nil || cfg.LiteUSBEnabled() != usb || cfg != nil && cfg.Ethernet {
+					t.Fatalf("v2 config or disabled marker did not take precedence: %v %v", cfg, err)
+				}
+				got, err := os.ReadFile(legacy)
+				if err != nil || string(got) != raw {
+					t.Fatalf("rollback file changed: %s %v", got, err)
+				}
+			}
+			if disabled {
+				if _, err := os.Stat(filepath.Join(dir, "local-mesh.json")); !os.IsNotExist(err) {
+					t.Fatalf("rollback no longer sees the all-off marker: %v", err)
+				}
+			}
+			if err := os.WriteFile(svc.carrierPath, []byte(`{"futureCarrier":{},"ethernet":true}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			status, err = svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
+			if err != nil || status.GetConfigured().GetLiteUsb() || !status.GetConfigured().GetEthernet() {
+				t.Fatalf("unknown v2 field or omitted USB: %v %v", status, err)
+			}
+			if err := os.WriteFile(svc.carrierPath, []byte(`{"ethernet":"bad"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{}); err == nil {
+				t.Fatal("malformed v2 silently fell back to v1")
+			}
+		})
 	}
 }
 
@@ -691,6 +809,210 @@ func TestLocalMeshRecoversUnreadableNANSchedule(t *testing.T) {
 			saved, err := localmesh.ReadNANSchedule(svc.carrierPath)
 			if err != nil || saved == nil || *saved != cfg.NANSchedule.Effective() {
 				t.Fatalf("explicit default failed to repair schedule: %+v, %v", saved, err)
+			}
+		})
+	}
+}
+
+func TestCarrierEditsAcrossReupgrade(t *testing.T) {
+	for _, migrated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("migrated-%t", migrated), func(t *testing.T) {
+			dir := t.TempDir()
+			tenant, device := adminTenant(t), adminDevice(t)
+			svc := NewLocalMeshAdminService(nil, dir, func() (meshid.Tenant, meshid.Device) { return tenant, device })
+			ctx := ctxWithIdentity(t, userPrincipal(adminTenantID, "alice"))
+			legacy := filepath.Join(dir, "local-mesh.json")
+			if migrated {
+				if err := os.WriteFile(legacy, []byte(`{"ble":true,"ethernet":true}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Ethernet: proto.Bool(false), Limits: &pb.LocalMeshCarrierLimits{Ble: &pb.LocalMeshLinkLimits{Outgoing: proto.Uint32(2), Max: proto.Uint32(4)}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(svc.carrierPath)
+			if err != nil || strings.Contains(string(raw), "legacyBaseline") != migrated {
+				t.Fatalf("baseline: %s, %v", raw, err)
+			}
+			// The rolled-back operator disables BLE and enables NAN. Ethernet
+			// remains enabled in v1, so its independent v2 choice must survive.
+			if err := os.WriteFile(legacy, []byte(`{"ethernet":true,"nan":true,"infrastructureWifi":true}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			check := func(wantNAN bool) {
+				t.Helper()
+				cfg, err := localmesh.LoadTCPConfig(svc.carrierPath, device)
+				if err != nil || cfg == nil || cfg.BLE || cfg.Ethernet || cfg.NAN != wantNAN || cfg.Limits.Effective("ble").Total != 4 {
+					t.Fatalf("re-upgraded config %+v, %v", cfg, err)
+				}
+			}
+			check(true)
+			if err := meshsharing.ApplyRollbackEdits(svc.carrierPath, device); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(legacy, []byte(`{"ethernet":false,"nan":true,"infrastructureWifi":true}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := meshsharing.ApplyRollbackEdits(svc.carrierPath, device); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(legacy, []byte(`{"ethernet":true,"nan":true,"infrastructureWifi":true}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfgAfterSecond, err := localmesh.LoadTCPConfig(svc.carrierPath, device)
+			if err != nil || !cfgAfterSecond.Ethernet {
+				t.Fatalf("second rollback: %+v %v", cfgAfterSecond, err)
+			}
+			if _, err = svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Nan: proto.Bool(false), Ethernet: proto.Bool(false)}); err != nil {
+				t.Fatal(err)
+			}
+			check(false)
+			if err := os.Remove(legacy); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(localmesh.DisabledCarrierConfigPath(legacy), []byte("disabled\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			check(false)
+			cfg, err := localmesh.LoadTCPConfig(svc.carrierPath, device)
+			if err != nil || cfg.HasCarrier() {
+				t.Fatalf("legacy all-off: %+v %v", cfg, err)
+			}
+		})
+	}
+}
+
+func TestCarrierLimitCompatibility(t *testing.T) {
+	tenant, device := adminTenant(t), adminDevice(t)
+	svc := NewLocalMeshAdminService(nil, t.TempDir(), func() (meshid.Tenant, meshid.Device) { return tenant, device })
+	ctx := ctxWithIdentity(t, userPrincipal(adminTenantID, "alice"))
+	if err := os.WriteFile(svc.carrierPath, []byte(`{"limits":{"future":["different format"],"ble":{"outgoing":2,"max":4}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
+	if err != nil || got.GetConfigured().GetLimits().GetBle().GetMax() != 4 {
+		t.Fatalf("saved limits: %v %v", got, err)
+	}
+	_, err = svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Limits: &pb.LocalMeshCarrierLimits{Ble: &pb.LocalMeshLinkLimits{Max: proto.Uint32(1)}}})
+	if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "outgoing=2, max=1") {
+		t.Fatalf("rejected pair: %v", err)
+	}
+}
+
+func TestCarrierUpgradeKeepsNANSchedule(t *testing.T) {
+	dir := t.TempDir()
+	if err := meshsharing.SaveNANSchedule(filepath.Join(dir, "local-mesh.json"), (*localmesh.NANSchedule)(nil).Effective()); err != nil {
+		t.Fatal(err)
+	}
+	schedule, err := localmesh.ReadNANSchedule(filepath.Join(dir, localmesh.CarrierConfigName))
+	if err != nil || schedule == nil {
+		t.Fatalf("upgraded schedule: %+v %v", schedule, err)
+	}
+}
+
+func TestRollbackPreservesUnversionedAllOffMarker(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, localmesh.CarrierConfigName)
+	if err := os.WriteFile(localmesh.DisabledCarrierConfigPath(path), []byte("disabled\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "local-mesh.json"), []byte(`{"listen":"127.0.0.1:17700"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	device := adminDevice(t)
+	if err := meshsharing.ApplyRollbackEdits(path, device); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := localmesh.LoadTCPConfig(path, device)
+	if err != nil || cfg.HasCarrier() {
+		t.Fatalf("legacy listener revived after explicit all-off: %+v %v", cfg, err)
+	}
+}
+
+func TestDirectV2AllOffHonorsSubsequentLegacyEdit(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, localmesh.CarrierConfigName)
+	device := adminDevice(t)
+	if err := meshsharing.SaveCarrierConfig(path, device, localmesh.TCPConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "local-mesh.json"), []byte(`{"listen":"127.0.0.1:17700"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := meshsharing.ApplyRollbackEdits(path, device); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := localmesh.LoadTCPConfig(path, device)
+	if err != nil || cfg == nil || cfg.Listen != "127.0.0.1:17700" || cfg.BLE || cfg.Ethernet {
+		t.Fatalf("rollback edit on direct v2: %+v %v", cfg, err)
+	}
+}
+
+func TestRollbackEditConflictingWithV2KeepsRollbackCarriers(t *testing.T) {
+	dir := t.TempDir()
+	tenant, device := adminTenant(t), adminDevice(t)
+	svc := NewLocalMeshAdminService(nil, dir, func() (meshid.Tenant, meshid.Device) { return tenant, device })
+	ctx := ctxWithIdentity(t, userPrincipal(adminTenantID, "alice"))
+	legacy := filepath.Join(dir, "local-mesh.json")
+	if err := os.WriteFile(legacy, []byte(`{"listen":"","peers":null,"ble":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Ethernet: proto.Bool(true)}); err != nil {
+		t.Fatal(err)
+	}
+	// Valid on the rollback agent, where Ethernet stayed off, but not with
+	// the v2 Ethernet setting.
+	if err := os.WriteFile(legacy, []byte(`{"listen":"","peers":null,"ble":true,"tls_listen":"0.0.0.0:43024"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := meshsharing.ApplyRollbackEdits(svc.carrierPath, device); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := localmesh.LoadTCPConfig(svc.carrierPath, device)
+	if err != nil || cfg.Ethernet || !cfg.BLE || cfg.TLSListen != "0.0.0.0:43024" {
+		t.Fatalf("conflicting rollback edit: %+v %v", cfg, err)
+	}
+	if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Nan: proto.Bool(true)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnreadableRollbackFileKeepsV2Settings(t *testing.T) {
+	for name, contents := range map[string]string{"empty": "", "malformed": "{not json"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			tenant, device := adminTenant(t), adminDevice(t)
+			svc := NewLocalMeshAdminService(nil, dir, func() (meshid.Tenant, meshid.Device) { return tenant, device })
+			ctx := ctxWithIdentity(t, userPrincipal(adminTenantID, "alice"))
+			legacy := filepath.Join(dir, "local-mesh.json")
+			if err := os.WriteFile(legacy, []byte(`{"listen":"","peers":null,"ble":true}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Ethernet: proto.Bool(true)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(legacy, []byte(contents), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := meshsharing.ApplyRollbackEdits(svc.carrierPath, device); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := localmesh.LoadTCPConfig(svc.carrierPath, device)
+			if err != nil || !cfg.Ethernet || !cfg.BLE {
+				t.Fatalf("v2 settings with unreadable rollback file: %+v %v", cfg, err)
+			}
+			if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Ble: proto.Bool(false)}); err != nil {
+				t.Fatal(err)
+			}
+			// The rollback agent repairs its file and turns Wi-Fi on; that edit
+			// still compares against the last readable baseline.
+			if err := os.WriteFile(legacy, []byte(`{"listen":"","peers":null,"ble":true,"infrastructureWifi":true}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err = localmesh.LoadTCPConfig(svc.carrierPath, device)
+			if err != nil || !cfg.Ethernet || cfg.BLE || !cfg.InfrastructureWiFi {
+				t.Fatalf("rollback edit after repair: %+v %v", cfg, err)
 			}
 		})
 	}

@@ -53,7 +53,7 @@ func TestActiveTCPRecoversAfterSignedRouteInterruption(t *testing.T) {
 	}
 	old := lifecycleDial(t, client, b.Device, logical, port)
 	client.mu.Lock()
-	client.peers[b.Device].born = time.Now().Add(-2 * clientAgeLimit)
+	client.peers[sessionPoolKey{peer: b.Device}].born = time.Now().Add(-2 * clientAgeLimit)
 	client.mu.Unlock()
 	active := lifecycleDial(t, client, b.Device, logical, port)
 	if old.conn != active.conn {
@@ -69,7 +69,7 @@ func TestActiveTCPRecoversAfterSignedRouteInterruption(t *testing.T) {
 		t.Fatal("routing interruption closed an authenticated active TCP session")
 	}
 	client.mu.Lock()
-	cached := client.peers[b.Device]
+	cached := client.peers[sessionPoolKey{peer: b.Device}]
 	client.mu.Unlock()
 	if cached == nil || cached.conn != old.conn {
 		t.Fatal("temporary route loss discarded the authenticated transport")

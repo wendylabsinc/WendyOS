@@ -48,7 +48,7 @@ struct `'wendy device info'` {
                 #expect(stdout.contains("\"os\""))
                 #expect(stdout.contains("\"cpuArchitecture\""))
                 #expect(stdout.contains("\"cliVersion\""))
-                #expect(stderr == "")
+                #expect(result.normalizedStderr == Self.unverifiedNotice(agentAddress))
                 #expect(!stdout.contains("Select a device"))
                 #expect(!stderr.contains("Select a device"))
                 #expect(!stderr.contains("env-device-that-should-not-be-used"))
@@ -74,9 +74,9 @@ struct `'wendy device info'` {
                 #expect(stdout.contains("\"cpuArchitecture\""))
                 #expect(stdout.contains("\"cliVersion\""))
                 // The implicit target is never invisible: JSON mode names it in
-                // one plain stderr line, keeping stdout pure JSON.
+                // a plain stderr line, keeping stdout pure JSON.
                 #expect(
-                    result.normalizedStderr == "Using device \(agentAddress) from WENDY_DEVICE.\n"
+                    result.normalizedStderr == Self.unverifiedNotice(agentAddress) + "Using device \(agentAddress) from WENDY_DEVICE.\n"
                 )
                 #expect(!stdout.contains("Select a device"))
                 #expect(!result.stderr.contains("Select a device"))
@@ -140,7 +140,7 @@ struct `'wendy device info'` {
                 let stdout = result.stdout
 
                 #expect(result.status.isSuccess)
-                #expect(result.stderr == "")
+                #expect(result.normalizedStderr == Self.unverifiedNotice(agentAddress))
                 #expect(!stdout.contains("Select a device"))
                 #expect(!stdout.localizedCaseInsensitiveContains("update"))
 
@@ -174,10 +174,10 @@ struct `'wendy device info'` {
             try await cli.sh(posix: script.posix, power: script.power) { result in
 
                 #expect(result.status.isSuccess)
-                // JSON mode keeps stdout pure JSON; the only stderr line is the
-                // notice naming the device the command acted on.
+                // JSON mode keeps stdout pure JSON; stderr carries only plain
+                // notices, ending with the device the command acted on.
                 #expect(
-                    result.normalizedStderr == "Using device \(agentAddress) from WENDY_DEVICE.\n"
+                    result.normalizedStderr == Self.unverifiedNotice(agentAddress) + "Using device \(agentAddress) from WENDY_DEVICE.\n"
                 )
                 #expect(!result.stdout.contains("Select a device"))
 
@@ -329,7 +329,7 @@ struct `'wendy device info'` {
             ) { result in
 
                 #expect(result.status.isSuccess)
-                #expect(result.stderr == "")
+                #expect(result.normalizedStderr == Self.unverifiedNotice(agentAddress))
 
                 let json = try #require(
                     try JSONSerialization.jsonObject(with: Data(result.stdout.utf8))
@@ -358,7 +358,7 @@ struct `'wendy device info'` {
             ) { result in
 
                 #expect(result.status.isSuccess)
-                #expect(result.stderr == "")
+                #expect(result.normalizedStderr == Self.unverifiedNotice(agentAddress))
 
                 let json = try #require(
                     try JSONSerialization.jsonObject(with: Data(result.stdout.utf8))
@@ -402,6 +402,14 @@ struct `'wendy device info'` {
                 #expect(!stderr.contains("updateAvailable"))
             }
         }
+    }
+
+    /// The notice a signed-out CLI prints on a plaintext connection to a device
+    /// it has no saved identity for. It names the host without the port.
+    private static func unverifiedNotice(_ address: String) -> String {
+        let parts = address.split(separator: ":")
+        let host = parts.count == 2 ? String(parts[0]) : address
+        return "The connection to \(host) is unencrypted and Wendy could not verify the identity of the device.\n"
     }
 
     /// The command with `WENDY_DEVICE` set to `device` for that command only.

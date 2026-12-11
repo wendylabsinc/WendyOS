@@ -203,7 +203,7 @@ func TestAppSessionsRetireIdleAfterPolicyChange(t *testing.T) {
 					}
 					if pooled != nil {
 						pooled.mu.Lock()
-						entry := pooled.peers[b.Device]
+						entry := pooled.peers[sessionPoolKey{peer: b.Device}]
 						pooled.mu.Unlock()
 						if entry != nil {
 							select {

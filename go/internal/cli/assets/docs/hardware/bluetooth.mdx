@@ -87,11 +87,10 @@ restart the device.
 
 ### Capacity and recovery
 
-Bluetooth has limited bandwidth and connection capacity. WendyOS supports up to
-three simultaneous Wendy Net Bluetooth neighbours. Lite discovers peers
-automatically; its own connection limit depends on its firmware and memory
-profile. Prefer Ethernet or Wi-Fi for large transfers. Cold connections across
-several Bluetooth hops can be slow.
+Use `wendy net status` to see how many Bluetooth connections your device allows.
+You can [adjust the Bluetooth link limits](/docs/guides/wendy-net#peer-connection-limits).
+Prefer Ethernet or Wi-Fi for large transfers. A new connection across several
+Bluetooth hops can be slow.
 
 The agent retries when an adapter or peer returns, but a powered-off or faulty
 controller may need attention. Check agent logs if no link appears. A full agent

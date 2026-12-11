@@ -27,9 +27,14 @@ const (
 	maxRemoteReaders = 4096
 	// maxReaderLocators bounds the addresses kept per remote reader or peer.
 	maxReaderLocators = 8
-	// maxWriterPayload is the largest serialized sample Write accepts. A
-	// sample travels in one datagram; there is no fragmentation on this side.
-	maxWriterPayload = 60 * 1024
+	// maxDatagramPayload is the largest serialized sample sent whole, in one
+	// datagram. A larger one is sent as fragments of fragmentBytes each, one
+	// a datagram: small enough for the loopback interface of every platform
+	// this runs on, and a multiple of four so every fragment stays aligned.
+	maxDatagramPayload = 60 * 1024
+	fragmentBytes      = 8 * 1024
+	// maxWriterPayload is the largest serialized sample Write accepts.
+	maxWriterPayload = 1 << 20
 	// MaxPayload is the largest serialized sample a Writer sends.
 	MaxPayload = maxWriterPayload
 	// maxWithdrawals is how many withdrawals of closed writers stay
@@ -223,7 +228,8 @@ func (w *Writer) Close() error {
 }
 
 // Write sends one serialized sample, including its 4-byte encapsulation
-// header, to every matched reader. With no reader matched the sample is
+// header, to every matched reader, whole or in fragments (maxDatagramPayload).
+// With no reader matched the sample is
 // dropped; it still takes a sequence number, so a reader that matches later
 // starts from the stream's current position. An error means the sample did
 // not leave for at least one reader; it is not resent.
@@ -244,21 +250,42 @@ func (w *Writer) Write(payload []byte) error {
 	}
 	w.sn++
 	dests := w.dests
-	var dgram []byte
+	var dgrams [][]byte
 	if len(dests) > 0 {
-		dgram = buildMessage(p.prefix,
-			buildInfoTS(time.Now()),
-			buildData(entityUnknown, w.entity, w.sn, padPayload(payload)),
-			p.heartbeatLocked(w))
+		now, padded := buildInfoTS(time.Now()), padPayload(payload)
+		if len(padded) <= maxDatagramPayload {
+			dgrams = [][]byte{buildMessage(p.prefix, now, buildData(entityUnknown, w.entity, w.sn, padded), p.heartbeatLocked(w))}
+		} else {
+			dgrams = w.fragmentsLocked(now, padded)
+		}
 	}
 	p.mu.Unlock()
 	var failed error
 	for _, addr := range dests {
-		if _, err := p.ucast.WriteToUDP(dgram, addr); err != nil {
-			failed = fmt.Errorf("rtps: sending sample %d to %s: %w", w.sn, addr, err)
+		for _, dgram := range dgrams {
+			if _, err := p.ucast.WriteToUDP(dgram, addr); err != nil {
+				failed = fmt.Errorf("rtps: sending sample %d to %s: %w", w.sn, addr, err)
+				break
+			}
 		}
 	}
 	return failed
+}
+
+// fragmentsLocked frames a padded sample as one datagram per fragment. The
+// heartbeat rides with the last: a reader that lost a fragment learns there
+// that the sample cannot be resent, and moves on.
+func (w *Writer) fragmentsLocked(infoTS, padded []byte) [][]byte {
+	dgrams := make([][]byte, 0, (len(padded)+fragmentBytes-1)/fragmentBytes)
+	for off, number := 0, uint32(1); off < len(padded); off, number = off+fragmentBytes, number+1 {
+		end := min(off+fragmentBytes, len(padded))
+		subs := [][]byte{infoTS, buildDataFrag(entityUnknown, w.entity, w.sn, number, fragmentBytes, uint32(len(padded)), padded[off:end])}
+		if end == len(padded) {
+			subs = append(subs, w.p.heartbeatLocked(w))
+		}
+		dgrams = append(dgrams, buildMessage(w.p.prefix, subs...))
+	}
+	return dgrams
 }
 
 // padPayload returns a copy of payload padded to a multiple of four bytes,

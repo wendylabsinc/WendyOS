@@ -7,9 +7,9 @@ import (
 	"image"
 	"image/jpeg"
 
-	"github.com/wendylabsinc/wendy/go/internal/agent/data/thermal"
 	"github.com/wendylabsinc/wendy/go/internal/agent/ros2sensor"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/thermal"
 )
 
 // A sensor's readings are recorded as they are. A picture of them is made
@@ -55,8 +55,12 @@ func renderSensorGrid(grid *ros2sensor.Grid, values []byte) (*image.RGBA, error)
 		binary.LittleEndian.PutUint16(counts[i:], uint16(int32(value)+signedValueBias))
 	}
 	width, height, stride := uint32(grid.Width), uint32(grid.Height), uint32(grid.Width)*2
+	var noReading []uint32
+	if grid.HasNoReading {
+		noReading = []uint32{uint32(int32(grid.NoReading) + signedValueBias)}
+	}
 	frame, err := thermal.Decode(counts, &agentpb.RawFormat{Width: width, Height: height, BytesPerLine: stride,
-		ThermalPlane: &agentpb.ThermalPlane{Version: 1, Width: width, Height: height, RowStrideBytes: stride,
+		ThermalPlane: &agentpb.ThermalPlane{Version: 1, Width: width, Height: height, RowStrideBytes: stride, InvalidValues: noReading,
 			Temperature: &agentpb.ThermalLinearTemperature{
 				KelvinPerCount: 1 / grid.PerDegreeCelsius,
 				KelvinOffset:   celsiusToKelvin - signedValueBias/grid.PerDegreeCelsius,

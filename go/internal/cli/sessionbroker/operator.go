@@ -158,6 +158,9 @@ func prepareOperatorRecipe(ctx context.Context, certificate config.CertificateIn
 	return connectOrStartOperator(ctx, spec, &certificate)
 }
 func writeOperatorRecipe(ctx context.Context, spec Spec, path string, recipe OperatorSpec) error {
+	if !recipe.Enabled || recipe.Disconnected {
+		return errOperatorDisconnected
+	}
 	if existing, migrated, err := readOperatorRecipeRecord(path); err == nil && !migrated && existing == recipe {
 		// Reusing unchanged intent must not wait behind another command's
 		// potentially slow join. The connection path rechecks stop intent.
@@ -182,30 +185,19 @@ func writeOperatorRecipe(ctx context.Context, spec Spec, path string, recipe Ope
 	}
 	defer func() { releaseLock(intent); _ = intent.Close() }()
 	existing, migrated, err := readOperatorRecipeRecord(path)
-	if err == nil && existing.Disconnected {
+	if os.IsNotExist(err) || (err == nil && (!existing.Enabled || existing.Disconnected)) {
 		return errOperatorDisconnected
 	}
-	if err == nil {
-		if !sameOperatorRecipe(existing, recipe) {
-			return errors.New("your Wendy Net connection settings changed while this command was running; retry the command")
-		}
-		if !migrated {
-			return nil
-		}
-		return saveOperatorRecipe(path, existing)
-	}
-	if !os.IsNotExist(err) {
-		return err
-	}
-	owner, locked, err := acquireIdentityLock(socket)
 	if err != nil {
 		return err
 	}
-	if !locked {
-		return errors.New("the previous Wendy Net connection is still closing; wait a few seconds, then run 'wendy net connect' again")
+	if !sameOperatorRecipe(existing, recipe) {
+		return errors.New("your Wendy Net connection settings changed while this command was running; retry the command")
 	}
-	defer func() { releaseLock(owner); owner.Close() }()
-	return saveOperatorRecipe(path, recipe)
+	if migrated {
+		return saveOperatorRecipe(path, existing)
+	}
+	return nil
 }
 
 func saveOperatorRecipe(path string, recipe OperatorSpec) error {
@@ -253,17 +245,22 @@ func operatorRecipeCurrent(spec Spec) error {
 	if err != nil {
 		return err
 	}
-	current, err := readOperatorRecipe(operatorRecipePath(directory, spec.Operator.Principal))
+	current, err := readEnabledOperatorRecipe(operatorRecipePath(directory, spec.Operator.Principal))
 	if err != nil {
 		return err
-	}
-	if current.Disconnected {
-		return errOperatorDisconnected
 	}
 	if !sameOperatorRecipe(current, *spec.Operator) {
 		return errors.New("your Wendy Net connection settings changed while this command was running; retry the command")
 	}
 	return nil
+}
+
+func readEnabledOperatorRecipe(path string) (OperatorSpec, error) {
+	recipe, err := readOperatorRecipe(path)
+	if os.IsNotExist(err) || (err == nil && (!recipe.Enabled || recipe.Disconnected)) {
+		return recipe, errOperatorDisconnected
+	}
+	return recipe, err
 }
 
 func readOperatorRecipe(path string) (OperatorSpec, error) {
@@ -329,19 +326,9 @@ func ConnectOperator(ctx context.Context, selector string) (*grpcclient.AgentCon
 	if err != nil {
 		return nil, err
 	}
-	recipe, err := readOperatorRecipe(operatorRecipePath(directory, operator.Principal()))
+	recipe, err := readEnabledOperatorRecipe(operatorRecipePath(directory, operator.Principal()))
 	if err != nil {
-		if !os.IsNotExist(err) {
-			return nil, err
-		}
-		adjacent, prepareErr := PrepareOperatorAutomatic(ctx, certificate)
-		if prepareErr != nil {
-			return nil, prepareErr
-		}
-		_ = adjacent.Close()
-		// Reload the operator context after automatic preparation. The target
-		// remains the caller's full tenant/device selector.
-		return ConnectOperator(ctx, selector)
+		return nil, err
 	}
 	spec, err := operatorSpec(recipe, certificate)
 	if err != nil {

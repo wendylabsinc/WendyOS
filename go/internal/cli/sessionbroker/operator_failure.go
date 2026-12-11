@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"io"
 	"net"
 	"os"
@@ -86,7 +87,7 @@ func (d *operatorDiagnostics) record(transport string, err error, terminal bool)
 	}
 	now := d.now()
 	switch transport {
-	case carriers.TCP, carriers.BLE, carriers.QUIC:
+	case carriers.TCP, carriers.BLE, carriers.QUIC, localmesh.CarrierLiteUSB:
 	default:
 		transport = ""
 	}
@@ -195,7 +196,7 @@ func operatorStartupError(spec Spec, cause error) error {
 		return fmt.Errorf("could not join Wendy Net from this computer: %w", cause)
 	}
 	switch failure.Transport {
-	case "", carriers.TCP, carriers.BLE, carriers.QUIC:
+	case "", carriers.TCP, carriers.BLE, carriers.QUIC, localmesh.CarrierLiteUSB:
 	default:
 		return fmt.Errorf("could not join Wendy Net from this computer: %w", cause)
 	}

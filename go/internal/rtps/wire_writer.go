@@ -47,6 +47,22 @@ func buildGap(readerID, writerID uint32, start, end SequenceNumber) []byte {
 	return buildSubmessage(subGAP, 0, body)
 }
 
+// buildDataFrag frames a DATA_FRAG submessage carrying fragment number (from
+// one) of a serialized sample of sampleSize bytes cut every fragmentSize.
+func buildDataFrag(readerID, writerID uint32, sn SequenceNumber, number uint32, fragmentSize uint16, sampleSize uint32, fragment []byte) []byte {
+	body := make([]byte, 32, 32+len(fragment))
+	binary.LittleEndian.PutUint16(body[2:4], 28) // octetsToInlineQos
+	binary.BigEndian.PutUint32(body[4:8], readerID)
+	binary.BigEndian.PutUint32(body[8:12], writerID)
+	putSequenceNumber(body[12:20], sn)
+	binary.LittleEndian.PutUint32(body[20:24], number)
+	binary.LittleEndian.PutUint16(body[24:26], 1) // fragmentsInSubmessage
+	binary.LittleEndian.PutUint16(body[26:28], fragmentSize)
+	binary.LittleEndian.PutUint32(body[28:32], sampleSize)
+	// Bit 2 of a DATA_FRAG's flags says the payload is a key, unlike DATA's.
+	return buildSubmessage(subDATAFRAG, 0, append(body, fragment...))
+}
+
 // buildInfoTS frames an INFO_TS giving the source time of the submessages
 // that follow it: seconds, then a fraction in units of 2^-32 seconds.
 func buildInfoTS(t time.Time) []byte {

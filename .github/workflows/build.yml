@@ -59,19 +59,24 @@ permissions:
 jobs:
   validate-go:
     name: Go validation
+    needs: [main-validation]
+    if: ${{ !cancelled() && needs.main-validation.outputs.run_id == '' }}
     uses: ./.github/workflows/go-tests.yml
     permissions:
       contents: read
 
   validate-swift:
     name: Swift validation
+    needs: [main-validation]
+    if: ${{ !cancelled() && needs.main-validation.outputs.run_id == '' }}
     uses: ./.github/workflows/swift-tests.yml
     permissions:
       contents: read
-      actions: read
 
   validate-e2e:
     name: E2E validation
+    needs: [main-validation]
+    if: ${{ !cancelled() && needs.main-validation.outputs.run_id == '' }}
     uses: ./.github/workflows/swift-e2e-tests.yml
     permissions:
       contents: read
@@ -84,19 +89,72 @@ jobs:
 
   validate-sbom:
     name: SBOM validation
+    needs: [main-validation]
+    if: ${{ !cancelled() && needs.main-validation.outputs.run_id == '' }}
     uses: ./.github/workflows/sbom.yml
     permissions:
       contents: read
 
   validate-simulator:
     name: SO-101 simulator validation
+    needs: [main-validation]
+    if: ${{ !cancelled() && needs.main-validation.outputs.run_id == '' }}
     uses: ./.github/workflows/so101-simulator.yml
     permissions:
       contents: read
 
+  validate-lite-simulator:
+    name: Wendy Lite simulator validation
+    needs: [main-validation]
+    if: ${{ !cancelled() && needs.main-validation.outputs.run_id == '' }}
+    uses: ./.github/workflows/wendy-lite-simulator.yml
+    permissions:
+      contents: read
+
+  # Every stable release scans dependencies again, even when it reuses a
+  # passed push build, so an advisory published since then blocks it.
+  dependency-security:
+    name: Dependency security
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    uses: ./.github/workflows/security.yml
+    permissions:
+      contents: read
+
+  # A stable release of a commit whose push build on main already passed
+  # reuses that result: the validation suites are skipped, while the build,
+  # signing, template tests, device integration tests and publishing still run.
+  # The passed run is looked up through the GitHub API with this run's token:
+  # same workflow file, event push, branch main, conclusion success and head
+  # SHA equal to this commit. Pushes run only main's workflow, so that run's
+  # Pre-release checks gated this exact commit. No match: every suite runs.
+  main-validation:
+    name: Find passed validation on main
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run_id: ${{ steps.find.outputs.run_id }}
+    steps:
+      - name: Find a passed push build of this commit
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS_URL: repos/${{ github.repository }}/actions/workflows/build.yml/runs?event=push&branch=main&status=success&head_sha=${{ github.sha }}&per_page=1
+        run: |
+          set -euo pipefail
+          run_id=$(gh api "$RUNS_URL" --jq '.workflow_runs[] | select(.head_sha == env.GITHUB_SHA and .event == "push" and .head_branch == "main" and .conclusion == "success" and .path == ".github/workflows/build.yml") | .id')
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          if [[ -n "$run_id" ]]; then
+            echo "Validation of $GITHUB_SHA passed in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id; the suites are not run again." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No passed push build of $GITHUB_SHA on main; every suite runs." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   pre-release-checks:
     name: Pre-release checks
-    needs: [validate-go, validate-swift, validate-e2e, validate-sbom, validate-simulator, test-templates]
+    needs: [main-validation, dependency-security, validate-go, validate-swift, validate-e2e, validate-sbom, validate-simulator, validate-lite-simulator, test-templates]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -104,8 +162,58 @@ jobs:
       - name: Require every validation suite to pass
         env:
           RESULTS: ${{ toJSON(needs) }}
+          PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
+        # A validate-* suite may be skipped only when main-validation found a
+        # passed push build of this commit; Dependency security only when this
+        # run does not publish.
         run: |
-          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"
+          jq -e '.["main-validation"] as $found | ($found.outputs.run_id // "") as $reused
+            | ($found.result == "success" or $found.result == "skipped") and
+              (del(.["main-validation"]) | to_entries
+               | all(.[]; .value.result == "success" or
+                   ($reused != "" and (.key | startswith("validate-")) and .value.result == "skipped") or
+                   (env.PUBLISH != "true" and .key == "dependency-security" and .value.result == "skipped")))' <<< "$RESULTS"
+
+  # Push builds only: a failed validation job fails Pre-release checks, so the
+  # run can no longer publish; cancel it instead of letting it run on for ~33
+  # min. Before cancelling, wait until the E2E pass and analysis jobs have
+  # finished, so they receive exactly what they would without this job.
+  # Stable dispatches are left alone so a rerun keeps the device tests that
+  # passed. For every failure of a commit, dispatch this workflow with
+  # publish: false (or re-run all jobs). This job cannot fail a run that has
+  # no failed job: it only cancels after a failure, tolerates API errors, and
+  # continue-on-error covers its own timeout.
+  stop-at-first-failure:
+    name: Stop at first validation failure
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel the run when a validation job fails
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS_URL: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          validation='^(Go validation|Swift validation|SBOM validation|SO-101 simulator validation|Wendy Lite simulator validation|Template Tests) / '
+          e2e_final='^E2E validation / (Record E2E Pass|Analyze E2E Results)$'
+          while (( SECONDS < 21000 )); do
+            sleep 30
+            jobs=$(gh api --paginate "$JOBS_URL" --jq '.jobs[] | [.name, .status, (.conclusion // "")] | @tsv') || continue
+            failed=$(awk -F '\t' -v re="$validation" '$1 ~ re && $3 == "failure" { print $1; exit }' <<< "$jobs")
+            e2e_done=$(awk -F '\t' -v re="$e2e_final" '$1 ~ re && $2 == "completed"' <<< "$jobs" | wc -l)
+            if [[ -n "$failed" ]] && (( e2e_done == 2 )); then
+              echo "::error title=Run stopped at first failure::$failed failed. Dispatch this workflow with publish: false to see every failure."
+              gh run cancel "$RUN_ID" --repo "$GITHUB_REPOSITORY"
+              exit 1
+            fi
+            # Finished when nothing but this job is still running.
+            awk -F '\t' '$2 != "completed" && $1 != "Stop at first validation failure"' <<< "$jobs" | grep -q . || exit 0
+          done
 
   determine-version:
     permissions:
@@ -498,22 +606,12 @@ jobs:
       id-token: write
       attestations: write
       contents: read
-      actions: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-macos-ci
-
-      - name: Install build cache tools
-        shell: bash
-        run: |
-          missing=()
-          for formula in gh gnu-tar zstd; do
-            brew list --versions "$formula" >/dev/null 2>&1 || missing+=("$formula")
-          done
-          if (( ${#missing[@]} )); then brew install "${missing[@]}"; fi
 
       - name: Download runtime guest
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -527,32 +625,14 @@ jobs:
           tar -C swift/WendyAgentMac/Resources/runtime -xzf \
             "${RUNNER_TEMP}/wendy-macos-runtime-guest/wendy-macos-runtime-guest-arm64-${{ needs.determine-version.outputs.version }}.tar.gz"
 
-      - name: Identify Release build cache
-        id: release_cache
+      # Incremental build on this Mac's own disk; no remote cache. Rules and
+      # how to force a clean build: .github/scripts/mac-build-dir.sh.
+      - name: Use this Mac's build directory
+        id: build_dir
         env:
           DEPENDENCY_HASH: ${{ hashFiles('swift/**/Package.resolved', 'swift/**/Package.swift', 'swift/**/*.pbxproj') }}
         shell: bash
-        run: |
-          set -euo pipefail
-          XCODE_BUILD=$(xcodebuild -version | awk '/Build version/ { print $3 }')
-          # Build outputs contain absolute paths. Separate custom runners with
-          # different workspaces as well as toolchains and dependencies.
-          WORKSPACE_HASH=$(printf '%s' "$GITHUB_WORKSPACE" | shasum -a 256 | cut -c 1-16)
-          RUNNER_IMAGE="${ImageVersion:-$(sw_vers -buildVersion)}"
-          echo "name=macos-release-build-v1-${RUNNER_ARCH}-${RUNNER_IMAGE}-${XCODE_BUILD}-${WORKSPACE_HASH}-${DEPENDENCY_HASH}" >> "$GITHUB_OUTPUT"
-
-      - name: Restore Release build cache from main
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BUILD_CACHE_WORKFLOW_FILE: build.yml
-          BUILD_CACHE_TRUSTED_EVENTS: push workflow_dispatch
-          CACHE_NAME: ${{ steps.release_cache.outputs.name }}
-        shell: bash
-        run: |
-          # Use the same verified run artifacts as the Swift test workflows.
-          # This also survives checkout cleanup on a persistent custom runner.
-          .github/scripts/restore-trusted-build-cache.sh "$CACHE_NAME" swift/Build/Xcode
+        run: bash .github/scripts/mac-build-dir.sh release-app "$DEPENDENCY_HASH"
 
       - name: Setup macOS signing
         id: signing
@@ -574,7 +654,7 @@ jobs:
         env:
           VERSION: ${{ needs.determine-version.outputs.version }}
           OUTPUT_DIR: ${{ github.workspace }}/swift/Build
-          DERIVED_DATA_PATH: ${{ github.workspace }}/swift/Build/Xcode
+          DERIVED_DATA_PATH: ${{ steps.build_dir.outputs.path }}
           ARCHIVE_PATH: ${{ github.workspace }}/swift/Build/WendyAgentMac.xcarchive
           KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
           SIGNING_IDENTITY: ${{ steps.signing.outputs.signing_identity }}
@@ -584,31 +664,18 @@ jobs:
         shell: bash
         run: bash ./Scripts/Build.sh
 
-      - name: Archive Release build cache
-        id: archive_release_cache
-        if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
-        continue-on-error: true
+      - name: Require the launch agent settings in the built app
         env:
-          CACHE_NAME: ${{ steps.release_cache.outputs.name }}
+          APP_PATH: ${{ steps.build_wendy_agent_mac_app.outputs.app_path }}
         shell: bash
-        run: |
-          set -euo pipefail
-          # DerivedData includes SourcePackages and compiled dependency outputs.
-          # GNU tar preserves the nanosecond mtimes Xcode compares. The signed
-          # app and signing assets live outside this directory.
-          gtar --posix -cf - --exclude=swift/Build/Xcode/Logs swift/Build/Xcode \
-            | zstd -T0 -3 -q -f -o "$RUNNER_TEMP/$CACHE_NAME.tar.zst"
+        run: plutil -lint "$APP_PATH/Contents/Library/LaunchAgents/sh.wendy.WendyAgentMac.plist"
 
-      - name: Upload Release build cache
-        if: ${{ !cancelled() && steps.archive_release_cache.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: ${{ steps.release_cache.outputs.name }}
-          path: ${{ runner.temp }}/${{ steps.release_cache.outputs.name }}.tar.zst
-          compression-level: 0
-          retention-days: 7
-          if-no-files-found: error
+      - name: Delete the build directory after a failed build
+        if: ${{ (failure() || cancelled()) && steps.build_dir.outputs.path != '' && steps.build_wendy_agent_mac_app.outcome != 'success' }}
+        shell: bash
+        env:
+          BUILD_DIR: ${{ steps.build_dir.outputs.path }}
+        run: rm -rf -- "$BUILD_DIR"
 
       - name: Upload notarized app bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -671,7 +738,8 @@ jobs:
       - name: Set up Go and Node
         uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: wasm
+          # Only this release job saves this cache; the WASM test job runs npm.
+          cache-name: web-release
 
       - name: Build browser WASM assets
         run: npm --prefix web-client run build:wasm
@@ -1341,6 +1409,21 @@ jobs:
             find . -name "*.tar.gz" -o -name "*.zip" -o -name "*.msi" -o -name "*.deb" -o -name "*.rpm" -o -name "*.spdx.json" | sort
             echo 'EOF'
           } >> $GITHUB_ENV
+      # Hash the archives this job uploads, before a later checkout can clear
+      # the workspace. These are the bytes the release receives.
+      - name: Hash release archives for Homebrew
+        id: local_sha
+        env:
+          VERSION: ${{ needs.determine-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          sha() { sha256sum "$1" | awk '{print $1}'; }
+          {
+            echo "cli_macos=$(sha "wendy-cli-darwin-arm64-${VERSION}.tar.gz")"
+            echo "linux_arm=$(sha "wendy-cli-linux-arm64-${VERSION}.tar.gz")"
+            echo "linux_x86=$(sha "wendy-cli-linux-amd64-${VERSION}.tar.gz")"
+            echo "agent_macos=$(sha "wendy-agent-macos-arm64-${VERSION}.zip")"
+          } >> "$GITHUB_OUTPUT"
       # Verify the producing jobs' signed bytes and source before publishing.
       # The tag is immutable: a mismatched existing tag or API failure stops here.
       - name: Checkout release verification
@@ -1462,6 +1545,11 @@ jobs:
 
       - name: Calculate release artifact checksums
         id: checksums
+        env:
+          CLI_MACOS_SHA: ${{ steps.local_sha.outputs.cli_macos }}
+          LINUX_ARM_SHA: ${{ steps.local_sha.outputs.linux_arm }}
+          LINUX_X86_SHA: ${{ steps.local_sha.outputs.linux_x86 }}
+          AGENT_MACOS_SHA: ${{ steps.local_sha.outputs.agent_macos }}
         run: |
           set -euo pipefail
           VERSION="${{ needs.determine-version.outputs.version }}"
@@ -1469,19 +1557,15 @@ jobs:
 
           CLI_MACOS_FILE="wendy-cli-darwin-arm64-${VERSION}.tar.gz"
           CLI_MACOS_URL="https://github.com/wendylabsinc/wendy-agent/releases/download/${TAG_NAME}/${CLI_MACOS_FILE}"
-          CLI_MACOS_SHA=$(curl -fsSL "$CLI_MACOS_URL" | sha256sum | awk '{print $1}')
 
           LINUX_ARM_FILE="wendy-cli-linux-arm64-${VERSION}.tar.gz"
           LINUX_ARM_URL="https://github.com/wendylabsinc/wendy-agent/releases/download/${TAG_NAME}/${LINUX_ARM_FILE}"
-          LINUX_ARM_SHA=$(curl -fsSL "$LINUX_ARM_URL" | sha256sum | awk '{print $1}')
 
           LINUX_X86_FILE="wendy-cli-linux-amd64-${VERSION}.tar.gz"
           LINUX_X86_URL="https://github.com/wendylabsinc/wendy-agent/releases/download/${TAG_NAME}/${LINUX_X86_FILE}"
-          LINUX_X86_SHA=$(curl -fsSL "$LINUX_X86_URL" | sha256sum | awk '{print $1}')
 
           AGENT_MACOS_FILE="wendy-agent-macos-arm64-${VERSION}.zip"
           AGENT_MACOS_URL="https://github.com/wendylabsinc/wendy-agent/releases/download/${TAG_NAME}/${AGENT_MACOS_FILE}"
-          AGENT_MACOS_SHA=$(curl -fsSL "$AGENT_MACOS_URL" | sha256sum | awk '{print $1}')
 
           echo "URLs and SHA256s:"
           echo "  CLI macOS ARM64: ${CLI_MACOS_URL} -> ${CLI_MACOS_SHA}"
@@ -1713,20 +1797,20 @@ jobs:
 
       - name: Calculate checksums from release
         id: checksums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           VERSION="${{ needs.determine-version.outputs.version }}"
           TAG_NAME="${{ needs.determine-version.outputs.tag_name }}"
+          # GitHub records each uploaded asset's SHA-256; no need to download it again.
+          ASSETS="$(gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --json assets)"
+          asset_sha() { jq -er --arg name "$1" '.assets[] | select(.name == $name) | .digest | select(test("^sha256:[0-9a-f]{64}$")) | ltrimstr("sha256:")' <<<"$ASSETS"; }
 
-          # Download and calculate SHA256 for x86_64
-          X86_64_URL="https://github.com/wendylabsinc/wendy-agent/releases/download/${TAG_NAME}/${{ matrix.x86_64_artifact }}-${VERSION}.tar.gz"
-          echo "Downloading $X86_64_URL"
-          X86_64_SHA=$(curl -fsSL "$X86_64_URL" | sha256sum | awk '{print $1}')
+          X86_64_SHA="$(asset_sha "${{ matrix.x86_64_artifact }}-${VERSION}.tar.gz")"
           echo "x86_64_sha=${X86_64_SHA}" >> $GITHUB_OUTPUT
 
-          # Download and calculate SHA256 for aarch64
-          AARCH64_URL="https://github.com/wendylabsinc/wendy-agent/releases/download/${TAG_NAME}/${{ matrix.aarch64_artifact }}-${VERSION}.tar.gz"
-          echo "Downloading $AARCH64_URL"
-          AARCH64_SHA=$(curl -fsSL "$AARCH64_URL" | sha256sum | awk '{print $1}')
+          AARCH64_SHA="$(asset_sha "${{ matrix.aarch64_artifact }}-${VERSION}.tar.gz")"
           echo "aarch64_sha=${AARCH64_SHA}" >> $GITHUB_OUTPUT
 
           echo "Checksums:"
@@ -1798,6 +1882,7 @@ jobs:
       - name: Update Winget package
         env:
           WINGET_GITHUB_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = "Stop"
           $version = "${{ needs.determine-version.outputs.version }}"
@@ -1807,218 +1892,29 @@ jobs:
           $amd64Url = "$base/wendy-cli-windows-amd64-$version.msi"
           $arm64Url = "$base/wendy-cli-windows-arm64-$version.msi"
 
-          function Invoke-GitHubApi {
-            param(
-              [Parameter(Mandatory = $true)][string]$Method,
-              [Parameter(Mandatory = $true)][string]$Uri,
-              $Body = $null
-            )
-
-            $headers = @{
-              Authorization = "Bearer $token"
-              Accept = "application/vnd.github+json"
-              "X-GitHub-Api-Version" = "2022-11-28"
-            }
-
-            $params = @{
-              Method = $Method
-              Uri = $Uri
-              Headers = $headers
-            }
-
-            if ($null -ne $Body) {
-              $params.ContentType = "application/json"
-              $params.Body = $Body
-            }
-
-            Invoke-RestMethod @params
-          }
-
-          function Sync-WingetFork {
-            $viewer = Invoke-GitHubApi -Method Get -Uri "https://api.github.com/user"
-            $upstream = Invoke-GitHubApi -Method Get -Uri "https://api.github.com/repos/microsoft/winget-pkgs"
-            $syncBody = @{
-              branch = $upstream.default_branch
-            } | ConvertTo-Json
-
-            Write-Host "Syncing $($viewer.login)/winget-pkgs with microsoft/winget-pkgs@$($upstream.default_branch)..."
-
-            try {
-              $response = Invoke-GitHubApi -Method Post -Uri "https://api.github.com/repos/$($viewer.login)/winget-pkgs/merge-upstream" -Body $syncBody
-              if ($response.message) {
-                Write-Host $response.message
-              }
-            } catch {
-              $statusCode = $null
-              if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
-                $statusCode = $_.Exception.Response.StatusCode.value__
-              }
-              $errorMessage = $null
-              if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
-                $errorMessage = $_.ErrorDetails.Message
-              }
-              if ([string]::IsNullOrWhiteSpace($errorMessage)) {
-                $errorMessage = $_.Exception.Message
-              }
-
-              if ($statusCode -eq 409) {
-                Write-Host "winget-pkgs fork is already up to date."
-                return
-              }
-
-              if (
-                $statusCode -eq 422 -and (
-                  $errorMessage -match "refusing to allow a Personal Access Token to create or update workflow" -or
-                  $errorMessage -match "workflow scope"
-                )
-              ) {
-                throw "WINGET_GITHUB_TOKEN cannot sync $($viewer.login)/winget-pkgs because GitHub rejected workflow file updates in the fork. Update the secret to a token with workflow scope (for a classic PAT) or equivalent workflow-file write permission, then rerun the release workflow. GitHub API response: $errorMessage"
-              }
-
-              throw
-            }
-          }
-
-          function Invoke-WingetCreate {
-            param(
-              [Parameter(Mandatory = $true)][string[]]$Arguments
-            )
-
-            $output = @(& .\wingetcreate.exe @Arguments 2>&1 | ForEach-Object { "$_" })
+          # WendyLabs.Wendy already exists in microsoft/winget-pkgs, so only update it.
+          function Invoke-WingetUpdate {
+            $output = @(& .\wingetcreate.exe update WendyLabs.Wendy --version $version --urls $amd64Url $arm64Url --submit --token $token 2>&1 | ForEach-Object { "$_" })
             $exitCode = $LASTEXITCODE
-
-            foreach ($line in $output) {
-              Write-Host $line
-            }
-
-            [PSCustomObject]@{
-              ExitCode = $exitCode
-              Output = $output -join "`n"
-            }
+            foreach ($line in $output) { Write-Host $line }
+            [PSCustomObject]@{ ExitCode = $exitCode; Output = $output -join "`n" }
           }
 
-          function Test-WingetForkSyncError {
-            param(
-              [Parameter(Mandatory = $true)][string]$Output
-            )
-
-            $Output -match "The forked repository could not be synced with the upstream commits"
+          $result = Invoke-WingetUpdate
+          if ($result.ExitCode -ne 0 -and $result.Output -match "The forked repository could not be synced with the upstream commits") {
+            Write-Host "wingetcreate update failed because the winget-pkgs fork is out of sync. Retrying after syncing the fork..."
+            $login = gh api user --jq .login
+            if ($LASTEXITCODE -ne 0) { throw "Could not read the WINGET_GITHUB_TOKEN user." }
+            # Same merge-upstream call as before; gh names a missing workflow scope in its error.
+            gh repo sync "$login/winget-pkgs" --source microsoft/winget-pkgs
+            if ($LASTEXITCODE -ne 0) { throw "Could not sync $login/winget-pkgs with microsoft/winget-pkgs." }
+            $result = Invoke-WingetUpdate
           }
-
-          function Invoke-WingetCreateWithForkSyncRetry {
-            param(
-              [Parameter(Mandatory = $true)][string]$Operation,
-              [Parameter(Mandatory = $true)][string[]]$Arguments
-            )
-
-            $result = Invoke-WingetCreate -Arguments $Arguments
-            if ($result.ExitCode -eq 0) {
-              return $result
-            }
-
-            if (-not (Test-WingetForkSyncError -Output $result.Output)) {
-              return $result
-            }
-
-            Write-Host "wingetcreate $Operation failed because the winget-pkgs fork is out of sync. Retrying after syncing the fork..."
-            Sync-WingetFork
-            Invoke-WingetCreate -Arguments $Arguments
+          if ($result.ExitCode -ne 0) {
+            Write-Error "Winget update failed with exit code $($result.ExitCode)."
+            exit $result.ExitCode
           }
-
-          # Try update first (works once the package exists in winget-pkgs)
-          $updateResult = Invoke-WingetCreateWithForkSyncRetry -Operation "update" -Arguments @(
-            "update",
-            "WendyLabs.Wendy",
-            "--version", $version,
-            "--urls", $amd64Url, $arm64Url,
-            "--submit",
-            "--token", $token
-          )
-          if ($updateResult.ExitCode -eq 0) {
-            Write-Host "Winget package updated successfully."
-            exit 0
-          }
-
-          if (Test-WingetForkSyncError -Output $updateResult.Output) {
-            Write-Error "Winget update failed after syncing the winget-pkgs fork."
-            exit $updateResult.ExitCode
-          }
-
-          Write-Host "Update failed without a fork sync error. Generating initial manifest..."
-
-          # Download installers to compute SHA256 hashes
-          Invoke-WebRequest -Uri $amd64Url -OutFile amd64.msi
-          Invoke-WebRequest -Uri $arm64Url -OutFile arm64.msi
-          $amd64Hash = (Get-FileHash -Algorithm SHA256 amd64.msi).Hash
-          $arm64Hash = (Get-FileHash -Algorithm SHA256 arm64.msi).Hash
-
-          # Generate the three manifest YAML files required by winget-pkgs
-          $manifestDir = "manifests\w\WendyLabs\Wendy\$version"
-          New-Item -ItemType Directory -Path $manifestDir -Force | Out-Null
-
-          @"
-          # yaml-language-server: `$schema=https://aka.ms/winget-manifest.version.1.9.0.schema.json
-          PackageIdentifier: WendyLabs.Wendy
-          PackageVersion: $version
-          DefaultLocale: en-US
-          ManifestType: version
-          ManifestVersion: 1.9.0
-          "@ -replace '(?m)^          ', '' | Set-Content "$manifestDir\WendyLabs.Wendy.yaml" -Encoding utf8
-
-          @"
-          # yaml-language-server: `$schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
-          PackageIdentifier: WendyLabs.Wendy
-          PackageVersion: $version
-          Platform:
-          - Windows.Desktop
-          MinimumOSVersion: 10.0.17763.0
-          InstallerType: msi
-          UpgradeBehavior: install
-          ReleaseDate: $(Get-Date -Format 'yyyy-MM-dd')
-          Installers:
-          - Architecture: x64
-            InstallerUrl: $amd64Url
-            InstallerSha256: $amd64Hash
-          - Architecture: arm64
-            InstallerUrl: $arm64Url
-            InstallerSha256: $arm64Hash
-          ManifestType: installer
-          ManifestVersion: 1.9.0
-          "@ -replace '(?m)^          ', '' | Set-Content "$manifestDir\WendyLabs.Wendy.installer.yaml" -Encoding utf8
-
-          @"
-          # yaml-language-server: `$schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
-          PackageIdentifier: WendyLabs.Wendy
-          PackageVersion: $version
-          PackageLocale: en-US
-          Publisher: Wendy Labs
-          PublisherUrl: https://github.com/wendylabsinc
-          PublisherSupportUrl: https://github.com/wendylabsinc/wendy-agent/issues
-          PackageName: Wendy
-          PackageUrl: https://github.com/wendylabsinc/wendy-agent
-          License: Proprietary
-          ShortDescription: CLI for building and deploying apps to WendyOS edge devices.
-          Tags:
-          - cli
-          - edge-computing
-          - iot
-          - developer-tools
-          ManifestType: defaultLocale
-          ManifestVersion: 1.9.0
-          "@ -replace '(?m)^          ', '' | Set-Content "$manifestDir\WendyLabs.Wendy.locale.en-US.yaml" -Encoding utf8
-
-          # Submit the generated manifest
-          $submitResult = Invoke-WingetCreateWithForkSyncRetry -Operation "submit" -Arguments @(
-            "submit",
-            "--prtitle", "New package: WendyLabs.Wendy version $version",
-            "--token", $token,
-            $manifestDir
-          )
-          if ($submitResult.ExitCode -ne 0) {
-            Write-Error "Winget manifest submission failed with exit code $($submitResult.ExitCode)."
-            exit $submitResult.ExitCode
-          }
-          Write-Host "Initial Winget manifest submitted successfully."
+          Write-Host "Winget package updated successfully."
 
   announce:
     name: Announce Release

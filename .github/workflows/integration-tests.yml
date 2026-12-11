@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       hostname:
-        description: 'Device hostname (empty = auto-discover via mDNS)'
+        description: 'CI device hostname starting with ci- (empty = auto-discover via mDNS)'
         required: false
         default: ''
       tests:
@@ -66,6 +66,8 @@ jobs:
         runner:
           - { name: macOS, os: macOS, arch: ARM64, wendy_label: wendy-macos-26 }
     steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
       - name: Resolve explicit device
         id: explicit
         if: inputs.hostname != ''
@@ -73,32 +75,9 @@ jobs:
           INPUT_HOSTNAME: ${{ inputs.hostname }}
         run: |
           set -euo pipefail
-          hostname="$INPUT_HOSTNAME"
-          validate_device_hostname() {
-            local value="$1"
-            if [[ -z "$value" || ${#value} -gt 253 ]]; then
-              return 1
-            fi
-            if [[ "$value" == *:* ]]; then
-              [[ "$value" =~ ^[0-9A-Fa-f:.]+$ ]]
-            else
-              [[ "$value" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$ ]]
-            fi
-          }
-          if ! validate_device_hostname "$hostname"; then
-            echo "ERROR: invalid device hostname: $hostname" >&2
-            exit 1
-          fi
-          # Match test-ci.sh normalization for bare mDNS hostnames.
-          if [[ "$hostname" != *.local && "$hostname" != *.* && "$hostname" != *:* ]]; then
-            hostname="${hostname}.local"
-          fi
-          matrix=$(jq -cn --arg h "$hostname" '[$h]')
+          matrix=$(python3 .github/scripts/ci_devices.py --hostname="$INPUT_HOSTNAME")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-          echo "Using explicit device: $hostname"
-
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        if: inputs.hostname == '' || inputs.jobs == 'all' || inputs.jobs == 'discover'
+          echo "Using explicit device: $matrix"
 
       - uses: ./.github/actions/check-runner-disk
         if: inputs.hostname == '' || inputs.jobs == 'all' || inputs.jobs == 'discover'
@@ -296,13 +275,8 @@ jobs:
               echo "No applicable tests requested, skipping."
               exit 0
             fi
-          else
-            for t in swift-hello swift-start-detach swift-network swift-bluetooth swift-resources python-hello python-network python-gpu python-onnx-gpu python-bluetooth python-audio python-notifications python-no-notifications python-no-network python-no-bluetooth python-no-ptrace python-no-unshare python-no-kexec-module python-network-host-admin python-no-net-admin python-resources python-multiservice python-multiservice-resources python-servicename python-env python-env-flag python-multiservice-env python-device-top otel-localhost-only; do
-              TEST_ARGS+=(-t "$t")
-            done
           fi
-          # No else branch: with no -t the harness runs its own ALL_TESTS, so a
-          # newly added test cannot be registered there and silently never run.
+          # With no -t, the harness runs its registered tests and handles applicability.
 
           builder_slug="$(printf '%s' "$INPUT_HOSTNAME" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_.-]+/-/g; s/^-+//; s/-+$//')"
           BUILDER="wendy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-${builder_slug}"
@@ -434,15 +408,8 @@ jobs:
               echo "No applicable tests requested, skipping."
               exit 0
             fi
-          else
-            for t in python-hello python-network python-gpu python-onnx-gpu python-bluetooth python-audio python-notifications python-no-notifications python-no-network python-no-bluetooth python-no-ptrace python-no-unshare python-no-kexec-module python-network-host-admin python-no-net-admin python-resources python-multiservice python-multiservice-resources python-servicename python-env python-env-flag python-multiservice-env python-device-top otel-localhost-only; do
-              TEST_ARGS+=(-t "$t")
-            done
           fi
-          # No else branch: with no -t the harness runs its own ALL_TESTS and
-          # skips the Swift tests itself when the host has no Swift toolchain.
-          # Keeping a second copy of the list here is how a registered test came
-          # to never run in CI.
+          # With no -t, the harness runs its registered tests and skips Swift when swiftly is absent.
 
           builder_slug="$(printf '%s' "$INPUT_HOSTNAME" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_.-]+/-/g; s/^-+//; s/-+$//')"
           BUILDER="wendy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-${builder_slug}"

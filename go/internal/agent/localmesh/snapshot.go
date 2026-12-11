@@ -53,6 +53,7 @@ type PeerLink struct {
 // LAN carrier labels. App QUIC startup relies on these exact values through
 // PeerLink.DirectLAN, so the LAN classifiers and carrierName share them.
 const (
+	CarrierLiteUSB            = "lite-usb"
 	CarrierEthernet           = "ethernet"
 	CarrierInfrastructureWiFi = "infrastructure-wifi"
 )
@@ -77,7 +78,7 @@ func WithCarrier(ctx context.Context, carrier string) context.Context {
 func carrierName(ctx context.Context, fallback string) string {
 	carrier, _ := ctx.Value(carrierContextKey{}).(string)
 	switch carrier {
-	case CarrierEthernet, CarrierInfrastructureWiFi, "tcp", "nan", "ble", "quic", "tls-stream":
+	case CarrierLiteUSB, CarrierEthernet, CarrierInfrastructureWiFi, "tcp", "nan", "ble", "quic", "tls-stream":
 		return carrier
 	default:
 		return fallback

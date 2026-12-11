@@ -42,7 +42,7 @@ var initLanguageNames = map[string]string{
 	langNode:   "Node (TypeScript)",
 	langCpp:    "C++",
 	langMojo:   "Mojo",
-	"c":        "C",
+	langC:      "C",
 }
 
 // initTutorialDirs maps a language key to its WendyOS tutorials directory
@@ -61,6 +61,7 @@ type initAgentsData struct {
 	LanguageName string
 	Linux        bool
 	Lite         bool
+	LiteNative   bool
 	Mac          bool
 	// Tutorial is the docs path of the language's hello-world tutorial, or
 	// empty when there is none for the target.
@@ -75,6 +76,7 @@ func renderInitAgentsMD(appID, target, language string) ([]byte, error) {
 		LanguageName: language,
 		Linux:        target == targetWendyOS,
 		Lite:         target == targetWendyLite,
+		LiteNative:   target == targetWendyLite && language == langC,
 		Mac:          target == targetDarwin,
 	}
 	if name, ok := initLanguageNames[language]; ok {

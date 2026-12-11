@@ -19,8 +19,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
-const tcpConfigName = "local-mesh.json"
-
 // RunConfiguredTCP starts a node using the saved or default carrier settings.
 // A configured TCP peer list controls eligibility, and crossed authenticated
 // connections converge to one preferred direction.
@@ -54,7 +52,7 @@ func RunConfiguredWithNode(parent context.Context, configDir string, id TCPIdent
 // RunTCPConfigWithNode starts the runtime from an already validated carrier
 // snapshot, keeping startup and its watcher on the same configuration.
 func RunTCPConfigWithNode(parent context.Context, configDir string, id TCPIdentity, cfg *TCPConfig, observe func(*Node, *TCPConfig)) error {
-	if cfg == nil {
+	if !cfg.HasCarrier() {
 		return nil
 	}
 	credentials, err := id.MeshCredentials()
@@ -69,8 +67,8 @@ func runConfiguredWithNode(parent context.Context, configDir string, id TCPIdent
 	if err != nil {
 		return err
 	}
-	cfg, err := LoadTCPConfig(filepath.Join(configDir, tcpConfigName), credentials.Device)
-	if err != nil || cfg == nil {
+	cfg, err := LoadTCPConfig(filepath.Join(configDir, CarrierConfigName), credentials.Device)
+	if err != nil || !cfg.HasCarrier() {
 		return err
 	}
 	return runTCPConfigWithNode(parent, configDir, id, credentials, cfg, observe, listen)
@@ -116,7 +114,7 @@ func runTCPConfigWithNode(parent context.Context, configDir string, id TCPIdenti
 	}
 	nodeDone := make(chan error, 1)
 	go func() { nodeDone <- node.Run(); cancel() }()
-	policy := NewConnectionPolicy(credentials.Device, true, ConnectionLimits{LANMaxOutgoing, LANMaxOutgoingAttempts, LANMaxConnections})
+	policy := NewConnectionPolicy(credentials.Device, true, cfg.Limits.Effective("tcp"))
 	policy.SetSnapshot(node.Snapshot)
 	policy.SetCarrierCost(256)
 	var tlsDone chan error
