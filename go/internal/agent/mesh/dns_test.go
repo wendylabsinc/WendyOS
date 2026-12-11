@@ -238,16 +238,23 @@ func TestDNSForwardsNonMeshNames(t *testing.T) {
 	go upstreamSrv.ActivateAndServe()
 	t.Cleanup(func() { _ = upstreamSrv.Shutdown() })
 
-	_, addr, _ := startTestDNS(t, up.LocalAddr().String())
-	resp := query(t, addr, "example.com.", dns.TypeA)
+	s, addr, _ := startTestDNS(t, up.LocalAddr().String())
+	if resp := query(t, addr, "example.com.", dns.TypeA); resp.Rcode != dns.RcodeRefused {
+		t.Fatalf("shared gateway rcode=%d", resp.Rcode)
+	}
+	w := &captureWriter{}
+	s.handleQuery(w, new(dns.Msg).SetQuestion("example.com.", dns.TypeA), "127.0.0.1", true)
+	resp := w.msg
 	if len(resp.Answer) != 1 {
 		t.Fatalf("forwarded answers = %d, want 1", len(resp.Answer))
 	}
 }
 
 func TestDNSNoUpstreamIsServfail(t *testing.T) {
-	_, addr, _ := startTestDNS(t, "")
-	resp := query(t, addr, "example.com.", dns.TypeA)
+	s, _, _ := startTestDNS(t, "")
+	w := &captureWriter{}
+	s.handleQuery(w, new(dns.Msg).SetQuestion("example.com.", dns.TypeA), "127.0.0.1", true)
+	resp := w.msg
 	if resp.Rcode != dns.RcodeServerFailure {
 		t.Fatalf("rcode=%d, want SERVFAIL", resp.Rcode)
 	}

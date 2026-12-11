@@ -1181,21 +1181,7 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 		if err := debugRequiresDebugpy(cwd, appCfg); err != nil {
 			return err
 		}
-		appCfg.Debug = true
-		foundNetwork := false
-		for i, e := range appCfg.Entitlements {
-			if e.Type == appconfig.EntitlementNetwork {
-				appCfg.Entitlements[i].Mode = "host"
-				foundNetwork = true
-				break
-			}
-		}
-		if !foundNetwork {
-			appCfg.Entitlements = append(appCfg.Entitlements, appconfig.Entitlement{
-				Type: appconfig.EntitlementNetwork,
-				Mode: "host",
-			})
-		}
+		applyDebugHostNetworking(appCfg)
 	}
 
 	mark("cli setup (project/dockerfile/config)")
@@ -2306,6 +2292,11 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 	if err := checkAgentEntitlements(versionResp, appCfg); err != nil {
 		return err
 	}
+	if projectType != "compose" {
+		if err := checkRunNetworkModes(versionResp, deviceFlag, appCfg); err != nil {
+			return err
+		}
+	}
 	mark("agent version metadata (in runWithAgent)")
 	activationStep(ctx, "build", map[string]string{"device_reachable": "true"})
 	metrics.deviceType = versionResp.GetDeviceType()
@@ -2324,7 +2315,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 	}
 
 	if isContainerPlatform(platform) && projectType != "compose" {
-		printMissingNetworkWarnings(appCfg)
+		printMissingNetworkWarnings(versionResp, appCfg)
 		printCameraShareNotice(ctx, conn, appCfg)
 	}
 

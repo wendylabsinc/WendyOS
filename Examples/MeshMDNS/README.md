@@ -7,8 +7,9 @@ Replace the selectors with hostnames or IP addresses from `wendy discover`.
 The client waits up to 60 seconds, resolves the demo, prints its HTTP response, and exits.
 Its manifest disables automatic restarts with `restartPolicy: "no"`.
 
-Both apps select their private eth0 IPv4 interface. Advertise container port 8080;
-remote discovery returns the mesh address and published port 18080.
+Both apps use `virtual` networking with the default service route and no outbound
+internet access. They select their private eth0 IPv4 interface. Advertise container port 8080;
+remote discovery returns the Wendy Net address and published port 18080.
 Do not add an incoming UDP 5353 mapping or an Avahi entitlement.
 The demo TXT marker filters examples; it is not authentication.
 

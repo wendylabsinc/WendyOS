@@ -317,9 +317,12 @@ func changeProjectFeature(cmd *cobra.Command, doc *projectManifest, action, name
 		if flagSet {
 			value = projectFlag(cmd, field.flag)
 		}
-		// Only mesh uses these fields. Keep existing values unless explicitly changed.
-		if f.name == "network" && field.key != "mode" && obj["mode"] != "mesh" && !flagSet {
-			continue
+		// Prompt only for fields that apply to the selected network mode.
+		if f.name == "network" && field.key != "mode" && !flagSet {
+			peerMode := obj["mode"] == "virtual" || obj["mode"] == "mesh"
+			if !peerMode || field.key == "internet" && obj["mode"] != "virtual" {
+				continue
+			}
 		}
 		required := field.required || f.name == "network" && field.key == "serviceCIDR" && obj["mode"] == "mesh"
 		if interactive && !flagSet && (guided || required && value == "") {
@@ -356,7 +359,10 @@ func changeProjectFeature(cmd *cobra.Command, doc *projectManifest, action, name
 		} else {
 			obj[field.key] = parsed
 		}
-		if f.name == "network" && field.key == "mode" && parsed != "mesh" {
+		if f.name == "network" && field.key == "mode" && parsed != "virtual" {
+			delete(obj, "internet")
+		}
+		if f.name == "network" && field.key == "mode" && parsed != "mesh" && parsed != "virtual" {
 			delete(obj, "serviceCIDR")
 		}
 	}

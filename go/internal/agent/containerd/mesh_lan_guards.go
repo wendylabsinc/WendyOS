@@ -108,13 +108,13 @@ func lanGuardNetworks(inventory map[string]map[string]string, registry map[strin
 				}
 			}
 			switch ent.Mode {
-			case "mesh":
+			case "mesh", "virtual":
 				mesh = true
 			case "", "host", "host-admin", "bridge", "none":
 			default:
 				return nil, fmt.Errorf("unknown network mode on %s", id)
 			}
-			if ent.ServiceCIDR != "" && ent.Mode != "mesh" {
+			if ent.ServiceCIDR != "" && ent.Mode != "mesh" && ent.Mode != "virtual" {
 				return nil, fmt.Errorf("ambiguous service CIDR on %s", id)
 			}
 		}

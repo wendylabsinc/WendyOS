@@ -225,6 +225,8 @@ func applyDebugHostNetworking(appCfg *appconfig.AppConfig) {
 	for i, e := range appCfg.Entitlements {
 		if e.Type == appconfig.EntitlementNetwork {
 			appCfg.Entitlements[i].Mode = "host"
+			appCfg.Entitlements[i].Internet = nil
+			appCfg.Entitlements[i].ServiceCIDR = ""
 			return
 		}
 	}

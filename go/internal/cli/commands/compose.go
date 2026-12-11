@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -953,7 +954,15 @@ func applyComposeCompanion(appCfg *appconfig.AppConfig, companion *appconfig.App
 	appCfg.Isolation = companion.Isolation
 	appCfg.Frameworks = companion.Frameworks
 	svc := companion.Services[serviceName]
-	appCfg.Entitlements = append(appCfg.Entitlements, companion.ContainerEntitlements(svc)...)
+	wendyEntitlements := companion.ContainerEntitlements(svc)
+	if _, virtual := appconfig.VirtualNetwork(wendyEntitlements); virtual {
+		// The companion owns peer publication. Importing Compose host ports
+		// here would silently publish them to Wendy peers.
+		appCfg.Entitlements = slices.DeleteFunc(appCfg.Entitlements, func(e appconfig.Entitlement) bool {
+			return e.Type == appconfig.EntitlementNetwork && (e.Mode == "bridge" || e.Mode == "")
+		})
+	}
+	appCfg.Entitlements = append(appCfg.Entitlements, wendyEntitlements...)
 	if svc != nil {
 		if svc.Frameworks != nil {
 			appCfg.Frameworks = svc.Frameworks
@@ -1005,6 +1014,9 @@ func buildComposeServiceConfigs(projectName string, cfg *composeConfig, companio
 		warnings = append(warnings, xWendyWarnings...)
 
 		applyComposeCompanion(appCfg, companion, name)
+		if err := appconfig.ValidateVirtualNetwork(appCfg.Entitlements); err != nil {
+			return nil, nil, fmt.Errorf("Compose service %q: %w", name, err)
+		}
 
 		svcCfgs[name] = appCfg
 	}
@@ -1237,6 +1249,9 @@ func runComposeWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, 
 	for _, svcCfg := range svcCfgs {
 		entitlementCfgs = append(entitlementCfgs, svcCfg)
 	}
+	if err := checkRunNetworkModes(versionResp, deviceFlag, entitlementCfgs...); err != nil {
+		return err
+	}
 	if err := checkAgentEntitlements(versionResp, entitlementCfgs...); err != nil {
 		return err
 	}
@@ -1256,7 +1271,7 @@ func runComposeWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, 
 	for _, name := range networkOrder {
 		networkConfigs = append(networkConfigs, svcCfgs[name])
 	}
-	printMissingNetworkWarnings(networkConfigs...)
+	printMissingNetworkWarnings(versionResp, networkConfigs...)
 	serviceEnvs := make(map[string][]string, len(cfg.Services))
 	for name, svc := range cfg.Services {
 		var serviceConfig *appconfig.ServiceConfig

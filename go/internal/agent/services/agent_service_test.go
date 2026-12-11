@@ -26,6 +26,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/gpudiscovery"
 	"github.com/wendylabsinc/wendy/go/internal/agent/oshealth"
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sigverify"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -151,6 +152,9 @@ func TestGetAgentVersion(t *testing.T) {
 	}
 	if resp.CpuArchitecture != runtime.GOARCH {
 		t.Errorf("arch = %q; want %q", resp.CpuArchitecture, runtime.GOARCH)
+	}
+	if got := slices.Contains(resp.GetFeatureset(), appconfig.VirtualNetworkFeature); got != (runtime.GOOS == "linux") {
+		t.Errorf("virtual network capability = %t on %s", got, runtime.GOOS)
 	}
 	if !slices.Contains(resp.GetFeatureset(), "cloud-relay-tcp-half-close") {
 		t.Error("safe Cloud relay TCP half-close is missing from the featureset")

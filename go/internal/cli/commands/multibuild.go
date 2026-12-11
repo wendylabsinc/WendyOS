@@ -391,7 +391,6 @@ func runMultiServiceWithAgent(ctx context.Context, conn *grpcclient.AgentConnect
 	for _, name := range networkOrder {
 		networkConfigs = append(networkConfigs, multiServiceCreateConfig(appCfg, name, services[name]))
 	}
-	printMissingNetworkWarnings(networkConfigs...)
 	printCameraShareNotice(ctx, conn, networkConfigs...)
 	portConfigs := []*appconfig.AppConfig{appCfg}
 	for name, svc := range services {
@@ -405,7 +404,11 @@ func runMultiServiceWithAgent(ctx context.Context, conn *grpcclient.AgentConnect
 	if err != nil {
 		return fmt.Errorf("querying device version: %w", err)
 	}
+	printMissingNetworkWarnings(versionResp, networkConfigs...)
 	printRunDiskUsageWarning(versionResp)
+	if err := checkRunNetworkModes(versionResp, deviceFlag, networkConfigs...); err != nil {
+		return err
+	}
 	if err := checkAgentEntitlements(versionResp, networkConfigs...); err != nil {
 		return err
 	}

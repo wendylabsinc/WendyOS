@@ -114,35 +114,26 @@ still accepted.
 
 ## Network
 
-The network entitlement selects the container's network access. Host and bridge
-modes can use the device's Internet connection. Mesh mode grants Wendy Net
-service access without an Internet default route.
-
-A "network" type entitlement can have the following values:
-
-- **mode**: `host` shares the device's network for LAN access; `bridge` provides
-  outbound DNS/downloads through NAT without LAN port publishing; `mesh` provides
-  isolated Wendy Net service access; `host-admin` adds host network administration;
-  `none` provides
-  only loopback. Declare a mode explicitly. Omitting the entire entitlement gives
-  an ordinary container only loopback, and `wendy run` warns before building.
-  In a shared-network group, secondaries inherit the primary service's namespace.
-
-> Note: NetworkMode `none` does not support remote debugging.
+Use `virtual` to give the app an isolated network. Add `"internet": true` for
+outbound internet connections and upstream DNS. Both are off by default.
+With the current agent, the app can also resolve Wendy names and connect to
+published ports on Wendy Net peers.
 
 ```json
-{
-    "type": "network",
-    "mode": "host"
-}
+{ "type": "network", "mode": "virtual" }
 ```
 
-### Wendy Net service access
+Declare incoming TCP or UDP ports in `ports`. Use `host` for a direct LAN listener,
+`host-admin` to administer host networking, or `none` for loopback only. Omitting
+the entitlement gives an ordinary container only loopback. Omitting `mode` from
+a network entitlement selects host networking.
 
-Use `network` mode `mesh` with `serviceCIDR: "10.99.0.0/16"` and isolated
-networking. Declare incoming TCP or UDP ports explicitly. This enables service
-access, not general outbound Internet access. Follow the
-[service sharing guide](/docs/guides/wendy-net-services) for complete manifests.
+Legacy `bridge` maps to `virtual` with `"internet": true`, and legacy `mesh` to
+`virtual` with `"internet": false`. See the
+[network reference](/docs/reference/app-configuration#network) and
+[service sharing guide](/docs/guides/wendy-net-services).
+
+> Note: NetworkMode `none` does not support remote debugging.
 
 ### Private Avahi
 

@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,6 +42,7 @@ import (
 	digest "github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -237,6 +239,7 @@ type Client struct {
 	// c.mu would deadlock there, while stopOne runs without c.mu held.
 	meshMu      sync.Mutex
 	meshDNSHeld map[string]bool
+	internetDNS map[string]func()
 
 	// meshIngress is shared with the local mesh session server. Only ports
 	// successfully forwarded for running isolated mesh containers are claimed.
@@ -517,6 +520,13 @@ func (c *Client) Close() error {
 			close(c.meshIngressStop)
 		}
 	})
+	c.meshMu.Lock()
+	listeners := c.internetDNS
+	c.internetDNS = nil
+	c.meshMu.Unlock()
+	for _, stop := range listeners {
+		stop()
+	}
 	c.discardAllPreparedSnapshots()
 	// Do not tear down retained network sandboxes here. Closing an agent client
 	// does not stop its containerd tasks; their nsfs bind mounts and CNI state
@@ -556,14 +566,14 @@ func (c *Client) getPrimaryPID(appID string) (uint32, bool) {
 	return pid, ok
 }
 
-// primaryTaskAlive reports whether pid belongs to a currently running task of
+// runningPrimary returns the container whose running task has pid in
 // one of appID's containers. Used to detect stale primaryPIDs entries left
 // behind when a primary exits or is redeployed without a group stop. ctx must
 // already carry the containerd namespace; caller must hold c.mu.
-func (c *Client) primaryTaskAlive(ctx context.Context, appID string, pid uint32) bool {
+func (c *Client) runningPrimary(ctx context.Context, appID string, pid uint32) containerd.Container {
 	ctrs, err := c.containersForApp(ctx, appID)
 	if err != nil {
-		return false
+		return nil
 	}
 	for _, ctr := range ctrs {
 		task, terr := ctr.Task(ctx, nil)
@@ -574,10 +584,73 @@ func (c *Client) primaryTaskAlive(ctx context.Context, appID string, pid uint32)
 			continue
 		}
 		if task.Pid() == pid {
-			return true
+			return ctr
 		}
 	}
-	return false
+	return nil
+}
+
+// sharedPrimary finds the live namespace owner, including after an agent
+// restart when the PID cache is empty. The owner creates its UTS namespace;
+// secondaries always join it. Exclude the service that is being replaced.
+func (c *Client) sharedPrimary(ctx context.Context, appID, exclude string) (containerd.Container, uint32, error) {
+	ctrs, err := c.containersForApp(ctx, appID)
+	if err != nil {
+		return nil, 0, err
+	}
+	var primary containerd.Container
+	var pid uint32
+	for _, ctr := range ctrs {
+		if ctr.ID() == exclude {
+			continue
+		}
+		labels, err := ctr.Labels(ctx)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !appconfig.IsSharedNamespaceIsolation(labels[labelKeyIsolation]) || labels[labelSharedVirtualNetwork] == "true" {
+			continue
+		}
+		task, err := ctr.Task(ctx, nil)
+		if errdefs.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		st, err := task.Status(ctx)
+		if errdefs.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		if st.Status != containerd.Running {
+			continue
+		}
+		spec, err := ctr.Spec(ctx)
+		if err != nil {
+			return nil, 0, err
+		}
+		if spec == nil || spec.Linux == nil {
+			return nil, 0, fmt.Errorf("missing Linux namespace configuration for %q", ctr.ID())
+		}
+		secondary := false
+		for _, ns := range spec.Linux.Namespaces {
+			if ns.Type == "uts" && ns.Path != "" {
+				secondary = true
+				break
+			}
+		}
+		if secondary {
+			continue
+		}
+		if primary != nil {
+			return nil, 0, fmt.Errorf("app %q has multiple running namespace owners; restart the app group", appID)
+		}
+		primary, pid = ctr, task.Pid()
+	}
+	return primary, pid, nil
 }
 
 // clearPrimaryPID removes the primary PID entry when the app group stops.
@@ -777,7 +850,7 @@ func (c *Client) WarnPubliclyExposedPorts(ctx context.Context) {
 		if _, warned := c.warnedExposures[key]; warned {
 			continue
 		}
-		c.logger.Warn("app is listening on a publicly reachable address; the port is exposed on the device's network (network mode: host). For private cross-device access, use a \"mesh\" network entitlement.",
+		c.logger.Warn("app is listening on a publicly reachable address; the port is exposed on the device's network (network mode: host). For private cross-device access, use a \"virtual\" network entitlement.",
 			zap.String(logfields.AppID, e.appID),
 			zap.String("protocol", e.protocol),
 			zap.Uint32("port", e.port),
@@ -1252,6 +1325,9 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	// Validate before assigning to the named variables so that no unvalidated
 	// RPC-controlled value ever reaches downstream helpers, even if future
 	// refactors reorder code below this block (SOC2-CC6, ISO27001-A.8, NIST-SI-10).
+	if err := appconfig.ValidateVirtualNetwork(appCfg.Entitlements); err != nil {
+		return err
+	}
 	rawAppID := appCfg.AppID
 	if rawAppID == "" {
 		rawAppID = req.GetAppName()
@@ -1652,7 +1728,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	// container creation; it only informs.
 	if hasImplicitHostNetworkMode(entCfg.Entitlements) {
 		c.logger.Warn(
-			`network entitlement without an explicit "mode" currently uses host networking (ports are publicly reachable). This default will change to isolated "bridge" networking in a future release. Set "mode": "host" to keep host networking, or "mode": "bridge" for isolated networking with outbound internet.`,
+			`network entitlement without an explicit "mode" currently uses host networking (ports are publicly reachable). This default will change to isolated networking in a future release. Set "mode": "host" to keep host networking, or use "mode": "virtual" with "internet": true for isolated networking with outbound internet.`,
 			zap.String(logfields.AppID, appID))
 	}
 
@@ -1741,26 +1817,14 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		localoci.InjectHostsMount(spec, hostsPath)
 	}
 
-	// Inject a read-only /etc/resolv.conf bind-mount for containers that need
-	// gateway DNS: meshed multi-service isolated apps (device-N.cloud.wendy.dev
-	// hostnames resolve via the mesh DNS listener on this app's bridge
-	// gateway) and, per specs/2026-07-05-network-bridge-default-design.md,
-	// single-service "bridge"-mode apps too — their isolated namespace has no
-	// other way to reach a working upstream resolver (a host resolv.conf bind
-	// mount is not reachable from inside an isolated netns when it points at a
-	// loopback-scoped stub like systemd-resolved's). appCfg.Entitlements is the
-	// same per-service entitlement slice ApplyEntitlements above already
-	// consumed (entCfg is a shallow copy of appCfg), so this sees exactly the
-	// entitlements this specific service was granted. needsGatewayDNS requires
-	// isolation=="isolated" for the mesh case because meshGateway depends on
-	// the per-app CNI bridge subnet, which only exists once CNI ADD has run
-	// (see needsCNIBridgeWiring in StartContainer); a resolv.conf writer
-	// failure only degrades DNS (VIP literals still work via the REDIRECT rule
-	// applied at start, for meshed apps), so it is logged, not fatal.
+	// Give each private network the resolver at its own bridge gateway.
 	if needsGatewayDNS(appCfg.Isolation, appCfg.Entitlements) {
 		if resolvPath, err := writeMeshResolvConf(appID); err == nil {
 			localoci.InjectResolvMount(spec, resolvPath)
 		} else {
+			if _, virtual := appconfig.VirtualNetwork(appCfg.Entitlements); virtual {
+				return fmt.Errorf("creating virtual network resolv.conf for %q: %w", appID, err)
+			}
 			c.logger.Warn("bridge/wendy net: resolv.conf setup failed; container keeps image resolv.conf",
 				zap.String("app_id", appID), zap.Error(err))
 		}
@@ -1800,6 +1864,26 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	if err := c.checkHostPorts(ctx, appID, entCfg.Entitlements); err != nil {
 		return err
 	}
+	var primary containerd.Container
+	var primaryPID uint32
+	if appconfig.IsSharedNamespaceIsolation(appCfg.Isolation) {
+		primary, primaryPID, err = c.sharedPrimary(ctx, appID, containerName)
+		if err != nil {
+			return fmt.Errorf("finding shared network owner: %w", err)
+		}
+		if primary != nil {
+			primaryLabels, err := primary.Labels(ctx)
+			if err != nil {
+				return fmt.Errorf("reading shared network policy: %w", err)
+			}
+			if !appconfig.CompatibleVirtualNetworks(parseEntitlementsFromAnnotations(primaryLabels), appCfg.Entitlements) {
+				return fmt.Errorf("service %q and primary %q share a network namespace and require the same virtual network policy", serviceName, primary.ID())
+			}
+			if _, virtual := appconfig.VirtualNetwork(appCfg.Entitlements); virtual {
+				labels[labelSharedVirtualNetwork] = "true"
+			}
+		}
+	}
 	if validateOnly {
 		return nil
 	}
@@ -1834,7 +1918,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		oldSharedCamera := false
 		if oldLabels, labelErr := existing.Labels(ctx); labelErr == nil {
 			oldSharedCamera = sharesCamera(oldLabels)
-			oldEntitlements := parseEntitlementsFromAnnotations(oldLabels)
+			oldEntitlements := networkWiringEntitlements(oldLabels)
 			oldHadSystemAPI = entitlementsContain(oldEntitlements, appconfig.EntitlementNotifications)
 			oldHadData = entitlementsContain(oldEntitlements, appconfig.EntitlementEpisodeWrite)
 			oldHadNAN = hasNANEntitlement(oldEntitlements)
@@ -2071,35 +2155,21 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		DataSocketDir:      dataSocketDir,
 	})
 
-	if appconfig.IsSharedNamespaceIsolation(appCfg.Isolation) {
-		primaryPID, hasPrimary := c.getPrimaryPID(appID)
-		// The recorded primary is only trustworthy while its task is alive: a
-		// primary that exited on its own or was replaced by a redeploy never
-		// passes through the StopContainer path that clears the entry.
-		// Joining a stale (possibly recycled) PID would fail — or worse, join
-		// the wrong namespace — so verify it against a running container task
-		// and promote this service to primary when stale (SOC2-CC6,
-		// NIST-SC-7, ISO27001-A.8).
-		if hasPrimary && !c.primaryTaskAlive(ctx, appID, primaryPID) {
-			c.logger.Info("Recorded primary for app group is stale; this service becomes the new primary",
-				zap.String(logfields.AppID, appID), zap.Uint32("stale_pid", primaryPID))
-			c.clearPrimaryPID(appID)
-			hasPrimary = false
+	if primary != nil {
+		if c.runningPrimary(ctx, appID, primaryPID) == nil {
+			return fmt.Errorf("primary of app %q exited during deployment; restart the app group", appID)
 		}
-		if hasPrimary {
-			// Secondary service: join the primary's namespaces.
-			// nsAnchors holds open fds for each namespace so the paths embedded
-			// in the spec (/proc/self/fd/{n}) remain valid until runc opens them.
-			nsAnchors, err := localoci.JoinGroupNamespaces(spec, primaryPID, appCfg.Isolation)
-			if err != nil {
-				return fmt.Errorf("joining group namespaces: %w", err)
+		// Hold the namespaces through create. Virtual services verify the
+		// joined network again before starting their entrypoint.
+		nsAnchors, err := localoci.JoinGroupNamespaces(spec, primaryPID, appCfg.Isolation)
+		if err != nil {
+			return fmt.Errorf("joining group namespaces: %w", err)
+		}
+		defer func() {
+			for _, f := range nsAnchors {
+				f.Close()
 			}
-			defer func() {
-				for _, f := range nsAnchors {
-					f.Close()
-				}
-			}()
-		}
+		}()
 	}
 
 	// A retained namespace is injected only after the complete new runtime
@@ -2619,6 +2689,19 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	// Bluetooth mount, and serial device mounts, so a Spec load failure just
 	// skips the recovery hooks (NewTask will report an invalid stored spec).
 	storedSpec, storedSpecErr := container.Spec(ctx)
+	if containerLabels[labelSharedVirtualNetwork] == "true" {
+		// An explicit group stop/start also gives the owner a new PID.
+		primary, pid, err := c.sharedPrimary(ctx, appID, appName)
+		if err != nil {
+			return nil, err
+		}
+		if primary == nil {
+			return nil, fmt.Errorf("service %q requires its virtual network owner to be running; start the app group", serviceName)
+		}
+		if err := refreshGroupJoin(ctx, container, storedSpec, pid, isolation); err != nil {
+			return nil, fmt.Errorf("refreshing shared namespaces for %q: %w", appName, err)
+		}
+	}
 	if storedSpecErr == nil {
 		// Managed virtual robot VMs may use legacy netfilter kernels. Prepare their
 		// fixed firewall modules on the host before the confined bootstrap;
@@ -2695,7 +2778,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	// both its health/identity checks pass and the stored OCI spec explicitly
 	// joins its bind mount. The second condition prevents skipping CNI for a
 	// legacy/private spec that would start in an unrelated fresh namespace.
-	entitlements := parseEntitlementsFromAnnotations(containerLabels)
+	entitlements := networkWiringEntitlements(containerLabels)
 	nanTaskAppID := ""
 	if hasNANEntitlement(entitlements) {
 		nanTaskAppID = appID
@@ -2744,7 +2827,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		// memory claims a sandbox exists for this name.
 		c.destroyNetworkSandbox(ctx, appName)
 		c.purgePersistedNetworkSandbox(ctx, container, containerLabels, storedSpec)
-		if containerLabels[labelKeyNetworkSandboxIP] != "" || runtimeSpecHasNetworkNamespacePath(storedSpec) {
+		if containerLabels[labelSharedVirtualNetwork] != "true" && (containerLabels[labelKeyNetworkSandboxIP] != "" || runtimeSpecHasNetworkNamespacePath(storedSpec)) {
 			if err := c.persistNetworkNamespace(ctx, container, "", "", ""); err != nil {
 				return nil, fmt.Errorf("clearing ineligible reusable network namespace for %q: %w", appName, err)
 			}
@@ -2926,7 +3009,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 			c.destroyNetworkSandbox(ctx, appName)
 			return nil, failPreparedTask(fmt.Errorf("reusable network sandbox validation failed for app %q before task start", appID))
 		}
-		if isolation == "isolated" {
+		if needsPeerNetwork(isolation, entitlements) {
 			if ent, ok := findMeshEntitlement(entitlements); ok {
 				if err := c.applyMeshIngressPorts(appName, appID, reusedNetworkSandbox.path, reusedNetworkSandbox.ip, ent.Ports); err != nil {
 					return nil, failPreparedTask(fmt.Errorf("wendy net ingress setup failed for reused sandbox %q: %w", appName, err))
@@ -3075,28 +3158,21 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 				c.mu.Unlock()
 			}
 
-			// Gateway DNS listener for single-service bridge-mode apps only
-			// (see needsGatewayDNS, findBridgeEntitlement). Meshed multi-service
-			// isolated apps are intentionally excluded here: applyMeshEgress
-			// below acquires their DNS listener itself, as its last fallible
-			// step, only after route/rule/redirect setup has already
-			// succeeded (see applyMeshEgress). Acquiring it here too, before
-			// applyMeshEgress runs, would hold a DNS-listener ref across a
-			// window where a later applyMeshEgress failure returns without
-			// ever releasing it (the failure path below only deletes the
-			// task) — a refcount leak. ensureMeshDNS is idempotent per
-			// container so this is not about avoiding a double-acquire; it is
-			// about keeping the mesh acquire ordered strictly after mesh
-			// egress's fallible steps, as applyMeshEgress's own comment
-			// requires.
-			//
-			// DNS is a startup prerequisite, just like the assigned address.
-			if _, ok := findBridgeEntitlement(entitlements); ok {
-				if gw, gwErr := meshGateway(appID); gwErr == nil {
-					bridgeDNSHealthy = c.ensureMeshDNS(appName, gw)
-				} else {
-					return nil, failPreparedTask(fmt.Errorf("bridge gateway for app %q: %w", appID, gwErr))
+			if needsInternetDefaultRoute(entitlements) {
+				gw, err := meshGateway(appID)
+				if err != nil {
+					return nil, failPreparedTask(err)
 				}
+				if err := c.refreshInternetDNS(appName, netnsPath, gw); err != nil {
+					return nil, failPreparedTask(err)
+				}
+			}
+			if _, bridge := findBridgeEntitlement(entitlements); bridge {
+				gw, err := meshGateway(appID)
+				if err != nil {
+					return nil, failPreparedTask(err)
+				}
+				bridgeDNSHealthy = c.ensureMeshDNS(appName, gw)
 				if !bridgeDNSHealthy {
 					return nil, failPreparedTask(fmt.Errorf("bridge DNS setup failed for app %q", appID))
 				}
@@ -3106,19 +3182,19 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 			// entitlement must never start believing it has mesh egress it
 			// does not actually have. applyMeshEgress is a complete no-op for
 			// apps without that entitlement (including bridge-mode apps).
-			if isolation == "isolated" {
+			if needsPeerNetwork(isolation, entitlements) {
 				if meshErr := c.applyMeshEgress(entitlements, appName, appID, netnsPath,
 					fmt.Sprintf("/proc/%d/ns/net", task.Pid()), ip); meshErr != nil {
 					c.logger.Error("wendy net egress setup failed; failing container start",
 						zap.String("app_id", appID), zap.Error(meshErr))
 					return nil, failPreparedTask(fmt.Errorf("wendy net egress setup failed for app %q: %w", appID, meshErr))
 				}
-				if _, meshApp := findMeshEntitlement(entitlements); meshApp {
-					// Agent restarts leave the task and CNI namespace alive. Persist
-					// the ADD result so CHECK can prove it before ingress recovery.
-					if err := writeNetworkSandboxResult(appName, cniResult); err != nil {
-						return nil, failPreparedTask(fmt.Errorf("persisting wendy net CNI proof for %q: %w", appName, err))
-					}
+			}
+			// A live task keeps its namespace through an agent restart. Recovery
+			// needs the ADD result to verify ingress and DNS before restoring them.
+			if needsGatewayDNS(isolation, entitlements) && !retainsBridge {
+				if err := writeNetworkSandboxResult(appName, cniResult); err != nil {
+					return nil, failPreparedTask(fmt.Errorf("persisting CNI result for %q: %w", appName, err))
 				}
 			}
 
@@ -3195,6 +3271,29 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	if err := ctx.Err(); err != nil {
 		return nil, failPreparedTask(fmt.Errorf("container %q start canceled before execution: %w", appName, err))
 	}
+	if _, virtual := appconfig.VirtualNetwork(parseEntitlementsFromAnnotations(containerLabels)); virtual && appconfig.IsSharedNamespaceIsolation(isolation) {
+		primary, pid, err := c.sharedPrimary(ctx, appID, appName)
+		if err != nil {
+			return nil, failPreparedTask(err)
+		}
+		if containerLabels[labelSharedVirtualNetwork] == "true" {
+			path := fmt.Sprintf("/proc/%d/ns/net", pid)
+			if primary == nil || !runtimeSpecJoinsNetworkSandbox(storedSpec, path) || !taskUsesNetworkSandbox(path, task.Pid()) {
+				return nil, failPreparedTask(fmt.Errorf("service %q could not join the running primary's virtual network; restart the app group", serviceName))
+			}
+			primaryLabels, err := primary.Labels(ctx)
+			if err != nil {
+				return nil, failPreparedTask(err)
+			}
+			if !appconfig.CompatibleVirtualNetworks(parseEntitlementsFromAnnotations(primaryLabels), parseEntitlementsFromAnnotations(containerLabels)) {
+				return nil, failPreparedTask(fmt.Errorf("shared virtual network policy changed for %q; redeploy the app group", serviceName))
+			}
+			c.setPrimaryPID(appID, pid)
+		} else if primary != nil {
+			return nil, failPreparedTask(fmt.Errorf("service %q was created before primary %q started; redeploy it to join the shared virtual network", serviceName, primary.ID()))
+		}
+	}
+
 	phaseStarted = time.Now()
 	if err := task.Start(ctx); err != nil {
 		return nil, failPreparedTask(fmt.Errorf("starting task for %q: %w", appName, err))
@@ -3203,7 +3302,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	taskStarted = true
 	if appconfig.IsSharedNamespaceIsolation(isolation) {
 		primaryPID, hasPrimary := c.getPrimaryPID(appID)
-		if !hasPrimary || !c.primaryTaskAlive(ctx, appID, primaryPID) {
+		if !hasPrimary || c.runningPrimary(ctx, appID, primaryPID) == nil {
 			c.setPrimaryPID(appID, task.Pid())
 		}
 	}
@@ -4226,15 +4325,26 @@ func (c *Client) GroupRestartAppID(ctx context.Context, appName string) (string,
 	if err != nil || svcName == "" {
 		return "", false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !appconfig.IsSharedNamespaceIsolation(c.getIsolation(appID)) {
+	if _, virtual := appconfig.VirtualNetwork(parseEntitlementsFromAnnotations(labels)); !virtual {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if appconfig.IsSharedNamespaceIsolation(c.getIsolation(appID)) && len(c.appServices[appID]) > 1 {
+			return appID, true
+		}
 		return "", false
 	}
-	if len(c.appServices[appID]) <= 1 {
+	if !appconfig.IsSharedNamespaceIsolation(labels[labelKeyIsolation]) {
 		return "", false
 	}
-	return appID, true
+	members, err := c.containersForApp(ctx, appID)
+	if err != nil {
+		// Retry at group granularity if the membership lookup failed.
+		return appID, true
+	}
+	if len(members) > 1 {
+		return appID, true
+	}
+	return "", false
 }
 
 // RestartGroup restarts every service of a shared-namespace app group as a unit.
@@ -4254,20 +4364,21 @@ func (c *Client) GroupRestartAppID(ctx context.Context, appName string) (string,
 func (c *Client) RestartGroup(ctx context.Context, appID string) (map[string]<-chan services.ContainerOutput, error) {
 	ctx = c.withNamespace(ctx)
 
-	c.mu.Lock()
-	isolation := c.getIsolation(appID)
-	servicesMap := c.appServices[appID]
-	c.mu.Unlock()
-
-	if !appconfig.IsSharedNamespaceIsolation(isolation) {
-		return nil, fmt.Errorf("RestartGroup: app %q is not a shared-namespace group (isolation %q)", appID, isolation)
-	}
-	if len(servicesMap) <= 1 {
-		return nil, fmt.Errorf("RestartGroup: app %q has %d service(s); not a group", appID, len(servicesMap))
-	}
-	order, err := appconfig.ServiceTopoOrder(servicesMap)
+	members, err := c.containersForApp(ctx, appID)
 	if err != nil {
-		return nil, fmt.Errorf("RestartGroup: resolving service order for %q: %w", appID, err)
+		return nil, err
+	}
+	labels := make([]map[string]string, 0, len(members))
+	for _, ctr := range members {
+		member, err := ctr.Labels(ctx)
+		if err != nil {
+			return nil, err
+		}
+		labels = append(labels, member)
+	}
+	order, isolation, err := groupRestartOrder(appID, labels)
+	if err != nil {
+		return nil, err
 	}
 	if err := c.ensureGroupRestartAllowed(ctx, appID, order...); err != nil {
 		return nil, err
@@ -4335,6 +4446,47 @@ func (c *Client) RestartGroup(ctx context.Context, appID string) (map[string]<-c
 	return results, nil
 }
 
+// Reconstruct the current topology after a group stop or an agent restart.
+// Incrementally deployed services may not be in the original manifest.
+func groupRestartOrder(appID string, labels []map[string]string) ([]string, string, error) {
+	isolations, services := rebuildCachesFromLabels(labels)
+	isolation := isolations[appID]
+	if !appconfig.IsSharedNamespaceIsolation(isolation) || len(services[appID]) < 2 {
+		return nil, "", fmt.Errorf("app %q is not a shared namespace group", appID)
+	}
+	order, err := appconfig.ServiceTopoOrder(services[appID])
+	if err != nil {
+		return nil, "", fmt.Errorf("resolving service order for %q: %w", appID, err)
+	}
+	var owner string
+	var hasSecondary bool
+	for _, member := range labels {
+		if member[labelKeyAppID] != appID || member[labelKeyIsolation] != isolation || member[labelKeyServiceName] == "" {
+			return nil, "", fmt.Errorf("inconsistent namespace group labels for %q", appID)
+		}
+		if member[labelSharedVirtualNetwork] == "true" {
+			hasSecondary = true
+			continue
+		}
+		if _, virtual := appconfig.VirtualNetwork(parseEntitlementsFromAnnotations(member)); virtual {
+			if owner != "" {
+				return nil, "", fmt.Errorf("app %q has multiple virtual namespace owners; redeploy the app group", appID)
+			}
+			owner = member[labelKeyServiceName]
+		}
+	}
+	if owner == "" && hasSecondary {
+		return nil, "", fmt.Errorf("app %q has no virtual namespace owner; redeploy the app group", appID)
+	}
+	// A late join may sort ahead of the service that created its namespace.
+	if owner != "" {
+		i := slices.Index(order, owner)
+		copy(order[1:i+1], order[:i])
+		order[0] = owner
+	}
+	return order, isolation, nil
+}
+
 // ensureGroupRestartAllowed prevents a stale monitor action from reviving an
 // app after a user stop. Before teardown callers pass every member so an
 // already-stopped group is left untouched. Before a start they pass only that
@@ -4365,95 +4517,55 @@ func (c *Client) ensureGroupRestartAllowed(ctx context.Context, appID string, se
 	return nil
 }
 
-// refreshSecondaryNamespaces rewrites a secondary container's stored OCI spec so
-// its namespace join targets primaryPID, then delete+recreates the container
-// with the refreshed spec (the spec is immutable on a live container; recreating
-// is the same mechanism used by recreateContainer). The container's image and
-// labels are preserved.
+// refreshSecondaryNamespaces updates the stopped container's spec in place.
+// Its writable snapshot and extensions belong to the app across restarts.
 func (c *Client) refreshSecondaryNamespaces(ctx context.Context, name string, primaryPID uint32, isolation string) error {
 	ctr, err := c.client.LoadContainer(ctx, name)
 	if err != nil {
-		return fmt.Errorf("loading container %q: %w", name, err)
+		return err
 	}
-	info, err := ctr.Info(ctx)
+	spec, err := ctr.Spec(ctx)
 	if err != nil {
-		return fmt.Errorf("getting container info: %w", err)
+		return err
 	}
-	image, err := ctr.Image(ctx)
-	if err != nil {
-		return fmt.Errorf("getting container image: %w", err)
-	}
-	if info.Spec == nil {
-		return fmt.Errorf("container %q has no stored spec", name)
-	}
+	return refreshGroupJoin(ctx, ctr, spec, primaryPID, isolation)
+}
 
-	// Decode the stored spec into our spec type. The agent always stores a
-	// localoci.Spec-shaped JSON (via WithSpecFromBytes), so this round-trips.
-	var spec localoci.Spec
-	if err := json.Unmarshal(info.Spec.GetValue(), &spec); err != nil {
-		return fmt.Errorf("decoding stored spec for %q: %w", name, err)
+func refreshGroupJoin(ctx context.Context, ctr containerd.Container, spec *specs.Spec, primaryPID uint32, isolation string) error {
+	if spec == nil || spec.Linux == nil {
+		return fmt.Errorf("missing Linux namespace configuration for %q", ctr.ID())
 	}
-
-	// Re-resolve the namespace join against the new primary PID. JoinGroupNamespaces
-	// overwrites the Path on the existing ipc/network/uts entries.
-	anchors, err := localoci.JoinGroupNamespaces(&spec, primaryPID, isolation)
+	joins := &localoci.Spec{Linux: &localoci.Linux{}}
+	anchors, err := localoci.JoinGroupNamespaces(joins, primaryPID, isolation)
 	if err != nil {
-		return fmt.Errorf("re-resolving group namespaces: %w", err)
+		return err
 	}
 	defer func() {
 		for _, f := range anchors {
 			f.Close()
 		}
 	}()
-
-	newSpecJSON, err := json.Marshal(&spec)
-	if err != nil {
-		return fmt.Errorf("marshaling refreshed spec: %w", err)
+	if !updateGroupNamespacePaths(spec.Linux, joins.Linux.Namespaces) {
+		return nil
 	}
+	return ctr.Update(ctx, withUpdatedContainerSpec(spec))
+}
 
-	// Derive identity from labels (authoritative; set at creation by wendyLabels),
-	// falling back to the name only when the label is absent (SOC2-CC8).
-	labelAppID := info.Labels[labelKeyAppID]
-	labelSvcName := info.Labels[labelKeyServiceName]
-	if labelAppID == "" {
-		var parseErr error
-		labelAppID, labelSvcName, parseErr = ParseContainerName(name)
-		if parseErr != nil {
-			return fmt.Errorf("refusing to recreate container with malformed name: %w", parseErr)
+// Preserve the other namespaces and all unrelated OCI configuration.
+func updateGroupNamespacePaths(linux *specs.Linux, joins []localoci.LinuxNamespace) bool {
+	changed := false
+	for _, join := range joins {
+		kind := specs.LinuxNamespaceType(join.Type)
+		i := slices.IndexFunc(linux.Namespaces, func(n specs.LinuxNamespace) bool { return n.Type == kind })
+		if i < 0 {
+			linux.Namespaces = append(linux.Namespaces, specs.LinuxNamespace{Type: kind, Path: join.Path})
+			changed = true
+		} else if linux.Namespaces[i].Path != join.Path {
+			linux.Namespaces[i].Path = join.Path
+			changed = true
 		}
 	}
-	if err := appconfig.ValidateAppID(labelAppID); err != nil {
-		return fmt.Errorf("refusing to recreate container with invalid appID in labels: %w", err)
-	}
-	if labelSvcName != "" {
-		if err := appconfig.ValidateServiceName(labelSvcName); err != nil {
-			return fmt.Errorf("refusing to recreate container with invalid serviceName in labels: %w", err)
-		}
-	}
-
-	if err := ctr.Delete(ctx, containerd.WithSnapshotCleanup); err != nil {
-		return fmt.Errorf("deleting container: %w", err)
-	}
-	snapshotKey := SnapshotKey(labelAppID, labelSvcName)
-	_, err = c.client.NewContainer(ctx, ContainerName(labelAppID, labelSvcName),
-		containerd.WithImage(image),
-		containerd.WithSnapshotter(c.snapshotter),
-		containerd.WithNewSnapshot(snapshotKey, image),
-		containerd.WithContainerLabels(info.Labels),
-		copyContainerExtensions(info.Extensions),
-		containerd.WithNewSpec(
-			oci.WithSpecFromBytes(newSpecJSON),
-		),
-	)
-	if err != nil {
-		// As in recreateContainer: only a container gone for good loses its
-		// camera shares.
-		if sharesCamera(info.Labels) {
-			c.removeCameraShares(name)
-		}
-		return fmt.Errorf("recreating container with refreshed namespaces: %w", err)
-	}
-	return nil
+	return changed
 }
 
 // applyRestartPolicyLabel updates the restart policy label on an existing container.
@@ -4522,7 +4634,7 @@ func (c *Client) streamOutput(
 		if outputOwner != nil {
 			c.cleanupAppSecretMount(outputOwner.secretMount)
 		}
-		c.releaseMeshIngressRun(appName, meshIngressRun)
+		c.releaseExitedTaskNetwork(appName, meshIngressRun)
 		if nanAppID != "" {
 			go c.releaseNANAfterTaskExit(context.WithoutCancel(ctx), appName, nanAppID, meshIngressRun)
 		}
@@ -4699,15 +4811,24 @@ func (c *Client) containersForApp(ctx context.Context, appID string) ([]containe
 	// defence-in-depth against any future filter grammar edge case.
 	// Use a fresh slice — reusing all[:0] would alias the backing array and
 	// risk reading overwritten elements during the range loop (SOC2-CC6).
-	var ctrs []containerd.Container
+	var ctrs, secondaries []containerd.Container
 	for _, ctr := range all {
 		labels, lerr := ctr.Labels(ctx)
+		if lerr != nil && !errdefs.IsNotFound(lerr) {
+			return nil, fmt.Errorf("reading app ownership of %q: %w", ctr.ID(), lerr)
+		}
 		if lerr != nil || labels[labelKeyAppID] != appID {
 			continue
 		}
-		ctrs = append(ctrs, ctr)
+		// An operator starting a stopped group must start its virtual owner
+		// before any service whose OCI spec joins that owner's namespaces.
+		if labels[labelSharedVirtualNetwork] == "true" {
+			secondaries = append(secondaries, ctr)
+		} else {
+			ctrs = append(ctrs, ctr)
+		}
 	}
-	return ctrs, nil
+	return append(ctrs, secondaries...), nil
 }
 
 // ContainerIDsForApp returns the containerd container IDs for all services
@@ -4793,7 +4914,7 @@ func (c *Client) stopOne(ctx context.Context, containerID string) error {
 			if sharesCamera(labels) {
 				c.releaseCameraShares(containerID)
 			}
-			if _, meshApp := findMeshEntitlement(parseEntitlementsFromAnnotations(labels)); meshApp && !releasedSandbox {
+			if _, meshApp := findMeshEntitlement(networkWiringEntitlements(labels)); meshApp && !releasedSandbox {
 				if err := c.CNIDel(ctx, owner, containerID, networkSandboxPath(containerID)); err != nil {
 					return errors.Join(clearSandboxErr, err)
 				}
@@ -4815,7 +4936,7 @@ func (c *Client) stopOne(ctx context.Context, containerID string) error {
 		isolation := c.getIsolation(appID)
 		c.mu.Unlock()
 		if labels, lerr := container.Labels(ctx); lerr == nil {
-			entitlements = parseEntitlementsFromAnnotations(labels)
+			entitlements = networkWiringEntitlements(labels)
 			// Prefer this container's own persisted label
 			// (labelKeyIsolation, written at create) over the in-memory
 			// c.appIsolation cache. The cache is only best-effort rebuilt
@@ -5160,7 +5281,7 @@ func (c *Client) deleteOne(ctx context.Context, ctr containerd.Container, wantIm
 	needsBridge := false
 	if parseErr == nil {
 		if labels, lerr := ctr.Labels(ctx); lerr == nil {
-			entitlements = parseEntitlementsFromAnnotations(labels)
+			entitlements = networkWiringEntitlements(labels)
 			if iso, ok := labels[labelKeyIsolation]; ok {
 				isolation = iso
 			}
@@ -5498,21 +5619,19 @@ func (c *Client) rehydrateRunningMeshIngressAttempt(ctx context.Context, ctr con
 			c.retryRunningMeshIngress(ctr, retries-1)
 		}()
 	}
-	entitlements := parseEntitlementsFromAnnotations(labels)
+	entitlements := networkWiringEntitlements(labels)
 	if !needsGatewayDNS(labels[labelKeyIsolation], entitlements) {
 		return
 	}
 	ent, meshTask := findMeshEntitlement(entitlements)
-	if meshTask {
-		if c.meshIngress == nil {
-			return
-		}
-		c.meshIngressMu.Lock()
-		_, alreadyTracked := c.meshIngressRuns[ctr.ID()]
-		c.meshIngressMu.Unlock()
-		if alreadyTracked {
-			return // a normal start or earlier recovery already owns this task
-		}
+	if meshTask && c.meshIngress == nil {
+		return
+	}
+	c.meshIngressMu.Lock()
+	_, alreadyTracked := c.meshIngressRuns[ctr.ID()]
+	c.meshIngressMu.Unlock()
+	if alreadyTracked {
+		return
 	}
 	appID := labels[labelKeyAppID]
 	if appconfig.ValidateAppID(appID) != nil {
@@ -5534,7 +5653,7 @@ func (c *Client) rehydrateRunningMeshIngressAttempt(ctx context.Context, ctr con
 	}
 	result, err := readNetworkSandboxResult(ctr.ID())
 	if err != nil {
-		c.logger.Warn("wendy net ingress: no CNI proof for inherited task; ports remain denied",
+		c.logger.Warn("no saved CNI result for running app; restart the app to restore its networking",
 			zap.String("container_id", ctr.ID()), zap.Error(err))
 		return
 	}
@@ -5559,7 +5678,7 @@ func (c *Client) rehydrateRunningMeshIngressAttempt(ctx context.Context, ctr con
 			zap.String("container_id", ctr.ID()), zap.Error(err))
 		return
 	}
-	if err := c.CNICheck(ctx, appID, ctr.ID(), path, checkResult, false); err != nil {
+	if err := c.CNICheck(ctx, appID, ctr.ID(), path, checkResult, needsInternetDefaultRoute(entitlements)); err != nil {
 		c.logger.Warn("wendy net ingress: inherited task failed CNI CHECK; ports remain denied",
 			zap.String("container_id", ctr.ID()), zap.Error(err))
 		return
@@ -5576,9 +5695,21 @@ func (c *Client) rehydrateRunningMeshIngressAttempt(ctx context.Context, ctr con
 	if err != nil {
 		return
 	}
-	if !meshTask {
-		c.ensureMeshDNS(ctr.ID(), gateway)
+	if !c.ensureMeshDNS(ctr.ID(), gateway) {
+		scheduleRetry("gateway DNS", fmt.Errorf("resolver unavailable on %s", gateway))
 		return
+	}
+	keepDNS := false
+	defer func() {
+		if !keepDNS {
+			c.releaseMeshDNS(ctr.ID(), appID)
+		}
+	}()
+	if needsInternetDefaultRoute(entitlements) {
+		if err := c.refreshInternetDNS(ctr.ID(), path, gateway); err != nil {
+			scheduleRetry("internet DNS", err)
+			return
+		}
 	}
 	// The wait channel is required before publishing: without an exit watcher
 	// a crash would leave the in-memory authorization alive indefinitely.
@@ -5591,6 +5722,21 @@ func (c *Client) rehydrateRunningMeshIngressAttempt(ctx context.Context, ctr con
 		return
 	}
 	run := c.beginMeshIngressRun(ctr.ID())
+	watchExit := func() {
+		defer cancelWait()
+		select {
+		case <-c.meshIngressStop:
+		case exit, ok := <-exitCh:
+			if ok && exit.Error() == nil {
+				c.releaseExitedTaskNetwork(ctr.ID(), run)
+			}
+		}
+	}
+	if !meshTask {
+		keepDNS = true
+		go watchExit()
+		return
+	}
 	if err := c.applyMeshIngressPorts(ctr.ID(), appID, path, ip, ent.Ports); err != nil {
 		cancelWait()
 		c.releaseMeshIngressRun(ctr.ID(), run)
@@ -5638,14 +5784,8 @@ func (c *Client) rehydrateRunningMeshIngressAttempt(ctx context.Context, ctr con
 		c.releaseMeshIngressRun(ctr.ID(), run)
 		return
 	}
-	// The previous process owned the listener, so surviving routes and port
-	// rules alone do not restore device-name or upstream DNS for this task.
-	c.ensureMeshDNS(ctr.ID(), gateway)
-	go func() {
-		defer cancelWait()
-		<-exitCh
-		c.releaseMeshIngressRun(ctr.ID(), run)
-	}()
+	keepDNS = true
+	go watchExit()
 }
 
 // SetStoppedByUser sets or clears the persisted stopped-by-user label on a

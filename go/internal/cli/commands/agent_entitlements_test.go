@@ -116,4 +116,59 @@ func TestRunRefusesAnEntitlementTheAgentDoesNotKnow(t *testing.T) {
 	if ErrorClass(err) != "project_target_mismatch" || !strings.Contains(err.Error(), `"camera"`) {
 		t.Fatalf("err = %v (class %q), want a refusal naming camera", err, ErrorClass(err))
 	}
+	cfg.Entitlements = []appconfig.Entitlement{{Type: "network", Mode: "virtual"}}
+	err = runWithAgentRecorded(ctx, conn, dir, cfg, opts, newDeployMetrics(opts))
+	if ErrorClass(err) != "project_target_mismatch" || !strings.Contains(err.Error(), "Update the agent on that device") {
+		t.Fatalf("virtual on an older target must fail before a build: %v", err)
+	}
+	if err := checkFleetTarget(ctx, "second", conn, "linux/arm64", cfg); ErrorClass(err) != "project_target_mismatch" || !strings.Contains(strings.Join(NextSteps(err), " "), "--device second device update") {
+		t.Fatalf("missing update advice for additional deployment target: %v", err)
+	}
+
+}
+
+func TestRunNetworkMigrationDiagnostics(t *testing.T) {
+	cfg := func(name, mode string) *appconfig.AppConfig {
+		return &appconfig.AppConfig{AppID: "app", ServiceName: name, Entitlements: []appconfig.Entitlement{{Type: "network", Mode: mode}}}
+	}
+	old := agentKnowing("network")
+	err := checkRunNetworkModes(old, "test-target", cfg("api", "virtual"))
+	if ErrorClass(err) != "project_target_mismatch" || !strings.Contains(err.Error(), "app_api") || !strings.Contains(err.Error(), old.Version) || !strings.Contains(strings.Join(NextSteps(err), " "), "wendy --device test-target device update") {
+		t.Fatalf("old target: %v %v", err, NextSteps(err))
+	}
+	oldWarning := captureStderr(t, func() { err = checkRunNetworkModes(old, "", cfg("api", "mesh"), cfg("client", "bridge")) })
+	if err != nil || oldWarning != "" {
+		t.Fatalf("legacy agent: %v %q", err, oldWarning)
+	}
+	capable := agentKnowing("network")
+	capable.Featureset = []string{appconfig.VirtualNetworkFeature}
+	warnings := captureStderr(t, func() {
+		err = checkRunNetworkModes(capable, "", cfg("new", "virtual"), cfg("api", "mesh"), cfg("client", "bridge"), cfg("other", "bridge"))
+	})
+	if err != nil || strings.Contains(warnings, "app_new") || strings.Count(warnings, "deprecated") != 2 {
+		t.Fatalf("%v %s", err, warnings)
+	}
+	for _, fragment := range []string{`"mesh"`, `"bridge"`, `"mode": "virtual"`, `"internet": true`, `"internet": false`, "app_client", "app_api", "app_other"} {
+		if !strings.Contains(warnings, fragment) {
+			t.Errorf("missing %q in %s", fragment, warnings)
+		}
+	}
+}
+
+func TestComposeVirtualCompanionOwnsPublication(t *testing.T) {
+	companion := &appconfig.AppConfig{AppID: "app", Entitlements: []appconfig.Entitlement{{Type: "network", Mode: "virtual"}}}
+	for _, svc := range []composeService{{NetworkMode: "bridge"}, {Ports: []string{"8080:80"}}} {
+		cfgs, _, err := buildComposeServiceConfigs("app", &composeConfig{Services: map[string]composeService{"api": svc}}, companion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ents := cfgs["api"].Entitlements
+		if len(ents) != 1 || ents[0].Mode != "virtual" || len(ents[0].Ports) != 0 {
+			t.Fatalf("%+v", ents)
+		}
+	}
+	_, _, err := buildComposeServiceConfigs("app", &composeConfig{Services: map[string]composeService{"api": {NetworkMode: "host"}}}, companion)
+	if err == nil {
+		t.Fatal("conflicting host and virtual accepted")
+	}
 }

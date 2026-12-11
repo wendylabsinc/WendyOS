@@ -2,6 +2,8 @@ package commands
 
 import (
 	"fmt"
+	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"slices"
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
@@ -10,7 +12,7 @@ import (
 // missingNetworkWarnings receives the exact create configs in startup order.
 // A shared-namespace secondary uses the primary's network, even when its own
 // configuration declares different networking. Explicit none is intentional.
-func missingNetworkWarnings(configs []*appconfig.AppConfig) []string {
+func missingNetworkWarnings(configs []*appconfig.AppConfig, virtual bool) []string {
 	var warnings []string
 	for i, cfg := range configs {
 		if cfg == nil {
@@ -40,13 +42,17 @@ func missingNetworkWarnings(configs []*appconfig.AppConfig) []string {
 		if effective != cfg {
 			inherited = fmt.Sprintf(" (inherits primary service %q's network namespace)", effective.ServiceName)
 		}
-		warnings = append(warnings, fmt.Sprintf("service %q has no network entitlement and will receive only loopback%s. Declare {\"type\":\"network\",\"mode\":\"host\"} for LAN access, \"bridge\" for outbound DNS/downloads without LAN port publishing, or \"none\" for intentional offline operation.", name, inherited))
+		outbound := `"bridge"`
+		if virtual {
+			outbound = `"virtual" with "internet": true`
+		}
+		warnings = append(warnings, fmt.Sprintf("service %q has no network entitlement and will receive only loopback%s. Declare {\"type\":\"network\",\"mode\":\"host\"} for LAN access, %s for outbound DNS/downloads without LAN port publishing, or \"none\" for intentional offline operation.", name, inherited, outbound))
 	}
 	return warnings
 }
 
-func printMissingNetworkWarnings(configs ...*appconfig.AppConfig) {
-	for _, warning := range missingNetworkWarnings(configs) {
+func printMissingNetworkWarnings(version *agentpb.GetAgentVersionResponse, configs ...*appconfig.AppConfig) {
+	for _, warning := range missingNetworkWarnings(configs, slices.Contains(version.GetFeatureset(), appconfig.VirtualNetworkFeature)) {
 		cliLogln("Warning: %s", warning)
 	}
 }
