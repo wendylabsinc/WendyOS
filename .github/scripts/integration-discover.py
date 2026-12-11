@@ -1,20 +1,16 @@
 #!/usr/bin/env python3
-"""Build the integration matrix from devices accessible to the runner."""
+"""Build the integration matrix from CI devices accessible to the runner."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
-import re
 import subprocess
 import sys
 
+from ci_devices import candidates
 
 REQUIRED = ("raspberry-pi", "jetson", "qualcomm")
 MAX_DEVICES = 20
-HOSTNAME = re.compile(
-    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?"
-)
 
 
 def log(message):
@@ -37,19 +33,6 @@ def cli_json(wendy, *args):
         capture_output=True, text=True, timeout=45, check=True,
     )
     return json.loads(result.stdout)
-
-
-def candidates(discovery):
-    hosts = set()
-    for device in discovery.get("lanDevices") or []:
-        if not device.get("isWendyDevice"):
-            continue
-        host = device.get("hostname", "")
-        if not isinstance(host, str) or len(host) > 253 or not HOSTNAME.fullmatch(host):
-            log(f"SKIPPED invalid hostname: {host!r}")
-            continue
-        hosts.add(host.lower())
-    return sorted(hosts)
 
 
 def probe(wendy, host):
@@ -78,7 +61,7 @@ def select(accessible, require_platforms):
         else:
             selected.append(host)
     if require_platforms and missing:
-        raise ValueError("no accessible device for required platform(s): " + ", ".join(missing))
+        raise ValueError("no accessible ci- device for required platform(s): " + ", ".join(missing))
     for host, _ in accessible:
         if host not in selected and len(selected) < MAX_DEVICES:
             selected.append(host)
@@ -92,7 +75,7 @@ def main():
     parser.add_argument("--require-platforms", action="store_true")
     args = parser.parse_args()
     try:
-        hosts = candidates(cli_json(args.wendy, "discover", "--timeout", "10s"))
+        hosts = sorted(candidates(cli_json(args.wendy, "discover", "--timeout", "10s")))
         with ThreadPoolExecutor(max_workers=4) as pool:
             accessible = list(filter(None, pool.map(lambda host: probe(args.wendy, host), hosts)))
         print(json.dumps(select(accessible, args.require_platforms)))

@@ -24,7 +24,7 @@ on:
         type: boolean
         default: true
       hostname:
-        description: 'Device hostname for deploy phase (empty = first auto-discovered LAN device)'
+        description: 'CI device hostname starting with ci- (empty = first eligible LAN device)'
         required: false
         default: ''
 
@@ -122,6 +122,8 @@ jobs:
     outputs:
       matrix: ${{ steps.explicit.outputs.matrix || steps.scan.outputs.matrix || '[]' }}
     steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
       - name: Resolve explicit device
         id: explicit
         if: inputs.hostname != ''
@@ -129,33 +131,9 @@ jobs:
           INPUT_HOSTNAME: ${{ inputs.hostname }}
         run: |
           set -euo pipefail
-          hostname="$INPUT_HOSTNAME"
-          validate_device_hostname() {
-            local value="$1"
-            if [[ -z "$value" || ${#value} -gt 253 ]]; then
-              return 1
-            fi
-            if [[ "$value" == *:* ]]; then
-              [[ "$value" =~ ^[0-9A-Fa-f:.]+$ ]]
-            else
-              [[ "$value" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$ ]]
-            fi
-          }
-          if ! validate_device_hostname "$hostname"; then
-            echo "ERROR: invalid device hostname: $hostname" >&2
-            exit 1
-          fi
-          # Match the deploy scripts for bare mDNS hostnames while leaving IPs
-          # and fully-qualified hostnames unchanged.
-          if [[ "$hostname" != *.local && "$hostname" != *.* && "$hostname" != *:* ]]; then
-            hostname="${hostname}.local"
-          fi
-          matrix=$(jq -cn --arg h "$hostname" '[$h]')
+          matrix=$(python3 .github/scripts/ci_devices.py --hostname="$INPUT_HOSTNAME")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-          echo "Using explicit deploy device: $hostname"
-
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        if: inputs.hostname == ''
+          echo "Using explicit device: $matrix"
 
       - uses: ./.github/actions/check-runner-disk
         if: inputs.hostname == ''
@@ -196,33 +174,9 @@ jobs:
           if [[ -z "$RESULT" ]]; then
             RESULT='{"lanDevices":[]}'
           fi
-          echo "$RESULT" | jq .
-
-          validate_device_hostname() {
-            local value="$1"
-            if [[ -z "$value" || ${#value} -gt 253 ]]; then
-              return 1
-            fi
-            if [[ "$value" == *:* ]]; then
-              [[ "$value" =~ ^[0-9A-Fa-f:.]+$ ]]
-            else
-              [[ "$value" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$ ]]
-            fi
-          }
-
-          HOSTNAME=$(echo "$RESULT" | jq -r '(.lanDevices // [])[0].hostname // empty')
-          if [[ -z "$HOSTNAME" ]]; then
-            echo "ERROR: No LAN devices found via wendy discover"
-            exit 1
-          fi
-          if ! validate_device_hostname "$HOSTNAME"; then
-            echo "ERROR: invalid discovered device hostname: $HOSTNAME" >&2
-            exit 1
-          fi
-
-          MATRIX=$(jq -cn --arg h "$HOSTNAME" '[$h]')
+          MATRIX=$(python3 .github/scripts/ci_devices.py --first <<< "$RESULT")
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
-          echo "Discovered deploy device: $HOSTNAME"
+          echo "Discovered deploy device: $MATRIX"
 
   deploy-to-device:
     name: Deploy (${{ matrix.runner.name }} → ${{ matrix.hostname }})
