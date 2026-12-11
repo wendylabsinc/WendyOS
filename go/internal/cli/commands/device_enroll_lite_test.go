@@ -50,6 +50,8 @@ func (d *enrollingLiteDevice) ResetTargetDevice(bool, time.Duration) error {
 	return nil
 }
 
+func (*enrollingLiteDevice) NotifyEnrollment(context.Context) error { return nil }
+
 func (*enrollingLiteDevice) WaitReboot(context.Context) {}
 
 func (*enrollingLiteDevice) Close() error { return nil }
@@ -79,7 +81,7 @@ func TestLiteEnrollmentUsesFreshUUIDThroughout(t *testing.T) {
 	// Enrolling the same hardware twice must mint distinct identities.
 	for i := 0; i < 2; i++ {
 		device := &enrollingLiteDevice{}
-		connectLiteEnrollmentFn = func(models.ExternalDevice) (liteEnrollmentDevice, error) { return device, nil }
+		connectLiteEnrollmentFn = func(context.Context, models.ExternalDevice) (liteEnrollmentDevice, error) { return device, nil }
 		cmd := &cobra.Command{}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		cmd.SetContext(ctx)
@@ -133,7 +135,7 @@ type alreadyEnrolledLiteDevice struct {
 func TestLiteEnrollmentRejectsNetworkTransportsBeforeConnecting(t *testing.T) {
 	old := connectLiteEnrollmentFn
 	t.Cleanup(func() { connectLiteEnrollmentFn = old })
-	connectLiteEnrollmentFn = func(models.ExternalDevice) (liteEnrollmentDevice, error) {
+	connectLiteEnrollmentFn = func(context.Context, models.ExternalDevice) (liteEnrollmentDevice, error) {
 		t.Fatal("enrollment must reject network transports before opening a client")
 		return nil, nil
 	}
@@ -171,7 +173,7 @@ func TestLiteEnrollmentReportsRemainingIdentityBeforeNameOrTrustSetup(t *testing
 	old := connectLiteEnrollmentFn
 	t.Cleanup(func() { connectLiteEnrollmentFn = old })
 	device := &alreadyEnrolledLiteDevice{}
-	connectLiteEnrollmentFn = func(models.ExternalDevice) (liteEnrollmentDevice, error) { return device, nil }
+	connectLiteEnrollmentFn = func(context.Context, models.ExternalDevice) (liteEnrollmentDevice, error) { return device, nil }
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
 	// Invalid name, auth and trust options must not hide the existing identity
@@ -202,7 +204,7 @@ func TestLiteEnrollmentRejectsUnsupportedFirmwareBeforeSetup(t *testing.T) {
 	old := connectLiteEnrollmentFn
 	t.Cleanup(func() { connectLiteEnrollmentFn = old })
 	device := &unsupportedLiteEnrollmentDevice{supported: proto.Bool(false)}
-	connectLiteEnrollmentFn = func(models.ExternalDevice) (liteEnrollmentDevice, error) { return device, nil }
+	connectLiteEnrollmentFn = func(context.Context, models.ExternalDevice) (liteEnrollmentDevice, error) { return device, nil }
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
 	// Reset support alone does not mean the firmware can request a certificate.
@@ -239,7 +241,7 @@ func TestLiteEnrollmentRequiresUUIDFirmware(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			device := &unsupportedLiteEnrollmentDevice{supported: tc.supported, uuid: tc.uuid}
-			connectLiteEnrollmentFn = func(models.ExternalDevice) (liteEnrollmentDevice, error) { return device, nil }
+			connectLiteEnrollmentFn = func(context.Context, models.ExternalDevice) (liteEnrollmentDevice, error) { return device, nil }
 			cmd := &cobra.Command{}
 			cmd.SetContext(context.Background())
 			err := runEnrollLiteDevice(cmd, liteUnenrollUSBTarget(), &config.AuthConfig{}, "\x1b[A", liteEnrollmentOptions{})
@@ -267,7 +269,7 @@ func TestLiteEnrollmentPreservesPendingUUIDBeforeSetup(t *testing.T) {
 	old := connectLiteEnrollmentFn
 	t.Cleanup(func() { connectLiteEnrollmentFn = old })
 	device := &pendingLiteEnrollmentDevice{}
-	connectLiteEnrollmentFn = func(models.ExternalDevice) (liteEnrollmentDevice, error) { return device, nil }
+	connectLiteEnrollmentFn = func(context.Context, models.ExternalDevice) (liteEnrollmentDevice, error) { return device, nil }
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
 	// A failed first enrollment may still hold its token and UUID. Stop
@@ -299,7 +301,7 @@ func TestLiteEnrollRetriesTakenName(t *testing.T) {
 	setInteractive(t, true)
 	stubPromptDeviceNameDefault(t, func(_, _, def string, _ tui.ValidateFunc) (string, error) { return def, nil })
 	device := &enrollingLiteDevice{}
-	connectLiteEnrollmentFn = func(models.ExternalDevice) (liteEnrollmentDevice, error) { return device, nil }
+	connectLiteEnrollmentFn = func(context.Context, models.ExternalDevice) (liteEnrollmentDevice, error) { return device, nil }
 	cmd := &cobra.Command{}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

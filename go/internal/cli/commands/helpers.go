@@ -37,6 +37,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/resetcleanup"
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
@@ -624,7 +625,9 @@ func (e provisionedAgentUnauthorizedError) Unwrap() error {
 
 type agentProbePinKey struct{}
 
-var getAgentVersionAtAddress = func(ctx context.Context, address string) (bool, *agentpb.GetAgentVersionResponse, error) {
+// getAgentVersionAtAddress also returns the device identity the TLS handshake
+// verified, or the zero identity when it proved none.
+var getAgentVersionAtAddress = func(ctx context.Context, address string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
 	pinKey, _ := ctx.Value(agentProbePinKey{}).(string)
 	if pinKey == "" {
 		pinKey = pinKeyForAddr(address)
@@ -632,16 +635,16 @@ var getAgentVersionAtAddress = func(ctx context.Context, address string) (bool, 
 	if isUnboundSetupSelection(ctx) {
 		if target, handled, err := connectUnboundSetupTarget(ctx, pinKey, address); handled {
 			if err != nil {
-				return false, nil, err
+				return false, nil, certs.WendyIdentity{}, err
 			}
 			defer target.Close()
 			version, _ := target.Agent.CachedAgentVersion()
-			return false, version, nil
+			return false, version, certs.WendyIdentity{}, nil
 		}
 	}
 	conn, mtlsErr, err := connectWithAutoTLSDiagnosticsKeyed(ctx, address, pinKey)
 	if err != nil {
-		return false, nil, errors.Join(err, mtlsErr)
+		return false, nil, certs.WendyIdentity{}, errors.Join(err, mtlsErr)
 	}
 	defer conn.Close()
 
@@ -651,9 +654,17 @@ var getAgentVersionAtAddress = func(ctx context.Context, address string) (bool, 
 	cloudMTLS := conn.IsMTLS && !conn.IsLocalOperator
 	resp, err := conn.AgentService.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{})
 	if err != nil {
-		return cloudMTLS, resp, errors.Join(mtlsErr, err)
+		return cloudMTLS, resp, certs.WendyIdentity{}, errors.Join(mtlsErr, err)
 	}
-	return cloudMTLS, resp, nil
+	// Normalised as discovery normalises an advertised principal, so the two
+	// compare as equal strings.
+	var proved certs.WendyIdentity
+	if observed, ok := conn.ObservedServerIdentity(); ok {
+		if device, err := meshid.DeviceFromPrincipal(observed.Principal); err == nil {
+			proved = certs.WendyIdentity{Principal: device.Principal(), TenantUUID: device.Tenant().String()}
+		}
+	}
+	return cloudMTLS, resp, proved, nil
 }
 
 var discoverLANDevices = func(ctx context.Context, timeout time.Duration) ([]models.LANDevice, error) {
@@ -843,24 +854,24 @@ func lanDialCandidates(ctx context.Context, dev models.LANDevice) []string {
 
 // resolveLANAgentVersion tries the discovered LAN addresses in order and
 // returns the first one that answers GetAgentVersion, along with whether that
-// connection used mTLS.
-func resolveLANAgentVersion(ctx context.Context, dev models.LANDevice) (string, bool, *agentpb.GetAgentVersionResponse, error) {
+// connection used mTLS and the device identity its handshake verified.
+func resolveLANAgentVersion(ctx context.Context, dev models.LANDevice) (string, bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
 	if dev.Mesh {
 		// Never send mesh ULAs through the host network or probe another identity.
 		picked, err := connectMeshSelector(ctx, dev.Hostname)
 		if err != nil {
-			return "", false, nil, err
+			return "", false, nil, certs.WendyIdentity{}, err
 		}
 		defer picked.Close()
 		version, ok := picked.Agent.CachedAgentVersion()
 		if !ok {
 			version, err = picked.Agent.AgentService.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{})
 			if err != nil {
-				return "", false, nil, err
+				return "", false, nil, certs.WendyIdentity{}, err
 			}
 			picked.Agent.CacheAgentVersion(version)
 		}
-		return dev.Hostname, true, version, nil
+		return dev.Hostname, true, version, certs.WendyIdentity{}, nil
 	}
 
 	// connectWithAutoTLSDiagnostics tries every stored org cert in turn, so the
@@ -872,15 +883,15 @@ func resolveLANAgentVersion(ctx context.Context, dev models.LANDevice) (string, 
 	for _, address := range lanAgentAddresses(dev) {
 		attemptCtx, cancel := context.WithTimeout(ctx, budget)
 		attemptCtx = context.WithValue(attemptCtx, agentProbePinKey{}, pinKeyForLANDevice(&dev))
-		isMTLS, resp, err := getAgentVersionAtAddress(attemptCtx, address)
+		isMTLS, resp, proved, err := getAgentVersionAtAddress(attemptCtx, address)
 		cancel()
 		if err == nil {
-			return address, isMTLS, resp, nil
+			return address, isMTLS, resp, proved, nil
 		}
 		// Another address cannot fix a missing selected-name binding or a
 		// proved identity mismatch. Preserve that refusal before recovery.
 		if errors.Is(err, certs.ErrExpectedDeviceIdentity) || isLANIdentityFailure(err) {
-			return "", false, nil, err
+			return "", false, nil, certs.WendyIdentity{}, err
 		}
 		probeErrors = append(probeErrors, err)
 		if ctx.Err() != nil {
@@ -890,16 +901,17 @@ func resolveLANAgentVersion(ctx context.Context, dev models.LANDevice) (string, 
 	if len(probeErrors) == 0 {
 		probeErrors = append(probeErrors, fmt.Errorf("no LAN address available for %q", dev.DisplayName))
 	}
-	return "", false, nil, errors.Join(probeErrors...)
+	return "", false, nil, certs.WendyIdentity{}, errors.Join(probeErrors...)
 }
 
 // resolveLANVersion queries a single LAN device's gRPC endpoint to populate
 // version metadata. It also returns whether that connection used mTLS.
 func resolveLANVersion(ctx context.Context, dev models.LANDevice) (models.LANDevice, bool, error) {
-	_, isMTLS, resp, err := resolveLANAgentVersion(ctx, dev)
+	_, isMTLS, resp, proved, err := resolveLANAgentVersion(ctx, dev)
 	if err != nil {
 		return dev, false, err
 	}
+	dev = stampProvedIdentity(dev, proved)
 	// The probe may have been answered in plaintext by any host on the network,
 	// and these three strings are rendered as they are.
 	dev.AgentVersion = discovery.SanitiseDisplayName(resp.GetVersion())
@@ -908,6 +920,15 @@ func resolveLANVersion(ctx context.Context, dev models.LANDevice) (models.LANDev
 	dev.OSVersion = discovery.SanitiseDisplayName(resp.GetOsVersion())
 	dev.CPUArchitecture = resp.GetCpuArchitecture()
 	return dev, isMTLS, nil
+}
+
+// stampProvedIdentity sets a LAN row's identity to what TLS proved (none when it
+// proved nothing); a mesh row's identity belongs to the router observation.
+func stampProvedIdentity(dev models.LANDevice, proved certs.WendyIdentity) models.LANDevice {
+	if !dev.Mesh {
+		dev.PrincipalURI, dev.TenantUUID = proved.Principal, proved.TenantUUID
+	}
+	return dev
 }
 
 // lanProber is the CLI's discovery.LANProber: it probes a device's agent for
@@ -2815,8 +2836,15 @@ func dialAgentLadderWithCerts(ctx context.Context, target dialTarget, allCerts [
 		fmt.Fprintf(os.Stderr, "Warning: this computer's local key was not used: %v\n", local.keyErr)
 	}
 	conn, err := plaintextConnectFn(ctx, target.Addr)
-	if err != nil || len(allCerts) == 0 {
+	if err != nil {
 		return conn, walk.lastMTLSErr, err
+	}
+	if len(allCerts) == 0 {
+		// Signed out: nothing authenticated this peer either, so it carries the
+		// same mark as the signed-in connection below. It is not probed first:
+		// a signed-out CLI reaches whatever answers without TLS.
+		conn.NoSavedIdentity = true
+		return conn, walk.lastMTLSErr, nil
 	}
 	// Signed in, no saved binding, and no TLS endpoint accepted us: use the
 	// plaintext setup port only when the device says it is not enrolled. An
@@ -3850,6 +3878,12 @@ var findDeviceByIDFn = findDeviceByID
 // findDeviceByID searches all available providers for a device whose ID
 // matches the given string (e.g. "adb:emulator-5554").
 func findDeviceByID(ctx context.Context, id string) *SelectedDevice {
+	if device, matched := providers.FindSelectedLiteUSB(ctx, id); matched {
+		if device == nil {
+			return nil
+		}
+		return &SelectedDevice{External: device, Provider: &providers.MicroWendyProvider{}}
+	}
 	for _, p := range providers.AvailableProviders() {
 		devices, err := p.DiscoverDevices(ctx)
 		if err != nil {
@@ -4744,7 +4778,7 @@ func connectLocalPickerChoice(ctx context.Context, sel *tui.PickerItem, suppress
 			if unboundSetupScopeFrom(ctx) == unboundSetupEnrollment {
 				return connectPickedLANDevice(ctx, d, preferredLANAddress(*d.LAN), suppressUpdateCheck)
 			}
-			addr, _, _, err := resolveLANAgentVersion(ctx, *d.LAN)
+			addr, _, _, _, err := resolveLANAgentVersion(ctx, *d.LAN)
 			if err != nil {
 				// LAN metadata lookups can fail on provisioned devices without CLI certs.
 				// In that case, still try the preferred address once before falling back.
@@ -4769,8 +4803,12 @@ func connectLocalPickerChoice(ctx context.Context, sel *tui.PickerItem, suppress
 			sel.Bluetooth = d.Bluetooth
 		}
 		if len(d.Externals) > 0 {
-			sel.External = d.Externals[0]
-			sel.Provider = providers.ProviderForKey(d.Externals[0].ProviderKey)
+			external := *d.Externals[0]
+			if mesh := d.Mesh; mesh != nil && external.ProviderKey == "wendy-lite" && external.ConnectionType() == "USB" && external.ConnectionInfo["tenantId"] == mesh.Tenant && external.LiteDedupID() == mesh.Device {
+				external.MeshSelector = mesh.Selector
+			}
+			sel.External = &external
+			sel.Provider = providers.ProviderForKey(external.ProviderKey)
 		}
 		if sel.Bluetooth != nil || sel.External != nil {
 			return sel, nil

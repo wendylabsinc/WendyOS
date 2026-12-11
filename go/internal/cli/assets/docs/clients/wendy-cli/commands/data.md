@@ -106,6 +106,13 @@ Record some: wendy data record --source <ID> [--source <ID> ...]
 More:        wendy data sources --json
 ```
 
+A USB thermal camera the agent drives itself, such as the TOPDON TC001 Max,
+is two sources: a camera for its picture, with an ID such as
+`v4l2:/dev/video88` although no such device node exists, and under ROS 2 the
+topic of its temperatures,
+`ros2:sensorlink:domain-0:/wendy_device/tc001_max/temperature`. Both are
+listed while the camera is plugged in.
+
 The status says what the agent actually checked, which differs by kind:
 
 | Status | Source | What was checked |
@@ -921,8 +928,10 @@ keyframe-aligned encoded frames, so the episode can include footage before the
 trigger. The camera source's manifest entry reports the achieved offset, which
 may be shorter than requested when the campaign was recently armed or the
 ring's byte cap was reached. Snapshot cameras do not maintain this video ring.
-SensorLink sensor topics (`ros2: /sensorlink/...`), which the agent records
-itself, keep pre-roll in memory, up to 16 MiB per campaign; a picture of such a
+SensorLink sensor topics (`ros2: /sensorlink/...`) and the topics of sensors
+attached to the device (`ros2: /wendy_device/...`), which the agent records
+itself, keep pre-roll in memory, up to 16 MiB per campaign, which is about six
+seconds of the 256x192 temperatures of a TOPDON TC001 Max; a picture of such a
 topic (`store: picture` or `both`) starts at the trigger. Audio, other ROS 2
 topics, and telemetry start at the trigger. Every source's manifest entry
 preserves both the requested offset and the achieved offset; campaign deployment prints a warning

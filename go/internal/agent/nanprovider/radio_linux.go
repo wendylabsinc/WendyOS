@@ -207,9 +207,9 @@ func backOffRadioAttempt(retryAt map[string]time.Time, nmi string, now time.Time
 
 // shouldInitiate checks eligibility after the initial discovery delay.
 // A pending incoming path already owns the supplicant's setup for this peer.
-func shouldInitiate(self, peer meshid.Device, nmi string, active map[string]*radioLink, retryAt map[string]time.Time, now time.Time) bool {
+func shouldInitiate(self, peer meshid.Device, nmi string, active map[string]*radioLink, retryAt map[string]time.Time, now time.Time, maxLinks int) bool {
 	if self == peer || sameUnderlay(self, peer) ||
-		!shouldConnect(nmi, peer, active) || len(retryAt) >= maxRadioAttempts || now.Before(retryAt[nmi]) {
+		!shouldConnect(nmi, peer, active, maxLinks) || len(retryAt) >= maxRadioAttempts || now.Before(retryAt[nmi]) {
 		return false
 	}
 	return !hasRadioLink(nmi, active)
@@ -224,8 +224,8 @@ func hasRadioLink(nmi string, active map[string]*radioLink) bool {
 	return false
 }
 
-func shouldAccept(self, peer meshid.Device, nmi string, active map[string]*radioLink) bool {
-	return peer != self && peer.Tenant() == self.Tenant() && !sameUnderlay(self, peer) && shouldConnect(nmi, peer, active)
+func shouldAccept(self, peer meshid.Device, nmi string, active map[string]*radioLink, maxLinks int) bool {
+	return peer != self && peer.Tenant() == self.Tenant() && !sameUnderlay(self, peer) && shouldConnect(nmi, peer, active, maxLinks)
 }
 
 // sameUnderlay reports two distinct devices whose last UUID bytes collide,
@@ -234,7 +234,7 @@ func sameUnderlay(a, b meshid.Device) bool {
 	return a.UUID()[14] == b.UUID()[14] && a.UUID()[15] == b.UUID()[15]
 }
 
-func shouldConnect(nmi string, peer meshid.Device, active map[string]*radioLink) bool {
+func shouldConnect(nmi string, peer meshid.Device, active map[string]*radioLink, maxLinks int) bool {
 	if !validMAC(nmi) {
 		return false
 	}
@@ -256,7 +256,7 @@ func shouldConnect(nmi string, peer meshid.Device, active map[string]*radioLink)
 			return false
 		}
 	}
-	return existingPeer || len(active) < localmesh.NANMaxConnections
+	return existingPeer || len(active) < maxLinks
 }
 
 // NMI and NDI targets are individual six-byte addresses. They are passed
@@ -275,7 +275,7 @@ func validMAC(raw string) bool {
 	return false
 }
 
-func connectedPeer(v map[string]string, local string, active map[string]*radioLink) (radioPeer, bool) {
+func connectedPeer(v map[string]string, local string, active map[string]*radioLink, maxLinks int) (radioPeer, bool) {
 	nmi := v["peer"]
 	// CONNECTED must complete a request/response we admitted on our own NDI.
 	// Discovery SSI alone cannot create a worker or overwrite its identity.
@@ -288,7 +288,7 @@ func connectedPeer(v map[string]string, local string, active map[string]*radioLi
 		return radioPeer{}, false
 	}
 	peer := link.peer.Device
-	if v["local_ndi"] != local || !shouldConnect(nmi, peer, active) || !validNDPID(v["ndp_id"]) || !validMAC(v["peer_ndi"]) {
+	if v["local_ndi"] != local || !shouldConnect(nmi, peer, active, maxLinks) || !validNDPID(v["ndp_id"]) || !validMAC(v["peer_ndi"]) {
 		return radioPeer{}, false
 	}
 	return radioPeer{Device: peer, NMI: nmi, NDI: v["peer_ndi"], ID: v["ndp_id"], Outgoing: link.peer.Outgoing, Lease: link.peer.Lease}, true
@@ -370,7 +370,7 @@ func waitForNANCluster(ctx context.Context, control radioCommander) (string, err
 
 // runRadio runs all NDP responses on a persistent local control socket so it
 // meets the firmware deadline. Discovery claims remain untrusted until QUIC TLS.
-func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPeer, health <-chan radioHealth, selection *localmesh.PeerSelection, sessionRecovery *nanRecovery, logger *zap.Logger, status func(localmesh.CarrierStatus)) error {
+func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPeer, health <-chan radioHealth, selection *localmesh.PeerSelection, sessionRecovery *nanRecovery, logger *zap.Logger, status func(localmesh.CarrierStatus), limits localmesh.CarrierLimits) error {
 	control, err := openRadio()
 	if err != nil {
 		return err
@@ -457,7 +457,8 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 	}
 	retryAt := sessionRecovery.retryAt
 	active := map[string]*radioLink{}
-	policy := localmesh.NewConnectionPolicy(ident, true, localmesh.ConnectionLimits{Outgoing: localmesh.NANMaxOutgoing, Attempts: localmesh.NANMaxOutgoingAttempts, Total: localmesh.NANMaxConnections})
+	policy := localmesh.NewConnectionPolicy(ident, true, limits.Effective("nan"))
+	maxLinks := policy.Limits().Total
 	policy.SetCarrierCost(NANLinkCost)
 	if selection != nil {
 		policy.SetSnapshot(selection.Snapshot)
@@ -493,7 +494,7 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 		for _, nmi := range queue.OrderPreferred(keys, time.Now(), view, func(key string) (meshid.Device, uint16) { return candidates[key].device, NANLinkCost }) {
 			c := candidates[nmi]
 			now := time.Now()
-			if now.Before(c.firstAttempt) || !shouldInitiate(ident, c.device, nmi, active, retryAt, now) ||
+			if now.Before(c.firstAttempt) || !shouldInitiate(ident, c.device, nmi, active, retryAt, now, maxLinks) ||
 				(selection != nil && !selection.AllowRadio(c.device, localmesh.RadioNAN)) {
 				continue
 			}
@@ -672,7 +673,7 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 				continue
 			}
 			peer, err := decodePresence(ident.Tenant(), mesh, v["ssi"])
-			if err != nil || !validMAC(nmi) || !shouldAccept(ident, peer, nmi, active) {
+			if err != nil || !validMAC(nmi) || !shouldAccept(ident, peer, nmi, active, maxLinks) {
 				continue
 			}
 			if sameUnderlay(ident, peer) {
@@ -727,7 +728,7 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 				logger.Info("NAN counter proposal confirmed", zap.String("peer", nmi), zap.String("ndp_id", v["ndp_id"]))
 			}
 		case "NAN-NDP-CONNECTED":
-			p, ok := connectedPeer(v, local, active)
+			p, ok := connectedPeer(v, local, active, maxLinks)
 			if !ok {
 				continue
 			}

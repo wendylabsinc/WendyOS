@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -20,7 +21,7 @@ import (
 // that follows it; stubUSBDirectPreDial overrides that where the gate itself is
 // under test.
 func withUSBDirectStubs(t *testing.T, cands []discovery.USBDirectCandidate,
-	probe func(ctx context.Context, address string) (bool, *agentpb.GetAgentVersionResponse, error)) {
+	probe func(ctx context.Context, address string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error)) {
 	t.Helper()
 	origCands, origProbe := usbDirectCandidatesFn, getAgentVersionAtAddress
 	usbDirectCandidatesFn = func() []discovery.USBDirectCandidate { return cands }
@@ -39,12 +40,12 @@ func stubUSBDirectPreDial(t *testing.T, gate func(context.Context, discovery.USB
 func TestProbeUSBDirectDevicesBuildsLANDevice(t *testing.T) {
 	withUSBDirectStubs(t,
 		[]discovery.USBDirectCandidate{{Interface: "enx001122334455", Zone: "enx001122334455"}},
-		func(_ context.Context, address string) (bool, *agentpb.GetAgentVersionResponse, error) {
+		func(_ context.Context, address string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
 			want := "[fe80::5741:1%enx001122334455]:50051"
 			if address != want {
 				t.Errorf("probe address = %q, want %q", address, want)
 			}
-			return true, &agentpb.GetAgentVersionResponse{Hostname: "wendy-orin", Version: "1.2.3", Os: "linux"}, nil
+			return true, &agentpb.GetAgentVersionResponse{Hostname: "wendy-orin", Version: "1.2.3", Os: "linux"}, certs.WendyIdentity{}, nil
 		})
 
 	devs := probeUSBDirectDevices(context.Background())
@@ -62,14 +63,44 @@ func TestProbeUSBDirectDevicesBuildsLANDevice(t *testing.T) {
 	}
 }
 
+// A cabled board's row carries the identity its handshake proved, so its mesh
+// sighting joins the row instead of being listed again.
+func TestProbeUSBDirectDevicesCarriesVerifiedIdentity(t *testing.T) {
+	const principal = "spiffe://wendy.sh/tenant/5c9e14bb-49c0-4178-9cc5-493a151f9885/device/dece046b-8dd5-40a8-924f-eb33f6cec6fb"
+	for _, tc := range []struct {
+		name          string
+		proved        certs.WendyIdentity
+		principal, tn string
+	}{
+		{name: "verified", proved: certs.WendyIdentity{Principal: principal, TenantUUID: "5c9e14bb-49c0-4178-9cc5-493a151f9885"}, principal: principal, tn: "5c9e14bb-49c0-4178-9cc5-493a151f9885"},
+		{name: "unverified", proved: certs.WendyIdentity{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withUSBDirectStubs(t,
+				[]discovery.USBDirectCandidate{{Interface: "enxc2ce19ca4d37", Zone: "enxc2ce19ca4d37"}},
+				func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
+					return true, &agentpb.GetAgentVersionResponse{Hostname: "dragonwing-iq8-bk", Version: "1.2.3"}, tc.proved, nil
+				})
+
+			devs := probeUSBDirectDevices(context.Background())
+			if len(devs) != 1 {
+				t.Fatalf("got %d devices, want 1", len(devs))
+			}
+			if devs[0].PrincipalURI != tc.principal || devs[0].TenantUUID != tc.tn {
+				t.Fatalf("identity = %q/%q, want %q/%q", devs[0].PrincipalURI, devs[0].TenantUUID, tc.principal, tc.tn)
+			}
+		})
+	}
+}
+
 // The picker and `wendy discover` render a probe-built device's version strings
 // as they are, so they are sanitised like the ones a LAN probe returns.
 func TestProbeUSBDirectDevicesSanitisesProbeStrings(t *testing.T) {
 	osVersion := "0.20.1\u009b0m"
 	withUSBDirectStubs(t,
 		[]discovery.USBDirectCandidate{{Interface: "enx001122334455", Zone: "enx001122334455"}},
-		func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, error) {
-			return false, &agentpb.GetAgentVersionResponse{Hostname: "wendy-orin", Version: "\x1b[31m1.2.3‮", Os: "linux\x07", OsVersion: &osVersion}, nil
+		func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
+			return false, &agentpb.GetAgentVersionResponse{Hostname: "wendy-orin", Version: "\x1b[31m1.2.3‮", Os: "linux\x07", OsVersion: &osVersion}, certs.WendyIdentity{}, nil
 		})
 
 	devs := probeUSBDirectDevices(context.Background())
@@ -89,8 +120,8 @@ func TestProbedUSBDeviceDialsPlaintextPort(t *testing.T) {
 	for _, isMTLS := range []bool{true, false} {
 		withUSBDirectStubs(t,
 			[]discovery.USBDirectCandidate{{Interface: "enxa", Zone: "enxa"}},
-			func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, error) {
-				return isMTLS, &agentpb.GetAgentVersionResponse{Hostname: "wendy-orin"}, nil
+			func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
+				return isMTLS, &agentpb.GetAgentVersionResponse{Hostname: "wendy-orin"}, certs.WendyIdentity{}, nil
 			})
 
 		devs := probeUSBDirectDevices(context.Background())
@@ -112,8 +143,8 @@ func TestProbedUSBDeviceDialsPlaintextPort(t *testing.T) {
 func TestProbeUSBDirectDevicesSkipsNonAnswering(t *testing.T) {
 	withUSBDirectStubs(t,
 		[]discovery.USBDirectCandidate{{Interface: "enxdead", Zone: "enxdead"}},
-		func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, error) {
-			return false, nil, context.DeadlineExceeded
+		func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
+			return false, nil, certs.WendyIdentity{}, context.DeadlineExceeded
 		})
 	if devs := probeUSBDirectDevices(context.Background()); len(devs) != 0 {
 		t.Fatalf("got %d devices, want 0", len(devs))
@@ -122,9 +153,9 @@ func TestProbeUSBDirectDevicesSkipsNonAnswering(t *testing.T) {
 
 func TestProbeUSBDirectDevicesNoCandidatesDialsNothing(t *testing.T) {
 	withUSBDirectStubs(t, nil,
-		func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, error) {
+		func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
 			t.Fatal("probe must not be called with no candidates")
-			return false, nil, nil
+			return false, nil, certs.WendyIdentity{}, nil
 		})
 	if devs := probeUSBDirectDevices(context.Background()); devs != nil {
 		t.Fatalf("got %v, want nil", devs)
@@ -137,9 +168,9 @@ func TestProbeUSBDirectDevicesNoCandidatesDialsNothing(t *testing.T) {
 func TestProbeUSBDirectDevicesSkipsCandidateFailingPreDial(t *testing.T) {
 	withUSBDirectStubs(t,
 		[]discovery.USBDirectCandidate{{Interface: "enxdongle", Zone: "enxdongle"}},
-		func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, error) {
+		func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
 			t.Fatal("version probe must not run for a candidate that failed the pre-dial gate")
-			return false, nil, nil
+			return false, nil, certs.WendyIdentity{}, nil
 		})
 	stubUSBDirectPreDial(t, func(context.Context, discovery.USBDirectCandidate) bool { return false })
 

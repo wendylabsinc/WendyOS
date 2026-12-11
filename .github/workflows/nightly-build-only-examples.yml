@@ -1,0 +1,43 @@
+name: Nightly Build-Only Examples
+
+on:
+  schedule:
+    - cron: '0 2 * * *'  # 02:00 UTC daily
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+# Add jobs here for examples that need hardware or credentials for a runtime test.
+jobs:
+  pipecat-build:
+    name: Build Pipecat example
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-go-ci
+        with:
+          cache-name: vet
+
+      - name: Install CLI build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libusb-1.0-0-dev
+
+      - name: Build CLI
+        working-directory: go
+        run: make build-cli
+
+      - name: Scaffold and build Pipecat with a stub key
+        run: |
+          scratch=$(mktemp -d "$RUNNER_TEMP/pipecat.XXXXXX")
+          export WENDY_CONFIG_DIR="$scratch/config"
+          wendy="$GITHUB_WORKSPACE/go/bin/wendy"
+          cd "$scratch"
+          "$wendy" init --app-id pipecat-build-smoke --template voice-ai-pipecat \
+            --language python --target wendyos --assistant skip --git-init no \
+            --var GOOGLE_API_KEY=GOOGLEKEYGOESHERE
+          cd pipecat-build-smoke
+          "$wendy" build --builder docker --dockerfile Dockerfile

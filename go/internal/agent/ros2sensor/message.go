@@ -1,10 +1,12 @@
 // Package ros2sensor publishes the generic sensor channels of paired
-// SensorLink sources as ROS 2 topics inside every ROS 2 app on the device.
+// SensorLink sources, and of sensors attached to the device itself, as ROS 2
+// topics inside every ROS 2 app on the device.
 //
 // Cameras and microphones are delivered to apps as devices, behind the camera
 // and audio entitlements. A generic sensor channel (a temperature, an IMU) has
 // no device to appear as, so it is published instead: one topic per channel,
-// /sensorlink/<source>/<channel>.
+// /sensorlink/<source>/<channel> for a paired source and
+// /wendy_device/<device>/<channel> for a sensor attached to this device.
 package ros2sensor
 
 import (
@@ -27,6 +29,11 @@ const schemaTemperature = "wendy.temperature.celsius.f32le.v1"
 // little-endian int16 readings, each degrees Celsius times 50.
 const schemaThermalGrid = "dev.wendy.mlx90642.celsius-times50.v1"
 
+// SchemaThermalGrid is one grid of temperatures of the size its source
+// states: rows of little-endian int16 readings, each degrees Celsius times 50,
+// with -32768 where a pixel has no reading.
+const SchemaThermalGrid = "wendy.thermal.grid.celsius-times50.s16le.v1"
+
 // Grid says how a schema lays one reading out as a grid of values: Height
 // rows of Width little-endian signed 16-bit values, each a temperature in
 // degrees Celsius times PerDegreeCelsius. It is all a consumer needs to read
@@ -35,6 +42,10 @@ type Grid struct {
 	Width, Height int
 	// PerDegreeCelsius is how much a value rises for one degree Celsius.
 	PerDegreeCelsius float64
+	// NoReading, when HasNoReading, is the value of a pixel that holds no
+	// temperature.
+	NoReading    int16
+	HasNoReading bool
 }
 
 // Bytes is the size of one reading of the grid.
@@ -74,7 +85,8 @@ type typedSchema struct {
 	ddsType, rosType string
 	encode           func(stamp time.Time, period time.Duration, ids frames, payload []byte) ([]message, error)
 	// grid is set for a schema whose reading is a grid of values, in place of
-	// encode: its geometry and scale are stated here and nowhere else.
+	// encode: its scale is stated here and nowhere else, and its size too
+	// unless that is zero, which leaves the size to the source.
 	grid *Grid
 }
 
@@ -90,6 +102,9 @@ var typedSchemas = []typedSchema{
 	{schema: schemaThermalGrid,
 		ddsType: "sensor_msgs::msg::dds_::Image_", rosType: "sensor_msgs/msg/Image",
 		grid: &Grid{Width: 32, Height: 24, PerDegreeCelsius: 50}},
+	{schema: SchemaThermalGrid,
+		ddsType: "sensor_msgs::msg::dds_::Image_", rosType: "sensor_msgs/msg/Image",
+		grid: &Grid{PerDegreeCelsius: 50, NoReading: math.MinInt16, HasNoReading: true}},
 }
 
 // gridOf is the grid a schema's readings are laid out as, nil when none.
@@ -110,15 +125,31 @@ var rawBytes = typedSchema{ddsType: "std_msgs::msg::dds_::UInt8MultiArray_", ros
 // bytes the source sent. frameID names the paired source and topic is the
 // channel's topic; which of them a header carries is up to the message.
 func encodingFor(f *sensorlinkpb.SensorFormat, frameID, topic string) encoding {
+	// A SensorLink descriptor has nowhere to state a grid's size.
+	return encodingOf(f.GetSchema(), f.GetSampleBytes(), 0, 0, frameID, topic)
+}
+
+// encodingOf is encodingFor a schema by name. width and height are the size
+// the source states for a grid whose schema leaves it to the source; such a
+// grid with no size stated is published as its bytes.
+func encodingOf(schema string, sampleBytes uint32, width, height int, frameID, topic string) encoding {
 	ids := frames{source: frameID, channel: strings.TrimPrefix(topic, "/")}
 	for _, row := range typedSchemas {
-		if row.schema != f.GetSchema() || row.sampleBytes != 0 && row.sampleBytes != f.GetSampleBytes() {
+		if row.schema != schema || row.sampleBytes != 0 && row.sampleBytes != sampleBytes {
 			continue
 		}
-		if row.grid != nil {
-			return encoding{ddsType: row.ddsType, rosType: row.rosType, grid: row.grid,
+		if grid := row.grid; grid != nil {
+			if grid.Width == 0 {
+				if width <= 0 || height <= 0 {
+					break
+				}
+				sized := *grid
+				sized.Width, sized.Height = width, height
+				grid = &sized
+			}
+			return encoding{ddsType: row.ddsType, rosType: row.rosType, grid: grid,
 				encode: func(stamp time.Time, _ time.Duration, payload []byte) ([]message, error) {
-					return encodeGrid(stamp, ids.channel, row.grid, payload)
+					return encodeGrid(stamp, ids.channel, grid, payload)
 				}}
 		}
 		return encoding{ddsType: row.ddsType, rosType: row.rosType,
@@ -126,7 +157,6 @@ func encodingFor(f *sensorlinkpb.SensorFormat, frameID, topic string) encoding {
 				return row.encode(stamp, period, ids, payload)
 			}}
 	}
-	schema := f.GetSchema()
 	return encoding{ddsType: rawBytes.ddsType, rosType: rawBytes.rosType,
 		encode: func(stamp time.Time, _ time.Duration, payload []byte) ([]message, error) {
 			return []message{{data: encodeBytes(schema, payload), taken: stamp}}, nil

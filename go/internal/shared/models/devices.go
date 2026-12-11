@@ -94,10 +94,11 @@ type LANDevice struct {
 	// OrgID is the legacy cloud organization id from the `orgid` TXT record;
 	// 0 when absent, including devices enrolled directly with a PKI identity.
 	OrgID int32 `json:"orgId,omitempty"`
-	// TenantUUID is the advertised PKI tenant. It is a discovery hint, not a
-	// verified identity; authenticate the certificate before authorizing access.
+	// TenantUUID is the PKI tenant that goes with PrincipalURI, or an advertised
+	// one with no principal. Authenticate the certificate before authorizing access.
 	TenantUUID string `json:"tenantUuid,omitempty"`
-	// PrincipalURI is the advertised device identity. TLS must verify it.
+	// PrincipalURI is the device identity: advertised, or proved by a discovery
+	// probe's TLS handshake. TLS must verify it before it authorizes anything.
 	PrincipalURI string `json:"principalUri,omitempty"`
 	// Sensorlink is true when Caps contains "sensors" (from the `caps=` TXT
 	// record, or the legacy `sensorlink=true` TXT record it supersedes),

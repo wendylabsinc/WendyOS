@@ -3234,6 +3234,13 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 			return nil, failPreparedTask(fmt.Errorf("starting avahi bridge for app %q: %w", appID, err))
 		}
 	}
+	// An npu app that sees the host's /dev finds the -secure FastRPC nodes
+	// there, which it may not open. Cover each with its granted node while the
+	// runtime still holds the entrypoint, so the vendor library's first open
+	// succeeds. Never through failPreparedTask: see fastrpc_cover.go.
+	if entitlementsContain(entitlements, appconfig.EntitlementNPU) {
+		c.coverSecureFastRPCNames(ctx, container, appName, task.Pid())
+	}
 	// Cover the camera shares while the runtime still holds the entrypoint,
 	// so the app's first open of a camera path finds its share node. Never
 	// through failPreparedTask: sharing never stops or delays a start (R2),

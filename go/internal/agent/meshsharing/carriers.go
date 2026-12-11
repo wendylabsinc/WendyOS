@@ -1,6 +1,7 @@
 package meshsharing
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -21,20 +22,54 @@ func SaveNANSchedule(path string, schedule localmesh.NANSchedule) error {
 	return atomicConfigFile(localmesh.NANSchedulePath(path), append(data, '\n'))
 }
 
+// ApplyRollbackEdits checkpoints the effective settings once at startup, before
+// the admin service accepts writes. A second rollback then compares against
+// this upgrade even if nobody changes a v2 setting in the meantime.
+func ApplyRollbackEdits(path string, self meshid.Device) error {
+	saved, err := localmesh.ReadTCPConfigFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		// A first upgrade has no v2 state to reconcile.
+		if _, err = localmesh.ReadTCPConfigFile(localmesh.DisabledCarrierConfigPath(path)); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+	}
+	if err != nil {
+		return err
+	}
+	next, err := localmesh.ReadCarrierSettings(path)
+	if err != nil || bytes.Equal(saved, next) {
+		return err
+	}
+	if len(next) > 65536 {
+		return errors.New("reconciled carrier settings exceed the config size limit")
+	}
+	if _, err = localmesh.ParseTCPConfig(next, self); err != nil {
+		return err
+	}
+	return atomicConfigFile(path, next)
+}
+
 // SaveCarrierConfig persists carrier choices independently of participation.
 // An explicit all-off override prevents the defaults from taking effect.
 func SaveCarrierConfig(path string, self meshid.Device, config localmesh.TCPConfig) error {
+	if err := config.CaptureLegacyBaseline(path); err != nil {
+		return err
+	}
 	dir := filepath.Dir(path)
-	if config.Listen == "" && config.TLSListen == "" && len(config.Peers) == 0 && !config.NAN && !config.BLE && !config.Ethernet && !config.InfrastructureWiFi {
-		// Persist the override before removing the active config. The active
+	if config.LegacyBaseline == nil && !config.HasCarrier() && len(config.Peers) == 0 && len(config.Limits) == 0 {
+		// Persist the override before changing the active config. The active
 		// file always wins, so an interrupted write preserves the old state.
 		if err := atomicConfigFile(localmesh.DisabledCarrierConfigPath(path), []byte("disabled\n")); err != nil {
 			return err
 		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+		if filepath.Base(path) != localmesh.CarrierConfigName {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return syncConfigDir(dir)
 		}
-		return syncConfigDir(dir)
+		// Keep the versioned document even for all-off. It distinguishes an
+		// absent legacy baseline from an old, unversioned all-off marker.
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -44,8 +79,7 @@ func SaveCarrierConfig(path string, self meshid.Device, config localmesh.TCPConf
 	if err != nil {
 		return err
 	}
-	// Reuse the runtime's strict schema and peer validation before replacing
-	// the active document; unknown or invalid TCP topology never gets written.
+	// Validate the file with the runtime loader before replacing the active document.
 	check, err := os.CreateTemp(dir, ".local-mesh-check-*")
 	if err != nil {
 		return err

@@ -17,7 +17,7 @@ import (
 
 // Joining the local mesh is independent of selecting a destination device.
 func newDeviceOperatorMeshConnectCmd() *cobra.Command {
-	return &cobra.Command{Use: "connect", Short: "Start local Wendy Net carriers and keep discovering routers", Long: "Join Wendy Net from this computer using your selected sign-in profile. The CLI automatically finds and authenticates nearby routers over LAN and Bluetooth, can keep multiple connections, and stays connected between commands. Use wendy discover to choose a destination device. No router address or Bluetooth identifier is needed. Run wendy net disconnect to leave the mesh.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	return &cobra.Command{Use: "connect", Short: "Start local Wendy Net carriers and keep discovering routers", Long: "Join Wendy Net from this computer using your selected sign-in profile. The CLI automatically finds and authenticates nearby routers over LAN, Bluetooth, and native Lite USB, can keep multiple connections, and stays connected between commands. Use wendy discover to choose a destination device. No router address or Bluetooth identifier is needed. Run wendy net disconnect to leave the mesh.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		wait := operatormesh.JoinSetupTimeout
 		if !jsonOutput && isInteractiveTerminal() {
 			wait = 10 * time.Second

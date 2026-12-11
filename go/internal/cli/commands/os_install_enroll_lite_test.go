@@ -13,6 +13,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 )
 
 func TestLiteInstallEnrollmentSelectsSessionWithoutLegacyRPCs(t *testing.T) {
@@ -265,7 +266,7 @@ func TestLiteInstallChecksGivenNameBeforeFlashing(t *testing.T) {
 	}
 	stubOrgDeviceNames(t, []string{"brave-dolphin"}, nil)
 	err := installESP32Firmware(context.Background(), false, "", "esp32c6_generic_native",
-		discovery.SerialPortInfo{Port: "/dev/ttyACM0"}, wifiCLIOptions{NoWifi: true}, "brave-dolphin",
+		serialsession.Resolve("/dev/ttyACM0"), wifiCLIOptions{NoWifi: true}, "brave-dolphin",
 		preEnrollOptions{mode: preEnrollForced, cloudGRPC: "prod.example.com:443"})
 	want := "Another device in your organization already uses brave-dolphin. Pass a different --device-name.\n  If that is this device's old entry, remove it with: wendy cloud device unenroll --device brave-dolphin"
 	if err == nil || err.Error() != want {

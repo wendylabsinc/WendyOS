@@ -1314,6 +1314,9 @@ type VideoService struct {
 	// in tests and builds without sensor pairing, which read the node as before.
 	sensorFrames           *SensorFrameFeed
 	sensorCameraIdentities func() map[uint32]string
+	// usbThermal drives the USB thermal cameras that have no kernel driver
+	// (video_usbthermal.go). Nil without one.
+	usbThermal usbThermalDriver
 	// produced holds the sources whose frames are made inside the agent, by
 	// hub key (see video_produced_source.go).
 	producedMu sync.Mutex
@@ -1795,6 +1798,7 @@ func (s *VideoService) listCamerasWithUnpaired(ctx context.Context, includeUnpai
 	}
 	devices = append(devices, s.listROS2Cameras()...)
 	devices = append(devices, s.listIPCameras(includeUnpaired)...)
+	devices = append(devices, s.listUSBThermalCameras()...)
 	return devices, nil
 }
 
@@ -3083,6 +3087,9 @@ func (s *VideoService) streamDeviceID(req *agentpb.StreamVideoRequest) (uint32, 
 		}
 		return matched, nil
 	}
+	if devID, ok := s.usbThermalDeviceID(stableID); ok {
+		return devID, nil
+	}
 	if s.readStableNames == nil {
 		return 0, status.Errorf(codes.Unimplemented,
 			"stable_id is not supported on this agent")
@@ -3176,12 +3183,15 @@ func (s *VideoService) StreamVideo(req *agentpb.StreamVideoRequest, stream grpc.
 	// is unavoidable in the current architecture; O_NOFOLLOW + major-number
 	// enforcement together bound it to physical device substitution by a
 	// privileged local process, which is outside the threat model for this agent.
-	var stat unix.Stat_t
-	if err := unix.Lstat(path, &stat); err != nil {
-		return status.Errorf(codes.NotFound, "video device not found")
-	}
-	if stat.Mode&unix.S_IFMT != unix.S_IFCHR || unix.Major(uint64(stat.Rdev)) != v4l2MajorDevice {
-		return status.Errorf(codes.InvalidArgument, "path is not a V4L2 video device")
+	// A camera whose capture source says it has no node is not asked for one.
+	if s.whyNodeless(path) == "" {
+		var stat unix.Stat_t
+		if err := unix.Lstat(path, &stat); err != nil {
+			return status.Errorf(codes.NotFound, "video device not found")
+		}
+		if stat.Mode&unix.S_IFMT != unix.S_IFCHR || unix.Major(uint64(stat.Rdev)) != v4l2MajorDevice {
+			return status.Errorf(codes.InvalidArgument, "path is not a V4L2 video device")
+		}
 	}
 	// hasVideoCapture is intentionally not called here: it would open the device
 	// a second time before streamV4L2Native opens it, adding an extra TOCTOU

@@ -682,6 +682,11 @@ func IsGrantableFastrpcNode(path string) bool {
 	return !strings.HasSuffix(path, fastrpcSecureSuffix)
 }
 
+// FastrpcSecureNode names the -secure node beside a grantable FastRPC node.
+func FastrpcSecureNode(path string) string {
+	return path + fastrpcSecureSuffix
+}
+
 // IsFastrpcNode reports whether a spec path is a FastRPC node the npu entitlement
 // binds at its host path.
 func IsFastrpcNode(path string) bool {

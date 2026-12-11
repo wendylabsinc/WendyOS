@@ -239,7 +239,7 @@ func TestRenewalFetchesLiteIssuersBeforeRequestingANewIdentity(t *testing.T) {
 	fetch := fetchLiteIssuers
 	t.Cleanup(func() { fetchLiteIssuers = fetch })
 	var fetching bool
-	fetchLiteIssuers = func(context.Context, *url.URL) (string, error) {
+	fetchLiteIssuers = func(context.Context, *url.URL, *http.Client) (string, error) {
 		fetching = true
 		if calls := frontend.requests.Load(); calls != 0 {
 			t.Errorf("renewal endpoint called %d times before optional EST fetch", calls)

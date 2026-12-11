@@ -5,6 +5,7 @@ package nanprovider
 import (
 	"context"
 	"errors"
+	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"strings"
 	"testing"
 	"time"
@@ -66,11 +67,11 @@ func TestInvalidNANTargetsCannotAcquirePeerWorkers(t *testing.T) {
 	self, lower, higher := testDevice(t, 10), testDevice(t, 9), testDevice(t, 11)
 	active := map[string]*radioLink{nmi: {peer: radioPeer{Device: higher, NMI: nmi, ID: "1"}}}
 	for _, bad := range invalidNANTargets {
-		if shouldInitiate(self, higher, bad, nil, nil, time.Now()) || shouldAccept(self, lower, bad, nil) {
+		if shouldInitiate(self, higher, bad, nil, nil, time.Now(), localmesh.NANMaxConnections) || shouldAccept(self, lower, bad, nil, localmesh.NANMaxConnections) {
 			t.Errorf("invalid discovery/request NMI admitted: %q", bad)
 		}
 		event := map[string]string{"peer": nmi, "local_ndi": local, "peer_ndi": bad, "ndp_id": "1"}
-		if p, ok := connectedPeer(event, local, active); ok {
+		if p, ok := connectedPeer(event, local, active, localmesh.NANMaxConnections); ok {
 			t.Errorf("invalid connected NDI acquired a peer worker: %q %+v", bad, p)
 		}
 	}

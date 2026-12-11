@@ -124,7 +124,7 @@ func TestUnenrollCommandDispatchesSelectedLite(t *testing.T) {
 	resolveUnenrollTargetFn = func(context.Context, ...resolveOption) (*SelectedDevice, error) {
 		return &SelectedDevice{External: &models.ExternalDevice{ProviderKey: "wendy-lite", ConnectionInfo: map[string]string{"type": "USB"}}}, nil
 	}
-	connectLiteUnenrollmentFn = func(models.ExternalDevice) (liteUnenrollmentDevice, error) {
+	connectLiteUnenrollmentFn = func(context.Context, models.ExternalDevice) (liteUnenrollmentDevice, error) {
 		return &fakeLiteUnenrollmentDevice{identity: &liteclient.DeviceIdentity{ID: "441bf6804824"}}, nil
 	}
 	called := false
@@ -160,7 +160,7 @@ func TestUnenrollCommandUsesSelectedCloudAssetWithoutProvisioning(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resolveUnenrollTargetFn = func(context.Context, ...resolveOption) (*SelectedDevice, error) { return tc.target, nil }
-			connectLiteUnenrollmentFn = func(models.ExternalDevice) (liteUnenrollmentDevice, error) {
+			connectLiteUnenrollmentFn = func(context.Context, models.ExternalDevice) (liteUnenrollmentDevice, error) {
 				t.Fatal("selected cloud asset attempted a Lite device connection")
 				return nil, nil
 			}

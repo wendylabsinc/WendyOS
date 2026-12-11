@@ -147,7 +147,7 @@ func TestRelayDeviceTrustFallbackChainsToSessionTrust(t *testing.T) {
 				close(started) // a second call panics
 				<-release
 				return tc.fetched, tc.lookupErr
-			})
+			}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

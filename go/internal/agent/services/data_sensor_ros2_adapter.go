@@ -19,7 +19,8 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/ros2sensor"
 )
 
-// The sensor bridge turns SensorLink sensor channels into ROS 2 messages and
+// The sensor bridge turns sensor channels, of paired SensorLink sources and
+// of sensors attached to this device, into ROS 2 messages and
 // publishes them inside the running ROS 2 apps. This adapter records the same
 // messages in the agent itself, so a campaign can record a sensor whether or
 // not a ROS 2 app is running: the rosbag2 recorder of data_ros2_adapter.go
@@ -28,7 +29,8 @@ import (
 //
 // A bridge topic is a `ros2` source like a topic on an app's graph, and its
 // identifier has the same grammar with the bridge in the place of the
-// middleware: "ros2:sensorlink:domain-0:/sensorlink/<source>/<channel>". So a
+// middleware: "ros2:sensorlink:domain-0:/sensorlink/<source>/<channel>", or
+// ".../wendy_device/<device>/<channel>" for a sensor attached here. So a
 // campaign names it the way it names any topic, the episode holds its bag
 // where it holds any other (ros2/<key>/), and the viewer and the manifest need
 // no second case. The domain number means nothing here; the grammar asks for
@@ -41,7 +43,7 @@ const sensorBridgeRMW = "sensorlink"
 // bridge's topics out of an app graph's bag. It is anchored at both ends
 // because rosbag2 has matched the whole name in some releases and searched
 // within it in others.
-const sensorBridgeExcludeRegex = "^" + ros2sensor.TopicPrefix + ".*"
+const sensorBridgeExcludeRegex = ros2sensor.TopicsPattern
 
 // sensorBridgeChunkBytes bounds what a recording loses when the agent stops
 // without closing it: MCAP data reaches the file a chunk at a time.

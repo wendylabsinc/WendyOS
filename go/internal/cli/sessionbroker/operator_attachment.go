@@ -63,6 +63,13 @@ func (a *operatorAttachment) open(ctx context.Context) (*operatorAttachmentState
 	// Open reloads the profile trust/pin state and persists a new revision before
 	// dialing. Neither an older key snapshot nor an old proof is reused.
 	options := operatormesh.Options{StateDirectory: a.directory, Certificate: certificate}
+	options.USBConnectAttempt = func() string {
+		latest, err := readEnabledOperatorRecipe(operatorRecipePath(a.directory, a.spec.Operator.Principal))
+		if err != nil {
+			return a.spec.Operator.Attempt
+		}
+		return latest.Attempt
+	}
 	if pkiEndpoint != "" {
 		discovery, cancel := context.WithTimeout(ctx, 2*time.Second)
 		options.LiteIssuerChain, _ = operatormesh.LiteIssuers(discovery, a.directory, pkiEndpoint, certificate)
@@ -80,15 +87,8 @@ func (a *operatorAttachment) open(ctx context.Context) (*operatorAttachmentState
 	}
 	joining, joined := context.WithTimeout(ctx, operatormesh.JoinSetupTimeout)
 	defer joined()
-	enabled := a.spec.Operator.Enabled
-	err = session.WaitForStartup(joining, func() bool {
-		if !enabled {
-			latest, err := readOperatorRecipe(operatorRecipePath(a.directory, a.spec.Operator.Principal))
-			enabled = err == nil && sameOperatorRecipe(latest, *a.spec.Operator) && latest.Enabled
-		}
-		return enabled
-	})
-	if enabled && errors.Is(err, context.DeadlineExceeded) {
+	err = session.WaitForStartup(joining)
+	if errors.Is(err, context.DeadlineExceeded) {
 		err = ErrCarrierStartupTimeout
 	}
 	if err != nil {
