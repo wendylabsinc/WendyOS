@@ -94,6 +94,9 @@ type initOptions struct {
 	ros2Scope           string
 	ros2DiscoveryScope  string
 
+	// The language already confirmed in the ESP32 project picker.
+	pickedTemplateLanguage string
+
 	appIDSet              bool
 	targetSet             bool
 	languageSet           bool
@@ -338,7 +341,7 @@ func runInitWizard(args []string, opts initOptions) error {
 
 	// Steps 1-2: target and template resolve together — a concrete --template
 	// can pin or narrow the target from registry metadata.
-	target, tmpl, meta, err := resolveInitTargetAndTemplate(opts)
+	target, tmpl, meta, err := resolveInitTargetAndTemplate(&opts)
 	if err != nil {
 		return err
 	}
@@ -363,7 +366,7 @@ func runInitWizard(args []string, opts initOptions) error {
 	}
 
 	// Step 2: Pick language (constrained by already-resolved target).
-	language, err := resolveInitLanguage(target, opts)
+	language, err := resolveBlankInitLanguage(target, opts)
 	if err != nil {
 		return err
 	}
@@ -460,7 +463,7 @@ func runInitWizard(args []string, opts initOptions) error {
 // a concrete --template can pin or narrow the target from registry metadata,
 // so the target question is asked only when the answer is genuinely open.
 // Meta is fetched at most once on either path.
-func resolveInitTargetAndTemplate(opts initOptions) (string, string, *repoMeta, error) {
+func resolveInitTargetAndTemplate(opts *initOptions) (string, string, *repoMeta, error) {
 	if opts.templateSet && !opts.targetSet {
 		if name := normalizeInitChoice(opts.template); name != bareTemplatePickSentinel {
 			meta, err := fetchRepoMetaWithUI(opts.branch)
@@ -487,11 +490,11 @@ func resolveInitTargetAndTemplate(opts initOptions) (string, string, *repoMeta, 
 		if err != nil {
 			return "", "", nil, err
 		}
-		target, tmpl, err := pickInitProject(meta, "", !opts.templateSet)
+		target, tmpl, err := pickInitProject(meta, "", opts, !opts.templateSet)
 		return target, tmpl, meta, err
 	}
 
-	target, err := resolveInitTarget(opts)
+	target, err := resolveInitTarget(*opts)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -502,7 +505,7 @@ func resolveInitTargetAndTemplate(opts initOptions) (string, string, *repoMeta, 
 // resolveInitTemplateForTarget determines which template to use, filtering by target.
 // Returns (template name, meta, error). Empty template name means skip templates.
 // Fetches meta.json from the templates repo when needed.
-func resolveInitTemplateForTarget(target string, opts initOptions) (string, *repoMeta, error) {
+func resolveInitTemplateForTarget(target string, opts *initOptions) (string, *repoMeta, error) {
 	if opts.templateSet {
 		tmpl := normalizeInitChoice(opts.template)
 
@@ -514,7 +517,7 @@ func resolveInitTemplateForTarget(target string, opts initOptions) (string, *rep
 
 		if tmpl == bareTemplatePickSentinel {
 			// Bare --template (no value): show interactive picker filtered by target.
-			name, err := resolveBareTemplatePick(target, meta)
+			name, err := resolveBareTemplatePick(target, meta, opts)
 			return name, meta, err
 		}
 
@@ -545,7 +548,7 @@ func resolveInitTemplateForTarget(target string, opts initOptions) (string, *rep
 	if err != nil {
 		return "", nil, err
 	}
-	name, err := pickTemplateOrSkipForTarget(target, meta)
+	_, name, err := pickInitProject(meta, target, opts, true)
 	if err != nil {
 		return "", nil, err
 	}
@@ -600,12 +603,6 @@ func templateItemsForTarget(target string, meta *repoMeta) []tui.PickerItem {
 	return items
 }
 
-// pickTemplateNameForTarget shows a picker with templates available for the given target.
-func pickTemplateNameForTarget(target string, meta *repoMeta) (string, error) {
-	_, name, err := pickInitProject(meta, target, false)
-	return name, err
-}
-
 // resolveBareTemplatePick handles a bare `--template` (rewritten to the
 // "_pick" sentinel by rewriteBareTemplateFlag): it shows the interactive
 // picker filtered by target, or — with no TTY attached — prints the same
@@ -614,7 +611,7 @@ func pickTemplateNameForTarget(target string, meta *repoMeta) (string, error) {
 // "picker: could not open a new TTY" with no way to discover what templates
 // exist at all. When exactly one template exists for the target it is
 // auto-selected with a notice, TTY or not.
-func resolveBareTemplatePick(target string, meta *repoMeta) (string, error) {
+func resolveBareTemplatePick(target string, meta *repoMeta, opts *initOptions) (string, error) {
 	items := templateItemsForTarget(target, meta)
 	if len(items) == 0 {
 		return "", fmt.Errorf("no templates available for %s", target)
@@ -628,12 +625,7 @@ func resolveBareTemplatePick(target string, meta *repoMeta) (string, error) {
 		printPickerItemsPlainText("Available templates for "+target, items)
 		return "", fmt.Errorf("--template requires a value when running non-interactively; pass --template=<name> using one of the templates listed above")
 	}
-	return pickTemplateNameForTarget(target, meta)
-}
-
-// pickTemplateOrSkipForTarget groups projects by deployment and allows manual setup.
-func pickTemplateOrSkipForTarget(target string, meta *repoMeta) (string, error) {
-	_, name, err := pickInitProject(meta, target, true)
+	_, name, err := pickInitProject(meta, target, opts, false)
 	return name, err
 }
 
@@ -641,6 +633,9 @@ func pickTemplateOrSkipForTarget(target string, meta *repoMeta) (string, error) 
 // All targets, including Wendy Lite, offer the languages available for
 // the selected template (e.g. native Mojo/MAX chat on Darwin).
 func resolveTemplateLanguage(target, tmpl string, meta *repoMeta, opts initOptions) (string, error) {
+	if opts.pickedTemplateLanguage != "" {
+		return opts.pickedTemplateLanguage, nil
+	}
 	languages, err := templateLanguagesForTemplate(context.Background(), meta, tmpl, opts.branch)
 	if err != nil {
 		return "", err
@@ -677,7 +672,7 @@ func resolveTemplateLanguage(target, tmpl string, meta *repoMeta, opts initOptio
 	}
 
 	fmt.Println()
-	return pickFromItems("What language will you use?", items)
+	return pickInitRows("What language will you use?", items, nil)
 }
 
 func templateLanguageItems(languages []repoMetaLanguage) []tui.PickerItem {
@@ -844,6 +839,16 @@ func runTemplateFlow(cwd, destDir, appID, tmpl, target string, meta *repoMeta, o
 	language, err := resolveTemplateLanguage(target, tmpl, meta, opts)
 	if err != nil {
 		return err
+	}
+	if opts.pickedTemplateLanguage == "" {
+		explicitTemplate := opts.templateSet && normalizeInitChoice(opts.template) != bareTemplatePickSentinel
+		confirmed, err := acknowledgeInitWASM(target, language, !explicitTemplate)
+		if err != nil {
+			return err
+		}
+		if !confirmed {
+			return ErrUserCancelled
+		}
 	}
 
 	// Resolve entitlement flags up front so an invalid combination fails
@@ -1278,6 +1283,37 @@ func printPickerItemsPlainText(title string, items []tui.PickerItem) {
 	}
 }
 
+func acknowledgeInitWASM(target, language string, ask bool) (bool, error) {
+	if target != targetWendyLite || language != langSwift {
+		return true, nil
+	}
+	cliNotice("WebAssembly support is experimental.")
+	cliLogln("Start new applications as regular native ESP-IDF projects.")
+	if !ask || !isInteractiveTerminal() {
+		return true, nil
+	}
+	return confirmInitWASM("Continue with this WebAssembly project?")
+}
+
+func resolveBlankInitLanguage(target string, opts initOptions) (string, error) {
+	for {
+		language, err := resolveInitLanguage(target, opts)
+		if err != nil {
+			return "", err
+		}
+		confirmed, err := acknowledgeInitWASM(target, language, true)
+		if err != nil {
+			return "", err
+		}
+		if confirmed {
+			return language, nil
+		}
+		if opts.languageSet {
+			return "", ErrUserCancelled
+		}
+	}
+}
+
 func resolveInitLanguage(target string, opts initOptions) (string, error) {
 	if opts.languageSet {
 		language := normalizeInitChoice(opts.language)
@@ -1350,10 +1386,10 @@ func pickInitLanguage(target string) (string, error) {
 		if !isInteractiveTerminal() {
 			return langSwift, nil
 		}
-		return pickFromItems("What language will you use?", []tui.PickerItem{
+		return pickInitRows("What language will you use?", []tui.PickerItem{
 			{Name: "Swift (WebAssembly)", Value: langSwift, SortKey: "1"},
 			{Name: "C (native ESP-IDF)", Value: langC, SortKey: "2"},
-		})
+		}, nil)
 	case targetDarwin:
 		cliNotice("Wendy Agent for Mac currently supports native Swift apps.")
 		return langSwift, nil

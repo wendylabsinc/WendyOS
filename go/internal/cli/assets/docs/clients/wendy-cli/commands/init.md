@@ -45,6 +45,8 @@ The interactive picker has Linux, Mac, and Microcontrollers tabs, matching `wend
 
 Press Enter to open a group, then select a project. **Back to deployment groups** returns to the group picker. **No template** starts manual setup. A bare `--template` also uses the groups, with projects limited to `--target` when supplied. A concrete `--template <name>` skips group browsing.
 
+The ESP32 project list shows each template's **Runtime**. WebAssembly is experimental, so init prints a warning before scaffolding a WebAssembly starter or template. In the wizard, press **Y** to continue or **Enter** or **N** to go back. Headless runs and commands that name a template continue after the warning.
+
 Catalog authors can set a Linux template's optional `deployment` field in `meta.json` to `edge-ai`, `unitree-g1`, `unitree-go2`, or `rosmaster`. Existing catalogs work without this field: `g1-*` and `go2-*` projects go into their robot groups, `rc-car` and `rosmaster-*` projects go into ROSMaster, and other Linux projects go into Edge AI.
 
 | `--target` | `platform` written to `wendy.json` | Languages |
