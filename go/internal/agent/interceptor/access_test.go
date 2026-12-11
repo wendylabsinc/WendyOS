@@ -6,23 +6,30 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"net"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	_ "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"go.uber.org/zap"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 // Every agent call has exactly one role, and the table names no call that
@@ -214,5 +221,141 @@ func TestClosedAuthorizer(t *testing.T) {
 		if role, ok := trustedkeys.CallerRole(ctx); err != nil || !ok || role != c.want {
 			t.Errorf("%s: caller role %v (marked %v, err %v), want %v", c.name, role, ok, err, c.want)
 		}
+	}
+}
+
+// A stream ends with a permission error once its key is removed, whether its
+// handler watches its context or only sends; another key's stream goes on.
+// Certificate expiry ends an enrolled caller's stream the same way.
+func TestStreamsEndWithTheirAccess(t *testing.T) {
+	keys, err := trustedkeys.Open(filepath.Join(t.TempDir(), trustedkeys.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerKey, victimKey := spkiOf(t), spkiOf(t)
+	o, err := keys.Close(ownerKey, "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	victim, err := keys.Add(victimKey, trustedkeys.RoleOwner, "", o.Fingerprint(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spkiByName := map[string][]byte{"owner": ownerKey, "victim": victimKey}
+	expiry := map[string]time.Time{"owner": time.Now().Add(time.Hour), "victim": time.Now().Add(time.Hour), "unrelated expired": time.Now().Add(time.Hour), "expiring": time.Now().Add(300 * time.Millisecond)}
+	// Stands in for the TLS handshake: the peer carries the key named in the
+	// metadata.
+	asKey := func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, h grpc.StreamHandler) error {
+		name := metadata.ValueFromIncomingContext(ss.Context(), "key")[0]
+		offer := []*x509.Certificate{
+			{RawSubjectPublicKeyInfo: spkiByName[name], NotAfter: expiry[name], ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}},
+		}
+		if name == "unrelated expired" {
+			// The client also sent a certificate the verified path does not use.
+			offer = append(offer, &x509.Certificate{NotAfter: time.Now().Add(-time.Hour)})
+		}
+		p := &peer.Peer{AuthInfo: credentials.TLSInfo{State: tls.ConnectionState{PeerCertificates: offer}}}
+		return h(srv, &callerStream{ServerStream: ss, ctx: peer.NewContext(ss.Context(), p)})
+	}
+	authz := &ClosedAuthorizer{Logger: zap.NewNop(), Listener: ClosedKeyListener, Keys: keys}
+	certExpiry := func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, h grpc.StreamHandler) error {
+		if name := metadata.ValueFromIncomingContext(ss.Context(), "key")[0]; name == "owner" || name == "victim" {
+			return authz.Stream()(srv, ss, info, h)
+		}
+		return StreamMTLSInterceptor(zap.NewNop(), certs.Scope{}, OrgModeOff)(srv, ss, info, h)
+	}
+	const method = "/wendy.agent.services.v1.WendyShellService/HostShell"
+	srv := grpc.NewServer(grpc.ChainStreamInterceptor(asKey, certExpiry))
+	srv.RegisterService(&grpc.ServiceDesc{
+		ServiceName: "wendy.agent.services.v1.WendyShellService",
+		HandlerType: (*any)(nil),
+		Streams: []grpc.StreamDesc{{StreamName: "HostShell", ServerStreams: true, ClientStreams: true,
+			Handler: func(_ any, ss grpc.ServerStream) error {
+				var mode wrapperspb.StringValue
+				if err := ss.RecvMsg(&mode); err != nil {
+					return err
+				}
+				for {
+					if err := ss.SendMsg(&mode); err != nil {
+						return err
+					}
+					if mode.GetValue() == "watches context" {
+						<-ss.Context().Done()
+						return nil
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}}},
+	}, nil)
+	lis := bufconn.Listen(1 << 20)
+	go srv.Serve(lis)
+	t.Cleanup(srv.Stop)
+	conn, err := grpc.NewClient("passthrough:///device",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	open := func(key, mode string) grpc.ClientStream {
+		t.Helper()
+		st, err := conn.NewStream(metadata.AppendToOutgoingContext(ctx, "key", key), &grpc.StreamDesc{ServerStreams: true, ClientStreams: true}, method)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SendMsg(wrapperspb.String(mode)); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.RecvMsg(new(wrapperspb.StringValue)); err != nil {
+			t.Fatalf("%s %s: stream did not open: %v", key, mode, err)
+		}
+		return st
+	}
+	ending := map[string]grpc.ClientStream{
+		"removed key, handler watches context": open("victim", "watches context"),
+		"removed key, handler only sends":      open("victim", "only sends"),
+		"expired certificate":                  open("expiring", "only sends"),
+	}
+	survivors := map[string]grpc.ClientStream{
+		"another key": open("owner", "only sends"),
+		"an unrelated expired certificate offered": open("unrelated expired", "only sends"),
+	}
+
+	if _, err := keys.Remove(victim.Fingerprint(), o.Fingerprint()); err != nil {
+		t.Fatal(err)
+	}
+	for name, st := range ending {
+		var err error
+		for err == nil {
+			err = st.RecvMsg(new(wrapperspb.StringValue))
+		}
+		if status.Code(err) != codes.PermissionDenied {
+			t.Errorf("%s: stream ended with %v, want PermissionDenied", name, err)
+		}
+	}
+	for name, st := range survivors {
+		if err := st.RecvMsg(new(wrapperspb.StringValue)); err != nil {
+			t.Errorf("stream with %s ended: %v", name, err)
+		}
+	}
+}
+
+// A clock stepped forward past NotAfter (NTP on a device that booted with a
+// stale clock) ends the stream without waiting out the original timer.
+func TestExpiryWatchFollowsClockSteps(t *testing.T) {
+	var step atomic.Int64
+	now := func() time.Time { return time.Now().Add(time.Duration(step.Load())) }
+	ended := make(chan error, 1)
+	go func() { ended <- expiryWatch(time.Now().Add(time.Hour), now, 10*time.Millisecond)(make(chan struct{})) }()
+	step.Store(int64(2 * time.Hour))
+	select {
+	case err := <-ended:
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("ended with %v, want PermissionDenied", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream outlived its certificate after the clock stepped forward")
 	}
 }
