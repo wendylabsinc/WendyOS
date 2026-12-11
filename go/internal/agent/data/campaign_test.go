@@ -109,6 +109,41 @@ func TestParseCampaignRequiresAuthorDeclaredVersion(t *testing.T) {
 	}
 }
 
+func TestContinuousCampaignMode(t *testing.T) {
+	const triggers = "  triggers: [{event: go}]"
+	base := string(minimalCampaign(1, "telemetry: true", "always"))
+	parse := func(settings string) (Campaign, error) {
+		return ParseCampaign([]byte(strings.Replace(base, triggers, settings, 1)))
+	}
+	rolling, err := parse("  mode: continuous")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rolling.AfterTriggerDuration() != time.Second || rolling.DrainDuration() != 0 || rolling.Capture.Mode != CaptureModeContinuous {
+		t.Fatalf("unexpected continuous window: %+v", rolling.Capture)
+	}
+	if _, _, matched := rolling.Match(ApplicationRecord{Type: "event", Name: "go"}); matched {
+		t.Fatal("event matched a continuous campaign")
+	}
+	digestCapture := rolling.planDigestInput()["capture"].(map[string]any)
+	if digestCapture["mode"] != CaptureModeContinuous {
+		t.Fatalf("capture mode missing from plan identity: %+v", digestCapture)
+	}
+	withDrain, err := parse("  mode: continuous\n  drain: 500ms")
+	if err != nil || withDrain.DrainDuration() != 500*time.Millisecond {
+		t.Fatalf("explicit drain was lost: %+v, %v", withDrain.Capture, err)
+	}
+	triggered, err := parse("  mode: triggered\n" + triggers)
+	if err != nil || triggered.DrainDuration() != DefaultSealDrain {
+		t.Fatalf("explicit triggered mode: %+v, %v", triggered.Capture, err)
+	}
+	for _, invalid := range []string{"", "  mode: scheduled", "  mode: triggered", "  mode: continuous\n" + triggers} {
+		if _, err := parse(invalid); err == nil {
+			t.Errorf("accepted invalid capture settings %q", invalid)
+		}
+	}
+}
+
 func TestUploadPolicyValidation(t *testing.T) {
 	if _, err := ParseCampaign(minimalCampaign(1, "telemetry: true", "sometimes")); err == nil || !strings.Contains(err.Error(), "always, wifi, or manual") {
 		t.Fatalf("invalid upload.when accepted: %v", err)

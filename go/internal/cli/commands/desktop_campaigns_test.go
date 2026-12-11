@@ -24,7 +24,7 @@ func TestDesktopCampaignHumanPlan(t *testing.T) {
 	if p.Notify.Event != p.Inference.Event || p.Capture.Triggers[0].Event != p.Inference.Event {
 		t.Fatal("notification and capture must match the emitted detection event")
 	}
-	if p.Upload.When != "manual" || p.Capture.Buffer != "10s" || p.Capture.AfterTrigger != "10s" {
+	if p.Upload.When != "manual" || p.Upload.Destination != "" || p.Capture.Buffer != "10s" || p.Capture.AfterTrigger != "10s" {
 		t.Fatal("default clips should stay local with bounded pre/post capture")
 	}
 }
@@ -57,7 +57,7 @@ func TestDesktopCampaignWarnsWhenTheModelMissesItsRate(t *testing.T) {
 
 func TestDesktopCampaignLiteralSourceAndAppEvent(t *testing.T) {
 	camera := "sensorlink:camera-1:camera\nnotify: injected"
-	raw, err := DesktopCampaignYAML(DesktopCampaignInput{Name: "door", Camera: camera, Event: "door_opened", After: 5})
+	raw, err := DesktopCampaignYAML(DesktopCampaignInput{Name: "door", Camera: camera, Event: "door_opened", After: 5, Upload: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,6 +67,9 @@ func TestDesktopCampaignLiteralSourceAndAppEvent(t *testing.T) {
 	}
 	if p.Sources[0].Camera != camera || p.Notify != nil || p.Inference != nil || p.Capture.Triggers[0].Event != "door_opened" {
 		t.Fatal("input must stay literal and recording-only must not install a detector or send notifications")
+	}
+	if p.Upload.When != "always" || p.Upload.Destination != "wendy" {
+		t.Fatalf("enabling Wendy Cloud uploads produced %+v", p.Upload)
 	}
 }
 func TestDesktopCampaignRejectsInvalidOptions(t *testing.T) {

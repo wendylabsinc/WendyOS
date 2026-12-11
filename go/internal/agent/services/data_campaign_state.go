@@ -37,6 +37,7 @@ func (s *DataService) CampaignArm(_ context.Context, req *agentpbv2.DataCampaign
 	if err != nil {
 		return nil, campaignLookupError(name, err)
 	}
+	s.reconcileContinuousCampaign(name)
 	if changed {
 		// Both subscribe to cameras, so they run off the request path, exactly
 		// as they do after a deploy.
@@ -103,11 +104,16 @@ func (s *DataService) disarmCampaign(name string) (data.Campaign, bool, *agentpb
 	if err != nil {
 		return data.Campaign{}, false, nil, err
 	}
+	s.reconcileContinuousCampaign(name)
 	// Unconditionally, so a ring left behind by any earlier race is released
 	// by disarming again.
 	s.disarmPreRoll(name)
 	var recording *agentpbv2.DataEpisode
 	if session, ok := s.manager.ActiveSession(name); ok {
+		if campaign.Capture.Mode == data.CaptureModeContinuous {
+			_, err = s.stopCaptureLocked(context.Background(), name)
+			return campaign, changed, nil, err
+		}
 		recording = &agentpbv2.DataEpisode{Id: session.ID, Name: name, State: "recording", BootId: session.BootID}
 	}
 	return campaign, changed, recording, nil
@@ -161,6 +167,7 @@ func (s *DataService) removeCampaign(ctx context.Context, name string, force boo
 	if err != nil {
 		return data.Campaign{}, nil, campaignLookupError(name, err)
 	}
+	s.reconcileContinuousCampaign(name)
 	s.disarmPreRoll(name)
 	var sealed *agentpbv2.DataEpisode
 	if recording {
@@ -187,9 +194,8 @@ func (s *DataService) removeCampaign(ctx context.Context, name string, force boo
 	return removed, sealed, nil
 }
 
-// requireArmed refuses to open an episode for a campaign that is disarmed or
-// no longer deployed.
-func (s *DataService) requireArmed(name string) error {
+// Recheck the plan after source discovery and acquisition of the capture lock.
+func (s *DataService) requireArmedRevision(name, revision string) error {
 	current, err := s.manager.Campaign(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return status.Errorf(codes.FailedPrecondition, "campaign %s was removed", name)
@@ -199,6 +205,9 @@ func (s *DataService) requireArmed(name string) error {
 	}
 	if current.State != data.CampaignStateArmed {
 		return campaignDisarmedError(name)
+	}
+	if revision != "" && current.Revision != revision {
+		return status.Errorf(codes.FailedPrecondition, "campaign %s was redeployed while resolving capture sources", name)
 	}
 	return nil
 }

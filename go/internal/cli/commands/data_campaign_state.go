@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -13,7 +14,7 @@ import (
 
 func newDataCampaignArmCmd() *cobra.Command {
 	return &cobra.Command{Use: "arm <campaign>", Short: "Switch a disarmed campaign back on",
-		Long: "Arm a disarmed campaign again: its triggers fire, its inference restarts and its camera pre-roll resumes.\nArming a campaign that is already armed changes nothing.",
+		Long: "Resume the campaign's continuous recording or its configured triggers, inference and camera pre-roll.\nArming a campaign that is already armed changes nothing.",
 		Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			return withDataClient(cmd.Context(), func(client agentpbv2.DataServiceClient) error {
 				response, err := client.CampaignArm(cmd.Context(), &agentpbv2.DataCampaignArmRequest{Name: args[0]})
@@ -33,7 +34,7 @@ func newDataCampaignDisarmCmd() *cobra.Command {
 		Long: "Disarm a deployed campaign: its triggers stop firing, its inference stops and its camera pre-roll is released,\n" +
 			"so the camera is no longer held for it. The plan, its revision and every recorded episode are kept, and the\n" +
 			"campaign stays disarmed across agent restarts, reboots and redeploys until it is armed again.\n" +
-			"A recording in progress is not cut short: it finishes its after_trigger window and is sealed normally.",
+			"Disarming seals the active continuous segment. A triggered episode finishes its after_trigger window.",
 		Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			return withDataClient(cmd.Context(), func(client agentpbv2.DataServiceClient) error {
 				response, err := client.CampaignDisarm(cmd.Context(), &agentpbv2.DataCampaignDisarmRequest{Name: args[0]})
@@ -86,8 +87,12 @@ func writeCampaignArmed(out io.Writer, response *agentpbv2.DataCampaignArmRespon
 		_, err := fmt.Fprintf(out, "Campaign %s is already armed (revision %s).\n", campaign.GetName(), shortRevision(campaign.GetRevision()))
 		return err
 	}
-	_, err := fmt.Fprintf(out, "Campaign %s: %s (revision %s)\nIts triggers, inference and camera pre-roll are running again.\n",
-		campaign.GetName(), campaign.GetState(), shortRevision(campaign.GetRevision()))
+	message := "Its triggers, inference and camera pre-roll are running again."
+	if campaignPlan(campaign).Capture.Mode == data.CaptureModeContinuous {
+		message = "Continuous capture is armed."
+	}
+	_, err := fmt.Fprintf(out, "Campaign %s: %s (revision %s)\n%s\n",
+		campaign.GetName(), campaign.GetState(), shortRevision(campaign.GetRevision()), message)
 	return err
 }
 
@@ -97,7 +102,10 @@ func writeCampaignDisarmed(out io.Writer, response *agentpbv2.DataCampaignDisarm
 		fmt.Fprintf(out, "Campaign %s is already disarmed (revision %s).\n", campaign.GetName(), shortRevision(campaign.GetRevision()))
 	} else {
 		fmt.Fprintf(out, "Campaign %s: %s (revision %s)\n", campaign.GetName(), campaign.GetState(), shortRevision(campaign.GetRevision()))
-		if campaignInferenceStopping(campaign) {
+		plan := campaignPlan(campaign)
+		if plan.Capture.Mode == data.CaptureModeContinuous {
+			fmt.Fprintln(out, "Continuous capture has stopped. The plan and its episodes are kept.")
+		} else if plan.InferenceStatus != nil && plan.InferenceStatus.State == "stopping" {
 			// The agent stopped waiting for the worker; its warning says so.
 			fmt.Fprintln(out, "Its triggers are stopped and its camera pre-roll is released; its inference is still stopping. The plan and its episodes are kept.")
 		} else {
@@ -111,19 +119,12 @@ func writeCampaignDisarmed(out io.Writer, response *agentpbv2.DataCampaignDisarm
 	return err
 }
 
-// campaignInferenceStopping reports whether the agent returned the campaign
-// with its inference worker still exiting, which a disarm reports when the
-// worker outlived the agent's wait for it.
-func campaignInferenceStopping(campaign *agentpbv2.DataCampaign) bool {
-	var plan struct {
-		InferenceStatus *struct {
-			State string `json:"state"`
-		} `json:"inference_status"`
+func campaignPlan(campaign *agentpbv2.DataCampaign) data.Campaign {
+	var plan data.Campaign
+	if err := json.Unmarshal(campaign.GetPlanJson(), &plan); err != nil {
+		return data.Campaign{}
 	}
-	if json.Unmarshal(campaign.GetPlanJson(), &plan) != nil || plan.InferenceStatus == nil {
-		return false
-	}
-	return plan.InferenceStatus.State == "stopping"
+	return plan
 }
 
 func writeCampaignRemoved(out io.Writer, response *agentpbv2.DataCampaignRemoveResponse) error {

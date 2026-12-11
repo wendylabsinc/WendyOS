@@ -770,6 +770,8 @@ func main() {
 	for _, p := range sensorStore.List() {
 		sensorRunner.Start(p, "")
 	}
+	stopContinuous := dataSvc.StartContinuousCampaigns(ctx)
+	defer stopContinuous()
 
 	bleDispatcher := bluetooth.NewDispatcher(networkMgr, containerdClient, hwDiscoverer, btManager)
 

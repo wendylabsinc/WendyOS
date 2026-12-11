@@ -3,6 +3,7 @@
 package data
 
 import (
+	"strings"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/timesync"
@@ -101,12 +102,13 @@ type Source struct {
 }
 
 type SourceStats struct {
-	Source          Source  `json:"source"`
-	RequestedOffset int64   `json:"requested_offset_nanos"`
-	ActualOffset    int64   `json:"actual_offset_nanos"`
-	Count           uint64  `json:"count"`
-	Drops           *uint64 `json:"drops,omitempty"`
-	DropAccounting  string  `json:"drop_accounting"`
+	AudioActivity   *AudioActivity `json:"audio_activity,omitempty"`
+	Source          Source         `json:"source"`
+	RequestedOffset int64          `json:"requested_offset_nanos"`
+	ActualOffset    int64          `json:"actual_offset_nanos"`
+	Count           uint64         `json:"count"`
+	Drops           *uint64        `json:"drops,omitempty"`
+	DropAccounting  string         `json:"drop_accounting"`
 	// ArmedDrops is present only for a source a campaign armed for pre-roll,
 	// and counts frames the hub dropped for the standby subscription during
 	// the ARMED period, before the trigger opened this episode. Those frames
@@ -124,6 +126,15 @@ type SourceStats struct {
 	// during the episode. It is absent, not zeroed, for a source no model
 	// consumed.
 	ModelInputs *SourceModelInputs `json:"model_inputs,omitempty"`
+}
+
+// AudioActivity counts PCM frames received from a monitored input. A frame spans
+// every channel at one sample instant. OmittedSilentFrames counts only frames
+// in wholly zero intervals for which the recorder saved timing instead of a WAV.
+type AudioActivity struct {
+	MonitoredFrames     uint64 `json:"monitored_frames"`
+	OmittedSilentFrames uint64 `json:"omitted_silent_frames"`
+	SampleRate          uint32 `json:"sample_rate"`
 }
 
 // DropAccountingSourceAbsent is the DropAccounting of a source a campaign
@@ -253,10 +264,14 @@ type ClockMapping struct {
 // CaptureSession is the immutable episode context handed to source adapters.
 // Directory names the journaled .partial directory and is never user supplied.
 type CaptureSession struct {
-	ID               string
-	Directory        string
-	RequestBootNanos int64
-	BootID           string
+	OmitSilentAudio bool
+	// ContinueOnSourceError lets rolling capture keep other sources recording
+	// and report individual startup failures in the sealed manifest.
+	ContinueOnSourceError bool
+	ID                    string
+	Directory             string
+	RequestBootNanos      int64
+	BootID                string
 	// CampaignKey is the concurrency key of the episode's campaign
 	// (AdHocEpisodeKey for campaign-less episodes). Capture adapters use it to
 	// find the standby pre-roll ring a campaign armed for its camera sources, so
@@ -267,6 +282,7 @@ type CaptureSession struct {
 
 // CaptureResult is reported by an adapter before the episode is sealed.
 type CaptureResult struct {
+	AudioActivity  *AudioActivity
 	SourceID       string
 	ClockDomain    string
 	SourceDetail   string
@@ -280,6 +296,15 @@ type CaptureResult struct {
 	MappingError    *int64
 	Discontinuities uint64
 	Mappings        []ClockMapping
+}
+
+// SourceStartFailure records a source that became unavailable at capture startup.
+func SourceStartFailure(source Source, err error) CaptureResult {
+	return CaptureResult{
+		SourceID:       source.ID,
+		SourceDetail:   strings.TrimSpace(source.Detail + " (not captured: " + err.Error() + ")"),
+		DropAccounting: DropAccountingSourceAbsent,
+	}
 }
 
 // MonotonicMappingSample is a sandwich sample mapping Linux CLOCK_MONOTONIC
@@ -434,9 +459,10 @@ type Manifest struct {
 }
 
 type StartOptions struct {
-	Name           string
-	Sources        []string
-	ExcludeSources []string
+	ContinuousCampaign bool
+	Name               string
+	Sources            []string
+	ExcludeSources     []string
 	// SourceCaptures carries per-source capture policies keyed by resolved
 	// source ID (see Manager.ResolveCampaignSources).
 	SourceCaptures        map[string]*SourceCapture

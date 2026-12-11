@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -133,6 +134,7 @@ func scriptedReceipts(brackets ...audioReceipt) func() (int64, int64, int64, err
 // audioRun scripts one capture: the PCM the fake stream yields, the clock the
 // capture reads, and the instant the episode was requested.
 type audioRun struct {
+	omitSilentAudio  bool
 	capture          *data.SourceCapture
 	chunks           [][]byte
 	receipts         func() (int64, int64, int64, error)
@@ -152,7 +154,7 @@ func runAudioCaptureWith(t *testing.T, run audioRun) (data.CaptureResult, string
 		},
 		captureReceipt: run.receipts,
 	}
-	session := data.CaptureSession{ID: "ep", Directory: sessionDir, RequestBootNanos: run.requestBootNanos}
+	session := data.CaptureSession{ID: "ep", Directory: sessionDir, RequestBootNanos: run.requestBootNanos, OmitSilentAudio: run.omitSilentAudio}
 	running, err := adapter.Start(context.Background(), session, []data.Source{source})
 	if err != nil {
 		t.Fatalf("adapter start: %v", err)
@@ -180,7 +182,12 @@ func runAudioCapture(t *testing.T, capture *data.SourceCapture, chunks [][]byte)
 // readAudioIndex parses index.jsonl, one record per sealed segment.
 func readAudioIndex(t *testing.T, dir string) []audioIndexRecord {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(dir, "index.jsonl"))
+	return readAudioIndexFile(t, filepath.Join(dir, "index.jsonl"))
+}
+
+func readAudioIndexFile(t *testing.T, path string) []audioIndexRecord {
+	t.Helper()
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -938,5 +945,109 @@ func TestAudioRecorderExitBeforeStopIsACaptureError(t *testing.T) {
 	}
 	if !strings.Contains(results[0].SourceDetail, "capture ended early") {
 		t.Fatalf("source detail %q does not record the early end on the source", results[0].SourceDetail)
+	}
+}
+
+func TestContinuousAudioKeepsOtherMicrophonesWhenOneRefuses(t *testing.T) {
+	adapter := &audioDataAdapter{
+		audio: &AudioService{},
+		openStream: func(_ context.Context, id uint32) (audioStream, error) {
+			if id == 1 {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return &fakeAudioStream{chunks: [][]byte{loudChunk()}}, nil
+		},
+	}
+	session := data.CaptureSession{Directory: t.TempDir(), ContinueOnSourceError: true}
+	running, err := adapter.Start(t.Context(), session, []data.Source{
+		{ID: "audio:0", Kind: "audio"}, {ID: "audio:1", Kind: "audio"}, {ID: "audio:2", Kind: "audio"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	results, err := running.Stop(t.Context())
+	if err != nil || len(results) != 3 {
+		t.Fatalf("stop returned %+v, %v", results, err)
+	}
+	for _, result := range results {
+		if result.SourceID == "audio:1" {
+			if result.DropAccounting != data.DropAccountingSourceAbsent || !strings.Contains(result.SourceDetail, "unexpected EOF") {
+				t.Errorf("refused microphone result: %+v", result)
+			}
+		} else if result.Count == 0 {
+			t.Errorf("missing samples from healthy microphone: %+v", result)
+		}
+	}
+}
+
+func TestAudioRollingOmitsDigitalSilenceAndRecordsItsTiming(t *testing.T) {
+	chunks := append(fillOneSegment(audioChunkBytes), pcmChunk(4800))
+	first := bootReceipt(2*time.Second, time.Microsecond)
+	last := bootReceipt(12*time.Second, time.Microsecond)
+	r, dir := runAudioCaptureWith(t, audioRun{omitSilentAudio: true, chunks: chunks, receipts: scriptedReceipts(first, last), requestBootNanos: int64(time.Second)})
+	if wavs := wavFragments(t, dir); len(wavs) != 0 || r.Count != 0 || len(readAudioIndex(t, dir)) != 0 {
+		t.Fatalf("silent input produced WAVs %v, count %d", wavs, r.Count)
+	}
+	frames := uint64((audioSegmentBytes + 4800) / audioBytesPerSample)
+	if a := r.AudioActivity; a == nil || a.OmittedSilentFrames != frames || a.MonitoredFrames != frames || a.SampleRate != audioSampleRate {
+		t.Fatalf("silence accounting = %+v, want %d frames", a, frames)
+	}
+	rows := readAudioIndexFile(t, filepath.Join(dir, "silence.jsonl"))
+	if len(rows) != 2 {
+		t.Fatalf("got %d silence intervals, want 2", len(rows))
+	}
+	for i, size := range []int{int(audioSegmentBytes), 4800} {
+		row := rows[i]
+		if !row.DigitalSilence || row.Segment != "" || row.ByteSize != 0 || row.SampleFrames != uint64(size/audioBytesPerSample) || row.DurationNanos != pcmDurationNanos(size) {
+			t.Fatalf("bad silence row %d: %+v", i, row)
+		}
+	}
+	wantStart := first.mid - int64(time.Second) - pcmDurationNanos(audioChunkBytes) - int64(audioPipelineDelayEstimate)
+	if rows[0].CanonicalEpisodeNanos != wantStart || rows[0].CanonicalUncertaintyNanos <= 0 {
+		t.Fatalf("silent segment lost its timing: %+v", rows[0])
+	}
+}
+
+func TestAudioRollingPreservesQuietSignalsAndSilentPrefix(t *testing.T) {
+	chunks := fillOneSegment(audioChunkBytes)
+	// The smallest positive sample straddles two pipe reads in a segment
+	// with a long silent prefix and a silent tail.
+	prefix := silentChunk()
+	chunks = append(chunks, prefix, []byte{1}, []byte{0, 0, 0})
+	r, dir := runAudioCaptureWith(t, audioRun{omitSilentAudio: true, chunks: chunks})
+	rows := readAudioIndex(t, dir)
+	if len(rows) != 1 || r.Count != 1 || rows[0].DigitalSilence || rows[0].Segment == "" {
+		t.Fatalf("expected one playable segment, got rows %+v / count %d", rows, r.Count)
+	}
+	path := filepath.Join(dir, filepath.Base(rows[0].Segment))
+	want := append(bytes.Clone(prefix), 1, 0, 0, 0)
+	if wavDataBytes(t, path) != int64(len(want)) {
+		t.Fatal("wrong WAV payload length")
+	}
+	actual, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(actual[wavHeaderBytes:], want) {
+		t.Fatalf("quiet PCM, prefix or tail changed: %v", err)
+	}
+	if a := r.AudioActivity; a == nil || a.OmittedSilentFrames != uint64(audioSegmentBytes/audioBytesPerSample) || a.MonitoredFrames != a.OmittedSilentFrames+uint64(len(want)/audioBytesPerSample) {
+		t.Fatalf("mixed input accounting = %+v", a)
+	}
+}
+
+func TestAudioRollingReportsUnwritableSilenceSidecar(t *testing.T) {
+	source := data.Source{ID: "audio:0", Kind: "audio"}
+	session := data.CaptureSession{Directory: t.TempDir(), OmitSilentAudio: true}
+	if err := os.MkdirAll(filepath.Join(session.Directory, "audio", safeCaptureName(source.ID), "silence.jsonl"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	adapter := &audioDataAdapter{openStream: func(context.Context, uint32) (audioStream, error) {
+		return &fakeAudioStream{chunks: [][]byte{silentChunk()}}, nil
+	}}
+	run, err := adapter.Start(t.Context(), session, []data.Source{source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	results, err := run.Stop(t.Context())
+	if err == nil || len(results) != 1 || results[0].AudioActivity.OmittedSilentFrames != 0 || !strings.Contains(results[0].SourceDetail, "silence.jsonl") {
+		t.Fatalf("finalize returned results %+v and error %v", results, err)
 	}
 }

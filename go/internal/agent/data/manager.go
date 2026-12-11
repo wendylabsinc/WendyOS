@@ -552,7 +552,17 @@ func (m *Manager) StartContext(ctx context.Context, opts StartOptions) (Manifest
 			m.warnf("%s", note)
 		}
 	}
-	selected, err := selectSources(discovered, include, exclude)
+	// The campaign resolver used an earlier inventory. A microphone unplugged
+	// since then must cost a continuous segment only that microphone.
+	if opts.ContinuousCampaign {
+		var absent []Source
+		include, absent = recheckContinuousSources(discovered, include)
+		opts.UnresolvedSources = append(opts.UnresolvedSources, absent...)
+	}
+	var selected []Source
+	if len(include) != 0 || len(opts.Sources) == 0 {
+		selected, err = selectSources(discovered, include, exclude)
+	}
 	if err != nil {
 		_ = os.Remove(dir)
 		return Manifest{}, err
@@ -780,10 +790,14 @@ func (m *Manager) ApplyCaptureResults(key string, results []CaptureResult) error
 				stats.ActualOffset = *result.ActualOffset
 			}
 			stats.Count = result.Count
+			stats.AudioActivity = result.AudioActivity
 			stats.Drops = result.Drops
 			stats.ArmedDrops = result.ArmedDrops
 			if result.DropAccounting != "" {
 				stats.DropAccounting = result.DropAccounting
+				if result.DropAccounting == DropAccountingSourceAbsent {
+					stats.Source.Healthy = false
+				}
 			}
 			stats.MappingError = result.MappingError
 			stats.Discontinuities = result.Discontinuities
@@ -2063,6 +2077,35 @@ func RecordedByDefault(s Source) bool {
 	// A paired Go2 can also publish the same front camera on a ROS 2 loopback.
 	// Select the pairing-owner WebRTC feed only when its source is named.
 	return s.Healthy && !(s.Kind == "camera" && strings.HasPrefix(s.ID, "unitree:"))
+}
+
+func recheckContinuousSources(discovered []Source, requested []string) ([]string, []Source) {
+	current := make(map[string]Source, len(discovered))
+	for _, source := range discovered {
+		current[source.ID] = source
+	}
+	var selected []string
+	var absent []Source
+	for _, id := range requested {
+		source, ok := current[id]
+		if ok && RecordedByDefault(source) {
+			selected = append(selected, id)
+			continue
+		}
+		if !ok {
+			kind, _, _ := strings.Cut(id, ":")
+			switch kind {
+			case "v4l2", "ipcamera", "unitree":
+				kind = "camera"
+			}
+			source = Source{ID: id, Kind: kind, Detail: "Source disappeared between discovery and capture startup."}
+		} else {
+			source.Detail = strings.TrimSpace(source.Detail + " Unavailable at capture startup. " + source.UnusableReason)
+			source.Healthy = false
+		}
+		absent = append(absent, source)
+	}
+	return selected, absent
 }
 
 func selectSources(all []Source, include, exclude []string) ([]Source, error) {

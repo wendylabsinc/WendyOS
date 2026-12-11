@@ -235,6 +235,63 @@ func TestVisualAudioUsesVerifiedSegmentTimeAndRejectsDurationMismatch(t *testing
 		t.Fatal("accepted invented duration")
 	}
 }
+
+const visualSilenceFixture = `{"digital_silence":true,"canonical_episode_nanos":1000000000,"duration_nanos":50000000,"sample_frames":2400,"sample_rate":48000,"channels":1,"byte_size":0}`
+
+func TestVisualDigitalSilenceAlongsideRecordedAudio(t *testing.T) {
+	c := &visualFixtureClient{manifest: data.Manifest{ID: "episode", State: "complete", CanonicalClock: "CLOCK_BOOTTIME"}, files: map[string][]byte{}}
+	addVisualFile(c, "audio/mic/silence.jsonl", "audio:mic", []byte(visualSilenceFixture))
+	addVisualFile(c, "audio/mic/a.wav", "audio:mic", audioFixture())
+	addVisualFile(c, "audio/mic/index.jsonl", "audio:mic", []byte(`{"canonical_episode_nanos":2000000000,"segment":"audio/mic/a.wav","byte_size":4800,"sample_rate":48000,"channels":1,"duration_nanos":50000000}`))
+	v, err := readVisualEpisode(context.Background(), c, "episode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, audio := range v.Audio {
+		t.Cleanup(func() { _ = os.Remove(audio.Path) })
+	}
+	if len(v.Warnings) != 0 || len(v.Audio) != 1 || v.Audio[0].Start != 2e9 || len(v.Samples) != 3 {
+		t.Fatalf("unexpected sparse audio playback: %+v", v)
+	}
+	for i, wantedTime := range []int64{1e9, 1050000000 - 1} {
+		s := v.Samples[i]
+		if s.Track != "audio:mic" || s.Time != wantedTime || !s.HasValue || s.Value != 0 || s.Label != "Digital silence" {
+			t.Errorf("unexpected silence sample: %+v", s)
+		}
+	}
+	if v.Samples[2].Time != 2e9 || v.Samples[2].Value != .5 {
+		t.Errorf("unexpected subsequent WAV sample: %+v", v.Samples[2])
+	}
+}
+
+func TestVisualSilenceRejectsUnobservedOrInvalidIntervals(t *testing.T) {
+	for _, replacement := range [][2]string{{"true", "false"}, {"2400", "0"}, {"2400", "9223372036854775807"}, {"48000", "0"}, {"50000000", "49999999"}, {"1000000000", "9223372036854775807"}, {`"byte_size":0`, `"segment":"some.wav"`}} {
+		var v VisualSnapshot
+		row := strings.Replace(visualSilenceFixture, replacement[0], replacement[1], 1)
+		if err := v.readAudioSilence(context.Background(), "audio:mic", []byte(row)); err == nil || len(v.Samples) != 0 {
+			t.Errorf("accepted invalid silence interval %s", row)
+		}
+	}
+}
+
+func TestVisualLabelsSilentLegacyWAV(t *testing.T) {
+	c := &visualFixtureClient{manifest: data.Manifest{ID: "episode", State: "complete", CanonicalClock: "CLOCK_BOOTTIME"}, files: map[string][]byte{}}
+	wav := audioFixture()
+	clear(wav[44:])
+	addVisualFile(c, "audio/mic/part.wav", "audio:mic", wav)
+	addVisualFile(c, "audio/mic/index.jsonl", "audio:mic", []byte(`{"canonical_episode_nanos":0,"segment":"audio/mic/part.wav","byte_size":4800,"sample_rate":48000,"channels":1,"duration_nanos":50000000}`))
+	v, err := readVisualEpisode(context.Background(), c, "episode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, audio := range v.Audio {
+		t.Cleanup(func() { _ = os.Remove(audio.Path) })
+	}
+	if len(v.Audio) != 1 || len(v.Samples) != 1 || v.Samples[0].Label != "Digital silence" || v.Samples[0].Value != 0 {
+		t.Fatalf("unexpected silent WAV preview: %+v", v)
+	}
+}
+
 func TestVisualExportPointsAtThePlayableClipOnlyWhenACameraHasOne(t *testing.T) {
 	openRecording := func(c *visualFixtureClient) string {
 		t.Helper()

@@ -68,9 +68,8 @@ const (
 )
 
 // errIngestBlocked wraps a failure that says the ROUTE is wrong rather than the
-// episode. Retrying cannot fix it and every other episode in the backlog will
-// fail identically, so the pass aborts instead of walking the queue and burning
-// each episode's retry budget against the same wall.
+// episode. The worker skips the remaining episodes for that destination and
+// preserves their retry budgets.
 type errIngestBlocked struct {
 	code  codes.Code
 	cause error
@@ -162,44 +161,29 @@ const (
 	uploadStateFailed    = "failed"
 )
 
-// ingestClientFactory produces a DataIngestService client bound to the device's
-// enrolled identity, plus a closeFn the caller must invoke when the pass is
-// done. Production dials the ingest endpoint over mutual TLS; tests inject an
-// in-process client.
-// productionIngestHost is the production Wendy Data Platform ingest. It is not a
-// default: a device uploads here only when a campaign asks for it by naming a
-// destination (see resolveDestination). The device's tenant and bucket are
-// resolved from its certificate identity, never from this host or the plan.
-const productionIngestHost = "ingest.data.wendy.dev"
-
-// wendyDestinationAliases name the production platform, so a campaign opts in to
-// uploading to Wendy Cloud with a short, stable word instead of a hostname:
-// `upload.destination: wendy`.
-var wendyDestinationAliases = map[string]bool{"wendy": true, "default": true}
-
-// resolveDestination turns a campaign's upload.destination (or the
-// WENDY_DATA_INGEST_URL dev override) into the host to dial.
-//
-// EMPTY MEANS DO NOT UPLOAD. A device never sends an episode to any platform
-// unless a campaign named a destination, so an episode is not pumped to the
-// cloud just by existing; without a destination it stays on the device. The
-// aliases `wendy`/`default` resolve to the production platform; anything else is
-// treated as a host (its URL scheme and path stripped by normalizeEndpoint).
-func resolveDestination(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	if wendyDestinationAliases[strings.ToLower(s)] {
-		return productionIngestHost
-	}
-	return normalizeEndpoint(s)
+// A hosted destination needs the device certificate to select its tenant route.
+// Keep it distinct from explicit hosts, including URLs such as https://wendy/.
+type ingestDestination struct {
+	host       string
+	wendyCloud bool
 }
 
-// ingestClientFactory dials one DataIngestService endpoint. host is the
-// destination to dial, resolved per episode from the campaign's
-// upload.destination or the production default (see destinationFor).
-type ingestClientFactory func(ctx context.Context, host string) (client cloudpb.DataIngestServiceClient, closeFn func(), err error)
+func parseIngestDestination(raw string) ingestDestination {
+	raw = strings.TrimSpace(raw)
+	if strings.EqualFold(raw, "wendy") || strings.EqualFold(raw, "default") {
+		return ingestDestination{wendyCloud: true}
+	}
+	return ingestDestination{host: normalizeEndpoint(raw)}
+}
+
+func (d ingestDestination) String() string {
+	if d.wendyCloud {
+		return "wendy"
+	}
+	return d.host
+}
+
+type ingestClientFactory func(ctx context.Context, dest ingestDestination) (client cloudpb.DataIngestServiceClient, closeFn func(), err error)
 
 // DataTransferWorker uploads sealed episodes to the cloud DataIngestService. It
 // consumes Manifest.Upload as a durable queue: episodes marked "pending" (and,
@@ -217,16 +201,9 @@ type DataTransferWorker struct {
 	// lastBlockedCause is the most recent route-level rejection, so a blocked
 	// endpoint is reported once rather than once a minute forever.
 	lastBlockedCause string
-	// ingestHost is the device-wide DEFAULT destination uploads dial when a
-	// campaign does not name one. It is EMPTY by default, which means an episode
-	// does not upload unless its campaign set upload.destination; a device does
-	// not send data to any platform just by existing. WENDY_DATA_INGEST_URL in
-	// main may set a default for dev and test. A campaign's upload.destination
-	// overrides it per episode (see destinationFor). There is no fallback to the
-	// enrolled cloud host: the broker does not serve DataIngestService, so
-	// dialling it only ever produced Unimplemented. Enrollment still provides the
-	// device identity and client certificate; this is only the destination.
-	ingestHost string
+	// defaultDestination applies to campaigns that omit upload.destination.
+	// Its zero value keeps episodes on the device.
+	defaultDestination ingestDestination
 	// identityLogged makes the "no identity" report a once-per-process event.
 	// Without it a device that is enrolled with Cloud but has no certificate
 	// on disk would log the same line on every pass, for ever.
@@ -256,10 +233,7 @@ func NewDataTransferWorker(logger *zap.Logger, manager *data.Manager, provisioni
 		logger:          logger,
 		manager:         manager,
 		provisioningSvc: provisioningSvc,
-		maxAttempts: transferMaxAttempts,
-		// No default destination: ingestHost stays empty, so an episode uploads
-		// only when its campaign names a destination. main may set a device-wide
-		// default from WENDY_DATA_INGEST_URL for dev and test.
+		maxAttempts:     transferMaxAttempts,
 		requeueInterval: transferRequeueInterval,
 		now:             time.Now,
 		newSleeper:      contextSleeper,
@@ -281,12 +255,12 @@ func NewDataTransferWorker(logger *zap.Logger, manager *data.Manager, provisioni
 // carries identity: the header this worker once attached on the override path
 // was a self-asserted identity, and the service no longer reads it.
 func (w *DataTransferWorker) SetIngestEndpoint(endpoint string) {
-	w.ingestHost = resolveDestination(endpoint)
+	w.defaultDestination = parseIngestDestination(endpoint)
 }
 
 // IngestEndpoint reports the configured endpoint, empty when uploads are
 // disabled.
-func (w *DataTransferWorker) IngestEndpoint() string { return w.ingestHost }
+func (w *DataTransferWorker) IngestEndpoint() string { return w.defaultDestination.String() }
 
 // normalizeEndpoint reduces an endpoint value to the host[:port] form the
 // cloud dialler expects, tolerating URL-shaped input.
@@ -366,11 +340,11 @@ func (w *DataTransferWorker) ingestIdentity() (certPEM, chainPEM string, keyData
 
 // dialFactory is the production ingestClientFactory: it waits for provisioning,
 // dials the cloud over mTLS, and returns a DataIngestService client.
-func (w *DataTransferWorker) dialFactory(ctx context.Context, host string) (cloudpb.DataIngestServiceClient, func(), error) {
+func (w *DataTransferWorker) dialFactory(ctx context.Context, dest ingestDestination) (cloudpb.DataIngestServiceClient, func(), error) {
 	if _, _, _, enrolled := w.provisioningSvc.ProvisioningInfo(); !enrolled {
 		return nil, nil, errors.New("data transfer worker: not provisioned")
 	}
-	if host == "" {
+	if dest == (ingestDestination{}) {
 		return nil, nil, errors.New("data transfer worker: no ingest endpoint configured")
 	}
 	certPEM, chainPEM, keyData, err := w.ingestIdentity()
@@ -382,14 +356,15 @@ func (w *DataTransferWorker) dialFactory(ctx context.Context, host string) (clou
 		}
 		return nil, nil, err
 	}
-	// The identity is a client certificate, presented in the TLS handshake and
-	// read by the service from the validated leaf. Nothing else is sent: no
-	// header, nothing from the environment, nothing an app on the device can
-	// influence.
-	conn, err := func() (*grpc.ClientConn, error) {
-		defer clear(keyData)
-		return cloudrelay.DialCloud(host, certPEM, chainPEM, keyData)
-	}()
+	defer clear(keyData)
+	host := dest.host
+	if dest.wendyCloud {
+		host, err = hostedIngestHost(certPEM)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	conn, err := cloudrelay.DialCloud(host, certPEM, chainPEM, keyData)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -406,10 +381,6 @@ func (w *DataTransferWorker) Run(ctx context.Context) {
 	if w.factory == nil || w.manager == nil {
 		return
 	}
-	// No destination gate here: the default is the production platform and each
-	// episode's destination is resolved per campaign at upload time (see
-	// destinationFor), so uploads are enabled out of the box. A campaign may
-	// still route its episodes elsewhere with upload.destination.
 	if w.provisioningSvc != nil {
 		for {
 			if _, _, _, enrolled := w.provisioningSvc.ProvisioningInfo(); enrolled {
@@ -482,16 +453,14 @@ func (w *DataTransferWorker) Run(ctx context.Context) {
 			case blocked != nil:
 				if w.lastBlockedCause != blocked.Error() {
 					w.lastBlockedCause = blocked.Error()
-					w.logger.Error("data transfer worker: ingest endpoint is not accepting uploads; "+
-						"no episode will be retried against it and none has been marked failed",
+					w.logger.Error("data transfer worker: ingest endpoint rejected uploads",
 						zap.String("code", blocked.code.String()), zap.Error(blocked))
 				} else {
 					w.logger.Debug("data transfer worker: ingest still blocked", zap.Error(blocked))
 				}
 			case stalled != nil:
 				w.lastBlockedCause = ""
-				w.logger.Warn("data transfer worker: ingest transport is unavailable; the whole pass "+
-					"backs off and no episode was charged an attempt",
+				w.logger.Warn("data transfer worker: ingest transport is unavailable",
 					zap.String("code", stalled.code.String()), zap.Duration("backoff", delay), zap.Error(stalled))
 			default:
 				w.lastBlockedCause = ""
@@ -524,10 +493,8 @@ func passBackoff(attempt int) time.Duration {
 	return half + time.Duration(rand.Float64()*float64(half))
 }
 
-// runPass dials the cloud, enumerates the upload backlog, and uploads each
-// episode. A failure to dial or enumerate fails the whole pass (retried with
-// backoff); a failure uploading one episode is recorded on that episode's
-// manifest and does not abort the pass.
+// runPass drains each destination independently. Route failures back off the
+// next pass, leaving affected episodes queued.
 func (w *DataTransferWorker) runPass(ctx context.Context) error {
 	episodes, err := w.manager.EpisodesAwaitingUpload()
 	if err != nil {
@@ -539,8 +506,8 @@ func (w *DataTransferWorker) runPass(ctx context.Context) error {
 	// destination is dialled once per pass. A backlog can mix campaigns and
 	// each campaign can route to a different platform (upload.destination), so a
 	// single dial for the whole pass could not serve them all.
-	byDest := map[string][]data.Manifest{}
-	order := make([]string, 0, 1)
+	byDest := map[ingestDestination][]data.Manifest{}
+	order := make([]ingestDestination, 0, 1)
 	for _, mf := range episodes {
 		// Honor backoff: a pending episode whose next-attempt time is in the
 		// future is skipped this pass.
@@ -548,7 +515,7 @@ func (w *DataTransferWorker) runPass(ctx context.Context) error {
 			continue
 		}
 		dest := w.destinationFor(mf)
-		if dest == "" {
+		if dest == (ingestDestination{}) {
 			// No destination for this episode's campaign and no device-wide
 			// default: it is not meant to leave the device. Skip it; it stays
 			// sealed in the quota-bounded store, not uploaded anywhere.
@@ -560,55 +527,54 @@ func (w *DataTransferWorker) runPass(ctx context.Context) error {
 		byDest[dest] = append(byDest[dest], mf)
 	}
 
+	var routeErrors []error
 	for _, dest := range order {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		client, closeFn, err := w.factory(ctx, dest)
-		if err != nil {
-			return fmt.Errorf("acquire ingest client for %q: %w", dest, err)
+		if err := w.uploadTo(ctx, dest, byDest[dest]); err != nil {
+			routeErrors = append(routeErrors, fmt.Errorf("upload to %q: %w", dest, err))
 		}
-		err = func() error {
-			defer closeFn()
-			for _, mf := range byDest[dest] {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				if err := w.processEpisode(ctx, client, mf); err != nil {
-					// Route failure: the rest of this destination's backlog
-					// would fail identically.
-					return err
-				}
+	}
+	return errors.Join(routeErrors...)
+}
+
+func (w *DataTransferWorker) uploadTo(ctx context.Context, dest ingestDestination, episodes []data.Manifest) error {
+	var client cloudpb.DataIngestServiceClient
+	for _, mf := range episodes {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if ok, reason := w.resolveShouldUpload(mf); !ok {
+			w.logger.Debug("data transfer worker: skipping episode", zap.String("episode", mf.ID), zap.String("reason", reason))
+			continue
+		}
+		if client == nil {
+			var closeFn func()
+			var err error
+			client, closeFn, err = w.factory(ctx, dest)
+			if err != nil {
+				return err
 			}
-			return nil
-		}()
-		if err != nil {
+			defer closeFn()
+		}
+		if err := w.processEpisode(ctx, client, mf); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// destinationFor resolves the ingest endpoint an episode uploads to: its
-// campaign's upload.destination when the author set one, otherwise the worker
-// default (productionIngestHost, or the WENDY_DATA_INGEST_URL override main
-// applied). The destination is only a host; the tenant and bucket come from the
-// device certificate, so a plan never carries a credential or a storage layout.
-// destinationFor resolves the host an episode uploads to: its campaign's
-// upload.destination when the author named one (a host, or the `wendy`/`default`
-// alias for production), otherwise the device-wide default (empty unless
-// WENDY_DATA_INGEST_URL set one). An empty result means the episode does not
-// upload. The destination is only a host; the tenant and bucket come from the
-// device certificate, so a plan never carries a credential or a storage layout.
-func (w *DataTransferWorker) destinationFor(mf data.Manifest) string {
+// A campaign's explicit destination takes precedence over the device-wide default.
+func (w *DataTransferWorker) destinationFor(mf data.Manifest) ingestDestination {
 	if name := mf.Trigger.CampaignName; name != "" {
 		if c, err := w.manager.CampaignForUpload(name); err == nil {
-			if d := resolveDestination(c.Upload.Destination); d != "" {
-				return d
+			if dest := parseIngestDestination(c.Upload.Destination); dest != (ingestDestination{}) {
+				return dest
 			}
 		}
 	}
-	return w.ingestHost
+	return w.defaultDestination
 }
 
 // resolveShouldUpload applies the campaign upload.when policy. It returns
@@ -668,15 +634,10 @@ func (w *DataTransferWorker) uploadRate(mf data.Manifest) int64 {
 // move it straight to "failed", and success marks it "uploaded".
 //
 // It returns a non-nil error ONLY when the failure is the route or the network
-// rather than the episode, which is the caller's signal to abandon the pass.
+// rather than the episode, which is the caller's signal to skip this destination for the rest of the pass.
 // The episode is left exactly as it was found in that case: it did nothing
 // wrong, so it keeps its attempt count and its place in the queue.
 func (w *DataTransferWorker) processEpisode(ctx context.Context, client cloudpb.DataIngestServiceClient, mf data.Manifest) error {
-	if ok, reason := w.resolveShouldUpload(mf); !ok {
-		w.logger.Debug("data transfer worker: skipping episode", zap.String("episode", mf.ID), zap.String("reason", reason))
-		return nil
-	}
-
 	// Pin the episode for the whole transfer. Quota eviction skips a pinned
 	// episode, so retention cannot delete the payload from under an open
 	// stream. The "uploading" state alone did not do this: enforceQuota reads

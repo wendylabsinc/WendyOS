@@ -350,7 +350,7 @@ func (a *ros2DataAdapter) Start(ctx context.Context, session data.CaptureSession
 		selection.excludeSensorBridge = sensorBridgeSelected
 	}
 	scs, err := a.service.resolveSidecars(ctx, nil)
-	if err != nil {
+	if err != nil && (!session.ContinueOnSourceError || ctx.Err() != nil) {
 		return nil, err
 	}
 	group := &ros2CaptureGroup{}
@@ -361,19 +361,33 @@ func (a *ros2DataAdapter) Start(ctx context.Context, session data.CaptureSession
 			continue
 		}
 		capture, err := a.startOne(ctx, session, sc, selection)
+		delete(wanted, domainID)
 		if err != nil {
+			if session.ContinueOnSourceError && ctx.Err() == nil {
+				for _, source := range selection.sources {
+					group.refused = append(group.refused, data.SourceStartFailure(source, err))
+				}
+				continue
+			}
 			_, _ = group.Stop(context.Background())
 			return nil, fmt.Errorf("%s: %w", domainID, err)
 		}
 		group.captures = append(group.captures, capture)
-		delete(wanted, domainID)
 	}
 	if len(wanted) != 0 {
-		_, _ = group.Stop(context.Background())
-		// The cached listing described a graph that is no longer there, so it
-		// must not be served to the next caller.
 		a.invalidateDiscovery()
-		return nil, errors.New("ROS 2 graph changed during recorder startup")
+		if err == nil {
+			err = errors.New("ROS 2 graph changed during recorder startup")
+		}
+		if !session.ContinueOnSourceError {
+			_, _ = group.Stop(context.Background())
+			return nil, err
+		}
+		for _, selection := range wanted {
+			for _, source := range selection.sources {
+				group.refused = append(group.refused, data.SourceStartFailure(source, err))
+			}
+		}
 	}
 	return group, nil
 }
@@ -471,10 +485,13 @@ type ros2ExecResult struct {
 	output string
 }
 
-type ros2CaptureGroup struct{ captures []*ros2Capture }
+type ros2CaptureGroup struct {
+	captures []*ros2Capture
+	refused  []data.CaptureResult
+}
 
 func (g *ros2CaptureGroup) Stop(ctx context.Context) ([]data.CaptureResult, error) {
-	var out []data.CaptureResult
+	out := slices.Clone(g.refused)
 	var errs []error
 	for i := len(g.captures) - 1; i >= 0; i-- {
 		r, err := g.captures[i].Stop(ctx)

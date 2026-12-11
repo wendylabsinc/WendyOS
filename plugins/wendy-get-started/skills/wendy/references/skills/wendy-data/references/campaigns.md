@@ -27,7 +27,9 @@ export:
 ```
 
 There is no `applications` YAML source key; campaigns include it automatically.
-At least one trigger is required even when the operator will trigger manually.
+Triggered campaigns require at least one trigger. For unattended capture, set
+`capture.mode: continuous` and omit triggers to record successive episodes of
+`after_trigger` duration while armed. Sources can have gaps at segment boundaries.
 An event trigger matches an application's or agent inference's named event.
 The other trigger form is `model.uncertainty: "> 0.65"`, with a comparison
 against a value in `[0, 1]`. An app must actually publish uncertainty. Do not
@@ -45,7 +47,8 @@ device deployment; it does not fan deployment out to every fleet member.
   SensorLink sensor topics keep pre-roll in memory. Snapshot cameras, audio,
   and other ROS 2 topics have no pre-roll.
 - `after_trigger` must be positive and at most `24h`. `drain` accepts `0s`
-  through `30s`, defaults to `2s`, and accepts late app results after sensor
+  through `30s`, defaults to `2s` for triggered capture or `0s` for continuous
+  capture, and accepts late app results after sensor
   capture stops. It extends episode lifetime, not sensor recording duration.
 - Camera `continuous` and `snapshot` modes are implemented. Snapshot requires
   `interval`, for example `2s`, and a camera that delivers whole frames. Each
@@ -208,8 +211,8 @@ wendy data campaign remove incident-review --device <selector>
 - `disarm` keeps the plan, revision, and episodes, but stops the campaign's
   triggers and agent inference and releases its camera pre-roll, so the camera
   is no longer held for it. `list` and `inspect` show `disarmed`, and
-  `inference_status.state` is `disarmed`. Manual `trigger` is refused. A
-  recording in progress finishes its `after_trigger` window and seals normally.
+  `inference_status.state` is `disarmed`. Manual `trigger` is refused. Disarming
+  seals the current continuous segment. Triggered episodes finish their `after_trigger` window.
 - The state survives agent restarts and reboots. Redeploying a disarmed
   campaign stores the new plan and keeps it disarmed; only `arm` switches it
   back on. Setting `inference.enabled: false` stops only the model, so prefer

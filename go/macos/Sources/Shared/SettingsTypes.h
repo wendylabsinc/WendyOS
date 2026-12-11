@@ -99,13 +99,14 @@ void WDAudioFree(WDAudioResult *value);
 WDStatus *WDSetDefaultAudio(uint64_t session, uint32_t id, int32_t direction);
 typedef struct {
     WDStatus status;
-    char *name, *revision, *before, *after, *upload, *cooldown;
+    char *name, *revision, *before, *after, *upload, *destination, *cooldown;
     int32_t inference;
     double threshold;
+    int32_t continuous;
 } WDCampaignSettingsResult;
 WDCampaignSettingsResult *WDCampaignSettings(uint64_t session, char *name);
 void WDCampaignSettingsFree(WDCampaignSettingsResult *value);
-WDStatus *WDUpdateCampaignSettings(uint64_t session, char *name, char *revision, char *before, char *after, char *upload, char *cooldown, double threshold);
+WDStatus *WDUpdateCampaignSettings(uint64_t session, char *name, char *revision, char *before, char *after, char *upload, char *destination, char *cooldown, double threshold);
 typedef struct {
     WDStatus status;
     char *version, *os, *os_version, *architecture, *board, *serial, *kernel, *jetpack, *cuda, *l4t;

@@ -353,3 +353,26 @@ func TestROS2RecordArgsSortAndDeduplicateTopics(t *testing.T) {
 		t.Fatalf("args = %q", got)
 	}
 }
+
+func TestContinuousROS2KeepsAvailableDomainWhenAnotherDisappears(t *testing.T) {
+	runtime := newRecordingROS2Runtime(testSidecar())
+	adapter := testAdapter(t, runtime)
+	available := "ros2:rmw_cyclonedds_cpp:domain-42"
+	missing := "ros2:rmw_fastrtps_cpp:domain-0"
+	session := data.CaptureSession{ID: "continuous", Directory: t.TempDir(), ContinueOnSourceError: true}
+	capture, err := adapter.Start(t.Context(), session, []data.Source{
+		{ID: available, Kind: "ros2"}, {ID: missing, Kind: "ros2"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	results, err := capture.Stop(t.Context())
+	if err != nil || len(results) != 2 || len(runtime.recorded()) != 1 {
+		t.Fatalf("recorders %v, results %+v, error %v", runtime.recorded(), results, err)
+	}
+	for _, result := range results {
+		if (result.SourceID == missing) != (result.DropAccounting == data.DropAccountingSourceAbsent) {
+			t.Fatalf("unexpected domain status: %+v", result)
+		}
+	}
+}

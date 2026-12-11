@@ -269,6 +269,24 @@ with no trigger, sources or size. The CLI still shows that one, estimates its
 duration from the device's start time and marks it with `~`, and says so in a
 note.
 
+## Hosted episodes
+
+Use `wendy data cloud` to read indexed uploads from the tenant catalogue. Set
+`WENDY_DATA_TENANT_SLUG` to the Data slug and set `WENDY_DATA_READER_CERT` and
+`WENDY_DATA_READER_KEY` to the tenant service certificate chain and key PEM paths.
+Use `--reader-url` for a custom HTTPS origin and `--ca` for a private server CA.
+
+```sh
+wendy data cloud episodes --campaign cloud-upload-demo --limit 10
+wendy data cloud inspect <episode-id>
+wendy data cloud files <episode-id>
+wendy data cloud download <episode-id> telemetry.jsonl -o telemetry.jsonl
+```
+
+`facets` lists available filter values and `predictions <episode-id>` returns a prediction summary.
+Pass a listing's `next_cursor` to `episodes --cursor` for the next page. Downloads stream to
+stdout by default. With `-o`, the CLI writes a new file.
+
 ## Campaign commands
 
 | Command | Description |
@@ -312,8 +330,8 @@ back on. `wendy data campaign arm <name>` reverses it: triggers fire again,
 inference restarts and camera pre-roll is re-armed. Both commands are
 idempotent.
 
-Disarming does not cut short a recording in progress. It finishes its
-`after_trigger` window and is sealed normally; the command names it.
+Disarming seals the active segment of a continuous campaign. A triggered
+episode finishes its `after_trigger` window.
 
 ```console
 $ wendy data campaign disarm c920-yolo-live
@@ -384,7 +402,7 @@ and are ignored when `notify.on` is `episode_committed`. The immediate modes
 | `name` | yes | Unique device-local name using letters, numbers, `.`, `-`, or `_`; maximum 128 characters. |
 | `fleet` | no | Fleet selector retained with the plan. A direct device deployment applies to the connected device, and so do `campaign disarm` and `campaign remove`. |
 | `sources` | yes | One or more source entries. |
-| `capture` | yes | Buffer, post-trigger duration, and triggers. |
+| `capture` | yes | Capture mode, buffer, episode duration, and triggers for triggered capture. |
 | `upload` | yes | Upload condition, optional destination (empty uploads nothing; `wendy` is Wendy Cloud), and optional rate cap. |
 | `retention` | no | Optional on-device storage bounds. |
 | `export` | yes | Annotation integration lifecycle intent. |
@@ -398,8 +416,8 @@ Each `sources` item selects exactly one source:
 | Source | Description |
 |---|---|
 | `camera: <selector>` | A stable source ID, `/dev/videoN` path, or unambiguous name fragment. `front` and `default` select the sole eligible camera. `camera: "*"` includes healthy default cameras discovered after deployment. For direct Go2 WebRTC capture, use the exact source ID and trigger the campaign manually as the pairing owner. |
-| `audio: <selector>` | A microphone ID or unambiguous name fragment from `wendy data sources --kind audio`, for example `audio:alsa_input.usb-046d_HD_Pro_Webcam_C920_C2DD0F9F-02.analog-stereo` or `C920`. The selector must resolve to a usable capture source at deployment. The old `audio:<number>` form still resolves, with a deployment warning naming the stable ID to use instead; see [Microphone IDs](#microphone-ids). |
-| `ros2: <topic>` | A ROS 2 topic name such as `/lidar/points`. Selects that topic on every healthy ROS 2 graph publishing it. A full per-topic source ID such as `ros2:rmw_cyclonedds_cpp:domain-42:/lidar/points` selects that one source. A domain-level source ID such as `ros2:rmw_cyclonedds_cpp:domain-42` selects all topics in that domain. Missing topics warn at deployment; a triggered episode records available sources and reports missing sources in its manifest. Requested topics remain in the manifest. |
+| `audio: <selector>` | A microphone ID or unambiguous name fragment from `wendy data sources --kind audio`, such as `C920`, must resolve at deployment. Use `audio: "*"` to record every healthy audio input, including loopback inputs. The old `audio:<number>` form still resolves with a warning that gives the stable ID. See [Microphone IDs](#microphone-ids). |
+| `ros2: <selector>` | A topic such as `/lidar/points` selects that topic across healthy graphs. A full source ID selects one topic or domain, such as `ros2:rmw_cyclonedds_cpp:domain-42`. Use `ros2: "*"` to record all topics on healthy domains and agent-managed topics such as SensorLink. Missing requested topics produce a deployment warning and appear in the episode manifest. |
 | `telemetry: true` | Records uptime, system load, and total/free RAM once per second on Linux. Other sensor measurements need ROS 2 or application streams. |
 
 An optional `calibration_revision` can accompany a source. Application records
@@ -482,8 +500,10 @@ IP cameras and GStreamer-encoded streams record continuously at their stream
 rate instead; the episode's source detail reports the unapplied policy and,
 for a snapshot source, why the camera's own frames were not used.
 Snapshot cameras do not maintain a video pre-buffer. Audio threshold capture
-uses `level_db`, for example `trigger: "level_db > -20"`, to retain WAV
-fragments during an active episode. It does not itself start a campaign.
+uses `level_db`, for example `trigger: "level_db > -20"`, to retain WAV fragments
+during an active episode. In a rolling campaign, continuous audio stores wholly
+zero PCM segments as timed entries in `audio/<input>/silence.jsonl`. Segments
+containing any nonzero sample retain the original audio in a WAV.
 
 `capture.buffer` must be a Go-style duration from `0s` through `5m`. On a continuous
 camera source, a buffer and explicit stream parameters are mutually exclusive in this
@@ -522,16 +542,11 @@ into whichever Episode records next, where it appears as that Episode's
 pre-trigger context. The drain keeps the Episode open long enough for the
 verdict to be filed against the recording it was computed from.
 
-It must be a duration from `0s` through `30s`. Omitting it takes the default of
-`2s`, so campaigns get the behavior without being rewritten; `drain: 0s` opts
-out and seals the moment capture stops. Every campaign Episode pays it: a
-campaign plan always selects the applications source, whatever `sources`
-declares, because that source is what arms the plan's triggers. A telemetry-only
-or camera-only campaign therefore waits exactly as long as any other one. Only
-an ad-hoc `wendy data record` Episode can avoid the wait, and only by leaving
-the applications source out with `--source` or `--exclude-source`, as described
-above. The wait is added
-to the Episode's own lifetime, after `after_trigger` has expired, and it is
+It must be a duration from `0s` through `30s`. The default is `2s` for triggered
+campaigns and `0s` for continuous campaigns. With `drain: 0s`, sealing starts
+as soon as capture stops. Every campaign includes the applications source and
+uses the configured drain, regardless of its other sources. Drain time extends
+the Episode's own lifetime after capture stops and is
 included in the `stopped_episode_nanos` the manifest records. Nothing is
 captured during it, so the manifest also records
 `capture_stopped_episode_nanos`, the point at which the capture adapters
@@ -554,8 +569,12 @@ be outstanding; it is sealed as `interrupted` with reason
 `capture_adapter_start_failed` and `wendy data record` returns immediately
 instead of after the drain.
 
-At least one trigger is required, and each trigger selects exactly one
-condition:
+Set `capture.mode: continuous` and omit `triggers` to record successive episodes
+while armed. `capture.after_trigger` sets the segment duration. Sources can have
+a gap while an episode seals and the next starts.
+
+The default mode, `triggered`, requires at least one trigger. Each trigger
+selects one condition.
 
 | Trigger | Description |
 |---|---|
@@ -570,7 +589,7 @@ The `upload` and `retention` blocks:
 | Field | Required | Description |
 |---|---|---|
 | `upload.when` | yes | One of `always`, `wifi`, or `manual`. |
-| `upload.destination` | no | Where this campaign's episodes upload. **Empty (the default) means they do NOT upload** — they stay on the device, so a campaign never sends data to the cloud without asking. `wendy` (or `default`) uploads to the production Wendy Data Platform; any other value is a host or `host:port` of a staging or self-hosted platform (any URL scheme and path are stripped). Never a credential or a bucket layout: the device's tenant and bucket are resolved from its certificate identity, so a plan carries no storage secret even when it names where episodes go. |
+| `upload.destination` | no | Use `wendy` (or `default`) to upload to the provisioned Wendy Data tenant identified by the device certificate, or set an explicit ingest `host[:port]`. If omitted, the agent uses `WENDY_DATA_INGEST_URL` when configured. With neither set, episodes stay on the device. |
 | `upload.max_rate` | no | Upload bandwidth cap in bytes per second; plain integers and rates such as `5MB/s` are accepted. |
 | `retention.local_quota` | no | Declared on-device episode storage bound in bytes; plain integers and sizes such as `10GiB` are accepted. Stored with the plan; this release enforces only the device-wide quota and deployment prints a warning. |
 
@@ -809,8 +828,7 @@ capture:
 
 upload:
   when: wifi
-  destination: wendy   # upload to Wendy Cloud; omit to keep episodes on the
-                       # device, or name a host for a staging/self-hosted ingest.
+  destination: wendy
   max_rate: 5MB/s
 
 retention:
@@ -1056,8 +1074,7 @@ Wendy Data can't record: the disk holding /var/lib/wendy-agent/data/episodes has
   does not create CVAT tasks.
 - `privacy` declares transform metadata; it does not apply redaction to captured
   payloads.
-- Fleet catalog search, replay, evaluation, and model redeployment are later
-  Wendy Data layers and are not performed by these commands yet.
+- Fleet catalogue search is available through `wendy data cloud episodes`.
 
 Episodes remain locally inspectable and downloadable regardless of network or
 UTC confidence.

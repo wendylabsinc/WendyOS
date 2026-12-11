@@ -74,6 +74,7 @@ func DesktopCampaignYAML(in DesktopCampaignInput) ([]byte, error) {
 	}
 	if in.Upload {
 		plan.Upload.When = "always"
+		plan.Upload.Destination = "wendy"
 	}
 	if in.Notify {
 		plan.Notify = &data.CampaignNotify{On: data.NotifyOnEvent, Event: event}
@@ -110,10 +111,18 @@ func desktopCampaign(p *pb.DataCampaign) DesktopCampaign {
 	var sources []string
 	for _, s := range plan.Sources {
 		if s.Audio != "" {
-			sources = append(sources, s.Audio)
+			if s.Audio == "*" {
+				sources = append(sources, "All audio inputs")
+			} else {
+				sources = append(sources, s.Audio)
+			}
 		}
 		if s.ROS2 != "" {
-			sources = append(sources, s.ROS2)
+			if s.ROS2 == "*" {
+				sources = append(sources, "All ROS 2 topics")
+			} else {
+				sources = append(sources, s.ROS2)
+			}
 		}
 		if s.Telemetry {
 			sources = append(sources, "Device telemetry")
@@ -127,7 +136,9 @@ func desktopCampaign(p *pb.DataCampaign) DesktopCampaign {
 		}
 	}
 	trigger := "Event trigger"
-	if plan.Inference != nil {
+	if plan.Capture.Mode == data.CaptureModeContinuous {
+		trigger = "Continuous " + plan.Capture.AfterTrigger + " segments"
+	} else if plan.Inference != nil {
 		trigger = "Detect " + strings.Join(plan.Inference.Labels, ", ")
 	} else if len(plan.Capture.Triggers) > 0 {
 		trigger = plan.Capture.Triggers[0].Event

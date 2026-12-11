@@ -183,7 +183,7 @@ private struct CampaignClipsView: View {
             }.padding(20)
             if clips.isEmpty {
                 ContentUnavailableView(error == nil && warning.isEmpty ? "No clips yet" : "Clips unavailable", systemImage: "film.stack",
-                                       description: Text("Recordings appear here when this campaign triggers. Clips removed from the device are not included."))
+                                       description: Text("Completed recordings appear here while they are stored on the device."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .mobileRefreshablePlaceholder { await refresh() }
             } else {
@@ -349,7 +349,7 @@ private struct CampaignEditor: View {
                     }
                     if reviewing {
                         Label("Deploying arms this campaign immediately on \(deviceName).", systemImage: "bolt.fill").font(.callout)
-                        Text("Keep \(draft.before) seconds before and \(draft.after) seconds after each trigger. \(draft.upload ? "Upload clips to Wendy Cloud." : "Keep clips on the device; upload manually.")")
+                        Text("Keep \(draft.before) seconds before and \(draft.after) seconds after each trigger. \(draft.upload ? "Upload clips to Wendy Cloud." : "Keep clips on the device.")")
                             .font(.callout).foregroundStyle(.secondary)
                         if draft.trigger != .event {
                             Text("Match \(draft.labels.sorted().joined(separator: ", ")) at \(Int(draft.threshold * 100))% confidence, at most once every \(draft.cooldown) seconds per detection cycle. The device downloads the detection model and runtime on first use.")

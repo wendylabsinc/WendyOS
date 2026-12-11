@@ -58,6 +58,7 @@ func dataStatusError(err error) error {
 }
 
 type DataService struct {
+	continuous   continuousCampaigns
 	inference    *campaignInferenceManager
 	video        inferenceVideo
 	deploymentMu sync.Mutex
@@ -493,7 +494,7 @@ func (s *DataService) startCapture(ctx context.Context, opts data.StartOptions) 
 	// trigger already on its way when one of them returned cannot open an
 	// episode after it.
 	if key != data.AdHocEpisodeKey {
-		if err := s.requireArmed(key); err != nil {
+		if err := s.requireArmedRevision(key, opts.Trigger.CampaignRevision); err != nil {
 			return nil, err
 		}
 	}
@@ -505,9 +506,13 @@ func (s *DataService) startCapture(ctx context.Context, opts data.StartOptions) 
 	if !ok {
 		return nil, status.Error(codes.Internal, "episode session disappeared during capture startup")
 	}
+	session.ContinueOnSourceError = opts.ContinuousCampaign
+	session.OmitSilentAudio = opts.ContinuousCampaign
 	selected := make([]data.Source, 0, len(m.Sources))
 	for _, stats := range m.Sources {
-		selected = append(selected, stats.Source)
+		if stats.DropAccounting != data.DropAccountingSourceAbsent {
+			selected = append(selected, stats.Source)
+		}
 	}
 	adapters := s.adapterSnapshot()
 	var holding []dataPreRollHoldingAdapter
@@ -605,6 +610,7 @@ func (s *DataService) stopCaptureIfCurrent(ctx context.Context, key, episodeID s
 // stopCaptureLocked finalizes the episode for key. The caller holds that key's
 // mutex; captureMu is taken only around the map reads and writes.
 func (s *DataService) stopCaptureLocked(ctx context.Context, key string) (*agentpbv2.DataEpisode, error) {
+	defer s.continuous.segmentEnded(key)
 	s.captureMu.Lock()
 	if cancel := s.autoStopCancel[key]; cancel != nil {
 		cancel()
@@ -703,6 +709,7 @@ func (s *DataService) storeAndArmCampaign(req *agentpbv2.DataCampaignDeployReque
 	if err != nil {
 		return data.Campaign{}, data.Campaign{}, status.Error(codes.InvalidArgument, err.Error())
 	}
+	s.reconcileContinuousCampaign(campaign.Name)
 	reported = s.withInferenceStatus(campaign)
 	// Arm the campaign's camera sources for pre-roll so the very first trigger
 	// opens BEFORE the trigger instant. Arming subscribes to camera hubs, so it
@@ -758,6 +765,9 @@ func (s *DataService) CampaignTrigger(ctx context.Context, req *agentpbv2.DataCa
 	if campaign.State == data.CampaignStateDisarmed {
 		return nil, campaignDisarmedError(campaign.Name)
 	}
+	if campaign.Capture.Mode == data.CaptureModeContinuous {
+		return nil, status.Error(codes.FailedPrecondition, "continuous campaigns record automatically while armed")
+	}
 	reason := strings.TrimSpace(req.GetReason())
 	if reason == "" {
 		reason = "manual"
@@ -807,6 +817,7 @@ func (s *DataService) triggerCampaign(ctx context.Context, campaign data.Campaig
 		models[campaign.Inference.Model] = campaign.Inference.Revision
 	}
 	episode, err := s.startCapture(ctx, data.StartOptions{
+		ContinuousCampaign:   campaign.Capture.Mode == data.CaptureModeContinuous,
 		Name:                 campaign.Name,
 		Sources:              sources,
 		SourceCaptures:       captures,

@@ -24,7 +24,7 @@ func workerWithIdentity(t *testing.T, logger *zap.Logger, certPEM, chainPEM, key
 			chainPEM: chainPEM,
 			keyPEM:   []byte(keyPEM),
 		},
-		ingestHost: "ingest.data.wendy.sh:443",
+		defaultDestination: ingestDestination{host: "ingest.data.wendy.sh:443"},
 	}
 }
 
@@ -65,7 +65,7 @@ func TestDialFactoryLogsOnceWithoutIdentity(t *testing.T) {
 	w := workerWithIdentity(t, zap.New(core), "", "", "")
 
 	for range 3 {
-		client, closeFn, err := w.dialFactory(context.Background(), w.IngestEndpoint())
+		client, closeFn, err := w.dialFactory(context.Background(), w.defaultDestination)
 		if !errors.Is(err, errNoIdentity) {
 			t.Fatalf("err = %v, want errNoIdentity", err)
 		}
@@ -75,5 +75,32 @@ func TestDialFactoryLogsOnceWithoutIdentity(t *testing.T) {
 	}
 	if n := logs.FilterMessageSnippet("no enrolled device identity").Len(); n != 1 {
 		t.Errorf("logged %d times, want exactly 1", n)
+	}
+}
+
+func TestDialFactoryUsesCurrentTenantForHostedAliases(t *testing.T) {
+	const tenantA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	const tenantB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	core, logs := observer.New(zap.DebugLevel)
+	w := workerWithIdentity(t, zap.New(core), "", "", "")
+	w.SetIngestEndpoint("DEFAULT")
+	for _, tenant := range []string{tenantA, tenantB} {
+		leaf, key := deviceIdentityCertPEM(t, tenant, "robot")
+		w.provisioningSvc.certPEM = leaf
+		w.provisioningSvc.keyPEM = []byte(key)
+		_, closeFn, err := w.dialFactory(context.Background(), w.defaultDestination)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeFn() // DialCloud creates a lazy gRPC client.
+		want := "uuid-" + tenant + ".ingest.data.wendy.dev"
+		if logs.FilterField(zap.String("host", want)).Len() != 1 {
+			t.Errorf("expected a gRPC client for %s", want)
+		}
+	}
+	// A URL that spells out a short host is an explicit endpoint.
+	w.SetIngestEndpoint("https://wendy/path")
+	if dest := w.defaultDestination; dest.wendyCloud || dest.host != "wendy" {
+		t.Errorf("explicit endpoint treated as a hosted alias: %+v", dest)
 	}
 }

@@ -66,7 +66,7 @@ func encodeProtoJSON(out io.Writer, message proto.Message) error {
 
 func newDataCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "data", Short: "Record and retrieve synchronized device data"}
-	cmd.AddCommand(newDataLabelsCmd(), newDataExportStreamCmd(), newDataSourcesCmd(), newDataRecordCmd(), newDataStopCmd(), newDataStatusCmd(), newDataEpisodesCmd(), newDataInspectCmd(), newDataDownloadCmd(), newDataDeleteCmd(), newDataCampaignCmd())
+	cmd.AddCommand(newDataCloudCmd(), newDataLabelsCmd(), newDataExportStreamCmd(), newDataSourcesCmd(), newDataRecordCmd(), newDataStopCmd(), newDataStatusCmd(), newDataEpisodesCmd(), newDataInspectCmd(), newDataDownloadCmd(), newDataDeleteCmd(), newDataCampaignCmd())
 	return cmd
 }
 
@@ -121,14 +121,20 @@ func newDataCampaignDeployCmd() *cobra.Command {
 	return command
 }
 
-// campaignDeployError explains the one refusal a new CLI can get from an
-// older agent: a campaign file that starts with kind: collection, which the
-// agent's strict parser does not know. The gRPC status is kept.
+// campaignDeployError explains when an older agent rejects a newer plan field.
 func campaignDeployError(err error) error {
-	if err == nil || !strings.Contains(status.Convert(err).Message(), "field kind not found in type data.Campaign") {
+	if err == nil {
+		return nil
+	}
+	st := status.Convert(err)
+	switch {
+	case strings.Contains(st.Message(), "field mode not found in type data.CampaignCapture"):
+		return status.Errorf(st.Code(), "%s\nUpdate the device agent to a build that supports continuous capture with `wendy device update --binary <path-to-agent>`, then redeploy this campaign.", st.Message())
+	case strings.Contains(st.Message(), "field kind not found in type data.Campaign"):
+		return status.Errorf(st.Code(), "%s\nThis device's agent predates the kind field: update it with `wendy device update`, or remove the kind line from the campaign file.", st.Message())
+	default:
 		return err
 	}
-	return status.Errorf(status.Code(err), "%s\nThis device's agent predates the kind field: update it with `wendy device update`, or remove the kind line from the campaign file.", status.Convert(err).Message())
 }
 
 func resolveCampaignDeployFile(args []string, interactive bool, pick func(string, []tui.PickerItem) (string, error)) (string, error) {
@@ -393,11 +399,12 @@ type inspectionManifest struct {
 			ID          string `json:"id"`
 			ClockDomain string `json:"clock_domain"`
 		} `json:"source"`
-		Count           uint64  `json:"count"`
-		Drops           *uint64 `json:"drops"`
-		DropAccounting  string  `json:"drop_accounting"`
-		MappingError    *int64  `json:"mapping_error_nanos"`
-		Discontinuities uint64  `json:"discontinuities"`
+		AudioActivity   *data.AudioActivity `json:"audio_activity"`
+		Count           uint64              `json:"count"`
+		Drops           *uint64             `json:"drops"`
+		DropAccounting  string              `json:"drop_accounting"`
+		MappingError    *int64              `json:"mapping_error_nanos"`
+		Discontinuities uint64              `json:"discontinuities"`
 	} `json:"sources"`
 }
 
@@ -459,6 +466,15 @@ func printInspection(cmd *cobra.Command, b []byte) error {
 			}
 			fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%d\n", s.Source.ID, s.Source.ClockDomain, s.Count, drops, mapping, s.Discontinuities)
 		}
+	}
+	for _, source := range m.Sources {
+		audio := source.AudioActivity
+		if audio == nil || audio.SampleRate == 0 || audio.OmittedSilentFrames == 0 || audio.OmittedSilentFrames > audio.MonitoredFrames {
+			continue
+		}
+		rate := float64(audio.SampleRate)
+		fmt.Fprintf(w, "%s recorded %.2f s of digital silence in %.2f s monitored. Silent intervals are stored as timing metadata.\n",
+			source.Source.ID, float64(audio.OmittedSilentFrames)/rate, float64(audio.MonitoredFrames)/rate)
 	}
 	return nil
 }

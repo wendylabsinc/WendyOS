@@ -1,7 +1,7 @@
 # Wendy Data campaign
 
-For YAML-only Hugging Face detection on every agent camera with automatic
-recording and cloud notifications, see [WendyDataPeople](../WendyDataPeople/README.md).
+Related examples cover [cloud uploads with device telemetry](../WendyDataCloudUpload/README.md)
+and [Hugging Face detection with recording and cloud notifications](../WendyDataPeople/README.md).
 
 A campaign is a durable, device-local flight-recorder plan. Deploying the file
 validates it and arms its application event and model-uncertainty triggers:
