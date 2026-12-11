@@ -24,6 +24,7 @@ import (
 	"github.com/wendylabsinc/WendyOS/go/babel"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshname"
+	"github.com/wendylabsinc/wendy/go/internal/shared/revocation"
 )
 
 type nodePeer struct {
@@ -482,6 +483,9 @@ func (n *Node) Run() error {
 				return err
 			}
 		case <-maintenance.C:
+			if err := n.revalidatePeerCertificates(time.Now()); err != nil {
+				return err
+			}
 			n.sweepAnnouncements(time.Now())
 			n.retireExpiredCertificatePeers()
 			if err := n.refreshName(); err != nil {
@@ -1143,7 +1147,7 @@ func (n *Node) verifyPeerCertificates(peer meshid.Device, certs []*x509.Certific
 		n.cache.rememberCertificates(chain, id.NotAfter, time.Now())
 	}
 	end := minTime(id.NotAfter, own.NotAfter)
-	return linkCertificateLifetime{notAfter: end, deadline: now.Add(end.Sub(certificateNow))}, nil
+	return linkCertificateLifetime{notAfter: end, deadline: now.Add(end.Sub(certificateNow)), chain: chain}, nil
 }
 
 // writeControls validates queued manifests again at the final node export
@@ -1460,6 +1464,29 @@ func (n *Node) Send(d babel.Datagram) error {
 		_ = p.link.Close()
 		// A failed carrier must withdraw its link, not stop the shared node.
 		return nil
+	}
+	return nil
+}
+
+// Recheck the actual carrier certificate, not a newer leaf for the same
+// principal learned through gossip. Only positive revocation evidence closes
+// an established carrier: an expired or unreachable CRL must not take a site's
+// mesh down, and the node never judges its own identity here. Closing and
+// removing the link withdraws routes and tears down its forwarding interface
+// through the normal owner.
+func (n *Node) revalidatePeerCertificates(now time.Time) error {
+	for id, p := range n.peers {
+		if len(p.certificateLifetime.chain) == 0 {
+			continue
+		}
+		_, err := n.Credentials.VerifyTLS(p.certificateLifetime.chain, now)
+		if !errors.Is(err, revocation.ErrRevoked) {
+			continue
+		}
+		n.closePeer(p, "certificate-revoked", err)
+		if err := n.handle(nodeEvent{id: id, remove: true}); err != nil {
+			return err
+		}
 	}
 	return nil
 }

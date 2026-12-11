@@ -78,6 +78,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshoperatorlink"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/oomscore"
+	"github.com/wendylabsinc/wendy/go/internal/shared/revocation"
 	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"github.com/wendylabsinc/wendy/go/internal/supervisor"
@@ -178,6 +179,17 @@ func main() {
 	}
 
 	configPath := agentConfigPath()
+	// Before any credential is loaded or verified: persisted CRLs and their
+	// number floor must survive a restart, and an offline boot starts from them.
+	crlConfig := revocation.ConfigFromEnv(filepath.Join(configPath, "crl"))
+	crlConfig.Logf = logger.Sugar().Warnf
+	if err := revocation.Default.Configure(crlConfig); err != nil {
+		logger.Warn("Certificate revocation lists will not persist across restarts", zap.Error(err))
+		crlConfig.Dir = ""
+		if err := revocation.Default.Configure(crlConfig); err != nil {
+			logger.Fatal("Invalid certificate revocation configuration", zap.Error(err))
+		}
+	}
 	accessPolicy, err := networkaccess.Load(configPath)
 	if err != nil {
 		logger.Fatal("Invalid network access configuration", zap.Error(err))
@@ -530,6 +542,7 @@ func main() {
 	// Optional startup work can block after resource-owning workers begin.
 	// Handle termination now so those workers can drain during startup too.
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	go revocation.Default.Run(ctx)
 	cleanupResetOwnedState := func(resetCtx context.Context) error {
 		return errors.Join(deliveryManager.Reset(), cleanupResetMesh(resetCtx))
 	}
@@ -1131,7 +1144,7 @@ func main() {
 		if orgMode != interceptor.OrgModeOff && !haveScope {
 			return errors.New("cannot determine mesh native agent identity scope")
 		}
-		srv, err := mtls.NewMeshServer(certPEM, chainPEM, keyPEM, logger, policy, expectedScope, orgMode, credentials.ConfigureTLSServer,
+		srv, err := mtls.NewMeshServer(certPEM, chainPEM, keyPEM, logger, policy, expectedScope, orgMode, credentials.ConfigureTLSServer, credentials.TLSIssuerCandidates,
 			grpc.ChainUnaryInterceptor(interceptor.UnaryErrorInterceptor(logger)),
 			grpc.ChainStreamInterceptor(interceptor.StreamErrorInterceptor(logger)))
 		if err != nil {
@@ -1188,14 +1201,23 @@ func main() {
 				zap.String("mode", effectiveMode.String()))
 		}
 
-		srv, err := mtls.NewServer(certPEM, chainPEM, keyPEM, logger, floor, expectedScope, effectiveMode,
-			// mTLS authentication and the exact-method device RPC allowlist are
-			// embedded inside mtls.NewServer before these error interceptors.
-			append([]grpc.ServerOption{
-				grpc.ChainUnaryInterceptor(interceptor.UnaryErrorInterceptor(logger)),
-				grpc.ChainStreamInterceptor(interceptor.StreamErrorInterceptor(logger)),
-			}, remoteSeenOptions()...)...,
-		)
+		// mTLS authentication and the exact-method device RPC allowlist are
+		// embedded inside mtls.NewServer before these error interceptors.
+		opts := append([]grpc.ServerOption{
+			grpc.ChainUnaryInterceptor(interceptor.UnaryErrorInterceptor(logger)),
+			grpc.ChainStreamInterceptor(interceptor.StreamErrorInterceptor(logger)),
+		}, remoteSeenOptions()...)
+		// Judge certificates and CRL freshness by the same monotonic boot clock
+		// as mesh ingress: raw wall time can move backwards and must not make
+		// expired revocation evidence current again.
+		var srv *grpc.Server
+		var err error
+		if meshBootClock != nil && meshBootClock.AddProvisionedCertificate(certPEM) == nil {
+			srv, err = mtls.NewOperatorServer(certPEM, chainPEM, keyPEM, logger, meshBootClock.Policy(), expectedScope, effectiveMode, opts...)
+		} else {
+			logger.Warn("Operator mTLS uses the wall clock: local certificate boot clock unavailable")
+			srv, err = mtls.NewServer(certPEM, chainPEM, keyPEM, logger, floor, expectedScope, effectiveMode, opts...)
+		}
 		if err != nil {
 			logger.Error("Failed to create mTLS server", zap.Error(err))
 			return

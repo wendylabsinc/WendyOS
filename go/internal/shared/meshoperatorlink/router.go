@@ -17,6 +17,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshalpn"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshoperator"
+	"github.com/wendylabsinc/wendy/go/internal/shared/revocation"
 )
 
 // RouterALPN carries a full Babel participant, independently of the retired
@@ -191,12 +192,11 @@ func acceptRouter(ctx context.Context, c *tls.Conn, tenant meshid.Tenant, roots 
 	for i, p := range certificates {
 		chain[i] = p.Raw
 	}
-	var identity meshoperator.VerifiedOperator
-	if policy == nil {
-		identity, err = meshoperator.VerifyPrimary(chain, roots, tenant, now)
-	} else {
-		identity, err = meshoperator.VerifyPrimaryWithPolicy(chain, roots, tenant, now, *policy)
-	}
+	// A router attachment is a new operator session, admitted to every agent
+	// RPC through this link. Take the CRL the operator stapled and apply the
+	// same session evidence rule as the direct mTLS listener.
+	revocation.Default.Offer(s.OCSPResponse)
+	identity, err := meshoperator.AdmitPrimary(chain, roots, tenant, now, policy)
 	if err != nil {
 		return nil, err
 	}
