@@ -42,8 +42,14 @@ func (edlPipe) Read(p []byte, timeout time.Duration) (int, error) {
 func (edlPipe) Write(p []byte, timeout time.Duration) (int, error) {
 	b := js.Global().Get("Uint8Array").New(len(p))
 	js.CopyBytesToJS(b, p)
-	if _, err := usb("write", b, true, timeout.Milliseconds()); err != nil {
+	sent, err := usb("write", b, true, timeout.Milliseconds())
+	if err != nil {
 		return 0, err
+	}
+	// The page cannot cancel a stalled bulk OUT. It keeps the transfer queued,
+	// and a retry of the same bytes waits on it, so qdl's own retries apply.
+	if sent.Type() == js.TypeBoolean && !sent.Bool() {
+		return 0, qdl.ErrTimeout
 	}
 	return len(p), nil
 }
