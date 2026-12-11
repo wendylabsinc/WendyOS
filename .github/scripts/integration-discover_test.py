@@ -24,6 +24,9 @@ class DiscoveryTests(unittest.TestCase):
 import json, os, sys
 devices = json.loads(os.environ["FIXTURE_DEVICES"])
 args = sys.argv[1:]
+if "--device" in args:
+    with open(os.environ["PROBES"], "a") as log:
+        print(args[args.index("--device") + 1], file=log)
 if args[0] == "discover":
     print(json.dumps({"lanDevices": [{"hostname": name, "isWendyDevice": True} for name in devices]}))
 elif args[:2] == ["device", "info"]:
@@ -40,58 +43,67 @@ else:
             args = [os.sys.executable, str(Path(__file__).with_name("integration-discover.py")), "--wendy", str(cli)]
             if required:
                 args.append("--require-platforms")
-            return subprocess.run(args, env=dict(os.environ, FIXTURE_DEVICES=json.dumps(devices)),
-                                  capture_output=True, text=True, timeout=15)
+            probes = Path(directory) / "probes"
+            probes.touch()
+            env = dict(os.environ, FIXTURE_DEVICES=json.dumps(devices), PROBES=str(probes))
+            result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=15)
+            for host in probes.read_text().splitlines():
+                self.assertTrue(host.startswith("ci-"), f"probed ineligible device {host}")
+            return result
 
     def test_cli_gate_accepts_renamed_thor_and_refuses_missing_or_inaccessible_families(self):
-        devices = {"renamed-pi.local": {"type": "raspberry-pi-5"},
-                   "renamed-thor.local": {"type": "jetson-agx-thor"},
-                   "renamed-iq.local": {"type": "dragonwing-iq-8275"}}
+        devices = {"developer-thor.local": {"type": "jetson-agx-thor"},
+                   "ci-renamed-pi.local": {"type": "raspberry-pi-5"},
+                   "ci-renamed-thor.local": {"type": "jetson-agx-thor"},
+                   "ci-renamed-iq.local": {"type": "dragonwing-iq-8275"}}
         result = self.discover_process(devices)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), list(devices))
+        self.assertEqual(json.loads(result.stdout),
+                         ["ci-renamed-pi.local", "ci-renamed-thor.local", "ci-renamed-iq.local"])
         for state in ("missing", "unauthorized"):
             with self.subTest(state=state):
                 incomplete = dict(devices)
                 if state == "missing":
-                    del incomplete["renamed-thor.local"]
+                    del incomplete["ci-renamed-thor.local"]
                 else:
-                    incomplete["renamed-thor.local"] = {"type": "jetson-agx-thor", "authorized": False}
+                    incomplete["ci-renamed-thor.local"] = {"type": "jetson-agx-thor", "authorized": False}
                 failed = self.discover_process(incomplete)
                 self.assertEqual(failed.returncode, 1, failed.stderr)
                 self.assertEqual(failed.stdout, "")
-                self.assertIn("no accessible device for required platform(s): jetson", failed.stderr)
+                self.assertIn("no accessible ci- device for required platform(s): jetson", failed.stderr)
                 discovery_only = self.discover_process(incomplete, required=False)
                 self.assertEqual(discovery_only.returncode, 0, discovery_only.stderr)
-                self.assertEqual(json.loads(discovery_only.stdout), ["renamed-pi.local", "renamed-iq.local"])
+                self.assertEqual(json.loads(discovery_only.stdout), ["ci-renamed-pi.local", "ci-renamed-iq.local"])
 
     def test_selects_renamed_devices_and_all_required_families(self):
-        devices = [("new-pi.local", "raspberry-pi"),
-                   ("new-thor.local", "jetson"),
+        devices = [("ci-new-pi.local", "raspberry-pi"),
+                   ("ci-new-thor.local", "jetson"),
                    ("ci-iq8.local", "qualcomm")]
         self.assertEqual(discovery.select(devices, True), [d[0] for d in devices])
 
     def test_required_families_take_priority_over_matrix_limit(self):
-        devices = [(f"other-{i}.local", None) for i in range(20)]
-        devices += [(f"{family}.local", family) for family in discovery.REQUIRED]
+        devices = [(f"ci-other-{i}.local", None) for i in range(20)]
+        devices += [(f"ci-{family}.local", family) for family in discovery.REQUIRED]
         selected = discovery.select(devices, True)
         self.assertEqual(len(selected), 20)
         for family in discovery.REQUIRED:
-            self.assertIn(f"{family}.local", selected)
+            self.assertIn(f"ci-{family}.local", selected)
 
     def test_missing_platform_fails_gate_but_allows_discovery_only(self):
-        devices = [("thor.local", "jetson")]
+        devices = [("ci-thor.local", "jetson")]
         with self.assertRaisesRegex(ValueError, "raspberry-pi, qualcomm"):
             discovery.select(devices, True)
-        self.assertEqual(discovery.select(devices, False), ["thor.local"])
+        self.assertEqual(discovery.select(devices, False), ["ci-thor.local"])
         with self.assertRaises(ValueError):
             discovery.select([], True)
 
     def test_candidates_validate_and_deduplicate_advertisements(self):
         devices = [{"hostname": host, "isWendyDevice": True} for host in
-                   ["New-Pi.local", "new-pi.local", "--help", "a;whoami", "a\nb"]]
-        devices.append({"hostname": "not-wendy.local", "isWendyDevice": False})
-        self.assertEqual(discovery.candidates({"lanDevices": devices}), ["new-pi.local"])
+                   ["CI-New-Pi.local", "ci-new-pi.local", "my-ci-pi.local", "citrus.local",
+                    "--help", "ci-a;whoami", "ci-a\nb", "192.0.2.1", None]]
+        devices.append({"hostname": "ci-not-wendy.local", "isWendyDevice": False})
+        devices.append({"displayName": "ci-desk", "ipAddress": "192.0.2.2", "isWendyDevice": True})
+        self.assertEqual(discovery.candidates({"lanDevices": devices}), ["ci-new-pi.local"])
         self.assertEqual(discovery.candidates({"lanDevices": None}), [])
 
     def test_platform_names(self):
@@ -109,22 +121,22 @@ else:
             {"deviceType": "jetson-agx-thor"},
             subprocess.CalledProcessError(1, "wendy"),
         ]) as cli:
-            self.assertIsNone(discovery.probe("wendy", "thor.local"))
+            self.assertIsNone(discovery.probe("wendy", "ci-thor.local"))
             self.assertEqual(cli.call_count, 2)
             self.assertEqual(cli.call_args.args,
-                             ("wendy", "device", "apps", "list", "--device", "thor.local"))
+                             ("wendy", "device", "apps", "list", "--device", "ci-thor.local"))
 
     def test_probe_uses_live_hardware_type(self):
         with patch.object(discovery, "cli_json", side_effect=[
             {"deviceType": "dragonwing-iq-8275"}, [],
         ]):
-            self.assertEqual(discovery.probe("wendy", "renamed.local"),
-                             ("renamed.local", "qualcomm"))
+            self.assertEqual(discovery.probe("wendy", "ci-renamed.local"),
+                             ("ci-renamed.local", "qualcomm"))
 
     def test_timed_out_device_is_skipped(self):
         with patch.object(discovery, "cli_json",
                           side_effect=subprocess.TimeoutExpired("wendy", 45)):
-            self.assertIsNone(discovery.probe("wendy", "offline.local"))
+            self.assertIsNone(discovery.probe("wendy", "ci-offline.local"))
 
 
 if __name__ == "__main__":
