@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 )
 
 var ErrPortDenied = errors.New("wendy net ingress port is not published by a running app")
@@ -24,6 +26,10 @@ type Registry struct {
 	targets        map[uint16]netip.AddrPort
 	appByPort      map[uint16]string
 	byOwner        map[string]map[uint16]struct{}
+	tcpDiscovery   map[uint16]appconfig.DiscoveryScope
+	tcpStatic      map[uint16]appconfig.DiscoveryScope
+	udpStatic      map[uint16]appconfig.DiscoveryScope
+	udpDiscovery   map[uint16]appconfig.DiscoveryScope
 	udpByPort      map[uint16]string
 	udpTargets     map[uint16]netip.AddrPort
 	udpAppByPort   map[uint16]string
@@ -199,21 +205,32 @@ func (r *Registry) WithAuthorizedUDP(port uint16, write func() error) error {
 }
 
 func (r *Registry) UDPToken(port uint16) uint64 {
+	return r.udpToken(port, appconfig.DiscoveryWendyNet)
+}
+
+func (r *Registry) udpToken(port uint16, scope appconfig.DiscoveryScope) uint64 {
 	if r == nil || port == 0 {
 		return 0
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	if !allowsScope(r.udpStatic[port]|r.udpDiscovery[port], scope) {
+		return 0
+	}
 	return r.udpTokenByPort[port]
 }
 
 func (r *Registry) WithAuthorizedUDPToken(port uint16, token uint64, write func(netip.AddrPort) error) error {
+	return r.withAuthorizedUDPToken(port, token, appconfig.DiscoveryWendyNet, write)
+}
+
+func (r *Registry) withAuthorizedUDPToken(port uint16, token uint64, scope appconfig.DiscoveryScope, write func(netip.AddrPort) error) error {
 	if r == nil || port == 0 || token == 0 || write == nil {
 		return ErrPortDenied
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if r.udpByPort[port] == "" || r.udpTokenByPort[port] != token || !r.udpTargets[port].IsValid() {
+	if r.udpByPort[port] == "" || r.udpTokenByPort[port] != token || !r.udpTargets[port].IsValid() || !allowsScope(r.udpStatic[port]|r.udpDiscovery[port], scope) {
 		return ErrPortDenied
 	}
 	return write(r.udpTargets[port])
@@ -229,6 +246,10 @@ func (r *Registry) CheckUDPAvailable(containerID string, port uint16) error {
 }
 
 func (r *Registry) ClaimUDPForApp(containerID, appID string, port uint16, containerIP string, containerPort uint16) error {
+	return r.claimUDPForApp(containerID, appID, port, containerIP, containerPort, appconfig.DiscoveryPeers, false)
+}
+
+func (r *Registry) claimUDPForApp(containerID, appID string, port uint16, containerIP string, containerPort uint16, scope appconfig.DiscoveryScope, dynamic bool) error {
 	if r == nil || containerID == "" || port == 0 {
 		return ErrPortDenied
 	}
@@ -244,6 +265,23 @@ func (r *Registry) ClaimUDPForApp(containerID, appID string, port uint16, contai
 	}
 	if r.udpByPort[port] != "" && (r.udpAppByPort[port] != appID || r.udpTargets[port] != target) {
 		return ErrPortDenied
+	}
+	if dynamic {
+		if r.udpDiscovery[port] == scope {
+			return nil
+		}
+		if r.udpDiscovery == nil {
+			r.udpDiscovery = make(map[uint16]appconfig.DiscoveryScope)
+		}
+		r.udpDiscovery[port] = scope
+	} else {
+		if r.udpStatic[port] == scope {
+			return nil
+		}
+		if r.udpStatic == nil {
+			r.udpStatic = make(map[uint16]appconfig.DiscoveryScope)
+		}
+		r.udpStatic[port] = scope
 	}
 	if r.udpByPort == nil {
 		r.udpByPort = make(map[uint16]string)
@@ -282,12 +320,16 @@ func (r *Registry) OwnedUDPBy(containerID string, port uint16) bool {
 // port. Host firewall loss must not redirect an authorized app flow to a host
 // listener. Release waits for the dial and then revokes the admitted flow.
 func (r *Registry) DialAuthorized(port uint16, dial func(string) (net.Conn, error)) (net.Conn, error) {
+	return r.dialAuthorized(port, appconfig.DiscoveryWendyNet, dial)
+}
+
+func (r *Registry) dialAuthorized(port uint16, scope appconfig.DiscoveryScope, dial func(string) (net.Conn, error)) (net.Conn, error) {
 	if r == nil || port == 0 || dial == nil {
 		return nil, ErrPortDenied
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if r.byPort[port] == "" || !r.targets[port].IsValid() {
+	if r.byPort[port] == "" || !r.targets[port].IsValid() || !allowsScope(r.tcpStatic[port]|r.tcpDiscovery[port], scope) {
 		return nil, ErrPortDenied
 	}
 	conn, err := dial(r.targets[port].String())
@@ -297,7 +339,7 @@ func (r *Registry) DialAuthorized(port uint16, dial func(string) (net.Conn, erro
 	if conn == nil {
 		return nil, errors.New("wendy net ingress dial returned no connection")
 	}
-	owned := &authorizedConn{Conn: conn, registry: r, owner: r.byPort[port], done: make(chan struct{})}
+	owned := &authorizedConn{Conn: conn, registry: r, owner: r.byPort[port], port: port, scope: scope, done: make(chan struct{})}
 	r.flowMu.Lock()
 	if r.tcpByOwner == nil {
 		r.tcpByOwner = make(map[string]map[*authorizedConn]struct{})
@@ -316,6 +358,8 @@ type authorizedConn struct {
 	net.Conn
 	registry *Registry
 	owner    string
+	port     uint16
+	scope    appconfig.DiscoveryScope
 	done     chan struct{}
 	once     sync.Once
 	err      error
@@ -366,6 +410,10 @@ func (r *Registry) Claim(containerID string, port uint16, containerIP string, co
 
 // ClaimForApp records app ownership and the verified CNI endpoint together.
 func (r *Registry) ClaimForApp(containerID, appID string, port uint16, containerIP string, containerPort uint16) error {
+	return r.claimForApp(containerID, appID, port, containerIP, containerPort, appconfig.DiscoveryPeers, false)
+}
+
+func (r *Registry) claimForApp(containerID, appID string, port uint16, containerIP string, containerPort uint16, scope appconfig.DiscoveryScope, dynamic bool) error {
 	if r == nil {
 		return fmt.Errorf("wendy net ingress registry is unavailable")
 	}
@@ -387,6 +435,17 @@ func (r *Registry) ClaimForApp(containerID, appID string, port uint16, container
 	}
 	if r.byPort[port] != "" && r.targets[port] != target {
 		return fmt.Errorf("wendy net ingress host port %d cannot change its live container endpoint", port)
+	}
+	if dynamic {
+		if r.tcpDiscovery == nil {
+			r.tcpDiscovery = make(map[uint16]appconfig.DiscoveryScope)
+		}
+		r.tcpDiscovery[port] = scope
+	} else {
+		if r.tcpStatic == nil {
+			r.tcpStatic = make(map[uint16]appconfig.DiscoveryScope)
+		}
+		r.tcpStatic[port] = scope
 	}
 	if r.byPort == nil {
 		r.byPort = make(map[uint16]string)
@@ -430,6 +489,8 @@ func (r *Registry) Release(containerID string) {
 			delete(r.byPort, port)
 			delete(r.targets, port)
 			delete(r.appByPort, port)
+			delete(r.tcpDiscovery, port)
+			delete(r.tcpStatic, port)
 		}
 	}
 	delete(r.byOwner, containerID)
@@ -441,6 +502,8 @@ func (r *Registry) Release(containerID string) {
 			delete(r.udpTargets, port)
 			delete(r.udpAppByPort, port)
 			delete(r.udpTokenByPort, port)
+			delete(r.udpDiscovery, port)
+			delete(r.udpStatic, port)
 		}
 	}
 	delete(r.udpByOwner, containerID)
@@ -493,7 +556,7 @@ func (r *Registry) WithAuthorizedLocalUDP(ip, dst netip.Addr, ifindex int, sourc
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	claim := r.sources[ip]
-	if claim.owner == "" || claim.token != sourceToken || claim.ifindex != ifindex || !claim.cidr.Contains(dst) || r.udpByPort[port] == "" || r.udpTokenByPort[port] != token || !r.udpTargets[port].IsValid() {
+	if claim.owner == "" || claim.token != sourceToken || claim.ifindex != ifindex || !claim.cidr.Contains(dst) || r.udpByPort[port] == "" || r.udpTokenByPort[port] != token || !r.udpTargets[port].IsValid() || !allowsScope(r.udpStatic[port]|r.udpDiscovery[port], appconfig.DiscoveryWendyNet) {
 		return ErrPortDenied
 	}
 	return send(r.udpTargets[port])

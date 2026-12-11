@@ -3,6 +3,7 @@ package meshcatalog
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/miekg/dns"
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
 const maxLANRecords = 1024
@@ -58,14 +60,11 @@ type LANCache struct {
 func NewLANCache() *LANCache { return &LANCache{records: make(map[lanRecordKey]lanRecord)} }
 
 func eligibleLANEndpoint(ip net.IP) bool {
-	v4 := ip.To4()
-	if v4 == nil || !ip.IsGlobalUnicast() || ip.IsLinkLocalUnicast() {
-		return false
+	if v4 := ip.To4(); v4 != nil {
+		return ip.IsGlobalUnicast() && !(v4[0] == 10 && (v4[1] == 88 || v4[1] == 99))
 	}
-	// Static mesh underlay and app VIP ranges are never physical-LAN
-	// endpoints. Dynamic CNI overlap is checked against the host's actual
-	// egress route before the service is granted to an app.
-	return !(v4[0] == 10 && (v4[1] == 88 || v4[1] == 99))
+	addr, ok := netip.AddrFromSlice(ip)
+	return ok && (addr.IsGlobalUnicast() || addr.IsLinkLocalUnicast()) && !meshid.MeshPrefix.Contains(addr)
 }
 
 func (c *LANCache) Observe(iface localmesh.PhysicalLANInterface, source net.IP, msg *dns.Msg, now time.Time) {
@@ -80,8 +79,16 @@ func (c *LANCache) Observe(iface localmesh.PhysicalLANInterface, source net.IP, 
 		if rr == nil || rr.Header() == nil || rr.Header().Class&0x7fff != dns.ClassINET {
 			continue
 		}
-		switch rr.(type) {
-		case *dns.PTR, *dns.SRV, *dns.TXT, *dns.A:
+		switch address := rr.(type) {
+		case *dns.PTR, *dns.SRV, *dns.TXT:
+		case *dns.A:
+			if !source.Equal(address.A) {
+				continue
+			}
+		case *dns.AAAA:
+			if source.To4() != nil || !source.Equal(address.AAAA) {
+				continue
+			}
 		default:
 			continue
 		}
@@ -121,9 +128,9 @@ func (c *LANCache) Snapshot(interfaces []localmesh.PhysicalLANInterface, now tim
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.prune(now)
-	available := make(map[int]localmesh.PhysicalLANInterface, len(interfaces))
+	available := make(map[int][]localmesh.PhysicalLANInterface, len(interfaces))
 	for _, iface := range interfaces {
-		available[iface.Index] = iface
+		available[iface.Index] = append(available[iface.Index], iface)
 	}
 	var result []LANService
 	for key, item := range c.records {
@@ -131,8 +138,9 @@ func (c *LANCache) Snapshot(interfaces []localmesh.PhysicalLANInterface, now tim
 		if !ok || ptr.Hdr.Rrtype != dns.TypePTR {
 			continue
 		}
-		iface, present := available[key.ifindex]
-		if !present || iface.Net == nil || !iface.Net.Contains(net.ParseIP(key.source)) {
+		source := net.ParseIP(key.source)
+		iface, present := lanSourceInterface(available[key.ifindex], source)
+		if !present {
 			continue
 		}
 		typeName := strings.TrimSuffix(strings.ToLower(ptr.Hdr.Name), ".local.")
@@ -155,13 +163,13 @@ func (c *LANCache) Snapshot(interfaces []localmesh.PhysicalLANInterface, now tim
 		if !ok {
 			continue
 		}
-		suffix.rr = strings.ToLower(srv.Target) + "|" + fmt.Sprint(dns.TypeA)
+		addressType := dns.TypeAAAA
+		if source.To4() != nil {
+			addressType = dns.TypeA
+		}
+		suffix.rr = strings.ToLower(srv.Target) + "|" + fmt.Sprint(addressType)
 		aItem, ok := c.records[suffix]
 		if !ok {
-			continue
-		}
-		a, ok := aItem.rr.(*dns.A)
-		if !ok || !eligibleLANEndpoint(a.A) || !a.A.Equal(net.ParseIP(key.source)) || !iface.Net.Contains(a.A) {
 			continue
 		}
 		until := item.expires
@@ -182,10 +190,29 @@ func (c *LANCache) Snapshot(interfaces []localmesh.PhysicalLANInterface, now tim
 		if strings.HasSuffix(typeName, "._udp") {
 			protocol = "udp"
 		}
-		result = append(result, LANService{Interface: iface, Source: net.ParseIP(key.source),
-			Address: append(net.IP(nil), a.A...), Port: srv.Port, Protocol: protocol, Records: records, Expires: until})
+		result = append(result, LANService{Interface: iface, Source: source,
+			Address: source, Port: srv.Port, Protocol: protocol, Records: records, Expires: until})
 	}
 	return result
+}
+
+// Keep the socket on the exact link and prefer the most specific usable prefix.
+func lanSourceInterface(interfaces []localmesh.PhysicalLANInterface, source net.IP) (localmesh.PhysicalLANInterface, bool) {
+	var best localmesh.PhysicalLANInterface
+	bestBits := -1
+	for _, iface := range interfaces {
+		if iface.IP.Equal(source) {
+			return localmesh.PhysicalLANInterface{}, false
+		}
+		if iface.Net == nil || !iface.Net.Contains(source) {
+			continue
+		}
+		bits, _ := iface.Net.Mask.Size()
+		if bits > bestBits || bits == bestBits && strings.Compare(iface.IP.String(), best.IP.String()) < 0 {
+			best, bestBits = iface, bits
+		}
+	}
+	return best, bestBits >= 0
 }
 
 // Types bounds follow-up PTR queries to types actually seen on this link.

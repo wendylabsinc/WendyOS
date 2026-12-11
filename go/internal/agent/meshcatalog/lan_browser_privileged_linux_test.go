@@ -6,12 +6,16 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/containernetworking/plugins/pkg/ns"
 	"github.com/miekg/dns"
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"golang.org/x/net/ipv4"
@@ -87,6 +91,7 @@ while True:
 	}
 	defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
 	browser := NewLANBrowser(true, false)
+	browser.Browse("client", []string{"*"})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- browser.runInterface(ctx, selected) }()
@@ -128,4 +133,183 @@ for _ in range(3):
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatal("physical LAN goodbye did not withdraw browser cache")
+}
+
+// The veth carries IPv6 only. The app namespace uses an IPv4 VIP and has
+// no default route, so reaching the remote service requires the host relay.
+func TestHostDiscoveryIPv6OnlyLink(t *testing.T) {
+	app, path := hostDiscoveryNamespace(t)
+	suffix := fmt.Sprint(os.Getpid() % 100000)
+	peer, hostIF, peerIF := "v6p"+suffix, "v6h"+suffix, "v6n"+suffix
+	hostDiscoveryIP(t, "netns", "add", peer)
+	t.Cleanup(func() { hostDiscoveryIP(t, "netns", "del", peer) })
+	hostDiscoveryIP(t, "link", "add", hostIF, "type", "veth", "peer", "name", peerIF)
+	hostDiscoveryIP(t, "link", "set", peerIF, "netns", peer)
+	hostDiscoveryIP(t, "-6", "addr", "add", "fe80::4097:1/64", "dev", hostIF, "nodad")
+	hostDiscoveryIP(t, "-n", peer, "-6", "addr", "add", "fe80::4097:2/64", "dev", peerIF, "nodad")
+	hostDiscoveryIP(t, "link", "set", hostIF, "up")
+	hostDiscoveryIP(t, "-n", peer, "link", "set", peerIF, "up")
+	peerNS, err := ns.GetNS("/run/netns/" + peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peerNS.Close()
+	hostLink, err := net.InterfaceByName(hostIF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostIP, subnet, _ := net.ParseCIDR("fe80::4097:1/64")
+	peerIP := net.ParseIP("fe80::4097:2")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	host := NewLANBrowser(true, false)
+	host.Browse("app", []string{"_echo._tcp", "_echo._udp"})
+	host.Publish("host/web", LANPublication{Service: PublishSpec{Instance: "Wendy", Type: "_http._tcp", HostPort: 8080},
+		Bind: hostIP.String() + "%" + hostIF, Expires: time.Now().Add(time.Minute)})
+	hostInterface := localmesh.PhysicalLANInterface{Name: hostIF, Index: hostLink.Index, IP: hostIP, Net: subnet}
+	hostDone := make(chan error, 1)
+	go func() { hostDone <- host.runInterface(ctx, hostInterface) }()
+	defer func() {
+		cancel()
+		if err := <-hostDone; err != nil {
+			t.Error(err)
+		}
+	}()
+	var peerMDNS *lanMDNSSocket
+	var peerInterface localmesh.PhysicalLANInterface
+	if err := peerNS.Do(func(ns.NetNS) error {
+		link, err := net.InterfaceByName(peerIF)
+		if err != nil {
+			return err
+		}
+		peerInterface = localmesh.PhysicalLANInterface{Name: peerIF, Index: link.Index, IP: peerIP, Net: subnet}
+		peerMDNS, err = newLANMDNSSocket(ctx, link, peerIP, true)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer peerMDNS.conn.Close()
+	for _, proto := range []string{"tcp", "udp"} {
+		t.Run(proto, func(t *testing.T) {
+			var port uint16
+			if err := peerNS.Do(func(ns.NetNS) error {
+				address := net.JoinHostPort(peerIP.String()+"%"+strconv.Itoa(peerInterface.Index), "0")
+				if proto == "tcp" {
+					socket, err := net.Listen("tcp6", address)
+					if err != nil {
+						return err
+					}
+					t.Cleanup(func() { _ = socket.Close() })
+					port = uint16(socket.Addr().(*net.TCPAddr).Port)
+					go func() {
+						conn, err := socket.Accept()
+						if err == nil {
+							defer conn.Close()
+							_, _ = io.Copy(conn, conn)
+						}
+					}()
+				} else {
+					socket, err := net.ListenPacket("udp6", address)
+					if err != nil {
+						return err
+					}
+					t.Cleanup(func() { _ = socket.Close() })
+					port = uint16(socket.LocalAddr().(*net.UDPAddr).Port)
+					go func() {
+						var buf [256]byte
+						n, addr, err := socket.ReadFrom(buf[:])
+						if err == nil {
+							_, _ = socket.WriteTo(buf[:n], addr)
+						}
+					}()
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			remote := NewLANBrowser(true, false)
+			remote.Publish("peer/"+proto, LANPublication{Service: PublishSpec{Instance: "Peer", Type: "_echo._" + proto, HostPort: port},
+				Expires: time.Now().Add(time.Minute)})
+			send, err := packMDNSAnnouncements(remote.publicationRecords(peerInterface, time.Now()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var service LANService
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) && service.Port == 0 {
+				for _, packet := range send {
+					if err := peerMDNS.write(packet, peerMDNS.group); err != nil {
+						t.Fatal(err)
+					}
+				}
+				time.Sleep(25 * time.Millisecond)
+				for _, candidate := range host.cache.Snapshot([]localmesh.PhysicalLANInterface{hostInterface}, time.Now()) {
+					if candidate.Protocol == proto {
+						service = candidate
+						break
+					}
+				}
+			}
+			if service.Port != port || !service.Address.Equal(peerIP) {
+				t.Fatalf("invalid IPv6 observation: %+v", service)
+			}
+			project, closeProjector, err := NewLANVIPProjector(path, func(err error) { t.Log(err) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeProjector()
+			records := project([]LANService{service})
+			if len(records) != 4 {
+				t.Fatalf("missing IPv6-to-IPv4 relay: %v", records)
+			}
+			a, ok := records[3].(*dns.A)
+			if !ok || records[1].(*dns.SRV).Target != a.Hdr.Name || !slices.Contains(records[2].(*dns.TXT).Txt, "wendy-source=host") {
+				t.Fatalf("wrong projected endpoint or source: %v", records)
+			}
+			var conn net.Conn
+			if err := app.Do(func(ns.NetNS) error {
+				var err error
+				conn, err = net.DialTimeout(proto+"4", net.JoinHostPort(a.A.String(), strconv.Itoa(int(port))), time.Second)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(time.Second))
+			if _, err := io.WriteString(conn, "ipv6-only"); err != nil {
+				t.Fatal(err)
+			}
+			var reply [9]byte
+			if _, err := io.ReadFull(conn, reply[:]); err != nil || string(reply[:]) != "ipv6-only" {
+				t.Fatalf("IPv6 relay replied %q: %v", reply, err)
+			}
+		})
+	}
+	query := new(dns.Msg)
+	query.SetQuestion("_http._tcp.local.", dns.TypePTR)
+	query.RecursionDesired = false
+	wire, err := query.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := peerMDNS.write(wire, peerMDNS.group); err != nil {
+		t.Fatal(err)
+	}
+	_ = peerMDNS.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for {
+		var buf [9000]byte
+		n, _, sender, err := peerMDNS.read(buf[:])
+		if err != nil {
+			t.Fatalf("IPv6-only peer did not receive host mDNS: %v", err)
+		}
+		var reply dns.Msg
+		if !sender.(*net.UDPAddr).IP.Equal(hostIP) || reply.Unpack(buf[:n]) != nil || !reply.Response {
+			continue
+		}
+		for _, rr := range append(reply.Answer, reply.Extra...) {
+			if a, ok := rr.(*dns.AAAA); ok && a.AAAA.Equal(hostIP) {
+				return
+			}
+		}
+	}
 }

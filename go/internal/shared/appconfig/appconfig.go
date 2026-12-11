@@ -141,7 +141,7 @@ var deprecatedEntitlementReplacements = map[string]string{
 
 // allowedKeys maps each entitlement type to the set of JSON keys that are valid for it.
 var allowedKeys = map[string][]string{
-	EntitlementNetwork:       {"type", "mode", "ports", "serviceCIDR", "internet"},
+	EntitlementNetwork:       {"type", "mode", "ports", "serviceCIDR", "internet", "publish", "browse"},
 	EntitlementBluetooth:     {"type", "mode"},
 	EntitlementAvahi:         {"type"},
 	EntitlementNAN:           {"type"},
@@ -547,10 +547,12 @@ type PythonConfig struct {
 
 // PortMapping maps a host port to a container port for network entitlements.
 type PortMapping struct {
-	Host      uint16 `json:"host"`
-	Container uint16 `json:"container"`
+	Host      uint16 `json:"externalPort,omitempty"`
+	Container uint16 `json:"containerPort"`
 	// Empty is TCP for compatibility with existing app manifests.
-	Protocol string `json:"protocol,omitempty"`
+	Protocol    string   `json:"protocol,omitempty"`
+	Expose      []string `json:"expose,omitempty"`
+	BindAddress string   `json:"bindAddress,omitempty"`
 }
 
 // CameraModeDirect is the camera entitlement mode that gives the app the real
@@ -886,6 +888,7 @@ func CameraAllowlistEntries(entitlements []Entitlement) []string {
 
 // Entitlement represents a single entitlement entry in wendy.json.
 type Entitlement struct {
+	ServiceDiscoveryPolicy
 	Streams   map[string]RecordingStream `json:"streams,omitempty"`
 	Type      string                     `json:"type"`
 	Mode      string                     `json:"mode,omitempty"`      // Network, Bluetooth, Video, Camera ("direct")
@@ -1236,6 +1239,13 @@ func validateEntitlements(entitlements []Entitlement, prefix string) error {
 				return fmt.Errorf("%s[%d]: %w", prefix, i, err)
 			}
 		case EntitlementNetwork:
+			if err := validateDiscoveryRules(e.ServiceDiscoveryPolicy); err != nil {
+				return fmt.Errorf("%s[%d]: %w", prefix, i, err)
+			}
+			isPrivate := e.Mode == "virtual" || e.Mode == "mesh"
+			if !isPrivate && (len(e.Publish) != 0 || len(e.Browse) != 0) {
+				return fmt.Errorf("%s[%d]: discovery requires virtual networking", prefix, i)
+			}
 			if e.Mode != "virtual" && e.Mode != "" && e.Mode != "host" && e.Mode != "host-admin" && e.Mode != "none" && e.Mode != "mesh" && e.Mode != "bridge" {
 				return fmt.Errorf("%s[%d]: network mode must be \"host\", \"host-admin\", \"none\", \"bridge\", \"mesh\", or \"virtual\", got %q", prefix, i, e.Mode)
 			}
@@ -1250,6 +1260,12 @@ func validateEntitlements(entitlements []Entitlement, prefix string) error {
 				return fmt.Errorf("%s[%d]: network serviceCIDR is only valid with mode \"mesh\" or \"virtual\", got mode %q", prefix, i, e.Mode)
 			}
 			for _, pm := range e.Ports {
+				if err := validateExposure(pm.Expose, pm.BindAddress); err != nil {
+					return fmt.Errorf("%s[%d]: %w", prefix, i, err)
+				}
+				if !isPrivate && (pm.Expose != nil || pm.BindAddress != "") {
+					return fmt.Errorf("%s[%d]: port exposure requires virtual networking", prefix, i)
+				}
 				if pm.Host == 0 || pm.Container == 0 || (pm.Protocol != "" && pm.Protocol != "tcp" && pm.Protocol != "udp") {
 					return fmt.Errorf("%s[%d]: invalid network port mapping", prefix, i)
 				}

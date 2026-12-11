@@ -141,7 +141,7 @@ func AnswerMDNS(query *dns.Msg, projected []dns.RR) *dns.Msg {
 						response.Extra = appendUniqueRR(response.Extra, extra)
 						if srv, ok := extra.(*dns.SRV); ok {
 							for _, address := range projected {
-								if address.Header().Rrtype == dns.TypeA && strings.EqualFold(address.Header().Name, srv.Target) {
+								if (address.Header().Rrtype == dns.TypeA || address.Header().Rrtype == dns.TypeAAAA) && strings.EqualFold(address.Header().Name, srv.Target) {
 									response.Extra = appendUniqueRR(response.Extra, address)
 								}
 							}
@@ -150,7 +150,7 @@ func AnswerMDNS(query *dns.Msg, projected []dns.RR) *dns.Msg {
 				}
 			} else if srv, ok := rr.(*dns.SRV); ok {
 				for _, address := range projected {
-					if address.Header().Rrtype == dns.TypeA && strings.EqualFold(address.Header().Name, srv.Target) {
+					if (address.Header().Rrtype == dns.TypeA || address.Header().Rrtype == dns.TypeAAAA) && strings.EqualFold(address.Header().Name, srv.Target) {
 						response.Extra = appendUniqueRR(response.Extra, address)
 					}
 				}

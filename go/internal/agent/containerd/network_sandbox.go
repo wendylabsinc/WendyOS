@@ -209,7 +209,7 @@ func (c *Client) reusableNetworkSandbox(ctx context.Context, containerID, identi
 	if s == nil || s.identity != identity || !networkSandboxHealthy(s.path, s.ip) {
 		return nil, false
 	}
-	if !networkSandboxChecksPassed(true, c.CNICheck(ctx, s.appID, s.containerID, s.path, s.result, true)) || !c.refreshBridgeDNS(s.containerID, s.appID, s.path) {
+	if !networkSandboxChecksPassed(true, c.CNICheck(ctx, s.appID, s.containerID, s.path, s.result, true, false)) || !c.refreshBridgeDNS(s.containerID, s.appID, s.path) {
 		return nil, false
 	}
 	return s, true
@@ -340,7 +340,7 @@ func (c *Client) recoverNetworkSandbox(ctx context.Context, ctr containerd.Conta
 		return nil, false
 	}
 	result, err := readNetworkSandboxResult(ctr.ID())
-	if err != nil || !networkSandboxChecksPassed(true, c.CNICheck(ctx, appID, ctr.ID(), path, result, true)) {
+	if err != nil || !networkSandboxChecksPassed(true, c.CNICheck(ctx, appID, ctr.ID(), path, result, true, false)) {
 		return nil, false
 	}
 	if !c.refreshBridgeDNS(ctr.ID(), appID, path) {

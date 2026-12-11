@@ -5,7 +5,6 @@ package bridge
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/agent/hostnetwork"
 	"net"
 	"os"
 	"os/exec"
@@ -18,6 +17,7 @@ import (
 	"github.com/containernetworking/plugins/pkg/testutils"
 	"github.com/vishvananda/netlink"
 	"github.com/wendylabsinc/wendy/go/internal/agent/cni/hostlocal"
+	"github.com/wendylabsinc/wendy/go/internal/agent/hostnetwork"
 )
 
 func TestDeleteQuarantinesLeaseUntilInternetGrantRevoked(t *testing.T) {
@@ -212,6 +212,13 @@ func TestInternetCNIProcessesRetainForwardingAcrossAgentLifetimes(t *testing.T) 
 			t.Fatalf("forwarding=%q error=%v want %s", b, err, want)
 		}
 	}
+	guards := func(t *testing.T, want int) {
+		t.Helper()
+		rules, err := exec.Command("iptables", "-S", hostnetwork.LANChainName).CombinedOutput()
+		if err != nil || strings.Count(string(rules), "wendy-virtual-ingress:") != want {
+			t.Fatalf("expected %d active virtual ingress guards: %v\n%s", want, err, rules)
+		}
+	}
 	for _, scenario := range []string{"0-final-cni", "0-new-agent", "1-final-cni", "1-new-agent"} {
 		baseline := scenario[:1]
 		t.Run(scenario, func(t *testing.T) {
@@ -229,7 +236,7 @@ func TestInternetCNIProcessesRetainForwardingAcrossAgentLifetimes(t *testing.T) 
 					t.Fatal(err)
 				}
 				defer func() { n.Close(); testutils.UnmountNS(n) }()
-				cfg, err := json.Marshal(map[string]any{"cniVersion": "0.4.0", "name": "cni-lifetime", "type": "bridge", "bridge": "clifetime0", "isDefaultGateway": true, "ipMasq": true, "ipam": map[string]any{"type": "host-local", "subnet": "10.42.8.0/28", "dataDir": ipamDir}})
+				cfg, err := json.Marshal(map[string]any{"cniVersion": "0.4.0", "name": "cni-lifetime", "type": "bridge", "bridge": "clifetime0", "isDefaultGateway": true, "virtualIngressGuard": true, "ipMasq": true, "ipam": map[string]any{"type": "host-local", "subnet": "10.42.8.0/28", "dataDir": ipamDir}})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -259,11 +266,13 @@ func TestInternetCNIProcessesRetainForwardingAcrossAgentLifetimes(t *testing.T) 
 				t.Fatal(err)
 			}
 			value("1")
+			guards(t, 2)
 			child(t, "restart", "") // Fresh agent's empty map must preserve both CNI owners.
 			value("1")
 			child(t, "del-fail", files[0])
 			value("1")
 			child(t, "del", files[0])
+			guards(t, 1)
 			value("1")
 			if strings.HasSuffix(scenario, "new-agent") {
 				if err := hostnetwork.AcquireForwarding("new-agent"); err != nil {
@@ -277,6 +286,7 @@ func TestInternetCNIProcessesRetainForwardingAcrossAgentLifetimes(t *testing.T) 
 			} else {
 				child(t, "del", files[1])
 			}
+			guards(t, 0)
 			value(baseline)
 			if scenario == "0-final-cni" {
 				// Model restoration winning after CNI's early gateway enable

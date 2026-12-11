@@ -12,6 +12,7 @@ import (
 
 	"github.com/miekg/dns"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
 // AppScope is supplied by the container lifecycle, never learned from mDNS.
@@ -24,11 +25,18 @@ type AppScope struct {
 	AllowedTypes []string
 	Ports        map[uint16]uint16
 	UDPPorts     map[uint16]uint16
+	ResolvePort  func(serviceType string, containerPort, mappedPort uint16) uint16
+	Publish      func(PublishSpec, uint16, time.Time) (Record, error)
+	Refresh      func(PublishSpec, time.Time)
+	Withdraw     func(serviceID string, now time.Time) (Record, error)
 }
 
 // Bound raw observations independently of admitted services: an app can
 // advertise arbitrary incomplete RRsets. Bytes count DNS wire data; the entry
 // bound also limits map keys and Go object overhead.
+// ErrPublicationUnavailable leaves the claim eligible for retry on the next sweep.
+var ErrPublicationUnavailable = errors.New("mDNS service publication is unavailable")
+
 const maxCollectorRecords = 4096
 const maxCollectorBytes = 1 << 20
 
@@ -44,15 +52,14 @@ type publication struct{ digest [32]byte }
 // mappings before signing. Call Observe and Sweep from one event loop.
 type Collector struct {
 	scope       AppScope
-	catalog     *Catalog
 	records     map[string]observedRR
 	recordBytes int
 	published   map[string]publication
 }
 
-func NewCollector(scope AppScope, catalog *Catalog) (*Collector, error) {
+func NewCollector(scope AppScope) (*Collector, error) {
 	if appconfig.ValidateAppID(scope.AppID) != nil || scope.AppIP.To4() == nil ||
-		scope.BridgeIndex <= 0 || catalog == nil {
+		scope.BridgeIndex <= 0 || scope.Publish == nil || scope.Withdraw == nil {
 		return nil, errors.New("invalid isolated app mDNS scope")
 	}
 	for _, typ := range scope.AllowedTypes {
@@ -85,7 +92,7 @@ func NewCollector(scope AppScope, catalog *Catalog) (*Collector, error) {
 		udpPorts[p] = h
 	}
 	scope.UDPPorts = udpPorts
-	return &Collector{scope: scope, catalog: catalog, records: map[string]observedRR{},
+	return &Collector{scope: scope, records: map[string]observedRR{},
 		published: map[string]publication{}}, nil
 }
 
@@ -206,6 +213,9 @@ func (c *Collector) Sweep(now time.Time) ([]Record, error) {
 			portMap = c.scope.UDPPorts
 		}
 		hostPort := portMap[srv.Port]
+		if c.scope.ResolvePort != nil {
+			hostPort = c.scope.ResolvePort(typeName, srv.Port, hostPort)
+		}
 		if hostPort == 0 {
 			continue
 		}
@@ -224,14 +234,25 @@ func (c *Collector) Sweep(now time.Time) ([]Record, error) {
 		}
 		serviceID := observedServiceID(typeName, instanceName)
 		active[serviceID] = true
+		text := txt.Txt
+		if len(text) == 1 && text[0] == "" {
+			text = nil
+		}
 		spec := PublishSpec{AppID: c.scope.AppID, ServiceID: serviceID,
 			Type: typeName, Instance: instance, HostPort: hostPort,
-			TXT: append([]string(nil), txt.Txt...), Lease: lease}
-		digest := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d\x00%q", typeName, instance, hostPort, spec.TXT)))
+			TXT: slices.Clone(text), Lease: lease}
+		digest := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d\x00%d\x00%q", typeName, instance, hostPort, srv.Port, spec.TXT)))
 		if old, found := c.published[serviceID]; found && old.digest == digest {
+			if c.scope.Refresh != nil {
+				c.scope.Refresh(spec, now)
+			}
 			continue
 		}
-		w, err := c.catalog.Publish(spec, now)
+		w, err := c.scope.Publish(spec, srv.Port, now)
+		if errors.Is(err, ErrPublicationUnavailable) {
+			delete(active, serviceID)
+			continue
+		}
 		if err != nil {
 			return changed, err
 		}
@@ -242,7 +263,7 @@ func (c *Collector) Sweep(now time.Time) ([]Record, error) {
 		if active[serviceID] {
 			continue
 		}
-		w, err := c.catalog.Remove(c.scope.AppID, serviceID, now)
+		w, err := c.scope.Withdraw(serviceID, now)
 		if err != nil {
 			return changed, err
 		}
@@ -257,7 +278,7 @@ func (c *Collector) Sweep(now time.Time) ([]Record, error) {
 func (c *Collector) WithdrawAll(now time.Time) ([]Record, error) {
 	var changed []Record
 	for serviceID := range c.published {
-		w, err := c.catalog.Remove(c.scope.AppID, serviceID, now)
+		w, err := c.scope.Withdraw(serviceID, now)
 		if err != nil {
 			return changed, err
 		}
@@ -267,6 +288,11 @@ func (c *Collector) WithdrawAll(now time.Time) ([]Record, error) {
 	c.recordBytes = 0
 	c.published = map[string]publication{}
 	return changed, nil
+}
+
+// PublicationRecord validates the observed descriptor before an ingress grant is installed.
+func PublicationRecord(device meshid.Device, s PublishSpec, now time.Time) (Record, error) {
+	return s.record(Key{Mesh: "default", Device: device.Principal(), AppID: s.AppID, ServiceID: s.ServiceID}, 1, now)
 }
 
 func observedServiceID(typ, instance string) string {

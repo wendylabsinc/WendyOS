@@ -136,7 +136,7 @@ func TestAppMDNSMulticastLifetimesWithAvahi(t *testing.T) {
 	f := newFixture(t)
 	catalog, _ := f.newCatalog(t, p533, "default", nil, nil)
 	emitted := make(chan Record, 64)
-	bridge, err := NewMDNSBridge(AppScope{AppID: "com.wendy.test", AppIP: net.ParseIP("192.168.42.2"), BridgeIndex: iface.Index, Ports: map[uint16]uint16{8080: 18080}}, catalog, testVIPs(t), func(string, Record) bool { return true }, func(w Record) { emitted <- w }, emptyBridgeRouteView)
+	bridge, err := newCatalogBridge(AppScope{AppID: "com.wendy.test", AppIP: net.ParseIP("192.168.42.2"), BridgeIndex: iface.Index, Ports: map[uint16]uint16{8080: 18080}}, catalog, testVIPs(t), func(string, Record) bool { return true }, func(w Record) { emitted <- w }, emptyBridgeRouteView)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,19 @@ func TestAppMDNSMulticastLifetimesWithAvahi(t *testing.T) {
 		}
 		return Record{}
 	}
+	// Revisions belong to the complete manifest, not the emitted intent.
+	manifestRevision := func(serviceCount int) uint64 {
+		t.Helper()
+		catalog.mutation.Lock()
+		defer catalog.mutation.Unlock()
+		view := catalog.manifestSnapshot()
+		if len(view.Devices) != 1 || len(view.Devices[0].Services) != serviceCount {
+			t.Fatalf("unexpected catalogue after Avahi update: %+v", view.Devices)
+		}
+		return view.Devices[0].Revision
+	}
 	first := next(12 * time.Second)
+	revision := manifestRevision(1)
 	lease := time.Until(time.UnixMilli(first.Expires))
 	if first.Withdraw || lease < 60*time.Second || lease > MaxLease {
 		t.Fatalf("native mDNS lifetime lost: lease=%s record=%+v", lease, first)
@@ -179,12 +191,12 @@ func TestAppMDNSMulticastLifetimesWithAvahi(t *testing.T) {
 	}
 	call("UpdateServiceTxt", int32(-1), int32(0), uint32(0), "Stable Service", "_http._tcp", "local", [][]byte{[]byte("path=/changed")})
 	changed := next(4 * time.Second)
-	if changed.Withdraw || changed.Generation != first.Generation+1 || len(changed.TXT) != 1 || changed.TXT[0] != "path=/changed" {
+	if changed.Withdraw || changed.Key != first.Key || manifestRevision(1) != revision+1 || len(changed.TXT) != 1 || changed.TXT[0] != "path=/changed" {
 		t.Fatalf("live TXT change: %+v", changed)
 	}
 	call("Reset")
 	gone := next(4 * time.Second)
-	if !gone.Withdraw || gone.Generation != changed.Generation+1 {
+	if !gone.Withdraw || gone.Key != first.Key || manifestRevision(0) != revision+2 {
 		t.Fatalf("goodbye missing: %+v", gone)
 	}
 	t.Logf("real Avahi with host coexistence: initial lease=%s; stable12s; immediate TXT update and goodbye", lease)

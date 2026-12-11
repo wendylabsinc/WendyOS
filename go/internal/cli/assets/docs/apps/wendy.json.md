@@ -338,41 +338,62 @@ Use `virtual` to give the app an isolated network. Set `"internet": true` when t
 
 Set `"mode": "host"` explicitly if your app needs host networking. Virtual mode works for single-service apps without an `isolation` setting. Isolated services on the same bridge can choose different internet policies. Services sharing a network namespace declare a common virtual entitlement at app level.
 
-With the current agent, an app on a virtual network can resolve Wendy names and connect to published peer ports with either value of `internet`. Declare `ports` to accept incoming Wendy Net connections.
+With the current agent, an app on a virtual network can resolve Wendy names and connect to published peer ports with either value of `internet`. Use `ports` for standing inbound access or `publish` to accept connections while a DNS-SD service is advertising.
 
 The default Wendy service route is `10.99.0.0/16`. An explicit `serviceCIDR` must be a private IPv4 subnet. The gateway refuses external DNS queries when internet access is off. This includes private zones served by the device’s upstream resolver. For Compose projects, declare virtual networking and the ports to publish to peers in the companion `wendy.json`.
 
 Virtual mode requires a CLI and a target agent that support it. If the target agent is too old, `wendy run` prints the device-specific update command before building. On a capable agent, it prints the replacement for each legacy mode in use.
 
-Wendy Net UDP services declare `protocol: "udp"` on each published port:
+For a standing UDP port, set `protocol: "udp"` in its `ports` entry:
 
 ```json
 {
   "type": "network",
   "mode": "virtual",
-  "ports": [{ "host": 47777, "container": 7777, "protocol": "udp" }]
+  "ports": [{ "externalPort": 47777, "containerPort": 7777, "protocol": "udp" }]
 }
 ```
 
 The service listens on its container address (or `0.0.0.0:7777`). Other
 Wendy Net apps send to this device's service address on UDP port `47777`. TCP remains
 the default when `protocol` is omitted; TCP and UDP mappings with the same
-host port are independent. Only a running app's explicitly published UDP
-ports accept peer traffic. UDP DNS-SD announcements require a matching UDP
-mapping and use service types ending in `._udp`.
+host port are independent. DNS-SD uses service types ending in `._udp` for UDP.
 
-#### mDNS service discovery
+#### Publishing and discovering services
 
-To advertise a service on Wendy Net, the app announces its container IPv4
-address and container port using ordinary DNS-SD. Wendy projects the record with a local
-mesh service address and the mapped host port. Clients must use that resolved
-endpoint. Apps with their own mDNS sockets need no UDP 5353 mapping or `avahi`
-entitlement. Apps using Avahi's D-Bus API can add the private `avahi` entitlement.
+In a virtual Linux app, use `ports` for standing access, `publish` for live
+DNS-SD services, and `browse` for DNS-SD services the app can discover.
+Each list is optional.
 
-TXT values remain application data. IP addresses and extra ports embedded in
-TXT are not rewritten, and each additional incoming port needs its own mapping.
-See [service discovery](/docs/guides/wendy-net-services) and the
-[NVIDIA PAIR example](/docs/guides/nvidia-pair) for a multi-port application.
+| Entry | Fields |
+| --- | --- |
+| `ports` | `containerPort` is required. `externalPort` defaults to it. `protocol` defaults to `tcp` and also accepts `udp`. |
+| `publish` | `service` is required. `containerPort` optionally filters the announced port. `externalPort` defaults to the port in the announcement. The DNS-SD type selects TCP or UDP. |
+| `browse` | `service` is required. Use `sources` to choose where to browse. |
+
+In `publish` and `browse`, use a lowercase DNS-SD type such as `_http._tcp`
+or `*` to match every type. Both `ports` and `publish` accept `expose`.
+The values for `expose` and `sources` are `wendy-net`, `cloud`, and `host`.
+Both fields default to `["wendy-net","cloud"]`. Cloud uses enrolled devices
+in the same organization and requires the normal relay authorization.
+
+Set `generateService: true` in a `publish` rule to advertise a service while
+the app runs. Provide a specific `service` type and `containerPort`.
+`externalPort` defaults to `containerPort` for generated services.
+By default the app supplies the announcement.
+
+To listen on the host, include `host` in `expose`. Set `bindAddress` to control
+where the listener accepts connections and which addresses mDNS advertises.
+Use `0.0.0.0` for IPv4 only, `::` for both families, or a specific IP for
+that address alone. Include the interface zone for IPv6 link-local addresses,
+such as `fe80::1%eth0`.
+With `sources: ["host"]`, matching host advertisements grant access to
+their exact endpoint via an app-local VIP, including with `internet: false`.
+
+Known-address Wendy Net and Cloud connections are subject to the receiving
+app's port policy. A `ports` entry remains available without an active
+announcement. A `publish` grant lasts while the service is advertised.
+See the [service sharing guide](/docs/guides/wendy-net-services) for examples.
 
 #### UDP delivery limits
 
@@ -387,6 +408,7 @@ protocol version; incompatible peers are rejected explicitly.
 A source/destination tuple expires after 30 seconds without an app request;
 its next request establishes a fresh authenticated flow. The first request after an idle period may take longer, especially over Bluetooth.
 Use a WendyOS image with Wendy Net UDP support.
+
 
 ### `gpu`
 
@@ -697,7 +719,7 @@ host loopback forwarding for user-networked VMs. Reporting does not check HTTP
 health or open a browser. A TCP readiness port alone does not declare an HTTP
 endpoint; an explicit hostname-based HTTP(S) `openURL` can also supply one.
 
-> **Networking:** Browser reachability currently requires `{ "type": "network", "mode": "host" }`. Use `network.ports` in virtual mode for incoming connections from Wendy peers.
+> **Networking:** On a virtual network, publish the port to `host` for direct access from LAN browsers. Use the selected host address and the external port in the URL. The `http` entitlement declares the endpoint. The network rule grants access to it.
 
 If the app configures an explicit hostname-templated `hooks.postStart.openURL`, that URL wins for display and browser opening. Otherwise the HTTP entitlement port wins, followed by `readiness.tcpSocket.port`. An explicit readiness TCP port remains the probe target, so an app can probe port `9000` while advertising and opening its HTTP UI on port `8080`.
 
