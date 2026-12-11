@@ -462,6 +462,8 @@ func main() {
 	// Before anything reads the store: devices updated from an older agent still
 	// have add-ons in the pre-keyed flat layout.
 	driverSvc.MigrateStore()
+	agentSvc.SetDriverStager(driverSvc)
+	osUpdateSvc.SetDriverStager(driverSvc)
 	mcuSvc := services.NewMcuService(logger)
 	mcuSvc.SetAppStopper(func(ctx context.Context, appID string) error {
 		_, err := containerSvc.StopContainer(ctx, &agentpb.StopContainerRequest{AppName: appID})

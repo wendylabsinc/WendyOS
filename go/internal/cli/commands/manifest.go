@@ -6,12 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/releaseregistry"
 )
 
 const gcsBaseURL = "https://storage.googleapis.com/wendyos-images-public"
@@ -183,6 +188,61 @@ func driverExtensionsForChannel(ctx context.Context, deviceType, osVersion strin
 		return nil, fmt.Errorf("no manifest entry for version %s on %s", version, deviceType)
 	}
 	return v.Extensions, nil
+}
+
+// prArtifactPath matches the bucket prefix a pull request's images live under.
+var prArtifactPath = regexp.MustCompile(`^pr/([0-9]+)/`)
+
+// artifactRelease names the published release an OTA artifact URL belongs to,
+// and its pull request when it is one's. Both are zero for an artifact outside
+// the registry or not listed in it; err says why the manifest could not be read.
+func artifactRelease(ctx context.Context, deviceType, artifactURL string) (version string, pr int, err error) {
+	path := releaseregistry.ArtifactPath(gcsBaseURL, artifactURL)
+	if path == "" || deviceType == "" {
+		return "", 0, nil
+	}
+	var main *mainManifest
+	if m := prArtifactPath.FindStringSubmatch(path); m != nil {
+		if pr, err = strconv.Atoi(m[1]); err != nil {
+			return "", 0, nil
+		}
+		main, err = fetchPRMainManifestContext(ctx, pr)
+	} else {
+		main, err = fetchMainManifestContext(ctx)
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	dev, ok := main.Devices[deviceType]
+	if !ok || dev.ManifestPath == "" {
+		return "", 0, nil
+	}
+	dm, err := fetchDeviceManifestContext(ctx, dev.ManifestPath)
+	if err != nil {
+		return "", 0, err
+	}
+	versions := make([]string, 0, len(dm.Versions))
+	for v := range dm.Versions {
+		versions = append(versions, v)
+	}
+	sort.Strings(versions)
+	for _, v := range versions {
+		if entry := dm.Versions[v]; v != "" && (entry.OTAUpdatePath == path || entry.NVMEOTAUpdatePath == path) {
+			return v, pr, nil
+		}
+	}
+	return "", 0, nil
+}
+
+// releaseOfArtifact is artifactRelease for the driver pre-flight: it warns
+// when the lookup failed, since the pre-flight then reports only that the
+// target is unknown.
+func releaseOfArtifact(ctx context.Context, deviceType, artifactURL string) (string, int) {
+	version, pr, err := artifactRelease(ctx, deviceType, artifactURL)
+	if err != nil {
+		cliLogln("%s", tui.WarningMessage("Could not look up the artifact in the release manifest: "+err.Error()))
+	}
+	return version, pr
 }
 
 // deviceInfo is the aggregated info shown in the picker for one device.
