@@ -1,6 +1,6 @@
 ---
 title: Add Wi-Fi Aware with an Intel BE202 or BE200
-description: Give WendyOS devices fast, direct Wi-Fi links with no access point by fitting an Intel Wi-Fi 7 card and installing its driver add-on.
+description: Give WendyOS devices fast, direct Wi-Fi links with no access point by fitting an Intel Wi-Fi 7 card.
 ---
 
 Wi-Fi Aware lets two Wi-Fi radios find each other and open a direct link, with
@@ -11,18 +11,15 @@ within Wi-Fi range of each other, and it's much faster than Bluetooth.
 <Figure src="/images/wendy-net/find-wifi-aware.webp" alt="Two devices joined directly by a dashed line, with a crossed-out access point beside them, under the words Wi-Fi Aware, No access point" caption="Wi-Fi Aware links two radios directly. There's no access point in between." />
 
 Wi-Fi Aware needs a radio and a driver that support it. Wendy supports it with
-Intel's BE202 Wi-Fi 7 card: fit the card, install its driver add-on, and turn
-Wi-Fi Aware on.
+Intel's BE202 Wi-Fi 7 card: fit the card and turn Wi-Fi Aware on.
 
 ## What you need
 
 - **An Intel BE202 card** in an M.2 Key E slot that provides both PCIe, for
   Wi-Fi, and USB 2.0, for the card's Bluetooth. Connect its antennas.
-- **A current WendyOS image.** It includes the Wi-Fi Aware software. The Intel
-  driver and firmware come separately, as the `intel-be202`
-  [driver add-on](/docs/device/managing-drivers).
-- **A wired management connection,** Ethernet or USB-C, while you install the
-  driver. Installing it briefly removes the device's Wi-Fi interface.
+- **A current WendyOS image.** It includes the Wi-Fi Aware software. On the
+  boards below, newer images also include the Intel driver and firmware, as the
+  built-in `intel-be202` [driver add-on](/docs/device/managing-drivers#built-in-drivers).
 - **At least two devices with Wi-Fi Aware.** A Wi-Fi Aware link needs a radio at
   each end.
 
@@ -47,24 +44,39 @@ only carries PCIe gives you Wi-Fi but not the card's Bluetooth. While the
 add-on is active, the Pi's built-in Wi-Fi is turned off. A Raspberry Pi 4 isn't
 supported.
 
-## Install the driver
+## Check the driver
 
-With the card fitted and a wired connection to the device, check that the
-add-on is published for the device's WendyOS version, install it, and confirm
-that the card's Wi-Fi shows up:
+The driver turns on by itself at boot when the card is present. Check that it
+is active and that the card's Wi-Fi shows up:
+
+```sh
+wendy device drivers list
+wendy device wifi list
+```
+
+`intel-be202` is listed under **Built-in** with the state `active`.
+`wendy device drivers remove intel-be202` turns it off, and
+`wendy device drivers install intel-be202` turns it back on, with no download.
+If you reach the device over the card's Wi-Fi, read the
+[caution before you remove it](/docs/device/managing-drivers#built-in-drivers).
+
+When the driver turns on, it loads Intel's Wi-Fi driver, restores the Wi-Fi
+network connection the device was using, and loads the card's Bluetooth
+firmware. On Jetson and Raspberry Pi it replaces the kernel's whole wireless
+stack with Intel's own build, so the Wi-Fi interface disappears for a moment.
+
+### Older images
+
+Images from before the driver was built in don't include it. On those, install
+the add-on over a wired connection, Ethernet or USB-C, because installing it
+briefly removes the device's Wi-Fi interface:
 
 ```sh
 wendy device drivers list --available
 wendy device drivers install intel-be202
-wendy device wifi list
 ```
 
-The add-on only activates when the device has the Intel card in it. When it
-does, it loads Intel's Wi-Fi driver, restores the Wi-Fi network connection the
-device was using, and loads the card's Bluetooth firmware. On Jetson and
-Raspberry Pi it replaces the kernel's whole wireless stack with Intel's own
-build, which is why the Wi-Fi interface disappears for a moment. OS updates
-install a matching add-on for the new kernel through the
+OS updates install a matching add-on for the new kernel through the
 [driver workflow](/docs/device/managing-drivers#updating-across-an-os-update).
 
 ## Turn on Wi-Fi Aware

@@ -2456,7 +2456,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	}
 
 	// Last point before the device downloads the image, as in `os update`.
-	pf := warnDriverAddonsBeforeUpdate(ctx, conn, deviceType, targetVersion, "", driverPR, !noDrivers)
+	pf := warnDriverAddonsBeforeUpdate(ctx, conn, deviceType, targetVersion, "", driverPR, !noDrivers, otaURL)
 	if !noDrivers && pf.blocking() {
 		// --yes promises no prompts, so it stops where a terminal would ask.
 		if err := confirmDriverPreflight(pf, isInteractiveTerminal() && !assumeYes); err != nil {

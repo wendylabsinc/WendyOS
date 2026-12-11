@@ -122,8 +122,9 @@ type deviceVersion struct {
 	// Driver add-ons (systemd-sysext .raw) published for this OS version, one per
 	// (name, kernel). Written by the publisher's --extension-file; the CLI resolves
 	// install-by-name against these. Mirrors the publisher's ExtensionMetadata.
-	Extensions []extensionEntry `json:"extensions,omitempty"`
-	Devkit     *struct {
+	Extensions     []extensionEntry `json:"extensions,omitempty"`
+	BuiltinDrivers []string         `json:"builtin_drivers,omitempty"`
+	Devkit         *struct {
 		KernelVersion string `json:"kernel_version"`
 	} `json:"devkit,omitempty"`
 }
@@ -141,19 +142,22 @@ type extensionEntry struct {
 	ModulesLoad   []string `json:"modules_load,omitempty"`
 }
 
-// driverExtensionsFor returns the add-ons the manifest publishes for a device.
-// It preserves exact OS-version resolution for callers staging drivers for OTA.
-func driverExtensionsFor(deviceType, osVersion string, pr int) ([]extensionEntry, error) {
-	return driverExtensionsForChannel(context.Background(), deviceType, osVersion, false, pr)
-}
-
 // driverExtensionsForChannel resolves the device's OS version by default, the
 // latest nightly with nightly=true, or a PR's own version ("pr-<N>"). Callers
 // still filter by the device's kernel, and the agent verifies the image before
 // applying it.
 func driverExtensionsForChannel(ctx context.Context, deviceType, osVersion string, nightly bool, pr int) ([]extensionEntry, error) {
+	v, err := deviceVersionFor(ctx, deviceType, osVersion, nightly, pr)
+	if err != nil {
+		return nil, err
+	}
+	return v.Extensions, nil
+}
+
+// deviceVersionFor resolves the manifest entry the same way for every reader.
+func deviceVersionFor(ctx context.Context, deviceType, osVersion string, nightly bool, pr int) (deviceVersion, error) {
 	if nightly && pr > 0 {
-		return nil, fmt.Errorf("--nightly and --pr cannot be combined")
+		return deviceVersion{}, fmt.Errorf("--nightly and --pr cannot be combined")
 	}
 	var main *mainManifest
 	var err error
@@ -163,11 +167,11 @@ func driverExtensionsForChannel(ctx context.Context, deviceType, osVersion strin
 		main, err = fetchMainManifestContext(ctx)
 	}
 	if err != nil {
-		return nil, err
+		return deviceVersion{}, err
 	}
 	dev, ok := main.Devices[deviceType]
 	if !ok || dev.ManifestPath == "" {
-		return nil, fmt.Errorf("device type %q not found in the manifest", deviceType)
+		return deviceVersion{}, fmt.Errorf("device type %q not found in the manifest", deviceType)
 	}
 	version := osVersion
 	switch {
@@ -176,18 +180,24 @@ func driverExtensionsForChannel(ctx context.Context, deviceType, osVersion strin
 	case nightly:
 		version = dev.LatestNightly
 		if version == "" {
-			return nil, fmt.Errorf("no nightly version available for %s", deviceType)
+			return deviceVersion{}, fmt.Errorf("no nightly version available for %s", deviceType)
 		}
 	}
 	dm, err := fetchDeviceManifestContext(ctx, dev.ManifestPath)
 	if err != nil {
-		return nil, err
+		return deviceVersion{}, err
 	}
 	v, ok := dm.Versions[version]
 	if !ok {
-		return nil, fmt.Errorf("no manifest entry for version %s on %s", version, deviceType)
+		return deviceVersion{}, fmt.Errorf("no manifest entry for version %s on %s", version, deviceType)
 	}
-	return v.Extensions, nil
+	return v, nil
+}
+
+// targetReleaseEntry reads the entry an OS update installs, by its exact version
+// (or a PR's). A release that predates builtin_drivers bundles nothing.
+func targetReleaseEntry(ctx context.Context, deviceType, osVersion string, pr int) (deviceVersion, error) {
+	return deviceVersionFor(ctx, deviceType, osVersion, false, pr)
 }
 
 // prArtifactPath matches the bucket prefix a pull request's images live under.
