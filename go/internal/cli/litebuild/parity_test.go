@@ -258,7 +258,8 @@ func goSdkconfig(m *Model, inputs map[string]any, sol *Solution) string {
 }
 
 // ruleLines returns the rule lines of an sdkconfig text: without the header
-// comments and the build profile line.
+// comments, the build profile line and the board line. Wendy Lite versions
+// older than CONFIG_WENDY_BOARD have no board line.
 func ruleLines(t *testing.T, text string) string {
 	t.Helper()
 	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
@@ -269,7 +270,11 @@ func ruleLines(t *testing.T, text string) string {
 	if len(lines) == 0 || !strings.HasPrefix(lines[0], BuildProfileOption+"=") {
 		t.Fatalf("no %s line after the header:\n%s", BuildProfileOption, text)
 	}
-	return sdkconfigLines(lines[1:])
+	lines = lines[1:]
+	if len(lines) > 0 && strings.HasPrefix(lines[0], BoardOption+"=") {
+		lines = lines[1:]
+	}
+	return sdkconfigLines(lines)
 }
 
 func sdkconfigLines(lines []string) string {

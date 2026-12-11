@@ -130,8 +130,8 @@ func SolveProfile(m *Model, profile, target string) (*ProfileSolution, error) {
 //
 // The text is the solution of the build profile (SolveProfile), as
 // SdkconfigText gives it, with the VersionOption line after the build
-// profile line, as configure.py writes it, and without the partition table
-// lines.
+// profile and board lines, as configure.py writes it, and without the
+// partition table lines.
 func AppDefaultsText(m *Model, version, profile, target string) (string, error) {
 	ps, err := SolveProfile(m, profile, target)
 	if err != nil {
