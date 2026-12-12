@@ -7,8 +7,8 @@ import (
 )
 
 // ApplicationListener delivers admitted Cloud transports to ServeTLS without
-// opening a network socket. Every delivered byte still passes through the
-// application protocol's mutually authenticated TLS and live port admission.
+// opening a network socket. Each stream still requires mutual TLS and either
+// live app port admission or an explicitly enabled build delivery grant.
 type ApplicationListener struct {
 	connections chan net.Conn
 	done        chan struct{}

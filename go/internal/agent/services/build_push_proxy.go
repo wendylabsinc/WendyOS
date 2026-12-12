@@ -24,9 +24,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// PeerDialer opens a byte stream to a port on another device in this tenant:
-// LAN-direct when possible, over the routed mesh, or via the Cloud relay
-// otherwise. Satisfied by services.MeshDialer.
+// PeerDialer opens a byte stream over LAN or the routed mesh. Cloud delivery
+// is a separate capability unavailable to the registry push proxy.
 //
 // Declared here rather than taking *MeshDialer so the build service can be
 // tested without a broker, matching how mesh.Proxy declares its own dialer.

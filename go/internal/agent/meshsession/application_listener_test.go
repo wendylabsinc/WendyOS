@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net"
@@ -28,6 +29,16 @@ func (a applicationRelayAuthorization) DialAuthorized(port uint16, dial func(str
 }
 
 func TestApplicationRelayPinsIdentityAndAdmitsTCPAndUDP(t *testing.T) {
+	t.Run("ordinary", func(t *testing.T) { testApplicationRelay(t, nil) })
+	t.Run("with-delivery", func(t *testing.T) {
+		testApplicationRelay(t, func(context.Context, *x509.Certificate, string) (net.Conn, error) {
+			t.Error("app traffic reached build delivery admission")
+			return nil, ErrDenied
+		})
+	})
+}
+
+func testApplicationRelay(t *testing.T, admit DeliveryAdmission) {
 	a, b := fixtureCredentials(t)
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -79,7 +90,13 @@ func TestApplicationRelayPinsIdentityAndAdmitsTCPAndUDP(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- server.ServeTLS(ctx, listener) }()
+	go func() {
+		if admit != nil {
+			done <- server.ServeCloudDeliveryTLS(ctx, listener, admit)
+		} else {
+			done <- server.ServeTLS(ctx, listener)
+		}
+	}()
 	defer func() { cancel(); _ = server.Close(); <-done }()
 	dial := func(ctx context.Context, _, _ string) (net.Conn, error) { return listener.Dial(ctx) }
 	address := netip.AddrPortFrom(b.Device.MeshAddress(), TLSPort)
@@ -166,7 +183,7 @@ func TestApplicationHandshakesWaitBrieflyForCloudBurst(t *testing.T) {
 	listener := NewApplicationListener()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- server.serveTLSListener(ctx, listener, 1, 500*time.Millisecond) }()
+	go func() { done <- server.serveTLSListener(ctx, listener, 1, 500*time.Millisecond, nil) }()
 	t.Cleanup(func() {
 		cancel()
 		_ = server.Close()

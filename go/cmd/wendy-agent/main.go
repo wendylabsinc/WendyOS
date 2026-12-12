@@ -1377,7 +1377,8 @@ func main() {
 			return
 		}
 		localMeshLife.Start(ctx, func(identityCtx context.Context, launch func(func())) {
-			applicationListener, retireEndpoint := startCloudApplicationEndpoint(identityCtx, credentials, meshIngress, appUDPMessages, logger, launch)
+			admitDelivery := deliverySvc.CloudAdmission(containerSvc, credentials, certPEM, chainPEM, keyPEM, logger)
+			applicationListener, retireEndpoint := startCloudApplicationEndpoint(identityCtx, credentials, meshIngress, admitDelivery, appUDPMessages, logger, launch)
 			applicationRelayMu.Lock()
 			applicationRelayListener = applicationListener
 			retireCloudApplicationEndpoint = retireEndpoint

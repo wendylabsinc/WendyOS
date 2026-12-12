@@ -55,7 +55,7 @@ func TestCloudApplicationRetirementClosesTrafficDuringControlGrace(t *testing.T)
 	defer manager.Close()
 	var workers sync.WaitGroup
 	launch := func(run func()) { workers.Add(1); go func() { defer workers.Done(); run() }() }
-	listener, retire := startCloudApplicationEndpoint(ctx, target, graceApplicationAdmission{app.Addr().String()}, manager, zap.NewNop(), launch)
+	listener, retire := startCloudApplicationEndpoint(ctx, target, graceApplicationAdmission{app.Addr().String()}, nil, manager, zap.NewNop(), launch)
 	defer retire()
 	address := netip.AddrPortFrom(target.Device.MeshAddress(), meshsession.TLSPort)
 	setup, stop := context.WithCancel(ctx)

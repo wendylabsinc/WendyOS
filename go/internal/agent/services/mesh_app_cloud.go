@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -113,6 +115,35 @@ func (d *MeshDialer) meshDialAppCloud(ctx context.Context, peer meshid.Device, p
 	}
 	address := netip.AddrPortFrom(peer.MeshAddress(), meshsession.TLSPort)
 	return meshsession.DialTLSWithDialer(ctx, credentials, peer, address, port, dial)
+}
+
+// DialCloudDelivery requests only the target's admitted build session. The
+// caller still authenticates the inner gRPC connection with pinned mTLS.
+func (d *MeshDialer) DialCloudDelivery(ctx context.Context, peer meshid.Device, session string) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	credentials, dial, err := d.cloudAppTransport(peer)
+	if errors.Is(err, meshsession.ErrNoRoute) {
+		return nil, errors.New("Cloud delivery requires a configured Wendy Cloud endpoint on the build host")
+	}
+	if err != nil {
+		return nil, err
+	}
+	started := d.now()
+	conn, err := meshsession.DialDeliveryTLSWithDialer(ctx, credentials, peer, session, dial)
+	result := "ok"
+	if err != nil {
+		result = "error"
+	}
+	d.metrics.RecordDial(peer, "cloud-delivery", result, float64(d.now().Sub(started).Milliseconds()))
+	if errors.Is(err, meshsession.ErrDenied) {
+		return nil, fmt.Errorf("the target denied this session. Check Cloud build delivery support and the approved build host: %w", err)
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, fmt.Errorf("connection closed during setup. Check that the target's Wendy Agent supports Cloud build delivery: %w", err)
+	}
+	return conn, err
 }
 
 // DialApplicationUDPViaCloud preserves the source flow guard while carrying

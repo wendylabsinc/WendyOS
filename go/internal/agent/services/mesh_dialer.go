@@ -14,6 +14,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/meshsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
@@ -76,9 +77,8 @@ type meshIdentity struct {
 }
 
 // MeshDialer is the agent's mesh dialer. Every leg is keyed by the target's
-// device principal: this device's own apps, end-to-end QUIC app sessions over
-// the routed local mesh, direct mTLS dials to LAN peers, and — for callers
-// that name a Cloud asset — the Cloud relay's symbolic services.
+// device principal. Cloud app and delivery sessions have separate admission
+// rules and never act as general-purpose port dialers.
 type MeshDialer struct {
 	logger  *zap.Logger
 	metrics *MeshMetrics
@@ -213,7 +213,7 @@ func NewMeshDialer(logger *zap.Logger, certPEM, keyPEM, chainPEM string, metrics
 	return d
 }
 
-// SetCloudEndpoint scopes app relays to the device's enrolled Cloud endpoint,
+// SetCloudEndpoint scopes relays to the device's enrolled Cloud endpoint,
 // rather than an endpoint supplied by a DNS query or discovery advertisement.
 func (d *MeshDialer) SetCloudEndpoint(endpoint string) {
 	d.mu.Lock()
@@ -308,18 +308,14 @@ func (d *MeshDialer) identity() meshIdentity {
 	return d.ident
 }
 
-// DialDevice opens a byte stream to port on the given mesh device. It is the
-// device-keyed form of DialTarget for callers that name a principal rather
-// than a Cloud asset (mesh.Proxy): with no asset record and no Cloud service,
-// the relay leg stays closed and only the direct mesh legs can answer.
+// DialDevice is the principal-only form of DialTarget. Both use local routes.
 func (d *MeshDialer) DialDevice(ctx context.Context, device meshid.Device, port uint16) (net.Conn, string, error) {
 	return d.DialTarget(ctx, DeliveryTarget{Device: device}, port)
 }
 
 // DialTarget opens raw TCP to an administrative service, over LAN or Babel.
-// The caller must authenticate it with TLS pinned to target.Device. Cloud v2
-// currently authorizes operator-originated relays only; a device credential
-// cannot authorize a device-to-device relay fallback.
+// The caller must authenticate it with TLS pinned to target.Device. Cloud
+// delivery has a separate, session-bound dialer and cannot carry arbitrary ports.
 func (d *MeshDialer) DialTarget(ctx context.Context, target DeliveryTarget, port uint16) (net.Conn, string, error) {
 	device := target.Device
 	if !device.IsValid() || port == 0 {
@@ -369,7 +365,7 @@ func (d *MeshDialer) DialRoutedTarget(ctx context.Context, target DeliveryTarget
 	dial := d.serviceDial
 	d.mu.Unlock()
 	if dial == nil {
-		return nil, "", fmt.Errorf("wendy net: no LAN or Babel route to %s; Cloud does not authorize device-originated relays", device.Principal())
+		return nil, "", fmt.Errorf("%w to %s (no LAN or Babel route)", meshsession.ErrNoRoute, device.Principal())
 	}
 	started := d.now()
 	conn, err := dial(ctx, device, port)

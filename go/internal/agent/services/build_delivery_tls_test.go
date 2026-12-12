@@ -17,10 +17,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/meshsession"
 	"github.com/wendylabsinc/wendy/go/internal/agent/mtls"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -28,6 +30,7 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 )
 
 type deliveryTLSFixture struct {
@@ -85,7 +88,7 @@ func deliveryTestRoutes(t *testing.T, lan, routed string) (*MeshDialer, *atomic.
 	t.Helper()
 	d := NewMeshDialer(zap.NewNop(), "", "", "", nil)
 	calls := new(atomic.Int32)
-	d.lanLookup = func(context.Context, meshid.Device) (string, bool) { return lan, true }
+	d.lanLookup = func(context.Context, meshid.Device) (string, bool) { return lan, lan != "" }
 	d.dialLAN = func(ctx context.Context, _ string, _ meshid.Device, _ uint16) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", lan)
 	}
@@ -109,22 +112,24 @@ func (p *deliveryTLSProbe) QueryChunks(context.Context, *agentpb.QueryChunksRequ
 	return &agentpb.QueryChunksResponse{}, nil
 }
 
+func serveDeliveryTLSProbe(t *testing.T, config *tls.Config) (string, *deliveryTLSProbe) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(config)))
+	probe := new(deliveryTLSProbe)
+	agentpb.RegisterWendyContainerServiceServer(server, probe)
+	go server.Serve(listener)
+	t.Cleanup(server.Stop)
+	return listener.Addr().String(), probe
+}
+
 func TestBuildDeliveryGRPCFallsBackAfterLANPinFailure(t *testing.T) {
 	fixture := newDeliveryTLSFixture(t)
-	serve := func(config *tls.Config) (string, *deliveryTLSProbe) {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		server := grpc.NewServer(grpc.Creds(credentials.NewTLS(config)))
-		probe := new(deliveryTLSProbe)
-		agentpb.RegisterWendyContainerServiceServer(server, probe)
-		go server.Serve(listener)
-		t.Cleanup(server.Stop)
-		return listener.Addr().String(), probe
-	}
-	lan, impostor := serve(fixture.wrong)
-	routed, target := serve(fixture.target)
+	lan, impostor := serveDeliveryTLSProbe(t, fixture.wrong)
+	routed, target := serveDeliveryTLSProbe(t, fixture.target)
 	peers, calls := deliveryTestRoutes(t, lan, routed)
 	dial := meshTargetDialer(peers, func(string) (DeliveryTarget, error) { return dialerTestTarget, nil }, func(meshid.Device) (*tls.Config, error) { return fixture.client, nil }, 50052)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -139,6 +144,125 @@ func TestBuildDeliveryGRPCFallsBackAfterLANPinFailure(t *testing.T) {
 	}
 	if calls.Load() != 1 || target.calls.Load() != 1 || impostor.calls.Load() != 0 {
 		t.Fatalf("routed=%d target RPCs=%d impostor RPCs=%d", calls.Load(), target.calls.Load(), impostor.calls.Load())
+	}
+}
+
+// Replace only the outer Cloud session. The builder still runs the real
+// principal-pinned inner handshake against the selected gRPC server.
+type deliveryRelayProbe struct {
+	*MeshDialer
+	addr, session string
+	calls         atomic.Int32
+}
+
+func (p *deliveryRelayProbe) DialCloudDelivery(ctx context.Context, device meshid.Device, session string) (net.Conn, error) {
+	p.calls.Add(1)
+	if device != testMeshDevice || session != p.session {
+		return nil, errors.New("Cloud delivery changed device or session")
+	}
+	return (&net.Dialer{}).DialContext(ctx, "tcp", p.addr)
+}
+
+func TestBuildDeliveryCloudRequiresSignedSessionAndMissingRoute(t *testing.T) {
+	fixture := newDeliveryTLSFixture(t)
+	good, target := serveDeliveryTLSProbe(t, fixture.target)
+	wrong, impostor := serveDeliveryTLSProbe(t, fixture.wrong)
+	for _, tc := range []struct {
+		name                string
+		lan, babel          string
+		routeErr            error
+		unsigned, noSession bool
+		cancel, wrongCloud  bool
+		wantCloud, wantOK   bool
+	}{
+		{name: "no service dialer", wantCloud: true, wantOK: true},
+		{name: "wrapped missing route", routeErr: fmt.Errorf("Babel: %w", meshsession.ErrNoRoute), wantCloud: true, wantOK: true},
+		{name: "prefer LAN", lan: good, wantOK: true},
+		{name: "prefer Babel", babel: good, wantOK: true},
+		{name: "unsigned", unsigned: true},
+		{name: "no session", noSession: true},
+		{name: "cancelled build", cancel: true},
+		{name: "denied", routeErr: meshsession.ErrDenied},
+		{name: "mixed failure", routeErr: errors.Join(meshsession.ErrNoRoute, meshsession.ErrDenied)},
+		{name: "link failure", routeErr: io.EOF},
+		{name: "LAN pin failure then missing Babel route", lan: wrong},
+		{name: "Babel pin failure", babel: wrong},
+		{name: "Cloud pin failure", wrongCloud: true, wantCloud: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, _ := deliveryTestRoutes(t, tc.lan, tc.babel)
+			if tc.routeErr != nil {
+				d.SetLocalServiceDialer(func(context.Context, meshid.Device, uint16) (net.Conn, error) {
+					return nil, tc.routeErr
+				})
+			} else if tc.babel == "" {
+				d.SetLocalServiceDialer(nil)
+			}
+			peers := &deliveryRelayProbe{MeshDialer: d, addr: good, session: strings.Repeat("A", 43)}
+			if tc.wrongCloud {
+				peers.addr = wrong
+			}
+			req := testTarget()
+			if !tc.unsigned {
+				req.DeliveryAuthorizationJws = "signed"
+			}
+			if !tc.noSession {
+				req.DeliverySession = peers.session
+			}
+			dial := meshTargetDialer(peers, func(string) (DeliveryTarget, error) { return dialerTestTarget, nil },
+				func(meshid.Device) (*tls.Config, error) { return fixture.client, nil }, DefaultTargetAgentPort)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			build, stop := context.WithCancel(ctx)
+			defer stop()
+			if tc.cancel {
+				stop()
+			}
+			conn, err := dial(build, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			before := target.calls.Load()
+			_, err = agentpb.NewWendyContainerServiceClient(conn).QueryChunks(ctx, &agentpb.QueryChunksRequest{})
+			if (err == nil) != tc.wantOK || (target.calls.Load() > before) != tc.wantOK || impostor.calls.Load() != 0 {
+				t.Fatalf("delivery RPC returned %v, target calls=%d, impostor calls=%d", err, target.calls.Load()-before, impostor.calls.Load())
+			}
+			if (peers.calls.Load() > 0) != tc.wantCloud {
+				t.Fatalf("Cloud attempts=%d, want relay=%t", peers.calls.Load(), tc.wantCloud)
+			}
+		})
+	}
+}
+
+func TestBuildDeliveryMissingCloudEndpointDoesNotRelayRegistry(t *testing.T) {
+	fixture := newDeliveryTLSFixture(t)
+	d, _ := testDialer()
+	d.SetLocalServiceDialer(nil)
+	req := testTarget()
+	req.DeliverySession, req.DeliveryAuthorizationJws = strings.Repeat("A", 43), "signed"
+	dial := meshTargetDialer(d, func(string) (DeliveryTarget, error) { return dialerTestTarget, nil },
+		func(meshid.Device) (*tls.Config, error) { return fixture.client, nil }, DefaultTargetAgentPort)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, err := dial(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := deliveryAlreadyComplete(ctx, conn, req); err == nil || !strings.Contains(status.Convert(err).Message(), "Wendy Cloud endpoint") {
+		t.Fatalf("missing Cloud setup diagnostic: %v", err)
+	}
+
+	peers := &deliveryRelayProbe{MeshDialer: d, session: req.DeliverySession}
+	proxy, err := newPushProxy(peers, dialerTestTarget, uint16(req.RegistryPort), fixture.client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.stop()
+	proxy.deliverySession = req.DeliverySession
+	if _, err := proxy.dial(ctx); !errors.Is(err, meshsession.ErrNoRoute) || peers.calls.Load() != 0 {
+		t.Fatalf("registry dial returned %v, Cloud attempts=%d", err, peers.calls.Load())
 	}
 }
 
