@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -178,4 +179,118 @@ func TestLiveLinuxMetadata(t *testing.T) {
 		}
 	}
 	t.Logf("Linux sysfs/devfs metadata: %d USB serial endpoints (no serial opens)", len(devices))
+}
+
+func (f linuxFixture) addUSBCANDevice(t *testing.T, location, serial, product string) string {
+	t.Helper()
+	usbDir := filepath.Join(f.root, "sys/devices/usb1", location)
+	iface := filepath.Join(usbDir, location+":1.0")
+	if err := os.MkdirAll(iface, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{
+		"idVendor":     "1d50",
+		"idProduct":    "606f",
+		"serial":       serial,
+		"manufacturer": "canable.io",
+		"product":      product,
+	} {
+		if err := os.WriteFile(filepath.Join(usbDir, k), []byte(v+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(iface, "bInterfaceNumber"), []byte("00\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	usbBus := filepath.Join(f.root, "sys/bus/usb/devices")
+	if err := os.MkdirAll(usbBus, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(usbDir, filepath.Join(usbBus, location)); err != nil {
+		t.Fatal(err)
+	}
+	return iface
+}
+
+func (f linuxFixture) addNetCAN(t *testing.T, ifname, endpoint, subsystem string) {
+	t.Helper()
+	if err := os.MkdirAll(endpoint, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(f.root, "sys/bus", subsystem), filepath.Join(endpoint, "subsystem")); err != nil {
+		t.Fatal(err)
+	}
+	netDir := filepath.Join(f.root, "sys/class/net", ifname)
+	if err := os.MkdirAll(netDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(netDir, "type"), []byte(arphrdCAN+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(endpoint, filepath.Join(netDir, "device")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLinuxUSBCANBoundUnboundDedupeAndIgnoresPlatformCAN(t *testing.T) {
+	f := newLinuxFixture(t)
+	netRoot := filepath.Join(f.root, "sys/class/net")
+	usbRoot := filepath.Join(f.root, "sys/bus/usb/devices")
+
+	// 1. Bound USB-CAN SocketCAN adapter (e.g. can0 on Wendy Raider) + USB bus entry (must dedupe).
+	boundIface := f.addUSBCANDevice(t, "1-4.1.1", "002B004733354B0332333837", "canable2 gs_usb")
+	f.addNetCAN(t, "can1", boundIface, "usb")
+
+	// 2. Unbound USB-CAN adapter (e.g. Lively Kayak with gs_usb module unloaded).
+	f.addUSBCANDevice(t, "1-4.1.4.3", "0034004733354B0332333837", "canable2 gs_usb")
+
+	// 3. Onboard platform CAN controller (e.g. Jetson mttcan can0) must be ignored.
+	platformDev := filepath.Join(f.root, "sys/devices/platform/mttcan0")
+	f.addNetCAN(t, "can0", platformDev, "platform")
+
+	// 4. Non-CAN ethernet netdev must be ignored.
+	ethDir := filepath.Join(netRoot, "eth0")
+	if err := os.MkdirAll(ethDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ethDir, "type"), []byte("1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	ds, err := DiscoverLinuxAll(context.Background(), f.tty, f.dev, netRoot, usbRoot)
+	if err != nil {
+		t.Fatalf("DiscoverLinuxAll: %v", err)
+	}
+	if len(ds) != 2 {
+		t.Fatalf("got %d devices (%v), want 2 (1 bound + 1 unbound USB-CAN, deduped, platform mttcan ignored)", len(ds), ds)
+	}
+
+	// Sorted by DevicePath ascending: "" (unbound) comes first, "can1" (bound) second.
+	unbound, bound := ds[0], ds[1]
+	if unbound.DevicePath != "" || unbound.SerialNumber != "0034004733354B0332333837" || !unbound.Candidate {
+		t.Fatalf("unexpected unbound USB-CAN entry: %+v", unbound)
+	}
+	if !strings.Contains(unbound.Note, "no SocketCAN interface bound") {
+		t.Fatalf("unbound note missing driver hint: %q", unbound.Note)
+	}
+	if bound.DevicePath != "can1" || bound.SerialNumber != "002B004733354B0332333837" || !bound.Candidate {
+		t.Fatalf("unexpected bound USB-CAN entry: %+v", bound)
+	}
+	if strings.Contains(bound.Note, "no SocketCAN interface bound") || !strings.Contains(bound.Note, "gs_usb") {
+		t.Fatalf("unexpected bound note: %q", bound.Note)
+	}
+}
+
+func TestLinuxGenericUSBCANNote(t *testing.T) {
+	f := newLinuxFixture(t)
+	endpoint := f.usbInterface(t, "1-2", "CAN", "abcd", "1234")
+	f.addNetCAN(t, "adapter0", endpoint, "usb")
+
+	ds, err := DiscoverLinuxAll(context.Background(), f.tty, f.dev, filepath.Join(f.root, "sys/class/net"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ds) != 1 || ds[0].DevicePath != "adapter0" || ds[0].Candidate || !strings.HasPrefix(ds[0].Note, "USB-CAN device (SocketCAN)") {
+		t.Fatalf("unexpected generic USB-CAN inventory: %v", ds)
+	}
 }
