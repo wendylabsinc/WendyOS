@@ -250,7 +250,7 @@ type meshEgressParams struct {
 // pass a temp directory instead of the real meshResolvConfDir, which lives
 // under /run and is not writable in a non-root test sandbox.
 //
-// The write is atomic (temp file + os.Rename, mirroring writeHostsFile):
+// The write is atomic (temp file + os.Rename):
 // every sibling-service create rewrites the same appID-keyed file while a
 // running sibling may have it bind-mounted at /etc/resolv.conf, so a plain
 // truncating write could expose a zero-byte resolv.conf mid-write and break
