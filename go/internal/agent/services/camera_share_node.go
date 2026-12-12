@@ -193,7 +193,9 @@ func openShareNodeV4L2(logger *zap.Logger, path string, mode sharedMode) (shareN
 	if mode.pixelFormat() == 0 || mode.bufferBytes() <= 0 {
 		return nil, fmt.Errorf("share node %s: no node can declare %s", path, mode)
 	}
-	fd, err := unix.Open(path, unix.O_RDWR|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	// O_NOFOLLOW: the path is in the host's /dev, and the agent opens it as
+	// root. A symlink planted there must be refused, not followed.
+	fd, err := unix.Open(path, unix.O_RDWR|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, fmt.Errorf("opening share node %s: %w", path, err)
 	}
