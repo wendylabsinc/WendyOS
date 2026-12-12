@@ -1,6 +1,7 @@
 package discoverycache
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -258,5 +259,210 @@ func TestUpsertKeepsWiredAddressesUnlessReplaced(t *testing.T) {
 	c.Upsert(Entry{ID: "a", DisplayName: "pi", WiredAddresses: []string{"10.0.0.6"}}, now)
 	if got := c.Fresh(now)[0].WiredAddresses; !slices.Equal(got, []string{"10.0.0.6"}) {
 		t.Fatalf("newer cabling not applied: %v", got)
+	}
+}
+
+// A repeat scan can list a device from here before it hears the device's
+// advertisement, so the access shape must survive the trip to disk and back,
+// and a later sighting without it must clear it.
+func TestAccessShapeSurvivesTheCache(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	c, err := LoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := modelsLANFixture()
+	dev.IsMTLS = false
+	dev.Access = "closed"
+	now := time.Now()
+	c.Replace(EntryFromDevice(dev), now)
+	if err := c.Flush(now); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded, err := LoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := reloaded.Fresh(now)
+	if len(fresh) != 1 || fresh[0].Device().Access != "closed" {
+		t.Fatalf("access shape lost: %+v", fresh)
+	}
+
+	// The device was opened: its next advertisement no longer says closed.
+	dev.Access = ""
+	reloaded.Replace(EntryFromDevice(dev), now)
+	if err := reloaded.Flush(now); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := LoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh := opened.Fresh(now); len(fresh) != 1 || fresh[0].Device().Access != "" {
+		t.Fatalf("a sighting without the access shape must clear it: %+v", fresh)
+	}
+}
+
+func TestRoutingWritesKeepAdvertisedAccess(t *testing.T) {
+	for _, transition := range []struct {
+		name, before, after string
+	}{
+		{"opening", "closed", "open"},
+		{"closing", "open", "closed"},
+		{"access record removed", "closed", ""},
+	} {
+		for _, writer := range []struct {
+			name  string
+			write func(*Cache, Entry, time.Time)
+		}{
+			{"replace", (*Cache).ReplacePreservingAccess},
+			{"upsert", (*Cache).Upsert},
+		} {
+			t.Run(transition.name+"/"+writer.name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "devices.json")
+				now := time.Now()
+				load := func() *Cache {
+					c, err := LoadFrom(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return c
+				}
+				flush := func(c *Cache) {
+					if err := c.Flush(now); err != nil {
+						t.Fatal(err)
+					}
+				}
+				check := func(wantIP string) {
+					fresh := load().Fresh(now)
+					if len(fresh) != 1 || fresh[0].Access != transition.after || fresh[0].IP != wantIP {
+						t.Fatalf("cached devices = %+v, want access %q and IP %q", fresh, transition.after, wantIP)
+					}
+				}
+
+				current := load()
+				current.Replace(Entry{ID: "a", Access: transition.before}, now)
+				flush(current)
+				stale := load()
+
+				// A routing update must preserve the pending advertisement.
+				current.Replace(Entry{ID: "a", Access: transition.after}, now)
+				writer.write(current, Entry{ID: "a", IP: "10.0.0.5"}, now)
+				flush(current)
+				check("10.0.0.5")
+
+				// A cache loaded before the transition may still refresh routing.
+				writer.write(stale, Entry{ID: "a", IP: "10.0.0.6"}, now)
+				flush(stale)
+				check("10.0.0.6")
+			})
+		}
+	}
+}
+
+func TestFlushOrdersAccessByObservation(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		reconcile      bool
+		pendingIsNewer bool
+	}{
+		{name: "older reconciliation", reconcile: true},
+		{name: "newer reconciliation", reconcile: true, pendingIsNewer: true},
+		{name: "older replacement"},
+		{name: "newer replacement", pendingIsNewer: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "devices.json")
+			now := time.Now()
+			load := func() *Cache {
+				t.Helper()
+				c, err := LoadFrom(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return c
+			}
+			flush := func(c *Cache) {
+				t.Helper()
+				if err := c.Flush(now); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			saved := load()
+			saved.Replace(Entry{ID: "a", Access: "closed"}, now.Add(-3*time.Second))
+			flush(saved)
+			pending := load()
+
+			pendingAt, savedAt := now.Add(-2*time.Second), now.Add(-time.Second)
+			if tc.pendingIsNewer {
+				pendingAt, savedAt = savedAt, pendingAt
+			}
+			if tc.reconcile {
+				pending.ReconcileAccess("a", "closed", pendingAt)
+			} else {
+				pending.Replace(Entry{ID: "a", Access: "closed"}, pendingAt)
+				pending.ReplacePreservingAccess(Entry{ID: "a"}, now)
+			}
+
+			saved.Replace(Entry{ID: "a"}, savedAt) // The next advertisement clears Access.
+			saved.Upsert(Entry{ID: "a", IP: "10.0.0.5"}, now)
+			flush(saved)
+			flush(pending)
+
+			wantAccess, wantObservedAt := "", savedAt
+			if tc.pendingIsNewer {
+				wantAccess, wantObservedAt = "closed", pendingAt
+			}
+			rows := load().Fresh(now)
+			if len(rows) != 1 || rows[0].Access != wantAccess || !rows[0].AccessSeenAt.Equal(wantObservedAt) {
+				t.Fatalf("cached rows = %+v, want access %q observed at %v", rows, wantAccess, wantObservedAt)
+			}
+		})
+	}
+}
+
+// The access shape is an optional field of the same file version: a file an
+// older CLI wrote still loads, and the version an older CLI checks is unchanged.
+func TestAccessShapeKeepsTheFileVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	now := time.Now()
+	old := `{"version":1,"devices":[{"id":"a","displayName":"pi","hostname":"pi.local","port":50051,"lastSeen":"` +
+		now.Format(time.RFC3339Nano) + `"}]}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh := c.Fresh(now); len(fresh) != 1 || fresh[0].Device().Access != "" {
+		t.Fatalf("a file without the access field must load: %+v", fresh)
+	}
+
+	c.Replace(EntryFromDevice(models.LANDevice{ID: "b", DisplayName: "box", Access: "closed"}), now)
+	if err := c.Flush(now); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written struct {
+		Version int              `json:"version"`
+		Devices []map[string]any `json:"devices"`
+	}
+	if err := json.Unmarshal(data, &written); err != nil {
+		t.Fatal(err)
+	}
+	if written.Version != 1 || len(written.Devices) != 2 {
+		t.Fatalf("file version or entries changed: %s", data)
+	}
+	for _, d := range written.Devices {
+		access, has := d["access"]
+		if want := d["id"] == "b"; has != want || (want && access != "closed") {
+			t.Fatalf("access must be written only for the device that has one: %s", data)
+		}
 	}
 }

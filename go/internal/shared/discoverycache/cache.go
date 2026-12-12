@@ -36,6 +36,8 @@ type Entry struct {
 	IP              string    `json:"ip,omitempty"`
 	Port            int       `json:"port"`
 	MTLS            bool      `json:"mtls,omitempty"`
+	Access          string    `json:"access,omitempty"`
+	AccessSeenAt    time.Time `json:"accessSeenAt,omitzero"`
 	AssetID         int32     `json:"assetId,omitempty"`
 	OrgID           int32     `json:"orgId,omitempty"`
 	MeshName        string    `json:"meshName,omitempty"`
@@ -63,10 +65,16 @@ func Key(id, displayName string) string {
 // safe for concurrent use within a process; across processes, Flush merges
 // with whatever is on disk at flush time.
 type Cache struct {
-	path    string
-	mu      sync.Mutex
-	entries map[string]Entry
-	dirty   map[string]bool
+	path         string
+	mu           sync.Mutex
+	entries      map[string]Entry
+	dirty        map[string]bool // dirty keys, with true for a pending advertised Access value
+	accessChecks map[string]accessSighting
+}
+
+type accessSighting struct {
+	value      string
+	observedAt time.Time
 }
 
 // fileSchema is the on-disk representation of the cache file.
@@ -89,9 +97,10 @@ func Load() (*Cache, error) {
 // files yield an empty cache and a nil error — the cache never fails a scan.
 func LoadFrom(path string) (*Cache, error) {
 	c := &Cache{
-		path:    path,
-		entries: make(map[string]Entry),
-		dirty:   make(map[string]bool),
+		path:         path,
+		entries:      make(map[string]Entry),
+		dirty:        make(map[string]bool),
+		accessChecks: make(map[string]accessSighting),
 	}
 	for _, e := range readEntries(path) {
 		c.entries[Key(e.ID, e.DisplayName)] = e
@@ -148,9 +157,8 @@ func (c *Cache) Entries() []Entry {
 }
 
 // Upsert merges e into the cache under Key(e.ID, e.DisplayName) and stamps
-// LastSeen=now. Merge rule: a non-zero incoming field replaces the stored
-// one; a zero incoming field keeps the stored value (so a browse-only upsert
-// never wipes a probed AgentVersion).
+// LastSeen=now. Non-zero incoming fields replace stored fields, except for
+// Access, which is updated by Replace when an advertisement is heard.
 func (c *Cache) Upsert(e Entry, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -159,23 +167,47 @@ func (c *Cache) Upsert(e Entry, now time.Time) {
 	merged := mergeEntry(c.entries[key], e)
 	merged.LastSeen = now
 	c.entries[key] = merged
-	c.dirty[key] = true
+	if _, pending := c.dirty[key]; !pending {
+		c.dirty[key] = false
+	}
 }
 
-// Replace stores e verbatim under Key(e.ID, e.DisplayName), stamping
-// LastSeen=now and discarding whatever was there. It is for callers that hold
-// the device's complete current state — the streaming discovery engine, which
-// already carries a probe's findings forward itself. For them Upsert's
-// non-zero-wins merge would only resurrect values the device has since
-// dropped, such as an mTLS flag or an orgid it stopped advertising.
+// Replace stores the complete device state after a live advertisement,
+// including a cleared Access value, and stamps LastSeen and AccessSeenAt.
 func (c *Cache) Replace(e Entry, now time.Time) {
+	c.replace(e, now, true)
+}
+
+// ReplacePreservingAccess replaces the device state and stamps LastSeen=now
+// while leaving the last advertised Access value in place.
+func (c *Cache) ReplacePreservingAccess(e Entry, now time.Time) {
+	c.replace(e, now, false)
+}
+
+func (c *Cache) replace(e Entry, now time.Time, advertised bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	e.LastSeen = now
 	key := Key(e.ID, e.DisplayName)
+	if advertised {
+		e.AccessSeenAt = now
+		delete(c.accessChecks, key)
+	} else {
+		stored := c.entries[key]
+		e.Access, e.AccessSeenAt = stored.Access, stored.AccessSeenAt
+	}
 	c.entries[key] = e
-	c.dirty[key] = true
+	c.dirty[key] = c.dirty[key] || advertised
+}
+
+// ReconcileAccess queues an unchanged sighting's access value for comparison
+// with the saved row at Flush, without refreshing its LastSeen or routing.
+func (c *Cache) ReconcileAccess(key, access string, observedAt time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.accessChecks[key] = accessSighting{value: access, observedAt: observedAt}
 }
 
 // Delete removes the entry stored under key and records the removal so the
@@ -189,11 +221,11 @@ func (c *Cache) Delete(key string) {
 	defer c.mu.Unlock()
 
 	delete(c.entries, key)
-	c.dirty[key] = true
+	delete(c.accessChecks, key)
+	c.dirty[key] = false
 }
 
-// mergeEntry applies incoming's non-zero fields on top of stored, leaving
-// stored's value wherever incoming carries the zero value for that field.
+// mergeEntry applies incoming's non-zero fields on top of stored, except Access.
 func mergeEntry(stored, incoming Entry) Entry {
 	result := stored
 	if incoming.ID != "" {
@@ -248,10 +280,11 @@ func mergeEntry(stored, incoming Entry) Entry {
 }
 
 // Flush persists: re-reads the file, overlays this cache's dirty entries
-// (a dirty key this cache no longer holds was deleted, so it is dropped from
-// the file too), drops entries older than TTL, writes temp file + atomic
-// os.Rename. Concurrent CLIs: last writer wins, lost writes are re-learned
-// next scan.
+// (dropping any deleted keys), removes expired entries, and writes via a temp
+// file and atomic os.Rename. Access changes require an advertisement at
+// least as recent as the saved access observation. When all pending work is
+// access checks, Flush writes only if a saved value changes. Overlapping
+// flushes may still lose writes, which are re-learned on the next scan.
 func (c *Cache) Flush(now time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -260,12 +293,28 @@ func (c *Cache) Flush(now time.Time) error {
 	for _, e := range readEntries(c.path) {
 		merged[Key(e.ID, e.DisplayName)] = e
 	}
-	for key := range c.dirty {
+	for key, advertised := range c.dirty {
 		if e, ok := c.entries[key]; ok {
+			if saved, exists := merged[key]; exists && (!advertised || e.AccessSeenAt.Before(saved.AccessSeenAt)) {
+				e.Access, e.AccessSeenAt = saved.Access, saved.AccessSeenAt
+			}
 			merged[key] = e
 		} else {
 			delete(merged, key)
 		}
+	}
+
+	accessChanged := false
+	for key, sighting := range c.accessChecks {
+		if e, ok := merged[key]; ok && e.Access != sighting.value && !sighting.observedAt.Before(e.AccessSeenAt) {
+			e.Access, e.AccessSeenAt = sighting.value, sighting.observedAt
+			merged[key] = e
+			accessChanged = true
+		}
+	}
+	if len(c.dirty) == 0 && len(c.accessChecks) > 0 && !accessChanged {
+		clear(c.accessChecks)
+		return nil
 	}
 
 	kept := make(map[string]Entry, len(merged))
@@ -305,6 +354,7 @@ func (c *Cache) Flush(now time.Time) error {
 
 	c.entries = kept
 	c.dirty = make(map[string]bool)
+	clear(c.accessChecks)
 	return nil
 }
 
@@ -318,6 +368,7 @@ func EntryFromDevice(dev models.LANDevice) Entry {
 		IP:              dev.IPAddress,
 		Port:            dev.Port,
 		MTLS:            dev.IsMTLS,
+		Access:          dev.Access,
 		AssetID:         dev.AssetID,
 		OrgID:           dev.OrgID,
 		MeshName:        dev.MeshName,
@@ -343,6 +394,7 @@ func (e Entry) Device() models.LANDevice {
 		IPAddress:        e.IP,
 		Port:             e.Port,
 		IsMTLS:           e.MTLS,
+		Access:           e.Access,
 		AssetID:          e.AssetID,
 		OrgID:            e.OrgID,
 		MeshName:         e.MeshName,
