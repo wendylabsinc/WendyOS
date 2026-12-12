@@ -132,7 +132,7 @@ func TestOperatorBLEAttachmentUsesPrimaryProofAndSharedTLS(t *testing.T) {
 			serverDone := make(chan error, 1)
 			admitted := make(chan *meshoperatorlink.RouterLink, 1)
 			go func() {
-				serverConfig := &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, Certificates: []tls.Certificate{serverCertificate}, ClientAuth: tls.RequireAnyClientCert, NextProtos: []string{meshoperatorlink.RouterALPN}, CurvePreferences: []tls.CurveID{tls.X25519}, SessionTicketsDisabled: true}
+				serverConfig := &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, Certificates: []tls.Certificate{serverCertificate}, ClientAuth: tls.RequireAnyClientCert, NextProtos: []string{meshoperatorlink.RouterALPN}, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}, SessionTicketsDisabled: true}
 				if knownIssuer {
 					material := meshalpn.NewCertificates(serverCertificate, []*x509.Certificate{root})
 					material.Remember(certificate.Certificate, now)

@@ -4,17 +4,10 @@ package bleprovider
 
 import (
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"io"
-	"math/big"
 	"net"
-	"net/url"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,57 +15,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
-
-// Use real provisioned Credentials and the production BLE TLS configurations.
-// The local stream replaces only the radio; every handshake and ticket is real.
-func resumptionCredentials(t *testing.T) (issue func(meshid.Device) *localmesh.Credentials, high, low *localmesh.Credentials) {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	root := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
-	der, err := x509.CreateCertificate(rand.Reader, root, root, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err = x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	chain := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
-	serial := int64(1)
-	issue = func(device meshid.Device) *localmesh.Credentials {
-		t.Helper()
-		leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		uri, err := url.Parse(device.Principal())
-		if err != nil {
-			t.Fatal(err)
-		}
-		serial++
-		leaf := &x509.Certificate{SerialNumber: big.NewInt(serial), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), URIs: []*url.URL{uri}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}}
-		der, err := x509.CreateCertificate(rand.Reader, leaf, root, &leafKey.PublicKey, key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		keyDER, err := x509.MarshalECPrivateKey(leafKey)
-		if err != nil {
-			t.Fatal(err)
-		}
-		credentials, err := localmesh.NewCredentials(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), chain, string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return credentials
-	}
-	lowID := selfFixture.UUID()
-	lowID[15]-- // Deliberately collide with the client's advertised UUID prefix.
-	return issue, issue(selfFixture), issue(meshid.NewDevice(testTenant, lowID))
-}
 
 type resumptionState struct {
 	client, server tls.ConnectionState
@@ -123,6 +65,80 @@ func bleResumptionHandshake(t *testing.T, clientConfig, serverConfig *tls.Config
 		err = result.err
 	}
 	return resumptionState{client.ConnectionState(), result.state, err}
+}
+
+func TestBLEDeviceKeyExchangeDuringRollout(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		legacyClient, legacyServer bool
+		group                      tls.CurveID
+	}{
+		{name: "hybrid peers", group: tls.X25519MLKEM768},
+		{name: "legacy client", legacyClient: true, group: tls.X25519},
+		{name: "legacy server", legacyServer: true, group: tls.X25519},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, high, low := resumptionCredentials(t)
+			peer := issuerPeer(low)
+			client := &runtime{cfg: Config{Credentials: high}, known: map[string]meshid.Device{peer.key(): low.Device}}
+			outbound, authenticated := bleClientConfig(t, client, peer)
+			inbound := (&runtime{cfg: Config{Credentials: low}}).makeServerTLS()
+			if tc.legacyClient {
+				outbound.CurvePreferences = []tls.CurveID{tls.X25519}
+			}
+			if tc.legacyServer {
+				inbound.CurvePreferences = []tls.CurveID{tls.X25519}
+			}
+			for _, resume := range []bool{false, true} {
+				result := bleResumptionHandshake(t, outbound, inbound)
+				if result.err != nil {
+					t.Fatalf("resumed=%t: handshake: %v", resume, result.err)
+				}
+				if result.client.CurveID != tc.group || result.server.CurveID != tc.group ||
+					result.client.DidResume != resume || result.server.DidResume != resume {
+					t.Fatalf("want group=%v resumed=%t, got groups=%v/%v resumed=%t/%t",
+						tc.group, resume, result.client.CurveID, result.server.CurveID, result.client.DidResume, result.server.DidResume)
+				}
+				if *authenticated != low.Device {
+					t.Fatalf("authenticated device = %v, want %v", *authenticated, low.Device)
+				}
+			}
+		})
+	}
+}
+
+func TestBLEAllowsX25519ForClassicalLiteDevice(t *testing.T) {
+	lowID := selfFixture.UUID()
+	lowID[15]--
+	for _, role := range []string{"inbound", "outbound"} {
+		t.Run(role, func(t *testing.T) {
+			classical := selfFixture
+			if role == "outbound" {
+				classical = meshid.NewDevice(testTenant, lowID)
+			}
+			_, high, low := resumptionCredentialsWithLite(t, classical)
+			peer := issuerPeer(low)
+			client := &runtime{cfg: Config{Credentials: high}, known: map[string]meshid.Device{peer.key(): low.Device}}
+			outbound, _ := bleClientConfig(t, client, peer)
+			inbound := (&runtime{cfg: Config{Credentials: low}}).makeServerTLS()
+			// Keep the ALPN constant while the full endpoint learns the Lite issuer.
+			outbound, inbound = legacyClient(outbound), legacyServer(inbound, low)
+			lite := outbound
+			if role == "outbound" {
+				lite = inbound
+			}
+			lite.CurvePreferences = []tls.CurveID{tls.X25519}
+			lite.VerifyConnection = nil // The fixture plays Lite and peers with the full device.
+			for _, resume := range []bool{false, true} {
+				result := bleResumptionHandshake(t, outbound, inbound)
+				if result.err != nil || result.client.CurveID != tls.X25519 ||
+					result.client.DidResume != resume || result.server.DidResume != resume {
+					t.Fatalf("resumed=%v group=%v client/server resumed=%v/%v error=%v",
+						resume, result.client.CurveID, result.client.DidResume, result.server.DidResume, result.err)
+				}
+			}
+		})
+	}
 }
 
 func TestBLEFirstReconnectResumes(t *testing.T) {

@@ -90,7 +90,7 @@ func TestKnownIncomingClientHelloUsesOnlySpareNativeCapacity(t *testing.T) {
 				done := make(chan struct{})
 				workers.Add(1)
 				go func() { defer workers.Done(); defer close(done); r.acceptLink(ctx, server) }()
-				client := tls.Client(clientRaw, &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, Certificates: []tls.Certificate{certificates[index]}, InsecureSkipVerify: true, NextProtos: []string{ALPN}, CurvePreferences: []tls.CurveID{tls.X25519}})
+				client := tls.Client(clientRaw, &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, Certificates: []tls.Certificate{certificates[index]}, InsecureSkipVerify: true, NextProtos: []string{ALPN}, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}})
 				budget, stop := context.WithTimeout(ctx, time.Second)
 				defer stop()
 				return client.HandshakeContext(budget), done
