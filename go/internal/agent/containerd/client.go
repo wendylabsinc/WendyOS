@@ -1717,28 +1717,11 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		}
 	}
 
-	// Inject /etc/hosts bind-mount for isolated multi-service apps so service
-	// names resolve via CNI-assigned IPs.
-	if appCfg.Isolation == "isolated" && len(appCfg.Services) > 1 {
-		// safeJoin rejects separators and dot-only segments, then verifies the
-		// result is directly under the base dir (SOC2-CC6, ISO27001-A.8, NIST-SI-10).
-		hostsPath, err := safeJoin("/run/wendy/hosts", appID)
-		if err != nil {
-			return fmt.Errorf("security: appID %q produces unsafe hosts path: %w", appID, err)
-		}
-		// Always create the directory (os.MkdirAll is idempotent) and seed the
-		// hosts file with IPs already known from previously-started sibling services.
-		// c.mu is held here (defer Unlock above), so reading c.serviceIPs is safe.
-		// Seeding with existing IPs means containers that start late see a useful
-		// /etc/hosts from the first moment rather than an empty file (SOC2-CC6).
-		// The atomic rename in writeHostsFile prevents truncated reads (NIST-SI-10).
-		if err := os.MkdirAll("/run/wendy/hosts", 0o700); err != nil {
-			return fmt.Errorf("creating hosts dir: %w", err)
-		}
-		if err := writeHostsFile(hostsPath, c.serviceIPs[appID]); err != nil {
-			return fmt.Errorf("initialising hosts file for %s: %w", appID, err)
-		}
-		localoci.InjectHostsMount(spec, hostsPath)
+	// Inject /etc/hosts bind-mount for services of isolated apps so service
+	// names resolve via CNI-assigned IPs. c.mu is held here (defer Unlock
+	// above), as mountServiceHosts requires.
+	if err := c.mountServiceHosts(spec, appCfg, appID, serviceName); err != nil {
+		return err
 	}
 
 	// Inject a read-only /etc/resolv.conf bind-mount for containers that need
@@ -2628,6 +2611,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		}
 		c.recreateHostResolvConfForStart(storedSpec.Mounts)
 		c.recreateMeshResolvConfForStart(storedSpec.Mounts)
+		c.recreateServiceHostsForStart(storedSpec.Mounts)
 
 		started, proxyErr := c.ensureDBusProxyForStart(ctx, dbusProxyContainerName, storedSpec.Mounts)
 		if proxyErr != nil {
