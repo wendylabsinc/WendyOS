@@ -488,6 +488,9 @@ func newDeviceInfoLikeCmd(use string, deprecated bool) *cobra.Command {
 					out["osUpdate"] = osUpdate
 				}
 				if providerInfo != nil {
+					if providerInfo.Board != "" {
+						out["board"] = providerInfo.Board
+					}
 					out["wasmAppSupport"] = providerInfo.WasmAppSupport
 					out["nativeAppSupport"] = providerInfo.NativeAppSupport
 				}
@@ -523,6 +526,9 @@ func newDeviceInfoLikeCmd(use string, deprecated bool) *cobra.Command {
 			}
 			if deviceType != "" {
 				fmt.Printf("%s %s\n", tui.Dim("Device Type:"), tui.Value(deviceType))
+			}
+			if providerInfo != nil && providerInfo.Board != "" {
+				fmt.Printf("%s %s\n", tui.Dim("Board:"), tui.Value(providerInfo.Board))
 			}
 			if storageMedium != "" {
 				fmt.Printf("%s %s\n", tui.Dim("Storage:"), tui.Value(storageMedium))

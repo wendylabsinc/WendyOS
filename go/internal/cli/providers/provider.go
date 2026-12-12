@@ -59,6 +59,7 @@ type ProviderDeviceInfo struct {
 	OSVersion        string
 	CPUArchitecture  string // e.g. "riscv" for wendy-lite ESP32 boards
 	DeviceType       string // e.g. the SoC/IDF target name for wendy-lite
+	Board            string // the board a wendy-lite firmware was built for, e.g. "seeed_xiao"; "" when unknown
 	WasmAppSupport   bool
 	NativeAppSupport bool
 	// LiteVersion and LiteBuildProfile describe the Wendy Lite build on a

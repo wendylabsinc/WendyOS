@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
+	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc"
@@ -296,5 +299,66 @@ func TestDeviceInfoCachedVersionHonorsCancellation(t *testing.T) {
 	}
 	if client.versionCalls != 0 || client.statusCalls != 0 {
 		t.Fatal("canceled command made an RPC")
+	}
+}
+
+type deviceInfoProvider struct {
+	providers.DeviceProvider
+	info providers.ProviderDeviceInfo
+}
+
+func (p *deviceInfoProvider) GetDeviceInfo(context.Context, models.ExternalDevice) (*providers.ProviderDeviceInfo, error) {
+	info := p.info
+	return &info, nil
+}
+
+func TestDeviceInfoShowsTheLiteBoard(t *testing.T) {
+	for _, board := range []string{"seeed_xiao", ""} {
+		for _, asJSON := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%q/json=%v", board, asJSON), func(t *testing.T) {
+				previousResolve, previousJSON := resolveDeviceInfoTargetFn, jsonOutput
+				t.Cleanup(func() {
+					resolveDeviceInfoTargetFn, jsonOutput = previousResolve, previousJSON
+				})
+				provider := &deviceInfoProvider{info: providers.ProviderDeviceInfo{
+					AgentVersion: "0.9.1", OS: "wendy-lite", OSVersion: "0.9.1",
+					CPUArchitecture: "riscv32", DeviceType: "esp32c6", Board: board,
+				}}
+				resolveDeviceInfoTargetFn = func(context.Context, ...resolveOption) (*SelectedDevice, error) {
+					return &SelectedDevice{External: &models.ExternalDevice{ProviderKey: "wendy-lite"}, Provider: provider}, nil
+				}
+				jsonOutput = asJSON
+				cmd := newDeviceInfoCmd()
+				cmd.SetContext(context.Background())
+				out, err := captureCommandStdout(t, func() error { return cmd.RunE(cmd, nil) })
+				if err != nil {
+					t.Fatal(err)
+				}
+				if asJSON {
+					var data map[string]any
+					if err := json.Unmarshal([]byte(out), &data); err != nil {
+						t.Fatal(err)
+					}
+					got, ok := data["board"]
+					if board == "" && ok {
+						t.Fatalf("board = %v, want it absent: %s", got, out)
+					}
+					if board != "" && got != board {
+						t.Fatalf("board = %v, want %q: %s", got, board, out)
+					}
+					return
+				}
+				out = ansi.Strip(out)
+				if !strings.Contains(out, "Device Type: esp32c6") {
+					t.Fatalf("missing the chip: %s", out)
+				}
+				if has := strings.Contains(out, "Board:"); has != (board != "") {
+					t.Fatalf("Board line shown = %v, want %v: %s", has, board != "", out)
+				}
+				if board != "" && !strings.Contains(out, "Board: "+board) {
+					t.Fatalf("missing the board: %s", out)
+				}
+			})
+		}
 	}
 }

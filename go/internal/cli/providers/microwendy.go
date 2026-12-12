@@ -1112,6 +1112,7 @@ func (p *MicroWendyProvider) getDeviceInfo(ctx context.Context, device models.Ex
 		OSVersion:        di.OSVersion,
 		CPUArchitecture:  di.CPUArchitecture,
 		DeviceType:       di.Target,
+		Board:            di.Board,
 		WasmAppSupport:   di.WasmAppSupport,
 		NativeAppSupport: di.NativeAppSupport,
 	}
