@@ -403,11 +403,7 @@ func (p *Participant) publicationSyncLocked(newPeer bool) [][]byte {
 // our writers. Every answer ends in a final, undirected heartbeat, which a
 // reader does not answer unless it is still missing something, so the
 // exchange stops by itself.
-func (p *Participant) handleAcknack(prefix GUIDPrefix, s Submessage) {
-	ack, err := ParseAcknack(s)
-	if err != nil {
-		return
-	}
+func (p *Participant) handleAcknack(prefix GUIDPrefix, ack *AcknackSubmessage) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	meta, known := p.peers[prefix]

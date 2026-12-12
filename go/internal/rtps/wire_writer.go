@@ -3,6 +3,7 @@ package rtps
 import (
 	"encoding/binary"
 	"errors"
+	"math"
 	"time"
 )
 
@@ -106,6 +107,10 @@ func ParseAcknack(s Submessage) (*AcknackSubmessage, error) {
 		Base:     SequenceNumber(hi<<32 | lo),
 		Count:    order.Uint32(b[20+4*words : 24+4*words]),
 		Final:    s.Flags&0x02 != 0,
+	}
+	// Subscription history accepts only a complete, representable request.
+	if ack.WriterID == entitySEDPSubWriter && (len(b) != 24+4*words || ack.Base < 1 || ack.Base > math.MaxInt64-SequenceNumber(numBits)) {
+		return nil, errors.New("rtps: invalid subscription ACKNACK range")
 	}
 	for bit := 0; bit < int(numBits); bit++ {
 		// Bit 0 is the most significant bit of the first word.

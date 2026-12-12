@@ -123,7 +123,7 @@ func TestPoolSubscriptionReferenceCountingAndDisposal(t *testing.T) {
 		}
 	}
 	p.mu.Lock()
-	readers, announces := len(p.subs), len(p.subAnnounce)
+	readers, announces := len(p.subs), len(p.subSequence)
 	wantReader := GUID{Prefix: p.prefix}
 	for entity := range p.subs {
 		wantReader.EntityID = entity
@@ -147,7 +147,7 @@ func TestPoolSubscriptionReferenceCountingAndDisposal(t *testing.T) {
 	}
 	b.Unsubscribe(ep.GUID)
 	p.mu.Lock()
-	readers, announces = len(p.subs), len(p.subAnnounce)
+	readers, announces = len(p.subs), len(p.subSequence)
 	p.mu.Unlock()
 	if readers != 0 || announces != 0 {
 		t.Fatal("last unsubscribe retained reader announcement")

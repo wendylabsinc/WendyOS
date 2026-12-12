@@ -116,5 +116,13 @@ fi
 
 shared='TestROS2NodesReceiveTemperatureSamples TestROS2NodesReceiveRawByteSamples TestROS2NodePublishersAreDiscoveredByALateParticipant TestROS2NodeReceivesAPairedTemperatureSensor'
 loopback_only '^TestROS2Node' "$shared"
+# Keep the reader alive while Fast DDS replaces its publishers. Successfully
+# rediscovering the writers is insufficient: each must deliver fresh samples.
+(cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" go build -o "$work/reconnect" ./go/internal/rtps/testdata/reconnect)
+cp "$root/go/internal/rtps/testdata/reconnect/publisher.py" "$work/reconnect-publisher.py"
+docker run --rm --network none --cap-drop=ALL --security-opt=no-new-privileges \
+  --read-only --tmpfs /tmp:rw,nosuid,nodev,size=64m -e HOME=/tmp -e ROS_LOG_DIR=/tmp/ros-logs \
+  -e RMW_IMPLEMENTATION=rmw_fastrtps_cpp -e ROS_DOMAIN_ID=42 -e ROS_LOCALHOST_ONLY=1 \
+  -v "$work:/work:ro" "$image" /work/reconnect /usr/bin/python3 /work/reconnect-publisher.py
 wider_discovery '^TestROS2Node' "$shared"
 isolated_app '^TestIsolatedROS2App' 'TestIsolatedROS2AppReceivesAPairedTemperatureSensor'
