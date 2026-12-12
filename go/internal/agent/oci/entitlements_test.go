@@ -935,8 +935,8 @@ func assertCameraEntitlement(t *testing.T, spec *Spec, entType string) {
 	if !slices.Contains(devMount.Options, "rbind") {
 		t.Errorf("%s entitlement /dev mount missing rbind option", entType)
 	}
-	if !slices.Contains(devMount.Options, "rw") {
-		t.Errorf("%s entitlement /dev mount missing rw option", entType)
+	if !slices.Contains(devMount.Options, "ro") {
+		t.Errorf("%s entitlement /dev mount missing ro option", entType)
 	}
 	if !slices.Contains(devMount.Options, "noexec") {
 		t.Errorf("%s entitlement /dev mount missing noexec option", entType)
