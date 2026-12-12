@@ -64,7 +64,7 @@ func runAudioList(cmd *cobra.Command) error {
 		return err
 	}
 	defer target.Close()
-	if isLiteCameraTarget(target) {
+	if isLiteTarget(target) {
 		return listLiteAudio(cmd, target)
 	}
 	conn, err := connectFromSelectedDevice(target, resolveConfig{})
@@ -307,7 +307,7 @@ func newAudioListenCmd() *cobra.Command {
 				return err
 			}
 			defer target.Close()
-			if isLiteCameraTarget(target) {
+			if isLiteTarget(target) {
 				return listenLiteAudio(cmd, target, liteAudioOptions{
 					id: deviceID, idSet: cmd.Flags().Changed("id"),
 					sampleRate: sampleRate, rateSet: cmd.Flags().Changed("sample-rate"),

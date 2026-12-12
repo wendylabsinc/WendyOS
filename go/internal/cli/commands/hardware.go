@@ -35,6 +35,10 @@ func newHardwareListCmd() *cobra.Command {
 			}
 			defer target.Close()
 
+			if isLiteTarget(target) {
+				return listLiteHardware(cmd, target, category)
+			}
+
 			if target.Bluetooth != nil && target.Bluetooth.IsWendyAgent() {
 				cliLogln("Connecting to %s via Bluetooth...", target.Bluetooth.DisplayName)
 				bleClient, bleErr := connectBLEAgent(target.Bluetooth)

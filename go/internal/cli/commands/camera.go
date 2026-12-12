@@ -106,7 +106,7 @@ func newCameraListCmd() *cobra.Command {
 				return err
 			}
 			defer target.Close()
-			if isLiteCameraTarget(target) {
+			if isLiteTarget(target) {
 				return listLiteCameras(cmd, target)
 			}
 			conn, err := connectFromSelectedDevice(target, resolveConfig{})
@@ -502,7 +502,7 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 				return err
 			}
 			defer target.Close()
-			if isLiteCameraTarget(target) {
+			if isLiteTarget(target) {
 				return viewLiteCamera(cmd, target, liteCameraOptions{
 					id: deviceID, idSet: cmd.Flags().Changed("id"), stableID: stableID,
 					width: width, height: height, fps: fps,
