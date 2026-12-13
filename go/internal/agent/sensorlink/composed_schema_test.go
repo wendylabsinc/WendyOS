@@ -41,6 +41,8 @@ func TestParseComposedSchemaRejects(t *testing.T) {
 		"[a@0]",
 		"[@0:wendy.raw.bool.v1]",
 		"[a@0:]",
+		"[ @0:wendy.raw.bool.v1]",
+		"[a@0:wendy.raw. bool.v1]",
 		"[a@x:wendy.raw.bool.v1]",
 		"[a@:wendy.raw.bool.v1]",
 		"[a@1.:wendy.raw.bool.v1]",

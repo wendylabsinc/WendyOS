@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/agent/sensorlink"
@@ -20,13 +21,13 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
-// liteHardwareTimeout bounds each WendyCom request of the command.
+// liteHardwareTimeout bounds the wait for each WendyCom response.
 const liteHardwareTimeout = 3 * time.Second
 
 type liteHardwareClient interface {
-	GetDeviceInfo(time.Duration) (*liteclient.DeviceInfo, error)
-	GetBuildInfo(time.Duration) (*liteclient.BuildInfo, error)
-	GetSensorManifest(time.Duration) (*sensorlinkpb.SensorManifest, error)
+	GetDeviceInfoContext(context.Context, time.Duration) (*liteclient.DeviceInfo, error)
+	GetBuildInfoContext(context.Context, time.Duration) (*liteclient.BuildInfo, error)
+	GetSensorManifestContext(context.Context, time.Duration) (*sensorlinkpb.SensorManifest, error)
 	Close() error
 }
 
@@ -56,25 +57,30 @@ func listLiteHardware(cmd *cobra.Command, target *SelectedDevice, category strin
 	if name == "" {
 		name = target.External.ID
 	}
-	cliLogln("Connecting to %s...", name)
-	client, err := connectLiteHardwareFn(cmd.Context(), target)
+	cliLogln("Connecting to %s...", tui.StripControl(name))
+	ctx := cmd.Context()
+	client, err := connectLiteHardwareFn(ctx, target)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
 
 	var hw liteHardware
-	if hw.deviceInfo, err = client.GetDeviceInfo(liteHardwareTimeout); err != nil {
+	if hw.deviceInfo, err = client.GetDeviceInfoContext(ctx, liteHardwareTimeout); err != nil {
 		return fmt.Errorf("getting device info: %w", err)
 	}
-	if hw.buildInfo, err = client.GetBuildInfo(liteHardwareTimeout); err != nil {
+	if hw.buildInfo, err = client.GetBuildInfoContext(ctx, liteHardwareTimeout); err != nil {
 		if !errors.Is(err, liteclient.ErrBuildInfoUnsupported) {
 			return fmt.Errorf("getting build info: %w", err)
 		}
 		hw.buildInfo = nil
 	}
-	if hw.manifest, err = client.GetSensorManifest(liteHardwareTimeout); err != nil {
+	if hw.manifest, err = client.GetSensorManifestContext(ctx, liteHardwareTimeout); err != nil {
 		return fmt.Errorf("getting SensorLink manifest: %w", err)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	if jsonOutput {
@@ -139,13 +145,15 @@ func writeLiteHardwareJSON(w io.Writer, hw liteHardware) error {
 }
 
 func isJSONObject(s string) bool {
-	s = strings.TrimSpace(s)
-	return strings.HasPrefix(s, "{") && json.Valid([]byte(s))
+	trimmed := strings.TrimLeft(s, " \t\r\n")
+	return strings.HasPrefix(trimmed, "{") && json.Valid([]byte(s))
 }
 
 const liteHardwareLabelWidth = 14
 
 func writeLiteField(w io.Writer, indent, label, value string, width int) {
+	label = tui.StripControl(label)
+	value = tui.StripControl(value)
 	fmt.Fprintf(w, "%s%s %s\n", indent, tui.Dim(fmt.Sprintf("%-*s", width, label+":")), tui.Value(value))
 }
 
@@ -189,8 +197,8 @@ func writeLiteHardwareText(w io.Writer, hw liteHardware) {
 	for _, ch := range sensors {
 		kind, format := liteSensorFormat(ch)
 		rows = append(rows, []string{
-			fmt.Sprint(ch.GetChannelId()), fmt.Sprint(ch.GetInputId()), ch.GetName(),
-			kind, format, liteSensorSource(ch.GetSource()),
+			fmt.Sprint(ch.GetChannelId()), fmt.Sprint(ch.GetInputId()), tui.StripControl(ch.GetName()),
+			kind, tui.StripControl(format), tui.StripControl(liteSensorSource(ch.GetSource())),
 		})
 		// A composed sensor gets one row per field, drawn as a tree. Any
 		// other schema, malformed composed ones included, has none.
@@ -200,14 +208,17 @@ func writeLiteHardwareText(w io.Writer, hw liteHardware) {
 			if i == len(fields)-1 {
 				branch = "└─"
 			}
-			rows = append(rows, []string{"", "", "  " + branch + " " + f.Name, "", f.Schema + " " + liteComposedAddress(f), ""})
+			rows = append(rows, []string{
+				"", "", "  " + branch + " " + tui.StripControl(f.Name), "",
+				tui.StripControl(f.Schema) + " " + liteComposedAddress(f), "",
+			})
 		}
 	}
 	fmt.Fprint(w, tui.RenderTable([]string{"ID", "Input", "Name", "Type", "Format", "Source"}, rows))
 }
 
 // writeLiteBuildProfile prints the profile's keys sorted, one per line, or
-// the device's string as is when it is not a JSON object.
+// the device's string when it is not a JSON object.
 func writeLiteBuildProfile(w io.Writer, profile string) {
 	values := map[string]any{}
 	dec := json.NewDecoder(strings.NewReader(profile))
@@ -224,7 +235,7 @@ func writeLiteBuildProfile(w io.Writer, profile string) {
 	width := 0
 	for k := range values {
 		keys = append(keys, k)
-		width = max(width, len(k)+1)
+		width = max(width, utf8.RuneCountInString(tui.StripControl(k))+1)
 	}
 	sort.Strings(keys)
 	fmt.Fprintf(w, "  %s\n", tui.Dim("Profile:"))
@@ -250,7 +261,11 @@ func liteSensorFormat(ch *sensorlinkpb.SensorDescriptor) (kind, format string) {
 	switch {
 	case ch.GetVideo() != nil:
 		v := ch.GetVideo()
-		return "video", fmt.Sprintf("%s %dx%d @%dfps", v.GetCodec(), v.GetWidth(), v.GetHeight(), v.GetFps())
+		format = fmt.Sprintf("%s %dx%d", v.GetCodec(), v.GetWidth(), v.GetHeight())
+		if v.GetFps() != 0 {
+			format += fmt.Sprintf(" @%dfps", v.GetFps())
+		}
+		return "video", format
 	case ch.GetAudio() != nil:
 		a := ch.GetAudio()
 		return "audio", fmt.Sprintf("%s %d Hz, %d ch", a.GetCodec(), a.GetSampleRate(), a.GetChannels())

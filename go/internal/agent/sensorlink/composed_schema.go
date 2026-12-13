@@ -42,6 +42,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // ComposedField is one value of a composed schema.
@@ -105,6 +106,9 @@ func parseComposedField(s string) (ComposedField, error) {
 	}
 	if schema == "" {
 		return ComposedField{}, errors.New("no schema")
+	}
+	if strings.IndexFunc(name, unicode.IsSpace) >= 0 || strings.IndexFunc(schema, unicode.IsSpace) >= 0 {
+		return ComposedField{}, errors.New("whitespace in name or schema")
 	}
 	index, length, hasLength := strings.Cut(address, ".")
 	f := ComposedField{Name: name, Schema: schema}

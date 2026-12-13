@@ -25,15 +25,15 @@ type fakeLiteHardwareClient struct {
 	closed        bool
 }
 
-func (f *fakeLiteHardwareClient) GetDeviceInfo(time.Duration) (*liteclient.DeviceInfo, error) {
+func (f *fakeLiteHardwareClient) GetDeviceInfoContext(context.Context, time.Duration) (*liteclient.DeviceInfo, error) {
 	return f.deviceInfo, f.deviceInfoErr
 }
 
-func (f *fakeLiteHardwareClient) GetBuildInfo(time.Duration) (*liteclient.BuildInfo, error) {
+func (f *fakeLiteHardwareClient) GetBuildInfoContext(context.Context, time.Duration) (*liteclient.BuildInfo, error) {
 	return f.buildInfo, f.buildInfoErr
 }
 
-func (f *fakeLiteHardwareClient) GetSensorManifest(time.Duration) (*sensorlinkpb.SensorManifest, error) {
+func (f *fakeLiteHardwareClient) GetSensorManifestContext(context.Context, time.Duration) (*sensorlinkpb.SensorManifest, error) {
 	return f.manifest, nil
 }
 
@@ -284,5 +284,28 @@ func TestLiteHardwareListErrors(t *testing.T) {
 	}
 	if !client.closed {
 		t.Error("client was not closed after an error")
+	}
+}
+
+func TestLiteHardwareUntrustedText(t *testing.T) {
+	client := fakeLiteHardware()
+	client.deviceInfo.Board = "board\nforged"
+	client.buildInfo.BuildProfile = `{"k\rkey":"v\nvalue"}`
+	client.manifest.Sensors[0].Name = "cam\rera"
+	client.manifest.Sensors[0].GetVideo().Fps = 0
+	out, _, err := runLiteHardware(t, client, false, "")
+	if err != nil || strings.ContainsAny(out, "\r") || strings.Contains(out, "@0fps") {
+		t.Fatalf("unsafe or misleading output: %v, %q", err, out)
+	}
+	for _, want := range []string{"boardforged", "kkey:", "vvalue", "camera", "MJPEG 640x480"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %q", want, out)
+		}
+	}
+	client.buildInfo.BuildProfile = "\u00a0{}"
+	out, _, err = runLiteHardware(t, client, true, "")
+	var got liteHardwareJSON
+	if err != nil || json.Unmarshal([]byte(out), &got) != nil || got.BuildInfo == nil || got.BuildInfo.BuildProfile != client.buildInfo.BuildProfile || got.DeviceInfo.Board != client.deviceInfo.Board {
+		t.Fatalf("failed to preserve raw strings: %v, %q", err, out)
 	}
 }
