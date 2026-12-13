@@ -54,6 +54,7 @@ func TestPythonParity(t *testing.T) {
 	if _, err := os.Stat(py.script()); err != nil {
 		t.Fatalf("wendy-lite has no Python configurator: %v", err)
 	}
+	hasBoard := hasBoardOption(t, dir)
 	m, err := LoadFile(MasterConfPath(dir))
 	if err != nil {
 		t.Fatal(err)
@@ -89,14 +90,14 @@ func TestPythonParity(t *testing.T) {
 
 				t.Parallel()
 				want, wantWarnings := py.solve(t, m.Assignments(mc.inputs))
-				checkSdkconfig(t, "solver", goSdkconfig(m, mc.inputs, sol), want)
+				checkSdkconfig(t, "solver", goSdkconfig(m, mc.inputs, sol, hasBoard), want)
 				checkWarnings(t, "solver", warningMessages(sol.Warnings), wantWarnings)
 				checkWarnings(t, "questions: reported", p.warned, wantWarnings)
 				// An only allowed value is an input of the questions, but
 				// not of the case: then only the rule lines are the same.
 				checkSdkconfig(t, "questions: sdkconfig lines", sdkconfigLines(res.Solution.Sdkconfig), ruleLines(t, want))
 				if len(res.Inputs) == len(mc.inputs) {
-					checkSdkconfig(t, "questions", goSdkconfig(m, res.Inputs, res.Solution), want)
+					checkSdkconfig(t, "questions", goSdkconfig(m, res.Inputs, res.Solution, hasBoard), want)
 				}
 			})
 		}
@@ -116,7 +117,7 @@ func TestPythonParity(t *testing.T) {
 			t.Run(strings.Join(args, " "), func(t *testing.T) {
 				t.Parallel()
 				want, wantWarnings := py.solve(t, args)
-				checkSdkconfig(t, "questions", goSdkconfig(m, r.res.Inputs, r.res.Solution), want)
+				checkSdkconfig(t, "questions", goSdkconfig(m, r.res.Inputs, r.res.Solution, hasBoard), want)
 				checkWarnings(t, "questions", warningMessages(r.res.Solution.Warnings), wantWarnings)
 				checkWarnings(t, "questions: reported", r.warned, wantWarnings)
 			})
@@ -251,10 +252,39 @@ func checkWarnings(t *testing.T, what string, got, want []string) {
 	}
 }
 
-// goSdkconfig returns the Go sdkconfig text, without the first header line,
-// as pythonSolver.sdkconfig.
-func goSdkconfig(m *Model, inputs map[string]any, sol *Solution) string {
-	return m.SdkconfigText(m.Header(inputs)[1:], inputs, sol)
+// hasBoardOption checks the selected Wendy Lite source for the Kconfig
+// option introduced with solve.py's board metadata.
+func hasBoardOption(t *testing.T, dir string) bool {
+	t.Helper()
+	path := filepath.Join(dir, "components", "wendy_core", "Kconfig")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := strings.TrimPrefix(BoardOption, "CONFIG_")
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "config" && fields[1] == name {
+			return true
+		}
+	}
+	return false
+}
+
+// goSdkconfig returns the Go sdkconfig text in the selected solve.py format.
+func goSdkconfig(m *Model, inputs map[string]any, sol *Solution, hasBoard bool) string {
+	header := m.Header(inputs)[1:]
+	text := m.SdkconfigText(header, inputs, sol)
+	if hasBoard {
+		return text
+	}
+
+	lines := strings.SplitAfter(text, "\n")
+	boardIndex := len(header) + 1
+	if boardIndex < len(lines) && strings.HasPrefix(lines[boardIndex], BoardOption+"=") {
+		lines = slices.Delete(lines, boardIndex, boardIndex+1)
+	}
+	return strings.Join(lines, "")
 }
 
 // ruleLines returns the rule lines of an sdkconfig text: without the header

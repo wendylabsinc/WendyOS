@@ -94,6 +94,8 @@ func setupLiteAppDefaults(ctx context.Context, projectPath string, e *providers.
 	if e.Status.State == litebuild.AppDefaultsMissing {
 		cliLogln("This project has no %s, the configuration of the Wendy Lite build on the device (Wendy Lite %s; %s).", file, short, profileText(e.Profile))
 		question = "Create " + file + " now?"
+	} else if e.BoardMismatch {
+		cliLogln("%s needs to be regenerated to preserve the board reported by the device.", file)
 	} else {
 		fileVersion := "an unknown version"
 		if e.Status.Version != "" {

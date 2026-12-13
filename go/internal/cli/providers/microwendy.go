@@ -695,13 +695,17 @@ func (*MissingWendyCoreError) Error() string {
 // (litebuild.AppDefaultsFile) is missing, or is for another Wendy Lite
 // version or build profile than the device. The CLI offers to write it.
 type LiteAppDefaultsError struct {
-	Status  litebuild.AppDefaultsStatus
-	Version string // the Wendy Lite version of the device
-	Profile string // the build profile of the device
-	Target  string // the chip of the device
+	Status        litebuild.AppDefaultsStatus
+	Version       string // the Wendy Lite version of the device
+	Profile       string // the build profile of the device
+	BoardMismatch bool   // matching version and profile, stale board metadata
+	Target        string // the chip of the device
 }
 
 func (e *LiteAppDefaultsError) Error() string {
+	if e.BoardMismatch {
+		return fmt.Sprintf("%s does not match the device board. Run 'wendy run' interactively to update it", litebuild.AppDefaultsFile)
+	}
 	if e.Status.State == litebuild.AppDefaultsMissing {
 		return fmt.Sprintf("this project has no %s, the configuration of the Wendy Lite build on the device; run 'wendy run' interactively to create it", litebuild.AppDefaultsFile)
 	}
@@ -880,8 +884,14 @@ func checkLiteProjectSetup(projectPath string, di *ProviderDeviceInfo, target st
 	if err != nil {
 		return err
 	}
+	// Older CLIs wrote the matching version and profile without board metadata.
+	// A device that cannot report a board still uses the old freshness check.
+	boardMismatch := status.State == litebuild.AppDefaultsOK && di.Board != "" && status.Board != di.Board
+	if boardMismatch {
+		status.State = litebuild.AppDefaultsOutdated
+	}
 	if status.State != litebuild.AppDefaultsOK {
-		return &LiteAppDefaultsError{Status: status, Version: di.LiteVersion, Profile: di.LiteBuildProfile, Target: target}
+		return &LiteAppDefaultsError{BoardMismatch: boardMismatch, Status: status, Version: di.LiteVersion, Profile: di.LiteBuildProfile, Target: target}
 	}
 
 	defaults, err := espidftoolchain.PrepareSdkconfigDefaultsList(projectPath)
@@ -1112,6 +1122,7 @@ func (p *MicroWendyProvider) getDeviceInfo(ctx context.Context, device models.Ex
 		OSVersion:        di.OSVersion,
 		CPUArchitecture:  di.CPUArchitecture,
 		DeviceType:       di.Target,
+		Board:            di.Board,
 		WasmAppSupport:   di.WasmAppSupport,
 		NativeAppSupport: di.NativeAppSupport,
 	}
