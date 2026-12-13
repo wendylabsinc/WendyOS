@@ -313,7 +313,13 @@ func (p *deviceInfoProvider) GetDeviceInfo(context.Context, models.ExternalDevic
 }
 
 func TestDeviceInfoShowsTheLiteBoard(t *testing.T) {
-	for _, board := range []string{"seeed_xiao", ""} {
+	for _, tc := range []struct{ raw, display string }{
+		{"esp32c6_devkit_c_1_n8", "esp32c6_devkit_c_1_n8"},
+		{"", ""},
+		{"\x1b[31mkit\x1b[0m\r\nA", "kitA"},
+		{"\r\n\t", ""},
+	} {
+		board := tc.raw
 		for _, asJSON := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%q/json=%v", board, asJSON), func(t *testing.T) {
 				previousResolve, previousJSON := resolveDeviceInfoTargetFn, jsonOutput
@@ -348,6 +354,10 @@ func TestDeviceInfoShowsTheLiteBoard(t *testing.T) {
 					}
 					return
 				}
+				if strings.Contains(out, "\x1b[31mkit") {
+					t.Fatal("untrusted board style reached the terminal")
+				}
+				board := tc.display
 				out = ansi.Strip(out)
 				if !strings.Contains(out, "Device Type: esp32c6") {
 					t.Fatalf("missing the chip: %s", out)

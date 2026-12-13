@@ -16,7 +16,7 @@ The output format follows the standard `--json` / human-readable convention shar
 
 ### Wendy Lite board
 
-On Wendy Lite, `Device Type:` is the chip (for example `esp32c6`) and `Board:` (`board` in JSON) is the board the firmware was built for, such as `seeed_xiao`. `Board:` is omitted when the firmware does not report a board.
+On Wendy Lite, `Device Type:` is the chip and `Board:` (`board` in JSON) is the board the firmware was built for. For example, a DevKitC-1 N8 reports `esp32c6` as its chip and `esp32c6_devkit_c_1_n8` as its board. `Board:` is omitted when the firmware does not report a board.
 
 ### Organization output
 

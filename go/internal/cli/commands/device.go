@@ -24,6 +24,7 @@ import (
 	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudenroll"
@@ -527,8 +528,10 @@ func newDeviceInfoLikeCmd(use string, deprecated bool) *cobra.Command {
 			if deviceType != "" {
 				fmt.Printf("%s %s\n", tui.Dim("Device Type:"), tui.Value(deviceType))
 			}
-			if providerInfo != nil && providerInfo.Board != "" {
-				fmt.Printf("%s %s\n", tui.Dim("Board:"), tui.Value(providerInfo.Board))
+			if providerInfo != nil {
+				if board := strings.TrimSpace(tui.StripControl(ansi.Strip(providerInfo.Board))); board != "" {
+					fmt.Printf("%s %s\n", tui.Dim("Board:"), tui.Value(board))
+				}
 			}
 			if storageMedium != "" {
 				fmt.Printf("%s %s\n", tui.Dim("Storage:"), tui.Value(storageMedium))
