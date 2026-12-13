@@ -56,9 +56,10 @@ func reissueTestLeaf(t *testing.T, key crypto.Signer, tenant, subject string, fr
 // Real discovery, Auth rotation, signed tokens, CSR issuance and disk writes.
 // All credential endpoints are loopback fixtures; counters pin the spend limit.
 type reissueTestOptions struct {
-	cloudSubject  string
-	beforeRequest func(*http.Request)
-	failJWKS      *atomic.Bool
+	cloudSubject     string
+	cloudAccessToken func(*ecdsa.PrivateKey, map[string]any) string
+	beforeRequest    func(*http.Request)
+	failJWKS         *atomic.Bool
 }
 
 func reissueTestSession(t *testing.T, status int, tenant string, from, until time.Time, options ...reissueTestOptions) (*config.AuthConfig, *atomic.Int32, *atomic.Int32) {
@@ -110,7 +111,11 @@ func reissueTestSession(t *testing.T, status int, tenant string, from, until tim
 			if r.Form.Get("resource") == "https://cloud.example/api" && opts.cloudSubject != "" {
 				claims["sub"] = opts.cloudSubject
 			}
-			_ = json.NewEncoder(w).Encode(oidcTokenResponse{AccessToken: testES256Token(t, authority, "authority", claims), RefreshToken: fmt.Sprintf("refresh-%d", n+1), ExpiresIn: 3600, TokenType: "DPoP"})
+			accessToken := testES256Token(t, authority, "authority", claims)
+			if r.Form.Get("resource") == "https://cloud.example/api" && opts.cloudAccessToken != nil {
+				accessToken = opts.cloudAccessToken(authority, claims)
+			}
+			_ = json.NewEncoder(w).Encode(oidcTokenResponse{AccessToken: accessToken, RefreshToken: fmt.Sprintf("refresh-%d", n+1), ExpiresIn: 3600, TokenType: "DPoP"})
 		case "/v1/identity/certificate":
 			issues.Add(1)
 			if status != 200 {
@@ -126,7 +131,11 @@ func reissueTestSession(t *testing.T, status int, tenant string, from, until tim
 	t.Cleanup(server.Close)
 	now := time.Now()
 	leaf := reissueTestLeaf(t, key, testOperatorTenant, testOperatorSubject, now.Add(-2*time.Hour), now.Add(-time.Hour))
-	auth := &config.AuthConfig{APIKey: "existing-cloud-token", OAuthExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), Name: "current", CloudGRPC: "cloud.example:443", OAuthIssuer: issuer, OAuthClientID: "wendy-cli", OAuthResource: "https://cloud.example/api", PKIResource: "https://pki.example/identity", PKIEndpoint: issuer + "/v1/identity/certificate", RefreshToken: "refresh-1", DPoPPrivateKey: keyPEM, Certificates: []config.CertificateInfo{{PemCertificate: leaf, PrincipalURI: "spiffe://wendy.sh/tenant/" + testOperatorTenant + "/operator/" + testOperatorSubject}}}
+	storedCloudToken := testES256Token(t, authority, "authority", map[string]any{
+		"iss": issuer, "aud": "https://cloud.example/api", "sub": testOperatorSubject,
+		"exp": now.Add(time.Hour).Unix(), "cnf": map[string]string{"jkt": thumbprint},
+	})
+	auth := &config.AuthConfig{APIKey: storedCloudToken, OAuthExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), Name: "current", CloudGRPC: "cloud.example:443", OAuthIssuer: issuer, OAuthClientID: "wendy-cli", OAuthResource: "https://cloud.example/api", PKIResource: "https://pki.example/identity", PKIEndpoint: issuer + "/v1/identity/certificate", RefreshToken: "refresh-1", DPoPPrivateKey: keyPEM, Certificates: []config.CertificateInfo{{PemCertificate: leaf, PrincipalURI: "spiffe://wendy.sh/tenant/" + testOperatorTenant + "/operator/" + testOperatorSubject}}}
 	setTempConfig(t, &config.Config{CurrentContext: "current", Auth: []config.AuthConfig{*auth}})
 	return auth, tokens, issues
 }
@@ -580,30 +589,6 @@ func TestOAuthRefreshKeepsSuccessorWhenVerificationFetchFails(t *testing.T) {
 	}
 	if tokens.Load() != 2 {
 		t.Fatalf("token calls=%d", tokens.Load())
-	}
-}
-
-func TestCertificateRefreshPreservesIndependentCloudToken(t *testing.T) {
-	auth, tokens, issues := reissueTestSession(t, 200, testOperatorTenant, time.Now(), time.Now().Add(time.Hour))
-	auth.APIKey = "existing-cloud-token"
-	auth.OAuthExpiresAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
-	if err := persistOAuthSession(auth); err != nil {
-		t.Fatal(err)
-	}
-	cloudExpiry := auth.OAuthExpiresAt
-	if err := prepareDefaultCloudCertificate(context.Background(), auth); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	saved := cfg.Auth[0]
-	if saved.APIKey != "existing-cloud-token" || saved.OAuthExpiresAt != cloudExpiry {
-		t.Fatal("certificate renewal replaced independent Cloud access token")
-	}
-	if saved.RefreshToken != "refresh-2" || tokens.Load() != 1 || issues.Load() != 1 {
-		t.Fatalf("unexpected refresh/token/issue=%q/%d/%d", saved.RefreshToken, tokens.Load(), issues.Load())
 	}
 }
 

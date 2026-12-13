@@ -495,6 +495,10 @@ func splitCertificateChainPEM(chain []byte) (string, string, *x509.Certificate, 
 	return string(encoded[0]), string(bytes.Join(encoded[1:], nil)), leaf, nil
 }
 
+// Indirect so renewal tests can model a token crossing its freshness margin
+// during the best-effort network proof fetch.
+var cacheOIDCCertificateTimeProofFn = clitimesync.CacheProof
+
 // refreshOIDCCertificate replays the direct pki-core flow for an existing
 // OAuth session. A still-fresh independent Cloud API token is preserved;
 // an expired one is refreshed before returning to callers holding the lock.
@@ -635,7 +639,7 @@ func refreshOIDCCertificate(ctx context.Context, auth *config.AuthConfig, lite b
 	} else {
 		auth.Certificates = []config.CertificateInfo{certInfo}
 	}
-	clitimesync.CacheProof(ctx)
+	cacheOIDCCertificateTimeProofFn(ctx)
 	return nil
 }
 

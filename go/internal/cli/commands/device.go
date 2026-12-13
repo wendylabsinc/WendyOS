@@ -1053,9 +1053,8 @@ func pickAuthEntry(cloudGRPC string) (*config.AuthConfig, error) {
 	} else if rerr := ensureFreshCertificateFn(context.Background(), auth); rerr != nil {
 		reportStaleCertificate(rerr)
 	}
-	// A renewal is a certificate refresh: retry an unbound registry key, as
-	// 'wendy auth refresh-certs' does. Here, not in the pre-flight itself,
-	// whose other callers hold the auth refresh lock this needs.
+	// Retry once if the pre-flight's post-renewal registration left the key
+	// unbound. The pre-flight has released the auth refresh lock by now.
 	if auth.OAuthIssuer != "" && len(auth.Certificates) > 0 && auth.Certificates[0].PemCertificate != before {
 		retryRegistryKey(auth)
 	}

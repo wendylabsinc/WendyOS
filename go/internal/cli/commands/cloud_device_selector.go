@@ -143,7 +143,13 @@ func prepareDefaultCloudCertificate(ctx context.Context, auth *config.AuthConfig
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	registerRenewed := false
+	defer func() {
+		unlock()
+		if registerRenewed {
+			retryRegistryKeyContext(ctx, auth)
+		}
+	}()
 	if err := reloadOAuthSession(auth); err != nil {
 		return err
 	}
@@ -181,6 +187,7 @@ func prepareDefaultCloudCertificate(ctx context.Context, auth *config.AuthConfig
 	}
 	if auth.OAuthIssuer != "" && auth.ServiceAccount == "" {
 		err = reissueCurrentCertificate(ctx, auth)
+		registerRenewed = err == nil && auth.Certificates[0].PemCertificate != previous
 		var persistence certificatePersistenceError
 		if err == nil || isOIDCSignInRefused(err) || errors.As(err, &persistence) || ctx.Err() != nil {
 			return err

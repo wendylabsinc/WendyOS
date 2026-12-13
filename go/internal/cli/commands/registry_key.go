@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"crypto/hpke"
 	"encoding/base64"
@@ -13,6 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -136,14 +138,29 @@ func registerRegistryKeyAfterMint(ctx context.Context, auth *config.AuthConfig) 
 // retryRegistryKey registers an unbound registry key after the pre-flight
 // renewed the operator leaf, and saves the result. A bound key costs nothing.
 func retryRegistryKey(auth *config.AuthConfig) {
+	retryRegistryKeyContext(context.Background(), auth)
+}
+
+// Called after certificate/token persistence and release of auth-refresh.lock:
+// authenticated registry RPCs may need to acquire that lock to refresh a token.
+func retryRegistryKeyContext(ctx context.Context, auth *config.AuthConfig) {
+	if ctx.Err() != nil {
+		return
+	}
+	expected, err := registryKeySnapshotFor(auth)
+	if err != nil {
+		cliLogln("Registry key not registered: %v", err)
+		return
+	}
 	before := auth.RegistryPrivateKey + auth.RegistryKeyID
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	registerRegistryKeyAfterMint(ctx, auth)
 	if auth.RegistryPrivateKey+auth.RegistryKeyID == before {
 		return
 	}
-	if err := persistRegistryKey(auth); err != nil {
+	// Keep generated key custody even if cancellation raced the remote acknowledgement.
+	if err := persistRenewedRegistryKey(auth, expected); err != nil {
 		cliLogln("Registry key not saved: %v", err)
 	}
 }
@@ -227,4 +244,59 @@ func persistRegistryKey(auth *config.AuthConfig) error {
 		}
 	}
 	return errors.New("stored session for the registry key no longer exists")
+}
+
+// Registration runs without the auth lock. Bind its eventual local write to the
+// operator/key generation and registry key that started the request, rather than
+// merging into a replacement login or overwriting a concurrent key rotation.
+type registryKeySnapshot struct {
+	principal   string
+	publicKey   []byte
+	registryKey string
+}
+
+func registryKeySnapshotFor(auth *config.AuthConfig) (registryKeySnapshot, error) {
+	if len(auth.Certificates) == 0 {
+		return registryKeySnapshot{}, errors.New("registry session has no certificate")
+	}
+	leaf, err := certs.ParseStoredLeaf(auth.Certificates[0].PemCertificate)
+	if err != nil {
+		return registryKeySnapshot{}, err
+	}
+	key, err := auth.RegistryKey()
+	if err != nil {
+		return registryKeySnapshot{}, err
+	}
+	return registryKeySnapshot{principal: auth.Certificates[0].CertificatePrincipal(), publicKey: leaf.RawSubjectPublicKeyInfo, registryKey: key}, nil
+}
+
+func persistRenewedRegistryKey(auth *config.AuthConfig, expected registryKeySnapshot) error {
+	// Finish key custody even if cancellation raced the remote acknowledgement.
+	unlock, err := acquireAuthRefreshLock(context.Background())
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return config.Update(func(cfg *config.Config) (bool, error) {
+		for i := range cfg.Auth {
+			current := &cfg.Auth[i]
+			if !sameOAuthSession(current, auth) {
+				continue
+			}
+			current.InvalidateCachedSecrets()
+			observed, err := registryKeySnapshotFor(current)
+			if err != nil {
+				return false, err
+			}
+			if observed.principal != expected.principal || !bytes.Equal(observed.publicKey, expected.publicKey) {
+				return false, errors.New("operator session changed during registry key registration")
+			}
+			if observed.registryKey != expected.registryKey {
+				return false, errors.New("registry key changed during registration")
+			}
+			current.RegistryPrivateKey, current.RegistryKeyID = auth.RegistryPrivateKey, auth.RegistryKeyID
+			return true, nil
+		}
+		return false, errors.New("stored session for the registry key no longer exists")
+	})
 }
