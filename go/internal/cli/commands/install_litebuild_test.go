@@ -489,7 +489,7 @@ func TestLiteBuildConfigureReason(t *testing.T) {
 	}
 	reason := func() string {
 		t.Helper()
-		r, err := liteBuildConfigureReason(dir, profile, "1.2.3", "v6.0.3")
+		r, err := liteBuildConfigureReason(context.Background(), dir, profile, "1.2.3", "v6.0.3")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -514,6 +514,34 @@ func TestLiteBuildConfigureReason(t *testing.T) {
 	write("build/project_description.json", `{"git_revision": "v6.1"}`)
 	if r := reason(); !strings.Contains(r, "ESP-IDF v6.1") {
 		t.Errorf("configured with another ESP-IDF: %q", r)
+	}
+}
+
+func TestLiteBuildConfigureReasonChangedPython(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test EIM executable is a shell script")
+	}
+	dir, bin := t.TempDir(), t.TempDir()
+	const profile = `{"board":"seeed_xiao"}`
+	writeLiteProject(t, dir, map[string]string{
+		"sdkconfig":                      litebuild.BuildProfileLine(profile) + "\n" + litebuild.VersionOption + "=\"1.2.3\"\n",
+		"build/project_description.json": `{"git_revision": "v6.0.3"}`,
+	})
+	eim := filepath.Join(bin, "eim")
+	if err := os.WriteFile(eim, []byte("#!/bin/sh\nprintf '%s\\n' WENDY_PYTHON '/active env/bin/python' '3.13.18' /base/bin/python /esp-idf\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, tc := range []struct{ configured, want string }{
+		{"/active env/bin/python", ""},
+		{"/active env/bin/python3", "the ESP-IDF Python interpreter path changed"},
+		{"/previous env/bin/python", "the ESP-IDF Python interpreter path changed"},
+	} {
+		writeLiteProject(t, dir, map[string]string{"build/CMakeCache.txt": "PYTHON:UNINITIALIZED=" + tc.configured + "\n"})
+		got, err := liteBuildConfigureReason(context.Background(), dir, profile, "1.2.3", "v6.0.3")
+		if err != nil || got != tc.want {
+			t.Fatalf("cached Python %q: got %q, %v, want %q", tc.configured, got, err, tc.want)
+		}
 	}
 }
 

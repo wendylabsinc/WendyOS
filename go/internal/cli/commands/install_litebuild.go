@@ -550,7 +550,7 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (*liteFirmware, 
 	if err != nil {
 		return nil, err
 	}
-	reason, err := liteBuildConfigureReason(dir, model.BuildProfile(result.Inputs), sourceVersion, build.eimVersion)
+	reason, err := liteBuildConfigureReason(ctx, dir, model.BuildProfile(result.Inputs), sourceVersion, build.eimVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -883,19 +883,40 @@ func (o liteBuildOptions) withVersionHint(err error) error {
 // liteBuildConfigureReason tells why the wendy-lite checkout in dir needs
 // tools/configure.py for the build profile and the version (see
 // litebuild.ConfigureReason), or for ESP-IDF eimVersion: the CMake
-// configuration is missing, or was made with another ESP-IDF version. It
+// configuration is missing, or was made with another ESP-IDF version or
+// Python environment. It
 // returns "" when the checkout is configured, and idf.py build is then
 // incremental.
-func liteBuildConfigureReason(dir, profile, version, eimVersion string) (string, error) {
+func liteBuildConfigureReason(ctx context.Context, dir, profile, version, eimVersion string) (string, error) {
 	reason, err := litebuild.ConfigureReason(dir, profile, version)
 	if err != nil || reason != "" {
 		return reason, err
 	}
-	if _, err := os.Stat(filepath.Join(dir, "build", "CMakeCache.txt")); err != nil {
+	cache, err := os.ReadFile(filepath.Join(dir, "build", "CMakeCache.txt"))
+	if errors.Is(err, os.ErrNotExist) {
 		return "the build folder has no CMake configuration", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading ESP-IDF build configuration: %w", err)
 	}
 	if configured := espidftoolchain.BuildIDFVersion(dir); configured != "" && !espidftoolchain.SameIDFVersion(configured, eimVersion) {
 		return fmt.Sprintf("the build folder was configured with ESP-IDF %s, and this build uses ESP-IDF %s", configured, eimVersion), nil
+	}
+	for line := range strings.Lines(string(cache)) {
+		key, cachedPython, found := strings.Cut(strings.TrimRight(line, "\r\n"), "=")
+		name, _, _ := strings.Cut(key, ":")
+		if !found || name != "PYTHON" || cachedPython == "" {
+			continue
+		}
+		activePython, err := espidftoolchain.EIMPythonPath(ctx, eimVersion)
+		if err != nil {
+			return "", err
+		}
+		// idf.py compares the paths as strings, even for the same executable.
+		if cachedPython != activePython {
+			return "the ESP-IDF Python interpreter path changed", nil
+		}
+		break
 	}
 	return "", nil
 }

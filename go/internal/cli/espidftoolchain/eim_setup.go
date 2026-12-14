@@ -235,6 +235,7 @@ func provisionEIMToolchain(ctx context.Context, toolchain EIMToolchain, eimVersi
 		}
 		return &BrokenEIMToolchainError{Toolchain: toolchain, Path: installation.path, cause: err, smokeFailed: true}
 	}
+	fmt.Fprintln(out, "ESP-IDF hello_world smoke build passed.")
 	return nil
 }
 
@@ -279,31 +280,22 @@ func verifyEIMToolchain(ctx context.Context, toolchain EIMToolchain, eimVersion 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	// Run the interpreter selected by IDF, independent of any python aliases.
-	const pythonProbe = `import os, sys; print("WENDY_PYTHON"); print(sys.executable); print(sys.version.split()[0]); print(os.path.realpath(sys._base_executable)); print(os.path.realpath(os.environ["IDF_PATH"]))`
-	pythonCommand := `"$IDF_PYTHON_ENV_PATH/bin/python" -c ` + shellQuote(pythonProbe)
+	python, err := probeEIMEnvironment(ctx, toolchain.Version)
+	if err != nil {
+		return err
+	}
 	idfCommand := `"$IDF_PYTHON_ENV_PATH/bin/python" "$IDF_PATH/tools/idf.py" --version`
 	if runtime.GOOS == "windows" {
-		pythonCommand = `& "$env:IDF_PYTHON_ENV_PATH/Scripts/python.exe" -c '` + pythonProbe + `'`
 		idfCommand = `& "$env:IDF_PYTHON_ENV_PATH/Scripts/python.exe" "$env:IDF_PATH/tools/idf.py" --version`
 	}
-	output, err := execCommandContext(ctx, "eim", "run", pythonCommand, toolchain.Version).CombinedOutput()
-	if err != nil {
-		return eimCommandError("activating ESP-IDF and checking its Python", output, err)
+	if policy := pythonPolicyForEIM(eimVersion); !policy.supports(python.version) {
+		return fmt.Errorf("ESP-IDF uses unsupported Python %s at %s. EIM %s requires %s", python.version, python.path, eimVersion, policy.requirement())
 	}
-	_, probe, ok := strings.Cut(strings.ReplaceAll(string(output), "\r\n", "\n"), "WENDY_PYTHON\n")
-	lines := strings.Split(probe, "\n")
-	if !ok || len(lines) < 4 || !filepath.IsAbs(lines[0]) {
-		return fmt.Errorf("ESP-IDF Python probe returned unexpected output: %s", strings.TrimSpace(string(output)))
+	if !sameFile(python.checkout, installation.path) {
+		return fmt.Errorf("EIM activated ESP-IDF at %s instead of %s", python.checkout, installation.path)
 	}
-	if policy := pythonPolicyForEIM(eimVersion); !policy.supports(lines[1]) {
-		return fmt.Errorf("ESP-IDF uses unsupported Python %s at %s. EIM %s requires %s", lines[1], lines[0], eimVersion, policy.requirement())
-	}
-	if !sameFile(lines[3], installation.path) {
-		return fmt.Errorf("EIM activated ESP-IDF at %s instead of %s", lines[3], installation.path)
-	}
-	if expectedPython != "" && !sameFile(lines[2], expectedPython) {
-		return fmt.Errorf("ESP-IDF uses base Python %s, expected %s", lines[2], expectedPython)
+	if expectedPython != "" && !sameFile(python.base, expectedPython) {
+		return fmt.Errorf("ESP-IDF uses base Python %s, expected %s", python.base, expectedPython)
 	}
 
 	compiler := "riscv32-esp-elf-gcc"
@@ -332,6 +324,37 @@ func verifyEIMToolchain(ctx context.Context, toolchain EIMToolchain, eimVersion 
 		}
 	}
 	return nil
+}
+
+// EIMPythonPath returns the interpreter path that idf.py records in CMakeCache.txt.
+func EIMPythonPath(ctx context.Context, version string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	env, err := probeEIMEnvironment(ctx, version)
+	return env.path, err
+}
+
+type eimEnvironment struct {
+	path, version, base, checkout string
+}
+
+func probeEIMEnvironment(ctx context.Context, version string) (eimEnvironment, error) {
+	// Run the interpreter selected by IDF, independent of any python aliases.
+	const pythonProbe = `import os, sys; print("WENDY_PYTHON"); print(sys.executable); print(sys.version.split()[0]); print(os.path.realpath(sys._base_executable)); print(os.path.realpath(os.environ["IDF_PATH"]))`
+	pythonCommand := `"$IDF_PYTHON_ENV_PATH/bin/python" -c ` + shellQuote(pythonProbe)
+	if runtime.GOOS == "windows" {
+		pythonCommand = `& "$env:IDF_PYTHON_ENV_PATH/Scripts/python.exe" -c '` + pythonProbe + `'`
+	}
+	output, err := execCommandContext(ctx, "eim", "run", pythonCommand, version).CombinedOutput()
+	if err != nil {
+		return eimEnvironment{}, eimCommandError("activating ESP-IDF and checking its Python", output, err)
+	}
+	_, probe, ok := strings.Cut(strings.ReplaceAll(string(output), "\r\n", "\n"), "WENDY_PYTHON\n")
+	lines := strings.Split(probe, "\n")
+	if !ok || len(lines) < 4 || !filepath.IsAbs(lines[0]) {
+		return eimEnvironment{}, fmt.Errorf("ESP-IDF Python probe returned unexpected output: %s", strings.TrimSpace(string(output)))
+	}
+	return eimEnvironment{path: lines[0], version: lines[1], base: lines[2], checkout: lines[3]}, nil
 }
 
 func sameFile(a, b string) bool {
