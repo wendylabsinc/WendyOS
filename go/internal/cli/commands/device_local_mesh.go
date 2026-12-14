@@ -52,7 +52,11 @@ func newLegacyDeviceLocalMeshCmd() *cobra.Command {
 // Register this constructor under the device command's manage group.
 func newDeviceLocalMeshCmd() *cobra.Command {
 	root := &cobra.Command{Use: "wendy-net", Aliases: []string{"local-mesh", "nan-mesh"}, Short: "Manage Wendy Net connections and Internet sharing",
-		Long: "Use connect and disconnect to join or leave Wendy Net from this computer. Use configure and status with --device to manage a device discovered by wendy discover. Omitted device settings are preserved; reading status does not enable mesh participation."}
+		Long: "In an interactive terminal, configure, status, topology and forward open a device picker. " +
+			"To skip the picker or use --json, specify a device with --device or WENDY_DEVICE.\n\n" +
+			"Use connect and disconnect to join or leave Wendy Net from this computer. " +
+			"Use services to browse routed services and topology --local-cli to inspect this computer's router.\n\n" +
+			"Omitted device settings are preserved. Reading status does not enable mesh participation."}
 	configure := &cobra.Command{
 		Use:   "configure",
 		Short: "Update selected Wendy Net settings",

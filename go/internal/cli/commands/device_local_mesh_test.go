@@ -1,8 +1,65 @@
 package commands
 
 import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
 	"testing"
 )
+
+func TestNetDevicePicker(t *testing.T) {
+	restoreDeviceGlobals(t)
+	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
+	t.Setenv("WENDY_ANALYTICS", "false")
+	t.Setenv("WENDY_NO_UPDATE_CHECK", "1")
+	t.Setenv("WENDY_AGENT_SOCKET", "")
+	t.Setenv(deviceEnvVar, "")
+	oldPicker, oldTTY := pickTargetDeviceFn, isInteractiveTerminalFn
+	t.Cleanup(func() { pickTargetDeviceFn, isInteractiveTerminalFn = oldPicker, oldTTY })
+
+	// connect, disconnect and services use this computer's router.
+	for _, tc := range []struct {
+		args    []string
+		jsonErr error
+	}{
+		{[]string{"status"}, errNoDevice},
+		{[]string{"topology"}, errNoDevice},
+		{[]string{"configure"}, errNoLocalMeshSettings},
+		{[]string{"configure", "--ble=false"}, errNoDevice},
+		{[]string{"forward", "8080:80"}, errNoDevice},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			picks := 0
+			pickTargetDeviceFn = func(context.Context, map[string]bool, bool, bool, bool) (*SelectedDevice, error) {
+				picks++
+				return nil, ErrUserCancelled
+			}
+			check := func(wantErr error, wantPicks int, flags ...string) {
+				t.Helper()
+				picks = 0
+				root := NewRootCmd()
+				root.SetArgs(slices.Concat([]string{"net"}, tc.args, flags))
+				err := root.ExecuteContext(t.Context())
+				if !errors.Is(err, wantErr) || picks != wantPicks {
+					t.Fatalf("picker calls=%d, error=%v, want %d and %v", picks, err, wantPicks, wantErr)
+				}
+			}
+			isInteractiveTerminalFn = func() bool { return true }
+			check(ErrUserCancelled, 1)
+			check(tc.jsonErr, 0, "--json")
+
+			isInteractiveTerminalFn = func() bool { return false }
+			check(tc.jsonErr, 0)
+
+			// Invalid selectors fail before discovery and must never reopen the picker.
+			isInteractiveTerminalFn = func() bool { return true }
+			check(errInvalidDeviceName, 0, "--device", "123")
+			t.Setenv(deviceEnvVar, "123")
+			check(errInvalidDeviceName, 0)
+		})
+	}
+}
 
 func TestLocalMeshFlagsPreservePresenceAndIndependentCarriers(t *testing.T) {
 	root := newNetCmd()
