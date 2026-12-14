@@ -76,10 +76,11 @@ const maxTLSRecordSize = 8192
 // direct connection (TCP-TLS or serial). The header channel byte stays 0:
 // direct links always use the default channel.
 type directLink struct {
-	conn     io.ReadWriteCloser
-	isSerial bool
-	mesh     atomic.Pointer[usbMailbox]
-	writeMu  sync.Mutex // serializes frames across command goroutines
+	conn       io.ReadWriteCloser
+	isSerial   bool
+	mesh       atomic.Pointer[usbMailbox]
+	appForward atomic.Pointer[appForwardMux]
+	writeMu    sync.Mutex // serializes frames across command goroutines
 
 	// keepAliveClaimed is claimed by whichever of startKeepAlive and close
 	// runs first; close waits on keepAliveDone only if startKeepAlive won.
@@ -572,6 +573,11 @@ func (l *directLink) readRawMessage(timeout time.Duration) ([]byte, error) {
 			return nil, fmt.Errorf("invalid frame: zero-length body")
 		}
 		mesh := l.mesh.Load()
+		app := l.appForward.Load()
+		appFrame := app != nil && header[2] == appForwardCategory && header[3] == 0
+		if appFrame && (bodyLen < 3 || bodyLen > appForwardChunk+3) {
+			return nil, errors.New("invalid Lite app forwarding reply size")
+		}
 		meshFrame := mesh != nil && header[2] == usbCategory && header[3] == 0
 		if meshFrame && (bodyLen == 0 || bodyLen > usbChunk+2) {
 			return nil, errors.New("invalid USB mesh reply size")
@@ -579,6 +585,14 @@ func (l *directLink) readRawMessage(timeout time.Duration) ([]byte, error) {
 		body := make([]byte, bodyLen)
 		if err := read(body); err != nil {
 			return nil, fmt.Errorf("reading body: %w", err)
+		}
+		if appFrame {
+			select {
+			case app.reply <- body:
+			default:
+				return nil, errors.New("unexpected extra Lite app forwarding reply")
+			}
+			continue
 		}
 		if meshFrame {
 			select {

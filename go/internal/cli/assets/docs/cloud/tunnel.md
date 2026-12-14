@@ -9,9 +9,16 @@ the Cloud broker. Start with the
 
 ## Prerequisites
 
+Wendy Lite supports native app web servers over TCP with compatible firmware.
+The app must register its web port using `wendy_app_forward_register`. For
+example, run `wendy cloud tunnel 8080:8080 --device my-lite-board`, then open
+`http://127.0.0.1:8080`. Up to four connections share the Lite Cloud session.
+The command does not update the board. See the
+[native app setup](https://github.com/wendylabsinc/wendy-lite/blob/main/docs/app-forwarding.md).
+
 - Authenticated with the intended Cloud context. Use `wendy cloud login` for v2,
   or `wendy cloud login --legacy` for v1, then check `wendy cloud status`.
-- At least one compute device enrolled and **online** in your organization.
+- At least one device enrolled and **online** in your organization.
 
 ## Usage
 
