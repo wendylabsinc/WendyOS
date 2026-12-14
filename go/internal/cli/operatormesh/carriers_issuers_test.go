@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -36,10 +37,12 @@ func TestAutomaticRouterWithCachedForeignIssuers(t *testing.T) {
 		warm             bool
 		mldsa            bool
 		classicalOffline bool
+		legacyRouter     bool
 	}{
 		{name: "tcp/full", transport: carriers.TCP},
 		{name: "tcp/warm-issuer", transport: carriers.TCP, warm: true},
 		{name: "ble/full", transport: carriers.BLE},
+		{name: "ble/legacy-router", transport: carriers.BLE, legacyRouter: true},
 		{name: "ble/warm-issuer", transport: carriers.BLE, warm: true},
 		{name: "tcp/warm-issuer-mldsa", transport: carriers.TCP, warm: true, mldsa: true},
 		{name: "ble/warm-issuer-mldsa", transport: carriers.BLE, warm: true, mldsa: true},
@@ -159,6 +162,9 @@ func TestAutomaticRouterWithCachedForeignIssuers(t *testing.T) {
 					_, err := serverCredentials.VerifyTLS(raw, time.Now())
 					return err
 				}}
+				if tc.classicalOffline || tc.legacyRouter {
+					cfg.CurvePreferences = []tls.CurveID{tls.X25519}
+				}
 				if tc.classicalOffline {
 					presentation := serverCredentials.Certificate
 					presentation.Certificate = presentation.Certificate[:1]
@@ -170,6 +176,16 @@ func TestAutomaticRouterWithCachedForeignIssuers(t *testing.T) {
 				if err = secure.HandshakeContext(ctx); err != nil {
 					serverResult <- err
 					return
+				}
+				if transport == carriers.BLE {
+					want := tls.X25519MLKEM768
+					if tc.classicalOffline || tc.legacyRouter {
+						want = tls.X25519
+					}
+					if got := secure.ConnectionState().CurveID; got != want {
+						serverResult <- fmt.Errorf("operator key exchange = %v, want %v", got, want)
+						return
+					}
 				}
 				presented <- len(secure.ConnectionState().PeerCertificates)
 				serverResult <- serverNode.AttachOperatorRouterStream(ctx, secure, 128)

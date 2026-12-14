@@ -232,6 +232,9 @@ func TestLocalMeshQUICHandshakeAndControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.CloseWithError(0, "done")
+	if group := conn.ConnectionState().TLS.CurveID; group != tls.X25519MLKEM768 {
+		t.Fatalf("mesh QUIC key exchange = %v, want X25519MLKEM768", group)
+	}
 	stream, err := OpenControl(ctx, conn, a.Device, b.Device)
 	if err != nil {
 		t.Fatal(err)
