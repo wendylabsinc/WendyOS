@@ -3,99 +3,26 @@
 package bluetooth
 
 import (
-	"context"
-	"encoding/binary"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"go.uber.org/zap"
+	"github.com/wendylabsinc/wendy/go/internal/agent/board"
 )
 
-func TestPiRecoveryRequiresSustainedSilence(t *testing.T) {
-	for _, mode := range []string{"stalled", "replies", "new event", "no commands", "counter reset", "adapter changed", "gap", "other failure", "busy", "late reply", "late link", "cancelled", "too fast"} {
-		t.Run(mode, func(t *testing.T) {
-			var r PiRecovery
-			var calls int
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			now := time.Unix(100, 0)
-			s := hciSample{address: "01:02:03:04:05:06", commands: 495821, events: 1311344, received: 92190693}
-			for i := range 10 {
-				s.commands++
-				now = now.Add(7 * time.Second)
-				if mode == "too fast" {
-					now = now.Add(-2 * time.Second)
-				}
-				if i == 5 {
-					switch mode {
-					case "replies":
-						s.received++
-					case "new event":
-						s.events++
-					case "no commands":
-						s.commands--
-					case "counter reset":
-						s.commands = 1
-					case "adapter changed":
-						s.address = "11:22:33:44:55:66"
-					case "gap":
-						now = now.Add(time.Minute)
-					case "other failure":
-						r.Observe(ctx, false, zap.NewNop())
-					}
-				}
-				reads := 0
-				r.observe(ctx, zap.NewNop(), now, func() (hciSample, error) {
-					reads++
-					if mode == "busy" && i == 5 || mode == "late link" && reads == 2 {
-						return hciSample{}, errors.New("link present")
-					}
-					if mode == "late reply" && reads == 2 {
-						s.received++
-					}
-					if mode == "cancelled" && i == 9 {
-						cancel()
-					}
-					return s, nil
-				}, func(got hciSample) error {
-					if i != 9 || got != s {
-						t.Fatalf("unexpected recovery at %d: %v", i, got)
-					}
-					calls++
-					return nil
-				})
-			}
-			want := 0
-			if mode == "stalled" {
-				want = 1
-			}
-			if calls != want {
-				t.Fatalf("got %d recovery calls, want %d", calls, want)
-			}
-		})
-	}
-}
-
-func TestPiRecoveryCountsPendingLinks(t *testing.T) {
-	info := make([]byte, hciDevInfoSize)
-	copy(info[10:16], []byte{6, 5, 4, 3, 2, 1})
-	binary.LittleEndian.PutUint32(info[60:], 495821)
-	binary.LittleEndian.PutUint32(info[64:], 1311344)
-	binary.LittleEndian.PutUint32(info[84:], 92190693)
-	list := make([]byte, hciConnListHdrSize+hciConnInfoSize)
-	got, err := controllerSample(info, list)
-	want := hciSample{address: "01:02:03:04:05:06", commands: 495821, events: 1311344, received: 92190693}
-	if err != nil || got != want {
-		t.Fatalf("sample %+v, %v", got, err)
-	}
-	binary.LittleEndian.PutUint16(list[2:], 1)
-	if _, err := controllerSample(info, list); err == nil {
-		t.Fatal("ignored pending connection")
+func TestPiRecoverySupported(t *testing.T) {
+	for _, model := range []string{"raspberrypi,4-model-b", "raspberrypi,5-model-b", "raspberrypi,400", "raspberrypi,5-compute-module"} {
+		b := board.Info{Kind: board.RaspberryPi, Compatible: []string{model}}
+		want := model == "raspberrypi,4-model-b" || model == "raspberrypi,5-model-b"
+		if piRecoverySupported(0, b) != want || piRecoverySupported(1, b) {
+			t.Fatalf("unexpected support for %s", model)
+		}
+		b.Kind = board.Generic
+		if piRecoverySupported(0, b) {
+			t.Fatal("allowed non-Pi")
+		}
 	}
 }
 
@@ -103,7 +30,7 @@ func TestPiRecoveryCountsPendingLinks(t *testing.T) {
 // for hciconfig records the first mutation. The printf stub simulates the
 // driver's sysfs link disappearing and returning across the two writes.
 func TestPiRebindGuards(t *testing.T) {
-	for _, mode := range []string{"idle", "interrupted", "wrong driver", "wrong board", "blocked", "powered off", "discovering", "advertising", "connected", "query failed", "received", "already attempted", "wrong address"} {
+	for _, mode := range []string{"idle", "pi5", "wrong uart", "no shutdown", "interrupted", "wrong driver", "wrong board", "blocked", "powered off", "discovering", "advertising", "connected", "query failed", "received", "already attempted", "wrong address"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			device := root + "/sys/bus/serial/devices/serial0-0"
@@ -119,6 +46,8 @@ func TestPiRebindGuards(t *testing.T) {
 			}
 			write(root+"/etc/wendyos/device-type", "BOARD=raspberry-pi-4\n")
 			write(device+"/of_node/compatible", "brcm,bcm43438-bt\x00")
+			write(device+"/compatible", "arm,pl011-axi\x00arm,pl011\x00")
+			write(device+"/of_node/shutdown-gpios", "gpio")
 			write(driver+"/bind", "")
 			write(driver+"/unbind", "")
 			write(hci+"/rfkill1/soft", "0")
@@ -129,6 +58,13 @@ func TestPiRebindGuards(t *testing.T) {
 			case "wrong driver":
 				link = root
 			case "wrong board":
+				write(root+"/etc/wendyos/device-type", "BOARD=raspberry-pi-3\n")
+			case "wrong uart":
+				write(device+"/compatible", "brcm,bcm7271-uart\x00")
+			case "no shutdown":
+				write(device+"/of_node/shutdown-gpios", "")
+			case "pi5":
+				write(device+"/compatible", "brcm,bcm7271-uart\x00")
 				write(root+"/etc/wendyos/device-type", "BOARD=raspberry-pi-5\n")
 			case "blocked":
 				write(hci+"/rfkill1/hard", "1")
@@ -158,7 +94,10 @@ hcitool() {
     if [ "$MODE" = 'query failed' ]; then return 1; fi
 }
 hciconfig() {
-    if [ "$#" = 1 ]; then echo 'RX bytes:123 acl:0'; return; fi
+    if [ "$#" = 1 ]; then
+        if [ "$MODE" = pi5 ]; then echo 'RX bytes:-393638260 acl:0'; else echo 'RX bytes:123 acl:0'; fi
+        return
+    fi
     touch "$ROOT/down"
 }
 printf() {
@@ -180,7 +119,11 @@ printf() {
 			if mode == "received" {
 				rx = "12"
 			}
-			cmd := exec.Command("/bin/sh", "-c", stub+script, "test", address, rx)
+			signed := rx
+			if mode == "pi5" {
+				rx, signed = "3901329036", "-393638260"
+			}
+			cmd := exec.Command("/bin/sh", "-c", stub+script, "test", address, rx, signed)
 			cmd.Env = []string{"PATH=/usr/bin:/bin", "ROOT=" + root, "MODE=" + mode}
 			out, err := cmd.CombinedOutput()
 			_, down := os.Stat(root + "/down")
@@ -191,7 +134,7 @@ printf() {
 				}
 				return
 			}
-			if mode != "idle" {
+			if mode != "idle" && mode != "pi5" {
 				if err == nil || !os.IsNotExist(down) {
 					t.Fatalf("unsafe recovery: %v %s", err, out)
 				}

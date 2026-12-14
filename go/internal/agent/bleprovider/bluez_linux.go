@@ -206,14 +206,29 @@ type registrationError struct {
 func (e *registrationError) Error() string { return e.Err.Error() }
 func (e *registrationError) Unwrap() error { return e.Err }
 
-// PrimaryAdvertisementFailed matches only the generic BlueZ registration
-// error on hci0. This is a reason to inspect the radio, never to reset it alone.
-func PrimaryAdvertisementFailed(err error) bool {
+// FailedAdvertisementIndex identifies the selected adapter only when
+// BlueZ rejected registration. Power, parse and discovery errors are distinct.
+func FailedAdvertisementIndex(err error) int {
 	var registration *registrationError
+	if !errors.As(err, &registration) {
+		return -1
+	}
 	var failure dbus.Error
-	return errors.As(err, &registration) && registration.Adapter == "/org/bluez/hci0" &&
-		errors.As(registration.Err, &failure) && failure.Name == "org.bluez.Error.Failed" &&
-		failure.Error() == "Failed to register advertisement"
+	if !errors.As(registration.Err, &failure) {
+		var ptr *dbus.Error
+		if !errors.As(registration.Err, &ptr) || ptr == nil {
+			return -1
+		}
+		failure = *ptr
+	}
+	if failure.Name != "org.bluez.Error.Failed" || failure.Error() != "Failed to register advertisement" {
+		return -1
+	}
+	index, err := adapterHCIIndex(registration.Adapter)
+	if err != nil || index == 0xffff {
+		return -1
+	}
+	return index
 }
 
 func setupBlueZ(ctx context.Context, bus *dbus.Conn, adapter dbus.ObjectPath, uuid string, payload []byte) error {

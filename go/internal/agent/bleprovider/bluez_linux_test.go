@@ -188,21 +188,25 @@ func TestVersionedBinaryAdvertisementHasNoNameOrUUIDList(t *testing.T) {
 	}
 }
 
-func TestPrimaryAdvertisementFailed(t *testing.T) {
+func TestFailedAdvertisementIndex(t *testing.T) {
 	const adapter = "/org/bluez/hci0"
 	failure := dbus.Error{Name: "org.bluez.Error.Failed", Body: []any{"Failed to register advertisement"}}
 	wrapped := &registrationError{Adapter: adapter, Err: failure}
-	if !PrimaryAdvertisementFailed(wrapped) || wrapped.Error() != failure.Error() {
+	if FailedAdvertisementIndex(wrapped) != 0 || wrapped.Error() != failure.Error() {
 		t.Fatal("lost primary advertisement failure")
+	}
+	if got := FailedAdvertisementIndex(&registrationError{Adapter: "/org/bluez/hci12", Err: &failure}); got != 12 {
+		t.Fatalf("wrong adapter %d", got)
 	}
 	for _, err := range []error{
 		nil, failure, context.Canceled,
-		&registrationError{Adapter: "/org/bluez/hci1", Err: failure},
+		&registrationError{Adapter: "/org/bluez/hci65535", Err: failure},
+		&registrationError{Adapter: "/org/bluez/hci1/dev_1", Err: failure},
 		&registrationError{Adapter: adapter, Err: errors.New(failure.Error())},
 		&registrationError{Adapter: adapter, Err: dbus.Error{Name: failure.Name, Body: []any{"Failed to parse advertisement"}}},
 		&registrationError{Adapter: adapter, Err: dbus.Error{Name: "org.bluez.Error.NotPermitted", Body: failure.Body}},
 	} {
-		if PrimaryAdvertisementFailed(err) {
+		if FailedAdvertisementIndex(err) != -1 {
 			t.Fatalf("unrelated failure counted toward recovery: %v", err)
 		}
 	}

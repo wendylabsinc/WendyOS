@@ -1,0 +1,186 @@
+//go:build linux
+
+package bluetooth
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/agent/btradio"
+	"go.uber.org/zap"
+	"golang.org/x/sys/unix"
+)
+
+type hciSample struct {
+	index                      int
+	address                    string
+	commands, events, received uint32
+	busy                       bool
+}
+
+const stallSamples = 10
+
+// ControllerHealth passively watches one Linux adapter. Idle radios need
+// not receive anything. Require sustained command traffic without replies.
+type ControllerHealth struct {
+	first, last time.Time
+	prev        hciSample
+	samples     int
+	stalled     bool
+}
+
+func (h *ControllerHealth) update(now time.Time, s hciSample) bool {
+	// Confirmed stalls use a longer retry interval. A late sample before
+	// confirmation must never join two unrelated failures.
+	gap := 15 * time.Second
+	if h.stalled {
+		gap = 90 * time.Second
+	}
+	if h.samples == 0 || now.Sub(h.last) > gap || s.index != h.prev.index ||
+		s.address != h.prev.address || s.commands < h.prev.commands ||
+		s.received != h.prev.received || s.events != h.prev.events ||
+		(!h.stalled && s.commands == h.prev.commands) {
+		*h = ControllerHealth{first: now}
+	}
+	h.last, h.prev = now, s
+	h.samples++
+	h.stalled = h.samples >= stallSamples && now.Sub(h.first) >= time.Minute
+	return h.stalled
+}
+
+func stallError(index int) error {
+	return fmt.Errorf("Bluetooth controller hci%d unresponsive (commands sent without replies)", index)
+}
+
+// Check is for a running provider. A stale controller degrades status only.
+// It must never tear down the provider or authorize hardware recovery.
+func (h *ControllerHealth) Check(index int) error {
+	s, err := readController(index)
+	if err != nil {
+		// Losing the ability to sample is not evidence of recovery.
+		if h.stalled && index == h.prev.index {
+			return stallError(index)
+		}
+		*h = ControllerHealth{}
+		return nil
+	}
+	if h.update(time.Now(), s) {
+		return stallError(index)
+	}
+	return nil
+}
+
+// RegistrationMonitor spans serial setup attempts. It does not carry
+// observations from a running provider into a decision to rebind.
+type RegistrationMonitor struct {
+	health      ControllerHealth
+	idleSamples int
+}
+
+// Observe runs after teardown. The caller supplies -1 for any other outcome.
+func (r *RegistrationMonitor) Observe(ctx context.Context, index int, cause error, logger *zap.Logger) error {
+	if index < 0 || ctx.Err() != nil || cause == nil {
+		*r = RegistrationMonitor{}
+		return cause
+	}
+	return r.observe(ctx, time.Now(), index, cause, logger, readController, controllerRecovery)
+}
+
+type stalledRegistration struct {
+	error
+	delay time.Duration
+}
+
+func (e *stalledRegistration) CarrierRetryDelay() time.Duration { return e.delay }
+func (e *stalledRegistration) Unwrap() error                    { return e.error }
+
+func (r *RegistrationMonitor) observe(ctx context.Context, now time.Time, index int, cause error, logger *zap.Logger,
+	sample func(int) (hciSample, error), recovery func(int) func(hciSample) error) error {
+	s, err := sample(index)
+	if err != nil {
+		*r = RegistrationMonitor{}
+		return cause
+	}
+	advanced := s.commands > r.health.prev.commands
+	stalled := r.health.update(now, s)
+	// A busy controller can still be unresponsive. Require a separate
+	// uninterrupted run of idle observations before allowing a reset.
+	if r.health.samples == 1 || !advanced || s.busy {
+		r.idleSamples = 0
+	}
+	if !s.busy {
+		r.idleSamples++
+	}
+	if !stalled {
+		return cause
+	}
+	failure := &stalledRegistration{fmt.Errorf("%v: %w", stallError(index), cause), time.Minute}
+	if r.idleSamples < stallSamples {
+		return failure
+	}
+	rebind := recovery(index)
+	if rebind == nil {
+		return failure
+	}
+	// Serialize with both the management and mesh advertisers. Recheck
+	// after waiting, including connections that have not received handles.
+	err = btradio.WithAdvertisement(ctx, func() error {
+		r.idleSamples = 0
+		current, err := sample(index)
+		if err != nil || current != s || ctx.Err() != nil {
+			return nil
+		}
+		logger.Warn("Attempting Bluetooth controller recovery", zap.Int("index", index), zap.Uint32("commands", s.commands), zap.Uint32("events", s.events))
+		if err := rebind(s); err != nil {
+			return err
+		}
+		// Retry promptly. Only the next successful setup can mark us ready.
+		failure.delay = 0
+		logger.Info("Reattached Bluetooth controller, awaiting BLE setup", zap.Int("index", index))
+		return nil
+	})
+	if err != nil && ctx.Err() == nil {
+		logger.Warn("Bluetooth controller recovery did not complete", zap.Error(err))
+	}
+	return failure
+}
+
+// HCIGETDEVINFO and HCIGETCONNLIST read kernel state. Neither issues HCI
+// commands. Do not filter pending links as the HID link watcher does.
+func readController(index int) (hciSample, error) {
+	if index < 0 || index >= 0xffff {
+		return hciSample{}, unix.EINVAL
+	}
+	fd, err := unix.Socket(unix.AF_BLUETOOTH, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.BTPROTO_HCI)
+	if err != nil {
+		return hciSample{}, err
+	}
+	defer unix.Close(fd)
+	info := make([]byte, hciDevInfoSize)
+	binary.NativeEndian.PutUint16(info, uint16(index))
+	if err := hciIoctl(fd, hciGetDevInfo, info); err != nil {
+		return hciSample{}, err
+	}
+	list := make([]byte, hciConnListHdrSize+hciConnInfoSize)
+	binary.NativeEndian.PutUint16(list, uint16(index))
+	binary.NativeEndian.PutUint16(list[2:], 1)
+	if err := hciIoctl(fd, hciGetConnList, list); err != nil {
+		return hciSample{}, err
+	}
+	return controllerSample(info, list), nil
+}
+
+func controllerSample(info, list []byte) hciSample {
+	// struct hci_dev_info.stat starts at byte 52. cmd_tx, evt_rx and
+	// byte_rx have offsets 8, 12 and 32 within struct hci_dev_stats.
+	return hciSample{
+		index:    int(binary.NativeEndian.Uint16(info)),
+		address:  bdaddrString(info[10:16]),
+		commands: binary.NativeEndian.Uint32(info[60:]),
+		events:   binary.NativeEndian.Uint32(info[64:]),
+		received: binary.NativeEndian.Uint32(info[84:]),
+		busy:     binary.NativeEndian.Uint16(list[2:]) != 0,
+	}
+}
