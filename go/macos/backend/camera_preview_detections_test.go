@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -118,5 +119,56 @@ func TestPreviewDetectionsOnAClosedHandle(t *testing.T) {
 	_, err := New().PreviewDetections(7)
 	if err == nil || err.Error() != "camera preview is closed" {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestPreviewDetectionsAsksTheRouteAndStopsWhenCancelled(t *testing.T) {
+	const valid = `{"api_version":1,"cameras":[]}`
+	var mu sync.Mutex
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		_, _ = w.Write([]byte(valid))
+	}))
+	defer server.Close()
+	b := New()
+	id := b.PreviewCreate()
+	if id == 0 {
+		t.Fatal("PreviewCreate returned 0")
+	}
+	defer b.PreviewClose(id)
+	p := b.preview(id)
+	p.detections.mu.Lock()
+	p.detections.value = server.URL + "/"
+	p.detections.mu.Unlock()
+
+	data, err := b.PreviewDetections(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != valid {
+		t.Fatalf("data=%s", data)
+	}
+	mu.Lock()
+	seen := append([]string(nil), paths...)
+	mu.Unlock()
+	if len(seen) != 1 || seen[0] != "/api/detections" {
+		t.Fatalf("paths=%v", seen)
+	}
+
+	b.PreviewCancel(id)
+	start := time.Now()
+	if _, err := b.PreviewDetections(id); err == nil {
+		t.Fatal("a read after PreviewCancel succeeded")
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("a read after PreviewCancel took %v", elapsed)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(paths) != 1 {
+		t.Fatalf("a read after PreviewCancel reached the server: %v", paths)
 	}
 }
