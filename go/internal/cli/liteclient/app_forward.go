@@ -7,9 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"sync"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshappstream"
 )
 
 const (
@@ -170,7 +171,8 @@ func (f *AppForwarder) Dial(ctx context.Context, port uint16) (net.Conn, error) 
 			return nil, net.ErrClosed
 		}
 	}
-	c := &appForwardConn{mux: m, id: byte(id), port: port, closed: make(chan struct{}), changed: make(chan struct{})}
+	owner, cancel := context.WithCancel(context.Background())
+	c := &appForwardTransport{mux: m, id: byte(id), ctx: owner, cancel: cancel}
 	r, err := m.exchange(ctx, []byte{appOpen, byte(id), byte(port >> 8), byte(port)})
 	for err == nil && r[2] == appAgain {
 		if err = appPause(ctx); err != nil {
@@ -182,10 +184,10 @@ func (f *AppForwarder) Dial(ctx context.Context, port uint16) (net.Conn, error) 
 		err = appStatus(r)
 	}
 	if err != nil {
-		_ = c.Close()
+		c.close()
 		return nil, err
 	}
-	return c, nil
+	return meshappstream.New(owner, c.close, c, appForwardChunk), nil
 }
 
 func appPause(ctx context.Context) error {
@@ -199,211 +201,83 @@ func appPause(ctx context.Context) error {
 	}
 }
 
-type appForwardConn struct {
-	mux                         *appForwardMux
-	id                          byte
-	port                        uint16
-	readMu, writeMu             sync.Mutex
-	mu                          sync.Mutex
-	readDeadline, writeDeadline time.Time
-	changed                     chan struct{}
-	closed                      chan struct{}
-	once                        sync.Once
-	writeClosed                 bool
-	pending                     []byte // at most one received chunk, owned by readMu
+// The shared stream adapter handles buffering, deadlines, and half-close.
+// This type only translates that transport contract into Lite wire exchanges.
+type appForwardTransport struct {
+	mux    *appForwardMux
+	id     byte
+	ctx    context.Context
+	cancel context.CancelFunc
+	once   sync.Once
 }
 
-// Deadline changes wake the waiter without interrupting an ordered exchange.
-// A timed-out flow is closed; other browser flows retain their shared link.
-func (c *appForwardConn) operation(read bool, op byte, payload []byte) ([]byte, error) {
+func (s *appForwardTransport) request(op byte, payload []byte) ([]byte, error) {
+	request := append([]byte{op, s.id}, payload...)
 	for {
-		select {
-		case <-c.closed:
-			return nil, net.ErrClosed
-		default:
-		}
-		c.mu.Lock()
-		initialDeadline := c.writeDeadline
-		if read {
-			initialDeadline = c.readDeadline
-		}
-		c.mu.Unlock()
-		if !initialDeadline.IsZero() && !time.Now().Before(initialDeadline) {
-			go c.Close()
-			return nil, os.ErrDeadlineExceeded
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		type result struct {
-			body []byte
-			err  error
-		}
-		finished := make(chan result, 1)
-		request := append([]byte{op, c.id}, payload...)
-		go func() {
-			r, err := c.mux.exchange(ctx, request)
-			if err == nil && r[2] == appAgain {
-				err = appPause(ctx)
-			}
-			finished <- result{r, err}
-		}()
-		var r result
-	wait:
-		for {
-			c.mu.Lock()
-			deadline := c.writeDeadline
-			if read {
-				deadline = c.readDeadline
-			}
-			changed := c.changed
-			c.mu.Unlock()
-			var expired <-chan time.Time
-			var timer *time.Timer
-			if !deadline.IsZero() {
-				timer = time.NewTimer(time.Until(deadline))
-				expired = timer.C
-			}
-			select {
-			case <-c.closed:
-				if timer != nil {
-					timer.Stop()
-				}
-				cancel()
-				return nil, net.ErrClosed
-			case <-expired:
-				cancel()
-				go c.Close()
-				return nil, os.ErrDeadlineExceeded
-			case <-changed:
-				if timer != nil {
-					timer.Stop()
-				}
-				continue
-			case r = <-finished:
-				if timer != nil {
-					timer.Stop()
-				}
-				break wait
-			}
-		}
-		cancel()
-		if r.err != nil {
-			return nil, r.err
-		}
-		if r.body[2] == appAgain {
-			continue
-		}
-		if err := appStatus(r.body); err != nil {
+		r, err := s.mux.exchange(s.ctx, request)
+		if err != nil {
 			return nil, err
 		}
-		return r.body, nil
+		if r[2] != appAgain {
+			return r, appStatus(r)
+		}
+		if err := appPause(s.ctx); err != nil {
+			return nil, err
+		}
 	}
 }
-
-func (c *appForwardConn) Read(p []byte) (int, error) {
-	c.readMu.Lock()
-	defer c.readMu.Unlock()
-	select {
-	case <-c.closed:
-		return 0, net.ErrClosed
-	default:
+func (s *appForwardTransport) Recv() ([]byte, bool, error) {
+	r, err := s.request(appRead, nil)
+	if err != nil {
+		return nil, false, err
 	}
-	if len(p) == 0 {
-		return 0, nil
+	if len(r) <= 3 {
+		return nil, false, errors.New("empty Lite app read reply")
 	}
-	if len(c.pending) == 0 {
-		r, err := c.operation(true, appRead, nil)
-		if err != nil {
-			return 0, err
-		}
-		if len(r) <= 3 {
-			return 0, errors.New("empty Lite app read reply")
-		}
-		c.pending = r[3:]
-	}
-	n := copy(p, c.pending)
-	c.pending = c.pending[n:]
-	return n, nil
+	return r[3:], false, nil
 }
-func (c *appForwardConn) Write(p []byte) (int, error) {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	select {
-	case <-c.closed:
-		return 0, net.ErrClosed
-	default:
-	}
-	if c.writeClosed {
-		return 0, net.ErrClosed
-	}
-	written := 0
-	for len(p) > 0 {
-		size := min(len(p), appForwardChunk)
-		r, err := c.operation(false, appWrite, p[:size])
+func (s *appForwardTransport) Send(payload []byte, halfClose bool) error {
+	for len(payload) > 0 {
+		size := min(len(payload), appForwardChunk)
+		r, err := s.request(appWrite, payload[:size])
 		if err != nil {
-			return written, err
+			return err
 		}
 		if len(r) != 5 {
-			return written, errors.New("invalid Lite app write acknowledgement")
+			return errors.New("invalid Lite app write acknowledgement")
 		}
 		n := int(binary.BigEndian.Uint16(r[3:]))
 		if n < 1 || n > size {
-			return written, errors.New("invalid Lite app write count")
+			return errors.New("invalid Lite app write count")
 		}
-		written += n
-		p = p[n:]
+		payload = payload[n:]
 	}
-	return written, nil
-}
-func (c *appForwardConn) CloseWrite() error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if c.writeClosed {
-		return nil
+	if halfClose {
+		_, err := s.request(appShutdown, nil)
+		return err
 	}
-	c.writeClosed = true
-	_, err := c.operation(false, appShutdown, nil)
-	return err
+	return nil
 }
-func (c *appForwardConn) Close() error {
-	c.once.Do(func() {
-		close(c.closed)
-		c.readMu.Lock()
-		defer c.readMu.Unlock()
-		c.writeMu.Lock()
-		defer c.writeMu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer cancel()
-		if _, err := c.mux.exchange(ctx, []byte{appClose, c.id}); err != nil {
-			_ = c.mux.link.close()
-		}
-		c.mux.mu.Lock()
-		c.mux.used[c.id] = false
-		close(c.mux.released)
-		c.mux.released = make(chan struct{})
-		c.mux.mu.Unlock()
+
+// SHUTDOWN above already carries the half-close. There is no separate per-flow
+// WendyCom transport to close: it is shared with the other browser flows.
+func (s *appForwardTransport) CloseSend() error { return nil }
+func (s *appForwardTransport) close() {
+	s.once.Do(func() {
+		s.cancel()
+		// Cleanup must not block the common adapter's cancellation path. Ordered
+		// exchanges drain before CLOSE; only then may the flow ID be reused.
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			if _, err := s.mux.exchange(ctx, []byte{appClose, s.id}); err != nil {
+				_ = s.mux.link.close()
+			}
+			s.mux.mu.Lock()
+			s.mux.used[s.id] = false
+			close(s.mux.released)
+			s.mux.released = make(chan struct{})
+			s.mux.mu.Unlock()
+		}()
 	})
-	return nil
 }
-
-type appForwardAddr string
-
-func (a appForwardAddr) Network() string       { return "wendycom" }
-func (a appForwardAddr) String() string        { return string(a) }
-func (c *appForwardConn) LocalAddr() net.Addr  { return appForwardAddr("operator") }
-func (c *appForwardConn) RemoteAddr() net.Addr { return appForwardAddr(fmt.Sprintf("app:%d", c.port)) }
-func (c *appForwardConn) setDeadline(t time.Time, read, write bool) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if read {
-		c.readDeadline = t
-	}
-	if write {
-		c.writeDeadline = t
-	}
-	close(c.changed)
-	c.changed = make(chan struct{})
-	return nil
-}
-func (c *appForwardConn) SetDeadline(t time.Time) error      { return c.setDeadline(t, true, true) }
-func (c *appForwardConn) SetReadDeadline(t time.Time) error  { return c.setDeadline(t, true, false) }
-func (c *appForwardConn) SetWriteDeadline(t time.Time) error { return c.setDeadline(t, false, true) }

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -119,6 +120,7 @@ func TestAppForwardInterleavesManagementAndCamera(t *testing.T) {
 
 func TestAppForwardPartialWritesAndMalformedReply(t *testing.T) {
 	var got []byte
+	var malformed atomic.Bool
 	c := appForwardPeer(t, func(b []byte) []byte {
 		r := []byte{b[0], b[1], appOK}
 		switch b[0] {
@@ -129,6 +131,9 @@ func TestAppForwardPartialWritesAndMalformedReply(t *testing.T) {
 			got = append(got, b[2:2+n]...)
 			return append(r, 0, byte(n))
 		case appRead:
+			if !malformed.Load() {
+				return []byte{appRead, b[1], appAgain}
+			}
 			return []byte{appWrite, b[1], appOK} // wrong operation
 		}
 		return r
@@ -146,9 +151,13 @@ func TestAppForwardPartialWritesAndMalformedReply(t *testing.T) {
 	if n, err := conn.Write(payload); err != nil || n != len(payload) {
 		t.Fatal(n, err)
 	}
+	if err := conn.(interface{ CloseWrite() error }).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.Equal(got, payload) {
 		t.Fatal("short writes lost or duplicated bytes")
 	}
+	malformed.Store(true)
 	if _, err := conn.Read(make([]byte, 1)); err == nil {
 		t.Fatal("malformed reply accepted")
 	}
@@ -191,6 +200,14 @@ func TestAppForwardCloseAndDeadlinePreserveOtherFlow(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("deadline ignored")
 	}
+	// The shared adapter allows resetting a read deadline without replacing
+	// the flow; pending output and half-close remain usable.
+	if err := one.SetReadDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := one.(interface{ CloseWrite() error }).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
 	_ = one.Close()
 	select {
 	case <-c.Done():
@@ -210,8 +227,8 @@ func TestAppForwardCloseAndDeadlinePreserveOtherFlow(t *testing.T) {
 	}
 	select {
 	case err := <-done:
-		if !errors.Is(err, net.ErrClosed) {
-			t.Fatal(err)
+		if err == nil {
+			t.Fatal("closed stream remained readable")
 		}
 	case <-time.After(time.Second):
 		t.Fatal("close did not interrupt read")
