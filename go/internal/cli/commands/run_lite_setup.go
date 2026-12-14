@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,10 +31,15 @@ func liteBuildRepair(err error, projectPath string, assumeYes bool) (kind string
 	var coreVersion *providers.WendyCoreVersionError
 	var missingCore *providers.MissingWendyCoreError
 	var idfChanged *providers.IDFVersionChangedError
+	var broken *espidftoolchain.BrokenEIMToolchainError
 	switch {
 	case errors.Is(err, espidftoolchain.ErrEIMNotInstalled):
 		return "eim", func(ctx context.Context) (bool, error) {
 			return installMissingEIM(ctx, assumeYes)
+		}
+	case errors.As(err, &broken):
+		return "ESP-IDF reinstall", func(ctx context.Context) (bool, error) {
+			return offerEIMReinstall(ctx, os.Stdout, broken, isInteractiveTerminal())
 		}
 	case errors.As(err, &appDefaults):
 		return "app defaults", func(ctx context.Context) (bool, error) {
@@ -57,6 +63,33 @@ func liteBuildRepair(err error, projectPath string, assumeYes bool) (kind string
 		}
 	}
 	return "", nil
+}
+
+func ensureLiteEIMToolchain(ctx context.Context, toolchain espidftoolchain.EIMToolchain, out io.Writer, interactive bool) error {
+	err := espidftoolchain.EnsureEIMToolchain(ctx, toolchain, out)
+	var broken *espidftoolchain.BrokenEIMToolchainError
+	if !errors.As(err, &broken) {
+		return err
+	}
+	reinstalled, repairErr := offerEIMReinstall(ctx, out, broken, interactive)
+	if repairErr != nil || reinstalled {
+		return repairErr
+	}
+	return err
+}
+
+func offerEIMReinstall(ctx context.Context, out io.Writer, broken *espidftoolchain.BrokenEIMToolchainError, interactive bool) (bool, error) {
+	if !interactive || ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	fmt.Fprintln(out, broken)
+	if !confirmFn(fmt.Sprintf("Remove and reinstall ESP-IDF %s at %s?", broken.Toolchain.Version, broken.Path)) {
+		return false, nil
+	}
+	if err := espidftoolchain.ReinstallEIMToolchain(ctx, broken, out); err != nil {
+		return false, fmt.Errorf("reinstalling ESP-IDF %s at %s: %w", broken.Toolchain.Version, broken.Path, err)
+	}
+	return true, nil
 }
 
 func setupLiteProject(ctx context.Context, projectPath string, missing *providers.MissingWendyCoreError, assumeYes bool) error {

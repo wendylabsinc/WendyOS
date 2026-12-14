@@ -186,7 +186,7 @@ func stubLiteCompanionBuild(t *testing.T, id string, data []byte) *int {
 	runs := 0
 	prev := runLiteCompanionBuildFn
 	t.Cleanup(func() { runLiteCompanionBuildFn = prev })
-	runLiteCompanionBuildFn = func(_ context.Context, _ io.Writer, dir, eimVersion, staging string) error {
+	runLiteCompanionBuildFn = func(_ context.Context, _ io.Writer, dir, eimVersion, staging string, _ bool) error {
 		runs++
 		if eimVersion != "v6.0.3" {
 			t.Errorf("ESP-IDF %s, want v6.0.3", eimVersion)
@@ -222,14 +222,14 @@ func TestBuildLiteCompanion(t *testing.T) {
 			t.Fatalf("companion %+v %q, want wendy-abc with the built image", c.companion, c.data)
 		}
 	}
-	c, err := buildLiteCompanion(context.Background(), io.Discard, dir, "v6.0.3")
+	c, err := buildLiteCompanion(context.Background(), io.Discard, dir, "v6.0.3", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	check(c)
 
 	// The next build of the commit reuses it.
-	c, err = buildLiteCompanion(context.Background(), io.Discard, dir, "v6.0.3")
+	c, err = buildLiteCompanion(context.Background(), io.Discard, dir, "v6.0.3", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestBuildLiteCompanion(t *testing.T) {
 func TestBuildLiteCompanionWithoutVersion(t *testing.T) {
 	dir := t.TempDir()
 	stubLiteCompanionBuild(t, "", []byte("radio"))
-	if _, err := buildLiteCompanion(context.Background(), io.Discard, dir, "v6.0.3"); err == nil || !strings.Contains(err.Error(), "has no APP_PROJECT_VER") {
+	if _, err := buildLiteCompanion(context.Background(), io.Discard, dir, "v6.0.3", false); err == nil || !strings.Contains(err.Error(), "has no APP_PROJECT_VER") {
 		t.Fatalf("got %v, want the missing version error", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, liteCompanionFolder, liteCompanionBuildID)); !os.IsNotExist(err) {
@@ -668,7 +668,7 @@ func TestLiteInstallStopsBeforeToolchain(t *testing.T) {
 	}
 	bin := t.TempDir()
 	eim := filepath.Join(bin, "eim")
-	if err := os.WriteFile(eim, []byte("#!/bin/sh\n[ \"$1\" = --version ]\n"), 0o755); err != nil {
+	if err := os.WriteFile(eim, []byte("#!/bin/sh\n[ \"$1\" = --version ] && echo eim 0.19.0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
