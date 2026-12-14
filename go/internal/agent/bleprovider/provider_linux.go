@@ -780,8 +780,8 @@ func (r *runtime) scanLoop(ctx context.Context, bus *dbus.Conn, adapter dbus.Obj
 	var nextCheck time.Time
 	for {
 		if now := time.Now(); r.cfg.Status != nil && !now.Before(nextCheck) {
-			nextCheck = now.Add(7 * time.Second)
-			if err := controller.Check(r.hciIndex); (err == nil) != (r.controllerErr == nil) {
+			nextCheck = now.Add(bluetooth.ControllerCheckInterval)
+			if err := controller.Check(ctx, r.hciIndex); (err == nil) != (r.controllerErr == nil) {
 				r.controllerErr = err
 				r.publishDiscoveryHealth(ctx)
 			}

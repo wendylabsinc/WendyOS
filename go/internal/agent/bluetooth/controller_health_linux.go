@@ -20,15 +20,25 @@ type hciSample struct {
 	busy                       bool
 }
 
-const stallSamples = 10
+const (
+	stallSamples = 10
+	// ControllerCheckInterval gives the kernel time to send a command and
+	// report its completion without blocking the provider.
+	ControllerCheckInterval = 7 * time.Second
+)
 
-// ControllerHealth passively watches one Linux adapter. Idle radios need
-// not receive anything. Require sustained command traffic without replies.
+// ControllerHealth tracks silence on one adapter. Only Check, used by a
+// running provider, can send a probe. Registration retries supply their own
+// command traffic and must never count probe attempts toward a rebind.
 type ControllerHealth struct {
-	first, last time.Time
-	prev        hciSample
-	samples     int
-	stalled     bool
+	first, last           time.Time
+	quietSince, lastProbe time.Time
+	probeCommands         uint32
+	awaiting              bool
+	misses                int
+	prev                  hciSample
+	samples               int
+	stalled               bool
 }
 
 func (h *ControllerHealth) update(now time.Time, s hciSample) bool {
@@ -40,13 +50,16 @@ func (h *ControllerHealth) update(now time.Time, s hciSample) bool {
 	}
 	if h.samples == 0 || now.Sub(h.last) > gap || s.index != h.prev.index ||
 		s.address != h.prev.address || s.commands < h.prev.commands ||
-		s.received != h.prev.received || s.events != h.prev.events ||
-		(!h.stalled && s.commands == h.prev.commands) {
-		*h = ControllerHealth{first: now}
+		s.received != h.prev.received || s.events != h.prev.events {
+		*h = ControllerHealth{first: now, quietSince: now}
+	} else if !h.stalled && s.commands == h.prev.commands {
+		// An idle interval invalidates the passive command streak, but
+		// the controller has still been quiet since the last RX.
+		h.first, h.samples = now, 0
 	}
 	h.last, h.prev = now, s
 	h.samples++
-	h.stalled = h.samples >= stallSamples && now.Sub(h.first) >= time.Minute
+	h.stalled = h.stalled || (h.samples >= stallSamples && now.Sub(h.first) >= time.Minute)
 	return h.stalled
 }
 
@@ -56,7 +69,7 @@ func stallError(index int) error {
 
 // Check is for a running provider. A stale controller degrades status only.
 // It must never tear down the provider or authorize hardware recovery.
-func (h *ControllerHealth) Check(index int) error {
+func (h *ControllerHealth) Check(ctx context.Context, index int) error {
 	s, err := readController(index)
 	if err != nil {
 		// Losing the ability to sample is not evidence of recovery.
@@ -66,10 +79,59 @@ func (h *ControllerHealth) Check(index int) error {
 		*h = ControllerHealth{}
 		return nil
 	}
-	if h.update(time.Now(), s) {
+	if h.check(ctx, time.Now(), s, probeController) {
 		return stallError(index)
 	}
 	return nil
+}
+
+// Allow a full sampling interval for each reply. Any received byte or
+// event proves that the receive path works, even an unrelated event.
+// A successful socket write only queues a command. Wait for TX progress
+// before counting a miss or sending another query.
+func (h *ControllerHealth) check(ctx context.Context, now time.Time, s hciSample, probe func(int) error) bool {
+	h.update(now, s)
+	if now.Sub(h.quietSince) < time.Minute || ctx.Err() != nil {
+		return h.stalled
+	}
+	if h.awaiting {
+		if s.commands == h.probeCommands || now.Sub(h.lastProbe) < ControllerCheckInterval {
+			return h.stalled
+		}
+		h.awaiting = false
+		h.misses++
+		if h.misses >= 3 {
+			h.stalled = true
+		}
+	}
+	// Back off after diagnosis or a local socket failure. Keep checking
+	// for recovery even when there is no other command traffic.
+	if !h.lastProbe.IsZero() && (h.stalled || h.misses == 0) && now.Sub(h.lastProbe) < time.Minute {
+		return h.stalled
+	}
+	h.lastProbe = now
+	if err := probe(s.index); err != nil {
+		h.misses = 0
+		return h.stalled
+	}
+	h.probeCommands = s.commands
+	h.awaiting = true
+	return h.stalled
+}
+
+// Read Local Version Information (0x1001) asks the controller for its
+// version without changing settings or transmitting over the air. Use
+// Linux's normal HCI command queue. Never wait for I/O on the scan loop.
+func probeController(index int) error {
+	fd, err := unix.Socket(unix.AF_BLUETOOTH, unix.SOCK_RAW|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, unix.BTPROTO_HCI)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	if err := unix.Bind(fd, &unix.SockaddrHCI{Dev: uint16(index), Channel: unix.HCI_CHANNEL_RAW}); err != nil {
+		return err
+	}
+	return unix.Send(fd, []byte{0x01, 0x01, 0x10, 0x00}, unix.MSG_DONTWAIT)
 }
 
 // RegistrationMonitor spans serial setup attempts. It does not carry
@@ -162,6 +224,11 @@ func readController(index int) (hciSample, error) {
 	binary.NativeEndian.PutUint16(info, uint16(index))
 	if err := hciIoctl(fd, hciGetDevInfo, info); err != nil {
 		return hciSample{}, err
+	}
+	// Do not probe an adapter that is down, initializing, exclusive or resetting.
+	const up, init, raw, reset = 1 << 0, 1 << 1, 1 << 8, 1 << 9
+	if binary.NativeEndian.Uint32(info[16:])&(up|init|raw|reset) != up {
+		return hciSample{}, unix.ENETDOWN
 	}
 	list := make([]byte, hciConnListHdrSize+hciConnInfoSize)
 	binary.NativeEndian.PutUint16(list, uint16(index))

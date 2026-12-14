@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -149,5 +150,97 @@ func TestRunningControllerHealth(t *testing.T) {
 			t.Fatalf("unexpected health at %d", i)
 		}
 		now = now.Add(7 * time.Second)
+	}
+}
+
+func TestQuietControllerProbe(t *testing.T) {
+	for _, mode := range []string{"stalled", "busy stalled", "reply", "late reply", "event", "queued", "denied", "cancelled", "active", "adapter changed", "reset"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var h ControllerHealth
+			s := hciSample{index: 2, commands: 40, busy: mode == "busy stalled"}
+			now := time.Unix(100, 0)
+			var calls int
+			for i := 0; i <= 13; i++ {
+				if mode == "active" {
+					s.received++
+				}
+				if mode == "cancelled" && i == 9 {
+					cancel()
+				}
+				if i == 10 {
+					switch mode {
+					case "reply":
+						s.received++
+					case "adapter changed":
+						s.address = "new"
+					case "reset":
+						s.commands = 1
+					}
+				}
+				if i == 12 {
+					switch mode {
+					case "late reply":
+						s.received++
+					case "event":
+						s.events++
+					}
+				}
+				if i == 13 {
+					s.events++
+				}
+				stalled := h.check(ctx, now, s, func(index int) error {
+					if index != 2 || i < 9 {
+						t.Fatalf("probe hci%d at sample %d", index, i)
+					}
+					calls++
+					if mode == "denied" {
+						return errors.New("no access")
+					}
+					if mode != "queued" {
+						s.commands++
+					}
+					return nil
+				})
+				want := (mode == "stalled" || mode == "busy stalled") && i == 12
+				if stalled != want {
+					t.Fatalf("stalled=%t at sample %d", stalled, i)
+				}
+				now = now.Add(ControllerCheckInterval)
+			}
+			want := 3
+			switch mode {
+			case "active", "cancelled":
+				want = 0
+			case "reply", "queued", "denied", "adapter changed", "reset":
+				want = 1
+			}
+			if calls != want {
+				t.Fatalf("%d queries, want %d", calls, want)
+			}
+		})
+	}
+}
+
+func TestProbeBackoffAndRecovery(t *testing.T) {
+	var h ControllerHealth
+	var sent []int
+	s := hciSample{}
+	for i := range 24 {
+		if i == 22 {
+			s.received++
+		}
+		stalled := h.check(t.Context(), time.Unix(int64(i*7), 0), s, func(int) error {
+			s.commands++
+			sent = append(sent, i)
+			return nil
+		})
+		if stalled != (i >= 12 && i < 22) {
+			t.Fatalf("stalled=%t at sample %d", stalled, i)
+		}
+	}
+	if !slices.Equal(sent, []int{9, 10, 11, 20}) {
+		t.Fatalf("unexpected probe schedule %v", sent)
 	}
 }
