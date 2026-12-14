@@ -37,9 +37,11 @@ func TestDarwinOutboundTLSAuthenticatesPeer(t *testing.T) {
 		certificate tls.Certificate
 		advertised  meshid.Device
 		server      []tls.CurveID
+		negotiate   bool
 		wantGroup   tls.CurveID
 		wantError   string
 	}{
+		{name: "negotiated cached issuer", certificate: alternate.Certificate, advertised: alternate.Device, server: localmesh.BLEKeyExchangeGroups(), negotiate: true, wantGroup: tls.X25519MLKEM768},
 		{name: "hybrid", certificate: peer.Certificate, advertised: peer.Device, server: localmesh.BLEKeyExchangeGroups(), wantGroup: tls.X25519MLKEM768},
 		{name: "legacy X25519", certificate: peer.Certificate, advertised: peer.Device, server: []tls.CurveID{tls.X25519}, wantGroup: tls.X25519},
 		{name: "cached issuer", certificate: leafOnly, advertised: alternate.Device, server: []tls.CurveID{tls.X25519}, wantGroup: tls.X25519},
@@ -56,6 +58,24 @@ func TestDarwinOutboundTLSAuthenticatesPeer(t *testing.T) {
 				MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
 				NextProtos: []string{ALPN}, Certificates: []tls.Certificate{tc.certificate},
 				CurvePreferences: tc.server, SessionTicketsDisabled: true,
+			}
+			serverConfig.ClientAuth = tls.RequireAnyClientCert
+			if tc.negotiate {
+				if len(alternate.Certificate.Certificate) < 2 {
+					t.Fatal("fixture must have an intermediate to omit")
+				}
+				serverConfig.VerifyConnection = func(state tls.ConnectionState) error {
+					chain := make([][]byte, len(state.PeerCertificates))
+					for i, cert := range state.PeerCertificates {
+						chain[i] = cert.Raw
+					}
+					identity, err := alternate.VerifyTLS(chain, time.Now())
+					if err == nil && identity.Device != credentials.Device {
+						t.Errorf("unexpected client identity %v", identity.Device)
+					}
+					return err
+				}
+				alternate.ConfigureTLSServer(serverConfig)
 			}
 			listener, err := tls.Listen("tcp4", "127.0.0.1:0", serverConfig)
 			if err != nil {
@@ -91,7 +111,18 @@ func TestDarwinOutboundTLSAuthenticatesPeer(t *testing.T) {
 			if serverErr != nil {
 				t.Fatalf("server handshake: %v", serverErr)
 			}
-			if got := client.ConnectionState().CurveID; got != tc.wantGroup || *authenticated != tc.advertised {
+			state := client.ConnectionState()
+			if tc.negotiate {
+				if state.NegotiatedProtocol == ALPN || localmesh.ApplicationProtocol(state.NegotiatedProtocol) != ALPN {
+					t.Fatalf("expected negotiated issuer hints, got %q", state.NegotiatedProtocol)
+				}
+				if n := len(state.PeerCertificates); n != 1 {
+					t.Fatalf("server presented %d certificates, expected only the leaf", n)
+				}
+			} else if state.NegotiatedProtocol != ALPN {
+				t.Fatalf("legacy server negotiated %q", state.NegotiatedProtocol)
+			}
+			if got := state.CurveID; got != tc.wantGroup || *authenticated != tc.advertised {
 				t.Fatalf("key exchange = %v, peer = %v, want %v / %v", got, *authenticated, tc.wantGroup, tc.advertised)
 			}
 		})

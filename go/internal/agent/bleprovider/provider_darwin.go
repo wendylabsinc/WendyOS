@@ -156,8 +156,10 @@ func dialDarwin(ctx context.Context, cfg Config, address string, adv Advertiseme
 
 func darwinClientTLS(credentials *localmesh.Credentials, adv Advertisement) (*tls.Config, *meshid.Device) {
 	var peer meshid.Device
-	return &tls.Config{
-		Certificates: []tls.Certificate{credentials.Certificate}, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, NextProtos: []string{ALPN},
+	config := &tls.Config{
+		Certificates: []tls.Certificate{credentials.Certificate},
+		MinVersion:   tls.VersionTLS13,
+		MaxVersion:   tls.VersionTLS13,
 		// Wendy's verifier checks issuer trust and tenant/principal instead of DNS.
 		InsecureSkipVerify: true,
 		CurvePreferences:   localmesh.BLEKeyExchangeGroups(),
@@ -171,11 +173,13 @@ func darwinClientTLS(credentials *localmesh.Credentials, adv Advertisement) (*tl
 				return err
 			}
 			device := identity.Device
-			if device == credentials.Device || device.Tenant() != credentials.Device.Tenant() || deviceHint(device.UUID()) != adv.DeviceHint || state.NegotiatedProtocol != ALPN {
+			if device == credentials.Device || device.Tenant() != credentials.Device.Tenant() || deviceHint(device.UUID()) != adv.DeviceHint || localmesh.ApplicationProtocol(state.NegotiatedProtocol) != ALPN {
 				return errors.New("BLE mesh peer mismatch")
 			}
 			peer = device
 			return nil
 		},
-	}, &peer
+	}
+	credentials.ConfigureTLSClient(config, ALPN)
+	return config, &peer
 }
