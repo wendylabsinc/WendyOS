@@ -57,9 +57,9 @@ set; `camera view` then rejoins the new stream by itself and prints one line
 saying so. Naming stream parameters yourself makes the view a holder that no
 campaign can take over.
 
-If an H.264 viewer cannot keep up and its queue overflows, its stream ends with
-`ResourceExhausted` instead of continuing after missing data. Reopen the viewer;
-other viewers that are keeping up continue streaming.
+If an H.264 viewer falls behind, it skips damaged video and resumes automatically
+at the next complete keyframe on the same connection. The picture may pause
+until that keyframe arrives; viewers that keep up continue normally.
 
 For broad hardware inspection, filter the device capability list:
 

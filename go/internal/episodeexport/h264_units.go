@@ -1,0 +1,64 @@
+package episodeexport
+
+// H264Units reuses the episode assembler for a live Annex-B stream. It keeps
+// at most limit bytes of one unfinished access unit plus boundary lookahead.
+// The owner must serialize calls. Emitted byte slices are valid only during
+// emit; callers retaining them must copy them.
+type H264Units struct {
+	assembler h264Assembler
+}
+
+// Reset discards an unfinished picture after a transport discontinuity. It
+// must not flush: the missing bytes may belong to that picture.
+func (u *H264Units) Reset() { u.assembler = h264Assembler{} }
+
+// Pending returns the unfinished suffix. It is read-only and valid only until
+// the next Push or Reset. A caller that has just rejoined at a complete IDR may
+// forward this suffix and return to normal byte streaming without duplicating
+// the completed units emitted by Push.
+func (u *H264Units) Pending() []byte { return u.assembler.data }
+
+// Push emits only complete access units. lost is called before continuing
+// after an over-limit unit; consumers must await another random-access point.
+// No EOF flush is provided: a live stream ending does not establish that its
+// final picture was complete.
+func (u *H264Units) Push(payload []byte, limit int, emit func([]byte), lost func()) {
+	defer func() {
+		// Do not retain a caller's output buffers through its callbacks.
+		u.assembler.emit, u.assembler.skip = nil, nil
+	}()
+	if limit <= 0 {
+		u.Reset()
+		lost()
+		return
+	}
+	// Four start-code bytes, a NAL header and first_mb_in_slice are sufficient
+	// for the existing assembler to establish the next access-unit boundary.
+	const lookahead = 6
+	for len(payload) > 0 {
+		a := &u.assembler
+		a.emit = func(unit []byte, _ int64) error {
+			if len(unit) > limit {
+				lost()
+			} else {
+				emit(unit)
+			}
+			return nil
+		}
+		a.skip = func(cameraIndexLine) {}
+		n := min(len(payload), limit+lookahead-len(a.data))
+		a.data = append(a.data, payload[:n]...)
+		payload = payload[n:]
+		// Live framing needs no per-read episode ledger. One placeholder avoids
+		// accumulating a metadata entry for every single-byte transport read.
+		a.chunks = []h264Chunk{{end: len(a.data)}}
+		_ = a.drain(false) // callbacks above cannot fail
+		if len(a.data) >= limit+lookahead {
+			// Preserve only boundary lookahead, never the incomplete large picture.
+			tail := append([]byte(nil), a.data[len(a.data)-lookahead:]...)
+			u.Reset()
+			u.assembler.data = tail
+			lost()
+		}
+	}
+}

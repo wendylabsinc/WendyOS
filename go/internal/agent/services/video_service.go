@@ -531,6 +531,9 @@ type videoFrame struct {
 	// webmWhole, on a VP8 frame, is how many of its leading bytes end between
 	// two WebM elements; the rest open an element a later frame completes.
 	webmWhole int
+	// h264Discontinuity belongs to this subscriber delivery, not the source.
+	// It marks the first queued H.264 chunk after that subscriber lost bytes.
+	h264Discontinuity bool
 	// native marks a whole frame from a native capture path. A keyframe with the
 	// stream's own parameter sets prepended stays native, because a consumer
 	// needs them to decode it.
@@ -607,13 +610,10 @@ type hubSubscriber struct {
 	// (statedEncodeSize). Unset for a subscriber that takes the capture's.
 	size appconfig.CameraSize
 	// closed and err are set together, under h.mu, when the producer closes this
-	// subscriber early (its kind is not offered, or its stream lost data). closed keeps
+	// subscriber early (its kind was asked for and is not offered). closed keeps
 	// broadcast and the final teardown from touching the channel twice.
 	closed bool
 	err    error
-	// endOnH264Loss is set for StreamVideo viewers, independently of whether
-	// their request asserts camera parameters. Other consumers handle gaps.
-	endOnH264Loss bool
 	// pendingDrops counts frames dropped for this subscriber since the last one
 	// that was successfully queued, and queuedDrops holds, in the same order as
 	// the frames sitting in ch, the drops that immediately preceded each of
@@ -806,8 +806,7 @@ func (h *deviceHub) subscribeAsKind(explicitHolder string, kind frameKind, prese
 
 // subscribeSized is subscribeAsKind for a subscriber that states a size
 // (hubSubscriber.size), stated under the same lock as its preset is.
-// endOnH264Loss opts StreamVideo viewers into terminating on lost H.264 data.
-func (h *deviceHub) subscribeSized(explicitHolder string, kind frameKind, preset appconfig.EncodePreset, size appconfig.CameraSize, endOnH264Loss ...bool) (int, chan *videoFrame, error) {
+func (h *deviceHub) subscribeSized(explicitHolder string, kind frameKind, preset appconfig.EncodePreset, size appconfig.CameraSize) (int, chan *videoFrame, error) {
 	ch := make(chan *videoFrame, 4)
 	h.mu.Lock()
 	if h.ctx.Err() != nil {
@@ -833,8 +832,7 @@ func (h *deviceHub) subscribeSized(explicitHolder string, kind frameKind, preset
 	}
 	id := h.nextID
 	h.nextID++
-	h.subs[id] = &hubSubscriber{ch: ch, kind: kind, preset: preset, size: size,
-		endOnH264Loss: len(endOnH264Loss) > 0 && endOnH264Loss[0]}
+	h.subs[id] = &hubSubscriber{ch: ch, kind: kind, preset: preset, size: size}
 	if h.subDrops == nil {
 		h.subDrops = make(map[int]uint64)
 	}
@@ -1122,8 +1120,17 @@ func (h *deviceHub) broadcast(frame *videoFrame) bool {
 		if sub.closed || !sub.kind.receives(frame) || !sub.takes(frame) {
 			continue
 		}
+		delivery := frame
+		if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 && sub.pendingDrops > 0 {
+			// Keep the loss beside the first bytes after it. Reading the running
+			// drop total in pumpFrames would misattribute it to an older queued
+			// chunk. Only this viewer's metadata is copied; payloads stay shared.
+			copy := *frame
+			copy.h264Discontinuity = true
+			delivery = &copy
+		}
 		select {
-		case sub.ch <- frame:
+		case sub.ch <- delivery:
 			if len(sub.queuedDrops) < cap(sub.ch) {
 				sub.queuedDrops = append(sub.queuedDrops, sub.pendingDrops)
 			} else if n := len(sub.queuedDrops); n > 0 {
@@ -1133,18 +1140,6 @@ func (h *deviceHub) broadcast(frame *videoFrame) bool {
 		default:
 			h.subDrops[id]++
 			sub.pendingDrops++
-			if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 && sub.endOnH264Loss {
-				// H.264 chunks may split a picture, and later pictures can depend
-				// on the missing data. Keep only the contiguous prefix already in
-				// this viewer's queue, then report the loss through pumpFrames.
-				// Do not splice subsequent bytes into a damaged stream or block
-				// the shared producer for the other viewers. Recording/derived
-				// consumers retain their own loss and random-access handling.
-				sub.err = status.Error(codes.ResourceExhausted, "video stream ended: H.264 viewer queue overflowed; reconnect to start a new stream")
-				sub.closed = true
-				close(sub.ch)
-				h.pokeDemandLocked()
-			}
 		}
 	}
 	return true
@@ -2176,8 +2171,9 @@ func streamRequestAssertsParams(req *agentpb.StreamVideoRequest) bool {
 // getOrCreateHub returns the existing hub for path, or starts a new producer and hub.
 // The caller receives a hub with at least one subscriber already registered (the returned id/ch).
 // Returns an error if a hub already exists with different stream parameters.
-// origin identifies StreamVideo viewers for loss handling, and labels a
-// capture hold only when req asserts parameters explicitly.
+// origin labels the kind of consumer joining (see the hubHolder constants); it
+// is recorded against the subscription only when req asserts parameters
+// explicitly.
 func (s *VideoService) getOrCreateHub(ctx context.Context, path string, req *agentpb.StreamVideoRequest, origin string) (h *deviceHub, id int, ch chan *videoFrame, err error) {
 	kind := encodedFrames
 	if req.GetCodec() == agentpb.VideoCodec_VIDEO_CODEC_RAW {
@@ -2234,7 +2230,7 @@ func (s *VideoService) getOrCreateHubSized(ctx context.Context, path string, req
 			// subscribeAsKind checks every refusal again under h.mu: the
 			// producer may refuse raw after the check above, and refuses
 			// the other kinds only there.
-			id, ch, err = h.subscribeSized(explicitHolder, kind, preset, size, origin == hubHolderStreamClient)
+			id, ch, err = h.subscribeSized(explicitHolder, kind, preset, size)
 			s.mu.Unlock()
 			if err != nil {
 				if st, _ := status.FromError(err); st.Code() == codes.Unavailable {
@@ -2274,7 +2270,7 @@ func (s *VideoService) getOrCreateHubSized(ctx context.Context, path string, req
 	}
 	// New hub: the first subscriber is always within the cap, and nothing has
 	// been refused yet.
-	id, ch, _ = h.subscribeSized(explicitHolder, kind, preset, size, origin == hubHolderStreamClient)
+	id, ch, _ = h.subscribeSized(explicitHolder, kind, preset, size)
 	s.hubs[path] = h
 	s.mu.Unlock()
 
@@ -3242,6 +3238,7 @@ func (s *VideoService) pumpFrames(stream grpc.ServerStreamingServer[agentpb.Vide
 	// frame: nothing before that could be demuxed or decoded. One the hub
 	// dropped frames for waits for the next join point in the same way.
 	var vp8 webmViewer
+	var h264 h264Viewer
 	for {
 		select {
 		case <-ctx.Done():
@@ -3298,6 +3295,11 @@ func (s *VideoService) pumpFrames(stream grpc.ServerStreamingServer[agentpb.Vide
 				continue
 			}
 			data := frame.data
+			if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 {
+				if data = h264.next(frame); len(data) == 0 {
+					continue
+				}
+			}
 			if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_VP8 {
 				if data = vp8.next(frame); len(data) == 0 {
 					continue
@@ -3309,14 +3311,26 @@ func (s *VideoService) pumpFrames(stream grpc.ServerStreamingServer[agentpb.Vide
 			// serialises the proto synchronously (marshal → TLS write) before
 			// returning, so passing the shared slice directly is safe and avoids
 			// an O(N × frameSize) heap allocation per broadcast.
-			if err := stream.Send(&agentpb.VideoFrame{
-				Data:        data,
-				TimestampNs: frame.tsNs,
-				Codec:       frame.codec,
-				RawFormat:   frame.rawFmt,
-				RawExtrema:  rawFrameExtrema(frame),
-			}); err != nil {
-				return err
+			// Recovery may prepend a held IDR to this read's suffix. Keep
+			// each wire message within the existing encoded payload bound.
+			for {
+				n := len(data)
+				if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 {
+					n = min(n, maxFrameBytes)
+				}
+				if err := stream.Send(&agentpb.VideoFrame{
+					Data:        data[:n],
+					TimestampNs: frame.tsNs,
+					Codec:       frame.codec,
+					RawFormat:   frame.rawFmt,
+					RawExtrema:  rawFrameExtrema(frame),
+				}); err != nil {
+					return err
+				}
+				data = data[n:]
+				if len(data) == 0 {
+					break
+				}
 			}
 			if adapt && frame.codec == agentpb.VideoCodec_VIDEO_CODEC_RAW {
 				pacer.sent(started, time.Now())
