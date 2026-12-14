@@ -187,3 +187,23 @@ func TestVersionedBinaryAdvertisementHasNoNameOrUUIDList(t *testing.T) {
 		t.Fatalf("binary advertisement has %d payload bytes and %d primary packet bytes; want %d and 31", len(raw), 3+2+16+len(raw), AdvertisementSize)
 	}
 }
+
+func TestPrimaryAdvertisementFailed(t *testing.T) {
+	const adapter = "/org/bluez/hci0"
+	failure := dbus.Error{Name: "org.bluez.Error.Failed", Body: []any{"Failed to register advertisement"}}
+	wrapped := &registrationError{Adapter: adapter, Err: failure}
+	if !PrimaryAdvertisementFailed(wrapped) || wrapped.Error() != failure.Error() {
+		t.Fatal("lost primary advertisement failure")
+	}
+	for _, err := range []error{
+		nil, failure, context.Canceled,
+		&registrationError{Adapter: "/org/bluez/hci1", Err: failure},
+		&registrationError{Adapter: adapter, Err: errors.New(failure.Error())},
+		&registrationError{Adapter: adapter, Err: dbus.Error{Name: failure.Name, Body: []any{"Failed to parse advertisement"}}},
+		&registrationError{Adapter: adapter, Err: dbus.Error{Name: "org.bluez.Error.NotPermitted", Body: failure.Body}},
+	} {
+		if PrimaryAdvertisementFailed(err) {
+			t.Fatalf("unrelated failure counted toward recovery: %v", err)
+		}
+	}
+}

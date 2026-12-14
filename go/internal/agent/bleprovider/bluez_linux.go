@@ -196,6 +196,26 @@ func advertisementProperties(uuid string, payload []byte) map[string]*prop.Prop 
 	return properties
 }
 
+// registrationError distinguishes an advertising failure from an error
+// powering the adapter or starting discovery, without losing the D-Bus cause.
+type registrationError struct {
+	Adapter dbus.ObjectPath
+	Err     error
+}
+
+func (e *registrationError) Error() string { return e.Err.Error() }
+func (e *registrationError) Unwrap() error { return e.Err }
+
+// PrimaryAdvertisementFailed matches only the generic BlueZ registration
+// error on hci0. This is a reason to inspect the radio, never to reset it alone.
+func PrimaryAdvertisementFailed(err error) bool {
+	var registration *registrationError
+	var failure dbus.Error
+	return errors.As(err, &registration) && registration.Adapter == "/org/bluez/hci0" &&
+		errors.As(registration.Err, &failure) && failure.Name == "org.bluez.Error.Failed" &&
+		failure.Error() == "Failed to register advertisement"
+}
+
 func setupBlueZ(ctx context.Context, bus *dbus.Conn, adapter dbus.ObjectPath, uuid string, payload []byte) error {
 	obj := bus.Object(bluezName, adapter)
 	if err := obj.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Set", 0, adapterInterface, "Powered", dbus.MakeVariant(true)).Err; err != nil {
@@ -206,7 +226,7 @@ func setupBlueZ(ctx context.Context, bus *dbus.Conn, adapter dbus.ObjectPath, uu
 	}
 	properties := advertisementProperties(uuid, payload)
 	if err := btradio.ApplyAdvertisement(ctx, bus, adapter, advertPath, advertInterface, "wendy-net", properties); err != nil {
-		return err
+		return &registrationError{Adapter: adapter, Err: err}
 	}
 
 	if err := obj.CallWithContext(ctx, adapterInterface+".SetDiscoveryFilter", 0, meshDiscoveryFilter()).Err; err != nil {

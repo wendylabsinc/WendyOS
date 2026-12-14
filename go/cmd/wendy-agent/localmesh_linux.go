@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/bleprovider"
+	"github.com/wendylabsinc/wendy/go/internal/agent/bluetooth"
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"github.com/wendylabsinc/wendy/go/internal/agent/mesh"
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshsharing"
@@ -211,9 +212,14 @@ func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.
 
 		if cfg.BLE {
 			ble := bleprovider.Config{Pacer: blePacer, Policy: blePolicy, Candidates: bleCandidates, Credentials: node.Credentials, Node: node, Selection: selection, NetworkName: fmt.Sprintf("tenant:%s:default", node.Credentials.Device.Tenant()), Logger: logger}
+			var recovery bluetooth.PiRecovery
 			start([]string{"ble"}, func(ctx context.Context, status func(localmesh.CarrierStatus)) error {
 				ble.Status = status
-				return bleprovider.Run(ctx, ble)
+				err := bleprovider.Run(ctx, ble)
+				// The failed provider has released its sockets and BlueZ ownership.
+				// Only a subsequent successful setup can report readiness.
+				recovery.Observe(ctx, bleprovider.PrimaryAdvertisementFailed(err), logger)
+				return err
 			})
 		}
 		if names := lanCarrierNames(cfg); len(names) != 0 {
