@@ -197,6 +197,134 @@ func (BindingEffect) EnumDescriptor() ([]byte, []int) {
 	return file_wendycloud_v2_access_proto_rawDescGZIP(), []int{2}
 }
 
+// How a binding came to be (WDY-4559).
+type BindingOrigin int32
+
+const (
+	// Not recorded: written before origins were, and not derivable since.
+	BindingOrigin_BINDING_ORIGIN_UNSPECIFIED BindingOrigin = 0
+	// A person granted it (CreateBinding); created_by names them.
+	BindingOrigin_BINDING_ORIGIN_GRANTED BindingOrigin = 1
+	// On joining: the role the member joined with, or the organization's
+	// default for new members.
+	BindingOrigin_BINDING_ORIGIN_JOINED BindingOrigin = 2
+	// The access-bindings upgrade (WDY-4052) wrote it from the roles, teams and
+	// realm-group mappings before it.
+	BindingOrigin_BINDING_ORIGIN_UPGRADE BindingOrigin = 3
+	// Creating the app bound its creator App owner on it.
+	BindingOrigin_BINDING_ORIGIN_APP_CREATED BindingOrigin = 4
+	// Enrolling or creating the device bound the enroller on it.
+	BindingOrigin_BINDING_ORIGIN_DEVICE_ENROLLED BindingOrigin = 5
+	// Ownership: the Owner binding (creating the organization, or a transfer),
+	// the Device manager every Owner holds, and the Member binding a transfer
+	// gives the previous Owner.
+	BindingOrigin_BINDING_ORIGIN_OWNERSHIP BindingOrigin = 6
+)
+
+// Enum value maps for BindingOrigin.
+var (
+	BindingOrigin_name = map[int32]string{
+		0: "BINDING_ORIGIN_UNSPECIFIED",
+		1: "BINDING_ORIGIN_GRANTED",
+		2: "BINDING_ORIGIN_JOINED",
+		3: "BINDING_ORIGIN_UPGRADE",
+		4: "BINDING_ORIGIN_APP_CREATED",
+		5: "BINDING_ORIGIN_DEVICE_ENROLLED",
+		6: "BINDING_ORIGIN_OWNERSHIP",
+	}
+	BindingOrigin_value = map[string]int32{
+		"BINDING_ORIGIN_UNSPECIFIED":     0,
+		"BINDING_ORIGIN_GRANTED":         1,
+		"BINDING_ORIGIN_JOINED":          2,
+		"BINDING_ORIGIN_UPGRADE":         3,
+		"BINDING_ORIGIN_APP_CREATED":     4,
+		"BINDING_ORIGIN_DEVICE_ENROLLED": 5,
+		"BINDING_ORIGIN_OWNERSHIP":       6,
+	}
+)
+
+func (x BindingOrigin) Enum() *BindingOrigin {
+	p := new(BindingOrigin)
+	*p = x
+	return p
+}
+
+func (x BindingOrigin) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (BindingOrigin) Descriptor() protoreflect.EnumDescriptor {
+	return file_wendycloud_v2_access_proto_enumTypes[3].Descriptor()
+}
+
+func (BindingOrigin) Type() protoreflect.EnumType {
+	return &file_wendycloud_v2_access_proto_enumTypes[3]
+}
+
+func (x BindingOrigin) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use BindingOrigin.Descriptor instead.
+func (BindingOrigin) EnumDescriptor() ([]byte, []int) {
+	return file_wendycloud_v2_access_proto_rawDescGZIP(), []int{3}
+}
+
+type RealmGroupsEvaluation int32
+
+const (
+	RealmGroupsEvaluation_REALM_GROUPS_EVALUATION_UNSPECIFIED RealmGroupsEvaluation = 0
+	// Counted. The caller's own read uses their token's groups. Another user's
+	// uses cloud's record of their groups (as of realm_groups_as_of), kept
+	// current by wendy-auth's removal events; served only where those events
+	// are confirmed live. A principal that is not a user has none to count.
+	RealmGroupsEvaluation_REALM_GROUPS_EVALUATION_EVALUATED RealmGroupsEvaluation = 1
+	// Not counted: another user's realm groups cannot be known here (removal
+	// events not confirmed live). What their groups grant or deny is absent.
+	RealmGroupsEvaluation_REALM_GROUPS_EVALUATION_UNKNOWN RealmGroupsEvaluation = 2
+)
+
+// Enum value maps for RealmGroupsEvaluation.
+var (
+	RealmGroupsEvaluation_name = map[int32]string{
+		0: "REALM_GROUPS_EVALUATION_UNSPECIFIED",
+		1: "REALM_GROUPS_EVALUATION_EVALUATED",
+		2: "REALM_GROUPS_EVALUATION_UNKNOWN",
+	}
+	RealmGroupsEvaluation_value = map[string]int32{
+		"REALM_GROUPS_EVALUATION_UNSPECIFIED": 0,
+		"REALM_GROUPS_EVALUATION_EVALUATED":   1,
+		"REALM_GROUPS_EVALUATION_UNKNOWN":     2,
+	}
+)
+
+func (x RealmGroupsEvaluation) Enum() *RealmGroupsEvaluation {
+	p := new(RealmGroupsEvaluation)
+	*p = x
+	return p
+}
+
+func (x RealmGroupsEvaluation) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (RealmGroupsEvaluation) Descriptor() protoreflect.EnumDescriptor {
+	return file_wendycloud_v2_access_proto_enumTypes[4].Descriptor()
+}
+
+func (RealmGroupsEvaluation) Type() protoreflect.EnumType {
+	return &file_wendycloud_v2_access_proto_enumTypes[4]
+}
+
+func (x RealmGroupsEvaluation) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use RealmGroupsEvaluation.Descriptor instead.
+func (RealmGroupsEvaluation) EnumDescriptor() ([]byte, []int) {
+	return file_wendycloud_v2_access_proto_rawDescGZIP(), []int{4}
+}
+
 type BindingPrincipal struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Type  BindingPrincipalType   `protobuf:"varint,1,opt,name=type,proto3,enum=wendycloud.v2.BindingPrincipalType" json:"type,omitempty"`
@@ -394,8 +522,10 @@ type Binding struct {
 	Effect         BindingEffect          `protobuf:"varint,6,opt,name=effect,proto3,enum=wendycloud.v2.BindingEffect" json:"effect,omitempty"`
 	// User ID of the creator. Empty for bindings written by the upgrade
 	// backfill or the system, or when the creator's account is gone.
-	CreatedBy     string                 `protobuf:"bytes,7,opt,name=created_by,json=createdBy,proto3" json:"created_by,omitempty"`
-	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	CreatedBy string                 `protobuf:"bytes,7,opt,name=created_by,json=createdBy,proto3" json:"created_by,omitempty"`
+	CreatedAt *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	// How the binding came to be (WDY-4559). Output only.
+	Origin        BindingOrigin `protobuf:"varint,9,opt,name=origin,proto3,enum=wendycloud.v2.BindingOrigin" json:"origin,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -484,6 +614,13 @@ func (x *Binding) GetCreatedAt() *timestamppb.Timestamp {
 		return x.CreatedAt
 	}
 	return nil
+}
+
+func (x *Binding) GetOrigin() BindingOrigin {
+	if x != nil {
+		return x.Origin
+	}
+	return BindingOrigin_BINDING_ORIGIN_UNSPECIFIED
 }
 
 type ListBindingsRequest struct {
@@ -978,9 +1115,16 @@ func (x *GrantedPermission) GetBindings() []*Binding {
 type GetEffectivePermissionsResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// One entry per permission, ordered by permission.
-	Permissions   []*GrantedPermission `protobuf:"bytes,1,rep,name=permissions,proto3" json:"permissions,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Permissions []*GrantedPermission `protobuf:"bytes,1,rep,name=permissions,proto3" json:"permissions,omitempty"`
+	// Whether the user's identity-provider (realm) group grants are counted.
+	RealmGroups RealmGroupsEvaluation `protobuf:"varint,2,opt,name=realm_groups,json=realmGroups,proto3,enum=wendycloud.v2.RealmGroupsEvaluation" json:"realm_groups,omitempty"`
+	// EVALUATED for a user other than the caller: the latest sign-in to cloud
+	// the record holds for them in this organization, the time their realm
+	// groups are known as of. Unset otherwise, or when no sign-in carried a
+	// realm group.
+	RealmGroupsAsOf *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=realm_groups_as_of,json=realmGroupsAsOf,proto3" json:"realm_groups_as_of,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *GetEffectivePermissionsResponse) Reset() {
@@ -1016,6 +1160,20 @@ func (*GetEffectivePermissionsResponse) Descriptor() ([]byte, []int) {
 func (x *GetEffectivePermissionsResponse) GetPermissions() []*GrantedPermission {
 	if x != nil {
 		return x.Permissions
+	}
+	return nil
+}
+
+func (x *GetEffectivePermissionsResponse) GetRealmGroups() RealmGroupsEvaluation {
+	if x != nil {
+		return x.RealmGroups
+	}
+	return RealmGroupsEvaluation_REALM_GROUPS_EVALUATION_UNSPECIFIED
+}
+
+func (x *GetEffectivePermissionsResponse) GetRealmGroupsAsOf() *timestamppb.Timestamp {
+	if x != nil {
+		return x.RealmGroupsAsOf
 	}
 	return nil
 }
@@ -1159,7 +1317,7 @@ const file_wendycloud_v2_access_proto_rawDesc = "" +
 	"\fBindingScope\x123\n" +
 	"\x04type\x18\x01 \x01(\x0e2\x1f.wendycloud.v2.BindingScopeTypeR\x04type\x12\x10\n" +
 	"\x03ref\x18\x02 \x01(\tR\x03ref\x12!\n" +
-	"\fdisplay_name\x18\x03 \x01(\tR\vdisplayName\"\xf4\x02\n" +
+	"\fdisplay_name\x18\x03 \x01(\tR\vdisplayName\"\xaa\x03\n" +
 	"\aBinding\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12'\n" +
 	"\x0forganization_id\x18\x02 \x01(\tR\x0eorganizationId\x12=\n" +
@@ -1170,7 +1328,8 @@ const file_wendycloud_v2_access_proto_rawDesc = "" +
 	"\n" +
 	"created_by\x18\a \x01(\tR\tcreatedBy\x129\n" +
 	"\n" +
-	"created_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"\xb4\x03\n" +
+	"created_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x124\n" +
+	"\x06origin\x18\t \x01(\x0e2\x1c.wendycloud.v2.BindingOriginR\x06origin\"\xb4\x03\n" +
 	"\x13ListBindingsRequest\x12'\n" +
 	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\x12J\n" +
 	"\x0eprincipal_type\x18\x02 \x01(\x0e2#.wendycloud.v2.BindingPrincipalTypeR\rprincipalType\x12!\n" +
@@ -1212,9 +1371,11 @@ const file_wendycloud_v2_access_proto_rawDesc = "" +
 	"\n" +
 	"permission\x18\x01 \x01(\tR\n" +
 	"permission\x122\n" +
-	"\bbindings\x18\x02 \x03(\v2\x16.wendycloud.v2.BindingR\bbindings\"e\n" +
+	"\bbindings\x18\x02 \x03(\v2\x16.wendycloud.v2.BindingR\bbindings\"\xf7\x01\n" +
 	"\x1fGetEffectivePermissionsResponse\x12B\n" +
-	"\vpermissions\x18\x01 \x03(\v2 .wendycloud.v2.GrantedPermissionR\vpermissions\"\x96\x01\n" +
+	"\vpermissions\x18\x01 \x03(\v2 .wendycloud.v2.GrantedPermissionR\vpermissions\x12G\n" +
+	"\frealm_groups\x18\x02 \x01(\x0e2$.wendycloud.v2.RealmGroupsEvaluationR\vrealmGroups\x12G\n" +
+	"\x12realm_groups_as_of\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x0frealmGroupsAsOf\"\x96\x01\n" +
 	"\x16ListRoleHoldersRequest\x12'\n" +
 	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\x12\x17\n" +
 	"\arole_id\x18\x02 \x01(\tR\x06roleId\x12\x1b\n" +
@@ -1239,7 +1400,19 @@ const file_wendycloud_v2_access_proto_rawDesc = "" +
 	"\rBindingEffect\x12\x1e\n" +
 	"\x1aBINDING_EFFECT_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14BINDING_EFFECT_ALLOW\x10\x01\x12\x17\n" +
-	"\x13BINDING_EFFECT_DENY\x10\x022\xec\x03\n" +
+	"\x13BINDING_EFFECT_DENY\x10\x02*\xe4\x01\n" +
+	"\rBindingOrigin\x12\x1e\n" +
+	"\x1aBINDING_ORIGIN_UNSPECIFIED\x10\x00\x12\x1a\n" +
+	"\x16BINDING_ORIGIN_GRANTED\x10\x01\x12\x19\n" +
+	"\x15BINDING_ORIGIN_JOINED\x10\x02\x12\x1a\n" +
+	"\x16BINDING_ORIGIN_UPGRADE\x10\x03\x12\x1e\n" +
+	"\x1aBINDING_ORIGIN_APP_CREATED\x10\x04\x12\"\n" +
+	"\x1eBINDING_ORIGIN_DEVICE_ENROLLED\x10\x05\x12\x1c\n" +
+	"\x18BINDING_ORIGIN_OWNERSHIP\x10\x06*\x8c\x01\n" +
+	"\x15RealmGroupsEvaluation\x12'\n" +
+	"#REALM_GROUPS_EVALUATION_UNSPECIFIED\x10\x00\x12%\n" +
+	"!REALM_GROUPS_EVALUATION_EVALUATED\x10\x01\x12#\n" +
+	"\x1fREALM_GROUPS_EVALUATION_UNKNOWN\x10\x022\xec\x03\n" +
 	"\rAccessService\x12W\n" +
 	"\fListBindings\x12\".wendycloud.v2.ListBindingsRequest\x1a#.wendycloud.v2.ListBindingsResponse\x12K\n" +
 	"\rCreateBinding\x12\x1c.wendycloud.v2.SignedRequest\x1a\x16.wendycloud.v2.Binding\"\x04\x88\xb5\x18\x01\x12Y\n" +
@@ -1259,65 +1432,70 @@ func file_wendycloud_v2_access_proto_rawDescGZIP() []byte {
 	return file_wendycloud_v2_access_proto_rawDescData
 }
 
-var file_wendycloud_v2_access_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_wendycloud_v2_access_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
 var file_wendycloud_v2_access_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_wendycloud_v2_access_proto_goTypes = []any{
 	(BindingPrincipalType)(0),               // 0: wendycloud.v2.BindingPrincipalType
 	(BindingScopeType)(0),                   // 1: wendycloud.v2.BindingScopeType
 	(BindingEffect)(0),                      // 2: wendycloud.v2.BindingEffect
-	(*BindingPrincipal)(nil),                // 3: wendycloud.v2.BindingPrincipal
-	(*BindingRole)(nil),                     // 4: wendycloud.v2.BindingRole
-	(*BindingScope)(nil),                    // 5: wendycloud.v2.BindingScope
-	(*Binding)(nil),                         // 6: wendycloud.v2.Binding
-	(*ListBindingsRequest)(nil),             // 7: wendycloud.v2.ListBindingsRequest
-	(*ListBindingsResponse)(nil),            // 8: wendycloud.v2.ListBindingsResponse
-	(*CreateBindingRequest)(nil),            // 9: wendycloud.v2.CreateBindingRequest
-	(*DeleteBindingRequest)(nil),            // 10: wendycloud.v2.DeleteBindingRequest
-	(*DeleteBindingResponse)(nil),           // 11: wendycloud.v2.DeleteBindingResponse
-	(*GetEffectivePermissionsRequest)(nil),  // 12: wendycloud.v2.GetEffectivePermissionsRequest
-	(*GrantedPermission)(nil),               // 13: wendycloud.v2.GrantedPermission
-	(*GetEffectivePermissionsResponse)(nil), // 14: wendycloud.v2.GetEffectivePermissionsResponse
-	(*ListRoleHoldersRequest)(nil),          // 15: wendycloud.v2.ListRoleHoldersRequest
-	(*ListRoleHoldersResponse)(nil),         // 16: wendycloud.v2.ListRoleHoldersResponse
-	(RoleKind)(0),                           // 17: wendycloud.v2.RoleKind
-	(*timestamppb.Timestamp)(nil),           // 18: google.protobuf.Timestamp
-	(*SignedRequest)(nil),                   // 19: wendycloud.v2.SignedRequest
+	(BindingOrigin)(0),                      // 3: wendycloud.v2.BindingOrigin
+	(RealmGroupsEvaluation)(0),              // 4: wendycloud.v2.RealmGroupsEvaluation
+	(*BindingPrincipal)(nil),                // 5: wendycloud.v2.BindingPrincipal
+	(*BindingRole)(nil),                     // 6: wendycloud.v2.BindingRole
+	(*BindingScope)(nil),                    // 7: wendycloud.v2.BindingScope
+	(*Binding)(nil),                         // 8: wendycloud.v2.Binding
+	(*ListBindingsRequest)(nil),             // 9: wendycloud.v2.ListBindingsRequest
+	(*ListBindingsResponse)(nil),            // 10: wendycloud.v2.ListBindingsResponse
+	(*CreateBindingRequest)(nil),            // 11: wendycloud.v2.CreateBindingRequest
+	(*DeleteBindingRequest)(nil),            // 12: wendycloud.v2.DeleteBindingRequest
+	(*DeleteBindingResponse)(nil),           // 13: wendycloud.v2.DeleteBindingResponse
+	(*GetEffectivePermissionsRequest)(nil),  // 14: wendycloud.v2.GetEffectivePermissionsRequest
+	(*GrantedPermission)(nil),               // 15: wendycloud.v2.GrantedPermission
+	(*GetEffectivePermissionsResponse)(nil), // 16: wendycloud.v2.GetEffectivePermissionsResponse
+	(*ListRoleHoldersRequest)(nil),          // 17: wendycloud.v2.ListRoleHoldersRequest
+	(*ListRoleHoldersResponse)(nil),         // 18: wendycloud.v2.ListRoleHoldersResponse
+	(RoleKind)(0),                           // 19: wendycloud.v2.RoleKind
+	(*timestamppb.Timestamp)(nil),           // 20: google.protobuf.Timestamp
+	(*SignedRequest)(nil),                   // 21: wendycloud.v2.SignedRequest
 }
 var file_wendycloud_v2_access_proto_depIdxs = []int32{
 	0,  // 0: wendycloud.v2.BindingPrincipal.type:type_name -> wendycloud.v2.BindingPrincipalType
-	17, // 1: wendycloud.v2.BindingRole.kind:type_name -> wendycloud.v2.RoleKind
+	19, // 1: wendycloud.v2.BindingRole.kind:type_name -> wendycloud.v2.RoleKind
 	1,  // 2: wendycloud.v2.BindingScope.type:type_name -> wendycloud.v2.BindingScopeType
-	3,  // 3: wendycloud.v2.Binding.principal:type_name -> wendycloud.v2.BindingPrincipal
-	4,  // 4: wendycloud.v2.Binding.role:type_name -> wendycloud.v2.BindingRole
-	5,  // 5: wendycloud.v2.Binding.scope:type_name -> wendycloud.v2.BindingScope
+	5,  // 3: wendycloud.v2.Binding.principal:type_name -> wendycloud.v2.BindingPrincipal
+	6,  // 4: wendycloud.v2.Binding.role:type_name -> wendycloud.v2.BindingRole
+	7,  // 5: wendycloud.v2.Binding.scope:type_name -> wendycloud.v2.BindingScope
 	2,  // 6: wendycloud.v2.Binding.effect:type_name -> wendycloud.v2.BindingEffect
-	18, // 7: wendycloud.v2.Binding.created_at:type_name -> google.protobuf.Timestamp
-	0,  // 8: wendycloud.v2.ListBindingsRequest.principal_type:type_name -> wendycloud.v2.BindingPrincipalType
-	1,  // 9: wendycloud.v2.ListBindingsRequest.scope_type:type_name -> wendycloud.v2.BindingScopeType
-	2,  // 10: wendycloud.v2.ListBindingsRequest.effect:type_name -> wendycloud.v2.BindingEffect
-	6,  // 11: wendycloud.v2.ListBindingsResponse.bindings:type_name -> wendycloud.v2.Binding
-	0,  // 12: wendycloud.v2.CreateBindingRequest.principal_type:type_name -> wendycloud.v2.BindingPrincipalType
-	1,  // 13: wendycloud.v2.CreateBindingRequest.scope_type:type_name -> wendycloud.v2.BindingScopeType
-	2,  // 14: wendycloud.v2.CreateBindingRequest.effect:type_name -> wendycloud.v2.BindingEffect
-	0,  // 15: wendycloud.v2.GetEffectivePermissionsRequest.principal_type:type_name -> wendycloud.v2.BindingPrincipalType
-	6,  // 16: wendycloud.v2.GrantedPermission.bindings:type_name -> wendycloud.v2.Binding
-	13, // 17: wendycloud.v2.GetEffectivePermissionsResponse.permissions:type_name -> wendycloud.v2.GrantedPermission
-	6,  // 18: wendycloud.v2.ListRoleHoldersResponse.bindings:type_name -> wendycloud.v2.Binding
-	7,  // 19: wendycloud.v2.AccessService.ListBindings:input_type -> wendycloud.v2.ListBindingsRequest
-	19, // 20: wendycloud.v2.AccessService.CreateBinding:input_type -> wendycloud.v2.SignedRequest
-	19, // 21: wendycloud.v2.AccessService.DeleteBinding:input_type -> wendycloud.v2.SignedRequest
-	12, // 22: wendycloud.v2.AccessService.GetEffectivePermissions:input_type -> wendycloud.v2.GetEffectivePermissionsRequest
-	15, // 23: wendycloud.v2.AccessService.ListRoleHolders:input_type -> wendycloud.v2.ListRoleHoldersRequest
-	8,  // 24: wendycloud.v2.AccessService.ListBindings:output_type -> wendycloud.v2.ListBindingsResponse
-	6,  // 25: wendycloud.v2.AccessService.CreateBinding:output_type -> wendycloud.v2.Binding
-	11, // 26: wendycloud.v2.AccessService.DeleteBinding:output_type -> wendycloud.v2.DeleteBindingResponse
-	14, // 27: wendycloud.v2.AccessService.GetEffectivePermissions:output_type -> wendycloud.v2.GetEffectivePermissionsResponse
-	16, // 28: wendycloud.v2.AccessService.ListRoleHolders:output_type -> wendycloud.v2.ListRoleHoldersResponse
-	24, // [24:29] is the sub-list for method output_type
-	19, // [19:24] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	20, // 7: wendycloud.v2.Binding.created_at:type_name -> google.protobuf.Timestamp
+	3,  // 8: wendycloud.v2.Binding.origin:type_name -> wendycloud.v2.BindingOrigin
+	0,  // 9: wendycloud.v2.ListBindingsRequest.principal_type:type_name -> wendycloud.v2.BindingPrincipalType
+	1,  // 10: wendycloud.v2.ListBindingsRequest.scope_type:type_name -> wendycloud.v2.BindingScopeType
+	2,  // 11: wendycloud.v2.ListBindingsRequest.effect:type_name -> wendycloud.v2.BindingEffect
+	8,  // 12: wendycloud.v2.ListBindingsResponse.bindings:type_name -> wendycloud.v2.Binding
+	0,  // 13: wendycloud.v2.CreateBindingRequest.principal_type:type_name -> wendycloud.v2.BindingPrincipalType
+	1,  // 14: wendycloud.v2.CreateBindingRequest.scope_type:type_name -> wendycloud.v2.BindingScopeType
+	2,  // 15: wendycloud.v2.CreateBindingRequest.effect:type_name -> wendycloud.v2.BindingEffect
+	0,  // 16: wendycloud.v2.GetEffectivePermissionsRequest.principal_type:type_name -> wendycloud.v2.BindingPrincipalType
+	8,  // 17: wendycloud.v2.GrantedPermission.bindings:type_name -> wendycloud.v2.Binding
+	15, // 18: wendycloud.v2.GetEffectivePermissionsResponse.permissions:type_name -> wendycloud.v2.GrantedPermission
+	4,  // 19: wendycloud.v2.GetEffectivePermissionsResponse.realm_groups:type_name -> wendycloud.v2.RealmGroupsEvaluation
+	20, // 20: wendycloud.v2.GetEffectivePermissionsResponse.realm_groups_as_of:type_name -> google.protobuf.Timestamp
+	8,  // 21: wendycloud.v2.ListRoleHoldersResponse.bindings:type_name -> wendycloud.v2.Binding
+	9,  // 22: wendycloud.v2.AccessService.ListBindings:input_type -> wendycloud.v2.ListBindingsRequest
+	21, // 23: wendycloud.v2.AccessService.CreateBinding:input_type -> wendycloud.v2.SignedRequest
+	21, // 24: wendycloud.v2.AccessService.DeleteBinding:input_type -> wendycloud.v2.SignedRequest
+	14, // 25: wendycloud.v2.AccessService.GetEffectivePermissions:input_type -> wendycloud.v2.GetEffectivePermissionsRequest
+	17, // 26: wendycloud.v2.AccessService.ListRoleHolders:input_type -> wendycloud.v2.ListRoleHoldersRequest
+	10, // 27: wendycloud.v2.AccessService.ListBindings:output_type -> wendycloud.v2.ListBindingsResponse
+	8,  // 28: wendycloud.v2.AccessService.CreateBinding:output_type -> wendycloud.v2.Binding
+	13, // 29: wendycloud.v2.AccessService.DeleteBinding:output_type -> wendycloud.v2.DeleteBindingResponse
+	16, // 30: wendycloud.v2.AccessService.GetEffectivePermissions:output_type -> wendycloud.v2.GetEffectivePermissionsResponse
+	18, // 31: wendycloud.v2.AccessService.ListRoleHolders:output_type -> wendycloud.v2.ListRoleHoldersResponse
+	27, // [27:32] is the sub-list for method output_type
+	22, // [22:27] is the sub-list for method input_type
+	22, // [22:22] is the sub-list for extension type_name
+	22, // [22:22] is the sub-list for extension extendee
+	0,  // [0:22] is the sub-list for field type_name
 }
 
 func init() { file_wendycloud_v2_access_proto_init() }
@@ -1333,7 +1511,7 @@ func file_wendycloud_v2_access_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wendycloud_v2_access_proto_rawDesc), len(file_wendycloud_v2_access_proto_rawDesc)),
-			NumEnums:      3,
+			NumEnums:      5,
 			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
