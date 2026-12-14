@@ -607,10 +607,13 @@ type hubSubscriber struct {
 	// (statedEncodeSize). Unset for a subscriber that takes the capture's.
 	size appconfig.CameraSize
 	// closed and err are set together, under h.mu, when the producer closes this
-	// subscriber early (its kind was asked for and is not offered). closed keeps
+	// subscriber early (its kind is not offered, or its stream lost data). closed keeps
 	// broadcast and the final teardown from touching the channel twice.
 	closed bool
 	err    error
+	// endOnH264Loss is set for StreamVideo viewers, independently of whether
+	// their request asserts camera parameters. Other consumers handle gaps.
+	endOnH264Loss bool
 	// pendingDrops counts frames dropped for this subscriber since the last one
 	// that was successfully queued, and queuedDrops holds, in the same order as
 	// the frames sitting in ch, the drops that immediately preceded each of
@@ -803,7 +806,8 @@ func (h *deviceHub) subscribeAsKind(explicitHolder string, kind frameKind, prese
 
 // subscribeSized is subscribeAsKind for a subscriber that states a size
 // (hubSubscriber.size), stated under the same lock as its preset is.
-func (h *deviceHub) subscribeSized(explicitHolder string, kind frameKind, preset appconfig.EncodePreset, size appconfig.CameraSize) (int, chan *videoFrame, error) {
+// endOnH264Loss opts StreamVideo viewers into terminating on lost H.264 data.
+func (h *deviceHub) subscribeSized(explicitHolder string, kind frameKind, preset appconfig.EncodePreset, size appconfig.CameraSize, endOnH264Loss ...bool) (int, chan *videoFrame, error) {
 	ch := make(chan *videoFrame, 4)
 	h.mu.Lock()
 	if h.ctx.Err() != nil {
@@ -829,7 +833,8 @@ func (h *deviceHub) subscribeSized(explicitHolder string, kind frameKind, preset
 	}
 	id := h.nextID
 	h.nextID++
-	h.subs[id] = &hubSubscriber{ch: ch, kind: kind, preset: preset, size: size}
+	h.subs[id] = &hubSubscriber{ch: ch, kind: kind, preset: preset, size: size,
+		endOnH264Loss: len(endOnH264Loss) > 0 && endOnH264Loss[0]}
 	if h.subDrops == nil {
 		h.subDrops = make(map[int]uint64)
 	}
@@ -1128,6 +1133,18 @@ func (h *deviceHub) broadcast(frame *videoFrame) bool {
 		default:
 			h.subDrops[id]++
 			sub.pendingDrops++
+			if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 && sub.endOnH264Loss {
+				// H.264 chunks may split a picture, and later pictures can depend
+				// on the missing data. Keep only the contiguous prefix already in
+				// this viewer's queue, then report the loss through pumpFrames.
+				// Do not splice subsequent bytes into a damaged stream or block
+				// the shared producer for the other viewers. Recording/derived
+				// consumers retain their own loss and random-access handling.
+				sub.err = status.Error(codes.ResourceExhausted, "video stream ended: H.264 viewer queue overflowed; reconnect to start a new stream")
+				sub.closed = true
+				close(sub.ch)
+				h.pokeDemandLocked()
+			}
 		}
 	}
 	return true
@@ -2159,9 +2176,8 @@ func streamRequestAssertsParams(req *agentpb.StreamVideoRequest) bool {
 // getOrCreateHub returns the existing hub for path, or starts a new producer and hub.
 // The caller receives a hub with at least one subscriber already registered (the returned id/ch).
 // Returns an error if a hub already exists with different stream parameters.
-// origin labels the kind of consumer joining (see the hubHolder constants); it
-// is recorded against the subscription only when req asserts parameters
-// explicitly.
+// origin identifies StreamVideo viewers for loss handling, and labels a
+// capture hold only when req asserts parameters explicitly.
 func (s *VideoService) getOrCreateHub(ctx context.Context, path string, req *agentpb.StreamVideoRequest, origin string) (h *deviceHub, id int, ch chan *videoFrame, err error) {
 	kind := encodedFrames
 	if req.GetCodec() == agentpb.VideoCodec_VIDEO_CODEC_RAW {
@@ -2218,7 +2234,7 @@ func (s *VideoService) getOrCreateHubSized(ctx context.Context, path string, req
 			// subscribeAsKind checks every refusal again under h.mu: the
 			// producer may refuse raw after the check above, and refuses
 			// the other kinds only there.
-			id, ch, err = h.subscribeSized(explicitHolder, kind, preset, size)
+			id, ch, err = h.subscribeSized(explicitHolder, kind, preset, size, origin == hubHolderStreamClient)
 			s.mu.Unlock()
 			if err != nil {
 				if st, _ := status.FromError(err); st.Code() == codes.Unavailable {
@@ -2258,7 +2274,7 @@ func (s *VideoService) getOrCreateHubSized(ctx context.Context, path string, req
 	}
 	// New hub: the first subscriber is always within the cap, and nothing has
 	// been refused yet.
-	id, ch, _ = h.subscribeSized(explicitHolder, kind, preset, size)
+	id, ch, _ = h.subscribeSized(explicitHolder, kind, preset, size, origin == hubHolderStreamClient)
 	s.hubs[path] = h
 	s.mu.Unlock()
 
