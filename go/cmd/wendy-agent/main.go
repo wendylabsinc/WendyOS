@@ -1242,7 +1242,7 @@ func main() {
 		if !accessPolicy.AllowsNetwork {
 			return
 		}
-		tlsConfig, err := mtls.NewOperatorTLSConfig(certPEM, chainPEM, keyPEM, logger, certNotBeforeFloor(certPEM), orgMode)
+		tlsConfig, err := mtls.NewBLEManagementTLSConfig(certPEM, chainPEM, keyPEM, logger, certNotBeforeFloor(certPEM), orgMode)
 		if err != nil {
 			logger.Error("Failed to build BLE TLS config", zap.Error(err))
 			return
