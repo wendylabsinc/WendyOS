@@ -88,6 +88,28 @@ func TestPrepareBuildHost(t *testing.T) {
 	}
 }
 
+func TestBuildHostConfirm_AsksOnlyAPerson(t *testing.T) {
+	origTerminal, origJSON := isInteractiveTerminalFn, jsonOutput
+	t.Cleanup(func() { isInteractiveTerminalFn, jsonOutput = origTerminal, origJSON })
+	for _, tc := range []struct {
+		name                        string
+		terminal, json, yes, wantIt bool
+	}{
+		{name: "terminal", terminal: true, wantIt: true},
+		{name: "terminal with --yes", terminal: true, yes: true},
+		{name: "terminal with --json", terminal: true, json: true},
+		{name: "script with --yes", yes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isInteractiveTerminalFn = func() bool { return tc.terminal }
+			jsonOutput = tc.json
+			if got := buildHostConfirm(tc.yes) != nil; got != tc.wantIt {
+				t.Fatalf("offers to turn the role on = %v, want %v", got, tc.wantIt)
+			}
+		})
+	}
+}
+
 // `wendy build` never reaches runRemoteBuild, so accepting --build-host there
 // would build locally while the developer believed the Spark was doing it.
 func TestBuildCmd_RefusesBuildHostRatherThanIgnoringIt(t *testing.T) {

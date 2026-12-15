@@ -326,6 +326,15 @@ func prepareBuildHost(ctx context.Context, service agentpbv2.WendyBuildServiceCl
 	return caps, nil
 }
 
+// buildHostConfirm returns nil with --yes: the role lets a whole organization
+// build on the device and stays on, so only a person may turn it on here.
+func buildHostConfirm(yes bool) func(string) (bool, error) {
+	if yes || jsonOutput || !isInteractiveTerminal() {
+		return nil
+	}
+	return func(question string) (bool, error) { return tui.Confirm(question) }
+}
+
 func formatPlatformList(platforms []string) string {
 	if len(platforms) == 0 {
 		return "nothing"
@@ -394,13 +403,7 @@ func runRemoteBuild(
 	defer builder.Close()
 	host = buildHostDisplayName(host, builder)
 
-	var confirm func(string) (bool, error)
-	if opts.yes {
-		confirm = func(string) (bool, error) { return true, nil }
-	} else if !jsonOutput && isInteractiveTerminal() {
-		confirm = func(question string) (bool, error) { return tui.Confirm(question) }
-	}
-	caps, err := prepareBuildHost(ctx, builder.BuildService, host, platform, confirm)
+	caps, err := prepareBuildHost(ctx, builder.BuildService, host, platform, buildHostConfirm(opts.yes))
 	if err != nil {
 		return err
 	}
