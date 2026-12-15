@@ -471,6 +471,25 @@ func TestApplyPreProvisioningFlashReplacesResetRecovery(t *testing.T) {
 	}
 }
 
+func TestApplyPreProvisioning_TurnsTheBuildHostRoleOffOnce(t *testing.T) {
+	cfgDir, configPath := t.TempDir(), t.TempDir()
+	role := filepath.Join(configPath, "build-host-enabled")
+	state := []byte(`{"enrolled":true,"cloudHost":"cloud.wendy.dev","orgId":1,"assetId":42,"keyPem":"fake-key","certPem":"fake-cert"}`)
+	// The second import is a boot on which the first file could not be deleted.
+	for _, keepsRole := range []bool{false, true} {
+		if err := os.WriteFile(role, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cfgDir, "provisioning.json"), state, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		applyPreProvisioning(zap.NewNop(), cfgDir, configPath)
+		if _, err := os.Stat(role); (err == nil) != keepsRole {
+			t.Fatalf("role kept = %v, want %v", err == nil, keepsRole)
+		}
+	}
+}
+
 func TestApplyPreProvisioning_NoFile(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	applyPreProvisioning(logger, t.TempDir(), t.TempDir()) // must not panic

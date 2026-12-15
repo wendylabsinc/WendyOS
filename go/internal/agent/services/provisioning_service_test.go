@@ -176,6 +176,23 @@ func TestStartProvisioning(t *testing.T) {
 	}
 }
 
+func TestStartProvisioning_TurnsTheBuildHostRoleOff(t *testing.T) {
+	svc, dir := newTestProvisioningService(t)
+	defer os.RemoveAll(dir)
+	role := filepath.Join(dir, buildHostEnabledFile)
+	if err := os.WriteFile(role, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.StartProvisioning(context.Background(), &agentpb.StartProvisioningRequest{
+		OrganizationId: 7, CloudHost: "role.wendy.io", AssetId: 70,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(role); !os.IsNotExist(err) {
+		t.Fatalf("a newly enrolled device is still a build host (err=%v)", err)
+	}
+}
+
 func TestUnprovision_NotProvisioned(t *testing.T) {
 	svc, tmpDir := newTestProvisioningService(t)
 	defer os.RemoveAll(tmpDir)
@@ -213,6 +230,12 @@ func TestUnprovision_ClearsStateAndFiles(t *testing.T) {
 		}
 		stateFiles = append(stateFiles, name)
 	}
+
+	// The next organization must opt in to builds itself.
+	if err := os.WriteFile(filepath.Join(tmpDir, buildHostEnabledFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateFiles = append(stateFiles, buildHostEnabledFile)
 
 	// OnUnprovisioned fires asynchronously after the response; capture it.
 	called := make(chan struct{}, 1)

@@ -389,6 +389,9 @@ func (s *ProvisioningService) persistProvisioning(state *provisioningState, keyP
 	if err := WriteDeviceKey(s.configPath, keyPEM); err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to save device key: %v", err)
 	}
+	if err := ClearBuildHostRole(s.configPath); err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to turn the build-host role off: %v", err)
+	}
 	if err := s.saveState(state); err != nil {
 		s.logger.Error("Failed to persist provisioning state", zap.Error(err))
 		return nil, status.Errorf(codes.Internal, "failed to save provisioning state: %v", err)
@@ -569,6 +572,7 @@ func (s *ProvisioningService) clearCredentialFiles() error {
 		filepath.Join(s.configPath, "acme-account-key.pem"),
 		// Held deployment statements, config values in plaintext included.
 		filepath.Join(s.configPath, postboxStateFile),
+		filepath.Join(s.configPath, buildHostEnabledFile),
 	}
 	for _, f := range files {
 		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
