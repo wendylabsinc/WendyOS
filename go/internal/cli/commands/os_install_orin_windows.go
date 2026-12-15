@@ -38,9 +38,19 @@ func pickOrinRecoveryDevice(opts t234InstallOptions) (rcm.RecoveryDevice, error)
 			return nil, err
 		}
 		var recovery []winusb.Device
+		var t234 []rcm.RecoveryDevice
 		for _, d := range devs {
-			if d.IsT234() && match(d.RecoveryDevice()) {
+			if !d.IsT234() {
+				continue
+			}
+			t234 = append(t234, d.RecoveryDevice())
+			if match(d.RecoveryDevice()) {
 				recovery = append(recovery, d)
+			}
+		}
+		if isUnitreeOrinRecovery(opts.DeviceType) {
+			if err := unitreeModuleError(opts.DeviceType, t234); err != nil {
+				return nil, err
 			}
 		}
 		return recovery, nil

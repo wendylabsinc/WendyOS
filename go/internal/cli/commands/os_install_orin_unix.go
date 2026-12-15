@@ -27,7 +27,11 @@ import (
 // pickOrinRecoveryDevice lists T234 modules in recovery mode and selects one,
 // filtered to the install's module family.
 func pickOrinRecoveryDevice(opts t234InstallOptions) (rcm.RecoveryDevice, error) {
-	return pickUnixRecoveryDevice(orinRecoveryHints(opts), orinRecoveryMatch(opts.DeviceType))
+	var check func([]rcm.RecoveryDevice) error
+	if isUnitreeOrinRecovery(opts.DeviceType) {
+		check = func(devs []rcm.RecoveryDevice) error { return unitreeModuleError(opts.DeviceType, devs) }
+	}
+	return pickUnixRecoveryDeviceChecked(orinRecoveryHints(opts), orinRecoveryMatch(opts.DeviceType), check)
 }
 
 // orinStageOne performs the stage-1 RCM boot over gousb with the file chain

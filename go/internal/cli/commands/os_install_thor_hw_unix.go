@@ -46,8 +46,19 @@ func pickThorRecoveryDevice() (thorDevice, error) {
 // Filtering happens before the single-device fast path and on every rescan, so
 // an attached Orin can never be selected by a Thor installation (or vice versa).
 func pickUnixRecoveryDevice(hints recoveryWaitHints, match func(rcm.RecoveryDevice) bool) (rcm.RecoveryDevice, error) {
+	return pickUnixRecoveryDeviceChecked(hints, match, nil)
+}
+
+// pickUnixRecoveryDeviceChecked is pickUnixRecoveryDevice with a check of the
+// full scan, so a board in recovery that can never match stops the wait.
+func pickUnixRecoveryDeviceChecked(hints recoveryWaitHints, match func(rcm.RecoveryDevice) bool, check func([]rcm.RecoveryDevice) error) (rcm.RecoveryDevice, error) {
 	scan := func() ([]rcm.RecoveryDevice, error) {
 		devs, err := rcm.ListRecoveryDevices()
+		if check != nil {
+			if checkErr := check(devs); checkErr != nil {
+				return nil, checkErr
+			}
+		}
 		return filterRecoveryDevices(devs, match), err
 	}
 	for {

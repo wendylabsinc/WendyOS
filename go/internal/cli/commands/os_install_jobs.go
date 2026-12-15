@@ -86,12 +86,14 @@ func fingerprintInstallTarget(t *onboarding.Target) {
 	t.Fingerprint = hex.EncodeToString(sum[:])
 }
 
+var scanInstallJobRecoveryDevices = listInstallJobRecoveryDevices
+
 func probeInstallJobTarget(ctx context.Context, j *onboarding.Job) (*onboarding.Target, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if j.Plan.Method == "usb-recovery" {
-		devs, err := listInstallJobRecoveryDevices()
+		devs, err := scanInstallJobRecoveryDevices()
 		if err != nil {
 			return nil, err
 		}
@@ -99,6 +101,11 @@ func probeInstallJobTarget(ctx context.Context, j *onboarding.Job) (*onboarding.
 		for _, d := range devs {
 			if j.Options.DeviceType == thorDeviceType && d.IsThor() || isT234RecoveryDevice(j.Options.DeviceType) && orinRecoveryMatch(j.Options.DeviceType)(d) {
 				match = append(match, d)
+			}
+		}
+		if len(match) == 0 && isUnitreeOrinRecovery(j.Options.DeviceType) {
+			if err := unitreeModuleError(j.Options.DeviceType, devs); err != nil {
+				return nil, err
 			}
 		}
 		if len(match) != 1 {

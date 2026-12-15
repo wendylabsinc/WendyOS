@@ -64,7 +64,7 @@ func buildInstallPlan(ctx context.Context, o onboarding.Options, resolve func(st
 		p.Requirements = []string{"Confirm the target Linux host, SSH access, sudo access, and Internet connectivity.", "Run the agent installer on the target host: " + linuxDesktopCommand("", "", linuxDesktopMachineLabel)}
 		if o.DeviceType == "unitree-g1" {
 			p.Documentation = "https://docs.wendy.dev/latest/installation/wendy-agent-unitree-g1"
-			p.Requirements = append(p.Requirements, "Use the G1 PC2's vendor Ubuntu installation. Do not flash a generic Jetson developer-kit image onto its custom carrier.")
+			p.Requirements = append(p.Requirements, "Use the G1 PC2's vendor Ubuntu installation. To replace it with WendyOS instead, plan device_type=unitree-g1-pc2 with carrier=g1-pc2; that erases PC2.")
 		}
 		p.NextSteps = []string{"Discover and verify the explicit target with install verify; agent-only systems do not report a WendyOS version or device type.", "Verify the robot's existing ROS topics and DDS configuration before deploying an application."}
 		return p, nil
@@ -78,8 +78,10 @@ func buildInstallPlan(ctx context.Context, o onboarding.Options, resolve func(st
 	jetson := isT234RecoveryDevice(o.DeviceType) || o.DeviceType == thorDeviceType
 	if isUnitreeOrinRecovery(o.DeviceType) {
 		profile := unitreeRecovery(o.DeviceType)
-		if o.Carrier != "" && o.Carrier != profile.carrier {
-			return nil, fmt.Errorf("%s requires carrier=%s for the %s", o.DeviceType, profile.carrier, profile.name)
+		// USB recovery reports the module, never the carrier, so the plan
+		// needs the operator's explicit carrier like a developer kit does.
+		if o.Carrier != profile.carrier {
+			return nil, fmt.Errorf("%s requires carrier=%s for the %s; USB recovery cannot detect the carrier board", o.DeviceType, profile.carrier, profile.name)
 		}
 		if err := checkUnitreeRecoveryOptions(o.DeviceType, o.RootfsOnly, o.Storage); err != nil {
 			return nil, err

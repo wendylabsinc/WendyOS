@@ -17,7 +17,8 @@ server. Install tools are in the `setup` group, which is not listed until you
 call `wendy_tools(groups=["setup"])`. Use `os_install_plan` without a device
 connection. It returns the method,
 published version/artifact, erase scope, requirements and command argument array.
-Jetson planning requires `carrier="developer-kit"`; do not infer this from its SoC.
+Jetson planning requires `carrier="developer-kit"`, `"go2-edu"` or `"g1-pc2"`; USB
+recovery cannot tell them apart, so ask. `unitree-g1` installs only the Agent.
 
 If the tool is still missing after enabling `setup`, check
 `wendy install plan --help`. Update the CLI and
