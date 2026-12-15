@@ -100,15 +100,20 @@ func flushLease(lease tunnelLease) error {
 	return errors.Join(flushTunnelConntrack(netip.PrefixFrom(lease.address4(), 32)), flushTunnelConntrack(netip.PrefixFrom(lease.address6(), 128)))
 }
 
-var forbiddenTunnel4 = []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "240.0.0.0/4", leaseIPv4Pool, "10.99.0.0/16"}
+// 10/8 also covers the lease pool and Wendy Net service addresses.
+var forbiddenTunnel4 = []string{
+	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+	"172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4",
+}
 var forbiddenTunnel6 = []string{"::/128", "::1/128", "fe80::/10", "ff00::/8", "fc00::/7"}
 
-func grantTunnelEgress(ctx context.Context, rules *[]internetRule, tunnel, uplink string, lease tunnelLease) error {
+func grantTunnelEgress(ctx context.Context, rules *[]internetRule, tunnel, uplink string, lease tunnelLease, connected []netip.Prefix) error {
 	for _, family := range []struct {
-		tool, source string
-		forbidden    []string
-	}{{"iptables", lease.address4().String(), forbiddenTunnel4}, {"ip6tables", lease.address6().String(), forbiddenTunnel6}} {
-		if family.tool == "ip6tables" && !lease.IPv6 {
+		tool      string
+		source    netip.Addr
+		forbidden []string
+	}{{"iptables", lease.address4(), forbiddenTunnel4}, {"ip6tables", lease.address6(), forbiddenTunnel6}} {
+		if family.source.Is6() && !lease.IPv6 {
 			continue
 		}
 		add := func(table, chain string, args ...string) error {
@@ -119,18 +124,24 @@ func grantTunnelEgress(ctx context.Context, rules *[]internetRule, tunnel, uplin
 				return err
 			}
 		}
-		if err := add("nat", "POSTROUTING", "-s", family.source, "-o", uplink, "-j", "MASQUERADE"); err != nil {
+		if err := add("nat", "POSTROUTING", "-s", family.source.String(), "-o", uplink, "-j", "MASQUERADE"); err != nil {
 			return err
 		}
-		if err := add("filter", "FORWARD", "-i", tunnel, "-o", uplink, "-s", family.source, "-j", "ACCEPT"); err != nil {
+		if err := add("filter", "FORWARD", "-i", tunnel, "-o", uplink, "-s", family.source.String(), "-j", "ACCEPT"); err != nil {
 			return err
 		}
-		for _, prefix := range family.forbidden {
+		forbidden := slices.Clip(family.forbidden)
+		for _, prefix := range connected {
+			if prefix.Addr().Is4() == family.source.Is4() {
+				forbidden = append(forbidden, prefix.String())
+			}
+		}
+		for _, prefix := range forbidden {
 			if err := add("filter", "FORWARD", "-i", tunnel, "-o", uplink, "-d", prefix, "-j", "REJECT"); err != nil {
 				return err
 			}
 		}
-		if err := add("filter", "FORWARD", "-i", uplink, "-o", tunnel, "-d", family.source, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"); err != nil {
+		if err := add("filter", "FORWARD", "-i", uplink, "-o", tunnel, "-d", family.source.String(), "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"); err != nil {
 			return err
 		}
 	}

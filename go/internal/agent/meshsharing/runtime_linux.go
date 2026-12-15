@@ -245,7 +245,7 @@ func (p *linuxTunnelPolicy) SetSharing(ctx context.Context, iface, upstream stri
 		}
 	}
 	share6 := iface != "" && physicalIPv6Uplink(iface) && p.probeIPv6(ctx, iface, upstream)
-	var routes []netlink.Route
+	var routes donorRouting
 	if iface != "" {
 		routes, err = selectedDonorRoutes(iface, share6)
 		if err != nil {
@@ -262,7 +262,7 @@ func (p *linuxTunnelPolicy) SetSharing(ctx context.Context, iface, upstream stri
 		default:
 		}
 	}
-	routesChanged := !sameDonorRoutes(routes, p.donorRouting.routes)
+	routesChanged := !sameDonorRoutes(routes, p.donorRouting)
 	if iface == p.sharing && upstream == p.upstream && share6 == p.sharing6 && !routesChanged && (iface != "" || (len(p.grants) == 0 && len(p.shareRules) == 0 && !p.forwarding6)) {
 		return nil
 	}
@@ -302,7 +302,11 @@ func (p *linuxTunnelPolicy) SetSharing(ctx context.Context, iface, upstream stri
 			return err
 		}
 	}
-	args := []string{"--conf-file=/dev/null", "--keep-in-foreground", "--no-resolv", "--no-hosts", "--bind-interfaces", "--listen-address=" + listen, "--server=" + upstream + "@" + iface, "--cache-size=150", "--pid-file="}
+	args := []string{
+		"--conf-file=/dev/null", "--keep-in-foreground", "--no-resolv", "--no-hosts",
+		"--bogus-priv", "--stop-dns-rebind", "--bind-interfaces", "--listen-address=" + listen,
+		"--server=" + upstream + "@" + iface, "--cache-size=150", "--pid-file=",
+	}
 	if _, err = command(ctx, "dnsmasq", append(args, "--test")...); err != nil {
 		return err
 	}
@@ -378,8 +382,20 @@ func (p *linuxTunnelPolicy) Grant(ctx context.Context, peer meshid.Device) (leas
 			err = errors.Join(err, p.revokeLocked(cleanup, grant))
 		}
 	}()
-	grant.tunnel, err = newInternetTunnel(fmt.Sprintf("%s%x", tunnelPrefix, lease.Slot), p.credentials.Device, peer)
+	grant.tunnel, err = createInternetTunnelDown(fmt.Sprintf("%s%x", tunnelPrefix, lease.Slot), p.credentials.Device, peer)
 	if err != nil {
+		return lease, err
+	}
+	// Rules are inserted at the head of FORWARD, so the broad ACCEPT
+	// exists briefly before its REJECTs. Keep the tunnel down until both
+	// the firewall and source-specific routing are in place.
+	if err = grantTunnelEgress(ctx, &grant.rules, grant.tunnel.link.Name, p.sharing, lease, p.donorRouting.connected); err != nil {
+		return lease, err
+	}
+	if err = addDonorLeaseRules(grant.tunnel.link.Name, lease, &grant.routingRules); err != nil {
+		return lease, err
+	}
+	if err = netlink.LinkSetUp(grant.tunnel.link); err != nil {
 		return lease, err
 	}
 	if err = grant.tunnel.route(lease.address4(), false); err != nil {
@@ -390,11 +406,7 @@ func (p *linuxTunnelPolicy) Grant(ctx context.Context, peer meshid.Device) (leas
 			return lease, err
 		}
 	}
-	if err = addDonorLeaseRules(grant.tunnel.link.Name, lease, &grant.routingRules); err != nil {
-		return lease, err
-	}
-	err = grantTunnelEgress(ctx, &grant.rules, grant.tunnel.link.Name, p.sharing, lease)
-	return lease, err
+	return lease, nil
 }
 
 func (p *linuxTunnelPolicy) revokeLocked(ctx context.Context, grant *grantedTunnel) error {

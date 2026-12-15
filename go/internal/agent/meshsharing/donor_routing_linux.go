@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,19 +23,22 @@ const donorRoutingTable = 18868
 const donorRoutingPriority = 18868
 const donorUnreachablePriority = 18869
 
-type donorRouting struct{ routes []netlink.Route }
+type donorRouting struct {
+	routes    []netlink.Route
+	connected []netip.Prefix // firewall exclusions, never installed in the lease table
+}
 
-// Read the chosen interface's native defaults on every reconciliation. DHCP/RA
-// can change a gateway without changing either the interface or DNS address.
-func selectedDonorRoutes(iface string, ipv6 bool) ([]netlink.Route, error) {
+// DHCP/RA can change a gateway or an on-link network without changing the
+// interface or DNS address. Refresh both on every sharing reconciliation.
+func selectedDonorRoutes(iface string, ipv6 bool) (donorRouting, error) {
 	link, err := netlink.LinkByName(iface)
 	if err != nil {
-		return nil, err
+		return donorRouting{}, err
 	}
 	if link.Attrs().Flags&net.FlagUp == 0 {
-		return nil, errors.New("selected Internet uplink is down")
+		return donorRouting{}, errors.New("selected Internet uplink is down")
 	}
-	var result []netlink.Route
+	var result donorRouting
 	families := []int{netlink.FAMILY_V4}
 	if ipv6 {
 		families = append(families, netlink.FAMILY_V6)
@@ -42,12 +46,32 @@ func selectedDonorRoutes(iface string, ipv6 bool) ([]netlink.Route, error) {
 	for _, family := range families {
 		routes, err := netlink.RouteListFiltered(family, &netlink.Route{Table: unix.RT_TABLE_MAIN, LinkIndex: link.Attrs().Index}, netlink.RT_FILTER_TABLE|netlink.RT_FILTER_OIF)
 		if err != nil {
-			return nil, err
+			return donorRouting{}, err
+		}
+		// Include assigned subnets even when the address has noprefixroute.
+		addresses, err := netlink.AddrList(link, family)
+		if err != nil {
+			return donorRouting{}, err
+		}
+		for _, addr := range addresses {
+			if err := result.addConnected(addr.IPNet); err != nil {
+				return donorRouting{}, err
+			}
 		}
 		var best *netlink.Route
 		for i := range routes {
 			r := &routes[i]
-			if r.Flags&(unix.RTNH_F_DEAD|unix.RTNH_F_LINKDOWN) != 0 || r.Type != unix.RTN_UNICAST || len(r.MultiPath) != 0 || (r.Dst != nil && r.Dst.String() != "0.0.0.0/0" && r.Dst.String() != "::/0") {
+			if r.Flags&(unix.RTNH_F_DEAD|unix.RTNH_F_LINKDOWN) != 0 || r.Type != unix.RTN_UNICAST || len(r.MultiPath) != 0 {
+				continue
+			}
+			if r.Dst != nil && r.Dst.String() != "0.0.0.0/0" && r.Dst.String() != "::/0" {
+				// IPv6 on-link routes can have universe scope. A route via
+				// another router is not a directly connected network.
+				if len(r.Gw) == 0 && r.Via == nil {
+					if err := result.addConnected(r.Dst); err != nil {
+						return donorRouting{}, err
+					}
+				}
 				continue
 			}
 			if best == nil || r.Priority < best.Priority {
@@ -55,7 +79,7 @@ func selectedDonorRoutes(iface string, ipv6 bool) ([]netlink.Route, error) {
 			}
 		}
 		if best == nil {
-			return nil, fmt.Errorf("selected Internet uplink %s has no native IPv%d default", iface, map[int]int{netlink.FAMILY_V4: 4, netlink.FAMILY_V6: 6}[family])
+			return donorRouting{}, fmt.Errorf("selected Internet uplink %s has no native IPv%d default", iface, map[int]int{netlink.FAMILY_V4: 4, netlink.FAMILY_V6: 6}[family])
 		}
 		// The terminal route has no interface: deleting the selected interface must
 		// never turn a table miss into fallback through another native default.
@@ -64,21 +88,40 @@ func selectedDonorRoutes(iface string, ipv6 bool) ([]netlink.Route, error) {
 		if family == netlink.FAMILY_V6 {
 			zero, bits = net.IPv6zero, 128
 		}
-		result = append(result, netlink.Route{Table: donorRoutingTable, Protocol: tunnelProtocol, Family: family, Type: unix.RTN_UNREACHABLE, Priority: 32767, Dst: &net.IPNet{IP: zero, Mask: net.CIDRMask(0, bits)}})
+		result.routes = append(result.routes, netlink.Route{Table: donorRoutingTable, Protocol: tunnelProtocol, Family: family, Type: unix.RTN_UNREACHABLE, Priority: 32767, Dst: &net.IPNet{IP: zero, Mask: net.CIDRMask(0, bits)}})
 		if len(best.Gw) != 0 {
 			address, ok := netip.AddrFromSlice(best.Gw)
 			if !ok {
-				return nil, errors.New("invalid selected Internet gateway")
+				return donorRouting{}, errors.New("invalid selected Internet gateway")
 			}
-			result = append(result, netlink.Route{Table: donorRoutingTable, Protocol: tunnelProtocol, Family: family, Type: unix.RTN_UNICAST, LinkIndex: best.LinkIndex, Dst: tunnelIPNet(address.Unmap()), Scope: netlink.SCOPE_LINK})
+			// A point-to-point uplink can have a gateway outside its assigned prefix.
+			address = address.Unmap()
+			gateway := tunnelIPNet(address)
+			result.connected = append(result.connected, netip.PrefixFrom(address, address.BitLen()))
+			result.routes = append(result.routes, netlink.Route{Table: donorRoutingTable, Protocol: tunnelProtocol, Family: family, Type: unix.RTN_UNICAST, LinkIndex: best.LinkIndex, Dst: gateway, Scope: netlink.SCOPE_LINK})
 		}
-		result = append(result, netlink.Route{Table: donorRoutingTable, Protocol: tunnelProtocol, Family: family, Type: unix.RTN_UNICAST, LinkIndex: best.LinkIndex, Gw: best.Gw, Src: best.Src, Priority: 100, MTU: best.MTU, Dst: &net.IPNet{IP: zero, Mask: net.CIDRMask(0, bits)}})
+		result.routes = append(result.routes, netlink.Route{Table: donorRoutingTable, Protocol: tunnelProtocol, Family: family, Type: unix.RTN_UNICAST, LinkIndex: best.LinkIndex, Gw: best.Gw, Src: best.Src, Priority: 100, MTU: best.MTU, Dst: &net.IPNet{IP: zero, Mask: net.CIDRMask(0, bits)}})
 	}
+	// Netlink dump order is not stable. Avoid revoking leases on reorder.
+	slices.SortFunc(result.connected, netip.Prefix.Compare)
+	result.connected = slices.Compact(result.connected)
 	return result, nil
 }
 
-func sameDonorRoutes(a, b []netlink.Route) bool {
-	if len(a) != len(b) {
+func (d *donorRouting) addConnected(network *net.IPNet) error {
+	prefix, err := netip.ParsePrefix(network.String())
+	if err != nil {
+		return fmt.Errorf("invalid Internet uplink prefix: %w", err)
+	}
+	if prefix.Bits() != 0 {
+		d.connected = append(d.connected, prefix.Masked())
+	}
+	return nil
+}
+
+func sameDonorRoutes(want, live donorRouting) bool {
+	a, b := want.routes, live.routes
+	if !slices.Equal(want.connected, live.connected) || len(a) != len(b) {
 		return false
 	}
 	for i := range a {
@@ -136,16 +179,17 @@ func removeDonorLeaseRules(installed *[]netlink.Rule) error {
 	return errors.Join(errs...)
 }
 
-func (d *donorRouting) install(routes []netlink.Route) error {
+func (d *donorRouting) install(want donorRouting) error {
 	if err := checkDonorRoutingAvailable(); err != nil {
 		return err
 	}
-	for _, route := range routes {
+	for _, route := range want.routes {
 		if err := netlink.RouteAdd(&route); err != nil {
 			return err
 		}
 		d.routes = append(d.routes, route)
 	}
+	d.connected = want.connected
 	return nil
 }
 
@@ -160,6 +204,7 @@ func (d *donorRouting) close() error {
 		}
 	}
 	d.routes = remaining
+	d.connected = nil
 	return errors.Join(errs...)
 }
 

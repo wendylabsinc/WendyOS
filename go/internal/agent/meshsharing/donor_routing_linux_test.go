@@ -67,6 +67,10 @@ func TestDonorRoutingNamespaceProcess(t *testing.T) {
 		}
 	}
 	lease := tunnelLease{Slot: 1, IPv6: true}
+	// Provide return routes for both simulated sources so reverse path
+	// filtering on the dummy interface permits the route lookups below.
+	run("-4", "route", "add", lease.address4().String()+"/32", "dev", "wlmi1")
+	run("-4", "route", "add", "10.88.0.2/32", "dev", "wlmi1")
 	routes, err := selectedDonorRoutes("uplink1", true)
 	if err != nil {
 		t.Fatal(err)
@@ -114,6 +118,27 @@ func TestDonorRoutingNamespaceProcess(t *testing.T) {
 	if out := run("-4", "route", "get", "203.0.113.7", "from", "10.88.0.2", "iif", "wlmi1"); !strings.Contains(out, "dev uplink0") {
 		t.Fatalf("wrong source matched: %s", out)
 	}
+	// A new on-link route must invalidate the firewall even if the
+	// default gateway and DNS server are unchanged.
+	run("-4", "route", "add", "203.0.113.0/24", "dev", "uplink1")
+	additional, err := selectedDonorRoutes("uplink1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sameDonorRoutes(routes, additional) {
+		t.Fatal("connected prefix change was ignored")
+	}
+	run("-4", "route", "del", "203.0.113.0/24", "dev", "uplink1")
+	// A routed destination behind the same gateway stays available.
+	run("-4", "route", "add", "203.0.113.0/24", "via", "198.18.1.1", "dev", "uplink1")
+	routed, err := selectedDonorRoutes("uplink1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameDonorRoutes(policy, routed) {
+		t.Fatal("routed destination incorrectly changed the connected prefixes")
+	}
+	run("-4", "route", "del", "203.0.113.0/24", "dev", "uplink1")
 	// Refresh detects a new gateway even though interface and DNS stay unchanged.
 	run("-4", "route", "replace", "default", "via", "198.18.1.3", "dev", "uplink1", "metric", "100")
 	changed, err := selectedDonorRoutes("uplink1", true)
@@ -182,7 +207,7 @@ func TestDonorRoutingNamespaceProcess(t *testing.T) {
 	if err := netlink.RouteAdd(&foreignRoute); err != nil {
 		t.Fatal(err)
 	}
-	for _, route := range changed {
+	for _, route := range changed.routes {
 		if route.Type == unix.RTN_UNREACHABLE {
 			if err := netlink.RouteAdd(&route); err != nil {
 				t.Fatal(err)
