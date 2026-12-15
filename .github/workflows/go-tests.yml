@@ -1565,6 +1565,9 @@ jobs:
           go test ./internal/cli/commands -run '^(TestEnsureQEMUOnWindows|TestSimulatorWithoutDetachedSupport|TestDiscoverKeepsScanningWhenSimulatorNeedsForegroundStart|TestDiscoverSimulatorGuidanceFitsPopulatedTerminal|TestVMStorage|TestVMImageSpace|TestVMCreate)' -v -count=1 -timeout 120s
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Test the listener probe against real netstat
+        run: python .github/scripts/windows_listener_probe_test.py -v
+
       - name: Boot packaged Windows QEMU and connect through the CLI
         shell: pwsh
         timeout-minutes: 26
