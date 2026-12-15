@@ -59,6 +59,10 @@ single-image app, and `<app>-<service>` for each service of a
 files are cleared and rewritten at the start of each build with that id, but
 are not deleted after the build finishes.
 
+Enrolling or unenrolling the device deletes the source files of past builds. On
+WendyOS it deletes the build cache too. A BuildKit you installed yourself keeps
+its cache: delete it by hand before you give the device to someone else.
+
 Builds with the same id are serialised on a host. Builds with different ids can
 run concurrently, so the services of one app build side by side and each keeps
 its own cache between runs. This prevents one build from replacing source files
