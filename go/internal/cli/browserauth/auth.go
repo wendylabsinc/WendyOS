@@ -70,9 +70,11 @@ type Profile struct {
 	Expires        string `json:"expires"`
 }
 type Session struct {
-	Settings *Settings
-	Store    CredentialStore
-	Pending  PendingStore
+	// LoginProgress reports public sign-in phases to a browser waiting for enrollment.
+	LoginProgress func(string)
+	Settings      *Settings
+	Store         CredentialStore
+	Pending       PendingStore
 	// RequireHostedMCPPolicy is set by the hosted gateway, never from saved
 	// credentials. Its verified user tokens must permit both MCP channels.
 	RequireHostedMCPPolicy                bool
@@ -321,9 +323,15 @@ func (s *Session) completeLogin(ctx context.Context, code, issuer string) (Profi
 	if subject == "" || !canonicalUUID(tenant) {
 		return Profile{}, errors.New("Token is missing its operator or tenant identity")
 	}
+	if s.LoginProgress != nil {
+		s.LoginProgress("certificate")
+	}
 	certificate, e := requestPKIIdentityCertificate(ctx, s.Client, s.settings().IdentityEndpoint, s.privatePEM, s.key, t.Access, tenant, subject)
 	if e != nil {
 		return Profile{}, e
+	}
+	if s.LoginProgress != nil {
+		s.LoginProgress("dashboard")
 	}
 	cloud, e := s.exchange(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {t.Refresh}, "resource": {s.settings().CloudResource}})
 	if e != nil {

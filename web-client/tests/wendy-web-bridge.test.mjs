@@ -36,6 +36,8 @@ const settings={auth_base:'https://auth.example',client_id:'cloud-login',identit
 assert.match((await worker.call('init',{...settings,auth_base:'http://auth.example'})).error,/HTTPS/,'init refuses settings that fail Validate');
 assert.equal((await worker.call('init',settings)).result,true);
 assert.match((await worker.call('init',settings)).error,/already initialized/,'the services cannot be changed once set');
+assert.equal((await worker.call('dashboard-restore',{refresh:true})).result,null);
+assert.match((await worker.call('dashboard-proof',{tenant:'tenant-a',subject:'u',htu:'https://cloud.example/service/Read'})).error,/Sign in to the dashboard first/);
 assert.equal((await worker.call('credential',{tenant:'tenant-a'})).error,'Sign in with Wendy first');
 assert.equal((await worker.call('sign',{tenant:'tenant-a',bytes:new Uint8Array([1,2,3])})).error,'Sign in with Wendy first');
 assert.equal((await worker.call('sign',{tenant:'tenant-a'})).error,'Nothing to sign','bytes cross only as a Uint8Array');

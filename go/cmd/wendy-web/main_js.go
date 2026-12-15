@@ -51,6 +51,7 @@ type signature []byte
 
 type bridge struct {
 	auth            *browserauth.Session
+	dashboard       *browserauth.DashboardLogin
 	initialized     bool
 	mu              sync.Mutex
 	conn            *grpcclient.AgentConnection
@@ -98,7 +99,7 @@ func main() {
 		return nil
 	})
 	js.Global().Set("wendyRequest", callback)
-	send(map[string]any{"ready": true})
+	send(map[string]any{"ready": true, "dashboardLogin": true})
 	select {}
 }
 
@@ -120,7 +121,7 @@ func (b *bridge) handle(r request) (any, error) {
 			return nil, errors.New("The Wendy client is already initialized")
 		}
 		b.initialized = true
-		b.auth = &browserauth.Session{Settings: &settings, Client: &http.Client{}, Store: browserCredentialStore{}, Pending: browserPendingStore{}}
+		b.auth = &browserauth.Session{LoginProgress: func(phase string) { event("auth-progress", phase) }, Settings: &settings, Client: &http.Client{}, Store: browserCredentialStore{}, Pending: browserPendingStore{}}
 		return true, nil
 	}
 	// The console builds postbox-relayed payloads itself; this gives it the
@@ -146,6 +147,53 @@ func (b *bridge) handle(r request) (any, error) {
 		return map[string]any{"seconds": until.Unix()}, nil
 	}
 	// SECURITY: signing raw bytes is the approved console design (sem, 2026-10-19 22:55): the console builds its JWS, DPoP and management-request inputs, which verifiers check byte for byte, so no prefix can be added. Only same-origin script reaches this worker; it can use the key, never export it.
+	if r.Method == "dashboard-restore" || r.Method == "dashboard-proof" {
+		var p struct {
+			org
+			HTU     string `json:"htu"`
+			Refresh bool   `json:"refresh"`
+		}
+		if err := json.Unmarshal(r.Params, &p); err != nil {
+			return nil, err
+		}
+		if p.Tenant != "" {
+			if err := selectOrg(p.org); err != nil {
+				return nil, err
+			}
+		}
+		if r.Method == "dashboard-restore" {
+			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+			defer cancel()
+			login, err := b.auth.RestoreDashboard(ctx, p.Refresh)
+			b.dashboard = nil
+			if err != nil || login == nil {
+				return nil, err
+			}
+			if (p.Tenant != "" && login.Profile.Tenant != p.Tenant) || (p.Subject != "" && login.Profile.Subject != p.Subject) {
+				return nil, errors.New("Saved dashboard account changed")
+			}
+			b.dashboard = login
+			return login, nil
+		}
+		if b.dashboard == nil || p.Tenant != b.dashboard.Profile.Tenant || p.Subject != b.dashboard.Profile.Subject {
+			return nil, errors.New("Sign in to the dashboard first")
+		}
+		// Consult the slot on every proof so another tab's sign-out or new
+		// sign-in immediately retires this worker's in-memory credential.
+		raw, err := (browserCredentialStore{}).Load()
+		if err != nil {
+			return nil, err
+		}
+		var saved savedRecord
+		if err := json.Unmarshal(raw, &saved); err != nil {
+			return nil, errors.New("Dashboard sign-in is unavailable")
+		}
+		proof, err := b.dashboard.Proof(p.HTU, saved.Profile, saved.Certificate.PemCertificate)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"proof": proof, "accessToken": b.dashboard.AccessToken}, nil
+	}
 	if r.Method == "credential" || r.Method == "sign" {
 		var p org
 		if len(r.Params) > 0 {
@@ -322,6 +370,9 @@ func (b *bridge) handle(r request) (any, error) {
 			}
 			return b.auth.Restore(ctx)
 		case "auth-signout":
+			if b.dashboard != nil && (p.Tenant == "" || p.Tenant == b.dashboard.Profile.Tenant) {
+				b.dashboard = nil
+			}
 			// With no tenant, every organization signs out.
 			if p.Tenant == "" || p.Tenant == b.auth.Profile().Tenant {
 				if err := b.auth.SignOut(); err != nil {
@@ -838,7 +889,7 @@ func (b *bridge) operator(ctx context.Context, o org, fresh bool) (savedRecord, 
 	if err != nil || string(want) != string(got) {
 		return savedRecord{}, nil, errors.New("Saved certificate does not match the operator. Sign in again")
 	}
-	if now := time.Now(); now.After(leaf.NotAfter) || now.Before(leaf.NotBefore) {
+	if now := time.Now(); !now.Before(leaf.NotAfter) || now.Before(leaf.NotBefore) {
 		return savedRecord{}, nil, errors.New("Saved certificate has expired or is not yet valid. Sign in again")
 	}
 	return saved, key, nil

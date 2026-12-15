@@ -77,6 +77,8 @@ self.onmessage = ({ data }) => {
           "cloud-discover",
           "cloud-connect",
           "credential",
+          "dashboard-restore",
+          "dashboard-proof",
           "sign",
           "registry-key",
           "registry-unwrap",
