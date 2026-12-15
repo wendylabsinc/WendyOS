@@ -221,7 +221,7 @@ func buildChunkingMode(mode string) agentpbv2.ChunkingMode {
 // buildkitdInstallHint is the remedy for a Linux build host with no BuildKit
 // daemon. One string, so the run preflight and `build-host status` name the
 // same daemon and the same socket the agent looks for.
-const buildkitdInstallHint = "install buildkitd there and start it on unix:///run/buildkit/buildkitd.sock"
+const buildkitdInstallHint = "run `wendy device build-host enable --device <build-host>` to start it on WendyOS, or install buildkitd there and start it on unix:///run/buildkit/buildkitd.sock"
 
 // buildHostInternetRemedy names the fix for a build host with no internet.
 //
