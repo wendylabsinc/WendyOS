@@ -48,7 +48,7 @@ func runCameraDHCP(cmd *cobra.Command, action, iface string) error {
 		return err
 	}
 	defer target.Close()
-	if isLiteCameraTarget(target) {
+	if isLiteTarget(target) {
 		return fmt.Errorf("camera DHCP is managed by a WendyOS device, not a Wendy Lite camera")
 	}
 	conn, err := connectFromSelectedDevice(target, resolveConfig{})

@@ -27,6 +27,10 @@ func newHardwareListCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List hardware capabilities",
+		Long: `List hardware capabilities. With --json, WendyOS returns an array of capabilities.
+Wendy Lite requires firmware that supports the SensorLink manifest and returns
+an object with device_info, build_info (null on older firmware), and sensor_manifest.
+The --category filter is unavailable on Wendy Lite.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			target, err := resolveTarget(ctx, IncludeBluetooth())
@@ -34,6 +38,10 @@ func newHardwareListCmd() *cobra.Command {
 				return err
 			}
 			defer target.Close()
+
+			if isLiteTarget(target) {
+				return listLiteHardware(cmd, target, category)
+			}
 
 			if target.Bluetooth != nil && target.Bluetooth.IsWendyAgent() {
 				cliLogln("Connecting to %s via Bluetooth...", target.Bluetooth.DisplayName)

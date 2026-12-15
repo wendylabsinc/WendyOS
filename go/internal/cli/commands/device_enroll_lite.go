@@ -41,7 +41,7 @@ type liteEnrollmentDevice interface {
 // with the existing enroll command and the provider's connection handling.
 func runSelectedDeviceEnrollment(cmd *cobra.Command, target *SelectedDevice, auth *config.AuthConfig, name string, orgID int32, acmeDirectoryURL string, opts liteEnrollmentOptions) error {
 	offline, _ := cmd.Flags().GetBool("offline")
-	if target.External != nil && target.External.ProviderKey == "wendy-lite" {
+	if isLiteTarget(target) {
 		if offline {
 			return fmt.Errorf("--offline requires a WendyOS device with USB Ethernet")
 		}
