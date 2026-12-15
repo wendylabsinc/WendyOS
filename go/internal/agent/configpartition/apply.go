@@ -1061,8 +1061,8 @@ func applyPreProvisioning(logger *zap.Logger, cfgDir, configPath string) {
 	// first one is a new enrollment.
 	key, err := os.ReadFile(filepath.Join(configPath, "device-key.pem"))
 	if err != nil || string(key) != state.KeyPEM {
-		if err := services.ClearBuildHostRole(configPath); err != nil {
-			logger.Error("Failed to turn the build-host role off", zap.Error(err))
+		if err := services.ResetBuildHost(configPath); err != nil {
+			logger.Error("Failed to reset the build host", zap.Error(err))
 			return
 		}
 	}

@@ -256,7 +256,7 @@ func TestCloudResetVerifiedPendingRecoversWithoutNetworkOrNewFile(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(entries) != 1 || entries[0].Name() != "provisioning.json" {
+			if len(entries) != 2 || entries[0].Name() != buildDataStaleFile || entries[1].Name() != "provisioning.json" {
 				t.Fatalf("extra recovery/credential files: %v", entries)
 			}
 			record, _, err := unenrollproof.ReadCompletion(got)
