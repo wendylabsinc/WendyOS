@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -202,11 +203,12 @@ func TestSharingNamespaceDonorProcess(t *testing.T) {
 	}
 }
 
-// All targets have live listeners behind the donor. The last two are on
-// directly connected uplink prefixes outside the static private ranges.
+// The last target in each list shares an uplink subnet with the donor.
+// Public IPv4 peers stay reachable. Global IPv6 peers on the LAN do not.
+var allowedSharingTargets = []string{"198.51.100.7", "2001:db8:feed::7", "203.0.113.7"}
 var blockedSharingTargets = []string{
 	"10.99.1.1", "fd99::1", "10.123.1.1", "172.31.1.1", "192.168.1.1", "100.127.1.1",
-	"203.0.113.7", "2001:db8:201::7",
+	"2001:db8:201::7",
 }
 
 func TestSharingNamespaceBorrowerProcess(t *testing.T) {
@@ -229,7 +231,7 @@ func TestSharingNamespaceBorrowerProcess(t *testing.T) {
 		cancel() // reconciliation's context must not kill the established lease.
 	}
 	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
-	for _, upstream := range []string{"198.51.100.7", "2001:db8:feed::7"} {
+	for _, upstream := range allowedSharingTargets {
 		response, err := client.Get("http://" + net.JoinHostPort(upstream, "18081"))
 		if err != nil {
 			t.Fatal(err)
@@ -366,9 +368,8 @@ func TestSharingPolicyDualStackAcrossIPv6Namespaces(t *testing.T) {
 	run("link", "set", rootIface, "up")
 	run("addr", "add", "10.201.0.1/30", "dev", rootIface)
 	run("-6", "addr", "add", "2001:db8:201::1/64", "dev", rootIface, "nodad")
-	run("addr", "add", "198.51.100.7/32", "dev", rootIface)
-	run("-6", "addr", "add", "2001:db8:feed::7/128", "dev", rootIface, "nodad")
-	for _, target := range blockedSharingTargets {
+	targets := slices.Concat(allowedSharingTargets, blockedSharingTargets)
+	for _, target := range targets {
 		if netip.MustParseAddr(target).Is4() {
 			run("addr", "add", target+"/32", "dev", rootIface)
 		} else {
@@ -377,12 +378,12 @@ func TestSharingPolicyDualStackAcrossIPv6Namespaces(t *testing.T) {
 	}
 	run("-n", donor, "link", "set", "uplink1", "up")
 	run("-n", donor, "addr", "add", "10.201.0.2/30", "dev", "uplink1")
-	run("-n", donor, "addr", "add", "203.0.113.2/24", "dev", "uplink1", "noprefixroute")
+	run("-n", donor, "addr", "add", "203.0.113.2/24", "dev", "uplink1")
 	run("-n", donor, "-6", "addr", "add", "2001:db8:201::2/64", "dev", "uplink1", "nodad")
 	run("-n", donor, "route", "add", "default", "via", "10.201.0.1", "metric", "100")
 	run("-n", donor, "-6", "route", "add", "default", "via", "2001:db8:201::1", "metric", "100")
 	// A healthy selected Wi-Fi uplink must win for leases even when the host's
-	// native defaults prefer another interface. The public targets are off-link,
+	// native defaults prefer another interface. The first two targets are off-link,
 	// so connected routes cannot accidentally make this regression pass.
 	run("-n", donor, "link", "add", "uplink0", "type", "dummy")
 	run("-n", donor, "link", "set", "uplink0", "up")
@@ -397,7 +398,7 @@ func TestSharingPolicyDualStackAcrossIPv6Namespaces(t *testing.T) {
 	if out, err := exec.Command("ip", "-n", transit, "-4", "route", "show").CombinedOutput(); err != nil || len(bytes.TrimSpace(out)) != 0 {
 		t.Fatalf("unexpected IPv4 transit route: %v %s", err, out)
 	}
-	for _, target := range append([]string{"198.51.100.7", "2001:db8:feed::7"}, blockedSharingTargets...) {
+	for _, target := range targets {
 		expectedSource := "10.201.0.2"
 		if netip.MustParseAddr(target).Is6() {
 			expectedSource = "2001:db8:201::2"

@@ -107,13 +107,15 @@ var forbiddenTunnel4 = []string{
 }
 var forbiddenTunnel6 = []string{"::/128", "::1/128", "fe80::/10", "ff00::/8", "fc00::/7"}
 
-func grantTunnelEgress(ctx context.Context, rules *[]internetRule, tunnel, uplink string, lease tunnelLease, connected []netip.Prefix) error {
+func grantTunnelEgress(ctx context.Context, rules *[]internetRule, tunnel, uplink string, lease tunnelLease, uplinkPrefixes6 []string) error {
 	for _, family := range []struct {
-		tool      string
-		source    netip.Addr
-		forbidden []string
-	}{{"iptables", lease.address4(), forbiddenTunnel4}, {"ip6tables", lease.address6(), forbiddenTunnel6}} {
-		if family.source.Is6() && !lease.IPv6 {
+		tool, source string
+		forbidden    []string
+	}{
+		{"iptables", lease.address4().String(), forbiddenTunnel4},
+		{"ip6tables", lease.address6().String(), slices.Concat(forbiddenTunnel6, uplinkPrefixes6)},
+	} {
+		if family.tool == "ip6tables" && !lease.IPv6 {
 			continue
 		}
 		add := func(table, chain string, args ...string) error {
@@ -124,24 +126,18 @@ func grantTunnelEgress(ctx context.Context, rules *[]internetRule, tunnel, uplin
 				return err
 			}
 		}
-		if err := add("nat", "POSTROUTING", "-s", family.source.String(), "-o", uplink, "-j", "MASQUERADE"); err != nil {
+		if err := add("nat", "POSTROUTING", "-s", family.source, "-o", uplink, "-j", "MASQUERADE"); err != nil {
 			return err
 		}
-		if err := add("filter", "FORWARD", "-i", tunnel, "-o", uplink, "-s", family.source.String(), "-j", "ACCEPT"); err != nil {
+		if err := add("filter", "FORWARD", "-i", tunnel, "-o", uplink, "-s", family.source, "-j", "ACCEPT"); err != nil {
 			return err
 		}
-		forbidden := slices.Clip(family.forbidden)
-		for _, prefix := range connected {
-			if prefix.Addr().Is4() == family.source.Is4() {
-				forbidden = append(forbidden, prefix.String())
-			}
-		}
-		for _, prefix := range forbidden {
+		for _, prefix := range family.forbidden {
 			if err := add("filter", "FORWARD", "-i", tunnel, "-o", uplink, "-d", prefix, "-j", "REJECT"); err != nil {
 				return err
 			}
 		}
-		if err := add("filter", "FORWARD", "-i", uplink, "-o", tunnel, "-d", family.source.String(), "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"); err != nil {
+		if err := add("filter", "FORWARD", "-i", uplink, "-o", tunnel, "-d", family.source, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"); err != nil {
 			return err
 		}
 	}

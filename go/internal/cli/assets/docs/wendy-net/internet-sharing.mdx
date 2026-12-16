@@ -138,9 +138,10 @@ for anything sensitive, as you would on any shared network.
 
 The gateway blocks traffic through the shared connection to private IPv4
 addresses, carrier-grade NAT addresses (`100.64.0.0/10`), IPv6 unique local
-addresses and networks directly connected to its uplink. This includes devices
-on the same LAN even when they have public addresses. The gateway also blocks
-loopback, link-local, multicast and Wendy Net's own address ranges.
+addresses, loopback, link-local, multicast and Wendy Net's own address ranges.
+It also blocks the global IPv6 subnets assigned to its uplink, since devices on
+the same LAN can have global IPv6 addresses. The gateway still allows
+connections to public IPv4 addresses on its own subnet.
 
 The gateway filters private addresses from upstream DNS replies and answers
 reverse lookups for private addresses locally. Apps that depend on an internal

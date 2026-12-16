@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -118,27 +119,19 @@ func TestDonorRoutingNamespaceProcess(t *testing.T) {
 	if out := run("-4", "route", "get", "203.0.113.7", "from", "10.88.0.2", "iif", "wlmi1"); !strings.Contains(out, "dev uplink0") {
 		t.Fatalf("wrong source matched: %s", out)
 	}
-	// A new on-link route must invalidate the firewall even if the
-	// default gateway and DNS server are unchanged.
-	run("-4", "route", "add", "203.0.113.0/24", "dev", "uplink1")
-	additional, err := selectedDonorRoutes("uplink1", true)
-	if err != nil {
-		t.Fatal(err)
+	// Only assigned global IPv6 prefixes enter the dynamic deny list.
+	// Privacy addresses in the same subnet must not trigger lease churn.
+	run("-6", "route", "add", "2001:db8:55::/64", "dev", "uplink1")
+	run("-6", "addr", "add", "fd42::2/64", "dev", "uplink1", "nodad")
+	run("-6", "addr", "add", "2001:db8:1::3/64", "dev", "uplink1", "nodad")
+	run("-6", "addr", "add", "2001:db8:2::2/56", "dev", "uplink1", "nodad", "noprefixroute")
+	if got := ipv6UplinkPrefixes("uplink1"); !slices.Equal(got, []string{"2001:db8:1::/64", "2001:db8:2::/56"}) {
+		t.Fatalf("unexpected uplink exclusions: %v", got)
 	}
-	if sameDonorRoutes(routes, additional) {
-		t.Fatal("connected prefix change was ignored")
+	run("-6", "addr", "del", "2001:db8:2::2/56", "dev", "uplink1")
+	if got := ipv6UplinkPrefixes("uplink1"); !slices.Equal(got, []string{"2001:db8:1::/64"}) {
+		t.Fatalf("stale uplink exclusions: %v", got)
 	}
-	run("-4", "route", "del", "203.0.113.0/24", "dev", "uplink1")
-	// A routed destination behind the same gateway stays available.
-	run("-4", "route", "add", "203.0.113.0/24", "via", "198.18.1.1", "dev", "uplink1")
-	routed, err := selectedDonorRoutes("uplink1", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !sameDonorRoutes(policy, routed) {
-		t.Fatal("routed destination incorrectly changed the connected prefixes")
-	}
-	run("-4", "route", "del", "203.0.113.0/24", "dev", "uplink1")
 	// Refresh detects a new gateway even though interface and DNS stay unchanged.
 	run("-4", "route", "replace", "default", "via", "198.18.1.3", "dev", "uplink1", "metric", "100")
 	changed, err := selectedDonorRoutes("uplink1", true)
@@ -207,7 +200,7 @@ func TestDonorRoutingNamespaceProcess(t *testing.T) {
 	if err := netlink.RouteAdd(&foreignRoute); err != nil {
 		t.Fatal(err)
 	}
-	for _, route := range changed.routes {
+	for _, route := range changed {
 		if route.Type == unix.RTN_UNREACHABLE {
 			if err := netlink.RouteAdd(&route); err != nil {
 				t.Fatal(err)
