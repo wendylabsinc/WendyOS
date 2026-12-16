@@ -18,7 +18,7 @@ import (
 )
 
 func TestEnrollmentUsesFirmwareChainSelection(t *testing.T) {
-	classical, pq := testTrustPEM(t, true, time.Now().Add(time.Hour)), testMLDSATrustPEM(t)
+	classical, pq := testLiteAnchorPEM(t), testMLDSATrustPEM(t)
 	auth := authFixture(t)
 	for _, tc := range []struct {
 		name          string
@@ -33,10 +33,11 @@ func TestEnrollmentUsesFirmwareChainSelection(t *testing.T) {
 		{"explicit compatible roots", nil, "", classical, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var discoveredAlgorithm string
+			var discoveredAlgorithm, anchorHeader string
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
 					discoveredAlgorithm = r.URL.Query().Get("chain_algorithm")
+					anchorHeader = r.Header.Get(liteAnchorHeader)
 					if discoveredAlgorithm == cloudrequest.EnrollmentChainP256 {
 						w.Header().Set(chainAlgorithmHeader, discoveredAlgorithm)
 						w.Write(classical)
@@ -60,6 +61,9 @@ func TestEnrollmentUsesFirmwareChainSelection(t *testing.T) {
 			}
 			if discoveredAlgorithm != tc.wantAlgorithm || !bytes.Equal(cfg.DeviceRoots, tc.wantRoots) {
 				t.Fatalf("discovered chain = %q, want %q with matching roots", discoveredAlgorithm, tc.wantAlgorithm)
+			}
+			if wantHeader := tc.wantAlgorithm != "" && !tc.explicitRoots; (anchorHeader == liteAnchorIssued) != wantHeader {
+				t.Fatalf("%s = %q on the P-256 discovery request: %t", liteAnchorHeader, anchorHeader, wantHeader)
 			}
 			if err := CheckTrustSupport(cfg, challenge); err != nil {
 				t.Fatal(err)
@@ -87,7 +91,7 @@ func TestEnrollmentUsesFirmwareChainSelection(t *testing.T) {
 }
 
 func TestEnrollmentReportsDegradedMeshTrust(t *testing.T) {
-	classical := testTrustPEM(t, true, time.Now().Add(time.Hour))
+	classical := testLiteAnchorPEM(t)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			return
@@ -141,7 +145,7 @@ func TestBuiltInRootsPreserveConfiguredIssuer(t *testing.T) {
 }
 
 func TestDiscoveryRequiresP256ConfirmationBeforeMint(t *testing.T) {
-	root := testTrustPEM(t, true, time.Now().Add(time.Hour))
+	root := testLiteAnchorPEM(t)
 	for _, headers := range [][]string{nil, {"ML_DSA_65"}, {"ECDSA_P256", "ECDSA_P256"}} {
 		t.Run(strings.Join(headers, ","), func(t *testing.T) {
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -154,7 +158,7 @@ func TestDiscoveryRequiresP256ConfirmationBeforeMint(t *testing.T) {
 				w.Write(root)
 			}))
 			defer srv.Close()
-			cfg := &litepb.WendyConfEnrollment{CsrUrl: srv.URL + "/csr", TimeUrl: DefaultTimeURL}
+			cfg := &litepb.WendyConfEnrollment{CsrUrl: srv.URL + "/csr", TenantId: tenant, TimeUrl: DefaultTimeURL}
 			before := proto.Clone(cfg)
 			if err := discoverTrust(context.Background(), srv.Client(), cfg, srv.URL+"/cacerts"); err == nil {
 				t.Fatal("accepted an unconfirmed issuer selection")

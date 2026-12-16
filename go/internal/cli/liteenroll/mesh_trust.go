@@ -62,21 +62,25 @@ func discoverMeshTrust(ctx context.Context, client *http.Client, endpoint *url.U
 	return roots, intermediates, nil
 }
 
-func meshTrustBundle(path, twins, regular []*x509.Certificate, tenant string, now time.Time) ([]byte, error) {
+// meshTrustBundle pins the issued Lite Device CA (the board's anchor, from
+// discovered) with the tenant's Device Identity and Operator Authority CAs.
+// path is the parent-signed Lite Device CA path under the tenant Intermediate.
+func meshTrustBundle(path, discovered, regular []*x509.Certificate, tenant string, now time.Time) ([]byte, error) {
 	if len(path) < 2 {
 		return nil, fmt.Errorf("Lite CA has no tenant intermediate")
 	}
 	var bundle []*x509.Certificate
-	for _, ca := range twins {
-		if estcacerts.IsLiteDeviceCA(ca, tenant) && bytes.Equal(ca.RawSubject, path[0].RawSubject) &&
-			bytes.Equal(ca.RawSubjectPublicKeyInfo, path[0].RawSubjectPublicKeyInfo) &&
-			bytes.Equal(ca.RawIssuer, ca.RawSubject) && ca.CheckSignatureFrom(ca) == nil {
+	for _, ca := range discovered {
+		if bytes.Equal(ca.RawSubject, path[0].RawSubject) && bytes.Equal(ca.RawSubjectPublicKeyInfo, path[0].RawSubjectPublicKeyInfo) {
+			if err := checkIssuedLiteDeviceCA(ca, tenant); err != nil {
+				return nil, err
+			}
 			bundle = append(bundle, ca)
 			break
 		}
 	}
 	if len(bundle) == 0 {
-		return nil, fmt.Errorf("EST did not return the matching self-signed Lite Device CA")
+		return nil, fmt.Errorf("EST did not return the Lite Device CA matching the parent-signed path")
 	}
 	parent := path[1]
 	label, ok := strings.CutSuffix(parent.Subject.CommonName, " Intermediate CA")

@@ -83,6 +83,9 @@ func validateTrustDomain(data []byte, profile TrustProfile, device bool) error {
 		if err != nil {
 			return fmt.Errorf("invalid certificate: %w", err)
 		}
+		if device && isSelfSignedLiteCA(cert) {
+			return errSelfSignedLiteCA
+		}
 		derSize += len(block.Bytes)
 		if derSize > limit {
 			return fmt.Errorf("trust bundle exceeds %d DER bytes", limit)

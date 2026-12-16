@@ -122,6 +122,9 @@ func discoverTrustForProfile(ctx context.Context, client *http.Client, cfg *lite
 		if err != nil {
 			return err
 		}
+		if fetchDeviceRoots && profile.chainAlgorithm() != "" {
+			req.Header.Set(liteAnchorHeader, liteAnchorIssued)
+		}
 		c := client
 		if fetchDeviceRoots {
 			c = &est
@@ -161,7 +164,7 @@ func discoverTrustForProfile(ctx context.Context, client *http.Client, cfg *lite
 				return fmt.Errorf("CA discovery response too large")
 			}
 			if profile.chainAlgorithm() != "" {
-				deviceRoots, err = p256DiscoveryRoots(body, resp.Header)
+				deviceRoots, err = p256DiscoveryRoots(body, resp.Header, cfg.TenantId)
 			} else {
 				deviceRoots, err = discoveryRootsForProfile(body, resp.Header.Get("Content-Type"), profile)
 			}

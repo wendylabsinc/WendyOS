@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	litepb "github.com/wendylabsinc/wendy/go/proto/gen/litepb"
@@ -52,12 +51,12 @@ func TestLiteDeviceCAChainFailureCarriesTheReceivedCorrelationID(t *testing.T) {
 // CA discovery sends an id on the EST fetch only, and a refused fetch reports
 // it. The probes that only read a target's TLS roots send none.
 func TestCADiscoveryCorrelatesOnlyTheESTFetch(t *testing.T) {
-	root := testTrustPEM(t, true, time.Now().Add(time.Hour))
+	root := testLiteAnchorPEM(t)
 	srv, got := pkiStub(t, func(w http.ResponseWriter) {
 		w.Header().Set(chainAlgorithmHeader, "ECDSA_P256")
 		_, _ = w.Write(root)
 	})
-	cfg := &litepb.WendyConfEnrollment{CsrUrl: srv.URL + "/csr", TimeUrl: "roughtime"}
+	cfg := &litepb.WendyConfEnrollment{CsrUrl: srv.URL + "/csr", TenantId: tenant, TimeUrl: "roughtime"}
 	if err := discoverTrust(context.Background(), srv.Client(), cfg, srv.URL+"/cacerts"); err != nil {
 		t.Fatal(err)
 	}
