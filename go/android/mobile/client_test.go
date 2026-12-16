@@ -94,3 +94,32 @@ func TestDetectionsReachesThePreviewCall(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+// Push registration names this installation by its Firebase installation ID, and a tapped
+// push opens through the one notification it names. Both act for the selected account.
+func TestPushRegistrationAndNotificationAreBridged(t *testing.T) {
+	c := New()
+	c.ready = true
+	text := reflect.TypeFor[string]()
+	registration := reflect.TypeOf(c.methods["PushRegistration"])
+	if registration == nil || registration.NumIn() != 4 || registration.In(0) != text || registration.In(1) != text ||
+		registration.In(2) != text || registration.In(3).Kind() != reflect.Bool {
+		t.Fatalf("PushRegistration is %v, want func(account, installationID, packageName string, enabled bool) error", registration)
+	}
+	notification := reflect.TypeOf(c.methods["Notification"])
+	if notification == nil || notification.NumIn() != 3 || notification.In(0) != text || notification.In(1) != text || notification.In(2) != text {
+		t.Fatalf("Notification is %v, want func(account, organization, id string)", notification)
+	}
+	// Refused here, before any account or Cloud is touched.
+	for _, input := range []string{
+		`{"method":"PushRegistration","args":["a@example.com","","dev.wendy.ccr",true]}`,
+		`{"method":"PushRegistration","args":["a@example.com","fid 1","dev.wendy.ccr",false]}`,
+		`{"method":"PushRegistration","args":["a@example.com","fid-1","",true]}`,
+	} {
+		var out response
+		json.Unmarshal(c.Invoke([]byte(input)), &out)
+		if out.Error != "Firebase did not provide a valid installation ID" && out.Error != "unsupported Wendy application" {
+			t.Fatalf("%s: %+v", input, out)
+		}
+	}
+}

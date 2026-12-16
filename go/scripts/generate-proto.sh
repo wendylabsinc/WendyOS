@@ -72,6 +72,7 @@ MODULE="github.com/wendylabsinc/wendy"
 source "$PROTO_DIR/shared-grpc-api-contracts.sh"
 SHARED_GRPC_API_CONTRACTS_CLOUD_PROTOS=(
     "wendycloud/v2/apns.proto"
+    "wendycloud/v2/fcm.proto"
     "wendycloud/v2/device_access.proto"
     "wendycloud/v2/roles.proto"
     "wendycloud/v2/mesh.proto"
