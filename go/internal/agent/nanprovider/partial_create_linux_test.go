@@ -55,7 +55,7 @@ func init() {
 		}
 		fmt.Println("nan_started=" + state)
 	case "start", "schedule-default":
-	case "ndi-create":
+	case "mesh-ndi-create":
 		if err := netlink.LinkAdd(&netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: ndiName}}); err != nil {
 			fail(err)
 		}

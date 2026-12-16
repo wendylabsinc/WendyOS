@@ -432,7 +432,9 @@ func (p Provider) runNDIEpoch(parent context.Context, id meshid.Device, logger *
 			logger.Warn("NAN NDI removal failed", zap.Error(err))
 		}
 	}()
-	if err := runHelper(ctx, "ndi-create", ndiName); err != nil {
+	// This helper command requires the image's firewall transaction to
+	// succeed before creating wnanndi0. Older images must fail closed.
+	if err := runHelper(ctx, "mesh-ndi-create"); err != nil {
 		return err
 	}
 	ndi, err := netlink.LinkByName(ndiName)
@@ -588,11 +590,18 @@ func underlayAddr(id meshid.Device) (netip.Addr, error) {
 	return addr, nil
 }
 
+// Must match WendyOS-Builder's wendy-nan.nft. Keep the mesh TPROXY
+// routing bit (0x40000000) clear on packets sent from this socket.
+const nanSocketMark = 0x10000000
+
 func boundSocket(iface string) func(string, string, syscall.RawConn) error {
 	return func(_, _ string, raw syscall.RawConn) error {
 		var inner error
 		err := raw.Control(func(fd uintptr) {
 			inner = unix.SetsockoptString(int(fd), unix.SOL_SOCKET, unix.SO_BINDTODEVICE, iface)
+			if inner == nil {
+				inner = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_MARK, nanSocketMark)
+			}
 		})
 		if err != nil {
 			return err
