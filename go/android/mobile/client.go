@@ -100,6 +100,19 @@ func New() *Client {
 			defer cancel()
 			return commands.DesktopInbox(ctx, account)
 		},
+		// Push for this installation, named by its Firebase installation ID, and the one
+		// notification a tapped push names. Both act for the selected signed-in account and,
+		// like Inbox, without the backend's lock.
+		"PushRegistration": func(account, installationID, packageName string, enabled bool) error {
+			ctx, cancel := cloudContext()
+			defer cancel()
+			return commands.DesktopFCMRegistration(ctx, account, installationID, packageName, enabled)
+		},
+		"Notification": func(account, organization, id string) (any, error) {
+			ctx, cancel := cloudContext()
+			defer cancel()
+			return backend.AccountNotification(ctx, account, organization, id)
+		},
 		"StartCamera": func(camera uint32, stream, session uint64, stableID string) error {
 			return b.StartCamera(camera, stream, session, stableID)
 		},

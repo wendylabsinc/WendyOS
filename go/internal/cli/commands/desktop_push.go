@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -63,6 +64,69 @@ func setDesktopPushRegistration(ctx context.Context, conn grpc.ClientConnInterfa
 		if !response.GetSuccess() {
 			return errors.New("Wendy Cloud did not confirm notification removal")
 		}
+	}
+	return nil
+}
+
+// DesktopFCMRegistration binds this Android installation, named by its Firebase
+// installation ID, to the explicitly selected signed-in human account. Cloud
+// derives the recipient from authentication.
+func DesktopFCMRegistration(ctx context.Context, account, installationID, packageName string, enabled bool) error {
+	if err := validateDesktopFCM(installationID, packageName); err != nil {
+		return err
+	}
+	auth, err := desktopCloudAuth(account, "")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	return withCloud(ctx, auth, func(ctx context.Context, conn grpc.ClientConnInterface) error {
+		return setDesktopFCMRegistration(ctx, conn, installationID, packageName, enabled)
+	})
+}
+
+// The limits Cloud applies, checked here so a bad value never leaves the phone: at most 256
+// bytes of URL-safe base64, which is what Firebase makes an installation ID from. A legacy
+// registration token, which an old Google Play services hands out instead, has a colon.
+func validateDesktopFCM(installationID, packageName string) error {
+	urlSafe := func(r rune) bool {
+		return r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_'
+	}
+	if installationID == "" || len(installationID) > 256 || strings.ContainsFunc(installationID, func(r rune) bool { return !urlSafe(r) }) {
+		return errors.New("Firebase did not provide a valid installation ID")
+	}
+	// Which applications may register is Cloud's list alone.
+	if packageName == "" {
+		return errors.New("unsupported Wendy application")
+	}
+	return nil
+}
+
+func setDesktopFCMRegistration(ctx context.Context, conn grpc.ClientConnInterface, installationID, packageName string, enabled bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validateDesktopFCM(installationID, packageName); err != nil {
+		return err
+	}
+	client := pb.NewFCMServiceClient(conn)
+	if enabled {
+		response, err := client.RegisterInstallation(ctx, &pb.FCMRegisterInstallationRequest{InstallationId: installationID, PackageName: packageName})
+		if err != nil {
+			return err
+		}
+		if !response.GetSuccess() {
+			return errors.New("Wendy Cloud did not confirm notification registration")
+		}
+		return nil
+	}
+	response, err := client.UnregisterInstallation(ctx, &pb.FCMUnregisterInstallationRequest{InstallationId: installationID, PackageName: packageName})
+	if err != nil {
+		return err
+	}
+	if !response.GetSuccess() {
+		return errors.New("Wendy Cloud did not confirm notification removal")
 	}
 	return nil
 }

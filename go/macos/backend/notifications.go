@@ -50,6 +50,12 @@ func (b *Backend) Inbox(account string) ([]*cloudpb.Notification, error) {
 func (b *Backend) Notification(account, organization, id string) (*cloudpb.Notification, error) {
 	ctx, done := b.begin()
 	defer done()
+	return AccountNotification(ctx, account, organization, id)
+}
+
+// AccountNotification reads one notification as a signed-in account. It uses no Backend state,
+// so the Android bridge calls it without the lock Notification holds.
+func AccountNotification(ctx context.Context, account, organization, id string) (*cloudpb.Notification, error) {
 	auth, err := cloudsession.LoadAccount(account, "")
 	if err != nil {
 		return nil, err
