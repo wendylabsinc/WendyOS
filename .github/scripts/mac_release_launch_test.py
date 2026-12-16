@@ -70,10 +70,8 @@ class MacReleaseLaunchTests(unittest.TestCase):
             observer = prefix + 'observer "$@"\n'
             env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
                        SMOKE_FIXTURE_STATE=str(state_path), SMOKE_FIXTURE_OBSERVER=observer)
-            import time; started = time.monotonic()  # TEMP-MEASURE
             result = subprocess.run(['bash', str(SCRIPT), candidate], env=env,
                                     capture_output=True, text=True, timeout=15)
-            print(f'MAC-LAUNCH-MEASURE samples={samples} seconds={time.monotonic() - started:.2f}', file=sys.stderr)  # TEMP-MEASURE
             return result, json.loads(state_path.read_text())
 
     def test_launchd_handoff_can_temporarily_remove_the_first_instance(self):
