@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,9 +19,14 @@ import (
 // the rules and the sysusers.d entry must agree on the group.
 func TestPackagedUdevRulesAndPlugdevGroup(t *testing.T) {
 	pkg := filepath.Join("..", "..", "..", "..", "packaging", "linux")
-	for file, vendor := range map[string]string{
-		"70-wendy-jetson.rules":   "0955",
-		"70-wendy-qualcomm.rules": "05c6",
+	// The browser installer cannot claim a board that qcserial holds.
+	const releaseEDL = `ACTION=="bind", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", DRIVER=="qcserial", ATTRS{idVendor}=="05c6", ATTRS{idProduct}=="9008", RUN+="/bin/sh -c 'echo %k > /sys/bus/usb/drivers/qcserial/unbind'"`
+	for file, pkgRule := range map[string]struct {
+		vendor string
+		extra  []string
+	}{
+		"70-wendy-jetson.rules":   {vendor: "0955"},
+		"70-wendy-qualcomm.rules": {vendor: "05c6", extra: []string{releaseEDL}},
 	} {
 		data, err := os.ReadFile(filepath.Join(pkg, "udev", file))
 		if err != nil {
@@ -32,8 +38,8 @@ func TestPackagedUdevRulesAndPlugdevGroup(t *testing.T) {
 				rules = append(rules, line)
 			}
 		}
-		want := `SUBSYSTEM=="usb", ATTRS{idVendor}=="` + vendor + `", MODE="0660", GROUP="plugdev", TAG+="uaccess"`
-		if len(rules) != 1 || rules[0] != want {
+		want := append([]string{`SUBSYSTEM=="usb", ATTRS{idVendor}=="` + pkgRule.vendor + `", MODE="0660", GROUP="plugdev", TAG+="uaccess"`}, pkgRule.extra...)
+		if !slices.Equal(rules, want) {
 			t.Errorf("%s: got %q, want %q", file, rules, want)
 		}
 	}
