@@ -553,15 +553,7 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (_ *liteFirmware
 		capture := processoutput.New(console, file, o.verbose, tui.Dim)
 		out = capture
 		defer func() {
-			if err := capture.Finish(retErr != nil); err != nil {
-				retErr = errors.Join(retErr, fmt.Errorf("writing Wendy Lite build log: %w", err))
-			}
-			if err := buildlog.Finish(file, retErr == nil); err != nil {
-				retErr = errors.Join(retErr, fmt.Errorf("finalizing Wendy Lite build log: %w", err))
-			}
-			if retErr != nil {
-				fmt.Fprintf(console, "For more details, see the build log at %s\n", file.Name())
-			}
+			retErr = finishLiteBuildLog(ctx, console, capture, file, retErr)
 		}()
 	}
 	fmt.Fprintln(out)
@@ -624,6 +616,41 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (_ *liteFirmware
 	}
 	return fw, nil
 }
+
+func finishLiteBuildLog(ctx context.Context, console io.Writer, capture *processoutput.Capture, file *os.File, err error) error {
+	interrupted := errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
+	if interrupted {
+		err = liteBuildInterrupted{logPath: file.Name()}
+	}
+	if captureErr := capture.Finish(err != nil && !interrupted); captureErr != nil {
+		err = errors.Join(err, fmt.Errorf("writing Wendy Lite build log: %w", captureErr))
+	}
+	if logErr := buildlog.Finish(file, err == nil); logErr != nil {
+		err = errors.Join(err, fmt.Errorf("finalizing Wendy Lite build log: %w", logErr))
+	}
+	if err != nil && !interrupted {
+		fmt.Fprintln(console, liteBuildLogHint(file.Name()))
+	}
+	return err
+}
+
+func liteBuildLogHint(path string) string {
+	return "For more details, see the build log at " + path
+}
+
+type liteBuildInterrupted struct {
+	logPath string
+}
+
+func (e liteBuildInterrupted) Error() string {
+	return "Operation interrupted\n" + liteBuildLogHint(e.logPath)
+}
+
+func (e liteBuildInterrupted) CLIMessage() string { return e.Error() }
+
+func (e liteBuildInterrupted) Unwrap() error { return context.Canceled }
+
+func (e liteBuildInterrupted) NextSteps() []string { return []string{liteBuildLogHint(e.logPath)} }
 
 // liteBuildGOOS is the operating system of the build; tests replace it.
 var liteBuildGOOS = runtime.GOOS

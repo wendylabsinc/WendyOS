@@ -241,6 +241,48 @@ func TestBuildLiteCompanion(t *testing.T) {
 	}
 }
 
+func TestFinishLiteBuildLogInterrupted(t *testing.T) {
+	for _, verbose := range []bool{false, true} {
+		name := "quiet"
+		if verbose {
+			name = "verbose"
+		}
+		t.Run(name, func(t *testing.T) {
+			var console bytes.Buffer
+			file, err := os.CreateTemp(t.TempDir(), "*.log")
+			if err != nil {
+				t.Fatal(err)
+			}
+			capture := processoutput.New(&console, file, verbose, nil)
+			const content = "compiling firmware\n"
+			_, _ = io.WriteString(capture, content)
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			// Some subprocess checks return an exit error after being killed.
+			err = finishLiteBuildLog(ctx, &console, capture, file, errors.New("signal: killed"))
+			hint := "For more details, see the build log at " + file.Name()
+			want := "Operation interrupted\n" + hint
+			var diagnostic interface{ CLIMessage() string }
+			if !errors.Is(err, context.Canceled) || !errors.As(err, &diagnostic) || diagnostic.CLIMessage() != want {
+				t.Fatalf("unexpected interruption: %v", err)
+			}
+			if steps := NextSteps(err); !slices.Equal(steps, []string{hint}) {
+				t.Fatalf("unexpected interruption steps: %v", steps)
+			}
+			wantConsole := ""
+			if verbose {
+				wantConsole = content
+			}
+			if console.String() != wantConsole {
+				t.Fatalf("unexpected replay: %q", console.String())
+			}
+			if log, err := os.ReadFile(file.Name()); err != nil || string(log) != content {
+				t.Fatalf("unexpected retained log: %q, %v", log, err)
+			}
+		})
+	}
+}
+
 func TestBuildLiteCompanionToolchainStep(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the companion build requires a POSIX shell")
