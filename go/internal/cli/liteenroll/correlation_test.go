@@ -13,7 +13,7 @@ import (
 
 // pkiStub is an HTTPS pki-core stand-in that records the correlation id of
 // each request by method.
-func pkiStub(t *testing.T, get func(http.ResponseWriter)) (*httptest.Server, func() map[string]string) {
+func pkiStub(t *testing.T, get http.HandlerFunc) (*httptest.Server, func() map[string]string) {
 	t.Helper()
 	var mu sync.Mutex
 	got := map[string]string{}
@@ -22,7 +22,7 @@ func pkiStub(t *testing.T, get func(http.ResponseWriter)) (*httptest.Server, fun
 		got[r.Method] = r.Header.Get("x-correlation-id")
 		mu.Unlock()
 		if r.Method == http.MethodGet {
-			get(w)
+			get(w, r)
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -33,7 +33,9 @@ func pkiStub(t *testing.T, get func(http.ResponseWriter)) (*httptest.Server, fun
 	}
 }
 
-func refuse(w http.ResponseWriter) { http.Error(w, "refused", http.StatusInternalServerError) }
+func refuse(w http.ResponseWriter, _ *http.Request) {
+	http.Error(w, "refused", http.StatusInternalServerError)
+}
 
 // The Lite device CA chain fetch goes through the shared client and reports
 // the id pki-core received.
@@ -51,11 +53,7 @@ func TestLiteDeviceCAChainFailureCarriesTheReceivedCorrelationID(t *testing.T) {
 // CA discovery sends an id on the EST fetch only, and a refused fetch reports
 // it. The probes that only read a target's TLS roots send none.
 func TestCADiscoveryCorrelatesOnlyTheESTFetch(t *testing.T) {
-	root := testLiteAnchorPEM(t)
-	srv, got := pkiStub(t, func(w http.ResponseWriter) {
-		w.Header().Set(chainAlgorithmHeader, "ECDSA_P256")
-		_, _ = w.Write(root)
-	})
+	srv, got := pkiStub(t, newTestLitePKI(t).serve)
 	cfg := &litepb.WendyConfEnrollment{CsrUrl: srv.URL + "/csr", TenantId: tenant, TimeUrl: "roughtime"}
 	if err := discoverTrust(context.Background(), srv.Client(), cfg, srv.URL+"/cacerts"); err != nil {
 		t.Fatal(err)

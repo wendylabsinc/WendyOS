@@ -21,7 +21,8 @@ import (
 )
 
 func TestDiscoveryCMS(t *testing.T) {
-	roots := testLiteAnchorPEM(t)
+	pki := newTestLitePKI(t)
+	roots := pki.anchor
 	block, _ := pem.Decode(roots)
 	sd, err := asn1.Marshal(struct {
 		Version int
@@ -60,10 +61,12 @@ func TestDiscoveryCMS(t *testing.T) {
 				t.Fatal("accepted trailing DER")
 			}
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/pkcs7-mime")
-				w.Header().Set(chainAlgorithmHeader, "ECDSA_P256")
-				if r.Method == http.MethodGet {
+				if r.URL.Query().Has("chain_algorithm") && !r.URL.Query().Has("full_chain") {
+					w.Header().Set("Content-Type", "application/pkcs7-mime")
+					w.Header().Set(chainAlgorithmHeader, "ECDSA_P256")
 					_, _ = w.Write(encode(ci))
+				} else if r.Method == http.MethodGet {
+					pki.serve(w, r)
 				}
 			}))
 			t.Cleanup(srv.Close)
@@ -81,20 +84,20 @@ func TestDiscoveryCMS(t *testing.T) {
 		}
 
 	}
-	if _, err := discoveryRoots(testTrustPEM(t, false, time.Now().Add(time.Hour)), "application/x-pem-file"); err == nil {
+	if _, err := discoveryRootsForProfile(testTrustPEM(t, false, time.Now().Add(time.Hour)), "application/x-pem-file", TrustProfile{}); err == nil {
 		t.Fatal("accepted leaf")
 	}
 }
 
 func TestDiscoverTrustUsesVerifiedHTTPS(t *testing.T) {
-	root := testLiteAnchorPEM(t)
+	pki := newTestLitePKI(t)
+	root := pki.anchor
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set(chainAlgorithmHeader, "ECDSA_P256")
 		if r.Method == http.MethodHead {
 			w.WriteHeader(404)
 			return
 		}
-		w.Write(root)
+		pki.serve(w, r)
 	}))
 	defer srv.Close()
 	cfg := &litepb.WendyConfEnrollment{CsrUrl: srv.URL, TenantId: tenant, TimeUrl: "roughtime"}
@@ -201,13 +204,13 @@ func defaultTSATestClient(t *testing.T, srv *httptest.Server, inspect func(*http
 }
 
 func TestDiscoverDefaultTrustPinsTSAAndChecksItsHTTPSChain(t *testing.T) {
-	device := testLiteAnchorPEM(t)
+	pki := newTestLitePKI(t)
+	device := pki.anchor
 	var requests []string
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set(chainAlgorithmHeader, "ECDSA_P256")
 		requests = append(requests, r.Method+" "+r.URL.Path)
 		if r.Method == http.MethodGet {
-			w.Write(device)
+			pki.serve(w, r)
 		} else {
 			// A TSA need not implement HEAD. Its verified TLS chain is sufficient.
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -223,7 +226,7 @@ func TestDiscoverDefaultTrustPinsTSAAndChecksItsHTTPSChain(t *testing.T) {
 	if err := discoverTrust(context.Background(), client, cfg, srv.URL+"/cacerts"); err != nil {
 		t.Fatal(err)
 	}
-	if !checkedTSA || fmt.Sprint(requests) != "[GET /cacerts HEAD /csr HEAD /time]" {
+	if !checkedTSA || fmt.Sprint(requests) != "[GET /cacerts GET /cacerts GET /cacerts HEAD /csr HEAD /time]" {
 		t.Fatalf("missing TSA HTTPS verification: %v", requests)
 	}
 	wantHTTPS := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})

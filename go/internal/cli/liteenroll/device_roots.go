@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -144,7 +145,7 @@ func discoverLiteDeviceCAChain(ctx context.Context, client *http.Client, endpoin
 		chained = chained || !bytes.Equal(cert.RawIssuer, cert.RawSubject)
 		chain = append(chain, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})...)
 	}
-	// A PKI without full_chain support answers with the self-signed twin only.
+	// An old PKI without full_chain support answers with one self-issued CA.
 	if !chained {
 		return "", fmt.Errorf("PKI did not return the platform-chained Lite device CA; update PKI to support full_chain")
 	}
@@ -164,6 +165,9 @@ func p256DiscoveryRoots(body []byte, header http.Header, tenant string) ([]byte,
 	}
 	var roots []byte
 	for _, cert := range certs {
+		if isSelfSignedLiteCA(cert) {
+			return nil, errSelfSignedLiteCA
+		}
 		roots = append(roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})...)
 	}
 	if err := validateTrustBundleForProfile(roots, TrustProfile{}); err != nil {
@@ -186,14 +190,31 @@ func p256DiscoveryRoots(body []byte, header http.Header, tenant string) ([]byte,
 
 // errSelfSignedLiteCA names the cause: only a pki-core older than the issued
 // Lite CAs serves a self-signed one, and Wendy Lite firmware refuses it.
-var errSelfSignedLiteCA = errors.New("self-signed Lite CA: Wendy Lite firmware accepts only Lite CAs issued by the tenant's Lite Parent CA; the PKI server that served it is too old and must be updated")
+var errSelfSignedLiteCA = errors.New("PKI served a self-signed Lite CA, which Wendy Lite firmware refuses; the PKI server is too old and must be updated to serve the Lite CAs issued by the tenant's Lite Parent CA")
+
+// errSelfSignedLiteCARoots is a self-signed Lite CA in supplied or
+// firmware-pinned device roots.
+var errSelfSignedLiteCARoots = errors.New("the device roots hold an old self-signed Lite CA, which Wendy Lite firmware refuses; supply new device roots with the Lite Device CA issued by the tenant's Lite Parent CA")
 
 // isSelfSignedLiteCA reports a Lite Device or Operator CA in the self-signed
-// form older PKI servers served.
+// form older PKI servers served, matching names as the firmware does.
 func isSelfSignedLiteCA(c *x509.Certificate) bool {
-	return c.IsCA && (strings.HasSuffix(c.Subject.CommonName, " Lite Device CA") ||
-		strings.HasSuffix(c.Subject.CommonName, " Lite Operator CA")) && isSelfSigned(c)
+	return c.IsCA && (anyLiteName(c, " Lite Device CA") || anyLiteName(c, " Lite Operator CA")) && isSelfSigned(c)
 }
+
+// anyLiteName reports a subject CN of any tenant's Lite CA with suffix: a
+// 36-character tenant id and suffix, ignoring case as mbedTLS does.
+func anyLiteName(c *x509.Certificate, suffix string) bool {
+	for _, attr := range c.Subject.Names {
+		v, ok := attr.Value.(string)
+		if ok && attr.Type.Equal(oidCommonName) && len(v) == 36+len(suffix) && strings.EqualFold(v[36:], suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+var oidCommonName = asn1.ObjectIdentifier{2, 5, 4, 3}
 
 // checkIssuedLiteDeviceCA accepts only the tenant's Lite Device CA as issued
 // by its Lite parent: a P-256 CA with pathLen 0 that may sign certificates,

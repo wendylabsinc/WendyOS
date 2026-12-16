@@ -59,11 +59,52 @@ func testLiteParent(t *testing.T) liteCA {
 	return mintLiteCA(t, liteTemplate(tenant+" Lite Parent CA", 1), nil, nil)
 }
 
-// testLiteAnchorPEM is the issued Lite Device CA that pki-core serves on P-256 discovery.
+// testLitePKI is a tenant's CA discovery: the regular chain, the
+// parent-signed Lite Device CA path (full_chain) and the issued Lite Device
+// CA, the board's anchor, over the same key and subject.
+type testLitePKI struct {
+	regular, signed, anchor []byte
+	operator                *x509.Certificate
+}
+
+func pemOf(certs ...*x509.Certificate) []byte {
+	var out []byte
+	for _, c := range certs {
+		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+	}
+	return out
+}
+
+func newTestLitePKI(t *testing.T) testLitePKI {
+	root := mintLiteCA(t, liteTemplate("Root", 2), nil, nil)
+	intermediate := mintLiteCA(t, liteTemplate("Tenant Intermediate CA", 1), nil, &root)
+	device := mintLiteCA(t, liteTemplate("Tenant Device Identity CA", 0), nil, &intermediate)
+	operator := mintLiteCA(t, liteTemplate("Tenant Operator Authority CA", 0), nil, &intermediate)
+	liteParent := mintLiteCA(t, liteTemplate(tenant+" Lite Parent CA", 1), nil, &intermediate)
+	signed := mintLiteCA(t, liteTemplate(tenant+" Lite Device CA", 0), nil, &intermediate)
+	anchor := mintLiteCA(t, liteTemplate(tenant+" Lite Device CA", 0), signed.key, &liteParent)
+	return testLitePKI{pemOf(root.cert, intermediate.cert, device.cert, operator.cert),
+		pemOf(signed.cert, intermediate.cert), pemOf(anchor.cert), operator.cert}
+}
+
+// serve answers a CA discovery GET as pki-core does.
+func (p testLitePKI) serve(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	switch {
+	case q.Get("chain_algorithm") == "":
+		_, _ = w.Write(p.regular)
+	case q.Get("full_chain") == "true":
+		w.Header().Set(chainAlgorithmHeader, "ECDSA_P256")
+		_, _ = w.Write(p.signed)
+	default:
+		w.Header().Set(chainAlgorithmHeader, "ECDSA_P256")
+		_, _ = w.Write(p.anchor)
+	}
+}
+
+// testLiteAnchorPEM is an issued Lite Device CA, as pki-core serves it on P-256 discovery.
 func testLiteAnchorPEM(t *testing.T) []byte {
-	parent := testLiteParent(t)
-	lite := mintLiteCA(t, liteTemplate(tenant+" Lite Device CA", 0), nil, &parent)
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: lite.cert.Raw})
+	return newTestLitePKI(t).anchor
 }
 
 func p256Header() http.Header {
@@ -98,7 +139,7 @@ func TestP256DiscoveryAcceptsOnlyTheIssuedLiteDeviceCA(t *testing.T) {
 		body []byte
 		want string
 	}{
-		{"self-signed", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: selfSigned.cert.Raw}), "the PKI server that served it is too old"},
+		{"self-signed", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: selfSigned.cert.Raw}), "the PKI server is too old"},
 		{"P-384 key", issued(nil, p384, nil), "P-256 Lite Device CA"},
 		{"pathLen 1", issued(func(c *x509.Certificate) { c.MaxPathLen, c.MaxPathLenZero = 1, false }, nil, nil), "pathLen 0"},
 		{"no pathLen", issued(func(c *x509.Certificate) { c.MaxPathLen, c.MaxPathLenZero = -1, false }, nil, nil), "pathLen 0"},
@@ -118,12 +159,21 @@ func TestP256DiscoveryAcceptsOnlyTheIssuedLiteDeviceCA(t *testing.T) {
 		})
 	}
 	// A supplied or firmware-pinned bundle with a self-signed Lite CA is refused too.
-	if err := validateTrustBundleForProfile(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: selfSigned.cert.Raw}), TrustProfile{}); !errors.Is(err, errSelfSignedLiteCA) {
+	if err := validateTrustBundleForProfile(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: selfSigned.cert.Raw}), TrustProfile{}); !errors.Is(err, errSelfSignedLiteCARoots) {
 		t.Fatalf("self-signed Lite Device CA in device roots: %v", err)
 	}
-	operator := mintLiteCA(t, liteTemplate(tenant+" Lite Operator CA", 0), nil, nil)
-	if err := validateTrustBundleForProfile(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: operator.cert.Raw}), TrustProfile{}); !errors.Is(err, errSelfSignedLiteCA) {
-		t.Fatalf("self-signed Lite Operator CA in device roots: %v", err)
+	// Names match as the firmware matches them: any 36-character tenant, any case.
+	for _, cn := range []string{"00000000-0000-0000-0000-000000000000 Lite Operator CA", strings.ToUpper(tenant) + " LITE DEVICE CA"} {
+		ca := mintLiteCA(t, liteTemplate(cn, 0), nil, nil)
+		if err := validateTrustBundleForProfile(pemOf(ca.cert), TrustProfile{}); !errors.Is(err, errSelfSignedLiteCARoots) {
+			t.Fatalf("self-signed %q in device roots: %v", cn, err)
+		}
+	}
+	for _, cn := range []string{"short Lite Device CA", tenant + " Lite Device CA2"} {
+		ca := mintLiteCA(t, liteTemplate(cn, 0), nil, nil)
+		if err := validateTrustBundleForProfile(pemOf(ca.cert), TrustProfile{}); err != nil {
+			t.Fatalf("%q is no Lite CA name for the firmware: %v", cn, err)
+		}
 	}
 }
 

@@ -189,20 +189,37 @@ func discoverTrustForProfile(ctx context.Context, client *http.Client, cfg *lite
 				// A bootstrap endpoint may exceed the firmware URL limit.
 				refreshURL, _ = estRefreshURL(endpoint)
 			}
-			if profile.meshTrust {
+			classical := profile.chainAlgorithm() != ""
+			if classical || profile.meshTrust {
 				discovered, err := discoveryCertificates(body, resp.Header.Get("Content-Type"))
 				if err != nil {
 					return err
 				}
-				meshRoots, intermediates, meshErr :=
-					discoverMeshTrust(ctx, &est, u, cfg.TenantId, profile, discovered, deviceRoots)
-				if meshErr == nil {
-					meshErr = validateTrustBundleForProfile(meshRoots, profile)
+				path, regular, pathErr := discoverLitePath(ctx, &est, u, cfg.TenantId, classical, discovered)
+				var anchor *x509.Certificate
+				if classical {
+					anchor = discovered[0] // the one issued Lite Device CA (p256DiscoveryRoots)
+					if pathErr == nil {
+						pathErr = checkAnchorMatchesPath(anchor, path)
+					}
+					if pathErr != nil {
+						return fmt.Errorf("PKI did not provide a Lite Device CA tied to the verified platform chain; no cloud asset was reserved: %w", pathErr)
+					}
 				}
-				if meshErr == nil {
-					deviceRoots, cfg.LiteDeviceIntermediates = meshRoots, intermediates
-				} else if reportMeshTrustIssue != nil {
-					reportMeshTrustIssue(meshErr)
+				if profile.meshTrust {
+					meshErr := pathErr
+					var meshRoots, intermediates []byte
+					if meshErr == nil {
+						meshRoots, intermediates, meshErr = discoverMeshTrust(path, regular, anchor, cfg.TenantId, deviceRoots)
+					}
+					if meshErr == nil {
+						meshErr = validateTrustBundleForProfile(meshRoots, profile)
+					}
+					if meshErr == nil {
+						deviceRoots, cfg.LiteDeviceIntermediates = meshRoots, intermediates
+					} else if reportMeshTrustIssue != nil {
+						reportMeshTrustIssue(meshErr)
+					}
 				}
 			}
 		} else {
@@ -288,10 +305,6 @@ func estRefreshURL(endpoint string) (string, error) {
 
 // EST responses contain untrusted intermediates as well as roots. Install only
 // self-issued CAs from the authenticated discovery response.
-func discoveryRoots(body []byte, contentType string) ([]byte, error) {
-	return discoveryRootsForProfile(body, contentType, TrustProfile{})
-}
-
 func discoveryRootsForProfile(body []byte, contentType string, profile TrustProfile) ([]byte, error) {
 	certs, err := discoveryCertificates(body, contentType)
 	if err != nil {
