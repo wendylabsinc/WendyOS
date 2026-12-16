@@ -27,10 +27,20 @@ type grantedTunnel struct {
 	peer         meshid.Device
 	lease        tunnelLease
 	tunnel       *internetTunnel
+	acceptRules  []internetRule
 	rules        []internetRule
 	routingRules []netlink.Rule
 	revoked      chan struct{}
 	revokeOnce   sync.Once
+}
+
+func (g *grantedTunnel) isRevoked() bool {
+	select {
+	case <-g.revoked:
+		return true
+	default:
+		return false
+	}
 }
 
 type borrowedTunnel struct {
@@ -244,14 +254,12 @@ func (p *linuxTunnelPolicy) SetSharing(ctx context.Context, iface, upstream stri
 		return errors.New("invalid sharing uplink or DNS")
 	}
 	for _, grant := range p.grants {
-		select {
-		case <-grant.revoked:
+		if grant.isRevoked() {
 			// A prior cleanup may have hit an xtables lock or transient
 			// netlink error. Retry while retaining the address reservation.
 			if err := p.revokeLocked(ctx, grant); err != nil {
 				return err
 			}
-		default:
 		}
 	}
 	var prefixes6 []string
@@ -406,7 +414,7 @@ func (p *linuxTunnelPolicy) Grant(ctx context.Context, peer meshid.Device) (leas
 	// Rules are inserted at the head of FORWARD, so the broad ACCEPT
 	// exists briefly before its REJECTs. Keep the tunnel down until both
 	// the firewall and source-specific routing are in place.
-	if err = grantTunnelEgress(ctx, &grant.rules, grant.tunnel.link.Name, p.sharing, lease, p.uplinkPrefixes6); err != nil {
+	if err = grantTunnelEgress(ctx, grant, p.sharing, p.uplinkPrefixes6); err != nil {
 		return lease, err
 	}
 	if err = addDonorLeaseRules(grant.tunnel.link.Name, lease, &grant.routingRules); err != nil {
@@ -429,13 +437,17 @@ func (p *linuxTunnelPolicy) Grant(ctx context.Context, peer meshid.Device) (leas
 func (p *linuxTunnelPolicy) revokeLocked(ctx context.Context, grant *grantedTunnel) error {
 	grant.revokeOnce.Do(func() { close(grant.revoked) })
 	// Delete the tunnel first, so new packets cannot race conntrack flushing.
+	var closeErr error
 	if grant.tunnel != nil {
-		if err := grant.tunnel.close(); err != nil {
-			// Even if a link was changed externally, withdraw our forwarding
-			// grants. Keep the slot and ownership record for a later retry.
-			return errors.Join(err, removeInternetRules(ctx, &grant.rules))
+		closeErr = grant.tunnel.close()
+		if closeErr == nil {
+			grant.tunnel = nil
 		}
-		grant.tunnel = nil
+	}
+	// Even if the link is still live, withdraw both families' permissions.
+	// Keep all destination guards and the slot until both steps succeed.
+	if err := errors.Join(closeErr, removeInternetRules(ctx, &grant.acceptRules)); err != nil {
+		return err
 	}
 	if err := removeDonorLeaseRules(&grant.routingRules); err != nil {
 		return errors.Join(err, removeInternetRules(ctx, &grant.rules))
@@ -465,7 +477,8 @@ func (p *linuxTunnelPolicy) LeaseActive(peer meshid.Device, lease tunnelLease) b
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	grant := p.grants[lease.Slot]
-	return !p.closed && p.sharing != "" && grant != nil && grant.peer == peer && grant.lease == lease && grant.tunnel != nil
+	return !p.closed && p.sharing != "" && grant != nil && grant.peer == peer && grant.lease == lease &&
+		grant.tunnel != nil && !grant.isRevoked()
 }
 
 func (p *linuxTunnelPolicy) LeaseDone(peer meshid.Device, lease tunnelLease) <-chan struct{} {

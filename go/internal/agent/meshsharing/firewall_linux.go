@@ -107,7 +107,8 @@ var forbiddenTunnel4 = []string{
 }
 var forbiddenTunnel6 = []string{"::/128", "::1/128", "fe80::/10", "ff00::/8", "fc00::/7"}
 
-func grantTunnelEgress(ctx context.Context, rules *[]internetRule, tunnel, uplink string, lease tunnelLease, uplinkPrefixes6 []string) error {
+func grantTunnelEgress(ctx context.Context, grant *grantedTunnel, uplink string, uplinkPrefixes6 []string) error {
+	tunnel, lease := grant.tunnel.link.Name, grant.lease
 	for _, family := range []struct {
 		tool, source string
 		forbidden    []string
@@ -119,7 +120,10 @@ func grantTunnelEgress(ctx context.Context, rules *[]internetRule, tunnel, uplin
 			continue
 		}
 		add := func(table, chain string, args ...string) error {
-			return addInternetRule(ctx, rules, family.tool, table, chain, args...)
+			return addInternetRule(ctx, &grant.rules, family.tool, table, chain, args...)
+		}
+		allow := func(args ...string) error {
+			return addInternetRule(ctx, &grant.acceptRules, family.tool, "filter", "FORWARD", append(args, "-j", "ACCEPT")...)
 		}
 		for _, direction := range []string{"-i", "-o"} {
 			if err := add("mangle", "FORWARD", direction, tunnel, "-p", "tcp", "--tcp-flags", "SYN,RST", "SYN", "-j", "TCPMSS", "--clamp-mss-to-pmtu"); err != nil {
@@ -129,7 +133,7 @@ func grantTunnelEgress(ctx context.Context, rules *[]internetRule, tunnel, uplin
 		if err := add("nat", "POSTROUTING", "-s", family.source, "-o", uplink, "-j", "MASQUERADE"); err != nil {
 			return err
 		}
-		if err := add("filter", "FORWARD", "-i", tunnel, "-o", uplink, "-s", family.source, "-j", "ACCEPT"); err != nil {
+		if err := allow("-i", tunnel, "-o", uplink, "-s", family.source); err != nil {
 			return err
 		}
 		for _, prefix := range family.forbidden {
@@ -137,7 +141,7 @@ func grantTunnelEgress(ctx context.Context, rules *[]internetRule, tunnel, uplin
 				return err
 			}
 		}
-		if err := add("filter", "FORWARD", "-i", uplink, "-o", tunnel, "-d", family.source, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"); err != nil {
+		if err := allow("-i", uplink, "-o", tunnel, "-d", family.source, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED"); err != nil {
 			return err
 		}
 	}
