@@ -29,14 +29,15 @@ type NotificationDetection struct {
 // prediction or a claim that an external notification receiver accepted it.
 // The occurrence UUID and time survive delivery retries and gateway restarts.
 type CampaignNotification struct {
-	ID         string `json:"id"`
-	Event      string `json:"event"`
-	Campaign   string `json:"campaign"`
-	SourceID   string `json:"source_id"`
-	Model      string `json:"model"`
-	Revision   string `json:"model_revision"`
-	Count      int    `json:"count"`
-	OccurredAt string `json:"occurred_at"`
+	UserIDs    []string `json:"user_ids,omitempty"`
+	ID         string   `json:"id"`
+	Event      string   `json:"event"`
+	Campaign   string   `json:"campaign"`
+	SourceID   string   `json:"source_id"`
+	Model      string   `json:"model"`
+	Revision   string   `json:"model_revision"`
+	Count      int      `json:"count"`
+	OccurredAt string   `json:"occurred_at"`
 	// Detections holds up to five of the detections behind a detection
 	// notification, highest score first. Older clients ignore it.
 	Detections []NotificationDetection `json:"detections,omitempty"`
