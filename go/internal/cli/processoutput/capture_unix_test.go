@@ -31,7 +31,9 @@ func TestCaptureTerminalProgress(t *testing.T) {
 	capture := New(terminal, &log, false, gray)
 	ctx := t.Context()
 	cmd := exec.CommandContext(ctx, "sh", "-c", "printf ' -- a very long compiler line\n' >&2")
-	capture.Write([]byte("  -- - Building foo-bar\n  - -- \n"))
+	capture.StartStep("Installing ESP-IDF toolchain...")
+	capture.Write([]byte("  -- - Installing foo-bar\n  - -- \n"))
+	capture.StartStep("Building Wendy Lite...")
 	if err := capture.Run(ctx, cmd); err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +41,8 @@ func TestCaptureTerminalProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := "\r\x1b[2K" + gray("Building foo-bar") + "\r\x1b[2K" + gray("a very long compil…") + "\r\x1b[2K"
+	want := "Installing ESP-IDF toolchain...\r\n" + "\r\x1b[2K" + gray("Installing foo-bar") +
+		"\r\x1b[2KBuilding Wendy Lite...\r\n" + "\r\x1b[2K" + gray("a very long compil…") + "\r\x1b[2K"
 	got := make([]byte, len(want))
 	if _, err := io.ReadFull(master, got); err != nil {
 		t.Fatal(err)
@@ -47,7 +50,7 @@ func TestCaptureTerminalProgress(t *testing.T) {
 	if string(got) != want {
 		t.Fatalf("unexpected terminal output %q", got)
 	}
-	if log.String() != "  -- - Building foo-bar\n  - -- \n -- a very long compiler line\n" {
+	if log.String() != "Installing ESP-IDF toolchain...\n  -- - Installing foo-bar\n  - -- \nBuilding Wendy Lite...\n -- a very long compiler line\n" {
 		t.Fatalf("unexpected build log %q", log.String())
 	}
 }

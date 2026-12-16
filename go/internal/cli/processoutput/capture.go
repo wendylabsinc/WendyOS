@@ -35,6 +35,7 @@ type Capture struct {
 	verbose       bool
 	tty           *os.File
 	painted       bool
+	lineOpen      bool
 	styleProgress func(string) string
 
 	line       []byte
@@ -68,10 +69,31 @@ func (c *Capture) Run(ctx context.Context, cmd *exec.Cmd) error {
 	return err
 }
 
-func (c *Capture) Write(p []byte) (int, error) {
+// StartStep prints a heading and starts a fresh live row beneath it.
+func (c *Capture) StartStep(heading string) {
+	c.clearProgress()
+	if c.lineOpen {
+		c.writeLog([]byte("\n"))
+		if c.verbose {
+			fmt.Fprintln(c.console)
+		}
+	}
+	line := heading + "\n"
+	c.writeLog([]byte(line))
+	fmt.Fprint(c.console, line)
+}
+
+func (c *Capture) writeLog(p []byte) {
+	if len(p) > 0 {
+		c.lineOpen = p[len(p)-1] != '\n'
+	}
 	if c.logErr == nil {
 		_, c.logErr = c.log.Write(p)
 	}
+}
+
+func (c *Capture) Write(p []byte) (int, error) {
+	c.writeLog(p)
 	if c.verbose {
 		_, _ = c.console.Write(p)
 	} else {
@@ -161,12 +183,17 @@ func (c *Capture) display(line string) {
 	c.painted = true
 }
 
-// Finish clears the progress line and shows a bounded excerpt on failure.
-func (c *Capture) Finish(failed bool) error {
+func (c *Capture) clearProgress() {
 	c.finishLine()
 	if c.painted {
 		fmt.Fprint(c.console, "\r\x1b[2K")
+		c.painted = false
 	}
+}
+
+// Finish clears the progress line and shows a bounded excerpt on failure.
+func (c *Capture) Finish(failed bool) error {
+	c.clearProgress()
 	if failed && !c.verbose {
 		start := max(0, c.lines-len(c.tail))
 		if start > 0 && c.firstError != "" {

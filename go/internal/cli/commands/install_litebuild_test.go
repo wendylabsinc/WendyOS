@@ -3,6 +3,7 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/litebuild"
+	"github.com/wendylabsinc/wendy/go/internal/cli/processoutput"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
@@ -236,6 +238,58 @@ func TestBuildLiteCompanion(t *testing.T) {
 	check(c)
 	if *runs != 1 {
 		t.Fatalf("build.sh ran %d times, want 1", *runs)
+	}
+}
+
+func TestBuildLiteCompanionToolchainStep(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the companion build requires a POSIX shell")
+	}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	checkout := t.TempDir()
+	t.Setenv("TEST_IDF_CHECKOUT", checkout)
+	if err := os.Mkdir(filepath.Join(checkout, "tools"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "tools", "idf.py"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const eim = `#!/bin/sh
+case "$1" in
+--version) echo "eim 0.20.1" ;;
+--locale) echo "- v6.0.3 [ok] [$TEST_IDF_CHECKOUT]" ;;
+run)
+	case "$2" in
+	*WENDY_PYTHON*) printf '%s\n' WENDY_PYTHON /fixture/venv/python 3.13.18 /fixture/python "$TEST_IDF_CHECKOUT" ;;
+	*idf.py*--version) echo "ESP-IDF v6.0.3" ;;
+	"cmake --version") echo "cmake version 3.22.0" ;;
+	"ninja --version"|"riscv32-esp-elf-gcc --version") echo "1.0" ;;
+	*espnow-companion/build.sh*) echo "compiling companion with $3" >&2 ;;
+	*) exit 2 ;;
+	esac ;;
+*) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "eim"), []byte(eim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var console, log bytes.Buffer
+	capture := processoutput.New(&console, &log, false, nil)
+	capture.StartStep("Building Wendy Lite...")
+	if err := runLiteCompanionBuildFn(t.Context(), capture, t.TempDir(), "v6.0.3", liteCompanionStaging, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := capture.Finish(false); err != nil {
+		t.Fatal(err)
+	}
+	want := "Building Wendy Lite...\nBuilding Wendy Lite ESP-NOW companion...\n"
+	if console.String() != want {
+		t.Fatalf("unexpected steps %q", console.String())
+	}
+	if !strings.Contains(log.String(), "compiling companion with v6.0.3\n") {
+		t.Fatalf("unexpected build log %q", log.String())
 	}
 }
 

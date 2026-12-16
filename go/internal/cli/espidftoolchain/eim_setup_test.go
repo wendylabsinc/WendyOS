@@ -282,6 +282,41 @@ func TestEnsureEIMToolchainProvisioning(t *testing.T) {
 	}
 }
 
+type recordedEIMProgress struct {
+	strings.Builder
+	runs int
+}
+
+func (p *recordedEIMProgress) StartStep(heading string) {
+	fmt.Fprintln(p, heading)
+}
+
+func (p *recordedEIMProgress) Run(_ context.Context, cmd *exec.Cmd) error {
+	p.runs++
+	cmd.Stdout, cmd.Stderr = p, p
+	return cmd.Run()
+}
+
+func TestEnsureEIMToolchainProgress(t *testing.T) {
+	f := newFakeEIMSetup(t)
+	f.hostPython(t, "3.13.18")
+	var provision recordedEIMProgress
+	if err := EnsureEIMToolchain(t.Context(), f.toolchain, &provision); err != nil {
+		t.Fatal(err)
+	}
+	if provision.runs != 2 || !strings.HasPrefix(provision.String(), "Installing ESP-IDF toolchain...\n") {
+		t.Fatalf("unexpected toolchain progress, %d streamed commands: %q", provision.runs, provision.String())
+	}
+
+	var reuse recordedEIMProgress
+	if err := EnsureEIMToolchain(t.Context(), f.toolchain, &reuse); err != nil {
+		t.Fatal(err)
+	}
+	if reuse.runs != 0 || reuse.Len() != 0 {
+		t.Fatalf("unexpected toolchain setup for a reusable install: %q", reuse.String())
+	}
+}
+
 func TestReinstallEIMToolchain(t *testing.T) {
 	for _, test := range []struct {
 		name, movedPath, host, eimVersion, want string

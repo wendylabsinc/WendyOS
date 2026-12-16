@@ -550,7 +550,6 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (_ *liteFirmware
 		if err != nil {
 			return nil, fmt.Errorf("creating Wendy Lite build log: %w", err)
 		}
-		fmt.Fprintln(console, "Build Wendy Lite")
 		capture := processoutput.New(console, file, o.verbose, tui.Dim)
 		out = capture
 		defer func() {
@@ -569,6 +568,9 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (_ *liteFirmware
 	toolchain := espidftoolchain.EIMToolchain{Version: build.eimVersion, Target: build.chip, Preview: build.preview}
 	if err := ensureLiteEIMToolchain(ctx, toolchain, out, interactive && o.simulator == ""); err != nil {
 		return nil, err
+	}
+	if capture, ok := out.(*processoutput.Capture); ok {
+		capture.StartStep("Building Wendy Lite...")
 	}
 
 	fmt.Fprintf(out, "\nBuild folder: %s\n", dir)
@@ -701,6 +703,9 @@ var runLiteCompanionBuildFn = func(ctx context.Context, out io.Writer, dir, eimV
 	toolchain := espidftoolchain.EIMToolchain{Version: eimVersion, Target: "esp32c6"}
 	if err := ensureLiteEIMToolchain(ctx, toolchain, out, interactive); err != nil {
 		return err
+	}
+	if capture, ok := out.(*processoutput.Capture); ok {
+		capture.StartStep("Building Wendy Lite ESP-NOW companion...")
 	}
 	args := []string{liteCompanionSource, staging}
 	cmd := espidftoolchain.EIMScriptCommandContext(ctx, eimVersion, liteCompanionScript, args...)
