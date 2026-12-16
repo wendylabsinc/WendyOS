@@ -2,7 +2,8 @@ name: Security
 
 # Dependency scan: govulncheck and npm audit. Runs on pull requests (red on a
 # finding, but no gate needs it: reviewers check it by hand), daily, and as a
-# blocking step of every stable release (build.yml calls it).
+# blocking step of every stable release unless skip_dependency_scan is checked
+# (build.yml calls it).
 on:
   workflow_call:
   pull_request:
@@ -20,9 +21,10 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR cancels its superseded scan; every other run has its own group.
 concurrency:
-  group: security-${{ github.workflow }}-${{ github.run_id }}
-  cancel-in-progress: false
+  group: security-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   npm-audit:

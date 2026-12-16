@@ -71,11 +71,13 @@ class DependencyGatesTests(unittest.TestCase):
         paths = security["on"]["pull_request"]["paths"]
         for path in ("go/**", "go.mod", "go.sum", "web-client/package-lock.json"):
             self.assertIn(path, paths)
-        security = workflow("security.yml")
         self.assertIn("workflow_call", security["on"])
         self.assertIn("schedule", security["on"])
-        # Called and standalone scans must not cancel one another.
+        # Only a newer push to the same PR cancels a scan; called and standalone
+        # scans keep per-run groups.
         self.assertIn("github.workflow", security["concurrency"]["group"])
+        self.assertIn("github.event.pull_request.number || github.run_id", security["concurrency"]["group"])
+        self.assertEqual(security["concurrency"]["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")
         for job in security["jobs"].values():
             self.assertNotIn("if", job)
             self.assertNotIn("continue-on-error", job)
