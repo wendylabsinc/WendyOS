@@ -160,6 +160,7 @@ type Node struct {
 	gate             sync.RWMutex
 	paused, stopped  bool
 	forwardRoutes    []babel.Route
+	ingressPaths     atomic.Pointer[ingressPaths]
 	diagnostics      carrierDiagnostics
 	routeOrigins     map[RouteOrigin]bool
 	routeInput       routeInput
@@ -172,7 +173,7 @@ type Node struct {
 }
 
 func NewNode(parent context.Context, dir string, credentials *Credentials, name string, agentPort uint16, appEndpoints ...[]AppEndpoint) (*Node, error) {
-	return newNode(parent, dir, credentials, name, agentPort, newHostNetwork, appEndpoints...)
+	return newNode(parent, dir, credentials, name, agentPort, func(self meshid.Device) (PacketNetwork, error) { return newHostNetwork(self, agentPort) }, appEndpoints...)
 }
 
 // NewNodeWithNetwork runs the same authenticated router with a caller-owned
@@ -388,6 +389,7 @@ func (n *Node) refresh() {
 	}
 	devices, proofs := n.directory.SnapshotWithRoutes(now)
 	routing := n.routing.Snapshot()
+	n.publishIngress(proofs)
 	n.retireExpiredBabelPeers(routing)
 	links := make([]PeerLink, 0, len(n.peers))
 	for _, p := range n.peers {
@@ -1337,7 +1339,7 @@ func (n *Node) readLink(ctx context.Context, p *nodePeer) error {
 				}
 			}
 			n.gate.RLock()
-			if !n.stopped && linkAdmits(n, packet) {
+			if !n.stopped && linkAdmits(n, p.id, packet) {
 				if talker, ok := p.link.(interface{ noteTalker([]byte, bool) }); ok {
 					talker.noteTalker(packet, false)
 				}
@@ -1375,12 +1377,6 @@ func forwardLink(routes []babel.Route, dst netip.Addr) babel.LinkID {
 func tunCarries(n *Node, id babel.LinkID, packet []byte) bool {
 	return len(packet) >= 40 && packet[0]>>4 == 6 && id != 0 &&
 		forwardLink(n.forwardRoutes, netip.AddrFrom16([16]byte(packet[24:40]))) == id
-}
-
-// linkAdmits permits IPv6 from an admitted peer. Kernel routing and the sharing
-// tunnel policy govern delivery; raw IPv4 is outside the mesh transport contract.
-func linkAdmits(_ *Node, packet []byte) bool {
-	return len(packet) >= 40 && packet[0]>>4 == 6
 }
 
 func (n *Node) Apply(routes []babel.Route) error {

@@ -357,6 +357,16 @@ func TestSharingPolicyDualStackAcrossIPv6Namespaces(t *testing.T) {
 		ns          string
 		credentials *localmesh.Credentials
 	}{{borrower, borrowerCredentials}, {donor, donorCredentials}} {
+		// Model the host's peer default deny. The veth fixture also needs
+		// neighbor discovery, unlike the production point-to-point TUN.
+		for _, rule := range [][]string{
+			{"-p", "ipv6-icmp", "-j", "ACCEPT"},
+			{"-p", "tcp", "-m", "conntrack", "--ctstate", "ESTABLISHED", "--ctdir", "REPLY", "-j", "ACCEPT"},
+			{"-p", "udp", "-m", "conntrack", "--ctstate", "ESTABLISHED", "--ctdir", "REPLY", "-j", "ACCEPT"},
+			{"-j", "DROP"},
+		} {
+			run(append([]string{"netns", "exec", endpoint.ns, "ip6tables", "-A", "INPUT", "-i", "wlmp+"}, rule...)...)
+		}
 		run("-n", endpoint.ns, "-6", "addr", "add", endpoint.credentials.Device.MeshAddress().String()+"/128", "dev", "lo", "nodad")
 		run("-n", endpoint.ns, "-6", "route", "add", "fd45:b891:567f::/48", "via", fmt.Sprintf("fd00:%d::2", i+1), "dev", fmt.Sprintf("wlmp%d", i), "src", endpoint.credentials.Device.MeshAddress().String())
 		run("-n", transit, "-6", "route", "add", endpoint.credentials.Device.MeshAddress().String()+"/128", "via", fmt.Sprintf("fd00:%d::1", i+1), "dev", fmt.Sprintf("hop%d", i))

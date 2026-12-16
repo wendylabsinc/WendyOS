@@ -61,6 +61,15 @@ func TestExactLinkCandidateQueryIncludesWarmStandbyWithoutMutatingState(t *testi
 			if got := e.HasUsableOriginOnLink(id, prefix, seq, link); got != (mode == "warm") {
 				t.Fatalf("exact candidate=%v for %s", got, mode)
 			}
+			found := false
+			e.VisitUsableOrigins(func(router RouterID, p netip.Prefix, sequence uint16, candidate LinkID) {
+				if router == id && p == prefix && sequence == seq && candidate == link {
+					found = true
+				}
+			})
+			if found != (mode == "warm") {
+				t.Fatalf("reverse path=%v for %s", found, mode)
+			}
 			if !reflect.DeepEqual(before, e.Snapshot()) || !reflect.DeepEqual(checkpoint, e.Checkpoint()) {
 				t.Fatal("diagnostic query mutated routing or forwarding state")
 			}

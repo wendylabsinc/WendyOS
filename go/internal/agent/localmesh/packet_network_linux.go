@@ -11,8 +11,8 @@ import (
 
 type hostNetwork struct{ *Kernel }
 
-func newHostNetwork(self meshid.Device) (PacketNetwork, error) {
-	k, e := NewKernel(self)
+func newHostNetwork(self meshid.Device, agentPort uint16) (PacketNetwork, error) {
+	k, e := newKernel(self, agentPort)
 	if e != nil {
 		return nil, e
 	}

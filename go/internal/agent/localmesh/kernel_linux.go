@@ -55,6 +55,7 @@ type Kernel struct {
 	address      net.IP
 	forwarding   bool
 	forwardRule  bool
+	ingress      bool
 }
 
 // ReconcileBase restores only this kernel's invariant host address, policy
@@ -290,6 +291,10 @@ func defaultIPv6Route(dst *net.IPNet) bool {
 }
 
 func NewKernel(device meshid.Device) (*Kernel, error) {
+	return newKernel(device, 0)
+}
+
+func newKernel(device meshid.Device, agentPort uint16) (*Kernel, error) {
 	if !device.IsValid() {
 		return nil, errors.New("wendy net kernel needs a device principal")
 	}
@@ -369,6 +374,9 @@ func NewKernel(device meshid.Device) (*Kernel, error) {
 		return nil, kernelOperationError("install operator IPv6 policy rule", kernelPolicyRequirement, err)
 	}
 	k.operatorRule = operatorRule
+	if err = k.installIngress(agentPort); err != nil {
+		return nil, fmt.Errorf("protect mesh peer ingress: %w", err)
+	}
 	if err = k.enableForwarding(); err != nil {
 		return nil, kernelOperationError("enable net forwarding", "", err)
 	}
@@ -657,6 +665,9 @@ func (k *Kernel) Close() error {
 	errs = append(errs, k.closeForwarding())
 	for id := range k.peers {
 		errs = append(errs, k.RemovePeer(id))
+	}
+	if k.ingress {
+		errs = append(errs, reclaimIngress())
 	}
 	if k.operatorRule != nil {
 		errs = append(errs, netlink.RuleDel(k.operatorRule))

@@ -62,7 +62,7 @@ func TestConfiguredTCPPeerProcess(t *testing.T) {
 		var listener net.Listener
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
-			listener, err = net.Listen("tcp", fmt.Sprintf("[%s]:18080", self.MeshAddress()))
+			listener, err = net.Listen("tcp", fmt.Sprintf("[%s]:43022", self.MeshAddress()))
 			if err == nil {
 				break
 			}
@@ -100,7 +100,7 @@ func TestConfiguredTCPPeerProcess(t *testing.T) {
 		reached := false
 		for time.Now().Before(deadline) {
 			client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 4 * time.Second}
-			response, err := client.Get(fmt.Sprintf("http://[%s]:18080/", peer.MeshAddress()))
+			response, err := client.Get(fmt.Sprintf("http://[%s]:43022/", peer.MeshAddress()))
 			if err == nil {
 				body, readErr := io.ReadAll(response.Body)
 				response.Body.Close()
