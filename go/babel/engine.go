@@ -883,3 +883,13 @@ func (e *Engine) requestKeys() []sourceKey {
 	})
 	return keys
 }
+
+// VisitUsableOrigins enumerates the current feasible reverse paths, including
+// nonselected candidates. Serialize with Step. The visitor must not mutate e.
+func (e *Engine) VisitUsableOrigins(visit func(RouterID, netip.Prefix, uint16, LinkID)) {
+	for _, r := range e.routes {
+		if e.HasUsableOriginOnLink(r.id, r.prefix, r.seq, r.link) {
+			visit(r.id, r.prefix, r.seq, r.link)
+		}
+	}
+}

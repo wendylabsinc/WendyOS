@@ -112,6 +112,8 @@ func TestCarrierNodeTUNUsesNegotiatedAdmissionWithoutClosingOnLoss(t *testing.T)
 
 func TestCarrierNodeReceiveCapabilityDoesNotWidenOtherFrames(t *testing.T) {
 	packet, _ := assemblyPacket(t, TunnelMTU, 1)
+	n := &Node{events: make(chan nodeEvent, 1)}
+	authorizeTestPacket(n, packet)
 	whole := wholeIPFrame(1, packet)
 	for _, tc := range []struct {
 		name       string
@@ -134,8 +136,7 @@ func TestCarrierNodeReceiveCapabilityDoesNotWidenOtherFrames(t *testing.T) {
 			defer write.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			n := &Node{events: make(chan nodeEvent, 1)}
-			peer := &nodePeer{link: link, tun: write}
+			peer := &nodePeer{id: 7, link: link, tun: write}
 			done := make(chan error, 1)
 			go func() { done <- n.readLink(ctx, peer) }()
 			link.incoming <- tc.data

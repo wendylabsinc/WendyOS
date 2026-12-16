@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -404,3 +405,26 @@ func TestKernelReconcileBaseIsolatedNamespace(t *testing.T) {
 // transport address as source and the peer's link-local as next hop, refused
 // when a foreign writer holds that priority, withdrawn with the link, and
 // swept from a crashed predecessor.
+
+func TestIngressRulesRemovedAfterClose(t *testing.T) {
+	if os.Getenv("WENDY_LOCALMESH_ISOLATED_TEST") != "1" {
+		t.Skip("requires disposable network namespace")
+	}
+	self, _ := testDevices(t)
+	k, err := newKernel(self, 50052)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range ingressRules(self.MeshAddress().String(), 50052) {
+		if _, err := ingressCommand(append([]string{"-C", "INPUT"}, r...)...); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := k.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := ingressCommand("-S", "INPUT")
+	if err != nil || strings.Contains(string(out), ingressOwner) {
+		t.Fatalf("after close %s, %v", out, err)
+	}
+}

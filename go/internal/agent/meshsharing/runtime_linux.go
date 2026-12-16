@@ -297,6 +297,9 @@ func (p *linuxTunnelPolicy) SetSharing(ctx context.Context, iface, upstream stri
 		p.forwarding6 = true
 	}
 	listen := p.credentials.Device.MeshAddress().String()
+	if err = addInternetRule(ctx, &p.shareRules, "ip6tables", "filter", "INPUT", "-i", "wlmp+", "-d", listen, "-p", "tcp", "--dport", fmt.Sprint(leaseControlPort), "-j", "ACCEPT"); err != nil {
+		return err
+	}
 	for _, proto := range []string{"udp", "tcp"} {
 		if err = addInternetRule(ctx, &p.shareRules, "ip6tables", "filter", "INPUT", "!", "-i", "wlmp+", "-d", listen, "-p", proto, "--dport", "53", "-j", "DROP"); err != nil {
 			return err
@@ -380,6 +383,9 @@ func (p *linuxTunnelPolicy) Grant(ctx context.Context, peer meshid.Device) (leas
 	}()
 	grant.tunnel, err = newInternetTunnel(fmt.Sprintf("%s%x", tunnelPrefix, lease.Slot), p.credentials.Device, peer)
 	if err != nil {
+		return lease, err
+	}
+	if err = allowLeaseIngress(ctx, &grant.rules, p.credentials.Device, peer, lease, true); err != nil {
 		return lease, err
 	}
 	if err = grant.tunnel.route(lease.address4(), false); err != nil {
@@ -535,6 +541,9 @@ func (p *linuxTunnelPolicy) SetGateway(ctx context.Context, peer meshid.Device) 
 	if err != nil {
 		return err
 	}
+	if err = allowLeaseIngress(ctx, &b.rules, p.credentials.Device, peer, lease, false); err != nil {
+		return err
+	}
 	for _, address := range []netip.Addr{lease.address4(), lease.address6()} {
 		if address.Is6() && !lease.IPv6 {
 			continue
@@ -658,4 +667,29 @@ func (p *linuxTunnelPolicy) Close() error {
 	p.mu.Unlock()
 	p.borrowers.Wait()
 	return errors.Join(errs...)
+}
+
+// Only a live lease opens encapsulation between its two mesh addresses.
+// The gateway also answers DNS for that borrower while the grant is active.
+func allowLeaseIngress(ctx context.Context, rules *[]internetRule, self, peer meshid.Device, lease tunnelLease, donor bool) error {
+	allow := func(match ...string) error {
+		args := append([]string{"-i", "wlmp+", "-s", peer.MeshAddress().String(), "-d", self.MeshAddress().String()}, match...)
+		return addInternetRule(ctx, rules, "ip6tables", "filter", "INPUT", append(args, "-j", "ACCEPT")...)
+	}
+	if err := allow("-p", "4"); err != nil {
+		return err
+	}
+	if lease.IPv6 {
+		if err := allow("-p", "41"); err != nil {
+			return err
+		}
+	}
+	if donor {
+		for _, proto := range []string{"udp", "tcp"} {
+			if err := allow("-p", proto, "--dport", "53"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
