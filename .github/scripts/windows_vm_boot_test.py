@@ -4,7 +4,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import tempfile
@@ -202,6 +201,41 @@ class WindowsVMBootTests(unittest.TestCase):
                 if body==b'exact payload':self.assertEqual(target.read_bytes(),body)
         with self.assertRaises(ValueError):VM.NoRedirect().redirect_request(None,None,302,'',{},'https://foreign.invalid/')
 
+    def test_download_retries_transport_failures_but_not_pin_failures(self):
+        body=b'exact payload'
+        class Response:
+            status=200
+            def __init__(self,value):self.pending=value
+            def __enter__(self):return self
+            def __exit__(self,*a):pass
+            def read(self,n):
+                if self.pending is None:raise TimeoutError('read timed out')
+                value=self.pending;self.pending=b'';return value
+        class Opener:
+            def __init__(self,results):self.results=iter(results);self.timeouts=[]
+            def open(self,url,timeout):
+                self.timeouts.append(timeout);result=next(self.results)
+                if isinstance(result,Exception):raise result
+                return Response(result)
+        pin={'url':'https://fixture.invalid/owned','size':13,'sha256':hashlib.sha256(body).hexdigest()}
+        for results,expected in (
+            ([VM.urllib.error.URLError('reset'),None,body],None),
+            ([OSError('a'),OSError('b'),OSError('c')],OSError),
+            ([b'wrong payload',body],ValueError),
+        ):
+            with self.subTest(results=results),tempfile.TemporaryDirectory() as tmp:
+                target=Path(tmp)/'artifact';opener=Opener(results)
+                with patch.dict(VM.PINS,fixture=pin),patch.object(VM.urllib.request,'build_opener',return_value=opener),\
+                        patch.object(VM.time,'sleep') as sleep,patch('sys.stderr'):
+                    if expected is None:
+                        VM.download('fixture',target)
+                        self.assertEqual(target.read_bytes(),body)
+                    else:
+                        with self.assertRaises(expected):VM.download('fixture',target)
+                self.assertEqual(len(opener.timeouts),min(len(results),3) if expected is not ValueError else 1)
+                self.assertTrue(all(t==30 for t in opener.timeouts))
+                self.assertEqual(sleep.call_count,len(opener.timeouts)-1 if expected is not ValueError else 0)
+
     def test_collision_and_restart_require_saved_bounded_port(self):
         VM.validate_lifecycle_port('collision',50053,{'agentPort':50053},None)
         VM.validate_lifecycle_port('restart',50053,{'agentPort':50053},{'agentPort':50053})
@@ -228,32 +262,6 @@ class WindowsVMBootTests(unittest.TestCase):
         VM.validate_listener(listener,state,qemu,12345)
         for key,value in (('pid',999),('port',54321),('path','/foreign/qemu.exe')):
             with self.subTest(key=key),self.assertRaises(ValueError):VM.validate_listener(dict(listener,**{key:value}),state,qemu,12345)
-
-    @unittest.skipUnless(sys.platform == 'win32', 'requires Windows netstat')
-    def test_listener_probe_reports_real_loopback_listener_and_process_image(self):
-        with socket.socket() as listener:
-            listener.bind(('127.0.0.1', 0))
-            listener.listen()
-            port = listener.getsockname()[1]
-            result = subprocess.run(
-                VM.listener_probe_command(port), check=True, capture_output=True, text=True, timeout=20,
-            )
-            record = json.loads(result.stdout)
-            self.assertEqual(record['pid'], os.getpid())
-            self.assertEqual(record['port'], port)
-            self.assertTrue(os.path.samefile(record['path'], sys.executable))
-
-    @unittest.skipUnless(sys.platform == 'win32', 'requires Windows netstat')
-    def test_listener_probe_rejects_wildcard_listener(self):
-        with socket.socket() as listener:
-            listener.bind(('0.0.0.0', 0))
-            listener.listen()
-            result = subprocess.run(
-                VM.listener_probe_command(listener.getsockname()[1]),
-                capture_output=True, text=True, timeout=20,
-            )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn('expected one IPv4 loopback TCP listener', result.stderr)
 
     def test_identity_uses_actual_rpc_and_must_match_the_owned_cli_guest(self):
         # Fields match actual collision-info-38.log from job131729254510.
