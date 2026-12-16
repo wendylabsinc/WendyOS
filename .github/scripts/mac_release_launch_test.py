@@ -43,7 +43,7 @@ elif tool == 'observer':
 elif tool == 'open':
     assert args == ['-n', '-g', state['candidate']]
     state['started'] = True
-elif tool not in ('sleep', 'log'):
+else:
     raise AssertionError('Unexpected native tool: ' + tool)
 state_path.write_text(json.dumps(state))
 sys.exit(code)
@@ -60,16 +60,20 @@ class MacReleaseLaunchTests(unittest.TestCase):
                                                   started=False, index=0, calls=[])))
             driver = root / 'tool.py'
             driver.write_text(TOOL)
-            prefix = '#!/bin/sh\nexec ' + shlex.quote(sys.executable) + ' ' + shlex.quote(str(driver)) + ' '
+            # Each fake call starts Python: -I -S skips site setup, and sleep/log are
+            # shell no-ops, so the 60-sample failure loop stays well under the timeout.
+            prefix = '#!/bin/sh\nexec ' + shlex.quote(sys.executable) + ' -I -S ' + shlex.quote(str(driver)) + ' '
             for tool in ('xcrun', 'open', 'sleep', 'log', 'osascript'):
                 path = root / tool
-                path.write_text(prefix + tool + ' "$@"\n')
+                path.write_text('#!/bin/sh\nexit 0\n' if tool in ('sleep', 'log') else prefix + tool + ' "$@"\n')
                 path.chmod(0o755)
             observer = prefix + 'observer "$@"\n'
             env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
                        SMOKE_FIXTURE_STATE=str(state_path), SMOKE_FIXTURE_OBSERVER=observer)
+            import time; started = time.monotonic()  # TEMP-MEASURE
             result = subprocess.run(['bash', str(SCRIPT), candidate], env=env,
                                     capture_output=True, text=True, timeout=15)
+            print(f'MAC-LAUNCH-MEASURE samples={samples} seconds={time.monotonic() - started:.2f}', file=sys.stderr)  # TEMP-MEASURE
             return result, json.loads(state_path.read_text())
 
     def test_launchd_handoff_can_temporarily_remove_the_first_instance(self):
