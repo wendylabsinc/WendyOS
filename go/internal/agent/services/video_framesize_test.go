@@ -1,8 +1,11 @@
 package services
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 	"unsafe"
 
 	"go.uber.org/zap"
@@ -106,7 +109,7 @@ func TestSmallROSImageKeepsCaptureSizeAndScalesForHardwareEncoder(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(strings.Join(args, " "), "videoscale") {
+	if explicit := strings.Join(args, " "); strings.Contains(explicit, "videoscale") || strings.Contains(explicit, "pixel-aspect-ratio") {
 		t.Fatalf("explicit dimensions were left open: %v", args)
 	}
 }
@@ -273,56 +276,90 @@ func TestV4L2EncoderPreservesSharedCameraSize(t *testing.T) {
 			t.Fatalf("fixed JPEG capture can be resized (shared=%v): %s", shared, args)
 		}
 	}
-	for _, size := range []appconfig.CameraSize{{Width: 32, Height: 24}, {Width: 320, Height: 240}, {Width: 640, Height: 480}} {
-		t.Run(size.String(), func(t *testing.T) {
-			hub, cancel := newTestHub(t)
-			defer cancel()
-			if _, _, err := hub.subscribe(); err != nil {
-				t.Fatal(err)
+
+	// Drive the real restart loop. The last frame from a cancelled pipeline
+	// can still arrive after the next node has subscribed.
+	synctest.Test(t, func(t *testing.T) {
+		hub, cancel := newTestHub(t)
+		defer cancel()
+		if _, _, err := hub.subscribe(); err != nil {
+			t.Fatal(err)
+		}
+		launches := newRecordedLaunches()
+		launch := func(ctx context.Context, shape pipelineShape) error {
+			err := launches.launch(ctx, shape)
+			hub.broadcast(&videoFrame{codec: agentpb.VideoCodec_VIDEO_CODEC_H264})
+			return err
+		}
+		const grace = time.Minute
+		go func() {
+			if err := runPipelinesShapedBy(hub.ctx, hub, grace, layer.needs, layer.h264Encoder(), launch); err != context.Canceled {
+				t.Errorf("pipeline stopped: %v", err)
 			}
-			preview := layer.needs(hub)
-			args := strings.Join(layer.pipelineArgs(preview), " ")
-			if !strings.Contains(args, "videoscale") {
-				t.Fatalf("no negotiation for preview: %s", args)
-			}
-			hub.setEncoderSize(noSize, true)
+		}()
+		preview := launches.next(t, time.Second)
+		if args := strings.Join(layer.pipelineArgs(preview), " "); !strings.Contains(args, "videoscale ! video/x-raw,format={I420,NV12},pixel-aspect-ratio=1/1") {
+			t.Fatalf("no square-pixel negotiation for preview: %s", args)
+		}
+		capture := appconfig.CameraSize{Width: layer.width, Height: layer.height}
+		var previous int
+		for i, size := range []appconfig.CameraSize{capture, {Width: 320, Height: 240}, {Width: 32, Height: 24}, capture} {
 			id, frames, err := hub.subscribeSized("", encodedFrames, noPreset, size)
 			if err != nil {
 				t.Fatal(err)
 			}
-			fixed := layer.needs(hub)
-			if !preview.lacksBranchOf(fixed) {
-				t.Fatal("fixed-size subscriber must trigger a new pipeline")
+			if i > 0 {
+				hub.unsubscribe(previous)
 			}
-			frame := &videoFrame{codec: agentpb.VideoCodec_VIDEO_CODEC_H264}
-			hub.broadcast(frame)
-			if len(frames) != 0 {
-				t.Fatal("node received a frame from the flexible preview")
+			previous = id
+			// A smaller node must also get its own pipeline before grace.
+			fixed := launches.next(t, time.Second)
+			if !fixed.encode || fixed.v4l2Size != size || len(frames) != 0 {
+				t.Fatalf("node %s got shape %+v and %d stale frames", size, fixed, len(frames))
 			}
-			if size.Width < layer.width {
-				old := pipelineShape{encode: true, v4l2Size: appconfig.CameraSize{Width: layer.width, Height: layer.height}}
-				hub.setEncoderSize(old.v4l2Size, true)
-				hub.broadcast(frame)
-				if !old.lacksBranchOf(fixed) || len(frames) != 0 {
-					t.Fatal("previous node size survived a switch")
-				}
+			hub.broadcast(&videoFrame{codec: agentpb.VideoCodec_VIDEO_CODEC_H264})
+			if len(frames) != 1 || (<-frames).encodedSize != size {
+				t.Fatalf("node missed the fixed-size stream at %s", size)
 			}
-			hub.setEncoderSize(fixed.v4l2Size, true)
-			hub.broadcast(frame)
-			if len(frames) != 1 {
-				t.Fatal("node missed the fixed-size stream")
-			}
-			args = strings.Join(layer.pipelineArgs(fixed), " ")
-			if size.Width < layer.width && !strings.Contains(args, scaleStages(size)) {
+			args := strings.Join(layer.pipelineArgs(fixed), " ")
+			if size != capture && !strings.Contains(args, scaleStages(size)) {
 				t.Fatalf("missing requested size: %s", args)
 			}
-			if strings.Contains(args, "videoconvert ! videoscale") || strings.Count(args, "videoscale") > 1 || size.Width == layer.width && strings.Contains(args, "videoscale") {
+			if strings.Contains(args, "pixel-aspect-ratio") || strings.Count(args, "videoscale") > 1 || size == capture && strings.Contains(args, "videoscale") {
 				t.Fatalf("encoder can override the node size: %s", args)
 			}
-			hub.unsubscribe(id)
-			if restored := layer.needs(hub); restored != preview {
-				t.Fatalf("preview shape changed: %+v", restored)
-			}
-		})
-	}
+		}
+		hub.unsubscribe(previous)
+		launches.none(t, grace/2)
+		if restored := launches.next(t, grace); restored != preview {
+			t.Fatalf("preview shape changed: %+v", restored)
+		}
+	})
+}
+
+func TestRunShapedPipelines_V4L2DirectCaptureRestartsForFixedSize(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub, cancel := newTestHub(t)
+		defer cancel()
+		if _, _, err := hub.subscribe(); err != nil {
+			t.Fatal(err)
+		}
+		launches := newRecordedLaunches()
+		const grace = time.Minute
+		runShapedWith(t, "v4l2h264enc", hub, grace, launches)
+		preview := launches.next(t, time.Second)
+		size := appconfig.CameraSize{Width: 640, Height: 480}
+		id, _, err := hub.addSubscriber("", &hubSubscriber{kind: encodedFrames, sharedSize: size})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fixed := launches.next(t, time.Second); !fixed.encode || fixed.v4l2Size != size {
+			t.Fatalf("shared viewer got shape %+v, want %s", fixed, size)
+		}
+		hub.unsubscribe(id)
+		launches.none(t, grace/2)
+		if restored := launches.next(t, grace); restored != preview {
+			t.Fatalf("preview shape changed: %+v", restored)
+		}
+	})
 }

@@ -5005,11 +5005,13 @@ func encoderStages(encoder string, hasH264Parse bool, gop int, preset appconfig.
 		// (verified on a Pi 4, WDY-1603).
 		// Small previews may need a larger input at the encoder. Never
 		// renegotiate a size already promised to a camera node.
-		scale := ""
+		input := "video/x-raw,format={I420,NV12}"
 		if allowResize {
-			scale = "videoscale ! "
+			// Keep the aspect ratio in the dimensions: an encoder may
+			// discard the pixel aspect ratio videoscale would otherwise set.
+			input = "videoscale ! " + input + ",pixel-aspect-ratio=1/1"
 		}
-		enc = "videoconvert ! " + scale + "video/x-raw,format={I420,NV12} ! v4l2h264enc" + kf + " ! video/x-h264,profile=baseline,level=(string)4"
+		enc = "videoconvert ! " + input + " ! v4l2h264enc" + kf + " ! video/x-h264,profile=baseline,level=(string)4"
 	case "x264enc":
 		caps := "video/x-h264,profile=high"
 		if !hasH264Parse {
