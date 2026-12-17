@@ -1,6 +1,7 @@
 package rtps
 
 import (
+	"net"
 	"slices"
 	"time"
 )
@@ -11,10 +12,27 @@ import (
 type sequenceRange struct{ first, last SequenceNumber }
 
 type discoverySequences struct {
+	advertised  SequenceNumber // highest LastSN seen, even if heartbeats arrive out of order
 	lastBase    SequenceNumber
 	lastRequest time.Time
+	retried     bool // last request was already a deferred retry of the same hole
+	retry       *discoveryRetry
 	rejectedAt  uint32          // first ACKNACK count that elicited an unusable reply for lastBase
 	ranges      []sequenceRange // sorted, disjoint, non-adjacent settled ranges
+}
+
+// Coalesce heartbeats received during the ACKNACK cooldown. Only the fallback
+// address is needed when no discovery locator has arrived by the deadline.
+type discoveryRetry struct {
+	timer *time.Timer
+	src   *net.UDPAddr
+}
+
+func (s *discoverySequences) cancelRetry() {
+	if s.retry != nil {
+		s.retry.timer.Stop()
+		s.retry = nil
+	}
 }
 
 // Bound bookkeeping for a peer sending arbitrarily sparse sequence numbers.
@@ -37,6 +55,9 @@ func (s *discoverySequences) add(first, last SequenceNumber) {
 		j++
 	}
 	s.ranges = slices.Replace(s.ranges, i, j, sequenceRange{first, last})
+	if s.retry != nil && first <= s.lastBase && last >= s.advertised {
+		s.cancelRetry()
+	}
 	if len(s.ranges) > maxDiscoveryRanges {
 		s.ranges = s.ranges[:maxDiscoveryRanges]
 	}

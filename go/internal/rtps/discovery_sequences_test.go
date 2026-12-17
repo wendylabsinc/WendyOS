@@ -5,6 +5,7 @@ import (
 	"net"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -230,14 +231,164 @@ func TestDiscoveryPacesRetriesWithoutDelayingProgress(t *testing.T) {
 	if got := p.Stats().AcksSent; got != 1 {
 		t.Fatalf("repeated heartbeat sent %d requests", got)
 	}
+	p.mu.Lock()
 	state := p.sedpSeen[writerKey{prefix: peer, entity: entitySEDPPubWriter}]
 	state.lastRequest = state.lastRequest.Add(-acknackInterval)
+	p.mu.Unlock()
 	p.handleHeartbeat(peer, hb, nil)
 	p.noteSEDPReceived(peer, entitySEDPPubWriter, 1)
 	p.handleHeartbeat(peer, hb, nil)
 	acks := publicationRequests(t, receiver)
 	if len(acks) != 3 || !slices.Equal(acks[0].Missing, []SequenceNumber{1, 2}) || !slices.Equal(acks[1].Missing, acks[0].Missing) || !slices.Equal(acks[2].Missing, []SequenceNumber{2}) {
 		t.Fatalf("initial, retry and progress requests: %+v", acks)
+	}
+}
+
+func TestDiscoveryRecoversAfterLostPublicationAndReplay(t *testing.T) {
+	writer, reader := publishingParticipant(t), wireParticipant(t)
+	read := func(p *Participant) []byte {
+		t.Helper()
+		if err := p.ucast.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 4096)
+		n, _, err := p.ucast.ReadFromUDP(buf)
+		if err != nil {
+			t.Fatalf("waiting for discovery traffic at %x: %v", p.prefix, err)
+		}
+		return buf[:n]
+	}
+	writer.handle(reader.spdpDatagram(), nil)
+	reader.handle(read(reader), nil)
+	writer.handle(read(writer), nil)
+	w, err := writer.NewWriter(Publication{Topic: "rt/camera", Type: "sensor_msgs::msg::dds_::Image_"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Drop the original publication and its first replay, but deliver both
+	// heartbeats. No periodic announcement will rescue the second request.
+	for range 2 {
+		msg, err := ParseMessage(read(reader))
+		if err != nil || len(msg.Submessages) != 1 || msg.Submessages[0].Kind != subDATA {
+			t.Fatalf("expected a publication to drop, got %+v, %v", msg, err)
+		}
+		reader.handle(read(reader), nil)
+		writer.handle(read(writer), nil)
+	}
+	reader.handle(read(reader), nil)
+	if eps := reader.Endpoints(); len(eps) != 1 || eps[0].GUID != w.GUID() {
+		t.Fatalf("did not recover camera from replay: %+v", eps)
+	}
+}
+
+func TestDiscoveryCoalescesEarlyHeartbeats(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newParticipant(Config{})
+		key := writerKey{prefix: GUIDPrefix{18}, entity: entitySEDPPubWriter}
+		beat := func(last SequenceNumber) {
+			p.handleHeartbeat(key.prefix, discoveryHeartbeat(t, 1, last), nil)
+		}
+		check := func(want uint32) {
+			t.Helper()
+			synctest.Wait()
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if got := p.ackCount[key]; got != want {
+				t.Fatalf("got %d requests, want %d", got, want)
+			}
+		}
+		beat(1)
+		time.Sleep(acknackInterval - time.Nanosecond)
+		for range 20 {
+			beat(1)
+		}
+		check(1)
+		time.Sleep(time.Nanosecond)
+		check(2)
+		// If the retry itself loses DATA, its final heartbeat must not
+		// keep feeding a request/reply loop while the peer is otherwise idle.
+		beat(1)
+		time.Sleep(2 * acknackInterval)
+		check(2)
+		beat(1)
+		check(3)
+
+		// A new publication arrives during the cooldown. The reader must
+		// remember the wider range, even if an older heartbeat arrives last.
+		beat(3)
+		beat(1)
+		p.noteSEDPReceived(key.prefix, key.entity, 1)
+		p.handle(buildMessage(key.prefix, buildGap(entitySEDPPubReader, key.entity, 2, 2)), nil)
+		time.Sleep(acknackInterval)
+		check(4)
+		if got := p.sedpSeen[key].lastBase; got != 3 {
+			t.Fatalf("retried sequence %d, want only 3", got)
+		}
+	})
+}
+
+func TestDiscoveryRetainsHistoryAcrossReorderedHeartbeats(t *testing.T) {
+	p := wireParticipant(t)
+	source, _ := listener(t)
+	discovery, loc := listener(t)
+	peer := GUIDPrefix{18}
+	synctest.Test(t, func(t *testing.T) {
+		beat := func(last SequenceNumber, count uint32) {
+			heartbeat := buildHeartbeat(entitySEDPPubReader, entitySEDPPubWriter, 1, last, count, true)
+			p.handle(buildMessage(peer, heartbeat), source.LocalAddr().(*net.UDPAddr))
+		}
+		beat(3, 2)
+		beat(1, 1) // stale heartbeat, the only prompt for a retry
+		p.noteSEDPReceived(peer, entitySEDPPubWriter, 1)
+		// The peer's discovery address arrived after the first request.
+		p.handleSPDP(peer, spdpData(peer, 90, loc))
+		time.Sleep(acknackInterval)
+		synctest.Wait()
+	})
+	if got := requestedDiscovery(t, source); !slices.Equal(got, []SequenceNumber{1, 2, 3}) {
+		t.Fatalf("initial request: %v", got)
+	}
+	if got := requestedDiscovery(t, discovery); !slices.Equal(got, []SequenceNumber{2, 3}) {
+		t.Fatalf("retry forgot earlier history: %v", got)
+	}
+}
+
+func TestDiscoveryDropsStaleRetries(t *testing.T) {
+	for _, action := range []string{"data", "gap", "trim", "expiry", "reuse", "close"} {
+		t.Run(action, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newParticipant(Config{})
+				key := writerKey{prefix: GUIDPrefix{19}, entity: entitySEDPPubWriter}
+				hb := discoveryHeartbeat(t, 1, 1)
+				p.handleHeartbeat(key.prefix, hb, nil)
+				p.handleHeartbeat(key.prefix, hb, nil)
+				switch action {
+				case "data":
+					p.noteSEDPReceived(key.prefix, key.entity, 1)
+				case "gap":
+					p.handle(buildMessage(key.prefix, buildGap(entitySEDPPubReader, key.entity, 1, 1)), nil)
+				case "trim":
+					p.handleHeartbeat(key.prefix, discoveryHeartbeat(t, 2, 1), nil)
+				case "expiry":
+					p.mu.Lock()
+					p.peerExpiry[key.prefix] = time.Now().Add(acknackInterval / 2)
+					p.mu.Unlock()
+				case "reuse":
+					p.mu.Lock()
+					p.removePeerLocked(key.prefix)
+					p.mu.Unlock()
+					p.handleHeartbeat(key.prefix, hb, nil)
+				case "close":
+					_ = p.Close()
+				}
+				time.Sleep(2 * acknackInterval)
+				synctest.Wait()
+				if got := p.ackCount[key]; got != 1 {
+					t.Fatalf("stale retry after %s: %d requests", action, got)
+				}
+			})
+		})
 	}
 }
 

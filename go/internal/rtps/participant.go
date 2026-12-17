@@ -467,6 +467,11 @@ func (p *Participant) Close() error {
 		if p.ucast != nil {
 			_ = p.ucast.Close()
 		}
+		p.mu.Lock()
+		for _, state := range p.sedpSeen {
+			state.cancelRetry()
+		}
+		p.mu.Unlock()
 		localParticipants.Delete(p.prefix)
 	})
 	return nil
@@ -516,8 +521,9 @@ func (p *Participant) removePeerLocked(prefix GUIDPrefix) {
 	delete(p.spdpRetry, prefix)
 	delete(p.peerExpiry, prefix)
 	delete(p.peerLease, prefix)
-	for key := range p.sedpSeen {
+	for key, state := range p.sedpSeen {
 		if key.prefix == prefix {
+			state.cancelRetry()
 			delete(p.sedpSeen, key)
 			delete(p.ackCount, key)
 		}
@@ -765,16 +771,51 @@ func (p *Participant) handleHeartbeat(prefix GUIDPrefix, s Submessage, src *net.
 	if hb.ReaderID != entityUnknown && hb.ReaderID != entitySEDPPubReader {
 		return
 	}
-	if hb.WriterID != entitySEDPPubWriter || hb.FirstSN < 1 || hb.LastSN < hb.FirstSN {
+	if hb.WriterID != entitySEDPPubWriter || hb.FirstSN < 1 || hb.LastSN < hb.FirstSN-1 {
 		return
 	}
 
 	key := writerKey{prefix: prefix, entity: hb.WriterID}
+	p.requestPublications(key, hb, src, nil)
+}
+
+// A replay's final heartbeat can arrive within the cooldown. If the replay
+// was lost, that heartbeat may be the last one for an entire announce interval.
+// Recompute the request when due so DATA, GAP and locator changes take effect.
+func (p *Participant) requestPublications(key writerKey, hb *HeartbeatSubmessage, src *net.UDPAddr, due *discoveryRetry) {
+	prefix := key.prefix
 	p.mu.Lock()
-	received := p.discoverySequencesLocked(key)
-	// The writer no longer retains history below FirstSN.
-	received.add(1, hb.FirstSN-1)
-	base, hasHole := received.firstMissing(hb.FirstSN, hb.LastSN)
+	select {
+	case <-p.closed:
+		p.mu.Unlock()
+		return
+	default:
+	}
+	received := p.sedpSeen[key]
+	if due != nil {
+		// Stop cannot recall an already running callback. Never revive
+		// a removed peer or answer on behalf of a replacement.
+		if received == nil || received.retry != due {
+			p.mu.Unlock()
+			return
+		}
+		received.retry = nil
+		if expiry := p.peerExpiry[prefix]; !expiry.IsZero() && !time.Now().Before(expiry) {
+			p.mu.Unlock()
+			return
+		}
+		src = due.src
+	} else {
+		received = p.discoverySequencesLocked(key)
+		if hb.LastSN > received.advertised {
+			received.advertised = hb.LastSN
+			received.retried = false
+		}
+		// The writer no longer retains history below FirstSN, including
+		// when it sends an empty heartbeat with FirstSN == LastSN + 1.
+		received.add(1, hb.FirstSN-1)
+	}
+	base, hasHole := received.firstMissing(1, received.advertised)
 	if !hasHole {
 		// Stay silent once discovery is complete; never replay known history.
 		p.mu.Unlock()
@@ -783,10 +824,24 @@ func (p *Participant) handleHeartbeat(prefix GUIDPrefix, s Submessage, src *net.
 	// Pace retries of the same hole, but let a successful replay move
 	// straight on to the next window without waiting for another heartbeat.
 	now := time.Now()
-	if received.lastBase == base && now.Sub(received.lastRequest) < acknackInterval {
+	if elapsed := now.Sub(received.lastRequest); received.lastBase == base && elapsed < acknackInterval {
+		// Allow one trailing request. An immediate reply to that retry
+		// must not generate a perpetual ACKNACK/heartbeat loop.
+		if !received.retried {
+			if received.retry == nil {
+				r := &discoveryRetry{}
+				received.retry = r
+				r.timer = time.AfterFunc(acknackInterval-elapsed, func() {
+					p.requestPublications(key, nil, nil, r)
+				})
+			}
+			received.retry.src = src
+		}
 		p.mu.Unlock()
 		return
 	}
+	received.cancelRetry()
+	received.retried = due != nil && received.lastBase == base
 	if received.lastBase != base {
 		received.rejectedAt = 0
 	}
@@ -794,7 +849,7 @@ func (p *Participant) handleHeartbeat(prefix GUIDPrefix, s Submessage, src *net.
 	p.ackCount[key]++
 	count := p.ackCount[key]
 	meta := append([]Locator(nil), p.peers[prefix]...)
-	missing := received.missing(base, hb.LastSN)
+	missing := received.missing(base, received.advertised)
 	ack := buildAcknackSet(entitySEDPPubReader, entitySEDPPubWriter, base, missing, count)
 	p.mu.Unlock()
 	dgram := buildMessage(p.prefix, buildInfoDst(prefix), ack)
