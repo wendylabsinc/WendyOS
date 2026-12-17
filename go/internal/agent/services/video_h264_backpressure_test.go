@@ -9,15 +9,21 @@ import (
 	"time"
 
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
 func testRecoveryAU(key bool) []byte {
 	if key {
-		return []byte{0, 0, 1, 7, 0x42, 0, 0, 1, 8, 0x80, 0, 0, 1, 0x65, 0xb8, 0xaa}
+		return h264Stream(3, h264TestSPS, h264TestPPS0, []byte{0x65, 0xb8, 0xaa})
 	}
 	return []byte{0, 0, 1, 0x41, 0xc0, 0xbb}
+}
+
+func h264RecoveryPoint(au []byte) bool {
+	_, ok := h264RandomAccessOffset(au)
+	return ok && h264StartsIDR(au)
 }
 
 // next collects the output of one read for byte-stream comparisons in tests.
@@ -392,14 +398,14 @@ func TestH264InterruptedLargeIDRKeepsOnlyDelimitedSettings(t *testing.T) {
 		t.Fatal("sent an unfinished bare IDR")
 	}
 	follow := testRecoveryAU(false)
-	sets := []byte{0, 0, 0, 1, 7, 0x42, 0, 0, 0, 1, 8, 0x80}
+	sets := h264Stream(4, h264TestSPS, h264TestPPS0)
 	want := bytes.Join([][]byte{aud, sets, sei, bare, padding}, nil)
 	if got := v.next(&videoFrame{data: follow}); !bytes.Equal(got, want) {
 		t.Fatal("did not insert cached settings between AUD and SEI on a large IDR")
 	}
 
 	var incomplete h264Viewer
-	incomplete.next(&videoFrame{data: testRecoveryAU(true)[:10], h264Discontinuity: true}) // no delimiter after PPS
+	incomplete.next(&videoFrame{data: h264Stream(3, h264TestSPS, h264TestPPS0), h264Discontinuity: true}) // no delimiter after PPS
 	if got := incomplete.next(&videoFrame{data: append(bare, follow...), h264Discontinuity: true}); len(got) > 0 {
 		t.Fatal("used a PPS interrupted by the second loss")
 	}
@@ -562,6 +568,102 @@ func TestRawViewerOverflowStillDropsAndContinues(t *testing.T) {
 	h.broadcast(&videoFrame{data: []byte{99}, codec: agentpb.VideoCodec_VIDEO_CODEC_RAW})
 	if f := <-ch; !bytes.Equal(f.data, []byte{99}) || h.subscriberErr(id) != nil {
 		t.Fatal("raw stream did not continue")
+	}
+}
+
+func TestH264RecoveryKeepsPPSBeforeLostHeader(t *testing.T) {
+	for _, separator := range [][]byte{{0, 0, 1}, {0, 0, 0, 1}, {0, 0}} {
+		var v h264Viewer
+		// The first read ends just before a lost SEI header. This camera
+		// sends its parameter sets only at startup.
+		prefix := append(h264Stream(4, h264TestSPS, h264TestPPS0), separator...)
+		v.next(&videoFrame{data: prefix})
+		next := h264Stream(4, h264TestIDR, h264TestInter)
+		got := v.next(&videoFrame{data: next, h264Discontinuity: true})
+		var want []byte
+		if len(separator) >= 3 {
+			want = h264Stream(4, h264TestSPS, h264TestPPS0, h264TestIDR)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("separator %x: got %x, want %x", separator, got, want)
+		}
+	}
+}
+
+func TestH264RecoveryRequiresReferencedSettings(t *testing.T) {
+	idr1 := []byte{0x65, 0xb4, 0xaa} // first slice, I, PPS 1
+	for name, candidate := range map[string][]byte{
+		"missing PPS":          h264Stream(4, idr1),
+		"unrelated inline PPS": h264Stream(4, h264TestSPS, h264TestPPS0, idr1),
+		"missing SPS":          h264Stream(4, []byte{0x68, 0x4a}, idr1), // PPS 1 refers to SPS 1
+		"short slice":          h264Stream(4, []byte{0x65, 0xb0}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var v h264Viewer
+			v.next(&videoFrame{data: h264Stream(4, h264TestSPS, h264TestPPS0, h264TestIDR), auAligned: true})
+			if got := v.next(&videoFrame{data: candidate, auAligned: true, h264Discontinuity: true}); len(got) != 0 {
+				t.Fatalf("recovered without matching settings: %x", got)
+			}
+			if got := v.next(&videoFrame{data: testRecoveryAU(false), auAligned: true}); len(got) != 0 {
+				t.Fatal("sent a dependent picture before recovery")
+			}
+			key := h264Stream(4, h264TestSPS, h264TestPPS1, idr1)
+			if got := v.next(&videoFrame{data: key, auAligned: true}); !bytes.Equal(got, key) {
+				t.Fatalf("did not resume at matching IDR: %x", got)
+			}
+		})
+	}
+}
+
+func TestH264RecoveryRejectsDamagedNativeBuffers(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		aligned bool
+		flags   uint32
+	}{
+		{"driver error", true, v4l2BufFlagError},
+		{"consecutive clipped pictures", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, stop := newTestHub(t)
+			defer stop()
+			id, ch, err := h.subscribe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.unsubscribe(id)
+			var v h264Viewer
+			emit := (&VideoService{logger: zap.NewNop()}).nativeH264Emit("test", h.produceCaptured)
+			clean := frameTimestamp{auAligned: true, sequenceValid: true}
+			for i := 0; i <= cap(ch); i++ {
+				emit(testRecoveryAU(false), clean)
+			}
+			for len(ch) > 0 {
+				v.next(<-ch)
+			}
+			if h.drops(id) != 1 {
+				t.Fatal("expected one subscriber drop")
+			}
+			key := h264Stream(4, h264TestSPS, h264TestPPS0, h264TestIDR)
+			for range 2 {
+				emit(key, frameTimestamp{auAligned: tc.aligned, nativeFlags: tc.flags, sequenceValid: true})
+				if got := v.next(<-ch); len(got) != 0 {
+					t.Fatal("sent damaged keyframe")
+				}
+			}
+			emit(testRecoveryAU(false), clean)
+			if got := v.next(<-ch); len(got) != 0 {
+				t.Fatal("sent dependent picture after damage")
+			}
+			emit(h264Stream(4, h264TestIDR), clean)
+			if got := v.next(<-ch); len(got) != 0 {
+				t.Fatal("cached settings from a damaged picture")
+			}
+			emit(key, clean)
+			if got := v.next(<-ch); !bytes.Equal(got, key) {
+				t.Fatalf("did not resume at clean IDR: %x", got)
+			}
+		})
 	}
 }
 

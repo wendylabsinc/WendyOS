@@ -43,6 +43,12 @@ type h264Viewer struct {
 }
 
 func (v *h264Viewer) forward(frame *videoFrame, send func([]byte, uint64) error) error {
+	if frame.h264Damaged {
+		v.units.Reset()
+		v.gap = nil
+		v.recovering = true
+		return nil
+	}
 	var err error
 	compact := false
 	oversized := func(prefix []byte) {
@@ -117,14 +123,17 @@ func (v *h264Viewer) forward(frame *videoFrame, send func([]byte, uint64) error)
 // For a larger picture, send cached settings at their normal insertion point
 // after AUD and before SEI without copying the picture.
 func (v *h264Viewer) picture(unit []byte, send func([]byte) error) error {
-	at := v.sets.insertionPoint(unit, true)
 	if !v.recovering {
+		v.sets.insertionPoint(unit, true)
 		return send(unit)
 	}
+	// Continue collecting settings even from pictures we cannot use yet.
+	ppsID := h264IDRPPSID(unit)
+	at := v.sets.scan(unit, true, ppsID)
+	if ppsID < 0 || !v.sets.matchesPPS(ppsID) {
+		return nil
+	}
 	if at >= 0 {
-		if !h264StartsIDR(unit) {
-			return nil
-		}
 		if ready, result := v.sets.insert(unit, at); result == h264Inlined {
 			v.recovering = false
 			return send(ready)
@@ -142,8 +151,6 @@ func (v *h264Viewer) picture(unit []byte, send func([]byte) error) error {
 			return err
 		}
 		unit = unit[at:]
-	} else if !h264RecoveryPoint(unit) {
-		return nil
 	}
 	v.recovering = false
 	return send(unit)
@@ -161,10 +168,23 @@ func h264PictureStart(au []byte) byte {
 
 func h264StartsIDR(au []byte) bool { return h264PictureStart(au) == h264NALIDR }
 
-func h264RecoveryPoint(au []byte) bool {
-	if !h264StartsIDR(au) {
-		return false
+// h264IDRPPSID returns the PPS named by an IDR's first slice, or -1.
+func h264IDRPPSID(au []byte) int {
+	header, ok := h264FirstSlice(au)
+	if !ok || header+1 >= len(au) || au[header]&0x1f != h264NALIDR {
+		return -1
 	}
-	_, ok := h264RandomAccessOffset(au)
-	return ok
+	body := au[header+1:]
+	if body[0]&0x80 == 0 { // first_mb_in_slice must be zero
+		return -1
+	}
+	sliceType, bit, ok := h264ExpGolomb(body, 1)
+	if !ok || sliceType > 9 {
+		return -1
+	}
+	id, _, ok := h264ExpGolomb(body, bit)
+	if !ok || id > h264MaxPPSID {
+		return -1
+	}
+	return id
 }

@@ -535,6 +535,8 @@ type videoFrame struct {
 	// It marks the first queued H.264 chunk after that subscriber lost bytes.
 	h264Discontinuity bool
 	h264GapPrefix     h264GapPrefix
+	// h264Damaged identifies a driver error or truncated native picture.
+	h264Damaged bool
 	// native marks a whole frame from a native capture path. A keyframe with the
 	// stream's own parameter sets prepended stays native, because a consumer
 	// needs them to decode it.
@@ -558,6 +560,7 @@ type frameTimestamp struct {
 	sequence      uint32
 	sequenceValid bool
 	auAligned     bool
+	h264Damaged   bool
 	native        bool
 	// See videoFrame.
 	placedWithinNanos int64
@@ -1067,6 +1070,7 @@ func (h *deviceHub) broadcastDerivedFrom(source, derived *videoFrame) (keepProdu
 
 func (h *deviceHub) produceCaptured(payload []byte, stamp frameTimestamp, codec agentpb.VideoCodec) bool {
 	return h.produce(&videoFrame{data: payload, tsNs: stamp.wallNs, codec: codec, nativeNs: stamp.nativeNs, nativeClock: stamp.nativeClock, nativeFlags: stamp.nativeFlags, sequence: stamp.sequence, sequenceValid: stamp.sequenceValid, auAligned: stamp.auAligned, native: stamp.native,
+		h264Damaged:       stamp.h264Damaged,
 		placedWithinNanos: stamp.placedWithinNanos, placedOneWay: stamp.placedOneWay})
 }
 
@@ -1146,7 +1150,7 @@ func (h *deviceHub) broadcast(frame *videoFrame) bool {
 		default:
 			h.subDrops[id]++
 			sub.pendingDrops++
-			if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 && !frame.auAligned {
+			if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 && !frame.auAligned && !frame.h264Damaged {
 				sub.h264GapPrefix.add(frame.data)
 			}
 		}
