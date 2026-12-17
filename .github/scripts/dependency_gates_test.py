@@ -114,7 +114,7 @@ class DependencyGatesTests(unittest.TestCase):
     def test_go_scanner_and_release_builds_use_the_security_minimum(self):
         version = re.search(r"^go (\d+)\.(\d+)\.(\d+)$", (ROOT / "go.mod").read_text(), re.M)
         self.assertIsNotNone(version)
-        self.assertGreaterEqual(tuple(map(int, version.groups())), (1, 27, 4))
+        self.assertGreaterEqual(tuple(map(int, version.groups())), (1, 27, 5))
         for name in ("security.yml", "build.yml", "nightly-os-update.yml"):
             for job in workflow(name)["jobs"].values():
                 for step in job.get("steps", []):
