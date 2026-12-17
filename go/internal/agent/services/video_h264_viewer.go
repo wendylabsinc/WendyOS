@@ -57,6 +57,7 @@ type h264Viewer struct {
 	gap              *h264Gap
 	awaitingSettings bool
 	nextSettings     *h264ParameterSets
+	pending          h264PendingSets
 }
 
 func (v *h264Viewer) forward(frame *videoFrame, send func([]byte, uint64) error) error {
@@ -150,39 +151,105 @@ func (v *h264Viewer) forward(frame *videoFrame, send func([]byte, uint64) error)
 	return nil
 }
 
+// A recovery keyframe can carry everything it needs while later pictures
+// use other settings seen only in the gap. Remember which IDs are still due.
+type h264PendingSets struct {
+	sps, pps map[int]bool
+	// An inline PPS can itself need a missing SPS before the first slice.
+	afterAUD int
+	prefix   []byte
+}
+
+func (p *h264PendingSets) reset(sets *h264ParameterSets) {
+	*p = h264PendingSets{sps: make(map[int]bool), pps: make(map[int]bool)}
+	for id := range sets.sps {
+		p.sps[id] = true
+	}
+	for id := range sets.pps {
+		p.pps[id] = true
+	}
+}
+
+func (p *h264PendingSets) inlinePPS(id int, nal []byte, sets *h264ParameterSets) {
+	delete(p.pps, id)
+	if ref, ok := h264ReferencedSPS(nal); ok && p.sps[ref] {
+		p.prefix = append(p.prefix, 0, 0, 0, 1)
+		p.prefix = append(p.prefix, sets.sps[ref]...)
+		delete(p.sps, ref)
+	}
+}
+
 // picture runs only for a whole access unit. Keep it together when it fits.
 // For a larger picture, send cached settings at their normal insertion point
 // after AUD and before SEI without copying the picture.
 func (v *h264Viewer) picture(unit []byte, send func([]byte) error) error {
-	if !v.recovering {
+	if !v.recovering && len(v.pending.sps) == 0 && len(v.pending.pps) == 0 {
 		v.sets.insertionPoint(unit, true)
 		return send(unit)
 	}
-	// Continue collecting settings even from pictures we cannot use yet.
-	ppsID := h264IDRPPSID(unit)
-	at := v.sets.scan(unit, true, ppsID)
+	ppsID := h264SlicePPSID(unit, v.recovering)
+	if v.recovering {
+		if ppsID < 0 {
+			// Learn settings even from pictures we cannot use yet.
+			v.sets.insertionPoint(unit, true)
+			return nil
+		}
+		v.pending.reset(&v.sets)
+	}
+	v.pending.afterAUD = 0
+	at := v.sets.scan(unit, true, ppsID, &v.pending)
 	ref, ok := h264ReferencedSPS(v.sets.pps[ppsID])
-	if !ok || v.sets.sps[ref] == nil {
+	known := ok && v.sets.sps[ref] != nil
+	if v.recovering && !known {
 		return nil
 	}
-	if at >= 0 {
-		sets := v.sets.asAnnexB(ppsID)
-		if ready, result := h264Insert(unit, at, sets); result == h264Inlined {
-			v.recovering = false
-			return send(ready)
-		}
-		if at > 0 {
-			if err := send(unit[:at]); err != nil {
-				return err
-			}
-		}
-		if err := send(sets); err != nil {
+	if len(v.pending.prefix) > 0 {
+		// Keep the active SPS last for readers starting at the keyframe.
+		ready, err := h264AddSettings(unit, v.pending.afterAUD, v.pending.prefix, send)
+		if err != nil {
 			return err
 		}
-		unit = unit[at:]
+		v.pending.prefix = nil
+		if at >= 0 {
+			// The prefix was either inserted here or sent separately.
+			at += len(ready) - len(unit)
+		}
+		unit = ready
+	}
+	if at >= 0 && known && (v.recovering || v.pending.pps[ppsID] || v.pending.sps[ref]) {
+		sets := v.sets.asAnnexB(ppsID)
+		// asAnnexB sends every PPS belonging to this SPS.
+		delete(v.pending.sps, ref)
+		for id := range v.pending.pps {
+			if sps, valid := h264ReferencedSPS(v.sets.pps[id]); valid && sps == ref {
+				delete(v.pending.pps, id)
+			}
+		}
+		var err error
+		unit, err = h264AddSettings(unit, at, sets, send)
+		if err != nil {
+			return err
+		}
 	}
 	v.recovering = false
 	return send(unit)
+}
+
+// h264AddSettings returns the picture with settings inserted, or sends the
+// prefix separately when the combined picture would exceed the message cap.
+func h264AddSettings(unit []byte, at int, sets []byte, send func([]byte) error) ([]byte, error) {
+	if ready, result := h264Insert(unit, at, sets); result == h264Inlined {
+		return ready, nil
+	}
+	if at > 0 {
+		if err := send(unit[:at]); err != nil {
+			return nil, err
+		}
+	}
+	if err := send(sets); err != nil {
+		return nil, err
+	}
+	return unit[at:], nil
 }
 
 // h264PictureStart returns the first slice's NAL type, or zero if the
@@ -197,10 +264,10 @@ func h264PictureStart(au []byte) byte {
 
 func h264StartsIDR(au []byte) bool { return h264PictureStart(au) == h264NALIDR }
 
-// h264IDRPPSID returns the PPS named by an IDR's first slice, or -1.
-func h264IDRPPSID(au []byte) int {
+// h264SlicePPSID returns the PPS named by the first slice, or -1.
+func h264SlicePPSID(au []byte, requireIDR bool) int {
 	header, ok := h264FirstSlice(au)
-	if !ok || header+1 >= len(au) || au[header]&0x1f != h264NALIDR {
+	if !ok || header+1 >= len(au) || requireIDR && au[header]&0x1f != h264NALIDR {
 		return -1
 	}
 	body := au[header+1:]

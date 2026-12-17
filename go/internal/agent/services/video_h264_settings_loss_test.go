@@ -78,6 +78,44 @@ func TestH264PumpRecoversAfterLostParameterSetChange(t *testing.T) {
 	}
 }
 
+func TestH264RecoveryDeliversSettingsFirstUsedAfterTheKeyframe(t *testing.T) {
+	key := h264Stream(4, h264TestSPS, h264TestPPS0, h264TestIDR)
+	sps1 := bytes.Clone(h264TestSPS)
+	sps1[4] = 0x50
+	pps1 := []byte{0x68, 0x4a}        // PPS 1 refers to SPS 1
+	inter := []byte{0x41, 0xd0, 0xaa} // first slice, P, PPS 1
+	idr := []byte{0x65, 0xb4, 0xaa}   // first slice, I, PPS 1
+	for _, tc := range []struct {
+		name                 string
+		skipped, later, want []byte
+	}{
+		{"dependent picture", h264Stream(4, h264TestPPS1, h264TestInter),
+			h264Stream(4, inter), h264Stream(4, h264TestSPS, h264TestPPS0, h264TestPPS1, inter)},
+		{"another sequence", h264Stream(4, sps1, pps1, h264TestInter),
+			h264Stream(4, idr), h264Stream(4, sps1, pps1, idr)},
+		{"PPS before first use", h264Stream(4, sps1, h264TestInter),
+			h264Stream(4, h264TestAUD, pps1, h264TestInter), h264Stream(4, h264TestAUD, sps1, pps1, h264TestInter)},
+		{"inline replacement", h264Stream(4, sps1, pps1, h264TestInter),
+			h264Stream(4, h264TestPPS1, inter), h264Stream(4, h264TestPPS1, inter)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var v h264Viewer
+			if got := v.next(&videoFrame{data: tc.skipped, auAligned: true, h264Discontinuity: true}); len(got) != 0 {
+				t.Fatalf("sent dependent picture during recovery: %x", got)
+			}
+			if got := v.next(&videoFrame{data: key, auAligned: true}); !bytes.Equal(got, key) {
+				t.Fatalf("changed self-contained keyframe: %x", got)
+			}
+			if got := v.next(&videoFrame{data: tc.later, auAligned: true}); !bytes.Equal(got, tc.want) {
+				t.Fatalf("first use got %x, want %x", got, tc.want)
+			}
+			if got := v.next(&videoFrame{data: tc.later, auAligned: true}); !bytes.Equal(got, tc.later) {
+				t.Fatalf("repeated settings after delivery: %x", got)
+			}
+		})
+	}
+}
+
 func TestH264RecoveryAfterLostSettingsAndDamagedBuffer(t *testing.T) {
 	h, stop := newTestHub(t)
 	defer stop()

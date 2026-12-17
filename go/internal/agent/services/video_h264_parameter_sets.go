@@ -67,7 +67,7 @@ const (
 // ahead of the IDR.
 func (p *h264ParameterSets) inline(au []byte, whole bool) ([]byte, h264Inlining) {
 	if at := p.insertionPoint(au, whole); at >= 0 {
-		return h264Insert(au, at, p.asAnnexB(h264IDRPPSID(au)))
+		return h264Insert(au, at, p.asAnnexB(h264SlicePPSID(au, true)))
 	}
 	return au, h264Unchanged
 }
@@ -76,12 +76,12 @@ func (p *h264ParameterSets) inline(au []byte, whole bool) ([]byte, h264Inlining)
 // which an IDR needs them, or -1. A recovering viewer can send them separately
 // without copying a large picture or changing the native capture's size limit.
 func (p *h264ParameterSets) insertionPoint(au []byte, whole bool) int {
-	return p.scan(au, whole, -1)
+	return p.scan(au, whole, -1, nil)
 }
 
 // During recovery only the PPS named by the IDR counts as an inline PPS.
 // A negative requiredPPS keeps the normal capture path independent of slice parsing.
-func (p *h264ParameterSets) scan(au []byte, whole bool, requiredPPS int) int {
+func (p *h264ParameterSets) scan(au []byte, whole bool, requiredPPS int, pending *h264PendingSets) int {
 	// insertAt is where the sets would go: behind the last access unit
 	// delimiter, SPS or PPS, else ahead of the first NAL unit. A delimiter has
 	// to stay first and SEI can depend on the SPS, so the sets go between them.
@@ -111,6 +111,9 @@ func (p *h264ParameterSets) scan(au []byte, whole bool, requiredPPS int) int {
 			}
 			return insertAt
 		case 1, 2, 3, 4: // a slice of a picture that is not an IDR
+			if requiredPPS >= 0 {
+				return insertAt
+			}
 			return -1
 		}
 		next, nextHeader, more := h264NextStartCode(au, header+1)
@@ -127,6 +130,13 @@ func (p *h264ParameterSets) scan(au []byte, whole bool, requiredPPS int) int {
 				nal = bytes.TrimRight(nal, "\x00")
 			}
 			id := p.observe(nalType, nal, more || whole)
+			if pending != nil {
+				if nalType == h264NALSPS {
+					delete(pending.sps, id)
+				} else {
+					pending.inlinePPS(id, nal, p)
+				}
+			}
 			if nalType == h264NALSPS {
 				lastSPS, havePPS = id, false
 			} else if requiredPPS < 0 || id == requiredPPS {
@@ -135,6 +145,9 @@ func (p *h264ParameterSets) scan(au []byte, whole bool, requiredPPS int) int {
 			insertAt = end
 		case h264NALAUD:
 			insertAt = end
+			if pending != nil {
+				pending.afterAUD = end
+			}
 		}
 		start, header, ok = next, nextHeader, more && nextHeader < len(au)
 	}
