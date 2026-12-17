@@ -115,7 +115,7 @@ func Cover(n *Namespace, src, dst string, timeout time.Duration) error {
 	hook := inNamespaceHook // read here, not on the goroutine
 	var state atomic.Int32
 	done := make(chan error, 1)
-	go func() {
+	move := func() {
 		// Never unlocked: the thread, with its altered fs and namespace,
 		// dies with this goroutine instead of returning to the pool.
 		runtime.LockOSThread()
@@ -148,6 +148,24 @@ func Cover(n *Namespace, src, dst string, timeout time.Duration) error {
 			return
 		}
 		done <- nil
+	}
+	go func() {
+		runtime.LockOSThread()
+		if unix.Gettid() != unix.Getpid() {
+			move()
+			return
+		}
+		// The main thread never dies: the runtime parks it instead, and it
+		// would stay in n for good, taking the agent's /proc/self (which
+		// follows the main thread) with it. Hold it, so move runs on another
+		// thread, and give it back untouched.
+		defer runtime.UnlockOSThread()
+		moved := make(chan struct{})
+		go func() {
+			defer close(moved)
+			move()
+		}()
+		<-moved
 	}()
 
 	timer := time.NewTimer(timeout)
