@@ -155,6 +155,36 @@ func TestReadOnlyParticipantRetriesOnLoopback(t *testing.T) {
 	}
 }
 
+func TestWiderDiscoveryRetryStaysOnLoopback(t *testing.T) {
+	p := newParticipant(Config{DomainID: 48})
+	p.local = net.IPv4(127, 0, 0, 1)
+	meta := []Locator{udpv4Locator(net.IPv4(192, 0, 2, 1), 19412)}
+	group := udpv4Locator(net.ParseIP(spdpMulticastAddr), spdpMulticastPort(48))
+	now := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for id, pinned := range []bool{false, true} {
+		p.loopbackMulticast = pinned
+		peer := GUIDPrefix{1, 15, byte(id)}
+		if got := p.spdpRepliesLocked(peer, meta, false, now); !slices.Equal(got, meta) {
+			t.Fatalf("initial reply lost its discovery address: %v", got)
+		}
+		if got := p.spdpRepliesLocked(peer, meta, true, now.Add(spdpRetryDelay/2)); len(got) != 0 {
+			t.Fatalf("immediate echo triggered a retry: %v", got)
+		}
+		got := p.spdpRepliesLocked(peer, meta, true, now.Add(spdpRetryDelay))
+		if pinned && !slices.Equal(got, []Locator{group}) {
+			t.Fatalf("retry should use the pinned discovery group, got %v", got)
+		}
+		if !pinned && len(got) != 0 {
+			t.Fatalf("retry used an unpinned interface: %v", got)
+		}
+		if got := p.spdpRepliesLocked(peer, meta, true, now.Add(time.Second)); len(got) != 0 {
+			t.Fatalf("extra discovery retry: %v", got)
+		}
+	}
+}
+
 func TestLoopbackSPDPStillSuppressesReplies(t *testing.T) {
 	_, loc := listener(t)
 	_, other := listener(t)

@@ -106,6 +106,8 @@ type Participant struct {
 	mcast *net.UDPConn // joined to the SPDP multicast group
 	ucast *net.UDPConn // our unicast locator, for both meta and user traffic
 	local net.IP
+	// Only use a multicast retry if egress was pinned to loopback.
+	loopbackMulticast bool
 	// localNet is the network local sits on. A writer prefers reader
 	// addresses inside it.
 	localNet *net.IPNet
@@ -363,6 +365,7 @@ func (p *Participant) openSockets() error {
 	if err := ipv4.NewPacketConn(uc).SetMulticastInterface(iface); err != nil {
 		p.logf("warning: pinning multicast egress to %s failed: %v", iface.Name, err)
 	} else {
+		p.loopbackMulticast = iface.Flags&net.FlagLoopback != 0
 		p.logf("multicast egress pinned to %s", iface.Name)
 	}
 	if err := ipv4.NewPacketConn(uc).SetMulticastTTL(4); err != nil {
@@ -813,6 +816,46 @@ func (p *Participant) noteSEDPReceived(prefix GUIDPrefix, entity uint32, sn Sequ
 	p.mu.Unlock()
 }
 
+// Reserve replies under mu because both receive loops can see the same peer.
+// Fast DDS can announce itself before it is listening for our first reply.
+// If a new peer on loopback keeps announcing the same address without sending
+// endpoints, let it discover us once more before the 30s cooldown expires.
+func (p *Participant) spdpRepliesLocked(prefix GUIDPrefix, meta []Locator, seen bool, now time.Time) []Locator {
+	last := p.lastReply[prefix]
+	if last.IsZero() || now.Sub(last) >= announceInterval {
+		p.lastReply[prefix] = now
+		delete(p.spdpRetry, prefix)
+		if !seen && p.local.IsLoopback() && len(meta) == 1 {
+			p.spdpRetry[prefix] = meta[0]
+		}
+		return meta
+	}
+
+	target, pending := p.spdpRetry[prefix]
+	if !pending || now.Sub(last) < spdpRetryDelay {
+		return nil
+	}
+	delete(p.spdpRetry, prefix)
+	if len(meta) != 1 || meta[0] != target || p.subReaders[prefix] != nil {
+		return nil
+	}
+	// Localhost-only nodes can require unicast. Nodes with wider discovery
+	// advertise their network address but hear the loopback multicast group.
+	// Keep the extra packet on loopback in both cases.
+	addr, ok := target.UDPAddr()
+	if !ok {
+		return nil
+	}
+	if !addr.IP.IsLoopback() {
+		if !p.loopbackMulticast {
+			return nil
+		}
+		meta = []Locator{udpv4Locator(net.ParseIP(spdpMulticastAddr), spdpMulticastPort(p.cfg.DomainID))}
+	}
+	p.lastReply[prefix] = now
+	return meta
+}
+
 // handleSPDP records a peer and immediately unicasts our own announcement back
 // to its metatraffic locator, so it learns about us without waiting a full
 // announce interval.
@@ -882,37 +925,18 @@ func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
 	}
 	p.peerExpiry[prefix] = expiry
 	p.peerLease[prefix] = lease
-	last := p.lastReply[prefix]
-	reply := last.IsZero() || now.Sub(last) >= announceInterval
-	// Fast DDS can announce itself before it is listening for our first
-	// reply. A localhost-only node may never hear multicast. If it keeps
-	// announcing without sending endpoints, retry once at the same address.
-	if target, pending := p.spdpRetry[prefix]; pending && now.Sub(last) >= spdpRetryDelay {
-		delete(p.spdpRetry, prefix)
-		if len(metaUnicast) == 1 && metaUnicast[0] == target && p.subReaders[prefix] == nil {
-			reply = true
-		}
-	}
-	// Reserve while locked: multicast and unicast receive loops race here.
-	if reply {
-		p.lastReply[prefix] = now
-		if !seen && p.local.IsLoopback() && len(metaUnicast) == 1 {
-			if addr, ok := metaUnicast[0].UDPAddr(); ok && addr.IP.IsLoopback() {
-				p.spdpRetry[prefix] = metaUnicast[0]
-			}
-		}
-	}
+	replies := p.spdpRepliesLocked(prefix, metaUnicast, seen, now)
 	p.mu.Unlock()
 	if !seen {
 		p.statPeers.Add(1)
 		p.logf("peer %x metatraffic=%v", prefix, metaUnicast)
 	}
-	if !reply {
+	if len(replies) == 0 {
 		p.statRepliesSuppressed.Add(1)
 		return
 	}
 	dgram := p.spdpDatagram()
-	for _, l := range metaUnicast {
+	for _, l := range replies {
 		if addr, ok := l.UDPAddr(); ok && p.sendTo(addr, dgram) {
 			p.statRepliesSent.Add(1)
 		}
