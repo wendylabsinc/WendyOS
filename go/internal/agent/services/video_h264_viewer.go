@@ -7,71 +7,108 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/episodeexport"
 )
 
-// A high-detail 4K IDR can span many wire messages. Only a viewer that has
-// lost bytes buffers a whole picture up to this limit, which has room for an
-// uncompressed 4K RGB image and bounds a source that never ends its picture.
+// A high-detail 4K IDR can span many wire messages. Grow on demand up to a
+// ceiling with room for an uncompressed 4K RGB image, even if a source never
+// ends its picture.
 const maxH264RecoveryBytes = 32 << 20
 
-// h264Viewer follows complete pictures in the background without delaying a
-// healthy byte stream. After a subscriber loses a chunk, it discards the
-// unfinished picture and dependent pictures, then rejoins at a complete IDR.
-// Native/derived captures already supply whole access units and need no
-// lookahead. Byte-stream captures reuse the episode export's Annex-B assembler.
+// h264GapPrefix copies just enough bytes from consecutive dropped reads to
+// identify a boundary. These bytes are never part of a viewer's payload.
+type h264GapPrefix struct {
+	data [episodeexport.H264Lookahead]byte
+	n    int
+}
+
+func (p *h264GapPrefix) add(data []byte) {
+	p.n += copy(p.data[p.n:], data)
+}
+
+// If the entire gap was shorter than a delimiter, the first few bytes of
+// the following reads finish the probe. Until then, at most five bytes of
+// the new stream can arrive beside the held picture.
+type h264Gap struct {
+	units      episodeexport.H264Units
+	prefix     h264GapPrefix
+	recovering bool
+}
+
+// h264Viewer admits only whole pictures to the stream. Native and derived
+// captures supply whole access units. Byte streams must wait for the next
+// boundary because the next missing read could cut the current picture.
 type h264Viewer struct {
 	units      episodeexport.H264Units
 	sets       h264ParameterSets
 	recovering bool
+	gap        *h264Gap
 }
 
-func (v *h264Viewer) forward(frame *videoFrame, send func([]byte) error) error {
+func (v *h264Viewer) forward(frame *videoFrame, send func([]byte, uint64) error) error {
+	var err error
+	compact := false
+	oversized := func(prefix []byte) {
+		compact = true
+		v.sets.insertionPoint(prefix, false)
+		// During recovery a dependent picture would have been skipped anyway.
+		if err == nil && (!v.recovering || h264StartsIDR(prefix)) {
+			err = status.Errorf(codes.ResourceExhausted, "H.264 picture exceeds %d bytes", maxH264RecoveryBytes)
+		}
+	}
+	emit := func(unit []byte, stamp uint64) {
+		if err != nil {
+			return
+		}
+		if len(unit) > maxH264RecoveryBytes {
+			oversized(unit[:maxH264RecoveryBytes])
+			return
+		}
+		compact = compact || cap(unit) > maxFrameBytes
+		// A new viewer may have joined between two slices of a picture.
+		if !v.recovering && h264PictureStart(unit) == 0 {
+			return
+		}
+		err = v.picture(unit, func(data []byte) error { return send(data, stamp) })
+	}
+
 	if frame.h264Discontinuity {
-		// An interrupted IDR may contain the only copy of the decoder
-		// settings. Keep only NALs delimited before the missing bytes.
+		// Keep only settings delimited before the missing bytes. Even a
+		// second gap during recovery may interrupt the only copy of an SPS.
 		v.sets.insertionPoint(v.units.Pending(), false)
+		if frame.h264GapPrefix.n == 0 {
+			v.gap = nil
+		} else if v.gap == nil && len(v.units.Pending()) > 0 {
+			v.gap = &h264Gap{units: v.units, recovering: v.recovering}
+		}
+		if v.gap != nil {
+			v.gap.prefix.add(frame.h264GapPrefix.data[:frame.h264GapPrefix.n])
+		}
 		v.units.Reset()
 		v.recovering = true
 	}
+	if gap := v.gap; gap != nil {
+		gap.prefix.add(frame.data)
+		if gap.prefix.n == len(gap.prefix.data) || frame.auAligned {
+			v.recovering = gap.recovering
+			gap.units.BeforeLoss(gap.prefix.data[:gap.prefix.n], emit)
+			v.gap = nil
+			v.recovering = true
+			if err != nil {
+				return err
+			}
+		}
+	}
 	if frame.auAligned {
 		v.units.Reset()
-		return v.picture(frame.data, send)
-	}
-	if !v.recovering {
-		// Track decoder settings in the background. Reaching the parser's
-		// limit has no effect on a healthy viewer's byte stream.
-		v.units.Push(frame.data, maxFrameBytes, func(unit []byte) {
-			v.sets.insertionPoint(unit, true)
-		}, func(prefix []byte) {
-			v.sets.insertionPoint(prefix, false)
-		})
-		return send(frame.data)
+		return v.picture(frame.data, func(data []byte) error { return send(data, frame.tsNs) })
 	}
 
-	var err error
-	compact := false
-	v.units.Push(frame.data, maxH264RecoveryBytes, func(unit []byte) {
-		compact = true
-		if err == nil {
-			err = v.picture(unit, send)
-		}
-	}, func(prefix []byte) {
-		compact = true
-		v.sets.insertionPoint(prefix, false)
-		if err == nil && h264StartsIDR(prefix) && len(v.sets.asAnnexB()) > 0 {
-			err = status.Errorf(codes.ResourceExhausted, "H.264 recovery keyframe exceeds %d bytes", maxH264RecoveryBytes)
-		}
-	})
+	v.units.Push(frame.data, frame.tsNs, maxH264RecoveryBytes, emit, oversized)
 	if err != nil {
 		v.units.Reset()
 		return err
 	}
 	if compact {
-		// Only the suffix of this read can remain. Release any large backing
-		// allocation even when a dependent picture exceeded the budget.
+		// A short pending suffix should not pin a large picture.
 		v.units.Compact()
-	}
-	if !v.recovering && len(v.units.Pending()) > 0 {
-		// The unfinished suffix follows a complete IDR without a gap.
-		return send(v.units.Pending())
 	}
 	return nil
 }
@@ -112,12 +149,17 @@ func (v *h264Viewer) picture(unit []byte, send func([]byte) error) error {
 	return send(unit)
 }
 
-// A continuation slice of an IDR is not a recovery point. This matters when
-// the missing bytes included its first slice or an oversized unit was cut.
-func h264StartsIDR(au []byte) bool {
+// h264PictureStart returns the first slice's NAL type, or zero if the
+// picture starts with a continuation slice (first_mb_in_slice != 0).
+func h264PictureStart(au []byte) byte {
 	header, ok := h264FirstSlice(au)
-	return ok && header+1 < len(au) && au[header]&0x1f == h264NALIDR && au[header+1]&0x80 != 0
+	if !ok || header+1 >= len(au) || au[header+1]&0x80 == 0 {
+		return 0
+	}
+	return au[header] & 0x1f
 }
+
+func h264StartsIDR(au []byte) bool { return h264PictureStart(au) == h264NALIDR }
 
 func h264RecoveryPoint(au []byte) bool {
 	if !h264StartsIDR(au) {

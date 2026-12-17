@@ -534,6 +534,7 @@ type videoFrame struct {
 	// h264Discontinuity belongs to this subscriber delivery, not the source.
 	// It marks the first queued H.264 chunk after that subscriber lost bytes.
 	h264Discontinuity bool
+	h264GapPrefix     h264GapPrefix
 	// native marks a whole frame from a native capture path. A keyframe with the
 	// stream's own parameter sets prepended stays native, because a consumer
 	// needs them to decode it.
@@ -635,6 +636,9 @@ type hubSubscriber struct {
 	// exact outstanding total.
 	pendingDrops uint64
 	queuedDrops  []uint64
+	// Only the start of the first missing range can prove the picture
+	// immediately before the gap was already complete.
+	h264GapPrefix h264GapPrefix
 }
 
 // deviceHub multiplexes one camera producer to multiple gRPC subscribers.
@@ -1127,6 +1131,7 @@ func (h *deviceHub) broadcast(frame *videoFrame) bool {
 			// chunk. Only this viewer's metadata is copied; payloads stay shared.
 			copy := *frame
 			copy.h264Discontinuity = true
+			copy.h264GapPrefix = sub.h264GapPrefix
 			delivery = &copy
 		}
 		select {
@@ -1137,9 +1142,13 @@ func (h *deviceHub) broadcast(frame *videoFrame) bool {
 				sub.queuedDrops[n-1] += sub.pendingDrops
 			}
 			sub.pendingDrops = 0
+			sub.h264GapPrefix = h264GapPrefix{}
 		default:
 			h.subDrops[id]++
 			sub.pendingDrops++
+			if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 && !frame.auAligned {
+				sub.h264GapPrefix.add(frame.data)
+			}
 		}
 	}
 	return true
@@ -3294,10 +3303,10 @@ func (s *VideoService) pumpFrames(stream grpc.ServerStreamingServer[agentpb.Vide
 			if !codecIsOnTheWire(frame.codec) {
 				continue
 			}
-			send := func(data []byte) error {
+			send := func(data []byte, stamp uint64) error {
 				return stream.Send(&agentpb.VideoFrame{
 					Data:        data,
-					TimestampNs: frame.tsNs,
+					TimestampNs: stamp,
 					Codec:       frame.codec,
 					RawFormat:   frame.rawFmt,
 					RawExtrema:  rawFrameExtrema(frame),
@@ -3305,12 +3314,12 @@ func (s *VideoService) pumpFrames(stream grpc.ServerStreamingServer[agentpb.Vide
 			}
 			data := frame.data
 			if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 {
-				// Slice a complete recovery picture into wire messages without
+				// Slice a complete picture into wire messages without
 				// making another full-size copy.
-				err := h264.forward(frame, func(data []byte) error {
+				err := h264.forward(frame, func(data []byte, stamp uint64) error {
 					for len(data) > 0 {
 						n := min(len(data), maxFrameBytes)
-						if err := send(data[:n]); err != nil {
+						if err := send(data[:n:n], stamp); err != nil {
 							return err
 						}
 						data = data[n:]
@@ -3333,7 +3342,7 @@ func (s *VideoService) pumpFrames(stream grpc.ServerStreamingServer[agentpb.Vide
 			// serialises the proto synchronously (marshal → TLS write) before
 			// returning, so passing the shared slice directly is safe and avoids
 			// an O(N × frameSize) heap allocation per broadcast.
-			if err := send(data); err != nil {
+			if err := send(data, frame.tsNs); err != nil {
 				return err
 			}
 			if adapt && frame.codec == agentpb.VideoCodec_VIDEO_CODEC_RAW {

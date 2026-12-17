@@ -57,11 +57,11 @@ set; `camera view` then rejoins the new stream by itself and prints one line
 saying so. Naming stream parameters yourself makes the view a holder that no
 campaign can take over.
 
-After losing H.264 data, a viewer resumes on the same connection at the next
-complete, decodable keyframe. The Agent can reassemble a fragmented keyframe
-up to 32 MiB during recovery and send it in messages of at most 2 MiB.
-A larger recovery keyframe ends that viewer's stream with `ResourceExhausted`.
-Viewers that keep up continue normally.
+The Agent forwards complete H.264 pictures immediately. For fragmented video,
+it waits for the next picture boundary, typically one frame interval. It skips
+an interrupted picture and resumes at the next decodable keyframe on the same
+connection. A fragmented picture larger than 32 MiB can end the viewer's
+stream with `ResourceExhausted`.
 
 For broad hardware inspection, filter the device capability list:
 

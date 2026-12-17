@@ -3,6 +3,7 @@ package services
 import (
 	"bytes"
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +23,7 @@ func testRecoveryAU(key bool) []byte {
 // next collects the output of one read for byte-stream comparisons in tests.
 func (v *h264Viewer) next(frame *videoFrame) []byte {
 	var out []byte
-	err := v.forward(frame, func(data []byte) error {
+	err := v.forward(frame, func(data []byte, _ uint64) error {
 		out = append(out, data...)
 		return nil
 	})
@@ -33,41 +34,63 @@ func (v *h264Viewer) next(frame *videoFrame) []byte {
 }
 
 func TestH264LossMarkerFollowsQueuedPrefix(t *testing.T) {
-	h, cancel := newTestHub(t)
-	defer cancel()
-	slowID, slow, _ := h.subscribe()
-	defer h.unsubscribe(slowID)
-	fastID, fast, _ := h.subscribe()
-	defer h.unsubscribe(fastID)
-	for i := 0; i < 5; i++ {
-		original := &videoFrame{data: testRecoveryAU(i == 0), codec: agentpb.VideoCodec_VIDEO_CODEC_H264}
-		h.broadcast(original)
-		if f := <-fast; f.h264Discontinuity {
-			t.Fatal("fast viewer marked as damaged")
-		}
-		if original.h264Discontinuity {
-			t.Fatal("shared frame was mutated")
-		}
-	}
-	for len(slow) > 0 {
-		if f := <-slow; f.h264Discontinuity {
-			t.Fatal("loss attributed to queued prefix")
-		}
-	}
-	original := &videoFrame{data: testRecoveryAU(false), codec: agentpb.VideoCodec_VIDEO_CODEC_H264}
-	h.broadcast(original)
-	if f := <-slow; !f.h264Discontinuity {
-		t.Fatal("first post-loss chunk lacks marker")
-	}
-	if f := <-fast; f.h264Discontinuity {
-		t.Fatal("fast viewer marked as damaged")
-	}
-	if original.h264Discontinuity {
-		t.Fatal("shared frame mutated after overflow")
-	}
-	h.broadcast(original)
-	if f := <-slow; f.h264Discontinuity {
-		t.Fatal("marker repeated without another loss")
+	for name, dropped := range map[string]int{"split_start_code": 2, "whole_slice_header": 6} {
+		t.Run(name, func(t *testing.T) {
+			h, cancel := newTestHub(t)
+			defer cancel()
+			slowID, slow, _ := h.subscribe()
+			defer h.unsubscribe(slowID)
+			fastID, fast, _ := h.subscribe()
+			defer h.unsubscribe(fastID)
+			var slowViewer, fastViewer h264Viewer
+			var slowBytes, fastBytes []byte
+			publish := func(data []byte) {
+				original := &videoFrame{data: data, codec: agentpb.VideoCodec_VIDEO_CODEC_H264}
+				h.broadcast(original)
+				f := <-fast
+				if original.h264Discontinuity || f.h264Discontinuity || h.dequeueDrops(fastID) != 0 {
+					t.Fatal("subscriber loss affected the source or fast viewer")
+				}
+				fastBytes = append(fastBytes, fastViewer.next(f)...)
+			}
+			receive := func(want uint64) {
+				f := <-slow
+				if got := h.dequeueDrops(slowID); got != want || f.h264Discontinuity != (want > 0) {
+					t.Fatalf("drops=%d marked=%v, want %d drops immediately before this read", got, f.h264Discontinuity, want)
+				}
+				slowBytes = append(slowBytes, slowViewer.next(f)...)
+			}
+
+			// A complete keyframe fills the queue. The following picture's
+			// four-byte start code and slice header arrive one byte at a time.
+			key := testRecoveryAU(true)
+			next := append([]byte{0}, testRecoveryAU(false)...)
+			for _, part := range [][]byte{key[:2], key[2:4], key[4:6], key[6:]} {
+				publish(part)
+			}
+			for i := range dropped {
+				publish(next[i : i+1])
+			}
+			for len(slow) > 0 {
+				receive(0)
+			}
+			wantDrops := uint64(dropped)
+			for i := dropped; i < len(next); i++ {
+				publish(next[i : i+1])
+				receive(wantDrops)
+				wantDrops = 0
+			}
+			publish(key)
+			receive(0)
+			publish(next)
+			receive(0)
+			if h.drops(slowID) != uint64(dropped) || h.unreportedDrops(slowID) != 0 || h.drops(fastID) != 0 {
+				t.Fatal("subscriber drop accounting changed")
+			}
+			if !bytes.Equal(slowBytes, bytes.Repeat(key, 2)) || !bytes.Equal(fastBytes, bytes.Join([][]byte{key, next, key}, nil)) {
+				t.Fatalf("wrong pictures around the split gap: slow %x, fast %x", slowBytes, fastBytes)
+			}
+		})
 	}
 }
 
@@ -109,7 +132,7 @@ func TestH264PumpRecoversWhenEveryKeyframeExceedsWireLimit(t *testing.T) {
 			key = key[n:]
 		}
 	}
-	for _, part := range [][]byte{dependent[:2], dependent[2:4], dependent[4:]} {
+	for _, part := range [][]byte{dependent[:2], dependent[2:4], dependent[4:], testRecoveryAU(true)[:5]} {
 		publish(part)
 		history = append(history, <-ch)
 	}
@@ -135,18 +158,18 @@ func TestH264PumpRecoversWhenEveryKeyframeExceedsWireLimit(t *testing.T) {
 }
 
 // A byte-stream read is only a fragment. A single high-detail 4K picture can
-// span many reads and exceed the recovery buffer without any queue loss.
+// span many reads and exceed the wire message limit without any queue loss.
 func TestH264LargeFragmentedPicture(t *testing.T) {
 	var fast, slow h264Viewer
 	key := testRecoveryAU(true)
 	large := append(bytes.Clone(key), bytes.Repeat([]byte{0xaa}, 2*maxFrameBytes)...)
-	// The slow viewer missed a chunk just before this keyframe. It must wait
-	// for the whole picture while the healthy viewer receives every byte.
+	// Only the slow viewer missed a chunk before this keyframe. Neither
+	// viewer can safely send any part until the picture is complete.
 	const chunkSize = 256 << 10
 	for off := 0; off < len(large); off += chunkSize {
 		chunk := large[off:min(off+chunkSize, len(large))]
-		if got := fast.next(&videoFrame{data: chunk}); !bytes.Equal(got, chunk) {
-			t.Fatalf("healthy viewer at offset %d: got %d bytes, want %d unchanged", off, len(got), len(chunk))
+		if got := fast.next(&videoFrame{data: chunk}); len(got) != 0 {
+			t.Fatalf("healthy viewer at offset %d sent %d bytes of an unfinished IDR", off, len(got))
 		}
 		if got := slow.next(&videoFrame{data: chunk, h264Discontinuity: off == 0}); len(got) != 0 {
 			t.Fatalf("recovering viewer received %d bytes from oversized IDR", len(got))
@@ -155,42 +178,98 @@ func TestH264LargeFragmentedPicture(t *testing.T) {
 	continuation := []byte{0, 0, 1, 0x65, 0x4c, 0xaa} // first_mb_in_slice=1
 	dependent := testRecoveryAU(false)
 	for _, chunk := range [][]byte{continuation, dependent[:2], dependent[2:4]} {
-		if got := fast.next(&videoFrame{data: chunk}); !bytes.Equal(got, chunk) {
-			t.Fatal("healthy stream changed after oversized picture")
+		if got := fast.next(&videoFrame{data: chunk}); len(got) != 0 {
+			t.Fatal("healthy viewer sent a picture before the next slice header was complete")
 		}
 		if got := slow.next(&videoFrame{data: chunk}); len(got) != 0 {
 			t.Fatal("resumed before the next complete IDR")
 		}
 	}
-	got := slow.next(&videoFrame{data: dependent[4:]})
-	if !bytes.Equal(got, bytes.Join([][]byte{large, continuation, dependent}, nil)) {
-		t.Fatal("did not resume with the complete multi-slice IDR and following bytes")
+	want := append(large, continuation...)
+	for name, viewer := range map[string]*h264Viewer{"healthy": &fast, "recovering": &slow} {
+		if got := viewer.next(&videoFrame{data: dependent[4:]}); !bytes.Equal(got, want) {
+			t.Fatalf("%s viewer did not send exactly the complete multi-slice IDR", name)
+		}
 	}
 	// This encoder sent its parameter sets only at the start of the large IDR.
 	bareIDR := []byte{0, 0, 1, 0x65, 0xb8, 0xcc}
-	if got = slow.next(&videoFrame{data: bareIDR, h264Discontinuity: true}); len(got) > 0 {
+	if got := slow.next(&videoFrame{data: bareIDR, h264Discontinuity: true}); len(got) > 0 {
 		t.Fatal("resumed before the next bare IDR was complete")
 	}
-	got = slow.next(&videoFrame{data: dependent})
-	if !h264RecoveryPoint(got) || !bytes.HasSuffix(got, append(bytes.Clone(bareIDR), dependent...)) {
+	got := slow.next(&videoFrame{data: dependent})
+	if !h264RecoveryPoint(got) || !bytes.HasSuffix(got, bareIDR) {
 		t.Fatal("did not resume at the next complete IDR with the original decoder settings")
 	}
 }
 
-// Exercise the real four-slot hub repeatedly, while the other viewer keeps
-// up. Both consume one continuous connection's payloads; neither reconnects.
+// Hold the slow viewer's four-slot queue full at each chosen read. Replay the
+// deliveries through one RPC per viewer so neither reconnects between losses.
+func pumpH264WithDrops(t *testing.T, chunks [][]byte, aligned bool, drop1, drop2 int) (slow, fast []byte) {
+	t.Helper()
+	h, stop := newTestHub(t)
+	defer stop()
+	slowID, slowCh, _ := h.subscribe()
+	defer h.unsubscribe(slowID)
+	fastID, fastCh, _ := h.subscribe()
+	defer h.unsubscribe(fastID)
+	slowReads := make(chan *videoFrame, len(chunks))
+	fastReads := make(chan *videoFrame, len(chunks))
+	for i, chunk := range chunks {
+		h.broadcast(&videoFrame{data: chunk, codec: agentpb.VideoCodec_VIDEO_CODEC_H264, auAligned: aligned})
+		fastReads <- <-fastCh
+		if (i >= drop1-cap(slowCh) && i < drop1) || (i >= drop2-cap(slowCh) && i < drop2) {
+			continue
+		}
+		for len(slowCh) > 0 {
+			slowReads <- <-slowCh
+		}
+	}
+	if h.subscriberErr(slowID) != nil || h.drops(slowID) != 2 || h.drops(fastID) != 0 {
+		t.Fatalf("stream error %v, drops slow=%d fast=%d, want 2 and 0", h.subscriberErr(slowID), h.drops(slowID), h.drops(fastID))
+	}
+	return bytes.Join(pumpClosed(h, slowID, slowReads), nil), bytes.Join(pumpClosed(h, fastID, fastReads), nil)
+}
+
+func TestH264PumpNeverSendsAPictureInterruptedByQueueLoss(t *testing.T) {
+	first := testRecoveryAU(true)
+	rejoin := append(testRecoveryAU(true), 11)
+	last := append(testRecoveryAU(true), 12)
+	dependent := testRecoveryAU(false)
+	chunks := [][]byte{
+		first,
+		testRecoveryAU(true), {1}, {2}, {3}, {4}, {5}, // read 5 drops byte 4
+		dependent,
+		// The read that completes the recovery IDR also starts the picture
+		// interrupted by the second loss. Its prefix must stay buffered.
+		rejoin[:2], append(bytes.Clone(rejoin[2:]), dependent...),
+		{6}, {7}, {8}, {9}, {10}, // read 13 drops byte 9
+		dependent, last, dependent,
+		first[:15], // confirms the last picture, then the producer stops mid-IDR
+	}
+	slow, fast := pumpH264WithDrops(t, chunks, false, 5, 13)
+	if want := bytes.Join([][]byte{first, rejoin, last, dependent}, nil); !bytes.Equal(slow, want) {
+		t.Errorf("slow viewer received %x, want only intact pictures %x", slow, want)
+	}
+	if want := bytes.Join(chunks[:len(chunks)-1], nil); !bytes.Equal(fast, want) {
+		t.Errorf("fast viewer received %x, want every complete picture %x", fast, want)
+	}
+}
+
 func TestH264ViewerRecoversWithRealDecoder(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	launch := gstreamerForSendOnceTest(ctx, t)
 	encoded := encodeSendOnceH264(ctx, t, launch)
 	for _, mode := range []struct {
-		name  string
-		parts int
-		noAUD bool
+		name                string
+		parts               int
+		noAUD               bool
+		first, second, part int
 	}{
-		{"whole_access_units", 1, false}, {"split_start_codes_and_pictures", 4, false},
-		{"split_without_access_unit_delimiters", 4, true},
+		{"whole_access_units", 1, false, 24, 54, 0},
+		{"split_start_codes_and_pictures", 4, false, 21, 51, 0},
+		{"split_without_access_unit_delimiters", 4, true, 21, 51, 0},
+		{"middle_of_IDR_then_dependent_picture", 4, false, 15, 50, 3},
 	} {
 		parts := mode.parts
 		t.Run(mode.name, func(t *testing.T) {
@@ -216,14 +295,6 @@ func TestH264ViewerRecoversWithRealDecoder(t *testing.T) {
 			if err != nil || len(reference) != len(encoded) {
 				t.Fatalf("reference: %v %s", err, diagnostics)
 			}
-			h, stop := newTestHub(t)
-			defer stop()
-			slowID, slowCh, _ := h.subscribe()
-			defer h.unsubscribe(slowID)
-			fastID, fastCh, _ := h.subscribe()
-			defer h.unsubscribe(fastID)
-			var slow, fast h264Viewer
-			var slowBytes, fastBytes []byte
 			var chunks [][]byte
 			for _, au := range source {
 				if parts == 1 {
@@ -232,31 +303,30 @@ func TestH264ViewerRecoversWithRealDecoder(t *testing.T) {
 					chunks = append(chunks, au[:2], au[2:5], au[5:len(au)/2], au[len(au)/2:])
 				}
 			}
-			drop1, drop2 := 20*parts+4, 50*parts+4
-			for i, chunk := range chunks {
-				h.broadcast(&videoFrame{data: chunk, codec: agentpb.VideoCodec_VIDEO_CODEC_H264, auAligned: parts == 1})
-				fastBytes = append(fastBytes, fast.next(<-fastCh)...)
-				hold := (i >= drop1-4 && i < drop1) || (i >= drop2-4 && i < drop2)
-				if !hold {
-					for len(slowCh) > 0 {
-						slowBytes = append(slowBytes, slow.next(<-slowCh)...)
-					}
-				}
+			if parts > 1 {
+				chunks = append(chunks, source[0][:6]) // delimit the final picture
 			}
-			if h.subscriberErr(slowID) != nil || h.drops(slowID) != 2 {
-				t.Fatalf("stream ended or unexpected loss count: %v %d", h.subscriberErr(slowID), h.drops(slowID))
-			}
-			end1, end2 := 24, 54
-			if parts == 4 {
-				end1, end2 = 21, 51
-			}
+			slowBytes, fastBytes := pumpH264WithDrops(t, chunks, parts == 1, mode.first*parts+mode.part, mode.second*parts+mode.part)
 			var wanted [][]byte
-			wanted = append(wanted, reference[:end1]...)
-			wanted = append(wanted, reference[30:end2]...)
+			wanted = append(wanted, reference[:mode.first]...)
+			wanted = append(wanted, reference[30:mode.second]...)
 			wanted = append(wanted, reference[60:]...)
 			requireH264Decodes(ctx, t, launch, "recovering viewer", slowBytes, wanted)
 			requireH264Decodes(ctx, t, launch, "unaffected fast viewer", fastBytes, reference)
 		})
+	}
+}
+
+func TestH264LateViewerSkipsOrphanedSlice(t *testing.T) {
+	var v h264Viewer
+	continuation := []byte{0, 0, 1, 0x65, 0x4c, 0xaa} // first_mb_in_slice=1
+	key := testRecoveryAU(true)
+	var got []byte
+	for _, read := range [][]byte{continuation, key, testRecoveryAU(false)} {
+		got = append(got, v.next(&videoFrame{data: read})...)
+	}
+	if !bytes.Equal(got, key) {
+		t.Fatalf("late viewer got %x, want only the complete IDR %x", got, key)
 	}
 }
 
@@ -323,7 +393,7 @@ func TestH264InterruptedLargeIDRKeepsOnlyDelimitedSettings(t *testing.T) {
 	}
 	follow := testRecoveryAU(false)
 	sets := []byte{0, 0, 0, 1, 7, 0x42, 0, 0, 0, 1, 8, 0x80}
-	want := bytes.Join([][]byte{aud, sets, sei, bare, padding, follow}, nil)
+	want := bytes.Join([][]byte{aud, sets, sei, bare, padding}, nil)
 	if got := v.next(&videoFrame{data: follow}); !bytes.Equal(got, want) {
 		t.Fatal("did not insert cached settings between AUD and SEI on a large IDR")
 	}
@@ -337,35 +407,42 @@ func TestH264InterruptedLargeIDRKeepsOnlyDelimitedSettings(t *testing.T) {
 
 func TestH264RecoveryWithSplitStartBeforeFullRead(t *testing.T) {
 	var v h264Viewer
-	first := append(testRecoveryAU(true), 0, 0, 0, 1, 0x41)
+	prefix := []byte{0, 0, 0, 1, 0x41}
+	first := append(testRecoveryAU(true), prefix...)
 	if got := v.next(&videoFrame{data: first, h264Discontinuity: true}); len(got) > 0 {
 		t.Fatal("resumed without first_mb_in_slice")
 	}
 	full := bytes.Repeat([]byte{0xbb}, maxFrameBytes)
-	if got := v.next(&videoFrame{data: full}); !bytes.Equal(got, append(first, full...)) {
-		t.Fatal("lost the split start or bytes of the full read")
+	if got := v.next(&videoFrame{data: full}); !bytes.Equal(got, testRecoveryAU(true)) {
+		t.Fatal("did not emit just the complete recovery IDR")
 	}
-	if got := v.next(&videoFrame{data: []byte{0xcc}}); !bytes.Equal(got, []byte{0xcc}) {
-		t.Fatal("lost bytes when returning to the healthy parser limit")
+	tail := append([]byte{0xcc}, testRecoveryAU(false)...)
+	want := bytes.Join([][]byte{prefix, full, {0xcc}}, nil)
+	if got := v.next(&videoFrame{data: tail}); !bytes.Equal(got, want) {
+		t.Fatal("lost the split start or bytes of the full read")
 	}
 }
 
 func TestH264RecoverySafetyBudget(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		key  bool
-		size int
+		name       string
+		key        bool
+		size       int
+		recovering bool
 	}{
-		{"at_limit", true, maxH264RecoveryBytes},
-		{"oversized_IDR", true, maxH264RecoveryBytes + 1},
-		{"oversized_dependent", false, maxH264RecoveryBytes + 1},
+		{"at_limit", true, maxH264RecoveryBytes, true},
+		{"oversized_IDR", true, maxH264RecoveryBytes + 1, true},
+		{"oversized_dependent", false, maxH264RecoveryBytes + 1, true},
+		{"healthy_at_limit", true, maxH264RecoveryBytes, false},
+		{"healthy_oversized_IDR", true, maxH264RecoveryBytes + 1, false},
+		{"healthy_oversized_dependent", false, maxH264RecoveryBytes + 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var v h264Viewer
 			sent := 0
-			send := func(data []byte) error { sent += len(data); return nil }
+			send := func(data []byte, _ uint64) error { sent += len(data); return nil }
 			start := testRecoveryAU(tc.key)
-			if err := v.forward(&videoFrame{data: start, h264Discontinuity: true}, send); err != nil {
+			if err := v.forward(&videoFrame{data: start, h264Discontinuity: tc.recovering}, send); err != nil {
 				t.Fatal(err)
 			}
 			block := bytes.Repeat([]byte{0xaa}, 256<<10)
@@ -378,13 +455,13 @@ func TestH264RecoverySafetyBudget(t *testing.T) {
 				t.Fatalf("premature send or unbounded buffer: sent=%d cap=%d", sent, cap(v.units.Pending()))
 			}
 			follow := testRecoveryAU(false)
-			want := tc.size + len(follow)
+			want := tc.size
 			if !tc.key {
 				follow = append(testRecoveryAU(true), follow...)
-				want = len(follow)
+				want = len(testRecoveryAU(true))
 			}
 			err := v.forward(&videoFrame{data: follow}, send)
-			if tc.key && tc.size > maxH264RecoveryBytes {
+			if (tc.key || !tc.recovering) && tc.size > maxH264RecoveryBytes {
 				if status.Code(err) != codes.ResourceExhausted || sent > 0 {
 					t.Fatalf("oversized recovery: sent=%d err=%v", sent, err)
 				}
@@ -507,26 +584,35 @@ func TestH264RecoveryBoundsWireMessages(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	stream := newFakeVideoStream(ctx)
-	// A keyframe started in one read can complete beside nearly a full read of
-	// the next picture. The resumed payload can therefore exceed one message.
-	key := append(testRecoveryAU(true), bytes.Repeat([]byte{0xaa}, maxFrameBytes-64)...)
-	next := append(testRecoveryAU(false), bytes.Repeat([]byte{0xbb}, maxFrameBytes-64)...)
-	ch <- &videoFrame{data: key, codec: agentpb.VideoCodec_VIDEO_CODEC_H264, h264Discontinuity: true}
-	ch <- &videoFrame{data: next, codec: agentpb.VideoCodec_VIDEO_CODEC_H264}
+	// The IDR needs two messages. The next picture's four-byte start code
+	// spans two reads and the last, nearly full read contains multiple pictures.
+	key := append(testRecoveryAU(true), bytes.Repeat([]byte{0xaa}, maxFrameBytes)...)
+	next := append([]byte{0}, testRecoveryAU(false)...)
+	next = append(next, bytes.Repeat([]byte{0xbb}, maxFrameBytes-64)...)
+	delta := testRecoveryAU(false)
+	reads := [][]byte{
+		key[:maxFrameBytes],
+		append(bytes.Clone(key[maxFrameBytes:]), next[:2]...),
+		next[2:4],
+		bytes.Join([][]byte{next[4:], delta, delta}, nil),
+	}
+	for i, data := range reads {
+		ch <- &videoFrame{data: data, codec: agentpb.VideoCodec_VIDEO_CODEC_H264, tsNs: uint64(i + 1), h264Discontinuity: i == 0}
+	}
 	h.mu.Lock()
 	h.subs[id].closed = true
 	close(ch)
 	h.mu.Unlock()
 	_ = (&VideoService{}).pumpFrames(stream, h, id, ch)
-	if len(stream.frames) != 2 {
-		t.Fatalf("messages=%d, want 2", len(stream.frames))
+	if want := []uint64{1, 1, 2, 4}; !slices.Equal(stream.timestamps, want) {
+		t.Fatalf("message timestamps %v, want the first read of each picture %v", stream.timestamps, want)
 	}
 	for _, data := range stream.frames {
 		if len(data) > maxFrameBytes {
 			t.Fatal("oversized wire message")
 		}
 	}
-	if !bytes.Equal(bytes.Join(stream.frames, nil), append(bytes.Clone(key), next...)) {
+	if !bytes.Equal(bytes.Join(stream.frames, nil), bytes.Join([][]byte{key, next, delta}, nil)) {
 		t.Fatal("resumed data changed during message splitting")
 	}
 }
