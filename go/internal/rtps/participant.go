@@ -31,6 +31,7 @@ func spdpMulticastPort(domainID int) int { return portBase + domainIDGain*domain
 // us from a peer's participant table.
 const (
 	announceInterval   = 30 * time.Second
+	spdpRetryDelay     = 100 * time.Millisecond
 	leaseSeconds       = 90
 	maxSampleSize      = 16 * 1024 * 1024
 	maxSampleFragments = 64 * 1024
@@ -121,6 +122,7 @@ type Participant struct {
 	// different endpoint and will not be read as discovery traffic.
 	peers      map[GUIDPrefix][]Locator
 	lastReply  map[GUIDPrefix]time.Time
+	spdpRetry  map[GUIDPrefix]Locator
 	peerExpiry map[GUIDPrefix]time.Time
 	// peerLease is the duration a peer advertised (0 = never expires), so any
 	// message from it can push peerExpiry out again without waiting for SPDP.
@@ -258,6 +260,7 @@ func newParticipant(cfg Config) *Participant {
 		subs:        map[uint32]GUID{},
 		peers:       map[GUIDPrefix][]Locator{},
 		lastReply:   map[GUIDPrefix]time.Time{},
+		spdpRetry:   map[GUIDPrefix]Locator{},
 		peerExpiry:  map[GUIDPrefix]time.Time{},
 		peerLease:   map[GUIDPrefix]time.Duration{},
 		endpointSN:  map[GUID]SequenceNumber{},
@@ -511,6 +514,7 @@ func (p *Participant) expirePeersLocked(now time.Time) {
 
 func (p *Participant) removePeerLocked(prefix GUIDPrefix) {
 	delete(p.peers, prefix)
+	delete(p.spdpRetry, prefix)
 	delete(p.peerExpiry, prefix)
 	delete(p.peerLease, prefix)
 	for key := range p.sedpHighest {
@@ -802,6 +806,7 @@ type writerKey struct {
 func (p *Participant) noteSEDPReceived(prefix GUIDPrefix, entity uint32, sn SequenceNumber) {
 	key := writerKey{prefix: prefix, entity: entity}
 	p.mu.Lock()
+	delete(p.spdpRetry, prefix)
 	if sn > p.sedpHighest[key] {
 		p.sedpHighest[key] = sn
 	}
@@ -879,9 +884,23 @@ func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
 	p.peerLease[prefix] = lease
 	last := p.lastReply[prefix]
 	reply := last.IsZero() || now.Sub(last) >= announceInterval
+	// Fast DDS can announce itself before it is listening for our first
+	// reply. A localhost-only node may never hear multicast. If it keeps
+	// announcing without sending endpoints, retry once at the same address.
+	if target, pending := p.spdpRetry[prefix]; pending && now.Sub(last) >= spdpRetryDelay {
+		delete(p.spdpRetry, prefix)
+		if len(metaUnicast) == 1 && metaUnicast[0] == target && p.subReaders[prefix] == nil {
+			reply = true
+		}
+	}
 	// Reserve while locked: multicast and unicast receive loops race here.
 	if reply {
 		p.lastReply[prefix] = now
+		if !seen && p.local.IsLoopback() && len(metaUnicast) == 1 {
+			if addr, ok := metaUnicast[0].UDPAddr(); ok && addr.IP.IsLoopback() {
+				p.spdpRetry[prefix] = metaUnicast[0]
+			}
+		}
 	}
 	p.mu.Unlock()
 	if !seen {
