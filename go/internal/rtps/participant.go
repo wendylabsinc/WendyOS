@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -690,7 +691,7 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 			switch d.WriterID {
 			case entitySPDPWriter:
 				p.statSPDP.Add(1)
-				p.handleSPDP(msg.Prefix, d)
+				p.handleSPDPFrom(msg.Prefix, d, src)
 			case entitySEDPPubWriter:
 				p.statSEDP.Add(1)
 				p.noteSEDPReceived(msg.Prefix, d.WriterID, d.WriterSN)
@@ -865,10 +866,63 @@ func (p *Participant) spdpRepliesLocked(prefix GUIDPrefix, meta []Locator, seen 
 	return meta
 }
 
-// handleSPDP records a peer and immediately unicasts our own announcement back
+// metatrafficWindowLocked bounds discovery sends, including subsequent ACKNACKs.
+// Prefer a listener advertised by the sending interface. Fast DDS may send
+// from a different port, so the UDP source itself is never added as a target.
+// For larger lists, resume after the last address tried on each allowed reply.
+func (p *Participant) metatrafficWindowLocked(prefix GUIDPrefix, now time.Time, advertised []Locator, next map[Locator]int, preferred Locator) []Locator {
+	start := 0
+	if previous := p.peers[prefix]; len(previous) == maxReaderLocators {
+		current := true
+		for _, l := range previous {
+			current = current && next[l] != 0
+		}
+		// Never rotate during the cooldown or in the middle of a confirmed
+		// exchange. An address withdrawn by the peer invalidates that route.
+		hold := now.Sub(p.lastReply[prefix]) < announceInterval
+		for _, key := range [...]ackKey{
+			{reader: GUID{Prefix: prefix, EntityID: entitySEDPSubReader}, writer: entitySEDPSubWriter},
+			{reader: GUID{Prefix: prefix, EntityID: entitySEDPPubReader}, writer: entitySEDPPubWriter},
+		} {
+			if st := p.acks[key]; st != nil {
+				if !current {
+					st.discoveryUntil = time.Time{}
+				}
+				hold = hold || now.Before(st.discoveryUntil)
+			}
+		}
+		if current && hold && len(advertised) > maxReaderLocators {
+			if preferred != (Locator{}) && !slices.Contains(previous, preferred) {
+				previous = slices.Clone(previous)
+				previous[0] = preferred // keep the last address as the cursor
+			}
+			return previous
+		}
+		if !hold {
+			start = next[previous[len(previous)-1]]
+		}
+	}
+	if len(advertised) <= maxReaderLocators {
+		return advertised
+	}
+	// Never retain the full advertisement or overwrite a concurrent sender's
+	// snapshot after it released the participant lock.
+	window := make([]Locator, 0, maxReaderLocators)
+	if preferred != (Locator{}) {
+		window = append(window, preferred)
+	}
+	for i := start; len(window) < maxReaderLocators; i++ {
+		if l := advertised[i%len(advertised)]; l != preferred {
+			window = append(window, l)
+		}
+	}
+	return window
+}
+
+// handleSPDPFrom records a peer and immediately unicasts our own announcement back
 // to its metatraffic locator, so it learns about us without waiting a full
 // announce interval.
-func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
+func (p *Participant) handleSPDPFrom(prefix GUIDPrefix, d *DataSubmessage, src *net.UDPAddr) {
 	if disposed, _ := discoveryDisposal(d); disposed {
 		p.mu.Lock()
 		p.removePeerLocked(prefix)
@@ -883,7 +937,8 @@ func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
 		return
 	}
 	var metaUnicast, userUnicast []Locator
-	seenLocators := map[string]bool{}
+	var preferred Locator
+	next := map[Locator]int{} // deduplicate and locate the next address in this datagram
 	now := time.Now()
 	lease := time.Duration(leaseSeconds) * time.Second
 	for _, prm := range params {
@@ -903,11 +958,22 @@ func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
 				}
 			}
 		case pidMetatrafficUnicastLocator:
-			if l, ok := paramLocator(prm.value, order); ok && len(metaUnicast) < maxReaderLocators {
-				if addr, valid := l.UDPAddr(); valid && !addr.IP.IsMulticast() && !seenLocators[addr.String()] {
-					seenLocators[addr.String()] = true
-					metaUnicast = append(metaUnicast, l)
-				}
+			l, ok := paramLocator(prm.value, order)
+			if !ok {
+				continue
+			}
+			addr, valid := l.UDPAddr()
+			if !valid || addr.IP.IsMulticast() {
+				continue
+			}
+			clear(l.Addr[:12]) // only the last four octets identify a UDPv4 address
+			if next[l] != 0 {
+				continue
+			}
+			metaUnicast = append(metaUnicast, l)
+			next[l] = len(metaUnicast)
+			if src != nil && src.IP.Equal(addr.IP) && (preferred == (Locator{}) || src.Port == addr.Port) {
+				preferred = l
 			}
 		case pidDefaultUnicastLocator:
 			// Where the peer's readers take samples unless they name their own
@@ -928,6 +994,7 @@ func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
 	}
 	p.mu.Lock()
 	_, seen := p.peers[prefix]
+	metaUnicast = p.metatrafficWindowLocked(prefix, now, metaUnicast, next, preferred)
 	p.peers[prefix] = metaUnicast
 	if p.cfg.Publish {
 		p.setPeerUserLocatorsLocked(prefix, userUnicast)

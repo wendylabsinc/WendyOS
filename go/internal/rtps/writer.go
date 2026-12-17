@@ -101,6 +101,9 @@ type ackState struct {
 	count       uint32
 	windowStart time.Time
 	answered    int
+	// Last advancing discovery ACK, or first valid request for a replay.
+	discoveryBase  SequenceNumber
+	discoveryUntil time.Time
 }
 
 // Writer publishes samples of one topic. It is safe for concurrent use.
@@ -437,6 +440,16 @@ func (p *Participant) handleAcknack(prefix GUIDPrefix, s Submessage) {
 	last := p.seqByWriter[ack.WriterID]
 	if last == 0 {
 		return
+	}
+	// Give an outstanding replay one announce interval to finish. Only an
+	// advancing ACK of something we sent can keep the route for a full lease.
+	// Repeated requests for the same missing sample must not stop discovery.
+	if len(meta) == maxReaderLocators && ack.Base > st.discoveryBase && ack.Base-1 <= last {
+		if ack.Base > 1 {
+			st.discoveryBase, st.discoveryUntil = ack.Base, now.Add(leaseSeconds*time.Second)
+		} else if len(ack.Missing) > 0 && history[ack.Missing[0]] != nil {
+			st.discoveryBase, st.discoveryUntil = ack.Base, now.Add(announceInterval)
+		}
 	}
 	if len(ack.Missing) == 0 && ack.Base > last {
 		return // up to date
