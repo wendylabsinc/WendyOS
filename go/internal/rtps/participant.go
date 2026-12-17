@@ -31,6 +31,7 @@ func spdpMulticastPort(domainID int) int { return portBase + domainIDGain*domain
 // us from a peer's participant table.
 const (
 	announceInterval   = 30 * time.Second
+	spdpRetryDelay     = 100 * time.Millisecond
 	leaseSeconds       = 90
 	maxSampleSize      = 16 * 1024 * 1024
 	maxSampleFragments = 64 * 1024
@@ -105,6 +106,8 @@ type Participant struct {
 	mcast *net.UDPConn // joined to the SPDP multicast group
 	ucast *net.UDPConn // our unicast locator, for both meta and user traffic
 	local net.IP
+	// Only use a multicast retry if egress was pinned to loopback.
+	loopbackMulticast bool
 	// localNet is the network local sits on. A writer prefers reader
 	// addresses inside it.
 	localNet *net.IPNet
@@ -121,6 +124,7 @@ type Participant struct {
 	// different endpoint and will not be read as discovery traffic.
 	peers      map[GUIDPrefix][]Locator
 	lastReply  map[GUIDPrefix]time.Time
+	spdpRetry  map[GUIDPrefix]Locator
 	peerExpiry map[GUIDPrefix]time.Time
 	// peerLease is the duration a peer advertised (0 = never expires), so any
 	// message from it can push peerExpiry out again without waiting for SPDP.
@@ -254,6 +258,7 @@ func newParticipant(cfg Config) *Participant {
 		subs:        map[uint32]GUID{},
 		peers:       map[GUIDPrefix][]Locator{},
 		lastReply:   map[GUIDPrefix]time.Time{},
+		spdpRetry:   map[GUIDPrefix]Locator{},
 		peerExpiry:  map[GUIDPrefix]time.Time{},
 		peerLease:   map[GUIDPrefix]time.Duration{},
 		endpointSN:  map[GUID]SequenceNumber{},
@@ -356,6 +361,7 @@ func (p *Participant) openSockets() error {
 	if err := ipv4.NewPacketConn(uc).SetMulticastInterface(iface); err != nil {
 		p.logf("warning: pinning multicast egress to %s failed: %v", iface.Name, err)
 	} else {
+		p.loopbackMulticast = iface.Flags&net.FlagLoopback != 0
 		p.logf("multicast egress pinned to %s", iface.Name)
 	}
 	if err := ipv4.NewPacketConn(uc).SetMulticastTTL(4); err != nil {
@@ -507,6 +513,7 @@ func (p *Participant) expirePeersLocked(now time.Time) {
 
 func (p *Participant) removePeerLocked(prefix GUIDPrefix) {
 	delete(p.peers, prefix)
+	delete(p.spdpRetry, prefix)
 	delete(p.peerExpiry, prefix)
 	delete(p.peerLease, prefix)
 	for key := range p.sedpSeen {
@@ -832,6 +839,7 @@ func (p *Participant) discoverySequencesLocked(key writerKey) *discoverySequence
 
 func (p *Participant) noteSEDPReceived(prefix GUIDPrefix, entity uint32, sn SequenceNumber) {
 	p.mu.Lock()
+	delete(p.spdpRetry, prefix)
 	p.discoverySequencesLocked(writerKey{prefix: prefix, entity: entity}).add(sn, sn)
 	p.mu.Unlock()
 }
@@ -872,6 +880,46 @@ func (p *Participant) handleDiscoveryGap(prefix GUIDPrefix, gap *GapSubmessage) 
 		state.add(sn, sn)
 	}
 	p.mu.Unlock()
+}
+
+// Reserve replies under mu because both receive loops can see the same peer.
+// Fast DDS can announce itself before it is listening for our first reply.
+// If a new peer on loopback keeps announcing the same address without sending
+// endpoints, let it discover us once more before the 30s cooldown expires.
+func (p *Participant) spdpRepliesLocked(prefix GUIDPrefix, meta []Locator, seen bool, now time.Time) []Locator {
+	last := p.lastReply[prefix]
+	if last.IsZero() || now.Sub(last) >= announceInterval {
+		p.lastReply[prefix] = now
+		delete(p.spdpRetry, prefix)
+		if !seen && p.local.IsLoopback() && len(meta) == 1 {
+			p.spdpRetry[prefix] = meta[0]
+		}
+		return meta
+	}
+
+	target, pending := p.spdpRetry[prefix]
+	if !pending || now.Sub(last) < spdpRetryDelay {
+		return nil
+	}
+	delete(p.spdpRetry, prefix)
+	if len(meta) != 1 || meta[0] != target || p.subReaders[prefix] != nil {
+		return nil
+	}
+	// Localhost-only nodes can require unicast. Nodes with wider discovery
+	// advertise their network address but hear the loopback multicast group.
+	// Keep the extra packet on loopback in both cases.
+	addr, ok := target.UDPAddr()
+	if !ok {
+		return nil
+	}
+	if !addr.IP.IsLoopback() {
+		if !p.loopbackMulticast {
+			return nil
+		}
+		meta = []Locator{udpv4Locator(net.ParseIP(spdpMulticastAddr), spdpMulticastPort(p.cfg.DomainID))}
+	}
+	p.lastReply[prefix] = now
+	return meta
 }
 
 // handleSPDP records a peer and immediately unicasts our own announcement back
@@ -943,23 +991,18 @@ func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
 	}
 	p.peerExpiry[prefix] = expiry
 	p.peerLease[prefix] = lease
-	last := p.lastReply[prefix]
-	reply := last.IsZero() || now.Sub(last) >= announceInterval
-	// Reserve while locked: multicast and unicast receive loops race here.
-	if reply {
-		p.lastReply[prefix] = now
-	}
+	replies := p.spdpRepliesLocked(prefix, metaUnicast, seen, now)
 	p.mu.Unlock()
 	if !seen {
 		p.statPeers.Add(1)
 		p.logf("peer %x metatraffic=%v", prefix, metaUnicast)
 	}
-	if !reply {
+	if len(replies) == 0 {
 		p.statRepliesSuppressed.Add(1)
 		return
 	}
 	dgram := p.spdpDatagram()
-	for _, l := range metaUnicast {
+	for _, l := range replies {
 		if addr, ok := l.UDPAddr(); ok && p.sendTo(addr, dgram) {
 			p.statRepliesSent.Add(1)
 		}

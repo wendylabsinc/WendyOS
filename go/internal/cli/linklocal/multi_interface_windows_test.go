@@ -259,16 +259,24 @@ func TestWindowsLinkLocalCompetingInterfaces(t *testing.T) {
 	// Keep the DLL loaded until process exit: adapter close may schedule its
 	// own asynchronous orphan cleanup thread. No foreign Wintun exists here.
 	peers := []*windowsLinkPeer{newWindowsLinkPeer(t, dll, plan.Adapters[0]), newWindowsLinkPeer(t, dll, plan.Adapters[1])}
-	configure := func(action string) {
+	configure := func(action string, timeout time.Duration) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), timeout)
 		defer cancel()
+		start := time.Now()
 		out, err := exec.CommandContext(ctx, "pwsh", "-NoProfile", "-NonInteractive", "-File", plan.NetworkScript, "-Action", action, "-Plan", path).CombinedOutput()
+		elapsed := time.Since(start).Round(time.Millisecond)
 		if err != nil {
-			t.Fatalf("owned Windows %s: %v: %s", action, err, out)
+			if ctx.Err() != nil {
+				err = fmt.Errorf("%w (%v)", ctx.Err(), err)
+			}
+			t.Fatalf("owned Windows %s failed after %s: %v: %s", action, elapsed, err, out)
 		}
+		t.Logf("owned Windows %s completed in %s", action, elapsed)
 	}
-	configure("Configure")
+	// Each address can take up to 8s to become preferred, in addition to
+	// loading the network cmdlets and creating the scoped firewall rule.
+	configure("Configure", 45*time.Second)
 	for _, peer := range peers {
 		peer.start(t)
 	}
@@ -411,7 +419,7 @@ func TestWindowsLinkLocalCompetingInterfaces(t *testing.T) {
 		t.Logf("WINDOWS_LISTENER_INTERFACE_VERIFIED: device %s interface %d and actual callback", peer.address.Role, boundIndex)
 	}
 	reverse(peers[1])
-	configure("Reverse")
+	configure("Reverse", 25*time.Second)
 	if routedSource(peers[0].address.Peer).String() != peers[1].address.Host {
 		t.Fatal("Windows fixture did not reverse competing /16 routes")
 	}
