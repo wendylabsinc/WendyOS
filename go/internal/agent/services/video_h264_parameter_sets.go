@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"maps"
 
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"go.uber.org/zap"
@@ -16,8 +17,8 @@ const h264ParameterSetCacheBytes = 64 << 10
 // h264MaxPPSID is the largest pic_parameter_set_id H.264 allows.
 const h264MaxPPSID = 255
 
-// h264ParameterSets remembers the parameter sets one native V4L2 H.264 capture
-// has sent and puts them ahead of any IDR that arrives without them.
+// h264ParameterSets remembers a stream's parameter sets for insertion ahead
+// of an IDR that arrives without them.
 //
 // A decoder can start on an IDR only if it has the SPS and PPS the picture
 // refers to. A camera may send those once, when the stream starts, and never
@@ -28,13 +29,13 @@ const h264MaxPPSID = 255
 // the sets with `h264parse config-interval=-1`; this does the same for the one
 // producer that has no parser in it.
 //
-// It belongs to one capture. nativeH264Emit makes a new one per capture, so a
-// producer restart or another camera starts with nothing remembered, and only
-// that capture's goroutine touches it: it is not hub state and needs no lock.
+// The native capture, hub and viewers each own their cache. When the hub
+// shares a snapshot with viewers, its maps stay immutable until copied.
 type h264ParameterSets struct {
 	// Keep the newest definition of each ID. A later keyframe can switch
 	// between previously advertised settings without repeating them.
 	sps, pps map[int][]byte
+	shared   bool
 	// size is the bytes held in sps and pps, within h264ParameterSetCacheBytes.
 	size int
 	// Cache only one serialized group, keyed by its SPS.
@@ -177,6 +178,12 @@ func (p *h264ParameterSets) observe(kind byte, nal []byte, complete bool) int {
 	}
 	if bytes.Equal(old, nal) {
 		return id
+	}
+	if p.shared {
+		// Queued pictures can still refer to the current definitions.
+		// The NALs themselves are immutable, so copy just the maps.
+		p.sps, p.pps = maps.Clone(p.sps), maps.Clone(p.pps)
+		p.shared = false
 	}
 	if kept := p.replace(old, nal); kept != nil {
 		if *sets == nil {

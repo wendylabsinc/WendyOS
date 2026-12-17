@@ -33,8 +33,8 @@ type h264Gap struct {
 }
 
 // A start code may begin in the last three bytes we kept, or exactly at
-// the gap. Use the prefix only to locate that boundary. No missing byte
-// can be part of a cached parameter set.
+// the gap. Use the prefix only to locate that boundary. Only the producer
+// can supply a complete set that crossed the gap.
 func (g *h264Gap) rememberSettings(sets *h264ParameterSets) {
 	pending := g.units.Pending()
 	var probe [3 + 4]byte
@@ -51,10 +51,12 @@ func (g *h264Gap) rememberSettings(sets *h264ParameterSets) {
 // captures supply whole access units. Byte streams must wait for the next
 // boundary because the next missing read could cut the current picture.
 type h264Viewer struct {
-	units      episodeexport.H264Units
-	sets       h264ParameterSets
-	recovering bool
-	gap        *h264Gap
+	units            episodeexport.H264Units
+	sets             h264ParameterSets
+	recovering       bool
+	gap              *h264Gap
+	awaitingSettings bool
+	nextSettings     *h264ParameterSets
 }
 
 func (v *h264Viewer) forward(frame *videoFrame, send func([]byte, uint64) error) error {
@@ -65,6 +67,7 @@ func (v *h264Viewer) forward(frame *videoFrame, send func([]byte, uint64) error)
 		v.units.Reset()
 		v.gap = nil
 		v.recovering = true
+		v.awaitingSettings, v.nextSettings = true, nil
 		return nil
 	}
 	var err error
@@ -94,6 +97,7 @@ func (v *h264Viewer) forward(frame *videoFrame, send func([]byte, uint64) error)
 	}
 
 	if frame.h264Discontinuity {
+		v.awaitingSettings, v.nextSettings = true, nil
 		// Keep only settings delimited before the missing bytes. Even a
 		// second gap during recovery may interrupt the only copy of an SPS.
 		if frame.h264GapPrefix.n == 0 {
@@ -108,6 +112,9 @@ func (v *h264Viewer) forward(frame *videoFrame, send func([]byte, uint64) error)
 		v.units.Reset()
 		v.recovering = true
 	}
+	if v.awaitingSettings && frame.h264Settings != nil {
+		v.awaitingSettings, v.nextSettings = false, frame.h264Settings
+	}
 	if gap := v.gap; gap != nil {
 		gap.prefix.add(frame.data)
 		if gap.prefix.n == len(gap.prefix.data) || frame.auAligned {
@@ -120,6 +127,11 @@ func (v *h264Viewer) forward(frame *videoFrame, send func([]byte, uint64) error)
 				return err
 			}
 		}
+	}
+	// A short read can reveal a slice header before we have enough bytes
+	// to resolve the gap. Finish the preceding picture with its own sets.
+	if v.gap == nil && v.nextSettings != nil {
+		v.sets, v.nextSettings = *v.nextSettings, nil
 	}
 	if frame.auAligned {
 		v.units.Reset()

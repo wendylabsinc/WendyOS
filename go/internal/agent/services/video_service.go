@@ -535,6 +535,8 @@ type videoFrame struct {
 	// It marks the first queued H.264 chunk after that subscriber lost bytes.
 	h264Discontinuity bool
 	h264GapPrefix     h264GapPrefix
+	// Immutable source settings at the first slice header in this read.
+	h264Settings *h264ParameterSets
 	// h264Damaged identifies a driver error or truncated native picture.
 	h264Damaged bool
 	// native marks a whole frame from a native capture path. A keyframe with the
@@ -711,6 +713,8 @@ type deviceHub struct {
 	// webmJoins follows a VP8 stream, beside webmInit, to find where late
 	// viewers can start. Protected by h.mu.
 	webmJoins webmJoins
+	// Track decoder settings before any subscriber can lose a read. Protected by h.mu.
+	h264Settings h264StreamSettings
 	// demand holds the pixel offer and encoder demand (video_hub_demand.go).
 	// Protected by h.mu.
 	demand  hubDemand
@@ -1105,8 +1109,8 @@ func sampleGap(prev, next uint64) bool {
 //
 // Sends are performed while holding h.mu so that runProducer cannot close
 // subscriber channels concurrently — sending on a closed channel panics. With
-// maxSubscribersPerHub = 16 and non-blocking selects, the lock is held for
-// O(16) nanoseconds, making the contention cost negligible.
+// maxSubscribersPerHub = 16 and non-blocking selects, no send waits for a
+// subscriber. Stream metadata is parsed once per read before fanout.
 func (h *deviceHub) broadcast(frame *videoFrame) bool {
 	if frameTooLarge(frame) {
 		return true // oversized frame: drop silently, keep the hub alive
@@ -1120,6 +1124,8 @@ func (h *deviceHub) broadcast(frame *videoFrame) bool {
 		frame.decoderInit = h.webmInit.feed(frame.data)
 		frame.webmJoin = h.webmJoins.feed(frame.data, frame.decoderInit)
 		frame.webmWhole = h.webmJoins.whole
+	} else if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 {
+		frame.h264Settings = h.h264Settings.feed(frame)
 	}
 	if !frame.native && encodedFrames.receives(frame) {
 		frame.encodedAt, frame.encodedSize = h.demand.preset, h.demand.encodeSize
