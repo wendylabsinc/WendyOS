@@ -302,7 +302,17 @@ func (s *Session) Complete(ctx context.Context, code, state, issuer string) (Pro
 
 // completeLogin is shared by the in-memory and redirect flows, after callback
 // validation and with one operator key for token proofs, CSR and Cloud signing.
+// Requests run as soon as their inputs exist: discovery with the signing keys,
+// then the code exchange, then the certificate alongside the Cloud refresh and
+// UserInfo. The keys are fetched once and verify both tokens.
 func (s *Session) completeLogin(ctx context.Context, code, issuer string) (Profile, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	var keys []map[string]string
+	var keysErr error
+	// discover accepts only this JWKS URL for the issuer.
+	wg.Go(func() { keys, keysErr = s.fetchJWKS(ctx, issuer+"/.well-known/jwks.json") })
 	m, e := s.discover(ctx, issuer)
 	if e != nil {
 		return Profile{}, e
@@ -312,7 +322,11 @@ func (s *Session) completeLogin(ctx context.Context, code, issuer string) (Profi
 	if e != nil {
 		return Profile{}, e
 	}
-	claims, e := s.verifyAccess(ctx, t.Access, s.settings().IdentityResource)
+	wg.Wait()
+	if keysErr != nil {
+		return Profile{}, keysErr
+	}
+	claims, e := s.verifyAccessWith(keys, t.Access, s.settings().IdentityResource)
 	if e != nil {
 		return Profile{}, e
 	}
@@ -321,20 +335,29 @@ func (s *Session) completeLogin(ctx context.Context, code, issuer string) (Profi
 	if subject == "" || !canonicalUUID(tenant) {
 		return Profile{}, errors.New("Token is missing its operator or tenant identity")
 	}
-	certificate, e := requestPKIIdentityCertificate(ctx, s.Client, s.settings().IdentityEndpoint, s.privatePEM, s.key, t.Access, tenant, subject)
-	if e != nil {
-		return Profile{}, e
+	var certificate config.CertificateInfo
+	var certErr error
+	wg.Go(func() {
+		certificate, certErr = requestPKIIdentityCertificate(ctx, s.Client, s.settings().IdentityEndpoint, s.privatePEM, s.key, t.Access, tenant, subject)
+	})
+	cloud, cloudErr := s.exchange(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {t.Refresh}, "resource": {s.settings().CloudResource}})
+	if cloudErr == nil {
+		var cloudClaims map[string]any
+		if cloudClaims, cloudErr = s.verifyAccessWith(keys, cloud.Access, s.settings().CloudResource); cloudErr == nil && (cloudClaims["sub"] != subject || cloudClaims["tenant_uuid"] != tenant) {
+			cloudErr = errors.New("Cloud token identity changed")
+		}
 	}
-	cloud, e := s.exchange(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {t.Refresh}, "resource": {s.settings().CloudResource}})
-	if e != nil {
-		return Profile{}, e
+	var infoEmail string
+	var infoErr error
+	if cloudErr == nil {
+		infoEmail, infoErr = s.userInfoEmail(ctx, cloud.Access, subject)
 	}
-	cloudClaims, e := s.verifyAccess(ctx, cloud.Access, s.settings().CloudResource)
-	if e != nil {
-		return Profile{}, e
+	wg.Wait()
+	if certErr != nil {
+		return Profile{}, certErr
 	}
-	if cloudClaims["sub"] != subject || cloudClaims["tenant_uuid"] != tenant {
-		return Profile{}, errors.New("Cloud token identity changed")
+	if cloudErr != nil {
+		return Profile{}, cloudErr
 	}
 	name, _ := claims["email"].(string)
 	if name == "" {
@@ -345,8 +368,10 @@ func (s *Session) completeLogin(ctx context.Context, code, issuer string) (Profi
 	email, _ := claims["email"].(string)
 	s.profile = Profile{Email: email, Name: name, Subject: subject, Tenant: tenant, Issuer: issuer, Principal: certificate.PrincipalURI, Expires: time.Now().Add(time.Duration(cloud.Expires) * time.Second).UTC().Format(time.RFC3339)}
 	s.verifier = ""
-	if err := s.loadUserInfo(ctx); err != nil {
-		s.profile.ProfileWarning = "Email lookup unavailable: " + err.Error()
+	if infoErr != nil {
+		s.profile.ProfileWarning = "Email lookup unavailable: " + infoErr.Error()
+	} else {
+		s.profile.Email, s.profile.Name = infoEmail, infoEmail
 	}
 	if err := s.saveLocked(); err != nil {
 		s.profile.ProfileWarning = "Could not remember this sign-in: " + err.Error()
@@ -354,8 +379,33 @@ func (s *Session) completeLogin(ctx context.Context, code, issuer string) (Profi
 	return s.profile, nil
 }
 
+func (s *Session) fetchJWKS(ctx context.Context, endpoint string) ([]map[string]string, error) {
+	body, r, e := s.request(ctx, "GET", endpoint, "", nil)
+	if e != nil {
+		return nil, e
+	}
+	if r.StatusCode != 200 {
+		return nil, errors.New("Could not load issuer signing keys")
+	}
+	var jwks struct {
+		Keys []map[string]string `json:"keys"`
+	}
+	if e = json.Unmarshal(body, &jwks); e != nil {
+		return nil, e
+	}
+	return jwks.Keys, nil
+}
+
 // Verify both token signature and sender binding before displaying a signed-in identity.
 func (s *Session) verifyAccess(ctx context.Context, raw, audience string) (map[string]any, error) {
+	keys, e := s.fetchJWKS(ctx, s.meta.JWKS)
+	if e != nil {
+		return nil, e
+	}
+	return s.verifyAccessWith(keys, raw, audience)
+}
+
+func (s *Session) verifyAccessWith(keys []map[string]string, raw, audience string) (map[string]any, error) {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
 		return nil, errors.New("Invalid access token")
@@ -376,22 +426,9 @@ func (s *Session) verifyAccess(ctx context.Context, raw, audience string) (map[s
 	if e != nil {
 		return nil, e
 	}
-	body, r, e := s.request(ctx, "GET", s.meta.JWKS, "", nil)
-	if e != nil {
-		return nil, e
-	}
-	if r.StatusCode != 200 {
-		return nil, errors.New("Could not load issuer signing keys")
-	}
-	var jwks struct {
-		Keys []map[string]string `json:"keys"`
-	}
-	if e = json.Unmarshal(body, &jwks); e != nil {
-		return nil, e
-	}
 	verified := false
 	message := []byte(parts[0] + "." + parts[1])
-	for _, j := range jwks.Keys {
+	for _, j := range keys {
 		if j["kid"] != header.Kid || j["alg"] != header.Alg {
 			continue
 		}
@@ -731,35 +768,43 @@ func (s *Session) issuerFromRealmLoginURL(raw string) (string, error) {
 // UserInfo carries scope-gated email claims that access tokens may omit.
 // Bind both the request and response to the authenticated operator.
 func (s *Session) loadUserInfo(ctx context.Context) error {
+	email, err := s.userInfoEmail(ctx, s.tokens.Access, s.profile.Subject)
+	if err != nil {
+		return err
+	}
+	s.profile.Email = email
+	s.profile.Name = email
+	return nil
+}
+
+func (s *Session) userInfoEmail(ctx context.Context, access, subject string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	endpoint := s.meta.Issuer + "/userinfo"
-	proof, err := cloudrequest.NewDPoPAccessProof(s.key, "GET", endpoint, s.tokens.Access)
+	proof, err := cloudrequest.NewDPoPAccessProof(s.key, "GET", endpoint, access)
 	if err != nil {
-		return err
+		return "", err
 	}
-	body, resp, err := s.request(ctx, "GET", endpoint, "", map[string]string{"Authorization": "DPoP " + s.tokens.Access, "DPoP": proof})
+	body, resp, err := s.request(ctx, "GET", endpoint, "", map[string]string{"Authorization": "DPoP " + access, "DPoP": proof})
 	if err != nil {
-		return err
+		return "", err
 	}
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("UserInfo returned %d", resp.StatusCode)
+		return "", fmt.Errorf("UserInfo returned %d", resp.StatusCode)
 	}
 	var info struct {
 		Subject string `json:"sub"`
 		Email   string `json:"email"`
 	}
 	if err := json.Unmarshal(body, &info); err != nil {
-		return err
+		return "", err
 	}
-	if info.Subject != s.profile.Subject {
-		return errors.New("UserInfo subject does not match the signed-in operator")
+	if info.Subject != subject {
+		return "", errors.New("UserInfo subject does not match the signed-in operator")
 	}
 	if info.Email == "" {
-		return errors.New("UserInfo did not include an email")
+		return "", errors.New("UserInfo did not include an email")
 	}
-	s.profile.Email = info.Email
-	s.profile.Name = info.Email
-	return nil
+	return info.Email, nil
 }
 func (s *Session) Profile() Profile { s.mu.Lock(); defer s.mu.Unlock(); return s.profile }

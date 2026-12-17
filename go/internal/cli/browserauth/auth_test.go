@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -423,5 +424,31 @@ func TestUserInfoSubjectMismatch(t *testing.T) {
 	}
 	if p.Email != "" || p.ProfileWarning == "" {
 		t.Fatal("accepted another operator's profile")
+	}
+}
+
+func TestBrowserLoginRequestsPerEndpoint(t *testing.T) {
+	s, _ := setup(t, nil)
+	var mu sync.Mutex
+	seen := map[string]int{}
+	next := s.Client
+	s.Client = doerFunc(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		seen[r.URL.String()]++
+		mu.Unlock()
+		return next.Do(r)
+	})
+	if _, err := s.Complete(context.Background(), "valid-code", s.state, testIssuer); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{
+		testIssuer + "/.well-known/openid-configuration": 1,
+		testIssuer + "/.well-known/jwks.json":            1,
+		testIssuer + "/oauth2/token":                     3, // code (+ nonce retry) and Cloud refresh
+		testIssuer + "/userinfo":                         1,
+		IdentityEndpoint:                                 1,
+	}
+	if fmt.Sprint(seen) != fmt.Sprint(want) {
+		t.Fatalf("requests per endpoint = %v, want %v", seen, want)
 	}
 }
