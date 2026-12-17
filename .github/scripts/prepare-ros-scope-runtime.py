@@ -73,7 +73,7 @@ def main():
         evidence['staged_sha256'] = {name: hashlib.sha256((context/name).read_bytes()).hexdigest() for name in staged}
         dockerfile = destination/'Dockerfile'
         dockerfile.write_text('FROM '+BASE+'\n'
-            'RUN apt-get update && apt-get install -y --no-install-recommends ros-humble-rmw-cyclonedds-cpp ros-humble-nav-msgs && rm -rf /var/lib/apt/lists/*\n'
+            'RUN apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install -y --no-install-recommends ros-humble-rmw-cyclonedds-cpp ros-humble-nav-msgs && rm -rf /var/lib/apt/lists/*\n'
             'ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1\n'
             'COPY ros-scope-transport.py /scope.py\nCOPY ros-scope-smoke.py /smoke.py\n'
             'COPY observer-transport.py production-observe.py observer-wendy.json go2-cyclonedds.xml /\n')
