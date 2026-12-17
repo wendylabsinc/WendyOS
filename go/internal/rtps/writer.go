@@ -341,7 +341,7 @@ func (p *Participant) resendableLocked() []SequenceNumber {
 }
 
 func (p *Participant) publicationHeartbeatLocked(available []SequenceNumber) [][]byte {
-	return p.discoveryHeartbeatLocked(entitySEDPPubWriter, available)
+	return p.discoveryHeartbeatLocked(entityUnknown, entitySEDPPubWriter, available)
 }
 
 // publicationSyncLocked returns the datagrams that bring peers' view of our
@@ -459,7 +459,8 @@ func (p *Participant) handleAcknack(prefix GUIDPrefix, s Submessage) {
 			resent++
 		}
 	}
-	send(buildMessage(p.prefix, append([][]byte{buildInfoDst(prefix)}, p.discoveryHeartbeatLocked(ack.WriterID, historySequenceNumbers(history))...)...))
+	subs := p.discoveryHeartbeatLocked(ack.ReaderID, ack.WriterID, historySequenceNumbers(history))
+	send(buildMessage(p.prefix, append([][]byte{buildInfoDst(prefix)}, subs...)...))
 }
 
 // setPeerUserLocatorsLocked records where a peer's readers take samples.

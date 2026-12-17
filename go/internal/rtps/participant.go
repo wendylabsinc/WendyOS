@@ -855,7 +855,7 @@ func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
 				}
 			}
 		case pidMetatrafficUnicastLocator:
-			if l, ok := paramLocator(prm.value, order); ok {
+			if l, ok := paramLocator(prm.value, order); ok && len(metaUnicast) < maxReaderLocators {
 				if addr, valid := l.UDPAddr(); valid && !addr.IP.IsMulticast() && !seenLocators[addr.String()] {
 					seenLocators[addr.String()] = true
 					metaUnicast = append(metaUnicast, l)
@@ -1168,7 +1168,7 @@ func (p *Participant) Subscribe(ep Endpoint) error {
 	p.subAnnounce[ep.GUID] = p.seqByWriter[entitySEDPSubWriter]
 	p.subHistory[p.seqByWriter[entitySEDPSubWriter]] = dgram
 	p.sendDiscoveryLocked(dgram)
-	p.sendDiscoveryLocked(buildMessage(p.prefix, p.discoveryHeartbeatLocked(entitySEDPSubWriter, historySequenceNumbers(p.subHistory))...))
+	p.sendDiscoveryLocked(buildMessage(p.prefix, p.subscriptionHeartbeatLocked()...))
 	return nil
 }
 
@@ -1197,7 +1197,7 @@ func (p *Participant) Unsubscribe(writer GUID) {
 			p.subWithdrawals = p.subWithdrawals[1:]
 		}
 		p.sendDiscoveryLocked(dgram)
-		p.sendDiscoveryLocked(buildMessage(p.prefix, p.discoveryHeartbeatLocked(entitySEDPSubWriter, historySequenceNumbers(p.subHistory))...))
+		p.sendDiscoveryLocked(buildMessage(p.prefix, p.subscriptionHeartbeatLocked()...))
 	}
 }
 

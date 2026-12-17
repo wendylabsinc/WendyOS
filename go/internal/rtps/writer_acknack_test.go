@@ -16,7 +16,7 @@ func ackMessage(from GUIDPrefix, dst *GUIDPrefix, reader, writer uint32, base Se
 
 // gaps returns the sequence-number runs the GAP submessages in subs write off,
 // as [start, end] pairs.
-func gaps(t *testing.T, subs []received) [][2]SequenceNumber {
+func gaps(t *testing.T, subs []received, reader uint32) [][2]SequenceNumber {
 	t.Helper()
 	var out [][2]SequenceNumber
 	for _, r := range subs {
@@ -26,6 +26,9 @@ func gaps(t *testing.T, subs []received) [][2]SequenceNumber {
 		gap, err := ParseGap(r.sub)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if gap.ReaderID != reader {
+			t.Fatalf("GAP addressed to %#x, want reader %#x", gap.ReaderID, reader)
 		}
 		if len(gap.Extra) != 0 {
 			t.Fatalf("gap carries a bitmap: %+v", gap)
@@ -120,7 +123,7 @@ func TestPublicationAcknackIsAnsweredWithWhatTheReaderLacks(t *testing.T) {
 	if hb := lastHeartbeat(t, subs, entitySEDPPubWriter); hb.FirstSN != 1 || hb.LastSN != 6 {
 		t.Fatalf("heartbeat covers %d..%d, want 1..6", hb.FirstSN, hb.LastSN)
 	}
-	if got := gaps(t, subs); len(got) != 2 || got[0] != [2]SequenceNumber{2, 2} || got[1] != [2]SequenceNumber{4, 4} {
+	if got := gaps(t, subs, entitySEDPPubReader); len(got) != 2 || got[0] != [2]SequenceNumber{2, 2} || got[1] != [2]SequenceNumber{4, 4} {
 		t.Fatalf("gaps = %v, want 2 and 4 written off", got)
 	}
 
@@ -143,7 +146,7 @@ func TestPublicationAcknackIsAnsweredWithWhatTheReaderLacks(t *testing.T) {
 	if len(withdrawn) != 2 || withdrawn[5] != second.GUID() || withdrawn[6] != fourth.GUID() {
 		t.Fatalf("resent withdrawals %v, want 5 and 6", withdrawn)
 	}
-	if got := gaps(t, subs); len(got) != 2 || got[0] != [2]SequenceNumber{2, 2} || got[1] != [2]SequenceNumber{4, 4} {
+	if got := gaps(t, subs, entitySEDPPubReader); len(got) != 2 || got[0] != [2]SequenceNumber{2, 2} || got[1] != [2]SequenceNumber{4, 4} {
 		t.Fatalf("gaps = %v, want 2 and 4 written off", got)
 	}
 }
@@ -247,7 +250,7 @@ func TestWriterTellsAReaderWhatItCannotResend(t *testing.T) {
 	if len(subs) == 0 || subs[0].sub.Kind != subINFO_DST || string(subs[0].sub.Body) != string(reader.Prefix[:]) {
 		t.Fatalf("answer is not addressed to the reader's participant: kinds %#x", kinds(subs))
 	}
-	if got := gaps(t, subs); len(got) != 1 || got[0] != [2]SequenceNumber{2, 3} {
+	if got := gaps(t, subs, reader.EntityID); len(got) != 1 || got[0] != [2]SequenceNumber{2, 3} {
 		t.Fatalf("gaps = %v, want 2..3 written off", got)
 	}
 	if got := ofKind(subs, subDATA, w.GUID().EntityID); len(got) != 0 {
@@ -263,7 +266,7 @@ func TestWriterTellsAReaderWhatItCannotResend(t *testing.T) {
 	if hb := lastHeartbeat(t, subs, w.GUID().EntityID); hb.FirstSN != 4 || hb.LastSN != 3 {
 		t.Fatalf("heartbeat covers %d..%d, want an empty range starting at 4", hb.FirstSN, hb.LastSN)
 	}
-	if got := gaps(t, subs); len(got) != 0 {
+	if got := gaps(t, subs, reader.EntityID); len(got) != 0 {
 		t.Fatalf("gaps = %v for a reader that asked for nothing", got)
 	}
 

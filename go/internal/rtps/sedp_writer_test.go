@@ -22,19 +22,28 @@ func TestSubscriptionHistorySynchronizesALatePeer(t *testing.T) {
 	subscribeTestEndpoint(t, p, 0x303)            // sequence 3 stays current
 	p.Unsubscribe(retired.GUID)                   // sequence 4 withdraws 2
 	meta, loc := listener(t)
-	addPeer(t, p, GUIDPrefix{1, 15, 75}, meta, loc)
+	peer := GUIDPrefix{1, 15, 75}
+	addPeer(t, p, peer, meta, loc)
 	subs := readSubmessages(t, meta)
 	data := ofKind(subs, subDATA, entitySEDPSubWriter)
 	if len(data) != 2 || data[0].data.WriterSN != 1 || data[1].data.WriterSN != 3 {
 		t.Fatalf("late peer did not receive only current subscriptions in order: %+v", data)
 	}
-	if got := gaps(t, subs); !slices.Equal(got, [][2]SequenceNumber{{2, 2}}) {
+	if got := gaps(t, subs, entityUnknown); !slices.Equal(got, [][2]SequenceNumber{{2, 2}}) {
 		t.Fatalf("history gaps=%v", got)
 	}
 	hb := lastHeartbeat(t, subs, entitySEDPSubWriter)
 	if hb.FirstSN != 1 || hb.LastSN != 4 {
 		t.Fatalf("heartbeat range %d..%d", hb.FirstSN, hb.LastSN)
 	}
+
+	// A reader that ignored the undirected GAP asks for the missing sequence.
+	p.handle(ackMessage(peer, &p.prefix, entitySEDPSubReader, entitySEDPSubWriter, 2, []SequenceNumber{2}, 1), nil)
+	reply := readSubmessages(t, meta)
+	if got := gaps(t, reply, entitySEDPSubReader); !slices.Equal(got, [][2]SequenceNumber{{2, 2}}) {
+		t.Fatalf("requested history gaps=%v", got)
+	}
+	lastHeartbeat(t, reply, entitySEDPSubWriter)
 }
 
 func TestSubscriptionAcknackReplaysDroppedAnnouncementAndWithdrawal(t *testing.T) {
@@ -97,7 +106,7 @@ func TestSubscriptionHistoryAndReplayAreBounded(t *testing.T) {
 	if n := len(ofKind(subs, subHEARTBEAT, entitySEDPSubWriter)); n != 1 {
 		t.Fatalf("one request produced %d heartbeats, want 1", n)
 	}
-	if len(gaps(t, subs)) == 0 {
+	if len(gaps(t, subs, entitySEDPSubReader)) == 0 {
 		t.Fatal("evicted interior history was never declared unavailable")
 	}
 	// A reader can ask for what did not fit in the first bounded reply.

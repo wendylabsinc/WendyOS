@@ -113,3 +113,31 @@ func TestParticipant_SPDPRepliesWhenPeerLocatorChanges(t *testing.T) {
 		t.Fatalf("locator refresh changed peer identity or retained stale endpoint: peers=%v stats=%+v", p.peers, p.Stats())
 	}
 }
+
+func TestParticipant_SPDPBoundsMetatrafficLocators(t *testing.T) {
+	p := wireParticipant(t)
+	peer := GUIDPrefix{1, 15, 99}
+	var locators []Locator
+	for range maxReaderLocators - 1 {
+		_, loc := listener(t)
+		locators = append(locators, loc)
+	}
+	last, boundary := listener(t)
+	locators = append(locators, boundary)
+	extra, overflow := listener(t)
+	// Invalid and duplicate entries must not consume the budget.
+	advertised := append([]Locator{{}, locators[0]}, locators...)
+	p.handleSPDP(peer, spdpData(peer, 90, append(advertised, overflow)...))
+	if got := p.peers[peer]; !slices.Equal(got, locators) {
+		t.Fatalf("retained %d metatraffic locators, want the first %d distinct usable addresses", len(got), len(locators))
+	}
+	subscribeTestEndpoint(t, p, 0x103)
+	readSubmessages(t, last) // drain initial discovery and announcement
+	p.handle(ackMessage(peer, &p.prefix, entitySEDPSubReader, entitySEDPSubWriter, 1, []SequenceNumber{1}, 1), nil)
+	if got := ofKind(readSubmessages(t, last), subDATA, entitySEDPSubWriter); len(got) != 1 {
+		t.Fatalf("last retained locator received %d subscription replays, want 1", len(got))
+	}
+	if got := readSubmessages(t, extra); len(got) != 0 {
+		t.Fatalf("overflow locator received %d discovery submessages", len(got))
+	}
+}
