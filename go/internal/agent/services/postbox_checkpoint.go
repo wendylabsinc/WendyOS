@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/mldsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/base64"
@@ -33,6 +34,7 @@ var (
 	oidAttrContentType     = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 3}
 	oidAttrMessageDigest   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 4}
 	oidSHA256              = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}
+	oidSHA512              = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 3}
 	// ML-DSA by public key length: the CMS signature OID and the JWS alg.
 	mldsaSigOIDs = map[int]asn1.ObjectIdentifier{
 		1312: {2, 16, 840, 1, 101, 3, 4, 3, 17},
@@ -313,9 +315,20 @@ func verifyTimestampToken(der, stamped []byte, inter []*x509.Certificate, roots 
 		return time.Time{}, cpRefuse("timestamp", "signature algorithm does not match the signer key")
 	}
 
-	// Signed attributes: content-type TSTInfo, message-digest = SHA-256(TSTInfo).
-	if !si.DigestAlgorithm.Algorithm.Equal(oidSHA256) || len(si.SignedAttrs.FullBytes) == 0 {
-		return time.Time{}, cpRefuse("timestamp", "want SHA-256 signed attributes")
+	// Signed attributes: content-type TSTInfo, message-digest = the
+	// SignerInfo's digest (SHA-256 or SHA-512) of the TSTInfo.
+	var sum []byte
+	switch e := sd.EncapContentInfo.EContent; {
+	case len(si.SignedAttrs.FullBytes) == 0:
+		return time.Time{}, cpRefuse("timestamp", "want signed attributes")
+	case si.DigestAlgorithm.Algorithm.Equal(oidSHA256):
+		h := sha256.Sum256(e)
+		sum = h[:]
+	case si.DigestAlgorithm.Algorithm.Equal(oidSHA512):
+		h := sha512.Sum512(e)
+		sum = h[:]
+	default:
+		return time.Time{}, cpRefuse("timestamp", "want SHA-256 or SHA-512 signed attributes")
 	}
 	var ct asn1.ObjectIdentifier
 	var md []byte
@@ -335,8 +348,7 @@ func verifyTimestampToken(der, stamped []byte, inter []*x509.Certificate, roots 
 			_, _ = asn1.Unmarshal(at.Value.Bytes, &md)
 		}
 	}
-	sum := sha256.Sum256(sd.EncapContentInfo.EContent)
-	if !ct.Equal(oidTSTInfo) || !bytes.Equal(md, sum[:]) {
+	if !ct.Equal(oidTSTInfo) || !bytes.Equal(md, sum) {
 		return time.Time{}, cpRefuse("timestamp", "signed attributes do not bind the TSTInfo")
 	}
 	// Pure ML-DSA over the signed attributes re-tagged as a SET (RFC 5652 5.4).
