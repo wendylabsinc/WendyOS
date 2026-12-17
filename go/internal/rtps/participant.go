@@ -132,8 +132,12 @@ type Participant struct {
 	// ackCount tracks per-writer ACKNACK counts, which RTPS requires to
 	// increase monotonically or the writer ignores the request as a duplicate.
 	ackCount map[writerKey]uint32
-	// sedpReceived tracks holes as well as received and explicitly gapped history.
-	sedpReceived map[writerKey]*discoverySequences
+	// sedpHighest is the highest SEDP sequence number received per writer. It
+	// is what stops an ACKNACK storm: without it every heartbeat re-requests
+	// the writer's whole history, the writer replays it, and the replay
+	// provokes more heartbeats. Measured on a Go2, that amplified to 2.1M
+	// submessages in 25 seconds.
+	sedpHighest map[writerKey]SequenceNumber
 
 	samples chan Sample
 	discov  chan Endpoint
@@ -168,11 +172,11 @@ type Participant struct {
 	seenHB    map[uint32]int
 	unmatched map[GUID]int
 
-	subSequence  map[GUID]SequenceNumber
-	subHistory   map[SequenceNumber][]byte
-	subDisposals []SequenceNumber
-	subHeartbeat uint32
-	subAckCount  map[GUIDPrefix]uint32
+	// subAnnounce holds the SEDP subscription datagrams to re-send on the
+	// announce tick. A single announcement is one UDP datagram: if it is lost,
+	// or arrives before the peer has finished discovering us, the subscription
+	// never matches and no data ever flows.
+	subAnnounce map[GUID][]byte
 
 	// fragmentsMu isolates potentially large fragment copies from participant
 	// bookkeeping such as subscription changes and discovery updates.
@@ -249,25 +253,23 @@ func (p *Participant) logf(format string, args ...any) {
 
 func newParticipant(cfg Config) *Participant {
 	return &Participant{
-		cfg:          cfg,
-		endpoints:    map[GUID]*Endpoint{},
-		subs:         map[uint32]GUID{},
-		peers:        map[GUIDPrefix][]Locator{},
-		lastReply:    map[GUIDPrefix]time.Time{},
-		peerExpiry:   map[GUIDPrefix]time.Time{},
-		peerLease:    map[GUIDPrefix]time.Duration{},
-		endpointSN:   map[GUID]SequenceNumber{},
-		leases:       map[*Lease]struct{}{},
-		closed:       make(chan struct{}),
-		subSequence:  map[GUID]SequenceNumber{},
-		subHistory:   map[SequenceNumber][]byte{},
-		subAckCount:  map[GUIDPrefix]uint32{},
-		ackCount:     map[writerKey]uint32{},
-		sedpReceived: map[writerKey]*discoverySequences{},
-		subWriters:   map[GUID]struct{}{},
-		seenData:     map[uint32]int{},
-		seenHB:       map[uint32]int{},
-		unmatched:    map[GUID]int{},
+		cfg:         cfg,
+		endpoints:   map[GUID]*Endpoint{},
+		subs:        map[uint32]GUID{},
+		peers:       map[GUIDPrefix][]Locator{},
+		lastReply:   map[GUIDPrefix]time.Time{},
+		peerExpiry:  map[GUIDPrefix]time.Time{},
+		peerLease:   map[GUIDPrefix]time.Duration{},
+		endpointSN:  map[GUID]SequenceNumber{},
+		leases:      map[*Lease]struct{}{},
+		closed:      make(chan struct{}),
+		subAnnounce: map[GUID][]byte{},
+		ackCount:    map[writerKey]uint32{},
+		sedpHighest: map[writerKey]SequenceNumber{},
+		subWriters:  map[GUID]struct{}{},
+		seenData:    map[uint32]int{},
+		seenHB:      map[uint32]int{},
+		unmatched:   map[GUID]int{},
 		// Four maximum-sized image samples cap queued payload memory at 64 MiB;
 		// the channel is lossy by design, so a slow consumer gets newer frames.
 		samples:     make(chan Sample, 4),
@@ -511,10 +513,9 @@ func (p *Participant) removePeerLocked(prefix GUIDPrefix) {
 	delete(p.peers, prefix)
 	delete(p.peerExpiry, prefix)
 	delete(p.peerLease, prefix)
-	delete(p.subAckCount, prefix)
-	for key := range p.sedpReceived {
+	for key := range p.sedpHighest {
 		if key.prefix == prefix {
-			delete(p.sedpReceived, key)
+			delete(p.sedpHighest, key)
 			delete(p.ackCount, key)
 		}
 	}
@@ -644,28 +645,18 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 	}
 	p.statRTPS.Add(1)
 	p.renewPeer(msg.Prefix)
-	addressedToUs := true
+	// dst is the participant the following submessages are addressed to, when
+	// the sender said. Only a writer's incoming requests are filtered on it.
+	var dst GUIDPrefix
 	for _, s := range msg.Submessages {
-		if !addressedToUs && s.Kind != subINFO_DST {
-			continue
-		}
 		switch s.Kind {
 		case subINFO_DST:
-			addressedToUs = false
-			if len(s.Body) >= 12 {
-				var destination GUIDPrefix
-				copy(destination[:], s.Body[:12])
-				addressedToUs = destination == (GUIDPrefix{}) || destination == p.prefix
+			if len(s.Body) >= len(dst) {
+				copy(dst[:], s.Body)
 			}
 		case subACKNACK:
-			ack, err := ParseAcknack(s)
-			if err != nil {
-				continue
-			}
-			if ack.WriterID == entitySEDPSubWriter {
-				p.handleSubscriptionAck(msg.Prefix, ack)
-			} else if p.cfg.Publish {
-				p.handleAcknack(msg.Prefix, ack)
+			if p.cfg.Publish && (dst == GUIDPrefix{} || dst == p.prefix) {
+				p.handleAcknack(msg.Prefix, s)
 			}
 		case subHEARTBEAT:
 			p.statHeartbeat.Add(1)
@@ -720,13 +711,10 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 			p.statUserData.Add(1)
 			p.handleUserDataFrag(msg.Prefix, f)
 		case subGAP:
-			gap, err := ParseGap(s)
-			if err != nil {
+			if !p.cfg.Publish {
 				continue
 			}
-			if gap.WriterID == entitySEDPPubWriter {
-				p.handleDiscoveryGap(msg.Prefix, gap)
-			} else if gap.WriterID == entitySEDPSubWriter && p.cfg.Publish {
+			if gap, err := ParseGap(s); err == nil && gap.WriterID == entitySEDPSubWriter {
 				p.handleSubscriptionGap(msg.Prefix, gap)
 			}
 		}
@@ -746,7 +734,7 @@ func (p *Participant) renewPeer(prefix GUIDPrefix) {
 
 // handleHeartbeat answers a SEDP publications writer so it replays its history.
 //
-// Reliability is implemented only for discovery: SEDP
+// This is the only reliability we implement, and only for discovery: SEDP
 // builtin endpoints are RELIABLE + TRANSIENT_LOCAL, so a late joiner is
 // announced the history via HEARTBEAT and must ACKNACK to receive it. User data
 // needs none of this — our reader is BEST_EFFORT and the writer simply sends.
@@ -766,26 +754,29 @@ func (p *Participant) handleHeartbeat(prefix GUIDPrefix, s Submessage, src *net.
 		p.handleSubscriptionHeartbeat(prefix, hb, s.Flags&0x02 != 0)
 		return
 	}
-	if hb.WriterID != entitySEDPPubWriter || hb.FirstSN < 1 || hb.LastSN < hb.FirstSN {
+	if hb.WriterID != entitySEDPPubWriter {
 		return
 	}
 
 	key := writerKey{prefix: prefix, entity: hb.WriterID}
 	p.mu.Lock()
-	received := p.discoverySequencesLocked(key)
-	// The writer no longer retains history below FirstSN.
-	received.add(1, hb.FirstSN-1)
-	base, missing := received.firstMissing(hb.FirstSN, hb.LastSN)
-	if !missing {
-		// Stay silent once discovery is complete; never replay known history.
+	have := p.sedpHighest[key]
+	base := hb.FirstSN
+	if have+1 > base {
+		base = have + 1
+	}
+	if base > hb.LastSN {
+		// Nothing outstanding. Staying silent here is the difference between a
+		// steady trickle of heartbeats and a self-sustaining replay storm.
 		p.mu.Unlock()
 		return
 	}
 	p.ackCount[key]++
 	count := p.ackCount[key]
-	meta := append([]Locator(nil), p.peers[prefix]...)
-	ack := buildAcknackMissing(entitySEDPPubReader, entitySEDPPubWriter, base, hb.LastSN, count, received.contains)
+	meta := p.peers[prefix]
 	p.mu.Unlock()
+
+	ack := buildAcknack(entitySEDPPubReader, entitySEDPPubWriter, base, hb.LastSN, count)
 	dgram := buildMessage(p.prefix, buildInfoDst(prefix), ack)
 	sent := false
 	for _, l := range meta {
@@ -806,43 +797,13 @@ type writerKey struct {
 	entity uint32
 }
 
-func (p *Participant) ensureDiscoveryLeaseLocked(prefix GUIDPrefix) {
-	if _, exists := p.peerExpiry[prefix]; !exists {
-		lease := time.Duration(leaseSeconds) * time.Second
-		p.peerLease[prefix] = lease
-		p.peerExpiry[prefix] = time.Now().Add(lease)
-	}
-}
-
-func (p *Participant) discoverySequencesLocked(key writerKey) *discoverySequences {
-	state := p.sedpReceived[key]
-	if state == nil {
-		// Discovery DATA, GAP or HEARTBEAT can precede SPDP. Give that
-		// history a lease even if this participant never announces itself.
-		p.ensureDiscoveryLeaseLocked(key.prefix)
-		state = &discoverySequences{}
-		p.sedpReceived[key] = state
-	}
-	return state
-}
-
+// noteSEDPReceived advances the high-water mark used to decide what an ACKNACK
+// still needs to ask for.
 func (p *Participant) noteSEDPReceived(prefix GUIDPrefix, entity uint32, sn SequenceNumber) {
+	key := writerKey{prefix: prefix, entity: entity}
 	p.mu.Lock()
-	p.discoverySequencesLocked(writerKey{prefix: prefix, entity: entity}).add(sn, sn)
-	p.mu.Unlock()
-}
-
-// GAP marks history that the writer cannot replay. Without it a missing
-// disposed/replaced publication could be requested forever.
-func (p *Participant) handleDiscoveryGap(prefix GUIDPrefix, gap *GapSubmessage) {
-	if gap.ReaderID != entityUnknown && gap.ReaderID != entitySEDPPubReader {
-		return
-	}
-	p.mu.Lock()
-	state := p.discoverySequencesLocked(writerKey{prefix: prefix, entity: gap.WriterID})
-	state.add(gap.Start, gap.ListBase-1)
-	for _, sn := range gap.Extra {
-		state.add(sn, sn)
+	if sn > p.sedpHighest[key] {
+		p.sedpHighest[key] = sn
 	}
 	p.mu.Unlock()
 }
@@ -937,16 +898,19 @@ func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
 			p.statRepliesSent.Add(1)
 		}
 	}
-	p.mu.Lock()
-	packets := p.subscriptionReplayLocked()
 	if !seen && p.cfg.Publish {
-		packets = append(packets, p.publicationSyncLocked(true)...)
-	}
-	p.mu.Unlock()
-	for _, packet := range packets {
-		for _, l := range metaUnicast {
-			if addr, ok := l.UDPAddr(); ok {
-				p.sendTo(addr, packet)
+		// The peer is about to learn who we are; tell it what we write rather
+		// than leave its readers unmatched until the next announce tick. A
+		// peer that has not finished taking in our announcement drops this
+		// (CycloneDDS does) and asks again with an ACKNACK, see handleAcknack.
+		p.mu.Lock()
+		sync := p.publicationSyncLocked(true)
+		p.mu.Unlock()
+		for _, dgram := range sync {
+			for _, l := range metaUnicast {
+				if addr, ok := l.UDPAddr(); ok {
+					p.sendTo(addr, dgram)
+				}
 			}
 		}
 	}
@@ -1003,7 +967,10 @@ func (p *Participant) handleSEDPPublication(d *DataSubmessage) {
 	p.endpointSN[ep.GUID] = d.WriterSN
 	_, seen := p.endpoints[ep.GUID]
 	p.endpoints[ep.GUID] = ep
-	p.ensureDiscoveryLeaseLocked(ep.GUID.Prefix)
+	if _, ok := p.peerExpiry[ep.GUID.Prefix]; !ok {
+		p.peerLease[ep.GUID.Prefix] = time.Duration(leaseSeconds) * time.Second
+		p.peerExpiry[ep.GUID.Prefix] = time.Now().Add(p.peerLease[ep.GUID.Prefix])
+	}
 	p.discoveryChangedLocked()
 	p.mu.Unlock()
 	if seen {
@@ -1189,10 +1156,8 @@ func (p *Participant) Subscribe(ep Endpoint) error {
 	payload := p.subscriptionPayload(reader, ep)
 	p.seqByWriter[entitySEDPSubWriter]++
 	dgram := buildMessage(p.prefix, buildData(entityUnknown, entitySEDPSubWriter, p.seqByWriter[entitySEDPSubWriter], payload))
-	p.subSequence[ep.GUID] = p.seqByWriter[entitySEDPSubWriter]
-	p.subHistory[p.seqByWriter[entitySEDPSubWriter]] = dgram
+	p.subAnnounce[ep.GUID] = dgram
 	p.sendDiscoveryLocked(dgram)
-	p.sendDiscoveryLocked(p.subscriptionHeartbeatLocked())
 	return nil
 }
 
@@ -1204,8 +1169,7 @@ func (p *Participant) Unsubscribe(writer GUID) {
 		return
 	}
 	delete(p.subWriters, writer)
-	delete(p.subHistory, p.subSequence[writer])
-	delete(p.subSequence, writer)
+	delete(p.subAnnounce, writer)
 	for entity, guid := range p.subs {
 		if guid != writer {
 			continue
@@ -1213,9 +1177,7 @@ func (p *Participant) Unsubscribe(writer GUID) {
 		delete(p.subs, entity)
 		p.seqByWriter[entitySEDPSubWriter]++
 		dgram := buildMessage(p.prefix, buildDispose(entitySEDPSubWriter, p.seqByWriter[entitySEDPSubWriter], GUID{Prefix: p.prefix, EntityID: entity}))
-		p.retainSubscriptionDisposalLocked(p.seqByWriter[entitySEDPSubWriter], dgram)
 		p.sendDiscoveryLocked(dgram)
-		p.sendDiscoveryLocked(p.subscriptionHeartbeatLocked())
 	}
 }
 
@@ -1316,7 +1278,7 @@ func (p *Participant) announce() {
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, dgram := range p.subscriptionReplayLocked() {
+	for _, dgram := range p.subAnnounce {
 		p.sendDiscoveryLocked(dgram)
 	}
 	for _, dgram := range p.publicationSyncLocked(false) {

@@ -5,7 +5,10 @@ import (
 	"testing"
 	"unsafe"
 
+	"go.uber.org/zap"
+
 	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -84,7 +87,7 @@ func TestSmallROSImageKeepsCaptureSizeAndScalesForHardwareEncoder(t *testing.T) 
 	bestDefaultFrameSizeForDevice = func(string) (uint32, uint32) { return 32, 24 }
 	t.Cleanup(func() { bestDefaultFrameSizeForDevice = previous })
 	withMJPEGProbe(t, func(_ string, w, h uint32) bool { return w == 32 && h == 24 })
-	args, err := buildGStreamerArgs("gst-launch-1.0", "/dev/video132", &agentpb.StreamVideoRequest{},
+	args, err := buildGStreamerArgs("gst-launch-1.0", "/dev/video99999", &agentpb.StreamVideoRequest{},
 		"v4l2h264enc", true, camera.TransportUnknown, "", pipeWireSource{}, map[string]bool{"jpegdec": true})
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +99,15 @@ func TestSmallROSImageKeepsCaptureSizeAndScalesForHardwareEncoder(t *testing.T) 
 	decode, scale, encode := strings.Index(joined, "jpegdec"), strings.Index(joined, "videoscale"), strings.Index(joined, "v4l2h264enc")
 	if !(decode >= 0 && decode < scale && scale < encode) {
 		t.Fatalf("small source must be decoded and resized before hardware encoding: %s", joined)
+	}
+	// Without a physical device the validator only admits common explicit modes.
+	req := &agentpb.StreamVideoRequest{Width: 320, Height: 240}
+	args, err = buildGStreamerArgs("gst-launch-1.0", "/dev/video99999", req, "v4l2h264enc", true, camera.TransportUnknown, "", pipeWireSource{}, map[string]bool{"jpegdec": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(args, " "), "videoscale") {
+		t.Fatalf("explicit dimensions were left open: %v", args)
 	}
 }
 
@@ -236,5 +248,81 @@ func TestDefaultFrameSizeFallsBackToOtherCaptureFormats(t *testing.T) {
 	}))
 	if w != 160 || h != 120 {
 		t.Errorf("default = %dx%d, want 160x120 from the Lepton's formats", w, h)
+	}
+}
+
+func TestV4L2EncoderPreservesSharedCameraSize(t *testing.T) {
+	layer, err := newDerivedLayer(derivedLayerConfig{
+		logger: zap.NewNop(), format: videoCodecMJPEG, gstPath: "gst-launch-1.0",
+		available: map[string]bool{"gdpdepay": true, "gdppay": true, "jpegdec": true, "h264parse": true, "v4l2h264enc": true, "videoscale": true},
+		width:     640, height: 480, framerate: 30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An explicit viewer and a sized share can each fix the capture
+	// dimensions before an encoded subscriber joins the hub.
+	for _, shared := range []bool{false, true} {
+		hub, cancel := newTestHub(t)
+		defer cancel()
+		hub.width, hub.height, hub.startedForShares = layer.width, layer.height, shared
+		if _, _, err := hub.subscribe(); err != nil {
+			t.Fatal(err)
+		}
+		if args := strings.Join(layer.pipelineArgs(layer.needs(hub)), " "); strings.Contains(args, "videoscale") {
+			t.Fatalf("fixed JPEG capture can be resized (shared=%v): %s", shared, args)
+		}
+	}
+	for _, size := range []appconfig.CameraSize{{Width: 32, Height: 24}, {Width: 320, Height: 240}, {Width: 640, Height: 480}} {
+		t.Run(size.String(), func(t *testing.T) {
+			hub, cancel := newTestHub(t)
+			defer cancel()
+			if _, _, err := hub.subscribe(); err != nil {
+				t.Fatal(err)
+			}
+			preview := layer.needs(hub)
+			args := strings.Join(layer.pipelineArgs(preview), " ")
+			if !strings.Contains(args, "videoscale") {
+				t.Fatalf("no negotiation for preview: %s", args)
+			}
+			hub.setEncoderSize(noSize, true)
+			id, frames, err := hub.subscribeSized("", encodedFrames, noPreset, size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixed := layer.needs(hub)
+			if !preview.lacksBranchOf(fixed) {
+				t.Fatal("fixed-size subscriber must trigger a new pipeline")
+			}
+			frame := &videoFrame{codec: agentpb.VideoCodec_VIDEO_CODEC_H264}
+			hub.broadcast(frame)
+			if len(frames) != 0 {
+				t.Fatal("node received a frame from the flexible preview")
+			}
+			if size.Width < layer.width {
+				old := pipelineShape{encode: true, v4l2Size: appconfig.CameraSize{Width: layer.width, Height: layer.height}}
+				hub.setEncoderSize(old.v4l2Size, true)
+				hub.broadcast(frame)
+				if !old.lacksBranchOf(fixed) || len(frames) != 0 {
+					t.Fatal("previous node size survived a switch")
+				}
+			}
+			hub.setEncoderSize(fixed.v4l2Size, true)
+			hub.broadcast(frame)
+			if len(frames) != 1 {
+				t.Fatal("node missed the fixed-size stream")
+			}
+			args = strings.Join(layer.pipelineArgs(fixed), " ")
+			if size.Width < layer.width && !strings.Contains(args, scaleStages(size)) {
+				t.Fatalf("missing requested size: %s", args)
+			}
+			if strings.Contains(args, "videoconvert ! videoscale") || strings.Count(args, "videoscale") > 1 || size.Width == layer.width && strings.Contains(args, "videoscale") {
+				t.Fatalf("encoder can override the node size: %s", args)
+			}
+			hub.unsubscribe(id)
+			if restored := layer.needs(hub); restored != preview {
+				t.Fatalf("preview shape changed: %+v", restored)
+			}
+		})
 	}
 }

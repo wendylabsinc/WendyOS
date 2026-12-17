@@ -97,12 +97,12 @@ func (p pictureSizes) holds(other pictureSizes) bool {
 // assertion on the demand, like pixelSink on a sink.
 type sizeDemand interface {
 	// statedEncodeSize is the largest size the subscribers to encoded frames
-	// state, and noSize when none states one.
+	// state, or the explicit capture size if no node requested a scale.
 	statedEncodeSize() appconfig.CameraSize
 	// statedPictureSizes is the size each subscriber to pictures states, and
 	// noSize for one that states none.
 	statedPictureSizes() []appconfig.CameraSize
-	setEncoderSize(appconfig.CameraSize)
+	setEncoderSize(appconfig.CameraSize, bool)
 }
 
 var _ sizeDemand = (*deviceHub)(nil)
@@ -115,6 +115,11 @@ func (h *deviceHub) statedEncodeSize() appconfig.CameraSize {
 		if sub.kind == encodedFrames && !sub.closed {
 			stated = largerSize(stated, sub.size)
 		}
+	}
+	// Native JPEG passes the resolved dimensions to the derived layer.
+	// Keep the size requested by a viewer or a shared capture.
+	if stated == noSize && h.width != 0 && h.height != 0 {
+		return appconfig.CameraSize{Width: h.width, Height: h.height}
 	}
 	return stated
 }
@@ -131,10 +136,11 @@ func (h *deviceHub) statedPictureSizes() []appconfig.CameraSize {
 	return sizes
 }
 
-func (h *deviceHub) setEncoderSize(size appconfig.CameraSize) {
+func (h *deviceHub) setEncoderSize(size appconfig.CameraSize, v4l2 bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.demand.encodeSize = size
+	h.demand.v4l2Encoder = v4l2
 }
 
 // takes reports whether a subscriber that states size is handed frame. A

@@ -1114,6 +1114,11 @@ func (h *deviceHub) broadcast(frame *videoFrame) bool {
 		frame.encodedAt, frame.encodedSize = h.demand.preset, h.demand.encodeSize
 	}
 	for id, sub := range h.subs {
+		// Do not feed a newly joined node frames draining from a V4L2
+		// preview or a previous node at a different size.
+		if h.demand.v4l2Encoder && !frame.native && sub.kind == encodedFrames && sub.size != noSize && sub.size != h.demand.encodeSize {
+			continue
+		}
 		if sub.closed || !sub.kind.receives(frame) || !sub.takes(frame) {
 			continue
 		}
@@ -4691,7 +4696,10 @@ func planGStreamerPipelineShaped(shape pipelineShape, gstPath, devicePath string
 	var pipeline string
 	if shape.encode {
 		stages = append(stages, convertStages...)
-		stages = append(stages, encoderSegment(encoder, hasH264Parse, gop, shape.preset), "fdsink fd=1")
+		if req.GetWidth() != 0 || req.GetHeight() != 0 {
+			shape.v4l2Size = appconfig.CameraSize{Width: req.GetWidth(), Height: req.GetHeight()}
+		}
+		stages = append(stages, shape.encoderSegment(encoder, hasH264Parse, gop), "fdsink fd=1")
 		pipeline = strings.Join(stages, " ! ")
 		if plan.raw != nil {
 			pipeline += fmt.Sprintf(" %s. ! %s ! fdsink fd=%d", rawTeeName, rawTapQueue, rawTapFD)
@@ -4954,6 +4962,14 @@ func isValidGSTElementName(name string) bool {
 // enforce a specific H.264 output profile; explicit profile caps are added only where needed
 // (for example, v4l2h264enc is capped to baseline below).
 func encoderSegment(encoder string, hasH264Parse bool, gop int, preset appconfig.EncodePreset) string {
+	return encoderStages(encoder, hasH264Parse, gop, preset, false)
+}
+
+func (shape pipelineShape) encoderSegment(encoder string, hasH264Parse bool, gop int) string {
+	return encoderStages(encoder, hasH264Parse, gop, shape.preset, shape.v4l2Size == noSize && shape.encodeSize == noSize)
+}
+
+func encoderStages(encoder string, hasH264Parse bool, gop int, preset appconfig.EncodePreset, allowResize bool) string {
 	if encoder == "vp8enc" {
 		// webmmux streamable=true writes headers that matroskademux can parse from a pipe.
 		// keyframe-max-dist caps the GOP so a dropped frame self-heals quickly.
@@ -4978,10 +4994,13 @@ func encoderSegment(encoder string, hasH264Parse bool, gop int, preset appconfig
 		// profile-only capsfilter lets it negotiate a level the driver can't
 		// process. level 4 covers up to 1080p30, the encoder's ceiling
 		// (verified on a Pi 4, WDY-1603).
-		// Scalar ROS cameras can be smaller than the hardware encoder's
-		// minimum input size (IQ8's 32x24 cells). Let videoscale negotiate a
-		// supported encoded size, leaving the source and raw tap untouched.
-		enc = "videoconvert ! videoscale ! video/x-raw,format={I420,NV12} ! v4l2h264enc" + kf + " ! video/x-h264,profile=baseline,level=(string)4"
+		// Small previews may need a larger input at the encoder. Never
+		// renegotiate a size already promised to a camera node.
+		scale := ""
+		if allowResize {
+			scale = "videoscale ! "
+		}
+		enc = "videoconvert ! " + scale + "video/x-raw,format={I420,NV12} ! v4l2h264enc" + kf + " ! video/x-h264,profile=baseline,level=(string)4"
 	case "x264enc":
 		caps := "video/x-h264,profile=high"
 		if !hasH264Parse {

@@ -34,38 +34,39 @@ func floatImageSample(width, height, step uint32, bigEndian bool, values []float
 	return c.b
 }
 
-// IQ8's thermal app publishes a 32x24 ROS Image in floating-point Celsius.
-// Both endian orders and padded rows must display without changing the source
-// measurements. A generic 32FC1 image can also represent depth, so its preview
-// uses relative intensity and makes no assumption about physical units.
+// Both thermal and depth images can use 32FC1. Preview intensity is
+// independent of the units and must leave the original samples intact.
 func TestDecodeFloatImage(t *testing.T) {
-	for _, bigEndian := range []bool{false, true} {
-		values := make([]float32, 32*24)
-		for i := range values {
-			values[i] = 20 + float32(i%32)
-		}
-		sample := floatImageSample(32, 24, 32*4+8, bigEndian, values)
-		original := bytes.Clone(sample)
-		frame, err := DecodeFrame(TypeImage, sample)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if frame.Width != 32 || frame.Height != 24 || frame.Codec != CodecMJPEG {
-			t.Fatalf("unexpected preview: %+v", frame)
-		}
-		img, err := jpeg.Decode(bytes.NewReader(frame.Data))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for y := 0; y < 24; y++ {
-			low := color.GrayModel.Convert(img.At(0, y)).(color.Gray).Y
-			high := color.GrayModel.Convert(img.At(31, y)).(color.Gray).Y
-			if low > 5 || high < 250 {
-				t.Fatalf("endian=%v row=%d: intensity range %d..%d", bigEndian, y, low, high)
+	for _, size := range [][2]int{{32, 24}, {81, 61}, {320, 240}} {
+		width, height := size[0], size[1]
+		for _, bigEndian := range []bool{false, true} {
+			values := make([]float32, width*height)
+			for i := range values {
+				values[i] = 20 + float32(i%width)
 			}
-		}
-		if !bytes.Equal(sample, original) {
-			t.Fatal("preview modified source measurements")
+			sample := floatImageSample(uint32(width), uint32(height), uint32(width*4+7), bigEndian, values)
+			original := bytes.Clone(sample)
+			frame, err := DecodeFrame(TypeImage, sample)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if frame.Width != width || frame.Height != height || frame.Codec != CodecMJPEG {
+				t.Fatalf("unexpected preview: %dx%d codec=%v", frame.Width, frame.Height, frame.Codec)
+			}
+			img, err := jpeg.Decode(bytes.NewReader(frame.Data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for y := 0; y < height; y++ {
+				low := color.GrayModel.Convert(img.At(0, y)).(color.Gray).Y
+				high := color.GrayModel.Convert(img.At(width-1, y)).(color.Gray).Y
+				if low > 5 || high < 250 {
+					t.Fatalf("endian=%v row=%d: intensity range %d..%d", bigEndian, y, low, high)
+				}
+			}
+			if !bytes.Equal(sample, original) {
+				t.Fatal("preview modified source measurements")
+			}
 		}
 	}
 }

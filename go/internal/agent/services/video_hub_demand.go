@@ -119,7 +119,8 @@ type hubDemand struct {
 	encoderOff bool
 	preset     appconfig.EncodePreset
 	// encodeSize mirrors setEncoderSize.
-	encodeSize appconfig.CameraSize
+	encodeSize  appconfig.CameraSize
+	v4l2Encoder bool
 }
 
 // subscribePixels adds an in-agent consumer of the tap's uncompressed frames.

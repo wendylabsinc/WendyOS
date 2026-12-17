@@ -385,18 +385,15 @@ const acknackMaxBits = 256
 // replays the DATA once the reader asks. Without this, discovery receives
 // heartbeats indefinitely and never a single publication.
 func buildAcknack(readerID, writerID uint32, base, last SequenceNumber, count uint32) []byte {
-	return buildAcknackMissing(readerID, writerID, base, last, count, nil)
-}
-
-// known is called while the participant lock is held, to leave received or
-// explicitly unavailable sequence numbers clear in the request bitmap.
-func buildAcknackMissing(readerID, writerID uint32, base, last SequenceNumber, count uint32, known func(SequenceNumber) bool) []byte {
 	if base < 1 {
 		base = 1
 	}
-	n := 0
-	if last >= base {
-		n = int(min(last-base, acknackMaxBits-1)) + 1
+	n := int(last - base + 1)
+	if n < 0 {
+		n = 0
+	}
+	if n > acknackMaxBits {
+		n = acknackMaxBits
 	}
 
 	words := (n + 31) / 32
@@ -407,7 +404,8 @@ func buildAcknackMissing(readerID, writerID uint32, base, last SequenceNumber, c
 	binary.BigEndian.PutUint32(idb[4:8], writerID)
 	body = append(body, idb...)
 
-	// readerSNState: bitmapBase, numBits, bitmap. Set bits request missing DATA.
+	// readerSNState: bitmapBase, numBits, bitmap. Every bit set means "I have
+	// none of these, send them all".
 	snb := make([]byte, 12)
 	binary.LittleEndian.PutUint32(snb[0:4], uint32(int32(base>>32)))
 	binary.LittleEndian.PutUint32(snb[4:8], uint32(base))
@@ -417,7 +415,7 @@ func buildAcknackMissing(readerID, writerID uint32, base, last SequenceNumber, c
 	for w := 0; w < words; w++ {
 		var bits uint32
 		for bit := 0; bit < 32; bit++ {
-			if w*32+bit < n && (known == nil || !known(base+SequenceNumber(w*32+bit))) {
+			if w*32+bit < n {
 				// Bit 0 is the most significant bit of the word.
 				bits |= 1 << (31 - bit)
 			}
