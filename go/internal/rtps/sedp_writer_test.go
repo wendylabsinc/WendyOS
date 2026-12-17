@@ -88,15 +88,13 @@ func TestSubscriptionHistoryAndReplayAreBounded(t *testing.T) {
 	addPeer(t, p, peer, meta, loc)
 	readSubmessages(t, meta)
 	missing := historySequenceNumbers(p.subHistory)
-	for count := uint32(1); count <= maxAcknackAnswersPerSecond+5; count++ {
-		p.handle(ackMessage(peer, &p.prefix, entitySEDPSubReader, entitySEDPSubWriter, 1, missing, count), nil)
-	}
+	p.handle(ackMessage(peer, &p.prefix, entitySEDPSubReader, entitySEDPSubWriter, 1, missing, 1), nil)
 	subs := readSubmessages(t, meta)
-	if n := len(ofKind(subs, subDATA, entitySEDPSubWriter)); n > maxAcknackAnswersPerSecond*maxResendsPerAcknack || n == 0 {
-		t.Fatalf("unbounded or absent replay: %d DATA", n)
+	if n := len(ofKind(subs, subDATA, entitySEDPSubWriter)); n != maxResendsPerAcknack {
+		t.Fatalf("one request replayed %d DATA, want %d", n, maxResendsPerAcknack)
 	}
-	if n := len(ofKind(subs, subHEARTBEAT, entitySEDPSubWriter)); n != maxAcknackAnswersPerSecond {
-		t.Fatalf("answered %d requests, want bounded %d", n, maxAcknackAnswersPerSecond)
+	if n := len(ofKind(subs, subHEARTBEAT, entitySEDPSubWriter)); n != 1 {
+		t.Fatalf("one request produced %d heartbeats, want 1", n)
 	}
 	if len(gaps(t, subs)) == 0 {
 		t.Fatal("evicted interior history was never declared unavailable")
@@ -112,6 +110,28 @@ func TestSubscriptionHistoryAndReplayAreBounded(t *testing.T) {
 	hb := lastHeartbeat(t, final, entitySEDPSubWriter)
 	if hb.FirstSN != hb.LastSN+1 {
 		t.Fatalf("empty writer not declared empty: %+v", hb)
+	}
+}
+
+func TestSubscriptionAcknackRateIsBounded(t *testing.T) {
+	p := wireParticipant(t)
+	subscribeTestEndpoint(t, p, 0x103)
+	meta, loc := listener(t)
+	peer := GUIDPrefix{1, 15, 77}
+	addPeer(t, p, peer, meta, loc)
+	readSubmessages(t, meta)
+
+	// Request one announcement per reply so the burst fits in the UDP
+	// receive queue even on Linux hosts with small default buffers.
+	for count := uint32(1); count <= maxAcknackAnswersPerSecond+5; count++ {
+		p.handle(ackMessage(peer, &p.prefix, entitySEDPSubReader, entitySEDPSubWriter, 1, []SequenceNumber{1}, count), nil)
+	}
+	subs := readSubmessages(t, meta)
+	if n := len(ofKind(subs, subDATA, entitySEDPSubWriter)); n != maxAcknackAnswersPerSecond {
+		t.Fatalf("burst replayed %d DATA, want %d", n, maxAcknackAnswersPerSecond)
+	}
+	if n := len(ofKind(subs, subHEARTBEAT, entitySEDPSubWriter)); n != maxAcknackAnswersPerSecond {
+		t.Fatalf("burst produced %d heartbeats, want %d", n, maxAcknackAnswersPerSecond)
 	}
 }
 
