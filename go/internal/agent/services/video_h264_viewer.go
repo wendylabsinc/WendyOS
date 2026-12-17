@@ -30,8 +30,6 @@ func (v *h264Viewer) next(frame *videoFrame) []byte {
 		v.recovering = false
 		return ready
 	}
-	wasRecovering := v.recovering
-	resumed := false
 	var out []byte
 	v.units.Push(frame.data, maxFrameBytes, func(unit []byte) {
 		ready, _ := v.sets.inline(unit, true)
@@ -40,23 +38,22 @@ func (v *h264Viewer) next(frame *videoFrame) []byte {
 				return
 			}
 			v.recovering = false
-			resumed = true
 			out = append(out, ready...)
-		} else if resumed {
+		} else if len(out) > 0 {
 			out = append(out, unit...)
 		}
-	}, func() {
-		v.recovering = true
-		wasRecovering = true
-		resumed = false
-		out = nil
+	}, func(prefix []byte) {
+		// The assembler limit only bounds recovery. A healthy viewer still
+		// receives every read. A recovering viewer can remember complete
+		// SPS/PPS from this prefix but must keep waiting for a whole IDR.
+		v.sets.inline(prefix, false)
 	})
-	if resumed {
+	if len(out) > 0 {
 		// Everything through this read is contiguous after the complete IDR.
 		// Forward its remaining suffix now, and keep parsing it in the background.
 		return append(out, v.units.Pending()...)
 	}
-	if wasRecovering || v.recovering {
+	if v.recovering {
 		return nil
 	}
 	return frame.data

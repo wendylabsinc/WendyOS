@@ -57,9 +57,9 @@ set; `camera view` then rejoins the new stream by itself and prints one line
 saying so. Naming stream parameters yourself makes the view a holder that no
 campaign can take over.
 
-If an H.264 viewer falls behind, it skips damaged video and resumes automatically
-at the next complete keyframe on the same connection. The picture may pause
-until that keyframe arrives; viewers that keep up continue normally.
+If an H.264 viewer loses data, it stays connected and resumes at the next
+decodable keyframe that fits the 2 MiB recovery buffer. Viewers that keep up
+continue to receive larger pictures sent in chunks.
 
 For broad hardware inspection, filter the device capability list:
 

@@ -18,18 +18,17 @@ func (u *H264Units) Reset() { u.assembler = h264Assembler{} }
 // the completed units emitted by Push.
 func (u *H264Units) Pending() []byte { return u.assembler.data }
 
-// Push emits only complete access units. lost is called before continuing
-// after an over-limit unit; consumers must await another random-access point.
-// No EOF flush is provided: a live stream ending does not establish that its
-// final picture was complete.
-func (u *H264Units) Push(payload []byte, limit int, emit func([]byte), lost func()) {
+// Push emits only complete access units. For an over-limit picture, oversized
+// receives a bounded prefix instead so the caller can inspect its headers.
+// Neither callback may retain its input. There is no EOF flush, since a live
+// stream ending does not establish that its final picture was complete.
+func (u *H264Units) Push(payload []byte, limit int, emit, oversized func([]byte)) {
 	defer func() {
 		// Do not retain a caller's output buffers through its callbacks.
 		u.assembler.emit, u.assembler.skip = nil, nil
 	}()
 	if limit <= 0 {
 		u.Reset()
-		lost()
 		return
 	}
 	// Four start-code bytes, a NAL header and first_mb_in_slice are sufficient
@@ -39,7 +38,7 @@ func (u *H264Units) Push(payload []byte, limit int, emit func([]byte), lost func
 		a := &u.assembler
 		a.emit = func(unit []byte, _ int64) error {
 			if len(unit) > limit {
-				lost()
+				oversized(unit[:limit])
 			} else {
 				emit(unit)
 			}
@@ -55,10 +54,10 @@ func (u *H264Units) Push(payload []byte, limit int, emit func([]byte), lost func
 		_ = a.drain(false) // callbacks above cannot fail
 		if len(a.data) >= limit+lookahead {
 			// Preserve only boundary lookahead, never the incomplete large picture.
+			oversized(a.data[:limit])
 			tail := append([]byte(nil), a.data[len(a.data)-lookahead:]...)
 			u.Reset()
 			u.assembler.data = tail
-			lost()
 		}
 	}
 }

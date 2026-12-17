@@ -55,6 +55,42 @@ func TestH264LossMarkerFollowsQueuedPrefix(t *testing.T) {
 	}
 }
 
+// A byte-stream read is only a fragment. A single high-detail 4K picture can
+// span many reads and exceed the recovery buffer without any queue loss.
+func TestH264LargeFragmentedPicture(t *testing.T) {
+	var fast, slow h264Viewer
+	key := testRecoveryAU(true)
+	large := append(bytes.Clone(key), bytes.Repeat([]byte{0xaa}, 2*maxFrameBytes)...)
+	// The slow viewer missed a chunk just before this keyframe. It must skip
+	// the oversized picture while the healthy viewer receives every byte.
+	const chunkSize = 256 << 10
+	for off := 0; off < len(large); off += chunkSize {
+		chunk := large[off:min(off+chunkSize, len(large))]
+		if got := fast.next(&videoFrame{data: chunk}); !bytes.Equal(got, chunk) {
+			t.Fatalf("healthy viewer at offset %d: got %d bytes, want %d unchanged", off, len(got), len(chunk))
+		}
+		if got := slow.next(&videoFrame{data: chunk, h264Discontinuity: off == 0}); len(got) != 0 {
+			t.Fatalf("recovering viewer received %d bytes from oversized IDR", len(got))
+		}
+	}
+	continuation := []byte{0, 0, 1, 0x65, 0x4c, 0xaa} // first_mb_in_slice=1
+	dependent := testRecoveryAU(false)
+	// This encoder sent its parameter sets only at the start of the large IDR.
+	bareIDR := []byte{0, 0, 1, 0x65, 0xb8, 0xcc}
+	for _, chunk := range [][]byte{continuation, dependent, bareIDR[:2], bareIDR[2:]} {
+		if got := fast.next(&videoFrame{data: chunk}); !bytes.Equal(got, chunk) {
+			t.Fatal("healthy stream changed after oversized picture")
+		}
+		if got := slow.next(&videoFrame{data: chunk}); len(got) != 0 {
+			t.Fatal("resumed before the next complete IDR")
+		}
+	}
+	got := slow.next(&videoFrame{data: dependent})
+	if !h264RecoveryPoint(got) || !bytes.HasSuffix(got, append(bytes.Clone(bareIDR), dependent...)) {
+		t.Fatal("did not resume at the next complete IDR with the original decoder settings")
+	}
+}
+
 // Exercise the real four-slot hub repeatedly, while the other viewer keeps
 // up. Both consume one continuous connection's payloads; neither reconnects.
 func TestH264ViewerRecoversWithRealDecoder(t *testing.T) {
