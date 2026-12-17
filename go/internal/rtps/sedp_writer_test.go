@@ -1,6 +1,7 @@
 package rtps
 
 import (
+	"math"
 	"slices"
 	"testing"
 )
@@ -27,7 +28,7 @@ func TestSubscriptionHistorySynchronizesALatePeer(t *testing.T) {
 	if len(data) != 2 || data[0].data.WriterSN != 1 || data[1].data.WriterSN != 3 {
 		t.Fatalf("late peer did not receive only current subscriptions in order: %+v", data)
 	}
-	if got := gaps(t, subs); !slices.Equal(got, [][2]SequenceNumber{{2, 2}, {4, 4}}) {
+	if got := gaps(t, subs); !slices.Equal(got, [][2]SequenceNumber{{2, 2}}) {
 		t.Fatalf("history gaps=%v", got)
 	}
 	hb := lastHeartbeat(t, subs, entitySEDPSubWriter)
@@ -99,8 +100,14 @@ func TestSubscriptionHistoryAndReplayAreBounded(t *testing.T) {
 	if len(gaps(t, subs)) == 0 {
 		t.Fatal("evicted interior history was never declared unavailable")
 	}
+	// A reader can ask for what did not fit in the first bounded reply.
+	next := missing[maxResendsPerAcknack]
+	p.handle(ackMessage(peer, &p.prefix, entitySEDPSubReader, entitySEDPSubWriter, next, []SequenceNumber{next}, 2), nil)
+	if got := ofKind(readSubmessages(t, meta), subDATA, entitySEDPSubWriter); len(got) != 1 || got[0].data.WriterSN != next {
+		t.Fatalf("second request missed sequence %d", next)
+	}
 	p.Unsubscribe(keep.GUID)
-	// No current subscriptions: a new peer must skip the entire history.
+	// Retained withdrawals are offered, never sent unsolicited.
 	late, lateLoc := listener(t)
 	addPeer(t, p, GUIDPrefix{1, 15, 78}, late, lateLoc)
 	final := readSubmessages(t, late)
@@ -108,8 +115,38 @@ func TestSubscriptionHistoryAndReplayAreBounded(t *testing.T) {
 		t.Fatal("late peer received retired subscriptions")
 	}
 	hb := lastHeartbeat(t, final, entitySEDPSubWriter)
-	if hb.FirstSN != hb.LastSN+1 {
-		t.Fatalf("empty writer not declared empty: %+v", hb)
+	if hb.FirstSN != p.subWithdrawals[0] || hb.LastSN != p.subWithdrawals[len(p.subWithdrawals)-1] {
+		t.Fatalf("heartbeat did not offer retained withdrawals: %+v", hb)
+	}
+}
+
+// A shorter lease on our side can expire while the publisher still
+// remembers our reader. A lost withdrawal must remain recoverable.
+func TestSubscriptionWithdrawalAfterPeerRediscovery(t *testing.T) {
+	p := wireParticipant(t)
+	meta, loc := listener(t)
+	peer := GUIDPrefix{1, 15, 85}
+	addPeer(t, p, peer, meta, loc)
+	ep := subscribeTestEndpoint(t, p, 0x103)
+	p.Unsubscribe(ep.GUID)
+	readSubmessages(t, meta) // the peer received the announcement but missed its withdrawal
+	p.mu.Lock()
+	p.removePeerLocked(peer)
+	delete(p.lastReply, peer) // the reply cooldown has elapsed
+	p.mu.Unlock()
+	addPeer(t, p, peer, meta, loc)
+	subs := readSubmessages(t, meta)
+	hb := lastHeartbeat(t, subs, entitySEDPSubWriter)
+	if hb.FirstSN != 2 || hb.LastSN != 2 || len(ofKind(subs, subDATA, entitySEDPSubWriter)) != 0 {
+		t.Fatalf("want only an offer of withdrawal 2, got %+v", hb)
+	}
+	p.handle(ackMessage(peer, &p.prefix, entitySEDPSubReader, entitySEDPSubWriter, 2, []SequenceNumber{2}, 1), nil)
+	got := ofKind(readSubmessages(t, meta), subDATA, entitySEDPSubWriter)
+	if len(got) != 1 || got[0].data.WriterSN != 2 {
+		t.Fatal("withdrawal was not replayed")
+	}
+	if disposed, _ := discoveryDisposal(got[0].data); !disposed {
+		t.Fatal("replayed a live subscription")
 	}
 }
 
@@ -151,5 +188,14 @@ func TestSubscriptionAcknackRejectsUnknownPeersAndWrongEndpoints(t *testing.T) {
 	}
 	if len(p.acks) != 0 {
 		t.Fatal("invalid discovery requests allocated ACK state")
+	}
+}
+
+func TestSubscriptionAcknackRequiresValidRange(t *testing.T) {
+	for _, base := range []SequenceNumber{0, -1, math.MaxInt64} {
+		s := onlySubmessage(t, buildAcknackSet(entitySEDPSubReader, entitySEDPSubWriter, base, []SequenceNumber{base, base + 1}, 1))
+		if _, err := ParseAcknack(s); err == nil {
+			t.Errorf("accepted a two-bit request at %d", base)
+		}
 	}
 }

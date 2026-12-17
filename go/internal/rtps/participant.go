@@ -517,11 +517,6 @@ func (p *Participant) removePeerLocked(prefix GUIDPrefix) {
 	delete(p.peers, prefix)
 	delete(p.peerExpiry, prefix)
 	delete(p.peerLease, prefix)
-	for key := range p.acks {
-		if key.reader.Prefix == prefix {
-			delete(p.acks, key)
-		}
-	}
 	for key := range p.sedpHighest {
 		if key.prefix == prefix {
 			delete(p.sedpHighest, key)
@@ -531,6 +526,11 @@ func (p *Participant) removePeerLocked(prefix GUIDPrefix) {
 	for guid := range p.endpointSN {
 		if guid.Prefix == prefix {
 			delete(p.endpointSN, guid)
+		}
+	}
+	for key := range p.acks {
+		if key.reader.Prefix == prefix {
+			delete(p.acks, key)
 		}
 	}
 	for guid := range p.endpoints {
@@ -664,7 +664,7 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 				copy(dst[:], s.Body)
 			}
 		case subACKNACK:
-			if (dst == GUIDPrefix{} || dst == p.prefix) {
+			if dst == (GUIDPrefix{}) || dst == p.prefix {
 				p.handleAcknack(msg.Prefix, s)
 			}
 		case subHEARTBEAT:
@@ -913,7 +913,7 @@ func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
 		// peer that has not finished taking in our announcement drops this
 		// (CycloneDDS does) and asks again with an ACKNACK, see handleAcknack.
 		p.mu.Lock()
-		sync := append(p.subscriptionSyncLocked(true), p.publicationSyncLocked(true)...)
+		sync := append(p.subscriptionSyncLocked(), p.publicationSyncLocked(true)...)
 		p.mu.Unlock()
 		for _, dgram := range sync {
 			for _, l := range metaUnicast {
@@ -1298,7 +1298,7 @@ func (p *Participant) announce() {
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, dgram := range p.subscriptionSyncLocked(false) {
+	for _, dgram := range p.subscriptionSyncLocked() {
 		p.sendDiscoveryLocked(dgram)
 	}
 	for _, dgram := range p.publicationSyncLocked(false) {

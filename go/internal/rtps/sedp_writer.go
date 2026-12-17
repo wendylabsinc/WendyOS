@@ -37,11 +37,10 @@ func (p *Participant) discoveryHeartbeatLocked(writer uint32, available []Sequen
 	return append(subs, buildHeartbeat(entityUnknown, writer, first, last, p.hbCount[writer], true))
 }
 
-// subscriptionSyncLocked replays active readers and offers retained history.
-// A new peer never saw retired readers, so it only needs current announcements;
-// existing peers can request recent withdrawals if they missed the disposal.
-func (p *Participant) subscriptionSyncLocked(newPeer bool) [][]byte {
-	if p.seqByWriter[entitySEDPSubWriter] == 0 {
+// Replay current announcements and offer all retained withdrawals. A peer
+// we just discovered may still remember a reader from before its lease expired.
+func (p *Participant) subscriptionSyncLocked() [][]byte {
+	if len(p.subHistory) == 0 {
 		return nil
 	}
 	current := make([]SequenceNumber, 0, len(p.subAnnounce))
@@ -53,9 +52,5 @@ func (p *Participant) subscriptionSyncLocked(newPeer bool) [][]byte {
 	for _, sn := range current {
 		out = append(out, p.subHistory[sn])
 	}
-	available := current
-	if !newPeer {
-		available = historySequenceNumbers(p.subHistory)
-	}
-	return append(out, buildMessage(p.prefix, p.discoveryHeartbeatLocked(entitySEDPSubWriter, available)...))
+	return append(out, buildMessage(p.prefix, p.discoveryHeartbeatLocked(entitySEDPSubWriter, historySequenceNumbers(p.subHistory))...))
 }
