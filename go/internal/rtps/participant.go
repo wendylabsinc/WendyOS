@@ -668,6 +668,7 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 			d, err := ParseData(s)
 			if err != nil {
 				p.statDataErr.Add(1)
+				p.noteRejectedPublication(msg.Prefix, s)
 				continue
 			}
 			p.seenMu.Lock()
@@ -698,16 +699,11 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 			}
 		case subDATAFRAG:
 			p.statData.Add(1)
+			// We only reassemble user data, not builtin discovery traffic.
 			f, err := ParseDataFrag(s)
-			if err != nil {
+			if err != nil || f.WriterID == entitySPDPWriter || f.WriterID == entitySEDPPubWriter || f.WriterID == entitySEDPSubWriter {
 				p.statDataErr.Add(1)
-				continue
-			}
-			// Builtin discovery traffic is small DATA, never DATA_FRAG. Treat a
-			// fragmented builtin writer as malformed instead of feeding it to the
-			// user-data reassembler.
-			if f.WriterID == entitySPDPWriter || f.WriterID == entitySEDPPubWriter || f.WriterID == entitySEDPSubWriter {
-				p.statDataErr.Add(1)
+				p.noteRejectedPublication(msg.Prefix, s)
 				continue
 			}
 			p.statUserData.Add(1)
@@ -784,6 +780,9 @@ func (p *Participant) handleHeartbeat(prefix GUIDPrefix, s Submessage, src *net.
 		p.mu.Unlock()
 		return
 	}
+	if received.lastBase != base {
+		received.rejectedAt = 0
+	}
 	received.lastBase, received.lastRequest = base, now
 	p.ackCount[key]++
 	count := p.ackCount[key]
@@ -835,6 +834,29 @@ func (p *Participant) noteSEDPReceived(prefix GUIDPrefix, entity uint32, sn Sequ
 	p.mu.Lock()
 	p.discoverySequencesLocked(writerKey{prefix: prefix, entity: entity}).add(sn, sn)
 	p.mu.Unlock()
+}
+
+// A publication we cannot decode can pin the entire ACKNACK window.
+// Retry the blocking sequence once before retiring it. Count at most
+// one rejection per request round, even for multiple fragments.
+// Packet loss alone never settles a sequence.
+func (p *Participant) noteRejectedPublication(prefix GUIDPrefix, s Submessage) {
+	d := dataHeader(s)
+	if d == nil || d.WriterID != entitySEDPPubWriter || (d.ReaderID != entityUnknown && d.ReaderID != entitySEDPPubReader) {
+		return
+	}
+	key := writerKey{prefix: prefix, entity: d.WriterID}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	state := p.sedpSeen[key]
+	if state == nil || state.lastBase != d.WriterSN {
+		return
+	}
+	if state.rejectedAt == 0 {
+		state.rejectedAt = p.ackCount[key]
+	} else if state.rejectedAt != p.ackCount[key] {
+		state.add(d.WriterSN, d.WriterSN)
+	}
 }
 
 // GAP marks history that the writer cannot replay. Without it a missing

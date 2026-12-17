@@ -13,7 +13,8 @@ type sequenceRange struct{ first, last SequenceNumber }
 type discoverySequences struct {
 	lastBase    SequenceNumber
 	lastRequest time.Time
-	ranges      []sequenceRange // sorted, disjoint, non-adjacent received/GAP ranges
+	rejectedAt  uint32          // first ACKNACK count that elicited an unusable reply for lastBase
+	ranges      []sequenceRange // sorted, disjoint, non-adjacent settled ranges
 }
 
 // Bound bookkeeping for a peer sending arbitrarily sparse sequence numbers.

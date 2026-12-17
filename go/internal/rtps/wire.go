@@ -228,19 +228,13 @@ type DataFragSubmessage struct {
 	Payload               []byte
 }
 
-// ParseData decodes a DATA submessage body.
-//
-// Layout: extraFlags(2) octetsToInlineQos(2) readerId(4) writerId(4)
-// writerSN(8), then optionally an inline QoS parameter list, then the
-// serialized payload. octetsToInlineQos is measured from just after that field
-// itself, which is what lets a reader skip vendor extensions it does not know.
-func ParseData(s Submessage) (*DataSubmessage, error) {
+// dataHeader reads the fixed fields shared by DATA and DATA_FRAG, even
+// when the rest of the submessage cannot be decoded.
+func dataHeader(s Submessage) *DataSubmessage {
 	b, order := s.Body, s.Endian
 	if len(b) < 20 {
-		return nil, ErrShort
+		return nil
 	}
-	octetsToInlineQos := int(order.Uint16(b[2:4]))
-
 	// EntityId_t is NOT byte-order swapped. It is four octets — a 3-byte entity
 	// key followed by a 1-byte entity kind — so it reads big-endian regardless
 	// of the submessage's endianness flag. Reading it with the submessage order
@@ -255,6 +249,22 @@ func ParseData(s Submessage) (*DataSubmessage, error) {
 	hi := int64(int32(order.Uint32(b[12:16])))
 	lo := int64(order.Uint32(b[16:20]))
 	d.WriterSN = SequenceNumber(hi<<32 | lo)
+	return d
+}
+
+// ParseData decodes a DATA submessage body.
+//
+// Layout: extraFlags(2) octetsToInlineQos(2) readerId(4) writerId(4)
+// writerSN(8), then optionally an inline QoS parameter list, then the
+// serialized payload. octetsToInlineQos is measured from just after that field
+// itself, which is what lets a reader skip vendor extensions it does not know.
+func ParseData(s Submessage) (*DataSubmessage, error) {
+	d := dataHeader(s)
+	if d == nil {
+		return nil, ErrShort
+	}
+	b, order := s.Body, s.Endian
+	octetsToInlineQos := int(order.Uint16(b[2:4]))
 
 	// Skip from the end of octetsToInlineQos (offset 4) by the advertised
 	// count. For a stock DATA that lands exactly at offset 24.

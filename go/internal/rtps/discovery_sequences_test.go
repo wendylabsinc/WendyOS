@@ -240,3 +240,86 @@ func TestDiscoveryPacesRetriesWithoutDelayingProgress(t *testing.T) {
 		t.Fatalf("initial, retry and progress requests: %+v", acks)
 	}
 }
+
+func TestDiscoveryReplaysPastRejectedAnnouncement(t *testing.T) {
+	malformed := buildData(entitySEDPPubReader, entitySEDPPubWriter, 1, nil)
+	binary.LittleEndian.PutUint16(malformed[6:8], 100) // octetsToInlineQos past end
+	for _, tc := range []struct {
+		name     string
+		rejected []byte
+		recover  bool
+	}{
+		{"fragmented", buildDataFrag(entitySEDPPubReader, entitySEDPPubWriter, 1, 1, 4, 8, make([]byte, 4)), false},
+		{"malformed", malformed, false},
+		{"corrected on retry", malformed, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := wireParticipant(t)
+			receiver, loc := listener(t)
+			peer := GUIDPrefix{1, 15, 67}
+			p.peers[peer] = []Locator{loc}
+			hb := discoveryHeartbeat(t, 1, 600)
+			announce := func(sn SequenceNumber) {
+				ep := Endpoint{GUID: GUID{Prefix: peer, EntityID: uint32(sn)<<8 | 0x02}, Topic: "rt/test", Type: "Image"}
+				d := publicationData(ep, sn)
+				p.handle(buildMessage(peer, buildData(entitySEDPPubReader, entitySEDPPubWriter, sn, d.Payload)), nil)
+			}
+			var requestedFirst int
+			// Three windows of history and one retry of the first sequence.
+			for range 4 {
+				p.handleHeartbeat(peer, hb, nil)
+				for _, sn := range requestedDiscovery(t, receiver) {
+					if sn == 1 {
+						requestedFirst++
+						if !tc.recover || requestedFirst == 1 {
+							// Duplicate packets in one round are not separate retries.
+							p.handle(buildMessage(peer, tc.rejected, tc.rejected), nil)
+							continue
+						}
+					}
+					announce(sn)
+				}
+				state := p.sedpSeen[writerKey{prefix: peer, entity: entitySEDPPubWriter}]
+				state.lastRequest = state.lastRequest.Add(-acknackInterval)
+			}
+			want := 599
+			if tc.recover {
+				want++
+			}
+			if got := len(p.Endpoints()); got != want {
+				t.Fatalf("discovered %d of %d endpoints, requested SN 1 %d times", got, want, requestedFirst)
+			}
+			if requestedFirst != 2 {
+				t.Fatalf("requested SN 1 %d times, want one retry", requestedFirst)
+			}
+			// Retiring a request must not suppress a late, valid announcement.
+			if !tc.recover {
+				announce(1)
+				if got := len(p.Endpoints()); got != 600 {
+					t.Fatalf("late correction left %d of 600 endpoints", got)
+				}
+			}
+			assertDiscoverySilent(t, p, peer, hb)
+		})
+	}
+}
+
+func TestDiscoveryDoesNotRetireUnansweredRequests(t *testing.T) {
+	p := wireParticipant(t)
+	receiver, loc := listener(t)
+	peer := GUIDPrefix{1, 15, 68}
+	p.peers[peer] = []Locator{loc}
+	hb := discoveryHeartbeat(t, 1, 1)
+	otherReader := buildDataFrag(entitySEDPSubReader, entitySEDPPubWriter, 1, 1, 4, 8, make([]byte, 4))
+	otherWriter := buildDataFrag(entitySEDPPubReader, entitySEDPSubWriter, 1, 1, 4, 8, make([]byte, 4))
+	short := buildSubmessage(subDATA, 0, make([]byte, 16))
+	for range 3 {
+		p.handleHeartbeat(peer, hb, nil)
+		if got := requestedDiscovery(t, receiver); !slices.Equal(got, []SequenceNumber{1}) {
+			t.Fatalf("missing announcement was retired: %v", got)
+		}
+		p.handle(buildMessage(peer, otherReader, otherWriter, short), nil)
+		state := p.sedpSeen[writerKey{prefix: peer, entity: entitySEDPPubWriter}]
+		state.lastRequest = state.lastRequest.Add(-acknackInterval)
+	}
+}
