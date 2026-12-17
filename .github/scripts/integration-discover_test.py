@@ -31,6 +31,10 @@ if args[0] == "discover":
     print(json.dumps({"lanDevices": [{"hostname": name, "isWendyDevice": True} for name in devices]}))
 elif args[:2] == ["device", "info"]:
     device = devices[args[args.index("--device") + 1]]
+    if "error" in device:
+        print("private diagnostic", file=sys.stderr)
+        print(json.dumps({"error": {"code": device["error"], "message": "private message"}}), file=sys.stderr)
+        sys.exit(10)
     print(json.dumps({"deviceType": device["type"]}))
 elif args[:3] == ["device", "apps", "list"]:
     device = devices[args[args.index("--device") + 1]]
@@ -74,6 +78,32 @@ else:
                 discovery_only = self.discover_process(incomplete, required=False)
                 self.assertEqual(discovery_only.returncode, 0, discovery_only.stderr)
                 self.assertEqual(json.loads(discovery_only.stdout), ["ci-renamed-pi.local", "ci-renamed-iq.local"])
+
+    def test_misnamed_pi_is_explained_but_never_probed(self):
+        result = self.discover_process({"wendyos-ci-pi4.local": {"type": "raspberry-pi-4"}})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("CI requires a hostname starting with ci-", result.stderr)
+        self.assertIn("raspberry-pi", result.stderr)
+        self.assertNotIn("wendyos-ci-pi4.local", result.stderr)
+
+    def test_probe_logs_only_known_error_codes_and_failed_step(self):
+        result = self.discover_process({
+            "ci-mesh.local": {"error": "device_identity_mismatch"},
+            "ci-other.local": {"error": "private code"},
+            "ci-pi.local": {"type": "raspberry-pi-4", "authorized": False},
+        }, required=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [])
+        self.assertIn("ci-mesh.local (device info: device_identity_mismatch)", result.stderr)
+        self.assertIn("ci-other.local (device info: exit 10)", result.stderr)
+        self.assertIn("ci-pi.local (device apps list: exit 1)", result.stderr)
+        self.assertNotIn("private", result.stderr)
+
+    def test_unrecognized_diagnostics_fall_back_to_the_exit_status(self):
+        for stderr in (None, "private text", "{}", '{"error":{"code":["private"]}}'):
+            with self.subTest(stderr=stderr):
+                error = subprocess.CalledProcessError(10, "wendy", stderr=stderr)
+                self.assertEqual(discovery.probe_failure(error), "exit 10")
 
     def test_selects_renamed_devices_and_all_required_families(self):
         devices = [("ci-new-pi.local", "raspberry-pi"),
