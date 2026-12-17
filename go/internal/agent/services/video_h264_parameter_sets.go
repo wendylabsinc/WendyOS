@@ -68,6 +68,16 @@ const (
 // the consumers' own test, h264RandomAccessOffset: no SPS followed by a PPS
 // ahead of the IDR.
 func (p *h264ParameterSets) inline(au []byte, whole bool) ([]byte, h264Inlining) {
+	if at := p.insertionPoint(au, whole); at >= 0 {
+		return p.insert(au, at)
+	}
+	return au, h264Unchanged
+}
+
+// insertionPoint remembers complete parameter sets and returns the offset at
+// which an IDR needs them, or -1. A recovering viewer can send them separately
+// without copying a large picture or changing the native capture's size limit.
+func (p *h264ParameterSets) insertionPoint(au []byte, whole bool) int {
 	// insertAt is where the sets would go: behind the last access unit
 	// delimiter, SPS or PPS, else ahead of the first NAL unit. A delimiter has
 	// to stay first and SEI can depend on the SPS, so the sets go between them.
@@ -85,11 +95,11 @@ func (p *h264ParameterSets) inline(au []byte, whole bool) ([]byte, h264Inlining)
 		switch nalType {
 		case h264NALIDR:
 			if (haveSPS && havePPS) || !whole {
-				return au, h264Unchanged
+				return -1
 			}
-			return p.insert(au, insertAt)
+			return insertAt
 		case 1, 2, 3, 4: // a slice of a picture that is not an IDR
-			return au, h264Unchanged
+			return -1
 		}
 		next, nextHeader, more := h264NextNAL(au, header+1)
 		end := len(au)
@@ -123,7 +133,7 @@ func (p *h264ParameterSets) inline(au []byte, whole bool) ([]byte, h264Inlining)
 		}
 		start, header, ok = next, nextHeader, more
 	}
-	return au, h264Unchanged
+	return -1
 }
 
 // insert returns a copy of au with the remembered sets at offset at. au itself

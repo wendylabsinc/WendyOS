@@ -3294,11 +3294,33 @@ func (s *VideoService) pumpFrames(stream grpc.ServerStreamingServer[agentpb.Vide
 			if !codecIsOnTheWire(frame.codec) {
 				continue
 			}
+			send := func(data []byte) error {
+				return stream.Send(&agentpb.VideoFrame{
+					Data:        data,
+					TimestampNs: frame.tsNs,
+					Codec:       frame.codec,
+					RawFormat:   frame.rawFmt,
+					RawExtrema:  rawFrameExtrema(frame),
+				})
+			}
 			data := frame.data
 			if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 {
-				if data = h264.next(frame); len(data) == 0 {
-					continue
+				// Slice a complete recovery picture into wire messages without
+				// making another full-size copy.
+				err := h264.forward(frame, func(data []byte) error {
+					for len(data) > 0 {
+						n := min(len(data), maxFrameBytes)
+						if err := send(data[:n]); err != nil {
+							return err
+						}
+						data = data[n:]
+					}
+					return nil
+				})
+				if err != nil {
+					return err
 				}
+				continue
 			}
 			if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_VP8 {
 				if data = vp8.next(frame); len(data) == 0 {
@@ -3311,26 +3333,8 @@ func (s *VideoService) pumpFrames(stream grpc.ServerStreamingServer[agentpb.Vide
 			// serialises the proto synchronously (marshal → TLS write) before
 			// returning, so passing the shared slice directly is safe and avoids
 			// an O(N × frameSize) heap allocation per broadcast.
-			// Recovery may prepend a held IDR to this read's suffix. Keep
-			// each wire message within the existing encoded payload bound.
-			for {
-				n := len(data)
-				if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 {
-					n = min(n, maxFrameBytes)
-				}
-				if err := stream.Send(&agentpb.VideoFrame{
-					Data:        data[:n],
-					TimestampNs: frame.tsNs,
-					Codec:       frame.codec,
-					RawFormat:   frame.rawFmt,
-					RawExtrema:  rawFrameExtrema(frame),
-				}); err != nil {
-					return err
-				}
-				data = data[n:]
-				if len(data) == 0 {
-					break
-				}
+			if err := send(data); err != nil {
+				return err
 			}
 			if adapt && frame.codec == agentpb.VideoCodec_VIDEO_CODEC_RAW {
 				pacer.sent(started, time.Now())

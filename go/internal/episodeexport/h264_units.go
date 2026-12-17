@@ -1,5 +1,7 @@
 package episodeexport
 
+import "bytes"
+
 // H264Units reuses the episode assembler for a live Annex-B stream. It keeps
 // at most limit bytes of one unfinished access unit plus boundary lookahead.
 // The owner must serialize calls. Emitted byte slices are valid only during
@@ -17,6 +19,10 @@ func (u *H264Units) Reset() { u.assembler = h264Assembler{} }
 // forward this suffix and return to normal byte streaming without duplicating
 // the completed units emitted by Push.
 func (u *H264Units) Pending() []byte { return u.assembler.data }
+
+// Compact releases a large recovery buffer while preserving the start of the
+// next picture and its scan state.
+func (u *H264Units) Compact() { u.assembler.data = bytes.Clone(u.assembler.data) }
 
 // Push emits only complete access units. For an over-limit picture, oversized
 // receives a bounded prefix instead so the caller can inspect its headers.
@@ -46,6 +52,17 @@ func (u *H264Units) Push(payload []byte, limit int, emit, oversized func([]byte)
 		}
 		a.skip = func(cameraIndexLine) {}
 		n := min(len(payload), limit+lookahead-len(a.data))
+		// Grow on demand, bounding the backing allocation as well as length.
+		if size := len(a.data) + n; size > cap(a.data) {
+			capacity := max(size, 2*cap(a.data))
+			if capacity >= limit {
+				// Leave room for the delimiter without copying a full picture.
+				capacity = limit + lookahead
+			}
+			grown := make([]byte, len(a.data), capacity)
+			copy(grown, a.data)
+			a.data = grown
+		}
 		a.data = append(a.data, payload[:n]...)
 		payload = payload[n:]
 		// Live framing needs no per-read episode ledger. One placeholder avoids
