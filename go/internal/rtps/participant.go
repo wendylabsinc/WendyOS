@@ -172,11 +172,14 @@ type Participant struct {
 	seenHB    map[uint32]int
 	unmatched map[GUID]int
 
-	// subAnnounce holds the SEDP subscription datagrams to re-send on the
-	// announce tick. A single announcement is one UDP datagram: if it is lost,
-	// or arrives before the peer has finished discovering us, the subscription
-	// never matches and no data ever flows.
-	subAnnounce map[GUID][]byte
+	// subAnnounce maps current subscriptions to their SEDP sequence numbers.
+	subAnnounce map[GUID]SequenceNumber
+	// subHistory retains current announcements and bounded recent withdrawals.
+	subHistory     map[SequenceNumber][]byte
+	subWithdrawals []SequenceNumber
+	// Both reading and publishing participants announce reliable SEDP writers.
+	hbCount map[uint32]uint32
+	acks    map[ackKey]*ackState
 
 	// fragmentsMu isolates potentially large fragment copies from participant
 	// bookkeeping such as subscription changes and discovery updates.
@@ -263,7 +266,10 @@ func newParticipant(cfg Config) *Participant {
 		endpointSN:  map[GUID]SequenceNumber{},
 		leases:      map[*Lease]struct{}{},
 		closed:      make(chan struct{}),
-		subAnnounce: map[GUID][]byte{},
+		subAnnounce: map[GUID]SequenceNumber{},
+		subHistory:  map[SequenceNumber][]byte{},
+		hbCount:     map[uint32]uint32{},
+		acks:        map[ackKey]*ackState{},
 		ackCount:    map[writerKey]uint32{},
 		sedpHighest: map[writerKey]SequenceNumber{},
 		subWriters:  map[GUID]struct{}{},
@@ -281,10 +287,8 @@ func newParticipant(cfg Config) *Participant {
 			writers:    map[uint32]*Writer{},
 			readers:    map[GUID]*remoteReader{},
 			peerUser:   map[GUIDPrefix][]Locator{},
-			hbCount:    map[uint32]uint32{},
 			subReaders: map[GUIDPrefix]*sedpSubReader{},
 			pubHistory: map[SequenceNumber][]byte{},
-			acks:       map[ackKey]*ackState{},
 		},
 	}
 }
@@ -513,6 +517,11 @@ func (p *Participant) removePeerLocked(prefix GUIDPrefix) {
 	delete(p.peers, prefix)
 	delete(p.peerExpiry, prefix)
 	delete(p.peerLease, prefix)
+	for key := range p.acks {
+		if key.reader.Prefix == prefix {
+			delete(p.acks, key)
+		}
+	}
 	for key := range p.sedpHighest {
 		if key.prefix == prefix {
 			delete(p.sedpHighest, key)
@@ -655,7 +664,7 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 				copy(dst[:], s.Body)
 			}
 		case subACKNACK:
-			if p.cfg.Publish && (dst == GUIDPrefix{} || dst == p.prefix) {
+			if (dst == GUIDPrefix{} || dst == p.prefix) {
 				p.handleAcknack(msg.Prefix, s)
 			}
 		case subHEARTBEAT:
@@ -898,13 +907,13 @@ func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
 			p.statRepliesSent.Add(1)
 		}
 	}
-	if !seen && p.cfg.Publish {
-		// The peer is about to learn who we are; tell it what we write rather
+	if !seen {
+		// The peer is about to learn who we are; synchronize discovery rather
 		// than leave its readers unmatched until the next announce tick. A
 		// peer that has not finished taking in our announcement drops this
 		// (CycloneDDS does) and asks again with an ACKNACK, see handleAcknack.
 		p.mu.Lock()
-		sync := p.publicationSyncLocked(true)
+		sync := append(p.subscriptionSyncLocked(true), p.publicationSyncLocked(true)...)
 		p.mu.Unlock()
 		for _, dgram := range sync {
 			for _, l := range metaUnicast {
@@ -1156,8 +1165,10 @@ func (p *Participant) Subscribe(ep Endpoint) error {
 	payload := p.subscriptionPayload(reader, ep)
 	p.seqByWriter[entitySEDPSubWriter]++
 	dgram := buildMessage(p.prefix, buildData(entityUnknown, entitySEDPSubWriter, p.seqByWriter[entitySEDPSubWriter], payload))
-	p.subAnnounce[ep.GUID] = dgram
+	p.subAnnounce[ep.GUID] = p.seqByWriter[entitySEDPSubWriter]
+	p.subHistory[p.seqByWriter[entitySEDPSubWriter]] = dgram
 	p.sendDiscoveryLocked(dgram)
+	p.sendDiscoveryLocked(buildMessage(p.prefix, p.discoveryHeartbeatLocked(entitySEDPSubWriter, historySequenceNumbers(p.subHistory))...))
 	return nil
 }
 
@@ -1169,6 +1180,7 @@ func (p *Participant) Unsubscribe(writer GUID) {
 		return
 	}
 	delete(p.subWriters, writer)
+	delete(p.subHistory, p.subAnnounce[writer])
 	delete(p.subAnnounce, writer)
 	for entity, guid := range p.subs {
 		if guid != writer {
@@ -1176,8 +1188,16 @@ func (p *Participant) Unsubscribe(writer GUID) {
 		}
 		delete(p.subs, entity)
 		p.seqByWriter[entitySEDPSubWriter]++
-		dgram := buildMessage(p.prefix, buildDispose(entitySEDPSubWriter, p.seqByWriter[entitySEDPSubWriter], GUID{Prefix: p.prefix, EntityID: entity}))
+		sn := p.seqByWriter[entitySEDPSubWriter]
+		dgram := buildMessage(p.prefix, buildDispose(entitySEDPSubWriter, sn, GUID{Prefix: p.prefix, EntityID: entity}))
+		p.subHistory[sn] = dgram
+		p.subWithdrawals = append(p.subWithdrawals, sn)
+		if len(p.subWithdrawals) > maxWithdrawals {
+			delete(p.subHistory, p.subWithdrawals[0])
+			p.subWithdrawals = p.subWithdrawals[1:]
+		}
 		p.sendDiscoveryLocked(dgram)
+		p.sendDiscoveryLocked(buildMessage(p.prefix, p.discoveryHeartbeatLocked(entitySEDPSubWriter, historySequenceNumbers(p.subHistory))...))
 	}
 }
 
@@ -1278,7 +1298,7 @@ func (p *Participant) announce() {
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, dgram := range p.subAnnounce {
+	for _, dgram := range p.subscriptionSyncLocked(false) {
 		p.sendDiscoveryLocked(dgram)
 	}
 	for _, dgram := range p.publicationSyncLocked(false) {

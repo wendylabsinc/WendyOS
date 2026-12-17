@@ -276,7 +276,7 @@ func TestWriterTellsAReaderWhatItCannotResend(t *testing.T) {
 	}
 }
 
-func TestReadOnlyParticipantIgnoresAcknacks(t *testing.T) {
+func TestReadOnlyParticipantIgnoresPublicationAcknacks(t *testing.T) {
 	p := wireParticipant(t)
 	meta, metaLoc := listener(t)
 	peer := GUIDPrefix{1, 16, 99}

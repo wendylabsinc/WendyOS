@@ -114,7 +114,7 @@ if [[ $# -gt 0 ]]; then
   exit 0
 fi
 
-shared='TestROS2NodesReceiveTemperatureSamples TestROS2NodesReceiveRawByteSamples TestROS2NodePublishersAreDiscoveredByALateParticipant TestROS2NodeReceivesAPairedTemperatureSensor'
+shared='TestROS2NodesReceiveTemperatureSamples TestROS2NodesReceiveRawByteSamples TestROS2NodePublishersAreDiscoveredByALateParticipant TestROS2NodeImagesResumeAfterPublisherRestart TestROS2NodeReceivesAPairedTemperatureSensor'
 loopback_only '^TestROS2Node' "$shared"
 wider_discovery '^TestROS2Node' "$shared"
 isolated_app '^TestIsolatedROS2App' 'TestIsolatedROS2AppReceivesAPairedTemperatureSensor'
