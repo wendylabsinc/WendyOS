@@ -1,0 +1,242 @@
+package rtps
+
+import (
+	"encoding/binary"
+	"net"
+	"slices"
+	"testing"
+	"time"
+)
+
+func discoveryHeartbeat(t *testing.T, first, last SequenceNumber) Submessage {
+	t.Helper()
+	return onlySubmessage(t, buildHeartbeat(entitySEDPPubReader, entitySEDPPubWriter, first, last, 1, false))
+}
+func requestedDiscovery(t *testing.T, receiver *net.UDPConn) []SequenceNumber {
+	t.Helper()
+	acks := publicationRequests(t, receiver)
+	if len(acks) != 1 {
+		t.Fatalf("got %d requests, want one", len(acks))
+	}
+	return acks[0].Missing
+}
+
+func assertDiscoverySilent(t *testing.T, p *Participant, peer GUIDPrefix, hb Submessage) {
+	t.Helper()
+	before := p.Stats().AcksSent
+	for range 20 {
+		p.handleHeartbeat(peer, hb, nil)
+	}
+	if p.Stats().AcksSent != before {
+		t.Fatal("complete discovery re-requested known history")
+	}
+}
+
+func TestDiscoveryRecoversEarlierAnnouncements(t *testing.T) {
+	p := wireParticipant(t)
+	receiver, loc := listener(t)
+	peer := GUIDPrefix{1, 15, 99}
+	p.peers[peer] = []Locator{loc}
+	receive := func(sn SequenceNumber) {
+		ep := Endpoint{GUID: GUID{Prefix: peer, EntityID: uint32(sn)<<8 | 0x02}, Topic: "rt/camera", Type: "sensor_msgs::msg::dds_::Image_"}
+		d := publicationData(ep, sn)
+		p.handle(buildMessage(peer, buildData(entitySEDPPubReader, entitySEDPPubWriter, sn, d.Payload)), nil)
+	}
+	receive(10)
+	hb := discoveryHeartbeat(t, 1, 10)
+	p.handleHeartbeat(peer, hb, nil)
+	if got := requestedDiscovery(t, receiver); !slices.Equal(got, []SequenceNumber{1, 2, 3, 4, 5, 6, 7, 8, 9}) {
+		t.Fatalf("missing history not requested: %v", got)
+	}
+	for _, sn := range []SequenceNumber{8, 3, 1, 9, 2, 7, 4, 6, 5} {
+		receive(sn)
+	}
+	if len(p.Endpoints()) != 10 {
+		t.Fatalf("only %d endpoints recovered", len(p.Endpoints()))
+	}
+	assertDiscoverySilent(t, p, peer, hb)
+	p.mu.Lock()
+	p.removePeerLocked(peer)
+	p.mu.Unlock()
+	p.handleHeartbeat(peer, hb, receiver.LocalAddr().(*net.UDPAddr))
+	if len(requestedDiscovery(t, receiver)) != 10 {
+		t.Fatal("expired peer retained acknowledgement history")
+	}
+}
+
+func discoveryGap(order binary.ByteOrder, start, base SequenceNumber, bits uint32, bitmap ...uint32) Submessage {
+	b := make([]byte, 28+4*len(bitmap))
+	binary.BigEndian.PutUint32(b[:4], entitySEDPPubReader)
+	binary.BigEndian.PutUint32(b[4:8], entitySEDPPubWriter)
+	put := func(off int, sn SequenceNumber) {
+		order.PutUint32(b[off:off+4], uint32(sn>>32))
+		order.PutUint32(b[off+4:off+8], uint32(sn))
+	}
+	put(8, start)
+	put(16, base)
+	order.PutUint32(b[24:28], bits)
+	for i, v := range bitmap {
+		order.PutUint32(b[28+4*i:32+4*i], v)
+	}
+	return Submessage{Kind: subGAP, Endian: order, Body: b}
+}
+
+func TestDiscoveryGapAndSparseReplay(t *testing.T) {
+	for _, order := range []binary.ByteOrder{binary.LittleEndian, binary.BigEndian} {
+		p := wireParticipant(t)
+		receiver, loc := listener(t)
+		peer := GUIDPrefix{1, 15, 98}
+		p.peers[peer] = []Locator{loc}
+		p.noteSEDPReceived(peer, entitySEDPPubWriter, 10)
+		// Missing/disposed history 1,2,3,7,9 cannot be retransmitted.
+		gap, err := ParseGap(discoveryGap(order, 1, 3, 7, 0x8a000000))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.handleDiscoveryGap(peer, gap)
+		hb := discoveryHeartbeat(t, 1, 10)
+		p.handleHeartbeat(peer, hb, nil)
+		if got := requestedDiscovery(t, receiver); !slices.Equal(got, []SequenceNumber{4, 5, 6, 8}) {
+			t.Fatalf("requested received/gapped history: %v", got)
+		}
+		for _, sn := range []SequenceNumber{8, 6, 5, 4} {
+			p.noteSEDPReceived(peer, entitySEDPPubWriter, sn)
+		}
+		assertDiscoverySilent(t, p, peer, hb)
+	}
+}
+
+func TestDiscoveryReplayWindowAndHistoryTrimming(t *testing.T) {
+	p := wireParticipant(t)
+	receiver, loc := listener(t)
+	peer := GUIDPrefix{1, 15, 97}
+	p.peers[peer] = []Locator{loc}
+	hb := discoveryHeartbeat(t, 300, 600)
+	p.noteSEDPReceived(peer, entitySEDPPubWriter, 600)
+	p.handleHeartbeat(peer, hb, nil)
+	got := requestedDiscovery(t, receiver)
+	if len(got) != 256 || got[0] != 300 || got[255] != 555 {
+		t.Fatalf("bad bounded replay: %v", got)
+	}
+	for sn := SequenceNumber(555); sn >= 300; sn-- {
+		p.noteSEDPReceived(peer, entitySEDPPubWriter, sn)
+	}
+	p.handleHeartbeat(peer, hb, nil)
+	got = requestedDiscovery(t, receiver)
+	if len(got) != 44 || got[0] != 556 || got[43] != 599 {
+		t.Fatalf("bad remaining replay: %v", got)
+	}
+	// The publisher retires the remaining history.
+	assertDiscoverySilent(t, p, peer, discoveryHeartbeat(t, 600, 600))
+}
+
+func TestDiscoveryRejectsInvalidGap(t *testing.T) {
+	for _, s := range []Submessage{
+		discoveryGap(binary.LittleEndian, 0, 2, 0),
+		discoveryGap(binary.LittleEndian, 3, 2, 0),
+		discoveryGap(binary.LittleEndian, 1, 2, 257),
+		discoveryGap(binary.LittleEndian, 1, 2, 32),
+		discoveryGap(binary.LittleEndian, 1, 1<<63-1, 2, 0xc0000000),
+	} {
+		if _, err := ParseGap(s); err == nil {
+			t.Fatal("accepted malformed GAP")
+		}
+	}
+}
+
+func TestDiscoveryGapDestination(t *testing.T) {
+	p := wireParticipant(t)
+	peer := GUIDPrefix{1, 15, 96}
+	gap := discoveryGap(binary.LittleEndian, 1, 11, 0)
+	data := buildSubmessage(subGAP, 0, gap.Body)
+	p.handle(buildMessage(peer, buildInfoDst(GUIDPrefix{9}), data), nil)
+	key := writerKey{prefix: peer, entity: entitySEDPPubWriter}
+	if p.sedpSeen[key] != nil {
+		t.Fatal("accepted GAP directed at another participant")
+	}
+	p.handle(buildMessage(peer, buildInfoDst(p.prefix), data), nil)
+	if _, missing := p.sedpSeen[key].firstMissing(1, 10); missing {
+		t.Fatal("ignored our GAP")
+	}
+}
+
+func TestDiscoverySequenceBookkeepingBounded(t *testing.T) {
+	var s discoverySequences
+	for sn := SequenceNumber(2); sn < 2000; sn += 2 {
+		s.add(sn, sn)
+	}
+	if len(s.ranges) > maxDiscoveryRanges {
+		t.Fatal("unbounded sparse sequence tracking")
+	}
+	if sn, missing := s.firstMissing(1, 2000); !missing || sn != 1 {
+		t.Fatal("forgot earliest hole")
+	}
+	s.add(1, 2000)
+	if len(s.ranges) != 1 {
+		t.Fatal("contiguous recovery did not compact")
+	}
+	if _, missing := s.firstMissing(1, 2000); missing {
+		t.Fatal("complete interval still missing")
+	}
+	s.add(1<<63-1, 1<<63-1)
+	if _, missing := s.firstMissing(1<<63-1, 1<<63-1); missing {
+		t.Fatal("maximum sequence overflow")
+	}
+}
+
+func TestDiscoveryBeforeSPDPExpires(t *testing.T) {
+	p := wireParticipant(t)
+	peer := GUIDPrefix{1, 15, 96}
+	gap := discoveryGap(binary.LittleEndian, 1, 11, 0)
+	p.handle(buildMessage(peer, buildSubmessage(subGAP, 0, gap.Body)), nil)
+	key := writerKey{prefix: peer, entity: entitySEDPPubWriter}
+	if p.sedpSeen[key] == nil || p.peerExpiry[peer].IsZero() {
+		t.Fatal("discovery history without SPDP needs a lease")
+	}
+	p.expirePeersLocked(p.peerExpiry[peer].Add(time.Second))
+	if p.sedpSeen[key] != nil {
+		t.Fatal("expired discovery history retained")
+	}
+}
+
+func TestDiscoveryUsesDestinationForDataAndHeartbeat(t *testing.T) {
+	p := wireParticipant(t)
+	peer := GUIDPrefix{1, 15, 97}
+	ep := Endpoint{GUID: GUID{Prefix: peer, EntityID: 0x102}, Topic: "rt/test", Type: "Image"}
+	d := publicationData(ep, 1)
+	data := buildData(entitySEDPPubReader, entitySEDPPubWriter, 1, d.Payload)
+	heartbeat := buildHeartbeat(entitySEDPPubReader, entitySEDPPubWriter, 1, 2, 1, false)
+	key := writerKey{prefix: peer, entity: entitySEDPPubWriter}
+	p.handle(buildMessage(peer, buildInfoDst(GUIDPrefix{99}), data, heartbeat), nil)
+	if p.sedpSeen[key] != nil || len(p.Endpoints()) != 0 {
+		t.Fatal("processed discovery directed to another participant")
+	}
+	p.handle(buildMessage(peer, buildInfoDst(GUIDPrefix{99}), data, buildInfoDst(p.prefix), data), nil)
+	if len(p.Endpoints()) != 1 || p.sedpSeen[key] == nil {
+		t.Fatal("did not resume discovery after our INFO_DST")
+	}
+}
+
+func TestDiscoveryPacesRetriesWithoutDelayingProgress(t *testing.T) {
+	p := wireParticipant(t)
+	receiver, loc := listener(t)
+	peer := GUIDPrefix{1, 15, 37}
+	p.peers[peer] = []Locator{loc}
+	p.noteSEDPReceived(peer, entitySEDPPubWriter, 3)
+	hb := discoveryHeartbeat(t, 1, 3)
+	for range 20 {
+		p.handleHeartbeat(peer, hb, nil)
+	}
+	if got := p.Stats().AcksSent; got != 1 {
+		t.Fatalf("repeated heartbeat sent %d requests", got)
+	}
+	state := p.sedpSeen[writerKey{prefix: peer, entity: entitySEDPPubWriter}]
+	state.lastRequest = state.lastRequest.Add(-acknackInterval)
+	p.handleHeartbeat(peer, hb, nil)
+	p.noteSEDPReceived(peer, entitySEDPPubWriter, 1)
+	p.handleHeartbeat(peer, hb, nil)
+	acks := publicationRequests(t, receiver)
+	if len(acks) != 3 || !slices.Equal(acks[0].Missing, []SequenceNumber{1, 2}) || !slices.Equal(acks[1].Missing, acks[0].Missing) || !slices.Equal(acks[2].Missing, []SequenceNumber{2}) {
+		t.Fatalf("initial, retry and progress requests: %+v", acks)
+	}
+}

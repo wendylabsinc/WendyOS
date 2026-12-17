@@ -378,62 +378,6 @@ func ParseHeartbeat(s Submessage) (*HeartbeatSubmessage, error) {
 // RTPS SequenceNumberSet is limited to 256 bits.
 const acknackMaxBits = 256
 
-// buildAcknack frames an ACKNACK requesting everything from base through last.
-//
-// SEDP builtin endpoints are RELIABLE and TRANSIENT_LOCAL, so a writer
-// announces its history to a late-joining reader with a HEARTBEAT and only
-// replays the DATA once the reader asks. Without this, discovery receives
-// heartbeats indefinitely and never a single publication.
-func buildAcknack(readerID, writerID uint32, base, last SequenceNumber, count uint32) []byte {
-	if base < 1 {
-		base = 1
-	}
-	n := int(last - base + 1)
-	if n < 0 {
-		n = 0
-	}
-	if n > acknackMaxBits {
-		n = acknackMaxBits
-	}
-
-	words := (n + 31) / 32
-	body := make([]byte, 0, 8+8+4+words*4+4)
-
-	idb := make([]byte, 8)
-	binary.BigEndian.PutUint32(idb[0:4], readerID)
-	binary.BigEndian.PutUint32(idb[4:8], writerID)
-	body = append(body, idb...)
-
-	// readerSNState: bitmapBase, numBits, bitmap. Every bit set means "I have
-	// none of these, send them all".
-	snb := make([]byte, 12)
-	binary.LittleEndian.PutUint32(snb[0:4], uint32(int32(base>>32)))
-	binary.LittleEndian.PutUint32(snb[4:8], uint32(base))
-	binary.LittleEndian.PutUint32(snb[8:12], uint32(n))
-	body = append(body, snb...)
-
-	for w := 0; w < words; w++ {
-		var bits uint32
-		for bit := 0; bit < 32; bit++ {
-			if w*32+bit < n {
-				// Bit 0 is the most significant bit of the word.
-				bits |= 1 << (31 - bit)
-			}
-		}
-		tmp := make([]byte, 4)
-		binary.LittleEndian.PutUint32(tmp, bits)
-		body = append(body, tmp...)
-	}
-
-	cnt := make([]byte, 4)
-	binary.LittleEndian.PutUint32(cnt, count)
-	body = append(body, cnt...)
-
-	// Flags: endianness only. Leaving the Final bit clear asks the writer to
-	// respond rather than stay silent.
-	return buildSubmessage(subACKNACK, 0x00, body)
-}
-
 // buildInfoDst frames an INFO_DST naming the participant a following
 // submessage is addressed to. A receiver otherwise has to assume the
 // destination is itself; several implementations decline to assume and drop
