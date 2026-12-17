@@ -32,17 +32,14 @@ const h264MaxPPSID = 255
 // producer restart or another camera starts with nothing remembered, and only
 // that capture's goroutine touches it: it is not hub state and needs no lock.
 type h264ParameterSets struct {
-	// sps is the most recent SPS, and pps the most recent PPS for each
-	// pic_parameter_set_id, as NAL units without start codes. Only one SPS is
-	// kept: consumers start a unit at the last SPS ahead of the IDR (see
-	// h264RandomAccessOffset), so a second one in front would be cut off.
-	sps []byte
-	pps map[int][]byte
+	// Keep the newest definition of each ID. A later keyframe can switch
+	// between previously advertised settings without repeating them.
+	sps, pps map[int][]byte
 	// size is the bytes held in sps and pps, within h264ParameterSetCacheBytes.
 	size int
-	// annexB is what gets inserted: sps, then each pps. Built on first use and
-	// discarded whenever a set changes.
-	annexB []byte
+	// Cache only one serialized group, keyed by its SPS.
+	annexB   []byte
+	annexSPS int
 }
 
 // h264Inlining says what inline did with a buffer.
@@ -69,7 +66,7 @@ const (
 // ahead of the IDR.
 func (p *h264ParameterSets) inline(au []byte, whole bool) ([]byte, h264Inlining) {
 	if at := p.insertionPoint(au, whole); at >= 0 {
-		return p.insert(au, at)
+		return h264Insert(au, at, p.asAnnexB(h264IDRPPSID(au)))
 	}
 	return au, h264Unchanged
 }
@@ -88,7 +85,7 @@ func (p *h264ParameterSets) scan(au []byte, whole bool, requiredPPS int) int {
 	// delimiter, SPS or PPS, else ahead of the first NAL unit. A delimiter has
 	// to stay first and SEI can depend on the SPS, so the sets go between them.
 	insertAt := -1
-	haveSPS, havePPS := false, false // an SPS, and a PPS since the last SPS
+	lastSPS, havePPS := -1, false
 	start, header, ok := h264NextNAL(au, 0)
 	for ok {
 		if insertAt < 0 {
@@ -100,8 +97,16 @@ func (p *h264ParameterSets) scan(au []byte, whole bool, requiredPPS int) int {
 		nalType := au[header] & 0x1f
 		switch nalType {
 		case h264NALIDR:
-			if (haveSPS && havePPS) || !whole {
+			if !whole {
 				return -1
+			}
+			// Random-access readers start at the last SPS. On recovery
+			// make sure the required pair is available from there.
+			if lastSPS >= 0 && havePPS {
+				ref, valid := h264ReferencedSPS(p.pps[requiredPPS])
+				if requiredPPS < 0 || valid && ref == lastSPS {
+					return -1
+				}
 			}
 			return insertAt
 		case 1, 2, 3, 4: // a slice of a picture that is not an IDR
@@ -114,25 +119,16 @@ func (p *h264ParameterSets) scan(au []byte, whole bool, requiredPPS int) int {
 		}
 		switch nalType {
 		case h264NALSPS, h264NALPPS:
-			switch {
-			case more:
-				// Kept exactly as the camera delimited it, any padding ahead of
-				// the next start code included, so that the copy inserted later
-				// is byte for byte the unit a reader split out the first time.
-				// The episode export refuses a clip whose SPS or PPS changes.
-				p.remember(nalType, au[header:end])
-			case whole:
-				// Nothing delimits the buffer's last unit. Zero bytes at its
-				// end are padding: a NAL unit never ends in one.
-				p.remember(nalType, bytes.TrimRight(au[header:end], "\x00"))
+			nal := au[header:end]
+			if !more && whole {
+				// Only the last NAL lacks a delimiter. Preserve the exact
+				// bytes of delimited sets for episode export comparisons.
+				nal = bytes.TrimRight(nal, "\x00")
 			}
-			// Otherwise it is the last unit of a truncated buffer and may
-			// itself be cut short, so it is not remembered.
+			id := p.observe(nalType, nal, more || whole)
 			if nalType == h264NALSPS {
-				haveSPS, havePPS = true, false
-			} else if requiredPPS < 0 {
-				havePPS = true
-			} else if id, valid := h264PPSID(au[header:end]); valid && id == requiredPPS {
+				lastSPS, havePPS = id, false
+			} else if requiredPPS < 0 || id == requiredPPS {
 				havePPS = true
 			}
 			insertAt = end
@@ -144,10 +140,9 @@ func (p *h264ParameterSets) scan(au []byte, whole bool, requiredPPS int) int {
 	return -1
 }
 
-// insert returns a copy of au with the remembered sets at offset at. au itself
+// h264Insert returns a copy of au with the remembered sets at offset at. au itself
 // is left alone: the capture loop owns it.
-func (p *h264ParameterSets) insert(au []byte, at int) ([]byte, h264Inlining) {
-	sets := p.asAnnexB()
+func h264Insert(au []byte, at int, sets []byte) ([]byte, h264Inlining) {
 	// The hub drops a frame over maxFrameBytes. Growing an IDR past that would
 	// take a keyframe away from the viewers who can already decode it.
 	if sets == nil || len(au)+len(sets) > maxFrameBytes {
@@ -159,31 +154,39 @@ func (p *h264ParameterSets) insert(au []byte, at int) ([]byte, h264Inlining) {
 	return append(out, au[at:]...), h264Inlined
 }
 
-// remember records an SPS or PPS the camera sent, in place of the one it
-// supersedes.
-func (p *h264ParameterSets) remember(nalType byte, nal []byte) {
-	if nalType == h264NALSPS {
-		if !bytes.Equal(p.sps, nal) {
-			p.sps = p.replace(p.sps, nal)
-		}
-		return
+// observe records a complete set or invalidates a superseded definition.
+// An interrupted update can prove an old value wrong, never supply a new one.
+func (p *h264ParameterSets) observe(kind byte, nal []byte, complete bool) int {
+	sets, parseID := &p.pps, h264PPSID
+	if kind == h264NALSPS {
+		sets, parseID = &p.sps, h264SPSID
 	}
-	id, ok := h264PPSID(nal)
+	id, ok := parseID(nal)
 	if !ok {
-		return
+		return -1
 	}
-	old := p.pps[id]
+	old := (*sets)[id]
+	if !complete {
+		// Zeros after the entire old set can be padding or a split
+		// separator. A changed zero within the set is evidence too.
+		if old == nil || bytes.HasPrefix(old, nal) ||
+			bytes.Equal(bytes.TrimRight(old, "\x00"), bytes.TrimRight(nal, "\x00")) {
+			return id
+		}
+		nal = nil
+	}
 	if bytes.Equal(old, nal) {
-		return
+		return id
 	}
 	if kept := p.replace(old, nal); kept != nil {
-		if p.pps == nil {
-			p.pps = make(map[int][]byte)
+		if *sets == nil {
+			*sets = make(map[int][]byte)
 		}
-		p.pps[id] = kept
+		(*sets)[id] = kept
 	} else {
-		delete(p.pps, id)
+		delete(*sets, id)
 	}
+	return id
 }
 
 // replace returns a copy of nal to hold in place of old, or nil when it would
@@ -199,20 +202,24 @@ func (p *h264ParameterSets) replace(old, nal []byte) []byte {
 	return bytes.Clone(nal)
 }
 
-// asAnnexB returns the remembered sets as a byte stream: the SPS, then each PPS
-// in id order, behind the four-byte start codes that a parameter set and the
-// first NAL unit of an access unit require. It is nil until there is both an
-// SPS and a PPS, since decoding cannot start with only one of them.
-func (p *h264ParameterSets) asAnnexB() []byte {
-	if p.sps == nil || len(p.pps) == 0 {
+// asAnnexB returns one SPS, followed by its PPSs in ID order. Including
+// unrelated PPSs would leave a fresh decoder with missing SPS references.
+func (p *h264ParameterSets) asAnnexB(ppsID int) []byte {
+	ref, ok := h264ReferencedSPS(p.pps[ppsID])
+	if !ok || p.sps[ref] == nil {
 		return nil
 	}
-	if p.annexB == nil {
+	if p.annexB == nil || p.annexSPS != ref {
+		p.annexSPS = ref
 		startCode := []byte{0, 0, 0, 1}
-		p.annexB = append(append(p.annexB, startCode...), p.sps...)
+		// A large picture may have handed the previous group directly to
+		// gRPC. Its bytes must remain immutable after Send.
+		p.annexB = append(startCode, p.sps[ref]...)
 		for id := 0; id <= h264MaxPPSID; id++ {
 			if nal := p.pps[id]; nal != nil {
-				p.annexB = append(append(p.annexB, startCode...), nal...)
+				if sps, valid := h264ReferencedSPS(nal); valid && sps == ref {
+					p.annexB = append(append(p.annexB, startCode...), nal...)
+				}
 			}
 		}
 	}
@@ -265,22 +272,25 @@ func h264PPSID(nal []byte) (id int, ok bool) {
 	return id, true
 }
 
-// matchesPPS follows the slice's PPS reference through to the cached SPS.
-// A queue gap may have removed just the settings for a new configuration.
-func (p *h264ParameterSets) matchesPPS(id int) bool {
-	pps := p.pps[id]
-	if len(pps) < 2 || len(p.sps) < 5 {
-		return false
-	}
-	// The cache is indexed by the first Exp-Golomb field of the PPS.
-	_, bit, _ := h264ExpGolomb(pps[1:], 0)
-	ref, _, ok := h264ExpGolomb(pps[1:], bit)
-	if !ok || ref > 31 {
-		return false
-	}
+func h264SPSID(sps []byte) (int, bool) {
 	// Skip the NAL header, profile, constraint flags and level.
-	spsID, _, ok := h264ExpGolomb(p.sps[4:], 0)
-	return ok && spsID == ref
+	if len(sps) < 5 {
+		return 0, false
+	}
+	id, _, ok := h264ExpGolomb(sps[4:], 0)
+	return id, ok && id <= 31
+}
+
+func h264ReferencedSPS(pps []byte) (int, bool) {
+	if len(pps) < 2 {
+		return 0, false
+	}
+	_, bit, ok := h264ExpGolomb(pps[1:], 0)
+	if !ok {
+		return 0, false
+	}
+	ref, _, ok := h264ExpGolomb(pps[1:], bit)
+	return ref, ok && ref <= 31
 }
 
 // h264FirstSlice finds the header byte of an access unit's first coded slice.
@@ -332,13 +342,14 @@ func (s *VideoService) nativeH264Emit(path string, broadcast func([]byte, frameT
 		inlined, missed bool // each is logged once per capture, not once per keyframe
 	)
 	return func(data []byte, stamp frameTimestamp) bool {
-		// A clipped V4L2 buffer is a lost picture, never a fragment of the
-		// next dequeue. Keep suspect settings out of the capture cache too.
+		// Driver errors invalidate the entire buffer. A local size cap only
+		// cuts the tail, so inline(false) can still learn delimited settings.
 		stamp.native = stamp.auAligned
-		if !stamp.auAligned || stamp.nativeFlags&v4l2BufFlagError != 0 {
+		if stamp.nativeFlags&v4l2BufFlagError != 0 {
 			stamp.h264Damaged = true
 			return broadcast(data, stamp, agentpb.VideoCodec_VIDEO_CODEC_H264)
 		}
+		stamp.h264Damaged = !stamp.auAligned
 		data, result := sets.inline(data, stamp.auAligned)
 		switch {
 		case result == h264Inlined && !inlined:

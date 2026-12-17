@@ -615,6 +615,138 @@ func TestH264RecoveryRequiresReferencedSettings(t *testing.T) {
 	}
 }
 
+func TestH264RecoveryUsesOnlyProvenBoundaries(t *testing.T) {
+	sets := h264Stream(4, h264TestSPS, h264TestPPS0)
+	idr := h264Stream(4, h264TestIDR)
+	want := h264Joined(sets, idr)
+	for _, sep := range [][]byte{{0, 0, 1}, {0, 0, 0, 1}} {
+		for split := 0; split < len(sep); split++ {
+			var v h264Viewer
+			v.next(&videoFrame{data: h264Joined(sets, sep[:split])})
+			var gap h264GapPrefix
+			gap.add(sep[split:])
+			gap.add(h264TestSEI)
+			got := v.next(&videoFrame{data: h264Joined(idr, testRecoveryAU(false)), h264Discontinuity: true, h264GapPrefix: gap})
+			if !bytes.Equal(got, want) {
+				t.Errorf("separator %x split at %d: got %x, want %x", sep, split, got, want)
+			}
+		}
+	}
+	// The missing read contains the last byte of the PPS. A later start
+	// code cannot prove the retained portion was complete.
+	var v h264Viewer
+	v.next(&videoFrame{data: sets[:len(sets)-1]})
+	var gap h264GapPrefix
+	gap.add(sets[len(sets)-1:])
+	gap.add(idr)
+	if got := v.next(&videoFrame{data: h264Joined(idr, testRecoveryAU(false)), h264Discontinuity: true, h264GapPrefix: gap}); len(got) != 0 {
+		t.Fatal("used missing payload to complete a PPS")
+	}
+}
+
+func TestH264RecoverySelectsReferencedInlineSPS(t *testing.T) {
+	sps1 := bytes.Clone(h264TestSPS)
+	sps1[4] = 0x50 // seq_parameter_set_id 1
+	for _, sets := range [][][]byte{
+		{h264TestSPS, sps1, h264TestPPS0},
+		{sps1, h264TestSPS, h264TestPPS0},
+	} {
+		var v h264Viewer
+		key := h264Stream(4, append(sets, h264TestIDR)...)
+		got := v.next(&videoFrame{data: key, auAligned: true, h264Discontinuity: true})
+		// Existing players start at the last SPS before the IDR.
+		offset, ok := h264RandomAccessOffset(got)
+		if !ok || !bytes.Equal(got[offset:], h264Stream(4, h264TestSPS, h264TestPPS0, h264TestIDR)) {
+			t.Errorf("missing referenced SPS at random access point: %x", got)
+		}
+		// The next loss must not restore an unrelated SPS from this unit.
+		got = v.next(&videoFrame{data: h264Stream(4, h264TestIDR), auAligned: true, h264Discontinuity: true})
+		if !bytes.Equal(got, h264Stream(4, h264TestSPS, h264TestPPS0, h264TestIDR)) {
+			t.Errorf("cached the wrong SPS: %x", got)
+		}
+	}
+}
+
+func TestH264RecoverySwitchesBetweenAdvertisedSettings(t *testing.T) {
+	sps1 := bytes.Clone(h264TestSPS)
+	sps1[4] = 0x50
+	pps1 := []byte{0x68, 0x4a} // PPS 1 refers to SPS 1
+	idr1 := []byte{0x65, 0xb4, 0xaa}
+	key := h264Stream(4, h264TestSPS, sps1, h264TestPPS0, pps1, h264TestIDR)
+	var v h264Viewer
+	var camera h264ParameterSets
+	v.next(&videoFrame{data: key, auAligned: true})
+	camera.inline(key, true)
+	// With a full-sized picture the settings are a separate wire message.
+	// A later switch must not rewrite bytes already passed to Send.
+	var sent []byte
+	large := append(h264Stream(4, h264TestIDR), bytes.Repeat([]byte{0xaa}, maxFrameBytes)...)
+	v.recovering = true
+	if err := v.picture(large, func(data []byte) error {
+		if sent == nil {
+			sent = data
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, cfg := range [][][]byte{{sps1, pps1, idr1}, {h264TestSPS, h264TestPPS0, h264TestIDR}} {
+		bare, want := h264Stream(4, cfg[2]), h264Stream(4, cfg...)
+		if got := v.next(&videoFrame{data: bare, auAligned: true, h264Discontinuity: true}); !bytes.Equal(got, want) {
+			t.Errorf("recovering viewer got %x, want %x", got, want)
+		}
+		if got, _ := camera.inline(bare, true); !bytes.Equal(got, want) {
+			t.Errorf("late viewer got %x, want %x", got, want)
+		}
+		if !bytes.Equal(sent, h264Stream(4, h264TestSPS, h264TestPPS0)) {
+			t.Fatal("switching SPS changed previously sent settings")
+		}
+	}
+}
+
+func TestH264RecoveryChangedZeroBeforeGap(t *testing.T) {
+	// The new PPS changes 0f to 00. The dropped 8f rules out a start code.
+	var v h264Viewer
+	v.next(&videoFrame{data: h264Stream(4, h264TestSPS, []byte{0x68, 0xcd, 0x0f, 0x20}, h264TestIDR), auAligned: true})
+	v.next(&videoFrame{data: h264Stream(4, []byte{0x68, 0xcd, 0})})
+	var gap h264GapPrefix
+	gap.add([]byte{0x8f, 0x20})
+	next := h264Stream(4, h264TestIDR, h264TestInter)
+	if got := v.next(&videoFrame{data: next, h264Discontinuity: true, h264GapPrefix: gap}); len(got) > 0 {
+		t.Errorf("reused a superseded PPS: %x", got)
+	}
+}
+
+func TestH264RecoveryInterruptedReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		partial []byte
+		resume  bool
+	}{
+		{"changed PPS", h264TestPPS0New[:3], false},
+		{"changed SPS", h264TestSPSNew[:5], false},
+		{"matching prefix", h264TestPPS0[:3], true},
+		{"other PPS", h264TestPPS1[:3], true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var v h264Viewer
+			key := h264Stream(4, h264TestSPS, h264TestPPS0, h264TestIDR)
+			v.next(&videoFrame{data: key, auAligned: true})
+			// Prime the serialized cache as well as the parsed parameter sets.
+			v.next(&videoFrame{data: h264Stream(4, h264TestIDR), auAligned: true, h264Discontinuity: true})
+			v.next(&videoFrame{data: h264Stream(4, tc.partial)})
+			got := v.next(&videoFrame{data: h264Stream(4, h264TestIDR, h264TestInter), h264Discontinuity: true})
+			if tc.resume && !bytes.Equal(got, key) || !tc.resume && len(got) > 0 {
+				t.Fatalf("resume=%v, got %x", tc.resume, got)
+			}
+			replacement := h264Stream(4, h264TestSPSNew, h264TestPPS0New, h264TestIDR)
+			if got := v.next(&videoFrame{data: replacement, auAligned: true}); !bytes.Equal(got, replacement) {
+				t.Fatalf("did not resume on complete replacement: %x", got)
+			}
+		})
+	}
+}
+
 func TestH264RecoveryRejectsDamagedNativeBuffers(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -622,6 +754,7 @@ func TestH264RecoveryRejectsDamagedNativeBuffers(t *testing.T) {
 		flags   uint32
 	}{
 		{"driver error", true, v4l2BufFlagError},
+		{"clipped with driver error", false, v4l2BufFlagError},
 		{"consecutive clipped pictures", false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -655,9 +788,21 @@ func TestH264RecoveryRejectsDamagedNativeBuffers(t *testing.T) {
 			if got := v.next(<-ch); len(got) != 0 {
 				t.Fatal("sent dependent picture after damage")
 			}
-			emit(h264Stream(4, h264TestIDR), clean)
-			if got := v.next(<-ch); len(got) != 0 {
-				t.Fatal("cached settings from a damaged picture")
+			// A late viewer also depends on the capture's cache.
+			lateID, late, err := h.subscribe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.unsubscribe(lateID)
+			bare := h264Stream(4, h264TestIDR)
+			emit(bare, clean)
+			got, joined := v.next(<-ch), (<-late).data
+			if tc.flags == 0 {
+				if !bytes.Equal(got, key) || !bytes.Equal(joined, key) {
+					t.Fatalf("lost delimited settings before local clipping: active %x, late %x", got, joined)
+				}
+			} else if len(got) != 0 || !bytes.Equal(joined, bare) {
+				t.Fatal("cached settings from a driver error")
 			}
 			emit(key, clean)
 			if got := v.next(<-ch); !bytes.Equal(got, key) {

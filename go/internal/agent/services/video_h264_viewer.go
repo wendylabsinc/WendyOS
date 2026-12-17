@@ -32,6 +32,21 @@ type h264Gap struct {
 	recovering bool
 }
 
+// A start code may begin in the last three bytes we kept, or exactly at
+// the gap. Use the prefix only to locate that boundary. No missing byte
+// can be part of a cached parameter set.
+func (g *h264Gap) rememberSettings(sets *h264ParameterSets) {
+	pending := g.units.Pending()
+	var probe [3 + 4]byte
+	n := copy(probe[:], pending[max(0, len(pending)-3):])
+	end := n + copy(probe[n:], g.prefix.data[:g.prefix.n])
+	if start, _, ok := h264NextStartCode(probe[:end], 0); ok && start <= n {
+		sets.insertionPoint(pending[:len(pending)-n+start], true)
+		return
+	}
+	sets.insertionPoint(pending, false)
+}
+
 // h264Viewer admits only whole pictures to the stream. Native and derived
 // captures supply whole access units. Byte streams must wait for the next
 // boundary because the next missing read could cut the current picture.
@@ -44,6 +59,9 @@ type h264Viewer struct {
 
 func (v *h264Viewer) forward(frame *videoFrame, send func([]byte, uint64) error) error {
 	if frame.h264Damaged {
+		if frame.nativeFlags&v4l2BufFlagError == 0 {
+			v.sets.insertionPoint(frame.data, false)
+		}
 		v.units.Reset()
 		v.gap = nil
 		v.recovering = true
@@ -78,8 +96,8 @@ func (v *h264Viewer) forward(frame *videoFrame, send func([]byte, uint64) error)
 	if frame.h264Discontinuity {
 		// Keep only settings delimited before the missing bytes. Even a
 		// second gap during recovery may interrupt the only copy of an SPS.
-		v.sets.insertionPoint(v.units.Pending(), false)
 		if frame.h264GapPrefix.n == 0 {
+			v.sets.insertionPoint(v.units.Pending(), false)
 			v.gap = nil
 		} else if v.gap == nil && len(v.units.Pending()) > 0 {
 			v.gap = &h264Gap{units: v.units, recovering: v.recovering}
@@ -93,6 +111,7 @@ func (v *h264Viewer) forward(frame *videoFrame, send func([]byte, uint64) error)
 	if gap := v.gap; gap != nil {
 		gap.prefix.add(frame.data)
 		if gap.prefix.n == len(gap.prefix.data) || frame.auAligned {
+			gap.rememberSettings(&v.sets)
 			v.recovering = gap.recovering
 			gap.units.BeforeLoss(gap.prefix.data[:gap.prefix.n], emit)
 			v.gap = nil
@@ -130,17 +149,15 @@ func (v *h264Viewer) picture(unit []byte, send func([]byte) error) error {
 	// Continue collecting settings even from pictures we cannot use yet.
 	ppsID := h264IDRPPSID(unit)
 	at := v.sets.scan(unit, true, ppsID)
-	if ppsID < 0 || !v.sets.matchesPPS(ppsID) {
+	ref, ok := h264ReferencedSPS(v.sets.pps[ppsID])
+	if !ok || v.sets.sps[ref] == nil {
 		return nil
 	}
 	if at >= 0 {
-		if ready, result := v.sets.insert(unit, at); result == h264Inlined {
+		sets := v.sets.asAnnexB(ppsID)
+		if ready, result := h264Insert(unit, at, sets); result == h264Inlined {
 			v.recovering = false
 			return send(ready)
-		}
-		sets := v.sets.asAnnexB()
-		if len(sets) == 0 {
-			return nil
 		}
 		if at > 0 {
 			if err := send(unit[:at]); err != nil {
