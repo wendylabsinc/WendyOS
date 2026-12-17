@@ -4961,11 +4961,9 @@ func keyframeArg(encoder string, gop int) string {
 	case "avenc_h264", "openh264enc":
 		return fmt.Sprintf(" gop-size=%d", gop)
 	case "v4l2h264enc":
-		// V4L2 M2M encoders take the I-frame period through the extra-controls
-		// GStreamer structure property; gst-launch parses the quotes itself.
-		// An unknown control name is warned-and-ignored by the v4l2 element,
-		// so this is safe even where the driver names the control differently.
-		return fmt.Sprintf(" extra-controls=\"controls,h264_i_frame_period=%d\"", gop)
+		// Some drivers expose only the generic GOP size. Request the same
+		// interval through both controls. GStreamer skips unknown controls.
+		return fmt.Sprintf(` extra-controls="controls,h264_i_frame_period=%d,video_gop_size=%d"`, gop, gop)
 	case "vtenc_h264", "vtenc_h264_hw":
 		// VideoToolbox reorders frames unless told not to.
 		return fmt.Sprintf(" max-keyframe-interval=%d realtime=true allow-frame-reordering=false", gop)

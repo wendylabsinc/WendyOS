@@ -418,8 +418,8 @@ func TestEncoderSegment_ByteStreamCapsOnlyForX264WithoutH264Parse(t *testing.T) 
 	rows := []row{
 		{"x264enc", false, noPreset, "videoconvert ! video/x-raw,format=I420 ! x264enc tune=zerolatency speed-preset=ultrafast key-int-max=30 bframes=0 ! video/x-h264,profile=high,stream-format=byte-stream,alignment=au"},
 		{"x264enc", true, noPreset, "videoconvert ! video/x-raw,format=I420 ! x264enc tune=zerolatency speed-preset=ultrafast key-int-max=30 bframes=0 ! video/x-h264,profile=high" + h264ByteStream},
-		{"v4l2h264enc", false, noPreset, "videoconvert ! video/x-raw,format={I420,NV12} ! v4l2h264enc extra-controls=\"controls,h264_i_frame_period=30\" ! video/x-h264,profile=baseline,level=(string)4"},
-		{"v4l2h264enc", false, appconfig.EncodePresetMedium, "videoconvert ! video/x-raw,format={I420,NV12} ! v4l2h264enc extra-controls=\"controls,h264_i_frame_period=30\" ! video/x-h264,profile=baseline,level=(string)4"},
+		{"v4l2h264enc", false, noPreset, "videoconvert ! video/x-raw,format={I420,NV12} ! v4l2h264enc extra-controls=\"controls,h264_i_frame_period=30,video_gop_size=30\" ! video/x-h264,profile=baseline,level=(string)4"},
+		{"v4l2h264enc", false, appconfig.EncodePresetMedium, "videoconvert ! video/x-raw,format={I420,NV12} ! v4l2h264enc extra-controls=\"controls,h264_i_frame_period=30,video_gop_size=30\" ! video/x-h264,profile=baseline,level=(string)4"},
 		{"vaapih264enc", false, noPreset, "videoconvert ! video/x-raw,format=I420 ! vaapih264enc"},
 		{"vaapih264enc", false, appconfig.EncodePresetVeryfast, "videoconvert ! video/x-raw,format=I420 ! vaapih264enc"},
 	}
@@ -524,9 +524,17 @@ func TestBuildGStreamerArgs_NVV4L2SetsKeyframeInterval(t *testing.T) {
 func TestBuildGStreamerArgs_V4L2SetsKeyframeInterval(t *testing.T) {
 	req := &agentpb.StreamVideoRequest{}
 	args := mustBuildGStreamerArgs(t, "/usr/bin/gst-launch-1.0", "/dev/video0", req, "v4l2h264enc", true)
-	joined := strings.Join(args, " ")
-	if !strings.Contains(joined, "h264_i_frame_period=15") {
-		t.Errorf("v4l2h264enc pipeline must set the I-frame period via extra-controls: %v", args)
+	if !slices.Contains(args, `extra-controls="controls,h264_i_frame_period=15,video_gop_size=15"`) {
+		t.Errorf("missing V4L2 keyframe controls for default rate: %v", args)
+	}
+
+	// JPEG feeds use a 10 fps pipeline even when the caller omits a rate.
+	plan, err := planSharedJPEGPipeline("gst", "", req, gstEncoderResult{element: "v4l2h264enc"}, sharedCameraJPEG{width: 640, height: 480})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(plan.args, `extra-controls="controls,h264_i_frame_period=5,video_gop_size=5"`) {
+		t.Errorf("missing V4L2 keyframe controls for JPEG feed: %v", plan.args)
 	}
 }
 
