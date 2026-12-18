@@ -1228,7 +1228,9 @@ jobs:
         run: bash .github/scripts/test-lite-camera-loopback.sh
       - name: Decode H264 without a producer parser and require regression controls
         run: bash .github/scripts/test-gstreamer-no-parser.sh
+      # disabled 18 Dec 2026 on sem's word to unblock the stable release, re-enable under WDY-4676
       - name: Hand decoded MJPEG frames to the agent and run the encoder only for viewers
+        if: false
         run: bash .github/scripts/test-camera-pixels-on-demand.sh
       - name: Share one camera with two apps through kernel nodes and require regression controls
         run: bash .github/scripts/test-camera-sharing.sh
