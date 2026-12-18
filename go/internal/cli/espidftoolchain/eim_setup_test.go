@@ -2,6 +2,7 @@ package espidftoolchain
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseEIMInstallation(t *testing.T) {
@@ -82,6 +84,7 @@ type fakeEIMSetup struct {
 	removed     int
 	installed   int
 	built       int
+	beforeSmoke func(context.Context)
 }
 
 func newFakeEIMSetup(t *testing.T) *fakeEIMSetup {
@@ -155,6 +158,12 @@ func newFakeEIMSetup(t *testing.T) *fakeEIMSetup {
 				t.Fatalf("unexpected run target %q", args[2])
 			}
 			command := args[1]
+			if strings.HasSuffix(command, " build") {
+				f.built++
+				if f.beforeSmoke != nil {
+					f.beforeSmoke(ctx)
+				}
+			}
 			if f.runFailure != "" && strings.Contains(command, f.runFailure) {
 				return fail("fixture tool unavailable")
 			}
@@ -168,7 +177,6 @@ func newFakeEIMSetup(t *testing.T) *fakeEIMSetup {
 			case command == "ninja --version", command == "riscv32-esp-elf-gcc --version":
 				return print("1.0")
 			case command == "idf.py --preview -DIDF_TARGET=esp32p4 build":
-				f.built++
 				return exec.CommandContext(ctx, "/bin/sh", "-c", "test -f CMakeLists.txt && test \"$IDF_COMPONENT_MANAGER\" = 0 && test \"$IDF_TARGET\" = esp32p4")
 			}
 		}
@@ -260,7 +268,7 @@ func TestEnsureEIMToolchainProvisioning(t *testing.T) {
 		{name: "fresh install", host: "3.13.18", installCalls: 1, builds: 1},
 		{name: "Python 3.14 install", host: "3.14.7", installCalls: 1, builds: 1},
 		{name: "Python 3.15 with EIM 0.23.4", host: "3.15.0", release: "0.23.4", installCalls: 1, builds: 1},
-		{name: "smoke test failure", host: "3.13.18", installCalls: 1, failure: " build", want: "building ESP-IDF hello_world"},
+		{name: "smoke test failure", host: "3.13.18", installCalls: 1, builds: 1, failure: " build", want: "building ESP-IDF hello_world"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newFakeEIMSetup(t)
@@ -279,6 +287,200 @@ func TestEnsureEIMToolchainProvisioning(t *testing.T) {
 				t.Fatalf("remove/install/build calls = %d/%d/%d", f.removed, f.installed, f.built)
 			}
 		})
+	}
+}
+
+func (f *fakeEIMSetup) smokeMarker() string {
+	return eimSmokeMarker(filepath.Join(os.Getenv("WENDY_CONFIG_DIR"), "esp-idf-tools"), f.toolchain, f.path)
+}
+
+func (f *fakeEIMSetup) failInitialSmoke(t *testing.T) *BrokenEIMToolchainError {
+	t.Helper()
+	f.hostPython(t, "3.13.18")
+	f.runFailure = " build"
+	err := EnsureEIMToolchain(t.Context(), f.toolchain, io.Discard)
+	var broken *BrokenEIMToolchainError
+	if !errors.As(err, &broken) || broken.Path != f.path || !strings.Contains(err.Error(), "building ESP-IDF hello_world") {
+		t.Fatalf("expected a smoke verification failure for %q, got %v", f.path, err)
+	}
+	if f.registry != f.entry("ok") {
+		t.Fatalf("installation no longer registered: %q", f.registry)
+	}
+	if info, err := os.Stat(f.smokeMarker()); err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+		t.Fatalf("expected an empty pending marker, got %v, %v", info, err)
+	}
+	return broken
+}
+
+func TestEnsureEIMToolchainRetriesPendingSmokeBuild(t *testing.T) {
+	f := newFakeEIMSetup(t)
+	f.failInitialSmoke(t)
+	if f.installed != 1 || f.built != 1 || f.removed != 0 {
+		t.Fatalf("initial install/build/remove calls = %d/%d/%d", f.installed, f.built, f.removed)
+	}
+	f.runFailure = ""
+	for _, invocation := range []string{"retry", "reuse"} {
+		if err := EnsureEIMToolchain(t.Context(), f.toolchain, io.Discard); err != nil {
+			t.Fatalf("%s: %v", invocation, err)
+		}
+		if _, err := os.Stat(f.smokeMarker()); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: expected cleared pending marker, got %v", invocation, err)
+		}
+		if f.installed != 1 || f.built != 2 || f.removed != 0 {
+			t.Fatalf("%s: install/build/remove calls = %d/%d/%d", invocation, f.installed, f.built, f.removed)
+		}
+	}
+}
+
+func TestEnsureEIMToolchainRetainsPendingSmokeBuildOnRepeatFailure(t *testing.T) {
+	f := newFakeEIMSetup(t)
+	f.failInitialSmoke(t)
+	err := EnsureEIMToolchain(t.Context(), f.toolchain, io.Discard)
+	var broken *BrokenEIMToolchainError
+	if !errors.As(err, &broken) || f.installed != 1 || f.built != 2 || f.removed != 0 {
+		t.Fatalf("retry = %v, install/build/remove calls = %d/%d/%d", err, f.installed, f.built, f.removed)
+	}
+	if _, err := os.Stat(f.smokeMarker()); err != nil {
+		t.Fatalf("expected pending marker after repeat failure: %v", err)
+	}
+}
+
+func TestReinstallEIMToolchainRechecksPendingSmokeBuild(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		alreadyRetried bool
+	}{
+		{name: "passes during recovery"},
+		{name: "passed while confirmation was open", alreadyRetried: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFakeEIMSetup(t)
+			broken := f.failInitialSmoke(t)
+			f.runFailure = ""
+			if test.alreadyRetried {
+				if err := EnsureEIMToolchain(t.Context(), f.toolchain, io.Discard); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := ReinstallEIMToolchain(t.Context(), broken, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if f.installed != 1 || f.built != 2 || f.removed != 0 {
+				t.Fatalf("install/build/remove calls = %d/%d/%d", f.installed, f.built, f.removed)
+			}
+			if _, err := os.Stat(f.smokeMarker()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("expected cleared pending marker, got %v", err)
+			}
+		})
+	}
+}
+
+func TestReinstallEIMToolchainAfterRepeatSmokeFailure(t *testing.T) {
+	f := newFakeEIMSetup(t)
+	broken := f.failInitialSmoke(t)
+	// Allow the replacement toolchain to pass only after the existing checkout is removed.
+	f.beforeSmoke = func(context.Context) {
+		if f.removed == 1 {
+			f.runFailure = ""
+		}
+	}
+	if err := ReinstallEIMToolchain(t.Context(), broken, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if f.installed != 2 || f.built != 3 || f.removed != 1 {
+		t.Fatalf("install/build/remove calls = %d/%d/%d", f.installed, f.built, f.removed)
+	}
+}
+
+func TestReinstallEIMToolchainInterruptedSmoke(t *testing.T) {
+	for _, want := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(want.Error(), func(t *testing.T) {
+			f := newFakeEIMSetup(t)
+			broken := f.failInitialSmoke(t)
+			var ctx context.Context
+			var cancel context.CancelFunc
+			if want == context.DeadlineExceeded {
+				ctx, cancel = context.WithTimeout(t.Context(), 2*time.Second)
+			} else {
+				ctx, cancel = context.WithCancel(t.Context())
+			}
+			defer cancel()
+			f.beforeSmoke = func(smokeCtx context.Context) {
+				if want == context.Canceled {
+					cancel()
+				}
+				<-smokeCtx.Done()
+			}
+			err := ReinstallEIMToolchain(ctx, broken, io.Discard)
+			var stillBroken *BrokenEIMToolchainError
+			if !errors.Is(err, want) || errors.As(err, &stillBroken) || f.built != 2 || f.removed != 0 {
+				t.Fatalf("recovery = %v, build/remove calls = %d/%d", err, f.built, f.removed)
+			}
+			if _, err := os.Stat(f.smokeMarker()); err != nil {
+				t.Fatalf("expected pending marker after interrupted smoke build: %v", err)
+			}
+		})
+	}
+}
+
+func TestReinstallEIMToolchainInvalidSmokeMarker(t *testing.T) {
+	f := newFakeEIMSetup(t)
+	broken := f.failInitialSmoke(t)
+	marker := f.smokeMarker()
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(marker, 0700); err != nil {
+		t.Fatal(err)
+	}
+	err := ReinstallEIMToolchain(t.Context(), broken, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "marker is not a regular file") || f.removed != 0 {
+		t.Fatalf("recovery = %v, remove calls = %d", err, f.removed)
+	}
+}
+
+func TestReinstallEIMToolchainCannotClearSmokeMarker(t *testing.T) {
+	f := newFakeEIMSetup(t)
+	broken := f.failInitialSmoke(t)
+	f.runFailure = ""
+	marker := f.smokeMarker()
+	f.beforeSmoke = func(context.Context) {
+		// Make the marker impossible to remove after the smoke command succeeds.
+		if err := os.Remove(marker); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(marker, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(marker, "entry"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := ReinstallEIMToolchain(t.Context(), broken, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "clearing pending ESP-IDF smoke verification") || f.built != 2 || f.removed != 0 {
+		t.Fatalf("recovery = %v, build/remove calls = %d/%d", err, f.built, f.removed)
+	}
+}
+
+func TestEIMSmokeMarkerIdentity(t *testing.T) {
+	dir := t.TempDir()
+	checkout := filepath.Join(dir, "esp-idf")
+	toolchain := EIMToolchain{Version: DefaultVersion, Target: "esp32p4", Preview: true}
+	marker := eimSmokeMarker(dir, toolchain, checkout)
+	for _, other := range []EIMToolchain{
+		{Version: "v5.5.4", Target: toolchain.Target, Preview: toolchain.Preview},
+		{Version: toolchain.Version, Target: "esp32s3", Preview: toolchain.Preview},
+		{Version: toolchain.Version, Target: toolchain.Target, Preview: false},
+	} {
+		if eimSmokeMarker(dir, other, checkout) == marker {
+			t.Errorf("toolchain %+v shares the marker for %+v", other, toolchain)
+		}
+	}
+	if eimSmokeMarker(dir, toolchain, filepath.Join(dir, "another-checkout")) == marker {
+		t.Error("different checkouts share a marker")
+	}
+	if eimSmokeMarker(dir, toolchain, checkout+string(filepath.Separator)+".") != marker {
+		t.Error("equivalent checkout paths have different markers")
 	}
 }
 

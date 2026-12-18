@@ -2,6 +2,7 @@ package espidftoolchain
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -26,10 +27,9 @@ type EIMToolchain struct {
 
 // BrokenEIMToolchainError identifies an existing installation that failed validation.
 type BrokenEIMToolchainError struct {
-	Toolchain   EIMToolchain
-	Path        string
-	cause       error
-	smokeFailed bool
+	Toolchain EIMToolchain
+	Path      string
+	cause     error
 }
 
 func (e *BrokenEIMToolchainError) Error() string {
@@ -99,20 +99,19 @@ func EnsureEIMToolchain(ctx context.Context, toolchain EIMToolchain, out io.Writ
 	if err != nil {
 		return err
 	}
+	toolsDir, lock, err := lockEIMTools(ctx)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	installation, err := findEIMInstallation(ctx, toolchain.Version)
 	if err != nil {
 		return err
 	}
 	if installation.path == "" {
-		return provisionEIMToolchain(ctx, toolchain, eimVersion, nil, out)
+		return provisionEIMToolchain(ctx, toolchain, eimVersion, toolsDir, nil, out)
 	}
-	if err := verifyEIMToolchain(ctx, toolchain, eimVersion, installation, ""); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return &BrokenEIMToolchainError{Toolchain: toolchain, Path: installation.path, cause: err}
-	}
-	return nil
+	return verifyRegisteredEIMToolchain(ctx, toolchain, eimVersion, installation, "", toolsDir, out)
 }
 
 // ReinstallEIMToolchain replaces the installation identified by a verification
@@ -122,10 +121,32 @@ func ReinstallEIMToolchain(ctx context.Context, broken *BrokenEIMToolchainError,
 	if err != nil {
 		return err
 	}
-	return provisionEIMToolchain(ctx, broken.Toolchain, eimVersion, broken, out)
+	toolsDir, lock, err := lockEIMTools(ctx)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	return provisionEIMToolchain(ctx, broken.Toolchain, eimVersion, toolsDir, broken, out)
 }
 
-func provisionEIMToolchain(ctx context.Context, toolchain EIMToolchain, eimVersion string, broken *BrokenEIMToolchainError, out io.Writer) error {
+func lockEIMTools(ctx context.Context) (string, *flock.Flock, error) {
+	configDir, err := config.ConfigDir()
+	if err != nil {
+		return "", nil, err
+	}
+	toolsDir := filepath.Join(configDir, "esp-idf-tools")
+	if err := os.MkdirAll(toolsDir, 0700); err != nil {
+		return "", nil, fmt.Errorf("creating EIM tools directory: %w", err)
+	}
+	lock := flock.New(filepath.Join(toolsDir, ".wendy-install.lock"))
+	if _, err := lock.TryLockContext(ctx, 200*time.Millisecond); err != nil {
+		return "", nil, fmt.Errorf("locking EIM toolchain: %w", err)
+	}
+	return toolsDir, lock, nil
+}
+
+// The caller holds the EIM tools lock throughout provisioning and verification.
+func provisionEIMToolchain(ctx context.Context, toolchain EIMToolchain, eimVersion, toolsDir string, broken *BrokenEIMToolchainError, out io.Writer) error {
 	python, version, err := chooseEIMPython(ctx, eimVersion)
 	if err != nil {
 		return err
@@ -148,27 +169,10 @@ func provisionEIMToolchain(ctx context.Context, toolchain EIMToolchain, eimVersi
 		return err
 	}
 	defer os.RemoveAll(launcher)
-	configDir, err := config.ConfigDir()
-	if err != nil {
-		return err
-	}
-	toolsDir := filepath.Join(configDir, "esp-idf-tools")
-	if err := os.MkdirAll(toolsDir, 0700); err != nil {
-		return fmt.Errorf("creating EIM tools directory: %w", err)
-	}
 	// Share downloaded tools across Wendy installs. A separate tools root
 	// keeps EIM from preferring a previously bundled Python over PATH.
 	// A fresh venv directory is required because eim remove keeps old venvs.
 	args = append(args, "--tool-install-folder-name", toolsDir, "--python-env-folder-name", filepath.Base(launcher))
-	lock := flock.New(filepath.Join(toolsDir, ".wendy-install.lock"))
-	locked, err := lock.TryLockContext(ctx, 200*time.Millisecond)
-	if err != nil {
-		return fmt.Errorf("locking EIM toolchain provisioning: %w", err)
-	}
-	if !locked {
-		return fmt.Errorf("locking EIM toolchain provisioning: %w", ctx.Err())
-	}
-	defer lock.Close()
 	// Recheck even for a fresh install. EIM can create an InProgress record
 	// before installing, so never overwrite a registration made while probing.
 	current, err := findEIMInstallation(ctx, toolchain.Version)
@@ -182,10 +186,10 @@ func provisionEIMToolchain(ctx context.Context, toolchain EIMToolchain, eimVersi
 		if current.sharedWith != "" {
 			return fmt.Errorf("ESP-IDF %s at %s shares its checkout with %s. Recovery requires separate checkouts", toolchain.Version, current.path, current.sharedWith)
 		}
-		if !broken.smokeFailed {
-			if err := verifyEIMToolchain(ctx, toolchain, eimVersion, current, ""); err == nil {
-				return nil
-			}
+		err := verifyRegisteredEIMToolchain(ctx, toolchain, eimVersion, current, "", toolsDir, out)
+		var stillBroken *BrokenEIMToolchainError
+		if !errors.As(err, &stillBroken) {
+			return err
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -222,18 +226,54 @@ func provisionEIMToolchain(ctx context.Context, toolchain EIMToolchain, eimVersi
 	if installation.path == "" {
 		return fmt.Errorf("eim did not register ESP-IDF %s after installation", toolchain.Version)
 	}
-	if err := verifyEIMToolchain(ctx, toolchain, eimVersion, installation, python); err != nil {
+	marker := eimSmokeMarker(toolsDir, toolchain, installation.path)
+	file, err := os.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err == nil {
+		err = file.Close()
+	} else if errors.Is(err, os.ErrExist) {
+		err = nil
+	}
+	if err != nil {
+		return fmt.Errorf("recording pending ESP-IDF smoke verification: %w", err)
+	}
+	return verifyRegisteredEIMToolchain(ctx, toolchain, eimVersion, installation, python, toolsDir, out)
+}
+
+func eimSmokeMarker(toolsDir string, toolchain EIMToolchain, checkout string) string {
+	key := fmt.Sprintf("%q %q %q %t", toolchain.Version, filepath.Clean(checkout), toolchain.Target, toolchain.Preview)
+	return filepath.Join(toolsDir, fmt.Sprintf(".wendy-smoke-pending-%x", sha256.Sum256([]byte(key))))
+}
+
+func verifyRegisteredEIMToolchain(ctx context.Context, toolchain EIMToolchain, eimVersion string, installation eimInstallation, expectedPython, toolsDir string, out io.Writer) error {
+	marker := eimSmokeMarker(toolsDir, toolchain, installation.path)
+	info, err := os.Lstat(marker)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("checking pending ESP-IDF smoke verification: %w", err)
+	}
+	if info != nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("ESP-IDF smoke verification marker is not a regular file: %s", marker)
+	}
+	if err := verifyEIMToolchain(ctx, toolchain, eimVersion, installation, expectedPython); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return &BrokenEIMToolchainError{Toolchain: toolchain, Path: installation.path, cause: err}
+	}
+	if info == nil {
+		return nil
 	}
 	fmt.Fprintf(out, "Testing ESP-IDF %s with hello_world for %s...\n", toolchain.Version, toolchain.Target)
 	if err := smokeTestEIMToolchain(ctx, toolchain, installation.path); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return &BrokenEIMToolchainError{Toolchain: toolchain, Path: installation.path, cause: err, smokeFailed: true}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return err
+		}
+		return &BrokenEIMToolchainError{Toolchain: toolchain, Path: installation.path, cause: err}
+	}
+	if err := os.Remove(marker); err != nil {
+		return fmt.Errorf("clearing pending ESP-IDF smoke verification: %w", err)
 	}
 	fmt.Fprintln(out, "ESP-IDF hello_world smoke build passed.")
 	return nil
@@ -385,9 +425,13 @@ func smokeTestEIMToolchain(ctx context.Context, toolchain EIMToolchain, checkout
 	cmd := EIMCommandContext(ctx, toolchain.Version, "idf.py", args...)
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), "IDF_COMPONENT_MANAGER=0", "IDF_TARGET="+toolchain.Target)
+	operation := "building ESP-IDF hello_world for " + toolchain.Target
 	output, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return fmt.Errorf("%s: %w", operation, ctx.Err())
+	}
 	if err != nil {
-		return eimCommandError("building ESP-IDF hello_world for "+toolchain.Target, output, err)
+		return eimCommandError(operation, output, err)
 	}
 	return nil
 }
