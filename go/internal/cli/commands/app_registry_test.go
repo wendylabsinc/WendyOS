@@ -835,12 +835,12 @@ func TestPublishUploadsCiphertextAndWrapsTheReleaseKey(t *testing.T) {
 	}
 
 	// Two release-scope wraps: this machine and the custodian.
-	custodianID := op.custodianID
-	if len(fake.wraps) != 2 || fake.wraps[0].GetRecipientKeyId() != op.keyID || fake.wraps[0].GetRecipient() != op.me ||
+	custodianID := op.CustodianID
+	if len(fake.wraps) != 2 || fake.wraps[0].GetRecipientKeyId() != op.KeyID || fake.wraps[0].GetRecipient() != op.Principal ||
 		fake.wraps[1].GetRecipientKind() != cloudpb.RecipientKind_RECIPIENT_KIND_CUSTODIAN || fake.wraps[1].GetRecipientKeyId() != custodianID || fake.wraps[1].GetRecipient() != "" {
 		t.Fatalf("wraps %v", fake.wraps)
 	}
-	contentKey, err := op.contentKey(context.Background(), releaseID, m)
+	contentKey, err := op.ContentKey(context.Background(), releaseID, m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -895,7 +895,7 @@ func TestPutBlobRefusedOnDigestMismatch(t *testing.T) {
 }
 
 func testDeploy(ctx context.Context, op *registryOp, releaseID, digest, name string, devices []string) (*cloudpb.Deployment, error) {
-	m, key, err := op.openRelease(ctx, releaseID, digest)
+	m, key, err := op.OpenRelease(ctx, releaseID, digest)
 	if err != nil {
 		return nil, err
 	}
@@ -995,7 +995,7 @@ func TestDeployRefusesStatementsNotAskedFor(t *testing.T) {
 func TestDeployResumesOneFailedAssignmentOfFive(t *testing.T) {
 	op, fake, releaseID := stepsFixture(t)
 	ctx := context.Background()
-	m, key, err := op.openRelease(ctx, releaseID, "")
+	m, key, err := op.OpenRelease(ctx, releaseID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

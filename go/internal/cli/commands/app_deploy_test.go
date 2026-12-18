@@ -118,7 +118,7 @@ func TestDeployMissingReleaseKeyBeforeDeviceSelection(t *testing.T) {
 	var out bytes.Buffer
 	err := runDeploy(context.Background(), op, deployAnswers{app: "sh.wendy.example", release: releaseID}, &out, true)
 	if err == nil || !strings.Contains(err.Error(), "computer or browser that published it") ||
-		!strings.Contains(err.Error(), "wendy app publish") || strings.Contains(err.Error(), op.keyID) {
+		!strings.Contains(err.Error(), "wendy app publish") || strings.Contains(err.Error(), op.KeyID) {
 		t.Fatalf("missing publisher key: %v", err)
 	}
 	if strings.Contains(out.String(), "Which devices") || len(fake.keyCalls) != 0 || len(fake.deploys) != 0 {
