@@ -475,10 +475,9 @@ func verifyPeerCertificateWindow(leaf *x509.Certificate, rawCerts [][]byte, caPo
 			verifyLeaf = &copy
 		}
 	}
-	// The caller already applied the clock allowance to the leaf's NotAfter;
-	// a shallow copy carries it into crypto/x509 (RawTBSCertificate and the
-	// signature stay exact).
-	if verifyLeaf.NotAfter.Before(opts.CurrentTime) {
+	// A shallow copy carries the clock allowance on the leaf's NotAfter into
+	// crypto/x509, never more (RawTBSCertificate and the signature stay exact).
+	if verifyLeaf.NotAfter.Before(opts.CurrentTime) && !opts.CurrentTime.After(leaf.NotAfter.Add(clockskew.Allowance)) {
 		copy := *verifyLeaf
 		copy.NotAfter = opts.CurrentTime
 		verifyLeaf = &copy
