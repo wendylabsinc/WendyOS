@@ -337,3 +337,43 @@ func assertConnectedSensorSurvivesSetupCancellation(t *testing.T, conn net.Conn,
 		t.Fatal("Ping did not finish after setup cancellation")
 	}
 }
+
+func TestInsecureConnectionTraceReportsTLSDeadline(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	// The socket accepts TCP, but the server deliberately never replies to TLS.
+	accepted := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		defer close(accepted)
+		conn, err := listener.Accept()
+		if err == nil {
+			defer conn.Close()
+			<-release
+		}
+	}()
+
+	var observed []string
+	var phaseErrors []error
+	err = NewWendyLiteClient().ConnectInsecureContextWithTrace(ctx, listener.Addr().String(),
+		func(phase string, _ time.Duration, err error) {
+			observed = append(observed, phase)
+			phaseErrors = append(phaseErrors, err)
+		})
+	close(release)
+	listener.Close()
+	<-accepted
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("connect error = %v, want deadline", err)
+	}
+	if len(observed) != 2 || observed[0] != "tcp" || observed[1] != "tls" ||
+		phaseErrors[0] != nil || !errors.Is(phaseErrors[1], context.DeadlineExceeded) {
+		t.Fatalf("trace phases = %v, errors = %v", observed, phaseErrors)
+	}
+}

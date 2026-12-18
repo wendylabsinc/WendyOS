@@ -232,10 +232,26 @@ func connectLiteSimulator(ctx context.Context, name, addr string) (*SelectedDevi
 		}
 		started := time.Now()
 		attempt, cancel := context.WithTimeout(ctx, budget)
-		err = client.ConnectInsecureContext(attempt, addr)
+		type phaseTiming struct {
+			name    string
+			elapsed time.Duration
+			err     error
+		}
+		var phases []phaseTiming
+		if experiment {
+			err = client.ConnectInsecureContextWithTrace(attempt, addr, func(phase string, elapsed time.Duration, phaseErr error) {
+				phases = append(phases, phaseTiming{phase, elapsed, phaseErr})
+			})
+		} else {
+			err = client.ConnectInsecureContext(attempt, addr)
+		}
 		finished := time.Now()
 		attemptErr := attempt.Err()
 		cancel()
+		for _, phase := range phases {
+			fmt.Fprintf(os.Stderr, "%s simulator readiness: vm=%s attempt=%d phase=%s elapsed=%s result=%v\n",
+				finished.UTC().Format(time.RFC3339Nano), name, number, phase.name, phase.elapsed.Round(time.Microsecond), phase.err)
+		}
 		if trace {
 			fmt.Fprintf(os.Stderr, "%s simulator readiness: vm=%s attempt=%d connect budget=%s elapsed=%s context=%v result=%v\n",
 				finished.UTC().Format(time.RFC3339Nano), name, number, budget, finished.Sub(started).Round(time.Millisecond), attemptErr, err)

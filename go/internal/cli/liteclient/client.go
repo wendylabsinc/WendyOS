@@ -206,15 +206,31 @@ func (c *WendyLiteClient) ConnectInsecure(address string) error {
 
 // ConnectInsecureContext bounds both TLS and WendyCom handshakes.
 func (c *WendyLiteClient) ConnectInsecureContext(ctx context.Context, address string) error {
-	dialer := tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec -- unprovisioned devices use self-signed certificates
-	conn, err := dialer.DialContext(ctx, "tcp", address)
+	return c.ConnectInsecureContextWithTrace(ctx, address, nil)
+}
+
+// ConnectInsecureContextWithTrace reports the time spent in each connection phase.
+func (c *WendyLiteClient) ConnectInsecureContextWithTrace(ctx context.Context, address string, trace func(phase string, elapsed time.Duration, err error)) error {
+	config := &tls.Config{InsecureSkipVerify: true} //nolint:gosec -- unprovisioned devices use self-signed certificates
+	var conn net.Conn
+	var err error
+	if trace == nil {
+		dialer := tls.Dialer{Config: config}
+		conn, err = dialer.DialContext(ctx, "tcp", address)
+	} else {
+		conn, err = dialTLSWithTrace(ctx, address, config, trace)
+	}
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
 	stopCancel := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stopCancel()
 	c.link = newDirectLink(conn)
+	started := time.Now()
 	err = c.handshake()
+	if trace != nil {
+		trace("wendycom", time.Since(started), err)
+	}
 	if err != nil {
 		c.link.close()
 		c.link = nil
@@ -222,6 +238,26 @@ func (c *WendyLiteClient) ConnectInsecureContext(ctx context.Context, address st
 	}
 	c.startReadLoop()
 	return nil
+}
+
+// Use the caller's shared deadline and the same dial settings as tls.Dialer.
+func dialTLSWithTrace(ctx context.Context, address string, config *tls.Config, trace func(string, time.Duration, error)) (net.Conn, error) {
+	started := time.Now()
+	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	trace("tcp", time.Since(started), err)
+	if err != nil {
+		return nil, err
+	}
+	config.ServerName, _, _ = net.SplitHostPort(address)
+	conn := tls.Client(raw, config)
+	started = time.Now()
+	err = conn.HandshakeContext(ctx)
+	trace("tls", time.Since(started), err)
+	if err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
 func (c *WendyLiteClient) ConnectWithMutualAuthentication(address string, cert tls.Certificate, rootCAs x509.CertPool) error {
