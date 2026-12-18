@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -204,8 +205,8 @@ func (s *Session) restore(ctx context.Context, rotate bool) (*Profile, error) {
 		}
 		log.Print("Saved operator key moved into wrapped storage; the plaintext copy was removed")
 	}
-	if !time.Now().Before(leaf.NotAfter) || time.Now().Before(leaf.NotBefore) {
-		return nil, errors.New("Saved certificate has expired or is not yet valid. Sign in again")
+	if err := clockskew.Window("saved certificate", leaf.NotBefore, leaf.NotAfter, time.Now()); err != nil {
+		return nil, fmt.Errorf("%w. If this computer's clock is right, sign in again", err)
 	}
 	meta, err := s.discover(ctx, saved.Issuer)
 	if err != nil {
