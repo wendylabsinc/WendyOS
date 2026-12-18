@@ -13,9 +13,12 @@ if ($Action -eq 'VerifySignature') {
     @{status=$signature.Status.ToString();subject=$signature.SignerCertificate.Subject} | ConvertTo-Json -Compress
     exit
 }
+function Get-ActiveIPv4Routes {
+    Get-NetRoute -AddressFamily IPv4 -PolicyStore ActiveStore | Select-Object DestinationPrefix,NextHop,InterfaceIndex,RouteMetric
+}
 function Snapshot {
     $adapters = @(Get-NetAdapter -IncludeHidden | Select-Object Name,InterfaceGuid,InterfaceIndex,InterfaceDescription,PnPDeviceID)
-    $routes = @(Get-NetRoute -AddressFamily IPv4 -PolicyStore ActiveStore | Select-Object DestinationPrefix,NextHop,InterfaceIndex,RouteMetric)
+    $routes = @(Get-ActiveIPv4Routes)
     $addresses = @(Get-NetIPAddress -AddressFamily IPv4 | Select-Object IPAddress,PrefixLength,InterfaceIndex)
     $devices = @(Get-PnpDevice -Class Net | Where-Object { $_.InstanceId -like 'SWD\WINTUN\*' -or $_.FriendlyName -match 'Wintun' } | Select-Object InstanceId,FriendlyName)
     $drivers = @(Get-CimInstance Win32_SystemDriver | Where-Object { $_.Name -eq 'Wintun' } | Select-Object Name,State)
@@ -41,8 +44,7 @@ function RouteKeys($routes) {
 }
 function Assert-PreservedHost {
     $indices = @($owned | ForEach-Object { $_.actual.InterfaceIndex })
-    $now = Snapshot
-    $foreign = @($now.routes | Where-Object { $_.InterfaceIndex -notin $indices })
+    $foreign = @(Get-ActiveIPv4Routes | Where-Object { $_.InterfaceIndex -notin $indices })
     if (Compare-Object (RouteKeys $p.baseline.routes) (RouteKeys $foreign)) { throw 'Nonowned IPv4 routes changed; no fixture repair is permitted.' }
     $metadata = @($foreign | Where-Object { $_.DestinationPrefix -eq '169.254.169.254/32' })
     if ($metadata.Count -lt 1) { throw 'Protected explicit metadata route is missing.' }

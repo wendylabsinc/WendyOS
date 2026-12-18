@@ -45,6 +45,10 @@ on:
         description: "Skip macOS hardware integration tests"
         type: boolean
         default: false
+      skip_dependency_scan:
+        description: "Skip dependency scan (govulncheck, npm audit)"
+        type: boolean
+        default: false
 
 # Give each stable release its own group so pushes and later releases cannot
 # cancel it, even while it is queued. Non-release builds still supersede by ref.
@@ -111,11 +115,12 @@ jobs:
     permissions:
       contents: read
 
-  # Every stable release scans dependencies again, even when it reuses a
-  # passed push build, so an advisory published since then blocks it.
+  # Only stable releases scan dependencies, even when they reuse a passed push
+  # build, so an advisory published since then blocks them. The
+  # skip_dependency_scan input bypasses it; Pre-release checks says so.
   dependency-security:
     name: Dependency security
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && !inputs.skip_dependency_scan
     uses: ./.github/workflows/security.yml
     permissions:
       contents: read
@@ -163,16 +168,21 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
+          SKIP_SCAN: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_dependency_scan }}
         # A validate-* suite may be skipped only when main-validation found a
         # passed push build of this commit; Dependency security only when this
-        # run does not publish.
+        # run does not publish or the skip_dependency_scan box was checked.
         run: |
           jq -e '.["main-validation"] as $found | ($found.outputs.run_id // "") as $reused
             | ($found.result == "success" or $found.result == "skipped") and
               (del(.["main-validation"]) | to_entries
                | all(.[]; .value.result == "success" or
                    ($reused != "" and (.key | startswith("validate-")) and .value.result == "skipped") or
-                   (env.PUBLISH != "true" and .key == "dependency-security" and .value.result == "skipped")))' <<< "$RESULTS"
+                   ((env.PUBLISH != "true" or env.SKIP_SCAN == "true") and .key == "dependency-security" and .value.result == "skipped")))' <<< "$RESULTS"
+      - name: Report a skipped dependency scan
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish && inputs.skip_dependency_scan }}
+        run: |
+          echo "Dependency scan skipped: this stable release runs without govulncheck and npm audit because the 'Skip dependency scan' box was checked." >> "$GITHUB_STEP_SUMMARY"
 
   # Push builds only: a failed validation job fails Pre-release checks, so the
   # run can no longer publish; cancel it instead of letting it run on for ~33

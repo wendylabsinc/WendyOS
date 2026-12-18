@@ -48,16 +48,26 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def download(key,path):
     pin=PINS[key]
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
-    size=0;sha=hashlib.sha256();deadline=time.monotonic()+300
+    deadline=time.monotonic()+300
     # The outer owned child deadline also bounds headers and slow-progress reads.
-    with opener.open(pin['url'],timeout=10) as response,Path(path).open('xb') as output:
-        if response.status!=200:raise ValueError('artifact HTTP status is not200')
-        while True:
-            data=response.read(65536)
-            if not data:break
-            size+=len(data)
-            if size>pin['size'] or time.monotonic()>deadline:raise ValueError('artifact body/deadline exceeded')
-            output.write(data);sha.update(data)
+    with Path(path).open('xb') as output:
+        for attempt in range(1,4):
+            output.seek(0);output.truncate();size=0;sha=hashlib.sha256()
+            try:
+                with opener.open(pin['url'],timeout=30) as response:
+                    if response.status!=200:raise ValueError('artifact HTTP status is not200')
+                    while True:
+                        data=response.read(65536)
+                        if not data:break
+                        size+=len(data)
+                        if size>pin['size'] or time.monotonic()>deadline:raise ValueError('artifact body/deadline exceeded')
+                        output.write(data);sha.update(data)
+                break
+            # Transport faults (URLError, HTTPError, timeouts, resets) are retried; ValueError never is.
+            except OSError as error:
+                if attempt==3:raise
+                print(f'download {key} attempt {attempt} failed: {error}; retrying',file=sys.stderr)
+                time.sleep(5*attempt)
     if size!=pin['size'] or sha.hexdigest()!=pin['sha256']:raise ValueError('pinned artifact size/hash mismatch: '+key)
 
 
