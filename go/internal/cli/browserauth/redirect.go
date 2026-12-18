@@ -343,8 +343,8 @@ func (s *Session) redirectAttempt(callback RedirectCallback) (*Session, error) {
 	var pending redirectTransaction
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	defer clear(pending.Seed)
-	if len(raw) > MaxRedirectRecord || decoder.Decode(&pending) != nil || decoder.Decode(new(any)) != io.EOF || pending.Version != 1 || !validPendingSecret(pending.Verifier) || !validPendingSecret(pending.State) || pending.Seed != nil && len(pending.Seed) != mldsa.SeedSize {
+	defer func() { clear(pending.Seed) }()
+	if len(raw) > MaxRedirectRecord || decoder.Decode(&pending) != nil || decoder.Decode(new(any)) != io.EOF || pending.Version != 1 || !validPendingSecret(pending.Verifier) || !validPendingSecret(pending.State) || pending.Seed != nil && len(pending.Seed) != 32 {
 		return nil, errors.New("Invalid pending sign-in record; start sign-in again")
 	}
 	if err := s.settings().Validate(); err != nil {

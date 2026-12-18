@@ -588,3 +588,95 @@ func TestRedirectBeforeCertificateReplacedReportsFailure(t *testing.T) {
 		t.Fatal("retry ran for a replaced sign-in:", err)
 	}
 }
+
+func preparedSetup(t *testing.T) (*Session, *memoryPending, RedirectCallback) {
+	t.Helper()
+	pending := &memoryPending{}
+	var start RedirectStart
+	s, _ := setupLogin(t, nil, func(s *Session) (string, error) {
+		s.Pending = pending
+		var err error
+		start, err = s.BeginRedirectWithKey(context.Background(), "", "", "http://localhost:5173/auth/callback")
+		return start.URL, err
+	})
+	if s.key != nil || s.privatePEM != "" {
+		t.Fatal("begin put the prepared key on the live session")
+	}
+	u, _ := url.Parse(start.URL)
+	return s, pending, RedirectCallback{Pending: start.Pending, Redirect: "http://localhost:5173/auth/callback", Code: "valid-code", State: u.Query().Get("state"), Issuer: testIssuer}
+}
+
+func pendingSeed(t *testing.T, m *memoryPending, handle string) []byte {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var record redirectTransaction
+	if err := json.Unmarshal(m.records[handle], &record); err != nil {
+		t.Fatal(err)
+	}
+	return record.Seed
+}
+
+// The key prepared at begin travels in that pending record only, signs the
+// completion, and is gone with the record.
+func TestRedirectPreparedKeyIsUsedOnceAndRemoved(t *testing.T) {
+	old, store, callback := preparedSetup(t)
+	seed := pendingSeed(t, store, callback.Pending)
+	if len(seed) != 32 {
+		t.Fatal("begin did not keep a prepared key")
+	}
+	want, _ := mldsa.NewPrivateKey(mldsa.MLDSA65(), seed)
+	fresh := &Session{Client: old.Client, Pending: store, Store: &memoryStore{}}
+	if _, err := fresh.CompleteRedirect(context.Background(), callback); err != nil {
+		t.Fatal(err)
+	}
+	if !fresh.key.(*mldsa.PrivateKey).Equal(want) || fresh.certificate.PemPrivateKey == "" {
+		t.Fatal("completion did not sign in with the prepared key")
+	}
+	if len(store.records) != 0 {
+		t.Fatal("prepared key outlived its sign-in")
+	}
+}
+
+func TestRedirectWithoutPreparedKeyKeepsNone(t *testing.T) {
+	_, store, callback, _ := redirectSetup(t)
+	if pendingSeed(t, store, callback.Pending) != nil {
+		t.Fatal("plain begin stored a key")
+	}
+}
+
+// Each pending sign-in has its own key; a cancelled or failed one takes its
+// key with it, and one pinned to a realm is not completed for another.
+func TestRedirectPreparedKeyBelongsToOneSignIn(t *testing.T) {
+	s, store, first := preparedSetup(t)
+	pinned, err := s.BeginRedirectWithKey(context.Background(), "", testIssuer, "http://localhost:5173/auth/callback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled, err := s.BeginRedirectWithKey(context.Background(), "", "", "http://localhost:5173/auth/callback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeds := map[string]bool{}
+	for _, h := range []string{first.Pending, pinned.Pending, cancelled.Pending} {
+		seeds[string(pendingSeed(t, store, h))] = true
+	}
+	if len(seeds) != 3 {
+		t.Fatal("pending sign-ins share a key")
+	}
+	if err := s.CancelRedirect(cancelled.Pending); err != nil || store.records[cancelled.Pending] != nil {
+		t.Fatal("cancel kept the prepared key", err)
+	}
+	u, _ := url.Parse(pinned.URL)
+	other := RedirectCallback{Pending: pinned.Pending, Redirect: first.Redirect, Code: "valid-code", State: u.Query().Get("state"), Issuer: AuthBase + "/realms/other"}
+	if _, err := (&Session{Client: s.Client, Pending: store}).CompleteRedirect(context.Background(), other); err == nil {
+		t.Fatal("completed a pinned sign-in for another issuer")
+	}
+	first.State = pinned.Pending // any wrong state
+	if _, err := (&Session{Client: s.Client, Pending: store}).CompleteRedirect(context.Background(), first); err == nil {
+		t.Fatal("completed with a wrong state")
+	}
+	if len(store.records) != 0 {
+		t.Fatal("failed completions kept their prepared keys")
+	}
+}

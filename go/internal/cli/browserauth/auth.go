@@ -229,6 +229,7 @@ func (s *Session) prepareLogin(ctx context.Context, email, issuer, redirect stri
 	}
 	return m, m.Authorize + "?" + strings.ReplaceAll(q.Encode(), "+", "%20"), pending, nil
 }
+
 // useSeed makes the operator key from an ML-DSA-65 seed.
 func (s *Session) useSeed(seed []byte) error {
 	sk, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), seed)
