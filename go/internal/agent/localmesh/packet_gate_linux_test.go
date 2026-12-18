@@ -42,7 +42,7 @@ func authorizeTestPacket(n *Node, packet []byte) {
 	n.ingressPaths.Store(&ingressPaths{{src, 7}: time.Now().Add(time.Minute)})
 }
 
-func TestIngressRequiresSignedFeasiblePath(t *testing.T) {
+func TestIngressRequiresSignedLivePath(t *testing.T) {
 	n := new(Node)
 	packet := make([]byte, 40)
 	packet[0] = 0x60
