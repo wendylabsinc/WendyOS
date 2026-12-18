@@ -111,68 +111,17 @@ type radioCandidate struct {
 	seen         time.Time
 	firstAttempt time.Time
 	quickRetries int
-	verifiedNDI  string
-	faultAt      time.Time
-	faultPending bool
 }
 
 func (c *radioCandidate) observe(peer meshid.Device, handle string, localNMI, peerNMI string, now time.Time) {
 	if c.device != peer {
 		c.quickRetries = 0
-		c.verifiedNDI = ""
-		c.faultAt = time.Time{}
-		c.faultPending = false
 		c.firstAttempt = now
 		if localNMI == "" || localNMI >= strings.ToLower(peerNMI) {
 			c.firstAttempt = now.Add(5*time.Second + rand.N(5*time.Second))
 		}
 	}
 	c.device, c.handle, c.seen = peer, handle, now
-}
-
-// A Request can arrive without its transmitter address. Treat its initiator
-// NDI as a hint about an old authenticated neighbor. Only fresh discovery
-// provides the address for a new attempt.
-func noteUnattributedRequest(ndi string, candidates map[string]radioCandidate, active map[string]*radioLink, now time.Time) {
-	if !validMAC(ndi) {
-		return
-	}
-	var match string
-	for nmi, c := range candidates {
-		if !strings.EqualFold(c.verifiedNDI, ndi) || now.Sub(c.seen) > time.Minute {
-			continue
-		}
-		if match != "" {
-			return
-		}
-		match = nmi
-	}
-	c, ok := candidates[match]
-	if !ok || (!c.faultAt.IsZero() && now.Sub(c.faultAt) < time.Minute) {
-		return
-	}
-	for _, link := range active {
-		if link.peer.NMI == match && (link.healthy || link.draining || link.peer.NDI != "") {
-			return
-		}
-	}
-	c.faultAt, c.faultPending = now, true
-	candidates[match] = c
-}
-
-func (c *radioCandidate) retryAfterDiscovery(now time.Time, nmi string, active map[string]*radioLink) bool {
-	if !c.faultPending {
-		return false
-	}
-	if now.Sub(c.faultAt) > 35*time.Second {
-		c.faultPending = false
-		return false
-	}
-	if hasRadioLink(nmi, active) {
-		return false
-	}
-	c.faultPending = false
-	return true
 }
 
 // A previously authenticated neighbor gets two early opportunities to rejoin.
@@ -383,7 +332,8 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 		return err
 	}
 	capabilities := fields(nanStatus)
-	matchOpenResponse := capabilities["open_response_match"] == "1"
+	// Older supplicants reject two_way and always require a Confirm.
+	twoWay := capabilities["ndp_two_way"] == "1"
 	localNMI := strings.ToLower(capabilities["nmi"])
 	if !validMAC(localNMI) {
 		localNMI = ""
@@ -503,8 +453,8 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 				continue
 			}
 			request := fmt.Sprintf("NAN_NDP_REQUEST handle=%s ndi=%s peer_nmi=%s peer_id=%s ssi=%s", sub, ndiName, nmi, c.handle, ssi)
-			if matchOpenResponse && validMAC(c.verifiedNDI) {
-				request += " expected_peer_ndi=" + c.verifiedNDI
+			if twoWay {
+				request += " two_way=1"
 			}
 			if _, err := control.command(request); err == nil {
 				active[nmi] = &radioLink{peer: radioPeer{Device: c.device, NMI: nmi, Outgoing: true, Lease: lease}, since: time.Now()}
@@ -536,8 +486,6 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 			if l := handleRadioHealth(h, active, queue, retryAt, time.Now(), emit); l != nil && h.Up {
 				if c, ok := candidates[h.Peer.NMI]; ok && c.device == h.Peer.Device {
 					c.quickRetries = 2
-					c.verifiedNDI = h.Peer.NDI
-					c.faultPending = false
 					candidates[h.Peer.NMI] = c
 				}
 				if selection != nil {
@@ -629,8 +577,6 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 					return err
 				}
 			}
-		case "NAN-UNATTRIBUTED-REQUEST":
-			noteUnattributedRequest(v["init_ndi"], candidates, active, time.Now())
 		case "NAN-DISCOVERY-RESULT":
 			if v["subscribe_id"] != sub {
 				continue
@@ -657,13 +603,8 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 				now := time.Now()
 				firstSighting := !exists || candidate.device != peer
 				candidate.observe(peer, v["publish_id"], localNMI, nmi, now)
-				retry := candidate.retryAfterDiscovery(now, nmi, active)
-				if retry {
-					delete(retryAt, nmi)
-					logger.Debug("NAN rediscovered peer after an unattributed Request", zap.String("nmi", nmi))
-				}
 				candidates[nmi] = candidate
-				if retry || (firstSighting && !now.Before(candidate.firstAttempt)) {
+				if firstSighting && !now.Before(candidate.firstAttempt) {
 					tryCandidates()
 				}
 			}
