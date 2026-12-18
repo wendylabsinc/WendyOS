@@ -200,10 +200,14 @@ func (b *Backend) PreviewOpenApp(id uint64, app string) (string, error) {
 	if p == nil {
 		return "", errors.New("camera preview is closed")
 	}
+	return p.openApp(app, probeEveryOpen)
+}
+
+func (p *cameraPreview) openApp(app string, probe appProbePolicy) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := p.ctx.Err(); err != nil {
 		return "", err
 	}
-	return p.backend.OpenApp(app, p.backend.session)
+	return p.backend.openApp(app, p.backend.session, probe)
 }

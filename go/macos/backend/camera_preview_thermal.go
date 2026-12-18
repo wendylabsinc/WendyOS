@@ -11,16 +11,15 @@ import (
 	"time"
 )
 
-// PreviewThermalFrames reads the paired thermal channels from the address
-// PreviewOpenApp returns: the app forward for mesh and Cloud connections,
-// plain HTTP to the device for a direct LAN connection. Callers cannot supply
-// a URL, port, app identity or redirect target.
+// PreviewThermalFrames reads the paired thermal channels over the session's
+// app forward for mesh and Cloud, or directly over HTTP on the LAN. Callers
+// cannot supply a URL, port, app identity or redirect target.
 func (b *Backend) PreviewThermalFrames(id uint64) (json.RawMessage, error) {
 	p := b.preview(id)
 	if p == nil {
 		return nil, errors.New("camera preview is closed")
 	}
-	address, err := b.PreviewOpenApp(id, "dev.wendy.thermal-viewer")
+	address, err := p.openApp("dev.wendy.thermal-viewer", probeNewForward)
 	if err != nil {
 		return nil, err
 	}
