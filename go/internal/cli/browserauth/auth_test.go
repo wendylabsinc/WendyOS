@@ -22,8 +22,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
 type doerFunc func(*http.Request) (*http.Response, error)
@@ -423,5 +426,63 @@ func TestUserInfoSubjectMismatch(t *testing.T) {
 	}
 	if p.Email != "" || p.ProfileWarning == "" {
 		t.Fatal("accepted another operator's profile")
+	}
+}
+
+func TestBrowserLoginRequestsPerEndpoint(t *testing.T) {
+	s, _ := setup(t, nil)
+	var mu sync.Mutex
+	seen := map[string]int{}
+	next := s.Client
+	s.Client = doerFunc(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		seen[r.URL.String()]++
+		mu.Unlock()
+		return next.Do(r)
+	})
+	if _, err := s.Complete(context.Background(), "valid-code", s.state, testIssuer); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{
+		testIssuer + "/.well-known/openid-configuration": 1,
+		testIssuer + "/.well-known/jwks.json":            1,
+		testIssuer + "/oauth2/token":                     3, // code (+ nonce retry) and Cloud refresh
+		testIssuer + "/userinfo":                         1,
+		IdentityEndpoint:                                 1,
+	}
+	if fmt.Sprint(seen) != fmt.Sprint(want) {
+		t.Fatalf("requests per endpoint = %v, want %v", seen, want)
+	}
+}
+
+// Certificate and Cloud refresh run together; either failing must leave
+// nothing saved and no identity on the Session.
+func TestBrowserLoginPartialFailureKeepsNothing(t *testing.T) {
+	for failing, want := range map[string]string{"certificate": "pki-core identity endpoint returned 500", "refresh": "invalid_grant"} {
+		t.Run(failing, func(t *testing.T) {
+			s, _ := setup(t, nil)
+			store := &memoryStore{}
+			s.Store = store
+			next := s.Client
+			s.Client = doerFunc(func(r *http.Request) (*http.Response, error) {
+				if failing == "certificate" && r.URL.String() == IdentityEndpoint {
+					return reply(500, map[string]string{"error": "unavailable"}), nil
+				}
+				if failing == "refresh" && r.URL.String() == testIssuer+"/oauth2/token" {
+					raw, _ := io.ReadAll(r.Body)
+					if f, _ := url.ParseQuery(string(raw)); f.Get("grant_type") == "refresh_token" {
+						return reply(400, map[string]string{"error": "invalid_grant"}), nil
+					}
+					r.Body = io.NopCloser(bytes.NewReader(raw))
+				}
+				return next.Do(r)
+			})
+			if _, err := s.Complete(context.Background(), "valid-code", s.state, testIssuer); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("Complete error = %v, want %q", err, want)
+			}
+			if store.raw != nil || s.certificate != (config.CertificateInfo{}) || s.tokens != (token{}) || s.profile != (Profile{}) {
+				t.Fatalf("partial sign-in kept state: saved=%t certificate=%t tokens=%t profile=%+v", store.raw != nil, s.certificate != (config.CertificateInfo{}), s.tokens != (token{}), s.profile)
+			}
+		})
 	}
 }
