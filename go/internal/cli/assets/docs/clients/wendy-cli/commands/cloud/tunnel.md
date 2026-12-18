@@ -6,6 +6,10 @@ sessions use the legacy broker.
 
 ## Usage
 
+Wendy Lite supports TCP forwarding to web ports registered by its native app.
+Compatible firmware is required; the command never updates it. See
+[Lite web servers](/docs/cloud/tunnel#prerequisites) for setup.
+
 ```sh
 wendy cloud tunnel [<local-port>:<remote-port>[/udp]] [flags]
 ```
