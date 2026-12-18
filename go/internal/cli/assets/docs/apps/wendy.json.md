@@ -547,13 +547,14 @@ must create and manage its own discovery and connection sessions.
 | `WENDY_NAN_NDI` | App-specific data interface for IP traffic. |
 | `WENDY_NAN_CLIENT_DIR` | Shared directory where your control client must bind its reply socket. A private `/tmp` socket cannot receive replies from the host. |
 
-Only the Wi-Fi Aware socket is exposed, not the host's ordinary Wi-Fi controls.
-However, the grant does not filter commands: a read-only mount still allows radio
-control. Grant it only to trusted apps. Do not issue radio-wide start, stop, or
-reset commands while other apps or Wendy Net use the radio.
+The socket accepts single-spaced Wi-Fi Aware discovery, follow-up, schedule, and
+data path commands. Radio-wide start and stop and the host's other Wi-Fi controls
+are refused, as is a handle your app's own publish or subscribe did not return. A
+data path must name `WENDY_NAN_NDI`. Apps still share one radio with Wendy Net,
+so grant it only to trusted apps.
 
-If the Wi-Fi service restarts, the agent restarts monitored apps to refresh their
-socket access. Redeploy apps with restart policy `no` yourself. Stopping or deleting
+If the Wi-Fi service or the agent restarts, the agent restarts monitored apps so
+they can set up their sessions again. Redeploy apps with restart policy `no` yourself. Stopping or deleting
 the app removes its private data interface while leaving shared Wi-Fi Aware
 available to other users.
 

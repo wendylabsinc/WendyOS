@@ -3,6 +3,7 @@ package containerd
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -33,37 +34,88 @@ func nanTestSocketPath(t *testing.T) string {
 	return filepath.Join(dir, "nan0")
 }
 
-func TestStaleNANSocketContainers(t *testing.T) {
-	dir := t.TempDir()
-	oldPath, hostPath := filepath.Join(dir, "old.sock"), filepath.Join(dir, "nan0")
-	oldListener, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: oldPath, Net: "unixgram"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer oldListener.Close()
-	hostListener, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: hostPath, Net: "unixgram"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer hostListener.Close()
-	oldInfo, err := os.Stat(oldPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hostInfo, err := os.Stat(hostPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldHostPath, oldStat := localoci.NANControlSocketHostPath, nanSocketStat
-	localoci.NANControlSocketHostPath = hostPath
-	mountedInfo := oldInfo
-	nanSocketStat = func(path string) (os.FileInfo, error) {
-		if path == "/proc/1234/root"+localoci.NANControlSocketContainerPath {
-			return mountedInfo, nil
+// useNANRelayPaths points the relay directories and the supplicant socket at a
+// short temporary directory, and stops every relay when the test ends. It
+// returns the supplicant socket's path.
+func useNANRelayPaths(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Dir(nanTestSocketPath(t))
+	oldProxy, oldClients, oldHost, oldOwner := nanProxyRootPath, nanClientRootPath, localoci.NANControlSocketHostPath, setNANSocketOwner
+	nanProxyRootPath, nanClientRootPath = filepath.Join(dir, "p"), filepath.Join(dir, "c")
+	localoci.NANControlSocketHostPath = filepath.Join(dir, "nan0")
+	setNANSocketOwner = func(string) error { return nil }
+	t.Cleanup(func() {
+		nanRelays.Lock()
+		var apps []string
+		for app := range nanRelays.byApp {
+			apps = append(apps, app)
 		}
-		return os.Stat(path)
+		nanRelays.Unlock()
+		for _, app := range apps {
+			stopNANRelay(app)
+		}
+		nanProxyRootPath, nanClientRootPath, localoci.NANControlSocketHostPath, setNANSocketOwner = oldProxy, oldClients, oldHost, oldOwner
+	})
+	return localoci.NANControlSocketHostPath
+}
+
+// listenSupplicant binds a fresh socket at path, as wpa_supplicant does each
+// time it starts.
+func listenSupplicant(t *testing.T, path string) *net.UnixConn {
+	t.Helper()
+	_ = os.Remove(path)
+	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { localoci.NANControlSocketHostPath, nanSocketStat = oldHostPath, oldStat })
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+func TestEnsureNANRelayServesTheAppsControlSocket(t *testing.T) {
+	host := useNANRelayPaths(t)
+	listenSupplicant(t, host)
+	const appID = "com.example.camera"
+	if err := os.MkdirAll(nanAppClientDir(appID), 0o770); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(nanAppSocketDir(appID), "nan0")
+
+	if err := ensureNANRelay(zap.NewNop(), appID, nanAppNDI(appID)); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.Lstat(socket)
+	if err != nil || first.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("no control socket at %s: %v", socket, err)
+	}
+
+	// A second service of the app must not cut off the first one's sessions.
+	if err := ensureNANRelay(zap.NewNop(), appID, nanAppNDI(appID)); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := os.Lstat(socket); err != nil || !os.SameFile(first, again) {
+		t.Fatalf("a running relay was replaced: %v", err)
+	}
+
+	// wpa_supplicant restarted: what the old relay was attached to is gone.
+	listenSupplicant(t, host)
+	if err := ensureNANRelay(zap.NewNop(), appID, nanAppNDI(appID)); err != nil {
+		t.Fatal(err)
+	}
+	if replaced, err := os.Lstat(socket); err != nil || os.SameFile(first, replaced) {
+		t.Fatalf("the relay still serves a supplicant socket that was replaced: %v", err)
+	}
+
+	stopNANRelay(appID)
+	if _, err := os.Lstat(nanAppSocketDir(appID)); !os.IsNotExist(err) {
+		t.Fatalf("a stopped relay left its socket directory: %v", err)
+	}
+}
+
+func TestStaleNANSocketContainers(t *testing.T) {
+	host := useNANRelayPaths(t)
+	listenSupplicant(t, host)
+	nan := map[string]string{appconfig.EntitlementAnnotationKeyPrefix + appconfig.EntitlementNAN: "{}"}
 
 	for _, tc := range []struct {
 		name      string
@@ -71,10 +123,10 @@ func TestStaleNANSocketContainers(t *testing.T) {
 		running   bool
 		wantStale bool
 	}{
-		{"nan", map[string]string{appconfig.EntitlementAnnotationKeyPrefix + appconfig.EntitlementNAN: "{}"}, true, true},
+		{"nan", nan, true, true},
 		{"ordinary app", map[string]string{}, true, false},
 		{"explicitly stopped", map[string]string{appconfig.EntitlementAnnotationKeyPrefix + appconfig.EntitlementNAN: "{}", labelKeyStoppedByUser: "true"}, true, false},
-		{"stopped task", map[string]string{appconfig.EntitlementAnnotationKeyPrefix + appconfig.EntitlementNAN: "{}"}, false, false},
+		{"stopped task", nan, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			labels := map[string]string{labelKeyAppID: "camera", labelKeyAppVersion: "1"}
@@ -95,22 +147,38 @@ func TestStaleNANSocketContainers(t *testing.T) {
 			}
 			defer remote.Close()
 			client := &Client{client: remote, namespace: "wendy", logger: zap.NewNop()}
-			stale, err := client.StaleNANSocketContainers(context.Background())
+			staleNow := func() bool {
+				t.Helper()
+				stale, err := client.StaleNANSocketContainers(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return len(stale) == 1 && stale[0] == "camera"
+			}
+
+			// The agent has just started: a running app has no relay.
+			if got := staleNow(); got != tc.wantStale {
+				t.Fatalf("with no relay, stale=%t; want %t", got, tc.wantStale)
+			}
+			upstream, err := os.Stat(host)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := len(stale) == 1 && stale[0] == "camera"; got != tc.wantStale {
-				t.Fatalf("stale containers = %v, want stale=%t", stale, tc.wantStale)
+			nanRelays.Lock()
+			nanRelays.byApp["camera"] = &nanRelay{proxy: io.NopCloser(nil), upstream: upstream}
+			nanRelays.Unlock()
+			if staleNow() {
+				t.Fatal("an app with a relay on the current supplicant socket was marked stale")
 			}
-			mountedInfo = hostInfo
-			fresh, err := client.StaleNANSocketContainers(context.Background())
-			if err != nil || len(fresh) != 0 {
-				t.Fatalf("fresh socket: %v, %v", fresh, err)
+			// wpa_supplicant restarted under a relay that is still running.
+			listenSupplicant(t, host)
+			if got := staleNow(); got != tc.wantStale {
+				t.Fatalf("after the supplicant replaced its socket, stale=%t; want %t", got, tc.wantStale)
 			}
-			mountedInfo = oldInfo
+			stopNANRelay("camera")
 		})
 	}
-	localoci.NANControlSocketHostPath = filepath.Join(dir, "missing")
+	localoci.NANControlSocketHostPath = filepath.Join(filepath.Dir(host), "missing")
 	client := nanLifecycleClient(t, "camera", true)
 	stale, err := client.StaleNANSocketContainers(context.Background())
 	if err != nil || len(stale) != 0 {
@@ -285,7 +353,7 @@ func TestNANPreparationWaitsForProviderManagementTransaction(t *testing.T) {
 	defer unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := prepareNANEntitlement(ctx, "camera"); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := prepareNANEntitlement(ctx, zap.NewNop(), "camera"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("app prepared during provider reset: %v", err)
 	}
 }

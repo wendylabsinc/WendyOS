@@ -76,9 +76,12 @@ type ApplyOptions struct {
 	// NANDataInterface is the app-specific NDI prepared before OCI creation.
 	NANDataInterface string
 	// NANClientDirectory is a host directory mounted at the same absolute
-	// path inside the container, so wpa_supplicant can reply to AF_UNIX
+	// path inside the container, so the agent's relay can reply to AF_UNIX
 	// datagram clients bound there from its own mount namespace.
 	NANClientDirectory string
+	// NANSocketDirectory is the host directory holding the app's filtered
+	// Wi-Fi Aware control socket, prepared before OCI creation.
+	NANSocketDirectory string
 }
 
 // ApplyEntitlements modifies an OCI spec in-place based on app config entitlements.
@@ -129,7 +132,7 @@ func ApplyEntitlements(spec *Spec, cfg *appconfig.AppConfig, opts ApplyOptions) 
 			}
 			applyAvahi(spec, opts.AvahiProxySocketDir)
 		case appconfig.EntitlementNAN:
-			if err := applyNAN(spec, opts.NANDataInterface, opts.NANClientDirectory); err != nil {
+			if err := applyNAN(spec, opts.NANDataInterface, opts.NANClientDirectory, opts.NANSocketDirectory); err != nil {
 				return err
 			}
 		case appconfig.EntitlementUSB:
@@ -931,25 +934,22 @@ func applySensorRead(spec *Spec) error {
 	return nil
 }
 
-// NANControlSocketHostPath is the wpa_supplicant control socket for nan0.
-// Bind the socket file rather than its parent directory: the latter also
-// contains the global and station Wi-Fi control sockets. The app must be
-// restarted if wpa_supplicant replaces this socket inode.
+// NANControlSocketHostPath is the wpa_supplicant control socket for nan0. It is
+// the daemon's whole control interface for that interface, so no container
+// mounts it: an app talks to the agent's relay (package nanproxy) instead.
 var NANControlSocketHostPath = "/run/wpa_supplicant/nan0"
 
-// NANControlSocketContainerPath is the fixed bind-mount target inspected by
-// the agent's restart monitor when wpa_supplicant replaces its host socket.
-const NANControlSocketContainerPath = "/run/wendy/nan/nan0"
-const ctrNANControlSocketPath = NANControlSocketContainerPath
+// NANSocketContainerDir is where an app's filtered control socket directory is
+// mounted, and NANControlSocketContainerPath the socket inside it. The
+// directory is mounted, not the socket, so the app finds a relay the agent
+// restarted at the same path.
+const (
+	NANSocketContainerDir         = "/run/wendy/nan"
+	NANControlSocketContainerPath = NANSocketContainerDir + "/nan0"
+	ctrNANControlSocketPath       = NANControlSocketContainerPath
+)
 
-func applyNAN(spec *Spec, ndi, clientDir string) error {
-	fi, err := os.Lstat(NANControlSocketHostPath)
-	if err != nil {
-		return fmt.Errorf("nan entitlement requires %s: %w", NANControlSocketHostPath, err)
-	}
-	if fi.Mode()&os.ModeSocket == 0 {
-		return fmt.Errorf("nan entitlement: %s is not a Unix socket", NANControlSocketHostPath)
-	}
+func applyNAN(spec *Spec, ndi, clientDir, socketDir string) error {
 	if ndi == "" {
 		return fmt.Errorf("nan entitlement: app NDI was not prepared")
 	}
@@ -959,15 +959,19 @@ func applyNAN(spec *Spec, ndi, clientDir string) error {
 	if fi, err := os.Lstat(clientDir); err != nil || !fi.IsDir() {
 		return fmt.Errorf("nan entitlement: client socket directory %s is unavailable", clientDir)
 	}
-	// SECURITY: nan is a device-trusted direct radio-control grant. A read-only
-	// bind protects this inode but does not filter Unix datagram commands:
-	// entitled apps can disrupt the shared cluster, including Wendy Net. The
-	// separate file mount keeps global/station control sockets inaccessible.
+	if socketDir == "" {
+		return fmt.Errorf("nan entitlement: control socket was not prepared")
+	}
+	if fi, err := os.Lstat(socketDir); err != nil || !fi.IsDir() {
+		return fmt.Errorf("nan entitlement: control socket directory %s is unavailable", socketDir)
+	}
+	// The relay passes on only an app session's own commands. Those still
+	// share one radio: an entitled app can crowd the cluster Wendy Net uses.
 	spec.Mounts = append(spec.Mounts, Mount{
-		Destination: ctrNANControlSocketPath,
-		Source:      NANControlSocketHostPath,
+		Destination: NANSocketContainerDir,
+		Source:      socketDir,
 		Type:        "bind",
-		Options:     []string{"bind", "nosuid", "noexec", "ro"},
+		Options:     []string{"rbind", "nosuid", "noexec", "nodev", "ro"},
 	})
 	spec.Mounts = append(spec.Mounts, Mount{
 		Destination: clientDir,
@@ -1191,16 +1195,17 @@ func applyAudio(spec *Spec) {
 	}
 }
 
-// statMajor extracts the device major number from the host node at path.
-// Exposed as a var so tests can inject majors without creating real device
-// nodes (which requires root and mknod).
-var statMajor = func(p string) (int64, error) {
-	var st syscall.Stat_t
-	if err := syscall.Stat(p, &st); err != nil {
-		return 0, err
-	}
-	return int64(unix.Major(uint64(st.Rdev))), nil
-}
+// statGlobNode reports the device numbers of a node a glob matched. A glob
+// matches whatever is in the host's /dev, so this is statCharDevice: it does
+// not follow a symlink to borrow its target's major, and it rejects anything
+// that is not a character device. Behind its own var so tests can inject
+// numbers for these globs alone.
+var statGlobNode = statCharDevice
+
+// miscMajor is the kernel's shared major for miscellaneous character devices.
+// Each minor under it is an unrelated driver (uinput, the watchdog, kvm, fuse,
+// device-mapper control), so a node on it is granted by its own minor.
+const miscMajor int64 = 10
 
 // boardDetect is the package-level board probe, behind a var so tests can
 // simulate Jetson/RPi/Generic hosts.
@@ -1451,6 +1456,10 @@ var jetsonExtraGlobs = []string{
 // major, and appends a deduplicated cgroup allow rule for that major. Missing
 // paths and stat errors are silently skipped so non-existent globs are
 // no-ops.
+//
+// A node on the misc major is the exception: it gets a rule for its own minor
+// and a pin record, because the rest of that major is other drivers and its
+// minor is assigned at boot.
 func allowMajorsFromGlob(spec *Spec, glob string) {
 	matches, err := filepath.Glob(glob)
 	if err != nil {
@@ -1458,8 +1467,20 @@ func allowMajorsFromGlob(spec *Spec, glob string) {
 	}
 	seen := existingMajors(spec)
 	for _, p := range matches {
-		major, err := statMajor(p)
+		major, minor, err := statGlobNode(p)
 		if err != nil {
+			continue
+		}
+		if major == miscMajor {
+			if !slices.ContainsFunc(spec.Linux.Resources.Devices, func(rule LinuxDeviceCgroup) bool {
+				return rule.Allow && rule.Major != nil && *rule.Major == major && rule.Minor != nil && *rule.Minor == minor
+			}) {
+				maj, min := major, minor
+				spec.Linux.Resources.Devices = append(spec.Linux.Resources.Devices, LinuxDeviceCgroup{
+					Allow: true, Type: "c", Major: &maj, Minor: &min, Access: "rw",
+				})
+			}
+			RecordPinnedDevice(spec, p, "c", major, minor)
 			continue
 		}
 		if seen[major] {
@@ -1477,6 +1498,28 @@ func allowMajorsFromGlob(spec *Spec, glob string) {
 			Access: "rw",
 		})
 	}
+}
+
+// NarrowMiscMajorGrant replaces a grant of the whole misc major, which the
+// camera entitlement gave on a Jetson because /dev/nvmap is a misc device, with
+// the camera nodes the host has now. It reports whether the spec changed, so a
+// container made by an earlier agent is corrected at its next start.
+func NarrowMiscMajorGrant(spec *Spec) bool {
+	if spec == nil || spec.Linux == nil || spec.Linux.Resources == nil {
+		return false
+	}
+	rules := spec.Linux.Resources.Devices
+	kept := slices.DeleteFunc(slices.Clone(rules), func(rule LinuxDeviceCgroup) bool {
+		return rule.Allow && rule.Major != nil && *rule.Major == miscMajor && rule.Minor == nil
+	})
+	if len(kept) == len(rules) {
+		return false
+	}
+	spec.Linux.Resources.Devices = kept
+	for _, glob := range jetsonExtraGlobs {
+		allowMajorsFromGlob(spec, glob)
+	}
+	return true
 }
 
 // existingMajors returns the set of major numbers already covered by an
