@@ -27,6 +27,14 @@ func notification(camera: VideoDevice, reading: ThermalReading, recipients: [Str
         "pixel_y": .with { $0.numberValue = Double(reading.y) },
         "temperature_provenance": .with { $0.stringValue = reading.provenance },
     ]
+    if let stamp = reading.sourceTimestampNs {
+        // A ROS temperature source is not a video camera ID. Do not make a
+        // client select camera zero or treat a topic name as a USB stable ID.
+        request.metadata.fields.removeValue(forKey: "camera_id")
+        request.metadata.fields.removeValue(forKey: "camera_stable_id")
+        request.metadata.fields["source_timestamp_ns"] = .with { $0.stringValue = String(stamp) }
+        request.metadata.fields["source_id"] = .with { $0.stringValue = camera.stableID }
+    }
     return request
 }
 
@@ -57,22 +65,32 @@ struct PendingAlert: Sendable {
 struct AlertState {
     var recipients: [String] = []
     var threshold: Double = 80
+    var recordingCampaign: String?
     private var hot: Set<String> = []
     private var queue: [PendingAlert] = []
     private(set) var nextAttempt = Date.distantPast
 
-    mutating func observe(camera: VideoDevice, reading: ThermalReading) {
+    @discardableResult
+    mutating func observe(camera: VideoDevice, reading: ThermalReading) -> NotificationRequest? {
         let key = camera.monitorKey
         // Conversion arithmetic can place an exact boundary a few ULPs above it.
         guard reading.celsius > threshold + 1e-9 else {
             hot.remove(key)
-            return
+            return nil
         }
-        guard hot.insert(key).inserted else { return }
+        guard hot.insert(key).inserted else { return nil }
         // Coalesce repeated excursions while this camera already has an unsent
         // alert. Capture the first event even if other cameras use the send slot.
-        guard !queue.contains(where: { $0.cameraKey == key }) else { return }
-        queue.append(.init(cameraKey: key, request: notification(camera: camera, reading: reading, recipients: recipients, threshold: threshold)))
+        var request = notification(camera: camera, reading: reading, recipients: recipients, threshold: threshold)
+        if let recordingCampaign {
+            request.metadata.fields["recording_event_id"] = .with { $0.stringValue = request.notificationID }
+            request.metadata.fields["recording_campaign"] = .with { $0.stringValue = recordingCampaign }
+        }
+        if !queue.contains(where: { $0.cameraKey == key }) {
+            queue.append(.init(cameraKey: key, request: request))
+        }
+        // Every excursion is recorded even while its camera's Cloud alert waits.
+        return request
     }
 
     mutating func next(now: Date) -> PendingAlert? {
@@ -111,16 +129,33 @@ extension VideoDevice {
 actor AlertCoordinator {
     private var state = AlertState()
     private let sender: NotificationSender?
+    private let recordingQueue: RecordingQueue?
 
-    init(sender: NotificationSender?, recipients: [String] = [], threshold: Double = 80) { self.sender = sender; state.recipients = recipients; state.threshold = threshold }
+    init(sender: NotificationSender?, recipients: [String] = [], threshold: Double = 80,
+         recording: ThermalRecording? = nil) {
+        self.sender = sender; state.recipients = recipients; state.threshold = threshold
+        state.recordingCampaign = recording?.campaign
+        recordingQueue = recording.map { RecordingQueue($0) }
+    }
 
-    func observe(camera: VideoDevice, reading: ThermalReading) {
-        state.observe(camera: camera, reading: reading)
+    func observe(camera: VideoDevice, reading: ThermalReading) async {
+        if let request = state.observe(camera: camera, reading: reading) {
+            await recordingQueue?.enqueue(request)
+        }
     }
 
     // A single sender drains the queue while camera readers keep processing
     // frames. A slow or unavailable Cloud connection cannot stall detection.
     func run() async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            if let recordingQueue { group.addTask { try await recordingQueue.run() } }
+            group.addTask { try await self.sendNotifications() }
+            defer { group.cancelAll() }
+            try await group.waitForAll()
+        }
+    }
+
+    private func sendNotifications() async throws {
         while !Task.isCancelled {
             if let alert = state.next(now: Date()) {
                 guard let sender else {

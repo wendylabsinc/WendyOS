@@ -14,6 +14,7 @@ struct ThermalReading: Sendable {
     let y: Int
     let provenance: String
     let summaryIdentity: [UInt16]?
+    var sourceTimestampNs: Int64? = nil
 
     init(celsius: Double, x: Int, y: Int, provenance: String) {
         self.celsius = celsius; self.x = x; self.y = y; self.provenance = provenance

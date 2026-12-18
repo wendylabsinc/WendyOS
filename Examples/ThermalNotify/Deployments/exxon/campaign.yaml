@@ -1,0 +1,18 @@
+# Discover and verify this topic on Exxon before deployment. Deployment arms it.
+version: 1
+name: exxon-thermal-alerts
+sources:
+  - ros2: /wendy_device/tc001_max/temperature
+    capture:
+      mode: continuous
+      store: both
+capture:
+  buffer: 5s
+  after_trigger: 10s
+  drain: 2s
+  triggers:
+    - event: thermal_threshold_exceeded
+upload:
+  when: manual
+export:
+  annotation: none
