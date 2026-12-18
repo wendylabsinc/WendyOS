@@ -300,3 +300,22 @@ func TestInternetDefaultRouteEntitlement(t *testing.T) {
 		}
 	}
 }
+
+func TestVirtualNetworkWiring(t *testing.T) {
+	on, off := true, false
+	for _, internet := range []*bool{nil, &off, &on} {
+		entries := []appconfig.Entitlement{{Type: appconfig.EntitlementNetwork, Mode: "virtual", Internet: internet}}
+		for _, isolation := range []string{"", "isolated", "shared-network", "shared-ipc"} {
+			if !needsCNIBridgeWiring(isolation, "", entries) || !needsGatewayDNS(isolation, entries) || !needsPeerNetwork(isolation, entries) {
+				t.Fatalf("missing virtual attachment with isolation %q", isolation)
+			}
+		}
+		if needsInternetDefaultRoute(entries) != (internet != nil && *internet) {
+			t.Fatalf("incorrect default route for %+v", entries)
+		}
+		ent, _ := findMeshEntitlement(entries)
+		if ent.ServiceCIDR != appconfig.DefaultVirtualServiceCIDR {
+			t.Fatalf("route: %q", ent.ServiceCIDR)
+		}
+	}
+}

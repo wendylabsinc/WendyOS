@@ -21,20 +21,17 @@ service in [`wendy.json`](./wendy.json):
 ```json
 {
   "type": "network",
-  "mode": "mesh",
+  "mode": "virtual",
   "serviceCIDR": "10.99.0.0/16",
   "ports": [{ "host": 9090, "container": 9090 }]
 }
 ```
 
 - `camera` grants access to the host's V4L2 device (`/dev/video*`).
-- `mode: "mesh"` grants the container egress to the mesh service CIDR, and
-  `ports` publishes host port 9090 so a peer can dial in and reach
-  `camserver`'s listener at `device-<idOfThisDevice>.cloud.wendy.dev:9090`.
-- `isolation: "isolated"` (top-level) is required for the mesh route to have
-  a network namespace to live in — see [HelloMesh's
-  README](../HelloMesh/README.md#why-isolation-isolated) for the full
-  explanation; the same reasoning applies here.
+- `mode: "virtual"` gives the app an isolated network. The port mapping lets
+  peers reach `camserver` on TCP port 9090. The app uses the default service
+  route and leaves outbound internet access disabled.
+- `isolation: "isolated"` gives `camserver` its own network namespace.
 
 Unlike [HelloMesh](../HelloMesh), which is a symmetric fleet where every node
 is a peer, RemoteCam is a directed pair: this app only serves (it never
@@ -116,10 +113,7 @@ against real hardware** — only type-checked by careful reading against
 HelloVideo's proven ioctl sequence, which it copies verbatim. Do not treat it
 as tested. What *has* been verified:
 
-- `wendy json validate` passes against this branch's schema (the globally
-  installed `wendy` CLI predates mesh-mode support and rejects `mode: "mesh"`
-  on **any** app, including the pre-existing HelloMesh example — that's a
-  stale-binary issue, not a problem with this app's `wendy.json`).
+- `wendy json validate` checks the manifest with a CLI that supports virtual networking.
 - `swift build --target RemoteCamWire` succeeds on macOS: the wire protocol
   and socket code type-check and build cleanly, cross-platform.
 - The framing logic (`readFrame`/`writeFrame`/`encodeFrameRGBPayload`) was

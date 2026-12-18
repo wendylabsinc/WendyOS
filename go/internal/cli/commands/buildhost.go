@@ -458,7 +458,7 @@ func runRemoteBuild(
 		// One build produces one image for one platform. A device of a different
 		// architecture cannot run it, and finding that out after delivery would
 		// leave a camera holding an image it can never start.
-		if err := assertSamePlatform(ctx, name, conn, platform); err != nil {
+		if err := checkFleetTarget(ctx, name, conn, platform, appCfg); err != nil {
 			return err
 		}
 		t, err := targetPushTarget(ctx, conn, appRepository(appCfg))
@@ -880,21 +880,21 @@ func connectFleetDevice(ctx context.Context, name string) (*grpcclient.AgentConn
 	return sel.Agent, nil
 }
 
-// assertSamePlatform refuses a fleet whose members do not all run the image
+// checkFleetTarget refuses a fleet whose members do not all run the image
 // that is about to be built.
 //
 // One build produces one image for one platform. Delivering it to a device of
 // another architecture leaves that camera holding an image it can never start
 // -- a failure that surfaces long after the deploy reported success, on the
 // device least likely to be watched.
-func assertSamePlatform(ctx context.Context, name string, conn *grpcclient.AgentConnection, platform string) error {
+func checkFleetTarget(ctx context.Context, name string, conn *grpcclient.AgentConnection, platform string, cfg *appconfig.AppConfig) error {
 	// Resolved the SAME way the primary device's platform was, via
 	// resolveAgentPlatform. Comparing the raw agent OS instead looks equivalent
 	// and is not: a WendyOS device reports "wendyos", never "linux", so a check
 	// against the platform string's OS half rejects every device it is asked
 	// about. Measured -- it refused ccr1 for a linux/arm64 build that ccr1 runs
 	// perfectly well.
-	versionResp, err := conn.AgentService.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{})
+	versionResp, err := agentVersionForRun(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("determining what %s runs: %w", name, err)
 	}
@@ -907,7 +907,7 @@ func assertSamePlatform(ctx context.Context, name string, conn *grpcclient.Agent
 		return fmt.Errorf("%s is %s but this build targets %s; one build makes one image for one platform, so deploy %s separately",
 			name, got, platform, name)
 	}
-	return nil
+	return checkRunNetworkModes(versionResp, name, cfg)
 }
 
 // Thresholds for the build host's BuildKit cache directory.

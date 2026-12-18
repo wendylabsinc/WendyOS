@@ -92,6 +92,7 @@ const meshResolvConfDir = "/run/wendy/mesh"
 // Ensure/Release pairing invariant is unit-testable without binding UDP
 // listeners or running iptables.
 type meshDNSService interface {
+	StartInternetDNS(path, gateway string) (func(), error)
 	EnsureListener(gatewayIP string) error
 	ReleaseListener(gatewayIP string)
 }
@@ -158,6 +159,43 @@ func (c *Client) ensureMeshDNS(containerName, gateway string) bool {
 	return true
 }
 
+// refreshInternetDNS runs under the concrete container lifecycle lock. Keep
+// the close function per owner so even a failed restart revokes the old socket.
+func (c *Client) refreshInternetDNS(owner, path, gateway string) error {
+	c.releaseInternetDNS(owner)
+	if c.meshDNS == nil {
+		return fmt.Errorf("DNS service unavailable")
+	}
+	closeDNS, err := c.meshDNS.StartInternetDNS(path, gateway)
+	if err != nil {
+		return fmt.Errorf("enabling internet DNS for %q: %w", owner, err)
+	}
+	c.meshMu.Lock()
+	select {
+	case <-c.meshIngressStop:
+		c.meshMu.Unlock()
+		closeDNS()
+		return fmt.Errorf("agent stopped while starting internet DNS")
+	default:
+	}
+	if c.internetDNS == nil {
+		c.internetDNS = make(map[string]func())
+	}
+	c.internetDNS[owner] = closeDNS
+	c.meshMu.Unlock()
+	return nil
+}
+
+func (c *Client) releaseInternetDNS(owner string) {
+	c.meshMu.Lock()
+	stop := c.internetDNS[owner]
+	delete(c.internetDNS, owner)
+	c.meshMu.Unlock()
+	if stop != nil {
+		stop()
+	}
+}
+
 // releaseMeshDNS drops the DNS-listener reference containerName holds, if
 // any. It is idempotent: the held-map entry is consumed on the first call,
 // so a container torn down twice (stopOne followed by deleteOne) releases
@@ -165,6 +203,7 @@ func (c *Client) ensureMeshDNS(containerName, gateway string) bool {
 // releases nothing. Guarded by meshMu (not c.mu) because deleteOne runs
 // with c.mu already held by DeleteContainer, while stopOne runs without it.
 func (c *Client) releaseMeshDNS(containerName, appID string) {
+	c.releaseInternetDNS(containerName)
 	if c.meshDNS == nil {
 		return
 	}
@@ -186,12 +225,12 @@ func (c *Client) releaseMeshDNS(containerName, appID string) {
 	c.meshDNS.ReleaseListener(gw)
 }
 
-// findMeshEntitlement returns the network entitlement with mode "mesh" from
-// entitlements, if one is present. Apps without the mesh entitlement (no
-// network entitlement, or network mode host/host-admin/none) get ok == false,
-// which callers must treat as a complete no-op — mesh wiring must never run
-// for a container that did not request it.
+// findMeshEntitlement returns the peer policy for virtual or legacy mesh
+// attachments, including the effective service route.
 func findMeshEntitlement(entitlements []appconfig.Entitlement) (ent appconfig.Entitlement, ok bool) {
+	if v, ok := appconfig.VirtualNetwork(entitlements); ok {
+		return v, true
+	}
 	for _, e := range entitlements {
 		if e.Type == appconfig.EntitlementNetwork && e.Mode == "mesh" {
 			return e, true
@@ -470,7 +509,11 @@ func (c *Client) applyMeshEgress(entitlements []appconfig.Entitlement, container
 	// function that needs to release it; the paired release lives in
 	// teardownMeshEgress (invoked from stopOne and deleteOne) and only fires
 	// for containers whose acquisition actually succeeded (held map).
-	c.ensureMeshDNS(containerName, params.gateway)
+	if !c.ensureMeshDNS(containerName, params.gateway) {
+		if _, virtual := appconfig.VirtualNetwork(entitlements); virtual {
+			return fmt.Errorf("virtual gateway DNS unavailable for %q", containerName)
+		}
+	}
 
 	// CNI's bind mount is released after app startup. The mDNS bridge remains
 	// alive for the task and must use that task's live namespace path when it
@@ -624,17 +667,42 @@ func (c *Client) beginMeshIngressRun(containerName string) uint64 {
 	return c.meshIngressNext
 }
 
-func (c *Client) releaseMeshIngressRun(containerName string, generation uint64) {
+func (c *Client) releaseMeshIngressRun(containerName string, generation uint64) bool {
 	c.meshIngressMu.Lock()
 	defer c.meshIngressMu.Unlock()
 	if generation == 0 || c.meshIngressRuns[containerName] != generation {
-		return
+		return false
 	}
 	if c.meshMDNS != nil {
 		c.meshMDNS.StopMeshApp(containerName)
 	}
 	c.meshIngress.Release(containerName)
 	delete(c.meshIngressRuns, containerName)
+	return true
+}
+
+// Drop peer admission immediately on exit. Serialize DNS cleanup with the
+// next start so a delayed exit cannot remove a replacement task's resolver.
+func (c *Client) releaseExitedTaskNetwork(owner string, generation uint64) {
+	if !c.releaseMeshIngressRun(owner, generation) {
+		return
+	}
+	c.meshMu.Lock()
+	hasDNS := c.internetDNS[owner] != nil
+	c.meshMu.Unlock()
+	if !hasDNS {
+		return
+	}
+	go func() {
+		unlock := c.lockNetworkOperation(owner)
+		defer unlock()
+		c.meshIngressMu.Lock()
+		_, running := c.meshIngressRuns[owner]
+		c.meshIngressMu.Unlock()
+		if !running {
+			c.releaseInternetDNS(owner)
+		}
+	}()
 }
 
 func (c *Client) releaseMeshIngress(containerName string) {
