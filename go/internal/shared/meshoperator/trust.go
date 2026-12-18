@@ -9,11 +9,13 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/revocation"
 )
 
 // VerifiedOperator is a primary client-auth credential-path snapshot. It cannot
 // be constructed by role strings. Reverify against current local trust after a
-// trust/credential change; the snapshot is not an online revocation service.
+// trust/credential change or CRL refresh. A listed certificate is refused;
+// active mesh carriers also revalidate the original chain during maintenance.
 type VerifiedOperator struct {
 	operator  Operator
 	leaf      *x509.Certificate
@@ -54,16 +56,28 @@ func (v VerifiedOperator) Descriptor() CertificateDescriptor {
 // it does not replace this primary route-proof credential merely by sharing a
 // principal. P-256 primary paths remain usable when locally trusted as such.
 func VerifyPrimary(chain [][]byte, roots []*x509.Certificate, tenant meshid.Tenant, now time.Time) (VerifiedOperator, error) {
-	return verifyPrimary(chain, roots, tenant, now, nil)
+	return verifyPrimary(chain, roots, tenant, now, nil, revocation.RevokedOnly)
+}
+
+// AdmitPrimary is VerifyPrimary (or VerifyPrimaryWithPolicy for a non-nil
+// policy) for a new operator session: when the fleet set a grace, the
+// operator's revocation evidence must be within it, as on direct mTLS.
+// Rechecks of an established link use VerifyPrimaryWithPolicy instead.
+func AdmitPrimary(chain [][]byte, roots []*x509.Certificate, tenant meshid.Tenant, now time.Time, policy *certs.CertificateTimePolicy) (VerifiedOperator, error) {
+	level := revocation.RevokedOnly
+	if revocation.Default.Enforcing() {
+		level = revocation.Session
+	}
+	return verifyPrimary(chain, roots, tenant, now, policy, level)
 }
 
 // VerifyPrimaryWithPolicy retains primary trust and operator scope, and uses
 // only the receiver's explicitly local leaf-time policy.
 func VerifyPrimaryWithPolicy(chain [][]byte, roots []*x509.Certificate, tenant meshid.Tenant, now time.Time, policy certs.CertificateTimePolicy) (VerifiedOperator, error) {
-	return verifyPrimary(chain, roots, tenant, now, &policy)
+	return verifyPrimary(chain, roots, tenant, now, &policy, revocation.RevokedOnly)
 }
 
-func verifyPrimary(chain [][]byte, roots []*x509.Certificate, tenant meshid.Tenant, now time.Time, policy *certs.CertificateTimePolicy) (VerifiedOperator, error) {
+func verifyPrimary(chain [][]byte, roots []*x509.Certificate, tenant meshid.Tenant, now time.Time, policy *certs.CertificateTimePolicy, level revocation.Level) (VerifiedOperator, error) {
 	var result VerifiedOperator
 	if !tenant.IsValid() || len(chain) == 0 || len(chain) > 16 || len(roots) == 0 {
 		return result, errors.New("missing operator tenant, chain or primary trust")
@@ -117,7 +131,7 @@ func verifyPrimary(chain [][]byte, roots []*x509.Certificate, tenant meshid.Tena
 		base = policy.BaseTime(now)
 		leafNow = policy.LeafTimeAtBase(base, leaf.NotBefore)
 	}
-	window, err := certs.VerifyPeerCertificateChainWindow(leaf, parsed[1:], roots, x509.ExtKeyUsageClientAuth, base, leafNow)
+	window, err := certs.VerifyLivePeerCertificateChainWindow(leaf, parsed[1:], roots, x509.ExtKeyUsageClientAuth, base, leafNow, level)
 	if err != nil {
 		return result, err
 	}

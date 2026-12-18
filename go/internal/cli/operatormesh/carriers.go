@@ -17,6 +17,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/netmesh/carriers"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/liteusb"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
@@ -135,6 +136,11 @@ func (s *Session) connectRouter(ctx context.Context, candidate carriers.Candidat
 	}
 	var peer meshid.Device
 	config := &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, NextProtos: []string{meshoperatorlink.RouterALPN}, Certificates: []tls.Certificate{s.Node.Credentials.Certificate}, InsecureSkipVerify: true, SessionTicketsDisabled: true,
+		// A session outlives the CRL it had at Open: staple the newest one
+		// this process holds on every attachment.
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return certs.WithCurrentStaple(s.Node.Credentials.Certificate, s.routerConfig.Roots), nil
+		},
 		VerifyConnection: func(state tls.ConnectionState) error {
 			if len(state.PeerCertificates) == 0 {
 				return errors.New("the discovered router did not provide a TLS certificate")
