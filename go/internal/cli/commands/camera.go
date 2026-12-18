@@ -72,32 +72,30 @@ const (
 // unenrolled device serves its camera is the agent's decision; both agents
 // currently accept that risk until devices can be provisioned locally.
 func cameraServicePreflight(ctx context.Context, conn *grpcclient.AgentConnection, action cameraAction) error {
-	_, err := cameraPreflightVersion(ctx, conn, action)
-	return err
+	if err := diagnosticContextError(ctx); err != nil {
+		return err
+	}
+	return checkCameraAction(ctx, action, diagnosticAgentVersion(ctx, conn))
 }
 
-func cameraPreflightVersion(ctx context.Context, conn *grpcclient.AgentConnection, action cameraAction) (*agentpb.GetAgentVersionResponse, error) {
+func checkCameraAction(ctx context.Context, action cameraAction, version *agentpb.GetAgentVersionResponse) error {
 	if err := diagnosticContextError(ctx); err != nil {
-		return nil, err
-	}
-	version := diagnosticAgentVersion(ctx, conn)
-	if err := diagnosticContextError(ctx); err != nil {
-		return nil, err
+		return err
 	}
 	if !isSwiftMacAgent(version) {
-		return version, nil
+		return nil
 	}
 	switch action {
 	case cameraRawCapture:
-		return nil, fmt.Errorf("Wendy Agent for Mac currently streams H.264 video only")
+		return fmt.Errorf("Wendy Agent for Mac currently streams H.264 video only")
 	case cameraStableIDCapture:
-		return nil, fmt.Errorf("Stable V4L2 camera identifiers are not available on macOS")
+		return fmt.Errorf("Stable V4L2 camera identifiers are not available on macOS")
 	case cameraCustomCapture:
-		return nil, fmt.Errorf("Custom camera dimensions and frame rates are not yet supported by Wendy Agent for Mac")
+		return fmt.Errorf("Custom camera dimensions and frame rates are not yet supported by Wendy Agent for Mac")
 	case cameraNetworkManagement:
-		return nil, fmt.Errorf("network camera management is not supported by Wendy Agent for macOS")
+		return fmt.Errorf("network camera management is not supported by Wendy Agent for macOS")
 	}
-	return version, nil
+	return nil
 }
 
 func newCameraListCmd() *cobra.Command {
@@ -471,9 +469,20 @@ func newCameraWatchCmd() *cobra.Command {
 
 var resolveCameraTargetFn = resolveTarget
 
+// gRPC dials lazily. Either Cloud channel may still need admission and TLS
+// when we check for video recovery. Start the short probe only once connected.
+func cloudCameraVersion(ctx context.Context, conn *grpcclient.AgentConnection) *agentpb.GetAgentVersionResponse {
+	setup, cancel := context.WithTimeout(ctx, cloudAgentConnectTimeout)
+	defer cancel()
+	if awaitChannelReady(setup, conn.Conn) != nil {
+		return nil
+	}
+	return diagnosticAgentVersion(ctx, conn)
+}
+
 // Older agents can drop part of an H.264 picture under pressure. Verify the
 // dedicated channel itself, since the device can restart during camera selection.
-// If setup exceeds the normal version probe budget, keep the working connection.
+// Keep the working connection if setup or verification fails.
 func liveCameraConnection(ctx context.Context, conn *grpcclient.AgentConnection, version *agentpb.GetAgentVersionResponse) *grpcclient.AgentConnection {
 	const recovery = "video-h264-recovery"
 	if conn.DialLiveVideo == nil || !agentVersionHasFeature(version, recovery) {
@@ -483,7 +492,7 @@ func liveCameraConnection(ctx context.Context, conn *grpcclient.AgentConnection,
 	if err != nil {
 		return nil
 	}
-	if !agentVersionHasFeature(diagnosticAgentVersion(ctx, live), recovery) {
+	if !agentVersionHasFeature(cloudCameraVersion(ctx, live), recovery) {
 		live.Close()
 		return nil
 	}
@@ -547,8 +556,12 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 			case width != 0 || height != 0 || fps != 0:
 				captureAction = cameraCustomCapture
 			}
-			version, err := cameraPreflightVersion(ctx, conn, captureAction)
-			if err != nil {
+			probe := diagnosticAgentVersion
+			if !raw && conn.DialLiveVideo != nil {
+				probe = cloudCameraVersion
+			}
+			version := probe(ctx, conn)
+			if err := checkCameraAction(ctx, captureAction, version); err != nil {
 				return err
 			}
 

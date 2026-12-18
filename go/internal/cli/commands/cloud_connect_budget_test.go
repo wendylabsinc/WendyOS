@@ -155,6 +155,8 @@ func TestCloudCameraStreamWindow(t *testing.T) {
 		tunnels         int
 	}{
 		{"supported", modern, modern, []string{"view"}, 256 << 10, 2},
+		{"slow management", modern, modern, []string{"view"}, 256 << 10, 2},
+		{"slow viewer", modern, modern, []string{"view"}, 256 << 10, 2},
 		{"alias", modern, modern, []string{"watch"}, 256 << 10, 2},
 		{"old", legacy, nil, []string{"view"}, 8 << 20, 1},
 		{"unknown", nil, nil, []string{"watch"}, 8 << 20, 1},
@@ -182,8 +184,18 @@ func TestCloudCameraStreamWindow(t *testing.T) {
 			var attempts atomic.Int32
 			broker := grpc.NewServer(grpc.Creds(credentials.NewTLS(serverTLS(99))),
 				grpc.StreamInterceptor(func(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, handle grpc.StreamHandler) error {
-					if attempts.Add(1) > 1 && tc.name == "no spare tunnel" {
+					n := attempts.Add(1)
+					if n == 2 && tc.name == "no spare tunnel" {
 						return status.Error(codes.ResourceExhausted, "relay full")
+					}
+					// Either lazy connection can take longer to open than
+					// the two-second version probe on an established channel.
+					if (n == 1 && tc.name == "slow management") || (n == 2 && tc.name == "slow viewer") {
+						select {
+						case <-time.After(2500 * time.Millisecond):
+						case <-stream.Context().Done():
+							return stream.Context().Err()
+						}
 					}
 					return handle(srv, stream)
 				}))
