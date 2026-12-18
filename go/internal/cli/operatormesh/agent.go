@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshoperatorlink"
 	"google.golang.org/grpc"
@@ -48,7 +47,7 @@ func (s *Session) hasPeerRoute() bool {
 		snapshot := s.Snapshot()
 		for _, manifest := range snapshot.Devices {
 			owner, err := manifest.Peer(peer.Tenant())
-			if err != nil || owner != peer || manifest.Withdraw || clockskew.Passed(time.UnixMilli(manifest.Expires), time.Now()) || manifest.Route == nil || !snapshot.RouteAuthorizations[*manifest.Route] {
+			if err != nil || owner != peer || manifest.Withdraw || manifest.Expires <= time.Now().UnixMilli() || manifest.Route == nil || !snapshot.RouteAuthorizations[*manifest.Route] {
 				continue
 			}
 			for _, route := range snapshot.ForwardingRoutes {

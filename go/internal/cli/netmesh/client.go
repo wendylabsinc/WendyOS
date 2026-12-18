@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
-	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
@@ -86,7 +85,7 @@ func devicesFromSnapshot(snapshot localmesh.NodeSnapshot, now time.Time) []Devic
 		if m.Owner != nil {
 			continue
 		}
-		if m.AgentPort == 0 || m.Route == nil || m.Withdraw || clockskew.Passed(time.UnixMilli(m.Expires), now) || !snapshot.RouteAuthorizations[*m.Route] {
+		if m.AgentPort == 0 || m.Route == nil || m.Withdraw || m.Expires <= now.UnixMilli() || !snapshot.RouteAuthorizations[*m.Route] {
 			continue
 		}
 		device := meshid.NewDevice(snapshot.Self.Tenant(), m.Device)

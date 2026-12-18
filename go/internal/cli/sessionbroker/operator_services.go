@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshview"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -61,7 +60,7 @@ func (query OperatorServiceQuery) validate() error {
 
 func serviceOriginDeadline(view *pb.LocalMeshTopology, adjacent, device meshid.Device, hint *pb.LocalMeshAnnouncement, now time.Time) int64 {
 	prefix := netip.PrefixFrom(device.MeshAddress(), 128).String()
-	if hint.Principal != device.Principal() || hint.DeviceId != device.UUID().String() || hint.Prefix != prefix || hint.TrustState != "verified-at-snapshot" || clockskew.Passed(time.UnixMilli(hint.ExpiresAtUnixMs), now) {
+	if hint.Principal != device.Principal() || hint.DeviceId != device.UUID().String() || hint.Prefix != prefix || hint.TrustState != "verified-at-snapshot" || hint.ExpiresAtUnixMs <= now.UnixMilli() {
 		return 0
 	}
 	for _, route := range view.Routes {

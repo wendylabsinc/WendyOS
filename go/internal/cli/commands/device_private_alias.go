@@ -14,7 +14,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
-	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
@@ -370,7 +369,7 @@ func selectPrivateAliasCandidate(alias privateDeviceAlias, tenant meshid.Tenant,
 		}
 		for _, row := range snapshot.Devices {
 			device, err := meshid.DeviceFromPrincipal(row.Principal)
-			if err != nil || device.Tenant() != tenant || row.Device != device.UUID().String() || row.Tenant != tenant.String() || clockskew.Passed(time.UnixMilli(row.Expires), now) || row.Selector != sessionbroker.MeshSelector(device) || !matches(row.Name, device) {
+			if err != nil || device.Tenant() != tenant || row.Device != device.UUID().String() || row.Tenant != tenant.String() || row.Expires <= now.UnixMilli() || row.Selector != sessionbroker.MeshSelector(device) || !matches(row.Name, device) {
 				continue
 			}
 			add(device, true).mesh = row.Selector

@@ -218,7 +218,7 @@ actor BuildDeliveryAuthority {
     }
     private func live(_ id: String, leaf: Certificate) throws -> Session {
         guard ready, let session = sessions[id], now() >= session.verified.admittedAt,
-            now() < session.verified.claims.exp + BuildDeliveryContract.clockAllowance,
+            now() < session.verified.claims.exp,
             Date(timeIntervalSince1970: Double(now() + BuildDeliveryContract.clockAllowance))
                 >= leaf.notValidBefore,
             Date(timeIntervalSince1970: Double(now() - BuildDeliveryContract.clockAllowance))

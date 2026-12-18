@@ -211,10 +211,10 @@ func TestCloudResetAuthenticatedIntervalRejectsPartialValidity(t *testing.T) {
 			window := timesync.TimeWindow{Earliest: now.Add(-10 * time.Second), Latest: now.Add(10 * time.Second)}
 			want := codes.PermissionDenied
 			switch name {
-			case "operator-start":
-				actor.NotBefore = now
+			case "operator-start": // beyond the clock allowance
+				actor.NotBefore = now.Add(time.Minute)
 			case "operator-end":
-				actor.NotAfter = now
+				actor.NotAfter = now.Add(-time.Minute)
 			case "ocsp-start", "ocsp-end":
 				actor.NotBefore, actor.NotAfter = now.Add(-4*time.Hour), now.Add(4*time.Hour)
 				want = codes.FailedPrecondition

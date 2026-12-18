@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/operatormesh"
-	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"google.golang.org/grpc"
@@ -127,7 +126,7 @@ func (a *operatorAttachment) adjacent() (*grpc.ClientConn, meshid.Device, error)
 	}
 	for _, manifest := range current.session.Snapshot().Devices {
 		owner, parseErr := manifest.Peer(peer.Tenant())
-		if parseErr == nil && owner == peer && manifest.Platform == "Lite" && !clockskew.Passed(time.UnixMilli(manifest.Expires), time.Now()) {
+		if parseErr == nil && owner == peer && manifest.Platform == "Lite" && manifest.Expires > time.Now().UnixMilli() {
 			return nil, peer, nil
 		}
 	}

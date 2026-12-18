@@ -242,7 +242,9 @@ func (s *Store) authorize(id string, peer *x509.Certificate, now time.Time) (*se
 	if !now.Before(peer.NotAfter.Add(clockskew.Allowance)) {
 		return nil, errors.New("builder certificate expired")
 	}
-	if expired(entry.verified.claims, now) || now.Before(entry.record.AdmittedAt) {
+	// An admitted session ends at the signed exp by this clock, as the upload
+	// deadline does; only admission and retention take clockskew.Allowance.
+	if now.Unix() >= entry.verified.claims.ValidUntil || now.Before(entry.record.AdmittedAt) {
 		return nil, errors.New("delivery session expired or clock regressed")
 	}
 	return entry, nil

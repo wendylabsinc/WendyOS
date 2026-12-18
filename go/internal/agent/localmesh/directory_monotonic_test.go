@@ -293,7 +293,7 @@ func TestRelativeLeaseRequiresBoundedDurationAndSigningCertificateWindow(t *test
 	}{
 		{"inside leaf", -time.Hour, time.Minute, true},
 		{"before later issuer but inside leaf", -40 * time.Minute, time.Minute, true},
-		{"before signing leaf", -time.Hour - time.Millisecond, time.Minute, false},
+		{"before signing leaf", -time.Hour - 90*time.Second, time.Minute, false}, // beyond the clock allowance
 		{"past selected expiry", time.Hour - time.Second, time.Minute, false},
 		{"zero duration", 0, 0, false},
 		{"negative duration", 0, -time.Second, false},

@@ -14,7 +14,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/operatormesh"
-	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
@@ -166,7 +165,7 @@ func operatorManagementTarget(view *pb.LocalMeshTopology, adjacent, target meshi
 	}
 	prefix := netip.PrefixFrom(target.MeshAddress(), 128).String()
 	for _, hint := range view.Announcements {
-		if hint.Principal != target.Principal() || hint.DeviceId != target.UUID().String() || hint.Prefix != prefix || hint.TrustState != "verified-at-snapshot" || clockskew.Passed(time.UnixMilli(hint.ExpiresAtUnixMs), now) {
+		if hint.Principal != target.Principal() || hint.DeviceId != target.UUID().String() || hint.Prefix != prefix || hint.TrustState != "verified-at-snapshot" || hint.ExpiresAtUnixMs <= now.UnixMilli() {
 			continue
 		}
 		expires := int64(0)
