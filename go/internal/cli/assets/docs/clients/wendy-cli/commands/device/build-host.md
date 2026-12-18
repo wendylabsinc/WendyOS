@@ -16,7 +16,8 @@ the builder role allows users in your organisation to run builds there. Use a
 host intended for shared builds.
 
 The role requires an explicit `enable` command. Installing the agent,
-provisioning the device, or installing BuildKit does not enable it.
+provisioning the device, or installing BuildKit does not enable it. Enrolling or
+unenrolling the device turns it off.
 
 Enabling takes effect on the next build. There is no agent restart.
 

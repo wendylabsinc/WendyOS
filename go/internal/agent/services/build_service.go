@@ -56,6 +56,15 @@ const maxContextBytes = 2 << 30
 // org certificate.
 const buildHostEnabledFile = "build-host-enabled"
 
+// ClearBuildHostRole runs when a device enrolls. The role lets a whole
+// organization build on the device, so each one turns it on itself.
+func ClearBuildHostRole(configPath string) error {
+	if err := os.Remove(filepath.Join(configPath, buildHostEnabledFile)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // DefaultBuildkitAddress is where buildkitd listens on a WendyOS device — the
 // same socket the on-device buildctl path already uses.
 const DefaultBuildkitAddress = "unix:///run/buildkit/buildkitd.sock"

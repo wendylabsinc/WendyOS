@@ -42,7 +42,7 @@ func TestLocalResetErasesCredentialsWithoutCloudEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{deviceEncryptionKeyFile, postboxStateFile} {
+	for _, name := range []string{deviceEncryptionKeyFile, postboxStateFile, buildHostEnabledFile} {
 		if err := os.WriteFile(filepath.Join(svc.configPath, name), []byte("secret"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +93,7 @@ func TestLocalResetErasesCredentialsWithoutCloudEvidence(t *testing.T) {
 
 func assertLocalResetClean(t *testing.T, svc *ProvisioningService) {
 	t.Helper()
-	for _, name := range []string{"device-key.pem", deviceEncryptionKeyFile, "device.pem", "ca.pem", ".provisioned", "acme-account-key.pem", "cloud-relay", "acme-account-key.pem.d", registryPullDir, postboxStateFile} {
+	for _, name := range []string{"device-key.pem", deviceEncryptionKeyFile, "device.pem", "ca.pem", ".provisioned", "acme-account-key.pem", "cloud-relay", "acme-account-key.pem.d", registryPullDir, postboxStateFile, buildHostEnabledFile} {
 		if _, err := os.Stat(filepath.Join(svc.configPath, name)); !os.IsNotExist(err) {
 			t.Fatalf("credential %s retained: %v", name, err)
 		}
