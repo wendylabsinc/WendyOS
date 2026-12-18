@@ -61,6 +61,9 @@ type AgentService struct {
 	selectOSUpdater func(requested, artifactURL string) (osUpdater, error)
 	osUpdateReboot  func(osVersion string) error
 	osUpdateAckWait time.Duration
+	// driverStager stages add-on rebuilds for the slot UpdateOS writes; nil
+	// skips it.
+	driverStager DriverSlotStager
 
 	// verifier checks the update binary's signature before install. Defaults
 	// to sigverify.DefaultVerifier (disabled until a real pinned key is
@@ -94,6 +97,9 @@ type AgentService struct {
 
 // SetMeshRoster connects hostname updates to the Cloud roster before serving.
 func (s *AgentService) SetMeshRoster(roster *MeshRoster) { s.meshRoster = roster }
+
+// SetDriverStager makes UpdateOS stage driver add-ons for the slot it writes.
+func (s *AgentService) SetDriverStager(d DriverSlotStager) { s.driverStager = d }
 
 func NewAgentService(
 	logger *zap.Logger,
@@ -1257,6 +1263,7 @@ func (s *AgentService) UpdateOS(req *agentpb.UpdateOSRequest, stream grpc.Server
 	}
 
 	recordPendingOSUpdate(s.logger, s.osUpdateStateDir, req.GetArtifactUrl(), updater.name())
+	stageDriversForNewSlot(s.driverStager, req.GetArtifactUrl(), sendProgress)
 
 	sendProgress("finalizing", 100)
 
