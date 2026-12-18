@@ -85,6 +85,7 @@ type writerKey struct {
 }
 
 type participantState struct {
+	endpointMu  sync.Mutex
 	participant discoveryLease
 	stopped     bool
 	cancel      context.CancelFunc
@@ -119,6 +120,7 @@ type Manager struct {
 	registry  *registry
 	newWriter func(string) cameraWriter
 
+	refresh         chan struct{}
 	reconcileMu     sync.Mutex
 	pool            *rtps.Pool
 	ownPool         bool
@@ -147,6 +149,7 @@ func NewManager(ctx context.Context, logger *zap.Logger, loopback Loopback, regi
 	}
 	return &Manager{
 		ctx: ctx, cancel: cancel, logger: logger, loopback: loopback, graphs: graphs,
+		refresh:  make(chan struct{}, 1),
 		registry: r, newWriter: newFrameWriter, pool: pool, ownPool: ownPool,
 		hostInterfaces: rtps.HostInterfaces, graphInterfaces: rtps.DiscoveryInterfaces,
 		acquire:      func(ctx context.Context, cfg rtps.Config) (discoveryLease, error) { return pool.Acquire(ctx, cfg) },
@@ -179,10 +182,20 @@ func (m *Manager) Start() {
 			case <-m.ctx.Done():
 				return
 			case <-ticker.C:
-				m.reconcile(m.ctx)
+			case <-m.refresh:
 			}
+			m.reconcile(m.ctx)
 		}
 	}()
+}
+
+// RequestRefresh queues a graph scan without blocking app startup. A burst
+// of starts during a scan needs only one more pass over the running graphs.
+func (m *Manager) RequestRefresh() {
+	select {
+	case m.refresh <- struct{}{}:
+	default:
+	}
 }
 
 func (m *Manager) Refresh(ctx context.Context) { m.reconcile(ctx) }
@@ -378,6 +391,11 @@ func (m *Manager) stopStaleParticipants(desired map[string]bool) {
 // Read the complete snapshot on each coalesced notification. Removals deactivate
 // cameras and release subscriptions; late consumers see already discovered writers.
 func (m *Manager) syncEndpoints(p *participantState) {
+	// Cleanup replay and discovery notifications must read and apply snapshots
+	// in order, or an older snapshot can remove a newly discovered camera.
+	p.endpointMu.Lock()
+	defer p.endpointMu.Unlock()
+
 	endpoints := p.participant.Endpoints()
 	present := make(map[rtps.GUID]bool, len(endpoints))
 	for _, ep := range endpoints {
