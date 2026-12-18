@@ -531,6 +531,16 @@ type videoFrame struct {
 	// webmWhole, on a VP8 frame, is how many of its leading bytes end between
 	// two WebM elements; the rest open an element a later frame completes.
 	webmWhole int
+	// h264Discontinuity belongs to this subscriber delivery, not the source.
+	// It marks the first queued H.264 chunk after that subscriber lost bytes.
+	h264Discontinuity bool
+	h264GapPrefix     h264GapPrefix
+	// Keep encoder changes ordered with already queued reads.
+	h264Generation uint64
+	// Immutable source settings at the first slice header in this read.
+	h264Settings *h264ParameterSets
+	// h264Damaged identifies a driver error or truncated native picture.
+	h264Damaged bool
 	// native marks a whole frame from a native capture path. A keyframe with the
 	// stream's own parameter sets prepended stays native, because a consumer
 	// needs them to decode it.
@@ -554,6 +564,7 @@ type frameTimestamp struct {
 	sequence      uint32
 	sequenceValid bool
 	auAligned     bool
+	h264Damaged   bool
 	native        bool
 	// See videoFrame.
 	placedWithinNanos int64
@@ -632,6 +643,9 @@ type hubSubscriber struct {
 	// exact outstanding total.
 	pendingDrops uint64
 	queuedDrops  []uint64
+	// Only the start of the first missing range can prove the picture
+	// immediately before the gap was already complete.
+	h264GapPrefix h264GapPrefix
 }
 
 // deviceHub multiplexes one camera producer to multiple gRPC subscribers.
@@ -701,6 +715,9 @@ type deviceHub struct {
 	// webmJoins follows a VP8 stream, beside webmInit, to find where late
 	// viewers can start. Protected by h.mu.
 	webmJoins webmJoins
+	// Track decoder settings before any subscriber can lose a read. Protected by h.mu.
+	h264Settings   h264StreamSettings
+	h264Generation uint64
 	// demand holds the pixel offer and encoder demand (video_hub_demand.go).
 	// Protected by h.mu.
 	demand  hubDemand
@@ -1060,6 +1077,7 @@ func (h *deviceHub) broadcastDerivedFrom(source, derived *videoFrame) (keepProdu
 
 func (h *deviceHub) produceCaptured(payload []byte, stamp frameTimestamp, codec agentpb.VideoCodec) bool {
 	return h.produce(&videoFrame{data: payload, tsNs: stamp.wallNs, codec: codec, nativeNs: stamp.nativeNs, nativeClock: stamp.nativeClock, nativeFlags: stamp.nativeFlags, sequence: stamp.sequence, sequenceValid: stamp.sequenceValid, auAligned: stamp.auAligned, native: stamp.native,
+		h264Damaged:       stamp.h264Damaged,
 		placedWithinNanos: stamp.placedWithinNanos, placedOneWay: stamp.placedOneWay})
 }
 
@@ -1094,8 +1112,8 @@ func sampleGap(prev, next uint64) bool {
 //
 // Sends are performed while holding h.mu so that runProducer cannot close
 // subscriber channels concurrently — sending on a closed channel panics. With
-// maxSubscribersPerHub = 16 and non-blocking selects, the lock is held for
-// O(16) nanoseconds, making the contention cost negligible.
+// maxSubscribersPerHub = 16 and non-blocking selects, no send waits for a
+// subscriber. Stream metadata is parsed once per read before fanout.
 func (h *deviceHub) broadcast(frame *videoFrame) bool {
 	if frameTooLarge(frame) {
 		return true // oversized frame: drop silently, keep the hub alive
@@ -1109,6 +1127,9 @@ func (h *deviceHub) broadcast(frame *videoFrame) bool {
 		frame.decoderInit = h.webmInit.feed(frame.data)
 		frame.webmJoin = h.webmJoins.feed(frame.data, frame.decoderInit)
 		frame.webmWhole = h.webmJoins.whole
+	} else if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 {
+		frame.h264Generation = h.h264Generation
+		frame.h264Settings = h.h264Settings.feed(frame)
 	}
 	if !frame.native && encodedFrames.receives(frame) {
 		frame.encodedAt, frame.encodedSize = h.demand.preset, h.demand.encodeSize
@@ -1117,17 +1138,31 @@ func (h *deviceHub) broadcast(frame *videoFrame) bool {
 		if sub.closed || !sub.kind.receives(frame) || !sub.takes(frame) {
 			continue
 		}
+		delivery := frame
+		if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 && sub.pendingDrops > 0 {
+			// Keep the loss beside the first bytes after it. Reading the running
+			// drop total in pumpFrames would misattribute it to an older queued
+			// chunk. Only this viewer's metadata is copied; payloads stay shared.
+			copy := *frame
+			copy.h264Discontinuity = true
+			copy.h264GapPrefix = sub.h264GapPrefix
+			delivery = &copy
+		}
 		select {
-		case sub.ch <- frame:
+		case sub.ch <- delivery:
 			if len(sub.queuedDrops) < cap(sub.ch) {
 				sub.queuedDrops = append(sub.queuedDrops, sub.pendingDrops)
 			} else if n := len(sub.queuedDrops); n > 0 {
 				sub.queuedDrops[n-1] += sub.pendingDrops
 			}
 			sub.pendingDrops = 0
+			sub.h264GapPrefix = h264GapPrefix{}
 		default:
 			h.subDrops[id]++
 			sub.pendingDrops++
+			if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 && !frame.auAligned && !frame.h264Damaged {
+				sub.h264GapPrefix.add(frame.data)
+			}
 		}
 	}
 	return true
@@ -3226,6 +3261,7 @@ func (s *VideoService) pumpFrames(stream grpc.ServerStreamingServer[agentpb.Vide
 	// frame: nothing before that could be demuxed or decoded. One the hub
 	// dropped frames for waits for the next join point in the same way.
 	var vp8 webmViewer
+	var h264 h264Viewer
 	for {
 		select {
 		case <-ctx.Done():
@@ -3281,7 +3317,34 @@ func (s *VideoService) pumpFrames(stream grpc.ServerStreamingServer[agentpb.Vide
 			if !codecIsOnTheWire(frame.codec) {
 				continue
 			}
+			send := func(data []byte, stamp uint64) error {
+				return stream.Send(&agentpb.VideoFrame{
+					Data:        data,
+					TimestampNs: stamp,
+					Codec:       frame.codec,
+					RawFormat:   frame.rawFmt,
+					RawExtrema:  rawFrameExtrema(frame),
+				})
+			}
 			data := frame.data
+			if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 {
+				// Slice a complete picture into wire messages without
+				// making another full-size copy.
+				err := h264.forward(frame, func(data []byte, stamp uint64) error {
+					for len(data) > 0 {
+						n := min(len(data), maxFrameBytes)
+						if err := send(data[:n:n], stamp); err != nil {
+							return err
+						}
+						data = data[n:]
+					}
+					return nil
+				})
+				if err != nil {
+					return err
+				}
+				continue
+			}
 			if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_VP8 {
 				if data = vp8.next(frame); len(data) == 0 {
 					continue
@@ -3293,13 +3356,7 @@ func (s *VideoService) pumpFrames(stream grpc.ServerStreamingServer[agentpb.Vide
 			// serialises the proto synchronously (marshal → TLS write) before
 			// returning, so passing the shared slice directly is safe and avoids
 			// an O(N × frameSize) heap allocation per broadcast.
-			if err := stream.Send(&agentpb.VideoFrame{
-				Data:        data,
-				TimestampNs: frame.tsNs,
-				Codec:       frame.codec,
-				RawFormat:   frame.rawFmt,
-				RawExtrema:  rawFrameExtrema(frame),
-			}); err != nil {
+			if err := send(data, frame.tsNs); err != nil {
 				return err
 			}
 			if adapt && frame.codec == agentpb.VideoCodec_VIDEO_CODEC_RAW {
@@ -4908,11 +4965,9 @@ func keyframeArg(encoder string, gop int) string {
 	case "avenc_h264", "openh264enc":
 		return fmt.Sprintf(" gop-size=%d", gop)
 	case "v4l2h264enc":
-		// V4L2 M2M encoders take the I-frame period through the extra-controls
-		// GStreamer structure property; gst-launch parses the quotes itself.
-		// An unknown control name is warned-and-ignored by the v4l2 element,
-		// so this is safe even where the driver names the control differently.
-		return fmt.Sprintf(" extra-controls=\"controls,h264_i_frame_period=%d\"", gop)
+		// Some drivers expose only the generic GOP size. Request the same
+		// interval through both controls. GStreamer skips unknown controls.
+		return fmt.Sprintf(` extra-controls="controls,h264_i_frame_period=%d,video_gop_size=%d"`, gop, gop)
 	case "vtenc_h264", "vtenc_h264_hw":
 		// VideoToolbox reorders frames unless told not to.
 		return fmt.Sprintf(" max-keyframe-interval=%d realtime=true allow-frame-reordering=false", gop)
