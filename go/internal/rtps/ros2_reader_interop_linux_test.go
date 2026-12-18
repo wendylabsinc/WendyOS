@@ -125,3 +125,71 @@ func TestROS2NodePublishersAreDiscoveredByALateParticipant(t *testing.T) {
 		})
 	}
 }
+
+// A localhost-only Fast DDS node can advertise several interface addresses
+// for one listener. Losing our first reply must not cost an announce interval.
+func TestMultiInterfaceDiscoveryRetry(t *testing.T) {
+	if os.Getenv(interopPublisherEnv) == "" {
+		t.Skip("run .github/scripts/test-rtps-publisher-ros2.sh TestMultiInterfaceDiscoveryRetry multi-interface")
+	}
+	const domain, topic = 83, "/wendy_interop/retry"
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	p, err := NewParticipant(Config{DomainID: domain, Interface: "lo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	startInteropPublisher(ctx, t, "rmw_fastrtps_cpp", domain, []string{topic})
+
+	// Handle the first direct probe synchronously with writes disabled. Only
+	// the unicast receive loop runs afterwards, so no startup multicast or
+	// periodic announcement can rescue a missing retry.
+	deadline, _ := ctx.Deadline()
+	if err := p.ucast.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 65536)
+	n, src, err := p.ucast.ReadFromUDP(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.ucast.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	p.handle(buf[:n], src)
+	if err := p.ucast.SetWriteDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.peers) != 1 || p.Stats().SPDPRepliesSent != 0 {
+		t.Fatalf("expected one unanswered participant, got %v, stats=%+v", p.peers, p.Stats())
+	}
+	for _, locators := range p.peers {
+		if len(locators) < 2 {
+			t.Fatalf("expected multiple advertised interfaces, got %v", locators)
+		}
+	}
+	go p.readLoop(ctx, p.ucast, false)
+	for {
+		select {
+		case ep := <-p.Discovered():
+			if ep.Topic == "rt"+topic {
+				if err := p.Subscribe(ep); err != nil {
+					t.Fatal(err)
+				}
+			}
+		case sample := <-p.Samples():
+			if p.Stats().SPDPRepliesSent != 1 || len(sample.Payload) < 256 {
+				t.Fatalf("unexpected recovery: %d bytes, stats=%+v", len(sample.Payload), p.Stats())
+			}
+			for i, b := range sample.Payload[len(sample.Payload)-256:] {
+				if b != byte(i) {
+					t.Fatalf("publisher payload byte %d = %d", i, b)
+				}
+			}
+			return
+		case <-ctx.Done():
+			t.Fatalf("no sample after missed reply: %+v", p.Stats())
+		}
+	}
+}
