@@ -23,6 +23,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/streamreason"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/status"
 )
 
@@ -465,6 +466,50 @@ func newCameraWatchCmd() *cobra.Command {
 
 var resolveCameraTargetFn = resolveTarget
 
+// h264RecoveryFeature is advertised by agents whose video pump resumes at a
+// decodable picture after it skips video for a slow viewer.
+const h264RecoveryFeature = "video-h264-recovery"
+
+// liveVideoConnection returns the connection an encoded viewer streams on.
+// A connection dialed for live video makes the agent skip video early when
+// the link falls behind, which only an agent with recovery survives. Check
+// on the connection itself, once it is up: the tunnel can take longer to
+// open than the version check allows.
+func liveVideoConnection(ctx context.Context, target *SelectedDevice, conn *grpcclient.AgentConnection) (*grpcclient.AgentConnection, error) {
+	if conn.DialStandard == nil {
+		return conn, nil
+	}
+	setup, cancel := context.WithTimeout(ctx, cloudAgentConnectTimeout)
+	ready := awaitChannelReady(setup, conn.Conn) == nil
+	cancel()
+	if ready {
+		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+		version, err := conn.AgentService.GetAgentVersion(probe, &agentpb.GetAgentVersionRequest{})
+		cancel()
+		if err == nil && agentVersionHasFeature(version, h264RecoveryFeature) {
+			conn.CacheAgentVersion(version)
+			return conn, nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return standardCameraConnection(ctx, target, conn)
+}
+
+// standardCameraConnection replaces a live video connection. It closes the
+// old tunnel first so the viewer never holds two relay sessions.
+func standardCameraConnection(ctx context.Context, target *SelectedDevice, conn *grpcclient.AgentConnection) (*grpcclient.AgentConnection, error) {
+	dial := conn.DialStandard
+	conn.Close()
+	next, err := dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	target.Agent = next
+	return next, nil
+}
+
 // newCameraStreamCmd builds the camera streaming command under the given name.
 // "view" is the canonical, listed command; "watch" reuses the same logic as a
 // hidden alias.
@@ -497,7 +542,11 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 			if nonInteractive {
 				opts = append(opts, NonInteractive(), SuppressUpdateCheck(), SuppressProvisioningHint())
 			}
-			target, err := resolveCameraTargetFn(ctx, opts...)
+			resolveCtx := ctx
+			if !raw {
+				resolveCtx = withLiveVideo(ctx)
+			}
+			target, err := resolveCameraTargetFn(resolveCtx, opts...)
 			if err != nil {
 				return err
 			}
@@ -511,6 +560,9 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 			}
 			conn, err := connectFromSelectedDevice(target, resolveConfig{suppressProvisioningHint: nonInteractive})
 			if err != nil {
+				return err
+			}
+			if conn, err = liveVideoConnection(ctx, target, conn); err != nil {
 				return err
 			}
 			captureAction := cameraCapture
@@ -561,6 +613,15 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 				Codec:     codec,
 			}
 			startStream := func() (videoStream, error) {
+				// The checked connection ended, for instance while the
+				// producer restarted. Whatever answers next was not checked.
+				if conn.DialStandard != nil && conn.Conn.GetState() != connectivity.Ready {
+					next, err := standardCameraConnection(ctx, target, conn)
+					if err != nil {
+						return nil, err
+					}
+					conn = next
+				}
 				return conn.VideoService.StreamVideo(ctx, req)
 			}
 			resolveCredentials := func(needsLogin uint32) error {

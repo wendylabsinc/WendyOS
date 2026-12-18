@@ -1,0 +1,211 @@
+package commands
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/streamreason"
+	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
+	"golang.org/x/net/http2"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
+)
+
+// adaptiveWindow is what the fixture agent records for a viewer that pinned
+// no stream window: gRPC then starts small and sizes it from the link.
+const adaptiveWindow = 0
+
+// Report the HTTP/2 stream window the viewer asked for on the connection
+// that carries each RPC. Replay the preface so the normal gRPC server still
+// handles the connection.
+type windowCredentials struct {
+	credentials.TransportCredentials
+}
+type windowAuth struct {
+	credentials.AuthInfo
+	window uint32
+	conn   net.Conn
+}
+type replayConn struct {
+	net.Conn
+	reader io.Reader
+}
+
+func (c replayConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
+
+func (c windowCredentials) ServerHandshake(raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	conn, auth, err := c.TransportCredentials.ServerHandshake(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	var buf bytes.Buffer
+	r := io.TeeReader(conn, &buf)
+	if _, err := io.CopyN(io.Discard, r, int64(len(http2.ClientPreface))); err != nil {
+		return nil, nil, err
+	}
+	f, err := http2.NewFramer(nil, r).ReadFrame()
+	if err != nil {
+		return nil, nil, err
+	}
+	settings, ok := f.(*http2.SettingsFrame)
+	if !ok {
+		return nil, nil, fmt.Errorf("first frame = %T, want SETTINGS", f)
+	}
+	window, _ := settings.Value(http2.SettingInitialWindowSize)
+	return replayConn{conn, io.MultiReader(&buf, conn)}, windowAuth{auth, window, raw}, nil
+}
+
+type windowAgent struct {
+	agentpb.UnimplementedWendyAgentServiceServer
+	agentpb.UnimplementedWendyVideoServiceServer
+	version *agentpb.GetAgentVersionResponse
+	// restartOnce ends the first stream as a producer restart, then drops
+	// the connection that carried it.
+	restartOnce atomic.Bool
+	mu          sync.Mutex
+	windows     []uint32
+}
+
+func (a *windowAgent) record(ctx context.Context) windowAuth {
+	p, _ := peer.FromContext(ctx)
+	auth := p.AuthInfo.(windowAuth)
+	a.mu.Lock()
+	a.windows = append(a.windows, auth.window)
+	a.mu.Unlock()
+	return auth
+}
+
+func (a *windowAgent) GetAgentVersion(context.Context, *agentpb.GetAgentVersionRequest) (*agentpb.GetAgentVersionResponse, error) {
+	if a.version == nil {
+		return nil, status.Error(codes.Unimplemented, "unknown agent")
+	}
+	return a.version, nil
+}
+
+func (a *windowAgent) ListVideoDevices(ctx context.Context, _ *agentpb.ListVideoDevicesRequest) (*agentpb.ListVideoDevicesResponse, error) {
+	a.record(ctx)
+	return &agentpb.ListVideoDevicesResponse{}, nil
+}
+
+func (a *windowAgent) StreamVideo(_ *agentpb.StreamVideoRequest, stream grpc.ServerStreamingServer[agentpb.VideoFrame]) error {
+	auth := a.record(stream.Context())
+	if a.restartOnce.Swap(false) {
+		time.AfterFunc(100*time.Millisecond, func() { auth.conn.Close() })
+		return streamreason.New(codes.Unavailable, "restarted", streamreason.CameraProducerRestarted, nil)
+	}
+	return stream.Send(&agentpb.VideoFrame{Data: []byte{1}})
+}
+
+// An encoded Cloud viewer keeps video current on one connection when the
+// agent can recover from skipped video, and keeps the bulk window otherwise.
+func TestCloudCameraStreamWindow(t *testing.T) {
+	if !isolatedCloudTLSProcess(t) {
+		return
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WENDY_TLS_SESSION_STORE", "file")
+	operator, serverTLS := fallbackTransportPKI(t)
+	prev := resolveCameraTargetFn
+	t.Cleanup(func() { resolveCameraTargetFn = prev })
+	modern := &agentpb.GetAgentVersionResponse{Featureset: []string{"video-h264-recovery"}}
+	legacy := &agentpb.GetAgentVersionResponse{Featureset: []string{"camera"}}
+	for _, tc := range []struct {
+		name    string
+		version *agentpb.GetAgentVersionResponse
+		args    []string
+		windows []uint32
+		tunnels int
+	}{
+		{"supported", modern, []string{"view"}, []uint32{adaptiveWindow}, 1},
+		{"slow tunnel", modern, []string{"view"}, []uint32{adaptiveWindow}, 1},
+		{"alias", modern, []string{"watch"}, []uint32{adaptiveWindow}, 1},
+		{"old agent", legacy, []string{"view"}, []uint32{8 << 20}, 2},
+		{"unknown agent", nil, []string{"watch"}, []uint32{8 << 20}, 2},
+		{"first tunnel refused", modern, []string{"view"}, []uint32{8 << 20}, 1},
+		{"raw", modern, []string{"view", "--raw"}, []uint32{8 << 20}, 1},
+		{"list", modern, []string{"list"}, []uint32{8 << 20}, 1},
+		// The verified connection ends between two streams. Whatever answers
+		// next was never checked, so the second stream must not let it skip.
+		{"connection lost before rejoin", modern, []string{"view"}, []uint32{adaptiveWindow, 8 << 20}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			serve := func(s *grpc.Server) string {
+				ln, err := net.Listen("tcp4", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				go s.Serve(ln)
+				t.Cleanup(s.Stop)
+				return ln.Addr().String()
+			}
+			agent := &windowAgent{version: tc.version}
+			agent.restartOnce.Store(tc.name == "connection lost before rejoin")
+			s := grpc.NewServer(grpc.Creds(windowCredentials{credentials.NewTLS(serverTLS(42))}))
+			agentpb.RegisterWendyAgentServiceServer(s, agent)
+			agentpb.RegisterWendyVideoServiceServer(s, agent)
+			tunnel := &fallbackTransportBroker{targets: map[int32]string{42: serve(s)}}
+			var attempts atomic.Int32
+			broker := grpc.NewServer(grpc.Creds(credentials.NewTLS(serverTLS(99))),
+				grpc.StreamInterceptor(func(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, handle grpc.StreamHandler) error {
+					n := attempts.Add(1)
+					if n == 1 && tc.name == "first tunnel refused" {
+						return status.Error(codes.ResourceExhausted, "relay full")
+					}
+					// Opening the tunnel can take longer than the two-second
+					// version check allows once the connection is up.
+					if n == 1 && tc.name == "slow tunnel" {
+						select {
+						case <-time.After(2500 * time.Millisecond):
+						case <-stream.Context().Done():
+							return stream.Context().Err()
+						}
+					}
+					return handle(srv, stream)
+				}))
+			cloudpb.RegisterTunnelBrokerServiceServer(broker, tunnel)
+			auth := &config.AuthConfig{CloudGRPC: serve(broker), Certificates: []config.CertificateInfo{operator}}
+			asset := cloudAssetFixture(42, "camera")
+			target := cloudDiscoveryDevice{cloudAssetMetadata: asset, legacy: asset, key: "42"}
+			resolveCameraTargetFn = func(ctx context.Context, _ ...resolveOption) (*SelectedDevice, error) {
+				c, err := connectCloudDiscoveryTransport(ctx, auth, target, auth.CloudGRPC)
+				return &SelectedDevice{Agent: c}, err
+			}
+			cmd := newCameraCmd()
+			args := tc.args
+			if args[0] != "list" {
+				args = append(args, "--id", "1", "--stdout", "--non-interactive")
+			}
+			cmd.SetArgs(args)
+			cmd.SetErr(io.Discard)
+			cmd.SetOut(io.Discard)
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			if err := cmd.ExecuteContext(ctx); err != nil {
+				t.Fatal(err)
+			}
+			agent.mu.Lock()
+			got := fmt.Sprint(agent.windows)
+			agent.mu.Unlock()
+			if want := fmt.Sprint(tc.windows); got != want {
+				t.Errorf("stream windows = %s, want %s", got, want)
+			}
+			tunnel.mu.Lock()
+			defer tunnel.mu.Unlock()
+			if len(tunnel.opened) != tc.tunnels {
+				t.Errorf("opened %d tunnels, want %d", len(tunnel.opened), tc.tunnels)
+			}
+		})
+	}
+}
