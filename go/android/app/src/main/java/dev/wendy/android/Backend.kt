@@ -12,7 +12,7 @@ internal object NativeBridge {
     external fun attach(platform: PlatformServices)
 }
 
-class BackendFailure(message: String, val identityRecovery: Boolean = false) : Exception(message)
+class BackendFailure(message: String, val identityRecovery: Boolean = false, val code: Int = 0, val remedy: Int = 0) : Exception(message)
 
 class Backend(private val app: Application) {
     suspend fun initialize() = call("Initialize", app.noBackupFilesDir.resolve("wendy").absolutePath, app.cacheDir.absolutePath)
@@ -20,7 +20,7 @@ class Backend(private val app: Application) {
         val request = JSONObject().put("method", method).put("args", JSONArray(args.toList()))
         val result = JSONObject(NativeBridge.invoke(request.toString().toByteArray(Charsets.UTF_8)).toString(Charsets.UTF_8))
         val error = result.optString("error")
-        if (error.isNotEmpty()) throw BackendFailure(error, result.optBoolean("identityRecovery"))
+        if (error.isNotEmpty()) throw BackendFailure(error, result.optBoolean("identityRecovery"), result.optInt("code"), result.optInt("remedy"))
         result.opt("value").takeUnless { it == JSONObject.NULL }
     }
 }
