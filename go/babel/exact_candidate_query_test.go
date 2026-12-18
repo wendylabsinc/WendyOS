@@ -51,23 +51,27 @@ func TestExactLinkCandidateQueryIncludesWarmStandbyWithoutMutatingState(t *testi
 			case "not-two-way":
 				receiveMessages(t, e, 101*time.Millisecond, 2, wire.Message{Type: wire.IHU, Interval: 200, Metric: Infinity})
 			case "infeasible":
+				// Equal to our advertised distance. No seqno request is triggered.
 				receiveMessages(t, e, 101*time.Millisecond, 2, wire.Message{Type: wire.Update, Prefix: prefix, RouterID: 2, Seqno: 7, Metric: 96, Interval: 1600})
 			case "expired":
 				step(t, e, time.Minute, Tick{})
 			case "removed":
 				step(t, e, 101*time.Millisecond, RemoveLink{ID: 2})
 			}
+			if mode == "infeasible" && len(e.requests) != 0 {
+				t.Fatal("unexpected sequence request")
+			}
 			before, checkpoint := e.Snapshot(), e.Checkpoint()
 			if got := e.HasUsableOriginOnLink(id, prefix, seq, link); got != (mode == "warm") {
 				t.Fatalf("exact candidate=%v for %s", got, mode)
 			}
 			found := false
-			e.VisitUsableOrigins(func(router RouterID, p netip.Prefix, sequence uint16, candidate LinkID) {
+			e.VisitIngressOrigins(func(router RouterID, p netip.Prefix, sequence uint16, candidate LinkID) {
 				if router == id && p == prefix && sequence == seq && candidate == link {
 					found = true
 				}
 			})
-			if found != (mode == "warm") {
+			if found != (mode == "warm" || mode == "infeasible") {
 				t.Fatalf("reverse path=%v for %s", found, mode)
 			}
 			if !reflect.DeepEqual(before, e.Snapshot()) || !reflect.DeepEqual(checkpoint, e.Checkpoint()) {

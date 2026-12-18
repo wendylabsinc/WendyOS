@@ -20,7 +20,7 @@ type ingressPaths map[ingressPath]time.Time
 // the mutable Babel candidate table or take the directory lock.
 func (n *Node) publishIngress(proofs map[RouteOrigin]RouteProof) {
 	paths := make(ingressPaths)
-	n.routing.engine.VisitUsableOrigins(func(id babel.RouterID, prefix netip.Prefix, seq uint16, link babel.LinkID) {
+	n.routing.engine.VisitIngressOrigins(func(id babel.RouterID, prefix netip.Prefix, seq uint16, link babel.LinkID) {
 		proof, ok := proofs[RouteOrigin{RouterID: id, Prefix: prefix, Seqno: seq}]
 		if ok && prefix.Bits() == 128 {
 			paths[ingressPath{prefix.Addr(), link}] = proof.Deadline
@@ -33,7 +33,7 @@ func meshEndpoint(addr netip.Addr) bool {
 	return meshid.MeshPrefix.Contains(addr) || meshoperator.Prefix.Contains(addr)
 }
 
-// Relayed packets need a feasible, signed route back on this exact link
+// Relayed packets need a live, signed route back on this exact link
 // incarnation. The preferred outgoing route can be different.
 func linkAdmits(n *Node, id babel.LinkID, packet []byte) bool {
 	if len(packet) < 40 || packet[0]>>4 != 6 || id == 0 || !validIP(packet) {
