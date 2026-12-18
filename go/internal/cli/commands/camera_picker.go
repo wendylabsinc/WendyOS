@@ -6,6 +6,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/wendylabsinc/wendy/go/camera"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/camerashare"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -27,16 +28,19 @@ func resolveCameraID(devices []*agentpb.VideoDevice, explicit uint32, explicitSe
 	if explicitSet {
 		return explicit, nil
 	}
-	switch len(devices) {
-	case 0:
+	device, err := camera.Select(devices, "")
+	switch err {
+	case nil:
+		return device.GetId(), nil
+	case camera.ErrNotFound:
 		return 0, errNoCameras
-	case 1:
-		return devices[0].GetId(), nil
-	default:
+	case camera.ErrAmbiguous:
 		if pick == nil {
 			return 0, errors.New("multiple cameras found; pass --id to choose one")
 		}
 		return pick(devices)
+	default:
+		return 0, err
 	}
 }
 
