@@ -324,7 +324,7 @@ func (b *bridge) handle(r request) (any, error) {
 		case "auth-signout":
 			// With no tenant, every organization signs out.
 			if p.Tenant == "" || p.Tenant == b.auth.Profile().Tenant {
-				if err := b.auth.SignOut(); err != nil {
+				if err := b.auth.SignOut(ctx); err != nil {
 					return nil, err
 				}
 			}
@@ -332,6 +332,9 @@ func (b *bridge) handle(r request) (any, error) {
 				return nil, fmt.Errorf("Could not remove saved sign-in: %w", err)
 			}
 			return true, nil
+		case "auth-id-token-hint":
+			// For the issuer's logout: read it before auth-signout forgets it.
+			return b.auth.IDTokenHint(), nil
 		case "auth-redirect-begin":
 			return b.auth.BeginRedirect(ctx, p.Email, p.Issuer, p.Redirect)
 		case "auth-redirect-complete":

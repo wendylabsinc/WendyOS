@@ -57,6 +57,8 @@ type token struct {
 	Refresh string `json:"refresh_token"`
 	Type    string `json:"token_type"`
 	Expires int    `json:"expires_in"`
+	// ID is the latest ID token, kept as the logout's id_token_hint.
+	ID string `json:"id_token,omitempty"`
 }
 type Profile struct {
 	Email          string `json:"email"`
@@ -364,6 +366,9 @@ func (s *Session) completeLogin(ctx context.Context, code, issuer string) (Profi
 		name = "Signed in"
 	}
 	s.certificate = certificate
+	if cloud.ID == "" {
+		cloud.ID = t.ID
+	}
 	s.tokens = cloud
 	email, _ := claims["email"].(string)
 	s.profile = Profile{Email: email, Name: name, Subject: subject, Tenant: tenant, Issuer: issuer, Principal: certificate.PrincipalURI, Expires: time.Now().Add(time.Duration(cloud.Expires) * time.Second).UTC().Format(time.RFC3339)}
