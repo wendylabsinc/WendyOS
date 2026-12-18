@@ -173,7 +173,7 @@ type Node struct {
 }
 
 func NewNode(parent context.Context, dir string, credentials *Credentials, name string, agentPort uint16, appEndpoints ...[]AppEndpoint) (*Node, error) {
-	return newNode(parent, dir, credentials, name, agentPort, func(self meshid.Device) (PacketNetwork, error) { return newHostNetwork(self, agentPort) }, appEndpoints...)
+	return newNode(parent, dir, credentials, name, agentPort, func(self meshid.Device) (PacketNetwork, error) { return newHostNetwork(self, agentPort, 0) }, appEndpoints...)
 }
 
 // NewNodeWithNetwork runs the same authenticated router with a caller-owned
