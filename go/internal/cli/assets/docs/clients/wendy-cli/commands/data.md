@@ -560,7 +560,7 @@ condition:
 | Trigger | Description |
 |---|---|
 | `event: <name>` | Matches an entitled application's event name. |
-| `model.uncertainty: "> 0.65"` | Compares prediction uncertainty with `<`, `<=`, `==`, `>=`, or `>` and a value in `[0, 1]`. |
+| `model.uncertainty: "> 0.65"` | Compares prediction uncertainty with `<`, `<=`, `==`, `>=`, or `>` and a value in `[0, 1]`. A range joins a lower bound (`>` or `>=`) and an upper bound (`<` or `<=`) with `and`, for example `">= 0.45 and <= 0.65"`; both must hold, and the lower value must not exceed the upper. |
 
 Prediction uncertainty is read from the structured `uncertainty` attribute
 when present, otherwise from the prediction value.
