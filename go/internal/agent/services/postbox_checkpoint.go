@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 )
 
 // The notarized postbox checkpoint (PullChangesResponse.checkpoint), verified
@@ -147,8 +149,9 @@ func verifyCheckpoint(raw []byte, roots *x509.CertPool, tenant, target string, m
 	if b.Target != "" && b.MaxID < mark {
 		return postboxCheckpoint{}, cpRefuse("rollback", "max_id %d below the checkpoint mark %d", b.MaxID, mark)
 	}
-	if now.After(expires) {
-		return postboxCheckpoint{}, cpRefuse("stale", "expired at %s", expires)
+	// expires_at is pki-core's clock; now may be clockskew.Allowance off.
+	if now.After(expires.Add(clockskew.Allowance)) {
+		return postboxCheckpoint{}, cpRefuse("stale", "%v", &clockskew.Error{What: "checkpoint expires_at", Theirs: expires, Ours: now, Expired: true})
 	}
 	return postboxCheckpoint{maxID: b.MaxID, head: head, genTime: genTime, inter: chain[1:], tenantWide: b.Target == ""}, nil
 }
