@@ -326,7 +326,7 @@ func TestCloudResetDoesNotUseOrWriteClockFloor(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, entry := range entries {
-				if entry.Name() != "provisioning.json" && entry.Name() != "clock_floor" {
+				if entry.Name() != "provisioning.json" && entry.Name() != "clock_floor" && entry.Name() != buildDataStaleFile {
 					t.Fatalf("unexpected persistent file after reset: %s", entry.Name())
 				}
 			}
