@@ -591,7 +591,7 @@ func (c Campaign) validate() error {
 			return fmt.Errorf("capture.triggers[%d] must define exactly one event or model.uncertainty", i)
 		}
 		if trigger.ModelUncertainty != "" {
-			if _, _, err := parseThreshold("model.uncertainty", trigger.ModelUncertainty); err != nil {
+			if _, err := parseUncertaintyTrigger(trigger.ModelUncertainty); err != nil {
 				return fmt.Errorf("capture.triggers[%d]: %w", i, err)
 			}
 		}
@@ -1372,8 +1372,11 @@ func (c Campaign) Match(record ApplicationRecord) (string, string, bool) {
 			if !ok {
 				continue
 			}
-			op, threshold, _ := parseThreshold("model.uncertainty", trigger.ModelUncertainty)
-			if compareThreshold(value, op, threshold) {
+			bounds, err := parseUncertaintyTrigger(trigger.ModelUncertainty)
+			if err != nil {
+				continue
+			}
+			if uncertaintyWithin(value, bounds) {
 				return fmt.Sprintf("model_uncertainty:%g", value), "model.uncertainty " + trigger.ModelUncertainty, true
 			}
 		}
@@ -1406,6 +1409,68 @@ func numericValue(value any) (float64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// uncertaintyBound is one comparison of a model.uncertainty trigger.
+type uncertaintyBound struct {
+	operator string
+	value    float64
+}
+
+// parseUncertaintyTrigger parses a model.uncertainty trigger expression: one
+// comparison such as "> 0.65", or a range of two comparisons joined by the
+// word "and", such as ">= 0.45 and <= 0.65". A range pairs a lower bound
+// (> or >=) with an upper bound (< or <=), and both must hold to match.
+func parseUncertaintyTrigger(expression string) ([]uncertaintyBound, error) {
+	var parts [][]string
+	current := []string{}
+	for _, word := range strings.Fields(expression) {
+		if word == "and" {
+			parts = append(parts, current)
+			current = []string{}
+			continue
+		}
+		current = append(current, word)
+	}
+	parts = append(parts, current)
+	if len(parts) > 2 || slices.ContainsFunc(parts, func(part []string) bool { return len(part) == 0 }) {
+		return nil, errors.New("model.uncertainty must be one comparison, or two joined by \"and\" such as \">= 0.45 and <= 0.65\"")
+	}
+	bounds := make([]uncertaintyBound, 0, len(parts))
+	for _, part := range parts {
+		operator, value, err := parseThreshold("model.uncertainty", strings.Join(part, " "))
+		if err != nil {
+			return nil, err
+		}
+		bounds = append(bounds, uncertaintyBound{operator: operator, value: value})
+	}
+	if len(bounds) == 2 {
+		lower, upper := bounds[0], bounds[1]
+		if isUpperBound(lower.operator) {
+			lower, upper = upper, lower
+		}
+		if !isLowerBound(lower.operator) || !isUpperBound(upper.operator) {
+			return nil, errors.New("model.uncertainty range must pair a lower bound (> or >=) with an upper bound (< or <=)")
+		}
+		if lower.value > upper.value {
+			return nil, errors.New("model.uncertainty range lower bound must not exceed its upper bound")
+		}
+	}
+	return bounds, nil
+}
+
+func isLowerBound(operator string) bool { return operator == ">" || operator == ">=" }
+
+func isUpperBound(operator string) bool { return operator == "<" || operator == "<=" }
+
+// uncertaintyWithin reports whether value satisfies every bound.
+func uncertaintyWithin(value float64, bounds []uncertaintyBound) bool {
+	for _, bound := range bounds {
+		if !compareThreshold(value, bound.operator, bound.value) {
+			return false
+		}
+	}
+	return len(bounds) > 0
 }
 
 // parseThreshold parses an "<operator> <number>" expression for the named
