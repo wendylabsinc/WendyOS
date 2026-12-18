@@ -535,6 +535,8 @@ type videoFrame struct {
 	// It marks the first queued H.264 chunk after that subscriber lost bytes.
 	h264Discontinuity bool
 	h264GapPrefix     h264GapPrefix
+	// Keep encoder changes ordered with already queued reads.
+	h264Generation uint64
 	// Immutable source settings at the first slice header in this read.
 	h264Settings *h264ParameterSets
 	// h264Damaged identifies a driver error or truncated native picture.
@@ -714,7 +716,8 @@ type deviceHub struct {
 	// viewers can start. Protected by h.mu.
 	webmJoins webmJoins
 	// Track decoder settings before any subscriber can lose a read. Protected by h.mu.
-	h264Settings h264StreamSettings
+	h264Settings   h264StreamSettings
+	h264Generation uint64
 	// demand holds the pixel offer and encoder demand (video_hub_demand.go).
 	// Protected by h.mu.
 	demand  hubDemand
@@ -1125,6 +1128,7 @@ func (h *deviceHub) broadcast(frame *videoFrame) bool {
 		frame.webmJoin = h.webmJoins.feed(frame.data, frame.decoderInit)
 		frame.webmWhole = h.webmJoins.whole
 	} else if frame.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 {
+		frame.h264Generation = h.h264Generation
 		frame.h264Settings = h.h264Settings.feed(frame)
 	}
 	if !frame.native && encodedFrames.receives(frame) {

@@ -51,6 +51,8 @@ func (g *h264Gap) rememberSettings(sets *h264ParameterSets) {
 // captures supply whole access units. Byte streams must wait for the next
 // boundary because the next missing read could cut the current picture.
 type h264Viewer struct {
+	generation       uint64
+	haveGeneration   bool
 	units            episodeexport.H264Units
 	sets             h264ParameterSets
 	recovering       bool
@@ -61,6 +63,12 @@ type h264Viewer struct {
 }
 
 func (v *h264Viewer) forward(frame *videoFrame, send func([]byte, uint64) error) error {
+	if v.haveGeneration && v.generation != frame.h264Generation {
+		// A replacement encoder cannot finish the previous picture or
+		// reuse its settings. Recover even if its first reads were lost.
+		*v = h264Viewer{recovering: true, awaitingSettings: true}
+	}
+	v.generation, v.haveGeneration = frame.h264Generation, true
 	if frame.h264Damaged {
 		if frame.nativeFlags&v4l2BufFlagError == 0 {
 			v.sets.insertionPoint(frame.data, false)

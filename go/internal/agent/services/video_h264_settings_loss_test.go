@@ -205,3 +205,39 @@ func TestH264SettingsFollowTheEncoderAcrossQueueLoss(t *testing.T) {
 		})
 	}
 }
+
+func TestH264EncoderRestartDiscardsUnfinishedPicture(t *testing.T) {
+	h, stop := newTestHub(t)
+	defer stop()
+	id, ch, err := h.subscribe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.unsubscribe(id)
+	push := func(data []byte) {
+		h.produceCaptured(data, frameTimestamp{}, agentpb.VideoCodec_VIDEO_CODEC_H264)
+	}
+	var viewer h264Viewer
+	check := func(want []byte) {
+		t.Helper()
+		if got := viewer.next(<-ch); !bytes.Equal(got, want) {
+			t.Fatalf("sent %x, want %x", got, want)
+		}
+	}
+
+	// Leave both reads queued across the restart. The first picture is
+	// complete, but the second loses its last byte when the encoder stops.
+	key := testRecoveryAU(true)
+	push(key)
+	push(key[:len(key)-1])
+	h.encodedStreamRestarted()
+	push(h264Stream(4, h264TestIDR))
+	check(nil)
+	check(key)
+	check(nil) // The new start code cannot delimit the old picture.
+
+	push(key)
+	check(nil) // The bare IDR cannot borrow the previous encoder's settings.
+	push(testRecoveryAU(false))
+	check(key)
+}

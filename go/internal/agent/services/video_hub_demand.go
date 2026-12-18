@@ -310,6 +310,7 @@ func (h *deviceHub) encodedStreamRestarted() {
 	// A native H.264 camera keeps sending the same stream when its
 	// pixel decoder relaunches. It may never repeat the settings.
 	if layer := h.derived.Load(); layer == nil || layer.format != agentpb.VideoCodec_VIDEO_CODEC_H264 {
+		h.h264Generation++
 		h.h264Settings = h264StreamSettings{}
 	}
 }
