@@ -84,3 +84,13 @@ func TestConnectTakesTheMTLSRequirement(t *testing.T) {
 		t.Fatal("a call without the mTLS requirement must be rejected")
 	}
 }
+
+func TestDetectionsReachesThePreviewCall(t *testing.T) {
+	c := New()
+	c.ready = true
+	var out response
+	json.Unmarshal(c.Invoke([]byte(`{"method":"Detections","args":[7]}`)), &out)
+	if out.Error != "camera preview is closed" {
+		t.Fatal(out)
+	}
+}
