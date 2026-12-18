@@ -13,12 +13,15 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/agent/netwire"
+	"fmt"
 	"sort"
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/netwire"
+
 	"github.com/google/uuid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
@@ -379,11 +382,13 @@ func (d *Directory) Accept(w SignedManifest, now time.Time) (bool, error) {
 	// A revision below the admitted floor is refused whatever its date or
 	// signature. Only that outcome is renamed in the two checks below: a
 	// current or newer revision that fails either one is still rejected.
-	if time.UnixMilli(m.Issued).Before(leaf.NotBefore) {
+	// Issued is the peer's clock, NotBefore pki-core's.
+	if err := clockskew.NotBefore("certificate NotBefore", leaf.NotBefore, time.UnixMilli(m.Issued)); err != nil {
 		if d.superseded(owner, m.Revision, now) {
 			return false, ErrSupersededManifest
 		}
-		return false, errors.New("manifest predates authenticating certificate")
+		err.(*clockskew.Error).Ref = "the manifest's Issued time"
+		return false, fmt.Errorf("manifest predates authenticating certificate: %w", err)
 	}
 	if time.UnixMilli(m.Expires).After(leaf.NotAfter) || time.UnixMilli(m.Expires).After(id.NotAfter) {
 		return false, ErrManifestOutlivesCertificate

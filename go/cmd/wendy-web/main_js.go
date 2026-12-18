@@ -28,6 +28,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/browserauth"
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/headack"
@@ -838,8 +839,8 @@ func (b *bridge) operator(ctx context.Context, o org, fresh bool) (savedRecord, 
 	if err != nil || string(want) != string(got) {
 		return savedRecord{}, nil, errors.New("Saved certificate does not match the operator. Sign in again")
 	}
-	if now := time.Now(); now.After(leaf.NotAfter) || now.Before(leaf.NotBefore) {
-		return savedRecord{}, nil, errors.New("Saved certificate has expired or is not yet valid. Sign in again")
+	if err := clockskew.Window("saved certificate", leaf.NotBefore, leaf.NotAfter, time.Now()); err != nil {
+		return savedRecord{}, nil, fmt.Errorf("%w. If this computer's clock is right, sign in again", err)
 	}
 	return saved, key, nil
 }

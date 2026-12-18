@@ -11,6 +11,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
 	"github.com/wendylabsinc/wendy/go/internal/shared/builddelivery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
@@ -67,8 +68,8 @@ func RPC(ctx context.Context, source Source, mode interceptor.OrgMode, imageName
 	if !found || identity.EntityType != certs.EntityAsset {
 		return ctx, nil, status.Error(codes.PermissionDenied, "delivery requires an operator or an authorized builder")
 	}
-	if !time.Now().Before(leaf.NotAfter) {
-		return ctx, nil, status.Error(codes.Unauthenticated, "builder certificate expired")
+	if err := clockskew.NotAfter("builder certificate NotAfter", leaf.NotAfter, time.Now()); err != nil {
+		return ctx, nil, status.Error(codes.Unauthenticated, "builder certificate expired: "+err.Error())
 	}
 	if source == nil {
 		return ctx, nil, status.Error(codes.PermissionDenied, "operator delivery authorization required")

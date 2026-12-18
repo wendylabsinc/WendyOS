@@ -290,7 +290,7 @@ func TestCachedPeerVerifierCurrentPathExpiryAndTrust(t *testing.T) {
 func TestCachedPeerVerifierFloorDiscontinuity(t *testing.T) {
 	floor := time.Now().Truncate(time.Second)
 	root, key := expiryTestCertificate(t, "root", floor, floor.Add(time.Hour), nil, nil, true)
-	leaf, _ := expiryTestCertificate(t, "leaf", floor.Add(2*time.Hour+10*time.Second), floor.Add(time.Hour), root, key, false)
+	leaf, _ := expiryTestCertificate(t, "leaf", floor.Add(2*time.Hour+90*time.Second), floor.Add(time.Hour), root, key, false) // NotBefore beyond the clock allowance after the floor
 	pool := x509.NewCertPool()
 	pool.AddCert(root)
 	cache := newPeerPathCache()
@@ -303,7 +303,8 @@ func TestCachedPeerVerifierFloorDiscontinuity(t *testing.T) {
 		t.Fatal("clock-floor fixture did not warm the cache")
 	}
 	// Crossing the floor stops the special NotBefore advance, so effective
-	// time falls from leaf.NotBefore to floor+1s despite wall time advancing.
+	// time falls from leaf.NotBefore to floor+1s, 89 s short of it, despite wall
+	// time advancing.
 	if _, err := verify(chain, floor.Add(time.Second)); err == nil {
 		t.Fatal("warm path bypassed the current NotBefore floor policy")
 	}

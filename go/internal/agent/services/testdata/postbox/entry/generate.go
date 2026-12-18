@@ -211,8 +211,9 @@ func main() {
 	validityVectors := []vec{
 		onDevice("control-container-valid", twoMonths, iat+10, "valid", "", ""),
 		onDevice("call-expiry-ignored-valid", twoMonths, iat+14*day, "valid", "", ""),
-		onDevice("past-valid-until-invalid", twoMonths, iat+defaultTenantCap, "invalid", "stale",
-			"trusted now equals valid_until (iat + 60 days); valid_until is strict, like expiry"),
+		onDevice("past-valid-until-within-allowance-valid", twoMonths, iat+defaultTenantCap+59, "valid", "", ""),
+		onDevice("past-valid-until-invalid", twoMonths, iat+defaultTenantCap+61, "invalid", "stale",
+			"trusted now is 61 s past valid_until (iat + 60 days), beyond the 60 s clock allowance"),
 		onDevice("valid-until-missing-invalid", request(0, "c2e6a0b4-8d3f-4c7a-9e1b-5f2d6a0c4e83"), iat+10, "invalid", "validity_missing",
 			"ControlContainerRequest without valid_until"),
 		onDevice("platform-cap-tolerance-boundary-device-valid", deviceCapEdge, iat+10, "valid", "", ""),
