@@ -13,6 +13,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"sort"
 	"sync"
 	"time"
@@ -382,11 +383,12 @@ func (d *Directory) Accept(w SignedManifest, now time.Time) (bool, error) {
 	// signature. Only that outcome is renamed in the two checks below: a
 	// current or newer revision that fails either one is still rejected.
 	// Issued is the peer's clock, NotBefore pki-core's.
-	if time.UnixMilli(m.Issued).Add(clockskew.Allowance).Before(leaf.NotBefore) {
+	if err := clockskew.NotBefore("certificate NotBefore", leaf.NotBefore, time.UnixMilli(m.Issued)); err != nil {
 		if d.superseded(owner, m.Revision, now) {
 			return false, ErrSupersededManifest
 		}
-		return false, errors.New("manifest predates authenticating certificate")
+		err.(*clockskew.Error).Ref = "the manifest's Issued time"
+		return false, fmt.Errorf("manifest predates authenticating certificate: %w", err)
 	}
 	if time.UnixMilli(m.Expires).After(leaf.NotAfter) || time.UnixMilli(m.Expires).After(id.NotAfter) {
 		return false, ErrManifestOutlivesCertificate

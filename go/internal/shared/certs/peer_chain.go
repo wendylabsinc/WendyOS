@@ -167,8 +167,11 @@ func checkPeerCA(ca *x509.Certificate, usage x509.ExtKeyUsage, now time.Time, de
 	if !ca.BasicConstraintsValid || !ca.IsCA || ca.KeyUsage != 0 && ca.KeyUsage&x509.KeyUsageCertSign == 0 {
 		return fmt.Errorf("peer issuer %q is not permitted to sign certificates", ca.Subject.CommonName)
 	}
-	if clockskew.Window("issuer", ca.NotBefore, ca.NotAfter, now) != nil || !permitsUsage(ca, usage) {
-		return fmt.Errorf("peer issuer %q is not valid for this time or authentication usage", ca.Subject.CommonName)
+	if err := clockskew.Window("issuer certificate", ca.NotBefore, ca.NotAfter, now); err != nil {
+		return fmt.Errorf("peer issuer %q is not valid at this time: %w", ca.Subject.CommonName, err)
+	}
+	if !permitsUsage(ca, usage) {
+		return fmt.Errorf("peer issuer %q is not valid for this authentication usage", ca.Subject.CommonName)
 	}
 	if (ca.MaxPathLen > 0 || ca.MaxPathLenZero) && depth > ca.MaxPathLen {
 		return fmt.Errorf("peer issuer %q exceeded its certificate path length", ca.Subject.CommonName)

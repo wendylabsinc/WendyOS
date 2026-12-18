@@ -128,6 +128,43 @@ func TestCloudResetRejectsFutureDeletion(t *testing.T) {
 	unchanged()
 }
 
+// deleted_at is Cloud's clock, judged against the device's authenticated
+// time: 30 s ahead of its earliest bound is accepted, 90 s ahead is refused
+// with both times (WDY-4643).
+func TestCloudResetDeletionClockSkew(t *testing.T) {
+	for _, c := range []struct {
+		ahead time.Duration
+		want  codes.Code
+	}{{30 * time.Second, codes.OK}, {90 * time.Second, codes.FailedPrecondition}} {
+		t.Run(c.ahead.String(), func(t *testing.T) {
+			svc, req, ctx := cloudResetFixture(t)
+			var deleted cloudpbv2.DeletedAsset
+			if err := proto.Unmarshal(req.CloudDeletion, &deleted); err != nil {
+				t.Fatal(err)
+			}
+			earliest := time.Now()
+			deleted.DeletedAt = timestamppb.New(earliest.Add(c.ahead))
+			var err error
+			if req.CloudDeletion, err = proto.Marshal(&deleted); err != nil {
+				t.Fatal(err)
+			}
+			renewFixtureAuthorization(t, svc, req, ctx, earliest)
+			window := timesync.TimeWindow{Earliest: earliest, Latest: earliest.Add(time.Second)}
+			svc.trustedTime = func(context.Context) (timesync.TimeWindow, error) { return anchored(window), nil }
+			_, err = NewProvisioningServiceV2(svc).Unprovision(ctx, req)
+			if status.Code(err) != c.want {
+				t.Fatalf("reset = %v, want %v", err, c.want)
+			}
+			if err == nil {
+				return
+			}
+			if !strings.Contains(err.Error(), "Cloud deleted_at") || !strings.Contains(err.Error(), "ahead of the device's authenticated time") {
+				t.Fatalf("deletion refusal does not name the clock: %v", err)
+			}
+		})
+	}
+}
+
 func TestCloudResetCanceledRequestRetainsKeys(t *testing.T) {
 	svc, req, ctx := cloudResetFixture(t)
 	unchanged := checkResetStateUnchanged(t, svc)

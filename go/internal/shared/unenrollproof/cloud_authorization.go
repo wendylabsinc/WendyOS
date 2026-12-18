@@ -242,8 +242,8 @@ func verifySavedCloudReset(token, key []byte, cloud, principal, fingerprint stri
 	if clockskew.NotBefore("", time.Unix(c.Iat, 0), latest) != nil || clockskew.NotAfter("", time.Unix(c.Exp, 0), latest) != nil {
 		return &ClockSkewError{Offset: time.Duration(c.Iat-latest.Unix()) * time.Second, Allowed: clockskew.Allowance, Clock: clock, Iat: time.Unix(c.Iat, 0), Now: latest}
 	}
-	if deleted.GetDeletedAt().AsTime().After(earliest.Add(clockskew.Allowance)) {
-		return fmt.Errorf("Cloud deletion binding mismatch")
+	if err := DeletionPrecedes(deleted.GetDeletedAt().AsTime(), earliest); err != nil {
+		return fmt.Errorf("Cloud deletion binding mismatch: %w", err)
 	}
 	return nil
 }
@@ -347,6 +347,16 @@ func verifyOperatorReset(compact string, request []byte, asset, tenant, correlat
 	nonce, e := base64.RawURLEncoding.Strict().DecodeString(descriptor.Nonce)
 	if e != nil || len(nonce) != 32 {
 		return fmt.Errorf("invalid operator replay nonce")
+	}
+	return nil
+}
+
+// DeletionPrecedes refuses a Cloud deleted_at more than clockskew.Allowance
+// after the device's authenticated time, naming both times.
+func DeletionPrecedes(deletedAt, authenticated time.Time) error {
+	if err := clockskew.NotBefore("Cloud deleted_at", deletedAt, authenticated); err != nil {
+		err.(*clockskew.Error).Ref = "the device's authenticated time"
+		return err
 	}
 	return nil
 }
