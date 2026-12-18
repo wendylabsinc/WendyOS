@@ -21,8 +21,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/buildlog"
 	"github.com/wendylabsinc/wendy/go/internal/cli/espidftoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/litebuild"
+	"github.com/wendylabsinc/wendy/go/internal/cli/processoutput"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
@@ -115,7 +117,9 @@ type liteBuildOptions struct {
 	// install are neither used nor replaced.
 	simulator string
 	// out receives the build output; nil is stdout.
-	out io.Writer
+	out          io.Writer
+	captureBuild bool
+	verbose      bool
 	// beforeBuild gathers provisioning after the configurator questions.
 	// Its result requests an enrollment capability check on the built firmware.
 	beforeBuild func(defaults []string) (enroll bool, err error)
@@ -349,6 +353,7 @@ func runLiteBuild(ctx context.Context, o liteBuildOptions) error {
 		}
 		return prov.auth != nil, nil
 	}
+	o.captureBuild = true
 	fw, err := buildLiteFirmwareFn(ctx, o)
 	if err != nil {
 		return err
@@ -424,7 +429,7 @@ func checkLiteBuildEnrollment(buildDir string) error {
 }
 
 // buildLiteFirmware returns the merged image and releases the build cache before flashing.
-func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (*liteFirmware, error) {
+func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (_ *liteFirmware, retErr error) {
 	out := o.output()
 	interactive := isInteractiveTerminal()
 
@@ -539,10 +544,27 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (*liteFirmware, 
 		}
 	}
 
+	if o.captureBuild {
+		console := out
+		file, err := buildlog.Create(func(err error) {
+			fmt.Fprintln(console, tui.WarningMessage(err.Error()))
+		})
+		if err != nil {
+			return nil, fmt.Errorf("creating Wendy Lite build log: %w", err)
+		}
+		capture := processoutput.New(console, file, o.verbose, tui.Dim)
+		out = capture
+		defer func() {
+			retErr = finishLiteBuildLog(ctx, console, capture, file, retErr)
+		}()
+	}
 	fmt.Fprintln(out)
 	toolchain := espidftoolchain.EIMToolchain{Version: build.eimVersion, Target: build.chip, Preview: build.preview}
 	if err := ensureLiteEIMToolchain(ctx, toolchain, out, interactive && o.simulator == ""); err != nil {
 		return nil, err
+	}
+	if capture, ok := out.(*processoutput.Capture); ok {
+		capture.StartStep("Building Wendy Lite...")
 	}
 
 	fmt.Fprintf(out, "\nBuild folder: %s\n", dir)
@@ -591,8 +613,48 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (*liteFirmware, 
 			return nil, err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return fw, nil
 }
+
+func finishLiteBuildLog(ctx context.Context, console io.Writer, capture *processoutput.Capture, file *os.File, err error) error {
+	interrupted := errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
+	if interrupted {
+		err = liteBuildInterrupted{logPath: file.Name()}
+	}
+	if captureErr := capture.Finish(err != nil && !interrupted); captureErr != nil {
+		err = errors.Join(err, fmt.Errorf("writing Wendy Lite build log: %w", captureErr))
+	}
+	if logErr := buildlog.Finish(file, err == nil, func(err error) {
+		fmt.Fprintln(console, tui.WarningMessage(err.Error()))
+	}); logErr != nil {
+		err = errors.Join(err, fmt.Errorf("finalizing Wendy Lite build log: %w", logErr))
+	}
+	if err != nil && !interrupted {
+		fmt.Fprintln(console, liteBuildLogHint(file.Name()))
+	}
+	return err
+}
+
+func liteBuildLogHint(path string) string {
+	return "For more details, see the build log at " + path
+}
+
+type liteBuildInterrupted struct {
+	logPath string
+}
+
+func (e liteBuildInterrupted) Error() string {
+	return "Operation interrupted\n" + liteBuildLogHint(e.logPath)
+}
+
+func (e liteBuildInterrupted) CLIMessage() string { return e.Error() }
+
+func (e liteBuildInterrupted) Unwrap() error { return context.Canceled }
+
+func (e liteBuildInterrupted) NextSteps() []string { return []string{liteBuildLogHint(e.logPath)} }
 
 // liteBuildGOOS is the operating system of the build; tests replace it.
 var liteBuildGOOS = runtime.GOOS
@@ -673,9 +735,12 @@ var runLiteCompanionBuildFn = func(ctx context.Context, out io.Writer, dir, eimV
 	if err := ensureLiteEIMToolchain(ctx, toolchain, out, interactive); err != nil {
 		return err
 	}
+	if capture, ok := out.(*processoutput.Capture); ok {
+		capture.StartStep("Building Wendy Lite ESP-NOW companion...")
+	}
 	args := []string{liteCompanionSource, staging}
 	cmd := espidftoolchain.EIMScriptCommandContext(ctx, eimVersion, liteCompanionScript, args...)
-	if err := runLiteEIMCommand(out, dir, cmd, eimVersion, liteCompanionScript, args); err != nil {
+	if err := runLiteEIMCommand(ctx, out, dir, cmd, eimVersion, liteCompanionScript, args); err != nil {
 		return fmt.Errorf("%s: %w", liteCompanionScript, err)
 	}
 	return nil
@@ -939,18 +1004,23 @@ func resetLiteBuildFolder(ctx context.Context, dir string) error {
 }
 
 // runLiteBuildCommand runs name in dir, in the environment of the ESP-IDF
-// version (an eim name), with its standard output in out and its errors in
-// the terminal.
+// version (an eim name), writing both streams to the capture when enabled.
 func runLiteBuildCommand(ctx context.Context, out io.Writer, dir, version, name string, args ...string) error {
-	return runLiteEIMCommand(out, dir, espidftoolchain.EIMCommandContext(ctx, version, name, args...), version, name, args)
+	return runLiteEIMCommand(ctx, out, dir, espidftoolchain.EIMCommandContext(ctx, version, name, args...), version, name, args)
 }
 
 // runLiteEIMCommand runs cmd, an eim run command of name and args, in dir.
-func runLiteEIMCommand(out io.Writer, dir string, cmd *exec.Cmd, version, name string, args []string) error {
+func runLiteEIMCommand(ctx context.Context, out io.Writer, dir string, cmd *exec.Cmd, version, name string, args []string) error {
 	cmd.Dir = dir
+	message := fmt.Sprintf("Running in ESP-IDF %s: %s %s", version, name, strings.Join(args, " "))
+	if capture, ok := out.(*processoutput.Capture); ok {
+		fmt.Fprintln(capture, message)
+		cmd.Env = append(cmd.Environ(), "PYTHONUNBUFFERED=1")
+		return capture.Run(ctx, cmd)
+	}
+	fmt.Fprintf(out, "\n%s\n", tui.Dim(message))
 	cmd.Stdout = out
 	cmd.Stderr = os.Stderr
-	fmt.Fprintf(out, "\n%s\n", tui.Dim(fmt.Sprintf("Running in ESP-IDF %s: %s %s", version, name, strings.Join(args, " "))))
 	return cmd.Run()
 }
 

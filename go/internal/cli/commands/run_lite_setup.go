@@ -82,7 +82,11 @@ func offerEIMReinstall(ctx context.Context, out io.Writer, broken *espidftoolcha
 	if !interactive || ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	fmt.Fprintln(out, broken)
+	if capture, ok := out.(interface{ StartStep(string) }); ok {
+		capture.StartStep(broken.Error())
+	} else {
+		fmt.Fprintln(out, broken)
+	}
 	if !confirmFn(fmt.Sprintf("Remove and reinstall ESP-IDF %s at %s?", broken.Toolchain.Version, broken.Path)) {
 		return false, nil
 	}
