@@ -1391,7 +1391,11 @@ func persistDeviceUUID(root, serviceDir, certPEM string) error {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".service") || err != nil || !strings.Contains(string(data), "_wendyos._udp") {
 			continue
 		}
-		return writeDeviceIdentityFile(serviceFile, []byte(replaceTXTRecord(string(data), "id", id)))
+		content := replaceTXTRecord(string(data), "id", id)
+		if content == string(data) {
+			return nil
+		}
+		return writeDeviceIdentityFile(serviceFile, []byte(content))
 	}
 	return nil
 }
