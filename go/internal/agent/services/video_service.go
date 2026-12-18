@@ -548,8 +548,8 @@ type videoFrame struct {
 	// encodedAt is the preset the agent's encoder made this frame at, as its
 	// producer reported it to the hub; unset for a frame no such encoder made.
 	encodedAt appconfig.EncodePreset
-	// encodedSize is the size the agent's encoder scaled its pictures down to
-	// for this frame; unset for an encoder that runs at the capture's size.
+	// encodedSize records a downscale or a fixed V4L2 encoder size,
+	// including a fixed size equal to the capture's.
 	encodedSize appconfig.CameraSize
 	// scaled marks a picture a derived layer scaled down from the capture's
 	// size. Only the subscribers that state its size are handed it.
@@ -617,6 +617,9 @@ type hubSubscriber struct {
 	// subscriber is handed, and for the camera's encoder by an encoded one
 	// (statedEncodeSize). Unset for a subscriber that takes the capture's.
 	size appconfig.CameraSize
+	// A shared viewer or recording joins at defaults but still needs a
+	// fixed encoder. An H.264 node takes precedence over this fallback.
+	sharedSize appconfig.CameraSize
 	// closed and err are set together, under h.mu, when the producer closes this
 	// subscriber early (its kind was asked for and is not offered). closed keeps
 	// broadcast and the final teardown from touching the channel twice.
@@ -799,13 +802,19 @@ func (h *deviceHub) subscribeKind(kind frameKind) (int, chan *videoFrame, error)
 	return h.subscribeAsKind("", kind, noPreset)
 }
 
-// subscribeAsKind is the single implementation behind subscribe, subscribeAs,
-// subscribeKind and subscribePixels. The dimensions are independent:
-// explicitHolder records who, if anyone, asserted the hub's stream parameters,
-// kind selects which frames this subscriber receives, and preset is what it
-// states for the encoder. The preset is taken with the subscription, under one
-// lock: stated a moment later, the producer could start the encoder at the
-// default in between and switch again after the idle grace.
+func (h *deviceHub) subscribeAsKind(explicitHolder string, kind frameKind, preset appconfig.EncodePreset) (int, chan *videoFrame, error) {
+	return h.subscribeSized(explicitHolder, kind, preset, noSize)
+}
+
+// subscribeSized is subscribeAsKind for a subscriber that states a size
+// (hubSubscriber.size), stated under the same lock as its preset is.
+func (h *deviceHub) subscribeSized(explicitHolder string, kind frameKind, preset appconfig.EncodePreset, size appconfig.CameraSize) (int, chan *videoFrame, error) {
+	return h.addSubscriber(explicitHolder, &hubSubscriber{kind: kind, preset: preset, size: size})
+}
+
+// addSubscriber registers the subscriber and its encoder demand together.
+// A later update could let the producer start at the wrong size or preset
+// and wait for the idle grace before switching.
 //
 // A join on a hub whose producer has already refused its kind is turned away
 // here, under h.mu, so it cannot slip in after the refusal closed the others.
@@ -814,14 +823,8 @@ func (h *deviceHub) subscribeKind(kind frameKind) (int, chan *videoFrame, error)
 // hands those to every open raw subscriber. getOrCreateHub's up-front
 // rawRefusal check runs in a separate h.mu section, so a producer's
 // rawNotOffered can land between it and this one.
-func (h *deviceHub) subscribeAsKind(explicitHolder string, kind frameKind, preset appconfig.EncodePreset) (int, chan *videoFrame, error) {
-	return h.subscribeSized(explicitHolder, kind, preset, noSize)
-}
-
-// subscribeSized is subscribeAsKind for a subscriber that states a size
-// (hubSubscriber.size), stated under the same lock as its preset is.
-func (h *deviceHub) subscribeSized(explicitHolder string, kind frameKind, preset appconfig.EncodePreset, size appconfig.CameraSize) (int, chan *videoFrame, error) {
-	ch := make(chan *videoFrame, 4)
+func (h *deviceHub) addSubscriber(explicitHolder string, sub *hubSubscriber) (int, chan *videoFrame, error) {
+	kind := sub.kind
 	h.mu.Lock()
 	if h.ctx.Err() != nil {
 		h.mu.Unlock()
@@ -846,7 +849,8 @@ func (h *deviceHub) subscribeSized(explicitHolder string, kind frameKind, preset
 	}
 	id := h.nextID
 	h.nextID++
-	h.subs[id] = &hubSubscriber{ch: ch, kind: kind, preset: preset, size: size}
+	sub.ch = make(chan *videoFrame, 4)
+	h.subs[id] = sub
 	if h.subDrops == nil {
 		h.subDrops = make(map[int]uint64)
 	}
@@ -859,7 +863,7 @@ func (h *deviceHub) subscribeSized(explicitHolder string, kind frameKind, preset
 	}
 	h.pokeDemandLocked()
 	h.mu.Unlock()
-	return id, ch, nil
+	return id, sub.ch, nil
 }
 
 // subscriberErr returns the error the producer attached when it closed this
@@ -1135,6 +1139,14 @@ func (h *deviceHub) broadcast(frame *videoFrame) bool {
 		frame.encodedAt, frame.encodedSize = h.demand.preset, h.demand.encodeSize
 	}
 	for id, sub := range h.subs {
+		// Shared consumers wait for the flexible preview to drain. A
+		// fixed node also waits out any previous node at a different size.
+		if h.demand.v4l2Encoder && !frame.native && sub.kind == encodedFrames {
+			size := h.demand.encodeSize
+			if (sub.sharedSize != noSize && size == noSize) || (sub.size != noSize && sub.size != size) {
+				continue
+			}
+		}
 		if sub.closed || !sub.kind.receives(frame) || !sub.takes(frame) {
 			continue
 		}
@@ -2218,7 +2230,9 @@ func (s *VideoService) getOrCreateHubSized(ctx context.Context, path string, req
 		explicitHolder = origin
 	}
 	seqKey := s.sampleSeqKey(path)
-	start := s.atSharedSize(path, req)
+	capture, _ := s.sharedCaptureOf(path)
+	start := capture.startRequest(req)
+	sub := &hubSubscriber{kind: kind, preset: preset, size: size, sharedSize: capture.mode.size()}
 	for retries := 0; ; retries++ {
 		if retries >= maxHubRetries {
 			s.logger.Warn("hub retry limit exceeded", zap.String("device", path), zap.Int("retries", retries))
@@ -2250,10 +2264,10 @@ func (s *VideoService) getOrCreateHubSized(ctx context.Context, path string, req
 					return nil, 0, nil, refusal
 				}
 			}
-			// subscribeAsKind checks every refusal again under h.mu: the
+			// addSubscriber checks every refusal again under h.mu: the
 			// producer may refuse raw after the check above, and refuses
 			// the other kinds only there.
-			id, ch, err = h.subscribeSized(explicitHolder, kind, preset, size)
+			id, ch, err = h.addSubscriber(explicitHolder, sub)
 			s.mu.Unlock()
 			if err != nil {
 				if st, _ := status.FromError(err); st.Code() == codes.Unavailable {
@@ -2293,7 +2307,7 @@ func (s *VideoService) getOrCreateHubSized(ctx context.Context, path string, req
 	}
 	// New hub: the first subscriber is always within the cap, and nothing has
 	// been refused yet.
-	id, ch, _ = h.subscribeSized(explicitHolder, kind, preset, size)
+	id, ch, _ = h.addSubscriber(explicitHolder, sub)
 	s.hubs[path] = h
 	s.mu.Unlock()
 
@@ -4758,7 +4772,10 @@ func planGStreamerPipelineShaped(shape pipelineShape, gstPath, devicePath string
 	var pipeline string
 	if shape.encode {
 		stages = append(stages, convertStages...)
-		stages = append(stages, encoderSegment(encoder, hasH264Parse, gop, shape.preset), "fdsink fd=1")
+		if req.GetWidth() != 0 || req.GetHeight() != 0 {
+			shape.v4l2Size = appconfig.CameraSize{Width: req.GetWidth(), Height: req.GetHeight()}
+		}
+		stages = append(stages, shape.encoderSegment(encoder, hasH264Parse, gop), "fdsink fd=1")
 		pipeline = strings.Join(stages, " ! ")
 		if plan.raw != nil {
 			pipeline += fmt.Sprintf(" %s. ! %s ! fdsink fd=%d", rawTeeName, rawTapQueue, rawTapFD)
@@ -5019,6 +5036,14 @@ func isValidGSTElementName(name string) bool {
 // enforce a specific H.264 output profile; explicit profile caps are added only where needed
 // (for example, v4l2h264enc is capped to baseline below).
 func encoderSegment(encoder string, hasH264Parse bool, gop int, preset appconfig.EncodePreset) string {
+	return encoderStages(encoder, hasH264Parse, gop, preset, false)
+}
+
+func (shape pipelineShape) encoderSegment(encoder string, hasH264Parse bool, gop int) string {
+	return encoderStages(encoder, hasH264Parse, gop, shape.preset, shape.v4l2Size == noSize && shape.encodeSize == noSize)
+}
+
+func encoderStages(encoder string, hasH264Parse bool, gop int, preset appconfig.EncodePreset, allowResize bool) string {
 	if encoder == "vp8enc" {
 		// webmmux streamable=true writes headers that matroskademux can parse from a pipe.
 		// keyframe-max-dist caps the GOP so a dropped frame self-heals quickly.
@@ -5043,7 +5068,15 @@ func encoderSegment(encoder string, hasH264Parse bool, gop int, preset appconfig
 		// profile-only capsfilter lets it negotiate a level the driver can't
 		// process. level 4 covers up to 1080p30, the encoder's ceiling
 		// (verified on a Pi 4, WDY-1603).
-		enc = "videoconvert ! video/x-raw,format={I420,NV12} ! v4l2h264enc" + kf + " ! video/x-h264,profile=baseline,level=(string)4"
+		// Small previews may need a larger input at the encoder. Never
+		// renegotiate a size already promised to a camera node.
+		input := "video/x-raw,format={I420,NV12}"
+		if allowResize {
+			// Keep the aspect ratio in the dimensions: an encoder may
+			// discard the pixel aspect ratio videoscale would otherwise set.
+			input = "videoscale ! " + input + ",pixel-aspect-ratio=1/1"
+		}
+		enc = "videoconvert ! " + input + " ! v4l2h264enc" + kf + " ! video/x-h264,profile=baseline,level=(string)4"
 	case "x264enc":
 		caps := "video/x-h264,profile=high"
 		if !hasH264Parse {
