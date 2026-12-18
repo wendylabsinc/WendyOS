@@ -56,6 +56,8 @@ func TestParseUncertaintyTrigger(t *testing.T) {
 		{"> 0.2 and == 0.8", "lower bound"},
 		{">= 0.65 and <= 0.45", "must not exceed"},
 		{"< 0.2 and > 0.8", "must not exceed"},
+		{"> 0.5 and < 0.5", "is empty"},
+		{">= 0.5 and < 0.5", "is empty"},
 		{"> 0.2 AND < 0.8", "must compare with a number"},
 	}
 	for _, tc := range rejected {

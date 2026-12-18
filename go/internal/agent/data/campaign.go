@@ -1455,6 +1455,9 @@ func parseUncertaintyTrigger(expression string) ([]uncertaintyBound, error) {
 		if lower.value > upper.value {
 			return nil, errors.New("model.uncertainty range lower bound must not exceed its upper bound")
 		}
+		if lower.value == upper.value && (lower.operator == ">" || upper.operator == "<") {
+			return nil, errors.New("model.uncertainty range is empty: no value is both above its lower bound and below its upper bound")
+		}
 	}
 	return bounds, nil
 }
