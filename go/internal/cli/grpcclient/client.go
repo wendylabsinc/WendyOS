@@ -115,7 +115,10 @@ type AgentConnection struct {
 	// where the connection identity can't be re-derived from Host alone (e.g. the cloud
 	// tunnel, which is pinned to a specific asset id). nil for plain LAN
 	// connections, where the caller re-dials Host directly.
-	Reconnect            func(context.Context) (*AgentConnection, error)
+	Reconnect func(context.Context) (*AgentConnection, error)
+	// DialLiveVideo optionally opens a dedicated low-latency channel to this
+	// device. The caller verifies recovery support and owns the channel.
+	DialLiveVideo        func(context.Context) (*AgentConnection, error)
 	AgentService         agentpb.WendyAgentServiceClient
 	ContainerService     agentpb.WendyContainerServiceClient
 	ShellService         agentpb.WendyShellServiceClient

@@ -23,6 +23,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/streamreason"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/status"
 )
 
@@ -71,27 +72,32 @@ const (
 // unenrolled device serves its camera is the agent's decision; both agents
 // currently accept that risk until devices can be provisioned locally.
 func cameraServicePreflight(ctx context.Context, conn *grpcclient.AgentConnection, action cameraAction) error {
+	_, err := cameraPreflightVersion(ctx, conn, action)
+	return err
+}
+
+func cameraPreflightVersion(ctx context.Context, conn *grpcclient.AgentConnection, action cameraAction) (*agentpb.GetAgentVersionResponse, error) {
 	if err := diagnosticContextError(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	version := diagnosticAgentVersion(ctx, conn)
 	if err := diagnosticContextError(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	if !isSwiftMacAgent(version) {
-		return nil
+		return version, nil
 	}
 	switch action {
 	case cameraRawCapture:
-		return fmt.Errorf("Wendy Agent for Mac currently streams H.264 video only")
+		return nil, fmt.Errorf("Wendy Agent for Mac currently streams H.264 video only")
 	case cameraStableIDCapture:
-		return fmt.Errorf("Stable V4L2 camera identifiers are not available on macOS")
+		return nil, fmt.Errorf("Stable V4L2 camera identifiers are not available on macOS")
 	case cameraCustomCapture:
-		return fmt.Errorf("Custom camera dimensions and frame rates are not yet supported by Wendy Agent for Mac")
+		return nil, fmt.Errorf("Custom camera dimensions and frame rates are not yet supported by Wendy Agent for Mac")
 	case cameraNetworkManagement:
-		return fmt.Errorf("network camera management is not supported by Wendy Agent for macOS")
+		return nil, fmt.Errorf("network camera management is not supported by Wendy Agent for macOS")
 	}
-	return nil
+	return version, nil
 }
 
 func newCameraListCmd() *cobra.Command {
@@ -465,6 +471,25 @@ func newCameraWatchCmd() *cobra.Command {
 
 var resolveCameraTargetFn = resolveTarget
 
+// Older agents can drop part of an H.264 picture under pressure. Verify the
+// dedicated channel itself, since the device can restart during camera selection.
+// If setup exceeds the normal version probe budget, keep the working connection.
+func liveCameraConnection(ctx context.Context, conn *grpcclient.AgentConnection, version *agentpb.GetAgentVersionResponse) *grpcclient.AgentConnection {
+	const recovery = "video-h264-recovery"
+	if conn.DialLiveVideo == nil || !agentVersionHasFeature(version, recovery) {
+		return nil
+	}
+	live, err := conn.DialLiveVideo(ctx)
+	if err != nil {
+		return nil
+	}
+	if !agentVersionHasFeature(diagnosticAgentVersion(ctx, live), recovery) {
+		live.Close()
+		return nil
+	}
+	return live
+}
+
 // newCameraStreamCmd builds the camera streaming command under the given name.
 // "view" is the canonical, listed command; "watch" reuses the same logic as a
 // hidden alias.
@@ -497,10 +522,7 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 			if nonInteractive {
 				opts = append(opts, NonInteractive(), SuppressUpdateCheck(), SuppressProvisioningHint())
 			}
-			// Raw capture moves whole, potentially large frames. A small
-			// receive window can cost an extra round trip per raw frame.
-			dialCtx := context.WithValue(ctx, liveVideoKey{}, !raw)
-			target, err := resolveCameraTargetFn(dialCtx, opts...)
+			target, err := resolveCameraTargetFn(ctx, opts...)
 			if err != nil {
 				return err
 			}
@@ -525,7 +547,8 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 			case width != 0 || height != 0 || fps != 0:
 				captureAction = cameraCustomCapture
 			}
-			if err := cameraServicePreflight(ctx, conn, captureAction); err != nil {
+			version, err := cameraPreflightVersion(ctx, conn, captureAction)
+			if err != nil {
 				return err
 			}
 
@@ -563,7 +586,18 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 				Framerate: fps,
 				Codec:     codec,
 			}
+			var live *grpcclient.AgentConnection
+			if !raw {
+				live = liveCameraConnection(ctx, conn, version)
+				if live != nil {
+					defer live.Close()
+				}
+			}
 			startStream := func() (videoStream, error) {
+				// A login prompt or producer restart can outlive the verified channel.
+				if live != nil && live.Conn.GetState() == connectivity.Ready {
+					return live.VideoService.StreamVideo(ctx, req)
+				}
 				return conn.VideoService.StreamVideo(ctx, req)
 			}
 			resolveCredentials := func(needsLogin uint32) error {
