@@ -88,6 +88,7 @@ type Session struct {
 	topologyFlights                       map[string]*topologyFlight
 	topologyMu                            sync.Mutex
 	tokens                                token
+	flight                                *certificateFlight
 	profile                               Profile
 }
 
@@ -302,12 +303,37 @@ func (s *Session) Complete(ctx context.Context, code, state, issuer string) (Pro
 
 // completeLogin is shared by the in-memory and redirect flows, after callback
 // validation and with one operator key for token proofs, CSR and Cloud signing.
-// Requests run as soon as their inputs exist: discovery with the signing keys,
-// then the code exchange, then the certificate alongside the Cloud refresh and
-// UserInfo. The keys are fetched once and verify both tokens.
+// It returns once the certificate is stored, as sign-ins always have.
 func (s *Session) completeLogin(ctx context.Context, code, issuer string) (Profile, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	cloud, profile, certificate, err := s.completeTokens(ctx, ctx, code, issuer)
+	if err != nil {
+		return Profile{}, err
+	}
+	r := <-certificate
+	if r.err != nil {
+		return Profile{}, r.err
+	}
+	s.certificate, s.tokens, s.profile, s.verifier = r.certificate, cloud, profile, ""
+	s.profile.Principal = r.certificate.PrincipalURI
+	if err := s.saveLocked(); err != nil {
+		s.profile.ProfileWarning = "Could not remember this sign-in: " + err.Error()
+	}
+	return s.profile, nil
+}
+
+type certificateResult struct {
+	certificate config.CertificateInfo
+	err         error
+}
+
+// completeTokens returns the verified Cloud token and profile; the certificate
+// request it starts under certCtx answers on the returned channel. Requests run
+// as soon as their inputs exist: discovery with the signing keys, then the code
+// exchange, then the certificate alongside the Cloud refresh and UserInfo. The
+// keys are fetched once and verify both tokens. It changes no Session state but meta.
+func (s *Session) completeTokens(ctx, certCtx context.Context, code, issuer string) (token, Profile, <-chan certificateResult, error) {
 	var wg sync.WaitGroup
 	var keys []map[string]string
 	var keysErr error
@@ -315,68 +341,62 @@ func (s *Session) completeLogin(ctx context.Context, code, issuer string) (Profi
 	wg.Go(func() { keys, keysErr = s.fetchJWKS(ctx, issuer+"/.well-known/jwks.json") })
 	m, e := s.discover(ctx, issuer)
 	if e != nil {
-		return Profile{}, e
+		return token{}, Profile{}, nil, e
 	}
 	s.meta = m
 	t, e := s.exchange(ctx, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {s.verifier}, "redirect_uri": {s.redirect}, "resource": {s.settings().IdentityResource}})
 	if e != nil {
-		return Profile{}, e
+		return token{}, Profile{}, nil, e
 	}
 	wg.Wait()
 	if keysErr != nil {
-		return Profile{}, keysErr
+		return token{}, Profile{}, nil, keysErr
 	}
 	claims, e := s.verifyAccessWith(keys, t.Access, s.settings().IdentityResource)
 	if e != nil {
-		return Profile{}, e
+		return token{}, Profile{}, nil, e
 	}
 	subject, _ := claims["sub"].(string)
 	tenant, _ := claims["tenant_uuid"].(string)
 	if subject == "" || !canonicalUUID(tenant) {
-		return Profile{}, errors.New("Token is missing its operator or tenant identity")
+		return token{}, Profile{}, nil, errors.New("Token is missing its operator or tenant identity")
 	}
-	var certificate config.CertificateInfo
-	var certErr error
-	wg.Go(func() {
-		certificate, certErr = requestPKIIdentityCertificate(ctx, s.Client, s.settings().IdentityEndpoint, s.privatePEM, s.key, t.Access, tenant, subject)
-	})
-	cloud, cloudErr := s.exchange(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {t.Refresh}, "resource": {s.settings().CloudResource}})
-	if cloudErr == nil {
-		var cloudClaims map[string]any
-		if cloudClaims, cloudErr = s.verifyAccessWith(keys, cloud.Access, s.settings().CloudResource); cloudErr == nil && (cloudClaims["sub"] != subject || cloudClaims["tenant_uuid"] != tenant) {
-			cloudErr = errors.New("Cloud token identity changed")
-		}
+	certificate := s.requestCertificate(certCtx, t.Access, tenant, subject)
+	cloud, e := s.exchange(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {t.Refresh}, "resource": {s.settings().CloudResource}})
+	if e != nil {
+		return token{}, Profile{}, nil, e
 	}
-	var infoEmail string
-	var infoErr error
-	if cloudErr == nil {
-		infoEmail, infoErr = s.userInfoEmail(ctx, cloud.Access, subject)
+	cloudClaims, e := s.verifyAccessWith(keys, cloud.Access, s.settings().CloudResource)
+	if e == nil && (cloudClaims["sub"] != subject || cloudClaims["tenant_uuid"] != tenant) {
+		e = errors.New("Cloud token identity changed")
 	}
-	wg.Wait()
-	if certErr != nil {
-		return Profile{}, certErr
+	if e != nil {
+		return token{}, Profile{}, nil, e
 	}
-	if cloudErr != nil {
-		return Profile{}, cloudErr
-	}
-	name, _ := claims["email"].(string)
+	email, _ := claims["email"].(string)
+	name := email
 	if name == "" {
 		name = "Signed in"
 	}
-	s.certificate = certificate
-	s.tokens = cloud
-	email, _ := claims["email"].(string)
-	s.profile = Profile{Email: email, Name: name, Subject: subject, Tenant: tenant, Issuer: issuer, Principal: certificate.PrincipalURI, Expires: time.Now().Add(time.Duration(cloud.Expires) * time.Second).UTC().Format(time.RFC3339)}
-	s.verifier = ""
-	if infoErr != nil {
-		s.profile.ProfileWarning = "Email lookup unavailable: " + infoErr.Error()
+	profile := Profile{Email: email, Name: name, Subject: subject, Tenant: tenant, Issuer: issuer, Expires: time.Now().Add(time.Duration(cloud.Expires) * time.Second).UTC().Format(time.RFC3339)}
+	if infoEmail, err := s.userInfoEmail(ctx, cloud.Access, subject); err != nil {
+		profile.ProfileWarning = "Email lookup unavailable: " + err.Error()
 	} else {
-		s.profile.Email, s.profile.Name = infoEmail, infoEmail
+		profile.Email, profile.Name = infoEmail, infoEmail
 	}
-	if err := s.saveLocked(); err != nil {
-		s.profile.ProfileWarning = "Could not remember this sign-in: " + err.Error()
-	}
-	return s.profile, nil
+	return cloud, profile, certificate, nil
+}
+
+// requestCertificate asks pki-core for this session key's operator certificate
+// with an identity-audience access token.
+func (s *Session) requestCertificate(ctx context.Context, identityToken, tenant, subject string) <-chan certificateResult {
+	out := make(chan certificateResult, 1)
+	client, endpoint, privatePEM, key := s.Client, s.settings().IdentityEndpoint, s.privatePEM, s.key
+	go func() {
+		c, err := requestPKIIdentityCertificate(ctx, client, endpoint, privatePEM, key, identityToken, tenant, subject)
+		out <- certificateResult{c, err}
+	}()
+	return out
 }
 
 func (s *Session) fetchJWKS(ctx context.Context, endpoint string) ([]map[string]string, error) {

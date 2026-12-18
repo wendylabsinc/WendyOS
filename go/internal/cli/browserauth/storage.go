@@ -47,7 +47,8 @@ type savedSession struct {
 }
 
 func (s *Session) saveLocked() error {
-	if s.Store == nil {
+	// A sign-in is saved only with its certificate (CompleteRedirectBeforeCertificate).
+	if s.Store == nil || s.certificate.PemCertificate == "" {
 		return nil
 	}
 	saved := savedSession{1, s.meta.Issuer, s.privatePEM, s.certificate, s.tokens, s.profile}
