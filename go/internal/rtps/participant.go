@@ -137,12 +137,8 @@ type Participant struct {
 	// ackCount tracks per-writer ACKNACK counts, which RTPS requires to
 	// increase monotonically or the writer ignores the request as a duplicate.
 	ackCount map[writerKey]uint32
-	// sedpHighest is the highest SEDP sequence number received per writer. It
-	// is what stops an ACKNACK storm: without it every heartbeat re-requests
-	// the writer's whole history, the writer replays it, and the replay
-	// provokes more heartbeats. Measured on a Go2, that amplified to 2.1M
-	// submessages in 25 seconds.
-	sedpHighest map[writerKey]SequenceNumber
+	// sedpSeen tracks holes as well as received and explicitly gapped history.
+	sedpSeen map[writerKey]*discoverySequences
 
 	samples chan Sample
 	discov  chan Endpoint
@@ -277,7 +273,7 @@ func newParticipant(cfg Config) *Participant {
 		hbCount:     map[uint32]uint32{},
 		acks:        map[ackKey]*ackState{},
 		ackCount:    map[writerKey]uint32{},
-		sedpHighest: map[writerKey]SequenceNumber{},
+		sedpSeen:    map[writerKey]*discoverySequences{},
 		subWriters:  map[GUID]struct{}{},
 		seenData:    map[uint32]int{},
 		seenHB:      map[uint32]int{},
@@ -476,6 +472,11 @@ func (p *Participant) Close() error {
 		if p.ucast != nil {
 			_ = p.ucast.Close()
 		}
+		p.mu.Lock()
+		for _, state := range p.sedpSeen {
+			state.cancelRetry()
+		}
+		p.mu.Unlock()
 		localParticipants.Delete(p.prefix)
 	})
 	return nil
@@ -525,9 +526,10 @@ func (p *Participant) removePeerLocked(prefix GUIDPrefix) {
 	delete(p.spdpRetry, prefix)
 	delete(p.peerExpiry, prefix)
 	delete(p.peerLease, prefix)
-	for key := range p.sedpHighest {
+	for key, state := range p.sedpSeen {
 		if key.prefix == prefix {
-			delete(p.sedpHighest, key)
+			state.cancelRetry()
+			delete(p.sedpSeen, key)
 			delete(p.ackCount, key)
 		}
 	}
@@ -662,15 +664,21 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 	}
 	p.statRTPS.Add(1)
 	p.renewPeer(msg.Prefix)
-	// dst is the participant the following submessages are addressed to, when
-	// the sender said. Only a writer's incoming requests are filtered on it.
+	// INFO_DST applies until another destination is specified. Never
+	// credit a peer with delivering discovery records meant for someone else.
 	var dst GUIDPrefix
 	for _, s := range msg.Submessages {
-		switch s.Kind {
-		case subINFO_DST:
-			if len(s.Body) >= len(dst) {
-				copy(dst[:], s.Body)
+		if s.Kind == subINFO_DST {
+			if len(s.Body) < len(dst) {
+				return
 			}
+			copy(dst[:], s.Body)
+			continue
+		}
+		if dst != (GUIDPrefix{}) && dst != p.prefix {
+			continue
+		}
+		switch s.Kind {
 		case subACKNACK:
 			if dst == (GUIDPrefix{}) || dst == p.prefix {
 				p.handleAcknack(msg.Prefix, s)
@@ -683,6 +691,7 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 			d, err := ParseData(s)
 			if err != nil {
 				p.statDataErr.Add(1)
+				p.noteRejectedPublication(msg.Prefix, s)
 				continue
 			}
 			p.seenMu.Lock()
@@ -713,25 +722,23 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 			}
 		case subDATAFRAG:
 			p.statData.Add(1)
+			// We only reassemble user data, not builtin discovery traffic.
 			f, err := ParseDataFrag(s)
-			if err != nil {
+			if err != nil || f.WriterID == entitySPDPWriter || f.WriterID == entitySEDPPubWriter || f.WriterID == entitySEDPSubWriter {
 				p.statDataErr.Add(1)
-				continue
-			}
-			// Builtin discovery traffic is small DATA, never DATA_FRAG. Treat a
-			// fragmented builtin writer as malformed instead of feeding it to the
-			// user-data reassembler.
-			if f.WriterID == entitySPDPWriter || f.WriterID == entitySEDPPubWriter || f.WriterID == entitySEDPSubWriter {
-				p.statDataErr.Add(1)
+				p.noteRejectedPublication(msg.Prefix, s)
 				continue
 			}
 			p.statUserData.Add(1)
 			p.handleUserDataFrag(msg.Prefix, f)
 		case subGAP:
-			if !p.cfg.Publish {
+			gap, err := ParseGap(s)
+			if err != nil {
 				continue
 			}
-			if gap, err := ParseGap(s); err == nil && gap.WriterID == entitySEDPSubWriter {
+			if gap.WriterID == entitySEDPPubWriter {
+				p.handleDiscoveryGap(msg.Prefix, gap)
+			} else if gap.WriterID == entitySEDPSubWriter && p.cfg.Publish {
 				p.handleSubscriptionGap(msg.Prefix, gap)
 			}
 		}
@@ -751,7 +758,7 @@ func (p *Participant) renewPeer(prefix GUIDPrefix) {
 
 // handleHeartbeat answers a SEDP publications writer so it replays its history.
 //
-// This is the only reliability we implement, and only for discovery: SEDP
+// Reliability is implemented only for discovery: SEDP
 // builtin endpoints are RELIABLE + TRANSIENT_LOCAL, so a late joiner is
 // announced the history via HEARTBEAT and must ACKNACK to receive it. User data
 // needs none of this — our reader is BEST_EFFORT and the writer simply sends.
@@ -771,29 +778,90 @@ func (p *Participant) handleHeartbeat(prefix GUIDPrefix, s Submessage, src *net.
 		p.handleSubscriptionHeartbeat(prefix, hb, s.Flags&0x02 != 0)
 		return
 	}
-	if hb.WriterID != entitySEDPPubWriter {
+	if hb.ReaderID != entityUnknown && hb.ReaderID != entitySEDPPubReader {
+		return
+	}
+	if hb.WriterID != entitySEDPPubWriter || hb.FirstSN < 1 || hb.LastSN < hb.FirstSN-1 {
 		return
 	}
 
 	key := writerKey{prefix: prefix, entity: hb.WriterID}
+	p.requestPublications(key, hb, src, nil)
+}
+
+// A replay's final heartbeat can arrive within the cooldown. If the replay
+// was lost, that heartbeat may be the last one for an entire announce interval.
+// Recompute the request when due so DATA, GAP and locator changes take effect.
+func (p *Participant) requestPublications(key writerKey, hb *HeartbeatSubmessage, src *net.UDPAddr, due *discoveryRetry) {
+	prefix := key.prefix
 	p.mu.Lock()
-	have := p.sedpHighest[key]
-	base := hb.FirstSN
-	if have+1 > base {
-		base = have + 1
+	select {
+	case <-p.closed:
+		p.mu.Unlock()
+		return
+	default:
 	}
-	if base > hb.LastSN {
-		// Nothing outstanding. Staying silent here is the difference between a
-		// steady trickle of heartbeats and a self-sustaining replay storm.
+	received := p.sedpSeen[key]
+	if due != nil {
+		// Stop cannot recall an already running callback. Never revive
+		// a removed peer or answer on behalf of a replacement.
+		if received == nil || received.retry != due {
+			p.mu.Unlock()
+			return
+		}
+		received.retry = nil
+		if expiry := p.peerExpiry[prefix]; !expiry.IsZero() && !time.Now().Before(expiry) {
+			p.mu.Unlock()
+			return
+		}
+		src = due.src
+	} else {
+		received = p.discoverySequencesLocked(key)
+		if hb.LastSN > received.advertised {
+			received.advertised = hb.LastSN
+			received.retried = false
+		}
+		// The writer no longer retains history below FirstSN, including
+		// when it sends an empty heartbeat with FirstSN == LastSN + 1.
+		received.add(1, hb.FirstSN-1)
+	}
+	base, hasHole := received.firstMissing(1, received.advertised)
+	if !hasHole {
+		// Stay silent once discovery is complete; never replay known history.
 		p.mu.Unlock()
 		return
 	}
+	// Pace retries of the same hole, but let a successful replay move
+	// straight on to the next window without waiting for another heartbeat.
+	now := time.Now()
+	if elapsed := now.Sub(received.lastRequest); received.lastBase == base && elapsed < acknackInterval {
+		// Allow one trailing request. An immediate reply to that retry
+		// must not generate a perpetual ACKNACK/heartbeat loop.
+		if !received.retried {
+			if received.retry == nil {
+				r := &discoveryRetry{}
+				received.retry = r
+				r.timer = time.AfterFunc(acknackInterval-elapsed, func() {
+					p.requestPublications(key, nil, nil, r)
+				})
+			}
+			received.retry.src = src
+		}
+		p.mu.Unlock()
+		return
+	}
+	received.cancelRetry()
+	received.retried = due != nil && received.lastBase == base
+	if received.lastBase != base {
+		received.rejectedAt = 0
+	}
+	received.lastBase, received.lastRequest = base, now
 	p.ackCount[key]++
 	count := p.ackCount[key]
-	meta := p.peers[prefix]
+	meta := append([]Locator(nil), p.peers[prefix]...)
+	missing := received.missing(base, received.advertised)
+	ack := buildAcknackSet(entitySEDPPubReader, entitySEDPPubWriter, base, missing, count)
 	p.mu.Unlock()
-
-	ack := buildAcknack(entitySEDPPubReader, entitySEDPPubWriter, base, hb.LastSN, count)
 	dgram := buildMessage(p.prefix, buildInfoDst(prefix), ack)
 	sent := false
 	for _, l := range meta {
@@ -814,14 +882,67 @@ type writerKey struct {
 	entity uint32
 }
 
-// noteSEDPReceived advances the high-water mark used to decide what an ACKNACK
-// still needs to ask for.
+func (p *Participant) ensureDiscoveryLeaseLocked(prefix GUIDPrefix) {
+	if _, exists := p.peerExpiry[prefix]; !exists {
+		lease := time.Duration(leaseSeconds) * time.Second
+		p.peerLease[prefix] = lease
+		p.peerExpiry[prefix] = time.Now().Add(lease)
+	}
+}
+
+func (p *Participant) discoverySequencesLocked(key writerKey) *discoverySequences {
+	state := p.sedpSeen[key]
+	if state == nil {
+		// Discovery DATA, GAP or HEARTBEAT can precede SPDP. Give that
+		// history a lease even if this participant never announces itself.
+		p.ensureDiscoveryLeaseLocked(key.prefix)
+		state = &discoverySequences{}
+		p.sedpSeen[key] = state
+	}
+	return state
+}
+
 func (p *Participant) noteSEDPReceived(prefix GUIDPrefix, entity uint32, sn SequenceNumber) {
-	key := writerKey{prefix: prefix, entity: entity}
 	p.mu.Lock()
 	delete(p.spdpRetry, prefix)
-	if sn > p.sedpHighest[key] {
-		p.sedpHighest[key] = sn
+	p.discoverySequencesLocked(writerKey{prefix: prefix, entity: entity}).add(sn, sn)
+	p.mu.Unlock()
+}
+
+// A publication we cannot decode can pin the entire ACKNACK window.
+// Retry the blocking sequence once before retiring it. Count at most
+// one rejection per request round, even for multiple fragments.
+// Packet loss alone never settles a sequence.
+func (p *Participant) noteRejectedPublication(prefix GUIDPrefix, s Submessage) {
+	d := dataHeader(s)
+	if d == nil || d.WriterID != entitySEDPPubWriter || (d.ReaderID != entityUnknown && d.ReaderID != entitySEDPPubReader) {
+		return
+	}
+	key := writerKey{prefix: prefix, entity: d.WriterID}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	state := p.sedpSeen[key]
+	if state == nil || state.lastBase != d.WriterSN {
+		return
+	}
+	if state.rejectedAt == 0 {
+		state.rejectedAt = p.ackCount[key]
+	} else if state.rejectedAt != p.ackCount[key] {
+		state.add(d.WriterSN, d.WriterSN)
+	}
+}
+
+// GAP marks history that the writer cannot replay. Without it a missing
+// disposed/replaced publication could be requested forever.
+func (p *Participant) handleDiscoveryGap(prefix GUIDPrefix, gap *GapSubmessage) {
+	if gap.ReaderID != entityUnknown && gap.ReaderID != entitySEDPPubReader {
+		return
+	}
+	p.mu.Lock()
+	state := p.discoverySequencesLocked(writerKey{prefix: prefix, entity: gap.WriterID})
+	state.add(gap.Start, gap.ListBase-1)
+	for _, sn := range gap.Extra {
+		state.add(sn, sn)
 	}
 	p.mu.Unlock()
 }
@@ -1086,10 +1207,7 @@ func (p *Participant) handleSEDPPublication(d *DataSubmessage) {
 	p.endpointSN[ep.GUID] = d.WriterSN
 	_, seen := p.endpoints[ep.GUID]
 	p.endpoints[ep.GUID] = ep
-	if _, ok := p.peerExpiry[ep.GUID.Prefix]; !ok {
-		p.peerLease[ep.GUID.Prefix] = time.Duration(leaseSeconds) * time.Second
-		p.peerExpiry[ep.GUID.Prefix] = time.Now().Add(p.peerLease[ep.GUID.Prefix])
-	}
+	p.ensureDiscoveryLeaseLocked(ep.GUID.Prefix)
 	p.discoveryChangedLocked()
 	p.mu.Unlock()
 	if seen {
