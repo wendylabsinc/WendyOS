@@ -172,7 +172,7 @@ func TestLocalDiscoveryRetriesSharedPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer peer.Close()
+	t.Cleanup(func() { _ = peer.Close() })
 	port := peer.LocalAddr().(*net.UDPAddr).Port
 	sender, _ := listener(t)
 	from := sender.LocalAddr().(*net.UDPAddr)
