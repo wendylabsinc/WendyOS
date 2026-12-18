@@ -550,3 +550,30 @@ func TestEIMFutureVersionedPythonOnPATH(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWindowsPythonLauncher(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the launcher is a venv on Windows only")
+	}
+	python, err := exec.LookPath("python")
+	if err == nil {
+		err = exec.Command(python, "--version").Run()
+	}
+	if err != nil {
+		t.Skip("no Python on PATH")
+	}
+	launcher, err := makePythonLauncher(t.Context(), python)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(launcher.dir)
+	// EIM passes multi-line scripts, which a batch file cannot receive.
+	output, err := exec.Command(filepath.Join(launcher.bin, "python3.exe"), "-c", "import sys\nprint(sys.version_info[0])").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(output)) != "3" {
+		t.Fatalf("python3.exe of the launcher: %v\n%s", err, output)
+	}
+	output, err = exec.Command(python, "-c", "import os, sys; print(os.path.realpath(sys._base_executable))").CombinedOutput()
+	if err != nil || !sameFile(strings.TrimSpace(string(output)), launcher.base) {
+		t.Fatalf("launcher base %s, want the base of %s: %v\n%s", launcher.base, python, err, output)
+	}
+}

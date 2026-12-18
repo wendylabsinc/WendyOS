@@ -2,7 +2,9 @@ package espidftoolchain
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -172,19 +174,82 @@ func eimPythonBeforePATH(ctx context.Context, candidates []string) (string, stri
 	return "", "", nil
 }
 
-func makePythonLauncher(python string) (string, error) {
+// pythonLauncher makes EIM use the chosen interpreter: bin, first on PATH,
+// holds a python3, the first name EIM looks for.
+type pythonLauncher struct {
+	// dir is a temporary directory holding bin. EIM runs in it, and its name
+	// names the ESP-IDF venv.
+	dir string
+	bin string
+	// base is the interpreter that a venv made by the launcher is based on.
+	base string
+}
+
+func makePythonLauncher(ctx context.Context, python string) (pythonLauncher, error) {
 	dir, err := os.MkdirTemp("", "wendy-eim-python-")
 	if err != nil {
-		return "", err
+		return pythonLauncher{}, err
 	}
-	name, script := "python3", "#!/bin/sh\nexec "+shellQuote(python)+" \"$@\"\n"
+	launcher := pythonLauncher{dir: dir, bin: dir, base: python}
 	if runtime.GOOS == "windows" {
-		name = "python3.cmd"
-		script = "@echo off\r\n\"" + strings.ReplaceAll(python, "%", "%%") + "\" %*\r\n"
+		err = makeWindowsPythonLauncher(ctx, &launcher, python)
+	} else {
+		err = os.WriteFile(filepath.Join(dir, "python3"), []byte("#!/bin/sh\nexec "+shellQuote(python)+" \"$@\"\n"), 0700)
 	}
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0700); err != nil {
+	if err != nil {
 		os.RemoveAll(dir)
-		return "", err
+		return pythonLauncher{}, err
 	}
-	return dir, nil
+	return launcher, nil
+}
+
+// makeWindowsPythonLauncher makes the launcher a venv of python, whose
+// python.exe starts python. A batch file cannot stand in for it: EIM passes
+// multi-line scripts with -c, and Rust refuses to pass a line break to a batch
+// file ("batch file arguments are invalid"). The venv sees the packages of
+// python, so EIM finds its pip, and a venv made from the launcher is based on
+// python, as a venv made from python is.
+func makeWindowsPythonLauncher(ctx context.Context, launcher *pythonLauncher, python string) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if output, err := execCommandContext(ctx, python, "-m", "venv", "--without-pip", "--system-site-packages", launcher.dir).CombinedOutput(); err != nil {
+		return eimCommandError("creating a Python launcher for EIM with "+python, output, err)
+	}
+	launcher.bin = filepath.Join(launcher.dir, "Scripts")
+	// The redirector starts the python.exe of the base installation whatever
+	// its own name.
+	python3 := filepath.Join(launcher.bin, "python3.exe")
+	if err := copyFile(filepath.Join(launcher.bin, "python.exe"), python3); err != nil {
+		return fmt.Errorf("creating a Python launcher for EIM: %w", err)
+	}
+	// An installation manager such as the Python install manager can put a
+	// stub on PATH that starts the real interpreter, which the ESP-IDF venv
+	// then reports as its base.
+	output, err := execCommandContext(ctx, python3, "-c", "import os, sys; print(os.path.realpath(sys._base_executable))").CombinedOutput()
+	base := strings.TrimSpace(string(output))
+	if err == nil && !filepath.IsAbs(base) {
+		err = errors.New("unexpected output")
+	}
+	if err != nil {
+		return eimCommandError("checking the Python launcher for EIM", output, err)
+	}
+	launcher.base = base
+	return nil
+}
+
+func copyFile(from, to string) error {
+	source, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	target, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0700)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(target, source); err != nil {
+		target.Close()
+		return err
+	}
+	return target.Close()
 }

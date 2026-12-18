@@ -164,15 +164,15 @@ func provisionEIMToolchain(ctx context.Context, toolchain EIMToolchain, eimVersi
 		return err
 	}
 
-	launcher, err := makePythonLauncher(python)
+	launcher, err := makePythonLauncher(ctx, python)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(launcher)
+	defer os.RemoveAll(launcher.dir)
 	// Share downloaded tools across Wendy installs. A separate tools root
 	// keeps EIM from preferring a previously bundled Python over PATH.
 	// A fresh venv directory is required because eim remove keeps old venvs.
-	args = append(args, "--tool-install-folder-name", toolsDir, "--python-env-folder-name", filepath.Base(launcher))
+	args = append(args, "--tool-install-folder-name", toolsDir, "--python-env-folder-name", filepath.Base(launcher.dir))
 	// Recheck even for a fresh install. EIM can create an InProgress record
 	// before installing, so never overwrite a registration made while probing.
 	current, err := findEIMInstallation(ctx, toolchain.Version)
@@ -210,13 +210,13 @@ func provisionEIMToolchain(ctx context.Context, toolchain EIMToolchain, eimVersi
 
 	fmt.Fprintf(out, "Installing ESP-IDF %s (this may take a while)...\n", toolchain.Version)
 	cmd := execCommandContext(ctx, "eim", args...)
-	cmd.Dir = launcher
-	cmd.Env = append(cmd.Environ(), "PATH="+launcher+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Dir = launcher.dir
+	cmd.Env = append(cmd.Environ(), "PATH="+launcher.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	cmd.Stdout, cmd.Stderr = out, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("installing ESP-IDF %s via eim: %w", toolchain.Version, err)
 	}
-	if err := os.RemoveAll(launcher); err != nil {
+	if err := os.RemoveAll(launcher.dir); err != nil {
 		return fmt.Errorf("removing the temporary Python launcher: %w", err)
 	}
 	installation, err := findEIMInstallation(ctx, toolchain.Version)
@@ -236,7 +236,7 @@ func provisionEIMToolchain(ctx context.Context, toolchain EIMToolchain, eimVersi
 	if err != nil {
 		return fmt.Errorf("recording pending ESP-IDF smoke verification: %w", err)
 	}
-	return verifyRegisteredEIMToolchain(ctx, toolchain, eimVersion, installation, python, toolsDir, out)
+	return verifyRegisteredEIMToolchain(ctx, toolchain, eimVersion, installation, launcher.base, toolsDir, out)
 }
 
 func eimSmokeMarker(toolsDir string, toolchain EIMToolchain, checkout string) string {
@@ -317,9 +317,6 @@ func verifyEIMToolchain(ctx context.Context, toolchain EIMToolchain, eimVersion 
 	if info, err := os.Stat(filepath.Join(installation.path, "tools", "idf.py")); err != nil || !info.Mode().IsRegular() {
 		return errors.New("ESP-IDF checkout is missing tools/idf.py")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
 	python, err := probeEIMEnvironment(ctx, toolchain.Version)
 	if err != nil {
 		return err
@@ -349,7 +346,7 @@ func verifyEIMToolchain(ctx context.Context, toolchain EIMToolchain, eimVersion 
 		{"ninja", "ninja --version"},
 		{compiler, compiler + " --version"},
 	} {
-		output, err := execCommandContext(ctx, "eim", "run", check.command, toolchain.Version).CombinedOutput()
+		output, err := eimRunCheck(ctx, check.command, toolchain.Version)
 		if err == nil && check.name == "cmake" {
 			err = checkCMakeVersion(string(output))
 		}
@@ -366,10 +363,19 @@ func verifyEIMToolchain(ctx context.Context, toolchain EIMToolchain, eimVersion 
 	return nil
 }
 
+// eimRunTimeout bounds one check run with 'eim run'. On Windows, eim
+// activates ESP-IDF in PowerShell and then synchronizes the components, which
+// alone can take half a minute.
+const eimRunTimeout = 2 * time.Minute
+
+func eimRunCheck(ctx context.Context, command, version string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, eimRunTimeout)
+	defer cancel()
+	return execCommandContext(ctx, "eim", "run", command, version).CombinedOutput()
+}
+
 // EIMPythonPath returns the interpreter path that idf.py records in CMakeCache.txt.
 func EIMPythonPath(ctx context.Context, version string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	env, err := probeEIMEnvironment(ctx, version)
 	return env.path, err
 }
@@ -385,7 +391,7 @@ func probeEIMEnvironment(ctx context.Context, version string) (eimEnvironment, e
 	if runtime.GOOS == "windows" {
 		pythonCommand = `& "$env:IDF_PYTHON_ENV_PATH/Scripts/python.exe" -c '` + pythonProbe + `'`
 	}
-	output, err := execCommandContext(ctx, "eim", "run", pythonCommand, version).CombinedOutput()
+	output, err := eimRunCheck(ctx, pythonCommand, version)
 	if err != nil {
 		return eimEnvironment{}, eimCommandError("activating ESP-IDF and checking its Python", output, err)
 	}
