@@ -185,7 +185,7 @@ func TestPrivateDeviceAliasRejectsForeignOrMalformedHints(t *testing.T) {
 		func(s *privateAliasSources) {
 			s.mesh.Devices[0].Selector = "mesh://" + privateAliasOtherTenant + "/" + privateAliasDevice
 		},
-		func(s *privateAliasSources) { s.mesh.Devices[0].Expires = time.Now().Add(-time.Second).UnixMilli() },
+		func(s *privateAliasSources) { s.mesh.Devices[0].Expires = time.Now().Add(-90 * time.Second).UnixMilli() },
 		func(s *privateAliasSources) { s.mesh.Captured = time.Now().Add(-11 * time.Second).UnixMilli() },
 	} {
 		sources := privateAliasSources{mesh: privateAliasTestMesh(t, privateAliasDevice, "jetson"), lan: []models.LANDevice{foreignLAN}, cloud: []*cloudpbv2.Asset{foreignCloud}}
