@@ -14,6 +14,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/prop"
+	"github.com/wendylabsinc/wendy/go/internal/agent/bluetooth"
 	"github.com/wendylabsinc/wendy/go/internal/agent/btradio"
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
@@ -53,6 +54,7 @@ type runtime struct {
 	reportErrors         <-chan error
 	reportErr            error
 	scanErr              error
+	controllerErr        error
 	discoveryErr         error // owned by the scan loop; cached object reads cannot clear it
 	restartScan          func(context.Context, *dbus.Conn, dbus.ObjectPath) error
 }
@@ -769,7 +771,16 @@ func (r *runtime) scanLoop(ctx context.Context, bus *dbus.Conn, adapter dbus.Obj
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	consecutiveErrors := 0
+	var controller bluetooth.ControllerHealth
+	var nextCheck time.Time
 	for {
+		if now := time.Now(); r.cfg.Status != nil && !now.Before(nextCheck) {
+			nextCheck = now.Add(bluetooth.ControllerCheckInterval)
+			if err := controller.Check(ctx, r.hciIndex); (err == nil) != (r.controllerErr == nil) {
+				r.controllerErr = err
+				r.publishDiscoveryHealth(ctx)
+			}
+		}
 		r.updateAdvertisementAdmission()
 		r.governDiscovery(ctx, bus, adapter)
 		if err := r.scanOnce(ctx, bus, adapter); err != nil {
