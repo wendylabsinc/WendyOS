@@ -81,8 +81,8 @@ mounts use the ordinary upload fallback. Each grant is limited to 24 hours,
 Build hosts and their CLI must support this contract before delivering to a
 target that enforces it; there is no legacy device-credential write fallback.
 
-**Container isolation.** Apps run as non-root (`appuser`, UID 1000) inside containerd with a
-baseline seccomp profile, explicit capability grants, and entitlement-gated access to hardware,
+**Container isolation.** Apps run as the user their image declares (root if it declares none)
+inside containerd with a baseline seccomp profile, explicit capability grants, and entitlement-gated access to hardware,
 Bluetooth (D-Bus proxied), and host networking. No entitlement, no access.
 
 ## Software Bill of Materials & build provenance

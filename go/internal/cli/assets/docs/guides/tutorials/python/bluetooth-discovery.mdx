@@ -332,11 +332,6 @@ Bluetooth Low Energy (BLE) is essential for IoT applications, from connecting se
     COPY app.py .
     COPY index.html .
 
-    # Create a non-root user for security
-    RUN useradd --create-home --shell /bin/bash app && \
-        chown -R app:app /app
-    USER app
-
     # Expose port 8000
     EXPOSE 8000
 

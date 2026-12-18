@@ -505,10 +505,10 @@ networking is refused. Net apps also need their usual `mesh` network entitlement
 and isolated network configuration.
 
 Avahi and Bluetooth entitlements cannot be combined in one container because
-both use `/var/run/dbus`. The current bridge supports root D-Bus clients, matching
-Wendy's application OCI identity. Applications that drop to a different UID must
-keep their Avahi client in a root process; non-root client authentication through
-this proxy is not supported.
+both use `/var/run/dbus`. Both proxies support root D-Bus clients only, so an app
+with `avahi`, or with `bluetooth` outside `kernel` mode, whose image declares a
+non-root `USER` is refused at deploy. Applications that drop to a different UID
+must keep their D-Bus client in a root process.
 
 A daemon that exits during an app run is retried with a bounded restart budget.
 If that budget is exhausted, or its private bus/proxy exits, the app continues
