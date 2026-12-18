@@ -2649,13 +2649,17 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 			return nil, fmt.Errorf("refreshing serial devices for %q: %w", appName, serialErr)
 		}
 		policyChanged := c.applyAppResourcePolicy(storedSpec, appID, serviceName)
+		if refreshIsolationPolicy(storedSpec) {
+			policyChanged = true
+		}
 		if changed || policyChanged {
 			if updateErr := container.Update(ctx, withUpdatedContainerSpec(storedSpec)); updateErr != nil {
 				if changed {
 					return nil, fmt.Errorf("persisting refreshed serial devices for %q: %w", appName, updateErr)
 				}
-				// The task starts from the saved spec, in its old cgroup.
-				c.logger.Warn("could not save the app resource policy",
+				// The task starts from the saved spec, in its old cgroup and
+				// with its earlier isolation.
+				c.logger.Warn("could not save the app resource and isolation policy",
 					zap.String("app_name", appName), zap.Error(updateErr))
 			}
 		}
