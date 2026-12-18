@@ -331,6 +331,16 @@ func TestSharingPolicyDualStackAcrossIPv6Namespaces(t *testing.T) {
 		ns          string
 		credentials *localmesh.Credentials
 	}{{borrower, borrowerCredentials}, {donor, donorCredentials}} {
+		// Model the host's peer default deny. The veth fixture also needs
+		// neighbor discovery, unlike the production point-to-point TUN.
+		for _, rule := range [][]string{
+			{"-p", "ipv6-icmp", "-j", "ACCEPT"},
+			{"-p", "tcp", "-m", "conntrack", "--ctstate", "ESTABLISHED", "--ctdir", "REPLY", "-j", "ACCEPT"},
+			{"-p", "udp", "-m", "conntrack", "--ctstate", "ESTABLISHED", "--ctdir", "REPLY", "-j", "ACCEPT"},
+			{"-j", "DROP"},
+		} {
+			run(append([]string{"netns", "exec", endpoint.ns, "ip6tables", "-A", "INPUT", "-i", "wlmp+"}, rule...)...)
+		}
 		run("-n", endpoint.ns, "-6", "addr", "add", endpoint.credentials.Device.MeshAddress().String()+"/128", "dev", "lo", "nodad")
 		run("-n", endpoint.ns, "-6", "route", "add", "fd45:b891:567f::/48", "via", fmt.Sprintf("fd00:%d::2", i+1), "dev", fmt.Sprintf("wlmp%d", i), "src", endpoint.credentials.Device.MeshAddress().String())
 		run("-n", transit, "-6", "route", "add", endpoint.credentials.Device.MeshAddress().String()+"/128", "via", fmt.Sprintf("fd00:%d::1", i+1), "dev", fmt.Sprintf("hop%d", i))
@@ -508,4 +518,36 @@ func TestSharingPolicyDualStackAcrossIPv6Namespaces(t *testing.T) {
 	}
 	out, _ := os.ReadFile(borrowerProcess.log)
 	t.Log(strings.TrimSpace(string(out)))
+}
+
+func TestSharingCleanupPreservesLiveIngress(t *testing.T) {
+	if os.Getenv("WENDY_MESH_NAMESPACE_TEST") != "1" {
+		t.Skip("requires disposable network namespace")
+	}
+	ctx := context.Background()
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := command(ctx, "ip6tables", args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	chain := hostnetwork.MeshIngressChain
+	run("-N", chain)
+	defer run("-X", chain)
+	jump := []string{"INPUT", "-i", "wlmp+", "-m", "comment", "--comment", internetMarker, "-j", chain}
+	run(append([]string{"-I"}, jump...)...)
+	defer run(append([]string{"-D"}, jump...)...)
+	var rules []internetRule
+	if err := addInternetRule(ctx, &rules, "ip6tables", "filter", "INPUT", "-i", "wlmp+", "-p", "tcp", "--dport", "53", "-j", "ACCEPT"); err != nil {
+		t.Fatal(err)
+	}
+	if err := reclaimInternetRules(ctx); err != nil {
+		t.Fatal(err)
+	}
+	run(append([]string{"-C"}, jump...)...)
+	if strings.Contains(run("-S", "INPUT"), "--dport 53") {
+		t.Fatal("stale grant retained")
+	}
 }

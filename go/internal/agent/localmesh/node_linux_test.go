@@ -79,7 +79,13 @@ func TestNodePeerProcess(t *testing.T) {
 	// The higher UUID serves; the lower one drives the request. Which device is
 	// which follows from the principals in the config, not from a numeric asset.
 	if meshid.Compare(self, peer) > 0 {
-		server := &http.Server{Addr: fmt.Sprintf("[%s]:18080", self.MeshAddress()), Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A wildcard listener stays up alongside the allowed app endpoint.
+		unrelated, err := net.Listen("tcp6", "[::]:18080")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unrelated.Close()
+		server := &http.Server{Addr: fmt.Sprintf("[%s]:%d", self.MeshAddress(), AppSessionTLSPort), Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !strings.HasPrefix(r.RemoteAddr, "["+peer.MeshAddress().String()+"]:") {
 				http.Error(w, "request bypassed wendy net source addressing", http.StatusForbidden)
 				return
@@ -88,7 +94,7 @@ func TestNodePeerProcess(t *testing.T) {
 		})}
 		defer server.Close()
 		go server.ListenAndServe()
-		udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IP(self.MeshAddress().AsSlice()), Port: 18081})
+		udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IP(self.MeshAddress().AsSlice()), Port: AppSessionPort})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -137,7 +143,7 @@ func TestNodePeerProcess(t *testing.T) {
 	go func() { linkDone <- node.Attach(ctx, peer, conn) }()
 	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{Proxy: nil}}
 	for ctx.Err() == nil {
-		response, err := client.Get(fmt.Sprintf("http://[%s]:18080/", peer.MeshAddress()))
+		response, err := client.Get(fmt.Sprintf("http://[%s]:%d/", peer.MeshAddress(), AppSessionTLSPort))
 		if err == nil {
 			body, err := io.ReadAll(response.Body)
 			response.Body.Close()
@@ -149,6 +155,15 @@ func TestNodePeerProcess(t *testing.T) {
 					}
 				}
 				if found {
+					unexpected, err := net.DialTimeout("tcp6", net.JoinHostPort(peer.MeshAddress().String(), "18080"), 500*time.Millisecond)
+					if err == nil {
+						unexpected.Close()
+						t.Fatal("unrelated wildcard listener reachable via peer TUN")
+					}
+					var timeout net.Error
+					if !errors.As(err, &timeout) || !timeout.Timeout() {
+						t.Fatalf("expected firewall timeout: %v", err)
+					}
 					verifyMeshTransport(t, node, self, peer)
 					t.Log("HTTP, signed discovery, origination, MTU and ICMPv6 checks passed across live Babel/QUIC/TUN nodes")
 					// End the carrier and wait for its routes to be withdrawn.
@@ -199,7 +214,7 @@ func verifyMeshTransport(t *testing.T, node *Node, self, peer meshid.Device) {
 		t.Fatalf("peer wendy net address is not a metric-0 origin plus one 256-cost hop: %+v", learned)
 	}
 
-	conn, err := net.Dial("udp", net.JoinHostPort(peer.MeshAddress().String(), "18081"))
+	conn, err := net.Dial("udp", net.JoinHostPort(peer.MeshAddress().String(), strconv.Itoa(AppSessionPort)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +300,7 @@ func assertDFReachesPacketTooBig(t *testing.T, peer meshid.Device) {
 	if err = syscall.SetsockoptInt(fd, syscall.IPPROTO_IPV6, syscall.IPV6_MTU_DISCOVER, syscall.IP_PMTUDISC_DO); err != nil {
 		t.Fatal(err)
 	}
-	destination := syscall.SockaddrInet6{Port: 18081}
+	destination := syscall.SockaddrInet6{Port: AppSessionPort}
 	copy(destination.Addr[:], peer.MeshAddress().AsSlice())
 	if err = syscall.Sendto(fd, make([]byte, TunnelMTU-48+1), 0, &destination); !errors.Is(err, syscall.EMSGSIZE) {
 		t.Fatalf("an over-MTU IPv6 packet with DF set returned %v, want EMSGSIZE", err)
