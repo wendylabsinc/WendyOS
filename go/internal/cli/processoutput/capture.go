@@ -6,11 +6,11 @@ package processoutput
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -21,18 +21,17 @@ import (
 )
 
 const (
-	excerptLines = 200
-	maxLineBytes = 16 * 1024
+	maxStderrBytes = 512 << 10
+	fallbackLines  = 100
+	maxLineBytes   = 16 * 1024
 )
-
-var errorWord = regexp.MustCompile(`(?i)\berror\b`)
 
 // Capture writes both subprocess streams to a single log.
 type Capture struct {
 	mu            sync.Mutex
 	console       io.Writer
 	stderr        io.Writer
-	log           io.Writer
+	log           *os.File
 	logErr        error
 	verbose       bool
 	tty           *os.File
@@ -43,14 +42,13 @@ type Capture struct {
 	line       []byte
 	truncated  bool
 	lastWasCR  bool
-	firstError string
-	tail       [excerptLines]string
-	lines      int
+	stderrBuf  stderrBuffer
+	stderrOpen bool
 }
 
 // New streams verbose output to stdout and stderr separately. Otherwise
 // it optionally styles the live terminal line on stdout with styleProgress.
-func New(stdout, stderr, log io.Writer, verbose bool, styleProgress func(string) string) *Capture {
+func New(stdout, stderr io.Writer, log *os.File, verbose bool, styleProgress func(string) string) *Capture {
 	c := &Capture{console: stdout, stderr: stderr, log: log, verbose: verbose, styleProgress: styleProgress}
 	if file, ok := stdout.(*os.File); !verbose && ok && term.IsTerminal(int(file.Fd())) && os.Getenv("TERM") != "dumb" {
 		c.tty = file
@@ -63,12 +61,14 @@ func New(stdout, stderr, log io.Writer, verbose bool, styleProgress func(string)
 func (c *Capture) Run(ctx context.Context, cmd *exec.Cmd) error {
 	configureCancellation(cmd)
 	cmd.WaitDelay = 2 * time.Second
-	cmd.Stdout, cmd.Stderr = c, c
-	if c.verbose {
-		cmd.Stderr = stderrWriter{c}
-	}
+	c.stderrBuf.reset()
+	cmd.Stdout, cmd.Stderr = c, stderrWriter{c}
 	err := cmd.Run()
 	c.finishLine()
+	if err == nil {
+		// A later failure outside a subprocess must use the log tail.
+		c.stderrBuf.reset()
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -98,24 +98,101 @@ func (c *Capture) writeLog(p []byte) {
 	}
 }
 
+// stderrBuffer keeps the newest stderr bytes in a ring. The byte just
+// before the ring tells us whether its first line is intact.
+type stderrBuffer struct {
+	data      []byte
+	start     int
+	discarded bool
+	before    byte
+}
+
+func (b *stderrBuffer) reset() {
+	*b = stderrBuffer{data: b.data[:0]}
+}
+
+func (b *stderrBuffer) add(p []byte) {
+	if b.data == nil {
+		b.data = make([]byte, 0, maxStderrBytes)
+	}
+	n := min(len(p), maxStderrBytes-len(b.data))
+	b.data = append(b.data, p[:n]...)
+	p = p[n:]
+	for len(p) > 0 {
+		n = min(len(p), maxStderrBytes-b.start)
+		b.discarded = true
+		b.before = b.data[b.start+n-1]
+		copy(b.data[b.start:], p[:n])
+		b.start = (b.start + n) % maxStderrBytes
+		p = p[n:]
+	}
+}
+
+// firstLine finds a line start in chronological order. Treat CRLF as one
+// separator even when the CR is just outside the ring.
+func (b *stderrBuffer) firstLine() int {
+	if !b.discarded {
+		return 0
+	}
+	prev := b.before
+	for i := range len(b.data) {
+		ch := b.data[(b.start+i)%maxStderrBytes]
+		if prev == '\n' || (prev == '\r' && ch != '\n') {
+			return i
+		}
+		prev = ch
+	}
+	return len(b.data)
+}
+
+func (b *stderrBuffer) replay(dst io.Writer) {
+	skip := b.firstLine()
+	if skip == len(b.data) {
+		// The entire ring belongs to one truncated line.
+		io.WriteString(dst, "…")
+		skip = 0
+	}
+	// Write the two spans without allocating another copy of the ring.
+	first, second := b.data[b.start:], b.data[:b.start]
+	if skip < len(first) {
+		_, _ = dst.Write(first[skip:])
+	} else {
+		second = second[skip-len(first):]
+	}
+	if len(second) > 0 {
+		_, _ = dst.Write(second)
+	}
+}
+
 type stderrWriter struct{ capture *Capture }
 
 func (w stderrWriter) Write(p []byte) (int, error) {
-	return w.capture.write(p, w.capture.stderr)
+	return w.capture.write(p, true)
 }
 
 func (c *Capture) Write(p []byte) (int, error) {
-	return c.write(p, c.console)
+	return c.write(p, false)
 }
 
-func (c *Capture) write(p []byte, dst io.Writer) (int, error) {
+func (c *Capture) write(p []byte, isStderr bool) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
 	// With separate writers, os/exec copies stdout and stderr concurrently.
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.writeLog(p)
-	if c.verbose {
-		_, _ = dst.Write(p)
-	} else {
+	if isStderr {
+		c.stderrOpen = p[len(p)-1] != '\n'
+		if c.verbose {
+			_, _ = c.stderr.Write(p)
+		} else {
+			c.stderrBuf.add(p)
+		}
+	} else if c.verbose {
+		_, _ = c.console.Write(p)
+	}
+	if c.tty != nil {
 		c.collect(p)
 	}
 	// Keep draining the child if recording fails, then report the log error
@@ -152,7 +229,7 @@ func (c *Capture) appendLine(p []byte) {
 	c.truncated = c.truncated || n < len(p)
 }
 
-// recordLine saves the diagnostic text and returns the trimmed progress text.
+// recordLine returns the trimmed progress text.
 func (c *Capture) recordLine() string {
 	line := strings.Map(func(r rune) rune {
 		if r == '\t' {
@@ -168,12 +245,6 @@ func (c *Capture) recordLine() string {
 	}
 	c.line = c.line[:0]
 	c.truncated = false
-	if c.firstError == "" && errorWord.MatchString(line) {
-		c.firstError = line
-		c.lines = 0
-	}
-	c.tail[c.lines%len(c.tail)] = line
-	c.lines++
 	return strings.TrimLeftFunc(line, func(r rune) bool {
 		return r == '-' || unicode.IsSpace(r)
 	})
@@ -210,19 +281,59 @@ func (c *Capture) clearProgress() {
 	}
 }
 
-// Finish clears the progress line and shows a bounded excerpt on failure.
+// Finish clears progress and reports a failure before the caller closes the log.
 func (c *Capture) Finish(failed bool) error {
 	c.clearProgress()
-	if failed && !c.verbose {
-		start := max(0, c.lines-len(c.tail))
-		if start > 0 && c.firstError != "" {
-			fmt.Fprintln(c.console, c.firstError)
-			fmt.Fprintln(c.console, "…")
-			start += 2
-		}
-		for i := start; i < c.lines; i++ {
-			fmt.Fprintln(c.console, c.tail[i%len(c.tail)])
+	if !failed {
+		return c.logErr
+	}
+	needsNewline := c.stderrOpen
+	if !c.verbose {
+		if len(c.stderrBuf.data) > 0 {
+			c.stderrBuf.replay(c.stderr)
+		} else {
+			if err := writeLogTail(c.stderr, c.log); err != nil {
+				return errors.Join(c.logErr, fmt.Errorf("showing build log tail: %w", err))
+			}
+			needsNewline = c.lineOpen
 		}
 	}
+	if needsNewline {
+		fmt.Fprintln(c.stderr)
+	}
 	return c.logErr
+}
+
+// writeLogTail scans backwards in blocks, then streams the suffix so even a
+// single very long line needs only a fixed amount of memory.
+func writeLogTail(dst io.Writer, file *os.File) error {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	end := info.Size()
+	// Skip the last byte. If it's a newline it ends the final line, and
+	// otherwise it can't be a line boundary.
+	start := max(0, end-1)
+	var buf [32 * 1024]byte
+	remaining := fallbackLines
+	for start > 0 && remaining > 0 {
+		block := buf[:min(start, int64(len(buf)))]
+		start -= int64(len(block))
+		if _, err := file.ReadAt(block, start); err != nil {
+			return err
+		}
+		for i := len(block) - 1; i >= 0; i-- {
+			if block[i] != '\n' {
+				continue
+			}
+			remaining--
+			if remaining == 0 {
+				start += int64(i + 1)
+				break
+			}
+		}
+	}
+	_, err = io.Copy(dst, io.NewSectionReader(file, start, end-start))
+	return err
 }

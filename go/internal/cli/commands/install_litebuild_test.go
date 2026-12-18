@@ -272,11 +272,43 @@ func TestFinishLiteBuildLogWarnsWhenRemovalFails(t *testing.T) {
 	var console bytes.Buffer
 	capture := processoutput.New(&console, io.Discard, file, false, nil)
 	_, _ = io.WriteString(capture, "compiling firmware\n")
-	if err := finishLiteBuildLog(t.Context(), &console, capture, file, nil); err != nil {
+	if err := finishLiteBuildLog(t.Context(), &console, io.Discard, capture, file, nil); err != nil {
 		t.Fatalf("cleanup blocked the successful build: %v", err)
 	}
 	if got := console.String(); !strings.Contains(got, "⚠ could not remove Wendy Lite build log "+strconv.Quote(path)) || strings.Contains(got, liteBuildLogHint(path)) {
 		t.Errorf("expected only a cleanup warning for %q, got %q", path, got)
+	}
+}
+
+func TestFinishLiteBuildLogFailure(t *testing.T) {
+	for _, verbose := range []bool{false, true} {
+		t.Run("verbose="+strconv.FormatBool(verbose), func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			file, err := os.CreateTemp(t.TempDir(), "*.log")
+			if err != nil {
+				t.Fatal(err)
+			}
+			capture := processoutput.New(&stdout, &stderr, file, verbose, nil)
+			capture.StartStep("Building...")
+			io.WriteString(capture, "compiler failed")
+			failure := errors.New("build failed")
+			if err := finishLiteBuildLog(t.Context(), &stdout, &stderr, capture, file, failure); err != failure {
+				t.Fatalf("unexpected build error: %v", err)
+			}
+			wantOut := "Building...\n"
+			wantErr := liteBuildLogHint(file.Name()) + "\n"
+			if verbose {
+				wantOut += "compiler failed"
+			} else {
+				wantErr = "Building...\ncompiler failed\n" + wantErr
+			}
+			if stdout.String() != wantOut || stderr.String() != wantErr {
+				t.Fatalf("stdout = %q, stderr = %q, want %q and %q", stdout.String(), stderr.String(), wantOut, wantErr)
+			}
+			if log, err := os.ReadFile(file.Name()); err != nil || string(log) != "Building...\ncompiler failed" {
+				t.Fatalf("unexpected retained log %q, %v", log, err)
+			}
+		})
 	}
 }
 
@@ -287,18 +319,18 @@ func TestFinishLiteBuildLogInterrupted(t *testing.T) {
 			name = "verbose"
 		}
 		t.Run(name, func(t *testing.T) {
-			var console bytes.Buffer
+			var console, stderr bytes.Buffer
 			file, err := os.CreateTemp(t.TempDir(), "*.log")
 			if err != nil {
 				t.Fatal(err)
 			}
-			capture := processoutput.New(&console, io.Discard, file, verbose, nil)
+			capture := processoutput.New(&console, &stderr, file, verbose, nil)
 			const content = "compiling firmware\n"
 			_, _ = io.WriteString(capture, content)
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 			// Some subprocess checks return an exit error after being killed.
-			err = finishLiteBuildLog(ctx, &console, capture, file, errors.New("signal: killed"))
+			err = finishLiteBuildLog(ctx, &console, &stderr, capture, file, errors.New("signal: killed"))
 			hint := "For more details, see the build log at " + file.Name()
 			want := "Operation interrupted\n" + hint
 			var diagnostic interface{ CLIMessage() string }
@@ -312,8 +344,8 @@ func TestFinishLiteBuildLogInterrupted(t *testing.T) {
 			if verbose {
 				wantConsole = content
 			}
-			if console.String() != wantConsole {
-				t.Fatalf("unexpected replay: %q", console.String())
+			if console.String() != wantConsole || stderr.Len() != 0 {
+				t.Fatalf("unexpected replay: stdout %q, stderr %q", console.String(), stderr.String())
 			}
 			if log, err := os.ReadFile(file.Name()); err != nil || string(log) != content {
 				t.Fatalf("unexpected retained log: %q, %v", log, err)
@@ -356,8 +388,13 @@ esac
 		t.Fatal(err)
 	}
 
-	var console, log bytes.Buffer
-	capture := processoutput.New(&console, io.Discard, &log, false, nil)
+	var console bytes.Buffer
+	file, err := os.CreateTemp(t.TempDir(), "*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	capture := processoutput.New(&console, io.Discard, file, false, nil)
 	capture.StartStep("Building Wendy Lite...")
 	if err := runLiteCompanionBuildFn(t.Context(), capture, t.TempDir(), "v6.0.3", liteCompanionStaging, false); err != nil {
 		t.Fatal(err)
@@ -369,8 +406,8 @@ esac
 	if console.String() != want {
 		t.Fatalf("unexpected steps %q", console.String())
 	}
-	if !strings.Contains(log.String(), "compiling companion with v6.0.3\n") {
-		t.Fatalf("unexpected build log %q", log.String())
+	if log, err := os.ReadFile(file.Name()); err != nil || !strings.Contains(string(log), "compiling companion with v6.0.3\n") {
+		t.Fatalf("unexpected build log %q, %v", log, err)
 	}
 }
 

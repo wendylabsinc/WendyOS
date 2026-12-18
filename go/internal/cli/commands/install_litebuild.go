@@ -560,7 +560,7 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (_ *liteFirmware
 		capture := processoutput.New(console, o.errOut, file, o.verbose, tui.Dim)
 		out = capture
 		defer func() {
-			retErr = finishLiteBuildLog(ctx, console, capture, file, retErr)
+			retErr = finishLiteBuildLog(ctx, console, o.errOut, capture, file, retErr)
 		}()
 	}
 	fmt.Fprintln(out)
@@ -624,13 +624,13 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (_ *liteFirmware
 	return fw, nil
 }
 
-func finishLiteBuildLog(ctx context.Context, console io.Writer, capture *processoutput.Capture, file *os.File, err error) error {
+func finishLiteBuildLog(ctx context.Context, console, stderr io.Writer, capture *processoutput.Capture, file *os.File, err error) error {
 	interrupted := errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
 	if interrupted {
 		err = liteBuildInterrupted{logPath: file.Name()}
 	}
 	if captureErr := capture.Finish(err != nil && !interrupted); captureErr != nil {
-		err = errors.Join(err, fmt.Errorf("writing Wendy Lite build log: %w", captureErr))
+		err = errors.Join(err, fmt.Errorf("Wendy Lite build log: %w", captureErr))
 	}
 	if logErr := buildlog.Finish(file, err == nil, func(err error) {
 		fmt.Fprintln(console, tui.WarningMessage(err.Error()))
@@ -638,7 +638,7 @@ func finishLiteBuildLog(ctx context.Context, console io.Writer, capture *process
 		err = errors.Join(err, fmt.Errorf("finalizing Wendy Lite build log: %w", logErr))
 	}
 	if err != nil && !interrupted {
-		fmt.Fprintln(console, liteBuildLogHint(file.Name()))
+		fmt.Fprintln(stderr, liteBuildLogHint(file.Name()))
 	}
 	return err
 }
