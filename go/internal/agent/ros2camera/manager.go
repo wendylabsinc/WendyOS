@@ -85,6 +85,7 @@ type writerKey struct {
 }
 
 type participantState struct {
+	endpointMu  sync.Mutex
 	participant discoveryLease
 	stopped     bool
 	cancel      context.CancelFunc
@@ -390,6 +391,11 @@ func (m *Manager) stopStaleParticipants(desired map[string]bool) {
 // Read the complete snapshot on each coalesced notification. Removals deactivate
 // cameras and release subscriptions; late consumers see already discovered writers.
 func (m *Manager) syncEndpoints(p *participantState) {
+	// Cleanup replay and discovery notifications must read and apply snapshots
+	// in order, or an older snapshot can remove a newly discovered camera.
+	p.endpointMu.Lock()
+	defer p.endpointMu.Unlock()
+
 	endpoints := p.participant.Endpoints()
 	present := make(map[rtps.GUID]bool, len(endpoints))
 	for _, ep := range endpoints {
