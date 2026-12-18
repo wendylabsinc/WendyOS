@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,18 +23,24 @@ import (
 //
 // The repairs follow the order of the checks of an ESP-IDF build for Wendy
 // Lite: EIM, sdkconfig.defaults.wendy, the SDKCONFIG_DEFAULTS of
-// CMakeLists.txt, the wendy_core version, a build folder of another ESP-IDF
-// version, then the wendy_core component.
+// CMakeLists.txt, the wendy_core version, the ESP-IDF build cache, then the
+// wendy_core component.
 func liteBuildRepair(err error, projectPath string, assumeYes bool) (kind string, repair func(context.Context) (bool, error)) {
 	var appDefaults *providers.LiteAppDefaultsError
 	var defaultsList *providers.MissingSdkconfigDefaultsListError
 	var coreVersion *providers.WendyCoreVersionError
 	var missingCore *providers.MissingWendyCoreError
 	var idfChanged *providers.IDFVersionChangedError
+	var pythonChanged *providers.IDFPythonChangedError
+	var broken *espidftoolchain.BrokenEIMToolchainError
 	switch {
 	case errors.Is(err, espidftoolchain.ErrEIMNotInstalled):
 		return "eim", func(ctx context.Context) (bool, error) {
 			return installMissingEIM(ctx, assumeYes)
+		}
+	case errors.As(err, &broken):
+		return "ESP-IDF reinstall", func(ctx context.Context) (bool, error) {
+			return offerEIMReinstall(ctx, os.Stdout, broken, isInteractiveTerminal())
 		}
 	case errors.As(err, &appDefaults):
 		return "app defaults", func(ctx context.Context) (bool, error) {
@@ -48,8 +55,13 @@ func liteBuildRepair(err error, projectPath string, assumeYes bool) (kind string
 			return true, setupWendyCoreVersion(projectPath, coreVersion, assumeYes)
 		}
 	case errors.As(err, &idfChanged):
-		return "ESP-IDF version", func(ctx context.Context) (bool, error) {
-			return true, cleanBuildForIDF(ctx, projectPath, idfChanged, assumeYes)
+		return "ESP-IDF build cache", func(ctx context.Context) (bool, error) {
+			reason := fmt.Sprintf("The build folder was configured with ESP-IDF %s, but the Wendy Lite build of the device uses ESP-IDF %s.", idfChanged.Configured, idfChanged.Version)
+			return true, cleanBuildForIDF(ctx, projectPath, idfChanged.Toolchain, reason, assumeYes)
+		}
+	case errors.As(err, &pythonChanged):
+		return "ESP-IDF build cache", func(ctx context.Context) (bool, error) {
+			return true, cleanBuildForIDF(ctx, projectPath, pythonChanged.Toolchain, "The ESP-IDF Python interpreter path changed.", assumeYes)
 		}
 	case errors.As(err, &missingCore):
 		return "wendy_core", func(ctx context.Context) (bool, error) {
@@ -57,6 +69,33 @@ func liteBuildRepair(err error, projectPath string, assumeYes bool) (kind string
 		}
 	}
 	return "", nil
+}
+
+func ensureLiteEIMToolchain(ctx context.Context, toolchain espidftoolchain.EIMToolchain, out io.Writer, interactive bool) error {
+	err := espidftoolchain.EnsureEIMToolchain(ctx, toolchain, out)
+	var broken *espidftoolchain.BrokenEIMToolchainError
+	if !errors.As(err, &broken) {
+		return err
+	}
+	reinstalled, repairErr := offerEIMReinstall(ctx, out, broken, interactive)
+	if repairErr != nil || reinstalled {
+		return repairErr
+	}
+	return err
+}
+
+func offerEIMReinstall(ctx context.Context, out io.Writer, broken *espidftoolchain.BrokenEIMToolchainError, interactive bool) (bool, error) {
+	if !interactive || ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	fmt.Fprintln(out, broken)
+	if !confirmFn(fmt.Sprintf("Remove and reinstall ESP-IDF %s at %s?", broken.Toolchain.Version, broken.Path)) {
+		return false, nil
+	}
+	if err := espidftoolchain.ReinstallEIMToolchain(ctx, broken, out); err != nil {
+		return false, fmt.Errorf("reinstalling ESP-IDF %s at %s: %w", broken.Toolchain.Version, broken.Path, err)
+	}
+	return true, nil
 }
 
 func setupLiteProject(ctx context.Context, projectPath string, missing *providers.MissingWendyCoreError, assumeYes bool) error {
@@ -191,16 +230,14 @@ func setupWendyCoreVersion(projectPath string, e *providers.WendyCoreVersionErro
 	return nil
 }
 
-// cleanBuildForIDF offers to clean the build folder that another ESP-IDF
-// version configured, with idf.py fullclean in the ESP-IDF version of the
-// build.
-func cleanBuildForIDF(ctx context.Context, projectPath string, e *providers.IDFVersionChangedError, assumeYes bool) error {
-	cliLogln("The build folder was configured with ESP-IDF %s, but the Wendy Lite build of the device uses ESP-IDF %s.", e.Configured, e.Version)
+// cleanBuildForIDF offers to reset the build folder with the active toolchain.
+func cleanBuildForIDF(ctx context.Context, projectPath string, toolchain *espidftoolchain.ProjectToolchain, reason string, assumeYes bool) error {
+	cliLogln("%s", reason)
 	cliLogln("Wendy will clean it with idf.py fullclean. The build then configures the project again.")
 	if !assumeYes && !confirmFn("Clean the build folder with idf.py fullclean now?") {
 		return ErrUserCancelled
 	}
-	if err := e.Toolchain.Run(ctx, projectPath, "fullclean"); err != nil {
+	if err := toolchain.Run(ctx, projectPath, "fullclean"); err != nil {
 		return fmt.Errorf("idf.py fullclean: %w", err)
 	}
 	cliLogln("Build folder cleaned.")

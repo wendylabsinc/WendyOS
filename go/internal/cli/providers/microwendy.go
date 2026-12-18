@@ -748,6 +748,16 @@ func (e *IDFVersionChangedError) Error() string {
 	return fmt.Sprintf("the build folder was configured with ESP-IDF %s, but the Wendy Lite build of the device uses ESP-IDF %s; run 'idf.py fullclean', or run 'wendy run' interactively to clean it", e.Configured, e.Version)
 }
 
+// IDFPythonChangedError reports that the active EIM interpreter path differs
+// from the path saved in the native app build folder.
+type IDFPythonChangedError struct {
+	Toolchain *espidftoolchain.ProjectToolchain
+}
+
+func (e *IDFPythonChangedError) Error() string {
+	return "the ESP-IDF Python interpreter path changed. Run 'wendy run' interactively or with '--yes' to clean the build folder"
+}
+
 // WendyCoreVersionText describes the version of a wendy_core dependency:
 // "" is the default branch.
 func WendyCoreVersionText(version string) string {
@@ -813,10 +823,8 @@ func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.Exte
 	if err := toolchain.Ensure(ctx); err != nil {
 		return nil, err
 	}
-	if eim {
-		if configured := espidftoolchain.BuildIDFVersion(projectPath); configured != "" && !espidftoolchain.SameIDFVersion(configured, toolchain.IDFVersion()) {
-			return nil, &IDFVersionChangedError{Configured: configured, Version: toolchain.IDFVersion(), Toolchain: toolchain}
-		}
+	if err := checkNativeAppBuildCache(ctx, projectPath, toolchain); err != nil {
+		return nil, err
 	}
 
 	configuredTarget := espidftoolchain.ProjectTarget(projectPath)
@@ -868,6 +876,28 @@ func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.Exte
 		AppName:     product,
 		Context:     &microWendyBuildContext{AppPath: binPath, AppType: liteclient.AppTypeNative},
 	}, nil
+}
+
+func checkNativeAppBuildCache(ctx context.Context, projectPath string, toolchain *espidftoolchain.ProjectToolchain) error {
+	if toolchain.Image != "" {
+		return nil
+	}
+	version := toolchain.IDFVersion()
+	if configured := espidftoolchain.BuildIDFVersion(projectPath); configured != "" && !espidftoolchain.SameIDFVersion(configured, version) {
+		return &IDFVersionChangedError{Configured: configured, Version: version, Toolchain: toolchain}
+	}
+	cachedPython, err := espidftoolchain.CachedBuildPython(projectPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	changed, err := espidftoolchain.EIMBuildPythonChanged(ctx, version, cachedPython)
+	if changed {
+		return &IDFPythonChangedError{Toolchain: toolchain}
+	}
+	return err
 }
 
 // checkLiteProjectSetup checks, in this order, that the ESP-IDF project in

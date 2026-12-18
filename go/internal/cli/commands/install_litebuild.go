@@ -540,7 +540,8 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (*liteFirmware, 
 	}
 
 	fmt.Fprintln(out)
-	if err := espidftoolchain.EnsureIDFTo(ctx, build.eimVersion, out); err != nil {
+	toolchain := espidftoolchain.EIMToolchain{Version: build.eimVersion, Target: build.chip, Preview: build.preview}
+	if err := ensureLiteEIMToolchain(ctx, toolchain, out, interactive && o.simulator == ""); err != nil {
 		return nil, err
 	}
 
@@ -549,7 +550,7 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (*liteFirmware, 
 	if err != nil {
 		return nil, err
 	}
-	reason, err := liteBuildConfigureReason(dir, model.BuildProfile(result.Inputs), sourceVersion, build.eimVersion)
+	reason, err := liteBuildConfigureReason(ctx, dir, model.BuildProfile(result.Inputs), sourceVersion, build.eimVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -585,7 +586,7 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (*liteFirmware, 
 	if build.companionIDF != "" {
 		// After the main build: it fetches the ESP-Hosted sources that the
 		// companion build uses.
-		fw.companion, err = buildLiteCompanion(ctx, out, dir, build.companionIDF)
+		fw.companion, err = buildLiteCompanion(ctx, out, dir, build.companionIDF, interactive && o.simulator == "")
 		if err != nil {
 			return nil, err
 		}
@@ -627,7 +628,7 @@ const (
 //
 // build.sh does not choose an ESP-IDF version: it refuses to run unless the
 // active one is the version it names, which espnow_companion_idf must match.
-func buildLiteCompanion(ctx context.Context, out io.Writer, dir, eimVersion string) (*liteCompanionDownload, error) {
+func buildLiteCompanion(ctx context.Context, out io.Writer, dir, eimVersion string, interactive bool) (*liteCompanionDownload, error) {
 	folder := filepath.Join(dir, liteCompanionFolder)
 	if companion, err := readLiteCompanion(folder); err == nil {
 		fmt.Fprintf(out, "\nReusing the ESP-NOW companion firmware %s of the build folder.\n", companion.companion.BuildID)
@@ -639,7 +640,7 @@ func buildLiteCompanion(ctx context.Context, out io.Writer, dir, eimVersion stri
 		return nil, fmt.Errorf("removing the ESP-NOW companion folder: %w", err)
 	}
 	staging := filepath.Join(liteCompanionFolder, liteCompanionStaging)
-	if err := runLiteCompanionBuildFn(ctx, out, dir, eimVersion, staging); err != nil {
+	if err := runLiteCompanionBuildFn(ctx, out, dir, eimVersion, staging, interactive); err != nil {
 		return nil, err
 	}
 
@@ -666,9 +667,10 @@ func buildLiteCompanion(ctx context.Context, out io.Writer, dir, eimVersion stri
 // runLiteCompanionBuildFn installs ESP-IDF eimVersion when it is missing,
 // then runs build.sh in dir, with staging (relative to dir) as its staging
 // folder; tests replace it.
-var runLiteCompanionBuildFn = func(ctx context.Context, out io.Writer, dir, eimVersion, staging string) error {
+var runLiteCompanionBuildFn = func(ctx context.Context, out io.Writer, dir, eimVersion, staging string, interactive bool) error {
 	fmt.Fprintln(out)
-	if err := espidftoolchain.EnsureIDFTo(ctx, eimVersion, out); err != nil {
+	toolchain := espidftoolchain.EIMToolchain{Version: eimVersion, Target: "esp32c6"}
+	if err := ensureLiteEIMToolchain(ctx, toolchain, out, interactive); err != nil {
 		return err
 	}
 	args := []string{liteCompanionSource, staging}
@@ -881,21 +883,30 @@ func (o liteBuildOptions) withVersionHint(err error) error {
 // liteBuildConfigureReason tells why the wendy-lite checkout in dir needs
 // tools/configure.py for the build profile and the version (see
 // litebuild.ConfigureReason), or for ESP-IDF eimVersion: the CMake
-// configuration is missing, or was made with another ESP-IDF version. It
+// configuration is missing, or was made with another ESP-IDF version or
+// Python environment. It
 // returns "" when the checkout is configured, and idf.py build is then
 // incremental.
-func liteBuildConfigureReason(dir, profile, version, eimVersion string) (string, error) {
+func liteBuildConfigureReason(ctx context.Context, dir, profile, version, eimVersion string) (string, error) {
 	reason, err := litebuild.ConfigureReason(dir, profile, version)
 	if err != nil || reason != "" {
 		return reason, err
 	}
-	if _, err := os.Stat(filepath.Join(dir, "build", "CMakeCache.txt")); err != nil {
+	cachedPython, err := espidftoolchain.CachedBuildPython(dir)
+	if errors.Is(err, os.ErrNotExist) {
 		return "the build folder has no CMake configuration", nil
+	}
+	if err != nil {
+		return "", err
 	}
 	if configured := espidftoolchain.BuildIDFVersion(dir); configured != "" && !espidftoolchain.SameIDFVersion(configured, eimVersion) {
 		return fmt.Sprintf("the build folder was configured with ESP-IDF %s, and this build uses ESP-IDF %s", configured, eimVersion), nil
 	}
-	return "", nil
+	changed, err := espidftoolchain.EIMBuildPythonChanged(ctx, eimVersion, cachedPython)
+	if changed {
+		return "the ESP-IDF Python interpreter path changed", nil
+	}
+	return "", err
 }
 
 // resetLiteBuildFolder prepares the wendy-lite checkout in dir for
