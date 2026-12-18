@@ -166,25 +166,7 @@ func (b *bridge) handle(r request) (any, error) {
 			sig, err := key.Sign(rand.Reader, r.bytes, &mldsa.Options{})
 			return signature(sig), err
 		}
-		saved, key, err := b.operator(ctx, p, true)
-		if err != nil {
-			return nil, err
-		}
-		jwk, alg, err := cloudrequest.OperatorPublicJWK(key)
-		if err != nil {
-			return nil, err
-		}
-		chain := [][]byte{}
-		for _, raw := range []string{saved.Certificate.PemCertificate, saved.Certificate.PemCertificateChain} {
-			for rest := []byte(raw); ; {
-				var block *pem.Block
-				if block, rest = pem.Decode(rest); block == nil {
-					break
-				}
-				chain = append(chain, block.Bytes)
-			}
-		}
-		return map[string]any{"profile": saved.Profile, "algorithm": alg, "chainDER": chain, "accessToken": saved.Tokens.Access, "publicJWK": jwk}, nil
+		return b.credential(ctx, p)
 	}
 	if strings.HasPrefix(r.Method, "registry-") {
 		return b.registry(r)
@@ -303,6 +285,10 @@ func (b *bridge) handle(r request) (any, error) {
 			Refresh  bool   `json:"refresh"`
 			Pending  string `json:"pending"`
 			Error    string `json:"error"`
+			// DeferCertificate makes auth-redirect-complete answer with the
+			// credential before the certificate exists; auth-certificate waits for it.
+			DeferCertificate bool `json:"deferCertificate"`
+			Retry            bool `json:"retry"`
 			org
 		}
 		if err := json.Unmarshal(r.Params, &p); err != nil {
@@ -338,7 +324,22 @@ func (b *bridge) handle(r request) (any, error) {
 		case "auth-redirect-begin":
 			return b.auth.BeginRedirect(ctx, p.Email, p.Issuer, p.Redirect)
 		case "auth-redirect-complete":
-			return b.auth.CompleteRedirect(ctx, browserauth.RedirectCallback{Pending: p.Pending, Redirect: p.Redirect, Code: p.Code, State: p.State, Issuer: p.Issuer, Error: p.Error})
+			callback := browserauth.RedirectCallback{Pending: p.Pending, Redirect: p.Redirect, Code: p.Code, State: p.State, Issuer: p.Issuer, Error: p.Error}
+			if !p.DeferCertificate {
+				return b.auth.CompleteRedirect(ctx, callback)
+			}
+			profile, err := b.auth.CompleteRedirectBeforeCertificate(ctx, callback)
+			if err != nil {
+				return nil, err
+			}
+			return b.credential(ctx, org{Tenant: profile.Tenant, Subject: profile.Subject})
+		case "auth-certificate":
+			// Answers with the full credential once the certificate is stored.
+			profile, err := b.auth.Certificate(ctx, p.Retry)
+			if err != nil {
+				return nil, err
+			}
+			return b.credential(ctx, org{Tenant: profile.Tenant, Subject: profile.Subject})
 		case "auth-redirect-cancel":
 			return true, b.auth.CancelRedirect(p.Pending)
 		case "auth-begin":
@@ -786,6 +787,17 @@ type savedRecord struct {
 // is set) a cloud token with under a minute left all go through Restore, which
 // validates the record and refreshes the token. The seed is never returned.
 func (b *bridge) operator(ctx context.Context, o org, fresh bool) (savedRecord, *mldsa.PrivateKey, error) {
+	// A sign-in whose certificate is pending is not saved yet: it signs with its
+	// in-memory key and has no chain, so only reads and DPoP proofs work.
+	if profile, access, signer, ok := b.auth.Unsaved(o.Tenant, o.Subject); ok {
+		key, ok := signer.(*mldsa.PrivateKey)
+		if !ok {
+			return savedRecord{}, nil, errors.New("Operator key is not ML-DSA-65")
+		}
+		saved := savedRecord{Profile: profile}
+		saved.Tokens.Access = access
+		return saved, key, nil
+	}
 	current := b.auth.Profile()
 	if o.Tenant != "" && (o.Tenant != current.Tenant || o.Subject != "" && o.Subject != current.Subject) {
 		if err := selectOrg(o); err != nil {
@@ -845,6 +857,30 @@ func (b *bridge) operator(ctx context.Context, o org, fresh bool) (savedRecord, 
 		return savedRecord{}, nil, errors.New("Saved certificate has expired or is not yet valid. Sign in again")
 	}
 	return saved, key, nil
+}
+
+// credential is the selected organization's public sign-in for the page: the
+// profile, Cloud token, public key and certificate chain (empty while pending).
+func (b *bridge) credential(ctx context.Context, o org) (any, error) {
+	saved, key, err := b.operator(ctx, o, true)
+	if err != nil {
+		return nil, err
+	}
+	jwk, alg, err := cloudrequest.OperatorPublicJWK(key)
+	if err != nil {
+		return nil, err
+	}
+	chain := [][]byte{}
+	for _, raw := range []string{saved.Certificate.PemCertificate, saved.Certificate.PemCertificateChain} {
+		for rest := []byte(raw); ; {
+			var block *pem.Block
+			if block, rest = pem.Decode(rest); block == nil {
+				break
+			}
+			chain = append(chain, block.Bytes)
+		}
+	}
+	return map[string]any{"profile": saved.Profile, "algorithm": alg, "chainDER": chain, "accessToken": saved.Tokens.Access, "publicJWK": jwk}, nil
 }
 
 // registry runs the encrypted-registry operations for the console (T8) with

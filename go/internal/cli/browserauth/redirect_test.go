@@ -391,3 +391,200 @@ func TestRedirectOAuthErrorValidatesBindingsAndBounds(t *testing.T) {
 		})
 	}
 }
+
+// The deferred completion answers with a verified Cloud token before pki-core
+// does; the certificate is saved only when it arrives, and a reload restores it.
+func TestRedirectBeforeCertificate(t *testing.T) {
+	old, store, callback, _ := redirectSetup(t)
+	saved := &memoryStore{}
+	release := make(chan struct{})
+	fresh := &Session{Pending: store, Store: saved, Client: doerFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == IdentityEndpoint {
+			<-release
+		}
+		return old.Client.Do(r)
+	})}
+	profile, err := fresh.CompleteRedirectBeforeCertificate(context.Background(), callback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if profile.Subject != "operator-test" || profile.Email != "operator@example.test" || profile.Principal != "" {
+		t.Fatalf("early profile = %+v", profile)
+	}
+	_, access, key, ok := fresh.Unsaved("12345678-1234-1234-1234-123456789abc", "")
+	if !ok || key == nil {
+		t.Fatal("pending sign-in is not usable for reads")
+	}
+	if _, err := fresh.verifyAccess(context.Background(), access, CloudResource); err != nil {
+		t.Fatal("early Cloud token does not verify:", err)
+	}
+	if saved.raw != nil {
+		t.Fatal("sign-in saved before its certificate")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	if _, err := fresh.Certificate(ctx, false); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("Certificate returned before the certificate:", err)
+	}
+	cancel()
+	close(release)
+	profile, err = fresh.Certificate(context.Background(), false)
+	if err != nil || profile.Principal == "" || saved.raw == nil {
+		t.Fatalf("certificate not stored: %v %+v", err, profile)
+	}
+	if _, _, _, ok := fresh.Unsaved("", ""); ok {
+		t.Fatal("stored sign-in still reported as unsaved")
+	}
+	restored, err := (&Session{Client: old.Client, Store: saved}).Restore(context.Background())
+	if err != nil || restored == nil || restored.Principal != profile.Principal {
+		t.Fatal("reload did not restore the sign-in:", err)
+	}
+}
+
+// A failed certificate request saves nothing and can be retried.
+func TestRedirectBeforeCertificateFailureRetries(t *testing.T) {
+	old, store, callback, _ := redirectSetup(t)
+	saved := &memoryStore{}
+	var failures atomic.Int32
+	failures.Store(1)
+	fresh := &Session{Pending: store, Store: saved, Client: doerFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == IdentityEndpoint && failures.Add(-1) >= 0 {
+			return reply(500, map[string]string{"error": "unavailable"}), nil
+		}
+		return old.Client.Do(r)
+	})}
+	if _, err := fresh.CompleteRedirectBeforeCertificate(context.Background(), callback); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fresh.Certificate(context.Background(), false); err == nil || !strings.Contains(err.Error(), "returned 500") {
+		t.Fatal("certificate failure not reported:", err)
+	}
+	if _, err := fresh.Certificate(context.Background(), false); err == nil {
+		t.Fatal("failure forgotten without a retry")
+	}
+	if saved.raw != nil {
+		t.Fatal("failed sign-in was saved")
+	}
+	if p, err := (&Session{Client: old.Client, Store: saved}).Restore(context.Background()); p != nil || err != nil {
+		t.Fatal("a reload restored a sign-in without a certificate", err)
+	}
+	if _, _, _, ok := fresh.Unsaved("", ""); !ok {
+		t.Fatal("failed certificate dropped the readable sign-in")
+	}
+	profile, err := fresh.Certificate(context.Background(), true)
+	if err != nil || profile.Principal == "" || saved.raw == nil {
+		t.Fatalf("retry did not store the certificate: %v", err)
+	}
+}
+
+// A sign-out while the certificate is pending is not undone by its arrival.
+func TestRedirectBeforeCertificateSignOutWins(t *testing.T) {
+	old, store, callback, _ := redirectSetup(t)
+	saved := &memoryStore{}
+	release := make(chan struct{})
+	fresh := &Session{Pending: store, Store: saved, Client: doerFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == IdentityEndpoint {
+			<-release
+		}
+		return old.Client.Do(r)
+	})}
+	if _, err := fresh.CompleteRedirectBeforeCertificate(context.Background(), callback); err != nil {
+		t.Fatal(err)
+	}
+	if err := fresh.SignOut(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f := fresh.flight
+	close(release)
+	<-f.done
+	if f.err == nil || saved.raw != nil {
+		t.Fatal("certificate saved after sign-out")
+	}
+}
+
+// slotStore keeps one record per organization and clears only the selected
+// one, as wendy-credentials.js does.
+type slotStore struct {
+	mu      sync.Mutex
+	current string
+	slots   map[string][]byte
+}
+
+func (m *slotStore) Load() ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.slots[m.current], nil
+}
+func (m *slotStore) Save(raw []byte) error {
+	var saved savedSession
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.current = saved.Profile.Tenant + ":" + saved.Profile.Subject
+	m.slots[m.current] = raw
+	return nil
+}
+func (m *slotStore) Clear() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.slots, m.current)
+	return nil
+}
+
+// Signing out of a deferred sign-in leaves another organization's saved
+// sign-in, which is still the store's selected slot, in place.
+func TestRedirectBeforeCertificateSignOutKeepsOtherSlot(t *testing.T) {
+	old, store, callback, _ := redirectSetup(t)
+	saved := &slotStore{current: "B:operator", slots: map[string][]byte{"B:operator": []byte(`{"version":1}`)}}
+	release := make(chan struct{})
+	defer close(release)
+	fresh := &Session{Pending: store, Store: saved, Client: doerFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.String() {
+		case IdentityEndpoint:
+			<-release
+		case testIssuer + "/oauth2/revoke":
+			return reply(200, map[string]string{}), nil
+		}
+		return old.Client.Do(r)
+	})}
+	if _, err := fresh.CompleteRedirectBeforeCertificate(context.Background(), callback); err != nil {
+		t.Fatal(err)
+	}
+	if err := fresh.SignOut(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if string(saved.slots["B:operator"]) != `{"version":1}` {
+		t.Fatal("sign-out of the deferred sign-in removed another organization's sign-in")
+	}
+}
+
+// A deferred sign-in replaced while its certificate is pending reports its
+// own outcome, never the replacing sign-in's credential.
+func TestRedirectBeforeCertificateReplacedReportsFailure(t *testing.T) {
+	old, store, callback, _ := redirectSetup(t)
+	release := make(chan struct{})
+	fresh := &Session{Pending: store, Store: &memoryStore{}, Client: doerFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == IdentityEndpoint {
+			<-release
+		}
+		return old.Client.Do(r)
+	})}
+	if _, err := fresh.CompleteRedirectBeforeCertificate(context.Background(), callback); err != nil {
+		t.Fatal(err)
+	}
+	other, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.mu.Lock() // as a restore of another saved sign-in does
+	fresh.key, fresh.certificate, fresh.profile = other, config.CertificateInfo{PemCertificate: "other"}, Profile{Subject: "other"}
+	fresh.mu.Unlock()
+	close(release)
+	if p, err := fresh.Certificate(context.Background(), false); !errors.Is(err, errReplaced) {
+		t.Fatalf("Certificate = %+v, %v; want the replaced error", p, err)
+	}
+	if _, err := fresh.Certificate(context.Background(), true); !errors.Is(err, errReplaced) {
+		t.Fatal("retry ran for a replaced sign-in:", err)
+	}
+}
