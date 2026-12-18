@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -15,7 +16,7 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 }
 
 func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
-	p.handleSPDPAnnouncement(prefix, d, false)
+	p.handleSPDPFrom(prefix, d, nil, false)
 }
 
 // These peers use only loopback unicast sockets: no external DDS graph or
@@ -176,40 +177,94 @@ func TestLocalDiscoveryRetriesSharedPort(t *testing.T) {
 	port := peer.LocalAddr().(*net.UDPAddr).Port
 	sender, _ := listener(t)
 	from := sender.LocalAddr().(*net.UDPAddr)
-	prefix := GUIDPrefix{1, 15, 76}
-	a := udpv4Locator(net.IPv4(192, 0, 2, 1), port)
-	b := udpv4Locator(net.IPv4(198, 51, 100, 1), port)
-	d := spdpData(prefix, 90, a, b)
-	packet := buildMessage(prefix, buildData(entitySPDPReader, entitySPDPWriter, 1, d.Payload))
+	// The last address can rule out a local retry even beyond the send window.
+	var addresses []Locator
+	for i := range maxReaderLocators {
+		addresses = append(addresses, udpv4Locator(net.IPv4(192, 0, 2, byte(i+1)), port))
+	}
+	withLast := func(last Locator) []Locator { return append(slices.Clone(addresses), last) }
+	for i, tc := range []struct {
+		name string
+		meta []Locator
+		want int
+	}{
+		{"two interfaces", addresses[:2], 1},
+		{"shared port beyond window", withLast(udpv4Locator(net.IPv4(198, 51, 100, 1), port)), 1},
+		{"different port beyond window", withLast(udpv4Locator(net.IPv4(198, 51, 100, 1), port+2)), 0},
+		{"loopback beyond window", withLast(udpv4Locator(net.IPv4(127, 0, 0, 2), port)), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prefix := GUIDPrefix{1, 15, byte(i + 1)}
+			d := spdpData(prefix, 90, tc.meta...)
+			packet := buildMessage(prefix, buildData(entitySPDPReader, entitySPDPWriter, 1, d.Payload))
+			// Miss the initial reply without sending any traffic to the example IPs.
+			if err := p.ucast.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			p.handle(packet, from)
+			if err := p.ucast.SetWriteDeadline(time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			p.lastReply[prefix] = time.Now().Add(-spdpRetryDelay)
+			var wg sync.WaitGroup
+			for range 8 {
+				wg.Go(func() { p.handle(packet, from) })
+			}
+			wg.Wait()
+			p.lastReply[prefix] = time.Now().Add(-time.Second)
+			p.handle(packet, from)
+			got := ofKind(readSubmessages(t, peer), subDATA, entitySPDPWriter)
+			if len(got) != tc.want {
+				t.Fatalf("got %d local retries, want %d", len(got), tc.want)
+			}
+			if !slices.Equal(p.peers[prefix], tc.meta[:min(len(tc.meta), maxReaderLocators)]) {
+				t.Fatalf("retry changed send window: %v", p.peers[prefix])
+			}
+		})
+	}
+}
 
-	// Miss the initial reply without sending any traffic to the example IPs.
-	if err := p.ucast.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+func TestLocalDiscoveryRetryPreservesRegularRound(t *testing.T) {
+	p := newParticipant(Config{DomainID: 48})
+	p.local = net.IPv4(127, 0, 0, 1)
+	conn, err := p.listenUnicast(true)
+	if err != nil {
 		t.Fatal(err)
 	}
-	p.handle(packet, from)
-	if err := p.ucast.SetWriteDeadline(time.Time{}); err != nil {
-		t.Fatal(err)
+	defer conn.Close()
+	p.ucast = conn
+	own := conn.LocalAddr().(*net.UDPAddr).Port
+	a := udpv4Locator(net.IPv4(192, 0, 2, 1), own)
+	if p.spdpRetryFor([]Locator{a}, true).localPort != 0 {
+		t.Error("inferred a retry to our own socket")
 	}
-
-	p.lastReply[prefix] = time.Now().Add(-spdpRetryDelay)
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Go(func() { p.handle(packet, from) })
-	}
-	wg.Wait()
-	p.lastReply[prefix] = time.Now().Add(-time.Second)
-	p.handle(packet, from)
-	got := ofKind(readSubmessages(t, peer), subDATA, entitySPDPWriter)
-	if len(got) != 1 || p.Stats().SPDPRepliesSent != 1 {
-		t.Fatalf("want one quick loopback discovery retry, got %d at the listener, stats=%+v", len(got), p.Stats())
-	}
-	if !slices.Equal(p.peers[prefix], []Locator{a, b}) {
-		t.Fatalf("retry changed advertised addresses: %v", p.peers[prefix])
+	a.Port += 2
+	meta := []Locator{a, udpv4Locator(net.IPv4(192, 0, 2, 2), int(a.Port))}
+	now := time.Now()
+	for i, tc := range []struct {
+		meta  []Locator
+		delay time.Duration
+		want  int
+	}{
+		{meta, time.Second, 1},
+		{meta, announceInterval - spdpRetryDelay/2, 0},
+		{meta[:1], time.Second, 1}, // No pinned multicast fallback.
+	} {
+		peer := GUIDPrefix{1, 15, byte(i + 1)}
+		retry := p.spdpRetryFor(tc.meta, true)
+		p.spdpRepliesLocked(peer, tc.meta, false, retry, now)
+		if got := p.spdpRepliesLocked(peer, tc.meta, true, retry, now.Add(tc.delay)); len(got) != tc.want {
+			t.Errorf("unexpected retry at %v: %v", tc.delay, got)
+		}
+		if got := p.spdpRepliesLocked(peer, tc.meta, true, retry, now.Add(announceInterval)); !slices.Equal(got, tc.meta) {
+			t.Errorf("probe at %v delayed the regular discovery round for %v", tc.delay, tc.meta)
+		}
 	}
 }
 
 func TestLocalDiscoveryRetryScope(t *testing.T) {
-	p := wireParticipant(t)
+	p := newParticipant(Config{DomainID: 48})
+	p.local = net.IPv4(127, 0, 0, 1)
 	port := spdpMulticastPort(p.cfg.DomainID) + 12
 	a := udpv4Locator(net.IPv4(192, 0, 2, 1), port)
 	b := udpv4Locator(net.IPv4(198, 51, 100, 1), port)
@@ -240,13 +295,14 @@ func TestLocalDiscoveryRetryScope(t *testing.T) {
 		{"multicast port", pair(spdpMulticastPort(p.cfg.DomainID)), true, nil},
 	} {
 		prefix := GUIDPrefix{1, 15, byte(i + 1)}
-		if got := p.spdpRepliesLocked(prefix, tc.meta, false, tc.direct, now); !slices.Equal(got, tc.meta) {
+		retry := p.spdpRetryFor(tc.meta, tc.direct)
+		if got := p.spdpRepliesLocked(prefix, tc.meta, false, retry, now); !slices.Equal(got, tc.meta) {
 			t.Fatalf("%s: first reply changed: %v", tc.name, got)
 		}
-		if got := p.spdpRepliesLocked(prefix, tc.meta, true, tc.direct, now.Add(spdpRetryDelay/2)); len(got) != 0 {
+		if got := p.spdpRepliesLocked(prefix, tc.meta, true, retry, now.Add(spdpRetryDelay/2)); len(got) != 0 {
 			t.Fatalf("%s: immediate echo triggered %v", tc.name, got)
 		}
-		if got := p.spdpRepliesLocked(prefix, tc.meta, true, tc.direct, now.Add(spdpRetryDelay)); !slices.Equal(got, tc.want) {
+		if got := p.spdpRepliesLocked(prefix, tc.meta, true, retry, now.Add(spdpRetryDelay)); !slices.Equal(got, tc.want) {
 			t.Fatalf("%s: retry = %v, want %v", tc.name, got, tc.want)
 		}
 	}
@@ -260,23 +316,29 @@ func TestWiderDiscoveryRetryStaysOnLoopback(t *testing.T) {
 	now := time.Now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for id, pinned := range []bool{false, true} {
-		p.loopbackMulticast = pinned
+	for id, tc := range []struct{ pinned, firstDirect, nextDirect bool }{
+		{false, false, false}, {true, false, false},
+		{false, true, false}, {true, true, false},
+		{false, false, true}, {true, false, true},
+	} {
+		first := p.spdpRetryFor(meta, tc.firstDirect)
+		next := p.spdpRetryFor(meta, tc.nextDirect)
+		p.loopbackMulticast = tc.pinned
 		peer := GUIDPrefix{1, 15, byte(id)}
-		if got := p.spdpRepliesLocked(peer, meta, false, false, now); !slices.Equal(got, meta) {
+		if got := p.spdpRepliesLocked(peer, meta, false, first, now); !slices.Equal(got, meta) {
 			t.Fatalf("initial reply lost its discovery address: %v", got)
 		}
-		if got := p.spdpRepliesLocked(peer, meta, true, false, now.Add(spdpRetryDelay/2)); len(got) != 0 {
+		if got := p.spdpRepliesLocked(peer, meta, true, next, now.Add(spdpRetryDelay/2)); len(got) != 0 {
 			t.Fatalf("immediate echo triggered a retry: %v", got)
 		}
-		got := p.spdpRepliesLocked(peer, meta, true, false, now.Add(spdpRetryDelay))
-		if pinned && !slices.Equal(got, []Locator{group}) {
-			t.Fatalf("retry should use the pinned discovery group, got %v", got)
+		got := p.spdpRepliesLocked(peer, meta, true, next, now.Add(spdpRetryDelay))
+		if tc.pinned && !slices.Equal(got, []Locator{group}) {
+			t.Errorf("first direct=%t, next direct=%t: want pinned discovery group, got %v", tc.firstDirect, tc.nextDirect, got)
 		}
-		if !pinned && len(got) != 0 {
+		if !tc.pinned && len(got) != 0 {
 			t.Fatalf("retry used an unpinned interface: %v", got)
 		}
-		if got := p.spdpRepliesLocked(peer, meta, true, false, now.Add(time.Second)); len(got) != 0 {
+		if got := p.spdpRepliesLocked(peer, meta, true, next, now.Add(time.Second)); len(got) != 0 {
 			t.Fatalf("extra discovery retry: %v", got)
 		}
 	}
@@ -310,6 +372,175 @@ func TestLoopbackSPDPStillSuppressesReplies(t *testing.T) {
 			p.handleSPDP(prefix, d)
 			if got := p.Stats().SPDPRepliesSent; got != 1 {
 				t.Fatalf("sent %d replies, want only the initial reply", got)
+			}
+		})
+	}
+}
+
+func TestParticipant_SPDPBoundsMetatrafficLocators(t *testing.T) {
+	p := wireParticipant(t)
+	peer := GUIDPrefix{1, 15, 99}
+	var locators []Locator
+	for range maxReaderLocators - 1 {
+		_, loc := listener(t)
+		locators = append(locators, loc)
+	}
+	last, boundary := listener(t)
+	locators = append(locators, boundary)
+	extra, overflow := listener(t)
+	// Invalid and duplicate entries must not consume the budget.
+	advertised := append([]Locator{{}, locators[0]}, locators...)
+	p.handleSPDP(peer, spdpData(peer, 90, append(advertised, overflow)...))
+	if got := p.peers[peer]; !slices.Equal(got, locators) {
+		t.Fatalf("retained %d metatraffic locators, want the first %d distinct usable addresses", len(got), len(locators))
+	}
+	subscribeTestEndpoint(t, p, 0x103)
+	readSubmessages(t, last) // drain initial discovery and announcement
+	p.handle(ackMessage(peer, &p.prefix, entitySEDPSubReader, entitySEDPSubWriter, 1, []SequenceNumber{1}, 1), nil)
+	if got := ofKind(readSubmessages(t, last), subDATA, entitySEDPSubWriter); len(got) != 1 {
+		t.Fatalf("last retained locator received %d subscription replays, want 1", len(got))
+	}
+	if got := readSubmessages(t, extra); len(got) != 0 {
+		t.Fatalf("overflow locator received %d discovery submessages", len(got))
+	}
+}
+
+func TestParticipant_SPDPReachesAdvertisedSourceBeyondLimit(t *testing.T) {
+	p := wireParticipant(t)
+	subscribeTestEndpoint(t, p, 0x103)
+	peer := GUIDPrefix{1, 15, 88}
+	var advertised []Locator
+	for range maxReaderLocators {
+		_, loc := listener(t)
+		advertised = append(advertised, loc)
+	}
+	active, loc := listener(t)
+	advertised = append(advertised, loc)
+	src := active.LocalAddr().(*net.UDPAddr)
+	spdp := spdpData(peer, 90, advertised...)
+	p.handle(buildMessage(peer, buildData(entitySPDPReader, entitySPDPWriter, 1, spdp.Payload)), src)
+	p.handle(buildMessage(peer, buildHeartbeat(entitySEDPPubReader, entitySEDPPubWriter, 1, 1, 1, false)), src)
+	msgs := readSubmessages(t, active)
+	acks := ofKind(msgs, subACKNACK, 0)
+	if len(ofKind(msgs, subDATA, entitySPDPWriter)) != 1 || len(ofKind(msgs, subDATA, entitySEDPSubWriter)) != 1 || len(acks) != 1 {
+		t.Fatalf("advertised source after %d silent locators missed discovery, subscription sync or ACKNACK: %v", maxReaderLocators, msgs)
+	}
+	ack, err := ParseAcknack(acks[0].sub)
+	if err != nil || !slices.Contains(ack.Missing, 1) {
+		t.Fatalf("expected request for publication 1, got %v, %v", ack, err)
+	}
+	ep := Endpoint{GUID: GUID{Prefix: peer, EntityID: 0x102}, Topic: "rt/front", Type: "sensor_msgs::msg::dds_::Image_"}
+	p.handle(buildMessage(peer, buildData(entitySEDPPubReader, entitySEDPPubWriter, 1, publicationData(ep, 1).Payload)), src)
+	if got := p.Endpoints(); len(got) != 1 || got[0].GUID != ep.GUID {
+		t.Fatalf("camera was not discovered: %v", got)
+	}
+	if stats := p.Stats(); stats.SPDPRepliesSent != maxReaderLocators || stats.AcksSent != maxReaderLocators {
+		t.Fatalf("discovery fanout exceeded its limit: %+v", stats)
+	}
+}
+
+func TestParticipant_SPDPTriesRemainingAdvertisedLocators(t *testing.T) {
+	for _, mode := range []string{"separate send socket", "unknown source"} {
+		t.Run(mode, func(t *testing.T) {
+			p := wireParticipant(t)
+			peer := GUIDPrefix{1, 15, 88}
+			sender, _ := listener(t)
+			var src *net.UDPAddr
+			if mode == "separate send socket" {
+				src = sender.LocalAddr().(*net.UDPAddr)
+			}
+			var advertised []Locator
+			for range 3 * maxReaderLocators {
+				_, loc := listener(t)
+				advertised = append(advertised, loc)
+			}
+			active, loc := listener(t)
+			advertised = append(advertised, loc)
+			alias := advertised[0]
+			alias.Addr[0] = 1 // same UDPv4 address, different unused octets
+			spdp := spdpData(peer, 90, append([]Locator{alias}, advertised...)...)
+			packet := buildMessage(peer, buildData(entitySPDPReader, entitySPDPWriter, 1, spdp.Payload))
+			tried := map[Locator]bool{}
+			for i := range 4 {
+				if i != 0 {
+					p.lastReply[peer] = time.Now().Add(-announceInterval)
+				}
+				p.handle(packet, src)
+				window := slices.Clone(p.peers[peer])
+				for _, l := range window {
+					tried[l] = true
+				}
+				p.handle(packet, src)
+				if len(window) != maxReaderLocators || !slices.Equal(window, p.peers[peer]) || p.Stats().SPDPRepliesSent != int64((i+1)*maxReaderLocators) {
+					t.Fatalf("announcement %d changed the window during cooldown or broke the reply limit", i+1)
+				}
+				if src != nil {
+					// The same announcement from another interface must not
+					// rewind discovery before we reach the later addresses.
+					other, _ := advertised[maxReaderLocators].UDPAddr()
+					p.handle(packet, other)
+				}
+			}
+			p.handle(buildMessage(peer, buildHeartbeat(entitySEDPPubReader, entitySEDPPubWriter, 1, 1, 1, false)), src)
+			msgs := readSubmessages(t, active)
+			if len(tried) != len(advertised) || len(ofKind(msgs, subDATA, entitySPDPWriter)) == 0 || len(ofKind(msgs, subACKNACK, 0)) != 1 {
+				t.Fatalf("tried %d of %d addresses, final listener received %v", len(tried), len(advertised), msgs)
+			}
+			if got := readSubmessages(t, sender); len(got) != 0 {
+				t.Fatalf("sent discovery traffic to an unadvertised source: %v", got)
+			}
+		})
+	}
+}
+
+func TestParticipant_SPDPPreservesActiveDiscoveryRoute(t *testing.T) {
+	for _, mode := range []string{"replay requested", "acknowledged"} {
+		t.Run(mode, func(t *testing.T) {
+			p := wireParticipant(t)
+			subscribeTestEndpoint(t, p, 0x103)
+			peer := GUIDPrefix{1, 15, 88}
+			var advertised []Locator
+			for range maxReaderLocators - 1 {
+				_, loc := listener(t)
+				advertised = append(advertised, loc)
+			}
+			active, last := listener(t)
+			_, next := listener(t)
+			advertised = append(advertised, last, next)
+			sender, _ := listener(t)
+			src := sender.LocalAddr().(*net.UDPAddr)
+			d := spdpData(peer, 90, advertised...)
+			packet := buildMessage(peer, buildData(entitySPDPReader, entitySPDPWriter, 1, d.Payload))
+			request := func(count uint32) {
+				p.handle(ackMessage(peer, &p.prefix, entitySEDPSubReader, entitySEDPSubWriter, 1, []SequenceNumber{1}, count), src)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				p.handle(packet, src)
+				time.Sleep(5 * time.Second)
+				if mode == "acknowledged" {
+					p.handle(ackMessage(peer, &p.prefix, entitySEDPSubReader, entitySEDPSubWriter, 2, nil, 1), src)
+				} else {
+					request(1)
+				}
+				time.Sleep(announceInterval - 5*time.Second)
+				p.handle(packet, src)
+				request(2)
+				if !slices.Contains(p.peers[peer], last) {
+					t.Fatal("lost the active route during discovery")
+				}
+				// Repeating the same request cannot indefinitely pin this route.
+				for i := range 3 {
+					time.Sleep(announceInterval)
+					p.handle(packet, src)
+					if slices.Contains(p.peers[peer], next) {
+						return
+					}
+					request(uint32(i + 3))
+				}
+				t.Fatal("never tried the other listener after discovery stopped making progress")
+			})
+			if got := ofKind(readSubmessages(t, active), subDATA, entitySEDPSubWriter); len(got) < 2 {
+				t.Fatalf("active listener missed subscription replay, received %d announcements", len(got))
 			}
 		})
 	}

@@ -368,8 +368,13 @@ func (l *derivedLayer) sizedFor(demand encodeDemand, shape pipelineShape) pipeli
 	if shape.pixels && !whole && (!shape.encode || rawFormatBytes(l.pictures) > maxRawFrameBytes) {
 		shape.pixels = false
 	}
-	if size := sized.statedEncodeSize(); l.transform.encodes && size != noSize && sizeIsLarger(capture, size) {
-		shape.encodeSize = size
+	if size := sized.statedEncodeSize(); l.transform.encodes && size != noSize {
+		if l.encoder.element == "v4l2h264enc" {
+			shape.v4l2Size = size
+		}
+		if sizeIsLarger(capture, size) {
+			shape.encodeSize = size
+		}
 	}
 	return shape
 }
@@ -414,7 +419,7 @@ func (l *derivedLayer) pipelineArgs(shape pipelineShape) []string {
 	}
 	if shape.encode {
 		outputs = append(outputs, derivedBranch{leakyRawQueue, shape.encodeSize, fmt.Sprintf("%s ! gdppay ! fdsink fd=%d",
-			encoderSegment(l.encoder.element, l.encoder.hasH264Parse, keyframeIntervalFrames(l.framerate), shape.preset), encodedFD)})
+			shape.encoderSegment(l.encoder.element, l.encoder.hasH264Parse, keyframeIntervalFrames(l.framerate)), encodedFD)})
 		next++
 	}
 	for _, size := range shape.scaled.list() {

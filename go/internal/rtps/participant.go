@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -124,7 +125,7 @@ type Participant struct {
 	// different endpoint and will not be read as discovery traffic.
 	peers      map[GUIDPrefix][]Locator
 	lastReply  map[GUIDPrefix]time.Time
-	spdpRetry  map[GUIDPrefix]Locator
+	spdpRetry  map[GUIDPrefix]spdpRetry
 	peerExpiry map[GUIDPrefix]time.Time
 	// peerLease is the duration a peer advertised (0 = never expires), so any
 	// message from it can push peerExpiry out again without waiting for SPDP.
@@ -136,12 +137,8 @@ type Participant struct {
 	// ackCount tracks per-writer ACKNACK counts, which RTPS requires to
 	// increase monotonically or the writer ignores the request as a duplicate.
 	ackCount map[writerKey]uint32
-	// sedpHighest is the highest SEDP sequence number received per writer. It
-	// is what stops an ACKNACK storm: without it every heartbeat re-requests
-	// the writer's whole history, the writer replays it, and the replay
-	// provokes more heartbeats. Measured on a Go2, that amplified to 2.1M
-	// submessages in 25 seconds.
-	sedpHighest map[writerKey]SequenceNumber
+	// sedpSeen tracks holes as well as received and explicitly gapped history.
+	sedpSeen map[writerKey]*discoverySequences
 
 	samples chan Sample
 	discov  chan Endpoint
@@ -176,11 +173,14 @@ type Participant struct {
 	seenHB    map[uint32]int
 	unmatched map[GUID]int
 
-	// subAnnounce holds the SEDP subscription datagrams to re-send on the
-	// announce tick. A single announcement is one UDP datagram: if it is lost,
-	// or arrives before the peer has finished discovering us, the subscription
-	// never matches and no data ever flows.
-	subAnnounce map[GUID][]byte
+	// subAnnounce maps current subscriptions to their SEDP sequence numbers.
+	subAnnounce map[GUID]SequenceNumber
+	// subHistory retains current announcements and bounded recent withdrawals.
+	subHistory     map[SequenceNumber][]byte
+	subWithdrawals []SequenceNumber
+	// Both reading and publishing participants announce reliable SEDP writers.
+	hbCount map[uint32]uint32
+	acks    map[ackKey]*ackState
 
 	// fragmentsMu isolates potentially large fragment copies from participant
 	// bookkeeping such as subscription changes and discovery updates.
@@ -262,15 +262,18 @@ func newParticipant(cfg Config) *Participant {
 		subs:        map[uint32]GUID{},
 		peers:       map[GUIDPrefix][]Locator{},
 		lastReply:   map[GUIDPrefix]time.Time{},
-		spdpRetry:   map[GUIDPrefix]Locator{},
+		spdpRetry:   map[GUIDPrefix]spdpRetry{},
 		peerExpiry:  map[GUIDPrefix]time.Time{},
 		peerLease:   map[GUIDPrefix]time.Duration{},
 		endpointSN:  map[GUID]SequenceNumber{},
 		leases:      map[*Lease]struct{}{},
 		closed:      make(chan struct{}),
-		subAnnounce: map[GUID][]byte{},
+		subAnnounce: map[GUID]SequenceNumber{},
+		subHistory:  map[SequenceNumber][]byte{},
+		hbCount:     map[uint32]uint32{},
+		acks:        map[ackKey]*ackState{},
 		ackCount:    map[writerKey]uint32{},
-		sedpHighest: map[writerKey]SequenceNumber{},
+		sedpSeen:    map[writerKey]*discoverySequences{},
 		subWriters:  map[GUID]struct{}{},
 		seenData:    map[uint32]int{},
 		seenHB:      map[uint32]int{},
@@ -286,10 +289,8 @@ func newParticipant(cfg Config) *Participant {
 			writers:    map[uint32]*Writer{},
 			readers:    map[GUID]*remoteReader{},
 			peerUser:   map[GUIDPrefix][]Locator{},
-			hbCount:    map[uint32]uint32{},
 			subReaders: map[GUIDPrefix]*sedpSubReader{},
 			pubHistory: map[SequenceNumber][]byte{},
-			acks:       map[ackKey]*ackState{},
 		},
 	}
 }
@@ -471,6 +472,11 @@ func (p *Participant) Close() error {
 		if p.ucast != nil {
 			_ = p.ucast.Close()
 		}
+		p.mu.Lock()
+		for _, state := range p.sedpSeen {
+			state.cancelRetry()
+		}
+		p.mu.Unlock()
 		localParticipants.Delete(p.prefix)
 	})
 	return nil
@@ -520,15 +526,21 @@ func (p *Participant) removePeerLocked(prefix GUIDPrefix) {
 	delete(p.spdpRetry, prefix)
 	delete(p.peerExpiry, prefix)
 	delete(p.peerLease, prefix)
-	for key := range p.sedpHighest {
+	for key, state := range p.sedpSeen {
 		if key.prefix == prefix {
-			delete(p.sedpHighest, key)
+			state.cancelRetry()
+			delete(p.sedpSeen, key)
 			delete(p.ackCount, key)
 		}
 	}
 	for guid := range p.endpointSN {
 		if guid.Prefix == prefix {
 			delete(p.endpointSN, guid)
+		}
+	}
+	for key := range p.acks {
+		if key.reader.Prefix == prefix {
+			delete(p.acks, key)
 		}
 	}
 	for guid := range p.endpoints {
@@ -652,17 +664,23 @@ func (p *Participant) handleDatagram(pkt []byte, src *net.UDPAddr, multicast boo
 	}
 	p.statRTPS.Add(1)
 	p.renewPeer(msg.Prefix)
-	// dst is the participant the following submessages are addressed to, when
-	// the sender said. Only a writer's incoming requests are filtered on it.
+	// INFO_DST applies until another destination is specified. Never
+	// credit a peer with delivering discovery records meant for someone else.
 	var dst GUIDPrefix
 	for _, s := range msg.Submessages {
-		switch s.Kind {
-		case subINFO_DST:
-			if len(s.Body) >= len(dst) {
-				copy(dst[:], s.Body)
+		if s.Kind == subINFO_DST {
+			if len(s.Body) < len(dst) {
+				return
 			}
+			copy(dst[:], s.Body)
+			continue
+		}
+		if dst != (GUIDPrefix{}) && dst != p.prefix {
+			continue
+		}
+		switch s.Kind {
 		case subACKNACK:
-			if p.cfg.Publish && (dst == GUIDPrefix{} || dst == p.prefix) {
+			if dst == (GUIDPrefix{}) || dst == p.prefix {
 				p.handleAcknack(msg.Prefix, s)
 			}
 		case subHEARTBEAT:
@@ -673,6 +691,7 @@ func (p *Participant) handleDatagram(pkt []byte, src *net.UDPAddr, multicast boo
 			d, err := ParseData(s)
 			if err != nil {
 				p.statDataErr.Add(1)
+				p.noteRejectedPublication(msg.Prefix, s)
 				continue
 			}
 			p.seenMu.Lock()
@@ -681,8 +700,7 @@ func (p *Participant) handleDatagram(pkt []byte, src *net.UDPAddr, multicast boo
 			switch d.WriterID {
 			case entitySPDPWriter:
 				p.statSPDP.Add(1)
-				localUnicast := !multicast && src != nil && src.IP.IsLoopback()
-				p.handleSPDPAnnouncement(msg.Prefix, d, localUnicast)
+				p.handleSPDPFrom(msg.Prefix, d, src, multicast)
 			case entitySEDPPubWriter:
 				p.statSEDP.Add(1)
 				p.noteSEDPReceived(msg.Prefix, d.WriterID, d.WriterSN)
@@ -704,25 +722,23 @@ func (p *Participant) handleDatagram(pkt []byte, src *net.UDPAddr, multicast boo
 			}
 		case subDATAFRAG:
 			p.statData.Add(1)
+			// We only reassemble user data, not builtin discovery traffic.
 			f, err := ParseDataFrag(s)
-			if err != nil {
+			if err != nil || f.WriterID == entitySPDPWriter || f.WriterID == entitySEDPPubWriter || f.WriterID == entitySEDPSubWriter {
 				p.statDataErr.Add(1)
-				continue
-			}
-			// Builtin discovery traffic is small DATA, never DATA_FRAG. Treat a
-			// fragmented builtin writer as malformed instead of feeding it to the
-			// user-data reassembler.
-			if f.WriterID == entitySPDPWriter || f.WriterID == entitySEDPPubWriter || f.WriterID == entitySEDPSubWriter {
-				p.statDataErr.Add(1)
+				p.noteRejectedPublication(msg.Prefix, s)
 				continue
 			}
 			p.statUserData.Add(1)
 			p.handleUserDataFrag(msg.Prefix, f)
 		case subGAP:
-			if !p.cfg.Publish {
+			gap, err := ParseGap(s)
+			if err != nil {
 				continue
 			}
-			if gap, err := ParseGap(s); err == nil && gap.WriterID == entitySEDPSubWriter {
+			if gap.WriterID == entitySEDPPubWriter {
+				p.handleDiscoveryGap(msg.Prefix, gap)
+			} else if gap.WriterID == entitySEDPSubWriter && p.cfg.Publish {
 				p.handleSubscriptionGap(msg.Prefix, gap)
 			}
 		}
@@ -742,7 +758,7 @@ func (p *Participant) renewPeer(prefix GUIDPrefix) {
 
 // handleHeartbeat answers a SEDP publications writer so it replays its history.
 //
-// This is the only reliability we implement, and only for discovery: SEDP
+// Reliability is implemented only for discovery: SEDP
 // builtin endpoints are RELIABLE + TRANSIENT_LOCAL, so a late joiner is
 // announced the history via HEARTBEAT and must ACKNACK to receive it. User data
 // needs none of this — our reader is BEST_EFFORT and the writer simply sends.
@@ -762,29 +778,90 @@ func (p *Participant) handleHeartbeat(prefix GUIDPrefix, s Submessage, src *net.
 		p.handleSubscriptionHeartbeat(prefix, hb, s.Flags&0x02 != 0)
 		return
 	}
-	if hb.WriterID != entitySEDPPubWriter {
+	if hb.ReaderID != entityUnknown && hb.ReaderID != entitySEDPPubReader {
+		return
+	}
+	if hb.WriterID != entitySEDPPubWriter || hb.FirstSN < 1 || hb.LastSN < hb.FirstSN-1 {
 		return
 	}
 
 	key := writerKey{prefix: prefix, entity: hb.WriterID}
+	p.requestPublications(key, hb, src, nil)
+}
+
+// A replay's final heartbeat can arrive within the cooldown. If the replay
+// was lost, that heartbeat may be the last one for an entire announce interval.
+// Recompute the request when due so DATA, GAP and locator changes take effect.
+func (p *Participant) requestPublications(key writerKey, hb *HeartbeatSubmessage, src *net.UDPAddr, due *discoveryRetry) {
+	prefix := key.prefix
 	p.mu.Lock()
-	have := p.sedpHighest[key]
-	base := hb.FirstSN
-	if have+1 > base {
-		base = have + 1
+	select {
+	case <-p.closed:
+		p.mu.Unlock()
+		return
+	default:
 	}
-	if base > hb.LastSN {
-		// Nothing outstanding. Staying silent here is the difference between a
-		// steady trickle of heartbeats and a self-sustaining replay storm.
+	received := p.sedpSeen[key]
+	if due != nil {
+		// Stop cannot recall an already running callback. Never revive
+		// a removed peer or answer on behalf of a replacement.
+		if received == nil || received.retry != due {
+			p.mu.Unlock()
+			return
+		}
+		received.retry = nil
+		if expiry := p.peerExpiry[prefix]; !expiry.IsZero() && !time.Now().Before(expiry) {
+			p.mu.Unlock()
+			return
+		}
+		src = due.src
+	} else {
+		received = p.discoverySequencesLocked(key)
+		if hb.LastSN > received.advertised {
+			received.advertised = hb.LastSN
+			received.retried = false
+		}
+		// The writer no longer retains history below FirstSN, including
+		// when it sends an empty heartbeat with FirstSN == LastSN + 1.
+		received.add(1, hb.FirstSN-1)
+	}
+	base, hasHole := received.firstMissing(1, received.advertised)
+	if !hasHole {
+		// Stay silent once discovery is complete; never replay known history.
 		p.mu.Unlock()
 		return
 	}
+	// Pace retries of the same hole, but let a successful replay move
+	// straight on to the next window without waiting for another heartbeat.
+	now := time.Now()
+	if elapsed := now.Sub(received.lastRequest); received.lastBase == base && elapsed < acknackInterval {
+		// Allow one trailing request. An immediate reply to that retry
+		// must not generate a perpetual ACKNACK/heartbeat loop.
+		if !received.retried {
+			if received.retry == nil {
+				r := &discoveryRetry{}
+				received.retry = r
+				r.timer = time.AfterFunc(acknackInterval-elapsed, func() {
+					p.requestPublications(key, nil, nil, r)
+				})
+			}
+			received.retry.src = src
+		}
+		p.mu.Unlock()
+		return
+	}
+	received.cancelRetry()
+	received.retried = due != nil && received.lastBase == base
+	if received.lastBase != base {
+		received.rejectedAt = 0
+	}
+	received.lastBase, received.lastRequest = base, now
 	p.ackCount[key]++
 	count := p.ackCount[key]
-	meta := p.peers[prefix]
+	meta := append([]Locator(nil), p.peers[prefix]...)
+	missing := received.missing(base, received.advertised)
+	ack := buildAcknackSet(entitySEDPPubReader, entitySEDPPubWriter, base, missing, count)
 	p.mu.Unlock()
-
-	ack := buildAcknack(entitySEDPPubReader, entitySEDPPubWriter, base, hb.LastSN, count)
 	dgram := buildMessage(p.prefix, buildInfoDst(prefix), ack)
 	sent := false
 	for _, l := range meta {
@@ -805,65 +882,146 @@ type writerKey struct {
 	entity uint32
 }
 
-// noteSEDPReceived advances the high-water mark used to decide what an ACKNACK
-// still needs to ask for.
+func (p *Participant) ensureDiscoveryLeaseLocked(prefix GUIDPrefix) {
+	if _, exists := p.peerExpiry[prefix]; !exists {
+		lease := time.Duration(leaseSeconds) * time.Second
+		p.peerLease[prefix] = lease
+		p.peerExpiry[prefix] = time.Now().Add(lease)
+	}
+}
+
+func (p *Participant) discoverySequencesLocked(key writerKey) *discoverySequences {
+	state := p.sedpSeen[key]
+	if state == nil {
+		// Discovery DATA, GAP or HEARTBEAT can precede SPDP. Give that
+		// history a lease even if this participant never announces itself.
+		p.ensureDiscoveryLeaseLocked(key.prefix)
+		state = &discoverySequences{}
+		p.sedpSeen[key] = state
+	}
+	return state
+}
+
 func (p *Participant) noteSEDPReceived(prefix GUIDPrefix, entity uint32, sn SequenceNumber) {
-	key := writerKey{prefix: prefix, entity: entity}
 	p.mu.Lock()
 	delete(p.spdpRetry, prefix)
-	if sn > p.sedpHighest[key] {
-		p.sedpHighest[key] = sn
+	p.discoverySequencesLocked(writerKey{prefix: prefix, entity: entity}).add(sn, sn)
+	p.mu.Unlock()
+}
+
+// A publication we cannot decode can pin the entire ACKNACK window.
+// Retry the blocking sequence once before retiring it. Count at most
+// one rejection per request round, even for multiple fragments.
+// Packet loss alone never settles a sequence.
+func (p *Participant) noteRejectedPublication(prefix GUIDPrefix, s Submessage) {
+	d := dataHeader(s)
+	if d == nil || d.WriterID != entitySEDPPubWriter || (d.ReaderID != entityUnknown && d.ReaderID != entitySEDPPubReader) {
+		return
+	}
+	key := writerKey{prefix: prefix, entity: d.WriterID}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	state := p.sedpSeen[key]
+	if state == nil || state.lastBase != d.WriterSN {
+		return
+	}
+	if state.rejectedAt == 0 {
+		state.rejectedAt = p.ackCount[key]
+	} else if state.rejectedAt != p.ackCount[key] {
+		state.add(d.WriterSN, d.WriterSN)
+	}
+}
+
+// GAP marks history that the writer cannot replay. Without it a missing
+// disposed/replaced publication could be requested forever.
+func (p *Participant) handleDiscoveryGap(prefix GUIDPrefix, gap *GapSubmessage) {
+	if gap.ReaderID != entityUnknown && gap.ReaderID != entitySEDPPubReader {
+		return
+	}
+	p.mu.Lock()
+	state := p.discoverySequencesLocked(writerKey{prefix: prefix, entity: gap.WriterID})
+	state.add(gap.Start, gap.ListBase-1)
+	for _, sn := range gap.Extra {
+		state.add(sn, sn)
 	}
 	p.mu.Unlock()
 }
 
-// Localhost-only Fast DDS nodes advertise one address per interface for
-// the same listener. They probe us from a different port and may not hear
-// multicast. Only infer a loopback destination for a direct local probe
-// with one standard metatraffic port in our domain (RTPS 9.6.1.1).
-func (p *Participant) spdpRetryTarget(meta []Locator, localUnicast bool) (Locator, bool) {
+// A single advertised locator keeps the existing loopback multicast fallback
+// even when the next announcement arrives on a different socket.
+type spdpRetry struct {
+	single    Locator
+	localPort uint32
+}
+
+// Localhost-only Fast DDS nodes can advertise one address per interface for
+// the same listener. Infer its port only from a direct local probe with one
+// standard metatraffic port in our domain (RTPS 9.6.1.1).
+func (p *Participant) spdpRetryFor(meta []Locator, localUnicast bool) spdpRetry {
+	var retry spdpRetry
 	if !p.local.IsLoopback() || len(meta) == 0 {
-		return Locator{}, false
+		return retry
 	}
-	port := int(meta[0].Port)
-	offset := port - spdpMulticastPort(p.cfg.DomainID)
-	if localUnicast && offset >= 10 && offset < domainIDGain && offset%2 == 0 {
-		for _, l := range meta {
-			if l.Port != meta[0].Port {
-				return Locator{}, false
-			}
-			if addr, ok := l.UDPAddr(); ok && addr.IP.IsLoopback() {
-				// Preserve an explicit loopback address, including aliases.
-				return l, len(meta) == 1
-			}
+	if len(meta) == 1 {
+		retry.single = meta[0]
+	}
+	port := meta[0].Port
+	offset := int(port) - spdpMulticastPort(p.cfg.DomainID)
+	if !localUnicast || offset < 10 || offset >= domainIDGain || offset%2 != 0 {
+		return retry
+	}
+	// A peer may bind its interface address on the same port we use on loopback.
+	if p.ucast != nil && p.ucast.LocalAddr().(*net.UDPAddr).Port == int(port) {
+		return retry
+	}
+	for _, l := range meta {
+		addr, ok := l.UDPAddr()
+		if !ok || l.Port != port || addr.IP.IsLoopback() {
+			return retry
 		}
-		return udpv4Locator(p.local, port), true
 	}
-	return meta[0], len(meta) == 1
+	retry.localPort = port
+	return retry
 }
 
 // Reserve replies under mu because both receive loops can see the same peer.
 // Fast DDS can announce itself before it is listening for our first reply.
 // Allow one retry to the same target before the 30s cooldown expires.
-func (p *Participant) spdpRepliesLocked(prefix GUIDPrefix, meta []Locator, seen, localUnicast bool, now time.Time) []Locator {
+func (p *Participant) spdpRepliesLocked(prefix GUIDPrefix, meta []Locator, seen bool, current spdpRetry, now time.Time) []Locator {
 	last := p.lastReply[prefix]
 	if last.IsZero() || now.Sub(last) >= announceInterval {
 		p.lastReply[prefix] = now
 		delete(p.spdpRetry, prefix)
-		if !seen {
-			if target, ok := p.spdpRetryTarget(meta, localUnicast); ok {
-				p.spdpRetry[prefix] = target
-			}
+		if !seen && current != (spdpRetry{}) {
+			p.spdpRetry[prefix] = current
 		}
 		return meta
 	}
 
-	target, pending := p.spdpRetry[prefix]
-	if !pending || now.Sub(last) < spdpRetryDelay {
+	pending, ok := p.spdpRetry[prefix]
+	if !ok || now.Sub(last) < spdpRetryDelay {
 		return nil
 	}
 	delete(p.spdpRetry, prefix)
-	if current, ok := p.spdpRetryTarget(meta, localUnicast); !ok || current != target || p.subReaders[prefix] != nil {
+	if p.subReaders[prefix] != nil {
+		return nil
+	}
+
+	// Require two direct probes to infer a port. Otherwise only retry an
+	// unchanged single locator, as for ordinary multicast discovery.
+	target := pending.single
+	sameSingle := target != (Locator{}) && target == current.single
+	if pending.localPort != 0 && pending.localPort == current.localPort {
+		// Preserve the cooldown when replacing a pinned multicast retry.
+		// An extra probe must not delay or crowd the next regular round.
+		if sameSingle && p.loopbackMulticast {
+			p.lastReply[prefix] = now
+		} else if now.Sub(last) > announceInterval-spdpRetryDelay {
+			return nil
+		}
+		return []Locator{udpv4Locator(p.local, int(pending.localPort))}
+	}
+	if !sameSingle {
 		return nil
 	}
 	// Localhost-only nodes can require unicast. Nodes with wider discovery
@@ -877,15 +1035,69 @@ func (p *Participant) spdpRepliesLocked(prefix GUIDPrefix, meta []Locator, seen,
 		if !p.loopbackMulticast {
 			return nil
 		}
-		target = udpv4Locator(net.ParseIP(spdpMulticastAddr), spdpMulticastPort(p.cfg.DomainID))
+		meta = []Locator{udpv4Locator(net.ParseIP(spdpMulticastAddr), spdpMulticastPort(p.cfg.DomainID))}
 	}
 	p.lastReply[prefix] = now
-	return []Locator{target}
+	return meta
 }
 
-// handleSPDPAnnouncement records a peer and replies immediately at its
-// advertised metatraffic addresses.
-func (p *Participant) handleSPDPAnnouncement(prefix GUIDPrefix, d *DataSubmessage, localUnicast bool) {
+// metatrafficWindowLocked bounds discovery sends, including subsequent ACKNACKs.
+// Prefer a listener advertised by the sending interface. Fast DDS may send
+// from a different port, so the UDP source itself is never added as a target.
+// For larger lists, resume after the last address tried on each allowed reply.
+func (p *Participant) metatrafficWindowLocked(prefix GUIDPrefix, now time.Time, advertised []Locator, next map[Locator]int, preferred Locator) []Locator {
+	start := 0
+	if previous := p.peers[prefix]; len(previous) == maxReaderLocators {
+		current := true
+		for _, l := range previous {
+			current = current && next[l] != 0
+		}
+		// Never rotate during the cooldown or in the middle of a confirmed
+		// exchange. An address withdrawn by the peer invalidates that route.
+		hold := now.Sub(p.lastReply[prefix]) < announceInterval
+		for _, key := range [...]ackKey{
+			{reader: GUID{Prefix: prefix, EntityID: entitySEDPSubReader}, writer: entitySEDPSubWriter},
+			{reader: GUID{Prefix: prefix, EntityID: entitySEDPPubReader}, writer: entitySEDPPubWriter},
+		} {
+			if st := p.acks[key]; st != nil {
+				if !current {
+					st.discoveryUntil = time.Time{}
+				}
+				hold = hold || now.Before(st.discoveryUntil)
+			}
+		}
+		if current && hold && len(advertised) > maxReaderLocators {
+			if preferred != (Locator{}) && !slices.Contains(previous, preferred) {
+				previous = slices.Clone(previous)
+				previous[0] = preferred // keep the last address as the cursor
+			}
+			return previous
+		}
+		if !hold {
+			start = next[previous[len(previous)-1]]
+		}
+	}
+	if len(advertised) <= maxReaderLocators {
+		return advertised
+	}
+	// Never retain the full advertisement or overwrite a concurrent sender's
+	// snapshot after it released the participant lock.
+	window := make([]Locator, 0, maxReaderLocators)
+	if preferred != (Locator{}) {
+		window = append(window, preferred)
+	}
+	for i := start; len(window) < maxReaderLocators; i++ {
+		if l := advertised[i%len(advertised)]; l != preferred {
+			window = append(window, l)
+		}
+	}
+	return window
+}
+
+// handleSPDPFrom records a peer and immediately unicasts our own announcement back
+// to its metatraffic locator, so it learns about us without waiting a full
+// announce interval.
+func (p *Participant) handleSPDPFrom(prefix GUIDPrefix, d *DataSubmessage, src *net.UDPAddr, multicast bool) {
 	if disposed, _ := discoveryDisposal(d); disposed {
 		p.mu.Lock()
 		p.removePeerLocked(prefix)
@@ -900,7 +1112,8 @@ func (p *Participant) handleSPDPAnnouncement(prefix GUIDPrefix, d *DataSubmessag
 		return
 	}
 	var metaUnicast, userUnicast []Locator
-	seenLocators := map[string]bool{}
+	var preferred Locator
+	next := map[Locator]int{} // deduplicate and locate the next address in this datagram
 	now := time.Now()
 	lease := time.Duration(leaseSeconds) * time.Second
 	for _, prm := range params {
@@ -920,11 +1133,22 @@ func (p *Participant) handleSPDPAnnouncement(prefix GUIDPrefix, d *DataSubmessag
 				}
 			}
 		case pidMetatrafficUnicastLocator:
-			if l, ok := paramLocator(prm.value, order); ok {
-				if addr, valid := l.UDPAddr(); valid && !addr.IP.IsMulticast() && !seenLocators[addr.String()] {
-					seenLocators[addr.String()] = true
-					metaUnicast = append(metaUnicast, l)
-				}
+			l, ok := paramLocator(prm.value, order)
+			if !ok {
+				continue
+			}
+			addr, valid := l.UDPAddr()
+			if !valid || addr.IP.IsMulticast() {
+				continue
+			}
+			clear(l.Addr[:12]) // only the last four octets identify a UDPv4 address
+			if next[l] != 0 {
+				continue
+			}
+			metaUnicast = append(metaUnicast, l)
+			next[l] = len(metaUnicast)
+			if src != nil && src.IP.Equal(addr.IP) && (preferred == (Locator{}) || src.Port == addr.Port) {
+				preferred = l
 			}
 		case pidDefaultUnicastLocator:
 			// Where the peer's readers take samples unless they name their own
@@ -943,15 +1167,18 @@ func (p *Participant) handleSPDPAnnouncement(prefix GUIDPrefix, d *DataSubmessag
 	if lease > 0 {
 		expiry = now.Add(lease)
 	}
+	// Validate the full advertisement before limiting discovery sends.
+	retry := p.spdpRetryFor(metaUnicast, !multicast && src != nil && src.IP.IsLoopback())
 	p.mu.Lock()
 	_, seen := p.peers[prefix]
+	metaUnicast = p.metatrafficWindowLocked(prefix, now, metaUnicast, next, preferred)
 	p.peers[prefix] = metaUnicast
 	if p.cfg.Publish {
 		p.setPeerUserLocatorsLocked(prefix, userUnicast)
 	}
 	p.peerExpiry[prefix] = expiry
 	p.peerLease[prefix] = lease
-	replies := p.spdpRepliesLocked(prefix, metaUnicast, seen, localUnicast, now)
+	replies := p.spdpRepliesLocked(prefix, metaUnicast, seen, retry, now)
 	p.mu.Unlock()
 	if !seen {
 		p.statPeers.Add(1)
@@ -967,13 +1194,13 @@ func (p *Participant) handleSPDPAnnouncement(prefix GUIDPrefix, d *DataSubmessag
 			p.statRepliesSent.Add(1)
 		}
 	}
-	if !seen && p.cfg.Publish {
-		// The peer is about to learn who we are; tell it what we write rather
+	if !seen {
+		// The peer is about to learn who we are; synchronize discovery rather
 		// than leave its readers unmatched until the next announce tick. A
 		// peer that has not finished taking in our announcement drops this
 		// (CycloneDDS does) and asks again with an ACKNACK, see handleAcknack.
 		p.mu.Lock()
-		sync := p.publicationSyncLocked(true)
+		sync := append(p.subscriptionSyncLocked(), p.publicationSyncLocked(true)...)
 		p.mu.Unlock()
 		for _, dgram := range sync {
 			for _, l := range metaUnicast {
@@ -1036,10 +1263,7 @@ func (p *Participant) handleSEDPPublication(d *DataSubmessage) {
 	p.endpointSN[ep.GUID] = d.WriterSN
 	_, seen := p.endpoints[ep.GUID]
 	p.endpoints[ep.GUID] = ep
-	if _, ok := p.peerExpiry[ep.GUID.Prefix]; !ok {
-		p.peerLease[ep.GUID.Prefix] = time.Duration(leaseSeconds) * time.Second
-		p.peerExpiry[ep.GUID.Prefix] = time.Now().Add(p.peerLease[ep.GUID.Prefix])
-	}
+	p.ensureDiscoveryLeaseLocked(ep.GUID.Prefix)
 	p.discoveryChangedLocked()
 	p.mu.Unlock()
 	if seen {
@@ -1225,8 +1449,10 @@ func (p *Participant) Subscribe(ep Endpoint) error {
 	payload := p.subscriptionPayload(reader, ep)
 	p.seqByWriter[entitySEDPSubWriter]++
 	dgram := buildMessage(p.prefix, buildData(entityUnknown, entitySEDPSubWriter, p.seqByWriter[entitySEDPSubWriter], payload))
-	p.subAnnounce[ep.GUID] = dgram
+	p.subAnnounce[ep.GUID] = p.seqByWriter[entitySEDPSubWriter]
+	p.subHistory[p.seqByWriter[entitySEDPSubWriter]] = dgram
 	p.sendDiscoveryLocked(dgram)
+	p.sendDiscoveryLocked(buildMessage(p.prefix, p.subscriptionHeartbeatLocked()...))
 	return nil
 }
 
@@ -1238,6 +1464,7 @@ func (p *Participant) Unsubscribe(writer GUID) {
 		return
 	}
 	delete(p.subWriters, writer)
+	delete(p.subHistory, p.subAnnounce[writer])
 	delete(p.subAnnounce, writer)
 	for entity, guid := range p.subs {
 		if guid != writer {
@@ -1245,8 +1472,16 @@ func (p *Participant) Unsubscribe(writer GUID) {
 		}
 		delete(p.subs, entity)
 		p.seqByWriter[entitySEDPSubWriter]++
-		dgram := buildMessage(p.prefix, buildDispose(entitySEDPSubWriter, p.seqByWriter[entitySEDPSubWriter], GUID{Prefix: p.prefix, EntityID: entity}))
+		sn := p.seqByWriter[entitySEDPSubWriter]
+		dgram := buildMessage(p.prefix, buildDispose(entitySEDPSubWriter, sn, GUID{Prefix: p.prefix, EntityID: entity}))
+		p.subHistory[sn] = dgram
+		p.subWithdrawals = append(p.subWithdrawals, sn)
+		if len(p.subWithdrawals) > maxWithdrawals {
+			delete(p.subHistory, p.subWithdrawals[0])
+			p.subWithdrawals = p.subWithdrawals[1:]
+		}
 		p.sendDiscoveryLocked(dgram)
+		p.sendDiscoveryLocked(buildMessage(p.prefix, p.subscriptionHeartbeatLocked()...))
 	}
 }
 
@@ -1347,7 +1582,7 @@ func (p *Participant) announce() {
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, dgram := range p.subAnnounce {
+	for _, dgram := range p.subscriptionSyncLocked() {
 		p.sendDiscoveryLocked(dgram)
 	}
 	for _, dgram := range p.publicationSyncLocked(false) {
