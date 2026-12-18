@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -176,11 +177,14 @@ type Participant struct {
 	seenHB    map[uint32]int
 	unmatched map[GUID]int
 
-	// subAnnounce holds the SEDP subscription datagrams to re-send on the
-	// announce tick. A single announcement is one UDP datagram: if it is lost,
-	// or arrives before the peer has finished discovering us, the subscription
-	// never matches and no data ever flows.
-	subAnnounce map[GUID][]byte
+	// subAnnounce maps current subscriptions to their SEDP sequence numbers.
+	subAnnounce map[GUID]SequenceNumber
+	// subHistory retains current announcements and bounded recent withdrawals.
+	subHistory     map[SequenceNumber][]byte
+	subWithdrawals []SequenceNumber
+	// Both reading and publishing participants announce reliable SEDP writers.
+	hbCount map[uint32]uint32
+	acks    map[ackKey]*ackState
 
 	// fragmentsMu isolates potentially large fragment copies from participant
 	// bookkeeping such as subscription changes and discovery updates.
@@ -268,7 +272,10 @@ func newParticipant(cfg Config) *Participant {
 		endpointSN:  map[GUID]SequenceNumber{},
 		leases:      map[*Lease]struct{}{},
 		closed:      make(chan struct{}),
-		subAnnounce: map[GUID][]byte{},
+		subAnnounce: map[GUID]SequenceNumber{},
+		subHistory:  map[SequenceNumber][]byte{},
+		hbCount:     map[uint32]uint32{},
+		acks:        map[ackKey]*ackState{},
 		ackCount:    map[writerKey]uint32{},
 		sedpHighest: map[writerKey]SequenceNumber{},
 		subWriters:  map[GUID]struct{}{},
@@ -286,10 +293,8 @@ func newParticipant(cfg Config) *Participant {
 			writers:    map[uint32]*Writer{},
 			readers:    map[GUID]*remoteReader{},
 			peerUser:   map[GUIDPrefix][]Locator{},
-			hbCount:    map[uint32]uint32{},
 			subReaders: map[GUIDPrefix]*sedpSubReader{},
 			pubHistory: map[SequenceNumber][]byte{},
-			acks:       map[ackKey]*ackState{},
 		},
 	}
 }
@@ -531,6 +536,11 @@ func (p *Participant) removePeerLocked(prefix GUIDPrefix) {
 			delete(p.endpointSN, guid)
 		}
 	}
+	for key := range p.acks {
+		if key.reader.Prefix == prefix {
+			delete(p.acks, key)
+		}
+	}
 	for guid := range p.endpoints {
 		if guid.Prefix == prefix {
 			delete(p.endpoints, guid)
@@ -662,7 +672,7 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 				copy(dst[:], s.Body)
 			}
 		case subACKNACK:
-			if p.cfg.Publish && (dst == GUIDPrefix{} || dst == p.prefix) {
+			if dst == (GUIDPrefix{}) || dst == p.prefix {
 				p.handleAcknack(msg.Prefix, s)
 			}
 		case subHEARTBEAT:
@@ -681,7 +691,7 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 			switch d.WriterID {
 			case entitySPDPWriter:
 				p.statSPDP.Add(1)
-				p.handleSPDP(msg.Prefix, d)
+				p.handleSPDPFrom(msg.Prefix, d, src)
 			case entitySEDPPubWriter:
 				p.statSEDP.Add(1)
 				p.noteSEDPReceived(msg.Prefix, d.WriterID, d.WriterSN)
@@ -856,10 +866,63 @@ func (p *Participant) spdpRepliesLocked(prefix GUIDPrefix, meta []Locator, seen 
 	return meta
 }
 
-// handleSPDP records a peer and immediately unicasts our own announcement back
+// metatrafficWindowLocked bounds discovery sends, including subsequent ACKNACKs.
+// Prefer a listener advertised by the sending interface. Fast DDS may send
+// from a different port, so the UDP source itself is never added as a target.
+// For larger lists, resume after the last address tried on each allowed reply.
+func (p *Participant) metatrafficWindowLocked(prefix GUIDPrefix, now time.Time, advertised []Locator, next map[Locator]int, preferred Locator) []Locator {
+	start := 0
+	if previous := p.peers[prefix]; len(previous) == maxReaderLocators {
+		current := true
+		for _, l := range previous {
+			current = current && next[l] != 0
+		}
+		// Never rotate during the cooldown or in the middle of a confirmed
+		// exchange. An address withdrawn by the peer invalidates that route.
+		hold := now.Sub(p.lastReply[prefix]) < announceInterval
+		for _, key := range [...]ackKey{
+			{reader: GUID{Prefix: prefix, EntityID: entitySEDPSubReader}, writer: entitySEDPSubWriter},
+			{reader: GUID{Prefix: prefix, EntityID: entitySEDPPubReader}, writer: entitySEDPPubWriter},
+		} {
+			if st := p.acks[key]; st != nil {
+				if !current {
+					st.discoveryUntil = time.Time{}
+				}
+				hold = hold || now.Before(st.discoveryUntil)
+			}
+		}
+		if current && hold && len(advertised) > maxReaderLocators {
+			if preferred != (Locator{}) && !slices.Contains(previous, preferred) {
+				previous = slices.Clone(previous)
+				previous[0] = preferred // keep the last address as the cursor
+			}
+			return previous
+		}
+		if !hold {
+			start = next[previous[len(previous)-1]]
+		}
+	}
+	if len(advertised) <= maxReaderLocators {
+		return advertised
+	}
+	// Never retain the full advertisement or overwrite a concurrent sender's
+	// snapshot after it released the participant lock.
+	window := make([]Locator, 0, maxReaderLocators)
+	if preferred != (Locator{}) {
+		window = append(window, preferred)
+	}
+	for i := start; len(window) < maxReaderLocators; i++ {
+		if l := advertised[i%len(advertised)]; l != preferred {
+			window = append(window, l)
+		}
+	}
+	return window
+}
+
+// handleSPDPFrom records a peer and immediately unicasts our own announcement back
 // to its metatraffic locator, so it learns about us without waiting a full
 // announce interval.
-func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
+func (p *Participant) handleSPDPFrom(prefix GUIDPrefix, d *DataSubmessage, src *net.UDPAddr) {
 	if disposed, _ := discoveryDisposal(d); disposed {
 		p.mu.Lock()
 		p.removePeerLocked(prefix)
@@ -874,7 +937,8 @@ func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
 		return
 	}
 	var metaUnicast, userUnicast []Locator
-	seenLocators := map[string]bool{}
+	var preferred Locator
+	next := map[Locator]int{} // deduplicate and locate the next address in this datagram
 	now := time.Now()
 	lease := time.Duration(leaseSeconds) * time.Second
 	for _, prm := range params {
@@ -894,11 +958,22 @@ func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
 				}
 			}
 		case pidMetatrafficUnicastLocator:
-			if l, ok := paramLocator(prm.value, order); ok {
-				if addr, valid := l.UDPAddr(); valid && !addr.IP.IsMulticast() && !seenLocators[addr.String()] {
-					seenLocators[addr.String()] = true
-					metaUnicast = append(metaUnicast, l)
-				}
+			l, ok := paramLocator(prm.value, order)
+			if !ok {
+				continue
+			}
+			addr, valid := l.UDPAddr()
+			if !valid || addr.IP.IsMulticast() {
+				continue
+			}
+			clear(l.Addr[:12]) // only the last four octets identify a UDPv4 address
+			if next[l] != 0 {
+				continue
+			}
+			metaUnicast = append(metaUnicast, l)
+			next[l] = len(metaUnicast)
+			if src != nil && src.IP.Equal(addr.IP) && (preferred == (Locator{}) || src.Port == addr.Port) {
+				preferred = l
 			}
 		case pidDefaultUnicastLocator:
 			// Where the peer's readers take samples unless they name their own
@@ -919,6 +994,7 @@ func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
 	}
 	p.mu.Lock()
 	_, seen := p.peers[prefix]
+	metaUnicast = p.metatrafficWindowLocked(prefix, now, metaUnicast, next, preferred)
 	p.peers[prefix] = metaUnicast
 	if p.cfg.Publish {
 		p.setPeerUserLocatorsLocked(prefix, userUnicast)
@@ -941,13 +1017,13 @@ func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
 			p.statRepliesSent.Add(1)
 		}
 	}
-	if !seen && p.cfg.Publish {
-		// The peer is about to learn who we are; tell it what we write rather
+	if !seen {
+		// The peer is about to learn who we are; synchronize discovery rather
 		// than leave its readers unmatched until the next announce tick. A
 		// peer that has not finished taking in our announcement drops this
 		// (CycloneDDS does) and asks again with an ACKNACK, see handleAcknack.
 		p.mu.Lock()
-		sync := p.publicationSyncLocked(true)
+		sync := append(p.subscriptionSyncLocked(), p.publicationSyncLocked(true)...)
 		p.mu.Unlock()
 		for _, dgram := range sync {
 			for _, l := range metaUnicast {
@@ -1199,8 +1275,10 @@ func (p *Participant) Subscribe(ep Endpoint) error {
 	payload := p.subscriptionPayload(reader, ep)
 	p.seqByWriter[entitySEDPSubWriter]++
 	dgram := buildMessage(p.prefix, buildData(entityUnknown, entitySEDPSubWriter, p.seqByWriter[entitySEDPSubWriter], payload))
-	p.subAnnounce[ep.GUID] = dgram
+	p.subAnnounce[ep.GUID] = p.seqByWriter[entitySEDPSubWriter]
+	p.subHistory[p.seqByWriter[entitySEDPSubWriter]] = dgram
 	p.sendDiscoveryLocked(dgram)
+	p.sendDiscoveryLocked(buildMessage(p.prefix, p.subscriptionHeartbeatLocked()...))
 	return nil
 }
 
@@ -1212,6 +1290,7 @@ func (p *Participant) Unsubscribe(writer GUID) {
 		return
 	}
 	delete(p.subWriters, writer)
+	delete(p.subHistory, p.subAnnounce[writer])
 	delete(p.subAnnounce, writer)
 	for entity, guid := range p.subs {
 		if guid != writer {
@@ -1219,8 +1298,16 @@ func (p *Participant) Unsubscribe(writer GUID) {
 		}
 		delete(p.subs, entity)
 		p.seqByWriter[entitySEDPSubWriter]++
-		dgram := buildMessage(p.prefix, buildDispose(entitySEDPSubWriter, p.seqByWriter[entitySEDPSubWriter], GUID{Prefix: p.prefix, EntityID: entity}))
+		sn := p.seqByWriter[entitySEDPSubWriter]
+		dgram := buildMessage(p.prefix, buildDispose(entitySEDPSubWriter, sn, GUID{Prefix: p.prefix, EntityID: entity}))
+		p.subHistory[sn] = dgram
+		p.subWithdrawals = append(p.subWithdrawals, sn)
+		if len(p.subWithdrawals) > maxWithdrawals {
+			delete(p.subHistory, p.subWithdrawals[0])
+			p.subWithdrawals = p.subWithdrawals[1:]
+		}
 		p.sendDiscoveryLocked(dgram)
+		p.sendDiscoveryLocked(buildMessage(p.prefix, p.subscriptionHeartbeatLocked()...))
 	}
 }
 
@@ -1321,7 +1408,7 @@ func (p *Participant) announce() {
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, dgram := range p.subAnnounce {
+	for _, dgram := range p.subscriptionSyncLocked() {
 		p.sendDiscoveryLocked(dgram)
 	}
 	for _, dgram := range p.publicationSyncLocked(false) {

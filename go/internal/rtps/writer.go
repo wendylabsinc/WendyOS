@@ -77,9 +77,6 @@ type publishState struct {
 	// peerUser maps a peer to the locators its readers take samples at when
 	// they do not name their own.
 	peerUser map[GUIDPrefix][]Locator
-	// hbCount counts the heartbeats sent per local writer entity. A reader
-	// ignores a heartbeat whose count is not higher than the last one it saw.
-	hbCount map[uint32]uint32
 	// subReaders holds, per peer, what has arrived of its subscription
 	// announcements.
 	subReaders map[GUIDPrefix]*sedpSubReader
@@ -89,8 +86,6 @@ type publishState struct {
 	pubHistory map[SequenceNumber][]byte
 	// withdrawals lists the withdrawals kept in pubHistory, oldest first.
 	withdrawals []SequenceNumber
-	// acks keeps the answers to each remote reader's ACKNACKs bounded.
-	acks map[ackKey]*ackState
 }
 
 // ackKey names one remote reader asking one local writer.
@@ -106,6 +101,9 @@ type ackState struct {
 	count       uint32
 	windowStart time.Time
 	answered    int
+	// Last advancing discovery ACK, or first valid request for a replay.
+	discoveryBase  SequenceNumber
+	discoveryUntil time.Time
 }
 
 // Writer publishes samples of one topic. It is safe for concurrent use.
@@ -342,37 +340,11 @@ func (p *Participant) announcedWritersLocked() []*Writer {
 // resendableLocked lists, in order, the publication sequence numbers that can
 // still be resent.
 func (p *Participant) resendableLocked() []SequenceNumber {
-	out := make([]SequenceNumber, 0, len(p.pubHistory))
-	for sn := range p.pubHistory {
-		out = append(out, sn)
-	}
-	slices.Sort(out)
-	return out
+	return historySequenceNumbers(p.pubHistory)
 }
 
-// publicationHeartbeatLocked builds the submessages that tell a reader of our
-// publication announcements which of them it can ask for: a HEARTBEAT from
-// the first available sequence number to the newest one used, after a GAP
-// for each run in between that is not available. available must be ascending.
 func (p *Participant) publicationHeartbeatLocked(available []SequenceNumber) [][]byte {
-	last := p.seqByWriter[entitySEDPPubWriter]
-	first := last + 1
-	if len(available) > 0 {
-		first = available[0]
-	}
-	var subs [][]byte
-	next := first
-	for _, sn := range available {
-		if sn > next {
-			subs = append(subs, buildGap(entityUnknown, entitySEDPPubWriter, next, sn-1))
-		}
-		next = sn + 1
-	}
-	if next <= last {
-		subs = append(subs, buildGap(entityUnknown, entitySEDPPubWriter, next, last))
-	}
-	p.hbCount[entitySEDPPubWriter]++
-	return append(subs, buildHeartbeat(entityUnknown, entitySEDPPubWriter, first, last, p.hbCount[entitySEDPPubWriter], true))
+	return p.discoveryHeartbeatLocked(entityUnknown, entitySEDPPubWriter, available)
 }
 
 // publicationSyncLocked returns the datagrams that bring peers' view of our
@@ -417,8 +389,14 @@ func (p *Participant) handleAcknack(prefix GUIDPrefix, s Submessage) {
 	key := ackKey{reader: GUID{Prefix: prefix, EntityID: ack.ReaderID}, writer: ack.WriterID}
 	var w *Writer
 	var addr *net.UDPAddr
-	if ack.WriterID == entitySEDPPubWriter {
-		if ack.ReaderID != entitySEDPPubReader {
+	history := p.pubHistory
+	if ack.WriterID == entitySEDPSubWriter {
+		if ack.ReaderID != entitySEDPSubReader {
+			return
+		}
+		history = p.subHistory
+	} else if ack.WriterID == entitySEDPPubWriter {
+		if !p.cfg.Publish || ack.ReaderID != entitySEDPPubReader {
 			return
 		}
 	} else {
@@ -459,7 +437,20 @@ func (p *Participant) handleAcknack(prefix GUIDPrefix, s Submessage) {
 		return
 	}
 
-	last := p.seqByWriter[entitySEDPPubWriter]
+	last := p.seqByWriter[ack.WriterID]
+	if last == 0 {
+		return
+	}
+	// Give an outstanding replay one announce interval to finish. Only an
+	// advancing ACK of something we sent can keep the route for a full lease.
+	// Repeated requests for the same missing sample must not stop discovery.
+	if len(meta) == maxReaderLocators && ack.Base > st.discoveryBase && ack.Base-1 <= last {
+		if ack.Base > 1 {
+			st.discoveryBase, st.discoveryUntil = ack.Base, now.Add(leaseSeconds*time.Second)
+		} else if len(ack.Missing) > 0 && history[ack.Missing[0]] != nil {
+			st.discoveryBase, st.discoveryUntil = ack.Base, now.Add(announceInterval)
+		}
+	}
 	if len(ack.Missing) == 0 && ack.Base > last {
 		return // up to date
 	}
@@ -476,12 +467,13 @@ func (p *Participant) handleAcknack(prefix GUIDPrefix, s Submessage) {
 		if resent == maxResendsPerAcknack {
 			break
 		}
-		if dgram := p.pubHistory[sn]; dgram != nil {
+		if dgram := history[sn]; dgram != nil {
 			send(dgram)
 			resent++
 		}
 	}
-	send(buildMessage(p.prefix, append([][]byte{buildInfoDst(prefix)}, p.publicationHeartbeatLocked(p.resendableLocked())...)...))
+	subs := p.discoveryHeartbeatLocked(ack.ReaderID, ack.WriterID, historySequenceNumbers(history))
+	send(buildMessage(p.prefix, append([][]byte{buildInfoDst(prefix)}, subs...)...))
 }
 
 // setPeerUserLocatorsLocked records where a peer's readers take samples.
@@ -500,11 +492,6 @@ func (p *Participant) removePeerReadersLocked(prefix GUIDPrefix) {
 	}
 	delete(p.peerUser, prefix)
 	delete(p.subReaders, prefix)
-	for key := range p.acks {
-		if key.reader.Prefix == prefix {
-			delete(p.acks, key)
-		}
-	}
 	for guid := range p.readers {
 		if guid.Prefix == prefix {
 			delete(p.readers, guid)
