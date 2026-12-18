@@ -224,7 +224,7 @@ func published(t *testing.T, op *registryOp, fake *fakeRegistry) (*cloudpb.Creat
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := op.contentKey(context.Background(), id, m)
+	key, err := op.ContentKey(context.Background(), id, m)
 	if err != nil {
 		t.Fatal(err)
 	}

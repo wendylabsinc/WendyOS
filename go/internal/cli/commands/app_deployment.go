@@ -578,7 +578,7 @@ func (op *registryOp) change(ctx context.Context, d *cloudpb.Deployment, newRel 
 			return conf.assign.problems()
 		}
 		if newRel != nil {
-			if m, contentKey, err = op.openRelease(ctx, newRel.GetId(), ""); err != nil {
+			if m, contentKey, err = op.OpenRelease(ctx, newRel.GetId(), ""); err != nil {
 				return err
 			}
 			defer clear(contentKey)

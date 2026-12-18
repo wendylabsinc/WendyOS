@@ -3,9 +3,15 @@ package commands
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"math/big"
 	"net"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -16,11 +22,123 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/cli/registryclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
+
+// A second operator session signs its own key registration. Trust it from the
+// publishing computer through the session CA, never through an unsigned ID.
+func browserRegistration(t *testing.T, op *registryOp) (*registryclient.Client, *cloudpb.RecipientKey) {
+	t.Helper()
+	session := tenantOperatorSession(t, defaultDevCloudGRPC)
+	cert := &session.Certificates[0]
+	key, err := certs.ParseSigningPrivateKeyPEM([]byte(cert.PemPrivateKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	caKey := testKey(t)
+	ca := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign}
+	root, err := x509.CreateCertificate(rand.Reader, ca, ca, caKey.Public(), caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uri, err := url.Parse(cert.PrincipalURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: ca.NotBefore, NotAfter: ca.NotAfter, URIs: []*url.URL{uri}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, leaf, ca, key.Public(), caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert.PemCertificate = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	cert.PemCertificateChain = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root})) + op.auth.Certificates[0].PemCertificateChain
+	op.auth.Certificates[0].PemCertificateChain = cert.PemCertificateChain
+	publisher, err := sessionRegistryKey(op.auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op.Client, err = registryclient.New(op.auth, publisher, op.Registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, err := sessionRegistryKey(&session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browser, err := registryclient.New(&session, priv, op.Registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := cloudrequest.Sign(t.Context(), &session, cloudpb.KeyDirectoryService_RegisterUserEncryptionKey_FullMethodName, registrycrypto.Registration(op.org, priv.PublicKey()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return browser, &cloudpb.RecipientKey{Principal: cert.PrincipalURI, Registration: signed, ChainDer: [][]byte{root}}
+}
+
+func TestRegistryApproveBrowser(t *testing.T) {
+	op, fake := registryFixture(t)
+	browser, registration := browserRegistration(t, op)
+	id, m := publishFixture(t, op)
+	other, second := publishFixture(t, op)
+	a := registryApproval{id, m.GetManifestDigest(), browser.KeyID}
+	ctx := t.Context()
+	if _, err := browser.ContentKey(ctx, id, m); !errors.Is(err, registryclient.ErrNoReleaseKey) {
+		t.Fatalf("new browser access: %v", err)
+	}
+	prev := askConfirm
+	t.Cleanup(func() { askConfirm = prev })
+	asked, approve := 0, false
+	askConfirm = func(string) (bool, error) { asked++; return approve, nil }
+	tampered := proto.CloneOf(registration)
+	tampered.Registration.Payload[0] ^= 1
+	foreign := proto.CloneOf(registration)
+	foreign.Principal += "-other"
+	baseline := len(fake.wraps)
+	for _, tc := range []struct {
+		name  string
+		key   *cloudpb.RecipientKey
+		grant registryApproval
+	}{
+		{"tampered binding", tampered, a},
+		{"different operator", foreign, a},
+		{"other key", registration, registryApproval{id, a.digest, registrycrypto.KeyID(registrycrypto.NewKey())}},
+		{"publisher key", registration, registryApproval{id, a.digest, op.KeyID}},
+		{"changed manifest", registration, registryApproval{id, second.GetManifestDigest(), a.keyID}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake.keys = []*cloudpb.RecipientKey{tc.key}
+			if err := op.approveBrowser(ctx, tc.grant); err == nil || asked != 0 || len(fake.wraps) != baseline {
+				t.Fatalf("unverified approval: %v, confirmations %d", err, asked)
+			}
+		})
+	}
+	fake.keys = []*cloudpb.RecipientKey{registration}
+	if err := op.approveBrowser(ctx, a); err == nil || asked != 1 || len(fake.wraps) != baseline {
+		t.Fatalf("cancelled approval: %v, confirmations %d", err, asked)
+	}
+	approve = true
+	for range 2 {
+		if err := op.approveBrowser(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if asked != 2 || len(fake.wraps) != baseline+1 {
+		t.Fatalf("repeat approval: confirmations %d, added %d", asked, len(fake.wraps)-baseline)
+	}
+	got, err := browser.ContentKey(ctx, id, m)
+	if err != nil || registrycrypto.KeyID(got) != m.GetContentKeyId() {
+		t.Fatalf("approved release: %v", err)
+	}
+	if _, err := browser.ContentKey(ctx, other, second); !errors.Is(err, registryclient.ErrNoReleaseKey) {
+		t.Fatalf("other release: %v", err)
+	}
+}
 
 // A generated registry key is stored as base64 of the HPKE private key, comes
 // back as the same key from the saved session, and starts unbound.
@@ -290,5 +408,95 @@ func TestRegistryKeyKeptOnlyForSamePrincipal(t *testing.T) {
 	}
 	if bytes.Equal(fresh.PublicKey().Bytes(), priv.PublicKey().Bytes()) {
 		t.Fatal("other operator reused the prior operator's registry key")
+	}
+}
+
+// Exercise the browser path with real signed device keys and the same two
+// gRPC servers used by the CLI. A retry must reuse the sealed key.
+func TestRegistryBrowserDeploy(t *testing.T) {
+	op, fake := registryFixture(t)
+	browser, registration := browserRegistration(t, op)
+	fake.keys = []*cloudpb.RecipientKey{registration}
+	id, m := publishFixture(t, op)
+	device, expected := vectorRecipientKey(t, loadRecipientVectors(t), "recipient-key-valid")
+	ctx := t.Context()
+	prepare := func(uris ...string) (*registryclient.PreparedDeployment, error) {
+		return browser.PrepareDeployment(ctx, id, m.GetManifestDigest(), uris, []*cloudpb.RecipientKey{device, registration})
+	}
+	uri := device.GetPrincipal()
+	if _, err := prepare(uri); !errors.Is(err, registryclient.ErrNoReleaseKey) {
+		t.Fatalf("unapproved preparation: %v", err)
+	}
+	prev := askConfirm
+	t.Cleanup(func() { askConfirm = prev })
+	askConfirm = func(string) (bool, error) { return true, nil }
+	if err := op.approveBrowser(ctx, registryApproval{id, m.GetManifestDigest(), browser.KeyID}); err != nil {
+		t.Fatal(err)
+	}
+	for _, targets := range [][]string{
+		{}, {uri, uri}, {op.Principal}, {uri, certs.DeviceSPIFFEURI(op.org, vectorOtherDevice)},
+		{certs.DeviceSPIFFEURI(vectorOtherDevice, vectorDevice)},
+	} {
+		if _, err := prepare(targets...); err == nil {
+			t.Fatalf("accepted invalid device selection %v", targets)
+		}
+	}
+	tampered, _ := vectorRecipientKey(t, loadRecipientVectors(t), "recipient-key-substituted-key-invalid")
+	if _, err := browser.PrepareDeployment(ctx, id, m.GetManifestDigest(), []string{uri}, []*cloudpb.RecipientKey{tampered}); !errors.Is(err, registryclient.ErrDeviceKey) {
+		t.Fatalf("substituted recipient: %v", err)
+	}
+	if len(fake.sealed) != 0 {
+		t.Fatal("sent a key before deployment creation")
+	}
+	deployment := vectorOtherDevice
+	for _, resume := range []bool{false, true} {
+		p, err := prepare(uri)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wraps, err := p.DeviceWraps(ctx, deployment, resume)
+		if err != nil || len(wraps) != 1 || len(fake.sealed) != 1 {
+			t.Fatalf("deployment secrets: %v, recipients %d, sealed %d", err, len(wraps), len(fake.sealed))
+		}
+		w := wraps[0]
+		if w.GetRecipient() != uri || w.GetRecipientKind() != cloudpb.RecipientKind_RECIPIENT_KIND_DEVICE ||
+			w.GetRecipientKeyId() != expected || w.GetScope().GetDeploymentId() != deployment ||
+			w.GetScope().GetKeyId() != fake.sealed[0].GetDeploymentKeyId() {
+			t.Fatal("wrong deployment key or device")
+		}
+		if _, err := p.DeviceWraps(ctx, deployment, true); err == nil {
+			t.Fatal("reused a consumed preparation")
+		}
+	}
+	fake.sealed[0].Ciphertext[0] ^= 1
+	p, err := prepare(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.DeviceWraps(ctx, deployment, true); err == nil {
+		t.Fatal("resumed with a corrupted sealed key")
+	}
+}
+
+func TestRegistryApproveRequiresExplicitConfirmation(t *testing.T) {
+	previous := isInteractiveTerminalFn
+	t.Cleanup(func() { isInteractiveTerminalFn = previous })
+	isInteractiveTerminalFn = func() bool { return false }
+	id := strings.Repeat("a", 64)
+	args := []string{"key", "approve", "--release", vectorDevice, "--digest", "sha256:" + id, "--key-id", id}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{args, "interactive terminal"},
+		{args[:4], "full --release"},
+		{append(args, "--yes"), "unknown flag"},
+	} {
+		cmd := newRegistryCmd()
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		cmd.SetArgs(tc.args)
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("approve %v: got %v, want %s", tc.args, err, tc.want)
+		}
 	}
 }
