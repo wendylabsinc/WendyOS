@@ -892,33 +892,21 @@ func liteBuildConfigureReason(ctx context.Context, dir, profile, version, eimVer
 	if err != nil || reason != "" {
 		return reason, err
 	}
-	cache, err := os.ReadFile(filepath.Join(dir, "build", "CMakeCache.txt"))
+	cachedPython, err := espidftoolchain.CachedBuildPython(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return "the build folder has no CMake configuration", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("reading ESP-IDF build configuration: %w", err)
+		return "", err
 	}
 	if configured := espidftoolchain.BuildIDFVersion(dir); configured != "" && !espidftoolchain.SameIDFVersion(configured, eimVersion) {
 		return fmt.Sprintf("the build folder was configured with ESP-IDF %s, and this build uses ESP-IDF %s", configured, eimVersion), nil
 	}
-	for line := range strings.Lines(string(cache)) {
-		key, cachedPython, found := strings.Cut(strings.TrimRight(line, "\r\n"), "=")
-		name, _, _ := strings.Cut(key, ":")
-		if !found || name != "PYTHON" || cachedPython == "" {
-			continue
-		}
-		activePython, err := espidftoolchain.EIMPythonPath(ctx, eimVersion)
-		if err != nil {
-			return "", err
-		}
-		// idf.py compares the paths as strings, even for the same executable.
-		if cachedPython != activePython {
-			return "the ESP-IDF Python interpreter path changed", nil
-		}
-		break
+	changed, err := espidftoolchain.EIMBuildPythonChanged(ctx, eimVersion, cachedPython)
+	if changed {
+		return "the ESP-IDF Python interpreter path changed", nil
 	}
-	return "", nil
+	return "", err
 }
 
 // resetLiteBuildFolder prepares the wendy-lite checkout in dir for

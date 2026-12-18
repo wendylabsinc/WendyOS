@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/espidftoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/ble"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
@@ -20,6 +22,95 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+func TestCheckNativeAppBuildCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake EIM executable uses a POSIX shell")
+	}
+	const activePython = "/active env/bin/python"
+	const oldPython = "/old env/bin/python"
+	for _, tc := range []struct {
+		name, cache, configured, image    string
+		cacheIsDir, probeFails, wantProbe bool
+		wantVersionError, wantPythonError bool
+		wantError                         string
+	}{
+		{name: "fresh project"},
+		{name: "cache without Python", cache: "Python3_EXECUTABLE:FILEPATH=" + oldPython},
+		{name: "matching path", cache: "PYTHON:UNINITIALIZED=" + activePython + "\r\n", wantProbe: true},
+		{name: "same IDF version after reinstall", cache: "PYTHON:UNINITIALIZED=" + oldPython, wantProbe: true, wantPythonError: true},
+		{name: "different IDF version", cache: "PYTHON:UNINITIALIZED=" + oldPython, configured: "v6.1", wantVersionError: true},
+		{name: "Docker skips EIM cache", cache: "PYTHON:UNINITIALIZED=" + oldPython, configured: "v6.1", image: "esp-idf:test"},
+		{name: "cache read failed", cacheIsDir: true, wantError: "reading ESP-IDF build configuration"},
+		{name: "Python probe failed", cache: "PYTHON:UNINITIALIZED=" + oldPython, probeFails: true, wantProbe: true, wantError: "checking its Python"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, bin := t.TempDir(), t.TempDir()
+			build := filepath.Join(project, "build")
+			if err := os.Mkdir(build, 0700); err != nil {
+				t.Fatal(err)
+			}
+			const version = espidftoolchain.DefaultVersion
+			configured := tc.configured
+			if configured == "" {
+				configured = version
+			}
+			if tc.cache != "" {
+				description := fmt.Sprintf(`{"git_revision":%q}`, configured)
+				if err := os.WriteFile(filepath.Join(build, "project_description.json"), []byte(description), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(build, "CMakeCache.txt"), []byte(tc.cache), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.cacheIsDir {
+				if err := os.Mkdir(filepath.Join(build, "CMakeCache.txt"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			probeLog := filepath.Join(bin, "probe")
+			t.Setenv("WENDY_TEST_PROBE_LOG", probeLog)
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			script := "#!/bin/sh\nprintf '%s\\n' \"$3\" >> \"$WENDY_TEST_PROBE_LOG\"\n"
+			if tc.probeFails {
+				script += "exit 1\n"
+			} else {
+				script += "printf '%s\\n' WENDY_PYTHON '" + activePython + "' 3.13.18 /base/bin/python /esp-idf\n"
+			}
+			if err := os.WriteFile(filepath.Join(bin, "eim"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			toolchain := &espidftoolchain.ProjectToolchain{Image: tc.image}
+			toolchain.UseIDF(version, true)
+			err := checkNativeAppBuildCache(t.Context(), project, toolchain)
+			var versionErr *IDFVersionChangedError
+			var pythonErr *IDFPythonChangedError
+			switch {
+			case tc.wantVersionError:
+				if !errors.As(err, &versionErr) || versionErr.Toolchain != toolchain {
+					t.Fatalf("expected an IDF version error with the selected toolchain, got %v", err)
+				}
+			case tc.wantPythonError:
+				if !errors.As(err, &pythonErr) || pythonErr.Toolchain != toolchain {
+					t.Fatalf("expected a Python cache error with the selected toolchain, got %v", err)
+				}
+			case tc.wantError != "":
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || errors.As(err, &pythonErr) {
+					t.Fatalf("expected %q without requesting cleanup, got %v", tc.wantError, err)
+				}
+			default:
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			probe, err := os.ReadFile(probeLog)
+			if tc.wantProbe && (err != nil || string(probe) != version+"\n") || !tc.wantProbe && !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("EIM probe log = %q, %v, want probe = %t", probe, err, tc.wantProbe)
+			}
+		})
+	}
+}
 
 func TestEspIdfBinaryPath(t *testing.T) {
 	tests := []struct {
