@@ -543,3 +543,27 @@ func TestLiteSimulatorFirmware(t *testing.T) {
 		t.Fatalf("app was not persisted: %s", log)
 	}
 }
+
+func TestLiteSimulatorConnectBudget(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		budget       time.Duration
+		attemptErr   error
+		readinessErr error
+		want         time.Duration
+	}{
+		{"first deadline", 5 * time.Second, context.DeadlineExceeded, nil, 10 * time.Second},
+		{"second deadline", 10 * time.Second, context.DeadlineExceeded, nil, 15 * time.Second},
+		{"maximum budget", 15 * time.Second, context.DeadlineExceeded, nil, 15 * time.Second},
+		{"success", 5 * time.Second, nil, nil, 5 * time.Second},
+		{"connection closed", 5 * time.Second, io.EOF, nil, 5 * time.Second},
+		{"cancellation", 5 * time.Second, context.Canceled, context.Canceled, 5 * time.Second},
+		{"overall deadline", 5 * time.Second, context.DeadlineExceeded, context.DeadlineExceeded, 5 * time.Second},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := nextLiteSimulatorConnectBudget(test.budget, test.attemptErr, test.readinessErr); got != test.want {
+				t.Fatalf("next budget = %s, want %s", got, test.want)
+			}
+		})
+	}
+}

@@ -213,24 +213,41 @@ func connectLiteSimulator(ctx context.Context, name, addr string) (*SelectedDevi
 		return nil, err
 	}
 	deadline := time.Now().Add(90 * time.Second)
-	trace := os.Getenv("WENDY_LITE_SIM_TRACE") == "1"
+	experiment := os.Getenv("WENDY_LITE_SIM_TIMEOUT_EXPERIMENT") == "1"
+	if experiment {
+		var cancelReadiness context.CancelFunc
+		ctx, cancelReadiness = context.WithDeadline(ctx, deadline)
+		defer cancelReadiness()
+	}
+	trace := experiment || os.Getenv("WENDY_LITE_SIM_TRACE") == "1"
+	budget := 5 * time.Second
 	for number := 1; ; number++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		client := liteclient.NewWendyLiteClient()
-		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
+		if trace {
+			fmt.Fprintf(os.Stderr, "%s simulator readiness: vm=%s addr=%s attempt=%d begin budget=%s\n",
+				time.Now().UTC().Format(time.RFC3339Nano), name, addr, number, budget)
+		}
 		started := time.Now()
-		if trace {
-			fmt.Fprintf(os.Stderr, "%s simulator readiness: vm=%s addr=%s attempt=%d begin budget=5s\n",
-				started.UTC().Format(time.RFC3339Nano), name, addr, number)
-		}
+		attempt, cancel := context.WithTimeout(ctx, budget)
 		err = client.ConnectInsecureContext(attempt, addr)
-		if trace {
-			fmt.Fprintf(os.Stderr, "%s simulator readiness: vm=%s attempt=%d connect elapsed=%s context=%v result=%v\n",
-				time.Now().UTC().Format(time.RFC3339Nano), name, number, time.Since(started).Round(time.Millisecond), attempt.Err(), err)
-		}
+		finished := time.Now()
+		attemptErr := attempt.Err()
 		cancel()
+		if trace {
+			fmt.Fprintf(os.Stderr, "%s simulator readiness: vm=%s attempt=%d connect budget=%s elapsed=%s context=%v result=%v\n",
+				finished.UTC().Format(time.RFC3339Nano), name, number, budget, finished.Sub(started).Round(time.Millisecond), attemptErr, err)
+		}
+		if experiment && err != nil {
+			next := nextLiteSimulatorConnectBudget(budget, attemptErr, ctx.Err())
+			if next > budget {
+				fmt.Fprintf(os.Stderr, "%s simulator readiness: vm=%s attempt=%d connect deadline expired; next budget=%s\n",
+					finished.UTC().Format(time.RFC3339Nano), name, number, next)
+			}
+			budget = next
+		}
 		if err == nil {
 			pingStarted := time.Now()
 			err = client.Ping()
@@ -256,4 +273,13 @@ func connectLiteSimulator(ctx context.Context, name, addr string) (*SelectedDevi
 		ID: "vm:" + name, DisplayName: name, ProviderKey: "wendy-lite", IsWendyDevice: true,
 		ConnectionInfo: map[string]string{"type": "LAN", "ip": host, "port": port},
 	}, Provider: &providers.MicroWendyProvider{}, Selector: "vm:" + name}, nil
+}
+
+// The diagnostic probe gives a fresh connection more time only when its own
+// deadline expired. An overall deadline or caller cancellation ends the probe.
+func nextLiteSimulatorConnectBudget(budget time.Duration, attemptErr, readinessErr error) time.Duration {
+	if attemptErr != context.DeadlineExceeded || readinessErr != nil {
+		return budget
+	}
+	return min(budget+5*time.Second, 15*time.Second)
 }

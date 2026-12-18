@@ -17,7 +17,8 @@ TEMPLATES_BRANCH="main"
 VM="lite-blink-ci"
 OUT=""
 APP="blink-ci"
-LOG_WAIT_SECONDS=90
+# Leave time after the CLI's 90-second readiness window for logs and exit.
+LOG_WAIT_SECONDS=105
 
 usage() {
   cat <<EOF
@@ -162,11 +163,12 @@ group "Build and run the template (wendy run)"
 )
 
 group "Check the app output (wendy device logs)"
-w --device "vm:$VM" device logs > "$OUT/device-logs.txt" 2>&1 &
+WENDY_LITE_SIM_TIMEOUT_EXPERIMENT=1 \
+  "$WENDY" --json=false --device "vm:$VM" device logs > "$OUT/device-logs.txt" 2>&1 &
 LOGS_PID=$!
 cycles=0
 for _ in $(seq "$LOG_WAIT_SECONDS"); do
-  cycles=$(grep -cE 'Cycle [0-9]+' "$OUT/device-logs.txt" || true)
+  cycles=$(grep -cE '^Cycle [0-9]+([[:space:]]|$)' "$OUT/device-logs.txt" || true)
   if [[ $cycles -ge 2 ]]; then
     break
   fi
@@ -178,6 +180,7 @@ done
 kill "$LOGS_PID" 2>/dev/null || true
 wait "$LOGS_PID" 2>/dev/null || true
 LOGS_PID=""
+cycles=$(grep -cE '^Cycle [0-9]+([[:space:]]|$)' "$OUT/device-logs.txt" || true)
 if [[ $cycles -lt 2 ]]; then
   echo "The app printed $cycles 'Cycle N' line(s) in ${LOG_WAIT_SECONDS}s; expected at least 2." >&2
   echo "--- device logs (tail) ---" >&2
@@ -186,5 +189,5 @@ if [[ $cycles -lt 2 ]]; then
   w vm logs "$VM" 2>&1 | tail -n 40 >&2 || true
   exit 1
 fi
-grep -E 'Cycle [0-9]+' "$OUT/device-logs.txt" | head -5
+grep -E '^Cycle [0-9]+([[:space:]]|$)' "$OUT/device-logs.txt" | head -5
 echo "blink-rgb-led runs on vm:$VM"
