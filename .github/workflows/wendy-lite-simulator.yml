@@ -108,7 +108,8 @@ jobs:
       - name: Run blink-rgb-led on the simulator
         env:
           # Wendy Lite version, branch or full commit to build the simulator from.
-          WENDY_LITE_VERSION: a760148a832fac754e20a49118126cfe05cf2ca0
+          WENDY_LITE_VERSION: 0c128fcdecb62c852b4a2d0b9e172aa43d7ded3b
+          WENDY_LITE_SIM_TRACE: '1'
           TEMPLATES_BRANCH: main
         run: |
           .github/scripts/test-lite-simulator-blink.sh \

@@ -213,16 +213,31 @@ func connectLiteSimulator(ctx context.Context, name, addr string) (*SelectedDevi
 		return nil, err
 	}
 	deadline := time.Now().Add(90 * time.Second)
-	for {
+	trace := os.Getenv("WENDY_LITE_SIM_TRACE") == "1"
+	for number := 1; ; number++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		client := liteclient.NewWendyLiteClient()
 		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
+		started := time.Now()
+		if trace {
+			fmt.Fprintf(os.Stderr, "%s simulator readiness: vm=%s addr=%s attempt=%d begin budget=5s\n",
+				started.UTC().Format(time.RFC3339Nano), name, addr, number)
+		}
 		err = client.ConnectInsecureContext(attempt, addr)
+		if trace {
+			fmt.Fprintf(os.Stderr, "%s simulator readiness: vm=%s attempt=%d connect elapsed=%s context=%v result=%v\n",
+				time.Now().UTC().Format(time.RFC3339Nano), name, number, time.Since(started).Round(time.Millisecond), attempt.Err(), err)
+		}
 		cancel()
 		if err == nil {
+			pingStarted := time.Now()
 			err = client.Ping()
+			if trace {
+				fmt.Fprintf(os.Stderr, "%s simulator readiness: vm=%s attempt=%d ping elapsed=%s result=%v\n",
+					time.Now().UTC().Format(time.RFC3339Nano), name, number, time.Since(pingStarted).Round(time.Millisecond), err)
+			}
 		}
 		client.Close()
 		if err == nil {
