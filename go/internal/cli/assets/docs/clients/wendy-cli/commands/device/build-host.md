@@ -19,6 +19,10 @@ The role requires an explicit `enable` command. Installing the agent,
 provisioning the device, or installing BuildKit does not enable it. Enrolling or
 unenrolling the device turns it off.
 
+In a terminal, `wendy run --build-host` offers to enable the role if it is off.
+With `--yes`, `--watch` or `--json`, and in scripts, it stops with an error
+instead.
+
 Enabling takes effect on the next build. There is no agent restart.
 
 WendyOS includes BuildKit on Jetson, x86, Dragonwing, Raspberry Pi 4 and 5, and
