@@ -2075,6 +2075,13 @@ func (s *VideoService) EnsureCameraNodes(ctx context.Context) error {
 	return nil
 }
 
+// RequestROS2CameraRefresh wakes discovery when a new ROS 2 graph may be available.
+func (s *VideoService) RequestROS2CameraRefresh() {
+	if s.ros2Cameras != nil {
+		s.ros2Cameras.RequestRefresh()
+	}
+}
+
 // SetCameraContainerConsumers tells the loopback manager which entitled
 // containers are currently running, so it can start or stop camera pumps to
 // match. Pass-through for Task C6's containerd-side provider; nil-safe like

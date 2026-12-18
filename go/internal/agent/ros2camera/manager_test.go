@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -470,4 +472,44 @@ func TestCameraIdentitySurvivesRediscoveryAndSeparatesGraphs(t *testing.T) {
 	if a.ID == rebound.ID || a.StableID != rebound.StableID {
 		t.Fatalf("identity must survive changed discovery order and publisher GUID: %+v %+v", a, rebound)
 	}
+}
+
+func TestManagerRefreshAfterStartDuringScan(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cameras.json")
+	synctest.Test(t, func(t *testing.T) {
+		scans := 0
+		resume := make(chan struct{})
+		m := NewManager(t.Context(), zap.NewNop(), &fakeLoopback{}, path, func(context.Context) ([]Graph, error) {
+			scans++
+			if scans == 2 {
+				// The periodic scan already saw the app stopped when it restarted.
+				<-resume
+				return nil, nil
+			}
+			return []Graph{{DomainID: 7, NetworkNamespacePID: 12, HostNetwork: true}}, nil
+		}, nil)
+		defer m.Shutdown()
+		m.hostInterfaces = func() ([]string, error) { return nil, nil }
+		m.acquire = func(_ context.Context, cfg rtps.Config) (discoveryLease, error) {
+			l := newFakeLease(cfg.Interface)
+			l.endpoints = []rtps.Endpoint{{Topic: "rt/front", Type: TypeImage, GUID: rtps.GUID{EntityID: 1}}}
+			l.changed <- struct{}{}
+			return l, nil
+		}
+		m.Start()
+		synctest.Wait()
+		before := m.List()
+		if len(before) != 1 {
+			t.Fatal("missing initial camera")
+		}
+		time.Sleep(reconcileInterval)
+		synctest.Wait()
+		m.RequestRefresh()
+		m.RequestRefresh()
+		close(resume)
+		synctest.Wait()
+		if got := m.List(); len(got) != 1 || got[0].ID != before[0].ID || scans != 3 {
+			t.Fatalf("after restart got %v in %d scans, want same camera after one follow-up scan", got, scans)
+		}
+	})
 }

@@ -119,6 +119,7 @@ type Manager struct {
 	registry  *registry
 	newWriter func(string) cameraWriter
 
+	refresh         chan struct{}
 	reconcileMu     sync.Mutex
 	pool            *rtps.Pool
 	ownPool         bool
@@ -147,6 +148,7 @@ func NewManager(ctx context.Context, logger *zap.Logger, loopback Loopback, regi
 	}
 	return &Manager{
 		ctx: ctx, cancel: cancel, logger: logger, loopback: loopback, graphs: graphs,
+		refresh:  make(chan struct{}, 1),
 		registry: r, newWriter: newFrameWriter, pool: pool, ownPool: ownPool,
 		hostInterfaces: rtps.HostInterfaces, graphInterfaces: rtps.DiscoveryInterfaces,
 		acquire:      func(ctx context.Context, cfg rtps.Config) (discoveryLease, error) { return pool.Acquire(ctx, cfg) },
@@ -179,10 +181,20 @@ func (m *Manager) Start() {
 			case <-m.ctx.Done():
 				return
 			case <-ticker.C:
-				m.reconcile(m.ctx)
+			case <-m.refresh:
 			}
+			m.reconcile(m.ctx)
 		}
 	}()
+}
+
+// RequestRefresh queues a graph scan without blocking app startup. A burst
+// of starts during a scan needs only one more pass over the running graphs.
+func (m *Manager) RequestRefresh() {
+	select {
+	case m.refresh <- struct{}{}:
+	default:
+	}
 }
 
 func (m *Manager) Refresh(ctx context.Context) { m.reconcile(ctx) }
