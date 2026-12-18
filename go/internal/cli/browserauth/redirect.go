@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/mldsa"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -49,8 +51,11 @@ type RedirectCallback struct {
 	Error    string `json:"error,omitempty"`
 }
 
-// No signing key, token or discovered endpoint is persisted here. An empty
-// Issuer means universal login; the callback must still name a trusted realm.
+// No token or discovered endpoint is persisted here. Seed is the operator key
+// prepared at begin, if asked for: the record is wrapped like the saved
+// session's key and is deleted by Take, Delete or expiry, so the key serves this
+// one sign-in. An empty Issuer means universal login; the callback must still
+// name a trusted realm.
 type redirectTransaction struct {
 	Version                int       `json:"version"`
 	Verifier               string    `json:"verifier"`
@@ -60,6 +65,7 @@ type redirectTransaction struct {
 	Started                time.Time `json:"started"`
 	Settings               Settings  `json:"settings"`
 	RequireHostedMCPPolicy bool      `json:"require_hosted_mcp_policy"`
+	Seed                   []byte    `json:"seed,omitempty"`
 }
 
 // validRedirect accepts only the form the callback page reports back,
@@ -96,15 +102,43 @@ func validPendingSecret(raw string) bool {
 // BeginRedirect returns an authorize URL only after durable storage succeeds.
 // It leaves any current session or legacy Begin attempt untouched.
 func (s *Session) BeginRedirect(ctx context.Context, email, issuer, redirect string) (RedirectStart, error) {
+	return s.beginRedirect(ctx, email, issuer, redirect, false)
+}
+
+// BeginRedirectWithKey is BeginRedirect that also generates the operator key,
+// alongside the realm lookup, and keeps it with the pending sign-in, so that
+// completing it starts with the code exchange.
+func (s *Session) BeginRedirectWithKey(ctx context.Context, email, issuer, redirect string) (RedirectStart, error) {
+	return s.beginRedirect(ctx, email, issuer, redirect, true)
+}
+
+func (s *Session) beginRedirect(ctx context.Context, email, issuer, redirect string, prepareKey bool) (RedirectStart, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.Pending == nil {
 		return RedirectStart{}, errors.New("Browser pending sign-in storage is unavailable")
 	}
+	var seed []byte
+	var keyErr error
+	var generated sync.WaitGroup
+	if prepareKey {
+		generated.Go(func() {
+			var key *mldsa.PrivateKey
+			if key, keyErr = mldsa.GenerateKey(mldsa.MLDSA65()); keyErr == nil {
+				seed = key.Bytes()
+			}
+		})
+	}
 	_, authorize, pending, err := s.prepareLogin(ctx, email, issuer, redirect)
+	generated.Wait()
+	defer clear(seed)
 	if err != nil {
 		return RedirectStart{}, err
 	}
+	if keyErr != nil {
+		return RedirectStart{}, keyErr
+	}
+	pending.Seed = seed
 	record, err := json.Marshal(pending)
 	if err != nil {
 		return RedirectStart{}, err
@@ -300,7 +334,8 @@ func (s *Session) redirectAttempt(callback RedirectCallback) (*Session, error) {
 	var pending redirectTransaction
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if len(raw) > MaxRedirectRecord || decoder.Decode(&pending) != nil || decoder.Decode(new(any)) != io.EOF || pending.Version != 1 || !validPendingSecret(pending.Verifier) || !validPendingSecret(pending.State) {
+	defer clear(pending.Seed)
+	if len(raw) > MaxRedirectRecord || decoder.Decode(&pending) != nil || decoder.Decode(new(any)) != io.EOF || pending.Version != 1 || !validPendingSecret(pending.Verifier) || !validPendingSecret(pending.State) || pending.Seed != nil && len(pending.Seed) != mldsa.SeedSize {
 		return nil, errors.New("Invalid pending sign-in record; start sign-in again")
 	}
 	if err := s.settings().Validate(); err != nil {
@@ -339,7 +374,13 @@ func (s *Session) redirectAttempt(callback RedirectCallback) (*Session, error) {
 	// existing sign-in or leave private PKCE/key material on the live Session.
 	attempt := &Session{Settings: s.Settings, Client: s.Client, Store: s.Store, RequireHostedMCPPolicy: s.RequireHostedMCPPolicy,
 		verifier: pending.Verifier, redirect: pending.Redirect}
-	if err := attempt.generateKey(); err != nil {
+	// The key prepared at begin, else a new one as before.
+	if pending.Seed != nil {
+		err = attempt.useSeed(pending.Seed)
+	} else {
+		err = attempt.generateKey()
+	}
+	if err != nil {
 		return nil, err
 	}
 	return attempt, nil
