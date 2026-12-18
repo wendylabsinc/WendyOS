@@ -23,6 +23,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/streamreason"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/status"
 )
 
@@ -74,7 +75,10 @@ func cameraServicePreflight(ctx context.Context, conn *grpcclient.AgentConnectio
 	if err := diagnosticContextError(ctx); err != nil {
 		return err
 	}
-	version := diagnosticAgentVersion(ctx, conn)
+	return checkCameraAction(ctx, action, diagnosticAgentVersion(ctx, conn))
+}
+
+func checkCameraAction(ctx context.Context, action cameraAction, version *agentpb.GetAgentVersionResponse) error {
 	if err := diagnosticContextError(ctx); err != nil {
 		return err
 	}
@@ -465,6 +469,36 @@ func newCameraWatchCmd() *cobra.Command {
 
 var resolveCameraTargetFn = resolveTarget
 
+// gRPC dials lazily. Either Cloud channel may still need admission and TLS
+// when we check for video recovery. Start the short probe only once connected.
+func cloudCameraVersion(ctx context.Context, conn *grpcclient.AgentConnection) *agentpb.GetAgentVersionResponse {
+	setup, cancel := context.WithTimeout(ctx, cloudAgentConnectTimeout)
+	defer cancel()
+	if awaitChannelReady(setup, conn.Conn) != nil {
+		return nil
+	}
+	return diagnosticAgentVersion(ctx, conn)
+}
+
+// Older agents can drop part of an H.264 picture under pressure. Verify the
+// dedicated channel itself, since the device can restart during camera selection.
+// Keep the working connection if setup or verification fails.
+func liveCameraConnection(ctx context.Context, conn *grpcclient.AgentConnection, version *agentpb.GetAgentVersionResponse) *grpcclient.AgentConnection {
+	const recovery = "video-h264-recovery"
+	if conn.DialLiveVideo == nil || !agentVersionHasFeature(version, recovery) {
+		return nil
+	}
+	live, err := conn.DialLiveVideo(ctx)
+	if err != nil {
+		return nil
+	}
+	if !agentVersionHasFeature(cloudCameraVersion(ctx, live), recovery) {
+		live.Close()
+		return nil
+	}
+	return live
+}
+
 // newCameraStreamCmd builds the camera streaming command under the given name.
 // "view" is the canonical, listed command; "watch" reuses the same logic as a
 // hidden alias.
@@ -522,7 +556,12 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 			case width != 0 || height != 0 || fps != 0:
 				captureAction = cameraCustomCapture
 			}
-			if err := cameraServicePreflight(ctx, conn, captureAction); err != nil {
+			probe := diagnosticAgentVersion
+			if !raw && conn.DialLiveVideo != nil {
+				probe = cloudCameraVersion
+			}
+			version := probe(ctx, conn)
+			if err := checkCameraAction(ctx, captureAction, version); err != nil {
 				return err
 			}
 
@@ -560,7 +599,18 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 				Framerate: fps,
 				Codec:     codec,
 			}
+			var live *grpcclient.AgentConnection
+			if !raw {
+				live = liveCameraConnection(ctx, conn, version)
+				if live != nil {
+					defer live.Close()
+				}
+			}
 			startStream := func() (videoStream, error) {
+				// A login prompt or producer restart can outlive the verified channel.
+				if live != nil && live.Conn.GetState() == connectivity.Ready {
+					return live.VideoService.StreamVideo(ctx, req)
+				}
 				return conn.VideoService.StreamVideo(ctx, req)
 			}
 			resolveCredentials := func(needsLogin uint32) error {

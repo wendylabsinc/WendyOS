@@ -620,7 +620,8 @@ func advertisedEntitlementTypes() []string {
 }
 
 func detectFeatureset() []string {
-	features := []string{"data-inference-classification", cloudrelay.TCPHalfCloseFeature, cloudrelay.TCPMuxFeature}
+	// After queue loss the video pump resumes H.264 at a decodable picture.
+	features := []string{"data-inference-classification", cloudrelay.TCPHalfCloseFeature, cloudrelay.TCPMuxFeature, "video-h264-recovery"}
 
 	if _, err := os.Stat("/dev/nvidia0"); err == nil {
 		features = append(features, "gpu")

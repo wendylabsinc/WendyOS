@@ -152,6 +152,9 @@ func TestGetAgentVersion(t *testing.T) {
 	if resp.CpuArchitecture != runtime.GOARCH {
 		t.Errorf("arch = %q; want %q", resp.CpuArchitecture, runtime.GOARCH)
 	}
+	if !slices.Contains(resp.GetFeatureset(), "video-h264-recovery") {
+		t.Error("H.264 queue loss recovery is missing from the featureset")
+	}
 	if !slices.Contains(resp.GetFeatureset(), "cloud-relay-tcp-half-close") {
 		t.Error("safe Cloud relay TCP half-close is missing from the featureset")
 	}

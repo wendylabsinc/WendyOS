@@ -8,6 +8,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -165,34 +166,52 @@ func connectCloudDiscoveryTransport(ctx context.Context, auth *config.AuthConfig
 		features = cloudTCPFeaturesFor(ctx, auth, asset)
 	}
 	cert := auth.Certificates[0]
-	dialOpt := clouddefaults.TunnelDialer(func(tunnelCtx context.Context) (net.Conn, error) {
+	open := func(tunnelCtx context.Context) (net.Conn, error) {
 		if leafExpired([]config.CertificateInfo{cert}) {
 			return nil, errHeldSignInExpired
 		}
+		return asset.openTunnel(carryTunnelSession(tunnelCtx, ctx), brokerConn, auth, defaultAgentPort+1, cloudTCPFlow{})
+	}
+
+	expectedIdentity := cloudDiscoveryIdentity(auth, asset)
+	dial := func(ctx context.Context, open func(context.Context) (net.Conn, error), extra ...grpc.DialOption) (*grpcclient.AgentConnection, error) {
+		options := []grpc.DialOption{
+			clouddefaults.TunnelDialer(open),
+			grpc.WithInitialConnWindowSize(16 * 1024 * 1024),
+			grpc.WithReadBufferSize(256 * 1024),
+			grpc.WithWriteBufferSize(256 * 1024),
+			grpc.WithKeepaliveParams(keepalive.ClientParameters{
+				Time:                tunneledKeepalivePing,
+				Timeout:             tunneledKeepaliveACKTimeout,
+				PermitWithoutStream: true,
+			}),
+		}
+		return connectCloudAgentTransport(ctx, cert, expectedIdentity, append(options, extra...)...)
+	}
+	agentConn, err := dial(ctx, func(tunnelCtx context.Context) (net.Conn, error) {
 		// A new management transport may reach a restarted or rolled-back
 		// agent. Keep a recent negative observation to throttle failed probes.
 		if observed := features.Last.Load(); observed != nil && observed.HalfClose {
 			features.Last.CompareAndSwap(observed, nil)
 		}
-		return asset.openTunnel(carryTunnelSession(tunnelCtx, ctx), brokerConn, auth, defaultAgentPort+1, cloudTCPFlow{})
-	})
-
-	expectedIdentity := cloudDiscoveryIdentity(auth, asset)
-	agentConn, err := connectCloudAgentTransport(ctx, cert, expectedIdentity,
-		dialOpt,
-		grpc.WithChainUnaryInterceptor(features.ObserveVersion),
-		grpc.WithInitialWindowSize(8*1024*1024),
-		grpc.WithInitialConnWindowSize(16*1024*1024),
-		grpc.WithReadBufferSize(256*1024),
-		grpc.WithWriteBufferSize(256*1024),
-		grpc.WithKeepaliveParams(keepalive.ClientParameters{
-			Time:                tunneledKeepalivePing,
-			Timeout:             tunneledKeepaliveACKTimeout,
-			PermitWithoutStream: true,
-		}),
-	)
+		return open(tunnelCtx)
+	}, grpc.WithChainUnaryInterceptor(features.ObserveVersion), grpc.WithInitialWindowSize(8<<20))
 	if err != nil {
 		return nil, fmt.Errorf("creating tunnelled gRPC connection: %w", err)
+	}
+
+	// gRPC fixes the stream window at dial time. The optional viewer uses
+	// grpcclient's smaller default and the same authenticated device binding.
+	agentConn.DialLiveVideo = func(ctx context.Context) (*grpcclient.AgentConnection, error) {
+		// Never carry a positive capability check across a transport change:
+		// a restarted device could have rolled back to an older agent.
+		var dialed atomic.Bool
+		return dial(ctx, func(ctx context.Context) (net.Conn, error) {
+			if dialed.Swap(true) {
+				return nil, net.ErrClosed
+			}
+			return open(ctx)
+		})
 	}
 
 	// The public connection address stays empty for Cloud routing; the
