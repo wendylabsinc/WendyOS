@@ -8,6 +8,39 @@ import X509
 
 @Suite("Build delivery contract conformance")
 struct BuildDeliveryContractTests {
+    @Test("the operator's clock may be 60 s off either way (WDY-4643)")
+    func clockAllowance() throws {
+        let t: Int64 = 1_800_000_000
+        let c = BuildDeliveryContract.Claims(
+            v: 1,
+            jti: "",
+            iss: "",
+            aud: "",
+            builder: "",
+            builder_spki_sha256: "",
+            reference: "",
+            input_sha256: "",
+            expected_digest: "",
+            iat: t,
+            admit_before: t + 300,
+            exp: t + 3600,
+            operations: [],
+            max_bytes: 1
+        )
+        try BuildDeliveryContract.admissionWindow(c, at: t - 30)  // operator 30 s ahead
+        try BuildDeliveryContract.admissionWindow(c, at: t + 330)  // 30 s behind, at admit_before
+        for at in [t - 90, t + 390] {
+            #expect(throws: BuildDeliveryContract.Failure.self) {
+                try BuildDeliveryContract.admissionWindow(c, at: at)
+            }
+        }
+        #expect(throws: BuildDeliveryContract.Failure.self) {
+            do { try BuildDeliveryContract.admissionWindow(c, at: t - 90) } catch {
+                #expect("\(error)".contains("clock"))
+                throw error
+            }
+        }
+    }
     @Test(
         "Go ML-DSA JWS verifies with the same builder SPKI and session reference",
         arguments: ["build-delivery-go.json", "build-delivery-go-mldsa87.json"]

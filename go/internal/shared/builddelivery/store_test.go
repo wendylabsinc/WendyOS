@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 )
 
 func TestDurableAdmissionSurvivesOperatorExpiryAndPinsOutput(t *testing.T) {
@@ -178,14 +180,16 @@ func TestStoreRejectsExpiredPeerOnAnAdmittedSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	clock = f.now.Add(clockskew.Allowance) // expired by more than the clock allowance
 	if _, err := s.Admit(compact, expiredOperator); err == nil {
 		t.Fatal("expired operator connection admitted a valid grant")
 	}
+	clock = f.now
 	id, err := s.Admit(compact, f.builder)
 	if err != nil {
 		t.Fatal(err)
 	}
-	clock = f.builder.NotAfter
+	clock = f.builder.NotAfter.Add(clockskew.Allowance)
 	if _, err := s.Policy(id, f.builder); err == nil {
 		t.Fatal("expired builder connection retained session access")
 	}

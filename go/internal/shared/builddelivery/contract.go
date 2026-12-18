@@ -22,6 +22,7 @@ import (
 	"github.com/distribution/reference"
 	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshoperator"
 )
@@ -163,6 +164,12 @@ func Sign(c Claims, certificatePEM, chainPEM, keyPEM string) (string, error) {
 // Admit verifies a new grant while the signing credential is valid. Durable
 // target admission is the offline proof of timely authorization; later uses
 // must load that exact admitted artifact rather than backdating a fresh grant.
+// expired reports whether an admitted contract's exp has passed by this
+// device's clock, with the operator's clock clockskew.Allowance off.
+func expired(c Claims, now time.Time) bool {
+	return !now.Before(time.Unix(c.ValidUntil, 0).Add(clockskew.Allowance))
+}
+
 func Admit(compact string, roots []*x509.Certificate, target meshid.Device, now time.Time) (Verified, error) {
 	var result Verified
 	if !target.IsValid() || len(compact) > MaxContractBytes {
@@ -197,8 +204,14 @@ func Admit(compact string, roots []*x509.Certificate, target meshid.Device, now 
 	if c.Target != target.Principal() {
 		return result, errors.New("delivery contract addresses another target")
 	}
-	if now.Unix() < c.IssuedAt || now.Unix() >= c.AdmitBefore || now.Unix() >= c.ValidUntil {
-		return result, errors.New("delivery contract is outside its admission window")
+	// iat, admit_before and exp are the operator's clock; now is this device's.
+	if err = clockskew.NotBefore("delivery contract iat", time.Unix(c.IssuedAt, 0), now); err == nil {
+		if err = clockskew.NotAfter("delivery contract admit_before", time.Unix(c.AdmitBefore, 0), now); err == nil {
+			err = clockskew.NotAfter("delivery contract exp", time.Unix(c.ValidUntil, 0), now)
+		}
+	}
+	if err != nil {
+		return result, fmt.Errorf("delivery contract is outside its admission window: %w", err)
 	}
 	chain := make([][]byte, len(h.Chain))
 	for i, s := range h.Chain {
