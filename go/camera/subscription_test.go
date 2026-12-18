@@ -51,18 +51,32 @@ func (a *liveCamera) StreamVideo(req *pb.StreamVideoRequest, stream grpc.ServerS
 	}
 }
 
-func TestCancelOneSubscriptionKeepsOtherReaderAlive(t *testing.T) {
+// exampleAgent provides an in-memory agent to the example and lifecycle test.
+func exampleAgent() (*grpc.ClientConn, func()) {
 	listener := bufconn.Listen(1 << 20)
-	defer listener.Close()
 	server := grpc.NewServer()
-	defer server.Stop()
 	pb.RegisterWendyVideoServiceServer(server, &liveCamera{stopped: make(chan struct{})})
 	go server.Serve(listener)
-	conn, err := grpc.NewClient("passthrough:///camera", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }))
+	conn, err := grpc.NewClient("passthrough:///camera",
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return listener.DialContext(ctx)
+		}))
 	if err != nil {
-		t.Fatal(err)
+		server.Stop()
+		listener.Close()
+		panic(err)
 	}
-	defer conn.Close()
+	return conn, func() {
+		conn.Close()
+		server.Stop()
+		listener.Close()
+	}
+}
+
+func TestCancelOneSubscriptionKeepsOtherReaderAlive(t *testing.T) {
+	conn, closeAgent := exampleAgent()
+	defer closeAgent()
 	client := pb.NewWendyVideoServiceClient(conn)
 	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stop()
