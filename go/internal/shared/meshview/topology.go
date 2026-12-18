@@ -10,6 +10,7 @@ import (
 
 	"github.com/wendylabsinc/WendyOS/go/babel"
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/protobuf/proto"
@@ -94,7 +95,7 @@ func Topology(self meshid.Device, snapshot localmesh.NodeSnapshot, now time.Time
 		origin := localmesh.RouteOrigin{Prefix: route.Prefix, RouterID: route.RouterID, Seqno: route.Seqno}
 		if announcement := origins[origin]; announcement != nil {
 			entry.SignedRouteExpiresAtUnixMs = announcement.ExpiresAtUnixMs
-			entry.OriginAuthorized = snapshot.RouteAuthorizations[origin] && announcement.ExpiresAtUnixMs > now.UnixMilli()
+			entry.OriginAuthorized = snapshot.RouteAuthorizations[origin] && !clockskew.Passed(time.UnixMilli(announcement.ExpiresAtUnixMs), now)
 		}
 		if proof, ok := snapshot.RouteProofs[origin]; ok && proof.Principal == principal {
 			entry.SignedRouteExpiresAtUnixMs = now.Add(proof.Deadline.Sub(now)).UnixMilli()

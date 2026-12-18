@@ -59,3 +59,7 @@ func Window(what string, start, expiry, now time.Time) error {
 	}
 	return NotAfter(what+" expiry", expiry, now)
 }
+
+// Passed reports whether an expiry another machine wrote has passed by now,
+// Allowance included.
+func Passed(expiry, now time.Time) bool { return NotAfter("", expiry, now) != nil }

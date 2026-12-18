@@ -26,7 +26,7 @@ import (
 
 // readVectors regenerates a service-protos conformance file with its own
 // deterministic generator (vendored under testdata/postbox: checkpoint from
-// d3496c6, entry from 061f1ba5 with d3496c6's clock-rule vectors; the files
+// aeb31dc, entry from 061f1ba5 with aeb31dc's clock-rule vectors; the files
 // themselves are too large for the PR review budgets) and checks the output
 // is byte for byte the pinned file.
 func readVectors(t *testing.T, gen, file, sha string, v any) {

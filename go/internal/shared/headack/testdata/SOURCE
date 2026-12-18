@@ -1,2 +1,2 @@
-service-protos docs/clock-60s-rule d3496c6 (wendylabsinc/service-protos#240; not yet on master)
+service-protos docs/clock-60s-rule aeb31dc (wendylabsinc/service-protos#240; not yet on master)
 conformance/reqsig/device-signed-request-vectors-v1.json

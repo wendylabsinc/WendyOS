@@ -6,6 +6,8 @@ import (
 	"crypto/x509"
 	"sync"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 )
 
 const cachedIssuerLimit = 64
@@ -149,7 +151,7 @@ func (m *Certificates) Remember(chain [][]byte, now time.Time) {
 			continue
 		}
 		cert, err := x509.ParseCertificate(bytes.Clone(raw))
-		if err != nil || !cert.IsCA || !now.Before(cert.NotAfter) || now.Before(cert.NotBefore) {
+		if err != nil || !cert.IsCA || clockskew.Window("CA certificate", cert.NotBefore, cert.NotAfter, now) != nil {
 			continue
 		}
 		for len(m.cached) > 0 && (len(m.cached) >= cachedIssuerLimit || m.bytes+len(raw) > cachedIssuerBytes) {

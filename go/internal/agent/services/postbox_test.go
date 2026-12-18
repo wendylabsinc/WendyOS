@@ -1219,6 +1219,31 @@ func TestPostboxClockJumpKeepsLiveNonce(t *testing.T) {
 	}
 }
 
+// The device accepts an entry until valid_until + clockskew.Allowance, so its
+// nonce is kept that long: a replay 30 s past valid_until is refused
+// (WDY-4643).
+func TestPostboxNonceOutlivesClockAllowance(t *testing.T) {
+	f := newPBFixture(t)
+	start := f.now
+	f.cloud.genTime = start
+	stop := cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP
+	first := f.controlUntil("web", stop, timestamppb.New(start.Add(10*time.Second)), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
+	f.cycle()
+
+	later := start.Add(40 * time.Second) // valid_until + 30 s
+	f.now, f.stampAt, f.cloud.genTime = later, later, later
+	f.control("db", stop, nil)
+	f.cycle()
+	if f.p.snapshot().TimeFloor < later.Unix() {
+		t.Fatalf("time floor %d did not reach %d", f.p.snapshot().TimeFloor, later.Unix())
+	}
+	f.cloud.add(first.GetRequestJws(), first.GetRequestPayload(), first.GetPayloadType())
+	f.cycle()
+	if n := len(f.ctr.stopCalls); n != 1 || f.p.refusals["replay"] != 1 {
+		t.Fatalf("stop calls %v, refusals %v: want the replay inside the clock allowance refused", f.ctr.stopCalls, f.p.refusals)
+	}
+}
+
 // A failed post-apply save holds the cycle until it lands: the decision is
 // not reported before it is on disk, and a restart never settles the applied
 // entry as interrupted.
