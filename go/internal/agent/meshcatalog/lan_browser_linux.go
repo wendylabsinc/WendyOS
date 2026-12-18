@@ -7,13 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/miekg/dns"
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
-	"golang.org/x/net/ipv4"
 	"golang.org/x/sys/unix"
 )
 
@@ -21,6 +22,19 @@ func (b *LANBrowser) Run(ctx context.Context) error {
 	if b == nil || ctx == nil {
 		return errors.New("missing LAN browser or context")
 	}
+	return b.run(ctx, func() ([]localmesh.PhysicalLANInterface, error) {
+		return localmesh.ScanPhysicalLANInterfaces(b.ethernet, b.wifi)
+	})
+}
+
+func (b *LANBrowser) run(ctx context.Context, scan func() ([]localmesh.PhysicalLANInterface, error)) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	updates, err := watchLANInterfaces(ctx)
+	if err != nil {
+		return fmt.Errorf("watch host DNS-SD interfaces: %w", err)
+	}
+	retries := make(chan struct{}, 1)
 	type worker struct {
 		cancel context.CancelFunc
 		done   chan struct{}
@@ -37,17 +51,28 @@ func (b *LANBrowser) Run(ctx context.Context) error {
 		b.current = nil
 		b.mu.Unlock()
 	}()
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
 	for {
-		interfaces, err := localmesh.ScanPhysicalLANInterfaces(b.ethernet, b.wifi)
+		interfaces, err := scan()
 		if err != nil {
 			return err
 		}
 		wanted := make(map[string]localmesh.PhysicalLANInterface, len(interfaces))
+		byLink := make(map[int][]localmesh.PhysicalLANInterface)
 		for _, iface := range interfaces {
-			key := fmt.Sprintf("%d/%s", iface.Index, iface.IP)
-			wanted[key] = iface
+			byLink[iface.Index] = append(byLink[iface.Index], iface)
+		}
+		for _, addresses := range byLink {
+			slices.SortFunc(addresses, func(a, b localmesh.PhysicalLANInterface) int {
+				return strings.Compare(a.IP.String(), b.IP.String())
+			})
+			var signature strings.Builder
+			for _, addr := range addresses {
+				fmt.Fprintf(&signature, "/%s/%s", addr.IP, addr.Net)
+			}
+			for _, iface := range addresses {
+				key := fmt.Sprintf("%d/%s/%s%s", iface.Index, iface.Name, iface.IP, signature.String())
+				wanted[key] = iface
+			}
 		}
 		for key, item := range workers {
 			_, keep := wanted[key]
@@ -72,8 +97,21 @@ func (b *LANBrowser) Run(ctx context.Context) error {
 			done := make(chan struct{})
 			workers[key] = worker{cancel: cancel, done: done}
 			go func() {
-				defer close(done)
-				_ = b.runInterface(workerCtx, iface)
+				_ = b.runInterface(workerCtx, iface, byLink[iface.Index]...)
+				close(done)
+				if workerCtx.Err() != nil {
+					return
+				}
+				timer := time.NewTimer(5 * time.Second)
+				defer timer.Stop()
+				select {
+				case <-workerCtx.Done():
+				case <-timer.C:
+					select {
+					case retries <- struct{}{}:
+					default:
+					}
+				}
 			}()
 		}
 		b.mu.Lock()
@@ -82,7 +120,17 @@ func (b *LANBrowser) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-ticker.C:
+		case <-retries:
+		case err, ok := <-updates:
+			if ctx.Err() != nil {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("watch host DNS-SD interfaces: %w", err)
+			}
+			if !ok {
+				return errors.New("host DNS-SD interface watch closed")
+			}
 		}
 	}
 }
@@ -105,43 +153,28 @@ func lanSocketControl(name string) func(string, string, syscall.RawConn) error {
 	}
 }
 
-func (b *LANBrowser) runInterface(ctx context.Context, iface localmesh.PhysicalLANInterface) error {
+func (b *LANBrowser) runInterface(ctx context.Context, iface localmesh.PhysicalLANInterface, addresses ...localmesh.PhysicalLANInterface) error {
 	nic, err := net.InterfaceByIndex(iface.Index)
 	if err != nil || nic.Name != iface.Name {
 		return fmt.Errorf("LAN mDNS interface changed: %v", err)
 	}
-	listener, err := (&net.ListenConfig{Control: lanSocketControl(iface.Name)}).ListenPacket(ctx, "udp4", "0.0.0.0:5353")
+	multicast, err := newLANMDNSSocket(ctx, nic, iface.IP, true)
 	if err != nil {
 		return err
 	}
-	defer listener.Close()
-	multicast := ipv4.NewPacketConn(listener)
-	if err := multicast.SetControlMessage(ipv4.FlagInterface, true); err != nil {
-		return err
-	}
-	if err := multicast.JoinGroup(nic, &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251)}); err != nil {
-		return err
-	}
-	defer multicast.LeaveGroup(nic, &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251)})
-	query, err := (&net.ListenConfig{Control: lanSocketControl(iface.Name)}).ListenPacket(ctx, "udp4", net.JoinHostPort(iface.IP.String(), "0"))
+	defer multicast.conn.Close()
+	queries, err := newLANMDNSSocket(ctx, nic, iface.IP, false)
 	if err != nil {
 		return err
 	}
-	defer query.Close()
-	queries := ipv4.NewPacketConn(query)
-	if err := queries.SetControlMessage(ipv4.FlagInterface, true); err != nil {
-		return err
-	}
-	if err := queries.SetMulticastInterface(nic); err != nil {
-		return err
-	}
+	defer queries.conn.Close()
 	var readers sync.WaitGroup
-	read := func(conn *ipv4.PacketConn, done chan<- error) {
+	read := func(socket *lanMDNSSocket, done chan<- error) {
 		defer readers.Done()
 		buf := make([]byte, 9000)
 		for ctx.Err() == nil {
-			_ = conn.SetReadDeadline(time.Now().Add(time.Second))
-			n, cm, from, err := conn.ReadFrom(buf)
+			_ = socket.conn.SetReadDeadline(time.Now().Add(time.Second))
+			n, index, from, err := socket.read(buf)
 			if err != nil {
 				if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
 					continue
@@ -150,12 +183,36 @@ func (b *LANBrowser) runInterface(ctx context.Context, iface localmesh.PhysicalL
 				return
 			}
 			udp, ok := from.(*net.UDPAddr)
-			if !ok || cm == nil || cm.IfIndex != iface.Index || udp.Port != 5353 {
+			if !ok || index != iface.Index || iface.Net == nil || !iface.Net.Contains(udp.IP) {
 				continue
 			}
 			var msg dns.Msg
-			if msg.Unpack(buf[:n]) == nil {
+			if msg.Unpack(buf[:n]) != nil {
+				continue
+			}
+			if msg.Response {
+				if udp.Port != 5353 {
+					continue
+				}
 				b.cache.Observe(iface, udp.IP, &msg, time.Now())
+				continue
+			}
+			response := AnswerMDNS(&msg, b.publicationRecords(iface, time.Now(), addresses...))
+			if response == nil {
+				continue
+			}
+			dest := net.Addr(multicast.group)
+			if udp.Port != 5353 {
+				dest = udp
+			}
+			for _, question := range msg.Question {
+				if question.Qclass&0x8000 != 0 {
+					dest = udp
+					break
+				}
+			}
+			if wire, err := packMDNSResponse(response, udp.Port != 5353); err == nil {
+				_ = socket.write(wire, dest)
 			}
 		}
 		done <- nil
@@ -164,23 +221,49 @@ func (b *LANBrowser) runInterface(ctx context.Context, iface localmesh.PhysicalL
 	readers.Add(2)
 	go read(multicast, done)
 	go read(queries, done)
-	defer func() { _ = query.Close(); _ = listener.Close(); readers.Wait() }()
-	ticker := time.NewTicker(5 * time.Second)
+	defer func() { _ = queries.conn.Close(); _ = multicast.conn.Close(); readers.Wait() }()
+	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	nextQuery := time.Time{}
+	nextRefresh := time.Time{}
+	projection := &MDNSBridge{projected: make(map[string]dns.RR)}
+	send := func(records []dns.RR) {
+		packets, err := packMDNSAnnouncements(records)
+		if err != nil {
+			return
+		}
+		for _, packet := range packets {
+			_ = multicast.write(packet, multicast.group)
+		}
+	}
+	defer func() { send(projection.projectionGoodbyes(nil)) }()
 	for {
-		for _, typ := range append([]string{"_services._dns-sd._udp"}, b.cache.Types(iface, time.Now())...) {
-			q := new(dns.Msg)
-			q.SetQuestion(typ+".local.", dns.TypePTR)
-			q.Question[0].Qclass |= 0x8000
-			q.RecursionDesired = false
-			packet, err := q.Pack()
-			if err != nil {
-				continue
-			}
-			if _, err := queries.WriteTo(packet, &ipv4.ControlMessage{IfIndex: iface.Index}, &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}); err != nil {
-				return fmt.Errorf("LAN mDNS query on %s: %w", iface.Name, err)
+		now := time.Now()
+		current := b.publicationRecords(iface, now, addresses...)
+		added, gone := projection.projectionDelta(current)
+		send(gone)
+		if !now.Before(nextRefresh) {
+			added = current
+			nextRefresh = now.Add(announcementRefreshInterval(current))
+		}
+		send(added)
+		if !now.Before(nextQuery) {
+			nextQuery = now.Add(5 * time.Second)
+			for _, typ := range b.queryTypes(iface, now) {
+				q := new(dns.Msg)
+				q.SetQuestion(typ+".local.", dns.TypePTR)
+				q.Question[0].Qclass |= 0x8000
+				q.RecursionDesired = false
+				packet, err := q.Pack()
+				if err != nil {
+					continue
+				}
+				if err := queries.write(packet, multicast.group); err != nil {
+					return fmt.Errorf("LAN mDNS query on %s: %w", iface.Name, err)
+				}
 			}
 		}
+
 		select {
 		case <-ctx.Done():
 			return nil

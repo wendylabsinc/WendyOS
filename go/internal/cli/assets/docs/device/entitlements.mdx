@@ -83,29 +83,12 @@ service's network namespace. Declare a shared virtual network entitlement at app
   **Port Conflicts**: With `host` mode, your application's ports are exposed directly on the device. Ensure your application doesn't use ports that conflict with system services or other running applications.
 </Callout>
 
-### Wendy Net and mDNS discovery
+### Service discovery
 
-An app can retain its existing mDNS library while Wendy Net carries service
-records between devices. For example:
-
-```json
-{
-  "appId": "com.example.net-api",
-  "platform": "linux",
-  "entitlements": [
-    {
-      "type": "network",
-      "mode": "virtual",
-      "ports": [{ "host": 18080, "container": 8080, "protocol": "tcp" }]
-    }
-  ]
-}
-```
-
-Listen on the container interface or `0.0.0.0:8080`, then advertise the
-container's IPv4 address and port 8080 with complete DNS-SD records. Clients
-resolve the projected service address and published port 18080. UDP services
-use `protocol: "udp"` and a service type ending in `._udp`.
+Use `network.publish` and `network.browse` in virtual Linux apps to share and
+find DNS-SD services. Use `network.ports` for direct access independent of
+advertisements. See the [manifest reference](/docs/apps/wendy.json#publishing-and-discovering-services)
+for rule fields and host network access.
 
 The app's own mDNS socket needs no `avahi` entitlement or UDP 5353 mapping.
 For apps using Avahi's D-Bus API or a compatible `dns_sd.h` library, add

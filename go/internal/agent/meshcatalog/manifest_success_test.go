@@ -28,7 +28,7 @@ func TestManifestCollectorSteadyDNSAndReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := NewCollector(AppScope{AppID: "com.wendy.test", AppIP: net.ParseIP("10.79.99.162"), BridgeIndex: 7,
+	c, err := newCatalogCollector(AppScope{AppID: "com.wendy.test", AppIP: net.ParseIP("10.79.99.162"), BridgeIndex: 7,
 		Ports: map[uint16]uint16{8080: 18080}}, catalog)
 	if err != nil {
 		t.Fatal(err)
@@ -105,13 +105,13 @@ func TestInvalidRemoteRecordIsSkippedNotFatal(t *testing.T) {
 	if len(records) != 3 || records[0].Key.Device != p533 || !IsGatewayOffer(records[1]) || records[2].Key.Device != p535 {
 		t.Fatalf("snapshot = %+v, want the valid remote records only", records)
 	}
-	projected, err := ProjectDNS(records, "com.wendy.browser", all, testVIPs(t), now)
+	projected, err := projectWendyNetDNS(records, "com.wendy.browser", all, testVIPs(t), now)
 	if err != nil || len(projected) != 8 {
 		t.Fatalf("projection = %v, %v; want both valid services", projected, err)
 	}
 	// The same record from this device is a local bug and still fails loudly.
 	view.Devices = append(view.Devices, manifest(p536, rejectedServiceID))
-	if _, err := ProjectDNS(catalog.Snapshot(now), "com.wendy.browser", all, testVIPs(t), now); err == nil {
+	if _, err := projectWendyNetDNS(catalog.Snapshot(now), "com.wendy.browser", all, testVIPs(t), now); err == nil {
 		t.Fatal("invalid own publication was hidden")
 	}
 }
