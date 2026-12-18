@@ -50,6 +50,9 @@ type request struct {
 type signature []byte
 
 type bridge struct {
+	bridgeWorker    bool
+	camera          agentCamera
+	lite            *liteDevice
 	auth            *browserauth.Session
 	initialized     bool
 	mu              sync.Mutex
@@ -70,7 +73,7 @@ func event(kind string, data any) { send(map[string]any{"event": kind, "data": d
 
 func main() {
 	_ = os.Setenv("WENDY_TLS_SESSION_STORE", "off")
-	b := &bridge{auth: &browserauth.Session{Client: &http.Client{Transport: authProxyTransport{}}, Store: browserCredentialStore{}, Pending: browserPendingStore{}}}
+	b := &bridge{bridgeWorker: js.Global().Get("wendyBridgeAccount").Truthy(), auth: &browserauth.Session{Client: &http.Client{Transport: authProxyTransport{}}, Store: browserCredentialStore{}, Pending: browserPendingStore{}}}
 	callback := js.FuncOf(func(_ js.Value, args []js.Value) any {
 		if len(args) < 1 || len(args) > 2 {
 			return nil
@@ -89,6 +92,10 @@ func main() {
 				buf := js.Global().Get("Uint8Array").New(len(sig))
 				js.CopyBytesToJS(buf, sig)
 				js.Global().Call("postMessage", js.ValueOf(map[string]any{"id": r.ID, "result": map[string]any{"signature": buf}}))
+			} else if chunk, ok := value.(cameraChunk); ok && err == nil {
+				buf := js.Global().Get("Uint8Array").New(len(chunk))
+				js.CopyBytesToJS(buf, chunk)
+				js.Global().Call("postMessage", js.ValueOf(map[string]any{"id": r.ID, "result": buf}))
 			} else if err != nil {
 				send(map[string]any{"id": r.ID, "error": err.Error()})
 			} else {
@@ -103,9 +110,15 @@ func main() {
 }
 
 func (b *bridge) handle(r request) (any, error) {
+	if b.bridgeWorker {
+		return b.handleBridgeRequest(r)
+	}
+	return b.handleConsoleRequest(r)
+}
+
+func (b *bridge) handleConsoleRequest(r request) (any, error) {
 	if r.Method == "init" {
-		// A deployment's page pins its services. They are called directly, so
-		// the dev dashboard's same-origin auth proxy is not involved.
+		// A deployment's page pins its services.
 		// SECURITY: the page is this worker's origin and trust domain: it picks the worker script, and saved sign-ins live in its IndexedDB, so a hostile page needs no init to misuse them. Validate holds the services to HTTPS and fixed paths; a host allowlist would break self-hosted deployments. Records from another auth host do not restore (issuer check), and init runs once.
 		var settings browserauth.Settings
 		if err := json.Unmarshal(r.Params, &settings); err != nil {
@@ -120,7 +133,11 @@ func (b *bridge) handle(r request) (any, error) {
 			return nil, errors.New("The Wendy client is already initialized")
 		}
 		b.initialized = true
-		b.auth = &browserauth.Session{Settings: &settings, Client: &http.Client{}, Store: browserCredentialStore{}, Pending: browserPendingStore{}}
+		client := &http.Client{}
+		if b.bridgeWorker {
+			client.Transport = authProxyTransport{bridgeWorker: true}
+		}
+		b.auth = &browserauth.Session{Settings: &settings, Client: client, Store: browserCredentialStore{}, Pending: browserPendingStore{}}
 		return true, nil
 	}
 	// The console builds postbox-relayed payloads itself; this gives it the
@@ -627,13 +644,17 @@ func (b *bridge) handle(r request) (any, error) {
 
 // Only HTTP transport crosses the same-origin proxy. DPoP signs the original
 // upstream URL; operator keys never leave this worker.
-type authProxyTransport struct{}
+type authProxyTransport struct{ bridgeWorker bool }
 
-func (authProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func (t authProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	clone := req.Clone(req.Context())
 	target := req.URL.String()
 	origin := js.Global().Get("location").Get("origin").String()
-	proxy, err := url.Parse(origin + "/api/wendy-auth?url=" + url.QueryEscape(target))
+	path := "/api/wendy-auth"
+	if t.bridgeWorker {
+		path = "/api/wendy-devices/auth"
+	}
+	proxy, err := url.Parse(origin + path + "?url=" + url.QueryEscape(target))
 	if err != nil {
 		return nil, err
 	}

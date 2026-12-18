@@ -4,7 +4,7 @@ self.wendyCredentials = (() => {
   function open() {
     if (!opening)
       opening = new Promise((resolve, reject) => {
-        const request = indexedDB.open("wendy-client", 1);
+        const request = indexedDB.open(self.wendyBridgeAccount ? "wendy-bi-credentials:" + self.wendyBridgeAccount : "wendy-client", 1);
         request.onupgradeneeded = () =>
           request.result.createObjectStore("credentials");
         request.onsuccess = () => resolve(request.result);
@@ -236,7 +236,7 @@ self.wendyPending = (() => {
   function open() {
     return new Promise((resolve, reject) => {
       let settled = false;
-      const request = indexedDB.open("wendy-auth-pending", 1);
+      const request = indexedDB.open(self.wendyBridgeAccount ? "wendy-bi-pending:" + self.wendyBridgeAccount : "wendy-auth-pending", 1);
       const fail = (error) => {
         settled = true;
         clearTimeout(timer);
