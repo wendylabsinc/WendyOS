@@ -567,7 +567,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 			// Last point before anything transfers. Staging a rebuild that fails is
 			// the case where the device loses a driver it has today, so the operator
 			// decides rather than finding out after the reboot.
-			pf := warnDriverAddonsBeforeUpdate(ctx, conn, versionResp.GetDeviceType(), targetVersion, driversDir, driverPR, !noDrivers)
+			pf := warnDriverAddonsBeforeUpdate(ctx, conn, versionResp.GetDeviceType(), targetVersion, driversDir, driverPR, !noDrivers, artifactURL)
 			if !noDrivers && pf.blocking() {
 				if err := confirmDriverPreflight(pf, isInteractiveTerminal()); err != nil {
 					return err

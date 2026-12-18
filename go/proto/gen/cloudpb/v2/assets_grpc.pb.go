@@ -25,6 +25,7 @@ const (
 	AssetService_DeleteAsset_FullMethodName       = "/wendycloud.v2.AssetService/DeleteAsset"
 	AssetService_ListAssets_FullMethodName        = "/wendycloud.v2.AssetService/ListAssets"
 	AssetService_ListAssetsByApp_FullMethodName   = "/wendycloud.v2.AssetService/ListAssetsByApp"
+	AssetService_ListAppDevices_FullMethodName    = "/wendycloud.v2.AssetService/ListAppDevices"
 	AssetService_ListAssetChildren_FullMethodName = "/wendycloud.v2.AssetService/ListAssetChildren"
 	AssetService_GetAssetLineage_FullMethodName   = "/wendycloud.v2.AssetService/GetAssetLineage"
 	AssetService_FilterAssets_FullMethodName      = "/wendycloud.v2.AssetService/FilterAssets"
@@ -51,6 +52,11 @@ type AssetServiceClient interface {
 	// Server-streamed pagination using offset/limit (matches OrganizationService)
 	ListAssets(ctx context.Context, in *ListAssetsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ListAssetsResponse], error)
 	ListAssetsByApp(ctx context.Context, in *ListAssetsByAppRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ListAssetsByAppResponse], error)
+	// Every app of the organization paired with each compute device it is set to run on: what
+	// ListAssetsByApp(is_compute_device: true) answers for every app, in one read. Only pairs
+	// the caller may see: a device it may list (device:list) and an app it may read (app:read;
+	// an app outside the catalog is the device's own). Unpaginated: one pair per (app, device).
+	ListAppDevices(ctx context.Context, in *ListAppDevicesRequest, opts ...grpc.CallOption) (*ListAppDevicesResponse, error)
 	ListAssetChildren(ctx context.Context, in *ListAssetChildrenRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ListAssetChildrenResponse], error)
 	GetAssetLineage(ctx context.Context, in *GetAssetLineageRequest, opts ...grpc.CallOption) (*GetAssetLineageResponse, error)
 	// Filter assets using JQ filter with pagination
@@ -143,6 +149,16 @@ func (c *assetServiceClient) ListAssetsByApp(ctx context.Context, in *ListAssets
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type AssetService_ListAssetsByAppClient = grpc.ServerStreamingClient[ListAssetsByAppResponse]
 
+func (c *assetServiceClient) ListAppDevices(ctx context.Context, in *ListAppDevicesRequest, opts ...grpc.CallOption) (*ListAppDevicesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListAppDevicesResponse)
+	err := c.cc.Invoke(ctx, AssetService_ListAppDevices_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *assetServiceClient) ListAssetChildren(ctx context.Context, in *ListAssetChildrenRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ListAssetChildrenResponse], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	stream, err := c.cc.NewStream(ctx, &AssetService_ServiceDesc.Streams[2], AssetService_ListAssetChildren_FullMethodName, cOpts...)
@@ -212,6 +228,11 @@ type AssetServiceServer interface {
 	// Server-streamed pagination using offset/limit (matches OrganizationService)
 	ListAssets(*ListAssetsRequest, grpc.ServerStreamingServer[ListAssetsResponse]) error
 	ListAssetsByApp(*ListAssetsByAppRequest, grpc.ServerStreamingServer[ListAssetsByAppResponse]) error
+	// Every app of the organization paired with each compute device it is set to run on: what
+	// ListAssetsByApp(is_compute_device: true) answers for every app, in one read. Only pairs
+	// the caller may see: a device it may list (device:list) and an app it may read (app:read;
+	// an app outside the catalog is the device's own). Unpaginated: one pair per (app, device).
+	ListAppDevices(context.Context, *ListAppDevicesRequest) (*ListAppDevicesResponse, error)
 	ListAssetChildren(*ListAssetChildrenRequest, grpc.ServerStreamingServer[ListAssetChildrenResponse]) error
 	GetAssetLineage(context.Context, *GetAssetLineageRequest) (*GetAssetLineageResponse, error)
 	// Filter assets using JQ filter with pagination
@@ -243,6 +264,9 @@ func (UnimplementedAssetServiceServer) ListAssets(*ListAssetsRequest, grpc.Serve
 }
 func (UnimplementedAssetServiceServer) ListAssetsByApp(*ListAssetsByAppRequest, grpc.ServerStreamingServer[ListAssetsByAppResponse]) error {
 	return status.Error(codes.Unimplemented, "method ListAssetsByApp not implemented")
+}
+func (UnimplementedAssetServiceServer) ListAppDevices(context.Context, *ListAppDevicesRequest) (*ListAppDevicesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListAppDevices not implemented")
 }
 func (UnimplementedAssetServiceServer) ListAssetChildren(*ListAssetChildrenRequest, grpc.ServerStreamingServer[ListAssetChildrenResponse]) error {
 	return status.Error(codes.Unimplemented, "method ListAssetChildren not implemented")
@@ -368,6 +392,24 @@ func _AssetService_ListAssetsByApp_Handler(srv interface{}, stream grpc.ServerSt
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type AssetService_ListAssetsByAppServer = grpc.ServerStreamingServer[ListAssetsByAppResponse]
 
+func _AssetService_ListAppDevices_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListAppDevicesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AssetServiceServer).ListAppDevices(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AssetService_ListAppDevices_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AssetServiceServer).ListAppDevices(ctx, req.(*ListAppDevicesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AssetService_ListAssetChildren_Handler(srv interface{}, stream grpc.ServerStream) error {
 	m := new(ListAssetChildrenRequest)
 	if err := stream.RecvMsg(m); err != nil {
@@ -430,6 +472,10 @@ var AssetService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeleteAsset",
 			Handler:    _AssetService_DeleteAsset_Handler,
+		},
+		{
+			MethodName: "ListAppDevices",
+			Handler:    _AssetService_ListAppDevices_Handler,
 		},
 		{
 			MethodName: "GetAssetLineage",

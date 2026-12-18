@@ -63,6 +63,10 @@ func TestMain(m *testing.M) {
 	fetchInstallMainManifest = func(context.Context, int) (*mainManifest, error) {
 		return &mainManifest{}, nil
 	}
+	// The OS-update driver pre-flight reads the target release the same way.
+	targetReleaseFn = func(context.Context, string, string, int) (deviceVersion, error) {
+		return deviceVersion{}, errors.New("test read the target release without a stub")
+	}
 	// A developer who exported WENDY_DEVICE (as the docs suggest) must not
 	// have it copied into deviceFlag by every test that executes the root
 	// command, and leak from there into later tests.

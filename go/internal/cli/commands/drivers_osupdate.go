@@ -16,6 +16,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/releaseregistry"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -24,7 +25,7 @@ import (
 // stages each rebuild ahead of the reboot and reports what it could not stage;
 // the caller decides whether to go ahead. The post-update report is advisory.
 
-var driverExtensionsForFn = driverExtensionsFor
+var targetReleaseFn = targetReleaseEntry
 
 // driverListTimeout bounds reading the installed set. Short: the answer gates an
 // OS update, so a slow reply has to become a decision rather than a hang.
@@ -70,9 +71,10 @@ func installedDriverAddons(ctx context.Context, conn *grpcclient.AgentConnection
 }
 
 // warnDriverAddonsBeforeUpdate names the installed add-ons and what this update
-// may do to them. An empty targetVersion (a local artifact or --artifact-url
-// resolves no manifest) limits it to the generic warning.
-func warnDriverAddonsBeforeUpdate(ctx context.Context, conn *grpcclient.AgentConnection, deviceType, targetVersion, driversDir string, pr int, stageDrivers bool) driverPreflight {
+// may do to them. imageURL is the final image URL: only a release-registry one
+// is staged by the agent. An empty targetVersion (a local artifact or
+// --artifact-url resolves no manifest) limits it to the generic warning.
+func warnDriverAddonsBeforeUpdate(ctx context.Context, conn *grpcclient.AgentConnection, deviceType, targetVersion, driversDir string, pr int, stageDrivers bool, imageURL string) driverPreflight {
 	var pf driverPreflight
 	dl, err := installedDriverAddons(ctx, conn)
 	if err != nil {
@@ -100,11 +102,64 @@ func warnDriverAddonsBeforeUpdate(ctx context.Context, conn *grpcclient.AgentCon
 	}
 
 	atRisk := driversNeedingKernelCoverage(installed)
+	// One read of the target release serves every decision below; an unreadable
+	// release bundles nothing.
+	inUse := inUseBundledDrivers(dl)
+	var release deviceVersion
+	var releaseErr error
+	if len(inUse) > 0 || len(atRisk) > 0 {
+		release, releaseErr = readTargetRelease(ctx, deviceType, targetVersion, pr)
+	}
+	// An interrupt ends the command; it is not an unreadable release.
+	if ctx.Err() != nil {
+		return pf
+	}
+	targetBundles := map[string]bool{}
+	if releaseErr == nil {
+		for _, n := range release.BuiltinDrivers {
+			targetBundles[n] = true
+		}
+	}
+	// The built-in block prints after the /data add-on lines.
+	var builtinLines []string
+	if len(inUse) > 0 {
+		builtinLines = append(builtinLines, fmt.Sprintf("%s in use: %s.", countBuiltins(len(inUse)), strings.Join(inUse, ", ")))
+	}
+	printBuiltinLines := func() {
+		for _, l := range builtinLines {
+			cliLogln("%s", l)
+		}
+		builtinLines = nil
+	}
+	defer printBuiltinLines()
+	// A bundled copy in use is lost by an update whose image does not bundle it,
+	// even when the kernel stays the same; /data copies carry over in that case.
+	bundledOnly := map[string]bool{}
+	seen := map[string]bool{}
+	for _, d := range atRisk {
+		seen[d.GetName()] = true
+	}
+	for _, name := range inUse {
+		switch {
+		case targetBundles[name]:
+			builtinLines = append(builtinLines, fmt.Sprintf("  %s: bundled in the target image", name))
+		case targetVersion == "":
+			builtinLines = append(builtinLines, fmt.Sprintf("  %s: this update has no release manifest, so it can't be checked — keep a cable handy if the new image lacks it", name))
+		default:
+			bundledOnly[name] = true
+			if !seen[name] { // a stale /data copy under another kernel already counts
+				d := &agentpbv2.InstalledDriver{Name: name, KernelVersion: dl.GetKernelVersion()}
+				installed = append(installed, d)
+				atRisk = append(atRisk, d)
+			}
+		}
+	}
 	if len(atRisk) == 0 {
 		// Files the operator supplied are also how a fresh air-gapped device is
 		// pre-loaded, so stage them even though there is nothing installed to lose.
 		if driversDir != "" {
-			stageFromDir(ctx, conn, installed, driversDir, "", "", &pf)
+			printBuiltinLines()
+			stageFromDir(ctx, conn, installed, driversDir, "", "", targetBundles, &pf)
 		}
 		return pf
 	}
@@ -112,7 +167,7 @@ func warnDriverAddonsBeforeUpdate(ctx context.Context, conn *grpcclient.AgentCon
 	// The release's add-on metadata is also the only pre-install statement of
 	// which kernel the OTA boots. A single pinned kernel is proof; no metadata or
 	// several kernels is ambiguous and must not be reported as safe.
-	targetKernel, exts, targetErr := releaseTargetKernel(deviceType, targetVersion, pr)
+	targetKernel, exts, targetErr := releaseTargetKernel(release, releaseErr)
 
 	// Files the operator supplied win over registry downloads. When the release
 	// kernel is known, pass it to the agent so the image is checked against the OTA
@@ -120,17 +175,8 @@ func warnDriverAddonsBeforeUpdate(ctx context.Context, conn *grpcclient.AgentCon
 	// is unknown, staging still helps an offline operator, but the verdict remains
 	// blocking until they explicitly accept that it could not be verified.
 	if driversDir != "" {
-		stageFromDir(ctx, conn, installed, driversDir, targetKernel, targetErr, &pf)
-		return pf
-	}
-
-	if targetErr != "" {
-		cliLogln("  target kernel could not be determined: %s", targetErr)
-		if stageDrivers {
-			for _, d := range atRisk {
-				pf.unstaged = append(pf.unstaged, unstagedAddon{d.GetName(), targetErr})
-			}
-		}
+		printBuiltinLines()
+		stageFromDir(ctx, conn, installed, driversDir, targetKernel, targetErr, targetBundles, &pf)
 		return pf
 	}
 
@@ -138,27 +184,83 @@ func warnDriverAddonsBeforeUpdate(ctx context.Context, conn *grpcclient.AgentCon
 	for _, e := range exts {
 		byName[e.Name] = append(byName[e.Name], e)
 	}
-	for _, d := range atRisk {
-		name := d.GetName()
-		switch {
-		case targetKernel == dl.GetKernelVersion():
-			cliLogln("  %s: unaffected — %s keeps kernel %s", name, targetVersion, targetKernel)
-		case !hasDriverForKernel(byName[name], targetKernel):
-			cliLogln("  %s: no rebuild published for %s", name, targetVersion)
+	deviceStages := releaseregistry.ArtifactPath(gcsBaseURL, imageURL) != ""
+	// Two passes so every bundled-only line follows the built-in heading.
+	check := func(bundled bool) {
+		var group []*agentpbv2.InstalledDriver
+		for _, d := range atRisk {
+			if bundledOnly[d.GetName()] == bundled {
+				group = append(group, d)
+			}
+		}
+		if len(group) == 0 {
+			return
+		}
+		if targetErr != "" {
+			cliLogln("  target kernel could not be determined: %s", targetErr)
 			if stageDrivers {
-				pf.unstaged = append(pf.unstaged, unstagedAddon{name, "no rebuild published for " + targetVersion})
+				for _, d := range group {
+					pf.unstaged = append(pf.unstaged, unstagedAddon{d.GetName(), targetErr})
+				}
 			}
-		case stageDrivers:
-			if reason := stageRebuild(ctx, conn, name, targetKernel, byName[name]); reason != "" {
-				pf.unstaged = append(pf.unstaged, unstagedAddon{name, reason})
+			return
+		}
+		for _, d := range group {
+			name := d.GetName()
+			switch {
+			case targetKernel == dl.GetKernelVersion() && !bundledOnly[name]:
+				cliLogln("  %s: unaffected — %s keeps kernel %s", name, targetVersion, targetKernel)
+			case !hasDriverForKernel(byName[name], targetKernel):
+				if targetBundles[name] && !bundledOnly[name] {
+					cliLogln("  %s: no rebuild published; the image's bundled copy will be used", name)
+					continue
+				}
+				cliLogln("  %s: no rebuild published for %s", name, targetVersion)
+				if stageDrivers {
+					pf.unstaged = append(pf.unstaged, unstagedAddon{name, "no rebuild published for " + targetVersion})
+				}
+			case targetKernel == dl.GetKernelVersion() && deviceStages:
+				// Staged now, the rebuild would shadow the bundled copy at once; the agent
+				// stages it after the install, which it cannot do for an image the CLI serves.
+				cliLogln("  %s: rebuild published for kernel %s — the device stages it once the update is written", name, targetKernel)
+			case stageDrivers:
+				if reason := stageRebuild(ctx, conn, name, targetKernel, byName[name], bundledOnly[name] && targetKernel == dl.GetKernelVersion()); reason != "" {
+					pf.unstaged = append(pf.unstaged, unstagedAddon{name, reason})
+				}
+			default:
+				// --no-drivers: the operator has already accepted this, so it is
+				// reported but never blocks.
+				cliLogln("  %s: rebuild published for kernel %s — not staged before the update", name, targetKernel)
 			}
-		default:
-			// --no-drivers: the operator has already accepted this, so it is
-			// reported but never blocks.
-			cliLogln("  %s: rebuild published for kernel %s — not staged before the update", name, targetKernel)
 		}
 	}
+	check(false)
+	printBuiltinLines()
+	check(true)
 	return pf
+}
+
+// inUseBundledDrivers names the bundled copies the boot script links for a
+// present card, running or not; a /data copy that overrides one is covered separately.
+func inUseBundledDrivers(dl *agentpbv2.ListDriversResponse) []string {
+	var inUse []string
+	for _, b := range dl.GetBuiltinDrivers() {
+		if b.GetEnabled() && b.GetHardwarePresent() && !b.GetOverridden() {
+			inUse = append(inUse, b.GetName())
+		}
+	}
+	return inUse
+}
+
+var errNoReleaseManifest = errors.New("this update resolves no manifest, so its target kernel cannot be verified")
+
+// readTargetRelease reads the target version's manifest entry, which lists both
+// the published add-ons and what the image bundles.
+func readTargetRelease(ctx context.Context, deviceType, targetVersion string, pr int) (deviceVersion, error) {
+	if deviceType == "" || targetVersion == "" {
+		return deviceVersion{}, errNoReleaseManifest
+	}
+	return targetReleaseFn(ctx, deviceType, targetVersion, pr)
 }
 
 func driversNeedingKernelCoverage(installed []*agentpbv2.InstalledDriver) []*agentpbv2.InstalledDriver {
@@ -174,14 +276,14 @@ func driversNeedingKernelCoverage(installed []*agentpbv2.InstalledDriver) []*age
 // releaseTargetKernel resolves the one kernel represented by a release's driver
 // metadata. The OS manifest does not yet carry a separate kernel field, so more
 // than one pinned kernel is not enough evidence to declare an OTA safe.
-func releaseTargetKernel(deviceType, targetVersion string, pr int) (string, []extensionEntry, string) {
-	if deviceType == "" || targetVersion == "" {
-		return "", nil, "this update resolves no manifest, so its target kernel cannot be verified"
+func releaseTargetKernel(release deviceVersion, err error) (string, []extensionEntry, string) {
+	if errors.Is(err, errNoReleaseManifest) {
+		return "", nil, err.Error()
 	}
-	exts, err := driverExtensionsForFn(deviceType, targetVersion, pr)
 	if err != nil {
 		return "", nil, fmt.Sprintf("could not read the published add-ons: %v", err)
 	}
+	exts := release.Extensions
 	set := map[string]bool{}
 	for _, e := range exts {
 		if e.KernelVersion != "" {
@@ -215,7 +317,7 @@ func hasDriverForKernel(entries []extensionEntry, kernel string) bool {
 // stageRebuild puts the published rebuild in place for the kernel the update is
 // about to boot into, so the add-on loads on the first boot of the new slot.
 // Returns "" on success, or why it could not be staged.
-func stageRebuild(ctx context.Context, conn *grpcclient.AgentConnection, name, targetKernel string, entries []extensionEntry) string {
+func stageRebuild(ctx context.Context, conn *grpcclient.AgentConnection, name, targetKernel string, entries []extensionEntry, replacesBuiltin bool) string {
 	var matches []extensionEntry
 	for _, e := range entries {
 		if e.KernelVersion == targetKernel {
@@ -253,6 +355,10 @@ func stageRebuild(ctx context.Context, conn *grpcclient.AgentConnection, name, t
 		reason := fmt.Sprintf("staging failed: %v", err)
 		cliLogln("  %s: %s", name, reason)
 		return reason
+	}
+	if replacesBuiltin {
+		cliLogln("  %s: staged for kernel %s — it replaces the built-in copy from the next boot", name, e.KernelVersion)
+		return ""
 	}
 	cliLogln("  %s: staged for kernel %s — it will load on the first boot of the new slot", name, e.KernelVersion)
 	return ""
@@ -349,6 +455,13 @@ func countAddons(n int) string {
 	return fmt.Sprintf("%d driver add-ons", n)
 }
 
+func countBuiltins(n int) string {
+	if n == 1 {
+		return "1 built-in driver"
+	}
+	return fmt.Sprintf("%d built-in drivers", n)
+}
+
 // confirmDriverPreflight turns the pre-flight verdict into a decision. The tool
 // cannot tell a critical NIC driver from a webcam, so it asks rather than
 // guessing, and fails when it cannot ask.
@@ -418,7 +531,7 @@ func driverRawsIn(dir string) ([]string, error) {
 // every pinned image against it. Otherwise images can still be pre-loaded into
 // their self-declared buckets, but an installed driver remains unverified and
 // blocks the OTA until the operator explicitly accepts the risk.
-func stageFromDir(ctx context.Context, conn *grpcclient.AgentConnection, installed []*agentpbv2.InstalledDriver, dir, targetKernel, targetErr string, pf *driverPreflight) {
+func stageFromDir(ctx context.Context, conn *grpcclient.AgentConnection, installed []*agentpbv2.InstalledDriver, dir, targetKernel, targetErr string, targetBundles map[string]bool, pf *driverPreflight) {
 	files, err := driverRawsIn(dir)
 	if err != nil {
 		pf.unreadable = err.Error()
@@ -447,6 +560,10 @@ func stageFromDir(ctx context.Context, conn *grpcclient.AgentConnection, install
 	for _, d := range installed {
 		name := d.GetName()
 		if !present[name] {
+			if targetBundles[name] && d.GetKernelVersion() != "" {
+				cliLogln("  %s: no %s.raw in %s; the image's bundled copy will be used", name, name, dir)
+				continue
+			}
 			reason := fmt.Sprintf("no %s.raw in %s", name, dir)
 			cliLogln("  %s: %s", name, reason)
 			pf.unstaged = append(pf.unstaged, unstagedAddon{name, reason})

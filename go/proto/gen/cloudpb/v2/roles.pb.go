@@ -22,6 +22,63 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// Where a permission applies (WDY-4559).
+type PermissionTarget int32
+
+const (
+	PermissionTarget_PERMISSION_TARGET_UNSPECIFIED PermissionTarget = 0
+	// The organization itself; held by organization roles.
+	PermissionTarget_PERMISSION_TARGET_ORGANIZATION PermissionTarget = 1
+	// A device: checked on the device, held by device roles only.
+	PermissionTarget_PERMISSION_TARGET_DEVICE PermissionTarget = 2
+	// An app: checked on the app, held by app roles and by organization roles
+	// (which apply it to every app).
+	PermissionTarget_PERMISSION_TARGET_APP PermissionTarget = 3
+)
+
+// Enum value maps for PermissionTarget.
+var (
+	PermissionTarget_name = map[int32]string{
+		0: "PERMISSION_TARGET_UNSPECIFIED",
+		1: "PERMISSION_TARGET_ORGANIZATION",
+		2: "PERMISSION_TARGET_DEVICE",
+		3: "PERMISSION_TARGET_APP",
+	}
+	PermissionTarget_value = map[string]int32{
+		"PERMISSION_TARGET_UNSPECIFIED":  0,
+		"PERMISSION_TARGET_ORGANIZATION": 1,
+		"PERMISSION_TARGET_DEVICE":       2,
+		"PERMISSION_TARGET_APP":          3,
+	}
+)
+
+func (x PermissionTarget) Enum() *PermissionTarget {
+	p := new(PermissionTarget)
+	*p = x
+	return p
+}
+
+func (x PermissionTarget) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (PermissionTarget) Descriptor() protoreflect.EnumDescriptor {
+	return file_wendycloud_v2_roles_proto_enumTypes[0].Descriptor()
+}
+
+func (PermissionTarget) Type() protoreflect.EnumType {
+	return &file_wendycloud_v2_roles_proto_enumTypes[0]
+}
+
+func (x PermissionTarget) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use PermissionTarget.Descriptor instead.
+func (PermissionTarget) EnumDescriptor() ([]byte, []int) {
+	return file_wendycloud_v2_roles_proto_rawDescGZIP(), []int{0}
+}
+
 // What a role may contain and where it binds (AccessService).
 type RoleKind int32
 
@@ -69,11 +126,11 @@ func (x RoleKind) String() string {
 }
 
 func (RoleKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_wendycloud_v2_roles_proto_enumTypes[0].Descriptor()
+	return file_wendycloud_v2_roles_proto_enumTypes[1].Descriptor()
 }
 
 func (RoleKind) Type() protoreflect.EnumType {
-	return &file_wendycloud_v2_roles_proto_enumTypes[0]
+	return &file_wendycloud_v2_roles_proto_enumTypes[1]
 }
 
 func (x RoleKind) Number() protoreflect.EnumNumber {
@@ -82,7 +139,7 @@ func (x RoleKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use RoleKind.Descriptor instead.
 func (RoleKind) EnumDescriptor() ([]byte, []int) {
-	return file_wendycloud_v2_roles_proto_rawDescGZIP(), []int{0}
+	return file_wendycloud_v2_roles_proto_rawDescGZIP(), []int{1}
 }
 
 type PermissionSource int32
@@ -124,11 +181,11 @@ func (x PermissionSource) String() string {
 }
 
 func (PermissionSource) Descriptor() protoreflect.EnumDescriptor {
-	return file_wendycloud_v2_roles_proto_enumTypes[1].Descriptor()
+	return file_wendycloud_v2_roles_proto_enumTypes[2].Descriptor()
 }
 
 func (PermissionSource) Type() protoreflect.EnumType {
-	return &file_wendycloud_v2_roles_proto_enumTypes[1]
+	return &file_wendycloud_v2_roles_proto_enumTypes[2]
 }
 
 func (x PermissionSource) Number() protoreflect.EnumNumber {
@@ -137,7 +194,7 @@ func (x PermissionSource) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use PermissionSource.Descriptor instead.
 func (PermissionSource) EnumDescriptor() ([]byte, []int) {
-	return file_wendycloud_v2_roles_proto_rawDescGZIP(), []int{1}
+	return file_wendycloud_v2_roles_proto_rawDescGZIP(), []int{2}
 }
 
 type Permission struct {
@@ -149,7 +206,9 @@ type Permission struct {
 	Label       string `protobuf:"bytes,3,opt,name=label,proto3" json:"label,omitempty"`
 	Description string `protobuf:"bytes,4,opt,name=description,proto3" json:"description,omitempty"`
 	// Reserved for platform roles; never in a tenant ceiling or tenant role.
-	PlatformOnly  bool `protobuf:"varint,5,opt,name=platform_only,json=platformOnly,proto3" json:"platform_only,omitempty"`
+	PlatformOnly bool `protobuf:"varint,5,opt,name=platform_only,json=platformOnly,proto3" json:"platform_only,omitempty"`
+	// Where the permission applies, and so which RoleKind may hold it (WDY-4559).
+	Target        PermissionTarget `protobuf:"varint,6,opt,name=target,proto3,enum=wendycloud.v2.PermissionTarget" json:"target,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -217,6 +276,13 @@ func (x *Permission) GetPlatformOnly() bool {
 		return x.PlatformOnly
 	}
 	return false
+}
+
+func (x *Permission) GetTarget() PermissionTarget {
+	if x != nil {
+		return x.Target
+	}
+	return PermissionTarget_PERMISSION_TARGET_UNSPECIFIED
 }
 
 type Role struct {
@@ -1097,14 +1163,15 @@ var File_wendycloud_v2_roles_proto protoreflect.FileDescriptor
 
 const file_wendycloud_v2_roles_proto_rawDesc = "" +
 	"\n" +
-	"\x19wendycloud/v2/roles.proto\x12\rwendycloud.v2\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x13wendy/options.proto\x1a\"wendycloud/v2/signed_request.proto\"\x97\x01\n" +
+	"\x19wendycloud/v2/roles.proto\x12\rwendycloud.v2\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x13wendy/options.proto\x1a\"wendycloud/v2/signed_request.proto\"\xd0\x01\n" +
 	"\n" +
 	"Permission\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aservice\x18\x02 \x01(\tR\aservice\x12\x14\n" +
 	"\x05label\x18\x03 \x01(\tR\x05label\x12 \n" +
 	"\vdescription\x18\x04 \x01(\tR\vdescription\x12#\n" +
-	"\rplatform_only\x18\x05 \x01(\bR\fplatformOnly\"\xc5\x02\n" +
+	"\rplatform_only\x18\x05 \x01(\bR\fplatformOnly\x127\n" +
+	"\x06target\x18\x06 \x01(\x0e2\x1f.wendycloud.v2.PermissionTargetR\x06target\"\xc5\x02\n" +
 	"\x04Role\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12%\n" +
@@ -1165,7 +1232,12 @@ const file_wendycloud_v2_roles_proto_rawDesc = "" +
 	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\"h\n" +
 	" ListEffectivePermissionsResponse\x12D\n" +
-	"\vpermissions\x18\x01 \x03(\v2\".wendycloud.v2.EffectivePermissionR\vpermissions*j\n" +
+	"\vpermissions\x18\x01 \x03(\v2\".wendycloud.v2.EffectivePermissionR\vpermissions*\x92\x01\n" +
+	"\x10PermissionTarget\x12!\n" +
+	"\x1dPERMISSION_TARGET_UNSPECIFIED\x10\x00\x12\"\n" +
+	"\x1ePERMISSION_TARGET_ORGANIZATION\x10\x01\x12\x1c\n" +
+	"\x18PERMISSION_TARGET_DEVICE\x10\x02\x12\x19\n" +
+	"\x15PERMISSION_TARGET_APP\x10\x03*j\n" +
 	"\bRoleKind\x12\x19\n" +
 	"\x15ROLE_KIND_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16ROLE_KIND_ORGANIZATION\x10\x01\x12\x14\n" +
@@ -1203,63 +1275,65 @@ func file_wendycloud_v2_roles_proto_rawDescGZIP() []byte {
 	return file_wendycloud_v2_roles_proto_rawDescData
 }
 
-var file_wendycloud_v2_roles_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_wendycloud_v2_roles_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
 var file_wendycloud_v2_roles_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_wendycloud_v2_roles_proto_goTypes = []any{
-	(RoleKind)(0),                            // 0: wendycloud.v2.RoleKind
-	(PermissionSource)(0),                    // 1: wendycloud.v2.PermissionSource
-	(*Permission)(nil),                       // 2: wendycloud.v2.Permission
-	(*Role)(nil),                             // 3: wendycloud.v2.Role
-	(*EffectivePermission)(nil),              // 4: wendycloud.v2.EffectivePermission
-	(*ListPermissionsRequest)(nil),           // 5: wendycloud.v2.ListPermissionsRequest
-	(*ListPermissionsResponse)(nil),          // 6: wendycloud.v2.ListPermissionsResponse
-	(*GetOrganizationCeilingRequest)(nil),    // 7: wendycloud.v2.GetOrganizationCeilingRequest
-	(*GetOrganizationCeilingResponse)(nil),   // 8: wendycloud.v2.GetOrganizationCeilingResponse
-	(*ListRolesRequest)(nil),                 // 9: wendycloud.v2.ListRolesRequest
-	(*ListRolesResponse)(nil),                // 10: wendycloud.v2.ListRolesResponse
-	(*GetRoleRequest)(nil),                   // 11: wendycloud.v2.GetRoleRequest
-	(*CreateRoleRequest)(nil),                // 12: wendycloud.v2.CreateRoleRequest
-	(*CloneRoleRequest)(nil),                 // 13: wendycloud.v2.CloneRoleRequest
-	(*UpdateRoleRequest)(nil),                // 14: wendycloud.v2.UpdateRoleRequest
-	(*DeleteRoleRequest)(nil),                // 15: wendycloud.v2.DeleteRoleRequest
-	(*DeleteRoleResponse)(nil),               // 16: wendycloud.v2.DeleteRoleResponse
-	(*ListEffectivePermissionsRequest)(nil),  // 17: wendycloud.v2.ListEffectivePermissionsRequest
-	(*ListEffectivePermissionsResponse)(nil), // 18: wendycloud.v2.ListEffectivePermissionsResponse
-	(*timestamppb.Timestamp)(nil),            // 19: google.protobuf.Timestamp
-	(*SignedRequest)(nil),                    // 20: wendycloud.v2.SignedRequest
+	(PermissionTarget)(0),                    // 0: wendycloud.v2.PermissionTarget
+	(RoleKind)(0),                            // 1: wendycloud.v2.RoleKind
+	(PermissionSource)(0),                    // 2: wendycloud.v2.PermissionSource
+	(*Permission)(nil),                       // 3: wendycloud.v2.Permission
+	(*Role)(nil),                             // 4: wendycloud.v2.Role
+	(*EffectivePermission)(nil),              // 5: wendycloud.v2.EffectivePermission
+	(*ListPermissionsRequest)(nil),           // 6: wendycloud.v2.ListPermissionsRequest
+	(*ListPermissionsResponse)(nil),          // 7: wendycloud.v2.ListPermissionsResponse
+	(*GetOrganizationCeilingRequest)(nil),    // 8: wendycloud.v2.GetOrganizationCeilingRequest
+	(*GetOrganizationCeilingResponse)(nil),   // 9: wendycloud.v2.GetOrganizationCeilingResponse
+	(*ListRolesRequest)(nil),                 // 10: wendycloud.v2.ListRolesRequest
+	(*ListRolesResponse)(nil),                // 11: wendycloud.v2.ListRolesResponse
+	(*GetRoleRequest)(nil),                   // 12: wendycloud.v2.GetRoleRequest
+	(*CreateRoleRequest)(nil),                // 13: wendycloud.v2.CreateRoleRequest
+	(*CloneRoleRequest)(nil),                 // 14: wendycloud.v2.CloneRoleRequest
+	(*UpdateRoleRequest)(nil),                // 15: wendycloud.v2.UpdateRoleRequest
+	(*DeleteRoleRequest)(nil),                // 16: wendycloud.v2.DeleteRoleRequest
+	(*DeleteRoleResponse)(nil),               // 17: wendycloud.v2.DeleteRoleResponse
+	(*ListEffectivePermissionsRequest)(nil),  // 18: wendycloud.v2.ListEffectivePermissionsRequest
+	(*ListEffectivePermissionsResponse)(nil), // 19: wendycloud.v2.ListEffectivePermissionsResponse
+	(*timestamppb.Timestamp)(nil),            // 20: google.protobuf.Timestamp
+	(*SignedRequest)(nil),                    // 21: wendycloud.v2.SignedRequest
 }
 var file_wendycloud_v2_roles_proto_depIdxs = []int32{
-	19, // 0: wendycloud.v2.Role.created_at:type_name -> google.protobuf.Timestamp
-	19, // 1: wendycloud.v2.Role.updated_at:type_name -> google.protobuf.Timestamp
-	0,  // 2: wendycloud.v2.Role.kind:type_name -> wendycloud.v2.RoleKind
-	1,  // 3: wendycloud.v2.EffectivePermission.source:type_name -> wendycloud.v2.PermissionSource
-	2,  // 4: wendycloud.v2.ListPermissionsResponse.permissions:type_name -> wendycloud.v2.Permission
-	3,  // 5: wendycloud.v2.ListRolesResponse.roles:type_name -> wendycloud.v2.Role
-	0,  // 6: wendycloud.v2.CreateRoleRequest.kind:type_name -> wendycloud.v2.RoleKind
-	4,  // 7: wendycloud.v2.ListEffectivePermissionsResponse.permissions:type_name -> wendycloud.v2.EffectivePermission
-	5,  // 8: wendycloud.v2.PermissionService.ListPermissions:input_type -> wendycloud.v2.ListPermissionsRequest
-	7,  // 9: wendycloud.v2.PermissionService.GetOrganizationCeiling:input_type -> wendycloud.v2.GetOrganizationCeilingRequest
-	9,  // 10: wendycloud.v2.RoleService.ListRoles:input_type -> wendycloud.v2.ListRolesRequest
-	11, // 11: wendycloud.v2.RoleService.GetRole:input_type -> wendycloud.v2.GetRoleRequest
-	20, // 12: wendycloud.v2.RoleService.CreateRole:input_type -> wendycloud.v2.SignedRequest
-	20, // 13: wendycloud.v2.RoleService.CloneRole:input_type -> wendycloud.v2.SignedRequest
-	20, // 14: wendycloud.v2.RoleService.UpdateRole:input_type -> wendycloud.v2.SignedRequest
-	20, // 15: wendycloud.v2.RoleService.DeleteRole:input_type -> wendycloud.v2.SignedRequest
-	17, // 16: wendycloud.v2.RoleService.ListEffectivePermissions:input_type -> wendycloud.v2.ListEffectivePermissionsRequest
-	6,  // 17: wendycloud.v2.PermissionService.ListPermissions:output_type -> wendycloud.v2.ListPermissionsResponse
-	8,  // 18: wendycloud.v2.PermissionService.GetOrganizationCeiling:output_type -> wendycloud.v2.GetOrganizationCeilingResponse
-	10, // 19: wendycloud.v2.RoleService.ListRoles:output_type -> wendycloud.v2.ListRolesResponse
-	3,  // 20: wendycloud.v2.RoleService.GetRole:output_type -> wendycloud.v2.Role
-	3,  // 21: wendycloud.v2.RoleService.CreateRole:output_type -> wendycloud.v2.Role
-	3,  // 22: wendycloud.v2.RoleService.CloneRole:output_type -> wendycloud.v2.Role
-	3,  // 23: wendycloud.v2.RoleService.UpdateRole:output_type -> wendycloud.v2.Role
-	16, // 24: wendycloud.v2.RoleService.DeleteRole:output_type -> wendycloud.v2.DeleteRoleResponse
-	18, // 25: wendycloud.v2.RoleService.ListEffectivePermissions:output_type -> wendycloud.v2.ListEffectivePermissionsResponse
-	17, // [17:26] is the sub-list for method output_type
-	8,  // [8:17] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	0,  // 0: wendycloud.v2.Permission.target:type_name -> wendycloud.v2.PermissionTarget
+	20, // 1: wendycloud.v2.Role.created_at:type_name -> google.protobuf.Timestamp
+	20, // 2: wendycloud.v2.Role.updated_at:type_name -> google.protobuf.Timestamp
+	1,  // 3: wendycloud.v2.Role.kind:type_name -> wendycloud.v2.RoleKind
+	2,  // 4: wendycloud.v2.EffectivePermission.source:type_name -> wendycloud.v2.PermissionSource
+	3,  // 5: wendycloud.v2.ListPermissionsResponse.permissions:type_name -> wendycloud.v2.Permission
+	4,  // 6: wendycloud.v2.ListRolesResponse.roles:type_name -> wendycloud.v2.Role
+	1,  // 7: wendycloud.v2.CreateRoleRequest.kind:type_name -> wendycloud.v2.RoleKind
+	5,  // 8: wendycloud.v2.ListEffectivePermissionsResponse.permissions:type_name -> wendycloud.v2.EffectivePermission
+	6,  // 9: wendycloud.v2.PermissionService.ListPermissions:input_type -> wendycloud.v2.ListPermissionsRequest
+	8,  // 10: wendycloud.v2.PermissionService.GetOrganizationCeiling:input_type -> wendycloud.v2.GetOrganizationCeilingRequest
+	10, // 11: wendycloud.v2.RoleService.ListRoles:input_type -> wendycloud.v2.ListRolesRequest
+	12, // 12: wendycloud.v2.RoleService.GetRole:input_type -> wendycloud.v2.GetRoleRequest
+	21, // 13: wendycloud.v2.RoleService.CreateRole:input_type -> wendycloud.v2.SignedRequest
+	21, // 14: wendycloud.v2.RoleService.CloneRole:input_type -> wendycloud.v2.SignedRequest
+	21, // 15: wendycloud.v2.RoleService.UpdateRole:input_type -> wendycloud.v2.SignedRequest
+	21, // 16: wendycloud.v2.RoleService.DeleteRole:input_type -> wendycloud.v2.SignedRequest
+	18, // 17: wendycloud.v2.RoleService.ListEffectivePermissions:input_type -> wendycloud.v2.ListEffectivePermissionsRequest
+	7,  // 18: wendycloud.v2.PermissionService.ListPermissions:output_type -> wendycloud.v2.ListPermissionsResponse
+	9,  // 19: wendycloud.v2.PermissionService.GetOrganizationCeiling:output_type -> wendycloud.v2.GetOrganizationCeilingResponse
+	11, // 20: wendycloud.v2.RoleService.ListRoles:output_type -> wendycloud.v2.ListRolesResponse
+	4,  // 21: wendycloud.v2.RoleService.GetRole:output_type -> wendycloud.v2.Role
+	4,  // 22: wendycloud.v2.RoleService.CreateRole:output_type -> wendycloud.v2.Role
+	4,  // 23: wendycloud.v2.RoleService.CloneRole:output_type -> wendycloud.v2.Role
+	4,  // 24: wendycloud.v2.RoleService.UpdateRole:output_type -> wendycloud.v2.Role
+	17, // 25: wendycloud.v2.RoleService.DeleteRole:output_type -> wendycloud.v2.DeleteRoleResponse
+	19, // 26: wendycloud.v2.RoleService.ListEffectivePermissions:output_type -> wendycloud.v2.ListEffectivePermissionsResponse
+	18, // [18:27] is the sub-list for method output_type
+	9,  // [9:18] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_wendycloud_v2_roles_proto_init() }
@@ -1277,7 +1351,7 @@ func file_wendycloud_v2_roles_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wendycloud_v2_roles_proto_rawDesc), len(file_wendycloud_v2_roles_proto_rawDesc)),
-			NumEnums:      2,
+			NumEnums:      3,
 			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   2,
