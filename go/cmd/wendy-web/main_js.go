@@ -289,6 +289,9 @@ func (b *bridge) handle(r request) (any, error) {
 			// credential before the certificate exists; auth-certificate waits for it.
 			DeferCertificate bool `json:"deferCertificate"`
 			Retry            bool `json:"retry"`
+			// PrepareKey makes auth-redirect-begin generate the operator key and
+			// keep it with the pending sign-in.
+			PrepareKey bool `json:"prepareKey"`
 			org
 		}
 		if err := json.Unmarshal(r.Params, &p); err != nil {
@@ -322,6 +325,9 @@ func (b *bridge) handle(r request) (any, error) {
 			// For the issuer's logout: read it before auth-signout forgets it.
 			return b.auth.IDTokenHint(), nil
 		case "auth-redirect-begin":
+			if p.PrepareKey {
+				return b.auth.BeginRedirectWithKey(ctx, p.Email, p.Issuer, p.Redirect)
+			}
 			return b.auth.BeginRedirect(ctx, p.Email, p.Issuer, p.Redirect)
 		case "auth-redirect-complete":
 			callback := browserauth.RedirectCallback{Pending: p.Pending, Redirect: p.Redirect, Code: p.Code, State: p.State, Issuer: p.Issuer, Error: p.Error}

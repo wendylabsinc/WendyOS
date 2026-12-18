@@ -229,6 +229,20 @@ func (s *Session) prepareLogin(ctx context.Context, email, issuer, redirect stri
 	}
 	return m, m.Authorize + "?" + strings.ReplaceAll(q.Encode(), "+", "%20"), pending, nil
 }
+
+// useSeed makes the operator key from an ML-DSA-65 seed.
+func (s *Session) useSeed(seed []byte) error {
+	sk, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), seed)
+	if err != nil {
+		return err
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(sk)
+	if err != nil {
+		return err
+	}
+	s.key, s.privatePEM = sk, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	return nil
+}
 func (s *Session) generateKey() error {
 	private, err := certs.GenerateMLDSAKeyPair()
 	if err != nil {
