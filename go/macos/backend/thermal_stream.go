@@ -6,20 +6,16 @@ import (
 	"io"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/camera"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-type thermalVideoClient interface {
-	StreamVideo(context.Context, *pb.StreamVideoRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[pb.VideoFrame], error)
-}
-
 // Retry the subscription, not capture. This also serves inline viewers which
 // do not own the camera wall's retry loop. Cancellation belongs to the same
 // camera generation throughout, so pausing or replacing it stops every retry.
-func (b *Backend) runThermalCamera(ctx context.Context, client thermalVideoClient, req *pb.StreamVideoRequest, profile *pb.ThermalCamera, session, streamID uint64, timeout time.Duration) {
+func (b *Backend) runThermalCamera(ctx context.Context, client camera.VideoClient, req *pb.StreamVideoRequest, profile *pb.ThermalCamera, session, streamID uint64, timeout time.Duration) {
 	var summary thermalSummaryTracker
 	failures := 0
 	for ctx.Err() == nil {
@@ -57,7 +53,7 @@ func retryThermalStream(err error) bool {
 	}
 }
 
-func (b *Backend) receiveThermalCamera(parent context.Context, client thermalVideoClient, req *pb.StreamVideoRequest, profile *pb.ThermalCamera, session, streamID uint64, timeout time.Duration, summary *thermalSummaryTracker) (bool, error) {
+func (b *Backend) receiveThermalCamera(parent context.Context, client camera.VideoClient, req *pb.StreamVideoRequest, profile *pb.ThermalCamera, session, streamID uint64, timeout time.Duration, summary *thermalSummaryTracker) (bool, error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	type result struct {
@@ -66,7 +62,7 @@ func (b *Backend) receiveThermalCamera(parent context.Context, client thermalVid
 	}
 	frames := make(chan result, 1)
 	go func() {
-		stream, err := client.StreamVideo(ctx, req)
+		stream, err := camera.Open(ctx, client, req, nil)
 		for {
 			var frame *pb.VideoFrame
 			if err == nil {
