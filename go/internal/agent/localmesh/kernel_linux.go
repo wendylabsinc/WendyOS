@@ -291,10 +291,10 @@ func defaultIPv6Route(dst *net.IPNet) bool {
 }
 
 func NewKernel(device meshid.Device) (*Kernel, error) {
-	return newKernel(device, 0)
+	return newKernel(device, 0, 0)
 }
 
-func newKernel(device meshid.Device, agentPort uint16) (*Kernel, error) {
+func newKernel(device meshid.Device, agentPort, registryPort uint16) (*Kernel, error) {
 	if !device.IsValid() {
 		return nil, errors.New("wendy net kernel needs a device principal")
 	}
@@ -374,7 +374,7 @@ func newKernel(device meshid.Device, agentPort uint16) (*Kernel, error) {
 		return nil, kernelOperationError("install operator IPv6 policy rule", kernelPolicyRequirement, err)
 	}
 	k.operatorRule = operatorRule
-	if err = k.installIngress(agentPort); err != nil {
+	if err = k.installIngress(agentPort, registryPort); err != nil {
 		return nil, fmt.Errorf("protect mesh peer ingress: %w", err)
 	}
 	if err = k.enableForwarding(); err != nil {

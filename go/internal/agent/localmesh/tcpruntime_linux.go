@@ -100,7 +100,9 @@ func runTCPConfigWithNode(parent context.Context, configDir string, id TCPIdenti
 		}
 		defer tlsListener.Close()
 	}
-	node, err := NewNode(ctx, stateDir, credentials, id.Name, id.AgentPort, id.AppEndpoints)
+	node, err := newNode(ctx, stateDir, credentials, id.Name, id.AgentPort, func(self meshid.Device) (PacketNetwork, error) {
+		return newHostNetwork(self, id.AgentPort, id.RegistryPort)
+	}, id.AppEndpoints)
 	if err != nil {
 		return err
 	}

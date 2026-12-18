@@ -411,20 +411,58 @@ func TestIngressRulesRemovedAfterClose(t *testing.T) {
 		t.Skip("requires disposable network namespace")
 	}
 	self, _ := testDevices(t)
-	k, err := newKernel(self, 50052)
+	k, err := newKernel(self, 50052, 5000)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, r := range ingressRules(self.MeshAddress().String(), 50052) {
-		if _, err := ingressCommand(append([]string{"-C", "INPUT"}, r...)...); err != nil {
+	if _, err := ingressCommand(append([]string{"-C", "INPUT"}, ingressJump()...)...); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range ingressRules(self.MeshAddress().String(), 50052, 5000) {
+		if _, err := ingressCommand(append([]string{"-C", ingressChain}, r...)...); err != nil {
 			t.Error(err)
 		}
 	}
 	if err := k.Close(); err != nil {
 		t.Fatal(err)
 	}
-	out, err := ingressCommand("-S", "INPUT")
-	if err != nil || strings.Contains(string(out), ingressOwner) {
+	out, err := ingressCommand("-S")
+	if err != nil || strings.Contains(string(out), ingressOwner) || strings.Contains(string(out), ingressChain) {
 		t.Fatalf("after close %s, %v", out, err)
+	}
+}
+
+// Older agents remove the Internet marker from INPUT before starting
+// carriers. Pin the exact marker independently of the production constant.
+func TestIngressDowngradeDetachesPolicy(t *testing.T) {
+	if os.Getenv("WENDY_LOCALMESH_ISOLATED_TEST") != "1" {
+		t.Skip("requires disposable network namespace")
+	}
+	self, _ := testDevices(t)
+	k := &Kernel{device: self}
+	if err := k.installIngress(50052, 5000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := reclaimIngress(); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := ingressCommand("-D", "INPUT", "-i", "wlmp+", "-m", "comment", "--comment", "wendy-mesh-internet", "-j", ingressChain); err != nil {
+		t.Fatal(err)
+	}
+	out, err := ingressCommand("-S", "INPUT")
+	if err != nil || strings.Contains(string(out), "wlmp+") {
+		t.Fatalf("downgrade retained ingress: %s %v", out, err)
+	}
+	if err := reclaimIngress(); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.installIngress(50053, 0); err != nil {
+		t.Fatal(err)
+	}
+	out, err = ingressCommand("-S", ingressChain)
+	if err != nil || strings.Contains(string(out), "--dport 5000") || !strings.Contains(string(out), "--dport 50053") {
+		t.Fatalf("stale port after upgrade: %s %v", out, err)
 	}
 }

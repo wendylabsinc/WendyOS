@@ -11,10 +11,11 @@ import (
 	"strings"
 
 	"github.com/vishvananda/netlink"
+	"github.com/wendylabsinc/wendy/go/internal/agent/hostnetwork"
 	"golang.org/x/sys/unix"
 )
 
-const internetMarker = "wendy-mesh-internet"
+const internetMarker = hostnetwork.MeshInternetMarker
 
 type internetRule struct {
 	family, table, chain string
@@ -64,7 +65,9 @@ func reclaimInternetRules(ctx context.Context) error {
 						owned = true
 					}
 				}
-				if !owned {
+				// Recreating sharing while carriers are active must preserve
+				// the base ingress policy. Older agents detach it on rollback.
+				if !owned || slices.Contains(fields, hostnetwork.MeshIngressChain) {
 					continue
 				}
 				for i := range fields {
