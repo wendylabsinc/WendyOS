@@ -84,3 +84,10 @@ func cameraNeedsCredentials(err error) (uint32, bool) {
 	id, err := strconv.ParseUint(info.GetMetadata()["device_id"], 10, 32)
 	return uint32(id), err == nil
 }
+
+// IsProducerRestart reports whether the agent ended a stream to replace its
+// capture pipeline. A viewer that rejoins should start a fresh decoder since
+// the new producer can have different encoding parameters.
+func IsProducerRestart(err error) bool {
+	return streamreason.Has(err, streamreason.CameraProducerRestarted)
+}
