@@ -697,20 +697,7 @@ func (b *Backend) StartCamera(camera uint32, streamID, sessionID uint64, expecte
 	streamCtx, stop := context.WithCancel(b.life)
 	b.videoStops[camera] = cameraSubscription{stream: streamID, stop: stop}
 	device := b.cameraDevices[camera]
-	thermalProfile := thermal.CameraProfile(device)
-	isThermal := thermalProfile != nil
-	request := &pb.StreamVideoRequest{DeviceId: camera, StableId: device.GetStableId(), Codec: pb.VideoCodec_VIDEO_CODEC_H264}
-	if isThermal {
-		request.Codec = pb.VideoCodec_VIDEO_CODEC_RAW
-		request.AdaptiveFramerate = true
-		// Capable agents choose the adapter's mode as their default. Joining
-		// without explicit dimensions shares an existing viewer's capture.
-		// Older agents need the legacy adapter's explicit mode request.
-		if device.GetThermal() == nil {
-			request.Width, request.Height = thermalProfile.CaptureWidth, thermalProfile.CaptureHeight
-		}
-	}
-	if isThermal {
+	if request, thermalProfile := thermal.StreamRequest(device); thermalProfile != nil {
 		session, timeout := b.session, b.cameraFirstFrameTimeout
 		go func() {
 			defer stop()
@@ -718,6 +705,7 @@ func (b *Backend) StartCamera(camera uint32, streamID, sessionID uint64, expecte
 		}()
 		return nil
 	}
+	request := &pb.StreamVideoRequest{DeviceId: camera, StableId: device.GetStableId(), Codec: pb.VideoCodec_VIDEO_CODEC_H264}
 	stream, err := cameraclient.Open(streamCtx, conn.VideoService, request, nil)
 	if err != nil {
 		stop()
