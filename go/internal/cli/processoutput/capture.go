@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -26,10 +27,11 @@ const (
 
 var errorWord = regexp.MustCompile(`(?i)\berror\b`)
 
-// Capture writes the full byte stream to a log. Its caller must serialize
-// writes. os/exec does this when stdout and stderr share the same Capture.
+// Capture writes both subprocess streams to a single log.
 type Capture struct {
+	mu            sync.Mutex
 	console       io.Writer
+	stderr        io.Writer
 	log           io.Writer
 	logErr        error
 	verbose       bool
@@ -46,10 +48,11 @@ type Capture struct {
 	lines      int
 }
 
-// New optionally styles the live terminal line with styleProgress.
-func New(console, log io.Writer, verbose bool, styleProgress func(string) string) *Capture {
-	c := &Capture{console: console, log: log, verbose: verbose, styleProgress: styleProgress}
-	if file, ok := console.(*os.File); !verbose && ok && term.IsTerminal(int(file.Fd())) && os.Getenv("TERM") != "dumb" {
+// New streams verbose output to stdout and stderr separately. Otherwise
+// it optionally styles the live terminal line on stdout with styleProgress.
+func New(stdout, stderr, log io.Writer, verbose bool, styleProgress func(string) string) *Capture {
+	c := &Capture{console: stdout, stderr: stderr, log: log, verbose: verbose, styleProgress: styleProgress}
+	if file, ok := stdout.(*os.File); !verbose && ok && term.IsTerminal(int(file.Fd())) && os.Getenv("TERM") != "dumb" {
 		c.tty = file
 	}
 	return c
@@ -61,6 +64,9 @@ func (c *Capture) Run(ctx context.Context, cmd *exec.Cmd) error {
 	configureCancellation(cmd)
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Stdout, cmd.Stderr = c, c
+	if c.verbose {
+		cmd.Stderr = stderrWriter{c}
+	}
 	err := cmd.Run()
 	c.finishLine()
 	if ctx.Err() != nil {
@@ -92,10 +98,23 @@ func (c *Capture) writeLog(p []byte) {
 	}
 }
 
+type stderrWriter struct{ capture *Capture }
+
+func (w stderrWriter) Write(p []byte) (int, error) {
+	return w.capture.write(p, w.capture.stderr)
+}
+
 func (c *Capture) Write(p []byte) (int, error) {
+	return c.write(p, c.console)
+}
+
+func (c *Capture) write(p []byte, dst io.Writer) (int, error) {
+	// With separate writers, os/exec copies stdout and stderr concurrently.
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.writeLog(p)
 	if c.verbose {
-		_, _ = c.console.Write(p)
+		_, _ = dst.Write(p)
 	} else {
 		c.collect(p)
 	}

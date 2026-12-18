@@ -270,7 +270,7 @@ func TestFinishLiteBuildLogWarnsWhenRemovalFails(t *testing.T) {
 	}
 
 	var console bytes.Buffer
-	capture := processoutput.New(&console, file, false, nil)
+	capture := processoutput.New(&console, io.Discard, file, false, nil)
 	_, _ = io.WriteString(capture, "compiling firmware\n")
 	if err := finishLiteBuildLog(t.Context(), &console, capture, file, nil); err != nil {
 		t.Fatalf("cleanup blocked the successful build: %v", err)
@@ -292,7 +292,7 @@ func TestFinishLiteBuildLogInterrupted(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			capture := processoutput.New(&console, file, verbose, nil)
+			capture := processoutput.New(&console, io.Discard, file, verbose, nil)
 			const content = "compiling firmware\n"
 			_, _ = io.WriteString(capture, content)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -357,7 +357,7 @@ esac
 	}
 
 	var console, log bytes.Buffer
-	capture := processoutput.New(&console, &log, false, nil)
+	capture := processoutput.New(&console, io.Discard, &log, false, nil)
 	capture.StartStep("Building Wendy Lite...")
 	if err := runLiteCompanionBuildFn(t.Context(), capture, t.TempDir(), "v6.0.3", liteCompanionStaging, false); err != nil {
 		t.Fatal(err)

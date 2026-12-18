@@ -28,7 +28,7 @@ func TestCaptureTerminalProgress(t *testing.T) {
 
 	var log bytes.Buffer
 	gray := func(line string) string { return "\x1b[38;5;240m" + line + "\x1b[0m" }
-	capture := New(terminal, &log, false, gray)
+	capture := New(terminal, io.Discard, &log, false, gray)
 	ctx := t.Context()
 	cmd := exec.CommandContext(ctx, "sh", "-c", "printf ' -- a very long compiler line\n' >&2")
 	capture.StartStep("Installing ESP-IDF toolchain...")
@@ -55,13 +55,33 @@ func TestCaptureTerminalProgress(t *testing.T) {
 	}
 }
 
+func TestCaptureVerboseStreams(t *testing.T) {
+	var stdout, stderr, log bytes.Buffer
+	capture := New(&stdout, &stderr, &log, true, nil)
+	ctx := t.Context()
+	cmd := exec.CommandContext(ctx, "sh", "-c", "printf 'compiling\n'; printf 'missing header\n' >&2; exit 1")
+	if err := capture.Run(ctx, cmd); err == nil {
+		t.Fatal("expected build failure")
+	}
+	if err := capture.Finish(true); err != nil {
+		t.Fatal(err)
+	}
+	if stdout.String() != "compiling\n" || stderr.String() != "missing header\n" {
+		t.Fatalf("stdout = %q, stderr = %q", stdout.String(), stderr.String())
+	}
+	// The two pipes can be drained in either order.
+	if got := log.String(); got != stdout.String()+stderr.String() && got != stderr.String()+stdout.String() {
+		t.Fatalf("unexpected combined log %q", got)
+	}
+}
+
 func TestCaptureCancellationStopsChild(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	reader, writer := io.Pipe()
 	defer reader.Close()
 	defer writer.Close()
-	capture := New(io.Discard, writer, true, nil)
+	capture := New(io.Discard, io.Discard, writer, true, nil)
 	cmd := exec.CommandContext(ctx, "sh", "-c", "sleep 30 & printf ready; wait")
 	done := make(chan error, 1)
 	go func() { done <- capture.Run(ctx, cmd) }()

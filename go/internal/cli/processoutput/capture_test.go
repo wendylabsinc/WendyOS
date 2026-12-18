@@ -5,13 +5,14 @@ package processoutput
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 )
 
 func TestCaptureFailureExcerpt(t *testing.T) {
 	var console, log bytes.Buffer
-	capture := New(&console, &log, false, nil)
+	capture := New(&console, io.Discard, &log, false, nil)
 	capture.Write([]byte("hidden\r\n\x1b[31mcompiler ER"))
 	capture.Write([]byte("ROR\x1b[0m: missing header\n"))
 	for i := range 250 {
@@ -37,7 +38,7 @@ func TestCaptureVerboseAndFallback(t *testing.T) {
 	const output = "CMake stopped\r\nno diagnostics"
 	for _, verbose := range []bool{false, true} {
 		var console, log bytes.Buffer
-		capture := New(&console, &log, verbose, nil)
+		capture := New(&console, io.Discard, &log, verbose, nil)
 		fmt.Fprint(capture, output)
 		if err := capture.Finish(true); err != nil {
 			t.Fatal(err)

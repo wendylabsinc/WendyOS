@@ -547,7 +547,10 @@ func runOSInstall(ctx context.Context, cmd *cobra.Command, nightly bool, flagDev
 	ctx, finish := startActivationOperation(ctx, "install", "wendy install")
 	defer func() { finish(retErr) }()
 	// The Wendy Lite build clones its sources: no manifest is fetched.
-	liteOpts := liteBuildOptions{nightly: nightly, version: flagVersion, attrs: buildAttrs, wifi: wifi, deviceName: deviceName, preOpts: *preOpts, verbose: verbose, out: cmd.OutOrStdout()}
+	liteOpts := liteBuildOptions{
+		nightly: nightly, version: flagVersion, attrs: buildAttrs, wifi: wifi, deviceName: deviceName, preOpts: *preOpts,
+		verbose: verbose, out: cmd.OutOrStdout(), errOut: cmd.ErrOrStderr(),
+	}
 	if flagDeviceType == liteBuildDeviceType {
 		if err := refuseClose(*preOpts, "Wendy Lite"); err != nil {
 			return err

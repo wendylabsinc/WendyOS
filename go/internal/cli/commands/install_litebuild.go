@@ -116,8 +116,10 @@ type liteBuildOptions struct {
 	// required are not used, nothing is asked, and the answers of the last
 	// install are neither used nor replaced.
 	simulator string
-	// out receives the build output; nil is stdout.
+	// out and errOut default to stdout and stderr. Verbose builds
+	// forward the subprocess streams separately.
 	out          io.Writer
+	errOut       io.Writer
 	captureBuild bool
 	verbose      bool
 	// beforeBuild gathers provisioning after the configurator questions.
@@ -552,7 +554,10 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (_ *liteFirmware
 		if err != nil {
 			return nil, fmt.Errorf("creating Wendy Lite build log: %w", err)
 		}
-		capture := processoutput.New(console, file, o.verbose, tui.Dim)
+		if o.errOut == nil {
+			o.errOut = os.Stderr
+		}
+		capture := processoutput.New(console, o.errOut, file, o.verbose, tui.Dim)
 		out = capture
 		defer func() {
 			retErr = finishLiteBuildLog(ctx, console, capture, file, retErr)
