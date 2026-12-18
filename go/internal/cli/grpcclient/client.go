@@ -115,7 +115,11 @@ type AgentConnection struct {
 	// where the connection identity can't be re-derived from Host alone (e.g. the cloud
 	// tunnel, which is pinned to a specific asset id). nil for plain LAN
 	// connections, where the caller re-dials Host directly.
-	Reconnect            func(context.Context) (*AgentConnection, error)
+	Reconnect func(context.Context) (*AgentConnection, error)
+	// DialStandard is set on a connection dialed for live video. It opens a
+	// connection to the same device with the standard receive window, for an
+	// agent that cannot recover from skipped video.
+	DialStandard         func(context.Context) (*AgentConnection, error)
 	AgentService         agentpb.WendyAgentServiceClient
 	ContainerService     agentpb.WendyContainerServiceClient
 	ShellService         agentpb.WendyShellServiceClient
@@ -560,7 +564,15 @@ func ConnectWithTLSAndPins(ctx context.Context, address string, certInfo *config
 // broker, which must pin its retained transport open (grpc.WithIdleTimeout(0))
 // because for it a teardown-and-redial is a trust event, not a transparency.
 func ConnectWithTLSExpecting(ctx context.Context, address string, certInfo *config.CertificateInfo, pins certs.PinChecker, expected *certs.WendyIdentity, extraOpts ...grpc.DialOption) (*AgentConnection, error) {
-	return connectWithTLS(ctx, address, certInfo, pins, expected, false, extraOpts...)
+	return connectWithTLS(ctx, address, certInfo, pins, expected, false, false, extraOpts...)
+}
+
+// ConnectWithTLSAdaptiveWindow is ConnectWithTLSExpecting without a pinned
+// receive window: gRPC starts small and sizes it from the measured link. A
+// pinned window cannot be unset by a later option, so extraOpts must not
+// pin one either.
+func ConnectWithTLSAdaptiveWindow(ctx context.Context, address string, certInfo *config.CertificateInfo, pins certs.PinChecker, expected *certs.WendyIdentity, extraOpts ...grpc.DialOption) (*AgentConnection, error) {
+	return connectWithTLS(ctx, address, certInfo, pins, expected, false, true, extraOpts...)
 }
 
 // ConnectWithTLSFirstContact connects to a device this CLI has no saved
@@ -569,14 +581,14 @@ func ConnectWithTLSExpecting(ctx context.Context, address string, certInfo *conf
 // pins; only the comparison with a saved identity is missing. The device
 // decides whether it accepts certInfo. The connection is marked NoSavedIdentity.
 func ConnectWithTLSFirstContact(ctx context.Context, address string, certInfo *config.CertificateInfo, pins certs.PinChecker) (*AgentConnection, error) {
-	conn, err := connectWithTLS(ctx, address, certInfo, pins, nil, true)
+	conn, err := connectWithTLS(ctx, address, certInfo, pins, nil, true, false)
 	if conn != nil {
 		conn.NoSavedIdentity = true
 	}
 	return conn, err
 }
 
-func connectWithTLS(ctx context.Context, address string, certInfo *config.CertificateInfo, pins certs.PinChecker, expected *certs.WendyIdentity, firstContact bool, extraOpts ...grpc.DialOption) (*AgentConnection, error) {
+func connectWithTLS(ctx context.Context, address string, certInfo *config.CertificateInfo, pins certs.PinChecker, expected *certs.WendyIdentity, firstContact, adaptiveWindow bool, extraOpts ...grpc.DialOption) (*AgentConnection, error) {
 	observedOrg := new(atomic.Int32)
 	observedIdentity := new(atomic.Pointer[certs.WendyIdentity])
 	mismatch := new(atomic.Pointer[certs.IdentityMismatchError])
@@ -594,8 +606,6 @@ func connectWithTLS(ctx context.Context, address string, certInfo *config.Certif
 	}
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(transport),
-		grpc.WithInitialWindowSize(grpcInitialStreamWindow),
-		grpc.WithInitialConnWindowSize(grpcInitialConnWindow),
 		grpc.WithReadBufferSize(grpcReadBufferSize),
 		grpc.WithWriteBufferSize(grpcWriteBufferSize),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{
@@ -603,6 +613,9 @@ func connectWithTLS(ctx context.Context, address string, certInfo *config.Certif
 			Timeout:             grpcKeepaliveTimeout,
 			PermitWithoutStream: false,
 		}),
+	}
+	if !adaptiveWindow {
+		opts = append(opts, grpc.WithInitialWindowSize(grpcInitialStreamWindow), grpc.WithInitialConnWindowSize(grpcInitialConnWindow))
 	}
 	dialOpts, tcpDial := agentTCPDialOptions(address)
 	opts = append(opts, dialOpts...)

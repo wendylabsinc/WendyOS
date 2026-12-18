@@ -8,6 +8,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -135,6 +136,25 @@ func connectCloudDiscoveryDevice(ctx context.Context, auth *config.AuthConfig, a
 	return connectCloudDevicePreferLAN(ctx, auth, asset, brokerURL)
 }
 
+type liveVideoKey struct{}
+
+// withLiveVideo asks a Cloud tunnel dial for a connection that keeps live
+// video current. The caller must check the agent for video recovery on that
+// connection before streaming, and use DialStandard without it.
+func withLiveVideo(ctx context.Context) context.Context {
+	return context.WithValue(ctx, liveVideoKey{}, true)
+}
+
+// A native session shares its connection with transfers, which need the
+// standard window.
+func wantsLiveVideo(ctx context.Context) bool {
+	live, _ := ctx.Value(liveVideoKey{}).(bool)
+	_, shared := ctx.Value(tunnelContextKey{}).(*tunnelGeneration)
+	return live && !shared
+}
+
+var errLiveVideoTransportEnded = errors.New("the live video connection ended")
+
 func connectCloudDiscoveryTransport(ctx context.Context, auth *config.AuthConfig, asset cloudDiscoveryDevice, brokerURL string) (*grpcclient.AgentConnection, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -165,9 +185,16 @@ func connectCloudDiscoveryTransport(ctx context.Context, auth *config.AuthConfig
 		features = cloudTCPFeaturesFor(ctx, auth, asset)
 	}
 	cert := auth.Certificates[0]
+	live := wantsLiveVideo(ctx)
+	var dialed atomic.Bool
 	dialOpt := clouddefaults.TunnelDialer(func(tunnelCtx context.Context) (net.Conn, error) {
 		if leafExpired([]config.CertificateInfo{cert}) {
 			return nil, errHeldSignInExpired
+		}
+		// The viewer checks one transport for video recovery. A later one
+		// could reach a restarted or rolled-back agent, so it never opens.
+		if live && dialed.Swap(true) {
+			return nil, errLiveVideoTransportEnded
 		}
 		// A new management transport may reach a restarted or rolled-back
 		// agent. Keep a recent negative observation to throttle failed probes.
@@ -178,21 +205,34 @@ func connectCloudDiscoveryTransport(ctx context.Context, auth *config.AuthConfig
 	})
 
 	expectedIdentity := cloudDiscoveryIdentity(auth, asset)
-	agentConn, err := connectCloudAgentTransport(ctx, cert, expectedIdentity,
+	options := []grpc.DialOption{
 		dialOpt,
 		grpc.WithChainUnaryInterceptor(features.ObserveVersion),
-		grpc.WithInitialWindowSize(8*1024*1024),
-		grpc.WithInitialConnWindowSize(16*1024*1024),
-		grpc.WithReadBufferSize(256*1024),
-		grpc.WithWriteBufferSize(256*1024),
+		grpc.WithReadBufferSize(256 * 1024),
+		grpc.WithWriteBufferSize(256 * 1024),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{
 			Time:                tunneledKeepalivePing,
 			Timeout:             tunneledKeepaliveACKTimeout,
 			PermitWithoutStream: true,
 		}),
-	)
+	}
+	connect := grpcclient.ConnectWithTLSAdaptiveWindow
+	if !live {
+		// A pinned window lets the agent send this much before its Send
+		// blocks. That suits transfers, but at camera bitrates it is many
+		// seconds of video the agent can no longer skip.
+		connect = grpcclient.ConnectWithTLSExpecting
+		options = append(options, grpc.WithInitialWindowSize(8*1024*1024), grpc.WithInitialConnWindowSize(16*1024*1024))
+	}
+	agentConn, err := dialCloudAgentTransport(ctx, connect, cert, expectedIdentity, options...)
 	if err != nil {
 		return nil, fmt.Errorf("creating tunnelled gRPC connection: %w", err)
+	}
+	if live {
+		agentConn.DialStandard = func(next context.Context) (*grpcclient.AgentConnection, error) {
+			next = context.WithValue(carryTunnelSession(next, ctx), liveVideoKey{}, false)
+			return connectCloudDiscoveryTransport(next, auth, asset, brokerURL)
+		}
 	}
 
 	// The public connection address stays empty for Cloud routing; the
@@ -301,16 +341,22 @@ func waitForCloudDeviceRestart(ctx context.Context, name, id string, connect fun
 	}
 }
 
+type agentTLSConnect func(context.Context, string, *config.CertificateInfo, certs.PinChecker, *certs.WendyIdentity, ...grpc.DialOption) (*grpcclient.AgentConnection, error)
+
 // connectCloudAgentTransport uses the normal agent mTLS policy over the
 // authorized relay byte stream. The cache target names the complete expected
 // device identity rather than the shared tunnel label or a Cloud display name;
 // the normal cache also binds the selected operator leaf certificate.
 func connectCloudAgentTransport(ctx context.Context, cert config.CertificateInfo, expectedIdentity certs.WendyIdentity, options ...grpc.DialOption) (*grpcclient.AgentConnection, error) {
+	return dialCloudAgentTransport(ctx, grpcclient.ConnectWithTLSExpecting, cert, expectedIdentity, options...)
+}
+
+func dialCloudAgentTransport(ctx context.Context, connect agentTLSConnect, cert config.CertificateInfo, expectedIdentity certs.WendyIdentity, options ...grpc.DialOption) (*grpcclient.AgentConnection, error) {
 	target := fmt.Sprintf("passthrough:///cloud-agent-%x", sha256.Sum256([]byte(expectedIdentity.IdentityKey())))
 	options = append(options, grpc.WithConnectParams(grpc.ConnectParams{
 		Backoff: backoff.DefaultConfig, MinConnectTimeout: cloudAgentConnectTimeout,
 	}))
-	return grpcclient.ConnectWithTLSExpecting(ctx, target, &cert, nil, &expectedIdentity, options...)
+	return connect(ctx, target, &cert, nil, &expectedIdentity, options...)
 }
 
 func openBrokerTunnel(ctx context.Context, brokerConn *grpc.ClientConn, auth *config.AuthConfig, assetID int32, remotePort uint32) (net.Conn, error) {
