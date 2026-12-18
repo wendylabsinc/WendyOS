@@ -20,6 +20,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/wendylabsinc/wendy/go/camera"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 )
@@ -129,17 +130,13 @@ func snapshotInteger(req mcpgo.CallToolRequest, name string, fallback int64, min
 	return 0, fmt.Errorf("%s must be an integer between %d and %d", name, minimum, maximum)
 }
 
-type cameraSnapshotClient interface {
-	StreamVideo(context.Context, *agentpb.StreamVideoRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[agentpb.VideoFrame], error)
-}
-
 // captureCameraSnapshot reuses StreamVideo's multiplexed capture and active
 // connection. Canceling this subscriber releases its camera capture without
 // disconnecting the device or disturbing other viewers.
-func captureCameraSnapshot(ctx context.Context, client cameraSnapshotClient, request *agentpb.StreamVideoRequest, decoder func(context.Context, agentpb.VideoCodec) (*exec.Cmd, error)) (cameraSnapshot, error) {
+func captureCameraSnapshot(ctx context.Context, client camera.VideoClient, request *agentpb.StreamVideoRequest, decoder func(context.Context, agentpb.VideoCodec) (*exec.Cmd, error)) (cameraSnapshot, error) {
 	captureCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stream, err := client.StreamVideo(captureCtx, request, grpc.MaxCallRecvMsgSize(8<<20))
+	stream, err := camera.Open(captureCtx, client, request, nil, grpc.MaxCallRecvMsgSize(8<<20))
 	if err != nil {
 		return cameraSnapshot{}, err
 	}
