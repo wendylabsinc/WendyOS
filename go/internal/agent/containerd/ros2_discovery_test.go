@@ -68,3 +68,30 @@ func TestROS2SidecarDiscoveryRequiresAnchorOnlyForApp(t *testing.T) {
 		t.Fatalf("standalone host inspector unexpectedly needs an app: %v, %v", discovery, err)
 	}
 }
+
+// A loopback-only CycloneDDS participant and one bound to a network address
+// never discover each other, so the sidecar has to be pinned as its app is.
+func TestROS2SidecarFollowsALoopbackPinnedApp(t *testing.T) {
+	pinned := []string{"ROS_DOMAIN_ID=42", "CYCLONEDDS_URI=" + cycloneDDSLoopbackConfig, "ROS_LOCALHOST_ONLY=1", "ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST"}
+	unpinned := []string{"ROS_DOMAIN_ID=42", "CYCLONEDDS_URI=" + cycloneDDSInlineConfig, "ROS_LOCALHOST_ONLY=1", "ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST"}
+	for _, tc := range []struct {
+		name          string
+		app           []string
+		sidecarDistro string
+		wantURI       string
+	}{
+		{"Jazzy sidecar of a pinned app names loopback too", pinned, "jazzy", cycloneDDSLoopbackConfig},
+		{"Humble sidecar is pinned by its own RMW", pinned, "humble", ""},
+		{"app created before the change keeps the old sidecar settings", unpinned, "jazzy", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ros2AppDiscoveryEnv(tc.app, tc.sidecarDistro)
+			if lastEnv(got, "CYCLONEDDS_URI") != tc.wantURI {
+				t.Errorf("CYCLONEDDS_URI = %q, want %q", lastEnv(got, "CYCLONEDDS_URI"), tc.wantURI)
+			}
+			if lastEnv(got, "ROS_LOCALHOST_ONLY") != "1" || lastEnv(got, "ROS_AUTOMATIC_DISCOVERY_RANGE") != "LOCALHOST" {
+				t.Errorf("discovery variables changed: %v", got)
+			}
+		})
+	}
+}

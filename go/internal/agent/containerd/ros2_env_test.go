@@ -13,7 +13,7 @@ import (
 // starting it with no ROS 2 environment (see TestBuildROS2Env_InvalidDomainID).
 func mustBuildROS2Env(t *testing.T, cfg *appconfig.AppConfig, appID, serviceName string) []string {
 	t.Helper()
-	env, err := buildROS2Env(cfg, appID, serviceName)
+	env, err := buildROS2Env(cfg, appID, serviceName, nil)
 	if err != nil {
 		t.Fatalf("buildROS2Env(%q, %q): %v", appID, serviceName, err)
 	}
@@ -98,7 +98,7 @@ func TestBuildROS2Env_InvalidDiscoveryScopeIsAnError(t *testing.T) {
 			ROS2: &appconfig.ROS2Config{DiscoveryScope: "everywhere"},
 		},
 	}
-	env, err := buildROS2Env(cfg, "com.example.app", "")
+	env, err := buildROS2Env(cfg, "com.example.app", "", nil)
 	if err == nil {
 		t.Fatalf("expected an error for an unknown discoveryScope, got env %v", env)
 	}
@@ -112,7 +112,7 @@ func TestBuildROS2Env_InvalidDiscoveryScopeIsAnError(t *testing.T) {
 
 func TestBuildROS2Env_NoROS2ConfigIsNotAnError(t *testing.T) {
 	// A non-ROS 2 app must keep working: nil env, nil error.
-	env, err := buildROS2Env(&appconfig.AppConfig{}, "com.example.app", "")
+	env, err := buildROS2Env(&appconfig.AppConfig{}, "com.example.app", "", nil)
 	if err != nil {
 		t.Fatalf("a non-ROS 2 app must not error: %v", err)
 	}
