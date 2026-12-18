@@ -1,0 +1,350 @@
+package espidftoolchain
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestParseEIMInstallation(t *testing.T) {
+	checkout := filepath.Join(t.TempDir(), "checkout [with spaces]", "esp-idf")
+	for _, test := range []struct {
+		name   string
+		line   string
+		status string
+		bad    bool
+	}{
+		{name: "legacy", line: "- v6.0.3 (selected) [%s]"},
+		{name: "finished", line: "- v6.0.3 (selected) [ok] [%s]", status: "ok"},
+		{name: "pending", line: "- v6.0.3 [in progress] [%s]", status: "in progress"},
+		{name: "status first", line: "- v6.0.3 [failed] [%s]", status: "failed"},
+		{name: "ambiguous", line: "- v6.0.3 [%s]\n- v6.0.3 [/another]", bad: true},
+		{name: "missing path", line: "- v6.0.3 invalid %s", bad: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			output := "- v6.0.30 [/unrelated]\n" + fmt.Sprintf(test.line, checkout)
+			installation, err := parseEIMInstallation(output, DefaultVersion)
+			if test.bad {
+				if err == nil {
+					t.Fatalf("accepted %q", output)
+				}
+			} else if err != nil || installation != (eimInstallation{path: checkout, status: test.status}) {
+				t.Fatalf("got %#v, %v", installation, err)
+			}
+		})
+	}
+}
+
+func TestSupportedEIMPython(t *testing.T) {
+	for _, tc := range []struct {
+		eim, python string
+		want        bool
+	}{
+		{"0.19.0", "3.12.9", false},
+		{"0.19.0", "3.13.0", true},
+		{"0.19.0", "3.14.9", true},
+		{"0.19.0", "3.15.0", false},
+		{"0.21.99", "3.15.0", false},
+		{"0.22.0", "3.12.9", false},
+		{"0.22.0", "3.15.0", true},
+		{"0.23.4", "3.15.0", true},
+		{"0.23.4", "3.16.0", false},
+		{"0.23.5", "3.12.9", false},
+		{"0.23.5", "3.16.0", true},
+		{"0.100.0", "3.99.0", true},
+		{"0.100.0", "4.0.0", true},
+		{"0.100.0", "3.16.0rc1", false},
+		{"0.100.0", "", false},
+	} {
+		if got := pythonPolicyForEIM(tc.eim).supports(tc.python); got != tc.want {
+			t.Errorf("EIM %s supports Python %q = %v, want %v", tc.eim, tc.python, got, tc.want)
+		}
+	}
+}
+
+type fakeEIMSetup struct {
+	toolchain   EIMToolchain
+	eimVersion  string
+	path        string
+	registry    string
+	venvVersion string
+	python      string
+	hostVersion string
+	installFail bool
+	removeFail  bool
+	runFailure  string
+	removed     int
+	installed   int
+	built       int
+}
+
+func newFakeEIMSetup(t *testing.T) *fakeEIMSetup {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture runs POSIX shell commands")
+	}
+	f := &fakeEIMSetup{
+		toolchain:   EIMToolchain{Version: DefaultVersion, Target: "esp32p4", Preview: true},
+		eimVersion:  "0.20.1",
+		path:        filepath.Join(t.TempDir(), "esp-idf"),
+		venvVersion: "3.13.18",
+	}
+	writeCoreFixture(t, f.path, map[string]string{
+		"tools/idf.py": "",
+		"examples/get-started/hello_world/CMakeLists.txt": "project(hello_world)",
+	})
+	configDir := t.TempDir()
+	t.Setenv("WENDY_CONFIG_DIR", configDir)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	stubExecCommandContext(t, func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		print := func(s string) *exec.Cmd {
+			return exec.CommandContext(ctx, "/usr/bin/printf", "%s\n", s)
+		}
+		fail := func(message string) *exec.Cmd {
+			return exec.CommandContext(ctx, "/bin/sh", "-c", "printf '%s\\n' \"$1\" >&2; exit 1", "stub", message)
+		}
+		if name != "eim" {
+			if name == f.python {
+				return exec.CommandContext(ctx, name, args...)
+			}
+			return fail("")
+		}
+		switch args[0] {
+		case "--version":
+			return print("eim " + f.eimVersion)
+		case "--locale":
+			if len(args) != 3 || args[1] != "en" || args[2] != "list" {
+				t.Fatalf("unexpected eim args %q", args)
+			}
+			return print(f.registry)
+		case "install":
+			if args[1] == "--help" {
+				return print("--idf-tools")
+			}
+			f.installed++
+			if len(args) != 13 || strings.Join(args[:9], " ") != "install -i v6.0.3 -n true -a false --idf-tools cmake,ninja" ||
+				args[9] != "--tool-install-folder-name" || args[10] != filepath.Join(configDir, "esp-idf-tools") ||
+				args[11] != "--python-env-folder-name" || !strings.HasPrefix(args[12], "wendy-eim-python-") {
+				t.Fatalf("unexpected install args %q", args)
+			}
+			if f.installFail {
+				return fail("fixture could not install")
+			}
+			f.registry = f.entry("ok")
+			f.venvVersion = f.hostVersion
+			return exec.CommandContext(ctx, "/bin/sh", "-c", "test \"$(python3 --version)\" = \"Python $1\"", "stub", f.hostVersion)
+		case "remove":
+			f.removed++
+			if len(args) != 2 || args[1] != DefaultVersion {
+				t.Fatalf("unexpected removal args %q", args)
+			}
+			if f.removeFail {
+				return fail("fixture could not remove")
+			}
+			f.registry = "- v5.5.4 [ok] [/other]"
+			return print("removed")
+		case "run":
+			if args[2] != DefaultVersion {
+				t.Fatalf("unexpected run target %q", args[2])
+			}
+			command := args[1]
+			if f.runFailure != "" && strings.Contains(command, f.runFailure) {
+				return fail("fixture tool unavailable")
+			}
+			switch {
+			case strings.Contains(command, "WENDY_PYTHON"):
+				return print(strings.Join([]string{"WENDY_PYTHON", filepath.Join(bin, "venv", "python"), f.venvVersion, f.python, f.path}, "\n"))
+			case strings.Contains(command, "idf.py") && strings.HasSuffix(command, "--version"):
+				return print("ESP-IDF v6.0.3")
+			case command == "cmake --version":
+				return print("cmake version 3.22.0")
+			case command == "ninja --version", command == "riscv32-esp-elf-gcc --version":
+				return print("1.0")
+			case command == "idf.py --preview -DIDF_TARGET=esp32p4 build":
+				f.built++
+				return exec.CommandContext(ctx, "/bin/sh", "-c", "test -f CMakeLists.txt && test \"$IDF_COMPONENT_MANAGER\" = 0 && test \"$IDF_TARGET\" = esp32p4")
+			}
+		}
+		t.Fatalf("unexpected command %s %q", name, args)
+		return nil
+	})
+	return f
+}
+
+func (f *fakeEIMSetup) entry(status string) string {
+	line := "- " + f.toolchain.Version
+	if status != "" {
+		line += " [" + status + "]"
+	}
+	return line + " [" + f.path + "]"
+}
+
+func (f *fakeEIMSetup) hostPython(t *testing.T, version string) {
+	t.Helper()
+	f.hostVersion = version
+	f.python = filepath.Join(os.Getenv("PATH"), "python3")
+	if err := os.WriteFile(f.python, []byte("#!/bin/sh\nprintf '%s\\n' 'Python "+version+"'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEnsureEIMToolchainExisting(t *testing.T) {
+	for _, test := range []struct {
+		name, status, version, release, failure, want string
+		missingCheckout                               bool
+	}{
+		{name: "old listing"},
+		{name: "healthy", status: "ok"},
+		{name: "pending", status: "in progress", want: "in progress"},
+		{name: "failed", status: "failed", want: "failed"},
+		{name: "missing checkout", missingCheckout: true, want: "missing tools/idf.py"},
+		{name: "missing activation", failure: "WENDY_PYTHON", want: "activating ESP-IDF"},
+		{name: "wrong Python", version: "3.9.6", want: "unsupported Python 3.9.6"},
+		{name: "Python 3.15 is too new for EIM 0.19.0", version: "3.15.0", want: "EIM 0.19.0 requires stable Python 3.13.0 or newer and below 3.15.0"},
+		{name: "Python 3.15 works with EIM 0.23.4", version: "3.15.0", release: "0.23.4"},
+		{name: "Python 3.16 is too new for EIM 0.23.4", version: "3.16.0", release: "0.23.4", want: "EIM 0.23.4 requires stable Python 3.13.0 or newer and below 3.16.0"},
+		{name: "Python 3.16 works with newer EIM", version: "3.16.0", release: "0.23.5"},
+		{name: "missing compiler", failure: "riscv32-esp-elf-gcc", want: "fixture tool unavailable"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFakeEIMSetup(t)
+			f.eimVersion = "0.19.0"
+			if test.release != "" {
+				f.eimVersion = test.release
+			}
+			f.registry = f.entry(test.status)
+			f.runFailure = test.failure
+			if test.version != "" {
+				f.venvVersion = test.version
+			}
+			if test.missingCheckout {
+				if err := os.Remove(filepath.Join(f.path, "tools", "idf.py")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := EnsureEIMToolchain(context.Background(), f.toolchain, io.Discard)
+			if test.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if broken, ok := err.(*BrokenEIMToolchainError); !ok || broken.Path != f.path || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("got %v, want broken installation containing %q", err, test.want)
+			}
+			if f.installed+f.removed+f.built != 0 {
+				t.Fatal("verification changed or rebuilt an existing installation")
+			}
+		})
+	}
+}
+
+func TestEnsureEIMToolchainProvisioning(t *testing.T) {
+	for _, test := range []struct {
+		name, host, release, failure, want string
+		installCalls, builds               int
+	}{
+		{name: "missing host Python", want: "No usable Python"},
+		{name: "old host Python", host: "3.9.6", want: "3.9.6"},
+		{name: "Python 3.15 is too new for EIM 0.19.0", host: "3.15.0", release: "0.19.0", want: "EIM 0.19.0 requires stable Python 3.13.0 or newer and below 3.15.0"},
+		{name: "Python 3.16 is too new for EIM 0.23.4", host: "3.16.0", release: "0.23.4", want: "EIM 0.23.4 requires stable Python 3.13.0 or newer and below 3.16.0"},
+		{name: "Python 3.16 works with newer EIM", host: "3.16.0", release: "0.23.5", installCalls: 1, builds: 1},
+		{name: "below minimum EIM", release: "0.12.0", want: "minimum supported stable version 0.19.0"},
+		{name: "new EIM", host: "3.14.7", release: "0.100.0", installCalls: 1, builds: 1},
+		{name: "prerelease EIM", release: "0.24.0-rc.1", want: "minimum supported stable version 0.19.0"},
+		{name: "fresh install", host: "3.13.18", installCalls: 1, builds: 1},
+		{name: "Python 3.14 install", host: "3.14.7", installCalls: 1, builds: 1},
+		{name: "Python 3.15 with EIM 0.23.4", host: "3.15.0", release: "0.23.4", installCalls: 1, builds: 1},
+		{name: "smoke test failure", host: "3.13.18", installCalls: 1, failure: " build", want: "building ESP-IDF hello_world"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFakeEIMSetup(t)
+			if test.host != "" {
+				f.hostPython(t, test.host)
+			}
+			if test.release != "" {
+				f.eimVersion = test.release
+			}
+			f.runFailure = test.failure
+			err := EnsureEIMToolchain(context.Background(), f.toolchain, io.Discard)
+			if test.want == "" && err != nil || test.want != "" && (err == nil || !strings.Contains(err.Error(), test.want)) {
+				t.Fatalf("error = %v, want %q", err, test.want)
+			}
+			if f.removed != 0 || f.installed != test.installCalls || f.built != test.builds {
+				t.Fatalf("remove/install/build calls = %d/%d/%d", f.removed, f.installed, f.built)
+			}
+		})
+	}
+}
+
+func TestReinstallEIMToolchain(t *testing.T) {
+	for _, test := range []struct {
+		name, movedPath, host, eimVersion, want string
+		removeFail, installFail                 bool
+		removeCalls, installCalls, builds       int
+	}{
+		{name: "reinstall", host: "3.13.18", removeCalls: 1, installCalls: 1, builds: 1},
+		{name: "check Python before removing", host: "3.9.6", want: "3.9.6"},
+		{name: "check Python upper bound before removing", host: "3.16.0", eimVersion: "0.23.4", want: "EIM 0.23.4 requires stable Python 3.13.0 or newer and below 3.16.0"},
+		{name: "check EIM before removing", host: "3.13.18", eimVersion: "0.12.0", want: "minimum supported stable version 0.19.0"},
+		{name: "stop before removing different checkout", host: "3.13.18", movedPath: "/other", want: "installation changed"},
+		{name: "remove failure", host: "3.13.18", removeFail: true, removeCalls: 1, want: "fixture could not remove"},
+		{name: "install failure", host: "3.13.18", installFail: true, removeCalls: 1, installCalls: 1, want: "installing ESP-IDF"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFakeEIMSetup(t)
+			f.hostPython(t, test.host)
+			f.registry = f.entry("in progress")
+			broken, ok := EnsureEIMToolchain(context.Background(), f.toolchain, io.Discard).(*BrokenEIMToolchainError)
+			if !ok {
+				t.Fatal("expected an in-progress installation error")
+			}
+			if test.movedPath != "" {
+				f.registry = "- " + DefaultVersion + " [in progress] [" + test.movedPath + "]"
+			}
+			if test.eimVersion != "" {
+				f.eimVersion = test.eimVersion
+			}
+			f.removeFail, f.installFail = test.removeFail, test.installFail
+			err := ReinstallEIMToolchain(context.Background(), broken, io.Discard)
+			if test.want == "" && err != nil || test.want != "" && (err == nil || !strings.Contains(err.Error(), test.want)) {
+				t.Fatalf("error = %v, want %q", err, test.want)
+			}
+			if f.removed != test.removeCalls || f.installed != test.installCalls || f.built != test.builds {
+				t.Fatalf("remove/install/build calls = %d/%d/%d", f.removed, f.installed, f.built)
+			}
+		})
+	}
+}
+
+func TestEIMPythonBeforePATH(t *testing.T) {
+	f := newFakeEIMSetup(t)
+	f.hostPython(t, "3.12.9")
+	if _, _, err := eimPythonBeforePATH(context.Background(), []string{f.python}); err == nil || !strings.Contains(err.Error(), "before looking on PATH") {
+		t.Fatalf("expected an upgrade error for the pinned 3.12 interpreter, got %v", err)
+	}
+	f.hostPython(t, "3.13.18")
+	python, v, err := eimPythonBeforePATH(context.Background(), []string{f.python})
+	if err != nil || python != f.python || v != "3.13.18" {
+		t.Fatalf("got %s (%s), %v", python, v, err)
+	}
+}
+
+func TestEIMFutureVersionedPythonOnPATH(t *testing.T) {
+	f := newFakeEIMSetup(t)
+	f.hostPython(t, "3.99.0")
+	f.eimVersion = "0.23.5"
+	named := filepath.Join(filepath.Dir(f.python), "python3.99")
+	if err := os.Rename(f.python, named); err != nil {
+		t.Fatal(err)
+	}
+	f.python = named
+	if err := EnsureEIMToolchain(context.Background(), f.toolchain, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}
