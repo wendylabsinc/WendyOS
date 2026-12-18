@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/atomicfile"
 	"github.com/wendylabsinc/wendy/go/internal/shared/datadoc"
@@ -258,6 +259,8 @@ var ErrUnsupportedNotifyOn = errors.New("notify.on must be " + NotifyOnEpisodeCo
 // CampaignNotify selects immediate agent delivery for inference detections or
 // the existing manifest-carried cloud ingest intent for committed episodes.
 type CampaignNotify struct {
+	// UserIDs optionally replaces the default owner/admin audience for Cloud delivery.
+	UserIDs []string `json:"user_ids,omitempty" yaml:"user_ids,omitempty"`
 	// On is episode_committed, detection or event. Event selects an exact event name.
 	On      string `json:"on" yaml:"on"`
 	Event   string `json:"event,omitempty" yaml:"event,omitempty"`
@@ -289,6 +292,10 @@ func (n *CampaignNotify) UnmarshalYAML(node *yaml.Node) error {
 		case "event":
 			if err := node.Content[i+1].Decode(&n.Event); err != nil {
 				return fmt.Errorf("notify.event: %w", err)
+			}
+		case "user_ids":
+			if err := node.Content[i+1].Decode(&n.UserIDs); err != nil {
+				return fmt.Errorf("notify.user_ids: %w", err)
 			}
 		case "webhook":
 			if err := node.Content[i+1].Decode(&n.Webhook); err != nil {
@@ -468,6 +475,9 @@ func (c Campaign) planDigestInput() map[string]any {
 		// state a newer cloud may add and is deliberately excluded, exactly as
 		// it is excluded from the stored plan.
 		plan["notify"] = map[string]any{"on": c.Notify.On, "webhook": c.Notify.Webhook, "event": c.Notify.Event}
+		if len(c.Notify.UserIDs) > 0 {
+			plan["notify"].(map[string]any)["user_ids"] = c.Notify.UserIDs
+		}
 	}
 	if i := c.Inference; i != nil {
 		plan["inference"] = map[string]any{
@@ -659,6 +669,22 @@ func (c Campaign) validate() error {
 	}
 
 	if c.Notify != nil {
+		if len(c.Notify.UserIDs) > 0 {
+			if c.Notify.Webhook != "" || (c.Notify.On != NotifyOnEvent && c.Notify.On != NotifyOnDetection) {
+				return errors.New("notify.user_ids requires immediate Cloud notifications")
+			}
+			if len(c.Notify.UserIDs) > 32 {
+				return errors.New("notify.user_ids accepts at most 32 users")
+			}
+			seen := map[string]bool{}
+			for _, id := range c.Notify.UserIDs {
+				parsed, err := uuid.Parse(id)
+				if err != nil || parsed == uuid.Nil || parsed.String() != id || seen[id] {
+					return errors.New("notify.user_ids must contain distinct canonical nonzero UUIDs")
+				}
+				seen[id] = true
+			}
+		}
 		if c.Notify.On == NotifyOnEvent && !inferenceEventRE.MatchString(c.Notify.Event) {
 			return errors.New("notify.event must use 1..128 letters, numbers, dots, hyphens or underscores")
 		}

@@ -52,12 +52,13 @@ func (s *CampaignCloudSender) Send(ctx context.Context, endpoint string, notific
 		return err
 	}
 	appID := data.CampaignAppID(notification.Campaign)
+	audience := &cloudpb.NotificationAudience{Roles: []cloudpb.OrganizationRole{cloudpb.OrganizationRole_ORGANIZATION_ROLE_OWNER, cloudpb.OrganizationRole_ORGANIZATION_ROLE_ADMIN}}
+	if len(notification.UserIDs) > 0 {
+		audience = &cloudpb.NotificationAudience{UserIds: append([]string(nil), notification.UserIDs...)}
+	}
 	response, err := s.Cloud.CreateNotificationV2(ctx, &cloudpb.CreateNotificationV2Request{
-		AppId: &appID,
-		Audience: &cloudpb.NotificationAudience{Roles: []cloudpb.OrganizationRole{
-			cloudpb.OrganizationRole_ORGANIZATION_ROLE_OWNER,
-			cloudpb.OrganizationRole_ORGANIZATION_ROLE_ADMIN,
-		}},
+		AppId:          &appID,
+		Audience:       audience,
 		Title:          "Campaign event",
 		Body:           fmt.Sprintf("Campaign %s emitted %s.", notification.Campaign, notification.Event),
 		Severity:       cloudpb.NotificationSeverity_NOTIFICATION_SEVERITY_INFO,

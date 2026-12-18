@@ -185,3 +185,23 @@ func TestCampaignUnenrolledDeviceReportsActionableError(t *testing.T) {
 		t.Fatalf("un-enrolled campaign lost its actionable error: %q", reported)
 	}
 }
+
+func TestCampaignExplicitRecipientsReplaceDefaultAudience(t *testing.T) {
+	user := "11111111-2222-4333-8444-555555555555"
+	cloud := &recordingNotificationSender{}
+	n := DetectionNotification{ID: uuid.NewString(), Event: "hot", Campaign: "thermal", UserIDs: []string{user}}
+	if err := (&CampaignCloudSender{Cloud: cloud}).Send(context.Background(), "", n); err != nil {
+		t.Fatal(err)
+	}
+	req := cloud.requests[0]
+	if !reflect.DeepEqual(req.GetAudience().GetUserIds(), []string{user}) || len(req.GetAudience().GetRoles()) != 0 {
+		t.Fatalf("audience expanded: %v", req.GetAudience())
+	}
+	converted, err := cloudNotificationRequestV2(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(converted.GetAudience().GetUserIds(), []string{user}) || len(converted.GetAudience().GetRoles()) != 0 {
+		t.Fatal("v2 lost audience")
+	}
+}
