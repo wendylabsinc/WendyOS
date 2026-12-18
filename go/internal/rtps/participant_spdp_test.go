@@ -9,6 +9,15 @@ import (
 	"time"
 )
 
+// Tests that inject packets directly default to the unicast receive path.
+func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
+	p.handleDatagram(pkt, src, false)
+}
+
+func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
+	p.handleSPDPAnnouncement(prefix, d, false)
+}
+
 // These peers use only loopback unicast sockets: no external DDS graph or
 // multicast availability is required to reproduce the discovery feedback.
 func newSPDPLoopbackPeer(t *testing.T, id byte) *Participant {
@@ -155,6 +164,94 @@ func TestReadOnlyParticipantRetriesOnLoopback(t *testing.T) {
 	}
 }
 
+func TestLocalDiscoveryRetriesSharedPort(t *testing.T) {
+	// A localhost-only Fast DDS peer advertises its interface addresses,
+	// listens on one wildcard port and sends from a different socket.
+	p := wireParticipant(t)
+	peer, err := p.listenUnicast(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	port := peer.LocalAddr().(*net.UDPAddr).Port
+	sender, _ := listener(t)
+	from := sender.LocalAddr().(*net.UDPAddr)
+	prefix := GUIDPrefix{1, 15, 76}
+	a := udpv4Locator(net.IPv4(192, 0, 2, 1), port)
+	b := udpv4Locator(net.IPv4(198, 51, 100, 1), port)
+	d := spdpData(prefix, 90, a, b)
+	packet := buildMessage(prefix, buildData(entitySPDPReader, entitySPDPWriter, 1, d.Payload))
+
+	// Miss the initial reply without sending any traffic to the example IPs.
+	if err := p.ucast.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	p.handle(packet, from)
+	if err := p.ucast.SetWriteDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+
+	p.lastReply[prefix] = time.Now().Add(-spdpRetryDelay)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() { p.handle(packet, from) })
+	}
+	wg.Wait()
+	p.lastReply[prefix] = time.Now().Add(-time.Second)
+	p.handle(packet, from)
+	got := ofKind(readSubmessages(t, peer), subDATA, entitySPDPWriter)
+	if len(got) != 1 || p.Stats().SPDPRepliesSent != 1 {
+		t.Fatalf("want one quick loopback discovery retry, got %d at the listener, stats=%+v", len(got), p.Stats())
+	}
+	if !slices.Equal(p.peers[prefix], []Locator{a, b}) {
+		t.Fatalf("retry changed advertised addresses: %v", p.peers[prefix])
+	}
+}
+
+func TestLocalDiscoveryRetryScope(t *testing.T) {
+	p := wireParticipant(t)
+	port := spdpMulticastPort(p.cfg.DomainID) + 12
+	a := udpv4Locator(net.IPv4(192, 0, 2, 1), port)
+	b := udpv4Locator(net.IPv4(198, 51, 100, 1), port)
+	local := udpv4Locator(p.local, port)
+	alias := udpv4Locator(net.IPv4(127, 0, 0, 2), port)
+	next := udpv4Locator(net.IPv4(198, 51, 100, 1), port+2)
+	pair := func(port int) []Locator {
+		x, y := a, b
+		x.Port, y.Port = uint32(port), uint32(port)
+		return []Locator{x, y}
+	}
+	now := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i, tc := range []struct {
+		name   string
+		meta   []Locator
+		direct bool
+		want   []Locator
+	}{
+		{"one interface", []Locator{a}, true, []Locator{local}},
+		{"explicit address", []Locator{alias}, true, []Locator{alias}},
+		{"multiple addresses", []Locator{a, b}, true, []Locator{local}},
+		{"not local unicast", []Locator{a, b}, false, nil},
+		{"different ports", []Locator{a, next}, true, nil},
+		{"data port", pair(port + 1), true, nil},
+		{"other domain", pair(port + domainIDGain), true, nil},
+		{"multicast port", pair(spdpMulticastPort(p.cfg.DomainID)), true, nil},
+	} {
+		prefix := GUIDPrefix{1, 15, byte(i + 1)}
+		if got := p.spdpRepliesLocked(prefix, tc.meta, false, tc.direct, now); !slices.Equal(got, tc.meta) {
+			t.Fatalf("%s: first reply changed: %v", tc.name, got)
+		}
+		if got := p.spdpRepliesLocked(prefix, tc.meta, true, tc.direct, now.Add(spdpRetryDelay/2)); len(got) != 0 {
+			t.Fatalf("%s: immediate echo triggered %v", tc.name, got)
+		}
+		if got := p.spdpRepliesLocked(prefix, tc.meta, true, tc.direct, now.Add(spdpRetryDelay)); !slices.Equal(got, tc.want) {
+			t.Fatalf("%s: retry = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestWiderDiscoveryRetryStaysOnLoopback(t *testing.T) {
 	p := newParticipant(Config{DomainID: 48})
 	p.local = net.IPv4(127, 0, 0, 1)
@@ -166,20 +263,20 @@ func TestWiderDiscoveryRetryStaysOnLoopback(t *testing.T) {
 	for id, pinned := range []bool{false, true} {
 		p.loopbackMulticast = pinned
 		peer := GUIDPrefix{1, 15, byte(id)}
-		if got := p.spdpRepliesLocked(peer, meta, false, now); !slices.Equal(got, meta) {
+		if got := p.spdpRepliesLocked(peer, meta, false, false, now); !slices.Equal(got, meta) {
 			t.Fatalf("initial reply lost its discovery address: %v", got)
 		}
-		if got := p.spdpRepliesLocked(peer, meta, true, now.Add(spdpRetryDelay/2)); len(got) != 0 {
+		if got := p.spdpRepliesLocked(peer, meta, true, false, now.Add(spdpRetryDelay/2)); len(got) != 0 {
 			t.Fatalf("immediate echo triggered a retry: %v", got)
 		}
-		got := p.spdpRepliesLocked(peer, meta, true, now.Add(spdpRetryDelay))
+		got := p.spdpRepliesLocked(peer, meta, true, false, now.Add(spdpRetryDelay))
 		if pinned && !slices.Equal(got, []Locator{group}) {
 			t.Fatalf("retry should use the pinned discovery group, got %v", got)
 		}
 		if !pinned && len(got) != 0 {
 			t.Fatalf("retry used an unpinned interface: %v", got)
 		}
-		if got := p.spdpRepliesLocked(peer, meta, true, now.Add(time.Second)); len(got) != 0 {
+		if got := p.spdpRepliesLocked(peer, meta, true, false, now.Add(time.Second)); len(got) != 0 {
 			t.Fatalf("extra discovery retry: %v", got)
 		}
 	}

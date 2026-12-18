@@ -636,12 +636,12 @@ func (p *Participant) readLoop(ctx context.Context, conn *net.UDPConn, multicast
 		}
 		pkt := make([]byte, n)
 		copy(pkt, buf[:n])
-		p.handle(pkt, src)
+		p.handleDatagram(pkt, src, multicast)
 	}
 }
 
-// handle dispatches every submessage in one datagram.
-func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
+// handleDatagram dispatches every submessage in one datagram.
+func (p *Participant) handleDatagram(pkt []byte, src *net.UDPAddr, multicast bool) {
 	msg, err := ParseMessage(pkt)
 	if err != nil {
 		return
@@ -681,7 +681,8 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 			switch d.WriterID {
 			case entitySPDPWriter:
 				p.statSPDP.Add(1)
-				p.handleSPDP(msg.Prefix, d)
+				localUnicast := !multicast && src != nil && src.IP.IsLoopback()
+				p.handleSPDPAnnouncement(msg.Prefix, d, localUnicast)
 			case entitySEDPPubWriter:
 				p.statSEDP.Add(1)
 				p.noteSEDPReceived(msg.Prefix, d.WriterID, d.WriterSN)
@@ -816,17 +817,43 @@ func (p *Participant) noteSEDPReceived(prefix GUIDPrefix, entity uint32, sn Sequ
 	p.mu.Unlock()
 }
 
+// Localhost-only Fast DDS nodes advertise one address per interface for
+// the same listener. They probe us from a different port and may not hear
+// multicast. Only infer a loopback destination for a direct local probe
+// with one standard metatraffic port in our domain (RTPS 9.6.1.1).
+func (p *Participant) spdpRetryTarget(meta []Locator, localUnicast bool) (Locator, bool) {
+	if !p.local.IsLoopback() || len(meta) == 0 {
+		return Locator{}, false
+	}
+	port := int(meta[0].Port)
+	offset := port - spdpMulticastPort(p.cfg.DomainID)
+	if localUnicast && offset >= 10 && offset < domainIDGain && offset%2 == 0 {
+		for _, l := range meta {
+			if l.Port != meta[0].Port {
+				return Locator{}, false
+			}
+			if addr, ok := l.UDPAddr(); ok && addr.IP.IsLoopback() {
+				// Preserve an explicit loopback address, including aliases.
+				return l, len(meta) == 1
+			}
+		}
+		return udpv4Locator(p.local, port), true
+	}
+	return meta[0], len(meta) == 1
+}
+
 // Reserve replies under mu because both receive loops can see the same peer.
 // Fast DDS can announce itself before it is listening for our first reply.
-// If a new peer on loopback keeps announcing the same address without sending
-// endpoints, let it discover us once more before the 30s cooldown expires.
-func (p *Participant) spdpRepliesLocked(prefix GUIDPrefix, meta []Locator, seen bool, now time.Time) []Locator {
+// Allow one retry to the same target before the 30s cooldown expires.
+func (p *Participant) spdpRepliesLocked(prefix GUIDPrefix, meta []Locator, seen, localUnicast bool, now time.Time) []Locator {
 	last := p.lastReply[prefix]
 	if last.IsZero() || now.Sub(last) >= announceInterval {
 		p.lastReply[prefix] = now
 		delete(p.spdpRetry, prefix)
-		if !seen && p.local.IsLoopback() && len(meta) == 1 {
-			p.spdpRetry[prefix] = meta[0]
+		if !seen {
+			if target, ok := p.spdpRetryTarget(meta, localUnicast); ok {
+				p.spdpRetry[prefix] = target
+			}
 		}
 		return meta
 	}
@@ -836,7 +863,7 @@ func (p *Participant) spdpRepliesLocked(prefix GUIDPrefix, meta []Locator, seen 
 		return nil
 	}
 	delete(p.spdpRetry, prefix)
-	if len(meta) != 1 || meta[0] != target || p.subReaders[prefix] != nil {
+	if current, ok := p.spdpRetryTarget(meta, localUnicast); !ok || current != target || p.subReaders[prefix] != nil {
 		return nil
 	}
 	// Localhost-only nodes can require unicast. Nodes with wider discovery
@@ -850,16 +877,15 @@ func (p *Participant) spdpRepliesLocked(prefix GUIDPrefix, meta []Locator, seen 
 		if !p.loopbackMulticast {
 			return nil
 		}
-		meta = []Locator{udpv4Locator(net.ParseIP(spdpMulticastAddr), spdpMulticastPort(p.cfg.DomainID))}
+		target = udpv4Locator(net.ParseIP(spdpMulticastAddr), spdpMulticastPort(p.cfg.DomainID))
 	}
 	p.lastReply[prefix] = now
-	return meta
+	return []Locator{target}
 }
 
-// handleSPDP records a peer and immediately unicasts our own announcement back
-// to its metatraffic locator, so it learns about us without waiting a full
-// announce interval.
-func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
+// handleSPDPAnnouncement records a peer and replies immediately at its
+// advertised metatraffic addresses.
+func (p *Participant) handleSPDPAnnouncement(prefix GUIDPrefix, d *DataSubmessage, localUnicast bool) {
 	if disposed, _ := discoveryDisposal(d); disposed {
 		p.mu.Lock()
 		p.removePeerLocked(prefix)
@@ -925,7 +951,7 @@ func (p *Participant) handleSPDP(prefix GUIDPrefix, d *DataSubmessage) {
 	}
 	p.peerExpiry[prefix] = expiry
 	p.peerLease[prefix] = lease
-	replies := p.spdpRepliesLocked(prefix, metaUnicast, seen, now)
+	replies := p.spdpRepliesLocked(prefix, metaUnicast, seen, localUnicast, now)
 	p.mu.Unlock()
 	if !seen {
 		p.statPeers.Add(1)
