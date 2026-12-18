@@ -546,7 +546,9 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (_ *liteFirmware
 
 	if o.captureBuild {
 		console := out
-		file, err := buildlog.Create()
+		file, err := buildlog.Create(func(err error) {
+			fmt.Fprintln(console, tui.WarningMessage(err.Error()))
+		})
 		if err != nil {
 			return nil, fmt.Errorf("creating Wendy Lite build log: %w", err)
 		}
@@ -625,7 +627,9 @@ func finishLiteBuildLog(ctx context.Context, console io.Writer, capture *process
 	if captureErr := capture.Finish(err != nil && !interrupted); captureErr != nil {
 		err = errors.Join(err, fmt.Errorf("writing Wendy Lite build log: %w", captureErr))
 	}
-	if logErr := buildlog.Finish(file, err == nil); logErr != nil {
+	if logErr := buildlog.Finish(file, err == nil, func(err error) {
+		fmt.Fprintln(console, tui.WarningMessage(err.Error()))
+	}); logErr != nil {
 		err = errors.Join(err, fmt.Errorf("finalizing Wendy Lite build log: %w", logErr))
 	}
 	if err != nil && !interrupted {

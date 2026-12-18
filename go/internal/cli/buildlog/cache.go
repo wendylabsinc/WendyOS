@@ -17,8 +17,12 @@ import (
 const dateLayout = "2006-01-02T150405Z"
 const retention = 5 * 24 * time.Hour
 
-// Create prunes expired logs and opens a private log for a new build.
-func Create() (*os.File, error) {
+// Create opens a private log for a new build and reports pruning failures to warn.
+func Create(warn func(error)) (*os.File, error) {
+	return create(warn, os.Remove)
+}
+
+func create(warn func(error), remove func(string) error) (*os.File, error) {
 	root, err := config.ConfigDir()
 	if err != nil {
 		return nil, err
@@ -28,16 +32,15 @@ func Create() (*os.File, error) {
 		return nil, err
 	}
 	now := time.Now()
-	if err := prune(dir, now.Add(-retention)); err != nil {
-		return nil, err
-	}
+	prune(dir, now.Add(-retention), warn, remove)
 	return os.CreateTemp(dir, now.UTC().Format(dateLayout)+"-*.log")
 }
 
-func prune(dir string, cutoff time.Time) error {
+func prune(dir string, cutoff time.Time, warn func(error), remove func(string) error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return err
+		warn(fmt.Errorf("could not scan Wendy Lite build logs in %q: %w", dir, err))
+		return
 	}
 	for _, entry := range entries {
 		name := entry.Name()
@@ -47,29 +50,33 @@ func prune(dir string, cutoff time.Time) error {
 		if _, err := time.Parse(dateLayout, name[:len(dateLayout)]); err != nil {
 			continue
 		}
+		path := filepath.Join(dir, name)
 		info, err := entry.Info()
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return err
+			warn(fmt.Errorf("could not inspect Wendy Lite build log %q: %w", path, err))
+			continue
 		}
 		if info.Mode().IsRegular() && info.ModTime().Before(cutoff) {
-			if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
+			if err := remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				warn(fmt.Errorf("could not remove expired Wendy Lite build log %q: %w", path, err))
 			}
 		}
 	}
-	return nil
 }
 
-// Finish closes the log, removing it after a successful capture and build.
-func Finish(file *os.File, success bool) error {
+// Finish closes the log and attempts to remove it after a successful capture and build.
+// Removal failures are reported to warn.
+func Finish(file *os.File, success bool, warn func(error)) error {
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("closing build log: %w", err)
 	}
 	if success {
-		return os.Remove(file.Name())
+		if err := os.Remove(file.Name()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			warn(fmt.Errorf("could not remove Wendy Lite build log %q: %w", file.Name(), err))
+		}
 	}
 	return nil
 }

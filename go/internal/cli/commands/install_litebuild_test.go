@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -238,6 +239,44 @@ func TestBuildLiteCompanion(t *testing.T) {
 	check(c)
 	if *runs != 1 {
 		t.Fatalf("build.sh ran %d times, want 1", *runs)
+	}
+}
+
+func TestFinishLiteBuildLogWarnsWhenRemovalFails(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	path := file.Name()
+	if runtime.GOOS == "windows" {
+		// The second handle keeps the log locked after the writer closes.
+		locked, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = locked.Close() })
+	} else {
+		// The writer keeps its open file. Removal encounters a nonempty directory.
+		if err := os.Rename(path, path+".retained"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "entry"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var console bytes.Buffer
+	capture := processoutput.New(&console, file, false, nil)
+	_, _ = io.WriteString(capture, "compiling firmware\n")
+	if err := finishLiteBuildLog(t.Context(), &console, capture, file, nil); err != nil {
+		t.Fatalf("cleanup blocked the successful build: %v", err)
+	}
+	if got := console.String(); !strings.Contains(got, "⚠ could not remove Wendy Lite build log "+strconv.Quote(path)) || strings.Contains(got, liteBuildLogHint(path)) {
+		t.Errorf("expected only a cleanup warning for %q, got %q", path, got)
 	}
 }
 
