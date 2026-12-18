@@ -7,6 +7,7 @@ import (
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -332,6 +333,13 @@ func (f *pbFixture) sign(method string, msg proto.Message, resource string, x5c 
 // takes it from pki-core.
 func (f *pbFixture) timestamp(stamped []byte, gen time.Time) []byte {
 	f.t.Helper()
+	return f.timestampWith(stamped, gen, oidSHA256, func(b []byte) []byte { h := sha256.Sum256(b); return h[:] })
+}
+
+// timestampWith is timestamp with the SignerInfo digest algorithm named
+// digestOID and the message-digest attribute computed by digest.
+func (f *pbFixture) timestampWith(stamped []byte, gen time.Time, digestOID asn1.ObjectIdentifier, digest func([]byte) []byte) []byte {
+	f.t.Helper()
 	der := func(v any) []byte {
 		b, err := asn1.Marshal(v)
 		if err != nil {
@@ -354,14 +362,14 @@ func (f *pbFixture) timestamp(stamped []byte, gen time.Time) []byte {
 	tst.Version, tst.Policy, tst.SerialNumber, tst.GenTime = 1, asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 65441, 2, 1}, big.NewInt(1), gen.UTC()
 	tst.MessageImprint.HashAlgorithm, tst.MessageImprint.HashedMessage = alg{oidSHA256}, imprint[:]
 	tstDER := der(tst)
-	md := sha256.Sum256(tstDER)
+	md := digest(tstDER)
 	attr := func(t asn1.ObjectIdentifier, v any) []byte {
 		return der(struct {
 			Type  asn1.ObjectIdentifier
 			Value asn1.RawValue
 		}{t, asn1.RawValue{Tag: asn1.TagSet, IsCompound: true, Bytes: der(v)}})
 	}
-	attrs := append(attr(oidAttrContentType, oidTSTInfo), attr(oidAttrMessageDigest, md[:])...)
+	attrs := append(attr(oidAttrContentType, oidTSTInfo), attr(oidAttrMessageDigest, md)...)
 	sig, err := f.tsaKey.Sign(rand.Reader, der(asn1.RawValue{Tag: asn1.TagSet, IsCompound: true, Bytes: attrs}), &mldsa.Options{})
 	if err != nil {
 		f.t.Fatal(err)
@@ -377,7 +385,7 @@ func (f *pbFixture) timestamp(stamped []byte, gen time.Time) []byte {
 		SignatureAlgorithm alg
 		Signature          []byte
 	}
-	si := signerInfo{Version: 1, DigestAlgorithm: alg{oidSHA256}, SignatureAlgorithm: alg{mldsaSigOIDs[1952]}, Signature: sig,
+	si := signerInfo{Version: 1, DigestAlgorithm: alg{digestOID}, SignatureAlgorithm: alg{mldsaSigOIDs[1952]}, Signature: sig,
 		SignedAttrs: asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: attrs}}
 	si.SID.Issuer, si.SID.SerialNumber = asn1.RawValue{FullBytes: f.tsaSigner.RawIssuer}, f.tsaSigner.SerialNumber
 	var sd struct {
@@ -390,7 +398,7 @@ func (f *pbFixture) timestamp(stamped []byte, gen time.Time) []byte {
 		Certificates asn1.RawValue
 		SignerInfos  []signerInfo `asn1:"set"`
 	}
-	sd.Version, sd.DigestAlgorithms, sd.SignerInfos = 3, []alg{{oidSHA256}}, []signerInfo{si}
+	sd.Version, sd.DigestAlgorithms, sd.SignerInfos = 3, []alg{{digestOID}}, []signerInfo{si}
 	sd.EncapContentInfo.EContentType, sd.EncapContentInfo.EContent = oidTSTInfo, tstDER
 	sd.Certificates = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: f.tsaSigner.Raw}
 	token := der(struct {
@@ -401,6 +409,42 @@ func (f *pbFixture) timestamp(stamped []byte, gen time.Time) []byte {
 		Status         struct{ Status int }
 		TimeStampToken asn1.RawValue
 	}{TimeStampToken: asn1.RawValue{FullBytes: token}})
+}
+
+// The TSA's SignerInfo may digest the TSTInfo with SHA-256 or SHA-512, and
+// the digest algorithm must be the one the message-digest attribute used.
+func TestVerifyTimestampTokenDigests(t *testing.T) {
+	f := newPBFixture(t)
+	roots := x509.NewCertPool()
+	roots.AddCert(f.root)
+	s256 := func(b []byte) []byte { h := sha256.Sum256(b); return h[:] }
+	s384 := func(b []byte) []byte { h := sha512.Sum384(b); return h[:] }
+	s512 := func(b []byte) []byte { h := sha512.Sum512(b); return h[:] }
+	oidSHA384 := asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 2}
+	for _, tc := range []struct {
+		name   string
+		oid    asn1.ObjectIdentifier
+		digest func([]byte) []byte
+		ok     bool
+	}{
+		{"sha256", oidSHA256, s256, true},
+		{"sha512", oidSHA512, s512, true},
+		{"sha512 oid over sha256 digest", oidSHA512, s256, false},
+		{"sha256 oid over sha512 digest", oidSHA256, s512, false},
+		{"sha384", oidSHA384, s384, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stamped := []byte("request-jws")
+			gen, err := verifyTimestampToken(f.timestampWith(stamped, f.now, tc.oid, tc.digest), stamped, []*x509.Certificate{f.tsaCA}, roots)
+			if tc.ok && (err != nil || !gen.Equal(f.now)) {
+				t.Fatalf("verify: %v, genTime %v", err, gen)
+			}
+			var r *checkpointRefusal
+			if !tc.ok && (!errors.As(err, &r) || r.code != "timestamp") {
+				t.Fatalf("want a timestamp refusal, got %v", err)
+			}
+		})
+	}
 }
 
 func (f *pbFixture) control(app string, action cloudpbv2.ContainerAction, mutate func(map[string]any)) *cloudpbv2.PostboxEntry {

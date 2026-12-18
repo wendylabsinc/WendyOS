@@ -18,12 +18,9 @@ func newSPDPLoopbackPeer(t *testing.T, id byte) *Participant {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sock.Close() })
-	return &Participant{
-		ucast: sock, local: net.IPv4(127, 0, 0, 1), prefix: GUIDPrefix{id},
-		peers: map[GUIDPrefix][]Locator{}, seqByWriter: map[uint32]SequenceNumber{},
-		seenData:   map[uint32]int{},
-		peerExpiry: map[GUIDPrefix]time.Time{}, peerLease: map[GUIDPrefix]time.Duration{}, lastReply: map[GUIDPrefix]time.Time{},
-	}
+	p := newParticipant(Config{})
+	p.ucast, p.local, p.prefix = sock, net.IPv4(127, 0, 0, 1), GUIDPrefix{id}
+	return p
 }
 
 func TestParticipant_SPDPDiscoveryDoesNotAmplifyReplies(t *testing.T) {
@@ -111,5 +108,112 @@ func TestParticipant_SPDPRepliesWhenPeerLocatorChanges(t *testing.T) {
 	readReply(moved, false)
 	if !slices.Equal(p.peers[first.prefix], wantLocators) || p.Stats().PeersSeen != 1 {
 		t.Fatalf("locator refresh changed peer identity or retained stale endpoint: peers=%v stats=%+v", p.peers, p.Stats())
+	}
+}
+
+func TestLoopbackPeerCanRecoverOneMissedSPDPReply(t *testing.T) {
+	p := publishingParticipant(t)
+	if _, err := p.NewWriter(Publication{Topic: testTopic, Type: testType}); err != nil {
+		t.Fatal(err)
+	}
+	peer, loc := listener(t)
+	prefix := GUIDPrefix{1, 15, 73}
+	d := spdpData(prefix, 90, loc)
+	p.handleSPDP(prefix, d)
+
+	// Discard the first exchange. The peer keeps announcing, but sends
+	// no endpoints. Both receive loops can see the next announcement.
+	readSubmessages(t, peer)
+	p.lastReply[prefix] = time.Now().Add(-spdpRetryDelay)
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() { p.handleSPDP(prefix, d) })
+	}
+	wg.Wait()
+	subs := readSubmessages(t, peer)
+	if len(subs) != 1 || subs[0].data == nil || subs[0].data.WriterID != entitySPDPWriter {
+		t.Fatalf("want one participant announcement without a topic replay, got %+v", subs)
+	}
+	p.lastReply[prefix] = time.Now().Add(-time.Second)
+	p.handleSPDP(prefix, d)
+	if got := p.Stats().SPDPRepliesSent; got != 2 {
+		t.Fatalf("sent %d replies, want the first reply and one retry", got)
+	}
+}
+
+func TestReadOnlyParticipantRetriesOnLoopback(t *testing.T) {
+	p := wireParticipant(t)
+	peer, loc := listener(t)
+	prefix := GUIDPrefix{1, 15, 75}
+	d := spdpData(prefix, 90, loc)
+	p.handleSPDP(prefix, d)
+	p.lastReply[prefix] = time.Now().Add(-spdpRetryDelay)
+	p.handleSPDP(prefix, d)
+	replies := ofKind(readSubmessages(t, peer), subDATA, entitySPDPWriter)
+	if len(replies) != 2 || replies[1].data.WriterSN <= replies[0].data.WriterSN {
+		t.Fatal("expected a fresh participant announcement after the missed reply")
+	}
+}
+
+func TestWiderDiscoveryRetryStaysOnLoopback(t *testing.T) {
+	p := newParticipant(Config{DomainID: 48})
+	p.local = net.IPv4(127, 0, 0, 1)
+	meta := []Locator{udpv4Locator(net.IPv4(192, 0, 2, 1), 19412)}
+	group := udpv4Locator(net.ParseIP(spdpMulticastAddr), spdpMulticastPort(48))
+	now := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for id, pinned := range []bool{false, true} {
+		p.loopbackMulticast = pinned
+		peer := GUIDPrefix{1, 15, byte(id)}
+		if got := p.spdpRepliesLocked(peer, meta, false, now); !slices.Equal(got, meta) {
+			t.Fatalf("initial reply lost its discovery address: %v", got)
+		}
+		if got := p.spdpRepliesLocked(peer, meta, true, now.Add(spdpRetryDelay/2)); len(got) != 0 {
+			t.Fatalf("immediate echo triggered a retry: %v", got)
+		}
+		got := p.spdpRepliesLocked(peer, meta, true, now.Add(spdpRetryDelay))
+		if pinned && !slices.Equal(got, []Locator{group}) {
+			t.Fatalf("retry should use the pinned discovery group, got %v", got)
+		}
+		if !pinned && len(got) != 0 {
+			t.Fatalf("retry used an unpinned interface: %v", got)
+		}
+		if got := p.spdpRepliesLocked(peer, meta, true, now.Add(time.Second)); len(got) != 0 {
+			t.Fatalf("extra discovery retry: %v", got)
+		}
+	}
+}
+
+func TestLoopbackSPDPStillSuppressesReplies(t *testing.T) {
+	_, loc := listener(t)
+	_, other := listener(t)
+	prefix := GUIDPrefix{1, 15, 74}
+	for _, name := range []string{"publication", "subscription", "moved", "expired", "wired"} {
+		t.Run(name, func(t *testing.T) {
+			p := publishingParticipant(t)
+			if name == "wired" {
+				p.local = net.IPv4(192, 0, 2, 1)
+			}
+			d := spdpData(prefix, 90, loc)
+			p.handleSPDP(prefix, d)
+			switch name {
+			case "publication":
+				p.noteSEDPReceived(prefix, entitySEDPPubWriter, 1)
+			case "subscription":
+				p.markSubscriptionReceived(prefix, 1)
+			case "moved":
+				d = spdpData(prefix, 90, other)
+			case "expired":
+				p.mu.Lock()
+				p.removePeerLocked(prefix)
+				p.mu.Unlock()
+			}
+			p.lastReply[prefix] = time.Now().Add(-time.Second)
+			p.handleSPDP(prefix, d)
+			if got := p.Stats().SPDPRepliesSent; got != 1 {
+				t.Fatalf("sent %d replies, want only the initial reply", got)
+			}
+		})
 	}
 }
