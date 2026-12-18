@@ -497,7 +497,10 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 			if nonInteractive {
 				opts = append(opts, NonInteractive(), SuppressUpdateCheck(), SuppressProvisioningHint())
 			}
-			target, err := resolveCameraTargetFn(ctx, opts...)
+			// Raw capture moves whole, potentially large frames. A small
+			// receive window can cost an extra round trip per raw frame.
+			dialCtx := context.WithValue(ctx, liveVideoKey{}, !raw)
+			target, err := resolveCameraTargetFn(dialCtx, opts...)
 			if err != nil {
 				return err
 			}

@@ -181,7 +181,6 @@ func connectCloudDiscoveryTransport(ctx context.Context, auth *config.AuthConfig
 	agentConn, err := connectCloudAgentTransport(ctx, cert, expectedIdentity,
 		dialOpt,
 		grpc.WithChainUnaryInterceptor(features.ObserveVersion),
-		grpc.WithInitialWindowSize(8*1024*1024),
 		grpc.WithInitialConnWindowSize(16*1024*1024),
 		grpc.WithReadBufferSize(256*1024),
 		grpc.WithWriteBufferSize(256*1024),
@@ -301,12 +300,20 @@ func waitForCloudDeviceRestart(ctx context.Context, name, id string, connect fun
 	}
 }
 
+type liveVideoKey struct{}
+
 // connectCloudAgentTransport uses the normal agent mTLS policy over the
 // authorized relay byte stream. The cache target names the complete expected
 // device identity rather than the shared tunnel label or a Cloud display name;
 // the normal cache also binds the selected operator leaf certificate.
 func connectCloudAgentTransport(ctx context.Context, cert config.CertificateInfo, expectedIdentity certs.WendyIdentity, options ...grpc.DialOption) (*grpcclient.AgentConnection, error) {
 	target := fmt.Sprintf("passthrough:///cloud-agent-%x", sha256.Sum256([]byte(expectedIdentity.IdentityKey())))
+	// A dedicated live viewer needs grpcclient's small stream window so
+	// backpressure reaches the camera before seconds of old video queue up.
+	// Keep the larger Cloud window for transfers and other commands.
+	if live, _ := ctx.Value(liveVideoKey{}).(bool); !live {
+		options = append(options, grpc.WithInitialWindowSize(8*1024*1024))
+	}
 	options = append(options, grpc.WithConnectParams(grpc.ConnectParams{
 		Backoff: backoff.DefaultConfig, MinConnectTimeout: cloudAgentConnectTimeout,
 	}))
