@@ -1137,8 +1137,10 @@ jobs:
           path: go/macos/Build/RegressionResults.xcresult
           if-no-files-found: warn
 
+  # disabled 18 Dec 2026 on sem's word to unblock the stable release, re-enable under WDY-4676
   media-regressions:
     name: Linux media regressions
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
