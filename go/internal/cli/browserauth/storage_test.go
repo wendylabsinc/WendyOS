@@ -12,7 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
+	"io"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 )
@@ -58,7 +60,7 @@ func TestSavedSignInRestoresSameCertificateAndRotatesTokens(t *testing.T) {
 	if persisted.Tokens.Refresh != next.tokens.Refresh {
 		t.Fatal("rotated token was not persisted")
 	}
-	if err = next.SignOut(); err != nil {
+	if err = next.SignOut(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if len(store.raw) != 0 || next.privatePEM != "" || next.tokens.Access != "" {
@@ -240,5 +242,71 @@ func TestRotatedRefreshTokenIsSavedBeforeVerification(t *testing.T) {
 	next := &Session{Client: s.Client, Store: store}
 	if _, err := next.Restore(context.Background()); err != nil || *calls != before+2 {
 		t.Fatalf("next restore did not renew with the saved token: %v", err)
+	}
+}
+
+func TestSignOutRevokesRefreshFamilyAndKeepsIDTokenHint(t *testing.T) {
+	s, _ := setup(t, nil)
+	store := &memoryStore{}
+	s.Store = store
+	if _, err := s.Complete(context.Background(), "valid-code", s.state, testIssuer); err != nil {
+		t.Fatal(err)
+	}
+	if s.IDTokenHint() != "id-token-code" {
+		t.Fatalf("ID token not kept through the Cloud exchange: %q", s.IDTokenHint())
+	}
+	// Rotation without a new ID token keeps the old one, in memory and saved.
+	if err := s.rotateCloudToken(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	refresh := s.tokens.Refresh
+	mock := s.Client
+	var form url.Values
+	block := false
+	client := doerFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != testIssuer+"/oauth2/revoke" {
+			return mock.Do(r)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		form, _ = url.ParseQuery(string(raw))
+		if block {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}
+		return reply(200, map[string]any{}), nil
+	})
+	// A new worker that has not restored still finds the slot's tokens.
+	fresh := &Session{Client: client, Store: store}
+	if fresh.IDTokenHint() != "id-token-code" {
+		t.Fatalf("ID token not saved with the slot: %q", fresh.IDTokenHint())
+	}
+	if err := fresh.SignOut(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if form.Get("token") != refresh || form.Get("client_id") != ClientID || form.Get("token_type_hint") != "refresh_token" {
+		t.Fatalf("sign-out did not revoke the slot's refresh token: %v", form)
+	}
+	if len(store.raw) != 0 || fresh.IDTokenHint() != "" {
+		t.Fatal("sign-out kept the slot")
+	}
+
+	// An issuer that does not answer delays sign-out by at most RevokeTimeout,
+	// and the slot is forgotten anyway.
+	s, _ = setup(t, nil)
+	s.Store = store
+	if _, err := s.Complete(context.Background(), "valid-code", s.state, testIssuer); err != nil {
+		t.Fatal(err)
+	}
+	mock, block, form = s.Client, true, nil
+	s.Client = client
+	started := time.Now()
+	if err := s.SignOut(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if form == nil || time.Since(started) > RevokeTimeout+time.Second {
+		t.Fatalf("revocation not attempted or not bounded: %v after %v", form, time.Since(started))
+	}
+	if len(store.raw) != 0 || s.tokens.Refresh != "" {
+		t.Fatal("a failed revocation kept the slot")
 	}
 }
