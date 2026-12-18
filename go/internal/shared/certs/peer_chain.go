@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 )
 
 // TLSKeyPair normalizes the trailing bytes some PKI issuer certificates carry
@@ -82,8 +84,8 @@ func VerifyPeerCertificateChainWindow(leaf *x509.Certificate, peers, roots []*x5
 	if len(peers) > 32 {
 		return CertificateWindow{}, fmt.Errorf("too many peer certificates")
 	}
-	if leafNow.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
-		return CertificateWindow{}, fmt.Errorf("peer certificate not valid at current time")
+	if err := LeafTimeError(leaf, now, leafNow); err != nil {
+		return CertificateWindow{}, fmt.Errorf("peer certificate not valid at current time: %w", err)
 	}
 	if len(leaf.UnhandledCriticalExtensions) != 0 || !permitsUsage(leaf, usage) {
 		return CertificateWindow{}, fmt.Errorf("peer certificate has unsupported extensions or authentication usage")
@@ -165,7 +167,7 @@ func checkPeerCA(ca *x509.Certificate, usage x509.ExtKeyUsage, now time.Time, de
 	if !ca.BasicConstraintsValid || !ca.IsCA || ca.KeyUsage != 0 && ca.KeyUsage&x509.KeyUsageCertSign == 0 {
 		return fmt.Errorf("peer issuer %q is not permitted to sign certificates", ca.Subject.CommonName)
 	}
-	if now.Before(ca.NotBefore) || now.After(ca.NotAfter) || !permitsUsage(ca, usage) {
+	if clockskew.Window("issuer", ca.NotBefore, ca.NotAfter, now) != nil || !permitsUsage(ca, usage) {
 		return fmt.Errorf("peer issuer %q is not valid for this time or authentication usage", ca.Subject.CommonName)
 	}
 	if (ca.MaxPathLen > 0 || ca.MaxPathLenZero) && depth > ca.MaxPathLen {

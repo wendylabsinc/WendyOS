@@ -4,6 +4,8 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 )
 
 // ticketMetaPrefix tags this package's entry in SessionState.Extra. Extra is a
@@ -69,7 +71,7 @@ func wireSessionTicketChecksWithClock(cfg *tls.Config, now func() time.Time, clo
 		}
 		notBefore, notAfter, ok := clientCertWindowFromExtra(ss)
 		base, leaf := clockTimes(now(), notBefore)
-		if !ok || base.After(notAfter) || leaf.Before(notBefore) {
+		if !ok || clockskew.NotAfter("", notAfter, base) != nil || leaf.Before(notBefore) {
 			return nil, nil
 		}
 		return ss, nil

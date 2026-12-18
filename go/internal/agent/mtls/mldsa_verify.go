@@ -13,6 +13,7 @@ import (
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 	"github.com/cloudflare/circl/sign/mldsa/mldsa87"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/timefmt"
 	"go.uber.org/zap"
 )
@@ -393,8 +394,8 @@ func buildPeerCertificateWindowVerifier(caPool *x509.CertPool, caCerts []*x509.C
 		baseNow, effectiveNow := clockTimes(realNow, leaf.NotBefore)
 		// These checks also run when the cryptographic path is reused. A clock
 		// floor may accommodate NotBefore, but must never mask real expiry.
-		if baseNow.After(leaf.NotAfter) {
-			expiredErr := fmt.Errorf("certificate expired (notAfter=%v)", leaf.NotAfter)
+		if err := clockskew.NotAfter("certificate NotAfter", leaf.NotAfter, baseNow); err != nil {
+			expiredErr := fmt.Errorf("certificate expired: %w", err)
 			logCertRejection(logger, leaf, expiredErr, realNow, realNow, remote)
 			return certs.CertificateWindow{}, expiredErr
 		}
@@ -473,6 +474,14 @@ func verifyPeerCertificateWindow(leaf *x509.Certificate, rawCerts [][]byte, caPo
 			copy.NotBefore = realNow
 			verifyLeaf = &copy
 		}
+	}
+	// The caller already applied the clock allowance to the leaf's NotAfter;
+	// a shallow copy carries it into crypto/x509 (RawTBSCertificate and the
+	// signature stay exact).
+	if verifyLeaf.NotAfter.Before(opts.CurrentTime) {
+		copy := *verifyLeaf
+		copy.NotAfter = opts.CurrentTime
+		verifyLeaf = &copy
 	}
 	paths, stdErr := verifyLeaf.Verify(opts)
 	var window certs.CertificateWindow
@@ -566,8 +575,8 @@ func logCertRejection(logger *zap.Logger, leaf *x509.Certificate, err error, rea
 // unmodified clock snapshot; all NotAfter and CA NotBefore checks use it so the
 // floor cannot mask expiry or make an immature CA appear valid.
 func verifyMLDSAClientCert(leaf *x509.Certificate, trustedCAs []*x509.Certificate, realNow, effectiveNow time.Time) error {
-	if effectiveNow.Before(leaf.NotBefore) || realNow.After(leaf.NotAfter) {
-		return fmt.Errorf("certificate not valid at current time (NotBefore=%v NotAfter=%v)", leaf.NotBefore, leaf.NotAfter)
+	if err := certs.LeafTimeError(leaf, realNow, effectiveNow); err != nil {
+		return fmt.Errorf("certificate not valid at current time: %w", err)
 	}
 
 	// Mirror the standard verifier's EKU check: the cert must allow clientAuth
@@ -592,8 +601,8 @@ func verifyMLDSAClientCert(leaf *x509.Certificate, trustedCAs []*x509.Certificat
 			continue
 		}
 		foundSubject = true
-		if realNow.Before(ca.NotBefore) || realNow.After(ca.NotAfter) {
-			lastErr = fmt.Errorf("CA certificate %q not valid at current time", ca.Subject.CommonName)
+		if err := clockskew.Window("CA certificate", ca.NotBefore, ca.NotAfter, realNow); err != nil {
+			lastErr = fmt.Errorf("CA certificate %q not valid at current time: %w", ca.Subject.CommonName, err)
 			continue
 		}
 		if !ca.BasicConstraintsValid || !ca.IsCA {
