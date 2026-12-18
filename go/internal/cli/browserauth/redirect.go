@@ -183,7 +183,7 @@ func (s *Session) awaitCertificateLocked(certificate <-chan certificateResult, c
 		defer s.mu.Unlock()
 		err := r.err
 		if err == nil && s.key != f.key {
-			err = errors.New("This sign-in was replaced before its certificate arrived")
+			err = errReplaced
 		}
 		if err == nil {
 			s.certificate = r.certificate
@@ -209,10 +209,11 @@ func (s *Session) pendingLocked() *certificateFlight {
 
 // Certificate waits until the current sign-in's certificate is stored and
 // returns its profile. After a failed request, retry asks pki-core again with a
-// fresh identity token; without it the failure is returned again.
+// fresh identity token; without it the failure is returned again. If another
+// sign-in replaced the deferred one, it fails rather than answer for that one.
 func (s *Session) Certificate(ctx context.Context, retry bool) (Profile, error) {
 	s.mu.Lock()
-	f := s.pendingLocked()
+	f := s.flight
 	if f == nil {
 		defer s.mu.Unlock()
 		if s.key == nil || s.certificate.PemCertificate == "" {
@@ -222,7 +223,7 @@ func (s *Session) Certificate(ctx context.Context, retry bool) (Profile, error) 
 	}
 	select {
 	case <-f.done:
-		if retry && f.err != nil {
+		if retry && f.err != nil && f == s.pendingLocked() {
 			if err := s.retryCertificateLocked(ctx); err != nil {
 				s.mu.Unlock()
 				return Profile{}, err
@@ -240,8 +241,15 @@ func (s *Session) Certificate(ctx context.Context, retry bool) (Profile, error) 
 	if f.err != nil {
 		return Profile{}, f.err
 	}
-	return s.Profile(), nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.key != f.key {
+		return Profile{}, errReplaced
+	}
+	return s.profile, nil
 }
+
+var errReplaced = errors.New("This sign-in was replaced before its certificate arrived")
 
 func (s *Session) retryCertificateLocked(ctx context.Context) error {
 	identity, err := s.exchange(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {s.tokens.Refresh}, "resource": {s.settings().IdentityResource}})
@@ -275,6 +283,7 @@ func (s *Session) Unsaved(tenant, subject string) (Profile, string, crypto.Signe
 }
 
 func (s *Session) adopt(attempt *Session) {
+	s.flight = nil
 	s.meta, s.key, s.privatePEM = attempt.meta, attempt.key, attempt.privatePEM
 	s.tokens, s.profile, s.certificate, s.liteCertificate = attempt.tokens, attempt.profile, attempt.certificate, attempt.liteCertificate
 	s.state, s.verifier, s.redirect, s.started = "", "", "", time.Time{}

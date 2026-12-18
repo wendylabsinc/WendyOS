@@ -139,7 +139,15 @@ func setupLogin(t *testing.T, alter func(map[string]any), begin func(*Session) (
 				t.Fatal(e)
 			}
 			lastRefresh = fmt.Sprintf("refresh-%d", calls)
-			return reply(200, token{Access: input + "." + base64.RawURLEncoding.EncodeToString(sig), Refresh: lastRefresh, Type: "DPoP", Expires: 3600}), nil
+			// Only the code exchange carries an ID token here: a refresh
+			// without one must keep it.
+			id := ""
+			if f.Get("grant_type") == "authorization_code" {
+				id = "id-token-code"
+			}
+			return reply(200, token{Access: input + "." + base64.RawURLEncoding.EncodeToString(sig), Refresh: lastRefresh, Type: "DPoP", Expires: 3600, ID: id}), nil
+		case issuer + "/oauth2/revoke":
+			return reply(200, map[string]any{}), nil
 		case IdentityEndpoint:
 			if !strings.HasPrefix(r.Header.Get("Authorization"), "DPoP ") || r.Header.Get("Content-Type") != "application/pkcs10" {
 				t.Fatal("missing PKI binding")

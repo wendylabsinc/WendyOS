@@ -63,7 +63,7 @@ func saveOperator(t *testing.T, authority *mldsa.PrivateKey, issuer, tenant stri
 		"version":     2,
 		"issuer":      issuer,
 		"certificate": map[string]string{"pemCertificate": string(pemCertificate(leaf)), "principalUri": principal},
-		"tokens":      map[string]any{"access_token": access, "refresh_token": "refresh-" + tenant, "token_type": "DPoP", "expires_in": 3600},
+		"tokens":      map[string]any{"access_token": access, "refresh_token": "refresh-" + tenant, "token_type": "DPoP", "expires_in": 3600, "id_token": "id-" + tenant},
 		"profile":     map[string]string{"subject": "operator-test", "tenant": tenant, "issuer": issuer, "principal": principal, "expires": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)},
 	})
 	if err = (browserCredentialStore{}).SaveWrapped(record, key.Bytes(), "operator-key:"+tenant+":operator-test"); err != nil {
@@ -85,7 +85,13 @@ func TestCredentialAndSignUseEachOrganizationsSavedOperator(t *testing.T) {
 	issuer := browserauth.AuthBase + "/realms/acme"
 	jwks, _ := json.Marshal(map[string]any{"keys": []map[string]string{{"kid": "test", "alg": "ML-DSA-65", "kty": "AKP", "pub": base64.RawURLEncoding.EncodeToString(authority.Public().(*mldsa.PublicKey).Bytes())}}})
 	discovery, _ := json.Marshal(map[string]string{"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/oauth2/token", "jwks_uri": issuer + "/.well-known/jwks.json"})
+	var revoked []string
 	client := doerFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == issuer+"/oauth2/revoke" {
+			_ = r.ParseForm()
+			revoked = append(revoked, r.PostForm.Get("token"))
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+		}
 		body := map[string][]byte{issuer + "/.well-known/openid-configuration": discovery, issuer + "/.well-known/jwks.json": jwks}[r.URL.String()]
 		if body == nil {
 			t.Fatalf("unexpected request to %s", r.URL)
@@ -136,11 +142,20 @@ func TestCredentialAndSignUseEachOrganizationsSavedOperator(t *testing.T) {
 	if _, err = call("sign", tenantA, []byte("x")); err != nil {
 		t.Fatalf("signing out of B signed out A: %v", err)
 	}
+	if hint, err := call("auth-id-token-hint", "", nil); err != nil || hint != "id-"+tenantA {
+		t.Fatalf("logout hint is not A's ID token: %v %v", hint, err)
+	}
 	if _, err = call("auth-signout", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = call("sign", tenantA, []byte("x")); err == nil {
 		t.Fatal("signed after signing out of every organization")
+	}
+	if len(revoked) != 1 || revoked[0] != "refresh-"+tenantA {
+		t.Fatalf("sign-out did not revoke A's refresh token: %v", revoked)
+	}
+	if hint, _ := call("auth-id-token-hint", "", nil); hint != "" {
+		t.Fatalf("logout hint survived sign-out: %v", hint)
 	}
 
 	// A stale or tampered slot: B's slot holds A's record and key. A valid
