@@ -186,7 +186,8 @@ class ReleaseProvenanceWorkflowTests(unittest.TestCase):
         state = next(s for s in self.workflow['jobs']['release']['steps']
                      if s.get('name') == 'Check release state')
         cases = [
-            ('published', 'echo 123', 0, 'published=true'),
+            ('published', 'echo false', 0, 'published=true'),
+            ('draft returned', 'echo true', 0, 'published=false'),
             ('draft or none', 'echo "gh: Not Found (HTTP 404)" >&2; exit 1', 0, 'published=false'),
             ('API error', 'echo "gh: Server Error (HTTP 502)" >&2; exit 1', 1, ''),
         ]
@@ -197,7 +198,7 @@ class ReleaseProvenanceWorkflowTests(unittest.TestCase):
                 self.assertEqual(written.strip(), output)
                 self.assertIn('repos/wendylabsinc/WendyOS/releases/tags/2026.12.18-120000', args)
 
-    def test_publish_step_publishes_the_uploaded_draft_once(self):
+    def test_publish_step_publishes_the_uploaded_draft(self):
         go_live = next(s for s in self.workflow['jobs']['release']['steps']
                        if s.get('name') == 'Publish release')
         for latest in ['true', 'false']:
@@ -205,8 +206,9 @@ class ReleaseProvenanceWorkflowTests(unittest.TestCase):
                 result, _, args = self.run_with_stub_gh(go_live, 'exit 0', RELEASE_ID='42', MAKE_LATEST=latest)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(args[:4], ['api', '-X', 'PATCH', 'repos/wendylabsinc/WendyOS/releases/42'])
-                self.assertIn('draft=false', args)
-                self.assertIn(f'make_latest={latest}', args)
+                # -F sends a JSON boolean; GitHub rejects the string "false".
+                self.assertEqual(args[args.index('draft=false') - 1], '-F')
+                self.assertEqual(args[args.index(f'make_latest={latest}') - 1], '-f')
         result, _, _ = self.run_with_stub_gh(go_live, 'exit 1', RELEASE_ID='42', MAKE_LATEST='false')
         self.assertNotEqual(result.returncode, 0)
 

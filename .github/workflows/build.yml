@@ -1448,7 +1448,7 @@ jobs:
         run: |
           python3 .release-source/.github/scripts/verify-release.py
       # Publishing locks a release (immutable releases), so a re-run after
-      # publishing skips the upload. This endpoint 404s for drafts.
+      # publishing skips the upload. A draft may hold a partial upload.
       - name: Check release state
         id: release_state
         env:
@@ -1456,8 +1456,8 @@ jobs:
           TAG: ${{ needs.determine-version.outputs.tag_name }}
         run: |
           set -euo pipefail
-          if response=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .id 2>&1); then
-            published=true
+          if response=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .draft 2>&1); then
+            if [[ "$response" == false ]]; then published=true; else published=false; fi
           elif [[ "$response" == *"HTTP 404"* ]]; then
             published=false
           else
