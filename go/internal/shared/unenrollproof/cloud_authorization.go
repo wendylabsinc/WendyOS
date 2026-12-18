@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/protobuf/proto"
@@ -48,7 +49,7 @@ func VerifyCloudResetDeletion(ctx context.Context, token []byte, cloud, principa
 	if err != nil {
 		return nil, err
 	}
-	if err := verifySavedCloudReset(token, key, cloud, principal, fingerprint, deletion, operator, earliest, latest, cliClockSkew); err != nil {
+	if err := verifySavedCloudReset(token, key, cloud, principal, fingerprint, deletion, operator, earliest, latest, "this computer's clock"); err != nil {
 		return nil, err
 	}
 	return deletion, nil
@@ -76,18 +77,14 @@ func resetDeletion(token []byte) ([]byte, error) {
 	return c.Deletion, nil
 }
 
-// cliClockSkew is how far the CLI lets its own unauthenticated clock disagree
-// with Cloud's when it checks a reset authorization. Cloud signs iat = now and
-// exp = now+30 s; 10 s covers a workstation a few seconds off while the token
-// stays dead at most 10 s after exp. The Agent uses authenticated time and
-// takes no tolerance.
-const cliClockSkew = 10 * time.Second
-
 // ClockSkewError reports a reset authorization whose signature verified but
-// whose times are outside the allowed window around this computer's clock.
+// whose times are outside clockskew.Allowance around the verifier's clock.
 type ClockSkewError struct {
-	Offset  time.Duration // Cloud's iat minus this computer's clock
+	Offset  time.Duration // Cloud's iat minus the verifier's clock
 	Allowed time.Duration
+	Clock   string    // names the verifier's clock
+	Iat     time.Time // Cloud's iat
+	Now     time.Time // the verifier's clock
 }
 
 func (e *ClockSkewError) Error() string {
@@ -95,7 +92,8 @@ func (e *ClockSkewError) Error() string {
 	if d < 0 {
 		d, way = -d, "ahead of"
 	}
-	return fmt.Sprintf("this computer's clock is about %s %s Cloud's, more than the allowed %s", d, way, e.Allowed)
+	return fmt.Sprintf("%s (%s) is about %s %s Cloud's (reset signed at %s), more than the allowed %s",
+		e.Clock, e.Now.UTC().Format(time.RFC3339), d, way, e.Iat.UTC().Format(time.RFC3339), e.Allowed)
 }
 
 // VerifyCloudReset obtains Cloud keys over authenticated HTTPS to the enrolled
@@ -141,14 +139,15 @@ func cloudResetKey(ctx context.Context, token []byte, cloud string, earliest, la
 // Only protected local recovery may trust that saved key. Remote CLI receipts
 // must re-establish Cloud key trust independently before trusting this proof.
 func VerifySavedCloudReset(token, key []byte, cloud, principal, fingerprint string, deletion []byte, operator *x509.Certificate, earliest, latest time.Time) error {
-	return verifySavedCloudReset(token, key, cloud, principal, fingerprint, deletion, operator, earliest, latest, 0)
+	return verifySavedCloudReset(token, key, cloud, principal, fingerprint, deletion, operator, earliest, latest, "the device's authenticated time")
 }
 
-// skew widens only the Cloud-clock comparisons (iat, exp, deleted_at); the
-// operator descriptor and certificates keep the caller's own clock. A clock
-// refusal is returned only after every binding holds, so it always concerns
-// a reset authorization for this exact device.
-func verifySavedCloudReset(token, key []byte, cloud, principal, fingerprint string, deletion []byte, operator *x509.Certificate, earliest, latest time.Time, skew time.Duration) error {
+// Every time another machine wrote (Cloud's iat, exp, deleted_at; the
+// operator's descriptor and certificate) gets clockskew.Allowance against
+// [earliest, latest], which clock names. A clock refusal is returned only
+// after every binding holds, so it always concerns a reset authorization for
+// this exact device.
+func verifySavedCloudReset(token, key []byte, cloud, principal, fingerprint string, deletion []byte, operator *x509.Certificate, earliest, latest time.Time, clock string) error {
 	if earliest.IsZero() || latest.Before(earliest) || operator == nil || len(token) > 65536 || len(deletion) > 4096 {
 		return fmt.Errorf("invalid reset verification bounds")
 	}
@@ -226,8 +225,11 @@ func verifySavedCloudReset(token, key []byte, cloud, principal, fingerprint stri
 	if len(c.Request) > 4096 || proto.Unmarshal(c.Request, &request) != nil || request.GetId() != deleted.GetId() || request.GetExpectedDeviceId() != identity.EntityID || request.GetResetCertificateSha256() != fingerprint {
 		return fmt.Errorf("operator reset target mismatch")
 	}
-	if earliest.Before(operator.NotBefore) || latest.After(operator.NotAfter) {
-		return fmt.Errorf("operator validity mismatch")
+	if err := clockskew.Window("operator certificate", operator.NotBefore, operator.NotAfter, earliest); err != nil {
+		return fmt.Errorf("operator validity mismatch: %w", err)
+	}
+	if err := clockskew.NotAfter("operator certificate", operator.NotAfter, latest); err != nil {
+		return fmt.Errorf("operator validity mismatch: %w", err)
 	}
 	actor, ok := certs.TenantPrincipalFromCert(operator)
 	parsed, e := certs.ParsePrincipal(actor)
@@ -237,11 +239,10 @@ func verifySavedCloudReset(token, key []byte, cloud, principal, fingerprint stri
 	if err = verifyOperatorReset(c.OperatorJWS, c.Request, request.GetId(), identity.TenantUUID, c.Correlation, operator, earliest, latest); err != nil {
 		return err
 	}
-	s := int64(skew / time.Second)
-	if c.Iat > latest.Unix()+s || c.Exp <= latest.Unix()-s {
-		return &ClockSkewError{Offset: time.Duration(c.Iat-latest.Unix()) * time.Second, Allowed: skew}
+	if clockskew.NotBefore("", time.Unix(c.Iat, 0), latest) != nil || clockskew.NotAfter("", time.Unix(c.Exp, 0), latest) != nil {
+		return &ClockSkewError{Offset: time.Duration(c.Iat-latest.Unix()) * time.Second, Allowed: clockskew.Allowance, Clock: clock, Iat: time.Unix(c.Iat, 0), Now: latest}
 	}
-	if deleted.GetDeletedAt().AsTime().After(earliest.Add(skew)) {
+	if deleted.GetDeletedAt().AsTime().After(earliest.Add(clockskew.Allowance)) {
 		return fmt.Errorf("Cloud deletion binding mismatch")
 	}
 	return nil
@@ -262,12 +263,6 @@ func canonicalObject(raw []byte) bool {
 	}
 	return bytes.Equal(bytes.TrimSuffix(b.Bytes(), []byte{'\n'}), raw)
 }
-
-// operatorClockSkew is how far ahead of Cloud an operator's descriptor iat may
-// be: the request-signature contract admits iat within ±60 s of the verifier,
-// and Cloud had already admitted this descriptor before deleting the asset
-// (WDY-3939 #11). The expiry stays strict and the lifetime capped at 30 s.
-const operatorClockSkew = 60
 
 func verifyOperatorReset(compact string, request []byte, asset, tenant, correlation string, leaf *x509.Certificate, earliest, latest time.Time) error {
 	parts := strings.Split(compact, ".")
@@ -339,8 +334,15 @@ func verifyOperatorReset(compact string, request []byte, asset, tenant, correlat
 		return fmt.Errorf("invalid operator descriptor")
 	}
 	digest := sha256.Sum256(request)
-	if descriptor.Audience != "https://cloud.wendy.sh/broker" || descriptor.Operation != "wendycloud.v2.AssetService/DeleteAsset" || descriptor.Target.Tenant != tenant || descriptor.Target.Resource != "asset/"+asset || descriptor.Digest != base64.RawURLEncoding.EncodeToString(digest[:]) || descriptor.Correlation != correlation || correlation == "" || len(correlation) > 64 || descriptor.Iat < 0 || descriptor.Iat > latest.Unix()+operatorClockSkew || descriptor.Expiry <= latest.Unix() || descriptor.Expiry <= descriptor.Iat || descriptor.Expiry-descriptor.Iat > 30 {
+	if descriptor.Audience != "https://cloud.wendy.sh/broker" || descriptor.Operation != "wendycloud.v2.AssetService/DeleteAsset" || descriptor.Target.Tenant != tenant || descriptor.Target.Resource != "asset/"+asset || descriptor.Digest != base64.RawURLEncoding.EncodeToString(digest[:]) || descriptor.Correlation != correlation || correlation == "" || len(correlation) > 64 || descriptor.Iat < 0 || descriptor.Expiry <= descriptor.Iat || descriptor.Expiry-descriptor.Iat > 30 {
 		return fmt.Errorf("operator descriptor binding or freshness mismatch")
+	}
+	// iat and expiry are the operator's clock (WDY-3939 #11).
+	if err := clockskew.NotBefore("operator descriptor iat", time.Unix(descriptor.Iat, 0), latest); err != nil {
+		return fmt.Errorf("operator descriptor freshness mismatch: %w", err)
+	}
+	if err := clockskew.NotAfter("operator descriptor expiry", time.Unix(descriptor.Expiry, 0), latest); err != nil {
+		return fmt.Errorf("operator descriptor freshness mismatch: %w", err)
 	}
 	nonce, e := base64.RawURLEncoding.Strict().DecodeString(descriptor.Nonce)
 	if e != nil || len(nonce) != 32 {

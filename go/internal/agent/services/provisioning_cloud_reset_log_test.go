@@ -34,13 +34,14 @@ func TestCloudResetRefusalLogsItsReason(t *testing.T) {
 			wantStatus: "independently verified Cloud reset authorization required; keys retained",
 			wantReason: "fetching Cloud grant keys: i/o timeout",
 		},
-		// Deleted one minute ago, but the authenticated window starts two
-		// minutes ago: the deletion is not provably before it.
+		// Deleted one minute ago, but the authenticated window starts three
+		// minutes ago: the deletion is not provably before it, even with
+		// Cloud's clock 60 s off.
 		"deletion-inside-window": {
 			setup: func(svc *ProvisioningService) {
 				svc.trustedTime = func(context.Context) (timesync.TimeWindow, error) {
 					now := time.Now()
-					return anchored(timesync.TimeWindow{Earliest: now.Add(-2 * time.Minute), Latest: now}), nil
+					return anchored(timesync.TimeWindow{Earliest: now.Add(-3 * time.Minute), Latest: now}), nil
 				}
 			},
 			wantStatus: "independently verified Cloud reset authorization required; keys retained",
