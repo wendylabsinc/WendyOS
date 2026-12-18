@@ -164,6 +164,8 @@ type BuildServiceOptions struct {
 	// and leaves internet_check_supported false, as an older agent would, so a
 	// test constructing this service never touches the network.
 	CheckInternet InternetCheck
+	// SyncBuildkit runs after a role change. Nil leaves BuildKit alone.
+	SyncBuildkit func() error
 }
 
 // BuildService lets a CLI delegate an image build to this device. See the
@@ -188,6 +190,7 @@ type BuildService struct {
 	// checkInternet is nil when the check is off. See internetStatus.
 	checkInternet        InternetCheck
 	internetCheckTimeout time.Duration
+	syncBuildkit         func() error
 
 	// contextLocks serialises builds that share a context directory. See
 	// lockContextDir.
@@ -232,6 +235,7 @@ func NewBuildService(logger *zap.Logger, opts BuildServiceOptions) *BuildService
 		buildkitConfigPath:   defaultBuildkitConfigPath,
 		checkInternet:        opts.CheckInternet,
 		internetCheckTimeout: defaultInternetCheckTimeout,
+		syncBuildkit:         opts.SyncBuildkit,
 	}
 }
 
@@ -297,6 +301,12 @@ func (s *BuildService) SetBuildHostEnabled(ctx context.Context, req *agentpbv2.S
 			zap.Bool("enabled", req.GetEnabled()),
 			zap.Int32("actorOrg", actor.OrgID),
 			zap.String("actorUser", actor.EntityID))
+	}
+
+	if s.syncBuildkit != nil {
+		if err := s.syncBuildkit(); err != nil {
+			return nil, status.Errorf(codes.Internal, "the builder role changed, but BuildKit did not follow: %v", err)
+		}
 	}
 	return &agentpbv2.SetBuildHostEnabledResponse{Enabled: req.GetEnabled()}, nil
 }
