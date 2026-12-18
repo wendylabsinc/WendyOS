@@ -18,9 +18,10 @@ import (
 // stubDataClient is a DataServiceClient that answers Download with an
 // immediately exhausted stream and refuses everything else. It exists so the
 // download tests can exercise the resume and verification paths without a
-// device; the offset the command asked to resume from is recorded.
+// device. It records the requested path and resume offset.
 type stubDataClient struct {
 	agentpbv2.DataServiceClient
+	downloadPath   string
 	downloadOffset int64
 }
 
@@ -47,6 +48,7 @@ func (s *stubDataClient) Inspect(context.Context, *agentpbv2.DataInspectRequest,
 	return nil, unimplemented("Inspect")
 }
 func (s *stubDataClient) Download(_ context.Context, in *agentpbv2.DataDownloadRequest, _ ...grpc.CallOption) (grpc.ServerStreamingClient[agentpbv2.DataDownloadChunk], error) {
+	s.downloadPath = in.GetPath()
 	s.downloadOffset = in.GetOffset()
 	return &exhaustedDownloadStream{}, nil
 }
