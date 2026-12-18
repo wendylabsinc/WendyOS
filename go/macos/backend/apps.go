@@ -17,9 +17,20 @@ import (
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
+type appProbePolicy uint8
+
+const (
+	probeEveryOpen appProbePolicy = iota
+	probeNewForward
+)
+
 // OpenApp uses the agent's declared HTTP entitlement, never an arbitrary port
 // supplied by the UI. Tunnels belong to the selected device session.
 func (b *Backend) OpenApp(app string, session uint64) (string, error) {
+	return b.openApp(app, session, probeEveryOpen)
+}
+
+func (b *Backend) openApp(app string, session uint64, probe appProbePolicy) (string, error) {
 	ctx, done := b.begin()
 	defer done()
 	conn, err := b.connection(session)
@@ -64,6 +75,12 @@ func (b *Backend) OpenApp(app string, session uint64) (string, error) {
 		}
 		return (&url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(int(port))), Path: "/"}).String(), nil
 	}
+	// A polling client checks reachability with its own HTTP request. A
+	// separate probe consumes a relay offer even when HTTP can reuse a socket.
+	existing := b.appForwards[port]
+	if existing != nil && probe == probeNewForward {
+		return existing.url, nil
+	}
 	forwardCtx, cancel := context.WithCancel(b.life)
 	retained := false
 	defer func() {
@@ -71,8 +88,8 @@ func (b *Backend) OpenApp(app string, session uint64) (string, error) {
 			cancel()
 		}
 	}()
-	if forward := b.appForwards[port]; forward != nil && forward.dial != nil {
-		dial = forward.dial
+	if existing != nil && existing.dial != nil {
+		dial = existing.dial
 	} else if strings.HasPrefix(b.deviceSelector, "cloud://") && conn.RegistryDialer != nil && conn.AppDialer == nil && app != TwinAppID {
 		// Capture the account generation before any delayed app request.
 		if b.appTunnelContext != nil {
@@ -94,8 +111,8 @@ func (b *Backend) OpenApp(app string, session uint64) (string, error) {
 			return "", fmt.Errorf("cannot open %s on the selected device's port %d: %w", app, port, err)
 		}
 	}
-	if forward := b.appForwards[port]; forward != nil {
-		return forward.url, nil
+	if existing != nil {
+		return existing.url, nil
 	}
 	// A loopback listener lets the normal browser use mesh/cloud without a
 	// system-wide VPN. Keep the existing authenticated device transport.
