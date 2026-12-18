@@ -92,6 +92,56 @@ func channelStillOpen(ch <-chan *videoFrame) bool {
 	}
 }
 
+func checkSharedEncoderSize(t *testing.T, hub *deviceHub, want appconfig.CameraSize) {
+	t.Helper()
+	if got := hub.statedEncodeSize(); got != want {
+		t.Fatalf("encoder size = %v, want %v", got, want)
+	}
+}
+
+func TestSharedMode_RecordingWaitsForFixedEncoderAndFollowsH264Nodes(t *testing.T) {
+	svc := newTestVideoService(nil, nil)
+	const path = "/dev/video0"
+	hub, _ := newDefaultHub(t, svc, path)
+	hub.setEncoderSize(noSize, true)
+	shareForTest(svc, path, "cv-a")
+
+	req := &agentpb.StreamVideoRequest{Width: testSharedMode.Width, Height: testSharedMode.Height}
+	_, native, _, _, _, _, _, err := svc.joinHubForCapture(context.Background(), path, req, nativeFrames, noPreset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A recording that falls back to video keeps the admitted size.
+	checkSharedEncoderSize(t, hub, noSize)
+	id, frames, _, err := hub.resubscribeAs(native, encodedFrames)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkSharedEncoderSize(t, hub, testSharedMode.size())
+	frame := &videoFrame{codec: agentpb.VideoCodec_VIDEO_CODEC_H264}
+	hub.broadcast(frame)
+	if len(frames) != 0 {
+		t.Fatal("recording received a frame from the flexible preview")
+	}
+
+	// All H.264 consumers share one encoder at the app node's size.
+	small := appconfig.CameraSize{Width: 640, Height: 480}
+	node, _, err := hub.subscribeSized("", encodedFrames, noPreset, small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkSharedEncoderSize(t, hub, small)
+	hub.setEncoderSize(small, true)
+	hub.broadcast(frame)
+	if len(frames) != 1 {
+		t.Fatal("recording missed the fixed stream")
+	}
+	hub.unsubscribe(node)
+	checkSharedEncoderSize(t, hub, testSharedMode.size())
+	hub.unsubscribe(id)
+	checkSharedEncoderSize(t, hub, noSize)
+}
+
 func TestSharedMode_ViewerWithNoParametersJoins(t *testing.T) {
 	svc := newTestVideoService(nil, nil)
 	fp := installFakeProducers(svc)
@@ -109,6 +159,7 @@ func TestSharedMode_ViewerWithNoParametersJoins(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.unsubscribe(id)
+	checkSharedEncoderSize(t, h, testSharedMode.size())
 	if got := hubParams(h); got != [3]uint32{} {
 		t.Fatalf("hub runs at %v, want defaults", got)
 	}
@@ -149,6 +200,7 @@ func TestSharedMode_ViewerAskingTheSharedModeJoinsAsDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.unsubscribe(id)
+	checkSharedEncoderSize(t, h, testSharedMode.size())
 	if got := hubParams(h); got != [3]uint32{} {
 		t.Fatalf("viewer joined a hub at %v, want (0,0,0)", got)
 	}
@@ -247,6 +299,7 @@ func TestSharedMode_RecordingWithoutParametersRecordsAtTheSharedMode(t *testing.
 		t.Fatal(err)
 	}
 	defer hub.unsubscribe(id)
+	checkSharedEncoderSize(t, hub, testSharedMode.size())
 	if restarted {
 		t.Fatal("a parameter-less recording restarted the shared camera")
 	}
@@ -282,6 +335,7 @@ func TestSharedMode_RecordingAskingTheSharedModeJoinsAsDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer hub.unsubscribe(id)
+	checkSharedEncoderSize(t, hub, testSharedMode.size())
 	if restarted || fp.count() != 1 {
 		t.Fatalf("restarted=%v producers=%d, want no restart", restarted, fp.count())
 	}

@@ -700,3 +700,34 @@ func TestConnectClientRenewsLiteLeafOnceWhenCloudRefusesIt(t *testing.T) {
 		}
 	}
 }
+
+func TestLiteProjectBoardRefresh(t *testing.T) {
+	const profile = `{"board":"seeed_xiao"}`
+	for _, tc := range []struct {
+		device, file string
+		refresh      bool
+	}{
+		{"seeed_xiao", "", true},
+		{"seeed_xiao", "custom", true},
+		{"seeed_xiao", "seeed_xiao", false},
+		{"", "", false},
+		{"", "seeed_xiao", false},
+	} {
+		t.Run(tc.device+"/"+tc.file, func(t *testing.T) {
+			dir := t.TempDir()
+			data := "CONFIG_WENDY_VERSION=\"0.16.0\"\nCONFIG_WENDY_BUILD_PROFILE=\"{\\\"board\\\":\\\"seeed_xiao\\\"}\"\n"
+			if tc.file != "" {
+				data += fmt.Sprintf("CONFIG_WENDY_BOARD=%q\n", tc.file)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "sdkconfig.defaults.wendy"), []byte(data), 0644); err != nil {
+				t.Fatal(err)
+			}
+			di := &ProviderDeviceInfo{Board: tc.device, LiteVersion: "0.16.0", LiteBuildProfile: profile}
+			err := checkLiteProjectSetup(dir, di, "esp32s3")
+			var repair *LiteAppDefaultsError
+			if errors.As(err, &repair) != tc.refresh {
+				t.Fatalf("want defaults refresh %v, got %v", tc.refresh, err)
+			}
+		})
+	}
+}

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -313,8 +314,9 @@ type fakeVideoStream struct {
 	grpc.ServerStreamingServer[agentpb.VideoFrame]
 	ctx context.Context
 
-	mu     sync.Mutex
-	frames [][]byte
+	mu         sync.Mutex
+	frames     [][]byte
+	timestamps []uint64
 }
 
 func newFakeVideoStream(ctx context.Context) *fakeVideoStream {
@@ -327,6 +329,7 @@ func (f *fakeVideoStream) Send(frame *agentpb.VideoFrame) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.frames = append(f.frames, frame.GetData())
+	f.timestamps = append(f.timestamps, frame.GetTimestampNs())
 	return nil
 }
 
@@ -765,23 +768,23 @@ func TestStreamVideoIPForwardsFrames(t *testing.T) {
 	if err := s.credentials.Set(cam.MAC, ipcam.Credential{Username: "admin", Password: "p"}); err != nil {
 		t.Fatalf("set credential: %v", err)
 	}
+	key := testRecoveryAU(true)
 	s.runGStreamer = func(ctx context.Context, args []string, onFrame func([]byte)) error {
-		onFrame([]byte{0x00, 0x00, 0x00, 0x01, 0x67})
+		onFrame(key[:2])
+		onFrame(key[2:])
+		onFrame(testRecoveryAU(false)) // delimits the keyframe
 		return nil
 	}
 
 	fake := newFakeVideoStream(context.Background())
-	// The producer ends after its single frame, so StreamVideo returns the
-	// producer-stopped error; the frame must still have been delivered.
+	// The producer stops during its next picture. Only the delimited
+	// keyframe should reach the stream.
 	_ = s.StreamVideo(&agentpb.StreamVideoRequest{DeviceId: cam.ID}, fake)
 
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if len(fake.frames) == 0 {
-		t.Fatal("no frames reached the stream")
-	}
-	if got := fake.frames[0]; len(got) != 5 || got[4] != 0x67 {
-		t.Fatalf("frame = %v, want the bytes the pipeline emitted", got)
+	if got := bytes.Join(fake.frames, nil); !bytes.Equal(got, key) {
+		t.Fatalf("stream = %x, want the complete keyframe %x", got, key)
 	}
 }
 
@@ -1030,7 +1033,8 @@ func TestStreamIPCamera_StreamsWhenLoopbackUnavailable(t *testing.T) {
 	}
 	s.loopback = nil
 	s.runGStreamer = func(ctx context.Context, args []string, onFrame func([]byte)) error {
-		onFrame([]byte{0x00, 0x00, 0x00, 0x01, 0x67})
+		onFrame(testRecoveryAU(true))
+		onFrame(testRecoveryAU(false))
 		return nil
 	}
 

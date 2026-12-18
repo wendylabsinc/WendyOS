@@ -1017,6 +1017,11 @@ func (s *SelectedDevice) Close() {
 	}
 }
 
+// isLiteTarget reports whether target is a Wendy Lite device.
+func isLiteTarget(target *SelectedDevice) bool {
+	return target.External != nil && target.External.ProviderKey == "wendy-lite"
+}
+
 // resolveDeviceAddress turns --device into the address to dial and the key its
 // pin is filed under.
 //

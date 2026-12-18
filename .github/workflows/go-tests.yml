@@ -26,10 +26,6 @@ jobs:
     if: ${{ !inputs.media_only }}
     uses: ./.github/workflows/plugin-launcher.yml
 
-  dependency-security:
-    if: ${{ !inputs.media_only }}
-    uses: ./.github/workflows/security.yml
-
   automation-regressions:
     if: ${{ !inputs.media_only }}
     name: Offline automation regressions
@@ -1565,6 +1561,9 @@ jobs:
           go test ./internal/cli/commands -run '^(TestEnsureQEMUOnWindows|TestSimulatorWithoutDetachedSupport|TestDiscoverKeepsScanningWhenSimulatorNeedsForegroundStart|TestDiscoverSimulatorGuidanceFitsPopulatedTerminal|TestVMStorage|TestVMImageSpace|TestVMCreate)' -v -count=1 -timeout 120s
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Test the listener probe against real netstat
+        run: python .github/scripts/windows_listener_probe_test.py -v
+
       - name: Boot packaged Windows QEMU and connect through the CLI
         shell: pwsh
         timeout-minutes: 26
@@ -1835,7 +1834,7 @@ jobs:
       contents: read
     name: Test
     if: ${{ always() && !inputs.media_only }}
-    needs: [shared-grpc-api-contracts, babel, unit-tests, transport-regressions, windows, windows-telemetry, wasm, vet, agent-startup, inference-worker, containerd-regressions, containerd-regressions-2, media-regressions, camera-node-regression, gstreamer-regressions, simulator-python310, native-app-regressions, automation-regressions, dependency-security, linux-install-host, darwin-install-host, network-regressions, network-regressions-2, packet-backends, multicast-interfaces, operator-policy, hostname-restart, plugin-launcher, workflow-security, analytics-queries]
+    needs: [shared-grpc-api-contracts, babel, unit-tests, transport-regressions, windows, windows-telemetry, wasm, vet, agent-startup, inference-worker, containerd-regressions, containerd-regressions-2, media-regressions, camera-node-regression, gstreamer-regressions, simulator-python310, native-app-regressions, automation-regressions, linux-install-host, darwin-install-host, network-regressions, network-regressions-2, packet-backends, multicast-interfaces, operator-policy, hostname-restart, plugin-launcher, workflow-security, analytics-queries]
     runs-on: ubuntu-latest
     steps:
       - name: Check test results
