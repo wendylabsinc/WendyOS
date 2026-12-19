@@ -1447,6 +1447,24 @@ jobs:
           TAG: ${{ needs.determine-version.outputs.tag_name }}
         run: |
           python3 .release-source/.github/scripts/verify-release.py
+      # Publishing locks a release (immutable releases), so a re-run after
+      # publishing skips the upload. A draft may hold a partial upload.
+      - name: Check release state
+        id: release_state
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.determine-version.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          if response=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .draft 2>&1); then
+            if [[ "$response" == false ]]; then published=true; else published=false; fi
+          elif [[ "$response" == *"HTTP 404"* ]]; then
+            published=false
+          else
+            echo "::error::cannot read the release for $TAG: $response"
+            exit 1
+          fi
+          echo "published=$published" >> "$GITHUB_OUTPUT"
       # Sign the verified files and publish both signatures next to each one.
       # The signing service trusts only this workflow on main; other refs skip.
       - name: Get code-signing token
@@ -1464,14 +1482,16 @@ jobs:
         run: |
           signatures="$(.release-source/.github/scripts/codesign-files.sh)"
           { echo 'FILES<<EOF'; echo "$FILES"; echo "$signatures"; echo 'EOF'; } >> "$GITHUB_ENV"
+      # Upload to a draft: the action publishes prereleases before uploading.
       - name: Create Release
         id: create_release
+        if: steps.release_state.outputs.published != 'true'
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
         with:
           name: ${{ needs.determine-version.outputs.version }}
           tag_name: ${{ needs.determine-version.outputs.tag_name }}
           target_commitish: ${{ github.sha }}
-          draft: false
+          draft: true
           prerelease: ${{ needs.determine-version.outputs.is_prerelease == 'true' }}
           make_latest: ${{ needs.determine-version.outputs.is_prerelease == 'false' }}
           files: ${{ env.FILES }}
@@ -1479,6 +1499,16 @@ jobs:
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish release
+        if: steps.release_state.outputs.published != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ steps.create_release.outputs.id }}
+          MAKE_LATEST: ${{ needs.determine-version.outputs.is_prerelease == 'false' }}
+        run: |
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+            -F draft=false -f make_latest="$MAKE_LATEST" \
+            --jq '"Published \(.tag_name) with \(.assets | length) files"'
 
       # Update floating 'latest' tag for nightly prereleases
       - name: Checkout repo

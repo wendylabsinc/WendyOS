@@ -9,6 +9,7 @@ import unittest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+PUBLISHED_GUARD = "steps.release_state.outputs.published != 'true'"
 
 
 def assert_provenance(test, workflow):
@@ -106,19 +107,36 @@ class ReleaseProvenanceWorkflowTests(unittest.TestCase):
         release = self.workflow['jobs']['release']
         steps = release['steps']
         gate = next(s for s in steps if s.get('name') == 'Tag the built commit')
+        state = next(s for s in steps if s.get('name') == 'Check release state')
         publish = next(s for s in steps if s.get('name') == 'Create Release')
+        go_live = next(s for s in steps if s.get('name') == 'Publish release')
         inventory = next(s for s in steps if s.get('name') == 'List files')
         checkout = next(s for s in steps if s.get('name') == 'Checkout release verification')
         self.assertLess(steps.index(inventory), steps.index(checkout))
         self.assertLess(steps.index(checkout), steps.index(gate))
-        self.assertLess(steps.index(gate), steps.index(publish))
+        self.assertLess(steps.index(gate), steps.index(state))
+        self.assertLess(steps.index(state), steps.index(publish))
+        self.assertEqual(steps.index(go_live), steps.index(publish) + 1)
         self.assertIn('FILES<<EOF', inventory['run'])
         self.assertEqual(checkout['with']['path'], '.release-source')
         self.assertNotIn('ref', checkout['with'])  # current built SHA, never moving main
         self.assertEqual(gate['run'].strip(), 'python3 .release-source/.github/scripts/verify-release.py')
-        for step in [gate, publish]:
+        for step in [gate, state]:
             self.assertFalse(step.get('continue-on-error', False))
             self.assertNotIn('if', step)  # default success(), not always()
+        # Only an already published release skips these. The guard has no
+        # status function, so GitHub still requires every earlier step to pass.
+        for step in [publish, go_live]:
+            self.assertFalse(step.get('continue-on-error', False))
+            self.assertEqual(step.get('if'), PUBLISHED_GUARD)
+        self.assertEqual(state['id'], 'release_state')
+        self.assertEqual(state['env']['TAG'], gate['env']['TAG'])
+        # Immutable releases lock a release when it is published: files go up
+        # on a draft, and the release is published once, after every upload.
+        self.assertIs(publish['with']['draft'], True)
+        self.assertEqual(publish['id'], 'create_release')
+        self.assertEqual(go_live['env']['RELEASE_ID'], '${{ steps.create_release.outputs.id }}')
+        self.assertEqual(go_live['env']['MAKE_LATEST'], publish['with']['make_latest'])
         self.assertEqual(publish['with']['files'], '${{ env.FILES }}')
         self.assertEqual(publish['with']['target_commitish'], '${{ github.sha }}')
         self.assertEqual(publish['with']['tag_name'], gate['env']['TAG'])
@@ -148,6 +166,51 @@ class ReleaseProvenanceWorkflowTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(output.read_text().splitlines(),
                              ['FILES<<EOF'] + sorted('./'+a for a in assets) + ['EOF'])
+
+    def run_with_stub_gh(self, step, gh_body, **env):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stub = root / 'bin' / 'gh'
+            stub.parent.mkdir()
+            stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$GH_ARGS"\n' + gh_body)
+            stub.chmod(0o755)
+            output, args = root / 'output', root / 'args'
+            output.touch()
+            result = subprocess.run(
+                ['bash', '-e', '-c', step['run']], cwd=root, text=True, capture_output=True, timeout=10,
+                env=dict(os.environ, PATH=f"{stub.parent}:{os.environ['PATH']}", GH_ARGS=str(args),
+                         GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY='wendylabsinc/WendyOS', **env))
+            return result, output.read_text(), args.read_text().splitlines() if args.exists() else []
+
+    def test_release_state_tells_published_from_draft_and_stops_on_api_errors(self):
+        state = next(s for s in self.workflow['jobs']['release']['steps']
+                     if s.get('name') == 'Check release state')
+        cases = [
+            ('published', 'echo false', 0, 'published=true'),
+            ('draft returned', 'echo true', 0, 'published=false'),
+            ('draft or none', 'echo "gh: Not Found (HTTP 404)" >&2; exit 1', 0, 'published=false'),
+            ('API error', 'echo "gh: Server Error (HTTP 502)" >&2; exit 1', 1, ''),
+        ]
+        for name, gh_body, code, output in cases:
+            with self.subTest(name):
+                result, written, args = self.run_with_stub_gh(state, gh_body, TAG='2026.12.18-120000')
+                self.assertEqual(result.returncode != 0, code != 0, result.stderr)
+                self.assertEqual(written.strip(), output)
+                self.assertIn('repos/wendylabsinc/WendyOS/releases/tags/2026.12.18-120000', args)
+
+    def test_publish_step_publishes_the_uploaded_draft(self):
+        go_live = next(s for s in self.workflow['jobs']['release']['steps']
+                       if s.get('name') == 'Publish release')
+        for latest in ['true', 'false']:
+            with self.subTest(make_latest=latest):
+                result, _, args = self.run_with_stub_gh(go_live, 'exit 0', RELEASE_ID='42', MAKE_LATEST=latest)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(args[:4], ['api', '-X', 'PATCH', 'repos/wendylabsinc/WendyOS/releases/42'])
+                # -F sends a JSON boolean; GitHub rejects the string "false".
+                self.assertEqual(args[args.index('draft=false') - 1], '-F')
+                self.assertEqual(args[args.index(f'make_latest={latest}') - 1], '-f')
+        result, _, _ = self.run_with_stub_gh(go_live, 'exit 1', RELEASE_ID='42', MAKE_LATEST='false')
+        self.assertNotEqual(result.returncode, 0)
 
     def test_required_ci_runs_both_fixture_suites_on_gate_and_workflow_changes(self):
         build_events = self.workflow.get('on', self.workflow.get(True))
