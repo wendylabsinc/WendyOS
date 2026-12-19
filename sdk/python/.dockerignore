@@ -1,0 +1,6 @@
+*
+!wendy_capabilities/
+!wendy_capabilities/*.py
+!example.py
+!pyproject.toml
+**/__pycache__

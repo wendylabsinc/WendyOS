@@ -669,9 +669,9 @@ Registers the container as a [Model Context Protocol (MCP)](https://modelcontext
 |-------|------|-------------|
 | `port` | integer | TCP port on which the container's MCP server listens (required). |
 
-The container must serve the [MCP Streamable HTTP](https://modelcontextprotocol.io/specification) transport on `0.0.0.0:<port>`. See the [MCPExample](/docs/advanced/Examples/MCPExample/) for a complete Python reference implementation.
+Serve [MCP Streamable HTTP](https://modelcontextprotocol.io/specification) on the declared port. See [MCPExample](/docs/advanced/Examples/MCPExample/) for a tool server or the [Python capabilities SDK](https://github.com/wendylabsinc/wendyos/tree/main/sdk/python) for controls in Wendy Bridge.
 
-> **Note:** The `mcp` entitlement is typically combined with `{ "type": "network", "mode": "host" }` so that the agent can reach the container's MCP port over loopback.
+> **Note:** With `{ "type": "network", "mode": "host" }`, bind to `127.0.0.1` for local access by the agent.
 
 > **Result size cap:** `wendy mcp serve` enforces a 100,000-byte ceiling on
 > results returned by container MCP tools, matching the default used by
