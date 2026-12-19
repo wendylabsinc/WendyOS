@@ -573,8 +573,12 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 					}, needsLogin, cwd, cameraPromptAllowed(nonInteractive))
 			}
 
+			// Closing the player can end playback before the RPC finishes.
+			// Release our subscription even if the command context stays live.
+			streamCtx, cancelStream := context.WithCancel(ctx)
+			defer cancelStream()
 			open := func() (videoStream, error) {
-				stream, err := camera.Open(ctx, conn.VideoService, req, resolveCredentials)
+				stream, err := camera.Open(streamCtx, conn.VideoService, req, resolveCredentials)
 				if err != nil {
 					return nil, err
 				}
@@ -639,7 +643,7 @@ func streamCameraRejoiningRestarts(ctx context.Context, open func() (videoStream
 			cliLogln("Streaming video (Ctrl+C to stop)...")
 		}
 		err = play(stream)
-		if !streamreason.Has(err, streamreason.CameraProducerRestarted) {
+		if !camera.IsProducerRestart(err) {
 			return err
 		}
 		if ctx.Err() != nil {
