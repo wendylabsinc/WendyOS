@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	cameraclient "github.com/wendylabsinc/wendy/go/camera"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
@@ -717,7 +718,7 @@ func (b *Backend) StartCamera(camera uint32, streamID, sessionID uint64, expecte
 		}()
 		return nil
 	}
-	stream, err := conn.VideoService.StreamVideo(streamCtx, request)
+	stream, err := cameraclient.Open(streamCtx, conn.VideoService, request, nil)
 	if err != nil {
 		stop()
 		return err
