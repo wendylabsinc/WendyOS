@@ -180,7 +180,9 @@ The manifest reports the history each source actually retained.
 
 A camera source's `capture` block can set `store` to choose what the episode
 stores of that camera's continuous recording: `video` (the default), `frames`
-for single frames, each with its frame number and capture time, or `both`.
+for single frames with their frame number and capture time, or `both`.
+For object detection, set `store: detections` to keep prediction records
+without buffering or recording that camera's footage in this campaign.
 `store` is rejected with `mode: snapshot`, which always stores single frames:
 a webcam the agent captures natively stores its own JPEG frame, unchanged, as
 `snapshot-NNNNNN.jpg`, and a camera whose own frames are H.264 stores a key
@@ -210,13 +212,13 @@ told apart by `segment` and `codec`; the source's frame and drop counts are
 then sums over both. `playable.mp4` is made from the video only, so a `frames`
 source whose frames are JPEG seals without one, as does a snapshot source
 whose stills are JPEG. A camera whose own frames are already H.264 has one
-stream, stored once as video for every `store` value. `wendy data campaign
+stream, stored once as video when recording footage. `wendy data campaign
 deploy` warns when a camera's video would be encoded as H.264 in software and
 the device's GStreamer elements could be listed: the encoder runs while the
 campaign records or buffers, and for as long as the campaign's inference runs
 when it has `inference`. Without inference, `store: frames` keeps the own
 frames of a webcam captured as JPEG without encoding; a camera that hands on
-no frames of its own is recorded as video whatever `store` says.
+no frames of its own is recorded as video when recording footage.
 
 A sensor source (a `ros2` source naming a sensor topic the device publishes
 itself, under `/sensorlink/` or `/wendy_device/`) records its readings as they
@@ -299,6 +301,12 @@ it scores as fast as it can, and `inference_status.throughput` there shows the
 rate it achieves. The agent publishes the same figures as OpenTelemetry
 metrics named `inference.*`, such as `inference.rate.achieved`; the inference
 reference lists them.
+
+For live positions, call `DataService.Events` with `app_id: "sh.wendy.campaign.*"`,
+`event: detections` and `replay: true`, then pass back each cursor and clear
+old positions on a gap. The agent retains up to 512 results for 10 seconds,
+including empty frames, with source ID, age in milliseconds (`age_ms`), scores
+and normalized picture bounds (`box_norm`, left, top, right, bottom) when known.
 
 `notify.on: event` can deliver a named event immediately; `notify.on: detection`
 requires inference. Delivery can use a configured webhook or Wendy Cloud.

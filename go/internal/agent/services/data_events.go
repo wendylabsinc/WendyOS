@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"time"
+
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -14,6 +16,9 @@ func (s *DataService) Events(ctx context.Context, r *agentpbv2.DataEventsRequest
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if !r.NotificationsOnly && r.AppId == detectionApp && r.Event == detectionEvent {
+		return s.detections.events(r.Cursor, r.Replay, time.Now())
 	}
 	if r.NotificationsOnly {
 		notifications, cursor, gap, err := s.manager.Notifications(r.AppId, r.Event, r.Cursor, r.Replay)
