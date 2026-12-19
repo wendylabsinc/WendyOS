@@ -8,6 +8,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 )
@@ -57,15 +58,18 @@ func TestMeshTrustPinsDeviceIdentityAcrossRotation(t *testing.T) {
 	otherParent := mint("Unrelated Intermediate CA", nil, root, 1)
 	wrongTenant := mint("Tenant Device Identity CA", nil, otherParent, 0)
 	liteName := tenant + " Lite Device CA"
-	twin := mint(liteName, nil, issued{}, 0)
-	signedLite := mint(liteName, twin.key, newParent, 0)
+	liteParent := mint(tenant+" Lite Parent CA", nil, newParent, 1)
+	issuedLite := mint(liteName, nil, liteParent, 0)
+	signedLite := mint(liteName, issuedLite.key, newParent, 0)
+	otherKey := mint(liteName, nil, liteParent, 0)
+	otherName := mint(strings.ToUpper(liteName), issuedLite.key, liteParent, 0)
 	path := []*x509.Certificate{signedLite.cert, newParent.cert}
 	for _, includePredecessor := range []bool{false, true} {
 		regular := []*x509.Certificate{root.cert, newParent.cert, newDevice.cert, operator.cert, otherParent.cert, wrongTenant.cert}
 		if includePredecessor {
 			regular = append(regular, oldParent.cert, oldDevice.cert)
 		}
-		bundle, err := meshTrustBundle(path, []*x509.Certificate{twin.cert}, regular, tenant, now)
+		bundle, err := meshTrustBundle(path, issuedLite.cert, regular, tenant, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,9 +82,17 @@ func TestMeshTrustPinsDeviceIdentityAcrossRotation(t *testing.T) {
 			}
 			pins[string(block.Bytes)] = true
 		}
-		if !pins[string(twin.cert.Raw)] || !pins[string(newDevice.cert.Raw)] || !pins[string(operator.cert.Raw)] ||
+		if !pins[string(issuedLite.cert.Raw)] || !pins[string(newDevice.cert.Raw)] || !pins[string(operator.cert.Raw)] ||
 			pins[string(oldDevice.cert.Raw)] != includePredecessor || pins[string(wrongTenant.cert.Raw)] {
 			t.Fatalf("incorrect pins with predecessor present: %t", includePredecessor)
+		}
+	}
+	if err := checkAnchorMatchesPath(issuedLite.cert, path); err != nil {
+		t.Fatal(err)
+	}
+	for _, mismatch := range []issued{otherKey, otherName} {
+		if err := checkAnchorMatchesPath(mismatch.cert, path); err == nil {
+			t.Fatalf("anchor %q accepted without the verified Lite CA's subject and key", mismatch.cert.Subject.CommonName)
 		}
 	}
 }
