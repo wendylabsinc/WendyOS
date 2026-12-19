@@ -14,12 +14,16 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshingress"
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshsession"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/testutil/deliverypki"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+	relaypb "github.com/wendylabsinc/wendy/go/proto/gen/relaypb"
 	"go.uber.org/zap"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 )
 
@@ -126,6 +130,73 @@ func TestCloudDeliveryWithoutLocalRoute(t *testing.T) {
 	}
 	if remaining.Load() != 0 || lab.backend.preparations.Load() != 1 {
 		t.Fatalf("remaining chunks %d, preparations %d", remaining.Load(), lab.backend.preparations.Load())
+	}
+}
+
+// Exercise the real relay caller and gRPC picker through BuildImage. Only the
+// Cloud authorization RPC is intercepted, before it could open a network path.
+func TestBuildImageCloudDeliveryAccessHint(t *testing.T) {
+	f := deliverypki.New(t)
+	identity, err := localmesh.NewCredentials(f.Builder.PEM, f.Chain, f.Builder.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sign, err := cloudrelay.DevicePrincipalSigner(f.Builder.PEM, []byte(f.Builder.Key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, reason string
+		code         codes.Code
+		hint         bool
+	}{
+		{"masked target", "target device not found", codes.NotFound, true},
+		{"denied", "access denied", codes.PermissionDenied, true},
+		{"old Cloud", "unknown service", codes.NotFound, false},
+		{"other lookup", "broker not found", codes.NotFound, false},
+		{"identity", "invalid credential", codes.Unauthenticated, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			invocations := stubBuildctlExport(t)
+			var calls atomic.Int32
+			client := f.ClientTLS(t, f.Builder)
+			cloud, err := grpc.NewClient("passthrough:///test", grpc.WithTransportCredentials(credentials.NewTLS(client)),
+				grpc.WithUnaryInterceptor(func(_ context.Context, method string, req, _ any, _ *grpc.ClientConn, _ grpc.UnaryInvoker, _ ...grpc.CallOption) error {
+					if method != relaypb.TunnelAuthorizationService_RequestTunnel_FullMethodName || req.(*relaypb.RequestTunnelRequest).GetRequestBody().GetService() != cloudrelay.ApplicationService {
+						t.Errorf("unexpected Cloud RPC %s", method)
+					}
+					calls.Add(1)
+					return status.Error(tc.code, tc.reason)
+				}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cloud.Close()
+			d := NewMeshDialer(zap.NewNop(), f.Builder.PEM, f.Builder.Key, f.Chain, nil)
+			d.lanLookup = func(context.Context, meshid.Device) (string, bool) { return "", false }
+			d.SetCloudEndpoint("test.invalid")
+			d.appCloud = &cloudAppClient{credentials: identity, conn: cloud, sign: sign, lifetime: t.Context()}
+			resolve := func(id string) (DeliveryTarget, error) { return DeliveryTarget{Device: f.TargetID, AssetUUID: id}, nil }
+			svc := chunkDeliveryService(t, meshTargetDialer(d, resolve, func(meshid.Device) (*tls.Config, error) { return client, nil }, DefaultTargetAgentPort))
+			svc.resolveTarget = resolve
+			spec := buildSpecForAuthTest()
+			spec.PushTarget.AssetUuid = f.TargetID.UUID().String()
+			spec.PushTarget.DeliverySession = strings.Repeat("A", 43)
+			spec.PushTarget.DeliveryAuthorizationJws = "private-test-grant"
+			err = svc.BuildImage(&stubBuildStream{spec: spec})
+			if status.Code(err) != codes.Unavailable || len(*invocations) != 1 || calls.Load() != 1 {
+				t.Fatalf("builds=%d, tunnel requests=%d, error=%v", len(*invocations), calls.Load(), err)
+			}
+			message := err.Error()
+			if strings.Contains(message, "illegal status") || strings.Contains(message, spec.PushTarget.DeliveryAuthorizationJws) || strings.Contains(message, spec.PushTarget.DeliverySession) {
+				t.Fatal("delivery error included a picker failure or private grant data")
+			}
+			preview := message[:min(len(message), 500)]
+			if !strings.Contains(preview, "Cloud build delivery failed: ") || strings.Contains(preview, "tunnel:request") != tc.hint ||
+				(tc.hint && !strings.Contains(preview, "build host has tunnel:request on the target device")) {
+				t.Fatalf("unexpected delivery hint in %q", preview)
+			}
+		})
 	}
 }
 

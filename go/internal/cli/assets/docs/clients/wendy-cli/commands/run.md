@@ -369,7 +369,8 @@ wendy run --build-host spark-office
 
 The build host tries the LAN and local Wendy Net first. If neither has a route,
 it can send the approved image in chunks through Wendy Cloud when both agents
-support Cloud delivery. Registry pushes need a local route.
+support Cloud delivery. The build host needs `tunnel:request` on the target
+in the same organization, separate from your own access. Registry pushes need a local route.
 It addresses the provisioned target by asset ID without resolving a hostname, so
 delivery does not depend on the build host resolving `device-<id>.cloud.wendy.dev`.
 The image never travels through your machine.

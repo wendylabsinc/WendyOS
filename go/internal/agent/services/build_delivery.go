@@ -26,6 +26,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/builddelivery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunk"
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunkupload"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -118,6 +119,23 @@ func missingDeliveryRoute(err error) bool {
 	return errors.Is(err, meshsession.ErrNoRoute) && !errors.As(err, &joined)
 }
 
+// A gRPC dialer is part of the picker's control plane. Returning a wrapped
+// NotFound here makes gRPC replace it with an illegal-status Internal error.
+func cloudDeliveryDialError(err error) error {
+	var access *cloudrelay.ApplicationTunnelAccessError
+	if errors.As(err, &access) {
+		code := status.Code(access)
+		if code == codes.NotFound {
+			code = codes.Unknown
+		}
+		return status.Error(code, "Cloud build delivery failed: check that the build host has tunnel:request on the target device and both devices are enrolled in the same organization.")
+	}
+	if status.Code(err) == codes.NotFound {
+		return status.Errorf(codes.Unknown, "no local route. Cloud build delivery failed: %v", err)
+	}
+	return fmt.Errorf("no local route. Cloud build delivery failed: %w", err)
+}
+
 // meshTargetDialer prefers LAN or Babel. Only the initial route lookup can
 // select Cloud. Every path runs the same endpoint mTLS with the target pin.
 func meshTargetDialer(peers PeerDialer, resolve func(string) (DeliveryTarget, error), pushTLS func(meshid.Device) (*tls.Config, error), defaultPort uint16) targetDialer {
@@ -159,7 +177,7 @@ func meshTargetDialer(peers PeerDialer, resolve func(string) (DeliveryTarget, er
 					}
 					raw, err = cloud.DialCloudDelivery(ctx, resolved.Device, session)
 					if err != nil {
-						return nil, fmt.Errorf("no local route. Cloud build delivery failed: %w", err)
+						return nil, cloudDeliveryDialError(err)
 					}
 					mode = "cloud-delivery"
 				}

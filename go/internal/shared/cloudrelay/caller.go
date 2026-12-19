@@ -209,6 +209,13 @@ func OpenTCPWithHalfClose(ctx, authCtx context.Context, cloudConn *grpc.ClientCo
 	return s.Conn(), nil
 }
 
+// ApplicationTunnelAccessError marks a denied or hidden target at RequestTunnel.
+// Cloud deliberately uses the same lookup failure for missing enrollment and
+// missing access. A later broker or destination failure is a different stage.
+type ApplicationTunnelAccessError struct{ error }
+
+func (e *ApplicationTunnelAccessError) Unwrap() error { return e.error }
+
 func openPortSession(ctx, authCtx context.Context, cloudConn *grpc.ClientConn, verifier *Verifier, assetID, service string, transport pb.DialTransport, signRequest func([]byte) ([]byte, error)) (*Session, error) {
 	if _, err := uuid.Parse(assetID); err != nil {
 		return nil, fmt.Errorf("invalid Cloud asset UUID")
@@ -225,8 +232,12 @@ func openPortSession(ctx, authCtx context.Context, cloudConn *grpc.ClientConn, v
 	response, err := pb.NewTunnelAuthorizationServiceClient(cloudConn).RequestTunnel(requestCtx, request)
 	if err != nil {
 		// A Cloud before WDY-3955 (cloud #895) knows only ssh and wendy-agent.
-		if st, ok := status.FromError(err); ok && st.Code() == codes.NotFound && st.Message() == "unknown service" {
+		st := status.Convert(err)
+		if st.Code() == codes.NotFound && st.Message() == "unknown service" {
 			return nil, fmt.Errorf("%w: %w", &UnsupportedServiceError{Service: service}, err)
+		}
+		if service == ApplicationService && (st.Code() == codes.PermissionDenied || (st.Code() == codes.NotFound && st.Message() == "target device not found")) {
+			err = &ApplicationTunnelAccessError{err}
 		}
 		return nil, fmt.Errorf("authorizing Cloud tunnel (%s): %w", pb.TunnelAuthorizationService_RequestTunnel_FullMethodName, err)
 	}
