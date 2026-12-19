@@ -176,7 +176,13 @@ func renewExpiredLogin(ctx context.Context, login *expiredLogin) error {
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	var renewed *config.AuthConfig
+	defer func() {
+		unlock()
+		if renewed != nil {
+			retryRegistryKeyContext(ctx, renewed)
+		}
+	}()
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
@@ -197,6 +203,9 @@ func renewExpiredLogin(ctx context.Context, login *expiredLogin) error {
 	// even then, so the next attempt can still use it.
 	if saveErr := persistOAuthSession(auth); err == nil {
 		err = saveErr
+	}
+	if err == nil {
+		renewed = auth
 	}
 	return err
 }

@@ -56,8 +56,10 @@ func reissueTestLeaf(t *testing.T, key crypto.Signer, tenant, subject string, fr
 // Real discovery, Auth rotation, signed tokens, CSR issuance and disk writes.
 // All credential endpoints are loopback fixtures; counters pin the spend limit.
 type reissueTestOptions struct {
-	beforeRequest func(*http.Request)
-	cloudSubject  string
+	cloudSubject     string
+	cloudAccessToken func(*ecdsa.PrivateKey, map[string]any) string
+	beforeRequest    func(*http.Request)
+	failJWKS         *atomic.Bool
 }
 
 func reissueTestSession(t *testing.T, status int, tenant string, from, until time.Time, options ...reissueTestOptions) (*config.AuthConfig, *atomic.Int32, *atomic.Int32) {
@@ -89,6 +91,10 @@ func reissueTestSession(t *testing.T, status int, tenant string, from, until tim
 		case "/.well-known/openid-configuration":
 			_ = json.NewEncoder(w).Encode(oidcProviderMetadata{Issuer: issuer, AuthorizationEndpoint: issuer + "/authorize", TokenEndpoint: issuer + "/token", JWKSURI: issuer + "/jwks"})
 		case "/jwks":
+			if opts.failJWKS != nil && opts.failJWKS.Load() {
+				http.Error(w, "temporarily unavailable", 503)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []oidcJWK{testES256JWK(authority, "authority")}})
 		case "/token":
 			n := tokens.Add(1)
@@ -105,7 +111,11 @@ func reissueTestSession(t *testing.T, status int, tenant string, from, until tim
 			if r.Form.Get("resource") == "https://cloud.example/api" && opts.cloudSubject != "" {
 				claims["sub"] = opts.cloudSubject
 			}
-			_ = json.NewEncoder(w).Encode(oidcTokenResponse{AccessToken: testES256Token(t, authority, "authority", claims), RefreshToken: fmt.Sprintf("refresh-%d", n+1), ExpiresIn: 3600, TokenType: "DPoP"})
+			accessToken := testES256Token(t, authority, "authority", claims)
+			if r.Form.Get("resource") == "https://cloud.example/api" && opts.cloudAccessToken != nil {
+				accessToken = opts.cloudAccessToken(authority, claims)
+			}
+			_ = json.NewEncoder(w).Encode(oidcTokenResponse{AccessToken: accessToken, RefreshToken: fmt.Sprintf("refresh-%d", n+1), ExpiresIn: 3600, TokenType: "DPoP"})
 		case "/v1/identity/certificate":
 			issues.Add(1)
 			if status != 200 {
@@ -121,7 +131,11 @@ func reissueTestSession(t *testing.T, status int, tenant string, from, until tim
 	t.Cleanup(server.Close)
 	now := time.Now()
 	leaf := reissueTestLeaf(t, key, testOperatorTenant, testOperatorSubject, now.Add(-2*time.Hour), now.Add(-time.Hour))
-	auth := &config.AuthConfig{Name: "current", CloudGRPC: "cloud.example:443", OAuthIssuer: issuer, OAuthClientID: "wendy-cli", OAuthResource: "https://cloud.example/api", PKIResource: "https://pki.example/identity", PKIEndpoint: issuer + "/v1/identity/certificate", RefreshToken: "refresh-1", DPoPPrivateKey: keyPEM, Certificates: []config.CertificateInfo{{PemCertificate: leaf, PrincipalURI: "spiffe://wendy.sh/tenant/" + testOperatorTenant + "/operator/" + testOperatorSubject}}}
+	storedCloudToken := testES256Token(t, authority, "authority", map[string]any{
+		"iss": issuer, "aud": "https://cloud.example/api", "sub": testOperatorSubject,
+		"exp": now.Add(time.Hour).Unix(), "cnf": map[string]string{"jkt": thumbprint},
+	})
+	auth := &config.AuthConfig{APIKey: storedCloudToken, OAuthExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), Name: "current", CloudGRPC: "cloud.example:443", OAuthIssuer: issuer, OAuthClientID: "wendy-cli", OAuthResource: "https://cloud.example/api", PKIResource: "https://pki.example/identity", PKIEndpoint: issuer + "/v1/identity/certificate", RefreshToken: "refresh-1", DPoPPrivateKey: keyPEM, Certificates: []config.CertificateInfo{{PemCertificate: leaf, PrincipalURI: "spiffe://wendy.sh/tenant/" + testOperatorTenant + "/operator/" + testOperatorSubject}}}
 	setTempConfig(t, &config.Config{CurrentContext: "current", Auth: []config.AuthConfig{*auth}})
 	return auth, tokens, issues
 }
@@ -136,13 +150,13 @@ func TestAutomaticCertificateReissueSpendAndCustody(t *testing.T) {
 		wantTokens, wantIssues int
 		wantErr, authRefused   bool
 	}{
-		{"valid replacement", 200, testOperatorTenant, now, now.Add(time.Hour), 2, 1, false, false},
-		{"ten second skew", 200, testOperatorTenant, now.Add(10 * time.Second), now.Add(time.Hour), 2, 1, false, false},
-		{"one minute skew", 200, testOperatorTenant, now.Add(time.Minute), now.Add(time.Hour), 2, 1, false, false},
+		{"valid replacement", 200, testOperatorTenant, now, now.Add(time.Hour), 1, 1, false, false},
+		{"ten second skew", 200, testOperatorTenant, now.Add(10 * time.Second), now.Add(time.Hour), 1, 1, false, false},
+		{"one minute skew", 200, testOperatorTenant, now.Add(time.Minute), now.Add(time.Hour), 1, 1, false, false},
 		{"excessive skew", 200, testOperatorTenant, now.Add(61 * time.Second), now.Add(time.Hour), 1, 1, true, false},
-		{"ten minute policy", 200, testOperatorTenant, now, now.Add(10 * time.Minute), 2, 1, false, false},
-		{"fifteen minute policy", 200, testOperatorTenant, now, now.Add(15 * time.Minute), 2, 1, false, false},
-		{"one second policy", 200, testOperatorTenant, now, now.Add(time.Second), 2, 1, false, false},
+		{"ten minute policy", 200, testOperatorTenant, now, now.Add(10 * time.Minute), 1, 1, false, false},
+		{"fifteen minute policy", 200, testOperatorTenant, now, now.Add(15 * time.Minute), 1, 1, false, false},
+		{"one second policy", 200, testOperatorTenant, now, now.Add(time.Second), 1, 1, false, false},
 		{"already inside adaptive margin", 200, testOperatorTenant, now.Add(-8 * time.Minute), now.Add(2 * time.Minute), 1, 1, true, false},
 		{"expired replacement", 200, testOperatorTenant, now.Add(-time.Hour), now, 1, 1, true, false},
 		{"tenant mismatch", 200, "11111111-1111-4111-8111-111111111111", now, now.Add(time.Hour), 1, 1, true, false},
@@ -220,7 +234,7 @@ func TestOIDCConnectionRecoveryIsSilentAndSingleAttempt(t *testing.T) {
 			for range 2 {
 				_, _ = recoverAgentConnection(context.Background(), false, cause, func() (*grpcclient.AgentConnection, error) { t.Fatal("retry without new custody"); return nil, nil })
 			}
-			if tokens.Load() != 2 || issues.Load() != 1 {
+			if tokens.Load() != 1 || issues.Load() != 1 {
 				t.Fatalf("repeated spends: %d/%d", tokens.Load(), issues.Load())
 			}
 			_ = auth
@@ -377,7 +391,7 @@ func TestExplicitCertificateRefreshAcceptsShortPolicyLifetime(t *testing.T) {
 			t.Fatalf("explicit refresh rejected short tenant policy: %v", err)
 		}
 	}
-	if tokens.Load() != 4 || issues.Load() != 2 {
+	if tokens.Load() != 2 || issues.Load() != 2 {
 		t.Fatalf("explicit refresh counts=%d/%d", tokens.Load(), issues.Load())
 	}
 }
@@ -402,6 +416,11 @@ func TestOIDCCertificateRefreshCheckpointsEveryRotation(t *testing.T) {
 				checkpoints.Add(1)
 			}}
 			auth, tokens, issues := reissueTestSession(t, 200, testOperatorTenant, time.Now(), time.Now().Add(10*time.Minute), opts)
+			// These cases cover the second exchange required by an expired Cloud token.
+			auth.OAuthExpiresAt = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+			if err := persistOAuthSession(auth); err != nil {
+				t.Fatal(err)
+			}
 			held := auth.Certificates[0].PemCertificate
 			unlock, err := acquireAuthRefreshLock(context.Background())
 			if err != nil {
@@ -447,6 +466,11 @@ func TestOIDCCertificateRefreshStopsAtFailedRotationCheckpoint(t *testing.T) {
 				}
 			}}
 			auth, tokens, issues := reissueTestSession(t, 200, testOperatorTenant, time.Now(), time.Now().Add(10*time.Minute), opts)
+			// These cases cover the second exchange required by an expired Cloud token.
+			auth.OAuthExpiresAt = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+			if err := persistOAuthSession(auth); err != nil {
+				t.Fatal(err)
+			}
 			held := auth.Certificates[0].PemCertificate
 			unlock, err := acquireAuthRefreshLock(context.Background())
 			if err != nil {
@@ -521,7 +545,7 @@ func TestPickerReissueRetriesRegistryKeyAfterAuthUnlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if picked.Certificates[0].PemCertificate == held || tokens.Load() != 2 || issues.Load() != 1 {
+	if picked.Certificates[0].PemCertificate == held || tokens.Load() != 1 || issues.Load() != 1 {
 		t.Fatalf("picker did not silently replace the expired leaf: token/issue=%d/%d", tokens.Load(), issues.Load())
 	}
 	// The first registration, during minting, failed. The picker retry must
@@ -536,7 +560,63 @@ func TestPickerReissueRetriesRegistryKeyAfterAuthUnlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if directory.calls != 2 || tokens.Load() != 2 || issues.Load() != 1 || cfg.Auth[0].RefreshToken != "refresh-3" {
+	if directory.calls != 2 || tokens.Load() != 1 || issues.Load() != 1 || cfg.Auth[0].RefreshToken != "refresh-2" {
 		t.Fatalf("repeated picker changed key/token custody: registrations=%d token/issue=%d/%d", directory.calls, tokens.Load(), issues.Load())
+	}
+}
+
+func TestOAuthRefreshKeepsSuccessorWhenVerificationFetchFails(t *testing.T) {
+	fail := new(atomic.Bool)
+	fail.Store(true)
+	auth, tokens, _ := reissueTestSession(t, 200, testOperatorTenant, time.Now(), time.Now().Add(time.Hour), reissueTestOptions{failJWKS: fail})
+	auth.OAuthExpiresAt = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	if err := persistOAuthSession(auth); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureOAuthAccessToken(context.Background(), auth); err == nil {
+		t.Fatal("expected JWKS failure")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Auth[0].RefreshToken != "refresh-2" {
+		t.Fatalf("lost rotated successor after JWKS failure: %q", cfg.Auth[0].RefreshToken)
+	}
+	fail.Store(false)
+	if err := ensureOAuthAccessToken(context.Background(), auth); err != nil {
+		t.Fatal(err)
+	}
+	if tokens.Load() != 2 {
+		t.Fatalf("token calls=%d", tokens.Load())
+	}
+}
+
+func TestCertificateRefreshWithExpiredCloudTokenRegistersKey(t *testing.T) {
+	auth, tokens, issues := reissueTestSession(t, 200, testOperatorTenant, time.Now(), time.Now().Add(time.Hour))
+	directory := &keyDirectory{}
+	auth.CloudGRPC = serveKeyDirectory(t, directory)
+	auth.APIKey = "expired-cloud-token"
+	auth.OAuthExpiresAt = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	if err := config.Save(&config.Config{CurrentContext: auth.Name, Auth: []config.AuthConfig{*auth}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := refreshCerts(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tokens.Load() != 2 || issues.Load() != 1 || cfg.Auth[0].RefreshToken != "refresh-3" {
+		t.Fatalf("token/issue/successor=%d/%d/%q", tokens.Load(), issues.Load(), cfg.Auth[0].RefreshToken)
+	}
+	if cfg.Auth[0].APIKey == "expired-cloud-token" || !oauthAccessTokenFreshFor(&cfg.Auth[0], 90*time.Second) {
+		t.Fatal("expired Cloud token did not refresh")
+	}
+	if directory.calls != 1 || cfg.Auth[0].RegistryKeyID == "" {
+		t.Fatal("explicit certificate refresh did not register the key")
 	}
 }

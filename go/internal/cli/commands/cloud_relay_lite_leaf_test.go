@@ -352,7 +352,7 @@ func TestLiteOperatorCertificateIssuesAndPersists(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved := reload().Auth[0]
-	if saved.LiteCertificate == "" || saved.LitePrivateKey == "" || saved.RefreshToken != "refresh-3" {
+	if saved.LiteCertificate == "" || saved.LitePrivateKey == "" || saved.RefreshToken != "refresh-2" {
 		t.Fatalf("Lite leaf or rotated refresh token not persisted: %+v", saved)
 	}
 	if saved.Certificates[0].PemCertificate != primary.PemCertificate {

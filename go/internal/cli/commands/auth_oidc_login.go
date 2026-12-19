@@ -495,9 +495,14 @@ func splitCertificateChainPEM(chain []byte) (string, string, *x509.Certificate, 
 	return string(encoded[0]), string(bytes.Join(encoded[1:], nil)), leaf, nil
 }
 
+// Indirect so renewal tests can model a token crossing its freshness margin
+// during the best-effort network proof fetch.
+var cacheOIDCCertificateTimeProofFn = clitimesync.CacheProof
+
 // refreshOIDCCertificate replays the direct pki-core flow for an existing
-// OAuth session. The refresh-token family is first scoped to pki-core and then
-// rotated back to the Cloud API resource. The DPoP key cannot change here:
+// OAuth session. A still-fresh independent Cloud API token is preserved;
+// an expired one is refreshed before returning to callers holding the lock.
+// The DPoP key cannot change here:
 // pki-core requires it to remain the CSR key as well. With lite set it issues
 // the session's P-256 Lite leaf instead of the primary: same token and DPoP
 // key, a fresh P-256 CSR key. Callers hold the auth-refresh lock throughout;
@@ -601,26 +606,31 @@ func refreshOIDCCertificate(ctx context.Context, auth *config.AuthConfig, lite b
 			return fmt.Errorf("The replacement certificate is already inside its %s renewal margin. Try again later.", margin)
 		}
 	}
-	cloudToken, err := refreshOIDCToken(
-		ctx, key, meta, auth, auth.OAuthClientID, identityToken.RefreshToken, auth.OAuthResource,
-	)
-	if err != nil {
-		return fmt.Errorf("restoring Cloud API token after certificate refresh: %w", err)
-	}
-	if cloudToken.RefreshToken != "" {
-		if err := persistRotatedOAuthToken(auth, cloudToken.RefreshToken); err != nil {
-			return err
+	// Issuing a certificate does not invalidate a still-fresh Cloud token.
+	// Only rotate again when Cloud calls (including key registration below)
+	// need a fresh token; those calls must not re-enter the held auth lock.
+	if !oauthAccessTokenFreshFor(auth, 90*time.Second) {
+		cloudToken, err := refreshOIDCToken(
+			ctx, key, meta, auth, auth.OAuthClientID, identityToken.RefreshToken, auth.OAuthResource,
+		)
+		if err != nil {
+			return fmt.Errorf("restoring Cloud API token after certificate refresh: %w", err)
 		}
+		if cloudToken.RefreshToken != "" {
+			if err := persistRotatedOAuthToken(auth, cloudToken.RefreshToken); err != nil {
+				return err
+			}
+		}
+		cloudClaims, err := verifyAccessToken(tokenVerifier, cloudToken.AccessToken, auth.OAuthResource, thumbprint)
+		if err != nil {
+			return fmt.Errorf("verifying refreshed Cloud API token: %w", err)
+		}
+		if cloudSubject, _ := cloudClaims["sub"].(string); cloudSubject != subject {
+			return fmt.Errorf("refreshed Cloud API token identifies a different subject")
+		}
+		auth.APIKey = cloudToken.AccessToken
+		auth.OAuthExpiresAt = time.Now().Add(time.Duration(cloudToken.ExpiresIn) * time.Second).UTC().Format(time.RFC3339)
 	}
-	cloudClaims, err := verifyAccessToken(tokenVerifier, cloudToken.AccessToken, auth.OAuthResource, thumbprint)
-	if err != nil {
-		return fmt.Errorf("verifying refreshed Cloud API token: %w", err)
-	}
-	if cloudSubject, _ := cloudClaims["sub"].(string); cloudSubject != subject {
-		return fmt.Errorf("refreshed Cloud API token identifies a different subject")
-	}
-	auth.APIKey = cloudToken.AccessToken
-	auth.OAuthExpiresAt = time.Now().Add(time.Duration(cloudToken.ExpiresIn) * time.Second).UTC().Format(time.RFC3339)
 	auth.PKIResource = identityResource
 	auth.PKIEndpoint = identityEndpoint
 	if lite {
@@ -629,7 +639,7 @@ func refreshOIDCCertificate(ctx context.Context, auth *config.AuthConfig, lite b
 	} else {
 		auth.Certificates = []config.CertificateInfo{certInfo}
 	}
-	clitimesync.CacheProof(ctx)
+	cacheOIDCCertificateTimeProofFn(ctx)
 	return nil
 }
 
@@ -694,6 +704,13 @@ func ensureOAuthAccessToken(ctx context.Context, auth *config.AuthConfig) error 
 	token, err := refreshOIDCToken(ctx, key, meta, auth, auth.OAuthClientID, refreshToken, auth.OAuthResource)
 	if err != nil {
 		return fmt.Errorf("refreshing OAuth session: %w", err)
+	}
+	// Rotation consumes the old handle even if verification subsequently
+	// fails (for example while fetching JWKS). Preserve the successor first.
+	if token.RefreshToken != "" {
+		if err := persistRotatedOAuthToken(auth, token.RefreshToken); err != nil {
+			return err
+		}
 	}
 	thumbprint, err := operatorJWKThumbprint(key)
 	if err != nil {
