@@ -1,10 +1,12 @@
 package ros2camera
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"image/jpeg"
 	"sort"
 	"sync"
 	"time"
@@ -599,8 +601,9 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		return
 	}
 	// A broken candidate must not consume the selected writer's decode budget.
+	candidate := cam.endpoint.GUID != sample.Writer
 	lastFrame := &cam.lastFrame
-	if cam.endpoint.GUID != sample.Writer {
+	if candidate {
 		lastFrame = &cam.recovery.lastFrame
 	}
 	interval := frameInterval(typeName, len(sample.Payload))
@@ -611,6 +614,12 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 	*lastFrame = now
 	m.mu.Unlock()
 	frame, err := DecodeFrame(typeName, sample.Payload)
+	// Compressed JPEGs normally pass through after a bounded header check.
+	// Before a candidate can take over, verify that its pixels decode too.
+	// Raw images were just encoded here, and established feeds stay on the fast path.
+	if err == nil && candidate && frame.Codec == CodecMJPEG && !isRawImageType(typeName) {
+		_, err = jpeg.Decode(bytes.NewReader(frame.Data))
+	}
 	if err != nil {
 		m.logCameraErrorOnce(cam, "decoding ROS 2 camera frame failed", err)
 		return
@@ -655,8 +664,12 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 	m.mu.Unlock()
 }
 
+func isRawImageType(typeName string) bool {
+	return typeName == TypeImage || typeName == "sensor_msgs/msg/Image"
+}
+
 func frameInterval(typeName string, payloadBytes int) time.Duration {
-	if typeName != TypeImage && typeName != "sensor_msgs/msg/Image" {
+	if !isRawImageType(typeName) {
 		return minFrameInterval
 	}
 	// SECURITY: Large raw samples are expensive to convert and encode. Apply a

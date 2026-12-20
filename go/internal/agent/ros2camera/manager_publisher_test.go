@@ -1,7 +1,10 @@
 package ros2camera
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"image/jpeg"
 	"maps"
 	"path/filepath"
 	"testing"
@@ -216,6 +219,70 @@ func TestManagerKeepsHealthyPublisher(t *testing.T) {
 			t.Fatal("the selected publisher did not resume immediately")
 		}
 	})
+}
+
+func TestManagerRejectsDamagedReplacementJPEG(t *testing.T) {
+	// Leave the header intact but remove the scan data. Even a JPEG with
+	// the end marker still present can produce a gray picture downstream.
+	data := testJPEG(t, 8, 6) // Same dimensions as the healthy publisher.
+	scan := bytes.Index(data, []byte{0xff, 0xda})
+	if scan < 0 {
+		t.Fatal("test JPEG has no start of scan")
+	}
+	header := data[:scan+2+int(binary.BigEndian.Uint16(data[scan+2:]))]
+	for _, tc := range []struct {
+		name      string
+		damaged   []byte
+		streaming bool
+	}{
+		{"original resumes", append(bytes.Clone(header), 0xff, 0xd9), true},
+		{"waiting for replacement", header, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := jpeg.DecodeConfig(bytes.NewReader(tc.damaged)); err != nil {
+				t.Fatalf("test needs a readable JPEG header: %v", err)
+			}
+			if _, err := jpeg.Decode(bytes.NewReader(tc.damaged)); err == nil {
+				t.Fatal("test needs an undecodable JPEG")
+			}
+			c := newCDRBuilder()
+			c.header()
+			c.str("jpeg")
+			c.bytes(tc.damaged)
+			synctest.Test(t, func(t *testing.T) {
+				old, next := imagePublisher(1), imagePublisher(2)
+				f := newPublisherFixture(t, old)
+				view := f.open(t.Context())
+				if tc.streaming {
+					f.publish(old, f.frame)
+					time.Sleep(100 * time.Millisecond)
+					f.publish(old, f.frame)
+					defer f.requireView(t, view)()
+				}
+				f.announce(old, next)
+				time.Sleep(4 * time.Second)
+				f.checkSubscriptions(t, old, next)
+				before := f.writer.frames
+				f.publish(next, c.b)
+				if f.writer.frames != before || len(view) != 0 {
+					t.Fatal("damaged replacement reached the loopback or opened a view")
+				}
+				f.checkSubscriptions(t, old, next)
+				if tc.streaming {
+					f.publish(old, f.frame)
+					f.checkSubscriptions(t, old)
+				} else {
+					time.Sleep(100 * time.Millisecond)
+					f.publish(next, f.frame)
+					defer f.requireView(t, view)()
+					f.checkSubscriptions(t, next)
+				}
+				if f.writer.frames != before+1 {
+					t.Fatal("the first valid picture did not reach the viewer")
+				}
+			})
+		})
+	}
 }
 
 func TestManagerCancelsPendingPublisherRecovery(t *testing.T) {
