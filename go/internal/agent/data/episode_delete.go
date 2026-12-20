@@ -90,6 +90,7 @@ func (m *Manager) DeleteEpisode(id string) (Manifest, error) {
 		m.mu.Unlock()
 		return Manifest{}, fmt.Errorf("deleting episode %s: %w", id, err)
 	}
+	m.quotaRevision++
 	m.mu.Unlock()
 	if err := os.RemoveAll(doomed); err != nil {
 		// The episode is already out of the store; only its bytes linger, and

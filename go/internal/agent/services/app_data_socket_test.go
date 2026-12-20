@@ -114,3 +114,18 @@ func TestValidateApplicationRecord(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestCampaignEventMustUseAnExplicitTarget(t *testing.T) {
+	record := data.ApplicationRecord{Version: 1, Type: "campaign_event", Name: "wendy.robot-site-pose.v1"}
+	if err := validateApplicationRecord(record); err == nil {
+		t.Fatal("accepted campaign event without a target")
+	}
+	record.Target = &data.CampaignEventTarget{Campaign: "demo", Revision: strings.Repeat("a", 64), Episode: "episode"}
+	if err := validateApplicationRecord(record); err != nil {
+		t.Fatal(err)
+	}
+	record.Type = "event"
+	if err := validateApplicationRecord(record); err == nil {
+		t.Fatal("targeted observation could be mistaken for a device-wide event")
+	}
+}

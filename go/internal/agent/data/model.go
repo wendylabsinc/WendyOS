@@ -460,6 +460,7 @@ type Manifest struct {
 
 type StartOptions struct {
 	ContinuousCampaign bool
+	SourceResolution   time.Duration
 	Name               string
 	Sources            []string
 	ExcludeSources     []string

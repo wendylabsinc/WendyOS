@@ -633,6 +633,12 @@ func (s *DataService) stopCaptureIfCurrent(ctx context.Context, key, episodeID s
 // mutex; captureMu is taken only around the map reads and writes.
 func (s *DataService) stopCaptureLocked(ctx context.Context, key string) (*agentpbv2.DataEpisode, error) {
 	defer s.continuous.segmentEnded(key)
+	return s.finishCapture(ctx, key, nil)
+}
+
+// The caller holds the campaign lock until ready, or until return when ready
+// is nil or not called. No capture maps or adapters are touched after ready.
+func (s *DataService) finishCapture(ctx context.Context, key string, ready func()) (*agentpbv2.DataEpisode, error) {
 	s.captureMu.Lock()
 	if cancel := s.autoStopCancel[key]; cancel != nil {
 		cancel()
@@ -673,7 +679,7 @@ func (s *DataService) stopCaptureLocked(ctx context.Context, key string) (*agent
 	if len(captureErrs) > 0 {
 		m, err = s.manager.Interrupt(key, "capture_adapter_failed")
 	} else {
-		m, err = s.manager.Stop(key)
+		m, err = s.manager.StopForRotation(key, ready)
 	}
 	if errors.Is(err, data.ErrNoActiveEpisode) {
 		return nil, status.Error(codes.FailedPrecondition, err.Error())
@@ -816,7 +822,9 @@ func (s *DataService) triggerCampaign(ctx context.Context, campaign data.Campaig
 	// of the trigger costs the episode that source, not the camera, the telemetry
 	// and the application records of the event that fired it. The unresolved
 	// selectors are carried into the manifest as absent sources.
+	resolving := time.Now()
 	sources, topics, captures, unresolved, err := s.manager.ResolveCampaignSourcesDegrading(ctx, campaign)
+	resolution := time.Since(resolving)
 	if err != nil {
 		return nil, status.Error(codes.FailedPrecondition, err.Error())
 	}
@@ -854,6 +862,7 @@ func (s *DataService) triggerCampaign(ctx context.Context, campaign data.Campaig
 	}
 	episode, err := s.startCapture(ctx, data.StartOptions{
 		ContinuousCampaign:   campaign.Capture.Mode == data.CaptureModeContinuous,
+		SourceResolution:     resolution,
 		Name:                 campaign.Name,
 		Sources:              sources,
 		SourceCaptures:       captures,
@@ -872,13 +881,25 @@ func (s *DataService) triggerCampaign(ctx context.Context, campaign data.Campaig
 	if err != nil {
 		return nil, err
 	}
-	s.scheduleAutoStop(campaign.Name, episode.GetId(), campaign.AfterTriggerDuration())
+	if campaign.Capture.Mode == data.CaptureModeContinuous && reason == "continuous" {
+		s.scheduleStop(campaign.Name, episode.GetId(), campaign.AfterTriggerDuration(), func() {
+			s.rotateIfCurrent(campaign.Name, campaign.Revision, episode.GetId())
+		})
+	} else {
+		s.scheduleAutoStop(campaign.Name, episode.GetId(), campaign.AfterTriggerDuration())
+	}
 	return episode, nil
+}
+
+func (s *DataService) scheduleAutoStop(key, episodeID string, after time.Duration) {
+	s.scheduleStop(key, episodeID, after, func() {
+		s.stopCaptureIfCurrent(context.Background(), key, episodeID)
+	})
 }
 
 // A trigger can be delayed after startCapture releases the campaign lock. Do
 // not let that stale trigger replace the timer belonging to a newer episode.
-func (s *DataService) scheduleAutoStop(key, episodeID string, after time.Duration) {
+func (s *DataService) scheduleStop(key, episodeID string, after time.Duration, stop func()) {
 	lock := s.keyLock(key)
 	lock.Lock()
 	defer lock.Unlock()
@@ -893,16 +914,16 @@ func (s *DataService) scheduleAutoStop(key, episodeID string, after time.Duratio
 	}
 	s.autoStopCancel[key] = cancel
 	s.captureMu.Unlock()
-	go func(episodeID string, after time.Duration) {
+	go func() {
 		timer := time.NewTimer(after)
 		defer timer.Stop()
 		select {
 		case <-timerContext.Done():
 			return
 		case <-timer.C:
-			s.stopCaptureIfCurrent(context.Background(), key, episodeID)
+			stop()
 		}
-	}(episodeID, after)
+	}()
 }
 
 func (s *DataService) observeApplicationRecord(_ string, record data.ApplicationRecord) {

@@ -556,6 +556,12 @@ type recordKind struct {
 // new kind is a one-entry addition here; an unknown kind is rejected with a
 // clean ack rather than killing the connection.
 var applicationRecordKinds = map[string]recordKind{
+	"campaign_event": {validate: func(r data.ApplicationRecord) error {
+		if r.Target == nil || r.Name == "" {
+			return errors.New("campaign event requires an explicit target and name")
+		}
+		return nil
+	}},
 	"event": {validate: func(r data.ApplicationRecord) error {
 		if r.Name == "" {
 			return errors.New("event name is required")
@@ -578,6 +584,9 @@ var applicationRecordKinds = map[string]recordKind{
 func validateApplicationRecord(r data.ApplicationRecord) error {
 	if r.Version != 1 {
 		return fmt.Errorf("unsupported protocol version %d", r.Version)
+	}
+	if r.Target != nil && r.Type != "campaign_event" {
+		return errors.New("only campaign events accept a target")
 	}
 	kind, ok := applicationRecordKinds[r.Type]
 	if !ok {

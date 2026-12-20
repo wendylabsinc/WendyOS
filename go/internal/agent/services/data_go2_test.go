@@ -174,8 +174,10 @@ func TestGo2PresenceRejectsUnmatchedOrStaleFrames(t *testing.T) {
 
 func setupGo2Presence(t *testing.T) (*DataService, *inferenceTestFactory, *inferenceTestSession, *UnitreeService, *teleopFixtureLink) {
 	t.Helper()
-	link, pairing := pairedTeleopFixture(t)
-	pairing.sessions["GO2TEST1"].pairedAt = time.Now().UTC()
+	pairing := testUnitreeService(t)
+	link := &teleopFixtureLink{testUnitreeLink: newTestUnitreeLink(),
+		messages: make(chan unitree.TopicMessage, 4), video: make(chan unitree.VideoFrame, 4)}
+	pairing.sessions["GO2TEST1"] = &unitreeSession{link: link, pairedAt: time.Now().UTC(), cancel: func() {}, done: make(chan struct{})}
 	s, factory, _, _ := newInferenceTestService(t, false)
 	// A wildcard camera campaign is already armed. Neither of its streams
 	// can be the paired WebRTC camera.
