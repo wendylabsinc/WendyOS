@@ -418,8 +418,9 @@ func (l *derivedLayer) pipelineArgs(shape pipelineShape) []string {
 		next++
 	}
 	if shape.encode {
-		outputs = append(outputs, derivedBranch{leakyRawQueue, shape.encodeSize, fmt.Sprintf("%s ! gdppay ! fdsink fd=%d",
-			shape.encoderSegment(l.encoder.element, l.encoder.hasH264Parse, keyframeIntervalFrames(l.framerate)), encodedFD)})
+		gop := keyframeIntervalFrames(l.framerate)
+		encoder := shape.encoderSegment(l.encoder.element, l.encoder.hasH264Parse, gop, l.format == videoCodecMJPEG)
+		outputs = append(outputs, derivedBranch{leakyRawQueue, shape.encodeSize, fmt.Sprintf("%s ! gdppay ! fdsink fd=%d", encoder, encodedFD)})
 		next++
 	}
 	for _, size := range shape.scaled.list() {
