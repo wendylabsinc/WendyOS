@@ -129,6 +129,62 @@ func TestSensorLinkLateViewerKeyframeInterval(t *testing.T) {
 	if enc, err := derivedLayerEncoder(available); err != nil || enc.element != "x264enc" {
 		skip("this test measures the x264enc keyframe interval")
 	}
+	t.Run("30 fps reconnect at 1 Hz", func(t *testing.T) {
+		var nativeID int
+		var native chan *videoFrame
+		capture := captureSensorLinkFeed(t, &agentpb.StreamVideoRequest{}, func(h *deviceHub) {
+			nativeID, native, _ = h.subscribeKind(nativeFrames)
+		})
+		hub, feed := capture.hub, capture.feed
+		defer hub.unsubscribe(nativeID)
+		frame := sensorLinkColorFrame(t, color.RGBA{R: 240, A: 255})
+		frame.FrameRate = 30
+		capture.write(t, frame)
+		waitForFrame(t, native, "the native JPEG")
+		if err := capture.writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		// The native reader keeps the hub alive. Let the first viewer
+		// trigger rate sampling (or a premature launch) between writers.
+		join := func() chan *videoFrame {
+			t.Helper()
+			id, viewer, err := hub.subscribe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { hub.unsubscribe(id) })
+			return viewer
+		}
+		first := join()
+		waitUntil(t, "the encoder samples or starts", func() bool {
+			feed.mu.Lock()
+			defer feed.mu.Unlock()
+			layer := hub.derived.Load()
+			return len(feed.subs[sensorLinkTestPath]) > 1 || (layer != nil && layer.childRuns.Load() > 0)
+		})
+		open := feed.WrapWriters(func(string) ros2camera.CameraWriter { return &recordingCameraWriter{} })
+		capture.writer = open(sensorLinkTestPath)
+		defer capture.writer.Close()
+		next := time.After(time.Second)
+		capture.write(t, frame)
+		waitForFrame(t, native, "the first JPEG after reconnect")
+		if !h264RecoveryPoint(waitForFrame(t, first, "the first H.264 frame").data) {
+			t.Fatal("first access unit lacks an SPS, PPS or IDR")
+		}
+
+		late := join()
+		<-next
+		capture.write(t, frame)
+		jpeg := waitForFrame(t, native, "the next JPEG")
+		got := waitForFrame(t, late, "the late viewer's first H.264 frame")
+		if got.sampleID != jpeg.sampleID {
+			t.Fatalf("late viewer got sample %d, want the next JPEG's sample %d", got.sampleID, jpeg.sampleID)
+		}
+		if !h264RecoveryPoint(got.data) {
+			t.Fatalf("late viewer's first frame after reconnect (sample %d) lacks an SPS, PPS or IDR", got.sampleID)
+		}
+	})
 	for _, tc := range []struct {
 		name   string
 		fps    uint32

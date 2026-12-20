@@ -202,16 +202,45 @@ func TestSensorLinkKeyframeColdStart(t *testing.T) {
 		if len(feed.subs) != 0 {
 			t.Fatal("sampling the initial rate left a subscriber behind")
 		}
+	})
+}
 
-		feed = NewSensorFrameFeed()
-		writer := feed.WrapWriters(func(string) ros2camera.CameraWriter { return &recordingCameraWriter{} })(sensorLinkTestPath)
-		write()
-		go func() {
-			time.Sleep(100 * time.Millisecond)
-			_ = writer.Close()
-		}()
-		if got := feed.encoderRate(t.Context(), sensorLinkTestPath); got != 0 {
-			t.Fatalf("camera closed while sampling, got %d fps", got)
+func TestSensorLinkKeyframeSampleAcrossWriters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frame := sensorLinkColorFrame(t, color.RGBA{R: 240, A: 255})
+		frame.FrameRate = 30
+		feed := NewSensorFrameFeed()
+		open := feed.WrapWriters(func(string) ros2camera.CameraWriter { return &recordingCameraWriter{} })
+		first := open(sensorLinkTestPath)
+		_ = first.WriteFrame(frame)
+		rate := make(chan uint32, 1)
+		go func() { rate <- feed.encoderRate(t.Context(), sensorLinkTestPath) }()
+		time.Sleep(100 * time.Millisecond)
+		_ = first.Close()
+
+		// The replacement's first picture arrives just before the old
+		// deadline. It must get its own window to establish a fast rate.
+		time.Sleep(380 * time.Millisecond)
+		second := open(sensorLinkTestPath)
+		_ = second.WriteFrame(frame)
+		for range 2 {
+			time.Sleep(time.Second / 30)
+			_ = second.WriteFrame(frame)
+		}
+		if got := <-rate; got != 30 {
+			t.Fatalf("replacement camera measured at %d fps, want 30", got)
+		}
+		_ = second.Close()
+
+		// If there is no replacement, only the capture owner can decide
+		// when to give up. The half-second sample cannot start in the gap.
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if got := feed.encoderRate(ctx, sensorLinkTestPath); got != 0 || ctx.Err() == nil {
+			t.Fatalf("sampler returned %d fps before cancellation or reused old timing", got)
+		}
+		if len(feed.subs) != 0 {
+			t.Fatal("sampling left a subscriber behind")
 		}
 	})
 }

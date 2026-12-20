@@ -86,41 +86,44 @@ func (a sensorFrameArrivals) frameRate() uint32 {
 
 // A new camera may start at the same time as its first viewer. Sample up
 // to two intervals so one delayed picture doesn't turn a fast stream into
-// all keyframes. Spend at most one normal keyframe period on this, using
-// the same nonblocking fan-out as capture and retaining no image history.
+// all keyframes. Spend at most one normal keyframe period from the first
+// arrival, using the same nonblocking fan-out as capture.
 func (f *SensorFrameFeed) encoderRate(ctx context.Context, path string) uint32 {
-	sent, _ := f.framesAt(path)
-	a := sent.arrivals
-	if fps := a.frameRate(); fps > 0 || a.last.IsZero() {
+	sent, known := f.framesAt(path)
+	if fps := sent.arrivals.frameRate(); fps > 0 || !known {
 		return fps
 	}
 
 	frames, unsubscribe := f.subscribe(path)
 	defer unsubscribe()
-	first := a.last.Add(-a.gaps[0])
-	timeout := time.NewTimer(time.Until(first.Add(time.Second / 2)))
-	defer timeout.Stop()
-	expired := false
 	for {
 		// Recheck after subscribing and on expiry. A frame or writer
 		// close can race either event.
 		sent, _ = f.framesAt(path)
-		a = sent.arrivals
-		if fps := a.frameRate(); fps > 0 || a.last.Before(first) {
+		a := sent.arrivals
+		if fps := a.frameRate(); fps > 0 {
 			return fps
 		}
-		if expired {
-			if gap := a.gaps[0]; gap > 0 {
+
+		// Between writers, wait for a fresh frame. Capture cancels ctx
+		// if the camera stalls. A replacement gets its own sample window
+		// even if it arrives before the previous writer's timer fires.
+		var timeout <-chan time.Time
+		if !a.last.IsZero() {
+			first := a.last.Add(-a.gaps[0])
+			if remaining := time.Until(first.Add(time.Second / 2)); remaining > 0 {
+				timeout = time.After(remaining)
+			} else if gap := a.gaps[0]; gap > 0 {
 				return uint32(max(1, (time.Second+gap/2)/gap))
+			} else {
+				return 1
 			}
-			return 1
 		}
 		select {
 		case <-ctx.Done():
 			return 0
 		case <-frames:
-		case <-timeout.C:
-			expired = true
+		case <-timeout:
 		}
 	}
 }
