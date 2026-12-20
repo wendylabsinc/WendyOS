@@ -60,13 +60,17 @@ func roomControlBlocked(reason string) roomControlReply {
 
 func (s *Server) newRoomControl(id string, q roomControlRequest) *roomControlOwner {
 	ctx, cancel := context.WithCancel(s.Context)
-	t := &bridgeTemperatures{singleBody: q.Serial != "" && os.Getenv("BRIDGE_GO2_SINGLE_BODY_SERIAL") == q.Serial}
+	return &roomControlOwner{ctx: ctx, room: id, frame: q.Frame, digest: q.Digest, guard: s.motionGuard(ctx, q.Serial), cancel: cancel, idle: time.AfterFunc(15*time.Second, cancel)}
+}
+
+func (s *Server) motionGuard(ctx context.Context, serial string) func() error {
+	t := &bridgeTemperatures{singleBody: serial != "" && os.Getenv("BRIDGE_GO2_SINGLE_BODY_SERIAL") == serial}
 	g := &bridgeOrinThermal{}
-	go t.monitor(ctx, s.Conn, q.Serial, s.capture)
+	go t.monitor(ctx, s.Conn, serial, s.capture)
 	if t.singleBody {
 		go g.monitor(ctx, s.Conn)
 	}
-	guard := func() error {
+	return func() error {
 		if ctx.Err() != nil {
 			return errors.New("Controller session expired.")
 		}
@@ -82,8 +86,8 @@ func (s *Server) newRoomControl(id string, q roomControlRequest) *roomControlOwn
 		}
 		return computeThermal("/sys/class/thermal")
 	}
-	return &roomControlOwner{ctx: ctx, room: id, frame: q.Frame, digest: q.Digest, guard: guard, cancel: cancel, idle: time.AfterFunc(15*time.Second, cancel)}
 }
+
 func (s *Server) roomControlPaired(ctx context.Context, serial string) bool {
 	if serial == "" || s.Conn == nil {
 		return false

@@ -69,6 +69,7 @@ func (s *Server) ActionMCPHandler() http.Handler {
 	for _, action := range actions {
 		protocol.AddTool(action.tool(), action.call)
 	}
+	s.addTwinReadings(protocol)
 	// The CLI's entitled StreamMCP connects at /. Direct clients use /mcp.
 	// Keep room state, raw sensor reads and the health API off this listener.
 	handler := mcpserver.NewStreamableHTTPServer(protocol, mcpserver.WithStateLess(true),

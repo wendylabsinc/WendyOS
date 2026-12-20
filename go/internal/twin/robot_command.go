@@ -82,10 +82,20 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 		respond(w, result, err)
 		return
 	}
-	if q.Action == "connect" {
-		setupContext, done := s.beginCommandSetup(r.Context(), q.Serial)
+	if q.Action == "stop" {
+		s.cancelCommandSetups(q.Serial)
+	} else if q.Action != "status" && q.Action != "receipt" {
+		// Stop cancels any in-flight setup. Never queue another motion behind a gesture.
+		setupContext, done := s.beginCommandSetup(r.Context(), q.Serial, false)
+		if done == nil {
+			respond(w, nil, ErrRobotBusy)
+			return
+		}
 		defer done()
-		session, created, err := s.ensureCommandRobotRecovery(setupContext, q.Serial, open, true)
+		r = r.WithContext(setupContext)
+	}
+	if q.Action == "connect" {
+		session, created, err := s.ensureCommandRobotRecovery(r.Context(), q.Serial, open, true)
 		if err != nil {
 			respond(w, nil, err)
 			return
@@ -97,17 +107,7 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 		respond(w, twinrobot.CommandResult{State: "completed", Message: message, Snapshot: session.robot.Status()}, nil)
 		return
 	}
-	if q.Action == "stop" {
-		s.cancelCommandSetups(q.Serial)
-	}
 	autoEligible := q.Action == "map_room" || q.Action == "turn" || twinrobot.IsWalkAction(q.Action) || q.Action == "go_to" || q.Action == "localize" || q.Action == "localize_active" || isObjectSearchAction(q.Action)
-	if autoEligible {
-		// Register before checking observations so Stop orders setup and dispatch
-		// cancellation consistently, even when requests arrive together.
-		setupContext, done := s.beginCommandSetup(r.Context(), q.Serial)
-		defer done()
-		r = r.WithContext(setupContext)
-	}
 	s.mu.Lock()
 	session := s.observers[q.Serial]
 	s.mu.Unlock()
@@ -591,12 +591,29 @@ func retireDisconnectedCommands(session *robotSession, explicit bool) error {
 	return nil
 }
 
-type commandSetup struct{ cancel context.CancelFunc }
+type commandSetup struct {
+	cancel  context.CancelFunc
+	gesture bool
+}
 
-func (s *Server) beginCommandSetup(ctx context.Context, serial string) (context.Context, func()) {
-	ctx, cancel := context.WithCancel(ctx)
-	setup := &commandSetup{cancel: cancel}
+// Called with s.mu held.
+func (s *Server) gestureActive(serial string) bool {
+	for setup := range s.commandSetups[serial] {
+		if setup.gesture {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) beginCommandSetup(ctx context.Context, serial string, gesture bool) (context.Context, func()) {
 	s.mu.Lock()
+	if s.gestureActive(serial) || (gesture && len(s.commandSetups[serial]) > 0) {
+		s.mu.Unlock()
+		return nil, nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	setup := &commandSetup{cancel: cancel, gesture: gesture}
 	if s.commandSetups == nil {
 		s.commandSetups = map[string]map[*commandSetup]struct{}{}
 	}

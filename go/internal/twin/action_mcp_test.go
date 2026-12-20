@@ -41,7 +41,8 @@ func TestTwinMCPActionCatalogAndReceipts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := json.Unmarshal(b, &schema); err != nil || len(schema.OneOf) != 2 {
+		read := tool.Name == "twin_snapshot" || tool.Name == "twin_watch"
+		if err := json.Unmarshal(b, &schema); err != nil || (!read && len(schema.OneOf) != 2) {
 			t.Fatalf("%s output schema: %v", tool.Name, err)
 		}
 		outputs[tool.Name], err = schema.Resolve(nil)
