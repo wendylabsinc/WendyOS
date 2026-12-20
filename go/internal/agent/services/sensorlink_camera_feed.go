@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image/jpeg"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,6 +52,36 @@ type sensorCameraFrames struct {
 	declared      [2]int
 	width, height uint32
 	framerate     uint32
+	arrivals      sensorFrameArrivals
+}
+
+// The feed sees the camera even before a viewer joins. Measure delivery here,
+// independently of the board's clock and the rate it declared at pairing.
+type sensorFrameArrivals struct {
+	last time.Time
+	gaps [3]time.Duration
+}
+
+func (a *sensorFrameArrivals) observe(now time.Time) {
+	gap := now.Sub(a.last)
+	if a.last.IsZero() || gap <= 0 || gap >= sensorFrameStall {
+		a.gaps = [3]time.Duration{}
+	} else {
+		a.gaps = [3]time.Duration{gap, a.gaps[0], a.gaps[1]}
+	}
+	a.last = now
+}
+
+// One late frame should not shorten a fast camera's GOP. Use the median
+// of the last three gaps. With two gaps the zero slot makes us take the
+// shorter one, and with fewer the rate is still unknown.
+func (a sensorFrameArrivals) frameRate() uint32 {
+	slices.Sort(a.gaps[:])
+	period := a.gaps[1]
+	if period == 0 {
+		return 0
+	}
+	return uint32(max(1, (time.Second+period/2)/period))
 }
 
 func describeSensorFrame(frame ros2camera.Frame) sensorCameraFrames {
@@ -70,6 +101,7 @@ func (f *SensorFrameFeed) note(path string, sent sensorCameraFrames) {
 	if f.sent == nil {
 		f.sent = make(map[string]sensorCameraFrames)
 	}
+	sent.arrivals = f.sent[path].arrivals
 	f.sent[path] = sent
 }
 
@@ -144,17 +176,24 @@ func (f *SensorFrameFeed) subscribe(path string) (<-chan ros2camera.Frame, func(
 }
 
 func (f *SensorFrameFeed) publish(path string, frame ros2camera.Frame) {
+	f.publishAt(path, frame, time.Now())
+}
+
+func (f *SensorFrameFeed) publishAt(path string, frame ros2camera.Frame, now time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	// A picture's header is read again only when what the board declares
 	// changes: it is not read for every frame of a camera nobody captures.
-	if last, known := f.sent[path]; !known || last.codec != frame.Codec || last.declared != [2]int{frame.Width, frame.Height} ||
+	last, known := f.sent[path]
+	if !known || last.codec != frame.Codec || last.declared != [2]int{frame.Width, frame.Height} ||
 		last.framerate != frame.FrameRate || last.width == 0 {
 		if f.sent == nil {
 			f.sent = make(map[string]sensorCameraFrames)
 		}
-		f.sent[path] = describeSensorFrame(frame)
+		last = describeSensorFrame(frame)
 	}
+	last.arrivals.observe(now)
+	f.sent[path] = last
 	subs := f.subs[path]
 	if len(subs) == 0 {
 		return
@@ -303,6 +342,10 @@ func (s *VideoService) captureSensorLinkCamera(ctx context.Context, cam localCam
 	layer, err := s.derivedLayerFor(cam.hub, videoCodecMJPEG, path, sent.width, sent.height, sent.framerate)
 	if err != nil {
 		return status.Errorf(codes.FailedPrecondition, "pictures and H.264 cannot be derived from the frames of SensorLink camera %s on this device: %v", path, err)
+	}
+	layer.observedFrameRate = func() uint32 {
+		latest, _ := s.sensorFrames.framesAt(path)
+		return latest.arrivals.frameRate()
 	}
 	clock := readProducedClock()
 	send := cam.sendDeciding(func() { layer.offerTo(cam.sink) })

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image/color"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -134,6 +135,46 @@ func TestSensorFrameFeedNeverBlocksTheLink(t *testing.T) {
 	}
 }
 
+func TestSensorLinkKeyframeIntervalFromArrivals(t *testing.T) {
+	const fast = time.Second / 30
+	for _, tc := range []struct {
+		name          string
+		fps           uint32
+		gaps          []time.Duration
+		encoder, want string
+	}{
+		{"cold start", 0, nil, "x264enc", "key-int-max=15"},
+		{"only one interval", 12, []time.Duration{time.Second}, "x264enc", "key-int-max=6"},
+		{"one late frame", 30, []time.Duration{fast, fast, time.Second}, "x264enc", "key-int-max=15"},
+		{"one early frame", 0, []time.Duration{time.Second, time.Second, fast}, "x264enc", "key-int-max=1"},
+		{"after a stall", 0, []time.Duration{time.Second, time.Second, sensorFrameStall}, "x264enc", "key-int-max=15"},
+		{"faster than declared", 8, []time.Duration{fast, fast, fast}, "x264enc", "key-int-max=4"},
+		{"unstated at 60 Hz", 0, []time.Duration{fast / 2, fast / 2, fast / 2}, "x264enc", "key-int-max=15"},
+		{"60 Hz", 60, []time.Duration{fast / 2, fast / 2, fast / 2}, "x264enc", "key-int-max=30"},
+		{"10 Hz", 30, []time.Duration{time.Second / 10, time.Second / 10}, "x264enc", "key-int-max=5"},
+		{"1 Hz", 0, []time.Duration{time.Second, time.Second}, "v4l2h264enc", `extra-controls="controls,h264_i_frame_period=1,video_gop_size=1"`},
+	} {
+		var arrivals sensorFrameArrivals
+		now := time.Unix(1, 0)
+		arrivals.observe(now)
+		for _, gap := range tc.gaps {
+			now = now.Add(gap)
+			arrivals.observe(now)
+		}
+		layer, err := newDerivedLayer(derivedLayerConfig{
+			format: videoCodecMJPEG, framerate: tc.fps,
+			available: map[string]bool{"gdpdepay": true, "gdppay": true, "jpegdec": true, "h264parse": true, tc.encoder: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		layer.observedFrameRate = arrivals.frameRate
+		if args := layer.pipelineArgs(pipelineShape{encode: true}); !slices.Contains(args, tc.want) {
+			t.Errorf("%s: want %s in %v", tc.name, tc.want, args)
+		}
+	}
+}
+
 func TestSensorFrameFeedUnsubscribe(t *testing.T) {
 	feed := NewSensorFrameFeed()
 	_, unsubscribe := feed.subscribe("/dev/video96")
@@ -177,7 +218,11 @@ const sensorLinkTestPath = "/dev/video96"
 // frame that reaches the hub came from the feed.
 func captureSensorLinkFeed(t *testing.T, req *agentpb.StreamVideoRequest, subscribe func(h *deviceHub)) sensorLinkCapture {
 	t.Helper()
-	feed := NewSensorFrameFeed()
+	return NewSensorFrameFeed().captureForTest(t, req, subscribe)
+}
+
+func (feed *SensorFrameFeed) captureForTest(t *testing.T, req *agentpb.StreamVideoRequest, subscribe func(h *deviceHub)) sensorLinkCapture {
+	t.Helper()
 	svc := &VideoService{logger: zap.NewNop(), encoderIdleGrace: time.Second, sensorFrames: feed}
 	h, cancelHub := newTestHub(t)
 	t.Cleanup(cancelHub)

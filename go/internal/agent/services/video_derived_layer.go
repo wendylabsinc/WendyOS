@@ -230,6 +230,7 @@ type derivedLayer struct {
 
 	width, height, framerate uint32
 	pictures                 *agentpb.RawFormat
+	observedFrameRate        func() uint32
 
 	demand  encodeDemand
 	publish func(source, derived *videoFrame) (keepProducing bool, err error)
@@ -409,6 +410,18 @@ type derivedBranch struct {
 	tail  string
 }
 
+// The encoder can start long after capture begins. At each launch, use
+// the observed rate to shorten the GOP if delivery is slower than the
+// fixed input caps suggest. Keep the nominal rate until then.
+func (l *derivedLayer) encoderFramerate() uint32 {
+	if l.observedFrameRate != nil {
+		if fps := l.observedFrameRate(); fps > 0 {
+			return min(fps, l.framerate)
+		}
+	}
+	return l.framerate
+}
+
 func (l *derivedLayer) pipelineArgs(shape pipelineShape) []string {
 	picturesFD, encodedFD := outputFDs(shape)
 	var outputs []derivedBranch
@@ -418,8 +431,9 @@ func (l *derivedLayer) pipelineArgs(shape pipelineShape) []string {
 		next++
 	}
 	if shape.encode {
-		outputs = append(outputs, derivedBranch{leakyRawQueue, shape.encodeSize, fmt.Sprintf("%s ! gdppay ! fdsink fd=%d",
-			shape.encoderSegment(l.encoder.element, l.encoder.hasH264Parse, keyframeIntervalFrames(l.framerate)), encodedFD)})
+		gop := keyframeIntervalFrames(l.encoderFramerate())
+		encoder := shape.encoderSegment(l.encoder.element, l.encoder.hasH264Parse, gop)
+		outputs = append(outputs, derivedBranch{leakyRawQueue, shape.encodeSize, fmt.Sprintf("%s ! gdppay ! fdsink fd=%d", encoder, encodedFD)})
 		next++
 	}
 	for _, size := range shape.scaled.list() {
