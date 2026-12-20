@@ -350,11 +350,8 @@ func (m *Manager) stopStaleParticipants(desired map[string]bool) {
 	for _, item := range staleCameras {
 		item.camera.pumpMu.Lock()
 		m.mu.Lock()
-		if !item.camera.active && item.camera.participant == item.participant && item.camera.writer != nil {
-			_ = item.camera.writer.Close()
-			item.camera.writer = nil
-			item.camera.ready = make(chan struct{})
-			item.camera.readyClosed = false
+		if !item.camera.active && item.camera.participant == item.participant {
+			m.closeWriterLocked(item.camera)
 		}
 		m.mu.Unlock()
 		item.camera.pumpMu.Unlock()
@@ -428,8 +425,12 @@ func (m *Manager) closeWriterLocked(cam *cameraState) {
 		_ = cam.writer.Close()
 		cam.writer = nil
 	}
-	cam.ready = make(chan struct{})
-	cam.readyClosed = false
+	// Pending Acquire calls for this camera still wait on the open channel
+	// across publisher changes. Only a previously ready writer needs a reset.
+	if cam.readyClosed {
+		cam.ready = make(chan struct{})
+		cam.readyClosed = false
+	}
 }
 
 func (m *Manager) registerEndpoint(p *participantState, endpoint rtps.Endpoint) {
@@ -714,12 +715,7 @@ func (m *Manager) release(cam *cameraState) {
 	wanted := cam.viewRefs > 0 || m.containerUse
 	if !wanted {
 		m.unsubscribeLocked(cam)
-	}
-	if !wanted && cam.writer != nil {
-		_ = cam.writer.Close()
-		cam.writer = nil
-		cam.ready = make(chan struct{})
-		cam.readyClosed = false
+		m.closeWriterLocked(cam)
 	}
 	m.mu.Unlock()
 }
@@ -758,12 +754,7 @@ func (m *Manager) SetContainerConsumers(names []string) {
 			m.mu.Lock()
 			if cam.viewRefs == 0 {
 				m.unsubscribeLocked(cam)
-			}
-			if cam.viewRefs == 0 && cam.writer != nil {
-				_ = cam.writer.Close()
-				cam.writer = nil
-				cam.ready = make(chan struct{})
-				cam.readyClosed = false
+				m.closeWriterLocked(cam)
 			}
 			m.mu.Unlock()
 			cam.pumpMu.Unlock()
