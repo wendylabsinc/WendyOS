@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,12 +27,22 @@ type heldUpload struct {
 
 type heldIngest struct {
 	cloudpb.UnimplementedDataIngestServiceServer
-	starts chan heldUpload
-	active atomic.Int32
-	peak   atomic.Int32
+	starts        chan heldUpload
+	active        atomic.Int32
+	peak          atomic.Int32
+	dials, closes atomic.Int32
+	connections   sync.Map
 }
 
-func (s *heldIngest) BeginEpisodeUpload(context.Context, *cloudpb.BeginEpisodeUploadRequest) (*cloudpb.BeginEpisodeUploadResponse, error) {
+type heldConnection struct {
+	*heldIngest
+	id int32
+}
+
+func (s *heldConnection) BeginEpisodeUpload(_ context.Context, req *cloudpb.BeginEpisodeUploadRequest) (*cloudpb.BeginEpisodeUploadResponse, error) {
+	if _, duplicate := s.connections.LoadOrStore(req.GetManifest().GetEpisodeId(), s.id); duplicate {
+		return nil, status.Error(codes.AlreadyExists, "duplicate submission")
+	}
 	return &cloudpb.BeginEpisodeUploadResponse{State: cloudpb.EpisodeState_EPISODE_STATE_UPLOADING}, nil
 }
 
@@ -88,7 +99,11 @@ func heldWorker(t *testing.T, ids ...string) (*DataTransferWorker, *heldIngest, 
 		writeFixtureEpisode(t, root, id, "rolling", "pending", map[string][]byte{"events.jsonl": []byte(id)})
 	}
 	s := &heldIngest{starts: make(chan heldUpload, 16)}
-	w := newTestWorker(mgr, startFakeIngest2(t, s))
+	w := newTestWorker(mgr, nil)
+	w.factory = func(context.Context, ingestDestination) (cloudpb.DataIngestServiceClient, func(), error) {
+		client := startFakeIngest2(t, &heldConnection{s, s.dials.Add(1)})
+		return client, func() { s.closes.Add(1) }, nil
+	}
 	w.SetIngestEndpoint("wendy")
 	return w, s, root
 }
@@ -100,30 +115,23 @@ func runHeldPass(ctx context.Context, w *DataTransferWorker) <-chan error {
 }
 
 func TestHostedUploadPrioritizesNewRecordingsAndDrainsOldest(t *testing.T) {
-	w, server, root := heldWorker(t, "a", "b", "c", "d", "e", "f")
+	w, server, root := heldWorker(t, "a", "b", "c", "d", "e", "f", "g", "h")
 	tick := make(chan time.Time, 1)
 	w.newTicker = func(time.Duration) (<-chan time.Time, func()) { return tick, func() {} }
-	var dials, closes atomic.Int32
-	factory := w.factory
-	w.factory = func(ctx context.Context, dest ingestDestination) (cloudpb.DataIngestServiceClient, func(), error) {
-		dials.Add(1)
-		client, closeFn, err := factory(ctx, dest)
-		return client, func() { closes.Add(1); closeFn() }, err
-	}
 	pass := runHeldPass(t.Context(), w)
 	held := map[string]chan error{}
-	for range 3 {
+	for range 4 {
 		p := server.next(t)
 		held[p.id] = p.release
 	}
-	if held["a"] == nil || held["b"] == nil || held["f"] == nil {
-		t.Fatalf("started %v, want the two oldest and the newest", held)
+	if held["a"] == nil || held["b"] == nil || held["g"] == nil || held["h"] == nil {
+		t.Fatalf("started %v, want the two oldest and the two newest", held)
 	}
 	// A full refresh sees the other in-flight IDs, a new eligible recording
 	// and several ineligible ones. It must not resend or reroute any of them.
 	writeCampaign(t, root, "private", "manual", "")
 	deployUploadCampaign(t, w.manager, "other", "always", "different.example")
-	for _, id := range []string{"rolling", "private", "other", "later"} {
+	for _, id := range []string{"rolling", "newest", "private", "other", "later"} {
 		writeFixtureEpisode(t, root, id, id, "pending", map[string][]byte{"events.jsonl": []byte(id)})
 	}
 	if _, err := w.manager.UpdateUploadState("later", func(s *data.WorkflowState) {
@@ -132,7 +140,12 @@ func TestHostedUploadPrioritizesNewRecordingsAndDrainsOldest(t *testing.T) {
 		t.Fatal(err)
 	}
 	tick <- time.Now()
-	held["f"] <- nil
+	held["h"] <- nil
+	newest := server.next(t)
+	if newest.id != "newest" {
+		t.Fatalf("first latest slot sent %s", newest.id)
+	}
+	held["g"] <- nil
 	fresh := server.next(t)
 	if fresh.id != "rolling" {
 		t.Fatalf("latest slot sent %s", fresh.id)
@@ -147,23 +160,114 @@ func TestHostedUploadPrioritizesNewRecordingsAndDrainsOldest(t *testing.T) {
 	if d.id != "d" {
 		t.Fatalf("backlog sent %s", d.id)
 	}
-	for _, p := range []heldUpload{fresh, c, d} {
+	for _, p := range []heldUpload{newest, fresh, c, d} {
 		p.release <- nil
 	}
 	if err := <-pass; err != nil {
 		t.Fatal(err)
 	}
-	if server.peak.Load() != 3 || dials.Load() != 1 || closes.Load() != 1 || len(server.starts) != 0 {
-		t.Fatalf("peak %d, dials %d, closes %d, unexpected starts %d", server.peak.Load(), dials.Load(), closes.Load(), len(server.starts))
+	if server.peak.Load() != 4 || server.dials.Load() != 4 || server.closes.Load() != 4 || len(server.starts) != 0 {
+		t.Fatalf("peak %d, dials %d, closes %d, unexpected starts %d", server.peak.Load(), server.dials.Load(), server.closes.Load(), len(server.starts))
 	}
-	for _, id := range []string{"a", "b", "c", "d", "f", "rolling"} {
+	for first, second := range map[string]string{"h": "newest", "g": "rolling", "a": "c", "b": "d"} {
+		prev, ok := server.connections.Load(first)
+		next, _ := server.connections.Load(second)
+		if !ok || prev != next {
+			t.Errorf("slot for %s and %s used different connections: %v and %v", first, second, prev, next)
+		}
+	}
+	for _, id := range []string{"a", "b", "c", "d", "g", "h", "rolling", "newest"} {
 		if got := uploadState(t, w.manager, id).State; got != uploadStateUploaded {
 			t.Errorf("%s: %s", id, got)
 		}
 	}
-	for _, id := range []string{"e", "private", "other", "later"} {
+	for _, id := range []string{"e", "f", "private", "other", "later"} {
 		if got := uploadState(t, w.manager, id).State; got != uploadStatePending {
 			t.Errorf("%s: %s", id, got)
+		}
+	}
+}
+
+func TestHostedUploadDialsOnlyForEligibleWork(t *testing.T) {
+	w, s, root := heldWorker(t)
+	writeCampaign(t, root, "manual", "manual", "")
+	for _, id := range []string{"manual", "delayed"} {
+		writeFixtureEpisode(t, root, id, id, "pending", map[string][]byte{"events.jsonl": []byte(id)})
+	}
+	if _, err := w.manager.UpdateUploadState("delayed", func(u *data.WorkflowState) {
+		u.NextAttemptUnixNanos = time.Now().Add(time.Hour).UnixNano()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.runPass(t.Context()); err != nil || s.dials.Load() != 0 {
+		t.Fatalf("idle pass made %d dials: %v", s.dials.Load(), err)
+	}
+	writeFixtureEpisode(t, root, "one", "rolling", "pending", map[string][]byte{"events.jsonl": []byte("one")})
+	pass := runHeldPass(t.Context(), w)
+	p := s.next(t)
+	if p.id != "one" {
+		t.Fatalf("sent ineligible episode %s", p.id)
+	}
+	p.release <- nil
+	if err := <-pass; err != nil || s.dials.Load() != 1 || s.closes.Load() != 1 {
+		t.Fatalf("single upload, dials %d, closes %d: %v", s.dials.Load(), s.closes.Load(), err)
+	}
+}
+
+func TestHostedUploadPartialDialFailureDrainsEarlierConnections(t *testing.T) {
+	w, s, _ := heldWorker(t, "a", "b", "c", "d", "e")
+	dial := w.factory
+	w.factory = func(ctx context.Context, dest ingestDestination) (cloudpb.DataIngestServiceClient, func(), error) {
+		if s.dials.Load() == 2 {
+			return nil, nil, status.Error(codes.Unavailable, "third connection refused")
+		}
+		return dial(ctx, dest)
+	}
+	pass := runHeldPass(t.Context(), w)
+	one, two := s.next(t), s.next(t)
+	if s.closes.Load() != 0 {
+		t.Fatal("closed an active connection on partial dial failure")
+	}
+	one.release <- nil
+	two.release <- nil
+	if err := <-pass; transportStalled(err) == nil || s.closes.Load() != 2 || len(s.starts) != 0 {
+		t.Fatalf("dial failure %v, closes %d, unexpected starts %d", err, s.closes.Load(), len(s.starts))
+	}
+	for _, id := range []string{"a", "b", "c", "d", "e"} {
+		want := uploadStatePending
+		if id == "a" || id == "e" {
+			want = uploadStateUploaded
+		}
+		if got := uploadState(t, w.manager, id); got.State != want || got.Attempts != 0 {
+			t.Errorf("%s: %+v", id, got)
+		}
+	}
+}
+
+func TestHostedUploadCancellationClosesAllAndLeavesResumable(t *testing.T) {
+	w, s, _ := heldWorker(t, "a", "b", "c", "d", "e")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pass := runHeldPass(ctx, w)
+	for range 4 {
+		s.next(t)
+	}
+	cancel()
+	select {
+	case err := <-pass:
+		if !errors.Is(err, context.Canceled) || s.closes.Load() != 4 {
+			t.Fatalf("shutdown %v, closes %d", err, s.closes.Load())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancellation did not unblock all hosted uploads")
+	}
+	remaining, err := w.manager.EpisodesAwaitingUpload()
+	if err != nil || len(remaining) != 5 {
+		t.Fatalf("queue after shutdown: %d, %v", len(remaining), err)
+	}
+	for _, mf := range remaining {
+		if mf.Upload.Attempts != 0 {
+			t.Errorf("shutdown spent %s's retry budget", mf.ID)
 		}
 	}
 }
@@ -187,8 +291,8 @@ func TestHostedUploadKeepsCappedAndCustomRoutesSerial(t *testing.T) {
 			if err := <-pass; err != nil {
 				t.Fatal(err)
 			}
-			if s.peak.Load() != 1 {
-				t.Errorf("peak %d, want one stream", s.peak.Load())
+			if s.peak.Load() != 1 || s.dials.Load() != 1 || s.closes.Load() != 1 {
+				t.Errorf("peak %d, dials %d, closes %d, want one each", s.peak.Load(), s.dials.Load(), s.closes.Load())
 			}
 		})
 	}
@@ -197,7 +301,7 @@ func TestHostedUploadKeepsCappedAndCustomRoutesSerial(t *testing.T) {
 func TestHostedUploadRouteFailureDrainsInFlightAndPreservesBacklog(t *testing.T) {
 	w, s, _ := heldWorker(t, "a", "b", "c", "d", "e")
 	pass := runHeldPass(t.Context(), w)
-	failed, one, two := s.next(t), s.next(t), s.next(t)
+	failed, one, two, three := s.next(t), s.next(t), s.next(t), s.next(t)
 	failed.release <- status.Error(codes.Unavailable, "gateway unavailable")
 	waitForCampaignState(t, "failed upload restored", func() bool {
 		state := uploadState(t, w.manager, failed.id)
@@ -205,15 +309,16 @@ func TestHostedUploadRouteFailureDrainsInFlightAndPreservesBacklog(t *testing.T)
 	})
 	one.release <- nil
 	two.release <- nil
+	three.release <- nil
 	if err := <-pass; transportStalled(err) == nil {
 		t.Fatalf("unexpected error %v", err)
 	}
-	if len(s.starts) != 0 {
-		t.Fatal("started more work on a failed route")
+	if len(s.starts) != 0 || s.closes.Load() != 4 {
+		t.Fatalf("failed route: %d unexpected uploads, %d connections closed", len(s.starts), s.closes.Load())
 	}
 	for _, id := range []string{"a", "b", "c", "d", "e"} {
 		want := uploadStatePending
-		if id == one.id || id == two.id {
+		if id == one.id || id == two.id || id == three.id {
 			want = uploadStateUploaded
 		}
 		if got := uploadState(t, w.manager, id); got.State != want || got.Attempts != 0 {
@@ -270,7 +375,7 @@ func TestHostedUploadYieldsToOtherDestinations(t *testing.T) {
 }
 
 type reportingIngest struct {
-	heldIngest
+	heldConnection
 	advance bool
 }
 
@@ -303,7 +408,7 @@ func TestHostedUploadOnlyAdvancingACKsResetTimeout(t *testing.T) {
 		t.Run(fmt.Sprintf("advance=%v", advance), func(t *testing.T) {
 			mgr, root := newTestManager(t)
 			writeFixtureEpisode(t, root, "ep-progress", "", "pending", map[string][]byte{"events.jsonl": make([]byte, 24)})
-			server := &reportingIngest{advance: advance}
+			server := &reportingIngest{heldConnection: heldConnection{heldIngest: &heldIngest{}}, advance: advance}
 			client := startFakeIngest2(t, server)
 			w := newTestWorker(mgr, client)
 			mf, _, err := mgr.Inspect("ep-progress", false)

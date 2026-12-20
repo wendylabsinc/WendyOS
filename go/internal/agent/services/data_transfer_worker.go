@@ -55,9 +55,9 @@ const (
 	// backlog, to avoid busy-looping the disk scan.
 	transferIdlePause = 10 * time.Second
 
-	// Hosted ingest accepts independent episode streams on one mTLS channel.
-	// Keep the number of pinned episodes, open files and chunk buffers small.
-	hostedStreams = 3
+	// Each occupied slot has its own mTLS connection and HTTP/2 flow-control
+	// window. Bound the number of pinned episodes, open files and chunk buffers.
+	hostedStreams = 4
 	// Give other routes a turn and refresh credentials on a large backlog.
 	maxRouteUploads = 24
 	// A large episode may take much longer. Only a lack of progress times out.
@@ -236,7 +236,7 @@ type DataTransferWorker struct {
 
 // NewDataTransferWorker builds a worker that reads the enrolled device
 // identity from the ProvisioningService at run time, dialling the ingest
-// endpoint over mutual TLS once per pass (mirroring CloudFlusher).
+// endpoint over mutual TLS when a slot first has work.
 func NewDataTransferWorker(logger *zap.Logger, manager *data.Manager, provisioningSvc *ProvisioningService) *DataTransferWorker {
 	w := &DataTransferWorker{
 		logger:          logger,
@@ -511,10 +511,8 @@ func (w *DataTransferWorker) runPass(ctx context.Context) error {
 	}
 	now := w.now()
 
-	// Group the ready episodes by the endpoint they upload to, so each distinct
-	// destination is dialled once per pass. A backlog can mix campaigns and
-	// each campaign can route to a different platform (upload.destination), so a
-	// single dial for the whole pass could not serve them all.
+	// A backlog may mix campaigns with different upload destinations. Never
+	// share a connection across routes.
 	byDest := map[ingestDestination][]data.Manifest{}
 	order := make([]ingestDestination, 0, 1)
 	for _, mf := range episodes {
@@ -560,7 +558,10 @@ func (w *DataTransferWorker) uploadTo(ctx context.Context, dest ingestDestinatio
 		allowed, _ := w.resolveShouldUpload(mf)
 		return allowed
 	})
-	for i, mf := range episodes {
+	if parallel {
+		return w.uploadHosted(ctx, dest, episodes)
+	}
+	for _, mf := range episodes {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -577,9 +578,6 @@ func (w *DataTransferWorker) uploadTo(ctx context.Context, dest ingestDestinatio
 			}
 			defer closeFn()
 		}
-		if parallel {
-			return w.uploadHosted(ctx, client, episodes[i:])
-		}
 		if err := w.processEpisode(ctx, client, mf, 0); err != nil {
 			return err
 		}
@@ -591,10 +589,10 @@ func (w *DataTransferWorker) uploadTo(ctx context.Context, dest ingestDestinatio
 	return nil
 }
 
-// uploadHosted reserves one slot for the latest eligible recording. The
-// remaining slots take the oldest first. One goroutine owns selection and
-// keeps a claim until the end of the pass, even across a queue refresh.
-func (w *DataTransferWorker) uploadHosted(ctx context.Context, client cloudpb.DataIngestServiceClient, queue []data.Manifest) error {
+// uploadHosted alternates newest and oldest slots. A small queue gets one of
+// each before another pair opens. The dispatcher alone dials, claims episodes
+// and releases slots. A claim survives every queue refresh within this pass.
+func (w *DataTransferWorker) uploadHosted(ctx context.Context, dest ingestDestination, queue []data.Manifest) error {
 	newTicker := w.newTicker
 	if newTicker == nil {
 		newTicker = realTicker
@@ -603,11 +601,13 @@ func (w *DataTransferWorker) uploadHosted(ctx context.Context, client cloudpb.Da
 	defer stop()
 
 	type result struct {
-		recent bool
-		err    error
+		slot int
+		err  error
 	}
 	done := make(chan result, hostedStreams)
-	active, recentBusy := 0, false
+	var clients [hostedStreams]cloudpb.DataIngestServiceClient
+	var busy [hostedStreams]bool
+	active := 0
 	// Bound the pass so a continuously refilled route still yields to other
 	// destinations and periodically rechecks its enrollment and rate policy.
 	budget := min(maxRouteUploads, max(hostedStreams, len(queue)))
@@ -625,9 +625,9 @@ func (w *DataTransferWorker) uploadHosted(ctx context.Context, client cloudpb.Da
 			default:
 			}
 			if len(queue) > 0 {
-				recent := !recentBusy
+				slot := slices.Index(busy[:], false)
 				var mf data.Manifest
-				if recent {
+				if slot%2 == 0 {
 					mf, queue = queue[len(queue)-1], queue[:len(queue)-1]
 				} else {
 					mf, queue = queue[0], queue[1:]
@@ -635,17 +635,27 @@ func (w *DataTransferWorker) uploadHosted(ctx context.Context, client cloudpb.Da
 				// A refreshed queue contains all routes, including retries
 				// and in-flight work. Recheck policy immediately before use.
 				if claimed[mf.ID] || mf.Upload.NextAttemptUnixNanos > w.now().UnixNano() ||
-					!w.destinationFor(mf).wendyCloud || w.uploadRate(mf) > 0 {
+					w.destinationFor(mf) != dest || w.uploadRate(mf) > 0 {
 					continue
 				}
 				if allowed, _ := w.resolveShouldUpload(mf); !allowed {
 					continue
 				}
+				if clients[slot] == nil {
+					client, closeFn, err := w.factory(ctx, dest)
+					if err != nil {
+						routeErr = err
+						continue
+					}
+					// At most one close per slot, after every in-flight call returns.
+					defer closeFn()
+					clients[slot] = client
+				}
 				claimed[mf.ID] = true
 				active++
-				recentBusy = recentBusy || recent
+				busy[slot] = true
 				go func() {
-					done <- result{recent, w.processEpisode(ctx, client, mf, hostedProgressTimeout)}
+					done <- result{slot, w.processEpisode(ctx, clients[slot], mf, hostedProgressTimeout)}
 				}()
 				continue
 			}
@@ -654,7 +664,7 @@ func (w *DataTransferWorker) uploadHosted(ctx context.Context, client cloudpb.Da
 			return errors.Join(routeErr, ctx.Err())
 		}
 		// On failure stop dispatching, but let in-flight uploads finish and
-		// release their pins before the caller closes the shared connection.
+		// release their pins before closing any connection.
 		var refresh <-chan time.Time
 		if canStart && active < hostedStreams {
 			refresh = tick
@@ -664,9 +674,7 @@ func (w *DataTransferWorker) uploadHosted(ctx context.Context, client cloudpb.Da
 			queue, routeErr = w.manager.EpisodesAwaitingUpload()
 		case r := <-done:
 			active--
-			if r.recent {
-				recentBusy = false
-			}
+			busy[r.slot] = false
 			if r.err != nil && routeErr == nil {
 				routeErr = r.err
 			}
