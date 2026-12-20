@@ -19,21 +19,28 @@ func (b *Backend) PreviewThermalFrames(id uint64) (json.RawMessage, error) {
 	if p == nil {
 		return nil, errors.New("camera preview is closed")
 	}
-	address, err := p.openApp("dev.wendy.thermal-viewer", probeNewForward)
+	endpoint, err := p.openApp("dev.wendy.thermal-viewer", previewAccess)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(p.ctx, 5*time.Second)
-	defer cancel()
-	return readPreviewThermal(ctx, strings.TrimRight(address, "/")+"/api/frames")
+	address := strings.TrimRight(endpoint.url, "/") + "/api/frames"
+	return readPreviewThermal(p.ctx, address, endpoint.transport)
 }
 
-func readPreviewThermal(ctx context.Context, address string) (json.RawMessage, error) {
+func readPreviewThermal(parent context.Context, address string, transport http.RoundTripper) (json.RawMessage, error) {
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if transport != nil {
+		ctx, cancel = previewRequestContext(parent)
+	} else {
+		ctx, cancel = context.WithTimeout(parent, 5*time.Second)
+	}
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, err
 	}
-	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -43,6 +50,9 @@ func readPreviewThermal(ctx context.Context, address string) (json.RawMessage, e
 		return nil, fmt.Errorf("thermal viewer returned HTTP %d", res.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, 1_048_577))
+	if cause := context.Cause(ctx); cause != nil {
+		return nil, cause
+	}
 	if err != nil {
 		return nil, err
 	}

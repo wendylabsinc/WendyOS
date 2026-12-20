@@ -13,9 +13,58 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
+func thermalPreviewFixture(t *testing.T, transport string, dial func(context.Context, int) (net.Conn, error)) (*Backend, uint64) {
+	t.Helper()
+	b := previewFixture(t)
+	connect := b.connectTarget
+	b.connectTarget = func(ctx context.Context, selector string) (*grpcclient.AgentConnection, liteConnection, error) {
+		conn, lite, err := connect(ctx, selector)
+		if err != nil {
+			return nil, nil, err
+		}
+		if transport == "cloud" {
+			conn.IsCloudV2 = true
+			conn.RegistryDialer = dial
+		} else {
+			conn.AppDialer = func(ctx context.Context, port uint16) (net.Conn, error) {
+				return dial(ctx, int(port))
+			}
+			conn.RegistryDialer = func(context.Context, int) (net.Conn, error) {
+				t.Error("mesh preview used the registry transport")
+				return nil, net.ErrClosed
+			}
+		}
+		return conn, lite, nil
+	}
+	id := b.PreviewCreate()
+	t.Cleanup(func() { b.PreviewClose(id) })
+	if _, err := b.PreviewCameras(id, transport+"://preview.test/device", true); err != nil {
+		t.Fatal(err)
+	}
+	return b, id
+}
+
+func assertThermalFrame(t *testing.T, b *Backend, id uint64, seq int) {
+	t.Helper()
+	body, err := b.PreviewThermalFrames(id)
+	if err != nil || string(body) != fmt.Sprintf(`{"seq":%d}`, seq) {
+		t.Fatalf("read %d got %q, %v", seq, body, err)
+	}
+}
+
 func TestPreviewThermalFramesReusesCloudTunnel(t *testing.T) {
+	testPreviewThermalFrames(t, "cloud", status.Error(codes.Unauthenticated, "sign in again"))
+}
+
+func TestPreviewThermalFramesReusesMeshTunnel(t *testing.T) {
+	testPreviewThermalFrames(t, "mesh", status.Error(codes.PermissionDenied, "app port is not published"))
+}
+
+func testPreviewThermalFrames(t *testing.T, transport string, denied error) {
 	const polls = 12
 	var requests, dials atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -28,69 +77,53 @@ func TestPreviewThermalFramesReusesCloudTunnel(t *testing.T) {
 		}
 		fmt.Fprintf(w, `{"seq":%d}`, seq)
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 
-	b := previewFixture(t)
 	var refuse atomic.Bool
-	denied := errors.New("too many relay offers")
-	connect := b.connectTarget
-	b.connectTarget = func(ctx context.Context, selector string) (*grpcclient.AgentConnection, liteConnection, error) {
-		conn, lite, err := connect(ctx, selector)
-		if err != nil {
-			return nil, nil, err
+	b, id := thermalPreviewFixture(t, transport, func(ctx context.Context, port int) (net.Conn, error) {
+		dials.Add(1)
+		if port != 8080 {
+			return nil, fmt.Errorf("unexpected app port %d", port)
 		}
-		conn.IsCloudV2 = true
-		conn.RegistryDialer = func(ctx context.Context, port int) (net.Conn, error) {
-			dials.Add(1)
-			if port != 8080 {
-				return nil, fmt.Errorf("unexpected app port %d", port)
-			}
-			if refuse.Load() {
-				return nil, denied
-			}
-			return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+		if refuse.Load() {
+			return nil, denied
 		}
-		return conn, lite, nil
-	}
-	id := b.PreviewCreate()
-	defer b.PreviewClose(id)
-	if _, err := b.PreviewCameras(id, "cloud://preview.test/device", true); err != nil {
-		t.Fatal(err)
-	}
-	read := func(seq int) {
-		t.Helper()
-		body, err := b.PreviewThermalFrames(id)
-		if err != nil || string(body) != fmt.Sprintf(`{"seq":%d}`, seq) {
-			t.Fatalf("read %d got %q, %v", seq, body, err)
-		}
-	}
-	read(1)
-	// New offers are refused, but the live HTTP connection can still serve fresh data.
+		return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+	})
+	assertThermalFrame(t, b, id, 1)
+	// Refuse new dials while the live HTTP connection serves fresh frames.
 	refuse.Store(true)
 	for seq := 2; seq <= polls; seq++ {
-		read(seq)
+		assertThermalFrame(t, b, id, seq)
 	}
-	if got := dials.Load(); got != 2 {
-		t.Fatalf("%d polls made %d dials, want one initial probe and one HTTP connection", polls, got)
+	if got := dials.Load(); got != 1 {
+		t.Errorf("%d polls made %d dials, want one HTTP connection", polls, got)
 	}
-	if _, err := b.PreviewOpenApp(id, "dev.wendy.thermal-viewer"); !errors.Is(err, denied) {
-		t.Fatalf("explicit open did not report the refused probe: %v", err)
-	}
-	// The server closed the connection on the last response. A real failure
-	// must reach the caller, and the next poll must be able to reconnect.
-	if _, err := b.PreviewThermalFrames(id); err == nil {
-		t.Fatal("read succeeded through a closed connection with new dials refused")
+	// The last response closed the connection. Preserve the dialer's refusal
+	// on reconnect so the UI can explain what the user needs to do.
+	if _, err := b.PreviewThermalFrames(id); !errors.Is(err, denied) {
+		t.Fatalf("reconnect returned %v, want %v", err, denied)
 	}
 	refuse.Store(false)
-	read(polls + 1)
+	assertThermalFrame(t, b, id, polls+1)
 
-	// Another device advertising the same port needs its own admission check.
+	// Explicit browser opens must probe even an existing loopback listener.
+	const app = "dev.wendy.thermal-viewer"
+	if address, err := b.PreviewOpenApp(id, app); err != nil || address == "" {
+		t.Fatalf("first browser open returned %q, %v", address, err)
+	}
 	refuse.Store(true)
-	if _, err := b.PreviewCameras(id, "cloud://preview.test/other", true); err != nil {
+	if address, err := b.PreviewOpenApp(id, app); address != "" || !errors.Is(err, denied) {
+		t.Fatalf("repeated browser open returned %q, %v, want %v", address, err, denied)
+	}
+	assertThermalFrame(t, b, id, polls+2)
+
+	// Another device advertising the same port needs its own connection.
+	if _, err := b.PreviewCameras(id, transport+"://preview.test/other", true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := b.PreviewThermalFrames(id); !errors.Is(err, denied) {
-		t.Fatalf("first read on another device did not report the refused probe: %v", err)
+		t.Fatalf("first read on another device returned %v, want %v", err, denied)
 	}
 }
 
@@ -120,7 +153,7 @@ func TestPreviewThermalReaderBoundsAndRedirects(t *testing.T) {
 				_, _ = w.Write([]byte(tt.body))
 			}))
 			defer server.Close()
-			_, err := readPreviewThermal(context.Background(), server.URL)
+			_, err := readPreviewThermal(context.Background(), server.URL, nil)
 			if (err == nil) != tt.valid {
 				t.Fatalf("valid=%v err=%v", tt.valid, err)
 			}
@@ -133,7 +166,7 @@ func TestPreviewThermalReaderCancellation(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := readPreviewThermal(ctx, server.URL); err == nil {
+	if _, err := readPreviewThermal(ctx, server.URL, nil); err == nil {
 		t.Fatal("cancelled read succeeded")
 	}
 }
