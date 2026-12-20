@@ -1,0 +1,313 @@
+package ros2camera
+
+import (
+	"context"
+	"maps"
+	"path/filepath"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/wendylabsinc/wendy/go/internal/rtps"
+)
+
+type publisherFixture struct {
+	manager *Manager
+	lease   *fakeDiscoveryLease
+	writer  fakeWriter
+	camera  Camera
+	frame   []byte
+}
+
+func imagePublisher(prefix byte) rtps.Endpoint {
+	// A restarted participant can reuse the same writer entity ID.
+	id := rtps.GUID{Prefix: rtps.GUIDPrefix{prefix}, EntityID: 0x103}
+	return rtps.Endpoint{Topic: "rt/camera/compressed", Type: TypeCompressedImage, GUID: id}
+}
+
+func newPublisherFixture(t *testing.T, original rtps.Endpoint) *publisherFixture {
+	t.Helper()
+	f := &publisherFixture{lease: newFakeLease("lo")}
+	m := NewManager(t.Context(), zap.NewNop(), &fakeLoopback{}, filepath.Join(t.TempDir(), "registry.json"), nil, nil)
+	t.Cleanup(m.Shutdown)
+	f.manager = m
+	m.newWriter = func(string) cameraWriter {
+		if f.writer.frames != 0 {
+			t.Error("reopened the loopback writer while streaming")
+		}
+		return &f.writer
+	}
+	m.acquire = func(context.Context, rtps.Config) (discoveryLease, error) { return f.lease, nil }
+	m.ensureParticipant("lo", 0, 0, "host:lo", "host", nil)
+	f.announce(original)
+	cameras := m.List()
+	if len(cameras) != 1 {
+		t.Fatalf("discovered cameras = %v", cameras)
+	}
+	f.camera = cameras[0]
+	c := newCDRBuilder()
+	c.header()
+	c.str("jpeg")
+	c.bytes(testJPEG(t, 8, 6))
+	f.frame = c.b
+	return f
+}
+
+func (f *publisherFixture) announce(endpoints ...rtps.Endpoint) {
+	f.lease.mu.Lock()
+	f.lease.endpoints = endpoints
+	f.lease.mu.Unlock()
+	f.lease.changed <- struct{}{}
+	synctest.Wait()
+}
+
+// Like the DDS lease, only deliver samples for subscribed writers.
+func (f *publisherFixture) publish(ep rtps.Endpoint, payload []byte) {
+	f.lease.mu.Lock()
+	if f.lease.subs[ep.GUID] {
+		f.lease.samples <- rtps.Sample{Writer: ep.GUID, Payload: payload}
+	}
+	f.lease.mu.Unlock()
+	synctest.Wait()
+}
+
+func (f *publisherFixture) checkSubscriptions(t *testing.T, endpoints ...rtps.Endpoint) {
+	t.Helper()
+	synctest.Wait()
+	want := make(map[rtps.GUID]bool, len(endpoints))
+	for _, ep := range endpoints {
+		want[ep.GUID] = true
+	}
+	f.lease.mu.Lock()
+	defer f.lease.mu.Unlock()
+	if !maps.Equal(f.lease.subs, want) {
+		t.Fatalf("subscriptions = %v, want %v", f.lease.subs, want)
+	}
+}
+
+type publisherView struct {
+	camera  Camera
+	release func()
+	err     error
+}
+
+func (f *publisherFixture) open(ctx context.Context) <-chan publisherView {
+	done := make(chan publisherView, 1)
+	go func() {
+		cam, release, err := f.manager.Acquire(ctx, f.camera.ID)
+		done <- publisherView{cam, release, err}
+	}()
+	synctest.Wait()
+	return done
+}
+
+func (f *publisherFixture) requireView(t *testing.T, done <-chan publisherView) func() {
+	t.Helper()
+	v := <-done
+	if v.err != nil {
+		t.Fatal(v.err)
+	}
+	if v.camera != f.camera {
+		t.Fatalf("camera changed from %+v to %+v", f.camera, v.camera)
+	}
+	return v.release
+}
+
+func TestManagerRecoversFromSilentPublisher(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		openBefore  bool
+		streaming   bool
+		extraSilent bool
+	}{
+		{name: "open after restart"},
+		{name: "waiting for first frame", openBefore: true},
+		{name: "already streaming", openBefore: true, streaming: true},
+		{name: "two silent publishers", extraSilent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, next := imagePublisher(1), imagePublisher(3)
+				f := newPublisherFixture(t, old)
+				var first <-chan publisherView
+				if tc.openBefore {
+					first = f.open(t.Context())
+				}
+				if tc.streaming {
+					f.publish(old, f.frame)
+					if f.writer.frames != 1 || len(first) != 1 {
+						t.Fatal("original viewer never started streaming")
+					}
+				}
+
+				// An abrupt stop leaves the old writer in discovery past the
+				// first-frame timeout. No further discovery events are needed.
+				time.Sleep(time.Second)
+				if tc.extraSilent {
+					f.announce(old, imagePublisher(2), next)
+				} else {
+					f.announce(old, next)
+				}
+				if !tc.openBefore {
+					f.checkSubscriptions(t)
+					first = f.open(t.Context())
+				}
+				before := f.writer.frames
+				deadline := time.Now().Add(firstFrameTimeout)
+				for f.writer.frames == before && time.Now().Before(deadline) {
+					time.Sleep(100 * time.Millisecond)
+					f.publish(next, f.frame)
+				}
+				releaseFirst := f.requireView(t, first)
+				if f.writer.frames == before || !time.Now().Before(deadline) {
+					t.Fatal("no replacement frame before timeout")
+				}
+				f.checkSubscriptions(t, next)
+
+				releaseSecond := f.requireView(t, f.open(t.Context()))
+				releaseFirst()
+				time.Sleep(time.Second)
+				f.publish(next, f.frame)
+				if f.writer.frames != before+2 {
+					t.Fatal("releasing one viewer interrupted the other")
+				}
+				releaseSecond()
+				f.checkSubscriptions(t)
+				time.Sleep(firstFrameTimeout)
+				f.checkSubscriptions(t)
+			})
+		})
+	}
+}
+
+func TestManagerKeepsHealthyPublisher(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, other := imagePublisher(1), imagePublisher(2)
+		f := newPublisherFixture(t, old)
+		first := f.open(t.Context())
+		f.publish(old, f.frame)
+		release := f.requireView(t, first)
+		defer release()
+
+		f.announce(other, old)
+		for i := range 10 {
+			time.Sleep(time.Second)
+			if i == 5 {
+				f.announce(old, other)
+			}
+			f.publish(other, f.frame)
+			f.checkSubscriptions(t, old)
+			if f.writer.frames != i+1 {
+				t.Fatal("discovery disrupted the healthy publisher")
+			}
+			f.publish(old, f.frame)
+		}
+
+		// If the selected stream pauses long enough for a probe, a bad
+		// candidate frame must not throttle its first frame back.
+		time.Sleep(4 * time.Second)
+		f.checkSubscriptions(t, old, other)
+		f.publish(other, []byte("invalid CDR"))
+		f.publish(old, f.frame)
+		f.checkSubscriptions(t, old)
+		if f.writer.frames != 12 {
+			t.Fatal("the selected publisher did not resume immediately")
+		}
+	})
+}
+
+func TestManagerCancelsPendingPublisherRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, incompatible, other := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+		incompatible.Type = TypeImage
+		f := newPublisherFixture(t, old)
+		f.announce(old, incompatible, other)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		first := f.open(ctx)
+		time.Sleep(4 * time.Second) // During the first probe of a matching writer.
+		f.checkSubscriptions(t, old, other)
+		f.publish(other, []byte("invalid CDR"))
+		f.checkSubscriptions(t, old, other)
+		if f.writer.frames != 0 || len(first) != 0 {
+			t.Fatal("an undecodable frame opened the camera")
+		}
+		cancel()
+		if got := <-first; got.err != context.Canceled {
+			t.Fatalf("canceled viewer got %v", got.err)
+		}
+		f.checkSubscriptions(t)
+		time.Sleep(firstFrameTimeout)
+		f.checkSubscriptions(t)
+	})
+}
+
+func TestManagerWaitsForSparsePublisher(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, next := imagePublisher(1), imagePublisher(2)
+		f := newPublisherFixture(t, old)
+		f.announce(old, next)
+		view := f.open(t.Context())
+		// A probe that closes and reopens every three seconds would miss
+		// every picture from this publisher.
+		time.Sleep(time.Second)
+		f.publish(next, f.frame)
+		time.Sleep(6 * time.Second)
+		f.publish(next, f.frame)
+		release := f.requireView(t, view)
+		defer release()
+		f.checkSubscriptions(t, next)
+	})
+}
+
+func TestManagerKeepsLowRatePublisher(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, next := imagePublisher(1), imagePublisher(2)
+		f := newPublisherFixture(t, old)
+		view := f.open(t.Context())
+		f.publish(old, f.frame)
+		release := f.requireView(t, view)
+		defer release()
+		f.announce(old, next)
+		for range 3 {
+			time.Sleep(3500 * time.Millisecond)
+			f.publish(next, f.frame)
+			time.Sleep(500 * time.Millisecond)
+			f.publish(old, f.frame)
+			f.checkSubscriptions(t, old)
+		}
+		if f.writer.frames != 4 {
+			t.Fatalf("wrote %d frames, want 4", f.writer.frames)
+		}
+	})
+}
+
+func TestManagerPublisherChangesTopicDuringRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, backup := imagePublisher(1), imagePublisher(2)
+		f := newPublisherFixture(t, old)
+		writers := map[string]*fakeWriter{}
+		f.manager.newWriter = func(path string) cameraWriter {
+			w := &fakeWriter{}
+			writers[path] = w
+			return w
+		}
+		f.manager.SetContainerConsumers([]string{"capture"})
+		defer f.manager.SetContainerConsumers(nil)
+		f.announce(old, backup)
+		time.Sleep(4 * time.Second)
+		f.checkSubscriptions(t, old, backup)
+		// The old GUID is now on a different topic. Register it first, so
+		// cleanup of the previous mapping must not remove its new owner.
+		old.Topic = "rt/north/compressed"
+		f.announce(old, backup)
+		f.publish(old, f.frame)
+		f.publish(backup, f.frame)
+		f.checkSubscriptions(t, old, backup)
+		if len(writers) != 2 {
+			t.Fatalf("wrote %d camera feeds, want 2", len(writers))
+		}
+	})
+}

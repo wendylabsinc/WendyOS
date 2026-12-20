@@ -107,6 +107,9 @@ type cameraState struct {
 	active      bool
 	viewRefs    int
 	lastFrame   time.Time
+	lastSuccess time.Time
+	grace       time.Duration
+	recovery    *writerRecovery
 }
 
 // Manager owns DDS discovery and the frame pumps feeding ROS 2 loopback nodes.
@@ -336,8 +339,7 @@ func (m *Manager) stopStaleParticipants(desired map[string]bool) {
 		stale = append(stale, participant)
 		for _, cam := range m.cameras {
 			if cam.participant == participant.participant {
-				cam.active = false
-				m.unsubscribeLocked(cam)
+				m.retireCameraLocked(cam)
 				staleCameras = append(staleCameras, staleCamera{camera: cam, participant: participant.participant})
 			}
 		}
@@ -379,17 +381,35 @@ func (m *Manager) stopStaleParticipants(desired map[string]bool) {
 // cameras and release subscriptions; late consumers see already discovered writers.
 func (m *Manager) syncEndpoints(p *participantState) {
 	endpoints := p.participant.Endpoints()
-	present := make(map[rtps.GUID]bool, len(endpoints))
+	type wireTopic struct{ topic, typeName string }
+	present := make(map[rtps.GUID]wireTopic, len(endpoints))
+	writers := make(map[wireTopic][]rtps.GUID)
 	for _, ep := range endpoints {
-		present[ep.GUID] = true
+		key := wireTopic{ep.Topic, ep.Type}
+		present[ep.GUID] = key
+		if SupportsType(ep.Type) {
+			writers[key] = append(writers[key], ep.GUID)
+		}
 	}
 	m.mu.Lock()
 	var removed []*cameraState
 	for _, cam := range m.cameras {
-		if cam.participant == p.participant && cam.active && !present[cam.endpoint.GUID] {
-			cam.active = false
-			m.unsubscribeLocked(cam)
+		if cam.participant != p.participant || !cam.active {
+			continue
+		}
+		topic := wireTopic{cam.endpoint.Topic, cam.endpoint.Type}
+		// A coalesced disposal and announcement can reuse a GUID for a
+		// different topic. Release the old subscription before registering it.
+		if r := cam.recovery; r != nil && r.candidate != nil && present[r.candidate.GUID] != topic {
+			m.stopProbeLocked(cam)
+		}
+		if present[cam.endpoint.GUID] != topic {
+			m.retireCameraLocked(cam)
 			removed = append(removed, cam)
+		} else {
+			// Update the timer's choices before releasing the lock. Registering
+			// another camera below can block while its node is created.
+			m.syncRecoveryLocked(cam, writers[topic])
 		}
 	}
 	m.mu.Unlock()
@@ -403,20 +423,26 @@ func (m *Manager) syncEndpoints(p *participantState) {
 		cam.pumpMu.Unlock()
 	}
 	for _, ep := range endpoints {
-		key := fmt.Sprintf("graph=%s;domain=%d;topic=%s", p.graphKey, p.domainID, TopicName(ep.Topic))
-		m.mu.Lock()
-		cam := m.byKey[key]
-		// Keep the selected writer while it is present. Snapshot iteration order
-		// must not switch subscriptions among multiple publishers of one topic.
-		selected := cam != nil && cam.active && cam.endpoint.GUID != ep.GUID && (cam.participant != p.participant || present[cam.endpoint.GUID])
-		m.mu.Unlock()
-		if !selected {
-			m.registerEndpoint(p, ep)
+		m.registerEndpoint(p, ep)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, cam := range m.cameras {
+		if cam.active && cam.participant == p.participant && cam.recovery == nil {
+			m.syncRecoveryLocked(cam, writers[wireTopic{cam.endpoint.Topic, cam.endpoint.Type}])
 		}
 	}
 }
 
+func (m *Manager) retireCameraLocked(cam *cameraState) {
+	m.unsubscribeLocked(cam)
+	delete(m.byWriter, writerKey{cam.participant, cam.endpoint.GUID})
+	cam.active = false
+	cam.recovery = nil
+}
+
 func (m *Manager) unsubscribeLocked(cam *cameraState) {
+	m.stopProbeLocked(cam)
 	if cam.subscribed && cam.participant != nil {
 		cam.participant.Unsubscribe(cam.endpoint.GUID)
 	}
@@ -464,12 +490,13 @@ func (m *Manager) registerEndpoint(p *participantState, endpoint rtps.Endpoint) 
 		cam = &cameraState{Camera: Camera{ID: id, StableID: "ros2:" + base64.RawURLEncoding.EncodeToString([]byte(key)), Graph: p.graphKey, Name: name, Topic: topic, Type: endpoint.Type, DomainID: p.domainID, Interface: p.iface}, ready: make(chan struct{})}
 		m.byKey[key], m.cameras[id] = cam, cam
 	}
-	if cam.active && cam.participant != p.participant && cam.endpoint.GUID == endpoint.GUID {
+	// Discovery order must never displace a selected writer. Check under
+	// the same lock as any promotion from a successful frame.
+	if cam.active && cam.participant != nil && (cam.participant != p.participant || cam.endpoint.GUID != endpoint.GUID) {
 		m.mu.Unlock()
 		return
 	}
-	if cam.participant == p.participant && cam.endpoint.GUID == endpoint.GUID {
-		cam.active = true
+	if cam.active && cam.participant == p.participant && cam.endpoint.GUID == endpoint.GUID {
 		wanted := m.containerUse || cam.viewRefs > 0
 		m.mu.Unlock()
 		if wanted {
@@ -477,10 +504,12 @@ func (m *Manager) registerEndpoint(p *participantState, endpoint rtps.Endpoint) 
 		}
 		return
 	}
-	if cam.endpoint.GUID != (rtps.GUID{}) {
+	if cam.active {
 		delete(m.byWriter, writerKey{cam.participant, cam.endpoint.GUID})
 	}
 	m.unsubscribeLocked(cam)
+	cam.recovery = nil
+	cam.lastFrame = time.Time{}
 	cam.endpoint, cam.participant = endpoint, p.participant
 	cam.Type, cam.Interface = endpoint.Type, p.iface
 	cam.active = true
@@ -535,12 +564,16 @@ func (m *Manager) ensureSubscribed(cam *cameraState) error {
 		return err
 	}
 	cam.subscribed = true
+	cam.lastSuccess = time.Now()
+	cam.grace = writerSilence
+	m.watchWriterLocked(cam)
 	return nil
 }
 
 func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
+	key := writerKey{p, sample.Writer}
 	m.mu.Lock()
-	cam := m.byWriter[writerKey{p, sample.Writer}]
+	cam := m.byWriter[key]
 	wanted := cam != nil && cam.active && (cam.viewRefs > 0 || m.containerUse)
 	typeName := ""
 	if cam != nil {
@@ -561,16 +594,21 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 	}
 	now := time.Now()
 	m.mu.Lock()
-	if !cam.active || cam.participant != p || cam.endpoint.GUID != sample.Writer || (cam.viewRefs == 0 && !m.containerUse) {
+	if !cam.active || cam.participant != p || m.byWriter[key] != cam || (cam.viewRefs == 0 && !m.containerUse) {
 		m.mu.Unlock()
 		return
+	}
+	// A broken candidate must not consume the selected writer's decode budget.
+	lastFrame := &cam.lastFrame
+	if cam.endpoint.GUID != sample.Writer {
+		lastFrame = &cam.recovery.lastFrame
 	}
 	interval := frameInterval(typeName, len(sample.Payload))
-	if !cam.lastFrame.IsZero() && now.Sub(cam.lastFrame) < interval {
+	if !lastFrame.IsZero() && now.Sub(*lastFrame) < interval {
 		m.mu.Unlock()
 		return
 	}
-	cam.lastFrame = now
+	*lastFrame = now
 	m.mu.Unlock()
 	frame, err := DecodeFrame(typeName, sample.Payload)
 	if err != nil {
@@ -588,6 +626,28 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		return
 	}
 	m.mu.Lock()
+	if !cam.active || m.byWriter[key] != cam {
+		m.mu.Unlock()
+		return
+	}
+	// Let a working low-rate camera miss a frame before taking over.
+	// With only one frame, its cadence is still unknown.
+	elapsed := time.Since(cam.lastSuccess)
+	cam.grace = max(writerSilence, min(2*elapsed, writerIdleLimit))
+	if !cam.readyClosed || cam.endpoint.GUID != sample.Writer {
+		cam.grace = firstFrameTimeout / 3
+	}
+	if cam.endpoint.GUID != sample.Writer {
+		// Promote only after a usable frame reached the existing loopback.
+		// Keep the camera identity, writer and pending readiness signal.
+		delete(m.byWriter, writerKey{p, cam.endpoint.GUID})
+		p.Unsubscribe(cam.endpoint.GUID)
+		cam.endpoint = *cam.recovery.candidate
+		cam.recovery.candidate = nil
+		cam.lastFrame = now
+	}
+	cam.lastSuccess = time.Now()
+	m.watchWriterLocked(cam)
 	if !cam.readyClosed {
 		close(cam.ready)
 		cam.readyClosed = true
