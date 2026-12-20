@@ -84,6 +84,47 @@ func (a sensorFrameArrivals) frameRate() uint32 {
 	return uint32(max(1, (time.Second+period/2)/period))
 }
 
+// A new camera may start at the same time as its first viewer. Sample up
+// to two intervals so one delayed picture doesn't turn a fast stream into
+// all keyframes. Spend at most one normal keyframe period on this, using
+// the same nonblocking fan-out as capture and retaining no image history.
+func (f *SensorFrameFeed) encoderRate(ctx context.Context, path string) uint32 {
+	sent, _ := f.framesAt(path)
+	a := sent.arrivals
+	if fps := a.frameRate(); fps > 0 || a.last.IsZero() {
+		return fps
+	}
+
+	frames, unsubscribe := f.subscribe(path)
+	defer unsubscribe()
+	first := a.last.Add(-a.gaps[0])
+	timeout := time.NewTimer(time.Until(first.Add(time.Second / 2)))
+	defer timeout.Stop()
+	expired := false
+	for {
+		// Recheck after subscribing and on expiry. A frame or writer
+		// close can race either event.
+		sent, _ = f.framesAt(path)
+		a = sent.arrivals
+		if fps := a.frameRate(); fps > 0 || a.last.Before(first) {
+			return fps
+		}
+		if expired {
+			if gap := a.gaps[0]; gap > 0 {
+				return uint32(max(1, (time.Second+gap/2)/gap))
+			}
+			return 1
+		}
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-frames:
+		case <-timeout.C:
+			expired = true
+		}
+	}
+}
+
 func describeSensorFrame(frame ros2camera.Frame) sensorCameraFrames {
 	sent := sensorCameraFrames{codec: frame.Codec, declared: [2]int{frame.Width, frame.Height}, framerate: frame.FrameRate}
 	if frame.Codec != ros2camera.CodecMJPEG {
@@ -153,9 +194,17 @@ func (w *sensorFeedWriter) WriteFrame(frame ros2camera.Frame) error {
 	return w.next.WriteFrame(frame)
 }
 
-// Close closes the node writer only. Subscribers stay subscribed, so a link
-// that reconnects with a new writer for the same node continues their stream.
-func (w *sensorFeedWriter) Close() error { return w.next.Close() }
+// Keep subscribers and the last format across reconnects. A new writer may
+// represent a different camera on this node, so it must measure its own rate.
+func (w *sensorFeedWriter) Close() error {
+	w.feed.mu.Lock()
+	if sent, ok := w.feed.sent[w.path]; ok {
+		sent.arrivals = sensorFrameArrivals{}
+		w.feed.sent[w.path] = sent
+	}
+	w.feed.mu.Unlock()
+	return w.next.Close()
+}
 
 func (f *SensorFrameFeed) subscribe(path string) (<-chan ros2camera.Frame, func()) {
 	ch := make(chan ros2camera.Frame, sensorFrameBuffer)
@@ -343,9 +392,10 @@ func (s *VideoService) captureSensorLinkCamera(ctx context.Context, cam localCam
 	if err != nil {
 		return status.Errorf(codes.FailedPrecondition, "pictures and H.264 cannot be derived from the frames of SensorLink camera %s on this device: %v", path, err)
 	}
-	layer.observedFrameRate = func() uint32 {
-		latest, _ := s.sensorFrames.framesAt(path)
-		return latest.arrivals.frameRate()
+	if keyframeIntervalFrames(layer.framerate) > 1 && keyframeArg(layer.encoder.element, 1) != "" {
+		layer.observedFrameRate = func(ctx context.Context) uint32 {
+			return s.sensorFrames.encoderRate(ctx, path)
+		}
 	}
 	clock := readProducedClock()
 	send := cam.sendDeciding(func() { layer.offerTo(cam.sink) })

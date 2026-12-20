@@ -24,6 +24,10 @@ func numberedJPEG(sampleID uint64) *videoFrame {
 		sampleID: sampleID, tsNs: 1_000 + sampleID, nativeNs: int64(2_000 + sampleID), sequence: uint32(sampleID), sequenceValid: true}
 }
 
+func (l *derivedLayer) pipelineArgs(shape pipelineShape) []string {
+	return l.pipelineArgsFor(context.Background(), shape)
+}
+
 func TestDerivedFrameTags_ExactMatchReturnsTheSourceIdentityWithoutItsBytes(t *testing.T) {
 	var tags derivedFrameTags
 	first := tags.assign(numberedJPEG(7), 0)

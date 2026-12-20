@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.uber.org/zap"
@@ -168,10 +169,77 @@ func TestSensorLinkKeyframeIntervalFromArrivals(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		layer.observedFrameRate = arrivals.frameRate
+		layer.observedFrameRate = func(context.Context) uint32 { return arrivals.frameRate() }
 		if args := layer.pipelineArgs(pipelineShape{encode: true}); !slices.Contains(args, tc.want) {
 			t.Errorf("%s: want %s in %v", tc.name, tc.want, args)
 		}
+	}
+}
+
+func TestSensorLinkKeyframeColdStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frame := sensorLinkColorFrame(t, color.RGBA{R: 240, A: 255})
+		feed := NewSensorFrameFeed()
+		write := func() { feed.publish(sensorLinkTestPath, frame) }
+		write()
+		start := time.Now()
+		if got := feed.encoderRate(t.Context(), sensorLinkTestPath); got != 1 || time.Since(start) != time.Second/2 {
+			t.Fatalf("one picture: %d fps after %v", got, time.Since(start))
+		}
+
+		// A fresh camera's first gap can be much longer than subsequent gaps.
+		feed = NewSensorFrameFeed()
+		write()
+		go func() {
+			time.Sleep(350 * time.Millisecond)
+			write()
+			time.Sleep(time.Second / 30)
+			write()
+		}()
+		if got := feed.encoderRate(t.Context(), sensorLinkTestPath); got != 30 {
+			t.Fatalf("one late frame set a fast camera to %d fps", got)
+		}
+		if len(feed.subs) != 0 {
+			t.Fatal("sampling the initial rate left a subscriber behind")
+		}
+
+		feed = NewSensorFrameFeed()
+		writer := feed.WrapWriters(func(string) ros2camera.CameraWriter { return &recordingCameraWriter{} })(sensorLinkTestPath)
+		write()
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			_ = writer.Close()
+		}()
+		if got := feed.encoderRate(t.Context(), sensorLinkTestPath); got != 0 {
+			t.Fatalf("camera closed while sampling, got %d fps", got)
+		}
+	})
+}
+
+func TestSensorLinkKeyframeRateResetsWhenNodeIsReused(t *testing.T) {
+	feed := NewSensorFrameFeed()
+	open := feed.WrapWriters(func(string) ros2camera.CameraWriter { return &recordingCameraWriter{} })
+	first := open(sensorLinkTestPath)
+	frame := sensorLinkColorFrame(t, color.RGBA{R: 240, A: 255})
+	frame.FrameRate = 30
+	now := time.Now()
+	for i := 3; i > 0; i-- {
+		feed.publishAt(sensorLinkTestPath, frame, now.Add(-time.Duration(i)*time.Second))
+	}
+	if sent, _ := feed.framesAt(sensorLinkTestPath); sent.arrivals.frameRate() != 1 {
+		t.Fatal("expected a slow camera before the node was reused")
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// A new camera may advertise exactly the same format as its predecessor.
+	second := open(sensorLinkTestPath)
+	defer second.Close()
+	if err := second.WriteFrame(frame); err != nil {
+		t.Fatal(err)
+	}
+	if sent, _ := feed.framesAt(sensorLinkTestPath); sent.arrivals.frameRate() != 0 || sent.framerate != 30 {
+		t.Fatalf("new camera inherited a rate of %d fps, declared %d", sent.arrivals.frameRate(), sent.framerate)
 	}
 }
 

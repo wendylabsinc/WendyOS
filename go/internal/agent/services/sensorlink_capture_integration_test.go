@@ -133,20 +133,22 @@ func TestSensorLinkLateViewerKeyframeInterval(t *testing.T) {
 		name   string
 		fps    uint32
 		period time.Duration
+		prior  int
 		want   int
 	}{
-		{"unstated at 1 Hz", 0, time.Second, 1},
-		{"30 fps at 1 Hz", 30, time.Second, 1},
-		{"unstated at 30 Hz", 0, time.Second / 30, 15},
-		{"30 fps at 30 Hz", 30, time.Second / 30, 15},
+		{"cold at 1 Hz", 0, time.Second, 0, 1},
+		{"unstated at 1 Hz", 0, time.Second, 4, 1},
+		{"30 fps at 1 Hz", 30, time.Second, 4, 1},
+		{"unstated at 30 Hz", 0, time.Second / 30, 4, 15},
+		{"30 fps at 30 Hz", 30, time.Second / 30, 4, 15},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			feed := NewSensorFrameFeed()
 			frame := sensorLinkColorFrame(t, color.RGBA{R: 240, A: 255})
 			frame.FrameRate = tc.fps
-			// The camera is already sending frames before capture starts.
+			// A camera can start before or alongside its first viewer.
 			now := time.Now()
-			for i := 4; i > 0; i-- {
+			for i := tc.prior; i > 0; i-- {
 				feed.publishAt(sensorLinkTestPath, frame, now.Add(-time.Duration(i)*tc.period))
 			}
 			var nativeID int
