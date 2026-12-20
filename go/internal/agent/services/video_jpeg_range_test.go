@@ -20,7 +20,7 @@ import (
 func jpegRangeLayer(t *testing.T, gst string, width, height uint32) *derivedLayer {
 	t.Helper()
 	layer, err := newDerivedLayer(derivedLayerConfig{
-		format: videoCodecMJPEG, gstPath: gst, width: width, height: height,
+		format: videoCodecMJPEG, gstPath: gst, width: width, height: height, framerate: 4,
 		available: map[string]bool{"gdpdepay": true, "gdppay": true, "jpegdec": true, "h264parse": true, "v4l2h264enc": true},
 	})
 	if err != nil {
@@ -103,7 +103,7 @@ func TestGStreamerJPEGRangeAtV4L2Encoder(t *testing.T) {
 	layer := jpegRangeLayer(t, gst, width, height)
 	var input bytes.Buffer
 	writer := gdpWriter{w: &input}
-	if err := writer.streamHeader(layer.transform.inputCaps(width, height, 30)); err != nil {
+	if err := writer.streamHeader(layer.transform.inputCaps(width, height, layer.framerate)); err != nil {
 		t.Fatal(err)
 	}
 	if err := writer.buffer(1, frame.Bytes()); err != nil {
@@ -116,7 +116,13 @@ func TestGStreamerJPEGRangeAtV4L2Encoder(t *testing.T) {
 			if scale > 1 {
 				shape.encodeSize = appconfig.CameraSize{Width: uint32(w), Height: uint32(h)}
 			}
-			pixels := v4l2EncoderFrame(t, layer.pipelineArgs(shape), format, input.Bytes())
+			args := layer.pipelineArgs(shape)
+			// Check the slow camera's keyframe controls before replacing the
+			// encoder with the sink that reads the converted pixels.
+			if !slices.Contains(args, `extra-controls="controls,h264_i_frame_period=2,video_gop_size=2"`) {
+				t.Fatalf("4 fps JPEG pipeline lost its two-frame keyframe interval: %v", args)
+			}
+			pixels := v4l2EncoderFrame(t, args, format, input.Bytes())
 			if len(pixels) != w*h*3/2 {
 				t.Fatalf("expected %dx%d %s, got %d bytes", w, h, format, len(pixels))
 			}

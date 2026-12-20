@@ -413,14 +413,14 @@ func (l *derivedLayer) pipelineArgs(shape pipelineShape) []string {
 	picturesFD, encodedFD := outputFDs(shape)
 	var outputs []derivedBranch
 	next := rawTapFD
+	shape.fromJPEG = l.format == videoCodecMJPEG
 	if shape.pixels {
 		outputs = append(outputs, derivedBranch{rawTapQueue, noSize, fmt.Sprintf("%s ! gdppay ! fdsink fd=%d", l.transform.pictureStages, picturesFD)})
 		next++
 	}
 	if shape.encode {
-		gop := keyframeIntervalFrames(l.framerate)
-		encoder := shape.encoderSegment(l.encoder.element, l.encoder.hasH264Parse, gop, l.format == videoCodecMJPEG)
-		outputs = append(outputs, derivedBranch{leakyRawQueue, shape.encodeSize, fmt.Sprintf("%s ! gdppay ! fdsink fd=%d", encoder, encodedFD)})
+		outputs = append(outputs, derivedBranch{leakyRawQueue, shape.encodeSize, fmt.Sprintf("%s ! gdppay ! fdsink fd=%d",
+			shape.encoderSegment(l.encoder.element, l.encoder.hasH264Parse, keyframeIntervalFrames(l.framerate)), encodedFD)})
 		next++
 	}
 	for _, size := range shape.scaled.list() {

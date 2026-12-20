@@ -4776,7 +4776,8 @@ func planGStreamerPipelineShaped(shape pipelineShape, gstPath, devicePath string
 		if req.GetWidth() != 0 || req.GetHeight() != 0 {
 			shape.v4l2Size = appconfig.CameraSize{Width: req.GetWidth(), Height: req.GetHeight()}
 		}
-		stages = append(stages, shape.encoderSegment(encoder, hasH264Parse, gop, useMJPEG || pipeWireJPEG), "fdsink fd=1")
+		shape.fromJPEG = useMJPEG || pipeWireJPEG
+		stages = append(stages, shape.encoderSegment(encoder, hasH264Parse, gop), "fdsink fd=1")
 		pipeline = strings.Join(stages, " ! ")
 		if plan.raw != nil {
 			pipeline += fmt.Sprintf(" %s. ! %s ! fdsink fd=%d", rawTeeName, rawTapQueue, rawTapFD)
@@ -5045,9 +5046,9 @@ type v4l2EncoderInput struct {
 	allowResize bool
 }
 
-func (shape pipelineShape) encoderSegment(encoder string, hasH264Parse bool, gop int, fromJPEG bool) string {
+func (shape pipelineShape) encoderSegment(encoder string, hasH264Parse bool, gop int) string {
 	return encoderStages(encoder, hasH264Parse, gop, shape.preset, v4l2EncoderInput{
-		fromJPEG:    fromJPEG,
+		fromJPEG:    shape.fromJPEG,
 		allowResize: shape.v4l2Size == noSize && shape.encodeSize == noSize,
 	})
 }
