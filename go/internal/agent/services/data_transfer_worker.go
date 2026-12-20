@@ -58,6 +58,10 @@ const (
 	// Each occupied slot has its own mTLS connection and HTTP/2 flow-control
 	// window. Bound the number of pinned episodes, open files and chunk buffers.
 	hostedStreams = 4
+	// A recently started worker catches up roughly the last quarter-hour
+	// of minute-long recordings while making progress on older episodes.
+	hostedRecentEpisodes  = 16
+	hostedBacklogInterval = 12
 	// Give other routes a turn and refresh credentials on a large backlog.
 	maxRouteUploads = 24
 	// A large episode may take much longer. Only a lack of progress times out.
@@ -217,6 +221,9 @@ type DataTransferWorker struct {
 	// Without it a device that is enrolled with Cloud but has no certificate
 	// on disk would log the same line on every pass, for ever.
 	identityLogged bool
+	// The hosted route has one dispatcher. Its ordering survives queue
+	// refreshes and pass boundaries, but never owns an episode or a pin.
+	hostedOrder hostedUploadOrder
 	// onWiFi reports whether the device is currently on Wi-Fi, gating campaigns
 	// whose upload.when is "wifi". When nil, no network-type signal is wired and
 	// "wifi" is treated as "always" (see resolveShouldUpload).
@@ -589,8 +596,9 @@ func (w *DataTransferWorker) uploadTo(ctx context.Context, dest ingestDestinatio
 	return nil
 }
 
-// uploadHosted alternates newest and oldest slots. A small queue gets one of
-// each before another pair opens. The dispatcher alone dials, claims episodes
+// uploadHosted gives small queues a pair of newest and oldest slots. Under
+// sustained backlog it fills recent gaps in capture order, with turns for
+// freshness and older episodes. The dispatcher alone dials, claims episodes
 // and releases slots. A claim survives every queue refresh within this pass.
 func (w *DataTransferWorker) uploadHosted(ctx context.Context, dest ingestDestination, queue []data.Manifest) error {
 	newTicker := w.newTicker
@@ -613,6 +621,25 @@ func (w *DataTransferWorker) uploadHosted(ctx context.Context, dest ingestDestin
 	budget := min(maxRouteUploads, max(hostedStreams, len(queue)))
 	claimed := make(map[string]bool)
 	var routeErr error
+	eligible := func(mf data.Manifest) bool {
+		if claimed[mf.ID] || mf.Upload.NextAttemptUnixNanos > w.now().UnixNano() ||
+			w.destinationFor(mf) != dest || w.uploadRate(mf) > 0 {
+			return false
+		}
+		allowed, _ := w.resolveShouldUpload(mf)
+		return allowed
+	}
+	order := &w.hostedOrder
+	if order.anchored && len(queue) <= hostedStreams*2 {
+		// Once the backlog drains to a couple of waves, keep the same
+		// newest/oldest pairing as a fresh small queue for this pass.
+		order = &hostedUploadOrder{}
+	}
+	pending := order.prepare(ctx, queue, eligible)
+	refreshQueue := func() {
+		queue, routeErr = w.manager.EpisodesAwaitingUpload()
+		pending = order.prepare(ctx, queue, eligible)
+	}
 	for {
 		// If all slots are busy, leave a single tick buffered until a
 		// completion makes another upload possible. No scans while saturated.
@@ -620,25 +647,15 @@ func (w *DataTransferWorker) uploadHosted(ctx context.Context, dest ingestDestin
 		if canStart && active < hostedStreams {
 			select {
 			case <-tick:
-				queue, routeErr = w.manager.EpisodesAwaitingUpload()
+				refreshQueue()
 				continue
 			default:
 			}
-			if len(queue) > 0 {
-				slot := slices.Index(busy[:], false)
-				var mf data.Manifest
-				if slot%2 == 0 {
-					mf, queue = queue[len(queue)-1], queue[:len(queue)-1]
-				} else {
-					mf, queue = queue[0], queue[1:]
-				}
+			slot := slices.Index(busy[:], false)
+			if mf, ok := pending.pop(*order, slot); ok {
 				// A refreshed queue contains all routes, including retries
 				// and in-flight work. Recheck policy immediately before use.
-				if claimed[mf.ID] || mf.Upload.NextAttemptUnixNanos > w.now().UnixNano() ||
-					w.destinationFor(mf) != dest || w.uploadRate(mf) > 0 {
-					continue
-				}
-				if allowed, _ := w.resolveShouldUpload(mf); !allowed {
+				if !eligible(mf) {
 					continue
 				}
 				if clients[slot] == nil {
@@ -652,6 +669,7 @@ func (w *DataTransferWorker) uploadHosted(ctx context.Context, dest ingestDestin
 					clients[slot] = client
 				}
 				claimed[mf.ID] = true
+				order.claimed()
 				active++
 				busy[slot] = true
 				go func() {
@@ -671,7 +689,7 @@ func (w *DataTransferWorker) uploadHosted(ctx context.Context, dest ingestDestin
 		}
 		select {
 		case <-refresh:
-			queue, routeErr = w.manager.EpisodesAwaitingUpload()
+			refreshQueue()
 		case r := <-done:
 			active--
 			busy[r.slot] = false
