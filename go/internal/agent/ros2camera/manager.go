@@ -644,6 +644,10 @@ func (m *Manager) List() []Camera {
 func (m *Manager) Get(id uint32) (Camera, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.getLocked(id)
+}
+
+func (m *Manager) getLocked(id uint32) (Camera, bool) {
 	state := m.cameras[id]
 	if state == nil || !state.active {
 		return Camera{}, false
@@ -682,27 +686,34 @@ func (m *Manager) Acquire(ctx context.Context, id uint32) (Camera, func(), error
 		m.release(cam)
 		return Camera{}, nil, err
 	}
-	m.mu.Lock()
-	ready := cam.ready
-	m.mu.Unlock()
 	timer := time.NewTimer(firstFrameTimeout)
 	defer timer.Stop()
-	select {
-	case <-ready:
-	case <-ctx.Done():
-		m.release(cam)
-		return Camera{}, nil, ctx.Err()
-	case <-timer.C:
-		m.release(cam)
-		return Camera{}, nil, fmt.Errorf("timed out waiting for the first frame on %s", cam.Topic)
+	for {
+		// A writer can be replaced again between waking up and taking the
+		// lock. Check readiness and snapshot the camera together.
+		m.mu.Lock()
+		if cam.readyClosed {
+			result, ok := m.getLocked(id)
+			m.mu.Unlock()
+			if !ok {
+				m.release(cam)
+				return Camera{}, nil, errors.New("ROS 2 camera publisher stopped before streaming began")
+			}
+			var once sync.Once
+			return result, func() { once.Do(func() { m.release(cam) }) }, nil
+		}
+		ready := cam.ready
+		m.mu.Unlock()
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			m.release(cam)
+			return Camera{}, nil, ctx.Err()
+		case <-timer.C:
+			m.release(cam)
+			return Camera{}, nil, fmt.Errorf("timed out waiting for the first frame on %s", cam.Topic)
+		}
 	}
-	result, ok := m.Get(id)
-	if !ok {
-		m.release(cam)
-		return Camera{}, nil, errors.New("ROS 2 camera publisher stopped before streaming began")
-	}
-	var once sync.Once
-	return result, func() { once.Do(func() { m.release(cam) }) }, nil
 }
 
 func (m *Manager) release(cam *cameraState) {

@@ -78,6 +78,19 @@ func TestManagerAcquireAcrossPublisherReplacement(t *testing.T) {
 		canceled := acquire(ctx)
 		time.Sleep(time.Second)
 		announce()
+
+		// The publisher delivers its first frame and restarts again before
+		// the woken viewers can take the lock. Force that ordering here.
+		m.mu.Lock()
+		state := m.cameras[original.ID]
+		close(state.ready)
+		state.readyClosed = true
+		m.closeWriterLocked(state)
+		m.mu.Unlock()
+		synctest.Wait()
+		if len(waiting) != 0 || len(canceled) != 0 {
+			t.Fatal("a viewer opened the replacement before it produced a frame")
+		}
 		cancel()
 		if got := <-canceled; got.err != context.Canceled {
 			t.Fatalf("canceled viewer got %v", got.err)
