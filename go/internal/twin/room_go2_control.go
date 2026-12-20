@@ -16,6 +16,7 @@ import (
 )
 
 const roomControlIdle = 15 * time.Second
+const go2NavigationTimingBlocked = "This controller cannot verify Go2 LiDAR timing."
 
 type roomControlOwner struct {
 	handle              string
@@ -27,6 +28,8 @@ type roomControlOwner struct {
 	sequence            uint64
 	token               string
 	tokenAt             time.Time
+	tokenArrival        bool
+	generation          uint64
 	guard               func() error
 	cancel              context.CancelFunc
 	idle                *time.Timer
@@ -48,13 +51,15 @@ type roomRoutePoint struct {
 	Y float64 `json:"y_m"`
 }
 type roomControlReply struct {
-	Status   string           `json:"status"`
-	Terminal bool             `json:"terminal,omitempty"`
-	Handle   string           `json:"handle,omitempty"`
-	Token    string           `json:"control_token,omitempty"`
-	Reason   string           `json:"reason,omitempty"`
-	Pose     *roomGo2Pose     `json:"pose,omitempty"`
-	Route    []roomRoutePoint `json:"route,omitempty"`
+	Supervised  bool             `json:"supervised,omitempty"`
+	MaxDistance float64          `json:"max_distance_m,omitempty"`
+	Status      string           `json:"status"`
+	Terminal    bool             `json:"terminal,omitempty"`
+	Handle      string           `json:"handle,omitempty"`
+	Token       string           `json:"control_token,omitempty"`
+	Reason      string           `json:"reason,omitempty"`
+	Pose        *roomGo2Pose     `json:"pose,omitempty"`
+	Route       []roomRoutePoint `json:"route,omitempty"`
 }
 
 func roomControlBlocked(reason string) roomControlReply {
@@ -210,7 +215,18 @@ func roomControllerState(v twinrobot.SiteRobotSnapshot, frame string) roomContro
 		return roomControlTerminal(v.Message)
 	}
 	if v.UsingArrivalTiming || v.TimingUnavailable {
-		return roomControlTerminal(go2NavigationTimingBlocked)
+		if !v.SupervisedArrival {
+			return roomControlTerminal(go2NavigationTimingBlocked)
+		}
+		if !v.SupervisedArrivalReady || !v.UsingArrivalTiming || !v.TimingUnavailable {
+			if v.Moving {
+				return roomControlTerminal("Go2 scan timing was lost. Check the robot.")
+			}
+			if v.ReadinessMessage != "" && !v.MeasurementsReady {
+				return roomControlBlocked(v.ReadinessMessage)
+			}
+			return roomControlBlocked("Waiting for new LiDAR scans and odometry.")
+		}
 	}
 	if !v.Aligned {
 		return roomControlBlocked("Waiting for a stationary room match from the Go2 controller.")
@@ -229,7 +245,10 @@ func roomControllerState(v twinrobot.SiteRobotSnapshot, frame string) roomContro
 		}
 		return roomControlBlocked(msg)
 	}
-	out := roomControlReply{Status: "ready", Pose: &roomGo2Pose{v.X, -v.Z, v.Yaw}}
+	out := roomControlReply{Status: "ready", Supervised: v.UsingArrivalTiming, Pose: &roomGo2Pose{v.X, -v.Z, v.Yaw}}
+	if out.Supervised {
+		out.MaxDistance = twinrobot.MaxSupervisedLegMeters
+	}
 	if v.Moving {
 		out.Status = "moving"
 	}
@@ -308,7 +327,7 @@ func (s *Server) useRoomControl(ctx context.Context, id string, q roomControlReq
 		return roomControlTerminal("Selection changed or expired.")
 	}
 	seq := uint64(0)
-	clickAt := c.tokenAt
+	clickAt, clickArrival, generation := c.tokenAt, c.tokenArrival, c.generation
 	if q.Action == "move" {
 		if q.Sequence <= c.sequence || q.Sequence >= (^uint64(0)-session.sequenceBase)/desktopSequenceStride ||
 			c.token == "" || c.token != q.Token || now.Sub(c.tokenAt) >= 3*time.Second {
@@ -320,7 +339,16 @@ func (s *Server) useRoomControl(ctx context.Context, id string, q roomControlReq
 		session.lastReserved = max(session.lastReserved, seq+desktopSequenceStride-1)
 	}
 	s.mu.Unlock()
+	// An interrupted readiness check retires any unused grant, including
+	// clicks in flight while the gateway rechecks the room or pairing.
+	revoke := func() {
+		s.mu.Lock()
+		c.token = ""
+		c.generation++
+		s.mu.Unlock()
+	}
 	if err := s.Store.matchesPoseRoom(id, q.Frame, q.Digest); err != nil {
+		revoke()
 		return roomControlTerminal("The selected room changed.")
 	}
 	s.mu.Lock()
@@ -335,18 +363,30 @@ func (s *Server) useRoomControl(ctx context.Context, id string, q roomControlReq
 		v := session.robot.Snapshot()
 		out := roomControllerState(v, c.frame)
 		if out.Status == "blocked" {
-			if !v.Aligned && !v.Moving && !v.Disconnected && !v.StopUnconfirmed && v.Pose && v.IdleMeasurementsReady && v.ScanReady && !v.UsingArrivalTiming && !v.TimingUnavailable {
+			revoke()
+			if !v.Aligned && !v.Moving && !v.Disconnected && !v.StopUnconfirmed && v.Pose && v.IdleMeasurementsReady && v.ScanReady && !out.Terminal &&
+				(!v.UsingArrivalTiming && !v.TimingUnavailable || v.SupervisedArrival && v.SupervisedArrivalReady && v.UsingArrivalTiming && v.TimingUnavailable) {
 				out.Reason = s.matchRoomForControl(session, c)
 			}
 			return out
 		}
 		if err := c.guard(); err != nil {
+			revoke()
 			return roomControlBlocked(err.Error())
 		}
 		s.mu.Lock()
 		if s.robots[q.Handle] != session || c.sealed || c.ctx.Err() != nil {
 			s.mu.Unlock()
 			return roomControlTerminal("Controller session expired.")
+		}
+		if c.generation != generation {
+			s.mu.Unlock()
+			return roomControlBlocked("Checking current Go2 readiness.")
+		}
+		if c.tokenArrival != out.Supervised {
+			c.generation++
+			c.token = ""
+			c.tokenArrival = out.Supervised
 		}
 		if c.token == "" || time.Since(c.tokenAt) > 2*time.Second {
 			c.token, c.tokenAt = uuid.NewString(), time.Now()
@@ -372,6 +412,9 @@ func (s *Server) useRoomControl(ctx context.Context, id string, q roomControlReq
 	if out.Status == "blocked" {
 		return out
 	}
+	if clickArrival != out.Supervised {
+		return roomControlBlocked("Go2 scan timing changed. Check the route again.")
+	}
 	if v.OperatorLeaseExpired {
 		return roomControlBlocked("Go2 controller heartbeat expired.")
 	}
@@ -382,7 +425,7 @@ func (s *Server) useRoomControl(ctx context.Context, id string, q roomControlReq
 		return roomControlBlocked("Guarded Go2 navigation is unavailable on this controller.")
 	}
 	s.mu.Lock()
-	valid := s.robots[q.Handle] == session && !c.sealed && c.sequence == q.Sequence && c.ctx.Err() == nil && time.Since(clickAt) < 3*time.Second
+	valid := s.robots[q.Handle] == session && !c.sealed && c.sequence == q.Sequence && c.generation == generation && c.ctx.Err() == nil && time.Since(clickAt) < 3*time.Second
 	s.mu.Unlock()
 	if !valid {
 		return roomControlBlocked("Floor click expired or superseded.")

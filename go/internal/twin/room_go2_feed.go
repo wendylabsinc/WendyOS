@@ -9,8 +9,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
 )
 
-const go2NavigationTimingBlocked = "Walking unavailable. The Go2 LiDAR does not report a precise capture time."
-
 // All viewers of this robot and scan share one physical sensor sampler. The
 // odometry subscription owns its lifetime and closes it after viewers leave.
 type roomGo2Feed struct {
@@ -104,9 +102,8 @@ func (s *Server) sampleRoomGo2(ctx context.Context, siteID string, f *roomGo2Fee
 		} else if !reading.Received.IsZero() {
 			out.Status, out.Reason = "observing", reading.Reason
 			out.Camera, out.Lidar, out.Odometry = reading.Camera, reading.Lidar, reading.Odometry
-			if reading.Snapshot.TimingUnavailable || reading.Snapshot.UsingArrivalTiming {
-				out.NavigationBlockedReason = go2NavigationTimingBlocked
-			}
+			// A passive display sample cannot grant or deny a supervised route.
+			// The selected controller verifies its own stream on every poll.
 			out.Observed = float64(reading.Received.UnixMilli()) / 1000
 			out.Expires = out.Observed + 4
 			out.mapPose(reading.Snapshot, f.frame, f.digest, time.Now())

@@ -30,10 +30,11 @@ var ErrLocalMapChanged = errors.New("Go2's map changed. Choose a destination aga
 const stopUnconfirmedMessage = "Stop was not acknowledged. Use the Go2 controller to verify it has stopped."
 
 type SiteRobotSnapshot struct {
-	OperatorLeaseExpired bool                `json:"-"`
-	StopUnconfirmed      bool                `json:"-"`
-	CommandSequence      uint64              `json:"-"`
-	LocalMap             *LocalNavigationMap `json:",omitempty"`
+	SupervisedArrival, SupervisedArrivalReady bool                `json:"-"`
+	OperatorLeaseExpired                      bool                `json:"-"`
+	StopUnconfirmed                           bool                `json:"-"`
+	CommandSequence                           uint64              `json:"-"`
+	LocalMap                                  *LocalNavigationMap `json:",omitempty"`
 	// Search compares settled observations in odometry space before it has a room alignment.
 	Odometry       sitenav.Pose `json:"-"`
 	OdometryEpoch  uint64       `json:"-"`
@@ -88,6 +89,7 @@ type SiteRobotHazard struct {
 // unrenewed velocity commands if this process or its transport disappears.
 type SiteRobot struct {
 	manualGuard                     func() error // isolated keyboard observer, no route admission
+	arrivalLeg                      *arrivalLeg
 	routeGuard                      func() error // active for a guarded, operator-supervised route
 	capture                         *twincapture.Recorder
 	geometryCache                   layeredGeometryCache
@@ -246,7 +248,11 @@ func openRobotStream(ctx context.Context, conn grpc.ClientConnInterface, serial 
 	} else if prepare {
 		r.prepareDirectMovement(setup)
 	} else {
-		r.observed.SetArrivalTiming(false)
+		// Only the foreground room operator can use rounded timestamps.
+		// Each movement revalidates the actual received scan sequence.
+		r.allowUnobservedFloor = false
+		r.observed.TrackSupervisedArrival = true
+		r.observed.SetArrivalTiming(true)
 	}
 	r.observed.ClockOffset = measureRobotClock(life, pb.NewWendyTimeSyncServiceClient(conn))
 	openStream := func() (siteRobotStream, error) {
@@ -402,6 +408,16 @@ func (r *SiteRobot) receiveObservationLocked(topic string, raw []byte, binary bo
 	previousCapture := r.observed.Pose.Captured
 	wasRamp := r.observed.Grid.HasRamp()
 	err := r.observed.Receive(topic, raw, binary, received, now)
+	if leg := r.arrivalLeg; leg != nil && (topic == sitenav.PoseTopic || topic == sitenav.CloudTopic) {
+		if topic == sitenav.PoseTopic && err == nil {
+			leg.travelled += leg.last.Distance(r.observed.Pose.Position)
+			leg.last = r.observed.Pose.Position
+		}
+		if fault := r.checkArrivalLeg(time.Now()); fault != nil {
+			r.message = fault.Error()
+			r.stopLocked()
+		}
+	}
 	if err != nil && r.capture != nil {
 		r.capture.Event(r.serial, "observation-rejected", map[string]any{"topic": topic, "received": received, "reason": err.Error()})
 	}
@@ -627,6 +643,15 @@ func (r *SiteRobot) commandAxes(command pb.UnitreeCommand, forward, lateral, tur
 	if r.retired {
 		return errors.New("robot controller has been replaced")
 	}
+	if command == pb.UnitreeCommand_UNITREE_COMMAND_MOVE && (r.arrivalLeg != nil || r.observed.TrackSupervisedArrival && r.roundedScan()) {
+		// Recheck after clearance calculations, before handing anything to the wire.
+		if err := r.checkArrivalLeg(time.Now()); err != nil {
+			return err
+		}
+		if err := r.routeGuard(); err != nil {
+			return err
+		}
+	}
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
@@ -687,6 +712,7 @@ func (r *SiteRobot) stopForReplanLocked() {
 
 func (r *SiteRobot) stopLocked() error {
 	r.routeGuard = nil
+	r.arrivalLeg = nil
 	r.captureDiscoveryDiagnosticsLocked(time.Now(), r.message)
 	r.captureLookDiagnosticsLocked(time.Now(), r.message)
 	if m := r.turnMeasurement(); m != nil {
@@ -751,8 +777,8 @@ func (r *SiteRobot) stepLocked(now time.Time) {
 		}
 	}
 	if r.routeGuard != nil {
-		if r.observed.UsingArrivalTime || r.observed.TimingUnavailable {
-			r.message = "Waiting for capture-timed Go2 LiDAR and odometry."
+		if err := r.checkArrivalLeg(now); err != nil {
+			r.message = err.Error()
 			r.stopLocked()
 			return
 		}
@@ -845,7 +871,11 @@ func (r *SiteRobot) stepLocked(now time.Time) {
 	speed = math.Hypot(forward, lateral)
 	// Check the stopping horizon as well as the full planned segment.
 	if turn != 0 {
-		stopYaw := r.observed.Pose.Yaw + math.Copysign(sitenav.TurnStoppingAngle, turn)
+		braking := sitenav.TurnStoppingAngle
+		if r.arrivalLeg != nil {
+			braking += math.Abs(turn) * sitenav.SupervisedArrivalMaxAge.Seconds()
+		}
+		stopYaw := r.observed.Pose.Yaw + math.Copysign(braking, turn)
 		if !grid.Turn(p, r.observed.Pose.Yaw, stopYaw) {
 			r.replanLocked(grid, p)
 			return
@@ -853,6 +883,9 @@ func (r *SiteRobot) stepLocked(now time.Time) {
 	}
 	if speed > 0 {
 		horizon := grid.StoppingDistance(forward, lateral)
+		if r.arrivalLeg != nil {
+			horizon += speed * sitenav.SupervisedArrivalMaxAge.Seconds()
+		}
 		look := sitenav.Point{X: p.X + math.Cos(travelYaw)*horizon, Y: p.Y + math.Sin(travelYaw)*horizon}
 		if !grid.Sweep(p, look, r.observed.Pose.Yaw) {
 			r.replanLocked(grid, p)
@@ -928,6 +961,11 @@ func (r *SiteRobot) siteDestination(sequence uint64, frame string, x, z float64,
 	}
 	r.commandSequence = sequence
 	if guard != nil {
+		if r.roundedScan() {
+			if err := r.observed.SupervisedArrivalReady(time.Now()); err != nil {
+				return err
+			}
+		}
 		if err := guard(); err != nil {
 			return err
 		}
@@ -935,6 +973,9 @@ func (r *SiteRobot) siteDestination(sequence uint64, frame string, x, z float64,
 	err := r.planDestinationLocked(frame, x, z, move, guard != nil, height)
 	if err == nil {
 		r.routeGuard = guard
+		if guard != nil && r.roundedScan() {
+			r.arrivalLeg = &arrivalLeg{last: r.observed.Pose.Position}
+		}
 	}
 	return err
 }
@@ -1044,6 +1085,20 @@ func (r *SiteRobot) planRouteLocked(alignment sitenav.Alignment, p sitenav.Point
 	if err := r.navigationGridLocked(nil).PoseClearanceError(goal, arrivalYaw, "the destination"); err != nil {
 		r.departure = nil
 		return err
+	}
+	if move && r.observed.TrackSupervisedArrival && r.roundedScan() {
+		if !strict || height == nil {
+			r.departure = nil
+			return errors.New("Rounded LiDAR requires a supervised floor selection.")
+		}
+		if err := verifyShortPath(path); err != nil {
+			r.departure = nil
+			return err
+		}
+		if err := r.observed.SupervisedArrivalReady(time.Now()); err != nil {
+			r.departure = nil
+			return err
+		}
 	}
 	r.lastRouteRequest = &siteRouteRequest{At: time.Now(), Pose: r.observed.Pose, Alignment: alignment, SiteTarget: p, OdometryTarget: goal, Route: append([]sitenav.Point(nil), path...), Move: move}
 	r.navigationCommands = nil
@@ -1301,6 +1356,8 @@ func (r *SiteRobot) snapshot(renew, includeMap bool) SiteRobotSnapshot {
 	s.ArrivalTiming = r.observed.AllowArrivalTime
 	s.UsingArrivalTiming = r.observed.UsingArrivalTime
 	s.TimingUnavailable = r.observed.TimingUnavailable
+	s.SupervisedArrival = r.observed.TrackSupervisedArrival
+	s.SupervisedArrivalReady = s.SupervisedArrival && r.observed.SupervisedArrivalReady(now) == nil
 	s.UnderBodyAllowance = r.underBodyAllowance
 	s.AllowUnobservedFloor = r.allowUnobservedFloor
 	measurementErr := r.observed.MeasurementsReady(now)
