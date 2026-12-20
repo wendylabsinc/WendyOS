@@ -190,8 +190,10 @@ func TestGo2BridgeROSDeadlines(t *testing.T) {
 	service := NewUnitreeRobotService(pairing) // Real 200ms command/500ms lease limits.
 	defer func() {
 		service.mu.Lock()
-		for _, timer := range service.timers {
-			timer.Stop()
+		for _, state := range service.motion {
+			if state.timer != nil {
+				state.timer.Stop()
+			}
 		}
 		service.mu.Unlock()
 	}()

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,8 +15,10 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 )
@@ -223,6 +226,9 @@ func (s *UnitreeService) ListUnitreePairings(ctx context.Context, _ *agentpbv2.L
 	for _, p := range pairings {
 		resp.Robots = append(resp.Robots, s.robot(p.Device, true))
 	}
+	// Clients can check command support without sending a robot command or
+	// interrupting a move lease. This only describes the agent's wire contract.
+	_ = grpc.SetHeader(ctx, metadata.Pairs("wendy-unitree-sit-command", strconv.Itoa(int(agentpbv2.UnitreeCommand_UNITREE_COMMAND_SIT))))
 	return resp, nil
 }
 
