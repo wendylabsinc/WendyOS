@@ -18,7 +18,9 @@ func (s *DataService) Events(ctx context.Context, r *agentpbv2.DataEventsRequest
 		return nil, err
 	}
 	if !r.NotificationsOnly && r.AppId == detectionApp && r.Event == detectionEvent {
-		return s.detections.events(r.Cursor, r.Replay, time.Now())
+		return s.detections.events(r.Cursor, r.Replay, time.Now(), func(frame *go2Frame) bool {
+			return s.canReadGo2(ctx, frame)
+		})
 	}
 	if r.NotificationsOnly {
 		notifications, cursor, gap, err := s.manager.Notifications(r.AppId, r.Event, r.Cursor, r.Replay)

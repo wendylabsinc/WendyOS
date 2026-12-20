@@ -333,6 +333,35 @@ type Campaign struct {
 	Revision          string             `json:"revision" yaml:"-"`
 	DeployedUnixNanos int64              `json:"deployed_unix_nanos" yaml:"-"`
 	Warnings          []string           `json:"warnings" yaml:"-"`
+	Go2LiveOnly       bool               `json:"go2_live_only,omitempty" yaml:"go2_live_only,omitempty"`
+	// Written only by the agent after checking the pairing owner. Never
+	// accepted from a plan, returned in the API, or included in its revision.
+	Go2Binding *Go2Binding `json:"go2_binding,omitempty" yaml:"-"`
+}
+
+type Go2Binding struct {
+	PairedAtUnixNanos int64  `json:"paired_at_unix_nanos"`
+	TenantUUID        string `json:"tenant_uuid,omitempty"`
+	OrgID             int32  `json:"org_id,omitempty"`
+	Local             bool   `json:"local,omitempty"`
+}
+
+// Go2Serial accepts only the entire front-camera identifier. These cameras
+// never appear in the general camera inventory or match wildcard campaigns.
+func (c Campaign) Go2Serial() string {
+	if !c.Go2LiveOnly || len(c.Sources) != 1 {
+		return ""
+	}
+	source := c.Sources[0].Camera
+	serial, ok := strings.CutPrefix(source, "unitree:")
+	if !ok {
+		return ""
+	}
+	serial, ok = strings.CutSuffix(serial, ":front")
+	if !ok || !inferenceEventRE.MatchString(serial) {
+		return ""
+	}
+	return serial
 }
 
 func ParseCampaign(contents []byte) (Campaign, error) {
@@ -469,6 +498,9 @@ func (c Campaign) planDigestInput() map[string]any {
 		"export":    map[string]any{"annotation": c.Export.Annotation},
 		"models":    c.Models,
 		"privacy":   privacy,
+	}
+	if c.Go2LiveOnly {
+		plan["go2_live_only"] = true
 	}
 	if c.Notify != nil {
 		// Only the fields this schema version knows. UnknownKeys is deploy-time
@@ -637,6 +669,21 @@ func (c Campaign) validate() error {
 	if err := c.Inference.validate(); err != nil {
 		return err
 	}
+	if c.Go2LiveOnly {
+		if c.Go2Serial() == "" || !c.Sources[0].Capture.DetectionsOnly() || !c.Inference.IsEnabled() ||
+			len(c.Inference.Labels) != 1 || c.Inference.Labels[0] != "person" {
+			return errors.New("go2_live_only requires one unitree:<serial>:front camera with store: detections and labels: [person]")
+		}
+		if buffer != 0 || c.Upload.When != "manual" || c.Upload.Destination != "" || c.Notify != nil || c.Fleet != "" {
+			return errors.New("go2_live_only requires buffer: 0s, upload.when: manual and no destination, notifications or fleet")
+		}
+	} else {
+		for _, source := range c.Sources {
+			if strings.HasPrefix(strings.TrimSpace(source.Camera), "unitree:") {
+				return errors.New("a paired Go2 camera requires go2_live_only: true")
+			}
+		}
+	}
 	if c.Inference != nil {
 		camera := false
 		matched := false
@@ -768,10 +815,19 @@ func repeatedCameraSelectors(c Campaign) []string {
 func (m *Manager) campaignDir() string { return m.location.CampaignDir }
 
 func (m *Manager) DeployCampaign(contents []byte) (Campaign, error) {
+	return m.DeployBoundCampaign(contents, nil)
+}
+
+// DeployBoundCampaign atomically stores the private pairing with the approved plan.
+func (m *Manager) DeployBoundCampaign(contents []byte, binding *Go2Binding) (Campaign, error) {
 	campaign, err := ParseCampaign(contents)
 	if err != nil {
 		return Campaign{}, err
 	}
+	if campaign.Go2LiveOnly != (binding != nil) || binding != nil && binding.PairedAtUnixNanos <= 0 {
+		return Campaign{}, errors.New("Go2 live detection requires an approved pairing")
+	}
+	campaign.Go2Binding = binding
 	if err := m.checkDeployableAudioSources(campaign); err != nil {
 		return Campaign{}, err
 	}
@@ -837,6 +893,9 @@ func (m *Manager) DeployCampaign(contents []byte) (Campaign, error) {
 	// power cut cannot leave an empty plan behind.
 	m.campaignMu.Lock()
 	defer m.campaignMu.Unlock()
+	if previous, err := m.Campaign(campaign.Name); err == nil && (previous.Go2LiveOnly != campaign.Go2LiveOnly || previous.Go2Serial() != campaign.Go2Serial()) {
+		return Campaign{}, errors.New("a Go2 live campaign needs a separate name for each paired camera")
+	}
 	// A disarmed campaign stays disarmed when it is deployed again. Disarming
 	// is an operator's decision to switch the campaign off on this device, and
 	// a redeploy (an edited threshold, a teammate's push, a fleet sending the
@@ -1396,6 +1455,9 @@ func resolveKindSelector(all []Source, kind, selector string) (string, error) {
 }
 
 func (c Campaign) Match(record ApplicationRecord) (string, string, bool) {
+	if c.Go2LiveOnly {
+		return "", "", false
+	}
 	for _, trigger := range c.Capture.Triggers {
 		if trigger.Event != "" && record.Type == "event" && record.Name == trigger.Event {
 			return "event:" + trigger.Event, "event=" + trigger.Event, true

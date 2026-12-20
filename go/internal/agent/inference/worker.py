@@ -116,20 +116,23 @@ class Decoder:
         import av
 
         try:
-            # Probe the actual bytes: VP8 producers deliver a WebM container,
-            # while H.264 producers deliver Annex B. No frame-rate guessing.
-            with av.open(self.stream, mode="r") as container:
-                for frame in container.decode(video=0):
-                    with self.lock:
-                        if self.stream.stopped:
-                            break
-                        self.latest = (time.monotonic(), frame)
+            for frame in self.frames(av):
+                with self.lock:
+                    if self.stream.stopped:
+                        break
+                    self.latest = (time.monotonic(), frame)
         except Exception as exc:
             if not self.stream.stopped:
                 emit({"type": "source_error", "source_id": self.source_id,
                       "generation": self.generation, "error": "decode: " + type(exc).__name__})
         finally:
             self.stream.stop()
+
+    def frames(self, av):
+        # Probe the actual bytes: VP8 producers deliver a WebM container,
+        # while H.264 producers deliver Annex B. No frame-rate guessing.
+        with av.open(self.stream, mode="r") as container:
+            yield from container.decode(video=0)
 
     def take(self, now, interval):
         with self.lock:
@@ -145,6 +148,23 @@ class Decoder:
         self.stream.stop()
         with self.lock:
             self.latest = None
+
+
+class Go2Decoder(Decoder):
+    """One already assembled Annex B access unit per bounded queue entry."""
+
+    def frames(self, av):
+        codec = av.CodecContext.create("h264", "r")
+        codec.thread_count = 1
+        # read() with no size consumes exactly one entry. Use its agent ID
+        # as packet PTS so delayed or reordered pictures carry the correct
+        # handle through libav. Never substitute the most recent packet.
+        while chunk := self.stream.read():
+            packet = av.Packet(memoryview(chunk)[8:])
+            packet.pts = int.from_bytes(chunk[:8], "big")
+            for frame in codec.decode(packet):
+                if frame.pts is not None and frame.pts > 0:
+                    yield frame
 
 
 # A Hugging Face commit. The agent accepts no other revision (data/inference.go).
@@ -521,7 +541,13 @@ def run(config, detector):
                         emit({"type": "source_error", "source_id": source_id,
                               "generation": generation, "error": "unsupported camera encoding"})
                         continue
+                    frame_id = item.get("frame_id")
+                    if frame_id is not None:
+                        if encoding != "h264" or not 0 < frame_id < (1 << 63):
+                            raise ValueError("invalid timed H.264 packet")
+                        payload = frame_id.to_bytes(8, "big") + payload
                     reset = decoder and (decoder.generation != generation or decoder.encoding != encoding
+                                         or isinstance(decoder, Go2Decoder) != (frame_id is not None)
                                          or decoder.stream.stopped or item.get("dropped_before", 0))
                     if reset:
                         decoder.stop()
@@ -535,7 +561,8 @@ def run(config, detector):
                         # producer's cached header before libav can resynchronize.
                         if encoding != "vp8" or payload.startswith(b"\x1a\x45\xdf\xa3"):
                             initialization = b""
-                        decoder = Decoder(source_id, generation, encoding, initialization)
+                        decoder_type = Go2Decoder if frame_id is not None else Decoder
+                        decoder = decoder_type(source_id, generation, encoding, initialization)
                         decoders[source_id] = decoder
                     if not decoder.stream.feed(payload):
                         # Never splice an encoded stream after losing bytes. The next
@@ -596,6 +623,8 @@ def run(config, detector):
                 prediction = {"type": "prediction", "source_id": decoder.source_id,
                               "generation": decoder.generation, "detections": detections,
                               "width": frame.width, "height": frame.height}
+                if isinstance(decoder, Go2Decoder):
+                    prediction["frame_id"] = frame.pts
                 # Which engine scored this frame, at what precision, how fast.
                 prediction.update(getattr(detector, "provenance", None) or {})
                 emit(prediction)

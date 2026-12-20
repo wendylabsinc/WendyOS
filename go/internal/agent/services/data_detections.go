@@ -33,8 +33,10 @@ const (
 
 // The picture coordinates are exactly those in events.jsonl. Age is measured
 // on the agent at read time so consumers need no shared wall clock. ObservedAt
-// is receipt of the prediction, not an asserted camera exposure timestamp.
+// is prediction receipt, or the matching Go2 video frame's gateway receipt
+// when time_basis says so. Neither is an asserted exposure timestamp.
 type detectionFrame struct {
+	go2        *go2Frame
 	Sequence   uint64              `json:"sequence"`
 	AppID      string              `json:"app_id"`
 	Name       string              `json:"name"`
@@ -44,6 +46,8 @@ type detectionFrame struct {
 }
 
 type detectionAttributes struct {
+	*go2FramePosture
+	TimeBasis  string                `json:"time_basis,omitempty"`
 	Revision   string                `json:"campaign_revision"`
 	SourceID   string                `json:"source_id"`
 	Labels     []string              `json:"labels"`
@@ -72,6 +76,13 @@ func (f *detectionFeed) expire(now time.Time) {
 }
 
 func (f *detectionFeed) publish(c data.Campaign, result inference.Result, boxes []predictionDetection, now time.Time) {
+	f.publishFrame(c, result, boxes, now, nil)
+}
+
+func (f *detectionFeed) publishFrame(c data.Campaign, result inference.Result, boxes []predictionDetection, now time.Time, go2 *go2Frame) {
+	if c.Go2LiveOnly != (go2 != nil) {
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	observed := result.ReceivedAt
@@ -88,14 +99,20 @@ func (f *detectionFeed) publish(c data.Campaign, result inference.Result, boxes 
 	}
 	f.sequence++
 	// The configuration and the prediction slice are immutable after scoring.
-	f.frames = append(f.frames, detectionFrame{
+	frame := detectionFrame{
+		go2:      go2,
 		Sequence: f.sequence, AppID: data.CampaignAppID(c.Name), Name: detectionEvent, ObservedAt: observed,
 		Attributes: detectionAttributes{
 			Revision: c.Revision, SourceID: result.SourceID, Labels: c.Inference.Labels,
 			Width: result.Width, Height: result.Height, Detections: boxes,
 			Engine: result.Engine, Dropped: result.DroppedResults,
 		},
-	})
+	}
+	if go2 != nil {
+		frame.Attributes.TimeBasis = "gateway_frame_receipt"
+		frame.Attributes.go2FramePosture = &go2.posture
+	}
+	f.frames = append(f.frames, frame)
 }
 
 // A disarmed, restarted or replaced job must not seed a new viewer with
@@ -159,11 +176,14 @@ func (f *detectionFeed) page(cursor string, replay bool, now time.Time) ([]detec
 	return out, fmt.Sprintf("%s:%d", f.epoch, tail), gap, nil
 }
 
-func (f *detectionFeed) events(cursor string, replay bool, now time.Time) (*agentpbv2.DataEventsResponse, error) {
+func (f *detectionFeed) events(cursor string, replay bool, now time.Time, canRead func(*go2Frame) bool) (*agentpbv2.DataEventsResponse, error) {
 	page, next, gap, err := f.page(cursor, replay, now)
 	if err != nil {
 		return nil, err
 	}
+	page = slices.DeleteFunc(page, func(row detectionFrame) bool {
+		return row.go2 != nil && (canRead == nil || !canRead(row.go2))
+	})
 	raw, err := json.Marshal(page)
 	if err != nil {
 		return nil, err

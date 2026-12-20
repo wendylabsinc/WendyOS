@@ -308,6 +308,12 @@ old positions on a gap. The agent retains up to 512 results for 10 seconds,
 including empty frames, with source ID, age in milliseconds (`age_ms`), scores
 and normalized picture bounds (`box_norm`, left, top, right, bottom) when known.
 
+For a paired Go2, use a separate campaign with `go2_live_only: true`, one
+`camera: "unitree:<serial>:front"` with `capture: {store: detections}`,
+`labels: [person]`, zero buffer, manual upload and no destination, fleet or
+notifications. It runs locally without recording episodes or registering a
+Cloud app and reports age from gateway frame receipt and `go2_standing_still`.
+
 `notify.on: event` can deliver a named event immediately; `notify.on: detection`
 requires inference. Delivery can use a configured webhook or Wendy Cloud.
 Cloud delivery requires a separately enabled notification grant for the campaign.

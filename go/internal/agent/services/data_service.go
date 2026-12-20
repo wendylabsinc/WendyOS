@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
@@ -58,6 +59,7 @@ func dataStatusError(err error) error {
 }
 
 type DataService struct {
+	go2          atomic.Pointer[UnitreeService]
 	inference    *campaignInferenceManager
 	video        inferenceVideo
 	deploymentMu sync.Mutex
@@ -677,6 +679,7 @@ func (s *DataService) stopCaptureLocked(ctx context.Context, key string) (*agent
 }
 
 func campaignMessage(campaign data.Campaign) (*agentpbv2.DataCampaign, error) {
+	campaign.Go2Binding = nil
 	b, err := json.MarshalIndent(campaign, "", "  ")
 	if err != nil {
 		return nil, err
@@ -685,7 +688,7 @@ func campaignMessage(campaign data.Campaign) (*agentpbv2.DataCampaign, error) {
 }
 
 func (s *DataService) CampaignDeploy(ctx context.Context, req *agentpbv2.DataCampaignDeployRequest) (*agentpbv2.DataCampaign, error) {
-	campaign, reported, err := s.storeAndArmCampaign(req)
+	campaign, reported, err := s.storeAndArmCampaign(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -693,7 +696,9 @@ func (s *DataService) CampaignDeploy(ctx context.Context, req *agentpbv2.DataCam
 	// deploy lock, so a device that is slow to answer holds up neither. Said to
 	// this deploy only, not stored with the plan: it holds for the cameras
 	// plugged in now.
-	reported.Warnings = append(reported.Warnings, s.deviceDeployWarnings(ctx, campaign)...)
+	if !campaign.Go2LiveOnly {
+		reported.Warnings = append(reported.Warnings, s.deviceDeployWarnings(ctx, campaign)...)
+	}
 	message, err := campaignMessage(reported)
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
@@ -704,7 +709,7 @@ func (s *DataService) CampaignDeploy(ctx context.Context, req *agentpbv2.DataCam
 // storeAndArmCampaign stores the plan and starts what an armed campaign runs.
 // reported is the stored campaign as the deploy answers with it, with the
 // inference status it had before the deploy woke the inference.
-func (s *DataService) storeAndArmCampaign(req *agentpbv2.DataCampaignDeployRequest) (campaign, reported data.Campaign, err error) {
+func (s *DataService) storeAndArmCampaign(ctx context.Context, req *agentpbv2.DataCampaignDeployRequest) (campaign, reported data.Campaign, err error) {
 	s.deploymentMu.Lock()
 	defer s.deploymentMu.Unlock()
 	parsed, parseErr := data.ParseCampaign(req.GetCampaignYaml())
@@ -719,7 +724,14 @@ func (s *DataService) storeAndArmCampaign(req *agentpbv2.DataCampaignDeployReque
 		return data.Campaign{}, data.Campaign{}, status.Error(codes.FailedPrecondition, "agent campaign notification runtime is unavailable")
 	}
 
-	campaign, err = s.manager.DeployCampaign(req.GetCampaignYaml())
+	var binding *data.Go2Binding
+	if parsed.Go2LiveOnly {
+		binding, err = s.approveGo2Campaign(ctx, parsed)
+		if err != nil {
+			return data.Campaign{}, data.Campaign{}, err
+		}
+	}
+	campaign, err = s.manager.DeployBoundCampaign(req.GetCampaignYaml(), binding)
 	if err != nil {
 		return data.Campaign{}, data.Campaign{}, status.Error(codes.InvalidArgument, err.Error())
 	}
@@ -737,13 +749,16 @@ func (s *DataService) storeAndArmCampaign(req *agentpbv2.DataCampaignDeployReque
 	return campaign, reported, nil
 }
 
-func (s *DataService) Campaigns(context.Context, *agentpbv2.DataCampaignsRequest) (*agentpbv2.DataCampaignsResponse, error) {
+func (s *DataService) Campaigns(ctx context.Context, _ *agentpbv2.DataCampaignsRequest) (*agentpbv2.DataCampaignsResponse, error) {
 	campaigns, err := s.manager.Campaigns()
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 	response := &agentpbv2.DataCampaignsResponse{}
 	for _, campaign := range campaigns {
+		if err := s.campaignAccess(ctx, campaign, false); err != nil {
+			continue
+		}
 		message, err := s.campaignMessage(campaign)
 		if err != nil {
 			return nil, status.Error(codes.Internal, err.Error())
@@ -753,10 +768,13 @@ func (s *DataService) Campaigns(context.Context, *agentpbv2.DataCampaignsRequest
 	return response, nil
 }
 
-func (s *DataService) CampaignInspect(_ context.Context, req *agentpbv2.DataCampaignInspectRequest) (*agentpbv2.DataCampaign, error) {
+func (s *DataService) CampaignInspect(ctx context.Context, req *agentpbv2.DataCampaignInspectRequest) (*agentpbv2.DataCampaign, error) {
 	campaign, err := s.manager.Campaign(req.GetName())
 	if err != nil {
 		return nil, dataStatusError(err)
+	}
+	if err := s.campaignAccess(ctx, campaign, false); err != nil {
+		return nil, err
 	}
 	message, err := s.campaignMessage(campaign)
 	if err != nil {
@@ -781,6 +799,9 @@ func (s *DataService) CampaignTrigger(ctx context.Context, req *agentpbv2.DataCa
 }
 
 func (s *DataService) triggerCampaign(ctx context.Context, campaign data.Campaign, reason, expression string) (*agentpbv2.DataEpisode, error) {
+	if campaign.Go2LiveOnly {
+		return nil, status.Error(codes.FailedPrecondition, "Go2 live detection never creates episodes")
+	}
 	// Degrading, not aborting: a ROS 2 topic that nobody publishes at the moment
 	// of the trigger costs the episode that source, not the camera, the telemetry
 	// and the application records of the event that fired it. The unresolved
