@@ -84,33 +84,47 @@ func (a sensorFrameArrivals) frameRate() uint32 {
 	return uint32(max(1, (time.Second+period/2)/period))
 }
 
-// A new camera may start at the same time as its first viewer. Sample up
-// to two intervals so one delayed picture doesn't turn a fast stream into
-// all keyframes. Spend at most one normal keyframe period from the first
-// arrival, using the same nonblocking fan-out as capture.
-func (f *SensorFrameFeed) encoderRate(ctx context.Context, path string) uint32 {
-	sent, known := f.framesAt(path)
-	if fps := sent.arrivals.frameRate(); fps > 0 || !known {
-		return fps
-	}
+// Wake the sampler after the hub offers a picture to the encoder. A separate
+// subscription could miss a picture already on its way through capture.
+type sensorEncoderSample struct {
+	queue   <-chan *videoFrame
+	offered chan struct{}
+}
 
-	frames, unsubscribe := f.subscribe(path)
-	defer unsubscribe()
+func (s sensorEncoderSample) notify() {
+	if len(s.queue) == 0 {
+		return
+	}
+	select {
+	case s.offered <- struct{}{}:
+	default:
+	}
+}
+
+// Sample up to two intervals so one delayed picture doesn't turn a fast
+// stream into all keyframes. The child starts reading the queue only after
+// this returns. A wake left over from an earlier launch is harmless.
+func (f *SensorFrameFeed) encoderRate(ctx context.Context, path string, sample sensorEncoderSample) uint32 {
+	var pendingSince time.Time
 	for {
-		// Recheck after subscribing and on expiry. A frame or writer
-		// close can race either event.
-		sent, _ = f.framesAt(path)
+		sent, known := f.framesAt(path)
 		a := sent.arrivals
-		if fps := a.frameRate(); fps > 0 {
+		if fps := a.frameRate(); fps > 0 || !known {
 			return fps
 		}
 
-		// Between writers, wait for a fresh frame. Capture cancels ctx
-		// if the camera stalls. A replacement gets its own sample window
-		// even if it arrives before the previous writer's timer fires.
+		// Capture owns the stall deadline between writers. Measure only
+		// the current writer, but never extend the wait for a picture
+		// already received during this launch, even if its writer closed.
+		if pendingSince.IsZero() && len(sample.queue) > 0 {
+			pendingSince = time.Now()
+		}
+		first := a.last.Add(-a.gaps[0])
+		if !pendingSince.IsZero() && (first.IsZero() || pendingSince.Before(first)) {
+			first = pendingSince
+		}
 		var timeout <-chan time.Time
-		if !a.last.IsZero() {
-			first := a.last.Add(-a.gaps[0])
+		if !first.IsZero() {
 			if remaining := time.Until(first.Add(time.Second / 2)); remaining > 0 {
 				timeout = time.After(remaining)
 			} else if gap := a.gaps[0]; gap > 0 {
@@ -122,7 +136,7 @@ func (f *SensorFrameFeed) encoderRate(ctx context.Context, path string) uint32 {
 		select {
 		case <-ctx.Done():
 			return 0
-		case <-frames:
+		case <-sample.offered:
 		case <-timeout:
 		}
 	}
@@ -395,9 +409,11 @@ func (s *VideoService) captureSensorLinkCamera(ctx context.Context, cam localCam
 	if err != nil {
 		return status.Errorf(codes.FailedPrecondition, "pictures and H.264 cannot be derived from the frames of SensorLink camera %s on this device: %v", path, err)
 	}
+	var sample sensorEncoderSample
 	if keyframeIntervalFrames(layer.framerate) > 1 && keyframeArg(layer.encoder.element, 1) != "" {
+		sample = sensorEncoderSample{queue: layer.feed, offered: make(chan struct{}, 1)}
 		layer.observedFrameRate = func(ctx context.Context) uint32 {
-			return s.sensorFrames.encoderRate(ctx, path)
+			return s.sensorFrames.encoderRate(ctx, path, sample)
 		}
 	}
 	clock := readProducedClock()
@@ -407,6 +423,7 @@ func (s *VideoService) captureSensorLinkCamera(ctx context.Context, cam localCam
 			if !send(frame.Data, sensorFrameStamp(frame, clock, time.Now()), videoCodecMJPEG) {
 				return nil
 			}
+			sample.notify()
 			next, err := nextSensorFrame(ctx, frames)
 			if err != nil {
 				if ctx.Err() != nil {
