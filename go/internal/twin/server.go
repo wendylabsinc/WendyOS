@@ -531,7 +531,7 @@ func (s *Server) openRobot(q twinrobot.Request, preserve, supervised bool) (stri
 	s.openMu.Lock()
 	defer s.openMu.Unlock()
 	s.mu.Lock()
-	if s.hasLiveOperator(q.Serial) || s.gestureActive(q.Serial) {
+	if s.hasLiveOperator(q.Serial) || s.exclusiveSetupActive(q.Serial) {
 		s.mu.Unlock()
 		return "", ErrRobotBusy
 	}

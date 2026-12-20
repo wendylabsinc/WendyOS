@@ -592,28 +592,28 @@ func retireDisconnectedCommands(session *robotSession, explicit bool) error {
 }
 
 type commandSetup struct {
-	cancel  context.CancelFunc
-	gesture bool
+	cancel    context.CancelFunc
+	exclusive bool // gesture preflight or idle operator cleanup
 }
 
 // Called with s.mu held.
-func (s *Server) gestureActive(serial string) bool {
+func (s *Server) exclusiveSetupActive(serial string) bool {
 	for setup := range s.commandSetups[serial] {
-		if setup.gesture {
+		if setup.exclusive {
 			return true
 		}
 	}
 	return false
 }
 
-func (s *Server) beginCommandSetup(ctx context.Context, serial string, gesture bool) (context.Context, func()) {
+func (s *Server) beginCommandSetup(ctx context.Context, serial string, exclusive bool) (context.Context, func()) {
 	s.mu.Lock()
-	if s.gestureActive(serial) || (gesture && len(s.commandSetups[serial]) > 0) {
+	if s.exclusiveSetupActive(serial) || (exclusive && len(s.commandSetups[serial]) > 0) {
 		s.mu.Unlock()
 		return nil, nil
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	setup := &commandSetup{cancel: cancel, gesture: gesture}
+	setup := &commandSetup{cancel: cancel, exclusive: exclusive}
 	if s.commandSetups == nil {
 		s.commandSetups = map[string]map[*commandSetup]struct{}{}
 	}

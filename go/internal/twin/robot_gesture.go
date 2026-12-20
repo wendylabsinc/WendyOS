@@ -37,12 +37,18 @@ func (s *Server) gestureIdle(serial string, reserved bool) bool {
 		return false
 	}
 	defer session.operatorMu.Unlock()
-	controller, ok := session.robot.(robotCommander)
-	if !ok || controller.CommandActive() {
+	if _, ok := session.robot.(robotCommander); !ok {
 		return false
 	}
 	state := session.robot.Status()
 	if state.Moving || state.Disconnected || state.StopUnconfirmed {
+		return false
+	}
+	return session.jobsIdle()
+}
+
+func (session *robotSession) jobsIdle() bool {
+	if controller, ok := session.robot.(robotCommander); ok && controller.CommandActive() {
 		return false
 	}
 	session.searchMu.Lock()
