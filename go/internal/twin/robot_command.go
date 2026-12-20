@@ -22,6 +22,9 @@ type robotCommander interface {
 }
 
 type robotCommandRequest struct {
+	ManualSession      string   `json:"manual_session,omitempty"`
+	Step               string   `json:"step,omitempty"`
+	Confirmed          bool     `json:"confirmed,omitempty"`
 	LocalizeOnFloorGap bool     `json:"localize_on_floor_gap,omitempty"`
 	Query              string   `json:"query,omitempty"`
 	Model              string   `json:"model,omitempty"`
@@ -82,17 +85,43 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 		respond(w, result, err)
 		return
 	}
+	var manual *manualObserver
+	var completedStep bool
 	if q.Action == "stop" {
-		s.cancelCommandSetups(q.Serial)
+		manual = s.cancelCommandSetups(q.Serial)
+		if manual != nil {
+			defer s.endManualStop(manual)
+		}
 	} else if q.Action != "status" && q.Action != "receipt" {
-		// Stop cancels any in-flight setup. Never queue another motion behind a gesture.
-		setupContext, done := s.beginCommandSetup(r.Context(), q.Serial, false)
+		// Stop cancels any in-flight setup. Never queue another motion behind
+		// a gesture or a supervised keyboard order.
+		setupContext, done := s.beginCommandSetup(r.Context(), q.Serial, q.manualAction())
 		if done == nil {
 			respond(w, nil, ErrRobotBusy)
 			return
 		}
 		defer done()
 		r = r.WithContext(setupContext)
+	}
+	switch q.Action {
+	case "observe_manual":
+		reply, err := s.observeManual(r.Context(), q.Serial)
+		respond(w, reply, err)
+		return
+	case "release_manual":
+		err := s.releaseManual(q.Serial, q.ManualSession)
+		respond(w, twinrobot.CommandResult{State: "completed", Message: "Manual observations released."}, err)
+		return
+	case "manual_step":
+		var err error
+		manual, err = s.beginManualStep(q)
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		defer func() { s.endManualStep(manual, completedStep) }()
+		// The receipt stores the step and its identity, never the live handle.
+		q.ManualSession = ""
 	}
 	if q.Action == "connect" {
 		session, created, err := s.ensureCommandRobotRecovery(r.Context(), q.Serial, open, true)
@@ -110,6 +139,12 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 	autoEligible := q.Action == "map_room" || q.Action == "turn" || twinrobot.IsWalkAction(q.Action) || q.Action == "go_to" || q.Action == "localize" || q.Action == "localize_active" || isObjectSearchAction(q.Action)
 	s.mu.Lock()
 	session := s.observers[q.Serial]
+	if q.Action == "status" || q.Action == "receipt" {
+		manual = s.manual[q.Serial]
+	}
+	if manual != nil {
+		session = manual.session
+	}
 	s.mu.Unlock()
 	// Check history before opening a controller. Looking up a lost response
 	// must work even while its robot is offline.
@@ -128,7 +163,7 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	}
-	autoSetup := autoEligible && (session == nil || session.robot.Status().Disconnected)
+	autoSetup := manual == nil && autoEligible && (session == nil || session.robot.Status().Disconnected)
 	if autoSetup {
 		var err error
 		session, _, err = s.ensureCommandRobot(r.Context(), q.Serial, open)
@@ -150,6 +185,9 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 	}
 	state := session.robot.Status()
 	if q.Action == "status" {
+		if manual != nil {
+			state = manual.readiness(state)
+		}
 		if q.Query != "" {
 			out, err := s.surveyStatus(session, state, q.Query)
 			respond(w, out, err)
@@ -230,6 +268,24 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 	}
 	reject := func(message string) {
 		finish(twinrobot.CommandResult{State: "rejected", Message: message, Snapshot: session.robot.Status()})
+	}
+	if q.Action == "manual_step" {
+		// Do not queue a keypress until startup or a new connection is ready.
+		current := manual.readiness(session.robot.Status())
+		if !current.MeasurementsReady || current.Disconnected || current.Moving || !current.Pose || current.StopUnconfirmed {
+			reject(current.ReadinessMessage)
+			return
+		}
+		// During this exclusive setup only endManualStep can renew the
+		// deadline. A delayed receipt reservation cannot extend the lease.
+		if r.Context().Err() != nil || !time.Now().Before(manual.deadline) {
+			reject("Manual step canceled or session expired.")
+			return
+		}
+		result := controller.ExecuteCommand(r.Context(), q.manualOrder())
+		completedStep = result.State == "completed"
+		finish(result)
+		return
 	}
 	idleLocalization := q.Action == "localize"
 	waitForMeasurements := autoSetup
@@ -384,6 +440,12 @@ type robotCommandReceipt struct {
 // validateRobotCommand runs before opening subscriptions or preparing control.
 // Controller checks remain authoritative for live geometry and readiness.
 func validateRobotCommand(q robotCommandRequest) error {
+	if q.manualAction() {
+		return validateManualRequest(q)
+	}
+	if q.ManualSession != "" || q.Step != "" || q.Confirmed {
+		return errors.New("manual session fields require an explicit manual action")
+	}
 	coordinates := q.RoomFrame != "" || q.XMeters != nil || q.ZMeters != nil
 	if coordinates {
 		id, revision, _ := strings.Cut(q.RoomFrame, "/")
@@ -593,7 +655,7 @@ func retireDisconnectedCommands(session *robotSession, explicit bool) error {
 
 type commandSetup struct {
 	cancel    context.CancelFunc
-	exclusive bool // gesture preflight or idle operator cleanup
+	exclusive bool // gesture preflight, manual control or idle operator cleanup
 }
 
 // Called with s.mu held.
@@ -608,7 +670,7 @@ func (s *Server) exclusiveSetupActive(serial string) bool {
 
 func (s *Server) beginCommandSetup(ctx context.Context, serial string, exclusive bool) (context.Context, func()) {
 	s.mu.Lock()
-	if s.exclusiveSetupActive(serial) || (exclusive && len(s.commandSetups[serial]) > 0) {
+	if s.exclusiveSetupActive(serial) || (exclusive && len(s.commandSetups[serial]) > 0) || (!exclusive && s.manual[serial] != nil) {
 		s.mu.Unlock()
 		return nil, nil
 	}
@@ -633,12 +695,20 @@ func (s *Server) beginCommandSetup(ctx context.Context, serial string, exclusive
 	}
 }
 
-func (s *Server) cancelCommandSetups(serial string) {
+func (s *Server) cancelCommandSetups(serial string) *manualObserver {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for setup := range s.commandSetups[serial] {
 		setup.cancel()
 	}
+	m := s.manual[serial]
+	if m != nil {
+		// Fence late keypresses even when Stop overtakes them on the wire.
+		// The old session stays available for Stop, receipts and release.
+		m.stopped = true
+		m.stops++
+	}
+	return m
 }
 
 func waitCommandMeasurements(ctx context.Context, robot robotControl, idle bool) error {

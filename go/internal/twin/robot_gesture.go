@@ -22,7 +22,7 @@ func (s *Server) gestureIdle(serial string, reserved bool) bool {
 	}
 	defer s.openMu.Unlock()
 	s.mu.Lock()
-	busy := !reserved && len(s.commandSetups[serial]) != 0
+	busy := s.manual[serial] != nil || (!reserved && len(s.commandSetups[serial]) != 0)
 	for _, owner := range s.robots {
 		if owner.serial == serial {
 			busy = true

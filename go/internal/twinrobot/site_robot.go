@@ -87,6 +87,7 @@ type SiteRobotHazard struct {
 // UI polling renews the operator lease. The gateway independently stops
 // unrenewed velocity commands if this process or its transport disappears.
 type SiteRobot struct {
+	manualGuard                     func() error // isolated keyboard observer, no route admission
 	routeGuard                      func() error // active for a guarded, operator-supervised route
 	capture                         *twincapture.Recorder
 	geometryCache                   layeredGeometryCache
@@ -183,16 +184,26 @@ func newSiteRobot(ctx context.Context, cancel context.CancelFunc, client pb.Wend
 
 // Open uses the Linux agent's local, entitlement-protected connection.
 func Open(ctx context.Context, conn grpc.ClientConnInterface, serial string, capture *twincapture.Recorder) (*SiteRobot, error) {
-	return openRobotStream(ctx, conn, serial, capture, true)
+	return openRobotStream(ctx, conn, serial, capture, true, nil)
 }
 
 // OpenSupervised starts a passive sensor stream. Selecting a robot from the
 // room view must preserve its existing onboard avoidance configuration.
 func OpenSupervised(ctx context.Context, conn grpc.ClientConnInterface, serial string, capture *twincapture.Recorder) (*SiteRobot, error) {
-	return openRobotStream(ctx, conn, serial, capture, false)
+	return openRobotStream(ctx, conn, serial, capture, false, nil)
 }
 
-func openRobotStream(ctx context.Context, conn grpc.ClientConnInterface, serial string, capture *twincapture.Recorder, prepare bool) (*SiteRobot, error) {
+// OpenManualObserver starts sensor subscriptions without probing command
+// capabilities, sending Stop or changing onboard avoidance. Only this
+// operator's bounded steps use the existing supervised arrival-time policy.
+func OpenManualObserver(ctx context.Context, conn grpc.ClientConnInterface, serial string, capture *twincapture.Recorder, guard func() error) (*SiteRobot, error) {
+	if guard == nil {
+		return nil, errors.New("Manual controller preflight is unavailable.")
+	}
+	return openRobotStream(ctx, conn, serial, capture, false, guard)
+}
+
+func openRobotStream(ctx context.Context, conn grpc.ClientConnInterface, serial string, capture *twincapture.Recorder, prepare bool, manualGuard func() error) (*SiteRobot, error) {
 	if !unitree.ValidSerial(serial) {
 		return nil, errors.New("Invalid robot serial")
 	}
@@ -203,15 +214,24 @@ func openRobotStream(ctx context.Context, conn grpc.ClientConnInterface, serial 
 	if err != nil {
 		return nil, err
 	}
-	connected := false
+	connected, matches := false, 0
 	for _, robot := range listed.GetRobots() {
-		if robot.Serial == serial && robot.Paired {
-			if !robot.Connected {
+		if robot.GetSerial() != serial {
+			continue
+		}
+		matches++
+		if robot.GetPaired() {
+			if !robot.GetConnected() {
 				return nil, errors.New("The Go2 is paired but currently disconnected from this gateway. Check its link and retry once it is connected")
 			}
 			connected = true
-			break
+			if manualGuard == nil {
+				break
+			}
 		}
+	}
+	if manualGuard != nil && matches > 1 {
+		return nil, errors.New("Multiple pairings match this robot serial.")
 	}
 	if !connected {
 		return nil, errors.New("This robot serial has no saved pairing on the selected gateway. Check the selected robot and gateway")
@@ -220,7 +240,10 @@ func openRobotStream(ctx context.Context, conn grpc.ClientConnInterface, serial 
 	life, cancel := context.WithCancel(ctx)
 	r := newSiteRobot(life, cancel, pb.NewWendyUnitreeRobotServiceClient(conn), serial)
 	r.capture = capture
-	if prepare {
+	if manualGuard != nil {
+		r.manualGuard = manualGuard
+		r.allowUnobservedFloor = false
+	} else if prepare {
 		r.prepareDirectMovement(setup)
 	} else {
 		r.observed.SetArrivalTiming(false)
@@ -237,10 +260,16 @@ func openRobotStream(ctx context.Context, conn grpc.ClientConnInterface, serial 
 	r.lastPosePacket = time.Now()
 	// Video has its own subscription so decoding/backpressure cannot delay
 	// the observations used by the motion watchdog. Both end with this session.
-	r.videoFrames = make(chan []byte, 8)
-	go r.receiveVideo()
+	if manualGuard == nil {
+		r.videoFrames = make(chan []byte, 8)
+		go r.receiveVideo()
+		go r.runRoomTracking()
+	} else {
+		// A terminal stream error must invalidate the keyboard session.
+		// Never resume a previous operator's keypress on a new stream.
+		openStream = nil
+	}
 	go r.observeStreams(stream, openStream)
-	go r.runRoomTracking()
 	go r.run()
 	return r, nil
 }
@@ -302,7 +331,11 @@ func (r *SiteRobot) endObservationStream(err error) {
 	defer r.mu.Unlock()
 	if r.ctx.Err() == nil {
 		log.Printf("Go2 observation receive failed serial=%s: %v", r.serial, err)
-		r.disconnectStreamLocked("Go2 observation stream disconnected. Reconnecting to receive telemetry.")
+		message := "Go2 observation stream disconnected. Reconnecting to receive telemetry."
+		if r.manualGuard != nil {
+			message = "Go2 observation stream disconnected. Start a new manual session."
+		}
+		r.disconnectStreamLocked(message)
 	}
 }
 
@@ -710,6 +743,13 @@ func (r *SiteRobot) stopLocked() error {
 	return nil
 }
 func (r *SiteRobot) stepLocked(now time.Time) {
+	if r.manualGuard != nil {
+		if err := r.manualGuard(); err != nil {
+			r.message = err.Error()
+			r.stopLocked()
+			return
+		}
+	}
 	if r.routeGuard != nil {
 		if r.observed.UsingArrivalTime || r.observed.TimingUnavailable {
 			r.message = "Waiting for capture-timed Go2 LiDAR and odometry."
@@ -1264,6 +1304,11 @@ func (r *SiteRobot) snapshot(renew, includeMap bool) SiteRobotSnapshot {
 	s.UnderBodyAllowance = r.underBodyAllowance
 	s.AllowUnobservedFloor = r.allowUnobservedFloor
 	measurementErr := r.observed.MeasurementsReady(now)
+	if r.manualGuard != nil {
+		// In the keyboard panel readiness includes a measured floor. Each
+		// particular translation or turn still needs its swept clearance.
+		measurementErr = r.observed.Ready(now)
+	}
 	s.MeasurementsReady = measurementErr == nil && !r.closed && !r.stopUnconfirmed
 	switch {
 	case r.stopUnconfirmed:
