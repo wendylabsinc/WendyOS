@@ -1457,7 +1457,11 @@ jobs:
         run: |
           set -euo pipefail
           if response=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .draft 2>&1); then
-            if [[ "$response" == false ]]; then published=true; else published=false; fi
+            case "$response" in
+              false) published=true ;;
+              true) published=false ;;
+              *) echo "::error::Unexpected release state for $TAG"; exit 1 ;;
+            esac
           elif [[ "$response" == *"HTTP 404"* ]]; then
             published=false
           else
@@ -1469,13 +1473,13 @@ jobs:
       # The signing service trusts only this workflow on main; other refs skip.
       - name: Get code-signing token
         id: codesign-token
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && steps.release_state.outputs.published != 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           result-encoding: string
           script: return await core.getIDToken('pki.wendy.dev')
       - name: Sign release files
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && steps.release_state.outputs.published != 'true'
         env:
           CODESIGN_URL: https://codesign.pki.wendy.dev/v1/sign/blob
           CODESIGN_TOKEN: ${{ steps.codesign-token.outputs.result }}
@@ -1499,6 +1503,24 @@ jobs:
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Check the draft before locking it, or the published release before
+      # resuming downstream jobs. A published nightly can have zero assets.
+      - name: Verify release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.determine-version.outputs.tag_name }}
+          PRERELEASE: ${{ needs.determine-version.outputs.is_prerelease == 'true' }}
+          PUBLISHED: ${{ steps.release_state.outputs.published }}
+          RELEASE_ID: ${{ steps.create_release.outputs.id }}
+        run: |
+          set -euo pipefail
+          if [[ "$PUBLISHED" == true ]]; then
+            release="tags/$TAG"
+          else
+            release="${RELEASE_ID:?Missing draft release ID}"
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release" |
+            python3 .release-source/.github/scripts/verify-release-assets.py
       - name: Publish release
         if: steps.release_state.outputs.published != 'true'
         env:

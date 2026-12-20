@@ -1,6 +1,8 @@
 """The release inventory must have provenance from each producing job."""
 import copy
 import fnmatch
+import hashlib
+import json
 import os
 import subprocess
 import tempfile
@@ -108,38 +110,52 @@ class ReleaseProvenanceWorkflowTests(unittest.TestCase):
         steps = release['steps']
         gate = next(s for s in steps if s.get('name') == 'Tag the built commit')
         state = next(s for s in steps if s.get('name') == 'Check release state')
-        publish = next(s for s in steps if s.get('name') == 'Create Release')
-        go_live = next(s for s in steps if s.get('name') == 'Publish release')
+        upload = next(s for s in steps if s.get('name') == 'Create Release')
+        verify = next(s for s in steps if s.get('name') == 'Verify release assets')
+        publish = next(s for s in steps if s.get('name') == 'Publish release')
         inventory = next(s for s in steps if s.get('name') == 'List files')
         checkout = next(s for s in steps if s.get('name') == 'Checkout release verification')
         self.assertLess(steps.index(inventory), steps.index(checkout))
         self.assertLess(steps.index(checkout), steps.index(gate))
         self.assertLess(steps.index(gate), steps.index(state))
-        self.assertLess(steps.index(state), steps.index(publish))
-        self.assertEqual(steps.index(go_live), steps.index(publish) + 1)
+        self.assertLess(steps.index(state), steps.index(upload))
+        self.assertEqual(steps.index(verify), steps.index(upload) + 1)
+        self.assertEqual(steps.index(publish), steps.index(verify) + 1)
+        latest = next(s for s in steps if s.get('name') == "Update 'latest' tag")
+        self.assertLess(steps.index(publish), steps.index(latest))
         self.assertIn('FILES<<EOF', inventory['run'])
         self.assertEqual(checkout['with']['path'], '.release-source')
         self.assertNotIn('ref', checkout['with'])  # current built SHA, never moving main
         self.assertEqual(gate['run'].strip(), 'python3 .release-source/.github/scripts/verify-release.py')
-        for step in [gate, state]:
+        for step in [gate, state, verify]:
             self.assertFalse(step.get('continue-on-error', False))
             self.assertNotIn('if', step)  # default success(), not always()
         # Only an already published release skips these. The guard has no
         # status function, so GitHub still requires every earlier step to pass.
-        for step in [publish, go_live]:
+        for step in [upload, publish]:
             self.assertFalse(step.get('continue-on-error', False))
             self.assertEqual(step.get('if'), PUBLISHED_GUARD)
         self.assertEqual(state['id'], 'release_state')
         self.assertEqual(state['env']['TAG'], gate['env']['TAG'])
+        for name in ['Get code-signing token', 'Sign release files']:
+            signing = next(s for s in steps if s.get('name') == name)
+            self.assertEqual(signing['if'], "github.ref == 'refs/heads/main' && " + PUBLISHED_GUARD)
+            self.assertLess(steps.index(state), steps.index(signing))
+            self.assertLess(steps.index(signing), steps.index(upload))
         # Immutable releases lock a release when it is published: files go up
         # on a draft, and the release is published once, after every upload.
-        self.assertIs(publish['with']['draft'], True)
-        self.assertEqual(publish['id'], 'create_release')
-        self.assertEqual(go_live['env']['RELEASE_ID'], '${{ steps.create_release.outputs.id }}')
-        self.assertEqual(go_live['env']['MAKE_LATEST'], publish['with']['make_latest'])
-        self.assertEqual(publish['with']['files'], '${{ env.FILES }}')
-        self.assertEqual(publish['with']['target_commitish'], '${{ github.sha }}')
-        self.assertEqual(publish['with']['tag_name'], gate['env']['TAG'])
+        self.assertIs(upload['with']['draft'], True)
+        self.assertIs(upload['with']['fail_on_unmatched_files'], True)
+        self.assertEqual(upload['id'], 'create_release')
+        self.assertEqual(publish['env']['RELEASE_ID'], '${{ steps.create_release.outputs.id }}')
+        self.assertEqual(verify['env']['RELEASE_ID'], publish['env']['RELEASE_ID'])
+        self.assertEqual(verify['env']['PUBLISHED'], '${{ steps.release_state.outputs.published }}')
+        self.assertEqual(verify['env']['TAG'], gate['env']['TAG'])
+        self.assertEqual(verify['env']['PRERELEASE'], upload['with']['prerelease'])
+        self.assertEqual(publish['env']['MAKE_LATEST'], upload['with']['make_latest'])
+        self.assertEqual(upload['with']['files'], '${{ env.FILES }}')
+        self.assertEqual(upload['with']['target_commitish'], '${{ github.sha }}')
+        self.assertEqual(upload['with']['tag_name'], gate['env']['TAG'])
         self.assertEqual(release['permissions']['attestations'], 'read')
         self.assertFalse(any('attest-build-provenance@' in s.get('uses', '') for s in steps),
                          'release consumer must verify upstream provenance, not mint its own')
@@ -167,9 +183,12 @@ class ReleaseProvenanceWorkflowTests(unittest.TestCase):
             self.assertEqual(output.read_text().splitlines(),
                              ['FILES<<EOF'] + sorted('./'+a for a in assets) + ['EOF'])
 
-    def run_with_stub_gh(self, step, gh_body, **env):
+    def run_with_stub_gh(self, step, gh_body, files=(), **env):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            (root / '.release-source').symlink_to(ROOT, target_is_directory=True)
+            for name in files:
+                (root / name).write_bytes(name.encode())
             stub = root / 'bin' / 'gh'
             stub.parent.mkdir()
             stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$GH_ARGS"\n' + gh_body)
@@ -179,7 +198,8 @@ class ReleaseProvenanceWorkflowTests(unittest.TestCase):
             result = subprocess.run(
                 ['bash', '-e', '-c', step['run']], cwd=root, text=True, capture_output=True, timeout=10,
                 env=dict(os.environ, PATH=f"{stub.parent}:{os.environ['PATH']}", GH_ARGS=str(args),
-                         GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY='wendylabsinc/WendyOS', **env))
+                         GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY='wendylabsinc/WendyOS',
+                         FILES='\n'.join('./' + name for name in files), **env))
             return result, output.read_text(), args.read_text().splitlines() if args.exists() else []
 
     def test_release_state_tells_published_from_draft_and_stops_on_api_errors(self):
@@ -189,6 +209,7 @@ class ReleaseProvenanceWorkflowTests(unittest.TestCase):
             ('published', 'echo false', 0, 'published=true'),
             ('draft returned', 'echo true', 0, 'published=false'),
             ('draft or none', 'echo "gh: Not Found (HTTP 404)" >&2; exit 1', 0, 'published=false'),
+            ('invalid response', 'echo null', 1, ''),
             ('API error', 'echo "gh: Server Error (HTTP 502)" >&2; exit 1', 1, ''),
         ]
         for name, gh_body, code, output in cases:
@@ -197,6 +218,53 @@ class ReleaseProvenanceWorkflowTests(unittest.TestCase):
                 self.assertEqual(result.returncode != 0, code != 0, result.stderr)
                 self.assertEqual(written.strip(), output)
                 self.assertIn('repos/wendylabsinc/WendyOS/releases/tags/2026.12.18-120000', args)
+
+    def test_only_complete_drafts_and_matching_published_retries_can_proceed(self):
+        verify = next(s for s in self.workflow['jobs']['release']['steps']
+                      if s.get('name') == 'Verify release assets')
+        tag = '2026.12.19-212814'
+        names = ['agent.tar.gz', 'agent.tar.gz.mldsa.p7s', 'agent.tar.gz.ecdsa.p7s']
+        assets = [dict(name=n, state='uploaded', size=len(n),
+                       digest='sha256:' + hashlib.sha256(n.encode()).hexdigest()) for n in names]
+        for published in (True, False):
+            release = dict(tag_name=tag, prerelease=True, draft=not published, assets=assets)
+            cases = [
+                ('complete', {}, True),
+                ('no assets', {'assets': []}, False),
+                ('missing signature', {'assets': assets[:-1]}, False),
+                ('stale upload', {'assets': [*assets, dict(assets[0], name='extra.zip')]}, False),
+                ('unfinished upload', {'assets': [dict(assets[0], state='starter'), *assets[1:]]}, False),
+                ('empty signature', {'assets': [*assets[:-1], dict(assets[-1], size=0)]}, False),
+                ('different build', {'assets': [dict(assets[0], digest='sha256:' + '0' * 64), *assets[1:]]}, False),
+                ('wrong state', {'draft': published}, False),
+                ('wrong channel', {'prerelease': False}, False),
+                ('wrong tag', {'tag_name': 'another'}, False),
+            ]
+            for label, change, allowed in cases:
+                with self.subTest(published=published, case=label):
+                    result, _, args = self.run_with_stub_gh(
+                        verify, 'echo "$RELEASE"', files=names[:1] if published else names,
+                        GITHUB_REF='refs/heads/main', TAG=tag, PRERELEASE='true',
+                        PUBLISHED=str(published).lower(), RELEASE_ID='' if published else '42',
+                        RELEASE=json.dumps({**release, **change}))
+                    self.assertEqual(result.returncode == 0, allowed, result.stderr)
+                    endpoint = f'tags/{tag}' if published else '42'
+                    self.assertIn(f'repos/wendylabsinc/WendyOS/releases/{endpoint}', args)
+
+    def test_unsigned_dev_release_still_requires_a_successful_asset_lookup(self):
+        verify = next(s for s in self.workflow['jobs']['release']['steps']
+                      if s.get('name') == 'Verify release assets')
+        name = 'cli.zip'
+        asset = dict(name=name, state='uploaded', size=len(name),
+                     digest='sha256:' + hashlib.sha256(name.encode()).hexdigest())
+        release = dict(tag_name='1-dev', prerelease=False, draft=False, assets=[asset])
+        for status in (0, 1):
+            with self.subTest(api_status=status):
+                result, _, _ = self.run_with_stub_gh(
+                    verify, f'echo "$RELEASE"; exit {status}', files=[name],
+                    GITHUB_REF='refs/heads/candidate', TAG='1-dev', PRERELEASE='false',
+                    PUBLISHED='true', RELEASE_ID='', RELEASE=json.dumps(release))
+                self.assertEqual(result.returncode == 0, status == 0, result.stderr)
 
     def test_publish_step_publishes_the_uploaded_draft(self):
         go_live = next(s for s in self.workflow['jobs']['release']['steps']
