@@ -113,7 +113,7 @@ func (a *sensorROS2DataAdapter) Discover(context.Context) []data.Source {
 // A source that asks only for a picture that cannot be made here keeps its
 // data instead, and its result says so. The data of a campaign that was armed
 // opens with the pre-roll kept for it.
-func (a *sensorROS2DataAdapter) Start(_ context.Context, session data.CaptureSession, selected []data.Source) (runningDataCapture, error) {
+func (a *sensorROS2DataAdapter) Start(ctx context.Context, session data.CaptureSession, selected []data.Source) (runningDataCapture, error) {
 	armed := a.takeArmed(session.CampaignKey)
 	var kept, pictured []data.Source
 	notes := map[string]string{}
@@ -143,18 +143,26 @@ func (a *sensorROS2DataAdapter) Start(_ context.Context, session data.CaptureSes
 	if len(kept)+len(pictured) == 0 {
 		return nil, nil
 	}
-	var bag *sensorROS2Capture
+	capture := &sensorPicturedCapture{notes: notes}
 	if len(kept) > 0 {
 		var err error
-		if bag, err = a.startBag(session, kept, armed); err != nil {
+		if capture.bag, err = a.startBag(session, kept, armed); err != nil {
 			armed.release()
-			return nil, err
+			if !session.ContinueOnSourceError || ctx.Err() != nil {
+				return nil, err
+			}
+			for _, source := range kept {
+				if source.Capture.StoresPicture() && notes[source.ID] == "" {
+					notes[source.ID] = "readings not captured: " + err.Error()
+				} else {
+					capture.stopResult = append(capture.stopResult, data.SourceStartFailure(source, err))
+				}
+			}
 		}
 	}
-	if len(pictured) == 0 && len(notes) == 0 {
-		return bag, nil
+	if capture.bag != nil && len(pictured) == 0 && len(notes) == 0 {
+		return capture.bag, nil
 	}
-	capture := &sensorPicturedCapture{bag: bag, notes: notes}
 	for _, source := range pictured {
 		topic, _ := sensorBridgeTopic(source.ID)
 		capture.pictures = append(capture.pictures, a.pictures.record(session, source, topic))

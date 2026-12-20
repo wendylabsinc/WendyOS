@@ -220,7 +220,7 @@ func (m *Manager) Sources(ctx context.Context) []Source {
 	m.mu.Unlock()
 	out := DiscoverSources()
 	if provider != nil {
-		out = append(out, provider(ctx)...)
+		out = appendRecordingSources(out, provider(ctx))
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -247,7 +247,19 @@ func (m *Manager) discoverSources() []Source {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sourceDiscoveryTimeout)
 	defer cancel()
-	return append(out, provider(ctx)...)
+	return appendRecordingSources(out, provider(ctx))
+}
+
+// A reserved Go2 camera is visible only to the owner's live detector. Keep
+// even its serial out of general inventories and unavailable-source manifests
+// if a recording adapter ever advertises it.
+func appendRecordingSources(out, sources []Source) []Source {
+	for _, s := range sources {
+		if s.Kind != "camera" || !strings.HasPrefix(s.ID, "unitree:") {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 type bufferedRecord struct {
@@ -544,7 +556,17 @@ func (m *Manager) Start(opts StartOptions) (Manifest, error) {
 			m.warnf("%s", note)
 		}
 	}
-	selected, err := selectSources(discovered, include, exclude)
+	// The campaign resolver used an earlier inventory. A microphone unplugged
+	// since then must cost a continuous segment only that microphone.
+	if opts.ContinuousCampaign {
+		var absent []Source
+		include, absent = recheckContinuousSources(discovered, include)
+		opts.UnresolvedSources = append(opts.UnresolvedSources, absent...)
+	}
+	var selected []Source
+	if len(include) != 0 || len(opts.Sources) == 0 {
+		selected, err = selectSources(discovered, include, exclude)
+	}
 	if err != nil {
 		_ = os.Remove(dir)
 		return Manifest{}, err
@@ -772,10 +794,14 @@ func (m *Manager) ApplyCaptureResults(key string, results []CaptureResult) error
 				stats.ActualOffset = *result.ActualOffset
 			}
 			stats.Count = result.Count
+			stats.AudioActivity = result.AudioActivity
 			stats.Drops = result.Drops
 			stats.ArmedDrops = result.ArmedDrops
 			if result.DropAccounting != "" {
 				stats.DropAccounting = result.DropAccounting
+				if result.DropAccounting == DropAccountingSourceAbsent {
+					stats.Source.Healthy = false
+				}
 			}
 			stats.MappingError = result.MappingError
 			stats.Discontinuities = result.Discontinuities
@@ -2052,7 +2078,37 @@ func (m *Manager) recoverPartial(dir string) error {
 // applies, exported so `wendy data sources` marks the same sources it would
 // record rather than restating the rule and drifting from it.
 func RecordedByDefault(s Source) bool {
-	return s.Healthy
+	// Paired front cameras belong only to the owner's live detector.
+	return s.Healthy && !(s.Kind == "camera" && strings.HasPrefix(s.ID, "unitree:"))
+}
+
+func recheckContinuousSources(discovered []Source, requested []string) ([]string, []Source) {
+	current := make(map[string]Source, len(discovered))
+	for _, source := range discovered {
+		current[source.ID] = source
+	}
+	var selected []string
+	var absent []Source
+	for _, id := range requested {
+		source, ok := current[id]
+		if ok && RecordedByDefault(source) {
+			selected = append(selected, id)
+			continue
+		}
+		if !ok {
+			kind, _, _ := strings.Cut(id, ":")
+			switch kind {
+			case "v4l2", "ipcamera", "unitree":
+				kind = "camera"
+			}
+			source = Source{ID: id, Kind: kind, Detail: "Source disappeared between discovery and capture startup."}
+		} else {
+			source.Detail = strings.TrimSpace(source.Detail + " Unavailable at capture startup. " + source.UnusableReason)
+			source.Healthy = false
+		}
+		absent = append(absent, source)
+	}
+	return selected, absent
 }
 
 func selectSources(all []Source, include, exclude []string) ([]Source, error) {

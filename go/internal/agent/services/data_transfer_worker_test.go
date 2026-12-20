@@ -230,9 +230,9 @@ func newTestWorker(mgr *data.Manager, client cloudpb.DataIngestServiceClient) *D
 		// destination upload in tests that exercise the upload mechanics rather
 		// than the destination policy. The no-upload-by-default behaviour is
 		// pinned separately in TestDefaultIsNoUploadAndWendyAliasIsProduction.
-		ingestHost: "ingest.test",
+		defaultDestination: ingestDestination{host: "ingest.test"},
 	}
-	w.factory = func(context.Context, string) (cloudpb.DataIngestServiceClient, func(), error) {
+	w.factory = func(context.Context, ingestDestination) (cloudpb.DataIngestServiceClient, func(), error) {
 		return client, func() {}, nil
 	}
 	return w
@@ -557,7 +557,7 @@ func runEndpointPass(t *testing.T, endpoint string) *fakeIngestServer {
 	}
 	w.SetIngestEndpoint(endpoint)
 	client := startFakeIngest(t, srv)
-	w.factory = func(context.Context, string) (cloudpb.DataIngestServiceClient, func(), error) {
+	w.factory = func(context.Context, ingestDestination) (cloudpb.DataIngestServiceClient, func(), error) {
 		return client, func() {}, nil
 	}
 
@@ -599,26 +599,26 @@ func TestDefaultIsNoUploadAndWendyAliasIsProduction(t *testing.T) {
 	if got := w.IngestEndpoint(); got != "" {
 		t.Fatalf("default ingest endpoint = %q, want empty (no upload by default)", got)
 	}
-	if got := w.destinationFor(data.Manifest{}); got != "" {
+	if got := w.destinationFor(data.Manifest{}); got != (ingestDestination{}) {
 		t.Fatalf("destinationFor(no campaign, no default) = %q, want empty (no upload)", got)
 	}
 	// The wendy/default aliases (case-insensitive) resolve to the production
 	// platform.
 	for _, alias := range []string{"wendy", "default", "WENDY", "Default"} {
 		w.SetIngestEndpoint(alias)
-		if got := w.destinationFor(data.Manifest{}); got != productionIngestHost {
-			t.Fatalf("destinationFor(default=%q) = %q, want the production host %q", alias, got, productionIngestHost)
+		if got := w.destinationFor(data.Manifest{}); got != (ingestDestination{wendyCloud: true}) {
+			t.Fatalf("destinationFor(default=%q) = %q, want Wendy Cloud", alias, got)
 		}
 	}
 	// WENDY_DATA_INGEST_URL (via SetIngestEndpoint) may set a device-wide default
 	// host for dev; a campaign destination still overrides it per episode.
 	w.SetIngestEndpoint("dev.ingest:443")
-	if got := w.destinationFor(data.Manifest{}); got != "dev.ingest:443" {
+	if got := w.destinationFor(data.Manifest{}); got != (ingestDestination{host: "dev.ingest:443"}) {
 		t.Fatalf("destinationFor(dev default) = %q, want %q", got, "dev.ingest:443")
 	}
 	// Clearing the default returns to no-upload.
 	w.SetIngestEndpoint("")
-	if got := w.destinationFor(data.Manifest{}); got != "" {
+	if got := w.destinationFor(data.Manifest{}); got != (ingestDestination{}) {
 		t.Fatalf("destinationFor(cleared default) = %q, want empty", got)
 	}
 }
@@ -692,21 +692,31 @@ export:
 	w := NewDataTransferWorker(zap.NewNop(), mgr, nil)
 
 	routed := data.Manifest{Trigger: data.EpisodeTrigger{CampaignName: "routed"}}
-	if got := w.destinationFor(routed); got != "alt.ingest.example:8443" {
+	if got := w.destinationFor(routed); got != (ingestDestination{host: "alt.ingest.example:8443"}) {
 		t.Fatalf("destinationFor(routed) = %q, want the campaign override %q (scheme and path stripped)", got, "alt.ingest.example:8443")
 	}
 	towendy := data.Manifest{Trigger: data.EpisodeTrigger{CampaignName: "towendy"}}
-	if got := w.destinationFor(towendy); got != productionIngestHost {
-		t.Fatalf("destinationFor(towendy, destination: wendy) = %q, want the production host %q", got, productionIngestHost)
+	if got := w.destinationFor(towendy); got != (ingestDestination{wendyCloud: true}) {
+		t.Fatalf("destinationFor(towendy, destination: wendy) = %q, want Wendy Cloud", got)
 	}
 	// No destination and no device-wide default: the episode does not upload.
 	plain := data.Manifest{Trigger: data.EpisodeTrigger{CampaignName: "plain"}}
-	if got := w.destinationFor(plain); got != "" {
+	if got := w.destinationFor(plain); got != (ingestDestination{}) {
 		t.Fatalf("destinationFor(plain, no destination) = %q, want empty (no upload)", got)
 	}
 	unknown := data.Manifest{Trigger: data.EpisodeTrigger{CampaignName: "nope"}}
-	if got := w.destinationFor(unknown); got != "" {
+	if got := w.destinationFor(unknown); got != (ingestDestination{}) {
 		t.Fatalf("destinationFor(unknown campaign) = %q, want empty (no upload)", got)
+	}
+}
+
+func deployUploadCampaign(t *testing.T, mgr *data.Manager, name, when, dest string) {
+	t.Helper()
+	plan := "version: 1\nname: " + name + "\nsources:\n  - telemetry: true\n" +
+		"capture:\n  buffer: 0s\n  drain: 0s\n  after_trigger: 1h\n  triggers:\n    - event: go\n" +
+		"upload:\n  when: " + when + "\n  destination: " + dest + "\nexport:\n  annotation: cvat\n"
+	if _, err := mgr.DeployCampaign([]byte(plan)); err != nil {
+		t.Fatalf("deploy %s: %v", name, err)
 	}
 }
 
@@ -718,34 +728,67 @@ func TestRunPassGroupsByDestination(t *testing.T) {
 	for _, c := range []struct{ name, dest string }{
 		{"to-alt", "alt.example:8443"},
 		{"to-wendy", "wendy"},
+		{"to-default", "default"},
 	} {
-		yaml := "version: 1\nname: " + c.name + "\nsources:\n  - telemetry: true\n" +
-			"capture:\n  buffer: 0s\n  drain: 0s\n  after_trigger: 1h\n  triggers:\n    - event: go\n" +
-			"upload:\n  when: always\n  destination: " + c.dest + "\nexport:\n  annotation: cvat\n"
-		if _, err := mgr.DeployCampaign([]byte(yaml)); err != nil {
-			t.Fatalf("deploy %s: %v", c.name, err)
-		}
+		deployUploadCampaign(t, mgr, c.name, "always", c.dest)
 	}
-	// Two episodes for one destination, one for the other: dial count must be
-	// per-destination, not per-episode.
+	// Both hosted aliases share one connection.
 	writeFixtureEpisode(t, root, "ep-alt-1", "to-alt", "pending", map[string][]byte{"blob.bin": []byte("x")})
 	writeFixtureEpisode(t, root, "ep-alt-2", "to-alt", "pending", map[string][]byte{"blob.bin": []byte("y")})
 	writeFixtureEpisode(t, root, "ep-wendy-1", "to-wendy", "pending", map[string][]byte{"blob.bin": []byte("z")})
+	writeFixtureEpisode(t, root, "ep-default", "to-default", "pending", map[string][]byte{"blob.bin": []byte("d")})
 
 	w := newTestWorker(mgr, startFakeIngest2(t, newFakeIngestServer()))
 	// runPass processes the backlog in one goroutine, so this map needs no lock.
-	dialed := map[string]int{}
+	dialed := map[ingestDestination]int{}
 	inner := w.factory
-	w.factory = func(ctx context.Context, host string) (cloudpb.DataIngestServiceClient, func(), error) {
-		dialed[host]++
-		return inner(ctx, host)
+	w.factory = func(ctx context.Context, dest ingestDestination) (cloudpb.DataIngestServiceClient, func(), error) {
+		dialed[dest]++
+		return inner(ctx, dest)
 	}
 
 	if err := w.runPass(context.Background()); err != nil {
 		t.Fatalf("runPass: %v", err)
 	}
-	if dialed["alt.example:8443"] != 1 || dialed[productionIngestHost] != 1 || len(dialed) != 2 {
-		t.Fatalf("dialed = %v, want alt.example:8443 and %s each dialed exactly once", dialed, productionIngestHost)
+	if dialed[ingestDestination{host: "alt.example:8443"}] != 1 || dialed[ingestDestination{wendyCloud: true}] != 1 || len(dialed) != 2 {
+		t.Fatalf("dialed = %v, want alt.example:8443 and Wendy Cloud each dialed exactly once", dialed)
+	}
+}
+
+func TestHostedRoutingErrorKeepsQueueAndAllowsExplicitUpload(t *testing.T) {
+	mgr, root := newTestManager(t)
+	files := map[string][]byte{"blob.bin": []byte("data")}
+	deployUploadCampaign(t, mgr, "hosted", "always", "wendy")
+	deployUploadCampaign(t, mgr, "explicit", "always", "alt.example:8443")
+	deployUploadCampaign(t, mgr, "manual", "manual", "manual.example:8443")
+	for _, campaign := range []string{"hosted", "explicit", "manual"} {
+		writeFixtureEpisode(t, root, "ep-"+campaign, campaign, "pending", files)
+	}
+
+	certPEM, keyPEM := ecdsaCertKeyPEM(t) // A legacy identity without a tenant UUID.
+	w := newTestWorker(mgr, startFakeIngest(t, newFakeIngestServer()))
+	w.provisioningSvc = &ProvisioningService{enrolled: true, certPEM: certPEM, keyPEM: []byte(keyPEM)}
+	explicit := w.factory
+	w.factory = func(ctx context.Context, dest ingestDestination) (cloudpb.DataIngestServiceClient, func(), error) {
+		if dest.wendyCloud {
+			return w.dialFactory(ctx, dest)
+		}
+		if dest.host != "alt.example:8443" {
+			t.Fatalf("unexpected dial to %s", dest)
+		}
+		return explicit(ctx, dest)
+	}
+	if err := w.runPass(context.Background()); err == nil || !strings.Contains(err.Error(), "device certificate") {
+		t.Fatalf("expected a hosted enrollment error, got %v", err)
+	}
+	if state := uploadState(t, mgr, "ep-hosted"); state.State != uploadStatePending || state.Attempts != 0 {
+		t.Fatalf("unroutable hosted episode: %+v", state)
+	}
+	if state := uploadState(t, mgr, "ep-explicit"); state.State != uploadStateUploaded {
+		t.Fatalf("explicit upload: %+v", state)
+	}
+	if state := uploadState(t, mgr, "ep-manual"); state.State != uploadStatePending {
+		t.Fatalf("manual episode: %+v", state)
 	}
 }
 

@@ -70,6 +70,7 @@ func TestGo2PresenceRequiresAnExplicitLocalOnlyPlan(t *testing.T) {
 		{"when: manual", "when: always"},
 		{"when: manual", "when: manual, destination: wendy"},
 		{"buffer: 0s", "buffer: 5s"},
+		{"triggers: [{event: person_detected}]", "mode: continuous"},
 		{"version: 1", "version: 1\nnotify: {on: detection}"},
 		{"version: 1", "version: 1\nfleet: robots"},
 	} {

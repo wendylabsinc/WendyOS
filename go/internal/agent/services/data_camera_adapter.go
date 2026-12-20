@@ -130,31 +130,20 @@ func (a *cameraDataAdapter) Start(ctx context.Context, session data.CaptureSessi
 		}
 		// A campaign that armed this camera for pre-roll flushes its standby ring
 		// into the opening frames and continues live on the same subscription.
+		var capture *cameraCapture
 		if pre := armed[source.ID]; pre != nil {
 			delete(armed, source.ID)
-			capture, _, err := pre.activate(session)
-			if err != nil {
-				// Pre-roll activation failed (for example the camera faulted mid
-				// arm). Fall back to a fresh live capture so the episode still
-				// records this camera from the trigger rather than losing it.
-				capture, err = a.startOne(ctx, session, source, devID)
-			}
-			if isCameraCaptureRefusal(err) {
-				group.refused = append(group.refused, data.CaptureResult{
-					SourceID:     source.ID,
-					SourceDetail: strings.TrimSpace(source.Detail + " (not captured: " + err.Error() + ")"),
-				})
-				continue
-			}
-			if err != nil {
-				_, _ = group.Stop(context.Background())
-				a.disarmAll(armed)
-				return nil, fmt.Errorf("%s: %w", source.ID, err)
-			}
-			group.captures = append(group.captures, capture)
+			// A faulted standby ring may still recover with a fresh live capture.
+			capture, _, _ = pre.activate(session)
+		}
+		var err error
+		if capture == nil {
+			capture, err = a.startOne(ctx, session, source, devID)
+		}
+		if err != nil && session.ContinueOnSourceError && ctx.Err() == nil {
+			group.refused = append(group.refused, data.SourceStartFailure(source, err))
 			continue
 		}
-		capture, err := a.startOne(ctx, session, source, devID)
 		if isCameraCaptureRefusal(err) {
 			// Another consumer holds this camera at explicitly requested
 			// parameters that conflict with the campaign's, or apps share it
@@ -171,6 +160,7 @@ func (a *cameraDataAdapter) Start(ctx context.Context, session data.CaptureSessi
 		}
 		if err != nil {
 			_, _ = group.Stop(context.Background())
+			a.disarmAll(armed)
 			return nil, fmt.Errorf("%s: %w", source.ID, err)
 		}
 		group.captures = append(group.captures, capture)
