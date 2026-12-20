@@ -52,15 +52,18 @@ const (
 	EntitlementNPU     = "npu"
 	EntitlementPersist = "persist"
 	EntitlementAudio   = "audio"
-	EntitlementCamera  = "camera"
-	EntitlementUSB     = "usb"
-	EntitlementI2C     = "i2c"
-	EntitlementGPIO    = "gpio"
-	EntitlementSPI     = "spi"
-	EntitlementInput   = "input"
-	EntitlementSerial  = "serial"
-	EntitlementMCP     = "mcp"
-	EntitlementDisplay = "display"
+	// RecordingAudio reads an explicit campaign's recorded PCM only. It
+	// deliberately does not imply the hardware and speaker access of audio.
+	EntitlementRecordingAudio = "recording-audio"
+	EntitlementCamera         = "camera"
+	EntitlementUSB            = "usb"
+	EntitlementI2C            = "i2c"
+	EntitlementGPIO           = "gpio"
+	EntitlementSPI            = "spi"
+	EntitlementInput          = "input"
+	EntitlementSerial         = "serial"
+	EntitlementMCP            = "mcp"
+	EntitlementDisplay        = "display"
 	// EntitlementEpisodeWrite grants write access to the device's episode
 	// recorder through the app-private episode event socket, and nothing else.
 	// The app pushes its own event and prediction records into whatever
@@ -107,6 +110,7 @@ var ValidEntitlementTypes = []string{
 	EntitlementNPU,
 	EntitlementPersist,
 	EntitlementAudio,
+	EntitlementRecordingAudio,
 	EntitlementCamera,
 	EntitlementUSB,
 	EntitlementI2C,
@@ -140,31 +144,32 @@ var deprecatedEntitlementReplacements = map[string]string{
 
 // allowedKeys maps each entitlement type to the set of JSON keys that are valid for it.
 var allowedKeys = map[string][]string{
-	EntitlementNetwork:       {"type", "mode", "ports", "serviceCIDR"},
-	EntitlementBluetooth:     {"type", "mode"},
-	EntitlementAvahi:         {"type"},
-	EntitlementNAN:           {"type"},
-	EntitlementVideo:         {"type", "mode", "allowlist", "format", "stamp", "preset", "size"},
-	EntitlementGPU:           {"type"},
-	EntitlementNPU:           {"type"},
-	EntitlementPersist:       {"type", "name", "path"},
-	EntitlementAudio:         {"type"},
-	EntitlementCamera:        {"type", "mode", "allowlist", "format", "stamp", "preset", "size", "user", "password"},
-	EntitlementUSB:           {"type"},
-	EntitlementI2C:           {"type", "device"},
-	EntitlementGPIO:          {"type", "pins"},
-	EntitlementSPI:           {"type"},
-	EntitlementInput:         {"type"},
-	EntitlementSerial:        {"type", "device"},
-	EntitlementMCP:           {"type", "port"},
-	EntitlementDisplay:       {"type"},
-	EntitlementEpisodeWrite:  {"type", "streams"},
-	EntitlementNotifications: {"type"},
-	EntitlementAdmin:         {"type"},
-	EntitlementSensorRead:    {"type"},
-	EntitlementBuild:         {"type"},
-	EntitlementHTTP:          {"type", "port"},
-	EntitlementArduinoBridge: {"type"},
+	EntitlementNetwork:        {"type", "mode", "ports", "serviceCIDR"},
+	EntitlementBluetooth:      {"type", "mode"},
+	EntitlementAvahi:          {"type"},
+	EntitlementNAN:            {"type"},
+	EntitlementVideo:          {"type", "mode", "allowlist", "format", "stamp", "preset", "size"},
+	EntitlementGPU:            {"type"},
+	EntitlementNPU:            {"type"},
+	EntitlementPersist:        {"type", "name", "path"},
+	EntitlementAudio:          {"type"},
+	EntitlementRecordingAudio: {"type", "campaign", "revision", "allowlist"},
+	EntitlementCamera:         {"type", "mode", "allowlist", "format", "stamp", "preset", "size", "user", "password"},
+	EntitlementUSB:            {"type"},
+	EntitlementI2C:            {"type", "device"},
+	EntitlementGPIO:           {"type", "pins"},
+	EntitlementSPI:            {"type"},
+	EntitlementInput:          {"type"},
+	EntitlementSerial:         {"type", "device"},
+	EntitlementMCP:            {"type", "port"},
+	EntitlementDisplay:        {"type"},
+	EntitlementEpisodeWrite:   {"type", "streams"},
+	EntitlementNotifications:  {"type"},
+	EntitlementAdmin:          {"type"},
+	EntitlementSensorRead:     {"type"},
+	EntitlementBuild:          {"type"},
+	EntitlementHTTP:           {"type", "port"},
+	EntitlementArduinoBridge:  {"type"},
 }
 
 // Platform constants identify the target hardware family.
@@ -885,10 +890,12 @@ func CameraAllowlistEntries(entitlements []Entitlement) []string {
 
 // Entitlement represents a single entitlement entry in wendy.json.
 type Entitlement struct {
+	Campaign  string                     `json:"campaign,omitempty"`
+	Revision  string                     `json:"revision,omitempty"`
 	Streams   map[string]RecordingStream `json:"streams,omitempty"`
 	Type      string                     `json:"type"`
 	Mode      string                     `json:"mode,omitempty"`      // Network, Bluetooth, Video, Camera ("direct")
-	Allowlist []string                   `json:"allowlist,omitempty"` // Camera, Video
+	Allowlist []string                   `json:"allowlist,omitempty"` // Camera, Video, RecordingAudio
 	Format    string                     `json:"format,omitempty"`    // Camera, Video
 	Stamp     string                     `json:"stamp,omitempty"`     // Camera, Video
 	Preset    string                     `json:"preset,omitempty"`    // Camera, Video
@@ -1504,6 +1511,9 @@ func (c *AppConfig) Validate() error {
 	if err := validateEntitlements(c.Entitlements, "entitlement"); err != nil {
 		return err
 	}
+	if _, err := RecordingAudioGrant(c.AppID, c.ServiceName, c.Entitlements); err != nil {
+		return err
+	}
 
 	if err := validateMCU(c.MCU); err != nil {
 		return err
@@ -1582,6 +1592,9 @@ func (c *AppConfig) Validate() error {
 			return err
 		}
 		if err := validateEntitlements(svc.Entitlements, fmt.Sprintf("services[%q].entitlement", name)); err != nil {
+			return err
+		}
+		if _, err := RecordingAudioGrant(c.AppID, name, svc.Entitlements); err != nil {
 			return err
 		}
 		if err := validateCameraEntries(c.containerEntitlements(name, svc)); err != nil {
@@ -1790,6 +1803,9 @@ func (c *AppConfig) ValidateComposeCompanion() error {
 	if err := ValidateAppID(c.AppID); err != nil {
 		return err
 	}
+	if _, err := RecordingAudioGrant(c.AppID, "compose", c.Entitlements); err != nil {
+		return err
+	}
 
 	if err := validateEntitlements(c.Entitlements, "entitlement"); err != nil {
 		return err
@@ -1811,6 +1827,9 @@ func (c *AppConfig) ValidateComposeCompanion() error {
 			return err
 		}
 		if err := validateEntitlements(svc.Entitlements, fmt.Sprintf("services[%q].entitlement", name)); err != nil {
+			return err
+		}
+		if _, err := RecordingAudioGrant(c.AppID, name, svc.Entitlements); err != nil {
 			return err
 		}
 		if err := validateCameraEntries(c.containerEntitlements(name, svc)); err != nil {
