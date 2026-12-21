@@ -36,7 +36,7 @@ out = Path(sys.argv[1]).resolve()
 source = Path('go/internal/agent/services/video_pipeline_shape.go').resolve()
 original = source.read_text()
 # Every launch keeps the encoder, as before the producer read encoder demand.
-before, after = 'pipelineShape{encode: demand.wantEncoded()}', 'pipelineShape{encode: true}'
+before, after = 'pipelineShape{encode: d.wantEncoded()}', 'pipelineShape{encode: true}'
 if original.count(before) != 1:
     raise SystemExit('encoder-always: source mutation no longer identifies exactly one site')
 replacement = out / 'encoder-always.go'

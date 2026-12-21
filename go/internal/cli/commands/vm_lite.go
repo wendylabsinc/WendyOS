@@ -218,7 +218,9 @@ func connectLiteSimulator(ctx context.Context, name, addr string) (*SelectedDevi
 			return nil, err
 		}
 		client := liteclient.NewWendyLiteClient()
-		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
+		// Simulator connections on GitHub-hosted runners can take 4–6 seconds,
+		// mostly in the TLS handshake. Leave room for slower runs.
+		attempt, cancel := context.WithTimeout(ctx, 12*time.Second)
 		err = client.ConnectInsecureContext(attempt, addr)
 		cancel()
 		if err == nil {

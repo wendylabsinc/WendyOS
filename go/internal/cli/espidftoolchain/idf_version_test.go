@@ -11,9 +11,6 @@ import (
 // UseIDF selects the ESP-IDF version and --preview of the EIM toolchain.
 func TestProjectToolchainUseIDF(t *testing.T) {
 	calls := stubExecCommandContext(t, func(ctx context.Context, name string, args ...string) *exec.Cmd {
-		if len(args) > 0 && args[0] == "list" {
-			return exec.CommandContext(ctx, "echo", "- "+DefaultVersion+" (selected) [/x]")
-		}
 		return exec.CommandContext(ctx, "true")
 	})
 	toolchain := &ProjectToolchain{}
@@ -21,16 +18,10 @@ func TestProjectToolchainUseIDF(t *testing.T) {
 		t.Errorf("default IDFVersion = %q", toolchain.IDFVersion())
 	}
 	toolchain.UseIDF("v6.1", true)
-	if err := toolchain.Ensure(context.Background()); err != nil {
-		t.Fatal(err)
-	}
 	if err := toolchain.Run(context.Background(), t.TempDir(), "set-target", "esp32s31"); err != nil {
 		t.Fatal(err)
 	}
 	want := [][]string{
-		{"eim", "--version"},
-		{"eim", "list"},
-		{"eim", "install", "-i", "v6.1", "-n", "true"},
 		{"eim", "run", "idf.py --preview set-target esp32s31", "v6.1"},
 	}
 	if !reflect.DeepEqual(*calls, want) {

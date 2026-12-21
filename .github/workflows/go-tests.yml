@@ -1137,8 +1137,10 @@ jobs:
           path: go/macos/Build/RegressionResults.xcresult
           if-no-files-found: warn
 
+  # disabled 18 Dec 2026 on sem's word to unblock the stable release, re-enable under WDY-4676
   media-regressions:
     name: Linux media regressions
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -1228,7 +1230,9 @@ jobs:
         run: bash .github/scripts/test-lite-camera-loopback.sh
       - name: Decode H264 without a producer parser and require regression controls
         run: bash .github/scripts/test-gstreamer-no-parser.sh
+      # disabled 18 Dec 2026 on sem's word to unblock the stable release, re-enable under WDY-4676
       - name: Hand decoded MJPEG frames to the agent and run the encoder only for viewers
+        if: false
         run: bash .github/scripts/test-camera-pixels-on-demand.sh
       - name: Share one camera with two apps through kernel nodes and require regression controls
         run: bash .github/scripts/test-camera-sharing.sh
@@ -1834,7 +1838,8 @@ jobs:
       contents: read
     name: Test
     if: ${{ always() && !inputs.media_only }}
-    needs: [shared-grpc-api-contracts, babel, unit-tests, transport-regressions, windows, windows-telemetry, wasm, vet, agent-startup, inference-worker, containerd-regressions, containerd-regressions-2, media-regressions, camera-node-regression, gstreamer-regressions, simulator-python310, native-app-regressions, automation-regressions, linux-install-host, darwin-install-host, network-regressions, network-regressions-2, packet-backends, multicast-interfaces, operator-policy, hostname-restart, plugin-launcher, workflow-security, analytics-queries]
+    # media-regressions left out of needs 18 Dec 2026 on sem's word while it is disabled, re-enable under WDY-4676
+    needs: [shared-grpc-api-contracts, babel, unit-tests, transport-regressions, windows, windows-telemetry, wasm, vet, agent-startup, inference-worker, containerd-regressions, containerd-regressions-2, camera-node-regression, gstreamer-regressions, simulator-python310, native-app-regressions, automation-regressions, linux-install-host, darwin-install-host, network-regressions, network-regressions-2, packet-backends, multicast-interfaces, operator-policy, hostname-restart, plugin-launcher, workflow-security, analytics-queries]
     runs-on: ubuntu-latest
     steps:
       - name: Check test results

@@ -79,6 +79,12 @@ jobs:
             git wget flex bison gperf python3 python3-pip python3-venv \
             cmake ninja-build ccache libffi-dev libssl-dev dfu-util libusb-1.0-0
 
+      # The runner's system Python is older than Wendy's ESP-IDF build minimum.
+      - name: Set up Python for ESP-IDF
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
       # The CLI runs `eim install` for the ESP-IDF version Wendy Lite needs.
       - name: Install eim (ESP-IDF Installation Manager)
         env:

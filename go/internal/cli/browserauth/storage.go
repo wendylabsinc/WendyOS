@@ -48,7 +48,8 @@ type savedSession struct {
 }
 
 func (s *Session) saveLocked() error {
-	if s.Store == nil {
+	// A sign-in is saved only with its certificate (CompleteRedirectBeforeCertificate).
+	if s.Store == nil || s.certificate.PemCertificate == "" {
 		return nil
 	}
 	saved := savedSession{1, s.meta.Issuer, s.privatePEM, s.certificate, s.tokens, s.profile}
@@ -129,6 +130,9 @@ func (s *Session) rotateCloudToken(ctx context.Context) error {
 	}
 	if claims["sub"] != s.profile.Subject || claims["tenant_uuid"] != s.profile.Tenant {
 		return errors.New("Refreshed session identity changed")
+	}
+	if refreshed.ID == "" {
+		refreshed.ID = s.tokens.ID
 	}
 	s.tokens = refreshed
 	s.profile.Expires = time.Now().Add(time.Duration(refreshed.Expires) * time.Second).UTC().Format(time.RFC3339)
@@ -251,14 +255,68 @@ func (s *Session) clearLocked() {
 	s.redirect = ""
 	s.meta = metadata{}
 }
-func (s *Session) SignOut() error {
+
+// RevokeTimeout bounds how long SignOut waits on the issuer's revocation endpoint.
+const RevokeTimeout = 3 * time.Second
+
+// IDTokenHint returns the signed-in session's latest ID token for the issuer's
+// logout id_token_hint, or "" when there is none.
+func (s *Session) IDTokenHint() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.Store != nil {
+	_, t := s.slotTokensLocked()
+	return t.ID
+}
+
+// slotTokensLocked returns the session's issuer and tokens, from memory or, in
+// a worker that has not restored the session yet, from the saved record.
+func (s *Session) slotTokensLocked() (string, token) {
+	if s.tokens.Refresh != "" || s.Store == nil {
+		return s.meta.Issuer, s.tokens
+	}
+	var saved savedSession
+	raw, err := s.Store.Load()
+	if err != nil || len(raw) > 1<<20 || json.Unmarshal(raw, &saved) != nil || !s.validIssuer(saved.Issuer) {
+		return "", token{}
+	}
+	return saved.Issuer, saved.Tokens
+}
+
+// SignOut revokes the session's refresh token family at the issuer, waiting at
+// most RevokeTimeout, then forgets the session. A failed revocation does not
+// stop the local sign-out; the family then lives until it expires or the
+// issuer's logout revokes it.
+func (s *Session) SignOut(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if issuer, t := s.slotTokensLocked(); issuer != "" && t.Refresh != "" {
+		if err := s.revokeLocked(ctx, issuer, t.Refresh); err != nil {
+			log.Printf("Could not revoke the refresh token at sign-out: %v", err)
+		}
+	}
+	// A deferred sign-in has saved nothing yet, and the store's current slot
+	// may still be another organization's: leave it.
+	if s.Store != nil && s.pendingLocked() == nil {
 		if err := s.Store.Clear(); err != nil {
 			return fmt.Errorf("Could not remove saved sign-in: %w", err)
 		}
 	}
 	s.clearLocked()
+	return nil
+}
+
+// revokeLocked posts the refresh token to the issuer's RFC 7009 endpoint, which
+// revokes its whole family. A public client needs no proof beyond client_id.
+func (s *Session) revokeLocked(ctx context.Context, issuer, refresh string) error {
+	ctx, cancel := context.WithTimeout(ctx, RevokeTimeout)
+	defer cancel()
+	form := url.Values{"client_id": {s.settings().ClientID}, "token": {refresh}, "token_type_hint": {"refresh_token"}}
+	_, r, err := s.request(ctx, "POST", issuer+"/oauth2/revoke", form.Encode(), map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if err != nil {
+		return err
+	}
+	if r.StatusCode != 200 {
+		return fmt.Errorf("Revocation returned %d", r.StatusCode)
+	}
 	return nil
 }

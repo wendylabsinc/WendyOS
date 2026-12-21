@@ -85,6 +85,26 @@ func TestInstallDeviceTypeESP32(t *testing.T) {
 	}
 }
 
+func TestInstallVerboseBuildStreams(t *testing.T) {
+	calls := stubLiteBuild(t)
+	var stdout, stderr strings.Builder
+	cmd := newOSInstallCmd()
+	cmd.PersistentFlags().BoolVar(&jsonOutput, "json", jsonOutput, "")
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs([]string{"--device-type", "esp32", "--no-wifi", "--force", "--verbose"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("Wendy Lite build runs: %d, want 1", len(*calls))
+	}
+	opts := (*calls)[0]
+	if !opts.verbose || opts.out != &stdout || opts.errOut != &stderr {
+		t.Fatal("verbose build did not receive the command's separate stdout and stderr writers")
+	}
+}
+
 func TestInstallBuildAttrUsageErrors(t *testing.T) {
 	calls := stubLiteBuild(t)
 	for _, args := range [][]string{
