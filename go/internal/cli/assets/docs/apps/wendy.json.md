@@ -755,6 +755,16 @@ on their next call without a redeploy.
 > **Security:** `notifications` exposes only entitled app-facing APIs. It does
 > not expose `WENDY_AGENT_SOCKET` or any app/device administration RPC.
 
+### `lte-modem`
+
+Lets the device's LTE app read and update the LTE modem binding, modem
+passwords included, through the same private System API socket as
+`notifications`.
+
+```json
+{ "type": "lte-modem" }
+```
+
 ### `episode-write`
 
 Allows an app to write into the device's recorded dataset: it submits structured

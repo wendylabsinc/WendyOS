@@ -1,0 +1,104 @@
+package services
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+
+	"github.com/wendylabsinc/wendy/go/proto/gen/ltemodempb"
+)
+
+// The LTE handoff is served only to an app entitled to lte-modem, on its own
+// System API socket; a live WatchBinding ends when the app loses it.
+func TestLTEHandoffOnAppSystemAPISocket(t *testing.T) {
+	oldRoot := AppSystemAPISocketRootPath
+	root, err := os.MkdirTemp("/tmp", "wendy-system-api-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	AppSystemAPISocketRootPath = root
+	t.Cleanup(func() { AppSystemAPISocketRootPath = oldRoot; _ = os.RemoveAll(root) })
+
+	dir := t.TempDir()
+	lteBound(t, dir)
+	lte := NewLTE(dir)
+	lte.SetPrincipal(ltePrincipal)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	manager := NewAppSystemAPISocketManager(ctx, zap.NewNop(), &recordingNotificationSender{})
+	manager.SetLTE(lte)
+	lteDir, err := manager.Ensure("com.example.lte", "modem", []string{SystemAPICapabilityLTEModem})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Ensure("com.example.lte", "ui", []string{SystemAPICapabilityNotifications}); err != nil {
+		t.Fatal(err)
+	}
+	otherDir, err := manager.Ensure("com.example.other", "", []string{SystemAPICapabilityNotifications})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial := func(dir string) ltemodempb.LteModemHandoffServiceClient {
+		conn, err := grpc.NewClient("unix://"+filepath.Join(dir, SystemAPISocketFilename), grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return ltemodempb.NewLteModemHandoffServiceClient(conn)
+	}
+	callCtx, callCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer callCancel()
+
+	// An app without lte-modem gets nothing, stream or unary.
+	other := dial(otherDir)
+	if w, err := other.WatchBinding(callCtx, &ltemodempb.WatchBindingRequest{}); err == nil {
+		if _, err = w.Recv(); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("other app WatchBinding: %v", err)
+		}
+	}
+	if _, err := other.BeginRotation(callCtx, &ltemodempb.BeginRotationRequest{}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("other app BeginRotation: %v", err)
+	}
+
+	client := dial(lteDir)
+	watch, err := client.WatchBinding(callCtx, &ltemodempb.WatchBindingRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := watch.Recv()
+	if err != nil || b.GetState() != ltemodempb.LteBinding_STATE_CURRENT || b.GetFactoryPassword() != lteFactory {
+		t.Fatalf("binding %v, %v", b, err)
+	}
+	if _, err := client.LearnModem(callCtx, &ltemodempb.LearnModemRequest{IntentId: lteIntent, Modem: []byte("A"),
+		Inventory: &ltemodempb.LteModemInventory{Manufacturer: "Synthetic"}}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err = watch.Recv(); err != nil || string(b.GetLearnedModem()) != "A" || b.GetModemGeneration() != 1 {
+		t.Fatalf("after learning: %v, %v", b, err)
+	}
+	if _, err := client.LearnModem(callCtx, &ltemodempb.LearnModemRequest{IntentId: lteIntent, ModemGeneration: 1, Modem: []byte("B"), Replace: true,
+		Inventory: &ltemodempb.LteModemInventory{Serial: string(make([]byte, 129))}}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("oversized inventory: %v", err)
+	}
+
+	// Redeployed without lte-modem: the live stream ends, calls are refused.
+	if _, err := manager.Ensure("com.example.lte", "modem", []string{SystemAPICapabilityNotifications}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := watch.Recv(); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("watch after revocation: %v", err)
+	}
+	if _, err := client.ReportState(callCtx, &ltemodempb.ReportStateRequest{IntentId: lteIntent, ModemGeneration: 1,
+		State: ltemodempb.LteReportedState_LTE_REPORTED_STATE_FACTORY}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("unary after revocation: %v", err)
+	}
+}

@@ -19,13 +19,17 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/localsocket"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/proto/gen/ltemodempb"
 	systempb "github.com/wendylabsinc/wendy/go/proto/gen/systempb"
 )
 
 const (
 	SystemAPICapabilityNotifications = "notifications"
-	SystemAPISocketFilename          = "system.sock"
-	appSystemAPIGroupGID             = 2000
+	// SystemAPICapabilityLTEModem serves the device's LTE binding, passwords
+	// included, to the LTE app (WDY-4690, LteModemHandoffService).
+	SystemAPICapabilityLTEModem = "lte-modem"
+	SystemAPISocketFilename     = "system.sock"
+	appSystemAPIGroupGID        = 2000
 )
 
 // AppSystemAPISocketRootPath is disk-backed so a container's directory bind
@@ -40,6 +44,14 @@ type appSystemAPISocket struct {
 	appID  string
 	server *grpc.Server
 	owners map[string]map[string]struct{}
+	// streams are the live streams, each ended when the app loses its
+	// capability.
+	streams map[*systemAPIStream]struct{}
+}
+
+type systemAPIStream struct {
+	capability string
+	cancel     context.CancelFunc
 }
 
 // AppSystemAPISocketManager owns one private System API gRPC server per app.
@@ -52,6 +64,7 @@ type AppSystemAPISocketManager struct {
 	ctx                context.Context
 	logger             *zap.Logger
 	notificationSender NotificationSender
+	lte                *LTE // nil: no LTE handoff
 	mu                 sync.RWMutex
 	sockets            map[string]*appSystemAPISocket
 }
@@ -90,7 +103,7 @@ func (m *AppSystemAPISocketManager) Ensure(appID, serviceName string, capabiliti
 		return "", fmt.Errorf("at least one System API capability is required")
 	}
 	for _, capability := range capabilities {
-		if capability != SystemAPICapabilityNotifications {
+		if capability != SystemAPICapabilityNotifications && capability != SystemAPICapabilityLTEModem {
 			return "", fmt.Errorf("unsupported System API capability %q", capability)
 		}
 	}
@@ -106,6 +119,7 @@ func (m *AppSystemAPISocketManager) Ensure(appID, serviceName string, capabiliti
 			return "", fmt.Errorf("System API identity collision")
 		}
 		socket.owners[owner] = capabilitySet(capabilities)
+		socket.revoke()
 		return directory, nil
 	}
 
@@ -141,17 +155,22 @@ func (m *AppSystemAPISocketManager) Ensure(appID, serviceName string, capabiliti
 	}
 
 	socket := &appSystemAPISocket{
-		appID:  appID,
-		owners: map[string]map[string]struct{}{owner: capabilitySet(capabilities)},
+		appID:   appID,
+		owners:  map[string]map[string]struct{}{owner: capabilitySet(capabilities)},
+		streams: map[*systemAPIStream]struct{}{},
 	}
 	server := grpc.NewServer(
 		grpc.MaxRecvMsgSize(16*1024),
 		grpc.MaxConcurrentStreams(16),
 		grpc.UnaryInterceptor(m.authorize(socket)),
+		grpc.StreamInterceptor(m.authorizeStream(socket)),
 		grpc.KeepaliveParams(keepalive.ServerParameters{MaxConnectionIdle: 2 * time.Minute}),
 	)
 	socket.server = server
 	systempb.RegisterNotificationServiceServer(server, NewSystemNotificationService(appID, m.notificationSender))
+	if m.lte != nil {
+		ltemodempb.RegisterLteModemHandoffServiceServer(server, m.lte)
+	}
 	m.sockets[key] = socket
 
 	go func() {
@@ -179,6 +198,7 @@ func (m *AppSystemAPISocketManager) Release(appID, serviceName string) {
 	}
 	delete(socket.owners, owner)
 	if len(socket.owners) != 0 {
+		socket.revoke()
 		m.mu.Unlock()
 		return
 	}
@@ -275,12 +295,73 @@ func (m *AppSystemAPISocketManager) authorize(socket *appSystemAPISocket) grpc.U
 	}
 }
 
+// authorizeStream checks a stream like a unary call when it opens, then
+// keeps it only while the app holds the capability (see revoke).
+func (m *AppSystemAPISocketManager) authorizeStream(socket *appSystemAPISocket) grpc.StreamServerInterceptor {
+	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		capability := systemAPICapabilityForMethod(info.FullMethod)
+		if capability == "" {
+			return status.Error(codes.PermissionDenied, "System API method is not authorized")
+		}
+		ctx, cancel := context.WithCancel(ss.Context())
+		defer cancel()
+		live := &systemAPIStream{capability: capability, cancel: cancel}
+		m.mu.Lock()
+		allowed := socketHasCapability(socket, capability)
+		if allowed {
+			socket.streams[live] = struct{}{}
+		}
+		m.mu.Unlock()
+		if !allowed {
+			return status.Error(codes.PermissionDenied, "System API capability is not authorized for this app")
+		}
+		defer func() {
+			m.mu.Lock()
+			delete(socket.streams, live)
+			m.mu.Unlock()
+		}()
+		err := handler(srv, &systemAPIServerStream{ServerStream: ss, ctx: ctx})
+		if ctx.Err() != nil && ss.Context().Err() == nil {
+			return status.Error(codes.PermissionDenied, "System API capability was revoked for this app")
+		}
+		return err
+	}
+}
+
+type systemAPIServerStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (s *systemAPIServerStream) Context() context.Context { return s.ctx }
+
+// revoke ends the live streams whose capability the app no longer holds.
+// The caller holds m.mu.
+func (socket *appSystemAPISocket) revoke() {
+	for live := range socket.streams {
+		if !socketHasCapability(socket, live.capability) {
+			live.cancel()
+		}
+	}
+}
+
 func systemAPICapabilityForMethod(method string) string {
-	if method == systempb.NotificationService_Send_FullMethodName {
+	switch method {
+	case systempb.NotificationService_Send_FullMethodName:
 		return SystemAPICapabilityNotifications
+	case ltemodempb.LteModemHandoffService_WatchBinding_FullMethodName,
+		ltemodempb.LteModemHandoffService_BeginRotation_FullMethodName,
+		ltemodempb.LteModemHandoffService_FinishRotation_FullMethodName,
+		ltemodempb.LteModemHandoffService_LearnModem_FullMethodName,
+		ltemodempb.LteModemHandoffService_ReportState_FullMethodName:
+		return SystemAPICapabilityLTEModem
 	}
 	return ""
 }
+
+// SetLTE serves the LTE handoff on sockets created from now on. Call it
+// before any socket is ensured.
+func (m *AppSystemAPISocketManager) SetLTE(l *LTE) { m.lte = l }
 
 func socketHasCapability(socket *appSystemAPISocket, capability string) bool {
 	for _, capabilities := range socket.owners {

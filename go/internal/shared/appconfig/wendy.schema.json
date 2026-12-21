@@ -524,6 +524,14 @@
         },
         {
           "properties": {
+            "type": { "const": "lte-modem" }
+          },
+          "required": ["type"],
+          "additionalProperties": false,
+          "description": "Manage the device's LTE modem binding, modem passwords included, through the app's private Wendy System API socket."
+        },
+        {
+          "properties": {
             "type": {
               "const": "episode-write"
             },

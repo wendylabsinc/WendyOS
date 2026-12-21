@@ -35,6 +35,7 @@ var entitlementDescriptions = map[string]string{
 	appconfig.EntitlementDisplay:       "Access the device display",
 	appconfig.EntitlementEpisodeWrite:  "Write application events to episode recordings",
 	appconfig.EntitlementNotifications: "Send app notifications",
+	appconfig.EntitlementLTEModem:      "Manage the device's LTE modem and its passwords",
 	appconfig.EntitlementAdmin:         "Full local control of the device agent",
 	appconfig.EntitlementSensorRead:    "Read paired generic SensorLink samples",
 	appconfig.EntitlementBuild:         "Grant privileges for nested container builds",
