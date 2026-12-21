@@ -109,7 +109,17 @@ func (c *LANCache) Observe(iface localmesh.PhysicalLANInterface, source net.IP, 
 		if lease > MaxLease {
 			lease = MaxLease
 		}
-		c.records[key] = lanRecord{rr: dns.Copy(rr), expires: now.Add(lease)}
+		// The cache-flush bit says how a record arrived, not what it is: an
+		// announcement sets it and an answer to another port than 5353 does not.
+		stored := dns.Copy(rr)
+		stored.Header().Class = dns.ClassINET
+		expires := now.Add(lease)
+		// Such an answer also carries at most ten seconds. When it repeats a
+		// record, the lease its announcement gave still stands.
+		if old, known := c.records[key]; known && old.expires.After(expires) && dns.IsDuplicate(old.rr, stored) {
+			expires = old.expires
+		}
+		c.records[key] = lanRecord{rr: stored, expires: expires}
 	}
 }
 

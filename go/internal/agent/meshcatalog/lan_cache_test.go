@@ -234,3 +234,46 @@ func TestLANBrowserCoalescesDualStackResponder(t *testing.T) {
 		t.Fatalf("live IPv6 alternative was lost: %+v", got)
 	}
 }
+
+// A responder answers a query from another port than 5353 with lifetimes of
+// at most ten seconds. Such an answer repeats what is known and must not
+// shorten the lease its announcement gave.
+func TestLANCacheKeepsLeaseWhenShortAnswerRepeatsRecords(t *testing.T) {
+	now := time.Now()
+	iface := lanTestInterface()
+	source := net.ParseIP("192.168.41.22")
+	cache := NewLANCache()
+	cache.Observe(iface, source, announcement("Camera", 120, 8080, source.String()), now)
+	cache.Observe(iface, source, announcement("Camera", 10, 8080, source.String()), now.Add(5*time.Second))
+	got := cache.Snapshot([]localmesh.PhysicalLANInterface{iface}, now.Add(30*time.Second))
+	if len(got) != 1 {
+		t.Fatalf("short answer ended the announced lease: %+v", got)
+	}
+	if left := got[0].Expires.Sub(now); left != 120*time.Second {
+		t.Fatalf("lease ends %s after the announcement, want 2m0s", left)
+	}
+	// Changed data is new: it carries its own lifetime.
+	cache.Observe(iface, source, announcement("Camera", 10, 9090, source.String()), now.Add(31*time.Second))
+	if got := cache.Snapshot([]localmesh.PhysicalLANInterface{iface}, now.Add(50*time.Second)); len(got) != 0 {
+		t.Fatalf("changed record kept the old lease: %+v", got)
+	}
+}
+
+// Announcements set the cache-flush bit on unique records and answers to
+// other ports do not. Both describe the same service.
+func TestLANBrowserCoalescesDualStackResponderAcrossCacheFlush(t *testing.T) {
+	now := time.Now()
+	v4, v6 := lanTestInterface(), lanIPv6TestInterface()
+	browser := NewLANBrowser(true, true)
+	browser.current = []localmesh.PhysicalLANInterface{v4, v6}
+	source4, source6 := net.ParseIP("192.168.41.22"), net.ParseIP("fd00:41::22")
+	flushed := announcement("Camera", 60, 8080, source4.String())
+	for _, rr := range flushed.Extra {
+		rr.Header().Class |= 1 << 15
+	}
+	browser.cache.Observe(v4, source4, flushed, now)
+	browser.cache.Observe(v6, source6, lanIPv6Announcement("Camera", source6), now)
+	if got := browser.Snapshot(now.Add(time.Second)); len(got) != 1 || !got[0].Address.Equal(source4) {
+		t.Fatalf("cache-flush bit split one responder into %d services: %+v", len(got), got)
+	}
+}
