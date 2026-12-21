@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"google.golang.org/protobuf/proto"
 
@@ -32,17 +33,22 @@ func lteResource(org, device, intentID string, id *postboxIdentity) (string, err
 }
 
 // lteReaders checks an intent's readers as the device's bounds (lte.proto).
-func lteReaders(readers []*cloudpbv2.LteReader) error {
+// A reader is an operator of the device's own tenant, by its canonical
+// principal only: "spiffe://wendy.sh/tenant/<tenant>/operator/<sub>", as
+// Cloud accepts it; no service/user- alias, no other tenant.
+func lteReaders(tenant string, readers []*cloudpbv2.LteReader) error {
 	if len(readers) < 1 || len(readers) > 32 {
 		return fmt.Errorf("%d readers, not 1..32", len(readers))
 	}
 	seen := map[string]bool{}
 	for _, r := range readers {
+		prefix := "spiffe://wendy.sh/tenant/" + tenant + "/operator/"
+		sub, isOperator := strings.CutPrefix(r.GetPrincipal(), prefix)
 		p, err := certs.ParsePrincipal(r.GetPrincipal())
 		sum := sha256.Sum256(r.GetPublicKey())
 		switch {
-		case err != nil || p.EntityType != certs.EntityUser || r.GetPrincipal() != certs.UserSPIFFEURI(p.TenantUUID, p.EntityID):
-			return fmt.Errorf("reader %q is not a user SPIFFE URI", r.GetPrincipal())
+		case !isOperator || sub == "" || strings.ContainsAny(sub, "/?#") || err != nil || p.EntityType != certs.EntityUser || p.TenantUUID != tenant:
+			return fmt.Errorf("reader %q is not an operator of tenant %s", r.GetPrincipal(), tenant)
 		case len(r.GetPublicKey()) != 1216 || hex.EncodeToString(sum[:]) != r.GetRecipientKeyId():
 			return fmt.Errorf("reader key %q does not match its public key", r.GetRecipientKeyId())
 		case seen[r.GetRecipientKeyId()]:
@@ -92,7 +98,7 @@ func (p *Postbox) applyLTEIntent(id *postboxIdentity, r *cloudpbv2.LteModemInten
 	unwrap := func(err error) (cloudpbv2.ApplyOutcome, string, error) {
 		return cloudpbv2.ApplyOutcome_APPLY_OUTCOME_REJECTED_UNWRAP, "unwrap", err
 	}
-	if err := lteReaders(r.GetReaders()); err != nil {
+	if err := lteReaders(id.tenant, r.GetReaders()); err != nil {
 		return unwrap(err)
 	}
 	var factory []byte
