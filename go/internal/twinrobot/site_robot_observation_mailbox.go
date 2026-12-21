@@ -153,6 +153,8 @@ func (m *observationMailbox) pop(ctx context.Context) (*pb.UnitreeTopicMessage, 
 }
 
 func (r *SiteRobot) processObservationMailbox(mailbox *observationMailbox) {
+	var maps go2MapQueue
+	defer maps.worker.Wait()
 	for {
 		message, terminal, reason := mailbox.pop(r.ctx)
 		waiting := time.Now()
@@ -162,7 +164,7 @@ func (r *SiteRobot) processObservationMailbox(mailbox *observationMailbox) {
 		if mailbox.closed {
 			terminal, reason = true, mailbox.failure
 		}
-		r.coalescedCloudObservations = mailbox.cloudDrops
+		r.coalescedCloudObservations = mailbox.cloudDrops + maps.replaced
 		r.coalescedJointObservations = mailbox.jointDrops
 		r.observationPoseQueuePeak = mailbox.posePeak
 		mailbox.mu.Unlock()
@@ -175,7 +177,15 @@ func (r *SiteRobot) processObservationMailbox(mailbox *observationMailbox) {
 		}
 		r.lastObservationLockWaitMS = time.Since(waiting).Seconds() * 1000
 		r.lastObservationTopic = message.Topic
-		r.receiveObservationLocked(message.Topic, message.Data, message.Binary, time.Unix(0, message.ReceivedUnixNanos), time.Now())
+		received, now := time.Unix(0, message.ReceivedUnixNanos), time.Now()
+		if r.observed.TrackSupervisedArrival && message.Topic == sitenav.CloudTopic {
+			maps.submitLocked(r, mailbox, message.Data, message.Binary, received, now)
+		} else {
+			r.receiveObservationLocked(message.Topic, message.Data, message.Binary, received, now)
+			if message.Topic == sitenav.PoseTopic {
+				maps.poseLocked(r, now)
+			}
+		}
 		r.mu.Unlock()
 	}
 }

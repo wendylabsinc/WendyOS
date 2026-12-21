@@ -36,19 +36,22 @@ type arrivalWindow struct {
 func (a *supervisedArrival) reset() { a.window = arrivalWindow{} }
 
 func (a *supervisedArrival) pose(p Pose, now time.Time) {
-	w := &a.window
+	a.window.pose(p, now)
+}
+
+func (w *arrivalWindow) pose(p Pose, now time.Time) {
 	if !freshWithin(p.Received, now, arrivalBracket) || !freshWithin(p.Captured, now, arrivalBracket) ||
 		!freshWithin(p.Captured, p.Received, arrivalBracket) ||
 		!p.Received.After(w.poseReceived) || !p.Captured.After(w.poseCaptured) {
-		a.reset()
+		*w = arrivalWindow{}
 		return
 	}
 	if p.Received.Sub(w.poseReceived) > arrivalBracket || p.Captured.Sub(w.poseCaptured) > arrivalBracket {
-		a.reset()
+		*w = arrivalWindow{}
 	}
 	if !w.pending.IsZero() {
 		if !p.Received.After(w.pending) || p.Received.Sub(w.pending) > arrivalBracket {
-			a.reset()
+			*w = arrivalWindow{}
 			return
 		}
 		w.confirmed, w.pending = w.pending, time.Time{}

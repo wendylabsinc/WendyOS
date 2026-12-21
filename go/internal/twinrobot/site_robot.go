@@ -30,6 +30,7 @@ var ErrLocalMapChanged = errors.New("Go2's map changed. Choose a destination aga
 const stopUnconfirmedMessage = "Stop was not acknowledged. Use the Go2 controller to verify it has stopped."
 
 type SiteRobotSnapshot struct {
+	SupervisedArrivalWait                     string              `json:",omitempty"`
 	SupervisedArrival, SupervisedArrivalReady bool                `json:"-"`
 	OperatorLeaseExpired                      bool                `json:"-"`
 	StopUnconfirmed                           bool                `json:"-"`
@@ -71,6 +72,7 @@ type SiteRobotSnapshot struct {
 	LookDiagnostics                                        *LookDiagnostics
 	G1TrackingDiagnostics                                  *G1TrackingDiagnostics `json:",omitempty"`
 	Route                                                  []sitenav.Point        // site X, -Z
+	RoomStopsReached                                       int                    `json:"-"`
 	RouteHeights                                           []float64              `json:",omitempty"` // room Y for measured ramp waypoints
 	Joints                                                 []float64
 	JointsAtUnixNanos                                      int64 `json:"-"`
@@ -115,6 +117,8 @@ type SiteRobot struct {
 	floorY                          float64
 	alignedFloor                    *float64 // odometry height at the room alignment
 	goalHeight                      *float64 // room height selected in the 3D view
+	roomTrip                        *roomTrip
+	roomStopsReached                int
 	route                           []sitenav.Point
 	localRouteOrigin                *sitenav.Point
 	routeOrigin                     sitenav.Point
@@ -409,6 +413,10 @@ func (r *SiteRobot) receiveObservationLocked(topic string, raw []byte, binary bo
 	previousCapture := r.observed.Pose.Captured
 	wasRamp := r.observed.Grid.HasRamp()
 	err := r.observed.Receive(topic, raw, binary, received, now)
+	r.finishObservationLocked(topic, received, now, previousCapture, wasRamp, err)
+}
+
+func (r *SiteRobot) finishObservationLocked(topic string, received, now, previousCapture time.Time, wasRamp bool, err error) {
 	if leg := r.arrivalLeg; leg != nil && (topic == sitenav.PoseTopic || topic == sitenav.CloudTopic) {
 		if topic == sitenav.PoseTopic && err == nil {
 			leg.travelled += leg.last.Distance(r.observed.Pose.Position)
@@ -644,9 +652,17 @@ func (r *SiteRobot) commandAxes(command pb.UnitreeCommand, forward, lateral, tur
 	if r.retired {
 		return errors.New("robot controller has been replaced")
 	}
-	if command == pb.UnitreeCommand_UNITREE_COMMAND_MOVE && (r.arrivalLeg != nil || r.observed.TrackSupervisedArrival && r.roundedScan()) {
+	if command == pb.UnitreeCommand_UNITREE_COMMAND_MOVE && (r.roomTrip != nil || r.arrivalLeg != nil || r.observed.TrackSupervisedArrival && r.roundedScan()) {
 		// Recheck after clearance calculations, before handing anything to the wire.
-		if err := r.checkArrivalLeg(time.Now()); err != nil {
+		now := time.Now()
+		if r.roomTrip != nil {
+			if r.routeGuard == nil || !r.moving || r.closed || r.ctx.Err() != nil || r.streamDisconnected || r.stopUnconfirmed ||
+				now.Sub(r.heartbeat) > 600*time.Millisecond || now.Sub(r.started) > 30*time.Second ||
+				r.roomTrip.plan.epoch != r.poseEpoch || r.observed.Ready(now) != nil {
+				return errors.New("The Go2 needs a fresh route check.")
+			}
+		}
+		if err := r.checkArrivalLeg(now); err != nil {
 			return err
 		}
 		if err := r.routeGuard(); err != nil {
@@ -714,6 +730,7 @@ func (r *SiteRobot) stopForReplanLocked() {
 func (r *SiteRobot) stopLocked() error {
 	r.routeGuard = nil
 	r.arrivalLeg = nil
+	r.roomTrip = nil
 	r.captureDiscoveryDiagnosticsLocked(time.Now(), r.message)
 	r.captureLookDiagnosticsLocked(time.Now(), r.message)
 	if m := r.turnMeasurement(); m != nil {
@@ -841,6 +858,10 @@ func (r *SiteRobot) stepLocked(now time.Time) {
 			return
 		}
 	}
+	if r.roomTrip != nil && (p.Distance(r.goal) < .08 || !r.roomTrip.arrived.IsZero()) {
+		r.stepRoomVisitLocked(now)
+		return
+	}
 	if p.Distance(r.goal) < .08 {
 		r.message = "Arrived"
 		r.stopLocked()
@@ -957,10 +978,15 @@ func (r *SiteRobot) GuardedSurfaceDestination(sequence uint64, frame string, x, 
 func (r *SiteRobot) siteDestination(sequence uint64, frame string, x, z float64, height *float64, move bool, guard func() error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.siteDestinationLocked(sequence, frame, x, z, height, move, guard)
+}
+
+func (r *SiteRobot) siteDestinationLocked(sequence uint64, frame string, x, z float64, height *float64, move bool, guard func() error) error {
 	if sequence <= r.commandSequence {
 		return errors.New("This robot order was superseded.")
 	}
 	r.commandSequence = sequence
+	r.roomStopsReached = 0
 	if guard != nil {
 		if r.roundedScan() {
 			if err := r.observed.SupervisedArrivalReady(time.Now()); err != nil {
@@ -1278,6 +1304,7 @@ func (r *SiteRobot) snapshot(renew, includeMap bool) SiteRobotSnapshot {
 	s.OperatorLeaseExpired = now.Sub(r.heartbeat) > 600*time.Millisecond
 	s.StopUnconfirmed = r.stopUnconfirmed
 	s.CommandSequence = r.commandSequence
+	s.RoomStopsReached = r.roomStopsReached
 	s.Odometry, s.OdometryEpoch = r.observed.Pose, r.poseEpoch
 	s.PoseReceivedAgeMS = observationAgeMS(r.observed.Pose.Received, now)
 	s.PoseCaptureAgeMS = observationAgeMS(r.observed.Pose.Captured, now)
@@ -1358,7 +1385,13 @@ func (r *SiteRobot) snapshot(renew, includeMap bool) SiteRobotSnapshot {
 	s.UsingArrivalTiming = r.observed.UsingArrivalTime
 	s.TimingUnavailable = r.observed.TimingUnavailable
 	s.SupervisedArrival = r.observed.TrackSupervisedArrival
-	s.SupervisedArrivalReady = s.SupervisedArrival && r.observed.SupervisedArrivalReady(now) == nil
+	if s.SupervisedArrival {
+		if err := r.observed.SupervisedArrivalReady(now); err == nil {
+			s.SupervisedArrivalReady = true
+		} else if r.roundedScan() {
+			s.SupervisedArrivalWait = err.Error()
+		}
+	}
 	s.UnderBodyAllowance = r.underBodyAllowance
 	s.AllowUnobservedFloor = r.allowUnobservedFloor
 	measurementErr := r.observed.MeasurementsReady(now)
@@ -1440,6 +1473,11 @@ func (r *SiteRobot) snapshot(renew, includeMap bool) SiteRobotSnapshot {
 	path := r.preview
 	if r.moving {
 		path = append([]sitenav.Point{r.observed.Pose.Position}, r.route...)
+		if trip := r.roomTrip; trip != nil {
+			for _, p := range trip.plan.Path[trip.plan.ends[r.roomStopsReached]+1:] {
+				path = append(path, r.alignment.ToRobot(p))
+			}
+		}
 	}
 	if !s.Aligned && (!r.moving || r.localRouteOrigin != nil) {
 		if s.LocalMap != nil {

@@ -5,6 +5,42 @@ import (
 	"testing"
 )
 
+func TestSparseSupportIsLocalToRequestedColumnAndScan(t *testing.T) {
+	const floor = 1.25
+	var points []Vertex
+	for i := -6; i <= 6; i++ {
+		x := (float64(i) + .5) * CellSize
+		for _, z := range []float64{.7, 1.5, 2.4} {
+			points = append(points, Vertex{x, .05, floor + z})
+			if z < 2 { // This second strip has too few height groups.
+				points = append(points, Vertex{x, 2.05, floor + z})
+			}
+		}
+	}
+	wall, strip := cell(Point{.05, .05}), cell(Point{.05, 2.05})
+	for _, order := range [][]Cell{{wall, strip}, {strip, wall}} {
+		support := sparseSupport{points: points, floor: floor}
+		for i, k := range order {
+			if support.has(k) != (k == wall) || len(support.checked) != i+1 {
+				t.Fatalf("unexpected sparse support after checking %v: %v", k, support.checked)
+			}
+		}
+		if !support.has(wall) || support.has(strip) || len(support.checked) != 2 {
+			t.Fatal("support changed between height bands")
+		}
+	}
+	// A later scan can remove the ring that supported the first wall.
+	next := sparseSupport{floor: floor}
+	for _, p := range points {
+		if p.Z < floor+2 {
+			next.points = append(next.points, p)
+		}
+	}
+	if next.has(wall) {
+		t.Fatal("earlier support leaked into a different scan")
+	}
+}
+
 func TestSparseVerticalRingsRequireMeasuredTwoDimensionalPlane(t *testing.T) {
 	for _, kind := range []string{"wall", "table", "sloped edge", "edge and spikes", "stacked planar shelves", "thick clutter"} {
 		t.Run(kind, func(t *testing.T) {
@@ -68,9 +104,9 @@ func TestSparseVerticalPlaneUsesFullThreeDimensionalFit(t *testing.T) {
 					if kind == "outlier" {
 						points = append(points, Vertex{origin.X - .25*s, origin.Y + .25*c, 1.8})
 					}
-					result := sparseVerticalSupport(points, 0)
-					if result[cell(origin)] != (kind == "wall") {
-						t.Fatalf("angle%v shift%v kind%s accepted%v", angle, shift, kind, result[cell(origin)])
+					support := sparseSupport{points: points}
+					if accepted := support.has(cell(origin)); accepted != (kind == "wall") {
+						t.Fatalf("angle%v shift%v kind%s accepted%v", angle, shift, kind, accepted)
 					}
 				})
 			}

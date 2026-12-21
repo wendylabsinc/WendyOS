@@ -290,6 +290,9 @@ func (r *SiteRobot) fuseLocalizationOwned(sequence uint64, request SiteFusionReq
 	report.Accepted = len(cloud.Surfaces)
 	report.Rejected = len(cloud.Rejected)
 	selected := report.Tracking.Selected
+	if passive != nil && passive.review && len(request.Alternatives) == 0 && selected < 0 && report.Tracking.Ambiguous {
+		passive.choices = r.roomPositionReviews(passive, report.Tracking, pose, request.Frame, model.Base.FloorY)
+	}
 	if selected >= 0 {
 		fit := report.Tracking.Fits[selected]
 		if guidedLook && fit.WallDirections == 1 {
