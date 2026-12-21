@@ -103,7 +103,7 @@ func TestCloudFlusher_ExportsAllSignals(t *testing.T) {
 	logs, metrics, traces := &fakeLogsClient{}, &fakeMetricsClient{}, &fakeTraceClient{}
 	flusher := NewCloudFlusher(zap.NewNop(), buf, 1, 2)
 
-	if err := flusher.runOnce(context.Background(), logs, metrics, traces); err != nil {
+	if _, err := flusher.runOnce(context.Background(), logs, metrics, traces); err != nil {
 		t.Fatalf("runOnce: %v", err)
 	}
 	if logs.count() != 1 || metrics.count() != 1 || traces.count() != 1 {
@@ -130,14 +130,14 @@ func TestCloudFlusher_AdvancesCursorPerSignal(t *testing.T) {
 	logs, metrics, traces := &fakeLogsClient{}, &fakeMetricsClient{}, &fakeTraceClient{}
 	flusher := NewCloudFlusher(zap.NewNop(), buf, 1, 2)
 
-	if err := flusher.runOnce(context.Background(), logs, metrics, traces); err != nil {
+	if _, err := flusher.runOnce(context.Background(), logs, metrics, traces); err != nil {
 		t.Fatalf("first runOnce: %v", err)
 	}
 	if logs.count() != 1 {
 		t.Fatalf("want 1 export, got %d", logs.count())
 	}
 	// Second pass: cursor advanced, nothing new to export.
-	if err := flusher.runOnce(context.Background(), logs, metrics, traces); err != nil {
+	if _, err := flusher.runOnce(context.Background(), logs, metrics, traces); err != nil {
 		t.Fatalf("second runOnce: %v", err)
 	}
 	if logs.count() != 1 {
@@ -155,7 +155,7 @@ func TestCloudFlusher_RetryOnError(t *testing.T) {
 	metrics, traces := &fakeMetricsClient{}, &fakeTraceClient{}
 	flusher := NewCloudFlusher(zap.NewNop(), buf, 1, 2)
 
-	if err := flusher.runOnce(context.Background(), logs, metrics, traces); err == nil {
+	if _, err := flusher.runOnce(context.Background(), logs, metrics, traces); err == nil {
 		t.Fatal("expected error on first pass, got nil")
 	}
 	if logs.count() != 0 {
@@ -165,7 +165,7 @@ func TestCloudFlusher_RetryOnError(t *testing.T) {
 		t.Fatal("a log failure blocked the other signals")
 	}
 	// Second pass: error cleared, only the uncommitted signal is retried.
-	if err := flusher.runOnce(context.Background(), logs, metrics, traces); err != nil {
+	if _, err := flusher.runOnce(context.Background(), logs, metrics, traces); err != nil {
 		t.Fatalf("second runOnce: %v", err)
 	}
 	if logs.count() != 1 {
@@ -185,7 +185,7 @@ func TestCloudFlusher_EmptyBuffer(t *testing.T) {
 	logs, metrics, traces := &fakeLogsClient{}, &fakeMetricsClient{}, &fakeTraceClient{}
 	flusher := NewCloudFlusher(zap.NewNop(), buf, 1, 2)
 
-	if err := flusher.runOnce(context.Background(), logs, metrics, traces); err != nil {
+	if _, err := flusher.runOnce(context.Background(), logs, metrics, traces); err != nil {
 		t.Fatalf("expected nil on empty buffer, got %v", err)
 	}
 	if logs.count()+metrics.count()+traces.count() != 0 {
@@ -200,7 +200,7 @@ func TestCloudFlusher_ScrubsBeforeExport(t *testing.T) {
 	logs, metrics, traces := &fakeLogsClient{}, &fakeMetricsClient{}, &fakeTraceClient{}
 	flusher := NewCloudFlusher(zap.NewNop(), buf, 1, 2)
 
-	if err := flusher.runOnce(context.Background(), logs, metrics, traces); err != nil {
+	if _, err := flusher.runOnce(context.Background(), logs, metrics, traces); err != nil {
 		t.Fatalf("runOnce: %v", err)
 	}
 	if logs.count() != 1 {
@@ -244,7 +244,7 @@ func TestCloudFlusher_ExplicitEmptyKeepsTelemetryLocal(t *testing.T) {
 
 			// Disabling exports must leave the buffered frame and cursor intact.
 			logs := &fakeLogsClient{}
-			if err := flusher.runOnce(context.Background(), logs, &fakeMetricsClient{}, &fakeTraceClient{}); err != nil {
+			if _, err := flusher.runOnce(context.Background(), logs, &fakeMetricsClient{}, &fakeTraceClient{}); err != nil {
 				t.Fatalf("export retained frame: %v", err)
 			}
 			if logs.count() != 1 {
@@ -351,7 +351,7 @@ func TestCloudFlusher_HostedCursorResumesOnlyForSameDevice(t *testing.T) {
 		t.Helper()
 		f := NewCloudFlusher(zap.NewNop(), b, 0, 0)
 		f.owner = owner
-		if err := f.runOnce(t.Context(), logs, &fakeMetricsClient{}, &fakeTraceClient{}); err != nil {
+		if _, err := f.runOnce(t.Context(), logs, &fakeMetricsClient{}, &fakeTraceClient{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -390,7 +390,7 @@ func TestCloudFlusher_BoundsBatchAcrossSegments(t *testing.T) {
 	logs := &fakeLogsClient{}
 	f := NewCloudFlusher(zap.NewNop(), buf, 0, 0)
 	for i, want := range []string{"a", "b", "c"} {
-		if err := f.runOnce(t.Context(), logs, &fakeMetricsClient{}, &fakeTraceClient{}); err != nil {
+		if _, err := f.runOnce(t.Context(), logs, &fakeMetricsClient{}, &fakeTraceClient{}); err != nil {
 			t.Fatal(err)
 		}
 		if logs.count() != i+1 || len(logs.calls[i].ResourceLogs) != 1 {
@@ -409,7 +409,7 @@ func TestCloudFlusher_SanitizeKeepsBatchEncodable(t *testing.T) {
 	buf.PublishLogs(makeLogReq(strings.Repeat("x", maxLogBodyBytes-1) + "界"))
 	f := NewCloudFlusher(zap.NewNop(), buf, 0, 0)
 	logs := &fakeLogsClient{}
-	if err := f.runOnce(t.Context(), logs, &fakeMetricsClient{}, &fakeTraceClient{}); err != nil {
+	if _, err := f.runOnce(t.Context(), logs, &fakeMetricsClient{}, &fakeTraceClient{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(logs.calls) != 1 || len(logs.calls[0].ResourceLogs) != 2 {
@@ -417,5 +417,29 @@ func TestCloudFlusher_SanitizeKeepsBatchEncodable(t *testing.T) {
 	}
 	if _, err := proto.Marshal(logs.calls[0]); err != nil {
 		t.Fatalf("batch cannot be sent: %v", err)
+	}
+}
+
+func TestCloudFlusher_CoalescesHostedTrafficButDrainsBacklog(t *testing.T) {
+	buf, _ := makeTestBuffer(t, 10<<20, 1<<20)
+	f := NewCloudFlusher(zap.NewNop(), buf, 0, 0)
+	logs := &fakeLogsClient{}
+	check := func(want time.Duration) {
+		t.Helper()
+		delay, err := f.runOnce(t.Context(), logs, &fakeMetricsClient{}, &fakeTraceClient{})
+		if err != nil || delay != want {
+			t.Fatalf("next pass in %v, %v; want %v", delay, err, want)
+		}
+	}
+	check(2 * time.Second)
+	f.owner = "hosted"
+	check(time.Minute)
+	for range cloudFlusherFramesPerPass + 1 {
+		buf.PublishLogs(makeLogReq("event"))
+	}
+	check(2 * time.Second)
+	check(time.Minute)
+	if len(logs.calls) != 2 || len(logs.calls[0].ResourceLogs) != cloudFlusherFramesPerPass || len(logs.calls[1].ResourceLogs) != 1 {
+		t.Fatal("a full batch must not delay the remainder of the queue")
 	}
 }

@@ -139,7 +139,7 @@ func (f *CloudFlusher) Run(ctx context.Context) {
 			continue
 		}
 
-		err = f.runOnce(ctx,
+		delay, err := f.runOnce(ctx,
 			collogspb.NewLogsServiceClient(conn),
 			colmetricspb.NewMetricsServiceClient(conn),
 			coltracepb.NewTraceServiceClient(conn),
@@ -154,9 +154,8 @@ func (f *CloudFlusher) Run(ctx context.Context) {
 			}
 		} else {
 			attempt = 0
-			// Brief pause between successful passes to avoid busy-looping.
 			select {
-			case <-time.After(2 * time.Second):
+			case <-time.After(delay):
 			case <-ctx.Done():
 				return
 			}
@@ -200,14 +199,16 @@ func (f *CloudFlusher) dial(ctx context.Context, host, certPEM, chainPEM string,
 // A hosted collector waits for durable storage before acknowledging an RPC.
 // Flush the signals independently so a slow or failed one cannot prevent the
 // others from committing. Each pass has at most three bounded requests in flight.
-func (f *CloudFlusher) runOnce(ctx context.Context, logs collogspb.LogsServiceClient, metrics colmetricspb.MetricsServiceClient, traces coltracepb.TraceServiceClient) error {
+func (f *CloudFlusher) runOnce(ctx context.Context, logs collogspb.LogsServiceClient, metrics colmetricspb.MetricsServiceClient, traces coltracepb.TraceServiceClient) (time.Duration, error) {
+	const retry = 2 * time.Second
 	if f.buffer == nil {
-		return nil
+		return retry, nil
 	}
 	var wg sync.WaitGroup
+	var moreLogs, moreMetrics, moreTraces bool
 	var logErr, metricErr, traceErr error
 	wg.Go(func() {
-		logErr = f.flushSignal(ctx, SignalLogs, func(ctx context.Context, msg proto.Message) (int64, error) {
+		moreLogs, logErr = f.flushSignal(ctx, SignalLogs, func(ctx context.Context, msg proto.Message) (int64, error) {
 			req := msg.(*collogspb.ExportLogsServiceRequest)
 			sanitizeLogs(req)
 			resp, err := logs.Export(ctx, req)
@@ -215,7 +216,7 @@ func (f *CloudFlusher) runOnce(ctx context.Context, logs collogspb.LogsServiceCl
 		})
 	})
 	wg.Go(func() {
-		metricErr = f.flushSignal(ctx, SignalMetrics, func(ctx context.Context, msg proto.Message) (int64, error) {
+		moreMetrics, metricErr = f.flushSignal(ctx, SignalMetrics, func(ctx context.Context, msg proto.Message) (int64, error) {
 			req := msg.(*colmetricspb.ExportMetricsServiceRequest)
 			sanitizeMetrics(req)
 			resp, err := metrics.Export(ctx, req)
@@ -223,7 +224,7 @@ func (f *CloudFlusher) runOnce(ctx context.Context, logs collogspb.LogsServiceCl
 		})
 	})
 	wg.Go(func() {
-		traceErr = f.flushSignal(ctx, SignalTraces, func(ctx context.Context, msg proto.Message) (int64, error) {
+		moreTraces, traceErr = f.flushSignal(ctx, SignalTraces, func(ctx context.Context, msg proto.Message) (int64, error) {
 			req := msg.(*coltracepb.ExportTraceServiceRequest)
 			sanitizeTraces(req)
 			resp, err := traces.Export(ctx, req)
@@ -231,23 +232,31 @@ func (f *CloudFlusher) runOnce(ctx context.Context, logs collogspb.LogsServiceCl
 		})
 	})
 	wg.Wait()
-	return errors.Join(logErr, metricErr, traceErr)
+	// Hosted ingest commits a separate object per signal and day. Coalesce
+	// routine traffic for the hourly indexer, but promptly drain a backlog.
+	// Explicit collectors retain their existing polling interval.
+	delay := retry
+	if f.owner != "" && !moreLogs && !moreMetrics && !moreTraces {
+		delay = time.Minute
+	}
+	return delay, errors.Join(logErr, metricErr, traceErr)
 }
 
 // An OTLP request consists of repeated resource groups. Merge whole groups
 // in capture order, then commit the exact disk position on acknowledgement.
-func (f *CloudFlusher) flushSignal(ctx context.Context, sig SignalType, export func(context.Context, proto.Message) (int64, error)) error {
+func (f *CloudFlusher) flushSignal(ctx context.Context, sig SignalType, export func(context.Context, proto.Message) (int64, error)) (bool, error) {
 	cursor, err := f.buffer.exportCursor(sig, f.owner)
 	if err != nil {
-		return fmt.Errorf("cloud flusher: initialize %s cursor: %w", sig, err)
+		return false, fmt.Errorf("cloud flusher: initialize %s cursor: %w", sig, err)
 	}
 	msgs, next, err := f.buffer.ReadFromCursor(sig, cursor, cloudFlusherFramesPerPass)
 	if err != nil {
-		return fmt.Errorf("cloud flusher: read %s from cursor: %w", sig, err)
+		return false, fmt.Errorf("cloud flusher: read %s from cursor: %w", sig, err)
 	}
 	if len(msgs) == 0 {
-		return nil
+		return false, nil
 	}
+	more := f.buffer.hasPendingFrames(sig, next)
 	batch := msgs[0]
 	for _, msg := range msgs[1:] {
 		proto.Merge(batch, msg)
@@ -256,15 +265,15 @@ func (f *CloudFlusher) flushSignal(ctx context.Context, sig SignalType, export f
 	defer cancel()
 	rejected, err := export(callCtx, batch)
 	if err != nil {
-		return fmt.Errorf("cloud flusher: export %s: %w", sig, telemetryExportError(err, string(sig)))
+		return false, fmt.Errorf("cloud flusher: export %s: %w", sig, telemetryExportError(err, string(sig)))
 	}
 	if rejected > 0 {
 		f.logger.Warn("cloud flusher: collector rejected records", zap.String("signal", string(sig)), zap.Int64("rejected", rejected))
 	}
 	if err := f.buffer.SaveCursor(sig, next); err != nil {
-		return fmt.Errorf("cloud flusher: save %s cursor: %w", sig, err)
+		return false, fmt.Errorf("cloud flusher: save %s cursor: %w", sig, err)
 	}
-	return nil
+	return more, nil
 }
 
 // Only known hosted enrollment realms have an automatic Data destination.

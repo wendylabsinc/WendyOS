@@ -688,6 +688,15 @@ func (b *TelemetryBuffer) exportCursor(sig SignalType, owner string) (flushCurso
 	return cursor, b.SaveCursor(sig, cursor)
 }
 
+// Check before the RPC so frames arriving during the network round trip
+// coalesce into the next interval instead of forcing another immediate pass.
+func (b *TelemetryBuffer) hasPendingFrames(sig SignalType, cursor flushCursor) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	w := b.writers[sig]
+	return w != nil && (cursor.File != segmentFilename(sig, w.seqNum) || cursor.Offset < w.size)
+}
+
 // ReadFromCursor reads up to maxN frames starting at cursor for sig.
 // Limit one export to the same payload budget as one maximum-size frame.
 // Returns frames, the updated cursor, and any I/O error.
