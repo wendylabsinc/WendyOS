@@ -273,7 +273,7 @@ func TestLTEStoreRotationVectors(t *testing.T) {
 				var err error
 				switch step.op {
 				case "learn":
-					_, err = s.LearnModem(lteIntent, step.gen, []byte(step.modem), step.replace)
+					_, err = s.LearnModem(lteIntent, step.gen, []byte(step.modem), step.replace, nil)
 				case "begin":
 					err = s.BeginRotation(lteIntent, step.gen, step.id, []byte(step.pw))
 				case "commit", "abandon":
@@ -457,7 +457,7 @@ func TestLTEStoreReportQueue(t *testing.T) {
 
 	// Newer work while report 1 is in flight: report 1's answer clears only
 	// report 1, never the newer work or its report.
-	if _, err := s.LearnModem(lteIntent, 0, []byte("A"), false); err != nil {
+	if _, err := s.LearnModem(lteIntent, 0, []byte("A"), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	b2, st, owed := s.NextReport()
@@ -518,7 +518,7 @@ func TestLTEStoreReportQueue(t *testing.T) {
 func TestLTEStoreRemovalFencesReports(t *testing.T) {
 	dir := t.TempDir()
 	s := lteBound(t, dir)
-	if _, err := s.LearnModem(lteIntent, 0, []byte("A"), false); err != nil {
+	if _, err := s.LearnModem(lteIntent, 0, []byte("A"), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	old := lteQueue(t, s, "sealed-1")
@@ -574,7 +574,7 @@ func TestLTEStoreProcessCrash(t *testing.T) {
 	for _, phase := range []string{"before:1", "after:1", "before:2", "after:2"} {
 		t.Run(phase, func(t *testing.T) {
 			dir := t.TempDir()
-			if _, err := lteBound(t, dir).LearnModem(lteIntent, 0, []byte("A"), false); err != nil {
+			if _, err := lteBound(t, dir).LearnModem(lteIntent, 0, []byte("A"), false, nil); err != nil {
 				t.Fatal(err)
 			}
 			for _, action := range []string{"crash", "verify"} {
@@ -649,7 +649,7 @@ func runLTECrashChild(t *testing.T, dir, phase, action string) {
 func TestLTEStoreFinishedRotationsClearWithTheGeneration(t *testing.T) {
 	dir := t.TempDir()
 	s := lteBound(t, dir)
-	if _, err := s.LearnModem(lteIntent, 0, []byte("A"), false); err != nil {
+	if _, err := s.LearnModem(lteIntent, 0, []byte("A"), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 3 {
@@ -672,7 +672,7 @@ func TestLTEStoreFinishedRotationsClearWithTheGeneration(t *testing.T) {
 	if err := s.BeginRotation(lteIntent, 1, "r0", []byte("Pnew")); !errors.Is(err, ErrLTEInvalid) {
 		t.Fatalf("finished r0 reopened: %v", err)
 	}
-	gen, err := s.LearnModem(lteIntent, 1, []byte("B"), true)
+	gen, err := s.LearnModem(lteIntent, 1, []byte("B"), true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

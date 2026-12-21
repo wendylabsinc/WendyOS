@@ -58,6 +58,27 @@ const (
 	LTEModemMismatch
 )
 
+// LTEInventory is what the LTE service read from the learned modem. It is
+// reported signed in clear.
+type LTEInventory struct {
+	Serial           string `json:"serial,omitempty"`
+	Manufacturer     string `json:"manufacturer,omitempty"`
+	Model            string `json:"model,omitempty"`
+	FirmwareRevision string `json:"firmwareRevision,omitempty"`
+}
+
+func (i *LTEInventory) valid() bool {
+	if i == nil {
+		return true
+	}
+	for _, f := range []string{i.Serial, i.Manufacturer, i.Model, i.FirmwareRevision} {
+		if len(f) > 128 || !utf8.ValidString(f) {
+			return false
+		}
+	}
+	return true
+}
+
 // LTEPending is a rotation saved before the modem is asked to take it.
 type LTEPending struct {
 	RotationID string `json:"rotationId"`
@@ -77,8 +98,10 @@ type LTEState struct {
 
 	// Factory is never reported and never leaves the device.
 	Factory []byte `json:"factory,omitempty"`
-	// Modem is the learned identity (empty: none in this generation).
-	Modem    []byte `json:"modem,omitempty"`
+	// Modem is the learned identity (empty: none in this generation), with
+	// the inventory the LTE service read when it learned it.
+	Modem     []byte        `json:"modem,omitempty"`
+	Inventory *LTEInventory `json:"inventory,omitempty"`
 	ModemGen uint32 `json:"modemGen,omitempty"`
 	// Rotated is the last confirmed rotated password, kept through reset
 	// and replacement until superseded, with the generation that confirmed it.
@@ -167,6 +190,17 @@ type LTEStore struct {
 	principal  string
 	key        hpke.PrivateKey
 	state      LTEState
+	changed    chan struct{} // closed and replaced on every durable change
+}
+
+// Changed is closed at the next durable change of the store.
+func (s *LTEStore) Changed() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.changed == nil {
+		s.changed = make(chan struct{})
+	}
+	return s.changed
 }
 
 // OpenLTEStore loads principal's store. It needs the enrollment's existing
@@ -252,6 +286,10 @@ func (s *LTEStore) update(change func(*LTEState) error) error {
 	}
 	s.state.clear()
 	s.state = next
+	if s.changed != nil {
+		close(s.changed)
+		s.changed = nil
+	}
 	return nil
 }
 
@@ -291,7 +329,7 @@ func (s *LTEStore) ApplyIntent(intentID string, revision int32, factory, readers
 			c.Factory = bytes.Clone(factory)
 		}
 		if replace {
-			c.Modem = nil
+			c.Modem, c.Inventory = nil, nil
 			c.newModemGen()
 			c.ModemState = LTEModemNotFound
 		}
@@ -363,14 +401,14 @@ func (s *LTEStore) Attempts(found []byte, autoReplace bool) []string {
 // learned (generation 0 becomes 1). With replace (automatic replacement),
 // only when modem differs from the learned one: the generation goes up and
 // the pending rotation is dropped. The rotated password stays.
-func (s *LTEStore) LearnModem(intentID string, modemGen uint32, modem []byte, replace bool) (uint32, error) {
+func (s *LTEStore) LearnModem(intentID string, modemGen uint32, modem []byte, replace bool, inventory *LTEInventory) (uint32, error) {
 	var gen uint32
 	err := s.update(func(c *LTEState) error {
 		if err := c.fence(intentID, modemGen); err != nil {
 			return err
 		}
 		switch {
-		case len(modem) == 0:
+		case len(modem) == 0 || !inventory.valid():
 			return ErrLTEInvalid
 		case !replace && c.Modem != nil, replace && (c.Modem == nil || bytes.Equal(modem, c.Modem)):
 			return fmt.Errorf("%w: learning is for no learned modem, replacing for another one", ErrLTEPrecondition)
@@ -380,6 +418,12 @@ func (s *LTEStore) LearnModem(intentID string, modemGen uint32, modem []byte, re
 		}
 		c.ModemGen = max(c.ModemGen, 1)
 		c.Modem = bytes.Clone(modem)
+		if inventory != nil {
+			inv := *inventory
+			c.Inventory = &inv
+		} else {
+			c.Inventory = nil
+		}
 		c.ModemState = LTEModemFactory
 		if c.ModemGen > 1 {
 			c.ModemState = LTEModemReplaced
