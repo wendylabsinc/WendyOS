@@ -251,12 +251,17 @@ func TestReadWendyOSVersionFromFallsBackToLegacyPath(t *testing.T) {
 // escapes. The Builder appends its stamp lines below.
 const osIssueBanner = "      XXXXX   XXXXXXXXX\n\nWendyOS - AI-Powered Edge Computing Platform\n\\n \\l\n\n"
 
+func osReleaseWith(line string) string {
+	return "ID=wendyos\nNAME=\"WendyOS Linux platform\"\nVERSION=\"0.23.0 (blacksail)\"\nVERSION_ID=0.23.0\n" + line + "\n"
+}
+
 func TestGetAgentVersionReportsTheOSBuildStamp(t *testing.T) {
 	const sha = "4db3514d8971c00739d0831ae04ee6f663e09484"
 	const missing = "<no file>"
 	for _, tc := range []struct {
 		name       string
 		notWendyOS bool
+		release    string
 		issue      string
 		commit     string
 		wantBuild  string
@@ -284,6 +289,15 @@ func TestGetAgentVersionReportsTheOSBuildStamp(t *testing.T) {
 		{name: "commit too short", issue: "Build: pr-375\n", commit: "4db35\n", wantBuild: "pr-375"},
 		{name: "commit too long", issue: "Build: pr-375\n", commit: strings.Repeat("a", 65), wantBuild: "pr-375"},
 		{name: "commit followed by other lines", issue: "Build: pr-375\n", commit: sha + "\nextra\n", wantBuild: "pr-375"},
+		{name: "os-release BUILD_ID wins over a stale issue", release: osReleaseWith(`BUILD_ID="nightly-20261218T081500"`),
+			issue: osIssueBanner + "Build: 0.22.1\n", commit: sha, wantBuild: "nightly-20261218T081500", wantCommit: sha},
+		{name: "unquoted BUILD_ID", release: osReleaseWith("BUILD_ID=pr-411"), issue: missing, commit: missing, wantBuild: "pr-411"},
+		{name: "os-release without BUILD_ID falls back to the issue", release: osReleaseWith(""),
+			issue: osIssueBanner + "Build: pr-375\n", commit: missing, wantBuild: "pr-375"},
+		{name: "BUILD_ID that is not a plain label falls back to the issue", release: osReleaseWith(`BUILD_ID="my own build"`),
+			issue: "Build: pr-375\n", commit: missing, wantBuild: "pr-375"},
+		{name: "a longer key is not BUILD_ID", release: osReleaseWith("BUILD_ID_EXTRA=pr-1"), issue: missing, commit: missing},
+		{name: "another Linux's BUILD_ID is not read", notWendyOS: true, release: osReleaseWith("BUILD_ID=rolling"), issue: missing, commit: missing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -300,6 +314,7 @@ func TestGetAgentVersionReportsTheOSBuildStamp(t *testing.T) {
 				deviceTypePath: filepath.Join(dir, "device-type"),
 				discoverGPUs:   func() []gpudiscovery.Device { return nil },
 				isWendyOSHost:  func() bool { return !tc.notWendyOS },
+				osReleasePath:  write("os-release", tc.release),
 				osIssuePath:    write("issue", tc.issue),
 				osCommitPath:   write("commit", tc.commit),
 			}
@@ -325,6 +340,7 @@ func TestGetAgentVersionSkipsAStampThatIsNotAFile(t *testing.T) {
 		deviceTypePath: filepath.Join(dir, "device-type"),
 		discoverGPUs:   func() []gpudiscovery.Device { return nil },
 		isWendyOSHost:  func() bool { return true },
+		osReleasePath:  dir,
 		osIssuePath:    dir,
 		osCommitPath:   dir,
 	}
