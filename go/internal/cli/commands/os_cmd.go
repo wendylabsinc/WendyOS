@@ -1386,6 +1386,9 @@ func formatEngineStatus(es *agentpb.OSUpdateEngineStatus) string {
 		if d := s.GetDistro(); d != "" {
 			fmt.Fprintf(&b, " distro=%s", d)
 		}
+		if bl := s.GetBuildId(); bl != "" {
+			fmt.Fprintf(&b, " build=%s", bl)
+		}
 		if r := s.GetRetries(); r != "" {
 			fmt.Fprintf(&b, " retries=%s", r)
 		}

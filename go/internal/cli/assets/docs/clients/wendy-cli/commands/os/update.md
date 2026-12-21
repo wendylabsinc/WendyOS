@@ -142,8 +142,8 @@ Reason: wendyos-update commit failed: exit status 4 (platform verify: ESRT statu
 Engine status (wendyos-update):
   Connector:    tegrauefi
   Booted slot:  A
-* slot A health=good distro=WendyOS-x.y.z
-  slot B health=trial distro=WendyOS-x.y.z retries=0
+* slot A health=good distro=WendyOS-x.y.z build=x.y.z
+  slot B health=trial distro=WendyOS-x.y.z build=nightly-<timestamp> retries=0
   Diagnostics (raw):
     RootfsStatusSlotA = 0x01
     RootfsStatusSlotB = 0x00
