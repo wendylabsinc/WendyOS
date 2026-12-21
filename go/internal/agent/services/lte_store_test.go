@@ -172,6 +172,36 @@ func TestLTEStoreRotationVectors(t *testing.T) {
 			stateOnly("check", state(1, "A", "r2", "", 0)),
 			finish("commit", 1, "r2").with(state(1, "A", "", "P2", 1)),
 		}},
+		// A finished rotation never begins again in its modem generation,
+		// after later rotations and restarts, whichever way either finished.
+		{"finished-never-reopens-after-abandon-abandon", []lteStep{
+			learn(0, "A", false), begin(1, "r1", "P1"), finish("abandon", 1, "r1"),
+			begin(1, "r2", "P2"), finish("abandon", 1, "r2"),
+			begin(1, "r1", "P9").with(want(ErrLTEInvalid)),
+			ok("restart", 0),
+			begin(1, "r1", "P1").with(want(ErrLTEInvalid)),
+			begin(1, "r2", "P9").with(want(ErrLTEInvalid)),
+			finish("commit", 1, "r1").with(want(ErrLTEPrecondition)),
+			finish("abandon", 1, "r1").with(state(1, "A", "", "", 0)),
+		}},
+		{"finished-never-reopens-after-abandon-commit", []lteStep{
+			learn(0, "A", false), begin(1, "r1", "P1"), finish("abandon", 1, "r1"),
+			begin(1, "r2", "P2"), finish("commit", 1, "r2"),
+			begin(1, "r1", "P9").with(want(ErrLTEInvalid)),
+			ok("restart", 0),
+			begin(1, "r1", "P1").with(want(ErrLTEInvalid)),
+			begin(1, "r2", "P9").with(want(ErrLTEInvalid)),
+			finish("commit", 1, "r1").with(want(ErrLTEPrecondition)),
+			finish("abandon", 1, "r2").with(want(ErrLTEPrecondition)),
+			finish("commit", 1, "r2").with(state(1, "A", "", "P2", 1)),
+		}},
+		{"finished-never-reopens-after-commit-commit", []lteStep{
+			learn(0, "A", false), begin(1, "r1", "P1"), finish("commit", 1, "r1"),
+			begin(1, "r2", "P2"), finish("commit", 1, "r2"),
+			ok("restart", 0),
+			begin(1, "r1", "P9").with(want(ErrLTEInvalid)),
+			stateOnly("check", state(1, "A", "", "P2", 1)),
+		}},
 		{"finish-retry", []lteStep{
 			learn(0, "A", false), begin(1, "r1", "P1"), finish("commit", 1, "r1"),
 			finish("commit", 1, "r1").with(state(1, "A", "", "P1", 1)),
@@ -612,4 +642,42 @@ func runLTECrashChild(t *testing.T, dir, phase, action string) {
 		t.Fatal(err)
 	}
 	t.Fatal("child did not crash")
+}
+
+func TestLTEStoreFinishedRotationsBoundedPerGeneration(t *testing.T) {
+	dir := t.TempDir()
+	s := lteBound(t, dir)
+	if _, err := s.LearnModem(lteIntent, 0, []byte("A"), false); err != nil {
+		t.Fatal(err)
+	}
+	for i := range lteMaxFinished {
+		id := fmt.Sprintf("r%d", i)
+		if err := s.BeginRotation(lteIntent, 1, id, []byte("P"+id)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.FinishRotation(lteIntent, 1, id, i%2 == 0, []byte("A")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s = lteReopen(t, dir)
+	if err := s.BeginRotation(lteIntent, 1, "r-new", []byte("Pnew")); !errors.Is(err, ErrLTEPrecondition) {
+		t.Fatalf("begin past the bound: %v", err)
+	}
+	if err := s.BeginRotation(lteIntent, 1, "r0", []byte("Pnew")); !errors.Is(err, ErrLTEInvalid) {
+		t.Fatalf("finished r0 reopened: %v", err)
+	}
+	// A new modem generation starts its rotations afresh.
+	gen, err := s.LearnModem(lteIntent, 1, []byte("B"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BeginRotation(lteIntent, 1, "r-new", []byte("Pnew")); !errors.Is(err, ErrLTEPrecondition) {
+		t.Fatalf("old generation's begin accepted: %v", err)
+	}
+	if err := s.BeginRotation(lteIntent, gen, "r-new", []byte("Pnew")); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(lteReopen(t, dir).State().Finished); n != 0 {
+		t.Fatalf("new generation remembers %d rotations", n)
+	}
 }

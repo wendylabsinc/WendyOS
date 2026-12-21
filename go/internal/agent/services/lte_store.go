@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -45,6 +46,9 @@ var (
 
 // errLTEUnchanged ends an update that has nothing to write.
 var errLTEUnchanged = errors.New("lte: unchanged")
+
+// lteMaxFinished bounds the rotations remembered per modem generation.
+const lteMaxFinished = 64
 
 // LTEModemState is what the LTE service last established about the modem.
 type LTEModemState uint8
@@ -85,9 +89,11 @@ type LTEState struct {
 	RotatedModemGen uint32        `json:"rotatedModemGen,omitempty"`
 	Pending         *LTEPending   `json:"pending,omitempty"`
 	ModemState      LTEModemState `json:"modemState,omitempty"`
-	// The last finished rotation, so a retried finish is a no-op.
-	FinishedID        string `json:"finishedId,omitempty"`
-	FinishedCommitted bool   `json:"finishedCommitted,omitempty"`
+	// Finished maps every rotation finished in this modem generation to
+	// whether it committed: a retried finish is a no-op, and a finished
+	// rotation never begins again. A new generation starts it empty (writes
+	// of an older generation are fenced anyway).
+	Finished map[string]bool `json:"finished,omitempty"`
 
 	// Sequence is the last report sequence made for IntentID. Changes counts
 	// reportable changes; Owed says one is not yet in a queued report.
@@ -103,6 +109,7 @@ type LTEState struct {
 func (c LTEState) clone() LTEState {
 	c.Readers, c.Factory, c.Modem, c.Rotated, c.Report = bytes.Clone(c.Readers), bytes.Clone(c.Factory), bytes.Clone(c.Modem), bytes.Clone(c.Rotated), bytes.Clone(c.Report)
 	c.Removed = append([]string(nil), c.Removed...)
+	c.Finished = maps.Clone(c.Finished)
 	if c.Pending != nil {
 		p := *c.Pending
 		p.Password = bytes.Clone(p.Password)
@@ -117,6 +124,13 @@ func (c LTEState) clear() {
 	if c.Pending != nil {
 		clear(c.Pending.Password)
 	}
+}
+
+// newModemGen starts a modem generation: its rotations start afresh.
+func (c *LTEState) newModemGen() {
+	c.ModemGen++
+	c.Finished = nil
+	c.dropPending()
 }
 
 func (c *LTEState) dropPending() {
@@ -275,8 +289,7 @@ func (s *LTEStore) ApplyIntent(intentID string, revision int32, factory, readers
 		}
 		if replace {
 			c.Modem = nil
-			c.ModemGen++
-			c.dropPending()
+			c.newModemGen()
 			c.ModemState = LTEModemNotFound
 		}
 		// The queued report is sealed to the previous revision's readers.
@@ -360,8 +373,7 @@ func (s *LTEStore) LearnModem(intentID string, modemGen uint32, modem []byte, re
 			return fmt.Errorf("%w: learning is for no learned modem, replacing for another one", ErrLTEPrecondition)
 		}
 		if replace {
-			c.ModemGen++
-			c.dropPending()
+			c.newModemGen()
 		}
 		c.ModemGen = max(c.ModemGen, 1)
 		c.Modem = bytes.Clone(modem)
@@ -395,8 +407,16 @@ func (s *LTEStore) BeginRotation(intentID string, modemGen uint32, rotationID st
 			return ErrLTEInvalid
 		case c.Pending != nil:
 			return fmt.Errorf("%w: rotation %s is unresolved", ErrLTEPrecondition, c.Pending.RotationID)
-		case rotationID == "" || rotationID == c.FinishedID || len(password) == 0 || bytes.Equal(password, c.Factory) || bytes.Equal(password, c.Rotated):
+		case rotationID == "" || len(password) == 0 || bytes.Equal(password, c.Factory) || bytes.Equal(password, c.Rotated):
 			return ErrLTEInvalid
+		}
+		if _, done := c.Finished[rotationID]; done {
+			return fmt.Errorf("%w: rotation %s is already finished", ErrLTEInvalid, rotationID)
+		}
+		if len(c.Finished) >= lteMaxFinished {
+			// ponytail: fails closed until a new modem generation; whether to
+			// cap, and at what, is a product choice still to be made.
+			return fmt.Errorf("%w: %d rotations finished on this modem generation", ErrLTEPrecondition, lteMaxFinished)
 		}
 		c.Pending = &LTEPending{RotationID: rotationID, Password: bytes.Clone(password), ModemGen: c.ModemGen}
 		return nil
@@ -406,15 +426,19 @@ func (s *LTEStore) BeginRotation(intentID string, modemGen uint32, rotationID st
 // FinishRotation resolves the pending rotation. loggedIn is the identity
 // the LTE service's fresh login reached: with the pending password to commit,
 // with the rotated or factory one to abandon. It must be the learned modem.
-// Finishing the last finished rotation the same way again is a no-op.
+// Finishing a rotation of this generation again the same way is a no-op.
 func (s *LTEStore) FinishRotation(intentID string, modemGen uint32, rotationID string, committed bool, loggedIn []byte) error {
 	return s.update(func(c *LTEState) error {
 		if err := c.fence(intentID, modemGen); err != nil {
 			return err
 		}
+		if done, ok := c.Finished[rotationID]; ok {
+			if done == committed {
+				return errLTEUnchanged
+			}
+			return fmt.Errorf("%w: rotation %s finished the other way", ErrLTEPrecondition, rotationID)
+		}
 		switch {
-		case rotationID != "" && rotationID == c.FinishedID && committed == c.FinishedCommitted:
-			return errLTEUnchanged
 		case c.Pending == nil || c.Pending.RotationID != rotationID || c.Pending.ModemGen != c.ModemGen:
 			return fmt.Errorf("%w: rotation %s is not pending", ErrLTEPrecondition, rotationID)
 		case len(loggedIn) == 0 || !bytes.Equal(loggedIn, c.Modem):
@@ -426,7 +450,10 @@ func (s *LTEStore) FinishRotation(intentID string, modemGen uint32, rotationID s
 			c.ModemState = LTEModemRotated
 			c.changed()
 		}
-		c.FinishedID, c.FinishedCommitted = rotationID, committed
+		if c.Finished == nil {
+			c.Finished = map[string]bool{}
+		}
+		c.Finished[rotationID] = committed
 		c.dropPending()
 		return nil
 	})
