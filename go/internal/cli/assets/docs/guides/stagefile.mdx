@@ -174,7 +174,7 @@ A Stagefile also removes several sources of build drift:
 - Multi-stage builds copy only declared runtime artifacts into the final image.
 - Unknown or misspelled YAML fields fail validation instead of being ignored.
 - Entrypoints and commands use argv form, and the format has no raw-shell build step.
-- The final stage runs as the non-root UID `65532` unless `user` is set explicitly. CUDA stages default to root because Jetson GPU access requires it.
+- The final stage, including a CUDA stage, runs as UID `65532` unless you set `user`.
 
 You still get a conventional Dockerfile and OCI image, but the compiler owns the repetitive correctness and caching details.
 

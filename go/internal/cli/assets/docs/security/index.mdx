@@ -81,9 +81,9 @@ mounts use the ordinary upload fallback. Each grant is limited to 24 hours,
 Build hosts and their CLI must support this contract before delivering to a
 target that enforces it; there is no legacy device-credential write fallback.
 
-**Container isolation.** Apps run as the user their image declares (root if it declares none)
-inside containerd with a baseline seccomp profile, explicit capability grants, and entitlement-gated access to hardware,
-Bluetooth (D-Bus proxied), and host networking. No entitlement, no access.
+**Container isolation.** Apps run as the image’s `USER`, or `65532:65532` if omitted, with no Linux capabilities by default.
+UID 0 requires [`container-root`](/docs/reference/app-configuration#container-root) and maps to unprivileged device IDs.
+Redeploy older apps that ran as unmapped root before their next restart.
 
 ## Software Bill of Materials & build provenance
 
@@ -144,7 +144,7 @@ the risk. See [Managing drivers](/docs/device/managing-drivers).
 | Certificate revocation (OCSP/CRL) | 🛠 In progress | Q3 2026 |
 | Operator-scoped permissions in developer certificates | 🛠 In progress | Q3 2026 |
 | Hardware-backed key protection / root of trust (HSM/TPM) | 🛠 In progress | — |
-| Container user namespaces (UID remap) | 📋 Planned | — |
+| User namespace remapping for `container-root` | ✅ Shipped | — |
 | Audit logging (tamper-evident, remote sink) | 📋 Planned | — |
 | Enrollment token ECDH protection | 📋 Planned | — |
 | Default network mode bridge/CNI | 📋 Planned | — |

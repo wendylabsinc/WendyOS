@@ -504,11 +504,9 @@ missing IPv4 networking or a daemon readiness failure prevents startup. Host
 networking is refused. Net apps also need their usual `mesh` network entitlement
 and isolated network configuration.
 
-Avahi and Bluetooth entitlements cannot be combined in one container because
-both use `/var/run/dbus`. Both proxies support root D-Bus clients only, so an app
-with `avahi`, or with `bluetooth` outside `kernel` mode, whose image declares a
-non-root `USER` is refused at deploy. Applications that drop to a different UID
-must keep their D-Bus client in a root process.
+Avahi and Bluetooth both mount `/var/run/dbus`, so choose one per container.
+Their filtered proxies require a non-root app UID with a device account
+(for example, `USER 65534:65534` on Debian). Keep the D-Bus client at that UID.
 
 A daemon that exits during an app run is retried with a bounded restart budget.
 If that budget is exhausted, or its private bus/proxy exits, the app continues
@@ -559,7 +557,7 @@ available to other users.
 
 ### `persist`
 
-Persistent storage that survives container restarts.
+A new volume belongs to the first app user that mounts it. Existing volumes keep their ownership across deploys. Check write access before changing the app UID or migrating data created by root.
 
 ```json
 {
@@ -804,7 +802,7 @@ for time-series schemas and senders.
 
 ### `admin`
 
-Grants the container the wendy-agent's **full gRPC over a local unix socket** (`/run/wendy/agent.sock`, exposed as `WENDY_AGENT_SOCKET`) — with **no authentication**.
+Grants the container the wendy-agent's **full gRPC over a local unix socket** (`/run/wendy/agent/agent.sock`, exposed as `WENDY_AGENT_SOCKET`) — with **no authentication**.
 
 ```json
 { "type": "admin" }
@@ -818,6 +816,11 @@ An app that only needs the agent's version or the device's name does not need `a
 
 ---
 
+### `container-root`
+
+For an image that explicitly requests UID 0, the device owner can grant `{"type":"container-root"}` on a Closed device with isolated namespaces and no host access.
+Reserve separate, non-overlapping ranges of 65,536 IDs starting at 65,536 or higher in `/etc/subuid` and `/etc/subgid` under `wendy-APPID` (or `wendy-APPID@SERVICE`).
+
 ### `build`
 
 Runs a container image builder (BuildKit) inside the app container.
@@ -826,7 +829,7 @@ Runs a container image builder (BuildKit) inside the app container.
 { "type": "build" }
 ```
 
-Grants `CAP_SYS_ADMIN` and un-denies the `unshare` / `clone(CLONE_NEWUSER)` syscalls a nested builder needs (the kernel-module and `kexec` denials are kept). **Privileged-equivalent: a container→host escape surface.** Used so a device can build apps for itself. Grant only to fully-trusted, first-party apps. At most one per app; takes no parameters.
+Requires `container-root`. Grants the builder an expanded capability set and permits nested namespaces. Grant only to trusted builders.
 
 ## Compose-based projects
 

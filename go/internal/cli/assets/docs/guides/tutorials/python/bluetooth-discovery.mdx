@@ -332,7 +332,8 @@ Bluetooth Low Energy (BLE) is essential for IoT applications, from connecting se
     COPY app.py .
     COPY index.html .
 
-    # Expose port 8000
+    # Use the device's unprivileged nobody account for D-Bus.
+    USER 65534:65534
     EXPOSE 8000
 
     # Run the application with uvicorn (dependencies already installed)
