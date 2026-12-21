@@ -205,7 +205,7 @@ func TestRoomScopedActionRoutes(t *testing.T) {
 		status            int
 		want              string
 	}{
-		{"control", "room_go2_control", `{"action":"stop","sequence":` + seq + `}`, 200, `{"status":"blocked","reason":"Controller session expired. Select Go2 again."}`},
+		{"control", "room_go2_control", `{"action":"stop","sequence":` + seq + `}`, 200, `{"status":"blocked","terminal":true,"reason":"Controller session expired. Select Go2 again."}`},
 		{"registration", "room_go2_registration", `{"serial":"go2","frame":"room/1","room_sha256":"stale","odometry_sample_id":"` + seq + `","x_m":1.25,"y_m":-1.25,"heading_rad":0}`, 409, `{"reason":"The saved scan has changed.","status":"unavailable"}`},
 	} {
 		t.Run(tc.route, func(t *testing.T) {
