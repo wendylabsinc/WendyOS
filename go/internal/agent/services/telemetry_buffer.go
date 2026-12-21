@@ -84,6 +84,12 @@ func newProtoForSignal(signal SignalType) proto.Message {
 // the last successfully read frame, and any I/O error (os.ErrNotExist included).
 // A partial frame or unmarshal error stops reading cleanly; no partial data is returned.
 func readFramesFrom(path string, startOffset int64, signal SignalType, maxN int) ([]proto.Message, int64, error) {
+	return readFramesBounded(path, startOffset, signal, maxN, math.MaxInt64)
+}
+
+var errBatchFull = errors.New("telemetry buffer: next frame exceeds batch budget")
+
+func readFramesBounded(path string, startOffset int64, signal SignalType, maxN int, maxBytes int64) ([]proto.Message, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, startOffset, err
@@ -107,7 +113,7 @@ func readFramesFrom(path string, startOffset int64, signal SignalType, maxN int)
 		}
 		var hdr [4]byte
 		if _, err := io.ReadFull(f, hdr[:]); err != nil {
-			if err != io.EOF && err != io.ErrUnexpectedEOF {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 				return msgs, offset, err
 			}
 			break
@@ -116,9 +122,12 @@ func readFramesFrom(path string, startOffset int64, signal SignalType, maxN int)
 		if length > maxSegmentFrameBytes {
 			return msgs, offset, ErrCorruptSegment
 		}
+		if offset-startOffset+int64(4+length) > maxBytes {
+			return msgs, offset, errBatchFull
+		}
 		data := make([]byte, length)
 		if _, err := io.ReadFull(f, data); err != nil {
-			if err != io.EOF && err != io.ErrUnexpectedEOF {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 				return msgs, offset, err
 			}
 			break
@@ -171,6 +180,7 @@ func (c *TelemetryBufferConfig) applyDefaults() {
 type flushCursor struct {
 	File   string `json:"file"`
 	Offset int64  `json:"offset"`
+	Owner  string `json:"owner,omitempty"`
 }
 
 type segWriter struct {
@@ -659,7 +669,36 @@ type TelemetryPublisher interface {
 var _ TelemetryPublisher = (*TelemetryBroadcaster)(nil)
 var _ TelemetryPublisher = (*TelemetryBuffer)(nil)
 
+// exportCursor starts a new hosted identity at the current end of the buffer.
+// Unscoped local history (including any previous enrollment) stays on disk.
+// Keep the owner in the authenticated cursor so restarts resume pending exports.
+func (b *TelemetryBuffer) exportCursor(sig SignalType, owner string) (flushCursor, error) {
+	cursor := b.LoadCursor(sig)
+	if cursor.Owner == owner {
+		return cursor, nil
+	}
+	b.mu.Lock()
+	w := b.writers[sig]
+	if w == nil {
+		b.mu.Unlock()
+		return flushCursor{}, errors.New("telemetry buffer: signal has no active segment")
+	}
+	cursor = flushCursor{File: segmentFilename(sig, w.seqNum), Offset: w.size, Owner: owner}
+	b.mu.Unlock()
+	return cursor, b.SaveCursor(sig, cursor)
+}
+
+// Check before the RPC so frames arriving during the network round trip
+// coalesce into the next interval instead of forcing another immediate pass.
+func (b *TelemetryBuffer) hasPendingFrames(sig SignalType, cursor flushCursor) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	w := b.writers[sig]
+	return w != nil && (cursor.File != segmentFilename(sig, w.seqNum) || cursor.Offset < w.size)
+}
+
 // ReadFromCursor reads up to maxN frames starting at cursor for sig.
+// Limit one export to the same payload budget as one maximum-size frame.
 // Returns frames, the updated cursor, and any I/O error.
 // If cursor.File is empty, reads from the oldest segment.
 // If cursor.File was evicted, falls back to current oldest.
@@ -697,6 +736,7 @@ func (b *TelemetryBuffer) ReadFromCursor(sig SignalType, cursor flushCursor, max
 	}
 
 	var msgs []proto.Message
+	remaining := int64(maxSegmentFrameBytes + 4)
 	currentIdx := startIdx
 	currentFile := startFile
 	currentOffset := startOffset
@@ -704,7 +744,10 @@ func (b *TelemetryBuffer) ReadFromCursor(sig SignalType, cursor flushCursor, max
 	for len(msgs) < maxN && currentIdx < len(segs) {
 		need := maxN - len(msgs)
 		path := filepath.Join(b.cfg.Dir, segs[currentIdx])
-		batch, endOffset, readErr := readFramesFrom(path, currentOffset, sig, need)
+		batch, endOffset, readErr := readFramesBounded(path, currentOffset, sig, need, remaining)
+		if errors.Is(readErr, errBatchFull) {
+			return append(msgs, batch...), flushCursor{File: segs[currentIdx], Offset: endOffset, Owner: cursor.Owner}, nil
+		}
 
 		if os.IsNotExist(readErr) {
 			currentIdx++
@@ -716,6 +759,9 @@ func (b *TelemetryBuffer) ReadFromCursor(sig SignalType, cursor flushCursor, max
 		}
 		if errors.Is(readErr, ErrCorruptSegment) {
 			// Corrupt frame length — can't recover position in this file; skip to next.
+			msgs = append(msgs, batch...)
+			remaining -= endOffset - currentOffset
+			currentOffset = endOffset
 			b.logger.Warn("telemetry buffer: corrupt frame in segment, skipping",
 				zap.String("file", segs[currentIdx]))
 			currentIdx++
@@ -726,10 +772,11 @@ func (b *TelemetryBuffer) ReadFromCursor(sig SignalType, cursor flushCursor, max
 			continue
 		}
 		if readErr != nil {
-			return msgs, flushCursor{File: currentFile, Offset: currentOffset}, readErr
+			return msgs, flushCursor{File: currentFile, Offset: currentOffset, Owner: cursor.Owner}, readErr
 		}
 
 		msgs = append(msgs, batch...)
+		remaining -= endOffset - currentOffset
 		currentFile = segs[currentIdx]
 		currentOffset = endOffset
 
@@ -745,5 +792,5 @@ func (b *TelemetryBuffer) ReadFromCursor(sig SignalType, cursor flushCursor, max
 		}
 	}
 
-	return msgs, flushCursor{File: currentFile, Offset: currentOffset}, nil
+	return msgs, flushCursor{File: currentFile, Offset: currentOffset, Owner: cursor.Owner}, nil
 }

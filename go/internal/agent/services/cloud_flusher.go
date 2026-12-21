@@ -2,10 +2,13 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net"
 	"os"
+	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -32,12 +35,12 @@ func normalizeCloudHost(host string) string {
 const (
 	cloudFlusherMaxBackoff = 60 * time.Second
 	// cloudFlusherFramesPerPass bounds how many buffered OTLP frames a single
-	// flush pass reads (and exports, one Export RPC each) before looping.
+	// flush pass combines in a single Export RPC per signal.
 	cloudFlusherFramesPerPass = 500
 )
 
 // CloudFlusher reads buffered OTLP frames from TelemetryBuffer via ReadFromCursor
-// and re-exports them to an explicitly configured OTLP collector's routes
+// and re-exports them to Wendy Data or an explicitly configured collector's routes
 // (Logs/Metrics/Trace Service Export) over mTLS gRPC. PII/size guards are
 // applied per frame before export. Identity is derived server-side from the
 // client certificate.
@@ -45,6 +48,7 @@ type CloudFlusher struct {
 	logger          *zap.Logger
 	buffer          *TelemetryBuffer
 	provisioningSvc *ProvisioningService // nil in tests
+	owner           string               // hosted device and destination for the current pass
 }
 
 // NewCloudFlusher creates a CloudFlusher for tests. The explicit org/asset ID
@@ -68,36 +72,23 @@ func NewCloudFlusherWithProvisioning(logger *zap.Logger, buffer *TelemetryBuffer
 	}
 }
 
-// Run requires WENDY_TELEMETRY_URL, then waits until the agent is provisioned
-// and continuously flushes buffered telemetry with exponential backoff
-// (1s → 2s → 4s … capped at 60s). Without a collector, telemetry stays local.
-// The backoff resets on each successful flush pass. Blocks until ctx is done.
+// Run waits for enrollment. An explicit collector takes precedence over hosted
+// Wendy Data. Setting the variable to an empty string or "off" keeps data local.
 func (f *CloudFlusher) Run(ctx context.Context) {
-	endpoint, err := telemetryCloudEndpoint(os.Getenv("WENDY_TELEMETRY_URL"))
+	raw, configured := os.LookupEnv("WENDY_TELEMETRY_URL")
+	override, err := telemetryCloudEndpoint(raw)
 	if err != nil {
+		f.stopHostedExport()
 		f.logger.Warn("cloud flusher: invalid WENDY_TELEMETRY_URL", zap.Error(err))
 		return
 	}
-	if endpoint == "" {
-		f.logger.Info("cloud flusher: WENDY_TELEMETRY_URL is not set; telemetry uploads are disabled and telemetry remains available locally")
+	if configured && override == "" {
+		f.stopHostedExport()
+		f.logger.Info("cloud flusher: WENDY_TELEMETRY_URL explicitly disables telemetry uploads")
 		return
 	}
 	if f.provisioningSvc == nil {
-		// Test mode: no provisioning; nothing to do.
 		return
-	}
-
-	// Poll until provisioned.
-	for {
-		_, _, _, enrolled := f.provisioningSvc.ProvisioningInfo()
-		if enrolled {
-			break
-		}
-		select {
-		case <-time.After(5 * time.Second):
-		case <-ctx.Done():
-			return
-		}
 	}
 
 	// NOTE: ProvisioningService stores the private key as []byte (zeroed on rotation).
@@ -107,12 +98,39 @@ func (f *CloudFlusher) Run(ctx context.Context) {
 	// (ulimit -c 0 / RLIMIT_CORE=0).
 
 	attempt := 0
-	for {
-		if ctx.Err() != nil {
-			return
+	var lastEndpoint string
+	paused := false
+	for ctx.Err() == nil {
+		cloud, _, _, enrolled := f.provisioningSvc.ProvisioningInfo()
+		if !enrolled {
+			if !paused {
+				f.stopHostedExport()
+				paused = true
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+				continue
+			}
 		}
 
+		paused = false
 		certPEM, chainPEM, keyData := f.provisioningSvc.ProvisioningCerts()
+		endpoint := override
+		if endpoint == "" {
+			endpoint, f.owner, err = hostedTelemetryEndpoint(cloud, certPEM)
+			if err != nil {
+				clear(keyData)
+				f.stopHostedExport()
+				f.logger.Info("cloud flusher: keeping telemetry local", zap.Error(err))
+				return
+			}
+		}
+		if endpoint != lastEndpoint {
+			f.logger.Info("cloud flusher: exporting telemetry", zap.String("endpoint", endpoint))
+			lastEndpoint = endpoint
+		}
 		conn, err := f.dial(ctx, endpoint, certPEM, chainPEM, keyData)
 		if err != nil {
 			f.logger.Warn("cloud flusher: dial failed", zap.Error(err))
@@ -121,7 +139,7 @@ func (f *CloudFlusher) Run(ctx context.Context) {
 			continue
 		}
 
-		err = f.runOnce(ctx,
+		delay, err := f.runOnce(ctx,
 			collogspb.NewLogsServiceClient(conn),
 			colmetricspb.NewMetricsServiceClient(conn),
 			coltracepb.NewTraceServiceClient(conn),
@@ -136,12 +154,26 @@ func (f *CloudFlusher) Run(ctx context.Context) {
 			}
 		} else {
 			attempt = 0
-			// Brief pause between successful passes to avoid busy-looping.
 			select {
-			case <-time.After(2 * time.Second):
+			case <-time.After(delay):
 			case <-ctx.Done():
 				return
 			}
+		}
+	}
+}
+
+// A later opt-in must not replay records collected while uploads were off.
+// Keep explicit collectors' existing unscoped cursor behavior unchanged.
+func (f *CloudFlusher) stopHostedExport() {
+	for _, sig := range []SignalType{SignalLogs, SignalMetrics, SignalTraces} {
+		cursor := f.buffer.LoadCursor(sig)
+		if cursor.Owner == "" {
+			continue
+		}
+		cursor.Owner = ""
+		if err := f.buffer.SaveCursor(sig, cursor); err != nil {
+			f.logger.Warn("cloud flusher: could not clear hosted cursor", zap.Error(err))
 		}
 	}
 }
@@ -164,77 +196,108 @@ func (f *CloudFlusher) dial(ctx context.Context, host, certPEM, chainPEM string,
 	return cloudrelay.DialCloud(normalizeCloudHost(host), certPEM, chainPEM, keyData)
 }
 
-// runOnce performs a single flush pass over all three OTLP signals. For each
-// signal it reads a batch of buffered frames, sanitizes each, and exports it
-// via the matching OTLP collector route. A signal's cursor advances only after
-// every frame in its batch is exported successfully (at-least-once delivery;
-// the cloud tolerates duplicates). Org/asset identity is derived server-side
-// from the mTLS client certificate, so no identifiers are sent in the request.
-func (f *CloudFlusher) runOnce(ctx context.Context, logs collogspb.LogsServiceClient, metrics colmetricspb.MetricsServiceClient, traces coltracepb.TraceServiceClient) error {
+// A hosted collector waits for durable storage before acknowledging an RPC.
+// Flush the signals independently so a slow or failed one cannot prevent the
+// others from committing. Each pass has at most three bounded requests in flight.
+func (f *CloudFlusher) runOnce(ctx context.Context, logs collogspb.LogsServiceClient, metrics colmetricspb.MetricsServiceClient, traces coltracepb.TraceServiceClient) (time.Duration, error) {
+	const retry = 2 * time.Second
 	if f.buffer == nil {
-		return nil
+		return retry, nil
 	}
-	if err := f.flushSignal(SignalLogs, func(msg proto.Message) error {
-		req := msg.(*collogspb.ExportLogsServiceRequest)
-		sanitizeLogs(req)
-		callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		_, err := logs.Export(callCtx, req)
-		return telemetryExportError(err, "logs")
-	}); err != nil {
-		return err
-	}
-	if err := f.flushSignal(SignalMetrics, func(msg proto.Message) error {
-		req := msg.(*colmetricspb.ExportMetricsServiceRequest)
-		sanitizeMetrics(req)
-		callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		_, err := metrics.Export(callCtx, req)
-		return telemetryExportError(err, "metrics")
-	}); err != nil {
-		return err
-	}
-	return f.flushSignal(SignalTraces, func(msg proto.Message) error {
-		req := msg.(*coltracepb.ExportTraceServiceRequest)
-		sanitizeTraces(req)
-		callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		_, err := traces.Export(callCtx, req)
-		return telemetryExportError(err, "traces")
+	var wg sync.WaitGroup
+	var moreLogs, moreMetrics, moreTraces bool
+	var logErr, metricErr, traceErr error
+	wg.Go(func() {
+		moreLogs, logErr = f.flushSignal(ctx, SignalLogs, func(ctx context.Context, msg proto.Message) (int64, error) {
+			req := msg.(*collogspb.ExportLogsServiceRequest)
+			sanitizeLogs(req)
+			resp, err := logs.Export(ctx, req)
+			return resp.GetPartialSuccess().GetRejectedLogRecords(), err
+		})
 	})
+	wg.Go(func() {
+		moreMetrics, metricErr = f.flushSignal(ctx, SignalMetrics, func(ctx context.Context, msg proto.Message) (int64, error) {
+			req := msg.(*colmetricspb.ExportMetricsServiceRequest)
+			sanitizeMetrics(req)
+			resp, err := metrics.Export(ctx, req)
+			return resp.GetPartialSuccess().GetRejectedDataPoints(), err
+		})
+	})
+	wg.Go(func() {
+		moreTraces, traceErr = f.flushSignal(ctx, SignalTraces, func(ctx context.Context, msg proto.Message) (int64, error) {
+			req := msg.(*coltracepb.ExportTraceServiceRequest)
+			sanitizeTraces(req)
+			resp, err := traces.Export(ctx, req)
+			return resp.GetPartialSuccess().GetRejectedSpans(), err
+		})
+	})
+	wg.Wait()
+	// Hosted ingest commits a separate object per signal and day. Coalesce
+	// routine traffic for the hourly indexer, but promptly drain a backlog.
+	// Explicit collectors retain their existing polling interval.
+	delay := retry
+	if f.owner != "" && !moreLogs && !moreMetrics && !moreTraces {
+		delay = time.Minute
+	}
+	return delay, errors.Join(logErr, metricErr, traceErr)
 }
 
-// flushSignal reads one batch of buffered frames for sig, exports each via the
-// provided callback, and advances the signal's cursor only if all exports
-// succeed. On any export error the cursor is left untouched so the batch is
-// retried (already-exported frames may be re-sent).
-func (f *CloudFlusher) flushSignal(sig SignalType, export func(proto.Message) error) error {
-	if f.buffer == nil {
-		return nil
+// An OTLP request consists of repeated resource groups. Merge whole groups
+// in capture order, then commit the exact disk position on acknowledgement.
+func (f *CloudFlusher) flushSignal(ctx context.Context, sig SignalType, export func(context.Context, proto.Message) (int64, error)) (bool, error) {
+	cursor, err := f.buffer.exportCursor(sig, f.owner)
+	if err != nil {
+		return false, fmt.Errorf("cloud flusher: initialize %s cursor: %w", sig, err)
 	}
-	cursor := f.buffer.LoadCursor(sig)
 	msgs, next, err := f.buffer.ReadFromCursor(sig, cursor, cloudFlusherFramesPerPass)
 	if err != nil {
-		return fmt.Errorf("cloud flusher: read %s from cursor: %w", sig, err)
+		return false, fmt.Errorf("cloud flusher: read %s from cursor: %w", sig, err)
 	}
 	if len(msgs) == 0 {
-		return nil
+		return false, nil
 	}
-	for _, msg := range msgs {
-		if err := export(msg); err != nil {
-			return fmt.Errorf("cloud flusher: export %s: %w", sig, err)
-		}
+	more := f.buffer.hasPendingFrames(sig, next)
+	batch := msgs[0]
+	for _, msg := range msgs[1:] {
+		proto.Merge(batch, msg)
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	rejected, err := export(callCtx, batch)
+	if err != nil {
+		return false, fmt.Errorf("cloud flusher: export %s: %w", sig, telemetryExportError(err, string(sig)))
+	}
+	if rejected > 0 {
+		f.logger.Warn("cloud flusher: collector rejected records", zap.String("signal", string(sig)), zap.Int64("rejected", rejected))
 	}
 	if err := f.buffer.SaveCursor(sig, next); err != nil {
-		return fmt.Errorf("cloud flusher: save %s cursor: %w", sig, err)
+		return false, fmt.Errorf("cloud flusher: save %s cursor: %w", sig, err)
 	}
-	return nil
+	return more, nil
+}
+
+// Only known hosted enrollment realms have an automatic Data destination.
+// Neither the relay address nor a campaign-supplied host can redirect logs.
+func hostedTelemetryEndpoint(cloud, certPEM string) (endpoint, owner string, err error) {
+	var domain string
+	switch normalizeCloudHost(strings.TrimSuffix(strings.TrimPrefix(cloud, "https://"), "/")) {
+	case "api.wendy.dev:443":
+		domain = "data.wendy.dev"
+	case "api.dev.wendy.sh:443", "api.dev.wendy.dev:443":
+		domain = "data.wendy.sh"
+	default:
+		return "", "", errors.New("set WENDY_TELEMETRY_URL to export from a custom Cloud deployment")
+	}
+	device, err := hostedDevice(certPEM)
+	if err != nil {
+		return "", "", err
+	}
+	endpoint = hostedIngestLabel(device) + ".ingest." + domain + ":443"
+	return endpoint, endpoint + "/" + device.Principal, nil
 }
 
 func telemetryCloudEndpoint(endpoint string) (string, error) {
-	// Cloud retired OTLP ingest. Enrollment and relay addresses do not imply a
-	// telemetry destination; only an explicit collector enables uploads.
-	if endpoint == "" {
+	if endpoint == "" || endpoint == "off" {
 		return "", nil
 	}
 	return cloudrelay.DeviceEndpoint("", endpoint)
