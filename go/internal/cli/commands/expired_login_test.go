@@ -255,9 +255,9 @@ func TestExpiredLoginRecoveryRenewsInsteadOfSyncingTheClock(t *testing.T) {
 				var err error
 				stdout, stderr := captureBoth(t, func() {
 					if entry == "named" {
-						conn, err = recoverAgentConnection(context.Background(), false, cause, retry)
+						conn, err = recoverAgentConnection(context.Background(), "", false, cause, retry)
 					} else {
-						conn, err = recoverRejectedHandshake(context.Background(), cause, retry)
+						conn, err = recoverRejectedHandshake(context.Background(), "", cause, retry)
 					}
 				})
 				if stdout != "" {

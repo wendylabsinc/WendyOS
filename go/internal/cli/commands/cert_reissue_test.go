@@ -212,13 +212,13 @@ func TestOIDCConnectionRecoveryIsSilentAndSingleAttempt(t *testing.T) {
 			retries := 0
 			var err error
 			stdout, _ := captureBoth(t, func() {
-				_, err = recoverAgentConnection(context.Background(), mode == "noninteractive", cause, func() (*grpcclient.AgentConnection, error) { retries++; return nil, errDeviceIdentityRefused })
+				_, err = recoverAgentConnection(context.Background(), "", mode == "noninteractive", cause, func() (*grpcclient.AgentConnection, error) { retries++; return nil, errDeviceIdentityRefused })
 			})
 			if stdout != "" || !errors.Is(err, errDeviceIdentityRefused) || retries != 1 {
 				t.Fatalf("stdout=%q retry=%d err=%v", stdout, retries, err)
 			}
 			for range 2 {
-				_, _ = recoverAgentConnection(context.Background(), false, cause, func() (*grpcclient.AgentConnection, error) { t.Fatal("retry without new custody"); return nil, nil })
+				_, _ = recoverAgentConnection(context.Background(), "", false, cause, func() (*grpcclient.AgentConnection, error) { t.Fatal("retry without new custody"); return nil, nil })
 			}
 			if tokens.Load() != 2 || issues.Load() != 1 {
 				t.Fatalf("repeated spends: %d/%d", tokens.Load(), issues.Load())
@@ -268,7 +268,7 @@ func TestAutomaticCertificateReissueEligibility(t *testing.T) {
 			}
 			if mode == "unknown device organization" {
 				cause := chooseRejectionError(context.Background(), 0, []config.CertificateInfo{cfg.Auth[0].Certificates[0], cfg.Auth[1].Certificates[0]}, errors.New("remote error: tls: bad certificate"))
-				_, err = recoverAgentConnection(context.Background(), false, cause, func() (*grpcclient.AgentConnection, error) { t.Fatal("retried ambiguous target"); return nil, nil })
+				_, err = recoverAgentConnection(context.Background(), "", false, cause, func() (*grpcclient.AgentConnection, error) { t.Fatal("retried ambiguous target"); return nil, nil })
 				if !strings.Contains(err.Error(), "organization is unknown") {
 					t.Fatal(err)
 				}
