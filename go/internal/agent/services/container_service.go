@@ -265,6 +265,9 @@ func (s *ContainerService) ValidateContainer(ctx context.Context, req *agentpb.C
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "invalid app config: %v", err)
 	}
+	if owner := metadata.ValueFromIncomingContext(ctx, appconfig.NamespaceOwnerMetadataKey); len(owner) == 1 {
+		ctx = WithReplacedNamespaceOwner(ctx, owner[0])
+	}
 	if err := s.containerd.ValidateContainer(ctx, req, appCfg); err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "container would fail to create: %v", err)
 	}

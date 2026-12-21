@@ -1876,7 +1876,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 			if err != nil {
 				return fmt.Errorf("reading shared network policy: %w", err)
 			}
-			if !appconfig.CompatibleVirtualNetworks(parseEntitlementsFromAnnotations(primaryLabels), appCfg.Entitlements) {
+			if sharedNetworkConflict(ctx, validateOnly, primary.ID(), primaryLabels, appCfg.Entitlements) {
 				return fmt.Errorf("service %q and primary %q share a network namespace and require the same virtual network policy", serviceName, primary.ID())
 			}
 			if _, virtual := appconfig.VirtualNetwork(appCfg.Entitlements); virtual {

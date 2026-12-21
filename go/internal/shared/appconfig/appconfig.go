@@ -528,6 +528,11 @@ type HooksConfig struct {
 // that should run the agent-side postStart hook.
 const PostStartAgentHookMetadataKey = "wendy-post-start-agent-command"
 
+// NamespaceOwnerMetadataKey names, on ValidateContainer, the container that a
+// multi-service deployment creates first and that shared-namespace services
+// of the same deployment join.
+const NamespaceOwnerMetadataKey = "wendy-validate-namespace-owner"
+
 // HookCommand holds CLI and agent-side commands for a lifecycle hook.
 //
 // OpenURL is the portable way to open a URL in the developer's default browser
