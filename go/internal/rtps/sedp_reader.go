@@ -3,6 +3,7 @@ package rtps
 import (
 	"encoding/binary"
 	"errors"
+	"math"
 	"time"
 )
 
@@ -242,6 +243,9 @@ func ParseGap(s Submessage) (*GapSubmessage, error) {
 		WriterID: binary.BigEndian.Uint32(b[4:8]),
 		Start:    sn(8),
 		ListBase: sn(16),
+	}
+	if gap.Start < 1 || gap.ListBase < gap.Start || (numBits > 0 && gap.ListBase > math.MaxInt64-SequenceNumber(numBits-1)) {
+		return nil, errors.New("rtps: invalid GAP sequence range")
 	}
 	for bit := 0; bit < int(numBits); bit++ {
 		if order.Uint32(b[28+4*(bit/32):32+4*(bit/32)])&(1<<(31-bit%32)) != 0 {

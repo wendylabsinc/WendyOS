@@ -558,7 +558,10 @@ extension `'wendy init'` {
                     ["--target", "darwin", "--language", "swift", "--entitlement", "gpu"],
                     "do not support WendyOS container entitlements"
                 ),
-                (["--target", "wendy-lite", "--language", "python"], "wendy-lite requires swift"),
+                (
+                    ["--target", "wendy-lite", "--language", "python"],
+                    "invalid language \"python\" for wendy-lite (valid: c, swift)"
+                ),
             ] {
                 try await LocalCLIAssertions.write(
                     cli,

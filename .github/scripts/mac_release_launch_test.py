@@ -43,7 +43,7 @@ elif tool == 'observer':
 elif tool == 'open':
     assert args == ['-n', '-g', state['candidate']]
     state['started'] = True
-elif tool not in ('sleep', 'log'):
+else:
     raise AssertionError('Unexpected native tool: ' + tool)
 state_path.write_text(json.dumps(state))
 sys.exit(code)
@@ -60,10 +60,12 @@ class MacReleaseLaunchTests(unittest.TestCase):
                                                   started=False, index=0, calls=[])))
             driver = root / 'tool.py'
             driver.write_text(TOOL)
-            prefix = '#!/bin/sh\nexec ' + shlex.quote(sys.executable) + ' ' + shlex.quote(str(driver)) + ' '
+            # Each fake call starts Python: -I -S skips site setup, and sleep/log are
+            # shell no-ops, so the 60-sample failure loop stays well under the timeout.
+            prefix = '#!/bin/sh\nexec ' + shlex.quote(sys.executable) + ' -I -S ' + shlex.quote(str(driver)) + ' '
             for tool in ('xcrun', 'open', 'sleep', 'log', 'osascript'):
                 path = root / tool
-                path.write_text(prefix + tool + ' "$@"\n')
+                path.write_text('#!/bin/sh\nexit 0\n' if tool in ('sleep', 'log') else prefix + tool + ' "$@"\n')
                 path.chmod(0o755)
             observer = prefix + 'observer "$@"\n'
             env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],

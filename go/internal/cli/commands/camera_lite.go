@@ -34,10 +34,6 @@ var connectLiteCameraFn = func(target *SelectedDevice) (liteCameraClient, error)
 	return p.ConnectSensorLink(*target.External)
 }
 
-func isLiteCameraTarget(target *SelectedDevice) bool {
-	return target.External != nil && target.External.ProviderKey == "wendy-lite"
-}
-
 // The provider's dial does not take a context. Bound the caller's wait and
 // close any connection that finishes after cancellation. Once connected,
 // cancellation also interrupts pending WendyCom requests.

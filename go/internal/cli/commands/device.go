@@ -24,6 +24,7 @@ import (
 	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudenroll"
@@ -488,6 +489,9 @@ func newDeviceInfoLikeCmd(use string, deprecated bool) *cobra.Command {
 					out["osUpdate"] = osUpdate
 				}
 				if providerInfo != nil {
+					if providerInfo.Board != "" {
+						out["board"] = providerInfo.Board
+					}
 					out["wasmAppSupport"] = providerInfo.WasmAppSupport
 					out["nativeAppSupport"] = providerInfo.NativeAppSupport
 				}
@@ -523,6 +527,11 @@ func newDeviceInfoLikeCmd(use string, deprecated bool) *cobra.Command {
 			}
 			if deviceType != "" {
 				fmt.Printf("%s %s\n", tui.Dim("Device Type:"), tui.Value(deviceType))
+			}
+			if providerInfo != nil {
+				if board := strings.TrimSpace(tui.StripControl(ansi.Strip(providerInfo.Board))); board != "" {
+					fmt.Printf("%s %s\n", tui.Dim("Board:"), tui.Value(board))
+				}
 			}
 			if storageMedium != "" {
 				fmt.Printf("%s %s\n", tui.Dim("Storage:"), tui.Value(storageMedium))
@@ -1162,7 +1171,7 @@ func newDeviceUnenrollCmd() *cobra.Command {
 				}
 				return runCloud(target.Selector)
 			}
-			if target.External != nil && target.External.ProviderKey == "wendy-lite" {
+			if isLiteTarget(target) {
 				if uuidAssetID != "" || checkOnly || force {
 					return fmt.Errorf("--asset-id, --check and --force require a directly connected WendyOS device with v2 UUID enrollment")
 				}
@@ -1429,7 +1438,7 @@ func newDeviceLogsCmd() *cobra.Command {
 				}
 				return err
 			}
-			if target.External != nil && target.External.ProviderKey == "wendy-lite" {
+			if isLiteTarget(target) {
 				return runLiteDeviceLogs(cmd, target, appName)
 			}
 			cfg := resolveConfig{}

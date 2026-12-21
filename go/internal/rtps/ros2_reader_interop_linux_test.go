@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 )
@@ -22,12 +23,13 @@ const interopPublisherEnv = "WENDY_ROS2_INTEROP_PUBLISHER"
 
 // startInteropPublisher runs the rclpy publisher and returns once its
 // publishers exist. The node keeps publishing until the test ends.
-func startInteropPublisher(ctx context.Context, t *testing.T, rmw string, domain int, topics []string) {
+func startInteropPublisher(ctx context.Context, t *testing.T, rmw string, domain int, topics []string, extraArgs ...string) func() {
 	t.Helper()
 	args := []string{os.Getenv(interopPublisherEnv), "--timeout", "120"}
 	for _, topic := range topics {
 		args = append(args, "--topic", topic)
 	}
+	args = append(args, extraArgs...)
 	cmd := exec.CommandContext(ctx, "python3", args...)
 	localhostOnly := os.Getenv("WENDY_ROS2_INTEROP_LOCALHOST_ONLY")
 	if localhostOnly == "" {
@@ -43,20 +45,25 @@ func startInteropPublisher(ctx context.Context, t *testing.T, rmw string, domain
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	})
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
+	}
+	t.Cleanup(stop)
 	scanner := bufio.NewScanner(stdout)
 	for scanner.Scan() {
 		var record struct {
 			Ready bool `json:"ready"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &record) == nil && record.Ready {
-			return
+			return stop
 		}
 	}
 	t.Fatalf("ROS 2 publisher exited before its publishers existed: %v", scanner.Err())
+	return nil
 }
 
 // An app usually creates its publishers as it starts, and the agent joins the

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func certWithURI(t *testing.T, uri string) string {
@@ -55,6 +56,21 @@ func TestPersistDeviceUUIDWritesTheCertUUIDAndMDNSID(t *testing.T) {
 	got, _ := os.ReadFile(service)
 	if !strings.Contains(string(got), "<txt-record>id="+device+"</txt-record>") || !strings.Contains(string(got), "name=box") {
 		t.Fatalf("mDNS id= not the cert UUID: %s", got)
+	}
+
+	old := time.Unix(1_700_000_000, 0)
+	if err := os.Chtimes(service, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := persistDeviceUUID(dir, serviceDir, cert); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(old) {
+		t.Fatal("unchanged device UUID caused the Avahi service file to be rewritten")
 	}
 
 	// An unnamed device kept the hostname it answered by before the UUID changed.

@@ -131,6 +131,36 @@ func SameIDFVersion(configured, want string) bool {
 	return configured == want || strings.HasPrefix(configured, want+"-")
 }
 
+// CachedBuildPython reads the interpreter path that ESP-IDF saved in the CMake
+// cache. An existing cache without a PYTHON value returns an empty string.
+func CachedBuildPython(dir string) (string, error) {
+	cache, err := os.ReadFile(filepath.Join(dir, "build", "CMakeCache.txt"))
+	if err != nil {
+		return "", fmt.Errorf("reading ESP-IDF build configuration: %w", err)
+	}
+	for line := range strings.Lines(string(cache)) {
+		key, python, found := strings.Cut(strings.TrimRight(line, "\r\n"), "=")
+		name, _, _ := strings.Cut(key, ":")
+		if found && name == "PYTHON" && python != "" {
+			return python, nil
+		}
+	}
+	return "", nil
+}
+
+// EIMBuildPythonChanged compares the cached interpreter path with the active
+// one. Different paths to the same executable can invalidate the cache.
+func EIMBuildPythonChanged(ctx context.Context, version, cachedPython string) (bool, error) {
+	if cachedPython == "" {
+		return false, nil
+	}
+	activePython, err := EIMPythonPath(ctx, version)
+	if err != nil {
+		return false, err
+	}
+	return cachedPython != activePython, nil
+}
+
 // ReadSdkconfig reads the sdkconfig of the ESP-IDF project in dir and returns
 // the value of each requested setting, typed: a boolean option comes back as a
 // bool, an integer one as an int, and a string one with its quotes stripped.

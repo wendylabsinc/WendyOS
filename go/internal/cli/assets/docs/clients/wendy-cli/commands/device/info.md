@@ -14,6 +14,10 @@ wendy device info [flags]
 
 The output format follows the standard `--json` / human-readable convention shared across all device commands.
 
+### Wendy Lite board
+
+On Wendy Lite, `Device Type:` is the chip and `Board:` (`board` in JSON) is the board the firmware was built for. For example, a DevKitC-1 N8 reports `esp32c6` as its chip and `esp32c6_devkit_c_1_n8` as its board. `Board:` is omitted when the firmware does not report a board.
+
 ### Organization output
 
 `Organization:` shows the device's enrolled organization name and ID, or just the ID when the name cannot be resolved. The name lookup uses credentials for the device's cloud and organization, with a cached name as an offline fallback. The ID comes from the device's enrollment, regardless of your default organization.

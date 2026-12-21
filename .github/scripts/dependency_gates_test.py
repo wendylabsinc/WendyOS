@@ -28,11 +28,6 @@ class DependencyGatesTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", release["jobs"]["validate-go"])
         self.assertIn("validate-go", release["jobs"]["pre-release-checks"]["needs"])
         routes = {
-            "dependency-security": ("security.yml", [
-                "go/**", "Proto/**", "go.mod", "go.sum",
-                "web-client/package.json", "web-client/package-lock.json",
-                ".github/workflows/**",
-            ]),
             "plugin-launcher": ("plugin-launcher.yml", [
                 "plugins/**", "scripts/pin-cli.sh",
                 "scripts/test/plugin-launcher/**", ".github/workflows/**",
@@ -63,21 +58,26 @@ class DependencyGatesTests(unittest.TestCase):
         self.assertIn("schedule", security["on"])
         self.assertIn("workflow_dispatch", security["on"])
 
-    def test_scans_block_the_required_test_result(self):
-        jobs = workflow("go-tests.yml")["jobs"]
-        scan = jobs["dependency-security"]
-        self.assertEqual(scan["uses"], "./.github/workflows/security.yml")
-        self.assertEqual(scan.get("if"), "${{ !inputs.media_only }}")
-        self.assertNotIn("continue-on-error", scan)
-        self.assertIn("dependency-security", jobs["test"]["needs"])
-        gate = jobs["test"]["steps"][0]
-        self.assertEqual(gate["env"]["RESULTS"], "${{ toJSON(needs.*.result) }}")
-        self.assertEqual(gate["run"], "jq -e 'all(.[]; . == \"success\")' <<<\"$RESULTS\"")
+    def test_scan_runs_on_prs_but_no_gate_needs_it(self):
+        # People gate on the PR scan by hand; only a stable release blocks on it.
+        callers = {}
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            for name, job in load_yaml(path).get("jobs", {}).items():
+                if job.get("uses") == "./.github/workflows/security.yml":
+                    callers[(path.name, name)] = job
+        self.assertEqual(list(callers), [("build.yml", "dependency-security")])
+        self.assertIn("publish", callers[("build.yml", "dependency-security")]["if"])
         security = workflow("security.yml")
+        paths = security["on"]["pull_request"]["paths"]
+        for path in ("go/**", "go.mod", "go.sum", "web-client/package-lock.json"):
+            self.assertIn(path, paths)
         self.assertIn("workflow_call", security["on"])
         self.assertIn("schedule", security["on"])
-        # Called and standalone scans must not cancel one another.
+        # Only a newer push to the same PR cancels a scan; called and standalone
+        # scans keep per-run groups.
         self.assertIn("github.workflow", security["concurrency"]["group"])
+        self.assertIn("github.event.pull_request.number || github.run_id", security["concurrency"]["group"])
+        self.assertEqual(security["concurrency"]["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")
         for job in security["jobs"].values():
             self.assertNotIn("if", job)
             self.assertNotIn("continue-on-error", job)
@@ -114,7 +114,7 @@ class DependencyGatesTests(unittest.TestCase):
     def test_go_scanner_and_release_builds_use_the_security_minimum(self):
         version = re.search(r"^go (\d+)\.(\d+)\.(\d+)$", (ROOT / "go.mod").read_text(), re.M)
         self.assertIsNotNone(version)
-        self.assertGreaterEqual(tuple(map(int, version.groups())), (1, 27, 4))
+        self.assertGreaterEqual(tuple(map(int, version.groups())), (1, 27, 5))
         for name in ("security.yml", "build.yml", "nightly-os-update.yml"):
             for job in workflow(name)["jobs"].values():
                 for step in job.get("steps", []):

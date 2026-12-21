@@ -378,7 +378,7 @@ func TestProviderBuildOffersLiteAppDefaults(t *testing.T) {
 				t.Fatal(readErr)
 			}
 			for _, want := range []string{
-				`CONFIG_WENDY_BUILD_PROFILE="{\"board\":\"c61_board\",\"cloud_tunnel\":true}"` + "\n" + `CONFIG_WENDY_VERSION="` + testLiteVersion + `"`,
+				`CONFIG_WENDY_BUILD_PROFILE="{\"board\":\"c61_board\",\"cloud_tunnel\":true}"` + "\n" + `CONFIG_WENDY_BOARD="c61_board"` + "\n" + `CONFIG_WENDY_VERSION="` + testLiteVersion + `"`,
 				"CONFIG_WENDY_CLOUD_TUNNEL=y",
 				"from wendy-lite 6e2ae72:master_config.yaml",
 			} {
@@ -543,6 +543,15 @@ func TestProviderBuildOffersFullclean(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake eim uses a shell script")
 	}
+	for _, change := range []string{"version", "Python path"} {
+		t.Run(change, func(t *testing.T) {
+			testProviderBuildFullclean(t, change == "Python path")
+		})
+	}
+}
+
+func testProviderBuildFullclean(t *testing.T, pythonChanged bool) {
+	t.Helper()
 	for _, tc := range []struct {
 		name                string
 		interactive, accept bool
@@ -551,11 +560,14 @@ func TestProviderBuildOffersFullclean(t *testing.T) {
 		wantClean           bool
 		wantErr             bool
 		wantCancelled       bool
+		stillStale          bool
 	}{
 		{name: "accept", interactive: true, accept: true, wantBuilds: 2, wantClean: true},
 		{name: "decline", interactive: true, wantBuilds: 1, wantErr: true, wantCancelled: true},
 		{name: "noninteractive", wantBuilds: 1, wantErr: true},
 		{name: "yes", opts: runOptions{yes: true}, wantBuilds: 2, wantClean: true},
+		{name: "watch", opts: withWatchInvariants(runOptions{}), wantBuilds: 1, wantErr: true},
+		{name: "retry still stale", opts: runOptions{yes: true}, wantBuilds: 2, wantClean: true, wantErr: true, stillStale: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -570,8 +582,14 @@ func TestProviderBuildOffersFullclean(t *testing.T) {
 
 			toolchain := &espidftoolchain.ProjectToolchain{}
 			toolchain.UseIDF("v6.1", true)
-			changed := &providers.IDFVersionChangedError{Configured: "v6.0.3", Version: "v6.1", Toolchain: toolchain}
+			var changed error = &providers.IDFVersionChangedError{Configured: "v6.0.3", Version: "v6.1", Toolchain: toolchain}
+			if pythonChanged {
+				changed = &providers.IDFPythonChangedError{Toolchain: toolchain}
+			}
 			p := &sequenceProvider{errs: []error{changed}}
+			if tc.stillStale {
+				p.errs = append(p.errs, changed)
+			}
 			_, err := providerBuild(context.Background(), p, models.ExternalDevice{}, dir, "esp-idf", "test", tc.opts)
 			if (err != nil) != tc.wantErr || (tc.wantCancelled && !errors.Is(err, ErrUserCancelled)) || (tc.wantErr && !tc.wantCancelled && !errors.Is(err, changed)) {
 				t.Fatalf("providerBuild() = %v", err)
@@ -582,9 +600,16 @@ func TestProviderBuildOffersFullclean(t *testing.T) {
 			if tc.interactive && (len(*prompts) != 1 || (*prompts)[0] != "Clean the build folder with idf.py fullclean now?") {
 				t.Errorf("prompts = %q", *prompts)
 			}
+			if !tc.interactive && len(*prompts) != 0 {
+				t.Errorf("unexpected prompts = %q", *prompts)
+			}
 			commands, _ := os.ReadFile(filepath.Join(dir, "idf-commands"))
-			if cleaned := strings.Contains(string(commands), "run idf.py --preview fullclean v6.1"); cleaned != tc.wantClean {
-				t.Errorf("fullclean ran = %v, want %v; commands: %s", cleaned, tc.wantClean, commands)
+			wantCommands := ""
+			if tc.wantClean {
+				wantCommands = "run idf.py --preview fullclean v6.1\n"
+			}
+			if string(commands) != wantCommands {
+				t.Errorf("commands = %q, want %q", commands, wantCommands)
 			}
 		})
 	}
