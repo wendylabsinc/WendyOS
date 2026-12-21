@@ -57,7 +57,10 @@ type systemAPIStream struct {
 	capability string
 	// owner is the service the stream was authorized as, for capabilities
 	// granted per calling container (LTE); "" for those granted per app.
-	owner  string
+	owner string
+	// launch is the init pid of the container the LTE stream was opened
+	// from; the stream lasts only while that is the service's running task.
+	launch int32
 	cancel context.CancelFunc
 }
 
@@ -311,7 +314,7 @@ func (m *AppSystemAPISocketManager) authorize(socket *appSystemAPISocket) grpc.U
 		if capability == "" {
 			return nil, status.Error(codes.PermissionDenied, "System API method is not authorized")
 		}
-		owner, err := m.callerOwner(ctx, socket, capability)
+		owner, _, err := m.callerOwner(ctx, socket, capability)
 		if err != nil {
 			return nil, err
 		}
@@ -333,13 +336,13 @@ func (m *AppSystemAPISocketManager) authorizeStream(socket *appSystemAPISocket) 
 		if capability == "" {
 			return status.Error(codes.PermissionDenied, "System API method is not authorized")
 		}
-		owner, err := m.callerOwner(ss.Context(), socket, capability)
+		owner, launch, err := m.callerOwner(ss.Context(), socket, capability)
 		if err != nil {
 			return err
 		}
 		ctx, cancel := context.WithCancel(ss.Context())
 		defer cancel()
-		live := &systemAPIStream{capability: capability, owner: owner, cancel: cancel}
+		live := &systemAPIStream{capability: capability, owner: owner, launch: launch, cancel: cancel}
 		m.mu.Lock()
 		allowed := ownerHasCapability(socket, owner, capability)
 		if allowed {
@@ -464,16 +467,16 @@ func (socket *appSystemAPISocket) revoke() {
 // notifications, the calling container's service for LTE. For LTE it fails
 // closed: no kernel credential, an unreadable cgroup, or a container of
 // another app is a refusal.
-func (m *AppSystemAPISocketManager) callerOwner(ctx context.Context, socket *appSystemAPISocket, capability string) (string, error) {
+func (m *AppSystemAPISocketManager) callerOwner(ctx context.Context, socket *appSystemAPISocket, capability string) (string, int32, error) {
 	if capability != SystemAPICapabilityLTEModem {
-		return "", nil
+		return "", 0, nil
 	}
-	owner, err := m.peerOwner(ctx, socket)
+	owner, launch, err := m.peerOwner(ctx, socket)
 	if err != nil {
 		m.logger.Warn("app System API refused an LTE caller it cannot attribute", zap.String("app_id", socket.appID), zap.Error(err))
-		return "", status.Error(codes.PermissionDenied, "System API capability is not authorized for this caller")
+		return "", 0, status.Error(codes.PermissionDenied, "System API capability is not authorized for this caller")
 	}
-	return owner, nil
+	return owner, launch, nil
 }
 
 // peerOwner reads the service of the container on the far end of the call.
@@ -481,42 +484,74 @@ func (m *AppSystemAPISocketManager) callerOwner(ctx context.Context, socket *app
 // so a caller that has since exited no longer resolves. The caller must also
 // descend from the container's init process: a process exec'd into the
 // container afterwards is in its cgroup but not of its launch.
-func (m *AppSystemAPISocketManager) peerOwner(ctx context.Context, socket *appSystemAPISocket) (string, error) {
+func (m *AppSystemAPISocketManager) peerOwner(ctx context.Context, socket *appSystemAPISocket) (string, int32, error) {
 	p, ok := peer.FromContext(ctx)
 	if !ok || p.Addr == nil {
-		return "", errors.New("no peer address")
+		return "", 0, errors.New("no peer address")
 	}
 	cred, err := socket.conns.credential(p.Addr.String())
 	if err != nil {
-		return "", fmt.Errorf("peer credentials: %w", err)
+		return "", 0, fmt.Errorf("peer credentials: %w", err)
 	}
 	if m.cgroupOfPID == nil {
-		return "", errors.New("no cgroup reader")
+		return "", 0, errors.New("no cgroup reader")
 	}
 	cgroup, err := m.cgroupOfPID(cred.PID)
 	if err != nil || cgroup == "" {
-		return "", fmt.Errorf("peer pid %d cgroup is unreadable", cred.PID)
+		return "", 0, fmt.Errorf("peer pid %d cgroup is unreadable", cred.PID)
 	}
 	appID, serviceName, ok := appServiceFromCgroup(cgroup)
 	if !ok || appID != socket.appID {
-		return "", fmt.Errorf("peer pid %d is not a container of this app", cred.PID)
+		return "", 0, fmt.Errorf("peer pid %d is not a container of this app", cred.PID)
 	}
 	if m.launchPID == nil || m.parentOfPID == nil {
-		return "", errors.New("container launches cannot be checked")
+		return "", 0, errors.New("container launches cannot be checked")
 	}
 	launch, err := m.launchPID(appID, serviceName)
 	if err != nil {
-		return "", fmt.Errorf("container launch: %w", err)
+		return "", 0, fmt.Errorf("container launch: %w", err)
 	}
 	for pid := cred.PID; pid != launch; {
 		if pid <= 1 {
-			return "", fmt.Errorf("peer pid %d is not of the container's launch", cred.PID)
+			return "", 0, fmt.Errorf("peer pid %d is not of the container's launch", cred.PID)
 		}
 		if pid, err = m.parentOfPID(pid); err != nil {
-			return "", fmt.Errorf("peer pid %d ancestry: %w", cred.PID, err)
+			return "", 0, fmt.Errorf("peer pid %d ancestry: %w", cred.PID, err)
 		}
 	}
-	return systemAPIOwner(serviceName), nil
+	return systemAPIOwner(serviceName), launch, nil
+}
+
+// RecheckLaunches ends the app's live LTE streams whose container is no longer
+// the service's running task: call it once a container stops. The owners
+// stay, so notifications and a restart are unaffected; a restarted
+// container's processes are checked afresh when they call.
+func (m *AppSystemAPISocketManager) RecheckLaunches(appID string) {
+	m.mu.RLock()
+	socket := m.sockets[appSystemAPIKey(appID)]
+	var live []*systemAPIStream
+	if socket != nil && socket.appID == appID {
+		for stream := range socket.streams {
+			if stream.owner != "" {
+				live = append(live, stream)
+			}
+		}
+	}
+	m.mu.RUnlock()
+	// Outside m.mu: launchPID asks containerd.
+	for _, stream := range live {
+		serviceName := stream.owner
+		if serviceName == systemAPIOwner("") {
+			serviceName = ""
+		}
+		if m.launchPID == nil {
+			stream.cancel()
+			continue
+		}
+		if pid, err := m.launchPID(appID, serviceName); err != nil || pid != stream.launch {
+			stream.cancel()
+		}
+	}
 }
 
 // SetLaunchPID gives the init process of an app service's running container.

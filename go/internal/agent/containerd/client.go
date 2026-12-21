@@ -4213,6 +4213,11 @@ func (c *Client) recreateContainer(ctx context.Context, ctr containerd.Container
 		}
 	}
 
+	// The recreated container runs the image ctr.Image resolves to now, from a
+	// fresh snapshot: an LTE grant must hold for that, not only for what was
+	// verified at launch.
+	labels := c.recreatedLTELabels(ctx, info.Labels, image, launchOfSpec(spec, info.Labels))
+
 	// Delete the container (cascades to orphaned task).
 	if err := ctr.Delete(ctx, containerd.WithSnapshotCleanup); err != nil {
 		return fmt.Errorf("deleting container: %w", err)
@@ -4222,7 +4227,7 @@ func (c *Client) recreateContainer(ctx context.Context, ctr containerd.Container
 		containerd.WithImage(image),
 		containerd.WithSnapshotter(c.snapshotter),
 		containerd.WithNewSnapshot(snapshotKey, image),
-		containerd.WithContainerLabels(info.Labels),
+		containerd.WithContainerLabels(labels),
 		copyContainerExtensions(info.Extensions),
 		containerd.WithNewSpec(
 			oci.WithSpecFromBytes(specJSON),
@@ -4474,6 +4479,8 @@ func (c *Client) refreshSecondaryNamespaces(ctx context.Context, name string, pr
 		}
 	}
 
+	// As in recreateContainer: the grant must hold for the image now.
+	labels := c.recreatedLTELabels(ctx, info.Labels, image, launchOfLocalSpec(&spec, info.Labels))
 	if err := ctr.Delete(ctx, containerd.WithSnapshotCleanup); err != nil {
 		return fmt.Errorf("deleting container: %w", err)
 	}
@@ -4482,7 +4489,7 @@ func (c *Client) refreshSecondaryNamespaces(ctx context.Context, name string, pr
 		containerd.WithImage(image),
 		containerd.WithSnapshotter(c.snapshotter),
 		containerd.WithNewSnapshot(snapshotKey, image),
-		containerd.WithContainerLabels(info.Labels),
+		containerd.WithContainerLabels(labels),
 		copyContainerExtensions(info.Extensions),
 		containerd.WithNewSpec(
 			oci.WithSpecFromBytes(newSpecJSON),
@@ -5031,6 +5038,9 @@ func (c *Client) StopContainer(ctx context.Context, name string) error {
 			}
 		}
 	}
+	// Stopped containers keep their System API owners (notifications, a
+	// restart); their LTE streams end now, not at disconnect.
+	c.recheckLTELaunches(appID)
 	if nanEntitled {
 		if nanErr := c.releaseNANIfIdle(ctx, appID); nanErr != nil {
 			errs = append(errs, fmt.Errorf("cleaning up app NAN data interface: %w", nanErr))

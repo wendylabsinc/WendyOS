@@ -3,6 +3,7 @@ package containerd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -29,6 +30,8 @@ func (v *syntheticLTEVerifier) VerifyLTEApp(_ context.Context, appID, serviceNam
 	}
 	return nil
 }
+
+const lteApp = "dev.example.lte"
 
 const (
 	lteSigned   = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
@@ -166,4 +169,89 @@ func TestLTEWithheldAtLaunchStaysWithheld(t *testing.T) {
 	if len(owners) != 1 || owners[0].installedDigest != lteUnsigned {
 		t.Fatalf("owners %+v", owners)
 	}
+}
+
+type grantRecorder struct {
+	calls      []string
+	rechecked  []string
+	ensureFail bool
+}
+
+func (g *grantRecorder) Ensure(appID, serviceName string, capabilities []string) (string, error) {
+	g.calls = append(g.calls, fmt.Sprintf("ensure %s/%s %v", appID, serviceName, capabilities))
+	if g.ensureFail {
+		return "", errors.New("ensure failed")
+	}
+	return "", nil
+}
+func (g *grantRecorder) Release(appID, serviceName string) {
+	g.calls = append(g.calls, "release "+appID+"/"+serviceName)
+}
+func (g *grantRecorder) ReleaseApp(appID string)      { g.calls = append(g.calls, "release-app "+appID) }
+func (g *grantRecorder) RecheckLaunches(appID string) { g.rechecked = append(g.rechecked, appID) }
+
+// Orphan recovery recreates a container from the image it resolves to now:
+// the grant holds only if that is still the verified launch, and is revoked
+// (and marked) otherwise.
+func TestRecreateRechecksTheLTEGrant(t *testing.T) {
+	v := &syntheticLTEVerifier{signed: map[string]string{lteSigned: "wendy-lte-service"}}
+	labelsWith := func(ents ...string) map[string]string {
+		var e []appconfig.Entitlement
+		for _, t := range ents {
+			e = append(e, appconfig.Entitlement{Type: t})
+		}
+		l := wendyLabels(lteApp, "wendy-lte-service", "1", nil, e, "", nil)
+		addReleaseIdentity(l, lteSigned, nil)
+		return l
+	}
+	both := labelsWith(appconfig.EntitlementLTEModem, appconfig.EntitlementNotifications)
+	for _, tc := range []struct {
+		name      string
+		labels    map[string]string
+		installed string
+		launch    error
+		fail      bool
+		calls     []string
+		withheld  bool
+	}{
+		{"still the verified launch", both, lteSigned, nil, false, nil, false},
+		{"image now resolves elsewhere", both, lteUnsigned, nil, false,
+			[]string{"ensure " + lteApp + "/wendy-lte-service [notifications]"}, true},
+		{"launch no longer the image's", both, lteSigned, errors.New("cwd"), false,
+			[]string{"ensure " + lteApp + "/wendy-lte-service [notifications]"}, true},
+		{"LTE only: owner released", labelsWith(appconfig.EntitlementLTEModem), lteUnsigned, nil, false,
+			[]string{"release " + lteApp + "/wendy-lte-service"}, true},
+		{"narrowing fails: owner released", both, lteUnsigned, nil, true,
+			[]string{"ensure " + lteApp + "/wendy-lte-service [notifications]", "release " + lteApp + "/wendy-lte-service"}, true},
+		{"not entitled", labelsWith(appconfig.EntitlementNotifications), lteUnsigned, nil, false, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := &grantRecorder{ensureFail: tc.fail}
+			c := &Client{logger: zap.NewNop(), lteAppVerifier: v, systemAPISocketProvider: g}
+			got := c.recheckLTEGrant(context.Background(), tc.labels, tc.installed, tc.launch)
+			if !slices.Equal(g.calls, tc.calls) {
+				t.Fatalf("calls %q, want %q", g.calls, tc.calls)
+			}
+			if _, marked := got[labelKeyLTEWithheld]; marked != tc.withheld {
+				t.Fatalf("withheld = %v", marked)
+			}
+			if _, marked := tc.labels[labelKeyLTEWithheld]; marked {
+				t.Fatal("the stored labels were changed in place")
+			}
+			// Once withheld, a later recreate leaves it so, granting nothing.
+			g.calls = nil
+			if again := c.recheckLTEGrant(context.Background(), got, lteSigned, nil); tc.withheld && (again[labelKeyLTEWithheld] == "" || len(g.calls) != 0) {
+				t.Fatalf("withheld recreate: %v, %q", again, g.calls)
+			}
+		})
+	}
+}
+
+func TestStopRechecksLTELaunches(t *testing.T) {
+	g := &grantRecorder{}
+	(&Client{systemAPISocketProvider: g}).recheckLTELaunches(lteApp)
+	if !slices.Equal(g.rechecked, []string{lteApp}) {
+		t.Fatalf("rechecked %v", g.rechecked)
+	}
+	(&Client{}).recheckLTELaunches(lteApp) // no provider: nothing to do
 }

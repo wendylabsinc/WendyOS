@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	containerd "github.com/containerd/containerd/v2/client"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"go.uber.org/zap"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/logfields"
@@ -126,14 +128,7 @@ func lteLaunchAtCreate(req *agentpb.CreateContainerRequest, appCfg *appconfig.Ap
 	case appCfg.Debug:
 		return errors.New("debug mode wraps the command")
 	}
-	l := lteLaunch{isolation: appCfg.Isolation}
-	if spec.Process != nil {
-		l.args, l.env, l.cwd = spec.Process.Args, spec.Process.Env, spec.Process.Cwd
-	}
-	for _, m := range spec.Mounts {
-		l.mountSources = append(l.mountSources, filepath.Clean(m.Source))
-	}
-	return l.problem(image)
+	return launchOfLocalSpec(spec, map[string]string{labelKeyIsolation: appCfg.Isolation}).problem(image)
 }
 
 // restoredLTELaunch reads, for an Agent restart, the digest the container's
@@ -158,6 +153,25 @@ func (c *Client) restoredLTELaunch(ctx context.Context, ctr containerd.Container
 	if err != nil {
 		return "", fmt.Errorf("container spec: %w", err)
 	}
+	return image.Target().Digest.String(), launchOfSpec(spec, labels).problem(imageSpec.Config)
+}
+
+// recreatedLTELabels rechecks the LTE grant of a container about to be
+// recreated from its stored spec on image: see recheckLTEGrant.
+func (c *Client) recreatedLTELabels(ctx context.Context, labels map[string]string, image containerd.Image, launch lteLaunch) map[string]string {
+	if !entitlementsContain(parseEntitlementsFromAnnotations(labels), appconfig.EntitlementLTEModem) {
+		return labels
+	}
+	var problem error
+	if imageSpec, err := image.Spec(ctx); err != nil {
+		problem = fmt.Errorf("image config: %w", err)
+	} else {
+		problem = launch.problem(imageSpec.Config)
+	}
+	return c.recheckLTEGrant(ctx, labels, image.Target().Digest.String(), problem)
+}
+
+func launchOfSpec(spec *specs.Spec, labels map[string]string) lteLaunch {
 	l := lteLaunch{isolation: labels[labelKeyIsolation]}
 	if spec.Process != nil {
 		l.args, l.env, l.cwd = spec.Process.Args, spec.Process.Env, spec.Process.Cwd
@@ -165,7 +179,37 @@ func (c *Client) restoredLTELaunch(ctx context.Context, ctr containerd.Container
 	for _, m := range spec.Mounts {
 		l.mountSources = append(l.mountSources, filepath.Clean(m.Source))
 	}
-	return image.Target().Digest.String(), l.problem(imageSpec.Config)
+	return l
+}
+
+// recheckLTEGrant is gateLTE for a container recreated from its stored spec
+// and the image it resolves to now (orphan recovery): it returns the labels
+// to recreate it with. Unless it is still a verified launch, the service's
+// lte-modem grant is revoked, live streams included, and the container is
+// marked withheld so restore cannot grant it again.
+func (c *Client) recheckLTEGrant(ctx context.Context, labels map[string]string, installedDigest string, launch error) map[string]string {
+	entitlements := parseEntitlementsFromAnnotations(labels)
+	if !entitlementsContain(entitlements, appconfig.EntitlementLTEModem) || labels[labelKeyLTEWithheld] != "" {
+		return labels
+	}
+	appID, serviceName := labels[labelKeyAppID], labels[labelKeyServiceName]
+	capabilities := systemAPICapabilities(entitlements)
+	granted := c.gateLTE(ctx, appID, serviceName, labels[labelKeyImageDigest], installedDigest,
+		launch, capabilities)
+	if slices.Contains(granted, services.SystemAPICapabilityLTEModem) {
+		return labels
+	}
+	if c.systemAPISocketProvider != nil {
+		if len(granted) == 0 {
+			c.systemAPISocketProvider.Release(appID, serviceName)
+		} else if _, err := c.systemAPISocketProvider.Ensure(appID, serviceName, granted); err != nil {
+			// Ensure failing leaves the old grant: drop the service instead.
+			c.systemAPISocketProvider.Release(appID, serviceName)
+		}
+	}
+	marked := maps.Clone(labels)
+	marked[labelKeyLTEWithheld] = "true"
+	return marked
 }
 
 // LaunchPID is the init process of the app service's running container: the
@@ -180,5 +224,39 @@ func (c *Client) LaunchPID(appID, serviceName string) (int32, error) {
 	if err != nil {
 		return 0, err
 	}
+	st, err := task.Status(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if st.Status != containerd.Running {
+		return 0, fmt.Errorf("task is %s", st.Status)
+	}
 	return int32(task.Pid()), nil
 }
+
+// lteLaunchRechecker is the socket manager's optional capability to end LTE
+// streams whose container is no longer running (see
+// services.AppSystemAPISocketManager.RecheckLaunches).
+type lteLaunchRechecker interface {
+	RecheckLaunches(appID string)
+}
+
+// recheckLTELaunches runs after containers of the app stop.
+func (c *Client) recheckLTELaunches(appID string) {
+	if r, ok := c.systemAPISocketProvider.(lteLaunchRechecker); ok {
+		r.RecheckLaunches(appID)
+	}
+}
+
+func launchOfLocalSpec(spec *localoci.Spec, labels map[string]string) lteLaunch {
+	l := lteLaunch{isolation: labels[labelKeyIsolation]}
+	if spec.Process != nil {
+		l.args, l.env, l.cwd = spec.Process.Args, spec.Process.Env, spec.Process.Cwd
+	}
+	for _, m := range spec.Mounts {
+		l.mountSources = append(l.mountSources, filepath.Clean(m.Source))
+	}
+	return l
+}
+
+var _ lteLaunchRechecker = (*services.AppSystemAPISocketManager)(nil)

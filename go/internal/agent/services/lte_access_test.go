@@ -276,3 +276,70 @@ func TestLTEAccessFailsClosedWithoutLaunchCheck(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// Stopping the service ends its LTE streams at once, though the client keeps
+// its connection; the owner stays, so a sibling's notifications go on and the
+// restarted service reaches LTE again. A recheck while the launch still runs
+// ends nothing.
+func TestLTEStopEndsTheServicesStreams(t *testing.T) {
+	lteSocketRoot(t)
+	dir := t.TempDir()
+	lteBound(t, dir)
+	lte := NewLTE(dir)
+	lte.SetPrincipal(ltePrincipal)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	manager := NewAppSystemAPISocketManager(ctx, zap.NewNop(), &recordingNotificationSender{})
+	manager.SetLTE(lte)
+	peers := newLTEPeers()
+	peers.install(manager)
+	sockDir, err := manager.Ensure(lteApp, lteService, []string{SystemAPICapabilityLTEModem})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Ensure(lteApp, "ui", []string{SystemAPICapabilityNotifications}); err != nil {
+		t.Fatal(err)
+	}
+	peers.process(100, lteApp, lteService, 50, true)
+	peers.process(200, lteApp, "ui", 50, true)
+	callCtx, callCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer callCancel()
+	watch, err := ltemodempb.NewLteModemHandoffServiceClient(peers.dialAs(t, sockDir, 100)).WatchBinding(callCtx, &ltemodempb.WatchBindingRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := watch.Recv(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Still running: the stream survives a recheck and gets the next change.
+	manager.RecheckLaunches(lteApp)
+	if _, err := lte.Store().LearnModem(lteIntent, 0, []byte("A"), false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := watch.Recv(); err != nil || string(b.GetLearnedModem()) != "A" {
+		t.Fatalf("after a recheck of a running launch: %v, %v", b, err)
+	}
+
+	// Stopped.
+	peers.mu.Lock()
+	delete(peers.launch, lteApp+"/"+lteService)
+	peers.mu.Unlock()
+	manager.RecheckLaunches(lteApp)
+	if _, err := watch.Recv(); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("stream after stop: %v", err)
+	}
+	if _, err := systempb.NewNotificationServiceClient(peers.dialAs(t, sockDir, 200)).Send(callCtx, validSystemNotificationRequest()); err != nil {
+		t.Fatalf("sibling notification after stop: %v", err)
+	}
+
+	// Restarted: a new launch of the same service.
+	peers.process(120, lteApp, lteService, 50, true)
+	w, err := ltemodempb.NewLteModemHandoffServiceClient(peers.dialAs(t, sockDir, 120)).WatchBinding(callCtx, &ltemodempb.WatchBindingRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Recv(); err != nil {
+		t.Fatalf("restarted launch: %v", err)
+	}
+}
