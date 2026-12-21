@@ -56,9 +56,17 @@ const maxContextBytes = 2 << 30
 // org certificate.
 const buildHostEnabledFile = "build-host-enabled"
 
-// ClearBuildHostRole runs when a device enrolls. The role lets a whole
-// organization build on the device, so each one turns it on itself.
-func ClearBuildHostRole(configPath string) error {
+// buildDataStaleFile marks the data of past builds for removal by SyncBuildkit,
+// which deletes the marker last so that a power cut cannot skip the removal.
+const buildDataStaleFile = "build-data-stale"
+
+// ResetBuildHost runs when a device changes owner. The role lets a whole
+// organization build on the device, so each one turns it on itself, and none may
+// see what another one built.
+func ResetBuildHost(configPath string) error {
+	if err := writeProvisioningFile(configPath, buildDataStaleFile, nil); err != nil {
+		return err
+	}
 	if err := os.Remove(filepath.Join(configPath, buildHostEnabledFile)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -263,9 +271,11 @@ func (s *BuildService) lockContextDir(dir string) func() {
 // builderEnabled reports whether this device has opted in to serving builds.
 // Read per call rather than cached, so SetBuildHostEnabled takes effect on the
 // next RPC without restarting the agent.
+//
+// Off while the previous owner's builds are still being removed.
 func (s *BuildService) builderEnabled() bool {
-	_, err := os.Stat(s.buildHostEnabledPath)
-	return err == nil
+	return fileExists(s.buildHostEnabledPath) &&
+		!fileExists(filepath.Join(filepath.Dir(s.buildHostEnabledPath), buildDataStaleFile))
 }
 
 // SetBuildHostEnabled turns the builder role on or off, so opting a device in

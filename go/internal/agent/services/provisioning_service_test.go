@@ -176,6 +176,22 @@ func TestStartProvisioning(t *testing.T) {
 	}
 }
 
+func TestClearStateFiles_ResetsTheBuildHostFirst(t *testing.T) {
+	svc, dir := newTestProvisioningService(t)
+	defer os.RemoveAll(dir)
+	// A directory that is not empty cannot be removed as the state file, like a
+	// power cut at that moment.
+	if err := os.MkdirAll(filepath.Join(dir, "provisioning.json", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.clearStateFiles(); err == nil {
+		t.Fatal("want an error")
+	}
+	if !fileExists(filepath.Join(dir, buildDataStaleFile)) {
+		t.Fatal("an interrupted unenroll leaves past builds on the device")
+	}
+}
+
 func TestStartProvisioning_TurnsTheBuildHostRoleOff(t *testing.T) {
 	svc, dir := newTestProvisioningService(t)
 	defer os.RemoveAll(dir)

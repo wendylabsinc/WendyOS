@@ -999,11 +999,14 @@ func main() {
 	})
 
 	syncBuildkit := func() error { return services.SyncBuildkit(configPath) }
-	go func() {
-		if err := syncBuildkit(); err != nil {
-			logger.Warn("BuildKit does not match the builder role", zap.Error(err))
-		}
-	}()
+	syncBuildkitInBackground := func() {
+		go func() {
+			if err := syncBuildkit(); err != nil {
+				logger.Warn("BuildKit does not match the builder role", zap.Error(err))
+			}
+		}()
+	}
+	syncBuildkitInBackground()
 
 	registerAllServices := func(srv *grpc.Server) {
 		// Each authenticated listener is created with the device's current tenant.
@@ -1923,6 +1926,7 @@ func main() {
 			time.AfterFunc(5*time.Second, cancel)
 			return
 		}
+		syncBuildkitInBackground()
 		startMTLSServer(certPEM, chainPEM, keyPEM)
 		startTunnelBroker()
 		// Refresh the mesh dialer with the fresh identity — like the mTLS
