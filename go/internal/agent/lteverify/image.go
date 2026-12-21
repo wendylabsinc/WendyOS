@@ -31,8 +31,9 @@ const (
 	BundleAnnotation         = "sh.wendy.lte/sigstore-bundle"
 )
 
-// AppID is the only app this proof admits; it runs as a single-service app,
-// whose container is named by the app ID alone.
+// AppID is the only app this proof admits. It runs as a single-service app:
+// no service name, so its container is named by the app ID alone
+// (containerd.ContainerName).
 const AppID = "wendy-lte-service"
 
 // appConfigLabel is the config label the CLI writes the app definition to
@@ -79,15 +80,16 @@ var layerMediaTypes = map[string]bool{
 	ocispec.MediaTypeImageLayerZstd: true,
 }
 
-// VerifyImage verifies img as the LTE service release for appID, launched as
-// serviceID, against trustedRootJSON (supplied by the agent, never the image).
+// VerifyImage verifies img as the LTE service release for appID launched with
+// serviceName, the raw service name of the launch (appconfig ServiceName),
+// against trustedRootJSON (supplied by the agent, never the image).
 // It returns nil only when the manifest stored under img.Digest is the signed
 // manifest plus the proof annotations, the config and layers are the signed
 // ones, and the app definition in the config is the single-service
 // wendy-lte-service app with the lte-modem entitlement.
-func VerifyImage(trustedRootJSON []byte, img Image, appID, serviceID string) error {
-	if appID != AppID || serviceID != appID {
-		return fmt.Errorf("lteverify: app %q service %q is not the single-service %s app", appID, serviceID, AppID)
+func VerifyImage(trustedRootJSON []byte, img Image, appID, serviceName string) error {
+	if appID != AppID || serviceName != "" {
+		return fmt.Errorf("lteverify: app %q service %q is not the single-service %s app", appID, serviceName, AppID)
 	}
 	if len(img.Manifest) > maxManifest {
 		return fmt.Errorf("lteverify: manifest is %d bytes, over %d", len(img.Manifest), maxManifest)
