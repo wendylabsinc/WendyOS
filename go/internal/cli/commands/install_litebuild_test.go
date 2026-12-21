@@ -3,6 +3,7 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -12,13 +13,16 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/espidftoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/litebuild"
+	"github.com/wendylabsinc/wendy/go/internal/cli/processoutput"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
@@ -236,6 +240,234 @@ func TestBuildLiteCompanion(t *testing.T) {
 	check(c)
 	if *runs != 1 {
 		t.Fatalf("build.sh ran %d times, want 1", *runs)
+	}
+}
+
+func TestFinishLiteBuildLogWarnsWhenRemovalFails(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	path := file.Name()
+	if runtime.GOOS == "windows" {
+		// The second handle keeps the log locked after the writer closes.
+		locked, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = locked.Close() })
+	} else {
+		// The writer keeps its open file. Removal encounters a nonempty directory.
+		if err := os.Rename(path, path+".retained"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "entry"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var console bytes.Buffer
+	capture := processoutput.New(&console, io.Discard, file, false, nil)
+	_, _ = io.WriteString(capture, "compiling firmware\n")
+	if err := finishLiteBuildLog(t.Context(), &console, io.Discard, capture, file, nil); err != nil {
+		t.Fatalf("cleanup blocked the successful build: %v", err)
+	}
+	if got := console.String(); !strings.Contains(got, "⚠ could not remove Wendy Lite build log "+strconv.Quote(path)) || strings.Contains(got, liteBuildLogHint(path)) {
+		t.Errorf("expected only a cleanup warning for %q, got %q", path, got)
+	}
+}
+
+func TestFinishLiteBuildLogFailure(t *testing.T) {
+	const diagnostic = "main.c:1: error: compiler failed"
+	for _, tc := range []struct {
+		name, output, report string
+		verbose              bool
+	}{
+		{"compiler error", diagnostic, "\nerrors found in the log:\n" + diagnostic + "\n\n", false},
+		{"no match", "build stopped", "\n", false},
+		{"verbose", diagnostic, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			file, err := os.CreateTemp(t.TempDir(), "*.log")
+			if err != nil {
+				t.Fatal(err)
+			}
+			capture := processoutput.New(&stdout, &stderr, file, tc.verbose, nil)
+			capture.StartStep("Building...")
+			io.WriteString(capture, tc.output)
+			failure := errors.New("build failed")
+			if err := finishLiteBuildLog(t.Context(), &stdout, &stderr, capture, file, failure); err != failure {
+				t.Fatalf("unexpected build error: %v", err)
+			}
+			wantOut := "Building...\n"
+			wantErr := tc.report + "For more details, see the full log at " + file.Name() + "\n"
+			if tc.verbose {
+				wantOut += tc.output
+			}
+			if stdout.String() != wantOut || stderr.String() != wantErr {
+				t.Fatalf("stdout = %q, stderr = %q, want %q and %q", stdout.String(), stderr.String(), wantOut, wantErr)
+			}
+			if log, err := os.ReadFile(file.Name()); err != nil || string(log) != "Building...\n"+tc.output {
+				t.Fatalf("unexpected retained log %q, %v", log, err)
+			}
+		})
+	}
+}
+
+func TestFinishLiteBuildLogInterrupted(t *testing.T) {
+	for _, verbose := range []bool{false, true} {
+		name := "quiet"
+		if verbose {
+			name = "verbose"
+		}
+		t.Run(name, func(t *testing.T) {
+			var console, stderr bytes.Buffer
+			file, err := os.CreateTemp(t.TempDir(), "*.log")
+			if err != nil {
+				t.Fatal(err)
+			}
+			capture := processoutput.New(&console, &stderr, file, verbose, nil)
+			const content = "compiling firmware\n"
+			_, _ = io.WriteString(capture, content)
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			// Some subprocess checks return an exit error after being killed.
+			err = finishLiteBuildLog(ctx, &console, &stderr, capture, file, errors.New("signal: killed"))
+			hint := "For more details, see the full log at " + file.Name()
+			want := "Operation interrupted\n" + hint
+			var diagnostic interface{ CLIMessage() string }
+			if !errors.Is(err, context.Canceled) || !errors.As(err, &diagnostic) || diagnostic.CLIMessage() != want {
+				t.Fatalf("unexpected interruption: %v", err)
+			}
+			if steps := NextSteps(err); !slices.Equal(steps, []string{hint}) {
+				t.Fatalf("unexpected interruption steps: %v", steps)
+			}
+			wantConsole := ""
+			if verbose {
+				wantConsole = content
+			}
+			if console.String() != wantConsole || stderr.Len() != 0 {
+				t.Fatalf("unexpected replay: stdout %q, stderr %q", console.String(), stderr.String())
+			}
+			if log, err := os.ReadFile(file.Name()); err != nil || string(log) != content {
+				t.Fatalf("unexpected retained log: %q, %v", log, err)
+			}
+		})
+	}
+}
+
+func stubLiteBuildEIM(t *testing.T, installed bool) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake eim uses a POSIX shell")
+	}
+	bin := t.TempDir()
+	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	checkout := t.TempDir()
+	t.Setenv("TEST_IDF_CHECKOUT", checkout)
+	writeLiteProject(t, checkout, map[string]string{
+		"tools/idf.py": "",
+		"examples/get-started/hello_world/CMakeLists.txt": "project(hello_world)",
+	})
+	if installed {
+		writeLiteProject(t, checkout, map[string]string{"installed": ""})
+	}
+	python := filepath.Join(bin, "python3")
+	t.Setenv("TEST_PYTHON", python)
+	if err := os.WriteFile(python, []byte("#!/bin/sh\necho Python 3.13.18\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const eim = `#!/bin/sh
+case "$1" in
+--version) echo "eim 0.20.1" ;;
+--locale) if [ -f "$TEST_IDF_CHECKOUT/installed" ]; then echo "- v6.0.3 [ok] [$TEST_IDF_CHECKOUT]"; fi ;;
+install)
+	if [ "$2" = --help ]; then echo --idf-tools; else : > "$TEST_IDF_CHECKOUT/installed"; fi ;;
+run)
+	case "$2" in
+	*WENDY_PYTHON*) printf '%s\n' WENDY_PYTHON /fixture/venv/python 3.13.18 "$TEST_PYTHON" "$TEST_IDF_CHECKOUT" ;;
+	*idf.py*--version) echo "ESP-IDF v6.0.3" ;;
+	*idf.py*build) echo "hello_world: missing header" >&2; exit 1 ;;
+	"cmake --version") echo "cmake version 3.22.0" ;;
+	"ninja --version"|"riscv32-esp-elf-gcc --version") echo "1.0" ;;
+	*espnow-companion/build.sh*) echo "compiling companion with $3" >&2 ;;
+	*) exit 2 ;;
+	esac ;;
+*) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "eim"), []byte(eim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLiteBuildSmokeFailureBeforeReinstall(t *testing.T) {
+	for _, verbose := range []bool{false, true} {
+		t.Run("verbose="+strconv.FormatBool(verbose), func(t *testing.T) {
+			stubLiteBuildEIM(t, false)
+			var stdout, stderr bytes.Buffer
+			file, err := os.CreateTemp(t.TempDir(), "*.log")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = file.Close() })
+			capture := processoutput.New(&stdout, &stderr, file, verbose, nil)
+			const diagnostic = "hello_world: missing header\n"
+			prompts := stubLiteRepairs(t, true, func(string) bool {
+				if stderr.String() != diagnostic {
+					t.Errorf("stderr before confirmation = %q, want %q", stderr.String(), diagnostic)
+				}
+				return false
+			}, nil)
+			toolchain := espidftoolchain.EIMToolchain{Version: "v6.0.3", Target: "esp32c6"}
+			err = ensureLiteEIMToolchain(t.Context(), toolchain, capture, true)
+			if len(*prompts) != 1 || err == nil || !strings.Contains(err.Error(), "building ESP-IDF hello_world") {
+				t.Fatalf("prompts = %q, error = %v", *prompts, err)
+			}
+			if got := finishLiteBuildLog(t.Context(), &stdout, &stderr, capture, file, err); got != err {
+				t.Fatalf("unexpected build error: %v", got)
+			}
+			want := diagnostic
+			if !verbose {
+				want += "\n"
+			}
+			want += liteBuildLogHint(file.Name()) + "\n"
+			if stderr.String() != want {
+				t.Errorf("stderr after declining = %q, want %q", stderr.String(), want)
+			}
+		})
+	}
+}
+
+func TestBuildLiteCompanionToolchainStep(t *testing.T) {
+	stubLiteBuildEIM(t, true)
+
+	var console bytes.Buffer
+	file, err := os.CreateTemp(t.TempDir(), "*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	capture := processoutput.New(&console, io.Discard, file, false, nil)
+	capture.StartStep("Building Wendy Lite...")
+	if err := runLiteCompanionBuildFn(t.Context(), capture, t.TempDir(), "v6.0.3", liteCompanionStaging, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := capture.Finish(false); err != nil {
+		t.Fatal(err)
+	}
+	want := "Building Wendy Lite...\nBuilding Wendy Lite ESP-NOW companion...\n"
+	if console.String() != want {
+		t.Fatalf("unexpected steps %q", console.String())
+	}
+	if log, err := os.ReadFile(file.Name()); err != nil || !strings.Contains(string(log), "compiling companion with v6.0.3\n") {
+		t.Fatalf("unexpected build log %q, %v", log, err)
 	}
 }
 
