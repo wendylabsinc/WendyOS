@@ -27,6 +27,8 @@ type PublishRule struct {
 	ExternalPort    uint16   `json:"externalPort,omitempty"`
 	Expose          []string `json:"expose,omitempty"`
 	BindAddress     string   `json:"bindAddress,omitempty"`
+	// transport limits a "*" rule to one protocol; set only for legacy mesh.
+	transport string
 }
 
 type BrowseRule struct {
@@ -175,7 +177,8 @@ func (p ServiceDiscoveryPolicy) BrowseAllowed(serviceType string, scope Discover
 func (p ServiceDiscoveryPolicy) Publication(serviceType string, port uint16, scope DiscoveryScope) (external uint16, bind string, allowed bool) {
 	for _, rule := range p.Publish {
 		if rule.Scope()&scope != 0 && (rule.Service == "*" || rule.Service == serviceType) &&
-			(rule.ContainerPort == 0 || rule.ContainerPort == port) {
+			(rule.ContainerPort == 0 || rule.ContainerPort == port) &&
+			(rule.transport == "" || strings.HasSuffix(serviceType, "._"+rule.transport)) {
 			external = rule.ExternalPort
 			if external == 0 {
 				external = port
@@ -269,4 +272,27 @@ func (p *PortMapping) UnmarshalJSON(data []byte) error {
 		p.Host = *external
 	}
 	return nil
+}
+
+// DiscoveryPolicy is the policy the agent enforces. A deprecated mesh network
+// without rules keeps the discovery it had before rules existed: mapped ports
+// are published to Wendy Net, and Wendy Net and the host LAN are browsed.
+func (e Entitlement) DiscoveryPolicy() ServiceDiscoveryPolicy {
+	policy := e.ServiceDiscoveryPolicy
+	if e.Mode != "mesh" || len(policy.Publish) != 0 || len(policy.Browse) != 0 {
+		return policy
+	}
+	policy.Browse = []BrowseRule{{Service: "*", Sources: []string{"wendy-net", "host"}}}
+	for _, port := range e.Ports {
+		if port.Scope()&DiscoveryWendyNet == 0 {
+			continue
+		}
+		transport := port.Protocol
+		if transport == "" {
+			transport = "tcp"
+		}
+		policy.Publish = append(policy.Publish, PublishRule{Service: "*", ContainerPort: port.Container,
+			ExternalPort: port.Host, Expose: []string{"wendy-net"}, transport: transport})
+	}
+	return policy
 }

@@ -16,17 +16,19 @@ import (
 )
 
 type recordingMDNS struct {
-	starts []string
-	stops  []string
-	ports  [][]appconfig.PortMapping
-	netns  []string
-	onStop func()
+	starts   []string
+	stops    []string
+	ports    [][]appconfig.PortMapping
+	policies []appconfig.ServiceDiscoveryPolicy
+	netns    []string
+	onStop   func()
 }
 
-func (m *recordingMDNS) StartMeshApp(containerName, appID, ip, bridge, netnsPath, gateway string, ports []appconfig.PortMapping, _ appconfig.ServiceDiscoveryPolicy) error {
+func (m *recordingMDNS) StartMeshApp(containerName, appID, ip, bridge, netnsPath, gateway string, ports []appconfig.PortMapping, policy appconfig.ServiceDiscoveryPolicy) error {
 	m.starts = append(m.starts, containerName+":"+appID+":"+ip+":"+bridge)
 	m.netns = append(m.netns, netnsPath)
 	m.ports = append(m.ports, append([]appconfig.PortMapping(nil), ports...))
+	m.policies = append(m.policies, policy)
 	return nil
 }
 
@@ -113,6 +115,37 @@ func TestMeshIngressPublishesOnlySuccessfullyForwardedPorts(t *testing.T) {
 	c.teardownMeshEgress(nil, "app_a", "app", "")
 	if r.Allowed(8080) {
 		t.Fatal("teardown left ingress authorized")
+	}
+}
+
+// A legacy mesh app without rules keeps advertising its forwarded ports to
+// Wendy Net after an agent update; a port that failed to forward stays private.
+func TestLegacyMeshPublishesOnlyForwardedPortsToWendyNet(t *testing.T) {
+	original := addMeshIngressPortForward
+	originalFlush := flushOrphanMeshPort
+	t.Cleanup(func() { addMeshIngressPortForward = original; flushOrphanMeshPort = originalFlush })
+	flushOrphanMeshPort = func(uint16, string) error { return nil }
+	addMeshIngressPortForward = func(host uint16, _ string, _ uint16) error {
+		if host == 18081 {
+			return errors.New("iptables unavailable")
+		}
+		return nil
+	}
+	mdns := &recordingMDNS{}
+	c := &Client{logger: zap.NewNop(), meshIngress: meshingress.NewRegistry(), meshMDNS: mdns}
+	ports := []appconfig.PortMapping{{Host: 18080, Container: 8080}, {Host: 18081, Container: 8081}}
+	if err := c.applyMeshIngressPorts("pub", "pub", "/proc/self/ns/net", "10.3.0.2", appconfig.Entitlement{Mode: "mesh", Ports: ports}); err != nil {
+		t.Fatal(err)
+	}
+	policy := mdns.policies[0]
+	if port, _, ok := policy.Publication("_http._tcp", 8080, appconfig.DiscoveryWendyNet); !ok || port != 18080 {
+		t.Fatalf("forwarded port not published to Wendy Net: (%d, %v)", port, ok)
+	}
+	if _, _, ok := policy.Publication("_http._tcp", 8081, appconfig.DiscoveryWendyNet); ok {
+		t.Fatal("a port without a successful forward was published")
+	}
+	if !policy.BrowseAllowed("_http._tcp", appconfig.DiscoveryWendyNet) {
+		t.Fatal("legacy mesh app lost Wendy Net browsing")
 	}
 }
 

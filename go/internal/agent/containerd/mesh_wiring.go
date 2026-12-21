@@ -542,7 +542,7 @@ func (c *Client) claimMeshSource(containerName, appID, ip, cidr string) error {
 // discovery on both fresh and reused networks. Virtual peer relays dial the
 // container directly. Only legacy mesh mappings install loopback forwards.
 func (c *Client) applyMeshIngressPorts(containerName, appID, netnsPath, ip string, network appconfig.Entitlement) error {
-	ports, policy := network.Ports, network.ServiceDiscoveryPolicy
+	ports := network.Ports
 	if ip == "" {
 		return fmt.Errorf("wendy net ingress: container %q has no CNI IP", containerName)
 	}
@@ -552,7 +552,7 @@ func (c *Client) applyMeshIngressPorts(containerName, appID, netnsPath, ip strin
 	c.meshIngressMu.Lock()
 	defer c.meshIngressMu.Unlock()
 	if len(ports) == 0 {
-		return c.startMeshMDNS(containerName, appID, netnsPath, ip, nil, policy)
+		return c.startMeshMDNS(containerName, appID, netnsPath, ip, nil, network.DiscoveryPolicy())
 	}
 
 	seen := make(map[string]struct{}, len(ports))
@@ -638,7 +638,9 @@ func (c *Client) applyMeshIngressPorts(containerName, appID, netnsPath, ip strin
 			zap.String("app_id", appID), zap.String("ip", ip),
 			zap.Uint16("host_port", pm.Host), zap.Uint16("container_port", pm.Container))
 	}
-	return c.startMeshMDNS(containerName, appID, netnsPath, ip, readyPorts, policy)
+	// Legacy mesh publishes only the ports that were forwarded.
+	network.Ports = readyPorts
+	return c.startMeshMDNS(containerName, appID, netnsPath, ip, readyPorts, network.DiscoveryPolicy())
 }
 
 func (c *Client) startMeshMDNS(containerName, appID, netnsPath, ip string, ports []appconfig.PortMapping, policy appconfig.ServiceDiscoveryPolicy) error {
