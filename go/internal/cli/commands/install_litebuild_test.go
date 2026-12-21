@@ -20,6 +20,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/espidftoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/litebuild"
 	"github.com/wendylabsinc/wendy/go/internal/cli/processoutput"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
@@ -354,28 +355,39 @@ func TestFinishLiteBuildLogInterrupted(t *testing.T) {
 	}
 }
 
-func TestBuildLiteCompanionToolchainStep(t *testing.T) {
+func stubLiteBuildEIM(t *testing.T, installed bool) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("the companion build requires a POSIX shell")
+		t.Skip("fake eim uses a POSIX shell")
 	}
 	bin := t.TempDir()
+	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	checkout := t.TempDir()
 	t.Setenv("TEST_IDF_CHECKOUT", checkout)
-	if err := os.Mkdir(filepath.Join(checkout, "tools"), 0o700); err != nil {
-		t.Fatal(err)
+	writeLiteProject(t, checkout, map[string]string{
+		"tools/idf.py": "",
+		"examples/get-started/hello_world/CMakeLists.txt": "project(hello_world)",
+	})
+	if installed {
+		writeLiteProject(t, checkout, map[string]string{"installed": ""})
 	}
-	if err := os.WriteFile(filepath.Join(checkout, "tools", "idf.py"), nil, 0o600); err != nil {
+	python := filepath.Join(bin, "python3")
+	t.Setenv("TEST_PYTHON", python)
+	if err := os.WriteFile(python, []byte("#!/bin/sh\necho Python 3.13.18\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	const eim = `#!/bin/sh
 case "$1" in
 --version) echo "eim 0.20.1" ;;
---locale) echo "- v6.0.3 [ok] [$TEST_IDF_CHECKOUT]" ;;
+--locale) if [ -f "$TEST_IDF_CHECKOUT/installed" ]; then echo "- v6.0.3 [ok] [$TEST_IDF_CHECKOUT]"; fi ;;
+install)
+	if [ "$2" = --help ]; then echo --idf-tools; else : > "$TEST_IDF_CHECKOUT/installed"; fi ;;
 run)
 	case "$2" in
-	*WENDY_PYTHON*) printf '%s\n' WENDY_PYTHON /fixture/venv/python 3.13.18 /fixture/python "$TEST_IDF_CHECKOUT" ;;
+	*WENDY_PYTHON*) printf '%s\n' WENDY_PYTHON /fixture/venv/python 3.13.18 "$TEST_PYTHON" "$TEST_IDF_CHECKOUT" ;;
 	*idf.py*--version) echo "ESP-IDF v6.0.3" ;;
+	*idf.py*build) echo "hello_world: missing header" >&2; exit 1 ;;
 	"cmake --version") echo "cmake version 3.22.0" ;;
 	"ninja --version"|"riscv32-esp-elf-gcc --version") echo "1.0" ;;
 	*espnow-companion/build.sh*) echo "compiling companion with $3" >&2 ;;
@@ -387,6 +399,43 @@ esac
 	if err := os.WriteFile(filepath.Join(bin, "eim"), []byte(eim), 0o755); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestLiteBuildSmokeFailureBeforeReinstall(t *testing.T) {
+	for _, verbose := range []bool{false, true} {
+		t.Run("verbose="+strconv.FormatBool(verbose), func(t *testing.T) {
+			stubLiteBuildEIM(t, false)
+			var stdout, stderr bytes.Buffer
+			file, err := os.CreateTemp(t.TempDir(), "*.log")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = file.Close() })
+			capture := processoutput.New(&stdout, &stderr, file, verbose, nil)
+			const diagnostic = "hello_world: missing header\n"
+			prompts := stubLiteRepairs(t, true, func(string) bool {
+				if stderr.String() != diagnostic {
+					t.Errorf("stderr before confirmation = %q, want %q", stderr.String(), diagnostic)
+				}
+				return false
+			}, nil)
+			toolchain := espidftoolchain.EIMToolchain{Version: "v6.0.3", Target: "esp32c6"}
+			err = ensureLiteEIMToolchain(t.Context(), toolchain, capture, true)
+			if len(*prompts) != 1 || err == nil || !strings.Contains(err.Error(), "building ESP-IDF hello_world") {
+				t.Fatalf("prompts = %q, error = %v", *prompts, err)
+			}
+			if got := finishLiteBuildLog(t.Context(), &stdout, &stderr, capture, file, err); got != err {
+				t.Fatalf("unexpected build error: %v", got)
+			}
+			if want := diagnostic + liteBuildLogHint(file.Name()) + "\n"; stderr.String() != want {
+				t.Errorf("stderr after declining = %q, want %q", stderr.String(), want)
+			}
+		})
+	}
+}
+
+func TestBuildLiteCompanionToolchainStep(t *testing.T) {
+	stubLiteBuildEIM(t, true)
 
 	var console bytes.Buffer
 	file, err := os.CreateTemp(t.TempDir(), "*.log")

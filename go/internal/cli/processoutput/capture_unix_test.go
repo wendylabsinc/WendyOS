@@ -137,6 +137,42 @@ func TestCaptureFailedCommandStderr(t *testing.T) {
 	}
 }
 
+func TestCaptureFailureBeforeRetry(t *testing.T) {
+	for _, tc := range []struct{ name, retry, want string }{
+		{"stderr", "echo 'retry failed' >&2", "retry failed\n"},
+		{"stdout only", "echo 'retry failed'", "Retrying...\nretry failed\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			log := testLog(t)
+			capture := New(io.Discard, &stderr, log, false, nil)
+			ctx := t.Context()
+			run := func(script string) {
+				t.Helper()
+				if err := capture.Run(ctx, exec.CommandContext(ctx, "sh", "-c", script)); err == nil {
+					t.Fatal("expected command failure")
+				}
+			}
+			run("echo 'first failure'; exit 1")
+			capture.ShowCommandFailure()
+			if got := stderr.String(); got != "first failure\n" {
+				t.Fatalf("before retry: %q", got)
+			}
+			capture.StartStep("Retrying...")
+			run(tc.retry + "; exit 1")
+			if err := capture.Finish(true); err != nil {
+				t.Fatal(err)
+			}
+			if got := stderr.String(); got != "first failure\n"+tc.want {
+				t.Fatalf("after retry: %q", got)
+			}
+			if got := readLog(t, log); got != "first failure\nRetrying...\nretry failed\n" {
+				t.Fatalf("incomplete log: %q", got)
+			}
+		})
+	}
+}
+
 func TestCaptureResetAfterOverflow(t *testing.T) {
 	var stderr bytes.Buffer
 	capture := New(io.Discard, &stderr, testLog(t), false, nil)

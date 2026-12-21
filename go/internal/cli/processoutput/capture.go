@@ -44,6 +44,10 @@ type Capture struct {
 	lastWasCR  bool
 	stderrBuf  stderrBuffer
 	stderrOpen bool
+
+	commandFailed bool
+	failureShown  bool
+	tailStart     int64 // Exclude diagnostics already shown before a retry.
 }
 
 // New streams verbose output to stdout and stderr separately. Otherwise
@@ -62,8 +66,10 @@ func (c *Capture) Run(ctx context.Context, cmd *exec.Cmd) error {
 	configureCancellation(cmd)
 	cmd.WaitDelay = 2 * time.Second
 	c.stderrBuf.reset()
+	c.failureShown = false
 	cmd.Stdout, cmd.Stderr = c, stderrWriter{c}
 	err := cmd.Run()
+	c.commandFailed = err != nil
 	c.finishLine()
 	if err == nil {
 		// A later failure outside a subprocess must use the log tail.
@@ -281,19 +287,42 @@ func (c *Capture) clearProgress() {
 	}
 }
 
+// ShowCommandFailure reports a failed subprocess before a recovery prompt.
+// A validation error without a failed command already carries its own details.
+func (c *Capture) ShowCommandFailure() {
+	if !c.commandFailed || c.failureShown || c.verbose {
+		return
+	}
+	c.clearProgress()
+	if err := c.showFailure(); err != nil {
+		fmt.Fprintln(c.stderr, err)
+		return
+	}
+	c.failureShown = true
+	if info, err := c.log.Stat(); err == nil {
+		c.tailStart = info.Size()
+	}
+}
+
 // Finish clears progress and reports a failure before the caller closes the log.
 func (c *Capture) Finish(failed bool) error {
 	c.clearProgress()
-	if !failed {
-		return c.logErr
+	if failed && !c.failureShown {
+		if err := c.showFailure(); err != nil {
+			return errors.Join(c.logErr, err)
+		}
 	}
+	return c.logErr
+}
+
+func (c *Capture) showFailure() error {
 	needsNewline := c.stderrOpen
 	if !c.verbose {
 		if len(c.stderrBuf.data) > 0 {
 			c.stderrBuf.replay(c.stderr)
 		} else {
-			if err := writeLogTail(c.stderr, c.log); err != nil {
-				return errors.Join(c.logErr, fmt.Errorf("showing build log tail: %w", err))
+			if err := writeLogTail(c.stderr, c.log, c.tailStart); err != nil {
+				return fmt.Errorf("showing build log tail: %w", err)
 			}
 			needsNewline = c.lineOpen
 		}
@@ -301,12 +330,12 @@ func (c *Capture) Finish(failed bool) error {
 	if needsNewline {
 		fmt.Fprintln(c.stderr)
 	}
-	return c.logErr
+	return nil
 }
 
 // writeLogTail scans backwards in blocks, then streams the suffix so even a
 // single very long line needs only a fixed amount of memory.
-func writeLogTail(dst io.Writer, file *os.File) error {
+func writeLogTail(dst io.Writer, file *os.File, from int64) error {
 	info, err := file.Stat()
 	if err != nil {
 		return err
@@ -314,11 +343,11 @@ func writeLogTail(dst io.Writer, file *os.File) error {
 	end := info.Size()
 	// Skip the last byte. If it's a newline it ends the final line, and
 	// otherwise it can't be a line boundary.
-	start := max(0, end-1)
+	start := max(from, end-1)
 	var buf [32 * 1024]byte
 	remaining := fallbackLines
-	for start > 0 && remaining > 0 {
-		block := buf[:min(start, int64(len(buf)))]
+	for start > from && remaining > 0 {
+		block := buf[:min(start-from, int64(len(buf)))]
 		start -= int64(len(block))
 		if _, err := file.ReadAt(block, start); err != nil {
 			return err

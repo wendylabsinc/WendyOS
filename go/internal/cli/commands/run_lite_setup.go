@@ -88,7 +88,11 @@ func offerEIMReinstall(ctx context.Context, out io.Writer, broken *espidftoolcha
 	if !interactive || ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	if capture, ok := out.(interface{ StartStep(string) }); ok {
+	if capture, ok := out.(interface {
+		ShowCommandFailure()
+		StartStep(string)
+	}); ok {
+		capture.ShowCommandFailure()
 		capture.StartStep(broken.Error())
 	} else {
 		fmt.Fprintln(out, broken)
