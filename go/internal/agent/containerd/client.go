@@ -2400,9 +2400,8 @@ func (c *Client) refreshAcceleratorAccessForStart(ctx context.Context, container
 }
 
 // persistRefreshedSpec writes a repaired spec back to the container record. The
-// record is updated in place rather than through delete+recreate (as
-// refreshSecondaryNamespaces does). Containerd accepts a spec update without
-// replacing the container's snapshot. Any stale task is cleaned up later in
+// record is updated in place, preserving the container's snapshot.
+// Any stale task is cleaned up later in
 // startContainer, before NewTask consumes the repaired configuration.
 func (c *Client) persistRefreshedSpec(ctx context.Context, container containerd.Container, info containers.Container, spec *localoci.Spec, appName string, grantedAccess bool) error {
 	newSpecJSON, err := marshalRefreshedDeviceSpec(info.Spec.GetValue(), spec)
@@ -2452,15 +2451,60 @@ func hasGPUEntitlement(ents []appconfig.Entitlement) bool {
 	return false
 }
 
+// StartSharedGroup starts a shared group in dependency order, reporting each
+// successful start so the service can drain output and record it immediately.
+func (c *Client) StartSharedGroup(ctx context.Context, appID string, ids []string, restartPolicy *agentpb.RestartPolicy, started func(string, <-chan services.ContainerOutput)) (bool, error) {
+	ctx = c.withNamespace(ctx)
+	labels := make([]map[string]string, 0, len(ids))
+	for _, id := range ids {
+		ctr, err := c.client.LoadContainer(ctx, id)
+		if err != nil {
+			return true, fmt.Errorf("loading service %q: %w", id, err)
+		}
+		serviceLabels, err := ctr.Labels(ctx)
+		if err != nil {
+			return true, fmt.Errorf("reading labels for service %q: %w", id, err)
+		}
+		labels = append(labels, serviceLabels)
+	}
+	isolation, servicesByApp := rebuildCachesFromLabels(labels)
+	if !appconfig.IsSharedNamespaceIsolation(isolation[appID]) {
+		return false, nil
+	}
+	order, err := appconfig.ServiceTopoOrder(servicesByApp[appID])
+	if err != nil {
+		return true, fmt.Errorf("resolving service order for %q: %w", appID, err)
+	}
+	if len(order) != len(ids) {
+		return true, fmt.Errorf("incomplete service labels for shared group %q", appID)
+	}
+
+	if len(order) == 0 {
+		return true, nil
+	}
+	primaryID := ContainerName(appID, order[0])
+	for _, service := range order {
+		id := ContainerName(appID, service)
+		ch, err := c.startContainer(ctx, id, nil, "", restartPolicy, primaryID)
+		if err != nil {
+			return true, fmt.Errorf("failed to start service %q: %w", id, err)
+		}
+		started(id, ch)
+	}
+	return true, nil
+}
+
 func (c *Client) StartContainer(ctx context.Context, appName, postStartAgentCommand string, restartPolicy *agentpb.RestartPolicy) (<-chan services.ContainerOutput, error) {
-	return c.startContainer(ctx, appName, nil, postStartAgentCommand, restartPolicy)
+	return c.startContainer(ctx, appName, nil, postStartAgentCommand, restartPolicy, "")
 }
 
 // startContainer is the single task-start implementation for both streaming
 // starts and starts with attached stdin. Keeping network sandbox validation and
 // lifecycle serialization here prevents AttachContainer from bypassing CNI
 // CHECK or racing an ordinary start while c.mu is released for external work.
-func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Reader, postStartAgentCommand string, restartPolicy *agentpb.RestartPolicy) (<-chan services.ContainerOutput, error) {
+func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Reader, postStartAgentCommand string, restartPolicy *agentpb.RestartPolicy, primaryID string) (<-chan services.ContainerOutput, error) {
+	// Group starts supply their primary. Direct starts can discover a live
+	// primary after resolving the service's identity.
 	startStarted := time.Now()
 	// Accept both "appID" and "appID_serviceName" forms. ParseContainerName
 	// validates both components so a crafted value cannot reach the label filter
@@ -2515,7 +2559,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		// an operation holding the canonical lock may need the global mutex.
 		c.mu.Unlock()
 		muHeld = false
-		return c.startContainer(ctx, container.ID(), stdin, postStartAgentCommand, restartPolicy)
+		return c.startContainer(ctx, container.ID(), stdin, postStartAgentCommand, restartPolicy, primaryID)
 	}
 
 	// Name parsing is ambiguous for multi-service containers because '_' is
@@ -2742,7 +2786,9 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		// memory claims a sandbox exists for this name.
 		c.destroyNetworkSandbox(ctx, appName)
 		c.purgePersistedNetworkSandbox(ctx, container, containerLabels, storedSpec)
-		if containerLabels[labelKeyNetworkSandboxIP] != "" || runtimeSpecHasNetworkNamespacePath(storedSpec) {
+		// Only a sandbox path is stale here. A group secondary's join of its
+		// primary's network namespace has to reach NewTask (WDY-4445).
+		if containerLabels[labelKeyNetworkSandboxIP] != "" || runtimeSpecHasNetworkSandboxPath(storedSpec) {
 			if err := c.persistNetworkNamespace(ctx, container, "", "", ""); err != nil {
 				return nil, fmt.Errorf("clearing ineligible reusable network namespace for %q: %w", appName, err)
 			}
@@ -2802,6 +2848,27 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	// With its old task gone the service is down. It leaves the hosts file
 	// here, before the CNI DEL further down releases its old address.
 	c.dropServiceAddressLocked(ctx, appName, containerLabels)
+	if primaryID == "" && serviceName != "" && appconfig.IsSharedNamespaceIsolation(isolation) {
+		primaryID, err = c.liveGroupPrimaryForStart(ctx, appID, container.ID(), isolation)
+		if err != nil {
+			return nil, err
+		}
+	}
+	joiningPrimary := primaryID != "" && primaryID != container.ID()
+	var primaryPID uint32
+	if joiningPrimary {
+		primaryPID, err = c.runningGroupPrimaryPID(ctx, primaryID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if primaryID != "" {
+		anchors, err := c.refreshGroupNamespaces(ctx, container, primaryPID, isolation)
+		if err != nil {
+			return nil, fmt.Errorf("refreshing namespaces for %q: %w", appName, err)
+		}
+		defer closeGroupNamespaceAnchors(anchors)
+	}
 	secretDir, err := c.prepareAppSecrets(ctx, container)
 	if err != nil {
 		return nil, fmt.Errorf("preparing app secrets: %w", err)
@@ -3196,6 +3263,15 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	if err := ctx.Err(); err != nil {
 		return nil, failPreparedTask(fmt.Errorf("container %q start canceled before execution: %w", appName, err))
 	}
+	if joiningPrimary {
+		pid, err := c.runningGroupPrimaryPID(ctx, primaryID)
+		if err != nil {
+			return nil, failPreparedTask(err)
+		}
+		if pid != primaryPID {
+			return nil, failPreparedTask(fmt.Errorf("primary %q changed while preparing %q", primaryID, appName))
+		}
+	}
 	phaseStarted = time.Now()
 	if err := task.Start(ctx); err != nil {
 		return nil, failPreparedTask(fmt.Errorf("starting task for %q: %w", appName, err))
@@ -3259,7 +3335,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 // StartContainerWithStdin uses the same validated task-start lifecycle as
 // StartContainer and only changes the task's stdin stream.
 func (c *Client) StartContainerWithStdin(ctx context.Context, appName string, stdin io.Reader, postStartAgentCommand string, restartPolicy *agentpb.RestartPolicy) (<-chan services.ContainerOutput, error) {
-	return c.startContainer(ctx, appName, stdin, postStartAgentCommand, restartPolicy)
+	return c.startContainer(ctx, appName, stdin, postStartAgentCommand, restartPolicy, "")
 }
 
 // roleMayDrive refuses, on a Closed device, an exec into or an attach to an
@@ -4297,32 +4373,23 @@ func (c *Client) RestartGroup(ctx context.Context, appID string) (map[string]<-c
 	if err := c.ensureGroupRestartAllowed(ctx, appID, order[0]); err != nil {
 		return nil, err
 	}
-	primaryCh, err := c.StartContainer(ctx, primaryName, "", nil)
+	primaryCh, err := c.startContainer(ctx, primaryName, nil, "", nil, primaryName)
 	if err != nil {
 		return nil, fmt.Errorf("RestartGroup: starting primary %q: %w", primaryName, err)
 	}
 	results[primaryName] = primaryCh
 
-	c.mu.Lock()
-	primaryPID, hasPrimary := c.getPrimaryPID(appID)
-	c.mu.Unlock()
-	if !hasPrimary || primaryPID == 0 {
-		return results, fmt.Errorf("RestartGroup: primary %q started but no PID recorded", primaryName)
+	if _, err := c.runningGroupPrimaryPID(ctx, primaryName); err != nil {
+		return results, err
 	}
 
-	// 4. Re-resolve each secondary's namespace join against the new primary PID,
-	//    then start it.
+	// Refresh each secondary's stored join inside its task-start operation.
 	for _, svc := range order[1:] {
 		name := ContainerName(appID, svc)
 		if err := c.ensureGroupRestartAllowed(ctx, appID, svc); err != nil {
 			return results, err
 		}
-		if rerr := c.refreshSecondaryNamespaces(ctx, name, primaryPID, isolation); rerr != nil {
-			c.logger.Error("RestartGroup: failed to refresh secondary namespaces",
-				zap.String(logfields.AppID, appID), zap.String(logfields.ServiceName, svc), zap.Error(rerr))
-			continue
-		}
-		ch, serr := c.StartContainer(ctx, name, "", nil)
+		ch, serr := c.startContainer(ctx, name, nil, "", nil, primaryName)
 		if serr != nil {
 			if errors.Is(serr, errAppStopping) {
 				return results, serr
@@ -4366,95 +4433,131 @@ func (c *Client) ensureGroupRestartAllowed(ctx context.Context, appID string, se
 	return nil
 }
 
-// refreshSecondaryNamespaces rewrites a secondary container's stored OCI spec so
-// its namespace join targets primaryPID, then delete+recreates the container
-// with the refreshed spec (the spec is immutable on a live container; recreating
-// is the same mechanism used by recreateContainer). The container's image and
-// labels are preserved.
-func (c *Client) refreshSecondaryNamespaces(ctx context.Context, name string, primaryPID uint32, isolation string) error {
+// liveGroupPrimaryForStart prefers the recorded owner while its task is live.
+// After an Agent restart, use the same dependency order as StartSharedGroup.
+// The caller holds c.mu.
+func (c *Client) liveGroupPrimaryForStart(ctx context.Context, appID, targetID, isolation string) (string, error) {
+	ctrs, err := c.containersForApp(ctx, appID)
+	if err != nil {
+		return "", err
+	}
+	recordedPID, hasPrimary := c.getPrimaryPID(appID)
+	var labelSets []map[string]string
+	for _, ctr := range ctrs {
+		labels, err := ctr.Labels(ctx)
+		if err != nil {
+			return "", fmt.Errorf("reading group service labels for %q: %w", ctr.ID(), err)
+		}
+		if labels[labelKeyAppID] != appID || labels[labelKeyIsolation] != isolation {
+			continue
+		}
+		service := labels[labelKeyServiceName]
+		if service == "" || ctr.ID() != ContainerName(appID, service) {
+			continue
+		}
+		labelSets = append(labelSets, labels)
+		if hasPrimary && ctr.ID() != targetID {
+			if pid, err := c.runningGroupPrimaryPID(ctx, ctr.ID()); err == nil && pid == recordedPID {
+				return ctr.ID(), nil
+			}
+		}
+	}
+	_, servicesByApp := rebuildCachesFromLabels(labelSets)
+	order, err := appconfig.ServiceTopoOrder(servicesByApp[appID])
+	if err != nil || len(order) == 0 {
+		return "", nil
+	}
+	primaryID := ContainerName(appID, order[0])
+	if primaryID == targetID {
+		return "", nil
+	}
+	if _, err := c.runningGroupPrimaryPID(ctx, primaryID); err != nil {
+		return "", nil
+	}
+	return primaryID, nil
+}
+
+func (c *Client) runningGroupPrimaryPID(ctx context.Context, name string) (uint32, error) {
 	ctr, err := c.client.LoadContainer(ctx, name)
 	if err != nil {
-		return fmt.Errorf("loading container %q: %w", name, err)
+		return 0, fmt.Errorf("loading group primary %q: %w", name, err)
 	}
+	task, err := ctr.Task(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("loading task for group primary %q: %w", name, err)
+	}
+	state, err := task.Status(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("checking task for group primary %q: %w", name, err)
+	}
+	if state.Status != containerd.Running || task.Pid() == 0 {
+		return 0, fmt.Errorf("group primary %q has no running task", name)
+	}
+	return task.Pid(), nil
+}
+
+// refreshGroupNamespaces patches only the namespace list of a stopped
+// container. A zero primaryPID clears inherited joins on the selected primary.
+// For a secondary, the caller holds the anchors until the replacement task starts.
+func (c *Client) refreshGroupNamespaces(ctx context.Context, ctr containerd.Container, primaryPID uint32, isolation string) ([]*os.File, error) {
 	info, err := ctr.Info(ctx)
 	if err != nil {
-		return fmt.Errorf("getting container info: %w", err)
-	}
-	image, err := ctr.Image(ctx)
-	if err != nil {
-		return fmt.Errorf("getting container image: %w", err)
+		return nil, err
 	}
 	if info.Spec == nil {
-		return fmt.Errorf("container %q has no stored spec", name)
+		return nil, fmt.Errorf("container %q has no stored spec", ctr.ID())
 	}
 
-	// Decode the stored spec into our spec type. The agent always stores a
-	// localoci.Spec-shaped JSON (via WithSpecFromBytes), so this round-trips.
-	var spec localoci.Spec
-	if err := json.Unmarshal(info.Spec.GetValue(), &spec); err != nil {
-		return fmt.Errorf("decoding stored spec for %q: %w", name, err)
+	var document, linux map[string]json.RawMessage
+	if err := json.Unmarshal(info.Spec.GetValue(), &document); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(document["linux"], &linux); err != nil {
+		return nil, err
+	}
+	if linux == nil {
+		return nil, fmt.Errorf("container %q has no Linux spec", ctr.ID())
+	}
+	spec := localoci.Spec{Linux: &localoci.Linux{}}
+	if raw, ok := linux["namespaces"]; ok {
+		if err := json.Unmarshal(raw, &spec.Linux.Namespaces); err != nil {
+			return nil, err
+		}
+	}
+	var anchors []*os.File
+	if primaryPID == 0 {
+		if !localoci.ClearGroupNamespaceJoins(&spec, isolation) {
+			return nil, nil
+		}
+	} else {
+		anchors, err = localoci.JoinGroupNamespaces(&spec, primaryPID, isolation)
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	// Re-resolve the namespace join against the new primary PID. JoinGroupNamespaces
-	// overwrites the Path on the existing ipc/network/uts entries.
-	anchors, err := localoci.JoinGroupNamespaces(&spec, primaryPID, isolation)
+	linux["namespaces"], err = json.Marshal(spec.Linux.Namespaces)
+	if err == nil {
+		document["linux"], err = json.Marshal(linux)
+	}
+	if err == nil {
+		var specJSON []byte
+		specJSON, err = json.Marshal(document)
+		if err == nil {
+			err = c.persistSpecJSON(ctx, ctr, info, specJSON)
+		}
+	}
 	if err != nil {
-		return fmt.Errorf("re-resolving group namespaces: %w", err)
+		closeGroupNamespaceAnchors(anchors)
+		return nil, err
 	}
-	defer func() {
-		for _, f := range anchors {
-			f.Close()
-		}
-	}()
+	return anchors, nil
+}
 
-	newSpecJSON, err := json.Marshal(&spec)
-	if err != nil {
-		return fmt.Errorf("marshaling refreshed spec: %w", err)
+func closeGroupNamespaceAnchors(anchors []*os.File) {
+	for _, anchor := range anchors {
+		anchor.Close()
 	}
-
-	// Derive identity from labels (authoritative; set at creation by wendyLabels),
-	// falling back to the name only when the label is absent (SOC2-CC8).
-	labelAppID := info.Labels[labelKeyAppID]
-	labelSvcName := info.Labels[labelKeyServiceName]
-	if labelAppID == "" {
-		var parseErr error
-		labelAppID, labelSvcName, parseErr = ParseContainerName(name)
-		if parseErr != nil {
-			return fmt.Errorf("refusing to recreate container with malformed name: %w", parseErr)
-		}
-	}
-	if err := appconfig.ValidateAppID(labelAppID); err != nil {
-		return fmt.Errorf("refusing to recreate container with invalid appID in labels: %w", err)
-	}
-	if labelSvcName != "" {
-		if err := appconfig.ValidateServiceName(labelSvcName); err != nil {
-			return fmt.Errorf("refusing to recreate container with invalid serviceName in labels: %w", err)
-		}
-	}
-
-	if err := ctr.Delete(ctx, containerd.WithSnapshotCleanup); err != nil {
-		return fmt.Errorf("deleting container: %w", err)
-	}
-	snapshotKey := SnapshotKey(labelAppID, labelSvcName)
-	_, err = c.client.NewContainer(ctx, ContainerName(labelAppID, labelSvcName),
-		containerd.WithImage(image),
-		containerd.WithSnapshotter(c.snapshotter),
-		containerd.WithNewSnapshot(snapshotKey, image),
-		containerd.WithContainerLabels(info.Labels),
-		copyContainerExtensions(info.Extensions),
-		containerd.WithNewSpec(
-			oci.WithSpecFromBytes(newSpecJSON),
-		),
-	)
-	if err != nil {
-		// As in recreateContainer: only a container gone for good loses its
-		// camera shares.
-		if sharesCamera(info.Labels) {
-			c.removeCameraShares(name)
-		}
-		return fmt.Errorf("recreating container with refreshed namespaces: %w", err)
-	}
-	return nil
 }
 
 // applyRestartPolicyLabel updates the restart policy label on an existing container.
