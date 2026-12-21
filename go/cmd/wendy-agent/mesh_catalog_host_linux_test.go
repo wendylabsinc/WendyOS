@@ -5,6 +5,7 @@ package main
 import (
 	"io"
 	"net"
+	"net/netip"
 	"strconv"
 	"testing"
 	"time"
@@ -166,5 +167,32 @@ func assertHostPortEcho(t *testing.T, protocol, host string, port uint16, want b
 	}
 	if (err == nil) != want {
 		t.Fatalf("%s %s replied = %v, want %v (%v)", protocol, addr, err == nil, want, err)
+	}
+}
+
+// Without a bindAddress, host exposure serves only the physical LAN (and
+// loopback): another app's gateway or a Wendy Net address is refused. An
+// explicit wildcard keeps every address.
+func TestHostExposureDefaultBindAdmitsOnlyLANDestinations(t *testing.T) {
+	previous := hostLANAdmission
+	hostLANAdmission = func(local netip.Addr, _ int) bool { return local.Unmap() == netip.MustParseAddr("127.0.0.1") }
+	t.Cleanup(func() { hostLANAdmission = previous })
+	for _, protocol := range []string{"tcp", "udp"} {
+		backend, closeBackend := testHostPortEcho(t, protocol)
+		for _, tt := range []struct {
+			bind      string
+			otherHost bool
+		}{{"", false}, {"::", true}} {
+			port := reserveHostPort(t, protocol)
+			var manager hostPorts
+			release, _, err := manager.acquire(protocol, tt.bind, port, "127.0.0.1", backend)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertHostPortEcho(t, protocol, "127.0.0.1", port, true)
+			assertHostPortEcho(t, protocol, "127.0.0.2", port, tt.otherHost)
+			release()
+		}
+		closeBackend()
 	}
 }

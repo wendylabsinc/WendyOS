@@ -17,9 +17,16 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 )
 
+// hostLANAdmission admits only physical LAN clients; one cache serves every
+// listener. Replaced in tests.
+var hostLANAdmission = meshcatalog.PhysicalLANAdmission()
+
 type hostPortKey struct {
 	protocol, bind string
 	port           uint16
+	// lan marks an omitted bindAddress: [::] that admits only clients on the
+	// physical LAN and the host itself, not apps or Wendy Net peers.
+	lan bool
 }
 
 type hostPort struct {
@@ -36,6 +43,7 @@ type hostPorts struct {
 }
 
 func (p *hostPorts) acquire(protocol, bind string, port uint16, ip string, container uint16) (func(), string, error) {
+	lan := bind == "" && !p.loopbackOnly
 	address, err := appconfig.HostBindAddress(bind)
 	if err != nil {
 		return nil, "", err
@@ -53,16 +61,20 @@ func (p *hostPorts) acquire(protocol, bind string, port uint16, ip string, conta
 		}
 	}
 	bind = address.String()
-	key := hostPortKey{protocol, bind, port}
+	key := hostPortKey{protocol, bind, port, lan}
 	target := net.JoinHostPort(ip, strconv.Itoa(int(container)))
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	entry := p.entries[key]
 	if entry == nil {
 		dialer := net.Dialer{Timeout: 5 * time.Second}
+		var admit func(local netip.Addr, ifindex int) bool
+		if lan {
+			admit = hostLANAdmission
+		}
 		open := func(network, host string) (func(), error) {
-			return meshcatalog.OpenEndpoint(network, net.JoinHostPort(host, strconv.Itoa(int(port))), nil,
-				func(ctx context.Context) (net.Conn, error) { return dialer.DialContext(ctx, protocol, target) })
+			return meshcatalog.OpenFilteredEndpoint(network, net.JoinHostPort(host, strconv.Itoa(int(port))), nil,
+				func(ctx context.Context) (net.Conn, error) { return dialer.DialContext(ctx, protocol, target) }, admit)
 		}
 		network := protocol
 		if address.Is4() {

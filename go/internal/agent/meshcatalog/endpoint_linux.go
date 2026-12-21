@@ -10,7 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/containernetworking/plugins/pkg/ns"
 	"golang.org/x/net/ipv4"
@@ -26,11 +28,20 @@ var endpointUDPIdle = 30 * time.Second
 // The optional namespace owns the listening socket. Upstream traffic uses the
 // agent's network, with the supplied dialer fixing its destination.
 func OpenEndpoint(protocol, address string, namespace ns.NetNS, dial func(context.Context) (net.Conn, error)) (func(), error) {
+	return OpenFilteredEndpoint(protocol, address, namespace, dial, nil)
+}
+
+// OpenFilteredEndpoint is OpenEndpoint that relays only the connections and
+// flows admit accepts, given their local address and the interface they
+// arrived on. A nil admit accepts everything.
+func OpenFilteredEndpoint(protocol, address string, namespace ns.NetNS, dial func(context.Context) (net.Conn, error), admit func(local netip.Addr, ifindex int) bool) (func(), error) {
 	var listener net.Listener
 	var packet *net.UDPConn
 	open := func(ns.NetNS) (err error) {
 		if strings.HasPrefix(protocol, "udp") {
 			packet, err = openRelayUDPSocket(protocol, address)
+		} else if admit != nil {
+			listener, err = (&net.ListenConfig{Control: recordTCPIngress}).Listen(context.Background(), protocol, address)
 		} else {
 			listener, err = net.Listen(protocol, address)
 		}
@@ -50,9 +61,9 @@ func OpenEndpoint(protocol, address string, namespace ns.NetNS, dial func(contex
 	go func() {
 		defer close(done)
 		if packet != nil {
-			relayUDP(ctx, packet, dial)
+			relayUDP(ctx, packet, dial, admit)
 		} else {
-			relayTCP(ctx, listener, dial)
+			relayTCP(ctx, listener, dial, admit)
 		}
 	}()
 	return func() {
@@ -66,7 +77,7 @@ func OpenEndpoint(protocol, address string, namespace ns.NetNS, dial func(contex
 	}, nil
 }
 
-func relayTCP(ctx context.Context, listener net.Listener, dial func(context.Context) (net.Conn, error)) {
+func relayTCP(ctx context.Context, listener net.Listener, dial func(context.Context) (net.Conn, error), admit func(local netip.Addr, ifindex int) bool) {
 	var flows sync.WaitGroup
 	defer flows.Wait()
 	slots := make(chan struct{}, endpointFlowLimit)
@@ -74,6 +85,10 @@ func relayTCP(ctx context.Context, listener net.Listener, dial func(context.Cont
 		client, err := listener.Accept()
 		if err != nil {
 			return
+		}
+		if admit != nil && !admitTCP(client, admit) {
+			_ = client.Close()
+			continue
 		}
 		select {
 		case slots <- struct{}{}:
@@ -103,6 +118,77 @@ func relayTCP(ctx context.Context, listener net.Listener, dial func(context.Cont
 			copying.Wait()
 		}()
 	}
+}
+
+func admitTCP(client net.Conn, admit func(local netip.Addr, ifindex int) bool) bool {
+	local, ok := client.LocalAddr().(*net.TCPAddr)
+	if !ok {
+		return false
+	}
+	return admit(local.AddrPort().Addr(), tcpIngress(client))
+}
+
+// recordTCPIngress makes accepted connections keep the interface their SYN
+// arrived on, which tcpIngress reads back.
+func recordTCPIngress(_, _ string, raw syscall.RawConn) error {
+	var inner error
+	if err := raw.Control(func(fd uintptr) {
+		domain, err := unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_DOMAIN)
+		switch {
+		case err != nil:
+			inner = err
+		case domain == unix.AF_INET6:
+			inner = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_RECVPKTINFO, 1)
+		default:
+			inner = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_PKTINFO, 1)
+		}
+	}); err != nil {
+		return err
+	}
+	return inner
+}
+
+// tcpIngress is the index of the interface an accepted connection arrived
+// on, or 0 when it cannot be read.
+func tcpIngress(conn net.Conn) int {
+	sc, ok := conn.(syscall.Conn)
+	if !ok {
+		return 0
+	}
+	raw, err := sc.SyscallConn()
+	if err != nil {
+		return 0
+	}
+	index := 0
+	_ = raw.Control(func(fd uintptr) {
+		domain, err := unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_DOMAIN)
+		if err != nil {
+			return
+		}
+		level, option := unix.IPPROTO_IP, unix.IP_PKTOPTIONS
+		if domain == unix.AF_INET6 {
+			level, option = unix.IPPROTO_IPV6, unix.IPV6_2292PKTOPTIONS
+		}
+		buf := make([]byte, 256)
+		size := uint32(len(buf))
+		if _, _, errno := unix.Syscall6(unix.SYS_GETSOCKOPT, fd, uintptr(level), uintptr(option),
+			uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)), 0); errno != 0 {
+			return
+		}
+		messages, err := unix.ParseSocketControlMessage(buf[:size])
+		if err != nil {
+			return
+		}
+		for _, m := range messages {
+			switch {
+			case m.Header.Level == unix.IPPROTO_IP && m.Header.Type == unix.IP_PKTINFO && len(m.Data) >= unix.SizeofInet4Pktinfo:
+				index = int((*unix.Inet4Pktinfo)(unsafe.Pointer(&m.Data[0])).Ifindex)
+			case m.Header.Level == unix.IPPROTO_IPV6 && m.Header.Type == unix.IPV6_PKTINFO && len(m.Data) >= unix.SizeofInet6Pktinfo:
+				index = int((*unix.Inet6Pktinfo)(unsafe.Pointer(&m.Data[0])).Ifindex)
+			}
+		}
+	})
+	return index
 }
 
 func closeWrite(conn net.Conn) {
@@ -167,7 +253,7 @@ func (f udpEndpointFlow) replyControl() []byte {
 	return (&ipv6.ControlMessage{Src: net.IP(f.local.AsSlice()), IfIndex: f.ifindex}).Marshal()
 }
 
-func relayUDP(ctx context.Context, socket *net.UDPConn, dial func(context.Context) (net.Conn, error)) {
+func relayUDP(ctx context.Context, socket *net.UDPConn, dial func(context.Context) (net.Conn, error), admit func(local netip.Addr, ifindex int) bool) {
 	var mu sync.Mutex
 	var readers sync.WaitGroup
 	flows := make(map[udpEndpointFlow]net.Conn)
@@ -198,7 +284,7 @@ func relayUDP(ctx context.Context, socket *net.UDPConn, dial func(context.Contex
 		room := len(flows) < endpointFlowLimit
 		mu.Unlock()
 		if flow == nil {
-			if !room {
+			if !room || admit != nil && !admit(peer.local, peer.ifindex) {
 				continue
 			}
 			flow, err = dial(ctx)

@@ -384,11 +384,12 @@ the app runs. Provide a specific `service` type and `containerPort`.
 `externalPort` defaults to `containerPort` for generated services.
 By default the app supplies the announcement.
 
-To listen on the host, include `host` in `expose`. Set `bindAddress` to control
-where the listener accepts connections and which addresses mDNS advertises.
-Use `0.0.0.0` for IPv4 only, `::` for both families, or a specific IP for
-that address alone. Include the interface zone for IPv6 link-local addresses,
-such as `fe80::1%eth0`.
+To listen on the host, include `host` in `expose`. By default the listener
+serves only the device itself and clients on its Ethernet and Wi-Fi links.
+Set `bindAddress` to choose where it accepts connections and which addresses
+mDNS advertises: `0.0.0.0` for IPv4, `::` for both families (other apps and
+Wendy Net included), or a specific IP. Include the interface zone for IPv6
+link-local addresses, such as `fe80::1%eth0`.
 With `sources: ["host"]`, matching host advertisements grant access to
 their exact endpoint via an app-local VIP, including with `internet: false`.
 
