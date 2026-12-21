@@ -3245,6 +3245,11 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	nanStartLease.committed = true
 	go c.streamOutput(taskCtx, task, exitStatusCh, outputCh, appName, nanTaskAppID, meshIngressRun, outputOwner, stdoutR, stderrR, stdoutW, stderrW)
 
+	// A scan while the app was stopped may have released its last ROS 2 reader.
+	if containerLabels[appconfig.ROS2AnnotationKey] != "" && c.cameraLoopbackProvider != nil {
+		c.cameraLoopbackProvider.RequestROS2CameraRefresh()
+	}
+
 	// Recompute camera-loopback nodes/consumers from truth now that this
 	// container is running: it may have just become an entitled consumer.
 	// context.WithoutCancel because ctx belongs to this RPC and must not be

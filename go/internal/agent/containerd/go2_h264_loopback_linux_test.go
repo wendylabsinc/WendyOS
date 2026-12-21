@@ -45,6 +45,7 @@ func (p *go2CameraDemand) SetCameraContainerConsumers(_ context.Context, names [
 	defer p.mu.Unlock()
 	p.names = slices.Clone(names)
 }
+func (*go2CameraDemand) RequestROS2CameraRefresh() {}
 func (p *go2CameraDemand) active(name string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

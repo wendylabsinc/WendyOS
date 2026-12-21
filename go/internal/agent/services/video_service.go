@@ -1575,8 +1575,8 @@ func NewVideoService(ctx context.Context, logger *zap.Logger, pool *rtps.Pool, r
 	var graphs ros2camera.GraphSource
 	if len(rosRuntime) != 0 && rosRuntime[0] != nil {
 		graphs = ros2GraphSource(rosRuntime[0])
+		svc.ros2Graphs = newROS2GraphSource(rosRuntime[0], false)
 	}
-	svc.ros2Graphs = graphs
 	svc.ros2Cameras = ros2camera.NewManager(svcCtx, logger, svc.loopback, ros2CameraRegistryPath, graphs, pool)
 	return svc
 }
@@ -1585,6 +1585,10 @@ func NewVideoService(ctx context.Context, logger *zap.Logger, pool *rtps.Pool, r
 // ROS 2 participants join: each app's network and domain, and what the app
 // may read there.
 func ros2GraphSource(runtime ROS2Runtime) ros2camera.GraphSource {
+	return newROS2GraphSource(runtime, true)
+}
+
+func newROS2GraphSource(runtime ROS2Runtime, cameras bool) ros2camera.GraphSource {
 	return func(ctx context.Context) ([]ros2camera.Graph, error) {
 		targets, err := runtime.FindROS2Containers(ctx)
 		if err != nil {
@@ -1592,6 +1596,12 @@ func ros2GraphSource(runtime ROS2Runtime) ros2camera.GraphSource {
 		}
 		out := make([]ros2camera.Graph, 0, len(targets))
 		for _, target := range targets {
+			// Only camera discovery can keep existing readers. The sensor
+			// bridge still receives just the running tasks and their grants.
+			if cameras && target.GraphUnresolved {
+				out = append(out, ros2camera.Graph{InstanceKey: target.ContainerID, RetainOnly: true})
+				continue
+			}
 			if target.Running && target.TaskPID != 0 {
 				target := target
 				key := target.AppID
@@ -1608,7 +1618,7 @@ func ros2GraphSource(runtime ROS2Runtime) ros2camera.GraphSource {
 						}
 						for _, candidate := range current {
 							if candidate.ContainerID == target.ContainerID && candidate.Running && candidate.TaskPID == target.TaskPID {
-								return true
+								return !cameras || !candidate.GraphUnresolved
 							}
 						}
 						return false
@@ -2073,6 +2083,13 @@ func (s *VideoService) EnsureCameraNodes(ctx context.Context) error {
 		s.ros2Cameras.EnsureNodes(ctx)
 	}
 	return nil
+}
+
+// RequestROS2CameraRefresh wakes discovery when a new ROS 2 graph may be available.
+func (s *VideoService) RequestROS2CameraRefresh() {
+	if s.ros2Cameras != nil {
+		s.ros2Cameras.RequestRefresh()
+	}
 }
 
 // SetCameraContainerConsumers tells the loopback manager which entitled
