@@ -38,6 +38,7 @@ type unitreeLink interface {
 }
 
 type unitreeSession struct {
+	pairedAt  time.Time // durable pairing epoch, retained across link reconnects
 	cancel    context.CancelFunc
 	link      unitreeLink // guarded by UnitreeService.mu
 	done      chan struct{}
@@ -416,7 +417,7 @@ func (s *UnitreeService) stopSession(serial string) {
 func (s *UnitreeService) replaceSession(p unitree.Pairing, link unitreeLink) {
 	s.stopSession(p.Device.Serial)
 	ctx, cancel := context.WithCancel(s.ctx)
-	session := &unitreeSession{cancel: cancel, link: link, done: make(chan struct{})}
+	session := &unitreeSession{pairedAt: p.PairedAt, cancel: cancel, link: link, done: make(chan struct{})}
 	s.mu.Lock()
 	s.sessions[p.Device.Serial] = session
 	s.mu.Unlock()

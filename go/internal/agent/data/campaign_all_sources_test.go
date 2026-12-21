@@ -27,6 +27,9 @@ func TestContinuousCampaignAllSources(t *testing.T) {
 		{ID: bridge, Kind: "ros2", Healthy: true},
 	}
 	manager.SetSourceProvider(func(context.Context) []Source { return inventory })
+	if slices.ContainsFunc(manager.Sources(t.Context()), func(s Source) bool { return s.ID == direct }) {
+		t.Fatal("paired camera appeared in the general source inventory")
+	}
 	c := Campaign{Capture: CampaignCapture{Mode: CaptureModeContinuous}, Sources: []CampaignSource{
 		{Camera: "*"}, {Audio: "*"}, {ROS2: "*"}, {Telemetry: true},
 	}}
@@ -37,7 +40,7 @@ func TestContinuousCampaignAllSources(t *testing.T) {
 		t.Fatalf("sources %v, topics %v, error %v; want %v", ids, topics, err, want)
 	}
 	if len(absent) != 2 || absent[0].ID != "audio:missing" || absent[0].Healthy || !strings.Contains(absent[0].Detail, "disconnected") ||
-		absent[1].ID != direct || absent[1].Healthy || !strings.Contains(absent[1].Detail, "pairing owner") {
+		absent[1].ID != "camera:*" || absent[1].Healthy || strings.Contains(absent[1].Detail, direct) {
 		t.Fatalf("unexpected unavailable sources: %+v", absent)
 	}
 
@@ -50,7 +53,7 @@ func TestContinuousCampaignAllSources(t *testing.T) {
 
 	c.Sources = []CampaignSource{{Camera: direct}}
 	ids, _, _, absent, err = manager.ResolveCampaignSourcesDegrading(t.Context(), c)
-	if err != nil || slices.Contains(ids, direct) || len(absent) != 1 || absent[0].ID != direct {
+	if err == nil || slices.Contains(ids, direct) || len(absent) != 0 {
 		t.Fatalf("explicit owner-only camera selected for continuous capture: %v, %+v, %v", ids, absent, err)
 	}
 }

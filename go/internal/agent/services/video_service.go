@@ -1751,14 +1751,41 @@ func (s *VideoService) listCameras(ctx context.Context) ([]*agentpb.VideoDevice,
 // listCamerasWithUnpaired is listCameras, plus unpaired network cameras when
 // includeUnpaired is set, for a pairing flow that stores their login.
 func (s *VideoService) listCamerasWithUnpaired(ctx context.Context, includeUnpaired bool) ([]*agentpb.VideoDevice, error) {
-	paths, err := s.globDevices()
+	devices, err := s.cameraInventory(ctx, includeUnpaired)
 	if err != nil {
 		return nil, err
 	}
-	libcameraIDs, libErr := s.enumerateLibcamera(ctx)
-	if libErr != nil {
-		// Enumeration errors are non-fatal — we just lose the libcamera id enrichment.
-		s.logger.Debug("libcamera enumeration failed", zap.Error(libErr))
+	// Only one CSI node and one libcamera ID give an unambiguous mapping.
+	// Otherwise libcamerasrc auto-selects at capture time.
+	var csi *agentpb.VideoDevice
+	for _, dev := range devices {
+		if dev.GetTransport() == agentpb.VideoTransport_VIDEO_TRANSPORT_CSI {
+			if csi != nil {
+				return devices, nil
+			}
+			csi = dev
+		}
+	}
+	if csi != nil {
+		ids, err := s.enumerateLibcamera(ctx)
+		if err != nil {
+			s.logger.Debug("libcamera enumeration failed", zap.Error(err))
+		} else if len(ids) == 1 {
+			for id := range ids {
+				csi.LibcameraId = id
+			}
+		}
+	}
+	return devices, nil
+}
+
+// cameraInventory verifies camera identity, pairing and capture capability.
+// The data recorder never uses the optional libcamera ID. Looking it up on
+// both of its inventory passes could add two seconds between segments.
+func (s *VideoService) cameraInventory(ctx context.Context, includeUnpaired bool) ([]*agentpb.VideoDevice, error) {
+	paths, err := s.globDevices()
+	if err != nil {
+		return nil, err
 	}
 	// Read once for the whole listing rather than per device: it is two
 	// directory walks, and a camera appearing or vanishing midway through would
@@ -1771,10 +1798,7 @@ func (s *VideoService) listCamerasWithUnpaired(ctx context.Context, includeUnpai
 	if s.sensorCameraIdentities != nil {
 		sensorIdentities = s.sensorCameraIdentities()
 	}
-	var (
-		devices       []*agentpb.VideoDevice
-		csiDeviceIdxs []int
-	)
+	var devices []*agentpb.VideoDevice
 	for _, path := range paths {
 		// An app's share node announces CAPTURE (announce_all_caps), so it is
 		// told apart by identity before anything opens or probes it: it is
@@ -1831,19 +1855,7 @@ func (s *VideoService) listCamerasWithUnpaired(ctx context.Context, includeUnpai
 		if identity := sensorIdentities[uint32(id)]; identity != "" {
 			dev.StableId = identity
 		}
-		if transport == camera.TransportCSI {
-			csiDeviceIdxs = append(csiDeviceIdxs, len(devices))
-		}
 		devices = append(devices, dev)
-	}
-	// Only assign a libcamera_id in the unambiguous single-CSI / single-libcamera
-	// case. With multiple cameras the /dev/videoN ↔ libcamera-name mapping is
-	// fragile across libcamera versions, so we leave the field empty and let
-	// libcamerasrc auto-select at capture time.
-	if len(csiDeviceIdxs) == 1 && len(libcameraIDs) == 1 {
-		for id := range libcameraIDs {
-			devices[csiDeviceIdxs[0]].LibcameraId = id
-		}
 	}
 	devices = append(devices, s.listROS2Cameras()...)
 	devices = append(devices, s.listIPCameras(includeUnpaired)...)

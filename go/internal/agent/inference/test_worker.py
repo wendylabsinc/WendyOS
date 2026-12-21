@@ -227,6 +227,68 @@ class WebMLateJoinTests(unittest.TestCase):
                 decoder.stop()
 
 
+class Go2FrameTests(unittest.TestCase):
+    def test_scored_picture_keeps_its_packet_handle_through_reordering(self):
+        import base64
+        import json
+        import types
+        from collections import deque
+        from fractions import Fraction
+        from unittest import mock
+        from worker import run
+        try:
+            import av
+        except ImportError:
+            self.skipTest("requires av")
+        if "libx264" not in av.codecs_available:
+            self.skipTest("requires libx264")
+
+        # Luma encodes the picture number. B-frames ensure receipt order
+        # differs from display order, so the latest packet ID would be wrong.
+        encoder = av.CodecContext.create("libx264", "w")
+        encoder.width, encoder.height, encoder.pix_fmt = 64, 48, "yuv420p"
+        encoder.time_base = Fraction(1, 30)
+        encoder.options = {"x264-params": "bframes=2:b-adapt=0:keyint=12:scenecut=0"}
+        packets = []
+        for n in range(12):
+            image = av.VideoFrame(64, 48, "yuv420p")
+            for plane in image.planes:
+                plane.update(bytes([16 + 12 * n]) * plane.buffer_size)
+            image.pts = n
+            packets.extend(encoder.encode(image))
+        packets.extend(encoder.encode(None))
+        self.assertNotEqual([p.pts for p in packets], list(range(12)))
+        lines = deque(json.dumps({"source_id": "unitree:GO2:front", "generation": 42,
+                                  "frame_id": 100 + i, "encoding": "h264",
+                                  "payload": base64.b64encode(bytes(p)).decode()}).encode() + b"\n"
+                      for i, p in enumerate(packets))
+        finished = threading.Event()
+        predictions, luma = [], []
+
+        def readline(limit):
+            if lines:
+                return lines.popleft()
+            finished.wait(2)
+            return b""
+
+        def detector(frame):
+            luma.append(bytes(frame.planes[0])[0])
+            return []
+
+        def emit(result):
+            predictions.append(result)
+            finished.set()
+
+        with mock.patch("worker.emit", emit), mock.patch("worker.sys.stdin", types.SimpleNamespace(
+                buffer=types.SimpleNamespace(readline=readline))):
+            run({"rate": 2}, detector)
+        self.assertEqual(len(predictions), 1, predictions)
+        result = predictions[0]
+        self.assertEqual(result["type"], "prediction", result)
+        self.assertEqual(result["generation"], 42)
+        self.assertAlmostEqual(luma[0], 16 + 12 * packets[result["frame_id"] - 100].pts, delta=2)
+
+
 class DetectorFailureTests(unittest.TestCase):
     def run_with_detector(self, detector, frame_count=None, wait=30):
         """Runs worker.run over one camera that always has a frame ready and

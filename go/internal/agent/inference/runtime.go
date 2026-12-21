@@ -48,13 +48,15 @@ func Supported() bool { _, ok := uvArtifacts[runtime.GOOS+"/"+runtime.GOARCH]; r
 type Input struct {
 	SampleID        uint64 `json:"sample_id,omitempty"`
 	SampleBootNanos int64  `json:"sample_boottime_ns,omitempty"`
-	SourceID        string `json:"source_id"`
-	Generation      uint64 `json:"generation"`
-	Encoding        string `json:"encoding,omitempty"`
-	Initialization  []byte `json:"initialization,omitempty"`
-	Payload         []byte `json:"payload,omitempty"`
-	DroppedBefore   uint64 `json:"dropped_before,omitempty"`
-	End             bool   `json:"end,omitempty"`
+	// FrameID is present only for a complete, timed H.264 access unit.
+	FrameID        uint64 `json:"frame_id,omitempty"`
+	SourceID       string `json:"source_id"`
+	Generation     uint64 `json:"generation"`
+	Encoding       string `json:"encoding,omitempty"`
+	Initialization []byte `json:"initialization,omitempty"`
+	Payload        []byte `json:"payload,omitempty"`
+	DroppedBefore  uint64 `json:"dropped_before,omitempty"`
+	End            bool   `json:"end,omitempty"`
 }
 
 type Detection struct {
@@ -67,15 +69,19 @@ type Detection struct {
 }
 
 type Result struct {
-	SampleID          uint64      `json:"sample_id,omitempty"`
-	SampleBootNanos   int64       `json:"sample_boottime_ns,omitempty"`
-	DecodedBootNanos  int64       `json:"frame_decoded_boottime_ns,omitempty"`
-	SegmenterRevision string      `json:"segmenter_revision,omitempty"`
-	DroppedResults    uint64      `json:"dropped_results,omitempty"`
-	Type              string      `json:"type"`
-	SourceID          string      `json:"source_id"`
-	Generation        uint64      `json:"generation"`
-	Detections        []Detection `json:"detections,omitempty"`
+	SampleID          uint64 `json:"sample_id,omitempty"`
+	SampleBootNanos   int64  `json:"sample_boottime_ns,omitempty"`
+	DecodedBootNanos  int64  `json:"frame_decoded_boottime_ns,omitempty"`
+	SegmenterRevision string `json:"segmenter_revision,omitempty"`
+	FrameID           uint64 `json:"frame_id,omitempty"`
+	// ReceivedAt includes time spent in the session queue when determining
+	// freshness. It belongs to the agent, never the model process.
+	ReceivedAt     time.Time   `json:"-"`
+	DroppedResults uint64      `json:"dropped_results,omitempty"`
+	Type           string      `json:"type"`
+	SourceID       string      `json:"source_id"`
+	Generation     uint64      `json:"generation"`
+	Detections     []Detection `json:"detections,omitempty"`
 	// Width and Height are the scored picture's size in pixels, the frame of
 	// the detection boxes.
 	Width  int    `json:"width,omitempty"`
@@ -398,6 +404,7 @@ func startWorker(ctx context.Context, argv []string, dir string, env []string, c
 				}
 				continue
 			}
+			result.ReceivedAt = time.Now()
 			result.DroppedResults = dropped
 			select {
 			case session.results <- result:

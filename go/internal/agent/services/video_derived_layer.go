@@ -410,16 +410,20 @@ type derivedBranch struct {
 	tail  string
 }
 
-// The encoder can start long after capture begins. At each launch, use
-// the observed rate to shorten the GOP if delivery is slower than the
-// fixed input caps suggest. Keep the nominal rate until then.
-func (l *derivedLayer) encoderFramerate(ctx context.Context) uint32 {
+// At encoder launch use the observed rate when delivery is slower than
+// the input caps suggest. Without timing, a slow SensorLink JPEG board
+// should still give a new subscriber a keyframe within two pictures.
+func (l *derivedLayer) keyframeInterval(ctx context.Context) int {
 	if l.observedFrameRate != nil {
 		if fps := l.observedFrameRate(ctx); fps > 0 {
-			return min(fps, l.framerate)
+			return keyframeIntervalFrames(min(fps, l.framerate))
 		}
 	}
-	return l.framerate
+	gop := keyframeIntervalFrames(l.framerate)
+	if l.format == videoCodecMJPEG && isSensorLinkCameraPath(l.device) {
+		return min(gop, 2)
+	}
+	return gop
 }
 
 func (l *derivedLayer) pipelineArgsFor(ctx context.Context, shape pipelineShape) []string {
@@ -432,7 +436,7 @@ func (l *derivedLayer) pipelineArgsFor(ctx context.Context, shape pipelineShape)
 		next++
 	}
 	if shape.encode {
-		gop := keyframeIntervalFrames(l.encoderFramerate(ctx))
+		gop := l.keyframeInterval(ctx)
 		encoder := shape.encoderSegment(l.encoder.element, l.encoder.hasH264Parse, gop)
 		outputs = append(outputs, derivedBranch{leakyRawQueue, shape.encodeSize, fmt.Sprintf("%s ! gdppay ! fdsink fd=%d", encoder, encodedFD)})
 		next++

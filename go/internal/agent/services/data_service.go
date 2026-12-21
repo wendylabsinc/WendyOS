@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
@@ -58,6 +59,7 @@ func dataStatusError(err error) error {
 }
 
 type DataService struct {
+	go2          atomic.Pointer[UnitreeService]
 	continuous   continuousCampaigns
 	inference    *campaignInferenceManager
 	video        inferenceVideo
@@ -82,10 +84,10 @@ type DataService struct {
 	// campaign-less episode started through the Start RPC.
 	activeCaptures map[string][]runningDataCapture
 	autoStopCancel map[string]context.CancelFunc
-	// keyLocks holds one mutex per campaign key, created on demand. Keys are
+	// keyLocks holds one pair of locks per campaign key, created on demand. Keys are
 	// campaign names plus data.AdHocEpisodeKey, so the map is bounded by the
 	// number of deployed campaigns.
-	keyLocks map[string]*sync.Mutex
+	keyLocks map[string]*campaignLocks
 	// armingAdapter is the capture adapter that supports pre-roll (the camera
 	// adapter). It is kept as a typed handle so the deploy, reconcile, and
 	// post-episode paths can arm and disarm campaigns; nil until a video service
@@ -101,6 +103,8 @@ type DataService struct {
 	// telemetry receives campaign inference metrics. It is set once, before
 	// StartCampaignInference; without it nothing is published.
 	telemetry TelemetryPublisher
+	// Live detections are read independently of episode and notification delivery.
+	detections detectionFeed
 }
 
 type dataCaptureAdapter interface {
@@ -160,7 +164,7 @@ type runningDataCapture interface {
 }
 
 func NewDataService(m *data.Manager) *DataService {
-	s := &DataService{manager: m, activeCaptures: make(map[string][]runningDataCapture), autoStopCancel: make(map[string]context.CancelFunc), keyLocks: make(map[string]*sync.Mutex), adHocDrain: data.DefaultSealDrain}
+	s := &DataService{manager: m, activeCaptures: make(map[string][]runningDataCapture), autoStopCancel: make(map[string]context.CancelFunc), adHocDrain: data.DefaultSealDrain}
 	m.SetSourceProvider(s.discoverAdapterSources)
 	m.SetPreRollSources(s.keepsPreRoll)
 	m.SetApplicationObserver(s.observeApplicationRecord)
@@ -311,32 +315,41 @@ func (s *DataService) reconcileArming(armings []campaignArming) {
 
 // armCampaign (re)arms one campaign's sources for pre-roll. It is safe to call
 // repeatedly: an adapter's prior ring for the same campaign key is disarmed
-// before a fresh one is installed. Campaigns without a buffer are left
-// untouched, and so is an adapter the campaign names no source of.
+// before a fresh one is installed, even when the new plan keeps no ring.
 func (s *DataService) armCampaign(campaign data.Campaign) {
 	s.armCampaignWith(campaign, s.armings())
 }
 
 func (s *DataService) armCampaignWith(campaign data.Campaign, armings []campaignArming) {
-	if len(armings) == 0 || campaign.State != "armed" || campaign.BufferDuration() <= 0 {
+	if len(armings) == 0 || campaign.State != data.CampaignStateArmed {
 		return
 	}
+	// A subscription for an old revision can finish after a replacement
+	// would have disarmed it. Serialize these jobs per campaign, without
+	// making triggers or other campaigns wait for slow camera discovery.
+	lock := &s.locksFor(campaign.Name).arming
+	lock.Lock()
+	defer lock.Unlock()
 	// The caller's copy can be stale: an inference worker keeps the plan it
 	// started with, and deploy arms off the request path. Arm what is stored
 	// now, and only while it is still armed, so a disarm or remove that landed
 	// in between is not undone.
 	current, err := s.manager.Campaign(campaign.Name)
-	if err != nil || current.State != data.CampaignStateArmed || current.BufferDuration() <= 0 {
+	if err != nil || current.State != data.CampaignStateArmed {
 		return
 	}
+	buffer := current.BufferDuration()
 	var armed []dataArmingAdapter
 	for _, arming := range armings {
-		sources := arming.sources(current)
+		var sources []data.Source
+		if buffer > 0 {
+			sources = arming.sources(current)
+		}
+		arming.adapter.Disarm(current.Name)
 		if len(sources) == 0 {
 			continue
 		}
-		arming.adapter.Disarm(current.Name)
-		arming.adapter.Arm(current.Name, current.BufferDuration(), sources)
+		arming.adapter.Arm(current.Name, buffer, sources)
 		armed = append(armed, arming.adapter)
 	}
 	if len(armed) == 0 {
@@ -345,7 +358,7 @@ func (s *DataService) armCampaignWith(campaign data.Campaign, armings []campaign
 	// A disarm can still land while the rings start. It stores its state
 	// before it releases the rings, so either it released these, or reading
 	// the state again here finds it and releases them.
-	if after, err := s.manager.Campaign(current.Name); err != nil || after.State != data.CampaignStateArmed {
+	if after, err := s.manager.Campaign(current.Name); err != nil || after.State != data.CampaignStateArmed || after.Revision != current.Revision {
 		for _, adapter := range armed {
 			adapter.Disarm(current.Name)
 		}
@@ -469,20 +482,29 @@ func (s *DataService) Start(ctx context.Context, req *agentpbv2.DataStartRequest
 	return s.startCapture(ctx, data.StartOptions{Name: req.GetName(), Sources: req.GetSources(), ExcludeSources: req.GetExcludeSources(), RequireUTCUncertainty: time.Duration(req.GetRequireUtcUncertaintyNanos()), Calibrations: cal, DrainDuration: s.adHocDrain, CollectorVersion: version.Version})
 }
 
-// keyLock returns the mutex that serialises start and stop for one campaign
-// key, creating it on first use.
-func (s *DataService) keyLock(key string) *sync.Mutex {
+type campaignLocks struct {
+	capture sync.Mutex
+	arming  sync.Mutex
+}
+
+func (s *DataService) locksFor(key string) *campaignLocks {
 	s.captureMu.Lock()
 	defer s.captureMu.Unlock()
 	if s.keyLocks == nil {
-		s.keyLocks = make(map[string]*sync.Mutex)
+		s.keyLocks = make(map[string]*campaignLocks)
 	}
 	lock := s.keyLocks[key]
 	if lock == nil {
-		lock = &sync.Mutex{}
+		lock = &campaignLocks{}
 		s.keyLocks[key] = lock
 	}
 	return lock
+}
+
+// keyLock returns the mutex that serialises start and stop for one campaign
+// key, creating it on first use.
+func (s *DataService) keyLock(key string) *sync.Mutex {
+	return &s.locksFor(key).capture
 }
 
 func (s *DataService) startCapture(ctx context.Context, opts data.StartOptions) (*agentpbv2.DataEpisode, error) {
@@ -611,6 +633,12 @@ func (s *DataService) stopCaptureIfCurrent(ctx context.Context, key, episodeID s
 // mutex; captureMu is taken only around the map reads and writes.
 func (s *DataService) stopCaptureLocked(ctx context.Context, key string) (*agentpbv2.DataEpisode, error) {
 	defer s.continuous.segmentEnded(key)
+	return s.finishCapture(ctx, key, nil)
+}
+
+// The caller holds the campaign lock until ready, or until return when ready
+// is nil or not called. No capture maps or adapters are touched after ready.
+func (s *DataService) finishCapture(ctx context.Context, key string, ready func()) (*agentpbv2.DataEpisode, error) {
 	s.captureMu.Lock()
 	if cancel := s.autoStopCancel[key]; cancel != nil {
 		cancel()
@@ -651,7 +679,7 @@ func (s *DataService) stopCaptureLocked(ctx context.Context, key string) (*agent
 	if len(captureErrs) > 0 {
 		m, err = s.manager.Interrupt(key, "capture_adapter_failed")
 	} else {
-		m, err = s.manager.Stop(key)
+		m, err = s.manager.StopForRotation(key, ready)
 	}
 	if errors.Is(err, data.ErrNoActiveEpisode) {
 		return nil, status.Error(codes.FailedPrecondition, err.Error())
@@ -663,6 +691,7 @@ func (s *DataService) stopCaptureLocked(ctx context.Context, key string) (*agent
 }
 
 func campaignMessage(campaign data.Campaign) (*agentpbv2.DataCampaign, error) {
+	campaign.Go2Binding = nil
 	b, err := json.MarshalIndent(campaign, "", "  ")
 	if err != nil {
 		return nil, err
@@ -671,7 +700,7 @@ func campaignMessage(campaign data.Campaign) (*agentpbv2.DataCampaign, error) {
 }
 
 func (s *DataService) CampaignDeploy(ctx context.Context, req *agentpbv2.DataCampaignDeployRequest) (*agentpbv2.DataCampaign, error) {
-	campaign, reported, err := s.storeAndArmCampaign(req)
+	campaign, reported, err := s.storeAndArmCampaign(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -679,7 +708,9 @@ func (s *DataService) CampaignDeploy(ctx context.Context, req *agentpbv2.DataCam
 	// deploy lock, so a device that is slow to answer holds up neither. Said to
 	// this deploy only, not stored with the plan: it holds for the cameras
 	// plugged in now.
-	reported.Warnings = append(reported.Warnings, s.deviceDeployWarnings(ctx, campaign)...)
+	if !campaign.Go2LiveOnly {
+		reported.Warnings = append(reported.Warnings, s.deviceDeployWarnings(ctx, campaign)...)
+	}
 	message, err := campaignMessage(reported)
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
@@ -690,7 +721,7 @@ func (s *DataService) CampaignDeploy(ctx context.Context, req *agentpbv2.DataCam
 // storeAndArmCampaign stores the plan and starts what an armed campaign runs.
 // reported is the stored campaign as the deploy answers with it, with the
 // inference status it had before the deploy woke the inference.
-func (s *DataService) storeAndArmCampaign(req *agentpbv2.DataCampaignDeployRequest) (campaign, reported data.Campaign, err error) {
+func (s *DataService) storeAndArmCampaign(ctx context.Context, req *agentpbv2.DataCampaignDeployRequest) (campaign, reported data.Campaign, err error) {
 	s.deploymentMu.Lock()
 	defer s.deploymentMu.Unlock()
 	parsed, parseErr := data.ParseCampaign(req.GetCampaignYaml())
@@ -705,7 +736,14 @@ func (s *DataService) storeAndArmCampaign(req *agentpbv2.DataCampaignDeployReque
 		return data.Campaign{}, data.Campaign{}, status.Error(codes.FailedPrecondition, "agent campaign notification runtime is unavailable")
 	}
 
-	campaign, err = s.manager.DeployCampaign(req.GetCampaignYaml())
+	var binding *data.Go2Binding
+	if parsed.Go2LiveOnly {
+		binding, err = s.approveGo2Campaign(ctx, parsed)
+		if err != nil {
+			return data.Campaign{}, data.Campaign{}, err
+		}
+	}
+	campaign, err = s.manager.DeployBoundCampaign(req.GetCampaignYaml(), binding)
 	if err != nil {
 		return data.Campaign{}, data.Campaign{}, status.Error(codes.InvalidArgument, err.Error())
 	}
@@ -724,13 +762,16 @@ func (s *DataService) storeAndArmCampaign(req *agentpbv2.DataCampaignDeployReque
 	return campaign, reported, nil
 }
 
-func (s *DataService) Campaigns(context.Context, *agentpbv2.DataCampaignsRequest) (*agentpbv2.DataCampaignsResponse, error) {
+func (s *DataService) Campaigns(ctx context.Context, _ *agentpbv2.DataCampaignsRequest) (*agentpbv2.DataCampaignsResponse, error) {
 	campaigns, err := s.manager.Campaigns()
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 	response := &agentpbv2.DataCampaignsResponse{}
 	for _, campaign := range campaigns {
+		if err := s.campaignAccess(ctx, campaign, false); err != nil {
+			continue
+		}
 		campaign = s.withInferenceStatus(campaign)
 		if campaign.InferenceStatus != nil {
 			// Masks are fetched when inspecting a single campaign.
@@ -745,10 +786,13 @@ func (s *DataService) Campaigns(context.Context, *agentpbv2.DataCampaignsRequest
 	return response, nil
 }
 
-func (s *DataService) CampaignInspect(_ context.Context, req *agentpbv2.DataCampaignInspectRequest) (*agentpbv2.DataCampaign, error) {
+func (s *DataService) CampaignInspect(ctx context.Context, req *agentpbv2.DataCampaignInspectRequest) (*agentpbv2.DataCampaign, error) {
 	campaign, err := s.manager.Campaign(req.GetName())
 	if err != nil {
 		return nil, dataStatusError(err)
+	}
+	if err := s.campaignAccess(ctx, campaign, false); err != nil {
+		return nil, err
 	}
 	message, err := s.campaignMessage(campaign)
 	if err != nil {
@@ -776,11 +820,16 @@ func (s *DataService) CampaignTrigger(ctx context.Context, req *agentpbv2.DataCa
 }
 
 func (s *DataService) triggerCampaign(ctx context.Context, campaign data.Campaign, reason, expression string) (*agentpbv2.DataEpisode, error) {
+	if campaign.Go2LiveOnly {
+		return nil, status.Error(codes.FailedPrecondition, "Go2 live detection never creates episodes")
+	}
 	// Degrading, not aborting: a ROS 2 topic that nobody publishes at the moment
 	// of the trigger costs the episode that source, not the camera, the telemetry
 	// and the application records of the event that fired it. The unresolved
 	// selectors are carried into the manifest as absent sources.
+	resolving := time.Now()
 	sources, topics, captures, unresolved, err := s.manager.ResolveCampaignSourcesDegrading(ctx, campaign)
+	resolution := time.Since(resolving)
 	if err != nil {
 		return nil, status.Error(codes.FailedPrecondition, err.Error())
 	}
@@ -818,6 +867,7 @@ func (s *DataService) triggerCampaign(ctx context.Context, campaign data.Campaig
 	}
 	episode, err := s.startCapture(ctx, data.StartOptions{
 		ContinuousCampaign:   campaign.Capture.Mode == data.CaptureModeContinuous,
+		SourceResolution:     resolution,
 		Name:                 campaign.Name,
 		Sources:              sources,
 		SourceCaptures:       captures,
@@ -836,13 +886,25 @@ func (s *DataService) triggerCampaign(ctx context.Context, campaign data.Campaig
 	if err != nil {
 		return nil, err
 	}
-	s.scheduleAutoStop(campaign.Name, episode.GetId(), campaign.AfterTriggerDuration())
+	if campaign.Capture.Mode == data.CaptureModeContinuous && reason == "continuous" {
+		s.scheduleStop(campaign.Name, episode.GetId(), campaign.AfterTriggerDuration(), func() {
+			s.rotateIfCurrent(campaign.Name, campaign.Revision, episode.GetId())
+		})
+	} else {
+		s.scheduleAutoStop(campaign.Name, episode.GetId(), campaign.AfterTriggerDuration())
+	}
 	return episode, nil
+}
+
+func (s *DataService) scheduleAutoStop(key, episodeID string, after time.Duration) {
+	s.scheduleStop(key, episodeID, after, func() {
+		s.stopCaptureIfCurrent(context.Background(), key, episodeID)
+	})
 }
 
 // A trigger can be delayed after startCapture releases the campaign lock. Do
 // not let that stale trigger replace the timer belonging to a newer episode.
-func (s *DataService) scheduleAutoStop(key, episodeID string, after time.Duration) {
+func (s *DataService) scheduleStop(key, episodeID string, after time.Duration, stop func()) {
 	lock := s.keyLock(key)
 	lock.Lock()
 	defer lock.Unlock()
@@ -857,16 +919,16 @@ func (s *DataService) scheduleAutoStop(key, episodeID string, after time.Duratio
 	}
 	s.autoStopCancel[key] = cancel
 	s.captureMu.Unlock()
-	go func(episodeID string, after time.Duration) {
+	go func() {
 		timer := time.NewTimer(after)
 		defer timer.Stop()
 		select {
 		case <-timerContext.Done():
 			return
 		case <-timer.C:
-			s.stopCaptureIfCurrent(context.Background(), key, episodeID)
+			stop()
 		}
-	}(episodeID, after)
+	}()
 }
 
 func (s *DataService) observeApplicationRecord(_ string, record data.ApplicationRecord) {

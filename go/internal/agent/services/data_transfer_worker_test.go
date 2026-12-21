@@ -720,9 +720,8 @@ func deployUploadCampaign(t *testing.T, mgr *data.Manager, name, when, dest stri
 	}
 }
 
-// TestRunPassGroupsByDestination proves a single pass over a backlog that mixes
-// campaigns routing to different destinations dials each distinct destination
-// exactly once: not once per episode, and not one shared dial for the backlog.
+// Explicit routes reuse one dial. The two Wendy Cloud aliases share a pool
+// and open just the two connections needed by their two eligible episodes.
 func TestRunPassGroupsByDestination(t *testing.T) {
 	mgr, root := newTestManager(t)
 	for _, c := range []struct{ name, dest string }{
@@ -732,14 +731,13 @@ func TestRunPassGroupsByDestination(t *testing.T) {
 	} {
 		deployUploadCampaign(t, mgr, c.name, "always", c.dest)
 	}
-	// Both hosted aliases share one connection.
 	writeFixtureEpisode(t, root, "ep-alt-1", "to-alt", "pending", map[string][]byte{"blob.bin": []byte("x")})
 	writeFixtureEpisode(t, root, "ep-alt-2", "to-alt", "pending", map[string][]byte{"blob.bin": []byte("y")})
 	writeFixtureEpisode(t, root, "ep-wendy-1", "to-wendy", "pending", map[string][]byte{"blob.bin": []byte("z")})
 	writeFixtureEpisode(t, root, "ep-default", "to-default", "pending", map[string][]byte{"blob.bin": []byte("d")})
 
 	w := newTestWorker(mgr, startFakeIngest2(t, newFakeIngestServer()))
-	// runPass processes the backlog in one goroutine, so this map needs no lock.
+	// Only the dispatcher dials, so this map needs no lock.
 	dialed := map[ingestDestination]int{}
 	inner := w.factory
 	w.factory = func(ctx context.Context, dest ingestDestination) (cloudpb.DataIngestServiceClient, func(), error) {
@@ -750,8 +748,8 @@ func TestRunPassGroupsByDestination(t *testing.T) {
 	if err := w.runPass(context.Background()); err != nil {
 		t.Fatalf("runPass: %v", err)
 	}
-	if dialed[ingestDestination{host: "alt.example:8443"}] != 1 || dialed[ingestDestination{wendyCloud: true}] != 1 || len(dialed) != 2 {
-		t.Fatalf("dialed = %v, want alt.example:8443 and Wendy Cloud each dialed exactly once", dialed)
+	if dialed[ingestDestination{host: "alt.example:8443"}] != 1 || dialed[ingestDestination{wendyCloud: true}] != 2 || len(dialed) != 2 {
+		t.Fatalf("dialed = %v, want one explicit and two hosted dials", dialed)
 	}
 }
 

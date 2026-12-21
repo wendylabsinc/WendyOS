@@ -745,9 +745,11 @@ func (c *audioCapture) handleContinuousChunk(pcm []byte) error {
 			return err
 		}
 	}
+	start := c.segCanonical + pcmDurationNanos(int(c.segBytes))
 	if err := c.writeSegment(pcm); err != nil {
 		return err
 	}
+	c.session.PublishRecordedAudio(c.source.ID, start, pcm)
 	if c.segBytes >= audioSegmentBytes {
 		if err := c.finishSegment(false); err != nil {
 			return err

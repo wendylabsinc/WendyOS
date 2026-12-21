@@ -42,6 +42,9 @@ func EntitlementAnnotationValue(e Entitlement) string {
 		return worldAnnotation(e.WorldPublish, e.WorldSubscribe)
 	}
 	var parts []string
+	if e.Type == EntitlementRecordingAudio {
+		parts = append(parts, "campaign="+e.Campaign, "revision="+e.Revision)
+	}
 	if e.Mode != "" {
 		parts = append(parts, "mode="+e.Mode)
 	}
@@ -135,6 +138,14 @@ func ParseEntitlementAnnotation(entType, value string) Entitlement {
 			}
 		case "name":
 			ent.Name = val
+		case "campaign":
+			if entType == EntitlementRecordingAudio {
+				ent.Campaign = val
+			}
+		case "revision":
+			if entType == EntitlementRecordingAudio {
+				ent.Revision = val
+			}
 		case "path":
 			ent.Path = val
 		case "device":

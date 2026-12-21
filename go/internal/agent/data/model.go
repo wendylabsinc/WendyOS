@@ -264,6 +264,7 @@ type ClockMapping struct {
 // CaptureSession is the immutable episode context handed to source adapters.
 // Directory names the journaled .partial directory and is never user supplied.
 type CaptureSession struct {
+	recordedAudio   *recordedAudioSession
 	OmitSilentAudio bool
 	// ContinueOnSourceError lets rolling capture keep other sources recording
 	// and report individual startup failures in the sealed manifest.
@@ -282,7 +283,7 @@ type CaptureSession struct {
 
 // CaptureResult is reported by an adapter before the episode is sealed.
 type CaptureResult struct {
-	AudioActivity  *AudioActivity
+	AudioActivity  *AudioActivity `json:",omitempty"`
 	SourceID       string
 	ClockDomain    string
 	SourceDetail   string
@@ -460,6 +461,7 @@ type Manifest struct {
 
 type StartOptions struct {
 	ContinuousCampaign bool
+	SourceResolution   time.Duration
 	Name               string
 	Sources            []string
 	ExcludeSources     []string

@@ -34,8 +34,9 @@ func projectCatalog() []projectFeature {
 		"input": "Input devices", "display": "Display access", "bluetooth": "Bluetooth access",
 		"avahi": "Private mDNS (Avahi)", "nan": "Wi-Fi Aware control",
 		"episode-write": "Episode recording", "notifications": "Notifications", "admin": "Agent administration",
-		"sensor-read": "SensorLink readings",
-		"build":       "Container builds", "video": "Video access (deprecated; use camera)",
+		"recording-audio": "Recorded microphone audio",
+		"sensor-read":     "SensorLink readings",
+		"build":           "Container builds", "video": "Video access (deprecated; use camera)",
 		"arduino-bridge": "Arduino UNO Q microcontroller bridge",
 	}
 	for _, name := range appconfig.ValidEntitlementTypes {
@@ -81,6 +82,12 @@ func projectFields(name string) []projectField {
 			{"stamp", "stamp", "Camera node stamp", cameraNodeFieldHint(appconfig.CameraStamps), "string", "", false},
 			{"preset", "preset", "Encoder preset of an h264 camera node", strings.Join(appconfig.EncodePresets, ", ") + ", fastest first; only with format h264; empty to state none", "string", "", false},
 			{"size", "size", "Camera node size", "WxH in pixels, for example 1920x1080; even, at least 16x16; a size above 1920x1080 is not served and the node gets the default size; empty for the default size", "string", "", false},
+		}
+	case "recording-audio":
+		return []projectField{
+			{"campaign", "campaign", "Campaign", "Continuous recording campaign name", "string", "", true},
+			{"revision", "revision", "Revision", "Exact campaign revision (64 lowercase hexadecimal digits)", "string", "", true},
+			{"allowlist", "microphones", "Microphones", "One to three comma-separated audio source IDs", "list", "", true},
 		}
 	case "episode-write":
 		return []projectField{{"streams", "streams", "Recording streams", "JSON object of recording streams; use edit --raw for larger configurations", "object", "", false}}

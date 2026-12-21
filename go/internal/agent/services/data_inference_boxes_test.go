@@ -271,6 +271,19 @@ func TestGroundedLabelsInspectAndRecord(t *testing.T) {
 	if frame.SampleID != input.SampleID || frame.ReceivedAt.IsZero() || len(frame.Detections) != 1 || !bytes.Equal(frame.Detections[0].Mask64, mask) {
 		t.Fatalf("unexpected latest frame: %+v", frame)
 	}
+	// The same prediction publishes a live box without the inspection mask.
+	live, err := service.Events(t.Context(), &agentpbv2.DataEventsRequest{AppId: detectionApp, Event: detectionEvent, Replay: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []detectionFrame
+	if err := json.Unmarshal(live.EventsJson, &rows); err != nil || len(rows) != 1 || rows[0].AppID != data.CampaignAppID(plan.Name) {
+		t.Fatalf("unexpected live predictions: %s, %v", live.EventsJson, err)
+	}
+	boxes := rows[0].Attributes.Detections
+	if len(boxes) != 1 || boxes[0].Box != frame.Detections[0].Box || boxes[0].BoxNorm == nil || boxes[0].Mask64 != nil {
+		t.Fatalf("unexpected live boxes: %+v", boxes)
+	}
 	// No sample reference for a byte-chunk stream, and an empty frame clears the previous labels.
 	result.SampleID, result.SampleBootNanos, result.Detections = 0, 0, nil
 	session.results <- result

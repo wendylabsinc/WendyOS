@@ -9,6 +9,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,6 +54,18 @@ const (
 	// transferIdlePause is the pause between successful passes when there is no
 	// backlog, to avoid busy-looping the disk scan.
 	transferIdlePause = 10 * time.Second
+
+	// Each occupied slot has its own mTLS connection and HTTP/2 flow-control
+	// window. Bound the number of pinned episodes, open files and chunk buffers.
+	hostedStreams = 4
+	// A recently started worker catches up roughly the last quarter-hour
+	// of minute-long recordings while making progress on older episodes.
+	hostedRecentEpisodes  = 16
+	hostedBacklogInterval = 12
+	// Give other routes a turn and refresh credentials on a large backlog.
+	maxRouteUploads = 24
+	// A large episode may take much longer. Only a lack of progress times out.
+	hostedProgressTimeout = 2 * time.Minute
 
 	// transferRequeueInterval is how often the worker re-arms episodes it has
 	// already marked "failed".
@@ -208,6 +221,9 @@ type DataTransferWorker struct {
 	// Without it a device that is enrolled with Cloud but has no certificate
 	// on disk would log the same line on every pass, for ever.
 	identityLogged bool
+	// The hosted route has one dispatcher. Its ordering survives queue
+	// refreshes and pass boundaries, but never owns an episode or a pin.
+	hostedOrder hostedUploadOrder
 	// onWiFi reports whether the device is currently on Wi-Fi, gating campaigns
 	// whose upload.when is "wifi". When nil, no network-type signal is wired and
 	// "wifi" is treated as "always" (see resolveShouldUpload).
@@ -227,7 +243,7 @@ type DataTransferWorker struct {
 
 // NewDataTransferWorker builds a worker that reads the enrolled device
 // identity from the ProvisioningService at run time, dialling the ingest
-// endpoint over mutual TLS once per pass (mirroring CloudFlusher).
+// endpoint over mutual TLS when a slot first has work.
 func NewDataTransferWorker(logger *zap.Logger, manager *data.Manager, provisioningSvc *ProvisioningService) *DataTransferWorker {
 	w := &DataTransferWorker{
 		logger:          logger,
@@ -502,10 +518,8 @@ func (w *DataTransferWorker) runPass(ctx context.Context) error {
 	}
 	now := w.now()
 
-	// Group the ready episodes by the endpoint they upload to, so each distinct
-	// destination is dialled once per pass. A backlog can mix campaigns and
-	// each campaign can route to a different platform (upload.destination), so a
-	// single dial for the whole pass could not serve them all.
+	// A backlog may mix campaigns with different upload destinations. Never
+	// share a connection across routes.
 	byDest := map[ingestDestination][]data.Manifest{}
 	order := make([]ingestDestination, 0, 1)
 	for _, mf := range episodes {
@@ -541,6 +555,19 @@ func (w *DataTransferWorker) runPass(ctx context.Context) error {
 
 func (w *DataTransferWorker) uploadTo(ctx context.Context, dest ingestDestination, episodes []data.Manifest) error {
 	var client cloudpb.DataIngestServiceClient
+	sent := 0
+	// The limiter is per episode. Keep a capped route serial so two uploads
+	// never spend one campaign's bandwidth allowance independently.
+	parallel := dest.wendyCloud && !slices.ContainsFunc(episodes, func(mf data.Manifest) bool {
+		if w.uploadRate(mf) == 0 {
+			return false
+		}
+		allowed, _ := w.resolveShouldUpload(mf)
+		return allowed
+	})
+	if parallel {
+		return w.uploadHosted(ctx, dest, episodes)
+	}
 	for _, mf := range episodes {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -558,17 +585,128 @@ func (w *DataTransferWorker) uploadTo(ctx context.Context, dest ingestDestinatio
 			}
 			defer closeFn()
 		}
-		if err := w.processEpisode(ctx, client, mf); err != nil {
+		if err := w.processEpisode(ctx, client, mf, 0); err != nil {
 			return err
+		}
+		sent++
+		if sent == maxRouteUploads {
+			break
 		}
 	}
 	return nil
+}
+
+// uploadHosted gives small queues a pair of newest and oldest slots. Under
+// sustained backlog it fills recent gaps in capture order, with turns for
+// freshness and older episodes. The dispatcher alone dials, claims episodes
+// and releases slots. A claim survives every queue refresh within this pass.
+func (w *DataTransferWorker) uploadHosted(ctx context.Context, dest ingestDestination, queue []data.Manifest) error {
+	newTicker := w.newTicker
+	if newTicker == nil {
+		newTicker = realTicker
+	}
+	tick, stop := newTicker(transferIdlePause)
+	defer stop()
+
+	type result struct {
+		slot int
+		err  error
+	}
+	done := make(chan result, hostedStreams)
+	var clients [hostedStreams]cloudpb.DataIngestServiceClient
+	var busy [hostedStreams]bool
+	active := 0
+	// Bound the pass so a continuously refilled route still yields to other
+	// destinations and periodically rechecks its enrollment and rate policy.
+	budget := min(maxRouteUploads, max(hostedStreams, len(queue)))
+	claimed := make(map[string]bool)
+	var routeErr error
+	eligible := func(mf data.Manifest) bool {
+		if claimed[mf.ID] || mf.Upload.NextAttemptUnixNanos > w.now().UnixNano() ||
+			w.destinationFor(mf) != dest || w.uploadRate(mf) > 0 {
+			return false
+		}
+		allowed, _ := w.resolveShouldUpload(mf)
+		return allowed
+	}
+	order := &w.hostedOrder
+	if order.anchored && len(queue) <= hostedStreams*2 {
+		// Once the backlog drains to a couple of waves, keep the same
+		// newest/oldest pairing as a fresh small queue for this pass.
+		order = &hostedUploadOrder{}
+	}
+	pending := order.prepare(ctx, queue, eligible)
+	refreshQueue := func() {
+		queue, routeErr = w.manager.EpisodesAwaitingUpload()
+		pending = order.prepare(ctx, queue, eligible)
+	}
+	for {
+		// If all slots are busy, leave a single tick buffered until a
+		// completion makes another upload possible. No scans while saturated.
+		canStart := routeErr == nil && ctx.Err() == nil && len(claimed) < budget
+		if canStart && active < hostedStreams {
+			select {
+			case <-tick:
+				refreshQueue()
+				continue
+			default:
+			}
+			slot := slices.Index(busy[:], false)
+			if mf, ok := pending.pop(*order, slot); ok {
+				// A refreshed queue contains all routes, including retries
+				// and in-flight work. Recheck policy immediately before use.
+				if !eligible(mf) {
+					continue
+				}
+				if clients[slot] == nil {
+					client, closeFn, err := w.factory(ctx, dest)
+					if err != nil {
+						routeErr = err
+						continue
+					}
+					// At most one close per slot, after every in-flight call returns.
+					defer closeFn()
+					clients[slot] = client
+				}
+				claimed[mf.ID] = true
+				order.claimed()
+				active++
+				busy[slot] = true
+				go func() {
+					done <- result{slot, w.processEpisode(ctx, clients[slot], mf, hostedProgressTimeout)}
+				}()
+				continue
+			}
+		}
+		if active == 0 {
+			return errors.Join(routeErr, ctx.Err())
+		}
+		// On failure stop dispatching, but let in-flight uploads finish and
+		// release their pins before closing any connection.
+		var refresh <-chan time.Time
+		if canStart && active < hostedStreams {
+			refresh = tick
+		}
+		select {
+		case <-refresh:
+			refreshQueue()
+		case r := <-done:
+			active--
+			busy[r.slot] = false
+			if r.err != nil && routeErr == nil {
+				routeErr = r.err
+			}
+		}
+	}
 }
 
 // A campaign's explicit destination takes precedence over the device-wide default.
 func (w *DataTransferWorker) destinationFor(mf data.Manifest) ingestDestination {
 	if name := mf.Trigger.CampaignName; name != "" {
 		if c, err := w.manager.CampaignForUpload(name); err == nil {
+			if c.Go2LiveOnly {
+				return ingestDestination{}
+			}
 			if dest := parseIngestDestination(c.Upload.Destination); dest != (ingestDestination{}) {
 				return dest
 			}
@@ -637,7 +775,7 @@ func (w *DataTransferWorker) uploadRate(mf data.Manifest) int64 {
 // rather than the episode, which is the caller's signal to skip this destination for the rest of the pass.
 // The episode is left exactly as it was found in that case: it did nothing
 // wrong, so it keeps its attempt count and its place in the queue.
-func (w *DataTransferWorker) processEpisode(ctx context.Context, client cloudpb.DataIngestServiceClient, mf data.Manifest) error {
+func (w *DataTransferWorker) processEpisode(ctx context.Context, client cloudpb.DataIngestServiceClient, mf data.Manifest, progressTimeout time.Duration) error {
 	// Pin the episode for the whole transfer. Quota eviction skips a pinned
 	// episode, so retention cannot delete the payload from under an open
 	// stream. The "uploading" state alone did not do this: enforceQuota reads
@@ -664,7 +802,7 @@ func (w *DataTransferWorker) processEpisode(ctx context.Context, client cloudpb.
 	w.logger.Info("data transfer worker: uploading episode", zap.String("episode", mf.ID),
 		zap.Int("files", len(mf.Files)), zap.String("campaign", mf.Trigger.CampaignName))
 
-	verifyErr, retryErr := w.uploadEpisode(ctx, client, mf)
+	verifyErr, retryErr := w.uploadEpisode(ctx, client, mf, progressTimeout)
 	switch {
 	case verifyErr != nil:
 		// Server-side verification failed: the stored bytes do not match the
@@ -792,7 +930,7 @@ func (w *DataTransferWorker) markFailed(id, detail string) {
 // episode. It returns (verifyErr, retryErr): verifyErr is a terminal
 // verification/corruption failure, retryErr is a retryable transport failure.
 // At most one is non-nil; both nil means success.
-func (w *DataTransferWorker) uploadEpisode(ctx context.Context, client cloudpb.DataIngestServiceClient, mf data.Manifest) (verifyErr, retryErr error) {
+func (w *DataTransferWorker) uploadEpisode(ctx context.Context, client cloudpb.DataIngestServiceClient, mf data.Manifest, progressTimeout time.Duration) (verifyErr, retryErr error) {
 	manifest, err := buildEpisodeManifest(mf)
 	if err != nil {
 		// A manifest we cannot even serialize is corrupt local state; do not
@@ -800,6 +938,22 @@ func (w *DataTransferWorker) uploadEpisode(ctx context.Context, client cloudpb.D
 		return err, nil
 	}
 
+	// A connected peer can stop reading or acknowledging a stream. Bound
+	// each quiet interval, including Begin and Commit. Preserve the existing
+	// transport backoff and the episode retry budget on expiry.
+	var idle *time.Timer
+	if progressTimeout > 0 {
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(ctx)
+		idle = time.AfterFunc(progressTimeout, func() { cancel(context.DeadlineExceeded) })
+		defer func() {
+			idle.Stop()
+			if retryErr != nil && errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+				retryErr = fmt.Errorf("no ingest progress for %s: %w", progressTimeout, context.DeadlineExceeded)
+			}
+			cancel(nil)
+		}()
+	}
 	begin, err := client.BeginEpisodeUpload(ctx, &cloudpb.BeginEpisodeUploadRequest{Manifest: manifest})
 	if err != nil {
 		return nil, fmt.Errorf("begin: %w", err)
@@ -807,6 +961,9 @@ func (w *DataTransferWorker) uploadEpisode(ctx context.Context, client cloudpb.D
 	if begin.GetState() == cloudpb.EpisodeState_EPISODE_STATE_COMPLETE {
 		// The server already has a complete, verified copy (idempotent replay).
 		return nil, nil
+	}
+	if idle != nil {
+		idle.Reset(progressTimeout)
 	}
 
 	// Per-file committed offsets from the server. C3 reports 0 (restart) or the
@@ -864,6 +1021,16 @@ func (w *DataTransferWorker) uploadEpisode(ctx context.Context, client cloudpb.D
 	acked := make(map[string]int64, len(mf.Files))
 	ackErrCh := make(chan error, 1)
 	go func() {
+		// Only advancing offsets for a declared file are progress. Duplicate
+		// acknowledgements must not keep an otherwise stalled stream alive.
+		type progress struct{ size, received uint64 }
+		var files map[string]progress
+		if idle != nil {
+			files = make(map[string]progress, len(mf.Files))
+			for _, file := range mf.Files {
+				files[file.Path] = progress{uint64(file.Size), uint64(committed[file.Path])}
+			}
+		}
 		for {
 			ack, rerr := stream.Recv()
 			if rerr == io.EOF {
@@ -877,8 +1044,21 @@ func (w *DataTransferWorker) uploadEpisode(ctx context.Context, client cloudpb.D
 			if id := ack.GetEpisodeId(); id != "" && id != mf.ID {
 				continue
 			}
-			if v := ack.GetCommittedOffset(); v <= math.MaxInt64 && int64(v) > acked[ack.GetPath()] {
-				acked[ack.GetPath()] = int64(v)
+			path, durable := ack.GetPath(), ack.GetCommittedOffset()
+			if idle != nil {
+				file, known := files[path]
+				received := ack.GetReceivedOffset()
+				if !known || received > file.size || durable > file.size {
+					continue
+				}
+				if received > file.received || durable > uint64(acked[path]) {
+					idle.Reset(progressTimeout)
+					file.received = max(file.received, received)
+					files[path] = file
+				}
+			}
+			if durable <= math.MaxInt64 && int64(durable) > acked[path] {
+				acked[path] = int64(durable)
 			}
 		}
 	}()
@@ -892,6 +1072,9 @@ func (w *DataTransferWorker) uploadEpisode(ctx context.Context, client cloudpb.D
 		return nil, err
 	}
 
+	if idle != nil {
+		idle.Reset(progressTimeout)
+	}
 	commit, err := client.CommitEpisode(ctx, &cloudpb.CommitEpisodeRequest{EpisodeId: mf.ID})
 	if err != nil {
 		return nil, fmt.Errorf("commit: %w", err)
