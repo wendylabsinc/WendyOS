@@ -182,7 +182,9 @@ func TestLTEStoreRotationVectors(t *testing.T) {
 			begin(1, "r1", "P1").with(want(ErrLTEInvalid)),
 			begin(1, "r2", "P9").with(want(ErrLTEInvalid)),
 			finish("commit", 1, "r1").with(want(ErrLTEPrecondition)),
-			finish("abandon", 1, "r1").with(state(1, "A", "", "", 0)),
+			// Only the last finished rotation is a retry.
+			finish("abandon", 1, "r1").with(want(ErrLTEPrecondition)),
+			finish("abandon", 1, "r2").with(state(1, "A", "", "", 0)),
 		}},
 		{"finished-never-reopens-after-abandon-commit", []lteStep{
 			learn(0, "A", false), begin(1, "r1", "P1"), finish("abandon", 1, "r1"),
@@ -644,13 +646,13 @@ func runLTECrashChild(t *testing.T, dir, phase, action string) {
 	t.Fatal("child did not crash")
 }
 
-func TestLTEStoreFinishedRotationsBoundedPerGeneration(t *testing.T) {
+func TestLTEStoreFinishedRotationsClearWithTheGeneration(t *testing.T) {
 	dir := t.TempDir()
 	s := lteBound(t, dir)
 	if _, err := s.LearnModem(lteIntent, 0, []byte("A"), false); err != nil {
 		t.Fatal(err)
 	}
-	for i := range lteMaxFinished {
+	for i := range 3 {
 		id := fmt.Sprintf("r%d", i)
 		if err := s.BeginRotation(lteIntent, 1, id, []byte("P"+id)); err != nil {
 			t.Fatal(err)
@@ -660,24 +662,27 @@ func TestLTEStoreFinishedRotationsBoundedPerGeneration(t *testing.T) {
 		}
 	}
 	s = lteReopen(t, dir)
-	if err := s.BeginRotation(lteIntent, 1, "r-new", []byte("Pnew")); !errors.Is(err, ErrLTEPrecondition) {
-		t.Fatalf("begin past the bound: %v", err)
+	// Only the last finished rotation is a retry; an older one is refused.
+	if err := s.FinishRotation(lteIntent, 1, "r2", true, []byte("A")); err != nil {
+		t.Fatalf("retry of the last finish: %v", err)
+	}
+	if err := s.FinishRotation(lteIntent, 1, "r0", true, []byte("A")); !errors.Is(err, ErrLTEPrecondition) {
+		t.Fatalf("finish of an older finished rotation: %v", err)
 	}
 	if err := s.BeginRotation(lteIntent, 1, "r0", []byte("Pnew")); !errors.Is(err, ErrLTEInvalid) {
 		t.Fatalf("finished r0 reopened: %v", err)
 	}
-	// A new modem generation starts its rotations afresh.
 	gen, err := s.LearnModem(lteIntent, 1, []byte("B"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.BeginRotation(lteIntent, 1, "r-new", []byte("Pnew")); !errors.Is(err, ErrLTEPrecondition) {
+	if err := s.BeginRotation(lteIntent, 1, "r0", []byte("Pnew")); !errors.Is(err, ErrLTEPrecondition) {
 		t.Fatalf("old generation's begin accepted: %v", err)
+	}
+	if c := lteReopen(t, dir).State(); len(c.Finished) != 0 || c.LastFinished != "" {
+		t.Fatalf("new generation remembers %d rotations, last %q", len(c.Finished), c.LastFinished)
 	}
 	if err := s.BeginRotation(lteIntent, gen, "r-new", []byte("Pnew")); err != nil {
 		t.Fatal(err)
-	}
-	if n := len(lteReopen(t, dir).State().Finished); n != 0 {
-		t.Fatalf("new generation remembers %d rotations", n)
 	}
 }

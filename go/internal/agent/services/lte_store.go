@@ -47,9 +47,6 @@ var (
 // errLTEUnchanged ends an update that has nothing to write.
 var errLTEUnchanged = errors.New("lte: unchanged")
 
-// lteMaxFinished bounds the rotations remembered per modem generation.
-const lteMaxFinished = 64
-
 // LTEModemState is what the LTE service last established about the modem.
 type LTEModemState uint8
 
@@ -89,11 +86,17 @@ type LTEState struct {
 	RotatedModemGen uint32        `json:"rotatedModemGen,omitempty"`
 	Pending         *LTEPending   `json:"pending,omitempty"`
 	ModemState      LTEModemState `json:"modemState,omitempty"`
-	// Finished maps every rotation finished in this modem generation to
-	// whether it committed: a retried finish is a no-op, and a finished
-	// rotation never begins again. A new generation starts it empty (writes
-	// of an older generation are fenced anyway).
-	Finished map[string]bool `json:"finished,omitempty"`
+	// Finished holds every rotation finished in this modem generation: none
+	// begins again. A finish of LastFinished with its outcome again is a
+	// no-op (a retry). A new generation starts both empty (writes of an
+	// older generation are fenced anyway).
+	// TODO(ruling WDY-4690): Finished grows by one id per rotation within a
+	// generation. Bounding it exactly needs a product or API choice (a cap on
+	// rotations per generation, or rotation ids the agent can order); until
+	// ruled, none is assumed.
+	Finished           map[string]bool `json:"finished,omitempty"`
+	LastFinished       string          `json:"lastFinished,omitempty"`
+	LastFinishedCommit bool            `json:"lastFinishedCommit,omitempty"`
 
 	// Sequence is the last report sequence made for IntentID. Changes counts
 	// reportable changes; Owed says one is not yet in a queued report.
@@ -129,7 +132,7 @@ func (c LTEState) clear() {
 // newModemGen starts a modem generation: its rotations start afresh.
 func (c *LTEState) newModemGen() {
 	c.ModemGen++
-	c.Finished = nil
+	c.Finished, c.LastFinished, c.LastFinishedCommit = nil, "", false
 	c.dropPending()
 }
 
@@ -413,11 +416,6 @@ func (s *LTEStore) BeginRotation(intentID string, modemGen uint32, rotationID st
 		if _, done := c.Finished[rotationID]; done {
 			return fmt.Errorf("%w: rotation %s is already finished", ErrLTEInvalid, rotationID)
 		}
-		if len(c.Finished) >= lteMaxFinished {
-			// ponytail: fails closed until a new modem generation; whether to
-			// cap, and at what, is a product choice still to be made.
-			return fmt.Errorf("%w: %d rotations finished on this modem generation", ErrLTEPrecondition, lteMaxFinished)
-		}
 		c.Pending = &LTEPending{RotationID: rotationID, Password: bytes.Clone(password), ModemGen: c.ModemGen}
 		return nil
 	})
@@ -426,19 +424,15 @@ func (s *LTEStore) BeginRotation(intentID string, modemGen uint32, rotationID st
 // FinishRotation resolves the pending rotation. loggedIn is the identity
 // the LTE service's fresh login reached: with the pending password to commit,
 // with the rotated or factory one to abandon. It must be the learned modem.
-// Finishing a rotation of this generation again the same way is a no-op.
+// Finishing the last finished rotation again the same way is a no-op.
 func (s *LTEStore) FinishRotation(intentID string, modemGen uint32, rotationID string, committed bool, loggedIn []byte) error {
 	return s.update(func(c *LTEState) error {
 		if err := c.fence(intentID, modemGen); err != nil {
 			return err
 		}
-		if done, ok := c.Finished[rotationID]; ok {
-			if done == committed {
-				return errLTEUnchanged
-			}
-			return fmt.Errorf("%w: rotation %s finished the other way", ErrLTEPrecondition, rotationID)
-		}
 		switch {
+		case rotationID != "" && rotationID == c.LastFinished && committed == c.LastFinishedCommit:
+			return errLTEUnchanged
 		case c.Pending == nil || c.Pending.RotationID != rotationID || c.Pending.ModemGen != c.ModemGen:
 			return fmt.Errorf("%w: rotation %s is not pending", ErrLTEPrecondition, rotationID)
 		case len(loggedIn) == 0 || !bytes.Equal(loggedIn, c.Modem):
@@ -453,7 +447,8 @@ func (s *LTEStore) FinishRotation(intentID string, modemGen uint32, rotationID s
 		if c.Finished == nil {
 			c.Finished = map[string]bool{}
 		}
-		c.Finished[rotationID] = committed
+		c.Finished[rotationID] = true
+		c.LastFinished, c.LastFinishedCommit = rotationID, committed
 		c.dropPending()
 		return nil
 	})
