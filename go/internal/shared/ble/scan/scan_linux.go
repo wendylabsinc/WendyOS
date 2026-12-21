@@ -31,7 +31,7 @@ func RunBLECheck() int { return 0 }
 type linuxScanner struct {
 	mu           sync.Mutex
 	conn         *dbus.Conn
-	adapterPath  string
+	adapter      dbus.BusObject
 	closed       bool
 	limit        int
 	observations linuxObservations
@@ -65,13 +65,12 @@ func newScanner(ctx context.Context, services []string) (scanner, error) {
 	}
 
 	s.conn = conn
-	s.adapterPath = adapterPath
 	observer.setAdapter(adapterPath)
 	if err := conn.AddMatchSignalContext(ctx, dbus.WithMatchSender(bluez.Service), dbus.WithMatchInterface(bluez.PropsIface), dbus.WithMatchMember("PropertiesChanged"), dbus.WithMatchPathNamespace(dbus.ObjectPath(adapterPath))); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("subscribing to advertisement observations: %w", err)
 	}
-	adapter := conn.Object(bluez.Service, dbus.ObjectPath(adapterPath))
+	s.adapter = conn.Object(bluez.Service, dbus.ObjectPath(adapterPath))
 
 	// Ask BlueZ to filter for us. Transport "le" keeps classic Bluetooth out,
 	// DuplicateData keeps advertisement fields refreshing rather than being
@@ -84,12 +83,12 @@ func newScanner(ctx context.Context, services []string) (scanner, error) {
 	if len(services) > 0 {
 		filter["UUIDs"] = dbus.MakeVariant(services)
 	}
-	if call := adapter.CallWithContext(ctx, bluez.AdapterIface+".SetDiscoveryFilter", 0, filter); call.Err != nil {
+	if call := s.adapter.CallWithContext(ctx, bluez.AdapterIface+".SetDiscoveryFilter", 0, filter); call.Err != nil {
 		// Not fatal: an older BlueZ may reject a key, and an unfiltered scan
 		// still produces correct results once the engine filters in Go.
 	}
 
-	if call := adapter.CallWithContext(ctx, bluez.AdapterIface+".StartDiscovery", 0); call.Err != nil {
+	if call := s.adapter.CallWithContext(ctx, bluez.AdapterIface+".StartDiscovery", 0); call.Err != nil {
 		conn.Close() //nolint:errcheck
 		return nil, fmt.Errorf("starting discovery on %s: %w", adapterPath, call.Err)
 	}
@@ -113,12 +112,18 @@ func (s *linuxScanner) Snapshot(ctx context.Context) ([]BLEDeviceInfo, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	ctx, cancel := context.WithTimeout(ctx, snapshotTimeout)
+	defer cancel()
 	if s.limit > 0 {
+		// A quiet scan and a lost adapter can both have cached observations.
+		// Read only the scan state, keeping device data event-driven.
+		discovering, ok := bluez.LiveBoolProp(ctx, s.adapter, bluez.AdapterIface, "Discovering")
+		if !ok || !discovering {
+			return nil, fmt.Errorf("Bluetooth discovery is no longer running")
+		}
 		return s.observations.snapshot(s.limit), nil
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, snapshotTimeout)
-	defer cancel()
 	managed, err := bluez.GetManagedObjects(ctx, s.conn)
 	if err != nil {
 		return nil, err
@@ -126,7 +131,7 @@ func (s *linuxScanner) Snapshot(ctx context.Context) ([]BLEDeviceInfo, error) {
 
 	// Device objects are nested under the adapter, e.g.
 	// /org/bluez/hci0/dev_XX_XX_XX_XX_XX_XX.
-	prefix := s.adapterPath + "/"
+	prefix := string(s.adapter.Path()) + "/"
 	var devices []BLEDeviceInfo
 	for path, ifaces := range managed {
 		props, ok := ifaces[bluez.DeviceIface]
@@ -156,10 +161,9 @@ func (s *linuxScanner) Close() {
 	}
 	s.closed = true
 
-	adapter := s.conn.Object(bluez.Service, dbus.ObjectPath(s.adapterPath))
 	// Best-effort: the adapter may already have gone away.
 	stop, cancel := context.WithTimeout(context.Background(), snapshotTimeout)
-	_ = adapter.CallWithContext(stop, bluez.AdapterIface+".StopDiscovery", 0).Err
+	_ = s.adapter.CallWithContext(stop, bluez.AdapterIface+".StopDiscovery", 0).Err
 	cancel()
 	s.conn.Close()
 }

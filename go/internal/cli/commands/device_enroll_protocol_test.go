@@ -25,7 +25,7 @@ func TestEnrollmentUsesExistingCommands(t *testing.T) {
 		t.Fatalf("existing Cloud enrollment command unavailable: %v", err)
 	}
 	for _, cmd := range []*cobra.Command{cmd, newDeviceEnrollCmd()} {
-		for _, flag := range []string{"name", "org", "cloud-grpc", "acme-directory-url", "broker-host", "broker-port", "csr-url", "time-url", "device-roots", "tsa-roots", "https-roots"} {
+		for _, flag := range []string{"name", "org", "cloud-grpc", "acme-directory-url", "offline", "offline-proxy-port", "broker-host", "broker-port", "csr-url", "time-url", "device-roots", "tsa-roots", "https-roots"} {
 			if cmd.Flags().Lookup(flag) == nil {
 				t.Errorf("%s is missing --%s", cmd.Name(), flag)
 			}
@@ -36,6 +36,15 @@ func TestEnrollmentUsesExistingCommands(t *testing.T) {
 		if cmd.Flags().Lookup("serial") != nil {
 			t.Fatal("device selection must use the normal --device flag and picker")
 		}
+	}
+}
+
+func TestEnrollmentProxyPortRequiresOffline(t *testing.T) {
+	cmd := newDeviceEnrollCmd()
+	cmd.SetArgs([]string{"--offline-proxy-port", "62040"})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	if err := cmd.ExecuteContext(t.Context()); err == nil || err.Error() != "select USB enrollment with --offline to use a fixed proxy port" {
+		t.Fatalf("enroll returned %v for a proxy port without --offline", err)
 	}
 }
 
@@ -159,7 +168,7 @@ func TestLiteEnrollmentConnectsSelectedUSBDevice(t *testing.T) {
 	target := models.ExternalDevice{ProviderKey: "wendy-lite", ConnectionInfo: map[string]string{"type": "USB", "serialPort": "/dev/ttyUSB0"}}
 	wantErr := errors.New("connection failed")
 	called := false
-	connectLiteEnrollmentFn = func(got models.ExternalDevice) (liteEnrollmentDevice, error) {
+	connectLiteEnrollmentFn = func(_ context.Context, got models.ExternalDevice) (liteEnrollmentDevice, error) {
 		called = true
 		if !reflect.DeepEqual(got, target) {
 			t.Fatalf("connected to %v, want %v", got, target)

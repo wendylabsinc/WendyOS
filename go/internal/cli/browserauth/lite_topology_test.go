@@ -49,7 +49,7 @@ func TestLiteReporterCertificateFollowsSessionLifetime(t *testing.T) {
 			session.liteCertificate = config.CertificateInfo{PemCertificate: "ephemeral leaf", PemPrivateKey: "ephemeral key"}
 			var err error
 			if transition == "sign-out" {
-				err = session.SignOut()
+				err = session.SignOut(context.Background())
 			} else {
 				_, err = session.Begin(context.Background(), "", "", "http://localhost:5173/auth/callback")
 			}

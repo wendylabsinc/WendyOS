@@ -69,7 +69,7 @@ func TestEqualHintCrossedHandshakesAuthenticateBothDirections(t *testing.T) {
 		clients.Go(func() {
 			cfg, authenticated, err := r.clientTLS(candidate{hint: deviceHint(peer.UUID())})
 			if err == nil {
-				cfg.CurvePreferences = []tls.CurveID{tls.X25519}
+				cfg.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
 				secure := tls.Client(&firstFlightConn{Conn: raw, started: first}, cfg)
 				_, err = r.handshakeOutbound(ctx, secure)
 			}

@@ -84,7 +84,7 @@ func (b *Backend) saveCameraCalibration(session uint64, input *pb.CameraMetadata
 			input.CalibratedAtUnixMs = current.CalibratedAtUnixMs
 		}
 		for _, pose := range current.SitePoses {
-			if sameLens && pose != nil && pose.ValidUntilUnixMs > time.Now().UnixMilli() && (!poseRequired || !strings.EqualFold(pose.ModelRevision, input.SitePoses[0].ModelRevision)) {
+			if (sameLens || pose.GetMethod() == pb.SiteCameraPose_METHOD_REPORTED) && pose != nil && pose.ValidUntilUnixMs > time.Now().UnixMilli() && (!poseRequired || !strings.EqualFold(pose.ModelRevision, input.SitePoses[0].ModelRevision)) {
 				input.SitePoses = append(input.SitePoses, pose)
 			}
 		}

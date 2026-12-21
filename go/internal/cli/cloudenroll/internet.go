@@ -33,9 +33,9 @@ var carrierGradeNAT = netip.MustParsePrefix("100.64.0.0/10")
 // so tests can answer without a network.
 var lookupPKIHost = net.DefaultResolver.LookupNetIP
 
-// errDeviceOffline is CheckDeviceInternet's refusal. Its text is the whole
+// ErrDeviceOffline is CheckDeviceInternet's refusal. Its text is the whole
 // recovery: the MCP enroll tool shows it as is.
-var errDeviceOffline = errors.New("this device has no route to the internet, which enrollment needs to reach PKI; connect it to a network (for example with 'wendy device wifi connect', or plug in Ethernet), then enroll again (no Cloud reservation made)")
+var ErrDeviceOffline = errors.New("this device has no route to the internet, which enrollment needs to reach PKI; connect it to a network (for example with 'wendy device wifi connect', or plug in Ethernet), then enroll again (no Cloud reservation made)")
 
 // CheckDeviceInternet refuses a device that provably cannot reach a PKI on the
 // public internet, before Cloud reserves an asset for it. The device contacts
@@ -53,29 +53,40 @@ var errDeviceOffline = errors.New("this device has no route to the internet, whi
 //
 // An agent that cannot answer either read is never refused on that account.
 func CheckDeviceInternet(ctx context.Context, conn grpc.ClientConnInterface, directoryURL string) error {
+	_, err := DeviceInternetStatus(ctx, conn, directoryURL)
+	return err
+}
+
+// DeviceInternetStatus returns true when the agent reports working internet,
+// ErrDeviceOffline when the existing checks rule out a route to public PKI,
+// and (false, nil) when the device's connectivity is uncertain.
+func DeviceInternetStatus(ctx context.Context, conn grpc.ClientConnInterface, directoryURL string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, deviceInternetCheckTimeout)
 	defer cancel()
 	caps, err := agentpbv2.NewWendyBuildServiceClient(conn).GetBuildCapabilities(ctx, &agentpbv2.GetBuildCapabilitiesRequest{})
-	if err != nil || !caps.GetInternetCheckSupported() || caps.GetInternetReachable() {
-		return nil
+	if err != nil || !caps.GetInternetCheckSupported() {
+		return false, nil
+	}
+	if caps.GetInternetReachable() {
+		return true, nil
 	}
 	agent, err := agentpb.NewWendyAgentServiceClient(conn).GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{})
 	if err != nil {
-		return nil
+		return false, nil
 	}
 	ifaces := agent.GetNetworkInterfaces()
 	for _, iface := range ifaces {
 		if iface.GetIsDefaultRoute() {
-			return nil
+			return false, nil
 		}
 	}
 	if len(ifaces) > 0 && version.CompareVersions(agent.GetVersion(), uplinkReportVersion) < 0 {
-		return nil
+		return false, nil
 	}
 	if !pkiIsPublic(ctx, directoryURL) {
-		return nil
+		return false, nil
 	}
-	return errDeviceOffline
+	return false, ErrDeviceOffline
 }
 
 // pkiIsPublic reports whether the ACME directory is known to be on the public

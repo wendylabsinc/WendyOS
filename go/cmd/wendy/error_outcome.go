@@ -55,6 +55,7 @@ var errorOutcomes = map[string]errorOutcome{
 	"container_start_failed": {exit: exitAppFailed},
 	"app_crashed":            {exit: exitAppFailed},
 
+	"no_ready_carrier":  {exit: exitNotReady, retryable: true},
 	"readiness_timeout": {exit: exitNotReady, retryable: true},
 
 	"device_identity_mismatch": {exit: exitNeedsHuman},

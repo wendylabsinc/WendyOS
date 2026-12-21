@@ -7,6 +7,70 @@ import (
 	"github.com/wendylabsinc/WendyOS/go/babel/internal/wire"
 )
 
+func TestFirstScheduledHelloSendsOneFiniteIHU(t *testing.T) {
+	e := newTestEngine(t, 1)
+	link := testLink(1)
+	link.HelloInterval = DefaultHelloInterval
+	step(t, e, 0, AddLink{link})
+	for i, tc := range []struct {
+		hello wire.Message
+		want  int
+	}{
+		{wire.Message{Type: wire.Hello, Seqno: 1}, 0},
+		{wire.Message{Type: wire.Hello, Seqno: 2, Interval: 400}, 1},
+		{wire.Message{Type: wire.Hello, Seqno: 2, Interval: 400}, 0},
+		{wire.Message{Type: wire.Hello, Seqno: 3, Interval: 400}, 0},
+		{wire.Message{Type: wire.Hello, Seqno: 1, Interval: 400, Unicast: true}, 0},
+	} {
+		packet := wire.Pack([]wire.Message{tc.hello}, 512)[0]
+		fx := step(t, e, time.Duration(i+1)*time.Millisecond, Receive{ID: link.ID, Packet: packet})
+		count := 0
+		for _, datagram := range fx.Datagrams {
+			messages, err := wire.Decode(datagram.Payload, link.Local)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range messages {
+				if m.Type == wire.IHU {
+					count++
+					if m.Metric != link.Cost || m.Interval != 800 {
+						t.Fatalf("wrong initial IHU: %+v", m)
+					}
+				}
+			}
+		}
+		if count != tc.want || e.Snapshot().Neighbours[0].Reachable {
+			t.Fatalf("case %d: IHUs=%d, neighbour=%+v", i, count, e.Snapshot().Neighbours[0])
+		}
+	}
+}
+
+func TestHelloAfterExpiryRestoresFiniteIHUImmediately(t *testing.T) {
+	e := newTestEngine(t, 1)
+	link := testLink(1)
+	link.HelloInterval = DefaultHelloInterval
+	step(t, e, 0, AddLink{link})
+	hello := wire.Message{Type: wire.Hello, Seqno: 1, Interval: 100}
+	receiveMessages(t, e, time.Millisecond, link.ID, hello)
+	// After the old Hello expires, the periodic IHU advertises infinity.
+	step(t, e, 9*time.Second, Tick{})
+	hello.Seqno++
+	packet := wire.Pack([]wire.Message{hello}, 512)[0]
+	fx := step(t, e, 9*time.Second+time.Millisecond, Receive{ID: link.ID, Packet: packet})
+	for _, datagram := range fx.Datagrams {
+		messages, err := wire.Decode(datagram.Payload, link.Local)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range messages {
+			if m.Type == wire.IHU && m.Metric == link.Cost {
+				return
+			}
+		}
+	}
+	t.Fatal("no finite IHU after Hellos resumed")
+}
+
 func TestNeighbourSnapshotDistinguishesExpiredHoldFromInfinityIHU(t *testing.T) {
 	for _, hello := range []time.Duration{time.Second, 4 * time.Second} {
 		t.Run(hello.String(), func(t *testing.T) {

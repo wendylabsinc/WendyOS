@@ -74,6 +74,23 @@ func (s *mcpServer) registerTelemetryTools(srv *server.MCPServer) {
 	srv.AddTool(mcpgo.NewTool("telemetry_traces", tracesOpts...), s.handleTelemetryTraces)
 }
 
+// telemetryCollectionWindow is how long a telemetry tool collects before it
+// returns what it has. A variable so tests can shorten it.
+var telemetryCollectionWindow = 10 * time.Second
+
+// collectionWindowContext is done when the collection window ends, but
+// reports no deadline. gRPC forwards a context's deadline to the Agent, whose
+// own timer can then end the stream first: the collector would see a stream
+// error before the local context is done and discard its batches (WDY-4443).
+type collectionWindowContext struct{ context.Context }
+
+func (collectionWindowContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+
+func withCollectionWindow(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(ctx, telemetryCollectionWindow)
+	return collectionWindowContext{ctx}, cancel
+}
+
 // collectProtoStream receives up to maxBatches messages from stream, marshals
 // each to JSON with protojson, and returns them as a slice of raw JSON
 // messages suitable for structured results. Returns an error on non-EOF
@@ -127,7 +144,7 @@ func (s *mcpServer) handleTelemetryLogs(ctx context.Context, req mcpgo.CallToolR
 	}
 	maxBatches := opts.maxBatches
 
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := withCollectionWindow(ctx)
 	defer cancel()
 
 	stream, err := conn.TelemetryService.StreamLogs(ctx, logsReq)
@@ -185,7 +202,7 @@ func (s *mcpServer) handleTelemetryMetrics(ctx context.Context, req mcpgo.CallTo
 	}
 	maxBatches := opts.maxBatches
 
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := withCollectionWindow(ctx)
 	defer cancel()
 	var idle *time.Timer
 	if lastN > 0 {
@@ -269,7 +286,7 @@ func (s *mcpServer) handleTelemetryTraces(ctx context.Context, req mcpgo.CallToo
 	}
 	maxBatches := opts.maxBatches
 
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := withCollectionWindow(ctx)
 	defer cancel()
 
 	stream, err := conn.TelemetryService.StreamTraces(ctx, tracesReq)

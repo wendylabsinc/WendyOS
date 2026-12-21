@@ -201,6 +201,41 @@ class WindowsVMBootTests(unittest.TestCase):
                 if body==b'exact payload':self.assertEqual(target.read_bytes(),body)
         with self.assertRaises(ValueError):VM.NoRedirect().redirect_request(None,None,302,'',{},'https://foreign.invalid/')
 
+    def test_download_retries_transport_failures_but_not_pin_failures(self):
+        body=b'exact payload'
+        class Response:
+            status=200
+            def __init__(self,value):self.pending=value
+            def __enter__(self):return self
+            def __exit__(self,*a):pass
+            def read(self,n):
+                if self.pending is None:raise TimeoutError('read timed out')
+                value=self.pending;self.pending=b'';return value
+        class Opener:
+            def __init__(self,results):self.results=iter(results);self.timeouts=[]
+            def open(self,url,timeout):
+                self.timeouts.append(timeout);result=next(self.results)
+                if isinstance(result,Exception):raise result
+                return Response(result)
+        pin={'url':'https://fixture.invalid/owned','size':13,'sha256':hashlib.sha256(body).hexdigest()}
+        for results,expected in (
+            ([VM.urllib.error.URLError('reset'),None,body],None),
+            ([OSError('a'),OSError('b'),OSError('c')],OSError),
+            ([b'wrong payload',body],ValueError),
+        ):
+            with self.subTest(results=results),tempfile.TemporaryDirectory() as tmp:
+                target=Path(tmp)/'artifact';opener=Opener(results)
+                with patch.dict(VM.PINS,fixture=pin),patch.object(VM.urllib.request,'build_opener',return_value=opener),\
+                        patch.object(VM.time,'sleep') as sleep,patch('sys.stderr'):
+                    if expected is None:
+                        VM.download('fixture',target)
+                        self.assertEqual(target.read_bytes(),body)
+                    else:
+                        with self.assertRaises(expected):VM.download('fixture',target)
+                self.assertEqual(len(opener.timeouts),min(len(results),3) if expected is not ValueError else 1)
+                self.assertTrue(all(t==30 for t in opener.timeouts))
+                self.assertEqual(sleep.call_count,len(opener.timeouts)-1 if expected is not ValueError else 0)
+
     def test_collision_and_restart_require_saved_bounded_port(self):
         VM.validate_lifecycle_port('collision',50053,{'agentPort':50053},None)
         VM.validate_lifecycle_port('restart',50053,{'agentPort':50053},{'agentPort':50053})

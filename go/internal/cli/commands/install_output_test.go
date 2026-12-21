@@ -73,6 +73,15 @@ func TestFinishLiteInstallWithoutEnrollment(t *testing.T) {
 	if b.String() != want {
 		t.Fatalf("got %q; want %q", b.String(), want)
 	}
+
+	// A local build has no version.
+	b.Reset()
+	if err := finishLiteInstall(&b, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := "\n✓ Flashed Wendy Lite.\n→ Next: the board restarts by itself, then run wendy discover\n"; b.String() != want {
+		t.Fatalf("no version: got %q; want %q", b.String(), want)
+	}
 }
 
 // The next step is only true once enrollment, which runs after the flash, is done.

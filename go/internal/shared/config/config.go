@@ -29,24 +29,9 @@ type Config struct {
 	// DefaultCloudGRPC is a pre-context auth-selection field, read once by
 	// ensureContexts to seed CurrentContext during migration and no longer
 	// written (see CurrentContext).
-	DefaultCloudGRPC     string `json:"defaultCloudGRPC,omitempty"`
-	LastCLIUpdateCheck   string `json:"lastCLIUpdateCheck,omitempty"`   // last successful check, RFC3339
-	LastCLIUpdateAttempt string `json:"lastCLIUpdateAttempt,omitempty"` // includes failed attempts, RFC3339
-	// LatestCLIRelease is independent of the checking process's version, so an
-	// older MCP process still knows to restart after the on-disk CLI is updated.
-	LatestCLIRelease   string `json:"latestCLIRelease,omitempty"`
-	AvailableCLIUpdate string `json:"availableCLIUpdate,omitempty"` // tag of a newer release, if any
-	// CLIUpdateNoticeShown is the AvailableCLIUpdate tag whose non-interactive
-	// update notice has already been printed, so scripts and agents see it
-	// once per release instead of after every command.
-	CLIUpdateNoticeShown string `json:"cliUpdateNoticeShown,omitempty"`
-	// CLIUpdateNoticeShownAt is when that notice was last printed, RFC3339. A
-	// person at a terminal sees it again a day later, until they update.
-	CLIUpdateNoticeShownAt string `json:"cliUpdateNoticeShownAt,omitempty"`
-	// CLIUpdatePromptVersion is no longer read; it is still written so older
-	// CLIs, whose snooze applied to this release only, honor a deferral.
-	CLIUpdatePromptVersion string `json:"cliUpdatePromptVersion,omitempty"`
-	CLIUpdatePromptedAt    string `json:"cliUpdatePromptedAt,omitempty"` // snoozes all interactive update prompts for 24h, RFC3339
+	DefaultCloudGRPC string `json:"defaultCloudGRPC,omitempty"`
+	// Stable cache fields remain at the top level for existing installations.
+	CLIUpdateCache
 	// LastMCPSetupVersion records the CLI version that last ran `wendy mcp
 	// setup`. It lets the root command detect when an upgrade should refresh
 	// the MCP server config and bundled skills. Empty means the user has never
@@ -95,6 +80,27 @@ type Config struct {
 	DefaultOrgID int32 `json:"defaultOrgId,omitempty"`
 	// DefaultTenantUUID selects a PKI organization on DefaultCloudGRPC.
 	DefaultTenantUUID string `json:"defaultTenantUUID,omitempty"`
+}
+
+// CLIUpdateCache tracks one release channel's checks and reminders.
+type CLIUpdateCache struct {
+	LastCLIUpdateCheck   string `json:"lastCLIUpdateCheck,omitempty"`   // last successful check, RFC3339
+	LastCLIUpdateAttempt string `json:"lastCLIUpdateAttempt,omitempty"` // includes failed attempts, RFC3339
+	// LatestCLIRelease is independent of the checking process's version, so an
+	// older MCP process still knows to restart after the on-disk CLI is updated.
+	LatestCLIRelease   string `json:"latestCLIRelease,omitempty"`
+	AvailableCLIUpdate string `json:"availableCLIUpdate,omitempty"` // tag of a newer release, if any
+	// CLIUpdateNoticeShown is the AvailableCLIUpdate tag whose non-interactive
+	// update notice has already been printed, so scripts and agents see it
+	// once per release instead of after every command.
+	CLIUpdateNoticeShown string `json:"cliUpdateNoticeShown,omitempty"`
+	// CLIUpdateNoticeShownAt is when that notice was last printed, RFC3339. A
+	// person at a terminal sees it again a day later, until they update.
+	CLIUpdateNoticeShownAt string `json:"cliUpdateNoticeShownAt,omitempty"`
+	// CLIUpdatePromptVersion is no longer read; it is still written so older
+	// CLIs, whose snooze applied to this release only, honor a deferral.
+	CLIUpdatePromptVersion string `json:"cliUpdatePromptVersion,omitempty"`
+	CLIUpdatePromptedAt    string `json:"cliUpdatePromptedAt,omitempty"` // snoozes all interactive update prompts for 24h, RFC3339
 }
 
 // AuthConfig holds authentication details for a cloud environment.

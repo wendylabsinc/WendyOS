@@ -15,7 +15,7 @@ func TestUnchangedOperatorRecipeDoesNotWaitForAnotherStartup(t *testing.T) {
 	previous := configDir
 	t.Cleanup(func() { configDir = previous })
 	configDir = func() (string, error) { return directory, nil }
-	recipe := OperatorSpec{Version: 2, Principal: "spiffe://wendy.sh/tenant/11111111-1111-4111-8111-111111111111/operator/intent"}
+	recipe := OperatorSpec{Version: 2, Enabled: true, Principal: "spiffe://wendy.sh/tenant/11111111-1111-4111-8111-111111111111/operator/intent"}
 	path := operatorRecipePath(directory, recipe.Principal)
 	if err := ensurePrivateDir(filepath.Dir(path)); err != nil {
 		t.Fatal(err)
@@ -43,7 +43,7 @@ func TestUnchangedOperatorRecipeDoesNotWaitForAnotherStartup(t *testing.T) {
 	defer func() { releaseLock(startup); startup.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if err := writeOperatorRecipe(ctx, spec, path, recipe, false); err != nil {
+	if err := writeOperatorRecipe(ctx, spec, path, recipe); err != nil {
 		t.Fatalf("unchanged intent blocked behind another command's startup: %v", err)
 	}
 }

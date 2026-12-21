@@ -3,11 +3,13 @@ package sessionbroker
 import (
 	"context"
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 )
 
 func embeddedSpec() Spec {
@@ -148,5 +150,36 @@ func TestEmbeddedRejectsCredentialReplacementBeforeDrain(t *testing.T) {
 	}
 	if err := h.start(replacement); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEmbeddedReplacementJoinsPreviousWorker(t *testing.T) {
+	started := make(chan struct{}, 2)
+	h := newEmbeddedRuntime(func(ctx context.Context, _ Spec) error {
+		started <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	old := embeddedHost.Swap(h)
+	t.Cleanup(func() { _ = h.setActive(context.Background(), false); embeddedHost.Store(old) })
+	spec := embeddedSpec()
+	if err := h.start(spec); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	// The old worker can still be exiting after it released the filesystem lock.
+	socket, state := spec.paths(t.TempDir())
+	if err := os.WriteFile(state, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := launchBroker(ctx, socket, state, &spec, true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("replacement worker did not start")
 	}
 }

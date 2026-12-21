@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -33,6 +34,7 @@ type sourceUpdate struct {
 	items  []Candidate
 }
 type sourceError struct{ err error }
+type initialSourceResult struct{ pendingCandidates bool }
 type authenticated struct {
 	key  string
 	id   uint64
@@ -74,15 +76,39 @@ func Run(parent context.Context, cfg Config) error {
 	if len(cfg.Seeds) != 0 {
 		events <- sourceUpdate{source: -1, items: append([]Candidate(nil), cfg.Seeds...)}
 	}
+	pendingSources := 0
 	for index, source := range sources {
 		if source == nil {
 			continue
 		}
+		pendingSources++
 		wg.Add(1)
 		go func(index int, source Source) {
 			defer wg.Done()
+			var first sync.Once
+			reportInitial := func(pendingCandidates bool) {
+				if cfg.InitialScanComplete != nil {
+					first.Do(func() {
+						select {
+						case events <- initialSourceResult{pendingCandidates}:
+						case <-ctx.Done():
+						}
+					})
+				}
+			}
+			sourceCtx := context.WithValue(ctx, sourceReadyKey{}, func(name string, available func() bool) {
+				transport := name
+				if name == "usb" {
+					transport = TCP
+				}
+				if cfg.SourceReady != nil && slices.Contains(cfg.SupportedTransports, transport) {
+					cfg.SourceReady(name, available)
+				}
+				reportInitial(false)
+			})
 			for ctx.Err() == nil {
-				err := source(ctx, func(items []Candidate) {
+				err := source(sourceCtx, func(items []Candidate) {
+					reportInitial(len(items) > 0)
 					if len(items) > cfg.Limits.Candidates {
 						items = items[:cfg.Limits.Candidates]
 					}
@@ -92,6 +118,7 @@ func Run(parent context.Context, cfg Config) error {
 					case <-ctx.Done():
 					}
 				})
+				reportInitial(false)
 				if ctx.Err() != nil {
 					return
 				}
@@ -112,6 +139,10 @@ func Run(parent context.Context, cfg Config) error {
 			}
 		}(index, source)
 	}
+	if pendingSources == 0 && cfg.InitialScanComplete != nil {
+		cfg.InitialScanComplete(false)
+	}
+	var pendingCandidates bool
 	table := make(map[string]*observed)
 	active := make(map[string]*attempt)
 	cache := make(peerCache)
@@ -295,6 +326,12 @@ func Run(parent context.Context, cfg Config) error {
 		case event := <-events:
 			now := clockNow()
 			switch v := event.(type) {
+			case initialSourceResult:
+				pendingCandidates = pendingCandidates || v.pendingCandidates
+				pendingSources--
+				if pendingSources == 0 {
+					cfg.InitialScanComplete(pendingCandidates)
+				}
 			case sourceUpdate:
 				for _, e := range table {
 					delete(e.sources, v.source)

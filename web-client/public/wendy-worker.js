@@ -75,13 +75,18 @@ self.onmessage = ({ data: message }) => {
   const fail = error => {
     for (const call of calls) reply({ id: call.id, error });
   };
-  // Pairing discovery can run alongside camera reads. Stop can interrupt a
-  // movement request waiting for its terminal receipt.
-  if (account && data.method === "device-operation" && ["go2_stop", "go2_pairings"].includes(data.params?.action)) {
-    invoke(data).then(reply, error => reply({ id: data.id, error: String(error) }));
+  // Waiting for a certificate must not block reads. In Bridge, pairing
+  // discovery can run alongside camera reads and stop can interrupt movement.
+  if (
+    data.method === "auth-certificate" ||
+    (account && data.method === "device-operation" &&
+      ["go2_stop", "go2_pairings"].includes(data.params?.action))
+  ) {
+    invoke(data).then(reply, (error) =>
+      reply({ id: data.id, error: String(error) }),
+    );
     return;
   }
-
   queue = queue
     .catch(() => {})
     .then(async () => {

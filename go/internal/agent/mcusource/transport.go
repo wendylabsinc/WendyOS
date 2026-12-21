@@ -21,10 +21,27 @@ type SensorTransport interface {
 // TransportFactory builds a transport for a pairing at a resolved address.
 type TransportFactory func(p SensorPairing, addr string) (SensorTransport, error)
 
+// clockTransport is a transport that pings its source on the connection the
+// frames come over and hands on each ping the source answered. The function
+// is set before the stream is opened; without one the transport does not ping.
+//
+// The raw-TCP transport is one: it exchanges SensorLink envelopes, which carry
+// the Ping. So is the WendyCom transport: a board answers the ping command
+// with its clock's readings (wendycomTransport.pingClock). The gRPC stream
+// brings SensorData only, and its source is not pinged.
+type clockTransport interface {
+	setClockBrackets(func(sensorlink.ClockBracket))
+}
+
 // tcpTransport wraps the Plan 1 raw-TCP Connect (the MCU path).
 type tcpTransport struct {
-	d    Dialer
-	addr string
+	d         Dialer
+	addr      string
+	bracketed func(sensorlink.ClockBracket)
+}
+
+func (t *tcpTransport) setClockBrackets(bracketed func(sensorlink.ClockBracket)) {
+	t.bracketed = bracketed
 }
 
 func NewTCPTransport(d Dialer, addr string) SensorTransport { return &tcpTransport{d: d, addr: addr} }
@@ -50,7 +67,7 @@ func (t *tcpTransport) Stream(ctx context.Context, channels []uint32) (<-chan *s
 func (t *tcpTransport) Close() error { return nil }
 
 func (t *tcpTransport) streamFrames(ctx context.Context, channels []uint32, frames frameSink) (func() error, error) {
-	s, err := connectFrames(ctx, t.d, t.addr, channels, frames)
+	s, err := connectFrames(ctx, t.d, t.addr, channels, frames, t.bracketed)
 	if err != nil {
 		return nil, err
 	}

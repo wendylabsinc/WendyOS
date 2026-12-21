@@ -1,8 +1,12 @@
 package mcusource_test
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/jpeg"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -126,6 +130,47 @@ func TestSupervisorMountsCameraAndWritesFrames(t *testing.T) {
 	}
 	if w.count() == 0 {
 		t.Fatal("expected frames written to the camera writer")
+	}
+}
+
+func TestSupervisorPublishesLensOnlyForMatchingFrames(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	jpegFrame := func(width int) []byte {
+		var b bytes.Buffer
+		if err := jpeg.Encode(&b, image.NewGray(image.Rect(0, 0, width, 4)), nil); err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
+	}
+	matching, mismatch := jpegFrame(4), jpegFrame(8)
+	manifest := camManifest(1, "cam0")
+	manifest.Sensors[0].GetVideo().NominalHorizontalFovDeg = 85
+	go sim.Serve(ctx, ln, sim.Options{
+		Manifest: manifest, FrameInterval: 20 * time.Millisecond,
+		Frames: [][]byte{mismatch, matching, matching, mismatch, matching},
+	})
+	writer := &fakeWriter{}
+	sup := mcusource.NewSupervisor(zap.NewNop(), &fakeLoopback{}, func(_ mcusource.SensorPairing, addr string) (mcusource.SensorTransport, error) {
+		return mcusource.NewTCPTransport(tcpDialer{}, addr), nil
+	}, func(string) ros2camera.CameraWriter { return writer }, noAudioLoop{})
+	// The observer runs before WriteFrame. Capture the number already written
+	// to distinguish a frame-triggered transition from session cleanup.
+	var mounts, releases []int
+	sup.SetCameraLensMount(func(string, *sensorlinkpb.VideoFormat) func() {
+		mounts = append(mounts, writer.count())
+		if len(mounts) == 2 {
+			cancel()
+		}
+		return func() { releases = append(releases, writer.count()) }
+	})
+	_ = sup.RunPairing(ctx, mcusource.SensorPairing{SourceAssetID: 8, OrgID: 1}, ln.Addr().String())
+	if !slices.Equal(mounts, []int{1, 4}) || !slices.Equal(releases, []int{3, 5}) {
+		t.Fatalf("unexpected lens transitions: mounted after %v frames, released after %v", mounts, releases)
 	}
 }
 

@@ -22,9 +22,7 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: Install Syft
-        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
-        with:
-          syft-version: v1.18.1
+        uses: ./.github/actions/install-syft
 
       # The integration test compiles the wendy CLI, which links libusb via cgo
       # (gousb, for Thor USB recovery flashing). Provide the libusb dev headers

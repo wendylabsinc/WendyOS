@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
@@ -70,6 +71,53 @@ func TestSetLANNetworkInterface(t *testing.T) {
 			t.Errorf("NetworkInterface = %q, want %q", dev.NetworkInterface, "usb0")
 		}
 	})
+}
+
+// TestSanitiseDisplayName pins what survives of a name or version string taken
+// from the network: text is kept, while escape sequences, C0/C1 controls and
+// format characters are dropped and the length is capped.
+func TestSanitiseDisplayName(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"plain ASCII", "Brave Dolphin", "Brave Dolphin"},
+		{"version", "2026.06.30-133859-dev", "2026.06.30-133859-dev"},
+		{"non-ASCII text", "Café Küche 📶", "Café Küche 📶"},
+		{"ANSI sequences", "\x1b[2J\x1b[31mred\x1b[0m", "red"},
+		{"bare ESC and other C0", "a\x1bb\tc\nd\x7f", "abcd"},
+		{"C1 CSI", "a\u009b31mb", "a31mb"},
+		{"bidi override", "abc\u202edef", "abcdef"},
+		{"zero-width characters", "a\u200bb\ufeffc", "abc"},
+		{"overlong", strings.Repeat("é", 300), strings.Repeat("é", maxDisplayNameLen)},
+		{"surrounding space", "  orin  ", "orin"},
+	}
+	for _, c := range cases {
+		if got := SanitiseDisplayName(c.in); got != c.want {
+			t.Errorf("%s: SanitiseDisplayName(%q) = %q, want %q", c.name, c.in, got, c.want)
+		}
+	}
+}
+
+// TestIsPlainLabel covers the names agents publish, which must all be kept:
+// the title-cased form of every name validDeviceName and validHostname accept,
+// and a desktop or macOS host name.
+func TestIsPlainLabel(t *testing.T) {
+	for _, s := range []string{
+		"Brave Dolphin", "Orin Nano Pr319", "A", "Kitchen Pi 2", "Unknown Device",
+		"A  B", // "a--b" title-cased
+		strings.Repeat("a", 63),
+		"Studio-MacBook-Pro.local", "3d-printer", "0.17.0", "2026.06.30-133859-dev",
+	} {
+		if !IsPlainLabel(s) {
+			t.Errorf("IsPlainLabel(%q) = false, want true", s)
+		}
+	}
+	for _, s := range []string{
+		"", " led by a space", "-led-by-a-hyphen", strings.Repeat("a", maxDisplayNameLen+1),
+		"semi;colon", "new\nline", "Café", "a\u202eb", "a\x1b[0mb", "quote\"d", "a/b", "a:b",
+	} {
+		if IsPlainLabel(s) {
+			t.Errorf("IsPlainLabel(%q) = true, want false", s)
+		}
+	}
 }
 
 // nameRulesOnly tests the name rules macOS and Windows use on any host; Linux

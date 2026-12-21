@@ -52,7 +52,7 @@ class MacOSSetupTests(unittest.TestCase):
                    if job.get('name') == 'macOS CLI and device regressions')
         steps = job['steps']
         install = next(i for i, step in enumerate(steps)
-                       if 'brew install libusb pkg-config' in step.get('run', ''))
+                       if 'for f in libusb pkg-config;' in step.get('run', ''))
         compile_usb = next(i for i, step in enumerate(steps)
                            if 'go test ./go/internal/cli/tegraflash/t234' in step.get('run', ''))
         self.assertLess(install, compile_usb)

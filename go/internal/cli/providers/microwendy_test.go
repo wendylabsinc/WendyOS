@@ -3,21 +3,114 @@ package providers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/espidftoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/ble"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+func TestCheckNativeAppBuildCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake EIM executable uses a POSIX shell")
+	}
+	const activePython = "/active env/bin/python"
+	const oldPython = "/old env/bin/python"
+	for _, tc := range []struct {
+		name, cache, configured, image    string
+		cacheIsDir, probeFails, wantProbe bool
+		wantVersionError, wantPythonError bool
+		wantError                         string
+	}{
+		{name: "fresh project"},
+		{name: "cache without Python", cache: "Python3_EXECUTABLE:FILEPATH=" + oldPython},
+		{name: "matching path", cache: "PYTHON:UNINITIALIZED=" + activePython + "\r\n", wantProbe: true},
+		{name: "same IDF version after reinstall", cache: "PYTHON:UNINITIALIZED=" + oldPython, wantProbe: true, wantPythonError: true},
+		{name: "different IDF version", cache: "PYTHON:UNINITIALIZED=" + oldPython, configured: "v6.1", wantVersionError: true},
+		{name: "Docker skips EIM cache", cache: "PYTHON:UNINITIALIZED=" + oldPython, configured: "v6.1", image: "esp-idf:test"},
+		{name: "cache read failed", cacheIsDir: true, wantError: "reading ESP-IDF build configuration"},
+		{name: "Python probe failed", cache: "PYTHON:UNINITIALIZED=" + oldPython, probeFails: true, wantProbe: true, wantError: "checking its Python"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, bin := t.TempDir(), t.TempDir()
+			build := filepath.Join(project, "build")
+			if err := os.Mkdir(build, 0700); err != nil {
+				t.Fatal(err)
+			}
+			const version = espidftoolchain.DefaultVersion
+			configured := tc.configured
+			if configured == "" {
+				configured = version
+			}
+			if tc.cache != "" {
+				description := fmt.Sprintf(`{"git_revision":%q}`, configured)
+				if err := os.WriteFile(filepath.Join(build, "project_description.json"), []byte(description), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(build, "CMakeCache.txt"), []byte(tc.cache), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.cacheIsDir {
+				if err := os.Mkdir(filepath.Join(build, "CMakeCache.txt"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			probeLog := filepath.Join(bin, "probe")
+			t.Setenv("WENDY_TEST_PROBE_LOG", probeLog)
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			script := "#!/bin/sh\nprintf '%s\\n' \"$3\" >> \"$WENDY_TEST_PROBE_LOG\"\n"
+			if tc.probeFails {
+				script += "exit 1\n"
+			} else {
+				script += "printf '%s\\n' WENDY_PYTHON '" + activePython + "' 3.13.18 /base/bin/python /esp-idf\n"
+			}
+			if err := os.WriteFile(filepath.Join(bin, "eim"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			toolchain := &espidftoolchain.ProjectToolchain{Image: tc.image}
+			toolchain.UseIDF(version, true)
+			err := checkNativeAppBuildCache(t.Context(), project, toolchain)
+			var versionErr *IDFVersionChangedError
+			var pythonErr *IDFPythonChangedError
+			switch {
+			case tc.wantVersionError:
+				if !errors.As(err, &versionErr) || versionErr.Toolchain != toolchain {
+					t.Fatalf("expected an IDF version error with the selected toolchain, got %v", err)
+				}
+			case tc.wantPythonError:
+				if !errors.As(err, &pythonErr) || pythonErr.Toolchain != toolchain {
+					t.Fatalf("expected a Python cache error with the selected toolchain, got %v", err)
+				}
+			case tc.wantError != "":
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || errors.As(err, &pythonErr) {
+					t.Fatalf("expected %q without requesting cleanup, got %v", tc.wantError, err)
+				}
+			default:
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			probe, err := os.ReadFile(probeLog)
+			if tc.wantProbe && (err != nil || string(probe) != version+"\n") || !tc.wantProbe && !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("EIM probe log = %q, %v, want probe = %t", probe, err, tc.wantProbe)
+			}
+		})
+	}
+}
 
 func TestEspIdfBinaryPath(t *testing.T) {
 	tests := []struct {
@@ -206,6 +299,32 @@ func TestConnectSerialWithRetrySucceedsAfterTransientFailures(t *testing.T) {
 	}
 	if attempts != serialConnectMaxAttempts {
 		t.Errorf("attempts = %d, want %d", attempts, serialConnectMaxAttempts)
+	}
+}
+
+func TestSerialReservationTimeoutIsReportedOnce(t *testing.T) {
+	previous := connectSerialFn
+	t.Cleanup(func() { connectSerialFn = previous })
+	attempts := 0
+	connectSerialFn = func(context.Context, *liteclient.WendyLiteClient, string) error {
+		attempts++
+		return errors.Join(liteclient.ErrSerialPortUnavailable, serialsession.ErrBusy)
+	}
+	if err := connectSerialWithRetry(t.Context(), nil, "test"); !errors.Is(err, serialsession.ErrBusy) || attempts != 1 {
+		t.Fatalf("busy board: error %v after %d attempts", err, attempts)
+	}
+}
+
+func TestReplacedBoardIsNotRetriedOnAClosedClient(t *testing.T) {
+	previous := connectSerialFn
+	t.Cleanup(func() { connectSerialFn = previous })
+	attempts := 0
+	connectSerialFn = func(context.Context, *liteclient.WendyLiteClient, string) error {
+		attempts++
+		return fmt.Errorf("%w: %w while connecting", liteclient.ErrSerialPortUnavailable, liteclient.ErrSelectedBoardChanged)
+	}
+	if err := connectSerialWithRetry(t.Context(), nil, "test"); !errors.Is(err, liteclient.ErrSelectedBoardChanged) || attempts != 1 {
+		t.Fatalf("replaced board: error %v after %d attempts", err, attempts)
 	}
 }
 
@@ -579,5 +698,36 @@ func TestConnectClientRenewsLiteLeafOnceWhenCloudRefusesIt(t *testing.T) {
 		if status.Code(err) != codes.PermissionDenied || !slices.Equal(renews, want) {
 			t.Errorf("%q: renews = %v, err = %v; want %v", message, renews, err, want)
 		}
+	}
+}
+
+func TestLiteProjectBoardRefresh(t *testing.T) {
+	const profile = `{"board":"seeed_xiao"}`
+	for _, tc := range []struct {
+		device, file string
+		refresh      bool
+	}{
+		{"seeed_xiao", "", true},
+		{"seeed_xiao", "custom", true},
+		{"seeed_xiao", "seeed_xiao", false},
+		{"", "", false},
+		{"", "seeed_xiao", false},
+	} {
+		t.Run(tc.device+"/"+tc.file, func(t *testing.T) {
+			dir := t.TempDir()
+			data := "CONFIG_WENDY_VERSION=\"0.16.0\"\nCONFIG_WENDY_BUILD_PROFILE=\"{\\\"board\\\":\\\"seeed_xiao\\\"}\"\n"
+			if tc.file != "" {
+				data += fmt.Sprintf("CONFIG_WENDY_BOARD=%q\n", tc.file)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "sdkconfig.defaults.wendy"), []byte(data), 0644); err != nil {
+				t.Fatal(err)
+			}
+			di := &ProviderDeviceInfo{Board: tc.device, LiteVersion: "0.16.0", LiteBuildProfile: profile}
+			err := checkLiteProjectSetup(dir, di, "esp32s3")
+			var repair *LiteAppDefaultsError
+			if errors.As(err, &repair) != tc.refresh {
+				t.Fatalf("want defaults refresh %v, got %v", tc.refresh, err)
+			}
+		})
 	}
 }

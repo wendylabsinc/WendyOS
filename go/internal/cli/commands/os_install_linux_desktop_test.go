@@ -307,9 +307,12 @@ func TestInstallDesktopOffersLoginWhenLoggedOut(t *testing.T) {
 			stubInteractive(t)
 			setTempConfig(t, &config.Config{})
 			asked := 0
-			confirmInstallLogin = func() (bool, error) {
+			promptInstallAccess = func(bool) (string, error) {
 				asked++
-				return tc.login, nil
+				if tc.login {
+					return accessCloud, nil
+				}
+				return accessOpen, nil
 			}
 			logins := 0
 			stubEnrollmentLogin(t, func(context.Context, oidcLoginOptions) error {
@@ -366,7 +369,10 @@ func TestInstallDesktopOffersSignInWhenLoginExpired(t *testing.T) {
 			auth := expiredEnrollmentAuth(t)
 			auth.CloudGRPC = "cloud.wendy.dev:443"
 			setTempConfig(t, &config.Config{Auth: []config.AuthConfig{*auth}})
-			confirmPreEnroll = func() (bool, error) { return true, nil }
+			promptInstallAccess = func(bool) (string, error) { return accessCloud, nil }
+			if !tc.signIn {
+				confirmContinueUnenrolled = func() (bool, error) { return true, nil }
+			}
 			freshPEM := testCertPEM(t, time.Now().Add(time.Hour))
 			logins := 0
 			stubEnrollmentLogin(t, func(context.Context, oidcLoginOptions) error {

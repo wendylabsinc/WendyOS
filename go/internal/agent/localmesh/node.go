@@ -1,6 +1,7 @@
 package localmesh
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -25,15 +27,16 @@ import (
 )
 
 type nodePeer struct {
-	haveBatches     bool // Immutable, authenticated carrier capability.
-	babelConfirmed  bool // Actor-owned: this incarnation once had two-way Babel liveness.
-	babelRetiring   bool // Actor-owned: expiry already signalled the existing lifetime owner.
-	retire          chan struct{}
-	retireOnce      sync.Once
-	capacityRetire  atomic.Bool      // Local cause survives asynchronous owned cleanup.
-	capacityLease   *ConnectionLease // Immutable: signal-only publication to the owning provider.
-	closeDiagnostic sync.Once
-	ingress         *nodeEvent // One actor-owned input; its reader awaits acknowledgement.
+	haveBatches         bool // Immutable, authenticated carrier capability.
+	babelConfirmed      bool // Actor-owned: this incarnation once had two-way Babel liveness.
+	babelRetiring       bool // Actor-owned: expiry already signalled the existing lifetime owner.
+	retire              chan struct{}
+	retireOnce          sync.Once
+	capacityRetire      atomic.Bool             // Local cause survives asynchronous owned cleanup.
+	capacityLease       *ConnectionLease        // Immutable: signal-only publication to the owning provider.
+	certificateLifetime linkCertificateLifetime // Actor-owned after registration.
+	closeDiagnostic     sync.Once
+	ingress             *nodeEvent // One actor-owned input; its reader awaits acknowledgement.
 
 	assembler      IPAssembler
 	id             babel.LinkID
@@ -71,10 +74,39 @@ type quicNodeLink struct {
 	stream    *quic.Stream
 	sendIP    *carrierIPSender
 	receiveIP int
+	babelOut  chan []byte
 }
 
-func (l *quicNodeLink) Close() error                          { return l.conn.CloseWithError(0, "wendy net link ended") }
-func (l *quicNodeLink) SendDatagram(data []byte) error        { return l.sendIP.sendDatagram(data) }
+func (l *quicNodeLink) Close() error { return l.conn.CloseWithError(0, "wendy net link ended") }
+func (l *quicNodeLink) SendDatagram(data []byte) error {
+	if l.babelOut == nil || len(data) == 0 || data[0] != PacketBabel {
+		return l.sendIP.sendDatagram(data)
+	}
+	// The routing actor must stay free to process inbound Hellos and route changes.
+	select {
+	case l.babelOut <- bytes.Clone(data):
+	default:
+		l.sendIP.add(func(c *CarrierIPStats) {
+			c.BabelBacklogDrops++
+			c.BabelQueueDrops++
+			c.QueueDrops++
+		})
+	}
+	return nil
+}
+
+func (l *quicNodeLink) writeBabel(ctx context.Context) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case frame := <-l.babelOut:
+			if err := l.sendIP.admitBabel(frame, l.conn.SendDatagram); err != nil {
+				return err
+			}
+		}
+	}
+}
 func (l *quicNodeLink) SendIP(id uint32, packet []byte) error { return l.sendIP.sendIP(id, packet) }
 func (l *quicNodeLink) ipReceiveLimit() int                   { return l.receiveIP }
 func (l *quicNodeLink) ReceiveDatagram(ctx context.Context) ([]byte, error) {
@@ -195,7 +227,8 @@ func newNode(parent context.Context, dir string, credentials *Credentials, name 
 	ctx, cancel := context.WithCancel(parent)
 	n := &Node{controlHub: NewControlHub(cache.Certificates()), Credentials: credentials, kernel: kernel, cache: cache, directory: directory, bundleHints: newBundleHintCache(), store: store, state: state, peers: map[babel.LinkID]*nodePeer{}, events: make(chan nodeEvent, 256), ctx: ctx, cancel: cancel, started: now,
 		advertisement: Manifest{Version: ManifestVersionRoute, Device: credentials.Device.UUID(), Name: name, AgentPort: agentPort, AgentTransport: AgentMTLS, Platform: PlatformWendyOS, AppEndpoints: endpoints},
-		diagnostics:   carrierDiagnostics{enabled: os.Getenv("WENDY_NET_CARRIER_DIAGNOSTICS") == "1"}}
+		diagnostics:   carrierDiagnostics{enabled: os.Getenv("WENDY_NET_CARRIER_DIAGNOSTICS") == "1"},
+	}
 	if credentials.Device.IsOperator() {
 		n.advertisement.Device = [16]byte{}
 		n.advertisement.Owner = &OperatorOwner{Principal: credentials.Device.Principal(), Instance: credentials.Device.UUID()}
@@ -230,7 +263,9 @@ func newNode(parent context.Context, dir string, credentials *Credentials, name 
 	// Neighbor authentication admits a link, not its routing claims. Every
 	// finite remote route needs the origin's current signed address/ID/sequence
 	// binding. step snapshots that policy before entering the Babel engine.
-	config := babel.Config{RouterID: babel.RouterID(state.RouterID), HelloInterval: time.Second, UpdateInterval: 16 * time.Second, AdvertiseLocalRoute: n.advertiseLocalRoute, AcceptRoute: func(_ babel.RouterID, prefix netip.Prefix) bool {
+	// Physical Lite USB attachments are limited by the host's attached ports.
+	// The Node enforces the shared limit for network-discovered connections.
+	config := babel.Config{MaxLinks: math.MaxInt, RouterID: babel.RouterID(state.RouterID), HelloInterval: time.Second, UpdateInterval: 16 * time.Second, AdvertiseLocalRoute: n.advertiseLocalRoute, AcceptRoute: func(_ babel.RouterID, prefix netip.Prefix) bool {
 		return admittedPrefix(prefix)
 	}, AcceptRouteUpdate: func(origin babel.RouterID, prefix netip.Prefix, seqno uint16) bool {
 		return n.routeOrigins[RouteOrigin{Prefix: prefix, RouterID: origin, Seqno: seqno}]
@@ -363,6 +398,8 @@ func (n *Node) refresh() {
 		switch stream := p.link.(type) {
 		case *streamNodeLink:
 			link.queue = stream.ipPackets
+		case *operatorRouterNodeLink:
+			link.InterfaceCarrier = stream.interfaceCarrier
 		}
 		links = append(links, link)
 	}
@@ -446,6 +483,7 @@ func (n *Node) Run() error {
 			}
 		case <-maintenance.C:
 			n.sweepAnnouncements(time.Now())
+			n.retireExpiredCertificatePeers()
 			if err := n.refreshName(); err != nil {
 				return err
 			}
@@ -533,6 +571,9 @@ func (n *Node) handle(e nodeEvent) error {
 		return nil
 	}
 	if e.add != nil {
+		if e.add.certificateLifetime.expired(n.certificateClocks()) {
+			return errors.New("wendy net link certificate expired before registration")
+		}
 		if e.add.device == n.Credentials.Device {
 			return errors.New("self link")
 		}
@@ -540,23 +581,26 @@ func (n *Node) handle(e nodeEvent) error {
 		if _, recovering := n.capacityHoldPeers[e.add.device]; recovering {
 			newPeer = false
 		}
+		networkLinks := 0
 		for _, p := range n.peers {
 			if p.device == e.add.device {
 				newPeer = false
-				break
+			}
+			if p.transport != CarrierLiteUSB {
+				networkLinks++
 			}
 		}
-		if n.capacityHoldActive() {
+		if e.add.transport != CarrierLiteUSB && n.capacityHoldActive() {
 			// A normal retry must observe current liveness/proof state before
 			// classifying an incoming carrier as dispensable redundancy.
 			if err := n.step(babel.Tick{}); err != nil {
 				return err
 			}
-			if view := n.view.Load(); len(n.peers) >= 63 && view != nil && view.HasOtherForwardingLink(e.add.device, 0) {
+			if view := n.view.Load(); networkLinks >= 63 && view != nil && view.HasOtherForwardingLink(e.add.device, 0) {
 				return ErrCarrierCapacityRetry
 			}
 		}
-		if len(n.peers) >= 64 {
+		if e.add.transport != CarrierLiteUSB && networkLinks >= 64 {
 			// Refresh elapsed liveness and the verified proof projection before
 			// deciding whether any existing incarnation is safely redundant.
 			if err := n.step(babel.Tick{}); err != nil {
@@ -590,7 +634,7 @@ func (n *Node) handle(e nodeEvent) error {
 		e.add.sync.haveBatches = e.add.haveBatches
 		e.add.sync.seedAnnouncements(n.Credentials.Device.Key(), now)
 		n.flushAnnouncements(e.add, now)
-		if newPeer {
+		if newPeer && e.add.transport != CarrierLiteUSB {
 			// The slot actually admitted a distinct peer. Failed setup or an
 			// old standby's deferred retry must never consume this opportunity.
 			n.capacityHoldUntil = 0
@@ -1034,14 +1078,20 @@ func (n *Node) Attach(ctx context.Context, peer meshid.Device, conn *quic.Conn) 
 // TCP uses 256, NAN 512, and slower carriers may supply a higher cost.
 func (n *Node) AttachWithCost(ctx context.Context, peer meshid.Device, conn *quic.Conn, cost uint16) error {
 	defer conn.CloseWithError(0, "wendy net link ended")
-	if err := n.verifyPeerCertificates(peer, conn.ConnectionState().TLS.PeerCertificates); err != nil {
+	certificateLifetime, err := n.verifyPeerCertificates(peer, conn.ConnectionState().TLS.PeerCertificates)
+	if err != nil {
 		return err
 	}
 	stream, maxIP, batches, err := openRouterControlFeatures(ctx, conn, n.Credentials.Device, peer, WholeIPDatagramLimit, true)
 	if err != nil {
 		return err
 	}
-	return n.attachLink(WithCarrier(ctx, carrierName(ctx, "quic")), peer, cost, &quicNodeLink{conn: conn, stream: stream, sendIP: &carrierIPSender{sender: conn, negotiated: maxIP}, receiveIP: WholeIPDatagramLimit}, batches)
+	transport := carrierName(ctx, "quic")
+	link := &quicNodeLink{conn: conn, stream: stream, sendIP: &carrierIPSender{sender: conn, negotiated: maxIP}, receiveIP: WholeIPDatagramLimit}
+	if transport == "nan" {
+		link.babelOut = make(chan []byte, 16)
+	}
+	return n.attachLink(WithCarrier(ctx, transport), peer, cost, certificateLifetime, link, batches)
 }
 
 // AttachStream admits a mutually authenticated TLS 1.3 byte stream. The
@@ -1052,7 +1102,8 @@ func (n *Node) AttachStream(ctx context.Context, peer meshid.Device, conn net.Co
 	if !ok {
 		return errors.New("wendy net stream requires TLS")
 	}
-	if err := n.verifyPeerCertificates(peer, tlsConn.ConnectionState().PeerCertificates); err != nil {
+	certificateLifetime, err := n.verifyPeerCertificates(peer, tlsConn.ConnectionState().PeerCertificates)
+	if err != nil {
 		return err
 	}
 	boundPeer, batches, err := openStreamHelloFeatures(ctx, conn, n.Credentials.Device, peer, StreamALPN, true)
@@ -1060,23 +1111,30 @@ func (n *Node) AttachStream(ctx context.Context, peer meshid.Device, conn net.Co
 		return err
 	}
 	peer = boundPeer
-	return n.attachLink(WithCarrier(ctx, carrierName(ctx, "tls-stream")), peer, cost, newStreamNodeLink(conn), batches)
+	return n.attachLink(WithCarrier(ctx, carrierName(ctx, "tls-stream")), peer, cost, certificateLifetime, newStreamNodeLink(conn), batches)
 }
 
-func (n *Node) verifyPeerCertificates(peer meshid.Device, certs []*x509.Certificate) error {
+// verifyPeerCertificates returns when the admitted link must end: the earlier
+// verified path end of the peer's certificate and our own.
+func (n *Node) verifyPeerCertificates(peer meshid.Device, certs []*x509.Certificate) (linkCertificateLifetime, error) {
 	if len(certs) == 0 || len(certs) > 16 {
-		return errors.New("wendy net peer certificate missing")
+		return linkCertificateLifetime{}, errors.New("wendy net peer certificate missing")
 	}
 	chain := make([][]byte, len(certs))
 	for i, cert := range certs {
 		chain[i] = cert.Raw
 	}
-	id, err := n.Credentials.VerifyTLS(chain, time.Now())
+	now, certificateNow := n.certificateClocks()
+	id, err := n.Credentials.VerifyTLS(chain, now)
 	if err != nil {
-		return err
+		return linkCertificateLifetime{}, err
 	}
 	if id.Device.Principal() != peer.Principal() {
-		return errors.New("wendy net peer certificate does not match expected device")
+		return linkCertificateLifetime{}, errors.New("wendy net peer certificate does not match expected device")
+	}
+	own, err := n.Credentials.Verify(n.Credentials.Certificate.Certificate, time.Now())
+	if err != nil {
+		return linkCertificateLifetime{}, err
 	}
 	if n.cache != nil {
 		// The authenticated handshake already supplied these exact bytes.
@@ -1084,7 +1142,8 @@ func (n *Node) verifyPeerCertificates(peer meshid.Device, certs []*x509.Certific
 		// and issuers again on the control channel.
 		n.cache.rememberCertificates(chain, id.NotAfter, time.Now())
 	}
-	return nil
+	end := minTime(id.NotAfter, own.NotAfter)
+	return linkCertificateLifetime{notAfter: end, deadline: now.Add(end.Sub(certificateNow))}, nil
 }
 
 // writeControls validates queued manifests again at the final node export
@@ -1126,13 +1185,13 @@ func (p *nodePeer) wakeControl() {
 	}
 }
 
-func (n *Node) attachLink(ctx context.Context, peer meshid.Device, cost uint16, link nodeLink, batches ...bool) error {
+func (n *Node) attachLink(ctx context.Context, peer meshid.Device, cost uint16, certificateLifetime linkCertificateLifetime, link nodeLink, batches ...bool) error {
 	defer link.Close()
 	if cost == 0 || cost == ^uint16(0) {
 		return errors.New("invalid wendy net link cost")
 	}
 	lease, _ := ctx.Value(connectionLeaseKey{}).(*ConnectionLease)
-	p := &nodePeer{device: peer, cost: cost, transport: carrierName(ctx, "unknown"), link: link, control: make(chan ControlMessage, 128), done: make(chan struct{}), retire: make(chan struct{}), capacityLease: lease}
+	p := &nodePeer{device: peer, cost: cost, transport: carrierName(ctx, "unknown"), link: link, control: make(chan ControlMessage, 128), done: make(chan struct{}), retire: make(chan struct{}), capacityLease: lease, certificateLifetime: certificateLifetime}
 	p.haveBatches = len(batches) != 0 && batches[0]
 	if !connectionReadyForCarrier(ctx, peer, cost, func() { _ = link.Close() }) {
 		return nil
@@ -1152,12 +1211,15 @@ func (n *Node) attachLink(ctx context.Context, peer meshid.Device, cost uint16, 
 		defer wg.Done()
 		n.closePeerOnDone(ctx, cancel, p)
 	}()
-	done := make(chan error, 4)
+	done := make(chan error, 5)
 	worker := func(f func() error) { wg.Add(1); go func() { defer wg.Done(); done <- f() }() }
 	worker(func() error { return n.writeControls(ctx, p) })
 	worker(func() error { return n.readControls(ctx, p) })
 	worker(func() error { return n.readTUN(ctx, p) })
 	worker(func() error { return n.readLink(ctx, p) })
+	if carrier, ok := link.(*quicNodeLink); ok && carrier.babelOut != nil {
+		worker(func() error { return carrier.writeBabel(ctx) })
+	}
 	err := <-done
 	// Keep the TUN alive while Babel withdraws its routes. Closing its last
 	// file descriptor first destroys the kernel link, making route deletion
@@ -1198,7 +1260,19 @@ func (n *Node) readTUN(ctx context.Context, p *nodePeer) error {
 				talker.noteTalker(packet, true)
 			}
 			if stream, ok := p.link.(interface{ SendIP(uint32, []byte) error }); ok {
-				if err := stream.SendIP(sequence, packet); err != nil {
+				var err error
+				if carrier, ok := stream.(*quicNodeLink); ok && p.transport == "nan" {
+					err = carrier.sendIP.sendIPWithAdmission(sequence, packet, func(frame []byte) error {
+						return carrier.sendIP.admitNANIP(ctx, func() bool {
+							n.gate.RLock()
+							defer n.gate.RUnlock()
+							return ctx.Err() == nil && !n.stopped && tunCarries(n, p.id, packet)
+						}, frame)
+					})
+				} else {
+					err = stream.SendIP(sequence, packet)
+				}
+				if err != nil && !errors.Is(err, errCarrierRouteChanged) {
 					_ = p.link.Close()
 					return err
 				}

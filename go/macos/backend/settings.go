@@ -146,30 +146,51 @@ func (b *Backend) JoinWiFi(session uint64, ssid, password string, security int32
 	if err != nil {
 		return err
 	}
+	_, err = joinAgentWiFi(ctx, conn.Conn, ssid, password, security, hidden)
+	return err
+}
+
+// WiFiJoinOutcome says how far a join got. Only a request the device never
+// answered leaves its Wi-Fi in doubt.
+type WiFiJoinOutcome int32
+
+const (
+	// WiFiJoinUnconfirmed is a request with no reply: the device may have
+	// joined. It is the zero value, so an outcome nobody set stays in doubt.
+	WiFiJoinUnconfirmed WiFiJoinOutcome = iota
+	// WiFiJoinNotSent is a request that never left the app.
+	WiFiJoinNotSent
+	// WiFiJoinRejected is the device replying that it did not join.
+	WiFiJoinRejected
+	// WiFiJoinAccepted is the device replying that it joined.
+	WiFiJoinAccepted
+)
+
+func joinAgentWiFi(ctx context.Context, conn grpc.ClientConnInterface, ssid, password string, security int32, hidden bool) (WiFiJoinOutcome, error) {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	if strings.TrimSpace(ssid) == "" || len([]byte(ssid)) > 32 || strings.ContainsRune(ssid, 0) {
-		return errors.New("enter a Wi-Fi network name of 1–32 bytes")
+		return WiFiJoinNotSent, errors.New("enter a Wi-Fi network name of 1–32 bytes")
 	}
 	if security < 0 || security > 6 {
-		return errors.New("unsupported Wi-Fi security")
+		return WiFiJoinNotSent, errors.New("unsupported Wi-Fi security")
 	}
 	if security == 6 {
-		return errors.New("enterprise Wi-Fi credentials are not supported by this connection form")
+		return WiFiJoinNotSent, errors.New("enterprise Wi-Fi credentials are not supported by this connection form")
 	}
 	if err := validateWiFiPassword(password, security); err != nil {
-		return err
+		return WiFiJoinNotSent, err
 	}
 	req := &pb.ConnectToWiFiRequest{Ssid: ssid, Password: password, Hidden: &hidden}
 	if security != 0 {
 		value := pb.WiFiSecurityType(security)
 		req.Security = &value
 	}
-	wifi := pb.NewWendyWiFiServiceClient(conn.Conn)
+	wifi := pb.NewWendyWiFiServiceClient(conn)
 	if password == "" && security > 1 {
 		known, err := wifi.ListKnownWiFiNetworks(ctx, &pb.ListKnownWiFiNetworksRequest{})
 		if err != nil {
-			return err
+			return WiFiJoinNotSent, err
 		}
 		found := false
 		for _, network := range known.GetNetworks() {
@@ -179,16 +200,19 @@ func (b *Backend) JoinWiFi(session uint64, ssid, password string, security int32
 			}
 		}
 		if !found {
-			return errors.New("enter the password for this Wi-Fi network")
+			return WiFiJoinNotSent, errors.New("enter the password for this Wi-Fi network")
 		}
 		// Security hints update saved profiles. Omit them to reuse stored credentials.
 		req.Security, req.Hidden = nil, nil
 	}
 	value, err := wifi.ConnectToWiFi(ctx, req)
 	if err != nil {
-		return err
+		return WiFiJoinUnconfirmed, err
 	}
-	return wifiActionResult(value.GetSuccess(), value.GetErrorMessage())
+	if err := wifiActionResult(value.GetSuccess(), value.GetErrorMessage()); err != nil {
+		return WiFiJoinRejected, err
+	}
+	return WiFiJoinAccepted, nil
 }
 func (b *Backend) DisconnectWiFi(session uint64) error {
 	ctx, done := b.begin()

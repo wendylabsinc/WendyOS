@@ -12,7 +12,7 @@ Run these commands in an interactive terminal. Select the intended device when p
 
 - Install the [Wendy CLI](/docs/installation/cli) on your computer.
 - Connect a Linux WendyOS device to the robot's wired network. The device must run an agent with ROS 2 camera bridging and have compatible v4l2loopback 0.15.x support. WendyOS uses 0.15.4; Ubuntu 22.04's packaged 0.12.7 module does not provide the required API.
-- Have a camera topic publishing on that network. This tutorial uses a Unitree Go2's `/frontvideostream`. Standard `sensor_msgs/msg/Image` topics with supported color or grayscale encodings, and JPEG `sensor_msgs/msg/CompressedImage` topics, also work. Float depth images are not supported by this bridge.
+- Have a camera topic publishing on that network. This tutorial uses a Unitree Go2's `/frontvideostream`. Standard `sensor_msgs/msg/Image` topics with supported color or grayscale encodings, and JPEG `sensor_msgs/msg/CompressedImage` topics, also work. The bridge displays `32FC1` depth and thermal images as grayscale previews scaled to each frame’s range. Read the original ROS topic for measurements.
 - Have a local container builder available to `wendy run`.
 
 Select the robot companion when prompted, and use the same target for preview, deployment, and cleanup. The app only reads camera frames and sends no robot commands.

@@ -19,6 +19,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
@@ -338,15 +339,15 @@ func TestResolveLANAgentVersionFallsBackAcrossAddresses(t *testing.T) {
 		mu    sync.Mutex
 		calls []string
 	)
-	getAgentVersionAtAddress = func(_ context.Context, address string) (bool, *agentpb.GetAgentVersionResponse, error) {
+	getAgentVersionAtAddress = func(_ context.Context, address string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
 		mu.Lock()
 		calls = append(calls, address)
 		mu.Unlock()
 
 		if address == "192.168.1.23:50051" {
-			return false, nil, errors.New("dial tcp 192.168.1.23:50051: i/o timeout")
+			return false, nil, certs.WendyIdentity{}, errors.New("dial tcp 192.168.1.23:50051: i/o timeout")
 		}
-		return false, &agentpb.GetAgentVersionResponse{Version: "1.2.3"}, nil
+		return false, &agentpb.GetAgentVersionResponse{Version: "1.2.3"}, certs.WendyIdentity{}, nil
 	}
 
 	dev := models.LANDevice{
@@ -355,7 +356,7 @@ func TestResolveLANAgentVersionFallsBackAcrossAddresses(t *testing.T) {
 		Port:      defaultAgentPort,
 	}
 
-	address, _, resp, err := resolveLANAgentVersion(context.Background(), dev)
+	address, _, resp, _, err := resolveLANAgentVersion(context.Background(), dev)
 	if err != nil {
 		t.Fatalf("resolveLANAgentVersion() error = %v", err)
 	}
@@ -376,6 +377,26 @@ func TestResolveLANAgentVersionFallsBackAcrossAddresses(t *testing.T) {
 	}
 }
 
+// A probe can be answered by any host on the network, and the picker, `wendy
+// discover` and MCP render what it says, so the strings it supplies are
+// sanitised where they are read.
+func TestResolveLANVersionSanitisesProbeStrings(t *testing.T) {
+	orig := getAgentVersionAtAddress
+	defer func() { getAgentVersionAtAddress = orig }()
+	osVersion := "0.20.1\u009b0m"
+	getAgentVersionAtAddress = func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
+		return false, &agentpb.GetAgentVersionResponse{Version: "\x1b[31m1.2.3\u202e", Os: "linux\x07", OsVersion: &osVersion}, certs.WendyIdentity{}, nil
+	}
+
+	dev, _, err := resolveLANVersion(context.Background(), models.LANDevice{IPAddress: "192.168.1.50", Port: defaultAgentPort})
+	if err != nil {
+		t.Fatalf("resolveLANVersion() error = %v", err)
+	}
+	if dev.AgentVersion != "1.2.3" || dev.OS != "linux" || dev.OSVersion != "0.20.10m" {
+		t.Fatalf("AgentVersion/OS/OSVersion = %q/%q/%q, want 1.2.3/linux/0.20.10m", dev.AgentVersion, dev.OS, dev.OSVersion)
+	}
+}
+
 // TestResolveLANAgentVersionAllowsMTLSHandshakeTime guards against the
 // nested-timeout inversion that left provisioned devices stuck on the failure
 // glyph in the discover picker: the per-address probe budget
@@ -391,18 +412,18 @@ func TestResolveLANAgentVersionAllowsMTLSHandshakeTime(t *testing.T) {
 	// Simulate a provisioned device whose autoTLS handshake takes longer than
 	// the old 1500ms budget but well within a single mtlsProbeTimeout.
 	const handshake = 2200 * time.Millisecond
-	getAgentVersionAtAddress = func(ctx context.Context, _ string) (bool, *agentpb.GetAgentVersionResponse, error) {
+	getAgentVersionAtAddress = func(ctx context.Context, _ string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
 		select {
 		case <-time.After(handshake):
-			return true, &agentpb.GetAgentVersionResponse{Version: "9.9.9"}, nil
+			return true, &agentpb.GetAgentVersionResponse{Version: "9.9.9"}, certs.WendyIdentity{}, nil
 		case <-ctx.Done():
-			return false, nil, ctx.Err()
+			return false, nil, certs.WendyIdentity{}, ctx.Err()
 		}
 	}
 
 	dev := models.LANDevice{IPAddress: "192.168.1.50", Port: defaultAgentPort}
 
-	_, _, resp, err := resolveLANAgentVersion(context.Background(), dev)
+	_, _, resp, _, err := resolveLANAgentVersion(context.Background(), dev)
 	if err != nil {
 		t.Fatalf("resolveLANAgentVersion() error = %v; per-address probe budget too short to complete an mTLS handshake", err)
 	}

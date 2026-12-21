@@ -51,7 +51,7 @@ func TestCLIUpdateOptOutSuppressesCachedMCPNotice(t *testing.T) {
 				}
 			})
 			t.Cleanup(func() { analytics.SetTrackHookForTesting(nil) })
-			s := New(&config.Config{LatestCLIRelease: "2026.10.05-134249"}, nil)
+			s := New(&config.Config{CLIUpdateCache: config.CLIUpdateCache{LatestCLIRelease: "2026.10.05-134249"}}, nil)
 			if info := s.cliUpdateStatus(); info.Available || info.Message != "" || info.UpdateCommand != "" {
 				t.Fatalf("disabled update guidance remained visible: %+v", info)
 			}
@@ -66,6 +66,29 @@ func TestCLIUpdateOptOutSuppressesCachedMCPNotice(t *testing.T) {
 	}
 }
 
+func TestMCPNightlyUsesOnlyNightlyCache(t *testing.T) {
+	releasedCLI(t)
+	useConfigDir(t)
+	oldChannel := version.ReleaseChannel
+	version.ReleaseChannel = "nightly"
+	t.Cleanup(func() { version.ReleaseChannel = oldChannel })
+	cfg := &config.Config{}
+	cfg.LatestCLIRelease = "2026.10.05-134249"
+	s := New(cfg, nil)
+	if info := s.cliUpdateStatus(); info.Available {
+		t.Fatalf("nightly announced stable: %+v", info)
+	}
+	const latest = "2026.10.01-120000"
+	if err := config.UpdateNightlyCLIUpdates(context.Background(), func(cache *config.CLIUpdateCache) {
+		cache.LatestCLIRelease = latest
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if info := s.cliUpdateStatus(); !info.Available || info.LatestVersion != latest {
+		t.Fatalf("nightly update missing: %+v", info)
+	}
+}
+
 func TestWendyStatusCLIUpdateReloadsCache(t *testing.T) {
 	releasedCLI(t)
 	useConfigDir(t)
@@ -76,7 +99,7 @@ func TestWendyStatusCLIUpdateReloadsCache(t *testing.T) {
 			conn, _ := startFakeAgentServer(t, &fakeAgentServer{})
 			s.SetConn(conn)
 		}
-		cfg := &config.Config{AvailableCLIUpdate: "2026.09.30-120000", LastCLIUpdateCheck: "2026-09-30T13:00:00Z", CLIUpdateNoticeShown: "2026.09.30-120000"}
+		cfg := &config.Config{CLIUpdateCache: config.CLIUpdateCache{AvailableCLIUpdate: "2026.09.30-120000", LastCLIUpdateCheck: "2026-09-30T13:00:00Z", CLIUpdateNoticeShown: "2026.09.30-120000"}}
 		if err := config.Save(cfg); err != nil {
 			t.Fatal(err)
 		}
@@ -117,7 +140,7 @@ func TestCLIUpdateStatusRetainsReleaseAfterNewerCLIUpdated(t *testing.T) {
 	// A newly installed CLI observed the latest release and no longer needs
 	// an update itself. This server still runs its old in-memory version.
 	const release = "2026.10.05-134249"
-	if err := config.Save(&config.Config{LatestCLIRelease: release, LastCLIUpdateCheck: "2026-10-06T12:00:00Z"}); err != nil {
+	if err := config.Save(&config.Config{CLIUpdateCache: config.CLIUpdateCache{LatestCLIRelease: release, LastCLIUpdateCheck: "2026-10-06T12:00:00Z"}}); err != nil {
 		t.Fatal(err)
 	}
 	info := s.cliUpdateStatus()
@@ -134,7 +157,7 @@ func TestCLIUpdateStatusRetainsReleaseAfterNewerCLIUpdated(t *testing.T) {
 
 func TestCLIUpdateStatusPrefersLatestReleaseOverLegacyPendingValue(t *testing.T) {
 	releasedCLI(t)
-	s := New(&config.Config{LatestCLIRelease: version.Version, AvailableCLIUpdate: "2026.10.05-134249"}, nil)
+	s := New(&config.Config{CLIUpdateCache: config.CLIUpdateCache{LatestCLIRelease: version.Version, AvailableCLIUpdate: "2026.10.05-134249"}}, nil)
 	if info := s.cliUpdateStatus(); info.Available || info.RestartRequired {
 		t.Fatalf("stale legacy pending version overrode the latest release cache: %+v", info)
 	}
@@ -149,7 +172,7 @@ func TestCLIUpdatePluginManagedAdvice(t *testing.T) {
 	for _, managed := range []bool{true, false} {
 		old := pluginManagedCLI
 		pluginManagedCLI = func() bool { return managed }
-		info := New(&config.Config{AvailableCLIUpdate: "2026.09.30-120000"}, nil).cliUpdateStatus()
+		info := New(&config.Config{CLIUpdateCache: config.CLIUpdateCache{AvailableCLIUpdate: "2026.09.30-120000"}}, nil).cliUpdateStatus()
 		pluginManagedCLI = old
 
 		command, advice := "wendy update", "Update with: wendy update"
@@ -171,7 +194,7 @@ func TestCLIUpdateSuppressesCurrentAndDevBuilds(t *testing.T) {
 	for _, current := range []string{"2026.09.29-120000", "dev", "2026.09.29-120000-dev"} {
 		version.Version = current
 		for _, latest := range []string{"", "2026.09.28-120000", "2026.09.29-120000", "dev", "2026.10.05-134249-dev"} {
-			for _, cfg := range []*config.Config{{AvailableCLIUpdate: latest}, {LatestCLIRelease: latest}} {
+			for _, cfg := range []*config.Config{{CLIUpdateCache: config.CLIUpdateCache{AvailableCLIUpdate: latest}}, {CLIUpdateCache: config.CLIUpdateCache{LatestCLIRelease: latest}}} {
 				info := New(cfg, nil).cliUpdateStatus()
 				if info.Available || info.UpdateCommand != "" || info.RestartRequired || info.Message != "" {
 					t.Fatalf("current=%s latest=%s: %+v", current, latest, info)
@@ -179,7 +202,7 @@ func TestCLIUpdateSuppressesCurrentAndDevBuilds(t *testing.T) {
 			}
 		}
 		if version.IsDev(current) {
-			if info := New(&config.Config{LatestCLIRelease: "2026.10.05-134249"}, nil).cliUpdateStatus(); info.Available {
+			if info := New(&config.Config{CLIUpdateCache: config.CLIUpdateCache{LatestCLIRelease: "2026.10.05-134249"}}, nil).cliUpdateStatus(); info.Available {
 				t.Fatalf("development server offered a released build: %+v", info)
 			}
 		}
@@ -230,7 +253,7 @@ func TestCLIUpdateNoticePerSessionAndRelease(t *testing.T) {
 		t.Fatal("notice before an update was discovered")
 	}
 	for _, release := range []string{"2026.09.30-120000", "2026.10.01-120000"} {
-		if err := config.Save(&config.Config{LatestCLIRelease: release, CLIUpdateNoticeShown: release}); err != nil {
+		if err := config.Save(&config.Config{CLIUpdateCache: config.CLIUpdateCache{LatestCLIRelease: release, CLIUpdateNoticeShown: release}}); err != nil {
 			t.Fatal(err)
 		}
 		for _, ctx := range []context.Context{a, b} {
@@ -285,7 +308,7 @@ func TestCLIUpdateNoticePerSessionAndRelease(t *testing.T) {
 
 func TestCLIUpdateNoticeConcurrentCallsPreserveResult(t *testing.T) {
 	releasedCLI(t)
-	s := New(&config.Config{AvailableCLIUpdate: "2026.09.30-120000"}, nil)
+	s := New(&config.Config{CLIUpdateCache: config.CLIUpdateCache{AvailableCLIUpdate: "2026.09.30-120000"}}, nil)
 	srv, err := s.newProtocolServer()
 	if err != nil {
 		t.Fatal(err)
@@ -314,7 +337,7 @@ func TestCLIUpdateNoticeConcurrentCallsPreserveResult(t *testing.T) {
 
 func TestCLIUpdateNoticeDoesNotConsumeFailedCalls(t *testing.T) {
 	releasedCLI(t)
-	s := New(&config.Config{AvailableCLIUpdate: "2026.09.30-120000"}, nil)
+	s := New(&config.Config{CLIUpdateCache: config.CLIUpdateCache{AvailableCLIUpdate: "2026.09.30-120000"}}, nil)
 	mw := s.cliUpdateMiddleware()
 	failure := errors.New("handler failure")
 	_, err := mw(func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) { return nil, failure })(context.Background(), mcpgo.CallToolRequest{})
@@ -371,7 +394,7 @@ func TestCLIUpdateNoticeClockIsWallTime(t *testing.T) {
 
 func TestCLIUpdateNoticeRepeatsDailyInLongLivedSession(t *testing.T) {
 	releasedCLI(t)
-	s := New(&config.Config{LatestCLIRelease: "2026.10.05-134249"}, nil)
+	s := New(&config.Config{CLIUpdateCache: config.CLIUpdateCache{LatestCLIRelease: "2026.10.05-134249"}}, nil)
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	start := now
 	original := okResult(map[string]any{"value": "unchanged"})

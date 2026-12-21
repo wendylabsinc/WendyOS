@@ -30,6 +30,8 @@ type PeerLink struct {
 	Device    meshid.Device
 	Cost      uint16
 	Transport string
+	// InterfaceCarrier identifies the underlying local interface for topology reporting.
+	InterfaceCarrier string
 	// ForwardingReady is local runtime evidence, never a discovery claim. The
 	// authenticated neighbour is Babel-reachable and its current authorized /128
 	// is selected and installed through this exact carrier. Only such a link may
@@ -51,6 +53,7 @@ type PeerLink struct {
 // LAN carrier labels. App QUIC startup relies on these exact values through
 // PeerLink.DirectLAN, so the LAN classifiers and carrierName share them.
 const (
+	CarrierLiteUSB            = "lite-usb"
 	CarrierEthernet           = "ethernet"
 	CarrierInfrastructureWiFi = "infrastructure-wifi"
 )
@@ -75,7 +78,7 @@ func WithCarrier(ctx context.Context, carrier string) context.Context {
 func carrierName(ctx context.Context, fallback string) string {
 	carrier, _ := ctx.Value(carrierContextKey{}).(string)
 	switch carrier {
-	case CarrierEthernet, CarrierInfrastructureWiFi, "tcp", "nan", "ble", "quic", "tls-stream":
+	case CarrierLiteUSB, CarrierEthernet, CarrierInfrastructureWiFi, "tcp", "nan", "ble", "quic", "tls-stream":
 		return carrier
 	default:
 		return fallback

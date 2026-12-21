@@ -178,6 +178,7 @@ echo -e "${BOLD}==> Phase 4: Generate projects${RESET}"
 WORK_DIR=$(mktemp -d)
 # Clean up both temp dirs on exit
 trap 'rm -rf "$WORK_DIR" ${CLONE_DIR:+"$CLONE_DIR"}' EXIT
+PERSISTENT_APP_ARGS=()
 echo "Working directory: $WORK_DIR"
 echo ""
 
@@ -207,14 +208,21 @@ for lang in "${LANGUAGES[@]}"; do
             continue
         fi
 
-        run_test "init $test_name" \
+        if run_test "init $test_name" \
             bash -c "cd '$WORK_DIR/$lang' && '$WENDY' init \
                 --app-id '$app_id' \
                 --template '$tmpl' \
                 --language '$lang' \
                 --target '$TARGET' \
                 --assistant skip \
-                --git-init no"
+                --git-init no"; then
+            # These templates run persistent services without a readiness declaration.
+            case "$tmpl" in
+                go2-foxglove|go2-initial-test|go2-rc|go2-rosbag|rc-car|ros2-talker-listener)
+                    PERSISTENT_APP_ARGS+=(--persistent-app "$app_id")
+                    ;;
+            esac
+        fi
     done
     echo ""
 done
@@ -271,6 +279,7 @@ else
         wendyos_args+=(--hostname "$HOSTNAME")
     fi
     wendyos_args+=(--wendy "$WENDY")
+    wendyos_args+=(${PERSISTENT_APP_ARGS[@]+"${PERSISTENT_APP_ARGS[@]}"})
 
     echo "Delegating to test-wendyos.sh ${wendyos_args[*]}"
     echo ""

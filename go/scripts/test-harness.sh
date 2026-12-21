@@ -42,7 +42,7 @@ run_test() {
         ((PASS_COUNT++))
     else
         echo -e "${RED}FAIL${RESET} (exit $rc)"
-        echo "    Output: $(echo "$output" | head -5)"
+        echo "    Output: $(printf '%s\n' "$output" | tail -12)"
         ((FAIL_COUNT++))
     fi
     return $rc

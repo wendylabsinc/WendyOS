@@ -21,6 +21,17 @@ func dialTunnel(ctx context.Context, open func(context.Context) (net.Conn, error
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	conn, err := DetachedTunnel(ctx, open)
+	if err != nil {
+		return nil, &tunnelDialError{reason: err}
+	}
+	return conn, nil
+}
+
+// DetachedTunnel opens a tunnel that outlives ctx, as a net.Dialer connection
+// does: ctx bounds only the open, and the stream ends when the returned
+// connection closes.
+func DetachedTunnel(ctx context.Context, open func(context.Context) (net.Conn, error)) (net.Conn, error) {
 	// gRPC cancels its dial context after establishing the transport. A broker
 	// stream must survive that cancellation and end when the connection closes.
 	// Keep cancellation linked during open so an abandoned dial cannot leak.
@@ -36,7 +47,7 @@ func dialTunnel(ctx context.Context, open func(context.Context) (net.Conn, error
 		if conn != nil {
 			_ = conn.Close()
 		}
-		return nil, &tunnelDialError{reason: err}
+		return nil, err
 	}
 	return &tunnelConn{Conn: conn, cancel: cancel}, nil
 }

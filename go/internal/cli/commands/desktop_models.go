@@ -48,7 +48,7 @@ func DesktopModelHardware(ctx context.Context, conn *grpcclient.AgentConnection)
 	if err != nil {
 		h.Warning = "Device hardware details are unavailable. "
 	} else {
-		h.OS, h.Architecture, h.JetPack = desktopModelOS(info.GetOs()), info.GetCpuArchitecture(), info.GetJetpackVersion()
+		h.OS, h.Architecture, h.JetPack = agentPlatformOS(info.GetOs()), info.GetCpuArchitecture(), info.GetJetpackVersion()
 		h.MemoryTotal = info.GetMemTotalBytes()
 		h.GPU = info.GetGpuVendor()
 		h.SharedMemory = h.JetPack != ""
@@ -99,18 +99,6 @@ func DesktopModelHardware(ctx context.Context, conn *grpcclient.AgentConnection)
 	}
 	h.Warning = strings.TrimSpace(h.Warning)
 	return h
-}
-
-// Linux Agents return /etc/os-release's distribution ID, while other builds
-// return GOOS. Preserve known non-Linux platforms and normalize distro IDs.
-func desktopModelOS(name string) string {
-	name = strings.ToLower(strings.TrimSpace(name))
-	switch name {
-	case "", "darwin", "ios", "windows", "freebsd", "openbsd", "netbsd", "dragonfly", "solaris", "illumos", "aix", "plan9", "android", "js", "wasip1":
-		return name
-	default:
-		return "linux"
-	}
 }
 
 func desktopModelRuntime(port uint32, accelerator uint32) (*pb.CreateContainerRequest, error) {

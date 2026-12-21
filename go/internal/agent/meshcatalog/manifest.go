@@ -62,9 +62,17 @@ func (c *Catalog) manifestRecords(now time.Time) []Record {
 			if service.Mesh != c.mesh {
 				continue
 			}
-			out = append(out, Record{Version: 1, Key: Key{service.Mesh, device.Principal(), service.AppID, service.ServiceID},
+			r := Record{Version: 1, Key: Key{service.Mesh, device.Principal(), service.AppID, service.ServiceID},
 				Generation: m.Revision, Issued: m.Issued, Expires: m.Expires, AdmittedUntil: until,
-				Type: service.Type, Instance: service.Instance, HostPort: service.Port, TXT: slices.Clone(service.TXT)})
+				Type: service.Type, Instance: service.Instance, HostPort: service.Port, TXT: slices.Clone(service.TXT)}
+			// Manifest admission and Record.Validate are separate checks. A remote
+			// record only the latter rejects is skipped, so it cannot fail every
+			// consumer's projection. This device's own records were validated by
+			// Publish and are kept: an invalid one is a local bug and stays loud.
+			if device != c.device && r.Validate(now) != nil {
+				continue
+			}
+			out = append(out, r)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return lessKey(out[i].Key, out[j].Key) })
