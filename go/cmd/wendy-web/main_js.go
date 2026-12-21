@@ -1061,12 +1061,19 @@ func browserSessionKey(p browserauth.Profile, kind string, create, rotate bool, 
 			return nil, err
 		}
 		if raw == nil {
-			// A key saved in the sign-in record before the per-account store.
-			if raw, err = load("loadRegistryKey", "operator-key:"+p.Tenant+":"+p.Subject, kind); err != nil {
+			// A key saved in the sign-in record before the per-account store,
+			// by this same account (issuer included): moved, then removed
+			// from the record once the key store holds it.
+			aad := "operator-key:" + p.Tenant + ":" + p.Subject
+			if raw, err = load("loadRegistryKey", aad, kind, p.Issuer); err != nil {
 				return nil, err
 			}
 			if raw != nil {
 				if err := save(raw); err != nil {
+					clear(raw)
+					return nil, err
+				}
+				if _, err := storageCall("dropRegistryKey", aad, kind); err != nil {
 					clear(raw)
 					return nil, err
 				}
