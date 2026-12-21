@@ -51,9 +51,15 @@ type osBuildAgentClient struct {
 	agentpb.WendyAgentServiceClient
 	version *agentpb.GetAgentVersionResponse
 	result  *agentpb.GetOSUpdateStatusResponse
+	// GetAgentVersion fails this many times before it answers.
+	versionFailures int
 }
 
 func (c *osBuildAgentClient) GetAgentVersion(context.Context, *agentpb.GetAgentVersionRequest, ...grpc.CallOption) (*agentpb.GetAgentVersionResponse, error) {
+	if c.versionFailures > 0 {
+		c.versionFailures--
+		return nil, status.Error(codes.Unavailable, "agent restarting")
+	}
 	return c.version, nil
 }
 
@@ -86,14 +92,15 @@ func TestOSUpdateOutcomeNamesTheBuild(t *testing.T) {
 		},
 	}}
 	for _, tc := range []struct {
-		name      string
-		wantBuild string // the build a --pr update asked for; "" otherwise
-		build     osBuild
-		result    *agentpb.GetOSUpdateStatusResponse
-		wantErr   string
-		wantOut   []string
-		notOut    []string
-		exactOut  string
+		name            string
+		wantBuild       string // the build the update installed; "" for none
+		build           osBuild
+		versionFailures int
+		result          *agentpb.GetOSUpdateStatusResponse
+		wantErr         string
+		wantOut         []string
+		notOut          []string
+		exactOut        string
 	}{
 		{
 			name: "requested PR build is running", wantBuild: "pr-375", build: osBuild{"pr-375", sha}, result: committed(),
@@ -119,6 +126,12 @@ func TestOSUpdateOutcomeNamesTheBuild(t *testing.T) {
 				"Could not confirm that the device is running build pr-375: the device did not report its OS build.",
 				"agent may be too old",
 			},
+		},
+		{
+			name: "build is asked again when the first answer fails", wantBuild: "pr-375", build: osBuild{"0.21.0", sha},
+			versionFailures: 1, result: committed(),
+			wantErr: "not running the requested OS build",
+			wantOut: []string{"The device is not running build pr-375: it reports build 0.21.0."},
 		},
 		{
 			name: "PR build verified by slot switch", wantBuild: "pr-375", build: osBuild{"pr-375", sha}, result: slotSwitch,
@@ -152,13 +165,11 @@ func TestOSUpdateOutcomeNamesTheBuild(t *testing.T) {
 			if tc.build.commit != "" {
 				version.OsCommit = &tc.build.commit
 			}
+			agent := &osBuildAgentClient{version: version, result: tc.result, versionFailures: tc.versionFailures}
 			prior := &grpcclient.AgentConnection{
 				Host: "device.invalid",
 				Reconnect: func(context.Context) (*grpcclient.AgentConnection, error) {
-					return &grpcclient.AgentConnection{
-						AgentService:  &osBuildAgentClient{version: version, result: tc.result},
-						DriverService: &osReconnectDriverClient{},
-					}, nil
+					return &grpcclient.AgentConnection{AgentService: agent, DriverService: &osReconnectDriverClient{}}, nil
 				},
 			}
 			baseline := osUpdateBaseline{preVersion: osVersion, recordCleared: true, bootedSlot: "A", wantBuild: tc.wantBuild}

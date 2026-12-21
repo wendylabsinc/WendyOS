@@ -230,11 +230,13 @@ func osVersionWithBuild(osVersion string, build osBuild) string {
 	return osVersion + " (" + strings.Join(parts, ", ") + ")"
 }
 
-// prBuildLabel is the build label of the image built from pull request pr.
-// The Builder makes it from the number alone, so it does not depend on the
-// version the pull request's manifest lists the image under.
-func prBuildLabel(pr int) string {
-	return fmt.Sprintf("pr-%d", pr)
+// installedOSBuild is the build label of the image an update installs: "pr-<N>"
+// for a pull request whatever its manifest key, otherwise the manifest key.
+func installedOSBuild(pr int, manifestKey string) string {
+	if pr > 0 {
+		return fmt.Sprintf("pr-%d", pr)
+	}
+	return manifestKey
 }
 
 // checkRequestedOSBuild compares the build a device reports after an update
@@ -571,9 +573,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 
 			baseline := readOSUpdateBaseline(ctx, conn)
 			baseline.preVersion = preUpdateOSVersion
-			if prNumber > 0 {
-				baseline.wantBuild = prBuildLabel(prNumber)
-			}
+			baseline.wantBuild = installedOSBuild(prNumber, targetVersion)
 			recordCleared, err := applyOSUpdate(ctx, conn, artifactURL)
 			baseline.recordCleared = recordCleared
 			if err != nil {
@@ -883,11 +883,8 @@ type osUpdateBaseline struct {
 	preVersion    string
 	resultAtUnix  int64
 	bootedSlot    string
-	// The build label of the image a --pr update asked for ("pr-343"). A PR
-	// image has the version of the release it is based on, so only the build
-	// the device reports afterwards shows that it runs. Empty for any other
-	// update: nothing is checked. `device update` leaves it empty too and
-	// checks the build itself, after a --binary agent is put back.
+	// The installed image's build label, which its OS version cannot show. Empty
+	// when none is known or `device update` checks it after a --binary re-apply.
 	wantBuild string
 }
 
@@ -922,6 +919,7 @@ func reportOSUpdateOutcome(ctx context.Context, prior *grpcclient.AgentConnectio
 	var rpcErr error
 	var postUpdateOSVersion string
 	var postUpdateOSBuild osBuild
+	var buildRead bool
 
 	// The agent can answer GetAgentVersion before its boot health gate has
 	// committed and written the update result. Wait for that result, not just
@@ -933,12 +931,12 @@ func reportOSUpdateOutcome(ctx context.Context, prior *grpcclient.AgentConnectio
 		callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		conn, err := dialOSUpdateAgent(callCtx, prior)
 		cancel()
-		postUpdateOSVersion, postUpdateOSBuild = "", osBuild{}
+		postUpdateOSVersion, postUpdateOSBuild, buildRead = "", osBuild{}, false
 		if err == nil {
 			resp, rpcErr = readOSUpdateStatus(ctx, conn)
 			versionCtx, versionCancel := context.WithTimeout(ctx, 5*time.Second)
 			if ver, verErr := conn.AgentService.GetAgentVersion(versionCtx, &agentpb.GetAgentVersionRequest{}); verErr == nil {
-				postUpdateOSVersion, postUpdateOSBuild = ver.GetOsVersion(), osBuildOf(ver)
+				postUpdateOSVersion, postUpdateOSBuild, buildRead = ver.GetOsVersion(), osBuildOf(ver), true
 			}
 			versionCancel()
 			conn.Close()
@@ -969,7 +967,10 @@ func reportOSUpdateOutcome(ctx context.Context, prior *grpcclient.AgentConnectio
 	msg, outcomeErr := evaluateOSUpdateOutcomeSince(resp, rpcErr, preUpdateOSVersion, postUpdateOSVersion, postUpdateOSBuild, baseline, time.Now())
 	fmt.Println(msg)
 	// A failed update has already said what the device fell back to.
-	if outcomeErr == nil {
+	if outcomeErr == nil && !buildRead {
+		// The version read failed; ask again rather than report no build.
+		outcomeErr = reportRunningOSBuild(ctx, prior, baseline.wantBuild)
+	} else if outcomeErr == nil {
 		var note string
 		if note, outcomeErr = checkRequestedOSBuild(baseline.wantBuild, postUpdateOSBuild); note != "" {
 			fmt.Println(note)

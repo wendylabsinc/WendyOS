@@ -148,7 +148,7 @@ func TestMaybeCheckOSUpdateSkips(t *testing.T) {
 			// backend do reconnect to re-read the version, so they're not covered
 			// here.) A nil connection is safe because the gate returns before it
 			// is used.
-			outcome, err := maybeCheckOSUpdate(context.Background(), tc.version, nil, false, false, "", 0)
+			outcome, err := maybeCheckOSUpdate(context.Background(), tc.version, nil, false, false, "", 0, false)
 			if err != nil {
 				t.Fatalf("maybeCheckOSUpdate() error = %v, want nil", err)
 			}
@@ -174,7 +174,7 @@ func TestMaybeCheckOSUpdateExplicitArtifactFailsClosed(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := maybeCheckOSUpdate(context.Background(), tc.version, nil, false, true, artifact, 0)
+			_, err := maybeCheckOSUpdate(context.Background(), tc.version, nil, false, true, artifact, 0, false)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("explicit artifact error = %v, want %q", err, tc.want)
 			}

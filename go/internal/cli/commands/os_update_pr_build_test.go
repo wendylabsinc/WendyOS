@@ -34,13 +34,13 @@ const (
 	prImageAgent     = "2026.11.27-164921"
 )
 
-// prImageDevice is a supervised WendyOS device that installs the image of a
-// pull request. The update puts the image's own agent back in place of an
-// uploaded one, as a real OS update does.
+// prImageDevice is a supervised WendyOS device that installs an OS image. The
+// update puts the image's own agent back in place of an uploaded one, as a
+// real OS update does.
 type prImageDevice struct {
 	agentpb.UnimplementedWendyAgentServiceServer
 	mu sync.Mutex
-	// The build label the pull request's image is stamped with.
+	// The build label the installed image is stamped with.
 	image string
 	// The image's own agent predates the build report.
 	imageAgentSilent bool
