@@ -34,12 +34,13 @@ const (
 // wendycloud/v2/lte.proto. The agent holds the binding and its passwords; the
 // LTE service, an app, drives the modem.
 //
-// Reach (sem 2026-12-21): the LTE service is an ordinary app on the
-// appliance. This service is served through WendyOS's existing app-scoped
-// local access to the agent: the per-app private unix socket that serves
-// wendy.agent.apps.v1, under the access WendyOS already applies to it.
-// There is no signed app selection, no built-in OS service and no operator
-// input for it; the socket and its access are WendyOS's implementation.
+// Reach: the LTE service is an ordinary app on the appliance, not a built-in
+// OS service. This service is served only on the per-app private unix socket
+// that serves wendy.agent.apps.v1 to that app, and only once the agent has
+// verified the app is the Wendy-built LTE service, signed by Wendy. No other
+// app's socket serves it. No operator input and no field of this contract
+// selects the app; the socket, and how the agent verifies the signed app
+// (its release and image format), are WendyOS's, outside this contract.
 // Never on the agent's network listener, never public. Configuration never
 // travels as deployment settings or environment (WENDY_* is reserved to
 // WendyOS).
@@ -216,12 +217,13 @@ func (c *lteModemHandoffServiceClient) ReportState(ctx context.Context, in *Repo
 // wendycloud/v2/lte.proto. The agent holds the binding and its passwords; the
 // LTE service, an app, drives the modem.
 //
-// Reach (sem 2026-12-21): the LTE service is an ordinary app on the
-// appliance. This service is served through WendyOS's existing app-scoped
-// local access to the agent: the per-app private unix socket that serves
-// wendy.agent.apps.v1, under the access WendyOS already applies to it.
-// There is no signed app selection, no built-in OS service and no operator
-// input for it; the socket and its access are WendyOS's implementation.
+// Reach: the LTE service is an ordinary app on the appliance, not a built-in
+// OS service. This service is served only on the per-app private unix socket
+// that serves wendy.agent.apps.v1 to that app, and only once the agent has
+// verified the app is the Wendy-built LTE service, signed by Wendy. No other
+// app's socket serves it. No operator input and no field of this contract
+// selects the app; the socket, and how the agent verifies the signed app
+// (its release and image format), are WendyOS's, outside this contract.
 // Never on the agent's network listener, never public. Configuration never
 // travels as deployment settings or environment (WENDY_* is reserved to
 // WendyOS).
