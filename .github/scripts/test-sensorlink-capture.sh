@@ -6,11 +6,13 @@ output="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/wendy-sensorlink-capture"
 mkdir -p "$output"
 export WENDY_GSTREAMER_REQUIRED=1
 test_name=TestSensorLinkSubscribersDecodeWithoutOpeningLoopback
+keyframe_test=TestSensorLinkLateViewerKeyframeInterval
 go test -race -c -o "$output/services.test" ./go/internal/agent/services
 trap 'rm -f "$output/services.test"' EXIT
 strace -f -e trace=open,openat,openat2 -o "$output/opens.log" \
-  "$output/services.test" -test.run "^${test_name}$" -test.v -test.count=1 -test.timeout=90s | tee "$output/normal.log"
+  "$output/services.test" -test.run "^(${test_name}|${keyframe_test})$" -test.v -test.count=1 -test.timeout=90s | tee "$output/normal.log"
 grep -q "^--- PASS: $test_name " "$output/normal.log"
+grep -q "^--- PASS: $keyframe_test " "$output/normal.log"
 if grep -Eq '(open|openat|openat2)\([^\"]*"/dev/video96"' "$output/opens.log"; then
   echo 'SensorLink capture opened its loopback node' >&2
   exit 1

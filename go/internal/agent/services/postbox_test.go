@@ -7,6 +7,7 @@ import (
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -15,6 +16,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/url"
@@ -32,6 +34,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
@@ -332,6 +335,13 @@ func (f *pbFixture) sign(method string, msg proto.Message, resource string, x5c 
 // takes it from pki-core.
 func (f *pbFixture) timestamp(stamped []byte, gen time.Time) []byte {
 	f.t.Helper()
+	return f.timestampWith(stamped, gen, oidSHA256, func(b []byte) []byte { h := sha256.Sum256(b); return h[:] })
+}
+
+// timestampWith is timestamp with the SignerInfo digest algorithm named
+// digestOID and the message-digest attribute computed by digest.
+func (f *pbFixture) timestampWith(stamped []byte, gen time.Time, digestOID asn1.ObjectIdentifier, digest func([]byte) []byte) []byte {
+	f.t.Helper()
 	der := func(v any) []byte {
 		b, err := asn1.Marshal(v)
 		if err != nil {
@@ -354,14 +364,14 @@ func (f *pbFixture) timestamp(stamped []byte, gen time.Time) []byte {
 	tst.Version, tst.Policy, tst.SerialNumber, tst.GenTime = 1, asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 65441, 2, 1}, big.NewInt(1), gen.UTC()
 	tst.MessageImprint.HashAlgorithm, tst.MessageImprint.HashedMessage = alg{oidSHA256}, imprint[:]
 	tstDER := der(tst)
-	md := sha256.Sum256(tstDER)
+	md := digest(tstDER)
 	attr := func(t asn1.ObjectIdentifier, v any) []byte {
 		return der(struct {
 			Type  asn1.ObjectIdentifier
 			Value asn1.RawValue
 		}{t, asn1.RawValue{Tag: asn1.TagSet, IsCompound: true, Bytes: der(v)}})
 	}
-	attrs := append(attr(oidAttrContentType, oidTSTInfo), attr(oidAttrMessageDigest, md[:])...)
+	attrs := append(attr(oidAttrContentType, oidTSTInfo), attr(oidAttrMessageDigest, md)...)
 	sig, err := f.tsaKey.Sign(rand.Reader, der(asn1.RawValue{Tag: asn1.TagSet, IsCompound: true, Bytes: attrs}), &mldsa.Options{})
 	if err != nil {
 		f.t.Fatal(err)
@@ -377,7 +387,7 @@ func (f *pbFixture) timestamp(stamped []byte, gen time.Time) []byte {
 		SignatureAlgorithm alg
 		Signature          []byte
 	}
-	si := signerInfo{Version: 1, DigestAlgorithm: alg{oidSHA256}, SignatureAlgorithm: alg{mldsaSigOIDs[1952]}, Signature: sig,
+	si := signerInfo{Version: 1, DigestAlgorithm: alg{digestOID}, SignatureAlgorithm: alg{mldsaSigOIDs[1952]}, Signature: sig,
 		SignedAttrs: asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: attrs}}
 	si.SID.Issuer, si.SID.SerialNumber = asn1.RawValue{FullBytes: f.tsaSigner.RawIssuer}, f.tsaSigner.SerialNumber
 	var sd struct {
@@ -390,7 +400,7 @@ func (f *pbFixture) timestamp(stamped []byte, gen time.Time) []byte {
 		Certificates asn1.RawValue
 		SignerInfos  []signerInfo `asn1:"set"`
 	}
-	sd.Version, sd.DigestAlgorithms, sd.SignerInfos = 3, []alg{{oidSHA256}}, []signerInfo{si}
+	sd.Version, sd.DigestAlgorithms, sd.SignerInfos = 3, []alg{{digestOID}}, []signerInfo{si}
 	sd.EncapContentInfo.EContentType, sd.EncapContentInfo.EContent = oidTSTInfo, tstDER
 	sd.Certificates = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: f.tsaSigner.Raw}
 	token := der(struct {
@@ -401,6 +411,42 @@ func (f *pbFixture) timestamp(stamped []byte, gen time.Time) []byte {
 		Status         struct{ Status int }
 		TimeStampToken asn1.RawValue
 	}{TimeStampToken: asn1.RawValue{FullBytes: token}})
+}
+
+// The TSA's SignerInfo may digest the TSTInfo with SHA-256 or SHA-512, and
+// the digest algorithm must be the one the message-digest attribute used.
+func TestVerifyTimestampTokenDigests(t *testing.T) {
+	f := newPBFixture(t)
+	roots := x509.NewCertPool()
+	roots.AddCert(f.root)
+	s256 := func(b []byte) []byte { h := sha256.Sum256(b); return h[:] }
+	s384 := func(b []byte) []byte { h := sha512.Sum384(b); return h[:] }
+	s512 := func(b []byte) []byte { h := sha512.Sum512(b); return h[:] }
+	oidSHA384 := asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 2}
+	for _, tc := range []struct {
+		name   string
+		oid    asn1.ObjectIdentifier
+		digest func([]byte) []byte
+		ok     bool
+	}{
+		{"sha256", oidSHA256, s256, true},
+		{"sha512", oidSHA512, s512, true},
+		{"sha512 oid over sha256 digest", oidSHA512, s256, false},
+		{"sha256 oid over sha512 digest", oidSHA256, s512, false},
+		{"sha384", oidSHA384, s384, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stamped := []byte("request-jws")
+			gen, err := verifyTimestampToken(f.timestampWith(stamped, f.now, tc.oid, tc.digest), stamped, []*x509.Certificate{f.tsaCA}, roots)
+			if tc.ok && (err != nil || !gen.Equal(f.now)) {
+				t.Fatalf("verify: %v, genTime %v", err, gen)
+			}
+			var r *checkpointRefusal
+			if !tc.ok && (!errors.As(err, &r) || r.code != "timestamp") {
+				t.Fatalf("want a timestamp refusal, got %v", err)
+			}
+		})
+	}
 }
 
 func (f *pbFixture) control(app string, action cloudpbv2.ContainerAction, mutate func(map[string]any)) *cloudpbv2.PostboxEntry {
@@ -529,7 +575,7 @@ func TestPostboxRefusesNamedAndRunsNothing(t *testing.T) {
 			})
 		}, cloudpbv2.ApplyOutcome_APPLY_OUTCOME_REJECTED_TARGET, true},
 		{"past valid_until", func(f *pbFixture) {
-			f.controlUntil("web", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, timestamppb.New(f.now), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
+			f.controlUntil("web", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, timestamppb.New(f.now.Add(-clockskew.Allowance)), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
 		}, cloudpbv2.ApplyOutcome_APPLY_OUTCOME_REJECTED_STALE, true},
 		{"valid_until missing", func(f *pbFixture) {
 			f.controlUntil("web", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, nil, []*x509.Certificate{f.opLeaf, f.opCA}, nil)
@@ -800,7 +846,7 @@ func TestPostboxNudgeWakesRun(t *testing.T) {
 func TestReportedStateCarriesPostboxOutcomes(t *testing.T) {
 	f := newPBFixture(t)
 	f.control("web", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, nil)
-	f.controlUntil("db", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, timestamppb.New(f.now.Add(-time.Second)), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
+	f.controlUntil("db", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, timestamppb.New(f.now.Add(-clockskew.Allowance-time.Second)), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
 	f.cycle()
 	r := NewReportedState(zap.NewNop(), &fakeAppReporter{apps: []AppReport{{AppID: "web"}}}, nil, "", "", "", "")
 	r.AttachPostbox(f.p)
@@ -952,7 +998,7 @@ func TestPostboxValidityEdges(t *testing.T) {
 		{"above platform cap", "above_platform_cap", func(f *pbFixture) *timestamppb.Timestamp {
 			return timestamppb.New(f.now.Add(postboxPlatformCap + postboxCapTolerance + time.Second))
 		}},
-		{"at trusted now", "stale", func(f *pbFixture) *timestamppb.Timestamp { return timestamppb.New(f.now) }},
+		{"operator clock 90s behind trusted now", "stale", func(f *pbFixture) *timestamppb.Timestamp { return timestamppb.New(f.now.Add(-90 * time.Second)) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPBFixture(t)
@@ -1007,9 +1053,22 @@ func TestPostboxEntryTimestampIsTheSigningTime(t *testing.T) {
 			t.Fatalf("outcome = %+v, refusals %v", f.outcome("web"), f.p.refusals)
 		}
 	})
+	// The operator's clock against pki-core's timestamp and the device's
+	// trusted now: 30 s off either way applies (WDY-4643).
+	for _, off := range []time.Duration{-30 * time.Second, 30 * time.Second} {
+		t.Run(fmt.Sprintf("operator clock %s off applies", off), func(t *testing.T) {
+			f := newPBFixture(t)
+			f.controlUntil("web", stop, timestamppb.New(f.now.Add(off)), []*x509.Certificate{f.opLeaf, f.opCA},
+				func(c map[string]any) { c["iat"] = f.now.Add(off).Unix() })
+			f.cycle()
+			if f.outcome("web").Outcome != cloudpbv2.ApplyOutcome_APPLY_OUTCOME_APPLIED {
+				t.Fatalf("outcome = %+v, refusals %v", f.outcome("web"), f.p.refusals)
+			}
+		})
+	}
 	t.Run("iat after the timestamp refused", func(t *testing.T) {
 		f := newPBFixture(t)
-		f.control("web", stop, func(c map[string]any) { c["iat"] = f.now.Add(postboxCheckpointSkew).Unix() + 1 })
+		f.control("web", stop, func(c map[string]any) { c["iat"] = f.now.Add(90 * time.Second).Unix() })
 		f.cycle()
 		if f.outcome("web").Outcome != cloudpbv2.ApplyOutcome_APPLY_OUTCOME_REJECTED_STALE || f.p.refusals["iat_after_timestamp"] != 1 || f.p.snapshot().HighWater != 1 || len(f.ctr.stopCalls) != 0 {
 			t.Fatalf("outcome = %+v, refusals %v: want iat_after_timestamp, consumed", f.outcome("web"), f.p.refusals)
@@ -1160,6 +1219,31 @@ func TestPostboxClockJumpKeepsLiveNonce(t *testing.T) {
 	}
 }
 
+// The device accepts an entry until valid_until + clockskew.Allowance, so its
+// nonce is kept that long: a replay 30 s past valid_until is refused
+// (WDY-4643).
+func TestPostboxNonceOutlivesClockAllowance(t *testing.T) {
+	f := newPBFixture(t)
+	start := f.now
+	f.cloud.genTime = start
+	stop := cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP
+	first := f.controlUntil("web", stop, timestamppb.New(start.Add(10*time.Second)), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
+	f.cycle()
+
+	later := start.Add(40 * time.Second) // valid_until + 30 s
+	f.now, f.stampAt, f.cloud.genTime = later, later, later
+	f.control("db", stop, nil)
+	f.cycle()
+	if f.p.snapshot().TimeFloor < later.Unix() {
+		t.Fatalf("time floor %d did not reach %d", f.p.snapshot().TimeFloor, later.Unix())
+	}
+	f.cloud.add(first.GetRequestJws(), first.GetRequestPayload(), first.GetPayloadType())
+	f.cycle()
+	if n := len(f.ctr.stopCalls); n != 1 || f.p.refusals["replay"] != 1 {
+		t.Fatalf("stop calls %v, refusals %v: want the replay inside the clock allowance refused", f.ctr.stopCalls, f.p.refusals)
+	}
+}
+
 // A failed post-apply save holds the cycle until it lands: the decision is
 // not reported before it is on disk, and a restart never settles the applied
 // entry as interrupted.
@@ -1201,7 +1285,7 @@ func TestReportedStateOutcomeHygiene(t *testing.T) {
 		"org/"+f.tenant+"/deployment/"+dep+"/device/"+f.uuid, []*x509.Certificate{f.opLeaf, f.opCA}, f.opKey, nil)
 	f.cloud.add(jws, payload, typ)
 	f.control("web", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, nil)
-	f.controlUntil("db", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, timestamppb.New(f.now.Add(-time.Second)), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
+	f.controlUntil("db", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, timestamppb.New(f.now.Add(-clockskew.Allowance-time.Second)), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
 	f.cycle()
 	if _, ok := f.p.Outcomes()["bad app"]; ok || f.p.refusals["app_id"] != 1 {
 		t.Fatalf("outcomes %v, refusals %v: want the invalid app id audited, not reported", f.p.Outcomes(), f.p.refusals)
@@ -1237,7 +1321,7 @@ func TestReportedStateOutcomeHygiene(t *testing.T) {
 // a newer decision starts the count again.
 func TestPostboxReportedDropRule(t *testing.T) {
 	f := newPBFixture(t)
-	f.controlUntil("db", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, timestamppb.New(f.now.Add(-time.Second)), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
+	f.controlUntil("db", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, timestamppb.New(f.now.Add(-clockskew.Allowance-time.Second)), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
 	f.cycle()
 	absent := func() *cloudpbv2.UpdateReportedStateRequest {
 		o := f.p.Outcomes()["db"]

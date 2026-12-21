@@ -168,7 +168,8 @@ Max thermal camera is the camera source `TC001 Max (thermal)` for its picture
 and `ros2: /wendy_device/tc001_max/temperature` for its temperatures.
 
 Add `model.uncertainty: "> 0.65"` as another trigger to capture uncertain
-predictions. The app must supply the prediction's uncertainty. Any matching
+predictions, or a range such as `model.uncertainty: ">= 0.45 and <= 0.65"` to
+capture only predictions between two bounds. The app must supply the prediction's uncertainty. Any matching
 trigger starts an episode; manual triggering remains available.
 
 Set `capture.buffer: 10s` for history before the trigger and

@@ -788,7 +788,12 @@ func (c *WendyLiteClient) GetDeviceIdentity(timeout time.Duration) (*DeviceIdent
 }
 
 func (c *WendyLiteClient) GetDeviceInfo(timeout time.Duration) (*DeviceInfo, error) {
-	resp, err := c.sendCommand(&wendypb.WendyComCommand{
+	return c.GetDeviceInfoContext(context.Background(), timeout)
+}
+
+// GetDeviceInfoContext allows cancellation while waiting for the device info response.
+func (c *WendyLiteClient) GetDeviceInfoContext(ctx context.Context, timeout time.Duration) (*DeviceInfo, error) {
+	resp, err := c.sendCommandContext(ctx, &wendypb.WendyComCommand{
 		RequestId: c.requestIdGen.Add(1),
 		Params: &wendypb.WendyComCommand_GetDeviceInfo{
 			GetDeviceInfo: &wendypb.WendyComGetDeviceInfoParams{},
@@ -819,7 +824,12 @@ func (c *WendyLiteClient) GetDeviceInfo(timeout time.Duration) (*DeviceInfo, err
 // returned as the device gives them. A firmware older than the command gives
 // ErrBuildInfoUnsupported.
 func (c *WendyLiteClient) GetBuildInfo(timeout time.Duration) (*BuildInfo, error) {
-	resp, err := c.sendCommand(&wendypb.WendyComCommand{
+	return c.GetBuildInfoContext(context.Background(), timeout)
+}
+
+// GetBuildInfoContext allows cancellation while waiting for the build info response.
+func (c *WendyLiteClient) GetBuildInfoContext(ctx context.Context, timeout time.Duration) (*BuildInfo, error) {
+	resp, err := c.sendCommandContext(ctx, &wendypb.WendyComCommand{
 		RequestId: c.requestIdGen.Add(1),
 		Params: &wendypb.WendyComCommand_GetBuildInfo{
 			GetBuildInfo: &wendypb.WendyComGetBuildInfoParams{},
@@ -851,7 +861,12 @@ func (c *WendyLiteClient) GetBuildInfo(timeout time.Duration) (*BuildInfo, error
 // modules beyond this console, so there's no reason to hide it behind a
 // second type.
 func (c *WendyLiteClient) GetSensorManifest(timeout time.Duration) (*sensorlinkpb.SensorManifest, error) {
-	resp, err := c.sendCommand(&wendypb.WendyComCommand{
+	return c.GetSensorManifestContext(context.Background(), timeout)
+}
+
+// GetSensorManifestContext allows cancellation while waiting for the SensorLink manifest response.
+func (c *WendyLiteClient) GetSensorManifestContext(ctx context.Context, timeout time.Duration) (*sensorlinkpb.SensorManifest, error) {
+	resp, err := c.sendCommandContext(ctx, &wendypb.WendyComCommand{
 		RequestId: c.requestIdGen.Add(1),
 		Params: &wendypb.WendyComCommand_SensorLinkGetManifest{
 			SensorLinkGetManifest: &sensorlinkpb.GetSensorManifest{},

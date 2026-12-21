@@ -93,7 +93,7 @@ the `review: security` label; Renovate PRs still run the secretless dependency
 policy on every push. The other AI review triggers are unchanged.
 
 The full Go suite (including race tests, cross-platform regressions, plugin
-launchers, dependency scans and automation fixtures), Swift builds/tests, Swift
+launchers and automation fixtures), Swift builds/tests, Swift
 E2E, SBOM tests and the SO-101 simulator suite run through `build.yml` before
 publishing. PRs run the simulator suite only when the runtime image or the
 desktop viewer changes. The `Pre-release
@@ -111,6 +111,6 @@ can no longer publish; dispatch with `publish: false` to see every failure.
 
 Each suite can still be dispatched manually. To run the complete build and
 validation without publishing, dispatch **Build products and release** with
-`publish: false`. Daily dependency scans remain scheduled. Nested Go, Swift, security and SBOM suites use per-run concurrency
+`publish: false`. Dependency scans run daily and on PRs, where no gate needs them; stable releases block on them unless `skip_dependency_scan` is checked. Nested Go, Swift, security and SBOM suites use per-run concurrency
 groups so a manual check or scheduled refresh cannot cancel release validation;
 the parent build controls cancellation of superseded main builds.

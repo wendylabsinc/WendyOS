@@ -59,6 +59,10 @@ type repoMetaTemplate struct {
 	Deployment  string   `json:"deployment,omitempty"` // optional project group; inferred from the name when absent
 	Targets     []string `json:"targets"`              // optional; empty means all targets
 	Languages   []string `json:"languages"`            // optional; empty means discover from repo layout
+
+	// Cache a lookup for older entries across project selection and scaffolding.
+	probedBranch    string
+	probedLanguages []repoMetaLanguage
 }
 
 type repoMetaLanguage struct {
@@ -198,7 +202,15 @@ func templateLanguagesForTemplate(ctx context.Context, meta *repoMeta, templateN
 		return repoMetaLanguagesForKeys(meta, tmpl.Languages), nil
 	}
 
-	return probeTemplateLanguages(ctx, meta.Languages, templateName, branch)
+	branch = resolveTemplateBranch(branch)
+	if tmpl.probedLanguages != nil && tmpl.probedBranch == branch {
+		return tmpl.probedLanguages, nil
+	}
+	languages, err := probeTemplateLanguages(ctx, meta.Languages, templateName, branch)
+	if err == nil {
+		tmpl.probedBranch, tmpl.probedLanguages = branch, languages
+	}
+	return languages, err
 }
 
 func repoMetaLanguagesForKeys(meta *repoMeta, keys []string) []repoMetaLanguage {

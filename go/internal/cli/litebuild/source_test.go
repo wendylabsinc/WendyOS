@@ -117,7 +117,8 @@ func TestResolveSource(t *testing.T) {
 	v010 := r.commit("0.10")
 	r.git("tag", "-a", "-m", "annotated", "v0.10.0")
 	night := r.commit("nightly")
-	r.git("tag", "nightly")
+	const nightlyTag = "nightly-20261221T095359"
+	r.git("tag", nightlyTag)
 	r.git("tag", "v1.0.0-rc1")
 	r.git("checkout", "--quiet", "-b", "feature/x")
 	branch := r.commit("branch")
@@ -134,8 +135,8 @@ func TestResolveSource(t *testing.T) {
 		{name: "latest", want: Source{"0.10.0", "0.10.0", v010}, label: "0.10.0"},
 		{name: "release", version: "0.9.0", want: Source{"0.9.0", "0.9.0", v09}, label: "0.9.0"},
 		{name: "release tag", version: "v0.9.0", want: Source{"0.9.0", "0.9.0", v09}, label: "0.9.0"},
-		{name: "nightly", nightly: true, want: Source{"nightly", night, night}, label: "nightly (" + night[:7] + ")"},
-		{name: "nightly wins", nightly: true, version: "0.9.0", want: Source{"nightly", night, night}},
+		{name: "nightly", nightly: true, want: Source{nightlyTag, night, night}, label: nightlyTag + " (" + night[:7] + ")"},
+		{name: "nightly wins", nightly: true, version: "0.9.0", want: Source{nightlyTag, night, night}},
 		{name: "branch", version: "feature/x", want: Source{"feature/x", branch, branch}, label: "feature/x (" + branch[:7] + ")"},
 		{name: "other tag", version: "v1.0.0-rc1", want: Source{"v1.0.0-rc1", night, night}},
 		{name: "hash", version: v09, want: Source{v09, v09, v09}, label: v09[:7]},
@@ -156,7 +157,7 @@ func TestResolveSource(t *testing.T) {
 	if ref := (Source{"0.9.0", "0.9.0", v09}).Ref(); ref != "v0.9.0" {
 		t.Errorf("Ref of a release = %q, want v0.9.0", ref)
 	}
-	if ref := (Source{"nightly", night, night}).Ref(); ref != night {
+	if ref := (Source{nightlyTag, night, night}).Ref(); ref != night {
 		t.Errorf("Ref of nightly = %q, want %s", ref, night)
 	}
 
@@ -171,9 +172,49 @@ func TestResolveSource(t *testing.T) {
 	if _, err := ResolveSource(ctx, r.url, false, "does-not-exist"); err == nil || !strings.Contains(err.Error(), "does-not-exist") {
 		t.Errorf("unknown branch: %v, want an error naming it", err)
 	}
-	r.git("tag", "-d", "nightly")
-	if _, err := ResolveSource(ctx, r.url, true, ""); err == nil || !strings.Contains(err.Error(), "no nightly tag") {
-		t.Errorf("without nightly tag: %v, want an error", err)
+}
+
+func TestLatestNightly(t *testing.T) {
+	r := newTestRepo(t)
+	first := r.commit("one")
+	second := r.commit("two")
+	r.git("tag", "v1.0.0")
+	r.git("branch", "nightly-20270101T000000")
+	for _, tag := range []string{
+		"nightly", "nightly-123-1", "nightly-20270229T000000", "nightly-20270101T240000",
+		"nightly-20270101T10000", "nightly-20270101T000000Z",
+	} {
+		r.git("tag", tag)
+	}
+	ctx := t.Context()
+	_, err := ResolveSource(ctx, r.url, true, "")
+	if err == nil || !strings.Contains(err.Error(), "no timestamped Wendy Lite nightly") ||
+		!strings.Contains(err.Error(), "--nightly") || !strings.Contains(err.Error(), "--version") {
+		t.Fatalf("expected guidance when no nightly matches, got %v", err)
+	}
+
+	// A rerun publishes the older commit one second later with an annotated tag.
+	const previous = "nightly-20261221T095358"
+	const latest = "nightly-20261221T095359"
+	r.git("tag", previous, second)
+	r.git("tag", "-a", "-m", "rerun", latest, first)
+	got, err := ResolveSource(ctx, r.url, true, "")
+	want := Source{latest, first, first}
+	if err != nil || got != want {
+		t.Errorf("nightly = %+v, %v, want %+v", got, err, want)
+	}
+	got, err = ResolveSource(ctx, r.url, false, previous)
+	want = Source{previous, second, second}
+	if err != nil || got != want {
+		t.Errorf("explicit tag = %+v, %v, want %+v", got, err, want)
+	}
+}
+
+func TestNightlyLookupFailure(t *testing.T) {
+	r := newTestRepo(t)
+	_, err := ResolveSource(t.Context(), r.url+"/missing", true, "")
+	if err == nil || !strings.Contains(err.Error(), "looking up Wendy Lite nightly tags") {
+		t.Errorf("expected a Git lookup error, got %v", err)
 	}
 }
 

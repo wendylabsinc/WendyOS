@@ -173,6 +173,11 @@ type Client struct {
 	// Updated after each successful CNI ADD. Protected by mu.
 	serviceIPs map[string]map[string]string
 
+	// serviceIPsLoaded marks the apps whose serviceIPs this process has
+	// completed from the IPAM store (loadServiceAddressesLocked). Protected by
+	// mu.
+	serviceIPsLoaded map[string]bool
+
 	// preparedSnapshots holds a fresh, never-executed writable rootfs prepared
 	// by PrepareImage while chunks are still arriving. CreateContainer consumes
 	// it exactly once. It is guarded separately from mu because image preparation
@@ -787,6 +792,13 @@ func (c *Client) RebuildAppStateCaches(ctx context.Context) {
 	for appID, svcs := range servicesByApp {
 		if _, ok := c.appServices[appID]; !ok {
 			c.appServices[appID] = svcs
+		}
+	}
+	// A service that exited while the agent was down is still in its app's
+	// hosts file, and nothing else would ever take it out.
+	for appID, iso := range isolation {
+		if iso == "isolated" {
+			c.syncServiceHostsLocked(ctx, appID)
 		}
 	}
 	c.logger.Info("Rebuilt app-state caches from labels",
@@ -1793,28 +1805,11 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		}
 	}
 
-	// Inject /etc/hosts bind-mount for isolated multi-service apps so service
-	// names resolve via CNI-assigned IPs.
-	if appCfg.Isolation == "isolated" && len(appCfg.Services) > 1 {
-		// safeJoin rejects separators and dot-only segments, then verifies the
-		// result is directly under the base dir (SOC2-CC6, ISO27001-A.8, NIST-SI-10).
-		hostsPath, err := safeJoin("/run/wendy/hosts", appID)
-		if err != nil {
-			return fmt.Errorf("security: appID %q produces unsafe hosts path: %w", appID, err)
-		}
-		// Always create the directory (os.MkdirAll is idempotent) and seed the
-		// hosts file with IPs already known from previously-started sibling services.
-		// c.mu is held here (defer Unlock above), so reading c.serviceIPs is safe.
-		// Seeding with existing IPs means containers that start late see a useful
-		// /etc/hosts from the first moment rather than an empty file (SOC2-CC6).
-		// The atomic rename in writeHostsFile prevents truncated reads (NIST-SI-10).
-		if err := os.MkdirAll("/run/wendy/hosts", 0o700); err != nil {
-			return fmt.Errorf("creating hosts dir: %w", err)
-		}
-		if err := writeHostsFile(hostsPath, c.serviceIPs[appID]); err != nil {
-			return fmt.Errorf("initialising hosts file for %s: %w", appID, err)
-		}
-		localoci.InjectHostsMount(spec, hostsPath)
+	// Inject /etc/hosts bind-mount for services of isolated apps so service
+	// names resolve via CNI-assigned IPs. c.mu is held here (defer Unlock
+	// above), as mountServiceHosts requires.
+	if err := c.mountServiceHosts(ctx, spec, appCfg, appID, serviceName); err != nil {
+		return err
 	}
 
 	// Give each private network the resolver at its own bridge gateway.
@@ -1940,6 +1935,8 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 				}
 				c.purgePersistedNetworkSandbox(ctx, existing, oldLabels, oldSpec)
 			}
+			// The old task goes down below: its siblings stop resolving it.
+			c.dropServiceAddressLocked(ctx, containerName, oldLabels)
 		} else {
 			return fmt.Errorf("reading previous container network ownership: %w", labelErr)
 		}
@@ -2711,6 +2708,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		}
 		c.recreateHostResolvConfForStart(storedSpec.Mounts)
 		c.recreateMeshResolvConfForStart(storedSpec.Mounts)
+		c.recreateServiceHostsForStart(ctx, storedSpec.Mounts)
 
 		started, proxyErr := c.ensureDBusProxyForStart(ctx, dbusProxyContainerName, storedSpec.Mounts)
 		if proxyErr != nil {
@@ -2884,6 +2882,9 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		return nil, fmt.Errorf("cleaning stale task for %q: %w", appName, err)
 	}
 	staleTaskDuration = time.Since(phaseStarted)
+	// With its old task gone the service is down. It leaves the hosts file
+	// here, before the CNI DEL further down releases its old address.
+	c.dropServiceAddressLocked(ctx, appName, containerLabels)
 	secretDir, err := c.prepareAppSecrets(ctx, container)
 	if err != nil {
 		return nil, fmt.Errorf("preparing app secrets: %w", err)
@@ -3106,7 +3107,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 					delete(c.serviceIPs[appID], serviceName)
 					if serviceName != "" {
 						if path, err := safeJoin("/run/wendy/hosts", appID); err == nil {
-							_ = writeHostsFile(path, c.serviceIPs[appID])
+							_ = c.publishServiceHostsLocked(context.WithoutCancel(ctx), appID, path, false)
 						}
 					}
 					c.mu.Unlock()
@@ -3145,7 +3146,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 					c.mu.Unlock()
 					return nil, failPreparedTask(fmt.Errorf("security: appID %q produces unsafe hosts path: %w", appID, pathErr))
 				}
-				_ = writeHostsFile(hostsPath, c.serviceIPs[appID])
+				_ = c.publishServiceHostsLocked(ctx, appID, hostsPath, false)
 				c.mu.Unlock()
 			} else if _, ok := findMeshEntitlement(entitlements); ok {
 				// Single-service mesh app (serviceName == ""): record the
@@ -3342,6 +3343,11 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	meshIngressStarted = true
 	nanStartLease.committed = true
 	go c.streamOutput(taskCtx, task, exitStatusCh, outputCh, appName, nanTaskAppID, meshIngressRun, outputOwner, stdoutR, stderrR, stdoutW, stderrW)
+
+	// A scan while the app was stopped may have released its last ROS 2 reader.
+	if containerLabels[appconfig.ROS2AnnotationKey] != "" && c.cameraLoopbackProvider != nil {
+		c.cameraLoopbackProvider.RequestROS2CameraRefresh()
+	}
 
 	// Recompute camera-loopback nodes/consumers from truth now that this
 	// container is running: it may have just become an entitled consumer.
@@ -4892,6 +4898,9 @@ func (c *Client) stopOne(ctx context.Context, containerID string) error {
 	}
 	c.mu.Lock()
 	c.forgetRetiredMeshIP(labels)
+	// A stopped service leaves its app's hosts file before its address is
+	// released below.
+	c.dropServiceAddressLocked(ctx, containerID, labels)
 	c.mu.Unlock()
 	spec, _ := container.Spec(ctx)
 	desiredNetworkIdentity, _ := networkIdentityFromLabels(labels)
@@ -5126,6 +5135,7 @@ func (c *Client) StopContainer(ctx context.Context, name string) error {
 		delete(c.appServices, appID)
 		delete(c.appIsolation, appID)
 		delete(c.serviceIPs, appID)
+		delete(c.serviceIPsLoaded, appID)
 	}
 	delete(c.appStopping, appID)
 	appStoppingCleared = true
@@ -5252,6 +5262,8 @@ func (c *Client) deleteOne(ctx context.Context, ctr containerd.Container, wantIm
 		return "", fmt.Errorf("retiring deleted app network: %w", err)
 	}
 	c.forgetRetiredMeshIP(persistedLabels)
+	// As in stopOne: out of the hosts file before the address is released.
+	c.dropServiceAddressLocked(ctx, ctr.ID(), persistedLabels)
 	persistedSpec, _ := ctr.Spec(ctx)
 	releasedSandbox := c.destroyNetworkSandbox(ctx, ctr.ID())
 	if !releasedSandbox {

@@ -30,11 +30,73 @@ def workflow(name):
 
 
 class CIExecutionTests(unittest.TestCase):
+    lan_devices = [
+        {"hostname": "office-ci-pi.local", "isWendyDevice": True},
+        {"displayName": "ci-pi", "ipAddress": "192.0.2.1", "isWendyDevice": True},
+        {"hostname": "ci-printer.local", "isWendyDevice": False},
+        {"hostname": "CI-zeta.local", "isWendyDevice": True},
+        {"hostname": "ci-alpha.local", "isWendyDevice": True},
+    ]
+
+    def run_device_step(self, filename, job, step_id, devices=(), **env):
+        steps = workflow(filename)["jobs"][job]["steps"]
+        command = next(step["run"] for step in steps if step.get("id") == step_id)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ssh = root / "ssh"
+            ssh.write_text(
+                '#!/bin/sh\ncase "$*" in *"os cache clear"*) exit 0;; esac\n'
+                'printf "%s\\n" "$DISCOVERY_JSON"\n'
+            )
+            ssh.chmod(0o755)
+            output = root / "output"
+            result = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", command], cwd=ROOT, timeout=10,
+                env={**os.environ, "PATH": f"{root}{os.pathsep}{os.environ['PATH']}",
+                     "GITHUB_OUTPUT": str(output), "DISCOVERY_JSON": json.dumps({"lanDevices": devices}), **env},
+                capture_output=True, text=True,
+            )
+            matrix = None
+            if output.exists():
+                for line in output.read_text().splitlines():
+                    if line.startswith("matrix="):
+                        matrix = json.loads(line[len("matrix="):])
+            return result, matrix
+
+    def test_explicit_deployment_targets_require_ci_hostname(self):
+        for filename, job in [("integration-tests.yml", "discover"), ("test-templates.yml", "resolve-deploy-devices")]:
+            for hostname in ["CI-bench", "office-ci-bench.local", "192.0.2.1", "ci-invalid host"]:
+                with self.subTest(filename=filename, hostname=hostname):
+                    result, matrix = self.run_device_step(filename, job, "explicit", INPUT_HOSTNAME=hostname)
+                    if hostname == "CI-bench":
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual([host.lower() for host in matrix], ["ci-bench.local"])
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIsNone(matrix)
+
+    def test_template_discovery_uses_first_ci_host(self):
+        result, matrix = self.run_device_step("test-templates.yml", "resolve-deploy-devices", "scan", self.lan_devices)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([host.lower() for host in matrix], ["ci-zeta.local"])
+        result, matrix = self.run_device_step("test-templates.yml", "resolve-deploy-devices", "scan", self.lan_devices[:3])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIsNone(matrix)
+
+    def test_nightly_update_and_retry_only_deploy_to_ci_hosts(self):
+        for retry, expected in [("", ["ci-zeta.local", "ci-alpha.local"]),
+                                (json.dumps(["ci-zeta.local", "office-ci-pi.local", "192.0.2.1"]), ["ci-zeta.local"])]:
+            with self.subTest(retry=retry):
+                result, matrix = self.run_device_step("nightly-os-update.yml", "discover", "scan", self.lan_devices,
+                                                      RETRY_DEVICES=retry)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertCountEqual([host.lower() for host in matrix], expected)
+
     def test_integration_matrix_requires_platforms_except_explicit_target_or_discovery(self):
         step = next(s for s in workflow("integration-tests.yml")["jobs"]["discover"]["steps"]
                     if s.get("id") == "scan")
         for hostname, jobs, required in [("", "all", True), ("", "integration", True),
-                                         ("", "discover", False), ("selected.local", "all", False)]:
+                                         ("", "discover", False), ("ci-selected.local", "all", False)]:
             with self.subTest(hostname=hostname, jobs=jobs), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 ssh = root / "ssh"
@@ -42,7 +104,7 @@ class CIExecutionTests(unittest.TestCase):
 import json, os, sys
 from pathlib import Path
 Path(os.environ["SSH_CALL"]).write_text(json.dumps(sys.argv[1:]))
-print('["selected.local"]')
+print('["ci-selected.local"]')
 ''')
                 ssh.chmod(0o755)
                 call = root / "ssh.json"
@@ -56,7 +118,7 @@ print('["selected.local"]')
                 command = shlex.split(json.loads(call.read_text())[-1])
                 self.assertIn(str(ROOT / ".github/scripts/integration-discover.py"), command)
                 self.assertEqual("--require-platforms" in command, required, command)
-                self.assertEqual(output.read_text().strip(), 'matrix=["selected.local"]')
+                self.assertEqual(output.read_text().strip(), 'matrix=["ci-selected.local"]')
 
     def test_main_e2e_runs_do_not_cancel_each_other_but_pr_pushes_do(self):
         policy = workflow("swift-e2e-tests.yml")["concurrency"]

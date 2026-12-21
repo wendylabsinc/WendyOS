@@ -3,10 +3,12 @@ package builddelivery
 import (
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
@@ -36,7 +38,10 @@ func VerifyBuildBinding(compact, session, input string, roots []*x509.Certificat
 		return empty, err
 	}
 	c = verified.Claims()
-	if now.Unix() < c.IssuedAt || now.Unix() >= c.ValidUntil || input != c.InputSHA256 || builder == nil {
+	if err = clockskew.Window("delivery contract", time.Unix(c.IssuedAt, 0), time.Unix(c.ValidUntil, 0), now); err != nil {
+		return empty, fmt.Errorf("expired delivery or changed build inputs: %w", err)
+	}
+	if input != c.InputSHA256 || builder == nil {
 		return empty, errors.New("expired delivery or changed build inputs")
 	}
 	id, found, err := certs.IdentityFromCert(builder)

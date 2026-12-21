@@ -109,10 +109,7 @@ jobs:
           $SSH "$SSH_ENV && cd '$WORKDIR' && ./go/bin/wendy os cache clear"
 
           RESULT=$($SSH "$SSH_ENV && cd '$WORKDIR' && ./go/bin/wendy discover --json --type lan --timeout 10s")
-          echo "$RESULT" | jq '[.lanDevices[] | select(.isWendyDevice) | {name: .displayName, address: (.hostname // .ipAddress)}]'
-
-          MATRIX=$(echo "$RESULT" | jq -c \
-            '[.lanDevices[] | select(.isWendyDevice and (.hostname // .ipAddress)) | .hostname // .ipAddress]')
+          MATRIX=$(python3 .github/scripts/ci_devices.py <<< "$RESULT")
           if [ -n "$RETRY_DEVICES" ]; then
             echo "Retrying deferred devices: $RETRY_DEVICES"
             MATRIX=$(echo "$MATRIX" | jq -c --argjson retry "$RETRY_DEVICES" \
@@ -121,8 +118,8 @@ jobs:
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
 
           COUNT=$(echo "$MATRIX" | jq 'length')
-          echo "Found $COUNT device(s)."
-          [ "$COUNT" -gt 0 ] || { echo "No WendyOS devices found — nothing to update."; }
+          echo "Selected $COUNT device(s): $MATRIX"
+          [ "$COUNT" -gt 0 ] || { echo "No matching ci- devices found — nothing to update."; }
 
   update:
     name: ${{ matrix.hostname }}

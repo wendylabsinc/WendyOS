@@ -7,8 +7,8 @@ import (
 )
 
 // prepareOperatorDirectory is used only by requested device/mesh discovery.
-// It uses the selected cached primary credential and a bounded LAN browse;
-// discovering nearby devices never starts a Cloud login or credential renewal.
+// It uses the selected cached primary credential and a bounded LAN browse.
+// Callers such as wendy discover handle renewal before opening the directory.
 func prepareOperatorDirectory(ctx context.Context) (*grpcclient.AgentConnection, error) {
 	certificate, operator, err := configuredOperator()
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/netwire"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 )
 
 // RouteProof is detached routing authority, not a transferable announcement.
@@ -135,7 +136,7 @@ func (d *Directory) validHandoff(held routeHandoff, current directoryEntry, chai
 	}
 	leaf, err := x509.ParseCertificate(chain[0])
 	if err != nil || sha256.Sum256(leaf.RawSubjectPublicKeyInfo) != held.key ||
-		time.UnixMilli(held.issued).Before(leaf.NotBefore) || time.UnixMilli(held.expires).After(leaf.NotAfter) ||
+		time.UnixMilli(held.issued).Add(clockskew.Allowance).Before(leaf.NotBefore) || time.UnixMilli(held.expires).After(leaf.NotAfter) ||
 		time.UnixMilli(held.expires).After(id.NotAfter) {
 		return held, false
 	}

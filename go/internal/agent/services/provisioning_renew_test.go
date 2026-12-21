@@ -379,7 +379,7 @@ func TestRenewalNotDueOrExpired(t *testing.T) {
 func TestRenewalAcceptsLeafStampedByPKICoreClock(t *testing.T) {
 	ca := newRenewCA(t)
 	_, endpoint, roots := startFakeRenew(t, func(w http.ResponseWriter, csr *x509.CertificateRequest) {
-		leaf := ca.issue(t, csr.PublicKey, time.Now().Add(2*time.Second), time.Now().Add(90*24*time.Hour))
+		leaf := ca.issue(t, csr.PublicKey, time.Now().Add(30*time.Second), time.Now().Add(90*24*time.Hour)) // pki-core 30 s ahead
 		renewJSON(t, w, http.StatusOK, map[string]string{"certificate": leaf + ca.pem})
 	})
 	svc, _, _ := enrolledForRenewal(t, ca, endpoint, roots)
@@ -388,12 +388,12 @@ func TestRenewalAcceptsLeafStampedByPKICoreClock(t *testing.T) {
 	}
 }
 
-// A leaf that starts days ahead is refused for that reason, and the device
-// keeps the identity it has.
+// A leaf that starts 90 s ahead, more than the clock allowance, is refused for
+// that reason, and the device keeps the identity it has.
 func TestRenewalRefusesLeafNotYetValid(t *testing.T) {
 	ca := newRenewCA(t)
 	_, endpoint, roots := startFakeRenew(t, func(w http.ResponseWriter, csr *x509.CertificateRequest) {
-		leaf := ca.issue(t, csr.PublicKey, time.Now().Add(48*time.Hour), time.Now().Add(90*24*time.Hour))
+		leaf := ca.issue(t, csr.PublicKey, time.Now().Add(90*time.Second), time.Now().Add(90*24*time.Hour))
 		renewJSON(t, w, http.StatusOK, map[string]string{"certificate": leaf + ca.pem})
 	})
 	svc, dir, oldLeaf := enrolledForRenewal(t, ca, endpoint, roots)

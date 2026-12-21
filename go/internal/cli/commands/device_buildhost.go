@@ -73,12 +73,8 @@ func newDeviceBuildHostSetCmd(use, short string, enabled bool) *cobra.Command {
 // warnIfCannotBuild says so when the role was just enabled on a device that has
 // no build engine.
 //
-// Enabling only writes the opt-in marker; the agent does not check for buildkitd
-// and should not, since the role is a policy decision that can legitimately
-// precede installing one. But the success line above tells the developer to go
-// and target this host, and without this the next thing they see is a build
-// failing with FailedPrecondition -- so the message would be a promise the
-// device cannot keep.
+// Enabling starts BuildKit only where WendyOS ships it. Elsewhere the success line
+// above would send the developer to a host that refuses every build.
 //
 // Advisory only. The role IS enabled, the capability probe is best-effort, and a
 // probe that cannot answer must not make a successful enable look failed.

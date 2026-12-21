@@ -2,7 +2,9 @@
 
 This is a [Wendy](https://docs.wendy.dev/latest/) app. Wendy is an open source operating system and developer toolchain for robots, drones, and edge AI devices; the `wendy` CLI builds this project and deploys it to a device over USB-C, the local network, or Wendy Cloud.
 
-{{if .Lite -}}
+{{if .LiteNative -}}
+It targets Wendy Lite on an ESP32 microcontroller as a native ESP-IDF app written in C. `wendy run` matches the app's ESP-IDF toolchain and configuration to the connected device.
+{{- else if .Lite -}}
 It targets Wendy Lite on an ESP32 microcontroller and is written in {{.LanguageName}}. Wendy Lite supports only the `network` entitlement.
 {{- else if .Mac -}}
 It targets Wendy Agent for Mac as a native macOS process, not a Linux container, and is written in {{.LanguageName}}. Native macOS apps do not use WendyOS container entitlements.
@@ -57,8 +59,12 @@ https://docs.wendy.dev/latest/llms.txt lists every page. Each page has a Markdow
 {{- if .Lite}}
 - ESP32 setup: https://docs.wendy.dev/latest/installation/wendy-lite-esp32/
 - Wendy Lite getting started: https://docs.wendy.dev/latest/advanced/wendy-lite/getting-started/
+{{- if .LiteNative}}
+- Native apps: https://docs.wendy.dev/latest/advanced/wendy-lite/native-apps/
+{{- else}}
 - Swift WASM apps: https://docs.wendy.dev/latest/advanced/wendy-lite/wasm-apps/
 - Host API: https://docs.wendy.dev/latest/advanced/wendy-lite/host-api/
+{{- end}}
 {{- else if .Mac}}
 - Wendy Agent for Mac: https://docs.wendy.dev/latest/installation/wendy-agent-macos/
 {{- else}}

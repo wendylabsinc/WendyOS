@@ -336,6 +336,9 @@ type ROS2Target struct {
 	SensorRead  bool   // holds the sensor-read entitlement
 	Running     bool
 	TaskPID     uint32 // pid of the container's init process; 0 when not running
+	// GraphUnresolved means a read failed before camera discovery could
+	// establish the container's liveness or network.
+	GraphUnresolved bool
 }
 
 // ROS2Sidecar describes one running ROS 2 CLI sidecar container. A device with

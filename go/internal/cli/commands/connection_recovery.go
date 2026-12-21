@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	clitimesync "github.com/wendylabsinc/wendy/go/internal/cli/timesync"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
@@ -104,8 +106,9 @@ func stopConnectionRecovery(err error) bool {
 
 // Both direct-device entry points use this sequence; a picker selection runs
 // its clock half (connectPickedLANDevice). The caller supplies a retry of the
-// same endpoint and pin key; recovery never selects another target.
-func recoverAgentConnection(ctx context.Context, nonInteractive bool, cause error, retry func() (*grpcclient.AgentConnection, error)) (*grpcclient.AgentConnection, error) {
+// same endpoint and pin key; recovery never selects another target. device
+// names the target in what recovery prints; empty means "the device".
+func recoverAgentConnection(ctx context.Context, device string, nonInteractive bool, cause error, retry func() (*grpcclient.AgentConnection, error)) (*grpcclient.AgentConnection, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -113,7 +116,7 @@ func recoverAgentConnection(ctx context.Context, nonInteractive bool, cause erro
 		return nil, cause
 	}
 	if !isCertRefreshableError(cause) {
-		conn, err := recoverRejectedHandshake(ctx, cause, retry)
+		conn, err := recoverRejectedHandshake(ctx, device, cause, retry)
 		if err == nil {
 			return conn, nil
 		}
@@ -127,7 +130,7 @@ func recoverAgentConnection(ctx context.Context, nonInteractive bool, cause erro
 // entry points and a picker selection use it. An expired login never gets a
 // time proof: the device refused a certificate that has expired by this
 // computer's own clock, and the device clock cannot change that.
-func recoverRejectedHandshake(ctx context.Context, cause error, retry func() (*grpcclient.AgentConnection, error)) (*grpcclient.AgentConnection, error) {
+func recoverRejectedHandshake(ctx context.Context, device string, cause error, retry func() (*grpcclient.AgentConnection, error)) (*grpcclient.AgentConnection, error) {
 	if login := expiredLoginFrom(cause); login != nil {
 		conn, err, retried := renewExpiredLoginAndRetry(ctx, login, cause, retry)
 		if !retried || err == nil || ctx.Err() != nil {
@@ -137,7 +140,7 @@ func recoverRejectedHandshake(ctx context.Context, cause error, retry func() (*g
 		// evidence now that the certificate is current; diagnose it as usual.
 		cause = err
 	}
-	return autoSyncTimeAndRetry(ctx, cause, retry)
+	return autoSyncTimeAndRetry(ctx, device, cause, retry)
 }
 
 func offerCertRefreshAndRetry(ctx context.Context, nonInteractive bool, cause error, retry func() (*grpcclient.AgentConnection, error)) (*grpcclient.AgentConnection, error) {
@@ -229,7 +232,15 @@ const clockSkewSyncTimeout = 5 * time.Second
 // refreshes and the proof is sent again before every retry.
 var clockSkewRetryDelays = []time.Duration{1500 * time.Millisecond, 3 * time.Second, 6 * time.Second}
 
+// errNoTimeProof marks a proof this computer could not get, as opposed to
+// one it could not send.
+var errNoTimeProof = errors.New("no time proof")
+
 var broadcastTimeFn = func(ctx context.Context) error {
+	if _, _, err := clitimesync.FetchProofPacket(ctx); err != nil {
+		return fmt.Errorf("%w: %w", errNoTimeProof, err)
+	}
+	// Reuses the proof fetched above.
 	_, err := clitimesync.BroadcastTime(ctx)
 	return err
 }
@@ -251,14 +262,6 @@ var waitForTimeProofFn = func(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func clockSkewRetryBudget() time.Duration {
-	var total time.Duration
-	for _, d := range clockSkewRetryDelays {
-		total += d
-	}
-	return total
-}
-
 // One recovery attempt (a bounded series of sends and retries) per CLI
 // invocation, even when multiple targets fail.
 var clockSkewSyncAttempted bool
@@ -276,7 +279,47 @@ func isClockSkewSuspectError(err error) bool {
 	return errors.Is(err, errTLSHandshakeRejected) || isTLSCertificateError(err)
 }
 
-func autoSyncTimeAndRetry(ctx context.Context, cause error, retry func() (*grpcclient.AgentConnection, error)) (*grpcclient.AgentConnection, error) {
+// hostProofStep is the remedy when this computer, not the device, lacks a
+// current time: no proof could be fetched, or only a saved one was sent.
+const hostProofStep = "Connect this computer to the internet so it can fetch a fresh time proof, then retry."
+
+// clockDetailsStep matches tlsRecoveryNextSteps, so JSON mode lists it once.
+const clockDetailsStep = "For connection details rerun with WENDY_TLS_DEBUG=1."
+
+// clockRecoveryError is a failed clock fix, shown as one line and a next
+// step. The wrapped dial error still sets the exit status and JSON code.
+type clockRecoveryError struct {
+	cause    error
+	headline string
+	next     string
+}
+
+func (e *clockRecoveryError) Error() string {
+	return e.headline + "\n  " + e.next + "\n  " + clockDetailsStep
+}
+
+func (e *clockRecoveryError) Unwrap() error { return e.cause }
+
+func (e *clockRecoveryError) NextSteps() []string { return []string{e.next, clockDetailsStep} }
+
+func (e *clockRecoveryError) CLIMessage() string {
+	return tui.ErrorMessage(e.headline) + "\n" +
+		tui.Dim("→ Next:") + " " + strings.ToLower(e.next[:1]) + e.next[1:] + "\n" +
+		tui.Dim("  Details: rerun with WENDY_TLS_DEBUG=1")
+}
+
+// recoveryDeviceName names the target: name, else the host dialled.
+func recoveryDeviceName(name, addr string) string {
+	if name != "" {
+		return name
+	}
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return host
+	}
+	return addr
+}
+
+func autoSyncTimeAndRetry(ctx context.Context, device string, cause error, retry func() (*grpcclient.AgentConnection, error)) (*grpcclient.AgentConnection, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -287,32 +330,41 @@ func autoSyncTimeAndRetry(ctx context.Context, cause error, retry func() (*grpcc
 		return nil, cause
 	}
 	clockSkewSyncAttempted = true
-	fmt.Fprintln(os.Stderr, "Possible device clock error. Attempting to broadcast a signed time proof on the LAN...")
+	subject, object := device, device
+	if device == "" {
+		subject, object = "The device", "the device"
+	}
+	deviceStep := "Connect " + object + " to the internet (Ethernet is simplest) so it can set its clock, then retry."
+	fmt.Fprintln(os.Stderr, tui.WarningMessage(subject+" rejected the connection. Its clock looks wrong."))
 	syncCtx, cancel := context.WithTimeout(ctx, clockSkewSyncTimeout)
 	syncErr := broadcastTimeFn(syncCtx)
 	cancel()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	if errors.Is(syncErr, errNoTimeProof) {
+		if os.Getenv("WENDY_TLS_DEBUG") != "" {
+			fmt.Fprintf(os.Stderr, "[tls-debug] %v\n", syncErr)
+		}
+		return nil, &clockRecoveryError{cause: cause, next: hostProofStep,
+			headline: "Could not get a time proof for " + object + ". Its clock is still wrong."}
+	}
 	if syncErr != nil {
-		fmt.Fprintf(os.Stderr, "Could not broadcast a signed time proof: %v\n", syncErr)
-		return nil, cause
+		return nil, &clockRecoveryError{cause: cause, next: deviceStep,
+			headline: "Could not send " + object + " a time proof: " + strings.ReplaceAll(syncErr.Error(), "\n", "; ")}
 	}
 	cached, age := proofFromCacheFn()
-	source := ""
 	if cached {
-		source = fmt.Sprintf(" (no time server answered, so this is a proof saved %s ago)", age.Round(time.Minute))
+		fmt.Fprintln(os.Stderr, tui.Dim("  Sending it a time proof saved "+formatInstallDuration(age)+" ago (no time server answered)…"))
+	} else {
+		fmt.Fprintln(os.Stderr, tui.Dim("  Sending it a signed time proof…"))
 	}
-	fmt.Fprintf(os.Stderr, "Signed time proof broadcast%s. Retrying the connection for about %s to see whether the device accepted it...\n", source, clockSkewRetryBudget())
-	sent := 1
 	for i, delay := range clockSkewRetryDelays {
 		if i > 0 {
 			// The proof is one unacknowledged datagram per interface. Send it
 			// again: the agent may have joined the group since the last one.
 			sendCtx, cancel := context.WithTimeout(ctx, clockSkewSyncTimeout)
-			if broadcastTimeFn(sendCtx) == nil {
-				sent++
-			}
+			_ = broadcastTimeFn(sendCtx)
 			cancel()
 		}
 		if err := waitForTimeProofFn(ctx, delay); err != nil {
@@ -320,7 +372,7 @@ func autoSyncTimeAndRetry(ctx context.Context, cause error, retry func() (*grpcc
 		}
 		conn, err := retry()
 		if err == nil {
-			fmt.Fprintln(os.Stderr, "Connected after broadcasting the time proof.")
+			installDone(os.Stderr, "Sent it a signed time proof. Connected.")
 			return conn, nil
 		}
 		if ctx.Err() != nil {
@@ -328,19 +380,15 @@ func autoSyncTimeAndRetry(ctx context.Context, cause error, retry func() (*grpcc
 		}
 		if stopConnectionRecovery(err) || !isClockSkewSuspectError(err) || expiredLoginFrom(err) != nil || isCertRefreshableError(err) {
 			// The device now fails for another reason, which its error explains.
-			fmt.Fprintln(os.Stderr, "Connection retry failed after broadcasting the time proof.")
+			fmt.Fprintln(os.Stderr, tui.Dim("  Sent the time proof, but the connection failed for another reason."))
 			return nil, err
 		}
 		cause = err
 	}
-	next := "connect the device to the internet (Ethernet or Wi-Fi) so it can set its own clock, then retry."
+	next := deviceStep
 	if cached {
-		next = "connect this computer to the internet so it can fetch a fresh time proof, then retry."
+		next = hostProofStep
 	}
-	times := fmt.Sprintf("%d times", sent)
-	if sent == 1 {
-		times = "once"
-	}
-	fmt.Fprintf(os.Stderr, "The device still rejected the connection after the time proof was sent %s, so its clock is probably still wrong.\n  Next: %s\n", times, next)
-	return nil, cause
+	return nil, &clockRecoveryError{cause: cause, next: next,
+		headline: subject + " still rejects the connection. Its clock is still wrong."}
 }

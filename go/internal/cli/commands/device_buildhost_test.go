@@ -32,7 +32,7 @@ func TestBuildHostStatusLines_InternetNotReachable(t *testing.T) {
 	got := renderedBuildHostStatus(usbOnlyJetson(), "mesh-1.local")
 	for _, want := range []string{
 		"Builder role: enabled",
-		"BuildKit:     unavailable (install buildkitd there and start it on unix:///run/buildkit/buildkitd.sock)",
+		"BuildKit:     unavailable (" + buildkitdInstallHint + ")",
 		"Internet:     not reachable (cannot resolve registry-1.docker.io)",
 		"`wendy device wifi connect --device mesh-1.local`, or plug in ethernet",
 		"Platform:     linux/arm64",

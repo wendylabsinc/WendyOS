@@ -30,7 +30,9 @@ There is no `applications` YAML source key; campaigns include it automatically.
 At least one trigger is required even when the operator will trigger manually.
 An event trigger matches an application's or agent inference's named event.
 The other trigger form is `model.uncertainty: "> 0.65"`, with a comparison
-against a value in `[0, 1]`. An app must actually publish uncertainty. Do not
+against a value in `[0, 1]`. A range joins a lower bound (`>` or `>=`) and an
+upper bound (`<` or `<=`) with `and`, as in `">= 0.45 and <= 0.65"`; both
+must hold. An app must actually publish uncertainty. Do not
 derive its meaning from the field name or assume all models calibrate it alike.
 
 Before changing a deployed name, inspect its existing plan so the edit retains

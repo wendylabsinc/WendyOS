@@ -21,8 +21,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/buildlog"
 	"github.com/wendylabsinc/wendy/go/internal/cli/espidftoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/litebuild"
+	"github.com/wendylabsinc/wendy/go/internal/cli/processoutput"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
@@ -114,8 +116,12 @@ type liteBuildOptions struct {
 	// required are not used, nothing is asked, and the answers of the last
 	// install are neither used nor replaced.
 	simulator string
-	// out receives the build output; nil is stdout.
-	out io.Writer
+	// out and errOut default to stdout and stderr. Verbose builds
+	// forward the subprocess streams separately.
+	out          io.Writer
+	errOut       io.Writer
+	captureBuild bool
+	verbose      bool
 	// beforeBuild gathers provisioning after the configurator questions.
 	// Its result requests an enrollment capability check on the built firmware.
 	beforeBuild func(defaults []string) (enroll bool, err error)
@@ -349,6 +355,7 @@ func runLiteBuild(ctx context.Context, o liteBuildOptions) error {
 		}
 		return prov.auth != nil, nil
 	}
+	o.captureBuild = true
 	fw, err := buildLiteFirmwareFn(ctx, o)
 	if err != nil {
 		return err
@@ -424,7 +431,7 @@ func checkLiteBuildEnrollment(buildDir string) error {
 }
 
 // buildLiteFirmware returns the merged image and releases the build cache before flashing.
-func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (*liteFirmware, error) {
+func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (_ *liteFirmware, retErr error) {
 	out := o.output()
 	interactive := isInteractiveTerminal()
 
@@ -539,9 +546,30 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (*liteFirmware, 
 		}
 	}
 
+	if o.captureBuild {
+		console := out
+		file, err := buildlog.Create(func(err error) {
+			fmt.Fprintln(console, tui.WarningMessage(err.Error()))
+		})
+		if err != nil {
+			return nil, fmt.Errorf("creating Wendy Lite build log: %w", err)
+		}
+		if o.errOut == nil {
+			o.errOut = os.Stderr
+		}
+		capture := processoutput.New(console, o.errOut, file, o.verbose, tui.Dim)
+		out = capture
+		defer func() {
+			retErr = finishLiteBuildLog(ctx, console, o.errOut, capture, file, retErr)
+		}()
+	}
 	fmt.Fprintln(out)
-	if err := espidftoolchain.EnsureIDFTo(ctx, build.eimVersion, out); err != nil {
+	toolchain := espidftoolchain.EIMToolchain{Version: build.eimVersion, Target: build.chip, Preview: build.preview}
+	if err := ensureLiteEIMToolchain(ctx, toolchain, out, interactive && o.simulator == ""); err != nil {
 		return nil, err
+	}
+	if capture, ok := out.(*processoutput.Capture); ok {
+		capture.StartStep("Building Wendy Lite...")
 	}
 
 	fmt.Fprintf(out, "\nBuild folder: %s\n", dir)
@@ -549,7 +577,7 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (*liteFirmware, 
 	if err != nil {
 		return nil, err
 	}
-	reason, err := liteBuildConfigureReason(dir, model.BuildProfile(result.Inputs), sourceVersion, build.eimVersion)
+	reason, err := liteBuildConfigureReason(ctx, dir, model.BuildProfile(result.Inputs), sourceVersion, build.eimVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -585,13 +613,53 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (*liteFirmware, 
 	if build.companionIDF != "" {
 		// After the main build: it fetches the ESP-Hosted sources that the
 		// companion build uses.
-		fw.companion, err = buildLiteCompanion(ctx, out, dir, build.companionIDF)
+		fw.companion, err = buildLiteCompanion(ctx, out, dir, build.companionIDF, interactive && o.simulator == "")
 		if err != nil {
 			return nil, err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return fw, nil
 }
+
+func finishLiteBuildLog(ctx context.Context, console, stderr io.Writer, capture *processoutput.Capture, file *os.File, err error) error {
+	interrupted := errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
+	if interrupted {
+		err = liteBuildInterrupted{logPath: file.Name()}
+	}
+	if captureErr := capture.Finish(err != nil && !interrupted); captureErr != nil {
+		err = errors.Join(err, fmt.Errorf("Wendy Lite build log: %w", captureErr))
+	}
+	if logErr := buildlog.Finish(file, err == nil, func(err error) {
+		fmt.Fprintln(console, tui.WarningMessage(err.Error()))
+	}); logErr != nil {
+		err = errors.Join(err, fmt.Errorf("finalizing Wendy Lite build log: %w", logErr))
+	}
+	if err != nil && !interrupted {
+		fmt.Fprintln(stderr, liteBuildLogHint(file.Name()))
+	}
+	return err
+}
+
+func liteBuildLogHint(path string) string {
+	return "For more details, see the full log at " + path
+}
+
+type liteBuildInterrupted struct {
+	logPath string
+}
+
+func (e liteBuildInterrupted) Error() string {
+	return "Operation interrupted\n" + liteBuildLogHint(e.logPath)
+}
+
+func (e liteBuildInterrupted) CLIMessage() string { return e.Error() }
+
+func (e liteBuildInterrupted) Unwrap() error { return context.Canceled }
+
+func (e liteBuildInterrupted) NextSteps() []string { return []string{liteBuildLogHint(e.logPath)} }
 
 // liteBuildGOOS is the operating system of the build; tests replace it.
 var liteBuildGOOS = runtime.GOOS
@@ -627,7 +695,7 @@ const (
 //
 // build.sh does not choose an ESP-IDF version: it refuses to run unless the
 // active one is the version it names, which espnow_companion_idf must match.
-func buildLiteCompanion(ctx context.Context, out io.Writer, dir, eimVersion string) (*liteCompanionDownload, error) {
+func buildLiteCompanion(ctx context.Context, out io.Writer, dir, eimVersion string, interactive bool) (*liteCompanionDownload, error) {
 	folder := filepath.Join(dir, liteCompanionFolder)
 	if companion, err := readLiteCompanion(folder); err == nil {
 		fmt.Fprintf(out, "\nReusing the ESP-NOW companion firmware %s of the build folder.\n", companion.companion.BuildID)
@@ -639,7 +707,7 @@ func buildLiteCompanion(ctx context.Context, out io.Writer, dir, eimVersion stri
 		return nil, fmt.Errorf("removing the ESP-NOW companion folder: %w", err)
 	}
 	staging := filepath.Join(liteCompanionFolder, liteCompanionStaging)
-	if err := runLiteCompanionBuildFn(ctx, out, dir, eimVersion, staging); err != nil {
+	if err := runLiteCompanionBuildFn(ctx, out, dir, eimVersion, staging, interactive); err != nil {
 		return nil, err
 	}
 
@@ -666,14 +734,18 @@ func buildLiteCompanion(ctx context.Context, out io.Writer, dir, eimVersion stri
 // runLiteCompanionBuildFn installs ESP-IDF eimVersion when it is missing,
 // then runs build.sh in dir, with staging (relative to dir) as its staging
 // folder; tests replace it.
-var runLiteCompanionBuildFn = func(ctx context.Context, out io.Writer, dir, eimVersion, staging string) error {
+var runLiteCompanionBuildFn = func(ctx context.Context, out io.Writer, dir, eimVersion, staging string, interactive bool) error {
 	fmt.Fprintln(out)
-	if err := espidftoolchain.EnsureIDFTo(ctx, eimVersion, out); err != nil {
+	toolchain := espidftoolchain.EIMToolchain{Version: eimVersion, Target: "esp32c6"}
+	if err := ensureLiteEIMToolchain(ctx, toolchain, out, interactive); err != nil {
 		return err
+	}
+	if capture, ok := out.(*processoutput.Capture); ok {
+		capture.StartStep("Building Wendy Lite ESP-NOW companion...")
 	}
 	args := []string{liteCompanionSource, staging}
 	cmd := espidftoolchain.EIMScriptCommandContext(ctx, eimVersion, liteCompanionScript, args...)
-	if err := runLiteEIMCommand(out, dir, cmd, eimVersion, liteCompanionScript, args); err != nil {
+	if err := runLiteEIMCommand(ctx, out, dir, cmd, eimVersion, liteCompanionScript, args); err != nil {
 		return fmt.Errorf("%s: %w", liteCompanionScript, err)
 	}
 	return nil
@@ -742,10 +814,9 @@ func ensureLiteBuildEIM(ctx context.Context, offer bool) error {
 	return nil
 }
 
-// openLiteBuildFolder returns the build folder of the Wendy Lite version to
-// build, and that version: the nightly tag with nightly, else version, else
-// the latest release (see litebuild.ResolveSource) of the wendy-lite
-// repository at url. Its progress goes to out. It locks the build cache
+// openLiteBuildFolder resolves the requested Wendy Lite version at url
+// (see litebuild.ResolveSource) and returns its build folder and source.
+// Its progress goes to out. It locks the build cache
 // first: release unlocks it, and calling it more than once is harmless. It
 // checks that the version has a master configuration that this CLI loads
 // (checkLiteBuildSource): a version without it changes nothing in the
@@ -800,7 +871,7 @@ func openLiteBuildFolder(ctx context.Context, out io.Writer, url string, nightly
 func liteBuildRequest(nightly bool, version string) string {
 	switch {
 	case nightly:
-		return "the wendy-lite " + litebuild.NightlyTag + " tag"
+		return "the latest Wendy Lite nightly tag"
 	case version != "":
 		return "wendy-lite " + version
 	}
@@ -881,21 +952,30 @@ func (o liteBuildOptions) withVersionHint(err error) error {
 // liteBuildConfigureReason tells why the wendy-lite checkout in dir needs
 // tools/configure.py for the build profile and the version (see
 // litebuild.ConfigureReason), or for ESP-IDF eimVersion: the CMake
-// configuration is missing, or was made with another ESP-IDF version. It
+// configuration is missing, or was made with another ESP-IDF version or
+// Python environment. It
 // returns "" when the checkout is configured, and idf.py build is then
 // incremental.
-func liteBuildConfigureReason(dir, profile, version, eimVersion string) (string, error) {
+func liteBuildConfigureReason(ctx context.Context, dir, profile, version, eimVersion string) (string, error) {
 	reason, err := litebuild.ConfigureReason(dir, profile, version)
 	if err != nil || reason != "" {
 		return reason, err
 	}
-	if _, err := os.Stat(filepath.Join(dir, "build", "CMakeCache.txt")); err != nil {
+	cachedPython, err := espidftoolchain.CachedBuildPython(dir)
+	if errors.Is(err, os.ErrNotExist) {
 		return "the build folder has no CMake configuration", nil
+	}
+	if err != nil {
+		return "", err
 	}
 	if configured := espidftoolchain.BuildIDFVersion(dir); configured != "" && !espidftoolchain.SameIDFVersion(configured, eimVersion) {
 		return fmt.Sprintf("the build folder was configured with ESP-IDF %s, and this build uses ESP-IDF %s", configured, eimVersion), nil
 	}
-	return "", nil
+	changed, err := espidftoolchain.EIMBuildPythonChanged(ctx, eimVersion, cachedPython)
+	if changed {
+		return "the ESP-IDF Python interpreter path changed", nil
+	}
+	return "", err
 }
 
 // resetLiteBuildFolder prepares the wendy-lite checkout in dir for
@@ -916,18 +996,23 @@ func resetLiteBuildFolder(ctx context.Context, dir string) error {
 }
 
 // runLiteBuildCommand runs name in dir, in the environment of the ESP-IDF
-// version (an eim name), with its standard output in out and its errors in
-// the terminal.
+// version (an eim name), writing both streams to the capture when enabled.
 func runLiteBuildCommand(ctx context.Context, out io.Writer, dir, version, name string, args ...string) error {
-	return runLiteEIMCommand(out, dir, espidftoolchain.EIMCommandContext(ctx, version, name, args...), version, name, args)
+	return runLiteEIMCommand(ctx, out, dir, espidftoolchain.EIMCommandContext(ctx, version, name, args...), version, name, args)
 }
 
 // runLiteEIMCommand runs cmd, an eim run command of name and args, in dir.
-func runLiteEIMCommand(out io.Writer, dir string, cmd *exec.Cmd, version, name string, args []string) error {
+func runLiteEIMCommand(ctx context.Context, out io.Writer, dir string, cmd *exec.Cmd, version, name string, args []string) error {
 	cmd.Dir = dir
+	message := fmt.Sprintf("Running in ESP-IDF %s: %s %s", version, name, strings.Join(args, " "))
+	if capture, ok := out.(*processoutput.Capture); ok {
+		fmt.Fprintln(capture, message)
+		cmd.Env = append(cmd.Environ(), "PYTHONUNBUFFERED=1")
+		return capture.Run(ctx, cmd)
+	}
+	fmt.Fprintf(out, "\n%s\n", tui.Dim(message))
 	cmd.Stdout = out
 	cmd.Stderr = os.Stderr
-	fmt.Fprintf(out, "\n%s\n", tui.Dim(fmt.Sprintf("Running in ESP-IDF %s: %s %s", version, name, strings.Join(args, " "))))
 	return cmd.Run()
 }
 

@@ -114,6 +114,7 @@ func TestAppDefaultsText(t *testing.T) {
 # Command line: board=c61_board cloud_tunnel=true
 # The partition table lines (CONFIG_PARTITION_TABLE_*) of the firmware are left out.
 CONFIG_WENDY_BUILD_PROFILE="{\"board\":\"c61_board\",\"cloud_tunnel\":true}"
+CONFIG_WENDY_BOARD="c61_board"
 CONFIG_WENDY_VERSION="abc1234def"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_WENDY_CLOUD_TUNNEL=y

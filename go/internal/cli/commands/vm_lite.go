@@ -56,7 +56,7 @@ func prepareLiteFlash(name string, data []byte) ([]byte, error) {
 // createLiteSimulator creates a stopped Wendy Lite simulator. Without
 // opts.Image, it builds Wendy Lite from source for the simulator profile, as
 // wendy install builds it for a board (buildLiteFirmware): the latest
-// release, the nightly tag with opts.Nightly, or opts.Version.
+// release, the latest nightly with opts.Nightly, or opts.Version.
 func createLiteSimulator(ctx context.Context, store *vm.Store, opts wendymcp.SimulatorCreateOptions) (*wendymcp.SimulatorInfo, error) {
 	if opts.Image != "" && opts.Version != "" {
 		return nil, fmt.Errorf("image and version cannot be combined")
@@ -218,7 +218,9 @@ func connectLiteSimulator(ctx context.Context, name, addr string) (*SelectedDevi
 			return nil, err
 		}
 		client := liteclient.NewWendyLiteClient()
-		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
+		// Simulator connections on GitHub-hosted runners can take 4–6 seconds,
+		// mostly in the TLS handshake. Leave room for slower runs.
+		attempt, cancel := context.WithTimeout(ctx, 12*time.Second)
 		err = client.ConnectInsecureContext(attempt, addr)
 		cancel()
 		if err == nil {
