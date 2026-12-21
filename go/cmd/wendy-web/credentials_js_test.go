@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/hpke"
 	"os"
 	"strings"
 	"syscall/js"
@@ -382,4 +383,142 @@ func goBytes(v js.Value) []byte {
 	b := make([]byte, v.Length())
 	js.CopyBytesToGo(b, v)
 	return b
+}
+
+// A key an earlier worker kept in a sign-in record survives that record's
+// removal by sign-out, or its replacement by another issuer's sign-in, when
+// the record names a complete identity; only that identity gets it back.
+func TestLegacyKeysSurviveRecordRemoval(t *testing.T) {
+	const first, second = "https://auth.test/realms/first", "https://auth.test/realms/second"
+	profile := func(issuer string) browserauth.Profile {
+		return browserauth.Profile{Issuer: issuer, Tenant: "tenant", Subject: "operator"}
+	}
+	setup := func(t *testing.T) (js.Value, hpke.PrivateKey) {
+		idb := loadCredentialScript(t)
+		signInAs(t, first)
+		legacy, _ := registrycrypto.KEM.GenerateKey()
+		raw, _ := legacy.Bytes()
+		legacySeed(t, "registry", raw)
+		legacySeed(t, "approval", bytes.Repeat([]byte{9}, 32))
+		return idb, legacy
+	}
+	firstGetsIt := func(t *testing.T, legacy hpke.PrivateKey) {
+		t.Helper()
+		signInAs(t, first)
+		got, err := browserRegistryKey(profile(first), false, false)
+		if err != nil || !bytes.Equal(got.PublicKey().Bytes(), legacy.PublicKey().Bytes()) {
+			t.Fatalf("original account lost its registry key: %v", err)
+		}
+		if _, err := browserApprovalKey(profile(first), false, false); err != nil {
+			t.Fatalf("original account lost its approval key: %v", err)
+		}
+	}
+	signedOut := func(t *testing.T, idb js.Value) {
+		t.Helper()
+		if idb.Call("has", "tenant:operator").Bool() {
+			t.Fatal("sign-out kept the sign-in record")
+		}
+	}
+	t.Run("sign out of everything", func(t *testing.T) {
+		idb, legacy := setup(t)
+		if _, err := storageCall("forget", ""); err != nil {
+			t.Fatal(err)
+		}
+		signedOut(t, idb)
+		firstGetsIt(t, legacy)
+	})
+	t.Run("sign out of the tenant", func(t *testing.T) {
+		idb, legacy := setup(t)
+		if _, err := storageCall("forget", "tenant"); err != nil {
+			t.Fatal(err)
+		}
+		signedOut(t, idb)
+		firstGetsIt(t, legacy)
+	})
+	t.Run("clear", func(t *testing.T) {
+		idb, legacy := setup(t)
+		if err := (browserCredentialStore{}).Clear(); err != nil {
+			t.Fatal(err)
+		}
+		signedOut(t, idb)
+		firstGetsIt(t, legacy)
+	})
+	t.Run("another issuer signs in", func(t *testing.T) {
+		idb, legacy := setup(t)
+		signInAs(t, second)
+		if legacyFields(idb) {
+			t.Fatal("record keys carried to another issuer")
+		}
+		if _, err := browserRegistryKey(profile(second), false, false); err == nil {
+			t.Fatal("another issuer got the registry key")
+		}
+		if _, err := browserApprovalKey(profile(second), false, false); err == nil {
+			t.Fatal("another issuer got the approval key")
+		}
+		firstGetsIt(t, legacy)
+	})
+	t.Run("a newer key in the store wins", func(t *testing.T) {
+		_, _ = setup(t)
+		newer, err := browserRegistryKey(profile(first), true, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := storageCall("forget", ""); err != nil {
+			t.Fatal(err)
+		}
+		signInAs(t, first)
+		if got, err := browserRegistryKey(profile(first), false, false); err != nil || !bytes.Equal(got.PublicKey().Bytes(), newer.PublicKey().Bytes()) {
+			t.Fatalf("record key replaced the newer one: %v", err)
+		}
+	})
+	for name, session := range map[string]string{
+		"no issuer":    `{"version":2,"profile":{"tenant":"tenant","subject":"operator"}}`,
+		"no subject":   `{"version":2,"profile":{"issuer":"` + first + `","tenant":"tenant"}}`,
+		"another slot": `{"version":2,"profile":{"issuer":"` + first + `","tenant":"tenant","subject":"someone"}}`,
+		"not JSON":     `not json`,
+	} {
+		t.Run("incomplete identity: "+name, func(t *testing.T) {
+			idb := loadCredentialScript(t)
+			if err := (browserCredentialStore{}).SaveWrapped([]byte(session), bytes.Repeat([]byte{1}, 32), "operator-key:tenant:operator"); err != nil {
+				t.Fatal(err)
+			}
+			legacy, _ := registrycrypto.KEM.GenerateKey()
+			raw, _ := legacy.Bytes()
+			legacySeed(t, "registry", raw)
+			if _, err := storageCall("forget", ""); err != nil {
+				t.Fatal(err)
+			}
+			signedOut(t, idb)
+			for _, issuer := range []string{first, second} {
+				signInAs(t, issuer)
+				if _, err := browserRegistryKey(profile(issuer), false, false); err == nil {
+					t.Fatalf("%s got a key from a record with an incomplete identity", issuer)
+				}
+			}
+			keys := 0
+			idb.Call("forEach", js.FuncOf(func(_ js.Value, args []js.Value) any {
+				if strings.HasPrefix(args[1].String(), "keys:") {
+					keys++
+				}
+				return nil
+			}))
+			if keys != 0 {
+				t.Fatal("key store entry made from an incomplete identity")
+			}
+		})
+	}
+}
+
+// A record key that cannot move never blocks sign-out.
+func TestBrokenLegacyKeyDoesNotBlockSignOut(t *testing.T) {
+	idb := loadCredentialScript(t)
+	signInAs(t, "https://auth.test")
+	legacySeed(t, "registry", bytes.Repeat([]byte{1}, 32))
+	js.Global().Call("eval", `{ const r = fakeIDB.get("tenant:operator"); r.wrappedRegistryKey = new Uint8Array(48).buffer; fakeIDB.set("tenant:operator", r); }`)
+	if _, err := storageCall("forget", ""); err != nil {
+		t.Fatalf("sign-out failed: %v", err)
+	}
+	if idb.Call("has", "tenant:operator").Bool() {
+		t.Fatal("sign-out kept the record")
+	}
 }

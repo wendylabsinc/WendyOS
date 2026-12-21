@@ -105,6 +105,67 @@ self.wendyCredentials = (() => {
         (!tenant || key.startsWith(tenant + ":")),
     );
   }
+  async function putSessionKey(label, key, kind) {
+    keyFields(kind);
+    const wrappingKey = await crypto.subtle.generateKey(
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"],
+    );
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const wrapped = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: new TextEncoder().encode(kind + "\n" + label) },
+      wrappingKey,
+      key,
+    );
+    const slot = keysOf(label);
+    const entry = (await get(slot)) || {};
+    await transaction("readwrite", (store) =>
+      store.put({ ...entry, [kind]: { wrappingKey, iv, wrapped } }, slot),
+    );
+  }
+
+  // A key an earlier worker kept in a sign-in record moves to the account's
+  // key store before the record is removed or replaced by another account,
+  // when the record names a complete identity: its profile's issuer, tenant
+  // and subject, and the slot it is in. Otherwise it goes with the record.
+  // Never blocks the removal: a key that cannot move is dropped.
+  async function rescueRecordKeys(slot) {
+    try {
+      const record = await get(slot);
+      if (typeof record !== "object" || !record) return;
+      let profile;
+      try {
+        profile = JSON.parse(sessionOf(record))?.profile;
+      } catch {
+        return;
+      }
+      const { issuer, tenant, subject } = profile ?? {};
+      const complete = [issuer, tenant, subject].every(
+        (f) => typeof f === "string" && f !== "" && !f.includes("\n"),
+      );
+      if (!complete || slot !== tenant + ":" + subject) return;
+      const label = "session-key\n" + issuer + "\n" + tenant + "\n" + subject;
+      const aad = "operator-key:" + slot;
+      for (const kind of KEY_KINDS) {
+        const f = keyFields(kind);
+        if (!record[f.wrapped] || (await get(keysOf(label)))?.[kind]) continue;
+        const key = new Uint8Array(
+          await crypto.subtle.decrypt(
+            { name: "AES-GCM", iv: record[f.iv], additionalData: new TextEncoder().encode(kind + "-" + aad) },
+            record[f.wrapping],
+            record[f.wrapped],
+          ),
+        );
+        try {
+          await putSessionKey(label, key, kind);
+        } finally {
+          key.fill(0);
+        }
+      }
+    } catch {}
+  }
+
   // WDY-3920, as the console does: the operator key's ML-DSA seed is
   // AES-GCM-encrypted under a NON-extractable WebCrypto key stored next to it
   // as a CryptoKey. Page script cannot export that key, but script running in
@@ -178,7 +239,7 @@ self.wendyCredentials = (() => {
           for (const field of Object.values(keyFields(kind)))
             if (previous[field] !== undefined) kept[field] = previous[field];
         if (previous.lteKept !== undefined) kept.lteKept = previous.lteKept;
-      }
+      } else await rescueRecordKeys(slot);
       await transaction("readwrite", (store) => {
         store.put({ session, wrappingKey, iv, wrappedSeed, ...kept }, slot);
         return store.put(slot, CURRENT);
@@ -249,33 +310,18 @@ self.wendyCredentials = (() => {
         ),
       );
     },
-    saveSessionKey: async (label, key, kind) => {
-      keyFields(kind);
-      const wrappingKey = await crypto.subtle.generateKey(
-        { name: "AES-GCM", length: 256 },
-        false,
-        ["encrypt", "decrypt"],
-      );
-      const iv = crypto.getRandomValues(new Uint8Array(12));
-      const wrapped = await crypto.subtle.encrypt(
-        { name: "AES-GCM", iv, additionalData: new TextEncoder().encode(kind + "\n" + label) },
-        wrappingKey,
-        key,
-      );
-      const slot = keysOf(label);
-      const entry = (await get(slot)) || {};
-      await transaction("readwrite", (store) =>
-        store.put({ ...entry, [kind]: { wrappingKey, iv, wrapped } }, slot),
-      );
-    },
+    saveSessionKey: putSessionKey,
     clear: async () => {
       const slot = await currentSlot();
-      if (slot) await transaction("readwrite", (store) => store.delete(slot));
+      if (!slot) return;
+      await rescueRecordKeys(slot);
+      await transaction("readwrite", (store) => store.delete(slot));
     },
     // Removes every saved sign-in to tenant, or every saved sign-in.
     forget: async (tenant) => {
       await currentSlot();
       const doomed = await slots(tenant);
+      for (const slot of doomed) await rescueRecordKeys(slot);
       if (!tenant) doomed.push(CURRENT);
       if (doomed.length)
         await transaction("readwrite", (store) => {
