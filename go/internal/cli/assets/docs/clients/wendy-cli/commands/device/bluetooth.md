@@ -27,7 +27,8 @@ Bluetooth tab in `wendy device pair`.
 |-----|--------|
 | `↑`/`↓` | Move the selection |
 | `←`/`→` | Scroll the table horizontally (when it overflows) |
-| `enter` | Connect to the selected peripheral (pairs and trusts it) |
+| `enter` | Connect to the selected peripheral (pair and trust). During a scan, queue the connection until the scan finishes. |
+| `c` | Cancel a queued connection |
 | `d` | Disconnect the selected (connected) peripheral |
 | `f` | Forget the selected (paired) peripheral |
 | `h` | Show or hide unnamed peripherals |

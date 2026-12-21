@@ -192,22 +192,93 @@ func TestEnterOnConnectedDeviceFlashesNoAction(t *testing.T) {
 	}
 }
 
-func TestEnterWhileScanningFlashesNoConnect(t *testing.T) {
+func TestEnterDuringScanConnectsOnceToOriginalAddress(t *testing.T) {
 	h := &fakeHandler{}
-	// NewModel starts in the scanning state; connecting during an active
-	// discovery can fail at the HCI level, so enter must be gated.
-	m := NewModel([]Peripheral{{Name: "Buds", Address: "BB"}}).WithHandler(h)
-	m.table.SetCursor(0)
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	m = next.(Model)
-	if h.connectCalls != 0 {
-		t.Errorf("connect must not dispatch while a scan is running")
+	m := NewModel(nil).WithHandler(h)
+	m, _ = updateModel(m, ScanResultMsg{Peripherals: []Peripheral{
+		{Name: "Buds", Address: "BB"},
+		{Name: "Watch", Address: "CC"},
+	}})
+	m, cmd := updateModel(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd != nil || m.busy || m.flashIsError || !strings.Contains(m.View(), "Queued connection to Buds") {
+		t.Fatalf("expected a persistent queue notice during discovery: %s", m.View())
 	}
-	if m.busy {
-		t.Errorf("model must not go busy for a gated connect")
+	m = sendKey(m, "down")
+	m = sendKey(m, "enter")
+	// A later batch inserts a different device at the original row and
+	// updates the queued device's name. Neither index nor cursor is its ID.
+	m, next := updateModel(m, ScanResultMsg{Peripherals: []Peripheral{
+		{Name: "Buds", Address: "AA"},
+		{Name: "Headphones", Address: "BB"},
+	}})
+	if h.connectCalls != 0 || next == nil {
+		t.Fatal("connect must wait for the end of the scan stream")
 	}
-	if m.flashMessage == "" {
-		t.Errorf("expected a 'scan in progress' flash")
+	m, connect := updateModel(m, next())
+	if h.connectCalls != 1 || h.lastAddress != "BB" || !m.busy || !strings.Contains(m.flashMessage, "Connecting to Headphones") {
+		t.Fatalf("unexpected dispatch: calls=%d address=%q status=%q", h.connectCalls, h.lastAddress, m.flashMessage)
+	}
+	m = runCmd(m, connect)
+	if m.busy || len(m.peripherals) != 3 {
+		t.Fatalf("wrong connect result: %+v", m.peripherals)
+	}
+	for _, p := range m.peripherals {
+		if p.Connected != (p.Address == "BB") {
+			t.Errorf("unexpected connection state: %+v", p)
+		}
+	}
+	m = finishScan(sendKey(m, "r"))
+	if h.connectCalls != 1 || m.flashMessage != "" {
+		t.Fatal("a later scan replayed the queued connection")
+	}
+}
+
+func TestQueuedConnectRechecksScanOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		results []Peripheral
+		err     error
+		want    string
+	}{
+		{"failed", nil, errors.New("radio unavailable"), "Scan failed: radio unavailable"},
+		{"missing", []Peripheral{{Name: "Buds", Address: "AA"}}, nil, "Could not find Buds"},
+		{"connected", []Peripheral{{Name: "Buds", Address: "BB", Connected: true}}, nil, "Already connected to Buds"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &fakeHandler{}
+			buds := Peripheral{Name: "Buds", Address: "BB"}
+			m := finishScan(NewModel([]Peripheral{buds}).WithHandler(h))
+			m = sendKey(sendKey(m, "r"), "enter")
+			m, _ = updateModel(m, ScanResultMsg{Peripherals: tc.results})
+			m, _ = updateModel(m, ScanDoneMsg{Err: tc.err})
+			if h.connectCalls != 0 || m.busy || !strings.Contains(m.flashMessage, tc.want) {
+				t.Fatalf("calls=%d busy=%v status=%q", h.connectCalls, m.busy, m.flashMessage)
+			}
+			m = sendKey(m, "r")
+			m, _ = updateModel(m, ScanResultMsg{Peripherals: []Peripheral{buds}})
+			m, _ = updateModel(m, ScanDoneMsg{})
+			if h.connectCalls != 0 {
+				t.Fatal("a later scan retried the canceled connection")
+			}
+		})
+	}
+}
+
+func TestQueuedConnectCanBeCanceled(t *testing.T) {
+	for _, key := range []string{"c", "q"} {
+		h := &fakeHandler{}
+		m := NewModel(nil).WithHandler(h)
+		m, done := updateModel(m, ScanResultMsg{Peripherals: []Peripheral{{Name: "Buds", Address: "BB", Paired: true}}})
+		m = sendKey(m, "enter")
+		m = sendKey(m, "f")
+		if h.forgetCalls != 0 || !strings.Contains(m.View(), "c cancel") {
+			t.Fatal("a competing operation displaced the queued connection")
+		}
+		m = sendKey(m, key)
+		m, _ = updateModel(m, done())
+		if h.connectCalls != 0 || m.done != (key == "q") || strings.Contains(m.View(), "Queued") {
+			t.Errorf("%s did not cancel the queued connection", key)
+		}
 	}
 }
 
