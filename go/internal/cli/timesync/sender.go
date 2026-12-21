@@ -162,14 +162,36 @@ type multicastPacketConn interface {
 
 var (
 	listMulticastInterfaces = net.Interfaces
-	newMulticastPacketConn  = func() (multicastPacketConn, error) {
-		conn, err := net.ListenPacket("udp4", "0.0.0.0:0")
+	listInterfaceAddrs      = func(iface *net.Interface) ([]net.Addr, error) { return iface.Addrs() }
+	// newMulticastPacketConn binds to local, or to the wildcard when local is nil.
+	newMulticastPacketConn = func(local net.IP) (multicastPacketConn, error) {
+		addr := "0.0.0.0:0"
+		if local != nil {
+			addr = net.JoinHostPort(local.String(), "0")
+		}
+		conn, err := net.ListenPacket("udp4", addr)
 		if err != nil {
 			return nil, err
 		}
 		return ipv4.NewPacketConn(conn), nil
 	}
 )
+
+// interfaceIPv4 lists iface's IPv4 addresses. The proof is sent from each:
+// a device that routes only over this link drops packets from other sources.
+func interfaceIPv4(iface *net.Interface) []net.IP {
+	addrs, err := listInterfaceAddrs(iface)
+	if err != nil {
+		return nil
+	}
+	var ips []net.IP
+	for _, addr := range addrs {
+		if ipn, ok := addr.(*net.IPNet); ok && ipn.IP.To4() != nil {
+			ips = append(ips, ipn.IP.To4())
+		}
+	}
+	return ips
+}
 
 func sendMulticast(pkt []byte) error {
 	dst, err := net.ResolveUDPAddr("udp4", multicastAddr)
@@ -183,40 +205,28 @@ func sendMulticast(pkt []byte) error {
 
 	sent := 0
 	var failures []error
+	send := func(iface *net.Interface, source net.IP) bool {
+		if err := sendFrom(pkt, iface, source, dst); err != nil {
+			failures = append(failures, err)
+			return false
+		}
+		sent++
+		return true
+	}
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 ||
 			iface.Flags&net.FlagLoopback != 0 ||
 			iface.Flags&net.FlagMulticast == 0 {
 			continue
 		}
-
-		conn, err := newMulticastPacketConn()
-		if err != nil {
-			failures = append(failures, fmt.Errorf("%s: opening UDP socket: %w", iface.Name, err))
-			continue
+		sentHere := false
+		for _, source := range interfaceIPv4(&iface) {
+			sentHere = send(&iface, source) || sentHere
 		}
-
-		// Setting the outgoing interface is essential on multi-homed hosts. A
-		// wildcard UDP dial follows only the default multicast route, causing
-		// every iteration to leave through the same interface (for example Wi-Fi)
-		// even when the Wendy device is attached over USB Ethernet.
-		if err := conn.SetMulticastInterface(&iface); err != nil {
-			failures = append(failures, fmt.Errorf("%s: selecting multicast interface: %w", iface.Name, err))
-			_ = conn.Close()
-			continue
+		// No IPv4 address, or none could be bound: send unbound.
+		if !sentHere {
+			send(&iface, nil)
 		}
-		if err := conn.SetMulticastTTL(multicastTTL); err != nil {
-			failures = append(failures, fmt.Errorf("%s: setting multicast TTL: %w", iface.Name, err))
-			_ = conn.Close()
-			continue
-		}
-		if _, err := conn.WriteTo(pkt, nil, dst); err != nil {
-			failures = append(failures, fmt.Errorf("%s: sending multicast packet: %w", iface.Name, err))
-			_ = conn.Close()
-			continue
-		}
-		sent++
-		_ = conn.Close()
 	}
 
 	if sent > 0 {
@@ -226,4 +236,30 @@ func sendMulticast(pkt []byte) error {
 		return fmt.Errorf("broadcasting time proof: %w", errors.Join(failures...))
 	}
 	return errors.New("broadcasting time proof: no active multicast-capable network interfaces")
+}
+
+// sendFrom sends pkt out of iface from source, or unbound when source is nil.
+func sendFrom(pkt []byte, iface *net.Interface, source net.IP, dst net.Addr) error {
+	name := iface.Name
+	if source != nil {
+		name += " (" + source.String() + ")"
+	}
+	conn, err := newMulticastPacketConn(source)
+	if err != nil {
+		return fmt.Errorf("%s: opening UDP socket: %w", name, err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	// Without this, every copy follows the default multicast route and leaves
+	// through the same interface (for example Wi-Fi), not the device's link.
+	if err := conn.SetMulticastInterface(iface); err != nil {
+		return fmt.Errorf("%s: selecting multicast interface: %w", name, err)
+	}
+	if err := conn.SetMulticastTTL(multicastTTL); err != nil {
+		return fmt.Errorf("%s: setting multicast TTL: %w", name, err)
+	}
+	if _, err := conn.WriteTo(pkt, nil, dst); err != nil {
+		return fmt.Errorf("%s: sending multicast packet: %w", name, err)
+	}
+	return nil
 }
