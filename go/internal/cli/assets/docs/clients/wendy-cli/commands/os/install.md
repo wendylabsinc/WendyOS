@@ -97,7 +97,7 @@ To enter bootloader mode: hold the BOOT button, press RESET, then release BOOT.
 
 ### 2. Firmware build
 
-Wendy Lite is built from its sources: the latest release by default, the nightly build with `--nightly`, or the version, branch or commit given with `--version`. The build questions choose the board and its options; the answers of the last run are the defaults. The sources and the build stay in the CLI cache, so the next build of the same version is incremental.
+The CLI builds Wendy Lite from the latest stable release by default. Use `--nightly` for the newest timestamped nightly tag or `--version` for a specific version, tag, branch or commit. The build questions choose the board and its options. The answers from the last run are the defaults. The sources and the build stay in the CLI cache, so the next build of the same version is incremental.
 
 Immediately before any chip-specific initialization or flash erase, the ROM bootloader's detected chip model is checked against the chip of the selected board; a mismatch is rejected before firmware is written. Wendy Lite currently supports ESP32-C5, C6, C61, P4, S3 and S31 targets.
 

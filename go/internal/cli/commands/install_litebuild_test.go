@@ -524,7 +524,7 @@ func TestWendyConfPayload(t *testing.T) {
 type liteTestCommits struct {
 	old     string // tag v0.9.0, without master configuration
 	release string // tag v1.0.0, the latest release
-	nightly string // tag nightly
+	nightly string // timestamped nightly tag
 	branch  string // the tip of the branch feature/x
 	future  string // the tip of the branch future: master configuration format 2.0
 	broken  string // the tip of the branch broken: format 1.0 with an unknown key
@@ -578,7 +578,7 @@ func liteTestRepo(t *testing.T) (string, liteTestCommits) {
 	c.release = commit("release")
 	git("tag", "v1.0.0")
 	c.nightly = commit("nightly")
-	git("tag", "nightly")
+	git("tag", "nightly-20261221T095359")
 	git("checkout", "--quiet", "-b", "feature/x")
 	c.branch = commit("branch")
 	git("checkout", "--quiet", "-b", "future")
@@ -619,14 +619,18 @@ func TestOpenLiteBuildFolder(t *testing.T) {
 		{name: "hash", version: commits.release, content: "release", want: litebuild.Source{Name: commits.release, Version: commits.release, Commit: commits.release}},
 		{name: "latest release", content: "release", want: litebuild.Source{Name: "1.0.0", Version: "1.0.0", Commit: commits.release}},
 		{name: "release", version: "1.0.0", content: "release", want: litebuild.Source{Name: "1.0.0", Version: "1.0.0", Commit: commits.release}},
-		{name: "nightly", nightly: true, content: "nightly", want: litebuild.Source{Name: "nightly", Version: commits.nightly, Commit: commits.nightly}},
+		{name: "nightly", nightly: true, content: "nightly", want: litebuild.Source{Name: "nightly-20261221T095359", Version: commits.nightly, Commit: commits.nightly}},
 		{name: "branch", version: "feature/x", content: "branch", want: litebuild.Source{Name: "feature/x", Version: commits.branch, Commit: commits.branch}},
 	} {
-		dir, src, release, err := openLiteBuildFolder(ctx, io.Discard, url, tc.nightly, tc.version)
+		var out bytes.Buffer
+		dir, src, release, err := openLiteBuildFolder(ctx, &out, url, tc.nightly, tc.version)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		release()
+		if tc.nightly && !strings.Contains(out.String(), tc.want.String()) {
+			t.Errorf("missing selected tag and commit in %q", out.String())
+		}
 		if src != tc.want || dir != filepath.Join(root, litebuild.BuildFolderName(tc.want.Commit)) {
 			t.Errorf("%s: folder %s of %+v, want the folder of %+v", tc.name, dir, src, tc.want)
 		}

@@ -273,7 +273,7 @@ or --no-wifi, pick the target with flags, and pass --force to skip confirmations
 		},
 	}
 
-	cmd.Flags().BoolVar(&nightly, "nightly", false, "Use nightly/prerelease builds")
+	cmd.Flags().BoolVar(&nightly, "nightly", false, "Use nightly/prerelease builds (Wendy Lite: build the newest timestamped nightly tag)")
 	cmd.Flags().BoolVar(&force, "force", false, "Skip confirmation prompt")
 	cmd.Flags().BoolVar(&noBmap, "no-bmap", false, "Disable bmap-accelerated flashing even when a block map is available")
 	cmd.Flags().BoolVar(&rootfsOnly, "rootfs-only", false, "Write only the SD/NVMe rootfs image; does not update Jetson QSPI boot firmware")
