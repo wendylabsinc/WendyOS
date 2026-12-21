@@ -43,6 +43,16 @@ self.wendyCredentials = (() => {
     return aad.slice("operator-key:".length);
   };
   const KEY_KINDS = ["registry", "approval"];
+  // This browser's session keys (WDY-4375 "Also ruled": the machine's key
+  // survives logout and login of the same account) live outside the sign-in
+  // records, one entry per account: "keys:" + a label naming the auth issuer,
+  // tenant and subject. Sign-out never touches them; nothing else reads them.
+  const KEYS = "keys:";
+  const keysOf = (label) => {
+    if (typeof label !== "string" || !label.startsWith("session-key\n"))
+      throw new Error("Invalid key label");
+    return KEYS + label;
+  };
   // registry: registryWrappingKey, registryIV, wrappedRegistryKey; likewise approval.
   const keyFields = (kind) => {
     if (!KEY_KINDS.includes(kind)) throw new Error("Invalid key kind");
@@ -82,6 +92,7 @@ self.wendyCredentials = (() => {
       (key) =>
         key !== CURRENT &&
         key !== LEGACY &&
+        !key.startsWith(KEYS) &&
         (!tenant || key.startsWith(tenant + ":")),
     );
   }
@@ -159,10 +170,8 @@ self.wendyCredentials = (() => {
       });
       current = slot;
     },
-    // This browser's registry encryption key (one per operator device, WDY-3968)
-    // and its session approval key (WDY-4375), each wrapped like the seed
-    // under its own non-extractable key, in the sign-in's record: they survive
-    // token refreshes and go with sign-out. kind is "registry" or "approval".
+    // Before the per-account key store, the registry key was kept in the
+    // sign-in record; the worker reads it once to move it (loadSessionKey).
     loadRegistryKey: async (aad, kind = "registry") => {
       const f = keyFields(kind);
       const record = await get(slotOf(aad));
@@ -176,34 +185,6 @@ self.wendyCredentials = (() => {
           },
           record[f.wrapping],
           record[f.wrapped],
-        ),
-      );
-    },
-    saveRegistryKey: async (aad, key, kind = "registry") => {
-      const f = keyFields(kind);
-      const slot = slotOf(aad);
-      const wrappingKey = await crypto.subtle.generateKey(
-        { name: "AES-GCM", length: 256 },
-        false,
-        ["encrypt", "decrypt"],
-      );
-      const iv = crypto.getRandomValues(new Uint8Array(12));
-      const wrapped = await crypto.subtle.encrypt(
-        {
-          name: "AES-GCM",
-          iv,
-          additionalData: new TextEncoder().encode(kind + "-" + aad),
-        },
-        wrappingKey,
-        key,
-      );
-      const record = await get(slot);
-      if (typeof record?.session !== "string")
-        throw new Error("No saved sign-in for the registry key");
-      await transaction("readwrite", (store) =>
-        store.put(
-          { ...record, [f.wrapping]: wrappingKey, [f.iv]: iv, [f.wrapped]: wrapped },
-          slot,
         ),
       );
     },
@@ -224,6 +205,40 @@ self.wendyCredentials = (() => {
           { ...record, lteKept: { ...record.lteKept, [device]: value } },
           slot,
         ),
+      );
+    },
+    // An account's session key of kind ("registry" or "approval"), wrapped
+    // under its own non-extractable AES-GCM key with the label and kind as
+    // additional data, so an entry copied to another account does not open.
+    loadSessionKey: async (label, kind) => {
+      keyFields(kind);
+      const entry = (await get(keysOf(label)))?.[kind];
+      if (!entry) return undefined;
+      return new Uint8Array(
+        await crypto.subtle.decrypt(
+          { name: "AES-GCM", iv: entry.iv, additionalData: new TextEncoder().encode(kind + "\n" + label) },
+          entry.wrappingKey,
+          entry.wrapped,
+        ),
+      );
+    },
+    saveSessionKey: async (label, key, kind) => {
+      keyFields(kind);
+      const wrappingKey = await crypto.subtle.generateKey(
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["encrypt", "decrypt"],
+      );
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const wrapped = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv, additionalData: new TextEncoder().encode(kind + "\n" + label) },
+        wrappingKey,
+        key,
+      );
+      const slot = keysOf(label);
+      const entry = (await get(slot)) || {};
+      await transaction("readwrite", (store) =>
+        store.put({ ...entry, [kind]: { wrappingKey, iv, wrapped } }, slot),
       );
     },
     clear: async () => {

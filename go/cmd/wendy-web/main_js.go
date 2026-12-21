@@ -1021,17 +1021,58 @@ func browserApprovalKey(p browserauth.Profile, create, rotate bool) (*mldsa.Priv
 	return mldsa.NewPrivateKey(mldsa.MLDSA65(), seed)
 }
 
+// sessionKeyLabel names one account's session keys: auth issuer
+// (environment), tenant and subject. Keys survive sign-out (WDY-4375) and are
+// never served under another label.
+func sessionKeyLabel(p browserauth.Profile) (string, error) {
+	for _, f := range []string{p.Issuer, p.Tenant, p.Subject} {
+		if f == "" || strings.ContainsAny(f, "\n") {
+			return "", errors.New("Saved sign-in has no complete identity. Sign in again")
+		}
+	}
+	return "session-key\n" + p.Issuer + "\n" + p.Tenant + "\n" + p.Subject, nil
+}
+
 func browserSessionKey(p browserauth.Profile, kind string, create, rotate bool, generate func() ([]byte, error)) ([]byte, error) {
-	aad := "operator-key:" + p.Tenant + ":" + p.Subject
+	label, err := sessionKeyLabel(p)
+	if err != nil {
+		return nil, err
+	}
+	load := func(method string, args ...any) ([]byte, error) {
+		value, err := storageCall(method, args...)
+		if err != nil || !value.InstanceOf(js.Global().Get("Uint8Array")) {
+			return nil, err
+		}
+		defer value.Call("fill", 0)
+		raw := make([]byte, value.Length())
+		js.CopyBytesToGo(raw, value)
+		return raw, nil
+	}
+	save := func(raw []byte) error {
+		buf := js.Global().Get("Uint8Array").New(len(raw))
+		js.CopyBytesToJS(buf, raw)
+		defer buf.Call("fill", 0)
+		_, err := storageCall("saveSessionKey", label, buf, kind)
+		return err
+	}
 	if !rotate {
-		value, err := storageCall("loadRegistryKey", aad, kind)
+		raw, err := load("loadSessionKey", label, kind)
 		if err != nil {
 			return nil, err
 		}
-		if value.InstanceOf(js.Global().Get("Uint8Array")) {
-			defer value.Call("fill", 0)
-			raw := make([]byte, value.Length())
-			js.CopyBytesToGo(raw, value)
+		if raw == nil {
+			// A key saved in the sign-in record before the per-account store.
+			if raw, err = load("loadRegistryKey", "operator-key:"+p.Tenant+":"+p.Subject, kind); err != nil {
+				return nil, err
+			}
+			if raw != nil {
+				if err := save(raw); err != nil {
+					clear(raw)
+					return nil, err
+				}
+			}
+		}
+		if raw != nil {
 			return raw, nil
 		}
 		if !create {
@@ -1042,10 +1083,7 @@ func browserSessionKey(p browserauth.Profile, kind string, create, rotate bool, 
 	if err != nil {
 		return nil, err
 	}
-	buf := js.Global().Get("Uint8Array").New(len(raw))
-	js.CopyBytesToJS(buf, raw)
-	defer buf.Call("fill", 0)
-	if _, err := storageCall("saveRegistryKey", aad, buf, kind); err != nil {
+	if err := save(raw); err != nil {
 		clear(raw)
 		return nil, err
 	}
@@ -1261,7 +1299,7 @@ func lteReportOpen(saved savedRecord, priv hpke.PrivateKey, device string, respo
 	if err != nil {
 		return nil, err
 	}
-	if err := registrycrypto.CheckLTERecovery(report, recovery); err != nil {
+	if err := registrycrypto.CheckLTEServed(report, recovery); err != nil {
 		return nil, err
 	}
 	out := map[string]any{"report": reportOut, "recoveryReport": recoveryOut}
