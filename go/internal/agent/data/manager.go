@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/timesync"
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/atomicfile"
 )
 
@@ -72,6 +73,7 @@ var (
 const AdHocEpisodeKey = ""
 
 type Manager struct {
+	recordedAudio     audioSubscriptionSlot
 	eventMu           sync.Mutex
 	streamMu          sync.Mutex
 	recordings        *recordingStore
@@ -794,7 +796,9 @@ func (m *Manager) ActiveSession(key string) (CaptureSession, bool) {
 	if a == nil {
 		return CaptureSession{}, false
 	}
-	return CaptureSession{ID: a.manifest.ID, Directory: a.dir, RequestBootNanos: a.manifest.RequestBootNanos, BootID: a.manifest.BootID, CampaignKey: a.key}, true
+	session := CaptureSession{ID: a.manifest.ID, Directory: a.dir, RequestBootNanos: a.manifest.RequestBootNanos, BootID: a.manifest.BootID, CampaignKey: a.key}
+	session.recordedAudio = m.recordingAudioSession(a)
+	return session, true
 }
 
 // ActiveEpisodeKeys returns the sorted concurrency keys of episodes that are
@@ -1276,6 +1280,9 @@ func (m *Manager) RecordCampaignApplication(appID string, record ApplicationReco
 }
 
 func (m *Manager) recordApplication(appID string, record ApplicationRecord, observe bool) (string, error) {
+	if appID == appconfig.RoomTranscriptsAppID {
+		return "rejected", invalidAudioEvent
+	}
 	// The receipt is sampled BEFORE m.mu is taken. It is the agent's statement
 	// of when this record arrived, so any wait for the lock belongs outside it:
 	// stamped after the wait, a record that queued behind a seal or another

@@ -1280,6 +1280,9 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 
 	// Both values are now validated; promote to short names for readability.
 	appID, serviceName := rawAppID, rawServiceName
+	if _, err := appconfig.RecordingAudioGrant(appID, serviceName, appCfg.Entitlements); err != nil {
+		return err
+	}
 	containerName := ContainerName(appID, serviceName)
 	unlockNetwork := c.lockNetworkOperation(containerName)
 	defer unlockNetwork()
@@ -6239,6 +6242,19 @@ func (c *Client) requireDBusProxy(cfg *appconfig.AppConfig, containerName string
 }
 
 func ensureDataSockets(provider AppDataSocketProvider, appID, service string, entitlements []appconfig.Entitlement) (string, error) {
+	grant, err := appconfig.RecordingAudioGrant(appID, service, entitlements)
+	if err != nil {
+		return "", err
+	}
+	if grant != nil {
+		p, ok := provider.(interface {
+			EnsureRecordingAudio(string, string, []appconfig.Entitlement) (string, error)
+		})
+		if !ok {
+			return "", fmt.Errorf("agent does not support recording-audio")
+		}
+		return p.EnsureRecordingAudio(appID, service, entitlements)
+	}
 	streams := appconfig.RecordingStreams(entitlements)
 	if len(streams) == 0 {
 		return provider.Ensure(appID, service)
@@ -6253,9 +6269,9 @@ func ensureDataSockets(provider AppDataSocketProvider, appID, service string, en
 }
 
 // entitlementRoleError refuses, on a Closed device, the entitlements the
-// caller's role must not grant: admin needs a key (operator), and build, which
-// is privileged-equivalent, needs the owner. Open and Enrolled devices carry no
-// role and are not checked.
+// caller's role must not grant. Admin and recording-audio need an operator
+// key and build needs the owner. Open and Enrolled devices carry no role
+// and are not checked.
 func entitlementRoleError(ctx context.Context, cfg *appconfig.AppConfig) error {
 	role, closed := trustedkeys.CallerRole(ctx)
 	if !closed {
@@ -6275,6 +6291,7 @@ func deniedEntitlement(role trustedkeys.Role, cfg *appconfig.AppConfig) (string,
 		min  trustedkeys.Role
 	}{
 		{appconfig.EntitlementAdmin, trustedkeys.RoleOperator},
+		{appconfig.EntitlementRecordingAudio, trustedkeys.RoleOperator},
 		{appconfig.EntitlementBuild, trustedkeys.RoleOwner},
 	} {
 		if role < e.min && cfg.HasEntitlement(e.name) {

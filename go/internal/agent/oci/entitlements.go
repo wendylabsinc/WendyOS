@@ -86,6 +86,9 @@ func ApplyEntitlements(spec *Spec, cfg *appconfig.AppConfig, opts ApplyOptions) 
 	if err := appconfig.ValidateAppID(cfg.AppID); err != nil {
 		return fmt.Errorf("invalid app ID: %w", err)
 	}
+	if _, err := appconfig.RecordingAudioGrant(cfg.AppID, cfg.ServiceName, cfg.Entitlements); err != nil {
+		return err
+	}
 	if cfg.ServiceName != "" {
 		if err := appconfig.ValidateServiceName(cfg.ServiceName); err != nil {
 			return fmt.Errorf("invalid service name: %w", err)
