@@ -30,6 +30,7 @@ stages:
       RCON_PORT: "25575"
       SERVER_PORT: "25565"
     env:
+      HOME: /data
       EULA: ${EULA}
       TYPE: ${TYPE}
       VERSION: ${VERSION}
@@ -41,8 +42,4 @@ stages:
       RCON_PASSWORD: ${RCON_PASSWORD}
       RCON_PORT: ${RCON_PORT}
       SERVER_PORT: ${SERVER_PORT}
-    # The base image's own entrypoint (/image/scripts/start) and workdir
-    # (/data) are what run; nothing here replaces them. The user is declared
-    # only because the compiler's default for a final stage is a non-root UID,
-    # and that start script owns /data as root.
-    user: root
+    user: minecraft

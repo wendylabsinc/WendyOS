@@ -16,13 +16,9 @@ import (
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/stagefile/gpu"
+	"github.com/wendylabsinc/wendy/go/internal/stagefile/ir"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile/spec"
 )
-
-// defaultUser is the distroless-style non-root numeric UID used when a
-// final stage doesn't declare an explicit user. A numeric UID needs no
-// /etc/passwd entry, so it works on any base image.
-const defaultUser = "65532"
 
 // Option configures a Generate call.
 type Option func(*options)
@@ -208,16 +204,7 @@ func Generate(f *spec.File, images, downloads map[string]string, platform string
 			}
 			user := s.User
 			if user == "" {
-				user = defaultUser
-				if s.CUDA {
-					// CUDA's memory manager opens /dev/nvmap, which is
-					// root-only on a Jetson. A GPU stage that took the
-					// non-root default would build clean and then fail on the
-					// device at the first allocation, so the declaration that
-					// the stage uses the GPU is also the declaration that it
-					// needs root. An explicit user: still wins.
-					user = "root"
-				}
+				user = ir.DefaultUser
 			}
 			lines = append(lines, "USER "+user)
 		}

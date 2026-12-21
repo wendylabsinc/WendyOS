@@ -2,6 +2,8 @@ version: 1
 stages:
   - name: talker
     from: ros:humble
+    env:
+      HOME: /tmp
     install:
       apt:
         packages: [ros-humble-demo-nodes-cpp, ros-humble-rmw-cyclonedds-cpp]
@@ -12,5 +14,3 @@ stages:
     entrypoint:
       source: /opt/ros/humble/setup.bash
       exec: [ros2, run, demo_nodes_cpp, talker]
-    # ros:humble declares no user; ROS 2 needs a writable home for its logs.
-    user: root

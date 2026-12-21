@@ -43,6 +43,3 @@ stages:
         mode: "0755"
     entrypoint:
       exec: [/usr/local/bin/hellovlm-llm-entrypoint]
-    # The base image declares no user, so this ran as root and the entrypoint
-    # created /models that way. The persist volume is mounted root-owned.
-    user: root

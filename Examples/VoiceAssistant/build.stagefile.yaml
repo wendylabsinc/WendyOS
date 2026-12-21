@@ -18,9 +18,4 @@ stages:
     copy:
       - from: local
         paths: [app.py]
-    # The Dockerfile this replaced declared no USER, so the container ran as
-    # root and ALSA reached the audio devices that way. Declaring root keeps
-    # that: the compiler's default is a distroless-style non-root UID, which
-    # would silently change audio device access.
-    user: root
     cmd: [python, app.py]

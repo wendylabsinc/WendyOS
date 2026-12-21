@@ -401,7 +401,7 @@ func TestImageConfigDefaultsTheUser(t *testing.T) {
 }
 
 // A CUDA stage is the widest single feature in the DSL — a spliced runtime pip
-// group, a collect step, an injected loader path, and root — so it gets its own
+// group, a collect step and an injected loader path — so it gets its own
 // differential pass.
 func TestCUDAStageAgreesAcrossBackends(t *testing.T) {
 	profile := &gpu.Profile{
@@ -437,10 +437,8 @@ func TestCUDAStageAgreesAcrossBackends(t *testing.T) {
 	if got, want := llbCacheMounts(ops), dockerfileCacheMounts(dockerfile); !sameStringSet(got, want) {
 		t.Fatalf("CUDA cache mounts differ:\n LLB %v\n Dockerfile %v", got, want)
 	}
-	// The GPU stage runs as root, and the loader path is baked in — both are
-	// image config, so only the config carries them out of llbgen.
-	if cfg.User != "root" {
-		t.Errorf("user = %q, want root", cfg.User)
+	if cfg.User != ir.DefaultUser || !strings.Contains(dockerfile, "USER "+ir.DefaultUser+"\n") {
+		t.Errorf("CUDA stage must use %s in both backends, got %q and\n%s", ir.DefaultUser, cfg.User, dockerfile)
 	}
 	if cfg.Env[spec.LDLibraryPath] != profile.LibDir {
 		t.Errorf("%s = %q, want %q", spec.LDLibraryPath, cfg.Env[spec.LDLibraryPath], profile.LibDir)

@@ -16,12 +16,8 @@ stages:
     # other from: in Examples/ is digest-pinned through its lockfile.
     pin: false
     env:
+      HOME: /tmp
       # The base image's entrypoint downloads this checkpoint on-device into
       # the persist volume on first start, then serves an OpenAI-compatible
       # API on :11434.
       MLX_MODEL: mlx-community/gemma-3-27b-it-qat-4bit
-    # No entrypoint/cmd here: the base image's own are what run. The user is
-    # declared because the compiler's default for a final stage is a non-root
-    # UID, which would change how the base image behaves — it writes the
-    # downloaded checkpoint into the root-owned /models persist volume.
-    user: root

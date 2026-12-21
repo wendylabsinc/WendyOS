@@ -4,6 +4,7 @@ stages:
     from: python:3.11-slim
     workdir: /app
     env:
+      HOME: /tmp
       PYTHONUNBUFFERED: "1"
       # ALSA device selection, read by the sounddevice/PortAudio stack.
       ALSA_CARD: "0"
@@ -29,13 +30,4 @@ stages:
       - from: local
         paths: [speech_transcriber.py, test_microphone.py]
         dest: ./
-    # The Dockerfile this replaced created `appuser` (uid 1000) and added it to
-    # the `audio` group, which is what actually granted access to /dev/snd
-    # (root:audio, mode 0660). Stagefile can name a user but cannot create one
-    # with supplementary groups, and the compiler's non-root default (uid
-    # 65532, in no groups) would lose that access silently — the container
-    # would start and then find no capture device. Root keeps /dev/snd
-    # reachable, and matches what docker-compose.yml already assumes with
-    # `privileged: true`.
-    user: root
     cmd: [python, speech_transcriber.py]

@@ -36,7 +36,7 @@ func execNodesOf(g *Graph) []*ExecOp {
 
 // A cuda: stage resolves everything the GPU implies at lower time: the wheel
 // index for its own group, the separate PyPI runtime group after it, the
-// collect step, the loader path, and root.
+// collect step and the loader path. The app keeps the normal user default.
 func TestLowerResolvesCUDAStage(t *testing.T) {
 	p := testProfile()
 	g, err := Lower(&spec.File{Version: 1, Stages: []spec.Stage{{
@@ -56,8 +56,8 @@ func TestLowerResolvesCUDAStage(t *testing.T) {
 	if got := img.Env[spec.LDLibraryPath]; got != p.LibDir {
 		t.Errorf("%s = %q, want %q", spec.LDLibraryPath, got, p.LibDir)
 	}
-	if appStage.User != "root" {
-		t.Errorf("user = %q, want root — a GPU stage needs /dev/nvmap", appStage.User)
+	if appStage.User != "" {
+		t.Errorf("user = %q, want no override for GPU stages", appStage.User)
 	}
 
 	var pipGroups []*PipParams
@@ -120,8 +120,7 @@ func TestLowerRejectsCUDAWithoutAProfile(t *testing.T) {
 	}
 }
 
-// An explicit user: still wins over the GPU default.
-func TestLowerExplicitUserBeatsCUDARoot(t *testing.T) {
+func TestLowerCUDAKeepsExplicitUser(t *testing.T) {
 	g, err := Lower(&spec.File{Version: 1, Stages: []spec.Stage{
 		{Name: "app", From: "ubuntu:22.04", CUDA: true, User: "1000"},
 	}}, Options{CUDAProfile: testProfile()})

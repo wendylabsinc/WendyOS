@@ -7,6 +7,7 @@ stages:
     from: ros:humble
     workdir: /app
     env:
+      HOME: /tmp
       # Serve the device's network, on the port wendy.json declares.
       HOST: "0.0.0.0"
       PORT: "18090"
@@ -45,5 +46,3 @@ stages:
     entrypoint:
       source: /opt/ros/humble/setup.bash
       exec: [python3, app.py]
-    # ros:humble declares no user; ROS 2 needs a writable home for its logs.
-    user: root

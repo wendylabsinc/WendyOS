@@ -23,7 +23,3 @@ stages:
         paths: [/build/.build/release/Persistence]
         dest: /Persistence
     cmd: [/Persistence]
-    # Persistence.swift writes /app/run_count.txt into that volume, which the
-    # agent creates root-owned. The compiler's non-root default (uid 65532)
-    # would fail the write and print "Failed to write count to file".
-    user: root
