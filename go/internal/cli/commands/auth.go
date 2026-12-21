@@ -453,7 +453,16 @@ func refreshCerts(ctx context.Context, all bool) error {
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	var renewed []*config.AuthConfig
+	persisted := false
+	defer func() {
+		unlock()
+		if persisted {
+			for _, auth := range renewed {
+				retryRegistryKeyContext(ctx, auth)
+			}
+		}
+	}()
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
@@ -499,6 +508,9 @@ func refreshCerts(ctx context.Context, all bool) error {
 			continue
 		}
 
+		if auth.OAuthIssuer != "" {
+			renewed = append(renewed, auth)
+		}
 		refreshed++
 		fmt.Println(tui.SuccessMessage(fmt.Sprintf("Certificates refreshed for %s.", label)))
 	}
@@ -506,6 +518,8 @@ func refreshCerts(ctx context.Context, all bool) error {
 	if err := config.Save(cfg); err != nil {
 		return fmt.Errorf("saving config: %w", err)
 	}
+
+	persisted = true
 
 	if all {
 		fmt.Println(tui.InfoMessage(fmt.Sprintf("Refreshed %d of %d auth contexts.", refreshed, len(targets))))
@@ -647,7 +661,8 @@ func refreshCertsForAuth(ctx context.Context, auth *config.AuthConfig) error {
 		if err := refreshOIDCCertificate(ctx, auth, false); err != nil {
 			return err
 		}
-		registerRegistryKeyAfterMint(ctx, auth)
+		// The lock-owning caller saves the renewed session before registering
+		// the key outside the auth lock. Registration can itself refresh OAuth.
 		return nil
 	}
 
