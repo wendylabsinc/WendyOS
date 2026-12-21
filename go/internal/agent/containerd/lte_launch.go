@@ -241,6 +241,22 @@ type lteLaunchRechecker interface {
 	RecheckLaunches(appID string)
 }
 
+// recheckLTELaunchesOf runs after a container's task exits.
+func (c *Client) recheckLTELaunchesOf(ctx context.Context, containerID string) {
+	if _, ok := c.systemAPISocketProvider.(lteLaunchRechecker); !ok || c.client == nil {
+		return
+	}
+	ctr, err := c.client.LoadContainer(c.withNamespace(ctx), containerID)
+	if err != nil {
+		return
+	}
+	labels, err := ctr.Labels(c.withNamespace(ctx))
+	if err != nil || !entitlementsContain(parseEntitlementsFromAnnotations(labels), appconfig.EntitlementLTEModem) {
+		return
+	}
+	c.recheckLTELaunches(labels[labelKeyAppID])
+}
+
 // recheckLTELaunches runs after containers of the app stop.
 func (c *Client) recheckLTELaunches(appID string) {
 	if r, ok := c.systemAPISocketProvider.(lteLaunchRechecker); ok {

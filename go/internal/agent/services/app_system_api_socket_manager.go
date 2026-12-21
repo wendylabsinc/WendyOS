@@ -360,6 +360,15 @@ func (m *AppSystemAPISocketManager) authorizeStream(socket *appSystemAPISocket) 
 		if p, ok := peer.FromContext(ctx); ok && p.Addr != nil {
 			ctx = context.WithValue(ctx, systemAPIConnKey{}, socket.conns.closer(p.Addr.String()))
 		}
+		if owner != "" {
+			ctx = context.WithValue(ctx, systemAPILaunchKey{}, func() bool {
+				if m.stillLaunched(socket.appID, owner, launch) {
+					return true
+				}
+				cancel()
+				return false
+			})
+		}
 		err = handler(srv, &systemAPIServerStream{ServerStream: ss, ctx: ctx})
 		if ctx.Err() != nil && ss.Context().Err() == nil {
 			return status.Error(codes.PermissionDenied, "System API capability was revoked for this app")
@@ -438,6 +447,29 @@ func (l *systemAPIListener) closer(addr string) func() {
 }
 
 type systemAPIConnKey struct{}
+
+type systemAPILaunchKey struct{}
+
+// systemAPIStillLaunched reports, before each send of a per-launch stream
+// (LTE), whether the container it was opened from is still the service's
+// running task, ending the stream if not; nil outside such a stream.
+func systemAPIStillLaunched(ctx context.Context) func() bool {
+	f, _ := ctx.Value(systemAPILaunchKey{}).(func() bool)
+	return f
+}
+
+// stillLaunched: launch is still the running task of owner's service.
+func (m *AppSystemAPISocketManager) stillLaunched(appID, owner string, launch int32) bool {
+	if m.launchPID == nil {
+		return false
+	}
+	serviceName := owner
+	if owner == systemAPIOwner("") {
+		serviceName = ""
+	}
+	pid, err := m.launchPID(appID, serviceName)
+	return err == nil && pid == launch
+}
 
 // systemAPIConnCloser closes the connection of a System API stream, nil
 // outside one.
@@ -540,15 +572,7 @@ func (m *AppSystemAPISocketManager) RecheckLaunches(appID string) {
 	m.mu.RUnlock()
 	// Outside m.mu: launchPID asks containerd.
 	for _, stream := range live {
-		serviceName := stream.owner
-		if serviceName == systemAPIOwner("") {
-			serviceName = ""
-		}
-		if m.launchPID == nil {
-			stream.cancel()
-			continue
-		}
-		if pid, err := m.launchPID(appID, serviceName); err != nil || pid != stream.launch {
+		if !m.stillLaunched(appID, stream.owner, stream.launch) {
 			stream.cancel()
 		}
 	}

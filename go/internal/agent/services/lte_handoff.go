@@ -178,6 +178,12 @@ func (l *LTE) WatchBinding(_ *ltemodempb.WatchBindingRequest, stream ltemodempb.
 			changed = s.Changed() // taken before the read, so no change is missed
 			c = s.State()
 		}
+		// Send only to the launch the stream was opened from, still running:
+		// a stop, an exit or a restart ends the stream before it sends again.
+		if still := systemAPIStillLaunched(stream.Context()); still != nil && !still() {
+			c.clear()
+			return status.Error(codes.PermissionDenied, "lte: the caller's container is no longer running")
+		}
 		// Send only what was read in the current enrollment; SetPrincipal
 		// closes the connection of a send it overtakes.
 		l.watchMu.Lock()
