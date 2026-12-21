@@ -51,10 +51,6 @@ func isBuildFolderName(name string) bool {
 	return len(name) == buildFolderNameLength && strings.Trim(name, "0123456789abcdef") == ""
 }
 
-// NightlyTag is the wendy-lite tag of the nightly build. The tag moves: the
-// build checks out its commit.
-const NightlyTag = "nightly"
-
 var (
 	// fullCommit matches a full commit hash.
 	fullCommit = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
@@ -65,8 +61,8 @@ var (
 // Source is a Wendy Lite version to build, and its wendy-lite commit (see
 // ResolveSource).
 type Source struct {
-	// Name is the version as it was asked for, for the messages: "0.15.0",
-	// "nightly", a branch name or a commit hash.
+	// Name is the version shown in messages: "0.15.0",
+	// a timestamped nightly tag, a branch name or a commit hash.
 	Name string
 	// Version is the Wendy Lite version, as tools/configurator/wendy_version.py
 	// of wendy-lite gives it and a device reports it: "X.Y.Z" for the release
@@ -92,7 +88,7 @@ func (s Source) releaseTag() string {
 }
 
 // String returns the version for the messages: the release "X.Y.Z", or the
-// name and the short commit hash, for example "nightly (8032f6d)".
+// name and the short commit hash, for example "nightly-20261221T095359 (8032f6d)".
 func (s Source) String() string {
 	switch {
 	case s.releaseTag() != "":
@@ -106,7 +102,7 @@ func (s Source) String() string {
 // ResolveSource returns the Wendy Lite version to build from the wendy-lite
 // repository at url:
 //
-//   - with nightly, the commit of the nightly tag (NightlyTag);
+//   - with nightly, the commit of the newest timestamped nightly tag;
 //   - with version "X.Y.Z" or "vX.Y.Z", the release tag vX.Y.Z;
 //   - with version a full commit hash, that commit, which it does not look
 //     up: git ls-remote lists only branches and tags;
@@ -118,14 +114,7 @@ func (s Source) String() string {
 func ResolveSource(ctx context.Context, url string, nightly bool, version string) (Source, error) {
 	switch {
 	case nightly:
-		commit, err := resolveTag(ctx, url, NightlyTag)
-		if err != nil {
-			return Source{}, err
-		}
-		if commit == "" {
-			return Source{}, fmt.Errorf("wendy-lite has no %s tag", NightlyTag)
-		}
-		return Source{Name: NightlyTag, Version: commit, Commit: commit}, nil
+		return latestNightly(ctx, url)
 	case version == "":
 		return latestRelease(ctx, url)
 	case fullCommit.MatchString(version):
@@ -148,6 +137,31 @@ func ResolveSource(ctx context.Context, url string, nightly bool, version string
 		return Source{}, err
 	}
 	return Source{Name: version, Version: commit, Commit: commit}, nil
+}
+
+// latestNightly orders tags by their UTC timestamp. A rerun of an older
+// commit can be the newest nightly.
+func latestNightly(ctx context.Context, url string) (Source, error) {
+	refs, err := lsRemote(ctx, "--tags", url, "refs/tags/nightly-*")
+	if err != nil {
+		return Source{}, fmt.Errorf("looking up Wendy Lite nightly tags: %w", err)
+	}
+	const layout = "nightly-20060102T150405"
+	var newest string
+	for name := range refs {
+		tag, ok := strings.CutPrefix(name, "refs/tags/")
+		if !ok || len(tag) != len(layout) {
+			continue
+		}
+		if _, err := time.Parse(layout, tag); err == nil && tag > newest {
+			newest = tag
+		}
+	}
+	if newest == "" {
+		return Source{}, errors.New("no timestamped Wendy Lite nightly found. Omit --nightly for the latest stable release or use --version to select a specific source")
+	}
+	commit := peeled(refs, "refs/tags/"+newest)
+	return Source{Name: newest, Version: commit, Commit: commit}, nil
 }
 
 // latestRelease returns the latest release of the wendy-lite repository at
@@ -262,7 +276,7 @@ func PrepareSources(ctx context.Context, root, url string, src Source, logf func
 				}
 			}
 		}
-		logf("Reusing the build folder %s", dir)
+		logf("Reusing the build folder %s for wendy-lite %s", dir, src)
 		return dir, touch(dir)
 	}
 	if _, err := os.Lstat(dir); err == nil {
