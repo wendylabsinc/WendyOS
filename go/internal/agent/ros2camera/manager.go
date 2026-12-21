@@ -350,11 +350,8 @@ func (m *Manager) stopStaleParticipants(desired map[string]bool) {
 	for _, item := range staleCameras {
 		item.camera.pumpMu.Lock()
 		m.mu.Lock()
-		if !item.camera.active && item.camera.participant == item.participant && item.camera.writer != nil {
-			_ = item.camera.writer.Close()
-			item.camera.writer = nil
-			item.camera.ready = make(chan struct{})
-			item.camera.readyClosed = false
+		if !item.camera.active && item.camera.participant == item.participant {
+			m.closeWriterLocked(item.camera)
 		}
 		m.mu.Unlock()
 		item.camera.pumpMu.Unlock()
@@ -428,8 +425,12 @@ func (m *Manager) closeWriterLocked(cam *cameraState) {
 		_ = cam.writer.Close()
 		cam.writer = nil
 	}
-	cam.ready = make(chan struct{})
-	cam.readyClosed = false
+	// Pending Acquire calls for this camera still wait on the open channel
+	// across publisher changes. Only a previously ready writer needs a reset.
+	if cam.readyClosed {
+		cam.ready = make(chan struct{})
+		cam.readyClosed = false
+	}
 }
 
 func (m *Manager) registerEndpoint(p *participantState, endpoint rtps.Endpoint) {
@@ -643,6 +644,10 @@ func (m *Manager) List() []Camera {
 func (m *Manager) Get(id uint32) (Camera, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.getLocked(id)
+}
+
+func (m *Manager) getLocked(id uint32) (Camera, bool) {
 	state := m.cameras[id]
 	if state == nil || !state.active {
 		return Camera{}, false
@@ -681,27 +686,34 @@ func (m *Manager) Acquire(ctx context.Context, id uint32) (Camera, func(), error
 		m.release(cam)
 		return Camera{}, nil, err
 	}
-	m.mu.Lock()
-	ready := cam.ready
-	m.mu.Unlock()
 	timer := time.NewTimer(firstFrameTimeout)
 	defer timer.Stop()
-	select {
-	case <-ready:
-	case <-ctx.Done():
-		m.release(cam)
-		return Camera{}, nil, ctx.Err()
-	case <-timer.C:
-		m.release(cam)
-		return Camera{}, nil, fmt.Errorf("timed out waiting for the first frame on %s", cam.Topic)
+	for {
+		// A writer can be replaced again between waking up and taking the
+		// lock. Check readiness and snapshot the camera together.
+		m.mu.Lock()
+		if cam.readyClosed {
+			result, ok := m.getLocked(id)
+			m.mu.Unlock()
+			if !ok {
+				m.release(cam)
+				return Camera{}, nil, errors.New("ROS 2 camera publisher stopped before streaming began")
+			}
+			var once sync.Once
+			return result, func() { once.Do(func() { m.release(cam) }) }, nil
+		}
+		ready := cam.ready
+		m.mu.Unlock()
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			m.release(cam)
+			return Camera{}, nil, ctx.Err()
+		case <-timer.C:
+			m.release(cam)
+			return Camera{}, nil, fmt.Errorf("timed out waiting for the first frame on %s", cam.Topic)
+		}
 	}
-	result, ok := m.Get(id)
-	if !ok {
-		m.release(cam)
-		return Camera{}, nil, errors.New("ROS 2 camera publisher stopped before streaming began")
-	}
-	var once sync.Once
-	return result, func() { once.Do(func() { m.release(cam) }) }, nil
 }
 
 func (m *Manager) release(cam *cameraState) {
@@ -714,12 +726,7 @@ func (m *Manager) release(cam *cameraState) {
 	wanted := cam.viewRefs > 0 || m.containerUse
 	if !wanted {
 		m.unsubscribeLocked(cam)
-	}
-	if !wanted && cam.writer != nil {
-		_ = cam.writer.Close()
-		cam.writer = nil
-		cam.ready = make(chan struct{})
-		cam.readyClosed = false
+		m.closeWriterLocked(cam)
 	}
 	m.mu.Unlock()
 }
@@ -758,12 +765,7 @@ func (m *Manager) SetContainerConsumers(names []string) {
 			m.mu.Lock()
 			if cam.viewRefs == 0 {
 				m.unsubscribeLocked(cam)
-			}
-			if cam.viewRefs == 0 && cam.writer != nil {
-				_ = cam.writer.Close()
-				cam.writer = nil
-				cam.ready = make(chan struct{})
-				cam.readyClosed = false
+				m.closeWriterLocked(cam)
 			}
 			m.mu.Unlock()
 			cam.pumpMu.Unlock()
