@@ -281,30 +281,31 @@ func TestLTEReportRoundTrip(t *testing.T) {
 		return &cloudpbv2.GetLteModemResponse{Report: p.sign(t, device, lteReportOperation, r), ChainDer: p.chain, Inventory: &cloudpbv2.LteModemInventory{Serial: "123"}}
 	}
 	resp := report(7, "rotated")
-	got, kept, err := VerifyLTEReport(resp, p.anchors, device, p.tenant, LTEKept{})
+	got, kept, err := VerifyLTEReport(resp.GetReport(), resp, p.anchors, device, p.tenant, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	keep := map[string]LTEKept{kept.IntentID: kept}
 	if pw, err := OpenLTECredential(got, readerKEM, reader); err != nil || string(pw) != "rotated" {
 		t.Fatalf("credential: %q %v", pw, err)
 	}
-	if _, _, err := VerifyLTEReport(resp, p.anchors, device, p.tenant, kept); err != nil {
+	if _, _, err := VerifyLTEReport(resp.GetReport(), resp, p.anchors, device, p.tenant, keep); err != nil {
 		t.Errorf("same report again: %v", err)
 	}
-	if _, _, err := VerifyLTEReport(report(6, "older"), p.anchors, device, p.tenant, kept); err == nil {
+	if _, _, err := VerifyLTEReport(report(6, "older").GetReport(), report(6, "older"), p.anchors, device, p.tenant, keep); err == nil {
 		t.Error("older report accepted")
 	}
-	if _, _, err := VerifyLTEReport(report(7, "other"), p.anchors, device, p.tenant, kept); err == nil {
+	if _, _, err := VerifyLTEReport(report(7, "other").GetReport(), report(7, "other"), p.anchors, device, p.tenant, keep); err == nil {
 		t.Error("equivocating report accepted")
 	}
-	if _, _, err := VerifyLTEReport(resp, newTestPKI(t).anchors, device, p.tenant, LTEKept{}); err == nil {
+	if _, _, err := VerifyLTEReport(resp.GetReport(), resp, newTestPKI(t).anchors, device, p.tenant, nil); err == nil {
 		t.Error("report under another PKI accepted")
 	}
-	if _, _, err := VerifyLTEReport(resp, p.anchors, strings.Replace(device, "7c1d", "7c1e", 1), p.tenant, LTEKept{}); err == nil {
+	if _, _, err := VerifyLTEReport(resp.GetReport(), resp, p.anchors, strings.Replace(device, "7c1d", "7c1e", 1), p.tenant, nil); err == nil {
 		t.Error("report for another device accepted")
 	}
 	resp.Inventory.Serial = "999"
-	if _, _, err := VerifyLTEReport(resp, p.anchors, device, p.tenant, LTEKept{}); err == nil {
+	if _, _, err := VerifyLTEReport(resp.GetReport(), resp, p.anchors, device, p.tenant, nil); err == nil {
 		t.Error("cloud inventory differing from the signed one accepted")
 	}
 	other, _ := KEM.GenerateKey()

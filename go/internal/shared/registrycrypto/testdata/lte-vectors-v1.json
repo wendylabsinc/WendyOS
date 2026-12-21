@@ -667,6 +667,229 @@
       ]
     },
     {
+      "name": "removal-keeps-last-password",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "a-confirmed",
+          "sequence": 2,
+          "wraps": 1
+        },
+        {
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "remove"
+        },
+        {
+          "expect": "ok",
+          "op": "read",
+          "recovery_report": "",
+          "report": "a-confirmed"
+        }
+      ]
+    },
+    {
+      "name": "new-binding-status-only-keeps-recovery",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "a-confirmed",
+          "sequence": 2,
+          "wraps": 1
+        },
+        {
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "remove"
+        },
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": false,
+          "expect": "ok",
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "b-status",
+          "sequence": 1,
+          "wraps": 0
+        },
+        {
+          "expect": "ok",
+          "op": "read",
+          "recovery_report": "a-confirmed",
+          "report": "b-status"
+        },
+        {
+          "credential": false,
+          "expect": "ok",
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "b-status-2",
+          "sequence": 2,
+          "wraps": 0
+        },
+        {
+          "expect": "ok",
+          "op": "read",
+          "recovery_report": "a-confirmed",
+          "report": "b-status-2"
+        }
+      ]
+    },
+    {
+      "name": "new-binding-password-replaces-recovery",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "a-confirmed",
+          "sequence": 2,
+          "wraps": 1
+        },
+        {
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "remove"
+        },
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": false,
+          "expect": "ok",
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "b-status",
+          "sequence": 1,
+          "wraps": 0
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "b-confirmed",
+          "sequence": 2,
+          "wraps": 1
+        },
+        {
+          "expect": "ok",
+          "op": "read",
+          "recovery_report": "",
+          "report": "b-confirmed"
+        }
+      ]
+    },
+    {
+      "name": "no-password-ever-no-recovery",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": false,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "a-status",
+          "sequence": 1,
+          "wraps": 0
+        },
+        {
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "remove"
+        },
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": false,
+          "expect": "ok",
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "b-status",
+          "sequence": 1,
+          "wraps": 0
+        },
+        {
+          "expect": "ok",
+          "op": "read",
+          "recovery_report": "",
+          "report": "b-status"
+        }
+      ]
+    },
+    {
       "name": "inventory-field-at-limit",
       "steps": [
         {

@@ -26,6 +26,31 @@ const (
 	MaxMachineName = 64
 )
 
+// Refusal is an error with a stable code a client can act on; Error() is the
+// user-facing text.
+type Refusal struct {
+	Code string
+	Text string
+}
+
+func (r *Refusal) Error() string { return r.Text }
+
+func refuse(code, text string) error { return &Refusal{Code: code, Text: text} }
+
+// Refusal codes.
+const (
+	CodeApprovalConflict  = "approval-conflict"
+	CodeNotRegistered     = "not-registered"
+	CodeNotApproved       = "not-approved"
+	CodeTargetInvalid     = "target-invalid"
+	CodeRootExists        = "root-exists"
+	CodeReaderNotApproved = "reader-not-approved"
+	CodeDeviceKey         = "device-key"
+	CodeReportInvalid     = "report-invalid"
+	CodeReportStale       = "report-stale"
+	CodeNoWrap            = "no-wrap"
+)
+
 // SessionCAs are the CA certificates of the operator's own chain, which
 // pki-core issued at sign-in: the anchors a served registration or a
 // device-signed report must chain to. Cloud and the page never supply them.
@@ -276,7 +301,7 @@ func registered(payload []byte, organizationID string) (*cloudpbv2.RegisterEncry
 func ApproveSession(resp *cloudpbv2.GetRecipientKeysResponse, anchors []*x509.Certificate, organizationID, me, myKeyID, targetKeyID string, approvalKey *mldsa.PrivateKey) ([]byte, error) {
 	keys, conflicted := VerifyRecipients(resp, anchors, organizationID)
 	if conflicted[me] {
-		return nil, errors.New("your approved sessions chain to two roots; ask an organization admin")
+		return nil, refuse(CodeApprovalConflict, "Your approved sessions chain to two roots; ask an organization admin")
 	}
 	var mine, target *Recipient
 	anyApproved := len(resp.GetApprovers()) > 0
@@ -294,19 +319,19 @@ func ApproveSession(resp *cloudpbv2.GetRecipientKeysResponse, anchors []*x509.Ce
 	}
 	switch {
 	case mine == nil:
-		return nil, errors.New("this browser's session key is not registered or does not verify")
+		return nil, refuse(CodeNotRegistered, "This browser's session key is not registered or does not verify")
 	case !bytes.Equal(mine.approvalPublicKey, approvalKey.PublicKey().Bytes()):
-		return nil, errors.New("this browser's approval key is not the registered one; register this session again")
+		return nil, refuse(CodeNotRegistered, "This browser's approval key is not the registered one; register this session again")
 	case target == nil:
-		return nil, errors.New("the session to approve is not a verified session of yours")
+		return nil, refuse(CodeTargetInvalid, "The session to approve is not a verified session of yours")
 	case target.Approved:
-		return nil, errors.New("the session is already approved")
+		return nil, refuse(CodeTargetInvalid, "The session is already approved")
 	case len(target.approvalPublicKey) == 0:
-		return nil, errors.New("the session has no approval key and cannot be approved")
+		return nil, refuse(CodeTargetInvalid, "The session has no approval key and cannot be approved")
 	case target == mine && anyApproved:
-		return nil, errors.New("another session of yours is approved; approve this one from there")
+		return nil, refuse(CodeRootExists, "Another session of yours is approved; approve this one from there")
 	case target != mine && !mine.Approved:
-		return nil, errors.New("this browser's session is not approved")
+		return nil, refuse(CodeNotApproved, "This browser's session is not approved")
 	}
 	signed, err := SignApproval(approvalKey, &cloudpbv2.SessionApproval{OrganizationId: organizationID, User: me, KeyId: targetKeyID, ApproverKeyId: myKeyID})
 	if err != nil {

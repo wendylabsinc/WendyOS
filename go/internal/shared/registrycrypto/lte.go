@@ -177,44 +177,45 @@ type LTEKept struct {
 // VerifyLTEReport checks GetLteModemResponse.report as the client rule in
 // lte.proto says, anchored to the operator's own CAs (SessionCAs): the
 // device signature and chain at the signed iat, operation, payload type,
-// identity and tenant, then monotonicity against kept (the entry for the
-// report's intent_id, or the zero value). It returns the report and what to
-// keep. A response without a report returns (nil, kept, nil).
-func VerifyLTEReport(resp *cloudpbv2.GetLteModemResponse, anchors []*x509.Certificate, device, organizationID string, kept LTEKept) (*cloudpbv2.LteModemReport, LTEKept, error) {
-	if resp.GetReport() == nil {
-		return nil, kept, nil
+// identity and tenant, then monotonicity against kept (what the reader kept
+// per intent_id for this device). It returns the report and the entry to keep
+// for its intent_id. A nil signed report returns (nil, LTEKept{}, nil).
+func VerifyLTEReport(signed *cloudpbv2.SignedRequest, resp *cloudpbv2.GetLteModemResponse, anchors []*x509.Certificate, device, organizationID string, kept map[string]LTEKept) (*cloudpbv2.LteModemReport, LTEKept, error) {
+	var none LTEKept
+	if signed == nil {
+		return nil, none, nil
 	}
 	id, err := certs.ParseDevicePrincipal(device)
 	if err != nil || id.TenantUUID != organizationID {
-		return nil, kept, errors.New("device is not a device of the organization")
+		return nil, none, errors.New("device is not a device of the organization")
 	}
 	payload, err := anchored(anchors, func(a *x509.Certificate) ([]byte, error) {
-		p, _, err := verifySigned(resp.GetReport(), resp.GetChainDer(), a, device, organizationID, lteReportPayloadType, lteReportOperation, time.Now())
+		p, _, err := verifySigned(signed, resp.GetChainDer(), a, device, organizationID, lteReportPayloadType, lteReportOperation, time.Now())
 		return p, err
 	})
 	if err != nil {
-		return nil, kept, fmt.Errorf("LTE report does not verify: %w", err)
+		return nil, none, refuse(CodeReportInvalid, "LTE report does not verify: "+err.Error())
 	}
 	var report cloudpbv2.LteModemReport
 	if err := proto.Unmarshal(payload, &report); err != nil {
-		return nil, kept, errors.New("LTE report is malformed")
+		return nil, none, refuse(CodeReportInvalid, "LTE report is malformed")
 	}
 	if report.GetDevice() != device || report.GetOrganizationId() != organizationID {
-		return nil, kept, errors.New("LTE report is for another device")
+		return nil, none, refuse(CodeReportInvalid, "LTE report is for another device")
 	}
 	sum := sha256.Sum256(payload)
 	digest := hex.EncodeToString(sum[:])
-	if kept.IntentID == report.GetIntentId() {
-		if report.GetSequence() < kept.Sequence {
-			return nil, kept, errors.New("LTE report is older than one already shown")
+	if k, ok := kept[report.GetIntentId()]; ok {
+		if report.GetSequence() < k.Sequence {
+			return nil, none, refuse(CodeReportStale, "LTE report is older than one already shown")
 		}
-		if report.GetSequence() == kept.Sequence && digest != kept.PayloadSHA256 {
-			return nil, kept, errors.New("LTE report differs from the one already shown at its sequence")
+		if report.GetSequence() == k.Sequence && digest != k.PayloadSHA256 {
+			return nil, none, refuse(CodeReportStale, "LTE report differs from the one already shown at its sequence")
 		}
 	}
-	// Cloud's copy of the inventory must be the signed one.
-	if resp.GetInventory() != nil && report.GetInventory() != nil && !proto.Equal(resp.GetInventory(), report.GetInventory()) {
-		return nil, kept, errors.New("LTE inventory differs from the signed report")
+	// Cloud's copy of the inventory must be the signed one (of `report`).
+	if signed == resp.GetReport() && resp.GetInventory() != nil && report.GetInventory() != nil && !proto.Equal(resp.GetInventory(), report.GetInventory()) {
+		return nil, none, refuse(CodeReportInvalid, "LTE inventory differs from the signed report")
 	}
 	return &report, LTEKept{IntentID: report.GetIntentId(), Sequence: report.GetSequence(), PayloadSHA256: digest}, nil
 }
@@ -246,7 +247,7 @@ func OpenLTECredential(report *cloudpbv2.LteModemReport, priv hpke.PrivateKey, r
 		s := LTESeal{OrganizationID: report.GetOrganizationId(), Device: report.GetDevice(), IntentID: report.GetIntentId(), Counter: report.GetSequence(), KeyID: c.GetKeyId()}
 		return s.OpenCredential(key, c.GetNonce(), c.GetCiphertext())
 	}
-	return nil, errors.New("the LTE report has no wrap for this browser's key")
+	return nil, refuse(CodeNoWrap, "The LTE report has no wrap for this browser's key")
 }
 
 // MaxLTEReaders bounds LteModemIntent.readers.
@@ -305,7 +306,7 @@ func BuildLTEIntent(resp *cloudpbv2.GetRecipientKeysResponse, anchors []*x509.Ce
 	for _, keyID := range in.ReaderKeyIDs {
 		r, ok := byID[keyID]
 		if seen[keyID] || !ok || r.Status(conflicted) != StatusApproved {
-			return nil, nil, fmt.Errorf("reader key %.12s is not a verified approved session", keyID)
+			return nil, nil, refuse(CodeReaderNotApproved, fmt.Sprintf("Reader key %.12s is not a verified approved session", keyID))
 		}
 		seen[keyID] = true
 		readers = append(readers, r)
@@ -313,7 +314,7 @@ func BuildLTEIntent(resp *cloudpbv2.GetRecipientKeysResponse, anchors []*x509.Ce
 	}
 	if in.FactoryPassword != "" {
 		if len(devices) != 1 {
-			return nil, nil, errors.New("the device has no single verified encryption key")
+			return nil, nil, refuse(CodeDeviceKey, "The device has no single verified encryption key")
 		}
 		intent.FactoryPassword, intent.FactoryWrap, err = SealLTEFactory(organizationID, in.Device, id.EntityID, in.IntentID, in.Revision, devices[0].PublicKey, []byte(in.FactoryPassword))
 		if err != nil {
@@ -322,4 +323,10 @@ func BuildLTEIntent(resp *cloudpbv2.GetRecipientKeysResponse, anchors []*x509.Ce
 	}
 	payload, err := proto.Marshal(intent)
 	return payload, readers, err
+}
+
+// LTEResource is the signed target.resource of SetLteIntent and
+// RemoveLteIntent: "org/<organization_id>/device/<device_uuid>/lte/<intent_id>".
+func LTEResource(organizationID, deviceUUID, intentID string) string {
+	return "org/" + organizationID + "/device/" + deviceUUID + "/lte/" + intentID
 }
