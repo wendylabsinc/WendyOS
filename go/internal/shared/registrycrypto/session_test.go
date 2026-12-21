@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/url"
 	"strings"
@@ -398,4 +399,65 @@ func TestApproveSessionAndLTEIntent(t *testing.T) {
 	if _, _, err := BuildLTEIntent(resp, p.anchors, p.tenant, in); err != nil {
 		t.Errorf("reader-only revision: %v", err)
 	}
+}
+
+// A kept browser key after re-login (WDY-4375: the key survives logout of the
+// same account): approved while Cloud still serves it live; waiting if never
+// approved; once revoked (no longer served), neither approved nor a reader.
+func TestKeptSessionKeyAfterRelogin(t *testing.T) {
+	p := newTestPKI(t)
+	alice := "spiffe://wendy.sh/tenant/" + p.tenant + "/operator/alice"
+	device := "spiffe://wendy.sh/tenant/" + p.tenant + "/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f"
+	kept, keptKey := p.session(t, alice)
+	approve(t, p.tenant, alice, kept, keptKey, kept.keyID)
+	other, otherKey := p.session(t, alice)
+	approve(t, p.tenant, alice, kept, otherKey, other.keyID)
+	_, waitingKey := p.session(t, alice)
+	waiting := KeyID(mustPub(t, waitingKey, p))
+	in := LTEIntent{Device: device, IntentID: "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f", Revision: 2, ReaderKeyIDs: []string{kept.keyID}, ValidUntil: time.Now().Add(time.Hour)}
+
+	status := func(resp *cloudpbv2.GetRecipientKeysResponse, keyID string) string {
+		keys, conflicted := VerifyRecipients(resp, p.anchors, p.tenant)
+		for _, k := range keys {
+			if k.KeyID == keyID {
+				return k.Status(conflicted)
+			}
+		}
+		return "unregistered"
+	}
+	live := &cloudpbv2.GetRecipientKeysResponse{Keys: []*cloudpbv2.RecipientKey{keptKey, otherKey, waitingKey}}
+	if s := status(live, kept.keyID); s != StatusApproved {
+		t.Fatalf("kept key after re-login: %s", s)
+	}
+	if _, _, err := BuildLTEIntent(live, p.anchors, p.tenant, in); err != nil {
+		t.Fatalf("kept approved key as reader: %v", err)
+	}
+	if s := status(live, waiting); s != StatusWaiting {
+		t.Fatalf("waiting key: %s", s)
+	}
+	in.ReaderKeyIDs = []string{waiting}
+	if _, _, err := BuildLTEIntent(live, p.anchors, p.tenant, in); !hasCode(err, CodeReaderNotApproved) {
+		t.Fatalf("waiting key as reader: %v", err)
+	}
+
+	// Revoked: Cloud no longer serves it as live; it stays only as an approver.
+	revoked := &cloudpbv2.GetRecipientKeysResponse{Keys: []*cloudpbv2.RecipientKey{otherKey, waitingKey}, Approvers: []*cloudpbv2.RecipientKey{keptKey}}
+	if s := status(revoked, kept.keyID); s != "unregistered" {
+		t.Fatalf("revoked key: %s", s)
+	}
+	if s := status(revoked, other.keyID); s != StatusApproved {
+		t.Fatalf("approval by a later revoked key: %s", s)
+	}
+	in.ReaderKeyIDs = []string{kept.keyID}
+	if _, _, err := BuildLTEIntent(revoked, p.anchors, p.tenant, in); !hasCode(err, CodeReaderNotApproved) {
+		t.Fatalf("revoked key as reader: %v", err)
+	}
+	if _, err := ApproveSession(revoked, p.anchors, p.tenant, alice, kept.keyID, waiting, kept.approval); !hasCode(err, CodeNotRegistered) {
+		t.Fatalf("revoked key approved a session: %v", err)
+	}
+}
+
+func hasCode(err error, code string) bool {
+	var r *Refusal
+	return errors.As(err, &r) && r.Code == code
 }

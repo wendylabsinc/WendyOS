@@ -145,21 +145,23 @@ func TestLTEResourceVectors(t *testing.T) {
 	}
 }
 
-func TestCheckLTERecovery(t *testing.T) {
+func TestCheckLTEServed(t *testing.T) {
 	cred := &cloudpbv2.LteSealedPassword{KeyId: "k"}
+	with := &cloudpbv2.LteModemReport{IntentId: "b", Credential: cred}
 	old := &cloudpbv2.LteModemReport{IntentId: "a", Credential: cred}
+	none := &cloudpbv2.LteModemReport{IntentId: "b"}
 	for name, c := range map[string]struct {
 		report, recovery *cloudpbv2.LteModemReport
 		ok               bool
 	}{
-		"none":                 {&cloudpbv2.LteModemReport{IntentId: "b"}, nil, true},
-		"after new binding":    {&cloudpbv2.LteModemReport{IntentId: "b"}, old, true},
-		"no current report":    {nil, old, true},
-		"current has password": {&cloudpbv2.LteModemReport{IntentId: "b", Credential: cred}, old, false},
-		"recovery has none":    {&cloudpbv2.LteModemReport{IntentId: "b"}, &cloudpbv2.LteModemReport{IntentId: "a"}, false},
-		"same binding":         {&cloudpbv2.LteModemReport{IntentId: "a"}, old, false},
+		"nothing":             {nil, nil, true},
+		"current":             {with, nil, true},
+		"recovery only":       {nil, old, true},
+		"current without":     {none, nil, false},
+		"recovery without":    {nil, &cloudpbv2.LteModemReport{IntentId: "a"}, false},
+		"recovery beside one": {with, old, false},
 	} {
-		if err := CheckLTERecovery(c.report, c.recovery); (err == nil) != c.ok {
+		if err := CheckLTEServed(c.report, c.recovery); (err == nil) != c.ok {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

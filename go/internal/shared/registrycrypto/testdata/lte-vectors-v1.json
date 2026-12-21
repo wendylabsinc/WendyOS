@@ -694,10 +694,44 @@
           "op": "remove"
         },
         {
+          "approved": true,
+          "chain": true,
           "expect": "ok",
+          "key": "k1",
           "op": "read",
+          "permission": true,
           "recovery_report": "",
           "report": "a-confirmed"
+        },
+        {
+          "approved": true,
+          "chain": false,
+          "expect": "ok",
+          "key": "k1",
+          "op": "read",
+          "permission": false,
+          "recovery_report": "",
+          "report": ""
+        },
+        {
+          "approved": false,
+          "chain": false,
+          "expect": "ok",
+          "key": "k1",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "",
+          "report": ""
+        },
+        {
+          "approved": true,
+          "chain": false,
+          "expect": "ok",
+          "key": "kx",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "",
+          "report": ""
         }
       ]
     },
@@ -733,6 +767,9 @@
           "factory": true,
           "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
           "op": "set",
+          "reader_keys": [
+            "kb"
+          ],
           "readers": 1,
           "replace_modem": false,
           "revision": 1
@@ -748,10 +785,54 @@
           "wraps": 0
         },
         {
+          "approved": true,
+          "chain": true,
           "expect": "ok",
+          "key": "k1",
           "op": "read",
+          "permission": true,
           "recovery_report": "a-confirmed",
-          "report": "b-status"
+          "report": ""
+        },
+        {
+          "approved": true,
+          "chain": false,
+          "expect": "ok",
+          "key": "kb",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "",
+          "report": ""
+        },
+        {
+          "approved": true,
+          "chain": false,
+          "expect": "ok",
+          "key": "k1",
+          "op": "read",
+          "permission": false,
+          "recovery_report": "",
+          "report": ""
+        },
+        {
+          "approved": false,
+          "chain": false,
+          "expect": "ok",
+          "key": "k1",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "",
+          "report": ""
+        },
+        {
+          "approved": true,
+          "chain": false,
+          "expect": "ok",
+          "key": "kx",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "",
+          "report": ""
         },
         {
           "credential": false,
@@ -764,10 +845,14 @@
           "wraps": 0
         },
         {
+          "approved": true,
+          "chain": true,
           "expect": "ok",
+          "key": "k1",
           "op": "read",
+          "permission": true,
           "recovery_report": "a-confirmed",
-          "report": "b-status-2"
+          "report": ""
         }
       ]
     },
@@ -803,6 +888,9 @@
           "factory": true,
           "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
           "op": "set",
+          "reader_keys": [
+            "kb"
+          ],
           "readers": 1,
           "replace_modem": false,
           "revision": 1
@@ -828,10 +916,34 @@
           "wraps": 1
         },
         {
+          "approved": true,
+          "chain": true,
           "expect": "ok",
+          "key": "kb",
           "op": "read",
+          "permission": true,
           "recovery_report": "",
           "report": "b-confirmed"
+        },
+        {
+          "approved": true,
+          "chain": false,
+          "expect": "ok",
+          "key": "k1",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "",
+          "report": ""
+        },
+        {
+          "approved": true,
+          "chain": false,
+          "expect": "ok",
+          "key": "kb",
+          "op": "read",
+          "permission": false,
+          "recovery_report": "",
+          "report": ""
         }
       ]
     },
@@ -867,6 +979,9 @@
           "factory": true,
           "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
           "op": "set",
+          "reader_keys": [
+            "kb"
+          ],
           "readers": 1,
           "replace_modem": false,
           "revision": 1
@@ -882,10 +997,24 @@
           "wraps": 0
         },
         {
+          "approved": true,
+          "chain": false,
           "expect": "ok",
+          "key": "k1",
           "op": "read",
+          "permission": true,
           "recovery_report": "",
-          "report": "b-status"
+          "report": ""
+        },
+        {
+          "approved": true,
+          "chain": false,
+          "expect": "ok",
+          "key": "kb",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "",
+          "report": ""
         }
       ]
     },

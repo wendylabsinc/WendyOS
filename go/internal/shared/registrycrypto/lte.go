@@ -331,16 +331,16 @@ func LTEResource(organizationID, deviceUUID, intentID string) string {
 	return "org/" + organizationID + "/device/" + deviceUUID + "/lte/" + intentID
 }
 
-// CheckLTERecovery checks a verified recovery report against the verified
-// current report (nil when Cloud served none): it is served only while the
-// current report carries no credential, carries one itself, and belongs to
-// another (earlier, removed) binding.
-func CheckLTERecovery(report, recovery *cloudpbv2.LteModemReport) error {
-	if recovery == nil {
-		return nil
+// CheckLTEServed checks the verified reports Cloud served (nil when unset):
+// a served report always carries a credential (a report without one has no
+// wraps and is never served), and a recovery report, of another binding, is
+// served only while no current report is.
+func CheckLTEServed(report, recovery *cloudpbv2.LteModemReport) error {
+	if report != nil && report.GetCredential() == nil || recovery != nil && recovery.GetCredential() == nil {
+		return refuse(CodeReportInvalid, "LTE report was served without a password")
 	}
-	if report.GetCredential() != nil || recovery.GetCredential() == nil || recovery.GetIntentId() == report.GetIntentId() {
-		return refuse(CodeReportInvalid, "LTE recovery report does not fit the current report")
+	if report != nil && recovery != nil {
+		return refuse(CodeReportInvalid, "LTE recovery report was served beside a current report")
 	}
 	return nil
 }
