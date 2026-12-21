@@ -136,9 +136,16 @@ handle it as ordinary network traffic. The gateway also handles all of the
 borrowing device's DNS. Choose gateways you trust, and use TLS, such as HTTPS,
 for anything sensitive, as you would on any shared network.
 
-A borrowing device can also reach private addresses on the gateway's side,
-such as other machines on the gateway's office network. The gateway blocks only
-loopback, link-local, multicast and Wendy Net's own address ranges.
+The gateway blocks traffic through the shared connection to private IPv4
+addresses, carrier-grade NAT addresses (`100.64.0.0/10`), IPv6 unique local
+addresses, loopback, link-local, multicast and Wendy Net's own address ranges.
+It also blocks the global IPv6 subnets assigned to its uplink, since devices on
+the same LAN can have global IPv6 addresses. The gateway still allows
+connections to public IPv4 addresses on its own subnet.
+
+The gateway filters private addresses from upstream DNS replies and answers
+reverse lookups for private addresses locally. Apps that depend on an internal
+DNS name or a LAN service may need a separate connection to that network.
 
 ## Check it
 

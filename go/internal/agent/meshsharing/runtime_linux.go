@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"os/exec"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,10 +27,20 @@ type grantedTunnel struct {
 	peer         meshid.Device
 	lease        tunnelLease
 	tunnel       *internetTunnel
+	acceptRules  []internetRule
 	rules        []internetRule
 	routingRules []netlink.Rule
 	revoked      chan struct{}
 	revokeOnce   sync.Once
+}
+
+func (g *grantedTunnel) isRevoked() bool {
+	select {
+	case <-g.revoked:
+		return true
+	default:
+		return false
+	}
 }
 
 type borrowedTunnel struct {
@@ -84,7 +95,7 @@ type linuxTunnelPolicy struct {
 	borrowed          *borrowedTunnel
 	dialer            leaseDialer
 	sharing, upstream string
-	sharing6          bool
+	uplinkPrefixes6   []string
 	donorRouting      donorRouting
 	dns               *exec.Cmd
 	dnsDone           chan error
@@ -118,10 +129,11 @@ func (p *linuxTunnelPolicy) reportControlEnd(event controlEnd) {
 // Caller holds p.mu, so old and desired sharing inputs describe one decision.
 func (p *linuxTunnelPolicy) reportSharingChange(reason, iface, upstream string, ipv6, routesChanged bool, err error) {
 	if logger := p.logger.Load(); logger != nil {
+		previousIPv6 := len(p.uplinkPrefixes6) > 0
 		fields := []zap.Field{zap.String("reason", reason),
 			zap.String("interface", iface), zap.String("previous_interface", p.sharing),
 			zap.Bool("interface_changed", iface != p.sharing), zap.Bool("resolver_changed", upstream != p.upstream),
-			zap.Bool("ipv6", ipv6), zap.Bool("previous_ipv6", p.sharing6), zap.Bool("ipv6_changed", ipv6 != p.sharing6),
+			zap.Bool("ipv6", ipv6), zap.Bool("previous_ipv6", previousIPv6), zap.Bool("ipv6_changed", ipv6 != previousIPv6),
 			zap.Int("granted_leases", len(p.grants)), zap.Error(err)}
 		if reason == "reconfigure" || reason == "sharing-disabled" {
 			fields = append(fields, zap.Bool("routes_changed", routesChanged))
@@ -193,35 +205,43 @@ func (p *linuxTunnelPolicy) SetDNS(ctx context.Context, iface, address string) e
 	return p.resolver.SetDNS(ctx, iface, address)
 }
 
-func physicalIPv6Uplink(iface string) bool {
+// A LAN host can have a global IPv6 address. Exclude the subnets assigned
+// to the selected uplink, including addresses installed with noprefixroute.
+func ipv6UplinkPrefixes(iface string) []string {
 	link, err := netlink.LinkByName(iface)
 	if err != nil {
-		return false
+		return nil
 	}
 	addresses, err := netlink.AddrList(link, netlink.FAMILY_V6)
 	if err != nil {
-		return false
+		return nil
 	}
-	global := false
+	var prefixes []string
 	for _, address := range addresses {
 		ip, ok := netip.AddrFromSlice(address.IP)
-		if ok && ip.IsGlobalUnicast() && !ip.IsPrivate() {
-			global = true
+		if !ok || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+			continue
+		}
+		bits, _ := address.Mask.Size()
+		if bits > 0 {
+			prefixes = append(prefixes, netip.PrefixFrom(ip, bits).Masked().String())
 		}
 	}
-	if !global {
-		return false
+	if len(prefixes) == 0 {
+		return nil
 	}
 	routes, err := netlink.RouteList(link, netlink.FAMILY_V6)
 	if err != nil {
-		return false
+		return nil
 	}
 	for _, route := range routes {
 		if route.Dst == nil || route.Dst.String() == "::/0" {
-			return true
+			// Ignore address ordering and multiple addresses in the same subnet.
+			slices.Sort(prefixes)
+			return slices.Compact(prefixes)
 		}
 	}
-	return false
+	return nil
 }
 
 func (p *linuxTunnelPolicy) SetSharing(ctx context.Context, iface, upstream string) (err error) {
@@ -234,17 +254,22 @@ func (p *linuxTunnelPolicy) SetSharing(ctx context.Context, iface, upstream stri
 		return errors.New("invalid sharing uplink or DNS")
 	}
 	for _, grant := range p.grants {
-		select {
-		case <-grant.revoked:
+		if grant.isRevoked() {
 			// A prior cleanup may have hit an xtables lock or transient
 			// netlink error. Retry while retaining the address reservation.
 			if err := p.revokeLocked(ctx, grant); err != nil {
 				return err
 			}
-		default:
 		}
 	}
-	share6 := iface != "" && physicalIPv6Uplink(iface) && p.probeIPv6(ctx, iface, upstream)
+	var prefixes6 []string
+	if iface != "" {
+		prefixes6 = ipv6UplinkPrefixes(iface)
+		if len(prefixes6) > 0 && !p.probeIPv6(ctx, iface, upstream) {
+			prefixes6 = nil
+		}
+	}
+	share6 := len(prefixes6) > 0
 	var routes []netlink.Route
 	if iface != "" {
 		routes, err = selectedDonorRoutes(iface, share6)
@@ -262,8 +287,8 @@ func (p *linuxTunnelPolicy) SetSharing(ctx context.Context, iface, upstream stri
 		default:
 		}
 	}
-	routesChanged := !sameDonorRoutes(routes, p.donorRouting.routes)
-	if iface == p.sharing && upstream == p.upstream && share6 == p.sharing6 && !routesChanged && (iface != "" || (len(p.grants) == 0 && len(p.shareRules) == 0 && !p.forwarding6)) {
+	routesChanged := !sameDonorRoutes(routes, p.donorRouting.routes) || !slices.Equal(prefixes6, p.uplinkPrefixes6)
+	if iface == p.sharing && upstream == p.upstream && !routesChanged && (iface != "" || (len(p.grants) == 0 && len(p.shareRules) == 0 && !p.forwarding6)) {
 		return nil
 	}
 	reason := "reconfigure"
@@ -302,7 +327,11 @@ func (p *linuxTunnelPolicy) SetSharing(ctx context.Context, iface, upstream stri
 			return err
 		}
 	}
-	args := []string{"--conf-file=/dev/null", "--keep-in-foreground", "--no-resolv", "--no-hosts", "--bind-interfaces", "--listen-address=" + listen, "--server=" + upstream + "@" + iface, "--cache-size=150", "--pid-file="}
+	args := []string{
+		"--conf-file=/dev/null", "--keep-in-foreground", "--no-resolv", "--no-hosts",
+		"--bogus-priv", "--stop-dns-rebind", "--bind-interfaces", "--listen-address=" + listen,
+		"--server=" + upstream + "@" + iface, "--cache-size=150", "--pid-file=",
+	}
 	if _, err = command(ctx, "dnsmasq", append(args, "--test")...); err != nil {
 		return err
 	}
@@ -320,13 +349,13 @@ func (p *linuxTunnelPolicy) SetSharing(ctx context.Context, iface, upstream stri
 		return fmt.Errorf("Wendy Net DNS proxy failed to start: %v", exit)
 	case <-time.After(150 * time.Millisecond):
 	}
-	p.sharing, p.upstream, p.sharing6 = iface, upstream, share6
+	p.sharing, p.upstream, p.uplinkPrefixes6 = iface, upstream, prefixes6
 	return nil
 }
 
 func (p *linuxTunnelPolicy) stopSharingLocked(ctx context.Context) error {
 	// Refuse new grants before tearing down any old grants.
-	p.sharing, p.upstream, p.sharing6 = "", "", false
+	p.sharing, p.upstream, p.uplinkPrefixes6 = "", "", nil
 	var errs []error
 	for _, grant := range p.grants {
 		errs = append(errs, p.revokeLocked(ctx, grant))
@@ -368,7 +397,7 @@ func (p *linuxTunnelPolicy) Grant(ctx context.Context, peer meshid.Device) (leas
 	if err != nil {
 		return lease, err
 	}
-	lease.IPv6 = p.sharing6
+	lease.IPv6 = len(p.uplinkPrefixes6) > 0
 	grant := &grantedTunnel{peer: peer, lease: lease, revoked: make(chan struct{})}
 	p.grants[lease.Slot] = grant
 	defer func() {
@@ -378,8 +407,20 @@ func (p *linuxTunnelPolicy) Grant(ctx context.Context, peer meshid.Device) (leas
 			err = errors.Join(err, p.revokeLocked(cleanup, grant))
 		}
 	}()
-	grant.tunnel, err = newInternetTunnel(fmt.Sprintf("%s%x", tunnelPrefix, lease.Slot), p.credentials.Device, peer)
+	grant.tunnel, err = createInternetTunnelDown(fmt.Sprintf("%s%x", tunnelPrefix, lease.Slot), p.credentials.Device, peer)
 	if err != nil {
+		return lease, err
+	}
+	// Rules are inserted at the head of FORWARD, so the broad ACCEPT
+	// exists briefly before its REJECTs. Keep the tunnel down until both
+	// the firewall and source-specific routing are in place.
+	if err = grantTunnelEgress(ctx, grant, p.sharing, p.uplinkPrefixes6); err != nil {
+		return lease, err
+	}
+	if err = addDonorLeaseRules(grant.tunnel.link.Name, lease, &grant.routingRules); err != nil {
+		return lease, err
+	}
+	if err = netlink.LinkSetUp(grant.tunnel.link); err != nil {
 		return lease, err
 	}
 	if err = grant.tunnel.route(lease.address4(), false); err != nil {
@@ -390,23 +431,23 @@ func (p *linuxTunnelPolicy) Grant(ctx context.Context, peer meshid.Device) (leas
 			return lease, err
 		}
 	}
-	if err = addDonorLeaseRules(grant.tunnel.link.Name, lease, &grant.routingRules); err != nil {
-		return lease, err
-	}
-	err = grantTunnelEgress(ctx, &grant.rules, grant.tunnel.link.Name, p.sharing, lease)
-	return lease, err
+	return lease, nil
 }
 
 func (p *linuxTunnelPolicy) revokeLocked(ctx context.Context, grant *grantedTunnel) error {
 	grant.revokeOnce.Do(func() { close(grant.revoked) })
 	// Delete the tunnel first, so new packets cannot race conntrack flushing.
+	var closeErr error
 	if grant.tunnel != nil {
-		if err := grant.tunnel.close(); err != nil {
-			// Even if a link was changed externally, withdraw our forwarding
-			// grants. Keep the slot and ownership record for a later retry.
-			return errors.Join(err, removeInternetRules(ctx, &grant.rules))
+		closeErr = grant.tunnel.close()
+		if closeErr == nil {
+			grant.tunnel = nil
 		}
-		grant.tunnel = nil
+	}
+	// Even if the link is still live, withdraw both families' permissions.
+	// Keep all destination guards and the slot until both steps succeed.
+	if err := errors.Join(closeErr, removeInternetRules(ctx, &grant.acceptRules)); err != nil {
+		return err
 	}
 	if err := removeDonorLeaseRules(&grant.routingRules); err != nil {
 		return errors.Join(err, removeInternetRules(ctx, &grant.rules))
@@ -436,7 +477,8 @@ func (p *linuxTunnelPolicy) LeaseActive(peer meshid.Device, lease tunnelLease) b
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	grant := p.grants[lease.Slot]
-	return !p.closed && p.sharing != "" && grant != nil && grant.peer == peer && grant.lease == lease && grant.tunnel != nil
+	return !p.closed && p.sharing != "" && grant != nil && grant.peer == peer && grant.lease == lease &&
+		grant.tunnel != nil && !grant.isRevoked()
 }
 
 func (p *linuxTunnelPolicy) LeaseDone(peer meshid.Device, lease tunnelLease) <-chan struct{} {
