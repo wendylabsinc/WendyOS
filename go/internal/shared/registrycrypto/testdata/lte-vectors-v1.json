@@ -1,0 +1,2795 @@
+{
+  "cloud_report_vectors": [
+    {
+      "name": "reports-in-order",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": false,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "p1",
+          "sequence": 1,
+          "wraps": 0
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "p2",
+          "sequence": 2,
+          "wraps": 1
+        }
+      ]
+    },
+    {
+      "name": "older-report-after-newer-is-stale",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "p2",
+          "sequence": 2,
+          "wraps": 1
+        },
+        {
+          "credential": false,
+          "expect": "precondition",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "p1",
+          "sequence": 1,
+          "wraps": 0
+        }
+      ]
+    },
+    {
+      "name": "retried-identical-report-accepted",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "p3",
+          "sequence": 3,
+          "wraps": 1
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "p3",
+          "sequence": 3,
+          "wraps": 1
+        }
+      ]
+    },
+    {
+      "name": "same-sequence-other-payload-is-stale",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "p3",
+          "sequence": 3,
+          "wraps": 1
+        },
+        {
+          "credential": true,
+          "expect": "precondition",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "p3x",
+          "sequence": 3,
+          "wraps": 1
+        }
+      ]
+    },
+    {
+      "name": "queued-report-after-removal-denied",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "p1",
+          "sequence": 1,
+          "wraps": 1
+        },
+        {
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "remove"
+        },
+        {
+          "credential": true,
+          "expect": "denied",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "p2",
+          "sequence": 2,
+          "wraps": 1
+        }
+      ]
+    },
+    {
+      "name": "old-binding-reports-denied-after-new-binding",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "p5",
+          "sequence": 5,
+          "wraps": 1
+        },
+        {
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "remove"
+        },
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": true,
+          "expect": "denied",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "old",
+          "sequence": 6,
+          "wraps": 1
+        },
+        {
+          "credential": false,
+          "expect": "ok",
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "new",
+          "sequence": 1,
+          "wraps": 0
+        }
+      ]
+    },
+    {
+      "name": "removed-intent-id-never-reused",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "remove"
+        },
+        {
+          "expect": "precondition",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 2
+        }
+      ]
+    },
+    {
+      "name": "second-binding-while-current-refused",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "expect": "precondition",
+          "factory": true,
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        }
+      ]
+    },
+    {
+      "name": "revision-must-be-next",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "expect": "aborted",
+          "factory": false,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 3
+        },
+        {
+          "expect": "ok",
+          "factory": false,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 2
+        }
+      ]
+    },
+    {
+      "name": "factory-required-on-first-revision",
+      "steps": [
+        {
+          "expect": "invalid",
+          "factory": false,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        }
+      ]
+    },
+    {
+      "name": "replace-modem-on-first-revision-invalid",
+      "steps": [
+        {
+          "expect": "invalid",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": true,
+          "revision": 1
+        }
+      ]
+    },
+    {
+      "name": "no-readers-invalid",
+      "steps": [
+        {
+          "expect": "invalid",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 0,
+          "replace_modem": false,
+          "revision": 1
+        }
+      ]
+    },
+    {
+      "name": "too-many-readers-invalid",
+      "steps": [
+        {
+          "expect": "invalid",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 33,
+          "replace_modem": false,
+          "revision": 1
+        }
+      ]
+    },
+    {
+      "name": "reader-change-without-factory",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "expect": "ok",
+          "factory": false,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 2,
+          "replace_modem": false,
+          "revision": 2
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 2,
+          "op": "report",
+          "payload": "p1",
+          "sequence": 1,
+          "wraps": 2
+        }
+      ]
+    },
+    {
+      "name": "queued-report-at-old-revision-after-reader-change-aborted",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "p1",
+          "sequence": 1,
+          "wraps": 1
+        },
+        {
+          "expect": "ok",
+          "factory": false,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 2,
+          "replace_modem": false,
+          "revision": 2
+        },
+        {
+          "credential": true,
+          "expect": "aborted",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "queued",
+          "sequence": 2,
+          "wraps": 1
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 2,
+          "op": "report",
+          "payload": "resealed",
+          "sequence": 3,
+          "wraps": 2
+        }
+      ]
+    },
+    {
+      "name": "queued-report-after-explicit-replacement-aborted",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "old-modem",
+          "sequence": 4,
+          "wraps": 1
+        },
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": true,
+          "revision": 2
+        },
+        {
+          "credential": true,
+          "expect": "aborted",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "queued",
+          "sequence": 5,
+          "wraps": 1
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 2,
+          "op": "report",
+          "payload": "new-generation",
+          "sequence": 6,
+          "wraps": 1
+        },
+        {
+          "credential": true,
+          "expect": "precondition",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 2,
+          "op": "report",
+          "payload": "old-modem",
+          "sequence": 4,
+          "wraps": 1
+        }
+      ]
+    },
+    {
+      "name": "report-revision-above-current-aborted",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": false,
+          "expect": "aborted",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 2,
+          "op": "report",
+          "payload": "p1",
+          "sequence": 1,
+          "wraps": 0
+        }
+      ]
+    },
+    {
+      "name": "wrap-count-must-match-readers",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 2,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": true,
+          "expect": "invalid",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "p1",
+          "sequence": 1,
+          "wraps": 1
+        }
+      ]
+    },
+    {
+      "name": "status-only-after-credential-invalid",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "confirmed",
+          "sequence": 2,
+          "wraps": 1
+        },
+        {
+          "credential": false,
+          "expect": "invalid",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "status-only",
+          "sequence": 3,
+          "wraps": 0
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "status-with-credential",
+          "sequence": 3,
+          "wraps": 1
+        }
+      ]
+    },
+    {
+      "name": "credential-survives-explicit-replacement",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "confirmed",
+          "sequence": 2,
+          "wraps": 1
+        },
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": true,
+          "revision": 2
+        },
+        {
+          "credential": false,
+          "expect": "invalid",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 2,
+          "op": "report",
+          "payload": "replaced-no-credential",
+          "sequence": 3,
+          "wraps": 0
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 2,
+          "op": "report",
+          "payload": "replaced-keeps-credential",
+          "sequence": 3,
+          "wraps": 1
+        }
+      ]
+    },
+    {
+      "name": "inventory-field-at-limit",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": false,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "inventory_max_bytes": 128,
+          "op": "report",
+          "payload": "p1",
+          "sequence": 1,
+          "wraps": 0
+        }
+      ]
+    },
+    {
+      "name": "inventory-field-over-limit-invalid",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": false,
+          "expect": "invalid",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "inventory_max_bytes": 129,
+          "op": "report",
+          "payload": "p1",
+          "sequence": 1,
+          "wraps": 0
+        }
+      ]
+    },
+    {
+      "name": "wraps-without-credential-invalid",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": false,
+          "expect": "invalid",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "p1",
+          "sequence": 1,
+          "wraps": 1
+        }
+      ]
+    },
+    {
+      "name": "report-without-binding-denied",
+      "steps": [
+        {
+          "credential": false,
+          "expect": "denied",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "p1",
+          "sequence": 1,
+          "wraps": 0
+        }
+      ]
+    },
+    {
+      "name": "remove-unknown-binding-not-found",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "expect": "not_found",
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "op": "remove"
+        }
+      ]
+    }
+  ],
+  "contract": "wendycloud/v2/lte.proto, wendy/agent/apps/v1/lte_modem.proto (WDY-4690)",
+  "credential_vectors": [
+    {
+      "aad_hex": "77656e64792d6c74652d63726564656e7469616c2d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323600697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566002430663862366331652d346432612d346537622d396333662d316132623363346435653666000137004065346238366630613065373935633633353335343063383763386364383131623631386666633462386662393737393064623639323834346436376135643063",
+      "ciphertext_hex": "e1d2905316fbfe83d1fdc077d3a0abb7153088c3b71370f6381c80180131763e84e2f131",
+      "enc_hex": "7f2568d41ee10e2b6bcb6b3e86826b51c7f9d2dcdc51ccaaece01b43e5a5f1b69bcbda9317faa331f927230555d70c90121e6f535cbf850eb194291fb0e9ff226d479592bb78cdcb86c28200bf6147856b2679aa30e812e2bdebd24fe7e23199b982f93b30d2b7214c142954edcfc13dddcf359cb2f53e688c785747a599507e290b40c3a81b738ceaee2351035c7bb8f1cff01f3a5ec7638be2fd6364e1ad574d3df1eb6891aece85adfdfbf80bb7691e049784dad88acb9853b1ac3a084c2319e525b60a4b2ca432d29bd9c9a2c97bf8aca345602cd8994bd6132eb93c57e08a7622613db1ab0c442d55f1705ea46d48a1f2bbac875019e21463c0a97c6e4183d7559e4f0581fefb221a6c27730425392083c8f1c093a457ef3db27e5af83272bbc71b53d20ac35ee2e9422e3622c876546d2ec304103bf1600b7962396d879f6c952607dec975e6a14a697f527a5a09ed9e9723b0eb503ee371365f753c6c92564f63470799bbc0d1928f85bf48ac2e930f9926626d8fa92e969db41a6cf4e7e2ba6143da6a893c5b56d52e92af0c5d7a443fd7603e743e9c9b33f2b0ec7ed4dc545a47e3d9613de5a175f7a0832baa548f04ca461af9d00f15e735a76410cd9fb7a62db5c85a911977ecc0d131702f33025d21dc83e07031c7d9207811576e3c41414dfe5f3f6b4d0233de25fa90f53207977fc712e861cee6ffe2613c94c7a4e97e29d26b5485df0e9f59edab9efc920833853a7b2d1f9e7a7b188774f60fba7f948854a9a4be42e44dc0df97223f0713c3fcc177fa4831e113e4188a451491f9a579c59da9d62658b4341faa8dbeab2d1ed32f249b46e21c8bca9df4a7d3c2e8d0eed749d0641ff72d63e3b82991867969ff4c5aab990fa52f8b269441be9eadf339f3e3f400a6d784736fc2c123dd38ddb89fa97ae24854afffbd38815b588299c1a1d71c23db96607d61e1f3aeedb8eb6e58540b0e53079fd9eb701187db60dbf35acdaf384c062b52876d3a67957cb221152f489211f40c0e5dae225b60c796d926aba35c66beb1d0c4c273089811d7187823774dcfcea0565fe123cf69cdedb7584be9ce22fce58fa713465fa2e89c877770381067b311fdac5bde3ce58f23fb37672eec1dcf12821fd0e430e79b3f9354a282ac82fe4ef59fe332328960ed7b54f53467f862cade2f3a0da8164c613b2feb8beffcfcaf67014d6a176137d7847879b870d18cdeb8d618bfcca15db4074c233e33c77b69dc5084ac8ff92c536e29b8963f0b20e0e4d5a32d4de4f759e54e581500be89483f6298697daecb0e1a9851f48c1ff9b813f596a347964edc8465e7ec636c29da15c0ab212fb470915c242b2761ec0211935b792c2ce356988a15f6a78724f05c93155d1420327865251af1c2cc7ee2199df0b52e9a42a6da86acf36fc8ad265f82ab4523e2f0b89912937fb6f89c89ebe36d22b5891d44cde7ecc95cc7c6e875100c9412632f409ec887967e88445b6956f20b284bca9bb48e73eb20c29c3333a21715cb7427ae01e63331a1d48c6eb4fb8f551fe896a7364e97d3feade626b249a6383f",
+      "expect": "valid",
+      "key_hex": "0ad0ed9f5dbf402477b295817b86d9a967b17ac63a41d1bafa5f4d0e469b326c",
+      "name": "credential-valid",
+      "nonce_hex": "0472051539b20bc3414f5e60",
+      "password": "r0tated:9f2c41d07be3",
+      "seal_binding": {
+        "label": "wendy-lte-credential-v1",
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+        "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+        "counter": 7,
+        "key_id": "e4b86f0a0e795c6353540c87c8cd811b618ffc4b8fb97790db692844d67a5d0c"
+      },
+      "sealed_wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323604004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f370040653462383666306130653739356336333533353430633837633863643831316236313866666334623866623937373930646236393238343464363761356430630200677370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f757365722f33663065386135322d366431632d346237652d396132342d356338643165326633613462004038376264333833303031393539306630396365353062623135396633666532353032396338643862323165623033633664323265303265323064386232373362",
+      "wrap_binding": {
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "scope_kind": 4,
+        "scope_id": "7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f/7",
+        "key_id": "e4b86f0a0e795c6353540c87c8cd811b618ffc4b8fb97790db692844d67a5d0c",
+        "recipient_kind": 2,
+        "recipient": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/user/3f0e8a52-6d1c-4b7e-9a24-5c8d1e2f3a4b",
+        "recipient_key_id": "87bd3830019590f09ce50bb159f3fe25029c8d8b21eb03c6d22e02e20d8b273b"
+      },
+      "wrap_ciphertext_hex": "0bbd3296e76f76b215f3c91cff89bb6e0017d0baf8f81d65b8f8ee54936cbfeb13d713eb3092ffe9f9252e1d464c5e3c",
+      "wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323604004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f370040653462383666306130653739356336333533353430633837633863643831316236313866666334623866623937373930646236393238343464363761356430630200677370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f757365722f33663065386135322d366431632d346237652d396132342d356338643165326633613462004038376264333833303031393539306630396365353062623135396633666532353032396338643862323165623033633664323265303265323064386232373362"
+    },
+    {
+      "aad_hex": "77656e64792d6c74652d63726564656e7469616c2d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323600697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566002430663862366331652d346432612d346537622d396333662d316132623363346435653666000137004065346238366630613065373935633633353335343063383763386364383131623631386666633462386662393737393064623639323834346436376135643063",
+      "ciphertext_hex": "c33d3fb40fe64024de510f494043d743402e247a4b5cd428eb972da1f53c50561e24a7fa",
+      "enc_hex": "51d9683b1b20992280259540d418506f552225155213b5458ff85de8040343cbd971c6c3f7283b09d20452feb2c220b2968ebe67a41c94cdf54667012bb877665875f2be9a439c3f0dd015359402f0d7687912e1115721b1b0f1231a3cab9b09f8cd137aa16d23ce6cb61f22bec4e4392a7ad1f8dceb8c1a79ba45d744344acd86db8d133fa4c6768a96399048a219902ac801138c2ae00e4d3e299c84df8ec73d7b18f20d1acc23562cbbcf43ba003119c06f208d446c66d4d6c4a87da3d058f506cc9ca9bf336dc02bc8fd9da79c356852339844a7d9d56ce8975ea8588f8a1e7e38df12c40c8b3935983e1e48e7b00df50b50145f33b901569929f2f990b93c32441c6c157992a2431fd59c87e2bc9236994854350cab23d8f881af8b47db219280b23d76519816b45d159e2f8d6e522206e08f788821145dfbe09118d95ac08c4e623e4b4304a3f9cc03e86d1971c9f3bbc28257027dd7504a5e39e579e53f840bc08d53127bffe5479431d988b953cdb4b193eda365f1c7bb1b0adf67fc7d2066d92acf7051d62d260463bf462ccfe79a43ea03509bbac4e7692c10ecd24d357b5d340ba2e8f52805cda5e048e47e0373e9c18fdb35923973905f3ef5f7c4d45a15bdddcc8a0ace0cbcde6b18df1237dccde3ceb7f4cabc6f43f37fa21ab9a1a5f6b69b5bfe22e5fab1b96e14891d29fd283a088c220a4f6e518d7c794b6d3ff9b34ec19b1f73c46b12175d02d7add3abb596945c1873c6c769cae9d1f84aefa9316ede2bb2b6cc78354089429ad840378203cbc1617f862909378da9326e25a9fe0599faca03ec1ba4b4100a533712eac8a02016e1d2b9801493268bd32bb23572f8f63cbd5c33e07c0cfbe894720d136e3c6d638c7d86bfe9832813bfbc39118c758867b242f87d1aa65d29f22dcd739756bc2b8ce7798f11764fa29fc0376779d96467b37b53f6bcc29462d5cb5eca62b66d334921b8014e650b66cbdb53d849051679ab31fe2c015e24601f714b268d5c74215deb02771910c5f4c6604002a4befbea8913d8733230948c8b5dcbccea033381a0cd3f203c3c1838dd829145e673d363eaef06dcbce7bd6ea4c99462bfb28ffde23891d338fef1f1d87d95ac464d067180f8ebbbe0b7c04840e05a3e6c12bc4173d879f69ed610abbab29d02bbe6a1b395edf8644602210fa2287cfcd6d0259e45612eb84b1644a4f686d1eecba6c835631a4d36033910794b4fe672c81a457ab8de36b86e937fd8607c9793ca572daa2b44bab338d1fd0822103ae4f2e25893a3e366eff9bbe26a5455223e7a9b9543654c9083b3820bce65f4254da3aed420b0595f0baaeda6fcf3d63af963030409b072b4dee0e661d2267b35ce08badbc4b5b697374a3c510051ecda180096c948b1ed95e26dc253b7e1d7abdd819008dad82097e13d4c84e5814b555c7ceae0ed15e57747946c6d02a967f628ea84791a131783856f2da7bf870a2fd4319e506f841af6590685f1ea58bae5d4ed8aab935ee17ab40c5c4b1721c75c537c1611f67236473cf30861863592ecb29a35ae546bf04690c52dba1114",
+      "expect": "unwrap",
+      "key_hex": "0ad0ed9f5dbf402477b295817b86d9a967b17ac63a41d1bafa5f4d0e469b326c",
+      "name": "credential-wrap-other-sequence-invalid",
+      "nonce_hex": "39eaa9ac08a1093c1a2dbaea",
+      "seal_binding": {
+        "label": "wendy-lte-credential-v1",
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+        "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+        "counter": 7,
+        "key_id": "e4b86f0a0e795c6353540c87c8cd811b618ffc4b8fb97790db692844d67a5d0c"
+      },
+      "sealed_wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323604004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f370040653462383666306130653739356336333533353430633837633863643831316236313866666334623866623937373930646236393238343464363761356430630200677370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f757365722f33663065386135322d366431632d346237652d396132342d356338643165326633613462004038376264333833303031393539306630396365353062623135396633666532353032396338643862323165623033633664323265303265323064386232373362",
+      "wrap_binding": {
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "scope_kind": 4,
+        "scope_id": "7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f/8",
+        "key_id": "e4b86f0a0e795c6353540c87c8cd811b618ffc4b8fb97790db692844d67a5d0c",
+        "recipient_kind": 2,
+        "recipient": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/user/3f0e8a52-6d1c-4b7e-9a24-5c8d1e2f3a4b",
+        "recipient_key_id": "87bd3830019590f09ce50bb159f3fe25029c8d8b21eb03c6d22e02e20d8b273b"
+      },
+      "wrap_ciphertext_hex": "b41c53505a2fd6dff7a462a6b7e26c9dab683decc8a4a3e98dbdbb13cf7a20e9d959fa6642b0dbfb635272826a18569c",
+      "wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323604004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f380040653462383666306130653739356336333533353430633837633863643831316236313866666334623866623937373930646236393238343464363761356430630200677370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f757365722f33663065386135322d366431632d346237652d396132342d356338643165326633613462004038376264333833303031393539306630396365353062623135396633666532353032396338643862323165623033633664323265303265323064386232373362"
+    },
+    {
+      "aad_hex": "77656e64792d6c74652d63726564656e7469616c2d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323600697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566002430663862366331652d346432612d346537622d396333662d316132623363346435653666000137004065346238366630613065373935633633353335343063383763386364383131623631386666633462386662393737393064623639323834346436376135643063",
+      "ciphertext_hex": "8f7ad166095f03b3b473dabc4bc02f2a4ea6ee3f2a57fa7344e3d955657291a2a0d29b03",
+      "enc_hex": "99347fb6b76e2dc881b76a5c3e2d314db0980c7d4fc859d83cda6efaf07462001c95dead5083ea05307bfe88f009b57abff0b6b4b44fa712ab79cbbd0f9075d9e9062160bbe84d6f444794a4fa602ade739f08ecd64d82fab8b687071edfe27de8e9b0cbc4d9eba7992294f2714a063bf7775bbae753a07489d4da4e832388ef0a7dc2515770a0f119d6ae572045051c32e9411cba3bde1a887392e1f9198a46903188d6eaf8d8a8b75e7c299bad4ed2e4dd88ce5381503086410c405e271685ad8b4cf7c5bceccf5d103a87bc2ca5764d3a736af021d9d7438660fbbd8c9b14cc49543731fd83d6e314345122b7735a28c2fdf7bcb7286afd15e87827c1f09ec9c2c1d3dbedab7b36c43a1be3b1c28c4bcf64423f2ea736c4776cc758e239d3d52b1f0b8c14b277e06dc3c03d627a5c1802b5c844f6582f551d7e9e6abe5356626226b9726ac8308c64a99533ef7dbefe08c8f81e1f2bd467a8c2b2fd13a625e9a402379624200a1eac7119409dc51862fcc867ae72e168f5da3e2c98c6fdc95d0f4f264df2c8a527c1f646539dc7c202ebd432b8e6e6ad96cbfc0c3d9ae147f8e9503836ec8b4c1578694e7beab37fe26c4f54135d028fa22ca832db25551369f18e18dfbfd60fce4b91aa1d2f62535e430b3def56e8395543ab6ca8b884db32eeb4802f2e15eef49d28d214fb61137be0420832313f4bae750976de9d5a4b82428e560eb12402922e0c199ec78833f0eb38acd384f24169f8a1ecf45355669f325646d550990ae742dad342bafcc841b008f9fbdb5ea695569cd4dcfead651520ec615d939c0220b77680b617a033555e5f04cb4f6274ae2d57f871882ceb0a1f3165a478b0c8d1f6ccc4521ece454d44ea6bec9797aa58cd9acf0bdd8415bd243d0526b845e3b5d49725ff564c604ebf483e748d09e3ae1b77c0fd50a5a70074b4796f707053adc2c18e0b90915757f51793b3eaae37ef6506175d9555e621dc53d884426cbf528b160b212aaad195e950e2b226a101af4cac5cb6e084c141b56066be4f075995225c59a9f5e17c124bf24f9236971921b2216fe09273b6080bef12875e2ca022ea0a7d214346097ee6821813e5c43cc5ce9de00c0d666e9d67371723501617cf00aaa9f1b135c5d0f8d7e2d7b79f755560d9e6b521f3fa937ba99b70165d4fb80069d0d68b569b55b378300f71ed68680abe09629817407c7d880337139968d39f97b0fdec5086d8b6a371e7dadd63e141e8a55552105a89201f1955b12f2d926d25fb71b1f4f53edde3ee1c917441a86f7c999e062d22627960c43719a160821de595b976815318999e1c9e5e315be03bd588f269392d83fcac2916325dc300e2ee3fffbf236970f4b16134e8f4f8204b5076731fcb2f1b88c6b621b08801a074c917dcd4ea8046edb9f5d541fa820e98628330902d4bbb1d463d8a5da65228273a47a84a0b5b7eb58b65f1179ae8ac92118e3aeab073f070518b5fc760f4c5002c0b59414a598b916d8c3c02eeb14f3e7000fd09724da73c06ed80d0dbf4aff681a86af37bfc4b627971b8926744d64128bd5279222a",
+      "expect": "unwrap",
+      "key_hex": "0ad0ed9f5dbf402477b295817b86d9a967b17ac63a41d1bafa5f4d0e469b326c",
+      "name": "credential-scope-kind-invalid",
+      "nonce_hex": "0abe3879426319ae11314cdc",
+      "seal_binding": {
+        "label": "wendy-lte-credential-v1",
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+        "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+        "counter": 7,
+        "key_id": "e4b86f0a0e795c6353540c87c8cd811b618ffc4b8fb97790db692844d67a5d0c"
+      },
+      "sealed_wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323604004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f370040653462383666306130653739356336333533353430633837633863643831316236313866666334623866623937373930646236393238343464363761356430630200677370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f757365722f33663065386135322d366431632d346237652d396132342d356338643165326633613462004038376264333833303031393539306630396365353062623135396633666532353032396338643862323165623033633664323265303265323064386232373362",
+      "wrap_binding": {
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "scope_kind": 5,
+        "scope_id": "7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f/7",
+        "key_id": "e4b86f0a0e795c6353540c87c8cd811b618ffc4b8fb97790db692844d67a5d0c",
+        "recipient_kind": 2,
+        "recipient": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/user/3f0e8a52-6d1c-4b7e-9a24-5c8d1e2f3a4b",
+        "recipient_key_id": "87bd3830019590f09ce50bb159f3fe25029c8d8b21eb03c6d22e02e20d8b273b"
+      },
+      "wrap_ciphertext_hex": "603f6a71aee5bfc46f6576a07b71e8589c22f35909cf93209d1c653c825810190f16234311207d76df5f7bd531c9980c",
+      "wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323605004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f370040653462383666306130653739356336333533353430633837633863643831316236313866666334623866623937373930646236393238343464363761356430630200677370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f757365722f33663065386135322d366431632d346237652d396132342d356338643165326633613462004038376264333833303031393539306630396365353062623135396633666532353032396338643862323165623033633664323265303265323064386232373362"
+    },
+    {
+      "aad_hex": "77656e64792d6c74652d63726564656e7469616c2d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323600697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566002430663862366331652d346432612d346537622d396333662d316132623363346435653666000137004065346238366630613065373935633633353335343063383763386364383131623631386666633462386662393737393064623639323834346436376135643063",
+      "ciphertext_hex": "4fde2034683bf1959e3134a6289d2fb0cbb9e1785baedb5170c07c5c9169e110d104d986",
+      "enc_hex": "832d808366853c49ab5d6743292d580b502cfefe1a3852359f79b14411325c78f4cbd1cec44441bf6be9090961aeb9957e4cc3233dd0f6850a752295e398df0a89c9d28be813a671fc44021c4aca3ee2229308384b462cb0753caaf71ec8bac17be829f9a041509a582c5af1fdada5fa5f3bf16c31c07bb83a7c102446ca7faccfb4f0aefd04793b92f441fbd460e4e3d1cca6476ff46549f9083154a59bb6fea5f884e083b71025b44172d0412c9b5e0d7afad5c3559414907aac8e27c85a05035bd1095397cb2444b8e6cd6f59b9c68b5820d16a326f695dd15f15884c0ed894f7740f0744f5a1f9f28bafdab24368e59ffbdcdc4d2eb434da127022841885efd5675e76b6133f233653ceda7adab8ed9da03ae5d05a15ac033d2fcfc0817bcf5b16da2e6b3ffac089db3eee57117d9c36b76603eedfaaadd848fc4f0bf692e96076ed68f827cdc54d9f6a708e6c1e0422058273fd82ff29b7eadf12fe548378fe1cf09334d062ac5d97069f0b79d9b0db797fcdbc16bddc099d5ed8517224915a8e0a8653eca23873486230602999f81ff704316f82c250b8031ba0c4c04156d60e30db8acfbafb7c529551e13ec7d5ae93fb72426a223285c04e440202f9622f5a57e52b12a3500f6de440857ff2ba27a70af9962144ba086290747a7ec76522fffc0bc303f6a0c1886c83267e44faac38b7ea56330a0b19201dc0d99eff6aceb8c7bfc4f4fcd0a157c6ad46e0bbc4219d27f6c2dedd26bc407091a0c6453f8a2523f8ca38dc8d3b52c0754118bd53b1ff2cc567e0f695e59bb030485d619d7b795fe070c3a3e0311dab1795677df4bd58921bbea6500289c69fb7594a10bfdb4c76d0fb751a2ba07e7959aa7900a14667510eb6c99e90879259aed813766c8c1c07efffcbc41d1fb994cf26c4d0d830fe2bb2e4198e94dcd1ab132c035f1cd0048c1796d990d5a48d830eca3148ac654c483fb13df30b329d75841a3712bb63ac6dc5ac7aedad20375420a6b823aef58e9d47288209c17a0246c1bea5aa6b9ac3ff9b190bfbfbea20d6f4385ea6c80d048d15b65320ebf02f589c793accf1ef10348e9505d181d59eee45430a0ca42fb8b58c42b587122efe130d84095fd2e7f6943d1fbfecb357c2147348baa0edf66592d96c53f5bc10a1cacb2edcadbbad0eb9b8d6d92c6f9f5bb7f825ce67ff2731f602eb1f3c6286f1ddfb98e31048cecc6d5e4aae09b893ae942dcfa445c1983df348644027799c21d89d4349037ed45bb4dfac9b348cde00c36e14dff942e212f93f1af47528c126ad5b72242811663640fea4b9b4e5c3711a7630ce208ccb14c961f5dd87ec34711532b8f8d757a2aae735a093a4ad401e95c87e4ad15b11139a59ebfefc60ae94dba987b9f36cc5acf8b42090020493981eaa82dff77a03f54de135c395834038ff6c3e56d7cae735bf53896016bd5026390427d0da4e26fc8f9589de4871b911f839ef94347b5081248de3eece036e65bf48ad76c4ecfc38ad76f00a9811f0e6c771d3dfbe907479111241402425f57b9c9041e59c34cf726fe7a0693821ec5d4d1fc0132b",
+      "expect": "unwrap",
+      "key_hex": "0ad0ed9f5dbf402477b295817b86d9a967b17ac63a41d1bafa5f4d0e469b326c",
+      "name": "credential-as-custodian-invalid",
+      "nonce_hex": "f14f51a9b152f3bc45ff0016",
+      "seal_binding": {
+        "label": "wendy-lte-credential-v1",
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+        "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+        "counter": 7,
+        "key_id": "e4b86f0a0e795c6353540c87c8cd811b618ffc4b8fb97790db692844d67a5d0c"
+      },
+      "sealed_wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323604004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f370040653462383666306130653739356336333533353430633837633863643831316236313866666334623866623937373930646236393238343464363761356430630200677370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f757365722f33663065386135322d366431632d346237652d396132342d356338643165326633613462004038376264333833303031393539306630396365353062623135396633666532353032396338643862323165623033633664323265303265323064386232373362",
+      "wrap_binding": {
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "scope_kind": 4,
+        "scope_id": "7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f/7",
+        "key_id": "e4b86f0a0e795c6353540c87c8cd811b618ffc4b8fb97790db692844d67a5d0c",
+        "recipient_kind": 3,
+        "recipient": "",
+        "recipient_key_id": "87bd3830019590f09ce50bb159f3fe25029c8d8b21eb03c6d22e02e20d8b273b"
+      },
+      "wrap_ciphertext_hex": "c01efb635298e74ac05f661e3973c63204cfda799f0c40b07f91f6372a91baf4be3b3cfb21d9379212c54fbda8698094",
+      "wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323604004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f37004065346238366630613065373935633633353335343063383763386364383131623631386666633462386662393737393064623639323834346436376135643063030000004038376264333833303031393539306630396365353062623135396633666532353032396338643862323165623033633664323265303265323064386232373362"
+    },
+    {
+      "aad_hex": "77656e64792d6c74652d63726564656e7469616c2d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323600697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566002430663862366331652d346432612d346537622d396333662d316132623363346435653666000138004065346238366630613065373935633633353335343063383763386364383131623631386666633462386662393737393064623639323834346436376135643063",
+      "ciphertext_hex": "8ef488e03e79ac6d6ec6cf7fb52574e3619d1ec82438b3348d63468b2b0829d28215ed21",
+      "enc_hex": "187d6ae594e98d4e7199dfe4654bc04a518b3822612aa3b0e6355eb34c658be625f5de95f063fb3b317785bae783c69d7fdfbd0f78ef4c0c47110705e80773e495d18b292b8b115f3ec5e12c231747ba70ead5b8713579462e0cc399ef202584ad20992acadb950a28548481572de254e96ad7eaa243610fdec8a4434e4d2da72a2f952d0c9e5685a484b144430591adf4bd67e061f22c37d0ad1fe8857d5de4ac3bfb1221859009c9128888fbad1a15ef184e2362280d201c0c202c66e620a4cf82089322b3a02dc51482ccdd055ab2bedcf364034d54ab94a26aec882d1b08cc75ea862caeb570081ca8aa9dfd34da4ebcd4d69ac05b2981ed1a9633a1199fb3e11f67824836147ab2097775a11a62d61cbc2b5adad0fa3152e304a50393ba097eb29a3e72b919836c3b85e044a518cbd5df6d061e5efa987274b195872cc5ec8289730f98420a07efbda5c6d471fa0c7c610ab95f10bce1f4a9711292af4859528ef3bc87f87c98a210a86f980b99acbb03ebfb576f451a6081860b87628dfea20239d0e08547835c2fa2371c877a52323ae04cc3de3ff0979d366de2f212d2447309a1d84be328210c73bed61efe8a9df43d521c6b20e25266ca6b9e2725fe2657840b255b8269102400e29f910c138404b57966c5c89a6509c3244c1525c3d3e9deca67bbdb9cad1a862f62114ab90762d0fcb725e3ab0420fe597a50154417ba9b3076fa39b38169b17a456d77b5af5f194aa6b7f25ffac5a7876de8580858575123fc08ca028890e508aea33d8730f268d47ebfa1fecc74be1d59bfc08cb1d53646d1afb4810c21d30678a32e7b050e28a1f296cfb8c6ca315c8e2cd0400f3d2d64093428f8ef821336c4811370c97c0cd4c71a7efb7016f689eb0787c425b3824ca2c0406f0d52eb289fcfc0ebf8877ff9d8c289b40b6cd2c8f95bd3ceab0f15b974066ec1e41a7b32523700df2cb928b819b70671bfe19b9ef2b2efcc8daa13d062aae0509b09af20984440b5729b991cc07a26eb83ac9d7b74e95544bf5d462d0b00f6674112f1946102e8d973c1f07bce19f9abf159980c663f437d4ca6b9bd6e068c2943e3d4502ffc6700b50b0b792b26eebbe2c891dfbbaae742f7028f032e5a250e6408364535f8e7a6eb3e88e0478fee421d12e62ebcd08362e874c8b7eff019f5dc4dc2ea02581ad63765b9e2bda8f9ee1737a20847fd39f266a49bafa488f01c9ca739c46240086e97599624d2ab00ab8ac1b2e2d5eb32b5e90f2ebdd472eda15442586ebd3c3e78f51e9e05d7056d6fbbfab01120fa2857947ba47d6ccc82af8d948648be587e84b9eaf3edff711d242092e62327a62f545bc922a80d468b3a73a66a565248e8acd73cdc5f8b2df73a416ef722fba4f93c8e5299f27447d9443097ec933b8c8fef4cbdc5239259998e71c9a11718b8c821cbc8e09f7bd33226be6fd3c6cd262ddac3389a9d16b727a33d7c460f195c6b8c1e9d408a666d5d2b51dc07b7bcfe04742cfddffb18299bc17452c3c06e3a61fd92fe6ba13f0d01fcc05d08e7f0de061478a85ea5e7264aa6c0050d8182aa2a",
+      "expect": "seal",
+      "key_hex": "0ad0ed9f5dbf402477b295817b86d9a967b17ac63a41d1bafa5f4d0e469b326c",
+      "name": "credential-seal-replayed-sequence-invalid",
+      "nonce_hex": "6051a7b03f9d780cb2f3078c",
+      "seal_binding": {
+        "label": "wendy-lte-credential-v1",
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+        "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+        "counter": 8,
+        "key_id": "e4b86f0a0e795c6353540c87c8cd811b618ffc4b8fb97790db692844d67a5d0c"
+      },
+      "sealed_wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323604004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f370040653462383666306130653739356336333533353430633837633863643831316236313866666334623866623937373930646236393238343464363761356430630200677370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f757365722f33663065386135322d366431632d346237652d396132342d356338643165326633613462004038376264333833303031393539306630396365353062623135396633666532353032396338643862323165623033633664323265303265323064386232373362",
+      "wrap_binding": {
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "scope_kind": 4,
+        "scope_id": "7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f/7",
+        "key_id": "e4b86f0a0e795c6353540c87c8cd811b618ffc4b8fb97790db692844d67a5d0c",
+        "recipient_kind": 2,
+        "recipient": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/user/3f0e8a52-6d1c-4b7e-9a24-5c8d1e2f3a4b",
+        "recipient_key_id": "87bd3830019590f09ce50bb159f3fe25029c8d8b21eb03c6d22e02e20d8b273b"
+      },
+      "wrap_ciphertext_hex": "9755c6c582843f03e1ddf142e06d699899e08587ebe9c086f5c75cd5d5767f9c347eb5b4cf6b4a49c9420e871ad78ec7",
+      "wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323604004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f370040653462383666306130653739356336333533353430633837633863643831316236313866666334623866623937373930646236393238343464363761356430630200677370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f757365722f33663065386135322d366431632d346237652d396132342d356338643165326633613462004038376264333833303031393539306630396365353062623135396633666532353032396338643862323165623033633664323265303265323064386232373362"
+    },
+    {
+      "aad_hex": "77656e64792d6c74652d63726564656e7469616c2d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323600697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566002461316232633364342d653566362d346137622d386339642d306531663261336234633564000137004065346238366630613065373935633633353335343063383763386364383131623631386666633462386662393737393064623639323834346436376135643063",
+      "ciphertext_hex": "b8d3e5b6108040ea1579bf9388382d65ddb52eff60a198d17941f4e1db5b1edbf71a3d22",
+      "enc_hex": "ca9b74ccd8138176495e96478cdcce39e1c975bfaadb2d22685b05eec159091c10cc3b0e8ad0c4107b3857a868a77093c9a400eaad1c62e09fe630c4ef845ee21d7c0a0254b642643fb0e022eb93ceecf0ffb717c00e2063ea0e58a14d6b4d949f2e52917766ad68a5fd2a535b10d747174970ceec0b95405acc62f415f1c61e309345a57a647817bcdb9b130cf3f5a409231e4a679014500d8fcba5c60692a69781ec386ae5de53c5639c79d99b2f6665449fae25b64567176b6c9496d1002bba82c678783e86edb8d47a1a517ce56ae48a0c6e0de06f592933c88dbc1719a3d452908df8da2a149d4dfed92972a8f98693c84051cf7e0a41f6a44ee83265c761b98873669dca77f8fd7dd47f7f3107ff71297a9ae18a639e359d627d0150d1899f5525a73913a3c08586013e9bb42a87e7b3a94a84c73e0783a0c031a89a36f33001c8a136b48871776da4825373903d25e2a46155b6accf06a526583a5661106ba6bc43cb74c81f9a37092aca6b3e83050dd1e30cef27442998e61048b5aa8b9f0df5acf936a44d205c20abab7c565ce8d6458b4777460e3a7fc228bb3159356f89624fea0c4723aed5f370a46a314518675484c1ecc46355446ebb583e711eb1490537b662fffcd64e474a18792fadb0edaae21be7627d3e9bf7ea5d09c4141d6fbae413974754ec0e8b6f136806bc5ffd160d2a2dbe8fbd94b3d4c2df664d211a411a664642b8a2898b5b21dc1e945998650c2a8bfb0a5b3e4963bc3f1e11ee79bf61092fcabc4339bc3e5563bcbefdec59a58a6d69c0e95dca6821ac79da163ddec482eb69419b04640671a91387ce9f45ad6125e089888a3a8643c75c9529580fff59c529157821ba27a2bbbcf15e288eb047a1492c3439bb16e590261dc9347641aea3442dc39a3007b78905de5d07af5526b519f1b87c9fba7f5afddbc6a3a03d6afd90a1bc9b8bc0de4b75690ba8321d0a4e93b3b69af5391605e4279259f03a21f00e038b68193853cad7e15380b7695870c23ce776d11fc1c26a21a0670225c923f8ee124b68d5afaecf05caa10c362520c21e5997d2d2d3d0df3df3aebc0cd4bae2260dd06909b0b7cd7d3033ea5a2beb4038cbbb9986398638131336f957477bacf70faabe3f760dbb54845ec00c1954b0ffc3b406f3d1039818156bd16ed9521b8a393e356aee36d2e4ecb0ba4288bba648c926f761c5c320b0d5d94aee5f1ef7e3c17ac3c2f738ef99c2796b1bf63f1ad84dfdff4a7dd09286714e67422d6de0b66fb757ede841cb8ea89b9020431691e445e2b6e1d59bdb0c34791d5ab87cef38775e15ff1c790c593636dd4c8972c7b736d6129a86d98db3b245944d5434bcaa0387be063ab9f4b59759ef99ca380f2032d0e2929ba2ff99ca7b05ccbc09dfe9d0e2044cc5feb00cd77350f4141bf11e8436865f0bb4eb2b625207ea080045cef763b06adf2c71a3e338300fa0e85809ec6828c098850e8136a4ae7ea011ed9586ee27afbc36f1c447b386821108e028d08ea54b2e70f9a8f3280dffc271ee85d2fa4560320853b3814ff7ceafa1b6b04f70046e1fc57b",
+      "expect": "seal",
+      "key_hex": "0ad0ed9f5dbf402477b295817b86d9a967b17ac63a41d1bafa5f4d0e469b326c",
+      "name": "credential-seal-other-intent-invalid",
+      "nonce_hex": "8b0f8e1aa090aaf5bc2009a8",
+      "seal_binding": {
+        "label": "wendy-lte-credential-v1",
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+        "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "counter": 7,
+        "key_id": "e4b86f0a0e795c6353540c87c8cd811b618ffc4b8fb97790db692844d67a5d0c"
+      },
+      "sealed_wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323604004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f370040653462383666306130653739356336333533353430633837633863643831316236313866666334623866623937373930646236393238343464363761356430630200677370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f757365722f33663065386135322d366431632d346237652d396132342d356338643165326633613462004038376264333833303031393539306630396365353062623135396633666532353032396338643862323165623033633664323265303265323064386232373362",
+      "wrap_binding": {
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "scope_kind": 4,
+        "scope_id": "7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f/7",
+        "key_id": "e4b86f0a0e795c6353540c87c8cd811b618ffc4b8fb97790db692844d67a5d0c",
+        "recipient_kind": 2,
+        "recipient": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/user/3f0e8a52-6d1c-4b7e-9a24-5c8d1e2f3a4b",
+        "recipient_key_id": "87bd3830019590f09ce50bb159f3fe25029c8d8b21eb03c6d22e02e20d8b273b"
+      },
+      "wrap_ciphertext_hex": "6ff3562b7234da29f11b0e46357c6d753848218843aa409b0c928d9b16def2641effc82bbb77c82cebadaab7686e622f",
+      "wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323604004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f370040653462383666306130653739356336333533353430633837633863643831316236313866666334623866623937373930646236393238343464363761356430630200677370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f757365722f33663065386135322d366431632d346237652d396132342d356338643165326633613462004038376264333833303031393539306630396365353062623135396633666532353032396338643862323165623033633664323265303265323064386232373362"
+    },
+    {
+      "aad_hex": "77656e64792d6c74652d666163746f72792d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323600697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566002430663862366331652d346432612d346537622d396333662d316132623363346435653666000137004065346238366630613065373935633633353335343063383763386364383131623631386666633462386662393737393064623639323834346436376135643063",
+      "ciphertext_hex": "79fc3853bc900d9ebf4f7a024d80b80e1b07c3af515280480a9bb8b5f0a8f88e8f9b7738",
+      "enc_hex": "f297b116f4d851f59e1baed183d62885c8825b49a7eed6e60be504505c062d934505ce7e584e18fce5d65a3c672d46a8fedef6de7f1533d2c537576bc250924cc836d53698865b427848cb5a8d47459b26753d08f792f19007d5365dcdfe03d4b66f886aa63f7736a880cdfbda225c3e6c4fba55378eeae4987633435b62244c096059164487ab6dda1b381c88db84cd033b7f9d5889258b94ebdaaf3bda774da36e9e6f9f2d94436fd1d4abba7d89cb865267a55701571f6da99c706c39369713454ad70a342e25d6c63ff771693e7aecce65d57d4c249600e77c3b903855aee65e7647365b6a61768c92817071b56e368d3363f8f00573c7c2785773da0c21eb908b5026fbab9a0d6b1857e6ce7ee2a44081ede5b8842d1c31095a7c9a3e8a96e1e0a19fc5865a500f657f4e1ca7241c127ada18899837f0c31818b7e3c5c9c376103d88f4373d227c528dc59d59cb6f6046a970bae83d189b23ca225fe58339e95ebd144f3c87a951baa35817bf0b1304030d095e0780b5f4e22c7f42cdcbb27b36ecd8ccab3e6fd067dedb893e3d309e4b9cae7a20477e166b03e309d8d95e9ee5948d6f80c22330f515f7a88dcf2a510644a114398b76ff10dca18664439f7fd96f5b14ddec9db60c0d210dc68ce7f441d46a531e45b944ec3f23208fab925434c3b796d377cc7a5db58708b61ea6278e12f73b7f5bc197fd8684164ece37b8bf4dabac865ba8f3fdd1a51a4e7ed024c7ad184bcd8870d4e923f90572319e603b83d5bd3750fe970853b4d06998712635ad242f4f1ec5d34dfb6c4c9e4a33789d35a48d8e8e613d47df218e1dc21cceedc229e8b344699435b6bd2e5e97bc80e58b80176ac5a257d29bc9d8b6260ce92e6006f30ca8923c41a253817bc75e8d0782efdb18d701cccb576fd4cb7c85b144a4249dd0bbea12b06ae6e302f93d7ff435aaa08ab6e2a4fe27880538f494c5cafcfe234e5a4f91982e8435e3b896370c088a32d33132819f569dbdbff0e07edc249e3895f6fd88efef3de337690ce667950cb2d2ce14038669804f0e9988ecb9fffb528c85618d171fcaa8a20851b527f4e8eb351596ac0c4bf0194c8f275ca691278aa463af38ece3cb0d6f787618cdbe5225adbbe601d72404da5439076684f43fdc3a3c98c0e53eb901e4678b6de20c5376df99ac30548bbe2bc2d67d13d98f0cfa31daaa0ad9a5392835d9203be41aca657111902e7247acf2ae2dda729b6a861ffc792163a57abe13ce81035e5f6757cc9fb4e09d9c35c6d0ea35489177971a1700b32b94eb62c33b0da41e2f8105e4668a3623eb4f74557018eade347067c6b401377797aaa9802d66ce72cb2c6d8f6aa61fbfd53efd90f566dc96f96971ff300d7da2282aa396e89c216eb84086cb8aea17b24f3e5db379dd0bf3efa3996ae993b117b9d53aee4716bf17567bc0c87f08b4914afd61b8ac275a38f03cdcfd8d6aa8022e478bd35e72a08db2cb0219791559c35a369a09de19fbf5f1b089a2962ac90944a8e202f06326b0934c70c88e752512c584ee92e9cd7e66a997fdf6cdd39f35db4139f1309315",
+      "expect": "seal",
+      "key_hex": "0ad0ed9f5dbf402477b295817b86d9a967b17ac63a41d1bafa5f4d0e469b326c",
+      "name": "credential-seal-as-factory-invalid",
+      "nonce_hex": "2e116d08258574579052de7a",
+      "seal_binding": {
+        "label": "wendy-lte-factory-v1",
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+        "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+        "counter": 7,
+        "key_id": "e4b86f0a0e795c6353540c87c8cd811b618ffc4b8fb97790db692844d67a5d0c"
+      },
+      "sealed_wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323604004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f370040653462383666306130653739356336333533353430633837633863643831316236313866666334623866623937373930646236393238343464363761356430630200677370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f757365722f33663065386135322d366431632d346237652d396132342d356338643165326633613462004038376264333833303031393539306630396365353062623135396633666532353032396338643862323165623033633664323265303265323064386232373362",
+      "wrap_binding": {
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "scope_kind": 4,
+        "scope_id": "7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f/7",
+        "key_id": "e4b86f0a0e795c6353540c87c8cd811b618ffc4b8fb97790db692844d67a5d0c",
+        "recipient_kind": 2,
+        "recipient": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/user/3f0e8a52-6d1c-4b7e-9a24-5c8d1e2f3a4b",
+        "recipient_key_id": "87bd3830019590f09ce50bb159f3fe25029c8d8b21eb03c6d22e02e20d8b273b"
+      },
+      "wrap_ciphertext_hex": "013d2964525ca45f056d3333ed5b209c1fd9538f36dd37b4ce251bbf59ecc0310773dabc115ec3e9193effedadc5c47f",
+      "wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323604004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f370040653462383666306130653739356336333533353430633837633863643831316236313866666334623866623937373930646236393238343464363761356430630200677370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f757365722f33663065386135322d366431632d346237652d396132342d356338643165326633613462004038376264333833303031393539306630396365353062623135396633666532353032396338643862323165623033633664323265303265323064386232373362"
+    }
+  ],
+  "device_intent_vectors": [
+    {
+      "name": "readers-only-revision",
+      "steps": [
+        {
+          "duplicate_reader": false,
+          "expect": "applied",
+          "factory": "opens",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 1,
+          "revision": 1
+        },
+        {
+          "duplicate_reader": false,
+          "expect": "applied",
+          "factory": "none",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 2,
+          "revision": 2
+        }
+      ]
+    },
+    {
+      "name": "first-revision-expired-readers-only-refused-then-recovered",
+      "steps": [
+        {
+          "duplicate_reader": false,
+          "expect": "rejected_unwrap",
+          "factory": "none",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 1,
+          "revision": 2
+        },
+        {
+          "duplicate_reader": false,
+          "expect": "applied",
+          "factory": "opens",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 1,
+          "revision": 3
+        },
+        {
+          "duplicate_reader": false,
+          "expect": "applied",
+          "factory": "none",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 1,
+          "revision": 4
+        }
+      ]
+    },
+    {
+      "name": "factory-did-not-open-then-recovered",
+      "steps": [
+        {
+          "duplicate_reader": false,
+          "expect": "rejected_unwrap",
+          "factory": "fails",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 1,
+          "revision": 1
+        },
+        {
+          "duplicate_reader": false,
+          "expect": "rejected_unwrap",
+          "factory": "none",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 1,
+          "revision": 2
+        },
+        {
+          "duplicate_reader": false,
+          "expect": "applied",
+          "factory": "opens",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 1,
+          "revision": 3
+        }
+      ]
+    },
+    {
+      "name": "equal-revision-duplicate-lower-stale",
+      "steps": [
+        {
+          "duplicate_reader": false,
+          "expect": "applied",
+          "factory": "opens",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 1,
+          "revision": 1
+        },
+        {
+          "duplicate_reader": false,
+          "expect": "applied",
+          "factory": "none",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 1,
+          "revision": 2
+        },
+        {
+          "duplicate_reader": false,
+          "expect": "duplicate",
+          "factory": "none",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 1,
+          "revision": 2
+        },
+        {
+          "duplicate_reader": false,
+          "expect": "rejected_stale",
+          "factory": "opens",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 1,
+          "revision": 1
+        }
+      ]
+    },
+    {
+      "name": "other-intent-while-current",
+      "steps": [
+        {
+          "duplicate_reader": false,
+          "expect": "applied",
+          "factory": "opens",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 1,
+          "revision": 1
+        },
+        {
+          "duplicate_reader": false,
+          "expect": "rejected_target",
+          "factory": "opens",
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "op": "apply",
+          "readers": 1,
+          "revision": 1
+        }
+      ]
+    },
+    {
+      "name": "removed-intent-never-again",
+      "steps": [
+        {
+          "duplicate_reader": false,
+          "expect": "applied",
+          "factory": "opens",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 1,
+          "revision": 1
+        },
+        {
+          "expect": "applied",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "remove"
+        },
+        {
+          "duplicate_reader": false,
+          "expect": "rejected_stale",
+          "factory": "opens",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 1,
+          "revision": 2
+        },
+        {
+          "duplicate_reader": false,
+          "expect": "applied",
+          "factory": "opens",
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "op": "apply",
+          "readers": 1,
+          "revision": 1
+        }
+      ]
+    },
+    {
+      "name": "removal-of-unknown-intent-recorded",
+      "steps": [
+        {
+          "expect": "applied",
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "op": "remove"
+        },
+        {
+          "duplicate_reader": false,
+          "expect": "rejected_stale",
+          "factory": "opens",
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "op": "apply",
+          "readers": 1,
+          "revision": 1
+        }
+      ]
+    },
+    {
+      "name": "reader-bounds",
+      "steps": [
+        {
+          "duplicate_reader": false,
+          "expect": "rejected_unwrap",
+          "factory": "opens",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 0,
+          "revision": 1
+        },
+        {
+          "duplicate_reader": false,
+          "expect": "rejected_unwrap",
+          "factory": "opens",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 33,
+          "revision": 1
+        },
+        {
+          "duplicate_reader": true,
+          "expect": "rejected_unwrap",
+          "factory": "opens",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 2,
+          "revision": 1
+        },
+        {
+          "duplicate_reader": false,
+          "expect": "applied",
+          "factory": "opens",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "apply",
+          "readers": 32,
+          "revision": 1
+        }
+      ]
+    }
+  ],
+  "factory_vectors": [
+    {
+      "aad_hex": "77656e64792d6c74652d666163746f72792d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323600697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566002430663862366331652d346432612d346537622d396333662d316132623363346435653666000132004064643735383162623261353765616164303562366630383562386432346533663634623861333962306463623665333530393637656238653538366330313735",
+      "ciphertext_hex": "b3d87bdd40f8ef13943eae4c7bb9b9584b5b1a9670db2dbbc3448b225625526054",
+      "enc_hex": "f1dc2ed7c1bff3f852f0f786b5e265d01af2863fbecd378235dbc17652eaf9ba47b97a89aedcdbd878e0cf67786d1eaa365376f64320c7bd70691fa1be99221b48eb2cd1a982db779af0215c5236ddb712d7f1cb31d354e644d27c7ff8514ecce68ed5a2ae4ed323ee64ae333e90dcd63cff1c56f2189e5203609c233684bcd843e209ffab9e022740147446df83b20960f6e618625a4ec895fcdd2ce2cb2664ebe0e1d01dc14a8765608b6435ed1b3e456fa71f5296b3df2ebaace22c775773fbdbe3bbd62b43c1e5c39b221663c68b7f6c64ee29d05f7ca437933dd70db48d238a48556e2d803e2995676a0cdd5c0c6fec5c8a244517525fb9e96c83b19119e2aa394d984b30008838cd3acf141cf1dd1e81ad65793fb72d6522627d52d4927f18599d8ccfa61be5212ab1dbe164ea02dc93960dce3535a04bda957dcab73223ff34edcb82b5539d5396e307ab25745e749d253c5c2139d5e4ca85770c91cbc2c6bd7727440fd340bf2e97f4e6d04e782fc44f8ef0fe603779fab1ecb18ba90e041753cc5995075da1e410c1d547674b8e96d126b4c687d94783757924b8e9e6f062c0c2d3c9cf65abd9061d589801ada1d1229e01104bd3d67f63b798a894e4ab8aa4fd6e9911ec76d075bf2e11a338336b40f7d203ecfc33c53d5fb223013fa6cbb0061e0787acb397df555b37503e7fff425b2ab409a883f7bfeb00332498803fc3deec7fad262801e29605351681d1f323651d34c9d5b6bb4f298572e9f4610e86abe64f317b3b6bb2c04cc44a610236418cbdc5a015648064886a1c51e1d565a62a17ae186e974a627efc7434c09d84a6d89545d72c572d8791557474a93e182e16d2d43d798b522f1103bbab1ccee488a60dee6a82dc5242a8ef70d77025a62deb50da5b65e4b373d8e0b34cb2845392294edadb360549326b3919830fa0bd2cda4e6a93a43f348e53240c6c1fbeb3f5776f0d46b89dd773663a8c6948646b85e7ed541eac454ed3493eabd4abecf1ecc13584b8934f334bf6c7af4178bfda9544495210fb6047a8d9dceb63fec07d2f11125425c7339fb0a7fadc5edcc66f25b6d154870d8738384253ace866b81fab33860e227ac91495c256cbb8a85093cfbc3b00d09b24387f5f03b0c50da8315ddfba4bb006393466e66a3e506342ba3c7a828b6dfb779d56ab6e624b58bad59c6c609b60df24b4c0d2d8d5eea49f99a2ff61696ec998b2e48008d2afa54959af239e2b6820451cacabd636d3e9ee1147d090514c1dc9af71bb33c83922d30003c76e29a33fc9b0dc627a3f32ecaf80a439b4ffc36cb20edaf29d07db89e73dd136095a314d22811eae0f17590f4cae903d6ece3ad9cb45e3ec0c3b1f040b2f2af95e6262c3a16fa83bfebd83808afcf88e88007909e08a3228c3f66c951e7427bb7f3a28dc5c307305a7002f9af6e8276712f16ae7ee0517956ef8edbb5ea345d2948d620871e61ac5a2a2da74966ba86f66f4c8571d7c93830db56df1c18868d81786e58570f3a0a58b618ca4370c2949d3912207b13e62a13f11e7fdcbb33d7a5376a5569cbae7ff201677",
+      "expect": "valid",
+      "key_hex": "bc12a0daf15e90c6882d52f9018a329ee382b48810ac0d7ae51c572cf07ecce4",
+      "name": "factory-valid",
+      "nonce_hex": "f1b5c2884d68b0c830821e46",
+      "password": "F4ctory-Pa55 word",
+      "seal_binding": {
+        "label": "wendy-lte-factory-v1",
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+        "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+        "counter": 2,
+        "key_id": "dd7581bb2a57eaad05b6f085b8d24e3f64b8a39b0dcb6e350967eb8e586c0175"
+      },
+      "sealed_wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323605004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f320040646437353831626232613537656161643035623666303835623864323465336636346238613339623064636236653335303936376562386535383663303137350100697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566004066643638346263313937666439663964373665343964363733633666636339653730313062623963653130623634666534656264656231326538356162646233",
+      "wrap_binding": {
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "scope_kind": 5,
+        "scope_id": "7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f/2",
+        "key_id": "dd7581bb2a57eaad05b6f085b8d24e3f64b8a39b0dcb6e350967eb8e586c0175",
+        "recipient_kind": 1,
+        "recipient": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+        "recipient_key_id": "fd684bc197fd9f9d76e49d673c6fcc9e7010bb9ce10b64fe4ebdeb12e85abdb3"
+      },
+      "wrap_ciphertext_hex": "11851019c431bf2f1b2d2d9af97ec0fe2119d37c2e12045e5591440fd8900047bfbd6f194b17dab66ccf44a3c354b196",
+      "wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323605004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f320040646437353831626232613537656161643035623666303835623864323465336636346238613339623064636236653335303936376562386535383663303137350100697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566004066643638346263313937666439663964373665343964363733633666636339653730313062623963653130623634666534656264656231326538356162646233"
+    },
+    {
+      "aad_hex": "77656e64792d6c74652d666163746f72792d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323600697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566002430663862366331652d346432612d346537622d396333662d316132623363346435653666000132004064643735383162623261353765616164303562366630383562386432346533663634623861333962306463623665333530393637656238653538366330313735",
+      "ciphertext_hex": "bd417ab3368cf4070cb1e0db10cca4b722b070598037fe4b849df954645fc33545",
+      "enc_hex": "04f17b4b686b7191b60778e445756c81547ada55d2cb648389d044556772186e2f3e9fea803ccea575b0b3036ae046a7b0a6a301698b62ab3392c3b6861e5934029d4c1c2388b93c22a722a8afa3711849c5b03bbb63df1dec07a3ba6c3130fb6c9567625c67509511c91d7fc4984a9be69be5eedbc1aae4526073d0ee6be4024e211308ee5de50159a6064931fa97abdf749b6361f4556528243b652fa2a7b8ad9cb24c0c7fe5640a1e7f28142d8a972ce0ad604f63bc5092989322d0907f1b9e09076155c4940340c07bb2f4442950d3c51aefad678920d1f8a2eca6844ee152c1b1c2c2e0fac723f8ec1a80c56a9603d1453c0e5a70e19aacf0419489d104a62cdaaef7c9611be44cbb83eb3548727dbbf304aa808f8a25c01b088fc2c793d7da91248d2b4071154c4d320f639253e66858b08404b98b561a76228289cd2072ee5f4d31b29a2f950e67ed6efdc76166c7cbb873d98b759ebdaecdb72ecb6ef4ac57e8a4dcc1deab3f0b01ef9fb4d8624b8d2304f858e124a4ef24b7ed9bf2e88cc8e1e161409b4dfae7acaff0effe2d3151e3364cc89bdad6dbcaf13bf938215d50ed58bf0a8abe7b9b1dc81d27f38f4059627ddc36cd5416af94668b139f2a14a38028a5343c8acba0f7d187b751e428b4e3f98135d3d2ffe6ee96d2b34ca4b9cb609a0d529b9138545e10ff167516d5e9778c947b4d58536633d1d6e7ce0e325c4c419114d43c2321311b8a617e884c4c098921b2d497a095b8ff87f971c5cb8ef7b6ffd3e60479ff29afaf46f542f23add5b364245d71f55fdcf77859364123e1e86802647da02b23b5e80dfd5d5b2d654714d46dc6ee50b21b72fd7bb03604e03ea45eaf673e6bbaa0421c73864b08a1be80d1783c4a7981614b69201b824acd4ea42b887ddca48a69b15170a146522886d47ad4715400efb0c50a599f9395599aab2cbb2fceb47e31e554a63d1388bb9d02b87ec6c3aff5bd9aac43029919a09a591e7cc6fdd3daac25ee1049d646181402389f427cc00920b5e05a5f60870314f766472fa4064e6a38e7499eed10640c460495d0176550ac989b585e2a5bead39c7d77d6fef5c22a98886b515b7a4c9494f04eef483e36f8e1e7da30dba122b68442de1acf77352d14b699264022ad969ca2e0aa94422690b9e21578bb750712830ae7b63bd44270a02ea3b18d137c7509208a73b84a129e0e6da8a5eb0bc692f8cd82158a109828058c99f8f85b3a8f99fcd3ad559c90c996195d7fe526570a7b29ac7a7e6c6a5cc6993c99fe201c6fd8d302a527abf094a4f0c91725d4791b526256dd82f61731e5cf5182ecdc7e8a0ff07667ef1e4468361263fa6c721f9cc78a6ed0fcd511e8aa266c930c4e23b1ae6d7e6bfc0297a0d59bca5b93aadc9cb6b87db965b0af05148ac161587adbf912715781b2ef0f01392459ca148a0f8b7799e45aa61ffc775d8cd4c15e8a57d246d64e69919602ff9849e636ebd34504a1a507d9fc069ff5b3f892e73e49de699db623d318273c60e8207d90e2127e95d19b20ed9f5376f51a392d782bd02b3bdbcb9a0309a904bedeec245",
+      "expect": "unwrap",
+      "key_hex": "bc12a0daf15e90c6882d52f9018a329ee382b48810ac0d7ae51c572cf07ecce4",
+      "name": "factory-scope-kind-invalid",
+      "nonce_hex": "acb3582824eec628d94f4275",
+      "seal_binding": {
+        "label": "wendy-lte-factory-v1",
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+        "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+        "counter": 2,
+        "key_id": "dd7581bb2a57eaad05b6f085b8d24e3f64b8a39b0dcb6e350967eb8e586c0175"
+      },
+      "sealed_wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323605004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f320040646437353831626232613537656161643035623666303835623864323465336636346238613339623064636236653335303936376562386535383663303137350100697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566004066643638346263313937666439663964373665343964363733633666636339653730313062623963653130623634666534656264656231326538356162646233",
+      "wrap_binding": {
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "scope_kind": 4,
+        "scope_id": "7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f/2",
+        "key_id": "dd7581bb2a57eaad05b6f085b8d24e3f64b8a39b0dcb6e350967eb8e586c0175",
+        "recipient_kind": 1,
+        "recipient": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+        "recipient_key_id": "fd684bc197fd9f9d76e49d673c6fcc9e7010bb9ce10b64fe4ebdeb12e85abdb3"
+      },
+      "wrap_ciphertext_hex": "fa3d795e99aae58340c806ad4091c9e192db92e18992eb9840136430c2c4c0607eba46e2be0042856aa9cc9b94fe3bcf",
+      "wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323604004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f320040646437353831626232613537656161643035623666303835623864323465336636346238613339623064636236653335303936376562386535383663303137350100697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566004066643638346263313937666439663964373665343964363733633666636339653730313062623963653130623634666534656264656231326538356162646233"
+    },
+    {
+      "aad_hex": "77656e64792d6c74652d666163746f72792d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323600697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566002430663862366331652d346432612d346537622d396333662d316132623363346435653666000132004064643735383162623261353765616164303562366630383562386432346533663634623861333962306463623665333530393637656238653538366330313735",
+      "ciphertext_hex": "e0bd9d2d83504f156d69d0fd4f576fe61d7f3d843797a8bc301ab7e6281db54894",
+      "enc_hex": "08a07e5b915ac4522a9b64f3bd208b4058cc7732fcb3afddc0291d5e9d1d4cc6c0cc12a8401950387ee229bbae539931d5c19f2e34cfc559c57fb98c056bddfb6691222ae6de1282b5e9f7eb996dc4c6629227562d653c4e77961b7a2eb7717bff96eda994809b78f0d8d03b3e859b339a050662b1c7986cdded2fa5ea881f75912a072b92612704f1cd9a4034094e1da83258c86ff9c5081e9a2c185b96f0ad8239f2b73ce889b02d38d8c0d55011c5eda87a4d4081c75257e90190cce96bdc64371aa5d3815e5fc65e7e807de3e05c03d8403867929cb27f1e6c71ee81b57dde549efff69acf6713a8effd56348e380e308d1cc8012d44e5924daf7d7986a41b5d63c8e2272d9d466029fdfa0942d5407839e255b5ade4af64536d0ee2ccb12a3e1b337c86965073cbda6b833f2e3d84b7f38254ec5257d8d2a1706f8365280dc15839684031d1123d1ec62cd255b6ec5788e92435785c605b799578e73ac3a5cd3d094460401ece104f8d7682878eea194918ed461a43f992ec8eb82cdfd48801c67b66590ad2e6980b7d4583b1fd9d312d59853e091f93b364da13c16ebfc21cbabb889532185d0621cd9c50d0f157933bd499883b21b05a9193808cc596c2b0a074af3227d0f4e4cd6fe2eeed81c2cd29644ff4d7dd1d1989fa87328d29f6034ee823c2227996d17b214ba7cec7afdf6122dc5a98a07595cf1309cb7a6a1aa49e06956e160f6693fa8b0ce0098d12a4227e70ad3fe29e1a6cb6d6561126b277383634871fb05bf171e895c1a261d682e14b21ac409211806553c61da50a5c34d58bfeec2efee8cfe4e252ee9226d31e93483e9e8d5edc0a9e834506c73ac9c55e6c6c0882d1de3198765763eb4266a9593e39d041bbf589f4e331cab8e529f48708d2549dfb0bea61d510e8ea255212ac206202258a02bb256551aa9443177ddb3e0abcabeb7f33c049c266283b61fcc262a105f936d5362570af1b74d5de36c062f7f5acf94bdb773e05a827e0583f1b7bbdc9d8aa9f8ffa1b4455aa2db747956b46f26986c55d215a98001c249cad4090a6b275a3a2c8656a2f2a92e794defabb813fb62761e6607e7d43d117552ca0daabecf407cbb9ee1bbfe1ded70a4989e81285ad1c0c7a1e953ace1d7d4c103035482797097f9dc0d9bac6ddc7fb75af568c8b2ebb616f48cf1d93dcd1d8ca2b2c3d2f12b4eed8d34845142136de6f1576d72a30a8f6bc578793e9de69423027e8585cd8e1058fbe1a906a44fd1880288bf0c1c832197d0f8a181ec005b4ac367aa2d7aab105b2902b2b2edb48d7740c175660c447316f6296aa3c3bf5479b766e220bf8fdde5654236d0aa4043ead3aadc382113061454aeb5c649db5ab7692281cf1371be8b03199406acb21c2f10b7a7fe14ec7e2dbf607bc0989a2a31115fd3b736da5e82f664585386a58cdb27c0883ca307458e94cc699b11dff92b30c93141580f2f0c4727b0fabc5ff6b04510b59472bb625e3feaa9a9035f36714a8114c60a7bb234a0e293ace9df11f8c05d56165f5d3bd4464a107e83ee205607409d989d7178704914aaf744c61",
+      "expect": "unwrap",
+      "key_hex": "bc12a0daf15e90c6882d52f9018a329ee382b48810ac0d7ae51c572cf07ecce4",
+      "name": "factory-wrap-other-revision-invalid",
+      "nonce_hex": "9a1c0cd6b0bc4de8a3ea1d55",
+      "seal_binding": {
+        "label": "wendy-lte-factory-v1",
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+        "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+        "counter": 2,
+        "key_id": "dd7581bb2a57eaad05b6f085b8d24e3f64b8a39b0dcb6e350967eb8e586c0175"
+      },
+      "sealed_wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323605004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f320040646437353831626232613537656161643035623666303835623864323465336636346238613339623064636236653335303936376562386535383663303137350100697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566004066643638346263313937666439663964373665343964363733633666636339653730313062623963653130623634666534656264656231326538356162646233",
+      "wrap_binding": {
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "scope_kind": 5,
+        "scope_id": "7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f/1",
+        "key_id": "dd7581bb2a57eaad05b6f085b8d24e3f64b8a39b0dcb6e350967eb8e586c0175",
+        "recipient_kind": 1,
+        "recipient": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+        "recipient_key_id": "fd684bc197fd9f9d76e49d673c6fcc9e7010bb9ce10b64fe4ebdeb12e85abdb3"
+      },
+      "wrap_ciphertext_hex": "d88df8af9f58cdde6ffaf86831da903f38bc74ef5aefa5ba976ef7def5f15a3d1d0f6dd027c168bc32897de62f2e9cae",
+      "wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323605004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f310040646437353831626232613537656161643035623666303835623864323465336636346238613339623064636236653335303936376562386535383663303137350100697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566004066643638346263313937666439663964373665343964363733633666636339653730313062623963653130623634666534656264656231326538356162646233"
+    },
+    {
+      "aad_hex": "77656e64792d6c74652d666163746f72792d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323600697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566002430663862366331652d346432612d346537622d396333662d316132623363346435653666000132004064643735383162623261353765616164303562366630383562386432346533663634623861333962306463623665333530393637656238653538366330313735",
+      "ciphertext_hex": "d6a172e4f42b1e1c87dba945b1d6cb493074916f2bcaa3678d561a2665698a3898",
+      "enc_hex": "12c56894dda1087c17d4f3b0914bd48e77a69ae837e10723a3fbfd1211c4bd5e1d24c1394d284b658b8bee13024ba5c92282d9bcbea20da2395d65dd881fbc3f227feaa6d671d3fa38e915f31588c87d604107ba428e962ff0b46949afdfcbce7941d3b47a00661b0396992f741ecfb6b291ab3529d45a6e499d48f165f38bd91cee628d39e9f7614498047167be7b4a054f9a53ba4a3f3b15e5d478ada3ef2e455775feb0d54a110b7a1e66d54feea9120b14b4f12ec192548e7b4de555f67cf95a1dbd71ecf943175795d9355688eebf620f294f0693e3f20ed27427543516b8c89928939e6cc87388d12ee95ecf029a3ed83192da97a453dca4f9909215d060d78ddd6c6e9e11131a509af0a9abbc54c347a56c1d3a53ab9a0fb04f70e7d7875a4099896a4cd589e65e4497bb95fbcb894a0567996bf3d2751541d207fa01e797795d00f8abcf4832009d8969a62f816c81a086100d9cce75c66dea92365de11087b4bce0cd36158be4a4dc618baf76db67c020bd378bef5be0899dd67f32b7d3c26e4cfe21f3260afa9dff3a342d8e9b46c9f0a3c58fa391f8aec31496a205ac500560868e7f1e19ebe55e9ccaa5144635f42960c9d8abf8d19012c2ddeefbc8dc7d9b8b3d82cfb7d5352b824a0dc7f261915fed241fed91f8a1e2553a601b10e9e6ddd8c70719d04fce5a37e67b56137f68c7f52882a3748d7034bc484da58735a225095a343accbe8a661649520953a9f6d4b25034fc46810d5aefb27f8feda692c107ff2c6797a49b8adf0d422dd56a7ffaeab578b91d5c292747a3bb5683c2aacff84e8d214951ea6de1f806fef981598af8eeb89e24f157614ff047eca91506a3feb1afa8ad7fe99c6de4b8101369dcd703cb1bf65f5b55f3264e1e9de4dcb39d3ca93dbe32053043b5e261d0d7038128b6f786b42cbba598f9442dce52e725406cef5f446eb67dc36475d54668d14bf9a319555883dfee10e0e944c6ef708b98814922a2fe81e0c0a1375cef58c824e3ead2131795ab32c3fbe761d5e50586add705a8e06a722dd3cccf822dc2c4df4282ed6c6558b0255af6a620fbdad5703f71736b87e482cabca6d219a705052a0bcdac29e4355de3d2f45bfc1032fe1c4e6a8455d14b27c0ee7d6106f2d2a7a804a2f5b4e4cf5543064093ea58c44717143653af783da5da8ff6e596b11b6d2260edabd523129c7bce0543425c01fafb72e5e287f72a168ff2bbbfea79246e74abb588217ae7bace5be5a4eac1cb276b696759ad277b627497cdc0f4737fbf552a0a5b479e34c358b6e1da3bd2e8c37d2b9a303add60b7c26e4c002e53f65614787d58c91ecf5a99cc05801378bcdddad5fcb889b9ba813040f18428a6f57638413b5757172d1f6746c0311f1e418e078b325dff373b7525b755ba8a0f2ef02c198443b7df13ae72e3a1ea5425e8e94240731259cc084490a25521fea68250ea42788f4055b8a2904a5f84311c819506bf78233b6bcb1aad6e5929904220d0c78539c5b0c9fd28269c36318901f280c68ebb82231862d97bba970eee25f65132c125a79c15d21889e32d5543",
+      "expect": "unwrap",
+      "key_hex": "bc12a0daf15e90c6882d52f9018a329ee382b48810ac0d7ae51c572cf07ecce4",
+      "name": "factory-wrap-other-device-invalid",
+      "nonce_hex": "1cf86b8b26213de5cd0c3a2b",
+      "seal_binding": {
+        "label": "wendy-lte-factory-v1",
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+        "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+        "counter": 2,
+        "key_id": "dd7581bb2a57eaad05b6f085b8d24e3f64b8a39b0dcb6e350967eb8e586c0175"
+      },
+      "sealed_wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323605004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f320040646437353831626232613537656161643035623666303835623864323465336636346238613339623064636236653335303936376562386535383663303137350100697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566004066643638346263313937666439663964373665343964363733633666636339653730313062623963653130623634666534656264656231326538356162646233",
+      "wrap_binding": {
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "scope_kind": 5,
+        "scope_id": "7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f/2",
+        "key_id": "dd7581bb2a57eaad05b6f085b8d24e3f64b8a39b0dcb6e350967eb8e586c0175",
+        "recipient_kind": 1,
+        "recipient": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/00000000-0000-4000-8000-000000000001",
+        "recipient_key_id": "fd684bc197fd9f9d76e49d673c6fcc9e7010bb9ce10b64fe4ebdeb12e85abdb3"
+      },
+      "wrap_ciphertext_hex": "c04f00aac1cf370ede76e8ca457175967355ac958b416f88249d418ed5cf2549a40a2f1db3325065ca0f4c509832c5c0",
+      "wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323605004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f320040646437353831626232613537656161643035623666303835623864323465336636346238613339623064636236653335303936376562386535383663303137350100697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f30303030303030302d303030302d343030302d383030302d303030303030303030303031004066643638346263313937666439663964373665343964363733633666636339653730313062623963653130623634666534656264656231326538356162646233"
+    },
+    {
+      "aad_hex": "77656e64792d6c74652d666163746f72792d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323600697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566002430663862366331652d346432612d346537622d396333662d316132623363346435653666000131004064643735383162623261353765616164303562366630383562386432346533663634623861333962306463623665333530393637656238653538366330313735",
+      "ciphertext_hex": "956a0f2a79d96a04a35666127aab5b601288425da72076569c6efb3bf4158b30f8",
+      "enc_hex": "61cceac1a43ff2f87f94d4f63dea9ca0b73744223e1618c2ae5dd0846740c100e445538fd42119e44e77e9972a7866234a40c2ee450070f41187764cdf9ea493b0ed7cb626ae44095069566cd0a9219a91b74ea2dc82669c029b462c0fb4d4b444a3cb6d5ee336640d04cc9671f1e22bcfab1bde711fd7930362c55398d4316944468273317457216b65dc2c668d1866367a13a6446bc6a96ae4c9176471ac7921f16f6a4c6669529b28fe115f75a153b58058aacd46637014556d00d7c54fc79f805fcf276f2a7d70f943b004c7e33558b26a7d87fc986df1108240721a1791c8a7ea3fa55e78393e020687479b52fb45e5f295e601e02861f9782eba543b002b9efafe4c85280ba2cb1367bd6f6948583ddff3c065aefe209d5ff52de1212c01c9b5c5a3433e0ee8cbe0fbf603339e79741caa30bd7bb1026ee2bda7914723d49b11d3d893b2b15e3136602ba9f5eae97e53e2e29de2d521a4d085a8c0d0c17e112673404b9182532ebb1a6ca998e13f3ab37a6c05813c5eedc43471a58f8212ec4775c1486105f0eb2d804ffb662b67a6cee8d14032ba0ab1ab51c1839a0b57ca9c1876124cc7c19036bc3088edd4d27b8aaa78630f1840c1a633057de32ba012c9bdb8aec8807e762d960c625913a91213f68056338016457fdd3964287514487472e53e1411ff15fd308a19d04648c14eb98b96e2a3735258652bf82cf78394e4b9c6b27bf332d7fdd867fd813b8a6f81982a4e5c0e221083eea4f9f2fc026af2cc91195d2acb723618d296b2feb753bb672117d97e03ee92065737854684064731b3041fb9c87da9445bbde4763a8ae45cb31c0335c5027bdc79c5e79fff15ae290074d8a17c8b9c3736436957b4968f2882369c615c3e581789c5a6c104d07c52a5f6845c98533f33f90dc9670f660ab555ec73b86ec80afa156e9a5b504f51441049c0897ac2e578da654fbea0e73641196514cd344dc4d7edcc9d67fa3120450f0442221dc55ad1ba8f2bd80a37d59f69a84530f22612c678beb341d61e0f027f634c6ae4a7e0881780cd4954b24e5ec49ab51ad43ec0c1a542e9e03f4245c95c42cba5b5b12fed511f00904daf3d46509ebdc778aaba85e128ed451ba25ba896ae6ee7bc3c7fb9184dfe82631bc99ee7d64472acc4d99cb6260281f63a5324ee41ab5b2c2b48066c11742429920e88b79d9e5e42e5775b2817cca07c1727148fe3159a53af7f59add46c3d7de568008a462cd1376a649929dabc9bf962d7104eb4075715a7ae799fcfb1ac9df1c3e26d9f1cd82b393f1b7adf0dc60d7955e607b60a4578df366032da8937df3277039fd852fe75cb485d1d1387966c2aa21a2a0e265147a2beadb2d1ecc73e8ec1743187201b64d58b357b0a13aaa87fa51dfb16e2b19dfce26e489e285e053a52e7ca2786388cfefb2e73916b1c42370ec7f5a1463caa2f71fac157281a1d560cbb9e54b099020206dfcaf36efa9478c11a93f049365d5769cd65628a7f48371f8a3d4dfe518ab337990ef01f92f0def86de470ca2c13ee24800af9df5c99eea0b96c2a1ad595553ab2043f6473",
+      "expect": "seal",
+      "key_hex": "bc12a0daf15e90c6882d52f9018a329ee382b48810ac0d7ae51c572cf07ecce4",
+      "name": "factory-seal-other-revision-invalid",
+      "nonce_hex": "13100a1aec4dd1757b676450",
+      "seal_binding": {
+        "label": "wendy-lte-factory-v1",
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+        "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+        "counter": 1,
+        "key_id": "dd7581bb2a57eaad05b6f085b8d24e3f64b8a39b0dcb6e350967eb8e586c0175"
+      },
+      "sealed_wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323605004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f320040646437353831626232613537656161643035623666303835623864323465336636346238613339623064636236653335303936376562386535383663303137350100697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566004066643638346263313937666439663964373665343964363733633666636339653730313062623963653130623634666534656264656231326538356162646233",
+      "wrap_binding": {
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "scope_kind": 5,
+        "scope_id": "7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f/2",
+        "key_id": "dd7581bb2a57eaad05b6f085b8d24e3f64b8a39b0dcb6e350967eb8e586c0175",
+        "recipient_kind": 1,
+        "recipient": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+        "recipient_key_id": "fd684bc197fd9f9d76e49d673c6fcc9e7010bb9ce10b64fe4ebdeb12e85abdb3"
+      },
+      "wrap_ciphertext_hex": "b15979325bc20cb61148a333e2632e476b89004d58c0eda75748ff249458458705b8c15d82964188d003775bb8328a03",
+      "wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323605004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f320040646437353831626232613537656161643035623666303835623864323465336636346238613339623064636236653335303936376562386535383663303137350100697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566004066643638346263313937666439663964373665343964363733633666636339653730313062623963653130623634666534656264656231326538356162646233"
+    },
+    {
+      "aad_hex": "77656e64792d6c74652d666163746f72792d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323600697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566002461316232633364342d653566362d346137622d386339642d306531663261336234633564000132004064643735383162623261353765616164303562366630383562386432346533663634623861333962306463623665333530393637656238653538366330313735",
+      "ciphertext_hex": "056f4a351427ea1dbc9daefcfc05416dcad4d121c93459017da456b35b816c366a",
+      "enc_hex": "68a631afdaf7317da4731367237d914c0a738c54eae71fdbcad1bf80a54d0647cedf48f9ba5e7f2d1591ad42656ca3a6f9ebc79f2828a82008f91bb5bd53ddf82b6e1c833b859f9e5dde9b87362a515520494f62c522ce42791df9997fcfbc691162e0774c1cac1a66e5eb22834e74f024fe8d83d253908f45f0e666e3afc5af1a439ebc5b7c84cdf03b2940ca4ed764d4512d44e6fe836ea0cf1be8aef85433e5d288407f771c0c47279d5247278d3f01ac177d28be63fa373697f7d8f2048d2dc5fc37b2fc01514b4322fb5f557e5ff09d7457cb1f1ae28e82ab435769c8a386ed61c8606d46a146daf562a5731c9134933b8179178c9c8cd1475dfd0f51295563401028725653681f7e322cc7fd346f314ccdfa487f6780accffbc62f3bd52d87659dba677621f8f5f3ae3427333fbb0092553f8ee55cabc7c99aef00c39b96cb5e91b41b6b31779c814db26979850f7772fcc1a280c8f1479853a3ffa2015d250a0fc7d5a79ca8099dbedf57d5fb44d6d72fb504d1c88bc99e5b312c2f7025d8e5d728f54a91cfe0a2a267c2c7e332fd07efbdea425a709866a3893433cbff220378b4651362d8c0fb785ed07d8e8aac18e17b87d949c8f15e7c8228da23c7b4a027e0b6caecd841d0aa86314837135520074e4b0d50691b1f116ee17cf7fd6b63c8c4a053e9c64210fb57775ec495675c4a8f7286925fc1e2ec95e1d928366e0b937e6b749c3f9a24e92179f466f976e388c7e587ba6f323592bbfd5fd562b892f792f696d7345b35728cc9cb3487ce6603568b61d869a6ab80c4352ec32a29b8eca0179fa5909acd591e8908733c0a448b0465c00fc5fd6885925e95c3570a702a4e4eb7476210ded4809ea15da66be0c962d0749ab4d1d22db4d2ceb910dcb5bd35a27f9e61462ee81dacf7bd1b7ff262c70a7227715d137f7f354f883b2085748ec5f88a3bcb4f8a4a58cecb5c54106079e3cee271d5afaccb597a04614fe629d6ba604d81443cd80d6db099aec0159077f9288c12e03902d1b7e9ea5fed26cb521168e11df1863cbb543a7afe16f29fef1d6d4e0387816857bd08c900fd224001062f8a8e69faeb432660c912811e0c0b871400f9fd11d57f2bc53e005f0a7e77eb486bf1ed55382263a4941fe1b8a967dbaa78b7b1ceff4ae80c37e542d1497a7a76d28b7a26ee27e67665c155be653d1426636483b2f59f0a4f267c419da5e29be28da1c6c93a5486bd0c04fc49425d04c95d603eedf647ca1cb62f7459029acf260a0c17cf5d544826c3fa70e957ef16ddf921edcaffbe07242d552668accdc065fa8da2db1dd5283d23cd9291d89fbe7bc4ab7c06c0fd94f76bfb9a06d39ded60cc3fa44128ab00a72e4b46de79ced1e846ffe3eac157cb8efa8f69b1ba6ee44f77db5303e0a27371be0e2575095c87a8826fbac7694373891184b026f66bdeeba89d7f46001a708cfa7793f127e3f27be18043a929994a7a3be61c52b9ff8bf4f8f9f6f998648f17bef5b668c9b828f7c74538382129a2b0f38b9ed30785063a3d4e9c0ae2e884dba3574d1a73bac8af0b011809941d343900",
+      "expect": "seal",
+      "key_hex": "bc12a0daf15e90c6882d52f9018a329ee382b48810ac0d7ae51c572cf07ecce4",
+      "name": "factory-seal-other-intent-invalid",
+      "nonce_hex": "489a1da2855c9296235e6df6",
+      "seal_binding": {
+        "label": "wendy-lte-factory-v1",
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+        "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "counter": 2,
+        "key_id": "dd7581bb2a57eaad05b6f085b8d24e3f64b8a39b0dcb6e350967eb8e586c0175"
+      },
+      "sealed_wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323605004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f320040646437353831626232613537656161643035623666303835623864323465336636346238613339623064636236653335303936376562386535383663303137350100697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566004066643638346263313937666439663964373665343964363733633666636339653730313062623963653130623634666534656264656231326538356162646233",
+      "wrap_binding": {
+        "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+        "scope_kind": 5,
+        "scope_id": "7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f/2",
+        "key_id": "dd7581bb2a57eaad05b6f085b8d24e3f64b8a39b0dcb6e350967eb8e586c0175",
+        "recipient_kind": 1,
+        "recipient": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+        "recipient_key_id": "fd684bc197fd9f9d76e49d673c6fcc9e7010bb9ce10b64fe4ebdeb12e85abdb3"
+      },
+      "wrap_ciphertext_hex": "f720295054af0119b61a19b3f50658dd2265844acc3d55bc79ac74431f73ae3f9afc9b36eec86307f7e1697def59054d",
+      "wrap_info_hex": "77656e64792d72656769737472792d777261702d7631002432353538666437362d616663372d343636652d393631332d36623731353239366135323605004b37633164336535662d326134622d346336642d386539662d3061316232633364346535662f30663862366331652d346432612d346537622d396333662d3161326233633464356536662f320040646437353831626232613537656161643035623666303835623864323465336636346238613339623064636236653335303936376562386535383663303137350100697370696666653a2f2f77656e64792e73682f74656e616e742f32353538666437362d616663372d343636652d393631332d3662373135323936613532362f6465766963652f37633164336535662d326134622d346336642d386539662d306131623263336434653566004066643638346263313937666439663964373665343964363733633666636339653730313062623963653130623634666534656264656231326538356162646233"
+    }
+  ],
+  "generation": "go run conformance/lte/generate.go conformance",
+  "material": {
+    "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+    "device_kem_ikm_hex": "9eb9180dc10d8d6b3ea72063472cb5d9bbc59b08d79ca40163097da7b5dad9c9",
+    "device_key_id": "fd684bc197fd9f9d76e49d673c6fcc9e7010bb9ce10b64fe4ebdeb12e85abdb3",
+    "note": "test private keys; never use outside these vectors",
+    "reader": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/user/3f0e8a52-6d1c-4b7e-9a24-5c8d1e2f3a4b",
+    "reader_kem_ikm_hex": "b73ee2682aa306a1e7e4a834f7b4923ed53bee77a81da8b699b0ecedd2793096",
+    "reader_key_id": "87bd3830019590f09ce50bb159f3fe25029c8d8b21eb03c6d22e02e20d8b273b"
+  },
+  "modem_selection_vectors": [
+    {
+      "attempts": [
+        "factory"
+      ],
+      "auto_replace": false,
+      "found": "A",
+      "generation": 0,
+      "learned": "",
+      "name": "first-discovery",
+      "pending_generation": 0,
+      "rotated_generation": 0
+    },
+    {
+      "attempts": [
+        "rotated",
+        "factory"
+      ],
+      "auto_replace": false,
+      "found": "A",
+      "generation": 1,
+      "learned": "A",
+      "name": "same-modem-rotated",
+      "pending_generation": 0,
+      "rotated_generation": 1
+    },
+    {
+      "attempts": [
+        "rotated",
+        "pending",
+        "factory"
+      ],
+      "auto_replace": false,
+      "found": "A",
+      "generation": 1,
+      "learned": "A",
+      "name": "same-modem-mid-rotation",
+      "pending_generation": 1,
+      "rotated_generation": 1
+    },
+    {
+      "attempts": [],
+      "auto_replace": false,
+      "found": "B",
+      "generation": 1,
+      "learned": "A",
+      "name": "different-modem-no-auto",
+      "pending_generation": 1,
+      "rotated_generation": 1
+    },
+    {
+      "attempts": [
+        "factory"
+      ],
+      "auto_replace": true,
+      "found": "B",
+      "generation": 1,
+      "learned": "A",
+      "name": "different-modem-auto",
+      "pending_generation": 1,
+      "rotated_generation": 1
+    },
+    {
+      "attempts": [],
+      "auto_replace": false,
+      "found": "",
+      "generation": 1,
+      "learned": "A",
+      "name": "unidentified-modem-no-auto",
+      "pending_generation": 0,
+      "rotated_generation": 1
+    },
+    {
+      "attempts": [
+        "factory"
+      ],
+      "auto_replace": true,
+      "found": "",
+      "generation": 1,
+      "learned": "A",
+      "name": "unidentified-modem-auto",
+      "pending_generation": 0,
+      "rotated_generation": 1
+    },
+    {
+      "attempts": [
+        "factory"
+      ],
+      "auto_replace": false,
+      "found": "A",
+      "generation": 2,
+      "learned": "",
+      "name": "after-explicit-replacement-old-modem",
+      "pending_generation": 0,
+      "rotated_generation": 1
+    },
+    {
+      "attempts": [
+        "factory"
+      ],
+      "auto_replace": false,
+      "found": "B",
+      "generation": 2,
+      "learned": "B",
+      "name": "after-replacement-old-password-withheld",
+      "pending_generation": 0,
+      "rotated_generation": 1
+    },
+    {
+      "attempts": [],
+      "auto_replace": false,
+      "found": "A",
+      "generation": 2,
+      "learned": "B",
+      "name": "after-replacement-old-modem-back",
+      "pending_generation": 0,
+      "rotated_generation": 1
+    }
+  ],
+  "resource_vectors": [
+    {
+      "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "expect": "valid",
+      "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+      "name": "set-intent-valid",
+      "operation": "wendycloud.v2.LteModemService/SetLteIntent",
+      "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+      "payload_type": "wendycloud.v2.LteModemIntent",
+      "receiving_device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "resource": "org/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f/lte/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f"
+    },
+    {
+      "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "expect": "valid",
+      "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+      "name": "remove-intent-valid",
+      "operation": "wendycloud.v2.LteModemService/RemoveLteIntent",
+      "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+      "payload_type": "wendycloud.v2.LteModemRemoval",
+      "receiving_device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "resource": "org/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f/lte/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f"
+    },
+    {
+      "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "expect": "resource",
+      "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+      "name": "missing-intent-invalid",
+      "operation": "wendycloud.v2.LteModemService/SetLteIntent",
+      "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+      "payload_type": "wendycloud.v2.LteModemIntent",
+      "receiving_device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "resource": "org/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f"
+    },
+    {
+      "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "expect": "resource",
+      "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+      "name": "other-intent-invalid",
+      "operation": "wendycloud.v2.LteModemService/RemoveLteIntent",
+      "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+      "payload_type": "wendycloud.v2.LteModemRemoval",
+      "receiving_device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "resource": "org/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f/lte/a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+    },
+    {
+      "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "expect": "resource",
+      "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+      "name": "other-device-invalid",
+      "operation": "wendycloud.v2.LteModemService/SetLteIntent",
+      "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+      "payload_type": "wendycloud.v2.LteModemIntent",
+      "receiving_device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "resource": "org/2558fd76-afc7-466e-9613-6b715296a526/device/00000000-0000-4000-8000-000000000001/lte/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f"
+    },
+    {
+      "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "expect": "resource",
+      "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+      "name": "other-organization-invalid",
+      "operation": "wendycloud.v2.LteModemService/SetLteIntent",
+      "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+      "payload_type": "wendycloud.v2.LteModemIntent",
+      "receiving_device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "resource": "org/00000000-0000-4000-8000-000000000002/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f/lte/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f"
+    },
+    {
+      "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "expect": "resource",
+      "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+      "name": "upper-case-uuid-invalid",
+      "operation": "wendycloud.v2.LteModemService/SetLteIntent",
+      "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+      "payload_type": "wendycloud.v2.LteModemIntent",
+      "receiving_device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "resource": "org/2558fd76-afc7-466e-9613-6b715296a526/device/7C1D3E5F-2A4B-4C6D-8E9F-0A1B2C3D4E5F/lte/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f"
+    },
+    {
+      "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "expect": "resource",
+      "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+      "name": "assignment-shaped-invalid",
+      "operation": "wendycloud.v2.LteModemService/SetLteIntent",
+      "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+      "payload_type": "wendycloud.v2.LteModemIntent",
+      "receiving_device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "resource": "org/2558fd76-afc7-466e-9613-6b715296a526/deployment/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f"
+    },
+    {
+      "device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "expect": "resource",
+      "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+      "name": "other-receiving-device-invalid",
+      "operation": "wendycloud.v2.LteModemService/SetLteIntent",
+      "organization_id": "2558fd76-afc7-466e-9613-6b715296a526",
+      "payload_type": "wendycloud.v2.LteModemIntent",
+      "receiving_device": "spiffe://wendy.sh/tenant/2558fd76-afc7-466e-9613-6b715296a526/device/00000000-0000-4000-8000-000000000001",
+      "resource": "org/2558fd76-afc7-466e-9613-6b715296a526/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f/lte/0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f"
+    }
+  ],
+  "rotation_vectors": [
+    {
+      "name": "rotate",
+      "steps": [
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "",
+            "rotated_generation": 0
+          },
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        }
+      ]
+    },
+    {
+      "name": "begin-refused-while-pending-unresolved",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "r1",
+            "rotated": "",
+            "rotated_generation": 0
+          },
+          "expect": "precondition",
+          "generation": 1,
+          "op": "begin",
+          "password": "P2",
+          "rotation_id": "r2"
+        }
+      ]
+    },
+    {
+      "name": "begin-retry",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "r1",
+            "rotated": "",
+            "rotated_generation": 0
+          },
+          "expect": "invalid",
+          "generation": 1,
+          "op": "begin",
+          "password": "P2",
+          "rotation_id": "r1"
+        }
+      ]
+    },
+    {
+      "name": "stale-finish-cannot-confirm-later-rotation",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "abandoned",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P2",
+          "rotation_id": "r2"
+        },
+        {
+          "expect": "precondition",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "r2",
+            "rotated": "",
+            "rotated_generation": 0
+          },
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "abandoned",
+          "rotation_id": "r1"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "P2",
+            "rotated_generation": 1
+          },
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r2"
+        }
+      ]
+    },
+    {
+      "name": "begin-cannot-reopen-abandoned",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "abandoned",
+          "rotation_id": "r1"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "",
+            "rotated_generation": 0
+          },
+          "expect": "invalid",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "",
+            "rotated_generation": 0
+          },
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "abandoned",
+          "rotation_id": "r1"
+        }
+      ]
+    },
+    {
+      "name": "begin-cannot-reopen-committed",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "expect": "invalid",
+          "generation": 1,
+          "op": "begin",
+          "password": "P9",
+          "rotation_id": "r1"
+        }
+      ]
+    },
+    {
+      "name": "abandoned-not-reopened-after-later-abandon-and-restart",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "abandoned",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P2",
+          "rotation_id": "r2"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "abandoned",
+          "rotation_id": "r2"
+        },
+        {
+          "expect": "ok",
+          "op": "restart"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "",
+            "rotated_generation": 0
+          },
+          "expect": "invalid",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "",
+            "rotated_generation": 0
+          },
+          "expect": "invalid",
+          "generation": 1,
+          "op": "begin",
+          "password": "P2",
+          "rotation_id": "r2"
+        }
+      ]
+    },
+    {
+      "name": "abandoned-not-reopened-after-later-commit-and-restart",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "abandoned",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P2",
+          "rotation_id": "r2"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r2"
+        },
+        {
+          "expect": "ok",
+          "op": "restart"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "P2",
+            "rotated_generation": 1
+          },
+          "expect": "invalid",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "r3",
+            "rotated": "P2",
+            "rotated_generation": 1
+          },
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P3",
+          "rotation_id": "r3"
+        }
+      ]
+    },
+    {
+      "name": "committed-not-reopened-after-later-rotation-and-restart",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P2",
+          "rotation_id": "r2"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "abandoned",
+          "rotation_id": "r2"
+        },
+        {
+          "expect": "ok",
+          "op": "restart"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "expect": "invalid",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        }
+      ]
+    },
+    {
+      "name": "committed-not-reopened-after-later-commit-and-restart",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P2",
+          "rotation_id": "r2"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r2"
+        },
+        {
+          "expect": "ok",
+          "op": "restart"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "P2",
+            "rotated_generation": 1
+          },
+          "expect": "invalid",
+          "generation": 1,
+          "op": "begin",
+          "password": "P9",
+          "rotation_id": "r1"
+        }
+      ]
+    },
+    {
+      "name": "earlier-generation-begin-fenced",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "abandoned",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "modem": "B",
+          "op": "learn",
+          "replace": true
+        },
+        {
+          "after": {
+            "generation": 2,
+            "learned": "B",
+            "pending": "",
+            "rotated": "",
+            "rotated_generation": 0
+          },
+          "expect": "precondition",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        }
+      ]
+    },
+    {
+      "name": "finish-needs-login-to-learned-modem",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "precondition",
+          "generation": 1,
+          "logged_in_modem": "B",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "r1",
+            "rotated": "",
+            "rotated_generation": 0
+          },
+          "expect": "precondition",
+          "generation": 1,
+          "logged_in_modem": "",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        }
+      ]
+    },
+    {
+      "name": "finish-retry",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        }
+      ]
+    },
+    {
+      "name": "restart-keeps-pending",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "r1",
+            "rotated": "",
+            "rotated_generation": 0
+          },
+          "expect": "ok",
+          "op": "restart"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        }
+      ]
+    },
+    {
+      "name": "modem-changed-before-finish-then-back",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "op": "restart"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "r1",
+            "rotated": "",
+            "rotated_generation": 0
+          },
+          "expect": "ok",
+          "generation": 1,
+          "op": "report_state",
+          "state": "mismatch"
+        },
+        {
+          "expect": "precondition",
+          "generation": 1,
+          "logged_in_modem": "B",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        }
+      ]
+    },
+    {
+      "name": "automatic-replacement-fences-pending",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P2",
+          "rotation_id": "r2"
+        },
+        {
+          "expect": "ok",
+          "op": "restart"
+        },
+        {
+          "after": {
+            "generation": 2,
+            "learned": "B",
+            "pending": "",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "expect": "ok",
+          "generation": 1,
+          "modem": "B",
+          "op": "learn",
+          "replace": true
+        },
+        {
+          "expect": "precondition",
+          "generation": 1,
+          "logged_in_modem": "B",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r2"
+        },
+        {
+          "expect": "precondition",
+          "generation": 2,
+          "modem": "B",
+          "op": "learn",
+          "replace": true
+        },
+        {
+          "after": {
+            "generation": 2,
+            "learned": "B",
+            "pending": "r3",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "expect": "ok",
+          "generation": 2,
+          "op": "begin",
+          "password": "P3",
+          "rotation_id": "r3"
+        }
+      ]
+    },
+    {
+      "name": "explicit-replacement",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        },
+        {
+          "after": {
+            "generation": 2,
+            "learned": "",
+            "pending": "",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "expect": "ok",
+          "op": "explicit_replace"
+        },
+        {
+          "expect": "precondition",
+          "generation": 2,
+          "op": "begin",
+          "password": "P2",
+          "rotation_id": "r2"
+        },
+        {
+          "expect": "precondition",
+          "generation": 1,
+          "modem": "B",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "after": {
+            "generation": 2,
+            "learned": "B",
+            "pending": "",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "expect": "ok",
+          "generation": 2,
+          "modem": "B",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "after": {
+            "generation": 2,
+            "learned": "B",
+            "pending": "r2",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "expect": "ok",
+          "generation": 2,
+          "op": "begin",
+          "password": "P2",
+          "rotation_id": "r2"
+        }
+      ]
+    },
+    {
+      "name": "learn-twice-refused",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "precondition",
+          "generation": 1,
+          "modem": "B",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "precondition",
+          "generation": 1,
+          "modem": "A",
+          "op": "learn",
+          "replace": true
+        }
+      ]
+    },
+    {
+      "name": "factory-reset-keeps-last-confirmed",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P2",
+          "rotation_id": "r2"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "r2",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "expect": "precondition",
+          "generation": 1,
+          "op": "report_state",
+          "state": "factory"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "abandoned",
+          "rotation_id": "r2"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "expect": "ok",
+          "generation": 1,
+          "op": "report_state",
+          "state": "factory"
+        }
+      ]
+    },
+    {
+      "name": "rotation-password-distinct",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "invalid",
+          "generation": 1,
+          "op": "begin",
+          "password": "FACTORY",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "expect": "invalid",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r2"
+        }
+      ]
+    },
+    {
+      "name": "removal-drops-everything",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "after": {
+            "generation": 0,
+            "learned": "",
+            "pending": "",
+            "rotated": "",
+            "rotated_generation": 0
+          },
+          "expect": "ok",
+          "op": "remove"
+        },
+        {
+          "expect": "precondition",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "precondition",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        }
+      ]
+    }
+  ],
+  "version": 1
+}
