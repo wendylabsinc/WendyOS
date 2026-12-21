@@ -32,7 +32,7 @@ func ExtractSurfaces(points []Vertex, floor float64) SurfaceCloud {
 		return result
 	}
 	accepted := map[Cell]bool{}
-	sparse := sparseVerticalSupport(points, floor)
+	sparse := sparseSupport{points: points, floor: floor}
 	for _, height := range surfaceHeights {
 		low, high := floor+height-.13, floor+height+.13
 		columns := collectVerticalColumns(points, low, high)
@@ -67,7 +67,7 @@ func ExtractSurfaces(points []Vertex, floor float64) SurfaceCloud {
 			if bits.OnesCount64(levels) < 3 || maxZ-minZ < .10-1e-6 {
 				// Sparse physical rings can support one measured vertical plane
 				// across bands. Only this band's actual columns are emitted.
-				if _, ok := sparse[key]; !ok {
+				if !sparse.has(key) {
 					continue
 				}
 			}

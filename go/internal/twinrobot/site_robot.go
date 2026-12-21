@@ -409,6 +409,10 @@ func (r *SiteRobot) receiveObservationLocked(topic string, raw []byte, binary bo
 	previousCapture := r.observed.Pose.Captured
 	wasRamp := r.observed.Grid.HasRamp()
 	err := r.observed.Receive(topic, raw, binary, received, now)
+	r.finishObservationLocked(topic, received, now, previousCapture, wasRamp, err)
+}
+
+func (r *SiteRobot) finishObservationLocked(topic string, received, now, previousCapture time.Time, wasRamp bool, err error) {
 	if leg := r.arrivalLeg; leg != nil && (topic == sitenav.PoseTopic || topic == sitenav.CloudTopic) {
 		if topic == sitenav.PoseTopic && err == nil {
 			leg.travelled += leg.last.Distance(r.observed.Pose.Position)
