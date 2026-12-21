@@ -1,6 +1,17 @@
 package registrycrypto
 
 import (
+	"crypto/hpke"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"fmt"
+	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
+	"google.golang.org/protobuf/proto"
+
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -119,4 +130,119 @@ func (s LTESeal) SealCredential(key, password []byte) (nonce, ciphertext []byte,
 // OpenCredential opens a report's credential.
 func (s LTESeal) OpenCredential(key, nonce, ciphertext []byte) ([]byte, error) {
 	return s.open(lteCredentialLabel, key, nonce, ciphertext)
+}
+
+const (
+	lteReportPayloadType = "wendycloud.v2.LteModemReport"
+	lteReportOperation   = "wendycloud.v2.DeviceLteService/ReportLteModem"
+)
+
+// SealLTEFactory seals an intent's factory password under a fresh key and
+// wraps that key to the device's verified registration (ScopeLTEFactory).
+// deviceUUID is the UUID in device's SPIFFE URI.
+func SealLTEFactory(organizationID, device, deviceUUID, intentID string, revision int32, devicePublicKey, password []byte) (*cloudpbv2.LteSealedPassword, *cloudpbv2.KeyWrap, error) {
+	if revision < 1 {
+		return nil, nil, errors.New("intent revision must be 1 or more")
+	}
+	key := NewKey()
+	defer clear(key)
+	s := LTESeal{OrganizationID: organizationID, Device: device, IntentID: intentID, Counter: uint64(revision), KeyID: KeyID(key)}
+	nonce, ciphertext, err := s.SealFactory(key, password)
+	if err != nil {
+		return nil, nil, err
+	}
+	w := Wrap{OrganizationID: organizationID, Scope: ScopeLTEFactory, ScopeID: LTEScopeID(deviceUUID, intentID, uint64(revision)), KeyID: s.KeyID, RecipientKind: RecipientDevice, Recipient: device, RecipientKeyID: KeyID(devicePublicKey)}
+	enc, wrapped, err := w.Seal(devicePublicKey, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &cloudpbv2.LteSealedPassword{KeyId: s.KeyID, Nonce: nonce, Ciphertext: ciphertext},
+		&cloudpbv2.KeyWrap{
+			Scope:         &cloudpbv2.WrapScope{Scope: &cloudpbv2.WrapScope_LteFactory{LteFactory: w.ScopeID}, KeyId: w.KeyID},
+			RecipientKind: cloudpbv2.RecipientKind(w.RecipientKind), Recipient: device, RecipientKeyId: w.RecipientKeyID,
+			Suite: cloudpbv2.KemSuite_KEM_SUITE_MLKEM768_X25519, Enc: enc, Ciphertext: wrapped,
+		}, nil
+}
+
+// LTEKept is what a reader keeps per (device, intent_id) from the last report
+// it accepted, to refuse a replayed older one.
+type LTEKept struct {
+	IntentID      string `json:"intentId"`
+	Sequence      uint64 `json:"sequence,string"`
+	PayloadSHA256 string `json:"payloadSha256"`
+}
+
+// VerifyLTEReport checks GetLteModemResponse.report as the client rule in
+// lte.proto says, anchored to the operator's own CAs (SessionCAs): the
+// device signature and chain at the signed iat, operation, payload type,
+// identity and tenant, then monotonicity against kept (the entry for the
+// report's intent_id, or the zero value). It returns the report and what to
+// keep. A response without a report returns (nil, kept, nil).
+func VerifyLTEReport(resp *cloudpbv2.GetLteModemResponse, anchors []*x509.Certificate, device, organizationID string, kept LTEKept) (*cloudpbv2.LteModemReport, LTEKept, error) {
+	if resp.GetReport() == nil {
+		return nil, kept, nil
+	}
+	id, err := certs.ParseDevicePrincipal(device)
+	if err != nil || id.TenantUUID != organizationID {
+		return nil, kept, errors.New("device is not a device of the organization")
+	}
+	payload, err := anchored(anchors, func(a *x509.Certificate) ([]byte, error) {
+		p, _, err := verifySigned(resp.GetReport(), resp.GetChainDer(), a, device, organizationID, lteReportPayloadType, lteReportOperation, time.Now())
+		return p, err
+	})
+	if err != nil {
+		return nil, kept, fmt.Errorf("LTE report does not verify: %w", err)
+	}
+	var report cloudpbv2.LteModemReport
+	if err := proto.Unmarshal(payload, &report); err != nil {
+		return nil, kept, errors.New("LTE report is malformed")
+	}
+	if report.GetDevice() != device || report.GetOrganizationId() != organizationID {
+		return nil, kept, errors.New("LTE report is for another device")
+	}
+	sum := sha256.Sum256(payload)
+	digest := hex.EncodeToString(sum[:])
+	if kept.IntentID == report.GetIntentId() {
+		if report.GetSequence() < kept.Sequence {
+			return nil, kept, errors.New("LTE report is older than one already shown")
+		}
+		if report.GetSequence() == kept.Sequence && digest != kept.PayloadSHA256 {
+			return nil, kept, errors.New("LTE report differs from the one already shown at its sequence")
+		}
+	}
+	// Cloud's copy of the inventory must be the signed one.
+	if resp.GetInventory() != nil && report.GetInventory() != nil && !proto.Equal(resp.GetInventory(), report.GetInventory()) {
+		return nil, kept, errors.New("LTE inventory differs from the signed report")
+	}
+	return &report, LTEKept{IntentID: report.GetIntentId(), Sequence: report.GetSequence(), PayloadSHA256: digest}, nil
+}
+
+// OpenLTECredential opens a verified report's credential with this reader's
+// key: its wrap (ScopeLTECredential, to recipient) and the credential seal.
+// It returns nil when the report has no credential.
+func OpenLTECredential(report *cloudpbv2.LteModemReport, priv hpke.PrivateKey, recipient string) ([]byte, error) {
+	c := report.GetCredential()
+	if c == nil {
+		return nil, nil
+	}
+	id, err := certs.ParseDevicePrincipal(report.GetDevice())
+	if err != nil {
+		return nil, err
+	}
+	pub := priv.PublicKey().Bytes()
+	keyID := KeyID(pub)
+	for _, kw := range report.GetCredentialWraps() {
+		if kw.GetRecipientKeyId() != keyID {
+			continue
+		}
+		w := Wrap{OrganizationID: report.GetOrganizationId(), Scope: ScopeLTECredential, ScopeID: LTEScopeID(id.EntityID, report.GetIntentId(), report.GetSequence()), KeyID: c.GetKeyId(), RecipientKind: RecipientUser, Recipient: recipient, RecipientKeyID: keyID}
+		key, err := w.Open(priv, kw.GetEnc(), kw.GetCiphertext())
+		if err != nil {
+			return nil, err
+		}
+		defer clear(key)
+		s := LTESeal{OrganizationID: report.GetOrganizationId(), Device: report.GetDevice(), IntentID: report.GetIntentId(), Counter: report.GetSequence(), KeyID: c.GetKeyId()}
+		return s.OpenCredential(key, c.GetNonce(), c.GetCiphertext())
+	}
+	return nil, errors.New("the LTE report has no wrap for this browser's key")
 }

@@ -4,3 +4,4 @@ conformance/reqsig/device-signed-request-vectors-v1.json
 
 Service-protos #244 (feat/wdy-4690-lte-modem) 27e7488, provisional
 conformance/lte/lte-vectors-v1.json
+conformance/registry/session-vectors-v1.json (unchanged since service-protos 4b1d5de)
