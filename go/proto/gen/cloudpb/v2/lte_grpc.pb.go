@@ -116,15 +116,28 @@ type LteModemServiceClient interface {
 	// verifying each (RecipientKey). It never lists a custodian.
 	// Cloud holds the entry until the device's pull lists this method in
 	// PullChangesRequest.accepted_operations.
+	// JWS operation "wendycloud.v2.LteModemService/SetLteIntent", target.resource
+	// "org/<organization_id>/device/<device_uuid>/lte/<intent_id>" from the
+	// payload (lower-case UUIDs; device_uuid from `device`). Cloud refuses
+	// another resource; the device rebuilds it from the payload and its own
+	// identity and refuses any other (REJECTED_TARGET). conformance/reqsig,
+	// LTE intent resource.
 	// Signed; payload_type "wendycloud.v2.LteModemIntent".
 	SetLteIntent(ctx context.Context, in *SignedRequest, opts ...grpc.CallOption) (*SetLteIntentResponse, error)
 	// Ends the binding. At accept, before the device hears of it, Cloud
 	// refuses every later report for intent_id, queued offline ones included.
-	// It keeps the report it last accepted (GetLteModem), with the last
-	// confirmed password, as the only copy for authorized recovery. Postbox-relayed verbatim to the device, `x5c` only;
-	// held until the pull lists this method.
+	// It keeps the last sealed password it received (GetLteModem, report or
+	// recovery_report) as the only copy for authorized recovery, also after a
+	// later binding of the device starts. Postbox-relayed verbatim to the
+	// device, `x5c` only; held until the pull lists this method.
 	// Gate: `device:lte-manage` on the device. NOT_FOUND unless intent_id is
 	// the device's current binding.
+	// JWS operation "wendycloud.v2.LteModemService/RemoveLteIntent", target.resource
+	// "org/<organization_id>/device/<device_uuid>/lte/<intent_id>" from the
+	// payload (lower-case UUIDs; device_uuid from `device`). Cloud refuses
+	// another resource; the device rebuilds it from the payload and its own
+	// identity and refuses any other (REJECTED_TARGET). conformance/reqsig,
+	// LTE intent resource.
 	// Signed; payload_type "wendycloud.v2.LteModemRemoval".
 	RemoveLteIntent(ctx context.Context, in *SignedRequest, opts ...grpc.CallOption) (*RemoveLteIntentResponse, error)
 	// The device's binding, modem inventory and last accepted report. Bearer.
@@ -138,6 +151,7 @@ type LteModemServiceClient interface {
 	// live approved session of the caller (RecipientKey.approval; revoked or
 	// waiting keys never qualify) to which the report carries a wrap.
 	// Otherwise report is unset; the binding fields are still returned.
+	// recovery_report follows the same rule, with its own wraps.
 	GetLteModem(ctx context.Context, in *GetLteModemRequest, opts ...grpc.CallOption) (*GetLteModemResponse, error)
 }
 
@@ -271,15 +285,28 @@ type LteModemServiceServer interface {
 	// verifying each (RecipientKey). It never lists a custodian.
 	// Cloud holds the entry until the device's pull lists this method in
 	// PullChangesRequest.accepted_operations.
+	// JWS operation "wendycloud.v2.LteModemService/SetLteIntent", target.resource
+	// "org/<organization_id>/device/<device_uuid>/lte/<intent_id>" from the
+	// payload (lower-case UUIDs; device_uuid from `device`). Cloud refuses
+	// another resource; the device rebuilds it from the payload and its own
+	// identity and refuses any other (REJECTED_TARGET). conformance/reqsig,
+	// LTE intent resource.
 	// Signed; payload_type "wendycloud.v2.LteModemIntent".
 	SetLteIntent(context.Context, *SignedRequest) (*SetLteIntentResponse, error)
 	// Ends the binding. At accept, before the device hears of it, Cloud
 	// refuses every later report for intent_id, queued offline ones included.
-	// It keeps the report it last accepted (GetLteModem), with the last
-	// confirmed password, as the only copy for authorized recovery. Postbox-relayed verbatim to the device, `x5c` only;
-	// held until the pull lists this method.
+	// It keeps the last sealed password it received (GetLteModem, report or
+	// recovery_report) as the only copy for authorized recovery, also after a
+	// later binding of the device starts. Postbox-relayed verbatim to the
+	// device, `x5c` only; held until the pull lists this method.
 	// Gate: `device:lte-manage` on the device. NOT_FOUND unless intent_id is
 	// the device's current binding.
+	// JWS operation "wendycloud.v2.LteModemService/RemoveLteIntent", target.resource
+	// "org/<organization_id>/device/<device_uuid>/lte/<intent_id>" from the
+	// payload (lower-case UUIDs; device_uuid from `device`). Cloud refuses
+	// another resource; the device rebuilds it from the payload and its own
+	// identity and refuses any other (REJECTED_TARGET). conformance/reqsig,
+	// LTE intent resource.
 	// Signed; payload_type "wendycloud.v2.LteModemRemoval".
 	RemoveLteIntent(context.Context, *SignedRequest) (*RemoveLteIntentResponse, error)
 	// The device's binding, modem inventory and last accepted report. Bearer.
@@ -293,6 +320,7 @@ type LteModemServiceServer interface {
 	// live approved session of the caller (RecipientKey.approval; revoked or
 	// waiting keys never qualify) to which the report carries a wrap.
 	// Otherwise report is unset; the binding fields are still returned.
+	// recovery_report follows the same rule, with its own wraps.
 	GetLteModem(context.Context, *GetLteModemRequest) (*GetLteModemResponse, error)
 	mustEmbedUnimplementedLteModemServiceServer()
 }
@@ -440,9 +468,12 @@ type DeviceLteServiceClient interface {
 	// 128 bytes; no credential when an
 	// earlier accepted report of this binding carried one (a status-only
 	// report never displaces the last confirmed password); state UNSPECIFIED.
-	// Cloud keeps the last accepted report per device only. A report never
-	// drops a recoverable password: once one is confirmed, every later report
-	// of the binding carries the last confirmed one (credential).
+	// Cloud keeps, per device, the last accepted report and, while that one
+	// carries no credential, the last accepted report that does (of an
+	// earlier, removed binding: within a binding, once one is confirmed every
+	// later report carries it). Nothing older: a report with a credential
+	// replaces both. So the last sealed password received stays recoverable
+	// (sem 2026-12-21), and no historical copies are kept.
 	// payload_type "wendycloud.v2.LteModemReport".
 	ReportLteModem(ctx context.Context, in *SignedRequest, opts ...grpc.CallOption) (*ReportLteModemResponse, error)
 }
@@ -489,9 +520,12 @@ type DeviceLteServiceServer interface {
 	// 128 bytes; no credential when an
 	// earlier accepted report of this binding carried one (a status-only
 	// report never displaces the last confirmed password); state UNSPECIFIED.
-	// Cloud keeps the last accepted report per device only. A report never
-	// drops a recoverable password: once one is confirmed, every later report
-	// of the binding carries the last confirmed one (credential).
+	// Cloud keeps, per device, the last accepted report and, while that one
+	// carries no credential, the last accepted report that does (of an
+	// earlier, removed binding: within a binding, once one is confirmed every
+	// later report carries it). Nothing older: a report with a credential
+	// replaces both. So the last sealed password received stays recoverable
+	// (sem 2026-12-21), and no historical copies are kept.
 	// payload_type "wendycloud.v2.LteModemReport".
 	ReportLteModem(context.Context, *SignedRequest) (*ReportLteModemResponse, error)
 	mustEmbedUnimplementedDeviceLteServiceServer()
