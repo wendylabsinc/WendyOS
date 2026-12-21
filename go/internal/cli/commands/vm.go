@@ -90,7 +90,7 @@ func newVMCreateCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&image, "image", "", "Local WendyOS disk image or merged ESP32-C6 firmware for wendy-lite or wendy-lite-native")
 	cmd.Flags().StringVar(&version, "version", "", "WendyOS version to download, or Wendy Lite version, branch or commit to build (default: latest release)")
-	cmd.Flags().BoolVar(&nightly, "nightly", false, "Use nightly/prerelease builds (Wendy Lite: build the newest timestamped nightly tag)")
+	cmd.Flags().BoolVar(&nightly, "nightly", false, "Use nightly/prerelease builds (Wendy Lite: build the nightly tag)")
 	cmd.Flags().IntVar(&prNumber, "pr", 0, "Create from a pull request's build, so a change can be tried before it merges")
 	cmd.Flags().IntVar(&diskGiB, "disk", 16, "Disk size in GiB (the image is grown to this size)")
 	cmd.Flags().StringVar(&arch, "arch", "", "Guest architecture: arm64 or amd64 (default: this computer's default; a local --image is treated as arm64)")
