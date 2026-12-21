@@ -42,6 +42,15 @@ const (
 	// bound modem: it refused the factory password, or the LTE service did
 	// not replace automatically. It got no managed password, nothing changed.
 	LteModemState_LTE_MODEM_STATE_MISMATCH LteModemState = 5
+	// The modem refused the factory password in a login the LTE service was
+	// allowed to make with it, and no password the device holds for it
+	// authenticated: no modem is learned in this generation (before the first
+	// learning, or after an explicit replacement), or the learned modem
+	// refused its rotated and pending passwords too. Only an explicit refusal
+	// by the modem; never inferred from connectivity, a timeout or a
+	// mismatch (a modem other than the learned one stays MISMATCH). No text,
+	// nothing secret; the credential, if any, is unchanged.
+	LteModemState_LTE_MODEM_STATE_FACTORY_PASSWORD_REJECTED LteModemState = 6
 )
 
 // Enum value maps for LteModemState.
@@ -53,14 +62,16 @@ var (
 		3: "LTE_MODEM_STATE_ROTATED",
 		4: "LTE_MODEM_STATE_REPLACED",
 		5: "LTE_MODEM_STATE_MISMATCH",
+		6: "LTE_MODEM_STATE_FACTORY_PASSWORD_REJECTED",
 	}
 	LteModemState_value = map[string]int32{
-		"LTE_MODEM_STATE_UNSPECIFIED": 0,
-		"LTE_MODEM_STATE_NOT_FOUND":   1,
-		"LTE_MODEM_STATE_FACTORY":     2,
-		"LTE_MODEM_STATE_ROTATED":     3,
-		"LTE_MODEM_STATE_REPLACED":    4,
-		"LTE_MODEM_STATE_MISMATCH":    5,
+		"LTE_MODEM_STATE_UNSPECIFIED":               0,
+		"LTE_MODEM_STATE_NOT_FOUND":                 1,
+		"LTE_MODEM_STATE_FACTORY":                   2,
+		"LTE_MODEM_STATE_ROTATED":                   3,
+		"LTE_MODEM_STATE_REPLACED":                  4,
+		"LTE_MODEM_STATE_MISMATCH":                  5,
+		"LTE_MODEM_STATE_FACTORY_PASSWORD_REJECTED": 6,
 	}
 )
 
@@ -978,8 +989,16 @@ type GetLteModemResponse struct {
 	// `report`: a live approved session of the caller with a wrap in it.
 	// Checked as `report`, against its own intent_id.
 	RecoveryReport *SignedRequest `protobuf:"bytes,11,opt,name=recovery_report,json=recoveryReport,proto3" json:"recovery_report,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Projected by Cloud from the last accepted report, after verifying its
+	// device signature at accept, only when that report is of the current
+	// binding (also before any credential exists). Only these two fields are
+	// projected: never the raw report, a credential, a wrap, a key id or any
+	// other field. Unset: no current binding, or it has not reported yet.
+	ModemState LteModemState `protobuf:"varint,12,opt,name=modem_state,json=modemState,proto3,enum=wendycloud.v2.LteModemState" json:"modem_state,omitempty"`
+	// That report's observed_at (the device clock when it was made).
+	ObservedAt    *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=observed_at,json=observedAt,proto3" json:"observed_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GetLteModemResponse) Reset() {
@@ -1089,6 +1108,20 @@ func (x *GetLteModemResponse) GetRecoveryReport() *SignedRequest {
 	return nil
 }
 
+func (x *GetLteModemResponse) GetModemState() LteModemState {
+	if x != nil {
+		return x.ModemState
+	}
+	return LteModemState_LTE_MODEM_STATE_UNSPECIFIED
+}
+
+func (x *GetLteModemResponse) GetObservedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ObservedAt
+	}
+	return nil
+}
+
 var File_wendycloud_v2_lte_proto protoreflect.FileDescriptor
 
 const file_wendycloud_v2_lte_proto_rawDesc = "" +
@@ -1152,7 +1185,7 @@ const file_wendycloud_v2_lte_proto_rawDesc = "" +
 	"\x12GetLteModemRequest\x12'\n" +
 	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\x12\x16\n" +
 	"\x06device\x18\x02 \x01(\tR\x06device\x12(\n" +
-	"\x10recipient_key_id\x18\x03 \x01(\tR\x0erecipientKeyId\"\xb2\x04\n" +
+	"\x10recipient_key_id\x18\x03 \x01(\tR\x0erecipientKeyId\"\xae\x05\n" +
 	"\x13GetLteModemResponse\x124\n" +
 	"\x05state\x18\x01 \x01(\x0e2\x1e.wendycloud.v2.LteBindingStateR\x05state\x12\x1b\n" +
 	"\tintent_id\x18\x02 \x01(\tR\bintentId\x12\x1a\n" +
@@ -1166,14 +1199,19 @@ const file_wendycloud_v2_lte_proto_rawDesc = "" +
 	"\tinventory\x18\t \x01(\v2 .wendycloud.v2.LteModemInventoryR\tinventory\x12<\n" +
 	"\x1ainventory_modem_generation\x18\n" +
 	" \x01(\rR\x18inventoryModemGeneration\x12E\n" +
-	"\x0frecovery_report\x18\v \x01(\v2\x1c.wendycloud.v2.SignedRequestR\x0erecoveryReport*\xc5\x01\n" +
+	"\x0frecovery_report\x18\v \x01(\v2\x1c.wendycloud.v2.SignedRequestR\x0erecoveryReport\x12=\n" +
+	"\vmodem_state\x18\f \x01(\x0e2\x1c.wendycloud.v2.LteModemStateR\n" +
+	"modemState\x12;\n" +
+	"\vobserved_at\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"observedAt*\xf4\x01\n" +
 	"\rLteModemState\x12\x1f\n" +
 	"\x1bLTE_MODEM_STATE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19LTE_MODEM_STATE_NOT_FOUND\x10\x01\x12\x1b\n" +
 	"\x17LTE_MODEM_STATE_FACTORY\x10\x02\x12\x1b\n" +
 	"\x17LTE_MODEM_STATE_ROTATED\x10\x03\x12\x1c\n" +
 	"\x18LTE_MODEM_STATE_REPLACED\x10\x04\x12\x1c\n" +
-	"\x18LTE_MODEM_STATE_MISMATCH\x10\x05*\x8e\x01\n" +
+	"\x18LTE_MODEM_STATE_MISMATCH\x10\x05\x12-\n" +
+	")LTE_MODEM_STATE_FACTORY_PASSWORD_REJECTED\x10\x06*\x8e\x01\n" +
 	"\x0fLteBindingState\x12!\n" +
 	"\x1dLTE_BINDING_STATE_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16LTE_BINDING_STATE_NONE\x10\x01\x12\x1d\n" +
@@ -1234,19 +1272,21 @@ var file_wendycloud_v2_lte_proto_depIdxs = []int32{
 	15, // 12: wendycloud.v2.GetLteModemResponse.report:type_name -> wendycloud.v2.SignedRequest
 	9,  // 13: wendycloud.v2.GetLteModemResponse.inventory:type_name -> wendycloud.v2.LteModemInventory
 	15, // 14: wendycloud.v2.GetLteModemResponse.recovery_report:type_name -> wendycloud.v2.SignedRequest
-	15, // 15: wendycloud.v2.LteModemService.SetLteIntent:input_type -> wendycloud.v2.SignedRequest
-	15, // 16: wendycloud.v2.LteModemService.RemoveLteIntent:input_type -> wendycloud.v2.SignedRequest
-	11, // 17: wendycloud.v2.LteModemService.GetLteModem:input_type -> wendycloud.v2.GetLteModemRequest
-	15, // 18: wendycloud.v2.DeviceLteService.ReportLteModem:input_type -> wendycloud.v2.SignedRequest
-	5,  // 19: wendycloud.v2.LteModemService.SetLteIntent:output_type -> wendycloud.v2.SetLteIntentResponse
-	7,  // 20: wendycloud.v2.LteModemService.RemoveLteIntent:output_type -> wendycloud.v2.RemoveLteIntentResponse
-	12, // 21: wendycloud.v2.LteModemService.GetLteModem:output_type -> wendycloud.v2.GetLteModemResponse
-	10, // 22: wendycloud.v2.DeviceLteService.ReportLteModem:output_type -> wendycloud.v2.ReportLteModemResponse
-	19, // [19:23] is the sub-list for method output_type
-	15, // [15:19] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	0,  // 15: wendycloud.v2.GetLteModemResponse.modem_state:type_name -> wendycloud.v2.LteModemState
+	14, // 16: wendycloud.v2.GetLteModemResponse.observed_at:type_name -> google.protobuf.Timestamp
+	15, // 17: wendycloud.v2.LteModemService.SetLteIntent:input_type -> wendycloud.v2.SignedRequest
+	15, // 18: wendycloud.v2.LteModemService.RemoveLteIntent:input_type -> wendycloud.v2.SignedRequest
+	11, // 19: wendycloud.v2.LteModemService.GetLteModem:input_type -> wendycloud.v2.GetLteModemRequest
+	15, // 20: wendycloud.v2.DeviceLteService.ReportLteModem:input_type -> wendycloud.v2.SignedRequest
+	5,  // 21: wendycloud.v2.LteModemService.SetLteIntent:output_type -> wendycloud.v2.SetLteIntentResponse
+	7,  // 22: wendycloud.v2.LteModemService.RemoveLteIntent:output_type -> wendycloud.v2.RemoveLteIntentResponse
+	12, // 23: wendycloud.v2.LteModemService.GetLteModem:output_type -> wendycloud.v2.GetLteModemResponse
+	10, // 24: wendycloud.v2.DeviceLteService.ReportLteModem:output_type -> wendycloud.v2.ReportLteModemResponse
+	21, // [21:25] is the sub-list for method output_type
+	17, // [17:21] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_wendycloud_v2_lte_proto_init() }

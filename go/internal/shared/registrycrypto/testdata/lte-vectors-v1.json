@@ -1019,6 +1019,222 @@
       ]
     },
     {
+      "name": "status-before-credential-visible-to-viewers",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "device_read": true,
+          "expect": "ok",
+          "modem_state": "",
+          "observed_at": "",
+          "op": "view"
+        },
+        {
+          "credential": false,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "observed_at": "t1",
+          "op": "report",
+          "payload": "rejected",
+          "sequence": 1,
+          "state": "factory_password_rejected",
+          "wraps": 0
+        },
+        {
+          "device_read": true,
+          "expect": "ok",
+          "modem_state": "factory_password_rejected",
+          "observed_at": "t1",
+          "op": "view"
+        },
+        {
+          "device_read": false,
+          "expect": "denied",
+          "modem_state": "",
+          "observed_at": "",
+          "op": "view"
+        },
+        {
+          "approved": true,
+          "chain": false,
+          "expect": "ok",
+          "key": "k1",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "",
+          "report": ""
+        }
+      ]
+    },
+    {
+      "name": "status-follows-last-accepted-report",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": false,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "observed_at": "t2",
+          "op": "report",
+          "payload": "found",
+          "sequence": 2,
+          "state": "factory",
+          "wraps": 0
+        },
+        {
+          "credential": false,
+          "expect": "precondition",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "observed_at": "t1",
+          "op": "report",
+          "payload": "older",
+          "sequence": 1,
+          "state": "factory_password_rejected",
+          "wraps": 0
+        },
+        {
+          "device_read": true,
+          "expect": "ok",
+          "modem_state": "factory",
+          "observed_at": "t2",
+          "op": "view"
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "observed_at": "t3",
+          "op": "report",
+          "payload": "rotated",
+          "sequence": 3,
+          "state": "rotated",
+          "wraps": 1
+        },
+        {
+          "device_read": true,
+          "expect": "ok",
+          "modem_state": "rotated",
+          "observed_at": "t3",
+          "op": "view"
+        }
+      ]
+    },
+    {
+      "name": "status-not-from-removed-binding",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": false,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "observed_at": "t1",
+          "op": "report",
+          "payload": "rejected",
+          "sequence": 1,
+          "state": "factory_password_rejected",
+          "wraps": 0
+        },
+        {
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "remove"
+        },
+        {
+          "device_read": true,
+          "expect": "ok",
+          "modem_state": "",
+          "observed_at": "",
+          "op": "view"
+        },
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "op": "set",
+          "reader_keys": [
+            "kb"
+          ],
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "device_read": true,
+          "expect": "ok",
+          "modem_state": "",
+          "observed_at": "",
+          "op": "view"
+        },
+        {
+          "credential": false,
+          "expect": "denied",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "observed_at": "t2",
+          "op": "report",
+          "payload": "late",
+          "sequence": 2,
+          "state": "factory",
+          "wraps": 0
+        },
+        {
+          "device_read": true,
+          "expect": "ok",
+          "modem_state": "",
+          "observed_at": "",
+          "op": "view"
+        },
+        {
+          "credential": false,
+          "expect": "ok",
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "intent_revision": 1,
+          "observed_at": "t3",
+          "op": "report",
+          "payload": "b-found",
+          "sequence": 1,
+          "state": "factory",
+          "wraps": 0
+        },
+        {
+          "device_read": true,
+          "expect": "ok",
+          "modem_state": "factory",
+          "observed_at": "t3",
+          "op": "view"
+        }
+      ]
+    },
+    {
       "name": "inventory-field-at-limit",
       "steps": [
         {
@@ -2978,6 +3194,135 @@
           "modem": "A",
           "op": "learn",
           "replace": true
+        }
+      ]
+    },
+    {
+      "name": "factory-password-rejected-before-learning",
+      "steps": [
+        {
+          "after": {
+            "generation": 0,
+            "learned": "",
+            "pending": "",
+            "rotated": "",
+            "rotated_generation": 0
+          },
+          "expect": "ok",
+          "generation": 0,
+          "op": "report_state",
+          "state": "factory_password_rejected"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "",
+            "rotated_generation": 0
+          },
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        }
+      ]
+    },
+    {
+      "name": "factory-password-rejected-changes-nothing",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P2",
+          "rotation_id": "r2"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "r2",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "expect": "ok",
+          "generation": 1,
+          "op": "report_state",
+          "state": "factory_password_rejected"
+        },
+        {
+          "expect": "precondition",
+          "generation": 0,
+          "op": "report_state",
+          "state": "factory_password_rejected"
+        }
+      ]
+    },
+    {
+      "name": "factory-password-rejected-after-explicit-replacement",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "op": "explicit_replace"
+        },
+        {
+          "after": {
+            "generation": 2,
+            "learned": "",
+            "pending": "",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "expect": "ok",
+          "generation": 2,
+          "op": "report_state",
+          "state": "factory_password_rejected"
         }
       ]
     },

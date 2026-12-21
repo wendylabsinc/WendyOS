@@ -58,6 +58,9 @@ const (
 	LTEModemRotated
 	LTEModemReplaced
 	LTEModemMismatch
+	// LTEModemFactoryPasswordRejected: the modem explicitly refused the
+	// factory password in a login the LTE service was allowed to make.
+	LTEModemFactoryPasswordRejected
 )
 
 // LTEInventory is what the LTE service read from the learned modem. It is
@@ -535,6 +538,9 @@ func (s *LTEStore) ReportState(intentID string, modemGen uint32, state LTEModemS
 				return fmt.Errorf("%w: no learned modem, or a rotation is pending", ErrLTEPrecondition)
 			}
 		case LTEModemNotFound, LTEModemMismatch:
+		case LTEModemFactoryPasswordRejected:
+			// Before learning and with a rotation pending alike; only the
+			// status changes (#244).
 		default:
 			return ErrLTEInvalid
 		}

@@ -342,7 +342,8 @@ func TestLTEVectorsRotation(t *testing.T) {
 				case "finish":
 					err = s.FinishRotation(lteIntent, gen(st, "generation"), str(st, "rotation_id"), str(st, "outcome") == "committed", []byte(str(st, "logged_in_modem")))
 				case "report_state":
-					state := map[string]LTEModemState{"not_found": LTEModemNotFound, "factory": LTEModemFactory, "mismatch": LTEModemMismatch}[str(st, "state")]
+					state := map[string]LTEModemState{"not_found": LTEModemNotFound, "factory": LTEModemFactory, "mismatch": LTEModemMismatch,
+						"factory_password_rejected": LTEModemFactoryPasswordRejected}[str(st, "state")]
 					if state == 0 {
 						t.Fatalf("step %d: state %v", i, st["state"])
 					}

@@ -202,11 +202,12 @@ func (r *LTEReporter) step(ctx context.Context, s *LTEStore) error {
 }
 
 var lteWireState = map[LTEModemState]cloudpbv2.LteModemState{
-	LTEModemNotFound: cloudpbv2.LteModemState_LTE_MODEM_STATE_NOT_FOUND,
-	LTEModemFactory:  cloudpbv2.LteModemState_LTE_MODEM_STATE_FACTORY,
-	LTEModemRotated:  cloudpbv2.LteModemState_LTE_MODEM_STATE_ROTATED,
-	LTEModemReplaced: cloudpbv2.LteModemState_LTE_MODEM_STATE_REPLACED,
-	LTEModemMismatch: cloudpbv2.LteModemState_LTE_MODEM_STATE_MISMATCH,
+	LTEModemNotFound:                cloudpbv2.LteModemState_LTE_MODEM_STATE_NOT_FOUND,
+	LTEModemFactory:                 cloudpbv2.LteModemState_LTE_MODEM_STATE_FACTORY,
+	LTEModemRotated:                 cloudpbv2.LteModemState_LTE_MODEM_STATE_ROTATED,
+	LTEModemReplaced:                cloudpbv2.LteModemState_LTE_MODEM_STATE_REPLACED,
+	LTEModemMismatch:                cloudpbv2.LteModemState_LTE_MODEM_STATE_MISMATCH,
+	LTEModemFactoryPasswordRejected: cloudpbv2.LteModemState_LTE_MODEM_STATE_FACTORY_PASSWORD_REJECTED,
 }
 
 // build makes the unsigned report payload of basis: the last confirmed

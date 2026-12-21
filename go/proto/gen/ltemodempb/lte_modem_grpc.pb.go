@@ -132,6 +132,12 @@ type LteModemHandoffServiceClient interface {
 	// ABANDONED; FAILED_PRECONDITION while a rotation is pending (finish it
 	// first, ABANDONED with that same factory login). The rotated password
 	// stays as the last confirmed one. NOT_FOUND, MISMATCH: nothing changes.
+	// FACTORY_PASSWORD_REJECTED: the modem explicitly refused the factory
+	// password in a fresh login the LTE service was allowed to make with it
+	// (no modem learned, or the learned modem after its rotated and pending
+	// passwords were refused too); never for a connectivity failure, a
+	// timeout or a different modem (MISMATCH). Allowed before learning
+	// (modem_generation 0) and with a rotation pending; nothing changes.
 	ReportState(ctx context.Context, in *ReportStateRequest, opts ...grpc.CallOption) (*ReportStateResponse, error)
 }
 
@@ -308,6 +314,12 @@ type LteModemHandoffServiceServer interface {
 	// ABANDONED; FAILED_PRECONDITION while a rotation is pending (finish it
 	// first, ABANDONED with that same factory login). The rotated password
 	// stays as the last confirmed one. NOT_FOUND, MISMATCH: nothing changes.
+	// FACTORY_PASSWORD_REJECTED: the modem explicitly refused the factory
+	// password in a fresh login the LTE service was allowed to make with it
+	// (no modem learned, or the learned modem after its rotated and pending
+	// passwords were refused too); never for a connectivity failure, a
+	// timeout or a different modem (MISMATCH). Allowed before learning
+	// (modem_generation 0) and with a rotation pending; nothing changes.
 	ReportState(context.Context, *ReportStateRequest) (*ReportStateResponse, error)
 	mustEmbedUnimplementedLteModemHandoffServiceServer()
 }

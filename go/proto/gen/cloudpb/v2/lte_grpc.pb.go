@@ -144,7 +144,9 @@ type LteModemServiceClient interface {
 	// The device's binding, modem inventory and last accepted report. Bearer.
 	// Gate: `device:read`, `device:lte-manage` or `device:lte-credential-read`
 	// on the device; without any, or for an unknown device, PERMISSION_DENIED
-	// alike. state and inventory are returned under the gate. The other
+	// alike. state, inventory, modem_state and observed_at are returned under
+	// the gate: everyone who can see the device sees setup failures and when
+	// the device last reported (sem 2026-12-21). The other
 	// binding fields (intent_id, revision, reader_key_ids, removed_at,
 	// revoked_reader_key_ids) need `device:lte-manage` or
 	// `device:lte-credential-read`. The report is returned only when the caller holds
@@ -314,7 +316,9 @@ type LteModemServiceServer interface {
 	// The device's binding, modem inventory and last accepted report. Bearer.
 	// Gate: `device:read`, `device:lte-manage` or `device:lte-credential-read`
 	// on the device; without any, or for an unknown device, PERMISSION_DENIED
-	// alike. state and inventory are returned under the gate. The other
+	// alike. state, inventory, modem_state and observed_at are returned under
+	// the gate: everyone who can see the device sees setup failures and when
+	// the device last reported (sem 2026-12-21). The other
 	// binding fields (intent_id, revision, reader_key_ids, removed_at,
 	// revoked_reader_key_ids) need `device:lte-manage` or
 	// `device:lte-credential-read`. The report is returned only when the caller holds

@@ -2,6 +2,6 @@ service-protos master cfa7f45d (merge of wendylabsinc/service-protos#145)
 conformance/registry/registry-vectors-v1.json
 conformance/reqsig/device-signed-request-vectors-v1.json
 
-Service-protos #244 (feat/wdy-4690-lte-modem) d8d7f53, provisional
+Service-protos #244 (feat/wdy-4690-lte-modem) 6973e50, provisional
 conformance/lte/lte-vectors-v1.json
 conformance/registry/session-vectors-v1.json (unchanged since service-protos 4b1d5de)

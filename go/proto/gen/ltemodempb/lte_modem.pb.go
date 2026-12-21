@@ -24,10 +24,11 @@ const (
 type LteReportedState int32
 
 const (
-	LteReportedState_LTE_REPORTED_STATE_UNSPECIFIED LteReportedState = 0
-	LteReportedState_LTE_REPORTED_STATE_NOT_FOUND   LteReportedState = 1
-	LteReportedState_LTE_REPORTED_STATE_FACTORY     LteReportedState = 2
-	LteReportedState_LTE_REPORTED_STATE_MISMATCH    LteReportedState = 3
+	LteReportedState_LTE_REPORTED_STATE_UNSPECIFIED               LteReportedState = 0
+	LteReportedState_LTE_REPORTED_STATE_NOT_FOUND                 LteReportedState = 1
+	LteReportedState_LTE_REPORTED_STATE_FACTORY                   LteReportedState = 2
+	LteReportedState_LTE_REPORTED_STATE_MISMATCH                  LteReportedState = 3
+	LteReportedState_LTE_REPORTED_STATE_FACTORY_PASSWORD_REJECTED LteReportedState = 4
 )
 
 // Enum value maps for LteReportedState.
@@ -37,12 +38,14 @@ var (
 		1: "LTE_REPORTED_STATE_NOT_FOUND",
 		2: "LTE_REPORTED_STATE_FACTORY",
 		3: "LTE_REPORTED_STATE_MISMATCH",
+		4: "LTE_REPORTED_STATE_FACTORY_PASSWORD_REJECTED",
 	}
 	LteReportedState_value = map[string]int32{
-		"LTE_REPORTED_STATE_UNSPECIFIED": 0,
-		"LTE_REPORTED_STATE_NOT_FOUND":   1,
-		"LTE_REPORTED_STATE_FACTORY":     2,
-		"LTE_REPORTED_STATE_MISMATCH":    3,
+		"LTE_REPORTED_STATE_UNSPECIFIED":               0,
+		"LTE_REPORTED_STATE_NOT_FOUND":                 1,
+		"LTE_REPORTED_STATE_FACTORY":                   2,
+		"LTE_REPORTED_STATE_MISMATCH":                  3,
+		"LTE_REPORTED_STATE_FACTORY_PASSWORD_REJECTED": 4,
 	}
 )
 
@@ -955,12 +958,13 @@ const file_wendy_agent_apps_v1_lte_modem_proto_rawDesc = "" +
 	"\tintent_id\x18\x01 \x01(\tR\bintentId\x12)\n" +
 	"\x10modem_generation\x18\x02 \x01(\rR\x0fmodemGeneration\x12;\n" +
 	"\x05state\x18\x03 \x01(\x0e2%.wendy.agent.apps.v1.LteReportedStateR\x05state\"\x15\n" +
-	"\x13ReportStateResponse*\x99\x01\n" +
+	"\x13ReportStateResponse*\xcb\x01\n" +
 	"\x10LteReportedState\x12\"\n" +
 	"\x1eLTE_REPORTED_STATE_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cLTE_REPORTED_STATE_NOT_FOUND\x10\x01\x12\x1e\n" +
 	"\x1aLTE_REPORTED_STATE_FACTORY\x10\x02\x12\x1f\n" +
-	"\x1bLTE_REPORTED_STATE_MISMATCH\x10\x032\x89\x04\n" +
+	"\x1bLTE_REPORTED_STATE_MISMATCH\x10\x03\x120\n" +
+	",LTE_REPORTED_STATE_FACTORY_PASSWORD_REJECTED\x10\x042\x89\x04\n" +
 	"\x16LteModemHandoffService\x12[\n" +
 	"\fWatchBinding\x12(.wendy.agent.apps.v1.WatchBindingRequest\x1a\x1f.wendy.agent.apps.v1.LteBinding0\x01\x12f\n" +
 	"\rBeginRotation\x12).wendy.agent.apps.v1.BeginRotationRequest\x1a*.wendy.agent.apps.v1.BeginRotationResponse\x12i\n" +

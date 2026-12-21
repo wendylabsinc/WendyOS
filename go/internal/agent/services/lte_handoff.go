@@ -245,9 +245,10 @@ func (l *LTE) LearnModem(_ context.Context, r *ltemodempb.LearnModemRequest) (*l
 
 func (l *LTE) ReportState(_ context.Context, r *ltemodempb.ReportStateRequest) (*ltemodempb.ReportStateResponse, error) {
 	state := map[ltemodempb.LteReportedState]LTEModemState{
-		ltemodempb.LteReportedState_LTE_REPORTED_STATE_NOT_FOUND: LTEModemNotFound,
-		ltemodempb.LteReportedState_LTE_REPORTED_STATE_FACTORY:   LTEModemFactory,
-		ltemodempb.LteReportedState_LTE_REPORTED_STATE_MISMATCH:  LTEModemMismatch,
+		ltemodempb.LteReportedState_LTE_REPORTED_STATE_NOT_FOUND:                 LTEModemNotFound,
+		ltemodempb.LteReportedState_LTE_REPORTED_STATE_FACTORY:                   LTEModemFactory,
+		ltemodempb.LteReportedState_LTE_REPORTED_STATE_MISMATCH:                  LTEModemMismatch,
+		ltemodempb.LteReportedState_LTE_REPORTED_STATE_FACTORY_PASSWORD_REJECTED: LTEModemFactoryPasswordRejected,
 	}[r.GetState()]
 	if state == 0 {
 		return nil, status.Error(codes.InvalidArgument, "lte: state unspecified")
