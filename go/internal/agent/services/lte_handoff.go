@@ -21,15 +21,23 @@ type LTE struct {
 
 	configPath string
 
-	// mu is held for reading while a binding is read and sent, so no stream
-	// sends a retired enrollment's binding after SetPrincipal returns.
-	mu        sync.RWMutex
+	// mu guards the holder; it is never held across stream I/O.
+	mu        sync.Mutex
 	principal string
+	store     *LTEStore
+	swapped   chan struct{} // closed and replaced when the store is swapped
 
+	// watchMu guards epoch and watchers. epoch counts enrollment switches;
+	// a watcher sends a binding only while marked as sending at the epoch
+	// it read it in (see SetPrincipal).
 	watchMu  sync.Mutex
-	watchers map[*int]func() // live WatchBinding streams' connection closers
-	store    *LTEStore
-	swapped  chan struct{} // closed and replaced when the store is swapped
+	epoch    uint64
+	watchers map[*lteWatcher]struct{}
+}
+
+type lteWatcher struct {
+	closeConn func() // nil outside the System API socket
+	sending   uint64 // the epoch of the binding being sent, 0: none
 }
 
 func NewLTE(configPath string) *LTE {
@@ -39,10 +47,15 @@ func NewLTE(configPath string) *LTE {
 // SetPrincipal names the enrolled device the store belongs to ("" when not
 // enrolled). The store opens with that enrollment's encryption key once it
 // exists.
+//
+// When it returns, no binding of the previous enrollment reaches an app
+// any more: a watcher still sending one has its connection closed (the app
+// reconnects and watches again), so a client that stopped reading cannot
+// hold up an enrollment change or a reset.
 func (l *LTE) SetPrincipal(principal string) {
-	l.lockAgainstWatchers()
-	defer l.mu.Unlock()
+	l.mu.Lock()
 	if principal == l.principal {
+		l.mu.Unlock()
 		return
 	}
 	if l.store != nil {
@@ -51,23 +64,29 @@ func (l *LTE) SetPrincipal(principal string) {
 	l.principal, l.store = principal, nil
 	close(l.swapped)
 	l.swapped = make(chan struct{})
-}
-
-// lockAgainstWatchers takes mu for writing. A watcher holds it for reading
-// while it sends; one whose app stopped reading can block there for good,
-// so after a short wait every live watcher's connection is closed, which
-// ends its send (the app reconnects and watches again).
-func (l *LTE) lockAgainstWatchers() {
-	deadline := time.Now().Add(100 * time.Millisecond)
-	for !l.mu.TryLock() {
-		if time.Now().After(deadline) {
-			l.watchMu.Lock()
-			for _, closeConn := range l.watchers {
-				closeConn()
+	l.watchMu.Lock()
+	l.epoch++
+	epoch := l.epoch
+	l.mu.Unlock()
+	for {
+		inProcess := false
+		for w := range l.watchers {
+			if w.sending != 0 && w.sending <= epoch { // marked before the switch
+				if w.closeConn == nil {
+					inProcess = true
+					continue
+				}
+				w.closeConn()
 			}
-			l.watchMu.Unlock()
 		}
-		time.Sleep(5 * time.Millisecond)
+		l.watchMu.Unlock()
+		if !inProcess {
+			return
+		}
+		// ponytail: a watcher outside the socket (tests, in-process) has no
+		// connection to close: wait for its send.
+		time.Sleep(time.Millisecond)
+		l.watchMu.Lock()
 	}
 }
 
@@ -136,35 +155,45 @@ func lteBinding(c LTEState) *ltemodempb.LteBinding {
 // stream ends (the app goes, or its access is revoked: see the System API
 // socket's stream interceptor).
 func (l *LTE) WatchBinding(_ *ltemodempb.WatchBindingRequest, stream ltemodempb.LteModemHandoffService_WatchBindingServer) error {
-	if closeConn := systemAPIConnCloser(stream.Context()); closeConn != nil {
-		key := new(int)
-		l.watchMu.Lock()
-		if l.watchers == nil {
-			l.watchers = map[*int]func(){}
-		}
-		l.watchers[key] = closeConn
-		l.watchMu.Unlock()
-		defer func() {
-			l.watchMu.Lock()
-			delete(l.watchers, key)
-			l.watchMu.Unlock()
-		}()
+	w := &lteWatcher{closeConn: systemAPIConnCloser(stream.Context())}
+	l.watchMu.Lock()
+	if l.watchers == nil {
+		l.watchers = map[*lteWatcher]struct{}{}
 	}
+	l.watchers[w] = struct{}{}
+	l.watchMu.Unlock()
+	defer func() {
+		l.watchMu.Lock()
+		delete(l.watchers, w)
+		l.watchMu.Unlock()
+	}()
 	for {
+		l.watchMu.Lock()
+		epoch := l.epoch + 1 // +1: 0 means not sending
+		l.watchMu.Unlock()
 		s, swapped := l.current()
 		var changed <-chan struct{}
 		c := LTEState{}
-		l.mu.RLock() // held while sending: see lockAgainstWatchers
-		if l.store != s {
-			l.mu.RUnlock()
-			continue // switched since current(): read again
-		}
 		if s != nil {
 			changed = s.Changed() // taken before the read, so no change is missed
 			c = s.State()
 		}
+		// Send only what was read in the current enrollment; SetPrincipal
+		// closes the connection of a send it overtakes.
+		l.watchMu.Lock()
+		current := l.epoch+1 == epoch
+		if current {
+			w.sending = epoch
+		}
+		l.watchMu.Unlock()
+		if !current {
+			c.clear()
+			continue
+		}
 		err := stream.Send(lteBinding(c))
-		l.mu.RUnlock()
+		l.watchMu.Lock()
+		w.sending = 0
+		l.watchMu.Unlock()
 		c.clear()
 		if err != nil {
 			return err

@@ -5,6 +5,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -160,12 +162,46 @@ func TestLTEHandoffIdleWatcherDoesNotBlockSwitch(t *testing.T) {
 		}
 		time.Sleep(3 * time.Millisecond)
 	}
-	done := make(chan struct{})
-	go func() { lte.SetPrincipal(""); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("an idle watcher blocks the enrollment change")
+	// The stalled stream holds no lock others need: the store, the
+	// postbox's pull and a removal all go on.
+	within := func(what string, f func()) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() { f(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s blocked by an idle watcher", what)
+		}
+	}
+	p := NewPostbox(zap.NewNop(), nil, dir, nil)
+	p.SetLTE(lte)
+	within("the store", func() {
+		if lte.Store() != s {
+			t.Error("store changed")
+		}
+	})
+	within("the postbox pull", func() {
+		if !slices.Contains(p.acceptedOperations(), lteRemoveOperation) {
+			t.Error("LTE removal not accepted")
+		}
+	})
+	within("a removal", func() {
+		if err := lte.Store().Remove(lteIntent); err != nil {
+			t.Error(err)
+		}
+	})
+	// Two resets at once, both bounded.
+	within("concurrent resets", func() {
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Add(1)
+			go func() { defer wg.Done(); lte.SetPrincipal("") }()
+		}
+		wg.Wait()
+	})
+	if lte.Store() != nil {
+		t.Fatal("store not retired")
 	}
 	// Whatever it buffered was sent before the switch; nothing after it.
 	for {
