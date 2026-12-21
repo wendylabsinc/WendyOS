@@ -45,7 +45,7 @@ wendy device build-host enable --device build-host
 wendy device build-host status --device build-host
 ```
 
-The status should report `Builder role: enabled`, `BuildKit: available`, and support for your targets' platform under `Builds` or `Emulates`. Check that `Cache` reports enough free space. Enabling the role does not install BuildKit. See the [build host reference](/docs/advanced/clients/wendy-cli/commands/device/build-host) if BuildKit is unavailable.
+The status should report `Builder role: enabled`, `BuildKit: available`, and support for your targets' platform under `Builds` or `Emulates`. Check that `Cache` reports enough free space. Enabling the role starts BuildKit on WendyOS boards that include it, but does not install it on other hosts. See the [build host reference](/docs/advanced/clients/wendy-cli/commands/device/build-host) if BuildKit is unavailable.
 
 The builder role permits users in your organization to submit builds to this machine. Use a host intended for shared builds. A Mac can run the CLI, but cannot serve as the remote build host.
 

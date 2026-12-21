@@ -998,6 +998,13 @@ func main() {
 		return snapshot()
 	})
 
+	syncBuildkit := func() error { return services.SyncBuildkit(configPath) }
+	go func() {
+		if err := syncBuildkit(); err != nil {
+			logger.Warn("BuildKit does not match the builder role", zap.Error(err))
+		}
+	}()
+
 	registerAllServices := func(srv *grpc.Server) {
 		// Each authenticated listener is created with the device's current tenant.
 		// The app RPC independently requires a same-tenant device principal and
@@ -1016,6 +1023,7 @@ func main() {
 			// Reported with the build capabilities, so a device reachable only
 			// over USB says it has no internet before a build fails on it.
 			CheckInternet: services.CheckRegistryReachable,
+			SyncBuildkit:  syncBuildkit,
 			// The Cloud asset UUID is the device UUID. Still require membership
 			// in this tenant's roster before delivery. Read fresh per build:
 			// roster sync and enrollment can change membership while running.
