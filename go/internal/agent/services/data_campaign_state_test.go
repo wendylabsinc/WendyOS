@@ -58,6 +58,59 @@ func (a *holdingArmingAdapter) armCount() int {
 	return a.arms
 }
 
+func TestRedeployReleasesPreviousCameraPreRoll(t *testing.T) {
+	for name, replacement := range map[string]string{
+		"detections only": strings.Replace(liveCampaignYAML, `camera: "*"`, "camera: \"*\"\n    capture: {store: detections}", 1),
+		"zero buffer":     strings.Replace(liveCampaignYAML, "buffer: 2s", "buffer: 0s", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, factory, arming := newCampaignStateService(t, t.TempDir())
+			key := mustDeploy(t, service, liveCampaignYAML).GetName()
+			first := receiveInference(t, factory.sessions)
+			receiveInference(t, first.inputs)
+			waitForCampaignState(t, "the initial ring", func() bool { return arming.holding(key) })
+			old, err := service.manager.Campaign(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustDeploy(t, service, replacement)
+			second := receiveInference(t, factory.sessions)
+			receiveInference(t, second.inputs)
+			waitForCampaignState(t, "release of the old ring", func() bool { return !arming.holding(key) })
+			// A delayed request from the first inference worker cannot
+			// restore its buffer, even while the new model is scoring.
+			service.armCampaign(old)
+			if arming.holding(key) {
+				t.Fatal("retired plan re-armed the camera")
+			}
+		})
+	}
+}
+
+func TestCampaignReplacedWhileCameraArms(t *testing.T) {
+	manager, err := data.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := NewDataService(manager)
+	old, err := manager.DeployCampaign([]byte(ringCampaignYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter := &holdingArmingAdapter{}
+	// Replace the plan while an asynchronous arming job is resolving
+	// its sources. No trigger should be needed to release that old ring.
+	service.armCampaignWith(old, []campaignArming{{adapter: adapter, sources: func(data.Campaign) []data.Source {
+		if _, err := manager.DeployCampaign([]byte(strings.Replace(ringCampaignYAML, "buffer: 2s", "buffer: 0s", 1))); err != nil {
+			t.Fatal(err)
+		}
+		return []data.Source{{Kind: "camera", ID: "v4l2:/dev/video0"}}
+	}}})
+	if adapter.holding(old.Name) {
+		t.Fatal("a slow arm left a ring for a superseded revision")
+	}
+}
+
 func waitForCampaignState(t *testing.T, what string, condition func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
