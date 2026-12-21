@@ -413,6 +413,7 @@ func (l *derivedLayer) pipelineArgs(shape pipelineShape) []string {
 	picturesFD, encodedFD := outputFDs(shape)
 	var outputs []derivedBranch
 	next := rawTapFD
+	shape.fromJPEG = l.format == videoCodecMJPEG
 	if shape.pixels {
 		outputs = append(outputs, derivedBranch{rawTapQueue, noSize, fmt.Sprintf("%s ! gdppay ! fdsink fd=%d", l.transform.pictureStages, picturesFD)})
 		next++

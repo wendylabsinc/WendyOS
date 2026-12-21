@@ -373,7 +373,8 @@ func planJPEGFeedPipeline(gst, path string, req *agentpb.StreamVideoRequest, enc
 	if req.GetWidth() != 0 && req.GetHeight() != 0 {
 		stages = append(stages, "videoscale", fmt.Sprintf("video/x-raw,width=%d,height=%d", req.GetWidth(), req.GetHeight()))
 	}
-	stages = append(stages, encoderSegment(enc.element, enc.hasH264Parse, keyframeIntervalFrames(10), jpegFeedPreset), "fdsink fd=1")
+	encoder := encoderStages(enc.element, enc.hasH264Parse, keyframeIntervalFrames(10), jpegFeedPreset, v4l2EncoderInput{fromJPEG: true})
+	stages = append(stages, encoder, "fdsink fd=1")
 	return gstPipelinePlan{
 		args:   append([]string{gst, "-q"}, strings.Fields(strings.Join(stages, " ! "))...),
 		rawWhy: rawWhy,
