@@ -5,10 +5,12 @@ package meshcatalog
 import (
 	"context"
 	"net"
+	"os"
 	"strconv"
 
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
+	"golang.org/x/sys/unix"
 )
 
 type lanMDNSSocket struct {
@@ -30,10 +32,13 @@ func newLANMDNSSocket(ctx context.Context, iface *net.Interface, source net.IP, 
 			host += "%" + zone
 		}
 	}
+	var conn net.PacketConn
+	var err error
 	if multicast {
-		port, host = "5353", ""
+		conn, err = listenMDNSGroup(iface, group)
+	} else {
+		conn, err = (&net.ListenConfig{Control: lanSocketControl(iface.Name)}).ListenPacket(ctx, network, net.JoinHostPort(host, port))
 	}
-	conn, err := (&net.ListenConfig{Control: lanSocketControl(iface.Name)}).ListenPacket(ctx, network, net.JoinHostPort(host, port))
 	if err != nil {
 		return nil, err
 	}
@@ -114,4 +119,41 @@ func (s *lanMDNSSocket) configureIPv6(iface *net.Interface, source net.IP, multi
 		return err
 	}
 	return nil
+}
+
+// listenMDNSGroup binds the mDNS group itself rather than the wildcard, so
+// unicast to this host still reaches the host's own responder. The net
+// package would turn a multicast bind address into the wildcard.
+func listenMDNSGroup(iface *net.Interface, group net.UDPAddr) (net.PacketConn, error) {
+	family := unix.AF_INET6
+	var bind unix.Sockaddr
+	if ip4 := group.IP.To4(); ip4 != nil {
+		family, bind = unix.AF_INET, &unix.SockaddrInet4{Port: group.Port, Addr: [4]byte(ip4)}
+	} else {
+		bind = &unix.SockaddrInet6{Port: group.Port, ZoneId: uint32(iface.Index), Addr: [16]byte(group.IP.To16())}
+	}
+	fd, err := unix.Socket(family, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, unix.IPPROTO_UDP)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), "mdns-"+iface.Name)
+	defer file.Close()
+	if family == unix.AF_INET6 {
+		err = unix.SetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_V6ONLY, 1)
+	}
+	for _, opt := range []int{unix.SO_REUSEADDR, unix.SO_REUSEPORT} {
+		if err == nil {
+			err = unix.SetsockoptInt(fd, unix.SOL_SOCKET, opt, 1)
+		}
+	}
+	if err == nil {
+		err = unix.SetsockoptString(fd, unix.SOL_SOCKET, unix.SO_BINDTODEVICE, iface.Name)
+	}
+	if err == nil {
+		err = unix.Bind(fd, bind)
+	}
+	if err != nil {
+		return nil, os.NewSyscallError("listen mDNS group", err)
+	}
+	return net.FilePacketConn(file)
 }

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -309,6 +310,92 @@ func TestHostDiscoveryIPv6OnlyLink(t *testing.T) {
 		for _, rr := range append(reply.Answer, reply.Extra...) {
 			if a, ok := rr.(*dns.AAAA); ok && a.AAAA.Equal(hostIP) {
 				return
+			}
+		}
+	}
+}
+
+// Unicast queries to the host's own address belong to the host responder.
+// Host discovery starting after Avahi must not take them, in either family.
+func TestHostDiscoveryLeavesUnicastQueriesToAvahi(t *testing.T) {
+	if os.Getenv("WENDY_LAN_PRIVILEGED_TEST") != "1" {
+		t.Skip("requires disposable privileged Linux network namespace")
+	}
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	suffix := fmt.Sprint(os.Getpid() % 100000)
+	peer, hostIF, peerIF := "up"+suffix, "uh"+suffix, "un"+suffix
+	hostDiscoveryIP(t, "netns", "add", peer)
+	t.Cleanup(func() { _ = exec.Command("ip", "netns", "del", peer).Run() })
+	hostDiscoveryIP(t, "link", "add", hostIF, "type", "veth", "peer", "name", peerIF)
+	t.Cleanup(func() { _ = exec.Command("ip", "link", "del", hostIF).Run() })
+	hostDiscoveryIP(t, "link", "set", peerIF, "netns", peer)
+	hostDiscoveryIP(t, "addr", "add", "192.168.43.1/24", "dev", hostIF)
+	hostDiscoveryIP(t, "-6", "addr", "add", "fd43::1/64", "dev", hostIF, "nodad")
+	hostDiscoveryIP(t, "link", "set", hostIF, "up")
+	hostDiscoveryIP(t, "-n", peer, "addr", "add", "192.168.43.2/24", "dev", peerIF)
+	hostDiscoveryIP(t, "-n", peer, "-6", "addr", "add", "fd43::2/64", "dev", peerIF, "nodad")
+	hostDiscoveryIP(t, "-n", peer, "link", "set", peerIF, "up")
+	_ = os.MkdirAll("/run/dbus", 0o755)
+	_ = exec.Command("dbus-daemon", "--system", "--fork").Run()
+	if out, err := exec.Command("avahi-daemon", "--no-chroot", "--daemonize").CombinedOutput(); err != nil {
+		t.Fatalf("avahi-daemon: %v: %s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("avahi-daemon", "--kill").Run() })
+	peerNS, err := ns.GetNS("/run/netns/" + peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peerNS.Close()
+	ask := func(server string) error {
+		return peerNS.Do(func(ns.NetNS) error {
+			// Avahi answers each family's own address record by default.
+			qtype := dns.TypeA
+			if strings.HasPrefix(server, "[") {
+				qtype = dns.TypeAAAA
+			}
+			query := new(dns.Msg)
+			query.SetQuestion(hostname+".local.", qtype)
+			query.RecursionDesired = false
+			client := dns.Client{Net: "udp", Timeout: 500 * time.Millisecond}
+			reply, _, err := client.Exchange(query, server)
+			if err == nil && len(reply.Answer) == 0 {
+				err = fmt.Errorf("no answer from %s", server)
+			}
+			return err
+		})
+	}
+	servers := []string{"192.168.43.1:5353", "[fd43::1]:5353"}
+	for _, server := range servers {
+		deadline := time.Now().Add(15 * time.Second)
+		for ask(server) != nil {
+			if time.Now().After(deadline) {
+				t.Fatalf("Avahi never answered unicast at %s", server)
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
+
+	link, err := net.InterfaceByName(hostIF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browser := NewLANBrowser(true, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 2)
+	for _, address := range []string{"192.168.43.1/24", "fd43::1/64"} {
+		ip, subnet, _ := net.ParseCIDR(address)
+		selected := localmesh.PhysicalLANInterface{Name: hostIF, Index: link.Index, IP: ip, Net: subnet}
+		go func() { done <- browser.runInterface(ctx, selected) }()
+	}
+	defer func() { cancel(); <-done; <-done }()
+	time.Sleep(time.Second)
+	for _, server := range servers {
+		for try := 0; try < 3; try++ {
+			if err := ask(server); err != nil {
+				t.Fatalf("unicast query %d to %s failed while host discovery runs: %v", try+1, server, err)
 			}
 		}
 	}
