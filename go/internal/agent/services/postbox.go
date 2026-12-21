@@ -64,6 +64,7 @@ type Postbox struct {
 	// dialArtifacts and encryptionKey serve the registry pull (registry_pull.go).
 	dialArtifacts func(cloudURL, certPEM, keyPEM, chainPEM string) (cloudpbv2.DeviceArtifactServiceClient, io.Closer, error)
 	encryptionKey func(principal string) (hpke.PrivateKey, error)
+	lte           *LTE // nil: LTE statements are not accepted
 	// checkpoint verifies PullChangesResponse.checkpoint (verifyCheckpoint).
 	checkpoint func(raw []byte, roots *x509.CertPool, tenant, target string, mark int64, now time.Time) (postboxCheckpoint, error)
 	write      func(configPath, name string, data []byte) error
@@ -235,7 +236,15 @@ var postboxOperations = map[string]string{
 	strings.TrimPrefix(cloudpbv2.DeploymentService_UnassignDevice_FullMethodName, "/"): "wendycloud.v2.UnassignDeviceRequest",
 	// Detach (service-protos #193): relayed only from inside an app delete.
 	strings.TrimPrefix(cloudpbv2.DeploymentService_DetachDevice_FullMethodName, "/"): "wendycloud.v2.DetachDeviceRequest",
+	// The LTE modem binding (WDY-4690, wendycloud/v2/lte.proto).
+	lteSetOperation:    "wendycloud.v2.LteModemIntent",
+	lteRemoveOperation: "wendycloud.v2.LteModemRemoval",
 }
+
+var (
+	lteSetOperation    = strings.TrimPrefix(cloudpbv2.LteModemService_SetLteIntent_FullMethodName, "/")
+	lteRemoveOperation = strings.TrimPrefix(cloudpbv2.LteModemService_RemoveLteIntent_FullMethodName, "/")
+)
 
 // postboxAccepted is sent with every pull (PullChangesRequest.
 // accepted_operations): the operations this agent applies, so not
@@ -243,8 +252,22 @@ var postboxOperations = map[string]string{
 // device assignment). Descriptive only, so cloud can tell an agent that
 // predates an operation from one that refused an entry. It grants nothing.
 var postboxAccepted = slices.DeleteFunc(slices.Sorted(maps.Keys(postboxOperations)), func(op string) bool {
-	return op == strings.TrimPrefix(cloudpbv2.DeploymentService_CreateDeployment_FullMethodName, "/")
+	return op == strings.TrimPrefix(cloudpbv2.DeploymentService_CreateDeployment_FullMethodName, "/") ||
+		op == lteSetOperation || op == lteRemoveOperation
 })
+
+// acceptedOperations is postboxAccepted, plus the LTE statements once this
+// agent holds an LTE store to apply them to: until then Cloud holds them,
+// since an entry is consumed before it is applied.
+func (p *Postbox) acceptedOperations() []string {
+	if p.lte == nil || p.lte.Store() == nil {
+		return postboxAccepted
+	}
+	return append(slices.Clone(postboxAccepted), lteRemoveOperation, lteSetOperation)
+}
+
+// SetLTE gives the postbox the agent's LTE store holder.
+func (p *Postbox) SetLTE(l *LTE) { p.lte = l }
 
 // NewPostbox builds the client; it pulls nothing until UpdateIdentity supplies
 // an enrolled identity (the agent passes its boot identity straight away).
@@ -424,7 +447,7 @@ func (p *Postbox) cycle(ctx context.Context) error {
 
 	for {
 		hwm := p.snapshot().HighWater
-		resp, err := client.PullChanges(ctx, &cloudpbv2.PullChangesRequest{AfterEntryId: hwm, Limit: postboxPageSize, AcceptedOperations: postboxAccepted, AcceptedFields: p.acceptedSecretFields()})
+		resp, err := client.PullChanges(ctx, &cloudpbv2.PullChangesRequest{AfterEntryId: hwm, Limit: postboxPageSize, AcceptedOperations: p.acceptedOperations(), AcceptedFields: p.acceptedSecretFields()})
 		if err != nil {
 			return fmt.Errorf("pulling postbox: %w", err)
 		}
@@ -638,6 +661,10 @@ func postboxValidUntil(req proto.Message) *timestamppb.Timestamp {
 		return r.GetValidUntil()
 	case *cloudpbv2.DeviceAssignment:
 		return r.GetExpiresAt()
+	case *cloudpbv2.LteModemIntent:
+		return r.GetValidUntil()
+	case *cloudpbv2.LteModemRemoval:
+		return r.GetValidUntil()
 	}
 	return nil
 }
@@ -881,6 +908,10 @@ func decodePostboxPayload(e *cloudpbv2.PostboxEntry) (proto.Message, error) {
 		req = &cloudpbv2.UnassignDeviceRequest{}
 	case "wendycloud.v2.DetachDeviceRequest":
 		req = &cloudpbv2.DetachDeviceRequest{}
+	case "wendycloud.v2.LteModemIntent":
+		req = &cloudpbv2.LteModemIntent{}
+	case "wendycloud.v2.LteModemRemoval":
+		req = &cloudpbv2.LteModemRemoval{}
 	default:
 		return nil, fmt.Errorf("payload_type %q", e.GetPayloadType())
 	}
@@ -913,6 +944,16 @@ func bindsThisDevice(req proto.Message, resource string, id *postboxIdentity) er
 		// device is this device.
 		if r.GetDevice() != id.uri || r.GetOrganizationId() != id.tenant || resource != org+"deployment/"+r.GetDeploymentId()+"/device/"+id.uuid {
 			return fmt.Errorf("detach for %q (resource %q) is not this device", r.GetDevice(), resource)
+		}
+	case *cloudpbv2.LteModemIntent:
+		want, err := lteResource(r.GetOrganizationId(), r.GetDevice(), r.GetIntentId(), id)
+		if err != nil || resource != want {
+			return fmt.Errorf("LTE intent (resource %q) is not this device's: %v", resource, err)
+		}
+	case *cloudpbv2.LteModemRemoval:
+		want, err := lteResource(r.GetOrganizationId(), r.GetDevice(), r.GetIntentId(), id)
+		if err != nil || resource != want {
+			return fmt.Errorf("LTE removal (resource %q) is not this device's: %v", resource, err)
 		}
 	case *cloudpbv2.CreateDeploymentRequest:
 		// The descriptor names the release, not a device. The signed payload
@@ -955,6 +996,12 @@ func (p *Postbox) apply(ctx context.Context, id *postboxIdentity, entryID int64,
 		return p.applyUnassign(ctx, entryID, r)
 	case *cloudpbv2.DetachDeviceRequest:
 		return p.applyDetach(ctx, entryID, r)
+	case *cloudpbv2.LteModemIntent:
+		outcome, reason, err := p.applyLTEIntent(id, r)
+		return "", outcome, reason, err
+	case *cloudpbv2.LteModemRemoval:
+		outcome, reason, err := p.applyLTERemoval(r)
+		return "", outcome, reason, err
 	case *cloudpbv2.CreateDeploymentRequest:
 		// Registry material is pulled per DeviceAssignment, which carries this
 		// device's wrap; a deployment names a release, not an app, and no key.

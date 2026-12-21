@@ -83,6 +83,12 @@ func (s *Signer) Sign(method string, req proto.Message, correlationID string) (*
 	if err != nil {
 		return nil, fmt.Errorf("marshaling %s: %w", method, err)
 	}
+	return s.SignPayload(method, string(req.ProtoReflect().Descriptor().FullName()), payload, correlationID)
+}
+
+// SignPayload signs already marshaled payload bytes, so a retried request
+// carries exactly the bytes signed before, under a fresh nonce and iat.
+func (s *Signer) SignPayload(method, payloadType string, payload []byte, correlationID string) (*cloudpbv2.SignedRequest, error) {
 	nonce := make([]byte, 32)
 	if _, err := io.ReadFull(s.random, nonce); err != nil {
 		return nil, fmt.Errorf("generating request nonce: %w", err)
@@ -118,7 +124,7 @@ func (s *Signer) Sign(method string, req proto.Message, correlationID string) (*
 	}
 	return &cloudpbv2.SignedRequest{
 		Payload:     payload,
-		PayloadType: string(req.ProtoReflect().Descriptor().FullName()),
+		PayloadType: payloadType,
 		Signature:   []byte(input + "." + base64.RawURLEncoding.EncodeToString(sig)),
 	}, nil
 }

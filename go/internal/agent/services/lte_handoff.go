@@ -18,32 +18,47 @@ import (
 type LTE struct {
 	ltemodempb.UnimplementedLteModemHandoffServiceServer
 
-	mu      sync.Mutex
-	store   *LTEStore
-	swapped chan struct{} // closed and replaced when the store is swapped
+	configPath string
+
+	mu        sync.Mutex
+	principal string
+	store     *LTEStore
+	swapped   chan struct{} // closed and replaced when the store is swapped
 }
 
-func NewLTE() *LTE { return &LTE{swapped: make(chan struct{})} }
+func NewLTE(configPath string) *LTE { return &LTE{configPath: configPath, swapped: make(chan struct{})} }
 
-// SetStore swaps the store (nil: none).
-func (l *LTE) SetStore(s *LTEStore) {
+// SetPrincipal names the enrolled device the store belongs to ("" when not
+// enrolled). The store opens with that enrollment's encryption key once it
+// exists.
+func (l *LTE) SetPrincipal(principal string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.store = s
+	if principal == l.principal {
+		return
+	}
+	l.principal, l.store = principal, nil
 	close(l.swapped)
 	l.swapped = make(chan struct{})
 }
 
-// Store is the current store, nil when none.
+// Store is the current enrollment's store, nil when there is none yet (not
+// enrolled, or its encryption key is not created yet).
 func (l *LTE) Store() *LTEStore {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.store
+	s, _ := l.current()
+	return s
 }
 
 func (l *LTE) current() (*LTEStore, <-chan struct{}) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.store == nil && l.principal != "" {
+		if s, err := OpenLTEStore(l.configPath, l.principal); err == nil {
+			l.store = s
+			close(l.swapped)
+			l.swapped = make(chan struct{})
+		}
+	}
 	return l.store, l.swapped
 }
 
@@ -162,4 +177,10 @@ func (l *LTE) ReportState(_ context.Context, r *ltemodempb.ReportStateRequest) (
 	return &ltemodempb.ReportStateResponse{}, l.write(func(s *LTEStore) error {
 		return s.ReportState(r.GetIntentId(), r.GetModemGeneration(), state)
 	})
+}
+
+func (l *LTE) principalOf() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.principal
 }

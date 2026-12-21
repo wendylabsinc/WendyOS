@@ -102,7 +102,7 @@ type LTEState struct {
 	// the inventory the LTE service read when it learned it.
 	Modem     []byte        `json:"modem,omitempty"`
 	Inventory *LTEInventory `json:"inventory,omitempty"`
-	ModemGen uint32 `json:"modemGen,omitempty"`
+	ModemGen  uint32        `json:"modemGen,omitempty"`
 	// Rotated is the last confirmed rotated password, kept through reset
 	// and replacement until superseded, with the generation that confirmed it.
 	Rotated         []byte        `json:"rotated,omitempty"`
