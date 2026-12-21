@@ -19,7 +19,8 @@ import (
 )
 
 const endpointFlowLimit = 128
-const endpointUDPIdle = 30 * time.Second
+
+var endpointUDPIdle = 30 * time.Second
 
 // OpenEndpoint forwards one TCP or UDP endpoint to an already selected target.
 // The optional namespace owns the listening socket. Upstream traffic uses the
@@ -221,6 +222,8 @@ func relayUDP(ctx context.Context, socket *net.UDPConn, dial func(context.Contex
 					if err != nil {
 						return
 					}
+					// Idle means silent both ways: one-way streams keep the flow.
+					_ = flow.SetReadDeadline(time.Now().Add(endpointUDPIdle))
 					_, _, _ = socket.WriteMsgUDPAddrPort(reply[:n], replyControl, peer.peer)
 				}
 			})
