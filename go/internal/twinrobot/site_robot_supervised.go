@@ -36,7 +36,7 @@ func (r *SiteRobot) checkArrivalLeg(now time.Time) error {
 		r.closed || r.ctx.Err() != nil || r.stopUnconfirmed || now.Sub(r.heartbeat) > 600*time.Millisecond {
 		return errors.New("Supervised Go2 control expired.")
 	}
-	if now.Sub(r.started) > maxSupervisedTime || r.arrivalLeg.travelled >= MaxSupervisedLegMeters {
+	if now.Sub(r.started) >= maxSupervisedTime || r.arrivalLeg.travelled >= MaxSupervisedLegMeters {
 		return errors.New("The short Go2 route ended. Choose another spot.")
 	}
 	return r.observed.SupervisedArrivalReady(now)

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
@@ -45,9 +46,23 @@ func arrivalController(t *testing.T) (*SiteRobot, *robotCommands) {
 	return r, wire
 }
 
+// Only simulated sensor times and the explicit fault in each case should
+// age a reading. Decoding the test maps under -race can take a full window.
+func runArrivalCase(t *testing.T, name string, run func(*testing.T)) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			// Start at the recorded firmware epoch. The default virtual clock
+			// in 2000 produces e+08 timestamps, which the controller rejects.
+			time.Sleep(time.Until(time.Unix(1_792_944_000, 0)))
+			run(t)
+		})
+	})
+}
+
 func TestSupervisedArrivalRequiresGuardAndShortRoute(t *testing.T) {
 	for _, test := range []string{"plain", "no evidence", "long", "long bend", "new mode"} {
-		t.Run(test, func(t *testing.T) {
+		runArrivalCase(t, test, func(t *testing.T) {
 			r, wire := arrivalController(t)
 			var err error
 			switch test {
@@ -70,9 +85,10 @@ func TestSupervisedArrivalRequiresGuardAndShortRoute(t *testing.T) {
 		})
 	}
 }
+
 func TestSupervisedArrivalStopsWithoutResuming(t *testing.T) {
 	for _, test := range []string{"stall", "time", "travel", "replay", "mode", "obstacle", "lost operator", "thermal"} {
-		t.Run(test, func(t *testing.T) {
+		runArrivalCase(t, test, func(t *testing.T) {
 			r, wire := arrivalController(t)
 			var fault error
 			if err := r.GuardedSurfaceDestination(1, r.frame, .5, 0, 0, func() error { return fault }); err != nil {
@@ -90,7 +106,12 @@ func TestSupervisedArrivalStopsWithoutResuming(t *testing.T) {
 			case "stall":
 				now = now.Add(sitenav.SupervisedArrivalMaxAge + time.Millisecond)
 			case "time":
-				r.started = now.Add(-maxSupervisedTime)
+				r.started = now.Add(-maxSupervisedTime + time.Nanosecond)
+				if err := r.checkArrivalLeg(now); err != nil {
+					t.Fatalf("leg ended before the deadline: %v", err)
+				}
+				time.Sleep(time.Nanosecond)
+				now = time.Now()
 			case "travel":
 				r.arrivalLeg.travelled = MaxSupervisedLegMeters
 			case "replay":
