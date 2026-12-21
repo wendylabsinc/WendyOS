@@ -1,9 +1,14 @@
 package mtls
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
+	"strings"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/revocation"
 )
 
 // ticketMetaPrefix tags this package's entry in SessionState.Extra. Extra is a
@@ -113,4 +118,50 @@ func resumableClientWindow(notBefore, notAfter, realNow, floor time.Time) bool {
 		return false
 	}
 	return !effectiveVerificationTime(realNow, floor, notBefore).Before(notBefore)
+}
+
+const crlIssuersPrefix = "wendy-crl-issuers\x00"
+
+// declineStaleResumption keeps a resumed session from failing for lack of a
+// staple. A resumed TLS 1.3 client sends no certificate, so no CRL. When the
+// ticket's issuers no longer have evidence current enough for a new operator
+// session, decline the ticket: the same connection falls back to a full
+// handshake, which carries the client's staple. Tickets record only the
+// issuers whose certificates name a CRL, and none for device certificates,
+// which never fail for missing evidence.
+func declineStaleResumption(cfg *tls.Config, now func() time.Time) {
+	wrap, unwrap := cfg.WrapSession, cfg.UnwrapSession
+	cfg.WrapSession = func(cs tls.ConnectionState, ss *tls.SessionState) ([]byte, error) {
+		meta := []byte(crlIssuersPrefix)
+		if len(cs.PeerCertificates) > 0 {
+			if id, found, err := certs.IdentityFromCert(cs.PeerCertificates[0]); err != nil || !found || id.EntityType != certs.EntityAsset {
+				for _, c := range cs.PeerCertificates {
+					if len(c.CRLDistributionPoints) != 0 {
+						name := sha256.Sum256(c.RawIssuer)
+						meta = append(meta, name[:]...)
+					}
+				}
+			}
+		}
+		ss.Extra = append(ss.Extra, meta)
+		return wrap(cs, ss)
+	}
+	cfg.UnwrapSession = func(identity []byte, cs tls.ConnectionState) (*tls.SessionState, error) {
+		ss, err := unwrap(identity, cs)
+		if err != nil || ss == nil {
+			return ss, err
+		}
+		for _, entry := range ss.Extra {
+			if !strings.HasPrefix(string(entry), crlIssuersPrefix) {
+				continue
+			}
+			names := entry[len(crlIssuersPrefix):]
+			for ; len(names) >= sha256.Size; names = names[sha256.Size:] {
+				if !revocation.Default.SessionCurrent([sha256.Size]byte(names[:sha256.Size]), now()) {
+					return nil, nil
+				}
+			}
+		}
+		return ss, nil
+	}
 }

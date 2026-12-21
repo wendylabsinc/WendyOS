@@ -38,6 +38,9 @@ func (n *Node) retireExpiredBabelPeers(snapshot babel.Snapshot) {
 type linkCertificateLifetime struct {
 	notAfter time.Time
 	deadline time.Time
+	// chain is the carrier's authenticated presentation, rechecked for
+	// revocation while the link lives.
+	chain [][]byte
 }
 
 func (n *Node) certificateClocks() (now, certificateNow time.Time) {

@@ -445,6 +445,12 @@ func newAgentTLSConfig(
 	if err != nil {
 		return nil, fmt.Errorf("loading TLS cert: %w", err)
 	}
+	// Restapled per handshake: a long-lived CLI process sends the CRLs it
+	// fetched after loading this credential.
+	issuers, err := certs.ParseCertsFromPEM([]byte(certInfo.PemCertificateChain))
+	if err != nil {
+		return nil, fmt.Errorf("loading TLS issuers: %w", err)
+	}
 	verifyConn, err := certs.BuildServerVerifyConnection(certs.ServerVerifyOpts{
 		ChainPEM:                 certInfo.PemCertificateChain,
 		ExpectedOrgID:            int32(certInfo.OrganizationID),
@@ -503,7 +509,7 @@ func newAgentTLSConfig(
 			if err := supported.SupportsCertificate(&cert); err != nil {
 				return nil, fmt.Errorf("device cannot use the operator certificate: %w", err)
 			}
-			return &cert, nil
+			return certs.WithCurrentStaple(cert, issuers), nil
 		},
 		InsecureSkipVerify: true, //nolint:gosec — hostname bypass only; VerifyConnection validates server cert against Wendy PKI
 		MinVersion:         tls.VersionTLS12,
