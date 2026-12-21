@@ -363,7 +363,7 @@ host port are independent. DNS-SD uses service types ending in `._udp` for UDP.
 
 In a virtual Linux app, use `ports` for standing access, `publish` for live
 DNS-SD services, and `browse` for DNS-SD services the app can discover.
-Each list is optional.
+Each list is optional; together they must fit in 4096 bytes.
 
 | Entry | Fields |
 | --- | --- |

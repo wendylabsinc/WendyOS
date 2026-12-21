@@ -1879,6 +1879,9 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 			}
 		}
 	}
+	if err := checkContainerLabels(labels); err != nil {
+		return err
+	}
 	if validateOnly {
 		return nil
 	}

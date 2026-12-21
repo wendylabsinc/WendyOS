@@ -10,6 +10,10 @@ import (
 // manifest annotations and containerd container labels.
 const EntitlementAnnotationKeyPrefix = "sh.wendy/entitlement."
 
+// MaxStoredEntitlementBytes is containerd's label limit, key and value
+// together; each entitlement is stored as one container label.
+const MaxStoredEntitlementBytes = 4096
+
 // EntitlementAnnotationValue encodes an entitlement's parameters as a
 // comma-separated key=value string suitable for an OCI manifest annotation
 // or a containerd container label value.

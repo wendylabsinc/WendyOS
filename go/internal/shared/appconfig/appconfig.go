@@ -240,7 +240,7 @@ func (sim *SimulationConfig) validate(prefix string) error {
 	if len(sim.Entitlements) == 0 {
 		return fmt.Errorf("%s.entitlements: explicitly declare the simulator grants", prefix)
 	}
-	if err := validateEntitlements(sim.Entitlements, prefix+".entitlement"); err != nil {
+	if err := validateManifestEntitlements(sim.Entitlements, prefix+".entitlement"); err != nil {
 		return err
 	}
 	return ValidateEnv(prefix+".env", sim.Env)
@@ -1410,6 +1410,21 @@ func validateEntitlements(entitlements []Entitlement, prefix string) error {
 	return nil
 }
 
+// validateManifestEntitlements is validateEntitlements plus the storage limit,
+// which applies to what a deploy will store, not to labels already stored.
+func validateManifestEntitlements(entitlements []Entitlement, prefix string) error {
+	if err := validateEntitlements(entitlements, prefix); err != nil {
+		return err
+	}
+	for key, value := range BuildEntitlementAnnotations(entitlements) {
+		if size := len(key) + len(value); size > MaxStoredEntitlementBytes {
+			return fmt.Errorf("%s: %s is %d bytes when stored, at most %d; use fewer or shorter network rules",
+				prefix, strings.TrimPrefix(key, EntitlementAnnotationKeyPrefix), size, MaxStoredEntitlementBytes)
+		}
+	}
+	return nil
+}
+
 // ValidateAppID reports whether id is a well-formed appId. It is the appId
 // portion of Validate, exported so the agent can reject unsafe ids on the RPC
 // path before they are used to build container env vars (WENDY_APP_ID,
@@ -1525,7 +1540,7 @@ func (c *AppConfig) Validate() error {
 		}
 	}
 
-	if err := validateEntitlements(c.Entitlements, "entitlement"); err != nil {
+	if err := validateManifestEntitlements(c.Entitlements, "entitlement"); err != nil {
 		return err
 	}
 
@@ -1605,7 +1620,7 @@ func (c *AppConfig) Validate() error {
 		if err := svc.Simulation.validate(fmt.Sprintf("services[%q].simulation", name)); err != nil {
 			return err
 		}
-		if err := validateEntitlements(svc.Entitlements, fmt.Sprintf("services[%q].entitlement", name)); err != nil {
+		if err := validateManifestEntitlements(svc.Entitlements, fmt.Sprintf("services[%q].entitlement", name)); err != nil {
 			return err
 		}
 		if err := ValidateVirtualNetwork(c.ContainerEntitlements(svc)); err != nil {
@@ -1821,7 +1836,7 @@ func (c *AppConfig) ValidateComposeCompanion() error {
 		return err
 	}
 
-	if err := validateEntitlements(c.Entitlements, "entitlement"); err != nil {
+	if err := validateManifestEntitlements(c.Entitlements, "entitlement"); err != nil {
 		return err
 	}
 
@@ -1840,7 +1855,7 @@ func (c *AppConfig) ValidateComposeCompanion() error {
 		if err := svc.Simulation.validate(fmt.Sprintf("services[%q].simulation", name)); err != nil {
 			return err
 		}
-		if err := validateEntitlements(svc.Entitlements, fmt.Sprintf("services[%q].entitlement", name)); err != nil {
+		if err := validateManifestEntitlements(svc.Entitlements, fmt.Sprintf("services[%q].entitlement", name)); err != nil {
 			return err
 		}
 		if err := ValidateVirtualNetwork(c.ContainerEntitlements(svc)); err != nil {
