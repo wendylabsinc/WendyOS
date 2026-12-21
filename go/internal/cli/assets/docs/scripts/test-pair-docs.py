@@ -215,9 +215,12 @@ def main():
         raise ValueError("example PAIR pin changed; refresh the process contract")
     raw = (example / "README.md").read_text()
     commands = documented_rpc(raw)
-    networks = [e for e in json.loads((example / "wendy.json").read_text())["entitlements"] if e["type"] == "network" and e.get("mode") == "mesh"]
+    entitlements = json.loads((example / "wendy.json").read_text())["entitlements"]
+    networks = [e for e in entitlements if e["type"] == "network"]
     if len(networks) != 1:
-        raise ValueError("example must have one concrete mesh network contract")
+        raise ValueError("PAIR requires exactly one network entitlement")
+    if networks[0].get("mode") != "virtual" or networks[0].get("internet", False):
+        raise ValueError("PAIR requires virtual networking with internet disabled")
     with tempfile.TemporaryDirectory(prefix="wendy-pair-docs-") as temporary:
         temporary = Path(temporary)
         service = source / "services/nvpair-cluster-manager"
