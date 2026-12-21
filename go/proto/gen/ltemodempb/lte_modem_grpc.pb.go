@@ -34,17 +34,21 @@ const (
 // wendycloud/v2/lte.proto. The agent holds the binding and its passwords; the
 // LTE service, an app, drives the modem.
 //
-// Reach: served only on the per-app private unix socket of the one app that
-// is the LTE service, never on the agent's network listener and never to
-// another app. Configuration never travels as deployment settings or
-// environment (WENDY_* is reserved to WendyOS).
-// TODO(ruling WDY-4690): how the agent knows which app is the LTE service
-// (entitlement mechanism). Until ruled, an agent serves this to no app.
+// Reach (sem 2026-12-21): the LTE service is an ordinary app on the
+// appliance. This service is served through WendyOS's existing app-scoped
+// local access to the agent: the per-app private unix socket that serves
+// wendy.agent.apps.v1, under the access WendyOS already applies to it.
+// There is no signed app selection, no built-in OS service and no operator
+// input for it; the socket and its access are WendyOS's implementation.
+// Never on the agent's network listener, never public. Configuration never
+// travels as deployment settings or environment (WENDY_* is reserved to
+// WendyOS).
 //
 // Store, per binding: the factory password, the last confirmed rotated
 // password and the generation of the modem that confirmed it, the pending
-// rotation, the rotation_ids finished in the current modem generation (the
-// last one with its outcome), the learned modem and its generation, the
+// rotation, every rotation_id finished in the current modem generation (the
+// last one with its outcome), the learned modem with its inventory and its
+// generation, the
 // report sequence and the queued report. Device-only: sealed at rest with a
 // key that never leaves the device (the mechanism is WendyOS's), never written in clear,
 // never logged, never given to another app. Only the rotated password leaves
@@ -96,10 +100,8 @@ type LteModemHandoffServiceClient interface {
 	// an earlier generation is refused by the modem_generation fence, so the
 	// agent clears the finished ids when the generation changes
 	// (rotation_ids are unique per rotation, so no rotation reuses one).
-	// TODO(ruling WDY-4690): the finished ids grow by one per rotation within
-	// a generation. Bounding them exactly needs a product or API choice (a
-	// cap on rotations per modem generation, or rotation_ids the agent can
-	// order); until ruled, none is assumed. A password
+	// The agent remembers every finished rotation_id of the generation (sem
+	// 2026-12-21): no counter, no cap. A password
 	// equal to the factory password or to the rotated password is
 	// INVALID_ARGUMENT, so only a password this service generated can become
 	// the rotated one, and the factory password never enters a report.
@@ -208,17 +210,21 @@ func (c *lteModemHandoffServiceClient) ReportState(ctx context.Context, in *Repo
 // wendycloud/v2/lte.proto. The agent holds the binding and its passwords; the
 // LTE service, an app, drives the modem.
 //
-// Reach: served only on the per-app private unix socket of the one app that
-// is the LTE service, never on the agent's network listener and never to
-// another app. Configuration never travels as deployment settings or
-// environment (WENDY_* is reserved to WendyOS).
-// TODO(ruling WDY-4690): how the agent knows which app is the LTE service
-// (entitlement mechanism). Until ruled, an agent serves this to no app.
+// Reach (sem 2026-12-21): the LTE service is an ordinary app on the
+// appliance. This service is served through WendyOS's existing app-scoped
+// local access to the agent: the per-app private unix socket that serves
+// wendy.agent.apps.v1, under the access WendyOS already applies to it.
+// There is no signed app selection, no built-in OS service and no operator
+// input for it; the socket and its access are WendyOS's implementation.
+// Never on the agent's network listener, never public. Configuration never
+// travels as deployment settings or environment (WENDY_* is reserved to
+// WendyOS).
 //
 // Store, per binding: the factory password, the last confirmed rotated
 // password and the generation of the modem that confirmed it, the pending
-// rotation, the rotation_ids finished in the current modem generation (the
-// last one with its outcome), the learned modem and its generation, the
+// rotation, every rotation_id finished in the current modem generation (the
+// last one with its outcome), the learned modem with its inventory and its
+// generation, the
 // report sequence and the queued report. Device-only: sealed at rest with a
 // key that never leaves the device (the mechanism is WendyOS's), never written in clear,
 // never logged, never given to another app. Only the rotated password leaves
@@ -270,10 +276,8 @@ type LteModemHandoffServiceServer interface {
 	// an earlier generation is refused by the modem_generation fence, so the
 	// agent clears the finished ids when the generation changes
 	// (rotation_ids are unique per rotation, so no rotation reuses one).
-	// TODO(ruling WDY-4690): the finished ids grow by one per rotation within
-	// a generation. Bounding them exactly needs a product or API choice (a
-	// cap on rotations per modem generation, or rotation_ids the agent can
-	// order); until ruled, none is assumed. A password
+	// The agent remembers every finished rotation_id of the generation (sem
+	// 2026-12-21): no counter, no cap. A password
 	// equal to the factory password or to the rotated password is
 	// INVALID_ARGUMENT, so only a password this service generated can become
 	// the rotated one, and the factory password never enters a report.

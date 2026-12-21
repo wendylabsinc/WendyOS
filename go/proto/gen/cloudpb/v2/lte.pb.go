@@ -592,11 +592,8 @@ func (x *RemoveLteIntentResponse) GetPostboxEntryId() int64 {
 // modem confirmed, labeled with that modem's generation, and may be about an
 // earlier modem.
 //
-// Modem inventory (learned serial and other discovered details):
-// TODO(ruling WDY-4690): signed in clear here, or also sealed to the
-// readers. No field until ruled; the learned identity stays device-only
-// (wendy/agent/apps/v1/lte_modem.proto) meanwhile, and modem_generation is
-// what tells modems apart.
+// The learned modem's inventory travels signed in clear (inventory); the
+// password only sealed (credential).
 type LteModemReport struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	OrganizationId string                 `protobuf:"bytes,1,opt,name=organization_id,json=organizationId,proto3" json:"organization_id,omitempty"`
@@ -628,7 +625,12 @@ type LteModemReport struct {
 	// The generation of the modem that confirmed `credential`. 0 without one.
 	CredentialModemGeneration uint32 `protobuf:"varint,10,opt,name=credential_modem_generation,json=credentialModemGeneration,proto3" json:"credential_modem_generation,omitempty"`
 	// Device clock when the report was made. Display only.
-	ObservedAt    *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=observed_at,json=observedAt,proto3" json:"observed_at,omitempty"`
+	ObservedAt *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=observed_at,json=observedAt,proto3" json:"observed_at,omitempty"`
+	// The learned modem's inventory, as the LTE service read it when it
+	// learned the modem (LteModemHandoffService.LearnModem). Set exactly when
+	// a modem is learned in modem_generation; never about a modem that is not
+	// the bound one (MISMATCH reports the learned modem's).
+	Inventory     *LteModemInventory `protobuf:"bytes,12,opt,name=inventory,proto3" json:"inventory,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -740,6 +742,85 @@ func (x *LteModemReport) GetObservedAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *LteModemReport) GetInventory() *LteModemInventory {
+	if x != nil {
+		return x.Inventory
+	}
+	return nil
+}
+
+// What the LTE service read from the modem. Each field at most 128 bytes of
+// UTF-8 (Cloud refuses more with INVALID_ARGUMENT); empty when the modem did
+// not tell.
+type LteModemInventory struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The serial the LTE service learned the modem by (for example its IMEI).
+	Serial           string `protobuf:"bytes,1,opt,name=serial,proto3" json:"serial,omitempty"`
+	Manufacturer     string `protobuf:"bytes,2,opt,name=manufacturer,proto3" json:"manufacturer,omitempty"`
+	Model            string `protobuf:"bytes,3,opt,name=model,proto3" json:"model,omitempty"`
+	FirmwareRevision string `protobuf:"bytes,4,opt,name=firmware_revision,json=firmwareRevision,proto3" json:"firmware_revision,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *LteModemInventory) Reset() {
+	*x = LteModemInventory{}
+	mi := &file_wendycloud_v2_lte_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LteModemInventory) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LteModemInventory) ProtoMessage() {}
+
+func (x *LteModemInventory) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_v2_lte_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LteModemInventory.ProtoReflect.Descriptor instead.
+func (*LteModemInventory) Descriptor() ([]byte, []int) {
+	return file_wendycloud_v2_lte_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *LteModemInventory) GetSerial() string {
+	if x != nil {
+		return x.Serial
+	}
+	return ""
+}
+
+func (x *LteModemInventory) GetManufacturer() string {
+	if x != nil {
+		return x.Manufacturer
+	}
+	return ""
+}
+
+func (x *LteModemInventory) GetModel() string {
+	if x != nil {
+		return x.Model
+	}
+	return ""
+}
+
+func (x *LteModemInventory) GetFirmwareRevision() string {
+	if x != nil {
+		return x.FirmwareRevision
+	}
+	return ""
+}
+
 type ReportLteModemResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -748,7 +829,7 @@ type ReportLteModemResponse struct {
 
 func (x *ReportLteModemResponse) Reset() {
 	*x = ReportLteModemResponse{}
-	mi := &file_wendycloud_v2_lte_proto_msgTypes[7]
+	mi := &file_wendycloud_v2_lte_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -760,7 +841,7 @@ func (x *ReportLteModemResponse) String() string {
 func (*ReportLteModemResponse) ProtoMessage() {}
 
 func (x *ReportLteModemResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_lte_proto_msgTypes[7]
+	mi := &file_wendycloud_v2_lte_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -773,7 +854,7 @@ func (x *ReportLteModemResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportLteModemResponse.ProtoReflect.Descriptor instead.
 func (*ReportLteModemResponse) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_lte_proto_rawDescGZIP(), []int{7}
+	return file_wendycloud_v2_lte_proto_rawDescGZIP(), []int{8}
 }
 
 type GetLteModemRequest struct {
@@ -788,7 +869,7 @@ type GetLteModemRequest struct {
 
 func (x *GetLteModemRequest) Reset() {
 	*x = GetLteModemRequest{}
-	mi := &file_wendycloud_v2_lte_proto_msgTypes[8]
+	mi := &file_wendycloud_v2_lte_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -800,7 +881,7 @@ func (x *GetLteModemRequest) String() string {
 func (*GetLteModemRequest) ProtoMessage() {}
 
 func (x *GetLteModemRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_lte_proto_msgTypes[8]
+	mi := &file_wendycloud_v2_lte_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -813,7 +894,7 @@ func (x *GetLteModemRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetLteModemRequest.ProtoReflect.Descriptor instead.
 func (*GetLteModemRequest) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_lte_proto_rawDescGZIP(), []int{8}
+	return file_wendycloud_v2_lte_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *GetLteModemRequest) GetOrganizationId() string {
@@ -879,13 +960,21 @@ type GetLteModemResponse struct {
 	// accepts those reports (refusing would stop recovery) and never serves
 	// them to such a key. A client that sees any offers the new revision.
 	RevokedReaderKeyIds []string `protobuf:"bytes,8,rep,name=revoked_reader_key_ids,json=revokedReaderKeyIds,proto3" json:"revoked_reader_key_ids,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// The inventory of the last accepted report, as Cloud verified it at
+	// accept (device signature). Unset: no report, or the report has none. A
+	// caller that also gets `report` checks it equals the signed one; a
+	// device viewer without the report sees Cloud's copy, because the signed
+	// report also carries the readers' wraps (above).
+	Inventory *LteModemInventory `protobuf:"bytes,9,opt,name=inventory,proto3" json:"inventory,omitempty"`
+	// The modem_generation of that report, which tells modems apart.
+	InventoryModemGeneration uint32 `protobuf:"varint,10,opt,name=inventory_modem_generation,json=inventoryModemGeneration,proto3" json:"inventory_modem_generation,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *GetLteModemResponse) Reset() {
 	*x = GetLteModemResponse{}
-	mi := &file_wendycloud_v2_lte_proto_msgTypes[9]
+	mi := &file_wendycloud_v2_lte_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -897,7 +986,7 @@ func (x *GetLteModemResponse) String() string {
 func (*GetLteModemResponse) ProtoMessage() {}
 
 func (x *GetLteModemResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_lte_proto_msgTypes[9]
+	mi := &file_wendycloud_v2_lte_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -910,7 +999,7 @@ func (x *GetLteModemResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetLteModemResponse.ProtoReflect.Descriptor instead.
 func (*GetLteModemResponse) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_lte_proto_rawDescGZIP(), []int{9}
+	return file_wendycloud_v2_lte_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *GetLteModemResponse) GetState() LteBindingState {
@@ -969,6 +1058,20 @@ func (x *GetLteModemResponse) GetRevokedReaderKeyIds() []string {
 	return nil
 }
 
+func (x *GetLteModemResponse) GetInventory() *LteModemInventory {
+	if x != nil {
+		return x.Inventory
+	}
+	return nil
+}
+
+func (x *GetLteModemResponse) GetInventoryModemGeneration() uint32 {
+	if x != nil {
+		return x.InventoryModemGeneration
+	}
+	return 0
+}
+
 var File_wendycloud_v2_lte_proto protoreflect.FileDescriptor
 
 const file_wendycloud_v2_lte_proto_rawDesc = "" +
@@ -1005,7 +1108,7 @@ const file_wendycloud_v2_lte_proto_rawDesc = "" +
 	"\vvalid_until\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"validUntil\"C\n" +
 	"\x17RemoveLteIntentResponse\x12(\n" +
-	"\x10postbox_entry_id\x18\x01 \x01(\x03R\x0epostboxEntryId\"\x94\x04\n" +
+	"\x10postbox_entry_id\x18\x01 \x01(\x03R\x0epostboxEntryId\"\xd4\x04\n" +
 	"\x0eLteModemReport\x12'\n" +
 	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\x12\x16\n" +
 	"\x06device\x18\x02 \x01(\tR\x06device\x12\x1b\n" +
@@ -1021,12 +1124,18 @@ const file_wendycloud_v2_lte_proto_rawDesc = "" +
 	"\x1bcredential_modem_generation\x18\n" +
 	" \x01(\rR\x19credentialModemGeneration\x12;\n" +
 	"\vobserved_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"observedAt\"\x18\n" +
+	"observedAt\x12>\n" +
+	"\tinventory\x18\f \x01(\v2 .wendycloud.v2.LteModemInventoryR\tinventory\"\x92\x01\n" +
+	"\x11LteModemInventory\x12\x16\n" +
+	"\x06serial\x18\x01 \x01(\tR\x06serial\x12\"\n" +
+	"\fmanufacturer\x18\x02 \x01(\tR\fmanufacturer\x12\x14\n" +
+	"\x05model\x18\x03 \x01(\tR\x05model\x12+\n" +
+	"\x11firmware_revision\x18\x04 \x01(\tR\x10firmwareRevision\"\x18\n" +
 	"\x16ReportLteModemResponse\"\x7f\n" +
 	"\x12GetLteModemRequest\x12'\n" +
 	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\x12\x16\n" +
 	"\x06device\x18\x02 \x01(\tR\x06device\x12(\n" +
-	"\x10recipient_key_id\x18\x03 \x01(\tR\x0erecipientKeyId\"\xed\x02\n" +
+	"\x10recipient_key_id\x18\x03 \x01(\tR\x0erecipientKeyId\"\xeb\x03\n" +
 	"\x13GetLteModemResponse\x124\n" +
 	"\x05state\x18\x01 \x01(\x0e2\x1e.wendycloud.v2.LteBindingStateR\x05state\x12\x1b\n" +
 	"\tintent_id\x18\x02 \x01(\tR\bintentId\x12\x1a\n" +
@@ -1036,7 +1145,10 @@ const file_wendycloud_v2_lte_proto_rawDesc = "" +
 	"removed_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tremovedAt\x124\n" +
 	"\x06report\x18\x06 \x01(\v2\x1c.wendycloud.v2.SignedRequestR\x06report\x12\x1b\n" +
 	"\tchain_der\x18\a \x03(\fR\bchainDer\x123\n" +
-	"\x16revoked_reader_key_ids\x18\b \x03(\tR\x13revokedReaderKeyIds*\xc5\x01\n" +
+	"\x16revoked_reader_key_ids\x18\b \x03(\tR\x13revokedReaderKeyIds\x12>\n" +
+	"\tinventory\x18\t \x01(\v2 .wendycloud.v2.LteModemInventoryR\tinventory\x12<\n" +
+	"\x1ainventory_modem_generation\x18\n" +
+	" \x01(\rR\x18inventoryModemGeneration*\xc5\x01\n" +
 	"\rLteModemState\x12\x1f\n" +
 	"\x1bLTE_MODEM_STATE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19LTE_MODEM_STATE_NOT_FOUND\x10\x01\x12\x1b\n" +
@@ -1069,7 +1181,7 @@ func file_wendycloud_v2_lte_proto_rawDescGZIP() []byte {
 }
 
 var file_wendycloud_v2_lte_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_wendycloud_v2_lte_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_wendycloud_v2_lte_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_wendycloud_v2_lte_proto_goTypes = []any{
 	(LteModemState)(0),              // 0: wendycloud.v2.LteModemState
 	(LteBindingState)(0),            // 1: wendycloud.v2.LteBindingState
@@ -1080,39 +1192,42 @@ var file_wendycloud_v2_lte_proto_goTypes = []any{
 	(*LteModemRemoval)(nil),         // 6: wendycloud.v2.LteModemRemoval
 	(*RemoveLteIntentResponse)(nil), // 7: wendycloud.v2.RemoveLteIntentResponse
 	(*LteModemReport)(nil),          // 8: wendycloud.v2.LteModemReport
-	(*ReportLteModemResponse)(nil),  // 9: wendycloud.v2.ReportLteModemResponse
-	(*GetLteModemRequest)(nil),      // 10: wendycloud.v2.GetLteModemRequest
-	(*GetLteModemResponse)(nil),     // 11: wendycloud.v2.GetLteModemResponse
-	(*KeyWrap)(nil),                 // 12: wendycloud.v2.KeyWrap
-	(*timestamppb.Timestamp)(nil),   // 13: google.protobuf.Timestamp
-	(*SignedRequest)(nil),           // 14: wendycloud.v2.SignedRequest
+	(*LteModemInventory)(nil),       // 9: wendycloud.v2.LteModemInventory
+	(*ReportLteModemResponse)(nil),  // 10: wendycloud.v2.ReportLteModemResponse
+	(*GetLteModemRequest)(nil),      // 11: wendycloud.v2.GetLteModemRequest
+	(*GetLteModemResponse)(nil),     // 12: wendycloud.v2.GetLteModemResponse
+	(*KeyWrap)(nil),                 // 13: wendycloud.v2.KeyWrap
+	(*timestamppb.Timestamp)(nil),   // 14: google.protobuf.Timestamp
+	(*SignedRequest)(nil),           // 15: wendycloud.v2.SignedRequest
 }
 var file_wendycloud_v2_lte_proto_depIdxs = []int32{
 	4,  // 0: wendycloud.v2.LteModemIntent.factory_password:type_name -> wendycloud.v2.LteSealedPassword
-	12, // 1: wendycloud.v2.LteModemIntent.factory_wrap:type_name -> wendycloud.v2.KeyWrap
+	13, // 1: wendycloud.v2.LteModemIntent.factory_wrap:type_name -> wendycloud.v2.KeyWrap
 	3,  // 2: wendycloud.v2.LteModemIntent.readers:type_name -> wendycloud.v2.LteReader
-	13, // 3: wendycloud.v2.LteModemIntent.valid_until:type_name -> google.protobuf.Timestamp
-	13, // 4: wendycloud.v2.LteModemRemoval.valid_until:type_name -> google.protobuf.Timestamp
+	14, // 3: wendycloud.v2.LteModemIntent.valid_until:type_name -> google.protobuf.Timestamp
+	14, // 4: wendycloud.v2.LteModemRemoval.valid_until:type_name -> google.protobuf.Timestamp
 	0,  // 5: wendycloud.v2.LteModemReport.state:type_name -> wendycloud.v2.LteModemState
 	4,  // 6: wendycloud.v2.LteModemReport.credential:type_name -> wendycloud.v2.LteSealedPassword
-	12, // 7: wendycloud.v2.LteModemReport.credential_wraps:type_name -> wendycloud.v2.KeyWrap
-	13, // 8: wendycloud.v2.LteModemReport.observed_at:type_name -> google.protobuf.Timestamp
-	1,  // 9: wendycloud.v2.GetLteModemResponse.state:type_name -> wendycloud.v2.LteBindingState
-	13, // 10: wendycloud.v2.GetLteModemResponse.removed_at:type_name -> google.protobuf.Timestamp
-	14, // 11: wendycloud.v2.GetLteModemResponse.report:type_name -> wendycloud.v2.SignedRequest
-	14, // 12: wendycloud.v2.LteModemService.SetLteIntent:input_type -> wendycloud.v2.SignedRequest
-	14, // 13: wendycloud.v2.LteModemService.RemoveLteIntent:input_type -> wendycloud.v2.SignedRequest
-	10, // 14: wendycloud.v2.LteModemService.GetLteModem:input_type -> wendycloud.v2.GetLteModemRequest
-	14, // 15: wendycloud.v2.DeviceLteService.ReportLteModem:input_type -> wendycloud.v2.SignedRequest
-	5,  // 16: wendycloud.v2.LteModemService.SetLteIntent:output_type -> wendycloud.v2.SetLteIntentResponse
-	7,  // 17: wendycloud.v2.LteModemService.RemoveLteIntent:output_type -> wendycloud.v2.RemoveLteIntentResponse
-	11, // 18: wendycloud.v2.LteModemService.GetLteModem:output_type -> wendycloud.v2.GetLteModemResponse
-	9,  // 19: wendycloud.v2.DeviceLteService.ReportLteModem:output_type -> wendycloud.v2.ReportLteModemResponse
-	16, // [16:20] is the sub-list for method output_type
-	12, // [12:16] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	13, // 7: wendycloud.v2.LteModemReport.credential_wraps:type_name -> wendycloud.v2.KeyWrap
+	14, // 8: wendycloud.v2.LteModemReport.observed_at:type_name -> google.protobuf.Timestamp
+	9,  // 9: wendycloud.v2.LteModemReport.inventory:type_name -> wendycloud.v2.LteModemInventory
+	1,  // 10: wendycloud.v2.GetLteModemResponse.state:type_name -> wendycloud.v2.LteBindingState
+	14, // 11: wendycloud.v2.GetLteModemResponse.removed_at:type_name -> google.protobuf.Timestamp
+	15, // 12: wendycloud.v2.GetLteModemResponse.report:type_name -> wendycloud.v2.SignedRequest
+	9,  // 13: wendycloud.v2.GetLteModemResponse.inventory:type_name -> wendycloud.v2.LteModemInventory
+	15, // 14: wendycloud.v2.LteModemService.SetLteIntent:input_type -> wendycloud.v2.SignedRequest
+	15, // 15: wendycloud.v2.LteModemService.RemoveLteIntent:input_type -> wendycloud.v2.SignedRequest
+	11, // 16: wendycloud.v2.LteModemService.GetLteModem:input_type -> wendycloud.v2.GetLteModemRequest
+	15, // 17: wendycloud.v2.DeviceLteService.ReportLteModem:input_type -> wendycloud.v2.SignedRequest
+	5,  // 18: wendycloud.v2.LteModemService.SetLteIntent:output_type -> wendycloud.v2.SetLteIntentResponse
+	7,  // 19: wendycloud.v2.LteModemService.RemoveLteIntent:output_type -> wendycloud.v2.RemoveLteIntentResponse
+	12, // 20: wendycloud.v2.LteModemService.GetLteModem:output_type -> wendycloud.v2.GetLteModemResponse
+	10, // 21: wendycloud.v2.DeviceLteService.ReportLteModem:output_type -> wendycloud.v2.ReportLteModemResponse
+	18, // [18:22] is the sub-list for method output_type
+	14, // [14:18] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_wendycloud_v2_lte_proto_init() }
@@ -1129,7 +1244,7 @@ func file_wendycloud_v2_lte_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wendycloud_v2_lte_proto_rawDesc), len(file_wendycloud_v2_lte_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   10,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

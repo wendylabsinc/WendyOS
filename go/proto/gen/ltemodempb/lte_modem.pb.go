@@ -605,11 +605,15 @@ type LearnModemRequest struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	IntentId        string                 `protobuf:"bytes,1,opt,name=intent_id,json=intentId,proto3" json:"intent_id,omitempty"`
 	ModemGeneration uint32                 `protobuf:"varint,2,opt,name=modem_generation,json=modemGeneration,proto3" json:"modem_generation,omitempty"`
-	// What identifies the modem to the LTE service (for example its serial).
-	// Stays on the device; how much of it Cloud sees is not ruled
-	// (wendycloud/v2/lte.proto, LteModemReport).
-	Modem         []byte `protobuf:"bytes,3,opt,name=modem,proto3" json:"modem,omitempty"`
-	Replace       bool   `protobuf:"varint,4,opt,name=replace,proto3" json:"replace,omitempty"`
+	// What identifies the modem to the LTE service, compared byte for byte
+	// (FinishRotation.logged_in_modem). Stays on the device.
+	Modem   []byte `protobuf:"bytes,3,opt,name=modem,proto3" json:"modem,omitempty"`
+	Replace bool   `protobuf:"varint,4,opt,name=replace,proto3" json:"replace,omitempty"`
+	// What the LTE service read from the modem in that login. The agent keeps
+	// it with the learned modem and puts it, signed in clear, in every report
+	// (wendycloud.v2.LteModemReport.inventory). Each field at most 128 bytes
+	// of UTF-8, else INVALID_ARGUMENT.
+	Inventory     *LteModemInventory `protobuf:"bytes,5,opt,name=inventory,proto3" json:"inventory,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -672,6 +676,82 @@ func (x *LearnModemRequest) GetReplace() bool {
 	return false
 }
 
+func (x *LearnModemRequest) GetInventory() *LteModemInventory {
+	if x != nil {
+		return x.Inventory
+	}
+	return nil
+}
+
+// The same fields as wendycloud.v2.LteModemInventory.
+type LteModemInventory struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Serial           string                 `protobuf:"bytes,1,opt,name=serial,proto3" json:"serial,omitempty"`
+	Manufacturer     string                 `protobuf:"bytes,2,opt,name=manufacturer,proto3" json:"manufacturer,omitempty"`
+	Model            string                 `protobuf:"bytes,3,opt,name=model,proto3" json:"model,omitempty"`
+	FirmwareRevision string                 `protobuf:"bytes,4,opt,name=firmware_revision,json=firmwareRevision,proto3" json:"firmware_revision,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *LteModemInventory) Reset() {
+	*x = LteModemInventory{}
+	mi := &file_wendy_agent_apps_v1_lte_modem_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LteModemInventory) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LteModemInventory) ProtoMessage() {}
+
+func (x *LteModemInventory) ProtoReflect() protoreflect.Message {
+	mi := &file_wendy_agent_apps_v1_lte_modem_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LteModemInventory.ProtoReflect.Descriptor instead.
+func (*LteModemInventory) Descriptor() ([]byte, []int) {
+	return file_wendy_agent_apps_v1_lte_modem_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *LteModemInventory) GetSerial() string {
+	if x != nil {
+		return x.Serial
+	}
+	return ""
+}
+
+func (x *LteModemInventory) GetManufacturer() string {
+	if x != nil {
+		return x.Manufacturer
+	}
+	return ""
+}
+
+func (x *LteModemInventory) GetModel() string {
+	if x != nil {
+		return x.Model
+	}
+	return ""
+}
+
+func (x *LteModemInventory) GetFirmwareRevision() string {
+	if x != nil {
+		return x.FirmwareRevision
+	}
+	return ""
+}
+
 type LearnModemResponse struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	ModemGeneration uint32                 `protobuf:"varint,1,opt,name=modem_generation,json=modemGeneration,proto3" json:"modem_generation,omitempty"`
@@ -681,7 +761,7 @@ type LearnModemResponse struct {
 
 func (x *LearnModemResponse) Reset() {
 	*x = LearnModemResponse{}
-	mi := &file_wendy_agent_apps_v1_lte_modem_proto_msgTypes[8]
+	mi := &file_wendy_agent_apps_v1_lte_modem_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -693,7 +773,7 @@ func (x *LearnModemResponse) String() string {
 func (*LearnModemResponse) ProtoMessage() {}
 
 func (x *LearnModemResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_apps_v1_lte_modem_proto_msgTypes[8]
+	mi := &file_wendy_agent_apps_v1_lte_modem_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -706,7 +786,7 @@ func (x *LearnModemResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LearnModemResponse.ProtoReflect.Descriptor instead.
 func (*LearnModemResponse) Descriptor() ([]byte, []int) {
-	return file_wendy_agent_apps_v1_lte_modem_proto_rawDescGZIP(), []int{8}
+	return file_wendy_agent_apps_v1_lte_modem_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *LearnModemResponse) GetModemGeneration() uint32 {
@@ -727,7 +807,7 @@ type ReportStateRequest struct {
 
 func (x *ReportStateRequest) Reset() {
 	*x = ReportStateRequest{}
-	mi := &file_wendy_agent_apps_v1_lte_modem_proto_msgTypes[9]
+	mi := &file_wendy_agent_apps_v1_lte_modem_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -739,7 +819,7 @@ func (x *ReportStateRequest) String() string {
 func (*ReportStateRequest) ProtoMessage() {}
 
 func (x *ReportStateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_apps_v1_lte_modem_proto_msgTypes[9]
+	mi := &file_wendy_agent_apps_v1_lte_modem_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -752,7 +832,7 @@ func (x *ReportStateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportStateRequest.ProtoReflect.Descriptor instead.
 func (*ReportStateRequest) Descriptor() ([]byte, []int) {
-	return file_wendy_agent_apps_v1_lte_modem_proto_rawDescGZIP(), []int{9}
+	return file_wendy_agent_apps_v1_lte_modem_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ReportStateRequest) GetIntentId() string {
@@ -784,7 +864,7 @@ type ReportStateResponse struct {
 
 func (x *ReportStateResponse) Reset() {
 	*x = ReportStateResponse{}
-	mi := &file_wendy_agent_apps_v1_lte_modem_proto_msgTypes[10]
+	mi := &file_wendy_agent_apps_v1_lte_modem_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -796,7 +876,7 @@ func (x *ReportStateResponse) String() string {
 func (*ReportStateResponse) ProtoMessage() {}
 
 func (x *ReportStateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_apps_v1_lte_modem_proto_msgTypes[10]
+	mi := &file_wendy_agent_apps_v1_lte_modem_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -809,7 +889,7 @@ func (x *ReportStateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportStateResponse.ProtoReflect.Descriptor instead.
 func (*ReportStateResponse) Descriptor() ([]byte, []int) {
-	return file_wendy_agent_apps_v1_lte_modem_proto_rawDescGZIP(), []int{10}
+	return file_wendy_agent_apps_v1_lte_modem_proto_rawDescGZIP(), []int{11}
 }
 
 var File_wendy_agent_apps_v1_lte_modem_proto protoreflect.FileDescriptor
@@ -857,12 +937,18 @@ const file_wendy_agent_apps_v1_lte_modem_proto_rawDesc = "" +
 	"\x13OUTCOME_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11OUTCOME_COMMITTED\x10\x01\x12\x15\n" +
 	"\x11OUTCOME_ABANDONED\x10\x02\"\x18\n" +
-	"\x16FinishRotationResponse\"\x8b\x01\n" +
+	"\x16FinishRotationResponse\"\xd1\x01\n" +
 	"\x11LearnModemRequest\x12\x1b\n" +
 	"\tintent_id\x18\x01 \x01(\tR\bintentId\x12)\n" +
 	"\x10modem_generation\x18\x02 \x01(\rR\x0fmodemGeneration\x12\x14\n" +
 	"\x05modem\x18\x03 \x01(\fR\x05modem\x12\x18\n" +
-	"\areplace\x18\x04 \x01(\bR\areplace\"?\n" +
+	"\areplace\x18\x04 \x01(\bR\areplace\x12D\n" +
+	"\tinventory\x18\x05 \x01(\v2&.wendy.agent.apps.v1.LteModemInventoryR\tinventory\"\x92\x01\n" +
+	"\x11LteModemInventory\x12\x16\n" +
+	"\x06serial\x18\x01 \x01(\tR\x06serial\x12\"\n" +
+	"\fmanufacturer\x18\x02 \x01(\tR\fmanufacturer\x12\x14\n" +
+	"\x05model\x18\x03 \x01(\tR\x05model\x12+\n" +
+	"\x11firmware_revision\x18\x04 \x01(\tR\x10firmwareRevision\"?\n" +
 	"\x12LearnModemResponse\x12)\n" +
 	"\x10modem_generation\x18\x01 \x01(\rR\x0fmodemGeneration\"\x99\x01\n" +
 	"\x12ReportStateRequest\x12\x1b\n" +
@@ -896,7 +982,7 @@ func file_wendy_agent_apps_v1_lte_modem_proto_rawDescGZIP() []byte {
 }
 
 var file_wendy_agent_apps_v1_lte_modem_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_wendy_agent_apps_v1_lte_modem_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_wendy_agent_apps_v1_lte_modem_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_wendy_agent_apps_v1_lte_modem_proto_goTypes = []any{
 	(LteReportedState)(0),              // 0: wendy.agent.apps.v1.LteReportedState
 	(LteBinding_State)(0),              // 1: wendy.agent.apps.v1.LteBinding.State
@@ -909,30 +995,32 @@ var file_wendy_agent_apps_v1_lte_modem_proto_goTypes = []any{
 	(*FinishRotationRequest)(nil),      // 8: wendy.agent.apps.v1.FinishRotationRequest
 	(*FinishRotationResponse)(nil),     // 9: wendy.agent.apps.v1.FinishRotationResponse
 	(*LearnModemRequest)(nil),          // 10: wendy.agent.apps.v1.LearnModemRequest
-	(*LearnModemResponse)(nil),         // 11: wendy.agent.apps.v1.LearnModemResponse
-	(*ReportStateRequest)(nil),         // 12: wendy.agent.apps.v1.ReportStateRequest
-	(*ReportStateResponse)(nil),        // 13: wendy.agent.apps.v1.ReportStateResponse
+	(*LteModemInventory)(nil),          // 11: wendy.agent.apps.v1.LteModemInventory
+	(*LearnModemResponse)(nil),         // 12: wendy.agent.apps.v1.LearnModemResponse
+	(*ReportStateRequest)(nil),         // 13: wendy.agent.apps.v1.ReportStateRequest
+	(*ReportStateResponse)(nil),        // 14: wendy.agent.apps.v1.ReportStateResponse
 }
 var file_wendy_agent_apps_v1_lte_modem_proto_depIdxs = []int32{
 	1,  // 0: wendy.agent.apps.v1.LteBinding.state:type_name -> wendy.agent.apps.v1.LteBinding.State
 	5,  // 1: wendy.agent.apps.v1.LteBinding.pending:type_name -> wendy.agent.apps.v1.PendingRotation
 	2,  // 2: wendy.agent.apps.v1.FinishRotationRequest.outcome:type_name -> wendy.agent.apps.v1.FinishRotationRequest.Outcome
-	0,  // 3: wendy.agent.apps.v1.ReportStateRequest.state:type_name -> wendy.agent.apps.v1.LteReportedState
-	3,  // 4: wendy.agent.apps.v1.LteModemHandoffService.WatchBinding:input_type -> wendy.agent.apps.v1.WatchBindingRequest
-	6,  // 5: wendy.agent.apps.v1.LteModemHandoffService.BeginRotation:input_type -> wendy.agent.apps.v1.BeginRotationRequest
-	8,  // 6: wendy.agent.apps.v1.LteModemHandoffService.FinishRotation:input_type -> wendy.agent.apps.v1.FinishRotationRequest
-	10, // 7: wendy.agent.apps.v1.LteModemHandoffService.LearnModem:input_type -> wendy.agent.apps.v1.LearnModemRequest
-	12, // 8: wendy.agent.apps.v1.LteModemHandoffService.ReportState:input_type -> wendy.agent.apps.v1.ReportStateRequest
-	4,  // 9: wendy.agent.apps.v1.LteModemHandoffService.WatchBinding:output_type -> wendy.agent.apps.v1.LteBinding
-	7,  // 10: wendy.agent.apps.v1.LteModemHandoffService.BeginRotation:output_type -> wendy.agent.apps.v1.BeginRotationResponse
-	9,  // 11: wendy.agent.apps.v1.LteModemHandoffService.FinishRotation:output_type -> wendy.agent.apps.v1.FinishRotationResponse
-	11, // 12: wendy.agent.apps.v1.LteModemHandoffService.LearnModem:output_type -> wendy.agent.apps.v1.LearnModemResponse
-	13, // 13: wendy.agent.apps.v1.LteModemHandoffService.ReportState:output_type -> wendy.agent.apps.v1.ReportStateResponse
-	9,  // [9:14] is the sub-list for method output_type
-	4,  // [4:9] is the sub-list for method input_type
-	4,  // [4:4] is the sub-list for extension type_name
-	4,  // [4:4] is the sub-list for extension extendee
-	0,  // [0:4] is the sub-list for field type_name
+	11, // 3: wendy.agent.apps.v1.LearnModemRequest.inventory:type_name -> wendy.agent.apps.v1.LteModemInventory
+	0,  // 4: wendy.agent.apps.v1.ReportStateRequest.state:type_name -> wendy.agent.apps.v1.LteReportedState
+	3,  // 5: wendy.agent.apps.v1.LteModemHandoffService.WatchBinding:input_type -> wendy.agent.apps.v1.WatchBindingRequest
+	6,  // 6: wendy.agent.apps.v1.LteModemHandoffService.BeginRotation:input_type -> wendy.agent.apps.v1.BeginRotationRequest
+	8,  // 7: wendy.agent.apps.v1.LteModemHandoffService.FinishRotation:input_type -> wendy.agent.apps.v1.FinishRotationRequest
+	10, // 8: wendy.agent.apps.v1.LteModemHandoffService.LearnModem:input_type -> wendy.agent.apps.v1.LearnModemRequest
+	13, // 9: wendy.agent.apps.v1.LteModemHandoffService.ReportState:input_type -> wendy.agent.apps.v1.ReportStateRequest
+	4,  // 10: wendy.agent.apps.v1.LteModemHandoffService.WatchBinding:output_type -> wendy.agent.apps.v1.LteBinding
+	7,  // 11: wendy.agent.apps.v1.LteModemHandoffService.BeginRotation:output_type -> wendy.agent.apps.v1.BeginRotationResponse
+	9,  // 12: wendy.agent.apps.v1.LteModemHandoffService.FinishRotation:output_type -> wendy.agent.apps.v1.FinishRotationResponse
+	12, // 13: wendy.agent.apps.v1.LteModemHandoffService.LearnModem:output_type -> wendy.agent.apps.v1.LearnModemResponse
+	14, // 14: wendy.agent.apps.v1.LteModemHandoffService.ReportState:output_type -> wendy.agent.apps.v1.ReportStateResponse
+	10, // [10:15] is the sub-list for method output_type
+	5,  // [5:10] is the sub-list for method input_type
+	5,  // [5:5] is the sub-list for extension type_name
+	5,  // [5:5] is the sub-list for extension extendee
+	0,  // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_wendy_agent_apps_v1_lte_modem_proto_init() }
@@ -946,7 +1034,7 @@ func file_wendy_agent_apps_v1_lte_modem_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wendy_agent_apps_v1_lte_modem_proto_rawDesc), len(file_wendy_agent_apps_v1_lte_modem_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   11,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

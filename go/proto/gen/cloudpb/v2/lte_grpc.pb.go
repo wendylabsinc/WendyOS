@@ -45,6 +45,9 @@ const (
 //     conformance/lte.
 //   - The factory password stays on the device. It is never in a report, so
 //     no reader receives it from Wendy; the operator who entered it knows it.
+//   - Modem inventory (sem 2026-12-21) is signed by the device in clear
+//     (LteModemReport.inventory) and visible to device viewers (`device:read`,
+//     GetLteModem). Passwords stay sealed.
 //   - A reader needs the permission AND a wrap: `device:lte-credential-read`
 //     on the device (Cloud's gate) and a wrap the device made to one of its
 //     approved sessions (the cryptography). Neither alone reads anything.
@@ -124,10 +127,13 @@ type LteModemServiceClient interface {
 	// the device's current binding.
 	// Signed; payload_type "wendycloud.v2.LteModemRemoval".
 	RemoveLteIntent(ctx context.Context, in *SignedRequest, opts ...grpc.CallOption) (*RemoveLteIntentResponse, error)
-	// The device's binding and last accepted report. Bearer.
-	// Gate: `device:lte-manage` or `device:lte-credential-read` on the device;
-	// without either, or for an unknown device, PERMISSION_DENIED alike.
-	// The report is returned only when the caller holds
+	// The device's binding, modem inventory and last accepted report. Bearer.
+	// Gate: `device:read`, `device:lte-manage` or `device:lte-credential-read`
+	// on the device; without any, or for an unknown device, PERMISSION_DENIED
+	// alike. state and inventory are returned under the gate. The other
+	// binding fields (intent_id, revision, reader_key_ids, removed_at,
+	// revoked_reader_key_ids) need `device:lte-manage` or
+	// `device:lte-credential-read`. The report is returned only when the caller holds
 	// `device:lte-credential-read` on the device AND recipient_key_id is a
 	// live approved session of the caller (RecipientKey.approval; revoked or
 	// waiting keys never qualify) to which the report carries a wrap.
@@ -194,6 +200,9 @@ func (c *lteModemServiceClient) GetLteModem(ctx context.Context, in *GetLteModem
 //     conformance/lte.
 //   - The factory password stays on the device. It is never in a report, so
 //     no reader receives it from Wendy; the operator who entered it knows it.
+//   - Modem inventory (sem 2026-12-21) is signed by the device in clear
+//     (LteModemReport.inventory) and visible to device viewers (`device:read`,
+//     GetLteModem). Passwords stay sealed.
 //   - A reader needs the permission AND a wrap: `device:lte-credential-read`
 //     on the device (Cloud's gate) and a wrap the device made to one of its
 //     approved sessions (the cryptography). Neither alone reads anything.
@@ -273,10 +282,13 @@ type LteModemServiceServer interface {
 	// the device's current binding.
 	// Signed; payload_type "wendycloud.v2.LteModemRemoval".
 	RemoveLteIntent(context.Context, *SignedRequest) (*RemoveLteIntentResponse, error)
-	// The device's binding and last accepted report. Bearer.
-	// Gate: `device:lte-manage` or `device:lte-credential-read` on the device;
-	// without either, or for an unknown device, PERMISSION_DENIED alike.
-	// The report is returned only when the caller holds
+	// The device's binding, modem inventory and last accepted report. Bearer.
+	// Gate: `device:read`, `device:lte-manage` or `device:lte-credential-read`
+	// on the device; without any, or for an unknown device, PERMISSION_DENIED
+	// alike. state and inventory are returned under the gate. The other
+	// binding fields (intent_id, revision, reader_key_ids, removed_at,
+	// revoked_reader_key_ids) need `device:lte-manage` or
+	// `device:lte-credential-read`. The report is returned only when the caller holds
 	// `device:lte-credential-read` on the device AND recipient_key_id is a
 	// live approved session of the caller (RecipientKey.approval; revoked or
 	// waiting keys never qualify) to which the report carries a wrap.
@@ -424,7 +436,8 @@ type DeviceLteServiceClient interface {
 	// accepted again without effect (a retried upload).
 	// INVALID_ARGUMENT: credential set without exactly one wrap per reader of
 	// the current revision, each to that reader at scope kind 4 with key_id =
-	// credential.key_id; wraps without a credential; no credential when an
+	// credential.key_id; wraps without a credential; an inventory field over
+	// 128 bytes; no credential when an
 	// earlier accepted report of this binding carried one (a status-only
 	// report never displaces the last confirmed password); state UNSPECIFIED.
 	// Cloud keeps the last accepted report per device only. A report never
@@ -472,7 +485,8 @@ type DeviceLteServiceServer interface {
 	// accepted again without effect (a retried upload).
 	// INVALID_ARGUMENT: credential set without exactly one wrap per reader of
 	// the current revision, each to that reader at scope kind 4 with key_id =
-	// credential.key_id; wraps without a credential; no credential when an
+	// credential.key_id; wraps without a credential; an inventory field over
+	// 128 bytes; no credential when an
 	// earlier accepted report of this binding carried one (a status-only
 	// report never displaces the last confirmed password); state UNSPECIFIED.
 	// Cloud keeps the last accepted report per device only. A report never
