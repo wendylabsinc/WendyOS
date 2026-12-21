@@ -4,6 +4,7 @@ package main
 
 import (
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"strconv"
@@ -92,22 +93,25 @@ func TestHostPortBindFamiliesTCPAndUDP(t *testing.T) {
 	}
 }
 
+// reserveHostPort returns a free port below the ephemeral range, so an
+// outgoing connection of the test cannot take it before the listener binds.
 func reserveHostPort(t *testing.T, protocol string) uint16 {
 	t.Helper()
-	if protocol == "tcp" {
-		socket, err := net.Listen("tcp6", "[::1]:0")
-		if err != nil {
-			t.Fatal(err)
+	for range 200 {
+		port := 20000 + rand.IntN(10000)
+		address := net.JoinHostPort("::", strconv.Itoa(port))
+		if protocol == "tcp" {
+			if socket, err := net.Listen("tcp", address); err == nil {
+				_ = socket.Close()
+				return uint16(port)
+			}
+		} else if socket, err := net.ListenPacket("udp", address); err == nil {
+			_ = socket.Close()
+			return uint16(port)
 		}
-		defer socket.Close()
-		return uint16(socket.Addr().(*net.TCPAddr).Port)
 	}
-	socket, err := net.ListenPacket("udp6", "[::1]:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer socket.Close()
-	return uint16(socket.LocalAddr().(*net.UDPAddr).Port)
+	t.Fatal("no free " + protocol + " port below the ephemeral range")
+	return 0
 }
 
 func testHostPortEcho(t *testing.T, protocol string) (uint16, func()) {
