@@ -2,7 +2,10 @@ package registrycrypto
 
 import (
 	"bytes"
+	"strings"
 	"testing"
+
+	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
 func TestLTEVectors(t *testing.T) {
@@ -116,5 +119,50 @@ func TestLTEPasswordBounds(t *testing.T) {
 	}
 	if LTEScopeID("d", "i", 7) != "d/i/7" {
 		t.Error("scope id")
+	}
+}
+
+func TestLTEResourceVectors(t *testing.T) {
+	var v struct {
+		Resources []struct {
+			Name, Expect, Resource string
+			Org                    string `json:"organization_id"`
+			Device                 string `json:"device"`
+			Receiving              string `json:"receiving_device"`
+			IntentID               string `json:"intent_id"`
+		} `json:"resource_vectors"`
+	}
+	load(t, "lte-vectors-v1.json", &v)
+	if len(v.Resources) == 0 {
+		t.Fatal("no resource vectors")
+	}
+	for _, c := range v.Resources {
+		uuid := c.Device[strings.LastIndex(c.Device, "/")+1:]
+		ok := c.Device == c.Receiving && LTEResource(c.Org, uuid, c.IntentID) == c.Resource
+		if ok != (c.Expect == "valid") {
+			t.Errorf("%s: got %v", c.Name, ok)
+		}
+	}
+}
+
+func TestCheckLTEServed(t *testing.T) {
+	cred := &cloudpbv2.LteSealedPassword{KeyId: "k"}
+	with := &cloudpbv2.LteModemReport{IntentId: "b", Credential: cred}
+	old := &cloudpbv2.LteModemReport{IntentId: "a", Credential: cred}
+	none := &cloudpbv2.LteModemReport{IntentId: "b"}
+	for name, c := range map[string]struct {
+		report, recovery *cloudpbv2.LteModemReport
+		ok               bool
+	}{
+		"nothing":             {nil, nil, true},
+		"current":             {with, nil, true},
+		"recovery only":       {nil, old, true},
+		"current without":     {none, nil, false},
+		"recovery without":    {nil, &cloudpbv2.LteModemReport{IntentId: "a"}, false},
+		"recovery beside one": {with, old, false},
+	} {
+		if err := CheckLTEServed(c.report, c.recovery); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

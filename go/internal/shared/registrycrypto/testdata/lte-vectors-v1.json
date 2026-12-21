@@ -667,6 +667,358 @@
       ]
     },
     {
+      "name": "removal-keeps-last-password",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "a-confirmed",
+          "sequence": 2,
+          "wraps": 1
+        },
+        {
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "remove"
+        },
+        {
+          "approved": true,
+          "chain": true,
+          "expect": "ok",
+          "key": "k1",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "",
+          "report": "a-confirmed"
+        },
+        {
+          "approved": true,
+          "chain": false,
+          "expect": "ok",
+          "key": "k1",
+          "op": "read",
+          "permission": false,
+          "recovery_report": "",
+          "report": ""
+        },
+        {
+          "approved": false,
+          "chain": false,
+          "expect": "ok",
+          "key": "k1",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "",
+          "report": ""
+        },
+        {
+          "approved": true,
+          "chain": false,
+          "expect": "ok",
+          "key": "kx",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "",
+          "report": ""
+        }
+      ]
+    },
+    {
+      "name": "new-binding-status-only-keeps-recovery",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "a-confirmed",
+          "sequence": 2,
+          "wraps": 1
+        },
+        {
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "remove"
+        },
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "op": "set",
+          "reader_keys": [
+            "kb"
+          ],
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": false,
+          "expect": "ok",
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "b-status",
+          "sequence": 1,
+          "wraps": 0
+        },
+        {
+          "approved": true,
+          "chain": true,
+          "expect": "ok",
+          "key": "k1",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "a-confirmed",
+          "report": ""
+        },
+        {
+          "approved": true,
+          "chain": false,
+          "expect": "ok",
+          "key": "kb",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "",
+          "report": ""
+        },
+        {
+          "approved": true,
+          "chain": false,
+          "expect": "ok",
+          "key": "k1",
+          "op": "read",
+          "permission": false,
+          "recovery_report": "",
+          "report": ""
+        },
+        {
+          "approved": false,
+          "chain": false,
+          "expect": "ok",
+          "key": "k1",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "",
+          "report": ""
+        },
+        {
+          "approved": true,
+          "chain": false,
+          "expect": "ok",
+          "key": "kx",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "",
+          "report": ""
+        },
+        {
+          "credential": false,
+          "expect": "ok",
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "b-status-2",
+          "sequence": 2,
+          "wraps": 0
+        },
+        {
+          "approved": true,
+          "chain": true,
+          "expect": "ok",
+          "key": "k1",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "a-confirmed",
+          "report": ""
+        }
+      ]
+    },
+    {
+      "name": "new-binding-password-replaces-recovery",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "a-confirmed",
+          "sequence": 2,
+          "wraps": 1
+        },
+        {
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "remove"
+        },
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "op": "set",
+          "reader_keys": [
+            "kb"
+          ],
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": false,
+          "expect": "ok",
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "b-status",
+          "sequence": 1,
+          "wraps": 0
+        },
+        {
+          "credential": true,
+          "expect": "ok",
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "b-confirmed",
+          "sequence": 2,
+          "wraps": 1
+        },
+        {
+          "approved": true,
+          "chain": true,
+          "expect": "ok",
+          "key": "kb",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "",
+          "report": "b-confirmed"
+        },
+        {
+          "approved": true,
+          "chain": false,
+          "expect": "ok",
+          "key": "k1",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "",
+          "report": ""
+        },
+        {
+          "approved": true,
+          "chain": false,
+          "expect": "ok",
+          "key": "kb",
+          "op": "read",
+          "permission": false,
+          "recovery_report": "",
+          "report": ""
+        }
+      ]
+    },
+    {
+      "name": "no-password-ever-no-recovery",
+      "steps": [
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "set",
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": false,
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "a-status",
+          "sequence": 1,
+          "wraps": 0
+        },
+        {
+          "expect": "ok",
+          "intent_id": "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f",
+          "op": "remove"
+        },
+        {
+          "expect": "ok",
+          "factory": true,
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "op": "set",
+          "reader_keys": [
+            "kb"
+          ],
+          "readers": 1,
+          "replace_modem": false,
+          "revision": 1
+        },
+        {
+          "credential": false,
+          "expect": "ok",
+          "intent_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "intent_revision": 1,
+          "op": "report",
+          "payload": "b-status",
+          "sequence": 1,
+          "wraps": 0
+        },
+        {
+          "approved": true,
+          "chain": false,
+          "expect": "ok",
+          "key": "k1",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "",
+          "report": ""
+        },
+        {
+          "approved": true,
+          "chain": false,
+          "expect": "ok",
+          "key": "kb",
+          "op": "read",
+          "permission": true,
+          "recovery_report": "",
+          "report": ""
+        }
+      ]
+    },
+    {
       "name": "inventory-field-at-limit",
       "steps": [
         {

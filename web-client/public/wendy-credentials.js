@@ -42,6 +42,23 @@ self.wendyCredentials = (() => {
     if (!aad.startsWith("operator-key:")) throw new Error("Invalid key label");
     return aad.slice("operator-key:".length);
   };
+  const KEY_KINDS = ["registry", "approval"];
+  // This browser's session keys (WDY-4375 "Also ruled": the machine's key
+  // survives logout and login of the same account) live outside the sign-in
+  // records, one entry per account: "keys:" + a label naming the auth issuer,
+  // tenant and subject. Sign-out never touches them; nothing else reads them.
+  const KEYS = "keys:";
+  const keysOf = (label) => {
+    if (typeof label !== "string" || !label.startsWith("session-key\n"))
+      throw new Error("Invalid key label");
+    return KEYS + label;
+  };
+  // registry: registryWrappingKey, registryIV, wrappedRegistryKey; likewise approval.
+  const keyFields = (kind) => {
+    if (!KEY_KINDS.includes(kind)) throw new Error("Invalid key kind");
+    const Kind = kind[0].toUpperCase() + kind.slice(1);
+    return { wrapping: kind + "WrappingKey", iv: kind + "IV", wrapped: "wrapped" + Kind + "Key" };
+  };
   const sessionOf = (record) =>
     typeof record === "string" ? record : (record?.session ?? "");
   async function migrate() {
@@ -75,6 +92,7 @@ self.wendyCredentials = (() => {
       (key) =>
         key !== CURRENT &&
         key !== LEGACY &&
+        !key.startsWith(KEYS) &&
         (!tenant || key.startsWith(tenant + ":")),
     );
   }
@@ -136,70 +154,91 @@ self.wendyCredentials = (() => {
         wrappingKey,
         seed,
       );
-      // A token refresh rewrites the record; this browser's registry key stays.
+      // A token refresh rewrites the record; this browser's registry and
+      // approval keys stay.
       const previous = await get(slot);
-      const { registryWrappingKey, registryIV, wrappedRegistryKey } =
-        typeof previous === "object" && previous ? previous : {};
+      const kept = {};
+      if (typeof previous === "object" && previous) {
+        for (const kind of KEY_KINDS)
+          for (const field of Object.values(keyFields(kind)))
+            kept[field] = previous[field];
+        kept.lteKept = previous.lteKept;
+      }
       await transaction("readwrite", (store) => {
-        store.put(
-          {
-            session,
-            wrappingKey,
-            iv,
-            wrappedSeed,
-            registryWrappingKey,
-            registryIV,
-            wrappedRegistryKey,
-          },
-          slot,
-        );
+        store.put({ session, wrappingKey, iv, wrappedSeed, ...kept }, slot);
         return store.put(slot, CURRENT);
       });
       current = slot;
     },
-    // This browser's registry encryption key (one per operator device, WDY-3968),
-    // wrapped like the seed under its own non-extractable key, in the sign-in's
-    // record: it survives token refreshes and goes with sign-out.
-    loadRegistryKey: async (aad) => {
+    // Before the per-account key store, the registry key was kept in the
+    // sign-in record; the worker reads it once to move it (loadSessionKey).
+    loadRegistryKey: async (aad, kind = "registry") => {
+      const f = keyFields(kind);
       const record = await get(slotOf(aad));
-      if (!record?.wrappedRegistryKey) return undefined;
+      if (!record?.[f.wrapped]) return undefined;
       return new Uint8Array(
         await crypto.subtle.decrypt(
           {
             name: "AES-GCM",
-            iv: record.registryIV,
-            additionalData: new TextEncoder().encode("registry-" + aad),
+            iv: record[f.iv],
+            additionalData: new TextEncoder().encode(kind + "-" + aad),
           },
-          record.registryWrappingKey,
-          record.wrappedRegistryKey,
+          record[f.wrapping],
+          record[f.wrapped],
         ),
       );
     },
-    saveRegistryKey: async (aad, key) => {
+    // The last LTE report shown per device and intent_id (WDY-4690), so a
+    // replayed older report is refused after a reload. Per sign-in; goes with
+    // sign-out. Values are JSON strings written by the worker.
+    loadLteKept: async (aad, device) => {
+      const record = await get(slotOf(aad));
+      return record?.lteKept?.[device] ?? "";
+    },
+    saveLteKept: async (aad, device, value) => {
       const slot = slotOf(aad);
-      const registryWrappingKey = await crypto.subtle.generateKey(
+      const record = await get(slot);
+      if (typeof record?.session !== "string")
+        throw new Error("No saved sign-in for LTE reports");
+      await transaction("readwrite", (store) =>
+        store.put(
+          { ...record, lteKept: { ...record.lteKept, [device]: value } },
+          slot,
+        ),
+      );
+    },
+    // An account's session key of kind ("registry" or "approval"), wrapped
+    // under its own non-extractable AES-GCM key with the label and kind as
+    // additional data, so an entry copied to another account does not open.
+    loadSessionKey: async (label, kind) => {
+      keyFields(kind);
+      const entry = (await get(keysOf(label)))?.[kind];
+      if (!entry) return undefined;
+      return new Uint8Array(
+        await crypto.subtle.decrypt(
+          { name: "AES-GCM", iv: entry.iv, additionalData: new TextEncoder().encode(kind + "\n" + label) },
+          entry.wrappingKey,
+          entry.wrapped,
+        ),
+      );
+    },
+    saveSessionKey: async (label, key, kind) => {
+      keyFields(kind);
+      const wrappingKey = await crypto.subtle.generateKey(
         { name: "AES-GCM", length: 256 },
         false,
         ["encrypt", "decrypt"],
       );
-      const registryIV = crypto.getRandomValues(new Uint8Array(12));
-      const wrappedRegistryKey = await crypto.subtle.encrypt(
-        {
-          name: "AES-GCM",
-          iv: registryIV,
-          additionalData: new TextEncoder().encode("registry-" + aad),
-        },
-        registryWrappingKey,
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const wrapped = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv, additionalData: new TextEncoder().encode(kind + "\n" + label) },
+        wrappingKey,
         key,
       );
-      const record = await get(slot);
-      if (typeof record?.session !== "string")
-        throw new Error("No saved sign-in for the registry key");
+      const slot = keysOf(label);
+      const entry = (await get(slot)) || {};
       await transaction("readwrite", (store) =>
-        store.put(
-          { ...record, registryWrappingKey, registryIV, wrappedRegistryKey },
-          slot,
-        ),
+        store.put({ ...entry, [kind]: { wrappingKey, iv, wrapped } }, slot),
       );
     },
     clear: async () => {
