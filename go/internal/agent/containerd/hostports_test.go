@@ -2,6 +2,7 @@ package containerd
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -90,5 +91,26 @@ func TestCheckHostPortsPassesTheAppsOwnListener(t *testing.T) {
 	stubHostPorts(t, true, "app", "a.first")
 	if err := c.checkHostPorts(t.Context(), "app", hostWeb); err != nil {
 		t.Fatalf("the app's own listener refused: %v", err)
+	}
+}
+
+// Host-exposed ports of an isolated app are opened by the agent, not the app.
+// The agent checks them before the running version is replaced.
+func TestCheckHostPortsRefusesUnavailableHostExposure(t *testing.T) {
+	stubHostPorts(t, false)
+	mdns := &recordingMDNS{hostPortsErr: errors.New("host tcp port 18080 is already used by app com.example.y")}
+	c := &Client{meshMDNS: mdns}
+	virtual := []appconfig.Entitlement{{Type: appconfig.EntitlementNetwork, Mode: "virtual",
+		Ports: []appconfig.PortMapping{{Host: 18080, Container: 8080, Expose: []string{"host"}}}}}
+	err := c.checkHostPorts(t.Context(), "com.example.z", virtual)
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "com.example.y") {
+		t.Fatalf("err = %v, want a FailedPrecondition naming com.example.y", err)
+	}
+	if len(mdns.checked) != 1 || len(mdns.checked[0]) != 1 || mdns.checked[0][0].Host != 18080 {
+		t.Fatalf("catalog checked %+v, want the app's host-exposed port", mdns.checked)
+	}
+	mdns.hostPortsErr = nil
+	if err := c.checkHostPorts(t.Context(), "com.example.z", virtual); err != nil {
+		t.Fatalf("available host exposure refused: %v", err)
 	}
 }

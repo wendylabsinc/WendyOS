@@ -33,6 +33,9 @@ func (*meshCatalogManager) StartMeshApp(string, string, string, string, string, 
 	return nil
 }
 func (*meshCatalogManager) StopMeshApp(string) {}
+func (*meshCatalogManager) CheckHostPorts(string, []appconfig.PortMapping) error {
+	return nil
+}
 func (*meshCatalogManager) SetGatewayOffer(enabled bool) error {
 	if enabled {
 		return errors.New("net catalog is unavailable on this platform")

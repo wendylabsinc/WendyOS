@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
@@ -42,23 +43,85 @@ type hostPorts struct {
 	loopbackOnly bool
 }
 
-func (p *hostPorts) acquire(protocol, bind string, port uint16, ip string, container uint16) (func(), string, error) {
-	lan := bind == "" && !p.loopbackOnly
+// listenAddress is the address a listener for bind actually uses.
+func (p *hostPorts) listenAddress(bind string) (netip.Addr, error) {
 	address, err := appconfig.HostBindAddress(bind)
 	if err != nil {
-		return nil, "", err
+		return netip.Addr{}, err
 	}
 	if p.loopbackOnly {
 		if address.Is6() && !address.IsUnspecified() {
-			address = netip.IPv6Loopback()
-		} else {
-			address = netip.AddrFrom4([4]byte{127, 0, 0, 1})
+			return netip.IPv6Loopback(), nil
 		}
+		return netip.AddrFrom4([4]byte{127, 0, 0, 1}), nil
 	}
 	if zone := address.Zone(); zone != "" {
 		if iface, err := net.InterfaceByName(zone); err == nil {
 			address = address.WithZone(strconv.Itoa(iface.Index))
 		}
+	}
+	return address, nil
+}
+
+func listenNetwork(protocol string, address netip.Addr) string {
+	if address.Is4() {
+		return protocol + "4"
+	}
+	if !address.IsUnspecified() {
+		return protocol + "6"
+	}
+	return protocol
+}
+
+// ipv6Unavailable means a dual-stack wildcard must fall back to IPv4.
+func ipv6Unavailable(err error) bool {
+	return errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EPROTONOSUPPORT) || errors.Is(err, syscall.EADDRNOTAVAIL)
+}
+
+// free reports whether a listener for bind and port could open now.
+func (p *hostPorts) free(protocol, bind string, port uint16) error {
+	address, err := p.listenAddress(bind)
+	if err != nil {
+		return err
+	}
+	try := func(network, host string) error {
+		addr := net.JoinHostPort(host, strconv.Itoa(int(port)))
+		if protocol == "udp" {
+			conn, err := net.ListenPacket(network, addr)
+			if err == nil {
+				_ = conn.Close()
+			}
+			return err
+		}
+		listener, err := net.Listen(network, addr)
+		if err == nil {
+			_ = listener.Close()
+		}
+		return err
+	}
+	err = try(listenNetwork(protocol, address), address.String())
+	if address.Is6() && address.IsUnspecified() && ipv6Unavailable(err) {
+		err = try(protocol+"4", "0.0.0.0")
+	}
+	return err
+}
+
+// held lists the protocol and port of every listener.
+func (p *hostPorts) held() []hostPortKey {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	keys := make([]hostPortKey, 0, len(p.entries))
+	for key := range p.entries {
+		keys = append(keys, hostPortKey{protocol: key.protocol, port: key.port})
+	}
+	return keys
+}
+
+func (p *hostPorts) acquire(protocol, bind string, port uint16, ip string, container uint16) (func(), string, error) {
+	lan := bind == "" && !p.loopbackOnly
+	address, err := p.listenAddress(bind)
+	if err != nil {
+		return nil, "", err
 	}
 	bind = address.String()
 	key := hostPortKey{protocol, bind, port, lan}
@@ -76,15 +139,8 @@ func (p *hostPorts) acquire(protocol, bind string, port uint16, ip string, conta
 			return meshcatalog.OpenFilteredEndpoint(network, net.JoinHostPort(host, strconv.Itoa(int(port))), nil,
 				func(ctx context.Context) (net.Conn, error) { return dialer.DialContext(ctx, protocol, target) }, admit)
 		}
-		network := protocol
-		if address.Is4() {
-			network += "4"
-		} else if !address.IsUnspecified() {
-			network += "6"
-		}
-		close, err := open(network, bind)
-		if address.Is6() && address.IsUnspecified() &&
-			(errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EPROTONOSUPPORT) || errors.Is(err, syscall.EADDRNOTAVAIL)) {
+		close, err := open(listenNetwork(protocol, address), bind)
+		if address.Is6() && address.IsUnspecified() && ipv6Unavailable(err) {
 			bind = "0.0.0.0"
 			close, err = open(protocol+"4", bind)
 		}
@@ -109,4 +165,39 @@ func (p *hostPorts) acquire(protocol, bind string, port uint16, ip string, conta
 			delete(p.entries, key)
 		}
 	}), entry.bind, nil
+}
+
+// CheckHostPorts reports whether an app's host-exposed ports can listen, so
+// a deploy that cannot start is refused before the running version is
+// replaced. The app's own listeners count as free.
+func (m *meshCatalogManager) CheckHostPorts(appID string, ports []appconfig.PortMapping) error {
+	m.mu.Lock()
+	probe := hostPorts{loopbackOnly: m.localOnly}
+	holders := map[hostPortKey][]string{}
+	for _, app := range m.apps {
+		for _, key := range app.hostPorts.held() {
+			holders[key] = append(holders[key], app.appID)
+		}
+	}
+	m.mu.Unlock()
+	for _, port := range ports {
+		if port.Scope()&appconfig.DiscoveryHost == 0 {
+			continue
+		}
+		protocol := port.Protocol
+		if protocol == "" {
+			protocol = "tcp"
+		}
+		owners := holders[hostPortKey{protocol: protocol, port: port.Host}]
+		if slices.Contains(owners, appID) {
+			continue
+		}
+		if err := probe.free(protocol, port.BindAddress, port.Host); err != nil {
+			if len(owners) > 0 {
+				return fmt.Errorf("host %s port %d is already used by app %s", protocol, port.Host, owners[0])
+			}
+			return fmt.Errorf("host %s port %d is unavailable: %w", protocol, port.Host, err)
+		}
+	}
+	return nil
 }

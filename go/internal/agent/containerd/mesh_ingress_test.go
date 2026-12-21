@@ -22,6 +22,14 @@ type recordingMDNS struct {
 	policies []appconfig.ServiceDiscoveryPolicy
 	netns    []string
 	onStop   func()
+	// hostPortsErr is what CheckHostPorts returns; checked records its calls.
+	hostPortsErr error
+	checked      [][]appconfig.PortMapping
+}
+
+func (m *recordingMDNS) CheckHostPorts(_ string, ports []appconfig.PortMapping) error {
+	m.checked = append(m.checked, ports)
+	return m.hostPortsErr
 }
 
 func (m *recordingMDNS) StartMeshApp(containerName, appID, ip, bridge, netnsPath, gateway string, ports []appconfig.PortMapping, policy appconfig.ServiceDiscoveryPolicy) error {

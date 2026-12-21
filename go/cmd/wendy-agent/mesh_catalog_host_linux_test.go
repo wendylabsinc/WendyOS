@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -194,5 +195,47 @@ func TestHostExposureDefaultBindAdmitsOnlyLANDestinations(t *testing.T) {
 			release()
 		}
 		closeBackend()
+	}
+}
+
+// Host-exposed ports are checked before a deploy replaces the running
+// version: another app's listener or a foreign process refuses the deploy,
+// while the app's own listener lets a redeploy through.
+func TestCheckHostPortsBeforeReplace(t *testing.T) {
+	manager := newMeshCatalogManager(t.TempDir(), meshingress.NewRegistry(), zap.NewNop())
+	backend, closeBackend := testHostPortEcho(t, "tcp")
+	defer closeBackend()
+	held := reserveHostPort(t, "tcp")
+	exposed := func(port uint16) []appconfig.PortMapping {
+		return []appconfig.PortMapping{{Host: port, Container: backend, Expose: []string{"host"}, BindAddress: "127.0.0.1"}}
+	}
+	if err := manager.StartMeshApp("owner", "com.example.owner", "127.0.0.1", "lo", "/proc/self/ns/net", "127.0.0.1",
+		exposed(held), appconfig.ServiceDiscoveryPolicy{}); err != nil {
+		t.Fatal(err)
+	}
+	defer manager.StopMeshApp("owner")
+	if err := manager.CheckHostPorts("com.example.owner", exposed(held)); err != nil {
+		t.Fatalf("redeploy over the app's own listener refused: %v", err)
+	}
+	err := manager.CheckHostPorts("com.example.other", exposed(held))
+	if err == nil || !strings.Contains(err.Error(), "com.example.owner") {
+		t.Fatalf("port held by another app: got %v, want an error naming com.example.owner", err)
+	}
+	foreign, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer foreign.Close()
+	busy := uint16(foreign.Addr().(*net.TCPAddr).Port)
+	if err := manager.CheckHostPorts("com.example.other", exposed(busy)); err == nil {
+		t.Fatal("port held by another process passed the check")
+	}
+	free := reserveHostPort(t, "tcp")
+	if err := manager.CheckHostPorts("com.example.other", exposed(free)); err != nil {
+		t.Fatalf("free port refused: %v", err)
+	}
+	peerOnly := []appconfig.PortMapping{{Host: busy, Container: backend}}
+	if err := manager.CheckHostPorts("com.example.other", peerOnly); err != nil {
+		t.Fatalf("a port not exposed on the host was checked: %v", err)
 	}
 }

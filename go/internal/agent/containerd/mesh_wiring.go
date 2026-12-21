@@ -102,6 +102,8 @@ type meshDNSService interface {
 type meshMDNSService interface {
 	StartMeshApp(containerName, appID, ip, bridge, netnsPath, gateway string, ports []appconfig.PortMapping, discovery appconfig.ServiceDiscoveryPolicy) error
 	StopMeshApp(containerName string)
+	// CheckHostPorts reports whether the app's host-exposed ports can listen.
+	CheckHostPorts(appID string, ports []appconfig.PortMapping) error
 }
 
 // Narrow network seams let ingress authorization tests exercise the real
