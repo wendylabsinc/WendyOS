@@ -79,6 +79,7 @@ type publishedEndpoint struct {
 
 func virtualPorts(e Entitlement) (map[publishedEndpoint]uint16, error) {
 	ports := make(map[publishedEndpoint]uint16, len(e.Ports))
+	peers := make(map[publishedEndpoint]bool, len(e.Ports))
 	for _, p := range e.Ports {
 		if p.Protocol == "" {
 			p.Protocol = "tcp"
@@ -95,6 +96,14 @@ func virtualPorts(e Entitlement) (map[publishedEndpoint]uint16, error) {
 			return nil, fmt.Errorf("virtual network port %d/%s is published more than once", p.Host, p.Protocol)
 		}
 		ports[key] = p.Container
+		// The agent serves Wendy Net and Cloud from one listener per port.
+		if p.Scope()&DiscoveryPeers != 0 {
+			peer := publishedEndpoint{host: p.Host, protocol: p.Protocol}
+			if peers[peer] {
+				return nil, fmt.Errorf("virtual network port %d/%s reaches Wendy Net or Cloud from more than one entry; list both in one expose", p.Host, p.Protocol)
+			}
+			peers[peer] = true
+		}
 	}
 	return ports, nil
 }
