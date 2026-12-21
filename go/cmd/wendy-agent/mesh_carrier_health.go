@@ -184,7 +184,14 @@ func runMeshCarrier(ctx context.Context, retry time.Duration, report func(localm
 			err = errors.New("mesh connection stopped unexpectedly")
 		}
 		report(localmesh.CarrierStatus{Err: err})
-		timer := time.NewTimer(retry)
+		// Providers may slow retries after diagnosing a persistent local
+		// fault. Never shorten the base interval or delay other carriers.
+		delay := retry
+		var hint interface{ CarrierRetryDelay() time.Duration }
+		if errors.As(err, &hint) {
+			delay = max(delay, hint.CarrierRetryDelay())
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

@@ -125,10 +125,56 @@ func TestSensorLinkSubscribersDecodeWithoutOpeningLoopback(t *testing.T) {
 }
 
 func TestSensorLinkLateViewerKeyframeInterval(t *testing.T) {
-	_, available, skip := derivedTestGStreamer(t)
+	launch, available, skip := derivedTestGStreamer(t)
 	if enc, err := derivedLayerEncoder(available); err != nil || enc.element != "x264enc" {
 		skip("this test measures the x264enc keyframe interval")
 	}
+	t.Run("full resolution at 1 Hz retains color", func(t *testing.T) {
+		const width, height = 2048, 1536
+		frame := ros2camera.Frame{
+			Data: redGreenJPEG(t, width, height), Width: width, Height: height,
+			Codec: ros2camera.CodecMJPEG, FrameRate: 30,
+		}
+		feed := NewSensorFrameFeed()
+		now := time.Now()
+		for i := 4; i > 0; i-- {
+			feed.publishAt(sensorLinkTestPath, frame, now.Add(-time.Duration(i)*time.Second))
+		}
+		var nativeID int
+		var native chan *videoFrame
+		capture := feed.captureForTest(t, &agentpb.StreamVideoRequest{}, func(h *deviceHub) {
+			nativeID, native, _ = h.subscribeKind(nativeFrames)
+		})
+		capture.write(t, frame)
+		waitForFrame(t, native, "the native JPEG")
+		id, viewer, err := capture.hub.subscribe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer capture.hub.unsubscribe(id)
+		capture.hub.unsubscribe(nativeID)
+		waitUntil(t, "the encoder takes frames", func() bool {
+			layer := capture.hub.derived.Load()
+			return layer != nil && layer.feeding.Load()
+		})
+		// Once x264 exhausts its initial bit budget it can still emit valid,
+		// independently decodable keyframes whose pixels are all gray.
+		var last *videoFrame
+		for i := range 96 {
+			feed.publishAt(sensorLinkTestPath, frame, now.Add(time.Duration(i+1)*time.Second))
+			last = waitForFrame(t, viewer, "an H.264 keyframe")
+		}
+		if !h264RecoveryPoint(last.data) {
+			t.Fatal("late viewer cannot start on the last frame")
+		}
+		pixels, stderr, err := decodeH264ToRGB(t.Context(), launch, nil, last.data)
+		if err != nil || len(pixels) != width*height*3 {
+			t.Fatalf("decoding full-resolution keyframe: bytes=%d err=%v stderr=%s", len(pixels), err, stderr)
+		}
+		if err := redGreenMismatch(pixels, width, height); err != nil {
+			t.Fatal(err)
+		}
+	})
 	reconnect := func(t *testing.T, disconnectAgain bool) {
 		t.Helper()
 		var nativeID int

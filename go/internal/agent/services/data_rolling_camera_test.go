@@ -111,19 +111,20 @@ func TestSensorLinkDerivedKeyframeInterval(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		args := layer.pipelineArgs(pipelineShape{encode: true})
-		if !slices.Contains(args, fmt.Sprintf("key-int-max=%d", tc.interval)) {
-			t.Errorf("%s at %d fps, want keyframe interval %d: %v", tc.path, tc.fps, tc.interval, args)
+		check := func(wantFPS uint32, wantInterval int) {
+			t.Helper()
+			args, fps := layer.pipelineArgsFor(t.Context(), pipelineShape{encode: true})
+			if fps != wantFPS || !slices.Contains(args, fmt.Sprintf("key-int-max=%d", wantInterval)) {
+				t.Errorf("%s at %d fps: want input %d fps and keyframe interval %d, got %d fps and %v", tc.path, tc.fps, wantFPS, wantInterval, fps, args)
+			}
 		}
+		check(layer.framerate, tc.interval)
 		if isSensorLinkCameraPath(tc.path) {
 			layer.observedFrameRate = func(context.Context) uint32 { return 0 }
-			if got := layer.keyframeInterval(t.Context()); got != tc.interval {
-				t.Errorf("missing arrival timing: got %d, want %d", got, tc.interval)
-			}
+			check(layer.framerate, tc.interval)
 			layer.observedFrameRate = func(context.Context) uint32 { return 10 }
-			if got, want := layer.keyframeInterval(t.Context()), keyframeIntervalFrames(min(layer.framerate, 10)); got != want {
-				t.Errorf("measured SensorLink rate: got %d, want %d", got, want)
-			}
+			fps := min(layer.framerate, 10)
+			check(fps, keyframeIntervalFrames(fps))
 		}
 	}
 }

@@ -410,23 +410,26 @@ type derivedBranch struct {
 	tail  string
 }
 
-// At encoder launch use the observed rate when delivery is slower than
-// the input caps suggest. Without timing, a slow SensorLink JPEG board
-// should still give a new subscriber a keyframe within two pictures.
-func (l *derivedLayer) keyframeInterval(ctx context.Context) int {
+// The encoder can start long after capture begins. Sample once per launch
+// so the keyframe interval and rate control use the same measurement.
+func (l *derivedLayer) encoderTiming(ctx context.Context) (fps uint32, gop int) {
 	if l.observedFrameRate != nil {
-		if fps := l.observedFrameRate(ctx); fps > 0 {
-			return keyframeIntervalFrames(min(fps, l.framerate))
+		fps = min(l.observedFrameRate(ctx), l.framerate)
+		if fps > 0 {
+			return fps, keyframeIntervalFrames(fps)
 		}
 	}
-	gop := keyframeIntervalFrames(l.framerate)
+	// Without timing, keep the nominal rate but give a new SensorLink
+	// JPEG subscriber a keyframe within two pictures.
+	gop = keyframeIntervalFrames(l.framerate)
 	if l.format == videoCodecMJPEG && isSensorLinkCameraPath(l.device) {
-		return min(gop, 2)
+		gop = min(gop, 2)
 	}
-	return gop
+	return l.framerate, gop
 }
 
-func (l *derivedLayer) pipelineArgsFor(ctx context.Context, shape pipelineShape) []string {
+func (l *derivedLayer) pipelineArgsFor(ctx context.Context, shape pipelineShape) ([]string, uint32) {
+	inputFPS := l.framerate
 	picturesFD, encodedFD := outputFDs(shape)
 	var outputs []derivedBranch
 	next := rawTapFD
@@ -436,7 +439,13 @@ func (l *derivedLayer) pipelineArgsFor(ctx context.Context, shape pipelineShape)
 		next++
 	}
 	if shape.encode {
-		gop := l.keyframeInterval(ctx)
+		fps, gop := l.encoderTiming(ctx)
+		// x264 divides its bitrate by the frame rate in the input caps.
+		// Budgeting for 30 fps while encoding a 1 Hz SensorLink camera as
+		// all keyframes can leave only enough bits for a flat gray picture.
+		if l.encoder.element == "x264enc" {
+			inputFPS = fps
+		}
 		encoder := shape.encoderSegment(l.encoder.element, l.encoder.hasH264Parse, gop)
 		outputs = append(outputs, derivedBranch{leakyRawQueue, shape.encodeSize, fmt.Sprintf("%s ! gdppay ! fdsink fd=%d", encoder, encodedFD)})
 		next++
@@ -454,7 +463,7 @@ func (l *derivedLayer) pipelineArgsFor(ctx context.Context, shape pipelineShape)
 			pipeline += " " + derivedTeeName + ". ! " + branch
 		}
 	}
-	return append([]string{l.gstPath, "-q"}, strings.Fields(pipeline)...)
+	return append([]string{l.gstPath, "-q"}, strings.Fields(pipeline)...), inputFPS
 }
 
 // scaledBy is the decoder's stages and each output's branch after them, with
@@ -607,7 +616,7 @@ func (l *derivedLayer) runChild(ctx context.Context, shape pipelineShape) (stopp
 		l.feeding.Store(true)
 		defer l.feeding.Store(false)
 	}
-	args := l.pipelineArgsFor(childCtx, shape)
+	args, inputFPS := l.pipelineArgsFor(childCtx, shape)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -666,6 +675,7 @@ func (l *derivedLayer) runChild(ctx context.Context, shape pipelineShape) (stopp
 	}
 	l.childRuns.Add(1)
 	l.logger.Info("derived frame pipeline started", zap.String("device", l.device), zap.String("decoder", l.decoder.element),
+		zap.Uint32("input_fps", inputFPS),
 		zap.String("encoder", l.encoder.element), zap.Bool("encodes", shape.encode), zap.Bool("pictures", shape.pixels),
 		zap.String("scaled_pictures", string(shape.scaled)), zap.Stringer("encode_size", shape.encodeSize))
 	before := l.counts()
@@ -680,7 +690,7 @@ func (l *derivedLayer) runChild(ctx context.Context, shape pipelineShape) (stopp
 
 	ended := make(chan error, 2+len(outputs))
 	var running sync.WaitGroup
-	running.Go(func() { ended <- l.feedChild(childCtx, stdinW) })
+	running.Go(func() { ended <- l.feedChild(childCtx, stdinW, inputFPS) })
 	running.Go(func() { ended <- l.watchChild(childCtx, started) })
 	for _, output := range outputs {
 		running.Go(func() { ended <- l.publishOutput(output) })
@@ -719,9 +729,9 @@ func (l *derivedLayer) discardQueuedFrames() {
 // feedChild gives the child whole frames that hold a picture, from one decoding
 // can start on, and waits for the next such frame after any frame it did not
 // feed: one that never reached it, or one the driver flagged or cut short.
-func (l *derivedLayer) feedChild(ctx context.Context, stdin *os.File) error {
+func (l *derivedLayer) feedChild(ctx context.Context, stdin *os.File, inputFPS uint32) error {
 	gdp := &gdpWriter{w: stdin}
-	if err := gdp.streamHeader(l.transform.inputCaps(l.width, l.height, l.framerate)); err != nil {
+	if err := gdp.streamHeader(l.transform.inputCaps(l.width, l.height, inputFPS)); err != nil {
 		return fmt.Errorf("child stopped reading frames: %w", err)
 	}
 	started := time.Now()
