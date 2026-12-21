@@ -1,6 +1,7 @@
 package registrycrypto
 
 import (
+	"bytes"
 	"crypto/mldsa"
 	"crypto/x509"
 	"errors"
@@ -262,4 +263,54 @@ func registered(payload []byte, organizationID string) (*cloudpbv2.RegisterEncry
 		}
 	}
 	return &req, nil
+}
+
+// ApproveSession signs the approval of targetKeyID, a session of me (the
+// signed-in user), by this session (myKeyID, approvalKey), after verifying
+// resp (GetRecipientKeys for me) against anchors. The target must be a
+// verified waiting key of me. This session approves itself (the root) only
+// when no key of me verifies approved and resp lists no approvers; otherwise
+// it must itself verify approved. It returns ApproveSessionRequest bytes for
+// the caller to sign. The caller has shown the target's machine name and
+// registration time to its operator, who confirmed.
+func ApproveSession(resp *cloudpbv2.GetRecipientKeysResponse, anchors []*x509.Certificate, organizationID, me, myKeyID, targetKeyID string, approvalKey *mldsa.PrivateKey) ([]byte, error) {
+	keys, conflicted := VerifyRecipients(resp, anchors, organizationID)
+	if conflicted[me] {
+		return nil, errors.New("your approved sessions chain to two roots; ask an organization admin")
+	}
+	var mine, target *Recipient
+	anyApproved := len(resp.GetApprovers()) > 0
+	for i, k := range keys {
+		if k.Principal != me {
+			continue
+		}
+		anyApproved = anyApproved || k.Approved
+		if k.KeyID == myKeyID {
+			mine = &keys[i]
+		}
+		if k.KeyID == targetKeyID {
+			target = &keys[i]
+		}
+	}
+	switch {
+	case mine == nil:
+		return nil, errors.New("this browser's session key is not registered or does not verify")
+	case !bytes.Equal(mine.approvalPublicKey, approvalKey.PublicKey().Bytes()):
+		return nil, errors.New("this browser's approval key is not the registered one; register this session again")
+	case target == nil:
+		return nil, errors.New("the session to approve is not a verified session of yours")
+	case target.Approved:
+		return nil, errors.New("the session is already approved")
+	case len(target.approvalPublicKey) == 0:
+		return nil, errors.New("the session has no approval key and cannot be approved")
+	case target == mine && anyApproved:
+		return nil, errors.New("another session of yours is approved; approve this one from there")
+	case target != mine && !mine.Approved:
+		return nil, errors.New("this browser's session is not approved")
+	}
+	signed, err := SignApproval(approvalKey, &cloudpbv2.SessionApproval{OrganizationId: organizationID, User: me, KeyId: targetKeyID, ApproverKeyId: myKeyID})
+	if err != nil {
+		return nil, err
+	}
+	return proto.Marshal(&cloudpbv2.ApproveSessionRequest{OrganizationId: organizationID, Approval: signed})
 }

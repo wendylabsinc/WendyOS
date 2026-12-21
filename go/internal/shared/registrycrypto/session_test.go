@@ -312,3 +312,89 @@ func TestLTEReportRoundTrip(t *testing.T) {
 		t.Error("credential opened without a wrap")
 	}
 }
+
+func TestApproveSessionAndLTEIntent(t *testing.T) {
+	p := newTestPKI(t)
+	alice := "spiffe://wendy.sh/tenant/" + p.tenant + "/operator/alice"
+	deviceUUID := "7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f"
+	device := "spiffe://wendy.sh/tenant/" + p.tenant + "/device/" + deviceUUID
+	first, firstKey := p.session(t, alice)
+	second, secondKey := p.session(t, alice)
+	resp := &cloudpbv2.GetRecipientKeysResponse{Keys: []*cloudpbv2.RecipientKey{firstKey, secondKey}}
+
+	// A waiting session cannot approve another; it can make the root.
+	if _, err := ApproveSession(resp, p.anchors, p.tenant, alice, first.keyID, second.keyID, first.approval); err == nil {
+		t.Fatal("waiting session approved another")
+	}
+	if _, err := ApproveSession(resp, p.anchors, p.tenant, alice, first.keyID, first.keyID, second.approval); err == nil {
+		t.Fatal("approved with an approval key that is not the registered one")
+	}
+	approveRoot := func() {
+		payload, err := ApproveSession(resp, p.anchors, p.tenant, alice, first.keyID, first.keyID, first.approval)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var req cloudpbv2.ApproveSessionRequest
+		if err := proto.Unmarshal(payload, &req); err != nil {
+			t.Fatal(err)
+		}
+		firstKey.Approval = req.GetApproval()
+	}
+	approveRoot()
+	// No second root; the root approves the other session.
+	if _, err := ApproveSession(resp, p.anchors, p.tenant, alice, second.keyID, second.keyID, second.approval); err == nil {
+		t.Fatal("second root made")
+	}
+	payload, err := ApproveSession(resp, p.anchors, p.tenant, alice, first.keyID, second.keyID, first.approval)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req cloudpbv2.ApproveSessionRequest
+	_ = proto.Unmarshal(payload, &req)
+	secondKey.Approval = req.GetApproval()
+
+	devKEM, _ := KEM.GenerateKey()
+	devKey := &cloudpbv2.RecipientKey{Principal: device, Registration: p.sign(t, device, registerDeviceKey, Registration(p.tenant, devKEM.PublicKey())), ChainDer: p.chain}
+	_, waiting := p.session(t, alice)
+	resp.Keys = append(resp.Keys, devKey, waiting)
+	in := LTEIntent{Device: device, IntentID: "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f", Revision: 1, ReaderKeyIDs: []string{first.keyID, second.keyID}, FactoryPassword: "factory", ValidUntil: time.Now().Add(time.Hour)}
+	payload, readers, err := BuildLTEIntent(resp, p.anchors, p.tenant, in)
+	if err != nil || len(readers) != 2 {
+		t.Fatalf("intent: %v", err)
+	}
+	var intent cloudpbv2.LteModemIntent
+	if err := proto.Unmarshal(payload, &intent); err != nil {
+		t.Fatal(err)
+	}
+	w := Wrap{p.tenant, ScopeLTEFactory, LTEScopeID(deviceUUID, in.IntentID, 1), intent.GetFactoryPassword().GetKeyId(), RecipientDevice, device, KeyID(devKEM.PublicKey().Bytes())}
+	key, err := w.Open(devKEM, intent.GetFactoryWrap().GetEnc(), intent.GetFactoryWrap().GetCiphertext())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pw, err := (LTESeal{p.tenant, device, in.IntentID, 1, w.KeyID}).OpenFactory(key, intent.GetFactoryPassword().GetNonce(), intent.GetFactoryPassword().GetCiphertext()); err != nil || string(pw) != "factory" {
+		t.Fatalf("factory: %q %v", pw, err)
+	}
+
+	for name, edit := range map[string]func(*LTEIntent){
+		"waiting reader":   func(i *LTEIntent) { i.ReaderKeyIDs = []string{KeyID(mustPub(t, waiting, p))} },
+		"device as reader": func(i *LTEIntent) { i.ReaderKeyIDs = []string{KeyID(devKEM.PublicKey().Bytes())} },
+		"reader twice":     func(i *LTEIntent) { i.ReaderKeyIDs = []string{first.keyID, first.keyID} },
+		"no reader":        func(i *LTEIntent) { i.ReaderKeyIDs = nil },
+		"no factory":       func(i *LTEIntent) { i.FactoryPassword = "" },
+		"replace at 1":     func(i *LTEIntent) { i.ReplaceModem = true },
+		"upper-case id":    func(i *LTEIntent) { i.IntentID = strings.ToUpper(i.IntentID) },
+		"expired":          func(i *LTEIntent) { i.ValidUntil = time.Now().Add(-time.Second) },
+	} {
+		bad := in
+		edit(&bad)
+		if _, _, err := BuildLTEIntent(resp, p.anchors, p.tenant, bad); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	// A reader-only revision needs no device key.
+	in.Revision, in.FactoryPassword = 2, ""
+	resp.Keys = []*cloudpbv2.RecipientKey{firstKey, secondKey}
+	if _, _, err := BuildLTEIntent(resp, p.anchors, p.tenant, in); err != nil {
+		t.Errorf("reader-only revision: %v", err)
+	}
+}

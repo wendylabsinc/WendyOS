@@ -6,6 +6,8 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"fmt"
+	"github.com/google/uuid"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
@@ -245,4 +247,79 @@ func OpenLTECredential(report *cloudpbv2.LteModemReport, priv hpke.PrivateKey, r
 		return s.OpenCredential(key, c.GetNonce(), c.GetCiphertext())
 	}
 	return nil, errors.New("the LTE report has no wrap for this browser's key")
+}
+
+// MaxLTEReaders bounds LteModemIntent.readers.
+const MaxLTEReaders = 32
+
+// LTEIntent is what an operator chose for one LteModemIntent revision.
+type LTEIntent struct {
+	Device          string // SPIFFE URI
+	IntentID        string // lower-case UUID
+	Revision        int32
+	ReaderKeyIDs    []string
+	FactoryPassword string // empty keeps the configured one (revision 2 and up)
+	ReplaceModem    bool
+	ValidUntil      time.Time
+}
+
+// BuildLTEIntent verifies resp (GetRecipientKeys for the device and the
+// readers) against anchors and returns the LteModemIntent payload for the
+// caller to sign, with the readers it lists. Every reader must verify as an
+// approved session; with a factory password, the device's one verified key
+// is wrapped to.
+func BuildLTEIntent(resp *cloudpbv2.GetRecipientKeysResponse, anchors []*x509.Certificate, organizationID string, in LTEIntent) ([]byte, []Recipient, error) {
+	id, err := certs.ParseDevicePrincipal(in.Device)
+	if err != nil || id.TenantUUID != organizationID {
+		return nil, nil, errors.New("device is not a device of the organization")
+	}
+	if u, err := uuid.Parse(in.IntentID); err != nil || u.String() != in.IntentID {
+		return nil, nil, errors.New("intent id must be a lower-case UUID")
+	}
+	switch {
+	case in.Revision < 1:
+		return nil, nil, errors.New("intent revision must be 1 or more")
+	case in.Revision == 1 && in.FactoryPassword == "":
+		return nil, nil, errors.New("the first revision needs the factory password")
+	case in.Revision == 1 && in.ReplaceModem:
+		return nil, nil, errors.New("a replacement needs an existing binding")
+	case !in.ValidUntil.After(time.Now()):
+		return nil, nil, errors.New("valid until must be in the future")
+	case len(in.ReaderKeyIDs) < 1 || len(in.ReaderKeyIDs) > MaxLTEReaders:
+		return nil, nil, fmt.Errorf("choose 1 to %d password readers", MaxLTEReaders)
+	}
+	keys, conflicted := VerifyRecipients(resp, anchors, organizationID)
+	byID := map[string]Recipient{}
+	var devices []Recipient
+	for _, k := range keys {
+		if k.Device && k.Principal == in.Device {
+			devices = append(devices, k)
+		}
+		if !k.Device {
+			byID[k.KeyID] = k
+		}
+	}
+	intent := &cloudpbv2.LteModemIntent{OrganizationId: organizationID, Device: in.Device, IntentId: in.IntentID, Revision: in.Revision, ValidUntil: timestamppb.New(in.ValidUntil), ReplaceModem: in.ReplaceModem}
+	var readers []Recipient
+	seen := map[string]bool{}
+	for _, keyID := range in.ReaderKeyIDs {
+		r, ok := byID[keyID]
+		if seen[keyID] || !ok || r.Status(conflicted) != StatusApproved {
+			return nil, nil, fmt.Errorf("reader key %.12s is not a verified approved session", keyID)
+		}
+		seen[keyID] = true
+		readers = append(readers, r)
+		intent.Readers = append(intent.Readers, &cloudpbv2.LteReader{Principal: r.Principal, RecipientKeyId: r.KeyID, PublicKey: r.PublicKey})
+	}
+	if in.FactoryPassword != "" {
+		if len(devices) != 1 {
+			return nil, nil, errors.New("the device has no single verified encryption key")
+		}
+		intent.FactoryPassword, intent.FactoryWrap, err = SealLTEFactory(organizationID, in.Device, id.EntityID, in.IntentID, in.Revision, devices[0].PublicKey, []byte(in.FactoryPassword))
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	payload, err := proto.Marshal(intent)
+	return payload, readers, err
 }
