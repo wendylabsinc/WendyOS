@@ -315,7 +315,7 @@ func TestRoomGo2SelectPreservesOnboardConfiguration(t *testing.T) {
 	if selected.Status != "selected" || selected.Handle == "" || conn.commands.Load() != 0 {
 		t.Fatal(selected, conn.commands.Load())
 	}
-	if second := s.selectRoomControl(t.Context(), id, req); second.Status != "blocked" {
+	if second := s.selectRoomControl(t.Context(), id, req); second.Status != "blocked" || second.RetryAfterMS != 2000 || second.Handle != "" || second.Token != "" {
 		t.Fatal(second)
 	}
 	owner := s.robots[selected.Handle]

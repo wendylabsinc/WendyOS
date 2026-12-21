@@ -20,6 +20,9 @@ type PoseTracker struct {
 	lastAt time.Time
 }
 type TrackingResult struct {
+	// Ambiguous is set only when two distinct poses in this room compete.
+	// A missing fit or a fit that lacks corroboration is a different failure.
+	Ambiguous        bool              `json:"-"`
 	Fits             []RegistrationFit `json:"fits"`
 	IndependentViews int               `json:"independentViews"`
 	NovelFraction    float64           `json:"novelFraction"`
@@ -120,6 +123,7 @@ func (t *PoseTracker) Update(pose Pose, cloud SurfaceCloud, fits []RegistrationF
 		}
 		if CompetingFit(best.Cost, other.Cost) {
 			result.Selected = -1
+			result.Ambiguous = true
 			result.Message = "Several room positions still fit. Waiting for distinct geometry or a verified camera match."
 			return result
 		}

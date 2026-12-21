@@ -10,6 +10,8 @@ import (
 type passiveLocalizationRequest struct {
 	ctx                         context.Context
 	sequence, generation, epoch uint64
+	review                      bool
+	choices                     []RoomPositionReview
 }
 
 func (r *SiteRobot) passiveLocalizationReadyLocked(ctx context.Context) error {
@@ -30,6 +32,10 @@ func (r *SiteRobot) passiveLocalizationReadyLocked(ctx context.Context) error {
 // map pose. The shared tracker must select one reliable candidate before the
 // existing freshness/epoch/pose confirmation checks can establish alignment.
 func (r *SiteRobot) LocalizeCommand(ctx context.Context, input SiteFusionRequest) CommandResult {
+	return r.localizeStationary(ctx, input, &passiveLocalizationRequest{ctx: ctx})
+}
+
+func (r *SiteRobot) localizeStationary(ctx context.Context, input SiteFusionRequest, passive *passiveLocalizationRequest) CommandResult {
 	result := func(state, message string) CommandResult {
 		return CommandResult{State: state, Message: message, Snapshot: r.Status()}
 	}
@@ -41,7 +47,6 @@ func (r *SiteRobot) LocalizeCommand(ctx context.Context, input SiteFusionRequest
 	}
 	input.Explore = false
 	input.Visual = nil // No old client camera hint is reused by a chat request.
-	passive := &passiveLocalizationRequest{ctx: ctx}
 	report, err := r.fuseLocalization(0, input, passive)
 	if err != nil {
 		state := "rejected"
