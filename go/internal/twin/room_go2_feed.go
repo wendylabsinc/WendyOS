@@ -92,7 +92,7 @@ func (s *Server) sampleRoomGo2(ctx context.Context, siteID string, f *roomGo2Fee
 				geometry = &input
 			}
 		}
-		reading, err := twinrobot.ReadGo2Sensors(ctx, s.Conn, f.track.serial, geometry, s.capture)
+		reading, err := twinrobot.ReadGo2Sensors(ctx, s.Conn, f.track.serial, geometry, s.capture, s.roomReads.listen(f.track.serial, f.frame, f.digest))
 		if ctx.Err() != nil {
 			return
 		}
@@ -102,9 +102,8 @@ func (s *Server) sampleRoomGo2(ctx context.Context, siteID string, f *roomGo2Fee
 		} else if !reading.Received.IsZero() {
 			out.Status, out.Reason = "observing", reading.Reason
 			out.Camera, out.Lidar, out.Odometry = reading.Camera, reading.Lidar, reading.Odometry
-			if reading.Snapshot.TimingUnavailable || reading.Snapshot.UsingArrivalTiming {
-				out.NavigationBlockedReason = "Walking unavailable. The Go2 LiDAR does not report a precise capture time."
-			}
+			// A passive display sample cannot grant or deny a supervised route.
+			// The selected controller verifies its own stream on every poll.
 			out.Observed = float64(reading.Received.UnixMilli()) / 1000
 			out.Expires = out.Observed + 4
 			out.mapPose(reading.Snapshot, f.frame, f.digest, time.Now())

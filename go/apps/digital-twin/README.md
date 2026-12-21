@@ -7,10 +7,14 @@ They render snapshots, contribute scans and camera observations, and send user
 intent. There is no fallback to a locally running robot engine.
 
 The app serves room state and live observations on `127.0.0.1:8791` through its `http` entitlement.
-Its `mcp` entitlement exposes robot commands, task queues, registration and calibration on `127.0.0.1:8792/mcp`. Each tool advertises an output schema. Read `structuredContent.result` for the domain receipt and its state, or `structuredContent.error.code` and `.message` when `ok` is false.
+Its `mcp` entitlement exposes tools on `127.0.0.1:8792/mcp`. Read `twin_snapshot` for a schema 2 catalog of paired Go2 robots and the configured G1 mapper, then pass its `instance` and `revision` to `twin_watch` for updates. Positions require live observations in a matched scan. Read `twin_describe` for a Go2 entity’s Gestures menu. Confirm an available gesture within 25 seconds and call `twin_invoke` once. Action tools return a receipt in `structuredContent.result` or a code and message in `structuredContent.error`.
 The `admin` entitlement gives this trusted app access to the agent's local gRPC
 socket through `WENDY_AGENT_SOCKET`. The `persist` entitlement mounts the named
 `dev.wendy.digital-twin` volume at `/data`. Executables stay in the image.
+
+Fetch each advertised `model3d` with `twin_model` using its `sha256` and byte offsets starting at zero in 384 KiB steps. A live `jointPose` contains motor angles in radians and the sample time in Unix milliseconds.
+
+Use the read-only MCP tool `room_go2_pairings` to check a paired robot’s connection. With observations running, `room_go2_battery`, `room_go2_pose` and `room_go2_scan` provide the charge, room position and a point sample without starting a control session.
 
 Read `GET /v1/rooms/{id}/go2/camera` for the paired Go2's latest front-camera JPEG. Its gateway receipt expires after four seconds. The preview is available while room localization is pending.
 
@@ -19,6 +23,8 @@ While the twin observes a Go2, Wendy Data retains its native odometry, joint and
 Record video with `wendy data record` using the gateway's camera sources. Commands, navigation decisions and earlier captures remain available as MCAP through `GET /v1/robot/captures` and `GET /v1/robot/captures/{name}`.
 
 Export estimated camera positions with `wendy data export-stream dev.wendy.digital-twin camera-frame-positions -o positions.wdr`. Each annotation identifies its frame and room-model revision.
+
+To record Go2 battery and verified room positions once per second, set `TWIN_GO2_ROOM_CAPTURE` at install time to a JSON object with `robot_id` (the twin's Go2 entity ID), `room_id`, `model_revision`, `room_sha256`, `campaign` and the full `campaign_revision`. This is off by default and requires an agent supporting targeted campaign events and an active recording of application data.
 
 ## Deploy
 

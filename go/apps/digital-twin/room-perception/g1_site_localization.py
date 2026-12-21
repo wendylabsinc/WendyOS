@@ -523,6 +523,7 @@ class G1SiteLocalization:
         self.state = None
         self.packet_age = None
         self.state_at = self.scan_at = self.frames_at = 0.
+        self.observed_at_ms = None
         self.epoch = 0
         self.odom_epoch = None
         self.aligned_epoch = None
@@ -534,6 +535,7 @@ class G1SiteLocalization:
             self.state = None
             self.packet_age = packet_age
             self.state_at = self.scan_at = self.frames_at = 0.
+            self.observed_at_ms = None
             self.epoch += 1
             self.odom_epoch = None
             self.live_grid = None
@@ -559,6 +561,7 @@ class G1SiteLocalization:
             if self.state and (frames < self.state[1] or epoch != self.odom_epoch):
                 self.samples.clear()
                 self.trajectory.clear()
+                self.observed_at_ms = None
                 self.epoch += 1
                 self.live_grid = None
                 self.still_pose = None
@@ -577,6 +580,8 @@ class G1SiteLocalization:
                 self.still_at = now
             if self.state is None or frames != self.state[1]:
                 self.frames_at = now
+                # Receipt of a new mapper frame, independent of status reads.
+                self.observed_at_ms = time.time_ns() // 1_000_000
             if not self.trajectory or np.linalg.norm(np.subtract(pose[:2], self.trajectory[-1])) >= .10:
                 self.trajectory.append(pose[:2])
             self.odom_epoch = epoch
@@ -1285,10 +1290,11 @@ class G1SiteLocalization:
                                      math.degrees(anchor["yaw_margin"]), "°")))
         return checks
 
-    def status(self):
+    def status(self, *, passive=False):
         with self.lock:
             live = bool(self.is_fresh())
             state = self.state
+            observed_at_ms = self.observed_at_ms if passive and live else None
             same_epoch = self.epoch == self.aligned_epoch
             odom_epoch = self.odom_epoch
             recent_wall_view = self.verified_view is not None and time.monotonic() - self.verified_view.at <= REVERIFY_WINDOW_S
@@ -1312,6 +1318,8 @@ class G1SiteLocalization:
                   **({"anchor_release": self.last_anchor_release} if getattr(self, "last_anchor_release", None) else {}),
                   **({"anchor_source": (self.anchor or {}).get("source", "operator")}
                      if self.anchor and self.anchor.get("odom_epoch") == odom_epoch else {})}
+        if passive:
+            result["observed_at_ms"] = observed_at_ms
         if live and same_epoch:
             result["mode"] = state[2]
             if fit is not None and placement == "placed":
@@ -1323,7 +1331,7 @@ class G1SiteLocalization:
                 result["placement_id"] = placement_id
                 result["pose"] = {"x": float(xy[0]), "y": float(xy[1]),
                                   "yaw_rad": math.atan2(math.sin(yaw), math.cos(yaw))}
-                if anchored:
+                if anchored and not passive:
                     self.record_room_map(fit, checks)
         return result
 
@@ -1507,10 +1515,10 @@ if __name__ == "__main__":
             if self.path == "/floor-colors":
                 self.send_json(200, localizer.preview({**localizer.engine.identity, "floor_colors": True}))
                 return
-            if self.path != "/pose":
+            if self.path not in ("/pose", "/pose/observation"):
                 self.send_error(404)
                 return
-            self.send_json(200, localizer.status())
+            self.send_json(200, localizer.status(passive=self.path == "/pose/observation"))
 
         def do_POST(self):
             if self.path not in ("/plan", "/route", "/recalibrate", "/auto-calibrate", "/doors"):

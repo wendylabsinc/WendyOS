@@ -27,6 +27,12 @@ type RoomMap struct {
 	width, height int
 }
 
+// DisplaySection returns a detached copy of the horizontal floor triangles
+// and sampled wall section in plan coordinates. It contains no motion grid.
+func (m RoomMap) DisplaySection() ([][3]Point, []Point) {
+	return slices.Clone(m.floor), slices.Clone(m.walls)
+}
+
 var ErrAmbiguousRoom = errors.New("The scan fits more than one room position or heading. More distinct wall surfaces are needed to locate Go2.")
 
 type PoseCandidate struct {

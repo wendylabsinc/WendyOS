@@ -199,6 +199,15 @@ func (t *go2DisplayTrack) fill(out *roomGo2Reading, now time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	out.SampleID = t.token(out.Frame, out.Digest, now)
+	if t.projectDisplayPose(out, now) {
+		t.anchor = nil
+	}
+}
+
+// projectDisplayPose reads the current transform under t.mu and only writes
+// to out. Only the interactive viewer issues sample IDs or drops an anchor
+// when the measured position has left the selected aisle.
+func (t *go2DisplayTrack) projectDisplayPose(out *roomGo2Reading, now time.Time) (outsideAisle bool) {
 	if t.ctx.Err() != nil || !sitenav.Fresh(t.latest.at, now) || !sitenav.Fresh(t.latest.received, now) {
 		return
 	}
@@ -243,8 +252,7 @@ func (t *go2DisplayTrack) fill(out *roomGo2Reading, now time.Time) {
 	}
 	if a.aisle != nil {
 		if !insideTrackedAisle(p, *a.aisle) {
-			t.anchor = nil
-			return
+			return true
 		}
 		out.Registered = float64(a.checked.UnixMilli()) / 1000
 		out.RegistrationExpires = float64(a.checked.Add(aisleFixLifetime).UnixMilli()) / 1000
@@ -266,6 +274,7 @@ func (t *go2DisplayTrack) fill(out *roomGo2Reading, now time.Time) {
 	}
 	out.Status, out.Method, out.Pose, out.Reason = "located", a.method, &p, ""
 	out.Expires = min(out.Expires, float64(t.latest.at.Add(4*time.Second).UnixMilli())/1000)
+	return false
 }
 
 type displayRegistration struct {

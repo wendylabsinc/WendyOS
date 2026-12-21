@@ -55,6 +55,8 @@ type Observations struct {
 	CloudReceived          time.Time
 	ShortForwardLease      bool
 	AllowArrivalTime       bool
+	TrackSupervisedArrival bool // opt in at stream creation, not a movement permission
+	arrival                supervisedArrival
 	UsingArrivalTime       bool
 	TimingUnavailable      bool
 	Landmarks              []Point
@@ -66,6 +68,9 @@ type Observations struct {
 	FloorFault             string
 	PoseFault              string
 	Body                   BodyEnvelope
+	// Optional display-only observer of the current decoded cloud. Called
+	// after floor validation. The slice is read-only and borrowed.
+	DisplayPoints func([]Vertex)
 }
 
 // Floor evidence can distinguish poses even when wall returns stay the same.
@@ -94,6 +99,7 @@ func (o *Observations) SetArrivalTiming(enabled bool) {
 // ClearCloud discards the client's cached scan after a continuity break. It
 // cannot reset Unitree's accumulated map; the next packet may contain old voxels.
 func (o *Observations) ClearCloud(message string) {
+	o.arrival.reset()
 	o.contacts = footContacts{}
 	o.Joints = nil
 	o.JointsAt = time.Time{}
@@ -171,7 +177,21 @@ func (o *Observations) freshCloudWithPoseAge(now time.Time, poseMaxAge time.Dura
 }
 
 func (o *Observations) Receive(topic string, raw []byte, isBinary bool, received, now time.Time) (err error) {
+	return o.receive(topic, raw, isBinary, received, now, nil)
+}
+
+func (o *Observations) receive(topic string, raw []byte, isBinary bool, received, now time.Time, work *CloudWork) (err error) {
 	defer func() {
+		if o.TrackSupervisedArrival && (topic == PoseTopic || topic == CloudTopic) {
+			switch {
+			case err != nil || !o.AllowArrivalTime:
+				o.arrival.reset()
+			case topic == PoseTopic:
+				o.arrival.pose(o.Pose, now)
+			case !o.UsingArrivalTime || o.FloorFault != "":
+				o.arrival.reset()
+			}
+		}
 		if err != nil && topic == JointTopic {
 			o.Joints = nil
 			o.contacts = footContacts{}
@@ -195,7 +215,7 @@ func (o *Observations) Receive(topic string, raw []byte, isBinary bool, received
 		return errors.New("Robot observation is too large.")
 	}
 	if topic == CloudTopic {
-		return o.cloud(raw, isBinary, received, now)
+		return o.cloud(raw, isBinary, received, now, work)
 	}
 	if isBinary {
 		return errors.New("Unexpected binary robot state.")
@@ -317,7 +337,7 @@ func (o *Observations) Receive(topic string, raw []byte, isBinary bool, received
 // Measured ramps use a local ground height. This supports supervised waypoint
 // movement; the accumulated map is not a safety-rated live obstacle sensor.
 // Wire metadata: https://docs.dimensional.org/development/large_file_management/
-func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time) error {
+func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time, work *CloudWork) error {
 	fail := func(message string) error { o.CloudAt = time.Time{}; o.Fault = message; return errors.New(message) }
 	m, payload, err := parseVoxelPacket(raw, isBinary)
 	if err != nil {
@@ -355,6 +375,11 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 	if err != nil {
 		return fail(err.Error())
 	}
+	if usingArrival && o.TrackSupervisedArrival {
+		// Header, compression, pose cropping and leg filtering can change
+		// even when the sensor sends the same occupancy again.
+		o.arrival.scan(voxels.Occupancy, m.Capture.String(), received, now)
+	}
 	// Count occupied bits before decoding so a dense cloud does not repeatedly
 	// copy an expanding point slice. Keep the existing retained-point limit:
 	// out-of-range voxels still do not count toward that limit.
@@ -373,21 +398,30 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 	if legs := o.scanLegs(captured, received, m.Resolution); legs != nil {
 		points = slices.DeleteFunc(points, legs.contains)
 	}
-	o.acceptCloud(points, capture, received, captured, usingArrival, m.Resolution)
+	if work != nil {
+		work.points, work.resolution = points, m.Resolution
+		o.CloudCapture, o.CloudReceived, o.CloudAt, o.UsingArrivalTime = capture, received, captured, usingArrival
+	} else {
+		o.acceptCloud(points, capture, received, captured, usingArrival, m.Resolution)
+	}
 	return nil
 }
 
 // Both wire and typed transports use the same measured-floor, surface and
 // obstacle extraction. Neither transport can supply an invented clear grid.
 func (o *Observations) acceptCloud(points []Vertex, capture float64, received, captured time.Time, usingArrival bool, resolution float64) {
-	// Decode structure before floor validation. A blocked navigation floor must
-	// not disable a visual position suggestion from the same valid packet.
-	o.Landmarks = structuralLandmarks(points, o.Pose.Height)
 	o.CloudCapture = capture
 	o.CloudReceived = received
 	o.UsingArrivalTime = usingArrival
 	o.CloudAt = captured
 	o.Fault = ""
+	o.publishGrid(o.extractGrid(points, resolution), points)
+}
+
+func (o *Observations) extractGrid(points []Vertex, resolution float64) Grid {
+	// Decode structure before floor validation. A blocked navigation floor must
+	// not disable a visual position suggestion from the same valid packet.
+	o.Landmarks = structuralLandmarks(points, o.Pose.Height)
 	o.FloorFault = ""
 	o.Surfaces = SurfaceCloud{}
 	floor, err := observedFloorHeight(points, o.Pose.Position)
@@ -400,7 +434,6 @@ func (o *Observations) acceptCloud(points []Vertex, capture float64, received, c
 		}
 	}
 	if err != nil {
-		o.setGrid(Grid{})
 		o.FloorFault = err.Error()
 		// An occluded quadrant blocks navigation, but a well-supported,
 		// unambiguous floor height can still anchor surface registration.
@@ -408,7 +441,7 @@ func (o *Observations) acceptCloud(points []Vertex, capture float64, received, c
 		if matchingFloor, matchErr := measuredFloorHeight(points, o.Pose.Position, false); matchErr == nil {
 			o.Surfaces = ExtractSurfaces(points, matchingFloor)
 		}
-		return
+		return Grid{}
 	}
 	// Include supported lower walls even when upper returns pass readiness.
 	// Passing a minimum count is not a reason to discard the rest of the room;
@@ -445,14 +478,24 @@ func (o *Observations) acceptCloud(points []Vertex, capture float64, received, c
 		}
 	}
 	if len(g.Floor) < 100 {
+		o.FloorFault = "The current scan does not show enough level floor."
+		return g
+	}
+	o.FloorHeight = floor
+	return g
+}
+
+func (o *Observations) publishGrid(g Grid, points []Vertex) {
+	if o.FloorFault != "" {
 		// A sparse scan can revise the room even when it cannot support motion.
 		o.roomFloor.observe(g)
 		o.setGrid(Grid{})
-		o.FloorFault = "The current scan does not show enough level floor."
 		return
 	}
 	o.setGrid(g)
-	o.FloorHeight = floor
+	if o.DisplayPoints != nil {
+		o.DisplayPoints(points)
+	}
 }
 
 // Require substantial vertical support above body height. Short chair sides
