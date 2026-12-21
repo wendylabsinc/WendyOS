@@ -203,8 +203,8 @@ func newCredentials(certPEM, chainPEM, keyPEM string, instance uuid.UUID, operat
 			return Identity{}, errors.New("wendy net peer is outside the tenant")
 		}
 		baseNow := clockPolicy.BaseTime(now)
-		if clockPolicy.LeafTimeAtBase(baseNow, peerLeaf.NotBefore).Before(peerLeaf.NotBefore) || !baseNow.Before(peerLeaf.NotAfter) {
-			return Identity{}, errors.New("wendy net identity is not currently valid")
+		if err := certs.LeafTimeError(peerLeaf, baseNow, clockPolicy.LeafTimeAtBase(baseNow, peerLeaf.NotBefore)); err != nil {
+			return Identity{}, fmt.Errorf("wendy net identity is not currently valid: %w", err)
 		}
 		var window certs.CertificateWindow
 		if device.IsOperator() {

@@ -540,3 +540,24 @@ func TestPickerReissueRetriesRegistryKeyAfterAuthUnlock(t *testing.T) {
 		t.Fatalf("repeated picker changed key/token custody: registrations=%d token/issue=%d/%d", directory.calls, tokens.Load(), issues.Load())
 	}
 }
+
+// pki-core's clock 30 s off either way is accepted at sign-in and re-issue;
+// 90 s off is refused, naming the clock (WDY-4643).
+func TestIssuedCertificateClockSkew(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	for _, c := range []struct {
+		name                string
+		notBefore, notAfter time.Time
+		ok                  bool
+	}{
+		{"pki 30s ahead", now.Add(30 * time.Second), now.Add(time.Hour), true},
+		{"pki 90s ahead", now.Add(90 * time.Second), now.Add(time.Hour), false},
+		{"pki 30s behind, at expiry", now.Add(-time.Hour), now.Add(-30 * time.Second), true},
+		{"pki 90s behind, at expiry", now.Add(-time.Hour), now.Add(-90 * time.Second), false},
+	} {
+		err := checkIssuedValidity(&x509.Certificate{NotBefore: c.notBefore, NotAfter: c.notAfter}, now)
+		if c.ok != (err == nil) || err != nil && !strings.Contains(err.Error(), "clock") {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}

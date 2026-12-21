@@ -16,8 +16,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// The caller only gets a generic "keys retained" refusal, so the journal is
-// the one place that can say which check failed. mesh-1's refusal on
+// The caller only gets a generic "keys retained" refusal, unless a clock
+// caused it, so the journal is the one place that can say which check failed. mesh-1's refusal on
 // 2026-10-26 left no trace of its reason.
 func TestCloudResetRefusalLogsItsReason(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -34,16 +34,17 @@ func TestCloudResetRefusalLogsItsReason(t *testing.T) {
 			wantStatus: "independently verified Cloud reset authorization required; keys retained",
 			wantReason: "fetching Cloud grant keys: i/o timeout",
 		},
-		// Deleted one minute ago, but the authenticated window starts two
-		// minutes ago: the deletion is not provably before it.
+		// Deleted one minute ago, but the authenticated window starts three
+		// minutes ago: the deletion is not provably before it, even with
+		// Cloud's clock 60 s off.
 		"deletion-inside-window": {
 			setup: func(svc *ProvisioningService) {
 				svc.trustedTime = func(context.Context) (timesync.TimeWindow, error) {
 					now := time.Now()
-					return anchored(timesync.TimeWindow{Earliest: now.Add(-2 * time.Minute), Latest: now}), nil
+					return anchored(timesync.TimeWindow{Earliest: now.Add(-3 * time.Minute), Latest: now}), nil
 				}
 			},
-			wantStatus: "independently verified Cloud reset authorization required; keys retained",
+			wantStatus: "is 2m0s ahead of the device's authenticated time",
 			wantReason: "Cloud deletion binding mismatch",
 		},
 		"time": {
@@ -63,8 +64,8 @@ func TestCloudResetRefusalLogsItsReason(t *testing.T) {
 			tc.setup(svc)
 			unchanged := checkResetStateUnchanged(t, svc)
 			_, err := NewProvisioningServiceV2(svc).Unprovision(ctx, req)
-			if status.Code(err) != codes.FailedPrecondition || status.Convert(err).Message() != tc.wantStatus {
-				t.Fatalf("reset = %v, want the unchanged %q refusal", err, tc.wantStatus)
+			if status.Code(err) != codes.FailedPrecondition || !strings.Contains(status.Convert(err).Message(), tc.wantStatus) {
+				t.Fatalf("reset = %v, want a refusal containing %q", err, tc.wantStatus)
 			}
 			unchanged()
 			found := false
