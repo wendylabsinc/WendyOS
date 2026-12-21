@@ -59,6 +59,12 @@ func checkAgentEntitlements(resp *agentpb.GetAgentVersionResponse, cfgs ...*appc
 // Check the target's networking feature independently of entitlement types:
 // agents have understood the network type since before virtual was introduced.
 func checkRunNetworkModes(resp *agentpb.GetAgentVersionResponse, target string, cfgs ...*appconfig.AppConfig) error {
+	return checkNetworkModes(resp, target, true, cfgs...)
+}
+
+// checkNetworkModes is checkRunNetworkModes with its deprecation warnings
+// optional, for a check that the run repeats later.
+func checkNetworkModes(resp *agentpb.GetAgentVersionResponse, target string, warn bool, cfgs ...*appconfig.AppConfig) error {
 	capable := slices.Contains(resp.GetFeatureset(), appconfig.VirtualNetworkFeature)
 	if target == "" {
 		target = resp.GetHostname()
@@ -97,6 +103,9 @@ func checkRunNetworkModes(resp *agentpb.GetAgentVersionResponse, target string, 
 				}
 			}
 		}
+	}
+	if !warn {
+		return nil
 	}
 	for _, mode := range []string{"bridge", "mesh"} {
 		if names := legacy[mode]; len(names) > 0 {
