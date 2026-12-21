@@ -86,7 +86,7 @@ func (p *Postbox) openLTEFactory(id *postboxIdentity, r *cloudpbv2.LteModemInten
 
 func (p *Postbox) applyLTEIntent(id *postboxIdentity, r *cloudpbv2.LteModemIntent) (cloudpbv2.ApplyOutcome, string, error) {
 	s := p.lte.Store()
-	if s == nil {
+	if s == nil || s.Principal() != id.uri {
 		return cloudpbv2.ApplyOutcome_APPLY_OUTCOME_APPLY_FAILED, "lte_store", errors.New("LTE store unavailable")
 	}
 	unwrap := func(err error) (cloudpbv2.ApplyOutcome, string, error) {
@@ -128,9 +128,9 @@ func (p *Postbox) applyLTEIntent(id *postboxIdentity, r *cloudpbv2.LteModemInten
 	return cloudpbv2.ApplyOutcome_APPLY_OUTCOME_APPLIED, "", nil
 }
 
-func (p *Postbox) applyLTERemoval(r *cloudpbv2.LteModemRemoval) (cloudpbv2.ApplyOutcome, string, error) {
+func (p *Postbox) applyLTERemoval(id *postboxIdentity, r *cloudpbv2.LteModemRemoval) (cloudpbv2.ApplyOutcome, string, error) {
 	s := p.lte.Store()
-	if s == nil {
+	if s == nil || s.Principal() != id.uri {
 		return cloudpbv2.ApplyOutcome_APPLY_OUTCOME_APPLY_FAILED, "lte_store", errors.New("LTE store unavailable")
 	}
 	if err := s.Remove(r.GetIntentId()); err != nil {

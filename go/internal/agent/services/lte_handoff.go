@@ -20,7 +20,9 @@ type LTE struct {
 
 	configPath string
 
-	mu        sync.Mutex
+	// mu is held for reading while a binding is read and sent, so no stream
+	// sends a retired enrollment's binding after SetPrincipal returns.
+	mu        sync.RWMutex
 	principal string
 	store     *LTEStore
 	swapped   chan struct{} // closed and replaced when the store is swapped
@@ -38,6 +40,9 @@ func (l *LTE) SetPrincipal(principal string) {
 	defer l.mu.Unlock()
 	if principal == l.principal {
 		return
+	}
+	if l.store != nil {
+		l.store.Retire() // waits for a write in progress, refuses later ones
 	}
 	l.principal, l.store = principal, nil
 	close(l.swapped)
@@ -113,11 +118,19 @@ func (l *LTE) WatchBinding(_ *ltemodempb.WatchBindingRequest, stream ltemodempb.
 		s, swapped := l.current()
 		var changed <-chan struct{}
 		c := LTEState{}
+		// ponytail: an app that stops reading can hold SetPrincipal here
+		// once its flow-control window fills; bound the send if that shows.
+		l.mu.RLock()
+		if l.store != s {
+			l.mu.RUnlock()
+			continue // switched since current(): read again
+		}
 		if s != nil {
 			changed = s.Changed() // taken before the read, so no change is missed
 			c = s.State()
 		}
 		err := stream.Send(lteBinding(c))
+		l.mu.RUnlock()
 		c.clear()
 		if err != nil {
 			return err
@@ -179,10 +192,4 @@ func (l *LTE) ReportState(_ context.Context, r *ltemodempb.ReportStateRequest) (
 	return &ltemodempb.ReportStateResponse{}, l.write(func(s *LTEStore) error {
 		return s.ReportState(r.GetIntentId(), r.GetModemGeneration(), state)
 	})
-}
-
-func (l *LTE) principalOf() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.principal
 }

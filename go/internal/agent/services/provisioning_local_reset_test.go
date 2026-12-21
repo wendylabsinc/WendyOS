@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -42,11 +43,22 @@ func TestLocalResetErasesCredentialsWithoutCloudEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{deviceEncryptionKeyFile, postboxStateFile, buildHostEnabledFile} {
+	for _, name := range []string{deviceEncryptionKeyFile, postboxStateFile, buildHostEnabledFile, lteCredentialsFile} {
 		if err := os.WriteFile(filepath.Join(svc.configPath, name), []byte("secret"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// An open LTE store is retired before its file goes: a late write
+	// (a delayed report answer) cannot bring it back.
+	lteDir := t.TempDir()
+	lteBound(t, lteDir)
+	lte := NewLTE(lteDir)
+	lte.SetPrincipal(ltePrincipal)
+	lteStore := lte.Store()
+	if lteStore == nil {
+		t.Fatal("no LTE store")
+	}
+	svc.SetLTE(lte)
 	key := svc.keyPEM
 	beforeCalled := false
 	svc.BeforeUnprovisioned = func() error {
@@ -76,9 +88,12 @@ func TestLocalResetErasesCredentialsWithoutCloudEvidence(t *testing.T) {
 		}
 	}
 	assertLocalResetClean(t, svc)
+	if lte.Store() != nil || !errors.Is(lteStore.ReportDone(lteIntent, 1), ErrLTERetired) {
+		t.Fatal("the LTE store was not retired by the reset")
+	}
 	// A registration retry or a postbox pull in the cleanup window rewrites
 	// its file; the unenrolled restart removes it.
-	for _, name := range []string{deviceEncryptionKeyFile, postboxStateFile} {
+	for _, name := range []string{deviceEncryptionKeyFile, postboxStateFile, lteCredentialsFile} {
 		if err := os.WriteFile(filepath.Join(svc.configPath, name), []byte("secret"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +108,7 @@ func TestLocalResetErasesCredentialsWithoutCloudEvidence(t *testing.T) {
 
 func assertLocalResetClean(t *testing.T, svc *ProvisioningService) {
 	t.Helper()
-	for _, name := range []string{"device-key.pem", deviceEncryptionKeyFile, "device.pem", "ca.pem", ".provisioned", "acme-account-key.pem", "cloud-relay", "acme-account-key.pem.d", registryPullDir, postboxStateFile, buildHostEnabledFile} {
+	for _, name := range []string{"device-key.pem", deviceEncryptionKeyFile, "device.pem", "ca.pem", ".provisioned", "acme-account-key.pem", "cloud-relay", "acme-account-key.pem.d", registryPullDir, postboxStateFile, buildHostEnabledFile, lteCredentialsFile} {
 		if _, err := os.Stat(filepath.Join(svc.configPath, name)); !os.IsNotExist(err) {
 			t.Fatalf("credential %s retained: %v", name, err)
 		}

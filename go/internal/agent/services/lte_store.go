@@ -42,6 +42,8 @@ var (
 	ErrLTEStale  = errors.New("lte: stale intent")
 	ErrLTETarget = errors.New("lte: another binding is current")
 	ErrLTEUnwrap = errors.New("lte: no usable factory password")
+	// ErrLTERetired: the store's enrollment ended; nothing more is written.
+	ErrLTERetired = errors.New("lte: the store's enrollment ended")
 )
 
 // errLTEUnchanged ends an update that has nothing to write.
@@ -191,6 +193,7 @@ type LTEStore struct {
 	key        hpke.PrivateKey
 	state      LTEState
 	changed    chan struct{} // closed and replaced on every durable change
+	retired    bool
 }
 
 // Changed is closed at the next durable change of the store.
@@ -246,6 +249,23 @@ func (s *LTEStore) info() ([]byte, error) {
 }
 
 // State returns a copy; the caller clears it.
+// Retire ends the store: it waits for a write in progress, then refuses
+// every later one and reads empty. Call it before the enrollment's files go.
+func (s *LTEStore) Retire() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retired = true
+	s.state.clear()
+	s.state = LTEState{}
+	if s.changed != nil {
+		close(s.changed)
+		s.changed = nil
+	}
+}
+
+// Principal is the enrolled device the store belongs to.
+func (s *LTEStore) Principal() string { return s.principal }
+
 func (s *LTEStore) State() LTEState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -257,6 +277,9 @@ func (s *LTEStore) State() LTEState {
 func (s *LTEStore) update(change func(*LTEState) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.retired {
+		return ErrLTERetired
+	}
 	next := s.state.clone()
 	if err := change(&next); err != nil {
 		next.clear()
@@ -311,7 +334,7 @@ func (s *LTEStore) ApplyIntent(intentID string, revision int32, factory, readers
 			return errLTEUnchanged
 		case c.IntentID == intentID && revision < c.Revision:
 			return ErrLTEStale
-		case factory != nil && (len(factory) > 256 || !utf8.Valid(factory) || bytes.IndexByte(factory, 0) >= 0 || len(factory) == 0):
+		case factory != nil && !registrycrypto.ValidLTEPassword(factory):
 			return ErrLTEUnwrap
 		case factory == nil && c.IntentID == "":
 			return ErrLTEUnwrap
@@ -454,7 +477,7 @@ func (s *LTEStore) BeginRotation(intentID string, modemGen uint32, rotationID st
 			return ErrLTEInvalid
 		case c.Pending != nil:
 			return fmt.Errorf("%w: rotation %s is unresolved", ErrLTEPrecondition, c.Pending.RotationID)
-		case rotationID == "" || len(password) == 0 || bytes.Equal(password, c.Factory) || bytes.Equal(password, c.Rotated):
+		case rotationID == "" || !registrycrypto.ValidLTEPassword(password) || bytes.Equal(password, c.Factory) || bytes.Equal(password, c.Rotated):
 			return ErrLTEInvalid
 		}
 		if _, done := c.Finished[rotationID]; done {

@@ -90,6 +90,12 @@ func TestLTEHandoffOnAppSystemAPISocket(t *testing.T) {
 		t.Fatalf("oversized inventory: %v", err)
 	}
 
+	// The enrollment ends: the stream sends no binding, no password, of it.
+	lte.SetPrincipal("")
+	if b, err = watch.Recv(); err != nil || b.GetState() != ltemodempb.LteBinding_STATE_NONE || b.GetFactoryPassword() != "" {
+		t.Fatalf("after the identity switch: %v, %v", b, err)
+	}
+
 	// Redeployed without lte-modem: the live stream ends, calls are refused.
 	if _, err := manager.Ensure("com.example.lte", "modem", []string{SystemAPICapabilityNotifications}); err != nil {
 		t.Fatal(err)

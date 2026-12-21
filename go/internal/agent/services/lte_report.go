@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -56,15 +57,25 @@ func NewLTEReporter(logger *zap.Logger, lte *LTE, pull func()) *LTEReporter {
 	}
 }
 
+// lteCertPrincipal is the device SPIFFE URI of certPEM, "" if none.
+func lteCertPrincipal(certPEM string) string {
+	leaf, err := storedDeviceLeaf(certPEM)
+	if err != nil {
+		return ""
+	}
+	principal, _ := certs.TenantPrincipalFromCert(leaf)
+	if id, err := certs.ParsePrincipal(principal); err != nil || principal != certs.DeviceSPIFFEURI(id.TenantUUID, id.EntityID) {
+		return ""
+	}
+	return principal
+}
+
 // UpdateIdentity swaps the device identity and the store it reports for;
 // empty values: not enrolled.
 func (r *LTEReporter) UpdateIdentity(cloudURL, certPEM, keyPEM, chainPEM string) {
 	principal := ""
-	if leaf, err := storedDeviceLeaf(certPEM); err == nil && keyPEM != "" {
-		principal, _ = certs.TenantPrincipalFromCert(leaf)
-		if id, err := certs.ParsePrincipal(principal); err != nil || principal != certs.DeviceSPIFFEURI(id.TenantUUID, id.EntityID) {
-			principal = ""
-		}
+	if keyPEM != "" {
+		principal = lteCertPrincipal(certPEM)
 	}
 	r.lte.SetPrincipal(principal)
 	r.mu.Lock()
@@ -114,7 +125,7 @@ func (r *LTEReporter) Run(ctx context.Context) {
 // step queues the owed report, then sends the queued one.
 func (r *LTEReporter) step(ctx context.Context, s *LTEStore) error {
 	if basis, st, owed := s.NextReport(); owed {
-		payload, err := r.build(basis, st)
+		payload, err := r.build(s, basis, st)
 		st.clear()
 		if err != nil {
 			return err
@@ -130,8 +141,8 @@ func (r *LTEReporter) step(ctx context.Context, s *LTEStore) error {
 	r.mu.Lock()
 	cloudURL, certPEM, keyPEM, chainPEM := r.cloudURL, r.certPEM, r.keyPEM, r.chainPEM
 	r.mu.Unlock()
-	if certPEM == "" || keyPEM == "" {
-		return errors.New("no device identity")
+	if certPEM == "" || keyPEM == "" || lteCertPrincipal(certPEM) != s.Principal() {
+		return errors.New("no device identity for the store's enrollment")
 	}
 	signer, err := devicesign.New(certPEM, keyPEM)
 	if err != nil {
@@ -148,7 +159,34 @@ func (r *LTEReporter) step(ctx context.Context, s *LTEStore) error {
 	defer func() { _ = closer.Close() }()
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	// Sent only while this report is still the store's queued one: a removal,
+	// a newer revision or the enrollment's end while dialing or waiting
+	// cancels it.
+	stillQueued := func() bool {
+		i, q, p := s.QueuedReport()
+		return r.lte.Store() == s && i == intentID && q == seq && bytes.Equal(p, payload)
+	}
+	go func() {
+		for {
+			changed := s.Changed()
+			if !stillQueued() {
+				cancel()
+				return
+			}
+			select {
+			case <-callCtx.Done():
+				return
+			case <-changed:
+			}
+		}
+	}()
+	if !stillQueued() {
+		return nil
+	}
 	_, err = client.ReportLteModem(callCtx, signed)
+	if !stillQueued() {
+		return nil // nothing more to do for it
+	}
 	switch status.Code(err) {
 	case codes.OK, codes.FailedPrecondition: // taken, or Cloud holds a newer one
 		r.logger.Info("LTE report delivered", zap.String("event", "lte_report_sent"), zap.Uint64("sequence", seq), zap.String("code", status.Code(err).String()))
@@ -174,8 +212,8 @@ var lteWireState = map[LTEModemState]cloudpbv2.LteModemState{
 // build makes the unsigned report payload of basis: the last confirmed
 // rotated password, if any, sealed under a fresh key wrapped to each reader
 // of the applied revision. Never the factory or pending password.
-func (r *LTEReporter) build(basis LTEReportBasis, st LTEState) ([]byte, error) {
-	principal := r.lte.principalOf()
+func (r *LTEReporter) build(s *LTEStore, basis LTEReportBasis, st LTEState) ([]byte, error) {
+	principal := s.Principal()
 	id, err := certs.ParsePrincipal(principal)
 	if err != nil {
 		return nil, errors.New("no device identity")

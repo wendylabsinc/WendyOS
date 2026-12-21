@@ -1000,7 +1000,7 @@ func (p *Postbox) apply(ctx context.Context, id *postboxIdentity, entryID int64,
 		outcome, reason, err := p.applyLTEIntent(id, r)
 		return "", outcome, reason, err
 	case *cloudpbv2.LteModemRemoval:
-		outcome, reason, err := p.applyLTERemoval(r)
+		outcome, reason, err := p.applyLTERemoval(id, r)
 		return "", outcome, reason, err
 	case *cloudpbv2.CreateDeploymentRequest:
 		// Registry material is pulled per DeviceAssignment, which carries this
