@@ -68,6 +68,9 @@ type Observations struct {
 	FloorFault             string
 	PoseFault              string
 	Body                   BodyEnvelope
+	// Optional display-only observer of the current decoded cloud. Called
+	// after floor validation. The slice is read-only and borrowed.
+	DisplayPoints func([]Vertex)
 }
 
 // Floor evidence can distinguish poses even when wall returns stay the same.
@@ -471,6 +474,9 @@ func (o *Observations) acceptCloud(points []Vertex, capture float64, received, c
 	}
 	o.setGrid(g)
 	o.FloorHeight = floor
+	if o.DisplayPoints != nil {
+		o.DisplayPoints(points)
+	}
 }
 
 // Require substantial vertical support above body height. Short chair sides

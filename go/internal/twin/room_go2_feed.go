@@ -92,7 +92,7 @@ func (s *Server) sampleRoomGo2(ctx context.Context, siteID string, f *roomGo2Fee
 				geometry = &input
 			}
 		}
-		reading, err := twinrobot.ReadGo2Sensors(ctx, s.Conn, f.track.serial, geometry, s.capture)
+		reading, err := twinrobot.ReadGo2Sensors(ctx, s.Conn, f.track.serial, geometry, s.capture, s.roomReads.listen(f.track.serial, f.frame, f.digest))
 		if ctx.Err() != nil {
 			return
 		}
