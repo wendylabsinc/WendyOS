@@ -22,7 +22,6 @@ import (
 
 const (
 	maxStderrBytes = 512 << 10
-	fallbackLines  = 100
 	maxLineBytes   = 16 * 1024
 )
 
@@ -47,7 +46,7 @@ type Capture struct {
 
 	commandFailed bool
 	failureShown  bool
-	tailStart     int64 // Exclude diagnostics already shown before a retry.
+	scanStart     int64 // Exclude diagnostics already shown before a retry.
 }
 
 // New streams verbose output to stdout and stderr separately. Otherwise
@@ -72,7 +71,7 @@ func (c *Capture) Run(ctx context.Context, cmd *exec.Cmd) error {
 	c.commandFailed = err != nil
 	c.finishLine()
 	if err == nil {
-		// A later failure outside a subprocess must use the log tail.
+		// A later failure must not replay a successful command's stderr.
 		c.stderrBuf.reset()
 	}
 	if ctx.Err() != nil {
@@ -299,9 +298,6 @@ func (c *Capture) ShowCommandFailure() {
 		return
 	}
 	c.failureShown = true
-	if info, err := c.log.Stat(); err == nil {
-		c.tailStart = info.Size()
-	}
 }
 
 // Finish clears progress and reports a failure before the caller closes the log.
@@ -312,57 +308,33 @@ func (c *Capture) Finish(failed bool) error {
 			return errors.Join(c.logErr, err)
 		}
 	}
+	if failed && !c.verbose {
+		fmt.Fprintln(c.stderr) // Separate the full log hint from the report.
+	}
 	return c.logErr
 }
 
 func (c *Capture) showFailure() error {
-	needsNewline := c.stderrOpen
-	if !c.verbose {
-		if len(c.stderrBuf.data) > 0 {
-			c.stderrBuf.replay(c.stderr)
-		} else {
-			if err := writeLogTail(c.stderr, c.log, c.tailStart); err != nil {
-				return fmt.Errorf("showing build log tail: %w", err)
-			}
-			needsNewline = c.lineOpen
-		}
+	if !c.verbose && len(c.stderrBuf.data) > 0 {
+		c.stderrBuf.replay(c.stderr)
 	}
-	if needsNewline {
+	if c.stderrOpen && (c.verbose || len(c.stderrBuf.data) > 0) {
 		fmt.Fprintln(c.stderr)
 	}
-	return nil
-}
+	if c.verbose {
+		return nil
+	}
 
-// writeLogTail scans backwards in blocks, then streams the suffix so even a
-// single very long line needs only a fixed amount of memory.
-func writeLogTail(dst io.Writer, file *os.File, from int64) error {
-	info, err := file.Stat()
+	// Ninja can send compiler errors to stdout while EIM prints only a generic
+	// failure on stderr. Scan both streams, even when stderr was nonempty.
+	info, err := c.log.Stat()
 	if err != nil {
 		return err
 	}
-	end := info.Size()
-	// Skip the last byte. If it's a newline it ends the final line, and
-	// otherwise it can't be a line boundary.
-	start := max(from, end-1)
-	var buf [32 * 1024]byte
-	remaining := fallbackLines
-	for start > from && remaining > 0 {
-		block := buf[:min(start-from, int64(len(buf)))]
-		start -= int64(len(block))
-		if _, err := file.ReadAt(block, start); err != nil {
-			return err
-		}
-		for i := len(block) - 1; i >= 0; i-- {
-			if block[i] != '\n' {
-				continue
-			}
-			remaining--
-			if remaining == 0 {
-				start += int64(i + 1)
-				break
-			}
-		}
+	log := io.NewSectionReader(c.log, c.scanStart, info.Size()-c.scanStart)
+	if err := writeBuildErrors(c.stderr, log); err != nil {
+		return fmt.Errorf("reading build diagnostics: %w", err)
 	}
-	_, err = io.Copy(dst, io.NewSectionReader(file, start, end-start))
-	return err
+	c.scanStart = info.Size()
+	return nil
 }

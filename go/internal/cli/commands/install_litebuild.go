@@ -644,7 +644,7 @@ func finishLiteBuildLog(ctx context.Context, console, stderr io.Writer, capture 
 }
 
 func liteBuildLogHint(path string) string {
-	return "For more details, see the build log at " + path
+	return "For more details, see the full log at " + path
 }
 
 type liteBuildInterrupted struct {

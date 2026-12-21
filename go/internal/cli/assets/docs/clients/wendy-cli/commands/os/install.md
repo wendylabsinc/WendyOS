@@ -277,7 +277,7 @@ Without a terminal, run `wendy auth login` before using `--pre-enroll`. WendyOS 
 | `--pr` | — | Install from wendyos-builder PR #N (mutually exclusive with `--nightly`, `--version`, positional path; not supported for ESP32 targets) |
 | `--device-type` | — | Device type from manifest (e.g. `raspberry-pi-5`), or `esp32` to build Wendy Lite for an ESP32 board and flash it |
 | `--build-attr` | — | Repeatable `NAME=VALUE`: a build attribute of Wendy Lite (`--device-type esp32`), which answers that build question |
-| `--verbose` | — | Stream Wendy Lite build stdout and stderr separately. By default, a terminal shows the latest line. On failure, Wendy shows up to the latest 512 KiB of the command’s stderr, starting at a line boundary when possible. If stderr is empty, it shows the last 100 log lines. Diagnostics and the log path under `~/.wendy/logs/wendy-lite/` go to stderr. |
+| `--verbose` | — | Show the full Wendy Lite build output. |
 | `--version` | latest | WendyOS or Wendy Lite version to install |
 | `--drive` | interactive | Target drive path (e.g. `/dev/disk4`) |
 | `--rootfs-only` | false | Explicitly write only an Orin SD/NVMe image; QSPI is not updated |

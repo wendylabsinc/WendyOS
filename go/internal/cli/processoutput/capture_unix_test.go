@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,7 +82,7 @@ func TestCaptureTerminalFailure(t *testing.T) {
 	if err := capture.Finish(true); err != nil {
 		t.Fatal(err)
 	}
-	if capture.painted || stderr.String() != "missing header\n" {
+	if capture.painted || stderr.String() != "missing header\n\n" {
 		t.Fatalf("progress still visible = %v, stderr = %q", capture.painted, stderr.String())
 	}
 }
@@ -109,16 +110,16 @@ func TestCaptureVerboseStreams(t *testing.T) {
 
 func TestCaptureFailedCommandStderr(t *testing.T) {
 	for _, tc := range []struct{ name, script, want string }{
-		{"generic EIM message", "printf 'Error executing CLI: Command failed to execute' >&2; exit 1", "Error executing CLI: Command failed to execute\n"},
-		{"stdout only", "printf 'failed\n'; exit 1", "warning\ncompiling\nfailed\n"},
-		{"failure after success", "", "warning\ncompiling\n"},
+		{"generic EIM message", "printf 'Error executing CLI: Command failed to execute' >&2; exit 1", "Error executing CLI: Command failed to execute\n\n"},
+		{"stdout only", "printf 'failed\n'; exit 1", "\n"},
+		{"failure after success", "", "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			log := testLog(t)
 			capture := New(&stdout, &stderr, log, false, nil)
 			ctx := t.Context()
-			if err := capture.Run(ctx, exec.CommandContext(ctx, "sh", "-c", "printf 'warning\n' >&2")); err != nil {
+			if err := capture.Run(ctx, exec.CommandContext(ctx, "sh", "-c", "printf 'warning' >&2")); err != nil {
 				t.Fatal(err)
 			}
 			io.WriteString(capture, "compiling\n")
@@ -138,9 +139,10 @@ func TestCaptureFailedCommandStderr(t *testing.T) {
 }
 
 func TestCaptureFailureBeforeRetry(t *testing.T) {
+	const first = "\nerrors found in the log:\nfirst.c:1: error: first failure\n"
 	for _, tc := range []struct{ name, retry, want string }{
-		{"stderr", "echo 'retry failed' >&2", "retry failed\n"},
-		{"stdout only", "echo 'retry failed'", "Retrying...\nretry failed\n"},
+		{"stderr", "echo 'retry failed' >&2", "retry failed\n\n"},
+		{"stdout only", "echo 'retry.c:2: error: retry failed'", "\nerrors found in the log:\nretry.c:2: error: retry failed\n\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr bytes.Buffer
@@ -153,9 +155,9 @@ func TestCaptureFailureBeforeRetry(t *testing.T) {
 					t.Fatal("expected command failure")
 				}
 			}
-			run("echo 'first failure'; exit 1")
+			run("echo 'first.c:1: error: first failure'; exit 1")
 			capture.ShowCommandFailure()
-			if got := stderr.String(); got != "first failure\n" {
+			if got := stderr.String(); got != first {
 				t.Fatalf("before retry: %q", got)
 			}
 			capture.StartStep("Retrying...")
@@ -163,10 +165,10 @@ func TestCaptureFailureBeforeRetry(t *testing.T) {
 			if err := capture.Finish(true); err != nil {
 				t.Fatal(err)
 			}
-			if got := stderr.String(); got != "first failure\n"+tc.want {
+			if got := stderr.String(); got != first+tc.want {
 				t.Fatalf("after retry: %q", got)
 			}
-			if got := readLog(t, log); got != "first failure\nRetrying...\nretry failed\n" {
+			if got := readLog(t, log); !strings.HasPrefix(got, "first.c:1: error: first failure\nRetrying...\n") || !strings.HasSuffix(got, "retry failed\n") {
 				t.Fatalf("incomplete log: %q", got)
 			}
 		})
@@ -190,7 +192,7 @@ func TestCaptureResetAfterOverflow(t *testing.T) {
 	if err := capture.Finish(true); err != nil {
 		t.Fatal(err)
 	}
-	if got := stderr.String(); got != "first\nsecond\n" {
+	if got := stderr.String(); got != "first\nsecond\n\n" {
 		t.Fatalf("unexpected stderr: %.40q", got)
 	}
 }

@@ -282,31 +282,37 @@ func TestFinishLiteBuildLogWarnsWhenRemovalFails(t *testing.T) {
 }
 
 func TestFinishLiteBuildLogFailure(t *testing.T) {
-	for _, verbose := range []bool{false, true} {
-		t.Run("verbose="+strconv.FormatBool(verbose), func(t *testing.T) {
+	const diagnostic = "main.c:1: error: compiler failed"
+	for _, tc := range []struct {
+		name, output, report string
+		verbose              bool
+	}{
+		{"compiler error", diagnostic, "\nerrors found in the log:\n" + diagnostic + "\n\n", false},
+		{"no match", "build stopped", "\n", false},
+		{"verbose", diagnostic, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			file, err := os.CreateTemp(t.TempDir(), "*.log")
 			if err != nil {
 				t.Fatal(err)
 			}
-			capture := processoutput.New(&stdout, &stderr, file, verbose, nil)
+			capture := processoutput.New(&stdout, &stderr, file, tc.verbose, nil)
 			capture.StartStep("Building...")
-			io.WriteString(capture, "compiler failed")
+			io.WriteString(capture, tc.output)
 			failure := errors.New("build failed")
 			if err := finishLiteBuildLog(t.Context(), &stdout, &stderr, capture, file, failure); err != failure {
 				t.Fatalf("unexpected build error: %v", err)
 			}
 			wantOut := "Building...\n"
-			wantErr := liteBuildLogHint(file.Name()) + "\n"
-			if verbose {
-				wantOut += "compiler failed"
-			} else {
-				wantErr = "Building...\ncompiler failed\n" + wantErr
+			wantErr := tc.report + "For more details, see the full log at " + file.Name() + "\n"
+			if tc.verbose {
+				wantOut += tc.output
 			}
 			if stdout.String() != wantOut || stderr.String() != wantErr {
 				t.Fatalf("stdout = %q, stderr = %q, want %q and %q", stdout.String(), stderr.String(), wantOut, wantErr)
 			}
-			if log, err := os.ReadFile(file.Name()); err != nil || string(log) != "Building...\ncompiler failed" {
+			if log, err := os.ReadFile(file.Name()); err != nil || string(log) != "Building...\n"+tc.output {
 				t.Fatalf("unexpected retained log %q, %v", log, err)
 			}
 		})
@@ -332,7 +338,7 @@ func TestFinishLiteBuildLogInterrupted(t *testing.T) {
 			cancel()
 			// Some subprocess checks return an exit error after being killed.
 			err = finishLiteBuildLog(ctx, &console, &stderr, capture, file, errors.New("signal: killed"))
-			hint := "For more details, see the build log at " + file.Name()
+			hint := "For more details, see the full log at " + file.Name()
 			want := "Operation interrupted\n" + hint
 			var diagnostic interface{ CLIMessage() string }
 			if !errors.Is(err, context.Canceled) || !errors.As(err, &diagnostic) || diagnostic.CLIMessage() != want {
@@ -427,7 +433,12 @@ func TestLiteBuildSmokeFailureBeforeReinstall(t *testing.T) {
 			if got := finishLiteBuildLog(t.Context(), &stdout, &stderr, capture, file, err); got != err {
 				t.Fatalf("unexpected build error: %v", got)
 			}
-			if want := diagnostic + liteBuildLogHint(file.Name()) + "\n"; stderr.String() != want {
+			want := diagnostic
+			if !verbose {
+				want += "\n"
+			}
+			want += liteBuildLogHint(file.Name()) + "\n"
+			if stderr.String() != want {
 				t.Errorf("stderr after declining = %q, want %q", stderr.String(), want)
 			}
 		})

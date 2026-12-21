@@ -57,10 +57,11 @@ func TestCaptureStderrLimit(t *testing.T) {
 			full := prefix + msg + suffix
 			want := msg + "\n"
 			if size == 0 {
-				want = full
+				want = ""
 			} else if size > limit {
 				want = "…" + msg[size-limit:] + "\n"
 			}
+			want += "\n" // Separate diagnostics from the full log hint.
 			if stdout.Len() != 0 || stderr.String() != want || readLog(t, log) != full {
 				t.Fatalf("unexpected output: stdout %d bytes, stderr %d bytes, want %d on stderr", stdout.Len(), stderr.Len(), len(want))
 			}
@@ -105,6 +106,7 @@ func TestCaptureRollingStderr(t *testing.T) {
 			if !strings.HasSuffix(want, "\n") {
 				want += "\n"
 			}
+			want += "\n"
 			if got := stderr.String(); got != want {
 				t.Fatalf("stderr starts with %.40q (%d bytes), want %.40q (%d bytes)", got, len(got), want, len(want))
 			}
@@ -115,26 +117,52 @@ func TestCaptureRollingStderr(t *testing.T) {
 	}
 }
 
-func TestCaptureLogTail(t *testing.T) {
-	long := strings.Repeat("x", 100_000)
-	for _, tc := range []struct{ name, input, want string }{
-		{"empty", "", ""},
-		{"short", "start\r\n\nend", "start\r\n\nend\n"},
-		{"exact", strings.Repeat("line\n", 100), strings.Repeat("line\n", 100)},
-		{"long", "first error\n" + strings.Repeat("line\n", 101), strings.Repeat("line\n", 100)},
-		{"unterminated", "skip\n" + strings.Repeat("line\n", 99) + long, strings.Repeat("line\n", 99) + long + "\n"},
-		{"blank lines", "skip\n" + strings.Repeat("\n", 100), strings.Repeat("\n", 100)},
+func TestCaptureBuildErrors(t *testing.T) {
+	const diagnostic = "/build/main/wendy_main.c:1:2: error: #error \"Intentional failure\"\n" +
+		"    1 | #error \"Intentional failure\"\n" +
+		"      |  ^~~~~\n"
+	const generic = "Error executing CLI: Command failed to execute\n"
+	const heading = "\nerrors found in the log:\n"
+	const cmake = "CMake Error at CMakeLists.txt:42 (message):\n  Missing component\n\n" +
+		"Call Stack (most recent call first):\n  main/CMakeLists.txt:12 (include)\n"
+	const linker = "/tools/riscv32-esp-elf-ld: main.c.obj:(.text+0x4): undefined reference to `foo'\n" +
+		"main.c.obj: multiple definition of `bar'\nother.c.obj: first defined here\n" +
+		"ld: cannot find -lmissing: No such file or directory\n" +
+		"ld: wendy.elf section .data will not fit in region dram\nld: region dram overflowed by 12 bytes\n" +
+		"ld.lld: error: undefined symbol: setup\n>>> referenced by main.c:12\n"
+	const clang = "C:\\src\\main.c:3: fatal error: missing header\n#include <foo.h>\n         ^~~~~~~\n"
+	const noise = "[1/2] Building error.c.obj\nmain.c:2:1: warning: unrelated\nFAILED: foo\n" +
+		"CMake Warning at CMakeLists.txt:15 (message):\n  Error checking dependencies\nninja: build stopped: subcommand failed.\n"
+	build := func(after int) string {
+		return noise + "cc " + strings.Repeat("-Ipath ", 15000) + "\n" + diagnostic + strings.Repeat("progress\n", after)
+	}
+	for _, tc := range []struct{ name, out, errOut, want string }{
+		{"empty", "", "", "\n"},
+		{"no match", noise, "", "\n"},
+		{"generic only", noise, generic, generic + "\n"},
+		{"early compiler error", build(172), generic, generic + heading + diagnostic + "\n"},
+		{"late compiler error", build(18), "", heading + diagnostic + "\n"},
+		{"repeat stderr", "", diagnostic, diagnostic + heading + diagnostic + "\n"},
+		{"carriage returns", "progress\rmain.c:3: error: bad\rprogress", "", heading + "main.c:3: error: bad\n\n"},
+		{"repeat in log", diagnostic + diagnostic, "", heading + diagnostic + diagnostic + "\n"},
+		{"all in order", clang + noise + linker + cmake + "\n" + noise, "", heading + clang + linker + cmake + "\n"},
+		{"color and CRLF", "foo.c:2: \x1b[31merror:\x1b[0m bad\r\n    2 | ?\r\n      | ^", "",
+			heading + "foo.c:2: error: bad\n    2 | ?\n      | ^\n\n"},
+		{"no source", "a.c:1: error: one\nb.c:2: error: two\n" + noise, "", heading + "a.c:1: error: one\nb.c:2: error: two\n\n"},
+		{"cmake forms", "CMake Error in src:\n  bad\n\nCMake Error: invalid path", "",
+			heading + "CMake Error in src:\n  bad\nCMake Error: invalid path\n\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			log := testLog(t)
 			capture := New(&stdout, &stderr, log, false, nil)
-			io.WriteString(capture, tc.input)
+			io.WriteString(capture, tc.out)
+			io.WriteString(stderrWriter{capture}, tc.errOut)
 			if err := capture.Finish(true); err != nil {
 				t.Fatal(err)
 			}
-			if stdout.Len() != 0 || stderr.String() != tc.want || readLog(t, log) != tc.input {
-				t.Fatalf("unexpected tail: got %d bytes, want %d", stderr.Len(), len(tc.want))
+			if stdout.Len() != 0 || stderr.String() != tc.want || readLog(t, log) != tc.out+tc.errOut {
+				t.Fatalf("stdout = %q, stderr = %.600q, want %q", stdout.String(), stderr.String(), tc.want)
 			}
 		})
 	}
