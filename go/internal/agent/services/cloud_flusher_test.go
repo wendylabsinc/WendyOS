@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"errors"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	colmetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
@@ -89,12 +92,13 @@ func logReqWithSensitive(body string) *collogspb.ExportLogsServiceRequest {
 
 func TestCloudFlusher_ExportsAllSignals(t *testing.T) {
 	buf, _ := makeTestBuffer(t, 10*1024*1024, 1*1024*1024)
-	for i := 0; i < 3; i++ {
-		buf.PublishLogs(makeLogReq("log"))
+	for _, body := range []string{"first", "second", "third"} {
+		buf.PublishLogs(makeLogReq(body))
 	}
 	buf.PublishMetrics(makeMetricReq("m"))
 	buf.PublishMetrics(makeMetricReq("m2"))
 	buf.PublishTraces(makeTraceReq("s"))
+	buf.PublishTraces(makeTraceReq("s2"))
 
 	logs, metrics, traces := &fakeLogsClient{}, &fakeMetricsClient{}, &fakeTraceClient{}
 	flusher := NewCloudFlusher(zap.NewNop(), buf, 1, 2)
@@ -102,14 +106,20 @@ func TestCloudFlusher_ExportsAllSignals(t *testing.T) {
 	if err := flusher.runOnce(context.Background(), logs, metrics, traces); err != nil {
 		t.Fatalf("runOnce: %v", err)
 	}
-	if logs.count() != 3 {
-		t.Errorf("want 3 log exports, got %d", logs.count())
+	if logs.count() != 1 || metrics.count() != 1 || traces.count() != 1 {
+		t.Fatalf("want one request per signal, got %d logs, %d metrics, %d traces", logs.count(), metrics.count(), traces.count())
 	}
-	if metrics.count() != 2 {
-		t.Errorf("want 2 metric exports, got %d", metrics.count())
+	if len(logs.calls[0].ResourceLogs) != 3 || len(metrics.calls[0].ResourceMetrics) != 2 || len(traces.calls[0].ResourceSpans) != 2 {
+		t.Fatal("batched exports lost resources")
 	}
-	if traces.count() != 1 {
-		t.Errorf("want 1 trace export, got %d", traces.count())
+	for i, want := range []string{"first", "second", "third"} {
+		if got := logs.calls[0].ResourceLogs[i].ScopeLogs[0].LogRecords[0].Body.GetStringValue(); got != want {
+			t.Errorf("log %d = %q, want %q", i, got, want)
+		}
+	}
+	if metrics.calls[0].ResourceMetrics[1].ScopeMetrics[0].Metrics[0].Name != "m2" ||
+		traces.calls[0].ResourceSpans[1].ScopeSpans[0].Spans[0].Name != "s2" {
+		t.Fatal("batched metrics or spans out of order")
 	}
 }
 
@@ -138,6 +148,8 @@ func TestCloudFlusher_AdvancesCursorPerSignal(t *testing.T) {
 func TestCloudFlusher_RetryOnError(t *testing.T) {
 	buf, _ := makeTestBuffer(t, 10*1024*1024, 1*1024*1024)
 	buf.PublishLogs(makeLogReq("retry-me"))
+	buf.PublishMetrics(makeMetricReq("available"))
+	buf.PublishTraces(makeTraceReq("available"))
 
 	logs := &fakeLogsClient{errOnce: errors.New("transient error")}
 	metrics, traces := &fakeMetricsClient{}, &fakeTraceClient{}
@@ -149,12 +161,18 @@ func TestCloudFlusher_RetryOnError(t *testing.T) {
 	if logs.count() != 0 {
 		t.Errorf("want 0 successful exports after error, got %d", logs.count())
 	}
-	// Second pass: error cleared, cursor was not advanced, entry re-sent.
+	if metrics.count() != 1 || traces.count() != 1 {
+		t.Fatal("a log failure blocked the other signals")
+	}
+	// Second pass: error cleared, only the uncommitted signal is retried.
 	if err := flusher.runOnce(context.Background(), logs, metrics, traces); err != nil {
 		t.Fatalf("second runOnce: %v", err)
 	}
 	if logs.count() != 1 {
 		t.Errorf("want 1 export after retry, got %d", logs.count())
+	}
+	if metrics.count() != 1 || traces.count() != 1 {
+		t.Fatal("a log failure replayed successful signals")
 	}
 	got := logs.calls[0].GetResourceLogs()[0].GetScopeLogs()[0].GetLogRecords()[0].GetBody().GetStringValue()
 	if got != "retry-me" {
@@ -194,7 +212,7 @@ func TestCloudFlusher_ScrubsBeforeExport(t *testing.T) {
 	}
 }
 
-func TestCloudFlusher_WithoutEndpointKeepsTelemetryLocal(t *testing.T) {
+func TestCloudFlusher_ExplicitEmptyKeepsTelemetryLocal(t *testing.T) {
 	t.Setenv("WENDY_TELEMETRY_URL", "")
 	t.Setenv("WENDY_DEVICE_CLOUD_URL", "https://devices.example:443")
 	for _, enrolled := range []bool{false, true} {
@@ -220,7 +238,7 @@ func TestCloudFlusher_WithoutEndpointKeepsTelemetryLocal(t *testing.T) {
 				t.Fatal("Run waited for enrollment or attempted to dial without a collector")
 			}
 			entries := observed.All()
-			if len(entries) != 1 || entries[0].Level != zap.InfoLevel || entries[0].Message != "cloud flusher: WENDY_TELEMETRY_URL is not set; telemetry uploads are disabled and telemetry remains available locally" {
+			if len(entries) != 1 || entries[0].Level != zap.InfoLevel || entries[0].Message != "cloud flusher: WENDY_TELEMETRY_URL explicitly disables telemetry uploads" {
 				t.Fatalf("want one disabled-upload info message, got %+v", entries)
 			}
 
@@ -243,7 +261,8 @@ func TestTelemetryCloudEndpoint(t *testing.T) {
 		want     string
 		wantErr  bool
 	}{
-		{name: "disabled"},
+		{name: "empty"},
+		{name: "disabled", endpoint: "off"},
 		{name: "https", endpoint: "https://collector.example:4317", want: "collector.example:4317"},
 		{name: "default port", endpoint: "collector.example", want: "collector.example:443"},
 		{name: "explicit host", endpoint: "api.wendy.dev:443", want: "api.wendy.dev:443"},
@@ -263,5 +282,140 @@ func TestTelemetryCloudEndpoint(t *testing.T) {
 				t.Fatalf("telemetryCloudEndpoint(%q) = %q, %v; want %q", tc.endpoint, endpoint, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestHostedTelemetryEndpoint(t *testing.T) {
+	const tenant = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	leaf, _ := deviceIdentityCertPEM(t, tenant, "robot")
+	other, _ := deviceIdentityCertPEM(t, tenant, "second")
+	host, err := hostedIngestHost(leaf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ cloud, want string }{
+		{"api.wendy.dev:443", host + ":443"},
+		{"https://api.wendy.dev/", host + ":443"},
+		{"api.dev.wendy.sh", "uuid-" + tenant + ".ingest.data.wendy.sh:443"},
+		{"api.dev.wendy.dev:443", "uuid-" + tenant + ".ingest.data.wendy.sh:443"},
+		{"", ""},
+		{"api.wendy.dev:9443", ""},
+		{"devices.wendy.dev:443", ""},
+		{"http://api.wendy.dev", ""},
+		{"api.example.com", ""},
+	} {
+		got, owner, err := hostedTelemetryEndpoint(tc.cloud, leaf)
+		if got != tc.want || (err != nil) != (tc.want == "") || (owner == "") != (tc.want == "") {
+			t.Errorf("cloud %q: endpoint=%q, owner=%q, err=%v", tc.cloud, got, owner, err)
+		}
+	}
+	if got, _, err := hostedTelemetryEndpoint("api.wendy.dev:443", "invalid certificate"); err == nil || got != "" {
+		t.Errorf("invalid identity resolved to %q", got)
+	}
+	_, a, _ := hostedTelemetryEndpoint("api.wendy.dev", leaf)
+	_, b, _ := hostedTelemetryEndpoint("api.wendy.dev", other)
+	if a == b {
+		t.Fatal("different devices shared a cursor owner")
+	}
+}
+
+func TestCloudFlusher_DefaultUsesEnrollment(t *testing.T) {
+	t.Setenv("WENDY_TELEMETRY_URL", "")
+	if err := os.Unsetenv("WENDY_TELEMETRY_URL"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WENDY_DEVICE_CLOUD_URL", "https://devices.example")
+	t.Setenv("WENDY_DATA_INGEST_URL", "https://campaign.example")
+	leaf, key := deviceIdentityCertPEM(t, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "robot")
+	svc := &ProvisioningService{enrolled: true, cloudHost: "api.wendy.dev:443", certPEM: leaf, keyPEM: []byte(key)}
+	buf, _ := makeTestBuffer(t, 10<<20, 1<<20)
+	buf.PublishLogs(makeLogReq("local only"))
+	flusher := NewCloudFlusherWithProvisioning(zap.NewNop(), buf, svc)
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	// The initial pass establishes the scope without sending any pre-enrollment
+	// data. The gRPC client is lazy, so this test never contacts a collector.
+	flusher.Run(ctx)
+	for _, sig := range []SignalType{SignalLogs, SignalMetrics, SignalTraces} {
+		cur := buf.LoadCursor(sig)
+		if !strings.HasPrefix(cur.Owner, "uuid-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.ingest.data.wendy.dev:443/") || cur.File == "" {
+			t.Fatalf("%s was not initialized for the enrolled device: %+v", sig, cur)
+		}
+	}
+}
+
+func TestCloudFlusher_HostedCursorResumesOnlyForSameDevice(t *testing.T) {
+	buf, dir := makeTestBuffer(t, 10<<20, 1<<20)
+	logs := &fakeLogsClient{}
+	flush := func(b *TelemetryBuffer, owner string) {
+		t.Helper()
+		f := NewCloudFlusher(zap.NewNop(), b, 0, 0)
+		f.owner = owner
+		if err := f.runOnce(t.Context(), logs, &fakeMetricsClient{}, &fakeTraceClient{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	buf.PublishLogs(makeLogReq("unscoped"))
+	flush(buf, "first")
+	buf.PublishLogs(makeLogReq("before restart"))
+	restarted := NewTelemetryBuffer(TelemetryBufferConfig{Dir: dir}, NewTelemetryBroadcaster(), nopLogger())
+	flush(restarted, "first")
+	restarted.PublishLogs(makeLogReq("previous enrollment"))
+	flush(restarted, "second")
+	t.Setenv("WENDY_TELEMETRY_URL", "off")
+	NewCloudFlusher(zap.NewNop(), restarted, 0, 0).Run(t.Context())
+	restarted.PublishLogs(makeLogReq("opted out"))
+	flush(restarted, "second")
+	restarted.PublishLogs(makeLogReq("new enrollment"))
+	flush(restarted, "second")
+	if logs.count() != 2 {
+		t.Fatalf("expected two scoped exports, got %d", logs.count())
+	}
+	for i, want := range []string{"before restart", "new enrollment"} {
+		groups := logs.calls[i].GetResourceLogs()
+		if len(groups) != 1 || groups[0].ScopeLogs[0].LogRecords[0].Body.GetStringValue() != want {
+			t.Fatalf("export %d crossed an enrollment boundary", i)
+		}
+	}
+	if got := len(restarted.ReadLastN(SignalLogs, 10)); got != 5 {
+		t.Errorf("local history has %d frames, want 5", got)
+	}
+}
+
+func TestCloudFlusher_BoundsBatchAcrossSegments(t *testing.T) {
+	buf, _ := makeTestBuffer(t, 10<<20, 700<<10)
+	for _, body := range []string{"a", "b", "c"} {
+		buf.PublishLogs(makeLogReq(strings.Repeat(body, 600<<10)))
+	}
+	logs := &fakeLogsClient{}
+	f := NewCloudFlusher(zap.NewNop(), buf, 0, 0)
+	for i, want := range []string{"a", "b", "c"} {
+		if err := f.runOnce(t.Context(), logs, &fakeMetricsClient{}, &fakeTraceClient{}); err != nil {
+			t.Fatal(err)
+		}
+		if logs.count() != i+1 || len(logs.calls[i].ResourceLogs) != 1 {
+			t.Fatalf("lost or oversized batch at pass %d", i)
+		}
+		got := logs.calls[i].ResourceLogs[0].ScopeLogs[0].LogRecords[0].Body.GetStringValue()
+		if got != strings.Repeat(want, maxLogBodyBytes) {
+			t.Fatalf("incorrect order or size at pass %d", i)
+		}
+	}
+}
+
+func TestCloudFlusher_SanitizeKeepsBatchEncodable(t *testing.T) {
+	buf, _ := makeTestBuffer(t, 10<<20, 1<<20)
+	buf.PublishLogs(makeLogReq("unaffected"))
+	buf.PublishLogs(makeLogReq(strings.Repeat("x", maxLogBodyBytes-1) + "界"))
+	f := NewCloudFlusher(zap.NewNop(), buf, 0, 0)
+	logs := &fakeLogsClient{}
+	if err := f.runOnce(t.Context(), logs, &fakeMetricsClient{}, &fakeTraceClient{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(logs.calls) != 1 || len(logs.calls[0].ResourceLogs) != 2 {
+		t.Fatal("expected one complete batch")
+	}
+	if _, err := proto.Marshal(logs.calls[0]); err != nil {
+		t.Fatalf("batch cannot be sent: %v", err)
 	}
 }

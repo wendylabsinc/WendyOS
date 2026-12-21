@@ -2,6 +2,7 @@ package services
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	colmetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
@@ -38,6 +39,17 @@ func isSensitiveLabelKey(key string) bool {
 	return false
 }
 
+// A partial UTF-8 rune makes the whole OTLP batch impossible to marshal.
+func telemetryPrefix(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit]
+}
+
 // sanitizeAttributes returns a new attribute slice with deny-listed keys
 // removed, keys and string values truncated, and the total count capped at
 // maxLabels. The input slice and its elements are not modified.
@@ -54,12 +66,10 @@ func sanitizeAttributes(attrs []*commonpb.KeyValue) []*commonpb.KeyValue {
 		if isSensitiveLabelKey(k) {
 			continue
 		}
-		if len(k) > maxLabelKeyLen {
-			k = k[:maxLabelKeyLen]
-		}
+		k = telemetryPrefix(k, maxLabelKeyLen)
 		v := attr.GetValue()
 		if s := v.GetStringValue(); len(s) > maxLabelValLen {
-			v = &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: s[:maxLabelValLen]}}
+			v = &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: telemetryPrefix(s, maxLabelValLen)}}
 		}
 		out = append(out, &commonpb.KeyValue{Key: k, Value: v})
 	}
@@ -81,7 +91,7 @@ func sanitizeLogs(req *collogspb.ExportLogsServiceRequest) {
 				lr.Attributes = sanitizeAttributes(lr.GetAttributes())
 				if body := lr.GetBody(); body != nil {
 					if s := body.GetStringValue(); len(s) > maxLogBodyBytes {
-						lr.Body = &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: s[:maxLogBodyBytes]}}
+						lr.Body = &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: telemetryPrefix(s, maxLogBodyBytes)}}
 					}
 				}
 			}
