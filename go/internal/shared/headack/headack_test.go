@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"strings"
@@ -222,7 +223,12 @@ func TestChecksNoVectorCovers(t *testing.T) {
 		c["target"].(map[string]any)["tenant"] = "00000000-0000-4000-8000-000000000000"
 	}), Ack{}, ClaimsMismatch)
 	check("other audience", resign(t, valid, func(c map[string]any) { c["aud"] = "https://example.com" }), Ack{}, ClaimsMismatch)
-	check("signed in the future", resign(t, valid, func(c map[string]any) { c["iat"] = at.Add(2 * time.Minute).Unix() }), Ack{}, SignedInFuture)
+	// The device's clock against this one (WDY-4643); an ack has no expiry.
+	check("device clock 30s ahead", resign(t, valid, func(c map[string]any) { c["iat"] = at.Add(30 * time.Second).Unix() }), Ack{}, nil)
+	check("device clock 90s ahead", resign(t, valid, func(c map[string]any) { c["iat"] = at.Add(90 * time.Second).Unix() }), Ack{}, SignedInFuture)
+	if _, err := verify(resign(t, valid, func(c map[string]any) { c["iat"] = at.Add(90 * time.Second).Unix() }), root, valid.Device, valid.OrganizationID, Ack{}, at); !strings.Contains(fmt.Sprint(err), "clock") {
+		t.Errorf("future iat refusal does not name the clock: %v", err)
+	}
 
 	tampered := resign(t, valid, func(map[string]any) {})
 	parts := strings.Split(string(tampered.Ack.Signature), ".")

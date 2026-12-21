@@ -38,6 +38,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/devicesign"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
@@ -530,9 +531,9 @@ func (p *Postbox) process(ctx context.Context, client cloudpbv2.DevicePostboxSer
 	req, desc, outcome, reason, verr := verifyPostboxRequest(e, id, signedAt, now)
 	nonceExpiry := int64(0)
 	if outcome == cloudpbv2.ApplyOutcome_APPLY_OUTCOME_UNSPECIFIED && verr == nil {
-		// Kept until the instruction itself expires: replay is refused while
-		// the request could still be valid.
-		nonceExpiry = postboxValidUntil(req).GetSeconds() + 1
+		// Kept until the instruction itself expires, clock allowance included:
+		// replay is refused while the request could still be valid.
+		nonceExpiry = postboxValidUntil(req).GetSeconds() + int64(clockskew.Allowance/time.Second) + 1
 	}
 	// req is set only for a request verified as signed for this device: only
 	// that may set an app's reported outcome; any other refusal is audit only.
@@ -608,10 +609,11 @@ func verifyPostboxRequest(e *cloudpbv2.PostboxEntry, id *postboxIdentity, signed
 	if err := bindsThisDevice(req, desc.Target.Resource, id); err != nil {
 		return nil, desc, cloudpbv2.ApplyOutcome_APPLY_OUTCOME_REJECTED_TARGET, "target", err
 	}
-	// The signer's iat may not claim a time after cloud's stamp.
-	if time.Unix(desc.Iat, 0).After(signedAt.Add(postboxCheckpointSkew)) {
-		return req, desc, cloudpbv2.ApplyOutcome_APPLY_OUTCOME_REJECTED_STALE, "iat_after_timestamp",
-			fmt.Errorf("iat %d is after the entry's timestamp %s", desc.Iat, signedAt)
+	// The signer's iat (operator clock) may not claim a time after pki-core's
+	// timestamp by more than the clock allowance.
+	if err := clockskew.NotBefore("operator signature iat", time.Unix(desc.Iat, 0), signedAt); err != nil {
+		err.(*clockskew.Error).Ref = "the entry's timestamp"
+		return req, desc, cloudpbv2.ApplyOutcome_APPLY_OUTCOME_REJECTED_STALE, "iat_after_timestamp", err
 	}
 	if reason, err := postboxValidity(req, signedAt, now); err != nil {
 		return req, desc, cloudpbv2.ApplyOutcome_APPLY_OUTCOME_REJECTED_STALE, reason, err
@@ -651,8 +653,9 @@ func postboxValidity(req proto.Message, signedAt time.Time, now time.Time) (stri
 		return "validity_missing", errors.New("instruction carries no valid_until")
 	case vu.AsTime().Sub(signedAt) > postboxPlatformCap+postboxCapTolerance:
 		return "above_platform_cap", fmt.Errorf("valid_until %s is more than the platform cap after the signing time %s", vu.AsTime(), signedAt)
-	case !now.Before(vu.AsTime()):
-		return "stale", fmt.Errorf("instruction expired at %s (trusted now %s)", vu.AsTime(), now)
+	}
+	if err := clockskew.NotAfter("instruction valid_until", vu.AsTime(), now); err != nil {
+		return "stale", err
 	}
 	return "", nil
 }

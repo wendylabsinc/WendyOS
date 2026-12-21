@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -67,6 +68,10 @@ func TestDonorRoutingNamespaceProcess(t *testing.T) {
 		}
 	}
 	lease := tunnelLease{Slot: 1, IPv6: true}
+	// Provide return routes for both simulated sources so reverse path
+	// filtering on the dummy interface permits the route lookups below.
+	run("-4", "route", "add", lease.address4().String()+"/32", "dev", "wlmi1")
+	run("-4", "route", "add", "10.88.0.2/32", "dev", "wlmi1")
 	routes, err := selectedDonorRoutes("uplink1", true)
 	if err != nil {
 		t.Fatal(err)
@@ -113,6 +118,19 @@ func TestDonorRoutingNamespaceProcess(t *testing.T) {
 	}
 	if out := run("-4", "route", "get", "203.0.113.7", "from", "10.88.0.2", "iif", "wlmi1"); !strings.Contains(out, "dev uplink0") {
 		t.Fatalf("wrong source matched: %s", out)
+	}
+	// Only assigned global IPv6 prefixes enter the dynamic deny list.
+	// Privacy addresses in the same subnet must not trigger lease churn.
+	run("-6", "route", "add", "2001:db8:55::/64", "dev", "uplink1")
+	run("-6", "addr", "add", "fd42::2/64", "dev", "uplink1", "nodad")
+	run("-6", "addr", "add", "2001:db8:1::3/64", "dev", "uplink1", "nodad")
+	run("-6", "addr", "add", "2001:db8:2::2/56", "dev", "uplink1", "nodad", "noprefixroute")
+	if got := ipv6UplinkPrefixes("uplink1"); !slices.Equal(got, []string{"2001:db8:1::/64", "2001:db8:2::/56"}) {
+		t.Fatalf("unexpected uplink exclusions: %v", got)
+	}
+	run("-6", "addr", "del", "2001:db8:2::2/56", "dev", "uplink1")
+	if got := ipv6UplinkPrefixes("uplink1"); !slices.Equal(got, []string{"2001:db8:1::/64"}) {
+		t.Fatalf("stale uplink exclusions: %v", got)
 	}
 	// Refresh detects a new gateway even though interface and DNS stay unchanged.
 	run("-4", "route", "replace", "default", "via", "198.18.1.3", "dev", "uplink1", "metric", "100")

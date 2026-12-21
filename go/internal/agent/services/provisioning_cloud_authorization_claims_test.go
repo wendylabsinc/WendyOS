@@ -127,11 +127,11 @@ func TestCloudResetCorrectSignatureCannotSubstituteClaims(t *testing.T) {
 			case "audience":
 				body["aud"] = "different-agent"
 			case "expired":
-				body["iat"] = time.Now().Unix() - 60
-				body["exp"] = time.Now().Unix() - 30
+				body["iat"] = time.Now().Unix() - 120 // past exp by more than the clock allowance
+				body["exp"] = time.Now().Unix() - 90
 			case "future":
-				body["iat"] = time.Now().Unix() + 60
-				body["exp"] = time.Now().Unix() + 90
+				body["iat"] = time.Now().Unix() + 90
+				body["exp"] = time.Now().Unix() + 120
 			case "lifetime":
 				body["exp"] = int64(body["iat"].(float64)) + 31
 			case "jti":
@@ -256,7 +256,7 @@ func TestCloudResetVerifiedPendingRecoversWithoutNetworkOrNewFile(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(entries) != 1 || entries[0].Name() != "provisioning.json" {
+			if len(entries) != 2 || entries[0].Name() != buildDataStaleFile || entries[1].Name() != "provisioning.json" {
 				t.Fatalf("extra recovery/credential files: %v", entries)
 			}
 			record, _, err := unenrollproof.ReadCompletion(got)

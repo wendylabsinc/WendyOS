@@ -18,10 +18,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/protobuf/proto"
 )
@@ -188,8 +190,8 @@ func verify(resp *cloudpbv2.GetLastHeadAckResponse, root *x509.Certificate, devi
 	if claims.Digest != base64.RawURLEncoding.EncodeToString(sum[:]) {
 		return Ack{}, BodyDigestMismatch
 	}
-	if claims.Iat > now.Add(time.Minute).Unix() {
-		return Ack{}, SignedInFuture
+	if err := clockskew.NotBefore("device's head ack iat", time.Unix(claims.Iat, 0), now); err != nil {
+		return Ack{}, fmt.Errorf("%w: %w", SignedInFuture, err)
 	}
 	at := time.Unix(claims.Iat, 0)
 	if at.Before(leaf.NotBefore) || at.After(leaf.NotAfter) {

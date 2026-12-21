@@ -230,6 +230,7 @@ type derivedLayer struct {
 
 	width, height, framerate uint32
 	pictures                 *agentpb.RawFormat
+	observedFrameRate        func(context.Context) uint32
 
 	demand  encodeDemand
 	publish func(source, derived *videoFrame) (keepProducing bool, err error)
@@ -409,17 +410,31 @@ type derivedBranch struct {
 	tail  string
 }
 
-func (l *derivedLayer) pipelineArgs(shape pipelineShape) []string {
+// The encoder can start long after capture begins. At each launch, use
+// the observed rate to shorten the GOP if delivery is slower than the
+// fixed input caps suggest. Keep the nominal rate until then.
+func (l *derivedLayer) encoderFramerate(ctx context.Context) uint32 {
+	if l.observedFrameRate != nil {
+		if fps := l.observedFrameRate(ctx); fps > 0 {
+			return min(fps, l.framerate)
+		}
+	}
+	return l.framerate
+}
+
+func (l *derivedLayer) pipelineArgsFor(ctx context.Context, shape pipelineShape) []string {
 	picturesFD, encodedFD := outputFDs(shape)
 	var outputs []derivedBranch
 	next := rawTapFD
+	shape.fromJPEG = l.format == videoCodecMJPEG
 	if shape.pixels {
 		outputs = append(outputs, derivedBranch{rawTapQueue, noSize, fmt.Sprintf("%s ! gdppay ! fdsink fd=%d", l.transform.pictureStages, picturesFD)})
 		next++
 	}
 	if shape.encode {
-		outputs = append(outputs, derivedBranch{leakyRawQueue, shape.encodeSize, fmt.Sprintf("%s ! gdppay ! fdsink fd=%d",
-			shape.encoderSegment(l.encoder.element, l.encoder.hasH264Parse, keyframeIntervalFrames(l.framerate)), encodedFD)})
+		gop := keyframeIntervalFrames(l.encoderFramerate(ctx))
+		encoder := shape.encoderSegment(l.encoder.element, l.encoder.hasH264Parse, gop)
+		outputs = append(outputs, derivedBranch{leakyRawQueue, shape.encodeSize, fmt.Sprintf("%s ! gdppay ! fdsink fd=%d", encoder, encodedFD)})
 		next++
 	}
 	for _, size := range shape.scaled.list() {
@@ -580,7 +595,18 @@ func (l *derivedLayer) encodedOutput(pipe *os.File) derivedOutput {
 func (l *derivedLayer) runChild(ctx context.Context, shape pipelineShape) (stopped, runErr error) {
 	childCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	args := l.pipelineArgs(shape)
+	// Keep the first pictures in the existing bounded queue while a cold
+	// camera establishes its frame rate. The native feed never waits.
+	early := shape.encode && l.observedFrameRate != nil
+	if early {
+		l.discardQueuedFrames()
+		l.feeding.Store(true)
+		defer l.feeding.Store(false)
+	}
+	args := l.pipelineArgsFor(childCtx, shape)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	cmd := exec.CommandContext(childCtx, args[0], args[1:]...)
 	oomscore.ResetChild(cmd)
 	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
@@ -641,7 +667,9 @@ func (l *derivedLayer) runChild(ctx context.Context, shape pipelineShape) (stopp
 	before := l.counts()
 
 	l.tags.clear()
-	l.discardQueuedFrames()
+	if !early {
+		l.discardQueuedFrames()
+	}
 	started := l.sinceCreated()
 	l.lastUsableAt.Store(started)
 	l.feeding.Store(true)

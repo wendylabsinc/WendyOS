@@ -212,13 +212,13 @@ func TestOIDCConnectionRecoveryIsSilentAndSingleAttempt(t *testing.T) {
 			retries := 0
 			var err error
 			stdout, _ := captureBoth(t, func() {
-				_, err = recoverAgentConnection(context.Background(), mode == "noninteractive", cause, func() (*grpcclient.AgentConnection, error) { retries++; return nil, errDeviceIdentityRefused })
+				_, err = recoverAgentConnection(context.Background(), "", mode == "noninteractive", cause, func() (*grpcclient.AgentConnection, error) { retries++; return nil, errDeviceIdentityRefused })
 			})
 			if stdout != "" || !errors.Is(err, errDeviceIdentityRefused) || retries != 1 {
 				t.Fatalf("stdout=%q retry=%d err=%v", stdout, retries, err)
 			}
 			for range 2 {
-				_, _ = recoverAgentConnection(context.Background(), false, cause, func() (*grpcclient.AgentConnection, error) { t.Fatal("retry without new custody"); return nil, nil })
+				_, _ = recoverAgentConnection(context.Background(), "", false, cause, func() (*grpcclient.AgentConnection, error) { t.Fatal("retry without new custody"); return nil, nil })
 			}
 			if tokens.Load() != 2 || issues.Load() != 1 {
 				t.Fatalf("repeated spends: %d/%d", tokens.Load(), issues.Load())
@@ -268,7 +268,7 @@ func TestAutomaticCertificateReissueEligibility(t *testing.T) {
 			}
 			if mode == "unknown device organization" {
 				cause := chooseRejectionError(context.Background(), 0, []config.CertificateInfo{cfg.Auth[0].Certificates[0], cfg.Auth[1].Certificates[0]}, errors.New("remote error: tls: bad certificate"))
-				_, err = recoverAgentConnection(context.Background(), false, cause, func() (*grpcclient.AgentConnection, error) { t.Fatal("retried ambiguous target"); return nil, nil })
+				_, err = recoverAgentConnection(context.Background(), "", false, cause, func() (*grpcclient.AgentConnection, error) { t.Fatal("retried ambiguous target"); return nil, nil })
 				if !strings.Contains(err.Error(), "organization is unknown") {
 					t.Fatal(err)
 				}
@@ -538,5 +538,26 @@ func TestPickerReissueRetriesRegistryKeyAfterAuthUnlock(t *testing.T) {
 	}
 	if directory.calls != 2 || tokens.Load() != 2 || issues.Load() != 1 || cfg.Auth[0].RefreshToken != "refresh-3" {
 		t.Fatalf("repeated picker changed key/token custody: registrations=%d token/issue=%d/%d", directory.calls, tokens.Load(), issues.Load())
+	}
+}
+
+// pki-core's clock 30 s off either way is accepted at sign-in and re-issue;
+// 90 s off is refused, naming the clock (WDY-4643).
+func TestIssuedCertificateClockSkew(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	for _, c := range []struct {
+		name                string
+		notBefore, notAfter time.Time
+		ok                  bool
+	}{
+		{"pki 30s ahead", now.Add(30 * time.Second), now.Add(time.Hour), true},
+		{"pki 90s ahead", now.Add(90 * time.Second), now.Add(time.Hour), false},
+		{"pki 30s behind, at expiry", now.Add(-time.Hour), now.Add(-30 * time.Second), true},
+		{"pki 90s behind, at expiry", now.Add(-time.Hour), now.Add(-90 * time.Second), false},
+	} {
+		err := checkIssuedValidity(&x509.Certificate{NotBefore: c.notBefore, NotAfter: c.notAfter}, now)
+		if c.ok != (err == nil) || err != nil && !strings.Contains(err.Error(), "clock") {
+			t.Errorf("%s: %v", c.name, err)
+		}
 	}
 }

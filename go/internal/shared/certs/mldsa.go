@@ -13,6 +13,7 @@ import (
 	circlSign "github.com/cloudflare/circl/sign"
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 	"github.com/cloudflare/circl/sign/mldsa/mldsa87"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 )
 
 var (
@@ -432,8 +433,8 @@ func BuildServerVerifyConnection(opts ServerVerifyOpts) (func(tls.ConnectionStat
 // ML-DSA signature verification, requiring ExtKeyUsageServerAuth.
 func verifyMLDSAServerCert(leaf *x509.Certificate, trustedCAs []*x509.Certificate) error {
 	now := time.Now()
-	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
-		return fmt.Errorf("server certificate not valid at current time (NotBefore=%v NotAfter=%v)", leaf.NotBefore, leaf.NotAfter)
+	if err := LeafTimeError(leaf, now, now); err != nil {
+		return fmt.Errorf("server certificate not valid at current time: %w", err)
 	}
 
 	if len(leaf.ExtKeyUsage) > 0 {
@@ -456,8 +457,8 @@ func verifyMLDSAServerCert(leaf *x509.Certificate, trustedCAs []*x509.Certificat
 			continue
 		}
 		foundSubject = true
-		if now.Before(ca.NotBefore) || now.After(ca.NotAfter) {
-			lastErr = fmt.Errorf("CA certificate %q not valid at current time", ca.Subject.CommonName)
+		if err := clockskew.Window("CA certificate", ca.NotBefore, ca.NotAfter, now); err != nil {
+			lastErr = fmt.Errorf("CA certificate %q not valid at current time: %w", ca.Subject.CommonName, err)
 			continue
 		}
 		if !ca.BasicConstraintsValid || !ca.IsCA {

@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -44,11 +45,12 @@ func TestConnectionClockRecoveryOutcomes(t *testing.T) {
 		wantBroadcast, wantRetry int
 		wantText                 string
 	}{
-		{"send fails", broadcastFailure, nil, 1, 0, "Could not broadcast a signed time proof"},
+		{"send fails", broadcastFailure, nil, 1, 0, "Could not send the device a time proof: no active multicast-capable network interfaces\n  Connect the device to the internet (Ethernet is simplest) so it can set its clock, then retry."},
+		{"no proof", fmt.Errorf("%w: roughtime query: offline", errNoTimeProof), nil, 1, 0, "Could not get a time proof for the device. Its clock is still wrong.\n  Connect this computer to the internet so it can fetch a fresh time proof, then retry."},
 		// Every retry is preceded by a send, and the outcome names the next step.
-		{"still rejected", nil, original, 3, 3, "still rejected the connection after the time proof was sent 3 times, so its clock is probably still wrong.\n  Next: connect the device to the internet"},
-		{"retry reveals changed identity", nil, refusal, 1, 1, "Connection retry failed after broadcasting the time proof."},
-		{"connected", nil, nil, 1, 1, "Connected after broadcasting"},
+		{"still rejected", nil, original, 3, 3, "The device still rejects the connection. Its clock is still wrong.\n  Connect the device to the internet (Ethernet is simplest) so it can set its clock, then retry."},
+		{"retry reveals changed identity", nil, refusal, 1, 1, "Sent the time proof, but the connection failed for another reason."},
+		{"connected", nil, nil, 1, 1, "Sent it a signed time proof. Connected."},
 	} {
 		for _, json := range []bool{false, true} {
 			t.Run(tc.name+map[bool]string{false: "/text", true: "/json"}[json], func(t *testing.T) {
@@ -60,7 +62,7 @@ func TestConnectionClockRecoveryOutcomes(t *testing.T) {
 				var gotErr error
 				var gotConn *grpcclient.AgentConnection
 				stdout, stderr := captureBoth(t, func() {
-					gotConn, gotErr = recoverAgentConnection(context.Background(), false, original, func() (*grpcclient.AgentConnection, error) {
+					gotConn, gotErr = recoverAgentConnection(context.Background(), "", false, original, func() (*grpcclient.AgentConnection, error) {
 						retries++
 						if tc.retryErr != nil {
 							return nil, tc.retryErr
@@ -95,7 +97,7 @@ func TestConnectionClockRecoveryOutcomes(t *testing.T) {
 					}
 				}
 				// A second failure in this invocation does not broadcast again.
-				_, _ = recoverAgentConnection(context.Background(), true, original, func() (*grpcclient.AgentConnection, error) { t.Fatal("second clock retry"); return nil, nil })
+				_, _ = recoverAgentConnection(context.Background(), "", true, original, func() (*grpcclient.AgentConnection, error) { t.Fatal("second clock retry"); return nil, nil })
 				if broadcasts != tc.wantBroadcast {
 					t.Fatalf("broadcasts=%d after second failure", broadcasts)
 				}
@@ -138,7 +140,7 @@ func TestConnectionRecoveryOnlyRefreshesProvenClientProblems(t *testing.T) {
 			confirmFn = func(string) bool { prompts++; return true }
 			refreshCurrentCertsFn = func(context.Context) error { refreshes++; return nil }
 			wantConn := &grpcclient.AgentConnection{Host: "expected-device"}
-			conn, err := recoverAgentConnection(context.Background(), false, tc.cause, func() (*grpcclient.AgentConnection, error) { retries++; return wantConn, nil })
+			conn, err := recoverAgentConnection(context.Background(), "", false, tc.cause, func() (*grpcclient.AgentConnection, error) { retries++; return wantConn, nil })
 			if tc.wantRefresh {
 				if conn != wantConn || err != nil || prompts != 1 || refreshes != 1 || retries != 1 {
 					t.Fatalf("conn=%v err=%v prompt/refresh/retry=%d/%d/%d", conn, err, prompts, refreshes, retries)
@@ -157,7 +159,7 @@ func TestConnectionRecoveryGuardsAndCancellation(t *testing.T) {
 	for _, cause := range []error{errDeviceIdentityRefused, errors.Join(orgMismatchDeviceError{deviceOrg: 76}), context.Canceled} {
 		t.Run(cause.Error(), func(t *testing.T) {
 			isolateConnectionRecovery(t)
-			_, err := recoverAgentConnection(context.Background(), false, cause, func() (*grpcclient.AgentConnection, error) { t.Fatal("retry after terminal refusal"); return nil, nil })
+			_, err := recoverAgentConnection(context.Background(), "", false, cause, func() (*grpcclient.AgentConnection, error) { t.Fatal("retry after terminal refusal"); return nil, nil })
 			if !errors.Is(err, cause) {
 				t.Fatalf("cause lost: %v", err)
 			}
@@ -170,7 +172,7 @@ func TestConnectionRecoveryGuardsAndCancellation(t *testing.T) {
 		defer cancel()
 		broadcastTimeFn = func(context.Context) error { return nil }
 		waitForTimeProofFn = func(ctx context.Context, d time.Duration) error { cancel(); return wait(ctx, d) }
-		_, err := recoverAgentConnection(ctx, false, newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate")), func() (*grpcclient.AgentConnection, error) { t.Fatal("retry after cancellation"); return nil, nil })
+		_, err := recoverAgentConnection(ctx, "", false, newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate")), func() (*grpcclient.AgentConnection, error) { t.Fatal("retry after cancellation"); return nil, nil })
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("lost cancellation: %v", err)
 		}
@@ -193,7 +195,7 @@ func TestConnectionRecoveryGuardsAndCancellation(t *testing.T) {
 			if mode == "retry refused" {
 				refreshCurrentCertsFn = func(context.Context) error { return nil }
 			}
-			_, err := recoverAgentConnection(context.Background(), mode == "noninteractive", cause, func() (*grpcclient.AgentConnection, error) {
+			_, err := recoverAgentConnection(context.Background(), "", mode == "noninteractive", cause, func() (*grpcclient.AgentConnection, error) {
 				if mode != "retry refused" {
 					t.Fatal("unexpected retry")
 				}
@@ -252,7 +254,11 @@ func TestConnectionEntryPointsKeepRecoveryFailure(t *testing.T) {
 						_, err = resolveTarget(context.Background())
 					}
 				})
-				if calls != 2 || actions != 1 || !errors.Is(err, errDeviceIdentityRefused) || !strings.Contains(stderr, "retry failed") {
+				said := "retry failed"
+				if recovery == "clock" {
+					said = "the connection failed for another reason"
+				}
+				if calls != 2 || actions != 1 || !errors.Is(err, errDeviceIdentityRefused) || !strings.Contains(stderr, said) {
 					t.Fatalf("calls=%d actions=%d err=%v", calls, actions, err)
 				}
 				if got := ErrorClass(err); got != "device_identity_mismatch" {
@@ -282,7 +288,7 @@ func TestConnectionRecoveryNeverRefreshesAnotherContextsCert(t *testing.T) {
 		t.Fatal(err)
 	}
 	cause := chooseRejectionError(context.Background(), 2, []config.CertificateInfo{current, expired}, errors.New("remote error: tls: bad certificate"))
-	_, err := recoverAgentConnection(context.Background(), false, cause, func() (*grpcclient.AgentConnection, error) {
+	_, err := recoverAgentConnection(context.Background(), "", false, cause, func() (*grpcclient.AgentConnection, error) {
 		t.Fatal("retry without a usable certificate")
 		return nil, nil
 	})
@@ -335,7 +341,7 @@ func TestConnectionRecoveryNamesTheContextToSwitchTo(t *testing.T) {
 
 	all := []config.CertificateInfo{expired(1), expired(2), expired(2)}
 	cause := chooseRejectionError(context.Background(), 0, all, errors.New("remote error: tls: bad certificate"))
-	_, err := recoverAgentConnection(context.Background(), false, cause, func() (*grpcclient.AgentConnection, error) {
+	_, err := recoverAgentConnection(context.Background(), "", false, cause, func() (*grpcclient.AgentConnection, error) {
 		t.Fatal("retry without a refresh")
 		return nil, nil
 	})
@@ -370,7 +376,7 @@ func TestClockRecoveryRetriesUntilTheDeviceAcceptsTheProof(t *testing.T) {
 	var conn *grpcclient.AgentConnection
 	var err error
 	stderr := captureStderr(t, func() {
-		conn, err = recoverAgentConnection(context.Background(), false, original, func() (*grpcclient.AgentConnection, error) {
+		conn, err = recoverAgentConnection(context.Background(), "", false, original, func() (*grpcclient.AgentConnection, error) {
 			retries++
 			if retries < 3 {
 				return nil, original
@@ -396,10 +402,10 @@ func TestClockRecoveryRetriesUntilTheDeviceAcceptsTheProof(t *testing.T) {
 	if agentGroupRefresh := 5 * time.Second; total <= agentGroupRefresh {
 		t.Fatalf("retries span %s, not longer than the agent's %s group refresh", total, agentGroupRefresh)
 	}
-	if !strings.Contains(stderr, "Retrying the connection for about 10.5s") || !strings.Contains(stderr, "Connected after broadcasting the time proof.") {
+	if !strings.Contains(stderr, "Sending it a signed time proof") || !strings.Contains(stderr, "Sent it a signed time proof. Connected.") {
 		t.Fatalf("stderr does not account for the retries: %s", stderr)
 	}
-	if strings.Contains(stderr, "still rejected") {
+	if strings.Contains(stderr, "still rejects") {
 		t.Fatalf("reported failure after connecting: %s", stderr)
 	}
 }
@@ -418,7 +424,7 @@ func TestClockRecoveryStopsWhenTheDeviceFailsDifferently(t *testing.T) {
 			broadcastTimeFn = func(context.Context) error { broadcasts++; return nil }
 			var err error
 			stderr := captureStderr(t, func() {
-				_, err = recoverAgentConnection(context.Background(), false, newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate")), func() (*grpcclient.AgentConnection, error) {
+				_, err = recoverAgentConnection(context.Background(), "", false, newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate")), func() (*grpcclient.AgentConnection, error) {
 					retries++
 					return nil, next
 				})
@@ -426,7 +432,12 @@ func TestClockRecoveryStopsWhenTheDeviceFailsDifferently(t *testing.T) {
 			if !errors.Is(err, next) || broadcasts != 1 || retries != 1 {
 				t.Fatalf("err=%v broadcasts=%d retries=%d", err, broadcasts, retries)
 			}
-			if !strings.Contains(stderr, "Connection retry failed after broadcasting the time proof.") || strings.Contains(stderr, "still rejected") {
+			// The newer failure explains itself; it is not reported as a clock failure.
+			var clockErr *clockRecoveryError
+			if errors.As(err, &clockErr) {
+				t.Fatalf("reported %q as a clock failure", err)
+			}
+			if !strings.Contains(stderr, "the connection failed for another reason.") || strings.Contains(stderr, "still rejects") {
 				t.Fatalf("misreported outcome: %s", stderr)
 			}
 		})
@@ -450,23 +461,19 @@ func TestClockRecoveryNamesASavedProofAndItsRemedy(t *testing.T) {
 	original := newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
 	var err error
 	stderr := captureStderr(t, func() {
-		_, err = recoverAgentConnection(context.Background(), false, original, func() (*grpcclient.AgentConnection, error) { return nil, original })
+		_, err = recoverAgentConnection(context.Background(), "", false, original, func() (*grpcclient.AgentConnection, error) { return nil, original })
 	})
 	if !errors.Is(err, errTLSHandshakeRejected) {
 		t.Fatalf("lost the rejection: %v", err)
 	}
-	for _, want := range []string{
-		"proof saved 3h0m0s ago",
-		// A failed resend is not counted as sent.
-		"sent 2 times,",
-		"Next: connect this computer to the internet so it can fetch a fresh time proof, then retry.",
-	} {
-		if !strings.Contains(stderr, want) {
-			t.Fatalf("missing %q: %s", want, stderr)
-		}
+	if want := "time proof saved 3h 0m ago (no time server answered)"; !strings.Contains(stderr, want) {
+		t.Fatalf("missing %q: %s", want, stderr)
 	}
-	if strings.Contains(stderr, "connect the device to the internet") {
-		t.Fatalf("gave the device-side remedy for a stale host proof: %s", stderr)
+	if want := "Connect this computer to the internet so it can fetch a fresh time proof, then retry."; NextSteps(err)[0] != want {
+		t.Fatalf("next steps = %q, want %q first", NextSteps(err), want)
+	}
+	if strings.Contains(err.Error(), "Connect the device to the internet") {
+		t.Fatalf("gave the device-side remedy for a stale host proof: %s", err)
 	}
 }
 
@@ -606,7 +613,7 @@ func TestClockRecoverySkipsRejectionsTheCLIAttributesToItsOwnCertificate(t *test
 			isolateConnectionRecovery(t)
 			broadcasts := 0
 			broadcastTimeFn = func(context.Context) error { broadcasts++; return nil }
-			_, err := recoverAgentConnection(context.Background(), true, cause, func() (*grpcclient.AgentConnection, error) {
+			_, err := recoverAgentConnection(context.Background(), "", true, cause, func() (*grpcclient.AgentConnection, error) {
 				t.Fatal("retried a refreshable rejection without a refresh")
 				return nil, nil
 			})
@@ -649,7 +656,7 @@ func TestClockRecoverySkipsRejectionsTheCLIAttributesToItsOwnCertificate(t *test
 		refreshable := chooseRejectionError(context.Background(), 2, []config.CertificateInfo{expired}, bad)
 		var err error
 		stderr := captureStderr(t, func() {
-			_, err = recoverAgentConnection(context.Background(), true, newTLSHandshakeRejectedError(bad), func() (*grpcclient.AgentConnection, error) {
+			_, err = recoverAgentConnection(context.Background(), "", true, newTLSHandshakeRejectedError(bad), func() (*grpcclient.AgentConnection, error) {
 				retries++
 				return nil, refreshable
 			})
@@ -657,8 +664,63 @@ func TestClockRecoverySkipsRejectionsTheCLIAttributesToItsOwnCertificate(t *test
 		if broadcasts != 1 || retries != 1 || !errors.Is(err, refreshable) {
 			t.Fatalf("broadcasts=%d retries=%d err=%v", broadcasts, retries, err)
 		}
-		if strings.Contains(stderr, "still rejected") {
-			t.Fatalf("called the device clock wrong: %s", stderr)
+		var clockErr *clockRecoveryError
+		if strings.Contains(stderr, "still rejects") || errors.As(err, &clockErr) {
+			t.Fatalf("called the device clock wrong: %s%v", stderr, err)
 		}
 	})
+}
+
+// A failed fix shows the device, the cause and one next step. The dial report
+// stays the wrapped cause, so the exit status and JSON code do not change.
+func TestClockRecoveryReportsAShortFailure(t *testing.T) {
+	isolateConnectionRecovery(t)
+	broadcastTimeFn = func(context.Context) error { return nil }
+	cause := &noAuthenticatedEndpointError{
+		msg: `device "rpi5-bk.local" is pinned to an enrolled identity and no authenticated endpoint answered at any address it resolves to: ` +
+			`169.254.198.132 (port 50051: connection refused; port 50052: rpc error: code = Unavailable desc = connection refused)`,
+		pinKey:   "rpi5-bk.local",
+		certSeen: true,
+	}
+	var err error
+	stderr := captureStderr(t, func() {
+		_, err = recoverAgentConnection(context.Background(), "rpi5-bk.local", true, cause, func() (*grpcclient.AgentConnection, error) { return nil, cause })
+	})
+	for _, want := range []string{
+		"⚠ rpi5-bk.local rejected the connection. Its clock looks wrong.\n",
+		"  Sending it a signed time proof…\n",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("missing %q: %s", want, stderr)
+		}
+	}
+	var clockErr *clockRecoveryError
+	if !errors.As(err, &clockErr) {
+		t.Fatalf("err = %T %v, want a clock recovery failure", err, err)
+	}
+	if !errors.Is(err, errNoAuthenticatedEndpoint) || ErrorClass(err) != ErrorClass(cause) {
+		t.Fatalf("lost the cause: class %q, want %q", ErrorClass(err), ErrorClass(cause))
+	}
+	shown := clockErr.CLIMessage()
+	for _, want := range []string{
+		"✗ rpi5-bk.local still rejects the connection. Its clock is still wrong.\n",
+		"→ Next: connect rpi5-bk.local to the internet (Ethernet is simplest) so it can set its clock, then retry.\n",
+		"  Details: rerun with WENDY_TLS_DEBUG=1",
+	} {
+		if !strings.Contains(shown, want) {
+			t.Fatalf("missing %q: %s", want, shown)
+		}
+	}
+	wantSteps := []string{
+		"Connect rpi5-bk.local to the internet (Ethernet is simplest) so it can set its clock, then retry.",
+		"For connection details rerun with WENDY_TLS_DEBUG=1.",
+	}
+	if got := NextSteps(err); strings.Join(got, "|") != strings.Join(wantSteps, "|") {
+		t.Fatalf("next steps = %q, want %q", got, wantSteps)
+	}
+	for _, noise := range []string{"pinned", "50052", "rpc error", "broadcast", "10.5s", "3 times"} {
+		if strings.Contains(stderr+shown+err.Error(), noise) {
+			t.Fatalf("output still mentions %q:\n%s%s\n%s", noise, stderr, shown, err)
+		}
+	}
 }

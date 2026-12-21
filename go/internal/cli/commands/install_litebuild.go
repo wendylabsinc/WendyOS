@@ -814,10 +814,9 @@ func ensureLiteBuildEIM(ctx context.Context, offer bool) error {
 	return nil
 }
 
-// openLiteBuildFolder returns the build folder of the Wendy Lite version to
-// build, and that version: the nightly tag with nightly, else version, else
-// the latest release (see litebuild.ResolveSource) of the wendy-lite
-// repository at url. Its progress goes to out. It locks the build cache
+// openLiteBuildFolder resolves the requested Wendy Lite version at url
+// (see litebuild.ResolveSource) and returns its build folder and source.
+// Its progress goes to out. It locks the build cache
 // first: release unlocks it, and calling it more than once is harmless. It
 // checks that the version has a master configuration that this CLI loads
 // (checkLiteBuildSource): a version without it changes nothing in the
@@ -872,7 +871,7 @@ func openLiteBuildFolder(ctx context.Context, out io.Writer, url string, nightly
 func liteBuildRequest(nightly bool, version string) string {
 	switch {
 	case nightly:
-		return "the wendy-lite " + litebuild.NightlyTag + " tag"
+		return "the latest Wendy Lite nightly tag"
 	case version != "":
 		return "wendy-lite " + version
 	}

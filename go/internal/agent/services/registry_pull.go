@@ -26,6 +26,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -202,7 +203,7 @@ func checkAssignment(a *cloudpbv2.DeviceAssignment) (cloudpbv2.ApplyOutcome, str
 func (p *Postbox) pullAssignment(ctx, startCtx context.Context, id *postboxIdentity, a *cloudpbv2.DeviceAssignment) (cloudpbv2.ApplyOutcome, string, error) {
 	// A resumed pull starts without a failure, where pullRetry checks the
 	// expiry: nothing is fetched under a statement that has expired.
-	if !p.trustedNow().Before(a.GetExpiresAt().AsTime()) {
+	if clockskew.Passed(a.GetExpiresAt().AsTime(), p.trustedNow()) {
 		// Not applied; but a crash may have cut a swap short, or come after
 		// this statement's app had started (expiredResume).
 		if p.expiredResume(ctx, a) {
@@ -546,7 +547,7 @@ func (p *Postbox) pullRetry(ctx context.Context, a *cloudpbv2.DeviceAssignment, 
 			return pullFailed("pull", err)
 		case !retryablePull(err):
 			return pullRefused("pull", err)
-		case !p.trustedNow().Before(a.GetExpiresAt().AsTime()):
+		case clockskew.Passed(a.GetExpiresAt().AsTime(), p.trustedNow()):
 			return pullRefused("unavailable", fmt.Errorf("assignment expired while the registry was unavailable: %w", err))
 		}
 		wait := min(p.retry<<min(failures, 6), 30*time.Minute)

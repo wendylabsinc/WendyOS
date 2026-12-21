@@ -79,25 +79,24 @@ func TestCloudResetClockSkew(t *testing.T) {
 	}
 	token := func(aud string, iat int64) []byte { return signed(aud, iat, iat+30, deletion) }
 	cli := func(tok []byte) error {
-		return verifySavedCloudReset(tok, public, "api.example:443", principal, fingerprint, deletion, operator, now, now, cliClockSkew)
+		return verifySavedCloudReset(tok, public, "api.example:443", principal, fingerprint, deletion, operator, now, now, "this computer's clock")
 	}
 	const aud = "wendy-agent/unprovision"
 	n := now.Unix()
 
-	for name, iat := range map[string]int64{"cloud 8s ahead": n + 8, "cloud 10s ahead": n + 10, "cloud 35s behind": n - 35} {
+	// Cloud's clock 30 s off either way passes; 90 s off is refused, naming
+	// the clock and both times (WDY-4643).
+	for name, iat := range map[string]int64{"cloud 30s ahead": n + 30, "cloud 30s behind, at exp": n - 60} {
 		if err := cli(token(aud, iat)); err != nil {
 			t.Fatalf("%s: skew inside the margin refused: %v", name, err)
 		}
 	}
 	var skew *ClockSkewError
-	if err := cli(token(aud, n+15)); !errors.As(err, &skew) || skew.Offset != 15*time.Second || !strings.Contains(err.Error(), "about 15s behind Cloud's") {
-		t.Fatalf("cloud 15s ahead: want clock message, got %v", err)
+	if err := cli(token(aud, n+90)); !errors.As(err, &skew) || skew.Offset != 90*time.Second || !strings.Contains(err.Error(), "about 1m30s behind Cloud's") || !strings.Contains(err.Error(), now.UTC().Format(time.RFC3339)) {
+		t.Fatalf("cloud 90s ahead: want clock message, got %v", err)
 	}
-	if err := cli(token(aud, n+11)); !errors.As(err, &skew) {
-		t.Fatalf("cloud 11s ahead: want clock refusal, got %v", err)
-	}
-	if err := cli(token(aud, n-41)); !errors.As(err, &skew) {
-		t.Fatalf("expired 11s ago: want clock refusal, got %v", err)
+	if err := cli(token(aud, n-120)); !errors.As(err, &skew) {
+		t.Fatalf("cloud 90s behind, at exp: want clock refusal, got %v", err)
 	}
 	if err := cli(token("wendy-agent/other", n)); err == nil || errors.As(err, &skew) || !strings.Contains(err.Error(), "not a device reset authorization") {
 		t.Fatalf("wrong audience: want its own message, got %v", err)
@@ -108,24 +107,23 @@ func TestCloudResetClockSkew(t *testing.T) {
 	// A Cloud-signed reset for another device must not read as "Cloud removed
 	// this device", however far off the clock is.
 	other := deleted("44444444-4444-4444-8444-444444444444")
-	err = verifySavedCloudReset(signed(aud, n+15, n+45, other), public, "api.example:443", principal, fingerprint, other, operator, now, now, cliClockSkew)
+	err = verifySavedCloudReset(signed(aud, n+90, n+120, other), public, "api.example:443", principal, fingerprint, other, operator, now, now, "this computer's clock")
 	if err == nil || errors.As(err, &skew) || !strings.Contains(err.Error(), "binding mismatch") {
 		t.Fatalf("other device with skewed clock: want binding error, got %v", err)
 	}
 
-	// The CLI entry takes the tolerance; the Agent's entries, which check
-	// against authenticated time, take none.
+	// The CLI and the Agent entries take the same allowance.
 	orig := fetchCloudResetKey
 	fetchCloudResetKey = func(context.Context, []byte, string, time.Time, time.Time) ([]byte, error) { return public, nil }
 	t.Cleanup(func() { fetchCloudResetKey = orig })
-	ahead := token(aud, n+8)
+	ahead, far := token(aud, n+30), token(aud, n+90)
 	if _, err := VerifyCloudResetDeletion(context.Background(), ahead, "api.example:443", principal, fingerprint, operator, now, now); err != nil {
 		t.Fatalf("CLI entry refused skew inside the margin: %v", err)
 	}
-	if _, err := VerifyCloudReset(context.Background(), ahead, "api.example:443", principal, fingerprint, deletion, operator, now, now); !errors.As(err, &skew) {
-		t.Fatalf("VerifyCloudReset accepted a future iat: %v", err)
+	if _, err := VerifyCloudReset(context.Background(), ahead, "api.example:443", principal, fingerprint, deletion, operator, now, now); err != nil {
+		t.Fatalf("VerifyCloudReset refused skew inside the margin: %v", err)
 	}
-	if err := VerifySavedCloudReset(ahead, public, "api.example:443", principal, fingerprint, deletion, operator, now, now); !errors.As(err, &skew) {
-		t.Fatalf("VerifySavedCloudReset accepted a future iat: %v", err)
+	if err := VerifySavedCloudReset(far, public, "api.example:443", principal, fingerprint, deletion, operator, now, now); !errors.As(err, &skew) || !strings.Contains(err.Error(), "the device's authenticated time") {
+		t.Fatalf("VerifySavedCloudReset accepted a far future iat: %v", err)
 	}
 }

@@ -4,12 +4,14 @@ package meshcatalog
 import (
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
-	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
 const (
@@ -86,7 +88,7 @@ func (r Record) Validate(now time.Time) error {
 	if r.Key.AppID == GatewayAppID && r.Key.ServiceID == GatewayServiceID {
 		leaseLimit = GatewayOfferLease
 	}
-	if (r.AdmittedUntil.IsZero() && issued.After(now.Add(5*time.Second))) || !expires.After(issued) || expires.Sub(issued) > leaseLimit {
+	if (r.AdmittedUntil.IsZero() && issued.After(now.Add(clockskew.Allowance))) || !expires.After(issued) || expires.Sub(issued) > leaseLimit {
 		return errors.New("invalid wendy net service lease")
 	}
 	if r.Key.AppID == GatewayAppID || r.Key.ServiceID == GatewayServiceID {

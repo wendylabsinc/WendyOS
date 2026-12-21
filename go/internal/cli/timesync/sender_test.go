@@ -12,6 +12,7 @@ import (
 )
 
 type fakeMulticastConn struct {
+	source        string
 	interfaceName string
 	ttl           int
 	destination   string
@@ -65,12 +66,7 @@ func TestFetchProofPacketMemoizes(t *testing.T) {
 }
 
 func TestSendMulticastSelectsEveryActiveInterface(t *testing.T) {
-	origInterfaces := listMulticastInterfaces
-	origNewConn := newMulticastPacketConn
-	t.Cleanup(func() {
-		listMulticastInterfaces = origInterfaces
-		newMulticastPacketConn = origNewConn
-	})
+	stubSenderSeams(t)
 
 	listMulticastInterfaces = func() ([]net.Interface, error) {
 		return []net.Interface{
@@ -83,8 +79,8 @@ func TestSendMulticastSelectsEveryActiveInterface(t *testing.T) {
 	}
 
 	var conns []*fakeMulticastConn
-	newMulticastPacketConn = func() (multicastPacketConn, error) {
-		conn := &fakeMulticastConn{}
+	newMulticastPacketConn = func(local net.IP) (multicastPacketConn, error) {
+		conn := &fakeMulticastConn{source: local.String()}
 		conns = append(conns, conn)
 		return conn, nil
 	}
@@ -112,17 +108,12 @@ func TestSendMulticastSelectsEveryActiveInterface(t *testing.T) {
 }
 
 func TestSendMulticastRequiresOneSuccessfulWrite(t *testing.T) {
-	origInterfaces := listMulticastInterfaces
-	origNewConn := newMulticastPacketConn
-	t.Cleanup(func() {
-		listMulticastInterfaces = origInterfaces
-		newMulticastPacketConn = origNewConn
-	})
+	stubSenderSeams(t)
 
 	listMulticastInterfaces = func() ([]net.Interface, error) {
 		return []net.Interface{{Name: "en60", Flags: net.FlagUp | net.FlagMulticast}}, nil
 	}
-	newMulticastPacketConn = func() (multicastPacketConn, error) {
+	newMulticastPacketConn = func(net.IP) (multicastPacketConn, error) {
 		return &fakeMulticastConn{writeErr: errors.New("network unreachable")}, nil
 	}
 
@@ -136,12 +127,7 @@ func TestSendMulticastRequiresOneSuccessfulWrite(t *testing.T) {
 }
 
 func TestSendMulticastContinuesAfterInterfaceFailure(t *testing.T) {
-	origInterfaces := listMulticastInterfaces
-	origNewConn := newMulticastPacketConn
-	t.Cleanup(func() {
-		listMulticastInterfaces = origInterfaces
-		newMulticastPacketConn = origNewConn
-	})
+	stubSenderSeams(t)
 
 	listMulticastInterfaces = func() ([]net.Interface, error) {
 		return []net.Interface{
@@ -151,7 +137,7 @@ func TestSendMulticastContinuesAfterInterfaceFailure(t *testing.T) {
 	}
 
 	var conns []*fakeMulticastConn
-	newMulticastPacketConn = func() (multicastPacketConn, error) {
+	newMulticastPacketConn = func(net.IP) (multicastPacketConn, error) {
 		conn := &fakeMulticastConn{}
 		if len(conns) == 0 {
 			conn.interfaceErr = errors.New("unsupported interface")
@@ -171,5 +157,143 @@ func TestSendMulticastContinuesAfterInterfaceFailure(t *testing.T) {
 	}
 	if conns[1].interfaceName != "en60" || conns[1].writes != 1 {
 		t.Errorf("en60 connection = {interface: %q, writes: %d}, want {interface: en60, writes: 1}", conns[1].interfaceName, conns[1].writes)
+	}
+}
+
+// stubSenderSeams restores the sender's seams after the test; by default no
+// interface has an address.
+func stubSenderSeams(t *testing.T) {
+	t.Helper()
+	origInterfaces := listMulticastInterfaces
+	origAddrs := listInterfaceAddrs
+	origNewConn := newMulticastPacketConn
+	t.Cleanup(func() {
+		listMulticastInterfaces = origInterfaces
+		listInterfaceAddrs = origAddrs
+		newMulticastPacketConn = origNewConn
+	})
+	listInterfaceAddrs = func(*net.Interface) ([]net.Addr, error) { return nil, nil }
+}
+
+func ipNet(cidr string) *net.IPNet {
+	ip, n, err := net.ParseCIDR(cidr)
+	if err != nil {
+		panic(err)
+	}
+	n.IP = ip
+	return n
+}
+
+func TestSendMulticastSendsFromEachInterfaceAddress(t *testing.T) {
+	stubSenderSeams(t)
+
+	listMulticastInterfaces = func() ([]net.Interface, error) {
+		return []net.Interface{
+			{Name: "wlan0", Flags: net.FlagUp | net.FlagMulticast},
+			{Name: "usb0", Flags: net.FlagUp | net.FlagMulticast},
+			{Name: "veth0", Flags: net.FlagUp | net.FlagMulticast},
+		}, nil
+	}
+	listInterfaceAddrs = func(iface *net.Interface) ([]net.Addr, error) {
+		switch iface.Name {
+		case "wlan0":
+			return []net.Addr{ipNet("192.168.1.18/24"), ipNet("2a02::1/64")}, nil
+		case "usb0":
+			return []net.Addr{ipNet("169.254.39.227/16"), ipNet("10.42.0.1/24"), ipNet("fe80::1/64")}, nil
+		default:
+			return []net.Addr{ipNet("fe80::2/64")}, nil
+		}
+	}
+	var conns []*fakeMulticastConn
+	newMulticastPacketConn = func(local net.IP) (multicastPacketConn, error) {
+		conn := &fakeMulticastConn{source: local.String()}
+		conns = append(conns, conn)
+		return conn, nil
+	}
+
+	if err := sendMulticast([]byte("proof")); err != nil {
+		t.Fatalf("sendMulticast: %v", err)
+	}
+
+	var got []string
+	for _, conn := range conns {
+		got = append(got, conn.interfaceName+" from "+conn.source)
+		if conn.writes != 1 {
+			t.Errorf("%s from %s writes = %d, want 1", conn.interfaceName, conn.source, conn.writes)
+		}
+	}
+	want := []string{
+		"wlan0 from 192.168.1.18",
+		"usb0 from 169.254.39.227",
+		"usb0 from 10.42.0.1",
+		"veth0 from <nil>",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("sends = %v, want %v", got, want)
+	}
+}
+
+func TestSendMulticastKeepsUnboundSendWhenAddressesFail(t *testing.T) {
+	stubSenderSeams(t)
+
+	listMulticastInterfaces = func() ([]net.Interface, error) {
+		return []net.Interface{{Name: "usb0", Flags: net.FlagUp | net.FlagMulticast}}, nil
+	}
+	listInterfaceAddrs = func(*net.Interface) ([]net.Addr, error) {
+		return nil, errors.New("netlink busy")
+	}
+	var sources []string
+	newMulticastPacketConn = func(local net.IP) (multicastPacketConn, error) {
+		sources = append(sources, local.String())
+		return &fakeMulticastConn{}, nil
+	}
+
+	if err := sendMulticast([]byte("proof")); err != nil {
+		t.Fatalf("sendMulticast: %v", err)
+	}
+	if want := []string{"<nil>"}; !reflect.DeepEqual(sources, want) {
+		t.Fatalf("sources = %v, want %v", sources, want)
+	}
+}
+
+func TestNewMulticastPacketConnBindsSource(t *testing.T) {
+	conn, err := newMulticastPacketConn(net.IPv4(127, 0, 0, 1))
+	if err != nil {
+		t.Fatalf("newMulticastPacketConn: %v", err)
+	}
+	defer conn.Close()
+	local, ok := conn.(interface{ LocalAddr() net.Addr })
+	if !ok {
+		t.Fatalf("%T does not report its local address", conn)
+	}
+	addr, ok := local.LocalAddr().(*net.UDPAddr)
+	if !ok || !addr.IP.Equal(net.IPv4(127, 0, 0, 1)) {
+		t.Fatalf("socket bound to %v, want 127.0.0.1", local.LocalAddr())
+	}
+}
+
+func TestSendMulticastFallsBackToUnboundWhenEveryBindFails(t *testing.T) {
+	stubSenderSeams(t)
+
+	listMulticastInterfaces = func() ([]net.Interface, error) {
+		return []net.Interface{{Name: "usb0", Flags: net.FlagUp | net.FlagMulticast}}, nil
+	}
+	listInterfaceAddrs = func(*net.Interface) ([]net.Addr, error) {
+		return []net.Addr{ipNet("169.254.39.227/16")}, nil
+	}
+	var sources []string
+	newMulticastPacketConn = func(local net.IP) (multicastPacketConn, error) {
+		sources = append(sources, local.String())
+		if local != nil {
+			return nil, errors.New("cannot assign requested address")
+		}
+		return &fakeMulticastConn{}, nil
+	}
+
+	if err := sendMulticast([]byte("proof")); err != nil {
+		t.Fatalf("sendMulticast: %v", err)
+	}
+	if want := []string{"169.254.39.227", "<nil>"}; !reflect.DeepEqual(sources, want) {
+		t.Fatalf("sources = %v, want %v", sources, want)
 	}
 }

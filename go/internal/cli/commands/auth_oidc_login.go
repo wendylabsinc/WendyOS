@@ -26,6 +26,7 @@ import (
 	clitimesync "github.com/wendylabsinc/wendy/go/internal/cli/timesync"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -453,14 +454,8 @@ func requestPKIIdentityCertificate(
 	if expectedTenant != "" && identity.TenantUUID != expectedTenant {
 		return config.CertificateInfo{}, fmt.Errorf("pki-core returned tenant %q while renewing tenant %q", identity.TenantUUID, expectedTenant)
 	}
-	// Apply the same small issuance skew on initial sign-in and re-issue.
-	// Never extend expiry or accept an inverted validity interval.
-	now := timeNowFn()
-	if !now.Before(leaf.NotAfter) || !leaf.NotBefore.Before(leaf.NotAfter) {
-		return config.CertificateInfo{}, fmt.Errorf("pki-core returned an expired or invalid certificate validity interval")
-	}
-	if leaf.NotBefore.After(now.Add(certificateIssuanceSkew)) {
-		return config.CertificateInfo{}, fmt.Errorf("pki-core certificate is not yet valid; check this computer's clock")
+	if err := checkIssuedValidity(leaf, timeNowFn()); err != nil {
+		return config.CertificateInfo{}, err
 	}
 	return config.CertificateInfo{
 		PemCertificate:      leafPEM,
@@ -861,4 +856,17 @@ func oidcCallbackHandler(state, signedIn string, resultCh chan<- oidcCallbackRes
 		_, _ = io.WriteString(w, "Signed in. You can close this tab and return to the terminal.\n")
 		resultCh <- oidcCallbackResult{Code: code, State: gotState, Iss: q.Get("iss")}
 	}
+}
+
+// checkIssuedValidity applies the clock allowance to a certificate pki-core
+// just issued, on initial sign-in and re-issue. An inverted validity interval
+// is never accepted.
+func checkIssuedValidity(leaf *x509.Certificate, now time.Time) error {
+	if !leaf.NotBefore.Before(leaf.NotAfter) {
+		return fmt.Errorf("pki-core returned an invalid certificate validity interval")
+	}
+	if err := clockskew.Window("pki-core certificate", leaf.NotBefore, leaf.NotAfter, now); err != nil {
+		return fmt.Errorf("%w; check this computer's clock", err)
+	}
+	return nil
 }

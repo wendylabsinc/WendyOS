@@ -20,6 +20,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/estcacerts"
 )
 
@@ -46,10 +47,8 @@ const (
 
 	// renewClockSkew is how far a renewed leaf's NotBefore may run ahead of the
 	// time read before the request. pki-core stamps NotBefore with its own
-	// clock at issuance and does not backdate, and a device clock may lag
-	// (boards without an RTC); the mTLS verifier allows the same for a lagging
-	// clock (maxClockSkewTolerance).
-	renewClockSkew = 24 * time.Hour
+	// clock at issuance and does not backdate.
+	renewClockSkew = clockskew.Allowance
 
 	// pendingDeviceKeyFile is the new key an older agent's renewal held until
 	// the renewed certificate and device-key.pem were both durable; one left
