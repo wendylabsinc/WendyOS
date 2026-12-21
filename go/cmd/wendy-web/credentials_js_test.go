@@ -149,3 +149,48 @@ func goBytes(v js.Value) []byte {
 	js.CopyBytesToGo(b, v)
 	return b
 }
+
+// The session's approval key (WDY-4375) is kept like the registry key: per
+// sign-in, wrapped, kept across a token refresh, gone with sign-out.
+func TestApprovalKeyLivesWithTheSignIn(t *testing.T) {
+	idb := loadCredentialScript(t)
+	st := browserCredentialStore{}
+	const aad = "operator-key:tenant:operator"
+	profile := browserauth.Profile{Tenant: "tenant", Subject: "operator"}
+	if err := st.SaveWrapped([]byte(`{"version":2}`), bytes.Repeat([]byte{0x5a}, 32), aad); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := browserApprovalKey(profile, false, false); err == nil {
+		t.Fatal("approval key found before one was made")
+	}
+	registry, err := browserRegistryKey(profile, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	made, err := browserApprovalKey(profile, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record := idb.Call("get", "tenant:operator"); record.Get("approvalWrappingKey").Get("extractable").Bool() {
+		t.Fatal("approval key wrapped under an extractable key")
+	}
+	if err := st.SaveWrapped([]byte(`{"version":2,"refreshed":true}`), bytes.Repeat([]byte{0x5a}, 32), aad); err != nil {
+		t.Fatal(err)
+	}
+	again, err := browserApprovalKey(profile, false, false)
+	if err != nil || !bytes.Equal(again.PublicKey().Bytes(), made.PublicKey().Bytes()) {
+		t.Fatalf("approval key lost by a session save: %v", err)
+	}
+	if r, err := browserRegistryKey(profile, false, false); err != nil || !bytes.Equal(r.PublicKey().Bytes(), registry.PublicKey().Bytes()) {
+		t.Fatalf("registry key changed by the approval key: %v", err)
+	}
+	if _, err := browserApprovalKey(browserauth.Profile{Tenant: "tenant", Subject: "another"}, false, false); err == nil {
+		t.Fatal("approval key served to another operator")
+	}
+	if err := st.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := browserApprovalKey(profile, false, false); err == nil {
+		t.Fatal("approval key survived sign-out")
+	}
+}
