@@ -25,7 +25,39 @@ func numberedJPEG(sampleID uint64) *videoFrame {
 }
 
 func (l *derivedLayer) pipelineArgs(shape pipelineShape) []string {
-	return l.pipelineArgsFor(context.Background(), shape)
+	args, _ := l.pipelineArgsFor(context.Background(), shape)
+	return args
+}
+
+func TestDerivedLayerSensorLinkInputRate(t *testing.T) {
+	layer, err := newDerivedLayer(derivedLayerConfig{
+		format: videoCodecMJPEG, device: sensorLinkTestPath, framerate: 30,
+		available: map[string]bool{"gdpdepay": true, "gdppay": true, "jpegdec": true, "h264parse": true, "x264enc": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var samples int
+	layer.observedFrameRate = func(context.Context) uint32 {
+		samples++
+		return 3
+	}
+	if _, fps := layer.pipelineArgsFor(t.Context(), pipelineShape{pixels: true}); fps != 30 || samples != 0 {
+		t.Fatalf("pixel-only pipeline used %d fps and sampled %d times", fps, samples)
+	}
+	// Each launch gets one measurement. It must not change the nominal
+	// rate a later launch sees, or the input caps of hardware encoders.
+	for _, tc := range []struct {
+		encoder string
+		want    uint32
+	}{{"x264enc", 3}, {"v4l2h264enc", 30}} {
+		layer.encoder.element = tc.encoder
+		samples = 0
+		_, fps := layer.pipelineArgsFor(t.Context(), pipelineShape{encode: true, pixels: true})
+		if fps != tc.want || samples != 1 || layer.framerate != 30 {
+			t.Errorf("%s input=%d fps, nominal=%d fps, samples=%d, want %d, 30, 1", tc.encoder, fps, layer.framerate, samples, tc.want)
+		}
+	}
 }
 
 func TestDerivedFrameTags_ExactMatchReturnsTheSourceIdentityWithoutItsBytes(t *testing.T) {
