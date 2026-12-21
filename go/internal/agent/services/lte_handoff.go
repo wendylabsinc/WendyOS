@@ -26,7 +26,9 @@ type LTE struct {
 	swapped   chan struct{} // closed and replaced when the store is swapped
 }
 
-func NewLTE(configPath string) *LTE { return &LTE{configPath: configPath, swapped: make(chan struct{})} }
+func NewLTE(configPath string) *LTE {
+	return &LTE{configPath: configPath, swapped: make(chan struct{})}
+}
 
 // SetPrincipal names the enrolled device the store belongs to ("" when not
 // enrolled). The store opens with that enrollment's encryption key once it
