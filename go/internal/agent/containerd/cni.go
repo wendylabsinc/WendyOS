@@ -18,6 +18,9 @@ import (
 	"strings"
 	"syscall"
 
+	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/errdefs"
+	"github.com/containernetworking/plugins/plugins/ipam/host-local/backend/disk"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"go.uber.org/zap"
 
@@ -536,13 +539,9 @@ func (lw *limitedWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// writeHostsFile atomically replaces path with a hosts-format file containing
-// entries for each service name → IP mapping plus 127.0.0.1 localhost.
-// Entries are written in sorted order for determinism.
-// Atomicity is achieved via a temp-file write + os.Rename, so a container
-// reading /etc/hosts never sees a truncated or zero-byte file during the
-// update (SOC2-CC6, NIST-SC-7, ISO27001-A.8).
-func writeHostsFile(path string, serviceIPs map[string]string) error {
+// hostsFileContent renders a hosts file: 127.0.0.1 localhost, then one line
+// per service name → IP mapping. Entries are in sorted order for determinism.
+func hostsFileContent(serviceIPs map[string]string) []byte {
 	var sb strings.Builder
 	sb.WriteString("127.0.0.1\tlocalhost\n")
 	names := make([]string, 0, len(serviceIPs))
@@ -566,39 +565,94 @@ func writeHostsFile(path string, serviceIPs map[string]string) error {
 		}
 		fmt.Fprintf(&sb, "%s\t%s\n", ip, name)
 	}
+	return []byte(sb.String())
+}
 
-	dir := filepath.Dir(path)
-	// LockOSThread + Umask(0) closes the window between os.CreateTemp and
-	// the subsequent fd-based Chmod (SOC2-CC6, NIST-SI-10).
-	runtime.LockOSThread()
-	oldUmask := syscall.Umask(0)
-	tmp, err := os.CreateTemp(dir, ".hosts-*.tmp")
-	syscall.Umask(oldUmask)
-	runtime.UnlockOSThread()
+// maxHostsFileSize is far above any hosts file the agent writes (an app's /28
+// holds 13 services). A larger file at the path is not the agent's.
+const maxHostsFileSize = 64 << 10
+
+// writeHostsFile makes the hosts file at path list serviceIPs, in place,
+// creating the file only if it is missing. Running containers have the file
+// bind-mounted as /etc/hosts and a mount stays on the file it was given, so
+// the file is never replaced or removed: content renamed over it would only
+// reach containers created afterwards (WDY-4452).
+//
+// A container may read the file at any moment. The content before the first
+// changed byte is not written at all, which always covers the localhost line.
+// The rest goes down in one write, padded with newlines to the old length when
+// the content shrank, and only then is the padding cut off. So the file is
+// never empty and never ends in the remains of an old line. A read that
+// overlaps the write can still get old and new bytes mixed after the first
+// changed byte, in that one read.
+//
+// Since the write goes into the file at path instead of replacing it, that
+// file must be the agent's own: opened without following a symbolic link, a
+// regular file, and with no second name that the write would also change.
+func writeHostsFile(path string, serviceIPs map[string]string) error {
+	content := hostsFileContent(serviceIPs)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o644)
 	if err != nil {
-		return fmt.Errorf("creating temp hosts file: %w", err)
+		return fmt.Errorf("opening hosts file: %w", err)
 	}
-	tmpName := tmp.Name()
-	if _, err := tmp.WriteString(sb.String()); err != nil {
-		tmp.Close()
-		os.Remove(tmpName)
-		return fmt.Errorf("writing temp hosts file: %w", err)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("inspecting hosts file: %w", err)
 	}
-	// Chmod via the open fd before Close to eliminate the TOCTOU window between
-	// tmp.Close() and os.Chmod(path) — an attacker cannot swap the file between
-	// the fd-based chmod and the subsequent rename (SOC2-CC6, NIST-SI-10).
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || !info.Mode().IsRegular() || st.Nlink != 1 || info.Size() > maxHostsFileSize {
+		return fmt.Errorf("hosts file %q is not a regular file of the agent's own", path)
+	}
 	// World-readable because this is a container's /etc/hosts: a process that
 	// gave up root inside the container (a database started through gosu, say)
 	// has no capability left to read an owner-only file, and would lose every
 	// name in it, localhost included. On the host the file stays out of reach
 	// in serviceHostsDir, which is created 0700.
-	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
-		os.Remove(tmpName)
-		return fmt.Errorf("chmod temp hosts file: %w", err)
+	if info.Mode().Perm() != 0o644 {
+		if err := f.Chmod(0o644); err != nil {
+			return fmt.Errorf("chmod hosts file: %w", err)
+		}
 	}
-	tmp.Close()
-	return os.Rename(tmpName, path)
+	old := make([]byte, info.Size())
+	if _, err := io.ReadFull(f, old); err != nil {
+		return fmt.Errorf("reading hosts file: %w", err)
+	}
+	offset, out := hostsFileEdit(old, content)
+	if len(out) > 0 {
+		if _, err := f.WriteAt(out, int64(offset)); err != nil {
+			return fmt.Errorf("writing hosts file: %w", err)
+		}
+	}
+	if len(old) > len(content) {
+		if err := f.Truncate(int64(len(content))); err != nil {
+			return fmt.Errorf("trimming hosts file: %w", err)
+		}
+	}
+	return nil
+}
+
+// updateHostsFile is writeHostsFile for a file that may not be there. A missing
+// file stays missing: no container mounts it.
+func updateHostsFile(path string, serviceIPs map[string]string) error {
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		return nil
+	}
+	return writeHostsFile(path, serviceIPs)
+}
+
+// hostsFileEdit returns the one write that turns a file holding old into one
+// holding content: out, to be written at offset. The write starts at the first
+// byte that differs and, where old is longer, runs on to the end of old with
+// newlines, which the caller then cuts off.
+func hostsFileEdit(old, content []byte) (offset int, out []byte) {
+	for offset < len(old) && offset < len(content) && old[offset] == content[offset] {
+		offset++
+	}
+	out = content[offset:]
+	if pad := len(old) - len(content); pad > 0 {
+		out = append(append([]byte(nil), out...), bytes.Repeat([]byte{'\n'}, pad)...)
+	}
+	return offset, out
 }
 
 // serviceHostsDir holds one hosts file per isolated app, named by its appID
@@ -609,10 +663,10 @@ var serviceHostsDir = "/run/wendy/hosts"
 // mountServiceHosts bind-mounts the app's hosts file over /etc/hosts for a
 // service of an isolated app (isIsolatedService), so sibling service names
 // resolve via CNI-assigned IPs. Any other container keeps its image's
-// /etc/hosts. A container sees the file as it was when its task was created:
-// writeHostsFile replaces the file, and the mount stays on the one it
-// replaced. Caller must hold c.mu.
-func (c *Client) mountServiceHosts(spec *localoci.Spec, appCfg *appconfig.AppConfig, appID, serviceName string) error {
+// /etc/hosts. The file lists the services that hold an address now; it is
+// rewritten in place as addresses are assigned and released, so every running
+// service sees the change (writeHostsFile). Caller must hold c.mu.
+func (c *Client) mountServiceHosts(ctx context.Context, spec *localoci.Spec, appCfg *appconfig.AppConfig, appID, serviceName string) error {
 	if !isIsolatedService(appCfg.Isolation, serviceName) {
 		return nil
 	}
@@ -626,15 +680,183 @@ func (c *Client) mountServiceHosts(spec *localoci.Spec, appCfg *appconfig.AppCon
 	// hosts file with IPs already known from previously-started sibling services.
 	// Seeding with existing IPs means containers that start late see a useful
 	// /etc/hosts from the first moment rather than an empty file (SOC2-CC6).
-	// The atomic rename in writeHostsFile prevents truncated reads (NIST-SI-10).
 	if err := os.MkdirAll(serviceHostsDir, 0o700); err != nil {
 		return fmt.Errorf("creating hosts dir: %w", err)
 	}
-	if err := writeHostsFile(hostsPath, c.serviceIPs[appID]); err != nil {
+	if err := c.publishServiceHostsLocked(ctx, appID, hostsPath, true); err != nil {
 		return fmt.Errorf("initialising hosts file for %s: %w", appID, err)
 	}
 	localoci.InjectHostsMount(spec, hostsPath)
 	return nil
+}
+
+// publishServiceHostsLocked makes the app's hosts file at path list
+// c.serviceIPs[appID], in place. With create a missing file is created, for
+// the container that is about to mount it; without, it stays missing.
+//
+// When this process could not load the app's addresses
+// (loadServiceAddressesLocked), a file that exists is left as it is: there is
+// no telling which of its lines belong to services that still run. Caller
+// must hold c.mu.
+func (c *Client) publishServiceHostsLocked(ctx context.Context, appID, path string, create bool) error {
+	if !c.loadServiceAddressesLocked(ctx, appID) {
+		if _, err := os.Lstat(path); err == nil || !create {
+			return nil
+		}
+	}
+	if create {
+		return writeHostsFile(path, c.serviceIPs[appID])
+	}
+	return updateHostsFile(path, c.serviceIPs[appID])
+}
+
+// syncServiceHostsLocked updates the app's hosts file, if it has one, after
+// c.serviceIPs[appID] changed. Caller must hold c.mu.
+func (c *Client) syncServiceHostsLocked(ctx context.Context, appID string) {
+	path, err := safeJoin(serviceHostsDir, appID)
+	if err == nil {
+		err = c.publishServiceHostsLocked(ctx, appID, path, false)
+	}
+	if err != nil {
+		c.logger.Warn("could not update the service hosts file", zap.String("app_id", appID), zap.Error(err))
+	}
+}
+
+// loadServiceAddressesLocked completes c.serviceIPs[appID] for an agent
+// process that did not start the app's services itself. After an agent restart
+// the tasks run on, but their addresses were only in the old process's memory:
+// the next hosts-file write would take every running sibling out of every
+// running service's /etc/hosts. It runs once per app and process; from then on
+// this process sees every address assigned and released.
+//
+// The addresses come from the app's IPAM store, which the CNI plugin itself
+// writes when it assigns and releases them, and only for services whose task
+// is running: one that exited while the agent was down keeps its lease until
+// its next start or stop, but must not keep its name. The hosts file is not
+// consulted: it is the copy being corrected, and it knows nothing of a
+// running service whose container was created without the mount.
+//
+// It reports false, having changed nothing, when containerd or the store
+// cannot be read. Caller must hold c.mu.
+func (c *Client) loadServiceAddressesLocked(ctx context.Context, appID string) bool {
+	if c.serviceIPsLoaded[appID] {
+		return true
+	}
+	fail := func(err error) bool {
+		c.logger.Warn("could not load the addresses of running services; leaving the hosts file as it is",
+			zap.String("app_id", appID), zap.Error(err))
+		return false
+	}
+	ctrs, err := c.containersForApp(ctx, appID)
+	if err != nil {
+		return fail(err)
+	}
+	running := make(map[string]string) // service name → container ID
+	for _, ctr := range ctrs {
+		labels, err := ctr.Labels(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		_, service, err := containerOwnerFromLabels(ctr.ID(), labels)
+		if err != nil || !isIsolatedService(labels[labelKeyIsolation], service) {
+			continue
+		}
+		if _, recorded := c.serviceIPs[appID][service]; recorded {
+			continue // assigned by this process: newer than anything read here
+		}
+		up, err := serviceTaskHoldsAddress(ctx, ctr)
+		if err != nil {
+			return fail(err)
+		}
+		if up {
+			running[service] = ctr.ID()
+		}
+	}
+	leased, err := leasedServiceIPs(appID, running)
+	if err != nil {
+		return fail(err)
+	}
+	for service, ip := range leased {
+		c.recordServiceIP(appID, service, ip)
+	}
+	if c.serviceIPsLoaded == nil {
+		c.serviceIPsLoaded = make(map[string]bool)
+	}
+	c.serviceIPsLoaded[appID] = true
+	return true
+}
+
+// serviceTaskHoldsAddress reports whether the container's task is running or
+// paused. A task that is only created is being started, and that start
+// records its address itself.
+func serviceTaskHoldsAddress(ctx context.Context, ctr containerd.Container) (bool, error) {
+	task, err := ctr.Task(ctx, nil)
+	if err == nil {
+		var st containerd.Status
+		if st, err = task.Status(ctx); err == nil {
+			return st.Status == containerd.Running || st.Status == containerd.Paused || st.Status == containerd.Pausing, nil
+		}
+	}
+	if errdefs.IsNotFound(err) {
+		return false, nil
+	}
+	return false, err
+}
+
+// leasedServiceIPs returns the address the app's IPAM store has leased to each
+// of the given containers (service name → container ID in, service name → IP
+// out). The store is host-local's, read through its own backend as
+// meshRetirementIP does. A container without exactly one IPv4 lease is left
+// out.
+func leasedServiceIPs(appID string, containers map[string]string) (map[string]string, error) {
+	ips := make(map[string]string, len(containers))
+	if len(containers) == 0 {
+		return ips, nil
+	}
+	dataDir := filepath.Join(filepath.Dir(cniSubnetRegistryPath), appID)
+	// disk.New creates the directory it is given. An app without one has no
+	// leases, and must not get one from being looked at.
+	if _, err := os.Stat(filepath.Join(dataDir, "wendy-"+appID)); err != nil {
+		if os.IsNotExist(err) {
+			return ips, nil
+		}
+		return nil, err
+	}
+	store, err := disk.New("wendy-"+appID, dataDir)
+	if err != nil {
+		return nil, err
+	}
+	defer store.Close()
+	if err := store.Lock(); err != nil {
+		return nil, err
+	}
+	defer store.Unlock()
+	for service, id := range containers {
+		if leased := store.GetByID(id, "eth0"); len(leased) == 1 && leased[0].To4() != nil {
+			ips[service] = leased[0].String()
+		}
+	}
+	return ips, nil
+}
+
+// dropServiceAddressLocked takes a service out of its app's hosts file. It
+// comes before the service's address is released or its task taken down: a
+// released address can be assigned to a sibling, and a line left behind would
+// then send the service's name to that sibling. labels are the container's;
+// anything but a service of an isolated app is left alone. Caller must hold
+// c.mu.
+func (c *Client) dropServiceAddressLocked(ctx context.Context, containerID string, labels map[string]string) {
+	appID, service, err := containerOwnerFromLabels(containerID, labels)
+	if err != nil || !isIsolatedService(labels[labelKeyIsolation], service) {
+		return
+	}
+	// Load before forgetting: after an agent restart the load would otherwise
+	// find this service, still running, and list it again.
+	loaded := c.loadServiceAddressesLocked(ctx, appID)
+	delete(c.serviceIPs[appID], service)
+	if loaded {
+		c.syncServiceHostsLocked(ctx, appID)
+	}
 }
 
 // serviceHostsMountSource returns the source of the mount mountServiceHosts
@@ -652,39 +874,27 @@ func serviceHostsMountSource(mounts []specs.Mount, baseDir string) (source strin
 	return "", false
 }
 
-// ensureServiceHostsFile writes the hosts file at path from serviceIPs if it
-// is missing. A file that is still there is left alone: after an agent restart
-// it lists services that are still running and that this process has not
-// recorded an address for.
-func ensureServiceHostsFile(path string, serviceIPs map[string]string) error {
-	if _, err := os.Lstat(path); err == nil {
-		return nil
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("creating hosts dir: %w", err)
-	}
-	return writeHostsFile(path, serviceIPs)
-}
-
 // recreateServiceHostsForStart puts back the hosts file a container's stored
 // spec mounts as /etc/hosts, before container.NewTask needs it. The file lives
 // under /run, which a reboot empties while containerd keeps the container and
 // its mount, and a start writes it only once the task exists. Without the file
 // the runtime refuses to create the task for want of the mount source, and the
-// service never starts again. The gate is the stored mount itself, as for the
-// resolv.conf hooks beside it in StartContainer. Must not be called with c.mu
-// held.
-func (c *Client) recreateServiceHostsForStart(mounts []specs.Mount) {
+// service never starts again. A file that is still there is brought up to
+// date in place. The gate is the stored mount itself, as for the resolv.conf
+// hooks beside it in StartContainer. Must not be called with c.mu held.
+func (c *Client) recreateServiceHostsForStart(ctx context.Context, mounts []specs.Mount) {
 	source, ok := serviceHostsMountSource(mounts, serviceHostsDir)
 	if !ok {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// The file is named by its appID (mountServiceHosts).
-	if err := ensureServiceHostsFile(source, c.serviceIPs[filepath.Base(source)]); err != nil {
+	err := os.MkdirAll(filepath.Dir(source), 0o700)
+	if err == nil {
+		// The file is named by its appID (mountServiceHosts).
+		err = c.publishServiceHostsLocked(ctx, filepath.Base(source), source, true)
+	}
+	if err != nil {
 		c.logger.Warn("could not recreate the service hosts file before container start",
 			zap.String("path", source), zap.Error(err))
 	}

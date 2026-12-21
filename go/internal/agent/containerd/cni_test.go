@@ -255,11 +255,14 @@ func TestMountServiceHosts(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := withTempServiceHostsDir(t)
-			// api already has its address when worker is created.
-			c := &Client{serviceIPs: map[string]map[string]string{"shop": {"api": "10.143.211.146"}}}
+			// This agent started api, so it has its address when worker is created.
+			c := &Client{
+				serviceIPs:       map[string]map[string]string{"shop": {"api": "10.143.211.146"}},
+				serviceIPsLoaded: map[string]bool{"shop": true},
+			}
 			spec := localoci.DefaultSpec("rootfs", []string{"sleep", "infinity"})
 
-			if err := c.mountServiceHosts(spec, &tt.cfg, tt.cfg.AppID, tt.cfg.ServiceName); err != nil {
+			if err := c.mountServiceHosts(context.Background(), spec, &tt.cfg, tt.cfg.AppID, tt.cfg.ServiceName); err != nil {
 				t.Fatalf("mountServiceHosts: %v", err)
 			}
 
@@ -329,14 +332,20 @@ func TestServiceHostsMountSource(t *testing.T) {
 // the container and its /etc/hosts mount, and the runtime will not create a
 // task whose mount source is missing. The file must be back before the start.
 func TestRecreateServiceHostsForStart(t *testing.T) {
+	// An agent that started api itself: it holds the app's addresses.
 	newClient := func() *Client {
-		return &Client{logger: zap.NewNop(), serviceIPs: map[string]map[string]string{"shop": {"api": "10.143.211.146"}}}
+		return &Client{
+			logger:           zap.NewNop(),
+			serviceIPs:       map[string]map[string]string{"shop": {"api": "10.143.211.146"}},
+			serviceIPsLoaded: map[string]bool{"shop": true},
+		}
 	}
+	ctx := context.Background()
 
 	t.Run("recreates a file lost to a reboot", func(t *testing.T) {
 		dir := withTempServiceHostsDir(t)
 		hostsPath := filepath.Join(dir, "shop")
-		newClient().recreateServiceHostsForStart([]specs.Mount{{Destination: "/etc/hosts", Source: hostsPath, Type: "bind"}})
+		newClient().recreateServiceHostsForStart(ctx, []specs.Mount{{Destination: "/etc/hosts", Source: hostsPath, Type: "bind"}})
 
 		content, err := os.ReadFile(hostsPath)
 		if err != nil {
@@ -355,29 +364,38 @@ func TestRecreateServiceHostsForStart(t *testing.T) {
 		}
 	})
 
-	t.Run("keeps a file that survived an agent restart", func(t *testing.T) {
+	t.Run("brings a file that is still there up to date without replacing it", func(t *testing.T) {
 		dir := withTempServiceHostsDir(t)
 		hostsPath := filepath.Join(dir, "shop")
-		// Written by the previous agent process; db is still running, and this
-		// process has no address recorded for it.
-		previous := map[string]string{"api": "10.143.211.146", "db": "10.143.211.147"}
-		if err := ensureServiceHostsFile(hostsPath, previous); err != nil {
-			t.Fatalf("ensureServiceHostsFile: %v", err)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
 		}
-		newClient().recreateServiceHostsForStart([]specs.Mount{{Destination: "/etc/hosts", Source: hostsPath, Type: "bind"}})
+		// Running siblings have this file mounted. It still lists db, which
+		// has since stopped.
+		if err := writeHostsFile(hostsPath, map[string]string{"api": "10.143.211.146", "db": "10.143.211.147"}); err != nil {
+			t.Fatalf("writeHostsFile: %v", err)
+		}
+		before, err := os.Stat(hostsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		newClient().recreateServiceHostsForStart(ctx, []specs.Mount{{Destination: "/etc/hosts", Source: hostsPath, Type: "bind"}})
 
 		content, err := os.ReadFile(hostsPath)
 		if err != nil {
 			t.Fatalf("reading hosts file: %v", err)
 		}
-		if !strings.Contains(string(content), "10.143.211.147\tdb\n") {
-			t.Errorf("hosts file lost the address of a running service:\n%s", content)
+		if got, want := string(content), "127.0.0.1\tlocalhost\n10.143.211.146\tapi\n"; got != want {
+			t.Errorf("hosts file = %q, want %q", got, want)
+		}
+		if after, err := os.Stat(hostsPath); err != nil || !os.SameFile(before, after) {
+			t.Errorf("the hosts file was replaced (stat err = %v); the running siblings keep reading the old one", err)
 		}
 	})
 
 	t.Run("leaves a container without the mount alone", func(t *testing.T) {
 		dir := withTempServiceHostsDir(t)
-		newClient().recreateServiceHostsForStart([]specs.Mount{
+		newClient().recreateServiceHostsForStart(ctx, []specs.Mount{
 			{Destination: "/etc/hosts", Source: "/etc/hosts", Type: "bind"},
 			{Destination: "/etc/resolv.conf", Source: filepath.Join(dir, "shop"), Type: "bind"},
 		})
