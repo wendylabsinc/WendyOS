@@ -1175,6 +1175,9 @@ class RoomService:
         if path=='/v1/console/g1-pose':
             if not getattr(self, 'g1_localization', None):raise KeyError(path)
             return self.g1_localization.status()
+        if path=='/v1/console/g1-pose/observation':
+            if not getattr(self, 'g1_localization', None):raise KeyError(path)
+            return self.g1_localization.status(passive=True)
         if path=='/v1/console/g1-floor-colors':
             # Read-only: where the G1 may be sent on the survey (green) and the surveyed floor she must avoid (red).
             if not getattr(self, 'g1_localization', None):raise KeyError(path)
