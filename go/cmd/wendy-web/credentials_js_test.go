@@ -194,3 +194,31 @@ func TestApprovalKeyLivesWithTheSignIn(t *testing.T) {
 		t.Fatal("approval key survived sign-out")
 	}
 }
+
+// The LTE report state survives a token refresh and goes with sign-out.
+func TestLTEKeptLivesWithTheSignIn(t *testing.T) {
+	loadCredentialScript(t)
+	st := browserCredentialStore{}
+	const aad = "operator-key:tenant:operator"
+	if err := st.SaveWrapped([]byte(`{"version":2}`), bytes.Repeat([]byte{0x5a}, 32), aad); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storageCall("saveLteKept", aad, "dev", `{"i":{"sequence":"3"}}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveWrapped([]byte(`{"version":2,"refreshed":true}`), bytes.Repeat([]byte{0x5a}, 32), aad); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := storageCall("loadLteKept", aad, "dev"); err != nil || v.String() != `{"i":{"sequence":"3"}}` {
+		t.Fatalf("kept lost by a session save: %v", err)
+	}
+	if v, _ := storageCall("loadLteKept", "operator-key:tenant:another", "dev"); v.String() != "" {
+		t.Fatal("kept served to another operator")
+	}
+	if err := st.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := storageCall("loadLteKept", aad, "dev"); v.String() != "" {
+		t.Fatal("kept survived sign-out")
+	}
+}

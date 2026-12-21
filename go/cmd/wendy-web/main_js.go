@@ -93,6 +93,8 @@ func main() {
 				buf := js.Global().Get("Uint8Array").New(len(sig))
 				js.CopyBytesToJS(buf, sig)
 				js.Global().Call("postMessage", js.ValueOf(map[string]any{"id": r.ID, "result": map[string]any{"signature": buf}}))
+			} else if refusal := (*registrycrypto.Refusal)(nil); errors.As(err, &refusal) {
+				send(map[string]any{"id": r.ID, "error": err.Error(), "code": refusal.Code})
 			} else if err != nil {
 				send(map[string]any{"id": r.ID, "error": err.Error()})
 			} else {
@@ -913,19 +915,18 @@ func (b *bridge) registry(r request) (any, error) {
 		Nonce              []byte                   `json:"nonce"`
 		Ciphertext         []byte                   `json:"ciphertext"`
 		// Sessions and LTE (WDY-4375 subset, WDY-4690).
-		MachineName     string                 `json:"machineName"`
-		KeyID           string                 `json:"keyId"`
-		Response        []byte                 `json:"response"`
-		KeptRoots       map[string]string      `json:"keptRoots"`
-		Device          string                 `json:"device"`
-		IntentID        string                 `json:"intentId"`
-		Revision        int32                  `json:"revision"`
-		ReaderKeyIDs    []string               `json:"readerKeyIds"`
-		Recipients      []byte                 `json:"recipients"`
-		FactoryPassword string                 `json:"factoryPassword"`
-		ReplaceModem    bool                   `json:"replaceModem"`
-		ValidUntil      int64                  `json:"validUntil"`
-		Kept            registrycrypto.LTEKept `json:"kept"`
+		MachineName     string            `json:"machineName"`
+		KeyID           string            `json:"keyId"`
+		Response        []byte            `json:"response"`
+		KeptRoots       map[string]string `json:"keptRoots"`
+		Device          string            `json:"device"`
+		IntentID        string            `json:"intentId"`
+		Revision        int32             `json:"revision"`
+		ReaderKeyIDs    []string          `json:"readerKeyIds"`
+		Recipients      []byte            `json:"recipients"`
+		FactoryPassword string            `json:"factoryPassword"`
+		ReplaceModem    bool              `json:"replaceModem"`
+		ValidUntil      int64             `json:"validUntil"`
 	}
 	if len(r.Params) > 0 {
 		if err := json.Unmarshal(r.Params, &p); err != nil {
@@ -970,35 +971,7 @@ func (b *bridge) registry(r request) (any, error) {
 		key, err := p.Wrap.Open(priv, p.Enc, p.Ciphertext)
 		return map[string]any{"key": key}, err
 	case "lte-report-open":
-		me, anchors, err := sessionTrust(saved)
-		if err != nil {
-			return nil, err
-		}
-		var resp cloudpbv2.GetLteModemResponse
-		if err := proto.Unmarshal(p.Response, &resp); err != nil {
-			return nil, errors.New("Invalid LTE modem response")
-		}
-		report, kept, err := registrycrypto.VerifyLTEReport(&resp, anchors, p.Device, tenant, p.Kept)
-		if err != nil || report == nil {
-			return map[string]any{"kept": kept}, err
-		}
-		password, err := registrycrypto.OpenLTECredential(report, priv, me)
-		if err != nil {
-			return nil, err
-		}
-		out := map[string]any{
-			"kept": kept, "intentId": report.GetIntentId(), "revision": report.GetIntentRevision(),
-			"sequence": strconv.FormatUint(report.GetSequence(), 10), "state": report.GetState().String(),
-			"modemGeneration": report.GetModemGeneration(), "credentialModemGeneration": report.GetCredentialModemGeneration(),
-			"observedAt": report.GetObservedAt().AsTime().Format(time.RFC3339),
-		}
-		if inv := report.GetInventory(); inv != nil {
-			out["inventory"] = map[string]string{"serial": inv.GetSerial(), "manufacturer": inv.GetManufacturer(), "model": inv.GetModel(), "firmwareRevision": inv.GetFirmwareRevision()}
-		}
-		if password != nil {
-			out["password"] = string(password)
-		}
-		return out, nil
+		return lteReportOpen(saved, priv, p.Device, p.Response)
 	}
 	// registry-key: the session's approval key goes with its registry key; a
 	// key registered before WDY-4375 gets one once (registry.proto).
@@ -1062,7 +1035,7 @@ func browserSessionKey(p browserauth.Profile, kind string, create, rotate bool, 
 			return raw, nil
 		}
 		if !create {
-			return nil, errors.New("This browser has no registry key yet")
+			return nil, &registrycrypto.Refusal{Code: "no-registry-key", Text: "This browser has no registry key yet"}
 		}
 	}
 	raw, err := generate()
@@ -1204,7 +1177,8 @@ func sessionOp(method string, saved savedRecord, keyID string, response, recipie
 		for _, r := range readers {
 			list = append(list, map[string]any{"principal": r.Principal, "keyId": r.KeyID, "machineName": r.MachineName})
 		}
-		return map[string]any{"payload": payload, "readers": list}, nil
+		id, _ := certs.ParseDevicePrincipal(in.Device) // BuildLTEIntent checked it
+		return map[string]any{"payload": payload, "readers": list, "resource": registrycrypto.LTEResource(tenant, id.EntityID, in.IntentID)}, nil
 	}
 	// registry-recipients
 	keys, conflicted := registrycrypto.VerifyRecipients(&resp, anchors, tenant)
@@ -1232,4 +1206,62 @@ func sessionOp(method string, saved savedRecord, keyID string, response, recipie
 		})
 	}
 	return map[string]any{"self": self, "keys": list}, nil
+}
+
+// lteReportOpen verifies the served report (and, after a removal, the
+// recovery report) and opens this browser's credential, keeping the last
+// report shown per device and intent_id in the sign-in's record.
+func lteReportOpen(saved savedRecord, priv hpke.PrivateKey, device string, response []byte) (any, error) {
+	me, anchors, err := sessionTrust(saved)
+	if err != nil {
+		return nil, err
+	}
+	var resp cloudpbv2.GetLteModemResponse
+	if err := proto.Unmarshal(response, &resp); err != nil {
+		return nil, errors.New("Invalid LTE modem response")
+	}
+	aad := "operator-key:" + saved.Profile.Tenant + ":" + saved.Profile.Subject
+	kept := map[string]registrycrypto.LTEKept{}
+	if value, err := storageCall("loadLteKept", aad, device); err != nil {
+		return nil, err
+	} else if value.Type() == js.TypeString && value.String() != "" {
+		if err := json.Unmarshal([]byte(value.String()), &kept); err != nil {
+			return nil, errors.New("Saved LTE report state is invalid")
+		}
+	}
+	open := func(signed *cloudpbv2.SignedRequest) (any, error) {
+		report, entry, err := registrycrypto.VerifyLTEReport(signed, &resp, anchors, device, saved.Profile.Tenant, kept)
+		if err != nil || report == nil {
+			return nil, err
+		}
+		password, err := registrycrypto.OpenLTECredential(report, priv, me)
+		if err != nil {
+			return nil, err
+		}
+		kept[entry.IntentID] = entry
+		out := map[string]any{
+			"intentId": report.GetIntentId(), "revision": report.GetIntentRevision(),
+			"sequence": strconv.FormatUint(report.GetSequence(), 10), "state": report.GetState().String(),
+			"modemGeneration": report.GetModemGeneration(), "credentialModemGeneration": report.GetCredentialModemGeneration(),
+			"observedAt": report.GetObservedAt().AsTime().Format(time.RFC3339),
+		}
+		if inv := report.GetInventory(); inv != nil {
+			out["inventory"] = map[string]string{"serial": inv.GetSerial(), "manufacturer": inv.GetManufacturer(), "model": inv.GetModel(), "firmwareRevision": inv.GetFirmwareRevision()}
+		}
+		if password != nil {
+			out["password"] = string(password)
+		}
+		return out, nil
+	}
+	report, err := open(resp.GetReport())
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{"report": report}
+	if raw, err := json.Marshal(kept); err != nil {
+		return nil, err
+	} else if _, err := storageCall("saveLteKept", aad, device, string(raw)); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

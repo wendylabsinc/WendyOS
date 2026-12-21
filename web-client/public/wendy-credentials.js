@@ -147,10 +147,12 @@ self.wendyCredentials = (() => {
       // approval keys stay.
       const previous = await get(slot);
       const kept = {};
-      if (typeof previous === "object" && previous)
+      if (typeof previous === "object" && previous) {
         for (const kind of KEY_KINDS)
           for (const field of Object.values(keyFields(kind)))
             kept[field] = previous[field];
+        kept.lteKept = previous.lteKept;
+      }
       await transaction("readwrite", (store) => {
         store.put({ session, wrappingKey, iv, wrappedSeed, ...kept }, slot);
         return store.put(slot, CURRENT);
@@ -201,6 +203,25 @@ self.wendyCredentials = (() => {
       await transaction("readwrite", (store) =>
         store.put(
           { ...record, [f.wrapping]: wrappingKey, [f.iv]: iv, [f.wrapped]: wrapped },
+          slot,
+        ),
+      );
+    },
+    // The last LTE report shown per device and intent_id (WDY-4690), so a
+    // replayed older report is refused after a reload. Per sign-in; goes with
+    // sign-out. Values are JSON strings written by the worker.
+    loadLteKept: async (aad, device) => {
+      const record = await get(slotOf(aad));
+      return record?.lteKept?.[device] ?? "";
+    },
+    saveLteKept: async (aad, device, value) => {
+      const slot = slotOf(aad);
+      const record = await get(slot);
+      if (typeof record?.session !== "string")
+        throw new Error("No saved sign-in for LTE reports");
+      await transaction("readwrite", (store) =>
+        store.put(
+          { ...record, lteKept: { ...record.lteKept, [device]: value } },
           slot,
         ),
       );
