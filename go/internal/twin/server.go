@@ -81,6 +81,9 @@ func (session *robotSession) cancelFind() {
 // Called with s.mu held. A fresh operator's polls and Stop must keep flowing
 // even if a second viewer tries to open while a long request is in flight.
 func (s *Server) hasLiveOperator(serial string) bool {
+	if s.manual[serial] != nil {
+		return true
+	}
 	for _, owner := range s.robots {
 		if owner.serial == serial && (owner.lastActivity.IsZero() || time.Since(owner.lastActivity) < 15*time.Second) {
 			return true
@@ -96,6 +99,7 @@ type Server struct {
 	capture        *twincapture.Recorder
 	visionPriority visionPriority
 	commandSetups  map[string]map[*commandSetup]struct{}
+	manual         map[string]*manualObserver // serial-bound keyboard sessions, protected by mu
 
 	Store        *Store
 	Conn         grpc.ClientConnInterface
@@ -531,7 +535,7 @@ func (s *Server) openRobot(q twinrobot.Request, preserve, supervised bool) (stri
 	s.openMu.Lock()
 	defer s.openMu.Unlock()
 	s.mu.Lock()
-	if s.hasLiveOperator(q.Serial) {
+	if s.hasLiveOperator(q.Serial) || s.exclusiveSetupActive(q.Serial) {
 		s.mu.Unlock()
 		return "", ErrRobotBusy
 	}

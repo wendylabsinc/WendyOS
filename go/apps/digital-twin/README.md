@@ -7,7 +7,7 @@ They render snapshots, contribute scans and camera observations, and send user
 intent. There is no fallback to a locally running robot engine.
 
 The app serves room state and live observations on `127.0.0.1:8791` through its `http` entitlement.
-Its `mcp` entitlement exposes robot commands, task queues, registration and calibration on `127.0.0.1:8792/mcp`. Each tool advertises an output schema. Read `structuredContent.result` for the domain receipt and its state, or `structuredContent.error.code` and `.message` when `ok` is false.
+Its `mcp` entitlement exposes tools on `127.0.0.1:8792/mcp`. Read `twin_snapshot` for a schema 2 catalog of paired Go2 robots and the configured G1 mapper, then pass its `instance` and `revision` to `twin_watch` for updates. Positions require live observations in a matched scan. Read `twin_describe` for a Go2 entity’s Gestures menu. Confirm an available gesture within 25 seconds and call `twin_invoke` once. Action tools return a receipt in `structuredContent.result` or a code and message in `structuredContent.error`.
 The `admin` entitlement gives this trusted app access to the agent's local gRPC
 socket through `WENDY_AGENT_SOCKET`. The `persist` entitlement mounts the named
 `dev.wendy.digital-twin` volume at `/data`. Executables stay in the image.

@@ -10,9 +10,9 @@ import (
 func TestDiscoveryDiagnosticsObserveWithoutChangingMotion(t *testing.T) {
 	r, commands := readySiteRobot()
 	now := time.Now()
-	move := &discoveryMove{origin: sitenav.Point{2, 3}, target: sitenav.Point{2, 3.4}, yaw: math.Pi / 2}
+	move := &discoveryMove{origin: sitenav.Point{X: 2, Y: 3}, target: sitenav.Point{X: 2, Y: 3.4}, yaw: math.Pi / 2}
 	r.discoveryMove = move
-	r.observed.Pose = sitenav.Pose{Position: sitenav.Point{1.97, 3.02}, Yaw: math.Pi/2 + .04, Captured: now, Received: now}
+	r.observed.Pose = sitenav.Pose{Position: sitenav.Point{X: 1.97, Y: 3.02}, Yaw: math.Pi/2 + .04, Captured: now, Received: now}
 	before := len(commands.commands)
 	r.captureDiscoveryDiagnosticsLocked(now, "")
 	d := r.discoveryDiagnostics
@@ -37,7 +37,7 @@ func TestDiscoveryDiagnosticsRetainExactDriftStop(t *testing.T) {
 	}
 	move := r.discoveryMove
 	now := time.Now()
-	r.observed.Pose.Position = sitenav.Point{move.origin.X - math.Sin(move.yaw)*.061, move.origin.Y + math.Cos(move.yaw)*.061}
+	r.observed.Pose.Position = sitenav.Point{X: move.origin.X - math.Sin(move.yaw)*.061, Y: move.origin.Y + math.Cos(move.yaw)*.061}
 	r.observed.Pose.Captured = now
 	r.stepDiscoveryLocked(now)
 	if r.moving || r.discoveryMove != nil || len(commands.commands) == 0 {

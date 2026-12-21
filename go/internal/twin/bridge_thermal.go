@@ -31,7 +31,7 @@ type bridgeTemperatures struct {
 	haveTick   bool
 	fullStream bool
 	singleBody bool
-	pairs      bridgeThermalPairs
+	compact    compactFreshness
 	lastLow    time.Time
 	haveBody2  bool
 	fault      string
@@ -72,8 +72,7 @@ func (t *bridgeTemperatures) ingest(topic string, raw []byte, stamp time.Time) {
 	defer t.mu.Unlock()
 	if topic == sitenav.PoseTopic {
 		if t.singleBody && !t.fullStream && !t.haveTick {
-			t.pairs.observePose(raw, stamp)
-			t.confirmThermalPair()
+			t.compact.observePose(raw, stamp)
 		}
 		return
 	}
@@ -84,7 +83,7 @@ func (t *bridgeTemperatures) ingest(topic string, raw []byte, stamp time.Time) {
 	// starts, only that stream can renew readiness until the next connection.
 	if topic == bridgeFullLowstate && !t.fullStream {
 		t.fullStream = true
-		t.pairs = bridgeThermalPairs{}
+		t.compact = compactFreshness{}
 		t.lastLow = time.Time{}
 		t.haveTick = false
 		t.stamp = time.Time{}
@@ -95,7 +94,6 @@ func (t *bridgeTemperatures) ingest(topic string, raw []byte, stamp time.Time) {
 		return
 	}
 	t.lastLow = stamp
-	t.pairs.pending = bridgeAttitude{}
 	if json.Unmarshal(raw, &m) != nil || m.Topic != topic {
 		t.fault = "Go2 sent unreadable temperature telemetry."
 		return
@@ -163,12 +161,7 @@ func (t *bridgeTemperatures) ingest(topic string, raw []byte, stamp time.Time) {
 		t.fault = "Waiting for Go2 orientation in the temperature packet."
 		return
 	}
-	t.pairs.pending = bridgeAttitude{angles: angles, received: stamp}
-	t.confirmThermalPair()
-}
-
-func (t *bridgeTemperatures) confirmThermalPair() {
-	if stamp := t.pairs.matchedStamp(); !stamp.IsZero() && stamp.After(t.stamp) {
+	if t.compact.advancingLow(angles, stamp) {
 		t.stamp = stamp
 		t.fault = ""
 	}
@@ -182,6 +175,9 @@ func (t *bridgeTemperatures) check(now time.Time) error {
 	}
 	if age := now.Sub(t.stamp); age < 0 || age > time.Second {
 		return errors.New("Waiting for fresh Go2 motor, battery and body temperatures.")
+	}
+	if t.singleBody && !t.fullStream && !t.haveTick && !t.compact.livePose(now) {
+		return errors.New("Waiting for fresh Go2 motion readings.")
 	}
 	return nil
 }
@@ -238,7 +234,7 @@ func (t *bridgeTemperatures) monitor(ctx context.Context, conn grpc.ClientConnIn
 		t.stamp = time.Time{}
 		t.haveTick = false
 		t.fullStream = false
-		t.pairs = bridgeThermalPairs{}
+		t.compact = compactFreshness{}
 		t.lastLow = time.Time{}
 		t.haveBody2 = false
 		t.fault = "Waiting for the paired Go2 lowstate stream."

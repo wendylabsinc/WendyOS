@@ -51,8 +51,8 @@ func (s *Server) ActionMCPHandler() http.Handler {
 	s.initialize()
 	protocol := mcpserver.NewMCPServer("dev.wendy.digital-twin", "1", mcpserver.WithToolCapabilities(false))
 	actions := []twinAction{
-		{name: "robot_command", description: "Send an operator command to the paired Go2, inspect its state, or recover the receipt of an earlier request. Reuse request_id when retrying a command.", input: robotCommandRequest{}, outputs: []any{twinrobot.CommandResult{}, commandStatusOutput{}, recalledObject{}, chairsurvey.Recall{}}, handler: s.robotCommand, required: "serial action", selector: "action",
-			operations: "status connect map_room stop turn forward backward left right go_to remember go_to_object receipt localize localize_active find_active count_active recall_object recall_survey"},
+		{name: "robot_command", description: "Send an operator command to the paired Go2, inspect its state, or recover a receipt. For direct keyboard control only, observe_manual starts passive sensors. Each confirmed manual_step requires that manual_session and a fresh request_id. Release the idle session with release_manual. Never schedule or replay a step.", input: robotCommandRequest{}, outputs: []any{twinrobot.CommandResult{}, manualObservationReply{}, commandStatusOutput{}, recalledObject{}, chairsurvey.Recall{}}, handler: s.robotCommand, required: "serial action", selector: "action",
+			operations: "status observe_manual manual_step release_manual connect map_room stop turn forward backward left right go_to remember go_to_object receipt localize localize_active find_active count_active recall_object recall_survey"},
 		{name: "robot_session", description: "Open, operate or close the map controller. Open takes Serial. Subsequent calls take Handle. Orders take an increasing Sequence. Poll renews the operator lease.", input: robotSessionAction{}, outputs: []any{twinrobot.Response{}}, handler: s.robotSessionAction, required: "Operation", selector: "Operation",
 			operations: "open close poll stop align start-room destination surface-destination local-destination look timing underbody floor localize confirm reset-localization fuse match-room search-room room-camera-frame search search-poll find find-poll find-view"},
 		{name: "robot_tasks", description: "Start an attended Go2 task queue or renew, inspect or stop the run by ID.", input: robotTaskRequest{}, outputs: []any{robotTaskStatus{}}, handler: s.robotTasks, required: "operation handle id", selector: "operation", operations: "start renew status stop"},
@@ -69,6 +69,7 @@ func (s *Server) ActionMCPHandler() http.Handler {
 	for _, action := range actions {
 		protocol.AddTool(action.tool(), action.call)
 	}
+	s.addTwinReadings(protocol)
 	// The CLI's entitled StreamMCP connects at /. Direct clients use /mcp.
 	// Keep room state, raw sensor reads and the health API off this listener.
 	handler := mcpserver.NewStreamableHTTPServer(protocol, mcpserver.WithStateLess(true),

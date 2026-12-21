@@ -39,6 +39,15 @@ func IsWalkAction(action string) bool {
 	return false
 }
 
+// ValidManualStep deliberately excludes routes, localization, task steps and
+// implicit recovery. Each keyboard order can start just one finite movement.
+func (q Command) ValidManualStep() bool {
+	if IsWalkAction(q.Action) {
+		return q == (Command{Action: q.Action, DistanceMeters: .25})
+	}
+	return q == (Command{Action: "turn", Degrees: 15}) || q == (Command{Action: "turn", Degrees: -15})
+}
+
 type LocalizationCameraProgress struct {
 	ViewID  string `json:"view_id,omitempty"`
 	State   string `json:"state"`
@@ -115,6 +124,16 @@ func (r *SiteRobot) ExecuteCommand(ctx context.Context, q Command) CommandResult
 	if ctx.Err() != nil || r.intentActive || r.moving || r.stopUnconfirmed || r.closed || r.ctx.Err() != nil {
 		r.mu.Unlock()
 		return result("rejected", "Robot is busy, stopped without acknowledgement, disconnected, or the request was canceled.")
+	}
+	if r.manualGuard != nil {
+		if !q.ValidManualStep() {
+			r.mu.Unlock()
+			return result("rejected", "Manual observation supports individual steps and turns only.")
+		}
+		if err := r.manualGuard(); err != nil {
+			r.mu.Unlock()
+			return result("rejected", err.Error())
+		}
 	}
 	if q.Action == "approach_object" {
 		// Revalidate evidence while atomically acquiring command ownership. A

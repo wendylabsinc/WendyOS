@@ -55,6 +55,8 @@ type Observations struct {
 	CloudReceived          time.Time
 	ShortForwardLease      bool
 	AllowArrivalTime       bool
+	TrackSupervisedArrival bool // opt in at stream creation, not a movement permission
+	arrival                supervisedArrival
 	UsingArrivalTime       bool
 	TimingUnavailable      bool
 	Landmarks              []Point
@@ -94,6 +96,7 @@ func (o *Observations) SetArrivalTiming(enabled bool) {
 // ClearCloud discards the client's cached scan after a continuity break. It
 // cannot reset Unitree's accumulated map; the next packet may contain old voxels.
 func (o *Observations) ClearCloud(message string) {
+	o.arrival.reset()
 	o.contacts = footContacts{}
 	o.Joints = nil
 	o.JointsAt = time.Time{}
@@ -172,6 +175,16 @@ func (o *Observations) freshCloudWithPoseAge(now time.Time, poseMaxAge time.Dura
 
 func (o *Observations) Receive(topic string, raw []byte, isBinary bool, received, now time.Time) (err error) {
 	defer func() {
+		if o.TrackSupervisedArrival && (topic == PoseTopic || topic == CloudTopic) {
+			switch {
+			case err != nil || !o.AllowArrivalTime:
+				o.arrival.reset()
+			case topic == PoseTopic:
+				o.arrival.pose(o.Pose, now)
+			case !o.UsingArrivalTime || o.FloorFault != "":
+				o.arrival.reset()
+			}
+		}
 		if err != nil && topic == JointTopic {
 			o.Joints = nil
 			o.contacts = footContacts{}
@@ -354,6 +367,11 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 	voxels, err := m.decode(payload)
 	if err != nil {
 		return fail(err.Error())
+	}
+	if usingArrival && o.TrackSupervisedArrival {
+		// Header, compression, pose cropping and leg filtering can change
+		// even when the sensor sends the same occupancy again.
+		o.arrival.scan(voxels.Occupancy, m.Capture.String(), received, now)
 	}
 	// Count occupied bits before decoding so a dense cloud does not repeatedly
 	// copy an expanding point slice. Keep the existing retained-point limit:
