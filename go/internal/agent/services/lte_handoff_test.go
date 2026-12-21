@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -106,5 +107,74 @@ func TestLTEHandoffOnAppSystemAPISocket(t *testing.T) {
 	if _, err := client.ReportState(callCtx, &ltemodempb.ReportStateRequest{IntentId: lteIntent, ModemGeneration: 1,
 		State: ltemodempb.LteReportedState_LTE_REPORTED_STATE_FACTORY}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("unary after revocation: %v", err)
+	}
+}
+
+// An app that stops reading WatchBinding cannot hold up an enrollment
+// change: its connection is closed, and it never gets the old binding again.
+func TestLTEHandoffIdleWatcherDoesNotBlockSwitch(t *testing.T) {
+	oldRoot := AppSystemAPISocketRootPath
+	root, err := os.MkdirTemp("/tmp", "wendy-system-api-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	AppSystemAPISocketRootPath = root
+	t.Cleanup(func() { AppSystemAPISocketRootPath = oldRoot; _ = os.RemoveAll(root) })
+
+	dir := t.TempDir()
+	lteBound(t, dir)
+	lte := NewLTE(dir)
+	lte.SetPrincipal(ltePrincipal)
+	s := lte.Store()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	manager := NewAppSystemAPISocketManager(ctx, zap.NewNop(), &recordingNotificationSender{})
+	manager.SetLTE(lte)
+	sockDir, err := manager.Ensure("com.example.lte", "", []string{SystemAPICapabilityLTEModem})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := grpc.NewClient("unix://"+filepath.Join(sockDir, SystemAPISocketFilename), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	watch, err := ltemodempb.NewLteModemHandoffServiceClient(conn).WatchBinding(ctx, &ltemodempb.WatchBindingRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := watch.Recv(); err != nil {
+		t.Fatal(err)
+	}
+	// A 12 KB identity, then changes nobody reads: the window fills.
+	if _, err := s.LearnModem(lteIntent, 0, bytes.Repeat([]byte("X"), 12000), false, nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 32 {
+		state := LTEModemNotFound
+		if i%2 == 1 {
+			state = LTEModemFactory
+		}
+		if err := s.ReportState(lteIntent, 1, state); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(3 * time.Millisecond)
+	}
+	done := make(chan struct{})
+	go func() { lte.SetPrincipal(""); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("an idle watcher blocks the enrollment change")
+	}
+	// Whatever it buffered was sent before the switch; nothing after it.
+	for {
+		b, err := watch.Recv()
+		if err != nil {
+			break
+		}
+		if b.GetState() != ltemodempb.LteBinding_STATE_NONE && b.GetFactoryPassword() != lteFactory {
+			t.Fatalf("unexpected binding %v", b)
+		}
 	}
 }

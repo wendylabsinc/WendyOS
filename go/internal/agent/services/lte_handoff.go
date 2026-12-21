@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -24,8 +25,11 @@ type LTE struct {
 	// sends a retired enrollment's binding after SetPrincipal returns.
 	mu        sync.RWMutex
 	principal string
-	store     *LTEStore
-	swapped   chan struct{} // closed and replaced when the store is swapped
+
+	watchMu  sync.Mutex
+	watchers map[*int]func() // live WatchBinding streams' connection closers
+	store    *LTEStore
+	swapped  chan struct{} // closed and replaced when the store is swapped
 }
 
 func NewLTE(configPath string) *LTE {
@@ -36,7 +40,7 @@ func NewLTE(configPath string) *LTE {
 // enrolled). The store opens with that enrollment's encryption key once it
 // exists.
 func (l *LTE) SetPrincipal(principal string) {
-	l.mu.Lock()
+	l.lockAgainstWatchers()
 	defer l.mu.Unlock()
 	if principal == l.principal {
 		return
@@ -47,6 +51,24 @@ func (l *LTE) SetPrincipal(principal string) {
 	l.principal, l.store = principal, nil
 	close(l.swapped)
 	l.swapped = make(chan struct{})
+}
+
+// lockAgainstWatchers takes mu for writing. A watcher holds it for reading
+// while it sends; one whose app stopped reading can block there for good,
+// so after a short wait every live watcher's connection is closed, which
+// ends its send (the app reconnects and watches again).
+func (l *LTE) lockAgainstWatchers() {
+	deadline := time.Now().Add(100 * time.Millisecond)
+	for !l.mu.TryLock() {
+		if time.Now().After(deadline) {
+			l.watchMu.Lock()
+			for _, closeConn := range l.watchers {
+				closeConn()
+			}
+			l.watchMu.Unlock()
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // Store is the current enrollment's store, nil when there is none yet (not
@@ -114,13 +136,25 @@ func lteBinding(c LTEState) *ltemodempb.LteBinding {
 // stream ends (the app goes, or its access is revoked: see the System API
 // socket's stream interceptor).
 func (l *LTE) WatchBinding(_ *ltemodempb.WatchBindingRequest, stream ltemodempb.LteModemHandoffService_WatchBindingServer) error {
+	if closeConn := systemAPIConnCloser(stream.Context()); closeConn != nil {
+		key := new(int)
+		l.watchMu.Lock()
+		if l.watchers == nil {
+			l.watchers = map[*int]func(){}
+		}
+		l.watchers[key] = closeConn
+		l.watchMu.Unlock()
+		defer func() {
+			l.watchMu.Lock()
+			delete(l.watchers, key)
+			l.watchMu.Unlock()
+		}()
+	}
 	for {
 		s, swapped := l.current()
 		var changed <-chan struct{}
 		c := LTEState{}
-		// ponytail: an app that stops reading can hold SetPrincipal here
-		// once its flow-control window fills; bound the send if that shows.
-		l.mu.RLock()
+		l.mu.RLock() // held while sending: see lockAgainstWatchers
 		if l.store != s {
 			l.mu.RUnlock()
 			continue // switched since current(): read again

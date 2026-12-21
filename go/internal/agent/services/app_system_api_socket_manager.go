@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"google.golang.org/grpc/peer"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -41,6 +43,7 @@ type appSystemAPIIdentity struct {
 }
 
 type appSystemAPISocket struct {
+	conns  *systemAPIListener
 	appID  string
 	server *grpc.Server
 	owners map[string]map[string]struct{}
@@ -154,7 +157,10 @@ func (m *AppSystemAPISocketManager) Ensure(appID, serviceName string, capabiliti
 		}
 	}
 
+	conns := &systemAPIListener{Listener: listener, conns: map[string]net.Conn{}}
+	listener = conns
 	socket := &appSystemAPISocket{
+		conns:   conns,
 		appID:   appID,
 		owners:  map[string]map[string]struct{}{owner: capabilitySet(capabilities)},
 		streams: map[*systemAPIStream]struct{}{},
@@ -320,12 +326,73 @@ func (m *AppSystemAPISocketManager) authorizeStream(socket *appSystemAPISocket) 
 			delete(socket.streams, live)
 			m.mu.Unlock()
 		}()
+		if p, ok := peer.FromContext(ctx); ok && p.Addr != nil {
+			ctx = context.WithValue(ctx, systemAPIConnKey{}, socket.conns.closer(p.Addr.String()))
+		}
 		err := handler(srv, &systemAPIServerStream{ServerStream: ss, ctx: ctx})
 		if ctx.Err() != nil && ss.Context().Err() == nil {
 			return status.Error(codes.PermissionDenied, "System API capability was revoked for this app")
 		}
 		return err
 	}
+}
+
+// systemAPIListener names each connection uniquely, so a stream's handler
+// can close its own connection: the only way to end a Send blocked on a
+// client that stopped reading.
+type systemAPIListener struct {
+	net.Listener
+	mu    sync.Mutex
+	next  uint64
+	conns map[string]net.Conn
+}
+
+type systemAPIConn struct {
+	net.Conn
+	addr *net.UnixAddr
+	l    *systemAPIListener
+}
+
+func (c *systemAPIConn) RemoteAddr() net.Addr { return c.addr }
+
+func (c *systemAPIConn) Close() error {
+	c.l.mu.Lock()
+	delete(c.l.conns, c.addr.Name)
+	c.l.mu.Unlock()
+	return c.Conn.Close()
+}
+
+func (l *systemAPIListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.next++
+	c := &systemAPIConn{Conn: conn, addr: &net.UnixAddr{Name: fmt.Sprintf("system-api-conn-%d", l.next), Net: "unix"}, l: l}
+	l.conns[c.addr.Name] = c
+	return c, nil
+}
+
+func (l *systemAPIListener) closer(addr string) func() {
+	return func() {
+		l.mu.Lock()
+		c := l.conns[addr]
+		l.mu.Unlock()
+		if c != nil {
+			_ = c.Close()
+		}
+	}
+}
+
+type systemAPIConnKey struct{}
+
+// systemAPIConnCloser closes the connection of a System API stream, nil
+// outside one.
+func systemAPIConnCloser(ctx context.Context) func() {
+	f, _ := ctx.Value(systemAPIConnKey{}).(func())
+	return f
 }
 
 type systemAPIServerStream struct {
