@@ -258,6 +258,9 @@ func main() {
 	var meshDNS *mesh.DNSServer
 	meshIngress := meshingress.NewRegistry()
 	meshCatalog := newMeshCatalogManager(configPath, meshIngress, logger)
+	if !accessPolicy.AllowsNetwork {
+		meshCatalog.SetLocalOnly()
+	}
 	// One sharing manager per catalog: the Linux carrier runner drives it,
 	// and the admin service reports its live status on every platform.
 	meshSharing := newMeshSharingManager(configPath, meshCatalog, logger, timesyncMgr.RequestDirectSyncOnce)

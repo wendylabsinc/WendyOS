@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"syscall"
@@ -30,12 +31,21 @@ type hostPort struct {
 type hostPorts struct {
 	mu      sync.Mutex
 	entries map[hostPortKey]*hostPort
+	// loopbackOnly keeps listeners on this machine for local network access.
+	loopbackOnly bool
 }
 
 func (p *hostPorts) acquire(protocol, bind string, port uint16, ip string, container uint16) (func(), string, error) {
 	address, err := appconfig.HostBindAddress(bind)
 	if err != nil {
 		return nil, "", err
+	}
+	if p.loopbackOnly {
+		if address.Is6() && !address.IsUnspecified() {
+			address = netip.IPv6Loopback()
+		} else {
+			address = netip.AddrFrom4([4]byte{127, 0, 0, 1})
+		}
 	}
 	if zone := address.Zone(); zone != "" {
 		if iface, err := net.InterfaceByName(zone); err == nil {

@@ -67,6 +67,7 @@ type meshCatalogManager struct {
 	logger     *zap.Logger
 	apps       map[string]catalogApp
 	lanReady   bool
+	localOnly  bool
 }
 
 func newMeshCatalogManager(_ string, ingress *meshingress.Registry, logger *zap.Logger) *meshCatalogManager {
@@ -85,10 +86,29 @@ func (m *meshCatalogManager) runtimeLocked() *catalogEnrollment {
 	return m.local
 }
 
+// runHostBrowser is replaced in tests.
+var runHostBrowser = func(ctx context.Context, b *meshcatalog.LANBrowser) error { return b.Run(ctx) }
+
+// SetLocalOnly applies the "local" network-access choice; call it before
+// apps start.
+func (m *meshCatalogManager) SetLocalOnly() {
+	m.mu.Lock()
+	m.localOnly = true
+	m.mu.Unlock()
+}
+
 func (m *meshCatalogManager) RunHostDiscovery(ctx context.Context) {
 	go m.retryBridges(ctx, m.local)
+	m.mu.Lock()
+	localOnly := m.localOnly
+	m.mu.Unlock()
+	if localOnly {
+		// Local access keeps the agent off the LAN, mDNS included.
+		<-ctx.Done()
+		return
+	}
 	for ctx.Err() == nil {
-		if err := m.host.Run(ctx); err != nil && ctx.Err() == nil {
+		if err := runHostBrowser(ctx, m.host); err != nil && ctx.Err() == nil {
 			m.logger.Warn("host DNS-SD stopped", zap.Error(err))
 		}
 		select {
@@ -299,7 +319,9 @@ func (m *meshCatalogManager) StartMeshApp(containerName, appID, ip, bridge, netn
 	m.lifecycle.Lock()
 	defer m.lifecycle.Unlock()
 	m.stopMeshApp(containerName)
-	listeners := &hostPorts{}
+	m.mu.Lock()
+	listeners := &hostPorts{loopbackOnly: m.localOnly}
+	m.mu.Unlock()
 	var standing []func()
 	for _, port := range ports {
 		if port.Scope()&appconfig.DiscoveryHost == 0 {

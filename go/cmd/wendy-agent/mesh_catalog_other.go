@@ -28,6 +28,7 @@ func (*meshCatalogManager) Enroll(context.Context, *localmesh.Credentials, *mesh
 func (*meshCatalogManager) Unenroll(context.Context)                                       {}
 func (*meshCatalogManager) Deactivate()                                                    {}
 func (*meshCatalogManager) DisablePhysicalLANProjection()                                  {}
+func (*meshCatalogManager) SetLocalOnly()                                                  {}
 func (*meshCatalogManager) StartMeshApp(string, string, string, string, string, string, []appconfig.PortMapping, appconfig.ServiceDiscoveryPolicy) error {
 	return nil
 }
