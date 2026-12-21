@@ -275,7 +275,13 @@ func (c *Client) DialTLS(ctx context.Context, peer meshid.Device, address netip.
 	}
 	c.tlsDials[pending] = struct{}{}
 	c.mu.Unlock()
-	conn, err := dialTLS(setup, c.credentials, peer, address, port)
+	var conn *tlsAppConn
+	var err error
+	if c.tcpDial != nil {
+		conn, err = dialTLSWithDialer(setup, c.credentials, peer, address, port, nil, c.tcpDial)
+	} else {
+		conn, err = dialTLS(setup, c.credentials, peer, address, port)
+	}
 	c.mu.Lock()
 	delete(c.tlsDials, pending)
 	if err != nil {

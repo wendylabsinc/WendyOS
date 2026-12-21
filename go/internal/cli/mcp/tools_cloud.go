@@ -22,6 +22,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshname"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -41,6 +42,7 @@ type mcpCloudTunnel struct {
 	session    interface{ close() }
 	brokerConn *grpc.ClientConn
 	brokerURL  string
+	agent      *grpcclient.AgentConnection // management channel for the TCP feature probe
 }
 
 func (t *mcpCloudTunnel) Close() error {
@@ -63,6 +65,9 @@ func (t *mcpCloudTunnel) Close() error {
 		}
 		if t.brokerConn != nil {
 			errs = append(errs, t.brokerConn.Close())
+		}
+		if t.agent != nil {
+			errs = append(errs, t.agent.Close())
 		}
 		for _, err := range errs {
 			if err != nil && !errors.Is(err, net.ErrClosed) {
@@ -443,7 +448,18 @@ func (s *mcpServer) handleCloudTunnel(ctx context.Context, req mcpgo.CallToolReq
 		return errResultf(errCodeInternal, "listening on %s: %s", listenAddr, err.Error()), nil
 	}
 	info.LocalAddr = ln.Addr().String()
-	tunnel := &mcpCloudTunnel{info: info, cancel: cancel, listener: ln, brokerConn: brokerConn, brokerURL: stringParam(req, "broker_url")}
+	// Whether the device's agent advertises the raw preamble is learned from its
+	// authenticated GetAgentVersion, as wendy cloud forward does. The channel is
+	// lazy; any failure to probe keeps the plain OpenTCP behaviour.
+	features := new(cloudrelay.TCPFeatures)
+	var managementAgent *grpcclient.AgentConnection
+	if device.isV2 {
+		if agent, _, _, err := connectPinnedMCPCloudAgent(tunnelCtx, auth, device, "", grpc.WithChainUnaryInterceptor(features.ObserveVersion)); err == nil {
+			managementAgent = agent
+		}
+	}
+
+	tunnel := &mcpCloudTunnel{info: info, cancel: cancel, listener: ln, brokerConn: brokerConn, agent: managementAgent, brokerURL: stringParam(req, "broker_url")}
 	if !s.addCloudTunnel(key, tunnel) {
 		return errResult(errCodeInternal, "MCP server is shutting down"), nil
 	}
@@ -456,7 +472,11 @@ func (s *mcpServer) handleCloudTunnel(ctx context.Context, req mcpgo.CallToolReq
 				return
 			}
 			go mcpServeTunnelConn(tunnelCtx, tcpConn, func(c context.Context) (net.Conn, error) {
-				return device.openTunnel(c, brokerConn, auth, uint32(remotePort))
+				var flow cloudrelay.TCPFlow
+				if tunnel.agent != nil {
+					flow = features.Flow(c, tunnel.agent.AgentService)
+				}
+				return device.openTunnelFlow(c, brokerConn, auth, uint32(remotePort), flow)
 			})
 		}
 	}()
@@ -572,6 +592,10 @@ func cloudErrDetail(err error) (errorCode, string) {
 	if code == errCodeAuthRequired {
 		msg = fmt.Sprintf("Wendy Cloud did not accept the session (%s); %s", msg, signInAgainHint)
 	}
+	// The id travels on the error only: this server outlives any one call.
+	if id := cloudrequest.ErrorCorrelationID(err); id != "" {
+		msg += " (correlation id: " + id + ")"
+	}
 	return code, msg
 }
 
@@ -643,7 +667,7 @@ func (s *mcpServer) connectToCloudAgent(ctx context.Context, cloudGRPC, deviceNa
 	return connectPinnedMCPCloudAgent(ctx, auth, device, brokerURL)
 }
 
-func connectPinnedMCPCloudAgent(ctx context.Context, auth *config.AuthConfig, device mcpCloudDevice, brokerURL string) (*grpcclient.AgentConnection, mcpCloudDevice, commandTarget, error) {
+func connectPinnedMCPCloudAgent(ctx context.Context, auth *config.AuthConfig, device mcpCloudDevice, brokerURL string, extra ...grpc.DialOption) (*grpcclient.AgentConnection, mcpCloudDevice, commandTarget, error) {
 	var err error
 
 	// Legacy sessions dial the v1 broker; the v2 relay picks its own broker, so
@@ -686,8 +710,7 @@ func connectPinnedMCPCloudAgent(ctx context.Context, auth *config.AuthConfig, de
 	}
 	grpcConn, err := grpc.NewClient(
 		"passthrough:///cloud-tunnel",
-		dialOpt,
-		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
+		append([]grpc.DialOption{dialOpt, grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg))}, extra...)...,
 	)
 	if err != nil {
 		return nil, mcpCloudDevice{}, commandTarget{}, fmt.Errorf("creating tunnelled gRPC connection: %w", err)
@@ -895,6 +918,7 @@ func mcpDialCloudGRPC(auth *config.AuthConfig) (*grpc.ClientConn, error) {
 	dialOptions := []grpc.DialOption{grpc.WithTransportCredentials(creds)}
 	// Per-RPC DPoP proof for a cnf-bound token; nil for unbound sessions.
 	dialOptions = append(dialOptions, cloudrequest.DPoPDialOptions(auth, cloudTokenProvider(auth))...)
+	dialOptions = append(dialOptions, cloudrequest.CorrelationIDDialOptions()...)
 	conn, err := grpc.NewClient(auth.CloudGRPC, dialOptions...)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to cloud: %w", err)

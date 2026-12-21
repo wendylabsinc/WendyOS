@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ func TestOperatorStalePassiveRecipeCannotClearDisconnectedIntent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stale := OperatorSpec{Version: 2, Principal: operator.Principal()}
+	stale := OperatorSpec{Version: 2, Enabled: true, Principal: operator.Principal()}
 	spec, err := operatorSpec(stale, certificate)
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +33,7 @@ func TestOperatorStalePassiveRecipeCannotClearDisconnectedIntent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = writeOperatorRecipe(context.Background(), spec, path, stale, false); !errors.Is(err, errOperatorDisconnected) {
+	if err = writeOperatorRecipe(context.Background(), spec, path, stale); !errors.Is(err, errOperatorDisconnected) {
 		t.Fatalf("stale passive writer: %v", err)
 	}
 	after, err := os.ReadFile(path)
@@ -88,7 +89,7 @@ func TestOperatorExplicitResumeWaitsForDisconnectedOwnerDrain(t *testing.T) {
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
-		_, e := EnableOperatorAutomatic(ctx, certificate)
+		_, e := EnableOperatorAutomatic(ctx, certificate, nil)
 		resumeDone <- e
 	}()
 	select {
@@ -121,5 +122,49 @@ func TestOperatorExplicitResumeWaitsForDisconnectedOwnerDrain(t *testing.T) {
 	}
 	if *launches != 1 {
 		t.Fatalf("resume launches=%d", *launches)
+	}
+}
+
+func TestTimeoutOnlyWithdrawsItsOwnConnect(t *testing.T) {
+	certificate, directory, _, _, _ := operatorIntentFixture(t, false)
+	dir, err := brokerDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePrivateDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	recipe := OperatorSpec{Version: 2, Principal: certificate.PrincipalURI}
+	socket, _ := paths(dir, operatorKey(recipe.Principal), certs.WendyIdentity{})
+	path := operatorRecipePath(directory, recipe.Principal)
+	enable := func() operatorConnectAttempt {
+		t.Helper()
+		var a operatorConnectAttempt
+		if err := a.enable(context.Background(), path, socket, recipe, certificate); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	old, newer := enable(), enable()
+	if err := old.abort(context.Background(), ErrNoReadyCarrier); !strings.Contains(err.Error(), "Another connection attempt took over. Wait for that attempt to finish.") {
+		t.Fatal(err)
+	}
+	if err := operatorRecipeCurrent(newer.spec); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := newer.abort(ctx, ErrNoReadyCarrier); !strings.Contains(err.Error(), "wendy net disconnect") || strings.Contains(err.Error(), "Wendy Net is stopped.") {
+		t.Fatal("cleanup failure needs disconnect guidance:", err)
+	}
+	if err := newer.abort(context.Background(), ErrCarrierStartupTimeout); !strings.Contains(err.Error(), "Wendy Net is stopped.") {
+		t.Fatal(err)
+	}
+	resumed := enable()
+	if err := operatorRecipeCurrent(newer.spec); err == nil {
+		t.Fatal("a delayed helper from before the timeout can still start")
+	}
+	if err := operatorRecipeCurrent(resumed.spec); err != nil {
+		t.Fatal(err)
 	}
 }

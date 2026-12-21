@@ -81,10 +81,10 @@ func (s *remoteKernelAgent) GetAgentVersion(ctx context.Context, _ *agentpb.GetA
 		if !strings.HasPrefix(host, "fd45:b891:5680:") {
 			return nil, fmt.Errorf("source is not real operator5680: %s", host)
 		}
-		if info.State.NegotiatedProtocol != "h2" {
+		if localmesh.ApplicationProtocol(info.State.NegotiatedProtocol) != "h2" {
 			return nil, fmt.Errorf("remote agent TLS ALPN %q", info.State.NegotiatedProtocol)
 		}
-	} else if info.State.NegotiatedProtocol != meshoperatorlink.RouterALPN {
+	} else if localmesh.ApplicationProtocol(info.State.NegotiatedProtocol) != meshoperatorlink.RouterALPN {
 		return nil, fmt.Errorf("adjacent RPC added TLS")
 	}
 	s.calls.Add(1)
@@ -374,7 +374,12 @@ func operatorRemoteBrokerTwoKernelRouters(t *testing.T, reconnect bool) {
 		})
 		return nil
 	}
-	adjacent, err := PrepareOperatorAutomatic(ctx, certificate)
+	owner, err := EnableOperatorAutomatic(ctx, certificate, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	adjacent, err := ConnectOperator(ctx, MeshSelector(devices[0]))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,7 +463,7 @@ func operatorRemoteBrokerTwoKernelRouters(t *testing.T, reconnect bool) {
 			t.Fatal("operator router context did not restart", ctx.Err())
 		}
 		after := session.Info()
-		if session.Node == beforeNode || after.Address != before.Address || after.Router != before.Router || after.Revision <= before.Revision {
+		if session.Node == beforeNode || after.Address != before.Address || after.Revision <= before.Revision {
 			t.Fatal("router context restart changed installation identity or lost its counter", before, after)
 		}
 		var resumed error
@@ -474,6 +479,9 @@ func operatorRemoteBrokerTwoKernelRouters(t *testing.T, reconnect bool) {
 		if resumed != nil {
 			t.Fatal("same routed management client did not resume on replacement router context", resumed)
 		}
+		if session.Info().Router != before.Router {
+			t.Fatal("resumed client lost its adjacent router")
+		}
 	}
 	remote, err := ConnectOperator(ctx, MeshSelector(devices[1]))
 	if err != nil {
@@ -485,7 +493,7 @@ func operatorRemoteBrokerTwoKernelRouters(t *testing.T, reconnect bool) {
 	}
 	// Inspect the actual remote kernel return FIB, not a model of the route.
 	out, err := exec.CommandContext(ctx, "ip", "-n", names[1], "-6", "route", "get", session.Info().Address).CombinedOutput()
-	if err != nil || !bytes.Contains(out, []byte(fmt.Sprintf("table %d", localmesh.RouteTable))) {
+	if err != nil || !bytes.Contains(out, []byte("table 18870 ")) {
 		t.Fatalf("remote operator return FIB: %v %s", err, out)
 	}
 	t.Logf("remote FIB: %s; operator revision %d", out, session.Info().Revision)

@@ -11,11 +11,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cliupdate"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 )
 
 const githubReleasesURL = "https://api.github.com/repos/wendylabsinc/wendy-agent/releases/latest"
+
+const cliInstallManifestURL = "https://install.wendy.dev/manifest.json"
 
 const cliUpdateCheckInterval = 24 * time.Hour
 const cliUpdateRetryInterval = time.Hour
@@ -75,7 +78,7 @@ var scheduleCLIUpdateCheck = func() {
 
 // checkCLIUpdateIfDue is shared by ordinary invocations and the long-lived
 // MCP server. Read the current cache each time; an hourly MCP tick only
-// contacts GitHub when the existing 24-hour interval has elapsed.
+// contacts the release service when the existing 24-hour interval has elapsed.
 func checkCLIUpdateIfDue(ctx context.Context) {
 	if ctx.Err() != nil || runsAsForeignUser() || backgroundCLIUpdatesDisabled() {
 		return
@@ -86,32 +89,27 @@ func checkCLIUpdateIfDue(ctx context.Context) {
 	}
 	// Record the attempt before I/O so a timeout or short-lived process does
 	// not retry on every command. This does not claim a successful check.
-	if err := updateCLIState(ctx, func(current *config.Config) {
-		current.LastCLIUpdateAttempt = time.Now().UTC().Format(time.RFC3339)
+	if err := updateCLIState(ctx, cliupdate.RunningChannel(), func(cfg *config.CLIUpdateCache) {
+		cfg.LastCLIUpdateAttempt = time.Now().UTC().Format(time.RFC3339)
 	}); err != nil {
 		return
 	}
-	latest, checkErr := checkLatestReleaseContext(ctx)
+	latest, checkErr := checkLatestReleaseContext(ctx, cliupdate.RunningChannel())
 	if ctx.Err() != nil {
 		return
 	}
 	_ = persistCLIUpdateCheckResultContext(ctx, time.Now(), latest, checkErr)
 }
 
-// persistCLIUpdateCheckResult persists one check's outcome by changing only its
-// own fields on the CURRENT config. It used to save the snapshot root
-// loaded at startup, seconds after the command had saved its own changes — a
-// fresh pin, a login — and silently revert them. It also
-// holds the auth refresh lock: the HTTP request can overlap an OAuth refresh,
-// and saving a config read before that refresh finished would restore the
-// consumed refresh token and cause wendy-auth to revoke the rotated token
-// family on its next use.
+// Merge the result into the latest channel state. Stable shares config.json
+// with credentials, so updateCLIState also holds the auth refresh lock while
+// saving it to avoid restoring a consumed refresh token.
 func persistCLIUpdateCheckResult(checkedAt time.Time, latest string, checkErr error) error {
 	return persistCLIUpdateCheckResultContext(context.Background(), checkedAt, latest, checkErr)
 }
 
 func persistCLIUpdateCheckResultContext(ctx context.Context, checkedAt time.Time, latest string, checkErr error) error {
-	return updateCLIState(ctx, func(cfg *config.Config) {
+	return updateCLIState(ctx, cliupdate.RunningChannel(), func(cfg *config.CLIUpdateCache) {
 		cfg.LastCLIUpdateAttempt = checkedAt.UTC().Format(time.RFC3339)
 		if checkErr == nil {
 			cfg.LastCLIUpdateCheck = cfg.LastCLIUpdateAttempt
@@ -127,8 +125,12 @@ func persistCLIUpdateCheckResultContext(ctx context.Context, checkedAt time.Time
 
 // dueCLIUpdateCheck returns true when the CLI is a released build and enough
 // time has passed since the last check.
-func dueCLIUpdateCheck(cfg *config.Config) bool {
+func dueCLIUpdateCheck(current *config.Config) bool {
 	if version.IsDev(version.Version) {
+		return false
+	}
+	cfg, err := current.LoadCLIUpdates(cliupdate.RunningChannel())
+	if err != nil {
 		return false
 	}
 	if timestampWithin(cfg.LastCLIUpdateCheck, cliUpdateCheckInterval, time.Now()) {
@@ -158,40 +160,45 @@ func validCLIReleaseTag(tag string) bool {
 	return true
 }
 
-type githubRelease struct {
-	TagName string `json:"tag_name"`
-}
-
-func checkLatestRelease() (string, error) {
-	return checkLatestReleaseContext(context.Background())
-}
-
-func checkLatestReleaseContext(ctx context.Context) (string, error) {
-	client := newGitHubAPIClient(10 * time.Second)
-
-	req, err := newGitHubAPIGetRequest(githubReleasesURL)
-	if err != nil {
-		return "", fmt.Errorf("creating GitHub API request: %w", err)
+// The install manifest publishes the version to use for nightly updates.
+// The stable endpoint retains GitHub's authenticated release lookup.
+func checkLatestReleaseContext(ctx context.Context, channel string) (string, error) {
+	var req *http.Request
+	var err error
+	client := &http.Client{Timeout: 10 * time.Second}
+	if channel == "nightly" {
+		req, err = http.NewRequestWithContext(ctx, http.MethodGet, cliInstallManifestURL, nil)
+	} else {
+		client = newGitHubAPIClient(10 * time.Second)
+		req, err = newGitHubAPIGetRequest(githubReleasesURL)
+		if err == nil {
+			req = req.WithContext(ctx)
+		}
 	}
-	req = req.WithContext(ctx)
-
+	if err != nil {
+		return "", err
+	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("fetching releases: %w", err)
+		return "", fmt.Errorf("fetching %s release: %w", channel, err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("GitHub API returned status %d", resp.StatusCode)
+		return "", fmt.Errorf("%s release service returned status %d", channel, resp.StatusCode)
 	}
-
-	var release githubRelease
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1024*1024)).Decode(&release); err != nil {
+	var metadata struct {
+		TagName       string `json:"tag_name"`
+		LatestNightly string `json:"latest_nightly"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1024*1024)).Decode(&metadata); err != nil {
 		return "", fmt.Errorf("decoding release: %w", err)
 	}
-
-	if !validCLIReleaseTag(release.TagName) {
+	tag := metadata.TagName
+	if channel == "nightly" {
+		tag = metadata.LatestNightly
+	}
+	if !validCLIReleaseTag(tag) {
 		return "", fmt.Errorf("release service returned an invalid CLI version")
 	}
-	return release.TagName, nil
+	return tag, nil
 }

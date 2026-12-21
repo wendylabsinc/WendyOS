@@ -50,7 +50,7 @@ func openContainerConnection(ctx context.Context, client agentpb.WendyContainerS
 		}
 		return fmt.Errorf("%s: %w", label, err)
 	}
-	tunnel := pipeBrokerTunnel(func() ([]byte, bool, error) {
+	tunnel := clouddefaults.PipeBrokerTunnel(func() ([]byte, bool, error) {
 		for {
 			resp, err := stream.Recv()
 			if err != nil {

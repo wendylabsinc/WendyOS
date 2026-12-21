@@ -20,6 +20,20 @@ typedef struct {
     int32_t security, signal, has_signal, known, connected, priority;
 } WDWiFiNetwork;
 typedef struct {
+    WDStatus status;
+    int32_t connected;
+    char *ssid, *wifi_error, *scan_error, *known_error;
+    WDWiFiNetwork *networks, *known;
+    size_t network_count, known_count;
+} WDDeviceWiFiSnapshot;
+uint64_t WDDeviceWiFiCreate(char *selector, int32_t requires_mtls);
+WDDeviceWiFiSnapshot *WDDeviceWiFiRead(uint64_t handle, int32_t scan);
+// outcome: 0 no reply (the device may have joined), 1 not sent, 2 rejected by the device, 3 joined.
+WDStatus *WDDeviceWiFiJoin(uint64_t handle, char *ssid, char *password, int32_t security, int32_t hidden, int32_t *outcome);
+void WDDeviceWiFiCancel(uint64_t handle);
+void WDDeviceWiFiClose(uint64_t handle);
+void WDDeviceWiFiSnapshotFree(WDDeviceWiFiSnapshot *value);
+typedef struct {
     char *principal, *device_id, *address, *transport, *name;
     uint64_t link_id;
     uint32_t cost;

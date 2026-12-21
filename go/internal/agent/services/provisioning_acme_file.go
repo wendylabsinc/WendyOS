@@ -16,81 +16,162 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// ApplyACMEEnrollmentFile consumes the CLI's imaging handoff on first boot.
-// It waits for the public directory before attempting issuance.
-// Failed or interrupted issuance is never retried on an
-// agent restart: the credential and account key remain for coordinated recovery.
-// Call after OnProvisioned is installed, as with ApplyEnrollmentFile.
+// StagedACMEEnrollmentPath is the first-boot handoff on the config partition.
+const StagedACMEEnrollmentPath = "/config/acme-enrollment.json"
+
+type stagedACMEEnrollment struct {
+	acmeenroll.Config
+	CloudHost string `json:"cloudHost"`
+}
+
+func (s *ProvisioningServiceV2) stagedAttemptPath() string {
+	return filepath.Join(s.v1.configPath, "acme-first-boot-attempt.json")
+}
+
+func (s *ProvisioningServiceV2) readStagedACME(path string) (*stagedACMEEnrollment, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, "cannot read baked ACME enrollment file")
+	}
+	if _, err := os.Stat(filepath.Join(s.v1.configPath, enrollmentFileName)); !errors.Is(err, os.ErrNotExist) {
+		return nil, status.Error(codes.FailedPrecondition, "baked ACME enrollment retained: conflicting legacy enrollment file or unreadable state")
+	}
+	var bake stagedACMEEnrollment
+	// Parse errors can include secret input.
+	if json.Unmarshal(data, &bake) != nil || bake.Config.Validate() != nil || bake.CloudHost == "" {
+		return nil, status.Error(codes.FailedPrecondition, "invalid baked ACME enrollment file retained")
+	}
+	if _, err := os.Stat(s.stagedAttemptPath()); !errors.Is(err, os.ErrNotExist) {
+		return nil, status.Error(codes.FailedPrecondition, "baked ACME enrollment retained: previous attempt requires coordinated recovery")
+	}
+	return &bake, nil
+}
+
+// ApplyACMEEnrollmentFile waits for the public directory before attempting
+// issuance. Call after OnProvisioned is installed.
 func (s *ProvisioningServiceV2) ApplyACMEEnrollmentFile(ctx context.Context, path string) {
 	svc := s.v1
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return
-	} else if err != nil {
-		svc.logger.Warn("Cannot inspect baked ACME enrollment file")
+	if _, _, _, enrolled := svc.ProvisioningInfo(); enrolled {
 		return
 	}
-	if _, err := os.Stat(filepath.Join(svc.configPath, enrollmentFileName)); !errors.Is(err, os.ErrNotExist) {
-		svc.logger.Warn("Baked ACME enrollment retained: conflicting legacy enrollment file or unreadable state")
+	bake, err := s.readStagedACME(path)
+	if errors.Is(err, os.ErrNotExist) {
 		return
 	}
-	// Do not read a staged secret or overwrite an existing identity.
-	_, _, _, enrolled := svc.ProvisioningInfo()
-	if enrolled {
-		svc.logger.Warn("Baked ACME enrollment retained: device is already provisioned")
-		return
-	}
-	data, err := os.ReadFile(path)
 	if err != nil {
-		svc.logger.Warn("Cannot read baked ACME enrollment file")
+		svc.logger.Warn(status.Convert(err).Message())
 		return
 	}
-	var bake struct {
-		acmeenroll.Config
-		CloudHost string `json:"cloudHost"`
-	}
-	// Never log parse errors: encoding/json errors can include secret input.
-	if json.Unmarshal(data, &bake) != nil || bake.Config.Validate() != nil || bake.CloudHost == "" {
-		svc.logger.Warn("Invalid baked ACME enrollment file retained")
-		return
-	}
-	if err := os.MkdirAll(svc.configPath, 0o700); err != nil {
-		svc.logger.Warn("Cannot persist baked ACME enrollment attempt")
-		return
-	}
-	// A durable, exclusive marker prevents reboot/restart from reissuing after
-	// an uncertain failure (including a crash after issuance but before state
-	// persistence). It contains no credential. Do not automatically remove it.
-	marker := filepath.Join(svc.configPath, "acme-first-boot-attempt.json")
-	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
-		svc.logger.Warn("Baked ACME enrollment retained: previous attempt or unreadable attempt marker")
-		return
-	}
-	// Directory discovery is read-only and sends no enrollment credential. Wait
-	// before recording an issuance attempt so a device without Wi-Fi can still
-	// complete first-boot enrollment after the operator configures its network.
-	// The caller runs this in a background goroutine; setup RPCs remain available.
 	svc.logger.Info("Waiting for network connectivity before first-boot enrollment")
-	if err := waitForFirstBootACME(ctx, bake.DirectoryURL, svc.logger); err != nil {
-		return
-	}
-	// A shutdown right after a successful probe must not record an attempt.
-	if ctx.Err() != nil {
+	waitCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(s.stagedACMEFinished, cancel)
+	err = waitForFirstBootACME(waitCtx, bake.DirectoryURL, svc.logger)
+	stop()
+	cancel()
+	if err != nil || ctx.Err() != nil {
 		return
 	}
 	if _, _, _, enrolled := svc.ProvisioningInfo(); enrolled {
 		svc.logger.Warn("Baked ACME enrollment not used: the device was enrolled by another request while waiting for network; credential retained")
 		return
 	}
-	f, err := os.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if _, err := s.applyStagedACME(ctx, path, bake); err != nil {
+		if _, _, _, enrolled := svc.ProvisioningInfo(); enrolled {
+			svc.logger.Warn("Baked ACME enrollment not used: the device was enrolled by another request; credential retained")
+			return
+		}
+		// Upstream errors are not guaranteed secret-free.
+		svc.logger.Warn("Baked ACME enrollment failed. Credential retained")
+	}
+}
+
+func (s *ProvisioningServiceV2) applyStagedACME(ctx context.Context, path string, bake *stagedACMEEnrollment) (*agentpbv2.StartACMEProvisioningResponse, error) {
+	cfg := bake.Config
+	principal, _ := cfg.PrincipalURI()
+	var claimed bool
+	var claimErr error
+	defer func() {
+		if claimed {
+			s.finishStagedACME()
+		}
+	}()
+	cfg.BeforeAccountRegistration = func(ctx context.Context) (func() error, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if claimed {
+			return nil, nil
+		}
+		claimErr = s.claimStagedACME(ctx, principal)
+		if claimErr != nil {
+			return nil, claimErr
+		}
+		claimed = true
+		return func() error {
+			// The transport established that no signed payload escaped. Both
+			// this removal and the exclusive claim run under the provisioning lock.
+			if err := os.Remove(s.stagedAttemptPath()); err != nil {
+				return status.Error(codes.Internal, "cannot release unsent staged enrollment attempt")
+			}
+			if err := fsyncDir(s.v1.configPath); err != nil {
+				return status.Error(codes.Internal, "cannot persist release of unsent staged enrollment attempt")
+			}
+			claimed = false
+			return nil
+		}, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	resp, err := s.startACMEProvisioning(ctx, cfg, bake.CloudHost)
+	if err != nil {
+		// Upstream errors are not guaranteed secret-free.
+		if claimed {
+			return nil, status.Error(status.Code(err), "staged enrollment failed. The credential was retained and retry requires coordinated recovery")
+		}
+		if ctx.Err() != nil {
+			return nil, status.FromContextError(ctx.Err()).Err()
+		}
+		if claimErr != nil {
+			return nil, claimErr
+		}
+		if _, _, _, enrolled := s.v1.ProvisioningInfo(); enrolled {
+			return nil, status.Error(codes.FailedPrecondition, "the device was enrolled by another request. The staged credential was not used")
+		}
+		return nil, status.Error(status.Code(err), "staged enrollment stopped before account registration. The credential can be retried")
+	}
+	svc := s.v1
+	if err := os.Remove(path); err != nil {
+		svc.logger.Warn("Baked ACME enrollment completed but credential file could not be removed")
+	}
+	svc.logger.Info("Baked ACME enrollment completed", zap.String("principalURI", principal))
+	return resp, nil
+}
+
+// claimStagedACME runs under the provisioning lock just before the ACME
+// transport receives the first registration POST. A durable, exclusive
+// marker protects against a repeat after an uncertain outcome or power loss.
+func (s *ProvisioningServiceV2) claimStagedACME(ctx context.Context, principal string) error {
+	svc := s.v1
+	f, err := os.OpenFile(s.stagedAttemptPath(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, os.ErrExist) {
-		svc.logger.Warn("Baked ACME enrollment retained: previous attempt requires coordinated recovery")
-		return
+		return status.Error(codes.FailedPrecondition, "baked ACME enrollment retained: previous attempt requires coordinated recovery")
 	}
 	if err != nil {
-		svc.logger.Warn("Cannot persist baked ACME enrollment attempt")
-		return
+		return status.Error(codes.Internal, "cannot persist baked ACME enrollment attempt")
 	}
-	principal, _ := bake.Config.PrincipalURI()
+	ready := false
+	defer func() {
+		if !ready {
+			if err := os.Remove(s.stagedAttemptPath()); err != nil {
+				svc.logger.Warn("Could not remove incomplete staged enrollment marker", zap.Error(err))
+			} else if err := fsyncDir(svc.configPath); err != nil {
+				svc.logger.Warn("Could not persist removal of incomplete staged enrollment marker", zap.Error(err))
+			}
+		}
+	}()
 	metadata, _ := json.Marshal(struct {
 		PrincipalURI string `json:"principalURI"`
 	}{principal})
@@ -98,45 +179,17 @@ func (s *ProvisioningServiceV2) ApplyACMEEnrollmentFile(ctx context.Context, pat
 	syncErr := f.Sync()
 	closeErr := f.Close()
 	if writeErr != nil || syncErr != nil || closeErr != nil {
-		svc.logger.Warn("Cannot persist baked ACME enrollment attempt; enrollment not started")
-		return
+		return status.Error(codes.Internal, "cannot persist baked ACME enrollment attempt")
 	}
-	// fsync the directory too, so a lost directory entry cannot permit a
-	// duplicate automatic issuance after a power interruption.
-	dir, err := os.Open(svc.configPath)
-	if err != nil {
-		svc.logger.Warn("Cannot persist baked ACME enrollment attempt directory")
-		return
+	// Fsync the directory too, so power loss cannot permit duplicate issuance.
+	if err := fsyncDir(svc.configPath); err != nil {
+		return status.Error(codes.Internal, "cannot persist baked ACME enrollment attempt directory")
 	}
-	syncErr = dir.Sync()
-	closeErr = dir.Close()
-	if syncErr != nil || closeErr != nil {
-		svc.logger.Warn("Cannot persist baked ACME enrollment attempt directory")
-		return
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	_, err = s.StartACMEProvisioning(ctx, &agentpbv2.StartACMEProvisioningRequest{
-		CloudHost: bake.CloudHost, DirectoryUrl: bake.DirectoryURL, DeviceId: bake.DeviceID,
-		EabKeyId: bake.EABKeyID, EabHmacKey: bake.EABHMACKey,
-	})
-	if err != nil {
-		// Another enrollment request can take the provisioning lock between the
-		// check above and this call; nothing was spent, the device is enrolled.
-		if _, _, _, enrolled := svc.ProvisioningInfo(); enrolled && status.Code(err) == codes.FailedPrecondition {
-			svc.logger.Warn("Baked ACME enrollment not used: the device was enrolled by another request; credential retained", zap.String("principalURI", principal))
-			return
-		}
-		// Upstream errors are not guaranteed secret-free. Report the stage,
-		// retain all material, and require explicit recovery instead of a loop.
-		svc.logger.Warn("Baked ACME enrollment failed; credential retained and automatic retry blocked", zap.String("principalURI", principal))
-		return
-	}
-	if err := os.Remove(path); err != nil {
-		svc.logger.Warn("Baked ACME enrollment completed but credential file could not be removed")
-		return
-	}
-	svc.logger.Info("Baked ACME enrollment completed", zap.String("principalURI", principal))
+	ready = true
+	return nil
 }
 
 var waitForFirstBootACME = func(ctx context.Context, directoryURL string, logger *zap.Logger) error {

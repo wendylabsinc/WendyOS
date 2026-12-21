@@ -37,6 +37,7 @@ import (
 	"github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/typeurl/v2"
+	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	digest "github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -169,6 +170,11 @@ type Client struct {
 	// serviceIPs maps appID → serviceName → IP for isolated-mode apps.
 	// Updated after each successful CNI ADD. Protected by mu.
 	serviceIPs map[string]map[string]string
+
+	// serviceIPsLoaded marks the apps whose serviceIPs this process has
+	// completed from the IPAM store (loadServiceAddressesLocked). Protected by
+	// mu.
+	serviceIPsLoaded map[string]bool
 
 	// preparedSnapshots holds a fresh, never-executed writable rootfs prepared
 	// by PrepareImage while chunks are still arriving. CreateContainer consumes
@@ -715,6 +721,13 @@ func (c *Client) RebuildAppStateCaches(ctx context.Context) {
 			c.appServices[appID] = svcs
 		}
 	}
+	// A service that exited while the agent was down is still in its app's
+	// hosts file, and nothing else would ever take it out.
+	for appID, iso := range isolation {
+		if iso == "isolated" {
+			c.syncServiceHostsLocked(ctx, appID)
+		}
+	}
 	c.logger.Info("Rebuilt app-state caches from labels",
 		zap.Int("apps_isolation", len(isolation)), zap.Int("apps_services", len(servicesByApp)))
 }
@@ -928,6 +941,23 @@ const maxImageConfigBytes = 1 << 20
 // for an agent that dies mid-assemble; the happy path releases immediately.
 const assembleLeaseExpiration = 30 * time.Minute
 
+// assembledImageConfig is the image config AssembleImage writes: ocispec.Image
+// with a config that also keeps the fields Docker adds to one (Healthcheck,
+// OnBuild, Shell), so a deployed image still has the healthcheck its build
+// declared (WDY-4447).
+//
+// The fields repeat ocispec.Image's, in its order. dockerspec.DockerOCIImage
+// has the same fields but marshals "config" last, which would change the
+// digest of every assembled image, not only of one that has a Docker field.
+type assembledImageConfig struct {
+	Created *time.Time `json:"created,omitempty"`
+	Author  string     `json:"author,omitempty"`
+	ocispec.Platform
+	Config  dockerspec.DockerOCIImageConfig `json:"config,omitempty"`
+	RootFS  ocispec.RootFS                  `json:"rootfs"`
+	History []ocispec.History               `json:"history,omitempty"`
+}
+
 func (c *Client) AssembleImage(ctx context.Context, imageName string, layers []*agentpb.RunContainerLayerHeader, imageConfig []byte) error {
 	// The release prefix belongs to verified registry releases
 	// (ImportRelease): a direct run may not write an image under it.
@@ -1000,7 +1030,7 @@ func (c *Client) AssembleImage(ctx context.Context, imageName string, layers []*
 	// immediately. We override RootFS.DiffIDs with the diff IDs we just computed
 	// so the config always matches the layers in this manifest. When no config
 	// is supplied we fall back to a minimal synthesized config (legacy callers).
-	imgConfig := ocispec.Image{
+	imgConfig := assembledImageConfig{
 		Platform: ocispec.Platform{
 			Architecture: "arm64",
 			OS:           "linux",
@@ -1708,28 +1738,11 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		}
 	}
 
-	// Inject /etc/hosts bind-mount for isolated multi-service apps so service
-	// names resolve via CNI-assigned IPs.
-	if appCfg.Isolation == "isolated" && len(appCfg.Services) > 1 {
-		// safeJoin rejects separators and dot-only segments, then verifies the
-		// result is directly under the base dir (SOC2-CC6, ISO27001-A.8, NIST-SI-10).
-		hostsPath, err := safeJoin("/run/wendy/hosts", appID)
-		if err != nil {
-			return fmt.Errorf("security: appID %q produces unsafe hosts path: %w", appID, err)
-		}
-		// Always create the directory (os.MkdirAll is idempotent) and seed the
-		// hosts file with IPs already known from previously-started sibling services.
-		// c.mu is held here (defer Unlock above), so reading c.serviceIPs is safe.
-		// Seeding with existing IPs means containers that start late see a useful
-		// /etc/hosts from the first moment rather than an empty file (SOC2-CC6).
-		// The atomic rename in writeHostsFile prevents truncated reads (NIST-SI-10).
-		if err := os.MkdirAll("/run/wendy/hosts", 0o700); err != nil {
-			return fmt.Errorf("creating hosts dir: %w", err)
-		}
-		if err := writeHostsFile(hostsPath, c.serviceIPs[appID]); err != nil {
-			return fmt.Errorf("initialising hosts file for %s: %w", appID, err)
-		}
-		localoci.InjectHostsMount(spec, hostsPath)
+	// Inject /etc/hosts bind-mount for services of isolated apps so service
+	// names resolve via CNI-assigned IPs. c.mu is held here (defer Unlock
+	// above), as mountServiceHosts requires.
+	if err := c.mountServiceHosts(ctx, spec, appCfg, appID, serviceName); err != nil {
+		return err
 	}
 
 	// Inject a read-only /etc/resolv.conf bind-mount for containers that need
@@ -1847,6 +1860,8 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 				}
 				c.purgePersistedNetworkSandbox(ctx, existing, oldLabels, oldSpec)
 			}
+			// The old task goes down below: its siblings stop resolving it.
+			c.dropServiceAddressLocked(ctx, containerName, oldLabels)
 		} else {
 			return fmt.Errorf("reading previous container network ownership: %w", labelErr)
 		}
@@ -2238,7 +2253,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	// never made, so its app would get the real cameras.
 	if sharesCamera(labels) {
 		c.mu.Unlock()
-		c.createCameraShares(context.WithoutCancel(ctx), containerName, appID)
+		c.createCameraShares(context.WithoutCancel(ctx), containerName, appID, labels)
 		c.mu.Lock()
 	}
 
@@ -2550,6 +2565,11 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	} else {
 		return nil, fmt.Errorf("reading container labels before start: %w", lerr)
 	}
+	if stdin != nil {
+		if err := entitlementRoleError(ctx, &appconfig.AppConfig{Entitlements: parseEntitlementsFromAnnotations(containerLabels)}); err != nil {
+			return nil, err
+		}
+	}
 	// The parsed name above can be ambiguous when app IDs contain underscores;
 	// repeat the check after authoritative labels resolve the actual app ID.
 	// Since StopContainer sets appStopping while holding this same mutex, a
@@ -2630,6 +2650,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		}
 		c.recreateHostResolvConfForStart(storedSpec.Mounts)
 		c.recreateMeshResolvConfForStart(storedSpec.Mounts)
+		c.recreateServiceHostsForStart(ctx, storedSpec.Mounts)
 
 		started, proxyErr := c.ensureDBusProxyForStart(ctx, dbusProxyContainerName, storedSpec.Mounts)
 		if proxyErr != nil {
@@ -2803,6 +2824,9 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		return nil, fmt.Errorf("cleaning stale task for %q: %w", appName, err)
 	}
 	staleTaskDuration = time.Since(phaseStarted)
+	// With its old task gone the service is down. It leaves the hosts file
+	// here, before the CNI DEL further down releases its old address.
+	c.dropServiceAddressLocked(ctx, appName, containerLabels)
 	secretDir, err := c.prepareAppSecrets(ctx, container)
 	if err != nil {
 		return nil, fmt.Errorf("preparing app secrets: %w", err)
@@ -2840,6 +2864,9 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 				c.logger.Error("Failed to recreate container", zap.Error(rerr))
 			} else {
 				container, err = c.client.LoadContainer(ctx, appName)
+				if err == nil && stdin != nil {
+					err = roleMayDrive(ctx, container)
+				}
 				if err == nil {
 					task, err = container.NewTask(taskCtx, cio.NewCreator(cio.WithStreams(stdin, stdoutW, stderrW)))
 				}
@@ -3022,7 +3049,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 					delete(c.serviceIPs[appID], serviceName)
 					if serviceName != "" {
 						if path, err := safeJoin("/run/wendy/hosts", appID); err == nil {
-							_ = writeHostsFile(path, c.serviceIPs[appID])
+							_ = c.publishServiceHostsLocked(context.WithoutCancel(ctx), appID, path, false)
 						}
 					}
 					c.mu.Unlock()
@@ -3061,7 +3088,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 					c.mu.Unlock()
 					return nil, failPreparedTask(fmt.Errorf("security: appID %q produces unsafe hosts path: %w", appID, pathErr))
 				}
-				_ = writeHostsFile(hostsPath, c.serviceIPs[appID])
+				_ = c.publishServiceHostsLocked(ctx, appID, hostsPath, false)
 				c.mu.Unlock()
 			} else if _, ok := findMeshEntitlement(entitlements); ok {
 				// Single-service mesh app (serviceName == ""): record the
@@ -3157,6 +3184,13 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 			return nil, failPreparedTask(fmt.Errorf("starting avahi bridge for app %q: %w", appID, err))
 		}
 	}
+	// An npu app that sees the host's /dev finds the -secure FastRPC nodes
+	// there, which it may not open. Cover each with its granted node while the
+	// runtime still holds the entrypoint, so the vendor library's first open
+	// succeeds. Never through failPreparedTask: see fastrpc_cover.go.
+	if entitlementsContain(entitlements, appconfig.EntitlementNPU) {
+		c.coverSecureFastRPCNames(ctx, container, appName, task.Pid())
+	}
 	// Cover the camera shares while the runtime still holds the entrypoint,
 	// so the app's first open of a camera path finds its share node. Never
 	// through failPreparedTask: sharing never stops or delays a start (R2),
@@ -3250,15 +3284,6 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 // StartContainerWithStdin uses the same validated task-start lifecycle as
 // StartContainer and only changes the task's stdin stream.
 func (c *Client) StartContainerWithStdin(ctx context.Context, appName string, stdin io.Reader, postStartAgentCommand string, restartPolicy *agentpb.RestartPolicy) (<-chan services.ContainerOutput, error) {
-	// Attach restarts the app with the caller's stdin. A lookup failure is
-	// left to startContainer to report; Open and Enrolled devices skip it.
-	if _, closed := trustedkeys.CallerRole(ctx); closed {
-		if ctr, err := c.runningContainerForApp(c.withNamespace(ctx), appName); err == nil {
-			if err := roleMayDrive(c.withNamespace(ctx), ctr); err != nil {
-				return nil, err
-			}
-		}
-	}
 	return c.startContainer(ctx, appName, stdin, postStartAgentCommand, restartPolicy)
 }
 
@@ -3283,9 +3308,7 @@ var execCounter atomic.Uint64
 // ExecContainer RPC type-asserts for (the assertion there is only runtime).
 var _ services.ContainerExecer = (*Client)(nil)
 
-// runningContainerForApp resolves the single container for appName, mirroring
-// the lookup in StartContainerWithStdin: LoadContainer by name, then the
-// app-label fallback (rejecting ambiguous multi-service apps).
+// runningContainerForApp resolves a single container by its name or app label.
 func (c *Client) runningContainerForApp(ctx context.Context, appName string) (containerd.Container, error) {
 	container, err := c.client.LoadContainer(ctx, appName)
 	if err != nil {
@@ -3318,6 +3341,11 @@ func (c *Client) ExecInContainer(ctx context.Context, appName string, command []
 	if err != nil {
 		return -1, err
 	}
+	// Container handles resolve operations by ID. Keep replacement serialized
+	// from the role check through exec creation, then release before waiting
+	// for the interactive session to finish.
+	unlock := sync.OnceFunc(c.lockNetworkOperation(container.ID()))
+	defer unlock()
 	if err := roleMayDrive(ctx, container); err != nil {
 		return -1, err
 	}
@@ -3347,6 +3375,7 @@ func (c *Client) ExecInContainer(ctx context.Context, appName string, command []
 	if err != nil {
 		return -1, fmt.Errorf("exec in container %q: %w", appName, err)
 	}
+	unlock()
 	return runExecProcess(ctx, proc, tty, resize, 5*time.Second)
 }
 
@@ -4768,6 +4797,9 @@ func (c *Client) stopOne(ctx context.Context, containerID string) error {
 	}
 	c.mu.Lock()
 	c.forgetRetiredMeshIP(labels)
+	// A stopped service leaves its app's hosts file before its address is
+	// released below.
+	c.dropServiceAddressLocked(ctx, containerID, labels)
 	c.mu.Unlock()
 	spec, _ := container.Spec(ctx)
 	desiredNetworkIdentity, _ := networkIdentityFromLabels(labels)
@@ -5002,6 +5034,7 @@ func (c *Client) StopContainer(ctx context.Context, name string) error {
 		delete(c.appServices, appID)
 		delete(c.appIsolation, appID)
 		delete(c.serviceIPs, appID)
+		delete(c.serviceIPsLoaded, appID)
 	}
 	delete(c.appStopping, appID)
 	appStoppingCleared = true
@@ -5128,6 +5161,8 @@ func (c *Client) deleteOne(ctx context.Context, ctr containerd.Container, wantIm
 		return "", fmt.Errorf("retiring deleted app network: %w", err)
 	}
 	c.forgetRetiredMeshIP(persistedLabels)
+	// As in stopOne: out of the hosts file before the address is released.
+	c.dropServiceAddressLocked(ctx, ctr.ID(), persistedLabels)
 	persistedSpec, _ := ctr.Spec(ctx)
 	releasedSandbox := c.destroyNetworkSandbox(ctx, ctr.ID())
 	if !releasedSandbox {

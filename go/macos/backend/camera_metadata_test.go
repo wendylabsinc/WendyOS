@@ -78,14 +78,16 @@ func TestSaveAlignmentPreservesOnlyCompatiblePosesAndUsesCAS(t *testing.T) {
 	if len(agent.written.Metadata.SitePoses) != 1 || agent.written.Metadata.CalibratedAtUnixMs != now {
 		t.Fatal("kept poses derived from a different lens calibration")
 	}
-	// Standalone lens measurement clears poses derived from another lens.
+	// The independently reported placement survives a lens-only save.
+	agent.current.SitePoses[1].Method = pb.SiteCameraPose_METHOD_REPORTED
+	agent.current.SitePoses[2].Method = pb.SiteCameraPose_METHOD_REPORTED
 	input.SitePoses = nil
 	input.Intrinsics.Provenance = pb.CameraIntrinsics_PROVENANCE_MEASURED
 	if err = b.SaveCameraLens(7, input, 7); err != nil {
 		t.Fatal(err)
 	}
-	if len(agent.written.Metadata.SitePoses) != 0 || agent.written.Metadata.Intrinsics.Provenance != pb.CameraIntrinsics_PROVENANCE_MEASURED {
-		t.Fatal("standalone lens save produced a pose or lost measured provenance")
+	if got := agent.written.Metadata.SitePoses; len(got) != 1 || !proto.Equal(got[0], agent.current.SitePoses[1]) || agent.written.Metadata.Intrinsics.Provenance != pb.CameraIntrinsics_PROVENANCE_MEASURED {
+		t.Fatal("standalone lens save lost the reported pose or measured provenance")
 	}
 	agent.current.Intrinsics.Provenance = pb.CameraIntrinsics_PROVENANCE_MEASURED
 	assumed := proto.Clone(input).(*pb.CameraMetadata)

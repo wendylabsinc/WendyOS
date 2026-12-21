@@ -309,7 +309,7 @@ func TestTunnelUplinkAcceptsWritesWhileSendStalls(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		runTunnelUplink(remote, send, closeSend)
+		clouddefaults.RunTunnelUplink(remote, send, closeSend)
 		close(done)
 	}()
 
@@ -397,7 +397,7 @@ func TestTunnelUplinkForwardsHalfCloseAndClosesSend(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		runTunnelUplink(remote, send, closeSend)
+		clouddefaults.RunTunnelUplink(remote, send, closeSend)
 		close(done)
 	}()
 
@@ -451,7 +451,7 @@ func TestTunnelUplinkClosesPipeOnSendError(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		runTunnelUplink(remote, send, closeSend)
+		clouddefaults.RunTunnelUplink(remote, send, closeSend)
 		close(done)
 	}()
 

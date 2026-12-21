@@ -12,14 +12,19 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
 // oidcScopes: `groups` is read once at session establishment and drives cloud's
@@ -99,14 +104,14 @@ func discoverOIDCIssuer(ctx context.Context, authBase, email string) (string, er
 		return "", fmt.Errorf("building realm discovery request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := cloudrequest.HTTPClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("discovering organization: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		responseBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", fmt.Errorf("organization discovery returned %d: %s", resp.StatusCode, strings.TrimSpace(string(responseBody)))
+		return "", cloudrequest.Correlate(resp, fmt.Errorf("organization discovery returned %d: %s", resp.StatusCode, strings.TrimSpace(string(responseBody))))
 	}
 	var result struct {
 		LoginURL string `json:"loginURL"`
@@ -188,6 +193,15 @@ func validateRealmIssuer(authority, issuer string) (string, error) {
 	return issuer, nil
 }
 
+// oidcHTTPClient sends the correlation id only to the issuer's own host: its
+// discovery document may name a token or JWKS endpoint anywhere.
+func oidcHTTPClient(issuer, endpoint string) *http.Client {
+	if sameIssuerOrigin(endpoint, issuer) {
+		return cloudrequest.HTTPClient
+	}
+	return http.DefaultClient
+}
+
 // sameIssuerOrigin reports whether two issuer URLs share scheme and host, i.e.
 // name realms on the same wendy-auth deployment. The RFC 9207 issuer on an
 // authorization response may switch realms (path) but must never move the code
@@ -231,7 +245,7 @@ func discoverOIDC(ctx context.Context, issuer string) (*oidcProviderMetadata, er
 	if err != nil {
 		return nil, fmt.Errorf("building discovery request: %w", err)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := cloudrequest.HTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetching %s: %w", discoveryURL, err)
 	}
@@ -239,7 +253,7 @@ func discoverOIDC(ctx context.Context, issuer string) (*oidcProviderMetadata, er
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("discovery at %s returned %d: %s", discoveryURL, resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, cloudrequest.Correlate(resp, fmt.Errorf("discovery at %s returned %d: %s", discoveryURL, resp.StatusCode, strings.TrimSpace(string(body))))
 	}
 
 	var meta oidcProviderMetadata
@@ -395,15 +409,59 @@ func exchangeCodeForToken(
 	if resource != "" {
 		form.Set("resource", resource)
 	}
-	return exchangeDPoPToken(ctx, key, meta.TokenEndpoint, form)
+	return exchangeDPoPToken(ctx, key, meta.Issuer, meta.TokenEndpoint, form)
 }
 
+// errInvalidGrant marks Auth's invalid_grant. For a refresh token it is final:
+// a refused refresh token never becomes valid again.
+var errInvalidGrant = errors.New("invalid_grant")
+
+const (
+	refreshRetryMin = time.Second
+	refreshRetryMax = 5 * time.Minute
+)
+
+// refreshGate remembers, per token endpoint and refresh token, what this
+// process learned from Auth: a refusal (never present the token again) or that
+// Auth is busy (429, 5xx: wait as asked before presenting it again). Transport
+// errors are not gated: the next call, often a user's command, tries at once.
+// ponytail: entries for refused tokens are never removed; a process sees few.
+var refreshGate = struct {
+	sync.Mutex
+	refused map[string]error
+	retry   map[string]refreshRetry
+}{refused: map[string]error{}, retry: map[string]refreshRetry{}}
+
+type refreshRetry struct {
+	at    time.Time
+	delay time.Duration
+	err   error
+}
+
+// refreshOIDCToken is the only place the CLI presents a refresh token. saved is
+// the stored session the token came from (nil during login); the caller holds
+// the auth-refresh lock. When Auth refuses the token with invalid_grant it is
+// removed from saved and persisted, so no process presents it again, and the
+// error tells the user to sign in again.
 func refreshOIDCToken(
 	ctx context.Context,
 	key crypto.Signer,
 	meta *oidcProviderMetadata,
+	saved *config.AuthConfig,
 	clientID, refreshToken, resource string,
 ) (*oidcTokenResponse, error) {
+	gateKey := meta.TokenEndpoint + " " + refreshToken
+	refreshGate.Lock()
+	refused, isRefused := refreshGate.refused[gateKey]
+	retry, waiting := refreshGate.retry[gateKey]
+	refreshGate.Unlock()
+	if isRefused {
+		return nil, refused
+	}
+	if waiting && time.Now().Before(retry.at) {
+		return nil, fmt.Errorf("%w (next attempt in %s)", retry.err, time.Until(retry.at).Round(time.Second))
+	}
+
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
 	form.Set("client_id", clientID)
@@ -411,13 +469,86 @@ func refreshOIDCToken(
 	if resource != "" {
 		form.Set("resource", resource)
 	}
-	return exchangeDPoPToken(ctx, key, meta.TokenEndpoint, form)
+	token, err := exchangeDPoPToken(ctx, key, meta.Issuer, meta.TokenEndpoint, form)
+
+	refreshGate.Lock()
+	defer refreshGate.Unlock()
+	delete(refreshGate.retry, gateKey)
+	switch {
+	case err == nil:
+	case errors.Is(err, errInvalidGrant):
+		if !isOIDCSignInRefused(err) {
+			err = oidcSignInRefusedError{err}
+		}
+		refreshGate.refused[gateKey] = err
+		if saved != nil {
+			if saveErr := forgetRefusedRefreshToken(saved, refreshToken); saveErr != nil {
+				err = errors.Join(err, fmt.Errorf("removing the refused sign-in: %w", saveErr))
+			}
+		}
+	default:
+		var busy oidcTokenBusyError
+		if !errors.As(err, &busy) {
+			break
+		}
+		retry.delay = min(max(2*retry.delay, refreshRetryMin), refreshRetryMax)
+		if busy.retryAfter > 0 {
+			retry.delay = min(busy.retryAfter, refreshRetryMax)
+		}
+		refreshGate.retry[gateKey] = refreshRetry{time.Now().Add(retry.delay), retry.delay, err}
+	}
+	return token, err
+}
+
+// forgetRefusedRefreshToken removes a refused refresh token from the saved
+// session, and only that: a login that saved a newer session meanwhile (without
+// the auth-refresh lock) keeps its token and every other field.
+func forgetRefusedRefreshToken(saved *config.AuthConfig, refused string) error {
+	if current, _ := saved.OAuthRefreshToken(); current == refused {
+		saved.RefreshToken = ""
+	}
+	return config.Update(func(cfg *config.Config) (bool, error) {
+		for i := range cfg.Auth {
+			entry := &cfg.Auth[i]
+			if !sameOAuthSession(entry, saved) {
+				continue
+			}
+			// Another process may have stored a new token under the same reference.
+			entry.InvalidateCachedSecrets()
+			if stored, err := entry.OAuthRefreshToken(); err != nil || stored != refused {
+				return false, nil
+			}
+			entry.RefreshToken = ""
+			return true, nil
+		}
+		return false, nil
+	})
+}
+
+// oidcTokenBusyError is a 429 or 5xx from the token endpoint: Auth may accept
+// the same request later, after retryAfter when it said so.
+type oidcTokenBusyError struct {
+	error
+	retryAfter time.Duration
+}
+
+func (e oidcTokenBusyError) Unwrap() error { return e.error }
+
+func retryAfter(h http.Header) time.Duration {
+	v := h.Get("Retry-After")
+	if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
+		return time.Duration(secs) * time.Second
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		return time.Until(at)
+	}
+	return 0
 }
 
 func exchangeDPoPToken(
 	ctx context.Context,
 	key crypto.Signer,
-	tokenEndpoint string,
+	issuer, tokenEndpoint string,
 	form url.Values,
 ) (*oidcTokenResponse, error) {
 	htu, err := canonicalHTU(tokenEndpoint)
@@ -436,7 +567,7 @@ func exchangeDPoPToken(
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("DPoP", proof)
-		return http.DefaultClient.Do(req)
+		return oidcHTTPClient(issuer, tokenEndpoint).Do(req)
 	}
 
 	resp, err := doRequest("")
@@ -464,7 +595,7 @@ func exchangeDPoPToken(
 			defer func() { _ = retry.Body.Close() }()
 			return parseTokenResponse(retry)
 		}
-		return nil, oidcTokenFailure(http.StatusBadRequest, body)
+		return nil, cloudrequest.Correlate(resp, oidcTokenFailure(http.StatusBadRequest, body))
 	}
 
 	return parseTokenResponse(resp)
@@ -473,7 +604,11 @@ func exchangeDPoPToken(
 func parseTokenResponse(resp *http.Response) (*oidcTokenResponse, error) {
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, oidcTokenFailure(resp.StatusCode, body)
+		err := oidcTokenFailure(resp.StatusCode, body)
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			err = oidcTokenBusyError{err, retryAfter(resp.Header)}
+		}
+		return nil, cloudrequest.Correlate(resp, err)
 	}
 	var out oidcTokenResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
@@ -502,6 +637,9 @@ func oidcTokenFailure(status int, body []byte) error {
 		detail = ": " + failure.Error
 	}
 	err := fmt.Errorf("token endpoint returned %d%s", status, detail)
+	if failure.Error == "invalid_grant" {
+		err = fmt.Errorf("token endpoint returned %d: %w", status, errInvalidGrant)
+	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden ||
 		(status == http.StatusBadRequest && (failure.Error == "invalid_grant" || failure.Error == "access_denied")) {
 		return oidcSignInRefusedError{err}

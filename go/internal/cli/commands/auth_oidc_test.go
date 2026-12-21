@@ -382,7 +382,7 @@ func TestRefreshOIDCTokenCarriesResourceAndDPoP(t *testing.T) {
 
 	token, err := refreshOIDCToken(
 		context.Background(), testKey(t),
-		&oidcProviderMetadata{TokenEndpoint: server.URL},
+		&oidcProviderMetadata{TokenEndpoint: server.URL}, nil,
 		"wendy-cli", "refresh-1", defaultDevCloudResource,
 	)
 	if err != nil {

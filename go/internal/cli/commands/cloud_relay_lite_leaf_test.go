@@ -250,7 +250,7 @@ func TestRequestLiteLeafUsesP256CSROverMLDSASession(t *testing.T) {
 			_, _ = io.WriteString(w, leafPEM)
 		}))
 		got, err := requestPKIIdentityCertificate(
-			context.Background(), server.Client(), server.URL+"/v1/identity/certificate", liteKeyPEM, sessionKey,
+			context.Background(), server.URL+"/v1/identity/certificate", liteKeyPEM, sessionKey,
 			"identity-access-token", testOperatorTenant, testOperatorSubject,
 		)
 		server.Close()

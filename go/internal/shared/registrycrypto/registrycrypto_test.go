@@ -528,21 +528,51 @@ func TestRegistrationRoundTrip(t *testing.T) {
 	}
 }
 
-// The dev custodian pin parses as an MLKEM768X25519 key whose key id is the
-// one cloud-info read from KMS; prod is refused, never defaulted.
+// The custodian key is chosen by the session's cloud: dev (and its API
+// mirror) get the dev pin, prod gets the prod pin, each a 1216-byte
+// MLKEM768X25519 key whose key id is the one read from its KMS key (a
+// mistyped pin fails here); any other cloud is refused, never defaulted.
 func TestCustodianKey(t *testing.T) {
-	pub, keyID, err := CustodianKey(true)
+	const devKeyID = "b98c5d3b9da8d92be5a1c6f2277f05490fa1ea7a5be269e2b30808e22d3dae10"
+	const prodKeyID = "54ca1aa7016d59e78dfbeb40529728b1e1d57de184a90054e51b1cbc34cd24f7"
+	for cloud, want := range map[string]string{"api.dev.wendy.sh:443": devKeyID, "api.dev.wendy.dev:443": devKeyID, "api.wendy.dev:443": prodKeyID} {
+		pub, keyID, err := CustodianKey(cloud)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := KEM.NewPublicKey(pub); err != nil || len(pub) != 1216 {
+			t.Fatalf("%s custodian pin is not a 1216-byte MLKEM768X25519 key: %v", cloud, err)
+		}
+		if sum := sha256.Sum256(pub); keyID != hex.EncodeToString(sum[:]) || keyID != want {
+			t.Fatalf("%s custodian key id %s, want %s", cloud, keyID, want)
+		}
+	}
+	for _, cloud := range []string{"cloud.example:443", "api.wendy.dev", ""} {
+		if _, _, err := CustodianKey(cloud); !errors.Is(err, ErrNoCustodian) {
+			t.Fatalf("%q custodian key: %v, want ErrNoCustodian", cloud, err)
+		}
+	}
+
+	// Prod wraps to exactly the key pinned for it.
+	priv, err := KEM.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := KEM.NewPublicKey(pub); err != nil {
-		t.Fatalf("dev custodian pin is not an MLKEM768X25519 key: %v", err)
+	pinned := custodianKeys["api.wendy.dev:443"]
+	t.Cleanup(func() { custodianKeys["api.wendy.dev:443"] = pinned })
+	custodianKeys["api.wendy.dev:443"] = hex.EncodeToString(priv.PublicKey().Bytes())
+	pub, keyID, err := CustodianKey("api.wendy.dev:443")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if sum := sha256.Sum256(pub); keyID != hex.EncodeToString(sum[:]) || keyID != "b98c5d3b9da8d92be5a1c6f2277f05490fa1ea7a5be269e2b30808e22d3dae10" {
-		t.Fatalf("dev custodian key id %s", keyID)
+	contentKey := NewKey()
+	w := Wrap{OrganizationID: "org", Scope: ScopeRelease, ScopeID: "rel-1", KeyID: KeyID(contentKey), RecipientKind: RecipientCustodian, RecipientKeyID: keyID}
+	enc, ct, err := w.Seal(pub, contentKey)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, _, err := CustodianKey(false); !errors.Is(err, ErrNoCustodian) {
-		t.Fatalf("prod custodian key: %v, want ErrNoCustodian", err)
+	if got, err := w.Open(priv, enc, ct); err != nil || !bytes.Equal(got, contentKey) {
+		t.Fatalf("prod custodian wrap does not open with the prod key: %v", err)
 	}
 }
 

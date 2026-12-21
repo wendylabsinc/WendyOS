@@ -3,6 +3,7 @@
 package meshview
 
 import (
+	"cmp"
 	"net/netip"
 	"sort"
 	"time"
@@ -30,7 +31,7 @@ func Topology(self meshid.Device, snapshot localmesh.NodeSnapshot, now time.Time
 			continue
 		}
 		links[link.ID] = link.Device
-		out.Peers = append(out.Peers, &pb.LocalMeshPeerLink{LinkId: uint64(link.ID), Principal: link.Device.Principal(), DeviceId: link.Device.UUID().String(), MeshAddress: link.Device.MeshAddress().String(), Transport: link.Transport, Cost: uint32(link.Cost)})
+		out.Peers = append(out.Peers, &pb.LocalMeshPeerLink{LinkId: uint64(link.ID), Principal: link.Device.Principal(), DeviceId: link.Device.UUID().String(), MeshAddress: link.Device.MeshAddress().String(), Transport: cmp.Or(link.InterfaceCarrier, link.Transport), Cost: uint32(link.Cost)})
 	}
 	sort.Slice(out.Peers, func(i, j int) bool { return out.Peers[i].LinkId < out.Peers[j].LinkId })
 	if len(out.Peers) > maxTopologyEntries {

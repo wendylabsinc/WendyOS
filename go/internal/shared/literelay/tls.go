@@ -13,7 +13,13 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshalpn"
 )
 
-func DeviceTLSConfig(ctx context.Context, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain) (*tls.Config, error) {
+// LiteOperatorLeaf resolves the session's fallback credential under the TLS
+// handshake deadline. A zero certificate means no fallback is configured.
+type LiteOperatorLeaf func(context.Context) (tls.Certificate, error)
+
+// DeviceTLSConfig asks for the Lite leaf only when the authenticated board's
+// CertificateRequest rules out the primary operator certificate.
+func DeviceTLSConfig(ctx context.Context, cert tls.Certificate, chain, deviceID string, lite LiteDeviceCAChain, fallback LiteOperatorLeaf) (*tls.Config, error) {
 	if len(cert.Certificate) == 0 {
 		return nil, fmt.Errorf("missing client certificate")
 	}
@@ -70,5 +76,31 @@ func DeviceTLSConfig(ctx context.Context, cert tls.Certificate, chain, deviceID 
 		return nil, err
 	}
 	meshalpn.NewCertificates(cert, known).ConfigureClient(cfg, meshalpn.WendyCom)
+	if fallback != nil {
+		primary := cfg.GetClientCertificate
+		cfg.GetClientCertificate = func(request *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			if request.SupportsCertificate(&cert) == nil {
+				return primary(request)
+			}
+			selected, err := fallback(request.Context())
+			if err != nil {
+				return nil, fmt.Errorf("Lite operator certificate unavailable: %w", err)
+			}
+			if len(selected.Certificate) == 0 || request.SupportsCertificate(&selected) != nil {
+				return primary(request)
+			}
+			leaf, err := x509.ParseCertificate(selected.Certificate[0])
+			if err != nil {
+				return nil, err
+			}
+			other, ok, err := certs.IdentityFromCert(leaf)
+			if err != nil || !ok || other.Principal != identity.Principal {
+				return nil, fmt.Errorf("alternate client certificate does not belong to the selected operator")
+			}
+			// The device already pins the Lite operator's direct issuer.
+			selected.Certificate = selected.Certificate[:1]
+			return &selected, nil
+		}
+	}
 	return cfg, nil
 }

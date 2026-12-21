@@ -48,16 +48,26 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def download(key,path):
     pin=PINS[key]
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
-    size=0;sha=hashlib.sha256();deadline=time.monotonic()+300
+    deadline=time.monotonic()+300
     # The outer owned child deadline also bounds headers and slow-progress reads.
-    with opener.open(pin['url'],timeout=10) as response,Path(path).open('xb') as output:
-        if response.status!=200:raise ValueError('artifact HTTP status is not200')
-        while True:
-            data=response.read(65536)
-            if not data:break
-            size+=len(data)
-            if size>pin['size'] or time.monotonic()>deadline:raise ValueError('artifact body/deadline exceeded')
-            output.write(data);sha.update(data)
+    with Path(path).open('xb') as output:
+        for attempt in range(1,4):
+            output.seek(0);output.truncate();size=0;sha=hashlib.sha256()
+            try:
+                with opener.open(pin['url'],timeout=30) as response:
+                    if response.status!=200:raise ValueError('artifact HTTP status is not200')
+                    while True:
+                        data=response.read(65536)
+                        if not data:break
+                        size+=len(data)
+                        if size>pin['size'] or time.monotonic()>deadline:raise ValueError('artifact body/deadline exceeded')
+                        output.write(data);sha.update(data)
+                break
+            # Transport faults (URLError, HTTPError, timeouts, resets) are retried; ValueError never is.
+            except OSError as error:
+                if attempt==3:raise
+                print(f'download {key} attempt {attempt} failed: {error}; retrying',file=sys.stderr)
+                time.sleep(5*attempt)
     if size!=pin['size'] or sha.hexdigest()!=pin['sha256']:raise ValueError('pinned artifact size/hash mismatch: '+key)
 
 
@@ -187,6 +197,23 @@ def validate_restart(state,identity,disk,first_state,first_identity,first_disk):
         raise ValueError('restart did not produce a new kernel boot ID')
 
 
+def listener_probe_command(port):
+    powershell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    # Use netstat's numeric TCP table for the listener PID without opening a CIM session.
+    query = (
+        "$ErrorActionPreference='Stop'; "
+        '$rows=@(& "$env:SystemRoot\\System32\\netstat.exe" -ano -p tcp | '
+        rf"Select-String '^\s*TCP\s+127\.0\.0\.1:{port}\s+0\.0\.0\.0:0\s+LISTENING\s+(\d+)\s*$'); "
+        "if($LASTEXITCODE -ne 0){throw 'netstat failed'}; "
+        "if($rows.Count -ne 1){throw 'expected one IPv4 loopback TCP listener'}; "
+        "$listenerPid=[int]$rows[0].Matches[0].Groups[1].Value; "
+        "$process=Get-Process -Id $listenerPid; "
+        "if(!$process.Path){throw 'listener executable path unavailable'}; "
+        f"@{{pid=$process.Id;path=$process.Path;port={port}}}|ConvertTo-Json -Compress"
+    )
+    return [str(powershell), '-NoProfile', '-NonInteractive', '-Command', query]
+
+
 def validate_listener(record,state,qemu,port):
     if record.get('pid')!=state.get('pid') or record.get('port')!=port:
         raise ValueError('forwarded listener does not belong to recorded QEMU PID')
@@ -211,6 +238,33 @@ def validate_path_only_control(code,stderr):
     return record
 
 
+def matching_port_collision(code,stderr,port):
+    try:record=json.loads(stderr)['error']
+    except (ValueError,KeyError,TypeError):return False
+    if not isinstance(record,dict):return False
+    if code!=1 or type(record.get('exit')) is not int or record['exit']!=1 or record.get('code')!='error' or record.get('retryable') is not False:
+        return False
+    message=record.get('message')
+    if not isinstance(message,str):return False
+    return any(message.startswith(f'host port already in use: {p} is taken (listen tcp 127.0.0.1:{p}: bind: ')
+               and message.endswith('); pass --port to pick another') for p in (port,port+1))
+
+
+def run_path_only_control(owner,control,name,env,attempts):
+    # Probing cannot reserve the span across the CLI launch. Retry only this
+    # pre-launch bind failure; an unexpected error must not hide a regression.
+    for attempt in range(1,6):
+        port=free_port_span()
+        label='path-only-control'+(f'-{attempt}' if attempt>1 else '')
+        child=owner.start(label,[control,'vm','start',name,'--port',str(port),'--memory','2048','--cpus','2'],env)
+        code=owner.wait(child,30)
+        stderr=(owner.root/(label+'.stderr.log')).read_text(errors='replace')
+        attempts.append({'port':port,'exit':code,'stderr':label+'.stderr.log'})
+        if matching_port_collision(code,stderr,port) and attempt<5:continue
+        if code!=6:raise RuntimeError(f'{label}: exit{code}, expected6; see {label}.stderr.log')
+        return port,validate_path_only_control(code,stderr)
+
+
 def validate_lifecycle_port(phase,port,metadata,first_state):
     if type(port) is not int or metadata.get('agentPort')!=port:
         raise ValueError('automatic start did not persist actual agent port')
@@ -233,7 +287,6 @@ def execute(output):
     if not Path(seven).is_file():raise RuntimeError('existing Windows runner7-Zip missing; do not install machine-wide')
     go=shutil.which('go');git=shutil.which('git')
     if not go or not git:raise RuntimeError('existing Go/Git toolchain missing')
-    powershell=Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
     output.mkdir();(output/'empty-path').mkdir()
     spec=importlib.util.spec_from_file_location('owned_windows_vm_job',Path(__file__).with_name('test-linklocal-windows.py'))
     helper=importlib.util.module_from_spec(spec);spec.loader.exec_module(helper)
@@ -287,8 +340,7 @@ def execute(output):
         if 'QEMU emulator version 11.1.0' not in qemu_version:raise RuntimeError('unexpected packaged QEMU version')
         evidence['qemu_version']=qemu_version.strip()
         name='reg2325-'+uuid.uuid4().hex[:12]
-        port=free_port_span()
-        evidence.update(name=name,port=port)
+        evidence['name']=name
         owner.run('create',[cli,'vm','create',name,'--image',output/'guest.wic.zst','--disk','16'],300,env)
         evidence['guest_updater_mask']=json.loads(owner.run('freeze-guest',[freeze,env['WENDY_CONFIG_DIR'],name],30,env))
         # Run the unchanged production lookup in the same owned process chain
@@ -296,8 +348,9 @@ def execute(output):
         owner.run('qemu-lookup',[lookup,qemu],20,env)
         # Restore historical bare executable launch. Private ProgramFiles is
         # populated, but PATH deliberately lacks QEMU. It must fail before boot.
-        owner.run('path-only-control',[control,'vm','start',name,'--port',str(port),'--memory','2048','--cpus','2'],30,env,expected=6)
-        evidence['control_error']=validate_path_only_control(6,(output/'path-only-control.stderr.log').read_text(errors='replace'))
+        evidence['control_attempts']=[]
+        port,error=run_path_only_control(owner,control,name,env,evidence['control_attempts'])
+        evidence.update(port=port,control_error=error)
         control_listing=json.loads(owner.run('control-stopped',[cli,'vm','list','--json'],20,env))
         if len(control_listing)!=1 or control_listing[0].get('name')!=name or control_listing[0].get('state')!='stopped':
             raise RuntimeError('historical launch failure left an active VM')
@@ -335,19 +388,15 @@ def execute(output):
                 port=state.get('agentPort')
                 validate_lifecycle_port(phase,port,metadata,first_state)
                 # Observe actual kernel TCP ownership, not only private records.
-                query=("$ErrorActionPreference='Stop'; "
-                       +f"$r=@(Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort {port} -State Listen); "
-                       +"if($r.Count -ne 1){throw 'ambiguous listener'}; "
-                       +"$p=Get-Process -Id $r[0].OwningProcess; "
-                       +"@{pid=$p.Id;path=$p.Path;port=$r[0].LocalPort}|ConvertTo-Json -Compress")
-                listener=json.loads(owner.run(phase+'-listener',[powershell,'-NoProfile','-NonInteractive','-Command',query],20,env))
+                probe_listener=listener_probe_command(port)
+                listener=json.loads(owner.run(phase+'-listener',probe_listener,20,env))
                 validate_listener(listener,state,qemu,port)
                 # device info has no hostname field. Read it and the actual
                 # kernel boot ID from read-only RPCs, only after kernel ownership
                 # has bound this literal loopback port to our packaged QEMU.
                 identity=json.loads(owner.run(phase+'-identity',[identity_probe,'127.0.0.1:'+str(port),identity_nonce],15,env))
                 validate_identity(identity,info,port,identity_nonce)
-                confirmed=json.loads(owner.run(phase+'-listener-after-identity',[powershell,'-NoProfile','-NonInteractive','-Command',query],20,env))
+                confirmed=json.loads(owner.run(phase+'-listener-after-identity',probe_listener,20,env))
                 validate_listener(confirmed,state,qemu,port)
                 disk=vm_dir/'disk.img'
                 if disk.is_symlink():raise RuntimeError('owned VM disk was replaced by a symlink')

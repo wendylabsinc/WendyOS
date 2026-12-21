@@ -156,7 +156,7 @@ func run() int {
 		// cursors continue to move forward.
 		SnapshotDirs: []supervisor.SnapshotDir{
 			{Path: "/data/etc/wendy-agent", Only: []string{
-				"local-mesh.json", "local-mesh.json.disabled", "nan-mesh.json", "mesh-disabled", "build-host-enabled",
+				"local-mesh-v2.json", "local-mesh-v2.json.disabled", "local-mesh.json", "local-mesh.json.disabled", "local-mesh.json.nan-schedule", "nan-mesh.json", "mesh-disabled", "build-host-enabled",
 			}},
 			{Path: "/data/etc/NetworkManager/system-connections"},
 		},

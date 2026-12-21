@@ -48,7 +48,7 @@ func TestCloudTCPFeatureProbeWarmsSlowManagementTransport(t *testing.T) {
 	ready := make(chan struct{})
 	var dials atomic.Int32
 	cc, err := grpc.NewClient("passthrough:///device", grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithUnaryInterceptor(features.observeVersion),
+		grpc.WithUnaryInterceptor(features.ObserveVersion),
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 			if dials.Add(1) == 1 {
 				close(started)
@@ -69,7 +69,7 @@ func TestCloudTCPFeatureProbeWarmsSlowManagementTransport(t *testing.T) {
 	firstCtx, cancelFirst := context.WithCancel(ctx)
 	defer cancelFirst()
 	first := make(chan bool, 1)
-	go func() { first <- features.halfClose(firstCtx, agent) }()
+	go func() { first <- features.Flow(firstCtx, agent).HalfClose }()
 	select {
 	case <-started:
 	case <-ctx.Done():
@@ -79,10 +79,10 @@ func TestCloudTCPFeatureProbeWarmsSlowManagementTransport(t *testing.T) {
 	if <-first {
 		t.Fatal("abandoned socket exposed half-close capability")
 	}
-	if features.halfClose(ctx, agent) {
+	if features.Flow(ctx, agent).HalfClose {
 		t.Fatal("management probe with no response exposed half-close capability")
 	}
-	if last := features.last.Load(); last == nil || last.halfClose {
+	if last := features.Last.Load(); last == nil || last.HalfClose {
 		t.Fatal("timeout did not record a conservative result")
 	}
 
@@ -101,7 +101,7 @@ func TestCloudTCPFeatureProbeWarmsSlowManagementTransport(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 3 {
-		if !features.halfClose(ctx, agent) {
+		if !features.Flow(ctx, agent).HalfClose {
 			t.Fatal("cached capability did not enable half-close")
 		}
 	}
@@ -113,7 +113,7 @@ func TestCloudTCPFeatureProbeWarmsSlowManagementTransport(t *testing.T) {
 	if _, err := agent.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{}); err != nil {
 		t.Fatal(err)
 	}
-	if features.halfClose(ctx, agent) {
+	if features.Flow(ctx, agent).HalfClose {
 		t.Fatal("an agent that omitted the feature still enabled half-close")
 	}
 }
@@ -156,7 +156,7 @@ func TestVPNFlowsRefreshFeaturesOnOneManagementTransport(t *testing.T) {
 	dialManagement := func(features *cloudTCPFeatures) agentpb.WendyAgentServiceClient {
 		t.Helper()
 		cc, err := grpc.NewClient("passthrough:///device", grpc.WithTransportCredentials(insecure.NewCredentials()),
-			grpc.WithUnaryInterceptor(features.observeVersion),
+			grpc.WithUnaryInterceptor(features.ObserveVersion),
 			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 				dials.Add(1)
 				return listener.DialContext(ctx)
@@ -176,7 +176,7 @@ func TestVPNFlowsRefreshFeaturesOnOneManagementTransport(t *testing.T) {
 	openFlow := func(scope *cloudTCPFeatures, want bool) {
 		t.Helper()
 		disposable := dialManagement(scope)
-		if got := scope.halfClose(flowCtx, disposable); got != want {
+		if got := scope.Flow(flowCtx, disposable).HalfClose; got != want {
 			t.Fatalf("half-close support = %t, want %t", got, want)
 		}
 		// Keep the flow and its disposable channel alive beyond the next
@@ -185,7 +185,7 @@ func TestVPNFlowsRefreshFeaturesOnOneManagementTransport(t *testing.T) {
 		t.Cleanup(func() { local.Close(); peer.Close() })
 	}
 	openFlow(features, true)
-	features.last.Store(&cloudTCPFeatureObservation{halfClose: true, expires: time.Now().Add(-time.Second)})
+	features.Last.Store(&cloudrelay.TCPFeatureObservation{HalfClose: true, Expires: time.Now().Add(-time.Second)})
 	openFlow(features, true)
 	if got := device.calls.Load(); got != 2 {
 		t.Fatalf("management RPCs after expiry = %d, want 2", got)

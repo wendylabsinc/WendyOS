@@ -2,6 +2,10 @@ package commands
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -36,6 +40,26 @@ func TestRootCommand_HasAllSubcommands(t *testing.T) {
 	for _, name := range expectedSubcmds {
 		if !cmdNames[name] {
 			t.Errorf("missing subcommand %q", name)
+		}
+	}
+}
+
+func TestRootReportsInvalidSettingsAcrossCommands(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("WENDY_CONFIG_DIR", dir)
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, args := range [][]string{{"net", "connect"}, {"auth", "status"}} {
+		root := NewRootCmd()
+		root.SetArgs(append(args, "--json=false"))
+		err := root.Execute()
+		var syntax *json.SyntaxError
+		var diagnostic interface{ CLIMessage() string }
+		if !errors.As(err, &syntax) || !errors.As(err, &diagnostic) || !strings.Contains(diagnostic.CLIMessage(), path) {
+			t.Fatalf("%v: expected settings guidance and the underlying JSON error, got %v", args, err)
 		}
 	}
 }

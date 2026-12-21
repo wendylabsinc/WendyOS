@@ -78,6 +78,7 @@ const maxTLSRecordSize = 8192
 type directLink struct {
 	conn     io.ReadWriteCloser
 	isSerial bool
+	mesh     atomic.Pointer[usbMailbox]
 	writeMu  sync.Mutex // serializes frames across command goroutines
 
 	// keepAliveClaimed is claimed by whichever of startKeepAlive and close
@@ -122,7 +123,7 @@ func (l *directLink) linkHandshake() error {
 	if !l.isSerial {
 		return nil
 	}
-	if err := serialHandshake(serialHandshakeLink{serialHandshakePort: l.conn.(serial.Port), link: l}); err != nil {
+	if err := serialHandshake(serialHandshakeLink{serialHandshakePort: l.conn.(serialHandshakePort), link: l}); err != nil {
 		return err
 	}
 	return l.startKeepAlive()
@@ -187,12 +188,14 @@ func (l *directLink) sendKeepAlive(last int64) error {
 	if l.lastSend.Load() != last {
 		return nil
 	}
-	if _, err := l.conn.Write([]byte{escapeChar, keepAliveCmd}); err != nil {
+	if err := writeSerialControl(l.conn, []byte{escapeChar, keepAliveCmd}); err != nil {
 		return err
 	}
 	l.lastSend.Store(monoNow())
 	return nil
 }
+
+var errFrameReadTimeout = errors.New("read timeout")
 
 // serialHandshakePort is the narrow slice of serial.Port used by the console
 // mode handshake. Keeping it narrow makes the boot-log interleaving behavior
@@ -252,6 +255,20 @@ func nextSentinelInterval(current time.Duration) time.Duration {
 	return sentinelIntervalMax
 }
 
+func writeSerialControl(port io.Writer, data []byte) error {
+	for len(data) > 0 {
+		n, err := port.Write(data)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrNoProgress
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
 func serialHandshake(port serialHandshakePort) error {
 	if err := port.SetReadTimeout(sentinelIntervalStep); err != nil {
 		return fmt.Errorf("serial handshake: set timeout: %w", err)
@@ -283,7 +300,7 @@ func serialHandshake(port serialHandshakePort) error {
 		payload = append(payload, escapeChar, escapeChar, escapeChar, escapeChar, 'e')
 		payload = append(payload, strings.Repeat(" ", 16)...)
 		payload = append(payload, sentinel...)
-		if _, err := port.Write(payload); err != nil {
+		if err := writeSerialControl(port, payload); err != nil {
 			return fmt.Errorf("serial handshake: send sentinel: %w", err)
 		}
 		interval = nextSentinelInterval(interval)
@@ -334,13 +351,13 @@ func serialHandshake(port serialHandshakePort) error {
 			if err := port.SetReadTimeout(serial.NoTimeout); err != nil {
 				return fmt.Errorf("serial handshake: clear timeout: %w", err)
 			}
-			if _, err := port.Write([]byte{escapeChar, 'm'}); err != nil {
+			if err := writeSerialControl(port, []byte{escapeChar, 'm'}); err != nil {
 				return fmt.Errorf("serial handshake: send mode switch: %w", err)
 			}
 			return nil
 		}
 	}
-	return fmt.Errorf("serial handshake: sentinel not received within %s", handshakeBudget)
+	return fmt.Errorf("%w: serial handshake sentinel not received within %s", ErrNoHandshakeResponse, handshakeBudget)
 }
 
 func (l *directLink) send(req *wendypb.WendyComMessage) error {
@@ -348,12 +365,17 @@ func (l *directLink) send(req *wendypb.WendyComMessage) error {
 	if err != nil {
 		return fmt.Errorf("marshal: %w", err)
 	}
+	return l.sendFrame(0, body)
+}
+
+func (l *directLink) sendFrame(category byte, body []byte) error {
 	if len(body) > 0xFFFF {
 		return fmt.Errorf("message too large: %d bytes exceeds 65535", len(body))
 	}
 	msg := make([]byte, headerSize+len(body))
 	msg[0] = headerMagic
 	msg[1] = headerVersion
+	msg[2] = category
 	binary.BigEndian.PutUint16(msg[6:8], uint16(len(body)))
 	copy(msg[headerSize:], body)
 	if l.isSerial {
@@ -377,6 +399,9 @@ func (l *directLink) send(req *wendypb.WendyComMessage) error {
 		n, err := l.conn.Write(msg[:end])
 		if err != nil {
 			return fmt.Errorf("send: %w", err)
+		}
+		if n == 0 {
+			return io.ErrNoProgress
 		}
 		msg = msg[n:]
 	}
@@ -421,7 +446,7 @@ func remainingReadTime(deadline time.Time) (time.Duration, error) {
 	}
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
-		return 0, fmt.Errorf("read timeout")
+		return 0, errFrameReadTimeout
 	}
 	return remaining, nil
 }
@@ -472,7 +497,7 @@ func (l *directLink) closeTransport() error {
 	stopWatchdog := l.startCloseWatchdog()
 	close(l.keepAliveStop)
 	l.writeMu.Lock()
-	_, _ = l.conn.Write([]byte{escapeChar, 'o'})
+	_ = writeSerialControl(l.conn, []byte{escapeChar, 'o'})
 	l.writeMu.Unlock()
 	if port, ok := l.conn.(serial.Port); ok {
 		_ = port.Drain()
@@ -520,8 +545,8 @@ func (l *directLink) startCloseWatchdog() (stop func()) {
 }
 
 // readRawMessage reads one framed message of any kind (response, event, handshake)
-// and returns its raw body. Frames on a non-zero category or channel are
-// consumed and discarded. A timeout <= 0 means no deadline.
+// and returns its raw management body. Negotiated USB mesh replies go to the
+// stream mailbox. Other extension frames are consumed and discarded. A timeout <= 0 means no deadline.
 func (l *directLink) readRawMessage(timeout time.Duration) ([]byte, error) {
 	deadline := readDeadline(timeout)
 	read := func(data []byte) error {
@@ -546,9 +571,22 @@ func (l *directLink) readRawMessage(timeout time.Duration) ([]byte, error) {
 		if bodyLen == 0 && header[2] == 0 && header[3] == 0 {
 			return nil, fmt.Errorf("invalid frame: zero-length body")
 		}
+		mesh := l.mesh.Load()
+		meshFrame := mesh != nil && header[2] == usbCategory && header[3] == 0
+		if meshFrame && (bodyLen == 0 || bodyLen > usbChunk+2) {
+			return nil, errors.New("invalid USB mesh reply size")
+		}
 		body := make([]byte, bodyLen)
 		if err := read(body); err != nil {
 			return nil, fmt.Errorf("reading body: %w", err)
+		}
+		if meshFrame {
+			select {
+			case mesh.reply <- body:
+			default:
+				return nil, errors.New("unexpected extra USB mesh reply")
+			}
+			continue
 		}
 		if header[2] != 0 || header[3] != 0 {
 			// Not the default category/channel: skip this frame.
@@ -580,14 +618,14 @@ func (l *directLink) readFull(buf []byte, timeout time.Duration) error {
 		_, err := io.ReadFull(l.conn, buf)
 		return err
 	}
-	sp := serialHandshakeLink{serialHandshakePort: l.conn.(serial.Port), link: l}
+	sp := serialHandshakeLink{serialHandshakePort: l.conn.(serialHandshakePort), link: l}
 	defer sp.SetReadTimeout(serial.NoTimeout) //nolint:errcheck
 	for len(buf) > 0 {
 		perRead := serial.NoTimeout
 		if !deadline.IsZero() {
 			remaining := time.Until(deadline)
 			if remaining <= 0 {
-				return fmt.Errorf("read timeout")
+				return errFrameReadTimeout
 			}
 			perRead = remaining
 		}
@@ -599,7 +637,7 @@ func (l *directLink) readFull(buf []byte, timeout time.Duration) error {
 			return err
 		}
 		if n == 0 {
-			return fmt.Errorf("read timeout")
+			return errFrameReadTimeout
 		}
 		buf = buf[n:]
 	}

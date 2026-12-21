@@ -451,7 +451,7 @@ func (r *runtime) acceptTimeLoop(ctx context.Context, listener *l2Listener) erro
 func (r *runtime) acceptLoop(ctx context.Context, listener *l2Listener) error {
 	// Bound unauthenticated workers too; policy reservations also include
 	// established and pending outgoing connections.
-	sem := make(chan struct{}, localmesh.BLEMaxConnections)
+	sem := make(chan struct{}, r.connectionPolicy().Limits().Total)
 	for ctx.Err() == nil {
 		conn, err := listener.Accept(ctx)
 		if err != nil {
@@ -525,13 +525,8 @@ func (c *incomingRoleConn) NetConn() net.Conn           { return c.Conn }
 func (r *runtime) makeServerTLS() *tls.Config {
 	config := &tls.Config{
 		MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
-		// A hybrid ML-KEM key share expands the first ClientHello beyond six
-		// 240-byte CoC SDUs on tested controllers. A single lost fragment stalls
-		// the whole TLS flight. BLE uses classical X25519 key exchange while the
-		// enrolled mTLS certificate and signature verification remain unchanged.
-		CurvePreferences: []tls.CurveID{tls.X25519},
-
 		ClientAuth: tls.RequireAnyClientCert, NextProtos: []string{ALPN},
+		CurvePreferences: localmesh.BLEKeyExchangeGroups(),
 		VerifyConnection: func(state tls.ConnectionState) error {
 			chain := make([][]byte, 0, len(state.PeerCertificates))
 			for _, cert := range state.PeerCertificates {
@@ -833,7 +828,7 @@ const scanToggleDwell = 10 * time.Second
 // advertising (inbound joins still work) but stop spending ~half the radio
 // on active scanning. Returns whether scanning is currently enabled.
 func (r *runtime) governDiscovery(ctx context.Context, bus *dbus.Conn, adapter dbus.ObjectPath) bool {
-	target := localmesh.BLEMaxOutgoing
+	target := r.connectionPolicy().Limits().Outgoing
 	paused := r.scanPaused
 	if now := time.Now(); now.Sub(r.lastScanToggle) >= scanToggleDwell {
 		if wantPaused := !r.connectionPolicy().OutgoingDiscoveryAvailable(); wantPaused != paused {
@@ -1104,9 +1099,6 @@ func (r *runtime) dialLink(ctx context.Context, peer candidate) (skipped bool) {
 	if err != nil {
 		return
 	}
-	// This is a per-connection config, so this BLE-only choice cannot alter
-	// the QUIC curve preferences used over NAN, LAN, or TCP links.
-	cfg.CurvePreferences = []tls.CurveID{tls.X25519}
 	measured, meter := meterHandshake(raw, r.cfg.Logger)
 	secure = tls.Client(measured, cfg)
 	meter.start()
@@ -1227,6 +1219,7 @@ func (r *runtime) clientTLS(peer candidate) (*tls.Config, *meshid.Device, error)
 			return nil, nil, err
 		}
 	}
+	config.CurvePreferences = localmesh.BLEKeyExchangeGroups()
 	previous := config.VerifyConnection
 	config.VerifyConnection = func(state tls.ConnectionState) error {
 		if previous != nil {

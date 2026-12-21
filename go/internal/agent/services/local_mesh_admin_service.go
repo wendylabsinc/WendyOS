@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -42,7 +44,7 @@ type LocalMeshAdminService struct {
 
 func NewLocalMeshAdminService(logger *zap.Logger, configDir string, identity func() (meshid.Tenant, meshid.Device)) *LocalMeshAdminService {
 	return &LocalMeshAdminService{logger: logger, sharingPath: filepath.Join(configDir, "nan-mesh.json"),
-		carrierPath: filepath.Join(configDir, "local-mesh.json"), identity: identity}
+		carrierPath: filepath.Join(configDir, localmesh.CarrierConfigName), identity: identity}
 }
 
 // SetRuntimeStatusSource should be called before service listeners start. A
@@ -113,27 +115,97 @@ func (s *LocalMeshAdminService) read(device meshid.Device) (meshsharing.Config, 
 		return meshsharing.Config{}, localmesh.TCPConfig{}, "", err
 	}
 	if carriers == nil {
-		return sharing, localmesh.TCPConfig{}, string(snapshot), nil
+		return sharing, localmesh.TCPConfig{NANSchedule: localmesh.LoadNANSchedule(s.carrierPath)}, string(snapshot), nil
 	}
 	return sharing, *carriers, string(snapshot), nil
+}
+
+func reportedLimits(limits localmesh.CarrierLimits) *pb.LocalMeshCarrierLimits {
+	report := func(carrier string) *pb.LocalMeshLinkLimits {
+		effective := limits.Effective(carrier)
+		outgoing, total := uint32(effective.Outgoing), uint32(effective.Total)
+		return &pb.LocalMeshLinkLimits{Outgoing: &outgoing, Max: &total}
+	}
+	return &pb.LocalMeshCarrierLimits{Wifi: report(localmesh.CarrierInfrastructureWiFi), Ethernet: report(localmesh.CarrierEthernet),
+		Ble: report("ble"), Nan: report("nan"), Tcp: report("tcp")}
+}
+
+func updateCarrierLimits(current localmesh.CarrierLimits, patch *pb.LocalMeshCarrierLimits) (localmesh.CarrierLimits, error) {
+	if patch.Espnow != nil {
+		return nil, fmt.Errorf("ESP-NOW link limits require a supported Wendy Lite device")
+	}
+	next := maps.Clone(current)
+	if next == nil {
+		next = make(localmesh.CarrierLimits)
+	}
+	changed := false
+	for _, field := range []struct {
+		name   string
+		limits *pb.LocalMeshLinkLimits
+	}{
+		{localmesh.CarrierInfrastructureWiFi, patch.Wifi}, {localmesh.CarrierEthernet, patch.Ethernet},
+		{"ble", patch.Ble}, {"nan", patch.Nan}, {"tcp", patch.Tcp},
+	} {
+		if field.limits == nil {
+			continue
+		}
+		if field.limits.Outgoing == nil && field.limits.Max == nil {
+			return nil, fmt.Errorf("%s requires outgoing or max", field.name)
+		}
+		effective := current.Effective(field.name)
+		pair := localmesh.LinkLimits{Outgoing: uint32(effective.Outgoing), Max: uint32(effective.Total)}
+		if field.limits.Outgoing != nil {
+			pair.Outgoing = *field.limits.Outgoing
+		}
+		if field.limits.Max != nil {
+			pair.Max = *field.limits.Max
+		}
+		next[field.name] = pair
+		changed = true
+	}
+	if !changed {
+		return nil, fmt.Errorf("specify a carrier link limit")
+	}
+	return next, next.Validate()
 }
 
 // savedIntent reports the saved configuration with no runtime observation.
 // Participation stays pending until the runtime reports on it.
 func savedIntent(sharing meshsharing.Config, carriers localmesh.TCPConfig) *pb.LocalMeshStatus {
+	schedule := carriers.NANSchedule.Effective()
 	state, detail := "disabled", "Wendy net is disabled."
 	if sharing.Participate {
 		state, detail = "pending-runtime", "Configuration is saved; awaiting runtime state."
-		if !carriers.Ethernet && !carriers.InfrastructureWiFi && !carriers.BLE && !carriers.NAN &&
-			carriers.Listen == "" && carriers.TLSListen == "" {
+		if !carriers.HasCarrier() {
 			state, detail = "waiting", "All carriers are disabled."
 		}
 	}
+	liteUSB := carriers.LiteUSBEnabled()
 	return &pb.LocalMeshStatus{Configured: &pb.LocalMeshConfiguration{
 		Participate: sharing.Participate, Roam: sharing.Roam, ShareUplink: sharing.ShareUplink,
 		Nan: carriers.NAN, Ble: carriers.BLE, Ethernet: carriers.Ethernet, InfrastructureWifi: carriers.InfrastructureWiFi,
-		TcpListen: carriers.Listen, ConfiguredTcpPeers: uint32(len(carriers.Peers)),
+		NanLowBand: configuredNANBand(schedule.LowBand), NanHighBand: configuredNANBand(schedule.HighBand),
+		LiteUsb: &liteUSB, Limits: reportedLimits(carriers.Limits), TcpListen: carriers.Listen, ConfiguredTcpPeers: uint32(len(carriers.Peers)),
 	}, State: state, Detail: detail}
+}
+
+func configuredNANBand(band localmesh.NANDataBand) *pb.WiFiAwareDataBand {
+	return &pb.WiFiAwareDataBand{Enabled: &band.Enabled, Channel: &band.Channel, Slots: &band.Slots}
+}
+
+func updateNANBand(band *localmesh.NANDataBand, update *pb.WiFiAwareDataBand) {
+	if update == nil {
+		return
+	}
+	if update.Enabled != nil {
+		band.Enabled = *update.Enabled
+	}
+	if update.Channel != nil {
+		band.Channel = *update.Channel
+	}
+	if update.Slots != nil {
+		band.Slots = *update.Slots
+	}
 }
 
 // describeCarriers combines saved choices with the last observed state of
@@ -148,6 +220,7 @@ func describeCarriers(out *pb.LocalMeshStatus, carriers localmesh.TCPConfig, obs
 		{localmesh.CarrierInfrastructureWiFi, "Infrastructure Wi-Fi", carriers.InfrastructureWiFi},
 		{"ble", "Bluetooth", carriers.BLE},
 		{"nan", "Wi-Fi Aware", carriers.NAN},
+		{localmesh.CarrierLiteUSB, "Lite USB", carriers.LiteUSBEnabled()},
 		{"tcp", "TCP", carriers.Listen != "" || len(carriers.Peers) != 0},
 		{"tls", "TLS", carriers.TLSListen != ""},
 	} {
@@ -221,7 +294,12 @@ func (s *LocalMeshAdminService) ConfigureLocalMesh(ctx context.Context, req *pb.
 	if err != nil {
 		return nil, err
 	}
-	if req == nil || (req.Participate == nil && req.Roam == nil && req.ShareUplink == nil && req.Nan == nil && req.Ble == nil && req.Ethernet == nil && req.InfrastructureWifi == nil) {
+	if req == nil {
+		req = &pb.ConfigureLocalMeshRequest{}
+	}
+	shareChanged := req.Participate != nil || req.Roam != nil || req.ShareUplink != nil
+	carrierChanged := req.Limits != nil || req.Nan != nil || req.Ble != nil || req.Ethernet != nil || req.InfrastructureWifi != nil || req.LiteUsb != nil
+	if !shareChanged && !carrierChanged && req.NanLowBand == nil && req.NanHighBand == nil {
 		return nil, status.Error(codes.InvalidArgument, "specify at least one wendy net setting")
 	}
 	s.mu.Lock()
@@ -231,8 +309,13 @@ func (s *LocalMeshAdminService) ConfigureLocalMesh(ctx context.Context, req *pb.
 		return nil, status.Errorf(codes.Internal, "reading wendy net configuration: %v", err)
 	}
 	previous, previousCarriers := sharing, carriers
-	shareChanged := req.Participate != nil || req.Roam != nil || req.ShareUplink != nil
-	carrierChanged := req.Nan != nil || req.Ble != nil || req.Ethernet != nil || req.InfrastructureWifi != nil
+	previousSchedule := carriers.NANSchedule.Effective()
+	schedule := previousSchedule
+	updateNANBand(&schedule.LowBand, req.NanLowBand)
+	updateNANBand(&schedule.HighBand, req.NanHighBand)
+	if err := schedule.Validate(); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	if req.Participate != nil {
 		sharing.Participate = *req.Participate
 	}
@@ -253,6 +336,15 @@ func (s *LocalMeshAdminService) ConfigureLocalMesh(ctx context.Context, req *pb.
 	}
 	if req.InfrastructureWifi != nil {
 		carriers.InfrastructureWiFi = *req.InfrastructureWifi
+	}
+	if req.LiteUsb != nil {
+		carriers.LiteUSB = req.LiteUsb
+	}
+	if req.Limits != nil {
+		carriers.Limits, err = updateCarrierLimits(carriers.Limits, req.Limits)
+		if err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
 	}
 	if err = sharing.Validate(); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -281,12 +373,28 @@ func (s *LocalMeshAdminService) ConfigureLocalMesh(ctx context.Context, req *pb.
 			return nil, status.Errorf(codes.Internal, "saving wendy net carriers: %v", err)
 		}
 	}
+	// An explicit band request can repair an unreadable sidecar even when
+	// the requested values match the defaults already in use.
+	bandRequested := req.NanLowBand != nil || req.NanHighBand != nil
+	if schedule != previousSchedule || (bandRequested && carriers.NANSchedule == nil) {
+		if err = meshsharing.SaveNANSchedule(s.carrierPath, schedule); err != nil {
+			err = errors.Join(err, meshsharing.SaveNANSchedule(s.carrierPath, previousSchedule))
+			if carrierChanged {
+				err = errors.Join(err, meshsharing.SaveCarrierConfig(s.carrierPath, device, previousCarriers))
+			}
+			if shareChanged {
+				err = errors.Join(err, meshsharing.SaveConfig(s.sharingPath, previous))
+			}
+			return nil, status.Errorf(codes.Internal, "saving Wi-Fi Aware schedule: %v", err)
+		}
+		carriers.NANSchedule = &schedule
+	}
 	if s.logger != nil {
 		actor, _ := userIdentityFromContext(ctx, "wendy net configuration")
 		s.logger.Info("wendy net configuration saved", zap.String("actorTenant", actor.TenantUUID), zap.String("actorUser", actor.EntityID),
 			zap.Bool("participate", sharing.Participate), zap.Bool("roam", sharing.Roam), zap.Bool("shareUplink", sharing.ShareUplink),
-			zap.Bool("nan", carriers.NAN), zap.Bool("ble", carriers.BLE),
-			zap.Bool("ethernet", carriers.Ethernet), zap.Bool("infrastructureWifi", carriers.InfrastructureWiFi))
+			zap.Bool("nan", carriers.NAN), zap.Any("nanSchedule", schedule), zap.Bool("ble", carriers.BLE),
+			zap.Bool("ethernet", carriers.Ethernet), zap.Bool("infrastructureWifi", carriers.InfrastructureWiFi), zap.Bool("liteUSB", carriers.LiteUSBEnabled()))
 	}
 	// The runtime polls the saved documents. Even an unchanged request can be
 	// a retry before it applies the previous change. Always acknowledge saved

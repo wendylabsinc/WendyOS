@@ -5,9 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"net"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -21,7 +19,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshname"
-	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -174,16 +171,16 @@ func connectCloudDiscoveryTransport(ctx context.Context, auth *config.AuthConfig
 		}
 		// A new management transport may reach a restarted or rolled-back
 		// agent. Keep a recent negative observation to throttle failed probes.
-		if observed := features.last.Load(); observed != nil && observed.halfClose {
-			features.last.CompareAndSwap(observed, nil)
+		if observed := features.Last.Load(); observed != nil && observed.HalfClose {
+			features.Last.CompareAndSwap(observed, nil)
 		}
-		return asset.openTunnel(carryTunnelSession(tunnelCtx, ctx), brokerConn, auth, defaultAgentPort+1, false)
+		return asset.openTunnel(carryTunnelSession(tunnelCtx, ctx), brokerConn, auth, defaultAgentPort+1, cloudTCPFlow{})
 	})
 
 	expectedIdentity := cloudDiscoveryIdentity(auth, asset)
 	agentConn, err := connectCloudAgentTransport(ctx, cert, expectedIdentity,
 		dialOpt,
-		grpc.WithChainUnaryInterceptor(features.observeVersion),
+		grpc.WithChainUnaryInterceptor(features.ObserveVersion),
 		grpc.WithInitialWindowSize(8*1024*1024),
 		grpc.WithInitialConnWindowSize(16*1024*1024),
 		grpc.WithReadBufferSize(256*1024),
@@ -214,15 +211,18 @@ func connectCloudDiscoveryTransport(ctx context.Context, auth *config.AuthConfig
 	}
 	agentConn.CertInfo = &cert
 	agentConn.RegistryDialer = func(registryCtx context.Context, port int) (net.Conn, error) {
-		halfClose := agentConn.IsCloudV2 && port != defaultAgentPort+1 && features.halfClose(registryCtx, agentConn.AgentService)
-		return asset.openTunnel(carryTunnelSession(registryCtx, ctx), brokerConn, auth, uint32(port), halfClose)
+		var flow cloudTCPFlow
+		if agentConn.IsCloudV2 && port != defaultAgentPort+1 {
+			flow = features.Flow(registryCtx, agentConn.AgentService)
+		}
+		return asset.openTunnel(carryTunnelSession(registryCtx, ctx), brokerConn, auth, uint32(port), flow)
 	}
 	// Pin reconnect to this exact asset (by id) so a post-restart reconnect
 	// can't drift to a different cloud device — the asset name may be empty or
 	// ambiguous, and re-running device discovery while the agent is mid-restart
 	// can match whichever other device happens to be reachable.
 	agentConn.Reconnect = func(rctx context.Context) (*grpcclient.AgentConnection, error) {
-		features.last.Store(nil)
+		features.Last.Store(nil)
 		// Rebuild mTLS with the login on disk, not the captured one.
 		current, err := currentCloudLogin(rctx, auth)
 		if err != nil {
@@ -314,41 +314,14 @@ func connectCloudAgentTransport(ctx context.Context, cert config.CertificateInfo
 }
 
 func openBrokerTunnel(ctx context.Context, brokerConn *grpc.ClientConn, auth *config.AuthConfig, assetID int32, remotePort uint32) (net.Conn, error) {
-	client := cloudpb.NewTunnelBrokerServiceClient(brokerConn)
-
 	cloudCtx, err := cloudContext(ctx, auth)
 	if err != nil {
 		return nil, err
 	}
-	stream, err := client.ClientTunnel(cloudCtx)
-	if err != nil {
-		return nil, fmt.Errorf("opening tunnel stream: %w", err)
-	}
-
-	if err := stream.Send(&cloudpb.ClientTunnelMessage{
-		Content: &cloudpb.ClientTunnelMessage_Open{
-			Open: &cloudpb.ClientTunnelOpen{
-				AssetId: assetID,
-				Host:    "localhost",
-				Port:    remotePort,
-			},
-		},
-	}); err != nil {
-		return nil, fmt.Errorf("sending tunnel open: %w", err)
-	}
-
-	return pipeBrokerTunnel(func() ([]byte, bool, error) {
-		msg, err := stream.Recv()
-		if err != nil {
-			return nil, false, err
-		}
-		return msg.Payload, msg.HalfClose, nil
-	}, func(payload []byte, halfClose bool) error {
-		return stream.Send(&cloudpb.ClientTunnelMessage{Content: &cloudpb.ClientTunnelMessage_Data{Data: &cloudpb.TunnelData{Payload: payload, HalfClose: halfClose}}})
-	}, stream.CloseSend), nil
+	return clouddefaults.OpenBrokerTunnel(cloudCtx, brokerConn, assetID, remotePort)
 }
 
-func (d cloudDiscoveryDevice) openTunnel(ctx context.Context, brokerConn *grpc.ClientConn, auth *config.AuthConfig, remotePort uint32, halfClose bool) (net.Conn, error) {
+func (d cloudDiscoveryDevice) openTunnel(ctx context.Context, brokerConn *grpc.ClientConn, auth *config.AuthConfig, remotePort uint32, flow cloudTCPFlow) (net.Conn, error) {
 	if d.legacy != nil {
 		return openBrokerTunnel(ctx, brokerConn, auth, d.legacy.GetId(), remotePort)
 	}
@@ -356,108 +329,7 @@ func (d cloudDiscoveryDevice) openTunnel(ctx context.Context, brokerConn *grpc.C
 	if err != nil {
 		return nil, err
 	}
-	return openAuthorizedTunnel(ctx, auth, d.key, service, halfClose)
-}
-
-func pipeBrokerTunnel(recv func() ([]byte, bool, error), send func([]byte, bool) error, closeSend func() error) net.Conn {
-	local, remote := net.Pipe()
-	// A non-EOF end of the broker stream is the broker's verdict on this
-	// tunnel (unauthorized caller, asset offline, ...). Record it on the local
-	// end so whatever rides on the pipe reports that verdict instead of a bare
-	// EOF from the closed pipe.
-	tunnel := clouddefaults.NewBrokerTunnelConn(local)
-
-	go func() {
-		defer remote.Close()
-		for {
-			payload, halfClose, err := recv()
-			if err != nil {
-				tunnel.Fail(err)
-				if os.Getenv("WENDY_TLS_DEBUG") != "" {
-					fmt.Fprintf(terminaloutput.Stderr, "[tunnel-debug] broker stream closed: %v\n", err)
-				}
-				break
-			}
-			if len(payload) > 0 {
-				if _, err := remote.Write(payload); err != nil {
-					break
-				}
-			}
-			if halfClose {
-				break
-			}
-		}
-	}()
-	go runTunnelUplink(remote, send, closeSend)
-	return tunnel
-}
-
-// tunnelUplinkQueueSlots bounds the uplink queue: reads are ≤256KiB, so 128
-// slots ≈ 32MB — 2× the tunneled conn's 16MB connection window, more than gRPC
-// can have in flight before its own flow control pushes back. Derived from the
-// window, not tuned: the queue only guarantees pipe writes (data AND the
-// keepalive PING/ACK control frames queued behind them) keep completing while
-// stream.Send is momentarily blocked on broker flow control.
-const tunnelUplinkQueueSlots = 128
-
-// tunnelUplinkItem is one unit of queued uplink work: either a data payload
-// (halfClose false) or the terminal half-close marker (payload nil,
-// halfClose true) — never both, mirroring net.Pipe's Read contract of never
-// returning n>0 together with an error.
-type tunnelUplinkItem struct {
-	payload   []byte
-	halfClose bool
-}
-
-// runTunnelUplink pumps remote→broker through a bounded queue, decoupling
-// remote.Read from send. Previously one goroutine did both, so a Send stalled
-// on broker flow control blocked net.Pipe writes, starving the tunneled
-// transport's keepalive until the ACK window tore the connection down
-// mid-push (WDY-2433). Closes remote on send failure; closeSend after EOF
-// drain.
-//
-// runTunnelUplink itself is the sender — the sole toucher of send/closeSend,
-// which also fixes a latent Send/CloseSend concurrency hazard from the old
-// single-goroutine pump. It spawns one more goroutine, the reader — the sole
-// toucher of remote.Read — which feeds the bounded queue. A full queue blocks
-// the reader (and, transitively, remote.Read): that backpressure is
-// intentional, not a bug.
-func runTunnelUplink(remote net.Conn, send func(payload []byte, halfClose bool) error, closeSend func() error) {
-	q := make(chan tunnelUplinkItem, tunnelUplinkQueueSlots)
-
-	go func() {
-		buf := make([]byte, 256*1024)
-		for {
-			n, readErr := remote.Read(buf)
-			if n > 0 {
-				payload := make([]byte, n)
-				copy(payload, buf[:n])
-				q <- tunnelUplinkItem{payload: payload}
-			}
-			if readErr != nil {
-				if readErr == io.EOF {
-					q <- tunnelUplinkItem{halfClose: true}
-				}
-				close(q)
-				return
-			}
-		}
-	}()
-
-	defer closeSend()
-	for item := range q {
-		if err := send(item.payload, item.halfClose); err != nil {
-			// Sole toucher of remote.Close() on this path: unblocks any
-			// caller mid-Write on the local pipe end instead of leaving it
-			// hanging forever behind a reader that has nowhere left to send,
-			// and unblocks the reader itself so it can close q and let this
-			// drain loop (and the deferred closeSend) finish.
-			remote.Close()
-			for range q {
-			}
-			return
-		}
-	}
+	return openAuthorizedTunnel(ctx, auth, d.key, service, flow)
 }
 
 func fetchCloudAssets(ctx context.Context, auth *config.AuthConfig) ([]*cloudpb.Asset, error) {

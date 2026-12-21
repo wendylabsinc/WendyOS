@@ -75,6 +75,28 @@ func TestNodeCapacityHoldStartsOnRemovalAndLetsNewPeerWin(t *testing.T) {
 	}
 }
 
+func TestLiteUSBAdmissionPreservesNetworkCapacityHold(t *testing.T) {
+	_, n, old := newNodeCapacityHoldFixture(t)
+	next := nodeCapacityHoldCandidate(selectionDevice(999), 128)
+	if err := n.handle(nodeEvent{add: next}); !errors.Is(err, ErrCarrierCapacityRetry) {
+		t.Fatal(err)
+	}
+	usb := nodeCapacityHoldCandidate(selectionDevice(1000), EthernetLinkCost)
+	usb.transport = CarrierLiteUSB
+	if err := n.handle(nodeEvent{add: usb}); err != nil || n.capacityHoldRelease != old.id {
+		t.Fatal("USB admission consumed the reserved network slot", err)
+	}
+	if err := n.handle(nodeEvent{id: old.id, remove: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.handle(nodeEvent{add: nodeCapacityHoldCandidate(old.device, old.cost)}); !errors.Is(err, ErrCarrierCapacityRetry) {
+		t.Fatal("old backup reclaimed the slot", err)
+	}
+	if err := n.handle(nodeEvent{add: next}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestNodeCapacityHoldExpiresWithoutBeingRenewedByOldBackup(t *testing.T) {
 	f, n, old := newNodeCapacityHoldFixture(t)
 	if err := n.handle(nodeEvent{add: nodeCapacityHoldCandidate(selectionDevice(999), 128)}); !errors.Is(err, ErrCarrierCapacityRetry) {

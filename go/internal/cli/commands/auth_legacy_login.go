@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/clouddefaults"
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	clitimesync "github.com/wendylabsinc/wendy/go/internal/cli/timesync"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -149,7 +150,7 @@ var issueLegacyCertificate = func(ctx context.Context, cloudGRPC string, req *cl
 	if err != nil {
 		return nil, err
 	}
-	certConn, err := grpc.NewClient(cloudGRPC, grpc.WithTransportCredentials(creds))
+	certConn, err := grpc.NewClient(cloudGRPC, append(cloudrequest.CorrelationIDDialOptions(), grpc.WithTransportCredentials(creds))...)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to cloud: %w", err)
 	}

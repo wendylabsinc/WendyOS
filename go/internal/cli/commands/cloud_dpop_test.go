@@ -56,13 +56,14 @@ func TestCloudContextBearerOnlyForUnboundSessions(t *testing.T) {
 	})
 }
 
-// dpopDialOptions installs the interceptor only for a bound session.
+// dpopDialOptions installs the DPoP interceptor only for a bound session, and
+// the correlation id interceptor for every session.
 func TestDPoPDialOptionsWiring(t *testing.T) {
-	if opts := dpopDialOptions(dpopBoundSession(t)); len(opts) != 2 {
-		t.Fatalf("bound session got %d dial options, want 2", len(opts))
+	if opts := dpopDialOptions(dpopBoundSession(t)); len(opts) != 4 {
+		t.Fatalf("bound session got %d dial options, want 4", len(opts))
 	}
-	if opts := dpopDialOptions(&config.AuthConfig{CloudGRPC: "self:443", APIKey: "k"}); opts != nil {
-		t.Fatalf("unbound session got %d dial options, want nil", len(opts))
+	if opts := dpopDialOptions(&config.AuthConfig{CloudGRPC: "self:443", APIKey: "k"}); len(opts) != 2 {
+		t.Fatalf("unbound session got %d dial options, want 2", len(opts))
 	}
 }
 

@@ -103,7 +103,9 @@ type AgentConnection struct {
 	// hop and Cloud's reconnect marker. AppDialer reuses its authenticated agent
 	// stream and running-app admission, rather than dialing a reported LAN IP.
 	OperatorMeshTarget meshid.Device
-	AppDialer          func(context.Context, uint16) (net.Conn, error)
+	// OperatorCarriers is the local broker's carrier snapshot at connection time.
+	OperatorCarriers []string
+	AppDialer        func(context.Context, uint16) (net.Conn, error)
 
 	ExtraClosers []io.Closer
 	extraMu      sync.Mutex
@@ -621,6 +623,22 @@ func connectWithTLS(ctx context.Context, address string, certInfo *config.Certif
 	ac.pinMismatch = pinMismatch
 	ac.tcpDial = tcpDial
 	return ac, nil
+}
+
+// SecureTunnel runs the agent mTLS client handshake over conn, a relay byte
+// stream, with the certificate and expected-identity checks of an agent
+// connection. target keys the TLS session cache.
+func SecureTunnel(ctx context.Context, conn net.Conn, target string, certInfo *config.CertificateInfo, expected *certs.WendyIdentity) (net.Conn, error) {
+	tlsCfg, err := newAgentTLSConfig(target, certInfo, nil, new(atomic.Int32), new(atomic.Pointer[certs.WendyIdentity]), expected, false, new(atomic.Pointer[certs.IdentityMismatchError]), new(atomic.Pointer[devicepin.PinMismatchError]))
+	if err != nil {
+		return nil, err
+	}
+	transport, err := newIssuerTransport(tlsCfg, certInfo.PemCertificateChain)
+	if err != nil {
+		return nil, err
+	}
+	secured, _, err := transport.ClientHandshake(ctx, target, conn)
+	return secured, err
 }
 
 // UnverifiedPlaintext reports a plaintext connection to an unenrolled device

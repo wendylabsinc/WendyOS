@@ -128,10 +128,15 @@ func installNext(w io.Writer, step, command string) {
 }
 
 // finishLiteInstall ends a Wendy Lite install; the next step is printed only
-// once enrollment, when there is one, has succeeded.
+// once enrollment, when there is one, has succeeded. version can be empty: a
+// local build does not name one.
 func finishLiteInstall(w io.Writer, version string, enroll func() error) error {
 	fmt.Fprintln(w)
-	installResult(w, fmt.Sprintf("Flashed Wendy Lite %s.", version))
+	if version != "" {
+		installResult(w, fmt.Sprintf("Flashed Wendy Lite %s.", version))
+	} else {
+		installResult(w, "Flashed Wendy Lite.")
+	}
 	if enroll != nil {
 		if err := enroll(); err != nil {
 			return err

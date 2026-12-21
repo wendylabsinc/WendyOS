@@ -5,10 +5,13 @@ import (
 	"crypto/rand"
 	"crypto/sha512"
 	"encoding/binary"
+	"net"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/roughtime"
+	"golang.org/x/net/ipv4"
 )
 
 // buildRelayPacket builds a valid WendyDatagram multicast packet for the given
@@ -129,5 +132,40 @@ func TestProcessMulticastPacket_OutOfRangeServerIndex(t *testing.T) {
 	})
 	if _, err := ProcessMulticastPacket(pkt); err == nil {
 		t.Error("expected error for out-of-range server index")
+	}
+}
+
+type recordingMulticastConn struct {
+	joined []string
+}
+
+func (c *recordingMulticastConn) JoinGroup(iface *net.Interface, _ net.Addr) error {
+	c.joined = append(c.joined, iface.Name)
+	return nil
+}
+func (c *recordingMulticastConn) LeaveGroup(*net.Interface, net.Addr) error { return nil }
+func (c *recordingMulticastConn) ReadFrom([]byte) (int, *ipv4.ControlMessage, net.Addr, error) {
+	return 0, nil, nil, net.ErrClosed
+}
+func (c *recordingMulticastConn) SetReadDeadline(time.Time) error { return nil }
+func (c *recordingMulticastConn) Close() error                    { return nil }
+
+func TestRefreshMulticast_SkipsPointToPointAndLoopback(t *testing.T) {
+	conn := &recordingMulticastConn{}
+	mgr := &Manager{
+		multicastInterfaces: func() ([]net.Interface, error) {
+			return []net.Interface{
+				{Index: 1, Name: "lo", Flags: net.FlagUp | net.FlagLoopback | net.FlagMulticast},
+				{Index: 2, Name: "wlan0", Flags: net.FlagUp | net.FlagBroadcast | net.FlagMulticast},
+				{Index: 3, Name: "tailscale0", Flags: net.FlagUp | net.FlagPointToPoint | net.FlagMulticast},
+			}, nil
+		},
+	}
+	joined := make(map[int]net.Interface)
+	group := &net.UDPAddr{IP: net.ParseIP(multicastGroup), Port: multicastPort}
+	mgr.refreshMulticast(conn, group, joined)
+
+	if want := []string{"wlan0"}; !reflect.DeepEqual(conn.joined, want) {
+		t.Fatalf("joined interfaces = %v, want %v", conn.joined, want)
 	}
 }

@@ -22,10 +22,15 @@ func (f initTemplateFixtureTransport) RoundTrip(req *http.Request) (*http.Respon
 // redirect only its archive HTTP request to a controlled local server.
 func installInitTemplateArchiveFixture(t *testing.T) {
 	t.Helper()
+	installInitTemplateArchiveFixtureForTarget(t, "linux", targetWendyOS)
+}
+
+func installInitTemplateArchiveFixtureForTarget(t *testing.T, platform, target string) {
+	t.Helper()
 	archive := buildTestTarball(t, "templates-fixture", "swift", "simple-api", map[string]string{
 		"template.json":                `{"name":"simple-api"}`,
 		"Package.swift":                "// template package for {{.APP_ID}}\n",
-		"wendy.json":                   `{"appId":"{{.APP_ID}}","platform":"linux"}`,
+		"wendy.json":                   fmt.Sprintf(`{"appId":"{{.APP_ID}}","platform":%q}`, platform),
 		"Sources/simple-api/App.swift": "print(\"{{.APP_ID}}\")\n",
 		"asset.bin":                    string([]byte{0, 255, 42}),
 	})
@@ -54,7 +59,7 @@ func installInitTemplateArchiveFixture(t *testing.T) {
 		return previous.RoundTrip(local)
 	})
 	stubFetchRepoMeta(t, &repoMeta{
-		Templates: []repoMetaTemplate{{Name: "simple-api", Languages: []string{"swift"}}},
+		Templates: []repoMetaTemplate{{Name: "simple-api", Targets: []string{target}, Languages: []string{langSwift}}},
 		Languages: []repoMetaLanguage{{Key: "swift", Name: "Swift"}},
 	}, nil)
 	stubNonInteractive(t)

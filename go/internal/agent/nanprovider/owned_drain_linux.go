@@ -12,20 +12,24 @@ import (
 
 // handleRadioHealth accepts only the exact owned NDP incarnation. Capacity
 // reclamation and verified setup deferral are intentional completions, while an
-// ordinary failed session retains the existing failure/cooldown behavior.
-func handleRadioHealth(h radioHealth, active map[string]*radioLink, queue *localmesh.CandidateQueue, attempts map[string]time.Time, now time.Time, emit func(radioPeer)) *radioLink {
+// ordinary failed session backs off after the supplicant has cleared the NDP.
+func handleRadioHealth(h radioHealth, active map[string]*radioLink, queue *localmesh.CandidateQueue, retryAt map[string]time.Time, now time.Time, emit func(radioPeer)) *radioLink {
 	l := active[radioPeerKey(h.Peer, active)]
 	if l == nil || l.draining {
 		return nil
 	}
 	l.health(h.Up, now)
 	if h.Up {
+		l.proofs = h.Proofs
+		l.failed = false
 		queue.Succeeded(h.Peer.NMI)
+		delete(retryAt, h.Peer.NMI)
 	} else if l.peer.Lease.Retired() {
 		queue.Succeeded(l.peer.NMI)
-		delete(attempts, l.peer.NMI)
+		delete(retryAt, l.peer.NMI)
 		l.beginDrain(now, emit)
 	} else {
+		l.failed = true
 		l.since = now.Add(-35 * time.Second)
 		queue.Failed(h.Peer.NMI, now)
 	}
@@ -72,19 +76,21 @@ func (l *radioLink) drainTick(now time.Time, control radioCommander, local strin
 	return nil
 }
 
-func expireRadioLink(l *radioLink, now time.Time, queue *localmesh.CandidateQueue, attempts map[string]time.Time, selection *localmesh.PeerSelection, emit func(radioPeer)) {
+func expireRadioLink(l *radioLink, now time.Time, queue *localmesh.CandidateQueue, selection *localmesh.PeerSelection, emit func(radioPeer)) {
 	if l.draining || !l.expired(now) {
 		return
 	}
 	l.beginDrain(now, emit)
+	l.failed = true
 	queue.Failed(l.peer.NMI, now)
-	rememberRadioAttempt(attempts, l.peer.NMI, now)
 	if selection != nil {
 		selection.Failed(l.peer.Device, localmesh.RadioNAN)
 	}
 }
 
-func finishRadioDisconnect(v map[string]string, local string, active map[string]*radioLink, recovery *radioRecovery, setupRecovery *ndpSetupRecovery, now time.Time, emit func(radioPeer)) {
+// finishRadioDisconnect returns the peer to back off after an owned failure.
+func finishRadioDisconnect(v map[string]string, local string, active map[string]*radioLink, recovery *radioRecovery, setupRecovery *ndpSetupRecovery, now time.Time, emit func(radioPeer)) string {
+	failedPeer := ""
 	if p, ok := disconnectedPeer(v, local, active); ok {
 		key := radioPeerKey(p, active)
 		if key == "" {
@@ -94,10 +100,14 @@ func finishRadioDisconnect(v map[string]string, local string, active map[string]
 			if !l.peer.Lease.Retired() {
 				recovery.setupFailed(l, v)
 				setupRecovery.setupFailed(l, v, now)
+				if l.failed || (!l.healthy && !l.draining) {
+					failedPeer = l.peer.NMI
+				}
 			}
 			l.peer.Lease.Release()
 		}
 		emit(p)
 		delete(active, key)
 	}
+	return failedPeer
 }

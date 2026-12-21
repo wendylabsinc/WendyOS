@@ -121,7 +121,7 @@ func TestLANSelectionKeepsExpectedIdentityAcrossIPRoutes(t *testing.T) {
 						conn = target.Agent
 					}
 				case "version probe":
-					_, _, _, err = resolveLANAgentVersion(ctx, dev)
+					_, _, _, _, err = resolveLANAgentVersion(ctx, dev)
 				case "fleet":
 					conn, err = targetForDevice(dev).connect(ctx)
 				case "power reboot":

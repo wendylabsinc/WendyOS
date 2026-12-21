@@ -119,6 +119,11 @@ func TestRejectedReplacementPreservesEstablishedDeadline(t *testing.T) {
 		t.Fatal("rejected replacement removed established path with reused ID")
 	}
 	v["failure"] = "0"
+	v["peer_ndi"] = "02:00:00:00:00:04"
+	if l.matchesDisconnect(v) {
+		t.Fatal("stale teardown removed a replacement path with the same NDP ID")
+	}
+	v["peer_ndi"] = l.peer.NDI
 	if !l.matchesDisconnect(v) {
 		t.Fatal("established teardown ignored")
 	}

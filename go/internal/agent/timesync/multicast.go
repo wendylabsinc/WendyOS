@@ -137,7 +137,7 @@ func (m *Manager) refreshMulticast(conn multicastPacketConn, group net.Addr, joi
 
 	wanted := make(map[int]net.Interface)
 	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp != 0 && iface.Flags&net.FlagMulticast != 0 && iface.Flags&net.FlagLoopback == 0 {
+		if iface.Flags&net.FlagUp != 0 && iface.Flags&net.FlagMulticast != 0 && iface.Flags&net.FlagLoopback == 0 && iface.Flags&net.FlagPointToPoint == 0 {
 			wanted[iface.Index] = iface
 		}
 	}

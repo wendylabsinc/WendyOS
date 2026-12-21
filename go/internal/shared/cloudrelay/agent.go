@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -68,6 +69,9 @@ type Agent struct {
 	// lostAfter is how long a registered relay must stay down before OnLost.
 	lostAfter    time.Duration
 	registeredAt time.Time
+	// ForwardTLS is the endpoint mTLS config of multiplexed forwards
+	// (TCPMuxFeature). Nil serves every TCP session as one raw connection.
+	ForwardTLS func() (*tls.Config, error)
 }
 
 var errPresenceRefresh = errors.New("refreshing Cloud presence before transport timeout")
@@ -867,6 +871,24 @@ func (a *Agent) serve(ctx context.Context, broker *pb.BrokerInstance, o *pb.Sess
 	if d.Transport == pb.DialTransport_DIAL_TRANSPORT_DATAGRAM {
 		return serveDatagrams(session, d)
 	}
+	// The caller's first frame tells a multiplexed forward from one raw
+	// connection, so a mux-capable agent reads it before dialing the port.
+	first := make(chan relayFrame, 1)
+	go func() { b, half, e := session.Recv(); first <- relayFrame{b, half, e} }()
+	service := string(d.ServiceDescriptor)
+	muxCapable := a.ForwardTLS != nil && service != ApplicationService && !a.isAgentSession(service, int(d.Port))
+	if muxCapable {
+		select {
+		case f := <-first:
+			if f.err == nil && bytes.Equal(f.data, muxPreamble) {
+				return a.serveMux(session, c, d)
+			}
+			first <- f
+		case <-time.After(muxWait):
+		case <-session.ctx.Done():
+			return session.ctx.Err()
+		}
+	}
 	local, err := a.dialInstruction(ctx, d)
 	if err != nil {
 		return err
@@ -897,8 +919,17 @@ func (a *Agent) serve(ctx context.Context, broker *pb.BrokerInstance, o *pb.Sess
 		}
 	}()
 	go func() {
-		for {
-			b, half, e := session.Recv()
+		f := <-first
+		// A preamble after muxWait is a mux caller this session no longer
+		// serves; end it rather than send the caller's handshake to the port.
+		if muxCapable && f.err == nil && bytes.Equal(f.data, muxPreamble) {
+			done <- fmt.Errorf("multiplexed forward started after %s", muxWait)
+			return
+		}
+		if muxCapable && f.err == nil && bytes.Equal(f.data, rawPreamble) {
+			f.data, f.half, f.err = session.Recv()
+		}
+		for b, half, e := f.data, f.half, f.err; ; b, half, e = session.Recv() {
 			if e != nil {
 				if e == io.EOF {
 					e = nil
@@ -950,6 +981,12 @@ func (a *Agent) dialInstruction(ctx context.Context, instruction *pb.DialInstruc
 		port = a.MTLSPort
 	}
 	return dialLocalService(ctx, instruction.Host, strconv.Itoa(port), agentSession)
+}
+
+type relayFrame struct {
+	data []byte
+	half bool
+	err  error
 }
 
 // Admission lasts at most 60 seconds. Files older than the maximum relay

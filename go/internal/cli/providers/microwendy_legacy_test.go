@@ -69,7 +69,11 @@ func TestLegacyLiteSelectsMatchingUserCertificate(t *testing.T) {
 		selected = append(selected, auth.Name)
 		return auth.Certificates[0], "device trust", nil
 	}
-	err := connectWithLegacyCLIIdentities(context.Background(), 2, func(_ tls.Certificate, trust string, _ liteclient.LiteDeviceCAChain) error {
+	LiteLeafResolver = func(context.Context, *config.AuthConfig) (config.CertificateInfo, error) {
+		t.Fatal("a legacy connection asked for a Lite operator leaf")
+		return config.CertificateInfo{}, nil
+	}
+	err := connectWithLegacyCLIIdentities(context.Background(), 2, func(_ tls.Certificate, trust string, _ liteclient.LiteDeviceCAChain, _ liteclient.LiteOperatorLeaf) error {
 		if trust != "device trust" {
 			t.Fatal("lost the selected device trust")
 		}

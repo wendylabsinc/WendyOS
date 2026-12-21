@@ -139,6 +139,10 @@ func TestLiteCameraViewAndWatch(t *testing.T) {
 	for _, name := range []string{"view", "watch"} {
 		t.Run(name, func(t *testing.T) {
 			c := fakeLiteCamera()
+			vga := liteVideoChannel(0, sensorlinkpb.VideoFormat_MJPEG)
+			full := c.manifest.Sensors[1].GetVideo()
+			full.Width, full.Height = 2048, 1536
+			c.manifest.Sensors = append(c.manifest.Sensors, vga)
 			stubLiteCameraTarget(t, c)
 			// Data arrives before the subscribe reply, including another channel.
 			c.onSubscribe = func() {
@@ -202,6 +206,13 @@ func TestLiteCameraList(t *testing.T) {
 }
 
 func TestLiteCameraSelection(t *testing.T) {
+	vga := liteVideoChannel(0, sensorlinkpb.VideoFormat_MJPEG)
+	full := liteVideoChannel(8, sensorlinkpb.VideoFormat_MJPEG)
+	full.GetVideo().Width, full.GetVideo().Height = 2048, 1536
+	secondInput := liteVideoChannel(9, sensorlinkpb.VideoFormat_MJPEG)
+	secondInput.InputId = 2
+	unsupported := liteVideoChannel(10, sensorlinkpb.VideoFormat_CODEC_UNSPECIFIED)
+	unsupported.GetVideo().Width, unsupported.GetVideo().Height = 2592, 1944
 	for _, tc := range []struct {
 		name     string
 		channels []*sensorlinkpb.SensorDescriptor
@@ -211,8 +222,12 @@ func TestLiteCameraSelection(t *testing.T) {
 	}{
 		{name: "empty", err: "no cameras"},
 		{name: "automatic", channels: []*sensorlinkpb.SensorDescriptor{liteVideoChannel(8, sensorlinkpb.VideoFormat_H264)}, want: 8},
-		{name: "explicit zero", channels: []*sensorlinkpb.SensorDescriptor{liteVideoChannel(0, sensorlinkpb.VideoFormat_MJPEG), liteVideoChannel(8, sensorlinkpb.VideoFormat_H264)}, opts: liteCameraOptions{idSet: true}, want: 0},
-		{name: "ambiguous", channels: []*sensorlinkpb.SensorDescriptor{liteVideoChannel(0, sensorlinkpb.VideoFormat_MJPEG), liteVideoChannel(8, sensorlinkpb.VideoFormat_H264)}, err: "multiple cameras"},
+		{name: "highest resolution", channels: []*sensorlinkpb.SensorDescriptor{vga, full}, want: 8},
+		{name: "highest independent of order and unsupported codec", channels: []*sensorlinkpb.SensorDescriptor{unsupported, full, vga}, want: 8},
+		{name: "tie prefers lower channel ID", channels: []*sensorlinkpb.SensorDescriptor{liteVideoChannel(4, sensorlinkpb.VideoFormat_MJPEG), vga}, want: 0},
+		{name: "explicit zero", channels: []*sensorlinkpb.SensorDescriptor{vga, full}, opts: liteCameraOptions{idSet: true}, want: 0},
+		{name: "explicit size", channels: []*sensorlinkpb.SensorDescriptor{full, vga}, opts: liteCameraOptions{width: 640, height: 480}, want: 0},
+		{name: "ambiguous physical inputs", channels: []*sensorlinkpb.SensorDescriptor{vga, full, secondInput}, err: "multiple cameras"},
 		{name: "unknown ID", channels: []*sensorlinkpb.SensorDescriptor{liteVideoChannel(8, sensorlinkpb.VideoFormat_H264)}, opts: liteCameraOptions{idSet: true, id: 1}, err: "no SensorLink video channel matches"},
 		{name: "matching format", channels: []*sensorlinkpb.SensorDescriptor{liteVideoChannel(8, sensorlinkpb.VideoFormat_H264)}, opts: liteCameraOptions{width: 640, height: 480, fps: 15}, want: 8},
 		{name: "unsupported width", channels: []*sensorlinkpb.SensorDescriptor{liteVideoChannel(8, sensorlinkpb.VideoFormat_H264)}, opts: liteCameraOptions{width: 1280}, err: "no SensorLink video channel matches"},

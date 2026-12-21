@@ -183,11 +183,14 @@ name, they must identify the same device.
 
 The calling host allocates virtual IPs from the app's `serviceCIDR`, the
 `10.99.0.0/16` range configured in [step 1](#1-give-the-publishing-app-wendy-net-access).
-The connection still needs a usable local mesh or Cloud route, must authenticate
-the exact tenant/device principal, and must pass the destination's running-app
-port authorization. Keep the hostname in configuration because the virtual IP
-belongs to the calling host. Follow the
-[Wendy Net setup guide](/docs/guides/wendy-net) to establish a local mesh route.
+Both hostname forms prefer a direct Ethernet or infrastructure Wi-Fi connection,
+even when a multihop mesh route exists. The destination agent advertises its
+LAN address and authenticates as the requested device. Its app only needs a
+published port. Allow TCP 43022 for TLS or UDP 43021 for QUIC on the LAN firewall.
+If the direct path is unavailable, the agent tries routed mesh and then the
+authorized Cloud relay. A destination port denial ends the dial. Keep the
+hostname in configuration because the virtual IP belongs to the calling host.
+Follow the [Wendy Net setup guide](/docs/guides/wendy-net) to establish a local mesh route.
 
 For Cloud fallback, both agents need `wendy-app` support and the source
 device needs a `tunnel:request` grant scoped to the destination. See the
@@ -317,12 +320,11 @@ The source device needs an ML-DSA signing certificate. If the Cloud relay
 error says it requires an ML-DSA device request-signing certificate, check
 the source agent's enrollment and renewal logs:
 
-- A device enrolled through pki-core renews automatically. Keep the source
-  agent online with access to Wendy Cloud. It checks at startup and every
-  six hours, and requests an ML-DSA-65 certificate when less than a third of
-  its current certificate's lifetime remains. Retry after the agent logs
-  `device_cert_renewed` and restarts. If it logs
-  `device_cert_renewal_failed`, use the accompanying error to troubleshoot.
+- A device enrolled through pki-core keeps its key when its certificate
+  renews, so renewal never changes a P-256 device to ML-DSA. Enroll the
+  device again: [remove the old enrollment](/docs/advanced/clients/wendy-cli/commands/device/unenroll),
+  then [enroll it](/docs/advanced/clients/wendy-cli/commands/device/enroll)
+  with an updated agent, which creates an ML-DSA-65 key.
 - For a device enrolled through the older Cloud issuer, arrange enrollment
   through pki-core with your Wendy Cloud administrator. If a pki-core
   device's certificate has already expired, ask the administrator for

@@ -80,11 +80,16 @@ func (ca renewCA) issue(t *testing.T, pub crypto.PublicKey, notBefore, notAfter 
 // tenth of its lifetime left, and points renewal at endpoint.
 func enrolledForRenewal(t *testing.T, ca renewCA, endpoint string, roots *x509.CertPool) (*ProvisioningService, string, string) {
 	t.Helper()
-	dir := t.TempDir()
 	keyPEM, err := certs.GenerateKeyPair()
 	if err != nil {
 		t.Fatal(err)
 	}
+	return enrolledForRenewalWithKey(t, ca, endpoint, roots, keyPEM)
+}
+
+func enrolledForRenewalWithKey(t *testing.T, ca renewCA, endpoint string, roots *x509.CertPool, keyPEM string) (*ProvisioningService, string, string) {
+	t.Helper()
+	dir := t.TempDir()
 	signer, err := certs.ParseSigningPrivateKeyPEM([]byte(keyPEM))
 	if err != nil {
 		t.Fatal(err)
@@ -164,10 +169,25 @@ func renewJSON(t *testing.T, w http.ResponseWriter, code int, v any) {
 	}
 }
 
-func TestRenewalSwitchesP256DeviceToMLDSA65(t *testing.T) {
+// csrIsForKey fails unless the renewal CSR carries keyPEM's public key.
+func csrIsForKey(t *testing.T, csr *x509.CertificateRequest, keyPEM []byte) {
+	t.Helper()
+	signer, err := certs.ParseSigningPrivateKeyPEM(keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pub, ok := csr.PublicKey.(interface{ Equal(crypto.PublicKey) bool }); !ok || !pub.Equal(signer.Public()) {
+		t.Fatalf("renewal CSR key %T is not the device's existing key %T", csr.PublicKey, signer.Public())
+	}
+}
+
+// sem 2026-12-01: a device renews with the key it holds; a P-256 device stays
+// P-256 until it enrols again.
+func TestRenewalP256DeviceRenewsWithItsKey(t *testing.T) {
 	ca := newRenewCA(t)
 	f, endpoint, roots := startFakeRenew(t, renewed(t, ca))
 	svc, dir, oldLeaf := enrolledForRenewal(t, ca, endpoint, roots)
+	_, _, oldKey := svc.ProvisioningCerts()
 
 	ok, err := svc.RenewIfDue(context.Background(), time.Now())
 	if err != nil || !ok {
@@ -179,19 +199,20 @@ func TestRenewalSwitchesP256DeviceToMLDSA65(t *testing.T) {
 	if old, _ := storedDeviceLeaf(oldLeaf); len(f.presented) == 0 || !f.presented[0].Equal(old) {
 		t.Fatal("renewal did not present the current leaf over mTLS")
 	}
-	if pub, ok := f.csr.PublicKey.(*mldsa.PublicKey); !ok || pub.Parameters() != mldsa.MLDSA65() {
-		t.Fatalf("renewal CSR key = %T, want ML-DSA-65", f.csr.PublicKey)
-	}
+	csrIsForKey(t, f.csr, oldKey)
 
-	// Algorithm in use, after a restart: the stored identity is ML-DSA-65.
+	// After a restart: a new P-256 certificate for the same key.
 	reloaded := NewProvisioningService(zap.NewNop(), dir)
 	certPEM, _, keyPEM := reloaded.ProvisioningCerts()
+	if certPEM == oldLeaf || string(keyPEM) != string(oldKey) {
+		t.Fatal("renewal did not keep the device key with a new certificate")
+	}
 	pair, err := certs.TLSKeyPair(certPEM, "", string(keyPEM))
 	if err != nil {
 		t.Fatalf("renewed identity does not load: %v", err)
 	}
-	if key, ok := pair.PrivateKey.(*mldsa.PrivateKey); !ok || key.PublicKey().Parameters() != mldsa.MLDSA65() {
-		t.Fatalf("device key in use = %T, want ML-DSA-65", pair.PrivateKey)
+	if _, ok := pair.PrivateKey.(*ecdsa.PrivateKey); !ok {
+		t.Fatalf("device key in use = %T, want P-256", pair.PrivateKey)
 	}
 	if _, err := os.Stat(filepath.Join(dir, pendingDeviceKeyFile)); !os.IsNotExist(err) {
 		t.Fatal("pending renewal key left behind")
@@ -218,7 +239,7 @@ func TestRenewalFetchesLiteIssuersBeforeRequestingANewIdentity(t *testing.T) {
 	fetch := fetchLiteIssuers
 	t.Cleanup(func() { fetchLiteIssuers = fetch })
 	var fetching bool
-	fetchLiteIssuers = func(context.Context, *url.URL) (string, error) {
+	fetchLiteIssuers = func(context.Context, *url.URL, *http.Client) (string, error) {
 		fetching = true
 		if calls := frontend.requests.Load(); calls != 0 {
 			t.Errorf("renewal endpoint called %d times before optional EST fetch", calls)
@@ -238,11 +259,15 @@ func TestRenewalFetchesLiteIssuersBeforeRequestingANewIdentity(t *testing.T) {
 }
 
 // Steady state: an ML-DSA-65 device renews again over mTLS with its ML-DSA-65
-// leaf and stays ML-DSA-65.
+// leaf and the same ML-DSA-65 key.
 func TestRenewalMLDSA65DeviceRenewsAgain(t *testing.T) {
 	ca := newRenewCA(t)
 	f, endpoint, roots := startFakeRenew(t, renewed(t, ca))
-	svc, dir, _ := enrolledForRenewal(t, ca, endpoint, roots)
+	mldsaKey, err := certs.GenerateMLDSAKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, dir, _ := enrolledForRenewalWithKey(t, ca, endpoint, roots, mldsaKey)
 	if ok, err := svc.RenewIfDue(context.Background(), time.Now()); !ok || err != nil {
 		t.Fatalf("first RenewIfDue = %v, %v", ok, err)
 	}
@@ -259,13 +284,11 @@ func TestRenewalMLDSA65DeviceRenewsAgain(t *testing.T) {
 	if leaf, _ := storedDeviceLeaf(firstCert); len(f.presented) == 0 || !f.presented[0].Equal(leaf) {
 		t.Fatal("second renewal did not present the ML-DSA-65 leaf over mTLS")
 	}
-	if pub, ok := f.csr.PublicKey.(*mldsa.PublicKey); !ok || pub.Parameters() != mldsa.MLDSA65() {
-		t.Fatalf("renewal CSR key = %T, want ML-DSA-65", f.csr.PublicKey)
-	}
+	csrIsForKey(t, f.csr, []byte(mldsaKey))
 
 	certPEM, _, keyPEM := NewProvisioningService(zap.NewNop(), dir).ProvisioningCerts()
-	if certPEM == firstCert || string(keyPEM) == string(firstKey) {
-		t.Fatal("reloaded identity is still the first renewal's")
+	if certPEM == firstCert || string(keyPEM) != string(firstKey) || string(keyPEM) != mldsaKey {
+		t.Fatal("second renewal did not keep the device key with a new certificate")
 	}
 	leaf, err := storedDeviceLeaf(certPEM)
 	if err != nil {
@@ -580,32 +603,6 @@ func TestRenewalDoesNotFollowRedirects(t *testing.T) {
 	}
 	if f.requests.Load() != 1 {
 		t.Fatalf("renew requests = %d, want 1", f.requests.Load())
-	}
-}
-
-// Once the renewed certificate is saved the renewal has happened: a failed key
-// move must not read as a failure (that would start another renewal and
-// overwrite the only matching key); the restart adopts the pending key.
-func TestRenewalCommittedCertificateSurvivesKeyWriteFailure(t *testing.T) {
-	ca := newRenewCA(t)
-	_, endpoint, roots := startFakeRenew(t, renewed(t, ca))
-	svc, dir, _ := enrolledForRenewal(t, ca, endpoint, roots)
-	keyPath := filepath.Join(dir, "device-key.pem")
-	if err := os.Remove(keyPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(keyPath, 0o700); err != nil { // makes WriteDeviceKey fail
-		t.Fatal(err)
-	}
-	if ok, err := svc.RenewIfDue(context.Background(), time.Now()); !ok || err != nil {
-		t.Fatalf("RenewIfDue = %v, %v; want renewed despite the key write failure", ok, err)
-	}
-	if err := os.Remove(keyPath); err != nil {
-		t.Fatal(err)
-	}
-	certPEM, _, keyPEM := NewProvisioningService(zap.NewNop(), dir).ProvisioningCerts()
-	if _, err := certs.TLSKeyPair(certPEM, "", string(keyPEM)); err != nil || !isMLDSA65Key(keyPEM) {
-		t.Fatalf("restart did not recover the renewed identity: %v", err)
 	}
 }
 

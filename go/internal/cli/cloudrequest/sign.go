@@ -71,8 +71,8 @@ type Signer struct {
 // Invoke calls an operator-signed method with req wrapped in the
 // wendycloud.v2.SignedRequest envelope it takes (WDY-3458): payload is req
 // serialized once, payload_type its message name, and signature a JWS whose
-// body_sha256 binds exactly those payload bytes. Nothing is added to the call's
-// metadata.
+// body_sha256 binds exactly those payload bytes. The call's metadata gains only
+// x-correlation-id, set to the signed correlation_id.
 //
 // The JWS names the operator leaf by kid (WDY-3463) once the leaf is
 // registered, which happens once per process with RegisterOperatorLeaf, signed
@@ -108,7 +108,9 @@ func invoke(ctx context.Context, conn grpc.ClientConnInterface, auth *config.Aut
 		return fmt.Errorf("%s requires an operator certificate; run 'wendy auth login'", method)
 	}
 	// Registration, retries and later calls adopt an existing operation ID.
-	correlationID, err := CorrelationID(ctx)
+	// It also goes in x-correlation-id, which Cloud refuses when it differs
+	// from the signed one, so CorrelationIDDialOptions adopts it instead of minting.
+	ctx, correlationID, err := withCorrelationID(ctx)
 	if err != nil {
 		return err
 	}

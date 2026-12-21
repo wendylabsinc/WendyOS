@@ -3,12 +3,14 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/analytics"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -305,9 +307,12 @@ func TestInstallDesktopOffersLoginWhenLoggedOut(t *testing.T) {
 			stubInteractive(t)
 			setTempConfig(t, &config.Config{})
 			asked := 0
-			confirmInstallLogin = func() (bool, error) {
+			promptInstallAccess = func(bool) (string, error) {
 				asked++
-				return tc.login, nil
+				if tc.login {
+					return accessCloud, nil
+				}
+				return accessOpen, nil
 			}
 			logins := 0
 			stubEnrollmentLogin(t, func(context.Context, oidcLoginOptions) error {
@@ -364,7 +369,10 @@ func TestInstallDesktopOffersSignInWhenLoginExpired(t *testing.T) {
 			auth := expiredEnrollmentAuth(t)
 			auth.CloudGRPC = "cloud.wendy.dev:443"
 			setTempConfig(t, &config.Config{Auth: []config.AuthConfig{*auth}})
-			confirmPreEnroll = func() (bool, error) { return true, nil }
+			promptInstallAccess = func(bool) (string, error) { return accessCloud, nil }
+			if !tc.signIn {
+				confirmContinueUnenrolled = func() (bool, error) { return true, nil }
+			}
 			freshPEM := testCertPEM(t, time.Now().Add(time.Hour))
 			logins := 0
 			stubEnrollmentLogin(t, func(context.Context, oidcLoginOptions) error {
@@ -395,6 +403,95 @@ func TestInstallDesktopOffersSignInWhenLoginExpired(t *testing.T) {
 			if logins != 0 || len(*minted) != 0 || strings.Contains(out, "WENDY_ENROLLMENT_TOKEN") {
 				t.Fatalf("sign-ins = %d, tokens = %d; want the unenrolled command:\n%s", logins, len(*minted), out)
 			}
+		})
+	}
+}
+
+// desktopDeviceTypes maps each desktop --device-type value to its machine label.
+var desktopDeviceTypes = map[string]string{
+	linuxDesktopValue: linuxDesktopMachineLabel,
+	headlessMacValue:  headlessMacMachineLabel,
+}
+
+// stubDesktopFlagInstall runs `wendy install` as a script does: no terminal and
+// no login. It returns a manifest bucket that counts what is read from it.
+func stubDesktopFlagInstall(t *testing.T) *manifestServer {
+	t.Helper()
+	stubSessionTerminals(t, false, false, nil)
+	analytics.Disable()
+	origLoad, origTok := linuxDesktopConfigLoad, linuxDesktopTokenFn
+	t.Cleanup(func() { linuxDesktopConfigLoad, linuxDesktopTokenFn = origLoad, origTok })
+	linuxDesktopConfigLoad = func() (*config.Config, error) { return &config.Config{}, nil }
+	linuxDesktopTokenFn = func(context.Context, *config.AuthConfig, string, int32) (string, time.Time, error) {
+		t.Error("minted an enrollment token without a login")
+		return "", time.Time{}, errors.New("no login")
+	}
+	return serveCountedManifests(t, listedManifests())
+}
+
+// --device-type linux-desktop and headless-mac print the agent.sh command, as
+// the same rows of the picker do. Neither is a manifest device, so the
+// manifest is not read.
+func TestInstallDesktopDeviceTypesPrintTheCommandWithoutTheManifest(t *testing.T) {
+	for value, label := range desktopDeviceTypes {
+		t.Run(value, func(t *testing.T) {
+			server := stubDesktopFlagInstall(t)
+
+			var err error
+			out := captureStdout(t, func() {
+				err = runInstallCommand("--device-type", value, "--no-wifi", "--device-name", "e2e-desktop-check")
+			})
+
+			if err != nil {
+				t.Fatalf("--device-type %s: %v", value, err)
+			}
+			if !strings.Contains(out, "your "+label) || !strings.Contains(out, "  "+linuxDesktopCommand("", "", label)+"\n") {
+				t.Fatalf("--device-type %s did not print the %s install command:\n%s", value, label, out)
+			}
+			server.wantRequests(t, map[string]int{})
+		})
+	}
+}
+
+// A PR builds no agent installer, so under --pr the picker offers no desktop
+// target. The flag is refused there too, instead of ignoring --pr.
+func TestInstallDesktopDeviceTypeIsNotBuiltByAPR(t *testing.T) {
+	stubSessionTerminals(t, false, false, nil)
+	analytics.Disable()
+	serveCountedManifests(t, map[string]string{
+		"pr/77/manifests/master.json": `{"devices":{"raspberry-pi-5":{"latest_nightly":"pr-77","manifest_path":"pr/77/manifests/pi5.json"}}}`,
+	})
+
+	err := runInstallCommand("--pr", "77", "--device-type", linuxDesktopValue)
+	if want := `device "linux-desktop" not built by PR 77 (built: raspberry-pi-5)`; err == nil || err.Error() != want {
+		t.Fatalf("err = %v; want %q", err, want)
+	}
+}
+
+// --close on a desktop target is refused with the next step, and nothing
+// before the refusal says that the device will start Closed.
+func TestInstallCloseRefusedForDesktopDeviceTypes(t *testing.T) {
+	for value, label := range desktopDeviceTypes {
+		t.Run(value, func(t *testing.T) {
+			server := stubDesktopFlagInstall(t)
+			var printed bytes.Buffer
+			cmd := newOSInstallCmd()
+			cmd.SilenceUsage, cmd.SilenceErrors = true, true // as under the root command
+			cmd.SetOut(&printed)
+			cmd.SetErr(&printed)
+			cmd.SetArgs([]string{"--close", "--device-type", value, "--no-wifi", "--device-name", "e2e-desktop-check"})
+
+			var err error
+			stdout := captureStdout(t, func() { err = cmd.Execute() })
+
+			want := "--close is not supported for " + label + " installs"
+			if err == nil || !IsUsageError(err) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "wendy device access close") {
+				t.Fatalf("err = %v; want the usage error %q naming wendy device access close", err, want)
+			}
+			if out := printed.String() + stdout; strings.Contains(out, "will start Closed") {
+				t.Errorf("said the device will start Closed before refusing --close:\n%s", out)
+			}
+			server.wantRequests(t, map[string]int{})
 		})
 	}
 }

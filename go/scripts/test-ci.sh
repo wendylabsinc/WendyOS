@@ -116,10 +116,19 @@ run_test() {
         ((PASS_COUNT++))
     else
         echo -e "${RED}FAIL${RESET} (exit $rc)"
-        echo "    Output: $(echo "$output" | tail -10)"
+        # A failed registry fallback can follow an earlier chunk-deploy error.
+        printf '%s\n' "$output"
         ((FAIL_COUNT++))
     fi
     return $rc
+}
+
+# The hardware workflow supplies a fresh builder name and a Docker Hub mirror.
+create_ci_oci_builder() {
+    [[ -n "${WENDY_CI_BUILDKIT_CONFIG:-}" ]] || return 0
+    docker buildx create --name "${WENDY_BUILDX_BUILDER:?}-oci" \
+        --driver docker-container --driver-opt network=host \
+        --buildkitd-config "$WENDY_CI_BUILDKIT_CONFIG"
 }
 
 # A per-run docker-container builder is shared by every integration fixture.
@@ -138,7 +147,8 @@ prepare_ci_oci_retry() {
         local builder="${WENDY_BUILDX_BUILDER}-oci"
         echo "    BuildKit daemon failed; recreating disposable CI builder $builder and retrying once"
         docker buildx rm "$builder" --force >/dev/null 2>&1 || true
-        return 0
+        create_ci_oci_builder
+        return $?
     fi
 
     # `wendy run` prints the builder's error in its build failure details
@@ -453,6 +463,8 @@ echo -e "${BOLD}==> Running ${#TESTS[@]} test(s)${RESET}"
 echo ""
 
 # ── Test loop ────────────────────────────────────────────────────────
+
+create_ci_oci_builder || exit 1
 
 for test_name in "${TESTS[@]}"; do
     test_dir="$TESTS_DIR/$test_name"

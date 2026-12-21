@@ -12,6 +12,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -32,7 +33,10 @@ import (
 
 func runtimeSecretFixture(t *testing.T) (*cloudpbv2.DeviceAssignment, string, string, string) {
 	t.Helper()
-	raw, err := os.ReadFile("../services/testdata/app-secrets-v1.json")
+	// CI runs the compiled test binary from the repository root, so the
+	// fixture is found next to this source file, not the working directory.
+	_, self, _, _ := runtime.Caller(0)
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(self), "../services/testdata/app-secrets-v1.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

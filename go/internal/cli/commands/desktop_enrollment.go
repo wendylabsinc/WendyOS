@@ -161,7 +161,7 @@ func saveEnrollmentBinding(prior *grpcclient.AgentConnection, auth *config.AuthC
 		}
 	}
 	keys := []string{name, selectedKey}
-	return config.Update(func(cfg *config.Config) (bool, error) {
+	err := config.Update(func(cfg *config.Config) (bool, error) {
 		for _, key := range keys {
 			if key == "" {
 				continue
@@ -188,6 +188,19 @@ func saveEnrollmentBinding(prior *grpcclient.AgentConnection, auth *config.AuthC
 		}
 		return changed, nil
 	})
+	if err != nil {
+		return err
+	}
+	// Retire only names now covered by the verified cloud binding, and only
+	// if their saved key matches the device that performed enrollment.
+	if spki := prior.LocalDeviceKey(); len(spki) > 0 {
+		pins, err := openLocalPinStoreFn()
+		if err != nil {
+			return err
+		}
+		return pins.ForgetLocal(spki, keys...)
+	}
+	return nil
 }
 
 // TCP enrollment closes the plaintext listener. Use the selected account and

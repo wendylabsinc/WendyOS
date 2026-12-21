@@ -140,12 +140,28 @@ func TestRepairForcedOpenAuthOnceRetriesWithoutMarker(t *testing.T) {
 	path, log := writeFakeNMCLI(t, reply{args: listUUIDs, code: 8})
 	n := &NMCLINetworkManager{logger: zap.NewNop(), nmcliPath: path}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
-	defer cancel()
-	n.RepairForcedOpenAuthOnce(ctx)
-	if tries := len(callsWithPrefix(readCalls(t, log), listUUIDs)); tries < 2 {
-		t.Errorf("listed profiles %d times; want retries until the deadline", tries)
+	ctx, cancel := context.WithCancel(testDeadline(t))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		n.RepairForcedOpenAuthOnce(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	// Let the fake nmcli record a retry before cancelling. Starting two
+	// subprocesses can take longer than the repair's test retry interval.
+	for len(callsWithPrefix(readCalls(t, log), listUUIDs)) < 2 {
+		select {
+		case <-done:
+			t.Fatal("repair stopped before listing profiles twice")
+		case <-time.After(authRepairRetry):
+		}
 	}
+	cancel()
+	<-done
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Errorf("marker written although no pass completed")
 	}
