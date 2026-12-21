@@ -240,6 +240,20 @@ func validateDiscoveryRules(p ServiceDiscoveryPolicy) error {
 	return nil
 }
 
+// MarshalJSON also writes "host" and "container", the only keys agents
+// released before externalPort and containerPort read.
+func (p PortMapping) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Host          uint16   `json:"host"`
+		Container     uint16   `json:"container"`
+		ExternalPort  uint16   `json:"externalPort"`
+		ContainerPort uint16   `json:"containerPort"`
+		Protocol      string   `json:"protocol,omitempty"`
+		Expose        []string `json:"expose,omitempty"`
+		BindAddress   string   `json:"bindAddress,omitempty"`
+	}{p.Host, p.Container, p.Host, p.Container, p.Protocol, p.Expose, p.BindAddress})
+}
+
 func (p *PortMapping) UnmarshalJSON(data []byte) error {
 	var fields struct {
 		ContainerPort *uint16  `json:"containerPort"`
