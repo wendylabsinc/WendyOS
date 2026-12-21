@@ -78,6 +78,11 @@ type Manager struct {
 	streamPreRoll     []bufferedStreamRecord
 	streamPreRollSize int
 	mu                sync.Mutex
+	// One full-file pass for rolling campaigns at a time, including on
+	// shutdown. Never acquired with mu held.
+	rollingSeal    sync.Mutex
+	preparingStore sync.Mutex
+	preparedStore  *rollingScan
 	// campaignMu serializes campaign plan writes. It is separate from mu
 	// because deploying a plan touches no episode state and must not queue
 	// behind (or block) recording, and because DeployCampaign resolves audio
@@ -133,6 +138,10 @@ type Manager struct {
 	// eviction tests drive a store small enough to evict deterministically.
 	maxQuota int64
 	reserve  int64
+	// quotaRevision invalidates an unlocked eviction review if a campaign
+	// starts, an episode is published or removed, or an upload changes tier.
+	// Pins and quota limits are always read directly under the lock.
+	quotaRevision uint64
 	// location records where the store is, why, and where campaign plans
 	// live; see StoreLocation.
 	location StoreLocation
@@ -220,7 +229,7 @@ func (m *Manager) Sources(ctx context.Context) []Source {
 	m.mu.Unlock()
 	out := DiscoverSources()
 	if provider != nil {
-		out = append(out, provider(ctx)...)
+		out = appendRecordingSources(out, provider(ctx))
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -247,7 +256,19 @@ func (m *Manager) discoverSources() []Source {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sourceDiscoveryTimeout)
 	defer cancel()
-	return append(out, provider(ctx)...)
+	return appendRecordingSources(out, provider(ctx))
+}
+
+// A reserved Go2 camera is visible only to the owner's live detector. Keep
+// even its serial out of general inventories and unavailable-source manifests
+// if a recording adapter ever advertises it.
+func appendRecordingSources(out, sources []Source) []Source {
+	for _, s := range sources {
+		if s.Kind != "camera" || !strings.HasPrefix(s.ID, "unitree:") {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 type bufferedRecord struct {
@@ -263,12 +284,13 @@ type bufferedRecord struct {
 }
 
 type ApplicationRecord struct {
-	Version    int            `json:"version"`
-	Type       string         `json:"type"`
-	Name       string         `json:"name,omitempty"`
-	Model      string         `json:"model,omitempty"`
-	Value      any            `json:"value,omitempty"`
-	Attributes map[string]any `json:"attributes,omitempty"`
+	Version    int                  `json:"version"`
+	Type       string               `json:"type"`
+	Target     *CampaignEventTarget `json:"target,omitempty"`
+	Name       string               `json:"name,omitempty"`
+	Model      string               `json:"model,omitempty"`
+	Value      any                  `json:"value,omitempty"`
+	Attributes map[string]any       `json:"attributes,omitempty"`
 	// Inputs binds this record to the harness samples it was computed from, by
 	// the same (source_id, sample_id) pair the app read from the agent-fed
 	// node. It is optional: a record that names no inputs is
@@ -310,6 +332,7 @@ type activeEpisode struct {
 	// capturesApplications reports whether the applications source was
 	// selected; episodes that excluded it receive no application records.
 	capturesApplications bool
+	continuous           bool
 	// drain is how long this episode stays open for records after its capture
 	// adapters have stopped, so that a record an application writes about the
 	// samples it just read is still filed into this episode instead of the
@@ -473,23 +496,56 @@ func (m *Manager) Start(opts StartOptions) (Manifest, error) {
 	// because a provider is entitled to call Warnf, Status or ActiveSession,
 	// all of which take the same mutex. Sources() has always called the
 	// provider without the lock for exactly this reason.
-	scan, err := scanEpisodeStore(m.root)
+	start := time.Now()
+	var prepared *rollingScan
+	if opts.ContinuousCampaign {
+		prepared = m.takeRollingScan()
+	}
+	scan, err := scanEpisodeStoreWith(m.root, prepared)
 	if err != nil {
 		return Manifest{}, err
 	}
+	scanned := time.Now()
 	discovered := m.discoverSources()
+	discoveredAt := time.Now()
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.active[key] != nil {
-		if key == AdHocEpisodeKey {
-			return Manifest{}, errors.New("an episode is already active")
+	for {
+		m.mu.Lock()
+		if m.active[key] != nil {
+			m.mu.Unlock()
+			if key == AdHocEpisodeKey {
+				return Manifest{}, errors.New("an episode is already active")
+			}
+			return Manifest{}, fmt.Errorf("an episode is already active for campaign %s", key)
 		}
-		return Manifest{}, fmt.Errorf("an episode is already active for campaign %s", key)
+		err = m.enforceQuotaLocked(scan)
+		if review, ok := err.(*quotaReview); ok {
+			m.mu.Unlock()
+			scan, err = review.scan(m.root, prepared)
+			if err != nil {
+				return Manifest{}, err
+			}
+			continue
+		}
+		if !errors.Is(err, errRefreshQuota) {
+			break
+		}
+		m.mu.Unlock()
+		scan, err = scanEpisodeStore(m.root)
+		if err != nil {
+			return Manifest{}, err
+		}
+		// The fallback walk may be long enough for devices to disappear.
+		// Preserve the final inventory check immediately before admission.
+		scanned = time.Now()
+		discovered = m.discoverSources()
+		discoveredAt = time.Now()
 	}
-	if err := m.enforceQuotaLocked(scan); err != nil {
+	defer m.mu.Unlock()
+	if err != nil {
 		return Manifest{}, err
 	}
+	admitted := time.Now()
 	origin, err := readBootTime()
 	if err != nil {
 		return Manifest{}, err
@@ -544,7 +600,17 @@ func (m *Manager) Start(opts StartOptions) (Manifest, error) {
 			m.warnf("%s", note)
 		}
 	}
-	selected, err := selectSources(discovered, include, exclude)
+	// The campaign resolver used an earlier inventory. A microphone unplugged
+	// since then must cost a continuous segment only that microphone.
+	if opts.ContinuousCampaign {
+		var absent []Source
+		include, absent = recheckContinuousSources(discovered, include)
+		opts.UnresolvedSources = append(opts.UnresolvedSources, absent...)
+	}
+	var selected []Source
+	if len(include) != 0 || len(opts.Sources) == 0 {
+		selected, err = selectSources(discovered, include, exclude)
+	}
 	if err != nil {
 		_ = os.Remove(dir)
 		return Manifest{}, err
@@ -618,9 +684,10 @@ func (m *Manager) Start(opts StartOptions) (Manifest, error) {
 			manifest.Calibrations = append(manifest.Calibrations, Calibration{Source: source, Revision: revision})
 		}
 	}
-	capturesApplications := false
+	capturesApplications, capturesTelemetry := false, false
 	for _, source := range selected {
 		capturesApplications = capturesApplications || source.ID == "applications"
+		capturesTelemetry = capturesTelemetry || source.ID == "telemetry"
 	}
 	if capturesApplications {
 		if err := os.WriteFile(filepath.Join(dir, "events.jsonl"), nil, 0o640); err != nil {
@@ -628,13 +695,10 @@ func (m *Manager) Start(opts StartOptions) (Manifest, error) {
 			return Manifest{}, err
 		}
 	}
-	for _, source := range selected {
-		if source.ID == "telemetry" {
-			if err := os.WriteFile(filepath.Join(dir, "telemetry.jsonl"), nil, 0o640); err != nil {
-				_ = os.RemoveAll(dir)
-				return Manifest{}, err
-			}
-			break
+	if capturesTelemetry {
+		if err := os.WriteFile(filepath.Join(dir, "telemetry.jsonl"), nil, 0o640); err != nil {
+			_ = os.RemoveAll(dir)
+			return Manifest{}, err
 		}
 	}
 	if capturesApplications {
@@ -676,12 +740,19 @@ func (m *Manager) Start(opts StartOptions) (Manifest, error) {
 		_ = os.RemoveAll(dir)
 		return Manifest{}, err
 	}
-	a := &activeEpisode{key: key, dir: dir, manifest: manifest, capturesApplications: capturesApplications, drain: opts.DrainDuration, awaitConsensus: deferConsensus}
+	a := &activeEpisode{key: key, dir: dir, manifest: manifest, capturesApplications: capturesApplications,
+		continuous: opts.ContinuousCampaign, drain: opts.DrainDuration, awaitConsensus: deferConsensus}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	a.done = make(chan struct{})
-	go m.sampleEpisode(ctx, a)
+	go m.sampleEpisode(ctx, a, capturesTelemetry)
 	m.active[key] = a
+	m.quotaRevision++
+	if opts.ContinuousCampaign && opts.SourceResolution+admitted.Sub(start) >= 500*time.Millisecond {
+		m.warnf("slow continuous recording start: source resolution %v, store scan %v (%d prepared), source recheck %v, quota and lock %v",
+			opts.SourceResolution.Round(time.Millisecond), scanned.Sub(start).Round(time.Millisecond), scan.reused,
+			discoveredAt.Sub(scanned).Round(time.Millisecond), admitted.Sub(discoveredAt).Round(time.Millisecond))
+	}
 	return snapshotManifest(manifest), nil
 }
 
@@ -772,10 +843,14 @@ func (m *Manager) ApplyCaptureResults(key string, results []CaptureResult) error
 				stats.ActualOffset = *result.ActualOffset
 			}
 			stats.Count = result.Count
+			stats.AudioActivity = result.AudioActivity
 			stats.Drops = result.Drops
 			stats.ArmedDrops = result.ArmedDrops
 			if result.DropAccounting != "" {
 				stats.DropAccounting = result.DropAccounting
+				if result.DropAccounting == DropAccountingSourceAbsent {
+					stats.Source.Healthy = false
+				}
 			}
 			stats.MappingError = result.MappingError
 			stats.Discontinuities = result.Discontinuities
@@ -816,10 +891,10 @@ func (m *Manager) interrupt(key, reason string, drain bool) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, err
 	}
-	return m.finalize(a, "interrupted", reason)
+	return m.finalize(a, "interrupted", reason, nil)
 }
 
-func (m *Manager) sampleEpisode(ctx context.Context, a *activeEpisode) {
+func (m *Manager) sampleEpisode(ctx context.Context, a *activeEpisode, capturesTelemetry bool) {
 	defer close(a.done)
 	clockTicker := time.NewTicker(5 * time.Minute)
 	defer clockTicker.Stop()
@@ -828,18 +903,26 @@ func (m *Manager) sampleEpisode(ctx context.Context, a *activeEpisode) {
 		// the manifest is rewritten under the manager lock when it lands.
 		go m.queryAndAttachConsensus(ctx, a, true)
 	}
-	telemetryTicker := time.NewTicker(time.Second)
-	defer telemetryTicker.Stop()
+	// A nil channel disables only telemetry. Clock observations continue
+	// for every episode, including those that did not select telemetry.
+	var telemetryTicks <-chan time.Time
+	var sampleTelemetry func() map[string]any
+	if capturesTelemetry {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		telemetryTicks = ticker.C
+		sampleTelemetry = newTelemetrySampler()
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-telemetryTicker.C:
+		case <-telemetryTicks:
 			now, err := readBootTime()
 			if err != nil {
 				continue
 			}
-			sample := map[string]any{"episode_nanos": now - a.manifest.RequestBootNanos, "agent_receipt_boottime_nanos": now, "values": telemetryValues()}
+			sample := map[string]any{"episode_nanos": now - a.manifest.RequestBootNanos, "agent_receipt_boottime_nanos": now, "values": sampleTelemetry()}
 			// A row lost to a full disk or an I/O error used to vanish
 			// silently: the sampler took the next tick and the manifest went on
 			// saying drop_accounting "unavailable", so an episode with an hour
@@ -931,6 +1014,8 @@ type evictionCandidate struct {
 // blocked behind one episode's start. The scan needs no manager state, so it
 // runs before the lock is taken and only the decision is made under it.
 type storeScan struct {
+	reused     int
+	reviewed   *quotaReview
 	used       int64
 	candidates []evictionCandidate
 	// partialBytes is what the in-flight .partial directories occupy. They are
@@ -960,6 +1045,10 @@ func dirBytes(dir string) int64 {
 const unrecoverableSuffix = ".unrecoverable"
 
 func scanEpisodeStore(root string) (storeScan, error) {
+	return scanEpisodeStoreWith(root, nil)
+}
+
+func scanEpisodeStoreWith(root string, prepared *rollingScan) (storeScan, error) {
 	var scan storeScan
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -967,6 +1056,12 @@ func scanEpisodeStore(root string) (storeScan, error) {
 	}
 	for _, e := range entries {
 		if !e.IsDir() {
+			continue
+		}
+		if cached, ok := prepared.lookup(e); ok {
+			scan.used += cached.size
+			scan.candidates = append(scan.candidates, cached)
+			scan.reused++
 			continue
 		}
 		dir := filepath.Join(root, e.Name())
@@ -1003,10 +1098,7 @@ func scanEpisodeStore(root string) (storeScan, error) {
 			scan.readFailures = append(scan.readFailures, e.Name())
 			continue
 		}
-		scan.candidates = append(scan.candidates, evictionCandidate{
-			path: dir, started: mf.StartedUnixNanos, size: size,
-			id: mf.ID, campaign: mf.Trigger.CampaignName, tier: evictionTier(mf.Upload.State),
-		})
+		scan.candidates = append(scan.candidates, sealedCandidate(dir, size, mf))
 	}
 	return scan, nil
 }
@@ -1067,6 +1159,9 @@ func appendRoughtimeEvidence(dir string, c timesync.Consensus) (retErr error) {
 // enforceQuotaLocked evicts against an already-taken store scan. Callers hold
 // m.mu; the scan itself was taken without it.
 func (m *Manager) enforceQuotaLocked(scan storeScan) error {
+	if scan.reviewed != nil && scan.reviewed.revision != m.quotaRevision {
+		return errRefreshQuota
+	}
 	total, free, err := diskSpace(m.root)
 	if err != nil {
 		return errStoreUnreadable(m.root, err)
@@ -1077,9 +1172,6 @@ func (m *Manager) enforceQuotaLocked(scan storeScan) error {
 	}
 	reserve := m.reserve
 	used := scan.used
-	for _, name := range scan.readFailures {
-		m.warnf("Wendy Data can't read the manifest of episode %s; its bytes count toward the store's limit, but it can never be uploaded or removed to make room", name)
-	}
 	candidates := make([]evictionCandidate, 0, len(scan.candidates))
 	for _, c := range scan.candidates {
 		if !c.quarantined && m.downloads[c.id] > 0 {
@@ -1094,6 +1186,12 @@ func (m *Manager) enforceQuotaLocked(scan storeScan) error {
 		}
 		return candidates[i].started < candidates[j].started
 	})
+	if err := scan.checkEvictions(candidates, max(used-quota, reserve-free), m.quotaRevision); err != nil {
+		return err
+	}
+	for _, name := range scan.readFailures {
+		m.warnf("Wendy Data can't read the manifest of episode %s; its bytes count toward the store's limit, but it can never be uploaded or removed to make room", name)
+	}
 	for _, c := range candidates {
 		if used <= quota && free >= reserve {
 			break
@@ -1106,6 +1204,7 @@ func (m *Manager) enforceQuotaLocked(scan storeScan) error {
 		case c.tier == 1:
 			m.warnf("Wendy Data is removing episode %s (campaign %s), whose upload failed and was never retried, to make room for a new recording", c.id, c.campaign)
 		}
+		m.quotaRevision++
 		if err := os.RemoveAll(c.path); err != nil {
 			return fmt.Errorf("evicting %s: %w", filepath.Base(c.path), err)
 		}
@@ -1206,6 +1305,11 @@ func (m *Manager) recordApplication(appID string, record ApplicationRecord, obse
 		stamp = record.ClientBootNanos
 	}
 	stored := storedApplicationRecord{ApplicationRecord: record, AppID: appID, AgentReceiptBootNanos: receipt, ClientTimestampAccepted: accepted, TimestampUncertaintyNanos: (after - before + 1) / 2}
+	// Fail closed even if a twin client mistakenly sends its reserved
+	// room observation as an ordinary device-wide event.
+	if record.Type == "campaign_event" || record.Target != nil || appID == twinAppID && record.Name == twinRoomObservation {
+		return m.recordCampaignEvent(stored)
+	}
 	if record.Type == "event" {
 		if err := m.appendDeviceEvent(appID, record, agentBootID, receipt); err != nil {
 			return "rejected", err
@@ -1519,11 +1623,19 @@ func (m *Manager) stillOpenLocked(a *activeEpisode) bool {
 // that arrive during the drain carry an EpisodeNanos below it exactly as live
 // ones do.
 func (m *Manager) Stop(key string) (Manifest, error) {
+	return m.StopForRotation(key, nil)
+}
+
+// StopForRotation is synchronous like Stop. Once the drain has finished, the
+// episode has left the writer set, and its stop time is fixed, ready may admit
+// the next segment. A clock query, remux and checksums can then run alongside
+// capture. On an earlier error ready is not called.
+func (m *Manager) StopForRotation(key string, ready func()) (Manifest, error) {
 	a, err := m.beginSeal(key, true)
 	if err != nil {
 		return Manifest{}, err
 	}
-	return m.finalize(a, "complete", "")
+	return m.finalize(a, "complete", "", ready)
 }
 
 // sealMux is the seal's playable remux, indirected so a test can substitute a
@@ -1564,7 +1676,7 @@ var sealMux = muxPlayableClips
 // instead, as an earlier version did, produced an episode no caller could
 // reach (Stop and Interrupt look only in m.active) that nevertheless kept
 // answering "recorded" for records nothing would ever seal.
-func (m *Manager) finalize(a *activeEpisode, state, reason string) (Manifest, error) {
+func (m *Manager) finalize(a *activeEpisode, state, reason string, ready func()) (Manifest, error) {
 	m.mu.Lock()
 	if !m.stillOpenLocked(a) {
 		m.mu.Unlock()
@@ -1576,7 +1688,7 @@ func (m *Manager) finalize(a *activeEpisode, state, reason string) (Manifest, er
 	consensus := m.consensus
 	m.mu.Unlock()
 
-	if err := m.sealDetached(a, consensus); err != nil {
+	if err := m.sealDetached(a, consensus, ready); err != nil {
 		m.mu.Lock()
 		m.forgetFinalizingLocked(a.manifest.ID)
 		m.mu.Unlock()
@@ -1590,7 +1702,7 @@ func (m *Manager) finalize(a *activeEpisode, state, reason string) (Manifest, er
 // sealDetached is phases two and three of finalize: everything the seal does
 // once the episode belongs to this call alone. Only the caller may run it, and
 // only after the episode has left m.active and m.sealing.
-func (m *Manager) sealDetached(a *activeEpisode, consensus func(context.Context) (timesync.Consensus, error)) error {
+func (m *Manager) sealDetached(a *activeEpisode, consensus func(context.Context) (timesync.Consensus, error), ready func()) error {
 	now, err := readBootTime()
 	if err != nil {
 		return err
@@ -1598,6 +1710,15 @@ func (m *Manager) sealDetached(a *activeEpisode, consensus func(context.Context)
 	a.manifest.StoppedEpisodeNS = now - a.manifest.RequestBootNanos
 	if obs, obsErr := observeUTC(a.manifest.RequestBootNanos, "system_reported", "linux_realtime_sandwich"); obsErr == nil {
 		a.manifest.UTCObservations = append(a.manifest.UTCObservations, obs)
+	}
+	// Apply backpressure before admitting another segment. A slow disk may
+	// delay a rotation, but cannot create an unbounded queue of remuxes.
+	if a.continuous {
+		m.rollingSeal.Lock()
+		defer m.rollingSeal.Unlock()
+	}
+	if ready != nil {
+		ready()
 	}
 	if consensus != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), consensusQueryTimeout)
@@ -1646,6 +1767,7 @@ func (m *Manager) sealDetached(a *activeEpisode, consensus func(context.Context)
 	if err := writeManifest(a.dir, a.manifest); err != nil {
 		return err
 	}
+	m.quotaRevision++
 	return os.Rename(a.dir, strings.TrimSuffix(a.dir, ".partial"))
 }
 
@@ -1816,6 +1938,7 @@ func (m *Manager) UpdateUploadState(id string, mutate func(ws *WorkflowState)) (
 	}
 	mutate(&mf.Upload)
 	mf.Upload.UpdatedAt = time.Now().UnixNano()
+	m.quotaRevision++
 	if err := writeManifest(dir, mf); err != nil {
 		return Manifest{}, err
 	}
@@ -2052,7 +2175,37 @@ func (m *Manager) recoverPartial(dir string) error {
 // applies, exported so `wendy data sources` marks the same sources it would
 // record rather than restating the rule and drifting from it.
 func RecordedByDefault(s Source) bool {
-	return s.Healthy
+	// Paired front cameras belong only to the owner's live detector.
+	return s.Healthy && !(s.Kind == "camera" && strings.HasPrefix(s.ID, "unitree:"))
+}
+
+func recheckContinuousSources(discovered []Source, requested []string) ([]string, []Source) {
+	current := make(map[string]Source, len(discovered))
+	for _, source := range discovered {
+		current[source.ID] = source
+	}
+	var selected []string
+	var absent []Source
+	for _, id := range requested {
+		source, ok := current[id]
+		if ok && RecordedByDefault(source) {
+			selected = append(selected, id)
+			continue
+		}
+		if !ok {
+			kind, _, _ := strings.Cut(id, ":")
+			switch kind {
+			case "v4l2", "ipcamera", "unitree":
+				kind = "camera"
+			}
+			source = Source{ID: id, Kind: kind, Detail: "Source disappeared between discovery and capture startup."}
+		} else {
+			source.Detail = strings.TrimSpace(source.Detail + " Unavailable at capture startup. " + source.UnusableReason)
+			source.Healthy = false
+		}
+		absent = append(absent, source)
+	}
+	return selected, absent
 }
 
 func selectSources(all []Source, include, exclude []string) ([]Source, error) {

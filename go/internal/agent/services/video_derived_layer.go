@@ -418,8 +418,16 @@ func (l *derivedLayer) pipelineArgs(shape pipelineShape) []string {
 		next++
 	}
 	if shape.encode {
+		gop := keyframeIntervalFrames(l.framerate)
+		// SensorLink JPEG boards can deliver well under a frame per second
+		// despite their nominal rate. Let a joining recorder or viewer
+		// decode within two delivered frames, without replaying older images
+		// or restarting the shared stream on each recording boundary.
+		if l.format == videoCodecMJPEG && isSensorLinkCameraPath(l.device) {
+			gop = min(gop, 2)
+		}
 		outputs = append(outputs, derivedBranch{leakyRawQueue, shape.encodeSize, fmt.Sprintf("%s ! gdppay ! fdsink fd=%d",
-			shape.encoderSegment(l.encoder.element, l.encoder.hasH264Parse, keyframeIntervalFrames(l.framerate)), encodedFD)})
+			shape.encoderSegment(l.encoder.element, l.encoder.hasH264Parse, gop), encodedFD)})
 		next++
 	}
 	for _, size := range shape.scaled.list() {

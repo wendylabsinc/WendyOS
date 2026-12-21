@@ -20,11 +20,15 @@ var campaignStopWait = 10 * time.Second
 
 // CampaignArm switches a disarmed campaign back on: its triggers fire again,
 // its inference restarts and its camera pre-roll is re-armed.
-func (s *DataService) CampaignArm(_ context.Context, req *agentpbv2.DataCampaignArmRequest) (*agentpbv2.DataCampaignArmResponse, error) {
+func (s *DataService) CampaignArm(ctx context.Context, req *agentpbv2.DataCampaignArmRequest) (*agentpbv2.DataCampaignArmResponse, error) {
 	name := req.GetName()
+	s.deploymentMu.Lock()
+	defer s.deploymentMu.Unlock()
 	// Resolve the name before taking its lock, as disarmCampaign does.
-	if _, err := s.manager.Campaign(name); err != nil {
+	if plan, err := s.manager.Campaign(name); err != nil {
 		return nil, campaignLookupError(name, err)
+	} else if err := s.campaignAccess(ctx, plan, true); err != nil {
+		return nil, err
 	}
 	// The key lock orders this after a disarm or a remove in progress. A
 	// remove holds it while a forced recording stops; arming without it let
@@ -37,6 +41,7 @@ func (s *DataService) CampaignArm(_ context.Context, req *agentpbv2.DataCampaign
 	if err != nil {
 		return nil, campaignLookupError(name, err)
 	}
+	s.reconcileContinuousCampaign(name)
 	if changed {
 		// Both subscribe to cameras, so they run off the request path, exactly
 		// as they do after a deploy.
@@ -61,6 +66,11 @@ func (s *DataService) CampaignArm(_ context.Context, req *agentpbv2.DataCampaign
 // then, and an error would tell a script that it was not. The response says
 // so in a warning instead.
 func (s *DataService) CampaignDisarm(ctx context.Context, req *agentpbv2.DataCampaignDisarmRequest) (*agentpbv2.DataCampaignDisarmResponse, error) {
+	if plan, err := s.manager.Campaign(req.GetName()); err != nil {
+		return nil, campaignLookupError(req.GetName(), err)
+	} else if err := s.campaignAccess(ctx, plan, false); err != nil {
+		return nil, err
+	}
 	campaign, changed, recording, err := s.disarmCampaign(req.GetName())
 	if err != nil {
 		return nil, campaignLookupError(req.GetName(), err)
@@ -91,11 +101,7 @@ func (s *DataService) CampaignDisarm(ctx context.Context, req *agentpbv2.DataCam
 // checks the state, so a trigger either opened its episode before this ran or
 // sees the campaign disarmed. The recording in progress, if any, is returned.
 func (s *DataService) disarmCampaign(name string) (data.Campaign, bool, *agentpbv2.DataEpisode, error) {
-	// Resolve the name before taking its lock: keyLocks grows by one entry per
-	// key, so it must only ever see deployed campaigns.
-	if _, err := s.manager.Campaign(name); err != nil {
-		return data.Campaign{}, false, nil, err
-	}
+	// CampaignDisarm resolved and authorized this name before taking the lock.
 	lock := s.keyLock(name)
 	lock.Lock()
 	defer lock.Unlock()
@@ -103,11 +109,16 @@ func (s *DataService) disarmCampaign(name string) (data.Campaign, bool, *agentpb
 	if err != nil {
 		return data.Campaign{}, false, nil, err
 	}
+	s.reconcileContinuousCampaign(name)
 	// Unconditionally, so a ring left behind by any earlier race is released
 	// by disarming again.
 	s.disarmPreRoll(name)
 	var recording *agentpbv2.DataEpisode
 	if session, ok := s.manager.ActiveSession(name); ok {
+		if campaign.Capture.Mode == data.CaptureModeContinuous {
+			_, err = s.stopCaptureLocked(context.Background(), name)
+			return campaign, changed, nil, err
+		}
 		recording = &agentpbv2.DataEpisode{Id: session.ID, Name: name, State: "recording", BootId: session.BootID}
 	}
 	return campaign, changed, recording, nil
@@ -119,8 +130,10 @@ func (s *DataService) disarmCampaign(name string) (data.Campaign, bool, *agentpb
 // call sent a retry to NotFound for a remove that had worked.
 func (s *DataService) CampaignRemove(ctx context.Context, req *agentpbv2.DataCampaignRemoveRequest) (*agentpbv2.DataCampaignRemoveResponse, error) {
 	name := req.GetName()
-	if _, err := s.manager.Campaign(name); err != nil {
+	if plan, err := s.manager.Campaign(name); err != nil {
 		return nil, campaignLookupError(name, err)
+	} else if err := s.campaignAccess(ctx, plan, false); err != nil {
+		return nil, err
 	}
 	removed, sealed, err := s.removeCampaign(ctx, name, req.GetForce())
 	if err != nil {
@@ -161,6 +174,7 @@ func (s *DataService) removeCampaign(ctx context.Context, name string, force boo
 	if err != nil {
 		return data.Campaign{}, nil, campaignLookupError(name, err)
 	}
+	s.reconcileContinuousCampaign(name)
 	s.disarmPreRoll(name)
 	var sealed *agentpbv2.DataEpisode
 	if recording {
@@ -187,9 +201,8 @@ func (s *DataService) removeCampaign(ctx context.Context, name string, force boo
 	return removed, sealed, nil
 }
 
-// requireArmed refuses to open an episode for a campaign that is disarmed or
-// no longer deployed.
-func (s *DataService) requireArmed(name string) error {
+// Recheck the plan after source discovery and acquisition of the capture lock.
+func (s *DataService) requireArmedRevision(name, revision string) error {
 	current, err := s.manager.Campaign(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return status.Errorf(codes.FailedPrecondition, "campaign %s was removed", name)
@@ -199,6 +212,9 @@ func (s *DataService) requireArmed(name string) error {
 	}
 	if current.State != data.CampaignStateArmed {
 		return campaignDisarmedError(name)
+	}
+	if revision != "" && current.Revision != revision {
+		return status.Errorf(codes.FailedPrecondition, "campaign %s was redeployed while resolving capture sources", name)
 	}
 	return nil
 }

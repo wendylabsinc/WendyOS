@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -378,8 +380,7 @@ func audioDeviceID(sourceID string) (uint32, bool) {
 // resolveAudioDeviceIDs maps the selected audio sources onto the capture nodes
 // they name right now, by enumerating once and assigning IDs exactly as
 // Discover does. A numeric ID is taken as the node number it is. A stable ID
-// whose node has gone is an error: the microphone was unplugged between the
-// listing and the start.
+// whose node has gone is omitted so Start can report the specific microphone.
 func (a *audioDataAdapter) resolveAudioDeviceIDs(ctx context.Context, selected []data.Source) (map[string]uint32, error) {
 	out := map[string]uint32{}
 	var byStable map[string]uint32
@@ -401,34 +402,41 @@ func (a *audioDataAdapter) resolveAudioDeviceIDs(ctx context.Context, selected [
 				byStable[id] = nodes[i].ID
 			}
 		}
-		devID, ok := byStable[source.ID]
-		if !ok {
-			return nil, fmt.Errorf("%s: microphone is no longer present", source.ID)
+		if devID, ok := byStable[source.ID]; ok {
+			out[source.ID] = devID
 		}
-		out[source.ID] = devID
 	}
 	return out, nil
 }
 
 func (a *audioDataAdapter) Start(ctx context.Context, session data.CaptureSession, selected []data.Source) (runningDataCapture, error) {
 	devices, err := a.resolveAudioDeviceIDs(ctx, selected)
-	if err != nil {
+	if err != nil && (!session.ContinueOnSourceError || ctx.Err() != nil) {
 		return nil, err
 	}
 	group := &audioCaptureGroup{}
 	for _, source := range selected {
-		devID, ok := devices[source.ID]
-		if !ok {
+		if !strings.HasPrefix(source.ID, data.LegacyAudioSourcePrefix) {
 			continue
 		}
-		capture, err := a.startOne(ctx, session, source, devID)
-		if err != nil {
+		var capture *audioCapture
+		startErr := err
+		if devID, ok := devices[source.ID]; ok {
+			capture, startErr = a.startOne(ctx, session, source, devID)
+		} else if startErr == nil {
+			startErr = errors.New("microphone is no longer present")
+		}
+		if startErr != nil {
+			if session.ContinueOnSourceError && ctx.Err() == nil {
+				group.refused = append(group.refused, data.SourceStartFailure(source, startErr))
+				continue
+			}
 			_, _ = group.Stop(context.Background())
-			return nil, fmt.Errorf("%s: %w", source.ID, err)
+			return nil, fmt.Errorf("%s: %w", source.ID, startErr)
 		}
 		group.captures = append(group.captures, capture)
 	}
-	if len(group.captures) == 0 {
+	if len(group.captures) == 0 && len(group.refused) == 0 {
 		return nil, nil
 	}
 	return group, nil
@@ -499,6 +507,9 @@ func (a *audioDataAdapter) startOne(ctx context.Context, session data.CaptureSes
 		mode: mode, op: op, threshold: threshold, fragmentBytes: fragmentBytes, notes: notes,
 		captureReceipt: a.captureReceipt,
 	}
+	if session.OmitSilentAudio && mode == "continuous" {
+		c.result.AudioActivity = &data.AudioActivity{SampleRate: audioSampleRate}
+	}
 	go c.run()
 	select {
 	case err := <-c.ready:
@@ -526,10 +537,13 @@ func (c *audioCapture) shutdown() {
 	<-c.done
 }
 
-type audioCaptureGroup struct{ captures []*audioCapture }
+type audioCaptureGroup struct {
+	captures []*audioCapture
+	refused  []data.CaptureResult
+}
 
 func (g *audioCaptureGroup) Stop(ctx context.Context) ([]data.CaptureResult, error) {
-	var results []data.CaptureResult
+	results := slices.Clone(g.refused)
 	var errs []error
 	for i := len(g.captures) - 1; i >= 0; i-- {
 		r, err := g.captures[i].Stop(ctx)
@@ -547,6 +561,7 @@ type audioCapture struct {
 	dir     string
 	stream  audioStream
 	index   *os.File
+	silence *os.File
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -619,16 +634,28 @@ func (c *audioCapture) signalReady(err error) { c.readyOnce.Do(func() { c.ready 
 func (c *audioCapture) run() {
 	defer close(c.done)
 	defer c.finish()
-	buf := make([]byte, audioChunkBytes)
+	// A pipe can split a 16-bit sample across two reads. Classify and count
+	// only complete frames, keeping the trailing byte for the next read.
+	buf := make([]byte, audioChunkBytes+1)
+	var pending int
 	for {
-		n, err := c.stream.Read(buf)
+		n, err := c.stream.Read(buf[pending : pending+audioChunkBytes])
+		n += pending
+		pending = n % audioBytesPerSample
+		n -= pending
 		if n > 0 {
+			if activity := c.result.AudioActivity; activity != nil {
+				activity.MonitoredFrames += uint64(n / (audioChannels * audioBytesPerSample))
+			}
 			if perr := c.handleChunk(buf[:n]); perr != nil {
 				c.runErr = perr
 				c.signalReady(perr)
 				return
 			}
 			c.signalReady(nil)
+		}
+		if pending != 0 {
+			buf[0] = buf[n]
 		}
 		if err != nil {
 			switch {
@@ -646,6 +673,9 @@ func (c *audioCapture) run() {
 			case err != io.EOF:
 				// Stop closed the stream underneath the read; that is the
 				// designed way out, not a capture failure.
+			}
+			if pending != 0 {
+				c.runErr = errors.Join(c.runErr, errors.New("audio stream ended with an incomplete PCM sample"))
 			}
 			c.signalReady(c.runErr)
 			return
@@ -689,7 +719,6 @@ func (c *audioCapture) handleThresholdChunk(pcm []byte) error {
 		if err := c.finishSegment(false); err != nil {
 			return err
 		}
-		c.result.Count++
 		c.sealing = false
 		return nil
 	}
@@ -704,7 +733,6 @@ func (c *audioCapture) handleThresholdChunk(pcm []byte) error {
 		if err := c.finishSegment(false); err != nil {
 			return err
 		}
-		c.result.Count++
 		c.sealing = false
 	}
 	return nil
@@ -712,7 +740,7 @@ func (c *audioCapture) handleThresholdChunk(pcm []byte) error {
 
 // handleContinuousChunk appends PCM to a rotating WAV segment.
 func (c *audioCapture) handleContinuousChunk(pcm []byte) error {
-	if c.seg == nil {
+	if c.segRel == "" {
 		if err := c.beginSegment(nil, len(pcm)); err != nil {
 			return err
 		}
@@ -724,13 +752,13 @@ func (c *audioCapture) handleContinuousChunk(pcm []byte) error {
 		if err := c.finishSegment(false); err != nil {
 			return err
 		}
-		c.result.Count++
 	}
 	return nil
 }
 
 // beginSegment stamps the segment start on the canonical episode timeline and
-// opens a WAV file with a placeholder header (patched on finish).
+// assigns the segment its WAV path. Rolling capture opens that file on the
+// first nonzero PCM byte.
 //
 // firstChunkBytes is the length of the chunk that opened the segment, which has
 // already been read from the capture pipe by the time the clock is read. The
@@ -772,14 +800,6 @@ func (c *audioCapture) beginSegment(triggerLevel *float64, firstChunkBytes int) 
 		prefix = "fragment"
 	}
 	name := fmt.Sprintf("%s-%06d.wav", prefix, c.segNumber)
-	f, err := os.OpenFile(filepath.Join(c.dir, name), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o640)
-	if err != nil {
-		return err
-	}
-	if err := writeWAVHeader(f, audioSampleRate, audioChannels, 0); err != nil {
-		return errors.Join(err, f.Close())
-	}
-	c.seg = f
 	c.segRel = filepath.ToSlash(filepath.Join("audio", safeCaptureName(c.source.ID), name))
 	c.segBytes = 0
 	c.segCanonical = canonical
@@ -796,6 +816,27 @@ func (c *audioCapture) beginSegment(triggerLevel *float64, firstChunkBytes int) 
 }
 
 func (c *audioCapture) writeSegment(pcm []byte) error {
+	if c.seg == nil {
+		if c.result.AudioActivity != nil && bytes.Count(pcm, []byte{0}) == len(pcm) {
+			c.segBytes += int64(len(pcm))
+			return nil
+		}
+		f, err := os.OpenFile(filepath.Join(c.dir, filepath.Base(c.segRel)), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o640)
+		if err != nil {
+			return err
+		}
+		if err := writeWAVHeader(f, audioSampleRate, audioChannels, 0); err != nil {
+			return errors.Join(err, f.Close())
+		}
+		// POSIX zero-fills the hole. Materializing a previously silent prefix
+		// this way preserves every sample and needs no in-memory PCM buffer.
+		if c.segBytes > 0 {
+			if _, err := f.Seek(c.segBytes, io.SeekCurrent); err != nil {
+				return errors.Join(err, f.Close())
+			}
+		}
+		c.seg = f
+	}
 	n, err := c.seg.Write(pcm)
 	if err != nil {
 		return err
@@ -807,49 +848,68 @@ func (c *audioCapture) writeSegment(pcm []byte) error {
 	return nil
 }
 
-// finishSegment patches the WAV header with the real data size, closes the
-// file, and records the segment in index.jsonl.
+// finishSegment records exactly one closed interval. WAV readers can continue
+// walking index.jsonl even when a digital-silence span precedes a real WAV.
 func (c *audioCapture) finishSegment(truncated bool) error {
-	if c.seg == nil {
-		return nil
-	}
-	dataBytes := c.segBytes
-	var writeErr error
-	if _, err := c.seg.Seek(0, io.SeekStart); err != nil {
-		writeErr = err
-	} else if err := writeWAVHeader(c.seg, audioSampleRate, audioChannels, uint32(dataBytes)); err != nil {
-		writeErr = err
-	}
-	if syncErr := c.seg.Sync(); writeErr == nil {
-		writeErr = syncErr
-	}
-	if closeErr := c.seg.Close(); writeErr == nil {
-		writeErr = closeErr
-	}
-	c.seg = nil
-	if writeErr != nil {
-		return writeErr
-	}
 	record := audioIndexRecord{
 		CanonicalEpisodeNanos:     c.segCanonical - c.session.RequestBootNanos,
 		CanonicalUncertaintyNanos: c.segUncert,
 		AgentReceiptBootNanos:     c.segReceipt,
 		MappingSegment:            audioMappingSegment,
 		Segment:                   c.segRel,
-		ByteSize:                  dataBytes,
+		ByteSize:                  c.segBytes,
 		SampleRate:                audioSampleRate,
 		Channels:                  audioChannels,
-		DurationNanos:             pcmDurationNanos(int(dataBytes)),
+		DurationNanos:             pcmDurationNanos(int(c.segBytes)),
 		Mode:                      c.mode,
 		TriggerLevelDb:            c.segTrigger,
 		Truncated:                 truncated,
 		ClampedToOrigin:           c.segClamped,
 		ClampShortfallNanos:       c.segClampShortfall,
 	}
-	b, _ := json.Marshal(record)
-	_, err := c.index.Write(append(b, '\n'))
+	c.segRel = ""
 	c.segBytes = 0
-	return err
+	index := c.index
+	if c.seg == nil {
+		if record.ByteSize == 0 {
+			return nil
+		}
+		record.DigitalSilence = true
+		record.SampleFrames = uint64(record.ByteSize / (audioChannels * audioBytesPerSample))
+		record.ByteSize = 0
+		record.Segment = ""
+		if c.silence == nil {
+			f, err := os.OpenFile(filepath.Join(c.dir, "silence.jsonl"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+			if err != nil {
+				return err
+			}
+			c.silence = f
+		}
+		index = c.silence
+	} else {
+		err := sealWAV(c.seg, uint32(record.ByteSize))
+		c.seg = nil
+		if err != nil {
+			return err
+		}
+	}
+	if err := json.NewEncoder(index).Encode(record); err != nil {
+		return err
+	}
+	if record.DigitalSilence {
+		c.result.AudioActivity.OmittedSilentFrames += record.SampleFrames
+	} else {
+		c.result.Count++
+	}
+	return nil
+}
+
+func sealWAV(f *os.File, size uint32) error {
+	_, err := f.Seek(0, io.SeekStart)
+	if err == nil {
+		err = writeWAVHeader(f, audioSampleRate, audioChannels, size)
+	}
+	return errors.Join(err, f.Sync(), f.Close())
 }
 
 // canonicalTime reads the agent receipt and the half-width of the clock bracket
@@ -874,15 +934,17 @@ func pcmDurationNanos(n int) int64 {
 
 // finish flushes any in-progress segment and folds accounting into the result.
 func (c *audioCapture) finish() {
-	if c.seg != nil {
+	if c.segRel != "" {
 		// A fragment cut short by capture stop is still a valid, shorter WAV.
 		truncated := c.mode == "threshold" && c.sealing
 		if truncated {
 			c.notes = append(c.notes, "final fragment truncated by capture stop")
 		}
-		if err := c.finishSegment(truncated); err == nil {
-			c.result.Count++
-		}
+		c.runErr = errors.Join(c.runErr, c.finishSegment(truncated))
+	}
+	c.runErr = errors.Join(c.runErr, c.index.Sync(), c.index.Close())
+	if c.silence != nil {
+		c.runErr = errors.Join(c.runErr, c.silence.Sync(), c.silence.Close())
 	}
 	c.result.SourceID = c.source.ID
 	c.result.ClockDomain = c.source.ClockDomain
@@ -916,8 +978,6 @@ func (c *audioCapture) finish() {
 	if len(c.notes) > 0 {
 		c.result.SourceDetail = strings.TrimSpace(c.source.Detail + " (" + strings.Join(c.notes, "; ") + ")")
 	}
-	_ = c.index.Sync()
-	_ = c.index.Close()
 }
 
 func (c *audioCapture) Stop(context.Context) ([]data.CaptureResult, error) {
@@ -930,7 +990,9 @@ type audioIndexRecord struct {
 	CanonicalUncertaintyNanos int64    `json:"canonical_uncertainty_nanos"`
 	AgentReceiptBootNanos     int64    `json:"agent_receipt_boottime_nanos"`
 	MappingSegment            string   `json:"mapping_segment"`
-	Segment                   string   `json:"segment"`
+	Segment                   string   `json:"segment,omitempty"`
+	DigitalSilence            bool     `json:"digital_silence,omitempty"`
+	SampleFrames              uint64   `json:"sample_frames,omitempty"`
 	ByteSize                  int64    `json:"byte_size"`
 	SampleRate                uint32   `json:"sample_rate"`
 	Channels                  uint32   `json:"channels"`

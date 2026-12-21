@@ -72,6 +72,7 @@ type ros2DataAdapter struct {
 // keep failing, and re-running a slow failing exec on every Discover is how a
 // dead DDS domain turns `wendy data sources` into a hang.
 type ros2DiscoveryEntry struct {
+	sidecar ros2SC
 	sources []data.Source
 	expires time.Time
 }
@@ -179,6 +180,42 @@ func (a *ros2DataAdapter) Discover(ctx context.Context) []data.Source {
 	return out
 }
 
+// Refresh only graphs already known to this adapter. A failed, cancelled or
+// superseded speculative listing must never hide sources at the next trigger.
+// Discover still resolves the live sidecars and applies the usual five-second
+// expiry, and Start independently checks the selected graph before recording.
+func (a *ros2DataAdapter) refreshExpiredListings(ctx context.Context) {
+	// resolveSidecars may start or remove helpers. Only ordinary discovery
+	// may do that. Here, use the named helper from the last real discovery.
+	a.mu.Lock()
+	var expired []ros2DiscoveryEntry
+	for _, entry := range a.cache {
+		if entry.sidecar.name != "" && !a.now().Before(entry.expires) {
+			expired = append(expired, entry)
+		}
+	}
+	a.mu.Unlock()
+	for _, prior := range expired {
+		if ctx.Err() != nil {
+			return
+		}
+		sc := prior.sidecar
+		if verifier, ok := a.service.runtime.(ROS2NamedSidecarVerifier); ok && verifier.VerifyROS2SidecarNamed(ctx, sc.name) != nil {
+			continue
+		}
+		sources := a.enumerate(ctx, sc)
+		if len(sources) == 0 || !sources[0].Healthy {
+			continue
+		}
+		key := ros2SidecarKey(sc)
+		a.mu.Lock()
+		if current, ok := a.cache[key]; ok && current.expires.Equal(prior.expires) && ctx.Err() == nil {
+			a.cache[key] = ros2DiscoveryEntry{sidecar: sc, sources: sources, expires: a.now().Add(ros2DiscoveryTTL)}
+		}
+		a.mu.Unlock()
+	}
+}
+
 // discoverSidecar enumerates one graph, through the cache.
 func (a *ros2DataAdapter) discoverSidecar(ctx context.Context, sc ros2SC) []data.Source {
 	key := ros2SidecarKey(sc)
@@ -186,7 +223,7 @@ func (a *ros2DataAdapter) discoverSidecar(ctx context.Context, sc ros2SC) []data
 		return cached
 	}
 	sources := a.enumerate(ctx, sc)
-	a.store(key, sources)
+	a.store(sc, sources)
 	return sources
 }
 
@@ -272,10 +309,10 @@ func (a *ros2DataAdapter) cached(key string) ([]data.Source, bool) {
 	return append([]data.Source(nil), entry.sources...), true
 }
 
-func (a *ros2DataAdapter) store(key string, sources []data.Source) {
+func (a *ros2DataAdapter) store(sc ros2SC, sources []data.Source) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.cache[key] = ros2DiscoveryEntry{sources: append([]data.Source(nil), sources...), expires: a.now().Add(ros2DiscoveryTTL)}
+	a.cache[ros2SidecarKey(sc)] = ros2DiscoveryEntry{sidecar: sc, sources: append([]data.Source(nil), sources...), expires: a.now().Add(ros2DiscoveryTTL)}
 }
 
 // evictAllBut drops entries for sidecars that are no longer live so a device
@@ -350,7 +387,7 @@ func (a *ros2DataAdapter) Start(ctx context.Context, session data.CaptureSession
 		selection.excludeSensorBridge = sensorBridgeSelected
 	}
 	scs, err := a.service.resolveSidecars(ctx, nil)
-	if err != nil {
+	if err != nil && (!session.ContinueOnSourceError || ctx.Err() != nil) {
 		return nil, err
 	}
 	group := &ros2CaptureGroup{}
@@ -361,19 +398,33 @@ func (a *ros2DataAdapter) Start(ctx context.Context, session data.CaptureSession
 			continue
 		}
 		capture, err := a.startOne(ctx, session, sc, selection)
+		delete(wanted, domainID)
 		if err != nil {
+			if session.ContinueOnSourceError && ctx.Err() == nil {
+				for _, source := range selection.sources {
+					group.refused = append(group.refused, data.SourceStartFailure(source, err))
+				}
+				continue
+			}
 			_, _ = group.Stop(context.Background())
 			return nil, fmt.Errorf("%s: %w", domainID, err)
 		}
 		group.captures = append(group.captures, capture)
-		delete(wanted, domainID)
 	}
 	if len(wanted) != 0 {
-		_, _ = group.Stop(context.Background())
-		// The cached listing described a graph that is no longer there, so it
-		// must not be served to the next caller.
 		a.invalidateDiscovery()
-		return nil, errors.New("ROS 2 graph changed during recorder startup")
+		if err == nil {
+			err = errors.New("ROS 2 graph changed during recorder startup")
+		}
+		if !session.ContinueOnSourceError {
+			_, _ = group.Stop(context.Background())
+			return nil, err
+		}
+		for _, selection := range wanted {
+			for _, source := range selection.sources {
+				group.refused = append(group.refused, data.SourceStartFailure(source, err))
+			}
+		}
 	}
 	return group, nil
 }
@@ -471,10 +522,13 @@ type ros2ExecResult struct {
 	output string
 }
 
-type ros2CaptureGroup struct{ captures []*ros2Capture }
+type ros2CaptureGroup struct {
+	captures []*ros2Capture
+	refused  []data.CaptureResult
+}
 
 func (g *ros2CaptureGroup) Stop(ctx context.Context) ([]data.CaptureResult, error) {
-	var out []data.CaptureResult
+	out := slices.Clone(g.refused)
 	var errs []error
 	for i := len(g.captures) - 1; i >= 0; i-- {
 		r, err := g.captures[i].Stop(ctx)

@@ -164,7 +164,7 @@ func TestDetectionFeedConcurrentReads(t *testing.T) {
 		wg.Go(func() {
 			cursor := ""
 			for range 150 {
-				r, err := f.events(cursor, true, time.Now())
+				r, err := f.events(cursor, true, time.Now(), nil)
 				if err != nil {
 					t.Error(err)
 					return

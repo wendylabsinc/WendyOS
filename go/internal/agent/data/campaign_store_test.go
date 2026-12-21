@@ -423,7 +423,7 @@ func TestCampaignDetectionStore(t *testing.T) {
 		if err != nil || !policy[camera].DetectionsOnly() || policy[camera].StoresVideo() || policy[camera].StoresFrames() || !strings.Contains(strings.Join(input, ","), camera) {
 			t.Fatalf("inference inputs %v, %v, %v", input, policy, err)
 		}
-		media, _, _, _, err := m.ResolveCampaignSourcesDegrading(saved)
+		media, _, _, _, err := m.ResolveCampaignSourcesDegrading(t.Context(), saved)
 		if err != nil {
 			t.Fatal(err)
 		}

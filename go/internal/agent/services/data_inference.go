@@ -46,6 +46,7 @@ type campaignInferenceJob struct {
 	mu             sync.Mutex
 	status         data.InferenceStatus
 	generations    map[string]uint64
+	go2Frames      *go2FrameWindow
 	nextGeneration atomic.Uint64
 	// pace outlives a worker, so a restarted one is not reported as too slow
 	// a second time.
@@ -111,6 +112,9 @@ func (m *campaignInferenceManager) reconcile(ctx context.Context) {
 	}
 	wanted := map[string]data.Campaign{}
 	for _, campaign := range campaigns {
+		if campaign.Go2LiveOnly && !m.service.go2Ready(campaign) {
+			continue
+		}
 		if campaign.State == "armed" && (campaign.Inference.IsEnabled() || campaign.Notify != nil && campaign.Notify.On == data.NotifyOnEvent) {
 			wanted[campaign.Name] = campaign
 		}
@@ -119,7 +123,8 @@ func (m *campaignInferenceManager) reconcile(ctx context.Context) {
 	var retired []*campaignInferenceJob
 	for name, job := range m.jobs {
 		campaign, ok := wanted[name]
-		if ok && campaign.Revision == job.campaign.Revision {
+		if ok && campaign.Revision == job.campaign.Revision && (!campaign.Go2LiveOnly ||
+			campaign.Go2Binding != nil && job.campaign.Go2Binding != nil && *campaign.Go2Binding == *job.campaign.Go2Binding) {
 			continue
 		}
 		job.cancel()
@@ -307,12 +312,20 @@ func (j *campaignInferenceJob) run(ctx context.Context) error {
 	reconcile := func() {
 		// Inference is independent of the episode's other inputs. A ROS 2
 		// publisher that has not started yet must not stop camera scoring.
-		available := j.owner.service.manager.Sources(ctx)
-		cameras, resolveErr := j.campaign.CameraListings(available)
+		var available, cameras []data.Source
+		var resolveErr error
 		selected := map[string]bool{}
-		for _, camera := range cameras {
-			if _, ok := cameraDeviceID(camera.ID); ok {
-				selected[camera.ID] = true
+		if j.campaign.Go2LiveOnly {
+			if j.campaign.Go2Serial() != "" && j.campaign.Go2Binding != nil {
+				selected[j.campaign.Sources[0].Camera] = true
+			}
+		} else {
+			available = j.owner.service.manager.Sources(ctx)
+			cameras, resolveErr = j.campaign.CameraListings(available)
+			for _, camera := range cameras {
+				if _, ok := cameraDeviceID(camera.ID); ok {
+					selected[camera.ID] = true
+				}
 			}
 		}
 		for id, source := range sources {
@@ -354,7 +367,7 @@ func (j *campaignInferenceJob) run(ctx context.Context) error {
 		} else {
 			j.setState("running", nil)
 		}
-		if changed {
+		if changed && !j.campaign.Go2LiveOnly {
 			if _, active := j.owner.service.manager.ActiveSession(j.campaign.Name); !active {
 				j.owner.service.armCampaign(j.campaign)
 			}
@@ -403,6 +416,17 @@ func (j *campaignInferenceJob) run(ctx context.Context) error {
 				return err
 			}
 			j.sourceState(result.SourceID, "detecting")
+			if j.campaign.Go2LiveOnly {
+				// Never journal a prediction, trigger or input from this camera.
+				// Other campaigns may be recording and uploading application data.
+				boxes := addPicture(map[string]any{}, detections, result.Width, result.Height)
+				j.mu.Lock()
+				if g, ok := j.generations[result.SourceID]; ok && g == result.Generation && ctx.Err() == nil {
+					j.publishGo2(result, boxes, time.Now())
+				}
+				j.mu.Unlock()
+				continue
+			}
 			attributes := map[string]any{"campaign": j.campaign.Name, "source_id": result.SourceID, "model_version": j.campaign.Inference.Revision, "detections": detections,
 				"input_reference_status": "encoded_stream_decode_does_not_preserve_sample_ids", "runtime_results_dropped": result.DroppedResults}
 			if j.campaign.Inference.Task == "image-classification" {
@@ -455,9 +479,18 @@ func (j *campaignInferenceJob) stream(ctx context.Context, session inference.Ses
 		generation := j.nextGeneration.Add(1)
 		j.mu.Lock()
 		j.generations[sourceID] = generation
+		if j.campaign.Go2LiveOnly {
+			j.go2Frames = &go2FrameWindow{}
+		}
 		j.mu.Unlock()
 		j.sourceState(sourceID, "connecting")
-		subscription, err := j.owner.service.video.SubscribeSensor(ctx, sourceID)
+		var subscription sensorSubscription
+		var err error
+		if j.campaign.Go2LiveOnly {
+			subscription, err = j.subscribeGo2()
+		} else {
+			subscription, err = j.owner.service.video.SubscribeSensor(ctx, sourceID)
+		}
 		if err == nil {
 			j.sourceState(sourceID, "streaming")
 			for ctx.Err() == nil {
@@ -472,9 +505,16 @@ func (j *campaignInferenceJob) stream(ctx context.Context, session inference.Ses
 					err = errors.New("camera sample exceeds inference limit of 8MiB")
 					break
 				}
-				err = session.Send(inference.Input{SourceID: sourceID, Generation: generation, Encoding: sample.Encoding, Payload: sample.Payload, Initialization: sample.DecoderInit, DroppedBefore: sample.DroppedBefore})
+				input := inference.Input{SourceID: sourceID, Generation: generation, Encoding: sample.Encoding, Payload: sample.Payload, Initialization: sample.DecoderInit, DroppedBefore: sample.DroppedBefore}
+				if j.campaign.Go2LiveOnly {
+					input.FrameID = sample.SampleID
+				}
+				err = session.Send(input)
 				if err != nil {
 					break
+				}
+				if j.campaign.Go2LiveOnly {
+					continue
 				}
 				if err := j.owner.service.manager.RecordModelInput(data.ModelInput{AppID: data.CampaignAppID(j.campaign.Name), Model: j.campaign.Inference.Model, SourceID: sourceID, SampleID: sample.SampleID, BootNanos: sample.BootNanos, UncertaintyNanos: sample.UncertaintyNanos, PayloadBytes: len(sample.Payload), Encoding: sample.Encoding, SelfContained: sample.SelfContained, DroppedBefore: sample.DroppedBefore}); err != nil {
 					j.owner.service.manager.Warnf("recording campaign model input: %v", err)
