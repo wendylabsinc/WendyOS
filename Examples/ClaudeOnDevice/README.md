@@ -1,6 +1,10 @@
 # Claude-on-device
 
-Runs the [Claude Code](https://claude.com/claude-code) CLI inside an
+> **Agents that enforce [`container-root`](../../go/internal/cli/assets/docs/apps/wendy.json.md#container-root) reject this example.**
+> The `build` entitlement requires a remapped builder in a separate container
+> from the app with `admin` access.
+
+This example runs the [Claude Code](https://claude.com/claude-code) CLI inside an
 `admin`-entitled container on a WendyOS device, so the device can **operate and
 debug itself** over the local agent socket. You log in with a normal Claude.ai
 subscription; Claude then drives the device through the in-container `wendy` CLI
@@ -25,15 +29,9 @@ device** so a stale credential isn't left behind on disk. The token also
 outlives the container: `wendy device apps remove` deletes the container but not
 the persist volume.
 
-## Build & deploy
+## Legacy deployment instructions
 
-Both the agent and the staged CLI must be new enough to know the `build`
-entitlement and `WENDY_AGENT_SOCKET`. Both landed in `main` long ago, so a stock
-release works — the `2026.07.27-003050` CLI is verified. If you are on a much
-older agent, note that a mismatch fails *quietly* rather than loudly: an older
-agent applies entitlements best-effort and simply skips `build` (the container
-starts, BuildKit fails later at runtime), while an older CLI rejects
-`{"type":"build"}` as an unknown type before deploying at all.
+These instructions combine device control with a privileged builder. Use only on trusted, first-party devices.
 
 There are two ways to deploy. **Prefer building on the device** unless you have a
 fast link to it.
@@ -179,11 +177,3 @@ wendy device attach sh.wendy.examples.claude-on-device --device <host> -- sh -c 
   (WDY-2184). A plain redeploy reports `No changes detected` and reuses the
   broken spec — you must delete the container first:
   `ctr -n default containers delete <app>`, then redeploy.
-
-### ⚠️ The `build` entitlement is privileged-equivalent
-
-On-device building requires the `build` entitlement, which grants `CAP_SYS_ADMIN`
-and the namespace syscalls a nested builder needs — a **container→host escape
-surface**. In this app it stacks on `admin` (already full device control), so it
-does not widen device control, but it does add host-escape capability. Deploy only
-to trusted, first-party devices.

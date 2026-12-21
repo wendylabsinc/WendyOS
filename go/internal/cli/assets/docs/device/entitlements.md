@@ -464,6 +464,4 @@ The build entitlement runs a container image builder (BuildKit) inside the app c
 }
 ```
 
-Grants `CAP_SYS_ADMIN` and un-denies the `unshare` / `clone(CLONE_NEWUSER)` syscalls a nested builder needs (the kernel-module and `kexec` denials are kept).
-
-> **Warning: Privileged-equivalent: a container→host escape surface.** Used so a device can build apps for itself (see the `claude-on-device` example). Grant only to fully-trusted, first-party apps. At most one per app.
+Requires [`container-root`](/docs/reference/app-configuration#container-root). Grant `build` only to trusted builders that need `CAP_SYS_ADMIN` and nested namespaces.
