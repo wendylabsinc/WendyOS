@@ -611,6 +611,8 @@ func main() {
 	appDataSocketManager := services.NewAppDataSocketManager(ctx, logger, dataManager)
 	if ctrdClient != nil {
 		ctrdClient.SetAppSystemAPISocketProvider(systemAPISocketManager)
+		// No LTE app verifier is set: until one is, no app gets lte-modem.
+		systemAPISocketManager.SetLaunchPID(ctrdClient.LaunchPID)
 		ctrdClient.SetAppDataSocketProvider(appDataSocketManager)
 		ctrdClient.RestoreAppSystemAPISockets(ctx)
 	}

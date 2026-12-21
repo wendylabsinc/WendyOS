@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strconv"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -44,4 +46,20 @@ func readProcCgroup(pid int32) (string, error) {
 		return "", err
 	}
 	return string(b), nil
+}
+
+// readProcParent returns a pid's parent, from /proc/<pid>/stat.
+func readProcParent(pid int32) (int32, error) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, err
+	}
+	// "pid (comm) state ppid ...": comm may hold spaces and parentheses.
+	end := strings.LastIndexByte(string(b), ')')
+	fields := strings.Fields(string(b[end+1:]))
+	if end < 0 || len(fields) < 2 {
+		return 0, fmt.Errorf("malformed /proc/%d/stat", pid)
+	}
+	ppid, err := strconv.ParseInt(fields[1], 10, 32)
+	return int32(ppid), err
 }

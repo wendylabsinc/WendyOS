@@ -39,6 +39,10 @@ func TestLTEHandoffOnAppSystemAPISocket(t *testing.T) {
 	defer cancel()
 	manager := NewAppSystemAPISocketManager(ctx, zap.NewNop(), &recordingNotificationSender{})
 	manager.SetLTE(lte)
+	peers := newLTEPeers()
+	peers.install(manager)
+	peers.fallback = 100
+	peers.process(100, "com.example.lte", "modem", 50, true)
 	lteDir, err := manager.Ensure("com.example.lte", "modem", []string{SystemAPICapabilityLTEModem})
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +136,10 @@ func TestLTEHandoffIdleWatcherDoesNotBlockSwitch(t *testing.T) {
 	defer cancel()
 	manager := NewAppSystemAPISocketManager(ctx, zap.NewNop(), &recordingNotificationSender{})
 	manager.SetLTE(lte)
+	peers := newLTEPeers()
+	peers.install(manager)
+	peers.fallback = 100
+	peers.process(100, "com.example.lte", "", 50, true)
 	sockDir, err := manager.Ensure("com.example.lte", "", []string{SystemAPICapabilityLTEModem})
 	if err != nil {
 		t.Fatal(err)
