@@ -37,8 +37,18 @@ const (
 	DefaultMemBCT = "membct_6_sigheader.bct.encrypt"
 )
 
+// RecoveryDevice is an already selected boot ROM connection.
+type RecoveryDevice interface {
+	String() string
+	Close()
+	ReadChipID() (string, error)
+	ReadWithTimeout([]byte, time.Duration) (int, error)
+	Write([]byte) error
+}
+
 // Options controls a stage-1 RCM boot.
 type Options struct {
+	OpenDevice func() (RecoveryDevice, error)
 	// Dir holds the rcm-boot artifacts (the rcmboot_blob directory, or any dir
 	// containing the files named above).
 	Dir string
@@ -104,7 +114,12 @@ func Run(opts Options) error {
 	}
 
 	fmt.Fprintln(out, "Waiting for Jetson in USB recovery mode...")
-	dev, err := rcm.WaitForDeviceAt(opts.DevicePath, opts.ExpectedProduct)
+	var dev RecoveryDevice
+	if opts.OpenDevice != nil {
+		dev, err = opts.OpenDevice()
+	} else {
+		dev, err = rcm.WaitForDeviceAt(opts.DevicePath, opts.ExpectedProduct)
+	}
 	if err != nil {
 		return fmt.Errorf("waiting for device: %w", err)
 	}
@@ -116,7 +131,7 @@ func Run(opts Options) error {
 
 	fmt.Fprintf(out, "Sending %d bootROM images (%s)...\n", len(order), strings.Join(order, ", "))
 	if err := rcm.DownloadBootROMImages(dev, images); err != nil {
-		return fmt.Errorf("bootROM image sequence: %w", err)
+		return err
 	}
 	// Read the bct_mb1 response (the mb1 version) on the same handle. This
 	// completes the bootROM handshake and is what keeps mb1 alive for bct_mem/blob.
@@ -142,7 +157,7 @@ func Run(opts Options) error {
 
 // readResponse does a tolerant bulk-IN read of any status the device returns and
 // returns it as a printable string (empty if none / not printable).
-func readResponse(dev *rcm.Device) string {
+func readResponse(dev RecoveryDevice) string {
 	buf := make([]byte, 512)
 	n, err := dev.ReadWithTimeout(buf, 2*time.Second)
 	if err != nil || n == 0 {
