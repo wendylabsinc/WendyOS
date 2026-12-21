@@ -35,7 +35,7 @@ func (r *runtime) reportDiscoveryHealth(ctx context.Context, err error) {
 }
 
 func (r *runtime) publishDiscoveryHealth(ctx context.Context) {
-	err := errors.Join(r.scanErr, r.reportErr)
+	err := errors.Join(r.controllerErr, r.scanErr, r.reportErr)
 	if ctx.Err() != nil {
 		return
 	}
