@@ -49,7 +49,7 @@ func (p *ProjectToolchain) IDFVersion() string {
 func LoadProjectToolchain(projectPath, target string) (*ProjectToolchain, error) {
 	data, err := os.ReadFile(filepath.Join(projectPath, "wendy-idf.json"))
 	if os.IsNotExist(err) {
-		return &ProjectToolchain{}, nil
+		return &ProjectToolchain{Target: target}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -92,7 +92,7 @@ func LoadProjectToolchain(projectPath, target string) (*ProjectToolchain, error)
 // missing, or checks that Docker runs for a container toolchain.
 func (p *ProjectToolchain) Ensure(ctx context.Context) error {
 	if p.Image == "" {
-		return EnsureIDF(ctx, p.IDFVersion())
+		return EnsureEIMToolchain(ctx, EIMToolchain{Version: p.IDFVersion(), Target: p.Target, Preview: p.idfPreview}, os.Stdout)
 	}
 	p.outputOwner = ""
 	cmd := execCommandContext(ctx, "docker", "info", "--format", "{{json .}}")

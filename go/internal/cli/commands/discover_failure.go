@@ -40,7 +40,7 @@ func classifyLANProbeFailure(dev models.LANDevice, err error) *models.ProbeFailu
 	case probeErrorMatches(err, isExplicitTLSRejection):
 		return probeFailure("tls_rejected", "TLS authentication failed. A wrong device clock or incompatible credentials may be responsible.", "If the device clock may be wrong, run 'wendy device sync-time' on the same LAN, then retry.")
 	case errors.As(err, &notListening), probeErrorMatches(err, isConnectionRefusedError):
-		return probeFailure("connection_refused", "Agent unavailable (connection refused). The advertised service may be stopped or restarting.", "Retry shortly. If it persists, check the device's agent and enrollment state.")
+		return lanConnectionRefusedFailure(err)
 	case errors.Is(err, context.DeadlineExceeded), status.Code(err) == codes.DeadlineExceeded, probeErrorMatches(err, isReachabilityTimeoutError):
 		return probeFailure("timeout", "The agent did not respond before the probe deadline.", "Check the device's network connection and retry; a timeout does not establish an authentication problem.")
 	case errors.Is(err, errTLSHandshakeRejected):
@@ -52,6 +52,23 @@ func classifyLANProbeFailure(dev models.LANDevice, err error) *models.ProbeFailu
 	default:
 		return probeFailure("probe_failed", "Discovery found the device, but could not verify its agent.", "Retry with WENDY_TLS_DEBUG=1 for connection details.")
 	}
+}
+
+func lanConnectionRefusedFailure(err error) *models.ProbeFailure {
+	message := "Found the device. An agent connection was refused."
+	// Use the address recorded for a refused dial, which can differ from the
+	// advertised endpoint. Never extract an address from raw gRPC text.
+	probeErrorMatches(err, func(cause error) bool {
+		attempt, ok := cause.(mtlsAttemptError)
+		if !ok || attempt.addr == "" || !isConnectionRefusedError(attempt.err) {
+			return false
+		}
+		message = fmt.Sprintf("Found the device. An agent connection to %q was refused.", attempt.addr)
+		return true
+	})
+	return probeFailure("connection_refused", message+" The CLI could not read the current agent or OS version.",
+		"If the device just started or updated, wait a moment and retry.",
+		"If this persists, share the device entry from 'wendy discover --json' with support.")
 }
 
 // orgOnlyBindingFailure explains a device refused before any connection was

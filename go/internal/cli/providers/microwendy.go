@@ -693,13 +693,17 @@ func (*MissingWendyCoreError) Error() string {
 // (litebuild.AppDefaultsFile) is missing, or is for another Wendy Lite
 // version or build profile than the device. The CLI offers to write it.
 type LiteAppDefaultsError struct {
-	Status  litebuild.AppDefaultsStatus
-	Version string // the Wendy Lite version of the device
-	Profile string // the build profile of the device
-	Target  string // the chip of the device
+	Status        litebuild.AppDefaultsStatus
+	Version       string // the Wendy Lite version of the device
+	Profile       string // the build profile of the device
+	BoardMismatch bool   // matching version and profile, stale board metadata
+	Target        string // the chip of the device
 }
 
 func (e *LiteAppDefaultsError) Error() string {
+	if e.BoardMismatch {
+		return fmt.Sprintf("%s does not match the device board. Run 'wendy run' interactively to update it", litebuild.AppDefaultsFile)
+	}
 	if e.Status.State == litebuild.AppDefaultsMissing {
 		return fmt.Sprintf("this project has no %s, the configuration of the Wendy Lite build on the device; run 'wendy run' interactively to create it", litebuild.AppDefaultsFile)
 	}
@@ -740,14 +744,33 @@ type IDFVersionChangedError struct {
 }
 
 func (e *IDFVersionChangedError) FullcleanArgs() []string {
-	if e.BuildDir != "" {
-		return []string{"-B", e.BuildDir, "fullclean"}
-	}
-	return []string{"fullclean"}
+	return idfFullcleanArgs(e.BuildDir)
 }
 
 func (e *IDFVersionChangedError) Error() string {
 	return fmt.Sprintf("the build folder was configured with ESP-IDF %s, but the Wendy Lite build of the device uses ESP-IDF %s; run 'idf.py %s', or run 'wendy run' interactively to clean it", e.Configured, e.Version, strings.Join(e.FullcleanArgs(), " "))
+}
+
+// IDFPythonChangedError reports that the active EIM interpreter path differs
+// from the path saved in the native app build folder.
+type IDFPythonChangedError struct {
+	Toolchain *espidftoolchain.ProjectToolchain
+	BuildDir  string // relative to the project, empty for the default build
+}
+
+func (e *IDFPythonChangedError) FullcleanArgs() []string {
+	return idfFullcleanArgs(e.BuildDir)
+}
+
+func (e *IDFPythonChangedError) Error() string {
+	return "the ESP-IDF Python interpreter path changed. Run 'wendy run' interactively or with '--yes' to clean the build folder"
+}
+
+func idfFullcleanArgs(buildDir string) []string {
+	if buildDir != "" {
+		return []string{"-B", buildDir, "fullclean"}
+	}
+	return []string{"fullclean"}
 }
 
 // WendyCoreVersionText describes the version of a wendy_core dependency:
@@ -824,14 +847,8 @@ func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.Exte
 			return nil, err
 		}
 	}
-	if eim {
-		if configured := espidftoolchain.BuildIDFVersion(buildRoot); configured != "" && !espidftoolchain.SameIDFVersion(configured, toolchain.IDFVersion()) {
-			changed := &IDFVersionChangedError{Configured: configured, Version: toolchain.IDFVersion(), Toolchain: toolchain}
-			if buildRoot != projectPath {
-				changed.BuildDir = simulatorUARTBuildRoot + "/build"
-			}
-			return nil, changed
-		}
+	if err := checkNativeAppBuildCache(ctx, projectPath, buildRoot, toolchain); err != nil {
+		return nil, err
 	}
 	if buildRoot != projectPath {
 		if err := toolchain.Run(ctx, projectPath, append(buildArgs, "reconfigure")...); err != nil {
@@ -890,6 +907,33 @@ func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.Exte
 	}, nil
 }
 
+func checkNativeAppBuildCache(ctx context.Context, projectPath, buildRoot string, toolchain *espidftoolchain.ProjectToolchain) error {
+	if toolchain.Image != "" {
+		return nil
+	}
+	// Run fullclean from the project, targeting the same cache we checked.
+	var buildDir string
+	if buildRoot != projectPath {
+		buildDir = simulatorUARTBuildRoot + "/build"
+	}
+	version := toolchain.IDFVersion()
+	if configured := espidftoolchain.BuildIDFVersion(buildRoot); configured != "" && !espidftoolchain.SameIDFVersion(configured, version) {
+		return &IDFVersionChangedError{Configured: configured, Version: version, Toolchain: toolchain, BuildDir: buildDir}
+	}
+	cachedPython, err := espidftoolchain.CachedBuildPython(buildRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	changed, err := espidftoolchain.EIMBuildPythonChanged(ctx, version, cachedPython)
+	if changed {
+		return &IDFPythonChangedError{Toolchain: toolchain, BuildDir: buildDir}
+	}
+	return err
+}
+
 // checkLiteProjectSetup checks, in this order, that the ESP-IDF project in
 // projectPath is set up for the Wendy Lite build of the device:
 //
@@ -904,8 +948,14 @@ func checkLiteProjectSetup(projectPath string, di *ProviderDeviceInfo, target st
 	if err != nil {
 		return err
 	}
+	// Older CLIs wrote the matching version and profile without board metadata.
+	// A device that cannot report a board still uses the old freshness check.
+	boardMismatch := status.State == litebuild.AppDefaultsOK && di.Board != "" && status.Board != di.Board
+	if boardMismatch {
+		status.State = litebuild.AppDefaultsOutdated
+	}
 	if status.State != litebuild.AppDefaultsOK {
-		return &LiteAppDefaultsError{Status: status, Version: di.LiteVersion, Profile: di.LiteBuildProfile, Target: target}
+		return &LiteAppDefaultsError{BoardMismatch: boardMismatch, Status: status, Version: di.LiteVersion, Profile: di.LiteBuildProfile, Target: target}
 	}
 
 	defaults, err := espidftoolchain.PrepareSdkconfigDefaultsList(projectPath)
@@ -1136,6 +1186,7 @@ func (p *MicroWendyProvider) getDeviceInfo(ctx context.Context, device models.Ex
 		OSVersion:        di.OSVersion,
 		CPUArchitecture:  di.CPUArchitecture,
 		DeviceType:       di.Target,
+		Board:            di.Board,
 		WasmAppSupport:   di.WasmAppSupport,
 		NativeAppSupport: di.NativeAppSupport,
 	}

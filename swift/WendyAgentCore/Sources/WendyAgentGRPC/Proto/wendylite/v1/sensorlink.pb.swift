@@ -38,6 +38,11 @@ public nonisolated struct Wendylite_V1_VideoFormat: Sendable {
 
   public var fps: UInt32 = 0
 
+  /// Nominal horizontal field of view of this lens at the advertised image
+  /// size, in degrees. Zero means unknown. A stock-lens estimate is not a
+  /// measured calibration and does not specify pose or lens distortion.
+  public var nominalHorizontalFovDeg: Float = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum Codec: SwiftProtobuf.Enum, Swift.CaseIterable {
@@ -442,7 +447,7 @@ fileprivate nonisolated let _protobuf_package = "wendylite.v1"
 
 nonisolated extension Wendylite_V1_VideoFormat: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".VideoFormat"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}codec\0\u{1}width\0\u{1}height\0\u{1}fps\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}codec\0\u{1}width\0\u{1}height\0\u{1}fps\0\u{3}nominal_horizontal_fov_deg\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -454,6 +459,7 @@ nonisolated extension Wendylite_V1_VideoFormat: SwiftProtobuf.Message, SwiftProt
       case 2: try { try decoder.decodeSingularUInt32Field(value: &self.width) }()
       case 3: try { try decoder.decodeSingularUInt32Field(value: &self.height) }()
       case 4: try { try decoder.decodeSingularUInt32Field(value: &self.fps) }()
+      case 5: try { try decoder.decodeSingularFloatField(value: &self.nominalHorizontalFovDeg) }()
       default: break
       }
     }
@@ -472,6 +478,9 @@ nonisolated extension Wendylite_V1_VideoFormat: SwiftProtobuf.Message, SwiftProt
     if self.fps != 0 {
       try visitor.visitSingularUInt32Field(value: self.fps, fieldNumber: 4)
     }
+    if self.nominalHorizontalFovDeg.bitPattern != 0 {
+      try visitor.visitSingularFloatField(value: self.nominalHorizontalFovDeg, fieldNumber: 5)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -480,6 +489,7 @@ nonisolated extension Wendylite_V1_VideoFormat: SwiftProtobuf.Message, SwiftProt
     if lhs.width != rhs.width {return false}
     if lhs.height != rhs.height {return false}
     if lhs.fps != rhs.fps {return false}
+    if lhs.nominalHorizontalFovDeg != rhs.nominalHorizontalFovDeg {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

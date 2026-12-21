@@ -303,6 +303,8 @@ func TestH264LateViewerReceivesFramesUnchanged(t *testing.T) {
 			t.Fatal("H.264 frame annotated with WebM state")
 		}
 	}
+	// The start of the next picture confirms the last one on a byte stream.
+	h.broadcast(&videoFrame{codec: agentpb.VideoCodec_VIDEO_CODEC_H264, data: testRecoveryAU(false)})
 	for name, got := range map[string][][]byte{"first": pumpClosed(h, firstID, first), "late": pumpClosed(h, lateID, late)} {
 		want := frames
 		if name == "late" {

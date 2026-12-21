@@ -165,17 +165,32 @@ func TestCameraLensCaptureModeAndProvenance(t *testing.T) {
 		t.Fatal("measured lens silently discarded")
 	}
 }
-func TestCameraMetadataRetainsAssumedLensAndOtherMeasuredPoses(t *testing.T) {
-	old := &pb.CameraMetadata{StableId: "camera", Intrinsics: &pb.CameraIntrinsics{Provenance: pb.CameraIntrinsics_PROVENANCE_MEASURED}, SitePoses: []*pb.SiteCameraPose{{ModelRevision: "other", ValidUntilUnixMs: time.Now().Add(time.Hour).UnixMilli()}}}
-	r := twinvision.Result{FittedLens: 2, Source: 2, Transform: [16]float64{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1}}
-	m := alignmentMetadata(old, r, cameraFrame(1), "new", time.Now())
-	if m.Intrinsics.Provenance != pb.CameraIntrinsics_PROVENANCE_ASSUMED || len(m.SitePoses) != 1 {
-		t.Fatal(m)
+func TestCameraAlignmentPoseRetention(t *testing.T) {
+	now := time.Now()
+	validUntil := now.Add(time.Hour).UnixMilli()
+	old := &pb.CameraMetadata{
+		StableId:   "camera",
+		Intrinsics: &pb.CameraIntrinsics{Provenance: pb.CameraIntrinsics_PROVENANCE_ASSUMED},
+		SitePoses: []*pb.SiteCameraPose{
+			{ModelRevision: "reported", Method: pb.SiteCameraPose_METHOD_REPORTED, ValidUntilUnixMs: validUntil},
+			{ModelRevision: "localized", Method: pb.SiteCameraPose_METHOD_VISUAL_LOCALIZATION, ValidUntilUnixMs: validUntil},
+			{ModelRevision: "expired", Method: pb.SiteCameraPose_METHOD_REPORTED, ValidUntilUnixMs: now.UnixMilli()},
+			{ModelRevision: "NEW", Method: pb.SiteCameraPose_METHOD_REPORTED, ValidUntilUnixMs: validUntil},
+		},
 	}
+	r := twinvision.Result{FittedLens: 2, Source: 2, Transform: [16]float64{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1}}
+	m := alignmentMetadata(old, r, cameraFrame(1), "new", now)
+	if m.Intrinsics.Provenance != pb.CameraIntrinsics_PROVENANCE_ASSUMED || len(m.SitePoses) != 2 ||
+		!proto.Equal(m.SitePoses[0], old.SitePoses[0]) ||
+		m.SitePoses[1].ModelRevision != "new" || m.SitePoses[1].Method != pb.SiteCameraPose_METHOD_VISUAL_LOCALIZATION {
+		t.Fatalf("unexpected metadata after lens refit: %v", m)
+	}
+	old.Intrinsics.Provenance = pb.CameraIntrinsics_PROVENANCE_MEASURED
 	r.FittedLens = 0
-	m = alignmentMetadata(old, r, cameraFrame(1), "new", time.Now())
-	if len(m.SitePoses) != 2 || !proto.Equal(m.Intrinsics, old.Intrinsics) {
-		t.Fatal(m)
+	m = alignmentMetadata(old, r, cameraFrame(1), "new", now)
+	if !proto.Equal(m.Intrinsics, old.Intrinsics) || len(m.SitePoses) != 3 ||
+		!proto.Equal(m.SitePoses[0], old.SitePoses[0]) || !proto.Equal(m.SitePoses[1], old.SitePoses[1]) {
+		t.Fatalf("unexpected metadata with fixed lens: %v", m)
 	}
 }
 

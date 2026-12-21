@@ -109,7 +109,7 @@ Read this first when triaging a failure. A result is only meaningful against a k
 
 ### CI execution
 
-Integration tests run in `.github/workflows/integration-tests.yml` on both macOS and Linux runners. Neither job names the tests it runs — the harness runs `ALL_TESTS` and decides what is applicable, so a newly registered test needs no workflow change.
+Hardware CI targets devices whose hostnames start with `ci-`, including when you supply a hostname manually. The macOS and Linux integration jobs in `.github/workflows/integration-tests.yml` run the applicable tests from `ALL_TESTS`.
 
 The harness skips a test rather than failing it when the host or device cannot support it:
 

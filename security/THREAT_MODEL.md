@@ -78,7 +78,7 @@ fix, debugpy loopback gating, CLI cert/org pinning, and pre-provisioning surface
 | 5887/udp | Signed time relay | Roughtime signature | Network access enabled |
 | 43023/udp, 43024/tcp | Wendy Net LAN carrier (QUIC, TLS 1.3) | mTLS, same tenant | Post-provisioned, per LAN interface |
 | 43025/tcp | Timestamp relay | None | Post-provisioned, per LAN interface |
-| 43021/udp, 43022/tcp | Wendy Net app sessions | mTLS, same tenant | Post-provisioned; bound to the device's mesh address |
+| 43021/udp, 43022/tcp | Wendy Net app sessions | mTLS, same tenant | After enrollment, on the mesh address. Network-enabled agents also listen on physical Ethernet and infrastructure Wi-Fi addresses for published app ports |
 | 18867/tcp | Internet-sharing lease control | mTLS, same tenant | Sharing enabled; bound to the mesh address |
 | 50058/tcp, 50059/udp | Wendy Net app proxies | None; serve only redirected app traffic | Always |
 | BLE L2CAP | Setup channel (encrypted, unauthenticated) | None | Unprovisioned, open |

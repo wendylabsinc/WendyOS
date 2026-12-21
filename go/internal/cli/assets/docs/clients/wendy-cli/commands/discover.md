@@ -213,7 +213,9 @@ confirmed during the current scan.
 ### Connection hints
 
 If the CLI cannot verify a device's agent, select its row to see what went
-wrong and what to try next.
+wrong and what to try next. A refused probe could not read the current agent
+or OS version. If the refusal persists, share the device's entry from
+`wendy discover --json` with support.
 
 Connecting to an enrolled device, including updating its agent with `u`, needs
 a trusted expected device identity. A nearby discovery row alone does not

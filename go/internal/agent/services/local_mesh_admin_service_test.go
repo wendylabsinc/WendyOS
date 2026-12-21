@@ -294,11 +294,15 @@ func TestLocalMeshNANScheduleDefaultsAndPartialUpdates(t *testing.T) {
 	}); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("accepted overlapping schedule: %v", err)
 	}
-	if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Nan: proto.Bool(false)}); err != nil {
+	if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{
+		Nan:        proto.Bool(false),
+		NanLowBand: &pb.WiFiAwareDataBand{Channel: proto.Uint32(11)},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
-	if err != nil || saved.GetConfigured().GetNan() || saved.GetConfigured().GetNanLowBand().GetSlots() != 3 ||
+	if err != nil || saved.GetConfigured().GetNan() ||
+		saved.GetConfigured().GetNanLowBand().GetChannel() != 11 || saved.GetConfigured().GetNanLowBand().GetSlots() != 3 ||
 		saved.GetConfigured().GetNanHighBand().GetChannel() != 48 || saved.GetConfigured().GetNanHighBand().GetSlots() != 28 {
 		t.Fatalf("wrong persisted settings: %v, %v", saved, err)
 	}

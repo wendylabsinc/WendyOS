@@ -1543,11 +1543,20 @@ const (
 // a unit. The unit runs to the start of the following one, or to the end of
 // the payload.
 func h264NextNAL(payload []byte, from int) (start, header int, ok bool) {
-	for i := from; i+3 < len(payload); i++ {
+	start, header, ok = h264NextStartCode(payload, from)
+	if !ok || header == len(payload) {
+		return 0, 0, false
+	}
+	return start, header, true
+}
+
+// A start code terminates the preceding NAL even if the next header is lost.
+func h264NextStartCode(payload []byte, from int) (start, header int, ok bool) {
+	for i := from; i+3 <= len(payload); i++ {
 		if payload[i] == 0 && payload[i+1] == 0 && payload[i+2] == 1 {
 			return i, i + 3, true
 		}
-		if i+4 < len(payload) && payload[i] == 0 && payload[i+1] == 0 && payload[i+2] == 0 && payload[i+3] == 1 {
+		if i+4 <= len(payload) && payload[i] == 0 && payload[i+1] == 0 && payload[i+2] == 0 && payload[i+3] == 1 {
 			return i, i + 4, true
 		}
 	}

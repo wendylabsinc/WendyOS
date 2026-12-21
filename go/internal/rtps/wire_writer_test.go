@@ -75,7 +75,7 @@ func TestBuildInfoTS_CarriesSecondsAndBinaryFraction(t *testing.T) {
 }
 
 func TestParseAcknack_ListsTheRequestedSequenceNumbers(t *testing.T) {
-	s := onlySubmessage(t, buildAcknack(0x00000104, 0x00000203, 5, 7, 3))
+	s := onlySubmessage(t, buildAcknackSet(0x00000104, 0x00000203, 5, []SequenceNumber{5, 6, 7}, 3))
 	ack, err := ParseAcknack(s)
 	if err != nil {
 		t.Fatal(err)
@@ -88,8 +88,7 @@ func TestParseAcknack_ListsTheRequestedSequenceNumbers(t *testing.T) {
 	}
 }
 
-// acknackBody frames an ACKNACK with an explicit bitmap, which buildAcknack
-// (always "everything from base") cannot express.
+// acknackBody frames an ACKNACK with explicit bitmap words.
 func acknackBody(base uint64, numBits uint32, bitmap []uint32, count uint32) []byte {
 	body := make([]byte, 20, 24+4*len(bitmap))
 	binary.BigEndian.PutUint32(body[0:4], 0x00000104)
