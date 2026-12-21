@@ -115,6 +115,7 @@ type Server struct {
 	cameraSolver func(context.Context, []byte, twinvision.Frame, [9]float64, int32, bool) (twinvision.Result, error)
 	displayMu    sync.Mutex
 	displayTrack *go2DisplayTrack
+	roomReads    roomGo2Observations
 	roomFeedMu   sync.Mutex
 	roomFeeds    map[string]*roomGo2Feed
 	previewMu    sync.Mutex

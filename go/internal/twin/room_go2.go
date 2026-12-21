@@ -46,11 +46,18 @@ type roomGo2Reading struct {
 // A fresh odometry position is in the robot's local frame until its alignment
 // identifies this exact saved room. Arrival-only timing cannot qualify a pose.
 func (out *roomGo2Reading) mapPose(s twinrobot.SiteRobotSnapshot, frame, digest string, now time.Time) {
-	if !out.Lidar || !out.Odometry || s.Disconnected || !s.Aligned || !strings.EqualFold(s.Frame, frame) || s.UsingArrivalTiming || s.TimingUnavailable || (!s.IdleMeasurementsReady && !s.MeasurementsReady) {
+	if s.UsingArrivalTiming || s.TimingUnavailable {
+		return
+	}
+	out.alignedPose(s, frame, digest, now, "lidar_odometry", 750*time.Millisecond)
+}
+
+func (out *roomGo2Reading) alignedPose(s twinrobot.SiteRobotSnapshot, frame, digest string, now time.Time, method string, maxAge time.Duration) {
+	if !out.Lidar || !out.Odometry || s.Disconnected || !s.Aligned || !strings.EqualFold(s.Frame, frame) || (!s.IdleMeasurementsReady && !s.MeasurementsReady) {
 		return
 	}
 	for _, age := range []*float64{s.PoseCaptureAgeMS, s.PoseReceivedAgeMS, s.ScanAgeMS} {
-		if age == nil || math.IsNaN(*age) || *age < -50 || *age > 750 {
+		if age == nil || math.IsNaN(*age) || *age < -50 || *age > float64(maxAge.Milliseconds()) {
 			return
 		}
 	}
@@ -60,12 +67,12 @@ func (out *roomGo2Reading) mapPose(s twinrobot.SiteRobotSnapshot, frame, digest 
 		}
 	}
 	age := max(0, *s.PoseCaptureAgeMS, *s.PoseReceivedAgeMS, *s.ScanAgeMS)
-	expiry := float64(now.UnixMilli())/1000 + 0.75 - age/1000
+	expiry := float64(now.UnixMilli())/1000 + maxAge.Seconds() - age/1000
 	if expiry <= float64(now.UnixMilli())/1000 {
 		return
 	}
 	out.Status = "located"
-	out.Method = "lidar_odometry"
+	out.Method = method
 	out.Frame = strings.ToLower(frame)
 	out.Digest = digest
 	out.Pose = &roomGo2Pose{s.X, -s.Z, s.Yaw}

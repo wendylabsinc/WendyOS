@@ -35,6 +35,8 @@ type robotCatalog struct {
 }
 
 type robotEntity struct {
+	Model3D      robotModel               `json:"model3d"`
+	JointPose    *jointPose               `json:"jointPose,omitempty"`
 	ID           string                   `json:"id"`
 	Name         string                   `json:"name"`
 	Kind         string                   `json:"kind"`
@@ -63,6 +65,13 @@ func (r robotReading) entity() robotEntity {
 		props["heading"] = robotProperty{Name: "Heading", Type: "number", Value: r.pose.Heading, Min: -math.Pi, Max: math.Pi, Unit: "rad"}
 	}
 	out := robotEntity{ID: r.id, Name: r.name, Kind: "robot", Online: r.online, Capabilities: props}
+	out.Model3D = go2Model
+	if r.id == "g1-mapper" {
+		out.Model3D = g1Model
+	}
+	if r.online && r.frame != "" {
+		out.JointPose = r.joints
+	}
 	if r.updatedAt > 0 {
 		out.UpdatedAt = &r.updatedAt
 	}
@@ -116,6 +125,14 @@ func (f *robotFeed) sample() (any, error) {
 		now := time.Now()
 		f.latest.nextSample = now.Add(robotSampleInterval)
 		for i, row := range rows {
+			if row.joints != nil {
+				end := time.UnixMilli(row.joints.ObservedAt + 2000)
+				if !now.Before(end) || row.joints.ObservedAt > now.UnixMilli() {
+					rows[i].joints = nil
+				} else if end.Before(f.latest.nextSample) {
+					f.latest.nextSample = end
+				}
+			}
 			if row.expiresAt == 0 {
 				continue
 			}
@@ -174,6 +191,7 @@ func (f *robotFeed) readSince(ctx context.Context, cursor robotCursor) (robotCat
 func (s *Server) addTwinReadings(protocol *mcpserver.MCPServer) {
 	instance := uuid.New()
 	feed := &robotFeed{read: s.robotReadings, latest: robotCatalog{Schema: 2, Instance: hex.EncodeToString(instance[:])}}
+	addRobotModels(protocol)
 	s.addGestureTools(protocol, feed.latest.Instance)
 	output, err := json.Marshal(actionSchema(robotCatalog{}))
 	if err != nil {

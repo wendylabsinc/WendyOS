@@ -56,11 +56,18 @@ func TestTwinRobotCapabilityGo2Pose(t *testing.T) {
 	age := 80.
 	state := twinrobot.SiteRobotSnapshot{Frame: frame, Pose: true, Aligned: true, ScanReady: true, IdleMeasurementsReady: true,
 		PoseCaptureAgeMS: &age, PoseReceivedAgeMS: &age, ScanAgeMS: &age, PoseCapturedUnixNanos: stamp.UnixNano(), X: 1, Z: -2, Yaw: 1.75}
+	state.JointsAtUnixNanos = stamp.UnixNano()
+	state.Joints = make([]float64, 12)
+	state.Joints[11] = -1.8
 	robot := &commandRobot{state: state}
 	session := &robotSession{serial: "GO2ONE", robot: robot, lastActivity: stamp}
 	server := Server{Store: store, observers: map[string]*robotSession{"GO2ONE": session}}
 	paired := &pb.UnitreeRobot{Serial: "GO2ONE", Name: "Atlas", Paired: true, Connected: true}
 	read := func() robotReading { return server.go2Reading(paired, time.Now().UnixMilli()) }
+	row := read().entity()
+	if row.Model3D != go2Model || row.JointPose == nil || row.JointPose.ObservedAt != stamp.UnixMilli() || row.JointPose.Positions[11] != -1.8 {
+		t.Fatal("missing measured Go2 leg positions")
+	}
 	checkRobotPosition(t, read(), digest, 1, 2, 1.75, stamp.UnixMilli())
 	for name, change := range map[string]func(*twinrobot.SiteRobotSnapshot){
 		"stale capture": func(s *twinrobot.SiteRobotSnapshot) {
@@ -145,8 +152,11 @@ func TestTwinRobotCapabilityRegisteredGo2(t *testing.T) {
 		t.Fatal("borrowed a position from another observer frame")
 	}
 	robot.state.Frame, robot.state.Disconnected = frame, true
-	if item := read(); item.frame != "" || item.online {
-		t.Fatal("disconnected observer fell back to the display track")
+	if item := read(); item.frame != "" || !item.online || item.status != "Connected" {
+		t.Fatal("a dead observer must neither hide the connection nor reuse its display registration", item)
+	}
+	if item := server.go2Reading(&pb.UnitreeRobot{Serial: track.serial, Paired: true}, time.Now().UnixMilli()); item.online || item.frame != "" {
+		t.Fatal("an offline pairing borrowed the display track", item)
 	}
 	robot.state = twinrobot.SiteRobotSnapshot{}
 	anchor.digest = strings.Repeat("c", 64)
@@ -274,7 +284,16 @@ func TestTwinRobotCapabilityG1Pose(t *testing.T) {
 						http.Error(w, "private mapper details", 503)
 						return
 					}
-					_ = json.NewEncoder(w).Encode(mapper)
+					if test.name == "live" {
+						q := make([]float64, 29)
+						q[0], q[12], q[28] = -.4, .1, .3
+						_ = json.NewEncoder(w).Encode(struct {
+							g1MapperState
+							Joints jointPose `json:"jointPose"`
+						}{mapper, jointPose{stamp, q}})
+					} else {
+						_ = json.NewEncoder(w).Encode(mapper)
+					}
 				default:
 					t.Errorf("unexpected request %q", r.URL.Path)
 					w.WriteHeader(404)
@@ -291,6 +310,13 @@ func TestTwinRobotCapabilityG1Pose(t *testing.T) {
 				t.Fatalf("missing mapper: %v %v", rows, err)
 			}
 			got := rows[0]
+			row := got.entity()
+			if row.Model3D != g1Model || (row.JointPose != nil) != (test.name == "live") {
+				t.Fatal("wrong G1 display data", row)
+			}
+			if j := row.JointPose; j != nil && (j.ObservedAt != stamp || j.Positions[0] != -.4 || j.Positions[12] != .1 || j.Positions[28] != .3) {
+				t.Fatal("wrong G1 motor order")
+			}
 			if got.id != "g1-mapper" || got.online != test.online || (got.frame != "") != test.position || strings.Contains(got.status, "private") {
 				t.Fatalf("%+v", got)
 			}

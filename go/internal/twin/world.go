@@ -38,6 +38,14 @@ func (s *Server) ServeWithWorld(ctx context.Context, listener net.Listener, opti
 	if s.Store == nil {
 		return errors.New("digital twin room store required")
 	}
+	roomRecorder, err := parseRoomCapture(os.Getenv(roomCaptureEnv))
+	if err != nil {
+		return err
+	}
+	socket := os.Getenv("WENDY_DATA_SOCKET")
+	if roomRecorder != nil && (s.Conn == nil || socket == "") {
+		return errors.New("Go2 room recording requires the gateway and episode-write sockets")
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	s.Context = ctx
@@ -76,6 +84,11 @@ func (s *Server) ServeWithWorld(ctx context.Context, listener net.Listener, opti
 		go func() { httpDone <- mcpServer.Serve(mcpListener) }()
 	}
 	mappingDone := make(chan struct{})
+	if roomRecorder != nil {
+		done := make(chan struct{})
+		go func() { defer close(done); roomRecorder.run(ctx, s, socket) }()
+		defer func() { cancel(); <-done }()
+	}
 	go func() { defer close(mappingDone); s.RunMapping() }()
 	go func() { httpDone <- server.Serve(listener) }()
 	var result error

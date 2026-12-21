@@ -90,7 +90,8 @@ func TestTwinRobotCapabilityMCP(t *testing.T) {
 		return catalog
 	}
 	initial := call("twin_snapshot", nil)
-	if !initial.Entities[0].Online || initial.Entities[0].Name != "Atlas" || len(initial.Entities[0].Capabilities) != 1 ||
+	if initial.Entities[0].Model3D != go2Model || initial.Entities[0].JointPose != nil ||
+		!initial.Entities[0].Online || initial.Entities[0].Name != "Atlas" || len(initial.Entities[0].Capabilities) != 1 ||
 		initial.Entities[0].Capabilities["status"].Value != "Connected" {
 		t.Fatal(initial)
 	}

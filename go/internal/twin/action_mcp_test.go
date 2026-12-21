@@ -41,7 +41,11 @@ func TestTwinMCPActionCatalogAndReceipts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		read := tool.Name == "twin_snapshot" || tool.Name == "twin_watch"
+		read := tool.Name == "twin_model" || tool.Name == "twin_snapshot" || tool.Name == "twin_watch" ||
+			tool.Name == "room_go2_pairings" || tool.Name == "room_go2_battery" || tool.Name == "room_go2_pose" || tool.Name == "room_go2_scan"
+		if read && (tool.Annotations == nil || !tool.Annotations.ReadOnlyHint) {
+			t.Errorf("%s must be marked read-only", tool.Name)
+		}
 		if err := json.Unmarshal(b, &schema); err != nil || (!read && len(schema.OneOf) != 2) {
 			t.Fatalf("%s output schema: %v", tool.Name, err)
 		}

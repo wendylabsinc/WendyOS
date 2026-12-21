@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"math"
 	"slices"
@@ -21,6 +22,7 @@ import (
 )
 
 type robotReading struct {
+	joints           *jointPose
 	id, name, status string
 	online           bool
 	updatedAt        int64
@@ -35,6 +37,10 @@ type robotReading struct {
 func sameRobotState(a, b robotReading) bool {
 	a.updatedAt, a.positionAt, b.updatedAt, b.positionAt = 0, 0, 0, 0
 	a.expiresAt, b.expiresAt = 0, 0
+	// Deliver a new encoder sample even if the robot is standing still.
+	if a.joints != nil && b.joints != nil && a.joints.ObservedAt == b.joints.ObservedAt && slices.Equal(a.joints.Positions, b.joints.Positions) {
+		a.joints, b.joints = nil, nil
+	}
 	return a == b
 }
 
@@ -50,6 +56,7 @@ func (r *robotReading) position(digest string, pose roomGo2Pose, at, expires int
 // for the other. The G1 online signal comes from live mapper frames, while
 // Go2 connectivity is independent of the optional room observation.
 func (r *robotReading) expire() {
+	r.joints = nil
 	r.frame, r.pose, r.positionAt, r.expiresAt = "", roomGo2Pose{}, 0, 0
 	if r.id == "g1-mapper" {
 		r.online, r.updatedAt, r.status = false, 0, "Waiting for live G1 observations"
@@ -117,7 +124,8 @@ func (s *Server) go2Reading(robot *pb.UnitreeRobot, observed int64) robotReading
 		// Status reads the existing observer without a poll or lease renewal.
 		state = session.robot.Status()
 		if state.Disconnected {
-			out.online, out.status = false, "Disconnected"
+			// A stopped controller cannot supply a position or validate an
+			// old registration. The agent still owns the live pairing status.
 			return out
 		}
 		if state.Moving {
@@ -148,6 +156,7 @@ func (s *Server) observerGo2Position(state twinrobot.SiteRobotSnapshot, out *rob
 	measured := roomGo2Reading{Lidar: state.ScanReady, Odometry: state.Pose, Expires: float64(at.Add(sitenav.MaxAge).UnixMilli()) / 1000}
 	measured.mapPose(state, frame, digest, now)
 	if measured.Pose != nil {
+		out.joints = snapshotJoints(state, now)
 		out.position(digest, *measured.Pose, at.UnixMilli(), int64(measured.Expires*1000))
 	}
 }
@@ -185,6 +194,7 @@ func (s *Server) readGo2Feed(serial, frame string, moving bool, out *robotReadin
 		return
 	}
 	at := int64(math.Round(current.Observed * 1000))
+	out.joints = s.roomReads.readJoints(serial, current.Frame, current.Digest, twinrobot.SiteRobotSnapshot{})
 	out.position(current.Digest, *current.Pose, at, min(at+sitenav.MaxAge.Milliseconds(), int64(current.Expires*1000)))
 }
 
@@ -221,7 +231,7 @@ func (f *roomGo2Feed) passivePosition(now time.Time, moving bool) roomGo2Reading
 		!a.mismatchAt.IsZero() || !a.driftSince.IsZero()) {
 		return roomGo2Reading{}
 	}
-	projected := roomGo2Reading{Frame: f.frame, Digest: f.digest}
+	projected := roomGo2Reading{Serial: sample.Serial, Source: sample.Source, Paired: sample.Paired, Frame: f.frame, Digest: f.digest}
 	t.projectDisplayPose(&projected, now)
 	if a.held {
 		projected.Expires = min(projected.Expires, float64(a.sceneAt.Add(sceneGrace).UnixMilli())/1000)
@@ -245,12 +255,16 @@ func (s *Server) g1Reading(ctx context.Context) robotReading {
 	if !sample.Connected {
 		return out
 	}
-	var mapper g1MapperState
-	if c.call(ctx, "mapper", "/state", nil, &mapper) != nil {
+	var display struct {
+		g1MapperState
+		JointPose json.RawMessage `json:"jointPose"`
+	}
+	if c.call(ctx, "mapper", "/state", nil, &display) != nil {
 		out.status = "Mapper unavailable"
 		return out
 	}
 	now := time.Now().UnixMilli()
+	mapper := display.g1MapperState
 	expires := sample.ObservedAt + 1600 // MAX_AGE in g1_site_localization.py
 	if sample.ObservedAt <= 0 || sample.ObservedAt > now || now >= expires {
 		return out
@@ -270,6 +284,7 @@ func (s *Server) g1Reading(ctx context.Context) robotReading {
 		s.Store.matchesPoseRoom(sample.SiteID, frame, sample.SHA) != nil {
 		return out
 	}
+	out.joints = g1Joints(display.JointPose, time.Now())
 	out.position(sample.SHA, roomGo2Pose{sample.Pose.X, sample.Pose.Y, sample.Pose.Yaw}, sample.ObservedAt, expires)
 	return out
 }

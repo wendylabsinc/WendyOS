@@ -73,6 +73,7 @@ type SiteRobotSnapshot struct {
 	Route                                                  []sitenav.Point        // site X, -Z
 	RouteHeights                                           []float64              `json:",omitempty"` // room Y for measured ramp waypoints
 	Joints                                                 []float64
+	JointsAtUnixNanos                                      int64 `json:"-"`
 	Hazards                                                []SiteRobotHazard
 	HazardsReady                                           bool
 	PoseCapturedUnixNanos                                  int64
@@ -1434,6 +1435,7 @@ func (r *SiteRobot) snapshot(renew, includeMap bool) SiteRobotSnapshot {
 	}
 	if sitenav.Fresh(r.observed.JointsAt, now) {
 		s.Joints = append([]float64(nil), r.observed.Joints...)
+		s.JointsAtUnixNanos = r.observed.JointsAt.UnixNano()
 	}
 	path := r.preview
 	if r.moving {
