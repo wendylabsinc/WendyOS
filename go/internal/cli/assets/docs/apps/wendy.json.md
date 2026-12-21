@@ -342,7 +342,7 @@ With the current agent, an app on a virtual network can resolve Wendy names and 
 
 The default Wendy service route is `10.99.0.0/16`. An explicit `serviceCIDR` must be a private IPv4 subnet. The gateway refuses external DNS queries when internet access is off. This includes private zones served by the device’s upstream resolver. For Compose projects, declare virtual networking and the ports to publish to peers in the companion `wendy.json`.
 
-Virtual mode requires a CLI and a target agent that support it. If the target agent is too old, `wendy run` prints the device-specific update command before building. On a capable agent, it prints the replacement for each legacy mode in use.
+Virtual mode requires a CLI and a target agent that support it, and so do `publish`, `browse`, `expose` and `bindAddress`. If the target agent is too old, `wendy run` prints the device-specific update command before building. On a capable agent, it prints the replacement for each legacy mode in use.
 
 For a standing UDP port, set `protocol: "udp"` in its `ports` entry:
 

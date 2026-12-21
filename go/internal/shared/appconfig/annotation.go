@@ -43,15 +43,9 @@ const MaxStoredEntitlementBytes = 4096
 //	mcp(port=8080)           → "port=8080"
 //	network(host,[8080:80])  → "mode=host,ports=8080:80"
 func EntitlementAnnotationValue(e Entitlement) string {
-	if e.Type == EntitlementNetwork {
-		withPolicy := len(e.Publish) != 0 || len(e.Browse) != 0
-		for _, port := range e.Ports {
-			withPolicy = withPolicy || port.Expose != nil || port.BindAddress != ""
-		}
-		if withPolicy {
-			raw, _ := json.Marshal(e)
-			return string(raw)
-		}
+	if e.Type == EntitlementNetwork && e.UsesDiscoveryRules() {
+		raw, _ := json.Marshal(e)
+		return string(raw)
 	}
 	var parts []string
 	if e.Mode != "" {

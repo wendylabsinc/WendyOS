@@ -623,7 +623,7 @@ func detectFeatureset() []string {
 	features := []string{"data-inference-classification", cloudrelay.TCPHalfCloseFeature, cloudrelay.TCPMuxFeature}
 
 	if runtime.GOOS == "linux" {
-		features = append(features, appconfig.VirtualNetworkFeature)
+		features = append(features, appconfig.VirtualNetworkFeature, appconfig.ServiceDiscoveryFeature)
 	}
 
 	if _, err := os.Stat("/dev/nvidia0"); err == nil {

@@ -35,8 +35,11 @@ var serviceNamePattern = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,55}[a-z0-9])?$`)
 // EntitlementType enumerates the supported entitlement types.
 const (
 	VirtualNetworkFeature = "virtual-network"
-	EntitlementNetwork    = "network"
-	EntitlementBluetooth  = "bluetooth"
+	// ServiceDiscoveryFeature marks agents that apply publish, browse,
+	// expose and bindAddress network rules.
+	ServiceDiscoveryFeature = "service-discovery"
+	EntitlementNetwork      = "network"
+	EntitlementBluetooth    = "bluetooth"
 	// EntitlementAvahi grants an app its own Avahi mDNS stack: the agent
 	// runs a per-container avahi-daemon inside the app network namespace
 	// and exposes only that instance over a filtered D-Bus socket. Apps use

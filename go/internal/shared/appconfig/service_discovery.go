@@ -288,12 +288,28 @@ func (p *PortMapping) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// UsesDiscoveryRules reports whether a network entitlement uses publish,
+// browse, expose or bindAddress, which agents without
+// ServiceDiscoveryFeature do not apply.
+func (e Entitlement) UsesDiscoveryRules() bool {
+	if len(e.Publish) != 0 || len(e.Browse) != 0 {
+		return true
+	}
+	for _, port := range e.Ports {
+		if port.Expose != nil || port.BindAddress != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // DiscoveryPolicy is the policy the agent enforces. A deprecated mesh network
-// without rules keeps the discovery it had before rules existed: mapped ports
-// are published to Wendy Net, and Wendy Net and the host LAN are browsed.
+// that uses no discovery rules keeps the discovery it had before rules
+// existed: mapped ports are published to Wendy Net, and Wendy Net and the
+// host LAN are browsed.
 func (e Entitlement) DiscoveryPolicy() ServiceDiscoveryPolicy {
 	policy := e.ServiceDiscoveryPolicy
-	if e.Mode != "mesh" || len(policy.Publish) != 0 || len(policy.Browse) != 0 {
+	if e.Mode != "mesh" || e.UsesDiscoveryRules() {
 		return policy
 	}
 	policy.Browse = []BrowseRule{{Service: "*", Sources: []string{"wendy-net", "host"}}}

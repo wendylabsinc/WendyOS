@@ -46,6 +46,11 @@ func TestDiscoveryPolicyIsExplicitOutsideLegacyMesh(t *testing.T) {
 	if p := virtual.DiscoveryPolicy(); len(p.Publish) != 0 || len(p.Browse) != 0 {
 		t.Fatalf("virtual network without rules got implicit discovery: %+v", p)
 	}
+	// A mesh manifest that already uses host exposure was written for rules.
+	exposed := Entitlement{Type: EntitlementNetwork, Mode: "mesh", Ports: []PortMapping{{Host: 18080, Container: 8080, Expose: []string{"host"}}}}
+	if p := exposed.DiscoveryPolicy(); len(p.Publish) != 0 || len(p.Browse) != 0 {
+		t.Fatalf("mesh network with expose got implicit discovery: %+v", p)
+	}
 	explicit := Entitlement{Type: EntitlementNetwork, Mode: "mesh", Ports: ports}
 	explicit.Browse = []BrowseRule{{Service: "_ipp._tcp", Sources: []string{"wendy-net"}}}
 	p := explicit.DiscoveryPolicy()
