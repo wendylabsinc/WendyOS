@@ -6,10 +6,12 @@ import (
 	"errors"
 	"image/color"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.uber.org/zap"
@@ -134,6 +136,174 @@ func TestSensorFrameFeedNeverBlocksTheLink(t *testing.T) {
 	}
 }
 
+func TestSensorLinkKeyframeIntervalFromArrivals(t *testing.T) {
+	const fast = time.Second / 30
+	for _, tc := range []struct {
+		name          string
+		fps           uint32
+		gaps          []time.Duration
+		encoder, want string
+	}{
+		{"cold start", 0, nil, "x264enc", "key-int-max=15"},
+		{"only one interval", 12, []time.Duration{time.Second}, "x264enc", "key-int-max=6"},
+		{"one late frame", 30, []time.Duration{fast, fast, time.Second}, "x264enc", "key-int-max=15"},
+		{"one early frame", 0, []time.Duration{time.Second, time.Second, fast}, "x264enc", "key-int-max=1"},
+		{"after a stall", 0, []time.Duration{time.Second, time.Second, sensorFrameStall}, "x264enc", "key-int-max=15"},
+		{"faster than declared", 8, []time.Duration{fast, fast, fast}, "x264enc", "key-int-max=4"},
+		{"unstated at 60 Hz", 0, []time.Duration{fast / 2, fast / 2, fast / 2}, "x264enc", "key-int-max=15"},
+		{"60 Hz", 60, []time.Duration{fast / 2, fast / 2, fast / 2}, "x264enc", "key-int-max=30"},
+		{"10 Hz", 30, []time.Duration{time.Second / 10, time.Second / 10}, "x264enc", "key-int-max=5"},
+		{"1 Hz", 0, []time.Duration{time.Second, time.Second}, "v4l2h264enc", `extra-controls="controls,h264_i_frame_period=1,video_gop_size=1"`},
+	} {
+		var arrivals sensorFrameArrivals
+		now := time.Unix(1, 0)
+		arrivals.observe(now)
+		for _, gap := range tc.gaps {
+			now = now.Add(gap)
+			arrivals.observe(now)
+		}
+		layer, err := newDerivedLayer(derivedLayerConfig{
+			format: videoCodecMJPEG, framerate: tc.fps,
+			available: map[string]bool{"gdpdepay": true, "gdppay": true, "jpegdec": true, "h264parse": true, tc.encoder: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		layer.observedFrameRate = func(context.Context) uint32 { return arrivals.frameRate() }
+		if args := layer.pipelineArgs(pipelineShape{encode: true}); !slices.Contains(args, tc.want) {
+			t.Errorf("%s: want %s in %v", tc.name, tc.want, args)
+		}
+	}
+}
+
+func TestSensorLinkKeyframeColdStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frame := sensorLinkColorFrame(t, color.RGBA{R: 240, A: 255})
+		feed := NewSensorFrameFeed()
+		queue := make(chan *videoFrame, 1)
+		queue <- &videoFrame{}
+		sample := sensorEncoderSample{queue: queue, offered: make(chan struct{}, 1)}
+		write := func() {
+			feed.publish(sensorLinkTestPath, frame)
+			sample.notify()
+		}
+		write()
+		start := time.Now()
+		if got := feed.encoderRate(t.Context(), sensorLinkTestPath, sample); got != 1 || time.Since(start) != time.Second/2 {
+			t.Fatalf("one picture: %d fps after %v", got, time.Since(start))
+		}
+
+		// A fresh camera's first gap can be much longer than subsequent gaps.
+		feed = NewSensorFrameFeed()
+		write()
+		go func() {
+			time.Sleep(350 * time.Millisecond)
+			write()
+			time.Sleep(time.Second / 30)
+			write()
+		}()
+		if got := feed.encoderRate(t.Context(), sensorLinkTestPath, sample); got != 30 {
+			t.Fatalf("one late frame set a fast camera to %d fps", got)
+		}
+	})
+}
+
+func TestSensorLinkKeyframeSampleAcrossWriters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frame := sensorLinkColorFrame(t, color.RGBA{R: 240, A: 255})
+		frame.FrameRate = 30
+		feed := NewSensorFrameFeed()
+		open := feed.WrapWriters(func(string) ros2camera.CameraWriter { return &recordingCameraWriter{} })
+		first := open(sensorLinkTestPath)
+		_ = first.WriteFrame(frame)
+		queue := make(chan *videoFrame, 1)
+		sample := sensorEncoderSample{queue: queue, offered: make(chan struct{}, 1)}
+		rate := make(chan uint32, 1)
+		go func() { rate <- feed.encoderRate(t.Context(), sensorLinkTestPath, sample) }()
+		time.Sleep(100 * time.Millisecond)
+		_ = first.Close()
+
+		// The replacement's first picture arrives just before the old
+		// deadline. It must get its own window to establish a fast rate.
+		time.Sleep(380 * time.Millisecond)
+		second := open(sensorLinkTestPath)
+		_ = second.WriteFrame(frame)
+		queue <- &videoFrame{}
+		sample.notify()
+		for range 2 {
+			time.Sleep(time.Second / 30)
+			_ = second.WriteFrame(frame)
+			sample.notify()
+		}
+		if got := <-rate; got != 30 {
+			t.Fatalf("replacement camera measured at %d fps, want 30", got)
+		}
+		_ = second.Close()
+		<-queue
+
+		// The writer can close before the hub delivers its only picture.
+		// Cover delivery both before and after the sampler starts waiting.
+		for _, delay := range []time.Duration{0, time.Second} {
+			writer := open(sensorLinkTestPath)
+			_ = writer.WriteFrame(frame)
+			_ = writer.Close()
+			offer := func() {
+				queue <- &videoFrame{}
+				sample.notify()
+			}
+			if delay == 0 {
+				offer()
+			} else {
+				time.AfterFunc(delay, offer)
+			}
+			start := time.Now()
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			got := feed.encoderRate(ctx, sensorLinkTestPath, sample)
+			cancel()
+			if got != 1 || time.Since(start) != delay+time.Second/2 {
+				t.Fatalf("single picture delayed by %v: %d fps after %v", delay, got, time.Since(start))
+			}
+			<-queue
+		}
+
+		// If there is no replacement, only the capture owner can decide
+		// when to give up. The half-second sample cannot start in the gap.
+		sample.offered <- struct{}{} // leftover wake from a previous child
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if got := feed.encoderRate(ctx, sensorLinkTestPath, sample); got != 0 || ctx.Err() == nil {
+			t.Fatalf("sampler returned %d fps before cancellation or reused old timing", got)
+		}
+	})
+}
+
+func TestSensorLinkKeyframeRateResetsWhenNodeIsReused(t *testing.T) {
+	feed := NewSensorFrameFeed()
+	open := feed.WrapWriters(func(string) ros2camera.CameraWriter { return &recordingCameraWriter{} })
+	first := open(sensorLinkTestPath)
+	frame := sensorLinkColorFrame(t, color.RGBA{R: 240, A: 255})
+	frame.FrameRate = 30
+	now := time.Now()
+	for i := 3; i > 0; i-- {
+		feed.publishAt(sensorLinkTestPath, frame, now.Add(-time.Duration(i)*time.Second))
+	}
+	if sent, _ := feed.framesAt(sensorLinkTestPath); sent.arrivals.frameRate() != 1 {
+		t.Fatal("expected a slow camera before the node was reused")
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// A new camera may advertise exactly the same format as its predecessor.
+	second := open(sensorLinkTestPath)
+	defer second.Close()
+	if err := second.WriteFrame(frame); err != nil {
+		t.Fatal(err)
+	}
+	if sent, _ := feed.framesAt(sensorLinkTestPath); sent.arrivals.frameRate() != 0 || sent.framerate != 30 {
+		t.Fatalf("new camera inherited a rate of %d fps, declared %d", sent.arrivals.frameRate(), sent.framerate)
+	}
+}
+
 func TestSensorFrameFeedUnsubscribe(t *testing.T) {
 	feed := NewSensorFrameFeed()
 	_, unsubscribe := feed.subscribe("/dev/video96")
@@ -177,7 +347,11 @@ const sensorLinkTestPath = "/dev/video96"
 // frame that reaches the hub came from the feed.
 func captureSensorLinkFeed(t *testing.T, req *agentpb.StreamVideoRequest, subscribe func(h *deviceHub)) sensorLinkCapture {
 	t.Helper()
-	feed := NewSensorFrameFeed()
+	return NewSensorFrameFeed().captureForTest(t, req, subscribe)
+}
+
+func (feed *SensorFrameFeed) captureForTest(t *testing.T, req *agentpb.StreamVideoRequest, subscribe func(h *deviceHub)) sensorLinkCapture {
+	t.Helper()
 	svc := &VideoService{logger: zap.NewNop(), encoderIdleGrace: time.Second, sensorFrames: feed}
 	h, cancelHub := newTestHub(t)
 	t.Cleanup(cancelHub)
