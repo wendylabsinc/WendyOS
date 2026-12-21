@@ -481,6 +481,47 @@ func TestRunWithAgent_UnknownEntitlementRefusedBeforeFlash(t *testing.T) {
 	}
 }
 
+func TestRunWithAgent_UnsupportedNetworkModeRefusedBeforeFlash(t *testing.T) {
+	for name, set := range map[string]func(*appconfig.AppConfig){
+		"app": func(cfg *appconfig.AppConfig) {
+			cfg.Entitlements = []appconfig.Entitlement{{Type: appconfig.EntitlementNetwork, Mode: "virtual"}}
+		},
+		"service": func(cfg *appconfig.AppConfig) {
+			cfg.Services = map[string]*appconfig.ServiceConfig{
+				"api": {Entitlements: []appconfig.Entitlement{{Type: appconfig.EntitlementNetwork, Mode: "virtual"}}},
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newMCUHarness(t, "arduino-uno-q", []string{"mcu-flash:zephyr-1"}, nil)
+			h.version.resp.EntitlementTypes = []string{"network"}
+			set(h.cfg)
+			countRegistrations(t)
+			err := runWithAgent(context.Background(), h.conn, h.cwd, h.cfg, runOptions{})
+			if err == nil || !strings.Contains(err.Error(), `does not support network mode "virtual"`) {
+				t.Fatalf("runWithAgent() = %v, want the agent update refusal", err)
+			}
+			if h.mcu.calls != 0 || h.compiles != 0 {
+				t.Fatalf("flash calls %d, compiles %d; want 0 and 0", h.mcu.calls, h.compiles)
+			}
+		})
+	}
+}
+
+func TestPreflightMCU_LeavesNetworkModeWarningsToTheDeploy(t *testing.T) {
+	h := newMCUHarness(t, "arduino-uno-q", []string{"mcu-flash:zephyr-1", appconfig.VirtualNetworkFeature}, nil)
+	h.version.resp.EntitlementTypes = []string{"network"}
+	h.cfg.Entitlements = []appconfig.Entitlement{{Type: appconfig.EntitlementNetwork, Mode: "bridge"}}
+	output := captureStderr(t, func() {
+		if _, err := preflightMCU(context.Background(), h.conn, h.cwd, h.cfg, runOptions{}); err != nil {
+			t.Fatalf("preflightMCU() = %v, want nil", err)
+		}
+	})
+	if strings.Contains(output, "deprecated network mode") {
+		t.Fatalf("preflight printed the deprecation warning the deploy prints again:\n%s", output)
+	}
+}
+
 func TestRejectMCUOnProviderTarget(t *testing.T) {
 	if err := rejectMCUForProvider(&appconfig.AppConfig{}); err != nil {
 		t.Fatalf("rejectMCUForProvider(no mcu) = %v, want nil", err)
