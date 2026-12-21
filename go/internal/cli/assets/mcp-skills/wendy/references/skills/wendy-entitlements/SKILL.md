@@ -44,7 +44,7 @@ capabilities and installed CLI validation:
 
 | Type | Required keys | Common optional keys | Runtime effect |
 | --- | --- | --- | --- |
-| `network` | none | `mode`, `serviceCIDR` and `ports` for mesh | Use `host` for LAN listeners, `bridge` for outbound NAT, or `mesh` for private Wendy Net apps. |
+| `network` | none | `mode`, `internet`, `ports`, `publish`, `browse` | Use `virtual` for an isolated app, with `internet: true` for outbound access, or `host` for LAN listeners. `ports`, `publish` and `browse` set what is reachable and discoverable. |
 | `http` | `port` | none | Declares the app's HTTP port for clients and VM forwarding; the app must listen on that port. It does not start a server or establish readiness. |
 | `gpu` | none | none | Jetson: adds NVIDIA device nodes, env vars, CDI wiring. Raspberry Pi: exposes `/dev/vcio` for board telemetry. Adreno/Mali: DRM render node only. |
 | `display` | none | none | Grants `/dev/dri` (GPU render nodes) and the WendyOS compositor's Wayland socket; allows the container to present to a locally-attached monitor as a Wayland client. Requires a display-enabled WendyOS image; on headless images the socket is absent so nothing renders. On Jetson, GPU graphics userspace is injected from the host via CDI. At most one per app. |
