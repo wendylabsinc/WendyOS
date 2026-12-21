@@ -330,3 +330,17 @@ func BuildLTEIntent(resp *cloudpbv2.GetRecipientKeysResponse, anchors []*x509.Ce
 func LTEResource(organizationID, deviceUUID, intentID string) string {
 	return "org/" + organizationID + "/device/" + deviceUUID + "/lte/" + intentID
 }
+
+// CheckLTERecovery checks a verified recovery report against the verified
+// current report (nil when Cloud served none): it is served only while the
+// current report carries no credential, carries one itself, and belongs to
+// another (earlier, removed) binding.
+func CheckLTERecovery(report, recovery *cloudpbv2.LteModemReport) error {
+	if recovery == nil {
+		return nil
+	}
+	if report.GetCredential() != nil || recovery.GetCredential() == nil || recovery.GetIntentId() == report.GetIntentId() {
+		return refuse(CodeReportInvalid, "LTE recovery report does not fit the current report")
+	}
+	return nil
+}

@@ -1229,14 +1229,14 @@ func lteReportOpen(saved savedRecord, priv hpke.PrivateKey, device string, respo
 			return nil, errors.New("Saved LTE report state is invalid")
 		}
 	}
-	open := func(signed *cloudpbv2.SignedRequest) (any, error) {
+	open := func(signed *cloudpbv2.SignedRequest) (*cloudpbv2.LteModemReport, map[string]any, error) {
 		report, entry, err := registrycrypto.VerifyLTEReport(signed, &resp, anchors, device, saved.Profile.Tenant, kept)
 		if err != nil || report == nil {
-			return nil, err
+			return nil, nil, err
 		}
 		password, err := registrycrypto.OpenLTECredential(report, priv, me)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		kept[entry.IntentID] = entry
 		out := map[string]any{
@@ -1251,13 +1251,20 @@ func lteReportOpen(saved savedRecord, priv hpke.PrivateKey, device string, respo
 		if password != nil {
 			out["password"] = string(password)
 		}
-		return out, nil
+		return report, out, nil
 	}
-	report, err := open(resp.GetReport())
+	report, reportOut, err := open(resp.GetReport())
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"report": report}
+	recovery, recoveryOut, err := open(resp.GetRecoveryReport())
+	if err != nil {
+		return nil, err
+	}
+	if err := registrycrypto.CheckLTERecovery(report, recovery); err != nil {
+		return nil, err
+	}
+	out := map[string]any{"report": reportOut, "recoveryReport": recoveryOut}
 	if raw, err := json.Marshal(kept); err != nil {
 		return nil, err
 	} else if _, err := storageCall("saveLteKept", aad, device, string(raw)); err != nil {

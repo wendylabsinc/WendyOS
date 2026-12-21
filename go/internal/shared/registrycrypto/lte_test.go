@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
 func TestLTEVectors(t *testing.T) {
@@ -139,6 +141,26 @@ func TestLTEResourceVectors(t *testing.T) {
 		ok := c.Device == c.Receiving && LTEResource(c.Org, uuid, c.IntentID) == c.Resource
 		if ok != (c.Expect == "valid") {
 			t.Errorf("%s: got %v", c.Name, ok)
+		}
+	}
+}
+
+func TestCheckLTERecovery(t *testing.T) {
+	cred := &cloudpbv2.LteSealedPassword{KeyId: "k"}
+	old := &cloudpbv2.LteModemReport{IntentId: "a", Credential: cred}
+	for name, c := range map[string]struct {
+		report, recovery *cloudpbv2.LteModemReport
+		ok               bool
+	}{
+		"none":                 {&cloudpbv2.LteModemReport{IntentId: "b"}, nil, true},
+		"after new binding":    {&cloudpbv2.LteModemReport{IntentId: "b"}, old, true},
+		"no current report":    {nil, old, true},
+		"current has password": {&cloudpbv2.LteModemReport{IntentId: "b", Credential: cred}, old, false},
+		"recovery has none":    {&cloudpbv2.LteModemReport{IntentId: "b"}, &cloudpbv2.LteModemReport{IntentId: "a"}, false},
+		"same binding":         {&cloudpbv2.LteModemReport{IntentId: "a"}, old, false},
+	} {
+		if err := CheckLTERecovery(c.report, c.recovery); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
