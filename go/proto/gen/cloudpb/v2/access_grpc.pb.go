@@ -23,6 +23,7 @@ const (
 	AccessService_CreateBinding_FullMethodName           = "/wendycloud.v2.AccessService/CreateBinding"
 	AccessService_DeleteBinding_FullMethodName           = "/wendycloud.v2.AccessService/DeleteBinding"
 	AccessService_GetEffectivePermissions_FullMethodName = "/wendycloud.v2.AccessService/GetEffectivePermissions"
+	AccessService_EvaluateRights_FullMethodName          = "/wendycloud.v2.AccessService/EvaluateRights"
 	AccessService_ListRoleHolders_FullMethodName         = "/wendycloud.v2.AccessService/ListRoleHolders"
 )
 
@@ -60,7 +61,8 @@ const (
 //
 // Each RPC comment names its gate (the catalog permission the caller must hold
 // in organization_id) and its signing tier: bearer, or signed (the request is
-// a SignedRequest). Errors use the gRPC status code named in the comment.
+// a SignedRequest); EvaluateRights alone is neither and says its own gate,
+// tier and tenant. Errors use the gRPC status code named in the comment.
 //
 // This service replaces DeviceAccessService, OrganizationService.
 // UpdateMemberRole, the realm-group role mappings, OrgTeamService team
@@ -119,6 +121,40 @@ type AccessServiceClient interface {
 	// principal_id with any type but USER; NOT_FOUND if the principal or the
 	// device is not in the organization.
 	GetEffectivePermissions(ctx context.Context, in *GetEffectivePermissionsRequest, opts ...grpc.CallOption) (*GetEffectivePermissionsResponse, error)
+	// Is this person allowed this permission on this device? For an enrolled
+	// device or a service account, never a person. Not bearer, not signed: the
+	// caller is authenticated only by its client certificate on the mTLS
+	// listener (a device certificate, or a service account certificate). A
+	// bearer token or request metadata never names the caller or its tenant.
+	// UNAUTHENTICATED without a verified client certificate. PERMISSION_DENIED
+	// for a person's certificate, for a device that is not actively enrolled,
+	// and for a service account that is not an active member of its tenant.
+	//
+	// Tenant: the organization of the caller's certificate. subject and
+	// device_id are resolved only there; a person or device of another
+	// organization is treated as one that does not exist.
+	//
+	// Device caller, without exception: device_id must be the device's own
+	// authenticated Asset.id. Any other device_id is PERMISSION_DENIED, checked
+	// before anything else, whatever bindings the device holds; no grant,
+	// role or administrator can widen it.
+	//
+	// Gate: `permission:evaluate` on device_id, held by the caller (device
+	// or service account). A service account holds it only through an
+	// explicit binding to that account; none gets it on creation.
+	//
+	// The decision is the person's permission_id on device_id under the
+	// ordinary resolution: bindings, scope, deny, tenant ceiling and platform
+	// cap. A caller without authority to ask gets PERMISSION_DENIED, never
+	// allowed = false; allowed = false is an answer only to an authorized
+	// caller. A decision that cannot be made in full (the directory is
+	// unreachable, or the person's realm groups cannot be known) is
+	// UNAVAILABLE, never an answer.
+	//
+	// INVALID_ARGUMENT for an empty field, an unknown permission_id, or one
+	// that is not device-targeted; NOT_FOUND if the person or the device is
+	// not in the tenant (after the device self check).
+	EvaluateRights(ctx context.Context, in *EvaluateRightsRequest, opts ...grpc.CallOption) (*EvaluateRightsResponse, error)
 	// "Who has this role": the bindings naming the role, allow and deny, with
 	// group principals left unexpanded. Ordered and hidden as ListBindings.
 	// Gate: `access:list`. Bearer.
@@ -174,6 +210,16 @@ func (c *accessServiceClient) GetEffectivePermissions(ctx context.Context, in *G
 	return out, nil
 }
 
+func (c *accessServiceClient) EvaluateRights(ctx context.Context, in *EvaluateRightsRequest, opts ...grpc.CallOption) (*EvaluateRightsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EvaluateRightsResponse)
+	err := c.cc.Invoke(ctx, AccessService_EvaluateRights_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *accessServiceClient) ListRoleHolders(ctx context.Context, in *ListRoleHoldersRequest, opts ...grpc.CallOption) (*ListRoleHoldersResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListRoleHoldersResponse)
@@ -218,7 +264,8 @@ func (c *accessServiceClient) ListRoleHolders(ctx context.Context, in *ListRoleH
 //
 // Each RPC comment names its gate (the catalog permission the caller must hold
 // in organization_id) and its signing tier: bearer, or signed (the request is
-// a SignedRequest). Errors use the gRPC status code named in the comment.
+// a SignedRequest); EvaluateRights alone is neither and says its own gate,
+// tier and tenant. Errors use the gRPC status code named in the comment.
 //
 // This service replaces DeviceAccessService, OrganizationService.
 // UpdateMemberRole, the realm-group role mappings, OrgTeamService team
@@ -277,6 +324,40 @@ type AccessServiceServer interface {
 	// principal_id with any type but USER; NOT_FOUND if the principal or the
 	// device is not in the organization.
 	GetEffectivePermissions(context.Context, *GetEffectivePermissionsRequest) (*GetEffectivePermissionsResponse, error)
+	// Is this person allowed this permission on this device? For an enrolled
+	// device or a service account, never a person. Not bearer, not signed: the
+	// caller is authenticated only by its client certificate on the mTLS
+	// listener (a device certificate, or a service account certificate). A
+	// bearer token or request metadata never names the caller or its tenant.
+	// UNAUTHENTICATED without a verified client certificate. PERMISSION_DENIED
+	// for a person's certificate, for a device that is not actively enrolled,
+	// and for a service account that is not an active member of its tenant.
+	//
+	// Tenant: the organization of the caller's certificate. subject and
+	// device_id are resolved only there; a person or device of another
+	// organization is treated as one that does not exist.
+	//
+	// Device caller, without exception: device_id must be the device's own
+	// authenticated Asset.id. Any other device_id is PERMISSION_DENIED, checked
+	// before anything else, whatever bindings the device holds; no grant,
+	// role or administrator can widen it.
+	//
+	// Gate: `permission:evaluate` on device_id, held by the caller (device
+	// or service account). A service account holds it only through an
+	// explicit binding to that account; none gets it on creation.
+	//
+	// The decision is the person's permission_id on device_id under the
+	// ordinary resolution: bindings, scope, deny, tenant ceiling and platform
+	// cap. A caller without authority to ask gets PERMISSION_DENIED, never
+	// allowed = false; allowed = false is an answer only to an authorized
+	// caller. A decision that cannot be made in full (the directory is
+	// unreachable, or the person's realm groups cannot be known) is
+	// UNAVAILABLE, never an answer.
+	//
+	// INVALID_ARGUMENT for an empty field, an unknown permission_id, or one
+	// that is not device-targeted; NOT_FOUND if the person or the device is
+	// not in the tenant (after the device self check).
+	EvaluateRights(context.Context, *EvaluateRightsRequest) (*EvaluateRightsResponse, error)
 	// "Who has this role": the bindings naming the role, allow and deny, with
 	// group principals left unexpanded. Ordered and hidden as ListBindings.
 	// Gate: `access:list`. Bearer.
@@ -303,6 +384,9 @@ func (UnimplementedAccessServiceServer) DeleteBinding(context.Context, *SignedRe
 }
 func (UnimplementedAccessServiceServer) GetEffectivePermissions(context.Context, *GetEffectivePermissionsRequest) (*GetEffectivePermissionsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetEffectivePermissions not implemented")
+}
+func (UnimplementedAccessServiceServer) EvaluateRights(context.Context, *EvaluateRightsRequest) (*EvaluateRightsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method EvaluateRights not implemented")
 }
 func (UnimplementedAccessServiceServer) ListRoleHolders(context.Context, *ListRoleHoldersRequest) (*ListRoleHoldersResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListRoleHolders not implemented")
@@ -400,6 +484,24 @@ func _AccessService_GetEffectivePermissions_Handler(srv interface{}, ctx context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AccessService_EvaluateRights_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EvaluateRightsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccessServiceServer).EvaluateRights(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AccessService_EvaluateRights_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccessServiceServer).EvaluateRights(ctx, req.(*EvaluateRightsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AccessService_ListRoleHolders_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListRoleHoldersRequest)
 	if err := dec(in); err != nil {
@@ -440,6 +542,10 @@ var AccessService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetEffectivePermissions",
 			Handler:    _AccessService_GetEffectivePermissions_Handler,
+		},
+		{
+			MethodName: "EvaluateRights",
+			Handler:    _AccessService_EvaluateRights_Handler,
 		},
 		{
 			MethodName: "ListRoleHolders",

@@ -159,7 +159,8 @@ func (LteBindingState) EnumDescriptor() ([]byte, []int) {
 //     REJECTED_UNWRAP: nothing applies, and the recovery is a new revision of
 //     the same binding that carries the factory password (a revision 1 that
 //     expired or did not open leaves the device without one).
-//   - readers: 1..32, a user SPIFFE URI each, public_key of 1216 bytes with
+//   - readers: 1..32, each principal an operator SPIFFE URI of the device's
+//     own tenant (LteReader.principal), public_key of 1216 bytes with
 //     SHA-256 = recipient_key_id, no recipient_key_id twice (REJECTED_UNWRAP).
 //   - No current binding (none yet applied, e.g. revision 1 expired): any
 //     revision of an intent_id never removed here may start it, if it
@@ -303,10 +304,13 @@ func (x *LteModemIntent) GetReplaceModem() bool {
 
 // One approved operator session (RecipientKey) the device wraps to.
 type LteReader struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Principal      string                 `protobuf:"bytes,1,opt,name=principal,proto3" json:"principal,omitempty"`                                   // the user's SPIFFE URI
-	RecipientKeyId string                 `protobuf:"bytes,2,opt,name=recipient_key_id,json=recipientKeyId,proto3" json:"recipient_key_id,omitempty"` // SHA-256 (hex) of public_key
-	PublicKey      []byte                 `protobuf:"bytes,3,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`                  // KEM_SUITE_MLKEM768_X25519
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The operator's SPIFFE URI,
+	// "spiffe://wendy.sh/tenant/<tenant>/operator/<id>", as for every
+	// RECIPIENT_KIND_USER key (RecipientKey.principal), in the device's tenant.
+	Principal      string `protobuf:"bytes,1,opt,name=principal,proto3" json:"principal,omitempty"`
+	RecipientKeyId string `protobuf:"bytes,2,opt,name=recipient_key_id,json=recipientKeyId,proto3" json:"recipient_key_id,omitempty"` // SHA-256 (hex) of public_key
+	PublicKey      []byte `protobuf:"bytes,3,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`                  // KEM_SUITE_MLKEM768_X25519
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }

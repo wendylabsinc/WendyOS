@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # One immutable source pin for Go and embedded Swift generation.
-SHARED_GRPC_API_CONTRACTS_REF="9a5b253692bc6612573331d520dabb88822d3d44"
+SHARED_GRPC_API_CONTRACTS_REF="d8d7f5353237ad58f709b5812eff2925d2502533"
 # Canonical root files are staged under cloud/ to preserve existing descriptors.
 SHARED_GRPC_API_CONTRACTS_CLOUD_V1_PROTOS=(
     "apps.proto"
@@ -55,6 +55,7 @@ SHARED_GRPC_API_CONTRACTS_AGENT_PROTOS=(
     "${SHARED_GRPC_API_CONTRACTS_AGENT_V1_PROTOS[@]}"
     "${SHARED_GRPC_API_CONTRACTS_AGENT_V2_PROTOS[@]}"
     "wendy/agent/apps/v1/recording.proto"
+    "wendy/agent/apps/v1/lte_modem.proto"
     "wendy/system/v1/notifications.proto"
     "wendylite/v1/sensorlink.proto"
 )

@@ -99,8 +99,9 @@ type LteModemServiceClient interface {
 	// factory_password and factory_wrap not both set or both unset; a
 	// factory_wrap not to the device's live encryption key at scope kind 5
 	// (FAILED_PRECONDITION; also no live key); replace_modem on revision 1;
-	// readers outside 1..32, a reader principal that is not a user SPIFFE
-	// URI, not a live approved session (RecipientKey.approval) of a member who
+	// readers outside 1..32, a reader principal that is not an operator
+	// SPIFFE URI of the device's tenant (LteReader.principal), not a live
+	// approved session (RecipientKey.approval) of a member who
 	// holds `device:lte-credential-read` on the device, a public_key not 1216
 	// bytes or whose SHA-256 is not its recipient_key_id, a recipient_key_id
 	// listed twice (the device's bounds, so neither side accepts what the
@@ -268,8 +269,9 @@ type LteModemServiceServer interface {
 	// factory_password and factory_wrap not both set or both unset; a
 	// factory_wrap not to the device's live encryption key at scope kind 5
 	// (FAILED_PRECONDITION; also no live key); replace_modem on revision 1;
-	// readers outside 1..32, a reader principal that is not a user SPIFFE
-	// URI, not a live approved session (RecipientKey.approval) of a member who
+	// readers outside 1..32, a reader principal that is not an operator
+	// SPIFFE URI of the device's tenant (LteReader.principal), not a live
+	// approved session (RecipientKey.approval) of a member who
 	// holds `device:lte-credential-read` on the device, a public_key not 1216
 	// bytes or whose SHA-256 is not its recipient_key_id, a recipient_key_id
 	// listed twice (the device's bounds, so neither side accepts what the
