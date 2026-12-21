@@ -107,7 +107,7 @@ func TestStartFailsWithoutProxy(t *testing.T) {
 	// Verify that Start returns an error when xdg-dbus-proxy isn't installed.
 	// We need to ensure the socket dir doesn't leak.
 	m := NewManager(nil)
-	_, err := m.Start(t.Context(), "test-fail")
+	_, err := m.Start(t.Context(), "test-fail", uint32(os.Getuid()))
 	if err == nil {
 		t.Error("Start should fail when xdg-dbus-proxy is not available")
 		// Clean up just in case.

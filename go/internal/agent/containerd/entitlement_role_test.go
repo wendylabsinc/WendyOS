@@ -22,6 +22,10 @@ func TestDeployEntitlementsByCallerRole(t *testing.T) {
 		ent  string
 		ok   bool
 	}{
+		{"unkeyed container-root", bg, appconfig.EntitlementContainerRoot, false},
+		{"keyless container-root", as(trustedkeys.RoleNone), appconfig.EntitlementContainerRoot, false},
+		{"operator container-root", as(trustedkeys.RoleOperator), appconfig.EntitlementContainerRoot, false},
+		{"owner container-root", as(trustedkeys.RoleOwner), appconfig.EntitlementContainerRoot, true},
 		{"keyless admin", as(trustedkeys.RoleNone), appconfig.EntitlementAdmin, false},
 		{"keyless build", as(trustedkeys.RoleNone), appconfig.EntitlementBuild, false},
 		{"keyless gpu", as(trustedkeys.RoleNone), appconfig.EntitlementGPU, true},
@@ -58,6 +62,16 @@ func TestExecAndAttachNeedTheRoleTheAppsEntitlementsNeed(t *testing.T) {
 			t.Errorf("%s into a build app: err=%v, want allowed=%v", c.name, err, c.ok)
 		}
 	}
+	root := retirementContainerForTest{id: "root", labels: wendyLabels("root", "", "1", nil,
+		[]appconfig.Entitlement{{Type: appconfig.EntitlementContainerRoot}}, "", nil)}
+	for _, ctx := range []context.Context{bg, as(trustedkeys.RoleNone), as(trustedkeys.RoleOperator)} {
+		if err := roleMayDrive(ctx, root); err == nil {
+			t.Error("drove a container-root app without its owner")
+		}
+	}
+	if err := roleMayDrive(as(trustedkeys.RoleOwner), root); err != nil {
+		t.Errorf("owner into container-root: %v", err)
+	}
 	plain := retirementContainerForTest{id: "app", labels: wendyLabels("app", "", "1", nil, nil, "", nil)}
 	if err := roleMayDrive(as(trustedkeys.RoleOperator), plain); err != nil {
 		t.Errorf("operator into a plain app: %v", err)
@@ -83,6 +97,8 @@ func TestPushOverAnAppNeedsTheRoleItsEntitlementsNeed(t *testing.T) {
 		ent  string
 		ok   bool
 	}{
+		{"operator over container-root", as(trustedkeys.RoleOperator), appconfig.EntitlementContainerRoot, false},
+		{"owner over container-root", as(trustedkeys.RoleOwner), appconfig.EntitlementContainerRoot, true},
 		{"keyless over admin", as(trustedkeys.RoleNone), appconfig.EntitlementAdmin, false},
 		{"keyless over plain", as(trustedkeys.RoleNone), "", true},
 		{"keyless over gpu", as(trustedkeys.RoleNone), appconfig.EntitlementGPU, true},

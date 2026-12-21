@@ -45,7 +45,7 @@ var (
 	}
 )
 
-func (c *Client) ensureDBusProxyForStart(ctx context.Context, containerName string, mounts []specs.Mount) (bool, error) {
+func (c *Client) ensureDBusProxyForStart(ctx context.Context, containerName string, mounts []specs.Mount, clientUID uint32) (bool, error) {
 	for _, mount := range mounts {
 		if mount.Destination != "/var/run/dbus" {
 			continue
@@ -64,7 +64,7 @@ func (c *Client) ensureDBusProxyForStart(ctx context.Context, containerName stri
 		if c.proxyManager == nil {
 			return false, fmt.Errorf("cannot start container %q: persisted Bluetooth mount requires xdg-dbus-proxy", containerName)
 		}
-		dir, err := c.proxyManager.Start(ctx, containerName)
+		dir, err := c.proxyManager.Start(ctx, containerName, clientUID)
 		if err != nil {
 			return false, fmt.Errorf("recreating D-Bus proxy for %q: %w", containerName, err)
 		}
@@ -80,11 +80,11 @@ func (c *Client) ensureDBusProxyForStart(ctx context.Context, containerName stri
 // ensureAvahiForStart recreates the avahi bus+proxy for a rebooted container
 // whose persisted spec already mounts the avahi proxy directory. The daemon
 // itself starts after CNI and before the application entrypoint is released.
-func (c *Client) ensureAvahiForStart(ctx context.Context, containerName string, mounts []specs.Mount) (bool, error) {
-	return c.ensureAvahiProxy(ctx, containerName, mounts, true)
+func (c *Client) ensureAvahiForStart(ctx context.Context, containerName string, mounts []specs.Mount, clientUID uint32) (bool, error) {
+	return c.ensureAvahiProxy(ctx, containerName, mounts, clientUID, true)
 }
 
-func (c *Client) ensureAvahiProxy(ctx context.Context, containerName string, mounts []specs.Mount, newTask bool) (bool, error) {
+func (c *Client) ensureAvahiProxy(ctx context.Context, containerName string, mounts []specs.Mount, clientUID uint32, newTask bool) (bool, error) {
 	for _, mount := range mounts {
 		if mount.Destination != "/var/run/dbus" {
 			continue
@@ -102,11 +102,11 @@ func (c *Client) ensureAvahiProxy(ctx context.Context, containerName string, mou
 		var dir string
 		var err error
 		if newTask {
-			dir, err = c.avahiManager.PrepareForTask(ctx, containerName)
+			dir, err = c.avahiManager.PrepareForTask(ctx, containerName, clientUID)
 		} else {
 			// Boot recovery may reach a task whose normal start already owns
 			// a healthy stack. Do not retire its active daemon or client bus.
-			dir, err = c.avahiManager.Prepare(ctx, containerName)
+			dir, err = c.avahiManager.Prepare(ctx, containerName, clientUID)
 		}
 		if err != nil {
 			return false, fmt.Errorf("recreating avahi bridge for %q: %w", containerName, err)
@@ -162,11 +162,14 @@ func (c *Client) restoreRunningTaskResources(ctx context.Context, ctr containerd
 	if !runningTaskStillCurrent(ctx, ctr, pid) {
 		return nil
 	}
+	if spec == nil || spec.Process == nil {
+		return fmt.Errorf("missing running app identity for %q", ctr.ID())
+	}
 	c.warnIfOutsideAppMemoryBudget(ctr.ID(), pid)
-	if _, err := c.ensureDBusProxyForStart(ctx, ctr.ID(), spec.Mounts); err != nil {
+	if _, err := c.ensureDBusProxyForStart(ctx, ctr.ID(), spec.Mounts, spec.Process.User.UID); err != nil {
 		return err
 	}
-	prepared, err := c.ensureAvahiProxy(ctx, ctr.ID(), spec.Mounts, false)
+	prepared, err := c.ensureAvahiProxy(ctx, ctr.ID(), spec.Mounts, spec.Process.User.UID, false)
 	if err != nil || !prepared {
 		return err
 	}
@@ -225,11 +228,12 @@ func (c *Client) restoreDBusProxyForRunningTask(
 	containerName string,
 	running bool,
 	mounts []specs.Mount,
+	clientUID uint32,
 ) (bool, error) {
 	if !running {
 		return false, nil
 	}
-	return c.ensureDBusProxyForStart(ctx, containerName, mounts)
+	return c.ensureDBusProxyForStart(ctx, containerName, mounts, clientUID)
 }
 
 // captureSerialIdentities records stable by-id names at container creation.

@@ -42,6 +42,11 @@ const replaceTestImage = "wendy-test/busybox:local"
 // registry access. The CI runner installs busybox-static for this purpose.
 func createReplaceTestImage(t *testing.T, c *Client, ctx context.Context) containerd.Image {
 	t.Helper()
+	return createReplaceTestImageAs(t, c, ctx, "")
+}
+
+func createReplaceTestImageAs(t *testing.T, c *Client, ctx context.Context, user string) containerd.Image {
+	t.Helper()
 	path, err := exec.LookPath("busybox")
 	if err != nil {
 		t.Fatalf("install busybox-static for the containerd tests: %v", err)
@@ -78,7 +83,7 @@ func createReplaceTestImage(t *testing.T, c *Client, ctx context.Context) contai
 	}
 	config, err := json.Marshal(ocispec.Image{
 		Platform: ocispec.Platform{OS: "linux", Architecture: runtime.GOARCH},
-		Config:   ocispec.ImageConfig{Env: []string{"PATH=/bin"}, Cmd: []string{"sleep", "300"}},
+		Config:   ocispec.ImageConfig{User: user, Env: []string{"PATH=/bin"}, Cmd: []string{"sleep", "300"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -398,7 +403,7 @@ func TestIntegrationRedeployHandsHostSocketsToNewContainer(t *testing.T) {
 	c.proxyManager = proxy
 	c.systemAPISocketProvider = &orderedSystemAPIProvider{t: t, log: log, dir: systemAPIDir}
 	c.dataSocketProvider = &orderedDataProvider{t: t, log: log, dir: dataDir}
-	startOldApp(t, c, ctx, createReplaceTestImage(t, c, ctx), "replaced-app", hostSocketEntitlements)
+	startOldApp(t, c, ctx, createReplaceTestImageAs(t, c, ctx, "65534:65534"), "replaced-app", hostSocketEntitlements)
 
 	req := &agentpb.CreateContainerRequest{AppName: "replaced-app", ImageName: replaceTestImage}
 	cfg := &appconfig.AppConfig{AppID: "replaced-app", Version: "2", Entitlements: hostSocketEntitlements}
@@ -511,7 +516,7 @@ func TestIntegrationRedeployReplacesRunningApp(t *testing.T) {
 func TestIntegrationRedeployErrorAfterSwapSaysAppStopped(t *testing.T) {
 	c, ctx := newIntegrationClient(t)
 	c.proxyManager = &recordingProxyManager{err: errors.New("xdg-dbus-proxy exited")}
-	startOldApp(t, c, ctx, createReplaceTestImage(t, c, ctx), "replaced-app", nil)
+	startOldApp(t, c, ctx, createReplaceTestImageAs(t, c, ctx, "65534:65534"), "replaced-app", nil)
 
 	req := &agentpb.CreateContainerRequest{AppName: "replaced-app", ImageName: replaceTestImage}
 	cfg := &appconfig.AppConfig{AppID: "replaced-app", Version: "2", Entitlements: []appconfig.Entitlement{{Type: appconfig.EntitlementBluetooth}}}

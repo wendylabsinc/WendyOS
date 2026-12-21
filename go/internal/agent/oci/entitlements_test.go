@@ -16,6 +16,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/board"
 	"github.com/wendylabsinc/wendy/go/internal/agent/gpudiscovery"
+	"github.com/wendylabsinc/wendy/go/internal/agent/localsocket"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 )
 
@@ -150,6 +151,9 @@ func TestApplyEntitlements_GPU(t *testing.T) {
 	foundNvidiaDevice := false
 	for _, dev := range spec.Linux.Devices {
 		if dev.Path == "/dev/nvidia0" {
+			if dev.GID == nil || !hasGID(spec, *dev.GID) || dev.FileMode == nil || *dev.FileMode != 0660 {
+				t.Errorf("missing non-root GPU group access: %+v", dev)
+			}
 			foundNvidiaDevice = true
 			break
 		}
@@ -604,7 +608,7 @@ func TestApplyEntitlements_Audio(t *testing.T) {
 	}
 
 	// Audio should remain constrained to explicit sound-device rules even
-	// though it calls SetDeviceCapabilities().
+	// though it calls addDeviceCgroup().
 	foundSoundRule := false
 	for _, d := range spec.Linux.Resources.Devices {
 		if d.Major != nil && *d.Major == 116 && d.Allow {
@@ -2051,7 +2055,7 @@ func TestApplyNotifications_AbsentWithoutEntitlement(t *testing.T) {
 func TestApplyAdmin_MountsSocketWhenPresent(t *testing.T) {
 	dir := t.TempDir()
 	sock := filepath.Join(dir, "s")
-	l, err := net.Listen("unix", sock)
+	l, err := localsocket.ListenAdmin(sock, os.Getgid())
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -2083,8 +2087,11 @@ func TestApplyAdmin_MountsSocketWhenPresent(t *testing.T) {
 			mounted = &spec.Mounts[i]
 		}
 	}
-	if mounted.Source != filepath.Dir(sock) {
-		t.Errorf("mount source = %q, want socket parent dir %q", mounted.Source, filepath.Dir(sock))
+	if want := filepath.Dir(localsocket.AdminAppPath(sock)); mounted.Source != want {
+		t.Errorf("mount source = %q, want app socket directory %q", mounted.Source, want)
+	}
+	if !hasGID(spec, AdminSocketGID) || hasGID(spec, 0) || spec.Process.User.UID == 0 {
+		t.Errorf("admin app should have only the socket group: %+v", spec.Process.User)
 	}
 	if !hasEnv(spec, "WENDY_AGENT_SOCKET=/run/wendy/agent/agent.sock") {
 		t.Error("expected WENDY_AGENT_SOCKET to point at the in-container socket path")

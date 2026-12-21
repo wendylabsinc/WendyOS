@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	localoci "github.com/wendylabsinc/wendy/go/internal/agent/oci"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 )
 
@@ -40,6 +41,11 @@ func makeFastRPCFixture(t *testing.T) {
 			t.Fatalf("mknod %s: %v", path, err)
 		}
 		t.Cleanup(func() { _ = os.Remove(path) })
+		// Keep both private fixture nodes accessible at the file level.
+		// Only the granted pair may pass the real device cgroup check.
+		if err := os.Chown(path, localoci.DefaultAppUserID, -1); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 
 	tasksapi "github.com/containerd/containerd/api/services/tasks/v1"
@@ -69,7 +72,7 @@ func (s ros2TestTaskClient) Get(_ context.Context, req *tasksapi.GetRequest, _ .
 
 func newROS2ContainerTestClient(t *testing.T, records []containers.Container, running map[string]uint32) *Client {
 	t.Helper()
-	spec, err := typeurl.MarshalAny(&specs.Spec{})
+	spec, err := typeurl.MarshalAny(&specs.Spec{Process: &specs.Process{User: specs.User{UID: 65534, GID: 65534}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,8 +187,8 @@ func TestROS2RecordingDetectsUnavailableSystemCLI(t *testing.T) {
 
 func TestROS2SystemCLISpecCanReachRobotAndRecordBags(t *testing.T) {
 	spec := ros2SystemSidecarSpec("/profile.xml")
-	if !spec.Root.Readonly || !spec.Process.NoNewPrivileges || spec.Process.User.UID != 0 {
-		t.Fatal("system CLI requires access to root-owned recordings with read-only root and no new privileges")
+	if !spec.Root.Readonly || !spec.Process.NoNewPrivileges || spec.Process.User.UID == 0 || !slices.Contains(spec.Process.User.AdditionalGids, ros2BagGID) {
+		t.Fatal("system CLI must record as a non-root helper with read-only root and no new privileges")
 	}
 	if len(spec.Process.Capabilities.Effective)+len(spec.Process.Capabilities.Permitted)+len(spec.Process.Capabilities.Bounding) != 0 {
 		t.Fatal("system CLI does not need capabilities")
@@ -212,5 +215,38 @@ func TestROS2SystemCLISpecCanReachRobotAndRecordBags(t *testing.T) {
 		if !slices.Contains(spec.Process.Env, env) {
 			t.Errorf("missing system DDS setting %s", env)
 		}
+	}
+}
+
+func TestROS2RecordingDirectory(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("exercises the device group assignment")
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, "recordings")
+	if err := os.Mkdir(path, 0750); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(path, "recorded")
+	if err := os.WriteFile(old, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareROS2BagDir(path); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0770 || info.Sys().(*syscall.Stat_t).Gid != ros2BagGID {
+		t.Fatalf("recordings directory: %v %v", info, err)
+	}
+	info, err = os.Stat(old)
+	if err != nil || info.Mode().Perm() != 0600 || info.Sys().(*syscall.Stat_t).Gid != uint32(os.Getegid()) {
+		t.Fatalf("existing recording changed: %v %v", info, err)
+	}
+	link := filepath.Join(root, "alias")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareROS2BagDir(link); err == nil {
+		t.Error("accepted a symlink")
 	}
 }

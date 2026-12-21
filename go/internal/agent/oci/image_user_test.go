@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 )
 
 const (
@@ -49,7 +51,7 @@ func TestResolveImageUserForms(t *testing.T) {
 		want User
 	}{
 		{"uid with a passwd entry takes its primary group and memberships", "1000", User{UID: 1000, GID: 1001, AdditionalGids: []uint32{44, 20}}},
-		{"uid without a passwd entry is allowed", "4242", User{UID: 4242, GID: 0, AdditionalGids: []uint32{}}},
+		{"uid without a passwd entry is allowed", "4242", User{UID: 4242, GID: 4242, AdditionalGids: []uint32{}}},
 		{"uid:gid", "1000:20", User{UID: 1000, GID: 20, AdditionalGids: []uint32{}}},
 		{"uid:gid neither defined", "4242:4343", User{UID: 4242, GID: 4343, AdditionalGids: []uint32{}}},
 		{"named user", "app", User{UID: 1000, GID: 1001, AdditionalGids: []uint32{44, 20}}},
@@ -57,7 +59,7 @@ func TestResolveImageUserForms(t *testing.T) {
 		{"user:group", "app:video", User{UID: 1000, GID: 44, AdditionalGids: []uint32{}}},
 		{"user:gid", "app:5", User{UID: 1000, GID: 5, AdditionalGids: []uint32{}}},
 		{"uid:group", "4242:video", User{UID: 4242, GID: 44, AdditionalGids: []uint32{}}},
-		{"group only", ":video", User{UID: 0, GID: 44, AdditionalGids: []uint32{}}},
+		{"empty image user", "", User{UID: 65532, GID: 65532}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -84,6 +86,7 @@ func TestResolveImageUserFailsClearly(t *testing.T) {
 		user   string
 		want   string
 	}{
+		{"group only", rootfs, ":video", "a user is required"},
 		{"unknown user", rootfs, "ghost", "unable to find user ghost"},
 		{"unknown group", rootfs, "app:ghosts", "unable to find group ghosts"},
 		{"unknown user with a known group", rootfs, "ghost:video", "unable to find user ghost"},
@@ -117,7 +120,7 @@ func TestResolveImageUserWithoutFilesResolvesNumericIDs(t *testing.T) {
 		}
 	}
 	got, err := ResolveImageUser(t.TempDir(), "65532")
-	want := User{UID: 65532, GID: 0, AdditionalGids: []uint32{}}
+	want := User{UID: 65532, GID: 65532, AdditionalGids: []uint32{}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("ResolveImageUser(uid) = %+v, %v; want %+v", got, err, want)
 	}
@@ -128,7 +131,7 @@ func TestResolveImageUserWithoutFilesResolvesNumericIDs(t *testing.T) {
 func TestResolveImageUserKeepsSymlinksInsideRootfs(t *testing.T) {
 	outsideDir := t.TempDir()
 	outside := filepath.Join(outsideDir, "passwd")
-	if err := os.WriteFile(outside, []byte("hostuser:x:4242:4242::/:/bin/sh\n"), 0o644); err != nil {
+	if err := os.WriteFile(outside, []byte("hostuser:x:4242:4243::/:/bin/sh\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// Each case links a path in the image (link) to the host file or its directory.
@@ -152,8 +155,8 @@ func TestResolveImageUserKeepsSymlinksInsideRootfs(t *testing.T) {
 			if got, err := ResolveImageUser(rootfs, "hostuser"); err == nil {
 				t.Fatalf("resolved %+v from a file outside the image", got)
 			}
-			if got, err := ResolveImageUser(rootfs, "4242"); err != nil || got.GID != 0 {
-				t.Fatalf("ResolveImageUser(4242) = %+v, %v; want gid 0, not the host file's 4242", got, err)
+			if got, err := ResolveImageUser(rootfs, "4242"); err != nil || got.GID != 4242 {
+				t.Fatalf("ResolveImageUser(4242) = %+v, %v; want the numeric fallback group", got, err)
 			}
 
 			// The same link resolves to the image's own copy of that path.
@@ -216,13 +219,14 @@ func TestResolveImageUserRefusesUnsafeFiles(t *testing.T) {
 	}
 }
 
-func TestImageUserIsRoot(t *testing.T) {
-	for user, want := range map[string]bool{
-		"": true, "root": true, "0": true, "0:0": true, "root:root": true, "root:0": true, "0:root": true,
-		"1000": false, "app": false, "0:5": false, "root:video": false, "toor": false, "00": false, "0:0:0": false,
-	} {
-		if got := ImageUserIsRoot(user); got != want {
-			t.Errorf("ImageUserIsRoot(%q) = %v, want %v", user, got, want)
+func TestImageUserResolvesUIDZero(t *testing.T) {
+	rootfs := imageRootfs(t, map[string]string{
+		"etc/passwd": testPasswd + "alias:x:0:77::/:/bin/sh\n",
+		"etc/group":  testGroup,
+	})
+	for _, request := range []string{"root", "0", "root:root", "0:0", "root:0", "0:root", "0:5", "root:video", "alias", "00"} {
+		if got, err := ResolveImageUser(rootfs, request); err != nil || got.UID != 0 {
+			t.Errorf("ResolveImageUser(%q) = %+v, %v, want UID 0 for authorization", request, got, err)
 		}
 	}
 }
@@ -269,18 +273,28 @@ func TestResolveImageUserBoundsGroups(t *testing.T) {
 	}
 }
 
-// Setting the user changes nothing else. In particular a non-root user keeps
-// the default capability set, which the spec marks ambient, so it holds the
-// same capabilities root did; taking them away is a separate decision.
-func TestSetProcessUserLeavesCapabilitiesAlone(t *testing.T) {
-	spec := DefaultSpec("rootfs", nil)
-	want := *defaultCapabilities()
-	SetProcessUser(spec, User{UID: 65532, GID: 65532})
-	if got := *spec.Process.Capabilities; !reflect.DeepEqual(got, want) {
-		t.Fatalf("capabilities = %+v, want the default set %+v", got, want)
+func TestSetProcessUserCapabilities(t *testing.T) {
+	for _, kind := range []string{"", "audio", "camera", "display", "gpu", "network"} {
+		t.Run(kind, func(t *testing.T) {
+			spec := DefaultSpec("rootfs", nil)
+			if kind != "" {
+				cfg := &appconfig.AppConfig{AppID: "test", Entitlements: []appconfig.Entitlement{{Type: kind}}}
+				if err := ApplyEntitlements(spec, cfg, ApplyOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			SetProcessUser(spec, User{UID: 65532, GID: 65532})
+			assertNoAppCapabilities(t, spec)
+		})
 	}
-	if len(want.Ambient) == 0 || !reflect.DeepEqual(want.Ambient, want.Effective) {
-		t.Fatalf("default ambient set %v is not the effective set %v", want.Ambient, want.Effective)
+	spec := DefaultSpec("rootfs", nil)
+	applyNetwork(spec, appconfig.Entitlement{Mode: "host-admin"}, "")
+	SetProcessUser(spec, User{UID: 123, GID: 123})
+	c := spec.Process.Capabilities
+	for _, set := range [][]string{c.Effective, c.Permitted, c.Inheritable, c.Ambient, c.Bounding} {
+		if !reflect.DeepEqual(set, []string{"CAP_NET_ADMIN"}) {
+			t.Errorf("host-admin capability set = %v, want only CAP_NET_ADMIN", set)
+		}
 	}
 }
 

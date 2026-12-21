@@ -87,6 +87,9 @@ const (
 	// (container→host escape surface); grant only to fully-trusted first-party
 	// apps. See entitlements.md for the blast radius.
 	EntitlementBuild = "build"
+	// EntitlementContainerRoot requires an owner-authorized deployment with
+	// a dedicated user namespace and host-provisioned subordinate IDs.
+	EntitlementContainerRoot = "container-root"
 	// EntitlementHTTP grants no additional container privileges by itself; it
 	// declares the app's primary HTTP port so clients (wendy run, remote
 	// management apps) can discover and open it. See entitlements.md.
@@ -121,6 +124,7 @@ var ValidEntitlementTypes = []string{
 	EntitlementAdmin,
 	EntitlementSensorRead,
 	EntitlementBuild,
+	EntitlementContainerRoot,
 	EntitlementHTTP,
 	EntitlementArduinoBridge,
 }
@@ -163,6 +167,7 @@ var allowedKeys = map[string][]string{
 	EntitlementAdmin:         {"type"},
 	EntitlementSensorRead:    {"type"},
 	EntitlementBuild:         {"type"},
+	EntitlementContainerRoot: {"type"},
 	EntitlementHTTP:          {"type", "port"},
 	EntitlementArduinoBridge: {"type"},
 }
@@ -1207,7 +1212,14 @@ func validateCameraClaims(entries []locatedEntitlement) error {
 // level entitlements).
 func validateEntitlements(entitlements []Entitlement, prefix string) error {
 	episodeWriteSeen := false
+	containerRootSeen := false
 	for i, e := range entitlements {
+		if e.Type == EntitlementContainerRoot {
+			if containerRootSeen {
+				return fmt.Errorf("%s: duplicate container-root entitlement", prefix)
+			}
+			containerRootSeen = true
+		}
 		if e.Type == EntitlementEpisodeWrite {
 			if episodeWriteSeen {
 				return fmt.Errorf("%s: duplicate episode-write entitlement", prefix)

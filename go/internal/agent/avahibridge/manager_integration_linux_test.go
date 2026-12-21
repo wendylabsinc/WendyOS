@@ -70,7 +70,7 @@ func TestRealAvahiCoexistsWithHostAndOtherApp(t *testing.T) {
 	if err := m.Stop("app1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Prepare(ctx, "first"); err != nil {
+	if _, err := m.Prepare(ctx, "first", uint32(os.Getuid())); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.StartDaemon(ctx, "first", namespaces["first"], func(context.Context) (bool, error) { return true, nil }); err != nil {
@@ -95,7 +95,7 @@ func TestRealAvahiCoexistsWithHostAndOtherApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, app := range []string{"first", "second"} {
-		dir, err := m.Prepare(ctx, app)
+		dir, err := m.Prepare(ctx, app, uint32(os.Getuid()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -192,12 +192,11 @@ func TestRealAvahiCoexistsWithHostAndOtherApp(t *testing.T) {
 	if output, err := client.CombinedOutput(); err != nil || !strings.Contains(string(output), "int32 2") {
 		t.Fatalf("root entitled client: %v: %s", err, output)
 	}
-	// Root is the supported app client identity. Apps dropping to another UID
-	// cannot reuse this root-owned proxy, regardless of their container mount.
+	// A different identity cannot reuse an existing client's proxy.
 	nonroot := exec.CommandContext(ctx, "dbus-send", "--bus=unix:path="+filepath.Join(exposed, proxySocketName), "--print-reply", "--dest="+avahiBusName, "/", avahiBusName+".Server.GetState")
 	nonroot.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
 	if output, err := nonroot.CombinedOutput(); err == nil || !strings.Contains(string(output), "Permission denied") {
-		t.Fatalf("unsupported non-root client unexpectedly connected: %v: %s", err, output)
+		t.Fatalf("another UID unexpectedly connected: %v: %s", err, output)
 	}
 	after, _ := os.ReadFile("/run/avahi-daemon/pid")
 	if string(after) != string(hostPID) {
@@ -210,7 +209,7 @@ func TestRealAvahiCoexistsWithHostAndOtherApp(t *testing.T) {
 	if err != nil || !os.SameFile(before, afterDir) {
 		t.Fatal("agent close replaced a mounted socket directory")
 	}
-	if _, err := m.Prepare(ctx, "first"); err != nil {
+	if _, err := m.Prepare(ctx, "first", uint32(os.Getuid())); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.StartDaemon(ctx, "first", namespaces["first"], func(context.Context) (bool, error) { return true, nil }); err != nil {
@@ -220,7 +219,25 @@ func TestRealAvahiCoexistsWithHostAndOtherApp(t *testing.T) {
 	if output, err := reconnected.CombinedOutput(); err != nil || !strings.Contains(string(output), "int32 2") {
 		t.Fatalf("surviving read-only mount did not reconnect: %v: %s", err, output)
 	}
-	if _, err := m.Prepare(ctx, "broken"); err != nil {
+	// A new app identity authenticates through a fresh filtered proxy. The
+	// same read-only directory mount must work after agent restart too.
+	for _, restart := range []bool{false, true} {
+		if restart {
+			m.Close()
+		}
+		if _, err := m.PrepareForTask(ctx, "first", 65534); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.StartDaemon(ctx, "first", namespaces["first"], func(context.Context) (bool, error) { return true, nil }); err != nil {
+			t.Fatal(err)
+		}
+		check := exec.CommandContext(ctx, "dbus-send", "--bus=unix:path="+filepath.Join(exposed, proxySocketName), "--print-reply", "--dest="+avahiBusName, "/", avahiBusName+".Server.GetState")
+		check.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+		if output, err := check.CombinedOutput(); err != nil || !strings.Contains(string(output), "int32 2") {
+			t.Fatalf("non-root client after restart=%v: %v: %s", restart, err, output)
+		}
+	}
+	if _, err := m.Prepare(ctx, "broken", uint32(os.Getuid())); err != nil {
 		t.Fatal(err)
 	}
 	err = m.StartDaemon(ctx, "broken", "/nonexistent-netns", func(context.Context) (bool, error) { return true, nil })

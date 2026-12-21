@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/user"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/containerd/containerd/v2/core/snapshots"
 
 	localoci "github.com/wendylabsinc/wendy/go/internal/agent/oci"
+	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 )
 
@@ -91,23 +93,18 @@ func TestResolveImageUserInSnapshotReportsUnreadableImage(t *testing.T) {
 	}
 }
 
-// A user that needs no lookup is applied without reading the image at all,
-// and a root image leaves the spec exactly as the entitlements left it.
 func TestApplyImageUserWithoutLookup(t *testing.T) {
 	c := &Client{}
-	cases := []struct {
+	for _, tc := range []struct {
 		user string
 		want localoci.User
 	}{
-		{"", localoci.User{AdditionalGids: []uint32{29}}},
-		{"root", localoci.User{AdditionalGids: []uint32{29}}},
-		{"0:0", localoci.User{AdditionalGids: []uint32{29}}},
-		{"65532:65532", localoci.User{UID: 65532, GID: 65532, AdditionalGids: []uint32{65532, 29}}},
-	}
-	for _, tc := range cases {
+		{"", localoci.User{UID: 65532, GID: 65532, AdditionalGids: []uint32{65532, 29}}},
+		{"1234:9000", localoci.User{UID: 1234, GID: 9000, AdditionalGids: []uint32{9000, 29}}},
+	} {
 		spec := localoci.DefaultSpec("rootfs", nil)
 		spec.Process.User.AdditionalGids = []uint32{29}
-		if err := c.applyImageUser(context.Background(), spec, nil, tc.user, &appconfig.AppConfig{}); err != nil {
+		if err := c.applyImageUser(t.Context(), spec, nil, tc.user, &appconfig.AppConfig{}); err != nil {
 			t.Fatalf("applyImageUser(%q): %v", tc.user, err)
 		}
 		if !reflect.DeepEqual(spec.Process.User, tc.want) {
@@ -116,39 +113,39 @@ func TestApplyImageUserWithoutLookup(t *testing.T) {
 	}
 }
 
-// The bluetooth and avahi D-Bus proxies run as root and the bus rejects a
-// client that authenticates as anyone else, so a non-root app is refused
-// rather than started with an entitlement that cannot work.
-func TestApplyImageUserRefusesNonRootDBusProxyClients(t *testing.T) {
+func TestImageCannotAuthorizeRoot(t *testing.T) {
 	c := &Client{}
-	for _, entitlement := range []string{appconfig.EntitlementBluetooth, appconfig.EntitlementAvahi} {
-		cfg := &appconfig.AppConfig{Entitlements: []appconfig.Entitlement{{Type: entitlement}}}
-
-		spec := localoci.DefaultSpec("rootfs", nil)
-		err := c.applyImageUser(context.Background(), spec, nil, "65532:65532", cfg)
-		if err == nil || !strings.Contains(err.Error(), entitlement) || !strings.Contains(err.Error(), `USER "65532:65532"`) {
-			t.Fatalf("%s as a non-root user: err = %v, want a refusal naming the entitlement and the USER", entitlement, err)
-		}
-		if spec.Process.User.UID != 0 {
-			t.Fatalf("%s: a refused user was applied: %+v", entitlement, spec.Process.User)
-		}
-
-		// Root, however the image spells it, keeps the entitlement.
-		for _, user := range []string{"", "root", "0:44"} {
-			if err := c.applyImageUser(context.Background(), localoci.DefaultSpec("rootfs", nil), nil, user, cfg); err != nil {
-				t.Fatalf("%s with USER %q: %v", entitlement, user, err)
+	for _, requested := range []string{"root", "0", "0:0", "root:0", "0:44", "00:123"} {
+		for _, kind := range []string{"", "bluetooth", "avahi", "admin", "build"} {
+			cfg := &appconfig.AppConfig{Entitlements: []appconfig.Entitlement{{Type: kind}}}
+			spec := localoci.DefaultSpec("rootfs", nil)
+			ctx := trustedkeys.WithCallerRole(t.Context(), trustedkeys.RoleOwner)
+			err := c.applyImageUser(ctx, spec, nil, requested, cfg)
+			if err == nil || !strings.Contains(err.Error(), "UID 0") || spec.Process.User.UID == 0 {
+				t.Fatalf("USER %q with %q: err=%v, user=%+v", requested, kind, err, spec.Process.User)
 			}
 		}
 	}
-	// Entitlements that do not go through the proxy do not care who the app
-	// runs as; Bluetooth in kernel mode talks to HCI sockets instead.
+}
+
+func TestImageUserForDBus(t *testing.T) {
+	c := &Client{}
 	for _, ent := range []appconfig.Entitlement{
-		{Type: appconfig.EntitlementAudio},
-		{Type: appconfig.EntitlementBluetooth, Mode: "kernel"},
+		{Type: appconfig.EntitlementAvahi},
+		{Type: appconfig.EntitlementBluetooth},
 	} {
+		spec := localoci.DefaultSpec("rootfs", nil)
 		cfg := &appconfig.AppConfig{Entitlements: []appconfig.Entitlement{ent}}
-		if err := c.applyImageUser(context.Background(), localoci.DefaultSpec("rootfs", nil), nil, "65532:65532", cfg); err != nil {
-			t.Fatalf("%s (mode %q) as a non-root user: %v", ent.Type, ent.Mode, err)
+		// daemon is an existing unprivileged account on Linux and macOS.
+		account, err := user.Lookup("daemon")
+		if err != nil {
+			t.Skip(err)
+		}
+		if err := c.applyImageUser(t.Context(), spec, nil, account.Uid+":123", cfg); err != nil || spec.Process.User.UID == 0 {
+			t.Fatalf("entitlement %+v: error %v user %+v", ent, err, spec.Process.User)
+		}
+		if err := c.applyImageUser(t.Context(), spec, nil, "2134567890:123", cfg); err == nil || !strings.Contains(err.Error(), "device account") {
+			t.Fatalf("unregistered D-Bus UID for %+v: %v", ent, err)
 		}
 	}
 }

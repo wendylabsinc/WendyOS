@@ -37,6 +37,8 @@ import (
 
 	"github.com/godbus/dbus/v5"
 	"go.uber.org/zap"
+
+	"github.com/wendylabsinc/wendy/go/internal/agent/dbusproxy"
 )
 
 const (
@@ -152,18 +154,16 @@ func (m *Manager) RestoreProxySocketDir(containerName, dir string) error {
 	return nil
 }
 
-// busConfig admits the root agent/proxy and Avahi's service identity. Apps
-// reach this bus through the filtered proxy; only Avahi may own its well-known
-// name. Method replies and directed client callbacks still need unrestricted
-// destinations between these peers. Like the root-owned xdg proxy, this bridge
-// supports the root client identity used by Wendy's OCI spec.
-func busConfig(socketPath string, uid int) string {
+// Only the agent, Avahi and this app's filtered proxy use the private bus.
+// Only the service account may own the Avahi name.
+func busConfig(socketPath string, uid int, clientUID uint32) string {
 	return fmt.Sprintf(`<busconfig>
   <type>session</type>
   <listen>unix:path=%s</listen>
   <policy context="default">
     <deny user="*"/>
     <allow user="root"/>
+    <allow user="%d"/>
     <allow user="%d"/>
     <deny own="*"/>
     <allow send_destination="*"/>
@@ -173,7 +173,7 @@ func busConfig(socketPath string, uid int) string {
     <allow own="org.freedesktop.Avahi"/>
   </policy>
 </busconfig>
-`, socketPath, uid, uid)
+`, socketPath, uid, clientUID, uid)
 }
 
 func avahiIdentity() (int, int, error) {
@@ -218,6 +218,7 @@ type instance struct {
 	mu            sync.Mutex
 	procs         []*exec.Cmd
 	daemonStarted bool
+	clientUID     uint32
 }
 
 // Manager tracks one avahi stack per container name.
@@ -253,20 +254,20 @@ func (m *Manager) track(inst *instance, cmd *exec.Cmd) {
 // container spec is created (mounts are spec-time). The daemon itself starts
 // later via StartDaemon once the network namespace exists. Fail-closed: any
 // error means the caller must refuse container start.
-func (m *Manager) Prepare(ctx context.Context, containerName string) (string, error) {
+func (m *Manager) Prepare(ctx context.Context, containerName string, clientUID uint32) (string, error) {
 	if missing := missingBinaries(); len(missing) > 0 {
 		return "", fmt.Errorf("avahi bridge unavailable, missing: %v", missing)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.prepareLocked(ctx, containerName)
+	return m.prepareLocked(ctx, containerName, clientUID)
 }
 
 // PrepareForTask retires a previous task's daemon and bus before NewTask
 // consumes its mounts. Keeping the directory inode also supports a surviving
 // task during agent recovery. A fresh namespace must never reuse the daemon
 // that was launched in an exited task's namespace.
-func (m *Manager) PrepareForTask(ctx context.Context, containerName string) (string, error) {
+func (m *Manager) PrepareForTask(ctx context.Context, containerName string, clientUID uint32) (string, error) {
 	if missing := missingBinaries(); len(missing) > 0 {
 		return "", fmt.Errorf("avahi bridge unavailable, missing: %v", missing)
 	}
@@ -276,20 +277,23 @@ func (m *Manager) PrepareForTask(ctx context.Context, containerName string) (str
 		m.stopInstance(containerName, prior, true)
 		delete(m.instances, containerName)
 	}
-	return m.prepareLocked(ctx, containerName)
+	return m.prepareLocked(ctx, containerName, clientUID)
 }
 
-func (m *Manager) prepareLocked(ctx context.Context, containerName string) (string, error) {
+func (m *Manager) prepareLocked(ctx context.Context, containerName string, clientUID uint32) (string, error) {
 	if prior, exists := m.instances[containerName]; exists && prior.runCtx.Err() != nil {
 		m.stopInstance(containerName, prior, true)
 		delete(m.instances, containerName)
 	}
-	if _, exists := m.instances[containerName]; exists {
+	if prior, exists := m.instances[containerName]; exists {
+		if prior.clientUID != clientUID {
+			return "", fmt.Errorf("avahi proxy already active for a different client identity")
+		}
 		dir := m.proxyDir(containerName)
 		return dir, nil
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
-	inst := &instance{cancel: cancel, runCtx: runCtx}
+	inst := &instance{cancel: cancel, runCtx: runCtx, clientUID: clientUID}
 	m.instances[containerName] = inst
 	failed := true
 	defer func() {
@@ -302,6 +306,9 @@ func (m *Manager) prepareLocked(ctx context.Context, containerName string) (stri
 	uid, gid, err := m.identity()
 	if err != nil {
 		return "", err
+	}
+	if int(clientUID) == uid && clientUID != 0 {
+		return "", fmt.Errorf("avahi requires an app UID distinct from the Avahi service UID %d", uid)
 	}
 	stateDir := m.stateDir(containerName)
 	// Keep the proxy directory accessible through its app bind mount while
@@ -349,7 +356,7 @@ func (m *Manager) prepareLocked(ctx context.Context, containerName string) (stri
 	busSocket := filepath.Join(stateDir, busSocketName)
 	_ = os.Remove(busSocket)
 	_ = os.Remove(filepath.Join(stateDir, "daemon-run", "pid"))
-	if err := os.WriteFile(filepath.Join(stateDir, busConfigName), []byte(busConfig(busSocket, uid)), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(stateDir, busConfigName), []byte(busConfig(busSocket, uid, clientUID)), 0644); err != nil {
 		return "", fmt.Errorf("avahi bus config: %w", err)
 	}
 	if err := os.WriteFile(filepath.Join(stateDir, avahiConfigName), []byte(avahiConfig(containerName)), 0644); err != nil {
@@ -379,7 +386,7 @@ func (m *Manager) prepareLocked(ctx context.Context, containerName string) (stri
 	if err := waitForSocket(ctx, busSocket, proxyStartupTimeout); err != nil {
 		return "", fmt.Errorf("avahi private bus socket: %w", err)
 	}
-	// Root hosts the proxy; only the Avahi service group may use the raw bus.
+	// The proxy runs in the Avahi service group. The raw bus stays private.
 	if err := os.Chown(busSocket, os.Getuid(), gid); err != nil {
 		return "", fmt.Errorf("avahi bus ownership: %w", err)
 	}
@@ -395,6 +402,9 @@ func (m *Manager) prepareLocked(ctx context.Context, containerName string) (stri
 		"--see="+avahiBusName,
 	)
 	setParentDeathSignal(proxyCmd)
+	if err := dbusproxy.ConfigureClient(proxyCmd, proxyDir, clientUID, uint32(gid)); err != nil {
+		return "", fmt.Errorf("preparing avahi proxy: %w", err)
+	}
 	proxyCmd.Stdout, proxyCmd.Stderr = nil, nil
 	if err := proxyCmd.Start(); err != nil {
 		return "", fmt.Errorf("avahi dbus proxy start: %w", err)

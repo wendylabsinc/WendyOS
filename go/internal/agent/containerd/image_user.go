@@ -11,48 +11,27 @@ import (
 	"github.com/google/uuid"
 	"github.com/opencontainers/image-spec/identity"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/dbusproxy"
 	localoci "github.com/wendylabsinc/wendy/go/internal/agent/oci"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 )
 
-// applyImageUser runs the container process as the image's USER (WDY-4448).
-// An image that declares no user, or root, leaves the spec as it is. Any other
-// user is resolved as Docker resolves it (see localoci.ResolveImageUser),
-// reading names from the image's own /etc/passwd and /etc/group. A user or
-// group the image does not define fails the create: the process never falls
-// back to root.
+// Resolve names against the image before deciding whether the identity is
+// permitted. Neither a missing USER nor an entitlement can promote an app.
 func (c *Client) applyImageUser(ctx context.Context, spec *localoci.Spec, image containerd.Image, userSpec string, cfg *appconfig.AppConfig) error {
-	if localoci.ImageUserIsRoot(userSpec) {
-		return nil
-	}
 	user, err := c.resolveImageUser(ctx, image, userSpec)
 	if err != nil {
 		return err
 	}
-	if err := requireRootForDBusProxy(cfg, user, userSpec); err != nil {
+	if err := c.authorizeImageUser(ctx, spec, cfg, user, userSpec); err != nil {
 		return err
 	}
-	localoci.SetProcessUser(spec, user)
-	return nil
-}
-
-// requireRootForDBusProxy refuses a non-root app that has the avahi or
-// bluetooth entitlement. Both reach D-Bus through an xdg-dbus-proxy the agent
-// runs as root. A D-Bus client names its own user when it authenticates, and
-// the bus rejects a name that is not the proxy's, so for such an app the
-// entitlement would be granted and not work. Bluetooth in kernel mode uses HCI
-// sockets, not D-Bus, and is let through.
-func requireRootForDBusProxy(cfg *appconfig.AppConfig, user localoci.User, userSpec string) error {
-	if user.UID == 0 {
-		return nil
-	}
-	for _, ent := range cfg.Entitlements {
-		usesProxy := ent.Type == appconfig.EntitlementAvahi ||
-			(ent.Type == appconfig.EntitlementBluetooth && ent.Mode != "kernel")
-		if usesProxy {
-			return fmt.Errorf("the %s entitlement only works for an app that runs as root: its D-Bus proxy rejects other users, and this image declares USER %q; declare USER root in the image to use the entitlement", ent.Type, userSpec)
+	if hasBluetooth(cfg) || hasAvahi(cfg) {
+		if err := dbusproxy.CheckClientUID(user.UID); err != nil {
+			return err
 		}
 	}
+	localoci.SetProcessUser(spec, user)
 	return nil
 }
 

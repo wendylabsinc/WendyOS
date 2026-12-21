@@ -49,7 +49,7 @@ func TestRestoreLegacyProxyAfterAgentRestart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	for attempt := 0; attempt < 2; attempt++ {
-		dir, err := m.Prepare(ctx, name)
+		dir, err := m.Prepare(ctx, name, uint32(os.Getuid()))
 		if err != nil || dir != legacy {
 			t.Fatalf("legacy proxy restore: dir=%q err=%v", dir, err)
 		}
@@ -69,7 +69,7 @@ func TestRestoreLegacyProxyAfterAgentRestart(t *testing.T) {
 	if err := successor.RestoreProxySocketDir(name, legacy); err != nil {
 		t.Fatal(err)
 	}
-	dir, err := successor.Prepare(ctx, name)
+	dir, err := successor.Prepare(ctx, name, uint32(os.Getuid()))
 	if err != nil || dir != legacy {
 		t.Fatalf("replacement agent: dir=%q err=%v", dir, err)
 	}
@@ -103,7 +103,7 @@ func TestLegacyProxyReplacementUsesPlannedPath(t *testing.T) {
 			if cleanup == "prepare-failed" {
 				m.identity = func() (int, int, error) { return 0, 0, errors.New("identity unavailable") }
 			}
-			dir, err := m.Prepare(ctx, name)
+			dir, err := m.Prepare(ctx, name, uint32(os.Getuid()))
 			m.identity = identity
 			if cleanup == "prepare-failed" {
 				if err == nil {
@@ -124,7 +124,7 @@ func TestLegacyProxyReplacementUsesPlannedPath(t *testing.T) {
 			if err := m.Stop(name); err != nil {
 				t.Fatal(err)
 			}
-			dir, err = m.Prepare(ctx, name)
+			dir, err = m.Prepare(ctx, name, uint32(os.Getuid()))
 			if err != nil || dir != planned {
 				t.Fatalf("replacement mount: dir=%q planned=%q err=%v", dir, planned, err)
 			}
@@ -149,7 +149,7 @@ func TestRecognizePersistedProxyPaths(t *testing.T) {
 }
 
 func TestBusConfigListenPath(t *testing.T) {
-	cfg := busConfig("/run/wendy/avahi/x/bus.sock", os.Getuid())
+	cfg := busConfig("/run/wendy/avahi/x/bus.sock", os.Getuid(), 65532)
 	if !strings.Contains(cfg, "unix:path=/run/wendy/avahi/x/bus.sock") {
 		t.Fatalf("bus config missing listen path:\n%s", cfg)
 	}
@@ -213,7 +213,7 @@ func TestPrepareAndStartDaemonFullStack(t *testing.T) {
 	m.ready = func(context.Context, string) error { return nil }
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	dir, err := m.Prepare(ctx, "app1")
+	dir, err := m.Prepare(ctx, "app1", uint32(os.Getuid()))
 	if err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
@@ -268,11 +268,11 @@ func TestPrepareIsIdempotent(t *testing.T) {
 	if _, err := os.Stat(planned); !os.IsNotExist(err) {
 		t.Fatalf("planning the proxy mount changed filesystem state: %v", err)
 	}
-	if _, err := m.Prepare(ctx, "app1"); err != nil {
+	if _, err := m.Prepare(ctx, "app1", uint32(os.Getuid())); err != nil {
 		t.Fatalf("first Prepare: %v", err)
 	}
 	defer m.Stop("app1")
-	dir2, err := m.Prepare(ctx, "app1")
+	dir2, err := m.Prepare(ctx, "app1", uint32(os.Getuid()))
 	if err != nil {
 		t.Fatalf("repeat Prepare: %v", err)
 	}
@@ -290,7 +290,7 @@ func TestStartDaemonRequiresPreparedAddress(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	calls := 0
-	if _, err := m.Prepare(ctx, "app1"); err != nil {
+	if _, err := m.Prepare(ctx, "app1", uint32(os.Getuid())); err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
 	defer m.Stop("app1")
@@ -312,7 +312,7 @@ func TestPrepareForTaskRetiresPreviousStack(t *testing.T) {
 	m.ready = func(context.Context, string) error { return nil }
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	dir, err := m.Prepare(ctx, "app1")
+	dir, err := m.Prepare(ctx, "app1", uint32(os.Getuid()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +325,7 @@ func TestPrepareForTaskRetiresPreviousStack(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := m.instances["app1"]
-	if _, err := m.PrepareForTask(ctx, "app1"); err != nil {
+	if _, err := m.PrepareForTask(ctx, "app1", uint32(os.Getuid())); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.Stat(dir)
@@ -346,7 +346,7 @@ func newStubManager(t *testing.T) *Manager {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	m := NewManagerInDir(zap.NewNop(), dir)
-	m.identity = func() (int, int, error) { return os.Getuid(), os.Getgid(), nil }
+	m.identity = func() (int, int, error) { return os.Getuid() + 1, os.Getgid(), nil }
 	t.Cleanup(m.StopAll)
 	return m
 }
@@ -383,7 +383,7 @@ func TestFailedReadinessAndStopBoundStubbornDaemon(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			if _, err := m.Prepare(ctx, "app1"); err != nil {
+			if _, err := m.Prepare(ctx, "app1", uint32(os.Getuid())); err != nil {
 				t.Fatal(err)
 			}
 			started := time.Now()
@@ -433,7 +433,7 @@ func TestDaemonCrashRestartsAndDeadStackFailsClosed(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if _, err := m.Prepare(ctx, "app1"); err != nil {
+	if _, err := m.Prepare(ctx, "app1", uint32(os.Getuid())); err != nil {
 		t.Fatal(err)
 	}
 	namespace := filepath.Join(bin, "task-namespace")
@@ -499,7 +499,7 @@ func TestDaemonCrashRestartsAndDeadStackFailsClosed(t *testing.T) {
 		t.Fatal("dead instance returned ready")
 	}
 	before, _ := os.Stat(m.proxyDir("app1"))
-	if _, err := m.Prepare(ctx, "app1"); err != nil {
+	if _, err := m.Prepare(ctx, "app1", uint32(os.Getuid())); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := os.Stat(m.proxyDir("app1"))
@@ -519,7 +519,7 @@ func TestPrepareLongContainerIDAndOwnerMismatch(t *testing.T) {
 	name := strings.Repeat("a", 253) + "_" + strings.Repeat("b", 57)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := m.Prepare(ctx, name); err != nil {
+	if _, err := m.Prepare(ctx, name, uint32(os.Getuid())); err != nil {
 		t.Fatalf("valid long name: %v", err)
 	}
 	ownerPath := filepath.Join(m.stateDir(name), "container-id")
@@ -531,7 +531,7 @@ func TestPrepareLongContainerIDAndOwnerMismatch(t *testing.T) {
 	if err := os.WriteFile(ownerPath, []byte("another-container"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Prepare(ctx, name); err == nil {
+	if _, err := m.Prepare(ctx, name, uint32(os.Getuid())); err == nil {
 		t.Fatal("foreign runtime state was reused")
 	}
 	owner, _ = os.ReadFile(ownerPath)
@@ -547,7 +547,7 @@ func TestFailedRunningRecoveryPreservesMountedDirectory(t *testing.T) {
 	m := newStubManager(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	dir, err := m.Prepare(ctx, "app1")
+	dir, err := m.Prepare(ctx, "app1", uint32(os.Getuid()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +561,7 @@ func TestFailedRunningRecoveryPreservesMountedDirectory(t *testing.T) {
 	if err := m.StopPreservingMounts("app1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Prepare(ctx, "app1"); err != nil {
+	if _, err := m.Prepare(ctx, "app1", uint32(os.Getuid())); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.Stat(dir)
@@ -594,7 +594,7 @@ func TestPrepareRunningStackKeepsDaemonAndClients(t *testing.T) {
 	m.ready = func(context.Context, string) error { return nil }
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	dir, err := m.Prepare(ctx, "app1")
+	dir, err := m.Prepare(ctx, "app1", uint32(os.Getuid()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -602,7 +602,7 @@ func TestPrepareRunningStackKeepsDaemonAndClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := m.instances["app1"]
-	if got, err := m.Prepare(ctx, "app1"); err != nil || got != dir {
+	if got, err := m.Prepare(ctx, "app1", uint32(os.Getuid())); err != nil || got != dir {
 		t.Fatalf("running preparation: %s %v", got, err)
 	}
 	if m.instances["app1"] != old || old.runCtx.Err() != nil || !old.daemonStarted {

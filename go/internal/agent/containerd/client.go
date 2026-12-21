@@ -105,7 +105,7 @@ type restartSuppressor interface {
 // it as an interface lets the reboot/start path be tested without launching a
 // real xdg-dbus-proxy process.
 type dbusProxyManager interface {
-	Start(context.Context, string) (string, error)
+	Start(context.Context, string, uint32) (string, error)
 	Stop(string) error
 	StopAll()
 }
@@ -125,6 +125,7 @@ type Client struct {
 	appSecretOpener         services.AppSecretOpener
 	deliverySource          delivery.Source
 	client                  *containerd.Client
+	subIDDir                string // defaults to /etc
 	logger                  *zap.Logger
 	namespace               string
 	mu                      sync.Mutex
@@ -1659,7 +1660,8 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	// user is not defined leaves the previous version running. It is read from
 	// the image's unpacked files, which a WDY-3799 repair only completes after
 	// the swap; that case resolves it there.
-	if !unpackAfterSwap {
+	deferUser := unpackAfterSwap && localoci.ImageUserNeedsRootfs(imageSpec.Config.User)
+	if !deferUser {
 		if err := c.applyImageUser(ctx, spec, image, imageSpec.Config.User, &entCfg); err != nil {
 			return err
 		}
@@ -1678,7 +1680,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	}
 
 	// Set the cgroup path here — client.go is the sole authority so there is
-	// no risk of divergence with entitlements.go. SetDeviceCapabilities only
+	// no risk of divergence with entitlements.go. addDeviceCgroup only
 	// adds the cgroup namespace and mount; it no longer sets CgroupsPath.
 	// "@" is used as separator because it cannot appear in a valid appID
 	// ([a-zA-Z0-9._-]) or serviceName ([a-z][a-z0-9-]*), eliminating the
@@ -1803,6 +1805,22 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	// Before the old version is removed: a refused deploy leaves it running.
 	if err := c.checkHostPorts(ctx, appID, entCfg.Entitlements); err != nil {
 		return err
+	}
+	var mapped *preparedSnapshot
+	if entCfg.HasEntitlement(appconfig.EntitlementContainerRoot) {
+		if unpackAfterSwap {
+			return fmt.Errorf("repair the image layers before deploying with container-root")
+		}
+		mapped, err = c.prepareMappedRootfs(ctx, image, spec.Linux.UIDMappings, spec.Linux.GIDMappings)
+		if err != nil {
+			return err
+		}
+		defer func() { mapped.discard() }()
+	}
+	if !deferUser || validateOnly {
+		if err := localoci.PreparePersistVolumes(spec, validateOnly); err != nil {
+			return err
+		}
 	}
 	if validateOnly {
 		return nil
@@ -1998,7 +2016,12 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 			return fmt.Errorf("unpacking image %q: %w", imageName, err)
 		}
 		unpackDuration += time.Since(phaseStarted)
+	}
+	if deferUser {
 		if err := c.applyImageUser(ctx, spec, image, imageSpec.Config.User, &entCfg); err != nil {
+			return err
+		}
+		if err := localoci.PreparePersistVolumes(spec, false); err != nil {
 			return err
 		}
 	}
@@ -2012,7 +2035,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	var dbusProxyStarted bool
 	var dbusProxySocketDir string
 	if c.proxyManager != nil && hasBluetooth(appCfg) {
-		dir, err := c.proxyManager.Start(ctx, containerName)
+		dir, err := c.proxyManager.Start(ctx, containerName, spec.Process.User.UID)
 		if err != nil {
 			return fmt.Errorf("starting D-Bus proxy for %q: %w", containerName, err)
 		}
@@ -2026,7 +2049,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	}
 	var avahiPrepared bool
 	if hasAvahi(appCfg) {
-		dir, err := c.avahiManager.Prepare(ctx, containerName)
+		dir, err := c.avahiManager.Prepare(ctx, containerName, spec.Process.User.UID)
 		if err != nil {
 			return fmt.Errorf("preparing avahi bridge for %q: %w", containerName, err)
 		}
@@ -2129,6 +2152,10 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		return err
 	}
 
+	if spec.Process.User.UID == 0 {
+		labels[rootImageLabel] = image.Target().Digest.String()
+	}
+
 	// Serialize our custom OCI spec to JSON for WithSpecFromBytes.
 	specJSON, err := json.Marshal(spec)
 	if err != nil {
@@ -2144,7 +2171,10 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	phaseStarted = time.Now()
 	snapshotOpt := containerd.WithNewSnapshot(snapshotKey, image)
 	var prepared *preparedSnapshot
-	if diffIDs, rootErr := image.RootFS(ctx); rootErr == nil {
+	if mapped != nil {
+		snapshotKey = mapped.key
+		snapshotOpt = containerd.WithSnapshot(snapshotKey)
+	} else if diffIDs, rootErr := image.RootFS(ctx); rootErr == nil {
 		prepared = c.takePreparedSnapshot(imageName, identity.ChainID(diffIDs).String())
 		if prepared != nil {
 			// The lease has a bounded expiration so an abandoned preparation
@@ -2179,6 +2209,10 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	}
 	if err != nil {
 		return fmt.Errorf("creating container %q: %w", containerName, err)
+	}
+	if mapped != nil {
+		mapped.releaseLease()
+		mapped = nil // The container now owns the snapshot.
 	}
 	nanLease.committed = true
 	reusedNetworkSandboxCommitted = true
@@ -2231,19 +2265,6 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	// An empty value is authoritative too: a redeploy can remove isolation.
 	// Hydration must not revive old sibling labels during group replacement.
 	c.appIsolation[appID] = appCfg.Isolation
-
-	// Give the app's persistent volumes to its non-root user (WDY-4448): the
-	// agent creates them as root, and the user an image declares expects to
-	// own its data. Only now that the container exists: a refused deploy must
-	// not change a volume the previous version still uses. A volume with
-	// content takes a while the first time, so c.mu is let go of meanwhile; as
-	// for the camera shares below, the container's lifecycle lock keeps its
-	// start waiting until the volumes are ready.
-	if volumes := localoci.PersistVolumes(spec); spec.Process.User.UID != 0 && len(volumes) > 0 {
-		c.mu.Unlock()
-		c.chownPersistVolumes(containerName, volumes, spec.Process.User)
-		c.mu.Lock()
-	}
 
 	// Make the new container's camera shares. It can take up to the share
 	// manager's 2 s budget, so c.mu is let go of meanwhile; the container's
@@ -2638,53 +2659,54 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	// must be recreated here, before container.NewTask below processes the
 	// spec's mounts, or the runtime's bind mount fails and the container never
 	// starts again. The gates are the exact persisted resolv.conf mount sources,
-	// Bluetooth mount, and serial device mounts, so a Spec load failure just
-	// skips the recovery hooks (NewTask will report an invalid stored spec).
+	// Bluetooth mount, and serial device mounts. The identity check must also
+	// succeed before any reboot recovery creates host resources for this task.
 	storedSpec, storedSpecErr := container.Spec(ctx)
-	if storedSpecErr == nil {
-		// Managed virtual robot VMs may use legacy netfilter kernels. Prepare their
-		// fixed firewall modules on the host before the confined bootstrap;
-		// this path also runs after VM reboot and never holds c.mu.
-		if err := prepareGo2KernelModulesForStart(ctx, containerLabels, storedSpec); err != nil {
-			return nil, fmt.Errorf("preparing managed robot kernel support: %w", err)
-		}
-		c.recreateHostResolvConfForStart(storedSpec.Mounts)
-		c.recreateMeshResolvConfForStart(storedSpec.Mounts)
-		c.recreateServiceHostsForStart(ctx, storedSpec.Mounts)
+	if storedSpecErr != nil {
+		return nil, fmt.Errorf("reading saved app identity: %w", storedSpecErr)
+	}
+	if err := c.validateStoredIdentity(storedSpec, containerLabels); err != nil {
+		return nil, err
+	}
+	// Managed virtual robot VMs may use legacy netfilter kernels. Prepare their
+	// fixed firewall modules on the host before the confined bootstrap;
+	// this path also runs after VM reboot and never holds c.mu.
+	if err := prepareGo2KernelModulesForStart(ctx, containerLabels, storedSpec); err != nil {
+		return nil, fmt.Errorf("preparing managed robot kernel support: %w", err)
+	}
+	c.recreateHostResolvConfForStart(storedSpec.Mounts)
+	c.recreateMeshResolvConfForStart(storedSpec.Mounts)
+	c.recreateServiceHostsForStart(ctx, storedSpec.Mounts)
 
-		started, proxyErr := c.ensureDBusProxyForStart(ctx, dbusProxyContainerName, storedSpec.Mounts)
-		if proxyErr != nil {
-			return nil, proxyErr
-		}
-		dbusProxyStartedForTask = started
-		avahiRestored, avahiErr := c.ensureAvahiForStart(ctx, dbusProxyContainerName, storedSpec.Mounts)
-		if avahiErr != nil {
-			return nil, avahiErr
-		}
-		avahiStartedForTask = avahiRestored
+	started, proxyErr := c.ensureDBusProxyForStart(ctx, dbusProxyContainerName, storedSpec.Mounts, storedSpec.Process.User.UID)
+	if proxyErr != nil {
+		return nil, proxyErr
+	}
+	dbusProxyStartedForTask = started
+	avahiRestored, avahiErr := c.ensureAvahiForStart(ctx, dbusProxyContainerName, storedSpec.Mounts, storedSpec.Process.User.UID)
+	if avahiErr != nil {
+		return nil, avahiErr
+	}
+	avahiStartedForTask = avahiRestored
 
-		identities, identityErr := decodeSerialIdentities(containerLabels[labelKeySerialIdentities])
-		if identityErr != nil {
-			return nil, fmt.Errorf("loading serial device identities for %q: %w", appName, identityErr)
-		}
-		changed, serialErr := refreshSerialMountsForStart(storedSpec, identities)
-		if serialErr != nil {
-			return nil, fmt.Errorf("refreshing serial devices for %q: %w", appName, serialErr)
-		}
-		policyChanged := c.applyAppResourcePolicy(storedSpec, appID, serviceName)
-		if changed || policyChanged {
-			if updateErr := container.Update(ctx, withUpdatedContainerSpec(storedSpec)); updateErr != nil {
-				if changed {
-					return nil, fmt.Errorf("persisting refreshed serial devices for %q: %w", appName, updateErr)
-				}
-				// The task starts from the saved spec, in its old cgroup.
-				c.logger.Warn("could not save the app resource policy",
-					zap.String("app_name", appName), zap.Error(updateErr))
+	identities, identityErr := decodeSerialIdentities(containerLabels[labelKeySerialIdentities])
+	if identityErr != nil {
+		return nil, fmt.Errorf("loading serial device identities for %q: %w", appName, identityErr)
+	}
+	changed, serialErr := refreshSerialMountsForStart(storedSpec, identities)
+	if serialErr != nil {
+		return nil, fmt.Errorf("refreshing serial devices for %q: %w", appName, serialErr)
+	}
+	policyChanged := c.applyAppResourcePolicy(storedSpec, appID, serviceName)
+	if changed || policyChanged {
+		if updateErr := container.Update(ctx, withUpdatedContainerSpec(storedSpec)); updateErr != nil {
+			if changed {
+				return nil, fmt.Errorf("persisting refreshed serial devices for %q: %w", appName, updateErr)
 			}
+			// The task starts from the saved spec, in its old cgroup.
+			c.logger.Warn("could not save the app resource policy",
+				zap.String("app_name", appName), zap.Error(updateErr))
 		}
-	} else {
-		c.logger.Warn("could not load container spec to recreate managed start resources",
-			zap.String("app_name", appName), zap.Error(storedSpecErr))
 	}
 
 	// Same class of problem as the resolv.conf hook above, for device numbers:
@@ -2723,9 +2745,6 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	if hasNANEntitlement(entitlements) {
 		nanTaskAppID = appID
 		nanStartLease.attempted = true
-		if storedSpecErr != nil {
-			return nil, fmt.Errorf("nan entitlement needs a readable container spec: %w", storedSpecErr)
-		}
 		// A restart can win the old exit callback. Retire only an idle app's
 		// previous NDI before preparing the new task's interface.
 		if nanErr := c.releaseNANIfIdleLocked(ctx, appID); nanErr != nil {
@@ -3291,9 +3310,6 @@ func (c *Client) StartContainerWithStdin(ctx context.Context, appName string, st
 // app whose entitlements the caller's role could not deploy: exec copies the
 // container's process spec, so the command runs with its privileges.
 func roleMayDrive(ctx context.Context, ctr containerd.Container) error {
-	if _, closed := trustedkeys.CallerRole(ctx); !closed {
-		return nil
-	}
 	labels, err := ctr.Labels(ctx)
 	if err != nil {
 		return fmt.Errorf("reading the app's entitlements: %w", err)
@@ -3356,6 +3372,15 @@ func (c *Client) ExecInContainer(ctx context.Context, appName string, command []
 	spec, err := container.Spec(ctx)
 	if err != nil {
 		return -1, fmt.Errorf("reading container spec for %q: %w", appName, err)
+	}
+	if spec.Process == nil || spec.Process.User.UID == 0 {
+		labels, err := container.Labels(ctx)
+		if err != nil {
+			return -1, fmt.Errorf("reading container identity: %w", err)
+		}
+		if err := c.validateStoredIdentity(spec, labels); err != nil {
+			return -1, err
+		}
 	}
 	pspec := appExecProcess(spec.Process)
 	pspec.Terminal = tty
@@ -4196,6 +4221,13 @@ func (c *Client) recreateContainer(ctx context.Context, ctr containerd.Container
 		}
 	}
 
+	if err := c.validateStoredIdentity(spec, info.Labels); err != nil {
+		return err
+	}
+	if approved := info.Labels[rootImageLabel]; approved != "" && approved != image.Target().Digest.String() {
+		return fmt.Errorf("container-root image changed; redeploy the app with the owner key")
+	}
+
 	// Delete the container (cascades to orphaned task).
 	if err := ctr.Delete(ctx, containerd.WithSnapshotCleanup); err != nil {
 		return fmt.Errorf("deleting container: %w", err)
@@ -4204,7 +4236,7 @@ func (c *Client) recreateContainer(ctx context.Context, ctr containerd.Container
 	_, err = c.client.NewContainer(ctx, ContainerName(labelAppID, labelSvcName),
 		containerd.WithImage(image),
 		containerd.WithSnapshotter(c.snapshotter),
-		containerd.WithNewSnapshot(snapshotKey, image),
+		appSnapshot(snapshotKey, image, spec.Linux.UIDMappings, spec.Linux.GIDMappings),
 		containerd.WithContainerLabels(info.Labels),
 		copyContainerExtensions(info.Extensions),
 		containerd.WithNewSpec(
@@ -4420,6 +4452,10 @@ func (c *Client) refreshSecondaryNamespaces(ctx context.Context, name string, pr
 		return fmt.Errorf("decoding stored spec for %q: %w", name, err)
 	}
 
+	if spec.Process == nil || spec.Linux == nil || spec.Process.User.UID == 0 {
+		return fmt.Errorf("shared namespaces require a non-root app identity; redeploy %q", name)
+	}
+
 	// Re-resolve the namespace join against the new primary PID. JoinGroupNamespaces
 	// overwrites the Path on the existing ipc/network/uts entries.
 	anchors, err := localoci.JoinGroupNamespaces(&spec, primaryPID, isolation)
@@ -4464,7 +4500,7 @@ func (c *Client) refreshSecondaryNamespaces(ctx context.Context, name string, pr
 	_, err = c.client.NewContainer(ctx, ContainerName(labelAppID, labelSvcName),
 		containerd.WithImage(image),
 		containerd.WithSnapshotter(c.snapshotter),
-		containerd.WithNewSnapshot(snapshotKey, image),
+		appSnapshot(snapshotKey, image, spec.Linux.UIDMappings, spec.Linux.GIDMappings),
 		containerd.WithContainerLabels(info.Labels),
 		copyContainerExtensions(info.Extensions),
 		containerd.WithNewSpec(
@@ -6284,13 +6320,14 @@ func ensureDataSockets(provider AppDataSocketProvider, appID, service string, en
 	return p.EnsureStreams(appID, service, streams)
 }
 
-// entitlementRoleError refuses, on a Closed device, the entitlements the
-// caller's role must not grant: admin needs a key (operator), and build, which
-// is privileged-equivalent, needs the owner. Open and Enrolled devices carry no
-// role and are not checked.
+// An explicit container-root request always requires a verified owner. Open
+// and Enrolled devices carry no owner role, including for drive operations.
 func entitlementRoleError(ctx context.Context, cfg *appconfig.AppConfig) error {
 	role, closed := trustedkeys.CallerRole(ctx)
 	if !closed {
+		if cfg.HasEntitlement(appconfig.EntitlementContainerRoot) {
+			return fmt.Errorf("container-root requires the device owner key on a Closed device")
+		}
 		return nil
 	}
 	if name, min, denied := deniedEntitlement(role, cfg); denied {
@@ -6308,6 +6345,7 @@ func deniedEntitlement(role trustedkeys.Role, cfg *appconfig.AppConfig) (string,
 	}{
 		{appconfig.EntitlementAdmin, trustedkeys.RoleOperator},
 		{appconfig.EntitlementBuild, trustedkeys.RoleOwner},
+		{appconfig.EntitlementContainerRoot, trustedkeys.RoleOwner},
 	} {
 		if role < e.min && cfg.HasEntitlement(e.name) {
 			return e.name, e.min, true

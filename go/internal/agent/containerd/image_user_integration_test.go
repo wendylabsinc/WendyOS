@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,27 +15,30 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/google/uuid"
 	digest "github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/localsocket"
 	localoci "github.com/wendylabsinc/wendy/go/internal/agent/oci"
+	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
-// WDY-4448: a container runs as its image's USER. These tests create
-// containers from locally assembled images and read back the stored spec; they
-// start no task, so they need only root and the containerd socket:
+// WDY-4448 checks the stored spec and the effective identity of real tasks.
+// Run as root against a disposable containerd with busybox-static installed.
 //
 //	WENDY_CONTAINERD_INTEGRATION=/run/containerd/containerd.sock go test -run IntegrationImageUser ./internal/agent/containerd
 
 const (
-	userTestPasswd = "root:x:0:0:root:/root:/bin/sh\napp:x:1000:1000::/home/app:/bin/sh\n"
+	userTestPasswd = "root:x:0:0:root:/root:/bin/sh\nalias:x:0:123::/:/bin/sh\napp:x:1000:1000::/home/app:/bin/sh\n"
 	userTestGroup  = "root:x:0:\napp:x:1000:\nmedia:x:27:app\n"
 )
 
@@ -121,11 +125,10 @@ func TestIntegrationImageUserLandsInContainerSpec(t *testing.T) {
 		// The image's groups come first, then the audio entitlement's group 29.
 		{name: "named user", user: "app", uid: 1000, gid: 1000, wantGroups: []uint32{1000, 27, 29}},
 		{name: "uid with a passwd entry", user: "1000", uid: 1000, gid: 1000, wantGroups: []uint32{1000, 27, 29}},
-		{name: "uid without a passwd entry", user: "65532", uid: 65532, gid: 0, wantGroups: []uint32{0, 29}},
+		{name: "uid without a passwd entry", user: "65532", uid: 65532, gid: 65532, wantGroups: []uint32{65532, 29}},
 		{name: "user and named group", user: "app:media", uid: 1000, gid: 27, wantGroups: []uint32{27, 29}},
 		{name: "numeric uid and gid", user: "65532:65532", uid: 65532, gid: 65532, wantGroups: []uint32{65532, 29}},
-		{name: "no user stays root", user: "", wantGroups: []uint32{29}},
-		{name: "root stays root", user: "root", wantGroups: []uint32{29}},
+		{name: "no user uses unprivileged defaults", user: "", uid: 65532, gid: 65532, wantGroups: []uint32{65532, 29}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -144,7 +147,7 @@ func TestIntegrationImageUserLandsInContainerSpec(t *testing.T) {
 // container it would replace is touched.
 func TestIntegrationImageUserUnknownRefusesDeploy(t *testing.T) {
 	newIntegrationClient(t) // skips the whole test, not each case, without a socket
-	for _, user := range []string{"ghost", "app:ghosts"} {
+	for _, user := range []string{"ghost", "app:ghosts", "root", "alias", "0:44"} {
 		t.Run(user, func(t *testing.T) {
 			c, ctx := newIntegrationClient(t)
 			good := userTestImage(t, c, ctx, "app")
@@ -153,7 +156,7 @@ func TestIntegrationImageUserUnknownRefusesDeploy(t *testing.T) {
 			bad := userTestImage(t, c, ctx, user)
 			cfg := &appconfig.AppConfig{AppID: "user-app", Version: "2"}
 			req := &agentpb.CreateContainerRequest{AppName: "user-app", ImageName: bad.name}
-			name := user[strings.LastIndex(user, ":")+1:]
+			name := user
 			for step, create := range map[string]func() error{
 				"ValidateContainer": func() error { return c.ValidateContainer(ctx, req, cfg) },
 				"CreateContainer":   func() error { return c.CreateContainer(ctx, req, cfg) },
@@ -179,36 +182,87 @@ func TestIntegrationImageUserUnknownRefusesDeploy(t *testing.T) {
 	}
 }
 
-// The bluetooth D-Bus proxy only accepts root clients, so a non-root image
-// with that entitlement is refused before any proxy is started or container
-// created; an image that declares root deploys.
-func TestIntegrationImageUserRefusedWithDBusProxyEntitlement(t *testing.T) {
+func TestIntegrationImageUserRemappedRoot(t *testing.T) {
+	c, ctx := newIntegrationClient(t)
+	provisionTestIDs(t, c, "user-app", "")
+	img := userTestImage(t, c, ctx, "root")
+	oldRoot := localoci.PersistVolumeRoot
+	localoci.PersistVolumeRoot = t.TempDir()
+	t.Cleanup(func() { localoci.PersistVolumeRoot = oldRoot })
+	cfg := &appconfig.AppConfig{AppID: "user-app", Entitlements: []appconfig.Entitlement{
+		{Type: appconfig.EntitlementContainerRoot},
+		{Type: appconfig.EntitlementPersist, Name: "mapped", Path: "/data"},
+	}}
+	req := &agentpb.CreateContainerRequest{AppName: cfg.AppID, ImageName: img.name}
+	if err := c.CreateContainer(ctx, req, cfg); err == nil {
+		t.Fatal("unkeyed caller granted container-root")
+	}
+	ctx = trustedkeys.WithCallerRole(ctx, trustedkeys.RoleOwner)
+	if err := c.ValidateContainer(ctx, req, cfg); err != nil {
+		t.Fatal(err)
+	}
+	volume := filepath.Join(localoci.PersistVolumeRoot, "mapped")
+	if _, err := os.Stat(volume); !os.IsNotExist(err) {
+		t.Fatalf("validation initialized the mapped volume: %v", err)
+	}
+	createdUser(t, c, ctx, cfg.AppID, img.name, cfg.Entitlements)
+	stat := func(path string) error {
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		owner := info.Sys().(*syscall.Stat_t)
+		if owner.Uid != 131072 || owner.Gid != 262144 {
+			t.Errorf("%s owner %d:%d, want mapped 131072:262144", path, owner.Uid, owner.Gid)
+		}
+		return nil
+	}
+	if err := stat(volume); err != nil {
+		t.Fatal(err)
+	}
+	ctr, err := c.client.LoadContainer(ctx, cfg.AppID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := ctr.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := ctr.Spec(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.validateStoredIdentity(spec, info.Labels); err != nil {
+		t.Fatal(err)
+	}
+	if len(spec.Linux.UIDMappings) != 1 || spec.Linux.UIDMappings[0].HostID != 131072 ||
+		len(spec.Linux.GIDMappings) != 1 || spec.Linux.GIDMappings[0].HostID != 262144 || spec.Process.User.UID != 0 {
+		t.Fatalf("container identity: %+v %+v", spec.Process.User, spec.Linux)
+	}
+	mounts, err := c.client.SnapshotService(info.Snapshotter).Mounts(ctx, info.SnapshotKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mount.WithTempMount(ctx, mounts, func(root string) error {
+		return stat(filepath.Join(root, "etc/passwd"))
+	}); err != nil {
+		t.Fatalf("verifying mapped rootfs: %v", err)
+	}
+}
+
+func TestIntegrationImageUserBluetoothProxy(t *testing.T) {
 	c, ctx := newIntegrationClient(t)
 	proxies := &recordingProxyManager{dir: t.TempDir()}
 	c.proxyManager = proxies
 	bluetooth := []appconfig.Entitlement{{Type: appconfig.EntitlementBluetooth}}
-
-	cfg := &appconfig.AppConfig{AppID: "user-app", Entitlements: bluetooth}
-	req := &agentpb.CreateContainerRequest{AppName: "user-app", ImageName: userTestImage(t, c, ctx, "app").name}
-	err := c.CreateContainer(ctx, req, cfg)
-	if err == nil || !strings.Contains(err.Error(), "bluetooth entitlement only works for an app that runs as root") {
-		t.Fatalf("CreateContainer = %v, want the non-root bluetooth app refused", err)
-	}
-	if len(proxies.started) != 0 {
-		t.Fatalf("a D-Bus proxy was started for a refused deploy: %v", proxies.started)
-	}
-	if _, err := c.client.LoadContainer(ctx, "user-app"); err == nil {
-		t.Fatal("a refused deploy created a container")
-	}
-
-	if uid, _, _ := createdUser(t, c, ctx, "user-app", userTestImage(t, c, ctx, "root").name, bluetooth); uid != 0 {
-		t.Fatalf("root bluetooth app runs as uid %d", uid)
+	uid, _, _ := createdUser(t, c, ctx, "user-app", userTestImage(t, c, ctx, "65534:65534").name, bluetooth)
+	if uid != 65534 || !reflect.DeepEqual(proxies.uids, []uint32{65534}) {
+		t.Fatalf("container uid %d and proxy users %v, want 65534", uid, proxies.uids)
 	}
 }
 
-// A persistent volume follows the app's non-root user once its container is
-// created, with the content an earlier root deploy left in it. Validating a
-// deploy changes nothing, and a root app's volume stays root's.
+// Only the first deployment initializes a named volume. A different app
+// cannot change its ownership or that of existing data by mounting it.
 func TestIntegrationImageUserOwnsPersistVolume(t *testing.T) {
 	c, ctx := newIntegrationClient(t)
 	oldRoot := localoci.PersistVolumeRoot
@@ -234,35 +288,29 @@ func TestIntegrationImageUserOwnsPersistVolume(t *testing.T) {
 	volume := filepath.Join(localoci.PersistVolumeRoot, "data")
 	state := filepath.Join(volume, "state.db")
 
-	createdUser(t, c, ctx, "root-app", userTestImage(t, c, ctx, "").name, persist)
-	if err := os.WriteFile(state, []byte("x"), 0o600); err != nil {
-		t.Fatalf("writing into the root app's volume: %v", err)
-	}
-	if got := owner(volume); got != 0 {
-		t.Fatalf("root app's volume is owned by %d, want root", got)
-	}
-
 	image := userTestImage(t, c, ctx, "app")
 	cfg := &appconfig.AppConfig{AppID: "user-app", Entitlements: persist}
 	req := &agentpb.CreateContainerRequest{AppName: "user-app", ImageName: image.name}
 	if err := c.ValidateContainer(ctx, req, cfg); err != nil {
-		t.Fatalf("ValidateContainer: %v", err)
+		t.Fatal(err)
 	}
-	if got := owner(volume); got != 0 {
-		t.Fatalf("validating a deploy gave the volume to %d", got)
+	if _, err := os.Stat(volume); !os.IsNotExist(err) {
+		t.Fatalf("validation created a directory: %v", err)
 	}
-
 	createdUser(t, c, ctx, "user-app", image.name, persist)
-	for _, path := range []string{volume, state} {
-		if got := owner(path); got != 1000 {
-			t.Errorf("%s is owned by %d, want the image user 1000", path, got)
-		}
+	if got := owner(volume); got != 1000 {
+		t.Fatalf("volume owner = %d, want 1000", got)
+	}
+	if err := os.WriteFile(state, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	createdUser(t, c, ctx, "other-app", userTestImage(t, c, ctx, "65532:65532").name, persist)
+	if owner(volume) != 1000 || owner(state) != 0 {
+		t.Fatal("second deploy changed existing volume or file ownership")
 	}
 }
 
-// WDY-3799: while the layers are not stacked, the image's top layer alone
-// holds /etc/group and no /etc/passwd, so the user is resolved only once the
-// layers are repaired, after the old container is removed.
+// A blocked layer repair retries unpacking during replacement.
 func TestIntegrationImageUserResolvedAfterLayerRepair(t *testing.T) {
 	c, ctx := newIntegrationClient(t)
 	img := userTestImage(t, c, ctx, "app")
@@ -284,5 +332,115 @@ func TestIntegrationImageUserResolvedAfterLayerRepair(t *testing.T) {
 	uid, gid, groups := createdUser(t, c, ctx, "user-app", img.name, nil)
 	if want := []uint32{1000, 27}; uid != 1000 || gid != 1000 || !reflect.DeepEqual(groups, want) {
 		t.Fatalf("spec user = %d:%d groups %v, want 1000:1000 groups %v", uid, gid, groups, want)
+	}
+}
+
+// Check task and exec credentials against the kernel, including the host IDs
+// behind a user namespace. No application capabilities are needed for writes
+// to the app's own new volume.
+func TestIntegrationImageUserTaskAndExec(t *testing.T) {
+	newIntegrationClient(t)
+	for _, tc := range []struct {
+		name, user                 string
+		uid, gid, hostUID, hostGID int
+	}{
+		{"default", "", 65532, 65532, 65532, 65532},
+		{"explicit", "12345:12346", 12345, 12346, 12345, 12346},
+		{"mapped", "root", 0, 0, 131072, 262144},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, ctx := newIntegrationClient(t)
+			previous := localoci.PersistVolumeRoot
+			localoci.PersistVolumeRoot = t.TempDir()
+			t.Cleanup(func() { localoci.PersistVolumeRoot = previous })
+			const app = "identity"
+			ents := []appconfig.Entitlement{{Type: appconfig.EntitlementPersist, Name: "data", Path: "/data"}}
+			if tc.uid == 0 {
+				ctx = trustedkeys.WithCallerRole(ctx, trustedkeys.RoleOwner)
+				provisionTestIDs(t, c, app, "")
+				ents = append(ents, appconfig.Entitlement{Type: appconfig.EntitlementContainerRoot})
+			}
+			createReplaceTestImageAs(t, c, ctx, tc.user)
+			createShareApp(t, c, ctx, app, "1", ents, "echo ready; "+shareAppIdle)
+			lines, done := startShareApp(t, c, ctx, app)
+			if got := firstLine(t, lines); got != "ready" {
+				t.Fatalf("entrypoint said %q", got)
+			}
+			pid := taskPID(t, c, ctx, app)
+			status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkKernelIdentity(t, string(status), tc.hostUID, tc.hostGID)
+			var stdout, stderr bytes.Buffer
+			timeout, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			code, err := c.ExecInContainer(timeout, app, []string{"/bin/sh", "-ec", "echo ok > /data/check; exec /bin/busybox cat /proc/self/status"}, false, nil, &stdout, &stderr, nil)
+			if err != nil || code != 0 {
+				t.Fatalf("exec: exit=%d, %v, stderr=%s", code, err, &stderr)
+			}
+			checkKernelIdentity(t, stdout.String(), tc.uid, tc.gid)
+			written, err := os.Stat(filepath.Join(localoci.PersistVolumeRoot, "data/check"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stat := written.Sys().(*syscall.Stat_t)
+			if int(stat.Uid) != tc.hostUID || int(stat.Gid) != tc.hostGID {
+				t.Errorf("volume write from %d:%d, want %d:%d", stat.Uid, stat.Gid, tc.hostUID, tc.hostGID)
+			}
+			if err := c.StopContainer(ctx, app); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("task output did not drain")
+			}
+		})
+	}
+}
+
+func checkKernelIdentity(t *testing.T, status string, uid, gid int) {
+	t.Helper()
+	for _, want := range []string{
+		fmt.Sprintf("Uid:\t%d\t%d\t%d\t%d\n", uid, uid, uid, uid),
+		fmt.Sprintf("Gid:\t%d\t%d\t%d\t%d\n", gid, gid, gid, gid),
+		"CapInh:\t0000000000000000", "CapPrm:\t0000000000000000", "CapEff:\t0000000000000000",
+		"CapBnd:\t0000000000000000", "CapAmb:\t0000000000000000", "NoNewPrivs:\t1",
+	} {
+		if !strings.Contains(status, want) {
+			t.Errorf("missing %q in /proc/status", want)
+		}
+	}
+}
+
+func TestIntegrationImageUserAdminSocket(t *testing.T) {
+	c, ctx := newIntegrationClient(t)
+	createReplaceTestImage(t, c, ctx)
+	old := localoci.AdminAgentSocketHostPath
+	localoci.AdminAgentSocketHostPath = filepath.Join(shortTempDir(t), "agent.sock")
+	t.Cleanup(func() { localoci.AdminAgentSocketHostPath = old })
+	lis, err := localsocket.ListenAdmin(localoci.AdminAgentSocketHostPath, int(localoci.AdminSocketGID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lis.Close()
+	for _, name := range []string{"plain", "admin"} {
+		var ents []appconfig.Entitlement
+		want := "absent"
+		if name == "admin" {
+			ents = []appconfig.Entitlement{{Type: appconfig.EntitlementAdmin}}
+			want = "available"
+		}
+		createShareApp(t, c, ctx, name, "1", ents, "if [ -S \"$WENDY_AGENT_SOCKET\" ] && [ -w \"$WENDY_AGENT_SOCKET\" ]; then echo available; else echo absent; fi")
+		lines, done := startShareApp(t, c, ctx, name)
+		if got := firstLine(t, lines); got != want {
+			t.Errorf("%s socket = %s, want %s", name, got, want)
+		}
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("task output did not drain")
+		}
 	}
 }

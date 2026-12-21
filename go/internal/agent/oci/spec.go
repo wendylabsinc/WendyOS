@@ -1,6 +1,8 @@
 // Package oci provides OCI runtime specification generation for containers.
 package oci
 
+import specs "github.com/opencontainers/runtime-spec/specs-go"
+
 // Spec represents an OCI runtime specification.
 type Spec struct {
 	OCIVersion string   `json:"ociVersion"`
@@ -73,13 +75,15 @@ type Mount struct {
 
 // Linux contains Linux-specific configuration.
 type Linux struct {
-	Resources     *LinuxResources  `json:"resources,omitempty"`
-	Namespaces    []LinuxNamespace `json:"namespaces,omitempty"`
-	Devices       []LinuxDevice    `json:"devices,omitempty"`
-	CgroupsPath   string           `json:"cgroupsPath,omitempty"`
-	MaskedPaths   []string         `json:"maskedPaths,omitempty"`
-	ReadonlyPaths []string         `json:"readonlyPaths,omitempty"`
-	Seccomp       *LinuxSeccomp    `json:"seccomp,omitempty"`
+	UIDMappings   []specs.LinuxIDMapping `json:"uidMappings,omitempty"`
+	GIDMappings   []specs.LinuxIDMapping `json:"gidMappings,omitempty"`
+	Resources     *LinuxResources        `json:"resources,omitempty"`
+	Namespaces    []LinuxNamespace       `json:"namespaces,omitempty"`
+	Devices       []LinuxDevice          `json:"devices,omitempty"`
+	CgroupsPath   string                 `json:"cgroupsPath,omitempty"`
+	MaskedPaths   []string               `json:"maskedPaths,omitempty"`
+	ReadonlyPaths []string               `json:"readonlyPaths,omitempty"`
+	Seccomp       *LinuxSeccomp          `json:"seccomp,omitempty"`
 }
 
 // LinuxSeccomp defines a seccomp filter for the container.
@@ -214,18 +218,21 @@ func DedupeDevices(spec *Spec) {
 	spec.Linux.Devices = deduped
 }
 
+// DefaultAppUserID is the unprivileged UID and GID for images without a USER.
+const DefaultAppUserID = 65532
+
 func DefaultSpec(rootfsPath string, args []string) *Spec {
 	return &Spec{
 		OCIVersion: "1.0.2",
 		Process: &Process{
-			User: User{UID: 0, GID: 0},
+			User: User{UID: DefaultAppUserID, GID: DefaultAppUserID},
 			Args: args,
 			Env: []string{
 				"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 				"TERM=xterm",
 			},
 			Cwd:             "/",
-			Capabilities:    defaultCapabilities(),
+			Capabilities:    &LinuxCapabilities{},
 			NoNewPrivileges: true,
 		},
 		Root: &Root{
@@ -267,31 +274,6 @@ func DefaultSpec(rootfsPath string, args []string) *Spec {
 			},
 			Seccomp: defaultSeccomp(),
 		},
-	}
-}
-
-func defaultCapabilities() *LinuxCapabilities {
-	caps := []string{
-		"CAP_CHOWN",
-		"CAP_DAC_OVERRIDE",
-		"CAP_FSETID",
-		"CAP_FOWNER",
-		"CAP_MKNOD",
-		"CAP_NET_RAW",
-		"CAP_SETGID",
-		"CAP_SETUID",
-		"CAP_SETFCAP",
-		"CAP_SETPCAP",
-		"CAP_NET_BIND_SERVICE",
-		"CAP_KILL",
-		"CAP_AUDIT_WRITE",
-	}
-	return &LinuxCapabilities{
-		Bounding:    caps,
-		Effective:   caps,
-		Inheritable: caps,
-		Permitted:   caps,
-		Ambient:     caps,
 	}
 }
 
@@ -339,21 +321,6 @@ func defaultSeccomp() *LinuxSeccomp {
 				ErrnoRet: &eperm,
 			},
 		},
-	}
-}
-
-// DropToMinimalCapabilities strips the process capability set to empty. The ROS 2
-// CLI sidecar only execs `ros2` and needs none of the default caps
-// (CAP_NET_RAW/MKNOD/SETUID/...), so a network-joined helper should not carry
-// them (WDY-1704; least privilege, SOC2-CC6/NIST-AC-6).
-func DropToMinimalCapabilities(spec *Spec) {
-	empty := []string{}
-	spec.Process.Capabilities = &LinuxCapabilities{
-		Bounding:    empty,
-		Effective:   empty,
-		Inheritable: empty,
-		Permitted:   empty,
-		Ambient:     empty,
 	}
 }
 

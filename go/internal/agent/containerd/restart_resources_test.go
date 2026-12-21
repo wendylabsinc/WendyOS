@@ -17,13 +17,15 @@ import (
 )
 
 type recordingProxyManager struct {
+	uids    []uint32
 	started []string
 	stopped []string
 	dir     string
 	err     error
 }
 
-func (m *recordingProxyManager) Start(_ context.Context, appID string) (string, error) {
+func (m *recordingProxyManager) Start(_ context.Context, appID string, uid uint32) (string, error) {
+	m.uids = append(m.uids, uid)
 	m.started = append(m.started, appID)
 	if m.err != nil {
 		return "", m.err
@@ -50,7 +52,7 @@ func TestEnsureDBusProxyForStartRecreatesPersistedProxy(t *testing.T) {
 		Type:        "bind",
 	}}
 
-	started, err := client.ensureDBusProxyForStart(context.Background(), "rumble_ui", mounts)
+	started, err := client.ensureDBusProxyForStart(context.Background(), "rumble_ui", mounts, 1234)
 	if err != nil {
 		t.Fatalf("ensureDBusProxyForStart() error = %v", err)
 	}
@@ -70,7 +72,7 @@ func TestEnsureDBusProxyForStartRejectsMissingManager(t *testing.T) {
 		Type:        "bind",
 	}}
 
-	if _, err := client.ensureDBusProxyForStart(context.Background(), "rumble_ui", mounts); err == nil {
+	if _, err := client.ensureDBusProxyForStart(context.Background(), "rumble_ui", mounts, 1234); err == nil {
 		t.Fatal("ensureDBusProxyForStart() error = nil, want missing proxy manager error")
 	}
 }
@@ -79,7 +81,7 @@ func TestEnsureDBusProxyForStartIgnoresContainersWithoutBluetoothMount(t *testin
 	proxy := &recordingProxyManager{}
 	client := &Client{logger: zap.NewNop(), proxyManager: proxy}
 
-	started, err := client.ensureDBusProxyForStart(context.Background(), "plain", nil)
+	started, err := client.ensureDBusProxyForStart(context.Background(), "plain", nil, 1234)
 	if err != nil {
 		t.Fatalf("ensureDBusProxyForStart() error = %v", err)
 	}
@@ -101,7 +103,7 @@ func TestEnsureDBusProxyForStartYieldsAvahiMount(t *testing.T) {
 		Type:        "bind",
 	}}
 
-	started, err := client.ensureDBusProxyForStart(context.Background(), "com.example.go-time-web", mounts)
+	started, err := client.ensureDBusProxyForStart(context.Background(), "com.example.go-time-web", mounts, 1234)
 	if err != nil {
 		t.Fatalf("ensureDBusProxyForStart() error = %v, want nil (avahi mount)", err)
 	}
@@ -119,15 +121,15 @@ func TestRestoreDBusProxyForRunningTaskAfterAgentRestart(t *testing.T) {
 		Type:        "bind",
 	}}
 
-	started, err := client.restoreDBusProxyForRunningTask(context.Background(), "rumble_ui", true, mounts)
+	started, err := client.restoreDBusProxyForRunningTask(context.Background(), "rumble_ui", true, mounts, 1234)
 	if err != nil {
 		t.Fatalf("restoreDBusProxyForRunningTask() error = %v", err)
 	}
-	if !started || !reflect.DeepEqual(proxy.started, []string{"rumble_ui"}) {
+	if !started || !reflect.DeepEqual(proxy.started, []string{"rumble_ui"}) || !reflect.DeepEqual(proxy.uids, []uint32{1234}) {
 		t.Fatalf("running task proxy restore = started %v, calls %v", started, proxy.started)
 	}
 
-	started, err = client.restoreDBusProxyForRunningTask(context.Background(), "stopped", false, mounts)
+	started, err = client.restoreDBusProxyForRunningTask(context.Background(), "stopped", false, mounts, 1234)
 	if err != nil || started || len(proxy.started) != 1 {
 		t.Fatalf("stopped task unexpectedly restored proxy: started=%v calls=%v err=%v", started, proxy.started, err)
 	}
@@ -138,7 +140,7 @@ func TestEnsureDBusProxyForStartYieldsLegacyAvahiMount(t *testing.T) {
 	proxy := &recordingProxyManager{}
 	client := &Client{logger: zap.NewNop(), proxyManager: proxy}
 	mounts := []specs.Mount{{Destination: "/var/run/dbus", Source: filepath.Join("/run/wendy/avahi", name, "proxy"), Type: "bind"}}
-	started, err := client.ensureDBusProxyForStart(context.Background(), name, mounts)
+	started, err := client.ensureDBusProxyForStart(context.Background(), name, mounts, 1234)
 	if err != nil || started || len(proxy.started) != 0 {
 		t.Fatalf("legacy private Avahi mount routed to Bluetooth: started=%v err=%v calls=%v", started, err, proxy.started)
 	}
@@ -152,7 +154,7 @@ func TestEnsureAvahiForStartRequiresManagerForPersistedMounts(t *testing.T) {
 	} {
 		client := &Client{logger: zap.NewNop()}
 		mounts := []specs.Mount{{Destination: "/var/run/dbus", Source: source, Type: "bind"}}
-		prepared, err := client.ensureAvahiForStart(context.Background(), name, mounts)
+		prepared, err := client.ensureAvahiForStart(context.Background(), name, mounts, 1234)
 		if err == nil || prepared {
 			t.Fatalf("persisted Avahi mount %q bypassed preparation: prepared=%v err=%v", source, prepared, err)
 		}

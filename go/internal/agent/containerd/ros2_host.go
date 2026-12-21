@@ -146,7 +146,7 @@ func (c *Client) lookupStandaloneROS2SidecarLocked(ctx context.Context, name, la
 	if labels[label] != ros2inspection.HostDistro {
 		return nil, false, fmt.Errorf("container name %q is already in use by a different workload", name)
 	}
-	if task, err := existing.Task(ctx, nil); err == nil && labels[labelKeyROS2InspectorVersion] == ros2InspectorVersion {
+	if task, err := existing.Task(ctx, nil); err == nil && labels[labelKeyROS2InspectorVersion] == ros2InspectorVersion && nonRootROS2Helper(ctx, existing) {
 		if status, err := task.Status(ctx); err == nil && status.Status == containerd.Running {
 			return nil, true, nil
 		}

@@ -688,11 +688,19 @@
         },
         {
           "properties": {
+            "type": { "const": "container-root" }
+          },
+          "required": ["type"],
+          "additionalProperties": false,
+          "description": "Request UID 0 in a private user namespace. Requires the owner key on a Closed device and dedicated subordinate UID and GID ranges."
+        },
+        {
+          "properties": {
             "type": { "const": "build" }
           },
           "required": ["type"],
           "additionalProperties": false,
-          "description": "Run a container image builder (BuildKit) inside the app container. Privileged-equivalent: grants CAP_SYS_ADMIN and the namespace syscalls a nested builder needs — a container→host escape surface. Grant only to fully-trusted first-party apps. At most one per app."
+          "description": "Run a container image builder (BuildKit) inside the app container. Requires container-root. Privileged-equivalent: grants CAP_SYS_ADMIN and the namespace syscalls a nested builder needs — a container→host escape surface. Grant only to fully-trusted first-party apps. At most one per app."
         }
       ]
     },

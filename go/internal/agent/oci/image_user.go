@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -24,21 +25,26 @@ const maxImageUserFileBytes = 10 << 20
 // over the bound could never start, so it is refused when it is deployed.
 const maxImageUserGroups = 65536 - 256
 
-// ImageUserIsRoot reports whether an image's USER leaves the process as root:
-// unset, "root" or "0", alone or with the root group. Such an image is not
-// looked up in its own files, so it runs exactly as it did before the agent
-// honored USER (WDY-4448).
-func ImageUserIsRoot(userSpec string) bool {
-	usr, grp, _ := strings.Cut(userSpec, ":")
-	root := func(s string) bool { return s == "" || s == "root" || s == "0" }
-	return root(usr) && root(grp)
+// defaultImageUser is used only when the image does not declare a user.
+// Authorization is based on the resolved UID, not on the spelling of USER.
+func defaultImageUser() User {
+	return User{UID: DefaultAppUserID, GID: DefaultAppUserID}
+}
+
+// A canonical request for UID and GID zero also works in a scratch image.
+func explicitRoot(s string) bool {
+	switch s {
+	case "root", "0", "root:root", "0:0", "0:root", "root:0":
+		return true
+	}
+	return false
 }
 
 // ImageUserNeedsRootfs reports whether resolving userSpec reads the image's
 // /etc/passwd or /etc/group. Only a numeric "uid:gid" does not: a name must be
 // looked up, and a UID alone takes its primary group from /etc/passwd.
 func ImageUserNeedsRootfs(userSpec string) bool {
-	if ImageUserIsRoot(userSpec) {
+	if userSpec == "" || explicitRoot(userSpec) {
 		return false
 	}
 	usr, grp, _ := strings.Cut(userSpec, ":")
@@ -50,10 +56,10 @@ func isDecimal(s string) bool {
 }
 
 // ResolveImageUser resolves an image's USER to numeric IDs the way Docker
-// does, using moby/sys/user, the resolver runc and Docker share. The forms
+// does, using moby/sys/user, with unprivileged defaults. The forms
 // are user, uid, user:group, uid:gid, user:gid and uid:group; names come from
 // /etc/passwd and /etc/group under rootfs. Without a group, the primary group
-// is the user's in /etc/passwd (0 for a UID that has no entry) and the
+// is the user's in /etc/passwd (its numeric UID if missing) and the
 // supplementary groups are those listing the user in /etc/group. With a group
 // there are no supplementary groups. A name the image does not define is an
 // error. An empty rootfs resolves numeric IDs only.
@@ -61,6 +67,22 @@ func isDecimal(s string) bool {
 // The returned AdditionalGids holds the image's supplementary groups alone;
 // SetProcessUser builds the process's full group list.
 func ResolveImageUser(rootfs, userSpec string) (User, error) {
+	if userSpec == "" {
+		return defaultImageUser(), nil
+	}
+	if explicitRoot(userSpec) {
+		return User{}, nil
+	}
+	usr, _, _ := strings.Cut(userSpec, ":")
+	if usr == "" {
+		return User{}, fmt.Errorf("image USER %q: a user is required before the group", userSpec)
+	}
+	// A numeric UID without a passwd entry must not inherit the root group.
+	defaults := &user.ExecUser{Gid: DefaultAppUserID}
+	if uid, err := strconv.ParseUint(usr, 10, 31); err == nil {
+		defaults.Gid = int(uid)
+	}
+
 	// A missing file stays a nil reader: Docker resolves numeric IDs without one.
 	var passwd, group io.Reader
 	if rootfs != "" {
@@ -79,7 +101,7 @@ func ResolveImageUser(rootfs, userSpec string) (User, error) {
 		}
 	}
 
-	resolved, err := user.GetExecUser(userSpec, nil, passwd, group)
+	resolved, err := user.GetExecUser(userSpec, defaults, passwd, group)
 	if err != nil {
 		return User{}, fmt.Errorf("image USER %q: %w", userSpec, err)
 	}

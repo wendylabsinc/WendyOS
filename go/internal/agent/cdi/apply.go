@@ -114,12 +114,7 @@ func applyDeviceNodes(spec *oci.Spec, nodes []CDIDeviceNode) error {
 			deviceType = "c"
 		}
 
-		ociDevice := oci.LinuxDevice{
-			Path:  node.Path,
-			Type:  deviceType,
-			Major: int64(major),
-			Minor: int64(minor),
-		}
+		ociDevice := oci.GPUDevice(node.Path, deviceType, int64(major), int64(minor))
 		spec.Linux.Devices = append(spec.Linux.Devices, ociDevice)
 		// Record where this pair came from, so a boot that renumbers the device
 		// can be repaired instead of leaving the container pointing at nothing.

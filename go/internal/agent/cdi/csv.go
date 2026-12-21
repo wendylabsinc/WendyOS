@@ -121,12 +121,7 @@ func ApplyL4TCSV(spec *oci.Spec) (int, error) {
 				continue
 			}
 			existingDevs[e.path] = true
-			spec.Linux.Devices = append(spec.Linux.Devices, oci.LinuxDevice{
-				Path:  e.path,
-				Type:  "c",
-				Major: major,
-				Minor: minor,
-			})
+			spec.Linux.Devices = append(spec.Linux.Devices, oci.GPUDevice(e.path, "c", major, minor))
 			// "rw", not "rwm": runc creates the node above, so the container only
 			// opens it and the mknod bit is withheld as least privilege (matches
 			// the gpu/camera entitlement convention).

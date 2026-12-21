@@ -241,7 +241,9 @@ func (s aliasOutputContainerStore) List(context.Context, ...string) ([]container
 func TestFailedAliasReplacementSupersedesOldOutputOwner(t *testing.T) {
 	labels := wendyLabels("my_app", "worker", "v1", nil, nil, "shared-network", nil)
 	labels[labelKeySerialIdentities] = "invalid-json" // Fail before creating a task.
-	spec, err := typeurl.MarshalAny(&specs.Spec{})
+	spec, err := typeurl.MarshalAny(&specs.Spec{
+		Process: &specs.Process{User: specs.User{UID: 65532, GID: 65532}}, Linux: &specs.Linux{},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

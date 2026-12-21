@@ -28,12 +28,12 @@ func TestAgentCrashHelper(t *testing.T) {
 	namespace := os.Getenv("AVAHI_CRASH_REAL_NETNS")
 	if namespace == "" {
 		namespace = "/dev/null"
-		m.identity = func() (int, int, error) { return os.Getuid(), os.Getgid(), nil }
+		m.identity = func() (int, int, error) { return os.Getuid() + 1, os.Getgid(), nil }
 		m.ready = func(context.Context, string) error { return nil }
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := m.Prepare(ctx, "app1"); err != nil {
+	if _, err := m.Prepare(ctx, "app1", uint32(os.Getuid())); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.StartDaemon(ctx, "app1", namespace, func(context.Context) (bool, error) { return true, nil }); err != nil {
@@ -117,7 +117,7 @@ func testAgentCrashRecovery(t *testing.T, m *Manager, namespace, log string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := m.Prepare(ctx, "app1"); err != nil {
+	if _, err := m.Prepare(ctx, "app1", uint32(os.Getuid())); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.Stat(m.proxyDir("app1"))

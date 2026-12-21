@@ -2593,3 +2593,15 @@ func TestRequiredEnvNamesSettingsOfEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestContainerRootRequiresExplicitSingleRequest(t *testing.T) {
+	grant := Entitlement{Type: EntitlementContainerRoot}
+	cfg := AppConfig{AppID: "test-root", Entitlements: []Entitlement{grant}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Entitlements = append(cfg.Entitlements, grant)
+	if err := cfg.Validate(); err == nil {
+		t.Error("accepted a duplicate container-root entitlement")
+	}
+}

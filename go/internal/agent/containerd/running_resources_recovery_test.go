@@ -38,7 +38,7 @@ func (c recoveryResourceContainer) Labels(context.Context) (map[string]string, e
 func (c recoveryResourceContainer) Spec(ctx context.Context) (*specs.Spec, error) { return c.spec(ctx) }
 
 func recoveryBluetoothSpec() *specs.Spec {
-	return &specs.Spec{Mounts: []specs.Mount{{Destination: "/var/run/dbus", Source: dbusproxy.SocketDir("resource-app_ui"), Type: "bind"}}}
+	return &specs.Spec{Process: &specs.Process{User: specs.User{UID: 65532}}, Mounts: []specs.Mount{{Destination: "/var/run/dbus", Source: dbusproxy.SocketDir("resource-app_ui"), Type: "bind"}}}
 }
 
 func TestRunningResourcesWaitForLifecycleAndRecheckCreatedOrStoppedTask(t *testing.T) {
@@ -120,10 +120,10 @@ type blockingRecoveryProxy struct {
 	entered, release chan struct{}
 }
 
-func (p *blockingRecoveryProxy) Start(ctx context.Context, id string) (string, error) {
+func (p *blockingRecoveryProxy) Start(ctx context.Context, id string, uid uint32) (string, error) {
 	close(p.entered)
 	<-p.release
-	return p.recordingProxyManager.Start(ctx, id)
+	return p.recordingProxyManager.Start(ctx, id, uid)
 }
 
 func TestRunningResourcesHoldCanonicalLockThroughExternalPreparation(t *testing.T) {

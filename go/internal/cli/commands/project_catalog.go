@@ -35,6 +35,7 @@ func projectCatalog() []projectFeature {
 		"episode-write": "Episode recording", "notifications": "Notifications", "admin": "Agent administration",
 		"sensor-read": "SensorLink readings",
 		"build":       "Container builds", "video": "Video access (deprecated; use camera)",
+		"container-root": "Remapped container root",
 		"arduino-bridge": "Arduino UNO Q microcontroller bridge",
 	}
 	for _, name := range appconfig.ValidEntitlementTypes {

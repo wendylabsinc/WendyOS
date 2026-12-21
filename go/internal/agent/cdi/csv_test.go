@@ -117,6 +117,8 @@ func TestApplyL4TCSV_MountsLibsAndDevices(t *testing.T) {
 		t.Error("/dev/nvmap device node missing")
 	} else if d.Major != 10 || d.Minor != 55 || d.Type != "c" {
 		t.Errorf("/dev/nvmap device = %+v", d)
+	} else if d.GID == nil || *d.GID != 44 || d.FileMode == nil || *d.FileMode != 0660 {
+		t.Errorf("/dev/nvmap should be rw only for the owner and GPU group: %+v", d)
 	}
 	if !hasCgroupRule(spec, 10, 55) {
 		t.Error("/dev/nvmap cgroup rule missing")
