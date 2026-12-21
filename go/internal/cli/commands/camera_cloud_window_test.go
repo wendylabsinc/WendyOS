@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,11 +14,13 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/streamreason"
+	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	"golang.org/x/net/http2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
@@ -74,8 +77,11 @@ type windowAgent struct {
 	// restartOnce ends the first stream as a producer restart, then drops
 	// the connection that carried it.
 	restartOnce atomic.Bool
-	mu          sync.Mutex
-	windows     []uint32
+	// needLogin refuses streams until SetCameraCredentials stores a login.
+	needLogin atomic.Bool
+	mu        sync.Mutex
+	windows   []uint32
+	last      net.Conn
 }
 
 func (a *windowAgent) record(ctx context.Context) windowAuth {
@@ -83,6 +89,7 @@ func (a *windowAgent) record(ctx context.Context) windowAuth {
 	auth := p.AuthInfo.(windowAuth)
 	a.mu.Lock()
 	a.windows = append(a.windows, auth.window)
+	a.last = auth.conn
 	a.mu.Unlock()
 	return auth
 }
@@ -105,7 +112,23 @@ func (a *windowAgent) StreamVideo(_ *agentpb.StreamVideoRequest, stream grpc.Ser
 		time.AfterFunc(100*time.Millisecond, func() { auth.conn.Close() })
 		return streamreason.New(codes.Unavailable, "restarted", streamreason.CameraProducerRestarted, nil)
 	}
+	if a.needLogin.Load() {
+		return streamreason.New(codes.FailedPrecondition, "no credentials", streamreason.IPCameraNoCredentials, map[string]string{"device_id": "1"})
+	}
 	return stream.Send(&agentpb.VideoFrame{Data: []byte{1}})
+}
+
+func (a *windowAgent) SetCameraCredentials(context.Context, *agentpb.SetCameraCredentialsRequest) (*agentpb.SetCameraCredentialsResponse, error) {
+	a.needLogin.Store(false)
+	return &agentpb.SetCameraCredentialsResponse{}, nil
+}
+
+// writerFunc runs when the command prints a status line.
+type writerFunc func(string)
+
+func (f writerFunc) Write(p []byte) (int, error) {
+	f(string(p))
+	return len(p), nil
 }
 
 // An encoded Cloud viewer keeps video current on one connection when the
@@ -139,6 +162,11 @@ func TestCloudCameraStreamWindow(t *testing.T) {
 		// The verified connection ends between two streams. Whatever answers
 		// next was never checked, so the second stream must not let it skip.
 		{"connection lost before rejoin", modern, []string{"view"}, []uint32{adaptiveWindow, 8 << 20}, 2},
+		// The verified connection ends while the user types the camera
+		// password. The login and the stream after it need a new connection.
+		{"connection lost at password prompt", modern, []string{"view"}, []uint32{adaptiveWindow, 8 << 20}, 2},
+		// The relay has room for one tunnel and releases a closed one late.
+		{"relay slot released late", legacy, []string{"view"}, []uint32{8 << 20}, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			serve := func(s *grpc.Server) string {
@@ -156,7 +184,7 @@ func TestCloudCameraStreamWindow(t *testing.T) {
 			agentpb.RegisterWendyAgentServiceServer(s, agent)
 			agentpb.RegisterWendyVideoServiceServer(s, agent)
 			tunnel := &fallbackTransportBroker{targets: map[int32]string{42: serve(s)}}
-			var attempts atomic.Int32
+			var attempts, held atomic.Int32
 			broker := grpc.NewServer(grpc.Creds(credentials.NewTLS(serverTLS(99))),
 				grpc.StreamInterceptor(func(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, handle grpc.StreamHandler) error {
 					n := attempts.Add(1)
@@ -172,6 +200,13 @@ func TestCloudCameraStreamWindow(t *testing.T) {
 							return stream.Context().Err()
 						}
 					}
+					if tc.name == "relay slot released late" {
+						if held.Add(1) > 1 {
+							held.Add(-1)
+							return status.Error(codes.ResourceExhausted, "relay full")
+						}
+						defer time.AfterFunc(180*time.Millisecond, func() { held.Add(-1) })
+					}
 					return handle(srv, stream)
 				}))
 			cloudpb.RegisterTunnelBrokerServiceServer(broker, tunnel)
@@ -180,6 +215,25 @@ func TestCloudCameraStreamWindow(t *testing.T) {
 			target := cloudDiscoveryDevice{cloudAssetMetadata: asset, legacy: asset, key: "42"}
 			resolveCameraTargetFn = func(ctx context.Context, _ ...resolveOption) (*SelectedDevice, error) {
 				c, err := connectCloudDiscoveryTransport(ctx, auth, target, auth.CloudGRPC)
+				if tc.name == "connection lost at password prompt" && err == nil {
+					// The prompt is announced on stderr. Drop the connection
+					// there and return once the viewer has seen it end.
+					agent.needLogin.Store(true)
+					t.Setenv("WENDY_CAMERA_PASSWORD", "secret")
+					prevStderr := terminaloutput.Stderr
+					t.Cleanup(func() { terminaloutput.Stderr = prevStderr })
+					terminaloutput.Stderr = writerFunc(func(line string) {
+						if !strings.Contains(line, "needs a login") {
+							return
+						}
+						agent.mu.Lock()
+						agent.last.Close()
+						agent.mu.Unlock()
+						for c.Conn.GetState() == connectivity.Ready && ctx.Err() == nil {
+							time.Sleep(10 * time.Millisecond)
+						}
+					})
+				}
 				return &SelectedDevice{Agent: c}, err
 			}
 			cmd := newCameraCmd()

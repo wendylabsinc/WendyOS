@@ -18,11 +18,13 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/streamreason"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/status"
 )
@@ -497,17 +499,52 @@ func liveVideoConnection(ctx context.Context, target *SelectedDevice, conn *grpc
 	return standardCameraConnection(ctx, target, conn)
 }
 
+// relaySlotWait bounds how long a replacement connection waits for the relay
+// to release the tunnel it replaces.
+const relaySlotWait, relaySlotRetryDelay = 3 * time.Second, 100 * time.Millisecond
+
 // standardCameraConnection replaces a live video connection. It closes the
-// old tunnel first so the viewer never holds two relay sessions.
+// old tunnel first so the viewer never holds two relay sessions. Closing does
+// not wait for the relay to release that session, so a relay with no other
+// room can refuse the replacement for a moment.
 func standardCameraConnection(ctx context.Context, target *SelectedDevice, conn *grpcclient.AgentConnection) (*grpcclient.AgentConnection, error) {
 	dial := conn.DialStandard
 	conn.Close()
-	next, err := dial(ctx)
-	if err != nil {
-		return nil, err
+	deadline := time.Now().Add(relaySlotWait)
+	for {
+		next, err := dial(ctx)
+		if err != nil {
+			return nil, err
+		}
+		// Past the deadline the caller's next request reports the refusal.
+		if !relayRefusedAsFull(ctx, next) || !time.Now().Before(deadline) {
+			target.Agent = next
+			return next, nil
+		}
+		next.Close()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(relaySlotRetryDelay):
+		}
 	}
-	target.Agent = next
-	return next, nil
+}
+
+// relayRefusedAsFull reports whether the relay refused conn's tunnel for lack
+// of capacity. Any other outcome, a working connection included, is false.
+func relayRefusedAsFull(ctx context.Context, conn *grpcclient.AgentConnection) bool {
+	setup, cancel := context.WithTimeout(ctx, cloudAgentConnectTimeout)
+	defer cancel()
+	if !errors.Is(awaitChannelReady(setup, conn.Conn), errChannelNotReady) {
+		return false
+	}
+	// A failed channel ends a request at once with the tunnel's verdict.
+	_, err := conn.AgentService.GetAgentVersion(setup, &agentpb.GetAgentVersionRequest{})
+	if err == nil {
+		return false
+	}
+	verdict, ok := clouddefaults.ExplainTunnelClose(err.Error())
+	return ok && strings.HasSuffix(verdict, "("+codes.ResourceExhausted.String()+")")
 }
 
 // newCameraStreamCmd builds the camera streaming command under the given name.
@@ -612,15 +649,23 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 				Framerate: fps,
 				Codec:     codec,
 			}
-			startStream := func() (videoStream, error) {
-				// The checked connection ended, for instance while the
-				// producer restarted. Whatever answers next was not checked.
+			// The checked connection can end, for instance while the producer
+			// restarts or the user types a password. Whatever answers next was
+			// not checked, so the next request moves to a standard connection.
+			current := func() (*grpcclient.AgentConnection, error) {
 				if conn.DialStandard != nil && conn.Conn.GetState() != connectivity.Ready {
 					next, err := standardCameraConnection(ctx, target, conn)
 					if err != nil {
 						return nil, err
 					}
 					conn = next
+				}
+				return conn, nil
+			}
+			startStream := func() (videoStream, error) {
+				conn, err := current()
+				if err != nil {
+					return nil, err
 				}
 				return conn.VideoService.StreamVideo(ctx, req)
 			}
@@ -631,8 +676,12 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 				}
 				return resolveCameraCredentials(ctx, cmd,
 					func(c context.Context, r *agentpb.SetCameraCredentialsRequest) error {
-						_, setErr := conn.VideoService.SetCameraCredentials(c, r)
-						return setErr
+						conn, err := current()
+						if err != nil {
+							return err
+						}
+						_, err = conn.VideoService.SetCameraCredentials(c, r)
+						return err
 					}, needsLogin, cwd, cameraPromptAllowed(nonInteractive))
 			}
 
