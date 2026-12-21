@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -49,11 +50,15 @@ type gestureReceipt struct {
 	Status    string `json:"status"`
 }
 
+// The pinned agent contract predates Sit. Use its wire value only after
+// the gateway advertises support for guarded gestures on this pairing.
+const go2SitCommand pb.UnitreeCommand = 9
+
 var go2Gestures = [...]struct {
 	id, name string
 	command  pb.UnitreeCommand
 }{
-	{"sit", "Sit", pb.UnitreeCommand_UNITREE_COMMAND_SIT},
+	{"sit", "Sit", go2SitCommand},
 	{"wave", "Wave", pb.UnitreeCommand_UNITREE_COMMAND_HELLO},
 	{"lie_down", "Lie Down", pb.UnitreeCommand_UNITREE_COMMAND_LIE_DOWN},
 }
@@ -88,7 +93,7 @@ func (s *Server) gesturePair(ctx context.Context, entity string) (gesturePair, e
 		}
 		pair = gesturePair{
 			serial: serial, connected: robot.GetConnected(),
-			guarded: slices.Equal(header.Get("wendy-unitree-sit-command"), []string{"9"}),
+			guarded: slices.Equal(header.Get("wendy-unitree-sit-command"), []string{strconv.Itoa(int(go2SitCommand))}),
 		}
 	}
 	if pair.serial == "" {
