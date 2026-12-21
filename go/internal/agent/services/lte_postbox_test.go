@@ -19,7 +19,7 @@ func TestLTEReadersAreCanonicalOperatorsOfTheTenant(t *testing.T) {
 		return &cloudpbv2.LteReader{Principal: principal, PublicKey: key, RecipientKeyId: hex.EncodeToString(sum[:])}
 	}
 	op := "spiffe://wendy.sh/tenant/" + tenant + "/operator/"
-	if err := lteReaders(tenant, []*cloudpbv2.LteReader{reader(op+"alice", 1), reader(op+"22222222-2222-4222-8222-222222222222", 2)}); err != nil {
+	if err := lteReaders(tenant, []*cloudpbv2.LteReader{reader(op+"alice", 1), reader(op+"22222222-2222-4222-8222-222222222222", 2), reader(op+"op-lte-reader", 3)}); err != nil {
 		t.Fatalf("canonical operators refused: %v", err)
 	}
 	many := make([]*cloudpbv2.LteReader, 33)
