@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -403,6 +404,10 @@ func main() {
 	audioSvc := services.NewAudioService(logger)
 
 	provisioningSvc := services.NewProvisioningService(logger, configPath, timesyncMgr)
+	// The device's sealed LTE store (WDY-4690): opened for the enrolled
+	// identity, retired by a reset before its file is removed.
+	lteHolder := services.NewLTE(configPath)
+	provisioningSvc.SetLTE(lteHolder)
 
 	// Access shape of a device that is not enrolled: Open (no trusted-keys
 	// file, today's behaviour) or Closed (only trusted keys get in). Enrolled
@@ -602,6 +607,7 @@ func main() {
 	stopInference := dataSvc.StartCampaignInference(ctx, &inference.ManagedFactory{Root: dataManager.InferenceDirectory(), Hardware: services.InferenceHardware}, &services.CampaignCloudSender{Cloud: notificationSender})
 	defer stopInference()
 	systemAPISocketManager := services.NewAppSystemAPISocketManager(ctx, logger, notificationSender)
+	systemAPISocketManager.SetLTE(lteHolder) // before any socket is restored
 	appDataSocketManager := services.NewAppDataSocketManager(ctx, logger, dataManager)
 	if ctrdClient != nil {
 		ctrdClient.SetAppSystemAPISocketProvider(systemAPISocketManager)
@@ -1641,6 +1647,7 @@ func main() {
 		// The operator-signed postbox (AAA contract section 5.3): woken by the
 		// reported-state nudge, it applies only what it verifies itself.
 		postbox = services.NewPostbox(logger, telemetryBuf, configPath, services.NewPostboxControl(containerSvc))
+		postbox.SetLTE(lteHolder)
 		postbox.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
 		reportedState.AttachPostbox(postbox)
 		wg.Add(2)
@@ -1653,6 +1660,20 @@ func main() {
 			postbox.Run(ctx)
 		}()
 	}
+
+	// LTE reports (WDY-4690): device-signed at each send, kept while offline.
+	// An ABORTED answer means a newer revision waits in the postbox: pull.
+	lteReporter := services.NewLTEReporter(logger, lteHolder, func() {
+		if postbox != nil {
+			postbox.Nudge(math.MaxInt64)
+		}
+	})
+	lteReporter.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		lteReporter.Run(ctx)
+	}()
 
 	// The device's registry encryption key (registry plan T10): generated with
 	// the first enrolled identity and registered with Cloud for each identity
@@ -1946,6 +1967,7 @@ func main() {
 		// identity here.
 		meshRoster.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
 		encryptionKey.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
+		lteReporter.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
 		startEnrolledNetworkServices(certPEM, chainPEM, keyPEM)
 		if reportedState != nil {
 			reportedState.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
@@ -1994,6 +2016,7 @@ func main() {
 		meshDialer.UpdateCloudIdentity("", "", "", "")
 		meshRoster.UpdateIdentity("", "", "", "")
 		encryptionKey.UpdateIdentity("", "", "", "")
+		lteReporter.UpdateIdentity("", "", "", "")
 		if reportedState != nil {
 			reportedState.UpdateIdentity("", "", "", "")
 			postbox.UpdateIdentity("", "", "", "")
