@@ -222,11 +222,21 @@ func deployToTarget(ctx context.Context, target fleetTarget, cwd string, appCfg 
 // and ensure a host-mode network entitlement for remote debugger access.
 func applyDebugHostNetworking(appCfg *appconfig.AppConfig) {
 	appCfg.Debug = true
+	// A service's container gets the app's entitlements and its own, so its
+	// own network entries move to the host network too.
+	for _, svc := range appCfg.Services {
+		if svc == nil {
+			continue
+		}
+		for i, e := range svc.Entitlements {
+			if e.Type == appconfig.EntitlementNetwork {
+				debugHostNetwork(&svc.Entitlements[i])
+			}
+		}
+	}
 	for i, e := range appCfg.Entitlements {
 		if e.Type == appconfig.EntitlementNetwork {
-			appCfg.Entitlements[i].Mode = "host"
-			appCfg.Entitlements[i].Internet = nil
-			appCfg.Entitlements[i].ServiceCIDR = ""
+			debugHostNetwork(&appCfg.Entitlements[i])
 			return
 		}
 	}
@@ -234,4 +244,10 @@ func applyDebugHostNetworking(appCfg *appconfig.AppConfig) {
 		Type: appconfig.EntitlementNetwork,
 		Mode: "host",
 	})
+}
+
+func debugHostNetwork(e *appconfig.Entitlement) {
+	e.Mode = "host"
+	e.Internet = nil
+	e.ServiceCIDR = ""
 }
