@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,10 +43,23 @@ import (
 
 // Server is the embedded OCI registry HTTP server.
 type Server struct {
+	listen       netip.AddrPort
 	httpServer   *http.Server
 	client       *containerd.Client
 	logger       *zap.Logger
 	shutdownOnce sync.Once
+}
+
+// MeshPort returns zero unless the bound listener serves the mesh address.
+func (s *Server) MeshPort(mesh netip.Addr) uint16 {
+	if s == nil {
+		return 0
+	}
+	addr := s.listen.Addr()
+	if addr.Is6() && (addr.IsUnspecified() || addr == mesh) {
+		return s.listen.Port()
+	}
+	return 0
 }
 
 // Shutdown gracefully stops the registry server and releases the containerd client.
@@ -163,6 +177,10 @@ func Start(ctx context.Context, containerdAddr, listenAddr string, logger *zap.L
 	}
 
 	s := &Server{httpServer: srv, client: client, logger: logger}
+	// Never admit the plaintext fallback over the mesh if TLS setup failed.
+	if tlsConfig != nil {
+		s.listen = tcpLis.Addr().(*net.TCPAddr).AddrPort()
+	}
 
 	keylessHTTP := config.keys != nil && config.keys.KeylessApps()
 	serveRegistry(srv, tcpLis, tlsConfig, keylessHTTP, logger)

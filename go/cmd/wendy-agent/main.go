@@ -1360,6 +1360,11 @@ func main() {
 		if runtime.GOOS != "linux" {
 			return
 		}
+		// Bind before installing ingress so a failed or local-only registry
+		// never opens a port for another process.
+		if ctrdErr == nil {
+			startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM), nil)
+		}
 		if meshBootClock == nil {
 			logger.Error("wendy net identity unavailable: local certificate clock unavailable")
 			return
@@ -1376,6 +1381,9 @@ func main() {
 			logger.Error("wendy net identity unavailable", zap.Error(err))
 			return
 		}
+		registrySrvMu.Lock()
+		registryPort := registrySrv.MeshPort(credentials.Device.MeshAddress())
+		registrySrvMu.Unlock()
 		updateIssuers := func() {
 			if bundle := provisioningSvc.LitePeerIssuers(); bundle != "" {
 				if err := credentials.SetLiteIssuerChain(bundle, chainPEM, meshTimePolicy.BaseTime(meshTimePolicy.WallTime())); err != nil {
@@ -1479,7 +1487,7 @@ func main() {
 				runMeshSupervisor(meshCtx, 5*time.Second, func(ctx context.Context) error {
 					cloudName := func() string { return meshRoster.LocalCloudName(credentials.Device) }
 					return runConfiguredNetCarriers(ctx, configPath, localmesh.TCPIdentity{
-						Name: cloudName(), NameSource: cloudName, AgentPort: uint16(mtlsPortNum), TimePolicy: &meshTimePolicy,
+						Name: cloudName(), NameSource: cloudName, AgentPort: uint16(mtlsPortNum), RegistryPort: registryPort, TimePolicy: &meshTimePolicy,
 						Agent:               services.MeshAgentMetadata(),
 						AppEndpoints:        []localmesh.AppEndpoint{{Transport: localmesh.AppQUIC, Port: meshsession.Port}, {Transport: localmesh.AppTLS, Port: meshsession.TLSPort}},
 						PreparedCredentials: credentials,
@@ -1768,12 +1776,9 @@ func main() {
 		services.RunWiredAdvertisement(ctx, logger)
 	}()
 
-	// Start the embedded dev container registry (Linux only, best-effort).
-	// If already provisioned, start immediately with HTTPS; otherwise HTTP until provisioned.
-	if runtime.GOOS == "linux" && ctrdErr == nil {
+	// Enrolled devices start their registry with the mesh services above.
+	if runtime.GOOS == "linux" && ctrdErr == nil && !alreadyProvisioned {
 		switch {
-		case alreadyProvisioned:
-			startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM), nil)
 		case closedAccess:
 			// Trusted uploads keep their role even when keyless HTTP is enabled.
 			cfg, err := mtls.NewTrustedKeyTLSConfig(closedCertPEM, closedKeyPEM, accessKeys, trustedkeys.RoleOperator)
@@ -2008,9 +2013,6 @@ func main() {
 			// inside the drain. Streams opened before enrollment are then
 			// cancelled rather than left running without authentication.
 			go stopGRPCServer(agentServer, grpcDrainTimeout)
-		}
-		if runtime.GOOS == "linux" && ctrdErr == nil {
-			go startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM), nil)
 		}
 	}
 

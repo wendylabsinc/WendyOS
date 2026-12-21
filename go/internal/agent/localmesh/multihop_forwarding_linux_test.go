@@ -41,7 +41,7 @@ func TestMultihopForwardingProcess(t *testing.T) {
 	go func() { done <- RunConfiguredTCP(ctx, cfg.Dir, cfg.Identity) }()
 	var listener net.Listener
 	for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); {
-		listener, err = net.Listen("tcp6", net.JoinHostPort(cfg.Address, "18082"))
+		listener, err = net.Listen("tcp6", net.JoinHostPort(cfg.Address, "43022"))
 		if err == nil {
 			break
 		}
@@ -160,7 +160,7 @@ func TestThreeNodeForwardingFromDisabledBaseline(t *testing.T) {
 	target := testDevice(t, testPrincipal(testTenantUUID, ids[2])).MeshAddress().String()
 	reached := false
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
-		out, err := exec.CommandContext(ctx, "ip", "netns", "exec", names[0], "curl", "--noproxy", "*", "-g", "-6", "--fail", "--silent", "--max-time", "2", "http://["+target+"]:18082/").CombinedOutput()
+		out, err := exec.CommandContext(ctx, "ip", "netns", "exec", names[0], "curl", "--noproxy", "*", "-g", "-6", "--fail", "--silent", "--max-time", "2", "http://["+target+"]:43022/").CombinedOutput()
 		if err == nil && string(out) == target {
 			reached = true
 			break
