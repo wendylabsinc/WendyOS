@@ -29,9 +29,12 @@ Prefer to follow along with video? This one flashes a board, creates an app and 
 - A USB data cable
 - The Wendy CLI ([install it](/docs/installation/cli))
 - Git on your PATH to fetch the Wendy Lite sources
-- An existing ESP-IDF project, or a new project created with the standard ESP-IDF tooling
+- The [ESP-IDF Installation Manager (`eim`)](https://dl.espressif.com/dl/eim/) 0.19.0 or newer on your PATH
+- A stable release of Python 3.13 or newer
 
-Wendy uses the [ESP-IDF Installation Manager (`eim`)](https://dl.espressif.com/dl/eim/) to set up the build toolchain. If EIM is missing and Homebrew is available, `wendy install` offers to install it. Without Homebrew, install EIM yourself and make sure `eim` is on your PATH. The first build fetches the firmware sources and installs the ESP-IDF version required for your board if it is missing.
+If you already have an ESP-IDF project, you can start with it. If you don't have a project yet, create one with the standard ESP-IDF tools or follow the steps below to create one with `wendy init`.
+
+Wendy sets up the ESP-IDF toolchain for you. On the first build, it fetches the firmware sources and installs the ESP-IDF version your board requires if it isn't already installed.
 
 ## Install the Wendy firmware
 
