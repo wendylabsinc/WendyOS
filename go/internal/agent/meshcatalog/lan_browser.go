@@ -89,8 +89,23 @@ func (b *LANBrowser) Snapshot(now time.Time) []LANService {
 			byInstance[key] = service
 		}
 	}
+	// The same responder can also be on a second link where only its IPv6
+	// address is usable, such as a USB cable. A service that listens on IPv4
+	// alone never answers there, so its IPv4 endpoint stands for both.
+	hasIPv4 := make(map[string]bool, len(byInstance))
+	instance := func(service LANService) string {
+		return projectionKey(service.Records[0]) + "/" + projectionKey(service.Records[1])
+	}
+	for _, service := range byInstance {
+		if service.Address.To4() != nil {
+			hasIPv4[instance(service)] = true
+		}
+	}
 	result := make([]LANService, 0, len(byInstance))
 	for _, service := range byInstance {
+		if service.Address.To4() == nil && hasIPv4[instance(service)] {
+			continue
+		}
 		result = append(result, service)
 	}
 	return result

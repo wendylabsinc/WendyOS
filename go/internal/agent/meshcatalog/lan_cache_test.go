@@ -277,3 +277,30 @@ func TestLANBrowserCoalescesDualStackResponderAcrossCacheFlush(t *testing.T) {
 		t.Fatalf("cache-flush bit split one responder into %d services: %+v", len(got), got)
 	}
 }
+
+// A computer on both the cable and the Wi-Fi answers on each link. When only
+// its IPv6 address is usable on one of them, an app would get a second target
+// that a service listening on IPv4 alone never answers.
+func TestLANBrowserCoalescesResponderSeenOnTwoLinks(t *testing.T) {
+	now := time.Now()
+	wifi, cable := lanTestInterface(), lanIPv6TestInterface()
+	wifi.Name, wifi.Index, wifi.Cost = "wlan7", 8, 128
+	cable.Cost = 64
+	browser := NewLANBrowser(true, true)
+	browser.current = []localmesh.PhysicalLANInterface{wifi, cable}
+	source4, source6 := net.ParseIP("192.168.41.22"), net.ParseIP("fd00:41::22")
+	browser.cache.Observe(cable, source6, lanIPv6Announcement("Camera", source6), now)
+	browser.cache.Observe(wifi, source4, announcement("Camera", 60, 8080, source4.String()), now)
+	got := browser.Snapshot(now.Add(time.Second))
+	if len(got) != 1 || !got[0].Address.Equal(source4) || got[0].Interface.Index != wifi.Index {
+		t.Fatalf("responder on two links did not become one IPv4 endpoint: %+v", got)
+	}
+	// Another computer with the same instance name keeps its own endpoint.
+	other := announcement("Camera", 60, 8080, "192.168.41.23")
+	other.Extra[0].(*dns.SRV).Target = "camera-2.local."
+	other.Extra[2].Header().Name = "camera-2.local."
+	browser.cache.Observe(wifi, net.ParseIP("192.168.41.23"), other, now)
+	if got := browser.Snapshot(now.Add(time.Second)); len(got) != 2 {
+		t.Fatalf("a second host lost its endpoint: %+v", got)
+	}
+}
