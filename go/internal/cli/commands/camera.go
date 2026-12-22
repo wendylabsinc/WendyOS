@@ -650,6 +650,37 @@ func (s *cameraDiagnosticStream) Recv() (*agentpb.VideoFrame, error) {
 	return frame, nil
 }
 
+// Preserve the SDK cause behind the CLI's actionable text.
+type cameraDiagnosticError struct {
+	message string
+	cause   error
+}
+
+func (e *cameraDiagnosticError) Error() string { return e.message }
+func (e *cameraDiagnosticError) Unwrap() error { return e.cause }
+
+// CameraErrorReason reports a known camera selection or agent reason for JSON
+// clients. Do not copy arbitrary status details or metadata into the envelope.
+func CameraErrorReason(err error) string {
+	switch {
+	case errors.Is(err, camera.ErrNotFound):
+		return "CAMERA_NOT_FOUND"
+	case errors.Is(err, camera.ErrAmbiguous):
+		return "CAMERA_AMBIGUOUS"
+	}
+	info := streamreason.Info(err)
+	if info == nil || (info.GetDomain() != "" && info.GetDomain() != streamreason.Domain) {
+		return ""
+	}
+	switch info.GetReason() {
+	case streamreason.CameraInUse, streamreason.IPCameraNoCredentials, streamreason.TegraFirmwareMismatch,
+		streamreason.RawUnavailable, streamreason.CameraProducerRestarted, streamreason.RequirementUnmet,
+		streamreason.CalibratedSourceUnavailable, streamreason.FrameTooLarge:
+		return info.GetReason()
+	}
+	return ""
+}
+
 // cameraStreamDiagnostic turns machine-readable agent errors into the action the
 // operator should take. Every reason the agent can attach names its own fix.
 func cameraStreamDiagnostic(err error) error {
@@ -657,31 +688,34 @@ func cameraStreamDiagnostic(err error) error {
 	if info == nil {
 		return err
 	}
+	diagnostic := func(format string, args ...any) error {
+		return &cameraDiagnosticError{message: fmt.Sprintf(format, args...), cause: err}
+	}
 	switch info.GetReason() {
 	case streamreason.TegraFirmwareMismatch:
 		rootfs, boot := info.GetMetadata()["rootfs_l4t"], info.GetMetadata()["boot_firmware_l4t"]
-		return fmt.Errorf("Jetson CSI camera is unavailable because the rootfs (%s) and boot firmware (%s) are from different L4T families. Run `wendy os install`, choose this Jetson, and perform full USB recovery (do not use --rootfs-only)", rootfs, boot)
+		return diagnostic("Jetson CSI camera is unavailable because the rootfs (%s) and boot firmware (%s) are from different L4T families. Run `wendy os install`, choose this Jetson, and perform full USB recovery (do not use --rootfs-only)", rootfs, boot)
 	case streamreason.IPCameraNoCredentials:
 		id := info.GetMetadata()["device_id"]
-		return fmt.Errorf("camera %s has no stored credentials. Run `wendy device camera login %s`", id, id)
+		return diagnostic("camera %s has no stored credentials. Run `wendy device camera login %s`", id, id)
 	case streamreason.CameraInUse:
 		device := info.GetMetadata()["device"]
 		if hint := info.GetMetadata()["hint"]; hint != "" {
 			// The agent knows what is likely holding the node -- on a
 			// RealSense, a vendor-SDK app or its own depth capture -- and the
 			// generic wording would leave the operator guessing.
-			return fmt.Errorf("camera %s is held on this device and could not be shared. %s. Stop whichever is running, then retry", device, hint)
+			return diagnostic("camera %s is held on this device and could not be shared. %s. Stop whichever is running, then retry", device, hint)
 		}
-		return fmt.Errorf("camera %s is held by another application on this device and could not be shared with it. Stop the app holding it, then retry", device)
+		return diagnostic("camera %s is held by another application on this device and could not be shared with it. Stop the app holding it, then retry", device)
 	case streamreason.RequirementUnmet:
 		// The agent already wrote the sentence naming each missing property and
 		// why. Repeating it here would only make it longer; what the operator
 		// gains is the flag to drop, spelled exactly as it is typed.
-		return fmt.Errorf("%s. Drop --require %s to stream without it, or use a camera that provides it (`wendy device camera frames --list`)",
+		return diagnostic("%s. Drop --require %s to stream without it, or use a camera that provides it (`wendy device camera frames --list`)",
 			status.Convert(err).Message(), info.GetMetadata()["missing"])
 	case streamreason.CalibratedSourceUnavailable, streamreason.FrameTooLarge:
 		// The agent's sentence already names the source, the cause and the fix.
-		return fmt.Errorf("%s", status.Convert(err).Message())
+		return diagnostic("%s", status.Convert(err).Message())
 	}
 	return err
 }

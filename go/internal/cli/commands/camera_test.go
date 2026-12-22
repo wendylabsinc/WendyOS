@@ -15,6 +15,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/wendylabsinc/wendy/go/camera"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -1190,5 +1191,24 @@ func TestRenderCameraList_AgentWithoutShareKeysShowsReady(t *testing.T) {
 		if strings.Contains(out.String(), "shared:") || !strings.Contains(out.String(), "ready") {
 			t.Errorf("want plain ready status:\n%s", out.String())
 		}
+	}
+}
+
+func TestCameraDiagnosticPreservesSDKCause(t *testing.T) {
+	remote := streamreason.New(codes.Unauthenticated, "remote detail", streamreason.IPCameraNoCredentials, map[string]string{"device_id": "0"})
+	err := fmt.Errorf("receiving video: %w", cameraStreamDiagnostic(remote))
+	if !camera.NeedsCredentials(err) || CameraErrorReason(err) != streamreason.IPCameraNoCredentials || ExecutionErrorClass(err) != "other" {
+		t.Fatalf("lost camera login identity or changed exit policy: %v", err)
+	}
+	if !strings.Contains(err.Error(), "camera login 0") || strings.Contains(err.Error(), "remote detail") {
+		t.Fatalf("unexpected operator text: %v", err)
+	}
+	_, err = resolveCameraID(nil, 0, false, nil)
+	if !errors.Is(err, camera.ErrNotFound) || CameraErrorReason(err) != "CAMERA_NOT_FOUND" {
+		t.Fatal(err)
+	}
+	_, err = resolveCameraID([]*agentpb.VideoDevice{usbCam(0, "left"), usbCam(1, "right")}, 0, false, nil)
+	if !errors.Is(err, camera.ErrAmbiguous) || CameraErrorReason(err) != "CAMERA_AMBIGUOUS" {
+		t.Fatal(err)
 	}
 }

@@ -14,9 +14,10 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/streamreason"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -310,5 +311,21 @@ func TestJoinedHTTPAndGRPCFailure_GRPCErrorKeepsItsRole(t *testing.T) {
 	}
 	if got := errorClass(err); got != "grpc_unavailable" {
 		t.Fatalf("errorClass = %q, want grpc_unavailable", got)
+	}
+}
+
+func TestCameraReasonInJSONEnvelope(t *testing.T) {
+	for _, reason := range []string{streamreason.CameraInUse, "arbitrary agent text"} {
+		var out strings.Builder
+		err := streamreason.New(codes.FailedPrecondition, "busy", reason, nil)
+		reportFailure(&out, err, nil, []string{"--json"})
+		body := decodeEnvelope(t, out.String())
+		if reason == streamreason.CameraInUse {
+			if body.CameraReason != reason {
+				t.Fatal(out.String())
+			}
+		} else if strings.Contains(out.String(), "camera_reason") {
+			t.Fatal(out.String())
+		}
 	}
 }
