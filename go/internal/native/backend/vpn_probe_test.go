@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/vpn"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/vpn"
 	"google.golang.org/grpc"
 )
 
@@ -274,5 +274,19 @@ func TestVPNBackendClosesProbeSessions(t *testing.T) {
 				t.Fatal("old relay still accepts requests")
 			}
 		})
+	}
+}
+
+func TestVPNFlowUsesSessionConnector(t *testing.T) {
+	want := errors.New("test connector")
+	p := newVPNProbes([]vpn.Route{{Selector: "mesh:one"}}, func(ctx context.Context, selector string) (*grpcclient.AgentConnection, error) {
+		if selector != "mesh:one" {
+			t.Fatalf("unexpected selector %q", selector)
+		}
+		return nil, want
+	})
+	defer p.Close()
+	if _, err := p.Dial(t.Context(), "mesh:one", 80); !errors.Is(err, want) {
+		t.Fatalf("session connector bypassed: %v", err)
 	}
 }
