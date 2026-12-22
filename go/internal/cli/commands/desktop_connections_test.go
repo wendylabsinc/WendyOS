@@ -12,6 +12,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	"google.golang.org/grpc"
@@ -74,7 +75,7 @@ func TestDesktopConnectionsPreferLocalAndReuseAcrossRoutes(t *testing.T) {
 	}
 	// A secure LAN selector with the same saved identity must find the channel
 	// created for its Cloud selector rather than open a second transport.
-	three, err := desktopSessionConnection(ctx, auth, cloudDiscoveryIdentity(auth, asset).IdentityKey(), func(context.Context) (*grpcclient.AgentConnection, error) {
+	three, err := tunnelsession.Connect(ctx, auth, cloudDiscoveryIdentity(auth, asset).IdentityKey(), nil, func(context.Context) (*grpcclient.AgentConnection, error) {
 		t.Error("LAN alias did not find the existing channel")
 		return nil, errors.New("unexpected alias dial")
 	})

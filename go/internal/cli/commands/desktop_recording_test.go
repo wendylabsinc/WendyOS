@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
 )
 
 func TestDesktopRecordingConnectRejectsOtherSavedCloudIdentity(t *testing.T) {
@@ -17,7 +18,7 @@ func TestDesktopRecordingConnectRejectsOtherSavedCloudIdentity(t *testing.T) {
 	}
 	setTempConfig(t, &config.Config{CurrentContext: "active", Auth: []config.AuthConfig{login("other", tenantB), login("active", tenantA)}})
 	selector := "cloud://cloud.example:443/tenant/" + tenantB + "/asset/" + asset
-	if _, err := DesktopRecordingConnect(context.Background(), selector, false); err == nil || !strings.Contains(err.Error(), "current Cloud organization") {
+	if _, err := deviceconnect.New(nil).RecordingConnect(context.Background(), selector, false); err == nil || !strings.Contains(err.Error(), "current Cloud organization") {
 		t.Fatalf("recording scan accepted another login: %v", err)
 	}
 }

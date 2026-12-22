@@ -51,8 +51,8 @@ func stubHungDaemonHost(t *testing.T, answerAfter int) {
 	if err := os.MkdirAll(appPath, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	darwinDockerRuntimes = []dockerRuntime{{name: "Docker Desktop", app: appPath}}
-	windowsDockerRuntimes = []dockerRuntime{{name: "Docker Desktop", app: appPath}}
+	darwinDockerRuntimes = []dockerRuntime{{Name: "Docker Desktop", App: appPath}}
+	windowsDockerRuntimes = []dockerRuntime{{Name: "Docker Desktop", App: appPath}}
 	dockerLookPathFn = func(string) (string, error) { return "/usr/local/bin/docker", nil }
 	var mu sync.Mutex
 	probes := 0

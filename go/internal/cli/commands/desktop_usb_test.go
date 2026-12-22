@@ -45,7 +45,7 @@ func TestDesktopLiteMergesUSBAndMeshByTenantIdentity(t *testing.T) {
 	if usb.ID != principal || usb.Selector != external.ID || usb.Address != "/dev/cu.board" {
 		t.Fatalf("lost USB identity or endpoint: %+v", usb)
 	}
-	for _, rows := range [][]DesktopDevice{{usb, mesh[0]}, {mesh[0], usb}} {
+	for _, rows := range [][]discovery.Target{{usb, mesh[0]}, {mesh[0], usb}} {
 		got := discovery.MergeTargets(rows)
 		if len(got) != 1 || got[0].Selector != mesh[0].Selector {
 			t.Fatalf("duplicate Lite device or lost mesh route: %+v", got)
@@ -53,7 +53,7 @@ func TestDesktopLiteMergesUSBAndMeshByTenantIdentity(t *testing.T) {
 	}
 	for _, otherTenant := range []string{"", "33333333-3333-4333-8333-333333333333", "invalid"} {
 		external.ConnectionInfo["tenantId"] = otherTenant
-		got := discovery.MergeTargets([]DesktopDevice{discovery.LiteTarget(external), mesh[0]})
+		got := discovery.MergeTargets([]discovery.Target{discovery.LiteTarget(external), mesh[0]})
 		if len(got) != 2 {
 			t.Fatalf("merged devices without matching tenant identity (%q): %+v", otherTenant, got)
 		}
@@ -71,18 +71,18 @@ func TestDesktopDeviceIdentitySurvivesAddressAndTransportChanges(t *testing.T) {
 	d.Mesh = true
 	d.Hostname = "mesh://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"
 	mesh := discovery.LANTarget(d)
-	for _, device := range []DesktopDevice{lan, usb, mesh} {
+	for _, device := range []discovery.Target{lan, usb, mesh} {
 		if device.ID != principal {
 			t.Fatalf("identity follows address: %+v", device)
 		}
 	}
-	for _, input := range [][]DesktopDevice{{lan, usb, mesh}, {mesh, usb, lan}} {
+	for _, input := range [][]discovery.Target{{lan, usb, mesh}, {mesh, usb, lan}} {
 		got := discovery.MergeTargets(input)
 		if len(got) != 1 || got[0].Selector != mesh.Selector {
 			t.Fatalf("device duplicated or mesh lost: %+v", got)
 		}
 	}
-	got := discovery.MergeTargets([]DesktopDevice{lan, usb})
+	got := discovery.MergeTargets([]discovery.Target{lan, usb})
 	if len(got) != 1 || got[0].Selector != "[fe80::5741:1%en77]:50052" {
 		t.Fatalf("USB was not retained: %+v", got)
 	}

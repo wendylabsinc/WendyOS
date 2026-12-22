@@ -7,9 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	cloudv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -49,7 +51,7 @@ func TestDesktopConnectionReuseSkipsCloudRoster(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer picked.Close()
-	recording, err := DesktopRecordingConnect(ctx, selector.String(), false)
+	recording, err := deviceconnect.New(nil).RecordingConnect(ctx, selector.String(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,18 +87,18 @@ func TestDesktopConnectionReuseKeepsCloudPKIBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	two, err := desktopExistingCloudConnection(ctx, auth, selector)
+	two, err := tunnelsession.Existing(ctx, auth, selector)
 	if err != nil || two == nil {
 		t.Fatalf("Cloud UUID alias missed PKI identity: %v", err)
 	}
 	two.Close()
 	changed := *auth
 	changed.Name = "other-account"
-	if conn, err := desktopExistingCloudConnection(ctx, &changed, selector); conn != nil || err != nil {
+	if conn, err := tunnelsession.Existing(ctx, &changed, selector); conn != nil || err != nil {
 		t.Fatalf("alias crossed account: %v, %v", conn, err)
 	}
 	session.SetActive(false)
-	if conn, err := desktopExistingCloudConnection(ctx, auth, selector); conn != nil || !errors.Is(err, context.Canceled) {
+	if conn, err := tunnelsession.Existing(ctx, auth, selector); conn != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("alias survived scope teardown: %v, %v", conn, err)
 	}
 }
@@ -121,17 +123,17 @@ func TestDesktopConnectionReuseSavedLANWithoutTransportFlag(t *testing.T) {
 	defer session.SetActive(false)
 	ctx, cancel := context.WithTimeout(session.Context(context.Background()), 8*time.Second)
 	defer cancel()
-	one, err := DesktopConnectSecureLAN(ctx, listener.Addr().String())
+	one, err := deviceconnect.New(nil).ConnectSecureLAN(ctx, listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer one.Close()
-	two, lite, err := DesktopConnectTarget(ctx, listener.Addr().String())
+	two, lite, err := deviceconnect.New(nil).ConnectTarget(ctx, listener.Addr().String())
 	if err != nil || lite != nil || two == nil {
 		t.Fatalf("saved LAN: %v", err)
 	}
 	defer two.Close()
-	three, err := DesktopConnect(ctx, listener.Addr().String())
+	three, err := deviceconnect.New(nil).ConnectAgent(ctx, listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}

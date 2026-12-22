@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,9 +19,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/lanprobe"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectload"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
+	"github.com/wendylabsinc/wendy/go/internal/shared/lanprobe"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentplatform"
@@ -1808,72 +1807,26 @@ func findDeviceByID(ctx context.Context, id string) *SelectedDevice {
 	return nil
 }
 
-// ensureAppConfig loads wendy.json from cfgPath. If the file does not exist
-// and stdin is a TTY (or autoAccept is true), a default config is created automatically.
+// ensureAppConfig supplies terminal confirmation and notices to the common loader.
 func ensureAppConfig(cfgPath string, autoAccept bool) (*appconfig.AppConfig, error) {
-	cfg, err := appconfig.LoadFromFile(cfgPath)
-	if err == nil {
-		return cfg, nil
-	}
-
-	// If the error is anything other than "file not found", return it as-is
-	// (e.g. a JSON parse error).
-	if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-
-	dir := filepath.Dir(cfgPath)
-	dirName := appIDFromName(filepath.Base(dir))
-
+	var confirm func(string) error
 	if !autoAccept {
-		// File doesn't exist. If we're not in an interactive terminal, give a
-		// helpful error message.
-		if !term.IsTerminal(int(os.Stdin.Fd())) {
-			return nil, fmt.Errorf("wendy.json not found; run 'wendy init <app-id>' to create one")
+		confirm = func(appID string) error {
+			if !term.IsTerminal(int(os.Stdin.Fd())) {
+				return fmt.Errorf("wendy.json not found; run 'wendy init <app-id>' to create one")
+			}
+			cliLogln("No wendy.json found in current directory.")
+			if !confirmFn(fmt.Sprintf("Create one with app ID %q?", appID)) {
+				return fmt.Errorf("wendy.json is required; run 'wendy init <app-id>' to create one")
+			}
+			return nil
 		}
-
-		cliLogln("No wendy.json found in current directory.")
-		if !confirmFn(fmt.Sprintf("Create one with app ID %q?", dirName)) {
-			return nil, fmt.Errorf("wendy.json is required; run 'wendy init <app-id>' to create one")
-		}
 	}
-
-	// Detect language from the project files on disk.
-	language := ""
-	platform := ""
-	projectType, _ := projectinput.DetectType(dir) // ignore multiple-xcodeproj error for config init
-	switch projectType {
-	case "python":
-		language = "python"
-	case "swift":
-		language = "swift"
-	case "xcode":
-		language = "swift"
-	case "esp-idf":
-		platform = appconfig.PlatformWendyLite
+	cfg, created, err := projectload.EnsureConfig(cfgPath, confirm)
+	if created {
+		cliLogln("Created wendy.json for %s", cfg.AppID)
 	}
-
-	entitlements := defaultEntitlements(projectType, "")
-
-	newCfg := &appconfig.AppConfig{
-		AppID:        dirName,
-		Version:      "0.1.0",
-		Platform:     platform,
-		Language:     language,
-		Entitlements: entitlements,
-	}
-
-	data, marshalErr := json.MarshalIndent(newCfg, "", "  ")
-	if marshalErr != nil {
-		return nil, fmt.Errorf("marshaling config: %w", marshalErr)
-	}
-
-	if writeErr := os.WriteFile(cfgPath, data, 0o644); writeErr != nil {
-		return nil, fmt.Errorf("writing wendy.json: %w", writeErr)
-	}
-
-	cliLogln("Created wendy.json for %s", dirName)
-	return newCfg, nil
+	return cfg, err
 }
 
 // pickerEntry is the value stored in each PickerItem.

@@ -7,8 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	legacy "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -40,7 +41,7 @@ func TestDesktopEnrollmentStatus(t *testing.T) {
 			startUDSAgent(t, func(s *grpc.Server) {
 				pb.RegisterWendyProvisioningServiceServer(s, infoProvisioningV2Server{response: tc.response, err: tc.err})
 			})
-			conn, err := DesktopConnect(context.Background(), "test")
+			conn, err := deviceconnect.New(nil).ConnectAgent(context.Background(), "test")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -61,7 +62,7 @@ func TestDesktopEnrollmentLegacyStatus(t *testing.T) {
 	startUDSAgent(t, func(s *grpc.Server) {
 		legacy.RegisterWendyProvisioningServiceServer(s, infoProvisioningV1Server{response: &legacy.IsProvisionedResponse{Response: &legacy.IsProvisionedResponse_NotProvisioned{NotProvisioned: &legacy.NotProvisionedResponse{}}}})
 	})
-	conn, err := DesktopConnect(context.Background(), "test")
+	conn, err := deviceconnect.New(nil).ConnectAgent(context.Background(), "test")
 	if err != nil {
 		t.Fatal(err)
 	}

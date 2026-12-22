@@ -11,6 +11,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/nearby"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -123,7 +124,7 @@ func TestDesktopNearbyIDIgnoresProvenIdentity(t *testing.T) {
 	defer cancel()
 	dev := models.LANDevice{Hostname: "rpi5-bk.local", IPAddress: "192.0.2.61", Port: 50052, IsMTLS: true}
 
-	row, err := NearbyProbes().Options(ctx).Prober(ctx, dev)
+	row, err := (nearby.Probes{Agent: lanProber, SimulatorHostname: askVMHostname}).Options(ctx).Prober(ctx, dev)
 	if err != nil {
 		t.Fatal(err)
 	}

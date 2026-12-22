@@ -2,13 +2,14 @@ package commands
 
 import (
 	"context"
-	"github.com/wendylabsinc/wendy/go/project/validation"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/assets"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectload"
+	"github.com/wendylabsinc/wendy/go/project/validation"
 )
 
 // MCPServices binds the device and project operations shared by command and native hosts.
@@ -26,6 +27,6 @@ func MCPServices() wendymcp.Services {
 		StartLogin:     wendymcp.StartLogin,
 		Installation:   installationJobBackend(),
 		Simulator:      simulatorBackend(),
-		Project:        wendymcp.ProjectBackend{Run: runMCPProject, Validate: validation.Check, WaitReadyUnsupported: waitReadyUnsupportedForMCP},
+		Project:        wendymcp.ProjectBackend{Run: runMCPProject, Validate: validation.Check, WaitReadyUnsupported: projectload.WaitReadyUnsupported},
 	}
 }
