@@ -64,7 +64,7 @@ func (s Service) UpdateAgent(ctx context.Context, name string) (*simulator.Agent
 	}
 	address := ""
 	for _, status := range statuses {
-		if status.Name == name && status.Running {
+		if status.Name == name && status.Running && status.State.NetMode == vm.NetUser {
 			address = simulator.Address(status)
 			break
 		}
@@ -110,6 +110,10 @@ func (s Service) UpdateAgent(ctx context.Context, name string) (*simulator.Agent
 			return err
 		},
 		Reconnect: func(ctx context.Context) (*grpcclient.AgentConnection, error) {
+			// Refuse a reused forward before the dialer can enroll or probe a different guest.
+			if _, err := MatchingVM(conn, s.Robots.Statuses); err != nil {
+				return nil, err
+			}
 			fresh, _, err := connect(ctx)
 			return fresh, err
 		},

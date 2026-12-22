@@ -14,9 +14,10 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/arduinotoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/mcudeploy"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
@@ -140,6 +141,31 @@ func (h *mcuHarness) deploy(opts runOptions) error {
 	return deployMCU(context.Background(), h.conn, plan, h.cfg, opts)
 }
 
+func TestHeadlessMCUDeployment(t *testing.T) {
+	h := newMCUHarness(t, "arduino-uno-q", []string{"mcu-flash:zephyr-1"},
+		completed(&agentpbv2.FlashSketchResponse_Completed{SketchWritten: true}))
+	opts := mcudeploy.Options{CheckHost: checkArduinoHostFn, Compile: compileSketchFn}
+	out := captureStderr(t, func() {
+		plan, err := mcudeploy.Preflight(t.Context(), h.conn, h.cwd, h.cfg, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := &grpcclient.AgentConnection{AgentService: h.version, McuService: h.mcu}
+		if err := mcudeploy.Deploy(t.Context(), other, plan, h.cfg, opts); err == nil {
+			t.Fatal("accepted a plan for a different connection")
+		}
+		if err := mcudeploy.Deploy(t.Context(), h.conn, nil, h.cfg, opts); err == nil {
+			t.Fatal("skipped preflight")
+		}
+		if err := mcudeploy.Deploy(t.Context(), h.conn, plan, h.cfg, opts); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if out != "" || h.version.calls != 1 || h.compiles != 1 || h.mcu.calls != 1 {
+		t.Fatalf("unexpected output %q or operation counts: version %d, compiled %d, flashed %d", out, h.version.calls, h.compiles, h.mcu.calls)
+	}
+}
+
 func TestDeployMCU_NoMCUFieldMakesNoRPC(t *testing.T) {
 	h := newMCUHarness(t, "arduino-uno-q", []string{"mcu-flash:zephyr-1"}, nil)
 	h.cfg.MCU = nil
@@ -206,20 +232,20 @@ func TestDeployMCU_UnsupportedLayout(t *testing.T) {
 }
 
 func TestFlashMCU_SendsSpecThenChunks(t *testing.T) {
-	dir := t.TempDir()
+	h := newMCUHarness(t, "arduino-uno-q", []string{"mcu-flash:zephyr-1"},
+		completed(&agentpbv2.FlashSketchResponse_Completed{SketchWritten: true, RouterActive: true}))
+	h.cfg.AppID = "sh.app"
 	loader := bytes.Repeat([]byte{1}, 3<<20)
 	sketch := bytes.Repeat([]byte{2}, 10<<10)
-	lp, sp := filepath.Join(dir, "l.elf"), filepath.Join(dir, "s.bin")
-	_ = os.WriteFile(lp, loader, 0o644)
-	_ = os.WriteFile(sp, sketch, 0o644)
-	stream := &fakeFlashStream{responses: completed(&agentpbv2.FlashSketchResponse_Completed{SketchWritten: true, RouterActive: true})}
-	spec, err := mcuSpec("sh.app", "zephyr-1", lp, sp)
-	if err != nil {
-		t.Fatal(err)
+	for name, data := range map[string][]byte{"loader.elf": loader, "sketch.bin": sketch} {
+		if err := os.WriteFile(filepath.Join(h.cwd, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := flashMCU(context.Background(), &fakeMcuClient{stream: stream}, spec, lp, sp, io.Discard); err != nil {
+	if err := h.deploy(runOptions{}); err != nil {
 		t.Fatalf("flashMCU: %v", err)
 	}
+	stream := h.mcu.stream
 	if len(stream.sent) != 5 || stream.sent[0].GetSpec() == nil {
 		t.Fatalf("sent %d messages, want the spec then 4 chunks", len(stream.sent))
 	}
@@ -283,7 +309,7 @@ func TestDeployMCU_WatchSkipsAnUnchangedSketch(t *testing.T) {
 		t.Fatalf("first deploy: %v", err)
 	}
 	owned := func(app string) {
-		h.version.resp.Featureset = []string{"mcu-flash:zephyr-1", mcuOwnerPrefix + app}
+		h.version.resp.Featureset = []string{"mcu-flash:zephyr-1", mcudeploy.OwnerPrefix + app}
 	}
 	owned(h.cfg.AppID)
 	var err error
@@ -298,7 +324,7 @@ func TestDeployMCU_WatchSkipsAnUnchangedSketch(t *testing.T) {
 		t.Fatalf("deploy after another app took the chip = %v, flash calls %d; want a flash", err, h.mcu.calls)
 	}
 	// An interrupted flash by someone else may have damaged it: flashed again.
-	h.version.resp.Featureset = append(h.version.resp.Featureset[:1], mcuOwnerPrefix+h.cfg.AppID, mcuContentUnknownFeature)
+	h.version.resp.Featureset = append(h.version.resp.Featureset[:1], mcudeploy.OwnerPrefix+h.cfg.AppID, mcudeploy.ContentUnknownFeature)
 	h.mcu.stream.responses = completed(&agentpbv2.FlashSketchResponse_Completed{SketchWritten: true, RouterActive: true})
 	if err := h.deploy(opts); err != nil || h.mcu.calls != 3 {
 		t.Fatalf("deploy after an interrupted flash = %v, flash calls %d; want a flash", err, h.mcu.calls)
@@ -566,32 +592,25 @@ func TestPrepareMCUSketch_AppLabProfileBuildsFromACopyWithNotices(t *testing.T) 
 	if err := os.WriteFile(filepath.Join(h.cwd, "sketch", "sketch.yaml"), []byte(yaml), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	var sketch *mcuSketch
 	var err error
-	out := captureStderr(t, func() { sketch, err = prepareMCUSketch(context.Background(), h.cwd, h.cfg) })
-	if err != nil {
-		t.Fatalf("prepareMCUSketch: %v", err)
+	checked := false
+	compileSketchFn = func(_ context.Context, dir, profile string, _ io.Writer) (*arduinotoolchain.Artifacts, error) {
+		checked = true
+		_, core, err := arduinotoolchain.LoadProfile(dir, profile)
+		layout, layoutErr := arduinotoolchain.LayoutForCore(core)
+		if dir == filepath.Join(h.cwd, "sketch") || err != nil || layoutErr != nil || core != arduinotoolchain.DefaultCore || layout != "zephyr-1" {
+			t.Fatalf("compiled %s core %s layout %s, want staged copy on default core: %v %v", dir, core, layout, err, layoutErr)
+		}
+		return &arduinotoolchain.Artifacts{}, nil
 	}
-	if sketch.buildDir == sketch.sourceDir || sketch.core != arduinotoolchain.DefaultCore || sketch.layout != "zephyr-1" {
-		t.Fatalf("sketch = %+v, want a staged copy on the default core", sketch)
+	out := captureStderr(t, func() { err = buildMCU(t.Context(), h.cwd, h.cfg) })
+	if err != nil || !checked {
+		t.Fatalf("prepared sketch not compiled: %v", err)
 	}
 	for _, want := range []string{"names no board", "does not pin arduino:zephyr", `no "arduino-bridge" entitlement`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output %q lacks the notice %q", out, want)
 		}
-	}
-}
-
-func TestCompileMCUSketch_ErrorsNameTheProjectFiles(t *testing.T) {
-	sketch := &mcuSketch{sourceDir: "/proj/sketch", buildDir: "/cache/arduino/sketches/ab/sketch", profile: "default"}
-	orig := compileSketchFn
-	t.Cleanup(func() { compileSketchFn = orig })
-	compileSketchFn = func(context.Context, string, string, io.Writer) (*arduinotoolchain.Artifacts, error) {
-		return nil, errors.New("the sketch does not compile:\n  /cache/arduino/sketches/ab/sketch/sketch.ino:3:1: error: expected ';'")
-	}
-	_, err := compileMCUSketch(context.Background(), &appconfig.AppConfig{MCU: &appconfig.MCUConfig{Sketch: "sketch"}}, sketch)
-	if err == nil || !strings.Contains(err.Error(), "/proj/sketch/sketch.ino:3:1: error") || strings.Contains(err.Error(), "/cache/") {
-		t.Fatalf("err = %v, want the project's path", err)
 	}
 }
 
