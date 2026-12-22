@@ -85,15 +85,19 @@ func maybeSuggestOptimizeAfterBuild(tally tui.BuildTally, elapsed time.Duration)
 
 type skipOptimizeTipKey struct{}
 
-// The resolved provider is only known inside the build or run, while the
-// decision to print the tip happens later in the command's post-run hook.
-func prepareOptimizeTip(cmd *cobra.Command) {
+// noteOptimizeTipCommand records the running command for maybeShowOptimizeTip,
+// which decides later, in the post-run hook, whether to print the tip. Only run
+// and build can show it.
+func noteOptimizeTipCommand(cmd *cobra.Command) {
 	switch cmd.Name() {
 	case "run", "build":
 		cmd.SetContext(context.WithValue(cmd.Context(), skipOptimizeTipKey{}, new(atomic.Bool)))
 	}
 }
 
+// noteOptimizeTipProvider records the provider the build or run resolved for
+// maybeShowOptimizeTip, which decides later, in the post-run hook, whether to
+// print the tip. Wendy Lite gets no tip.
 func noteOptimizeTipProvider(ctx context.Context, provider string) {
 	if skip, _ := ctx.Value(skipOptimizeTipKey{}).(*atomic.Bool); skip != nil && provider == "wendy-lite" {
 		skip.Store(true)
