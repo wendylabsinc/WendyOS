@@ -39,6 +39,7 @@ const (
 )
 
 type Event struct {
+	loginAttempt    uint64
 	Kind            EventKind
 	Session, Stream uint64
 	Text            string
@@ -90,6 +91,7 @@ type Backend struct {
 	life                context.Context
 	stop                context.CancelFunc
 	logsStop, loginStop context.CancelFunc
+	loginAttempt        atomic.Uint64
 	logsDone            <-chan struct{}
 	logStream           uint64
 	cameraDevices       map[uint32]*pb.VideoDevice
@@ -155,6 +157,11 @@ func (b *Backend) drainEvents(out []Event) []Event {
 	for len(out) < 32 {
 		select {
 		case e := <-b.events:
+			// A browser can return after the user cancels or starts over.
+			// Discard queued events as well as late callbacks.
+			if e.loginAttempt != 0 && e.loginAttempt != b.loginAttempt.Load() {
+				continue
+			}
 			out = append(out, e)
 		default:
 			return out
@@ -269,35 +276,48 @@ func (b *Backend) Cloud() ([]discovery.Target, error) {
 	return commands.DesktopCloud(ctx)
 }
 func (b *Backend) Login(development bool) error {
+	return b.login(development, commands.DesktopLogin)
+}
+
+func (b *Backend) login(development bool, start func(context.Context, bool, func(string)) error) error {
 	_, done := b.begin()
 	defer done()
-	if b.loginStop != nil {
-		b.loginStop()
-	}
+	attempt := b.retireLogin()
 	loginCtx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
 	b.loginStop = stop
 	go func() {
 		defer stop()
-		err := commands.DesktopLogin(loginCtx, development, func(url string) { b.emitText(loginCtx, EventLoginURL, 0, 0, url) })
-		if errors.Is(err, context.Canceled) {
+		err := start(loginCtx, development, func(url string) {
+			b.emit(loginCtx, Event{Kind: EventLoginURL, Text: url, loginAttempt: attempt})
+		})
+		if errors.Is(err, context.Canceled) || attempt != b.loginAttempt.Load() {
 			return
 		}
 		delivery, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
+		event := Event{Kind: EventLoginDone, loginAttempt: attempt}
 		if err != nil {
-			b.emitError(delivery, EventLoginError, 0, 0, err)
-		} else {
-			b.emit(delivery, Event{Kind: EventLoginDone})
+			event.Kind, event.Text, event.Err = EventLoginError, err.Error(), err
 		}
+		b.emit(delivery, event)
 	}()
 	return nil
 }
+
+// Caller holds b.mu. Backgrounding to visit the browser keeps the attempt alive.
+func (b *Backend) retireLogin() uint64 {
+	attempt := b.loginAttempt.Add(1)
+	if b.loginStop != nil {
+		b.loginStop()
+		b.loginStop = nil
+	}
+	return attempt
+}
+
 func (b *Backend) CancelLogin() error {
 	_, done := b.begin()
 	defer done()
-	if b.loginStop != nil {
-		b.loginStop()
-	}
+	b.retireLogin()
 	return nil
 }
 
@@ -537,9 +557,7 @@ func (b *Backend) Shutdown() error {
 	drain, stopDrain := context.WithTimeout(context.Background(), 15*time.Second)
 	defer stopDrain()
 	meshErr := sessionbroker.SetEmbeddedActive(drain, false)
-	if b.loginStop != nil {
-		b.loginStop()
-	}
+	b.retireLogin()
 	b.stopVPN()
 	return meshErr
 }
