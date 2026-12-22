@@ -2161,6 +2161,14 @@ func waitForDeviceReady(ctx context.Context, p providers.DeviceProvider, device 
 // runWithAgent is the existing gRPC agent pipeline. It reports each deploy it
 // attempts as one deploy_completed analytics event (WDY-3215).
 func runWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cwd string, appCfg *appconfig.AppConfig, opts runOptions) error {
+	// Embedded callers keep the agent connection alive across deployments.
+	// Release only the RPCs owned by this operation, after readiness and
+	// release reporting finish. The caller retains the parent session.
+	if opts.issueReceipt != nil || opts.managedRobot {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+	}
 	if err := rejectUnsupportedWaitReady(cwd, appCfg, opts); err != nil {
 		return err
 	}
@@ -2928,68 +2936,42 @@ func startExistingContainer(ctx context.Context, conn *grpcclient.AgentConnectio
 	runner := &serviceHookRunner{conn: conn, opts: hookRunnerOptions(opts)}
 	var gate *readinessGate
 	defer func() { runCancel(); gate.wait(); runner.reap() }()
-	hookFired := false
-	taskEnded := make(chan struct{}) // closed when the output ends on its own
-
-	gotFirstResponse := false
-	// Set when the stream ends on a genuine failure (as opposed to a clean
-	// container exit, which arrives as io.EOF, or a user Ctrl+C, which cancels
-	// runCtx). Held so the normal stop/cleanup below still runs before we
-	// surface the failure and exit non-zero.
-	var runErr error
-	for {
-		resp, recvErr := outStream.Recv()
-		if recvErr == io.EOF {
-			close(taskEnded)
-			break
-		}
-		if recvErr != nil {
-			if runCtx.Err() != nil {
-				break
-			}
-			// If the bidi stream returned Unimplemented before any response,
-			// the container was never started — fall back silently to StartContainer.
-			if stdinAttempted && !gotFirstResponse && status.Code(recvErr) == codes.Unimplemented {
-				cliNotice("Notice: stdin not attached (not supported by agent)")
-				startStream, startErr := conn.ContainerService.StartContainer(contextWithPostStartAgentHook(runCtx, appCfg), &agentpb.StartContainerRequest{
-					AppName: appCfg.ContainerName(),
-				})
-				if startErr != nil {
-					return inRunPhase("app start", deviceRefusalOr(startErr, "starting container"))
-				}
-				outStream = startStream
-				stdinAttempted = false
-				continue
-			}
-			// Any other stream error is a real failure: the container failed to
-			// start or exited abnormally (the agent wraps the real cause in the
-			// status message), or the stream itself broke (agent crash, network
-			// drop, auth). A clean container exit arrives as io.EOF above, so
-			// reaching here always means the run did not succeed. Record it, run
-			// the normal cleanup, then return it so `wendy run` exits non-zero
-			// instead of reporting a false success. Inspect the app before
-			// attributing a broken output connection to an application failure.
-			runErr = diagnoseRunStreamFailure(ctx, conn, appCfg, hookFired, recvErr)
-			break
-		}
-		gotFirstResponse = true
-		if resp.GetStarted() != nil && !hookFired {
-			hookFired = true
+	taskEnded := make(chan struct{})
+	output := deploy.Output{
+		Started: func(*agentpb.RunContainerLayersResponse_Started) {
 			opts.reportDeployStarted()
 			if opts.waitReady {
 				gate = startReadinessGate(runCtx, conn, appCfg, opts, gateTarget{stopOnFailure: true, base: startedAppBaseline(appCfg), taskEnded: taskEnded}, func() { runner.startAsync(runCtx, appCfg) })
 			} else {
 				runner.startAsync(runCtx, appCfg)
 			}
+		},
+		Stdout: func(data []byte) {
+			recent.stdout = appendRunTail(recent.stdout, data)
+			_, _ = os.Stdout.Write(data)
+		},
+		Stderr: func(data []byte) {
+			recent.stderr = appendRunTail(recent.stderr, data)
+			_, _ = os.Stderr.Write(data)
+		},
+	}
+	state, recvErr := output.Read(outStream)
+	// Only an unimplemented attach before any response proves the container
+	// was never started. Never replay a stream after receiving output.
+	if recvErr != nil && runCtx.Err() == nil && stdinAttempted && !state.Received && status.Code(recvErr) == codes.Unimplemented {
+		cliNotice("Notice: stdin not attached (not supported by agent)")
+		startStream, startErr := conn.ContainerService.StartContainer(contextWithPostStartAgentHook(runCtx, appCfg), &agentpb.StartContainerRequest{AppName: appCfg.ContainerName()})
+		if startErr != nil {
+			return inRunPhase("app start", deviceRefusalOr(startErr, "starting container"))
 		}
-		if out := resp.GetStdoutOutput(); out != nil {
-			recent.stdout = appendRunTail(recent.stdout, out.GetData())
-			_, _ = os.Stdout.Write(out.GetData())
-		}
-		if out := resp.GetStderrOutput(); out != nil {
-			recent.stderr = appendRunTail(recent.stderr, out.GetData())
-			_, _ = os.Stderr.Write(out.GetData())
-		}
+		state, recvErr = output.Read(startStream)
+	}
+	var runErr error
+	if recvErr == nil {
+		close(taskEnded)
+	} else if runCtx.Err() == nil {
+		// Diagnose while the connection is live, then finish normal cleanup.
+		runErr = diagnoseRunStreamFailure(ctx, conn, appCfg, state.Started, recvErr)
 	}
 
 	if runErr == nil && ctx.Err() == nil {
@@ -3690,91 +3672,70 @@ func streamRunContainerWithStarted(ctx context.Context, conn *grpcclient.AgentCo
 	runner := &serviceHookRunner{conn: conn, opts: hookRunnerOptions(opts)}
 	var gate *readinessGate
 	defer func() { hookCancel(); gate.wait(); runner.reap() }()
-	hookFired := false
-	started := false
-	taskEnded := make(chan struct{}) // closed when the output ends on its own
-	for {
-		resp, err := stream.Recv()
-		if err == io.EOF {
-			close(taskEnded)
-			break
-		}
-		if err != nil {
-			if started && !opts.isWatch() && ctx.Err() != nil {
-				// Ctrl-C or SIGTERM during an attached run: stop the app like
-				// the registry path does. It used to keep running on the device.
-				// Report ErrUserCancelled so a SIGINT still exits 0;
-				// runWithInterruptChannel turns it into errTerminated on SIGTERM.
-				stopInterruptedApp(ctx, conn, appCfg)
-				return ErrUserCancelled
-			}
-			return diagnoseRunStreamFailure(ctx, conn, appCfg, started, err)
-		}
-		if resp.GetStarted() != nil {
-			if !started {
-				started = true
-				if onStarted != nil && !opts.deploy {
-					onStarted()
-				}
+	taskEnded := make(chan struct{})
+	output := deploy.Output{
+		Detached: opts.deploy || opts.detach || opts.isWatch(),
+		Started: func(start *agentpb.RunContainerLayersResponse_Started) {
+			if onStarted != nil && !opts.deploy {
+				onStarted()
 			}
 			rc("  ↳ runcontainer: device create+start")
-			// Storing the digest is a Cloud call, not the device's create+start.
-			noteImageDigest(ctx, resp.GetStarted().GetImageDigest())
-			if opts.deploy {
-				cliLogln("Container %s created (not started).", containerDisplayName(appCfg))
-				return nil
+			noteImageDigest(ctx, start.GetImageDigest())
+			if opts.deploy || opts.detach || opts.isWatch() {
+				return
 			}
-			if opts.detach {
-				// Mirror startAndStreamContainer's detach branch: the container
-				// is started, so return without tailing logs or waiting on
-				// readiness (see runPostStartIfReady's doc comment) unless
-				// --wait-ready asks for it. The container keeps running
-				// independently of this output stream, which is abandoned
-				// here (drained while --wait-ready waits).
-				if !isRobotTour(ctx) {
-					cliLogln("Application %s running in detached mode.", containerDisplayName(appCfg))
-				}
-				if opts.waitReady {
-					drainDetachedStartOutput(stream)
-					return waitReadyAfterDetachedStart(ctx, conn, appCfg, opts, startedAppBaseline(appCfg))
-				}
-				return opts.reportDetachedRun(ctx, conn, appCfg.AppID, appCfg)
+			if opts.waitReady {
+				gate = startReadinessGate(hookCtx, conn, appCfg, opts, gateTarget{stopOnFailure: true, base: startedAppBaseline(appCfg), taskEnded: taskEnded}, func() { runner.startAsync(hookCtx, appCfg) })
+			} else {
+				runner.startAsync(hookCtx, appCfg)
 			}
-			// Attached runs wait for readiness, announce the URL, and fire the
-			// host-side postStart hook before continuing to stream logs.
-			// hookFired guards against a malformed stream sending Started twice.
-			if !hookFired {
-				hookFired = true
-				if opts.isWatch() {
-					cmd := runPostStartIfReady(ctx, opts.watchState.hookContext(ctx), conn, appCfg, opts)
-					opts.watchState.reapCommand(cmd)
-					return nil
-				}
-				if opts.waitReady {
-					gate = startReadinessGate(hookCtx, conn, appCfg, opts, gateTarget{stopOnFailure: true, base: startedAppBaseline(appCfg), taskEnded: taskEnded}, func() { runner.startAsync(hookCtx, appCfg) })
-				} else {
-					runner.startAsync(hookCtx, appCfg)
-				}
-			}
-			continue
-		}
-		if out := resp.GetStdoutOutput(); out != nil {
-			recent.stdout = appendRunTail(recent.stdout, out.GetData())
+		},
+		Stdout: func(data []byte) {
+			recent.stdout = appendRunTail(recent.stdout, data)
 			if opts.detach && opts.detachedOutput && (jsonOutput || opts.issueReceipt != nil) {
 				// Keep pre-start application logs out of the JSON result.
-				_, _ = os.Stderr.Write(out.GetData())
+				_, _ = os.Stderr.Write(data)
 			} else {
-				_, _ = os.Stdout.Write(out.GetData())
+				_, _ = os.Stdout.Write(data)
 			}
-		}
-		if out := resp.GetStderrOutput(); out != nil {
-			recent.stderr = appendRunTail(recent.stderr, out.GetData())
-			_, _ = os.Stderr.Write(out.GetData())
-		}
+		},
+		Stderr: func(data []byte) {
+			recent.stderr = appendRunTail(recent.stderr, data)
+			_, _ = os.Stderr.Write(data)
+		},
 	}
-	if !started {
+	state, err := output.Read(stream)
+	if err != nil {
+		if state.Started && !opts.isWatch() && ctx.Err() != nil {
+			// Stop an interrupted attached run, preserving SIGINT/SIGTERM semantics.
+			stopInterruptedApp(ctx, conn, appCfg)
+			return ErrUserCancelled
+		}
+		return diagnoseRunStreamFailure(ctx, conn, appCfg, state.Started, err)
+	}
+	if !state.Started {
 		return commandErrorf(errContainerStartFailed, "agent closed the stream before confirming the container started")
 	}
+	if opts.deploy {
+		cliLogln("Container %s created (not started).", containerDisplayName(appCfg))
+		return nil
+	}
+	if opts.detach {
+		if !isRobotTour(ctx) {
+			cliLogln("Application %s running in detached mode.", containerDisplayName(appCfg))
+		}
+		if opts.waitReady {
+			drainDetachedStartOutput(stream)
+			return waitReadyAfterDetachedStart(ctx, conn, appCfg, opts, startedAppBaseline(appCfg))
+		}
+		return opts.reportDetachedRun(ctx, conn, appCfg.AppID, appCfg)
+	}
+	if opts.isWatch() {
+		cmd := runPostStartIfReady(ctx, opts.watchState.hookContext(ctx), conn, appCfg, opts)
+		opts.watchState.reapCommand(cmd)
+		return nil
+	}
+	close(taskEnded)
 	// The output ended on its own: the app exited, or the gate stopped it.
 	// Let the gate finish (hookCtx stays live until the deferred cancel) so
 	// its next poll records whether the app became ready before exiting.
