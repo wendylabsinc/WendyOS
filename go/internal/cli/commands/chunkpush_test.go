@@ -3,11 +3,9 @@ package commands
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -58,28 +56,6 @@ func (r *chunkProgressRecorder) ReportChunkIndex(current, total int64, rate floa
 		Status: status,
 		Bytes:  tui.ByteProgress{Current: current, Total: total, Rate: rate},
 	})
-}
-
-func TestChunkIndexProgressDoesNotReportPartialTotal(t *testing.T) {
-	recorder := &chunkProgressRecorder{Writer: io.Discard}
-	progress := newChunkIndexProgress(recorder)
-
-	progress.startLayer(100)
-	progress.addProcessed(100)
-	progress.startLayer(0)
-	progress.last = time.Time{} // bypass the live-update throttle for this assertion
-	progress.addProcessed(50)
-
-	last := recorder.events[len(recorder.events)-1]
-	if last.Bytes.Current != 150 || last.Bytes.Total != 0 {
-		t.Fatalf("progress with unknown layer = %d/%d, want 150/unknown", last.Bytes.Current, last.Bytes.Total)
-	}
-
-	progress.finishLayer(0, 50)
-	last = recorder.events[len(recorder.events)-1]
-	if last.Bytes.Current != 150 || last.Bytes.Total != 150 {
-		t.Fatalf("progress after sizes resolve = %d/%d, want 150/150", last.Bytes.Current, last.Bytes.Total)
-	}
 }
 
 func TestComposeChunkProgressKeepsUploadVisible(t *testing.T) {
@@ -567,50 +543,6 @@ func TestChunkUploadTuningReadsBenchmarkKnobs(t *testing.T) {
 	t.Setenv("WENDY_CHUNK_UPLOAD_STREAMS", "9")
 	if s, _ := chunkUploadTuning(); s != chunkupload.DefaultStreams {
 		t.Fatalf("streams = %d, want one past the cap to fall back to the default %d", s, chunkupload.DefaultStreams)
-	}
-}
-
-func TestResolvedChunkLayerUploadSendsDuplicateHashOnce(t *testing.T) {
-	chunkData := []byte("the same content appears twice")
-	f, err := os.CreateTemp(t.TempDir(), "duplicate-layer-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.Write(append(append([]byte(nil), chunkData...), chunkData...)); err != nil {
-		t.Fatal(err)
-	}
-	dl := &decompressedLayer{f: f, size: int64(2 * len(chunkData)), diffID: "sha256:duplicate-layer"}
-	t.Cleanup(dl.Close)
-	h := sha256.Sum256(chunkData)
-	resolved := &resolvedChunkLayer{
-		header: &agentpb.RunContainerLayerHeader{
-			DiffId:      dl.diffID,
-			ChunkHashes: [][]byte{h[:], h[:]},
-		},
-		dl: dl,
-		refs: []chunk.Ref{
-			{Hash: h, Offset: 0, Len: uint64(len(chunkData))},
-			{Hash: h, Offset: uint64(len(chunkData)), Len: uint64(len(chunkData))},
-		},
-	}
-	fake := &fakeContainerClient{
-		queryFn: func(req *agentpb.QueryChunksRequest) *agentpb.QueryChunksResponse {
-			return &agentpb.QueryChunksResponse{MissingHashes: req.GetChunkHashes()}
-		},
-	}
-	progress := newChunkPushProgress()
-	if err := resolved.upload(context.Background(), fake, nil, nil, progress, chunkupload.Gzip, nil); err != nil {
-		t.Fatal(err)
-	}
-	if fake.chunksWritten != 1 {
-		t.Fatalf("device received %d copies of one missing hash, want 1", fake.chunksWritten)
-	}
-	snapshot := progress.Snapshot()
-	if snapshot.TotalChunks != 1 || snapshot.MissingChunks != 1 || snapshot.SentChunks != 1 {
-		t.Fatalf("progress total/missing/sent = %d/%d/%d, want 1/1/1", snapshot.TotalChunks, snapshot.MissingChunks, snapshot.SentChunks)
-	}
-	if snapshot.PlannedBytes != int64(len(chunkData)) || snapshot.SentBytes != int64(len(chunkData)) {
-		t.Fatalf("progress planned/sent bytes = %d/%d, want %d/%d", snapshot.PlannedBytes, snapshot.SentBytes, len(chunkData), len(chunkData))
 	}
 }
 

@@ -1,4 +1,4 @@
-package commands
+package projectpush
 
 import (
 	"bytes"
@@ -30,7 +30,7 @@ func TestDecompressLayerToTempMatchesInMemory(t *testing.T) {
 	if err := gw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	l := localLayer{
+	l := Layer{
 		Digest:    "sha256:" + hex.EncodeToString(sha256.New().Sum(gz.Bytes())),
 		MediaType: "application/vnd.oci.image.layer.v1.tar+gzip",
 		Blob:      gz.Bytes(),

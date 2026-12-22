@@ -2,48 +2,21 @@ package commands
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunkupload"
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
-	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/version"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectpush"
 )
 
 const (
-	// chunkCompressionEnv selects the WriteChunks compression: auto (the
-	// default), gzip or none. See chooseChunkUploadConfig.
-	chunkCompressionEnv = "WENDY_CHUNK_COMPRESSION"
-
-	// chunkStallTimeout is how long uncompressed WriteChunks streams may sit
-	// open with no progress before the push reconnects and retries with gzip.
-	// It exceeds the 17–27 s NVMe write stalls seen on an Orin Nano (WDY-3210).
-	// A false positive costs more than that one retry: rememberChunkUploadStall
-	// keeps the device on gzip for chunkStallMemory (30 days), so pick this
-	// generously rather than risk flagging a merely slow — not wedged — link.
-	chunkStallTimeout = 30 * time.Second
-
-	// chunkStallMemory is how long a device that stalled uncompressed stays
-	// on gzip.
-	chunkStallMemory = 30 * 24 * time.Hour
-
-	// chunkStallMemoryDays is chunkStallMemory expressed the way the fallback
-	// notices word it. A const (rather than computing it at print time) keeps
-	// the two notices (chunkresume.go and noteComposeChunkStall) and this
-	// value from drifting apart the way a hard-coded "30 days" in each string
-	// could.
-	chunkStallMemoryDays = int(chunkStallMemory / (24 * time.Hour))
-
-	// firstUncompressedChunkOSVersion is the first WendyOS that auto sends
-	// uncompressed chunks to. #1765's link stall was reproduced on 0.18.2.
-	firstUncompressedChunkOSVersion = "0.19.0"
+	chunkCompressionEnv  = projectpush.CompressionEnv
+	chunkStallTimeout    = projectpush.StallTimeout
+	chunkStallMemory     = projectpush.StallMemory
+	chunkStallMemoryDays = projectpush.StallMemoryDays
 )
 
 // chunkUploadConfig is how one chunk push sends its WriteChunks messages.
@@ -58,13 +31,13 @@ type chunkUploadConfig struct {
 // that do not know their device.
 var gzipChunkUploadConfig = chunkUploadConfig{compressor: chunkupload.Gzip}
 
-// describe names the config for the WENDY_TIMING tuning line.
-func (c chunkUploadConfig) describe() string {
-	if c.compressor != "" {
-		return c.compressor
-	}
-	return fmt.Sprintf("uncompressed, stall watchdog %s", c.stallTimeout)
+func (c chunkUploadConfig) shared() projectpush.Config {
+	return projectpush.Config{Compressor: c.compressor, StallTimeout: c.stallTimeout, StallKey: c.stallKey}
 }
+func localUploadConfig(c projectpush.Config) chunkUploadConfig {
+	return chunkUploadConfig{compressor: c.Compressor, stallTimeout: c.StallTimeout, stallKey: c.StallKey}
+}
+func (c chunkUploadConfig) describe() string { return c.shared().Describe() }
 
 // chunkUploadTarget is what the compression policy knows about a push.
 type chunkUploadTarget struct {
@@ -80,52 +53,8 @@ type chunkUploadTarget struct {
 	directLink bool
 }
 
-// stallKey identifies the device and its OS for the stall memory, so an OS
-// update gives the device a fresh chance at uncompressed uploads.
-func (t chunkUploadTarget) stallKey() string {
-	if t.deviceKey == "" {
-		return ""
-	}
-	return t.deviceKey + "@" + t.osVersion
-}
-
-// chooseChunkUploadConfig applies WENDY_CHUNK_COMPRESSION. gzip and none force
-// that choice; anything else is auto, which sends uncompressed only to a
-// device reached at a link-local address (t.directLink — USB-C NCM, or a
-// direct cable with no DHCP) running WendyOS 0.19.0 or later with no recent
-// stall, and picks gzip for everything else: a cloud tunnel, a routable LAN
-// or Wi-Fi hop the hardware matrix hasn't measured, WendyOS before 0.19.0 or
-// an unknown version, and a device that stalled uncompressed within
-// chunkStallMemory. On a direct USB-C link to an Orin Nano, device-side
-// gunzip (78 MB/s per core) was the upload's bottleneck (WDY-3211); the same
-// tradeoff has not been measured off that link, so auto stays conservative
-// there (WDY-3211 final-review fix wave, I1).
-func chooseChunkUploadConfig(mode string, t chunkUploadTarget, stalledRecently func(key string) bool) chunkUploadConfig {
-	uncompressed := chunkUploadConfig{stallTimeout: chunkStallTimeout, stallKey: t.stallKey()}
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "gzip":
-		return gzipChunkUploadConfig
-	case "none":
-		return uncompressed
-	}
-	if t.tunnel || !t.directLink || osNeedsGzipChunks(t.osVersion) || stalledRecently(t.stallKey()) {
-		return gzipChunkUploadConfig
-	}
-	return uncompressed
-}
-
-// osNeedsGzipChunks reports whether osVersion is a WendyOS older than
-// firstUncompressedChunkOSVersion, or unknown. Dev builds and non-WendyOS
-// version strings (a distro's "24.04") compare as new enough.
-func osNeedsGzipChunks(osVersion string) bool {
-	v := strings.TrimPrefix(strings.TrimSpace(osVersion), "WendyOS-")
-	if v == "" {
-		return true
-	}
-	if version.IsDev(v) {
-		return false
-	}
-	return version.CompareVersions(v, firstUncompressedChunkOSVersion) < 0
+func chooseChunkUploadConfig(mode string, t chunkUploadTarget, stalledRecently func(string) bool) chunkUploadConfig {
+	return localUploadConfig(projectpush.ChooseConfig(mode, projectpush.Target{Tunnel: t.tunnel, OSVersion: t.osVersion, DeviceKey: t.deviceKey, DirectLink: t.directLink}, stalledRecently))
 }
 
 // warnUnknownChunkCompressionOnce guards the unrecognized-WENDY_CHUNK_COMPRESSION
@@ -211,135 +140,11 @@ var registryIPResolver = resolveRegistryIP
 // chunkStallTestDir, when non-empty, overrides the stall memory's directory.
 var chunkStallTestDir string
 
-func chunkStallPath() (string, error) {
-	dir := chunkStallTestDir
-	if dir == "" {
-		base, err := os.UserCacheDir()
-		if err != nil {
-			return "", err
-		}
-		dir = filepath.Join(base, "wendy")
-	}
-	return filepath.Join(dir, "chunk-upload-stalls.json"), nil
-}
-
-// loadChunkStalls returns the recorded stalls by key. A missing, unreadable
-// or corrupt file reads as no stalls: the memory must never fail a deploy.
-func loadChunkStalls() map[string]time.Time {
-	stalls := map[string]time.Time{}
-	p, err := chunkStallPath()
-	if err != nil {
-		return stalls
-	}
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return stalls
-	}
-	if err := json.Unmarshal(data, &stalls); err != nil {
-		return map[string]time.Time{}
-	}
-	return stalls
-}
-
-// chunkUploadStalledRecently reports whether key's device stalled uncompressed
-// within chunkStallMemory of now.
+func chunkStallPath() (string, error)       { return projectpush.StallStore(chunkStallTestDir).Path() }
+func loadChunkStalls() map[string]time.Time { return projectpush.StallStore(chunkStallTestDir).Load() }
 func chunkUploadStalledRecently(key string, now time.Time) bool {
-	if key == "" {
-		return false
-	}
-	at, ok := loadChunkStalls()[key]
-	return ok && now.Sub(at) < chunkStallMemory
+	return projectpush.StallStore(chunkStallTestDir).Recently(key, now)
 }
-
-// rememberChunkUploadStall records that key's device stalled uncompressed at
-// now, and drops entries older than chunkStallMemory. It replaces the file
-// atomically, serializing writers with a lock file to prevent concurrent
-// read-modify-write races. Callers treat an error as best effort.
 func rememberChunkUploadStall(key string, now time.Time) error {
-	if key == "" {
-		return nil
-	}
-	p, err := chunkStallPath()
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-
-	// Serialize writers with a lock file to prevent concurrent
-	// read-modify-write races from losing updates. Opened read-only (rather
-	// than O_RDWR) and created 0644 rather than 0600: under `sudo wendy run`
-	// this file (and the data file below) would otherwise become root-owned,
-	// silently breaking the user's own later, unprivileged runs (M5). flock(2)
-	// locks a whole file regardless of the descriptor's read/write mode on
-	// darwin and linux (unlike fcntl(2) record locks, which do care) — verified
-	// directly against this package's TryLock/Unlock on darwin; linux shares
-	// the same flock(2) semantics and is exercised by this package's own
-	// GOOS=linux build gate.
-	lockPath := p + ".lock"
-	f, err := os.OpenFile(lockPath, os.O_RDONLY|os.O_CREATE, 0o644)
-	if err != nil {
-		return fmt.Errorf("opening stall lock: %w", err)
-	}
-	defer f.Close()
-	// OpenFile's mode is subject to the process umask, and a pre-existing
-	// lock file from before this fix could still be 0600; Chmod makes the
-	// 0644 exact. Best effort: a foreign-owned lock file this process can
-	// already read (that's how it got this far) but not chmod is left as is,
-	// which is no worse than before this fix.
-	_ = f.Chmod(0o644)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	locked, err := flock.TryLock(f)
-	if err != nil {
-		return fmt.Errorf("acquiring stall lock: %w", err)
-	}
-	if !locked {
-		if err := cloudaccess.BlockLockFile(ctx, f); err != nil {
-			return fmt.Errorf("acquiring stall lock: %w", err)
-		}
-	}
-	defer flock.Unlock(f)
-
-	// Hold the lock across the entire read → prune → write → rename sequence.
-	stalls := loadChunkStalls()
-	for k, at := range stalls {
-		if now.Sub(at) >= chunkStallMemory {
-			delete(stalls, k)
-		}
-	}
-	stalls[key] = now
-	data, err := json.Marshal(stalls)
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(p), "chunk-upload-stalls-*")
-	if err != nil {
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return err
-	}
-	// os.CreateTemp creates the file 0600; match the 0644 of the lock file
-	// and sibling cache files, so a run under sudo doesn't leave a
-	// root-only-readable file blocking the user's later, unprivileged runs.
-	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	if err := os.Rename(tmp.Name(), p); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	return nil
+	return projectpush.StallStore(chunkStallTestDir).Remember(key, now)
 }

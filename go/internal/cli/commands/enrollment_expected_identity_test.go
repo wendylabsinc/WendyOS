@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/resetcleanup"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -120,7 +120,7 @@ func TestEnrollmentBindingPreservesMatchingCloudAuthority(t *testing.T) {
 	want, _ := cfg.DevicePinFor("robot")
 	setTempConfig(t, cfg)
 	identity := &certs.WendyIdentity{OrgID: 2, EntityType: certs.EntityAsset, EntityID: "42"}
-	if err := saveEnrollmentBinding(&grpcclient.AgentConnection{Host: "robot"}, &config.AuthConfig{CloudGRPC: "other-cloud.test:443"}, identity, "robot"); err != nil {
+	if err := enrollmentBinding().SaveBinding(&grpcclient.AgentConnection{Host: "robot"}, &config.AuthConfig{CloudGRPC: "other-cloud.test:443"}, identity, "robot"); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := config.Load()
@@ -131,7 +131,7 @@ func TestEnrollmentBindingPreservesMatchingCloudAuthority(t *testing.T) {
 		t.Fatalf("enrollment demoted or rewrote matching Cloud authority: got=%+v want=%+v", got, want)
 	}
 	identity.EntityID = "43"
-	if err := saveEnrollmentBinding(&grpcclient.AgentConnection{Host: "robot"}, &config.AuthConfig{}, identity, "robot"); err == nil {
+	if err := enrollmentBinding().SaveBinding(&grpcclient.AgentConnection{Host: "robot"}, &config.AuthConfig{}, identity, "robot"); err == nil {
 		t.Fatal("enrollment overwrote a different saved device identity")
 	}
 }
