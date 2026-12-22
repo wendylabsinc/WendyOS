@@ -4,7 +4,6 @@ package backend
 import (
 	"context"
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -16,7 +15,9 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/pairing"
+	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"github.com/wendylabsinc/wendy/go/telemetry"
 	"github.com/wendylabsinc/wendy/go/thermal"
@@ -63,7 +64,7 @@ type Backend struct {
 	operationCancel         context.CancelFunc
 	mobileMu                sync.Mutex
 	mobileScope             string
-	tunnelSession           commands.TunnelSession
+	tunnelSession           tunnelsession.Session
 	appTunnelContext        func(context.Context) context.Context
 	nearby                  nearbySetup
 	UnitreeControl          UnitreeController
