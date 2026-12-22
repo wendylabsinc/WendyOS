@@ -421,7 +421,13 @@ func (c *WendyLiteClient) Close() error {
 }
 
 func (c *WendyLiteClient) Ping() error {
-	resp, err := c.sendCommand(&wendypb.WendyComCommand{
+	return c.PingContext(context.Background())
+}
+
+// PingContext checks that the device answers a WendyCom ping. Cancellation
+// releases the pending response subscription without closing the connection.
+func (c *WendyLiteClient) PingContext(ctx context.Context) error {
+	resp, err := c.sendCommandContext(ctx, &wendypb.WendyComCommand{
 		RequestId: c.requestIdGen.Add(1),
 		Params: &wendypb.WendyComCommand_Ping{
 			Ping: &wendypb.WendyComPingParams{},
