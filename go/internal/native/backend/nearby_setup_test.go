@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/enrollflow"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -64,8 +64,8 @@ func TestNearbyLostReplyRetainsAttemptAcrossReconnect(t *testing.T) {
 	}
 	prepared := 0
 	secret := []byte("one-time fixture credential")
-	credential := &commands.DesktopNearbyCredential{Request: &pb.SetupEnrollCommand{LiteConfig: secret}, DeviceID: "id", Principal: "principal", Lite: true, RequestedAt: time.Now()}
-	nearbyPrepareFn = func(_ context.Context, _, _, _ string, _ *pb.SetupStatusResponse, before func()) (*commands.DesktopNearbyCredential, error) {
+	credential := &enrollflow.NearbyCredential{Request: &pb.SetupEnrollCommand{LiteConfig: secret}, DeviceID: "id", Principal: "principal", Lite: true, RequestedAt: time.Now()}
+	nearbyPrepareFn = func(_ context.Context, _, _, _ string, _ *pb.SetupStatusResponse, before func()) (*enrollflow.NearbyCredential, error) {
 		prepared++
 		before()
 		return credential, nil
@@ -100,12 +100,12 @@ func TestNearbyLostReplyRetainsAttemptAcrossReconnect(t *testing.T) {
 	if err == nil || prepared != 1 || peers[1].writes != 0 {
 		t.Fatal("reconnect allowed duplicate enrollment")
 	}
-	nearbyCheckFn = func(context.Context, *commands.DesktopNearbyCredential) (bool, error) { return false, nil }
+	nearbyCheckFn = func(context.Context, *enrollflow.NearbyCredential) (bool, error) { return false, nil }
 	s, err = b.NearbyAction(s.Session, 4, "", "", "", "", "")
 	if err != nil || s.Completed || !s.Pending {
 		t.Fatal("reported success without cloud presence")
 	}
-	nearbyCheckFn = func(context.Context, *commands.DesktopNearbyCredential) (bool, error) { return true, nil }
+	nearbyCheckFn = func(context.Context, *enrollflow.NearbyCredential) (bool, error) { return true, nil }
 	s, err = b.NearbyAction(s.Session, 4, "", "", "", "", "")
 	if err != nil || !s.Completed || s.Pending {
 		t.Fatal("verified cloud presence did not complete enrollment")
@@ -117,7 +117,7 @@ func TestNearbyPreparationRetryStopsAtFirstPossibleMutation(t *testing.T) {
 	f := new(nearbyFake)
 	nearbyConnectFn = func(context.Context, string) (nearbyConnection, error) { return f, nil }
 	attempts := 0
-	nearbyPrepareFn = func(_ context.Context, _, _, _ string, _ *pb.SetupStatusResponse, before func()) (*commands.DesktopNearbyCredential, error) {
+	nearbyPrepareFn = func(_ context.Context, _, _, _ string, _ *pb.SetupStatusResponse, before func()) (*enrollflow.NearbyCredential, error) {
 		attempts++
 		if attempts == 2 {
 			before()
@@ -167,10 +167,10 @@ func TestNearbyCloudRejectionAllowsExplicitCorrection(t *testing.T) {
 	f := new(nearbyFake)
 	nearbyConnectFn = func(context.Context, string) (nearbyConnection, error) { return f, nil }
 	calls := 0
-	nearbyPrepareFn = func(_ context.Context, _, _, _ string, _ *pb.SetupStatusResponse, before func()) (*commands.DesktopNearbyCredential, error) {
+	nearbyPrepareFn = func(_ context.Context, _, _, _ string, _ *pb.SetupStatusResponse, before func()) (*enrollflow.NearbyCredential, error) {
 		calls++
 		before()
-		return nil, &commands.NearbyEnrollmentRejectedError{Message: "That device name is already in use. Choose another name."}
+		return nil, &enrollflow.NearbyEnrollmentRejectedError{Message: "That device name is already in use. Choose another name."}
 	}
 	s, _ := b.NearbyOpen("board")
 	s, err := b.NearbyAction(s.Session, 3, "", "", "account", "org", "taken-name")
@@ -187,9 +187,9 @@ func TestNearbyUnknownMintReplyKeepsCheckingWithoutSendingEnrollment(t *testing.
 	b := new(Backend)
 	f := new(nearbyFake)
 	nearbyConnectFn = func(context.Context, string) (nearbyConnection, error) { return f, nil }
-	c := &commands.DesktopNearbyCredential{DeviceID: "requested-id", Organization: "org"}
+	c := &enrollflow.NearbyCredential{DeviceID: "requested-id", Organization: "org"}
 	calls := 0
-	nearbyPrepareFn = func(_ context.Context, _, _, _ string, _ *pb.SetupStatusResponse, before func()) (*commands.DesktopNearbyCredential, error) {
+	nearbyPrepareFn = func(_ context.Context, _, _, _ string, _ *pb.SetupStatusResponse, before func()) (*enrollflow.NearbyCredential, error) {
 		calls++
 		before()
 		return c, errors.New("Cloud reply lost")
@@ -199,7 +199,7 @@ func TestNearbyUnknownMintReplyKeepsCheckingWithoutSendingEnrollment(t *testing.
 	if err == nil || !s.Attempted || !s.Pending || s.DeviceID != c.DeviceID {
 		t.Fatalf("lost pending identity: %+v %v", s, err)
 	}
-	nearbyCheckFn = func(_ context.Context, got *commands.DesktopNearbyCredential) (bool, error) {
+	nearbyCheckFn = func(_ context.Context, got *enrollflow.NearbyCredential) (bool, error) {
 		if got != c {
 			t.Fatal("checking a different identity")
 		}
@@ -224,7 +224,7 @@ func TestNearbyPendingEnrollmentStillAllowsWiFiDiscovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.nearby.attempts["board"] = &nearbyAttempt{Attempted: true, Credential: &commands.DesktopNearbyCredential{DeviceID: "pending-device"}}
+	b.nearby.attempts["board"] = &nearbyAttempt{Attempted: true, Credential: &enrollflow.NearbyCredential{DeviceID: "pending-device"}}
 	s, err = b.NearbyAction(s.Session, 1, "", "", "", "", "")
 	if err != nil || !s.Pending || len(s.Networks) != 1 || s.Networks[0] != "test-network" || f.writes != 0 {
 		t.Fatalf("pending enrollment blocked Wi-Fi scan or repeated enrollment: %+v %v", s, err)
@@ -237,9 +237,9 @@ func TestNearbyDeviceFailureResumesSameCredentialOnlyAfterExplicitAction(t *test
 	f := &nearbyFake{wendyOS: true, rejectEnrollment: true}
 	nearbyConnectFn = func(context.Context, string) (nearbyConnection, error) { return f, nil }
 	request := &pb.SetupEnrollCommand{DeviceId: "same-device", EabKeyId: "fixture", EabHmacKey: "fixture"}
-	credential := &commands.DesktopNearbyCredential{Request: request, DeviceID: "same-device", Principal: "principal", RequestedAt: time.Now()}
+	credential := &enrollflow.NearbyCredential{Request: request, DeviceID: "same-device", Principal: "principal", RequestedAt: time.Now()}
 	mints := 0
-	nearbyPrepareFn = func(_ context.Context, _, _, _ string, _ *pb.SetupStatusResponse, before func()) (*commands.DesktopNearbyCredential, error) {
+	nearbyPrepareFn = func(_ context.Context, _, _, _ string, _ *pb.SetupStatusResponse, before func()) (*enrollflow.NearbyCredential, error) {
 		mints++
 		before()
 		return credential, nil
@@ -249,7 +249,7 @@ func TestNearbyDeviceFailureResumesSameCredentialOnlyAfterExplicitAction(t *test
 	if err == nil || s.Pending || !s.CanResume || s.Failure == "" || strings.Contains(s.Failure, "private") {
 		t.Fatalf("failure was treated as pending: %+v %v", s, err)
 	}
-	nearbyCheckFn = func(context.Context, *commands.DesktopNearbyCredential) (bool, error) {
+	nearbyCheckFn = func(context.Context, *enrollflow.NearbyCredential) (bool, error) {
 		t.Fatal("polled a known failed enrollment")
 		return false, nil
 	}
@@ -275,8 +275,8 @@ func TestNearbyUncertainEnrollmentStopsPollingAtDeadline(t *testing.T) {
 	f := new(nearbyFake)
 	nearbyConnectFn = func(context.Context, string) (nearbyConnection, error) { return f, nil }
 	s, _ := b.NearbyOpen("board")
-	b.nearby.attempts["board"] = &nearbyAttempt{Attempted: true, Credential: &commands.DesktopNearbyCredential{DeviceID: "id"}, Deadline: time.Now().Add(-time.Second)}
-	nearbyCheckFn = func(context.Context, *commands.DesktopNearbyCredential) (bool, error) {
+	b.nearby.attempts["board"] = &nearbyAttempt{Attempted: true, Credential: &enrollflow.NearbyCredential{DeviceID: "id"}, Deadline: time.Now().Add(-time.Second)}
+	nearbyCheckFn = func(context.Context, *enrollflow.NearbyCredential) (bool, error) {
 		t.Fatal("kept polling after deadline")
 		return false, nil
 	}
@@ -291,7 +291,7 @@ func TestNearbyUncertainEnrollmentStopsPollingAtDeadline(t *testing.T) {
 }
 
 func TestNearbyExpiredContinuationClearsCredential(t *testing.T) {
-	c := &commands.DesktopNearbyCredential{Request: &pb.SetupEnrollCommand{EabHmacKey: "fixture"}, RequestedAt: time.Now().Add(-16 * time.Minute)}
+	c := &enrollflow.NearbyCredential{Request: &pb.SetupEnrollCommand{EabHmacKey: "fixture"}, RequestedAt: time.Now().Add(-16 * time.Minute)}
 	a := &nearbyAttempt{Attempted: true, Credential: c, CanResume: true, Failure: "offline"}
 	a.Expire(time.Now())
 	if a.CanResume || c.Request != nil || a.Failure == "offline" {

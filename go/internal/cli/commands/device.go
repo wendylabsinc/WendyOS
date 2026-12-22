@@ -10,14 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/osupdate"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,13 +31,14 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/enrollflow"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"github.com/wendylabsinc/wendy/go/internal/supervisor"
 	"github.com/wendylabsinc/wendy/go/osimage"
+	"github.com/wendylabsinc/wendy/go/osupdate"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
-	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
@@ -872,13 +871,7 @@ func enrollmentWifiError(err error) error {
 // compares names without regard to case, so the suggestion is lowercased --
 // but nothing else is repaired: a host that is not a DNS label is reported by
 // validateHostnameArg rather than quietly mangled into one.
-func defaultEnrollmentName(host string) string {
-	h := strings.TrimSpace(host)
-	if h == "" || net.ParseIP(h) != nil {
-		return ""
-	}
-	return strings.ToLower(strings.TrimSuffix(h, ".local"))
-}
+func defaultEnrollmentName(host string) string { return enrollflow.DefaultName(host) }
 
 func enrollmentDeviceName(conn *grpcclient.AgentConnection, name string, taken func(string) bool, org string) (string, error) {
 	return enrollmentName(conn.Host, name, taken, org)
@@ -991,58 +984,11 @@ func runEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConnecti
 		return nil, "", err
 	}
 
-	cert := auth.Certificates[0]
-
-	cloudCreds, err := clouddefaults.CloudTransportCredentials(auth.CloudGRPC, &cert)
-	if err != nil {
-		return nil, "", err
+	identity, name, err := enrollflow.Legacy(ctx, conn, auth, name, orgOverride, cloudaccess.EnsureCloudAccessToken, func() { fmt.Println("Enrolling device...") })
+	if err == nil {
+		fmt.Printf("Device enrolled (org: %s, asset: %s).\n", orgLabel(auth.CloudGRPC, identity.OrgID), identity.EntityID)
 	}
-	dialOptions := append([]grpc.DialOption{grpc.WithTransportCredentials(cloudCreds)}, dpopDialOptions(auth)...)
-	cloudConn, err := grpc.NewClient(auth.CloudGRPC, dialOptions...)
-	if err != nil {
-		return nil, "", fmt.Errorf("connecting to cloud: %w", err)
-	}
-	defer cloudConn.Close()
-
-	tokenCtx, err := cloudContext(ctx, auth)
-	if err != nil {
-		return nil, "", err
-	}
-
-	// The selected session already identifies the enrollment organization.
-	// Avoid requiring the organization-listing API just to enroll a device.
-	orgID := int32(cert.OrganizationID)
-	if orgOverride != 0 {
-		orgID = orgOverride
-	}
-
-	certClient := cloudpb.NewCertificateServiceClient(cloudConn)
-	tokenResp, err := certClient.CreateAssetEnrollmentToken(tokenCtx, &cloudpb.CreateAssetEnrollmentTokenRequest{
-		OrganizationId: orgID,
-		Name:           name,
-		TtlSeconds:     600,
-	})
-	if status.Code(err) == codes.Unimplemented {
-		return nil, "", fmt.Errorf("this Cloud deployment does not support legacy device enrollment; sign in with 'wendy auth login --email <your-email>' and retry: %w", err)
-	}
-	if err != nil {
-		return nil, "", fmt.Errorf("creating enrollment token: %w", err)
-	}
-
-	fmt.Println("Enrolling device...")
-	_, err = conn.ProvisioningService.StartProvisioning(ctx, &agentpb.StartProvisioningRequest{
-		OrganizationId:  tokenResp.GetOrganizationId(),
-		AssetId:         tokenResp.GetAssetId(),
-		EnrollmentToken: tokenResp.GetEnrollmentToken(),
-		CloudHost:       auth.CloudGRPC,
-	})
-	if err != nil {
-		return nil, "", fmt.Errorf("enrolling device: %w", err)
-	}
-
-	fmt.Printf("Device enrolled (org: %s, asset: %d).\n",
-		orgLabel(auth.CloudGRPC, tokenResp.GetOrganizationId()), tokenResp.GetAssetId())
-	return &certs.WendyIdentity{OrgID: tokenResp.GetOrganizationId(), EntityType: certs.EntityAsset, EntityID: strconv.FormatInt(int64(tokenResp.GetAssetId()), 10)}, name, nil
+	return identity, name, err
 }
 
 func pickAuthEntry(cloudGRPC string) (*config.AuthConfig, error) {
