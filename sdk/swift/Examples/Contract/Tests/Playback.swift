@@ -91,3 +91,95 @@ final class Playback: XCTestCase {
         XCTAssertEqual(chunk, bytes)
     }
 }
+
+extension Playback {
+    @MainActor private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(condition())
+    }
+
+    @MainActor func testPresentationStopsWithoutReadsAndRecoversOnlyWithPictures() async throws {
+        let bytes = try Data(contentsOf: XCTUnwrap(Bundle.module.url(forResource: "test", withExtension: "h264")))
+        let player = CameraPlayer(sink: .init(), stallTimeout: .milliseconds(600))
+        let first = AVSampleBufferDisplayLayer()
+        let second = AVSampleBufferDisplayLayer()
+        player.attach(layer: first)
+        player.attach(layer: second)
+        player.beginPlayback()
+        // Delimit the final fixture slice so a later delimiter cannot
+        // legitimately deliver one last pending picture during the stall.
+        player.feed(bytes + Data([0, 0, 1, 9, 16, 0, 0, 1, 9, 16]))
+        try await waitUntil { player.isDisplaying }
+        player.detach(layer: first)
+        // Nothing else arrives. A sticky ready flag must not mask this stall.
+        try await waitUntil { player.presentationState == .stalled }
+        let last = try XCTUnwrap(player.lastPresentedAt)
+        for _ in 0..<15 {
+            player.feed(Data([0, 0, 1, 9, 16]))
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        XCTAssertEqual(player.lastPresentedAt, last)
+        XCTAssertFalse(player.isDisplaying)
+        player.feed(bytes)
+        try await waitUntil { player.isDisplaying }
+        player.detach(layer: second)
+        XCTAssertFalse(player.isDisplaying)
+        XCTAssertNil(player.lastPresentedAt)
+        player.attach(layer: second)
+        player.feed(bytes)
+        player.reset()
+        try await Task.sleep(for: .milliseconds(750))
+        XCTAssertEqual(player.presentationState, .idle)
+        XCTAssertNil(player.lastPresentedAt)
+    }
+
+    @MainActor func testDefaultPolicyLeavesStalledSubscriptionOpen() async throws {
+        let device = try await Device.connect(tenant: "fixture", asset: "test", login: Data([0, 0, 1, 9, 16]))
+        defer { device.close() }
+        let playback = CameraPlayback(stallTimeout: .milliseconds(400))
+        let layer = AVSampleBufferDisplayLayer()
+        playback.player.attach(layer: layer)
+        let task = Task { await playback.play(device: device, cameraID: "front") }
+        defer { task.cancel() }
+        try await waitUntil { playback.state == .stalled }
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(playback.state, .stalled)
+        playback.stop()
+        await task.value
+        XCTAssertEqual(playback.state, .idle)
+    }
+
+    @MainActor func testBytesWithoutPicturesRetryOnceThenStop() async throws {
+        let device = try await Device.connect(tenant: "fixture", asset: "test", login: Data([0, 0, 1, 9, 16]))
+        defer { device.close() }
+        let playback = CameraPlayback(stallTimeout: .milliseconds(600), restartOnStall: true)
+        let layer = AVSampleBufferDisplayLayer()
+        playback.player.attach(layer: layer)
+        _ = CameraView(device: device, cameraID: "front", playback: playback)
+        let task = Task { await playback.play(device: device, cameraID: "front") }
+        defer { task.cancel() }
+        try await waitUntil { playback.state == .stalled }
+        try await waitUntil { playback.state == .recovering }
+        try await waitUntil { playback.state == .failed(.stalled) }
+        XCTAssertNil(playback.player.lastPresentedAt)
+        playback.stop()
+        await task.value
+        XCTAssertEqual(playback.state, .idle)
+    }
+
+    @MainActor func testStopDuringRecoveryPreventsLateReopen() async throws {
+        let device = try await Device.connect(tenant: "fixture", asset: "test", login: Data([0, 0, 1, 9, 16]))
+        defer { device.close() }
+        let playback = CameraPlayback(stallTimeout: .milliseconds(400), restartOnStall: true)
+        let layer = AVSampleBufferDisplayLayer()
+        playback.player.attach(layer: layer)
+        let task = Task { await playback.play(device: device, cameraID: "front") }
+        defer { task.cancel() }
+        try await waitUntil { playback.state == .stalled }
+        playback.stop()
+        await task.value
+        XCTAssertEqual(playback.state, .idle)
+        XCTAssertNil(playback.player.lastPresentedAt)
+    }
+}
