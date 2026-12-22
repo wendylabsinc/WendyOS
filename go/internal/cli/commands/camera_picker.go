@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"errors"
 	"fmt"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -17,7 +16,7 @@ import (
 type cameraPicker func(candidates []*agentpb.VideoDevice) (uint32, error)
 
 // errNoCameras is returned when the device reports no cameras at all.
-var errNoCameras = errors.New("no cameras found on the device; check `wendy device camera list`")
+var errNoCameras = commandErrorf(camera.ErrNotFound, "no cameras found on the device; check `wendy device camera list`")
 
 // resolveCameraID decides which camera to stream.
 //
@@ -36,7 +35,7 @@ func resolveCameraID(devices []*agentpb.VideoDevice, explicit uint32, explicitSe
 		return 0, errNoCameras
 	case camera.ErrAmbiguous:
 		if pick == nil {
-			return 0, errors.New("multiple cameras found; pass --id to choose one")
+			return 0, commandErrorf(camera.ErrAmbiguous, "multiple cameras found; pass --id to choose one")
 		}
 		return pick(devices)
 	default:
