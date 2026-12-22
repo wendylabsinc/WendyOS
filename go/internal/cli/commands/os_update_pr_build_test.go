@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -40,8 +41,11 @@ const (
 type prImageDevice struct {
 	agentpb.UnimplementedWendyAgentServiceServer
 	mu sync.Mutex
-	// The build label the installed image is stamped with.
-	image string
+	// The build label the installed image is stamped with, and the one the
+	// device runs before the update ("" for none).
+	image, running string
+	// The OS version both images report; prImageOSVersion when empty.
+	osVersion string
 	// The image's own agent predates the build report.
 	imageAgentSilent bool
 	updated          bool
@@ -53,7 +57,7 @@ type prImageDevice struct {
 func (d *prImageDevice) GetAgentVersion(context.Context, *agentpb.GetAgentVersionRequest) (*agentpb.GetAgentVersionResponse, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	osVersion, deviceType := prImageOSVersion, "raspberry-pi-5"
+	osVersion, deviceType := cmp.Or(d.osVersion, prImageOSVersion), "raspberry-pi-5"
 	resp := &agentpb.GetAgentVersionResponse{
 		Version: prImageAgent, Os: "wendyos", CpuArchitecture: "arm64",
 		OsVersion: &osVersion, DeviceType: &deviceType, Featureset: []string{"wendyos-update"},
@@ -65,6 +69,8 @@ func (d *prImageDevice) GetAgentVersion(context.Context, *agentpb.GetAgentVersio
 	}
 	if d.updated && (d.agent != "" || !d.imageAgentSilent) {
 		resp.OsBuild = &d.image
+	} else if !d.updated && d.running != "" {
+		resp.OsBuild = &d.running
 	}
 	return resp, nil
 }
@@ -77,7 +83,7 @@ func (d *prImageDevice) GetOSUpdateStatus(context.Context, *agentpb.GetOSUpdateS
 	}
 	return &agentpb.GetOSUpdateStatusResponse{
 		HasResult: true, Outcome: agentpb.GetOSUpdateStatusResponse_OUTCOME_COMMITTED,
-		OldOsVersion: prImageOSVersion, NewOsVersion: prImageOSVersion, CreatedAtUnix: time.Now().Unix(),
+		OldOsVersion: cmp.Or(d.osVersion, prImageOSVersion), NewOsVersion: cmp.Or(d.osVersion, prImageOSVersion), CreatedAtUnix: time.Now().Unix(),
 	}, nil
 }
 

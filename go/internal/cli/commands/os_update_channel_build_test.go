@@ -3,6 +3,8 @@ package commands
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -71,6 +73,46 @@ func TestChannelUpdateExpectsTheBuildOfItsManifestKey(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The stable channel puts the release back on a device that runs a nightly or
+// a PR image, though both report the release's version.
+func TestStableUpdateReplacesANightlyOrPRImage(t *testing.T) {
+	for _, cmd := range []struct {
+		name   string
+		newCmd func() *cobra.Command
+		args   []string
+	}{
+		{"os update", newOSUpdateCmd, nil},
+		{"device update", newDeviceUpdateCmd, []string{"--yes"}},
+	} {
+		for _, running := range []string{channelNightly, "pr-411"} {
+			t.Run(cmd.name+"/"+running, func(t *testing.T) {
+				serveChannelManifest(t)
+				device := &prImageDevice{running: running, image: channelRelease, osVersion: "WendyOS-" + channelRelease}
+				out, err := runPRUpdate(t, device, cmd.newCmd, cmd.args...)
+				if err != nil || !device.updated || strings.Contains(out, "already at the latest version") {
+					t.Fatalf("error = %v, updated = %v, want the %s release installed over %s\n%s", err, device.updated, channelRelease, running, out)
+				}
+			})
+		}
+	}
+}
+
+// --binary keeps a PR or nightly image on the stable channel.
+func TestStableUpdateKeepsTheBuildWhenOnlyTheAgentIsAskedFor(t *testing.T) {
+	t.Run("binary", func(t *testing.T) {
+		serveChannelManifest(t)
+		binary := filepath.Join(t.TempDir(), "wendy-agent")
+		if err := os.WriteFile(binary, []byte("dev agent"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		device := &prImageDevice{running: "pr-411", osVersion: "WendyOS-" + channelRelease}
+		out, err := runPRUpdate(t, device, newDeviceUpdateCmd, "--binary", binary, "--yes")
+		if err != nil || device.updated || len(device.uploads) != 1 {
+			t.Fatalf("error = %v, updated = %v, uploads = %d, want the binary pushed and the PR image kept\n%s", err, device.updated, len(device.uploads), out)
+		}
+	})
 }
 
 // Without --binary, device update checks the build in its own OS step.

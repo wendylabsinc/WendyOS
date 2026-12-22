@@ -180,9 +180,17 @@ func agentVersionHasFeature(versionResp *agentpb.GetAgentVersionResponse, featur
 // osAlreadyCurrent reports whether the device's current OS version is at or
 // ahead of the latest available version. The "WendyOS-" display prefix is
 // stripped before comparing so that "WendyOS-0.10.4" and "0.12.0-nightly"
-// compare correctly. Returns false when either version is unknown.
-func osAlreadyCurrent(currentOSVersion, latestVersion string, nightly bool) bool {
+// compare correctly. Returns false when either version is unknown. A nightly or
+// PR image reports its release's version, so its build label decides: --nightly
+// compares it with a nightly key, and stable replaces it (replacedByRelease).
+func osAlreadyCurrent(currentOSVersion string, build osBuild, latestVersion string, nightly bool) bool {
 	if currentOSVersion == "" || latestVersion == "" {
+		return false
+	}
+	switch {
+	case nightly && build.label != "" && strings.HasPrefix(latestVersion, "nightly-"):
+		return build.label == latestVersion
+	case !nightly && replacedByRelease(currentOSVersion, build, latestVersion):
 		return false
 	}
 	normalized := strings.TrimPrefix(currentOSVersion, "WendyOS-")
@@ -228,6 +236,14 @@ func osVersionWithBuild(osVersion string, build osBuild) string {
 		return osVersion
 	}
 	return osVersion + " (" + strings.Join(parts, ", ") + ")"
+}
+
+// replacedByRelease reports whether the stable channel replaces the device's
+// image with release latest: a nightly or PR image of that release or an older
+// one. A newer image is never taken back to an older release.
+func replacedByRelease(osVersion string, build osBuild, latest string) bool {
+	normalized := strings.TrimPrefix(osVersion, "WendyOS-")
+	return build.label != "" && build.label != normalized && version.CompareVersions(latest, normalized) >= 0
 }
 
 // installedOSBuild is the build label of the image an update installs: "pr-<N>"
@@ -321,8 +337,8 @@ func readRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection) 
 // osAlreadyCurrent there would silently no-op a re-test after pushing a new
 // commit to the same PR and re-running `os update --pr N`. Non-PR behavior is
 // unchanged — it defers entirely to osAlreadyCurrent.
-func osUpdateShouldSkipAlreadyCurrent(prNumber int, currentOSVersion, latestVersion string, nightly bool) bool {
-	return prNumber == 0 && osAlreadyCurrent(currentOSVersion, latestVersion, nightly)
+func osUpdateShouldSkipAlreadyCurrent(prNumber int, currentOSVersion string, build osBuild, latestVersion string, nightly bool) bool {
+	return prNumber == 0 && osAlreadyCurrent(currentOSVersion, build, latestVersion, nightly)
 }
 
 // osUpdateAction is the decision for the OS-update step of `device update`.
@@ -343,8 +359,8 @@ const (
 // as current would silently no-op a re-test after a new push to the same PR
 // (same rationale as osUpdateShouldSkipAlreadyCurrent, which implements the
 // suppression).
-func decideOSUpdate(prNumber int, currentOSVersion, latestVersion string, nightly, assumeYes, interactive bool) osUpdateAction {
-	if osUpdateShouldSkipAlreadyCurrent(prNumber, currentOSVersion, latestVersion, nightly) {
+func decideOSUpdate(prNumber int, currentOSVersion string, build osBuild, latestVersion string, nightly, assumeYes, interactive bool) osUpdateAction {
+	if osUpdateShouldSkipAlreadyCurrent(prNumber, currentOSVersion, build, latestVersion, nightly) {
 		return osActionAlreadyCurrent
 	}
 	switch {
@@ -442,9 +458,9 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 
 			// Step 3: Show current OS version. It is also the baseline for
 			// detecting a post-reboot rollback.
-			preUpdateOSVersion := versionResp.GetOsVersion()
+			preUpdateOSVersion, preUpdateOSBuild := versionResp.GetOsVersion(), osBuildOf(versionResp)
 			if preUpdateOSVersion != "" {
-				fmt.Printf("Current OS version: %s\n", osVersionWithBuild(preUpdateOSVersion, osBuildOf(versionResp)))
+				fmt.Printf("Current OS version: %s\n", osVersionWithBuild(preUpdateOSVersion, preUpdateOSBuild))
 			}
 
 			// Only set when the manifest resolved the target; a local artifact or
@@ -491,8 +507,8 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 					artifactURL = picked
 				} else {
 					if osVer := versionResp.GetOsVersion(); osVer != "" && latestVer != "" {
-						if osUpdateShouldSkipAlreadyCurrent(prNumber, osVer, latestVer, nightly) {
-							fmt.Printf("OS is already at the latest version (%s).\n", osVer)
+						if osUpdateShouldSkipAlreadyCurrent(prNumber, osVer, preUpdateOSBuild, latestVer, nightly) {
+							fmt.Printf("OS is already at the latest version (%s).\n", osVersionWithBuild(osVer, preUpdateOSBuild))
 							return nil
 						}
 						fmt.Printf("Latest OS version: %s\n", latestVer)

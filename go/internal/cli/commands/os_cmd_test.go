@@ -201,25 +201,39 @@ func TestOSUpdateOutcomeNamesTheBuild(t *testing.T) {
 }
 
 func TestOSAlreadyCurrent(t *testing.T) {
+	const latestNightly = "nightly-20261218T081500"
 	tests := []struct {
 		name    string
 		current string
+		build   osBuild
 		latest  string
 		nightly bool
 		want    bool
 	}{
-		{"stable equal is current", "WendyOS-0.10.4", "0.10.4", false, true},
-		{"stable newer available", "WendyOS-0.10.4", "0.12.0", false, false},
-		{"stable device ahead is current", "WendyOS-0.12.0", "0.10.4", false, true},
-		{"nightly equal is current", "WendyOS-0.12.0-nightly", "0.12.0-nightly", true, true},
-		{"nightly different available", "WendyOS-0.12.0-nightly", "0.13.0-nightly", true, false},
-		{"empty current not current", "", "0.10.4", false, false},
-		{"empty latest not current", "WendyOS-0.10.4", "", false, false},
+		{"stable equal is current", "WendyOS-0.10.4", osBuild{}, "0.10.4", false, true},
+		{"stable newer available", "WendyOS-0.10.4", osBuild{}, "0.12.0", false, false},
+		{"stable device ahead is current", "WendyOS-0.12.0", osBuild{}, "0.10.4", false, true},
+		{"stable keeps the release build", "WendyOS-0.23.0", osBuild{label: "0.23.0"}, "0.23.0", false, true},
+		// A nightly or PR image reports the last release's version; the stable
+		// channel puts the release back.
+		{"stable replaces a PR image", "WendyOS-0.23.0", osBuild{label: "pr-411"}, "0.23.0", false, false},
+		{"stable replaces a nightly", "WendyOS-0.23.0", osBuild{label: "nightly-20261221T095359"}, "0.23.0", false, false},
+		{"nightly equal is current", "WendyOS-0.12.0-nightly", osBuild{}, "0.12.0-nightly", true, true},
+		{"nightly different available", "WendyOS-0.12.0-nightly", osBuild{}, "0.13.0-nightly", true, false},
+		{"nightly running the latest nightly is current", "WendyOS-0.23.0", osBuild{label: latestNightly}, latestNightly, true, true},
+		{"nightly running an older nightly is behind", "WendyOS-0.23.0", osBuild{label: "nightly-20261217T081500"}, latestNightly, true, false},
+		{"nightly running the release is behind the nightly", "WendyOS-0.23.0", osBuild{label: "0.23.0"}, latestNightly, true, false},
+		{"nightly running a PR image is behind the nightly", "WendyOS-0.23.0", osBuild{label: "pr-411"}, latestNightly, true, false},
+		{"nightly without nightlies uses the release key", "WendyOS-0.23.0", osBuild{label: "0.23.0"}, "0.23.0", true, true},
+		{"nightly without nightlies keeps a nightly of the release", "WendyOS-0.23.1", osBuild{label: "nightly-20261221T175515"}, "0.23.1", true, true},
+		{"stable keeps a nightly newer than the release", "WendyOS-0.24.0", osBuild{label: "nightly-20261223T010101"}, "0.23.1", false, true},
+		{"empty current not current", "", osBuild{}, "0.10.4", false, false},
+		{"empty latest not current", "WendyOS-0.10.4", osBuild{}, "", false, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := osAlreadyCurrent(tc.current, tc.latest, tc.nightly); got != tc.want {
-				t.Fatalf("osAlreadyCurrent(%q,%q,%v) = %v, want %v", tc.current, tc.latest, tc.nightly, got, tc.want)
+			if got := osAlreadyCurrent(tc.current, tc.build, tc.latest, tc.nightly); got != tc.want {
+				t.Fatalf("osAlreadyCurrent(%q,%+v,%q,%v) = %v, want %v", tc.current, tc.build, tc.latest, tc.nightly, got, tc.want)
 			}
 		})
 	}
@@ -280,7 +294,7 @@ func TestOSUpdateShouldSkipAlreadyCurrent(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := osUpdateShouldSkipAlreadyCurrent(tc.prNumber, tc.current, tc.latest, tc.nightly); got != tc.want {
+			if got := osUpdateShouldSkipAlreadyCurrent(tc.prNumber, tc.current, osBuild{}, tc.latest, tc.nightly); got != tc.want {
 				t.Fatalf("osUpdateShouldSkipAlreadyCurrent(%d,%q,%q,%v) = %v, want %v",
 					tc.prNumber, tc.current, tc.latest, tc.nightly, got, tc.want)
 			}
@@ -310,12 +324,22 @@ func TestDecideOSUpdate(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := decideOSUpdate(tc.prNumber, tc.current, tc.latest, tc.nightly, tc.assumeYes, tc.interactive)
+			got := decideOSUpdate(tc.prNumber, tc.current, osBuild{}, tc.latest, tc.nightly, tc.assumeYes, tc.interactive)
 			if got != tc.want {
 				t.Fatalf("decideOSUpdate(pr=%d,%q,%q,nightly=%v,yes=%v,tty=%v) = %v, want %v",
 					tc.prNumber, tc.current, tc.latest, tc.nightly, tc.assumeYes, tc.interactive, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestDecideOSUpdateComparesTheNightlyBuild(t *testing.T) {
+	running := osBuild{label: "nightly-20261218T081500"}
+	if got := decideOSUpdate(0, "WendyOS-0.23.0", running, "nightly-20261218T081500", true, true, false); got != osActionAlreadyCurrent {
+		t.Errorf("same nightly = %v, want already current", got)
+	}
+	if got := decideOSUpdate(0, "WendyOS-0.23.0", running, "nightly-20261219T081500", true, true, false); got != osActionApply {
+		t.Errorf("newer nightly = %v, want apply", got)
 	}
 }
 

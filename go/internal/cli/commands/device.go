@@ -2291,7 +2291,7 @@ type osUpdateOutcome struct {
 // when the requested OS artifact was never applied. The returned outcome
 // reports whether an OTA was applied and whether the device came back online.
 // With reapplyBinary the caller checks the installed build once the --binary
-// agent is back.
+// agent is back, and a nightly or PR image stays on the stable channel.
 func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentVersionResponse, priorConn *grpcclient.AgentConnection, nightly, assumeYes bool, artifactURLOverride string, prNumber int, reapplyBinary bool) (osUpdateOutcome, error) {
 	explicitOS := artifactURLOverride != "" || prNumber > 0
 	if preUpdateVersion == nil {
@@ -2392,14 +2392,19 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 			return osUpdateOutcome{}, nil
 		}
 
-		currentOS := versionResp.GetOsVersion()
+		currentOS, currentBuild := versionResp.GetOsVersion(), osBuildOf(versionResp)
 		preUpdateOSVersion = currentOS
-		fromVer := strings.TrimPrefix(currentOS, "WendyOS-")
-		if fromVer == "" {
+		fromVer := strings.TrimPrefix(osVersionWithBuild(currentOS, currentBuild), "WendyOS-")
+		if currentOS == "" {
 			fromVer = "unknown"
 		}
 
-		decision := decideOSUpdate(prNumber, currentOS, latestVer, nightly, assumeYes, isInteractiveTerminal())
+		// --binary keeps a nightly or PR image on the stable channel.
+		decisionBuild := currentBuild
+		if reapplyBinary && !nightly {
+			decisionBuild = osBuild{}
+		}
+		decision := decideOSUpdate(prNumber, currentOS, decisionBuild, latestVer, nightly, assumeYes, isInteractiveTerminal())
 
 		// Don't offer an update the device is guaranteed to reject (e.g. a
 		// wendyos-update release for a device whose image predates the
@@ -2418,7 +2423,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 		case osActionAlreadyCurrent:
 			// Unreachable under --pr: decideOSUpdate never returns AlreadyCurrent
 			// for prNumber > 0, so the plain-channel message is always accurate.
-			fmt.Printf("OS is already at the latest version (%s).\n", currentOS)
+			fmt.Printf("OS is already at the latest version (%s).\n", osVersionWithBuild(currentOS, currentBuild))
 			return osUpdateOutcome{}, nil
 		case osActionReportOnly:
 			if prNumber > 0 {
