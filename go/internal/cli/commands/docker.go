@@ -34,6 +34,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildargs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildpreflight"
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunkupload"
@@ -156,71 +157,37 @@ var (
 )
 
 const (
-	imageBuilderDocker         = "docker"
-	imageBuilderAppleContainer = "apple-container"
-	imageBuilderBuildkit       = "buildkit"
+	imageBuilderDocker         = buildpreflight.DockerBuilder
+	imageBuilderAppleContainer = buildpreflight.AppleBuilder
+	imageBuilderBuildkit       = buildpreflight.BuildkitBuilder
 )
 
 var buildDockerProjectWithDocker = buildDockerProject
 
-func normalizeImageBuilder(builder string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(builder)) {
-	case "":
-		return imageBuilderDocker, nil
-	case imageBuilderDocker:
-		return imageBuilderDocker, nil
-	case imageBuilderAppleContainer:
-		return imageBuilderAppleContainer, nil
-	case imageBuilderBuildkit:
-		return imageBuilderBuildkit, nil
+func builderError(builder string, err error) error {
+	switch {
+	case errors.Is(err, buildpreflight.ErrInvalidBuilder):
+		return markUsage(commandErrorf(errConfigInvalid, "invalid value %q for --builder: must be one of docker, apple-container, or buildkit", builder))
+	case errors.Is(err, buildpreflight.ErrBuilderUnavailable):
+		return classifyCommandError(errBuilderUnavailable, err)
 	default:
-		// The value comes from the --builder flag: the command line is wrong.
-		return "", markUsage(commandErrorf(errConfigInvalid, "invalid value %q for --builder: must be one of docker, apple-container, or buildkit", builder))
+		return err
 	}
 }
 
-func imageBuilderWasExplicit(builder string) bool {
-	return strings.TrimSpace(builder) != ""
+func normalizeImageBuilder(builder string) (string, error) {
+	name, err := buildpreflight.NormalizeBuilder(builder)
+	return name, builderError(builder, err)
 }
 
+func imageBuilderWasExplicit(builder string) bool { return buildpreflight.Explicit(builder) }
 func shouldAutoAttemptAppleContainerBuilder() bool {
-	return imageBuilderHostGOOS() == "darwin" && imageBuilderHostGOARCH() == "arm64"
+	return buildpreflight.AutoApple(imageBuilderHostGOOS(), imageBuilderHostGOARCH())
 }
-
-// shouldUseBuildkitOnDevice reports whether an unspecified builder should default
-// to BuildKit: true only when running inside the device (WENDY_AGENT_SOCKET set)
-// and Docker is unavailable. Off-device, or when docker exists, behavior is
-// unchanged.
-func shouldUseBuildkitOnDevice() bool {
-	if os.Getenv("WENDY_AGENT_SOCKET") == "" {
-		return false
-	}
-	if _, err := imageBuilderLookPath("docker"); err == nil {
-		return false
-	}
-	return true
-}
+func shouldUseBuildkitOnDevice() bool { return buildpreflight.ShouldUseBuildkit(imageBuilderLookPath) }
 
 func logAppleContainerFallback(w io.Writer, _ error) {
 	fmt.Fprintln(w, "[WARN] Apple Container unavailable or failed; falling back to Docker. Use --builder apple-container to require Apple Container.")
-}
-
-func safeCommandOutputSummary(out []byte, max int) string {
-	s := strings.TrimSpace(string(out))
-	if s == "" {
-		return ""
-	}
-	s = strings.Map(func(r rune) rune {
-		if r < 32 || r == 127 {
-			return ' '
-		}
-		return r
-	}, s)
-	s = strings.Join(strings.Fields(s), " ")
-	if max > 0 && len(s) > max {
-		return s[:max] + "..."
-	}
-	return s
 }
 
 // redactBuildArgsForLog returns a copy of a builder command's args with every
@@ -452,24 +419,8 @@ func ros2StagefileOptions(ros2 *appconfig.ROS2Config) []stagefile.Option {
 	return []stagefile.Option{stagefile.WithROS2Runtime(ros2.ResolvedDistro(), ros2.ResolvedRMW())}
 }
 
-// hasContainerBuildFile reports whether dir holds any docker build source
-// (Stagefile, Dockerfile/Containerfile, or a variant of either) without the
-// compile / write side effects resolveDockerfile now has — for callers that
-// only need existence, not a build-ready filename.
 func hasContainerBuildFile(dir string) bool {
-	if len(stagefile.SourceNames(dir)) > 0 {
-		return true
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if !e.IsDir() && projectinput.IsContainerBuildFileName(e.Name()) {
-			return true
-		}
-	}
-	return false
+	return projectinput.HasContainerBuildFile(dir)
 }
 
 // agentConn is nil-safe access to a selected device's agent connection, so
@@ -785,71 +736,21 @@ func ensureContainerPlugin(ctx context.Context, dir string, toolchainStdout, too
 	return nil
 }
 
-type dockerRuntime struct {
-	name        string
-	app         string
-	cliPaths    []string
-	cliLinkHint string
-}
-
-type dockerHostOS string
+type dockerRuntime = buildpreflight.Runtime
+type dockerHostOS = string
 
 const (
-	dockerHostOSDarwin  dockerHostOS = "darwin"
-	dockerHostOSWindows dockerHostOS = "windows"
+	dockerHostOSDarwin  = "darwin"
+	dockerHostOSWindows = "windows"
 )
 
-// darwinDockerRuntimes lists macOS Docker-compatible runtimes in detection order.
-// Each entry maps a human-readable name to its .app bundle path and known
-// bundled Docker-compatible CLI locations.
-var darwinDockerRuntimes = []dockerRuntime{
-	{
-		name: "OrbStack",
-		app:  "/Applications/OrbStack.app",
-		cliPaths: []string{
-			"/Applications/OrbStack.app/Contents/MacOS/xbin/docker",
-			"/Applications/OrbStack.app/Contents/Resources/bin/docker",
-		},
-		cliLinkHint: "install OrbStack's command-line tools or add its bundled docker CLI directory to PATH",
-	},
-	{
-		name: "Docker Desktop",
-		app:  "/Applications/Docker.app",
-		cliPaths: []string{
-			"/Applications/Docker.app/Contents/Resources/bin/docker",
-		},
-		cliLinkHint: "open Docker Desktop → Settings → Advanced → Command Line Tools and enable the Docker CLI symlink, or add /Applications/Docker.app/Contents/Resources/bin to PATH",
-	},
-	{
-		name: "Rancher Desktop",
-		app:  "/Applications/Rancher Desktop.app",
-		cliPaths: []string{
-			"/Applications/Rancher Desktop.app/Contents/Resources/resources/darwin/bin/docker",
-		},
-		cliLinkHint: "enable Rancher Desktop's Docker-compatible CLI integration or add its bundled docker CLI directory to PATH",
-	},
-}
-
-// windowsDockerRuntimes lists Windows Docker-compatible runtimes whose
-// installers normally add docker.exe to PATH, plus their bundled CLI locations
-// for repairing PATH when the installer entry is missing from the environment.
-var windowsDockerRuntimes = []dockerRuntime{
-	{
-		name: "Docker Desktop",
-		app:  `C:\Program Files\Docker\Docker\Docker Desktop.exe`,
-		cliPaths: []string{
-			`C:\Program Files\Docker\Docker\resources\bin\docker.exe`,
-		},
-		cliLinkHint: `repair or reinstall Docker Desktop, or add C:\Program Files\Docker\Docker\resources\bin to PATH`,
-	},
-}
+var darwinDockerRuntimes = buildpreflight.Runtimes(dockerHostOSDarwin)
+var windowsDockerRuntimes = buildpreflight.Runtimes(dockerHostOSWindows)
 
 var (
-	dockerLookPathFn  = exec.LookPath
-	dockerStatFn      = os.Stat
-	dockerVersionOKFn = func(ctx context.Context) bool {
-		return buildprocess.Run(ctx, exec.CommandContext(ctx, "docker", "version")) == nil
-	}
+	dockerLookPathFn    = exec.LookPath
+	dockerStatFn        = os.Stat
+	dockerVersionOKFn   = buildpreflight.DefaultDocker().VersionOK
 	dockerOpenRuntimeFn = func(ctx context.Context, appPath string) error {
 		return buildprocess.Run(ctx, exec.CommandContext(ctx, "open", "-a", appPath))
 	}
@@ -883,271 +784,80 @@ func confirmDockerRuntime(ctx context.Context, question string) (bool, error) {
 // in well under a second, and even a busy one (a large build in flight, the VM
 // just resumed) within a few, so 10 s leaves ample headroom before calling it
 // unresponsive. A var so tests can shrink it.
-var dockerVersionProbeTimeout = 10 * time.Second
+var dockerVersionProbeTimeout = buildpreflight.DefaultDocker().ProbeTimeout
 
 // dockerDaemonPollInterval is how often ensureDockerDaemon re-probes a daemon
 // it is waiting for, and dockerDaemonReadyWait how long it waits at most.
 // Vars so tests can shrink them.
 var (
-	dockerDaemonPollInterval = 2 * time.Second
-	dockerDaemonReadyWait    = 60 * time.Second
+	dockerDaemonPollInterval = buildpreflight.DefaultDocker().PollInterval
+	dockerDaemonReadyWait    = buildpreflight.DefaultDocker().ReadyWait
 )
 
-// waitForDockerDaemon polls until the daemon answers, for up to
-// dockerDaemonReadyWait: (true, nil) once it does, (false, nil) when the wait
-// ran out, ctx's error when the caller stopped. A probe that times out only
-// means the daemon is still starting, so polling goes on.
-func waitForDockerDaemon(ctx context.Context, name string) (bool, error) {
-	deadline := time.Now().Add(dockerDaemonReadyWait)
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return false, ctx.Err()
-		case <-time.After(dockerDaemonPollInterval):
-		}
-		if ready, _ := dockerDaemonReady(ctx); ready {
-			fmt.Fprintf(os.Stderr, "[docker] %s is ready\n", name)
-			return true, nil
-		}
+func dockerPreflight(hostOS dockerHostOS) buildpreflight.Docker {
+	d := buildpreflight.DefaultDocker()
+	d.HostOS = hostOS
+	switch hostOS {
+	case dockerHostOSDarwin:
+		d.Runtimes = darwinDockerRuntimes
+	case dockerHostOSWindows:
+		d.Runtimes = windowsDockerRuntimes
+	default:
+		d.Runtimes = nil
 	}
-	return false, nil
+	d.LookPath, d.Stat, d.VersionOK = dockerLookPathFn, dockerStatFn, dockerVersionOKFn
+	d.ProbeTimeout, d.PollInterval, d.ReadyWait = dockerVersionProbeTimeout, dockerDaemonPollInterval, dockerDaemonReadyWait
+	d.Log = func(format string, args ...any) { fmt.Fprintf(os.Stderr, format, args...) }
+	if isInteractiveTerminalFn() {
+		d.Install = offerDockerInstall
+	}
+	// A person may have piped output, preventing a prompt but still allowing
+	// runtime startup. Headless runs never open an application.
+	if humanPresent() {
+		d.Open = offerDockerOpen
+	}
+	return d
 }
 
-// dockerDaemonAnswering is dockerDaemonReady for ensureDockerDaemon's checks
-// of a daemon it has not launched. A daemon that is there but does not answer
-// in time is usually starting (Docker Desktop just opened, resuming from
-// sleep, Resource Saver): with a person at the terminal it is waited for, as
-// before the probe was bounded — without launching anything; with no one
-// there (an agent, CI) that is an error at once.
-func dockerDaemonAnswering(ctx context.Context) (bool, error) {
-	ready, err := dockerDaemonReady(ctx)
-	if ready || err == nil || ctx.Err() != nil || !humanPresent() {
-		return ready, err
+func offerDockerInstall(ctx context.Context) (bool, error) {
+	accepted, err := confirmDockerRuntime(ctx, "Docker runtime app and docker CLI were not found. Install Docker Desktop now with 'brew install --cask docker'?")
+	if err != nil || !accepted {
+		return false, err
 	}
-	fmt.Fprintf(os.Stderr, "[docker] Docker is not responding yet; waiting up to %s for it to start...\n", dockerDaemonReadyWait)
-	if ok, waitErr := waitForDockerDaemon(ctx, "Docker"); ok || waitErr != nil {
-		return ok, waitErr
+	fmt.Fprintln(os.Stderr, "[docker] Installing Docker Desktop via Homebrew...")
+	if err := dockerInstallRuntimeFn(ctx); err != nil {
+		return false, commandErrorf(errBuilderUnavailable, "failed to install Docker Desktop: %w", err)
 	}
-	return false, commandErrorf(errBuilderUnavailable, "docker daemon is not responding (no answer to `docker version` after waiting %s) — restart Docker and try again", dockerDaemonReadyWait)
+	return true, nil
 }
 
-// dockerDaemonReady probes the daemon once, bounded by
-// dockerVersionProbeTimeout: (true, nil) when it answers, (false, nil) when it
-// is not running (a stopped daemon refuses the connection and fails fast),
-// ctx's error when the caller stopped (Ctrl-C), and a "not responding" error
-// when the probe ran out of time, i.e. a daemon that is there but hung.
-func dockerDaemonReady(ctx context.Context) (bool, error) {
-	probeCtx, cancel := context.WithTimeout(ctx, dockerVersionProbeTimeout)
-	defer cancel()
-	if dockerVersionOKFn(probeCtx) {
-		return true, nil
+func offerDockerOpen(ctx context.Context, rt dockerRuntime) (bool, error) {
+	if isInteractiveTerminalFn() {
+		accepted, err := confirmDockerRuntime(ctx, fmt.Sprintf("Docker daemon is not running or is still starting for %s. Open it now?", rt.Name))
+		if err != nil || !accepted {
+			return false, err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	if errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
-		return false, commandErrorf(errBuilderUnavailable, "docker daemon is not responding (no answer to `docker version` within %s) — restart Docker and try again", dockerVersionProbeTimeout)
+	fmt.Fprintf(os.Stderr, "[docker] Opening %s...\n", rt.Name)
+	if err := dockerOpenRuntimeFn(ctx, rt.App); err != nil {
+		return false, commandErrorf(errBuilderUnavailable, "docker daemon is not running: could not open %s: %w", rt.Name, err)
 	}
-	return false, nil
+	return true, nil
 }
 
-// ensureDockerDaemon verifies the Docker daemon is running. On macOS, with a
-// person at the terminal (humanPresent) it launches the installed Docker
-// runtime — after a prompt when one can be drawn — and then waits up to 60 s
-// for the daemon to become ready; with no one there (an agent, CI) it never
-// launches the app and returns an error asking the user to start it.
+func dockerDaemonReady(ctx context.Context) (bool, error) {
+	ready, err := dockerPreflight(runtime.GOOS).Ready(ctx)
+	return ready, builderError("", err)
+}
+
 func ensureDockerDaemon(ctx context.Context) error {
-	return ensureDockerDaemonForHostOS(ctx, dockerHostOS(runtime.GOOS))
+	return ensureDockerDaemonForHostOS(ctx, runtime.GOOS)
 }
-
 func ensureDockerDaemonForHostOS(ctx context.Context, hostOS dockerHostOS) error {
-	if ready, err := dockerDaemonAnswering(ctx); ready || err != nil {
-		return err
-	}
-
-	_, cliErr := dockerLookPathFn("docker")
-	cliOnPath := cliErr == nil
-
-	if hostOS == dockerHostOSDarwin {
-		rt, hasRuntime := detectDockerRuntimeInfoForHostOS(hostOS)
-		if !cliOnPath {
-			if !hasRuntime {
-				if isInteractiveTerminalFn() {
-					accepted, err := confirmDockerRuntime(ctx, "Docker runtime app and docker CLI were not found. Install Docker Desktop now with 'brew install --cask docker'?")
-					if err != nil {
-						return err
-					}
-					if !accepted {
-						return commandErrorf(errBuilderUnavailable, "Docker runtime app is not installed — install Docker Desktop, OrbStack, or Rancher Desktop")
-					}
-					fmt.Fprintf(os.Stderr, "[docker] Installing Docker Desktop via Homebrew...\n")
-					if err := dockerInstallRuntimeFn(ctx); err != nil {
-						return commandErrorf(errBuilderUnavailable, "failed to install Docker Desktop: %w", err)
-					}
-					rt, hasRuntime = detectDockerRuntimeInfoForHostOS(hostOS)
-				} else {
-					return commandErrorf(errBuilderUnavailable, "Docker runtime app is not installed and docker CLI is not on PATH — install Docker Desktop, OrbStack, or Rancher Desktop")
-				}
-			}
-
-			if hasRuntime {
-				if cliRuntime, cliPath, ok := addBundledDockerCLIForInstalledRuntime(hostOS); ok {
-					rt = cliRuntime
-					fmt.Fprintf(os.Stderr, "[docker] docker CLI is not on PATH; using %s's bundled CLI at %s. To avoid this message: %s.\n", rt.name, cliPath, rt.cliLinkHint)
-					cliOnPath = true
-					if ready, err := dockerDaemonAnswering(ctx); ready || err != nil {
-						return err
-					}
-				} else {
-					return dockerCLIMissingError(rt)
-				}
-			}
-		}
-
-		if !hasRuntime {
-			return commandErrorf(errBuilderUnavailable, "no supported Docker runtime app found — install Docker Desktop, OrbStack, or Rancher Desktop and try again")
-		}
-		if !cliOnPath {
-			return dockerCLIMissingError(rt)
-		}
-
-		if !humanPresent() {
-			// No one is there to see a GUI app open, and waiting up to a
-			// minute for it would stall an agent or script. Say what to do.
-			return commandErrorf(errBuilderUnavailable, "docker daemon is not running — start %s and try again (wendy does not open it without an interactive terminal)", rt.name)
-		}
-		// Ask first when a prompt can be drawn; with output piped (e.g.
-		// `wendy run | tee`), open it without asking, as before.
-		if isInteractiveTerminalFn() {
-			accepted, err := confirmDockerRuntime(ctx, fmt.Sprintf("Docker daemon is not running or is still starting for %s. Open it now?", rt.name))
-			if err != nil {
-				return err
-			}
-			if !accepted {
-				return commandErrorf(errBuilderUnavailable, "docker daemon is not running — please start %s and try again", rt.name)
-			}
-		}
-
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		fmt.Fprintf(os.Stderr, "[docker] Opening %s...\n", rt.name)
-		if err := dockerOpenRuntimeFn(ctx, rt.app); err != nil {
-			return commandErrorf(errBuilderUnavailable, "docker daemon is not running: could not open %s: %w", rt.name, err)
-		}
-		if ok, err := waitForDockerDaemon(ctx, rt.name); ok || err != nil {
-			return err
-		}
-		return commandErrorf(errBuilderUnavailable, "docker daemon did not become ready within %s — %s may still be starting; please wait or start it manually", dockerDaemonReadyWait, rt.name)
-	}
-
-	if hostOS == dockerHostOSWindows {
-		rt, hasRuntime := detectDockerRuntimeInfoForHostOS(hostOS)
-		if !cliOnPath {
-			if hasRuntime {
-				if cliRuntime, cliPath, ok := addBundledDockerCLIForInstalledRuntime(hostOS); ok {
-					rt = cliRuntime
-					fmt.Fprintf(os.Stderr, "[docker] docker CLI is not on PATH; using %s's bundled CLI at %s. To avoid this message: %s.\n", rt.name, cliPath, rt.cliLinkHint)
-					cliOnPath = true
-					if ready, err := dockerDaemonAnswering(ctx); ready || err != nil {
-						return err
-					}
-				} else {
-					return dockerCLIMissingError(rt)
-				}
-			} else {
-				return commandErrorf(errBuilderUnavailable, "docker CLI is not on PATH — install Docker Desktop or add docker to PATH")
-			}
-		}
-		if hasRuntime {
-			return commandErrorf(errBuilderUnavailable, "docker daemon is not running — please start %s before using wendy", rt.name)
-		}
-	}
-
-	if !cliOnPath {
-		return commandErrorf(errBuilderUnavailable, "docker CLI is not on PATH — install Docker or add docker to PATH")
-	}
-	return commandErrorf(errBuilderUnavailable, "docker daemon is not running — please start Docker before using wendy")
-}
-
-func dockerCLIMissingError(rt dockerRuntime) error {
-	return commandErrorf(errBuilderUnavailable, "%s is installed at %s, but docker CLI is not on PATH and Wendy could not find a bundled docker CLI. To fix: %s", rt.name, rt.app, rt.cliLinkHint)
-}
-
-func addBundledDockerCLIForInstalledRuntime(hostOS dockerHostOS) (dockerRuntime, string, bool) {
-	for _, rt := range dockerRuntimesForHostOS(hostOS) {
-		if !dockerRuntimeInstalled(rt) {
-			continue
-		}
-		if cliPath, ok := addBundledDockerCLIToPath(rt); ok {
-			return rt, cliPath, true
-		}
-	}
-	return dockerRuntime{}, "", false
-}
-
-func addBundledDockerCLIToPath(rt dockerRuntime) (string, bool) {
-	for _, cliPath := range rt.cliPaths {
-		info, err := dockerStatFn(cliPath)
-		if err != nil || info.IsDir() {
-			continue
-		}
-		dir := filepath.Dir(cliPath)
-		if !pathHasDir(os.Getenv("PATH"), dir) {
-			path := dir
-			if existing := os.Getenv("PATH"); existing != "" {
-				path += string(filepath.ListSeparator) + existing
-			}
-			_ = os.Setenv("PATH", path)
-		}
-		return cliPath, true
-	}
-	return "", false
-}
-
-func pathHasDir(pathEnv, dir string) bool {
-	for _, entry := range filepath.SplitList(pathEnv) {
-		if entry == dir {
-			return true
-		}
-	}
-	return false
-}
-
-func detectDockerRuntime() (name, appPath string) {
-	if rt, ok := detectDockerRuntimeInfoForHostOS(dockerHostOSDarwin); ok {
-		return rt.name, rt.app
-	}
-	return "", ""
-}
-
-func detectDockerRuntimeInfo() (dockerRuntime, bool) {
-	return detectDockerRuntimeInfoForHostOS(dockerHostOS(runtime.GOOS))
-}
-
-func detectDockerRuntimeInfoForHostOS(hostOS dockerHostOS) (dockerRuntime, bool) {
-	for _, rt := range dockerRuntimesForHostOS(hostOS) {
-		if dockerRuntimeInstalled(rt) {
-			return rt, true
-		}
-	}
-	return dockerRuntime{}, false
-}
-
-func dockerRuntimesForHostOS(hostOS dockerHostOS) []dockerRuntime {
-	switch hostOS {
-	case dockerHostOSDarwin:
-		return darwinDockerRuntimes
-	case dockerHostOSWindows:
-		return windowsDockerRuntimes
-	default:
-		return nil
-	}
-}
-
-func dockerRuntimeInstalled(rt dockerRuntime) bool {
-	_, err := dockerStatFn(rt.app)
-	return err == nil
+	return builderError("", dockerPreflight(hostOS).Ensure(ctx))
 }
 
 // ensureBuildxBuilder ensures a buildx builder with the docker-container driver
@@ -2389,124 +2099,38 @@ func buildImageWithAppleContainer(ctx context.Context, dir, imageName, platform,
 	return nil
 }
 
-func checkAppleContainerBuilder(ctx context.Context) error {
-	if err := checkAppleContainerCLI(ctx); err != nil {
-		return err
-	}
-	return appleContainerSystemStatus(ctx)
-}
-
-// checkAppleContainerCLI verifies the host can run the Apple Container CLI:
-// Apple silicon, the `container` binary on PATH, and a usable `--version`.
-func checkAppleContainerCLI(ctx context.Context) error {
-	if imageBuilderHostGOOS() != "darwin" || imageBuilderHostGOARCH() != "arm64" {
-		return commandErrorf(errBuilderUnavailable, "Apple Container builder requires an Apple silicon Mac")
-	}
-	if _, err := imageBuilderLookPath("container"); err != nil {
-		return commandErrorf(errBuilderUnavailable, "container CLI is not installed or not in PATH")
-	}
-	if err := buildprocess.Run(ctx, imageBuilderCommandContext(ctx, "container", "--version")); err != nil {
-		return commandErrorf(errBuilderUnavailable, "container CLI is not usable: %w", err)
-	}
-	return nil
-}
-
-// appleContainerSystemStatus reports whether the Apple Container system
-// (apiserver) is running, returning a descriptive error when it is not.
-func appleContainerSystemStatus(ctx context.Context) error {
-	cmd := imageBuilderCommandContext(ctx, "container", "system", "status")
-	if out, err := buildprocess.CombinedOutput(ctx, cmd); err != nil {
-		msg := safeCommandOutputSummary(out, 256)
-		if msg != "" {
-			msg = ": " + msg
-		}
-		return commandErrorf(errBuilderUnavailable, "Apple Container system is not running%s. Run 'container system start' and try again: %w", msg, err)
-	}
-	return nil
-}
-
 // appleContainerStartTimeout bounds how long we wait for the Apple Container
 // system to become ready after `container system start`.
 // appleContainerStatusPollInterval is how often readiness is re-checked.
 // Both are vars so tests can shrink them.
 var (
-	appleContainerStartTimeout       = 60 * time.Second
-	appleContainerStatusPollInterval = 2 * time.Second
+	appleContainerStartTimeout       = buildpreflight.DefaultApple().StartTimeout
+	appleContainerStatusPollInterval = buildpreflight.DefaultApple().PollInterval
 )
 
-// ensureAppleContainerSystem verifies the Apple Container system is running and
-// offers to start it when it is not. It is called both on explicit
-// `--builder apple-container` paths and on the no-builder auto-attempt paths
-// (Apple silicon), which now prefer Apple Container whenever its CLI is
-// available and start the system on demand rather than silently falling back to
-// Docker. Callers fall back to Docker when this returns an error (CLI
-// unavailable, user declined, or the system failed to start).
-//
-// When the system is not running and we are attached to an interactive terminal,
-// the user is prompted before starting. assumeYes (from --yes, and implicitly
-// `wendy watch`) skips the prompt and starts automatically, as does a
-// non-interactive invocation.
-func ensureAppleContainerSystem(ctx context.Context, assumeYes bool) error {
-	if err := checkAppleContainerCLI(ctx); err != nil {
-		return err
+func applePreflight(assumeYes bool) buildpreflight.Apple {
+	a := buildpreflight.DefaultApple()
+	a.GOOS, a.GOARCH = imageBuilderHostGOOS(), imageBuilderHostGOARCH()
+	a.CommandContext, a.LookPath = imageBuilderCommandContext, imageBuilderLookPath
+	a.StartTimeout, a.PollInterval = appleContainerStartTimeout, appleContainerStatusPollInterval
+	if !assumeYes && isInteractiveTerminalFn() {
+		a.Confirm = func() bool { return confirmFn("Apple Container system is not running. Start it now?") }
 	}
-	if appleContainerSystemStatus(ctx) == nil {
-		return nil
-	}
-
-	if isInteractiveTerminalFn() && !assumeYes {
-		if !confirmFn("Apple Container system is not running. Start it now?") {
-			return appleContainerSystemStatus(ctx)
-		}
-	}
-
-	fmt.Fprintln(os.Stderr, "[apple-container] Starting Apple Container system...")
-	startCmd := imageBuilderCommandContext(ctx, "container", "system", "start", "--timeout", "60")
-	startOut, startErr := buildprocess.CombinedOutput(ctx, startCmd)
-
-	deadline := time.Now().Add(appleContainerStartTimeout)
-	for {
-		if appleContainerSystemStatus(ctx) == nil {
-			fmt.Fprintln(os.Stderr, "[apple-container] Apple Container system is ready")
-			return nil
-		}
-		if !time.Now().Before(deadline) {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(appleContainerStatusPollInterval):
-		}
-	}
-
-	msg := safeCommandOutputSummary(startOut, 256)
-	if msg != "" {
-		msg = ": " + msg
-	}
-	if startErr != nil {
-		return commandErrorf(errBuilderUnavailable, "could not start Apple Container system%s: %w", msg, startErr)
-	}
-	return commandErrorf(errBuilderUnavailable, "Apple Container system did not become ready within %s%s; run 'container system start' manually and check 'container system status'", appleContainerStartTimeout, msg)
+	a.Starting = func() { fmt.Fprintln(os.Stderr, "[apple-container] Starting Apple Container system...") }
+	a.Started = func() { fmt.Fprintln(os.Stderr, "[apple-container] Apple Container system is ready") }
+	return a
 }
 
-// ensureAppleContainerSystemForBuilder runs ensureAppleContainerSystem only when
-// the builder was explicitly set to apple-container. The no-builder auto-attempt
-// selection (no --builder, on Apple silicon) calls ensureAppleContainerSystem
-// directly at its decision point, so this helper is a no-op for it. Safe to call
-// from any build path: it no-ops unless the builder is explicit apple-container.
+func checkAppleContainerBuilder(ctx context.Context) error {
+	return builderError("", applePreflight(true).Check(ctx))
+}
+
+func ensureAppleContainerSystem(ctx context.Context, assumeYes bool) error {
+	return builderError("", applePreflight(assumeYes).Ensure(ctx))
+}
+
 func ensureAppleContainerSystemForBuilder(ctx context.Context, builder string, assumeYes bool) error {
-	if !imageBuilderWasExplicit(builder) {
-		return nil
-	}
-	normalized, err := normalizeImageBuilder(builder)
-	if err != nil {
-		return err
-	}
-	if normalized != imageBuilderAppleContainer {
-		return nil
-	}
-	return ensureAppleContainerSystem(ctx, assumeYes)
+	return builderError(builder, applePreflight(assumeYes).ForBuilder(ctx, builder))
 }
 
 func appleContainerBuildContextPath(projectPath string) (string, error) {

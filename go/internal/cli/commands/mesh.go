@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshstatus"
 	"github.com/wendylabsinc/wendy/go/internal/shared/nearby"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
@@ -66,4 +67,11 @@ func connectMeshSelector(ctx context.Context, selector string) (*SelectedDevice,
 
 func connectDiscoveredMeshName(ctx context.Context, name string) (*SelectedDevice, bool, error) {
 	return connectMeshName(ctx, name, true)
+}
+
+var desktopMeshLocalCandidates = meshconnect.CachedLocalCandidates
+
+func meshConnector() meshconnect.Connector {
+	return meshconnect.Connector{Describe: describeOperatorMeshTarget, Connect: connectOperatorMeshSelector,
+		Candidates: desktopMeshLocalCandidates, Local: desktopLocalDial}
 }

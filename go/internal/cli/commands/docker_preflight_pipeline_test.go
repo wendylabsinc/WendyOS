@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -55,8 +55,8 @@ func TestDockerPreflightStopsRunBeforeBuild(t *testing.T) {
 					if err := os.Mkdir(runtimePath, 0700); err != nil {
 						t.Fatal(err)
 					}
-					darwinDockerRuntimes = []dockerRuntime{{name: "Docker Desktop", app: runtimePath}}
-					windowsDockerRuntimes = []dockerRuntime{{name: "Docker Desktop", app: runtimePath}}
+					darwinDockerRuntimes = []dockerRuntime{{Name: "Docker Desktop", App: runtimePath}}
+					windowsDockerRuntimes = []dockerRuntime{{Name: "Docker Desktop", App: runtimePath}}
 					dockerLookPathFn = func(string) (string, error) { return os.Args[0], nil }
 					dockerOpenRuntimeFn = func(context.Context, string) error { t.Error("preflight opened a runtime"); return nil }
 					dockerInstallRuntimeFn = func(context.Context) error { t.Error("preflight installed a runtime"); return nil }
