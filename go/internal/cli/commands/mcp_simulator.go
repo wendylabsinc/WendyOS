@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"io"
 	"os"
 	goruntime "runtime"
@@ -24,16 +25,16 @@ func simulatorBackend() simulator.Backend {
 // update operations without the interactive robot setup prompts.
 func SimulatorAdapters() managedvm.Adapters {
 	return managedvm.Adapters{
-		Deploy: deployManagedRobot,
-		Boot:   ensureSimulatorRunning,
-		Agent:  awaitSimulator,
-		WaitLite: func(ctx context.Context, name, address string) error {
+		Deploy:   deployManagedRobot,
+		Boot:     ensureSimulatorRunning,
+		Agent:    awaitSimulator,
+		Hostname: askVMHostname,
+		Lite: func(ctx context.Context, name, address string) (*models.ExternalDevice, error) {
 			picked, err := connectLiteSimulator(ctx, name, address)
 			if err != nil {
-				return err
+				return nil, err
 			}
-			picked.Close()
-			return nil
+			return picked.External, nil
 		},
 		ConnectAgent: simulatorUpdateConnect,
 		InstallAgent: installSimulatorAgent,

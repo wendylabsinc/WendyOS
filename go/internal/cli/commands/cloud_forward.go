@@ -213,7 +213,7 @@ func (d cloudDiscoveryDevice) serveTunnelForward(ctx context.Context, ln net.Lis
 	if d.v2 != nil && remotePort != defaultAgentPort+1 {
 		// A single lazy, authenticated management channel checks support for
 		// this forward. Raw ports can work even when management is unavailable.
-		if agent, err := connectCloudDiscoveryTransport(ctx, auth, d, ""); err == nil {
+		if agent, err := cliCloudTransport().DialRelay(ctx, auth, d.transportAsset(), ""); err == nil {
 			defer agent.Close()
 			mux := &forwardMux{
 				open: func() (*cloudrelay.MuxClient, error) { return d.openForwardMux(ctx, auth, agent, remotePort) },

@@ -35,6 +35,9 @@ func AuthorizationFor(ctx context.Context, auth *config.AuthConfig) (*tunnelsess
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
+	if auth == nil {
+		return nil, nil, errors.New("missing Cloud identity")
+	}
 	issuer, err := cloudrelay.Issuer(auth.CloudGRPC, os.Getenv("WENDY_CLOUD_GRANT_ISSUER"))
 	if err != nil {
 		return nil, nil, err
@@ -73,6 +76,9 @@ func (c Client) openAuthorizedTunnel(ctx context.Context, auth *config.AuthConfi
 // CurrentLogin returns held as it is on disk now, renewed where possible.
 // Any failure that leaves an expired leaf reads as one sentence, one step.
 func (c Client) CurrentLogin(ctx context.Context, held *config.AuthConfig) (*config.AuthConfig, error) {
+	if held == nil {
+		return nil, errors.New("missing Cloud identity")
+	}
 	prepare := c.Prepare
 	if prepare == nil {
 		prepare = cloudaccess.PrepareDefaultCloudCertificate
@@ -80,7 +86,10 @@ func (c Client) CurrentLogin(ctx context.Context, held *config.AuthConfig) (*con
 	current := *held
 	if err := prepare(ctx, &current); err != nil {
 		if errors.Is(err, cloudaccess.ErrCertExpired) || leafExpired(current.Certificates) {
-			return nil, fmt.Errorf("%w; run 'wendy auth login' to sign in again", cloudaccess.ErrCertExpired)
+			if c.ExpiredLoginHint != "" {
+				return nil, fmt.Errorf("%w; %s", cloudaccess.ErrCertExpired, c.ExpiredLoginHint)
+			}
+			return nil, cloudaccess.ErrCertExpired
 		}
 		return nil, err
 	}
@@ -99,14 +108,10 @@ func leafExpired(certificates []config.CertificateInfo) bool {
 // presents the leaf captured at connect time, which the device refuses.
 var ErrHeldSignInExpired = errors.New("this connection's sign-in expired; reconnect")
 
-// PrincipalSigner verifies the operator credentials before signing. Tunnel request signatures use the primary operator identity. An explicitly
+// PrincipalSigner signs requests with the primary operator identity. An explicitly
 // supplied signing pair must belong to the active session's operator principal.
 func PrincipalSigner(auth *config.AuthConfig) (func([]byte) ([]byte, error), error) {
-	return configuredTunnelSigner(auth, cloudrelay.PrincipalSigner)
-}
-
-func configuredTunnelSigner(auth *config.AuthConfig, signer func(string, []byte) (func([]byte) ([]byte, error), error)) (func([]byte) ([]byte, error), error) {
-	if len(auth.Certificates) == 0 {
+	if auth == nil || len(auth.Certificates) == 0 {
 		return nil, fmt.Errorf("no operator certificate")
 	}
 	cert := auth.Certificates[0]
@@ -116,7 +121,7 @@ func configuredTunnelSigner(auth *config.AuthConfig, signer func(string, []byte)
 		if err != nil {
 			return nil, err
 		}
-		return signer(cert.PemCertificate, []byte(key))
+		return cloudrelay.PrincipalSigner(cert.PemCertificate, []byte(key))
 	}
 	if certPath == "" || keyPath == "" {
 		return nil, fmt.Errorf("set both WENDY_TUNNEL_SIGNING_CERT and WENDY_TUNNEL_SIGNING_KEY")
@@ -142,5 +147,5 @@ func configuredTunnelSigner(auth *config.AuthConfig, signer func(string, []byte)
 		return nil, fmt.Errorf("reading tunnel signing key: %w", err)
 	}
 	defer clear(key)
-	return signer(leafPEM, key)
+	return cloudrelay.PrincipalSigner(leafPEM, key)
 }

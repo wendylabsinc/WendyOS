@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/download"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,11 +24,11 @@ func useTestDownloadPolicy(t *testing.T, idle time.Duration) {
 	t.Helper()
 	previous := imageDownloadPolicy
 	t.Cleanup(func() { imageDownloadPolicy = previous })
-	imageDownloadPolicy = downloadPolicy{
-		idleTimeout:   idle,
-		maxRetries:    3,
-		retryDelay:    time.Millisecond,
-		maxRetryDelay: 5 * time.Millisecond,
+	imageDownloadPolicy = download.Policy{
+		IdleTimeout:   idle,
+		MaxRetries:    3,
+		RetryDelay:    time.Millisecond,
+		MaxRetryDelay: 5 * time.Millisecond,
 	}
 }
 

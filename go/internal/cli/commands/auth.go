@@ -610,11 +610,7 @@ func refreshCertsForAuth(ctx context.Context, auth *config.AuthConfig) error {
 		return fmt.Errorf("no existing certificates")
 	}
 	if auth.OAuthIssuer != "" {
-		if err := refreshOIDCCertificate(ctx, auth, false); err != nil {
-			return err
-		}
-		registerRegistryKeyAfterMint(ctx, auth)
-		return nil
+		return browserlogin.RefreshOperator(ctx, auth, reportRegistryError)
 	}
 
 	current := auth.Certificates[0]

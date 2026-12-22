@@ -3,33 +3,30 @@ package cloudtransport
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"net"
 	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
-
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshname"
-
 	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
-
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/keepalive"
 )
 
+const agentTLSPort = 50052
+
 // Cloud connection setup includes authorization, broker admission, end-to-end
 // device TLS, and HTTP/2 startup. A borrowed BLE uplink can legitimately take
 // longer than gRPC's default 20-second connection budget across these steps.
-const agentTLSPort = 50052
 const cloudAgentConnectTimeout = cloudrelay.ConnectionSetupTimeout
 
 // The tunneled agent conn's keepalive is a slow END-TO-END BACKSTOP, not the
@@ -50,11 +47,8 @@ func (c Client) DialRelay(ctx context.Context, auth *config.AuthConfig, asset As
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if auth == nil || len(auth.Certificates) == 0 {
-		return nil, errors.New("missing Cloud identity")
-	}
-	if (asset.Legacy == nil) == (asset.V2 == nil) {
-		return nil, errors.New("expected exactly one Cloud asset")
+	if err := asset.validate(auth); err != nil {
+		return nil, err
 	}
 	var brokerConn *grpc.ClientConn
 	if asset.Legacy != nil {
@@ -64,7 +58,7 @@ func (c Client) DialRelay(ctx context.Context, auth *config.AuthConfig, asset As
 			return nil, err
 		}
 	} else if brokerURL != "" {
-		return nil, fmt.Errorf("Cloud selects the authorized relay; --broker-url is supported only for legacy sessions")
+		return nil, fmt.Errorf("Cloud selects the authorized relay; a broker URL override is supported only for legacy sessions")
 	}
 
 	cleanupBroker := true
@@ -91,7 +85,7 @@ func (c Client) DialRelay(ctx context.Context, auth *config.AuthConfig, asset As
 		if observed := features.Last.Load(); observed != nil && observed.HalfClose {
 			features.Last.CompareAndSwap(observed, nil)
 		}
-		return c.OpenTunnel(asset, tunnelsession.Carry(tunnelCtx, ctx), brokerConn, auth, agentTLSPort, cloudrelay.TCPFlow{})
+		return c.OpenTunnel(tunnelsession.Carry(tunnelCtx, ctx), asset, brokerConn, auth, agentTLSPort, cloudrelay.TCPFlow{})
 	})
 
 	expectedIdentity := asset.identity(auth)
@@ -132,7 +126,7 @@ func (c Client) DialRelay(ctx context.Context, auth *config.AuthConfig, asset As
 		if agentConn.IsCloudV2 && port != agentTLSPort {
 			flow = features.Flow(registryCtx, agentConn.AgentService)
 		}
-		return c.OpenTunnel(asset, tunnelsession.Carry(registryCtx, ctx), brokerConn, auth, uint32(port), flow)
+		return c.OpenTunnel(tunnelsession.Carry(registryCtx, ctx), asset, brokerConn, auth, uint32(port), flow)
 	}
 	// Pin reconnect to this exact asset (by id) so a post-restart reconnect
 	// can't drift to a different cloud device — the asset name may be empty or
@@ -166,6 +160,7 @@ func ConnectAgentTransport(ctx context.Context, cert config.CertificateInfo, exp
 	return grpcclient.ConnectWithTLSExpecting(ctx, target, &cert, nil, &expectedIdentity, options...)
 }
 
+// OpenBrokerTunnel forwards a port to a legacy numeric Cloud device.
 func OpenBrokerTunnel(ctx context.Context, brokerConn *grpc.ClientConn, auth *config.AuthConfig, assetID int32, remotePort uint32) (net.Conn, error) {
 	cloudCtx, err := cloudsession.Context(ctx, auth, cloudaccess.EnsureCloudAccessToken)
 	if err != nil {
@@ -175,7 +170,7 @@ func OpenBrokerTunnel(ctx context.Context, brokerConn *grpc.ClientConn, auth *co
 }
 
 // OpenTunnel forwards one port through the selected broker or relay.
-func (c Client) OpenTunnel(d Asset, ctx context.Context, brokerConn *grpc.ClientConn, auth *config.AuthConfig, remotePort uint32, flow cloudrelay.TCPFlow) (net.Conn, error) {
+func (c Client) OpenTunnel(ctx context.Context, d Asset, brokerConn *grpc.ClientConn, auth *config.AuthConfig, remotePort uint32, flow cloudrelay.TCPFlow) (net.Conn, error) {
 	if d.Legacy != nil {
 		return OpenBrokerTunnel(ctx, brokerConn, auth, d.Legacy.GetId(), remotePort)
 	}

@@ -33,21 +33,25 @@ func (a Asset) key() string {
 	}
 	return a.V2.GetId()
 }
+
 func (a Asset) name() string {
 	if a.Legacy != nil {
 		return a.Legacy.GetName()
 	}
 	return a.V2.GetName()
 }
+
 func (a Asset) address() string {
 	if a.Legacy != nil {
 		return a.Legacy.GetIpAddress()
 	}
 	return a.V2.GetIpAddress()
 }
+
 func (a Asset) identity(auth *config.AuthConfig) certs.WendyIdentity {
 	return cloudroster.Identity(auth, a.key(), a.V2)
 }
+
 func (a Asset) selector(auth *config.AuthConfig) (string, error) {
 	if a.Legacy != nil {
 		return cloudroster.LegacySelector(auth, a.Legacy)
@@ -55,16 +59,31 @@ func (a Asset) selector(auth *config.AuthConfig) (string, error) {
 	return accountops.AssetSelector(auth, a.V2)
 }
 
+func (a Asset) validate(auth *config.AuthConfig) error {
+	if auth == nil || len(auth.Certificates) == 0 {
+		return errors.New("missing Cloud identity")
+	}
+	if (a.Legacy == nil) == (a.V2 == nil) {
+		return errors.New("expected exactly one Cloud asset")
+	}
+	if a.V2 != nil && accountops.IsLite(a.V2) {
+		return fmt.Errorf("%s is a Wendy Lite device; it has no WendyOS agent to reach through a cloud tunnel", a.name())
+	}
+	return nil
+}
+
 // Client supplies per-caller presentation and transport policy. The zero
 // value is the noninteractive client used by native applications.
 type Client struct {
-	Logf, Debugf func(string, ...any)
-	Prepare      func(context.Context, *config.AuthConfig) error
-	LANStream    func(context.Context, discovery.StreamOptions) <-chan discovery.LANEvent
-	Candidates   func(context.Context, Asset, certs.WendyIdentity) []string
-	DialLocal    func(context.Context, string, config.CertificateInfo, certs.WendyIdentity) (*grpcclient.AgentConnection, error)
-	DialTunnel   func(context.Context, *config.AuthConfig, Asset, string) (*grpcclient.AgentConnection, error)
-	HeadStart    time.Duration
+	// ExpiredLoginHint is optional host guidance for recovering from an expired login.
+	ExpiredLoginHint string
+	Logf, Debugf     func(string, ...any)
+	Prepare          func(context.Context, *config.AuthConfig) error
+	LANStream        func(context.Context, discovery.StreamOptions) <-chan discovery.LANEvent
+	Candidates       func(context.Context, Asset, certs.WendyIdentity) []string
+	DialLocal        func(context.Context, string, config.CertificateInfo, certs.WendyIdentity) (*grpcclient.AgentConnection, error)
+	DialTunnel       func(context.Context, *config.AuthConfig, Asset, string) (*grpcclient.AgentConnection, error)
+	HeadStart        time.Duration
 }
 
 func (c Client) logf(format string, args ...any) {
@@ -72,6 +91,7 @@ func (c Client) logf(format string, args ...any) {
 		c.Logf(format, args...)
 	}
 }
+
 func (c Client) debugf(format string, args ...any) {
 	if c.Debugf != nil {
 		c.Debugf(format, args...)
@@ -125,14 +145,8 @@ func (c Client) Connect(ctx context.Context, auth *config.AuthConfig, asset Asse
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if auth == nil || len(auth.Certificates) == 0 {
-		return nil, errors.New("missing Cloud identity")
-	}
-	if (asset.Legacy == nil) == (asset.V2 == nil) {
-		return nil, errors.New("expected exactly one Cloud asset")
-	}
-	if asset.V2 != nil && accountops.IsLite(asset.V2) {
-		return nil, fmt.Errorf("%s is a Wendy Lite device; it has no WendyOS agent to reach through a cloud tunnel", asset.name())
+	if err := asset.validate(auth); err != nil {
+		return nil, err
 	}
 	if tunnelsession.TunnelOnly(ctx) {
 		c.logf("Connecting to %s via cloud tunnel...", asset.name())
@@ -151,11 +165,16 @@ func (c Client) Connect(ctx context.Context, auth *config.AuthConfig, asset Asse
 }
 
 func (c Client) reconnect(ctx context.Context, auth *config.AuthConfig, asset Asset, brokerURL string) (*grpcclient.AgentConnection, error) {
-	conn, err := agentroute.AfterRestart(ctx, agentroute.RestartBudget, agentroute.RestartProbeBudget, time.Second, func(ctx context.Context) (*grpcclient.AgentConnection, error) {
+	return WaitForRestart(ctx, asset.name(), asset.key(), func(ctx context.Context) (*grpcclient.AgentConnection, error) {
 		return c.Connect(ctx, auth, asset, brokerURL)
 	})
+}
+
+// WaitForRestart retries the same Cloud target while its agent re-registers.
+func WaitForRestart(ctx context.Context, name, id string, connect func(context.Context) (*grpcclient.AgentConnection, error)) (*grpcclient.AgentConnection, error) {
+	conn, err := agentroute.AfterRestart(ctx, agentroute.RestartBudget, agentroute.RestartProbeBudget, time.Second, connect)
 	if err != nil {
-		return nil, fmt.Errorf("timed out waiting for %s (id=%s) to restart", asset.name(), asset.key())
+		return nil, fmt.Errorf("timed out waiting for %s (id=%s) to restart", name, id)
 	}
 	return conn, nil
 }
