@@ -1919,6 +1919,7 @@ func runWithProvider(ctx context.Context, p providers.DeviceProvider, device mod
 		}
 	}
 
+	noteOptimizeTipProvider(ctx, p.Key())
 	app.Entitlements = entitlements
 	cliLogln("Build completed.")
 

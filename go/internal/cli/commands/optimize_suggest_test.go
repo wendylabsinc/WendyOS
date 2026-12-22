@@ -34,18 +34,31 @@ func TestOptimizeTipThrottle(t *testing.T) {
 	}
 }
 
-type optimizeTipBuildProvider struct {
+type optimizeTipProvider struct {
 	fakeProvider
 	buildType string
 }
 
-func (p *optimizeTipBuildProvider) SupportedBuildTypes() []string { return []string{p.buildType} }
+func (p *optimizeTipProvider) SupportedBuildTypes() []string { return []string{p.buildType} }
 
-func (p *optimizeTipBuildProvider) Build(context.Context, models.ExternalDevice, string, string, string, bool) (*providers.BuiltApp, error) {
+func (p *optimizeTipProvider) Build(context.Context, models.ExternalDevice, string, string, string, bool) (*providers.BuiltApp, error) {
 	return &providers.BuiltApp{ProviderKey: p.Key()}, nil
 }
 
+func (p *optimizeTipProvider) Run(_ context.Context, _ *providers.BuiltApp, _ bool, output chan<- providers.RunOutput) error {
+	close(output)
+	return nil
+}
+
 func TestOptimizeTipAfterProviderBuild(t *testing.T) {
+	testProviderOptimizeTip(t, "build")
+}
+
+func TestOptimizeTipAfterProviderRun(t *testing.T) {
+	testProviderOptimizeTip(t, "run")
+}
+
+func testProviderOptimizeTip(t *testing.T, command string) {
 	for _, tc := range []struct {
 		provider, buildType string
 		files               map[string]string
@@ -60,6 +73,9 @@ func TestOptimizeTipAfterProviderBuild(t *testing.T) {
 			t.Setenv("WENDY_ANALYTICS", "false")
 			t.Setenv("WENDY_NO_UPDATE_CHECK", "1")
 			t.Setenv("WENDY_AGENT_SOCKET", "")
+			if err := os.WriteFile("wendy.json", []byte(`{"appId":"com.example.tip"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			for name, contents := range tc.files {
 				if err := os.WriteFile(name, []byte(contents), 0o600); err != nil {
 					t.Fatal(err)
@@ -74,17 +90,18 @@ func TestOptimizeTipAfterProviderBuild(t *testing.T) {
 			findDeviceByIDFn = func(_ context.Context, id string) *SelectedDevice {
 				return &SelectedDevice{
 					External: &models.ExternalDevice{ID: id, ProviderKey: tc.provider},
-					Provider: &optimizeTipBuildProvider{fakeProvider: fakeProvider{key: tc.provider}, buildType: tc.buildType},
+					Provider: &optimizeTipProvider{fakeProvider: fakeProvider{key: tc.provider}, buildType: tc.buildType},
 				}
 			}
 			isInteractiveTerminalFn = func() bool { return true }
 			terminaloutput.Stderr = &output
 
 			cmd := NewRootCmd()
-			cmd.SetArgs([]string{"build", "--device", tc.provider + ":fixture"})
+			cmd.SetArgs([]string{command, "--device", tc.provider + ":fixture"})
 			if err := cmd.Execute(); err != nil {
 				t.Fatal(err)
 			}
+			t.Log(output.String())
 			if gotTip := strings.Contains(output.String(), "wendy project optimize"); gotTip != tc.wantTip {
 				t.Errorf("optimize tip shown = %v, want %v; output:\n%s", gotTip, tc.wantTip, output.String())
 			}

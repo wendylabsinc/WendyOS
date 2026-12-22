@@ -45,6 +45,7 @@ func NewRootCmd() *cobra.Command {
 			applyDeviceEnv()
 			// Progress tips never recommend the command already running.
 			tui.SetRunningCommand(cmd.CommandPath())
+			prepareOptimizeTip(cmd)
 
 			// Skip heavy init for commands that don't need device/cloud setup.
 			// __usb-setup, __t234-write and __bmap-write run as root under sudo;

@@ -1,8 +1,10 @@
 package commands
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"sync/atomic"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -83,16 +85,27 @@ func maybeSuggestOptimizeAfterBuild(tally tui.BuildTally, elapsed time.Duration)
 
 type skipOptimizeTipKey struct{}
 
+// The resolved provider is only known inside the build or run, while the
+// decision to print the tip happens later in the command's post-run hook.
+func prepareOptimizeTip(cmd *cobra.Command) {
+	switch cmd.Name() {
+	case "run", "build":
+		cmd.SetContext(context.WithValue(cmd.Context(), skipOptimizeTipKey{}, new(atomic.Bool)))
+	}
+}
+
+func noteOptimizeTipProvider(ctx context.Context, provider string) {
+	if skip, _ := ctx.Value(skipOptimizeTipKey{}).(*atomic.Bool); skip != nil && provider == "wendy-lite" {
+		skip.Store(true)
+	}
+}
+
 // maybeShowOptimizeTip surfaces a one-line, throttled tip pointing users at
 // `wendy project optimize` after a successful build/run. Once per day per
 // project, interactive only.
 func maybeShowOptimizeTip(cmd *cobra.Command) {
-	switch cmd.Name() {
-	case "run", "build":
-	default:
-		return
-	}
-	if cmd.Context().Value(skipOptimizeTipKey{}) == true || jsonOutput || !isInteractiveTerminal() {
+	skip, _ := cmd.Context().Value(skipOptimizeTipKey{}).(*atomic.Bool)
+	if skip == nil || skip.Load() || jsonOutput || !isInteractiveTerminal() {
 		return
 	}
 	cwd, err := os.Getwd()
