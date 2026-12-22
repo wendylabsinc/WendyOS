@@ -219,7 +219,8 @@ public final class CameraSession {
         case .connecting, .refreshingCameras:
             invalidate()
             state.activity = nil
-        default: break
+        default:
+            guard state.connection != nil else { return }
         }
         state.connection?.device.close()
         state.connection = nil
@@ -244,7 +245,18 @@ public final class CameraSession {
     /// Cancels work and releases the account and device without deleting saved credentials.
     ///
     /// The same session can be used again. To revoke the login, use ``signOut()`` first.
+    /// If sign-out is underway, wait for it to finish before authenticating again.
     public func close() {
+        if snapshot.activity == .signingOut {
+            // An in-flight store deletion can outlive cancellation. Keep the
+            // session busy until it returns so it cannot erase the next login.
+            cancel()
+            return
+        }
+        // A Combine observer may call close in response to an empty snapshot.
+        guard account != nil || snapshot.connection != nil || snapshot.activity != nil || snapshot.error != nil else {
+            return
+        }
         reset()
         snapshot = Snapshot()
     }

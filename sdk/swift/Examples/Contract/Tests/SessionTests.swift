@@ -140,6 +140,63 @@ final class SessionTests: XCTestCase {
         }
     }
 
+    // Model a store that is still deleting credentials when a view disappears.
+    private final class SlowStore: CredentialStore {
+        let clearing = AsyncStream.makeStream(of: Void.self)
+        let resume = DispatchSemaphore(value: 0)
+        func load() throws -> Data? { nil }
+        func save(_ record: Data) throws {}
+        func clear() throws {
+            clearing.continuation.finish()
+            guard resume.wait(timeout: .now() + 5) == .success else { throw CameraError.storage }
+        }
+    }
+
+    @MainActor func testCloseDuringSignOutProtectsNextLogin() async throws {
+        let session = CameraSession()
+        defer { session.close() }
+        let store = SlowStore()
+        let profile = try JSONDecoder().decode(Account.Profile.self, from: Data(#"{"tenant":"test"}"#.utf8))
+        try await session.authenticate(settings: settings, store: store) { _ in profile }
+        let signOut = Task {
+            defer { store.clearing.continuation.finish() }
+            try await session.signOut()
+        }
+        for await _ in store.clearing.stream {}
+        session.close()
+        XCTAssertEqual(session.snapshot.activity, .signingOut)
+        XCTAssertNil(session.snapshot.profile)
+        do {
+            try await session.authenticate(settings: settings, store: store) { _ in profile }
+            XCTFail("A previous deletion could erase the replacement credentials")
+        } catch CameraError.invalid {}
+        store.resume.signal()
+        do {
+            try await signOut.value
+            XCTFail("Close requested cancellation")
+        } catch is CancellationError {}
+        XCTAssertNil(session.snapshot.activity)
+        try await session.authenticate(settings: settings, store: store) { _ in profile }
+        XCTAssertEqual(session.snapshot.profile, profile)
+    }
+
+    @MainActor func testReentrantCleanupOnlyPublishesChanges() async throws {
+        let session = CameraSession()
+        for cleanup in [session.disconnect, session.close] {
+            try await session.connect(tenant: "fixture", asset: "a", login: Data([1]))
+            var deliveries = 0
+            let observer = session.publisher.sink { state in
+                guard state.connection == nil else { return }
+                deliveries += 1
+                // Bound this callback so a regression fails rather than hanging.
+                if deliveries < 4 { cleanup() }
+            }
+            cleanup()
+            observer.cancel()
+            XCTAssertEqual(deliveries, 1)
+        }
+    }
+
     @MainActor func testCloseDuringConnectPreventsResurrection() async throws {
         let session = CameraSession()
         let subscription = session.publisher.sink { snapshot in
