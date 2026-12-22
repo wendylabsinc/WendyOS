@@ -1,0 +1,28 @@
+name: Orchard
+packages:
+  WendyCamera:
+    path: ../WendyCamera
+targets:
+  Orchard:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources: [Sources/Viewer]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: example.orchard.viewer
+      GENERATE_INFOPLIST_FILE: YES
+      INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      SWIFT_VERSION: "6.0"
+    dependencies:
+      - package: WendyCamera
+  OrchardMac:
+    type: application
+    platform: macOS
+    deploymentTarget: "15.0"
+    sources: [Sources/Viewer]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: example.orchard.viewer
+      GENERATE_INFOPLIST_FILE: YES
+      SWIFT_VERSION: "6.0"
+    dependencies:
+      - package: WendyCamera
