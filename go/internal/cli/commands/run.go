@@ -6,24 +6,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectcheck"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectservices"
+
 	"io"
 	"net"
-	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
-	"github.com/wendylabsinc/wendy/go/internal/shared/projectcheck"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -39,9 +39,11 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/nativebuild"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectenv"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectload"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectready"
 	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
@@ -50,7 +52,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -160,12 +161,10 @@ func openContainerStream(ctx context.Context, svc agentpb.WendyContainerServiceC
 	return attachStream, true, nil
 }
 
+func postStartAgentHook(appCfg *appconfig.AppConfig) string { return projectservices.AgentHook(appCfg) }
+
 func contextWithPostStartAgentHook(ctx context.Context, appCfg *appconfig.AppConfig) context.Context {
-	hook := imagebuild.PostStartAgentHook(appCfg)
-	if hook == "" {
-		return ctx
-	}
-	return metadata.AppendToOutgoingContext(ctx, appconfig.PostStartAgentHookMetadataKey, hook)
+	return projectservices.WithAgentHook(ctx, appCfg)
 }
 
 // containerDisplayName returns the container identity for CLI lifecycle
@@ -1243,18 +1242,11 @@ func resolveRunWorkingDir(opts runOptions) (string, error) {
 // from a container that was deployed via file sync (not an OCI image pull).
 // It is shared by both the SwiftPM and Xcode macOS run paths.
 func runMacOSNativeContainer(ctx context.Context, conn *grpcclient.AgentConnection, appCfg *appconfig.AppConfig, createReq *agentpb.CreateContainerRequest, opts runOptions) (retErr error) {
-	appConfigData, err := json.Marshal(appCfg)
-	if err != nil {
-		return fmt.Errorf("marshaling app config: %w", err)
+	if err := nativebuild.ApplyConfig(appCfg, createReq); err != nil {
+		return err
 	}
-	createReq.AppConfig = appConfigData
-	if createReq.Env == nil {
-		createReq.Env = mergeEnvEntries(resolveServiceEnv(appCfg), opts.env)
-	}
-	createReq.RestartPolicy = resolveRestartPolicy(opts)
-	if appCfg.Run != nil && appCfg.Run.Cwd != "" {
-		createReq.WorkingDir = appCfg.Run.Cwd
-	}
+	createReq.Env = mergeEnvEntries(createReq.Env, opts.env)
+	createReq.RestartPolicy = resolveRestartPolicy(opts.withConfiguredRestartPolicy(appCfg.RestartPolicy))
 
 	if appCfg.Brewfile != "" {
 		cliLogln("Will apply Brewfile on target Mac.")
@@ -1510,141 +1502,8 @@ func runSwiftWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cw
 	return startAndStreamContainer(ctx, conn, appCfg, createReq, opts)
 }
 
-// runMacOSSwiftPMWithAgent builds a Swift package locally via `swift build`,
-// syncs the binary (and optional sandbox.sb / wendy.json files) to the device
-// via SyncFiles gRPC, and creates/starts the container.
 func runMacOSSwiftPMWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cwd string, appCfg *appconfig.AppConfig, opts runOptions) error {
-	// Verify CPU architecture matches.
-	versionResp, err := agentVersionForRun(ctx, conn)
-	if err != nil {
-		return fmt.Errorf("querying device version: %w", err)
-	}
-	deviceArch := versionResp.GetCpuArchitecture()
-	if deviceArch == "" {
-		deviceArch = "arm64"
-	}
-	if deviceArch != runtime.GOARCH {
-		return commandErrorf(errProjectTargetMismatch, "architecture mismatch: device is %s but host is %s", deviceArch, runtime.GOARCH)
-	}
-	if err := checkToolchainBuildPrerequisites(ctx, cwd, versionResp); err != nil {
-		return err
-	}
-
-	product, err := swifttoolchain.FindRunProduct(ctx, cwd, opts.product, !opts.yes && isInteractiveTerminal(), true)
-	if err != nil {
-		if errors.Is(err, swifttoolchain.ErrUserCancelled) {
-			return ErrUserCancelled
-		}
-		return classifyCommandError(errConfigInvalid, err)
-	}
-
-	buildConfig := "release"
-	if opts.debug {
-		buildConfig = "debug"
-	}
-
-	// Build locally.
-	cliLogln("Building Swift project locally...")
-	buildCmd := exec.CommandContext(ctx, "swift", "build", "-c", buildConfig)
-	buildCmd.Dir = cwd
-	buildCmd.Stdout = runProgressWriter(ctx)
-	buildCmd.Stderr = runDiagnosticWriter(ctx)
-	if err := buildprocess.Run(ctx, buildCmd); err != nil {
-		return commandErrorf(errBuildFailed, "swift build failed: %w", err)
-	}
-	cliLogln("Build completed.")
-
-	binDir, err := swiftBuildBinPath(ctx, cwd, buildConfig)
-	if err != nil {
-		return err
-	}
-
-	binaryPath := filepath.Join(binDir, product)
-	if _, err := os.Stat(binaryPath); err != nil {
-		return commandErrorf(errBuildFailed, "binary not found at %s: %w", binaryPath, err)
-	}
-
-	syncEntries, err := assembleSwiftPMSyncEntries(binaryPath, cwd, appCfg)
-	if err != nil {
-		return err
-	}
-
-	// Sync files to the device.
-	if err := syncFiles(ctx, conn, appCfg.AppID, syncEntries); err != nil {
-		return commandErrorf(errTransferFailed, "syncing files: %w", err)
-	}
-
-	var runArgs []string
-	if appCfg.Run != nil {
-		runArgs = appCfg.Run.Args
-	}
-	createReq := &agentpb.CreateContainerRequest{
-		AppName:  appCfg.AppID,
-		Cmd:      product,
-		UserArgs: runArgs,
-	}
-	return runMacOSNativeContainer(ctx, conn, appCfg, createReq, opts)
-}
-
-func swiftBuildBinPath(ctx context.Context, cwd, buildConfig string) (string, error) {
-	showBinCmd := exec.CommandContext(ctx, "swift", "build", "-c", buildConfig, "--show-bin-path")
-	showBinCmd.Dir = cwd
-	out, err := buildprocess.CombinedOutput(ctx, showBinCmd)
-	if err != nil {
-		return "", fmt.Errorf("swift build -c %s --show-bin-path: %w\n%s", buildConfig, err, string(out))
-	}
-
-	binDir := strings.TrimSpace(string(out))
-	if binDir == "" {
-		return "", fmt.Errorf("swift build --show-bin-path returned an empty path")
-	}
-	return binDir, nil
-}
-
-func assembleSwiftPMSyncEntries(binaryPath, cwd string, appCfg *appconfig.AppConfig) ([]fileSyncEntry, error) {
-	entries := []fileSyncEntry{{
-		LocalPath:  binaryPath,
-		RemotePath: filepath.Base(binaryPath),
-	}}
-
-	buildDir := filepath.Dir(binaryPath)
-	siblings, err := os.ReadDir(buildDir)
-	if err != nil {
-		return nil, fmt.Errorf("reading Swift build products directory %s: %w", buildDir, err)
-	}
-	for _, e := range siblings {
-		if !e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if !strings.HasSuffix(name, ".bundle") && !strings.HasSuffix(name, ".resources") {
-			continue
-		}
-		entries = append(entries, fileSyncEntry{
-			LocalPath:  filepath.Join(buildDir, name),
-			RemotePath: name,
-		})
-	}
-
-	// Include sandbox.sb if present.
-	sandboxPath := filepath.Join(cwd, "sandbox.sb")
-	if _, err := os.Stat(sandboxPath); err == nil {
-		entries = append(entries, fileSyncEntry{
-			LocalPath:  sandboxPath,
-			RemotePath: "sandbox.sb",
-		})
-	}
-
-	// Append user-declared files from wendy.json.
-	for _, f := range appCfg.Files {
-		localAbs := filepath.Join(cwd, f.Path)
-		entries = append(entries, fileSyncEntry{
-			LocalPath:  localAbs,
-			RemotePath: projectinput.EffectiveRemotePath(f.Path, f.To),
-		})
-	}
-
-	return projectinput.AppendNativeBrewfile(entries, cwd, appCfg)
+	return runNativeBuild(ctx, conn, cwd, appCfg, opts, "swift")
 }
 
 func resolveRunProjectType(dir, requestedType string) (string, error) {
@@ -2132,7 +1991,13 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 		architecture = "arm64"
 	}
 
-	platform := projectinput.ResolvePlatform(appCfg.Platform, agentOS, architecture)
+	// An explicit run.command selects the native runtime. Defaulting it to
+	// Linux here would reject a valid Mac target before native validation.
+	configuredPlatform := appCfg.Platform
+	if configuredPlatform == "" && appCfg.Run != nil && appCfg.Run.Command != "" && agentOS == appconfig.PlatformDarwin {
+		configuredPlatform = appconfig.PlatformDarwin
+	}
+	platform := projectinput.ResolvePlatform(configuredPlatform, agentOS, architecture)
 	metrics.targetPlatform = platform
 	if strings.EqualFold(agentOS, appconfig.PlatformDarwin) {
 		if err := rejectUnsupportedMacRunProject(projectType, platform); err != nil {
@@ -2716,16 +2581,7 @@ func makeReadinessProbe(hostname string, port int, useHTTP bool) (string, func(c
 }
 
 func makeAgentReadinessProbe(conn *grpcclient.AgentConnection, hostname string, port int, useHTTP bool) (string, func(context.Context) error, func()) {
-	if conn != nil && conn.OperatorMeshTarget.IsValid() && conn.AppDialer != nil {
-		dial := func(ctx context.Context, _ string) (net.Conn, error) {
-			if port < 1 || port > 65535 {
-				return nil, fmt.Errorf("readiness port is outside the TCP range")
-			}
-			return conn.AppDialer(ctx, uint16(port))
-		}
-		return makeReadinessProbeWithDial(hostname, port, useHTTP, dial)
-	}
-	return makeReadinessProbe(hostname, port, useHTTP)
+	return runRoutes().AgentProbe(conn, hostname, port, useHTTP)
 }
 
 func makeReadinessProbeWithDial(hostname string, port int, useHTTP bool, dialStream func(context.Context, string) (net.Conn, error)) (string, func(context.Context) error, func()) {
@@ -2742,13 +2598,7 @@ func waitForReadiness(ctx context.Context, cfg *appconfig.ReadinessConfig, hostn
 // readinessProbeTimeout is a readiness probe's deadline: --readiness-timeout
 // when set, else wendy.json's timeoutSeconds, else 30 s.
 func readinessProbeTimeout(cfg *appconfig.ReadinessConfig, override time.Duration) time.Duration {
-	if override > 0 {
-		return override
-	}
-	if cfg != nil && cfg.TimeoutSeconds > 0 {
-		return time.Duration(cfg.TimeoutSeconds) * time.Second
-	}
-	return 30 * time.Second
+	return projectready.ProbeTimeout(cfg, override)
 }
 
 // waitForReadinessWithin is waitForReadiness with an explicit deadline.
@@ -2803,27 +2653,7 @@ func waitForReadinessProbe(ctx context.Context, cfg *appconfig.ReadinessConfig, 
 // reached through the Cloud VPN hostname or an operator's authenticated app
 // stream. A normal direct LAN TCP probe keeps its connect-only semantics.
 func cloudHTTPReadinessPort(conn *grpcclient.AgentConnection, appCfg *appconfig.AppConfig, readiness *appconfig.ReadinessConfig, host string) int {
-	if conn == nil || readiness == nil || readiness.TCPSocket == nil {
-		return 0
-	}
-	if conn.OperatorMeshTarget.IsValid() && conn.AppDialer != nil {
-		port, ok := httpEntitlementPort(appCfg.Entitlements)
-		if ok && port == readiness.TCPSocket.Port {
-			return port
-		}
-		return 0
-	}
-	if conn.Reconnect == nil {
-		return 0
-	}
-	if host == "" || host != conn.MeshHost {
-		return 0
-	}
-	port, ok := httpEntitlementPort(appCfg.Entitlements)
-	if !ok || port != readiness.TCPSocket.Port {
-		return 0
-	}
-	return port
+	return projectready.CloudHTTPPort(conn, appCfg, readiness, host)
 }
 
 func shellCommand() (string, []string) {
@@ -2833,31 +2663,9 @@ func shellCommand() (string, []string) {
 	return "sh", []string{"-c"}
 }
 
-// expandHookEnv resolves Wendy's documented placeholders in s. Both Unix-style
-// (${VAR}, $VAR) and Windows-style (%WENDY_*%) forms are accepted for the
-// Wendy-provided placeholders, so the same hook string parses identically in
-// sh and cmd.exe. Other ${VAR} forms fall through to os.Getenv; raw %VAR%
-// forms for non-Wendy variables are left for cmd.exe to expand natively.
-//
-// serviceName is "" for single-container apps (and the app-level fallback
-// hook), which expands WENDY_SERVICE_NAME to the empty string rather than
-// leaving it verbatim — the placeholder simply isn't meaningful there.
+// The CLI also expands non-Wendy variables in executable hook commands.
 func expandHookEnv(s, hostname, appID, serviceName string) string {
-	s = strings.ReplaceAll(s, "%WENDY_HOSTNAME%", hostname)
-	s = strings.ReplaceAll(s, "%WENDY_APP_ID%", appID)
-	s = strings.ReplaceAll(s, "%WENDY_SERVICE_NAME%", serviceName)
-	return os.Expand(s, func(key string) string {
-		switch key {
-		case "WENDY_HOSTNAME":
-			return hostname
-		case "WENDY_APP_ID":
-			return appID
-		case "WENDY_SERVICE_NAME":
-			return serviceName
-		default:
-			return os.Getenv(key)
-		}
-	})
+	return runRoutes().Expand(s, hostname, appID, serviceName)
 }
 
 // browserOpen is the cross-platform browser opener used by openURL hooks.
@@ -2884,7 +2692,7 @@ func defaultPostStartBrowserAllowed() bool {
 // silent on any error or when no reachable address can be determined.
 // Returns the device IP the printed URL uses, or "" when nothing was announced.
 func announceReachableURL(ctx context.Context, conn *grpcclient.AgentConnection, appCfg *appconfig.AppConfig) string {
-	ip, url := reachableAppAddress(ctx, conn, appCfg)
+	ip, url := runRoutes().ReachableAddress(ctx, conn, appCfg)
 	if url == "" {
 		return ""
 	}
@@ -2892,97 +2700,19 @@ func announceReachableURL(ctx context.Context, conn *grpcclient.AgentConnection,
 	return ip
 }
 
-// reachableAppAddress is announceReachableURL without the printing: the
-// device IP and the app URL built from it, or two empty strings when there is
-// nothing to show or the agent cannot be queried.
-func reachableAppAddress(ctx context.Context, conn *grpcclient.AgentConnection, appCfg *appconfig.AppConfig) (ip, url string) {
-	ip = reportedReachableIP(ctx, conn, appCfg)
-	url = reachableAppURLForHost(appCfg, ip)
-	if url == "" {
-		return "", ""
-	}
-	return ip, url
-}
-
-// reportedReachableIP asks the agent for a candidate address only when the app
-// has a URL or port worth surfacing. Keeping this guard here preserves the
-// hook-less cloud fast path: it must not issue an otherwise pointless RPC.
-func reportedReachableIP(ctx context.Context, conn *grpcclient.AgentConnection, appCfg *appconfig.AppConfig) string {
-	var hookURL string
-	if appCfg.Hooks != nil && appCfg.Hooks.PostStart != nil {
-		hookURL = appCfg.Hooks.PostStart.OpenURL
-	}
-	readiness := effectiveReadiness(appCfg)
-	_, hasHTTPPort := httpEntitlementPort(appCfg.Entitlements)
-	hasPort := hasHTTPPort || (readiness != nil && readiness.TCPSocket != nil && readiness.TCPSocket.Port != 0)
-	if hookURL == "" && !hasPort {
-		return ""
-	}
-
-	resp, err := agentVersionForRun(ctx, conn)
-	if err != nil {
-		return ""
-	}
-	ip := bestReachableIP(resp.GetNetworkInterfaces())
-	if name, err := cliBuilder.UserVMForConnection(conn); err == nil && name != "" {
-		ip = "127.0.0.1"
-	}
-	return ip
-}
-
 // reachableAppURLForHost builds the app URL for a host already selected by the
 // lifecycle routing logic, or "" when there is nothing to show. That host may
 // be an agent-reported IP or the stable mesh name exposed by the desktop VPN.
 func reachableAppURLForHost(appCfg *appconfig.AppConfig, host string) string {
-	if host == "" {
-		return ""
-	}
-	var hookURL string
-	if appCfg.Hooks != nil && appCfg.Hooks.PostStart != nil {
-		hookURL = appCfg.Hooks.PostStart.OpenURL
-	}
-	readiness := effectiveReadiness(appCfg)
-	httpPort, _ := httpEntitlementPort(appCfg.Entitlements)
-	return reachableAppURL(hookURL, appCfg.AppID, appCfg.ServiceName, host, httpPort, readiness)
-}
-
-var meshServicePrefix = netip.MustParsePrefix("10.99.0.0/16")
-
-// activeMeshHost returns conn.MeshHost only when the operating-system resolver
-// maps it into Wendy's mesh service CIDR. The desktop VPN owns that DNS answer,
-// so this distinguishes an active VPN from a merely known cloud asset without
-// coupling the CLI to macOS or to the desktop app's process state.
-func activeMeshHost(ctx context.Context, conn *grpcclient.AgentConnection) string {
-	if conn.MeshHost == "" {
-		return ""
-	}
-	lookupCtx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	addrs, err := cliDial.LookupHost(lookupCtx, conn.MeshHost)
-	if err != nil {
-		return ""
-	}
-	for _, raw := range addrs {
-		addr, err := netip.ParseAddr(raw)
-		if err == nil && meshServicePrefix.Contains(addr.Unmap()) {
-			return conn.MeshHost
-		}
-	}
-	return ""
+	return runRoutes().URLForHost(appCfg, host)
 }
 
 // isCloudConnection distinguishes Cloud's retained tunnel from an operator
 // mesh context. Both supply reconnect callbacks; only the latter carries its
 // separately selected typed mesh device.
 func isCloudConnection(conn *grpcclient.AgentConnection) bool {
-	return conn != nil && conn.Reconnect != nil && !conn.OperatorMeshTarget.IsValid()
+	return projectready.IsCloud(conn)
 }
-
-// cloudLANProbeTimeout bounds the one reachability check a cloud-tunnel run
-// makes against the device's LAN address before using it from this machine:
-// long enough for a LAN (or VPN) round trip, short enough that a developer
-// who is not on the device's network barely notices it.
-const cloudLANProbeTimeout = 1500 * time.Millisecond
 
 // cloudLANAgentPorts are the ports lanAddressReachable dials: the device
 // agent's, which the CLI would dial on a direct LAN connection. A cloud asset
@@ -2994,58 +2724,18 @@ var cloudLANAgentPorts = []int{agentdial.DefaultPort + agentdial.MTLSPortOffset,
 
 // lanAddressReachable reports whether this machine can reach ip, a cloud
 // device's LAN address: whether a TCP connect to one of the device agent's
-// ports there completes within cloudLANProbeTimeout. The agent listens
+// ports there completes within the projectready LAN probe timeout. The agent listens
 // whenever the device is up (the app may not be listening yet when the check
 // runs), so a refused connection is not this device: typically another host
 // that has the same private address on the developer's own network. Only a
 // completed connect counts. Indirected so tests can stub it.
 var lanAddressReachable = func(ctx context.Context, ip string) bool {
-	return anyPortAnswers(ctx, func(port int) string {
-		return net.JoinHostPort(ip, strconv.Itoa(port))
-	}, cloudLANAgentPorts, cloudLANProbeTimeout)
+	return projectready.LANReachable(ctx, ip, cloudLANAgentPorts)
 }
 
-// hostSideAppAddress resolves where this machine reaches the app: the host
-// for the readiness probe and postStart hook, and the URL to show ("" when
-// there is nothing to show). When the desktop VPN is active, its stable mesh
-// hostname wins (activeMeshHost): cloud-reported interface IPs are often
-// private and unreachable from the developer's current network. Otherwise
-// conn.Host is right for LAN connections; an IPv6 literal is swapped for the
-// IP the agent reports, since it is often an RFC 4941 temporary (privacy)
-// address that rotates away.
-//
-// A cloud-tunnel connection's Host is the asset name, which does not resolve
-// from here, and the IP the agent reports is the device's LAN address, which
-// this machine can reach only when it is on (or routed into) that network.
-// So without an active mesh route a cloud run checks once, within
-// cloudLANProbeTimeout, whether it can connect to the device's agent at that
-// address (lanAddressReachable): if it can, the address is used as on a LAN
-// connection (WDY-2440). Otherwise — or when the agent reports no IP —
-// ok=false: probing that address, printing it as "App reachable at", or
-// opening it would mislead. The attached hook paths then forward the app's
-// port through Wendy Cloud instead (resolveHookRoute); other callers skip
-// host-side probes, and resolveHookRoute too when it cannot forward, with
-// cloudHostSkipNotice (readiness is not checked from this machine).
+// hostSideAppAddress uses the same app routing as detached deployments.
 func hostSideAppAddress(ctx context.Context, conn *grpcclient.AgentConnection, appCfg *appconfig.AppConfig) (host, url string, ok bool) {
-	if conn != nil && conn.OperatorMeshTarget.IsValid() && conn.AppDialer != nil {
-		// A userspace address is not a host-browser route; the attached hook
-		// obtains its own loopback viewer instead of printing a false URL.
-		return conn.OperatorMeshTarget.MeshAddress().String(), "", true
-	}
-	if meshHost := activeMeshHost(ctx, conn); meshHost != "" {
-		return meshHost, reachableAppURLForHost(appCfg, meshHost), true
-	}
-	ip, url := reachableAppAddress(ctx, conn, appCfg)
-	if isCloudConnection(conn) {
-		if ip == "" || !lanAddressReachable(ctx, ip) {
-			return "", "", false
-		}
-		return ip, url, true
-	}
-	if ip != "" && isIPv6Literal(conn.Host) {
-		return ip, url, true
-	}
-	return conn.Host, url, true
+	return runRoutes().AppAddress(ctx, conn, appCfg)
 }
 
 // resolveHookHost returns the host the developer-side readiness probe and
@@ -3296,14 +2986,7 @@ func startRoutedPostStartHook(ctx context.Context, appCfg *appconfig.AppConfig, 
 // on the WENDY_JETPACK_MAJOR build arg (a coarse "6"/"7", also injected by
 // `wendy run`) — or WENDY_JETPACK_VERSION / WENDY_CUDA_VERSION for finer pins —
 // to pick a Thor-compatible image where the JetPack 6 image differs.
-func wendyPlatform(deviceType string) string {
-	switch deviceType {
-	case "jetson-agx-orin", "jetson-orin-nano", "jetson-agx-thor":
-		return "nvidia-jetson"
-	default:
-		return "generic"
-	}
-}
+func wendyPlatform(deviceType string) string { return projectservices.WendyPlatform(deviceType) }
 
 // isWatch reports whether this run is one cycle of a `wendy run --watch`
 // session.

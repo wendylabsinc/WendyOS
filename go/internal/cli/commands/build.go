@@ -767,23 +767,8 @@ func buildXcodeProject(ctx context.Context, dir, xcodeproj string) error {
 	}
 
 	cliLogln("Building Xcode project %s (scheme: %s)...", tui.Value(xcodeproj), tui.Value(scheme))
-	// SECURITY: Xcode project support exists for native Mac packages that cannot be
-	// built correctly with SwiftPM alone today, for example packages that require
-	// Xcode-only resource or shader build steps (see
-	// docs/clients/wendy-cli/commands/build.md).
-	// Xcode's macro/plugin prompts are an interactive consent layer on top of
-	// SwiftPM's build-time code/sandbox model; headless Wendy CLI builds cannot
-	// answer those prompts, so we deliberately make xcodebuild behave like CLI
-	// build tools and rely on a trusted, pinned Package.resolved.
-	if err := runXcodebuild(ctx, dir,
-		"-project", xcodeproj,
-		"-scheme", scheme,
-		"-configuration", "Release",
-		"-derivedDataPath", ".xcode/",
-		"-skipMacroValidation",
-		"-skipPackagePluginValidation",
-	); err != nil {
-		return err
+	if err := cliXcode(ctx).BuildProject(ctx, dir, xcodeproj, scheme); err != nil {
+		return nativeBuildError(err)
 	}
 	cliSuccess("Build completed successfully.")
 	return nil

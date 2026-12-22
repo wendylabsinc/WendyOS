@@ -12,6 +12,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+	"github.com/wendylabsinc/wendy/go/internal/shared/remotehost"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -35,7 +36,7 @@ func TestServiceBuildSpecRepositoryMatchesDeployedImage(t *testing.T) {
 	)
 	base := &agentpbv2.PushTarget{AssetUuid: "00000000-0000-4000-8000-000000000041", RegistryPort: regPort, AgentPort: 50052}
 
-	spec := serviceBuildSpec(base, serviceImageRepo(appID, service), "linux/arm64", "Dockerfile.generated", nil, chunkingAuto, nil)
+	spec := remotehost.ServiceSpec(base, serviceImageRepo(appID, service), "linux/arm64", "Dockerfile.generated", nil, chunkingAuto, nil)
 
 	deployed := fmt.Sprintf("localhost:%d/%s-%s:latest", regPort,
 		strings.ToLower(appID), strings.ToLower(service))
@@ -51,7 +52,7 @@ func TestServiceBuildSpecRepositoryMatchesDeployedImage(t *testing.T) {
 func TestServiceBuildSpecCarriesTargetIdentity(t *testing.T) {
 	base := &agentpbv2.PushTarget{AssetUuid: "00000000-0000-4000-8000-000000000007", RegistryPort: 5000, AgentPort: 50052}
 
-	spec := serviceBuildSpec(base, "app-web", "linux/arm64", "Dockerfile", nil, chunkingAuto, nil)
+	spec := remotehost.ServiceSpec(base, "app-web", "linux/arm64", "Dockerfile", nil, chunkingAuto, nil)
 
 	got := spec.GetPushTarget()
 	if got.GetAssetUuid() != base.GetAssetUuid() || got.GetAgentPort() != base.GetAgentPort() || got.GetRegistryPort() != base.GetRegistryPort() {
@@ -71,8 +72,8 @@ func TestServiceBuildSpecCarriesTargetIdentity(t *testing.T) {
 func TestServiceBuildSpecScopesContextPerService(t *testing.T) {
 	base := &agentpbv2.PushTarget{AssetUuid: "00000000-0000-4000-8000-000000000001"}
 
-	web := serviceBuildSpec(base, "app-web", "linux/arm64", "Dockerfile", nil, chunkingAuto, nil)
-	worker := serviceBuildSpec(base, "app-worker", "linux/arm64", "Dockerfile", nil, chunkingAuto, nil)
+	web := remotehost.ServiceSpec(base, "app-web", "linux/arm64", "Dockerfile", nil, chunkingAuto, nil)
+	worker := remotehost.ServiceSpec(base, "app-worker", "linux/arm64", "Dockerfile", nil, chunkingAuto, nil)
 
 	if web.GetAppId() == worker.GetAppId() {
 		t.Fatalf("both services build under app id %q; each needs its own context directory", web.GetAppId())
@@ -87,8 +88,8 @@ func TestServiceBuildSpecScopesContextPerService(t *testing.T) {
 func TestServiceBuildSpecCarriesChunkingMode(t *testing.T) {
 	base := &agentpbv2.PushTarget{AssetUuid: "00000000-0000-4000-8000-000000000001"}
 	for _, mode := range []string{chunkingAuto, chunkingForce, chunkingOff, ""} {
-		spec := serviceBuildSpec(base, "app-web", "linux/arm64", "Dockerfile", nil, mode, nil)
-		if got, want := spec.GetChunking(), buildChunkingMode(mode); got != want {
+		spec := remotehost.ServiceSpec(base, "app-web", "linux/arm64", "Dockerfile", nil, mode, nil)
+		if got, want := spec.GetChunking(), remotehost.ChunkingMode(mode); got != want {
 			t.Fatalf("--chunking=%q sent as %v, want %v", mode, got, want)
 		}
 	}
@@ -117,7 +118,7 @@ func TestRejectMultiServiceFleetRun(t *testing.T) {
 // build-pushes-here/deploy-reads-there pair asserted above, for the path that
 // already worked.
 func TestAppRepositoryIsLowercasedAppLatest(t *testing.T) {
-	if got, want := appRepository(&appconfig.AppConfig{AppID: "MyApp"}), "myapp:latest"; got != want {
+	if got, want := remotehost.Repository("MyApp"), "myapp:latest"; got != want {
 		t.Fatalf("appRepository = %q, want %q", got, want)
 	}
 }
