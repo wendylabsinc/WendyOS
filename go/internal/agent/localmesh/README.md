@@ -189,7 +189,7 @@ migration/withdrawal and DNS cleanup to pass, and rejects skipped cases.
 
 These tests qualify kernel-state cleanup only. Full mesh-service rollback to a
 pre-operator agent remains unqualified; read the
-[version compatibility limits](../../cli/assets/docs/development/local-mesh-radio.md#version-compatibility)
+[version compatibility limits](../../shared/assets/docs/development/local-mesh-radio.md#version-compatibility)
 before downgrading.
 
 ## LAN and Wi-Fi Aware discovery

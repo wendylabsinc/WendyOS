@@ -17,7 +17,7 @@ on:
       - ".github/scripts/run-owned-media-test.py"
       - "docs"
       - "docs/**"
-      - "go/internal/cli/assets/docs/**"
+      - "go/internal/shared/assets/docs/**"
       - "go/internal/cli/commands/**"
       # Command tests cannot change the generated CLI reference. The one this job
       # runs, through .github/scripts/test-readme-template.py, is included again.
@@ -44,7 +44,7 @@ on:
       - ".github/scripts/run-owned-media-test.py"
       - "docs"
       - "docs/**"
-      - "go/internal/cli/assets/docs/**"
+      - "go/internal/shared/assets/docs/**"
       - "go/internal/cli/commands/**"
       - "!go/internal/cli/commands/**/*_test.go"
       - "go/internal/cli/commands/docs_readme_init_runtime_test.go"
@@ -180,7 +180,7 @@ jobs:
             13b68115fa2c9c1d94f1ead1358f8d5a527cfecf
           git -C "$fixtures/pair" checkout -q --detach FETCH_HEAD
           python3 .github/scripts/run-owned-media-test.py --timeout 300 -- \
-            python3 go/internal/cli/assets/docs/scripts/test-pair-docs.py \
+            python3 go/internal/shared/assets/docs/scripts/test-pair-docs.py \
             --pair-source "$fixtures/pair"
 
       - name: Verify public npm package versions
@@ -430,7 +430,7 @@ jobs:
         with:
           persist-credentials: false
           path: regression-source
-          sparse-checkout: go/internal/cli/assets/docs/scripts
+          sparse-checkout: go/internal/shared/assets/docs/scripts
 
       - name: Download static site artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -535,7 +535,7 @@ jobs:
           DEPLOY_PATH: ${{ needs.build.outputs.deploy_path }}
         run: |
           set -euo pipefail
-          python3 regression-source/go/internal/cli/assets/docs/scripts/probe-hosted-export.py \
+          python3 regression-source/go/internal/shared/assets/docs/scripts/probe-hosted-export.py \
             --preview-root "out/${DEPLOY_PATH}" --preview-base "/${DEPLOY_PATH}" \
             --analytics-id G-7SMVRRYVW6 --report "$RUNNER_TEMP/docs-hosted-probe.json"
 

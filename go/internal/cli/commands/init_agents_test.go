@@ -154,7 +154,7 @@ func TestInitAgentsMD_DocsURLsExist(t *testing.T) {
 // index.md, and an index page takes its directory's path.
 func publishedDocsPages(t *testing.T) map[string]string {
 	t.Helper()
-	root := filepath.Join("..", "assets", "docs")
+	root := filepath.Join("..", "..", "shared", "assets", "docs")
 	// prepare-content.mjs's skipDirs: the docs-site app and generated output.
 	skipDirs := []string{".git", ".next", ".source", "app", "components", "content", "export", "lib", "node_modules", "out", "public", "screenshots", "scripts"}
 

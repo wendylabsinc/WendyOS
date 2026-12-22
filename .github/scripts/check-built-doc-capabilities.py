@@ -16,7 +16,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 PINS = ROOT / '.github/scripts/fixtures/docs-capabilities/pins.json'
-DOC = ROOT / 'go/internal/cli/assets/docs/wendyos/services/logging.md'
+DOC = ROOT / 'go/internal/shared/assets/docs/wendyos/services/logging.md'
 PREFIX = 'https://github.com/wendylabsinc/WendyOS-Builder/releases/download/'
 RAW = 'https://raw.githubusercontent.com/wendylabsinc/WendyOS-Builder/'
 
