@@ -9,6 +9,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/atomicfile"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/profilevault"
 )
 
 // Config represents the top-level CLI configuration.
@@ -256,6 +257,13 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("reading config: %w", err)
 	}
 
+	data, err = profilevault.Open(profilevault.Config, data)
+	if err != nil {
+		return nil, err
+	}
+	if profilevault.Enabled() {
+		defer clear(data)
+	}
 	var cfg Config
 	legacy := struct {
 		*Config
@@ -285,31 +293,28 @@ func Load() (*Config, error) {
 	return &cfg, nil
 }
 
-// Save writes the configuration to ~/.wendy/config.json. On platforms with
-// a credential store, inline secrets are moved into it and the file holds
-// only references (see secrets.go); the caller's cfg is never mutated. If
-// cfg cannot be cloned, Save fails rather than falling back to mutating the
-// caller's struct in place.
+// Save atomically replaces the profile without modifying the caller's cfg.
+// Mobile hosts seal the complete record. The CLI retains its existing file
+// and Keychain reference policies (see secrets.go).
 func Save(cfg *Config) error {
 	path, err := configPath()
 	if err != nil {
 		return err
 	}
 
-	out, err := cfg.clone()
-	if err != nil {
-		return fmt.Errorf("cloning config: %w", err)
-	}
-	if dehydrateEnabled() {
-		dehydrate(out)
-	} else {
-		// This branch covers two cases: WENDY_SECRET_STORE=file (explicit
-		// de-migration — resolve any existing refs back inline) and
-		// non-darwin platforms (no store; refs only exist if the config
-		// file was copied over from a Mac, in which case resolution fails
-		// and the ref is left as-is — normal non-darwin configs contain no
-		// refs, so this is a no-op for them).
-		inlineSecrets(out)
+	// Protect the complete mobile record. Do not consult the CLI's optional
+	// Keychain reference policy, even if its environment variables are set.
+	out := cfg
+	if !profilevault.Enabled() {
+		out, err = cfg.clone()
+		if err != nil {
+			return fmt.Errorf("cloning config: %w", err)
+		}
+		if dehydrateEnabled() {
+			dehydrate(out)
+		} else {
+			inlineSecrets(out)
+		}
 	}
 
 	data, err := json.MarshalIndent(out, "", "  ")
@@ -317,6 +322,13 @@ func Save(cfg *Config) error {
 		return fmt.Errorf("marshaling config: %w", err)
 	}
 
+	if profilevault.Enabled() {
+		defer clear(data)
+		data, err = profilevault.Seal(profilevault.Config, data)
+		if err != nil {
+			return err
+		}
+	}
 	if err := writeConfigFile(path, data); err != nil {
 		return fmt.Errorf("writing config: %w", err)
 	}

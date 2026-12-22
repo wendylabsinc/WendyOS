@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/profilevault"
 	"github.com/wendylabsinc/wendy/go/internal/shared/secretstore"
 )
 
@@ -36,10 +37,18 @@ func (s *fileStore) Get(key string) []byte {
 	if err != nil {
 		return nil
 	}
+	blob, err = profilevault.Open("tls-sessions/"+key+".tlssession", blob)
+	if err != nil {
+		return nil
+	}
 	return blob
 }
 
 func (s *fileStore) Put(key string, blob []byte) error {
+	blob, err := profilevault.Seal("tls-sessions/"+key+".tlssession", blob)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}

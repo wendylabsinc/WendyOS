@@ -57,8 +57,28 @@ class PlatformServices(private val context: Context) {
         // Android 10 and 11 deliver no scan results while system Location is off, even with the permission granted.
         if (scanning && Build.VERSION.SDK_INT < 31) check(context.getSystemService(LocationManager::class.java)?.isLocationEnabled != false) { "Turn on Location to discover nearby devices" }
     }
+
+    private fun profileRequest(args: JSONObject, operation: (ByteArray, ByteArray) -> ByteArray): String {
+        var input: ByteArray? = null
+        var output: ByteArray? = null
+        try {
+            val purpose = Base64.decode(args.getString("purpose"), Base64.DEFAULT)
+            input = Base64.decode(args.getString("data"), Base64.DEFAULT)
+            output = operation(purpose, input)
+            return Base64.encodeToString(output, Base64.NO_WRAP)
+        } catch (_: Exception) {
+            // Neither JSON excerpts nor Keystore details belong in the caller's error.
+            error("Android Keystore could not access the protected profile")
+        } finally {
+            input?.fill(0)
+            output?.fill(0)
+        }
+    }
+
     private fun dispatch(method: String, args: JSONObject): Any? {
         when (method) {
+            "profile.seal" -> return profileRequest(args, ProfileVault::seal)
+            "profile.open" -> return profileRequest(args, ProfileVault::open)
             "dns.query" -> {
                 // Wendy is excluded from its VPN, so its default network is the
                 // physical uplink. Never send fallback queries into another VPN.
