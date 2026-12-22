@@ -10,11 +10,12 @@ import "C"
 import (
 	"context"
 	"encoding/json"
-	"github.com/wendylabsinc/wendy/go/deviceclient"
-	"github.com/wendylabsinc/wendy/go/viewer"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/deviceclient"
+	"github.com/wendylabsinc/wendy/go/viewer"
 )
 
 type request struct {
@@ -23,36 +24,44 @@ type request struct {
 	Redirect string                `json:"redirect"`
 	Callback string                `json:"callback"`
 
-	Op     string `json:"op"`
-	Handle int64  `json:"handle"`
-	Tenant string `json:"tenant"`
-	Asset  string `json:"asset"`
-	ID     string `json:"id"`
-	Login  []byte `json:"login"`
+	OnlineOnly bool   `json:"onlineOnly"`
+	Op         string `json:"op"`
+	Handle     int64  `json:"handle"`
+	Tenant     string `json:"tenant"`
+	Asset      string `json:"asset"`
+	ID         string `json:"id"`
+	Login      []byte `json:"login"`
 }
 type reply struct {
-	URL     string                `json:"url,omitempty"`
-	Profile *deviceclient.Profile `json:"profile,omitempty"`
+	cancelLogin func()                // Private cleanup if the caller never receives the sign-in URL.
+	URL         string                `json:"url,omitempty"`
+	Profile     *deviceclient.Profile `json:"profile,omitempty"`
 
-	Handle  int64           `json:"handle,omitempty"`
-	Cameras []viewer.Camera `json:"cameras,omitempty"`
-	Error   string          `json:"error,omitempty"`
+	Handle  int64                `json:"handle,omitempty"`
+	Assets  []deviceclient.Asset `json:"assets,omitempty"`
+	Cameras []viewer.Camera      `json:"cameras,omitempty"`
+	Error   string               `json:"error,omitempty"`
 }
 
 var next atomic.Int64
 var objects sync.Map
 var connect = viewer.Connect
 
-func save(v any) reply { h := next.Add(1); objects.Store(h, v); return reply{Handle: h} }
-func call(r request) reply {
-	ctx, done := context.WithTimeout(context.Background(), 30*time.Second)
-	defer done()
+func save(v interface{ Close() }) reply {
+	h := next.Add(1)
+	objects.Store(h, v)
+	return reply{Handle: h}
+}
+func call(ctx context.Context, r request) reply {
+	if r.Op == "close" {
+		closeHandle(r.Handle)
+		return reply{}
+	}
+	if ctx.Err() != nil {
+		return reply{Error: viewer.Failure(ctx.Err())}
+	}
 	if r.Op == "account" {
-		a, e := deviceclient.NewAccount(r.Settings, nil)
-		if e != nil {
-			return reply{Error: viewer.Failure(e)}
-		}
-		return save(a)
+		return newAccount(r.Settings, nil, func() {})
 	}
 	if r.Op == "connect" {
 		d, e := connect(ctx, r.Login, r.Tenant, r.Asset)
@@ -61,52 +70,20 @@ func call(r request) reply {
 		}
 		return save(d)
 	}
-	if r.Op == "close" {
-		if v, ok := objects.LoadAndDelete(r.Handle); ok {
-			switch x := v.(type) {
-			case interface{ Close() }:
-				x.Close()
-			case *deviceclient.Account:
-				x.Cancel()
-			}
-		}
-		return reply{}
-	}
 	v, ok := objects.Load(r.Handle)
 	if !ok {
 		return reply{Error: "closed"}
 	}
 	switch x := v.(type) {
-	case *deviceclient.Account:
-		switch r.Op {
-		case "begin":
-			u, e := x.Begin(ctx, r.Email, r.Redirect)
-			return reply{URL: u, Error: viewer.Failure(e)}
-		case "complete":
-			profile, e := x.Complete(ctx, r.Callback)
-			if e != nil {
-				return reply{Error: viewer.Failure(e)}
-			}
-			return reply{Profile: &profile}
-		case "cancelLogin":
-			x.Cancel()
-			return reply{}
-		case "signOut":
-			return reply{Error: viewer.Failure(x.SignOut(ctx))}
-		case "connectAccount":
-			device, e := viewer.ConnectAccount(ctx, x, r.Asset)
-			if e != nil {
-				return reply{Error: viewer.Failure(e)}
-			}
-			return save(device)
-		}
+	case *accountHandle:
+		return x.call(ctx, r)
 	case *viewer.Device:
 		switch r.Op {
 		case "list":
 			cams, e := x.Cameras(ctx)
 			return reply{Cameras: cams, Error: viewer.Failure(e)}
 		case "open":
-			s, e := x.Open(context.Background(), r.ID)
+			s, e := x.OpenContext(ctx, context.Background(), r.ID)
 			if e != nil {
 				return reply{Error: viewer.Failure(e)}
 			}
@@ -115,18 +92,44 @@ func call(r request) reply {
 	}
 	return reply{Error: "invalid"}
 }
-func dispatch(raw []byte) []byte {
+func (r reply) discard() {
+	if r.cancelLogin != nil {
+		r.cancelLogin()
+	}
+	if r.Handle != 0 {
+		closeHandle(r.Handle)
+	}
+}
+
+func closeHandle(id int64) {
+	if v, ok := objects.LoadAndDelete(id); ok {
+		v.(interface{ Close() }).Close()
+	}
+}
+
+func dispatch(parent context.Context, raw []byte) reply {
 	var r request
 	if json.Unmarshal(raw, &r) != nil {
-		return []byte(`{"error":"invalid"}`)
+		return reply{Error: "invalid"}
 	}
-	out, _ := json.Marshal(call(r))
-	return out
+	ctx, done := context.WithTimeout(parent, 30*time.Second)
+	defer done()
+	response := call(ctx, r)
+	if ctx.Err() != nil {
+		response.discard()
+		return reply{Error: viewer.Failure(ctx.Err())}
+	}
+	return response
+}
+
+func encode(response reply) *C.char {
+	out, _ := json.Marshal(response)
+	return C.CString(string(out))
 }
 
 //export WendyCameraCall
 func WendyCameraCall(raw *C.char) *C.char {
-	return C.CString(string(dispatch([]byte(C.GoString(raw)))))
+	return encode(dispatch(context.Background(), []byte(C.GoString(raw))))
 }
 
 func readChunk(handle int64) ([]byte, string) {
