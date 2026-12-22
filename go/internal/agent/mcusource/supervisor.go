@@ -428,11 +428,12 @@ type meshRetry struct {
 const earlyFirstSampleTimeout = 15 * time.Second
 
 type earlyStream struct {
-	firstSample *time.Timer // armed only while a continuous subscription is open
-	keep        func()      // disarm the scheduled retry
+	firstSample *time.Timer     // armed only while a continuous subscription is open
+	waiting     map[uint32]bool // continuous channels still missing a usable sample
+	keep        func()          // disarm the scheduled retry
 }
 
-// Keep the scheduled discovery until the early stream delivers a frame
+// Keep the scheduled discovery until every continuous channel has delivered
 // or an event-only subscription succeeds.
 // In particular, a successful handshake can still be followed by a failed
 // manifest or subscription while discovery is refreshing the fallback.
@@ -442,7 +443,7 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 	defer cancel()
 	watch, stop := context.WithCancel(ctx)
 	defer stop()
-	// Either the first sample or the scheduled retry wins, never both.
+	// Either the last missing sample or the scheduled retry wins, never both.
 	var decide sync.Once
 	early := &earlyStream{
 		firstSample: time.NewTimer(0),
@@ -489,6 +490,9 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 		})
 	}()
 	delivered, err := s.streamCandidate(attempt, p, addr, early)
+	// Any sample reports a connected pairing, but a partial stream closing
+	// during discovery must not cancel the retry or reset the backoff.
+	delivered = delivered && len(early.waiting) == 0
 	// If setup failed during the browse, use its result even if the same
 	// address is still preferred. Close the old transport before redialing.
 	if delivered || errors.Is(err, errNothingToMount) || time.Now().Before(due) {
@@ -658,7 +662,12 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 		usedInputs[ch.InputId] = true
 	}
 	mediaCount := len(subs)
-	continuous := mediaCount > 0
+	if early != nil {
+		early.waiting = make(map[uint32]bool, mediaCount)
+		for _, id := range subs {
+			early.waiting[id] = true
+		}
+	}
 	selectedGeneric := make([]*sensorlinkpb.SensorDescriptor, 0, len(generic))
 	for _, ch := range generic {
 		if exclusiveInputs && usedInputs[ch.InputId] {
@@ -690,7 +699,9 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 		for _, ch := range selectedGeneric {
 			if _, ok := genericSamples[ch.ChannelId]; ok {
 				genericSamples[ch.ChannelId] = ch.GetSensor().GetSampleBytes()
-				continuous = continuous || ch.GetSensor().GetRateHz() > 0
+				if early != nil && ch.GetSensor().GetRateHz() > 0 {
+					early.waiting[ch.ChannelId] = true
+				}
 			}
 		}
 	}
@@ -724,7 +735,7 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 	closeStream = sync.OnceValue(closeStream)
 	defer closeStream()
 	if early != nil {
-		if continuous {
+		if len(early.waiting) > 0 {
 			// A mixed stream can close before its first sample. Stop its
 			// timer before starting the separate media-only handshake.
 			early.firstSample.Reset(earlyFirstSampleTimeout)
@@ -778,10 +789,13 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 		} else if publishGeneric == nil || !publishGeneric(f) {
 			continue
 		}
-		if !delivered {
-			if early != nil {
+		if early != nil && len(early.waiting) > 0 {
+			delete(early.waiting, f.ChannelID)
+			if len(early.waiting) == 0 {
 				early.keep()
 			}
+		}
+		if !delivered {
 			s.setConnected(p, true)
 			delivered = true
 		}
