@@ -33,7 +33,7 @@ import (
 // be closed by the caller even when the underlying channel is pooled.
 type Transport struct {
 	Probes             nearby.Probes
-	Pinned             func(address string) bool
+	Pinned             func(address string) (bool, error)
 	DialEnrolled       func(context.Context, string, *config.AuthConfig) (*grpcclient.AgentConnection, error)
 	DialNamed          func(context.Context, string) (*grpcclient.AgentConnection, *models.ExternalDevice, bool, error)
 	DialDirect         func(context.Context, string) (*grpcclient.AgentConnection, error)
@@ -93,9 +93,15 @@ func (t Transport) connect(ctx context.Context, selector string, allowLite bool)
 		return conn, nil, err
 	}
 	address := Address(selector)
-	if _, native := tunnelsession.FromContext(ctx); native && !strings.Contains(selector, "://") && !strings.HasPrefix(selector, "mesh:") && !strings.HasPrefix(selector, "vm:") && !strings.HasPrefix(selector, "wendy-lite:") && t.Pinned(address) {
-		conn, err := t.ConnectSecureLAN(ctx, address)
-		return conn, nil, err
+	if _, native := tunnelsession.FromContext(ctx); native && !strings.Contains(selector, "://") && !strings.HasPrefix(selector, "mesh:") && !strings.HasPrefix(selector, "vm:") && !strings.HasPrefix(selector, "wendy-lite:") {
+		pinned, err := t.Pinned(address)
+		if err != nil {
+			return nil, nil, err
+		}
+		if pinned {
+			conn, err := t.ConnectSecureLAN(ctx, address)
+			return conn, nil, err
+		}
 	}
 	conn, external, matched, err := t.DialNamed(ctx, selector)
 	if err != nil || conn != nil {

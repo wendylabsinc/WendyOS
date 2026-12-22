@@ -55,25 +55,25 @@ func TestVMImageSpaceUsesKnownImageSize(t *testing.T) {
 		}
 		return available, known
 	}
-	err := checkVMImageSpace(path, 2<<30)
+	err := vmDiskAvailBytes.Check(path, 2<<30)
 	for _, want := range []string{path, "needs at least 2.0 GiB", "only 1.0 GiB is free"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("space error = %v, want %q", err, want)
 		}
 	}
-	if err := checkVMImageSpace(path, 1<<30); err != nil {
+	if err := vmDiskAvailBytes.Check(path, 1<<30); err != nil {
 		t.Fatal(err)
 	}
 	available = 0
-	if err := checkVMImageSpace(path, 0); err != nil {
+	if err := vmDiskAvailBytes.Check(path, 0); err != nil {
 		t.Fatalf("unknown image size rejected: %v", err)
 	}
 	known = false
-	if err := checkVMImageSpace(path, 2<<30); err != nil {
+	if err := vmDiskAvailBytes.Check(path, 2<<30); err != nil {
 		t.Fatalf("unavailable volume information rejected: %v", err)
 	}
 	permission := fmt.Errorf("write failed: %w", os.ErrPermission)
-	if err := vmStorageError(permission, path, 2<<30, 16<<30); !errors.Is(err, permission) || err.Error() != permission.Error() {
+	if err := vmDiskAvailBytes.StorageError(permission, path, 2<<30, 16<<30); !errors.Is(err, permission) || err.Error() != permission.Error() {
 		t.Fatalf("non-space failure changed: %v", err)
 	}
 }

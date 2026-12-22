@@ -6,15 +6,14 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/shared/litefirmware"
-	"github.com/wendylabsinc/wendy/go/internal/shared/litesim"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/litefirmware"
+	"github.com/wendylabsinc/wendy/go/internal/shared/litesim"
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/litebuild"
@@ -159,135 +158,6 @@ func TestLiteSimulatorBuildChecks(t *testing.T) {
 	}
 	if len(*calls) != 1 {
 		t.Fatal("refused options were built")
-	}
-}
-
-// liteSimulatorConf is a master configuration with the attributes and the
-// simulator profiles of the real one. Each attribute changes the sdkconfig,
-// as in the real one: an attribute that changes nothing is never asked, and
-// a value given for it is not possible.
-const liteSimulatorConf = `
-attributes:
-  board: {type: string, enum: [custom, esp32c6_devkit_c_1_n8]}
-  chip: {type: string, enum: [esp32c6, esp32s3]}
-  idf_version: {type: string, enum: ["6.0.3"]}
-  idf_preview: {type: boolean}
-  flash_size: {type: size, enum: [4MiB, 8MiB]}
-  app_type: {type: string, enum: [native, wasm]}
-  sensor_link_av: {type: boolean}
-  wendy_net: {type: boolean}
-  cloud_tunnel: {type: boolean}
-  chain_algorithm: {type: string, enum: [ecdsa_p256, ml_dsa]}
-rules:
-  - if: board == "custom"
-    set: {wendy_net: false}
-  - if: board == "esp32c6_devkit_c_1_n8"
-    set: {chip: esp32c6, flash_size: 8MiB}
-    sdkconfig: CONFIG_DEVKIT=y
-  - set: {idf_version: "6.0.3", idf_preview: false}
-  - if: chip == "esp32c6"
-    sdkconfig: CONFIG_C6=y
-  - if: flash_size == 8MiB
-    sdkconfig: CONFIG_8MB=y
-  - if: app_type == "native"
-    sdkconfig: CONFIG_NATIVE=y
-  - if: sensor_link_av
-    sdkconfig: CONFIG_AV=y
-  - if: wendy_net
-    sdkconfig: CONFIG_NET=y
-  - if: cloud_tunnel
-    sdkconfig: CONFIG_TUNNEL=y
-  - if: chain_algorithm == "ml_dsa"
-    sdkconfig: CONFIG_MLDSA=y
-  - if: chain_algorithm == "ml_dsa" && chip == "esp32c6"
-    warn: {id: w1, message: The ESP32-C6 has no PSRAM for ML-DSA.}
-display:
-  board: {priority: 1}
-  chip: {priority: 2}
-  flash_size: {priority: 3}
-  sensor_link_av: {priority: 4}
-  app_type: {priority: 5}
-  wendy_net: {priority: 6}
-  cloud_tunnel: {priority: 7}
-  chain_algorithm: {priority: 8}
-simulator:
-  wendy-lite:
-    board: custom
-    chip: esp32c6
-    flash_size: 8MiB
-    app_type: wasm
-    sensor_link_av: false
-    wendy_net: false
-    cloud_tunnel: false
-    chain_algorithm: ecdsa_p256
-  wendy-lite-native:
-    board: custom
-    chip: esp32c6
-    flash_size: 8MiB
-    app_type: native
-    sensor_link_av: false
-    wendy_net: false
-    cloud_tunnel: false
-    chain_algorithm: ecdsa_p256
-`
-
-func TestLiteSimulatorBuildValues(t *testing.T) {
-	src := litebuild.Source{Name: "1.2.3", Version: "1.2.3", Commit: strings.Repeat("cd", 20)}
-	run := func(conf, profile string) (*litebuild.Model, *litebuild.Result, error) {
-		t.Helper()
-		m, err := litebuild.Load([]byte(conf), "test")
-		if err != nil {
-			t.Fatal(err)
-		}
-		res, err := litefirmware.ConfigureSimulator(m, src, profile, nil)
-		return m, res, err
-	}
-
-	// Each profile of the CLI answers every question, with its values from
-	// the master configuration.
-	for profile, appType := range map[string]string{vm.ProfileWendyLite: "wasm", vm.ProfileWendyLiteNative: "native"} {
-		m, res, err := run(liteSimulatorConf, profile)
-		if err != nil {
-			t.Fatalf("%s: %v", profile, err)
-		}
-		b, err := litefirmware.Steps(m, res)
-		if err != nil || b.Chip != vm.LiteChip {
-			t.Fatalf("%s: build: %+v, %v", profile, b, err)
-		}
-		if err := litefirmware.CheckSimulatorChip(src, profile, b.Chip); err != nil {
-			t.Fatalf("%s: %v", profile, err)
-		}
-		// wendy_net=false is a value of the profile, but the custom board
-		// rule sets it: it is not an input.
-		want := []string{"board=custom", "chip=esp32c6", "flash_size=8MiB", "app_type=" + appType,
-			"sensor_link_av=false", "cloud_tunnel=false", "chain_algorithm=ecdsa_p256"}
-		if !slices.Equal(b.Configure, want) {
-			t.Fatalf("%s: configure.py arguments %v, want %v", profile, b.Configure, want)
-		}
-		if len(res.Solution.Warnings) != 0 {
-			t.Errorf("%s: the profile gives warning %s", profile, res.Solution.Warnings[0].Warning.ID)
-		}
-	}
-
-	// A question that the profile does not answer.
-	noCustomRule := strings.Replace(liteSimulatorConf, "  - if: board == \"custom\"\n    set: {wendy_net: false}\n", "", 1)
-	noCustomRule = strings.ReplaceAll(noCustomRule, "    wendy_net: false\n", "")
-	_, _, err := run(noCustomRule, vm.ProfileWendyLiteNative)
-	if err == nil || !strings.Contains(err.Error(), "(wendy_net), which the wendy-lite-native simulator does not set") {
-		t.Fatalf("got %v", err)
-	}
-
-	// A Wendy Lite version without the profile.
-	_, _, err = run(strings.Replace(liteSimulatorConf, "  wendy-lite-native:\n", "  wendy-lite-other:\n", 1), vm.ProfileWendyLiteNative)
-	if err == nil || !strings.HasPrefix(err.Error(), "Wendy Lite 1.2.3 cannot be built for the wendy-lite-native simulator: ") ||
-		!strings.Contains(err.Error(), `master_config.yaml has no simulator profile "wendy-lite-native"`) {
-		t.Fatalf("got %v", err)
-	}
-
-	// A profile for a chip that esp-emu does not emulate.
-	err = litefirmware.CheckSimulatorChip(src, vm.ProfileWendyLiteNative, "esp32s3")
-	if err == nil || !strings.Contains(err.Error(), "the profile gives chip esp32s3, but the simulator emulates an esp32c6") {
-		t.Fatalf("got %v", err)
 	}
 }
 

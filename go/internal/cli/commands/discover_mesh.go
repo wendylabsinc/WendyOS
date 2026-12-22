@@ -3,14 +3,11 @@ package commands
 import (
 	"context"
 	"fmt"
-	"strings"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshstatus"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
@@ -35,13 +32,7 @@ func meshCollection(snapshot sessionbroker.OperatorDirectory) ([]models.MeshDevi
 }
 
 func readMeshDiscovery(parent context.Context) sessionbroker.OperatorDirectory {
-	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
-	defer cancel()
-	snapshot, _ := meshDirectoryRead(ctx)
-	if snapshot.State == "" {
-		snapshot.State = "not-connected"
-	}
-	return snapshot
+	return meshconnect.Directory(parent, meshDirectoryRead)
 }
 
 type meshSnapshotMsg struct {
@@ -109,27 +100,7 @@ func reconcileMeshPicker(m devicePickerModel, snapshot sessionbroker.OperatorDir
 }
 
 func connectMeshName(ctx context.Context, name string, suppress bool) (*SelectedDevice, bool, error) {
-	if name == "" || providers.ProviderForKey(name) != nil || strings.ContainsAny(name, "./:[") {
-		return nil, false, nil
-	}
-	snapshot := readMeshDiscovery(ctx)
-	var matches []sessionbroker.OperatorTargetInfo
-	for _, d := range snapshot.Devices {
-		if snapshot.State != "ready" || clockskew.Passed(time.UnixMilli(d.Expires), time.Now()) {
-			continue
-		}
-		if d.Device == name || strings.EqualFold(d.Name, name) {
-			matches = append(matches, d)
-		}
-	}
-	if len(matches) == 0 {
-		return nil, false, nil
-	}
-	if len(matches) > 1 {
-		return nil, true, fmt.Errorf("mesh name %q is ambiguous; select the canonical mesh://tenant/device identity", name)
-	}
-	picked, _, err := connectNamedDeviceSelector(ctx, matches[0].Selector, suppress)
-	return picked, true, err
+	return commandRoutes(suppress).MeshName(ctx, name)
 }
 
 func withoutLANPickerItem(item tui.PickerItem, dev models.LANDevice) (tui.PickerItem, bool) {

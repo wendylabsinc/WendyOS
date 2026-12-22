@@ -2,14 +2,15 @@ package commands
 
 import (
 	"context"
-	"net"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/lanprobe"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -44,7 +45,7 @@ func advertisedAgentPort(isMTLS bool) int {
 // usbDirectPreDialTimeout bounds the liveness gate below. A live agent on a USB
 // link completes the TCP handshake in milliseconds; a dead peer costs one NDP
 // neighbor-resolution attempt instead of the full probe budget.
-const usbDirectPreDialTimeout = time.Second
+const usbDirectPreDialTimeout = lanprobe.PreDialTimeout
 
 // usbDirectPreDialFn is a seam for tests.
 var usbDirectPreDialFn = usbDirectPreDial
@@ -64,38 +65,12 @@ func usbDirectPreDial(ctx context.Context, cand discovery.USBDirectCandidate) bo
 	return anyAgentPortAnswers(ctx, cand.HostPort)
 }
 
-// anyAgentPortAnswers reports whether a TCP connect succeeds on either agent
-// port at the addresses addrForPort builds, within usbDirectPreDialTimeout.
 func anyAgentPortAnswers(ctx context.Context, addrForPort func(port int) string) bool {
-	return anyPortAnswers(ctx, addrForPort, []int{agentdial.DefaultPort, agentdial.DefaultPort + agentdial.MTLSPortOffset}, usbDirectPreDialTimeout)
+	return lanprobe.AnyAgentPortAnswers(ctx, addrForPort)
 }
 
-// anyPortAnswers reports whether a TCP connect completes within timeout on
-// any of ports at the addresses addrForPort builds. A refused or failed dial
-// does not count. All are dialed concurrently so a dead peer costs one
-// timeout rather than one per port.
 func anyPortAnswers(ctx context.Context, addrForPort func(port int) string, ports []int, timeout time.Duration) bool {
-	dialCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	answered := make(chan bool, len(ports))
-	for _, port := range ports {
-		go func(port int) {
-			conn, err := (&net.Dialer{}).DialContext(dialCtx, "tcp", addrForPort(port))
-			if err != nil {
-				answered <- false
-				return
-			}
-			conn.Close()
-			answered <- true
-		}(port)
-	}
-	for range ports {
-		if <-answered {
-			return true
-		}
-	}
-	return false
+	return lanprobe.AnyPortAnswers(ctx, addrForPort, ports, timeout)
 }
 
 // probeUSBDirectDevices dials the well-known USB link-local address on every
