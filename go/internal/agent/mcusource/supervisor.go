@@ -421,14 +421,16 @@ func (s *Supervisor) connectCandidate(ctx context.Context, p SensorPairing, pend
 	if pending == nil || pending.at.IsZero() {
 		return connect(ctx)
 	}
+	due := pending.at
 	setup, cancel := context.WithCancel(ctx)
+	defer cancel()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		select {
 		case <-setup.Done():
 			return
-		case <-time.After(time.Until(pending.at)):
+		case <-time.After(time.Until(due)):
 			// One scheduled lookup covers the whole attempt. If this
 			// candidate fails later, the fallback must not restart it.
 			pending.at = time.Time{}
@@ -447,7 +449,12 @@ func (s *Supervisor) connectCandidate(ctx context.Context, p SensorPairing, pend
 	// Keep the full native setup budget for an unchanged endpoint. Stop
 	// discovery before the manifest or subscription can begin.
 	err := connect(setup)
-	cancel()
+	// A failed dial can finish midway through the scheduled browse.
+	// Wait for it before dialing a fallback. With no fallback the
+	// pairing loop already retries discovery at the original deadline.
+	if err == nil || len(pending.known) == 1 || time.Now().Before(due) {
+		cancel()
+	}
 	<-done
 	if pending.replacement != nil {
 		return context.Canceled
