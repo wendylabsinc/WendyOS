@@ -53,7 +53,7 @@ for platform in ${PLATFORMS:-macosx iphoneos iphonesimulator}; do
 done
 xcodebuild -create-xcframework "${args[@]}" -output "$out/WendyNative.xcframework"
 if [[ -n "${SDK_OUTPUT:-}" ]]; then
-    cp -R Package.swift Sources "$SDK_OUTPUT/"
+    cp -R Package.swift README.md Sources "$SDK_OUTPUT/"
     mkdir "$SDK_OUTPUT/Playback"
     cp -R Playback/Sources "$SDK_OUTPUT/Playback/"
     cd "$SDK_OUTPUT"
