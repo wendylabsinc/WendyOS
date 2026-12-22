@@ -1,0 +1,164 @@
+import Combine
+import Foundation
+import Observation
+import Synchronization
+import WendyCamera
+import XCTest
+
+final class SessionTests: XCTestCase {
+    private var settings: Account.Settings {
+        Account.Settings(
+            authBase: "https://identity.example.invalid", clientID: "orchard",
+            identityResource: "https://pki.example.invalid/identity",
+            identityEndpoint: "https://identity.example.invalid/v1/identity/certificate",
+            cloudResource: "https://cloud.example.invalid/api", cloudGRPC: "api.example.invalid:443",
+            relayIssuer: "https://api.example.invalid")
+    }
+
+    @MainActor func testSnapshotsAndIndependentConnections() async throws {
+        let session = CameraSession()
+        let other = CameraSession()
+        defer { session.close(); other.close() }
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = session.snapshot
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+
+        var activities: [CameraSession.Activity?] = []
+        let subscription = session.publisher.sink { activities.append($0.activity) }
+        defer { subscription.cancel() }
+        try await session.connect(tenant: "fixture", asset: "a", login: Data([1]))
+        XCTAssertTrue(changed.withLock { $0 })
+        XCTAssertEqual(activities, [nil, .connecting(assetID: "a"), nil])
+        let connection = try XCTUnwrap(session.snapshot.connection)
+        XCTAssertEqual(connection.cameras.map(\.id), ["front", "loss", "auth"])
+
+        var replayed: CameraSession.Snapshot?
+        let late = session.publisher.sink { replayed = $0 }
+        XCTAssertEqual(replayed?.connection?.assetID, "a")
+        late.cancel()
+
+        try await session.refreshCameras()
+        XCTAssertEqual(Array(activities.suffix(2)), [.refreshingCameras, nil])
+        try await other.connect(tenant: "fixture", asset: "b", login: Data([2]))
+        session.disconnect()
+        XCTAssertNil(session.snapshot.connection)
+        do {
+            _ = try await connection.device.cameras()
+            XCTFail("Disconnect should close the session-owned device")
+        } catch CameraError.closed {}
+        try await other.refreshCameras()
+        XCTAssertEqual(other.snapshot.connection?.assetID, "b")
+    }
+
+    @MainActor func testExpiredAccountClearsStaleData() async throws {
+        let session = CameraSession()
+        defer { session.close() }
+        // Report a profile without installing credentials to force the next
+        // inventory call down the same path as a revoked session.
+        let profile = try JSONDecoder().decode(Account.Profile.self, from: Data(#"{"tenant":"first"}"#.utf8))
+        try await session.authenticate(settings: settings) { _ in profile }
+        XCTAssertEqual(session.snapshot.profile, profile)
+        do {
+            try await session.refreshAssets(onlineOnly: true)
+            XCTFail("Missing credentials should force sign-in")
+        } catch CameraError.signIn {}
+        XCTAssertEqual(session.snapshot.error, .signIn)
+        XCTAssertNil(session.snapshot.profile)
+        XCTAssertNil(session.snapshot.assets)
+        XCTAssertNil(session.snapshot.activity)
+        try await session.authenticate(settings: settings) { _ in profile }
+        try await session.signOut()
+        XCTAssertNil(session.snapshot.profile)
+        XCTAssertNil(session.snapshot.error)
+    }
+
+    @MainActor func testReplacementDiscardsLateBrowserResult() async throws {
+        let session = CameraSession()
+        defer { session.close() }
+        let old = try JSONDecoder().decode(Account.Profile.self, from: Data(#"{"tenant":"old"}"#.utf8))
+        let new = try JSONDecoder().decode(Account.Profile.self, from: Data(#"{"tenant":"new"}"#.utf8))
+        let (entered, ready) = AsyncStream.makeStream(of: Void.self)
+        var resume: CheckedContinuation<Void, Never>?
+        let settings = settings
+        let first = Task {
+            defer { ready.finish() }
+            try await session.authenticate(settings: settings) { _ in
+                await withCheckedContinuation { continuation in
+                    resume = continuation
+                    ready.finish()
+                }
+                return old
+            }
+        }
+        for await _ in entered {}
+        XCTAssertEqual(session.snapshot.activity, .authenticating)
+        try await session.authenticate(settings: settings) { _ in new }
+        resume?.resume()
+        do {
+            try await first.value
+            XCTFail("The older operation must be cancelled")
+        } catch is CancellationError {}
+        XCTAssertEqual(session.snapshot.profile, new)
+        XCTAssertNil(session.snapshot.error)
+    }
+
+    @MainActor func testCallerAndExplicitCancellationReachBrowser() async throws {
+        let session = CameraSession()
+        defer { session.close() }
+        let settings = settings
+        let redirect = try XCTUnwrap(URL(string: "https://orchard.example.invalid/auth/callback"))
+        for cancelCaller in [true, false] {
+            let (entered, ready) = AsyncStream.makeStream(of: Void.self)
+            var presenterCancelled = false
+            let task = Task {
+                defer { ready.finish() }
+                try await session.authenticate(settings: settings) { account in
+                    try await account.signIn(redirect: redirect) { _ in
+                        ready.finish()
+                        do { try await Task.sleep(for: .seconds(5)) }
+                        catch is CancellationError {
+                            presenterCancelled = true
+                            throw CancellationError()
+                        }
+                        return redirect
+                    }
+                }
+            }
+            for await _ in entered {}
+            if cancelCaller { task.cancel() } else { session.cancel() }
+            do {
+                try await task.value
+                XCTFail("The browser should have been cancelled")
+            } catch is CancellationError {}
+            XCTAssertTrue(presenterCancelled)
+            XCTAssertNil(session.snapshot.activity)
+            XCTAssertNil(session.snapshot.error)
+            XCTAssertNil(session.snapshot.profile)
+        }
+    }
+
+    @MainActor func testCloseDuringConnectPreventsResurrection() async throws {
+        let session = CameraSession()
+        let subscription = session.publisher.sink { snapshot in
+            if case .connecting = snapshot.activity { session.close() }
+        }
+        var seen: [CameraSession.Activity?] = []
+        let observer = session.publisher.sink { seen.append($0.activity) }
+        defer { subscription.cancel(); observer.cancel() }
+        do {
+            try await session.connect(tenant: "fixture", asset: "a", login: Data([1]))
+            XCTFail("Close should supersede connection setup")
+        } catch is CancellationError {}
+        XCTAssertNil(session.snapshot.connection)
+        XCTAssertNil(session.snapshot.activity)
+        XCTAssertNil(session.snapshot.error)
+        XCTAssertEqual(seen, [nil, .connecting(assetID: "a"), nil])
+        subscription.cancel()
+        try await session.connect(tenant: "fixture", asset: "b", login: Data([2]))
+        XCTAssertEqual(session.snapshot.connection?.assetID, "b")
+        session.close()
+    }
+}

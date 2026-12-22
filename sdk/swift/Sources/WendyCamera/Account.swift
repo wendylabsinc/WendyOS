@@ -34,7 +34,7 @@ public final class Account: Sendable {
         }
     }
 
-    public struct Profile: Decodable, Sendable {
+    public struct Profile: Decodable, Equatable, Sendable {
         public let tenant: String
         public let email, name, subject, principal, issuer, organization: String?
         public let profileWarning: String?
