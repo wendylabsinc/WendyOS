@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/wendylabsinc/wendy/go/camera"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -275,11 +276,10 @@ func listCamerasForChoice(cmd *cobra.Command, sub string) error {
 		return err
 	}
 
-	resp, err := conn.VideoService.ListVideoDevices(ctx, &agentpb.ListVideoDevicesRequest{})
+	devices, err := camera.List(ctx, conn.VideoService, camera.ListOptions{})
 	if err != nil {
 		return fmt.Errorf("listing cameras: %w", err)
 	}
-	devices := resp.GetDevices()
 	if len(devices) == 0 {
 		return fmt.Errorf("no cameras found on this device")
 	}

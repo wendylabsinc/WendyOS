@@ -19,8 +19,8 @@ import (
 	"golang.org/x/term"
 
 	"github.com/wendylabsinc/wendy/go/camera"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/streamreason"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
@@ -118,33 +118,19 @@ func newCameraListCmd() *cobra.Command {
 				return err
 			}
 
-			var devices []*agentpb.VideoDevice
-			if refresh {
-				// --refresh runs a discovery round on the device before listing, so a
-				// camera that just came online shows up without waiting for the
-				// agent's own periodic discovery loop.
-				// Its listing always includes unpaired cameras; they are filtered
-				// here, as for ListVideoDevices below.
-				resp, err := conn.VideoService.RefreshCameras(ctx, &agentpb.RefreshCamerasRequest{})
-				if err != nil {
-					if macErr := macOSBetaUnsupportedFeatureError(ctx, conn.AgentService, err, "Camera listing"); macErr != nil {
-						return fmt.Errorf("refreshing cameras: %w", macErr)
-					}
-					return fmt.Errorf("refreshing cameras: %w", err)
+			// Request all cameras so the table can report the number hidden.
+			devices, err := camera.List(ctx, conn.VideoService, camera.ListOptions{
+				Refresh: refresh, IncludeUnpaired: true,
+			})
+			if err != nil {
+				action := "listing cameras"
+				if refresh {
+					action = "refreshing cameras"
 				}
-				devices = resp.GetDevices()
-			} else {
-				// Unpaired cameras are always fetched and filtered here, so the
-				// listing can say how many it hid, and an older agent that lists
-				// them regardless is shown the same way.
-				resp, err := conn.VideoService.ListVideoDevices(ctx, &agentpb.ListVideoDevicesRequest{IncludeUnpaired: true})
-				if err != nil {
-					if macErr := macOSBetaUnsupportedFeatureError(ctx, conn.AgentService, err, "Camera listing"); macErr != nil {
-						return fmt.Errorf("listing cameras: %w", macErr)
-					}
-					return fmt.Errorf("listing cameras: %w", err)
+				if macErr := macOSBetaUnsupportedFeatureError(ctx, conn.AgentService, err, "Camera listing"); macErr != nil {
+					err = macErr
 				}
-				devices = resp.GetDevices()
+				return fmt.Errorf("%s: %w", action, err)
 			}
 
 			return renderCameraList(cmd.OutOrStdout(), devices, all, cameraShareRows(ctx, conn))
@@ -168,7 +154,9 @@ func newCameraListCmd() *cobra.Command {
 func renderCameraList(w io.Writer, devices []*agentpb.VideoDevice, all bool, shares map[string]map[string]string) error {
 	hidden := 0
 	if !all {
-		devices, hidden = withoutUnpairedCameras(devices)
+		kept := camera.PairedAndLocal(devices)
+		hidden = len(devices) - len(kept)
+		devices = kept
 	}
 	if jsonOutput {
 		if devices == nil {
@@ -226,19 +214,6 @@ func cameraShareRows(ctx context.Context, conn *grpcclient.AgentConnection) map[
 		}
 	}
 	return rows
-}
-
-// withoutUnpairedCameras drops network cameras that have no stored login and
-// reports how many it dropped.
-func withoutUnpairedCameras(devices []*agentpb.VideoDevice) ([]*agentpb.VideoDevice, int) {
-	kept := make([]*agentpb.VideoDevice, 0, len(devices))
-	for _, d := range devices {
-		if d.GetTransport() == agentpb.VideoTransport_VIDEO_TRANSPORT_IP && !d.GetHasCredentials() {
-			continue
-		}
-		kept = append(kept, d)
-	}
-	return kept, len(devices) - len(kept)
 }
 
 func printHiddenCamerasHint(w io.Writer, hidden int) {
@@ -534,7 +509,7 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 			// below is skipped, because the camera has already been named
 			// exactly.
 			if stableID == "" && !cmd.Flags().Changed("id") {
-				listed, err := conn.VideoService.ListVideoDevices(ctx, &agentpb.ListVideoDevicesRequest{})
+				listed, err := camera.List(ctx, conn.VideoService, camera.ListOptions{})
 				if err != nil {
 					return fmt.Errorf("listing cameras: %w", err)
 				}
@@ -542,7 +517,7 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 				if !nonInteractive && isInteractiveTerminal() {
 					picker = pickCamera
 				}
-				chosen, err := resolveCameraID(listed.GetDevices(), deviceID, false, picker)
+				chosen, err := resolveCameraID(listed, deviceID, false, picker)
 				if err != nil {
 					return err
 				}

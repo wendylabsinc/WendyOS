@@ -44,6 +44,7 @@ func TestCameraViewNonInteractiveSelection(t *testing.T) {
 		wantErr  string
 	}{
 		{name: "one camera", devices: []*agentpb.VideoDevice{usbCam(42, "front")}, wantID: 42, listed: true},
+		{name: "legacy agent includes unpaired", devices: []*agentpb.VideoDevice{{Id: 2, Transport: agentpb.VideoTransport_VIDEO_TRANSPORT_IP}, usbCam(42, "front")}, wantID: 42, listed: true},
 		{name: "explicit zero", args: []string{"--id", "0"}},
 		{name: "stable identity", args: []string{"--stable-id", "usb-front"}, stableID: "usb-front"},
 		{name: "ambiguous cameras", devices: []*agentpb.VideoDevice{usbCam(0, "front"), usbCam(1, "rear")}, listed: true, wantErr: "multiple cameras found; pass --id"},
