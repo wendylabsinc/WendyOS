@@ -46,7 +46,11 @@ type live struct {
 }
 
 func (l live) ListVideoDevices(ctx context.Context, _ *pb.ListVideoDevicesRequest, _ ...grpc.CallOption) (*pb.ListVideoDevicesResponse, error) {
-	return &pb.ListVideoDevicesResponse{Devices: []*pb.VideoDevice{{StableId: "front"}, nil, {StableId: "thermal", Thermal: &pb.ThermalCamera{}}}}, ctx.Err()
+	return &pb.ListVideoDevicesResponse{Devices: []*pb.VideoDevice{
+		{StableId: "front"}, nil,
+		{StableId: "thermal", Thermal: &pb.ThermalCamera{}},
+		{StableId: "unpaired", Transport: pb.VideoTransport_VIDEO_TRANSPORT_IP},
+	}}, ctx.Err()
 }
 func (l live) StreamVideo(ctx context.Context, r *pb.StreamVideoRequest, _ ...grpc.CallOption) (grpc.ServerStreamingClient[pb.VideoFrame], error) {
 	if r.StableId != "front" || r.DeviceId != 0 {
