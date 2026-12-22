@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"github.com/wendylabsinc/wendy/go/internal/shared/registrykey"
 	"io"
 	"math/big"
 	"net/url"
@@ -355,7 +356,7 @@ func (w *secretWorld) session(base *config.AuthConfig, subject string, key hpke.
 		}
 	}
 	op.key, op.keyID, op.roots = key, registrycrypto.KeyID(key.PublicKey().Bytes()), []*x509.Certificate{w.ca}
-	if err := bindRegistryKey(context.Background(), op.conn, op.auth, key); err != nil {
+	if err := registrykey.Bind(context.Background(), op.conn, op.auth, key); err != nil {
 		w.t.Fatal(err)
 	}
 	return &op
@@ -766,7 +767,7 @@ func TestApprovalKeepsTheExistingKeyAndIsOptIn(t *testing.T) {
 	} else {
 		clear(key)
 	}
-	if err := bindRegistryKey(context.Background(), w.op.conn, w.op.auth, w.op.key); err != nil {
+	if err := registrykey.Bind(context.Background(), w.op.conn, w.op.auth, w.op.key); err != nil {
 		t.Fatalf("registering the approved key again: %v", err)
 	}
 	if _, keys, _, err := w.op.mySessions(context.Background()); err != nil || len(keys) != 1 || !keys[0].Approved {
@@ -996,7 +997,7 @@ func TestApprovalKeyDerivation(t *testing.T) {
 		raw, _ := priv.Bytes()
 		before := bytes.Clone(raw)
 		for range 2 {
-			k, err := approvalKey(priv)
+			k, err := registrykey.ApprovalKey(priv)
 			if err != nil {
 				t.Fatal(err)
 			}

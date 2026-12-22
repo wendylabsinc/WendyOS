@@ -15,11 +15,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
-	clitimesync "github.com/wendylabsinc/wendy/go/internal/cli/timesync"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/timeproof"
 	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	"google.golang.org/grpc"
 )
@@ -316,6 +316,6 @@ func completeLegacyLogin(ctx context.Context, cloudDashboard, cloudGRPC string, 
 	}); err != nil {
 		return nil, "", fmt.Errorf("saving config: %w", err)
 	}
-	clitimesync.CacheProof(ctx)
+	timeproof.CacheProof(ctx)
 	return issueResp.GetWarnings(), privateKeyAlgorithm(privateKeyPEM), nil
 }

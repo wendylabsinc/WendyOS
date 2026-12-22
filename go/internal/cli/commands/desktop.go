@@ -5,16 +5,16 @@ package commands
 import (
 	"context"
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
-
 	"os"
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
+	"github.com/wendylabsinc/wendy/go/internal/shared/browserlogin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 )
 
 type DesktopDevice = discovery.Target
@@ -107,29 +107,9 @@ func DesktopRecordingConnect(ctx context.Context, selector string, secureLAN boo
 	})
 }
 
-// DesktopLogin always starts an interactive sign-in. A service-account key
-// intended for scripts must never change the identity selected by the UI.
+// DesktopLogin starts an interactive native sign-in.
 func DesktopLogin(ctx context.Context, development bool, openURL func(string)) error {
-	if openURL == nil {
-		return errors.New("browser sign-in needs a URL handler")
-	}
-	return runOIDCLogin(ctx, desktopLoginOptions(development), oidcLoginHooks{authorize: openURL})
-}
-
-func desktopLoginOptions(development bool) oidcLoginOptions {
-	target := productionCloudLoginTarget
-	if development {
-		target = developmentCloudLoginTarget
-	}
-	return oidcLoginOptions{
-		AuthorizationBase: target.authBase,
-		ClientID:          defaultLoginClientID,
-		CloudResource:     target.cloudResource,
-		IdentityResource:  defaultPKIIdentityResource,
-		IdentityEndpoint:  target.identityEndpoint,
-		CloudURL:          target.cloudDashboard,
-		CloudGRPC:         target.cloudGRPC,
-	}
+	return browserlogin.Interactive(ctx, development, openURL)
 }
 
 // DesktopConnectSecureLAN dials an advertised enrolled agent using only the
