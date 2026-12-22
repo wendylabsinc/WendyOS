@@ -65,7 +65,8 @@ jobs:
           from pathlib import Path
           paths = Path(os.environ['RUNNER_TEMP'], 'pr-files').read_bytes().split(b'\0')
           prefixes = (b'go/', b'sdk/bridge/', b'Proto/', b'.github/actions/setup-go-ci/')
-          files = (b'go.mod', b'go.sum', b'.github/workflows/pr-checks.yml')
+          files = (b'go.mod', b'go.sum', b'.github/workflows/pr-checks.yml',
+                   b'.github/scripts/check-native-independence.sh')
           relevant = any(path.startswith(prefixes) or path in files for path in paths)
           print(f'go={str(relevant).lower()}')
           PYTHON
@@ -78,6 +79,9 @@ jobs:
       - name: Install system dependencies
         if: steps.scope.outputs.go == 'true'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libusb-1.0-0-dev
+      - name: Check native dependency graphs with cgo
+        if: steps.scope.outputs.go == 'true'
+        run: bash .github/scripts/check-native-independence.sh deps
       - name: Run short Go unit tests
         if: steps.scope.outputs.go == 'true'
         working-directory: go
