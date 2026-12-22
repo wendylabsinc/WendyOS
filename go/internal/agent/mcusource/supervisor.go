@@ -450,6 +450,7 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 		keep:        func() { decide.Do(stop) },
 	}
 	early.firstSample.Stop()
+	var confirmedLAN bool
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -462,7 +463,12 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 			pending.at = time.Time{}
 		}
 		lookup, end := context.WithTimeout(watch, 5*time.Second)
-		current, _ := s.resolveSource(lookup, p)
+		resolve := newSourceResolver(s.meshSources, func(ctx context.Context, pair SensorPairing) ([]string, bool) {
+			lan, ok := resolvePairingLANAddrs(ctx, pair)
+			confirmedLAN = ok && slices.Contains(lan, addr)
+			return lan, ok
+		})
+		current, _ := resolve(lookup, p)
 		end()
 		if watch.Err() != nil {
 			return
@@ -503,6 +509,13 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 	}
 	cancel()
 	<-done
+	// A mixed refusal reached the authenticated source. If the scheduled
+	// browse also confirmed that LAN address, retry it once without risking
+	// a missed announcement on a second browse. Refresh any mesh fallback.
+	if confirmedLAN && !pending.retry && ctx.Err() == nil && errors.Is(err, errMixedSensorStartup) {
+		pending.retry = true
+		pending.replacement = append([]string{addr}, s.meshSources.addresses(p)...)
+	}
 	return delivered, err
 }
 

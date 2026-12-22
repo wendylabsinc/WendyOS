@@ -244,7 +244,7 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 		{name: "mixed stream closes during lookup", mixed: true, setup: 12500 * time.Millisecond, sendOn: 2, want: retried},
 		{name: "mixed stream closes just after lookup", mixed: true, setup: 13100 * time.Millisecond, sendOn: 2,
 			want: []time.Duration{44 * time.Second, 58100 * time.Millisecond}},
-		{name: "mixed stream closes after slow setup", mixed: true, setup: 33 * time.Second, sendOn: 2,
+		{name: "mixed stream closes after slow setup", mixed: true, setup: 33 * time.Second, change: 77500 * time.Millisecond, sendOn: 2,
 			want: []time.Duration{44 * time.Second, 78 * time.Second}},
 		{name: "regular mixed retry itself stays silent", mixed: true, setup: 33 * time.Second,
 			want: []time.Duration{44 * time.Second, 78 * time.Second}},
@@ -385,6 +385,7 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 		first            []uint32 // camera 1, generic sensor 3
 		drop             bool
 		busyUntil, setup time.Duration
+		lanAt            time.Duration
 		want             []time.Duration
 		frames, samples  int
 	}{
@@ -395,6 +396,9 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 		{name: "both ready", rate: 10, first: []uint32{1, 3}, want: early, frames: 1, samples: 1},
 		{name: "periodic sensor temporarily busy", rate: 10, busyUntil: 45 * time.Second, want: retry, frames: 1, samples: 1},
 		{name: "button temporarily busy", busyUntil: 45 * time.Second, want: retry, frames: 1, samples: 1},
+		{name: "scheduled LAN confirmation survives refusal", rate: 10, lanAt: 54750 * time.Millisecond,
+			busyUntil: 57500 * time.Millisecond, setup: 2 * time.Second,
+			want: []time.Duration{55 * time.Second, 57 * time.Second}, frames: 1, samples: 1},
 		{name: "refusal just after lookup", rate: 10, busyUntil: 58 * time.Second, setup: 13100 * time.Millisecond,
 			want: []time.Duration{44 * time.Second, 58100 * time.Millisecond}, frames: 1, samples: 1},
 		{name: "refusal after slow setup", rate: 10, busyUntil: 78 * time.Second, setup: 33 * time.Second,
@@ -413,7 +417,19 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 				saved := browseContinuousFn
 				defer func() { browseContinuousFn = saved }()
 				browseContinuousFn = func(ctx context.Context, serviceType string) (<-chan discovery.MDNSService, error) {
-					browse, _ := scriptedBrowse(t)
+					var sightings []discovery.MDNSService
+					if tc.lanAt > 0 && time.Since(start) >= tc.lanAt {
+						// LAN answers at 55s and again on the scheduled lookup
+						// at 56s. An extra browse at refusal would miss it.
+						if time.Since(start) > 56*time.Second {
+							t.Error("repeated the completed LAN lookup")
+						} else {
+							sightings = append(sightings, discovery.MDNSService{IPAddress: "192.0.2.99", Port: 9000, TXTRecords: map[string]string{
+								"principal": meshSourcePrincipal, "tenant": "11111111-2222-4333-8444-555555555555", "mtls": "true", "caps": "sensors",
+							}})
+						}
+					}
+					browse, _ := scriptedBrowse(t, sightings...)
 					return browse(ctx, serviceType)
 				}
 				p := SensorPairing{SourcePrincipalURI: meshSourcePrincipal, Transport: "wendycom"}
@@ -423,6 +439,9 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 				var sessions []*fakeWendycomClient
 				var busyRequests [][]uint32
 				sup := NewSupervisor(zap.NewNop(), camera, func(pair SensorPairing, addr string) (SensorTransport, error) {
+					if tc.lanAt > 0 && addr != "192.0.2.99:9000" {
+						t.Fatalf("lost confirmed LAN target, dialed %s", addr)
+					}
 					if n := len(sessions); n > 0 && sessions[n-1].closeCount() != 1 {
 						t.Fatal("overlapping sessions")
 					}
@@ -463,7 +482,7 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 				}, func(string) ros2camera.CameraWriter { return camera }, nil)
 				sup.SetGenericSink(sink)
 				sup.SetMeshSources(func() []models.LANDevice {
-					if time.Since(start) < 42750*time.Millisecond {
+					if time.Since(start) < max(42750*time.Millisecond, tc.lanAt) {
 						return nil
 					}
 					return []models.LANDevice{{PrincipalURI: meshSourcePrincipal, WendyLite: true, Sensorlink: true, IsMTLS: true, IPAddress: "fd45:b891:567f::5", Port: 5054}}
