@@ -3,13 +3,14 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
-	climcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -93,7 +94,11 @@ func TestExecuteRunCommandFeedsProgress(t *testing.T) {
 	sink.interval = 0
 	ctx := withRunProgress(context.Background(), sink)
 	s := New(nil, nil)
-	s.SetCommandLauncher(climcp.Launch)
+	s.SetCommandLauncher(func(ctx context.Context, args, env []string, stdout, stderr io.Writer) error {
+		cmd := exec.CommandContext(ctx, os.Args[0], args...)
+		cmd.Env, cmd.Stdout, cmd.Stderr = env, stdout, stderr
+		return cmd.Run()
+	})
 	out, truncated, err := s.executeRunCommand(ctx, []string{"-test.run=^TestRunChildHelperProcess$"}, commandTarget{}, 16384)
 	if err != nil || truncated {
 		t.Fatalf("executeRunCommand: %q truncated=%v err=%v", out, truncated, err)

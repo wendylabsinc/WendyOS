@@ -16,7 +16,7 @@ check_graph() {
     # Do not use -e. Missing roots, failed imports and cycles must fail CI.
     GOOS=$os GOARCH=$arch go list -mod=readonly -deps "$@" > "$stage/deps" || return 1
     if grep -E "$forbidden" "$stage/deps"; then
-        echo "$group depends on terminal or command packages" >&2
+        echo "Forbidden command or terminal dependency in $group" >&2
         return 1
     fi
 }
@@ -31,6 +31,18 @@ check_target() {
 }
 case "${1:-}" in
     deps)
+        # Include test imports and fixtures outside the product dependency graphs.
+        # Ask Go for the roots so platform constraints and nested modules apply.
+        GOOS=linux GOARCH=amd64 go list -mod=readonly ./go/... |
+            grep -Ev '^github.com/wendylabsinc/wendy/go/(cmd|internal/(cli|native))(/|$)' > "$stage/roots"
+        libraries=()
+        while IFS= read -r pkg; do libraries+=("$pkg"); done < "$stage/roots"
+        check_graph linux amd64 "libraries and tests" -test "${libraries[@]}"
+        if grep -E '^github.com/wendylabsinc/wendy/(go/internal/native|apps|sdk)(/|$)' "$stage/deps"; then
+            echo "Go libraries must be independent of product hosts and native SDKs" >&2
+            exit 1
+        fi
+        check_graph linux amd64 "native tests" -test ./go/internal/native/... ./sdk/bridge
         failed=0
         check_graph linux amd64 shared "${sdk[@]}" ./go/internal/native/backend \
             ./go/internal/native/mobile || failed=1

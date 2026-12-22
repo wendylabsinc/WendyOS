@@ -140,7 +140,7 @@ struct `aggregate Git comparison` {
         let f = try GoCoverageFixture(build: false)
         let base = try f.git(["rev-parse", "HEAD"])
         let unmeasured = [
-            "go/internal/cli/closedtest/other.go", "go/scripts/new.go", "go/simulator/new.go",
+            "go/internal/shared/closedtest/other.go", "go/scripts/new.go", "go/simulator/new.go",
         ]
         for path in unmeasured {
             try f.write(path, "package production\nfunc New() int { return 1 }\n")
@@ -162,7 +162,7 @@ struct `aggregate Git comparison` {
             "go/internal/sample/testdata/helper.go": "package data\nfunc New() int {return 9}\n",
             "go/internal/testfixture/helper.go":
                 "package fixture\nfunc Helper() int { return 9 }\n",
-            "go/internal/cli/closedtest/closedtest.go":
+            "go/internal/shared/closedtest/closedtest.go":
                 "package closedtest\nfunc Helper() int { return 9 }\n",
             "Examples/main.go": "package main\nfunc main() {}\n",
         ] { try excluded.write(path, text) }
@@ -180,11 +180,11 @@ struct `aggregate Git comparison` {
     @Test
     func `closed device helper counts if a measured binary imports it`() throws {
         let f = try GoCoverageFixture(build: false)
-        let helper = "go/internal/cli/closedtest/closedtest.go"
+        let helper = "go/internal/shared/closedtest/closedtest.go"
         try f.write(helper, "package closedtest\nfunc Helper() int { return 1 }\n")
         try f.write(
             "go/internal/sample/branch.go",
-            "package sample\nimport \"example.test/coverage/go/internal/cli/closedtest\"\n"
+            "package sample\nimport \"example.test/coverage/go/internal/shared/closedtest\"\n"
                 + "func Branch(value string) int { return closedtest.Helper() }\n"
         )
         let base = try f.commit()

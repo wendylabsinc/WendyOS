@@ -211,8 +211,8 @@ final class E2EGitComparison {
         let files = source["files"] as! [String: Any]
         let measuredPaths = Set(GoCoverage.sourcePaths(files))
         var changed = try goLines.get()
-        if !measuredPaths.contains("go/internal/cli/closedtest/closedtest.go") {
-            changed.removeValue(forKey: "go/internal/cli/closedtest/closedtest.go")
+        if !measuredPaths.contains("go/internal/shared/closedtest/closedtest.go") {
+            changed.removeValue(forKey: "go/internal/shared/closedtest/closedtest.go")
         }
         for case let file as [String: Any] in files.values {
             if let path = file["path"] as? String,
