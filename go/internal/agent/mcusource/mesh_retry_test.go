@@ -195,3 +195,134 @@ func TestMeshRetryRecoversAfterRefusal(t *testing.T) {
 		})
 	}
 }
+
+type retryCamera struct {
+	selectionCamera
+	first time.Time
+}
+
+func (c *retryCamera) WriteFrame(frame ros2camera.Frame) error {
+	if c.first.IsZero() {
+		c.first = time.Now()
+	}
+	return c.selectionCamera.WriteFrame(frame)
+}
+
+// A stalled early handshake must not hide a new endpoint from the lookup
+// that would normally start at 56s. Slow handshakes are normal on routed BLE.
+func TestMeshRetryPendingSetup(t *testing.T) {
+	const (
+		original    = "[fd45:b891:567f::5]:5054"
+		replacement = "[fd45:b891:567f::5]:5055"
+		lan         = "192.0.2.99:9000"
+	)
+	type dial struct {
+		at     time.Duration
+		target string
+	}
+	early := dial{44 * time.Second, original}
+	current := dial{57 * time.Second, replacement}
+	earlyLAN := dial{43 * time.Second, lan}
+	for _, tc := range []struct {
+		name                       string
+		change, lanAt, setup, stop time.Duration
+		timeout                    bool
+		want                       []dial
+		frame                      time.Duration
+	}{
+		{name: "signed port changed", change: 45 * time.Second, setup: 60 * time.Second, timeout: true,
+			want: []dial{early, current}, frame: 57 * time.Second},
+		{name: "port changed during scheduled LAN browse", change: 56500 * time.Millisecond, setup: 60 * time.Second, timeout: true,
+			want: []dial{early, current}, frame: 57 * time.Second},
+		{name: "LAN returns during stalled mesh setup", lanAt: 56 * time.Second, setup: 60 * time.Second, timeout: true,
+			want: []dial{early, {56 * time.Second, lan}}, frame: 56 * time.Second},
+		{name: "port changed during stale LAN attempt", change: 45 * time.Second, lanAt: 43 * time.Second, setup: 15 * time.Second, timeout: true,
+			want: []dial{earlyLAN, current}, frame: 57 * time.Second},
+		{name: "LAN failure before scheduled retry", change: 45 * time.Second, lanAt: 43 * time.Second, setup: 5 * time.Second, timeout: true,
+			want: []dial{earlyLAN, {48 * time.Second, replacement}}, frame: 48 * time.Second},
+		{name: "slow LAN with one missed announcement", lanAt: 43 * time.Second, setup: 33 * time.Second,
+			want: []dial{earlyLAN}, frame: 76 * time.Second},
+		{name: "slow unchanged endpoint", setup: 33 * time.Second, want: []dial{early}, frame: 77 * time.Second},
+		{name: "port changed after subscription", change: 45 * time.Second, want: []dial{early}, frame: 44 * time.Second},
+		{name: "canceled during scheduled browse", setup: 60 * time.Second, timeout: true, stop: 56500 * time.Millisecond,
+			want: []dial{early}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				p := SensorPairing{SourcePrincipalURI: meshSourcePrincipal, Transport: "wendycom"}
+				saved := browseContinuousFn
+				defer func() { browseContinuousFn = saved }()
+				browseContinuousFn = func(ctx context.Context, serviceType string) (<-chan discovery.MDNSService, error) {
+					var sightings []discovery.MDNSService
+					if tc.lanAt != 0 && time.Since(start) == tc.lanAt {
+						sightings = append(sightings, discovery.MDNSService{IPAddress: "192.0.2.99", Port: 9000, TXTRecords: map[string]string{
+							"principal": p.SourcePrincipalURI, "tenant": "11111111-2222-4333-8444-555555555555", "mtls": "true", "caps": "sensors",
+						}})
+					}
+					browse, _ := scriptedBrowse(t, sightings...)
+					return browse(ctx, serviceType)
+				}
+				client, camera := nativeVideoClient(), &retryCamera{}
+				var dials []dial
+				var previous *wendycomTransport
+				sup := NewSupervisor(zap.NewNop(), camera, func(pair SensorPairing, addr string) (SensorTransport, error) {
+					if previous != nil && !previous.closed {
+						t.Fatal("overlapping connection attempts")
+					}
+					dials = append(dials, dial{time.Since(start), addr})
+					previous = &wendycomTransport{logger: zap.NewNop(), sourcePrincipalURI: pair.SourcePrincipalURI, connect: func(ctx context.Context) (wendycomClient, error) {
+						if len(dials) == 1 {
+							if deadline, ok := ctx.Deadline(); tc.stop == 0 && (!ok || time.Until(deadline) != 75*time.Second) {
+								t.Fatalf("native setup budget changed: deadline %v", deadline)
+							}
+							select {
+							case <-ctx.Done():
+								return nil, ctx.Err()
+							case <-time.After(tc.setup):
+							}
+							if tc.timeout {
+								return nil, errors.New("connection timed out")
+							}
+						}
+						return client, nil
+					}}
+					return previous, nil
+				}, func(string) ros2camera.CameraWriter { return camera }, nil)
+				sup.SetMeshSources(func() []models.LANDevice {
+					if time.Since(start) < 42750*time.Millisecond {
+						return nil
+					}
+					port := 5054
+					if tc.change > 0 && time.Since(start) >= tc.change {
+						port = 5055
+					}
+					return []models.LANDevice{{PrincipalURI: meshSourcePrincipal, WendyLite: true, Sensorlink: true, IsMTLS: true, IPAddress: "fd45:b891:567f::5", Port: port}}
+				})
+				stop := tc.stop
+				if stop == 0 {
+					stop = 130 * time.Second
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), stop)
+				defer cancel()
+				if err := sup.RunPairing(ctx, p, ""); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != stop {
+					t.Fatalf("stopped at %s with %v", time.Since(start), err)
+				}
+				var frame time.Duration
+				if !camera.first.IsZero() {
+					frame = camera.first.Sub(start)
+				}
+				if !slices.Equal(dials, tc.want) || frame != tc.frame || previous == nil || !previous.closed {
+					t.Fatalf("dials %v, frame at %v, want %v and %v", dials, frame, tc.want, tc.frame)
+				}
+				wantFrames := 1
+				if tc.frame == 0 {
+					wantFrames = 0
+				}
+				if camera.frames != wantFrames || client.closeCount() != wantFrames || client.listenerCount() != 0 || sup.IsPairingConnected(p) {
+					t.Fatalf("frames=%d, closes=%d, listeners=%d", camera.frames, client.closeCount(), client.listenerCount())
+				}
+			})
+		})
+	}
+}

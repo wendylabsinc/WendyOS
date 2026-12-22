@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image/jpeg"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -339,15 +340,14 @@ func (s *Supervisor) runPairing(ctx context.Context, p SensorPairing, addr strin
 			// resolve the saved identity again, including its current port.
 			addr = ""
 		}
-		var delivered bool
-		var err error
-		for _, dialAddr := range dialAddrs {
-			delivered, err = s.streamOnce(ctx, p, dialAddr)
-			// A source with nothing to mount was reached; its other
-			// addresses lead to the same answer at the cost of a handshake.
-			if delivered || ctx.Err() != nil || errors.Is(err, errNothingToMount) {
-				break
-			}
+		var pending *meshRetry
+		if !scheduledRetry.IsZero() {
+			pending = &meshRetry{at: scheduledRetry}
+		}
+		delivered, err := s.streamAddresses(ctx, p, dialAddrs, pending)
+		if pending != nil && pending.replacement != nil && ctx.Err() == nil {
+			scheduledRetry = time.Time{}
+			delivered, err = s.streamAddresses(ctx, p, pending.replacement, nil)
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -381,23 +381,102 @@ func (s *Supervisor) runPairing(ctx context.Context, p SensorPairing, addr strin
 	}
 }
 
+// A principal-based LAN browse returns at most one address. After that
+// attempt, any remaining candidates must come from the live signed projection:
+// the first handshake may have occupied the entire native setup budget.
+func (s *Supervisor) streamAddresses(ctx context.Context, p SensorPairing, addresses []string, pending *meshRetry) (delivered bool, err error) {
+	refreshMesh := len(addresses) > 1 && s.meshSources.supports(p)
+	for len(addresses) > 0 {
+		address := addresses[0]
+		if pending != nil {
+			pending.known = addresses
+		}
+		delivered, err = s.streamCandidate(ctx, p, address, pending)
+		// A source with nothing to mount was reached; its other
+		// addresses lead to the same answer at the cost of a handshake.
+		if delivered || ctx.Err() != nil || errors.Is(err, errNothingToMount) {
+			break
+		}
+		if pending != nil {
+			if pending.replacement != nil {
+				break
+			}
+			pending.tried = append(pending.tried, address)
+		}
+		addresses = addresses[1:]
+		if refreshMesh {
+			addresses = slices.DeleteFunc(s.meshSources.addresses(p), func(a string) bool { return a == address })
+			refreshMesh = false
+		}
+	}
+	return delivered, err
+}
+
+// meshRetry keeps the scheduled LAN-first lookup while an early connection
+// is pending. Only the pairing loop owns the transports.
+type meshRetry struct {
+	at          time.Time
+	known       []string // candidates at the start of this handshake
+	tried       []string // failed earlier in the same attempt
+	replacement []string // scheduled lookup found a new preferred endpoint
+}
+
+func (s *Supervisor) connectCandidate(ctx context.Context, p SensorPairing, pending *meshRetry, connect func(context.Context) error) error {
+	if pending == nil {
+		return connect(ctx)
+	}
+	setup, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-setup.Done():
+			return
+		case <-time.After(time.Until(pending.at)):
+		}
+		lookup, stop := context.WithTimeout(setup, 5*time.Second)
+		defer stop()
+		current, _ := s.resolveSource(lookup, p)
+		current = slices.DeleteFunc(current, func(target string) bool { return slices.Contains(pending.tried, target) })
+		// A missed LAN announcement alone must not interrupt a slow
+		// connection. Switch only to a newly preferred endpoint.
+		if setup.Err() == nil && len(current) > 0 && !slices.Contains(pending.known, current[0]) {
+			pending.replacement = current
+			cancel()
+		}
+	}()
+	// Keep the full native setup budget for an unchanged endpoint. Stop
+	// discovery before the manifest or subscription can begin.
+	err := connect(setup)
+	cancel()
+	<-done
+	if pending.replacement != nil {
+		return context.Canceled
+	}
+	return err
+}
+
 var errMixedSensorStartup = errors.New("combined media and generic sensor stream did not start")
 
 // streamOnce tries the combined subscription, then preserves media on a clean
 // connection if the combined stream fails to start.
 func (s *Supervisor) streamOnce(ctx context.Context, p SensorPairing, addr string) (bool, error) {
-	delivered, err := s.streamPairing(ctx, p, addr, s.generic)
+	return s.streamCandidate(ctx, p, addr, nil)
+}
+
+func (s *Supervisor) streamCandidate(ctx context.Context, p SensorPairing, addr string, pending *meshRetry) (bool, error) {
+	delivered, err := s.streamPairing(ctx, p, addr, s.generic, pending)
 	if !errors.Is(err, errMixedSensorStartup) || ctx.Err() != nil {
 		return delivered, err
 	}
 	s.logger.Warn("Retrying sensor source with media only", zap.String("source", p.Key()), zap.Error(err))
-	return s.streamPairing(ctx, p, addr, nil)
+	return s.streamPairing(ctx, p, addr, nil, pending)
 }
 
 // streamPairing connects, mounts supported channels and copies frames.
 // delivered reports whether at least one frame was written, so the caller
 // can reset its reconnect backoff after a stream that was actually healthy.
-func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr string, genericSink GenericSink) (delivered bool, err error) {
+func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr string, genericSink GenericSink, pending *meshRetry) (delivered bool, err error) {
 	s.setConnected(p, false)
 	defer s.setConnected(p, false)
 	tr, err := s.transportFor(p, addr)
@@ -409,7 +488,7 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 	// protocol handshakes have their own timeout, separate from the manifest
 	// round trip, which starts once the connection is ready.
 	if connector, ok := tr.(interface{ Connect(context.Context) error }); ok {
-		if err := connector.Connect(ctx); err != nil {
+		if err := s.connectCandidate(ctx, p, pending, connector.Connect); err != nil {
 			return false, err
 		}
 	}
