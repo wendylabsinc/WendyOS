@@ -3,6 +3,7 @@ package deviceclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -25,6 +26,12 @@ type Profile = browserauth.Profile
 // for each account and deployment. Implement WrappedKeyStore to wrap the key.
 type CredentialStore = browserauth.CredentialStore
 type WrappedKeyStore = browserauth.WrappedKeyStore
+
+// ErrStorage indicates a failure of a host-provided credential store.
+var ErrStorage = browserauth.ErrStorage
+
+// ErrInvalid identifies invalid client configuration and malformed input.
+var ErrInvalid = errors.New("invalid Wendy account input")
 
 // ErrSignIn means the caller should offer interactive authentication.
 var ErrSignIn = errors.New("a fresh Wendy login is required")
@@ -49,7 +56,7 @@ type attempt struct {
 // credential store. Pass nil for memory-only sign-in. No CLI profile is read.
 func NewAccount(settings Settings, store CredentialStore) (*Account, error) {
 	if err := settings.Validate(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	a := &Account{settings: settings, store: store, gate: make(chan struct{}, 1)}
 	a.session = a.fresh()
@@ -77,6 +84,9 @@ func (a *Account) lock(ctx context.Context) error {
 func (a *Account) unlock() { <-a.gate }
 
 func accountError(err error) error {
+	if errors.Is(err, ErrStorage) {
+		return err
+	}
 	var skew *clockskew.Error
 	if failure.Describe(err).Remedy == failure.SignIn || errors.As(err, &skew) && skew.Expired {
 		return errors.Join(ErrSignIn, err)
@@ -94,7 +104,7 @@ func (a *Account) Begin(ctx context.Context, email, redirect string) (string, er
 
 func (a *Account) begin(ctx context.Context, email, redirect string) (string, *attempt, error) {
 	if !strings.HasPrefix(redirect, "https://") {
-		return "", nil, errors.New("HTTPS callback required")
+		return "", nil, fmt.Errorf("%w: HTTPS callback required", ErrInvalid)
 	}
 	if err := a.lock(ctx); err != nil {
 		return "", nil, err
@@ -129,7 +139,7 @@ func (a *Account) cancel(want *attempt) {
 // the active login. Use Begin and Complete instead for event-driven apps.
 func (a *Account) SignIn(ctx context.Context, email, redirect string, present func(context.Context, string) (string, error)) (Profile, error) {
 	if present == nil {
-		return Profile{}, errors.New("browser required")
+		return Profile{}, fmt.Errorf("%w: browser required", ErrInvalid)
 	}
 	start, pending, err := a.begin(ctx, email, redirect)
 	if err != nil {
@@ -161,11 +171,11 @@ func (a *Account) complete(ctx context.Context, callback string, want *attempt) 
 	a.pending = nil
 	base, query, ok := strings.Cut(callback, "?")
 	if !ok || base != pending.redirect || strings.Contains(query, "#") {
-		return Profile{}, errors.New("invalid callback destination")
+		return Profile{}, fmt.Errorf("%w: invalid callback destination", ErrInvalid)
 	}
 	q, err := url.ParseQuery(query)
 	if err != nil || q.Has("error") || len(q["state"]) != 1 || len(q["code"]) != 1 || len(q["iss"]) != 1 {
-		return Profile{}, errors.New("incomplete or rejected sign-in")
+		return Profile{}, fmt.Errorf("%w: incomplete or rejected sign-in", ErrInvalid)
 	}
 	profile, err := pending.session.Complete(ctx, q.Get("code"), q.Get("state"), q.Get("iss"))
 	if err != nil {

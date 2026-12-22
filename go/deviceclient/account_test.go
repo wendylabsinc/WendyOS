@@ -16,7 +16,7 @@ func deployment() deviceclient.Settings {
 }
 func TestAccountIsolatedSignIn(t *testing.T) {
 	ctx := t.Context()
-	if _, err := deviceclient.NewAccount(deviceclient.Settings{}, nil); err == nil {
+	if _, err := deviceclient.NewAccount(deviceclient.Settings{}, nil); !errors.Is(err, deviceclient.ErrInvalid) {
 		t.Fatal("accepted unknown deployment")
 	}
 	a, err := deviceclient.NewAccount(deployment(), nil)
@@ -85,10 +85,25 @@ func TestStorageFailureIsNotSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = account.Restore(t.Context()); !errors.Is(err, failure) || errors.Is(err, deviceclient.ErrSignIn) {
+	if _, err = account.Restore(t.Context()); !errors.Is(err, failure) || !errors.Is(err, deviceclient.ErrStorage) || errors.Is(err, deviceclient.ErrSignIn) {
 		t.Fatal(err)
 	}
-	if err = account.SignOut(t.Context()); !errors.Is(err, failure) {
+	if err = account.SignOut(t.Context()); !errors.Is(err, failure) || !errors.Is(err, deviceclient.ErrStorage) {
 		t.Fatal(err)
+	}
+}
+
+func TestAccountAssetsWithoutLogin(t *testing.T) {
+	a, err := deviceclient.NewAccount(deployment(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Assets(t.Context(), true); !errors.Is(err, deviceclient.ErrSignIn) {
+		t.Fatalf("expected sign-in, got %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := a.Assets(ctx, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
 	}
 }
