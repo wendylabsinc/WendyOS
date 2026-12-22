@@ -96,6 +96,9 @@ const (
 	// ref = the App.id. Only app-kind roles bind here. A binding goes when its
 	// app is deleted.
 	BindingScopeType_BINDING_SCOPE_TYPE_APP BindingScopeType = 5
+	// ref = the lowercase DNS-SD service type, such as _http._tcp.
+	// Applies only to Cloud service discovery permissions.
+	BindingScopeType_BINDING_SCOPE_TYPE_SERVICE_TYPE BindingScopeType = 6
 )
 
 // Enum value maps for BindingScopeType.
@@ -107,6 +110,7 @@ var (
 		3: "BINDING_SCOPE_TYPE_TAG",
 		4: "BINDING_SCOPE_TYPE_DEVICE",
 		5: "BINDING_SCOPE_TYPE_APP",
+		6: "BINDING_SCOPE_TYPE_SERVICE_TYPE",
 	}
 	BindingScopeType_value = map[string]int32{
 		"BINDING_SCOPE_TYPE_UNSPECIFIED":  0,
@@ -115,6 +119,7 @@ var (
 		"BINDING_SCOPE_TYPE_TAG":          3,
 		"BINDING_SCOPE_TYPE_DEVICE":       4,
 		"BINDING_SCOPE_TYPE_APP":          5,
+		"BINDING_SCOPE_TYPE_SERVICE_TYPE": 6,
 	}
 )
 
@@ -1506,14 +1511,15 @@ const file_wendycloud_v2_access_proto_rawDesc = "" +
 	"\"BINDING_PRINCIPAL_TYPE_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bBINDING_PRINCIPAL_TYPE_USER\x10\x01\x12 \n" +
 	"\x1cBINDING_PRINCIPAL_TYPE_GROUP\x10\x02\x12!\n" +
-	"\x1dBINDING_PRINCIPAL_TYPE_DEVICE\x10\x03*\xcf\x01\n" +
+	"\x1dBINDING_PRINCIPAL_TYPE_DEVICE\x10\x03*\xf4\x01\n" +
 	"\x10BindingScopeType\x12\"\n" +
 	"\x1eBINDING_SCOPE_TYPE_UNSPECIFIED\x10\x00\x12#\n" +
 	"\x1fBINDING_SCOPE_TYPE_ORGANIZATION\x10\x01\x12\x1b\n" +
 	"\x17BINDING_SCOPE_TYPE_SITE\x10\x02\x12\x1a\n" +
 	"\x16BINDING_SCOPE_TYPE_TAG\x10\x03\x12\x1d\n" +
 	"\x19BINDING_SCOPE_TYPE_DEVICE\x10\x04\x12\x1a\n" +
-	"\x16BINDING_SCOPE_TYPE_APP\x10\x05*b\n" +
+	"\x16BINDING_SCOPE_TYPE_APP\x10\x05\x12#\n" +
+	"\x1fBINDING_SCOPE_TYPE_SERVICE_TYPE\x10\x06*b\n" +
 	"\rBindingEffect\x12\x1e\n" +
 	"\x1aBINDING_EFFECT_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14BINDING_EFFECT_ALLOW\x10\x01\x12\x17\n" +

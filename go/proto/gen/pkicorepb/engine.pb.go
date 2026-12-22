@@ -6783,7 +6783,7 @@ type RecordPrincipalDisableRequest struct {
 	PrincipalUri  string                 `protobuf:"bytes,2,opt,name=principal_uri,json=principalUri,proto3" json:"principal_uri,omitempty"` // SPIFFE URI of the disabled principal (authority: from the verified SET sub_id)
 	EventType     string                 `protobuf:"bytes,3,opt,name=event_type,json=eventType,proto3" json:"event_type,omitempty"`          // short form: "account-disabled" | "account-purged" (RISC; disable) | "session-revoked" (CAEP; audit only, WDY-3448)
 	SourceJti     string                 `protobuf:"bytes,4,opt,name=source_jti,json=sourceJti,proto3" json:"source_jti,omitempty"`          // the SET jti — idempotency key for the replay cache
-	SetExpUnix    int64                  `protobuf:"varint,5,opt,name=set_exp_unix,json=setExpUnix,proto3" json:"set_exp_unix,omitempty"`    // the SET exp (unix seconds) — bounds the replay-cache row TTL
+	SetExpUnix    int64                  `protobuf:"varint,5,opt,name=set_exp_unix,json=setExpUnix,proto3" json:"set_exp_unix,omitempty"`    // the SET exp (unix seconds) — the replay-cache row is kept until exp + 60 s
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -6900,7 +6900,7 @@ type RecordTenantDeletedRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`          // injected from gRPC metadata x-tenant-id (the deleted tenant, from the verified SET sub_id)
 	SourceJti     string                 `protobuf:"bytes,2,opt,name=source_jti,json=sourceJti,proto3" json:"source_jti,omitempty"`       // the SET jti — idempotency key for the replay cache
-	SetExpUnix    int64                  `protobuf:"varint,3,opt,name=set_exp_unix,json=setExpUnix,proto3" json:"set_exp_unix,omitempty"` // the SET exp (unix seconds) — bounds the replay-cache row TTL
+	SetExpUnix    int64                  `protobuf:"varint,3,opt,name=set_exp_unix,json=setExpUnix,proto3" json:"set_exp_unix,omitempty"` // the SET exp (unix seconds) — the replay-cache row is kept until exp + 60 s
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -7001,8 +7001,8 @@ type RecordTenantLifecycleRequest struct {
 	TenantId         string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`                            // injected from gRPC metadata x-tenant-id (from the verified SET sub_id)
 	EventType        string                 `protobuf:"bytes,2,opt,name=event_type,json=eventType,proto3" json:"event_type,omitempty"`                         // short form: "tenant-disabled" | "tenant-enabled" | "tenant-renamed"
 	SourceJti        string                 `protobuf:"bytes,3,opt,name=source_jti,json=sourceJti,proto3" json:"source_jti,omitempty"`                         // the SET jti — idempotency key for the replay cache
-	SetExpUnix       int64                  `protobuf:"varint,4,opt,name=set_exp_unix,json=setExpUnix,proto3" json:"set_exp_unix,omitempty"`                   // the SET exp (unix seconds) — bounds the replay-cache row TTL
-	EventTimeUnix    int64                  `protobuf:"varint,5,opt,name=event_time_unix,json=eventTimeUnix,proto3" json:"event_time_unix,omitempty"`          // the event's event_timestamp — orders disable/enable, and separately renames (the fabric refuses one later than iat + skew)
+	SetExpUnix       int64                  `protobuf:"varint,4,opt,name=set_exp_unix,json=setExpUnix,proto3" json:"set_exp_unix,omitempty"`                   // the SET exp (unix seconds) — the replay-cache row is kept until exp + 60 s
+	EventTimeUnix    int64                  `protobuf:"varint,5,opt,name=event_time_unix,json=eventTimeUnix,proto3" json:"event_time_unix,omitempty"`          // the event's event_timestamp — orders disable/enable, and separately renames (the fabric refuses one later than iat + 60 s)
 	OldSlug          string                 `protobuf:"bytes,6,opt,name=old_slug,json=oldSlug,proto3" json:"old_slug,omitempty"`                               // tenant-renamed only: the slug the realm was renamed away from
 	NewSlug          string                 `protobuf:"bytes,7,opt,name=new_slug,json=newSlug,proto3" json:"new_slug,omitempty"`                               // tenant-renamed only: the realm's slug after the rename
 	AliasExpiresUnix int64                  `protobuf:"varint,8,opt,name=alias_expires_unix,json=aliasExpiresUnix,proto3" json:"alias_expires_unix,omitempty"` // tenant-renamed only: until when old_slug still names this tenant (wendy-auth's alias grace)

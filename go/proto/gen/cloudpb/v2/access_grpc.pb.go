@@ -33,7 +33,7 @@ const (
 //
 // Access bindings (WDY-4052). A binding is principal × role × scope × effect:
 // it gives a principal (user, group or device) a role at a scope (the
-// organization, a site, a tag, one device or one app), as allow or deny.
+// organization, a site, a tag, a device, an app or a service type), as allow or deny.
 //
 // Resolution: every allow binding whose scope covers the resource, minus every
 // deny binding that covers it. A principal holding several roles gets their
@@ -58,6 +58,9 @@ const (
 //  4. A DEVICE principal binds only device-kind roles.
 //  5. An app-kind role binds only at ORGANIZATION or APP scope, and only an
 //     app-kind role binds at APP scope.
+//  6. Cloud discovery permissions bind only to a device or Cloud group at
+//     ORGANIZATION or SERVICE_TYPE scope. SERVICE_TYPE requires a device
+//     role containing only discovery permissions.
 //
 // Each RPC comment names its gate (the catalog permission the caller must hold
 // in organization_id) and its signing tier: bearer, or signed (the request is
@@ -236,7 +239,7 @@ func (c *accessServiceClient) ListRoleHolders(ctx context.Context, in *ListRoleH
 //
 // Access bindings (WDY-4052). A binding is principal × role × scope × effect:
 // it gives a principal (user, group or device) a role at a scope (the
-// organization, a site, a tag, one device or one app), as allow or deny.
+// organization, a site, a tag, a device, an app or a service type), as allow or deny.
 //
 // Resolution: every allow binding whose scope covers the resource, minus every
 // deny binding that covers it. A principal holding several roles gets their
@@ -261,6 +264,9 @@ func (c *accessServiceClient) ListRoleHolders(ctx context.Context, in *ListRoleH
 //  4. A DEVICE principal binds only device-kind roles.
 //  5. An app-kind role binds only at ORGANIZATION or APP scope, and only an
 //     app-kind role binds at APP scope.
+//  6. Cloud discovery permissions bind only to a device or Cloud group at
+//     ORGANIZATION or SERVICE_TYPE scope. SERVICE_TYPE requires a device
+//     role containing only discovery permissions.
 //
 // Each RPC comment names its gate (the catalog permission the caller must hold
 // in organization_id) and its signing tier: bearer, or signed (the request is
