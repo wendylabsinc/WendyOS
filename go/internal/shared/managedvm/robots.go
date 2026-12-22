@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"path/filepath"
-	"strconv"
 
 	"github.com/wendylabsinc/wendy/go/containerops"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
@@ -43,44 +41,7 @@ func MatchingVM(conn *grpcclient.AgentConnection, statusesFn func() ([]vm.Status
 	if conn == nil {
 		return "", nil
 	}
-	// A named VM never becomes an ordinary localhost device just because it
-	// stopped during a build. Also refuse a reused endpoint owned by another
-	// VM, instead of redirecting a push or port forward to that new owner.
-	named := conn.SimulatorName
-	if named == "" && conn.Reconnect != nil {
-		return "", nil
-	}
-	host, portString, err := net.SplitHostPort(conn.Addr)
-	if err != nil || host != "127.0.0.1" {
-		if named != "" {
-			return "", fmt.Errorf("VM %q has an invalid agent endpoint %q", named, conn.Addr)
-		}
-		return "", nil
-	}
-	port, err := strconv.Atoi(portString)
-	if err != nil {
-		if named != "" {
-			return "", fmt.Errorf("VM %q has an invalid agent endpoint %q", named, conn.Addr)
-		}
-		return "", nil
-	}
-	statuses, err := statusesFn()
-	if err != nil {
-		return "", err
-	}
-	for _, st := range statuses {
-		if named != "" && st.Name != named {
-			continue
-		}
-		if st.Running && st.State.NetMode == vm.NetUser && st.State.AgentPort != 0 &&
-			(port == st.State.AgentPort || port == st.State.AgentPort+1) {
-			return st.Name, nil
-		}
-	}
-	if named != "" {
-		return "", fmt.Errorf("VM %q is no longer running at %s; reconnect to vm:%s before deploying", named, conn.Addr, named)
-	}
-	return "", nil
+	return vm.MatchAgentEndpoint(conn.SimulatorName, conn.Addr, conn.Reconnect != nil, statusesFn)
 }
 
 // ValidateResources checks ownership and the resources of the running guest.
