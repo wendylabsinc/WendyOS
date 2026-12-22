@@ -143,14 +143,22 @@ func Acquire(ctx context.Context, auth *config.AuthConfig, issuer string, cache 
 	return entry, func() { entry.Conn.Close() }, nil
 }
 
-// Retained returns a snapshot for observing connection health. Resources
-// remain owned by the generation and must not be closed by observers.
-func (g *Generation) Retained() []*Authorization {
+// TransportHealth is a read-only view. Observers cannot take ownership of
+// the channel, send calls or access a retained signing callback.
+type TransportHealth struct{ conn *grpc.ClientConn }
+
+func (h TransportHealth) State() connectivity.State { return h.conn.GetState() }
+func (h TransportHealth) WaitForStateChange(ctx context.Context, state connectivity.State) bool {
+	return h.conn.WaitForStateChange(ctx, state)
+}
+
+// Retained snapshots the transports currently owned by this generation.
+func (g *Generation) Retained() []TransportHealth {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	entries := make([]*Authorization, 0, len(g.entries))
+	entries := make([]TransportHealth, 0, len(g.entries))
 	for _, entry := range g.entries {
-		entries = append(entries, entry)
+		entries = append(entries, TransportHealth{entry.Conn})
 	}
 	return entries
 }
