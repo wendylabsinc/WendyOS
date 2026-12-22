@@ -126,62 +126,79 @@ func resolvePairingLANAddrs(ctx context.Context, p SensorPairing) ([]string, boo
 // routed-only source must not spend the full browse budget waiting for LAN.
 const meshSourceLANWindow = time.Second
 
-// NewSourceResolver resolves LAN first and retains a live signed mesh endpoint
-// as a sequential alternative. No TLS connection or manifest probe is opened
-// by discovery. Each attempt still authenticates the saved source principal.
-func NewSourceResolver(meshSources func() []models.LANDevice) SourceResolver {
-	return newSourceResolver(meshSources, resolvePairingLANAddrs)
+// SetMeshSources installs the live signed endpoint projection before pairings
+// start. Both discovery and retry checks use the same source eligibility.
+func (s *Supervisor) SetMeshSources(sources func() []models.LANDevice) {
+	s.resolveSource = newSourceResolver(sources, resolvePairingLANAddrs)
+	s.meshSources = sources
 }
 
-func newSourceResolver(meshSources func() []models.LANDevice, resolveLAN SourceResolver) SourceResolver {
+type meshSources func() []models.LANDevice
+
+func (sources meshSources) supports(p SensorPairing) bool {
+	return sources != nil && p.SourcePrincipalURI != "" && p.Transport == "wendycom"
+}
+
+func (sources meshSources) addresses(p SensorPairing) []string {
+	var addresses []string
+	seen := make(map[string]bool)
+	for _, d := range sources() {
+		if d.PrincipalURI != p.SourcePrincipalURI || !d.WendyLite || !d.IsMTLS || !d.Sensorlink || d.Port <= 0 || d.Port > 65535 {
+			continue
+		}
+		for _, host := range append([]string{d.IPAddress}, d.Addresses...) {
+			if host == "" {
+				continue
+			}
+			address := net.JoinHostPort(host, strconv.Itoa(d.Port))
+			if !seen[address] {
+				addresses = append(addresses, address)
+				seen[address] = true
+			}
+		}
+	}
+	return addresses
+}
+
+// Resolve LAN first and retain a live signed mesh endpoint as a sequential
+// alternative. Each attempt still authenticates the saved source principal.
+func newSourceResolver(sources meshSources, resolveLAN SourceResolver) SourceResolver {
 	return func(ctx context.Context, p SensorPairing) ([]string, bool) {
-		if p.SourcePrincipalURI == "" || p.Transport != "wendycom" || meshSources == nil {
+		if !sources.supports(p) {
 			return resolveLAN(ctx, p)
 		}
-		routed := func() []string {
-			var addresses []string
-			seen := make(map[string]bool)
-			for _, d := range meshSources() {
-				if d.PrincipalURI != p.SourcePrincipalURI || !d.WendyLite || !d.IsMTLS || !d.Sensorlink || d.Port <= 0 || d.Port > 65535 {
-					continue
-				}
-				for _, host := range append([]string{d.IPAddress}, d.Addresses...) {
-					if host == "" {
-						continue
-					}
-					address := net.JoinHostPort(host, strconv.Itoa(d.Port))
-					if !seen[address] {
-						addresses = append(addresses, address)
-						seen[address] = true
-					}
-				}
-			}
-			return addresses
-		}
-		lanCtx := ctx
-		cancel := func() {}
-		if len(routed()) != 0 {
-			lanCtx, cancel = context.WithTimeout(ctx, meshSourceLANWindow)
-		}
-		addresses, _ := resolveLAN(lanCtx, p)
-		cancel()
-		if ctx.Err() != nil {
-			return nil, false
-		}
-		seen := make(map[string]bool)
-		var candidates []string
-		// Read the mesh projection again after browsing, so a withdrawn route
-		// or changed signed port cannot leave a stale fallback in this attempt.
-		for _, list := range [][]string{addresses, routed()} {
-			for _, address := range list {
-				if address != "" && !seen[address] {
-					candidates = append(candidates, address)
-					seen[address] = true
-				}
-			}
-		}
-		return candidates, len(candidates) != 0
+		return sources.resolve(ctx, p, resolveLAN, len(sources.addresses(p)) != 0)
 	}
+}
+
+// Use the initial mesh check only to bound the LAN window.
+func (sources meshSources) resolve(ctx context.Context, p SensorPairing, resolveLAN SourceResolver, routed bool) ([]string, bool) {
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	lanCtx := ctx
+	cancel := func() {}
+	if routed {
+		lanCtx, cancel = context.WithTimeout(ctx, meshSourceLANWindow)
+	}
+	addresses, _ := resolveLAN(lanCtx, p)
+	cancel()
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	seen := make(map[string]bool)
+	var candidates []string
+	// Read the mesh projection again after browsing, so a withdrawn route
+	// or changed signed port cannot leave a stale fallback in this attempt.
+	for _, list := range [][]string{addresses, sources.addresses(p)} {
+		for _, address := range list {
+			if address != "" && !seen[address] {
+				candidates = append(candidates, address)
+				seen[address] = true
+			}
+		}
+	}
+	return candidates, len(candidates) != 0
 }
 
 // Runner owns one cancelable goroutine per active pairing, all driven through

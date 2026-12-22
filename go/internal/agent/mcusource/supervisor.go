@@ -45,6 +45,7 @@ type Supervisor struct {
 	newWriter     func(path string) ros2camera.CameraWriter
 	audioLoop     AudioLoop
 	resolveSource SourceResolver
+	meshSources   meshSources
 	newFrameClock func(opened time.Time) FrameClock
 
 	statusMu  sync.Mutex
@@ -112,6 +113,7 @@ type SourceResolver func(context.Context, SensorPairing) ([]string, bool)
 // Nil keeps the normal physical-LAN discovery path.
 func (s *Supervisor) SetSourceResolver(resolve SourceResolver) {
 	s.resolveSource = resolve
+	s.meshSources = nil
 }
 
 // transportFor is called for each connection attempt (not cached) so each
@@ -263,6 +265,36 @@ func (r *retrySchedule) next(idle bool) time.Duration {
 // reset follows a stream that delivered frames.
 func (r *retrySchedule) reset() { *r = retrySchedule{} }
 
+// During a failed discovery backoff, check only the local mesh projection.
+// A newly usable route gets one early LAN-first lookup. If it disappears
+// during that lookup, keep the original deadline even if it flaps again.
+func (s *Supervisor) retryDiscovery(ctx context.Context, p SensorPairing, delay time.Duration) ([]string, bool) {
+	const interval = time.Second
+	deadline := time.Now().Add(delay)
+	for s.meshSources.supports(p) && time.Until(deadline) > interval {
+		select {
+		case <-ctx.Done():
+			return nil, false
+		case <-time.After(interval):
+		}
+		if ctx.Err() != nil {
+			return nil, false
+		}
+		if len(s.meshSources.addresses(p)) == 0 {
+			continue
+		}
+		if addresses, ok := s.meshSources.resolve(ctx, p, resolvePairingLANAddrs, true); ok {
+			return addresses, true
+		}
+		break
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Until(deadline)):
+	}
+	return nil, false
+}
+
 // RunPairing reconciles a single pairing until ctx is cancelled.
 //
 // addr decides the dial target for every (re)connect. A non-empty addr is an
@@ -293,15 +325,10 @@ func (s *Supervisor) runPairing(ctx context.Context, p SensorPairing, addr strin
 			resolved, ok := resolve(rctx, p)
 			rcancel()
 			if !ok {
-				// Source not (yet) reachable — boot-resume before it's up, or
-				// mid-move between addresses. Back off on the same schedule as
-				// a failed stream and retry the browse.
 				s.logger.Warn("sensor source not currently reachable, retrying", zap.String("source", p.Key()))
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-time.After(retry.next(false)):
-				}
+				resolved, ok = s.retryDiscovery(ctx, p, retry.next(false))
+			}
+			if !ok || ctx.Err() != nil {
 				continue
 			}
 			dialAddrs = resolved
