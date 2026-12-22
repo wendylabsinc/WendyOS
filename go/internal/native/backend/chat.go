@@ -278,7 +278,7 @@ func (b *Backend) startChat(session, turn uint64, port uint32, model string, mes
 	if b.chatEnvironment == nil {
 		factory := b.chatToolsFactory
 		if factory == nil {
-			factory = bundledChatTools
+			factory = b.bundledChatTools
 		}
 		selector := b.deviceSelector
 		if selector == "" {

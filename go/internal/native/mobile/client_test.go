@@ -54,7 +54,7 @@ func TestABIPreservesErrorsAndUnicode(t *testing.T) {
 }
 func TestABIRequiresInitialization(t *testing.T) {
 	var out response
-	json.Unmarshal(New().Invoke([]byte(`{"method":"Nearby","args":[]}`)), &out)
+	json.Unmarshal(newTestClient().Invoke([]byte(`{"method":"Nearby","args":[]}`)), &out)
 	if out.Error != "Wendy has not initialized" {
 		t.Fatal(out)
 	}
@@ -76,17 +76,17 @@ func TestNearbySetupResultKeepsStateWithError(t *testing.T) {
 
 // Connect carries the discovered device's mTLS requirement, as the iOS bridge does.
 func TestConnectTakesTheMTLSRequirement(t *testing.T) {
-	method := reflect.TypeOf(New().methods["Connect"])
+	method := reflect.TypeOf(newTestClient().methods["Connect"])
 	if method.NumIn() != 3 || method.In(0).Kind() != reflect.String || method.In(1).Kind() != reflect.Bool || method.In(2).Kind() != reflect.Bool {
 		t.Fatalf("Connect is %v, want func(selector string, forget, requiresMTLS bool)", method)
 	}
-	if _, err := invoke(New().methods["Connect"], []json.RawMessage{json.RawMessage(`"pi.local:50051"`), json.RawMessage(`false`)}); err == nil {
+	if _, err := invoke(newTestClient().methods["Connect"], []json.RawMessage{json.RawMessage(`"pi.local:50051"`), json.RawMessage(`false`)}); err == nil {
 		t.Fatal("a call without the mTLS requirement must be rejected")
 	}
 }
 
 func TestABIEventWaitCancellation(t *testing.T) {
-	c := New()
+	c := newTestClient()
 	c.ready = true
 	for _, test := range []struct{ method, args, result string }{
 		{"EventReaderCreate", "[]", "1"},

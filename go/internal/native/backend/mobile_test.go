@@ -13,7 +13,7 @@ import (
 )
 
 func TestMobileBackgroundCancelsOperationBeforeDrainingDeviceState(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	started, finished := make(chan struct{}), make(chan struct{})
 	go func() {
 		ctx, done := b.begin()
@@ -62,7 +62,7 @@ func TestMobileClosesDeviceTransportBeforeStoppingRouter(t *testing.T) {
 		if err := sessionbroker.SetEmbeddedActive(context.Background(), true); err != nil {
 			t.Fatal(err)
 		}
-		b := New()
+		b := newTestBackend()
 		closed := false
 		b.conn = &grpcclient.AgentConnection{ExtraClosers: []io.Closer{mobileTransportCloser(func() error {
 			closed = true

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -30,8 +29,8 @@ type liteConnection interface {
 	Close() error
 }
 
-func connectDesktopTarget(ctx context.Context, selector string) (*grpcclient.AgentConnection, liteConnection, error) {
-	agent, lite, err := commands.DesktopConnectTarget(ctx, selector)
+func (b *Backend) connectDesktopTarget(ctx context.Context, selector string) (*grpcclient.AgentConnection, liteConnection, error) {
+	agent, lite, err := b.services.ConnectTarget(ctx, selector)
 	if lite == nil {
 		return agent, nil, err
 	}

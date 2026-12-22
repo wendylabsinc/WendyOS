@@ -8,6 +8,7 @@ import "C"
 
 import (
 	"errors"
+	"github.com/wendylabsinc/wendy/go/internal/native/host"
 	"unsafe"
 
 	"github.com/wendylabsinc/wendy/go/internal/native/backend"
@@ -18,7 +19,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/vpn"
 )
 
-var desktop = backend.New()
+var desktop = backend.New(host.Services{})
 
 // Only C allocations cross the ABI. No Go pointer or borrowed Go slice escapes.
 func alloc[T any](n int) *T {

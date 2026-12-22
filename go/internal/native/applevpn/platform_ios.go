@@ -9,12 +9,13 @@ import (
 	"path/filepath"
 
 	"github.com/wendylabsinc/wendy/go/internal/native/backend"
+	"github.com/wendylabsinc/wendy/go/internal/native/host"
 	"github.com/wendylabsinc/wendy/go/internal/native/mobileprofile"
 	"github.com/wendylabsinc/wendy/go/meshhost"
 	"github.com/wendylabsinc/wendy/go/vpn"
 )
 
-var mobileBackend = backend.New()
+var mobileBackend = backend.New(host.Services{})
 
 func platformConfig(cfg vpn.Config) (vpn.Config, error) {
 	if !filepath.IsAbs(cfg.BootstrapDirectory) {

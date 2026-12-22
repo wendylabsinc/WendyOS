@@ -40,7 +40,7 @@ func TestNetworkTrafficBackendSessionAndFailureReset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := New()
+	b := newTestBackend()
 	b.conn, b.session = grpcclient.NewFromConn(conn), 7
 	b.life, b.stop = context.WithCancel(context.Background())
 	t.Cleanup(func() { b.Shutdown(); server.Stop(); listener.Close() })

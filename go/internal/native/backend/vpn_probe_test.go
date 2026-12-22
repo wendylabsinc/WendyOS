@@ -243,7 +243,7 @@ func TestVPNCapabilityProbeKeepsWarmingManagementTransport(t *testing.T) {
 func TestVPNBackendClosesProbeSessions(t *testing.T) {
 	for _, action := range []string{"stop", "replace", "shutdown"} {
 		t.Run(action, func(t *testing.T) {
-			b := New()
+			b := newTestBackend()
 			defer b.Shutdown()
 			routes := []vpn.Route{{Selector: "mesh:one"}}
 			cfg, err := b.StartVPN(routes)

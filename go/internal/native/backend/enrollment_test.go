@@ -36,7 +36,7 @@ func TestDesktopEnrollmentSessionAndLiteState(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lite := &enrollmentLite{state: tc.state, err: tc.err}
-			b := New()
+			b := newTestBackend()
 			b.session = 42
 			b.lite = lite
 			for _, session := range []uint64{0, 41} {

@@ -63,7 +63,7 @@ func previewAgentFixture(t *testing.T, agent *previewAgent) *Backend {
 	pbv2.RegisterWendySensorPairingServiceServer(server, agent)
 	go server.Serve(listener)
 	t.Cleanup(func() { server.Stop(); listener.Close() })
-	b := New()
+	b := newTestBackend()
 	b.connectTarget = func(ctx context.Context, selector string) (*grpcclient.AgentConnection, liteConnection, error) {
 		conn, err := grpc.NewClient("passthrough:///"+selector, grpc.WithTransportCredentials(insecure.NewCredentials()),
 			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }))
@@ -118,7 +118,7 @@ func TestPreviewsKeepDevicesAndInteractiveSessionSeparate(t *testing.T) {
 	}
 }
 func TestPreviewCancellationRetiresPendingDial(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	started := make(chan struct{})
 	b.connectTarget = func(ctx context.Context, _ string) (*grpcclient.AgentConnection, liteConnection, error) {
 		close(started)

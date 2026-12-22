@@ -14,7 +14,7 @@ import (
 )
 
 func TestUnitreePairingRejectsStaleAgentSession(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	if _, err := b.UnitreePairings(99); err == nil {
 		t.Fatal("stale list accepted")
 	}
@@ -46,7 +46,7 @@ func (f *desktopUnitreeService) PairUnitree(_ context.Context, r *pb.PairUnitree
 	return &pb.PairUnitreeResponse{Robot: &pb.UnitreeRobot{Serial: r.Serial, Paired: true}}, f.pairErr
 }
 func unitreePairingBackend(f *desktopUnitreeService) *Backend {
-	b := New()
+	b := newTestBackend()
 	b.session = 1
 	b.conn = &grpcclient.AgentConnection{UnitreeService: f, IsMTLS: true}
 	return b

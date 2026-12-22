@@ -16,7 +16,7 @@ func TestTwinRotationCapture(t *testing.T) {
 	if device == "" || output == "" {
 		t.Skip("requires an explicit device and local output path")
 	}
-	b := New()
+	b := newTestBackend()
 	defer b.Shutdown()
 	cli, err := exec.LookPath("wendy")
 	if err != nil {

@@ -39,7 +39,7 @@ func (b *Backend) PreviewCreate() uint64 {
 		p.entries = make(map[uint64]*cameraPreview)
 	}
 	p.next++
-	child := New()
+	child := newBackend(b.services, b.pairingPolicy)
 	// Use the parent's scoped transport, including its mobile tunnel lifetime.
 	child.connectTarget = b.connectTarget
 	child.appTunnelContext = b.appTunnelContext

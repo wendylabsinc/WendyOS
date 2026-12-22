@@ -5,7 +5,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 )
 
@@ -40,7 +39,7 @@ func (b *Backend) Nearby() ([]discovery.Target, error) {
 		d.flight = f
 		fetch := b.discoverNearby
 		if fetch == nil {
-			fetch = commands.NearbyProbes().Collect
+			fetch = b.services.Nearby
 		}
 		go func() {
 			devices, err := fetch(ctx)
