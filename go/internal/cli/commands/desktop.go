@@ -20,7 +20,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
-	"github.com/wendylabsinc/wendy/go/meshhost"
 )
 
 // DesktopUnpin uses the same store clearing and broker invalidation as the CLI.
@@ -34,27 +33,6 @@ func DesktopUnpin(target string) error {
 }
 
 type DesktopDevice = discovery.Target
-
-// InitializeDesktop must run once, before any other desktop operation.
-func InitializeDesktop(cliPath string) error {
-	if err := meshhost.Configure(cliPath); err != nil {
-		return err
-	}
-	// Keep CLI-specific output and Finder environment policy out of the broker.
-	if runtime.GOOS == "darwin" {
-		path := os.Getenv("PATH")
-		for _, directory := range []string{"/opt/homebrew/bin", "/usr/local/bin"} {
-			if !strings.Contains(":"+path+":", ":"+directory+":") {
-				path += ":" + directory
-			}
-		}
-		if err := os.Setenv("PATH", path); err != nil {
-			return err
-		}
-	}
-	jsonOutput = true
-	return nil
-}
 
 // desktopNearbyStreamOptions is the LAN scan behind Nearby. Nearby ids key on
 // the advertised identity, so a proof one refresh makes and the next misses

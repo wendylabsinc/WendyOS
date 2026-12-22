@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +21,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
+	"github.com/wendylabsinc/wendy/go/meshhost"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"github.com/wendylabsinc/wendy/go/telemetry"
 	"github.com/wendylabsinc/wendy/go/thermal"
@@ -261,7 +265,23 @@ func (b *Backend) connection(session uint64) (*grpcclient.AgentConnection, error
 func (b *Backend) Initialize(cli string) error {
 	_, done := b.begin()
 	defer done()
-	return commands.InitializeDesktop(cli)
+	if err := meshhost.Configure(cli); err != nil {
+		return err
+	}
+	// Finder launches GUI applications without the usual Homebrew paths.
+	if runtime.GOOS == "darwin" {
+		path := os.Getenv("PATH")
+		for _, directory := range []string{"/opt/homebrew/bin", "/usr/local/bin"} {
+			if !strings.Contains(":"+path+":", ":"+directory+":") {
+				path += ":" + directory
+			}
+		}
+		if err := os.Setenv("PATH", path); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 func (b *Backend) Cloud() ([]discovery.Target, error) {
 	ctx, done := b.begin()
