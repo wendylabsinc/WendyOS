@@ -1,4 +1,4 @@
-package commands
+package fleet
 
 import (
 	"context"
@@ -64,7 +64,7 @@ func TestDesktopInboxReadOnlyScopeAndErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stream := &inboxTestStream{rows: tc.rows, err: tc.err}
 			conn := &inboxTestConn{stream: stream}
-			rows, err := readDesktopInbox(context.Background(), conn, "org")
+			rows, err := readInbox(context.Background(), conn, "org")
 			if (err != nil) != tc.fail || len(rows) != tc.want {
 				t.Fatalf("rows=%d err=%v", len(rows), err)
 			}
@@ -77,15 +77,35 @@ func TestDesktopInboxReadOnlyScopeAndErrors(t *testing.T) {
 }
 func TestDesktopInboxCancellationAndMissingTenant(t *testing.T) {
 	conn := &inboxTestConn{}
-	if _, err := readDesktopInbox(context.Background(), conn, ""); err == nil {
+	if _, err := readInbox(context.Background(), conn, ""); err == nil {
 		t.Fatal("accepted empty tenant")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := readDesktopInbox(ctx, conn, "org"); !errors.Is(err, context.Canceled) {
+	if _, err := readInbox(ctx, conn, "org"); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	if conn.calls != 0 {
 		t.Fatal("request issued")
+	}
+}
+
+func TestScopeMismatchFailsBeforeCloudWrite(t *testing.T) {
+	c := Client{Resolve: func(account, org string) (*Session, error) {
+		return &Session{Tenant: "other"}, nil
+	}}
+	if err := c.RemoveMember(t.Context(), "selected", "org", "user"); err == nil {
+		t.Fatal("allowed cross-tenant write")
+	}
+}
+
+func TestReadOnlyInboxNeedsNoWriterOrInventory(t *testing.T) {
+	c := Client{Resolve: func(account, org string) (*Session, error) {
+		return &Session{Tenant: "selected", WithCloud: func(ctx context.Context, call func(context.Context, grpc.ClientConnInterface) error) error {
+			return context.Canceled
+		}}, nil
+	}}
+	if _, err := c.Inbox(t.Context(), "account"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("missing reader result: %v", err)
 	}
 }

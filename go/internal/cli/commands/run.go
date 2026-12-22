@@ -2218,7 +2218,7 @@ func runWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cwd str
 		noticeReplacedDeployment(ctx, conn, appCfg.AppID)
 	}
 	if opts.release != nil {
-		if err := opts.release.prepare(ctx, deploymentProvisioningService{conn}, config.Load); err != nil {
+		if err := opts.release.prepare(ctx, deploymentProvisioningService{Conn: conn}, config.Load); err != nil {
 			return err
 		}
 		ctx = withDeployRelease(ctx, opts.release)

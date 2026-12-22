@@ -27,13 +27,13 @@ func TestDesktopCloudRequiresSelectedAccountTenant(t *testing.T) {
 }
 func TestDesktopInviteRejectsInvalidInputBeforeNetwork(t *testing.T) {
 	ctx := context.Background()
-	if _, e := DesktopCreateInvite(ctx, "", "", "owner", 9999999999); e == nil {
+	if _, e := AccountFleet().CreateInvite(ctx, "", "", "owner", 9999999999); e == nil {
 		t.Fatal("accepted owner invite")
 	}
-	if _, e := DesktopCreateInvite(ctx, "", "", "member", 0); e == nil {
+	if _, e := AccountFleet().CreateInvite(ctx, "", "", "member", 0); e == nil {
 		t.Fatal("accepted expired invite")
 	}
-	if e := DesktopAddMember(ctx, "", "", "invalid email", ""); e == nil {
+	if e := AccountFleet().AddMember(ctx, "", "", "invalid email", ""); e == nil {
 		t.Fatal("accepted invalid email")
 	}
 }
