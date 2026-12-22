@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/wendylabsinc/wendy/go/deploy"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"io"
 	"io/fs"
 	"os"
@@ -583,7 +584,7 @@ func watchShouldIgnore(path, root string) bool {
 	// Covers every Stagefile variant's artifacts too: the generated namespace is
 	// "Dockerfile.generated*" (which subsumes each one's paired .dockerignore),
 	// and each variant maintains its own "<variant>.stagefile.lock.yaml".
-	if isGeneratedBuildFileName(base) || isStagefileLockName(base) {
+	if projectinput.IsGeneratedBuildFileName(base) || isStagefileLockName(base) {
 		return true
 	}
 	return strings.HasSuffix(base, "~") ||

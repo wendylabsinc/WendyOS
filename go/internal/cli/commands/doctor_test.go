@@ -17,8 +17,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/hostdiag"
-	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
+	"github.com/wendylabsinc/wendy/go/project/validation"
 )
 
 func doctorTestDeps(t *testing.T) doctorDeps {
@@ -34,8 +34,8 @@ func doctorTestDeps(t *testing.T) doctorDeps {
 		lookPath: func(name string) (string, error) { return "/private/bin/" + name, nil },
 		run:      func(context.Context, string, ...string) error { return nil },
 		firmware: func(vm.Arch, string, string) error { return nil },
-		validate: func(context.Context, wendymcp.ProjectValidationOptions) (*wendymcp.ProjectValidation, error) {
-			return &wendymcp.ProjectValidation{Valid: true, BuildType: "docker"}, nil
+		validate: func(context.Context, validation.Options) (*validation.Result, error) {
+			return &validation.Result{Valid: true, BuildType: "docker"}, nil
 		},
 		probe: func(context.Context, string) doctorTargetEvidence { return doctorTargetEvidence{} },
 	}
@@ -78,12 +78,12 @@ func TestDoctorReportNeverCopiesPrivateDiagnostics(t *testing.T) {
 	d.readJSON = func(string, any) error { return errors.New(secret + " unreadable /private/config.json") }
 	d.run = func(context.Context, string, ...string) error { return errors.New(secret + " daemon output") }
 	d.firmware = func(vm.Arch, string, string) error { return errors.New(secret + " /private/firmware") }
-	d.validate = func(context.Context, wendymcp.ProjectValidationOptions) (*wendymcp.ProjectValidation, error) {
-		return &wendymcp.ProjectValidation{
+	d.validate = func(context.Context, validation.Options) (*validation.Result, error) {
+		return &validation.Result{
 			Valid: false, ProjectPath: "/private/source", AppID: secret, BuildType: secret,
-			Diagnostics:   []wendymcp.ProjectDiagnostic{{Severity: "error", Field: secret, Message: secret, Fix: secret}},
-			Builds:        []wendymcp.ProjectBuild{{Service: secret, File: secret, Type: secret}},
-			Compatibility: wendymcp.ProjectCompatibility{Status: secret},
+			Diagnostics:   []validation.Diagnostic{{Severity: "error", Field: secret, Message: secret, Fix: secret}},
+			Builds:        []validation.Build{{Service: secret, File: secret, Type: secret}},
+			Compatibility: validation.Compatibility{Status: secret},
 		}, nil
 	}
 	d.probe = func(context.Context, string) doctorTargetEvidence {
@@ -111,7 +111,7 @@ func TestDoctorOptionalContextDoesNotFail(t *testing.T) {
 		t.Fatal("must not scan without target")
 		return doctorTargetEvidence{}
 	}
-	d.validate = func(context.Context, wendymcp.ProjectValidationOptions) (*wendymcp.ProjectValidation, error) {
+	d.validate = func(context.Context, validation.Options) (*validation.Result, error) {
 		t.Fatal("must not validate an unrelated current directory")
 		return nil, nil
 	}
@@ -381,7 +381,7 @@ func TestDoctorRecognizesProjectWithoutRunningHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.getwd = func() (string, error) { return dir, nil }
-	d.validate = validateMCPProject
+	d.validate = validation.Check
 	report, _, err := doctorExecute(t, d)
 	if err != nil || doctorFindCheck(t, report, "project").Status != "pass" {
 		t.Fatalf("static native project validation failed: %+v %v", report, err)
@@ -402,7 +402,7 @@ func TestDoctorDeadlineBoundsSubprocessAndValidation(t *testing.T) {
 			if slow == "process" {
 				d.run = func(ctx context.Context, _ string, _ ...string) error { <-ctx.Done(); return ctx.Err() }
 			} else {
-				d.validate = func(ctx context.Context, _ wendymcp.ProjectValidationOptions) (*wendymcp.ProjectValidation, error) {
+				d.validate = func(ctx context.Context, _ validation.Options) (*validation.Result, error) {
 					<-ctx.Done()
 					return nil, ctx.Err()
 				}

@@ -13,8 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -382,9 +383,9 @@ func TestComposeStartAndStream_AppLevelFiresOnceAfterAllStarted(t *testing.T) {
 		Entitlements: []appconfig.Entitlement{{Type: appconfig.EntitlementHTTP, Port: port}},
 		Readiness:    &appconfig.ReadinessConfig{TimeoutSeconds: 180},
 	}
-	svcCfgs, warnings, err := buildComposeServiceConfigs("proj", composeCfg, companion)
+	svcCfgs, warnings, err := projectinput.BuildComposeServiceConfigs("proj", composeCfg, companion)
 	if err != nil {
-		t.Fatalf("buildComposeServiceConfigs: %v", err)
+		t.Fatalf("projectinput.BuildComposeServiceConfigs: %v", err)
 	}
 	if len(warnings) != 0 {
 		t.Fatalf("unexpected config warnings: %v", warnings)

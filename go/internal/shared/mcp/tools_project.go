@@ -3,58 +3,24 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"github.com/wendylabsinc/wendy/go/deploy"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"path/filepath"
 	"strings"
 	"time"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/wendylabsinc/wendy/go/deploy"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/project/validation"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
-type ProjectValidationOptions struct {
-	ProjectPath string
-	BuildType   string
-	Device      *agentpb.GetAgentVersionResponse
-	DeviceError string
-}
-
-type ProjectDiagnostic struct {
-	Severity string `json:"severity"`
-	Field    string `json:"field"`
-	Message  string `json:"message"`
-	Fix      string `json:"fix"`
-}
-
-type ProjectBuild struct {
-	Service string `json:"service,omitempty"`
-	Type    string `json:"type"`
-	File    string `json:"file,omitempty"`
-}
-
-type ProjectCompatibilityCheck struct {
-	Field   string `json:"field"`
-	Status  string `json:"status"`
-	Message string `json:"message"`
-}
-
-type ProjectCompatibility struct {
-	Status string                      `json:"status"`
-	Scope  string                      `json:"scope"`
-	Checks []ProjectCompatibilityCheck `json:"checks"`
-}
-
-type ProjectValidation struct {
-	ProjectPath   string               `json:"project_path"`
-	AppID         string               `json:"app_id,omitempty"`
-	BuildType     string               `json:"build_type,omitempty"`
-	Valid         bool                 `json:"valid"`
-	Diagnostics   []ProjectDiagnostic  `json:"diagnostics"`
-	Builds        []ProjectBuild       `json:"builds"`
-	Compatibility ProjectCompatibility `json:"compatibility"`
-}
+type ProjectValidationOptions = validation.Options
+type ProjectDiagnostic = validation.Diagnostic
+type ProjectBuild = validation.Build
+type ProjectCompatibilityCheck = validation.CompatibilityCheck
+type ProjectCompatibility = validation.Compatibility
+type ProjectValidation = validation.Result
 
 type ProjectBackend struct {
 	// Run borrows the selected agent for this call. It may not close it.

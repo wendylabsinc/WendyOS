@@ -18,9 +18,10 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -255,7 +256,7 @@ func TestRunWithAgent_ReportsTheStartedAcknowledgementOnAnEarlyPath(t *testing.T
 		"deploy_transport":       "xcode",
 		"deploy_started":         "true",
 		"success":                "true",
-		"deploy_target_platform": resolveAgentPlatform(appCfg.Platform, "darwin", runtime.GOARCH),
+		"deploy_target_platform": projectinput.ResolvePlatform(appCfg.Platform, "darwin", runtime.GOARCH),
 	}
 	for k, v := range want {
 		if got := (*events)[0][k]; got != v {
@@ -354,9 +355,9 @@ func TestResolveNativeBrewfileSyncEntry_IgnoresProjectRootBrewfile(t *testing.T)
 	}
 
 	cfg := &appconfig.AppConfig{AppID: "sh.wendy.MySwiftApp"}
-	entry, err := resolveNativeBrewfileSyncEntry(dir, cfg)
+	entry, err := projectinput.NativeBrewfile(dir, cfg)
 	if err != nil {
-		t.Fatalf("resolveNativeBrewfileSyncEntry: %v", err)
+		t.Fatalf("projectinput.NativeBrewfile: %v", err)
 	}
 	if entry != nil {
 		t.Fatalf("entry = %+v, want nil for project-root Brewfile", entry)
@@ -378,9 +379,9 @@ func TestResolveNativeBrewfileSyncEntry_RejectsSymlinkBrewfile(t *testing.T) {
 	}
 
 	cfg := &appconfig.AppConfig{AppID: "sh.wendy.MySwiftApp"}
-	_, err := resolveNativeBrewfileSyncEntry(dir, cfg)
+	_, err := projectinput.NativeBrewfile(dir, cfg)
 	if err == nil {
-		t.Fatal("resolveNativeBrewfileSyncEntry succeeded; want symlink rejection")
+		t.Fatal("projectinput.NativeBrewfile succeeded; want symlink rejection")
 	}
 	if !strings.Contains(err.Error(), "regular file") {
 		t.Fatalf("error = %v, want regular file", err)
@@ -398,10 +399,10 @@ func TestAppendNativeBrewfileSyncEntry_DeduplicatesSameSource(t *testing.T) {
 	}
 
 	cfg := &appconfig.AppConfig{AppID: "sh.wendy.MySwiftApp", Brewfile: "ops/Brewfile"}
-	entries := []fileSyncEntry{{localPath: brewfilePath, remotePath: "ops/Brewfile"}}
-	got, err := appendNativeBrewfileSyncEntry(entries, dir, cfg)
+	entries := []fileSyncEntry{{LocalPath: brewfilePath, RemotePath: "ops/Brewfile"}}
+	got, err := projectinput.AppendNativeBrewfile(entries, dir, cfg)
 	if err != nil {
-		t.Fatalf("appendNativeBrewfileSyncEntry: %v", err)
+		t.Fatalf("projectinput.AppendNativeBrewfile: %v", err)
 	}
 	if len(got) != 1 {
 		t.Fatalf("entries count = %d, want 1", len(got))
@@ -425,8 +426,8 @@ func TestAppendNativeBrewfileSyncEntry_RejectsConflictingFilesMapping(t *testing
 	}
 
 	cfg := &appconfig.AppConfig{AppID: "sh.wendy.MySwiftApp", Brewfile: "ops/Brewfile"}
-	entries := []fileSyncEntry{{localPath: devBrewfilePath, remotePath: "ops/Brewfile"}}
-	_, err := appendNativeBrewfileSyncEntry(entries, dir, cfg)
+	entries := []fileSyncEntry{{LocalPath: devBrewfilePath, RemotePath: "ops/Brewfile"}}
+	_, err := projectinput.AppendNativeBrewfile(entries, dir, cfg)
 	if err == nil {
 		t.Fatal("expected conflict error")
 	}
@@ -446,10 +447,10 @@ func TestAppendNativeBrewfileSyncEntry_DeduplicatesDirectoryCoveringSameSource(t
 	}
 
 	cfg := &appconfig.AppConfig{AppID: "sh.wendy.MySwiftApp", Brewfile: "ops/Brewfile"}
-	entries := []fileSyncEntry{{localPath: filepath.Join(dir, "ops"), remotePath: "ops"}}
-	got, err := appendNativeBrewfileSyncEntry(entries, dir, cfg)
+	entries := []fileSyncEntry{{LocalPath: filepath.Join(dir, "ops"), RemotePath: "ops"}}
+	got, err := projectinput.AppendNativeBrewfile(entries, dir, cfg)
 	if err != nil {
-		t.Fatalf("appendNativeBrewfileSyncEntry: %v", err)
+		t.Fatalf("projectinput.AppendNativeBrewfile: %v", err)
 	}
 	if len(got) != 1 {
 		t.Fatalf("entries count = %d, want 1", len(got))
@@ -471,10 +472,10 @@ func TestAppendNativeBrewfileSyncEntry_AppendsWhenDirectoryDoesNotContainBrewfil
 	}
 
 	cfg := &appconfig.AppConfig{AppID: "sh.wendy.MySwiftApp", Brewfile: "ops/Brewfile"}
-	entries := []fileSyncEntry{{localPath: assetsDir, remotePath: "ops"}}
-	got, err := appendNativeBrewfileSyncEntry(entries, dir, cfg)
+	entries := []fileSyncEntry{{LocalPath: assetsDir, RemotePath: "ops"}}
+	got, err := projectinput.AppendNativeBrewfile(entries, dir, cfg)
 	if err != nil {
-		t.Fatalf("appendNativeBrewfileSyncEntry: %v", err)
+		t.Fatalf("projectinput.AppendNativeBrewfile: %v", err)
 	}
 	if len(got) != 2 {
 		t.Fatalf("entries count = %d, want 2", len(got))
@@ -508,7 +509,7 @@ func TestAssembleSwiftPMSyncEntries_IncludesSiblingResourceDirectories(t *testin
 
 	remotes := make(map[string]bool)
 	for _, entry := range entries {
-		remotes[entry.remotePath] = true
+		remotes[entry.RemotePath] = true
 	}
 	if !remotes["MySwiftApp"] {
 		t.Fatalf("expected binary entry with remotePath MySwiftApp")
@@ -523,7 +524,7 @@ func TestAssembleSwiftPMSyncEntries_IncludesSiblingResourceDirectories(t *testin
 
 // preflightMissingAppConfigForMacTarget runs before a wendy.json exists, so it
 // always resolves the effective platform as "linux/<arch>" (the same default
-// resolveAgentPlatform uses for an empty cfgPlatform). Now that Linux/WendyOS
+// projectinput.ResolvePlatform uses for an empty cfgPlatform). Now that Linux/WendyOS
 // containers are supported on the Mac agent, that default is no longer a
 // mismatch for any of these project types, so this early gate should let them
 // through and defer to the normal ensureAppConfig/runWithAgent path.
@@ -597,7 +598,7 @@ func TestRunWithAgent_RejectsGenuinelyUnsupportedPlatform(t *testing.T) {
 }
 
 // runComposeWithAgent always resolves the effective platform via
-// resolveAgentPlatform("", agentOS, architecture) (compose has no per-run
+// projectinput.ResolvePlatform("", agentOS, architecture) (compose has no per-run
 // wendy.json platform override), which defaults to "linux/<arch>" regardless
 // of the agent's actual OS. That means a compose run against a Mac agent is
 // now unconditionally allowed by rejectUnsupportedMacRunProject (linux is a

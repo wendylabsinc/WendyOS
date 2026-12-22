@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/project"
 )
 
@@ -41,7 +42,7 @@ func loadProjectManifest(path string) (*projectManifest, error) {
 	doc := &projectManifest{path: path, mode: 0o644, root: projectObject{}}
 	for _, name := range []string{"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"} {
 		if _, err := os.Stat(filepath.Join(filepath.Dir(path), name)); err == nil {
-			doc.compose, _, err = parseComposeFile(filepath.Dir(path))
+			doc.compose, _, err = projectinput.ParseComposeFile(filepath.Dir(path))
 			if err != nil {
 				return nil, err
 			}

@@ -1,18 +1,84 @@
-package commands
+package projectinput
 
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 )
 
+// SyncEntry pairs an absolute local path with its effective remote destination.
+//   - If LocalPath is a regular file, RemotePath is the full agent-relative path.
+//   - If LocalPath is a directory, RemotePath is the agent-relative prefix (may be empty).
+type SyncEntry struct {
+	LocalPath  string // absolute path on the developer's machine (file or dir)
+	RemotePath string // agent-relative path (full path for file; prefix for dir)
+}
+
+// EffectiveRemotePath applies a file destination override or keeps its relative path.
+func EffectiveRemotePath(path, to string) string {
+	if to != "" {
+		return to
+	}
+	return strings.TrimPrefix(path, "./")
+}
+
+// NativeCommandFiles plans file sync for a project with run.command. It
+// resolves implicit support files and normalizes cfg.Brewfile for the agent.
+func NativeCommandFiles(cwd string, cfg *appconfig.AppConfig) ([]SyncEntry, error) {
+	var entries []SyncEntry
+	for _, f := range cfg.Files {
+		remote := EffectiveRemotePath(f.Path, f.To)
+		if !appconfig.SafeNativeRelativePath(remote, true) {
+			return nil, fmt.Errorf("synced destination %q must remain inside the app directory", remote)
+		}
+		entries = append(entries, SyncEntry{LocalPath: filepath.Join(cwd, f.Path), RemotePath: remote})
+	}
+	// Preserve declared mappings. Only add an implicit support file when the
+	// same destination isn't already supplied by its file/directory entry.
+	add := func(name string, required bool) error {
+		candidate := SyncEntry{LocalPath: filepath.Join(cwd, name), RemotePath: path.Clean(name)}
+		for _, e := range entries {
+			coverage, err := syncEntryCoversBrewfile(e, candidate)
+			if err != nil {
+				return err
+			}
+			if coverage.covered {
+				return nil
+			}
+		}
+		if _, err := os.Stat(candidate.LocalPath); err != nil {
+			if !required && os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		entries = append(entries, candidate)
+		return nil
+	}
+	if err := add("wendy.json", true); err != nil {
+		return nil, err
+	}
+	if err := add("sandbox.sb", false); err != nil {
+		return nil, err
+	}
+	if !path.IsAbs(cfg.Run.Command) {
+		if err := add(cfg.Run.Command, true); err != nil {
+			return nil, fmt.Errorf("run.command: %w", err)
+		}
+	}
+	return AppendNativeBrewfile(entries, cwd, cfg)
+}
+
 const defaultNativeBrewfile = "Brewfile.wendy"
 
-func appendNativeBrewfileSyncEntry(entries []fileSyncEntry, cwd string, appCfg *appconfig.AppConfig) ([]fileSyncEntry, error) {
-	entry, err := resolveNativeBrewfileSyncEntry(cwd, appCfg)
+// AppendNativeBrewfile adds the dependency manifest unless a declared mapping
+// already includes it. Conflicting destinations are rejected.
+func AppendNativeBrewfile(entries []SyncEntry, cwd string, appCfg *appconfig.AppConfig) ([]SyncEntry, error) {
+	entry, err := NativeBrewfile(cwd, appCfg)
 	if err != nil || entry == nil {
 		return entries, err
 	}
@@ -31,17 +97,17 @@ func appendNativeBrewfileSyncEntry(entries []fileSyncEntry, cwd string, appCfg *
 		return entries, fmt.Errorf(
 			"brewfile %q conflicts with another synced file at %q; remove the duplicate files entry or point brewfile at the same source",
 			appCfg.Brewfile,
-			entry.remotePath,
+			entry.RemotePath,
 		)
 	}
 
 	return append(entries, *entry), nil
 }
 
-// resolveNativeBrewfileSyncEntry returns the file-sync entry for a native Mac
+// NativeBrewfile returns the file-sync entry for a native Mac
 // Brewfile and updates appCfg.Brewfile to the exact remote path the agent will
 // use after sync.
-func resolveNativeBrewfileSyncEntry(cwd string, appCfg *appconfig.AppConfig) (*fileSyncEntry, error) {
+func NativeBrewfile(cwd string, appCfg *appconfig.AppConfig) (*SyncEntry, error) {
 	if appCfg == nil {
 		return nil, nil
 	}
@@ -56,7 +122,7 @@ func resolveNativeBrewfileSyncEntry(cwd string, appCfg *appconfig.AppConfig) (*f
 			return nil, fmt.Errorf("checking %s: %w", defaultNativeBrewfile, err)
 		}
 		appCfg.Brewfile = defaultNativeBrewfile
-		return &fileSyncEntry{localPath: localPath, remotePath: defaultNativeBrewfile}, nil
+		return &SyncEntry{LocalPath: localPath, RemotePath: defaultNativeBrewfile}, nil
 	}
 
 	localPath := filepath.Join(cwd, configured)
@@ -67,12 +133,12 @@ func resolveNativeBrewfileSyncEntry(cwd string, appCfg *appconfig.AppConfig) (*f
 		return nil, fmt.Errorf("checking brewfile %q: %w", configured, err)
 	}
 
-	remotePath := effectiveRemotePath(configured, "")
+	remotePath := EffectiveRemotePath(configured, "")
 	if !appconfig.IsSafeRelativeBrewfilePath(remotePath) {
 		return nil, fmt.Errorf("brewfile path must be relative and must not contain '.', '..', or empty components")
 	}
 	appCfg.Brewfile = remotePath
-	return &fileSyncEntry{localPath: localPath, remotePath: remotePath}, nil
+	return &SyncEntry{LocalPath: localPath, RemotePath: remotePath}, nil
 }
 
 func checkRegularBrewfile(path string) error {
@@ -91,35 +157,35 @@ type brewfileCoverage struct {
 	sameSource bool
 }
 
-func syncEntryCoversBrewfile(existing, brewfile fileSyncEntry) (brewfileCoverage, error) {
-	info, err := os.Lstat(existing.localPath)
+func syncEntryCoversBrewfile(existing, brewfile SyncEntry) (brewfileCoverage, error) {
+	info, err := os.Lstat(existing.LocalPath)
 	if err != nil {
-		return brewfileCoverage{}, fmt.Errorf("checking synced file %s: %w", existing.localPath, err)
+		return brewfileCoverage{}, fmt.Errorf("checking synced file %s: %w", existing.LocalPath, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		if existing.remotePath == brewfile.remotePath {
+		if existing.RemotePath == brewfile.RemotePath {
 			return brewfileCoverage{covered: true, sameSource: false}, nil
 		}
 		return brewfileCoverage{}, nil
 	}
 
 	if !info.IsDir() {
-		if existing.remotePath != brewfile.remotePath {
+		if existing.RemotePath != brewfile.RemotePath {
 			return brewfileCoverage{}, nil
 		}
-		same, err := sameLocalFile(existing.localPath, brewfile.localPath)
+		same, err := sameLocalFile(existing.LocalPath, brewfile.LocalPath)
 		if err != nil {
 			return brewfileCoverage{}, err
 		}
 		return brewfileCoverage{covered: true, sameSource: same}, nil
 	}
 
-	rel, ok := remotePathRelativeToPrefix(brewfile.remotePath, existing.remotePath)
+	rel, ok := RemotePathRelativeToPrefix(brewfile.RemotePath, existing.RemotePath)
 	if !ok {
 		return brewfileCoverage{}, nil
 	}
 
-	candidate := filepath.Join(existing.localPath, rel)
+	candidate := filepath.Join(existing.LocalPath, rel)
 	candidateInfo, err := os.Lstat(candidate)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -131,18 +197,19 @@ func syncEntryCoversBrewfile(existing, brewfile fileSyncEntry) (brewfileCoverage
 		return brewfileCoverage{}, nil
 	}
 
-	same, err := sameLocalFile(candidate, brewfile.localPath)
+	same, err := sameLocalFile(candidate, brewfile.LocalPath)
 	if err != nil {
 		return brewfileCoverage{}, err
 	}
-	currentInfo, err := os.Lstat(existing.localPath)
+	currentInfo, err := os.Lstat(existing.LocalPath)
 	if err != nil || !currentInfo.IsDir() || !os.SameFile(info, currentInfo) {
 		return brewfileCoverage{}, nil
 	}
 	return brewfileCoverage{covered: true, sameSource: same}, nil
 }
 
-func remotePathRelativeToPrefix(remotePath, prefix string) (string, bool) {
+// RemotePathRelativeToPrefix returns the path below a remote directory mapping.
+func RemotePathRelativeToPrefix(remotePath, prefix string) (string, bool) {
 	remotePath = strings.TrimPrefix(remotePath, "./")
 	prefix = strings.TrimPrefix(prefix, "./")
 	if prefix == "" {

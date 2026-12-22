@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,7 +43,7 @@ func TestDetectBuildOptionsListsStagefileVariantsAlongsideDockerfiles(t *testing
 		"gpu.stagefile.yaml",
 	)
 
-	got := buildOptionFiles(detectBuildOptions(dir))
+	got := buildOptionFiles(projectinput.BuildOptions(dir))
 	want := []string{
 		// Stagefiles first (canonical leading its family), then container build files.
 		"build.stagefile.yaml",
@@ -54,10 +55,10 @@ func TestDetectBuildOptionsListsStagefileVariantsAlongsideDockerfiles(t *testing
 		"Dockerfile.prod",
 	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("detectBuildOptions files:\ngot:  %v\nwant: %v", got, want)
+		t.Fatalf("projectinput.BuildOptions files:\ngot:  %v\nwant: %v", got, want)
 	}
 
-	for _, o := range detectBuildOptions(dir) {
+	for _, o := range projectinput.BuildOptions(dir) {
 		if o.Type != "docker" {
 			t.Errorf("option %q has type %q, want docker", o.File, o.Type)
 		}
@@ -70,7 +71,7 @@ func TestDetectBuildOptionsLabelsEveryStagefile(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, "build.stagefile.yaml", "prod.stagefile.yaml", "Dockerfile")
 
-	for _, o := range detectBuildOptions(dir) {
+	for _, o := range projectinput.BuildOptions(dir) {
 		wantLabelled := strings.HasSuffix(o.File, ".stagefile.yaml")
 		gotLabelled := strings.HasSuffix(o.Label, " (Stagefile)")
 		if gotLabelled != wantLabelled {
@@ -96,10 +97,10 @@ func TestDetectBuildOptionsExcludesGeneratedArtifactsAndLockfiles(t *testing.T) 
 		"Dockerfile.generated.prod.dockerignore",
 	)
 
-	got := buildOptionFiles(detectBuildOptions(dir))
+	got := buildOptionFiles(projectinput.BuildOptions(dir))
 	want := []string{"build.stagefile.yaml", "prod.stagefile.yaml"}
 	if !slices.Equal(got, want) {
-		t.Fatalf("detectBuildOptions files:\ngot:  %v\nwant: %v", got, want)
+		t.Fatalf("projectinput.BuildOptions files:\ngot:  %v\nwant: %v", got, want)
 	}
 }
 
@@ -107,12 +108,12 @@ func TestDetectProjectTypeRecognisesAVariantOnlyProject(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, "prod.stagefile.yaml")
 
-	got, err := detectProjectType(dir)
+	got, err := projectinput.DetectType(dir)
 	if err != nil {
-		t.Fatalf("detectProjectType: %v", err)
+		t.Fatalf("projectinput.DetectType: %v", err)
 	}
 	if got != "docker" {
-		t.Fatalf("detectProjectType = %q, want docker", got)
+		t.Fatalf("projectinput.DetectType = %q, want docker", got)
 	}
 	if !hasContainerBuildFile(dir) {
 		t.Error("hasContainerBuildFile = false, want true")
@@ -162,11 +163,11 @@ func TestGeneratedBuildFileForIsDistinctPerVariant(t *testing.T) {
 	// and must be excluded from build-file detection.
 	for _, source := range []string{"build.stagefile.yaml", "prod.stagefile.yaml", "gpu.stagefile.yaml"} {
 		df, _ := generatedBuildFileFor(source)
-		if !isGeneratedBuildFileName(df) {
-			t.Errorf("isGeneratedBuildFileName(%q) = false, want true", df)
+		if !projectinput.IsGeneratedBuildFileName(df) {
+			t.Errorf("projectinput.IsGeneratedBuildFileName(%q) = false, want true", df)
 		}
-		if isContainerBuildFileName(df) {
-			t.Errorf("isContainerBuildFileName(%q) = true; the artifact would reappear as a rival build file", df)
+		if projectinput.IsContainerBuildFileName(df) {
+			t.Errorf("projectinput.IsContainerBuildFileName(%q) = true; the artifact would reappear as a rival build file", df)
 		}
 		back, ok := stagefileSourceForGenerated(df)
 		if !ok || back != source {
@@ -184,14 +185,14 @@ func TestGeneratedBuildFileForIsDistinctPerVariant(t *testing.T) {
 func TestPreferredContainerBuildFileOptionAmongVariants(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, "prod.stagefile.yaml", "gpu.stagefile.yaml", "Dockerfile.prod")
-	if got := preferredContainerBuildFileOption(detectBuildOptions(dir)); got != nil {
-		t.Fatalf("preferredContainerBuildFileOption = %q, want nil (no conventional default among variants)", got.File)
+	if got := projectinput.PreferredContainerFile(projectinput.BuildOptions(dir)); got != nil {
+		t.Fatalf("projectinput.PreferredContainerFile = %q, want nil (no conventional default among variants)", got.File)
 	}
 
 	writeFiles(t, dir, "build.stagefile.yaml")
-	got := preferredContainerBuildFileOption(detectBuildOptions(dir))
+	got := projectinput.PreferredContainerFile(projectinput.BuildOptions(dir))
 	if got == nil || got.File != "build.stagefile.yaml" {
-		t.Fatalf("preferredContainerBuildFileOption = %v, want build.stagefile.yaml", got)
+		t.Fatalf("projectinput.PreferredContainerFile = %v, want build.stagefile.yaml", got)
 	}
 }
 
@@ -239,19 +240,19 @@ func TestResolveDockerfileCompilesAnExplicitlyNamedStagefileVariant(t *testing.T
 func TestDefaultComposeBuildFilePrefersStagefiles(t *testing.T) {
 	canonical := t.TempDir()
 	writeFiles(t, canonical, "build.stagefile.yaml", "prod.stagefile.yaml", "Dockerfile")
-	if got := defaultComposeBuildFile(canonical); got != "build.stagefile.yaml" {
-		t.Errorf("defaultComposeBuildFile(canonical+variant) = %q, want build.stagefile.yaml", got)
+	if got := projectinput.DefaultComposeBuildFile(canonical); got != "build.stagefile.yaml" {
+		t.Errorf("projectinput.DefaultComposeBuildFile(canonical+variant) = %q, want build.stagefile.yaml", got)
 	}
 
 	variantOnly := t.TempDir()
 	writeFiles(t, variantOnly, "prod.stagefile.yaml")
-	if got := defaultComposeBuildFile(variantOnly); got != "prod.stagefile.yaml" {
-		t.Errorf("defaultComposeBuildFile(variant only) = %q, want prod.stagefile.yaml", got)
+	if got := projectinput.DefaultComposeBuildFile(variantOnly); got != "prod.stagefile.yaml" {
+		t.Errorf("projectinput.DefaultComposeBuildFile(variant only) = %q, want prod.stagefile.yaml", got)
 	}
 
 	plain := t.TempDir()
 	writeFiles(t, plain, "Dockerfile")
-	if got := defaultComposeBuildFile(plain); got != "Dockerfile" {
-		t.Errorf("defaultComposeBuildFile(Dockerfile only) = %q, want Dockerfile", got)
+	if got := projectinput.DefaultComposeBuildFile(plain); got != "Dockerfile" {
+		t.Errorf("projectinput.DefaultComposeBuildFile(Dockerfile only) = %q, want Dockerfile", got)
 	}
 }
