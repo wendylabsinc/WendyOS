@@ -159,11 +159,15 @@ func preflightMCU(ctx context.Context, conn *grpcclient.AgentConnection, cwd str
 		if err != nil {
 			return nil, err
 		}
-		for _, svc := range services {
-			cfgs = append(cfgs, &appconfig.AppConfig{Entitlements: svc.Entitlements})
+		for name, svc := range services {
+			cfgs = append(cfgs, &appconfig.AppConfig{AppID: appCfg.AppID, ServiceName: name, Entitlements: svc.Entitlements})
 		}
 	}
 	if err := checkAgentEntitlements(version, cfgs...); err != nil {
+		return nil, err
+	}
+	// The deploy checks this again after the flash, and prints the warnings.
+	if err := checkNetworkModes(version, deviceFlag, false, cfgs...); err != nil {
 		return nil, err
 	}
 	return &mcuPlan{version: version, sketch: sketch}, nil

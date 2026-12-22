@@ -81,10 +81,10 @@ The device itself can now reach the Internet. A containerized app also needs
 outbound network access in its `wendy.json`:
 
 ```json
-{ "type": "network", "mode": "bridge" }
+{ "type": "network", "mode": "virtual", "internet": true }
 ```
 
-Wendy Net's service mode doesn't give an app Internet access by itself. See
+The `internet` grant also enables public DNS lookups from the app. See
 [Give an app outbound Internet access](/docs/guides/wendy-net#give-an-app-outbound-internet-access).
 
 ## Which gateway a device uses
