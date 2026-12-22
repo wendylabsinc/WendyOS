@@ -50,7 +50,7 @@ func TestDescribeWrappedErrors(t *testing.T) {
 // The native bridge casts these values directly into C. Detect accidental ABI
 // drift independently of the Swift tests, which compare Swift with this header.
 func TestNativeABIValues(t *testing.T) {
-	header, err := os.ReadFile("../../../macos/Sources/Shared/BridgeTypes.h")
+	header, err := os.ReadFile("../../../../apps/apple/Sources/Shared/BridgeTypes.h")
 	if err != nil {
 		t.Fatal(err)
 	}
