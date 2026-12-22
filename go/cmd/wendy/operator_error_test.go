@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
-	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"

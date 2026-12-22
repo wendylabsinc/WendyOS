@@ -3,7 +3,6 @@ package commands
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -14,11 +13,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudunenroll"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/enrollflow"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/resetcleanup"
 	"github.com/wendylabsinc/wendy/go/internal/shared/unenrollproof"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -305,31 +305,10 @@ func v2UnenrollErasedUnfinished(err error, device string, identityKeys ...string
 var forgetResetDeviceIdentityFn = forgetResetDeviceIdentity
 
 func directUnenrollPeerFingerprint(conn *grpcclient.AgentConnection, verifiedPeer *grpcpeer.Peer, principal certs.WendyIdentity) (string, error) {
-	if conn == nil || !conn.IsMTLS || conn.IsSessionProxy || verifiedPeer == nil {
-		return "", fmt.Errorf("v2 unenroll requires a directly verified mTLS device connection; use its LAN hostname/IP")
-	}
-	tlsInfo, ok := verifiedPeer.AuthInfo.(credentials.TLSInfo)
-	if !ok || !tlsInfo.State.HandshakeComplete || len(tlsInfo.State.PeerCertificates) == 0 {
-		return "", fmt.Errorf("verified peer certificate unavailable; no mutation performed")
-	}
-	leaf := tlsInfo.State.PeerCertificates[0]
-	peerPrincipal, ok := certs.TenantPrincipalFromCert(leaf)
-	if !ok || peerPrincipal != principal.Principal {
-		return "", fmt.Errorf("Agent state disagrees with its verified TLS identity")
-	}
-	digest := sha256.Sum256(leaf.Raw)
-	return hex.EncodeToString(digest[:]), nil
+	return enrollflow.PeerFingerprint(conn, verifiedPeer, principal)
 }
-
-// requireDeviceOperatorLeaf refuses before any Cloud mutation when the Cloud
-// operator leaf is not the one the device connection presented: the Agent only
-// erases on a reset signed by its mTLS peer, so a renewal or another session
-// picked after the dial would let Cloud delete and revoke while the Agent refuses.
 func requireDeviceOperatorLeaf(conn *grpcclient.AgentConnection, auth *config.AuthConfig) error {
-	if conn.CertInfo == nil || conn.CertInfo.PemCertificate != auth.Certificates[0].PemCertificate {
-		return fmt.Errorf("operator certificate changed since the device connection (renewed, or another session selected); rerun to reconnect with it; no mutation performed")
-	}
-	return nil
+	return enrollflow.RequireOperatorLeaf(conn, auth)
 }
 
 // Keep one flow at the affected Cloud boundary. cloudContext intentionally

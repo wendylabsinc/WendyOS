@@ -6,9 +6,9 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/macos/vpn"
+	"github.com/wendylabsinc/wendy/go/vpn"
 )
 
 func startPlatformVPN(routes []vpn.Route, gateway string) (vpn.Config, error) {

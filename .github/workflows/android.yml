@@ -6,7 +6,7 @@ on:
     paths:
       - 'go/android/**'
       - 'go/macos/backend/**'
-      - 'go/macos/vpn/**'
+      - 'go/vpn/**'
       - 'go/internal/agent/acmeenroll/**'
       - 'go/internal/agent/bleprovider/**'
       - 'go/internal/agent/btradio/**'
@@ -52,7 +52,7 @@ on:
     paths:
       - 'go/android/**'
       - 'go/macos/backend/**'
-      - 'go/macos/vpn/**'
+      - 'go/vpn/**'
       - 'go/internal/agent/acmeenroll/**'
       - 'go/internal/agent/bleprovider/**'
       - 'go/internal/agent/btradio/**'

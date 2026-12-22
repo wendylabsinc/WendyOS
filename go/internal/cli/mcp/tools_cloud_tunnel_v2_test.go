@@ -22,6 +22,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/datagram"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"github.com/wendylabsinc/wendy/go/proto/gen/relaypb"
@@ -186,7 +187,7 @@ func TestAgentRPCPingSessionMeasuresRTT(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	stats := mcpRunPingLoop(ctx, newMCPAgentRPCPingSession(ctx, conn), "edge-one", 3, 10*time.Millisecond, io.Discard)
+	stats := datagram.Ping(ctx, datagram.Agent(ctx, conn), "edge-one", 3, 10*time.Millisecond, io.Discard)
 	if stats.Sent != 3 || stats.Received != 3 {
 		t.Fatalf("sent/received = %d/%d, want 3/3 (err=%v)", stats.Sent, stats.Received, stats.Err)
 	}
@@ -202,7 +203,7 @@ func TestAgentRPCPingSessionSurfacesAgentError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	stats := mcpRunPingLoop(ctx, newMCPAgentRPCPingSession(ctx, conn), "edge-one", 3, 10*time.Millisecond, io.Discard)
+	stats := datagram.Ping(ctx, datagram.Agent(ctx, conn), "edge-one", 3, 10*time.Millisecond, io.Discard)
 	if stats.Received != 0 || stats.Err == nil {
 		t.Fatalf("received=%d err=%v, want 0 replies with a transport error", stats.Received, stats.Err)
 	}

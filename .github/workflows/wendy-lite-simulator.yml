@@ -27,7 +27,7 @@ on:
       - 'go/internal/shared/seriallock/**'
       - 'go/internal/shared/discovery/serial_*'
       - 'go/internal/shared/discovery/*lite*'
-      - 'go/internal/cli/sessionbroker/operator_lite*'
+      - 'go/internal/shared/sessionbroker/operator_lite*'
       - 'go/internal/shared/browserauth/lite_topology*'
       # Wendy Lite build, provider and simulator
       - 'go/internal/cli/litebuild/**'

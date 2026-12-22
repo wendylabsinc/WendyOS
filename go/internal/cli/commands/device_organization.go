@@ -5,13 +5,11 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/enrollment"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 type deviceOrganizationInfo struct {
@@ -67,32 +65,11 @@ func deviceOrganization(ctx context.Context, conn *grpcclient.AgentConnection) *
 	return org
 }
 
-// deviceProvisioning asks the agent for its enrollment over the v2 service,
-// which carries principal_uri, and falls back to v1 on an agent that predates
-// it. A v1 answer is returned in the v2 shape with principal_uri unset.
 func deviceProvisioning(ctx context.Context, conn *grpcclient.AgentConnection) (*agentpbv2.IsProvisionedResponse, error) {
-	if conn == nil || conn.Conn == nil {
+	if conn == nil {
 		return nil, errors.New("device provisioning service is unavailable")
 	}
-	resp, err := agentpbv2.NewWendyProvisioningServiceClient(conn.Conn).IsProvisioned(ctx, &agentpbv2.IsProvisionedRequest{})
-	if status.Code(err) != codes.Unimplemented {
-		return resp, err
-	}
-	legacy, err := conn.ProvisioningService.IsProvisioned(ctx, &agentpb.IsProvisionedRequest{})
-	if err != nil {
-		return nil, err
-	}
-	if legacy.GetNotProvisioned() != nil {
-		return &agentpbv2.IsProvisionedResponse{ResponseType: &agentpbv2.IsProvisionedResponse_NotProvisioned{
-			NotProvisioned: &agentpbv2.NotProvisionedResponse{},
-		}}, nil
-	}
-	if prov := legacy.GetProvisioned(); prov != nil {
-		return &agentpbv2.IsProvisionedResponse{ResponseType: &agentpbv2.IsProvisionedResponse_Provisioned{
-			Provisioned: &agentpbv2.ProvisionedResponse{CloudHost: prov.GetCloudHost(), OrganizationId: prov.GetOrganizationId(), AssetId: prov.GetAssetId()},
-		}}, nil
-	}
-	return &agentpbv2.IsProvisionedResponse{}, nil
+	return enrollment.Provisioning(ctx, conn.Conn)
 }
 
 func deviceOrganizationName(ctx context.Context, endpoint, organization string) string {

@@ -3,13 +3,14 @@ package commands
 import (
 	"context"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/meshappstream"
 	"net"
 	"net/url"
 	"strconv"
 	"sync"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 // A browser cannot use the CLI's userspace IP stack. Each attached app viewer
@@ -80,7 +81,7 @@ func prepareOperatorBrowserURL(ctx context.Context, conn *grpcclient.AgentConnec
 		defer func() { <-operatorBrowserSlots }()
 		defer cancel()
 		defer stopParent()
-		_ = serveMeshForward(owner, listener, func(ctx context.Context) (net.Conn, error) { return conn.AppDialer(ctx, uint16(port)) })
+		_ = meshappstream.Forward(owner, listener, func(ctx context.Context) (net.Conn, error) { return conn.AppDialer(ctx, uint16(port)) })
 	}()
 	if !conn.AddCloser(forward) {
 		return "", fmt.Errorf("selected mesh connection has closed")

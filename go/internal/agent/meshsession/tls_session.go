@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
+	"github.com/wendylabsinc/wendy/go/meshappstream"
 	"io"
 	"net"
 	"net/netip"
@@ -23,7 +24,7 @@ const TLSPort = localmesh.AppSessionTLSPort
 // Routed ESP32 BLE certificate flights can exceed a minute. Outer TCP/UDP VIP
 // proxies share this ceiling so they do not cancel otherwise viable setup.
 // Caller cancellation still applies when a shorter deadline is needed.
-const TLSAppSessionSetupTimeout = 120 * time.Second
+const TLSAppSessionSetupTimeout = meshappstream.SetupTimeout
 
 // abortTLSConnection is for retirement and cancellation, where old traffic must
 // stop immediately. tls.Conn.Close can wait for close_notify to reach a peer

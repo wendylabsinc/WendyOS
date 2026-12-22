@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
-	"github.com/wendylabsinc/wendy/go/internal/cli/ble"
+	"github.com/wendylabsinc/wendy/go/internal/shared/ble/management"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshalpn"
 )

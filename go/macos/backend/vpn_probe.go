@@ -8,7 +8,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/macos/vpn"
+	"github.com/wendylabsinc/wendy/go/vpn"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 

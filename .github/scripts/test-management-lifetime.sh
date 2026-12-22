@@ -9,7 +9,7 @@ broker=TestOperatorBrokerNormalReconnectRetainsIPCAndEndpoint
 
 go test -race ./go/internal/cli/commands -run "^${registry}$" -count=20 -v -timeout=90s 2>&1 | tee "$output/registry.log"
 [[ $(grep -c "^--- PASS: $registry " "$output/registry.log") == 20 ]]
-go test -race ./go/internal/cli/sessionbroker -run "^${broker}$" -count=3 -v -timeout=120s 2>&1 | tee "$output/broker.log"
+go test -race ./go/internal/shared/sessionbroker -run "^${broker}$" -count=3 -v -timeout=120s 2>&1 | tee "$output/broker.log"
 [[ $(grep -c "^--- PASS: $broker " "$output/broker.log") == 3 ]]
 if grep -q -- '--- SKIP:' "$output/registry.log" "$output/broker.log"; then exit 1; fi
 
@@ -48,7 +48,7 @@ assert text.count(needle) == 1
 relay.write_text(text.replace(needle, '\tstopRemote := func() bool { return false }'))
 # Physical socket loss already ends the RPC. The extra Shutdown assertion must
 # also reject an idle gRPC reconnect loop leaked after the carrier is removed.
-overlay('retained-client', 'go/internal/cli/operatormesh/carriers.go',
+overlay('retained-client', 'go/internal/shared/operatormesh/carriers.go',
         '\t\tif retired != nil {\n\t\t\t_ = retired.Close()\n\t\t}',
         '\t\t_ = retired // mutation: leave the management reconnect loop alive')
 PY
@@ -64,4 +64,4 @@ mutation() {
 }
 mutation registration-lock ./go/internal/cli/commands "$registry" 'late proxy registration deadlocked against cache eviction'
 mutation relay-lifetime ./go/internal/cli/commands "$registry" 'connection close did not finish proxy cleanup'
-mutation retained-client ./go/internal/cli/sessionbroker "$broker" 'lost carrier retained its management client'
+mutation retained-client ./go/internal/shared/sessionbroker "$broker" 'lost carrier retained its management client'
