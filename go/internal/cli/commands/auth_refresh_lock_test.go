@@ -342,7 +342,7 @@ func TestOAuthCheckpointSerializesWithConfigUpdateAcrossProcesses(t *testing.T) 
 	}
 	defer unlock()
 	completed := make(chan error, 1)
-	go func() { completed <- persistRotatedOAuthToken(auth, "successor") }()
+	go func() { completed <- cloudaccess.PersistRotatedOAuthToken(auth, "successor") }()
 	var checkpointErr error
 	bypassed := false
 	select {

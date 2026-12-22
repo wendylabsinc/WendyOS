@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 )
 
 func TestDeviceListRefreshesBeforeDiscovery(t *testing.T) {
@@ -163,7 +163,7 @@ func TestDiscoverRefreshPropagatesPersistenceFailure(t *testing.T) {
 	t.Cleanup(func() { refreshDefaultCloudCertificateFn = old })
 	want := errors.New("failed saving rotated token")
 	refreshDefaultCloudCertificateFn = func(context.Context, *config.AuthConfig) error {
-		return certificatePersistenceError{want}
+		return certificatePersistenceError{Cause: want}
 	}
 	if err := prepareDiscoveryCertificate(t.Context(), discovery.DiscoveryOptions{}); !errors.Is(err, want) {
 		t.Fatalf("expected persistence failure, got %v", err)

@@ -30,15 +30,9 @@ import (
 
 func resetAutomaticCertReissue(t *testing.T) {
 	t.Helper()
-	automaticCertReissue.Lock()
-	attempted, err := automaticCertReissue.attempted, automaticCertReissue.err
-	automaticCertReissue.attempted, automaticCertReissue.err = false, nil
-	automaticCertReissue.Unlock()
-	t.Cleanup(func() {
-		automaticCertReissue.Lock()
-		automaticCertReissue.attempted, automaticCertReissue.err = attempted, err
-		automaticCertReissue.Unlock()
-	})
+	prior := automaticCertReissue
+	automaticCertReissue = new(cloudaccess.ReissueBudget)
+	t.Cleanup(func() { automaticCertReissue = prior })
 }
 
 func reissueTestLeaf(t *testing.T, key crypto.Signer, tenant, subject string, from, until time.Time) string {
@@ -556,7 +550,7 @@ func TestIssuedCertificateClockSkew(t *testing.T) {
 		{"pki 30s behind, at expiry", now.Add(-time.Hour), now.Add(-30 * time.Second), true},
 		{"pki 90s behind, at expiry", now.Add(-time.Hour), now.Add(-90 * time.Second), false},
 	} {
-		err := checkIssuedValidity(&x509.Certificate{NotBefore: c.notBefore, NotAfter: c.notAfter}, now)
+		err := cloudaccess.CheckIssuedValidity(&x509.Certificate{NotBefore: c.notBefore, NotAfter: c.notAfter}, now)
 		if c.ok != (err == nil) || err != nil && !strings.Contains(err.Error(), "clock") {
 			t.Errorf("%s: %v", c.name, err)
 		}

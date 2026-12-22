@@ -165,12 +165,12 @@ func TestRequestPKIIdentityCertificateUsesBoundCSRFlow(t *testing.T) {
 	defer server.Close()
 	endpoint = server.URL + "/v1/identity/certificate"
 
-	got, err := requestPKIIdentityCertificate(
+	got, err := cloudaccess.RequestPKIIdentityCertificate(
 		context.Background(), endpoint, privateKeyPEM, key,
 		"identity-access-token", "", testOperatorSubject,
 	)
 	if err != nil {
-		t.Fatalf("requestPKIIdentityCertificate: %v", err)
+		t.Fatalf("cloudaccess.RequestPKIIdentityCertificate: %v", err)
 	}
 	if got.PemCertificate != leafPEM || got.PemCertificateChain != leafPEM {
 		t.Fatalf("certificate split incorrectly: %+v", got)
@@ -199,7 +199,7 @@ func TestRequestPKIIdentityCertificateRejectsUnauthorized(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = requestPKIIdentityCertificate(
+	_, err = cloudaccess.RequestPKIIdentityCertificate(
 		context.Background(), server.URL+"/v1/identity/certificate",
 		privateKeyPEM, key, "token", testOperatorTenant, testOperatorSubject,
 	)
@@ -209,7 +209,7 @@ func TestRequestPKIIdentityCertificateRejectsUnauthorized(t *testing.T) {
 }
 
 func TestSplitCertificateChainPEMRejectsNonCertificate(t *testing.T) {
-	_, _, _, err := splitCertificateChainPEM([]byte("not a certificate"))
+	_, _, _, err := cloudaccess.SplitCertificateChainPEM([]byte("not a certificate"))
 	if err == nil {
 		t.Fatal("expected malformed chain error")
 	}
@@ -229,9 +229,9 @@ func TestSplitCertificateChainPEMKeepsUnsupportedChainOpaque(t *testing.T) {
 	// the P-256 leaf must be parsed to check the CSR key; retain later DER
 	// blocks verbatim for TLS to send on the wire.
 	opaqueChainPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte{1, 2, 3}}))
-	gotLeaf, gotChain, _, err := splitCertificateChainPEM([]byte(leafPEM + opaqueChainPEM))
+	gotLeaf, gotChain, _, err := cloudaccess.SplitCertificateChainPEM([]byte(leafPEM + opaqueChainPEM))
 	if err != nil {
-		t.Fatalf("splitCertificateChainPEM rejected opaque chain: %v", err)
+		t.Fatalf("cloudaccess.SplitCertificateChainPEM rejected opaque chain: %v", err)
 	}
 	if gotLeaf != leafPEM || gotChain != opaqueChainPEM {
 		t.Fatal("certificate chain was not retained leaf-first")

@@ -42,8 +42,8 @@ const defaultDevAuthBase = "https://auth.dev.wendy.sh"
 const defaultDevCloudDashboard = "https://cloud.dev.wendy.sh"
 const defaultDevCloudGRPC = "api.dev.wendy.sh:443"
 const defaultDevCloudResource = "https://cloud.dev.wendy.sh/api"
-const defaultPKIIdentityResource = "https://pki.wendy.sh/identity"
-const defaultDevPKIIdentityEndpoint = "https://identity.dev.pki.wendy.sh/v1/identity/certificate"
+const defaultPKIIdentityResource = cloudaccess.DefaultPKIIdentityResource
+const defaultDevPKIIdentityEndpoint = cloudaccess.DefaultDevPKIIdentityEndpoint
 
 type cloudLoginTarget struct {
 	name             string
