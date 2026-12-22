@@ -40,7 +40,7 @@ func (b *Backend) Nearby() ([]discovery.Target, error) {
 		d.flight = f
 		fetch := b.discoverNearby
 		if fetch == nil {
-			fetch = commands.DesktopNearby
+			fetch = commands.NearbyProbes().Collect
 		}
 		go func() {
 			devices, err := fetch(ctx)

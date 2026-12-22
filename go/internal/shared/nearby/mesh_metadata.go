@@ -1,4 +1,4 @@
-package commands
+package nearby
 
 import (
 	"context"
@@ -23,7 +23,7 @@ type meshMetadataResult struct {
 
 // Mesh presence remains visible while bounded metadata RPCs run. Route loss
 // cancels its probe; an old reply cannot resurrect or overwrite a new route.
-func probeMeshDiscovery(ctx context.Context, events <-chan discovery.LANEvent, probe discovery.LANProber, refresh time.Duration) <-chan discovery.LANEvent {
+func ProbeMeshDiscovery(ctx context.Context, events <-chan discovery.LANEvent, probe discovery.LANProber, refresh time.Duration) <-chan discovery.LANEvent {
 	out := make(chan discovery.LANEvent)
 	go func() {
 		defer close(out)
