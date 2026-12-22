@@ -82,6 +82,9 @@ func (c *Capture) Run(ctx context.Context, cmd *exec.Cmd) error {
 	c.failureShown = false
 	cmd.Stdout, cmd.Stderr = c, stderrWriter{c}
 	err := cmd.Run()
+	if cmd.Process != nil {
+		c.started = true
+	}
 	c.commandFailed = err != nil
 	c.finishLine()
 	if err == nil {
@@ -108,13 +111,11 @@ func (c *Capture) StartStep(heading string) {
 	fmt.Fprint(c.console, line)
 }
 
-// Started reports whether anything was sent to the log, even if writing the
-// log file failed.
+// Started reports whether any call to Run started a subprocess.
 func (c *Capture) Started() bool { return c.started }
 
 func (c *Capture) writeLog(p []byte) {
 	if len(p) > 0 {
-		c.started = true
 		c.lineOpen = p[len(p)-1] != '\n'
 	}
 	if c.logErr == nil {

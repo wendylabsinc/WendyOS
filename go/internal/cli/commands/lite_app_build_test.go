@@ -72,6 +72,7 @@ const (
 
 func TestProviderBuildLiteAppOutput(t *testing.T) {
 	unsupported := &providers.AppRequirementsUnsupportedError{Missing: "native apps"}
+	invalidConfig := errors.New("invalid sdkconfig")
 	for _, tc := range []struct {
 		name       string
 		opts       runOptions
@@ -114,6 +115,15 @@ func TestProviderBuildLiteAppOutput(t *testing.T) {
 			},
 			wantErr:    unsupported,
 			wantStdout: prepareHeading,
+		},
+		{
+			name: "validation failed after heading",
+			build: func(_ context.Context, out espidftoolchain.CommandOutput, _ int) error {
+				out.StartStep("Building native app...")
+				return invalidConfig
+			},
+			wantErr:    invalidConfig,
+			wantStdout: buildHeadings,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
