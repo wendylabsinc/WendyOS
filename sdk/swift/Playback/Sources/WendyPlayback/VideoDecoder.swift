@@ -82,7 +82,7 @@ public final class VideoDecoder<Sink: Keyframes> {
         var wasReady = false
         init(_ value: AVSampleBufferDisplayLayer) { self.value = value }
     }
-    @ObservationIgnored private var layers: [WeakLayer] = []
+    private var layers: [WeakLayer] = []
     private var displayLayers: [AVSampleBufferDisplayLayer] { layers.compactMap(\.value) }
     @ObservationIgnored private var parser = AnnexBParser()
     @ObservationIgnored private var sps: Data?
@@ -110,6 +110,10 @@ public final class VideoDecoder<Sink: Keyframes> {
         let size = CMVideoFormatDescriptionGetDimensions(formatDescription)
         return (Int(size.width), Int(size.height))
     }
+
+    /// A consumer that keeps cameras open offscreen can distinguish an
+    /// absent surface from a visible one waiting for its first picture.
+    public var hasAttachedDisplay: Bool { layers.contains { $0.value != nil } }
 
     /// True while at least one attached renderer has recent presentation progress.
     public var isDisplaying: Bool { presentationState == .playing }
@@ -157,7 +161,7 @@ public final class VideoDecoder<Sink: Keyframes> {
     }
 
     private func measureProgress() async {
-        layers.removeAll { $0.value == nil }
+        if layers.contains(where: { $0.value == nil }) { layers.removeAll { $0.value == nil } }
         guard !layers.isEmpty else { stopMonitor(); return }
         var advanced = false
         for binding in layers where binding.submitted {
