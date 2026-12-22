@@ -42,6 +42,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/linklocal"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/nearby"
 	"github.com/wendylabsinc/wendy/go/internal/shared/resetcleanup"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
@@ -985,7 +986,7 @@ func lanRowState(ev discovery.LANEvent) (probe tui.ProbeState, insecure bool) {
 // same cache+probe acceleration and the same idea of what a device is. ctx
 // bounds the filter's background learning; pass the session's.
 func cliLANStreamOptions(ctx context.Context) discovery.StreamOptions {
-	return discovery.StreamOptions{UseCache: true, Prober: lanProber, Exclude: newSimulatorFilter(ctx)}
+	return nearby.LANOptions(lanProber, newSimulatorFilter(ctx))
 }
 
 // SelectedDevice represents either a gRPC agent, BLE device, or an external provider device.

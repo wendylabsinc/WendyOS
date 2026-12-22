@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -74,7 +74,7 @@ func recordedHostnames(t *testing.T) func() map[string]string {
 	}
 }
 
-func awaitChanged(t *testing.T, f *simulatorFilter) {
+func awaitChanged(t *testing.T, f discovery.LANFilter) {
 	t.Helper()
 	select {
 	case <-f.Changed():
