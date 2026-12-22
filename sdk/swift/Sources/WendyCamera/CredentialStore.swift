@@ -2,21 +2,49 @@ import Foundation
 import Security
 import WendyNative
 
-/// Synchronous storage for one deployment and account. The record contains
-/// credentials. Never log it. Commit writes before returning and throw on
-/// failure. Callbacks run off the main actor and must not re-enter the account.
+/// Persists a private login record for a single deployment and account.
+///
+/// The SDK invokes these synchronous callbacks off the main actor. Complete
+/// each write before returning, protect the bytes at rest and never log them.
+/// Throw on failure. Do not call back into the account from a store operation.
+///
+/// Use ``KeychainStore`` for device-only storage on Apple platforms.
 public protocol CredentialStore: Sendable {
+    /// Reads the latest saved login.
+    ///
+    /// - Returns: The opaque record previously saved, or `nil` if absent.
+    /// - Throws: A storage error if reading the record fails.
     func load() throws -> Data?
+    /// Commits the latest record before the SDK continues renewal.
+    ///
+    /// - Parameter record: Opaque credential bytes to preserve exactly.
+    /// - Throws: A storage error if the new record could not be committed.
     func save(_ record: Data) throws
+    /// Deletes the record, succeeding when already absent.
+    ///
+    /// - Throws: A storage error if deletion fails.
     func clear() throws
 }
 
-/// A device-only Keychain item available while the device is unlocked.
-/// Use a stable, app-chosen slot per person. Each deployment is isolated.
+/// Stores one login in the data protection Keychain while the device is unlocked.
+///
+/// Items are device-only. The SDK isolates deployments by their settings.
+/// Choose a stable, distinct slot for each operator within a deployment.
+///
+/// ```swift
+/// let store = try KeychainStore(settings: settings, slot: "primary")
+/// let account = try await Account(settings: settings, store: store)
+/// ```
 public struct KeychainStore: CredentialStore {
     private let service: String
     private let slot: String
 
+    /// Selects a Keychain item without reading it.
+    ///
+    /// - Parameters:
+    ///   - settings: The deployment settings passed to the associated account.
+    ///   - slot: A nonempty app-defined identifier for this operator.
+    /// - Throws: ``CameraError/invalid`` for an empty slot.
     public init(settings: Account.Settings, slot: String) throws {
         guard !slot.isEmpty else { throw CameraError.invalid }
         let encoder = JSONEncoder()
@@ -35,6 +63,10 @@ public struct KeychainStore: CredentialStore {
         ]
     }
 
+    /// Reads this slot's credential record.
+    ///
+    /// - Returns: The saved bytes or `nil` for an unused slot.
+    /// - Throws: ``CameraError/storage`` when Keychain access fails.
     public func load() throws -> Data? {
         var request = query
         request[kSecReturnData as String] = true
@@ -45,6 +77,10 @@ public struct KeychainStore: CredentialStore {
         return data
     }
 
+    /// Creates or replaces the login in this slot.
+    ///
+    /// - Parameter record: The unmodified record supplied by the account.
+    /// - Throws: ``CameraError/storage`` if the write fails.
     public func save(_ record: Data) throws {
         let values: [String: Any] = [
             kSecValueData as String: record,
@@ -58,6 +94,9 @@ public struct KeychainStore: CredentialStore {
         guard status == errSecSuccess else { throw CameraError.storage }
     }
 
+    /// Removes this slot's item if present.
+    ///
+    /// - Throws: ``CameraError/storage`` if Keychain deletion fails.
     public func clear() throws {
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw CameraError.storage }
