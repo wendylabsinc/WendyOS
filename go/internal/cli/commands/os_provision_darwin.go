@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/hostmedia"
 	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
 )
 
@@ -84,7 +85,7 @@ func rescanPartitionTable(_ drive) {}
 // partition ("Disk / Partition UUID"). diskutil does not report the GPT disk
 // GUID, and reading it from the raw disk would need root.
 func readDriveIdentity(d drive) (driveIdentity, error) {
-	info, err := getDiskInfo(d.DevicePath)
+	info, err := hostmedia.GetDiskInfo(d.DevicePath)
 	if err != nil {
 		return driveIdentity{}, fmt.Errorf("diskutil info %s: %w", d.DevicePath, err)
 	}
@@ -97,9 +98,9 @@ func readDriveIdentity(d drive) (driveIdentity, error) {
 		return driveIdentity{}, fmt.Errorf("diskutil info %s: %w", partDev, err)
 	}
 	return driveIdentity{
-		SizeBytes:           info.sizeBytes,
+		SizeBytes:           info.SizeBytes,
 		ConfigPartitionGUID: normalizeGUID(diskInfoField(string(out), "Disk / Partition UUID:")),
-		Model:               info.name,
+		Model:               info.Name,
 	}, nil
 }
 
