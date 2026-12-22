@@ -7,31 +7,20 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshstatus"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 )
 
 // MeshLiteDevice projects a fresh signed native WendyCom announcement into the
 // existing provider model. It carries no live connection or inventory guess.
 func MeshLiteDevice(info sessionbroker.OperatorTargetInfo) (models.ExternalDevice, error) {
-	target, matched, err := sessionbroker.ParseMeshSelector(info.Selector)
-	if err != nil || !matched || info.Platform != "Lite" || info.Transport != "mtls-v1" ||
-		info.Tenant != target.Tenant().String() || info.Device != target.UUID().String() || info.Principal != target.Principal() {
-		return models.ExternalDevice{}, fmt.Errorf("mesh target has no signed Lite WendyCom endpoint")
-	}
-	name := info.Name
-	if name == "" {
-		name = info.Device
-	}
-	return models.ExternalDevice{ID: info.Selector, DisplayName: name, ProviderKey: "wendy-lite", IsWendyDevice: true,
-		ConnectionInfo: map[string]string{"type": "Mesh", "selector": info.Selector, "deviceId": info.Device,
-			"enrolledDeviceId": info.Device, "tenantId": info.Tenant, "mtls": "true", "caps": strings.Join(info.Caps, ",")}}, nil
+	return meshstatus.LiteDevice(info)
 }
 
 func connectMeshLite(ctx context.Context, client *liteclient.WendyLiteClient, device models.ExternalDevice) error {

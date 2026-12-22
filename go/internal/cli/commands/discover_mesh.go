@@ -8,11 +8,12 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshstatus"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 )
 
 var meshDirectoryRead = sessionbroker.ReadOperatorDirectoryAutomatic
@@ -30,28 +31,9 @@ func includeMeshDiscovery(opts discovery.DiscoveryOptions) bool {
 	return false
 }
 func meshCollection(snapshot sessionbroker.OperatorDirectory) ([]models.MeshDevice, *models.MeshDiscoveryState) {
-	state := &models.MeshDiscoveryState{SourceResponseBytes: snapshot.SourceResponseBytes, PollIntervalMillis: snapshot.PollIntervalMillis, HeartbeatMillis: snapshot.HeartbeatMillis, State: snapshot.State, Source: snapshot.Source, Captured: snapshot.Captured, Truncated: snapshot.Truncated}
-	if snapshot.State != "ready" || snapshot.Captured > time.Now().Add(time.Second).UnixMilli() || time.Now().UnixMilli()-snapshot.Captured > 10000 {
-		if snapshot.State == "ready" {
-			state.State = "unavailable"
-		}
-		return nil, state
-	}
-	names := make(map[string]string, len(snapshot.Devices))
-	for _, d := range snapshot.Devices {
-		if !clockskew.Passed(time.UnixMilli(d.Expires), time.Now()) {
-			names[d.Principal] = discovery.SanitiseDisplayName(d.Name)
-		}
-	}
-	rows := make([]models.MeshDevice, 0, len(snapshot.Devices))
-	for _, d := range snapshot.Devices {
-		if clockskew.Passed(time.UnixMilli(d.Expires), time.Now()) {
-			continue
-		}
-		rows = append(rows, models.MeshDevice{Selector: d.Selector, Principal: d.Principal, Tenant: d.Tenant, Device: d.Device, Name: d.Name, Platform: d.Platform, Transport: d.Transport, Address: d.Address, Caps: append([]string(nil), d.Caps...), Expires: d.Expires, Revision: d.Revision, Metric: d.Metric, NextHop: d.NextHop, NextHopName: names[d.NextHop]})
-	}
-	return rows, state
+	return meshstatus.Collection(snapshot)
 }
+
 func readMeshDiscovery(parent context.Context) sessionbroker.OperatorDirectory {
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
