@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 	"github.com/wendylabsinc/wendy/go/internal/shared/env"
 )
 
@@ -348,7 +349,7 @@ func writeImageWithBmapSeekable(sourcePath, bmapPath string, d drive, fit imageF
 	if err != nil {
 		return err
 	}
-	si, err := openSeekableZstd(sourcePath)
+	si, err := diskimage.OpenSeekableZstd(sourcePath)
 	if err != nil {
 		return err
 	}

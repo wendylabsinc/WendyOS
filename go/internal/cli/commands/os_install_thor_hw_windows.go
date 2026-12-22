@@ -10,16 +10,13 @@ package commands
 import (
 	"fmt"
 	"io"
-	"math"
 	"strings"
 	"time"
 
-	"golang.org/x/sys/windows"
-
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashengine"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/winusb"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 )
 
 // thorPrepareHost stops any conflicting adb server (which would claim the
@@ -112,24 +109,6 @@ func pickThorRecoveryDevice() (thorDevice, error) {
 // to classify — open failures surface through the normal stage error paths.
 func thorIsUSBAccessErr(err error) bool {
 	return false
-}
-
-// diskAvailBytes reports the bytes available to the user on the volume holding
-// path. ok=false when the free-space query fails, in which case the disk-space
-// preflight is skipped.
-func diskAvailBytes(path string) (int64, bool) {
-	p, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return 0, false
-	}
-	var availToCaller, total, totalFree uint64
-	if err := windows.GetDiskFreeSpaceEx(p, &availToCaller, &total, &totalFree); err != nil {
-		return 0, false
-	}
-	if availToCaller > math.MaxInt64 {
-		availToCaller = math.MaxInt64
-	}
-	return int64(availToCaller), true
 }
 
 // thorStageOne performs the stage-1 RCM boot over WinUSB.

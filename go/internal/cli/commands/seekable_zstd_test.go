@@ -9,6 +9,7 @@ import (
 
 	seekable "github.com/SaveTheRbtz/zstd-seekable-format-go/pkg"
 	"github.com/klauspost/compress/zstd"
+	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 )
 
 // encodeSeekable compresses data into the seekable-zstd container using
@@ -47,7 +48,7 @@ func TestSeekableImageReadAtAndSize(t *testing.T) {
 	}
 	comp := encodeSeekable(t, data, 1024)
 
-	si, err := openSeekableZstdFromReader(bytes.NewReader(comp))
+	si, err := diskimage.OpenSeekableZstdFromReader(bytes.NewReader(comp))
 	if err != nil {
 		t.Fatalf("openSeekableZstdFromReader: %v", err)
 	}
@@ -75,22 +76,22 @@ func TestIsZstdFile(t *testing.T) {
 	if err := os.WriteFile(zst, encodeSeekable(t, []byte("hello wendyos image"), 8), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !isZstdFile(zst) {
-		t.Errorf("isZstdFile(seekable-zst) = false, want true")
+	if !diskimage.IsZstd(zst) {
+		t.Errorf("diskimage.IsZstd(seekable-zst) = false, want true")
 	}
 	gz := filepath.Join(dir, "g.bin")
 	if err := os.WriteFile(gz, []byte{0x1f, 0x8b, 0x08, 0x00}, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if isZstdFile(gz) {
-		t.Errorf("isZstdFile(gzip) = true, want false")
+	if diskimage.IsZstd(gz) {
+		t.Errorf("diskimage.IsZstd(gzip) = true, want false")
 	}
 	raw := filepath.Join(dir, "raw.bin")
 	if err := os.WriteFile(raw, bytes.Repeat([]byte{0}, 16), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if isZstdFile(raw) {
-		t.Errorf("isZstdFile(raw) = true, want false")
+	if diskimage.IsZstd(raw) {
+		t.Errorf("diskimage.IsZstd(raw) = true, want false")
 	}
 }
 
@@ -107,14 +108,14 @@ func TestStreamZstdImage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stream, err := streamZstdImage(path)
+	stream, err := diskimage.OpenZstd(path)
 	if err != nil {
 		t.Fatalf("streamZstdImage: %v", err)
 	}
 	defer stream.Close()
 
-	if stream.uncompressedSize != int64(len(data)) {
-		t.Errorf("uncompressedSize = %d, want %d", stream.uncompressedSize, len(data))
+	if stream.UncompressedSize != int64(len(data)) {
+		t.Errorf("uncompressedSize = %d, want %d", stream.UncompressedSize, len(data))
 	}
 	got, err := io.ReadAll(stream)
 	if err != nil {

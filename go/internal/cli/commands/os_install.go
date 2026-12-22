@@ -3,8 +3,6 @@
 package commands
 
 import (
-	"archive/zip"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -25,11 +23,12 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicename"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
@@ -341,13 +340,13 @@ func runOSInstallDirect(ctx context.Context, imagePath string, driveID string, f
 		return err
 	}
 
-	stream, err := openLocalImageStream(imagePath)
+	stream, err := diskimage.Open(imagePath)
 	if err != nil {
 		return fmt.Errorf("opening image: %w", err)
 	}
 	defer stream.Close()
 
-	if stream.uncompressedSize == 0 && stream.sourcePath != "" {
+	if stream.UncompressedSize == 0 && stream.SourcePath != "" {
 		if err := measureImageWithProgress(stream); err != nil {
 			if errors.Is(err, context.Canceled) {
 				return err
@@ -355,11 +354,11 @@ func runOSInstallDirect(ctx context.Context, imagePath string, driveID string, f
 			fmt.Printf("Could not determine image size: %v\n", err)
 		}
 	}
-	layout := stream.peekGPT()
+	layout := peekGPT(stream)
 	if err := agent.checkImage(layout, ""); err != nil {
 		return err
 	}
-	fit, err := fitImageToDrive(stream.uncompressedSize, layout, *targetDrive)
+	fit, err := fitImageToDrive(stream.UncompressedSize, layout, *targetDrive)
 	if err != nil {
 		return err
 	}
@@ -374,10 +373,10 @@ func runOSInstallDirect(ctx context.Context, imagePath string, driveID string, f
 	// This mode has no progress bar; say what the long write is doing.
 	installNote(os.Stdout, "Writing image to %s...", targetDrive.DevicePath)
 	writeStart := time.Now()
-	if err := writeImageToDisk(stream, stream.uncompressedSize, *targetDrive, fit, nil); err != nil {
+	if err := writeImageToDisk(stream, stream.UncompressedSize, *targetDrive, fit, nil); err != nil {
 		return fmt.Errorf("writing image: %w", err)
 	}
-	installDone(os.Stdout, "Image written", writtenDetail(fit.sequentialTotal(stream.uncompressedSize), time.Since(writeStart)))
+	installDone(os.Stdout, "Image written", writtenDetail(fit.sequentialTotal(stream.UncompressedSize), time.Since(writeStart)))
 	if agent != nil {
 		updated, attached, err := provisionConfigWithRetry(ctx, *targetDrive, nil, "", nil, true, agentSeed{local: agent})
 		var ejectErr error
@@ -1130,7 +1129,7 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 		defer stream.Close()
 
 		// Without a usable bmap the full image is written, so its size must be known.
-		if bmapPath == "" && stream.uncompressedSize == 0 && stream.sourcePath != "" {
+		if bmapPath == "" && stream.UncompressedSize == 0 && stream.SourcePath != "" {
 			if err := measureImageWithProgress(stream); err != nil {
 				if errors.Is(err, context.Canceled) {
 					return err
@@ -1138,8 +1137,8 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 				fmt.Printf("Could not determine image size: %v\n", err)
 			}
 		}
-		if stream.uncompressedSize > 0 {
-			imageSize = stream.uncompressedSize
+		if stream.UncompressedSize > 0 {
+			imageSize = stream.UncompressedSize
 		}
 	}
 
@@ -1148,9 +1147,9 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 	// header declares, and may then go onto a smaller drive (WDY-3974).
 	var layout *imageGPT
 	if seekableZst != "" {
-		layout = readImageGPTFrom(func() (io.ReadCloser, error) { return openSeekableZstd(seekableZst) })
+		layout = readImageGPTFrom(func() (io.ReadCloser, error) { return diskimage.OpenSeekableZstd(seekableZst) })
 	} else {
-		layout = stream.peekGPT()
+		layout = peekGPT(stream)
 	}
 	if err := agent.checkImage(layout, deviceKey); err != nil {
 		return err
@@ -1184,7 +1183,7 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 	case bmapPath != "":
 		writeTotal, fastPathLabel = imageSize, "block-map write"
 	default:
-		writeTotal, fastPathLabel = fit.sequentialTotal(stream.uncompressedSize), "image write"
+		writeTotal, fastPathLabel = fit.sequentialTotal(stream.UncompressedSize), "image write"
 	}
 
 	primaryErr, uiErr := runProgress("Writing to "+targetDrive.DevicePath, writeProg, func(send func(tui.ProgressUpdateMsg)) error {
@@ -1200,14 +1199,14 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 					Written: written,
 					Total:   seekableTotal,
 				})
-			} else if bmapPath == "" && writeTotal < stream.uncompressedSize {
+			} else if bmapPath == "" && writeTotal < stream.UncompressedSize {
 				// The sequential write stops at the drive's end.
 				send(tui.ProgressUpdateMsg{
 					Percent: float64(written) / float64(writeTotal),
 					Written: written,
 					Total:   writeTotal,
 				})
-			} else if msg, ok := stream.writeProgressMsg(written); ok {
+			} else if msg, ok := writeProgressMsg(stream, written); ok {
 				send(msg)
 			}
 		}
@@ -1215,9 +1214,9 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 		case seekableZst != "":
 			return writeImageWithBmapSeekable(seekableZst, seekableBmap, targetDrive, fit, progress)
 		case bmapPath != "":
-			return writeImageWithBmap(stream, stream.uncompressedSize, targetDrive, bmapPath, fit, progress)
+			return writeImageWithBmap(stream, stream.UncompressedSize, targetDrive, bmapPath, fit, progress)
 		default:
-			return writeImageToDisk(stream, stream.uncompressedSize, targetDrive, fit, progress)
+			return writeImageToDisk(stream, stream.UncompressedSize, targetDrive, fit, progress)
 		}
 	})
 	if uiErr != nil {
@@ -1268,7 +1267,7 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 			if verr := recheckCachedImage(seekableZst, imgInfo.ZstChecksum); verr != nil {
 				return fmt.Errorf("%w; full-image fallback skipped: %v", primary, verr)
 			}
-			si, ferr := openSeekableZstd(seekableZst)
+			si, ferr := diskimage.OpenSeekableZstd(seekableZst)
 			if ferr != nil {
 				return fmt.Errorf("%w; could not open image for full-image fallback: %v", primary, ferr)
 			}
@@ -1281,11 +1280,11 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 			if verr := recheckCachedImage(cachePath, imgInfo.Checksum); verr != nil {
 				return fmt.Errorf("%w; full-image fallback skipped: %v", primary, verr)
 			}
-			fs, ferr := openLocalImageStream(cachePath)
+			fs, ferr := diskimage.Open(cachePath)
 			if ferr != nil {
 				return fmt.Errorf("%w; could not open image for full-image fallback: %v", primary, ferr)
 			}
-			fallbackReader, fallbackSize, fallbackCloser = fs, fs.uncompressedSize, fs
+			fallbackReader, fallbackSize, fallbackCloser = fs, fs.UncompressedSize, fs
 		default:
 			// Plain dd primary (no bmap): there is no faster path to fall back
 			// from, so surface the framed primary error directly.
@@ -1467,7 +1466,7 @@ func resolveFlashSource(deviceKey, version, storage string, img *imageInfo, noBm
 		return src, nil
 	}
 	if localZst != "" {
-		stream, err := streamZstdImage(localZst)
+		stream, err := diskimage.OpenZstd(localZst)
 		if err == nil {
 			src.stream = stream
 			return src, nil
@@ -1487,8 +1486,8 @@ func resolveFlashSource(deviceKey, version, storage string, img *imageInfo, noBm
 			installNote(os.Stdout, "could not fetch block map (%v); flashing the full image.", derr)
 		} else if parsed, perr := parseBmap(readFileOrNil(candidate)); perr != nil {
 			installNote(os.Stdout, "block map unusable (%v); flashing the full image.", perr)
-		} else if stream.uncompressedSize > 0 && parsed.ImageSize != stream.uncompressedSize {
-			installNote(os.Stdout, "block map is for a %d-byte image but this image is %d bytes; flashing the full image.", parsed.ImageSize, stream.uncompressedSize)
+		} else if stream.UncompressedSize > 0 && parsed.ImageSize != stream.UncompressedSize {
+			installNote(os.Stdout, "block map is for a %d-byte image but this image is %d bytes; flashing the full image.", parsed.ImageSize, stream.UncompressedSize)
 		} else {
 			src.bmapPath = candidate
 			src.imageSize = parsed.ImageSize
@@ -1504,7 +1503,7 @@ func cachedBmapFor(bmapPath, zstPath string) *Bmap {
 	if err != nil {
 		return nil
 	}
-	si, err := openSeekableZstd(zstPath)
+	si, err := diskimage.OpenSeekableZstd(zstPath)
 	if err != nil {
 		return nil
 	}
@@ -1867,17 +1866,7 @@ func downloadSequentialContext(ctx context.Context, client *http.Client, img *im
 	})
 }
 
-func osCacheDir() (string, error) {
-	base, err := config.CacheDir()
-	if err != nil {
-		return "", err
-	}
-	dir := filepath.Join(base, "os-images")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("creating OS cache directory: %w", err)
-	}
-	return dir, nil
-}
+func osCacheDir() (string, error) { return diskimage.CacheDir() }
 
 // readFileOrNil reads path, returning nil on error (used for best-effort bmap
 // validation where failure just disables the bmap fast path).
@@ -2029,67 +2018,6 @@ func resolveSeekableZst(deviceKey, version, storage, zstURL, checksum string) (s
 	return cached, nil
 }
 
-type zipReadCloser struct {
-	archive *zip.ReadCloser
-	entry   io.ReadCloser
-}
-
-func (z *zipReadCloser) Read(p []byte) (int, error) { return z.entry.Read(p) }
-
-func (z *zipReadCloser) Close() error {
-	err := z.entry.Close()
-	if err2 := z.archive.Close(); err == nil {
-		err = err2
-	}
-	return err
-}
-
-// streamZipImageEntry opens a zip archive and returns a streaming reader over
-// the first .img, .raw, .wic, or .sdimg entry it finds. The zip directory
-// stores an exact 64-bit uncompressed size, so the stream carries it for
-// byte-accurate progress. The caller must Close the returned reader.
-func streamZipImageEntry(zipPath string) (*imageStream, error) {
-	r, err := zip.OpenReader(zipPath)
-	if err != nil {
-		return nil, fmt.Errorf("opening zip: %w", err)
-	}
-
-	for _, f := range r.File {
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		ext := strings.ToLower(filepath.Ext(f.Name))
-		// .sdimg is the disk image older Raspberry Pi releases shipped.
-		if ext != ".img" && ext != ".raw" && ext != ".wic" && ext != ".sdimg" {
-			continue
-		}
-
-		rc, err := f.Open()
-		if err != nil {
-			r.Close()
-			return nil, fmt.Errorf("opening %s in zip: %w", f.Name, err)
-		}
-
-		size := int64(f.UncompressedSize64)
-		if size == 0 {
-			size = f.FileInfo().Size()
-		}
-		if size == 0 {
-			rc.Close()
-			r.Close()
-			return nil, fmt.Errorf("zip entry %s has unknown uncompressed size", f.Name)
-		}
-
-		return &imageStream{
-			ReadCloser:       &zipReadCloser{archive: r, entry: rc},
-			uncompressedSize: size,
-		}, nil
-	}
-
-	r.Close()
-	return nil, fmt.Errorf("no .img, .raw, .wic, or .sdimg file found in zip archive")
-}
-
 func resolveOSImage(deviceKey string, img *imageInfo) (string, error) {
 	isZip := strings.HasSuffix(strings.ToLower(img.DownloadURL), ".zip")
 
@@ -2143,85 +2071,6 @@ func resolveOSImage(deviceKey string, img *imageInfo) (string, error) {
 	return imgCached, nil
 }
 
-// imageStream couples a streaming image reader with the size information
-// available for driving a progress bar. Exactly one of two progress modes
-// applies: when uncompressedSize is non-zero it is exact and the bar tracks
-// decompressed bytes written; otherwise compressedRead/compressedSize track
-// how much of the compressed source has been consumed.
-type imageStream struct {
-	io.ReadCloser
-	// uncompressedSize is the exact decompressed byte count, or 0 when the
-	// source cannot report one reliably.
-	uncompressedSize int64
-	// compressedRead reports compressed source bytes consumed so far.
-	// nil when uncompressedSize is known.
-	compressedRead func() int64
-	// compressedSize is the total compressed source size in bytes.
-	compressedSize int64
-	// sourcePath is the compressed file on disk; set when uncompressedSize
-	// can be determined by measureUncompressedSize.
-	sourcePath string
-}
-
-// measureUncompressedSize determines the exact decompressed size by
-// decompressing the source once and counting the bytes, then records it in a
-// sidecar file so later flashes of the same image skip the pass. No-op when
-// the size is already known or the source is not measurable. progress
-// receives (compressedBytesRead, compressedTotal).
-func (s *imageStream) measureUncompressedSize(progress func(read, total int64)) error {
-	if s.uncompressedSize > 0 || s.sourcePath == "" {
-		return nil
-	}
-	size, err := measureGzipImage(s.sourcePath, progress)
-	if err != nil {
-		return err
-	}
-	s.uncompressedSize = size
-	writeImageSizeSidecar(s.sourcePath, s.compressedSize, size)
-	return nil
-}
-
-// measureGzipImage decompresses the gzip file at path, discarding the bytes,
-// and returns the exact decompressed size. This is the only reliable way to
-// size a gzip stream: the ISIZE trailer is truncated mod 2^32, and the
-// compressed-consumption fraction is wildly nonlinear for zero-heavy disk
-// images. The pass is CPU-bound and costs a few tens of seconds for a
-// multi-GiB image, against minutes of disk writing.
-func measureGzipImage(path string, progress func(read, total int64)) (int64, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0, fmt.Errorf("opening gzip image: %w", err)
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return 0, fmt.Errorf("stat gzip image: %w", err)
-	}
-
-	cr := &countingReader{r: f}
-	gr, err := gzip.NewReader(cr)
-	if err != nil {
-		return 0, fmt.Errorf("creating gzip reader: %w", err)
-	}
-	defer gr.Close()
-
-	var size int64
-	buf := make([]byte, 1<<20)
-	for {
-		n, readErr := gr.Read(buf)
-		size += int64(n)
-		if progress != nil && n > 0 {
-			progress(cr.n.Load(), info.Size())
-		}
-		if readErr == io.EOF {
-			return size, nil
-		}
-		if readErr != nil {
-			return 0, fmt.Errorf("decompressing image: %w", readErr)
-		}
-	}
-}
-
 // measureImageWithProgress runs stream.measureUncompressedSize behind a
 // progress bar tracking compressed bytes read. Returns context.Canceled when
 // the user quits the bar.
@@ -2229,7 +2078,7 @@ func measureImageWithProgress(stream *imageStream) error {
 	const title = "Determining image size (one-time per image)"
 	measureErr, uiErr := runProgress(title, tui.NewProgress(title+"..."), func(send func(tui.ProgressUpdateMsg)) error {
 		last := time.Time{}
-		return stream.measureUncompressedSize(func(read, total int64) {
+		return stream.MeasureUncompressedSize(func(read, total int64) {
 			if time.Since(last) < 33*time.Millisecond && read < total {
 				return
 			}
@@ -2247,58 +2096,22 @@ func measureImageWithProgress(stream *imageStream) error {
 	return measureErr
 }
 
-// imageSizeSidecar caches a measured decompressed size next to the compressed
-// image, keyed to the compressed size so a replaced file invalidates it.
-type imageSizeSidecar struct {
-	CompressedSize   int64 `json:"compressed_size"`
-	UncompressedSize int64 `json:"uncompressed_size"`
-}
-
-func imageSizeSidecarPath(imagePath string) string { return imagePath + ".size" }
-
-// readImageSizeSidecar returns the cached decompressed size for imagePath,
-// or 0 when no valid sidecar exists for the given compressed size.
-func readImageSizeSidecar(imagePath string, compressedSize int64) int64 {
-	data, err := os.ReadFile(imageSizeSidecarPath(imagePath))
-	if err != nil {
-		return 0
-	}
-	var sc imageSizeSidecar
-	if json.Unmarshal(data, &sc) != nil || sc.CompressedSize != compressedSize || sc.UncompressedSize <= 0 {
-		return 0
-	}
-	return sc.UncompressedSize
-}
-
-// writeImageSizeSidecar persists a measured size. Best-effort: a failure just
-// means the next flash measures again.
-func writeImageSizeSidecar(imagePath string, compressedSize, uncompressedSize int64) {
-	data, err := json.Marshal(imageSizeSidecar{
-		CompressedSize:   compressedSize,
-		UncompressedSize: uncompressedSize,
-	})
-	if err != nil {
-		return
-	}
-	_ = os.WriteFile(imageSizeSidecarPath(imagePath), data, 0o644)
-}
-
 // writeProgressMsg converts dd's running byte count into a progress update.
 // Returns false when the stream carries no usable size information.
-func (s *imageStream) writeProgressMsg(written int64) (tui.ProgressUpdateMsg, bool) {
+func writeProgressMsg(s *imageStream, written int64) (tui.ProgressUpdateMsg, bool) {
 	switch {
-	case s.uncompressedSize > 0:
+	case s.UncompressedSize > 0:
 		return tui.ProgressUpdateMsg{
-			Percent: float64(written) / float64(s.uncompressedSize),
+			Percent: float64(written) / float64(s.UncompressedSize),
 			Written: written,
-			Total:   s.uncompressedSize,
+			Total:   s.UncompressedSize,
 		}, true
-	case s.compressedRead != nil && s.compressedSize > 0:
+	case s.CompressedRead != nil && s.CompressedSize > 0:
 		// Decompression is demand-driven by dd's reads, so the fraction of
 		// compressed input consumed tracks write completion. Total stays 0:
 		// the decompressed size is unknown and must not be guessed at.
 		return tui.ProgressUpdateMsg{
-			Percent: float64(s.compressedRead()) / float64(s.compressedSize),
+			Percent: float64(s.CompressedRead()) / float64(s.CompressedSize),
 			Written: written,
 		}, true
 	default:
@@ -2306,97 +2119,7 @@ func (s *imageStream) writeProgressMsg(written int64) (tui.ProgressUpdateMsg, bo
 	}
 }
 
-// countingReader counts bytes read through it. The count is read from a
-// progress goroutine while Read is called from the dd-feeding goroutine,
-// hence the atomic.
-type countingReader struct {
-	r io.Reader
-	n atomic.Int64
-}
-
-func (c *countingReader) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	c.n.Add(int64(n))
-	return n, err
-}
-
-// gzipReadCloser wraps a gzip.Reader so that closing it also closes the
-// underlying file, matching the io.ReadCloser contract.
-type gzipReadCloser struct {
-	gz *gzip.Reader
-	f  *os.File
-}
-
-func (g *gzipReadCloser) Read(p []byte) (int, error) { return g.gz.Read(p) }
-func (g *gzipReadCloser) Close() error {
-	err := g.gz.Close()
-	if err2 := g.f.Close(); err == nil {
-		err = err2
-	}
-	return err
-}
-
-// streamGzipImage opens a gzip-compressed image file and returns a streaming
-// reader over the decompressed bytes. The gzip format cannot report the
-// uncompressed size of large images — its ISIZE trailer is stored mod 2^32,
-// so a 19.2 GiB image reports 3.2 GiB and the progress bar overshoots its
-// total. The exact size comes from a sidecar written by a previous
-// measureUncompressedSize pass when available; otherwise it is 0 and the
-// caller should measure (or fall back to compressed-consumption progress).
-func streamGzipImage(path string) (*imageStream, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("opening gzip image: %w", err)
-	}
-	info, err := f.Stat()
-	if err != nil {
-		f.Close()
-		return nil, fmt.Errorf("stat gzip image: %w", err)
-	}
-
-	cr := &countingReader{r: f}
-	gr, err := gzip.NewReader(cr)
-	if err != nil {
-		f.Close()
-		return nil, fmt.Errorf("creating gzip reader: %w", err)
-	}
-	return &imageStream{
-		ReadCloser:       &gzipReadCloser{gz: gr, f: f},
-		uncompressedSize: readImageSizeSidecar(path, info.Size()),
-		compressedRead:   cr.n.Load,
-		compressedSize:   info.Size(),
-		sourcePath:       path,
-	}, nil
-}
-
-// isGzipFile returns true when path begins with the gzip magic bytes (0x1f 0x8b).
-// Used to detect compressed images regardless of file extension — GCS images
-// are sometimes served as .img.gz but cached under the .img extension.
-func isGzipFile(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	var magic [2]byte
-	_, err = io.ReadFull(f, magic[:])
-	return err == nil && magic[0] == 0x1f && magic[1] == 0x8b
-}
-
-// VM downloads and content-addressed cache entries have extensionless format
-// names (.img/.image). Identify ZIP containers by their signature as well.
-func isZipFile(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	var magic [4]byte
-	if _, err := io.ReadFull(f, magic[:]); err != nil {
-		return false
-	}
-	return string(magic[:]) == "PK\x03\x04" || string(magic[:]) == "PK\x05\x06" || string(magic[:]) == "PK\x07\x08"
-}
+type imageStream = diskimage.Stream
 
 // openOSImageStream resolves the cached file for deviceKey+img, then returns
 // a streaming reader over the image bytes. The caller must Close it.
@@ -2405,38 +2128,7 @@ func openOSImageStream(deviceKey string, img *imageInfo) (*imageStream, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openLocalImageStream(cachePath)
-}
-
-// openLocalImageStream opens an arbitrary local file for streaming.
-// ZIP, gzip and zstd are detected by content, independently of cache filenames.
-// ZIP archives yield their first image entry; other files are raw disk images.
-func openLocalImageStream(imagePath string) (*imageStream, error) {
-	if strings.HasSuffix(strings.ToLower(imagePath), ".zip") || isZipFile(imagePath) {
-		return streamZipImageEntry(imagePath)
-	}
-	if isGzipFile(imagePath) {
-		return streamGzipImage(imagePath)
-	}
-	if isZstdFile(imagePath) {
-		return streamZstdImage(imagePath)
-	}
-	return openRawImageStream(imagePath)
-}
-
-// openRawImageStream opens an uncompressed image file; its size on disk is
-// the exact byte count that will be written.
-func openRawImageStream(path string) (*imageStream, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("opening image: %w", err)
-	}
-	info, err := f.Stat()
-	if err != nil {
-		f.Close()
-		return nil, fmt.Errorf("stat image: %w", err)
-	}
-	return &imageStream{ReadCloser: f, uncompressedSize: info.Size()}, nil
+	return diskimage.Open(cachePath)
 }
 
 // wifiCLIOptions captures the WiFi-related flags coming from cobra so they

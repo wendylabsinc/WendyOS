@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 	"github.com/wendylabsinc/wendy/go/internal/shared/installjobs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashengine"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
@@ -312,13 +313,13 @@ func executeMediaInstallJob(ctx context.Context, j *onboarding.Job, fb installJo
 	if target == nil {
 		return fmt.Errorf("target media disappeared before writing")
 	}
-	if target.SizeBytes <= 0 || stream.uncompressedSize <= 0 || stream.uncompressedSize > target.SizeBytes {
+	if target.SizeBytes <= 0 || stream.UncompressedSize <= 0 || stream.UncompressedSize > target.SizeBytes {
 		return fmt.Errorf("image size is unknown or exceeds the target capacity")
 	}
 	if err := checkpoint("writing_media", true); err != nil {
 		return err
 	}
-	if err := writeImageToDisk(stream, stream.uncompressedSize, *target, imageFit{}, nil); err != nil {
+	if err := writeImageToDisk(stream, stream.UncompressedSize, *target, imageFit{}, nil); err != nil {
 		return err
 	}
 	return provisionInstallJobMedia(ctx, *target, fb, checkpoint)
@@ -438,11 +439,11 @@ func openMeasuredInstallJobImage(ctx context.Context, path string, capacity int6
 	if err != nil {
 		return nil, err
 	}
-	if s.uncompressedSize > capacity {
+	if s.UncompressedSize > capacity {
 		s.Close()
 		return nil, fmt.Errorf("image exceeds the target capacity")
 	}
-	if s.uncompressedSize > 0 {
+	if s.UncompressedSize > 0 {
 		return s, nil
 	}
 	size, err := io.Copy(io.Discard, io.LimitReader(installJobContextReader{ctx: ctx, reader: s}, capacity+1))
@@ -460,7 +461,7 @@ func openMeasuredInstallJobImage(ctx context.Context, path string, capacity int6
 	if err != nil {
 		return nil, err
 	}
-	s.uncompressedSize = size
+	s.UncompressedSize = size
 	return s, nil
 }
 
@@ -477,8 +478,8 @@ func (r installJobContextReader) Read(p []byte) (int, error) {
 }
 
 func openInstallJobImage(path string) (*imageStream, error) {
-	s, err := openLocalImageStream(path)
-	if err == nil || !isZstdFile(path) {
+	s, err := diskimage.Open(path)
+	if err == nil || !diskimage.IsZstd(path) {
 		return s, err
 	}
 	// Published seekable-zstd images report size through their footer. Also
