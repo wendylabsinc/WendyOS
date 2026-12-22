@@ -224,6 +224,10 @@ type DataTransferWorker struct {
 	// The hosted route has one dispatcher. Its ordering survives queue
 	// refreshes and pass boundaries, but never owns an episode or a pin.
 	hostedOrder hostedUploadOrder
+	// At most one wave of interrupted hosted streams. An unavailable
+	// manifest must not monopolize the route beyond a retry interval.
+	hostedInterrupted []string
+	hostedReplayUntil time.Time
 	// onWiFi reports whether the device is currently on Wi-Fi, gating campaigns
 	// whose upload.when is "wifi". When nil, no network-type signal is wired and
 	// "wifi" is treated as "always" (see resolveShouldUpload).
@@ -554,23 +558,51 @@ func (w *DataTransferWorker) runPass(ctx context.Context) error {
 }
 
 func (w *DataTransferWorker) uploadTo(ctx context.Context, dest ingestDestination, episodes []data.Manifest) error {
-	var client cloudpb.DataIngestServiceClient
-	sent := 0
 	// The limiter is per episode. Keep a capped route serial so two uploads
 	// never spend one campaign's bandwidth allowance independently.
-	parallel := dest.wendyCloud && !slices.ContainsFunc(episodes, func(mf data.Manifest) bool {
+	uncappedHosted := dest.wendyCloud && !slices.ContainsFunc(episodes, func(mf data.Manifest) bool {
 		if w.uploadRate(mf) == 0 {
 			return false
 		}
 		allowed, _ := w.resolveShouldUpload(mf)
 		return allowed
 	})
-	if parallel {
-		return w.uploadHosted(ctx, dest, episodes)
+	if !uncappedHosted {
+		return w.uploadSerial(ctx, dest, episodes, 0)
 	}
+	if len(w.hostedInterrupted) > 0 && w.now().Before(w.hostedReplayUntil) {
+		// Restarting several large partial files together can cause the
+		// same outage indefinitely. Retry just those files one at a time.
+		var retry []data.Manifest
+		for _, mf := range episodes {
+			if slices.Contains(w.hostedInterrupted, mf.ID) {
+				retry = append(retry, mf)
+			}
+		}
+		if len(retry) > 0 {
+			err := w.uploadSerial(ctx, dest, retry, hostedProgressTimeout)
+			// A refused connection is common while ingest restarts. Keep
+			// the IDs until it accepts work. A file that stalls by itself
+			// must not keep the rest of the queue waiting indefinitely.
+			if stalled := transportStalled(err); stalled == nil || stalled.code != codes.Unavailable || interruptedStream(err) {
+				w.hostedInterrupted = nil
+			}
+			return err
+		}
+	}
+	w.hostedInterrupted = nil
+	return w.uploadHosted(ctx, dest, episodes)
+}
+
+func (w *DataTransferWorker) uploadSerial(ctx context.Context, dest ingestDestination, episodes []data.Manifest, timeout time.Duration) error {
+	var client cloudpb.DataIngestServiceClient
+	sent := 0
 	for _, mf := range episodes {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if w.destinationFor(mf) != dest {
+			continue
 		}
 		if ok, reason := w.resolveShouldUpload(mf); !ok {
 			w.logger.Debug("data transfer worker: skipping episode", zap.String("episode", mf.ID), zap.String("reason", reason))
@@ -585,7 +617,7 @@ func (w *DataTransferWorker) uploadTo(ctx context.Context, dest ingestDestinatio
 			}
 			defer closeFn()
 		}
-		if err := w.processEpisode(ctx, client, mf, 0); err != nil {
+		if err := w.processEpisode(ctx, client, mf, timeout); err != nil {
 			return err
 		}
 		sent++
@@ -610,8 +642,10 @@ func (w *DataTransferWorker) uploadHosted(ctx context.Context, dest ingestDestin
 
 	type result struct {
 		slot int
+		id   string
 		err  error
 	}
+	var interrupted []string
 	done := make(chan result, hostedStreams)
 	var clients [hostedStreams]cloudpb.DataIngestServiceClient
 	var busy [hostedStreams]bool
@@ -673,12 +707,16 @@ func (w *DataTransferWorker) uploadHosted(ctx context.Context, dest ingestDestin
 				active++
 				busy[slot] = true
 				go func() {
-					done <- result{slot, w.processEpisode(ctx, clients[slot], mf, hostedProgressTimeout)}
+					done <- result{slot, mf.ID, w.processEpisode(ctx, clients[slot], mf, hostedProgressTimeout)}
 				}()
 				continue
 			}
 		}
 		if active == 0 {
+			if len(interrupted) > 1 && ctx.Err() == nil {
+				w.hostedInterrupted = interrupted
+				w.hostedReplayUntil = w.now().Add(transferRequeueInterval)
+			}
 			return errors.Join(routeErr, ctx.Err())
 		}
 		// On failure stop dispatching, but let in-flight uploads finish and
@@ -693,6 +731,9 @@ func (w *DataTransferWorker) uploadHosted(ctx context.Context, dest ingestDestin
 		case r := <-done:
 			active--
 			busy[r.slot] = false
+			if interruptedStream(r.err) {
+				interrupted = append(interrupted, r.id)
+			}
 			if r.err != nil && routeErr == nil {
 				routeErr = r.err
 			}
@@ -1069,7 +1110,7 @@ func (w *DataTransferWorker) uploadEpisode(ctx context.Context, client cloudpb.D
 	ackErr := <-ackErrCh
 
 	if err := streamFailure(sendErr, closeErr, ackErr); err != nil {
-		return nil, err
+		return nil, &chunkStreamError{err}
 	}
 
 	if idle != nil {
@@ -1113,6 +1154,18 @@ func (w *DataTransferWorker) uploadEpisode(ctx context.Context, client cloudpb.D
 	// Commit returned a non-complete state with no per-file failure detail:
 	// treat as retryable so we do not permanently fail on an ambiguous verdict.
 	return nil, fmt.Errorf("commit returned state %s without completion", commit.GetState())
+}
+
+// Only concurrent losses in the data stream warrant serial replay. A dial,
+// Begin or Commit failure provides no such signal.
+type chunkStreamError struct{ error }
+
+func (e *chunkStreamError) Unwrap() error { return e.error }
+
+func interruptedStream(err error) bool {
+	var stalled *errTransportStalled
+	var stream *chunkStreamError
+	return errors.As(err, &stalled) && errors.As(stalled, &stream)
 }
 
 // streamFailure picks the error that explains a failed chunk stream.
