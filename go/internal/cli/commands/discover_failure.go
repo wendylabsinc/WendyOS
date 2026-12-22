@@ -13,6 +13,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/lanprobe"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -150,11 +151,7 @@ func probeErrorMatches(err error, match func(error) bool) bool {
 	return false
 }
 
-func isLANIdentityFailure(err error) bool {
-	var identity *certs.IdentityMismatchError
-	var pin certs.BlockingPinError
-	return errors.Is(err, agentdial.ErrDeviceIdentityRefused) || errors.As(err, &identity) || errors.As(err, &pin)
-}
+func isLANIdentityFailure(err error) bool { return lanprobe.IdentityFailure(err) }
 
 // lanIdentityFailure explains a device blocked because its identity or its
 // certificate key changed, in the words the direct commands use for the same

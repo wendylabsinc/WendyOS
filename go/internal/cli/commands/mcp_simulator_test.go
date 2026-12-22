@@ -20,7 +20,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/simulator"
 )
 
-func newSimulatorBackend(newStore func() (*vm.Store, error), resolve simulatorImageResolver) simulator.Backend {
+func newSimulatorBackend(newStore func() (*vm.Store, error), resolve managedvm.ImageResolver) simulator.Backend {
 	adapters := SimulatorAdapters()
 	adapters.Create = func(ctx context.Context, store *vm.Store, opts simulator.CreateOptions) (*simulator.Info, error) {
 		return createMCPSimulator(ctx, store, opts, resolve)
@@ -164,9 +164,9 @@ func TestMCPSimulatorImageCacheValidatesWithoutGlobalDownloader(t *testing.T) {
 	ctx := context.Background()
 	info := &imageInfo{DownloadURL: server.URL, Checksum: fmt.Sprintf("%x", sha256.Sum256([]byte(content)))}
 	resolve := func() (string, func(), error) {
-		return resolveVMImageWith(dir, info,
+		return managedvm.CacheImage(dir, info,
 			func(info *imageInfo) (string, error) { return downloadMCPSimulatorImage(ctx, dir, info.DownloadURL) },
-			func(path, digest string) error { return verifyMCPSimulatorImage(ctx, path, digest) })
+			func(path, digest string) error { return managedvm.VerifyImage(ctx, path, digest) })
 	}
 	for range 2 {
 		_, cleanup, err := resolve()
@@ -234,4 +234,7 @@ func TestMCPSimulatorCreateRecordsArch(t *testing.T) {
 			t.Errorf("simulator_list %s: arch %q, want %q", item.Name, item.Arch, want[item.Name])
 		}
 	}
+}
+func downloadMCPSimulatorImage(ctx context.Context, dir, url string) (string, error) {
+	return managedvm.DownloadImage(ctx, dir, url, imageDownloadPolicy)
 }

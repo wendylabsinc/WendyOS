@@ -2,7 +2,7 @@ package commands
 
 import (
 	"context"
-	"fmt"
+
 	"slices"
 	"sync"
 	"time"
@@ -10,6 +10,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/lanprobe"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/nearby"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
@@ -28,7 +29,7 @@ var vmRecordHostnameFn = nearby.RecordVMHostname
 // The forward maps host port onto the guest's plaintext port and port+1 onto
 // its mTLS port, so a guest port shifts by the same delta to reach the host.
 func vmHostAddr(hostPort, guestPort int) string {
-	return fmt.Sprintf("127.0.0.1:%d", hostPort+guestPort-agentdial.DefaultPort)
+	return lanprobe.VMHostAddr(hostPort, guestPort)
 }
 
 // probeLocalVMDevices returns a row for every running user-mode VM whose agent
@@ -181,14 +182,8 @@ func attachSimulators(collection *models.DevicesCollection, vms []models.LANDevi
 	collection.Simulators = append(collection.Simulators, vms...)
 }
 
-// simulatorHostnameRetry is how often the filter re-asks a running VM that has
-// not answered yet, and simulatorHostnameAskBudget bounds one ask: QEMU's
-// forward accepts before the guest listens, so a booting VM passes the connect
-// gate and then hangs the TLS ladder without a bound.
-var (
-	simulatorHostnameRetry     = nearby.HostnameRetry
-	simulatorHostnameAskBudget = 3 * time.Second
-)
+// simulatorHostnameRetry is how often the filter re-asks a running VM.
+var simulatorHostnameRetry = nearby.HostnameRetry
 
 func newSimulatorFilter(ctx context.Context) discovery.LANFilter {
 	return (nearby.Simulators{Statuses: cliDial.VMStatuses, RecordHostname: vmRecordHostnameFn, Ask: askVMHostname, Retry: simulatorHostnameRetry}).SimulatorFilter(ctx)
@@ -197,16 +192,5 @@ func newSimulatorFilter(ctx context.Context) discovery.LANFilter {
 // askVMHostname makes one bounded attempt to read the guest's hostname
 // through the forward at port; "" when the agent is not answering yet.
 func askVMHostname(ctx context.Context, name string, port int) string {
-	actx, cancel := context.WithTimeout(ctx, simulatorHostnameAskBudget)
-	defer cancel()
-	hostAddrFor := func(guestPort int) string { return vmHostAddr(port, guestPort) }
-	if !anyAgentPortAnswers(actx, hostAddrFor) {
-		return ""
-	}
-	conn, resp, err := probeSimulatorAgent(actx, name, hostAddrFor(agentdial.DefaultPort))
-	if err != nil || resp == nil {
-		return ""
-	}
-	defer conn.Close()
-	return resp.GetHostname()
+	return simulatorProbe().Hostname(ctx, name, port)
 }
