@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,7 +17,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -219,67 +217,11 @@ func robotURL(port int) string             { return simulator.URL(port) }
 func robotDDSIsolation(kind string) string { return simulator.DDSIsolation(kind) }
 
 func waitForRobot(ctx context.Context, name string, port int, profile vm.RobotProfile) error {
-	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
-	defer cancel()
-	var last error
-	for {
-		state, err := readRobotStatus(ctx, port)
-		if err == nil {
-			if err = state.Matches(name, profile); err != nil {
-				return err
-			}
-			if state.Healthy && state.Ready {
-				return nil
-			}
-			if state.Error != "" {
-				return fmt.Errorf("robot runtime failed: %s", state.Error)
-			}
-			last = fmt.Errorf("robot is %s (ready=%t)", state.Mode, state.Ready)
-		} else {
-			last = err
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("waiting for robot readiness: %w (%v)", ctx.Err(), last)
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
+	return simulator.WaitForRuntime(ctx, robotHTTPClient, name, port, profile)
 }
 
-// The provision lock is separate from the VM lifecycle lock: long container
-// builds must not stop a user from shutting down QEMU. Every endpoint is
-// revalidated against the named VM immediately before deployment.
 func lockRobotProvision(ctx context.Context, store *vm.Store, name string) (func(), error) {
-	if err := vm.ValidName(name); err != nil {
-		return nil, err
-	}
-	path := filepath.Join(store.Dir(name), "robot-provision.lock")
-	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("robot provision lock is not a regular file")
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, errors.Join(err, f.Close())
-		}
-		ok, err := flock.TryLock(f)
-		if err != nil {
-			return nil, errors.Join(err, f.Close())
-		}
-		if ok {
-			return func() { _ = flock.Unlock(f); _ = f.Close() }, nil
-		}
-		select {
-		case <-ctx.Done():
-			return nil, errors.Join(ctx.Err(), f.Close())
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
+	return simulator.LockProvision(ctx, store, name)
 }
 
 var reconcileSimulatorRobotFn func(context.Context, *grpcclient.AgentConnection) error
@@ -484,70 +426,55 @@ func reconcileRobotLocked(ctx context.Context, conn *grpcclient.AgentConnection,
 	if err != nil {
 		return err
 	}
-	current, healthErr := readRobotStatus(ctx, port)
-	if healthErr == nil && !update {
-		if err := current.Matches(name, profile); err != nil {
-			return err
-		}
-		if current.Healthy {
-			// Pausing or lying down is user state, not a reason to rebuild or
-			// reset the world when a second CLI command connects.
-			return nil
-		}
-		return fmt.Errorf("robot runtime is unhealthy: %s; inspect 'wendy vm robot status %s' or recover with 'wendy vm robot restart %s'", current.Error, name, name)
-	}
-	app, err := findRobotContainer(ctx, conn, runtime.appID)
-	if err != nil {
-		return err
-	}
-	if !update && app != nil && app.GetAppVersion() == robotAppVersion(profile) {
-		if app.GetRunningState() != agentpb.AppRunningState_RUNNING {
-			stream, err := conn.ContainerService.StartContainer(ctx, &agentpb.StartContainerRequest{AppName: runtime.appID})
+	deployment := simulator.RuntimeDeployment{
+		Name: name, Profile: profile, Port: port, Client: robotHTTPClient,
+		Containers: conn.ContainerService, AppID: runtime.appID, Version: robotAppVersion(profile), RuntimeName: runtime.name,
+		Provision: func(ctx context.Context) error {
+			cache, err := config.CacheDir()
 			if err != nil {
-				return fmt.Errorf("starting managed %s runtime: %w", runtime.name, err)
-			}
-			if err := awaitStarted(stream); err != nil {
 				return err
 			}
-		}
-		return waitForRobot(ctx, name, port, profile)
+			source, err := runtime.materialize(filepath.Join(cache, "simulator"))
+			if err != nil {
+				return err
+			}
+			cfg, err := appconfig.LoadFromFile(filepath.Join(source, "wendy.json"))
+			if err != nil {
+				return err
+			}
+			if cfg.AppID != runtime.appID {
+				return fmt.Errorf("embedded %s manifest has an unexpected app ID", runtime.name)
+			}
+			cfg.Version = robotAppVersion(profile)
+			cfg.Readiness, cfg.Hooks = nil, nil // This runtime uses its own mapped HTTP identity/readiness check.
+			if _, err := userVMForConnection(conn); err != nil {
+				return err
+			}
+			if isRobotTour(ctx) {
+				cliLogln("Preparing the robot simulation. First setup can take a few minutes...")
+			} else {
+				cliLogln("Building and provisioning %s in %s (the first build downloads pinned assets and runtime dependencies)...", runtime.name, name)
+			}
+			// The deploy's progress views would otherwise rotate tips about scaffolding
+			// a project or editing wendy.json, which is not what the user is doing.
+			err = runWithAgent(withoutProgressHints(ctx), conn, source, cfg, runOptions{
+				managedRobot: true, buildType: "docker", builder: "docker", dockerfile: "Dockerfile",
+				detach: true, yes: true, restartUnlessStopped: true,
+				env: runtime.environment(name, profile),
+			})
+			if err != nil {
+				return fmt.Errorf("provisioning %s runtime: %w", runtime.name, err)
+			}
+
+			return nil
+		},
 	}
-	cache, err := config.CacheDir()
-	if err != nil {
-		return err
+	provisioned, err := deployment.Reconcile(ctx, update)
+	var unhealthy *simulator.UnhealthyRuntimeError
+	if errors.As(err, &unhealthy) {
+		return fmt.Errorf("%w; inspect 'wendy vm robot status %s' or recover with 'wendy vm robot restart %s'", err, name, name)
 	}
-	source, err := runtime.materialize(filepath.Join(cache, "simulator"))
-	if err != nil {
-		return err
-	}
-	cfg, err := appconfig.LoadFromFile(filepath.Join(source, "wendy.json"))
-	if err != nil {
-		return err
-	}
-	if cfg.AppID != runtime.appID {
-		return fmt.Errorf("embedded %s manifest has an unexpected app ID", runtime.name)
-	}
-	cfg.Version = robotAppVersion(profile)
-	cfg.Readiness, cfg.Hooks = nil, nil // This runtime uses its own mapped HTTP identity/readiness check.
-	if _, err := userVMForConnection(conn); err != nil {
-		return err
-	}
-	if isRobotTour(ctx) {
-		cliLogln("Preparing the robot simulation. First setup can take a few minutes...")
-	} else {
-		cliLogln("Building and provisioning %s in %s (the first build downloads pinned assets and runtime dependencies)...", runtime.name, name)
-	}
-	// The deploy's progress views would otherwise rotate tips about scaffolding
-	// a project or editing wendy.json, which is not what the user is doing.
-	err = runWithAgent(withoutProgressHints(ctx), conn, source, cfg, runOptions{
-		managedRobot: true, buildType: "docker", builder: "docker", dockerfile: "Dockerfile",
-		detach: true, yes: true, restartUnlessStopped: true,
-		env: runtime.environment(name, profile),
-	})
-	if err != nil {
-		return fmt.Errorf("provisioning %s runtime: %w", runtime.name, err)
-	}
-	if err := waitForRobot(ctx, name, port, profile); err != nil {
+	if err != nil || !provisioned {
 		return err
 	}
 	if !isRobotTour(ctx) {
@@ -645,23 +572,7 @@ func robotAppVersion(p vm.RobotProfile) string {
 }
 
 func findRobotContainer(ctx context.Context, conn *grpcclient.AgentConnection, appID string) (*agentpb.AppContainer, error) {
-	stream, err := conn.ContainerService.ListContainers(ctx, &agentpb.ListContainersRequest{})
-	if err != nil {
-		return nil, err
-	}
-	var found *agentpb.AppContainer
-	for {
-		response, err := stream.Recv()
-		if err == io.EOF {
-			return found, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("reading managed robot container: %w", err)
-		}
-		if c := response.GetContainer(); c != nil && c.GetAppName() == appID {
-			found = c
-		}
-	}
+	return simulator.FindRuntimeContainer(ctx, conn.ContainerService, appID)
 }
 
 func robotEndpoint(ctx context.Context, name string) (*vm.Store, vm.RobotProfile, int, error) {
