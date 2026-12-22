@@ -19,11 +19,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/lanprobe"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/remotehost"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentplatform"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentupgrade"
 	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
-	"github.com/wendylabsinc/wendy/go/internal/shared/lanprobe"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectload"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -2688,12 +2691,7 @@ func connectLocalPickerChoice(ctx context.Context, sel *tui.PickerItem, suppress
 // Preserve known non-Linux platforms and normalize distro IDs.
 func agentPlatformOS(name string) string { return agentplatform.OS(name) }
 
-func registryPort(agentOS string) int {
-	if agentOS == "darwin" {
-		return 5555
-	}
-	return 5000
-}
+func registryPort(agentOS string) int { return remotehost.RegistryPort(agentOS) }
 
 // platformOS extracts the OS component from a platform string like "linux/arm64".
 func platformOS(platform string) string {

@@ -6,30 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"path/filepath"
-	"strconv"
 	"strings"
 
+	"github.com/wendylabsinc/wendy/go/deploy"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
-	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectload"
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/remotebuild"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/remotehost"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
-
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -156,56 +147,6 @@ func validateFleetRun(extras []string, buildHost string, detach bool) error {
 	return nil
 }
 
-// checkFleetDeliverySupported refuses a fleet build against a build host that
-// would silently drop the extra devices.
-//
-// proto3 discards unknown fields, so an agent predating push_targets receives a
-// spec whose fleet it cannot see and whose single target is empty. It would
-// build and deliver nowhere while this CLI reported a fleet deploy. Refusing is
-// the only safe answer: degrading to the first device would deploy to one
-// machine and claim several, which is worse than an error and invisible.
-func checkFleetDeliverySupported(host string, resp *agentpbv2.GetBuildCapabilitiesResponse, deviceCount int) error {
-	if deviceCount <= 1 || resp.GetMultiTargetDelivery() {
-		return nil
-	}
-	return fmt.Errorf("build host %s cannot deliver one build to several devices; update its agent, or deploy to one device at a time", host)
-}
-
-// checkChunkDeliverySupported refuses force and auto against a build host
-// whose agent predates chunked delivery.
-//
-// force would be silently discarded there — the host would push through the
-// registry, the exact fallback force exists to forbid. auto used to accept
-// that fallback with a notice, but the registry route rarely completes from a
-// build host: the mesh cannot reach the device's registry port, so the build
-// succeeded and every delivery failed with an error naming the device
-// (WDY-3093). Refusing up front replaces that dead end with the command that
-// fixes it. off stays allowed: it is an explicit request for the registry
-// route, which can work when the host reaches the device directly rather
-// than over the mesh.
-func checkChunkDeliverySupported(host string, resp *agentpbv2.GetBuildCapabilitiesResponse, mode string) error {
-	if resp.GetChunkDelivery() || mode == chunkingOff {
-		return nil
-	}
-	if mode == chunkingForce {
-		return fmt.Errorf("build host %s predates chunked delivery, so --chunking=force cannot be honoured there; update its agent (wendy device update --device %s)", host, host)
-	}
-	return fmt.Errorf("build host %s predates chunked delivery, which remote builds need: its registry fallback cannot reach the device over the wendy net, so the build would succeed and the delivery fail; update its agent (wendy device update --device %s), or pass --chunking=off to attempt the registry route anyway", host, host)
-}
-
-// buildChunkingMode carries --chunking to the build host, so the flag means the
-// same thing whichever machine delivers the image. Empty is auto, as locally.
-func buildChunkingMode(mode string) agentpbv2.ChunkingMode {
-	switch mode {
-	case chunkingForce:
-		return agentpbv2.ChunkingMode_CHUNKING_MODE_FORCE
-	case chunkingOff:
-		return agentpbv2.ChunkingMode_CHUNKING_MODE_OFF
-	default:
-		return agentpbv2.ChunkingMode_CHUNKING_MODE_AUTO
-	}
-}
-
 const buildkitdInstallHint = remotebuild.InstallHint
 
 func buildHostInternetRemedy(device string) string { return remotebuild.InternetRemedy(device) }
@@ -285,174 +226,50 @@ func runRemoteBuild(
 		return err
 	}
 
-	builder, err := connectBuildHost(ctx, host)
-	if err != nil {
-		return fmt.Errorf("connecting to build host %s: %w", host, err)
-	}
-	defer builder.Close()
-	host = buildHostDisplayName(host, builder)
-
-	caps, err := prepareBuildHost(ctx, builder.BuildService, host, platform, buildHostConfirm(opts.yes))
-	if err != nil {
-		return err
-	}
-	if err := checkChunkDeliverySupported(host, caps, opts.chunking); err != nil {
-		return err
-	}
-
-	// Resolve the build file on THIS machine: a Stagefile compile pins digests
-	// and writes its lockfile into the project, which must happen where the repo
-	// is, not in a scratch dir on the builder.
-	//
-	// The GPU architecture comes from the TARGET, not the build host: a cuda:
-	// stage is compiled for the hardware that will RUN the image. Asking the
-	// Spark would pin the image to the Spark's GPU and quietly mis-target the
-	// robot.
-	resolved, err := cliBuilder.ForBuild(ctx).PrepareDockerBuildFile(cwd, dockerfile, imagebuild.ResolveGPUArch(ctx, cwd, opts.gpuArch, target))
-	if err != nil {
-		return err
-	}
-	resolvedPath := filepath.Join(cwd, resolved)
-
-	tarBytes, err := remotebuild.Pack(ctx, cwd, resolvedPath)
-	if err != nil {
-		return err
-	}
-
-	pushTarget, err := targetPushTarget(ctx, target, appRepository(appCfg))
-	if err != nil {
-		return err
-	}
-	// Kept as a slice so the delivery path, the capability guard and the
-	// reporting are the same code for one device as for ten -- a fleet path that
-	// only runs when someone passes several devices is a fleet path nobody has
-	// tested.
-	pushTargets := []*agentpbv2.PushTarget{pushTarget}
-	// Names for the report. The primary is whatever --device resolved to.
-	nameOf := map[string]string{pushTarget.GetAssetUuid(): deviceFlag}
-
-	// Resolve every extra device BEFORE building. A fleet member that cannot be
-	// reached is worth an error now, not after the build host has spent minutes
-	// on an image most of the fleet will never see.
-	fleetConns := make([]*grpcclient.AgentConnection, 0, len(opts.fleetDevices))
-	defer func() {
-		for _, c := range fleetConns {
-			c.Close()
-		}
-	}()
-	for _, name := range opts.fleetDevices {
-		conn, err := connectFleetDevice(ctx, name)
-		if err != nil {
-			return fmt.Errorf("connecting to %s: %w", name, err)
-		}
-		fleetConns = append(fleetConns, conn)
-
-		// One build produces one image for one platform. A device of a different
-		// architecture cannot run it, and finding that out after delivery would
-		// leave a camera holding an image it can never start.
-		if err := checkFleetTarget(ctx, name, conn, platform, appCfg); err != nil {
-			return err
-		}
-		t, err := targetPushTarget(ctx, conn, appRepository(appCfg))
-		if err != nil {
-			return fmt.Errorf("resolving %s as a delivery target: %w", name, err)
-		}
-		pushTargets = append(pushTargets, t)
-		nameOf[t.GetAssetUuid()] = name
-	}
-
-	if err := checkFleetDeliverySupported(host, caps, len(pushTargets)); err != nil {
-		return err
-	}
-
-	buildTitle := fmt.Sprintf("Building on %s for %s...", tui.Value(host), tui.Value(platform))
-	var buildResult *agentpbv2.BuildImageResult
-	if err := runBuildWithProgress(ctx, buildTitle, dumpRawAlways, func(buildCtx context.Context, stream, logw io.Writer) error {
-		manifest, err := remotebuild.Push(buildCtx, builder.ContainerService, tarBytes)
-		if err != nil {
-			return err
-		}
-		// A single device keeps using the original field. The fleet field is
-		// invisible to an agent that predates it -- proto3 drops unknown fields
-		// -- so sending it for a one-device build would break exactly the case
-		// that works today, against exactly the agents most likely to be in the
-		// field. checkFleetDeliverySupported above is what allows the other
-		// branch.
-		spec := &agentpbv2.BuildSpec{
-			AppId:    appCfg.AppID,
-			Platform: platform,
-			Context:  manifest,
-			Chunking: buildChunkingMode(opts.chunking),
-			Definition: &agentpbv2.BuildSpec_DockerfileBuild{
-				DockerfileBuild: &agentpbv2.DockerfileBuild{
-					Dockerfile: resolved,
-					BuildArgs:  buildArgs,
-				},
-			},
-		}
-		if len(pushTargets) == 1 {
-			spec.PushTarget = pushTargets[0]
-		} else {
-			spec.PushTargets = pushTargets
-		}
-		destinations := map[string]*grpcclient.AgentConnection{pushTargets[0].GetAssetUuid(): target}
-		for i, conn := range fleetConns {
-			destinations[pushTargets[i+1].GetAssetUuid()] = conn
-		}
-		if err := authorizeRemoteBuild(buildCtx, builder, spec, destinations); err != nil {
-			return err
-		}
-		buildResult, err = remotebuild.Image(buildCtx, builder.BuildService, spec, stream)
-		return err
-	}); err != nil {
-		return classifyRemoteBuildError(host, err)
-	}
-
 	appConfigData, err := json.Marshal(appCfg)
 	if err != nil {
 		return fmt.Errorf("marshaling app config: %w", err)
 	}
-	createReq := &agentpb.CreateContainerRequest{
-		ImageName:     localRegistryReference(ctx, target, appCfg),
-		AppName:       appCfg.AppID,
-		AppConfig:     appConfigData,
-		RestartPolicy: resolveRestartPolicy(opts),
-		UserArgs:      opts.userArgs,
-		Env:           deployEnv,
+	remote := remotehost.Options{
+		Host: host, AppID: appCfg.AppID, Platform: platform, Dockerfile: dockerfile, Chunking: opts.chunking, TargetName: deviceFlag, Args: buildArgs,
+		Connect: connectBuildHost, Confirm: buildHostConfirm(opts.yes), Notify: reportBuildNotice,
+		Classify: classifyRemoteBuildError,
+		DisplayName: func(selector string, builder *grpcclient.AgentConnection) string {
+			host = buildHostDisplayName(selector, builder)
+			return host
+		},
+		Prepare: func(ctx context.Context, dir, file string) (string, error) {
+			// Compile with the target's GPU and keep generated lockfiles local.
+			return cliBuilder.ForBuild(ctx).PrepareDockerBuildFile(dir, file, imagebuild.ResolveGPUArch(ctx, dir, opts.gpuArch, target))
+		},
+		Present: func(ctx context.Context, host string, work func(context.Context, io.Writer) error) error {
+			title := fmt.Sprintf("Building on %s for %s...", tui.Value(host), tui.Value(platform))
+			return runBuildWithProgress(ctx, title, dumpRawAlways, func(ctx context.Context, stream, _ io.Writer) error {
+				return work(ctx, stream)
+			})
+		},
 	}
-	if len(fleetConns) == 0 {
-		if err := remotebuild.CheckDelivery(buildResult, pushTargets[0].GetAssetUuid()); err != nil {
-			return fmt.Errorf("image built on %s but could not be delivered to %s: %w", host, deviceFlag, err)
-		}
-		return startAndStreamContainer(ctx, target, appCfg, createReq, opts)
-	}
-
-	// Fleet run. Every device gets the image; each still needs its own container
-	// created, and one device failing that must not strand the others -- the
-	// image is already on them.
-	report := make([]*agentpbv2.DeliveryResult, 0, len(pushTargets))
-	primaryErr := remotebuild.StartAfterDelivery(buildResult, pushTargets[0].GetAssetUuid(), func() error {
-		return startAndStreamContainer(ctx, target, appCfg, createReq, opts)
+	outcomes, err := remotehost.BuildFleet(ctx, target, deploy.Request{ProjectPath: cwd}, remote, remotehost.Fleet{
+		Names: opts.fleetDevices, Connect: connectFleetDevice,
+		Check: func(ctx context.Context, name string, conn *grpcclient.AgentConnection) error {
+			return checkFleetTarget(ctx, name, conn, platform, appCfg)
+		},
+		Deploy: func(ctx context.Context, conn *grpcclient.AgentConnection, image string) error {
+			return startAndStreamContainer(ctx, conn, appCfg, &agentpb.CreateContainerRequest{
+				ImageName: image, AppName: appCfg.AppID, AppConfig: appConfigData,
+				RestartPolicy: resolveRestartPolicy(opts), UserArgs: opts.userArgs, Env: deployEnv,
+			}, opts)
+		},
 	})
-	report = append(report, deliveryOutcome(pushTargets[0].GetAssetUuid(), primaryErr))
-
-	for i, conn := range fleetConns {
-		req := &agentpb.CreateContainerRequest{
-			// Resolved per device: the reference names that device's own registry.
-			ImageName:     localRegistryReference(ctx, conn, appCfg),
-			AppName:       appCfg.AppID,
-			AppConfig:     appConfigData,
-			RestartPolicy: resolveRestartPolicy(opts),
-			UserArgs:      opts.userArgs,
-			Env:           deployEnv,
-		}
-		assetID := pushTargets[i+1].GetAssetUuid()
-		targetErr := remotebuild.StartAfterDelivery(buildResult, assetID, func() error {
-			return startAndStreamContainer(ctx, conn, appCfg, req, opts)
-		})
-		report = append(report, deliveryOutcome(assetID, targetErr))
+	if err != nil || len(opts.fleetDevices) == 0 {
+		return err
 	}
-
+	report := make([]*agentpbv2.DeliveryResult, 0, len(outcomes))
+	nameOf := make(map[string]string, len(outcomes))
+	for _, outcome := range outcomes {
+		nameOf[outcome.AssetID] = outcome.Name
+		report = append(report, deliveryOutcome(outcome.AssetID, outcome.Err))
+	}
 	lines, failed := fleetDeliveryReport(report, nameOf)
 	cliLogln("Deployed from one build on %s:", tui.Value(host))
 	for _, l := range lines {
@@ -539,144 +356,6 @@ func connectBuildHost(ctx context.Context, host string) (*grpcclient.AgentConnec
 		return nil, fmt.Errorf("%s is not a WendyOS device with an agent; a build host must be one", host)
 	}
 	return sel.Agent, nil
-}
-
-// targetPushTarget describes where the BUILD HOST should push, as a mesh peer
-// rather than a hostname.
-//
-// The asset id is deliberate: a name like device-<id>.cloud.wendy.dev only
-// resolves where the mesh DNS server runs, which excludes adopted Linux hosts
-// whose resolver already owns 127.0.0.53 — so a reachable peer looked
-// unreachable. The build host's peer dialer needs only the id (WDY-2356).
-// repository is "name:tag" — appRepository for a single-service app, the
-// per-service repo for one service of a group.
-func targetPushTarget(ctx context.Context, target *grpcclient.AgentConnection, repository string) (*agentpbv2.PushTarget, error) {
-	t, err := targetPushTargetBase(ctx, target)
-	if err != nil {
-		return nil, err
-	}
-	t.Repository = repository
-	return t, nil
-}
-
-// targetPushTargetBase is targetPushTarget without the repository: everything
-// that says WHERE a finished image goes, for a caller delivering several images
-// to the one device (a service group) that should resolve that once rather than
-// re-querying the device's mesh identity, OS and port per image.
-func targetPushTargetBase(ctx context.Context, target *grpcclient.AgentConnection) (*agentpbv2.PushTarget, error) {
-	var remote peer.Peer
-	resp, err := agentpbv2.NewWendyProvisioningServiceClient(target.Conn).IsProvisioned(ctx, &agentpbv2.IsProvisionedRequest{}, grpc.Peer(&remote))
-	if err != nil {
-		return nil, fmt.Errorf("determining the target device's wendy net identity: %w", err)
-	}
-	prov, ok := resp.GetResponseType().(*agentpbv2.IsProvisionedResponse_Provisioned)
-	if !ok {
-		return nil, fmt.Errorf("the target device is not enrolled, so a build host cannot reach its registry; run 'wendy device enroll' for the target or omit --build-host")
-	}
-	if _, err := meshid.ParseDeviceUUID(prov.Provisioned.GetAssetUuid()); err != nil {
-		return nil, fmt.Errorf("the target agent does not report a certificate device UUID; update and enroll it before remote delivery: %w", err)
-	}
-	device, err := verifiedBuildDeliveryDevice(target, &remote, prov.Provisioned)
-	if err != nil {
-		return nil, err
-	}
-	agentOS, err := targetAgentOS(ctx, target)
-	if err != nil {
-		return nil, err
-	}
-	agentPort, err := connectedTargetAgentPort(ctx, target)
-	if err != nil {
-		return nil, fmt.Errorf("determining the target device's agent port: %w", err)
-	}
-	return &agentpbv2.PushTarget{
-		AssetUuid:    device.UUID().String(),
-		RegistryPort: uint32(registryPort(agentOS)),
-		AgentPort:    agentPort,
-	}, nil
-}
-
-// verifiedBuildDeliveryDevice binds the destination to the peer the CLI
-// actually reached before sending its UUID to a build host. The RPC response
-// cannot redirect delivery to another device, even in the same tenant.
-func verifiedBuildDeliveryDevice(conn *grpcclient.AgentConnection, remote *peer.Peer, reported *agentpbv2.ProvisionedResponse) (meshid.Device, error) {
-	identity, verified := conn.ObservedServerIdentity()
-	if !verified && remote != nil {
-		if info, ok := remote.AuthInfo.(credentials.TLSInfo); ok && info.State.HandshakeComplete && len(info.State.PeerCertificates) != 0 {
-			var err error
-			identity, verified, err = certs.IdentityFromCert(info.State.PeerCertificates[0])
-			if err != nil {
-				return meshid.Device{}, fmt.Errorf("invalid authenticated delivery target: %w", err)
-			}
-		}
-	}
-	device, err := meshid.DeviceFromPrincipal(identity.Principal)
-	if !verified || err != nil {
-		return meshid.Device{}, errors.New("authenticated device UUID unavailable for remote delivery")
-	}
-	if reported.GetPrincipalUri() != device.Principal() || reported.GetAssetUuid() != device.UUID().String() {
-		return meshid.Device{}, errors.New("delivery target enrollment disagrees with its authenticated device")
-	}
-	if conn.CertInfo != nil {
-		if tenant := conn.CertInfo.TenantUUID(); tenant != "" && tenant != device.Tenant().String() {
-			return meshid.Device{}, errors.New("delivery target is outside the connection operator's tenant")
-		}
-	}
-	return device, nil
-}
-
-// appRepository is the image name a single-service app's remote build pushes
-// to. It must match the reference the deploy path then creates the container
-// from (localRegistryReference), so it is derived rather than formatted twice.
-func appRepository(appCfg *appconfig.AppConfig) string {
-	return strings.ToLower(appCfg.AppID) + ":latest"
-}
-
-// connectedTargetAgentPort reports the mTLS endpoint the CLI actually used.
-// Direct connections and their session proxies retain that address in Addr.
-// Mesh connections retain a selector instead; resolve the advertised endpoint
-// through the same session broker. Cloud connections have no network Addr and
-// currently reach the standard provisioned-agent port, so use that default.
-func connectedTargetAgentPort(ctx context.Context, target *grpcclient.AgentConnection) (uint32, error) {
-	if target.Addr == "" {
-		return uint32(agentdial.DefaultPort + agentdial.MTLSPortOffset), nil
-	}
-	address := target.Addr
-	if _, matched, err := sessionbroker.ParseMeshSelector(address); err != nil {
-		return 0, err
-	} else if matched {
-		address, err = sessionbroker.ConnectedOperatorAgentAddress(ctx, target)
-		if err != nil {
-			return 0, fmt.Errorf("resolving connected mesh endpoint: %w", err)
-		}
-	}
-	_, portText, err := net.SplitHostPort(address)
-	if err != nil {
-		return 0, fmt.Errorf("parsing connected address %q: %w", address, err)
-	}
-	port, err := strconv.ParseUint(portText, 10, 16)
-	if err != nil || port == 0 {
-		return 0, fmt.Errorf("invalid port in connected address %q", address)
-	}
-	return uint32(port), nil
-}
-
-// localRegistryReference is the same image as the target itself sees it. The
-// target's registry names images from its OWN listen address, so whatever
-// address the build host pushed to, the image lands here.
-func localRegistryReference(ctx context.Context, target *grpcclient.AgentConnection, appCfg *appconfig.AppConfig) string {
-	agentOS, _ := targetAgentOS(ctx, target)
-	return fmt.Sprintf("localhost:%d/%s:latest", registryPort(agentOS), strings.ToLower(appCfg.AppID))
-}
-
-func targetAgentOS(ctx context.Context, target *grpcclient.AgentConnection) (string, error) {
-	resp, err := target.AgentService.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{})
-	if err != nil {
-		return "", fmt.Errorf("querying the target device: %w", err)
-	}
-	if os := resp.GetOs(); os != "" {
-		return os, nil
-	}
-	return "linux", nil
 }
 
 // connectFleetDevice connects to one extra delivery target by name.

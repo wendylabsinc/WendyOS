@@ -6,9 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/remotehost"
 	legacyagentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -42,7 +43,7 @@ func TestBuildDeliveryTargetMatchesAuthenticatedDevice(t *testing.T) {
 			if tc.operator != "" {
 				conn.CertInfo = &config.CertificateInfo{PrincipalURI: "spiffe://wendy.sh/tenant/" + tc.operator + "/operator/test"}
 			}
-			target, err := targetPushTargetBase(context.Background(), conn)
+			target, err := remotehost.TargetBase(context.Background(), conn)
 			if (err != nil) != tc.wantError {
 				t.Fatalf("target identity binding: target=%v, error=%v, wantError=%v", target, err, tc.wantError)
 			}
@@ -78,7 +79,7 @@ func TestBuildDeliveryTargetUsesVerifiedSessionBrokerIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer conn.Close()
-			proved, err := verifiedBuildDeliveryDevice(conn, nil, device)
+			proved, err := remotehost.VerifiedDevice(conn, nil, device)
 			if (err != nil) != tc.wantError {
 				t.Fatalf("broker delivery binding: device=%v error=%v wantError=%v", proved, err, tc.wantError)
 			}

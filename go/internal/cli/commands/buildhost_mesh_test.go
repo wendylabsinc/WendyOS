@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/remotehost"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -87,7 +88,7 @@ func TestConnectedTargetAgentPortUsesMeshAdvertisement(t *testing.T) {
 			defer conn.Close()
 			target := grpcclient.NewFromConn(conn)
 			target.Addr, target.IsSessionProxy = selector, true
-			got, err := connectedTargetAgentPort(ctx, target)
+			got, err := remotehost.AgentPort(ctx, target)
 			if tc.want == 0 {
 				if err == nil {
 					t.Fatalf("unexpected port %d", got)
@@ -117,7 +118,7 @@ func TestBuildDeliveryMeshTargetSmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	target, err := targetPushTargetBase(ctx, conn)
+	target, err := remotehost.TargetBase(ctx, conn)
 	if err != nil {
 		t.Fatal(err)
 	}

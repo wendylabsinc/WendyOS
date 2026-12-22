@@ -8,6 +8,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildpreflight"
 	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectready"
 )
 
 var (
@@ -24,8 +25,8 @@ var (
 	errRegistryAuth          = imagebuild.ErrRegistryAuth
 	errTransferFailed        = imagebuild.ErrTransferFailed
 	errContainerStartFailed  = errors.New("container start failed")
-	errReadinessTimeout      = errors.New("readiness timed out")
-	errAppCrashed            = errors.New("app crashed")
+	errReadinessTimeout      = projectready.ErrReadinessTimeout
+	errAppCrashed            = projectready.ErrAppCrashed
 	errTerminated            = errors.New("run terminated")
 )
 
