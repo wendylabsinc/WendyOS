@@ -26,9 +26,6 @@ func SelectAsset(rows []*cloudpb.Asset, selector string) (*cloudpb.Asset, error)
 	if err != nil {
 		return nil, err
 	}
-	if rows[i].GetId() == "" {
-		return nil, ErrDeviceMissing
-	}
 	return rows[i], nil
 }
 

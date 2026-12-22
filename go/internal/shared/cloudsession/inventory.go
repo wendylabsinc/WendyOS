@@ -71,13 +71,16 @@ var (
 )
 
 // Select prefers exact asset IDs, then unique display names. An empty
-// selector requires a single device. The key callback returns ID and name.
+// selector requires a single device with a non-empty ID. The key callback returns ID and name.
 func Select[T any](rows []T, selector string, key func(T) (string, string)) (int, error) {
 	if selector == "" {
 		switch len(rows) {
 		case 0:
 			return -1, ErrMissing
 		case 1:
+			if id, _ := key(rows[0]); id == "" {
+				return -1, ErrMissing
+			}
 			return 0, nil
 		default:
 			return -1, ErrAmbiguous
@@ -100,6 +103,9 @@ func Select[T any](rows []T, selector string, key func(T) (string, string)) (int
 		return -1, ErrAmbiguous
 	}
 	if match == -1 {
+		return -1, ErrMissing
+	}
+	if id, _ := key(rows[match]); id == "" {
 		return -1, ErrMissing
 	}
 	return match, nil
