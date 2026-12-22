@@ -3,13 +3,13 @@
 package host
 
 import (
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentupgrade"
 	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/lanprobe"
 	"github.com/wendylabsinc/wendy/go/internal/shared/litesim"
 	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/nearby"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectrun"
 	"github.com/wendylabsinc/wendy/go/simulator"
 )
 
@@ -23,7 +23,7 @@ func Simulators() managedvm.Service {
 		AuthenticationFailed: lanprobe.SimulatorAuthenticationFailed,
 	}
 	return managedvm.NewService(managedvm.Adapters{
-		Deploy:       commands.SimulatorAdapters().Deploy,
+		Deploy:       projectrun.DeployRuntime,
 		Create:       managedvm.LocalCreator(litesim.Create).Create,
 		Boot:         managedvm.LocalLauncher(litesim.EnsureESPEmulator).Boot,
 		Agent:        waiter.Agent,

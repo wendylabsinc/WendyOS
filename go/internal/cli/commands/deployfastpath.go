@@ -98,9 +98,7 @@ func tryDeployFastPath(ctx context.Context, conn *grpcclient.AgentConnection, ap
 	// detached deploy path so the fast path stays a transparent optimization:
 	// attach the agent-side postStart hook to the start RPC (via context
 	// metadata). Detached deploys do not fire the host-side postStart hook.
-	startCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stream, err := projectactivate.Start(startCtx, conn.ContainerService, appCfg, resolveRestartPolicy(opts))
+	stream, err := projectactivate.Start(ctx, conn.ContainerService, appCfg, resolveRestartPolicy(opts))
 	if err != nil {
 		return true, deviceRefusalOr(err, "starting existing container")
 	}

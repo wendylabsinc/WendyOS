@@ -991,6 +991,9 @@ func runExport(ctx context.Context, cwd string, args, env []string, stdout, stde
 }
 
 func (builderHost *Builder) BuildImageWithBuildxOCIExport(ctx context.Context, cwd, dockerfile, platform string, buildArgs map[string]string, dest string, tarFalse bool, stdout, stderr io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// The caller can split the "build (oci export)"
 	// phase into lock acquisition, builder verification (the buildx inspect
 	// calls), and the actual buildx solve.
@@ -1011,6 +1014,9 @@ func (builderHost *Builder) BuildImageWithBuildxOCIExport(ctx context.Context, c
 	releaseLock()
 	if err != nil {
 		return classify(buildpreflight.ErrBuilderUnavailable, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	submark("  build: ensure builder (inspects)")
 

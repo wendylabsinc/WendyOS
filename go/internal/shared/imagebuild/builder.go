@@ -23,18 +23,22 @@ type Builder struct {
 	stagefilePlans *sync.Map
 
 	// PhaseTimer optionally supplies a fresh timer for each build operation.
-	PhaseTimer               func() func(label string)
-	Dial                     *agentdial.Dialer
-	Certificate              func() *config.CertificateInfo
-	Log, Notice              func(string, ...any)
-	Select                   func([]projectinput.BuildOption, string) (*projectinput.BuildOption, error)
-	Interactive              func() bool
-	EnsureDocker, CheckApple func(context.Context) error
-	Normalize, Resolve       func(string) (string, error)
-	InputError               func(error) error
-	Hash                     func(string, string, string, string, map[string]string, []string) (string, error)
-	ExportBuilder            func(context.Context, io.Writer) (string, error)
-	Export                   func(context.Context, string, []string, []string, io.Writer, io.Writer) error
+	PhaseTimer func() func(label string)
+	// Hosts can add application-specific advice without changing build policy.
+	OperationName                   string
+	AppleFallback                   func(io.Writer, error)
+	RegistryAuthHint, BuildFileHint string
+	Dial                            *agentdial.Dialer
+	Certificate                     func() *config.CertificateInfo
+	Log, Notice                     func(string, ...any)
+	Select                          func([]projectinput.BuildOption, string) (*projectinput.BuildOption, error)
+	Interactive                     func() bool
+	EnsureDocker, CheckApple        func(context.Context) error
+	Normalize, Resolve              func(string) (string, error)
+	InputError                      func(error) error
+	Hash                            func(string, string, string, string, map[string]string, []string) (string, error)
+	ExportBuilder                   func(context.Context, io.Writer) (string, error)
+	Export                          func(context.Context, string, []string, []string, io.Writer, io.Writer) error
 }
 
 // New returns a headless builder. Registry authentication uses the verified
@@ -50,8 +54,12 @@ func New() *Builder {
 		},
 		EnsureDocker: buildpreflight.EnsureDocker, CheckApple: buildpreflight.DefaultApple().Check,
 		Normalize: buildpreflight.NormalizeBuilder, Resolve: buildpreflight.ResolveBuilder,
-		InputError: func(e error) error { return e },
-		Export:     runExport,
+		InputError:       func(e error) error { return e },
+		Export:           runExport,
+		OperationName:    "build",
+		AppleFallback:    LogAppleContainerFallback,
+		RegistryAuthHint: "Provide a client certificate for this device.",
+		BuildFileHint:    "Select a build file explicitly to override this choice.",
 	}
 	b.stagefileHost = b
 	b.Hash = b.ComputeBuildInputHash

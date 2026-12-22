@@ -118,7 +118,7 @@ func (builderHost *Builder) DirectStagefileLLBPlan(ctx context.Context, dir, doc
 	// GPU target, --debug and ROS 2 options are unrecoverable. Refuse rather
 	// than silently rebuild from the source with its declared defaults (F14).
 	return stagefileLLBPlan{}, false, fmt.Errorf(
-		"cannot build %s with the direct LLB backend: no compiler plan was recorded for %s, so options such as --gpu and --debug would be silently dropped; build without pointing --dockerfile at the generated file, or use --stagefile-backend=dockerfile",
+		"cannot build %s with the direct LLB backend: no compiler plan was recorded for %s, so the original GPU and debug settings are unknown; select the Stagefile source or use the Dockerfile backend",
 		dockerfile, source)
 }
 

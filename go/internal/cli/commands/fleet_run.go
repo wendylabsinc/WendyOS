@@ -87,7 +87,7 @@ func runFleetRun(ctx context.Context, opts runOptions, group, cloudGRPC, brokerU
 	if err != nil {
 		return err
 	}
-	if _, err := imagebuild.StagefileBackendLLB(opts.stagefileBackend, normalizedBuilder); err != nil {
+	if _, err := stagefileBackendLLB(opts.stagefileBackend, normalizedBuilder); err != nil {
 		return err
 	}
 	ctx = imagebuild.WithStagefileBuild(ctx)

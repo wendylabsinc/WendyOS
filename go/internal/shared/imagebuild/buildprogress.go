@@ -28,8 +28,7 @@ var (
 // rawjson (buildx >= 0.13) reports exact per-vertex byte counters and identifies
 // vertices by digest, which is what makes download rate and percentage honest
 // rather than re-parsed from formatted text. plain is the fallback, and is all
-// the Apple Container CLI speaks. tui.BuildParser accepts either format and
-// detects it per line, so a wrong guess here costs detail, not correctness.
+// Apple Container supports.
 //
 // WENDY_BUILD_PROGRESS overrides the probe for debugging.
 func BuildxProgressMode(ctx context.Context) string {
