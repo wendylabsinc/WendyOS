@@ -136,9 +136,10 @@ type fakeRegistry struct {
 	rejectAssign string                  // device whose assignment Cloud refuses
 	wrapsErr     error                   // AddWraps fails with it
 	secrets      secretStore
-	omit         bool  // a change answers without the statements it needs
-	registerErr  error // RegisterUserEncryptionKey fails with it
-	hold         bool  // AssignDevice holds the statement: the agent is too old for secrets
+	correlation  []string // the signed correlation id of each assigned
+	omit         bool     // a change answers without the statements it needs
+	registerErr  error    // RegisterUserEncryptionKey fails with it
+	hold         bool     // AssignDevice holds the statement: the device has not reported support for secrets
 }
 
 func newFakeRegistry(t *testing.T, keys ...*cloudpb.RecipientKey) *fakeRegistry {
@@ -275,6 +276,7 @@ func (f fakeDeployments) AssignDevice(_ context.Context, in *cloudpb.SignedReque
 		return r.GetDevice() == a.GetDevice() && r.GetRevision() == a.GetRevision()
 	})
 	f.assigned = append(f.assigned, &a)
+	f.correlation = append(f.correlation, fmt.Sprint(f.calls[len(f.calls)-1].claims["correlation_id"]))
 	if f.hold {
 		return &cloudpb.DeviceStatementResponse{}, nil
 	}

@@ -777,10 +777,12 @@ func TestHeldSecretInstructionIsNotSentNorDone(t *testing.T) {
 	t.Cleanup(func() { deployPoll = prevPoll })
 	w.set(w.op, "A", "synthetic-a")
 	w.fake.hold = true
-	entry := int64(41) // what the device last reported, same release, applied
+	// other is a report of the same release, applied, about another
+	// instruction: with an entry far above any of this deployment.
 	polls := 0
-	w.fake.report = func(s *cloudpb.AssetApp) { polls++; s.PostboxEntryId = entry }
+	other := func(s *cloudpb.AssetApp) { s.PostboxEntryId, s.CorrelationId = 41+int64(polls), "another" }
 	deploy := func(name string) (string, error) {
+		polls = 0
 		a := allFlags(w.releaseID)
 		a.tags, a.devices, a.secrets, a.name, a.move = nil, []string{"packer-01"}, []string{"A"}, name, true
 		a.wait, a.waitTimeout = true, 100*time.Millisecond
@@ -788,26 +790,30 @@ func TestHeldSecretInstructionIsNotSentNorDone(t *testing.T) {
 		err := runDeploy(context.Background(), w.op, a, &out, false)
 		return out.String(), err
 	}
+	w.fake.report = func(s *cloudpb.AssetApp) { polls++; other(s) }
 	var out string
 	var err error
 	logged := captureStderr(t, func() { out, err = deploy("held") })
-	if err == nil || !strings.Contains(err.Error(), "stopped waiting") || strings.Contains(out, "running  ") || !strings.Contains(out, "too old for secrets") {
-		t.Fatalf("held: %v\n%s", err, out)
+	if err == nil || polls < 2 || !strings.Contains(err.Error(), "stopped waiting") || strings.Contains(out, "running  ") || !strings.Contains(out, heldDetail) {
+		t.Fatalf("held, %d polls: %v\n%s", polls, err, out)
 	}
 	if strings.Contains(logged, "Sent ") || !strings.Contains(logged, "Signed for ") {
 		t.Fatalf("held, log: %s", logged)
 	}
-	// Relayed while waiting: the first newer report ends it.
-	polls = 0
-	w.fake.report = func(s *cloudpb.AssetApp) {
-		if polls++; polls > 3 {
-			s.PostboxEntryId = entry + 1
-		} else {
-			s.PostboxEntryId = entry
+	// Relayed and reported before the first read, or only later.
+	for name, reportedAt := range map[string]int{"immediate": 1, "delayed": 4} {
+		w.fake.report = func(s *cloudpb.AssetApp) {
+			if polls++; polls < reportedAt {
+				other(s)
+			}
+		}
+		if out, err := deploy(name); err != nil || polls != reportedAt {
+			t.Fatalf("%s: done after %d polls: %v\n%s", name, polls, err, out)
 		}
 	}
-	if out, err := deploy("relayed"); err != nil || polls <= 3 {
-		t.Fatalf("relayed after %d polls: %v\n%s", polls, err, out)
+	w.fake.report = func(s *cloudpb.AssetApp) { s.Outcome = cloudpb.ApplyOutcome_APPLY_OUTCOME_APPLY_FAILED }
+	if _, err := deploy("failed"); err == nil || !strings.Contains(err.Error(), "1 device failed") {
+		t.Fatalf("a failed report: %v", err)
 	}
 	var resumed bytes.Buffer
 	if err := runResume(context.Background(), w.op, secretApp, "held", changeFlags{yes: true}, &resumed, false); err != nil || strings.Contains(resumed.String(), "has its instruction") {

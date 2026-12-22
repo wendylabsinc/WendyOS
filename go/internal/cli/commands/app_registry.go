@@ -26,6 +26,7 @@ import (
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -392,6 +393,13 @@ func newAppRotateCmd() *cobra.Command {
 	return cmd
 }
 
+// sentStatement is an assignment Cloud accepted: its postbox entry, 0 while
+// Cloud holds it, and its signed correlation id.
+type sentStatement struct {
+	entry         int64
+	correlationID string
+}
+
 // registryOp is one operator session's view of the registry.
 type registryOp struct {
 	conn        grpc.ClientConnInterface // cloud
@@ -403,7 +411,7 @@ type registryOp struct {
 	roots       []*x509.Certificate
 	custodian   []byte
 	custodianID string
-	sent        map[string]int64 // device URI -> postbox entry of the statement this run sent it
+	sent        map[string]sentStatement // device URI -> the statement this run signed for it
 }
 
 // newRegistryOp loads this machine's registry key (registering it when Cloud
@@ -1186,6 +1194,12 @@ func (op *registryOp) signAssign(ctx context.Context, d *cloudpb.Deployment, kd 
 	if err != nil {
 		return err
 	}
+	// Signed with the statement and repeated in the device's report of it.
+	correlationID, err := cloudrequest.CorrelationID(ctx)
+	if err != nil {
+		return err
+	}
+	ctx = metadata.AppendToOutgoingContext(ctx, "x-correlation-id", correlationID)
 	var resp cloudpb.DeviceStatementResponse
 	if err := cloudrequest.Invoke(ctx, op.conn, op.auth, cloudpb.DeploymentService_AssignDevice_FullMethodName, &cloudpb.DeviceAssignment{
 		OrganizationId: op.org, DeploymentId: d.GetId(), Device: device, AppId: appID, AppReleaseId: d.GetAppReleaseId(),
@@ -1196,9 +1210,9 @@ func (op *registryOp) signAssign(ctx context.Context, d *cloudpb.Deployment, kd 
 		return err
 	}
 	if op.sent == nil {
-		op.sent = map[string]int64{}
+		op.sent = map[string]sentStatement{}
 	}
-	op.sent[device] = resp.GetPostboxEntryId()
+	op.sent[device] = sentStatement{entry: resp.GetPostboxEntryId(), correlationID: correlationID}
 	if resp.GetPostboxEntryId() == 0 {
 		cliLogln("Signed for %s: deployment %s revision %d. %s", device, d.GetId(), d.GetRevision(), heldDetail)
 		return nil

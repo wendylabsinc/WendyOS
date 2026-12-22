@@ -67,6 +67,7 @@ func (f *fakeRegistry) ListAppDeviceStates(_ context.Context, in *cloudpb.ListAp
 			s := &cloudpb.AssetApp{
 				AppId: a.GetAppId(), DeploymentId: &a.DeploymentId, DesiredState: a.GetDesiredState(), Outcome: cloudpb.ApplyOutcome_APPLY_OUTCOME_APPLIED,
 				AppReleaseId: &a.AppReleaseId, ReportedReleaseId: &a.AppReleaseId, PostboxEntryId: int64(i + 1),
+				CorrelationId:    f.correlation[i],
 				StatementPending: !f.holds(f.deploys[a.GetDeploymentId()], id),
 			}
 			if f.report != nil {

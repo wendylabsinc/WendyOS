@@ -470,7 +470,7 @@ func runResume(ctx context.Context, op *registryOp, appID, name string, c change
 	if len(rows) == 0 {
 		say("Nothing left to sign for %s.", name)
 		if len(d.GetSecrets()) > 0 {
-			say("A device whose agent is too old for secrets gets its instruction after wendy device update.")
+			say("Cloud sends the instruction to a device once the device reports that it supports secrets.")
 		}
 		return nil
 	}

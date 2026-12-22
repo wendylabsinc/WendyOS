@@ -418,15 +418,15 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 		usageErrorf("Not confirmed. Add --yes to deploy without a terminal."), errors.New("nothing was deployed")); err != nil {
 		return err
 	}
-	op.sent = make(map[string]int64) // Follow only the instructions sent by this deploy.
+	op.sent = make(map[string]sentStatement) // Follow only the instructions sent by this deploy.
 	d, sendErr := op.deploy(ctx, plan, manifest, contentKey, keys)
 	if d == nil {
 		return sendErr
 	}
 	if sendErr != nil {
 		sent := 0
-		for _, entry := range op.sent {
-			if entry > 0 {
+		for _, st := range op.sent {
+			if st.entry > 0 {
 				sent++
 			}
 		}
@@ -650,9 +650,8 @@ func emptyRequired(config string, required []string) (string, error) {
 // (above 0) has passed, which is an error naming the devices not done.
 // Ctrl-C leaves it: the deployment goes on. It returns how many devices
 // failed; whether that is a command failure is the caller's to say.
-func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, release string, online map[string]bool, sent map[string]int64, follow bool, timeout time.Duration, say func(string, ...any)) (int, error) {
+func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, release string, online map[string]bool, sent map[string]sentStatement, follow bool, timeout time.Duration, say func(string, ...any)) (int, error) {
 	shown := map[string]string{}
-	since := maps.Clone(sent) // the first postbox entry whose report counts
 	deadline := time.Now().Add(timeout)
 	left := func(err error) (int, error) {
 		if !interruptedByUser(ctx) {
@@ -672,22 +671,16 @@ func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, relea
 		var notDone []string
 		for _, r := range rows {
 			uri := certs.DeviceSPIFFEURI(op.org, r.GetAssetId())
-			entry, wasSent := sent[uri]
+			statement, wasSent := sent[uri]
 			if sent != nil && !wasSent {
 				continue
 			}
-			if wasSent && entry == 0 {
-				// Held by Cloud: only a report newer than what the device had
-				// before is about this instruction.
-				if since[uri] == 0 {
-					since[uri] = r.GetState().GetPostboxEntryId() + 1
-				}
-				entry = since[uri]
-			}
 			delete(unreported, uri)
 			total++
-			state, detail := deviceState(r.GetState(), online[r.GetAssetId()], entry)
-			if wasSent && sent[uri] == 0 && r.GetState().GetPostboxEntryId() < entry {
+			state, detail := deviceState(r.GetState(), online[r.GetAssetId()], statement.entry)
+			// Held by Cloud, so without an entry: only a report that carries its
+			// signed correlation id is about it.
+			if wasSent && statement.entry == 0 && r.GetState().GetCorrelationId() != statement.correlationID {
 				state, detail = "waiting", heldDetail
 			}
 			counts[state]++
@@ -773,8 +766,8 @@ func deviceState(s *cloudpb.AssetApp, isOnline bool, sent int64) (string, string
 	return waitingState(isOnline)
 }
 
-// heldDetail is the next step for an instruction Cloud holds.
-const heldDetail = "Not sent yet: its agent is too old for secrets. It gets the instruction after wendy device update."
+// heldDetail is the state of an instruction Cloud holds.
+const heldDetail = "Not sent yet: Cloud is waiting for the device to report that it supports secrets."
 
 func waitingState(isOnline bool) (string, string) {
 	if !isOnline {
