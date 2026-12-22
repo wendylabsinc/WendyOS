@@ -107,3 +107,28 @@ func TestAccountAssetsWithoutLogin(t *testing.T) {
 		t.Fatalf("expected cancellation, got %v", err)
 	}
 }
+
+func TestDelayedBrowserCancelDoesNotDiscardNewAttempt(t *testing.T) {
+	a, err := deviceclient.NewAccount(deployment(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, oldCancel, err := a.BeginAttempt(t.Context(), "", callback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldCancel()
+	_, newCancel, err := a.BeginAttempt(t.Context(), "", callback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldCancel()
+	if _, err := a.Begin(t.Context(), "", callback); err == nil {
+		t.Fatal("late cancellation discarded active attempt")
+	}
+	newCancel()
+	if _, err := a.Begin(t.Context(), "", callback); err != nil {
+		t.Fatal(err)
+	}
+	a.Cancel()
+}

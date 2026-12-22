@@ -102,6 +102,17 @@ func (a *Account) Begin(ctx context.Context, email, redirect string) (string, er
 	return start, err
 }
 
+// BeginAttempt is Begin with an idempotent cancellation function scoped to
+// this browser round trip. Call it if the host dismisses sign-in or drops
+// the result. A delayed cancellation will not discard a newer request.
+func (a *Account) BeginAttempt(ctx context.Context, email, redirect string) (string, func(), error) {
+	start, pending, err := a.begin(ctx, email, redirect)
+	if err != nil {
+		return "", nil, err
+	}
+	return start, func() { a.cancel(pending) }, nil
+}
+
 func (a *Account) begin(ctx context.Context, email, redirect string) (string, *attempt, error) {
 	if !strings.HasPrefix(redirect, "https://") {
 		return "", nil, fmt.Errorf("%w: HTTPS callback required", ErrInvalid)
