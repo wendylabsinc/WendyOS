@@ -7,8 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
 )
 
@@ -80,7 +80,7 @@ func (l *processBuildLock) acquire(ctx context.Context, w io.Writer) (func(), er
 	}
 	if !locked {
 		fmt.Fprintln(w, "waiting for build lock (another build in progress)...")
-		if err := blockLockFile(ctx, f); err != nil {
+		if err := cloudaccess.BlockLockFile(ctx, f); err != nil {
 			f.Close()
 			l.mu.Unlock()
 			return nil, fmt.Errorf("acquiring build lock: %w", err)
@@ -109,26 +109,5 @@ func (l *processBuildLock) release() {
 		_ = flock.Unlock(l.f)
 		_ = l.f.Close()
 		l.f = nil
-	}
-}
-
-// blockLockFile polls for the OS lock until it is acquired or ctx is cancelled.
-// Polling (rather than a blocking flock syscall) keeps the wait cancellable so
-// Ctrl+C during "waiting for build lock" returns promptly.
-func blockLockFile(ctx context.Context, f *os.File) error {
-	const pollInterval = 200 * time.Millisecond
-	for {
-		locked, err := flock.TryLock(f)
-		if err != nil {
-			return err
-		}
-		if locked {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(pollInterval):
-		}
 	}
 }

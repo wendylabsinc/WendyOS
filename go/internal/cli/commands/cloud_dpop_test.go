@@ -14,7 +14,7 @@ import (
 )
 
 // dpopBoundSession builds an OAuth session bound to a fresh ML-DSA DPoP key with
-// an expiry far enough out that ensureOAuthAccessToken short-circuits (no
+// an expiry far enough out that cloudaccess.EnsureCloudAccessToken short-circuits (no
 // network refresh).
 func dpopBoundSession(t *testing.T) *config.AuthConfig {
 	t.Helper()

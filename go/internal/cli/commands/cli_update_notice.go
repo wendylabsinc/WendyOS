@@ -9,13 +9,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
-	"github.com/wendylabsinc/wendy/go/internal/shared/pluginmode"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cliupdate"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/pluginmode"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 )
 
@@ -225,7 +227,7 @@ func updateCLIState(ctx context.Context, channel string, change func(*config.CLI
 	if channel == "nightly" {
 		return config.UpdateNightlyCLIUpdates(ctx, change)
 	}
-	unlock, err := acquireAuthRefreshLock(ctx)
+	unlock, err := cloudaccess.AcquireAuthRefreshLock(ctx)
 	if err != nil {
 		return err
 	}

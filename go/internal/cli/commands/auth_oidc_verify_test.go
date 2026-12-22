@@ -12,6 +12,8 @@ import (
 	"math/big"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 )
 
 func testES256Token(t *testing.T, key *ecdsa.PrivateKey, kid string, claims map[string]any) string {
@@ -36,8 +38,8 @@ func testES256Token(t *testing.T, key *ecdsa.PrivateKey, kid string, claims map[
 	return input + "." + base64.RawURLEncoding.EncodeToString(signature)
 }
 
-func testES256JWK(key *ecdsa.PrivateKey, kid string) oidcJWK {
-	return oidcJWK{
+func testES256JWK(key *ecdsa.PrivateKey, kid string) cloudaccess.OIDCJWK {
+	return cloudaccess.OIDCJWK{
 		"kid": kid, "alg": "ES256", "kty": "EC", "crv": "P-256",
 		"x": base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, 32))),
 		"y": base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, 32))),
@@ -50,7 +52,7 @@ func TestOIDCTokenVerifierValidatesSignatureAndClaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	const issuer = "https://auth.example/realms/acme"
-	verifier := &oidcTokenVerifier{issuer: issuer, keys: []oidcJWK{testES256JWK(key, "key-1")}}
+	verifier := &cloudaccess.OIDCTokenVerifier{Issuer: issuer, Keys: []cloudaccess.OIDCJWK{testES256JWK(key, "key-1")}}
 	claims := map[string]any{
 		"iss": issuer, "aud": "wendy-cli", "sub": "user-1", "nonce": "nonce-1",
 		"exp": time.Now().Add(time.Hour).Unix(),
@@ -64,11 +66,11 @@ func TestOIDCTokenVerifierValidatesSignatureAndClaims(t *testing.T) {
 	claims["at_hash"] = base64.RawURLEncoding.EncodeToString(digest[:16])
 	idToken := testES256Token(t, key, "key-1", claims)
 
-	subject, err := verifyIDToken(verifier, &oidcTokenResponse{IDToken: idToken, AccessToken: access}, "wendy-cli", "nonce-1")
+	subject, err := cloudaccess.VerifyIDToken(verifier, &cloudaccess.OIDCTokenResponse{IDToken: idToken, AccessToken: access}, "wendy-cli", "nonce-1")
 	if err != nil || subject != "user-1" {
-		t.Fatalf("verifyIDToken = %q, %v", subject, err)
+		t.Fatalf("cloudaccess.VerifyIDToken = %q, %v", subject, err)
 	}
-	if _, err := verifyAccessToken(verifier, access, "https://pki.example/identity", "thumbprint"); err != nil {
+	if _, err := cloudaccess.VerifyAccessToken(verifier, access, "https://pki.example/identity", "thumbprint"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -89,11 +91,11 @@ func TestOIDCTokenVerifierAcceptsMLDSA65(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := input + "." + base64.RawURLEncoding.EncodeToString(signature)
-	verifier := &oidcTokenVerifier{issuer: issuer, keys: []oidcJWK{{
+	verifier := &cloudaccess.OIDCTokenVerifier{Issuer: issuer, Keys: []cloudaccess.OIDCJWK{{
 		"kid": "pq", "alg": "ML-DSA-65", "kty": "AKP",
 		"pub": base64.RawURLEncoding.EncodeToString(key.Public().(*mldsa.PublicKey).Bytes()),
 	}}}
-	if _, err := verifier.verify(token, "wendy-cli"); err != nil {
+	if _, err := verifier.Verify(token, "wendy-cli"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -104,24 +106,24 @@ func TestOIDCTokenVerifierRejectsTamperingAndNonceMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	const issuer = "https://auth.example/realms/acme"
-	verifier := &oidcTokenVerifier{issuer: issuer, keys: []oidcJWK{testES256JWK(key, "key-1")}}
+	verifier := &cloudaccess.OIDCTokenVerifier{Issuer: issuer, Keys: []cloudaccess.OIDCJWK{testES256JWK(key, "key-1")}}
 	token := testES256Token(t, key, "key-1", map[string]any{
 		"iss": issuer, "aud": "wendy-cli", "sub": "user-1", "nonce": "wrong",
 		"exp": time.Now().Add(time.Hour).Unix(),
 	})
-	if _, err := verifyIDToken(verifier, &oidcTokenResponse{IDToken: token, AccessToken: "access"}, "wendy-cli", "expected"); err == nil {
+	if _, err := cloudaccess.VerifyIDToken(verifier, &cloudaccess.OIDCTokenResponse{IDToken: token, AccessToken: "access"}, "wendy-cli", "expected"); err == nil {
 		t.Fatal("nonce mismatch was accepted")
 	}
 	parts := []byte(token)
 	parts[len(parts)-1] ^= 1
-	if _, err := verifier.verify(string(parts), "wendy-cli"); err == nil {
+	if _, err := verifier.Verify(string(parts), "wendy-cli"); err == nil {
 		t.Fatal("tampered signature was accepted")
 	}
 }
 
 func TestVerifyES256JWKRejectsInvalidPoint(t *testing.T) {
-	key := oidcJWK{"kty": "EC", "crv": "P-256", "x": base64.RawURLEncoding.EncodeToString(big.NewInt(1).Bytes()), "y": base64.RawURLEncoding.EncodeToString(big.NewInt(1).Bytes())}
-	if verifyES256JWK(key, []byte("message"), make([]byte, 64)) {
+	key := cloudaccess.OIDCJWK{"kty": "EC", "crv": "P-256", "x": base64.RawURLEncoding.EncodeToString(big.NewInt(1).Bytes()), "y": base64.RawURLEncoding.EncodeToString(big.NewInt(1).Bytes())}
+	if cloudaccess.VerifyES256JWK(key, []byte("message"), make([]byte, 64)) {
 		t.Fatal("invalid curve point was accepted")
 	}
 }

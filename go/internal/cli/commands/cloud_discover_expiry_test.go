@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -19,13 +20,15 @@ func stubCertExpiry(t *testing.T, expired bool) *config.AuthConfig {
 	if expired {
 		now = notAfter.Add(time.Hour)
 	}
-	oldNow, oldLeaf, oldFresh := timeNowFn, leafNotAfterFn, ensureFreshCertificateFn
-	t.Cleanup(func() { timeNowFn, leafNotAfterFn, ensureFreshCertificateFn = oldNow, oldLeaf, oldFresh })
-	timeNowFn = func() time.Time { return now }
-	leafNotAfterFn = func(string) (time.Time, error) { return notAfter, nil }
+	oldNow, oldLeaf, oldFresh := cloudaccess.TimeNowFn, cloudaccess.LeafNotAfterFn, ensureFreshCertificateFn
+	t.Cleanup(func() {
+		cloudaccess.TimeNowFn, cloudaccess.LeafNotAfterFn, ensureFreshCertificateFn = oldNow, oldLeaf, oldFresh
+	})
+	cloudaccess.TimeNowFn = func() time.Time { return now }
+	cloudaccess.LeafNotAfterFn = func(string) (time.Time, error) { return notAfter, nil }
 	ensureFreshCertificateFn = func(context.Context, *config.AuthConfig) error {
 		if expired {
-			return errCertExpired
+			return cloudaccess.ErrCertExpired
 		}
 		return nil
 	}
@@ -53,7 +56,7 @@ func TestCloudDiscoverExpiredCertificateExitsBeforeView(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, errCertExpired) || !strings.Contains(err.Error(), "wendy auth login") {
+			if !errors.Is(err, cloudaccess.ErrCertExpired) || !strings.Contains(err.Error(), "wendy auth login") {
 				t.Fatalf("RunE = %v, want the expiry error with its remedy", err)
 			}
 		})

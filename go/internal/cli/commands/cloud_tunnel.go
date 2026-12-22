@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
@@ -20,7 +22,9 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshname"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
+
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
@@ -60,7 +64,7 @@ func (f closeFunc) Close() error {
 func certXFCC(cert config.CertificateInfo) string { return cloudsession.LegacyCertificateHeader(cert) }
 
 func cloudContext(ctx context.Context, auth *config.AuthConfig) (context.Context, error) {
-	return cloudsession.Context(ctx, auth, ensureOAuthAccessToken)
+	return cloudsession.Context(ctx, auth, cloudaccess.EnsureCloudAccessToken)
 }
 
 func connectToCloudAgent(ctx context.Context, cloudGRPC, deviceName, brokerURL string) (*grpcclient.AgentConnection, error) {
@@ -540,5 +544,5 @@ func boolPtr(b bool) *bool { return &b }
 func int32Ptr(i int32) *int32 { return &i }
 
 func dialCloudGRPC(auth *config.AuthConfig) (*grpc.ClientConn, error) {
-	return cloudsession.Dial(auth, ensureOAuthAccessToken)
+	return cloudsession.Dial(auth, cloudaccess.EnsureCloudAccessToken)
 }

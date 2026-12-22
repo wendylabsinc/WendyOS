@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/dialfailure"
 	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
@@ -99,16 +100,16 @@ func relogin(ctx context.Context, auth *config.AuthConfig) error {
 			CloudGRPC:         defaultProdCloudGRPC,
 		})
 	case auth.ServiceAccount != "":
-		unlock, err := acquireAuthRefreshLock(ctx)
+		unlock, err := cloudaccess.AcquireAuthRefreshLock(ctx)
 		if err != nil {
 			return err
 		}
 		defer unlock()
 		local := *auth
-		if err := reloadOAuthSession(&local); err != nil {
+		if err := cloudaccess.ReloadOAuthSession(&local); err != nil {
 			return err
 		}
-		return remintServiceAccountSession(ctx, &local)
+		return cloudaccess.RemintServiceAccountSession(ctx, &local)
 	case auth.OAuthIssuer != "":
 		return performOIDCLoginFn(ctx, oidcReloginOptions(auth))
 	}
@@ -146,7 +147,7 @@ func oidcReloginOptions(auth *config.AuthConfig) oidcLoginOptions {
 // never prompt (they surface the original error to the caller unchanged).
 func offerReloginOnUnauthenticated(ctx context.Context, auth *config.AuthConfig, err error) bool {
 	if auth != nil && auth.OAuthIssuer != "" {
-		if !isOIDCSignInRefused(err) {
+		if !cloudaccess.IsOIDCSignInRefused(err) {
 			return false
 		}
 	} else if !isUnauthenticatedCloudError(err) {

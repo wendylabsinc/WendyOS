@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -132,9 +133,9 @@ func TestRenewalPossessionProofAlgorithmFollowsTheKey(t *testing.T) {
 		t.Run(tc.wantAlg, func(t *testing.T) {
 			cert := proofTestCert(t, tc.key)
 			now := time.Unix(1_800_000_000, 0)
-			proof, err := renewalPossessionProof(cert, csrPEM, now)
+			proof, err := cloudaccess.RenewalPossessionProof(cert, csrPEM, now)
 			if err != nil {
-				t.Fatalf("renewalPossessionProof: %v", err)
+				t.Fatalf("cloudaccess.RenewalPossessionProof: %v", err)
 			}
 			parts := strings.Split(proof, ".")
 			if len(parts) != 3 {
@@ -185,8 +186,8 @@ func TestRenewalPossessionProofAlgorithmFollowsTheKey(t *testing.T) {
 	}
 	for name, key := range refused {
 		t.Run("refuses "+name, func(t *testing.T) {
-			_, err := renewalPossessionProof(proofTestCert(t, key), csrPEM, time.Now())
-			var ru renewUnavailableError
+			_, err := cloudaccess.RenewalPossessionProof(proofTestCert(t, key), csrPEM, time.Now())
+			var ru cloudaccess.RenewUnavailableError
 			if !errors.As(err, &ru) {
 				t.Fatalf("a %s key: err = %v; want a reported refusal, never a substitute algorithm", name, err)
 			}
@@ -203,7 +204,7 @@ func TestRenewalPossessionProofIsFreshPerRequest(t *testing.T) {
 	now := time.Now()
 	jtis := map[string]bool{}
 	for range 3 {
-		proof, err := renewalPossessionProof(cert, csrPEM, now)
+		proof, err := cloudaccess.RenewalPossessionProof(cert, csrPEM, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -231,7 +232,7 @@ func TestRenewSendsPossessionProofForThePresentedCert(t *testing.T) {
 			return
 		}
 		presented := r.TLS.PeerCertificates[0].Raw
-		var body renewRequestBody
+		var body cloudaccess.RenewRequestBody
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode: %v", err)
 		}
@@ -262,15 +263,15 @@ func TestRenewSendsPossessionProofForThePresentedCert(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	origClient, origCSR := renewHTTPClientForFn, renewCSRForFn
-	renewHTTPClientForFn = func(config.CertificateInfo) (*http.Client, error) {
+	origClient, origCSR := cloudaccess.RenewHTTPClientForFn, cloudaccess.RenewCSRForFn
+	cloudaccess.RenewHTTPClientForFn = func(config.CertificateInfo) (*http.Client, error) {
 		return &http.Client{Transport: &http.Transport{TLSClientConfig: tlsCfg}}, nil
 	}
-	renewCSRForFn = func(config.CertificateInfo) (string, string, error) { return csrPEM, "new-key", nil }
-	t.Cleanup(func() { renewHTTPClientForFn, renewCSRForFn = origClient, origCSR })
+	cloudaccess.RenewCSRForFn = func(config.CertificateInfo) (string, string, error) { return csrPEM, "new-key", nil }
+	t.Cleanup(func() { cloudaccess.RenewHTTPClientForFn, cloudaccess.RenewCSRForFn = origClient, origCSR })
 
 	auth := &config.AuthConfig{Certificates: []config.CertificateInfo{current}}
-	if _, _, _, err := renewViaPKICoreImpl(context.Background(), srv.URL+"/v1/renew", auth); err == nil {
+	if _, _, _, err := cloudaccess.RenewViaPKICoreImpl(context.Background(), srv.URL+"/v1/renew", auth); err == nil {
 		t.Fatal("want the stub's 401 reported")
 	}
 }
@@ -284,9 +285,9 @@ func TestRenewCSRKeepsTheCurrentKeyAlgorithm(t *testing.T) {
 	for name, key := range map[string]crypto.Signer{"ML-DSA-65": mlKey, "P-256": ecKey, "Ed25519": edKey} {
 		t.Run(name, func(t *testing.T) {
 			cur := proofTestCert(t, key)
-			_, newKeyPEM, err := renewCSRFor(cur)
+			_, newKeyPEM, err := cloudaccess.RenewCSRFor(cur)
 			if err != nil {
-				t.Fatalf("renewCSRFor: %v", err)
+				t.Fatalf("cloudaccess.RenewCSRFor: %v", err)
 			}
 			newKey, err := certs.ParseSigningPrivateKeyPEM([]byte(newKeyPEM))
 			if err != nil {

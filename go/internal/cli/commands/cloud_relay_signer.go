@@ -11,11 +11,12 @@ import (
 	"slices"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/liteenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteenroll"
 )
 
 // Tunnel request signatures use the primary operator identity. An explicitly
@@ -147,13 +148,13 @@ func liteOperatorCertificate(ctx context.Context, auth *config.AuthConfig, renew
 	if auth.OAuthIssuer == "" || auth.ServiceAccount != "" {
 		return config.CertificateInfo{}, fmt.Errorf("Wendy Lite through Cloud needs a Lite operator certificate, which pki-core issues only to an operator login; run 'wendy auth login'")
 	}
-	unlock, err := acquireAuthRefreshLock(ctx)
+	unlock, err := cloudaccess.AcquireAuthRefreshLock(ctx)
 	if err != nil {
 		return config.CertificateInfo{}, err
 	}
 	defer unlock()
 	refused := auth.LiteCertificate
-	if err := reloadOAuthSession(auth); err != nil {
+	if err := cloudaccess.ReloadOAuthSession(auth); err != nil {
 		return config.CertificateInfo{}, err
 	}
 	// Another process may have requested one while we waited for the lock.
@@ -162,7 +163,7 @@ func liteOperatorCertificate(ctx context.Context, auth *config.AuthConfig, renew
 	}
 	err = refreshOIDCCertificate(ctx, auth, true)
 	// The refresh token rotated even if issuance failed; keep it.
-	if saveErr := persistOAuthSession(auth); err == nil {
+	if saveErr := cloudaccess.PersistOAuthSession(auth); err == nil {
 		err = saveErr
 	}
 	if err != nil {

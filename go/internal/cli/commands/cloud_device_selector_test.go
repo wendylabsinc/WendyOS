@@ -9,9 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
+
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -248,16 +251,16 @@ func TestCloudSelectorRenewsSelectedCertificateBeforeDiscovery(t *testing.T) {
 	other := auth
 	other.Certificates = []config.CertificateInfo{{PrincipalURI: "spiffe://wendy.sh/tenant/ed6e09f3-d287-450b-a053-e4554f3c70ed/operator/test", PemCertificate: "other"}}
 	setTempConfig(t, &config.Config{Auth: []config.AuthConfig{other, auth}})
-	t.Setenv(renewEndpointEnv, "https://renew.example/v1/renew")
-	oldExpiry, oldRenew := leafNotAfterFn, renewViaPKICore
+	t.Setenv(cloudaccess.RenewEndpointEnv, "https://renew.example/v1/renew")
+	oldExpiry, oldRenew := cloudaccess.LeafNotAfterFn, cloudaccess.RenewViaPKICore
 	oldFetch, oldConnect := fetchDefaultCloudAssetsV2Fn, connectDefaultCloudAssetV2Fn
 	t.Cleanup(func() {
-		leafNotAfterFn, renewViaPKICore = oldExpiry, oldRenew
+		cloudaccess.LeafNotAfterFn, cloudaccess.RenewViaPKICore = oldExpiry, oldRenew
 		fetchDefaultCloudAssetsV2Fn, connectDefaultCloudAssetV2Fn = oldFetch, oldConnect
 	})
-	leafNotAfterFn = func(string) (time.Time, error) { return time.Now().Add(time.Minute), nil }
+	cloudaccess.LeafNotAfterFn = func(string) (time.Time, error) { return time.Now().Add(time.Minute), nil }
 	renewed := false
-	renewViaPKICore = func(_ context.Context, _ string, selected *config.AuthConfig) (string, string, string, error) {
+	cloudaccess.RenewViaPKICore = func(_ context.Context, _ string, selected *config.AuthConfig) (string, string, string, error) {
 		if selected.Certificates[0].TenantUUID() != tenant {
 			t.Fatal("renewed a different tenant's certificate")
 		}
@@ -299,13 +302,13 @@ func TestCloudSelectorRefreshesExpiredOAuthCertificate(t *testing.T) {
 			other.Name = "other"
 			other.Certificates = []config.CertificateInfo{{PrincipalURI: "spiffe://wendy.sh/tenant/ed6e09f3-d287-450b-a053-e4554f3c70ed/operator/test", PemCertificate: "other"}}
 			setTempConfig(t, &config.Config{CurrentContext: "current", Auth: []config.AuthConfig{other, auth}})
-			oldExpiry, oldRefresh := leafNotAfterFn, refreshDefaultCloudCertificateFn
+			oldExpiry, oldRefresh := cloudaccess.LeafNotAfterFn, refreshDefaultCloudCertificateFn
 			oldFetch, oldConnect := fetchDefaultCloudAssetsV2Fn, connectDefaultCloudAssetV2Fn
 			t.Cleanup(func() {
-				leafNotAfterFn, refreshDefaultCloudCertificateFn = oldExpiry, oldRefresh
+				cloudaccess.LeafNotAfterFn, refreshDefaultCloudCertificateFn = oldExpiry, oldRefresh
 				fetchDefaultCloudAssetsV2Fn, connectDefaultCloudAssetV2Fn = oldFetch, oldConnect
 			})
-			leafNotAfterFn = func(string) (time.Time, error) { return time.Now().Add(-time.Hour), nil }
+			cloudaccess.LeafNotAfterFn = func(string) (time.Time, error) { return time.Now().Add(-time.Hour), nil }
 			refreshDefaultCloudCertificateFn = func(_ context.Context, selected *config.AuthConfig) error {
 				if selected.Certificates[0].TenantUUID() != tenant {
 					t.Fatal("refreshed a different tenant's session")
@@ -348,27 +351,27 @@ func TestCloudSelectorRefreshesExpiredOAuthCertificate(t *testing.T) {
 }
 
 func TestCloudSelectorKeepsValidCertificateWhenRenewalRefused(t *testing.T) {
-	for _, refusal := range []renewUnavailableError{
-		{reason: "renewal service unavailable"},
-		{reason: "renewal budget exhausted", needsFreshCert: true},
+	for _, refusal := range []cloudaccess.RenewUnavailableError{
+		{Reason: "renewal service unavailable"},
+		{Reason: "renewal budget exhausted", NeedsFreshCert: true},
 	} {
-		t.Run(refusal.reason, func(t *testing.T) {
+		t.Run(refusal.Reason, func(t *testing.T) {
 			resetAutomaticCertReissue(t)
 			auth := pickerAuth(7)
 			auth.OAuthIssuer = "https://auth.example"
 			auth.Certificates[0].PemCertificate = "still-valid"
 			setTempConfig(t, &config.Config{Auth: []config.AuthConfig{*auth}})
-			t.Setenv(renewEndpointEnv, "https://renew.example/v1/renew")
-			oldExpiry, oldRenew := leafNotAfterFn, renewViaPKICore
+			t.Setenv(cloudaccess.RenewEndpointEnv, "https://renew.example/v1/renew")
+			oldExpiry, oldRenew := cloudaccess.LeafNotAfterFn, cloudaccess.RenewViaPKICore
 			oldFetch, oldConnect := fetchDefaultCloudAssetsFn, connectDefaultCloudAssetFn
 			oldRefresh := refreshDefaultCloudCertificateFn
 			t.Cleanup(func() {
-				leafNotAfterFn, renewViaPKICore = oldExpiry, oldRenew
+				cloudaccess.LeafNotAfterFn, cloudaccess.RenewViaPKICore = oldExpiry, oldRenew
 				fetchDefaultCloudAssetsFn, connectDefaultCloudAssetFn = oldFetch, oldConnect
 				refreshDefaultCloudCertificateFn = oldRefresh
 			})
-			leafNotAfterFn = func(string) (time.Time, error) { return time.Now().Add(time.Minute), nil }
-			renewViaPKICore = func(context.Context, string, *config.AuthConfig) (string, string, string, error) {
+			cloudaccess.LeafNotAfterFn = func(string) (time.Time, error) { return time.Now().Add(time.Minute), nil }
+			cloudaccess.RenewViaPKICore = func(context.Context, string, *config.AuthConfig) (string, string, string, error) {
 				return "", "", "", refusal
 			}
 			refreshes := 0

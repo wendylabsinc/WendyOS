@@ -17,6 +17,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
@@ -35,7 +36,7 @@ func TestLegacyLiteDeviceInfoSelectsOrgUserAndVerifiesAsset(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("WENDY_LITE_OPERATOR_CERT", "")
 			t.Setenv("WENDY_LITE_OPERATOR_KEY", "")
-			t.Setenv(renewEndpointEnv, "")
+			t.Setenv(cloudaccess.RenewEndpointEnv, "")
 			t.Setenv("WENDY_SECRET_STORE", "file")
 			auth, serverTLS := legacyLiteTestPKI(t, 2, tc.serverURN)
 			tenantAuth, _ := localLiteTestPKI(t)
