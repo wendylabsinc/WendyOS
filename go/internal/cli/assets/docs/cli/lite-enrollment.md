@@ -32,8 +32,8 @@ wendy device enroll \
   --name lite-desk
 ```
 
-Replace the selector and name. If you omit `--device`, choose the USB connection
-in the device picker. Select your organization when prompted. The CLI checks the
+Replace the selector and name. Without `--device`, the picker shows Wendy Lite
+boards only over USB. Select your organization when prompted. The CLI checks the
 firmware, sends the enrollment settings, reboots the board, and waits for it to
 install its device certificate. Keep USB connected until the command finishes.
 The board creates its private key itself.
