@@ -8,49 +8,16 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 
 	"os"
-	"runtime"
 	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/models"
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 )
 
 type DesktopDevice = discovery.Target
-
-// desktopNearbyStreamOptions is the LAN scan behind Nearby. Nearby ids key on
-// the advertised identity, so a proof one refresh makes and the next misses
-// must not change them: the probe's proven identity is left out.
-func desktopNearbyStreamOptions(ctx context.Context) discovery.StreamOptions {
-	options := cliLANStreamOptions(ctx)
-	probe := options.Prober
-	options.Prober = func(ctx context.Context, dev models.LANDevice) (models.LANDevice, error) {
-		got, err := probe(ctx, dev)
-		got.PrincipalURI, got.TenantUUID = "", ""
-		return got, err
-	}
-	return options
-}
-
-func DesktopNearby(ctx context.Context) ([]DesktopDevice, error) {
-	options := desktopNearbyStreamOptions(ctx)
-	options.Supplemental = meshDiscoveryStream
-	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
-		options.Supplemental = mobileMeshDiscoveryStream
-	}
-	return discovery.CollectTargets(ctx, options, (&providers.MicroWendyProvider{}).DiscoverDevices, func(probe context.Context) []DesktopDevice {
-		snapshot, err := sessionbroker.ReadOperatorDirectory(probe)
-		if err != nil {
-			return nil
-		}
-		return DesktopMeshDevices(snapshot)
-	})
-}
 
 func DesktopCloud(ctx context.Context) ([]DesktopDevice, error) {
 	cfg, err := config.Load()

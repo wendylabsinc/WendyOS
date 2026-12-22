@@ -2,6 +2,7 @@ package nearby
 
 import (
 	"context"
+	"github.com/wendylabsinc/wendy/go/internal/shared/pintarget"
 	"runtime"
 	"strings"
 	"sync"
@@ -22,14 +23,6 @@ type Simulators struct {
 }
 
 const HostnameRetry = 2 * time.Second
-
-func VMStatuses() ([]vm.Status, error) {
-	store, err := vm.NewStore()
-	if err != nil {
-		return nil, err
-	}
-	return store.Statuses()
-}
 
 func RecordVMHostname(name, hostname string) error {
 	store, err := vm.NewStore()
@@ -86,7 +79,7 @@ type simulatorFilter struct {
 func (v Simulators) SimulatorFilter(ctx context.Context) discovery.LANFilter {
 	f := &simulatorFilter{hostnames: make(map[string]bool), changed: make(chan struct{}, 1)}
 	if v.Statuses == nil {
-		v.Statuses = VMStatuses
+		v.Statuses = pintarget.Statuses
 	}
 	if v.RecordHostname == nil {
 		v.RecordHostname = RecordVMHostname
