@@ -1,0 +1,11 @@
+diff --git a/node_modules/plist/dist/index.js b/node_modules/plist/dist/index.js
+--- a/node_modules/plist/dist/index.js
++++ b/node_modules/plist/dist/index.js
+@@ -1,3 +1,7 @@
++// Electron packager, osx-sign and universal still import the plist 3 default.
++import { parse } from './parse.js';
++import { build } from './build.js';
++export default { parse, build };
+ export { parse } from './parse.js';
+ export { parseOpenStep } from './parse-openstep.js';
+ export { parseBinary } from './parse-binary.js';
