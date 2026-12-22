@@ -945,7 +945,7 @@ func (b *bridge) registry(r request) (any, error) {
 	case "registry-open":
 		key, err := p.Sealed.Open(p.DeploymentKey, p.Nonce, p.Ciphertext)
 		return map[string]any{"key": key}, err
-	case "registry-key", "registry-unwrap", "registry-recipients", "registry-approve", "lte-intent", "lte-report-open", "secret-set", "secret-verify":
+	case "registry-key", "registry-unwrap", "registry-recipients", "registry-approve", "lte-intent", "lte-report-open", "secret-set", "secret-verify", "secret-grant":
 	default:
 		return nil, fmt.Errorf("Unknown operation %q", r.Method)
 	}
@@ -974,7 +974,7 @@ func (b *bridge) registry(r request) (any, error) {
 		return map[string]any{"key": key}, err
 	case "lte-report-open":
 		return lteReportOpen(saved, priv, p.Device, p.Response)
-	case "secret-set", "secret-verify":
+	case "secret-set", "secret-verify", "secret-grant":
 		audience := registrycrypto.BrokerAudience
 		if b.auth.Settings != nil && b.auth.Settings.BrokerAudience != "" {
 			audience = b.auth.Settings.BrokerAudience
@@ -1333,7 +1333,7 @@ type secretParams struct {
 	Value   []byte `json:"value"`
 }
 
-// secretOp runs secret-set and secret-verify. The secret key stays in the
+// secretOp runs secret-set, secret-verify and secret-grant. The secret key stays in the
 // worker, and no value is ever returned.
 func secretOp(method string, saved savedRecord, priv hpke.PrivateKey, audience string, response, recipients []byte, readerKeyIDs []string, in secretParams) (any, error) {
 	defer clear(in.Value)
@@ -1343,20 +1343,44 @@ func secretOp(method string, saved savedRecord, priv hpke.PrivateKey, audience s
 	}
 	session := registrycrypto.SecretSession{OrganizationID: saved.Profile.Tenant, Principal: me, Audience: audience, Anchors: anchors, Key: priv}
 	ref := registrycrypto.SecretRef{AppID: in.AppID, Name: in.Name, Version: in.Version}
-	if method == "secret-verify" {
-		var wraps cloudpbv2.GetMyWrapsResponse
-		if err := proto.Unmarshal(response, &wraps); err != nil {
-			return nil, errors.New("Invalid wraps response")
+	readerList := func(readers []registrycrypto.Recipient) []map[string]any {
+		list := []map[string]any{}
+		for _, r := range readers {
+			list = append(list, map[string]any{"principal": r.Principal, "keyId": r.KeyID, "machineName": r.MachineName})
 		}
-		v, err := session.Verify(&wraps, ref)
+		return list
+	}
+	var held cloudpbv2.GetMyWrapsResponse
+	if err := proto.Unmarshal(response, &held); err != nil {
+		return nil, errors.New("Invalid wraps response")
+	}
+	verified := func(v *registrycrypto.VerifiedSecret) map[string]any {
+		return map[string]any{"secretKeyId": v.KeyID, "setBy": v.SetBy, "signedAt": v.SignedAt.UTC().Format(time.RFC3339)}
+	}
+	if method == "secret-verify" {
+		v, err := session.Verify(&held, ref)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"secretKeyId": v.KeyID, "setBy": v.SetBy, "signedAt": v.SignedAt.UTC().Format(time.RFC3339)}, nil
+		return verified(v), nil
 	}
 	var keys cloudpbv2.GetRecipientKeysResponse
 	if err := proto.Unmarshal(recipients, &keys); err != nil {
 		return nil, errors.New("Invalid recipient keys response")
+	}
+	wrapsResource := "org/" + session.OrganizationID + "/wraps"
+	if method == "secret-grant" {
+		grant, err := session.Grant(&held, &keys, ref, readerKeyIDs)
+		if err != nil {
+			return nil, err
+		}
+		wraps, err := proto.MarshalOptions{Deterministic: true}.Marshal(grant.Wraps)
+		if err != nil {
+			return nil, err
+		}
+		out := verified(grant.Secret)
+		out["wrapsPayload"], out["wrapsResource"], out["readers"] = wraps, wrapsResource, readerList(grant.Readers)
+		return out, nil
 	}
 	created, err := session.Create(&keys, ref, in.Value, readerKeyIDs)
 	if err != nil {
@@ -1370,13 +1394,9 @@ func secretOp(method string, saved savedRecord, priv hpke.PrivateKey, audience s
 	if err != nil {
 		return nil, err
 	}
-	readers := []map[string]any{}
-	for _, r := range created.Readers {
-		readers = append(readers, map[string]any{"principal": r.Principal, "keyId": r.KeyID, "machineName": r.MachineName})
-	}
 	return map[string]any{
 		"payload": set, "resource": registrycrypto.SecretResource(session.OrganizationID, in.AppID),
-		"wrapsPayload": wraps, "wrapsResource": "org/" + session.OrganizationID + "/wraps",
-		"secretKeyId": created.KeyID, "readers": readers,
+		"wrapsPayload": wraps, "wrapsResource": wrapsResource,
+		"secretKeyId": created.KeyID, "readers": readerList(created.Readers),
 	}, nil
 }

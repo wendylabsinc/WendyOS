@@ -29,7 +29,7 @@ import (
 func TestSecretMethodsAreRouted(t *testing.T) {
 	loadCredentialScript(t)
 	b := &bridge{auth: &browserauth.Session{Store: browserCredentialStore{}}}
-	for method, known := range map[string]bool{"secret-set": true, "secret-verify": true, "secret-other": false} {
+	for method, known := range map[string]bool{"secret-set": true, "secret-verify": true, "secret-grant": true, "secret-other": false} {
 		_, err := b.handle(request{Method: method, Params: json.RawMessage(`{"tenant":"2558fd76-afc7-466e-9613-6b715296a526"}`)})
 		if err == nil || strings.Contains(err.Error(), "Unknown operation") == known {
 			t.Errorf("%s: %v", method, err)
@@ -133,7 +133,41 @@ func TestSecretSetThenVerify(t *testing.T) {
 	if _, err := secretOp("secret-verify", saved, priv, registrycrypto.BrokerAudience, response, nil, nil, in); code(err) != registrycrypto.CodeSecretInvalid {
 		t.Errorf("another audience: %v", err)
 	}
+	// Pass the version on to the user's second session, approved by the first.
 	other, _ := registrycrypto.KEM.GenerateKey()
+	otherID := registrycrypto.KeyID(other.PublicKey().Bytes())
+	registration, _ = proto.Marshal(registrycrypto.Registration(tenant, other.PublicKey()))
+	secondKey := &cloudpbv2.RecipientKey{
+		Principal: principal, ChainDer: [][]byte{caDER},
+		Registration: sign(registrycrypto.BrokerAudience, "wendycloud.v2.KeyDirectoryService/RegisterUserEncryptionKey", "", "wendycloud.v2.RegisterEncryptionKeyRequest", registration),
+	}
+	both := &cloudpbv2.GetRecipientKeysResponse{Keys: []*cloudpbv2.RecipientKey{own, secondKey}}
+	recipients, _ = proto.Marshal(both)
+	if value, err := secretOp("secret-grant", saved, priv, audience, response, recipients, []string{otherID}, in); value != nil || code(err) != registrycrypto.CodeRecipientNotApproved {
+		t.Errorf("grant to a waiting session: %v", err)
+	}
+	if secondKey.Approval, err = registrycrypto.SignApproval(approval, &cloudpbv2.SessionApproval{OrganizationId: tenant, User: principal, KeyId: otherID, ApproverKeyId: ownID}); err != nil {
+		t.Fatal(err)
+	}
+	recipients, _ = proto.Marshal(both)
+	value, err = secretOp("secret-grant", saved, priv, audience, response, recipients, []string{otherID}, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	granted := value.(map[string]any)
+	if len(granted) != 6 || granted["secretKeyId"] != out["secretKeyId"] || granted["wrapsResource"] != out["wrapsResource"] {
+		t.Fatalf("grant: %v", granted)
+	}
+	var passed cloudpbv2.AddWrapsRequest
+	var held cloudpbv2.GetMyWrapsResponse
+	if proto.Unmarshal(granted["wrapsPayload"].([]byte), &passed) != nil || proto.Unmarshal(response, &held) != nil || len(passed.GetWraps()) != 1 {
+		t.Fatalf("granted wraps: %v", &passed)
+	}
+	held.Wraps = passed.GetWraps()
+	theirs, _ := proto.Marshal(&held)
+	if _, err := secretOp("secret-verify", saved, other, audience, theirs, nil, nil, in); err != nil {
+		t.Errorf("the granted session cannot open the version: %v", err)
+	}
 	if _, err := secretOp("secret-verify", saved, other, audience, response, nil, nil, in); code(err) != registrycrypto.CodeNoWrap {
 		t.Errorf("no wrap: %v", err)
 	}

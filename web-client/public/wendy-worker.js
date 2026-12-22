@@ -93,6 +93,7 @@ self.onmessage = ({ data }) => {
           "lte-report-open",
           "secret-set",
           "secret-verify",
+          "secret-grant",
         ].includes(data.method);
         if (shared && self.navigator?.locks)
           await self.navigator.locks.request("wendy-credentials", run);

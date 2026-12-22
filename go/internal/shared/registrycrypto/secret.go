@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -133,6 +134,60 @@ func (s SecretSession) wrap(r SecretRef, key []byte, recipient string, publicKey
 	}, nil
 }
 
+// wrapAll wraps key to each of to, which reviewed returned.
+func (s SecretSession) wrapAll(r SecretRef, key []byte, to []Recipient) (*cloudpbv2.AddWrapsRequest, error) {
+	out := &cloudpbv2.AddWrapsRequest{OrganizationId: s.OrganizationID}
+	for _, k := range to {
+		w, err := s.wrap(r, key, k.Principal, k.PublicKey)
+		if err != nil {
+			return nil, err
+		}
+		out.Wraps = append(out.Wraps, w)
+	}
+	return out, nil
+}
+
+// reviewed returns this session's own key and the keys readerKeyIDs names, all
+// verified in resp (GetRecipientKeys) as approved user sessions without a root
+// conflict. Any other key refuses the whole list: nothing is ever wrapped to a
+// waiting or conflicted session, a device or a key the operator did not see.
+func (s SecretSession) reviewed(resp *cloudpbv2.GetRecipientKeysResponse, readerKeyIDs []string) (Recipient, []Recipient, error) {
+	ownID := KeyID(s.Key.PublicKey().Bytes())
+	keys, conflicted := VerifyRecipients(resp, s.Anchors, s.OrganizationID)
+	byID := map[string]Recipient{}
+	var self *Recipient
+	for _, k := range keys {
+		if !k.Device {
+			byID[k.KeyID] = k
+			if k.KeyID == ownID && k.Principal == s.Principal {
+				self = &k
+			}
+		}
+	}
+	switch {
+	case self == nil:
+		return Recipient{}, nil, refuse(CodeNotRegistered, "This session's key is not registered for the app or does not verify")
+	case conflicted[self.Principal]:
+		return Recipient{}, nil, refuse(CodeRecipientConflict, "Your own sessions chain to two roots")
+	case !self.Approved:
+		return Recipient{}, nil, refuse(CodeRecipientNotApproved, "This session is waiting for approval. Approve it from one of your approved sessions first")
+	}
+	var readers []Recipient
+	seen := map[string]bool{}
+	for _, id := range readerKeyIDs {
+		k, ok := byID[id]
+		if ok && conflicted[k.Principal] {
+			return Recipient{}, nil, refuse(CodeRecipientConflict, fmt.Sprintf("The sessions of recipient key %.12s chain to two roots", id))
+		}
+		if !ok || seen[id] || !k.Approved {
+			return Recipient{}, nil, refuse(CodeRecipientNotApproved, fmt.Sprintf("Recipient key %.12s is not a verified approved session", id))
+		}
+		seen[id] = true
+		readers = append(readers, k)
+	}
+	return *self, readers, nil
+}
+
 // NewSecret is a created secret version: Set, then Wraps, for the caller to
 // sign and send.
 type NewSecret struct {
@@ -158,54 +213,23 @@ func (s SecretSession) Create(resp *cloudpbv2.GetRecipientKeysResponse, r Secret
 	if !validSecretValue(value) {
 		return nil, refuse(CodeValueInvalid, "A secret value must be UTF-8 text without NUL, at most 16 KiB")
 	}
-	own := s.Key.PublicKey().Bytes()
-	ownID := KeyID(own)
-	keys, conflicted := VerifyRecipients(resp, s.Anchors, s.OrganizationID)
-	byID := map[string]Recipient{}
-	var self *Recipient
-	for _, k := range keys {
-		if !k.Device {
-			byID[k.KeyID] = k
-			if k.KeyID == ownID && k.Principal == s.Principal {
-				self = &k
-			}
-		}
-	}
-	switch {
-	case self == nil:
-		return nil, refuse(CodeNotRegistered, "This session's key is not registered for the app or does not verify")
-	case conflicted[self.Principal]:
-		return nil, refuse(CodeRecipientConflict, "Your own sessions chain to two roots")
-	case !self.Approved:
-		return nil, refuse(CodeRecipientNotApproved, "This session is waiting for approval. Approve it from one of your approved sessions first")
-	}
-	key := NewKey()
-	defer clear(key)
-	mine, err := s.wrap(r, key, s.Principal, own)
+	self, readers, err := s.reviewed(resp, readerKeyIDs)
 	if err != nil {
 		return nil, err
 	}
-	out := &NewSecret{KeyID: KeyID(key), Wraps: &cloudpbv2.AddWrapsRequest{OrganizationId: s.OrganizationID, Wraps: []*cloudpbv2.KeyWrap{mine}}}
-	seen := map[string]bool{}
-	for _, id := range readerKeyIDs {
-		k, ok := byID[id]
-		if ok && conflicted[k.Principal] {
-			return nil, refuse(CodeRecipientConflict, fmt.Sprintf("The sessions of recipient key %.12s chain to two roots", id))
+	key := NewKey()
+	defer clear(key)
+	to := []Recipient{self}
+	for _, k := range readers {
+		if k.KeyID != self.KeyID {
+			to = append(to, k)
 		}
-		if !ok || seen[id] || !k.Approved {
-			return nil, refuse(CodeRecipientNotApproved, fmt.Sprintf("Recipient key %.12s is not a verified approved session", id))
-		}
-		seen[id] = true
-		out.Readers = append(out.Readers, k)
-		if id == ownID {
-			continue
-		}
-		w, err := s.wrap(r, key, k.Principal, k.PublicKey)
-		if err != nil {
-			return nil, err
-		}
-		out.Wraps.Wraps = append(out.Wraps.Wraps, w)
 	}
+	wraps, err := s.wrapAll(r, key, to)
+	if err != nil {
+		return nil, err
+	}
+	out := &NewSecret{KeyID: KeyID(key), Wraps: wraps, Readers: readers}
 	gcm, aad, err := r.gcm(s.OrganizationID, out.KeyID, key)
 	if err != nil {
 		return nil, err
@@ -326,31 +350,38 @@ func (s SecretSession) openSealed(v *cloudpbv2.SealedSecret, r SecretRef, key []
 // (GetMyWraps at r's scope) and opens it with this session's wrap. A custodian
 // wrap refuses the version.
 func (s SecretSession) Verify(resp *cloudpbv2.GetMyWrapsResponse, r SecretRef) (*VerifiedSecret, error) {
+	v, key, err := s.open(resp, r)
+	clear(key)
+	return v, err
+}
+
+// open is Verify that also returns the secret key. The caller clears it.
+func (s SecretSession) open(resp *cloudpbv2.GetMyWrapsResponse, r SecretRef) (*VerifiedSecret, []byte, error) {
 	if err := s.check(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := r.check(); err != nil {
-		return nil, refuse(CodeSecretInvalid, err.Error())
+		return nil, nil, refuse(CodeSecretInvalid, err.Error())
 	}
 	myKeyID := KeyID(s.Key.PublicKey().Bytes())
 	var mine []*cloudpbv2.KeyWrap
 	for _, w := range resp.GetWraps() {
 		if w.GetRecipientKind() == cloudpbv2.RecipientKind_RECIPIENT_KIND_CUSTODIAN {
-			return nil, r.invalid("it is wrapped to a custodian key. Report it and set the secret again")
+			return nil, nil, r.invalid("it is wrapped to a custodian key. Report it and set the secret again")
 		}
 		if w.GetRecipientKeyId() == myKeyID {
 			mine = append(mine, w)
 		}
 	}
 	if len(mine) == 0 {
-		return nil, refuse(CodeNoWrap, fmt.Sprintf("This session has no copy of secret %s version %d", r.Name, r.Version))
+		return nil, nil, refuse(CodeNoWrap, fmt.Sprintf("This session has no copy of secret %s version %d", r.Name, r.Version))
 	}
 	if len(resp.GetSecretVersions()) != 1 {
-		return nil, r.invalid("Cloud did not return exactly one signed version")
+		return nil, nil, r.invalid("Cloud did not return exactly one signed version")
 	}
 	v, sealed, err := s.verifySet(resp.GetSecretVersions()[0], r)
 	if err != nil {
-		return nil, r.invalid(err.Error())
+		return nil, nil, r.invalid(err.Error())
 	}
 	for _, w := range mine {
 		if w.GetScope().GetSecretVersion() != r.scopeID() || w.GetScope().GetKeyId() != v.KeyID {
@@ -360,12 +391,43 @@ func (s SecretSession) Verify(resp *cloudpbv2.GetMyWrapsResponse, r SecretRef) (
 		if err != nil {
 			continue
 		}
-		err = s.openSealed(sealed, r, key)
-		clear(key)
-		if err != nil {
-			return nil, r.invalid(err.Error())
+		if err := s.openSealed(sealed, r, key); err != nil {
+			clear(key)
+			return nil, nil, r.invalid(err.Error())
 		}
-		return v, nil
+		return v, key, nil
 	}
-	return nil, r.invalid("this session's copy of the key is not the signed one")
+	return nil, nil, r.invalid("this session's copy of the key is not the signed one")
+}
+
+// SecretGrant gives reviewed sessions access to an existing secret version:
+// Wraps, for the caller to sign and send.
+type SecretGrant struct {
+	Wraps   *cloudpbv2.AddWrapsRequest
+	Secret  *VerifiedSecret
+	Readers []Recipient // the reviewed keys, in the order asked
+}
+
+// Grant wraps the key of the existing version r to exactly readerKeyIDs, other
+// sessions the operator reviewed in keys (GetRecipientKeys). This session must
+// be approved and hold the version, and held (GetMyWraps at r's scope) must
+// pass every check of Verify first. The version and its value stay unchanged.
+func (s SecretSession) Grant(held *cloudpbv2.GetMyWrapsResponse, keys *cloudpbv2.GetRecipientKeysResponse, r SecretRef, readerKeyIDs []string) (*SecretGrant, error) {
+	v, key, err := s.open(held, r)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	self, readers, err := s.reviewed(keys, readerKeyIDs)
+	if err != nil {
+		return nil, err
+	}
+	if len(readers) == 0 || slices.Contains(readerKeyIDs, self.KeyID) {
+		return nil, refuse(CodeRecipientNotApproved, "Choose at least one session, other than this one, to give access to")
+	}
+	wraps, err := s.wrapAll(r, key, readers)
+	if err != nil {
+		return nil, err
+	}
+	return &SecretGrant{Wraps: wraps, Secret: v, Readers: readers}, nil
 }

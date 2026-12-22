@@ -274,6 +274,56 @@ func TestSecretCreateVerify(t *testing.T) {
 			t.Errorf("verify, %s: the error names the value", name)
 		}
 	}
+	// Grant: an existing version, passed on to another approved session.
+	third, thirdKey := p.session(t, bob)
+	approve(t, p.tenant, bob, reader, thirdKey, third.keyID)
+	members := &cloudpbv2.GetRecipientKeysResponse{Keys: []*cloudpbv2.RecipientKey{mineKey, readerKey, thirdKey, waitingKey, devKey}}
+	grant, err := session.Grant(response(signed, own), members, ref, []string{third.keyID})
+	if err != nil || len(grant.Wraps.GetWraps()) != 1 || grant.Wraps.GetWraps()[0].GetRecipientKeyId() != third.keyID || grant.Secret.KeyID != created.KeyID || len(grant.Readers) != 1 {
+		t.Fatalf("grant: %+v %v", grant, err)
+	}
+	asBob.Key = third.kem
+	if v, err := asBob.Verify(response(signed, grant.Wraps.GetWraps()...), ref); err != nil || v.KeyID != created.KeyID {
+		t.Errorf("granted session cannot open the version: %v", err)
+	}
+	conflictedMembers := &cloudpbv2.GetRecipientKeysResponse{Keys: []*cloudpbv2.RecipientKey{mineKey, secondKey, readerKey}}
+	bobRoot, bobRootKey := p.session(t, bob)
+	approve(t, p.tenant, bob, bobRoot, bobRootKey, bobRoot.keyID)
+	bobConflicted := &cloudpbv2.GetRecipientKeysResponse{Keys: []*cloudpbv2.RecipientKey{mineKey, readerKey, bobRootKey}}
+	selfWaiting := proto.Clone(members).(*cloudpbv2.GetRecipientKeysResponse)
+	selfWaiting.Keys[0].Approval = nil
+	good := response(signed, own)
+	for name, c := range map[string]struct {
+		held    *cloudpbv2.GetMyWrapsResponse
+		keys    *cloudpbv2.GetRecipientKeysResponse
+		version int32
+		readers []string
+		code    string
+	}{
+		"nobody listed":          {good, members, 1, nil, CodeRecipientNotApproved},
+		"this session":           {good, members, 1, []string{mine.keyID}, CodeRecipientNotApproved},
+		"this session, too":      {good, members, 1, []string{third.keyID, mine.keyID}, CodeRecipientNotApproved},
+		"waiting reader":         {good, members, 1, []string{waiting.keyID}, CodeRecipientNotApproved},
+		"one of two waiting":     {good, members, 1, []string{third.keyID, waiting.keyID}, CodeRecipientNotApproved},
+		"device":                 {good, members, 1, []string{devKeyID}, CodeRecipientNotApproved},
+		"unknown reader":         {good, members, 1, []string{"00"}, CodeRecipientNotApproved},
+		"twice":                  {good, members, 1, []string{third.keyID, third.keyID}, CodeRecipientNotApproved},
+		"reader has two roots":   {good, bobConflicted, 1, []string{reader.keyID}, CodeRecipientConflict},
+		"own session waiting":    {good, selfWaiting, 1, []string{third.keyID}, CodeRecipientNotApproved},
+		"own user has two roots": {good, conflictedMembers, 1, []string{reader.keyID}, CodeRecipientConflict},
+		"own key not registered": {good, &cloudpbv2.GetRecipientKeysResponse{Keys: []*cloudpbv2.RecipientKey{readerKey}}, 1, []string{reader.keyID}, CodeNotRegistered},
+		"no copy held":           {response(signed, add.GetWraps()[1]), members, 1, []string{third.keyID}, CodeNoWrap},
+		"custodian wrap":         {response(signed, own, custodian), members, 1, []string{third.keyID}, CodeSecretInvalid},
+		"planted key":            {response(signed, planted), members, 1, []string{third.keyID}, CodeSecretInvalid},
+		"tampered":               {response(tampered, own), members, 1, []string{third.keyID}, CodeSecretInvalid},
+		"unpinned CA":            {response(foreign, own), members, 1, []string{third.keyID}, CodeSecretInvalid},
+		"another version":        {good, members, 2, []string{third.keyID}, CodeSecretInvalid},
+	} {
+		got, err := session.Grant(c.held, c.keys, SecretRef{testApp, "DB_PASSWORD", c.version}, c.readers)
+		if got != nil || !hasCode(err, c.code) {
+			t.Errorf("grant, %s: %v", name, err)
+		}
+	}
 	if _, err := verify(response(signed, own), SecretRef{testApp, "DB_PASSWORD", 2}); !hasCode(err, CodeSecretInvalid) {
 		t.Errorf("verify, requested version 2: %v", err)
 	}
