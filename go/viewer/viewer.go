@@ -112,12 +112,12 @@ type Camera struct {
 }
 
 func (d *Device) list(ctx context.Context) ([]*pb.VideoDevice, error) {
-	resp, err := d.video.ListVideoDevices(ctx, &pb.ListVideoDevicesRequest{})
+	devices, err := camera.List(ctx, d.video, camera.ListOptions{})
 	if err != nil {
 		return nil, err
 	}
 	var out []*pb.VideoDevice
-	for _, dev := range resp.GetDevices() {
+	for _, dev := range devices {
 		if dev.GetStableId() != "" && thermal.CameraProfile(dev) == nil {
 			out = append(out, dev)
 		}
