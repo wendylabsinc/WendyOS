@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/audioloop"
@@ -414,10 +415,16 @@ func (s *Supervisor) streamAddresses(ctx context.Context, p SensorPairing, addre
 // is pending. Only the pairing loop owns the transports.
 type meshRetry struct {
 	at          time.Time
-	replacement []string // scheduled lookup found a new preferred endpoint
+	replacement []string // candidates for the scheduled attempt
 }
 
-// Keep the scheduled discovery until the early stream delivers a frame.
+type earlyStream struct {
+	waiting atomic.Bool // a continuous subscription was acknowledged but has not delivered
+	keep    func()      // disarm the scheduled retry
+}
+
+// Keep the scheduled discovery until the early stream delivers a frame
+// or an event-only subscription succeeds.
 // In particular, a successful handshake can still be followed by a failed
 // manifest or subscription while discovery is refreshing the fallback.
 func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr string, pending *meshRetry) (bool, error) {
@@ -426,6 +433,9 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 	defer cancel()
 	watch, stop := context.WithCancel(ctx)
 	defer stop()
+	// Either the first sample or the scheduled retry wins, never both.
+	var decide sync.Once
+	early := &earlyStream{keep: func() { decide.Do(stop) }}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -437,22 +447,26 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 			// candidate fails later, the fallback must not restart it.
 			pending.at = time.Time{}
 		}
+		waiting := early.waiting.Load()
 		lookup, end := context.WithTimeout(watch, 5*time.Second)
 		defer end()
 		current, _ := s.resolveSource(lookup, p)
-		// An unchanged preferred target keeps its full setup budget. Even
-		// a missed LAN announcement can make mesh preferred again, just
-		// as on the ordinary scheduled attempt.
-		if watch.Err() == nil && len(current) > 0 && (current[0] != addr || attempt.Err() != nil) {
-			pending.replacement = current
-			cancel()
+		// Keep an unchanged target's full setup budget. Once subscribed,
+		// a silent continuous stream gets the original retry even there.
+		// A missed LAN announcement can also make mesh preferred again.
+		silent := waiting && early.waiting.Load()
+		if watch.Err() == nil && len(current) > 0 && (current[0] != addr || attempt.Err() != nil || silent) {
+			decide.Do(func() {
+				pending.replacement = current
+				cancel()
+			})
 		}
 	}()
-	delivered, err := s.streamCandidate(attempt, p, addr, stop)
+	delivered, err := s.streamCandidate(attempt, p, addr, early)
 	// If setup failed during the browse, use its result even if the same
 	// address is still preferred. Close the old transport before redialing.
 	if delivered || errors.Is(err, errNothingToMount) || time.Now().Before(due) {
-		stop()
+		early.keep()
 	}
 	cancel()
 	<-done
@@ -467,19 +481,19 @@ func (s *Supervisor) streamOnce(ctx context.Context, p SensorPairing, addr strin
 	return s.streamCandidate(ctx, p, addr, nil)
 }
 
-func (s *Supervisor) streamCandidate(ctx context.Context, p SensorPairing, addr string, stopRetry context.CancelFunc) (bool, error) {
-	delivered, err := s.streamPairing(ctx, p, addr, s.generic, stopRetry)
+func (s *Supervisor) streamCandidate(ctx context.Context, p SensorPairing, addr string, early *earlyStream) (bool, error) {
+	delivered, err := s.streamPairing(ctx, p, addr, s.generic, early)
 	if !errors.Is(err, errMixedSensorStartup) || ctx.Err() != nil {
 		return delivered, err
 	}
 	s.logger.Warn("Retrying sensor source with media only", zap.String("source", p.Key()), zap.Error(err))
-	return s.streamPairing(ctx, p, addr, nil, stopRetry)
+	return s.streamPairing(ctx, p, addr, nil, early)
 }
 
 // streamPairing connects, mounts supported channels and copies frames.
 // delivered reports whether at least one frame was written, so the caller
 // can reset its reconnect backoff after a stream that was actually healthy.
-func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr string, genericSink GenericSink, stopRetry context.CancelFunc) (delivered bool, err error) {
+func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr string, genericSink GenericSink, early *earlyStream) (delivered bool, err error) {
 	s.setConnected(p, false)
 	defer s.setConnected(p, false)
 	tr, err := s.transportFor(p, addr)
@@ -618,6 +632,7 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 		usedInputs[ch.InputId] = true
 	}
 	mediaCount := len(subs)
+	continuous := mediaCount > 0
 	selectedGeneric := make([]*sensorlinkpb.SensorDescriptor, 0, len(generic))
 	for _, ch := range generic {
 		if exclusiveInputs && usedInputs[ch.InputId] {
@@ -649,6 +664,7 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 		for _, ch := range selectedGeneric {
 			if _, ok := genericSamples[ch.ChannelId]; ok {
 				genericSamples[ch.ChannelId] = ch.GetSensor().GetSampleBytes()
+				continuous = continuous || ch.GetSensor().GetRateHz() > 0
 			}
 		}
 	}
@@ -681,6 +697,15 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 	}
 	closeStream = sync.OnceValue(closeStream)
 	defer closeStream()
+	if early != nil {
+		if continuous {
+			early.waiting.Store(true)
+			defer early.waiting.Store(false)
+		} else {
+			// A zero-rate event source can legitimately stay quiet.
+			early.keep()
+		}
+	}
 	// Close the upstream stream on cancellation to interrupt an idle read
 	// and unblock transports whose FIFO only wakes on delivery or close.
 	stop := make(chan struct{})
@@ -726,8 +751,8 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 			continue
 		}
 		if !delivered {
-			if stopRetry != nil {
-				stopRetry()
+			if early != nil {
+				early.keep()
 			}
 			s.setConnected(p, true)
 			delivered = true

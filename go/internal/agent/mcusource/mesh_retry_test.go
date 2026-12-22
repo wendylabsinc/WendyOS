@@ -210,6 +210,100 @@ func (c *retryCamera) WriteFrame(frame ros2camera.Frame) error {
 	return c.selectionCamera.WriteFrame(frame)
 }
 
+// Subscribe can succeed before a recovering board is ready to send samples.
+// Only the speculative session gets the original scheduled retry.
+func TestMeshRetrySilentSubscription(t *testing.T) {
+	early := []time.Duration{44 * time.Second}
+	retried := []time.Duration{44 * time.Second, 57 * time.Second}
+	for _, tc := range []struct {
+		name    string
+		generic bool
+		rate    uint32
+		sendOn  int // session that supplies a sample, or zero for none
+		want    []time.Duration
+	}{
+		{name: "silent camera", sendOn: 2, want: retried},
+		{name: "both camera sessions silent", want: retried},
+		{name: "camera delivers during lookup", sendOn: 1, want: early},
+		{name: "silent periodic sensor", generic: true, rate: 10, sendOn: 2, want: retried},
+		{name: "quiet event sensor", generic: true, want: early},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				saved := browseContinuousFn
+				defer func() { browseContinuousFn = saved }()
+				browseContinuousFn = func(ctx context.Context, serviceType string) (<-chan discovery.MDNSService, error) {
+					browse, _ := scriptedBrowse(t)
+					return browse(ctx, serviceType)
+				}
+				p := SensorPairing{SourcePrincipalURI: meshSourcePrincipal, Transport: "wendycom"}
+				camera := &retryCamera{}
+				sink := &pickySink{accept: map[uint32]bool{1: true}}
+				var dials []time.Duration
+				var sessions []*fakeWendycomClient
+				sup := NewSupervisor(zap.NewNop(), camera, func(pair SensorPairing, addr string) (SensorTransport, error) {
+					if n := len(sessions); n > 0 && sessions[n-1].closeCount() != 1 {
+						t.Fatal("overlapping sessions")
+					}
+					dials = append(dials, time.Since(start))
+					client := nativeVideoClient()
+					sessions = append(sessions, client)
+					if tc.generic {
+						// An unaccepted periodic channel must not change the event-only case.
+						ds := genericDescriptors(1, 2)
+						ds[0].GetSensor().RateHz = tc.rate
+						ds[1].InputId, ds[1].GetSensor().RateHz = 2, 20
+						client.manifest.Sensors = ds
+					}
+					client.onSubscribe = func() {
+						if len(sessions) != tc.sendOn {
+							return
+						}
+						frame := wholeFrame(1, 1)
+						frame.Payload = []byte{1}
+						if tc.sendOn == 1 {
+							time.AfterFunc(12500*time.Millisecond, func() { client.send(frame) })
+						} else {
+							client.send(frame)
+						}
+					}
+					return &wendycomTransport{logger: zap.NewNop(), sourcePrincipalURI: pair.SourcePrincipalURI,
+						connect: func(context.Context) (wendycomClient, error) { return client, nil }}, nil
+				}, func(string) ros2camera.CameraWriter { return camera }, nil)
+				sup.SetGenericSink(sink)
+				sup.SetMeshSources(func() []models.LANDevice {
+					if time.Since(start) < 42750*time.Millisecond {
+						return nil
+					}
+					port := 5054
+					if tc.generic && tc.rate == 0 && time.Since(start) >= 45*time.Second {
+						port++ // a quiet event subscription stays valid even if discovery changes
+					}
+					return []models.LANDevice{{PrincipalURI: meshSourcePrincipal, WendyLite: true, Sensorlink: true, IsMTLS: true, IPAddress: "fd45:b891:567f::5", Port: port}}
+				})
+				ctx, cancel := context.WithTimeout(context.Background(), 130*time.Second)
+				defer cancel()
+				if err := sup.RunPairing(ctx, p, ""); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatal(err)
+				}
+				wantSamples := 0
+				if tc.sendOn > 0 {
+					wantSamples = 1
+				}
+				if !slices.Equal(dials, tc.want) || camera.frames+len(sink.frames) != wantSamples || sup.IsPairingConnected(p) {
+					t.Fatalf("dials %v, camera frames %d, generic samples %v", dials, camera.frames, sink.frames)
+				}
+				for _, client := range sessions {
+					if client.closeCount() != 1 || client.listenerCount() != 0 || len(client.unsubscribes()) != 1 {
+						t.Fatal("subscription not cleaned up")
+					}
+				}
+			})
+		})
+	}
+}
+
 // A stalled early handshake must not hide a new endpoint from the lookup
 // that would normally start at 56s. Slow handshakes are normal on routed BLE.
 func TestMeshRetryPendingSetup(t *testing.T) {
