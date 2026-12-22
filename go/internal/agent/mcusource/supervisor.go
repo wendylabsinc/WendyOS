@@ -388,10 +388,11 @@ func (s *Supervisor) streamAddresses(ctx context.Context, p SensorPairing, addre
 	refreshMesh := len(addresses) > 1 && s.meshSources.supports(p)
 	for len(addresses) > 0 {
 		address := addresses[0]
-		if pending != nil {
-			pending.known = addresses
+		if pending != nil && !pending.at.IsZero() {
+			delivered, err = s.streamEarly(ctx, p, address, pending)
+		} else {
+			delivered, err = s.streamOnce(ctx, p, address)
 		}
-		delivered, err = s.streamCandidate(ctx, p, address, pending)
 		// A source with nothing to mount was reached; its other
 		// addresses lead to the same answer at the cost of a handshake.
 		if delivered || ctx.Err() != nil || errors.Is(err, errNothingToMount) {
@@ -413,53 +414,49 @@ func (s *Supervisor) streamAddresses(ctx context.Context, p SensorPairing, addre
 // is pending. Only the pairing loop owns the transports.
 type meshRetry struct {
 	at          time.Time
-	known       []string // candidates at the start of this handshake
 	replacement []string // scheduled lookup found a new preferred endpoint
 }
 
-func (s *Supervisor) connectCandidate(ctx context.Context, p SensorPairing, pending *meshRetry, connect func(context.Context) error) error {
-	if pending == nil || pending.at.IsZero() {
-		return connect(ctx)
-	}
+// Keep the scheduled discovery until the early stream delivers a frame.
+// In particular, a successful handshake can still be followed by a failed
+// manifest or subscription while discovery is refreshing the fallback.
+func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr string, pending *meshRetry) (bool, error) {
 	due := pending.at
-	setup, cancel := context.WithCancel(ctx)
+	attempt, cancel := context.WithCancel(ctx)
 	defer cancel()
+	watch, stop := context.WithCancel(ctx)
+	defer stop()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		select {
-		case <-setup.Done():
+		case <-watch.Done():
 			return
 		case <-time.After(time.Until(due)):
 			// One scheduled lookup covers the whole attempt. If this
 			// candidate fails later, the fallback must not restart it.
 			pending.at = time.Time{}
 		}
-		lookup, stop := context.WithTimeout(setup, 5*time.Second)
-		defer stop()
+		lookup, end := context.WithTimeout(watch, 5*time.Second)
+		defer end()
 		current, _ := s.resolveSource(lookup, p)
-		// An early LAN refusal may have cleared by the scheduled lookup.
-		// Compare only with the candidates for the pending handshake,
-		// so a missed announcement alone doesn't interrupt slow setup.
-		if setup.Err() == nil && len(current) > 0 && !slices.Contains(pending.known, current[0]) {
+		// An unchanged preferred target keeps its full setup budget. Even
+		// a missed LAN announcement can make mesh preferred again, just
+		// as on the ordinary scheduled attempt.
+		if watch.Err() == nil && len(current) > 0 && (current[0] != addr || attempt.Err() != nil) {
 			pending.replacement = current
 			cancel()
 		}
 	}()
-	// Keep the full native setup budget for an unchanged endpoint. Stop
-	// discovery before the manifest or subscription can begin.
-	err := connect(setup)
-	// A failed dial can finish midway through the scheduled browse.
-	// Wait for it before dialing a fallback. With no fallback the
-	// pairing loop already retries discovery at the original deadline.
-	if err == nil || len(pending.known) == 1 || time.Now().Before(due) {
-		cancel()
+	delivered, err := s.streamCandidate(attempt, p, addr, stop)
+	// If setup failed during the browse, use its result even if the same
+	// address is still preferred. Close the old transport before redialing.
+	if delivered || errors.Is(err, errNothingToMount) || time.Now().Before(due) {
+		stop()
 	}
+	cancel()
 	<-done
-	if pending.replacement != nil {
-		return context.Canceled
-	}
-	return err
+	return delivered, err
 }
 
 var errMixedSensorStartup = errors.New("combined media and generic sensor stream did not start")
@@ -470,19 +467,19 @@ func (s *Supervisor) streamOnce(ctx context.Context, p SensorPairing, addr strin
 	return s.streamCandidate(ctx, p, addr, nil)
 }
 
-func (s *Supervisor) streamCandidate(ctx context.Context, p SensorPairing, addr string, pending *meshRetry) (bool, error) {
-	delivered, err := s.streamPairing(ctx, p, addr, s.generic, pending)
+func (s *Supervisor) streamCandidate(ctx context.Context, p SensorPairing, addr string, stopRetry context.CancelFunc) (bool, error) {
+	delivered, err := s.streamPairing(ctx, p, addr, s.generic, stopRetry)
 	if !errors.Is(err, errMixedSensorStartup) || ctx.Err() != nil {
 		return delivered, err
 	}
 	s.logger.Warn("Retrying sensor source with media only", zap.String("source", p.Key()), zap.Error(err))
-	return s.streamPairing(ctx, p, addr, nil, pending)
+	return s.streamPairing(ctx, p, addr, nil, stopRetry)
 }
 
 // streamPairing connects, mounts supported channels and copies frames.
 // delivered reports whether at least one frame was written, so the caller
 // can reset its reconnect backoff after a stream that was actually healthy.
-func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr string, genericSink GenericSink, pending *meshRetry) (delivered bool, err error) {
+func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr string, genericSink GenericSink, stopRetry context.CancelFunc) (delivered bool, err error) {
 	s.setConnected(p, false)
 	defer s.setConnected(p, false)
 	tr, err := s.transportFor(p, addr)
@@ -494,7 +491,7 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 	// protocol handshakes have their own timeout, separate from the manifest
 	// round trip, which starts once the connection is ready.
 	if connector, ok := tr.(interface{ Connect(context.Context) error }); ok {
-		if err := s.connectCandidate(ctx, p, pending, connector.Connect); err != nil {
+		if err := connector.Connect(ctx); err != nil {
 			return false, err
 		}
 	}
@@ -721,22 +718,18 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 			if err := w.WriteFrame(frame); err != nil {
 				return delivered, err
 			}
-			if !delivered {
-				s.setConnected(p, true)
-			}
-			delivered = true
 		} else if aw := audioWriters[f.ChannelID]; aw != nil {
 			if err := aw.WritePCM(f.Payload); err != nil {
 				return delivered, err
 			}
-			if !delivered {
-				s.setConnected(p, true)
+		} else if publishGeneric == nil || !publishGeneric(f) {
+			continue
+		}
+		if !delivered {
+			if stopRetry != nil {
+				stopRetry()
 			}
-			delivered = true
-		} else if publishGeneric != nil && publishGeneric(f) {
-			if !delivered {
-				s.setConnected(p, true)
-			}
+			s.setConnected(p, true)
 			delivered = true
 		}
 	}
