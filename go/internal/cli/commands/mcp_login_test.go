@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/browserlogin"
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
 // auth_login in `wendy mcp serve` starts the production Wendy Cloud sign-in
@@ -28,19 +28,19 @@ func TestMCPLoginStarter_ProductionSignInAndCleanStdout(t *testing.T) {
 		}
 		result := make(chan started, 1)
 		go func() {
-			session, err := mcpLoginStarter(ctx)
+			session, err := wendymcp.StartLogin(ctx)
 			result <- started{session, err}
 		}()
 		var got started
 		select {
 		case got = <-result:
 		case <-time.After(10 * time.Second):
-			t.Error("mcpLoginStarter blocked waiting for the browser")
+			t.Error("wendymcp.StartLogin blocked waiting for the browser")
 			cancel()
 			got = <-result
 		}
 		if got.err != nil {
-			t.Errorf("mcpLoginStarter: %v", got.err)
+			t.Errorf("wendymcp.StartLogin: %v", got.err)
 			return
 		}
 		session := got.session
@@ -50,8 +50,8 @@ func TestMCPLoginStarter_ProductionSignInAndCleanStdout(t *testing.T) {
 			t.Errorf("sign-in ended before the browser came back: %v", session.Err())
 		default:
 		}
-		if until := time.Until(session.ExpiresAt()); until < browserLoginTimeout-time.Minute || until > browserLoginTimeout {
-			t.Errorf("expires in %s, want about %s", until, browserLoginTimeout)
+		if until := time.Until(session.ExpiresAt()); until < browserlogin.Timeout-time.Minute || until > browserlogin.Timeout {
+			t.Errorf("expires in %s, want about %s", until, browserlogin.Timeout)
 		}
 		cancel()
 		select {
@@ -100,44 +100,10 @@ func TestMCPLoginTargetsWhatAuthLoginDoes(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	if want := productionOIDCLoginOptions(); got != want {
+	if want := browserlogin.Defaults(false); got != want {
 		t.Fatalf("wendy auth login = %+v, MCP sign-in = %+v", got, want)
 	}
 	if got.CloudGRPC != defaultProdCloudGRPC {
 		t.Fatalf("CloudGRPC = %q, want %q", got.CloudGRPC, defaultProdCloudGRPC)
-	}
-}
-
-// auth_login is how an agent recovers from AUTH_REQUIRED. When cloud tools
-// could not use the current session, the new one becomes current; a usable
-// current session stays current, as after `wendy auth login`.
-func TestAdoptLoginWhenCurrentUnusable(t *testing.T) {
-	now := time.Now()
-	session := func(name, grpc string, notAfter time.Time) config.AuthConfig {
-		return config.AuthConfig{
-			Name:         name,
-			CloudGRPC:    grpc,
-			Certificates: []config.CertificateInfo{{PemCertificate: certPEM(t, notAfter)}},
-		}
-	}
-	added := session("acme", defaultProdCloudGRPC, now.Add(time.Hour))
-	for _, tc := range []struct {
-		name    string
-		current string
-		other   config.AuthConfig
-		want    string
-	}{
-		{name: "usable current session stays", current: "dev", other: session("dev", defaultDevCloudGRPC, now.Add(time.Hour)), want: "dev"},
-		{name: "expired current session is replaced", current: "dev", other: session("dev", defaultDevCloudGRPC, now.Add(-time.Hour)), want: "acme"},
-		{name: "no current session among several", current: "", other: session("dev", defaultDevCloudGRPC, now.Add(time.Hour)), want: "acme"},
-		{name: "current context names a removed session", current: "gone", other: session("dev", defaultDevCloudGRPC, now.Add(time.Hour)), want: "acme"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := &config.Config{CurrentContext: tc.current, Auth: []config.AuthConfig{tc.other, added}}
-			adoptLoginWhenCurrentUnusable(cfg, added)
-			if cfg.CurrentContext != tc.want {
-				t.Fatalf("current context = %q, want %q", cfg.CurrentContext, tc.want)
-			}
-		})
 	}
 }

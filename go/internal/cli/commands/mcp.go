@@ -5,15 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 
 	"github.com/spf13/cobra"
 	climcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -145,21 +144,4 @@ func enterLocalMCPChannel() error {
 	return cloudrequest.SetChannel(cloudpbv2.RequestChannel_REQUEST_CHANNEL_MCP_LOCAL, "", "")
 }
 
-func mcpStartupAddress(address string) string {
-	if _, matched, _ := parsePrivateDeviceAlias(address); matched {
-		return address
-	}
-	if _, matched, _ := sessionbroker.ParseMeshSelector(address); matched {
-		return address
-	}
-	if _, matched, _ := parseCloudDeviceSelector(address); matched {
-		return address
-	}
-	if _, matched, err := simulatorName(address); matched || err != nil {
-		return address
-	}
-	if _, _, err := net.SplitHostPort(address); err != nil {
-		return hostPort(address, defaultAgentPort)
-	}
-	return address
-}
+func mcpStartupAddress(address string) string { return deviceconnect.Address(address) }

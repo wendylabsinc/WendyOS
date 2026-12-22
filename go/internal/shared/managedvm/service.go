@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
+	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/pintarget"
@@ -20,7 +22,8 @@ type Adapters struct {
 	Create       func(context.Context, *vm.Store, simulator.CreateOptions) (*simulator.Info, error)
 	Boot         func(context.Context, string) (string, bool, error)
 	Agent        func(context.Context, string, string, bool) (*grpcclient.AgentConnection, error)
-	WaitLite     func(context.Context, string, string) error
+	Lite         func(context.Context, string, string) (*models.ExternalDevice, error)
+	Hostname     func(context.Context, string, int) string
 	ConnectAgent func(context.Context, string, string) (*grpcclient.AgentConnection, *agentpb.GetAgentVersionResponse, error)
 	// InstallAgent returns the final connection to close even if verification failed.
 	InstallAgent func(context.Context, AgentRepair) (*grpcclient.AgentConnection, string, error)
@@ -86,32 +89,59 @@ func (s Service) VerifySource(name string, requireRobot bool) (*vm.Store, error)
 // Start checks pinned robot sources before boot and again under the
 // provisioning lock. No interactive upgrade can run on this path.
 func (s Service) Start(ctx context.Context, name string) (*simulator.Info, error) {
-	if err := ctx.Err(); err != nil {
+	store, picked, err := s.connect(ctx, name)
+	if err != nil {
 		return nil, err
+	}
+	defer picked.Close()
+	return simulator.Inspect(store, name)
+}
+
+// Connect opens a local agent route or resolves a Lite simulator. The caller
+// owns the resulting selection. No creation or upgrade is implicit.
+func (s Service) Connect(ctx context.Context, name string) (*agentroute.Selection, error) {
+	_, picked, err := s.connect(ctx, name)
+	return picked, err
+}
+
+// Hostname asks a running VM for its hostname without booting or enrolling it.
+func (s Service) Hostname(ctx context.Context, name string, port int) string {
+	if vm.ValidName(name) != nil || ctx.Err() != nil || s.adapters.Hostname == nil {
+		return ""
+	}
+	return s.adapters.Hostname(ctx, name, port)
+}
+
+func (s Service) connect(ctx context.Context, name string) (*vm.Store, *agentroute.Selection, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
 	}
 	store, err := s.VerifySource(name, false)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	address, booting, err := s.adapters.Boot(ctx, name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+
+	id := "vm:" + name
 	if meta, ok := store.ReadMeta(name); ok && vm.IsLiteProfile(meta.Profile) {
-		if err := s.adapters.WaitLite(ctx, name, address); err != nil {
-			return nil, err
-		}
-	} else {
-		conn, err := s.agent(ctx, name, address, booting)
+		lite, err := s.adapters.Lite(ctx, name, address)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		defer conn.Close()
-		if err := s.Robots.Reconcile(ctx, conn, false); err != nil {
-			return nil, err
-		}
+		return store, &agentroute.Selection{Lite: lite, Selector: id}, nil
 	}
-	return simulator.Inspect(store, name)
+	conn, err := s.agent(ctx, name, address, booting)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.Robots.Reconcile(ctx, conn, false); err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	return store, &agentroute.Selection{Agent: conn, PinKey: id, Selector: id}, nil
 }
 
 func (s Service) agent(ctx context.Context, name, address string, booting bool) (*grpcclient.AgentConnection, error) {

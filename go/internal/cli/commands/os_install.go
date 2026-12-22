@@ -1684,7 +1684,7 @@ func probeRangeSupport(client *http.Client, img *imageInfo) (contentLength int64
 }
 
 func probeRangeSupportContext(ctx context.Context, client *http.Client, img *imageInfo) (contentLength int64, ok bool) {
-	ctx, cancel := context.WithTimeout(ctx, imageDownloadPolicy.idleTimeout)
+	ctx, cancel := context.WithTimeout(ctx, imageDownloadPolicy.IdleTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, img.DownloadURL, nil)
 	if err != nil {
@@ -1830,7 +1830,7 @@ func downloadImageIntoContext(ctx context.Context, img *imageInfo, onProgress fu
 // server that advertises ranges but then ignores them gets the single stream.
 func downloadToFile(ctx context.Context, img *imageInfo, dst *os.File, onProgress func(downloaded, total int64)) error {
 	// No Timeout: a large image on a slow link legitimately takes hours.
-	// Every request is bounded by imageDownloadPolicy.idleTimeout instead.
+	// Every request is bounded by imageDownloadPolicy.IdleTimeout instead.
 	client := &http.Client{}
 	if contentLength, ok := probeRangeSupportContext(ctx, client, img); ok && ctx.Err() == nil {
 		if err := dst.Truncate(contentLength); err != nil {

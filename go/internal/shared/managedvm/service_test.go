@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"strings"
 	"testing"
 
@@ -58,12 +59,12 @@ func TestStartWaitsForTheRightGuestAndReleasesConnection(t *testing.T) {
 					conn.AddCloser(&closed)
 					return conn, nil
 				},
-				WaitLite: func(_ context.Context, name, addr string) error {
+				Lite: func(_ context.Context, name, addr string) (*models.ExternalDevice, error) {
 					if name != "sample" || addr != address {
 						t.Fatal("Lite selection changed")
 					}
 					lite++
-					return nil
+					return &models.ExternalDevice{ID: "vm:sample"}, nil
 				},
 			})
 			info, err := service.Backend().Start(context.Background(), "sample")
