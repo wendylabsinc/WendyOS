@@ -5,11 +5,11 @@ on:
       - 'go/internal/twin/**'
       - 'go/internal/twinvision/**'
       - 'go/internal/twinrobot/**'
-      - 'go/macos/Sources/App/SiteTwin/**'
-      - 'go/macos/Sources/App/SiteLocalization.cpp'
-      - 'go/macos/Sources/Shared/SiteLocalization.h'
-      - 'go/macos/Scripts/bundle-twin.py'
-      - 'go/macos/Scripts/build-vision-locked.sh'
+      - 'apps/apple/Sources/App/SiteTwin/**'
+      - 'apps/apple/Sources/App/SiteLocalization.cpp'
+      - 'apps/apple/Sources/Shared/SiteLocalization.h'
+      - 'apps/apple/Scripts/bundle-twin.py'
+      - 'apps/apple/Scripts/build-vision-locked.sh'
       - 'go/apps/digital-twin/**'
       - 'Examples/Go2CameraSearch/**'
       - '.github/workflows/digital-twin-tests.yml'
@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - run: brew install cmake ninja
       - name: Run the same calibration tests on Apple
-        run: bash go/macos/Scripts/test-localization.sh
+        run: bash apps/apple/Scripts/test-localization.sh
   service:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

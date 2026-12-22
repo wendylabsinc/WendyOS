@@ -75,7 +75,7 @@ jobs:
           WENDY_TWIN_BUILD_ARCH: ${{ matrix.arch }}
           TARGET_BUILD_DIR: ${{ runner.temp }}/twin-bundle
           UNLOCALIZED_RESOURCES_FOLDER_PATH: ''
-        run: python3 go/macos/Scripts/bundle-twin.py
+        run: python3 apps/apple/Scripts/bundle-twin.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: macos-app-twin-${{ matrix.arch }}
@@ -88,7 +88,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 90
     env:
-      WENDY_TWIN_BUNDLE_DIR: ${{ github.workspace }}/go/macos/Build/PrebuiltDigitalTwin
+      WENDY_TWIN_BUNDLE_DIR: ${{ github.workspace }}/apps/apple/Build/PrebuiltDigitalTwin
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -108,9 +108,9 @@ jobs:
         with:
           pattern: macos-app-twin-*
           merge-multiple: true
-          path: go/macos/Build/PrebuiltDigitalTwin
+          path: apps/apple/Build/PrebuiltDigitalTwin
       - name: Build Release app and VPN extension
-        working-directory: go/macos
+        working-directory: apps/apple
         env:
           VERSION: ${{ needs.release-info.outputs.version }}
         run: |
@@ -142,7 +142,7 @@ jobs:
           NET_PROXY_PROVISIONING_PROFILE_PATH: ${{ steps.signing.outputs.net_proxy_provisioning_profile_path }}
         run: |
           bash .github/scripts/package-macos-app.sh \
-            go/macos/Build/ReleaseDerivedData/Build/Products/Release/WendyDesktop.app \
+            apps/apple/Build/ReleaseDerivedData/Build/Products/Release/WendyDesktop.app \
             "$RUNNER_TEMP/macos-app-release" "$VERSION"
       - name: Upload notarized release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

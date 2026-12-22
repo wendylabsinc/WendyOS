@@ -114,7 +114,7 @@ Preparation
    Record xcodebuild -version. Check signing team, UDID and entitlements. Install:
      xcrun devicectl device install app --device {q(info['device_udid'])} --timeout 120 --json-output {q(str(out / 'install.json'))} {q(str(bundle))}
    Retain each install attempt separately; never overwrite failed evidence.
-3. Run xcodegen generate in go/macos, open WendyDesktop.xcodeproj, choose WendyMobile
+3. Run xcodegen generate in apps/apple, open WendyDesktop.xcodeproj, choose WendyMobile
    and this physical device. Launch the installed app and attach Xcode to its
    process without rebuilding/replacing it. Resolve signing/debug permissions if
    attaching fails. Verify the installed artifact matches the recorded build.

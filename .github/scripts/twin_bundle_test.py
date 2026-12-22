@@ -12,7 +12,7 @@ import unittest
 from ci_execution_test import workflow
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / 'go/macos/Scripts/bundle-twin.py'
+SCRIPT = ROOT / 'apps/apple/Scripts/bundle-twin.py'
 
 
 class TwinBundleTests(unittest.TestCase):

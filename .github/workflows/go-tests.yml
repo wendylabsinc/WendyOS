@@ -1078,7 +1078,7 @@ jobs:
           WENDY_TWIN_BUILD_ARCH: ${{ matrix.arch }}
           TARGET_BUILD_DIR: ${{ runner.temp }}/twin-bundle
           UNLOCALIZED_RESOURCES_FOLDER_PATH: ''
-        run: python3 go/macos/Scripts/bundle-twin.py
+        run: python3 apps/apple/Scripts/bundle-twin.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: twin-linux-bundle-${{ matrix.arch }}
@@ -1090,7 +1090,7 @@ jobs:
     name: Native app regressions (${{ matrix.platform }})
     needs: twin-linux-bundles
     env:
-      WENDY_TWIN_BUNDLE_DIR: ${{ github.workspace }}/go/macos/Build/PrebuiltDigitalTwin
+      WENDY_TWIN_BUNDLE_DIR: ${{ github.workspace }}/apps/apple/Build/PrebuiltDigitalTwin
     runs-on:
       group: wendy-mac
       labels: [self-hosted, macOS, ARM64]
@@ -1119,7 +1119,7 @@ jobs:
         with:
           pattern: twin-linux-bundle-*
           merge-multiple: true
-          path: go/macos/Build/PrebuiltDigitalTwin
+          path: apps/apple/Build/PrebuiltDigitalTwin
       - name: Build and test native app
         env:
           APP_PLATFORM: ${{ matrix.platform }}
@@ -1137,7 +1137,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: native-app-results-${{ matrix.platform }}
-          path: go/macos/Build/RegressionResults.xcresult
+          path: apps/apple/Build/RegressionResults.xcresult
           if-no-files-found: warn
 
   # disabled 18 Dec 2026 on sem's word to unblock the stable release, re-enable under WDY-4676
