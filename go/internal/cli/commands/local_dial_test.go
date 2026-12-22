@@ -23,12 +23,12 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/mtls"
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	"github.com/wendylabsinc/wendy/go/internal/cli/closedtest"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/localkey"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/localkey"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -363,7 +363,7 @@ func TestUnpinClearsLocalDeviceKeyPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	cleared := clearPinsGoverning(&config.Config{}, "box")
-	if len(cleared) != 1 || cleared[0].key != devicepin.LocalPinKey("box") {
+	if len(cleared) != 1 || cleared[0].Key != devicepin.LocalPinKey("box") {
 		t.Fatalf("cleared = %+v", cleared)
 	}
 	if store, _ = openLocalPinStoreFn(); store.Has(devicepin.LocalPinKey("box")) {

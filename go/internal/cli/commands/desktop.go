@@ -7,7 +7,6 @@ import (
 	"errors"
 	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 
-	"io"
 	"os"
 	"runtime"
 	"strings"
@@ -21,16 +20,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 )
-
-// DesktopUnpin uses the same store clearing and broker invalidation as the CLI.
-func DesktopUnpin(target string) error {
-	if strings.TrimSpace(target) == "" {
-		return errors.New("missing saved identity target")
-	}
-	cmd := newDeviceUnpinCmd()
-	cmd.SetOut(io.Discard)
-	return cmd.RunE(cmd, []string{target})
-}
 
 type DesktopDevice = discovery.Target
 
