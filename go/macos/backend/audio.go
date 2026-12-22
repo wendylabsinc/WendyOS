@@ -2,6 +2,7 @@ package backend
 
 import (
 	"errors"
+	"github.com/wendylabsinc/wendy/go/hardware"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -15,11 +16,7 @@ func (b *Backend) AudioDevices(session uint64) ([]*pb.AudioDevice, error) {
 	if err != nil {
 		return nil, err
 	}
-	response, err := pb.NewWendyAudioServiceClient(conn.Conn).ListAudioDevices(ctx, &pb.ListAudioDevicesRequest{})
-	if err != nil {
-		return nil, err
-	}
-	return response.GetDevices(), nil
+	return hardware.AudioDevices(ctx, pb.NewWendyAudioServiceClient(conn.Conn))
 }
 func (b *Backend) SetDefaultAudio(session uint64, id uint32, direction int32) error {
 	ctx, done := b.begin()
@@ -31,34 +28,5 @@ func (b *Backend) SetDefaultAudio(session uint64, id uint32, direction int32) er
 	if err != nil {
 		return err
 	}
-	if id == 0 || (direction != 1 && direction != 2) {
-		return errors.New("choose an audio input or output")
-	}
-	client := pb.NewWendyAudioServiceClient(conn.Conn)
-	devices, err := client.ListAudioDevices(ctx, &pb.ListAudioDevicesRequest{})
-	if err != nil {
-		return err
-	}
-	found := false
-	for _, device := range devices.GetDevices() {
-		if device.GetDeviceId() == id && int32(device.GetType()) == direction {
-			found = true
-			break
-		}
-	}
-	if !found {
-		return errors.New("this audio device is no longer available; refresh the device list")
-	}
-	response, err := client.SetDefaultAudioDevice(ctx, &pb.SetDefaultAudioDeviceRequest{DeviceId: id})
-	if err != nil {
-		return err
-	}
-	if !response.GetSuccess() {
-		detail := response.GetErrorMessage()
-		if detail == "" {
-			detail = "the device could not change its default audio device"
-		}
-		return errors.New(detail)
-	}
-	return nil
+	return hardware.SetDefaultAudio(ctx, pb.NewWendyAudioServiceClient(conn.Conn), id, pb.AudioDeviceType(direction))
 }

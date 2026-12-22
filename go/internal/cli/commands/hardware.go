@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/hardware"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
 func newHardwareCmd() *cobra.Command {
@@ -83,18 +83,13 @@ The --category filter is unavailable on Wendy Lite.`,
 				return fmt.Errorf("selected device does not support this command")
 			}
 
-			req := &agentpb.ListHardwareCapabilitiesRequest{}
-			if category != "" {
-				req.CategoryFilter = &category
-			}
-			resp, respErr := target.Agent.AgentService.ListHardwareCapabilities(ctx, req)
+			caps, respErr := hardware.Capabilities(ctx, target.Agent.AgentService, category)
 			if respErr != nil {
 				if macErr := macOSBetaUnsupportedFeatureError(ctx, target.Agent.AgentService, respErr, "Hardware capability discovery"); macErr != nil {
 					return fmt.Errorf("listing hardware capabilities: %w", macErr)
 				}
 				return fmt.Errorf("listing hardware capabilities: %w", respErr)
 			}
-			caps := resp.GetCapabilities()
 
 			if jsonOutput {
 				data, err := json.MarshalIndent(caps, "", "  ")

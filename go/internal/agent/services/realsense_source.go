@@ -36,7 +36,7 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 
-	"github.com/wendylabsinc/wendy/go/internal/agent/framesource"
+	"github.com/wendylabsinc/wendy/go/internal/shared/framesource"
 	"github.com/wendylabsinc/wendy/go/internal/agent/realsense"
 	"github.com/wendylabsinc/wendy/go/internal/shared/streamreason"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"

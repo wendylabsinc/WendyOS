@@ -7,8 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/wendylabsinc/wendy/go/internal/agent/framesource"
-	"github.com/wendylabsinc/wendy/go/internal/agent/framesource/framesourcetest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/framesource"
+	"github.com/wendylabsinc/wendy/go/internal/shared/framesource/framesourcetest"
 )
 
 func TestBackpressureDrainsFramesInOrder(t *testing.T) {

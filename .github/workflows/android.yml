@@ -5,6 +5,9 @@ on:
     # Docs content and Go-only tests do not need an APK build.
     paths:
       - 'go/android/**'
+      - 'go/camera/**'
+      - 'go/hardware/**'
+      - 'go/thermal/**'
       - 'go/macos/backend/**'
       - 'go/enrollment/**'
       - 'go/mesh/**'
@@ -16,7 +19,6 @@ on:
       - 'go/internal/agent/bleprovider/**'
       - 'go/internal/agent/btradio/**'
       - 'go/internal/agent/data/**'
-      - 'go/internal/agent/framesource/**'
       - 'go/internal/agent/hostnetwork/**'
       - 'go/internal/agent/interceptor/**'
       - 'go/internal/agent/localmesh/**'
@@ -56,6 +58,9 @@ on:
     # Docs content and Go-only tests do not need an APK build.
     paths:
       - 'go/android/**'
+      - 'go/camera/**'
+      - 'go/hardware/**'
+      - 'go/thermal/**'
       - 'go/macos/backend/**'
       - 'go/enrollment/**'
       - 'go/mesh/**'
@@ -67,7 +72,6 @@ on:
       - 'go/internal/agent/bleprovider/**'
       - 'go/internal/agent/btradio/**'
       - 'go/internal/agent/data/**'
-      - 'go/internal/agent/framesource/**'
       - 'go/internal/agent/hostnetwork/**'
       - 'go/internal/agent/interceptor/**'
       - 'go/internal/agent/localmesh/**'
