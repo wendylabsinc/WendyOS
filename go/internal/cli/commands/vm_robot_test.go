@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
-	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	g1bundle "github.com/wendylabsinc/wendy/go/simulator/g1"
 	go2bundle "github.com/wendylabsinc/wendy/go/simulator/go2"
@@ -72,7 +72,7 @@ func TestRobotStatusRejectsForeignRuntimeAndUnconfinedDDS(t *testing.T) {
 		t.Fatal(err)
 	}
 	baseline := robotTestStatus("one", p)
-	if err := baseline.matches("one", p); err != nil {
+	if err := baseline.Matches("one", p); err != nil {
 		t.Fatal(err)
 	}
 	for name, change := range map[string]func(*robotRuntimeStatus){
@@ -92,7 +92,7 @@ func TestRobotStatusRejectsForeignRuntimeAndUnconfinedDDS(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			state := baseline
 			change(&state)
-			if err := state.matches("one", p); err == nil {
+			if err := state.Matches("one", p); err == nil {
 				t.Fatal("accepted a mismatched runtime")
 			}
 		})
@@ -489,11 +489,11 @@ func TestRobotBundleEnvironmentRetainsGo2AndSeparatesG1(t *testing.T) {
 				t.Fatalf("runtime environment changed the profile contract: got %v want %v", got, want)
 			}
 			state := robotTestStatus("robot", profile)
-			if err := state.matches("robot", profile); err != nil {
+			if err := state.Matches("robot", profile); err != nil {
 				t.Fatal(err)
 			}
 			state.RobotKind = map[string]string{"go2": "g1", "g1": "go2", "rosmaster-r2": "go2", "so101": "go2"}[kind]
-			if err := state.matches("robot", profile); err == nil {
+			if err := state.Matches("robot", profile); err == nil {
 				t.Fatal("accepted another robot kind with copied profile identity")
 			}
 		})

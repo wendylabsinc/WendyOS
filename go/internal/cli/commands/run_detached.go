@@ -2,7 +2,9 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/deploy"
 	"io"
 	"net"
 	"net/url"
@@ -11,9 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
-	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 )
 
 type detachedJSONRunKey struct{}
@@ -24,6 +26,9 @@ func detachedJSONRun(ctx context.Context) bool {
 }
 
 func runProgressWriter(ctx context.Context) io.Writer {
+	if writer, ok := ctx.Value(runProgressKey{}).(io.Writer); ok {
+		return writer
+	}
 	if detachedJSONRun(ctx) {
 		return os.Stderr
 	}
@@ -109,6 +114,14 @@ func (o runOptions) reportDetachedRun(ctx context.Context, conn *grpcclient.Agen
 	}
 	if len(result.Endpoints) != 0 {
 		result.URL = result.Endpoints[0].URL
+	}
+	if o.issueReceipt != nil {
+		endpoints, err := json.Marshal(result.Endpoints)
+		if err != nil {
+			return err
+		}
+		o.issueReceipt(deploy.Receipt{Status: result.Status, App: result.App, Readiness: result.Readiness, URL: result.URL, Endpoints: endpoints})
+		return nil
 	}
 	if jsonOutput {
 		return printJSON(result)

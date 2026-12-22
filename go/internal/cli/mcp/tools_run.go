@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/deploy"
 	"io"
 	"os"
 	"os/exec"
@@ -181,37 +182,6 @@ func (s *mcpServer) handleRun(ctx context.Context, req mcpgo.CallToolRequest) (*
 	if waitReady && cloudRun {
 		return errResult(errCodeUnsupported, "wait_ready is not supported for device_name deployments; set wait_ready=false, or connect with cloud_connect and run without device_name"), nil
 	}
-	args := []string{"run", "--prefix", projectPath, "--device", selector, "--yes"}
-	if cloudRun {
-		args = append([]string{"cloud"}, args...)
-		if target.CloudGRPC != "" {
-			args = append(args, "--cloud-grpc", target.CloudGRPC)
-		}
-		if target.BrokerURL != "" {
-			args = append(args, "--broker-url", target.BrokerURL)
-		}
-	}
-	for _, name := range []string{"build_type", "product"} {
-		if value := stringParam(req, name); value != "" {
-			args = append(args, "--"+strings.ReplaceAll(name, "_", "-"), value)
-		}
-	}
-	if !start {
-		args = append(args, "--deploy")
-	}
-	if req.GetBool("debug", false) {
-		args = append(args, "--debug")
-	}
-	if service != "" {
-		args = append(args, "--service", service)
-	}
-	args = append(args, "--detach", "--json")
-	if waitReady {
-		args = append(args, "--wait-ready")
-	}
-	if readinessTimeout != 0 {
-		args = append(args, "--readiness-timeout", fmt.Sprintf("%ds", readinessTimeout))
-	}
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
 	runner := s.runCommandFn
@@ -223,8 +193,71 @@ func (s *mcpServer) handleRun(ctx context.Context, req mcpgo.CallToolRequest) (*
 	if tok != nil {
 		runCtx = withRunProgress(runCtx, newRunProgress(func(progress float64, message string) { reportProgress(ctx, tok, progress, 0, message) }))
 	}
-	output, truncated, runErr := runner(runCtx, args, target, maxBytes)
-	receipt, output := decodeRunReceipt(output)
+	s.mu.RLock()
+	run := s.project.Run
+	conn, active := s.conn, s.commandTarget
+	s.mu.RUnlock()
+	embedded, _ := ctx.Value(embeddedRunKey{}).(bool)
+	var receipt *runReceipt
+	var output string
+	var truncated bool
+	var runErr error
+	// A session request must use the exact target selected during validation.
+	// Explicit selectors and legacy cloud name lookups retain their own routing.
+	session := stringParam(req, "device") == "" && stringParam(req, "device_name") == "" && !inDeviceContainer()
+	if run != nil && session {
+		if conn == nil || active != target {
+			return errNotConnected(), nil
+		}
+		tail := &runTail{limit: maxBytes}
+		var writer io.Writer = tail
+		if progress := runProgressFrom(runCtx); progress != nil {
+			writer = io.MultiWriter(tail, progress)
+		}
+		receipt, runErr = run(runCtx, conn, deploy.Request{
+			ProjectPath: projectPath, BuildType: stringParam(req, "build_type"), Product: stringParam(req, "product"),
+			Service: service, Start: start, Debug: req.GetBool("debug", false), WaitReady: waitReady,
+			ReadinessTimeout: time.Duration(readinessTimeout) * time.Second, Progress: writer,
+		})
+		output, truncated = tail.result()
+	} else if embedded {
+		return errResult(errCodeUnsupported, "embedded run requires a connected WendyOS agent and no device override"), nil
+	} else {
+		args := []string{"run", "--prefix", projectPath, "--device", selector, "--yes"}
+		if cloudRun {
+			args = append([]string{"cloud"}, args...)
+			if target.CloudGRPC != "" {
+				args = append(args, "--cloud-grpc", target.CloudGRPC)
+			}
+			if target.BrokerURL != "" {
+				args = append(args, "--broker-url", target.BrokerURL)
+			}
+		}
+		for _, name := range []string{"build_type", "product"} {
+			if value := stringParam(req, name); value != "" {
+				args = append(args, "--"+strings.ReplaceAll(name, "_", "-"), value)
+			}
+		}
+		if !start {
+			args = append(args, "--deploy")
+		}
+		if req.GetBool("debug", false) {
+			args = append(args, "--debug")
+		}
+		if service != "" {
+			args = append(args, "--service", service)
+		}
+		args = append(args, "--detach", "--json")
+		if waitReady {
+			args = append(args, "--wait-ready")
+		}
+		if readinessTimeout != 0 {
+			args = append(args, "--readiness-timeout", fmt.Sprintf("%ds", readinessTimeout))
+		}
+
+		output, truncated, runErr = runner(runCtx, args, target, maxBytes)
+		receipt, output = decodeRunReceipt(output)
+	}
 	if receipt != nil && !waitReady {
 		receipt.Readiness = "not_checked"
 		if receipt.Status == "ready" {
@@ -381,12 +414,19 @@ func executeRunCommand(ctx context.Context, args []string, target commandTarget,
 		// The CLI succeeded; a descendant merely kept the output pipe open.
 		err = nil
 	}
+	output, truncated := tail.result()
+	return encodeRunReceipt(stdout.data, output), truncated, err
+}
+
+func (tail *runTail) result() (string, bool) {
+	tail.mu.Lock()
+	defer tail.mu.Unlock()
 	data := tail.data
 	for len(data) > 0 && !utf8.RuneStart(data[0]) {
 		data = data[1:]
 	}
 	output := strings.ToValidUTF8(string(data), "�")
-	return encodeRunReceipt(stdout.data, output), tail.truncated, err
+	return output, tail.truncated
 }
 
 func runEnvironment(env []string, target commandTarget) []string {

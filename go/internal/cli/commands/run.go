@@ -6,9 +6,33 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/deploy"
+	"github.com/wendylabsinc/wendy/go/internal/cli/analytics"
+	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
+	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/browseropen"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
+	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
+	"github.com/wendylabsinc/wendy/go/internal/stagefile"
+	"github.com/wendylabsinc/wendy/go/internal/stagefile/gpu"
+	"github.com/wendylabsinc/wendy/go/litebuild"
+	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"gopkg.in/yaml.v3"
 	"io"
 	"net"
-	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -21,32 +45,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
-
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/spf13/cobra"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
-	"gopkg.in/yaml.v3"
-
-	"github.com/wendylabsinc/wendy/go/internal/cli/analytics"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/litebuild"
-	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
-	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
-	"github.com/wendylabsinc/wendy/go/internal/shared/browseropen"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/models"
-	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
-	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
-	"github.com/wendylabsinc/wendy/go/internal/stagefile"
-	"github.com/wendylabsinc/wendy/go/internal/stagefile/gpu"
-	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
 var cliStyle = lipgloss.NewStyle().Foreground(tui.ColorDim)
@@ -292,42 +290,28 @@ func unpackProgressPercent(progress *agentpb.CreateContainerProgress) float64 {
 	return float64(completed) / float64(total)
 }
 
-func createContainerWithProgressPlain(stream agentpb.WendyContainerService_CreateContainerWithProgressClient) error {
-	completed := false
-	for {
-		resp, recvErr := stream.Recv()
-		if recvErr == io.EOF {
-			break
+func logCreationProgress(progress *agentpb.CreateContainerProgress) {
+	switch progress.GetPhase() {
+	case agentpb.CreateContainerProgress_UNPACKING, agentpb.CreateContainerProgress_APPLYING_LAYER:
+		if detail := unpackProgressDetail(progress); detail != "" {
+			cliLogln("%s", detail)
+		} else {
+			cliLogln("%s", unpackProgressTitle(progress))
 		}
-		if recvErr != nil {
-			return deviceRefusalOr(recvErr, "creating container")
-		}
-
-		switch r := resp.GetResponseType().(type) {
-		case *agentpb.CreateContainerProgressResponse_Progress:
-			switch r.Progress.GetPhase() {
-			case agentpb.CreateContainerProgress_UNPACKING, agentpb.CreateContainerProgress_APPLYING_LAYER:
-				if detail := unpackProgressDetail(r.Progress); detail != "" {
-					cliLogln("%s", detail)
-				} else {
-					cliLogln("%s", unpackProgressTitle(r.Progress))
-				}
-			case agentpb.CreateContainerProgress_CREATING_CONTAINER:
-				cliLogln("Creating container...")
-			}
-		case *agentpb.CreateContainerProgressResponse_Completed:
-			noteImageDigest(stream.Context(), r.Completed.GetImageDigest())
-			completed = true
-		}
-
-		if completed {
-			break
-		}
+	case agentpb.CreateContainerProgress_CREATING_CONTAINER:
+		cliLogln("Creating container...")
 	}
+}
 
-	if !completed {
-		return commandErrorf(errContainerStartFailed, "creating container: progress stream ended without completion")
+func createContainer(ctx context.Context, svc agentpb.WendyContainerServiceClient, req *agentpb.CreateContainerRequest, options deploy.Creation) error {
+	resp, err := deploy.Create(ctx, svc, req, options)
+	if errors.Is(err, deploy.ErrIncomplete) {
+		return commandErrorf(errContainerStartFailed, "%s", err)
 	}
+	if err != nil {
+		return deviceRefusalOr(err, "creating container")
+	}
+	noteImageDigest(ctx, resp.GetImageDigest())
 	return nil
 }
 
@@ -341,12 +325,7 @@ func isUnimplementedRPCError(err error) bool {
 }
 
 func createContainerWithoutProgress(ctx context.Context, svc agentpb.WendyContainerServiceClient, req *agentpb.CreateContainerRequest) error {
-	resp, err := svc.CreateContainer(ctx, req)
-	if err != nil {
-		return deviceRefusalOr(err, "creating container")
-	}
-	noteImageDigest(ctx, resp.GetImageDigest())
-	return nil
+	return createContainer(ctx, svc, req, deploy.Creation{})
 }
 
 func fallbackCreateContainerWithoutProgress(ctx context.Context, svc agentpb.WendyContainerServiceClient, req *agentpb.CreateContainerRequest) error {
@@ -465,18 +444,12 @@ func useInteractiveCreateProgress(ctx context.Context) bool {
 
 func createContainerWithProgress(ctx context.Context, svc agentpb.WendyContainerServiceClient, req *agentpb.CreateContainerRequest) error {
 	if !useInteractiveCreateProgress(ctx) {
-		stream, err := svc.CreateContainerWithProgress(ctx, req)
-		if err != nil {
-			if isUnimplementedRPCError(err) {
-				return fallbackCreateContainerWithoutProgress(ctx, svc, req)
-			}
-			return deviceRefusalOr(err, "creating container")
-		}
-		err = createContainerWithProgressPlain(stream)
-		if isUnimplementedRPCError(err) {
-			return fallbackCreateContainerWithoutProgress(ctx, svc, req)
-		}
-		return err
+		return createContainer(ctx, svc, req, deploy.Creation{
+			Progress: logCreationProgress,
+			Legacy: func() {
+				cliLogln("Info: progress reporting is currently not available on this agent; continuing without progress")
+			},
+		})
 	}
 
 	progressCtx, cancel := context.WithCancel(ctx)
@@ -516,6 +489,8 @@ func resolveStagefileGPUTarget(ctx context.Context, cwd string, target *Selected
 }
 
 type runOptions struct {
+	// issueReceipt receives structured results for an in-process deployment.
+	issueReceipt func(deploy.Receipt)
 	// Managed robot provisioning owns its QMP mapping and HTTP identity check.
 	// The public run command never sets this option.
 	managedRobot     bool
@@ -1019,7 +994,7 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 	// deviceFlag is narrowed to the primary so every existing decision in this
 	// function -- GPU architecture, agent OS, build-arg hints -- keeps being made
 	// against exactly one device, as it always has been.
-	if strings.Contains(deviceFlag, ",") {
+	if opts.issueReceipt == nil && strings.Contains(deviceFlag, ",") {
 		primary, extras, splitErr := splitFleetDevices(deviceFlag)
 		if splitErr != nil {
 			return splitErr
@@ -2293,7 +2268,11 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 		return err
 	}
 	if projectType != "compose" {
-		if err := checkRunNetworkModes(versionResp, deviceFlag, appCfg); err != nil {
+		selector := deviceFlag
+		if opts.issueReceipt != nil {
+			selector = conn.Addr
+		}
+		if err := checkRunNetworkModes(versionResp, selector, appCfg); err != nil {
 			return err
 		}
 	}
@@ -2886,14 +2865,9 @@ func startAndStreamContainer(ctx context.Context, conn *grpcclient.AgentConnecti
 // or recreating it, preserving the usual readiness, hook, and output lifecycle.
 func startExistingContainer(ctx context.Context, conn *grpcclient.AgentConnection, appCfg *appconfig.AppConfig, opts runOptions) (retErr error) {
 	if opts.detach {
-		stream, err := conn.ContainerService.StartContainer(contextWithPostStartAgentHook(ctx, appCfg), &agentpb.StartContainerRequest{
-			AppName: appCfg.ContainerName(),
-		})
+		stream, err := deploy.Start(contextWithPostStartAgentHook(ctx, appCfg), conn.ContainerService, appCfg.ContainerName())
 		if err != nil {
 			return inRunPhase("app start", deviceRefusalOr(err, "starting container"))
-		}
-		if err := awaitStarted(stream); err != nil {
-			return inRunPhase("app start", deviceRefusalOr(err, "waiting for container start"))
 		}
 		opts.reportDeployStarted()
 		if !isRobotTour(ctx) {
@@ -3075,40 +3049,7 @@ func makeAgentReadinessProbe(conn *grpcclient.AgentConnection, hostname string, 
 }
 
 func makeReadinessProbeWithDial(hostname string, port int, useHTTP bool, dialStream func(context.Context, string) (net.Conn, error)) (string, func(context.Context) error, func()) {
-	addr := net.JoinHostPort(hostname, fmt.Sprintf("%d", port))
-	dial := func(ctx context.Context, _, target string) (net.Conn, error) {
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		return dialStream(ctx, target)
-	}
-	if !useHTTP {
-		return addr, func(ctx context.Context) error {
-			conn, err := dial(ctx, "tcp", addr)
-			if err != nil {
-				return err
-			}
-			return conn.Close()
-		}, func() {}
-	}
-
-	transport := &http.Transport{
-		Proxy:             nil,
-		DialContext:       dial,
-		DisableKeepAlives: true,
-	}
-	client := &http.Client{Transport: transport, Timeout: 2 * time.Second}
-	return addr, func(ctx context.Context) error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodHead, "http://"+addr, nil)
-		if err != nil {
-			return err
-		}
-		req.Close = true
-		resp, err := client.Do(req)
-		if err != nil {
-			return err
-		}
-		return resp.Body.Close()
-	}, transport.CloseIdleConnections
+	return deploy.Probe(hostname, port, useHTTP, dialStream)
 }
 
 // waitForReadiness polls the readiness probe until it passes or the context is
@@ -3168,29 +3109,14 @@ func waitForReadinessProbe(ctx context.Context, cfg *appconfig.ReadinessConfig, 
 		cliLogln("Waiting for %s to be ready...", tui.Value(addr))
 	}
 
-	probeCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		if err := probe(probeCtx); err == nil {
-			if !isRobotTour(ctx) {
-				cliLogln("Ready.")
-			}
-			return nil
-		}
-
-		select {
-		case <-probeCtx.Done():
-			// Distinguish parent cancellation (Ctrl+C) from probe timeout.
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return commandErrorf(errReadinessTimeout, "readiness probe timed out after %s waiting for %s", timeout, addr)
-		case <-ticker.C:
-		}
+	err := deploy.WaitReady(ctx, timeout, probe)
+	if errors.Is(err, deploy.ErrTimeout) {
+		return commandErrorf(errReadinessTimeout, "readiness probe timed out after %s waiting for %s", timeout, addr)
 	}
+	if err == nil && !isRobotTour(ctx) {
+		cliLogln("Ready.")
+	}
+	return err
 }
 
 // cloudHTTPReadinessPort selects request-level readiness for an HTTP app
@@ -3834,7 +3760,7 @@ func streamRunContainerWithStarted(ctx context.Context, conn *grpcclient.AgentCo
 		}
 		if out := resp.GetStdoutOutput(); out != nil {
 			recent.stdout = appendRunTail(recent.stdout, out.GetData())
-			if opts.detach && opts.detachedOutput && jsonOutput {
+			if opts.detach && opts.detachedOutput && (jsonOutput || opts.issueReceipt != nil) {
 				// Keep pre-start application logs out of the JSON result.
 				_, _ = os.Stderr.Write(out.GetData())
 			} else {

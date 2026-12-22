@@ -350,7 +350,7 @@ func observeTourRobot(ctx context.Context, port int, profile vm.RobotProfile, na
 	if err := tourRobotRequest(ctx, port, "/api/status", nil, &o); err != nil {
 		return o, err
 	}
-	if err := o.matches(name, profile); err != nil {
+	if err := o.Matches(name, profile); err != nil {
 		return o, err
 	}
 	if !o.Healthy || !o.Ready || len(o.Position) != 3 || len(o.Velocity) != 3 || len(o.Command) != 3 {
