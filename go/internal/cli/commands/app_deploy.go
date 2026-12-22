@@ -15,12 +15,13 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"google.golang.org/grpc"
-
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
+	"google.golang.org/grpc"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -474,7 +475,7 @@ func deployCommand(a deployAnswers) string {
 	add := func(flag string, values ...string) {
 		for _, v := range values {
 			if v != "" {
-				args = append(args, flag, shellQuoteArg(v))
+				args = append(args, flag, agentdial.ShellQuoteArg(v))
 			}
 		}
 	}

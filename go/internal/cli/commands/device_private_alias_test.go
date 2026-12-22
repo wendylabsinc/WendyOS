@@ -10,15 +10,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -235,10 +237,10 @@ func privateAliasConfig(t *testing.T, pins map[string]config.DevicePin) {
 func TestPrivateDeviceAliasFrontDoorLANUsesExplicitIdentity(t *testing.T) {
 	privateAliasConfig(t, nil)
 	stubPrivateAliasNetwork(t, privateAliasSources{lan: []models.LANDevice{privateAliasTestLAN(privateAliasDevice, "jetson")}, cloudErr: errors.New("offline")})
-	oldDial := dialAgentLadderWithCertsFn
-	t.Cleanup(func() { dialAgentLadderWithCertsFn = oldDial })
+	oldDial := cliDial.DialWithCerts
+	t.Cleanup(func() { cliDial.DialWithCerts = oldDial })
 	calls := 0
-	dialAgentLadderWithCertsFn = func(ctx context.Context, target dialTarget, certificates []config.CertificateInfo) (*grpcclient.AgentConnection, error, error) {
+	cliDial.DialWithCerts = func(ctx context.Context, target agentdial.Target, certificates []config.CertificateInfo) (*grpcclient.AgentConnection, error, error) {
 		calls++
 		if target.Expected == nil || target.Expected.Principal != certs.DeviceSPIFFEURI(privateAliasTenant, privateAliasDevice) || len(certificates) != 1 || certificates[0].TenantUUID() != privateAliasTenant {
 			t.Fatalf("unconstrained alias dial %+v", target)
@@ -471,7 +473,7 @@ func TestPrivateDeviceAliasRejectsForeignIdentityInScopedPin(t *testing.T) {
 	stubPrivateAliasNetwork(t, privateAliasSources{})
 	var called atomic.Bool
 	privateAliasLANBrowse = func(context.Context) ([]models.LANDevice, error) { called.Store(true); return nil, nil }
-	if _, matched, err := connectNamedDeviceSelector(context.Background(), "jetson.wendy.internal", true); !matched || !errors.Is(err, errDeviceIdentityRefused) || called.Load() {
+	if _, matched, err := connectNamedDeviceSelector(context.Background(), "jetson.wendy.internal", true); !matched || !errors.Is(err, agentdial.ErrDeviceIdentityRefused) || called.Load() {
 		t.Fatalf("foreign saved binding used discovery: matched=%v err=%v called=%v", matched, err, called.Load())
 	}
 }
@@ -622,7 +624,7 @@ func TestPrivateDeviceAliasScopedSelectorRetainsOrganization(t *testing.T) {
 		return nil, nil
 	}
 	_, matched, err := connectNamedDeviceSelector(context.Background(), saved, true)
-	if !matched || !errors.Is(err, errDeviceIdentityRefused) {
+	if !matched || !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		t.Fatalf("foreign saved default matched=%v err=%v", matched, err)
 	}
 }
@@ -669,16 +671,16 @@ func TestPrivateDeviceAliasLANRefusalDoesNotFallbackToCloud(t *testing.T) {
 		failure   error
 		wantCloud bool
 	}{
-		{"silent endpoint", &noAuthenticatedEndpointError{msg: "unreachable"}, true},
-		{"wrong identity", errDeviceIdentityRefused, false},
-		{"certificate rejected", &noAuthenticatedEndpointError{msg: "certificate", certSeen: true}, false},
+		{"silent endpoint", &agentdial.NoAuthenticatedEndpointError{Msg: "unreachable"}, true},
+		{"wrong identity", agentdial.ErrDeviceIdentityRefused, false},
+		{"certificate rejected", &agentdial.NoAuthenticatedEndpointError{Msg: "certificate", CertSeen: true}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			privateAliasConfig(t, nil)
 			stubPrivateAliasNetwork(t, privateAliasSources{lan: []models.LANDevice{privateAliasTestLAN(privateAliasDevice, "jetson")}, cloud: []*cloudpbv2.Asset{privateAliasTestCloud(privateAliasDevice, "jetson")}})
-			oldDial, oldCloud := dialAgentLadderWithCertsFn, connectDefaultCloudAssetV2Fn
-			t.Cleanup(func() { dialAgentLadderWithCertsFn, connectDefaultCloudAssetV2Fn = oldDial, oldCloud })
-			dialAgentLadderWithCertsFn = func(context.Context, dialTarget, []config.CertificateInfo) (*grpcclient.AgentConnection, error, error) {
+			oldDial, oldCloud := cliDial.DialWithCerts, connectDefaultCloudAssetV2Fn
+			t.Cleanup(func() { cliDial.DialWithCerts, connectDefaultCloudAssetV2Fn = oldDial, oldCloud })
+			cliDial.DialWithCerts = func(context.Context, agentdial.Target, []config.CertificateInfo) (*grpcclient.AgentConnection, error, error) {
 				return nil, nil, tc.failure
 			}
 			cloudCalled := false
@@ -717,7 +719,7 @@ func TestPrivateDeviceAliasMeshReadinessFallback(t *testing.T) {
 		{"generic outage", status.Error(codes.Unavailable, "outage"), false},
 		{"unauthenticated", status.Error(codes.Unauthenticated, "certificate"), false},
 		{"permission denied", status.Error(codes.PermissionDenied, "denied"), false},
-		{"identity refused", errDeviceIdentityRefused, false},
+		{"identity refused", agentdial.ErrDeviceIdentityRefused, false},
 		{"joined denial", errors.Join(readiness("OPERATOR_NO_PEERS"), status.Error(codes.PermissionDenied, "denied")), false},
 	} {
 		for _, path := range []string{"Cloud", "none", "canceled"} {
@@ -736,10 +738,10 @@ func TestPrivateDeviceAliasMeshReadinessFallback(t *testing.T) {
 					}
 					return nil, true, tc.failure
 				}
-				oldLAN, oldCloud := dialAgentLadderWithCertsFn, connectDefaultCloudAssetV2Fn
-				t.Cleanup(func() { dialAgentLadderWithCertsFn, connectDefaultCloudAssetV2Fn = oldLAN, oldCloud })
+				oldLAN, oldCloud := cliDial.DialWithCerts, connectDefaultCloudAssetV2Fn
+				t.Cleanup(func() { cliDial.DialWithCerts, connectDefaultCloudAssetV2Fn = oldLAN, oldCloud })
 				calls := 0
-				dialAgentLadderWithCertsFn = func(_ context.Context, target dialTarget, _ []config.CertificateInfo) (*grpcclient.AgentConnection, error, error) {
+				cliDial.DialWithCerts = func(_ context.Context, target agentdial.Target, _ []config.CertificateInfo) (*grpcclient.AgentConnection, error, error) {
 					calls++
 					if target.Expected == nil || target.Expected.Principal != certs.DeviceSPIFFEURI(privateAliasTenant, privateAliasDevice) {
 						t.Fatal("fallback lost selected identity")
@@ -801,9 +803,9 @@ func TestPrivateDeviceAliasGivesLANTheHeadStart(t *testing.T) {
 			return []models.LANDevice{privateAliasTestLAN(privateAliasDevice, "jetson")}, nil
 		}
 	}
-	oldLAN, oldCloud := dialAgentLadderWithCertsFn, connectDefaultCloudAssetV2Fn
-	t.Cleanup(func() { dialAgentLadderWithCertsFn, connectDefaultCloudAssetV2Fn = oldLAN, oldCloud })
-	dialAgentLadderWithCertsFn = func(context.Context, dialTarget, []config.CertificateInfo) (*grpcclient.AgentConnection, error, error) {
+	oldLAN, oldCloud := cliDial.DialWithCerts, connectDefaultCloudAssetV2Fn
+	t.Cleanup(func() { cliDial.DialWithCerts, connectDefaultCloudAssetV2Fn = oldLAN, oldCloud })
+	cliDial.DialWithCerts = func(context.Context, agentdial.Target, []config.CertificateInfo) (*grpcclient.AgentConnection, error, error) {
 		return privateAliasTestAgent(), nil, nil
 	}
 	connectDefaultCloudAssetV2Fn = func(context.Context, *config.AuthConfig, *cloudpbv2.Asset, string) (*grpcclient.AgentConnection, error) {

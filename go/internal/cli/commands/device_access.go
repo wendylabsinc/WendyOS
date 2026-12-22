@@ -15,9 +15,9 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/localkey"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -54,7 +54,7 @@ func newDeviceAccessCmd() *cobra.Command {
 				"Closing the device lets only trusted keys in: this computer's key becomes its owner, and every other computer needs an owner to add its key"); !ok {
 				return err
 			}
-			key, err := localOperatorKeyFn()
+			key, err := cliDial.LocalOperatorKey()
 			if err != nil {
 				return err
 			}
@@ -159,7 +159,7 @@ func runDeviceAccessOpen(ctx context.Context, c agentpbv2.WendyAccessServiceClie
 	// The device no longer serves its key port; a pin on it would refuse
 	// every later plaintext connection.
 	if spki := conn.LocalDeviceKey(); spki != nil {
-		store, err := openLocalPinStoreFn()
+		store, err := cliDial.OpenLocalPinStore()
 		if err == nil {
 			err = store.ForgetLocal(spki)
 		}
@@ -401,7 +401,7 @@ func trustedKeyView(k *agentpbv2.TrustedKey, mine string) trustedKeyJSON {
 // thisComputerFingerprint is the local key's fingerprint, "" without one.
 // Listing needs the owner key, so the key exists whenever this matters.
 func thisComputerFingerprint() string {
-	key, err := localOperatorKeyFn()
+	key, err := cliDial.LocalOperatorKey()
 	if err != nil {
 		return ""
 	}

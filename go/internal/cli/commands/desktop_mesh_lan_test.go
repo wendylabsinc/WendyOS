@@ -5,13 +5,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 	"io"
 	"net"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
@@ -19,6 +19,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 	"github.com/wendylabsinc/wendy/go/internal/testutil/deliverypki"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
@@ -283,7 +284,7 @@ func TestDesktopMeshLANAuthenticatesExactDeviceAndPins(t *testing.T) {
 			go server.Serve(listener)
 			t.Cleanup(func() { server.Stop(); listener.Close() })
 			if mode == "saved pin mismatch" {
-				if err := openPinStore().CheckAndUpdate(pki.Mint(t, deliverypki.TargetPrincipal).Leaf, "previous key"); err != nil {
+				if err := agentdial.OpenPinStore().CheckAndUpdate(pki.Mint(t, deliverypki.TargetPrincipal).Leaf, "previous key"); err != nil {
 					t.Fatal(err)
 				}
 			}

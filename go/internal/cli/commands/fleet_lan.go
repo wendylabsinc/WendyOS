@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 )
@@ -168,7 +168,7 @@ func targetForDevice(dev models.LANDevice) fleetTarget {
 		ID:      dev.Hostname,
 		Address: addr,
 		connect: func(ctx context.Context) (*grpcclient.AgentConnection, error) {
-			conn, _, err := connectWithAutoTLSDiagnosticsKeyed(ctx, addr, pinKeyForLANDevice(&dev))
+			conn, _, err := cliDial.ConnectKeyed(ctx, addr, pinKeyForLANDevice(&dev))
 			return conn, err
 		},
 	}

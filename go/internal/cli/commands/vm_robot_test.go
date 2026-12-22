@@ -646,9 +646,9 @@ func TestRobotReconcileDoesNotSilentlyUpgradePinnedSource(t *testing.T) {
 
 func robotTestRunningVM(t *testing.T, name string, profile vm.RobotProfile) *grpcclient.AgentConnection {
 	t.Helper()
-	previousStatuses, previousPort := vmStatusesFn, robotSandboxPort
-	t.Cleanup(func() { vmStatusesFn, robotSandboxPort = previousStatuses, previousPort })
-	vmStatusesFn = func() ([]vm.Status, error) {
+	previousStatuses, previousPort := cliDial.VMStatuses, robotSandboxPort
+	t.Cleanup(func() { cliDial.VMStatuses, robotSandboxPort = previousStatuses, previousPort })
+	cliDial.VMStatuses = func() ([]vm.Status, error) {
 		return []vm.Status{{Name: name, Running: true, State: vm.State{
 			NetMode: vm.NetUser, AgentPort: 50053, CPUs: profile.CPUs, MemoryMiB: profile.MemoryMiB,
 		}}}, nil
@@ -819,7 +819,7 @@ func TestRobotResourceMismatchFailsBeforeContactingTheRuntime(t *testing.T) {
 		store := robotTestStore(t)
 		profile := robotTestProfile(t, store, "robot")
 		conn := robotTestRunningVM(t, "robot", profile)
-		vmStatusesFn = func() ([]vm.Status, error) {
+		cliDial.VMStatuses = func() ([]vm.Status, error) {
 			return []vm.Status{{Name: "robot", Running: true, State: vm.State{NetMode: vm.NetUser, AgentPort: 50053, CPUs: resources.cpus, MemoryMiB: resources.memory}}}, nil
 		}
 		err := managedRobots().ValidateResources(conn, profile)

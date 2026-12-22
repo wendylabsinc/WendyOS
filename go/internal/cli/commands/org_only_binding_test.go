@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
@@ -28,7 +29,7 @@ func TestOrgOnlyBindingRefusalNamesUnpin(t *testing.T) {
 	defer cancel()
 
 	// Nothing listens here: the refusal is decided before any dial.
-	conn, _, err := dialAgentLadderWithCerts(ctx, newDialTarget("old-robot.local", "127.0.0.1:1"), []config.CertificateInfo{cert})
+	conn, _, err := cliDial.WithCerts(ctx, cliDial.NewTarget("old-robot.local", "127.0.0.1:1"), []config.CertificateInfo{cert})
 	if conn != nil {
 		conn.Close()
 		t.Fatal("connected to a device no saved identity could verify")
@@ -51,7 +52,7 @@ func TestOrgOnlyBindingRefusalNamesUnpin(t *testing.T) {
 // nothing, because no connection is ever attempted.
 func TestDiscoveryExplainsOrgOnlyBinding(t *testing.T) {
 	dev := models.LANDevice{Hostname: "old-robot.local", DisplayName: "old-robot"}
-	failure := lanProbeFailure(dev, errors.Join(orgOnlyBindingError{key: "old-robot.local"}, errors.New("rpc error: code = Unavailable")), certsForOrgs(1))
+	failure := lanProbeFailure(dev, errors.Join(agentdial.OrgOnlyBindingError{Key: "old-robot.local"}, errors.New("rpc error: code = Unavailable")), certsForOrgs(1))
 	if failure == nil || !strings.Contains(failure.Message, "names an organization but no device") {
 		t.Fatalf("discovery did not explain the saved binding: %+v", failure)
 	}
@@ -60,7 +61,7 @@ func TestDiscoveryExplainsOrgOnlyBinding(t *testing.T) {
 		t.Fatalf("next steps = %q, want %q", failure.NextSteps, want)
 	}
 	// A name with terminal controls is never pasted into a command.
-	failure = lanProbeFailure(dev, orgOnlyBindingError{key: "old\x1b[2Jrobot.local"}, certsForOrgs(1))
+	failure = lanProbeFailure(dev, agentdial.OrgOnlyBindingError{Key: "old\x1b[2Jrobot.local"}, certsForOrgs(1))
 	if failure == nil || len(failure.NextSteps) != 1 || strings.Contains(failure.NextSteps[0], "\x1b") || strings.Contains(failure.Message, "\x1b") {
 		t.Fatalf("discovery rendered an unsafe binding name: %+v", failure)
 	}

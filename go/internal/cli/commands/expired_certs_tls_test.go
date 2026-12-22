@@ -82,11 +82,11 @@ func TestExpiredCertsOnFallbackTLS(t *testing.T) {
 			setPinCache(t)
 			withTempCertOrderCache(t)
 			primary := deadAgentAddr(t)
-			target := newDialTarget("cert-fallback.local", primary)
+			target := cliDial.NewTarget("cert-fallback.local", primary)
 			target.Candidates = []string{primary, listener.Addr().String()}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			conn, _, err := dialAgentLadderWithCerts(ctx, target, stored)
+			conn, _, err := cliDial.WithCerts(ctx, target, stored)
 			if conn != nil {
 				defer conn.Close()
 			}

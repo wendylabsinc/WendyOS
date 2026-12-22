@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/enrollflow"
@@ -12,7 +13,7 @@ import (
 type enrollmentBindingRecorderKey struct{}
 
 func enrollmentBinding() enrollflow.Binding {
-	return enrollflow.Binding{Pins: openPinStore, Local: openLocalPinStoreFn, AddressKey: pinKeyForAddr}
+	return enrollflow.Binding{Pins: agentdial.OpenPinStore, Local: cliDial.OpenLocalPinStore, AddressKey: cliDial.PinKeyForAddr}
 }
 
 func verifyAndSaveEnrollment(ctx context.Context, prior *grpcclient.AgentConnection, auth *config.AuthConfig, identity *certs.WendyIdentity, name string) (*grpcclient.AgentConnection, error) {

@@ -22,9 +22,9 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/mtls"
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	"github.com/wendylabsinc/wendy/go/internal/cli/closedtest"
-	"github.com/wendylabsinc/wendy/go/internal/shared/localkey"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/localkey"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc"
@@ -68,9 +68,9 @@ func mustRun(t *testing.T, addr string, want string, args ...string) string {
 
 func useComputerKey(t *testing.T, key crypto.Signer) {
 	t.Helper()
-	orig := localOperatorKeyFn
-	localOperatorKeyFn = func() (crypto.Signer, error) { return key, nil }
-	t.Cleanup(func() { localOperatorKeyFn = orig })
+	orig := cliDial.LocalOperatorKey
+	cliDial.LocalOperatorKey = func() (crypto.Signer, error) { return key, nil }
+	t.Cleanup(func() { cliDial.LocalOperatorKey = orig })
 }
 
 // Every access command against the agent's real access service, role check
@@ -198,7 +198,7 @@ func TestRegistryOverLocalKey(t *testing.T) {
 	t.Cleanup(func() { srv.Close() })
 	regPort := ln.Addr().(*net.TCPAddr).Port
 
-	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", dev.Addr), nil)
+	conn, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", dev.Addr), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +271,7 @@ func TestRegistryOverLocalKeyFallsBackToKeylessHTTP(t *testing.T) {
 	defer srv.Close()
 	regPort := srv.Listener.Addr().(*net.TCPAddr).Port
 
-	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", dev.Addr), nil)
+	conn, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", dev.Addr), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

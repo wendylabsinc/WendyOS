@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/exec"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -59,28 +60,28 @@ func ErrorClass(err error) string {
 		return ""
 	}
 	var missing *errCloudDeviceNotFound
-	var orgMismatch orgMismatchDeviceError
-	var agentDown agentNotListeningError
-	var noLogin missingLoginError
+	var orgMismatch agentdial.OrgMismatchDeviceError
+	var agentDown agentdial.AgentNotListeningError
+	var noLogin agentdial.MissingLoginError
 	var certErr cloudCertError
 	switch {
 	// A SIGTERM outranks whatever the interrupted operation reported: the run
 	// ended because a supervisor stopped it, not because that operation failed.
 	case errors.Is(err, errTerminated):
 		return "terminated"
-	case errors.Is(err, errDeviceIdentityRefused):
+	case errors.Is(err, agentdial.ErrDeviceIdentityRefused):
 		return "device_identity_mismatch"
 	case errors.As(err, &orgMismatch):
 		return "device_org_mismatch"
-	case expiredLoginFrom(err) != nil:
+	case agentdial.ExpiredLoginFrom(err) != nil:
 		return "auth_login_expired"
-	case errors.Is(err, errTLSHandshakeRejected):
+	case errors.Is(err, agentdial.ErrTLSHandshakeRejected):
 		return "device_tls_rejected"
-	case errors.Is(err, errProvisionedAgentUnauthorized):
-		if isTLSCertificateError(err) {
+	case errors.Is(err, agentdial.ErrProvisionedAgentUnauthorized):
+		if agentdial.IsTLSCertificateError(err) {
 			return "device_tls_rejected"
 		}
-		if isReachabilityTimeoutError(err) {
+		if agentdial.IsReachabilityTimeoutError(err) {
 			return "device_unreachable"
 		}
 		return "device_auth_required"
@@ -90,7 +91,7 @@ func ErrorClass(err error) string {
 	// is the missing login, not a device that failed to answer.
 	case errors.As(err, &noLogin):
 		return "auth_required"
-	case errors.Is(err, errNoAuthenticatedEndpoint), errors.Is(err, errDeviceUnreachable), errors.As(err, &agentDown):
+	case errors.Is(err, agentdial.ErrNoAuthenticatedEndpoint), errors.Is(err, errDeviceUnreachable), errors.As(err, &agentDown):
 		return "device_unreachable"
 	case errors.Is(err, config.ErrNotLoggedIn):
 		return "auth_required"

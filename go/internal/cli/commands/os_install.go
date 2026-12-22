@@ -21,6 +21,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
@@ -2376,7 +2378,7 @@ func openWiFiFlag(ssid string) string {
 	if err != nil || c.SSID != ssid || strings.ContainsFunc(ssid, unicode.IsControl) {
 		return "--wifi ssid=<name>"
 	}
-	return "--wifi " + shellQuoteArg(entry)
+	return "--wifi " + agentdial.ShellQuoteArg(entry)
 }
 
 // splitEscaped splits s on sep, honouring `\sep` as a literal separator char.
@@ -2652,7 +2654,7 @@ func resolveInstallDeviceName(ctx context.Context, flagName string, auth *config
 		return resolveDeviceName(flagName, false)
 	}
 	taken := newNameChecker(ctx, auth)
-	org := cachedCloudOrganizationName(auth)
+	org := agentdial.CachedCloudOrganizationName(auth)
 	interactive := isInteractiveTerminal()
 	suggestion := ""
 	if flagName != "" {

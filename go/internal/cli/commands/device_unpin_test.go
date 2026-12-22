@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
@@ -246,18 +247,18 @@ func TestSPKIRefusalAcceptClearsTheEntry(t *testing.T) {
 	seedSPKIPin(t, "urn:wendy:org:7:asset:42")
 
 	// The IP-dial shape: the ladder knows only the address it dialed.
-	err := spkiRefusal("192.168.1.9", &devicepin.PinMismatchError{
+	err := agentdial.SpkiRefusal("192.168.1.9", &devicepin.PinMismatchError{
 		Key: "urn:wendy:org:7:asset:42", DisplayName: "orin",
 		Want: "sha256:aaa", Got: "sha256:bbb",
 	})
 
 	// Accepting the new key at the prompt must clear the entry that caused the
 	// refusal, or the next dial refuses identically.
-	var refusal *deviceIdentityRefusalError
-	if !errors.As(err, &refusal) || refusal.accept == nil {
+	var refusal *agentdial.DeviceIdentityRefusalError
+	if !errors.As(err, &refusal) || refusal.Accept == nil {
 		t.Fatalf("refusal %v cannot be accepted", err)
 	}
-	if acceptErr := refusal.accept(); acceptErr != nil {
+	if acceptErr := refusal.Accept(); acceptErr != nil {
 		t.Fatal(acceptErr)
 	}
 	if _, ok := readSPKIPins(t)["urn:wendy:org:7:asset:42"]; ok {

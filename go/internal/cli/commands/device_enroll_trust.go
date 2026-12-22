@@ -6,13 +6,17 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -109,15 +113,15 @@ func connectUnboundSetupTarget(ctx context.Context, pinKey, addr string, extraCa
 	if err != nil {
 		return nil, true, err
 	}
-	if _, _, pinned := lookupPin(cfg, pinKey); pinned {
+	if _, _, pinned := agentdial.LookupPin(cfg, pinKey); pinned {
 		return nil, false, nil
 	}
 	// A device key pinned locally (Closed when last reached) is a saved
 	// identity too; the ladder refuses to reach it in the clear.
 	if pinKey != "" {
-		store, err := openLocalPinStoreFn()
+		store, err := cliDial.OpenLocalPinStore()
 		if err != nil {
-			return nil, true, refuseIdentity("cannot check the device key for %q: %v", pinKey, err)
+			return nil, true, agentdial.RefuseIdentity("cannot check the device key for %q: %v", pinKey, err)
 		}
 		if store.Has(devicepin.LocalPinKey(pinKey)) {
 			return nil, false, nil
@@ -127,7 +131,7 @@ func connectUnboundSetupTarget(ctx context.Context, pinKey, addr string, extraCa
 		// The ordinary ladder already dials plaintext without certificates.
 		return nil, false, nil
 	}
-	conn, err := connectEnrollmentPlaintext(ctx, append(resolveAddrCandidates(ctx, addr), extraCandidates...))
+	conn, err := connectEnrollmentPlaintext(ctx, append(cliDial.ResolveAddrCandidates(ctx, addr), extraCandidates...))
 	if err != nil {
 		// A Closed device refuses a caller without a key (PermissionDenied).
 		if (wifi && ctx.Err() == nil) || (!wifi && status.Code(err) == codes.PermissionDenied) {
@@ -135,9 +139,9 @@ func connectUnboundSetupTarget(ctx context.Context, pinKey, addr string, extraCa
 		}
 		return nil, true, err
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, agentPlaintextProbeTimeout)
+	probeCtx, cancel := context.WithTimeout(ctx, agentdial.AgentPlaintextProbeTimeout)
 	defer cancel()
-	state, err := deviceProvisioning(probeCtx, conn)
+	state, err := agentdial.DeviceProvisioning(probeCtx, conn)
 	if err != nil || state.GetNotProvisioned() == nil {
 		conn.Close()
 		if wifi && ctx.Err() == nil {
@@ -180,21 +184,21 @@ func recoverEnrollmentTrust(ctx context.Context, cause error) (*SelectedDevice, 
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	var failure *noAuthenticatedEndpointError
+	var failure *agentdial.NoAuthenticatedEndpointError
 	if jsonOutput || !isInteractiveTerminal() || !errors.As(cause, &failure) ||
-		failure.certSeen || failure.pinKey == "" || failure.pinnedKey == "" || len(failure.candidates) == 0 {
+		failure.CertSeen || failure.PinKey == "" || failure.PinnedKey == "" || len(failure.Candidates) == 0 {
 		return nil, nil, cause
 	}
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, nil, fmt.Errorf("loading saved device identity: %w", err)
 	}
-	pin, key, ok := lookupPin(cfg, failure.pinKey)
-	if !ok || key != failure.pinnedKey {
-		return nil, nil, fmt.Errorf("saved identity for %q changed; retry enrollment", failure.pinKey)
+	pin, key, ok := agentdial.LookupPin(cfg, failure.PinKey)
+	if !ok || key != failure.PinnedKey {
+		return nil, nil, fmt.Errorf("saved identity for %q changed; retry enrollment", failure.PinKey)
 	}
-	trust := &enrollmentTrust{pinKey: failure.pinKey, pinnedKey: key, pin: pin}
-	fmt.Fprintf(os.Stderr, "Device %q did not answer with an authenticated identity.\n", failure.pinKey)
+	trust := &enrollmentTrust{pinKey: failure.PinKey, pinnedKey: key, pin: pin}
+	fmt.Fprintf(os.Stderr, "Device %q did not answer with an authenticated identity.\n", failure.PinKey)
 	fmt.Fprintln(os.Stderr, "Trusting it allows enrollment over an unauthenticated connection. Its previous saved identity will be cleared only after enrollment succeeds.")
 	accepted, err := confirmEnrollmentTrustFn()
 	if errors.Is(err, tui.ErrCancelled) {
@@ -212,13 +216,13 @@ func recoverEnrollmentTrust(ctx context.Context, cause error) (*SelectedDevice, 
 
 	// The failed authenticated dial captured these addresses. Do not reopen
 	// the picker or consult a newly selected default after consent.
-	conn, err := connectEnrollmentPlaintext(ctx, failure.candidates)
+	conn, err := connectEnrollmentPlaintext(ctx, failure.Candidates)
 	if err != nil {
-		return nil, nil, fmt.Errorf("connecting to trusted device %q for enrollment: %w", failure.pinKey, err)
+		return nil, nil, fmt.Errorf("connecting to trusted device %q for enrollment: %w", failure.PinKey, err)
 	}
 	// This connection is authorized only for the enrollment callback. Giving
 	// it a PinKey would reapply the old identity before enrollment can replace it.
-	conn.DevicePinKey = failure.pinKey
+	conn.DevicePinKey = failure.PinKey
 	return &SelectedDevice{Agent: conn}, trust, nil
 }
 
@@ -228,11 +232,11 @@ func connectEnrollmentPlaintext(ctx context.Context, candidates []string) (*grpc
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		conn, err := plaintextConnectFn(ctx, addr)
+		conn, err := cliDial.ConnectPlaintext(ctx, addr)
 		if err == nil {
 			// Connect is lazy. Require a live agent before sending enrollment
 			// material, and give each candidate a bounded probe.
-			probeCtx, cancel := context.WithTimeout(ctx, agentPlaintextProbeTimeout)
+			probeCtx, cancel := context.WithTimeout(ctx, agentdial.AgentPlaintextProbeTimeout)
 			version, probeErr := conn.AgentService.GetAgentVersion(probeCtx, &agentpb.GetAgentVersionRequest{})
 			cancel()
 			if probeErr == nil {
@@ -253,7 +257,7 @@ func connectEnrollmentPlaintext(ctx context.Context, candidates []string) (*grpc
 func (t *enrollmentTrust) clearPreviousIdentity() error {
 	var cleared []clearedPin
 	err := config.Update(func(cfg *config.Config) (bool, error) {
-		pin, key, ok := lookupPin(cfg, t.pinKey)
+		pin, key, ok := agentdial.LookupPin(cfg, t.pinKey)
 		if !ok || key != t.pinnedKey || pin != t.pin {
 			return false, fmt.Errorf("saved identity for %q changed during enrollment", t.pinKey)
 		}

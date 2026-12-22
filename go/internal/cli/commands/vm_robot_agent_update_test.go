@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentupgrade"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 )
@@ -59,7 +60,7 @@ func TestRobotAgentUpdatePromptAcceptanceReconnectsAndContinues(t *testing.T) {
 				}
 				if kind == vm.RobotKindRosmasterR2 {
 					// A restart may drop the upload stream before its ack arrives.
-					return "", errAgentUpdateUnconfirmed
+					return "", agentupgrade.ErrUnconfirmed
 				}
 				return "", nil
 			}

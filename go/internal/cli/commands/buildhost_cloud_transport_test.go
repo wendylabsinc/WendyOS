@@ -11,7 +11,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/remotebuild"
 	"io"
 	"math/big"
 	"net"
@@ -23,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
@@ -30,7 +30,10 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/legacycertproof"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/remotebuild"
+
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -255,19 +258,19 @@ func newFallbackTransportFixture(t *testing.T) *fallbackTransportFixture {
 	}
 	closedAddress := refused.Addr().String()
 	refused.Close()
-	oldLookup, oldBrowse, oldDiscover := osLookupHostFn, lanBrowseFn, discoverLANDevices
-	oldUSB, oldFind, oldDial := usbDirectCandidatesFn, findDeviceByIDFn, dialAgentLadderFn
+	oldLookup, oldBrowse, oldDiscover := cliDial.LookupHost, cliDial.BrowseLAN, discoverLANDevices
+	oldUSB, oldFind, oldDial := usbDirectCandidatesFn, findDeviceByIDFn, cliDial.DialTarget
 	oldCloud, oldFresh := connectCloudLookupFn, ensureFreshCertificateFn
 	oldBroker, oldStart := connectSessionBrokerFn, startSessionBrokerFn
 	t.Cleanup(func() {
-		osLookupHostFn, lanBrowseFn, discoverLANDevices = oldLookup, oldBrowse, oldDiscover
-		usbDirectCandidatesFn, findDeviceByIDFn, dialAgentLadderFn = oldUSB, oldFind, oldDial
+		cliDial.LookupHost, cliDial.BrowseLAN, discoverLANDevices = oldLookup, oldBrowse, oldDiscover
+		usbDirectCandidatesFn, findDeviceByIDFn, cliDial.DialTarget = oldUSB, oldFind, oldDial
 		connectCloudLookupFn, ensureFreshCertificateFn = oldCloud, oldFresh
 		connectSessionBrokerFn, startSessionBrokerFn = oldBroker, oldStart
 	})
-	osLookupHostFn = func(context.Context, string) ([]string, error) { return []string{"127.0.0.1"}, nil }
-	lanBrowseFn = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
-	discoverLANDevices = lanBrowseFn
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) { return []string{"127.0.0.1"}, nil }
+	cliDial.BrowseLAN = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
+	discoverLANDevices = cliDial.BrowseLAN
 	usbDirectCandidatesFn = func() []discovery.USBDirectCandidate { return nil }
 	findDeviceByIDFn = func(context.Context, string) *SelectedDevice { return nil }
 	connectSessionBrokerFn = func(context.Context, string, certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
@@ -275,7 +278,7 @@ func newFallbackTransportFixture(t *testing.T) *fallbackTransportFixture {
 	}
 	startSessionBrokerFn = func(string, *grpcclient.AgentConnection) error { return nil }
 	ensureFreshCertificateFn = func(context.Context, *config.AuthConfig) error { return nil }
-	dialAgentLadderFn = func(ctx context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	cliDial.DialTarget = func(ctx context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		name := target.PinKey
 		agent := f.agents[name]
 		if agent == nil {

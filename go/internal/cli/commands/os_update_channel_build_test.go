@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentupgrade"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -129,7 +130,7 @@ func TestStableUpdateTakesANightlyAgentBackWithTheOS(t *testing.T) {
 			var asked bool
 			performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
 				asked = true
-				return "", agentUpdateTerminalError(status.Error(codes.FailedPrecondition, "an agent update is being verified; retry in a few minutes"))
+				return "", agentupgrade.TerminalError(status.Error(codes.FailedPrecondition, "an agent update is being verified; retry in a few minutes"))
 			}
 			device := &prImageDevice{agentVersion: "2026.12.19-212814", running: channelNightly, image: channelRelease, osVersion: "WendyOS-" + channelRelease}
 			if tc.running != "" {
@@ -268,7 +269,7 @@ func TestReleaseAgentLostAcknowledgement(t *testing.T) {
 					device.agent = "new-sha"
 					device.mu.Unlock()
 				}
-				return "new-sha", errAgentUpdateUnconfirmed
+				return "new-sha", agentupgrade.ErrUnconfirmed
 			}
 			out, err := runPRUpdate(t, device, newOSUpdateCmd)
 			if err != nil || !called || strings.Contains(out, "still runs agent 2026.12.19-212814") == landed || strings.Contains(out, "kept agent") {
@@ -294,7 +295,7 @@ func TestTheAgentTakeBackRetriesADroppedUpload(t *testing.T) {
 		performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
 			tries++
 			if tries == 1 {
-				return "release-sha", errAgentUpdateUnconfirmed
+				return "release-sha", agentupgrade.ErrUnconfirmed
 			}
 			device.mu.Lock()
 			device.agent = "release-sha"
@@ -318,7 +319,7 @@ func TestARejectedReleaseAgentIsNotRetried(t *testing.T) {
 	tries := 0
 	performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
 		tries++
-		return "", &agentRejectedError{v: agentVerdict{Running: "2026.12.19-212814"}}
+		return "", &agentupgrade.RejectedError{Verdict: agentupgrade.Verdict{Running: "2026.12.19-212814"}}
 	}
 	out, err := runPRUpdate(t, device, newOSUpdateCmd)
 	if err != nil || tries != 1 || !strings.Contains(out, "kept agent 2026.12.19-212814") {
@@ -340,7 +341,7 @@ func TestAReleaseAgentOnTrialIsNotCountedAsSwitched(t *testing.T) {
 		device.mu.Lock()
 		device.agent, device.onTrial = "release-sha", true
 		device.mu.Unlock()
-		return "release-sha", errAgentUpdateUnconfirmed
+		return "release-sha", agentupgrade.ErrUnconfirmed
 	}
 	out, err := runPRUpdate(t, device, newOSUpdateCmd)
 	if err != nil || tries != 1 || strings.Contains(out, "Agent is back on the release") || !strings.Contains(out, "still testing agent") {
@@ -404,9 +405,9 @@ func TestTakeBackChecksLateRejectionAgainstUploadedSHA(t *testing.T) {
 			performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
 				uploads++
 				if uploads == 1 {
-					return "release-sha", errAgentUpdateUnconfirmed
+					return "release-sha", agentupgrade.ErrUnconfirmed
 				}
-				return "", &agentUpdatesPausedError{reason: "updates paused"}
+				return "", &agentupgrade.UpdatesPausedError{Reason: "updates paused"}
 			}
 			out := captureStdout(t, func() { takeAgentBackToRelease(context.Background(), prior) })
 			if uploads != tc.wantUploads || strings.Contains(out, "trial failed") != (tc.rejectedSHA == "release-sha") || !strings.Contains(out, nightly) {
@@ -438,7 +439,7 @@ func TestTakeBackUploadRefusals(t *testing.T) {
 			uploads := 0
 			performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
 				uploads++
-				return "release-sha", agentUpdateTerminalError(status.Error(tc.code, tc.message))
+				return "release-sha", agentupgrade.TerminalError(status.Error(tc.code, tc.message))
 			}
 			out, err := runPRUpdate(t, device, newOSUpdateCmd)
 			if err != nil || uploads != tc.wantUploads || !strings.Contains(out, tc.message) {

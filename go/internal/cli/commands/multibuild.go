@@ -20,6 +20,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectcheck"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -66,40 +67,7 @@ func resolveBuildConcurrency(buildCount, override int) int {
 }
 
 func resolveServiceSubset(services map[string]*appconfig.ServiceConfig, only string) (map[string]*appconfig.ServiceConfig, error) {
-	if only == "" {
-		return services, nil
-	}
-
-	svc, ok := services[only]
-	if !ok {
-		return nil, fmt.Errorf("--service %q not found in services map", only)
-	}
-
-	subset := map[string]*appconfig.ServiceConfig{only: svc}
-	var walk func(name string) error
-	walk = func(name string) error {
-		svc, ok := services[name]
-		if !ok || svc == nil {
-			return nil
-		}
-		for _, dep := range svc.DependsOn {
-			if _, seen := subset[dep]; !seen {
-				depSvc, ok := services[dep]
-				if !ok {
-					return fmt.Errorf("service %q depends on unknown service %q", name, dep)
-				}
-				subset[dep] = depSvc
-				if err := walk(dep); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-	if err := walk(only); err != nil {
-		return nil, err
-	}
-	return subset, nil
+	return projectcheck.ServiceSubset(services, only)
 }
 
 // serviceTopoOrder delegates to the shared appconfig package.

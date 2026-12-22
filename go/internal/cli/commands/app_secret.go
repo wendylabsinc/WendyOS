@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
@@ -233,7 +234,7 @@ func (op *registryOp) listSecrets(ctx context.Context, appID string, out io.Writ
 		return err
 	}
 	if len(names) == 0 {
-		_, _ = fmt.Fprintf(out, "%s has no secrets. Set one with: wendy app secret set %s\n", appID, shellQuoteArg(appID+"/<NAME>"))
+		_, _ = fmt.Fprintf(out, "%s has no secrets. Set one with: wendy app secret set %s\n", appID, agentdial.ShellQuoteArg(appID+"/<NAME>"))
 		return nil
 	}
 	people := op.people(ctx)
@@ -329,7 +330,7 @@ func (op *registryOp) shareSecret(ctx context.Context, ref registrycrypto.Secret
 			return err
 		}
 		if secrets[ref.Name] == nil {
-			return usageErrorf("%s has no secret %s. See them with: wendy app secret list %s", ref.AppID, ref.Name, shellQuoteArg(ref.AppID))
+			return usageErrorf("%s has no secret %s. See them with: wendy app secret list %s", ref.AppID, ref.Name, agentdial.ShellQuoteArg(ref.AppID))
 		}
 		ref.Version = secrets[ref.Name].GetVersion()
 	}
@@ -533,7 +534,7 @@ func (op *registryOp) heldSecret(ctx context.Context, ref registrycrypto.SecretR
 // explains only an item the caller may read.
 func lockedSecret(m *cloudpb.MissingAccess, ref registrycrypto.SecretRef) error {
 	item := fmt.Sprintf("secret %s version %d", ref.Name, ref.Version)
-	share := fmt.Sprintf("They run: wendy app secret share %s", shellQuoteArg(fmt.Sprintf("%s/%s@%d", ref.AppID, ref.Name, ref.Version)))
+	share := fmt.Sprintf("They run: wendy app secret share %s", agentdial.ShellQuoteArg(fmt.Sprintf("%s/%s@%d", ref.AppID, ref.Name, ref.Version)))
 	switch {
 	case m == nil:
 		return fmt.Errorf("this computer cannot open %s of %s. Check the version and your access to the app", item, ref.AppID)
@@ -670,7 +671,7 @@ func (op *registryOp) selectSecrets(ctx context.Context, appID string, current [
 			}
 		}
 		if known[name] == nil {
-			return nil, usageErrorf("%s has no secret %s. Set it first: wendy app secret set %s", appID, name, shellQuoteArg(appID+"/"+name))
+			return nil, usageErrorf("%s has no secret %s. Set it first: wendy app secret set %s", appID, name, agentdial.ShellQuoteArg(appID+"/"+name))
 		}
 		want[name] = known[name].GetVersion()
 	}

@@ -10,52 +10,13 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
-
-// cloudGRPCForOrg returns the cloud gRPC endpoint of the auth session that owns
-// a certificate for orgID, or "" if none is found. It maps the org carried by
-// the verifying mTLS cert back to the cloud host that issued it.
-func cloudGRPCForOrg(cfg *config.Config, orgID int) string {
-	if orgID <= 0 {
-		return ""
-	}
-	for _, auth := range cfg.Auth {
-		for _, c := range auth.Certificates {
-			if c.OrganizationID == orgID {
-				return auth.CloudGRPC
-			}
-		}
-	}
-	return ""
-}
-
-// UUID sessions all have org ID zero. Match their tenant, never whichever
-// numeric-zero session happens to be first in the saved auth contexts.
-func cloudGRPCForIdentity(cfg *config.Config, obs observedDeviceIdentity) string {
-	if obs.principal == "" {
-		return cloudGRPCForOrg(cfg, obs.orgID)
-	}
-	identity, err := certs.ParsePrincipal(obs.principal)
-	if err != nil {
-		return ""
-	}
-	for _, auth := range cfg.Auth {
-		for _, certificate := range auth.Certificates {
-			if certificate.TenantUUID() == identity.TenantUUID {
-				return auth.CloudGRPC
-			}
-		}
-	}
-	// A legacy operator session can verify a device renewed onto the tenant
-	// PKI before that session itself acquires a tenant principal. Preserve its
-	// positive numeric-org mapping; org zero never gets this fallback.
-	return cloudGRPCForOrg(cfg, obs.orgID)
-}
 
 func displayCloud(c string) string {
 	if c == "" {
@@ -64,55 +25,31 @@ func displayCloud(c string) string {
 	return c
 }
 
-// observedDeviceIdentity is what a live connection actually proved about the
-// device answering at a hostname. All of it comes from a certificate the CLI
-// verified, or — when mTLS is false — from the absence of any certificate at
-// all, which is itself the signal enforceDeviceIdentity acts on.
-type observedDeviceIdentity struct {
-	// mTLS is true when the connection was authenticated. False means the
-	// device answered unauthenticated: it is not provisioned.
-	mTLS bool
-	// orgID is the organisation of the CLI certificate that authenticated.
-	orgID int
-	// assetID is the device's asset id from the verified server cert — the
-	// name of its tenant SPIFFE principal, or the legacy
-	// "urn:wendy:org:<org>:asset:<assetID>" SAN on an old chain. Empty when the
-	// agent's certificate carries no asset identity.
-	assetID string
-	// principal is the full tenant SPIFFE principal, when the cert carries one.
-	// Recorded into the pin so an unpin can reach the SPKI entry it keys.
-	principal string
-	// identityErr records a UUID connection whose verified server identity
-	// cannot be bound to its authenticated operator tenant. It must not turn
-	// into an org-zero, assetless first-use pin.
-	identityErr error
-}
-
 // observeDeviceIdentityFn is a seam over observeDeviceIdentity: only a real
 // TLS handshake can set the verified server identity it reads, so a test of
 // the paths that enforce a pin stubs the reading instead.
 var observeDeviceIdentityFn = observeDeviceIdentity
 
 // observeDeviceIdentity reads what conn proved about the device it reached.
-func observeDeviceIdentity(conn *grpcclient.AgentConnection) observedDeviceIdentity {
+func observeDeviceIdentity(conn *grpcclient.AgentConnection) agentdial.ObservedIdentity {
 	if conn == nil || !conn.IsMTLS || conn.CertInfo == nil {
-		return observedDeviceIdentity{}
+		return agentdial.ObservedIdentity{}
 	}
-	obs := observedDeviceIdentity{mTLS: true, orgID: conn.CertInfo.OrganizationID}
+	obs := agentdial.ObservedIdentity{MTLS: true, OrgID: conn.CertInfo.OrganizationID}
 	id, verified := conn.ObservedServerIdentity()
 	if tenant := conn.CertInfo.TenantUUID(); tenant != "" {
 		parsed, err := certs.ParsePrincipal(id.Principal)
 		if !verified || err != nil || parsed.TenantUUID != tenant || id.TenantUUID != tenant ||
 			parsed.EntityType != certs.EntityAsset || parsed.EntityType != id.EntityType || parsed.EntityID != id.EntityID {
-			obs.identityErr = fmt.Errorf("verified device identity does not match authenticated tenant %s", tenant)
+			obs.IdentityErr = fmt.Errorf("verified device identity does not match authenticated tenant %s", tenant)
 			return obs
 		}
 	}
 	// Only an "asset" entity is a device; a "user" URN on a server cert would
 	// be a misissued certificate, and pinning it would be meaningless.
 	if verified && id.EntityType == certs.EntityAsset {
-		obs.assetID = id.EntityID
-		obs.principal = id.Principal
+		obs.AssetID = id.EntityID
+		obs.Principal = id.Principal
 	}
 	return obs
 }
@@ -137,7 +74,7 @@ func enforceDevicePinAt(hostname, dialAddr string, conn *grpcclient.AgentConnect
 	// No key, no pin: the caller reached something whose address is not an
 	// identity, such as a VM behind a loopback forward.
 	if hostname != "" {
-		if err := enforceDeviceIdentityAt(hostname, typedVMBarePinKey(hostname, dialAddr), observeDeviceIdentityFn(conn)); err != nil {
+		if err := enforceDeviceIdentityAt(hostname, agentdial.TypedVMBarePinKey(hostname, dialAddr), observeDeviceIdentityFn(conn)); err != nil {
 			return err
 		}
 	}
@@ -206,7 +143,7 @@ func noSavedIdentityNotice(name string, mTLS bool) string {
 // out-of-the-box case and passes silently. It is best-effort about local state:
 // a config read/write/lock failure never blocks an already-verified connection
 // — and never skips the check either (see the read-only fallback below).
-func enforceDeviceIdentity(hostname string, obs observedDeviceIdentity) error {
+func enforceDeviceIdentity(hostname string, obs agentdial.ObservedIdentity) error {
 	return enforceDeviceIdentityAt(hostname, "", obs)
 }
 
@@ -214,7 +151,7 @@ func enforceDeviceIdentity(hostname string, obs observedDeviceIdentity) error {
 // running VM: an accepted identity is also recorded under bareKey (see
 // recordTypedVMBarePin), in the same locked update. An empty bareKey records
 // nothing extra.
-func enforceDeviceIdentityAt(hostname, bareKey string, obs observedDeviceIdentity) error {
+func enforceDeviceIdentityAt(hostname, bareKey string, obs agentdial.ObservedIdentity) error {
 	var refusal error
 	judged := false
 	// Under the config lock so a pin recorded here cannot be reverted by, or
@@ -337,39 +274,39 @@ func decideFallbackAction(updateErr error, changed bool, refusal error) fallback
 // The decision is made under hostname alone. An accepted mTLS judgement then
 // also records the identity under bareKey, when there is one — which can only
 // add a pin or adopt an asset, never refuse (see recordTypedVMBarePin).
-func applyDeviceIdentity(cfg *config.Config, hostname, bareKey string, obs observedDeviceIdentity) (changed bool, refusal error) {
-	if obs.identityErr != nil {
-		return false, obs.identityErr
+func applyDeviceIdentity(cfg *config.Config, hostname, bareKey string, obs agentdial.ObservedIdentity) (changed bool, refusal error) {
+	if obs.IdentityErr != nil {
+		return false, obs.IdentityErr
 	}
-	if !obs.mTLS {
+	if !obs.MTLS {
 		return false, challengeUnprovisionedDevice(cfg, hostname)
 	}
 
-	cloud := cloudGRPCForIdentity(cfg, obs)
+	cloud := agentdial.CloudGRPCForIdentity(cfg, obs)
 	switch evaluateObservedDevicePin(cfg, hostname, obs, cloud) {
 	case config.PinMatch:
 		// Backfill the principal into a pin that matches but predates the SPIFFE
 		// cutover. Same silent upgrade as PinAdoptAsset: nothing about the trust
 		// decision changes, the pin just gains the key an unpin needs to find
 		// the device's SPKI entry.
-		if prev, ok := cfg.DevicePinFor(hostname); ok && prev.Principal == "" && obs.principal != "" {
-			cfg.SetDevicePinFrom(hostname, prev.OrgID, prev.CloudGRPC, prev.AssetID, obs.principal, cfg.PinSource(hostname))
+		if prev, ok := cfg.DevicePinFor(hostname); ok && prev.Principal == "" && obs.Principal != "" {
+			cfg.SetDevicePinFrom(hostname, prev.OrgID, prev.CloudGRPC, prev.AssetID, obs.Principal, cfg.PinSource(hostname))
 			changed = true
 		}
 	case config.PinFirstUse, config.PinAdoptAsset:
 		// PinAdoptAsset is a pin written before asset ids were recorded: org and
 		// cloud already match, so this is a silent upgrade, not a challenge.
-		cfg.SetDevicePin(hostname, obs.orgID, cloud, obs.assetID, obs.principal)
+		cfg.SetDevicePin(hostname, obs.OrgID, cloud, obs.AssetID, obs.Principal)
 		changed = true
 	default: // config.PinMismatch
 		prev, _ := cfg.DevicePinFor(hostname)
 		details := fmt.Sprintf("Saved: organization %d via %s%s\nNow:   organization %d via %s%s",
 			prev.OrgID, displayCloud(prev.CloudGRPC), assetSuffix(prev.AssetID),
-			obs.orgID, displayCloud(cloud), assetSuffix(obs.assetID))
-		if prev.Principal != "" || obs.principal != "" {
-			details += fmt.Sprintf("\nSaved principal: %s\nNow principal:   %s", prev.Principal, obs.principal)
+			obs.OrgID, displayCloud(cloud), assetSuffix(obs.AssetID))
+		if prev.Principal != "" || obs.Principal != "" {
+			details += fmt.Sprintf("\nSaved principal: %s\nNow principal:   %s", prev.Principal, obs.Principal)
 		}
-		return false, refuseChangedIdentity(hostname, details, saveChangedIdentity(hostname, obs))
+		return false, agentdial.RefuseChangedIdentity(hostname, details, agentdial.SaveChangedIdentity(hostname, obs))
 	}
 	if recordTypedVMBarePin(cfg, bareKey, obs, cloud) {
 		changed = true
@@ -377,14 +314,14 @@ func applyDeviceIdentity(cfg *config.Config, hostname, bareKey string, obs obser
 	return changed, nil
 }
 
-func evaluateObservedDevicePin(cfg *config.Config, hostname string, obs observedDeviceIdentity, cloud string) config.PinVerdict {
-	verdict := cfg.EvaluateDevicePin(hostname, obs.orgID, cloud, obs.assetID)
-	if saved, ok := cfg.DevicePinFor(hostname); ok && saved.Principal != "" && obs.principal != "" && saved.Principal != obs.principal {
+func evaluateObservedDevicePin(cfg *config.Config, hostname string, obs agentdial.ObservedIdentity, cloud string) config.PinVerdict {
+	verdict := cfg.EvaluateDevicePin(hostname, obs.OrgID, cloud, obs.AssetID)
+	if saved, ok := cfg.DevicePinFor(hostname); ok && saved.Principal != "" && obs.Principal != "" && saved.Principal != obs.Principal {
 		// Old positive-org pins could carry an unpin key before they pinned
 		// the asset itself. Keep that legacy adoption contract; UUID org-zero
 		// pins must always preserve the complete principal, even before an
 		// asset/device name has been backfilled.
-		if obs.orgID == 0 || verdict != config.PinAdoptAsset {
+		if obs.OrgID == 0 || verdict != config.PinAdoptAsset {
 			return config.PinMismatch
 		}
 	}
@@ -413,155 +350,17 @@ func evaluateObservedDevicePin(cfg *config.Config, hostname string, obs observed
 //
 // So it never overwrites a pin naming another device and never moves or clears
 // anything.
-func recordTypedVMBarePin(cfg *config.Config, bareKey string, obs observedDeviceIdentity, cloud string) bool {
+func recordTypedVMBarePin(cfg *config.Config, bareKey string, obs agentdial.ObservedIdentity, cloud string) bool {
 	if bareKey == "" {
 		return false
 	}
 	switch evaluateObservedDevicePin(cfg, bareKey, obs, cloud) {
 	case config.PinFirstUse, config.PinAdoptAsset:
-		cfg.SetDevicePin(bareKey, obs.orgID, cloud, obs.assetID, obs.principal)
+		cfg.SetDevicePin(bareKey, obs.OrgID, cloud, obs.AssetID, obs.Principal)
 		return true
 	default: // config.PinMatch, config.PinMismatch
 		return false
 	}
-}
-
-// devicePinDiagnostic puts intentional unenrollment and organization changes
-// next to the recovery command. The same information is kept in Error() for
-// MCP and other callers; only the CLI presentation adds styling.
-type devicePinDiagnostic struct {
-	hostname   string
-	heading    string
-	details    string
-	checkLogin bool
-	// changed marks a device that presented a different identity than the
-	// saved one. It is explained like an SSH host-key change and can be
-	// accepted at an interactive prompt (see acceptChangedIdentity).
-	changed bool
-	// keyChanged marks a changed device that presented the saved identity
-	// with a different certificate key (the SPKI store's rejection). It is
-	// confirmed like any other change; only the wording differs.
-	keyChanged bool
-	// unenrolled marks a saved device that now answers as not enrolled,
-	// confirmed the same way; accepting forgets the saved identity.
-	unenrolled bool
-}
-
-const changedIdentityStep = "To accept the new identity, run this command once in a terminal and confirm."
-
-// changedKeyStep is changedIdentityStep for a changed certificate key.
-const changedKeyStep = "To accept the new key, run this command once in a terminal and confirm."
-
-// changedIdentityExplanation says what a changed device presented and what
-// may explain it. keyChanged is the saved identity with a different
-// certificate key, which is also what a certificate renewal looks like: the
-// agent renews with a fresh key. `wendy discover` shows the same sentences
-// (lanIdentityFailure).
-func changedIdentityExplanation(keyChanged bool) []string {
-	if keyChanged {
-		return []string{
-			"It presented the same identity with a different certificate key than the one this CLI saved for it.",
-			"The device may have renewed its certificate, or been reinstalled or re-enrolled, or something else may be answering in its place.",
-		}
-	}
-	return []string{
-		"It presented a different identity than the one this CLI saved for it.",
-		"The device may have been reinstalled or re-enrolled, or something else may be answering in its place.",
-	}
-}
-
-// changedIdentityWarning is the explanation shown before the confirmation
-// prompt, and the body of the refusal when there is no terminal to ask.
-func (d devicePinDiagnostic) changedIdentityWarning(styled bool) string {
-	heading := fmt.Sprintf("Warning: device %q identity changed.", d.hostname)
-	if d.keyChanged {
-		heading = fmt.Sprintf("Warning: device %q certificate key changed.", d.hostname)
-	}
-	explanation := changedIdentityExplanation(d.keyChanged)
-	if d.unenrolled {
-		heading = fmt.Sprintf("Warning: device %q now answers as a device that is not enrolled.", d.hostname)
-		explanation = []string{
-			"This CLI saved an enrolled identity for it. It was probably reinstalled or reset, or something else may be answering in its place.",
-			"Connecting means an unverified, unencrypted connection, and forgets the saved identity.",
-		}
-	}
-	details := d.details
-	if styled {
-		heading = tui.ErrorMessage(heading)
-		detailLines := strings.Split(details, "\n")
-		for i, line := range detailLines {
-			detailLines[i] = tui.Dim(line)
-		}
-		details = strings.Join(detailLines, "\n")
-	}
-	lines := append([]string{heading}, explanation...)
-	return strings.Join(append(lines, "", details), "\n")
-}
-
-func (d devicePinDiagnostic) message(styled bool) string {
-	if d.changed || d.unenrolled {
-		step := changedIdentityStep
-		if d.keyChanged {
-			step = changedKeyStep
-		}
-		return d.changedIdentityWarning(styled) + "\n\n" + step
-	}
-	heading := d.heading
-	command := "wendy device unpin " + shellQuoteArg(d.hostname)
-	details := d.details
-	if styled {
-		heading = tui.ErrorMessage(heading)
-		command = tui.Command(command)
-		detailLines := strings.Split(details, "\n")
-		for i, line := range detailLines {
-			detailLines[i] = tui.Dim(line)
-		}
-		details = strings.Join(detailLines, "\n")
-	}
-	lines := []string{
-		heading,
-		"This CLI still remembers its previous enrollment (a local pin).",
-		"",
-		"If you intentionally unenrolled, reset, reflashed, or changed this device's organization:",
-		"  " + command,
-		"Then retry your command. Unpinning only clears this CLI's saved device identity.",
-		"",
-		"If this change was unexpected, keep the pin and verify the device first.",
-	}
-	if d.checkLogin {
-		lines = append(lines, "Missing organization credentials? Run 'wendy auth login', then retry.")
-	}
-	return strings.Join(append(lines, "", details), "\n")
-}
-
-func refuseDevicePin(diagnostic devicePinDiagnostic) error {
-	return refuseDevicePinRefusal(diagnostic)
-}
-
-func refuseDevicePinRefusal(diagnostic devicePinDiagnostic) *deviceIdentityRefusalError {
-	err := refuseIdentity("%s", diagnostic.message(false))
-	err.diagnostic = &diagnostic
-	return err
-}
-
-// refuseChangedIdentity refuses a device whose identity differs from the saved
-// one. accept, run only after the user confirms, makes the presented identity
-// the saved one; nil means there is nothing that could be saved.
-func refuseChangedIdentity(hostname, details string, accept func() error) *deviceIdentityRefusalError {
-	refusal := refuseDevicePinRefusal(devicePinDiagnostic{hostname: hostname, details: details, changed: accept != nil,
-		heading: fmt.Sprintf("Connection blocked: device %q identity changed.", hostname)})
-	refusal.accept = accept
-	return refusal
-}
-
-// CLIMessage is rendered once by the CLI entry point, including when wrapped.
-// Rendering here avoids painting the recovery instructions red along with the
-// heading, or printing a second copy while the error is propagated.
-func (e *deviceIdentityRefusalError) CLIMessage() string {
-	if e.diagnostic == nil {
-		return tui.ErrorMessage(e.Error())
-	}
-	return e.diagnostic.message(true)
 }
 
 // challengeUnprovisionedDevice handles a connection with no verifiable identity
@@ -579,39 +378,16 @@ func challengeUnprovisionedDevice(cfg *config.Config, hostname string) error {
 		return nil
 	}
 
-	refusal := refuseDevicePinRefusal(devicePinDiagnostic{
-		hostname: hostname,
-		heading:  fmt.Sprintf("Connection blocked: device %q has no enrolled identity.", hostname),
-		details: fmt.Sprintf("Saved: organization %d via %s%s\nNow:   unprovisioned (no mTLS)",
+	refusal := agentdial.RefuseDevicePinRefusal(agentdial.PinDiagnostic{
+		Hostname: hostname,
+		Heading:  fmt.Sprintf("Connection blocked: device %q has no enrolled identity.", hostname),
+		Details: fmt.Sprintf("Saved: organization %d via %s%s\nNow:   unprovisioned (no mTLS)",
 			prev.OrgID, displayCloud(prev.CloudGRPC), assetSuffix(prev.AssetID)),
-		checkLogin: true,
-		unenrolled: true,
+		CheckLogin: true,
+		Unenrolled: true,
 	})
-	refusal.accept = forgetSavedIdentity(hostname)
+	refusal.Accept = agentdial.ForgetSavedIdentity(hostname)
 	return refusal
-}
-
-// shellQuoteArg renders s so a copy-paste of the recovery command survives a
-// POSIX shell as a single argument. d.hostname can be an mDNS display alias
-// copied verbatim from unauthenticated discovery data, so a name like
-// `foo; rm -rf ~` must not turn the suggested command into something else, and
-// one containing spaces must still reach `device unpin` as one arg (it enforces
-// ExactArgs(1)). An ordinary, unsurprising name is left bare.
-func shellQuoteArg(s string) string {
-	unsafe := strings.ContainsFunc(s, func(r rune) bool {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-			return false
-		default:
-			return !strings.ContainsRune("-_.:/@%+=", r)
-		}
-	})
-	if s != "" && !unsafe {
-		return s
-	}
-	// POSIX single-quoting: everything is literal inside '...', and an embedded
-	// single quote is closed, escaped, and reopened.
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func assetSuffix(assetID string) string {

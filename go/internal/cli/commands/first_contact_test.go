@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -69,7 +71,7 @@ func TestFirstContactWithEnrolledDevice(t *testing.T) {
 		setPinCache(t)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		conn, _, err := dialAgentLadderWithCerts(ctx, newDialTarget("robot.local", serveTLSAgent(t, serverTLS)), auth.Certificates)
+		conn, _, err := cliDial.WithCerts(ctx, cliDial.NewTarget("robot.local", serveTLSAgent(t, serverTLS)), auth.Certificates)
 		if err != nil {
 			t.Fatalf("first contact with an enrolled device: %v", err)
 		}
@@ -85,16 +87,16 @@ func TestFirstContactWithEnrolledDevice(t *testing.T) {
 		serverTLS.ClientCAs = x509.NewCertPool() // trusts no operator
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		conn, _, err := dialAgentLadderWithCerts(ctx, newDialTarget("robot.local", serveTLSAgent(t, serverTLS)), auth.Certificates)
+		conn, _, err := cliDial.WithCerts(ctx, cliDial.NewTarget("robot.local", serveTLSAgent(t, serverTLS)), auth.Certificates)
 		if conn != nil {
 			conn.Close()
 			t.Fatal("connected although the device refused the user")
 		}
-		want := "Device \"robot.local\" is enrolled and refused your sign-in certificate.\n  " + deviceRefusedUserStep
+		want := "Device \"robot.local\" is enrolled and refused your sign-in certificate.\n  " + agentdial.DeviceRefusedUserStep
 		if err == nil || err.Error() != want {
 			t.Fatalf("err = %v (cause %v), want %q", err, errors.Unwrap(err), want)
 		}
-		if !errors.Is(err, errTLSHandshakeRejected) {
+		if !errors.Is(err, agentdial.ErrTLSHandshakeRejected) {
 			t.Fatalf("refusal lost its rejection type: %v", err)
 		}
 	})
@@ -139,7 +141,7 @@ func TestChangedDeviceIdentity(t *testing.T) {
 			conn.Close()
 			t.Fatal("connected to a device with a different identity")
 		}
-		if !errors.Is(err, errDeviceIdentityRefused) || !strings.Contains(err.Error(), changedIdentityStep) ||
+		if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) || !strings.Contains(err.Error(), agentdial.ChangedIdentityStep) ||
 			!strings.Contains(err.Error(), "asset 606") || !strings.Contains(err.Error(), "asset 607") {
 			t.Fatalf("err = %v, want the changed-identity refusal with both identities and the next step", err)
 		}
@@ -229,7 +231,7 @@ func TestSavedDeviceNowUnenrolled(t *testing.T) {
 			conn.Close()
 			t.Fatal("connected without confirmation")
 		}
-		if err == nil || !strings.Contains(err.Error(), "now answers as a device that is not enrolled") || !strings.Contains(err.Error(), changedIdentityStep) {
+		if err == nil || !strings.Contains(err.Error(), "now answers as a device that is not enrolled") || !strings.Contains(err.Error(), agentdial.ChangedIdentityStep) {
 			t.Fatalf("err = %v, want the not-enrolled warning and the next step", err)
 		}
 		if got := savedAsset(t); got != "606" {

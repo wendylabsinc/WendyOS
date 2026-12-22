@@ -6,7 +6,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
 	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
@@ -17,15 +30,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/onboarding"
-	"io"
-	"net"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
-	"slices"
-	"strings"
-	"time"
 )
 
 // ─── phases ──────────────────────────────────────────────────────────────────
@@ -1769,7 +1773,7 @@ func (m tourWizardModel) viewCloud(w int) string {
 }
 
 func tourSampleRedeployCommand(goos, projectPath, address string) string {
-	quote := shellQuoteArg
+	quote := agentdial.ShellQuoteArg
 	if goos == "windows" {
 		quote = powershellSingleQuote
 	}
@@ -1858,7 +1862,7 @@ func (m tourWizardModel) cmdDiscoveryCheck() tea.Cmd {
 			if address == "" {
 				address = "<name-or-IP>"
 			}
-			quote := shellQuoteArg
+			quote := agentdial.ShellQuoteArg
 			if runtime.GOOS == "windows" {
 				quote = powershellSingleQuote
 			}

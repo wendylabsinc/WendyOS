@@ -17,6 +17,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentupgrade"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -50,17 +51,17 @@ var downloadSites = []downloadSite{
 		name: "agent artifact", oldLimit: 5 * time.Minute,
 		fetch: func(ctx context.Context, baseURL, _ string, payload []byte) ([]byte, error) {
 			sum := sha256.Sum256(payload)
-			m := &agentManifest{Latest: "v1", Versions: map[string]agentManifestVersion{"v1": {
-				Artifacts: map[string]agentManifestArtifact{"darwin-arm64": {Path: "agent/v1/agent.zip", Checksum: hex.EncodeToString(sum[:])}},
+			m := &agentupgrade.Manifest{Latest: "v1", Versions: map[string]agentupgrade.ManifestVersion{"v1": {
+				Artifacts: map[string]agentupgrade.ManifestArtifact{"darwin-arm64": {Path: "agent/v1/agent.zip", Checksum: hex.EncodeToString(sum[:])}},
 			}}}
-			raw, _, err := downloadAgentArtifactFromGCS(ctx, baseURL, m, "darwin", "arm64", false)
+			raw, _, err := agentResolver().DownloadFromGCS(ctx, baseURL, m, "darwin", "arm64", false)
 			return raw, err
 		},
 	},
 	{
 		name: "GitHub release asset", oldLimit: 5 * time.Minute, redirect: true,
 		fetch: func(ctx context.Context, baseURL, _ string, _ []byte) ([]byte, error) {
-			return downloadReleaseAssetBytes(ctx, githubReleaseAsset{BrowserDownloadURL: baseURL + "/releases/download/v1/agent.zip"})
+			return agentResolver().DownloadReleaseAsset(ctx, agentupgrade.ReleaseAsset{BrowserDownloadURL: baseURL + "/releases/download/v1/agent.zip"})
 		},
 	},
 	{

@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 	climcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
@@ -123,7 +124,7 @@ func isTransientDeviceConnectError(err error) bool {
 	case "device_unreachable", "device_offline":
 		return true
 	case "":
-		return errors.Is(err, context.DeadlineExceeded) || isConnectionRefusedError(err) || isReachabilityTimeoutError(err)
+		return errors.Is(err, context.DeadlineExceeded) || agentdial.IsConnectionRefusedError(err) || agentdial.IsReachabilityTimeoutError(err)
 	}
 	return false
 }

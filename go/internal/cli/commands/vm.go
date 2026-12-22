@@ -11,10 +11,12 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
+
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
-	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/osimage"
@@ -491,7 +493,7 @@ func vmPrintReachability(out io.Writer, name string, net vm.NetConfig, hostPort 
 		return
 	}
 	fmt.Fprintf(out, "Once it boots, reach it with 'wendy --device %s%s device info' (its agent is forwarded to 127.0.0.1:%d), "+
-		"or pick it from the Simulator tab of 'wendy discover'.\n", vmDeviceIDPrefix, name, hostPort)
+		"or pick it from the Simulator tab of 'wendy discover'.\n", agentdial.VMDeviceIDPrefix, name, hostPort)
 	fmt.Fprintln(out, "It is not on your network, though: nothing else can reach a user-mode VM. "+
 		"Use --net shared for that.")
 }
@@ -792,7 +794,7 @@ func resolveVMName(args []string, action string) (string, error) {
 var pickVMNameFn = pickVMName
 
 func pickVMName(action string) (string, error) {
-	statuses, err := vmStatusesFn()
+	statuses, err := cliDial.VMStatuses()
 	if err != nil {
 		return "", err
 	}

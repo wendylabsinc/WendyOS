@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentupgrade"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 
 	bubbleTable "github.com/charmbracelet/bubbles/table"
@@ -485,7 +486,7 @@ func (m cloudDiscoverModel) startCloudUpdateCmd(asset cloudDiscoveryDevice) tea.
 			conn.Close()
 			return discoverUpdateDoneMsg{cloudAssetKey: id, deviceName: name, err: fmt.Errorf("resolving agent binary: %w", err)}
 		}
-		if err := checkDarwinArtifactVersion(osName, latestVer, actualVer); err != nil {
+		if err := agentupgrade.CheckDarwinArtifactVersion(osName, latestVer, actualVer); err != nil {
 			conn.Close()
 			return discoverUpdateDoneMsg{cloudAssetKey: id, deviceName: name, err: err}
 		}

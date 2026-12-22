@@ -22,6 +22,9 @@ import (
 // should reconnect and verify what the device now runs instead of aborting.
 var ErrUnconfirmed = errors.New("the connection was lost before the agent confirmed the update")
 
+// ErrUploadRefused marks a refusal that resending the same upload cannot fix.
+var ErrUploadRefused = errors.New("agent rejected the update")
+
 // Upload streams an agent payload and optional detached signature.
 // ErrUnconfirmed means the caller must reconnect to learn the result.
 func Upload(ctx context.Context, agentService agentpb.WendyAgentServiceClient, binaryData []byte, sha256Hash string, signature []byte) error {
@@ -79,6 +82,12 @@ func TerminalError(recvErr error) error {
 		}
 		return errors.New(s.Message())
 	default:
+		// ResourceExhausted can also mean temporary load. Only the explicit
+		// binary size limit is permanent. Integrity failures can be retried.
+		tooLarge := s.Code() == codes.ResourceExhausted && strings.HasPrefix(s.Message(), "update stream exceeds maximum agent binary size")
+		if tooLarge || s.Code() == codes.PermissionDenied || s.Code() == codes.Unimplemented {
+			return fmt.Errorf("%w: %s", ErrUploadRefused, s.Message())
+		}
 		return fmt.Errorf("agent rejected the update: %s", s.Message())
 	}
 }

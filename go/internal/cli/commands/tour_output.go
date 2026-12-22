@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 )
 
 type tourPresentationKey struct{}
@@ -24,7 +26,7 @@ func tourResumeCommand(projectDir string) string {
 	if home, err := os.UserHomeDir(); err == nil && filepath.Clean(projectDir) == filepath.Join(home, "Documents", "wendy-robot-tour") {
 		return command
 	}
-	return command + " --project " + shellQuoteArg(projectDir)
+	return command + " --project " + agentdial.ShellQuoteArg(projectDir)
 }
 
 func suppressTourProgressHints() func() {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -36,7 +37,7 @@ func TestDeviceDialErrorKeepsMessageAndClassifiesTransportFailures(t *testing.T)
 	if got := ErrorClass(newDeviceDialError("h:1", status.Error(codes.PermissionDenied, "no"))); got != "" {
 		t.Errorf("PermissionDenied classified as %q, want unclassified", got)
 	}
-	if got := ErrorClass(newDeviceDialError("h:1", newProvisionedAgentUnauthorizedError(refused))); got != "device_auth_required" {
+	if got := ErrorClass(newDeviceDialError("h:1", agentdial.NewProvisionedAgentUnauthorizedError(refused))); got != "device_auth_required" {
 		t.Errorf("unauthorized dial classified as %q, want device_auth_required", got)
 	}
 	if !errors.Is(newDeviceDialError("h:1", ErrUserCancelled), ErrUserCancelled) {
@@ -48,11 +49,11 @@ func TestDeviceDialErrorKeepsMessageAndClassifiesTransportFailures(t *testing.T)
 }
 
 func TestConnectResolvedAgentNamesTheDialedAddress(t *testing.T) {
-	prev := dialAgentLadderFn
-	dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+	prev := cliDial.DialTarget
+	cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		return nil, nil, status.Error(codes.Unavailable, "connection refused")
 	}
-	t.Cleanup(func() { dialAgentLadderFn = prev })
+	t.Cleanup(func() { cliDial.DialTarget = prev })
 
 	_, err := connectResolvedAgentWithProvisionedHint(context.Background(), "127.0.0.1", "127.0.0.1:1", func() bool { return false })
 	var dial deviceAddresser

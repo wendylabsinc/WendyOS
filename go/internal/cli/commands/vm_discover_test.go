@@ -11,9 +11,9 @@ import (
 // stubVMStatuses describes the local VM store for the discovery probe.
 func stubVMStatuses(t *testing.T, statuses ...vm.Status) {
 	t.Helper()
-	saved := vmStatusesFn
-	vmStatusesFn = func() ([]vm.Status, error) { return statuses, nil }
-	t.Cleanup(func() { vmStatusesFn = saved })
+	saved := cliDial.VMStatuses
+	cliDial.VMStatuses = func() ([]vm.Status, error) { return statuses, nil }
+	t.Cleanup(func() { cliDial.VMStatuses = saved })
 }
 
 func runningVM(name string, mode vm.NetMode, port int) vm.Status {
@@ -69,9 +69,9 @@ func TestVMRowLeavesHostnameEmptySoTwoVMsStayDistinct(t *testing.T) {
 }
 
 func TestProbeSurvivesAStoreItCannotRead(t *testing.T) {
-	saved := vmStatusesFn
-	vmStatusesFn = func() ([]vm.Status, error) { return nil, errors.New("permission denied") }
-	t.Cleanup(func() { vmStatusesFn = saved })
+	saved := cliDial.VMStatuses
+	cliDial.VMStatuses = func() ([]vm.Status, error) { return nil, errors.New("permission denied") }
+	t.Cleanup(func() { cliDial.VMStatuses = saved })
 
 	if got := probeLocalVMDevices(context.Background()); got != nil {
 		t.Errorf("probeLocalVMDevices() = %+v, want nil when the store is unreadable", got)

@@ -7,20 +7,21 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
 
 func TestConnectPinnedSessionKeysBrokerByRequestedEndpoint(t *testing.T) {
-	oldLoad, oldConnect := loadConfigForPinFn, connectSessionBrokerFn
+	oldLoad, oldConnect := cliDial.LoadPinConfig, connectSessionBrokerFn
 	t.Cleanup(func() {
-		loadConfigForPinFn = oldLoad
+		cliDial.LoadPinConfig = oldLoad
 		connectSessionBrokerFn = oldConnect
 	})
-	loadConfigForPinFn = func() (*config.Config, error) {
+	cliDial.LoadPinConfig = func() (*config.Config, error) {
 		return &config.Config{DevicePins: map[string]config.DevicePin{
 			"orin": {OrgID: 7, AssetID: "42"},
 		}}, nil
@@ -64,11 +65,11 @@ func TestResolveTargetBrokerHitRefreshesDeviceCache(t *testing.T) {
 	})
 	path := filepath.Join(t.TempDir(), "devices.json")
 	seedDeviceCache(t, path, discoverycache.Entry{ID: "dev-1", Hostname: "orin.local", IP: "10.0.0.5", Port: 50052, MTLS: true})
-	origCache, origConnect, origUpdate := deviceCacheLoadFn, connectSessionBrokerFn, checkAndOfferUpdateFn
+	origCache, origConnect, origUpdate := cliDial.LoadCache, connectSessionBrokerFn, checkAndOfferUpdateFn
 	t.Cleanup(func() {
-		deviceCacheLoadFn, connectSessionBrokerFn, checkAndOfferUpdateFn = origCache, origConnect, origUpdate
+		cliDial.LoadCache, connectSessionBrokerFn, checkAndOfferUpdateFn = origCache, origConnect, origUpdate
 	})
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
 	identity := certs.WendyIdentity{OrgID: 7, EntityType: "asset", EntityID: "42"}
 	connectSessionBrokerFn = func(ctx context.Context, _ string, expected certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
 		if expected != identity {
@@ -94,7 +95,7 @@ func TestResolveTargetBrokerHitRefreshesDeviceCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, ok := cachedDeviceEntry(after, "orin.local")
+	e, ok := agentdial.CachedDeviceEntry(after, "orin.local")
 	if !ok {
 		t.Fatal("cache entry missing after broker hit")
 	}
@@ -120,12 +121,12 @@ func TestConnectToAgentConsultsAndSeedsSessionBroker(t *testing.T) {
 		origFlag := deviceFlag
 		deviceFlag = "10.0.0.9:50051"
 		origConnect, origStart := connectSessionBrokerFn, startSessionBrokerFn
-		origLadder, origUpdate := dialAgentLadderFn, checkAndOfferUpdateFn
+		origLadder, origUpdate := cliDial.DialTarget, checkAndOfferUpdateFn
 		origDiscover := discoverLANDevices
 		t.Cleanup(func() {
 			deviceFlag = origFlag
 			connectSessionBrokerFn, startSessionBrokerFn = origConnect, origStart
-			dialAgentLadderFn, checkAndOfferUpdateFn = origLadder, origUpdate
+			cliDial.DialTarget, checkAndOfferUpdateFn = origLadder, origUpdate
 			discoverLANDevices = origDiscover
 		})
 		// These connections are mocked. A real background browse can outlive
@@ -154,7 +155,7 @@ func TestConnectToAgentConsultsAndSeedsSessionBroker(t *testing.T) {
 			}
 			return sessionConn(t), nil
 		}
-		dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+		cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 			t.Error("direct dial ran despite a broker hit")
 			return nil, nil, errors.New("unreachable")
 		}
@@ -175,7 +176,7 @@ func TestConnectToAgentConsultsAndSeedsSessionBroker(t *testing.T) {
 		}
 		direct := sessionConn(t)
 		direct.IsSessionProxy = false // shaped like a fresh verified direct connection
-		dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+		cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 			return direct, nil, nil
 		}
 		var seededKey string
@@ -208,7 +209,7 @@ func TestConnectToAgentConsultsAndSeedsSessionBroker(t *testing.T) {
 		}
 		direct := sessionConn(t)
 		direct.IsSessionProxy = false
-		dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+		cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 			return direct, nil, nil
 		}
 		conn, err := connectToAgent(context.Background(), DisableSessionBroker())
@@ -220,12 +221,12 @@ func TestConnectToAgentConsultsAndSeedsSessionBroker(t *testing.T) {
 }
 
 func TestConnectPinnedSessionSkipsUnpinnedDevice(t *testing.T) {
-	oldLoad, oldConnect := loadConfigForPinFn, connectSessionBrokerFn
+	oldLoad, oldConnect := cliDial.LoadPinConfig, connectSessionBrokerFn
 	t.Cleanup(func() {
-		loadConfigForPinFn = oldLoad
+		cliDial.LoadPinConfig = oldLoad
 		connectSessionBrokerFn = oldConnect
 	})
-	loadConfigForPinFn = func() (*config.Config, error) { return &config.Config{}, nil }
+	cliDial.LoadPinConfig = func() (*config.Config, error) { return &config.Config{}, nil }
 	connectSessionBrokerFn = func(context.Context, string, certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
 		t.Fatal("broker must not be consulted without an exact device pin")
 		return nil, nil

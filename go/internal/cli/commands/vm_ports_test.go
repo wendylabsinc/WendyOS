@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
-	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -35,9 +35,9 @@ func TestVMAppPortsIncludesPublishedNetworkPortsWithoutReadiness(t *testing.T) {
 }
 
 func TestVMAppPortsMatchFullEndpointAndCorrectURL(t *testing.T) {
-	oldStatuses, oldForward := vmStatusesFn, forwardVMPorts
-	t.Cleanup(func() { vmStatusesFn = oldStatuses; forwardVMPorts = oldForward })
-	vmStatusesFn = func() ([]vm.Status, error) {
+	oldStatuses, oldForward := cliDial.VMStatuses, forwardVMPorts
+	t.Cleanup(func() { cliDial.VMStatuses = oldStatuses; forwardVMPorts = oldForward })
+	cliDial.VMStatuses = func() ([]vm.Status, error) {
 		return []vm.Status{
 			{Name: "first", Running: true, State: vm.State{NetMode: vm.NetUser, AgentPort: 50051}},
 			{Name: "second", Running: true, State: vm.State{NetMode: vm.NetUser, AgentPort: 50053}},
@@ -94,9 +94,9 @@ func TestVMHTTPIntegration(t *testing.T) {
 		t.Fatal("WENDY_VM_HTTP_ROOT must explicitly select the live VM store")
 	}
 	s := &vm.Store{Root: root}
-	oldStatuses, oldForward := vmStatusesFn, forwardVMPorts
-	t.Cleanup(func() { vmStatusesFn, forwardVMPorts = oldStatuses, oldForward })
-	vmStatusesFn = s.Statuses
+	oldStatuses, oldForward := cliDial.VMStatuses, forwardVMPorts
+	t.Cleanup(func() { cliDial.VMStatuses, forwardVMPorts = oldStatuses, oldForward })
+	cliDial.VMStatuses = s.Statuses
 	forwardVMPorts = s.EnsureTCPPorts
 	st, err := s.Status(name)
 	if err != nil || !st.Running {
