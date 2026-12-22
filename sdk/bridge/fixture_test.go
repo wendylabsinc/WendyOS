@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"testing"
 )
 
@@ -16,7 +17,13 @@ func TestViewerContract(t *testing.T) {
 		t.Fatal("missing inventory")
 	}
 	open := func(id string) int64 {
-		h := call(context.Background(), request{Op: "open", Handle: device, ID: id}).Handle
+		raw, err := json.Marshal(request{Op: "open", Handle: device, ID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		op := start()
+		h := run(op, raw).Handle
+		cancel(op) // A completed setup operation no longer owns the stream.
 		t.Cleanup(func() { call(context.Background(), request{Op: "close", Handle: h}) })
 		return h
 	}

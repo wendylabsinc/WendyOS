@@ -46,7 +46,7 @@ func (a *accountHandle) Close() {
 	a.drop()
 }
 
-func (a *accountHandle) call(parent context.Context, r request) reply {
+func (a *accountHandle) call(parent context.Context, r request) (response reply) {
 	a.mu.Lock()
 	if a.lifetime.Err() != nil {
 		a.mu.Unlock()
@@ -55,6 +55,12 @@ func (a *accountHandle) call(parent context.Context, r request) reply {
 	a.users++
 	a.mu.Unlock()
 	defer a.drop()
+	defer func() {
+		if a.lifetime.Err() != nil {
+			response.discard()
+			response = reply{Error: "closed"}
+		}
+	}()
 
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -85,10 +91,6 @@ func (a *accountHandle) call(parent context.Context, r request) reply {
 		device, e := viewer.ConnectAccount(ctx, x, r.Asset)
 		if e != nil {
 			return reply{Error: viewer.Failure(e)}
-		}
-		if ctx.Err() != nil || a.lifetime.Err() != nil {
-			device.Close()
-			return reply{Error: "closed"}
 		}
 		return save(device)
 	}
