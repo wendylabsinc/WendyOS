@@ -564,15 +564,15 @@ func (b *Backend) Cameras() ([]*pb.VideoDevice, error) {
 	if err != nil {
 		return nil, err
 	}
-	v, err := conn.VideoService.ListVideoDevices(ctx, &pb.ListVideoDevicesRequest{})
+	devices, err := cameraclient.List(ctx, conn.VideoService, cameraclient.ListOptions{})
 	if err != nil {
 		return nil, err
 	}
-	b.cameraDevices = make(map[uint32]*pb.VideoDevice, len(v.Devices))
-	for _, d := range v.Devices {
+	b.cameraDevices = make(map[uint32]*pb.VideoDevice, len(devices))
+	for _, d := range devices {
 		b.cameraDevices[d.GetId()] = d
 	}
-	return v.Devices, nil
+	return devices, nil
 }
 func (b *Backend) StopLogs(streamID, sessionID uint64) error {
 	_, done := b.begin()
