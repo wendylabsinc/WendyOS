@@ -21,33 +21,24 @@ The whole point is one entitlement on the `node` service in
 ```json
 {
   "type": "network",
-  "mode": "mesh",
+  "mode": "virtual",
   "serviceCIDR": "10.99.0.0/16",
   "ports": [{ "host": 8080, "container": 8080 }]
 }
 ```
 
-- `mode: "mesh"` grants the container **egress to the mesh service CIDR** (so it
-  can *dial* peers), and
-- `ports` publishes **host port 8080** so peers can *reach* this node's server.
-
-On container start, WendyOS:
-
-1. adds a route inside the container's network namespace: `10.99.0.0/16` → the
-   bridge gateway,
-2. adds an ACCEPT rule scoped to *this container's* IP in the host's
-   `WENDY-MESH` firewall chain, and
-3. publishes container port 8080 to host port 8080.
+The app reaches Wendy Net peers over the default service route, `10.99.0.0/16`.
+The port mapping lets peers reach this node’s
+server on TCP port 8080. The app leaves outbound internet and public DNS disabled.
 
 `client/app.py` then serves `hello from <name>` on 8080 and polls every peer in
 the fleet, logging each result.
 
 ## Why `isolation: "isolated"`
 
-Mesh egress needs the container to have **its own network namespace and
-bridge** — that only happens on WendyOS's *isolated* networking path. A plain
-host-networked app shares the host stack and has no per-container netns for a
-mesh route to live in.
+The manifest declares the network entitlement on the `node` service. With
+`isolation: "isolated"`, that service gets its own network namespace. For a
+multi-service app that shares one namespace, declare the entitlement at app level.
 
 ## Topology (a fleet, not a pair)
 
@@ -71,7 +62,7 @@ Deploy the same app to every device in the fleet. On each device, set
 device's own ID so it skips dialing itself:
 
 ```bash
-cd examples/HelloMesh
+cd Examples/HelloMesh
 
 # On device 1 (fleet = devices 1, 2, 215):
 MESH_SELF=1   MESH_PEERS=1,2,215 wendy run
@@ -115,7 +106,7 @@ per-peer connections, the LAN-direct vs relay split, bytes tx/rx, dial latency,
 and a stream of recent connection log lines. A fleet lights the tab up with one
 row per peer.
 
-## Control plane notes
+## Control plane notes from the original asset-ID deployment
 
 - **Organization-level**: Mesh is **enabled by default**. It will be controllable
   org-wide (admins can disable it via the cloud API) once the cloud-side update

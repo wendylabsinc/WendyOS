@@ -66,6 +66,7 @@ type mockContainerdClient struct {
 	validateErr           error
 	validateReqs          []*agentpb.CreateContainerRequest
 	validateCfgs          []*appconfig.AppConfig
+	validateOwners        []string
 }
 
 type stoppedByUserCall struct {
@@ -119,7 +120,8 @@ func (m *mockContainerdClient) CreateContainer(_ context.Context, req *agentpb.C
 	m.createReqs = append(m.createReqs, req)
 	return m.createErr
 }
-func (m *mockContainerdClient) ValidateContainer(_ context.Context, req *agentpb.CreateContainerRequest, appCfg *appconfig.AppConfig) error {
+func (m *mockContainerdClient) ValidateContainer(ctx context.Context, req *agentpb.CreateContainerRequest, appCfg *appconfig.AppConfig) error {
+	m.validateOwners = append(m.validateOwners, ReplacedNamespaceOwner(ctx))
 	m.validateReqs = append(m.validateReqs, req)
 	m.validateCfgs = append(m.validateCfgs, appCfg)
 	return m.validateErr
@@ -2001,3 +2003,22 @@ func TestNoRestartClearsAliasAndResolvedRegistration(t *testing.T) {
 		t.Fatalf("register=%v unregister=%v", mon.registerCalls, mon.unregisterCalls)
 	}
 }
+
+// The CLI names the container that will own a shared namespace; validation
+// hands it to containerd with the request.
+func TestValidateContainerPassesTheNamespaceOwner(t *testing.T) {
+	mock := &mockContainerdClient{}
+	client, cleanup := startContainerServer(t, mock)
+	defer cleanup()
+	ctx := metadata.AppendToOutgoingContext(context.Background(), appconfig.NamespaceOwnerMetadataKey, "test-app_api")
+	if _, err := client.ValidateContainer(ctx, &agentpb.CreateContainerRequest{
+		ImageName: "test-image:latest", AppName: "test-app_worker",
+		AppConfig: []byte(`{"appId":"test-app","serviceName":"worker"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.validateOwners) != 1 || mock.validateOwners[0] != "test-app_api" {
+		t.Fatalf("containerd saw namespace owner %q, want test-app_api", mock.validateOwners)
+	}
+}
+

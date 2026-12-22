@@ -67,9 +67,10 @@ func projectFields(name string) []projectField {
 		return []projectField{{"pins", "pins", "GPIO pins", "Comma-separated pins, or empty for all GPIO chips", "pins", "", false}}
 	case "network":
 		return []projectField{
-			{"mode", "mode", "Network mode", "bridge: outbound internet; host: host network; mesh: mesh peers; none: no network; host-admin: host network administration", "string", "bridge", false},
-			{"serviceCIDR", "service-cidr", "Mesh service CIDR", "Required only for mesh mode, for example 10.42.0.0/16", "string", "", false},
-			{"ports", "ports", "Mesh port mappings", "JSON array, for example [{\"host\":8080,\"container\":8080}]; empty for none", "array", "", false},
+			{"mode", "mode", "Network mode", "Use virtual, host, host-admin, or none. Replace legacy bridge with virtual --internet true and legacy mesh with virtual --internet false.", "string", "bridge", false},
+			{"internet", "internet", "Internet access", "Allow outbound internet and upstream DNS in virtual mode (true or false)", "bool", "", false},
+			{"serviceCIDR", "service-cidr", "Wendy service CIDR", "Virtual defaults to 10.99.0.0/16. Legacy mesh requires an explicit range.", "string", "", false},
+			{"ports", "ports", "Wendy peer port mappings", "JSON array, for example [{\"host\":8080,\"container\":8080}]; empty for none", "array", "", false},
 		}
 	case "bluetooth":
 		return []projectField{{"mode", "mode", "Bluetooth mode", "Optional Bluetooth access mode", "string", "", false}}
@@ -135,6 +136,11 @@ func parseProjectField(field projectField, value string) (any, error) {
 		return nil, nil
 	}
 	switch field.kind {
+	case "bool":
+		if value != "true" && value != "false" {
+			return nil, fmt.Errorf("%s must be true or false", field.label)
+		}
+		return value == "true", nil
 	case "int":
 		n, err := strconv.Atoi(value)
 		if err != nil {
