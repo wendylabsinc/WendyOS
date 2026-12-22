@@ -216,17 +216,32 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 	early := []time.Duration{44 * time.Second}
 	retried := []time.Duration{44 * time.Second, 57 * time.Second}
 	for _, tc := range []struct {
-		name    string
-		generic bool
-		rate    uint32
-		sendOn  int // session that supplies a sample, or zero for none
-		want    []time.Duration
+		name               string
+		generic            bool
+		rate               uint32
+		setup, sampleDelay time.Duration
+		change, stop       time.Duration
+		loseRoute          bool
+		sendOn             int // session that supplies a sample, or zero for none
+		want               []time.Duration
 	}{
 		{name: "silent camera", sendOn: 2, want: retried},
+		// The empty lookup ends at 57s. A five-second browse without a
+		// route, one poll and the LAN preference window finish at 64s.
+		{name: "route withdrawn during scheduled lookup", loseRoute: true, sendOn: 2,
+			want: []time.Duration{44 * time.Second, 64 * time.Second}},
 		{name: "both camera sessions silent", want: retried},
-		{name: "camera delivers during lookup", sendOn: 1, want: early},
+		{name: "camera delivers during lookup", sampleDelay: 12500 * time.Millisecond, sendOn: 1, want: early},
+		{name: "acknowledged during lookup", setup: 12500 * time.Millisecond, sendOn: 2, want: retried},
+		{name: "acknowledged just after lookup", setup: 13100 * time.Millisecond, sendOn: 2,
+			want: []time.Duration{44 * time.Second, 61100 * time.Millisecond}},
+		{name: "slow setup then silence refreshes port", setup: 33 * time.Second, change: 79 * time.Second, sendOn: 2,
+			want: []time.Duration{44 * time.Second, 81 * time.Second}},
+		{name: "slow setup then delayed first frame", setup: 33 * time.Second, sampleDelay: 2500 * time.Millisecond, sendOn: 1, want: early},
+		{name: "canceled while awaiting late sample", setup: 33 * time.Second, stop: 78 * time.Second, want: early},
 		{name: "silent periodic sensor", generic: true, rate: 10, sendOn: 2, want: retried},
-		{name: "quiet event sensor", generic: true, want: early},
+		{name: "quiet event sensor", generic: true, change: 45 * time.Second, want: early},
+		{name: "slow quiet event sensor", generic: true, setup: 33 * time.Second, want: early},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -246,6 +261,9 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 					if n := len(sessions); n > 0 && sessions[n-1].closeCount() != 1 {
 						t.Fatal("overlapping sessions")
 					}
+					if tc.change > 0 && time.Since(start) >= tc.change && addr != "[fd45:b891:567f::5]:5055" {
+						t.Fatalf("redialed stale address %q", addr)
+					}
 					dials = append(dials, time.Since(start))
 					client := nativeVideoClient()
 					sessions = append(sessions, client)
@@ -262,27 +280,41 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 						}
 						frame := wholeFrame(1, 1)
 						frame.Payload = []byte{1}
-						if tc.sendOn == 1 {
-							time.AfterFunc(12500*time.Millisecond, func() { client.send(frame) })
+						if tc.sampleDelay > 0 {
+							time.AfterFunc(tc.sampleDelay, func() { client.send(frame) })
 						} else {
 							client.send(frame)
 						}
 					}
 					return &wendycomTransport{logger: zap.NewNop(), sourcePrincipalURI: pair.SourcePrincipalURI,
-						connect: func(context.Context) (wendycomClient, error) { return client, nil }}, nil
+						connect: func(ctx context.Context) (wendycomClient, error) {
+							if len(sessions) == 1 && tc.setup > 0 {
+								select {
+								case <-ctx.Done():
+									return nil, ctx.Err()
+								case <-time.After(tc.setup):
+								}
+							}
+							return client, nil
+						}}, nil
 				}, func(string) ros2camera.CameraWriter { return camera }, nil)
 				sup.SetGenericSink(sink)
 				sup.SetMeshSources(func() []models.LANDevice {
-					if time.Since(start) < 42750*time.Millisecond {
+					elapsed := time.Since(start)
+					if elapsed < 42750*time.Millisecond || (tc.loseRoute && elapsed >= 56500*time.Millisecond && elapsed < 57500*time.Millisecond) {
 						return nil
 					}
 					port := 5054
-					if tc.generic && tc.rate == 0 && time.Since(start) >= 45*time.Second {
-						port++ // a quiet event subscription stays valid even if discovery changes
+					if tc.change > 0 && time.Since(start) >= tc.change {
+						port++
 					}
 					return []models.LANDevice{{PrincipalURI: meshSourcePrincipal, WendyLite: true, Sensorlink: true, IsMTLS: true, IPAddress: "fd45:b891:567f::5", Port: port}}
 				})
-				ctx, cancel := context.WithTimeout(context.Background(), 130*time.Second)
+				stop := tc.stop
+				if stop == 0 {
+					stop = 130 * time.Second
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), stop)
 				defer cancel()
 				if err := sup.RunPairing(ctx, p, ""); !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatal(err)

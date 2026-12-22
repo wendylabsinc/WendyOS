@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/audioloop"
@@ -346,7 +345,11 @@ func (s *Supervisor) runPairing(ctx context.Context, p SensorPairing, addr strin
 			pending = &meshRetry{at: scheduledRetry}
 		}
 		delivered, err := s.streamAddresses(ctx, p, dialAddrs, pending)
-		if pending != nil && pending.replacement != nil && ctx.Err() == nil {
+		if pending != nil && pending.retry && ctx.Err() == nil {
+			if len(pending.replacement) == 0 {
+				// Discovery found no current target or setup outlasted the lookup.
+				continue
+			}
 			scheduledRetry = time.Time{}
 			delivered, err = s.streamAddresses(ctx, p, pending.replacement, nil)
 		}
@@ -399,7 +402,7 @@ func (s *Supervisor) streamAddresses(ctx context.Context, p SensorPairing, addre
 		if delivered || ctx.Err() != nil || errors.Is(err, errNothingToMount) {
 			break
 		}
-		if pending != nil && pending.replacement != nil {
+		if pending != nil && pending.retry {
 			break
 		}
 		addresses = addresses[1:]
@@ -415,12 +418,34 @@ func (s *Supervisor) streamAddresses(ctx context.Context, p SensorPairing, addre
 // is pending. Only the pairing loop owns the transports.
 type meshRetry struct {
 	at          time.Time
-	replacement []string // candidates for the scheduled attempt
+	retry       bool
+	replacement []string // nil if the scheduled result is too old to dial
 }
 
 type earlyStream struct {
-	waiting atomic.Bool // a continuous subscription was acknowledged but has not delivered
-	keep    func()      // disarm the scheduled retry
+	subscribed func() // a continuous subscription was acknowledged
+	keep       func() // disarm the scheduled retry
+}
+
+// Keep the full native setup budget. If Subscribe succeeds after discovery,
+// allow one more WendyCom subscribe window for the first sample, so the retry
+// cannot race an immediate frame or leave a silent early stream open forever.
+func silentAfterSetup(attempt, watch context.Context, subscribed <-chan struct{}) bool {
+	select {
+	case <-watch.Done():
+		return false
+	case <-attempt.Done():
+		return false
+	case <-subscribed:
+	}
+	select {
+	case <-watch.Done():
+		return false
+	case <-attempt.Done():
+		return false
+	case <-time.After(wendycomSubscribeTimeout):
+		return true
+	}
 }
 
 // Keep the scheduled discovery until the early stream delivers a frame
@@ -435,7 +460,11 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 	defer stop()
 	// Either the first sample or the scheduled retry wins, never both.
 	var decide sync.Once
-	early := &earlyStream{keep: func() { decide.Do(stop) }}
+	subscribed := make(chan struct{})
+	early := &earlyStream{
+		subscribed: sync.OnceFunc(func() { close(subscribed) }),
+		keep:       func() { decide.Do(stop) },
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -447,20 +476,31 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 			// candidate fails later, the fallback must not restart it.
 			pending.at = time.Time{}
 		}
-		waiting := early.waiting.Load()
 		lookup, end := context.WithTimeout(watch, 5*time.Second)
-		defer end()
 		current, _ := s.resolveSource(lookup, p)
-		// Keep an unchanged target's full setup budget. Once subscribed,
-		// a silent continuous stream gets the original retry even there.
-		// A missed LAN announcement can also make mesh preferred again.
-		silent := waiting && early.waiting.Load()
-		if watch.Err() == nil && len(current) > 0 && (current[0] != addr || attempt.Err() != nil || silent) {
-			decide.Do(func() {
-				pending.replacement = current
-				cancel()
-			})
+		end()
+		if watch.Err() != nil {
+			return
 		}
+		// A missed LAN announcement can make mesh preferred again.
+		// An empty result gives us no better address yet. Keep pending
+		// setup, but resume discovery if the subscription stays silent.
+		if (len(current) == 0 || current[0] == addr) && attempt.Err() == nil {
+			select {
+			case <-subscribed:
+				// Already waiting for data when the scheduled lookup finished.
+			default:
+				if !silentAfterSetup(attempt, watch, subscribed) {
+					return
+				}
+				current = nil
+			}
+		}
+		decide.Do(func() {
+			pending.retry = true
+			pending.replacement = current
+			cancel()
+		})
 	}()
 	delivered, err := s.streamCandidate(attempt, p, addr, early)
 	// If setup failed during the browse, use its result even if the same
@@ -699,8 +739,7 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 	defer closeStream()
 	if early != nil {
 		if continuous {
-			early.waiting.Store(true)
-			defer early.waiting.Store(false)
+			early.subscribed()
 		} else {
 			// A zero-rate event source can legitimately stay quiet.
 			early.keep()
