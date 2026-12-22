@@ -11,30 +11,19 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/installjobs"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	"google.golang.org/grpc"
 )
 
 const (
-	linuxDesktopValue    = "linux-desktop"
-	headlessMacValue     = "headless-mac"
-	linuxDesktopAgentURL = "https://install.wendy.dev/agent.sh"
-
-	// Machine labels woven into the install instructions. The same agent.sh
-	// script serves both — it auto-detects the platform (uname -s) — but the
-	// Linux command also opts into network access (see linuxDesktopCommand).
-	linuxDesktopMachineLabel = "Linux machine"
+	linuxDesktopValue        = installjobs.LinuxDesktopValue
+	headlessMacValue         = "headless-mac"
+	linuxDesktopMachineLabel = installjobs.LinuxDesktopMachineLabel
 	headlessMacMachineLabel  = "Mac"
-
-	// linuxDesktopNetworkAccessArgs opts a Linux install into network access.
-	// These instructions set up a machine managed from another computer, but a
-	// fresh agent.sh install otherwise keeps the agent local-only, hidden from
-	// discovery and without a cloud relay. agent.sh rejects the flag on macOS,
-	// where the app asks on first launch instead.
-	linuxDesktopNetworkAccessArgs = " -s -- --network-access network"
 )
 
 // desktopMachineLabel returns the machine label of a desktop install target,
@@ -89,20 +78,8 @@ func writeMacNetworkAccessStep(b *strings.Builder, machineLabel string) {
 	fmt.Fprintf(b, "(or turn on %s in its menu later).\n\n", tui.Value("Allow Access from Other Devices"))
 }
 
-// linuxDesktopCommand returns the runnable, single-line agent.sh install
-// command — the form copied to the clipboard so it pastes and runs directly.
-// The multi-line display form lives in renderLinuxDesktopInstructions. Only
-// the Linux form carries linuxDesktopNetworkAccessArgs.
 func linuxDesktopCommand(token, cloudHost, machineLabel string) string {
-	args := ""
-	if machineLabel == linuxDesktopMachineLabel {
-		args = linuxDesktopNetworkAccessArgs
-	}
-	if token == "" {
-		return fmt.Sprintf("curl -fsSL %s | bash%s", linuxDesktopAgentURL, args)
-	}
-	return fmt.Sprintf("curl -fsSL %s | WENDY_ENROLLMENT_TOKEN=%s WENDY_CLOUD_HOST=%s bash%s",
-		linuxDesktopAgentURL, token, cloudHost, args)
+	return installjobs.DesktopCommand(token, cloudHost, machineLabel)
 }
 
 // copyLinuxDesktopCommand copies the runnable install command to the clipboard
