@@ -14,10 +14,13 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunkupload"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+
 	_ "google.golang.org/grpc/encoding/gzip"
 	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
@@ -77,7 +80,7 @@ func TestRetryableTunnelError(t *testing.T) {
 		{"Unimplemented wrapped", fmt.Errorf("querychunks: %w", status.Error(codes.Unimplemented, "no chunk-diff support")), false},
 		{"context.Canceled", context.Canceled, false},
 		{"context.Canceled wrapped", fmt.Errorf("push: %w", context.Canceled), false},
-		{"imageBuildFailedError", &imageBuildFailedError{errors.New("build failed")}, false},
+		{"imageBuildFailedError", &imagebuild.ImageBuildFailedError{errors.New("build failed")}, false},
 		{"wrapped io.EOF", fmt.Errorf("recv: %w", io.EOF), true},
 	}
 	for _, tc := range tests {
@@ -109,7 +112,7 @@ func TestPushLayersResumingTunnelDropsReconnectsAndRetries(t *testing.T) {
 
 	diffID := "sha256:" + strings.Repeat("ab", 32)
 	const presentSize int64 = 4096
-	layers := []localLayer{{
+	layers := []imagebuild.LocalLayer{{
 		Digest:    "sha256:" + sha256Hex([]byte("compressed-bytes")),
 		DiffID:    diffID,
 		MediaType: "application/vnd.oci.image.layer.v1.tar+gzip",
@@ -280,7 +283,7 @@ func TestPushLayersResumingTunnelDropsWrapsAFailedReconnectAfterAStall(t *testin
 	t.Cleanup(func() { manifestCacheTestDir = ""; chunkStallTestDir = "" })
 
 	layerTar := variedChunkTestData(200 * 64 << 10)
-	layers := []localLayer{{
+	layers := []imagebuild.LocalLayer{{
 		Digest:    "sha256:" + sha256Hex(layerTar),
 		MediaType: "application/vnd.oci.image.layer.v1.tar",
 		Blob:      layerTar,
@@ -326,7 +329,7 @@ func TestPushLayersResumingTunnelDropsRemembersAStallOnTheFinalAttempt(t *testin
 	t.Cleanup(func() { manifestCacheTestDir = ""; chunkStallTestDir = "" })
 
 	layerTar := variedChunkTestData(200 * 64 << 10)
-	layers := []localLayer{{
+	layers := []imagebuild.LocalLayer{{
 		Digest:    "sha256:" + sha256Hex(layerTar),
 		MediaType: "application/vnd.oci.image.layer.v1.tar",
 		Blob:      layerTar,
@@ -523,7 +526,7 @@ func TestPushLayersResumingTunnelDropsResumesWithSeveralStreamsOpen(t *testing.T
 			reconnects++
 			return connB, nil
 		}
-		layers := []localLayer{{
+		layers := []imagebuild.LocalLayer{{
 			Digest:    "sha256:" + sha256Hex(layerTar),
 			MediaType: "application/vnd.oci.image.layer.v1.tar",
 			Blob:      layerTar,
@@ -593,7 +596,7 @@ func TestPushLayersResumingTunnelDropsFallsBackToGzipAfterAStall(t *testing.T) {
 		reconnects++
 		return connB, nil
 	}
-	layers := []localLayer{{
+	layers := []imagebuild.LocalLayer{{
 		Digest:    "sha256:" + sha256Hex(layerTar),
 		MediaType: "application/vnd.oci.image.layer.v1.tar",
 		Blob:      layerTar,
@@ -664,7 +667,7 @@ func TestCloudChunkDropReportsProgressWhenReconnectFails(t *testing.T) {
 	conn.IsCloudV2, conn.Host = true, "test-jetson"
 	reconnectErr := errors.New("Cloud device remains offline")
 	conn.Reconnect = func(context.Context) (*grpcclient.AgentConnection, error) { return nil, reconnectErr }
-	layers := []localLayer{{Digest: "sha256:" + sha256Hex(layerTar), MediaType: "application/vnd.oci.image.layer.v1.tar", Blob: layerTar}}
+	layers := []imagebuild.LocalLayer{{Digest: "sha256:" + sha256Hex(layerTar), MediaType: "application/vnd.oci.image.layer.v1.tar", Blob: layerTar}}
 	var snap chunkPushSnapshot
 	got, _, err := pushLayersResumingTunnelDrops(t.Context(), conn, layers, nil, gzipChunkUploadConfig, func(s chunkPushSnapshot) { snap = s })
 	if got != conn || !errors.Is(err, reconnectErr) || status.Code(err) != codes.Unavailable {
@@ -774,7 +777,7 @@ func TestCloudResumeFailureReportsProgressAcrossAttempts(t *testing.T) {
 	first.Reconnect = func(context.Context) (*grpcclient.AgentConnection, error) { return second, nil }
 	second.Reconnect = func(context.Context) (*grpcclient.AgentConnection, error) { return third, nil }
 	data := variedChunkTestData(100 * 64 << 10)
-	layers := []localLayer{{Digest: "sha256:" + sha256Hex(data), MediaType: "application/vnd.oci.image.layer.v1.tar", Blob: data}}
+	layers := []imagebuild.LocalLayer{{Digest: "sha256:" + sha256Hex(data), MediaType: "application/vnd.oci.image.layer.v1.tar", Blob: data}}
 	var snapshots []chunkPushSnapshot
 	_, _, err := pushLayersResumingTunnelDrops(t.Context(), first, layers, nil, gzipChunkUploadConfig, func(s chunkPushSnapshot) { snapshots = append(snapshots, s) })
 	if len(snapshots) != 3 || snapshots[0].SentBytes == 0 || snapshots[1].SentBytes == 0 || snapshots[1].PlannedBytes >= snapshots[0].PlannedBytes || snapshots[2].PlannedBytes != 0 {

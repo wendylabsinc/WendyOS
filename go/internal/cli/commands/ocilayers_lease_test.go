@@ -8,12 +8,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 func TestLockOCILayoutDirNotifyReportsWaitOnlyWhenContended(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "app-layout")
 	waited := 0
-	release, err := lockOCILayoutDirNotify(context.Background(), dir, func() { waited++ })
+	release, err := imagebuild.LockOCILayoutDirNotify(context.Background(), dir, func() { waited++ })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +26,7 @@ func TestLockOCILayoutDirNotifyReportsWaitOnlyWhenContended(t *testing.T) {
 	waiting := make(chan struct{})
 	acquired := make(chan struct{})
 	go func() {
-		r2, err := lockOCILayoutDirNotify(context.Background(), dir, func() { close(waiting) })
+		r2, err := imagebuild.LockOCILayoutDirNotify(context.Background(), dir, func() { close(waiting) })
 		if err != nil {
 			t.Error(err)
 		} else {
@@ -62,13 +64,13 @@ func writeLeaseLayout(t *testing.T, dir string) string {
 func TestOCILayoutLeaseReleaseGCsThenUnlocksOnce(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "app-layout")
 	stray := writeLeaseLayout(t, dir)
-	lease, err := acquireOCILayoutLease(context.Background(), dir, nil)
+	lease, err := imagebuild.AcquireOCILayoutLease(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	lease.markBuilt()
-	lease.release()
-	lease.release() // idempotent
+	lease.MarkBuilt()
+	lease.Release()
+	lease.Release() // idempotent
 	if _, err := os.Stat(stray); !os.IsNotExist(err) {
 		t.Fatalf("release did not GC the superseded blob: %v", err)
 	}
@@ -86,11 +88,11 @@ func TestOCILayoutLeaseReleaseGCsThenUnlocksOnce(t *testing.T) {
 func TestOCILayoutLeaseUnbuiltReleaseSkipsGC(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "app-layout")
 	stray := writeLeaseLayout(t, dir)
-	lease, err := acquireOCILayoutLease(context.Background(), dir, nil)
+	lease, err := imagebuild.AcquireOCILayoutLease(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	lease.release()
+	lease.Release()
 	if _, err := os.Stat(stray); err != nil {
 		t.Fatalf("unbuilt release garbage-collected the layout: %v", err)
 	}
@@ -102,8 +104,8 @@ func TestOCILayoutLeaseUnbuiltReleaseSkipsGC(t *testing.T) {
 func TestTryPushExistingOCILayoutRefusesARebuiltLayout(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "app-layout")
 	writeLeaseLayout(t, dir)
-	hint := &ociReuseHint{layoutDir: dir, platform: "linux/amd64", configDigest: ociConfigDigest([]byte(`{"a":"different build"}`))}
-	err := tryPushExistingOCILayout(context.Background(), nil, 5000, hint, "app")
+	hint := &imagebuild.OCIReuseHint{LayoutDir: dir, Platform: "linux/amd64", ConfigDigest: imagebuild.OCIConfigDigest([]byte(`{"a":"different build"}`))}
+	err := cliBuilder.TryPushExistingOCILayout(context.Background(), nil, 5000, hint, "app")
 	if err == nil || !strings.Contains(err.Error(), "rebuilt by another wendy run") {
 		t.Fatalf("err = %v, want a refusal to reuse a rebuilt layout", err)
 	}
@@ -120,7 +122,7 @@ func TestTryPushExistingOCILayoutWaitsForTheLayoutLock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	out := captureStderr(t, func() {
-		err = tryPushExistingOCILayout(ctx, nil, 5000, &ociReuseHint{layoutDir: dir, platform: "linux/amd64"}, "app")
+		err = cliBuilder.TryPushExistingOCILayout(ctx, nil, 5000, &imagebuild.OCIReuseHint{LayoutDir: dir, Platform: "linux/amd64"}, "app")
 	})
 	if err == nil || !strings.Contains(err.Error(), "acquiring OCI layout lock") {
 		t.Fatalf("err = %v, want it to wait on the held layout lock", err)

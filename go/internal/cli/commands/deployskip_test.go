@@ -6,8 +6,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 )
@@ -85,7 +86,7 @@ func (f *multiSvcContainerClient) QueryLayers(_ context.Context, in *agentpb.Que
 func writeServiceContext(t *testing.T, cwd, rel, platform string) string {
 	t.Helper()
 	writeFile(t, filepath.Join(cwd, rel), "Dockerfile", "FROM scratch\n")
-	h, err := computeBuildInputHash(filepath.Join(cwd, rel), "", platform, "", nil, nil)
+	h, err := cliBuilder.ComputeBuildInputHash(filepath.Join(cwd, rel), "", platform, "", nil, nil)
 	if err != nil {
 		t.Fatalf("computeBuildInputHash: %v", err)
 	}
@@ -109,7 +110,7 @@ func TestPlanServicePushSkips_MissingLayersForcesRebuild(t *testing.T) {
 	hash := writeServiceContext(t, cwd, "llm", platform)
 
 	// Fingerprint recorded a layer; matching inputs; container is present.
-	saveDeployFingerprint(serviceFingerprintKey(appID, "llm"), deviceKey, deployFingerprint{InputHash: hash, LayerDiffIDs: []string{"sha256:layer0"}})
+	imagebuild.SaveDeployFingerprint(serviceFingerprintKey(appID, "llm"), deviceKey, imagebuild.DeployFingerprint{InputHash: hash, LayerDiffIDs: []string{"sha256:layer0"}})
 
 	services := map[string]*appconfig.ServiceConfig{"llm": {Context: "./llm"}}
 
@@ -146,7 +147,7 @@ func TestPlanServicePushSkips_RegistryPushNeverSkips(t *testing.T) {
 	hash := writeServiceContext(t, cwd, "llm", platform)
 	// Save the fingerprint exactly as the multi-service deploy path does: input
 	// hash + app version, no layer diff IDs.
-	saveDeployFingerprint(serviceFingerprintKey(appID, "llm"), deviceKey, deployFingerprint{InputHash: hash, AppVersion: "1.0.0"})
+	imagebuild.SaveDeployFingerprint(serviceFingerprintKey(appID, "llm"), deviceKey, imagebuild.DeployFingerprint{InputHash: hash, AppVersion: "1.0.0"})
 
 	services := map[string]*appconfig.ServiceConfig{"llm": {Context: "./llm"}}
 	// Container present; the device would even report layers present if asked —
@@ -177,8 +178,8 @@ func TestPlanServicePushSkipsBatchesLayerChecksAcrossServices(t *testing.T) {
 	cwd := t.TempDir()
 	apiHash := writeServiceContext(t, cwd, "api", platform)
 	jobHash := writeServiceContext(t, cwd, "job", platform)
-	saveDeployFingerprint(serviceFingerprintKey(appID, "api"), deviceKey, deployFingerprint{InputHash: apiHash, LayerDiffIDs: []string{shared, apiLayer}})
-	saveDeployFingerprint(serviceFingerprintKey(appID, "job"), deviceKey, deployFingerprint{InputHash: jobHash, LayerDiffIDs: []string{shared, jobLayer}})
+	imagebuild.SaveDeployFingerprint(serviceFingerprintKey(appID, "api"), deviceKey, imagebuild.DeployFingerprint{InputHash: apiHash, LayerDiffIDs: []string{shared, apiLayer}})
+	imagebuild.SaveDeployFingerprint(serviceFingerprintKey(appID, "job"), deviceKey, imagebuild.DeployFingerprint{InputHash: jobHash, LayerDiffIDs: []string{shared, jobLayer}})
 
 	services := map[string]*appconfig.ServiceConfig{
 		"api": {Context: "./api"},
@@ -214,7 +215,7 @@ func TestRecordServiceDeployFingerprintsPersistsPreparedContentOnlyOnSuccess(t *
 		"registry": {},
 		"skipped":  {},
 	}
-	saveDeployFingerprint(serviceFingerprintKey("grp", "registry"), "device", deployFingerprint{
+	imagebuild.SaveDeployFingerprint(serviceFingerprintKey("grp", "registry"), "device", imagebuild.DeployFingerprint{
 		InputHash: "old-verifiable", LayerDiffIDs: []string{"sha256:old"},
 	})
 	recordServiceDeployFingerprints(
@@ -225,7 +226,7 @@ func TestRecordServiceDeployFingerprintsPersistsPreparedContentOnlyOnSuccess(t *
 		map[string][]string{"api": {"sha256:base", "sha256:api"}, "failed": {"sha256:partial"}},
 	)
 
-	fp, ok := loadDeployFingerprint(serviceFingerprintKey("grp", "api"), "device")
+	fp, ok := imagebuild.LoadDeployFingerprint(serviceFingerprintKey("grp", "api"), "device")
 	if !ok {
 		t.Fatal("successful service fingerprint was not persisted")
 	}
@@ -233,11 +234,11 @@ func TestRecordServiceDeployFingerprintsPersistsPreparedContentOnlyOnSuccess(t *
 		t.Fatalf("successful fingerprint = %+v, want input/version/prepared diff IDs", fp)
 	}
 	for _, name := range []string{"failed", "skipped"} {
-		if _, ok := loadDeployFingerprint(serviceFingerprintKey("grp", name), "device"); ok {
+		if _, ok := imagebuild.LoadDeployFingerprint(serviceFingerprintKey("grp", name), "device"); ok {
 			t.Fatalf("%s service unexpectedly persisted a fingerprint", name)
 		}
 	}
-	registry, ok := loadDeployFingerprint(serviceFingerprintKey("grp", "registry"), "device")
+	registry, ok := imagebuild.LoadDeployFingerprint(serviceFingerprintKey("grp", "registry"), "device")
 	if !ok || registry.InputHash != "old-verifiable" || !slices.Equal(registry.LayerDiffIDs, []string{"sha256:old"}) {
 		t.Fatalf("registry fallback overwrote verifiable fingerprint: %+v", registry)
 	}
@@ -254,17 +255,17 @@ func TestContentPresentForService_VerifiesRecordedLayers(t *testing.T) {
 	)
 
 	present := &multiSvcContainerClient{presentLayers: map[string]bool{a: true, b: true}}
-	if !contentPresentForService(context.Background(), &grpcclient.AgentConnection{ContainerService: present}, &deployFingerprint{LayerDiffIDs: []string{a, b}}) {
+	if !contentPresentForService(context.Background(), &grpcclient.AgentConnection{ContainerService: present}, &imagebuild.DeployFingerprint{LayerDiffIDs: []string{a, b}}) {
 		t.Fatal("expected content present when the device holds every recorded layer")
 	}
 
 	missing := &multiSvcContainerClient{presentLayers: map[string]bool{a: true}}
-	if contentPresentForService(context.Background(), &grpcclient.AgentConnection{ContainerService: missing}, &deployFingerprint{LayerDiffIDs: []string{a, b}}) {
+	if contentPresentForService(context.Background(), &grpcclient.AgentConnection{ContainerService: missing}, &imagebuild.DeployFingerprint{LayerDiffIDs: []string{a, b}}) {
 		t.Fatal("expected content absent when a recorded layer is missing")
 	}
 
 	// No recorded layers (the registry-push case): fail closed.
-	if contentPresentForService(context.Background(), &grpcclient.AgentConnection{ContainerService: present}, &deployFingerprint{}) {
+	if contentPresentForService(context.Background(), &grpcclient.AgentConnection{ContainerService: present}, &imagebuild.DeployFingerprint{}) {
 		t.Fatal("expected content absent when the fingerprint records no layers")
 	}
 }

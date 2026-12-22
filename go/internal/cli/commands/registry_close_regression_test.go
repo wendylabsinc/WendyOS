@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 func TestResolveRegistryForAgentRejectsClosedConnection(t *testing.T) {
@@ -18,12 +19,12 @@ func TestResolveRegistryForAgentRejectsClosedConnection(t *testing.T) {
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := resolveRegistryForAgent(context.Background(), conn, 5555); err == nil {
+	if _, _, _, err := cliBuilder.ResolveRegistryForAgent(context.Background(), conn, 5555); err == nil {
 		t.Fatal("registry proxy was returned for a closed connection")
 	}
-	dockerRegistryProxyCacheMu.Lock()
-	_, retained := dockerRegistryProxyAddrs[conn]
-	dockerRegistryProxyCacheMu.Unlock()
+	imagebuild.DockerRegistryProxyCacheMu.Lock()
+	_, retained := imagebuild.DockerRegistryProxyAddrs[conn]
+	imagebuild.DockerRegistryProxyCacheMu.Unlock()
 	if retained {
 		t.Fatal("closed connection retained its registry proxy")
 	}
@@ -41,7 +42,7 @@ func TestResolveRegistryForAgentConcurrentClosedResolution(t *testing.T) {
 			go func() {
 				defer workers.Done()
 				<-start
-				_, _, _, err := resolveRegistryForAgent(context.Background(), conn, 5555)
+				_, _, _, err := cliBuilder.ResolveRegistryForAgent(context.Background(), conn, 5555)
 				if err == nil {
 					successes.Add(1)
 				}
@@ -49,9 +50,9 @@ func TestResolveRegistryForAgentConcurrentClosedResolution(t *testing.T) {
 		}
 		close(start)
 		workers.Wait()
-		dockerRegistryProxyCacheMu.Lock()
-		_, retained := dockerRegistryProxyAddrs[conn]
-		dockerRegistryProxyCacheMu.Unlock()
+		imagebuild.DockerRegistryProxyCacheMu.Lock()
+		_, retained := imagebuild.DockerRegistryProxyAddrs[conn]
+		imagebuild.DockerRegistryProxyCacheMu.Unlock()
 		if retained {
 			t.Fatal("cache leaked after closed concurrent resolution")
 		}
@@ -71,7 +72,7 @@ func TestResolveRegistryForAgentConcurrentOpenResolutionAndClose(t *testing.T) {
 		go func() {
 			defer workers.Done()
 			<-start
-			addr, _, _, err := resolveRegistryForAgent(context.Background(), conn, 5555)
+			addr, _, _, err := cliBuilder.ResolveRegistryForAgent(context.Background(), conn, 5555)
 			if err != nil {
 				t.Error(err)
 			}
@@ -93,9 +94,9 @@ func TestResolveRegistryForAgentConcurrentOpenResolutionAndClose(t *testing.T) {
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	dockerRegistryProxyCacheMu.Lock()
-	_, retained := dockerRegistryProxyAddrs[conn]
-	dockerRegistryProxyCacheMu.Unlock()
+	imagebuild.DockerRegistryProxyCacheMu.Lock()
+	_, retained := imagebuild.DockerRegistryProxyAddrs[conn]
+	imagebuild.DockerRegistryProxyCacheMu.Unlock()
 	if retained {
 		t.Fatal("cache leaked after Close")
 	}
@@ -120,7 +121,7 @@ func TestResolveRegistryForAgentResolutionOverlapsClose(t *testing.T) {
 			go func() {
 				defer workers.Done()
 				<-start
-				_, _, _, _ = resolveRegistryForAgent(context.Background(), conn, 5555)
+				_, _, _, _ = cliBuilder.ResolveRegistryForAgent(context.Background(), conn, 5555)
 			}()
 		}
 		workers.Add(1)
@@ -128,9 +129,9 @@ func TestResolveRegistryForAgentResolutionOverlapsClose(t *testing.T) {
 		close(start)
 		workers.Wait()
 		_ = conn.Close()
-		dockerRegistryProxyCacheMu.Lock()
-		_, retained := dockerRegistryProxyAddrs[conn]
-		dockerRegistryProxyCacheMu.Unlock()
+		imagebuild.DockerRegistryProxyCacheMu.Lock()
+		_, retained := imagebuild.DockerRegistryProxyAddrs[conn]
+		imagebuild.DockerRegistryProxyCacheMu.Unlock()
 		if retained {
 			t.Fatal("cache retained proxy after all resolve/Close calls completed")
 		}

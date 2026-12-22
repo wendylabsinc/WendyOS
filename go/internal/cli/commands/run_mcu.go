@@ -10,10 +10,13 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/arduinotoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/mcudeploy"
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 

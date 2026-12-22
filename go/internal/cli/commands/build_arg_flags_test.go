@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 func TestRunBuildArgFlagForwarding(t *testing.T) {
@@ -42,8 +44,8 @@ func TestRunBuildArgFlagForwarding(t *testing.T) {
 		t.Fatal("merge mutated defaults")
 	}
 	// Cover the OCI export used by the reported failure and BuildKit's frontend.
-	oci := buildxOCIExportArgs("builder", "linux/arm64", "Dockerfile", "", "image.tar", false, args)
-	kit := buildkitOCIArgs("/work", "/work", "Dockerfile", "linux/arm64", args, "image.tar")
+	oci := imagebuild.BuildxOCIExportArgs("builder", "linux/arm64", "Dockerfile", "", "image.tar", false, args)
+	kit := imagebuild.BuildkitOCIArgs("/work", "/work", "Dockerfile", "linux/arm64", args, "image.tar")
 	for key, value := range want {
 		pair := key + "=" + value
 		i := slices.Index(oci, pair)

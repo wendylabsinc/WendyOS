@@ -21,9 +21,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -403,7 +404,7 @@ func lifecycleDeploy(t *testing.T, ctx context.Context, conn *grpcclient.AgentCo
 	if err != nil {
 		t.Fatal(err)
 	}
-	headers, err := pushLayersByChunksWithPrepare(ctx, conn.ContainerService, []localLayer{{Digest: digest, DiffID: digest, MediaType: "application/vnd.oci.image.layer.v1.tar", Blob: layer.Bytes(), Size: int64(layer.Len())}}, func(c context.Context, h []*agentpb.RunContainerLayerHeader) error {
+	headers, err := pushLayersByChunksWithPrepare(ctx, conn.ContainerService, []imagebuild.LocalLayer{{Digest: digest, DiffID: digest, MediaType: "application/vnd.oci.image.layer.v1.tar", Blob: layer.Bytes(), Size: int64(layer.Len())}}, func(c context.Context, h []*agentpb.RunContainerLayerHeader) error {
 		_, e := conn.ContainerService.PrepareImage(c, &agentpb.RunContainerLayersRequest{ImageName: cfg.AppID + ":latest", Layers: h, ImageConfig: image})
 		return e
 	})

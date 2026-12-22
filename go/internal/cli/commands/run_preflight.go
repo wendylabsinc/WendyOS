@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildpreflight"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -31,7 +32,7 @@ func runPreflightResult(ctx context.Context, err error, localSteps []string) err
 	causes := make([]error, 0, len(blockers.Causes))
 	for _, cause := range blockers.Causes {
 		if errors.Is(cause, buildpreflight.ErrBuildxMissing) {
-			cause = buildxNotInstalledError()
+			cause = imagebuild.BuildxNotInstalledError()
 		} else {
 			cause = buildSpaceError(cause, localSteps)
 		}

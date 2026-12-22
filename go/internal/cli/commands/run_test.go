@@ -10,17 +10,18 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/litebuild"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
+	"github.com/wendylabsinc/wendy/go/litebuild"
 )
 
 func TestResolveStagefileGPUTargetKeepsWatchTarget(t *testing.T) {
 	dir := t.TempDir()
 	const cudaStagefile = "version: 1\nstages:\n  - name: app\n    from: ubuntu:22.04\n    pin: false\n    cuda: true\n"
-	if err := os.WriteFile(filepath.Join(dir, stagefileSourceName), []byte(cudaStagefile), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, imagebuild.StagefileSourceName), []byte(cudaStagefile), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	watchTarget := &SelectedDevice{}
@@ -600,7 +601,7 @@ func TestRunCommandCompilesExplicitStagefileBeforeLoadingConfig(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "wendy.json") {
 				t.Fatalf("expected config error after compilation, got %v", err)
 			}
-			generated, _ := generatedBuildFileFor(filepath.Clean(source))
+			generated, _ := imagebuild.GeneratedBuildFileFor(filepath.Clean(source))
 			b, err := os.ReadFile(filepath.Join(dir, generated))
 			if err != nil {
 				t.Fatalf("run did not compile explicit Stagefile: %v", err)
@@ -615,7 +616,7 @@ func TestRunCommandCompilesExplicitStagefileBeforeLoadingConfig(t *testing.T) {
 func TestResolveStagefileGPUTargetIgnoresUnselectedCUDAStagefile(t *testing.T) {
 	dir := t.TempDir()
 	cuda := "version: 1\nstages:\n  - name: app\n    from: ubuntu:22.04\n    pin: false\n    cuda: true\n"
-	if err := os.WriteFile(filepath.Join(dir, stagefileSourceName), []byte(cuda), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, imagebuild.StagefileSourceName), []byte(cuda), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "cpu.stagefile.yaml"), []byte(swiftStagefileSource), 0o600); err != nil {

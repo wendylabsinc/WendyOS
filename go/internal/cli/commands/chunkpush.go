@@ -6,7 +6,9 @@ import (
 	"io"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectpush"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -32,7 +34,7 @@ var chunkUploadTuning = projectpush.Tuning
 // decompressed or re-chunked. A layer the device already holds in full (reported
 // by the QueryLayers pre-check) is skipped entirely: it is never decompressed,
 // chunked, or transferred.
-func pushLayersByChunks(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers []localLayer) ([]*agentpb.RunContainerLayerHeader, error) {
+func pushLayersByChunks(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers []imagebuild.LocalLayer) ([]*agentpb.RunContainerLayerHeader, error) {
 	return pushLayersByChunksWithPrepare(ctx, cs, layers, nil)
 }
 
@@ -41,7 +43,7 @@ func pushLayersByChunks(ctx context.Context, cs agentpb.WendyContainerServiceCli
 // is necessary because the agent must authenticate the image config (which
 // binds the ordered diff IDs) and know each layer's chunk set before it can
 // safely create persistent snapshots.
-func pushLayersByChunksWithPrepare(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers []localLayer, prepare imagePrepareFunc) ([]*agentpb.RunContainerLayerHeader, error) {
+func pushLayersByChunksWithPrepare(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers []imagebuild.LocalLayer, prepare imagePrepareFunc) ([]*agentpb.RunContainerLayerHeader, error) {
 	return pushLayersByChunksWithPrepareOutput(ctx, cs, layers, prepare, nil)
 }
 
@@ -49,7 +51,7 @@ func pushLayersByChunksWithPrepare(ctx context.Context, cs agentpb.WendyContaine
 // live build renderer owns the terminal. Status goes through output instead of
 // printing over Bubble Tea's frame. A nil output preserves the ordinary CLI
 // behavior for callers without a live renderer.
-func pushLayersByChunksWithPrepareOutput(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers []localLayer, prepare imagePrepareFunc, output io.Writer) ([]*agentpb.RunContainerLayerHeader, error) {
+func pushLayersByChunksWithPrepareOutput(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers []imagebuild.LocalLayer, prepare imagePrepareFunc, output io.Writer) ([]*agentpb.RunContainerLayerHeader, error) {
 	return pushLayersByChunksWithPrepareMode(ctx, cs, layers, prepare, output, false, nil, gzipChunkUploadConfig)
 }
 
@@ -57,7 +59,7 @@ func pushLayersByChunksWithPrepareOutput(ctx context.Context, cs agentpb.WendyCo
 // that will create a container by image name after this function returns. They
 // cannot use the single-container path's lenient "finish during RunContainer"
 // behavior: PrepareImage must have registered the named image first.
-func pushLayersByChunksWithStrictPrepareOutput(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers []localLayer, prepare imagePrepareFunc, output io.Writer, cfg chunkUploadConfig) ([]*agentpb.RunContainerLayerHeader, error) {
+func pushLayersByChunksWithStrictPrepareOutput(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers []imagebuild.LocalLayer, prepare imagePrepareFunc, output io.Writer, cfg chunkUploadConfig) ([]*agentpb.RunContainerLayerHeader, error) {
 	return pushLayersByChunksWithPrepareMode(ctx, cs, layers, prepare, output, true, nil, cfg)
 }
 
@@ -67,7 +69,7 @@ func pushLayersByChunksWithStrictPrepareOutput(ctx context.Context, cs agentpb.W
 // the interactive bar / plain heartbeat can render the push. Compose callers
 // pass nil prog and get their progress through output's optional
 // chunk*ProgressWriter interfaces instead; both sinks are nil-safe.
-func pushLayersByChunksWithPrepareMode(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers []localLayer, prepare imagePrepareFunc, output io.Writer, strictPrepare bool, prog *chunkPushProgress, cfg chunkUploadConfig) ([]*agentpb.RunContainerLayerHeader, error) {
+func pushLayersByChunksWithPrepareMode(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers []imagebuild.LocalLayer, prepare imagePrepareFunc, output io.Writer, strictPrepare bool, prog *chunkPushProgress, cfg chunkUploadConfig) ([]*agentpb.RunContainerLayerHeader, error) {
 	headers, err := pushLayersByChunksWithPrepareModeAndCache(ctx, cs, layers, prepare, output, strictPrepare, prog, loadManifestCache, cfg)
 	return headers, classifyCommandError(errTransferFailed, err)
 }
@@ -76,7 +78,7 @@ func pushLayersByChunksWithPrepareMode(ctx context.Context, cs agentpb.WendyCont
 // so tests can control cache-read timing without touching the process-global
 // cache directory. Cache reads are metadata-only: a miss never decompresses or
 // chunks a layer until QueryLayers has confirmed that the full layer is absent.
-func pushLayersByChunksWithPrepareModeAndCache(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers []localLayer, prepare imagePrepareFunc, output io.Writer, strictPrepare bool, prog *chunkPushProgress, loadCache func(string) (*cachedManifest, bool), cfg chunkUploadConfig) ([]*agentpb.RunContainerLayerHeader, error) {
+func pushLayersByChunksWithPrepareModeAndCache(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers []imagebuild.LocalLayer, prepare imagePrepareFunc, output io.Writer, strictPrepare bool, prog *chunkPushProgress, loadCache func(string) (*cachedManifest, bool), cfg chunkUploadConfig) ([]*agentpb.RunContainerLayerHeader, error) {
 
 	opts := projectpush.UploadOptions{
 		Config: cfg.shared(), Output: output, StrictPrepare: strictPrepare, Cache: projectpush.Cache(manifestCacheTestDir), LoadCache: loadCache,
@@ -117,11 +119,9 @@ func chunkPushLogln(output io.Writer, format string, args ...any) {
 // actually measured instead of assuming the defaults or an out-of-range knob.
 func logChunkUploadTuning(cfg chunkUploadConfig) {
 	streams, batch := chunkUploadTuning()
-	phaseTimer()(fmt.Sprintf("chunk upload tuning: %d streams x %d chunks/batch, %s", streams, batch, cfg.describe()))
+	imagebuild.PhaseTimer()(fmt.Sprintf("chunk upload tuning: %d streams x %d chunks/batch, %s", streams, batch, cfg.describe()))
 }
 
-func pushLayerByChunks(ctx context.Context, cs agentpb.WendyContainerServiceClient, l localLayer) (*agentpb.RunContainerLayerHeader, error) {
+func pushLayerByChunks(ctx context.Context, cs agentpb.WendyContainerServiceClient, l imagebuild.LocalLayer) (*agentpb.RunContainerLayerHeader, error) {
 	return projectpush.Cache(manifestCacheTestDir).PushLayer(ctx, cs, l)
 }
-
-var layerTarReader = projectpush.LayerTarReader

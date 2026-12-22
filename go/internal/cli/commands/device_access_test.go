@@ -24,8 +24,10 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/closedtest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/shared/localkey"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc"
 )
@@ -203,7 +205,7 @@ func TestRegistryOverLocalKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	dial, err := registryDialerFor(conn)
+	dial, err := cliBuilder.RegistryDialerFor(conn)
 	if err != nil || dial == nil {
 		t.Fatalf("registryDialerFor: nil=%v, %v; want a key dialer", dial == nil, err)
 	}
@@ -219,7 +221,7 @@ func TestRegistryOverLocalKey(t *testing.T) {
 		t.Fatalf("GET /v2/ = %d", resp.StatusCode)
 	}
 
-	registryConfig, err := localRegistryTLSConfig(conn)
+	registryConfig, err := cliBuilder.LocalRegistryTLSConfig(conn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,12 +240,12 @@ func TestRegistryOverLocalKey(t *testing.T) {
 	if err := dev.Keys.SetKeylessApps(true, dev.Keys.List()[0].Fingerprint()); err != nil {
 		t.Fatal(err)
 	}
-	addr, cleanup, _, _, err := resolveRegistryForAppleContainer(ladderCtx(t), conn, regPort)
+	addr, cleanup, _, _, err := cliBuilder.ResolveRegistryForAppleContainer(ladderCtx(t), conn, regPort)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	if !registryAddrUsesLoopback(addr) {
+	if !imagebuild.RegistryAddrUsesLoopback(addr) {
 		t.Fatalf("Apple Container registry proxy address = %q", addr)
 	}
 	resp, err = http.Get("http://" + addr + "/v2/")
@@ -276,7 +278,7 @@ func TestRegistryOverLocalKeyFallsBackToKeylessHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	dial, err := registryDialerFor(conn)
+	dial, err := cliBuilder.RegistryDialerFor(conn)
 	if err != nil || dial == nil {
 		t.Fatalf("registryDialerFor: nil=%v, %v; want a key dialer", dial == nil, err)
 	}

@@ -9,6 +9,8 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -55,7 +57,7 @@ func TestMCPChunkUploadHeartbeatKeepsStdoutForJSONRPC(t *testing.T) {
 		},
 	}
 	stdout, stderr := captureBoth(t, func() {
-		_, err := pushLayersWithProgress(ctx, client, []localLayer{{DiffID: diffID}}, func(context.Context, []*agentpb.RunContainerLayerHeader) error {
+		_, err := pushLayersWithProgress(ctx, client, []imagebuild.LocalLayer{{DiffID: diffID}}, func(context.Context, []*agentpb.RunContainerLayerHeader) error {
 			time.Sleep(30 * time.Millisecond)
 			return nil
 		}, chunkUploadConfig{}, nil)

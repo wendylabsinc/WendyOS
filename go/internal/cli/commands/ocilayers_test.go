@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 // TestIsImageBuildFailure verifies the classification used by the chunk-diff
@@ -24,7 +26,7 @@ import (
 // imageBuildFailedError (the Dockerfile build itself failing) suppresses the
 // fallback; builder-setup and transport failures stay eligible for it. (#1166)
 func TestIsImageBuildFailure(t *testing.T) {
-	buildErr := &imageBuildFailedError{errors.New("colcon: error: unrecognized arguments: --log-base log")}
+	buildErr := &imagebuild.ImageBuildFailedError{errors.New("colcon: error: unrecognized arguments: --log-base log")}
 
 	cases := []struct {
 		name string
@@ -50,7 +52,7 @@ func TestIsImageBuildFailure(t *testing.T) {
 	if got := buildErr.Error(); got != "colcon: error: unrecognized arguments: --log-base log" {
 		t.Fatalf("imageBuildFailedError.Error() = %q, want underlying message", got)
 	}
-	if !errors.Is(buildErr, buildErr.err) {
+	if !errors.Is(buildErr, buildErr.Err) {
 		t.Fatal("imageBuildFailedError should unwrap to its underlying error")
 	}
 }
@@ -60,17 +62,17 @@ func TestIsImageBuildFailure(t *testing.T) {
 func TestTotalCompressedLayerBytes(t *testing.T) {
 	cases := []struct {
 		name   string
-		layers []localLayer
+		layers []imagebuild.LocalLayer
 		want   int64
 	}{
 		{"empty", nil, 0},
-		{"file-backed", []localLayer{{TarPath: "/tmp/a.tar", Size: 100}, {TarPath: "/tmp/b.tar", Size: 250}}, 350},
-		{"in-memory", []localLayer{{Blob: make([]byte, 10)}, {Blob: make([]byte, 5)}}, 15},
-		{"mixed", []localLayer{{TarPath: "/tmp/a.tar", Size: 100}, {Blob: make([]byte, 5)}, {TarPath: "/tmp/c.tar", Size: 20}}, 125},
+		{"file-backed", []imagebuild.LocalLayer{{TarPath: "/tmp/a.tar", Size: 100}, {TarPath: "/tmp/b.tar", Size: 250}}, 350},
+		{"in-memory", []imagebuild.LocalLayer{{Blob: make([]byte, 10)}, {Blob: make([]byte, 5)}}, 15},
+		{"mixed", []imagebuild.LocalLayer{{TarPath: "/tmp/a.tar", Size: 100}, {Blob: make([]byte, 5)}, {TarPath: "/tmp/c.tar", Size: 20}}, 125},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := totalCompressedLayerBytes(tc.layers); got != tc.want {
+			if got := imagebuild.TotalCompressedLayerBytes(tc.layers); got != tc.want {
 				t.Fatalf("totalCompressedLayerBytes(%+v) = %d, want %d", tc.layers, got, tc.want)
 			}
 		})
@@ -229,7 +231,7 @@ func TestReadOCILayoutDirLayers(t *testing.T) {
 
 	writeOCILayoutDir(t, dir, minimalOCILayoutEntries(t, compressed, "application/vnd.oci.image.layer.v1.tar+gzip", raw))
 
-	layers, imageConfig, err := readOCILayoutDirLayers(dir, "linux/arm64")
+	layers, imageConfig, err := imagebuild.ReadOCILayoutDirLayers(dir, "linux/arm64")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +281,7 @@ func TestReadOCILayoutDirLayersSizeMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, err := readOCILayoutDirLayers(dir, "linux/arm64")
+	_, _, err := imagebuild.ReadOCILayoutDirLayers(dir, "linux/arm64")
 	if err == nil {
 		t.Fatal("want error for truncated layer blob, got nil")
 	}
@@ -289,7 +291,7 @@ func TestReadOCILayoutDirLayersSizeMismatch(t *testing.T) {
 }
 
 func TestReadOCILayoutDirLayersMissingIndex(t *testing.T) {
-	_, _, err := readOCILayoutDirLayers(t.TempDir(), "linux/arm64")
+	_, _, err := imagebuild.ReadOCILayoutDirLayers(t.TempDir(), "linux/arm64")
 	if err == nil {
 		t.Fatal("want error for missing index.json, got nil")
 	}
@@ -316,7 +318,7 @@ func TestReadOCILayoutDirLayersRequiresDescriptorSize(t *testing.T) {
 		"blobs/sha256/" + sha256Hex(raw):    raw,
 	})
 
-	_, _, err := readOCILayoutDirLayers(dir, "linux/arm64")
+	_, _, err := imagebuild.ReadOCILayoutDirLayers(dir, "linux/arm64")
 	if err == nil || !strings.Contains(err.Error(), "no size") {
 		t.Fatalf("want a no-size error, got %v", err)
 	}
@@ -354,7 +356,7 @@ func TestGCOCILayoutDir(t *testing.T) {
 	entries["blobs/sha256/"+sha256Hex(orphan)] = orphan
 	writeOCILayoutDir(t, dir, entries)
 
-	if err := gcOCILayoutDir(dir); err != nil {
+	if err := imagebuild.GcOCILayoutDir(dir); err != nil {
 		t.Fatal(err)
 	}
 
@@ -369,7 +371,7 @@ func TestGCOCILayoutDir(t *testing.T) {
 }
 
 func TestGCOCILayoutDirMissingDirIsNoop(t *testing.T) {
-	if err := gcOCILayoutDir(filepath.Join(t.TempDir(), "nope")); err != nil {
+	if err := imagebuild.GcOCILayoutDir(filepath.Join(t.TempDir(), "nope")); err != nil {
 		t.Fatalf("missing dir should be a no-op, got %v", err)
 	}
 }
@@ -391,7 +393,7 @@ func TestPruneOCILayoutDirIndexKeepsOnlyNewestPlatformManifest(t *testing.T) {
 	niu := `{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:bbbb","size":1,"platform":{"architecture":"arm64","os":"linux"},"annotations":{"org.opencontainers.image.created":"x"}}`
 	writeLayoutIndex(t, dir, old, niu, att)
 
-	if err := pruneOCILayoutDirIndex(dir, "linux/arm64"); err != nil {
+	if err := imagebuild.PruneOCILayoutDirIndex(dir, "linux/arm64"); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "index.json"))
@@ -420,7 +422,7 @@ func TestPruneOCILayoutDirIndexSingleEntryNoop(t *testing.T) {
 	only := `{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:aaaa","size":1,"platform":{"architecture":"arm64","os":"linux"}}`
 	writeLayoutIndex(t, dir, only)
 	before, _ := os.ReadFile(filepath.Join(dir, "index.json"))
-	if err := pruneOCILayoutDirIndex(dir, "linux/arm64"); err != nil {
+	if err := imagebuild.PruneOCILayoutDirIndex(dir, "linux/arm64"); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := os.ReadFile(filepath.Join(dir, "index.json"))
@@ -434,7 +436,7 @@ func TestPruneOCILayoutDirIndexNoMatchErrorsAndPreservesIndex(t *testing.T) {
 	amd := `{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:aaaa","size":1,"platform":{"architecture":"amd64","os":"linux"}}`
 	writeLayoutIndex(t, dir, amd)
 	before, _ := os.ReadFile(filepath.Join(dir, "index.json"))
-	if err := pruneOCILayoutDirIndex(dir, "linux/arm64"); err == nil {
+	if err := imagebuild.PruneOCILayoutDirIndex(dir, "linux/arm64"); err == nil {
 		t.Fatal("want error when no manifest matches the platform")
 	}
 	after, _ := os.ReadFile(filepath.Join(dir, "index.json"))
@@ -487,29 +489,29 @@ func TestLockOCILayoutDir(t *testing.T) {
 // the escape-hatch env keep the legacy temp tar.
 func TestChunkExportPlan(t *testing.T) {
 	t.Setenv("WENDY_CHUNK_EXPORT", "")
-	if got := chunkExportPlan(""); got != "dir" {
+	if got := cliBuilder.ChunkExportPlan(""); got != "dir" {
 		t.Fatalf("default builder: got %q, want dir", got)
 	}
-	if got := chunkExportPlan("docker"); got != "dir" {
+	if got := cliBuilder.ChunkExportPlan("docker"); got != "dir" {
 		t.Fatalf("docker builder: got %q, want dir", got)
 	}
-	if got := chunkExportPlan("apple-container"); got != "tar" {
+	if got := cliBuilder.ChunkExportPlan("apple-container"); got != "tar" {
 		t.Fatalf("apple-container builder: got %q, want tar", got)
 	}
-	if got := chunkExportPlan("buildkit"); got != "dir" {
+	if got := cliBuilder.ChunkExportPlan("buildkit"); got != "dir" {
 		t.Fatalf("buildkit builder: got %q, want dir", got)
 	}
-	if got := chunkExportPlan("no-such-builder"); got != "tar" {
+	if got := cliBuilder.ChunkExportPlan("no-such-builder"); got != "tar" {
 		t.Fatalf("invalid builder: got %q, want tar (error surfaces on the tar path)", got)
 	}
 	t.Setenv("WENDY_CHUNK_EXPORT", "tar")
-	if got := chunkExportPlan("docker"); got != "tar" {
+	if got := cliBuilder.ChunkExportPlan("docker"); got != "tar" {
 		t.Fatalf("env override: got %q, want tar", got)
 	}
 }
 
 func TestChunkLayoutDir(t *testing.T) {
-	got := chunkLayoutDir("/cache", "Com.Wendylabs.Examples.App", "linux/arm64")
+	got := imagebuild.ChunkLayoutDir("/cache", "Com.Wendylabs.Examples.App", "linux/arm64")
 	want := filepath.Join("/cache", "wendy", "ocilayout", "com.wendylabs.examples.app-linux_arm64")
 	if got != want {
 		t.Fatalf("chunkLayoutDir = %q, want %q", got, want)
@@ -524,20 +526,20 @@ func TestChunkLayoutDir(t *testing.T) {
 // concurrent exporters (the old separate per-app local cache dirs are gone).
 func TestBuildxOCIExportAllowsIndependentConcurrentSolves(t *testing.T) {
 	isolateBuildLockDir(t)
-	originalLock := buildLock
-	buildLock = &processBuildLock{}
-	defer func() { buildLock = originalLock }()
+	originalLock := imagebuild.BuildLock
+	imagebuild.BuildLock = &imagebuild.ProcessBuildLock{}
+	defer func() { imagebuild.BuildLock = originalLock }()
 
-	originalEnsure := ensureOCIExportBuilderForBuild
-	ensureOCIExportBuilderForBuild = func(context.Context, io.Writer) (string, error) {
+	originalEnsure := cliBuilder.ExportBuilder
+	cliBuilder.ExportBuilder = func(context.Context, io.Writer) (string, error) {
 		return "wendy-oci", nil
 	}
-	defer func() { ensureOCIExportBuilderForBuild = originalEnsure }()
+	defer func() { cliBuilder.ExportBuilder = originalEnsure }()
 
 	entered := make(chan string, 2)
 	allowFinish := make(chan struct{})
-	originalRun := runBuildxOCIExportCommand
-	runBuildxOCIExportCommand = func(_ context.Context, _ string, args, _ []string, _, _ io.Writer) error {
+	originalRun := cliBuilder.Export
+	cliBuilder.Export = func(_ context.Context, _ string, args, _ []string, _, _ io.Writer) error {
 		outputDest := ""
 		for _, arg := range args {
 			if strings.HasPrefix(arg, "type=oci,dest=") {
@@ -548,7 +550,7 @@ func TestBuildxOCIExportAllowsIndependentConcurrentSolves(t *testing.T) {
 		<-allowFinish
 		return nil
 	}
-	defer func() { runBuildxOCIExportCommand = originalRun }()
+	defer func() { cliBuilder.Export = originalRun }()
 
 	cwd := t.TempDir()
 	if err := os.WriteFile(filepath.Join(cwd, "Dockerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
@@ -559,7 +561,7 @@ func TestBuildxOCIExportAllowsIndependentConcurrentSolves(t *testing.T) {
 	for i, app := range []string{"app-a", "app-b"} {
 		dest := filepath.Join(t.TempDir(), fmt.Sprintf("layout-%d", i))
 		go func(app, dest string) {
-			results <- buildImageWithBuildxOCIExport(context.Background(), cwd, "Dockerfile", "linux/arm64", nil, dest, true, io.Discard, io.Discard)
+			results <- cliBuilder.BuildImageWithBuildxOCIExport(context.Background(), cwd, "Dockerfile", "linux/arm64", nil, dest, true, io.Discard, io.Discard)
 		}(app, dest)
 	}
 
@@ -586,7 +588,7 @@ func TestBuildxOCIExportAllowsIndependentConcurrentSolves(t *testing.T) {
 
 func TestBuildxOCIExportArgs(t *testing.T) {
 	t.Run("dir mode, no cache index, sorted build args", func(t *testing.T) {
-		got := buildxOCIExportArgs("wendy-oci", "linux/arm64", "/proj/Dockerfile", "", "/dest/layout", true,
+		got := imagebuild.BuildxOCIExportArgs("wendy-oci", "linux/arm64", "/proj/Dockerfile", "", "/dest/layout", true,
 			map[string]string{"ZED": "2", "ALPHA": "1"})
 		want := []string{
 			"buildx", "build",
@@ -605,7 +607,7 @@ func TestBuildxOCIExportArgs(t *testing.T) {
 		}
 	})
 	t.Run("tar mode with cache index, no dockerfile", func(t *testing.T) {
-		got := buildxOCIExportArgs("wendy-oci", "linux/arm64", "", "/c/prev-layout", "/tmp/image.tar", false, nil)
+		got := imagebuild.BuildxOCIExportArgs("wendy-oci", "linux/arm64", "", "/c/prev-layout", "/tmp/image.tar", false, nil)
 		want := []string{
 			"buildx", "build",
 			"--builder", "wendy-oci",
@@ -643,7 +645,7 @@ func TestReadOCILayoutLayersStreamsBlobByOffset(t *testing.T) {
 
 	writeMinimalOCILayout(t, ociTar, compressed, "application/vnd.oci.image.layer.v1.tar+gzip", raw)
 
-	layers, _, err := readOCILayoutLayers(ociTar, "linux/arm64")
+	layers, _, err := imagebuild.ReadOCILayoutLayers(ociTar, "linux/arm64")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -690,7 +692,7 @@ func TestReadOCILayoutLayersUncompressed(t *testing.T) {
 	want := []byte("hello-tar-bytes")
 	writeMinimalOCILayout(t, ociTar, want, "application/vnd.oci.image.layer.v1.tar", want)
 
-	layers, imageConfig, err := readOCILayoutLayers(ociTar, "linux/arm64")
+	layers, imageConfig, err := imagebuild.ReadOCILayoutLayers(ociTar, "linux/arm64")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -736,7 +738,7 @@ func TestReadOCILayoutLayersGzip(t *testing.T) {
 
 	writeMinimalOCILayout(t, ociTar, compressedBytes, "application/vnd.oci.image.layer.v1.tar+gzip", want)
 
-	layers, _, err := readOCILayoutLayers(ociTar, "linux/arm64")
+	layers, _, err := imagebuild.ReadOCILayoutLayers(ociTar, "linux/arm64")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -776,7 +778,7 @@ func TestReadOCILayoutLayersPopulatesDiffID(t *testing.T) {
 
 	writeMinimalOCILayout(t, ociTar, compressedBytes, "application/vnd.oci.image.layer.v1.tar+gzip", want)
 
-	layers, _, err := readOCILayoutLayers(ociTar, "linux/arm64")
+	layers, _, err := imagebuild.ReadOCILayoutLayers(ociTar, "linux/arm64")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -859,7 +861,7 @@ func TestReadOCILayoutLayersNestedIndex(t *testing.T) {
 	entries["blobs/sha256/"+innerIndexDigest[len("sha256:"):]] = innerIndex
 	writeOCITar(t, ociTar, entries)
 
-	layers, imageConfig, err := readOCILayoutLayers(ociTar, "linux/arm64")
+	layers, imageConfig, err := imagebuild.ReadOCILayoutLayers(ociTar, "linux/arm64")
 	if err != nil {
 		t.Fatalf("readOCILayoutLayers: %v", err)
 	}
@@ -913,7 +915,7 @@ func TestReadOCILayoutLayersPlatformSelection(t *testing.T) {
 	}
 	writeOCITar(t, ociTar, entries)
 
-	layers, _, err := readOCILayoutLayers(ociTar, "linux/arm64")
+	layers, _, err := imagebuild.ReadOCILayoutLayers(ociTar, "linux/arm64")
 	if err != nil {
 		t.Fatalf("readOCILayoutLayers: %v", err)
 	}
@@ -931,11 +933,11 @@ func TestPickOCIDescriptorPrefersNewestPlatformMatch(t *testing.T) {
 		Architecture string `json:"architecture"`
 		OS           string `json:"os"`
 	}{Architecture: "arm64", OS: "linux"}
-	descs := []ociDescriptor{
+	descs := []imagebuild.OCIDescriptor{
 		{MediaType: "application/vnd.oci.image.manifest.v1+json", Digest: "sha256:aaaa", Platform: arm},
 		{MediaType: "application/vnd.oci.image.manifest.v1+json", Digest: "sha256:bbbb", Platform: arm},
 	}
-	got := pickOCIDescriptor(descs, "linux", "arm64")
+	got := imagebuild.PickOCIDescriptor(descs, "linux", "arm64")
 	if got == nil || got.Digest != "sha256:bbbb" {
 		t.Fatalf("want newest (last) match sha256:bbbb, got %+v", got)
 	}
@@ -944,11 +946,11 @@ func TestPickOCIDescriptorPrefersNewestPlatformMatch(t *testing.T) {
 func TestPickOCIDescriptorFallbackPrefersNewest(t *testing.T) {
 	// No platform info at all: the fallback loop must also prefer the last
 	// image-manifest entry (buildx appends newest last).
-	descs := []ociDescriptor{
+	descs := []imagebuild.OCIDescriptor{
 		{MediaType: "application/vnd.oci.image.manifest.v1+json", Digest: "sha256:aaaa"},
 		{MediaType: "application/vnd.oci.image.manifest.v1+json", Digest: "sha256:bbbb"},
 	}
-	got := pickOCIDescriptor(descs, "linux", "arm64")
+	got := imagebuild.PickOCIDescriptor(descs, "linux", "arm64")
 	if got == nil || got.Digest != "sha256:bbbb" {
 		t.Fatalf("want newest (last) fallback sha256:bbbb, got %+v", got)
 	}
@@ -967,13 +969,13 @@ func TestPickOCIDescriptorFallbackSkipsAttestationManifest(t *testing.T) {
 		Architecture string `json:"architecture"`
 		OS           string `json:"os"`
 	}{Architecture: "unknown", OS: "unknown"}
-	descs := []ociDescriptor{
+	descs := []imagebuild.OCIDescriptor{
 		{MediaType: "application/vnd.oci.image.manifest.v1+json", Digest: "sha256:image", Platform: arm},
 		{MediaType: "application/vnd.oci.image.manifest.v1+json", Digest: "sha256:attestation", Platform: unknown},
 	}
 	// No exact match for linux/amd64: the fallback must skip the trailing
 	// attestation manifest and return the real image manifest instead.
-	got := pickOCIDescriptor(descs, "linux", "amd64")
+	got := imagebuild.PickOCIDescriptor(descs, "linux", "amd64")
 	if got == nil || got.Digest != "sha256:image" {
 		t.Fatalf("want fallback to skip attestation manifest and return sha256:image, got %+v", got)
 	}
@@ -983,10 +985,10 @@ func TestPickOCIDescriptorFallbackSkipsAttestationManifest(t *testing.T) {
 // picks a platform-NIL descriptor when it is the only candidate (nil platform
 // must not be mistaken for the unknown/unknown attestation shape).
 func TestPickOCIDescriptorFallbackNilPlatformStillWins(t *testing.T) {
-	descs := []ociDescriptor{
+	descs := []imagebuild.OCIDescriptor{
 		{MediaType: "application/vnd.oci.image.manifest.v1+json", Digest: "sha256:onlycandidate"},
 	}
-	got := pickOCIDescriptor(descs, "linux", "amd64")
+	got := imagebuild.PickOCIDescriptor(descs, "linux", "amd64")
 	if got == nil || got.Digest != "sha256:onlycandidate" {
 		t.Fatalf("want the only nil-platform candidate to win the fallback, got %+v", got)
 	}
@@ -1024,10 +1026,10 @@ func TestPruneThenGCDropsSupersededBuild(t *testing.T) {
 	}
 	writeLayoutIndex(t, dir, entry(oldManifest), entry(newManifest))
 
-	if err := pruneOCILayoutDirIndex(dir, "linux/arm64"); err != nil {
+	if err := imagebuild.PruneOCILayoutDirIndex(dir, "linux/arm64"); err != nil {
 		t.Fatal(err)
 	}
-	if err := gcOCILayoutDir(dir); err != nil {
+	if err := imagebuild.GcOCILayoutDir(dir); err != nil {
 		t.Fatal(err)
 	}
 

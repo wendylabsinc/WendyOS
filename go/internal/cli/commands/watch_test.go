@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -150,16 +151,16 @@ func TestWatchShouldIgnore(t *testing.T) {
 	}{
 		// Artifacts the deploy pipeline writes into the watched root on every
 		// build — reacting to them would cancel each deploy from inside itself.
-		{generatedDockerfileName, true},
-		{generatedDockerignoreName, true},
+		{imagebuild.GeneratedDockerfileName, true},
+		{imagebuild.GeneratedDockerignoreName, true},
 		{"build.stagefile.lock.yaml", true},
-		{"api/" + generatedDockerfileName, true},
+		{"api/" + imagebuild.GeneratedDockerfileName, true},
 		// ...including the artifacts of every Stagefile variant.
 		{"Dockerfile.generated.prod", true},
 		{"Dockerfile.generated.prod.dockerignore", true},
 		{"prod.stagefile.lock.yaml", true},
 		// Real sources must keep triggering redeploys.
-		{stagefileSourceName, false},
+		{imagebuild.StagefileSourceName, false},
 		{"prod.stagefile.yaml", false},
 		{"main.py", false},
 		{"Dockerfile", false},

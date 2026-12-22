@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 const pipBuildFailureFixture = `#15 8.239 ERROR: Cannot install unknown 0.0.0 (from git+https://github.com/ultralytics/CLIP.git@488e81a6711eea7346872b46ea928b367da8889d) and unknown 0.0.0 (from git+https://github.com/ultralytics/mobileclip.git@a17446aaa1860d25cab8531ec27c3ecac3c05bf5) because these package versions have conflicting dependencies.
@@ -253,12 +255,12 @@ func TestBuildFailureErrorNamesTheStepAndCause(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			buildErr := &imageBuildFailedError{errors.New(builderErr)}
+			buildErr := &imagebuild.ImageBuildFailedError{errors.New(builderErr)}
 			err := buildFailureError(summarizeBuildFailure(tc.log, buildErr), buildErr)
 			if err.Error() != tc.want {
 				t.Fatalf("error = %q\nwant    %q", err, tc.want)
 			}
-			var imageErr *imageBuildFailedError
+			var imageErr *imagebuild.ImageBuildFailedError
 			if !errors.As(err, &imageErr) || imageErr != buildErr || !errors.Is(err, buildErr) || !isImageBuildFailure(err) {
 				t.Fatalf("error %q lost the build failure it wraps", err)
 			}
@@ -282,7 +284,7 @@ func TestBuildFailureErrorKeepsTheChain(t *testing.T) {
 	if err := buildFailureError(summarizeBuildFailure(log, classified), classified); err.Error() != want || !errors.Is(err, errBuildFailed) || ErrorClass(err) != "build_failed" {
 		t.Fatalf("classified: err = %q (class %q)", err, ErrorClass(err))
 	}
-	missingTool := &imageBuildFailedError{fmt.Errorf("docker buildx build (OCI export) failed: %w", exec.ErrNotFound)}
+	missingTool := &imagebuild.ImageBuildFailedError{fmt.Errorf("docker buildx build (OCI export) failed: %w", exec.ErrNotFound)}
 	if err := buildFailureError(summarizeBuildFailure(log, missingTool), missingTool); err.Error() != want || ErrorClass(err) != "tool_not_found" {
 		t.Fatalf("missing tool: err = %q (class %q), want tool_not_found kept", err, ErrorClass(err))
 	}
@@ -303,7 +305,7 @@ func TestRenderBuildFailureReturnsTheStepAndCause(t *testing.T) {
 	persistBuildFailureLog = func(string, string) (string, error) { return "/tmp/wendy-build-image-1.log", nil }
 
 	var out strings.Builder
-	buildErr := &imageBuildFailedError{errors.New("docker buildx build (OCI export) failed: exit status 1")}
+	buildErr := &imagebuild.ImageBuildFailedError{errors.New("docker buildx build (OCI export) failed: exit status 1")}
 	err := renderBuildFailure(&out, "", readBuildFailureFixture(t, "go-compile.log"), buildErr)
 	if err.Error() != "build failed at [build 4/4] RUN go build -o /out/app .: ./main.go:6:14: undefined: foo" || !errors.Is(err, buildErr) {
 		t.Fatalf("err = %q", err)
@@ -463,7 +465,7 @@ func TestBuildFailureErrorSkipsGenericTrailers(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			buildErr := &imageBuildFailedError{errors.New("docker buildx build (OCI export) failed: exit status 1")}
+			buildErr := &imagebuild.ImageBuildFailedError{errors.New("docker buildx build (OCI export) failed: exit status 1")}
 			if err := buildFailureError(summarizeBuildFailure(tc.log, buildErr), buildErr); err.Error() != tc.want {
 				t.Fatalf("error = %q\nwant    %q", err, tc.want)
 			}

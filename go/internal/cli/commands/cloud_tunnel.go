@@ -21,7 +21,9 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudtransport"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
+
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
 )
@@ -32,13 +34,6 @@ const maxCloudAssets = cloudsession.MaxAssets
 // device TLS, and HTTP/2 startup. A borrowed BLE uplink can legitimately take
 // longer than gRPC's default 20-second connection budget across these steps.
 const cloudAgentConnectTimeout = cloudrelay.ConnectionSetupTimeout
-
-type closeFunc func()
-
-func (f closeFunc) Close() error {
-	f()
-	return nil
-}
 
 // certXFCC is the identity header pair only legacy (urn:wendy) sessions send to
 // the old cloud. A PKI-principal session gets none: the new cloud reads no

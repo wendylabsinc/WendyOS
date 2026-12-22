@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
-	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
+
 	"io"
 	"path/filepath"
 	"runtime"
@@ -13,9 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -44,14 +48,14 @@ func TestStreamRunContainer_CommitsDeploymentBeforeLogCancellation(t *testing.T)
 	cfg := &appconfig.AppConfig{AppID: "ack-app"}
 	calls := 0
 	stream := &deploymentAckStream{remaining: 2, err: context.Canceled, beforeError: func() {
-		fp, ok := loadDeployFingerprint(cfg.AppID, "device")
+		fp, ok := imagebuild.LoadDeployFingerprint(cfg.AppID, "device")
 		if !ok || fp.InputHash != "inputs" || len(fp.LayerDiffIDs) != 1 {
 			t.Fatal("deployment was not recorded before log streaming")
 		}
 	}}
 	err := streamRunContainerWithStarted(context.Background(), &grpcclient.AgentConnection{}, stream, cfg, runOptions{}, func() {
 		calls++
-		saveDeployFingerprint(cfg.AppID, "device", deployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
+		imagebuild.SaveDeployFingerprint(cfg.AppID, "device", imagebuild.DeployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
 	})
 	if !errors.Is(err, context.Canceled) || calls != 1 {
 		t.Fatalf("err=%v, commits=%d; want cancellation and one commit", err, calls)
@@ -106,7 +110,7 @@ func TestTryDeployFastPath_AttachedStoppedRunsHostLifecycle(t *testing.T) {
 	isolateFingerprintCache(t)
 	sentinel := filepath.Join(t.TempDir(), "ready-hook")
 	cfg := &appconfig.AppConfig{AppID: "foreground-app", Hooks: &appconfig.HooksConfig{PostStart: &appconfig.HookCommand{CLI: fmt.Sprintf("touch %q", sentinel)}}}
-	saveDeployFingerprint(cfg.AppID, "device", deployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
+	imagebuild.SaveDeployFingerprint(cfg.AppID, "device", imagebuild.DeployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
 	fake := &foregroundFastPathClient{fastPathContainerClient: fastPathContainerClient{appName: cfg.AppID, state: agentpb.AppRunningState_STOPPED, presentLayers: map[string]bool{"layer": true}}, stream: &attachedRunStream{waitFor: sentinel, deadline: time.Now().Add(10 * time.Second)}}
 	conn := &grpcclient.AgentConnection{Host: "localhost", ContainerService: fake}
 	done, err := tryDeployFastPath(context.Background(), conn, cfg, "device", "inputs", runOptions{})
@@ -119,7 +123,7 @@ func TestTryDeployFastPath_AttachedStoppedRunsHostLifecycle(t *testing.T) {
 func TestTryDeployFastPath_AttachedStartFailureDoesNotRebuild(t *testing.T) {
 	isolateFingerprintCache(t)
 	cfg := &appconfig.AppConfig{AppID: "failed-app"}
-	saveDeployFingerprint(cfg.AppID, "device", deployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
+	imagebuild.SaveDeployFingerprint(cfg.AppID, "device", imagebuild.DeployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
 	fake := &foregroundFastPathClient{fastPathContainerClient: fastPathContainerClient{appName: cfg.AppID, state: agentpb.AppRunningState_STOPPED, presentLayers: map[string]bool{"layer": true}}, stream: &deploymentAckStream{err: errors.New("start failed")}}
 	done, err := tryDeployFastPath(context.Background(), &grpcclient.AgentConnection{ContainerService: fake}, cfg, "device", "inputs", runOptions{})
 	if !done || err == nil {
@@ -130,7 +134,7 @@ func TestTryDeployFastPath_AttachedStartFailureDoesNotRebuild(t *testing.T) {
 func TestTryDeployFastPath_AttachedRunningPreservesTaskAndFollowsLogs(t *testing.T) {
 	isolateFingerprintCache(t)
 	cfg := &appconfig.AppConfig{AppID: "running-app", Hooks: &appconfig.HooksConfig{PostStart: &appconfig.HookCommand{OpenURL: "http://example.test"}}}
-	saveDeployFingerprint(cfg.AppID, "device", deployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
+	imagebuild.SaveDeployFingerprint(cfg.AppID, "device", imagebuild.DeployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
 	fake := &fastPathContainerClient{appName: cfg.AppID, state: agentpb.AppRunningState_RUNNING, presentLayers: map[string]bool{"layer": true}}
 	telemetry := &watchTelemetryClient{}
 	conn := &grpcclient.AgentConnection{Host: "127.0.0.1", AgentService: &lifecycleFakeAgentClient{}, ContainerService: fake}
@@ -173,7 +177,7 @@ func TestTryDeployFastPath_AttachedRejectsUnverifiedDeployment(t *testing.T) {
 			cfg := &appconfig.AppConfig{AppID: "verified-app"}
 			fake := &fastPathContainerClient{appName: cfg.AppID, state: agentpb.AppRunningState_RUNNING, presentLayers: map[string]bool{"layer": true}}
 			if scenario != "missing fingerprint" {
-				saveDeployFingerprint(cfg.AppID, "device", deployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
+				imagebuild.SaveDeployFingerprint(cfg.AppID, "device", imagebuild.DeployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
 			}
 			inputHash := "inputs"
 			switch scenario {
@@ -212,7 +216,7 @@ func TestTryDeployFastPath_StoppedContainerOfAnotherVersionIsRedeployed(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			isolateFingerprintCache(t)
 			cfg := &appconfig.AppConfig{AppID: "app", Version: tc.cfgVersion}
-			saveDeployFingerprint(cfg.AppID, "device", deployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
+			imagebuild.SaveDeployFingerprint(cfg.AppID, "device", imagebuild.DeployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
 			fake := &foregroundFastPathClient{
 				fastPathContainerClient: fastPathContainerClient{appName: cfg.AppID, appVersion: tc.deviceVersion, state: agentpb.AppRunningState_STOPPED, presentLayers: map[string]bool{"layer": true}},
 				stream:                  &deploymentAckStream{remaining: 1, err: io.EOF},

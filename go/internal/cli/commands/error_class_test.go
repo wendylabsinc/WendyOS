@@ -12,6 +12,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -27,8 +28,8 @@ func TestCommandErrorClass(t *testing.T) {
 		{"nil", nil, ""},
 		{"unknown", privateCause, ""},
 		{"build", classifyCommandError(errBuildFailed, privateCause), "build_failed"},
-		{"OCI build", &imageBuildFailedError{privateCause}, "build_failed"},
-		{"missing build tool", &imageBuildFailedError{&exec.Error{Name: "secret-tool", Err: exec.ErrNotFound}}, "tool_not_found"},
+		{"OCI build", &imagebuild.ImageBuildFailedError{privateCause}, "build_failed"},
+		{"missing build tool", &imagebuild.ImageBuildFailedError{&exec.Error{Name: "secret-tool", Err: exec.ErrNotFound}}, "tool_not_found"},
 		{"builder setup", classifyCommandError(errBuilderUnavailable, privateCause), "builder_unavailable"},
 		{"config", classifyCommandError(errConfigInvalid, privateCause), "config_invalid"},
 		{"project mismatch", classifyCommandError(errProjectTargetMismatch, privateCause), "project_target_mismatch"},
@@ -39,7 +40,7 @@ func TestCommandErrorClass(t *testing.T) {
 		{"terminated", classifyCommandError(errTerminated, privateCause), "terminated"},
 		{"terminated outranks the interrupted build", classifyCommandError(errTerminated, classifyCommandError(errBuildFailed, privateCause)), "terminated"},
 		{"registry auth before setup", classifyCommandError(errBuilderUnavailable, classifyCommandError(errRegistryAuth, privateCause)), "registry_auth"},
-		{"registry unavailable", &registryUnavailableError{host: "secret.local", dialErr: privateCause}, "registry_unavailable"},
+		{"registry unavailable", &imagebuild.RegistryUnavailableError{Host: "secret.local", DialErr: privateCause}, "registry_unavailable"},
 		{"device identity", agentdial.RefuseIdentity("secret.local changed identity"), "device_identity_mismatch"},
 		{"device org", agentdial.OrgMismatchWithCause{Mismatch: agentdial.OrgMismatchDeviceError{DeviceOrg: 99}, Cause: privateCause}, "device_org_mismatch"},
 		{"device TLS", agentdial.NewTLSHandshakeRejectedError(status.Error(codes.Unavailable, "secret.local")), "device_tls_rejected"},
@@ -143,7 +144,7 @@ func TestAppleContainerFailureClasses(t *testing.T) {
 	}
 	t.Setenv("IMAGE_BUILDER_FAIL_STATUS", "0")
 	t.Setenv("IMAGE_BUILDER_FAIL_CONTAINER_BUILD", "1")
-	err := buildImageWithAppleContainer(context.Background(), t.TempDir(), "app", "linux/arm64", "", nil, io.Discard, io.Discard)
+	err := cliBuilder.BuildImageWithAppleContainer(context.Background(), t.TempDir(), "app", "linux/arm64", "", nil, io.Discard, io.Discard)
 	if ErrorClass(err) != "build_failed" {
 		t.Fatalf("image build classification: %q, %v", ErrorClass(err), err)
 	}

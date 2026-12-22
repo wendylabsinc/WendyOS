@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 // A registry proxy gets a new port on every CLI invocation. Changing that
@@ -35,7 +37,7 @@ fi
 	t.Setenv("FAKE_DOCKER_LOG", logPath)
 	t.Setenv("WENDY_BUILDX_BUILDER", "cache-preserve-test")
 
-	if _, err := ensurePlaintextBuilder(context.Background(), t.TempDir(), "127.0.0.1:61234", io.Discard); err != nil {
+	if _, err := imagebuild.EnsurePlaintextBuilder(context.Background(), t.TempDir(), "127.0.0.1:61234", io.Discard); err != nil {
 		t.Fatalf("ensurePlaintextBuilder: %v", err)
 	}
 	data, err := os.ReadFile(logPath)

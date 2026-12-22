@@ -15,9 +15,9 @@ import (
 
 func TestPublishBuildsBareSwiftPackageForRequestedPlatform(t *testing.T) {
 	fakeDockerBuildingLayout(t)
-	previous := ensureOCIExportBuilderForBuild
-	t.Cleanup(func() { ensureOCIExportBuilderForBuild = previous })
-	ensureOCIExportBuilderForBuild = func(context.Context, io.Writer) (string, error) { return "fixture", nil }
+	previous := cliBuilder.ExportBuilder
+	t.Cleanup(func() { cliBuilder.ExportBuilder = previous })
+	cliBuilder.ExportBuilder = func(context.Context, io.Writer) (string, error) { return "fixture", nil }
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "Package.swift"), nil, 0o644); err != nil {
 		t.Fatal(err)

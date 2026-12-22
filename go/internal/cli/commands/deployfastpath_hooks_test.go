@@ -10,8 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -158,7 +159,7 @@ func TestTryDeployFastPath_StoppedRunsAgentHookOnly(t *testing.T) {
 		inputHash = "sha256:deadbeef"
 		layerID   = "sha256:layer0"
 	)
-	saveDeployFingerprint(appID, deviceKey, deployFingerprint{InputHash: inputHash, LayerDiffIDs: []string{layerID}})
+	imagebuild.SaveDeployFingerprint(appID, deviceKey, imagebuild.DeployFingerprint{InputHash: inputHash, LayerDiffIDs: []string{layerID}})
 
 	hookCommands := swapPostStartExec(t)
 	const agentHook = "wendy-agent utils open-browser http://localhost:3000"
@@ -247,7 +248,7 @@ func TestTryDeployFastPath_RunningSkipsAllPostStartHooks(t *testing.T) {
 		inputHash = "sha256:deadbeef"
 		layerID   = "sha256:layer0"
 	)
-	saveDeployFingerprint(appID, deviceKey, deployFingerprint{InputHash: inputHash, LayerDiffIDs: []string{layerID}})
+	imagebuild.SaveDeployFingerprint(appID, deviceKey, imagebuild.DeployFingerprint{InputHash: inputHash, LayerDiffIDs: []string{layerID}})
 
 	hookCommands := swapPostStartExec(t)
 	appCfg := &appconfig.AppConfig{

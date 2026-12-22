@@ -11,17 +11,17 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
-	"github.com/wendylabsinc/wendy/go/internal/shared/projectload"
-	"github.com/wendylabsinc/wendy/go/remotebuild"
-
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectload"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/remotebuild"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -259,7 +259,7 @@ func classifyRemoteBuildError(host string, err error) error {
 	// debug delivery when the build host may simply have disconnected.
 	// Marked as an image-build failure so the caller surfaces it directly rather
 	// than masking it behind a local fallback.
-	return &imageBuildFailedError{err: fmt.Errorf("build on %s failed or did not complete: %w", host, err)}
+	return &imagebuild.ImageBuildFailedError{Err: fmt.Errorf("build on %s failed or did not complete: %w", host, err)}
 }
 
 // runRemoteBuild builds the image on another WendyOS device, has that device
@@ -308,7 +308,7 @@ func runRemoteBuild(
 	// stage is compiled for the hardware that will RUN the image. Asking the
 	// Spark would pin the image to the Spark's GPU and quietly mis-target the
 	// robot.
-	resolved, err := prepareDockerBuildFile(cwd, dockerfile, resolveGPUArch(ctx, cwd, opts.gpuArch, target))
+	resolved, err := cliBuilder.PrepareDockerBuildFile(cwd, dockerfile, imagebuild.ResolveGPUArch(ctx, cwd, opts.gpuArch, target))
 	if err != nil {
 		return err
 	}

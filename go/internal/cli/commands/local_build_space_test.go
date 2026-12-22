@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -93,23 +95,23 @@ func TestLocalBuildSpaceDoesNotBlockWhenFreeSpaceIsUnknown(t *testing.T) {
 // often a separate partition. On macOS and Windows that data lives in a
 // virtual disk under the user's home, on the cache directory's disk.
 func TestImageBuildSpaceCountsDockerDataOnLinux(t *testing.T) {
-	origGOOS, origRoot := imageBuilderHostGOOS, dockerDataRoot
-	t.Cleanup(func() { imageBuilderHostGOOS, dockerDataRoot = origGOOS, origRoot })
+	origGOOS, origRoot := imagebuild.ImageBuilderHostGOOS, dockerDataRoot
+	t.Cleanup(func() { imagebuild.ImageBuilderHostGOOS, dockerDataRoot = origGOOS, origRoot })
 	dockerDataRoot = t.TempDir()
 	fakeBuildDisks(t, map[string]int64{dockerDataRoot: 1 << 30})
 
-	imageBuilderHostGOOS = func() string { return "linux" }
+	imagebuild.ImageBuilderHostGOOS = func() string { return "linux" }
 	err := checkLocalBuildSpace(imageBuildSpaceDirs(), nil)
 	if ErrorClass(err) != "disk_full" || !strings.Contains(err.Error(), dockerDataRoot) {
 		t.Fatalf("linux: err = %v, want a refusal naming %s", err, dockerDataRoot)
 	}
 
-	imageBuilderHostGOOS = func() string { return "darwin" }
+	imagebuild.ImageBuilderHostGOOS = func() string { return "darwin" }
 	if err := checkLocalBuildSpace(imageBuildSpaceDirs(), nil); err != nil {
 		t.Fatalf("darwin: Docker's data directory is not on this host: %v", err)
 	}
 
-	imageBuilderHostGOOS = func() string { return "linux" }
+	imagebuild.ImageBuilderHostGOOS = func() string { return "linux" }
 	dockerDataRoot = filepath.Join(t.TempDir(), "missing")
 	fakeBuildDisks(t, map[string]int64{dockerDataRoot: 1 << 30})
 	if err := checkLocalBuildSpace(imageBuildSpaceDirs(), nil); err != nil {
@@ -128,9 +130,9 @@ func TestToolchainBuildSpaceCountsTheProject(t *testing.T) {
 }
 
 func TestImageBuildSpaceStepsMatchTheBuild(t *testing.T) {
-	origGOOS := imageBuilderHostGOOS
-	t.Cleanup(func() { imageBuilderHostGOOS = origGOOS })
-	imageBuilderHostGOOS = func() string { return "linux" }
+	origGOOS := imagebuild.ImageBuilderHostGOOS
+	t.Cleanup(func() { imagebuild.ImageBuilderHostGOOS = origGOOS })
+	imagebuild.ImageBuilderHostGOOS = func() string { return "linux" }
 	t.Setenv("WENDY_AGENT_SOCKET", "")
 
 	for _, tc := range []struct {
@@ -158,9 +160,9 @@ func TestImageBuildSpaceStepsMatchTheBuild(t *testing.T) {
 // failDockerUse fails the test if anything runs docker.
 func failDockerUse(t *testing.T) {
 	t.Helper()
-	origCmd, origVersion := imageBuilderCommandContext, dockerVersionOKFn
-	t.Cleanup(func() { imageBuilderCommandContext, dockerVersionOKFn = origCmd, origVersion })
-	imageBuilderCommandContext = func(_ context.Context, name string, arg ...string) *exec.Cmd {
+	origCmd, origVersion := imagebuild.ImageBuilderCommandContext, dockerVersionOKFn
+	t.Cleanup(func() { imagebuild.ImageBuilderCommandContext, dockerVersionOKFn = origCmd, origVersion })
+	imagebuild.ImageBuilderCommandContext = func(_ context.Context, name string, arg ...string) *exec.Cmd {
 		t.Errorf("ran %s %v before refusing", name, arg)
 		return exec.Command(os.Args[0], "-test.run=^$")
 	}
@@ -206,12 +208,12 @@ func TestRunFastPathIgnoresLowDiskSpace(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	version := &agentpb.GetAgentVersionResponse{Os: "linux", CpuArchitecture: "arm64"}
-	inputs, err := singleServiceDesiredHash(dir, "", "linux/arm64", resolvedStagefileBackend(ctx),
+	inputs, err := singleServiceDesiredHash(dir, "", "linux/arm64", imagebuild.ResolvedStagefileBackend(ctx),
 		map[string]string{"WENDY_PLATFORM": "generic", "WENDY_DEBUG": "false", "WENDY_HAS_CUDA": "false"}, mergeEnvEntries(resolveServiceEnv(cfg), opts.env), cfg, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	saveDeployFingerprint(cfg.AppID, deviceFingerprintKey(version), deployFingerprint{InputHash: inputs, LayerDiffIDs: []string{"layer"}})
+	imagebuild.SaveDeployFingerprint(cfg.AppID, deviceFingerprintKey(version), imagebuild.DeployFingerprint{InputHash: inputs, LayerDiffIDs: []string{"layer"}})
 	client := &fastPathContainerClient{appName: cfg.AppID, state: agentpb.AppRunningState_STOPPED, presentLayers: map[string]bool{"layer": true}}
 	conn := &grpcclient.AgentConnection{ContainerService: client}
 	conn.CacheAgentVersion(version)
@@ -225,8 +227,8 @@ func TestMissingBuildxIsReportedWithItsFix(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("stub docker uses the POSIX true/false commands")
 	}
-	origCmd, origVersion := imageBuilderCommandContext, dockerVersionOKFn
-	t.Cleanup(func() { imageBuilderCommandContext, dockerVersionOKFn = origCmd, origVersion })
+	origCmd, origVersion := imagebuild.ImageBuilderCommandContext, dockerVersionOKFn
+	t.Cleanup(func() { imagebuild.ImageBuilderCommandContext, dockerVersionOKFn = origCmd, origVersion })
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("BUILDX_CONFIG", "")
 	t.Setenv("DOCKER_CONFIG", "")
@@ -238,15 +240,21 @@ func TestMissingBuildxIsReportedWithItsFix(t *testing.T) {
 	}{{"buildx missing", false}, {"buildx present", true}} {
 		// Every buildx command fails, as it does when the plugin is missing,
 		// except `docker buildx version` when the plugin is there.
-		imageBuilderCommandContext = func(ctx context.Context, name string, arg ...string) *exec.Cmd {
+		imagebuild.ImageBuilderCommandContext = func(ctx context.Context, name string, arg ...string) *exec.Cmd {
 			if tc.buildxPresent && slices.Equal(arg, []string{"buildx", "version"}) {
 				return exec.CommandContext(ctx, "true")
 			}
 			return exec.CommandContext(ctx, "false")
 		}
 		for site, setup := range map[string]func() error{
-			"oci export builder": func() error { _, err := ensureOCIExportBuilder(context.Background(), &strings.Builder{}); return err },
-			"registry builder":   func() error { _, err := ensureRegistryBuilderInstance(context.Background(), "wendy"); return err },
+			"oci export builder": func() error {
+				_, err := cliBuilder.EnsureOCIExportBuilder(context.Background(), &strings.Builder{})
+				return err
+			},
+			"registry builder": func() error {
+				_, err := imagebuild.EnsureRegistryBuilderInstance(context.Background(), "wendy")
+				return err
+			},
 		} {
 			err := setup()
 			if err == nil {
@@ -281,19 +289,19 @@ func TestMissingBuildxFallsBackOnlyToAPushThatCanWork(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateFingerprintCache(t)
 			fakeAllBuildDisks(t, 100<<30)
-			origCmd, origVersion := imageBuilderCommandContext, dockerVersionOKFn
-			origGOOS, origGOARCH := imageBuilderHostGOOS, imageBuilderHostGOARCH
+			origCmd, origVersion := imagebuild.ImageBuilderCommandContext, dockerVersionOKFn
+			origGOOS, origGOARCH := imagebuild.ImageBuilderHostGOOS, imagebuild.ImageBuilderHostGOARCH
 			t.Cleanup(func() {
-				imageBuilderCommandContext, dockerVersionOKFn = origCmd, origVersion
-				imageBuilderHostGOOS, imageBuilderHostGOARCH = origGOOS, origGOARCH
+				imagebuild.ImageBuilderCommandContext, dockerVersionOKFn = origCmd, origVersion
+				imagebuild.ImageBuilderHostGOOS, imagebuild.ImageBuilderHostGOARCH = origGOOS, origGOARCH
 			})
 			t.Setenv("DOCKER_CONFIG", t.TempDir())
 			t.Setenv("BUILDX_CONFIG", "")
 			t.Setenv("WENDY_AGENT_SOCKET", "")
-			imageBuilderHostGOOS = func() string { return tc.goos }
-			imageBuilderHostGOARCH = func() string { return "arm64" }
+			imagebuild.ImageBuilderHostGOOS = func() string { return tc.goos }
+			imagebuild.ImageBuilderHostGOARCH = func() string { return "arm64" }
 			dockerVersionOKFn = func(context.Context) bool { return true }
-			imageBuilderCommandContext = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+			imagebuild.ImageBuilderCommandContext = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
 				return exec.CommandContext(ctx, "false")
 			}
 
