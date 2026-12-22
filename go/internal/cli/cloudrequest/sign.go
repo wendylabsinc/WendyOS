@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -176,12 +177,14 @@ func Sign(ctx context.Context, auth *config.AuthConfig, method string, req proto
 
 // x5cOnly lists the methods always signed with x5c, never kid: the leaf
 // registration itself, the registry key registration (Cloud serves the stored
-// request back to other clients as the binding), and those whose JWS Cloud
+// request back to other clients as the binding), SetSecret (served back the
+// same way as SignedSecretVersion), and those whose JWS Cloud
 // forwards verbatim to devices (PostboxEntry.request_jws), which cannot
 // resolve a kid.
 var x5cOnly = map[string]bool{
 	cloudpbv2.OperatorSessionService_RegisterOperatorLeaf_FullMethodName:   true,
 	cloudpbv2.KeyDirectoryService_RegisterUserEncryptionKey_FullMethodName: true,
+	cloudpbv2.ArtifactRegistryService_SetSecret_FullMethodName:             true,
 	cloudpbv2.DeploymentService_CreateDeployment_FullMethodName:            true,
 	cloudpbv2.DeploymentService_ControlContainer_FullMethodName:            true,
 	cloudpbv2.DeploymentService_AssignDevice_FullMethodName:                true,
@@ -575,6 +578,12 @@ var signedResources = map[string]func(tenant string, req proto.Message) (string,
 		in, ok := req.(*cloudpbv2.RegisterEncryptionKeyRequest)
 		return "org/" + tenant + "/encryption-key", ok && in.GetOrganizationId() == tenant
 	},
+	// Neither the contract nor Cloud pins a resource for ApproveSession; the
+	// approval inside is signed on its own.
+	cloudpbv2.KeyDirectoryService_ApproveSession_FullMethodName: func(tenant string, req proto.Message) (string, bool) {
+		in, ok := req.(*cloudpbv2.ApproveSessionRequest)
+		return "", ok && tenant != "" && in.GetOrganizationId() == tenant
+	},
 	// deployments.proto: CreateDeploymentV2 binds the release; the changes
 	// bind the deployment.
 	cloudpbv2.DeploymentService_CreateDeploymentV2_FullMethodName: func(tenant string, req proto.Message) (string, bool) {
@@ -617,6 +626,12 @@ var signedResources = map[string]func(tenant string, req proto.Message) (string,
 	cloudpbv2.ArtifactRegistryService_AddWraps_FullMethodName: func(tenant string, req proto.Message) (string, bool) {
 		in, ok := req.(*cloudpbv2.AddWrapsRequest)
 		return "org/" + tenant + "/wraps", ok && in.GetOrganizationId() == tenant
+	},
+	// registry.proto SetSecret (service-protos #247): the app id is exact text,
+	// never case-folded. A reader rebuilds and compares this resource.
+	cloudpbv2.ArtifactRegistryService_SetSecret_FullMethodName: func(tenant string, req proto.Message) (string, bool) {
+		in, ok := req.(*cloudpbv2.SetSecretRequest)
+		return registrycrypto.SecretResource(tenant, in.GetValue().GetAppId()), ok && canonicalUUID(tenant) && in.GetOrganizationId() == tenant && in.GetValue().GetAppId() != ""
 	},
 	cloudpbv2.PKIAdminService_RevokeEnrollmentToken_FullMethodName: func(tenant string, req proto.Message) (string, bool) {
 		in, ok := req.(*cloudpbv2.RevokeEnrollmentTokenRequest)
