@@ -3,7 +3,7 @@ import WendyPlayback
 import WendyNative
 
 public enum CameraError: String, LocalizedError, Sendable {
-    case signIn, disconnected, restart, closed, cameraCredentials, ambiguous, missing, invalid, storage, failed
+    case signIn, disconnected, restart, closed, cameraCredentials, ambiguous, missing, invalid, storage, stalled, failed
 
     public var errorDescription: String? {
         switch self {
@@ -16,6 +16,7 @@ public enum CameraError: String, LocalizedError, Sendable {
         case .missing: "The requested device or camera is unavailable."
         case .invalid: "Check the account settings and device identifiers."
         case .storage: "The saved session could not be accessed."
+        case .stalled: "No video was displayed after reconnecting. Check the camera and try again."
         case .failed: "The camera request failed."
         }
     }

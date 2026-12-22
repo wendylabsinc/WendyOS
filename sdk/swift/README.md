@@ -39,7 +39,20 @@ actions like signing back in. Close the device on disconnect. To sign out,
 close all devices, call `try await account.signOut()` and then `account.close()`.
 Closing alone keeps a stored session available for the next launch.
 
-For custom controls use `CameraPlayback` and `CameraView(player: playback.player)`.
+To observe a managed camera, keep a `@State private var playback = CameraPlayback()`
+and pass it to `CameraView(device: device, camera: camera, playback: playback)`.
+Read `playback.state` from SwiftUI. Each visible camera needs its own controller.
+The player reports `.playing` after a renderer has a picture. If presentation
+stops advancing for five seconds it reports `.stalled` and keeps reading.
+To reopen automatically, use `CameraPlayback(restartOnStall: true)`. This
+enters `.recovering` during the retry. A second timeout without a picture
+reports `.failed(.stalled)` and offers a manual retry. Increase the interval with
+`CameraPlayback(stallTimeout: .seconds(15))` for low-rate cameras.
+
+For custom controls use `CameraView(player: playback.player)` and call
+`await playback.play(device: device, cameraID: camera.id)` in a view-owned task.
+The player monitors attached surfaces only. Detaching the last surface suspends
+presentation checks. Cancel the task or call `playback.stop()` to end the stream.
 To process the H.264 stream directly, call `let stream = try await device.open(camera)`,
 use `defer { stream.close() }` and read with `for try await chunk in stream`.
 Each subscription has one reader. Cancelling a pending read closes that subscription.

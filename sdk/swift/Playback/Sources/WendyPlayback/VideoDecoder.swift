@@ -61,6 +61,11 @@ import AVFoundation
 import CoreMedia
 import Observation
 
+/// Presentation is independent of transport activity and H.264 headers.
+public enum VideoPresentationState: Sendable, Equatable {
+    case idle, opening, playing, stalled
+}
+
 /// Decodes an Annex-B H.264 stream and renders it to an `AVSampleBufferDisplayLayer`.
 ///
 /// Direct port of the iOS companion's `H264Decoder` CoreMedia path, with the
@@ -72,18 +77,33 @@ import Observation
 public final class VideoDecoder<Sink: Keyframes> {
     private final class WeakLayer {
         weak var value: AVSampleBufferDisplayLayer?
+        var submitted = false
+        var displayed = 0
+        var wasReady = false
         init(_ value: AVSampleBufferDisplayLayer) { self.value = value }
     }
-    private var layers: [WeakLayer] = []
+    @ObservationIgnored private var layers: [WeakLayer] = []
     private var displayLayers: [AVSampleBufferDisplayLayer] { layers.compactMap(\.value) }
-    private var parser = AnnexBParser()
-    private var sps: Data?
-    private var pps: Data?
+    @ObservationIgnored private var parser = AnnexBParser()
+    @ObservationIgnored private var sps: Data?
+    @ObservationIgnored private var pps: Data?
     private var formatDescription: CMVideoFormatDescription?
-    private var currentAU = [Data]()
-    private var frameCount = 0
+    @ObservationIgnored private var currentAU = [Data]()
+    @ObservationIgnored private var frameCount = 0
     public let calibrationFrames: Sink
-    public init(sink: Sink) { self.calibrationFrames = sink }
+    public private(set) var presentationState = VideoPresentationState.idle
+    public private(set) var lastPresentedAt: Date?
+    private let stallTimeout: Duration
+    @ObservationIgnored private var monitor: Task<Void, Never>?
+    @ObservationIgnored private var lastProgress = ContinuousClock.now
+    @ObservationIgnored private var onStall: (@MainActor () -> Void)?
+
+    public init(sink: Sink, stallTimeout: Duration = .seconds(5)) {
+        self.calibrationFrames = sink
+        self.stallTimeout = stallTimeout
+    }
+
+    deinit { monitor?.cancel() }
 
     public var imageSize: (width: Int, height: Int)? {
         guard let formatDescription else { return nil }
@@ -91,22 +111,85 @@ public final class VideoDecoder<Sink: Keyframes> {
         return (Int(size.width), Int(size.height))
     }
 
-    /// At least one attached display layer is ready to present video.
-    public var isDisplaying: Bool { displayLayers.contains { $0.isReadyForDisplay } }
+    /// True while at least one attached renderer has recent presentation progress.
+    public var isDisplaying: Bool { presentationState == .playing }
 
     public func attach(layer: AVSampleBufferDisplayLayer) {
+        guard !layers.contains(where: { $0.value === layer }) else { return }
         layer.videoGravity = .resizeAspect
-        layers.removeAll { $0.value == nil || $0.value === layer }
+        layers.removeAll { $0.value == nil }
         layers.append(WeakLayer(layer))
+        startMonitorIfNeeded()
     }
 
     public func detach(layer: AVSampleBufferDisplayLayer) {
+        guard layers.contains(where: { $0.value === layer }) else { return }
         layers.removeAll { $0.value == nil || $0.value === layer }
+        layer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        if layers.isEmpty { stopMonitor() }
+    }
+
+    /// Begin measuring from stream open, even when the first read never completes.
+    /// The optional callback fires once on each transition to stalled.
+    public func beginPlayback(onStall: (@MainActor () -> Void)? = nil) {
+        self.onStall = onStall
+        presentationState = .opening
+        startMonitorIfNeeded()
+    }
+
+    private func startMonitorIfNeeded() {
+        guard monitor == nil, presentationState != .idle, !layers.isEmpty else { return }
+        lastProgress = .now
+        monitor = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                guard let self else { return }
+                await self.measureProgress()
+            }
+        }
+    }
+
+    private func stopMonitor() {
+        monitor?.cancel()
+        monitor = nil
+        lastPresentedAt = nil
+        if presentationState != .idle { presentationState = .opening }
+    }
+
+    private func measureProgress() async {
+        layers.removeAll { $0.value == nil }
+        guard !layers.isEmpty else { stopMonitor(); return }
+        var advanced = false
+        for binding in layers where binding.submitted {
+            guard let layer = binding.value else { continue }
+            let metrics = await layer.sampleBufferRenderer.videoPerformanceMetrics
+            // A reset or a SwiftUI rebind can happen while AVFoundation replies.
+            guard !Task.isCancelled, layers.contains(where: { $0 === binding }) else { return }
+            let ready = layer.isReadyForDisplay
+            // Ready is sticky. Only a rising edge or new non-dropped frames
+            // count. Repeated NALs, traffic and enqueue calls cannot refresh it.
+            let displayed = metrics.map { max(0, $0.totalNumberOfFrames - $0.numberOfDroppedFrames - $0.numberOfCorruptedFrames) }
+            if ready && (!binding.wasReady || (displayed ?? 0) > binding.displayed) { advanced = true }
+            binding.wasReady = ready
+            if let displayed { binding.displayed = displayed }
+        }
+        if advanced {
+            lastProgress = .now
+            lastPresentedAt = Date()
+            if presentationState != .playing { presentationState = .playing }
+        } else if presentationState != .stalled && lastProgress.duration(to: .now) >= stallTimeout {
+            presentationState = .stalled
+            onStall?()
+        }
     }
 
     /// Clears all decode state and flushes the layer. Call when switching cameras
     /// so the new stream is not decoded against the previous stream's SPS/PPS.
     public func reset() {
+        stopMonitor()
+        presentationState = .idle
+        onStall = nil
+        layers = displayLayers.map(WeakLayer.init)
         calibrationFrames.reset()
         parser = AnnexBParser()
         sps = nil
@@ -120,6 +203,7 @@ public final class VideoDecoder<Sink: Keyframes> {
     /// Feed raw Annex-B bytes (one network chunk). Complete NALs are routed and,
     /// as access units close, enqueued on the display layer.
     public func feed(_ chunk: Data) {
+        if presentationState == .idle { beginPlayback() }
         for nal in parser.append(chunk) {
             process(nal: nal)
         }
@@ -205,7 +289,9 @@ public final class VideoDecoder<Sink: Keyframes> {
                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
         }
         if keyframe { calibrationFrames.accept(sampleBuffer, sequence: UInt64(frameCount), received: Date()) }
-        for layer in displayLayers {
+        for binding in layers {
+            guard let layer = binding.value else { continue }
+            binding.submitted = true
             if layer.sampleBufferRenderer.status == .failed { layer.sampleBufferRenderer.flush() }
             layer.sampleBufferRenderer.enqueue(sampleBuffer)
         }
