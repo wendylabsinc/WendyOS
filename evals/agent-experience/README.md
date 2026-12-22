@@ -594,7 +594,7 @@ allowlist entry that matches no invocation or has no reason.
 
 ```sh
 python3 -m unittest discover -s evals/agent-experience -v
-go test ./go/internal/cli/chat
+go test ./go/chat
 ```
 
 The automated tests cover accounting semantics, incomplete usage, failed-attempt

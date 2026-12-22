@@ -983,7 +983,7 @@
       "evidence": [
         {
           "url": "https://github.com/wendylabsinc/WendyOS/actions/runs/43212978003/job/131165367646",
-          "test_file": "go/internal/cli/mcp/skills_test.go",
+          "test_file": "go/internal/shared/mcp/skills_test.go",
           "result": "A native Windows checkout explicitly converted to CRLF rebuilt the embedded MCP skills. Frontmatter, preserved resource bytes, advertised tools and real stdio import passed without skips."
         }
       ],
@@ -4079,7 +4079,7 @@
         {
           "tests": [
             "go/internal/cli/commands/cloud_mesh_host_constructor_test.go",
-            "go/internal/cli/mcp/cloud_mesh_host_constructor_test.go"
+            "go/internal/shared/mcp/cloud_mesh_host_constructor_test.go"
           ],
           "result": "Full merge ancestry confirms this BuildKit change also included legacy/v2 Cloud identity fixes. Existing BuildKit/relay/TLS suites cover their own behavior; six new real lazy-connection constructor cases assert legacy numeric MeshHost versus empty MeshHost for UUID v2 assets, including MCP reconnect. Numeric-v2 mutations fail in both constructors. These are constructor/address checks, not a new relay-handshake claim. Local tests pass, hosted CI pending."
         },

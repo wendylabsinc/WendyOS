@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	wendymcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
+	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 

@@ -4,7 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
+	"github.com/wendylabsinc/wendy/go/containerops"
+
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,8 +16,8 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -174,24 +175,7 @@ func listTargetContainers(ctx context.Context, target fleetTarget) ([]*agentpb.A
 
 // listContainersOnConn drains the agent's container list over an open connection.
 func listContainersOnConn(ctx context.Context, conn *grpcclient.AgentConnection) ([]*agentpb.AppContainer, error) {
-	stream, err := conn.ContainerService.ListContainers(ctx, &agentpb.ListContainersRequest{})
-	if err != nil {
-		return nil, fmt.Errorf("listing containers: %w", err)
-	}
-	var containers []*agentpb.AppContainer
-	for {
-		resp, err := stream.Recv()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("receiving container list: %w", err)
-		}
-		if c := resp.GetContainer(); c != nil {
-			containers = append(containers, c)
-		}
-	}
-	return containers, nil
+	return containerops.List(ctx, conn.ContainerService)
 }
 
 // sortFleetAppRows orders rows by device, then app, for stable output.

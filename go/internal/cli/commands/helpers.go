@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentplatform"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -4857,15 +4858,7 @@ func normalizePlatformOS(os string) string {
 // agentPlatformOS maps the OS an Agent reports to a platform OS. Linux Agents
 // return /etc/os-release's distribution ID, while other builds return GOOS.
 // Preserve known non-Linux platforms and normalize distro IDs.
-func agentPlatformOS(name string) string {
-	name = strings.ToLower(strings.TrimSpace(name))
-	switch name {
-	case "", "darwin", "ios", "windows", "freebsd", "openbsd", "netbsd", "dragonfly", "solaris", "illumos", "aix", "plan9", "android", "js", "wasip1":
-		return name
-	default:
-		return "linux"
-	}
-}
+func agentPlatformOS(name string) string { return agentplatform.OS(name) }
 
 func registryPort(agentOS string) int {
 	if agentOS == "darwin" {

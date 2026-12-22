@@ -4,20 +4,21 @@ package backend
 import (
 	"context"
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/shared/pairing"
 	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 	"io"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/telemetry"
-
 	cameraclient "github.com/wendylabsinc/wendy/go/camera"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/dialfailure"
+	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/pairing"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/telemetry"
 	"github.com/wendylabsinc/wendy/go/thermal"
 	"github.com/wendylabsinc/wendy/go/vpn"
 )
@@ -55,7 +56,7 @@ type Backend struct {
 	recordings              recordingReads
 	gallery                 galleryConnections
 	discovery               nearbyDiscovery
-	discoverNearby          func(context.Context) ([]commands.DesktopDevice, error)
+	discoverNearby          func(context.Context) ([]discovery.Target, error)
 	operationMu             sync.Mutex
 	operationCancel         context.CancelFunc
 	mobileMu                sync.Mutex
@@ -250,7 +251,7 @@ func (b *Backend) Initialize(cli string) error {
 	defer done()
 	return commands.InitializeDesktop(cli)
 }
-func (b *Backend) Cloud() ([]commands.DesktopDevice, error) {
+func (b *Backend) Cloud() ([]discovery.Target, error) {
 	ctx, done := b.begin()
 	defer done()
 	return commands.DesktopCloud(ctx)
@@ -404,7 +405,7 @@ func (b *Backend) ConnectTargetRequest(selector string, forgetIdentity bool, req
 	}
 	b.connectCancel = nil
 	if err != nil {
-		if target := commands.DesktopPinRecovery(err); target != "" {
+		if target := dialfailure.PinRecovery(err); target != "" {
 			b.pinSelector, b.pinTarget = selector, target
 			err = &IdentityRecoveryError{Err: err}
 		}

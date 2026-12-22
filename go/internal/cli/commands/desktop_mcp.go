@@ -4,8 +4,8 @@ import (
 	"context"
 
 	"github.com/mark3labs/mcp-go/server"
-	wendymcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 )
 
 // DesktopEmbeddedMCP supplies the CLI's authenticated transport and catalog to
@@ -20,7 +20,7 @@ func DesktopEmbeddedMCP(ctx context.Context) (*server.MCPServer, func(), error) 
 			return nil, nil, err
 		}
 	}
-	srv, err := newMCPServer("", []string{"all"})
+	srv, err := newEmbeddedServer("", []string{"all"})
 	if err != nil {
 		return nil, nil, err
 	}
