@@ -19,7 +19,8 @@ import (
 
 type fixture struct {
 	pb.UnimplementedWendyVideoServiceServer
-	data []byte
+	data  []byte
+	block bool
 }
 
 func (f fixture) ListVideoDevices(context.Context, *pb.ListVideoDevicesRequest) (*pb.ListVideoDevicesResponse, error) {
@@ -36,6 +37,16 @@ func (f fixture) StreamVideo(req *pb.StreamVideoRequest, s grpc.ServerStreamingS
 	for {
 		if e := s.Send(&pb.VideoFrame{Data: f.data}); e != nil {
 			return e
+		}
+		// A healthy first chunk followed by a silent producer. Bound the
+		// stall so a cancellation regression fails the test without hanging.
+		if f.block {
+			select {
+			case <-s.Context().Done():
+				return s.Context().Err()
+			case <-time.After(10 * time.Second):
+				return status.Error(codes.DeadlineExceeded, "reader was not cancelled")
+			}
 		}
 		if req.StableId == "loss" {
 			return status.Error(codes.Unavailable, "connection lost")
@@ -54,7 +65,7 @@ func init() {
 		}
 		l := bufconn.Listen(2 << 20)
 		server := grpc.NewServer()
-		pb.RegisterWendyVideoServiceServer(server, fixture{data: raw})
+		pb.RegisterWendyVideoServiceServer(server, fixture{data: raw, block: asset == "blocked"})
 		go server.Serve(l)
 		c, e := grpc.NewClient("passthrough:///fixture", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return l.DialContext(ctx) }))
 		if e != nil {
