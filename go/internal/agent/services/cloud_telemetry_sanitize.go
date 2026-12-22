@@ -2,20 +2,23 @@ package services
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	colmetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 )
 
 const (
 	// PII / payload size guards applied to OTLP records before cloud export.
-	maxLogBodyBytes = 65536 // 64 KiB — prevents oversized payloads
-	maxLabelKeyLen  = 256
-	maxLabelValLen  = 1024
-	maxLabels       = 64
+	maxLogBodyBytes    = 65536 // 64 KiB — prevents oversized payloads
+	maxFatalStackBytes = 16 * 1024
+	maxLabelKeyLen     = 256
+	maxLabelValLen     = 1024
+	maxLabels          = 64
 )
 
 // sensitiveLabelDenyList contains substrings that, when found in an attribute
@@ -38,10 +41,27 @@ func isSensitiveLabelKey(key string) bool {
 	return false
 }
 
+// A partial UTF-8 rune makes the whole OTLP batch impossible to marshal.
+func telemetryPrefix(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit]
+}
+
 // sanitizeAttributes returns a new attribute slice with deny-listed keys
 // removed, keys and string values truncated, and the total count capped at
 // maxLabels. The input slice and its elements are not modified.
 func sanitizeAttributes(attrs []*commonpb.KeyValue) []*commonpb.KeyValue {
+	return sanitizeRecordAttributes(attrs, false)
+}
+
+// A stack trace can span dozens of frames. Allow the larger budget only
+// for one standard exception.stacktrace string on a fatal log record.
+func sanitizeRecordAttributes(attrs []*commonpb.KeyValue, fatal bool) []*commonpb.KeyValue {
 	if len(attrs) == 0 {
 		return attrs
 	}
@@ -54,16 +74,34 @@ func sanitizeAttributes(attrs []*commonpb.KeyValue) []*commonpb.KeyValue {
 		if isSensitiveLabelKey(k) {
 			continue
 		}
-		if len(k) > maxLabelKeyLen {
-			k = k[:maxLabelKeyLen]
-		}
+		k = telemetryPrefix(k, maxLabelKeyLen)
 		v := attr.GetValue()
-		if s := v.GetStringValue(); len(s) > maxLabelValLen {
-			v = &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: s[:maxLabelValLen]}}
+		s := v.GetStringValue()
+		if fatal && k == "exception.stacktrace" {
+			fatal = false
+			if len(s) > maxFatalStackBytes {
+				const marker = "\n[truncated]"
+				s = telemetryPrefix(s, maxFatalStackBytes-len(marker)) + marker
+				v = &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: s}}
+			}
+		} else if len(s) > maxLabelValLen {
+			v = &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: telemetryPrefix(s, maxLabelValLen)}}
 		}
 		out = append(out, &commonpb.KeyValue{Key: k, Value: v})
 	}
 	return out
+}
+
+// Prefer the wire severity number. Some SDKs only populate severity_text.
+func fatalLog(lr *logspb.LogRecord) bool {
+	if level := lr.GetSeverityNumber(); level != logspb.SeverityNumber_SEVERITY_NUMBER_UNSPECIFIED {
+		return level >= logspb.SeverityNumber_SEVERITY_NUMBER_FATAL && level <= logspb.SeverityNumber_SEVERITY_NUMBER_FATAL4
+	}
+	switch strings.ToUpper(lr.GetSeverityText()) {
+	case "FATAL", "FATAL2", "FATAL3", "FATAL4":
+		return true
+	}
+	return false
 }
 
 // sanitizeLogs scrubs resource and log-record attributes and truncates oversized
@@ -78,10 +116,10 @@ func sanitizeLogs(req *collogspb.ExportLogsServiceRequest) {
 		}
 		for _, sl := range rl.GetScopeLogs() {
 			for _, lr := range sl.GetLogRecords() {
-				lr.Attributes = sanitizeAttributes(lr.GetAttributes())
+				lr.Attributes = sanitizeRecordAttributes(lr.GetAttributes(), fatalLog(lr))
 				if body := lr.GetBody(); body != nil {
 					if s := body.GetStringValue(); len(s) > maxLogBodyBytes {
-						lr.Body = &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: s[:maxLogBodyBytes]}}
+						lr.Body = &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: telemetryPrefix(s, maxLogBodyBytes)}}
 					}
 				}
 			}

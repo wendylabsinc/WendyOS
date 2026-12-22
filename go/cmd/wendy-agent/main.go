@@ -361,6 +361,7 @@ func main() {
 			// automatic restart cannot race the kill+delete (WDY debug:
 			// "cannot delete running task: failed precondition").
 			ctrdClient.SetRestartSuppressor(monitor)
+			ctrdClient.SetCrashReporter(logManager.PublishCrash)
 		}
 	}
 
