@@ -255,16 +255,13 @@ func TestTunnelSessionRecoversAsSoonAsCloudReturns(t *testing.T) {
 	}
 	g, _ := tunnelsession.FromContext(ctx)
 
-	var retained *tunnelAuthorization
-	for _, entry := range g.Retained() {
-		retained = entry
+	before := g.Retained()
+	if len(before) != 1 {
+		t.Fatalf("outage retained %d authorization transports, want 1", len(before))
 	}
-
-	if retained == nil {
-		t.Fatal("outage did not retain an authorization transport")
-	}
-	for state := retained.Conn.GetState(); state != connectivity.TransientFailure; state = retained.Conn.GetState() {
-		if state == connectivity.Shutdown || !retained.Conn.WaitForStateChange(ctx, state) {
+	retained := before[0]
+	for state := retained.State(); state != connectivity.TransientFailure; state = retained.State() {
+		if state == connectivity.Shutdown || !retained.WaitForStateChange(ctx, state) {
 			t.Fatalf("retained transport did not enter backoff: state=%s error=%v", state, ctx.Err())
 		}
 	}
@@ -279,15 +276,11 @@ func TestTunnelSessionRecoversAsSoonAsCloudReturns(t *testing.T) {
 		t.Fatalf("recovery sent %d authorization requests, want exactly one", got)
 	}
 
-	var replacement *tunnelAuthorization
-	for _, entry := range g.Retained() {
-		replacement = entry
-	}
-
-	if replacement == nil || replacement == retained || replacement.Conn == retained.Conn {
+	after := g.Retained()
+	if len(after) != 1 || after[0] == retained {
 		t.Fatal("recovery reused the failed authorization transport")
 	}
-	if got := retained.Conn.GetState(); got != connectivity.Shutdown {
+	if got := retained.State(); got != connectivity.Shutdown {
 		t.Fatalf("replaced authorization transport was not closed: %s", got)
 	}
 }
