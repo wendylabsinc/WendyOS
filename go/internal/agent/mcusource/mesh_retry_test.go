@@ -544,16 +544,19 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 		name                          string
 		change, lanAt, setup, stop    time.Duration
 		refuseLANUntil, lanDelay      time.Duration // LAN keeps advertising while it refuses connections
-		cameraBusyUntil               time.Duration
+		serviceBusyUntil              time.Duration
 		timeout, manifestEOF, keepLAN bool
 		want                          []dial
 		frame                         time.Duration
 	}{
+		{name: "manifest closes after scheduled LAN confirmation", lanAt: 55 * time.Second, keepLAN: true,
+			serviceBusyUntil: 57500 * time.Millisecond, manifestEOF: true, setup: 33 * time.Second,
+			want: []dial{{55 * time.Second, lan}, {57 * time.Second, lan}}, frame: 59 * time.Second},
 		{name: "camera temporarily busy on confirmed LAN", lanAt: 55 * time.Second, keepLAN: true,
-			cameraBusyUntil: 57500 * time.Millisecond, setup: 33 * time.Second,
+			serviceBusyUntil: 57500 * time.Millisecond, setup: 33 * time.Second,
 			want: []dial{{55 * time.Second, lan}, {57 * time.Second, lan}}, frame: 59 * time.Second},
 		{name: "camera still busy on confirmed LAN falls back once", lanAt: 55 * time.Second, keepLAN: true,
-			cameraBusyUntil: time.Hour, setup: 33 * time.Second,
+			serviceBusyUntil: time.Hour, setup: 33 * time.Second,
 			want: []dial{{55 * time.Second, lan}, {57 * time.Second, lan}, {59 * time.Second, original}}, frame: 92 * time.Second},
 		{name: "signed port changed", change: 45 * time.Second, setup: 60 * time.Second, timeout: true,
 			want: []dial{early, current}, frame: 57 * time.Second},
@@ -635,9 +638,14 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 							}
 							return client, nil
 						}
-						if tc.cameraBusyUntil > 0 && addr == lan {
+						if tc.serviceBusyUntil > 0 && addr == lan {
 							time.Sleep(2 * time.Second)
-							if time.Since(start) < tc.cameraBusyUntil {
+							if time.Since(start) < tc.serviceBusyUntil {
+								if tc.manifestEOF {
+									failed = nativeVideoClient()
+									failed.manifestFn = func(time.Duration) (*sensorpb.SensorManifest, error) { return nil, io.EOF }
+									return failed, nil
+								}
 								busy := nativeVideoClient()
 								busy.onSubscribe = nil
 								busy.subscribeErr = errors.New("device returned error: device busy")
@@ -645,7 +653,7 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 							}
 							return client, nil
 						}
-						if len(dials) == 1 || tc.refuseLANUntil > 0 || tc.cameraBusyUntil > 0 {
+						if len(dials) == 1 || tc.refuseLANUntil > 0 || tc.serviceBusyUntil > 0 {
 							select {
 							case <-ctx.Done():
 								return nil, ctx.Err()
@@ -654,7 +662,7 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 							if tc.timeout {
 								return nil, errors.New("connection timed out")
 							}
-							if tc.manifestEOF {
+							if tc.manifestEOF && tc.serviceBusyUntil == 0 {
 								failed = nativeVideoClient()
 								failed.manifestFn = func(time.Duration) (*sensorpb.SensorManifest, error) {
 									time.Sleep(10 * time.Millisecond)
@@ -669,7 +677,7 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 				}, func(string) ros2camera.CameraWriter { return camera }, nil)
 				sup.SetMeshSources(func() []models.LANDevice {
 					available := 42750 * time.Millisecond
-					if tc.cameraBusyUntil > 0 {
+					if tc.serviceBusyUntil > 0 {
 						available = tc.lanAt
 					}
 					if time.Since(start) < available {
