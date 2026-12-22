@@ -560,7 +560,7 @@ available to other users.
 
 ### `persist`
 
-A new volume belongs to the first app user that mounts it. Existing volumes keep their ownership across deploys. Check write access before changing the app UID or migrating data created by root.
+A new volume belongs to the first app user that mounts it. Existing volumes keep their ownership across deploys. Non-root apps can use volumes created by root if the device's kernel and container runtime support ID-mapped mounts. Check write access before changing the app UID.
 
 ```json
 {

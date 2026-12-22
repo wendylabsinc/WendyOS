@@ -482,3 +482,62 @@ func TestIntegrationImageUserOpensRootOnlyDevice(t *testing.T) {
 		<-done
 	}
 }
+
+// Volumes from before apps left root hold root's files. Without support for
+// ID-mapped mounts the app still has to start.
+func TestIntegrationImageUserUsesRootVolume(t *testing.T) {
+	for _, user := range []string{"", "1000:27", "1000:0"} {
+		t.Run("USER="+user, func(t *testing.T) {
+			c, ctx := newIntegrationClient(t)
+			oldRoot := localoci.PersistVolumeRoot
+			localoci.PersistVolumeRoot = t.TempDir()
+			t.Cleanup(func() { localoci.PersistVolumeRoot = oldRoot })
+			volume := filepath.Join(localoci.PersistVolumeRoot, "data")
+			if err := os.Mkdir(volume, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(volume, "state.db"), []byte("old\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			want, disk := "writable", "old\nnew\nnew\n"
+			if err := c.runtimeRemapsMounts(ctx); err != nil {
+				t.Logf("checking the fallback: %v", err)
+				want, disk = "denied", "old\n"
+			}
+			createReplaceTestImageAs(t, c, ctx, user)
+			createShareApp(t, c, ctx, "volume-app", "1", []appconfig.Entitlement{
+				{Type: appconfig.EntitlementPersist, Name: "data", Path: "/data"},
+			}, `if (busybox grep -q old /data/state.db && echo new >> /data/state.db && echo x > /data/made && busybox chmod 600 /data/made) 2>/dev/null; `+
+				`then echo writable; else echo denied; fi; `+shareAppIdle)
+			for _, start := range []string{"first start", "restart"} {
+				lines, done := startShareApp(t, c, ctx, "volume-app")
+				if got := firstLine(t, lines); got != want {
+					t.Errorf("%s: volume is %s, want %s", start, got, want)
+				}
+				if err := c.StopContainer(ctx, "volume-app"); err != nil {
+					t.Fatal(err)
+				}
+				<-done
+			}
+			if got, err := os.ReadFile(filepath.Join(volume, "state.db")); err != nil || string(got) != disk {
+				t.Errorf("state.db on disk = %q, %v; want %q", got, err, disk)
+			}
+			err := filepath.WalkDir(volume, func(path string, entry os.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				info, err := entry.Info()
+				if err != nil {
+					return err
+				}
+				if stat := info.Sys().(*syscall.Stat_t); stat.Uid != 0 || stat.Gid != 0 {
+					t.Errorf("%s belongs to %d:%d on disk, want root", path, stat.Uid, stat.Gid)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

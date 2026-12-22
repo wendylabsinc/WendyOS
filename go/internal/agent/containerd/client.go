@@ -1909,6 +1909,9 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	if validateOnly {
 		return nil
 	}
+	if !deferUser {
+		c.remapRootVolumes(ctx, containerName, spec)
+	}
 
 	// The swap: remove the old container, then create the new one. Each step
 	// from here on needs the old container gone. containerd has no rename, so
@@ -2108,6 +2111,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		if err := localoci.PreparePersistVolumes(spec, false); err != nil {
 			return err
 		}
+		c.remapRootVolumes(ctx, containerName, spec)
 	}
 
 	// Start D-Bus proxy if bluetooth entitlement is present. The returned
