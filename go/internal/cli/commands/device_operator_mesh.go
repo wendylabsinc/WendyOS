@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/cli/netmesh/carriers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/operatormesh"
 	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -75,6 +76,21 @@ func carrierNames(names []string) string {
 	return strings.ToUpper(strings.Join(names, ", "))
 }
 
+func unavailableSummary(names []string, reasons map[string]string) string {
+	if len(reasons) == 0 {
+		return "Unavailable carriers: " + carrierNames(names) + "."
+	}
+	var text strings.Builder
+	text.WriteString("Unavailable carriers:")
+	for _, name := range names {
+		fmt.Fprintf(&text, "\n  %s", strings.ToUpper(name))
+		if detail := carriers.ReasonDetail(reasons[name]); detail != "" {
+			text.WriteString("  " + detail)
+		}
+	}
+	return text.String()
+}
+
 func printOperatorConnect(cmd *cobra.Command, client *grpcclient.AgentConnection) error {
 	if jsonOutput {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
@@ -89,7 +105,7 @@ func printOperatorConnect(cmd *cobra.Command, client *grpcclient.AgentConnection
 		fmt.Fprintf(&out, "Carriers still starting in the background: %s.\n", carrierNames(client.PendingCarriers))
 	}
 	if len(client.UnavailableCarriers) > 0 {
-		fmt.Fprintf(&out, "Unavailable carriers: %s.\n", carrierNames(client.UnavailableCarriers))
+		fmt.Fprintln(&out, unavailableSummary(client.UnavailableCarriers, client.CarrierReasons))
 	}
 	if len(client.PendingCarriers) > 0 {
 		out.WriteString("Monitor startup with 'wendy net status --local-cli'.\n")
@@ -117,7 +133,11 @@ func showOperatorStatus(cmd *cobra.Command) error {
 	out := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 3, ' ', 0)
 	fmt.Fprintln(out, "Wendy Net is enabled.")
 	fmt.Fprintln(out)
-	fmt.Fprintln(out, "Carrier\tState")
+	header := "Carrier\tState"
+	if len(view.CarrierReasons) > 0 {
+		header += "\tDetails"
+	}
+	fmt.Fprintln(out, header)
 	for _, group := range []struct {
 		names []string
 		state string
@@ -127,7 +147,11 @@ func showOperatorStatus(cmd *cobra.Command) error {
 		{view.UnavailableCarriers, "Unavailable"},
 	} {
 		for _, name := range group.names {
-			fmt.Fprintf(out, "%s\t%s\n", strings.ToUpper(name), group.state)
+			fmt.Fprintf(out, "%s\t%s", strings.ToUpper(name), group.state)
+			if len(view.CarrierReasons) > 0 {
+				fmt.Fprint(out, "\t"+carriers.ReasonDetail(view.CarrierReasons[name]))
+			}
+			fmt.Fprintln(out)
 		}
 	}
 	fmt.Fprintf(out, "\nAuthenticated peers: %d\n", view.AuthenticatedPeers)
@@ -143,12 +167,12 @@ func netConnectFailureMessage(reason error, wait time.Duration) string {
 	case errors.Is(reason, context.Canceled):
 		return "Connecting to Wendy Net was canceled."
 	}
-	pending, unavailable := sessionbroker.OperatorCarrierChecks(reason)
+	pending, unavailable, reasons := sessionbroker.OperatorCarrierChecks(reason)
 	if len(pending) > 0 {
 		message += "\nStill waiting for: " + carrierNames(pending) + "."
 	}
 	if len(unavailable) > 0 {
-		message += "\nUnavailable carriers: " + carrierNames(unavailable) + "."
+		message += "\n" + unavailableSummary(unavailable, reasons)
 	}
 	return message
 }

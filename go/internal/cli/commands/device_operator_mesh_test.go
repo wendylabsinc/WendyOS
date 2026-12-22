@@ -191,8 +191,22 @@ func TestNetConnectCarrierOutput(t *testing.T) {
 	if got := render(); !strings.Contains(got, "Unavailable carriers: USB.") || strings.Contains(got, "--local-cli") {
 		t.Fatal(got)
 	}
-	client.PendingCarriers = []string{"ble"}
+	client.CarrierReasons = map[string]string{"usb": "usb_network_unavailable", "ble": "bluetooth_permission_denied"}
+	client.UnavailableCarriers = []string{"ble", "usb"}
 	got := render()
+	if !strings.Contains(got, "BLE  Bluetooth access denied.") || !strings.Contains(got, "USB  No active USB network device detected.") || strings.Contains(got, "--local-cli") {
+		t.Fatal(got)
+	}
+	t.Log(got)
+	jsonOutput = true
+	if got = render(); !json.Valid([]byte(got)) || !strings.Contains(got, `"ble":"bluetooth_permission_denied"`) {
+		t.Fatal(got)
+	}
+	jsonOutput = false
+	delete(client.CarrierReasons, "ble")
+	client.UnavailableCarriers = []string{"usb"}
+	client.PendingCarriers = []string{"ble"}
+	got = render()
 	t.Log(got)
 	if !strings.Contains(got, "Carriers still starting in the background: BLE.") || !strings.HasSuffix(got, "Monitor startup with 'wendy net status --local-cli'.\n") {
 		t.Fatal(got)
@@ -216,7 +230,7 @@ func TestNetStatusLocalCLI(t *testing.T) {
 		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 3*time.Second {
 			t.Fatal("unbounded read")
 		}
-		return grpcclient.OperatorCarrierStatus{OperatorCarriers: []string{"tcp"}, PendingCarriers: []string{"ble"}, UnavailableCarriers: []string{"usb"}, AuthenticatedPeers: 2}, nil
+		return grpcclient.OperatorCarrierStatus{OperatorCarriers: []string{"tcp"}, PendingCarriers: []string{"lite-usb"}, UnavailableCarriers: []string{"ble", "usb"}, CarrierReasons: map[string]string{"ble": "bluetooth_powered_off", "usb": "usb_network_unavailable"}, AuthenticatedPeers: 2}, nil
 	}
 	run := func(args ...string) (string, error) {
 		cmd := newNetCmd()
@@ -231,12 +245,12 @@ func TestNetStatusLocalCLI(t *testing.T) {
 	jsonOutput = false
 	got, err := run()
 	t.Log(got)
-	if err != nil || strings.Join(strings.Fields(got), " ") != "Wendy Net is enabled. Carrier State TCP Ready BLE Starting USB Unavailable Authenticated peers: 2" {
+	if err != nil || strings.Join(strings.Fields(got), " ") != "Wendy Net is enabled. Carrier State Details TCP Ready LITE-USB Starting BLE Unavailable Bluetooth is turned off. USB Unavailable No active USB network device detected. Authenticated peers: 2" {
 		t.Fatalf("%q %v", got, err)
 	}
 	jsonOutput = true
 	got, err = run()
-	if err != nil || !json.Valid([]byte(got)) || !strings.Contains(got, `"authenticatedPeers":2`) {
+	if err != nil || !json.Valid([]byte(got)) || !strings.Contains(got, `"authenticatedPeers":2`) || !strings.Contains(got, `"ble":"bluetooth_powered_off"`) {
 		t.Fatalf("%q %v", got, err)
 	}
 	if _, err = run("--device", "other"); err == nil || !strings.Contains(err.Error(), "not both") || calls != 2 {

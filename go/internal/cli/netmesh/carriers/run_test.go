@@ -55,7 +55,10 @@ func TestNamedSourceReportsFailedSetup(t *testing.T) {
 	events := make(chan string, 4)
 	cfg := testConfig(func(context.Context, Candidate) error { return nil }, NamedSource(BLE, func(context.Context, func([]Candidate)) error { return errors.New("adapter unavailable") }))
 	cfg.SourceStarting = func(name string) { events <- "starting " + name }
-	cfg.SourceReady = func(name string, available func() bool) {
+	cfg.SourceReady = func(name string, available func() bool, err error) {
+		if err == nil || err.Error() != "adapter unavailable" {
+			t.Errorf("lost adapter failure: %v", err)
+		}
 		if available != nil {
 			t.Error("failed check reported ready")
 		}

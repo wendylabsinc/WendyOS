@@ -3,6 +3,7 @@ package carriers
 import (
 	"context"
 	"errors"
+
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/ble/scan"
@@ -17,7 +18,14 @@ func bluetoothSource(self meshid.Device, preflight func(context.Context) error) 
 		scanCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		startup := time.AfterFunc(5*time.Second, cancel)
-		updates, err := scan.DiscoverBluetoothContinuous(scanCtx, scan.Options{MaxDevices: 256, Preflight: preflight})
+		// The backend writes this before closing updates. Receive the close
+		// before reading it, including when the scanner stops after startup.
+		var scanErr error
+		updates, err := scan.DiscoverBluetoothContinuous(scanCtx, scan.Options{
+			MaxDevices: 256,
+			Preflight:  preflight,
+			OnError:    func(err error) { scanErr = err },
+		})
 		// The stream closes after the platform scanner releases the adapter.
 		if updates != nil {
 			defer func() {
@@ -42,7 +50,11 @@ func bluetoothSource(self meshid.Device, preflight func(context.Context) error) 
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
-					return errors.New("Bluetooth scan ended")
+					var failure scan.Failure
+					if errors.As(scanErr, &failure) {
+						return failure
+					}
+					return scan.DiscoveryStopped
 				}
 				emit(bleCandidates(devices, self, time.Now()))
 			}

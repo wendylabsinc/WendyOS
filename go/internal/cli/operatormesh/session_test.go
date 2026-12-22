@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/ble/scan"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshoperator"
 )
 
@@ -80,14 +81,14 @@ func TestOperatorEndpointStateNormalRestartAndContexts(t *testing.T) {
 func TestCarrierReadinessWithoutPeers(t *testing.T) {
 	session := &Session{started: true, runDone: make(chan struct{}), initialScanDone: make(chan struct{})}
 	lanUp := true
-	session.setSourceReady("usb", nil)
-	session.setSourceReady("tcp", func() bool { return lanUp })
+	session.setSourceReady("usb", nil, nil)
+	session.setSourceReady("tcp", func() bool { return lanUp }, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
 	defer cancel()
 	if err := session.WaitForStartup(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("returned before the Bluetooth attempt finished: %v", err)
 	}
-	session.setSourceReady("ble", func() bool { return true })
+	session.setSourceReady("ble", func() bool { return true }, nil)
 	close(session.initialScanDone)
 	if err := session.WaitForStartup(context.Background()); err != nil {
 		t.Fatal(err)
@@ -95,7 +96,7 @@ func TestCarrierReadinessWithoutPeers(t *testing.T) {
 	if got := session.ReadyCarriers(); !slices.Equal(got, []string{"ble", "tcp"}) {
 		t.Fatal(got)
 	}
-	session.setSourceReady("ble", nil)
+	session.setSourceReady("ble", nil, nil)
 	if got := session.ReadyCarriers(); !slices.Equal(got, []string{"tcp"}) {
 		t.Fatal(got)
 	}
@@ -105,20 +106,34 @@ func TestCarrierReadinessWithoutPeers(t *testing.T) {
 	}
 }
 
+func TestCarrierReasonClearsOnRecovery(t *testing.T) {
+	s := &Session{initialScanDone: make(chan struct{})}
+	close(s.initialScanDone)
+	s.setSourceReady("ble", nil, scan.PermissionDenied)
+	if s.CarrierStatus().CarrierReasons["ble"] != "bluetooth_permission_denied" {
+		t.Fatal("missing permission failure")
+	}
+	s.setSourceReady("ble", func() bool { return true }, nil)
+	got := s.CarrierStatus()
+	if len(got.CarrierReasons) != 0 || len(got.UnavailableCarriers) != 0 || !slices.Equal(got.OperatorCarriers, []string{"ble"}) {
+		t.Fatal(got)
+	}
+}
+
 func TestPartialReadinessTracksLiveSources(t *testing.T) {
 	s := &Session{initialScanDone: make(chan struct{}), partialReadyAt: time.Now().Add(-time.Second)}
 	if got := s.ReadyCarriers(); got != nil {
 		t.Fatalf("unfinished scan reported all carriers failed: %v", got)
 	}
-	s.setSourceReady("tcp", func() bool { return true })
+	s.setSourceReady("tcp", func() bool { return true }, nil)
 	if got := s.ReadyCarriers(); !slices.Equal(got, []string{"tcp"}) {
 		t.Fatalf("missing ready carrier: %v", got)
 	}
-	s.setSourceReady("tcp", nil)
+	s.setSourceReady("tcp", nil, nil)
 	if got := s.ReadyCarriers(); got != nil {
 		t.Fatalf("lost carrier reported during scan: %v", got)
 	}
-	s.setSourceReady("ble", func() bool { return true })
+	s.setSourceReady("ble", func() bool { return true }, nil)
 	close(s.initialScanDone)
 	if got := s.ReadyCarriers(); !slices.Equal(got, []string{"ble"}) {
 		t.Fatalf("missing late carrier: %v", got)

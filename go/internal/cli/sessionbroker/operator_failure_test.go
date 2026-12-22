@@ -41,6 +41,18 @@ func operatorDiagnosticsFixture(t *testing.T) (string, Spec) {
 	return dir, Spec{Key: "operator-context:fixture", CertFingerprint: strings.Repeat("a", 64), DiagnosticGeneration: "11111111-1111-4111-8111-111111111111", Operator: &OperatorSpec{}}
 }
 
+func TestCarrierReasonChangesDuringStartup(t *testing.T) {
+	dir, spec := operatorDiagnosticsFixture(t)
+	d := newOperatorDiagnostics(dir, spec)
+	for _, reason := range []string{"bluetooth_powered_off", "bluetooth_permission_denied"} {
+		d.reportStartup(grpcclient.OperatorCarrierStatus{PendingCarriers: []string{"tcp"}, UnavailableCarriers: []string{"ble"}, CarrierReasons: map[string]string{"ble": reason}})
+		_, _, reasons := OperatorCarrierChecks(operatorStartupError(spec, context.DeadlineExceeded))
+		if reasons["ble"] != reason {
+			t.Fatalf("got %v, want %s", reasons, reason)
+		}
+	}
+}
+
 func TestCarrierProgressClearedWhenServiceStarts(t *testing.T) {
 	dir, spec := operatorDiagnosticsFixture(t)
 	d := newOperatorDiagnostics(dir, spec)
@@ -58,12 +70,12 @@ func TestCarrierProgressPreservesStartupFailure(t *testing.T) {
 	d.record("tcp", io.EOF, false)
 	d.reportStartup(grpcclient.OperatorCarrierStatus{PendingCarriers: []string{"ble"}, UnavailableCarriers: []string{"usb"}})
 	err := operatorStartupError(spec, context.DeadlineExceeded)
-	pending, unavailable := OperatorCarrierChecks(err)
+	pending, unavailable, _ := OperatorCarrierChecks(err)
 	if !strings.Contains(err.Error(), "connection to a nearby router closed") || strings.Join(pending, ",") != "ble" || strings.Join(unavailable, ",") != "usb" {
 		t.Fatalf("lost diagnostic or progress: %v %v %v", err, pending, unavailable)
 	}
 	spec.DiagnosticGeneration = "22222222-2222-4222-8222-222222222222"
-	if pending, unavailable := OperatorCarrierChecks(operatorStartupError(spec, context.DeadlineExceeded)); len(pending)+len(unavailable) != 0 {
+	if pending, unavailable, _ := OperatorCarrierChecks(operatorStartupError(spec, context.DeadlineExceeded)); len(pending)+len(unavailable) != 0 {
 		t.Fatal("another attempt consumed stale progress")
 	}
 }
@@ -129,6 +141,10 @@ func TestOperatorFailureRecordSingleFileAndUnknownPayloadIgnored(t *testing.T) {
 	}
 	for _, mutate := range []func(*operatorFailure){
 		func(f *operatorFailure) { f.Version++ },
+		func(f *operatorFailure) {
+			f.Unavailable = []string{"ble"}
+			f.Reasons = map[string]string{"ble": "untrusted reason"}
+		},
 		func(f *operatorFailure) { f.Pending = []string{"private value"} },
 		func(f *operatorFailure) { f.Unavailable = []string{"untrusted transport"} },
 		func(f *operatorFailure) { f.Kind = "future-kind" },

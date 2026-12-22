@@ -70,10 +70,11 @@ var tlsDebugWriter io.Writer = terminaloutput.Stderr
 // A nil ready list means the startup decision is pending. An empty list means
 // the scan completed without a usable carrier.
 type OperatorCarrierStatus struct {
-	OperatorCarriers    []string `json:"carriers"`
-	PendingCarriers     []string `json:"pendingCarriers,omitempty"`
-	UnavailableCarriers []string `json:"unavailableCarriers,omitempty"`
-	AuthenticatedPeers  int      `json:"authenticatedPeers"`
+	OperatorCarriers    []string          `json:"carriers"`
+	PendingCarriers     []string          `json:"pendingCarriers,omitempty"`
+	UnavailableCarriers []string          `json:"unavailableCarriers,omitempty"`
+	AuthenticatedPeers  int               `json:"authenticatedPeers"`
+	CarrierReasons      map[string]string `json:"carrierReasons,omitempty"`
 }
 
 type AgentConnection struct {

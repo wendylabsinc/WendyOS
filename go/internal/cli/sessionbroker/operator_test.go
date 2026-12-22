@@ -38,6 +38,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/netmesh"
 	"github.com/wendylabsinc/wendy/go/internal/cli/netmesh/carriers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/operatormesh"
+	"github.com/wendylabsinc/wendy/go/internal/shared/ble/scan"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshalpn"
@@ -124,6 +125,10 @@ func TestOperatorCarrierStartsBeforeDevicePowersOn(t *testing.T) {
 
 func TestOperatorPeerAvailableDuringCarrierStartup(t *testing.T) {
 	operatorBrokerNormal(t, "P256-early-peer", false)
+}
+
+func TestOperatorBluetoothDeniedWithWorkingLAN(t *testing.T) {
+	operatorBrokerNormal(t, "P256-denied-ble", false)
 }
 
 func TestOperatorSlowBluetoothDoesNotBlockLAN(t *testing.T) {
@@ -536,6 +541,26 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		return ctx.Err()
 	}
 
+	if algorithm == "P256-denied-ble" {
+		fixtureSource = carriers.NamedSource(carriers.TCP, func(ctx context.Context, _ func([]carriers.Candidate)) error {
+			carriers.ReportSourceReady(ctx, carriers.TCP, true)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		extraSources = []carriers.Source{carriers.NamedSource(carriers.BLE, func(context.Context, func([]carriers.Candidate)) error {
+			return fmt.Errorf("sensitive backend detail: %w", scan.PermissionDenied)
+		})}
+		client, err := EnableOperatorAutomatic(ctx, certificate, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		view, err := ReadOperatorStatus(ctx)
+		if err != nil || client.CarrierReasons["ble"] != "bluetooth_permission_denied" || view.CarrierReasons["ble"] != "bluetooth_permission_denied" || !slices.Equal(view.UnavailableCarriers, []string{"ble"}) {
+			t.Fatalf("connect: %+v status: %+v %v", client.OperatorCarrierStatus, view, err)
+		}
+		return
+	}
 	if algorithm == "P256-slow-ble" || algorithm == "P256-start-timeout" || algorithm == "P256-no-carriers" {
 		allFailed := algorithm == "P256-no-carriers"
 		stopped := make(chan string, 3)
@@ -593,7 +618,10 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		notified := false
 		_, err := EnableOperatorAutomatic(startup, certificate, func(reason error) {
 			notified = errors.Is(reason, want)
-			pending, unavailable := OperatorCarrierChecks(reason)
+			pending, unavailable, reasons := OperatorCarrierChecks(reason)
+			if reasons["usb"] != "usb_network_unavailable" {
+				t.Errorf("missing USB diagnostic: %v", reasons)
+			}
 			if allFailed {
 				if len(pending) != 0 || !slices.Equal(unavailable, []string{"ble", "tcp", "usb"}) {
 					t.Errorf("failed checks: %v %v", pending, unavailable)

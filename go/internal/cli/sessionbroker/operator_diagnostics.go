@@ -75,7 +75,7 @@ func (e *operatorConnectFailure) step() string {
 		return e.advice
 	}
 	if errors.Is(e.cause, ErrNoReadyCarrier) {
-		return carrierRecovery
+		return carrierRecoveryFor(e.cause)
 	}
 	if errors.Is(e.cause, ErrCarrierStartupTimeout) {
 		return timeoutRecovery
@@ -89,6 +89,17 @@ var ErrNoReadyCarrier = errors.New("Wendy Net couldn’t start a network connect
 const timeoutRecovery = "Check Wi-Fi, Ethernet or Bluetooth on this computer. Run 'wendy net connect --json' for a longer startup check."
 
 const carrierRecovery = "Connect to Wi-Fi or Ethernet, turn on Bluetooth, or plug in a USB network device. Then run 'wendy net connect' again."
+
+func carrierRecoveryFor(err error) string {
+	_, _, reasons := OperatorCarrierChecks(err)
+	switch reasons["ble"] {
+	case "bluetooth_permission_denied", "bluetooth_restricted", "bluetooth_check_failed":
+		return "Restore Bluetooth access or connect via Wi-Fi, Ethernet or USB. Then run 'wendy net connect' again."
+	case "bluetooth_unsupported", "bluetooth_no_adapter":
+		return "Connect via Wi-Fi, Ethernet or USB, then run 'wendy net connect' again."
+	}
+	return carrierRecovery
+}
 
 var errOperatorProfile = errors.New("Wendy Net couldn’t verify your sign-in on this computer.")
 
@@ -112,7 +123,7 @@ func OperatorRecovery(err error) (bool, []string) {
 		case "checking":
 			return true, []string{timeoutRecovery}
 		case "no_local_carrier":
-			return true, []string{carrierRecovery}
+			return true, []string{carrierRecoveryFor(err)}
 		case "timeout", "connection_closed":
 			return true, []string{"Check that the nearby router is on and reachable over the network or Bluetooth. Then try again."}
 		case "issuer_chain", "certificate":
@@ -133,7 +144,7 @@ func OperatorRecovery(err error) (bool, []string) {
 		return true, []string{"Run 'wendy net connect' to try again."}
 	}
 	if errors.Is(err, ErrNoReadyCarrier) {
-		return true, []string{carrierRecovery}
+		return true, []string{carrierRecoveryFor(err)}
 	}
 	if errors.Is(err, errOperatorJoinPending) {
 		return true, []string{

@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 )
 
 // errorEnvelope is the single line JSON mode writes to stderr for a failed
@@ -31,7 +32,8 @@ type errorBody struct {
 	NextSteps []string `json:"next_steps"`
 	// CorrelationID is the correlation id of the failed service call, for
 	// support.
-	CorrelationID string `json:"correlation_id,omitempty"`
+	CorrelationID  string            `json:"correlation_id,omitempty"`
+	CarrierReasons map[string]string `json:"carrier_reasons,omitempty"`
 }
 
 // reportFailure reports err the way the invocation asked for (a JSON envelope
@@ -88,13 +90,15 @@ func newErrorEnvelope(err error, class string, outcome errorOutcome, executed *c
 	if class == "cli_usage" && len(steps) == 0 && executed != nil {
 		steps = append(steps, fmt.Sprintf("Run '%s --help' for usage.", executed.CommandPath()))
 	}
+	_, _, reasons := sessionbroker.OperatorCarrierChecks(err)
 	return errorEnvelope{Error: errorBody{
-		Code:          code,
-		Exit:          outcome.exit,
-		Message:       message,
-		Retryable:     outcome.retryable,
-		NextSteps:     steps,
-		CorrelationID: cloudrequest.ErrorCorrelationID(err),
+		CarrierReasons: reasons,
+		Code:           code,
+		Exit:           outcome.exit,
+		Message:        message,
+		Retryable:      outcome.retryable,
+		NextSteps:      steps,
+		CorrelationID:  cloudrequest.ErrorCorrelationID(err),
 	}}
 }
 

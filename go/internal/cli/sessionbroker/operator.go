@@ -12,11 +12,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/cli/netmesh/carriers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/operatormesh"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -558,6 +560,13 @@ func connectOperatorProxy(ctx context.Context, dir string, spec Spec, certificat
 	// rechecks the selected device's live route; registry TLS stays end to end.
 	client.RegistryDialer = func(ctx context.Context, port int) (net.Conn, error) {
 		return openOperatorTCP(ctx, client.Conn, host, port, nil)
+	}
+	// A different CLI build may supply newer codes. Forward only recognized
+	// reasons for unavailable local carriers, never raw backend text.
+	for name, reason := range observation.CarrierReasons {
+		if !slices.Contains(observation.UnavailableCarriers, name) || carriers.ReasonDetail(reason) == "" {
+			delete(observation.CarrierReasons, name)
+		}
 	}
 	client.OperatorCarrierStatus = observation.OperatorCarrierStatus
 	client.OperatorMeshTarget, _, _ = ParseMeshSelector(host)

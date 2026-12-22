@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sync"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/ble/scan"
 )
 
 // resetPreflight clears the cached result and installs fakeRun as runCheck
@@ -39,19 +41,35 @@ func TestPreflightCachesSuccess(t *testing.T) {
 	}
 }
 
-// TestPreflightCachesGenuineFailure proves a real probe failure — e.g. the
-// subprocess exiting non-zero because the platform actually denied
-// Bluetooth TCC access — is cached forever, matching the original
-// sync.Once behavior for this case.
-func TestPreflightCachesGenuineFailure(t *testing.T) {
+type probeExit int
+
+func (e probeExit) Error() string { return "helper exited" }
+func (e probeExit) ExitCode() int { return int(e) }
+
+func TestPreflightReportsExplicitStateAndAllowsRecovery(t *testing.T) {
+	for _, code := range []scan.Failure{scan.PermissionDenied, scan.Restricted, scan.PoweredOff, scan.Unsupported, scan.AdapterTimeout} {
+		t.Run(code.Error(), func(t *testing.T) {
+			resetPreflight(t, func(context.Context, string) error { return probeExit(code) })
+			if err := Preflight(t.Context()); !errors.Is(err, code) {
+				t.Fatalf("got %v, want %v", err, code)
+			}
+			runCheck = func(context.Context, string) error { return nil }
+			if err := Preflight(t.Context()); err != nil {
+				t.Fatalf("stale failure: %v", err)
+			}
+		})
+	}
+}
+
+func TestPreflightCachesInconclusiveHelperFailure(t *testing.T) {
 	calls := 0
 	resetPreflight(t, func(context.Context, string) error {
 		calls++
-		return errors.New("exit status 1")
+		return probeExit(-1)
 	})
 
 	err1 := Preflight(context.Background())
-	if err1 == nil {
+	if !errors.Is(err1, scan.CheckFailed) || errors.Is(err1, scan.PermissionDenied) {
 		t.Fatal("first call: want an error, got nil")
 	}
 	err2 := Preflight(context.Background())

@@ -96,6 +96,14 @@ func TestOperatorRecoveryOnlySuggestsAutomaticJoining(t *testing.T) {
 	}
 }
 
+func TestBluetoothAccessRecovery(t *testing.T) {
+	err := &operatorConnectFailure{cause: &checkFailure{cause: ErrNoReadyCarrier, checks: carrierChecks{Unavailable: []string{"ble"}, Reasons: map[string]string{"ble": "bluetooth_permission_denied"}}}, message: "Wendy Net is stopped."}
+	_, steps := OperatorRecovery(err)
+	if len(steps) != 1 || !strings.Contains(steps[0], "Restore Bluetooth access") || strings.Contains(err.Error(), "turn on Bluetooth") {
+		t.Fatalf("unexpected recovery: %v %v", err, steps)
+	}
+}
+
 func TestConnectCleanupPreservesSafeStartupDiagnosis(t *testing.T) {
 	for _, tc := range []struct{ kind, transport, want string }{
 		{"attachment_failed", "lite-usb", "connect over USB"},

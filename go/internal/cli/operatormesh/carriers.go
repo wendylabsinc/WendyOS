@@ -32,6 +32,7 @@ type managedCarrier struct {
 type sourceState struct {
 	starting  bool
 	available func() bool
+	reason    string
 }
 
 func (s *Session) startSource(name string) {
@@ -46,13 +47,13 @@ func (s *Session) startSource(name string) {
 	}
 }
 
-func (s *Session) setSourceReady(name string, available func() bool) {
+func (s *Session) setSourceReady(name string, available func() bool, err error) {
 	s.carrierMu.Lock()
 	defer s.carrierMu.Unlock()
 	if s.sources == nil {
 		s.sources = make(map[string]sourceState)
 	}
-	s.sources[name] = sourceState{available: available}
+	s.sources[name] = sourceState{available: available, reason: carriers.UnavailableReason(name, err)}
 }
 
 func (s *Session) ReadyCarriers() []string {
@@ -97,6 +98,12 @@ func (s *Session) CarrierStatus() grpcclient.OperatorCarrierStatus {
 			ready[name] = true
 		default:
 			status.UnavailableCarriers = append(status.UnavailableCarriers, name)
+			if source.reason != "" {
+				if status.CarrierReasons == nil {
+					status.CarrierReasons = make(map[string]string)
+				}
+				status.CarrierReasons[name] = source.reason
+			}
 		}
 	}
 	if complete || (len(ready) > 0 && !partialAt.IsZero() && !time.Now().Before(partialAt)) {
@@ -139,7 +146,7 @@ func (s *Session) runCarriers(ctx context.Context) error {
 		ConnectAttempt: s.options.USBConnectAttempt,
 		InitialScan: func(found bool) {
 			if !found {
-				s.setSourceReady(localmesh.CarrierLiteUSB, nil)
+				s.setSourceReady(localmesh.CarrierLiteUSB, nil, nil)
 			}
 			usbScan <- found
 		},
@@ -151,7 +158,7 @@ func (s *Session) runCarriers(ctx context.Context) error {
 			} else {
 				probes--
 			}
-			s.sources[localmesh.CarrierLiteUSB] = sourceState{starting: probes > 0}
+			s.sources[localmesh.CarrierLiteUSB] = sourceState{starting: probes > 0, reason: carriers.UnavailableReason(localmesh.CarrierLiteUSB, nil)}
 		},
 	}
 	go func() {

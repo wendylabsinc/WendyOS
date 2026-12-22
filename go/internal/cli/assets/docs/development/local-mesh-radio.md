@@ -29,7 +29,9 @@ A C5 with PSRAM can route to other devices; C6 remains a leaf and cannot be the
 first router. `wendy net connect` lists ready, starting and unavailable carriers.
 Once one is ready, slower checks can finish in the background. Run
 `wendy net status --local-cli` to check their current state and the number of
-authenticated peers. A carrier can be ready before you power on a device.
+authenticated peers. For unavailable carriers, both commands show the reason
+when known. On macOS, if BLE access is denied, allow your terminal under
+System Settings > Privacy & Security > Bluetooth.
 If all carriers fail or startup times out (10 seconds in a terminal), the CLI
 reports the last known checks and stops Wendy Net.
 

@@ -24,17 +24,18 @@ type checkFailure struct {
 func (e *checkFailure) Error() string { return e.cause.Error() }
 func (e *checkFailure) Unwrap() error { return e.cause }
 
-// OperatorCarrierChecks exposes only local carrier names from the failed attempt.
-func OperatorCarrierChecks(err error) (pending, unavailable []string) {
+// OperatorCarrierChecks exposes only local carrier names and bounded reason
+// codes from the failed attempt.
+func OperatorCarrierChecks(err error) (pending, unavailable []string, reasons map[string]string) {
 	var live *checkFailure
 	var startup *operatorStartupFailure
 	switch {
 	case errors.As(err, &live):
-		return live.checks.Pending, live.checks.Unavailable
+		return live.checks.Pending, live.checks.Unavailable, live.checks.Reasons
 	case errors.As(err, &startup):
-		return startup.failure.Pending, startup.failure.Unavailable
+		return startup.failure.Pending, startup.failure.Unavailable, startup.failure.Reasons
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
 // PrepareOperatorAutomatic resumes native neighbour discovery for an enabled profile.
@@ -117,7 +118,7 @@ func prepareOperatorAutomatic(ctx context.Context, certificate config.Certificat
 	return connectBroker(ctx, attempt.spec, true, func(ctx context.Context, dir string) (*grpcclient.AgentConnection, error) {
 		client, err := connectOperatorProxy(ctx, dir, attempt.spec, &certificate)
 		if err == nil {
-			attempt.checks = &carrierChecks{Pending: client.PendingCarriers, Unavailable: client.UnavailableCarriers}
+			attempt.checks = &carrierChecks{Pending: client.PendingCarriers, Unavailable: client.UnavailableCarriers, Reasons: client.CarrierReasons}
 		}
 		if err == nil && client.OperatorCarriers == nil {
 			client.Close()

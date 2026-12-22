@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -53,8 +54,9 @@ type operatorDiagnostics struct {
 type operatorDiagnosticsKey struct{}
 
 type carrierChecks struct {
-	Pending     []string `json:"pending,omitempty"`
-	Unavailable []string `json:"unavailable,omitempty"`
+	Pending     []string          `json:"pending,omitempty"`
+	Unavailable []string          `json:"unavailable,omitempty"`
+	Reasons     map[string]string `json:"reasons,omitempty"`
 }
 
 func (c carrierChecks) valid() bool {
@@ -70,6 +72,11 @@ func (c carrierChecks) valid() bool {
 			}
 		}
 	}
+	for name, reason := range c.Reasons {
+		if !slices.Contains(c.Unavailable, name) || carriers.ReasonDetail(reason) == "" {
+			return false
+		}
+	}
 	return true
 }
 
@@ -77,13 +84,13 @@ func (c carrierChecks) valid() bool {
 // record is available to the foreground command. Write on transitions only.
 // Progress must never replace a concrete failure or refresh its timestamp.
 func (d *operatorDiagnostics) reportStartup(status grpcclient.OperatorCarrierStatus) {
-	checks := carrierChecks{Pending: status.PendingCarriers, Unavailable: status.UnavailableCarriers}
+	checks := carrierChecks{Pending: status.PendingCarriers, Unavailable: status.UnavailableCarriers, Reasons: status.CarrierReasons}
 	if !checks.valid() {
 		return
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if slices.Equal(d.checks.Pending, checks.Pending) && slices.Equal(d.checks.Unavailable, checks.Unavailable) {
+	if slices.Equal(d.checks.Pending, checks.Pending) && slices.Equal(d.checks.Unavailable, checks.Unavailable) && maps.Equal(d.checks.Reasons, checks.Reasons) {
 		return
 	}
 	d.checks = checks

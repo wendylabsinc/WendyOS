@@ -75,6 +75,9 @@ type Options struct {
 	// run RunBLECheck in a subprocess (see its doc comment) owns that policy —
 	// how to re-invoke itself is not something this package can know.
 	Preflight func(context.Context) error
+	// OnError receives a terminal backend failure before the updates channel
+	// closes. Startup errors are returned directly.
+	OnError func(error)
 }
 
 // DefaultInterval is the emit and sampling cadence when Options.Interval is
@@ -147,7 +150,9 @@ func DiscoverBluetoothContinuous(ctx context.Context, opts Options) (<-chan []BL
 	go func() {
 		defer close(out)
 		defer sc.Close()
-		runScanBounded(ctx, sc, want, interval, opts.MaxDevices, out)
+		if err := runScanBounded(ctx, sc, want, interval, opts.MaxDevices, out); err != nil && ctx.Err() == nil && opts.OnError != nil {
+			opts.OnError(err)
+		}
 	}()
 	return out, nil
 }
@@ -160,7 +165,7 @@ func runScan(ctx context.Context, sc scanner, want []string, interval time.Durat
 	runScanBounded(ctx, sc, want, interval, 0, out)
 }
 
-func runScanBounded(ctx context.Context, sc scanner, want []string, interval time.Duration, maxDevices int, out chan<- []BLEDeviceInfo) {
+func runScanBounded(ctx context.Context, sc scanner, want []string, interval time.Duration, maxDevices int, out chan<- []BLEDeviceInfo) error {
 	store := newDeviceStore()
 	store.limit = maxDevices
 	ticker := time.NewTicker(interval)
@@ -168,25 +173,24 @@ func runScanBounded(ctx context.Context, sc scanner, want []string, interval tim
 
 	// Sample once up front so a caller sees whatever the backend already knows
 	// (CoreBluetooth and BlueZ both hold a cache) without waiting a full tick.
-	if !sample(ctx, sc, want, store, out) {
-		return
+	if err := sample(ctx, sc, want, store, out); err != nil {
+		return err
 	}
 
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return ctx.Err()
 		case <-ticker.C:
-			if !sample(ctx, sc, want, store, out) {
-				return
+			if err := sample(ctx, sc, want, store, out); err != nil {
+				return err
 			}
 		}
 	}
 }
 
-// sample takes one backend reading and emits if anything is pending. It reports
-// whether the scan should continue.
-func sample(ctx context.Context, sc scanner, want []string, store *deviceStore, out chan<- []BLEDeviceInfo) bool {
+// sample takes one backend reading and emits if anything is pending. A backend error ends the scan.
+func sample(ctx context.Context, sc scanner, want []string, store *deviceStore, out chan<- []BLEDeviceInfo) error {
 	devices, err := sc.Snapshot(ctx)
 
 	// Merge and try to emit whatever the backend returned even when err is
@@ -212,14 +216,14 @@ func sample(ctx context.Context, sc scanner, want []string, store *deviceStore, 
 		snapshot := store.snapshot()
 		select {
 		case <-ctx.Done():
-			return false
+			return ctx.Err()
 		case out <- snapshot:
 			store.pending = false
 		default:
 		}
 	}
 
-	return err == nil
+	return err
 }
 
 // deviceStore accumulates sightings across samples, keyed by address.
