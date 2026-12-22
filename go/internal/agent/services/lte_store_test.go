@@ -283,9 +283,9 @@ func TestLTEStoreRotationVectors(t *testing.T) {
 					}
 					err = s.FinishRotation(lteIntent, step.gen, step.id, step.op == "commit", login)
 				case "factory":
-					err = s.ReportState(lteIntent, step.gen, LTEModemFactory)
+					err = s.ReportState(lteIntent, step.gen, LTEModemFactory, nil)
 				case "mismatch":
-					err = s.ReportState(lteIntent, step.gen, LTEModemMismatch)
+					err = s.ReportState(lteIntent, step.gen, LTEModemMismatch, nil)
 				case "replace":
 					_, err = s.ApplyIntent(lteIntent, s.State().Revision+1, nil, []byte("readers-1"), true)
 				case "remove":
@@ -481,14 +481,14 @@ func TestLTEStoreReportQueue(t *testing.T) {
 	}
 	// A basis the state moved past is refused.
 	b3, _, _ := s.NextReport()
-	if err := s.ReportState(lteIntent, 1, LTEModemMismatch); err != nil {
+	if err := s.ReportState(lteIntent, 1, LTEModemMismatch, nil); err != nil {
 		t.Fatal(err)
 	}
 	if b3.IntentID != "" {
 		t.Fatal("no work was owed")
 	}
 	b3, _, _ = s.NextReport()
-	if err := s.ReportState(lteIntent, 1, LTEModemNotFound); err != nil {
+	if err := s.ReportState(lteIntent, 1, LTEModemNotFound, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.QueueReport(b3, []byte("sealed-3")); !errors.Is(err, ErrLTEPrecondition) {

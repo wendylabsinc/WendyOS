@@ -139,6 +139,13 @@ type LteModemHandoffServiceClient interface {
 	// passwords were refused too); never for a connectivity failure, a
 	// timeout or a different modem (MISMATCH). Allowed before learning
 	// (modem_generation 0) and with a rotation pending; nothing changes.
+	// ROTATED: the service logged in afresh to the learned modem with the
+	// current rotated password, for example after NOT_FOUND. Finish any
+	// pending rotation first. FAILED_PRECONDITION unless logged_in_modem is
+	// non-empty and equals learned_modem byte for byte, the agent holds a
+	// rotated password for this generation and no rotation is pending.
+	// For every state, validate first. Reporting the current state again is
+	// OK without effect: no new report, sequence increment or watch event.
 	ReportState(ctx context.Context, in *ReportStateRequest, opts ...grpc.CallOption) (*ReportStateResponse, error)
 }
 
@@ -322,6 +329,13 @@ type LteModemHandoffServiceServer interface {
 	// passwords were refused too); never for a connectivity failure, a
 	// timeout or a different modem (MISMATCH). Allowed before learning
 	// (modem_generation 0) and with a rotation pending; nothing changes.
+	// ROTATED: the service logged in afresh to the learned modem with the
+	// current rotated password, for example after NOT_FOUND. Finish any
+	// pending rotation first. FAILED_PRECONDITION unless logged_in_modem is
+	// non-empty and equals learned_modem byte for byte, the agent holds a
+	// rotated password for this generation and no rotation is pending.
+	// For every state, validate first. Reporting the current state again is
+	// OK without effect: no new report, sequence increment or watch event.
 	ReportState(context.Context, *ReportStateRequest) (*ReportStateResponse, error)
 	mustEmbedUnimplementedLteModemHandoffServiceServer()
 }

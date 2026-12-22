@@ -29,6 +29,7 @@ const (
 	LteReportedState_LTE_REPORTED_STATE_FACTORY                   LteReportedState = 2
 	LteReportedState_LTE_REPORTED_STATE_MISMATCH                  LteReportedState = 3
 	LteReportedState_LTE_REPORTED_STATE_FACTORY_PASSWORD_REJECTED LteReportedState = 4
+	LteReportedState_LTE_REPORTED_STATE_ROTATED                   LteReportedState = 5
 )
 
 // Enum value maps for LteReportedState.
@@ -39,6 +40,7 @@ var (
 		2: "LTE_REPORTED_STATE_FACTORY",
 		3: "LTE_REPORTED_STATE_MISMATCH",
 		4: "LTE_REPORTED_STATE_FACTORY_PASSWORD_REJECTED",
+		5: "LTE_REPORTED_STATE_ROTATED",
 	}
 	LteReportedState_value = map[string]int32{
 		"LTE_REPORTED_STATE_UNSPECIFIED":               0,
@@ -46,6 +48,7 @@ var (
 		"LTE_REPORTED_STATE_FACTORY":                   2,
 		"LTE_REPORTED_STATE_MISMATCH":                  3,
 		"LTE_REPORTED_STATE_FACTORY_PASSWORD_REJECTED": 4,
+		"LTE_REPORTED_STATE_ROTATED":                   5,
 	}
 )
 
@@ -804,8 +807,10 @@ type ReportStateRequest struct {
 	IntentId        string                 `protobuf:"bytes,1,opt,name=intent_id,json=intentId,proto3" json:"intent_id,omitempty"`
 	ModemGeneration uint32                 `protobuf:"varint,2,opt,name=modem_generation,json=modemGeneration,proto3" json:"modem_generation,omitempty"`
 	State           LteReportedState       `protobuf:"varint,3,opt,name=state,proto3,enum=wendy.agent.apps.v1.LteReportedState" json:"state,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// ROTATED only. The identity read in the fresh login, as in FinishRotation.
+	LoggedInModem []byte `protobuf:"bytes,4,opt,name=logged_in_modem,json=loggedInModem,proto3" json:"logged_in_modem,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ReportStateRequest) Reset() {
@@ -857,6 +862,13 @@ func (x *ReportStateRequest) GetState() LteReportedState {
 		return x.State
 	}
 	return LteReportedState_LTE_REPORTED_STATE_UNSPECIFIED
+}
+
+func (x *ReportStateRequest) GetLoggedInModem() []byte {
+	if x != nil {
+		return x.LoggedInModem
+	}
+	return nil
 }
 
 type ReportStateResponse struct {
@@ -953,18 +965,20 @@ const file_wendy_agent_apps_v1_lte_modem_proto_rawDesc = "" +
 	"\x05model\x18\x03 \x01(\tR\x05model\x12+\n" +
 	"\x11firmware_revision\x18\x04 \x01(\tR\x10firmwareRevision\"?\n" +
 	"\x12LearnModemResponse\x12)\n" +
-	"\x10modem_generation\x18\x01 \x01(\rR\x0fmodemGeneration\"\x99\x01\n" +
+	"\x10modem_generation\x18\x01 \x01(\rR\x0fmodemGeneration\"\xc1\x01\n" +
 	"\x12ReportStateRequest\x12\x1b\n" +
 	"\tintent_id\x18\x01 \x01(\tR\bintentId\x12)\n" +
 	"\x10modem_generation\x18\x02 \x01(\rR\x0fmodemGeneration\x12;\n" +
-	"\x05state\x18\x03 \x01(\x0e2%.wendy.agent.apps.v1.LteReportedStateR\x05state\"\x15\n" +
-	"\x13ReportStateResponse*\xcb\x01\n" +
+	"\x05state\x18\x03 \x01(\x0e2%.wendy.agent.apps.v1.LteReportedStateR\x05state\x12&\n" +
+	"\x0flogged_in_modem\x18\x04 \x01(\fR\rloggedInModem\"\x15\n" +
+	"\x13ReportStateResponse*\xeb\x01\n" +
 	"\x10LteReportedState\x12\"\n" +
 	"\x1eLTE_REPORTED_STATE_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cLTE_REPORTED_STATE_NOT_FOUND\x10\x01\x12\x1e\n" +
 	"\x1aLTE_REPORTED_STATE_FACTORY\x10\x02\x12\x1f\n" +
 	"\x1bLTE_REPORTED_STATE_MISMATCH\x10\x03\x120\n" +
-	",LTE_REPORTED_STATE_FACTORY_PASSWORD_REJECTED\x10\x042\x89\x04\n" +
+	",LTE_REPORTED_STATE_FACTORY_PASSWORD_REJECTED\x10\x04\x12\x1e\n" +
+	"\x1aLTE_REPORTED_STATE_ROTATED\x10\x052\x89\x04\n" +
 	"\x16LteModemHandoffService\x12[\n" +
 	"\fWatchBinding\x12(.wendy.agent.apps.v1.WatchBindingRequest\x1a\x1f.wendy.agent.apps.v1.LteBinding0\x01\x12f\n" +
 	"\rBeginRotation\x12).wendy.agent.apps.v1.BeginRotationRequest\x1a*.wendy.agent.apps.v1.BeginRotationResponse\x12i\n" +

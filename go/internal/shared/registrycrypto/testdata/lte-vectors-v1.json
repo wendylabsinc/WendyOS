@@ -2250,6 +2250,244 @@
       ]
     },
     {
+      "name": "reconnect-with-confirmed-password",
+      "steps": [
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        },
+        {
+          "changed": false,
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "modem_state": "rotated",
+          "op": "report_state",
+          "state": "rotated"
+        },
+        {
+          "changed": true,
+          "expect": "ok",
+          "generation": 1,
+          "modem_state": "not_found",
+          "op": "report_state",
+          "state": "not_found"
+        },
+        {
+          "expect": "ok",
+          "op": "restart"
+        },
+        {
+          "changed": false,
+          "expect": "ok",
+          "generation": 1,
+          "modem_state": "not_found",
+          "op": "report_state",
+          "state": "not_found"
+        },
+        {
+          "changed": false,
+          "expect": "precondition",
+          "generation": 0,
+          "logged_in_modem": "A",
+          "modem_state": "not_found",
+          "op": "report_state",
+          "state": "rotated"
+        },
+        {
+          "changed": false,
+          "expect": "precondition",
+          "generation": 1,
+          "logged_in_modem": "",
+          "modem_state": "not_found",
+          "op": "report_state",
+          "state": "rotated"
+        },
+        {
+          "changed": false,
+          "expect": "precondition",
+          "generation": 1,
+          "logged_in_modem": "B",
+          "modem_state": "not_found",
+          "op": "report_state",
+          "state": "rotated"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "changed": true,
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "modem_state": "rotated",
+          "op": "report_state",
+          "state": "rotated"
+        },
+        {
+          "expect": "ok",
+          "op": "restart"
+        },
+        {
+          "changed": false,
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "modem_state": "rotated",
+          "op": "report_state",
+          "state": "rotated"
+        },
+        {
+          "changed": false,
+          "expect": "precondition",
+          "generation": 1,
+          "logged_in_modem": "B",
+          "modem_state": "rotated",
+          "op": "report_state",
+          "state": "rotated"
+        }
+      ]
+    },
+    {
+      "name": "reconnect-needs-confirmed-password-in-current-generation",
+      "steps": [
+        {
+          "changed": false,
+          "expect": "precondition",
+          "generation": 0,
+          "logged_in_modem": "",
+          "modem_state": "not_found",
+          "op": "report_state",
+          "state": "rotated"
+        },
+        {
+          "expect": "ok",
+          "generation": 0,
+          "modem": "A",
+          "op": "learn",
+          "replace": false
+        },
+        {
+          "changed": false,
+          "expect": "precondition",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "modem_state": "factory",
+          "op": "report_state",
+          "state": "rotated"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P1",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "committed",
+          "rotation_id": "r1"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "op": "begin",
+          "password": "P2",
+          "rotation_id": "r2"
+        },
+        {
+          "after": {
+            "generation": 1,
+            "learned": "A",
+            "pending": "r2",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "changed": false,
+          "expect": "precondition",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "modem_state": "rotated",
+          "op": "report_state",
+          "state": "rotated"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "op": "finish",
+          "outcome": "abandoned",
+          "rotation_id": "r2"
+        },
+        {
+          "changed": false,
+          "expect": "ok",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "modem_state": "rotated",
+          "op": "report_state",
+          "state": "rotated"
+        },
+        {
+          "expect": "ok",
+          "generation": 1,
+          "modem": "B",
+          "op": "learn",
+          "replace": true
+        },
+        {
+          "changed": false,
+          "expect": "precondition",
+          "generation": 1,
+          "logged_in_modem": "A",
+          "modem_state": "replaced",
+          "op": "report_state",
+          "state": "rotated"
+        },
+        {
+          "after": {
+            "generation": 2,
+            "learned": "B",
+            "pending": "",
+            "rotated": "P1",
+            "rotated_generation": 1
+          },
+          "changed": false,
+          "expect": "precondition",
+          "generation": 2,
+          "logged_in_modem": "B",
+          "modem_state": "replaced",
+          "op": "report_state",
+          "state": "rotated"
+        }
+      ]
+    },
+    {
       "name": "begin-refused-while-pending-unresolved",
       "steps": [
         {

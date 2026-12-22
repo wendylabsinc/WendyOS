@@ -524,10 +524,9 @@ func (s *LTEStore) FinishRotation(intentID string, modemGen uint32, rotationID s
 	})
 }
 
-// ReportState records any other modem state. FACTORY (the learned modem
-// accepts only the factory password again) is refused while a rotation is
-// pending: finish it first. The rotated password stays.
-func (s *LTEStore) ReportState(intentID string, modemGen uint32, state LTEModemState) error {
+// ReportState updates the observed state without changing credentials.
+// ROTATED confirms a fresh login with the current generation's password.
+func (s *LTEStore) ReportState(intentID string, modemGen uint32, state LTEModemState, loggedIn []byte) error {
 	return s.update(func(c *LTEState) error {
 		if err := c.fence(intentID, modemGen); err != nil {
 			return err
@@ -537,12 +536,21 @@ func (s *LTEStore) ReportState(intentID string, modemGen uint32, state LTEModemS
 			if c.Modem == nil || c.Pending != nil {
 				return fmt.Errorf("%w: no learned modem, or a rotation is pending", ErrLTEPrecondition)
 			}
+		case LTEModemRotated:
+			if len(loggedIn) == 0 || !bytes.Equal(loggedIn, c.Modem) ||
+				len(c.Rotated) == 0 || c.RotatedModemGen != c.ModemGen || c.Pending != nil {
+				return fmt.Errorf("%w: no confirmed login on the current rotated credential", ErrLTEPrecondition)
+			}
 		case LTEModemNotFound, LTEModemMismatch:
 		case LTEModemFactoryPasswordRejected:
 			// Before learning and with a rotation pending alike; only the
 			// status changes (#244).
 		default:
 			return ErrLTEInvalid
+		}
+		// Check the evidence even when the requested state is unchanged.
+		if c.ModemState == state {
+			return errLTEUnchanged
 		}
 		c.ModemState = state
 		c.changed()

@@ -165,7 +165,7 @@ func TestLTEHandoffIdleWatcherDoesNotBlockSwitch(t *testing.T) {
 		if i%2 == 1 {
 			state = LTEModemFactory
 		}
-		if err := s.ReportState(lteIntent, 1, state); err != nil {
+		if err := s.ReportState(lteIntent, 1, state, nil); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(3 * time.Millisecond)
@@ -220,5 +220,48 @@ func TestLTEHandoffIdleWatcherDoesNotBlockSwitch(t *testing.T) {
 		if b.GetState() != ltemodempb.LteBinding_STATE_NONE && b.GetFactoryPassword() != lteFactory {
 			t.Fatalf("unexpected binding %v", b)
 		}
+	}
+}
+
+func TestLTEHandoffReconnect(t *testing.T) {
+	dir := t.TempDir()
+	lte, r := lteTestReporter(t, dir, &lteFakeCloud{})
+	s := lteEnroll(t, dir, lteDeviceA, lte, r)
+	modem := []byte("A")
+	if _, err := s.LearnModem(lteIntent, 0, modem, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BeginRotation(lteIntent, 1, "r1", []byte("P1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishRotation(lteIntent, 1, "r1", true, modem); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReportState(lteIntent, 1, LTEModemNotFound, nil); err != nil {
+		t.Fatal(err)
+	}
+	lteQueue(t, s, "missing")
+	confirm := func(intent string, login []byte, want codes.Code) {
+		t.Helper()
+		_, err := lte.ReportState(t.Context(), &ltemodempb.ReportStateRequest{
+			IntentId: intent, ModemGeneration: 1, State: ltemodempb.LteReportedState_LTE_REPORTED_STATE_ROTATED, LoggedInModem: login,
+		})
+		if status.Code(err) != want {
+			t.Fatalf("ReportState: %v, want %v", err, want)
+		}
+	}
+	confirm("old-binding", modem, codes.FailedPrecondition)
+	confirm(lteIntent, nil, codes.FailedPrecondition)
+	confirm(lteIntent, []byte("B"), codes.FailedPrecondition)
+	confirm(lteIntent, modem, codes.OK)
+	if s.State().ModemState != LTEModemRotated {
+		t.Fatal("missing reconnect report")
+	}
+	b := lteQueue(t, s, "reconnected")
+	watch := s.Changed()
+	confirm(lteIntent, modem, codes.OK)
+	confirm(lteIntent, []byte("B"), codes.FailedPrecondition)
+	if _, seq, payload := s.QueuedReport(); seq != b.Sequence || string(payload) != "reconnected" || s.Changed() != watch || s.State().Owed {
+		t.Fatal("duplicate reconnect changed the queued report or notified a watcher")
 	}
 }

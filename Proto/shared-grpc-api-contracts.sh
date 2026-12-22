@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # One immutable source pin for Go and embedded Swift generation.
-SHARED_GRPC_API_CONTRACTS_REF="4dddff5e3c62cdd83948de5bb85beba6f4ea63c2"
+SHARED_GRPC_API_CONTRACTS_REF="f8ad63451ef43fb60877b64deba47009bd3426bc"
 # Canonical root files are staged under cloud/ to preserve existing descriptors.
 SHARED_GRPC_API_CONTRACTS_CLOUD_V1_PROTOS=(
     "apps.proto"

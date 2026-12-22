@@ -316,6 +316,10 @@ func TestLTEVectorsRotation(t *testing.T) {
 	}
 	str := func(m map[string]any, k string) string { s, _ := m[k].(string); return s }
 	gen := func(m map[string]any, k string) uint32 { n, _ := m[k].(float64); return uint32(n) }
+	states := map[string]LTEModemState{
+		"not_found": LTEModemNotFound, "factory": LTEModemFactory, "mismatch": LTEModemMismatch,
+		"factory_password_rejected": LTEModemFactoryPasswordRejected, "rotated": LTEModemRotated, "replaced": LTEModemReplaced,
+	}
 	steps := 0
 	for _, vec := range v.Rotation {
 		t.Run(vec.Name, func(t *testing.T) {
@@ -326,6 +330,8 @@ func TestLTEVectorsRotation(t *testing.T) {
 				t.Fatal(err)
 			}
 			for i, st := range vec.Steps {
+				before := s.State()
+				watch := s.Changed()
 				var err error
 				switch st["op"] {
 				case "restart":
@@ -342,12 +348,11 @@ func TestLTEVectorsRotation(t *testing.T) {
 				case "finish":
 					err = s.FinishRotation(lteIntent, gen(st, "generation"), str(st, "rotation_id"), str(st, "outcome") == "committed", []byte(str(st, "logged_in_modem")))
 				case "report_state":
-					state := map[string]LTEModemState{"not_found": LTEModemNotFound, "factory": LTEModemFactory, "mismatch": LTEModemMismatch,
-						"factory_password_rejected": LTEModemFactoryPasswordRejected}[str(st, "state")]
+					state := states[str(st, "state")]
 					if state == 0 {
 						t.Fatalf("step %d: state %v", i, st["state"])
 					}
-					err = s.ReportState(lteIntent, gen(st, "generation"), state)
+					err = s.ReportState(lteIntent, gen(st, "generation"), state, []byte(str(st, "logged_in_modem")))
 				default:
 					t.Fatalf("step %d: op %v", i, st["op"])
 				}
@@ -363,8 +368,20 @@ func TestLTEVectorsRotation(t *testing.T) {
 				if got != st["expect"] {
 					t.Fatalf("step %d (%v): %s, want %v", i, st["op"], got, st["expect"])
 				}
+				c := s.State()
+				if name, ok := st["modem_state"].(string); ok && (states[name] == 0 || c.ModemState != states[name]) {
+					t.Fatalf("step %d: modem state %d, want %s", i, c.ModemState, name)
+				}
+				if changed, ok := st["changed"].(bool); ok {
+					if changed {
+						if c.Changes != before.Changes+1 || !c.Owed || s.Changed() == watch {
+							t.Fatalf("step %d: missing report or watch event", i)
+						}
+					} else if !reflect.DeepEqual(before, c) || s.Changed() != watch {
+						t.Fatalf("step %d: unexpected state change or watch event", i)
+					}
+				}
 				if after, ok := st["after"].(map[string]any); ok {
-					c := s.State()
 					pending := ""
 					if c.Pending != nil {
 						pending = c.Pending.RotationID
