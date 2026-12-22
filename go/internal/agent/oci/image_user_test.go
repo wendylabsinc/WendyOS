@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -274,7 +275,7 @@ func TestResolveImageUserBoundsGroups(t *testing.T) {
 }
 
 func TestSetProcessUserCapabilities(t *testing.T) {
-	for _, kind := range []string{"", "audio", "camera", "display", "gpu", "network"} {
+	for _, kind := range []string{"", "audio", "camera", "display", "gpu"} {
 		t.Run(kind, func(t *testing.T) {
 			spec := DefaultSpec("rootfs", nil)
 			if kind != "" {
@@ -287,13 +288,20 @@ func TestSetProcessUserCapabilities(t *testing.T) {
 			assertNoAppCapabilities(t, spec)
 		})
 	}
-	spec := DefaultSpec("rootfs", nil)
-	applyNetwork(spec, appconfig.Entitlement{Mode: "host-admin"}, "")
-	SetProcessUser(spec, User{UID: 123, GID: 123})
-	c := spec.Process.Capabilities
-	for _, set := range [][]string{c.Effective, c.Permitted, c.Inheritable, c.Ambient, c.Bounding} {
-		if !reflect.DeepEqual(set, []string{"CAP_NET_ADMIN"}) {
-			t.Errorf("host-admin capability set = %v, want only CAP_NET_ADMIN", set)
+	// Binding ports below 1024 is the one capability networking needs.
+	for mode, want := range map[string][]string{
+		"none": nil, "": {"CAP_NET_BIND_SERVICE"}, "host": {"CAP_NET_BIND_SERVICE"},
+		"bridge": {"CAP_NET_BIND_SERVICE"}, "virtual": {"CAP_NET_BIND_SERVICE"}, "mesh": {"CAP_NET_BIND_SERVICE"},
+		"host-admin": {"CAP_NET_BIND_SERVICE", "CAP_NET_ADMIN"},
+	} {
+		spec := DefaultSpec("rootfs", nil)
+		applyNetwork(spec, appconfig.Entitlement{Mode: mode}, "")
+		SetProcessUser(spec, User{UID: 123, GID: 123})
+		c := spec.Process.Capabilities
+		for _, set := range [][]string{c.Effective, c.Permitted, c.Inheritable, c.Ambient, c.Bounding} {
+			if !slices.Equal(set, want) {
+				t.Errorf("network %q capability set = %v, want %v", mode, set, want)
+			}
 		}
 	}
 }

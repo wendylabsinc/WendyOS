@@ -1,7 +1,9 @@
 package dbusproxy
 
 import (
+	"encoding/json"
 	"os"
+	"os/user"
 	"path/filepath"
 	"testing"
 
@@ -119,5 +121,53 @@ func TestStartFailsWithoutProxy(t *testing.T) {
 	if _, statErr := os.Stat(socketDir); statErr == nil {
 		t.Errorf("socket dir %q should not exist after failed start", socketDir)
 		os.RemoveAll(socketDir)
+	}
+}
+
+// dbus-daemon only accepts a UID that resolves to an account. Hosts resolve
+// systemd's volatile records, so the default app UID needs no OS change.
+func TestDefaultAppUserGetsAVolatileAccount(t *testing.T) {
+	previousDir, previousConf := userDBDir, nsswitchPath
+	t.Cleanup(func() { userDBDir, nsswitchPath = previousDir, previousConf })
+	userDBDir = filepath.Join(t.TempDir(), "userdb")
+	nsswitchPath = filepath.Join(t.TempDir(), "nsswitch.conf")
+	const uid = 65532
+	if _, err := user.LookupId("65532"); err == nil {
+		t.Skip("this host already has an account for the default app UID")
+	}
+
+	if err := os.WriteFile(nsswitchPath, []byte("passwd: files\ngroup: files systemd\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckClientUID(uid); err == nil {
+		t.Fatal("accepted a UID that this host cannot resolve")
+	}
+	if err := os.WriteFile(nsswitchPath, []byte("# passwd: files\npasswd:\t compat systemd # local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckClientUID(uid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(userDBDir); !os.IsNotExist(err) {
+		t.Fatalf("a check changed the host: %v", err)
+	}
+	if err := CheckClientUID(2134567890); err == nil {
+		t.Fatal("accepted another UID without an account")
+	}
+	if err := ensureClientAccount(uid); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"65532.user", "wendy-app.user", "65532.group", "wendy-app.group"} {
+		data, err := os.ReadFile(filepath.Join(userDBDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record map[string]any
+		if err := json.Unmarshal(data, &record); err != nil || record["gid"] != float64(uid) {
+			t.Errorf("%s = %s (%v)", name, data, err)
+		}
+	}
+	if err := ensureClientAccount(uid); err != nil {
+		t.Fatalf("second app: %v", err)
 	}
 }

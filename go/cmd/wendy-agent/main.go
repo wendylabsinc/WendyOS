@@ -808,6 +808,10 @@ func main() {
 
 	var wg sync.WaitGroup
 
+	if runtime.GOOS == "linux" {
+		go oci.WatchUSBAccess(ctx, logger)
+	}
+
 	if monitor != nil {
 		wg.Add(1)
 		go func() {

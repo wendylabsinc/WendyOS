@@ -3,9 +3,16 @@ set -eo pipefail
 # The managed profile has guest host-admin networking solely for this bootstrap.
 # Keep rules across app restarts; reapply after each VM boot before DDS starts.
 if [ -n "${G1_VM_NAME:-}" ] && [ "${1:-}" != "--isolated" ]; then
+  # An app user other than root cannot write the default lock file in /run.
+  export XTABLES_LOCKFILE=/tmp/xtables.lock
   python3 -m g1_sim.isolation
   export G1_ISOLATION_STATUS=udp-rtps-loopback
-  exec setpriv --bounding-set=-net_admin --inh-caps=-net_admin --ambient-caps=-net_admin \
+  drop=(--inh-caps=-all --ambient-caps=-all)
+  # Only root can regain a capability from the bounding set or remove one there.
+  if [ "$(id -u)" = 0 ]; then
+    drop=(--bounding-set=-net_admin --inh-caps=-net_admin --ambient-caps=-net_admin)
+  fi
+  exec setpriv "${drop[@]}" \
     /bin/bash /opt/wendy-g1/entrypoint.sh --isolated
 fi
 source /opt/ros/humble/setup.bash
@@ -14,8 +21,7 @@ source /opt/wendy-g1/ros_ws/install/setup.bash
 # conflicts with the explicit interface below. The Cyclone file binds to lo.
 export ROS_DOMAIN_ID=0 ROS_LOCALHOST_ONLY=0 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 export CYCLONEDDS_URI=file:///opt/wendy-g1/cyclonedds.xml G1_ROS=1
-mkdir -p /run/wendy-g1
-session_dir=$(mktemp -d /run/wendy-g1/session.XXXXXX)
+session_dir=$(mktemp -d /tmp/wendy-g1.XXXXXX)
 export G1_COMMAND_SOCKET="$session_dir/commands.sock"
 
 ros2 run g1_command_ingress g1_command_ingress &

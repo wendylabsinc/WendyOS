@@ -32,6 +32,11 @@ func (c *Client) applyImageUser(ctx context.Context, spec *localoci.Spec, image 
 		}
 	}
 	localoci.SetProcessUser(spec, user)
+	// The default UID has no account in the image, so the runtime would set
+	// HOME to "/", which the app cannot write.
+	if userSpec == "" && !envHasKey(spec.Process.Env, "HOME") {
+		spec.Process.Env = append(spec.Process.Env, "HOME=/tmp")
+	}
 	return nil
 }
 

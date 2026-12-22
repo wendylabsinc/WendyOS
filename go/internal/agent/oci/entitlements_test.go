@@ -5,11 +5,9 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/user"
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -1290,20 +1288,6 @@ func TestApplyEntitlements_SPI(t *testing.T) {
 	}
 	if !foundSPIRule {
 		t.Error("spi entitlement did not add SPI cgroup device rule (major 153)")
-	}
-
-	// SPI group GID: if the "spi" group exists on this host, verify it was added.
-	// If not (e.g. macOS, ubuntu CI), verify we didn't add a bogus GID.
-	if grp, err := user.LookupGroup("spi"); err == nil {
-		gid, err := strconv.ParseUint(grp.Gid, 10, 32)
-		if err != nil {
-			t.Fatalf("failed to parse spi group GID %q: %v", grp.Gid, err)
-		}
-		if !hasGID(spec, uint32(gid)) {
-			t.Errorf("spi entitlement did not add spi group GID %d", gid)
-		}
-	} else if len(spec.Process.User.AdditionalGids) != 0 {
-		t.Errorf("spi group not present on host but AdditionalGids is not empty: %v", spec.Process.User.AdditionalGids)
 	}
 
 	// Should mount /dev/spidev0.0 when it exists on the host.

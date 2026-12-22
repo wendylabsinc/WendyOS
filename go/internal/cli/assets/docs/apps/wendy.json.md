@@ -508,8 +508,8 @@ missing IPv4 networking or a daemon readiness failure prevents startup. Host
 networking is refused.
 
 Avahi and Bluetooth both mount `/var/run/dbus`, so choose one per container.
-Their filtered proxies require a non-root app UID with a device account
-(for example, `USER 65534:65534` on Debian). Keep the D-Bus client at that UID.
+Their filtered proxies require a non-root app UID with a device account. The
+default app user has one. Keep the D-Bus client at that UID.
 
 A daemon that exits during an app run is retried with a bounded restart budget.
 If that budget is exhausted, or its private bus/proxy exits, the app continues

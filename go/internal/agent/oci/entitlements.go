@@ -623,6 +623,7 @@ func applyVCIO(spec *Spec) {
 		Type:        "bind",
 		Options:     []string{"rbind", "rw", "nosuid", "noexec"},
 	})
+	addDeviceAccess(spec, vcioDevicePath)
 	// /dev/vcio's major is dynamically allocated, so derive it from the live
 	// node. allowMajorsFromGlob dedups and grants the major "rw" (no mknod).
 	allowMajorsFromGlob(spec, vcioDevicePath)
@@ -955,6 +956,14 @@ func applyNAN(spec *Spec, ndi, clientDir string) error {
 	return nil
 }
 
+// grantCapability adds cap to every set. A non-root process needs it in the
+// inheritable and ambient sets too, or it loses the capability on exec.
+func grantCapability(caps *LinuxCapabilities, cap string) {
+	for _, set := range []*[]string{&caps.Bounding, &caps.Effective, &caps.Permitted, &caps.Inheritable, &caps.Ambient} {
+		*set = appendUnique(*set, cap)
+	}
+}
+
 // applyNetwork configures the network namespace.
 //
 // DEPRECATION (specs/2026-07-05-network-bridge-default-design.md): an omitted
@@ -967,6 +976,12 @@ func applyNetwork(spec *Spec, ent appconfig.Entitlement, hostResolvConfPath stri
 	mode := ent.Mode
 	if mode == "" {
 		mode = "host"
+	}
+
+	// Ports below 1024, such as 80, are part of binding ports. The capability
+	// allows nothing else.
+	if mode != "none" {
+		grantCapability(spec.Process.Capabilities, "CAP_NET_BIND_SERVICE")
 	}
 
 	if mode == "host" || mode == "host-admin" {
@@ -999,16 +1014,9 @@ func applyNetwork(spec *Spec, ent appconfig.Entitlement, hostResolvConfPath stri
 		// host networking (visibility: bind ports, see interfaces) does not
 		// require. Grant it only for the explicit "host-admin" opt-in, so the
 		// reconfiguration capability is separate from, and auditable apart from,
-		// the visibility entitlement. The non-root process needs the capability
-		// in both the inheritable and ambient sets to retain it across exec.
+		// the visibility entitlement.
 		if mode == "host-admin" {
-			caps := spec.Process.Capabilities
-			const cap = "CAP_NET_ADMIN"
-			caps.Bounding = appendUnique(caps.Bounding, cap)
-			caps.Effective = appendUnique(caps.Effective, cap)
-			caps.Permitted = appendUnique(caps.Permitted, cap)
-			caps.Inheritable = appendUnique(caps.Inheritable, cap)
-			caps.Ambient = appendUnique(caps.Ambient, cap)
+			grantCapability(spec.Process.Capabilities, "CAP_NET_ADMIN")
 		}
 
 		// Host-network containers share the host's loopback interface. When a
@@ -1561,6 +1569,9 @@ func applyUSB(spec *Spec) {
 			Options:     []string{"rbind", "rw"},
 		})
 	}
+	addDeviceAccess(spec, usbDeviceDir)
+	// Devices plugged in later get this group from WatchUSBAccess.
+	spec.Process.User.AdditionalGids = appendUnique(spec.Process.User.AdditionalGids, DeviceAccessGID)
 
 	// Allow USB devices (major 189). Whole-major is kept: /dev/bus/usb is a tree
 	// of per-device nodes that hotplug re-mints under new minors, so the minors
@@ -1611,6 +1622,7 @@ func applyI2C(spec *Spec, ent appconfig.Entitlement) error {
 	if major != i2cMajor {
 		return fmt.Errorf("i2c bus %s has unexpected major %d (want %d); refusing", devPath, major, i2cMajor)
 	}
+	addDeviceAccess(spec, devPath)
 	return nil
 }
 
@@ -1772,6 +1784,7 @@ func applyGPIO(spec *Spec, ent appconfig.Entitlement) {
 				Type:        "bind",
 				Options:     []string{"rbind", "rw"},
 			})
+			addDeviceAccess(spec, devPath)
 		}
 	}
 
@@ -1803,14 +1816,8 @@ func applySPI(spec *Spec) {
 					Type:        "bind",
 					Options:     []string{"rbind", "rw"},
 				})
+				addDeviceAccess(spec, devPath)
 			}
-		}
-	}
-
-	// Add SPI group GID for device permissions (group name varies by distro).
-	if grp, err := user.LookupGroup("spi"); err == nil {
-		if gid, err := strconv.ParseUint(grp.Gid, 10, 32); err == nil {
-			spec.Process.User.AdditionalGids = appendUnique(spec.Process.User.AdditionalGids, uint32(gid))
 		}
 	}
 

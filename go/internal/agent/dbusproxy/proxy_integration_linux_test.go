@@ -34,9 +34,7 @@ func TestRealBluetoothProxyNonRoot(t *testing.T) {
   <type>system</type>
   <listen>unix:path=` + hostBusSocket + `</listen>
   <policy context="default">
-    <allow user="root"/>
-    <allow user="nobody"/>
-    <allow user="daemon"/>
+    <allow user="*"/>
     <allow send_destination="*"/>
     <allow receive_sender="*"/>
   </policy>
@@ -69,7 +67,7 @@ func TestRealBluetoothProxyNonRoot(t *testing.T) {
 	}
 	m := NewManager(zap.NewNop())
 	defer m.Stop("test-client")
-	for _, uid := range []uint32{65534, 1} {
+	for _, uid := range []uint32{65534, 1, defaultAppUID} {
 		dir, err := m.Start(ctx, "test-client", uid)
 		if err != nil {
 			t.Fatal(err)

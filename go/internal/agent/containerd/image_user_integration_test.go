@@ -24,6 +24,7 @@ import (
 	digest "github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"golang.org/x/sys/unix"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/localsocket"
 	localoci "github.com/wendylabsinc/wendy/go/internal/agent/oci"
@@ -442,5 +443,42 @@ func TestIntegrationImageUserAdminSocket(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("task output did not drain")
 		}
+	}
+}
+
+// Jetson images leave device nodes to root, and the kernel recreates them at
+// every boot, so each start has to open them to the app again.
+func TestIntegrationImageUserOpensRootOnlyDevice(t *testing.T) {
+	c, ctx := newIntegrationClient(t)
+	const node = "/dev/i2c-97"
+	if err := unix.Mknod(node, unix.S_IFCHR|0o600, int(unix.Mkdev(89, 97))); err != nil {
+		t.Skipf("creating %s: %v", node, err)
+	}
+	t.Cleanup(func() { _ = os.Remove(node) })
+	createReplaceTestImageAs(t, c, ctx, "")
+	// No driver backs the node, so an open that passes the permission check
+	// reports a missing device.
+	createShareApp(t, c, ctx, "device-app", "1", []appconfig.Entitlement{
+		{Type: appconfig.EntitlementI2C, Device: "i2c-97"}, {Type: appconfig.EntitlementNetwork, Mode: "host"},
+	}, `if (exec 3<>/dev/i2c-97) 2>&1 | busybox grep -qi "permission denied"; then echo denied; else echo opened; fi; `+
+		`if busybox timeout 1 busybox nc -l -p 81 2>&1 | busybox grep -qi "permission denied"; then echo denied; else echo bound; fi; `+shareAppIdle)
+	for _, start := range []string{"first start", "start after a reboot"} {
+		if err := os.Chown(node, 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(node, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		lines, done := startShareApp(t, c, ctx, "device-app")
+		if got := firstLine(t, lines); got != "opened" {
+			t.Errorf("%s: device %s", start, got)
+		}
+		if got := firstLine(t, lines); got != "bound" {
+			t.Errorf("%s: port 81 %s", start, got)
+		}
+		if err := c.StopContainer(ctx, "device-app"); err != nil {
+			t.Fatal(err)
+		}
+		<-done
 	}
 }

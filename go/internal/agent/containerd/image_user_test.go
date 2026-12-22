@@ -7,6 +7,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -146,6 +147,30 @@ func TestImageUserForDBus(t *testing.T) {
 		}
 		if err := c.applyImageUser(t.Context(), spec, nil, "2134567890:123", cfg); err == nil || !strings.Contains(err.Error(), "device account") {
 			t.Fatalf("unregistered D-Bus UID for %+v: %v", ent, err)
+		}
+	}
+}
+
+// UID 65532 has no home directory in an image without a USER, so HOME would
+// be "/", which it cannot write. ROS 2, for one, then fails to start.
+func TestDefaultUserHasAWritableHome(t *testing.T) {
+	c := &Client{}
+	for _, tc := range []struct {
+		user string
+		env  []string
+		want []string
+	}{
+		{"", nil, []string{"HOME=/tmp"}},
+		{"", []string{"HOME=/data"}, []string{"HOME=/data"}},
+		{"1234:1234", nil, nil},
+	} {
+		spec := localoci.DefaultSpec("rootfs", nil)
+		spec.Process.Env = tc.env
+		if err := c.applyImageUser(t.Context(), spec, nil, tc.user, &appconfig.AppConfig{}); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(spec.Process.Env, tc.want) {
+			t.Errorf("USER %q with env %v: env = %v, want %v", tc.user, tc.env, spec.Process.Env, tc.want)
 		}
 	}
 }

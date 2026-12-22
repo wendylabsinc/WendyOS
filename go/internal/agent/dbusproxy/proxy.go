@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -56,14 +54,14 @@ func SocketDir(appID string) string {
 	return filepath.Join(baseDir, appID)
 }
 
-// CheckClientUID checks the same local account lookup dbus-daemon needs to
-// admit a connection. A proxy socket alone does not establish that the bus
-// will accept the client. Never create host accounts from an image's passwd.
+// CheckClientUID refuses a UID that the host's dbus-daemon would reject: it
+// only accepts clients whose UID resolves to an account. Only the fixed default
+// app UID can be given one; never create accounts from an image's passwd.
 func CheckClientUID(uid uint32) error {
-	if _, err := user.LookupId(strconv.FormatUint(uint64(uid), 10)); err != nil {
-		return fmt.Errorf("D-Bus needs a device account for app UID %d; choose a non-root USER already present on the device (for example 65534:65534 on Debian): %w", uid, err)
+	if accountExists(uid) || (uid == defaultAppUID && hostReadsUserDB()) {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("D-Bus needs a device account for app UID %d; choose a non-root USER already present on the device (for example 65534:65534 on Debian)", uid)
 }
 
 // ConfigureClient runs the filtered proxy with the UID the client presents
@@ -72,6 +70,9 @@ func CheckClientUID(uid uint32) error {
 // No supplementary host groups or image-supplied environment are inherited.
 func ConfigureClient(cmd *exec.Cmd, dir string, uid, gid uint32) error {
 	if err := CheckClientUID(uid); err != nil {
+		return err
+	}
+	if err := ensureClientAccount(uid); err != nil {
 		return err
 	}
 	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)

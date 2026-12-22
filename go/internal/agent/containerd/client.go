@@ -2754,9 +2754,16 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	// Managed virtual robot VMs may use legacy netfilter kernels. Prepare their
 	// fixed firewall modules on the host before the confined bootstrap;
 	// this path also runs after VM reboot and never holds c.mu.
-	if err := prepareGo2KernelModulesForStart(ctx, containerLabels, storedSpec); err != nil {
+	firewallChanged, err := prepareGo2KernelModulesForStart(ctx, containerLabels, storedSpec)
+	if err != nil {
 		return nil, fmt.Errorf("preparing managed robot kernel support: %w", err)
 	}
+	if firewallChanged {
+		if err := container.Update(ctx, withUpdatedContainerSpec(storedSpec)); err != nil {
+			return nil, fmt.Errorf("saving managed robot firewall access: %w", err)
+		}
+	}
+	c.grantDeviceAccessForStart(appName, storedSpec)
 	c.recreateHostResolvConfForStart(storedSpec.Mounts)
 	c.recreateMeshResolvConfForStart(storedSpec.Mounts)
 	c.recreateServiceHostsForStart(ctx, storedSpec.Mounts)

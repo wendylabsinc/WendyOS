@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -243,5 +244,29 @@ func TestR2KernelPreparationPinsRobotIdentity(t *testing.T) {
 				t.Fatalf("mixed identity accepted: %v", err)
 			}
 		})
+	}
+}
+
+// The iptables fallback opens a raw socket, which root no longer covers. The
+// entrypoint drops the capability before it starts the robot.
+func TestGo2LegacyFirewallBootstrapGetsNetRaw(t *testing.T) {
+	for config, want := range map[string]bool{"# CONFIG_NF_TABLES is not set\n": true, "CONFIG_NF_TABLES=m\n": false} {
+		labels, spec, deps, _ := go2KernelFixture(t)
+		read := deps.readFile
+		deps.readFile = func(path string) ([]byte, error) {
+			if path == "/proc/config.gz" {
+				return go2KernelGzip(t, config), nil
+			}
+			return read(path)
+		}
+		if err := prepareGo2KernelModules(context.Background(), labels, spec, deps); err != nil {
+			t.Fatal(err)
+		}
+		c := spec.Process.Capabilities
+		for _, set := range [][]string{c.Bounding, c.Effective, c.Permitted, c.Inheritable, c.Ambient} {
+			if slices.Contains(set, "CAP_NET_RAW") != want {
+				t.Errorf("%q: capability set %v, want CAP_NET_RAW %t", config, set, want)
+			}
+		}
 	}
 }

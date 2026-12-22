@@ -37,8 +37,11 @@ type go2KernelDeps struct {
 	modprobe func(context.Context, []string) error
 }
 
-func prepareGo2KernelModulesForStart(ctx context.Context, labels map[string]string, spec *oci.Spec) error {
-	return prepareGo2KernelModules(ctx, labels, spec, go2KernelDeps{
+// prepareGo2KernelModulesForStart also reports whether it changed spec, which
+// the caller then has to save.
+func prepareGo2KernelModulesForStart(ctx context.Context, labels map[string]string, spec *oci.Spec) (changed bool, err error) {
+	before := hasNetRaw(spec)
+	err = prepareGo2KernelModules(ctx, labels, spec, go2KernelDeps{
 		goos: runtime.GOOS, readFile: os.ReadFile,
 		modprobe: func(ctx context.Context, modules []string) error {
 			// The one-module form works with both kmod and minimal VM images'
@@ -52,6 +55,12 @@ func prepareGo2KernelModulesForStart(ctx context.Context, labels map[string]stri
 			return nil
 		},
 	})
+	return hasNetRaw(spec) != before, err
+}
+
+func hasNetRaw(spec *oci.Spec) bool {
+	return spec != nil && spec.Process != nil && spec.Process.Capabilities != nil &&
+		slices.Contains(spec.Process.Capabilities.Ambient, "CAP_NET_RAW")
 }
 
 func prepareGo2KernelModules(ctx context.Context, labels map[string]string, spec *oci.Spec, deps go2KernelDeps) error {
@@ -148,6 +157,14 @@ func prepareGo2KernelModules(ctx context.Context, labels map[string]string, spec
 	defer cancel()
 	if err := deps.modprobe(ctx, append([]string(nil), go2LegacyFirewallModules...)); err != nil {
 		return fmt.Errorf("preparing managed %s legacy IPv4/IPv6 firewall; the VM image must include its kernel modules: %w", robot, err)
+	}
+	// Legacy iptables opens a raw socket. The bootstrap runs as the app's
+	// non-root user and drops every capability before it starts the robot.
+	caps := spec.Process.Capabilities
+	for _, set := range []*[]string{&caps.Bounding, &caps.Effective, &caps.Permitted, &caps.Inheritable, &caps.Ambient} {
+		if !slices.Contains(*set, "CAP_NET_RAW") {
+			*set = append(*set, "CAP_NET_RAW")
+		}
 	}
 	return nil
 }

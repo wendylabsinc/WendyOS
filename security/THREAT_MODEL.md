@@ -335,7 +335,7 @@ See `security/VERIFICATION.md` for verification steps.
 - **Status:** ✅ Mitigated (WDY-1012)
 - **Component:** Container runtime, capability set
 - **Description:** A compromised app could misuse elevated capabilities granted for host network administration or nested builds.
-- **Existing mitigations:** Apps default to non-root and empty capability sets. The baseline seccomp profile restricts namespace creation (WDY-1012). `host-admin` grants `CAP_NET_ADMIN` (WDY-1094). `build` requires owner-approved `container-root` with separate subordinate UID and GID ranges.
+- **Existing mitigations:** Apps default to non-root and empty capability sets. The baseline seccomp profile restricts namespace creation (WDY-1012). Networking grants `CAP_NET_BIND_SERVICE`. `host-admin` grants `CAP_NET_ADMIN` (WDY-1094). `build` requires owner-approved `container-root` with separate subordinate UID and GID ranges.
 - **Recommended controls:**
   - Audit each entitlement's capability grants; remove `CAP_SYS_PTRACE` and `CAP_SYS_CHROOT` unless specifically required.
   - Enable AppArmor or SELinux profiles for containers.

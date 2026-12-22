@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -21,6 +22,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/appcgroup"
 	"github.com/wendylabsinc/wendy/go/internal/agent/avahibridge"
 	"github.com/wendylabsinc/wendy/go/internal/agent/dbusproxy"
+	localoci "github.com/wendylabsinc/wendy/go/internal/agent/oci"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 )
 
@@ -44,6 +46,24 @@ var (
 		return int64(unix.Major(uint64(stat.Rdev))), int64(unix.Minor(uint64(stat.Rdev))), nil
 	}
 )
+
+// grantDeviceAccessForStart opens the host nodes behind the app's device
+// mounts to its group. A failure leaves the node to the host's own
+// permissions, which may still admit the app, so it does not stop the start.
+func (c *Client) grantDeviceAccessForStart(appName string, spec *specs.Spec) {
+	if !slices.Contains(spec.Process.User.AdditionalGids, localoci.DeviceAccessGID) {
+		return
+	}
+	for _, mount := range spec.Mounts {
+		if !localoci.IsAppDevicePath(mount.Source) {
+			continue
+		}
+		if err := localoci.GrantDeviceAccess(mount.Source); err != nil {
+			c.logger.Warn("could not open a device to the app; it may be denied access",
+				zap.String("app_name", appName), zap.String("device", mount.Source), zap.Error(err))
+		}
+	}
+}
 
 func (c *Client) ensureDBusProxyForStart(ctx context.Context, containerName string, mounts []specs.Mount, clientUID uint32) (bool, error) {
 	for _, mount := range mounts {
