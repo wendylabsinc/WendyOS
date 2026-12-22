@@ -55,12 +55,13 @@ xcodebuild -create-xcframework "${args[@]}" -output "$out/WendyNative.xcframewor
 if [[ -n "${SDK_OUTPUT:-}" ]]; then
     cp -R Package.swift Sources "$SDK_OUTPUT/"
     mkdir "$SDK_OUTPUT/Playback"
-    cp -R Playback/Package.swift Playback/Sources "$SDK_OUTPUT/Playback/"
+    cp -R Playback/Sources "$SDK_OUTPUT/Playback/"
     cd "$SDK_OUTPUT"
-else
-    rm -rf WendyNative.xcframework
 fi
-mv "$out/WendyNative.xcframework" .
+# SwiftPM accepts a zip as a local binary target. The uncompressed simulator
+# and macOS archives can each exceed GitHub's individual file size limit.
+ditto -c -k --keepParent --norsrc "$out/WendyNative.xcframework" "$out/WendyNative.xcframework.zip"
+mv "$out/WendyNative.xcframework.zip" .
 if [[ " ${PLATFORMS:-macosx} " == *" macosx "* ]]; then
     swift build -j "${GOMAXPROCS:-3}" --scratch-path "$out/swift-build"
 fi
