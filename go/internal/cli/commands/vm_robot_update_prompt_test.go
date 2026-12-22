@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 )
 
@@ -72,12 +73,12 @@ func TestRobotRuntimeUpdatePromptAcceptanceUpdatesOnlyRuntimePins(t *testing.T) 
 			if prompts != 1 {
 				t.Fatalf("expected one update prompt, got %d", prompts)
 			}
-			runtime, err := robotRuntimeForKind(kind)
+			runtime, err := managedvm.RuntimeForKind(kind)
 			if err != nil {
 				t.Fatal(err)
 			}
 			want := profile
-			want.SourceDigest, want.PolicyBundle, want.RuntimeDigest = runtime.sourceDigest(), runtime.policyBundle, ""
+			want.SourceDigest, want.PolicyBundle, want.RuntimeDigest = runtime.SourceDigest(), runtime.PolicyBundle, ""
 			got, exists, err := store.ReadRobotProfile("robot")
 			if err != nil || !exists || !reflect.DeepEqual(got, want) {
 				t.Fatalf("update changed configuration beyond runtime pins: got %+v, want %+v, err=%v", got, want, err)
@@ -123,7 +124,7 @@ func TestRobotRuntimeUpdatePromptSuppressedWithoutInteractiveApproval(t *testing
 				ctx = robotRuntimePromptContext(robotRuntimePromptContext(ctx, true), false)
 			}
 			err := reconcileSimulatorRobot(ctx, &grpcclient.AgentConnection{SimulatorName: "robot"})
-			var mismatch *robotSourceMismatchError
+			var mismatch *managedvm.SourceMismatchError
 			if !errors.As(err, &mismatch) || !strings.Contains(err.Error(), "wendy vm robot update robot") {
 				t.Fatalf("missing actionable runtime mismatch: %v", err)
 			}
@@ -210,7 +211,7 @@ func TestRobotRuntimeUpdatePromptDoesNotOfferToRepairInvalidProfiles(t *testing.
 		return true
 	})
 	err := reconcileSimulatorRobot(context.Background(), &grpcclient.AgentConnection{SimulatorName: "robot"})
-	var mismatch *robotSourceMismatchError
+	var mismatch *managedvm.SourceMismatchError
 	if err == nil || errors.As(err, &mismatch) {
 		t.Fatalf("invalid profile became a source mismatch: %v", err)
 	}
@@ -263,7 +264,7 @@ func TestRobotRuntimeUpdatePromptRespectsResolverNonInteractiveOptions(t *testin
 			case "run --yes":
 				_, err = resolveTargetInner(context.Background(), runResolveOptions(runOptions{yes: true})...)
 			}
-			var mismatch *robotSourceMismatchError
+			var mismatch *managedvm.SourceMismatchError
 			if connections != 1 || !errors.As(err, &mismatch) {
 				t.Fatalf("noninteractive resolution lost the source mismatch: connections=%d, err=%v", connections, err)
 			}

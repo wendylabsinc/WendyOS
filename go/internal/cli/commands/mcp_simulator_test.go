@@ -14,9 +14,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
+	"github.com/wendylabsinc/wendy/go/simulator"
 )
+
+func newSimulatorBackend(newStore func() (*vm.Store, error), resolve simulatorImageResolver) simulator.Backend {
+	adapters := SimulatorAdapters()
+	adapters.Create = func(ctx context.Context, store *vm.Store, opts simulator.CreateOptions) (*simulator.Info, error) {
+		return createMCPSimulator(ctx, store, opts, resolve)
+	}
+	service := managedvm.NewService(adapters)
+	service.Robots.Store = newStore
+	return service.Backend()
+}
 
 func TestMCPSimulatorLocalCreationProfilesAndLifecycle(t *testing.T) {
 	store := &vm.Store{Root: t.TempDir()}

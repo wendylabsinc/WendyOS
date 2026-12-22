@@ -86,3 +86,21 @@ func (s Selector) AssetKey() string {
 	}
 	return strconv.FormatInt(int64(s.AssetID), 10)
 }
+
+// Auth looks up the saved login for the exact Cloud endpoint and organization.
+func (s Selector) Auth(cfg *config.Config) (*config.AuthConfig, error) {
+	for i := range cfg.Auth {
+		if s.Matches(&cfg.Auth[i]) {
+			return &cfg.Auth[i], nil
+		}
+	}
+	return nil, s.MissingAuth()
+}
+
+// MissingAuth reports that the scoped login is no longer available.
+func (s Selector) MissingAuth() error {
+	if s.TenantUUID != "" {
+		return fmt.Errorf("no login for cloud %s tenant %s; log in to that tenant or choose another device", s.Endpoint, config.OrganizationLabel(s.Endpoint, s.TenantUUID))
+	}
+	return fmt.Errorf("no login for cloud %s organization %s; log in to that organization or choose another device", s.Endpoint, config.OrganizationLabel(s.Endpoint, fmt.Sprint(s.OrgID)))
+}

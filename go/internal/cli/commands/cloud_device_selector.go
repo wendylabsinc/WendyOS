@@ -47,19 +47,7 @@ func (s cloudDeviceSelector) matches(auth *config.AuthConfig) bool {
 }
 
 func (s cloudDeviceSelector) auth(cfg *config.Config) (*config.AuthConfig, error) {
-	for i := range cfg.Auth {
-		if s.matches(&cfg.Auth[i]) {
-			return &cfg.Auth[i], nil
-		}
-	}
-	return nil, s.missingAuth()
-}
-
-func (s cloudDeviceSelector) missingAuth() error {
-	if s.TenantUUID != "" {
-		return fmt.Errorf("no login for cloud %s tenant %s; log in to that tenant or choose another device", s.Endpoint, config.OrganizationLabel(s.Endpoint, s.TenantUUID))
-	}
-	return fmt.Errorf("no login for cloud %s organization %s; log in to that organization or choose another device", s.Endpoint, orgLabel(s.Endpoint, s.OrgID))
+	return cloudsession.Selector(s).Auth(cfg)
 }
 
 var fetchDefaultCloudAssetsFn = fetchCloudAssets
@@ -97,7 +85,7 @@ func connectCloudDeviceSelector(ctx context.Context, selector cloudDeviceSelecto
 		return nil, err
 	}
 	if !selector.matches(auth) {
-		return nil, selector.missingAuth()
+		return nil, cloudsession.Selector(selector).MissingAuth()
 	}
 	if conn, err := desktopExistingCloudConnection(ctx, auth, selector.String()); conn != nil || err != nil {
 		if err != nil {
@@ -185,23 +173,8 @@ func connectNamedDeviceSelector(ctx context.Context, device string, suppressUpda
 		if err != nil {
 			return nil, true, err
 		}
-		info, err := describeOperatorMeshTarget(ctx, device)
-		if err != nil {
-			return nil, true, err
-		}
-		if info.Platform == "Lite" {
-			external, err := providers.MeshLiteDevice(info)
-			if err != nil {
-				return nil, true, err
-			}
-			provider := providers.ProviderForKey("wendy-lite")
-			return &SelectedDevice{External: &external, Provider: provider, Selector: device, PinKey: device}, true, nil
-		}
-		client, err := connectDesktopMeshAgent(ctx, device)
-		if err != nil {
-			return nil, true, err
-		}
-		return &SelectedDevice{Agent: client, Selector: device, PinKey: device}, true, nil
+		route, err := meshConnector().Target(ctx, device)
+		return fromRoute(route), true, err
 	}
 	if selector, matched, err := parseCloudDeviceSelector(device); matched {
 		if err != nil {
