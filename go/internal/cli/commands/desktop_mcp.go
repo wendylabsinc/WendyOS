@@ -20,7 +20,7 @@ func DesktopEmbeddedMCP(ctx context.Context) (*server.MCPServer, func(), error) 
 			return nil, nil, err
 		}
 	}
-	srv, err := newEmbeddedServer("", []string{"all"})
+	srv, err := embeddedServerForConfig(cfg, "", []string{"all"})
 	if err != nil {
 		return nil, nil, err
 	}

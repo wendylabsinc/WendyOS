@@ -45,13 +45,9 @@ type oidcCallbackResult struct {
 // performOIDCLogin creates and saves a refreshable Cloud API session for the
 // person at the terminal, printing each step.
 func performOIDCLogin(ctx context.Context, opts oidcLoginOptions) error {
-	authorize := showOIDCLoginURL
-	if openURL, ok := ctx.Value(desktopLoginURLKey{}).(func(string)); ok && openURL != nil {
-		authorize = openURL
-	}
 	return runOIDCLogin(ctx, opts, oidcLoginHooks{
 		say:       func(line string) { fmt.Println(line) },
-		authorize: authorize,
+		authorize: showOIDCLoginURL,
 	})
 }
 
@@ -321,6 +317,11 @@ func runOIDCLogin(ctx context.Context, opts oidcLoginOptions, hooks oidcLoginHoo
 	// Update, not Load then Save: auth_login runs this inside the long-lived
 	// MCP server, which may persist a refreshed token while the browser is open.
 	if err := config.Update(func(cfg *config.Config) (bool, error) {
+		// Sign-in may have been cancelled or replaced while registering the
+		// key or waiting for another writer to release the config lock.
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		cfg.AddAuth(authEntry)
 		// Name the new session as a context; the first login becomes "default"
 		// and current. A later login changes the current context only through

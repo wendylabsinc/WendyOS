@@ -27,6 +27,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 )
 
+const defaultLoginClientID = "wendy-cli"
 const defaultCloudDashboard = "https://cloud.wendy.sh"
 const defaultCloudGRPC = "wendy-cloud-services-114319063177.us-central1.run.app:443"
 const defaultProdAuthBase = "https://auth.wendy.dev"
@@ -222,7 +223,7 @@ func newAuthLoginCmd() *cobra.Command {
 	cmd.Flags().StringVar(&issuer, "issuer", "", "wendy-auth realm issuer URL, e.g. https://auth.wendy.dev/realms/acme")
 	cmd.Flags().StringVar(&email, "email", "", "Email address for explicit organization discovery with wendy-auth")
 	cmd.Flags().StringVar(&authBase, "auth", defaultProdAuthBase, "wendy-auth base URL for browser login and --email discovery")
-	cmd.Flags().StringVar(&clientID, "client-id", "wendy-cli", "public DPoP OAuth client ID registered in wendy-auth")
+	cmd.Flags().StringVar(&clientID, "client-id", defaultLoginClientID, "public DPoP OAuth client ID registered in wendy-auth")
 	cmd.Flags().StringVar(&resource, "resource", "", "RFC 8707 API resource indicator (used with OIDC login)")
 	cmd.Flags().StringVar(&identityResource, "pki-resource", defaultPKIIdentityResource, "Certificate service authentication audience for browser login")
 	cmd.Flags().StringVar(&identityEndpoint, "pki-identity-endpoint", defaultProdPKIIdentityEndpoint, "Certificate service URL for personal sign-in")
