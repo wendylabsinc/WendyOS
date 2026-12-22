@@ -6,12 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
+	"fmt"
 	"sync"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/camera"
 	"github.com/wendylabsinc/wendy/go/deviceclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"github.com/wendylabsinc/wendy/go/thermal"
 	"google.golang.org/grpc"
@@ -32,15 +33,18 @@ type Device struct {
 // Connect requires an exported login for tenant. The context bounds setup only.
 // Renew credentials outside the viewer and reconnect if ErrSignIn is returned.
 func Connect(ctx context.Context, login json.RawMessage, tenant, asset string) (*Device, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if tenant == "" || asset == "" {
-		return nil, errors.New("tenant and asset required")
+		return nil, fmt.Errorf("%w: tenant and asset required", deviceclient.ErrInvalid)
 	}
 	if len(login) == 0 {
 		return nil, ErrSignIn
 	}
 	auth, err := deviceclient.ParseLogin(login, tenant)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", deviceclient.ErrInvalid, err)
 	}
 	if auth.Due(time.Now()) {
 		return nil, ErrSignIn
@@ -55,8 +59,11 @@ func Connect(ctx context.Context, login json.RawMessage, tenant, asset string) (
 // ConnectAccount refreshes a caller-owned account before opening a new
 // connection. Close existing connections before switching accounts.
 func ConnectAccount(ctx context.Context, account *deviceclient.Account, asset string) (*Device, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if account == nil || asset == "" {
-		return nil, errors.New("account and asset required")
+		return nil, fmt.Errorf("%w: account and asset required", deviceclient.ErrInvalid)
 	}
 	client, err := account.Client(ctx)
 	if err != nil {
@@ -141,26 +148,48 @@ type Stream struct {
 // Open resolves the stable ID again on each subscription. Empty selects only
 // when exactly one eligible camera exists. ctx controls the subscription.
 func (d *Device) Open(ctx context.Context, id string) (*Stream, error) {
-	ctx, cancel := d.scope(ctx)
-	setup, done := context.WithTimeout(ctx, 20*time.Second)
+	return d.OpenContext(ctx, ctx, id)
+}
+
+// OpenContext bounds discovery and stream creation by setup and 20 seconds.
+// After it returns, only lifetime, Device.Close or Stream.Close can cancel
+// the subscription. The caller may immediately release the setup context.
+func (d *Device) OpenContext(setup, lifetime context.Context, id string) (*Stream, error) {
+	if err := setup.Err(); err != nil {
+		return nil, err
+	}
+	setup, done := context.WithTimeout(setup, 20*time.Second)
 	defer done()
-	list, err := d.list(setup)
-	if err != nil {
-		cancel()
-		return nil, err
+	ctx, cancel := d.scope(lifetime)
+	stop := context.AfterFunc(setup, cancel)
+	sub, err := d.subscribe(ctx, id)
+	// Detach before publishing the stream. If the timer already fired,
+	// report the setup deadline instead of the derived cancellation.
+	stop()
+	if cause := setup.Err(); cause != nil {
+		err = cause
+	} else if cause := ctx.Err(); cause != nil {
+		err = cause
 	}
-	dev, err := camera.Select(list, id)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	sub, err := camera.Open(ctx, d.video, &pb.StreamVideoRequest{StableId: dev.GetStableId(), DeviceId: dev.GetId(), Codec: pb.VideoCodec_VIDEO_CODEC_H264}, nil)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
 	return &Stream{sub: sub, ctx: ctx, cancel: cancel}, nil
 }
+
+func (d *Device) subscribe(ctx context.Context, id string) (camera.Stream, error) {
+	list, err := d.list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dev, err := camera.Select(list, id)
+	if err != nil {
+		return nil, err
+	}
+	return camera.Open(ctx, d.video, &pb.StreamVideoRequest{StableId: dev.GetStableId(), DeviceId: dev.GetId(), Codec: pb.VideoCodec_VIDEO_CODEC_H264}, nil)
+}
+
 func (s *Stream) Close() { s.cancel() }
 
 // Next returns an Annex B chunk, which may span frame boundaries. Concurrent reads
@@ -192,15 +221,23 @@ func Failure(err error) string {
 		return "restart"
 	case camera.NeedsCredentials(err):
 		return "cameraCredentials"
-	case errors.Is(err, ErrSignIn) || status.Code(err) == codes.Unauthenticated:
+	case errors.Is(err, deviceclient.ErrStorage):
+		return "storage"
+	case errors.Is(err, deviceclient.ErrInvalid) || status.Code(err) == codes.InvalidArgument:
+		return "invalid"
+	case errors.Is(err, ErrSignIn):
 		return "signIn"
-	case errors.Is(err, camera.ErrAmbiguous):
+	case errors.Is(err, camera.ErrAmbiguous) || errors.Is(err, deviceclient.ErrDeviceAmbiguous):
 		return "ambiguous"
-	case errors.Is(err, camera.ErrNotFound) || status.Code(err) == codes.NotFound:
+	case errors.Is(err, camera.ErrNotFound) || errors.Is(err, deviceclient.ErrDeviceMissing) || status.Code(err) == codes.NotFound:
 		return "missing"
-	case errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled:
+	}
+	switch failure.Describe(err).Code {
+	case failure.AuthenticationRequired, failure.CredentialsExpired:
+		return "signIn"
+	case failure.Cancelled:
 		return "closed"
-	case errors.Is(err, io.EOF), errors.Is(err, context.DeadlineExceeded) || status.Code(err) == codes.DeadlineExceeded || status.Code(err) == codes.Unavailable:
+	case failure.NetworkUnavailable:
 		return "disconnected"
 	default:
 		return "failed"
