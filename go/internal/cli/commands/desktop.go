@@ -10,6 +10,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/browserlogin"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudroster"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
@@ -20,27 +21,7 @@ import (
 type DesktopDevice = discovery.Target
 
 func DesktopCloud(ctx context.Context) ([]DesktopDevice, error) {
-	cfg, err := config.Load()
-	if err != nil {
-		return nil, err
-	}
-	auth, err := config.ResolveAuth(cfg, "", nil)
-	if err != nil {
-		return nil, err
-	}
-	devices, err := fetchCloudDiscoveryDevices(ctx, auth, true)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]DesktopDevice, 0, len(devices))
-	for _, d := range devices {
-		selector, err := cloudDiscoverySelector(auth, d)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, DesktopDevice{ID: selector, Name: d.GetName(), Selector: selector, Transport: "Cloud", Address: d.GetIpAddress(), Lite: d.isLite()})
-	}
-	return result, nil
+	return cloudroster.Online(ctx)
 }
 
 func DesktopConnect(ctx context.Context, selector string) (*grpcclient.AgentConnection, error) {
