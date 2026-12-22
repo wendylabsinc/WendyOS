@@ -4,14 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/modelruntime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/chat"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/modelhub"
+	"github.com/wendylabsinc/wendy/go/modelruntime"
 )
 
 type ModelRunSnapshot struct {
@@ -172,7 +171,15 @@ func (b *Backend) StartModelRun(session, job uint64, port, accelerator uint32, r
 					socket.Close()
 					return true
 				}
-				if err = commands.DesktopEnsureModelRuntime(ctx, conn, port, accelerator, occupied, progress); err != nil {
+				accounts := savedAccounts()
+				accounts.Report = func(format string, args ...any) { progress(fmt.Sprintf(format, args...)) }
+				register := func(ctx context.Context, name string) error {
+					if err := accounts.RegisterDeployment(ctx, conn, []string{name}); err != nil {
+						return fmt.Errorf("registering deployment with Cloud: %w", err)
+					}
+					return nil
+				}
+				if err = modelruntime.Ensure(ctx, conn.ContainerService, port, accelerator, occupied, progress, register); err != nil {
 					return err
 				}
 			}
