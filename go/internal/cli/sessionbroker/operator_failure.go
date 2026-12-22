@@ -148,7 +148,10 @@ func (f operatorFailure) message() string {
 	case "connection_closed":
 		return "the connection to a nearby router closed"
 	case "attachment_failed":
-		return "the connection to a nearby router failed"
+		if f.Transport == "" {
+			return "the local Wendy Net service could not start"
+		}
+		return "the connection to a nearby device failed"
 	case "broker_exit":
 		return "the local Wendy Net background router stopped"
 	}
@@ -166,6 +169,8 @@ func (e *operatorStartupFailure) Error() string {
 	}
 	connection := "connect"
 	switch e.failure.Transport {
+	case localmesh.CarrierLiteUSB:
+		connection = "connect over USB"
 	case carriers.BLE:
 		connection = "connect over Bluetooth"
 	case carriers.TCP, carriers.QUIC:

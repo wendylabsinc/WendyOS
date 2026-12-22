@@ -196,7 +196,7 @@ func TestOperatorJoinTimeoutBeforeSocketIsActionable(t *testing.T) {
 		t.Fatalf("unexpected join timeout: %v", err)
 	}
 	retry, steps := OperatorRecovery(err)
-	if !retry || len(steps) == 0 || !strings.Contains(steps[0], "Run 'wendy net connect' to try again") {
+	if !retry || len(steps) == 0 || !strings.Contains(steps[0], "wendy net connect --json") {
 		t.Fatalf("missing recovery after foreground timeout: %v", steps)
 	}
 }

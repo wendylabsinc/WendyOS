@@ -14,7 +14,7 @@ import (
 )
 
 // WaitForStartup publishes a reachable peer as soon as it can serve requests.
-// An enabled router can also publish once all local source attempts finish.
+// A usable local carrier can also start discovery before all sources finish.
 func (s *Session) WaitForStartup(ctx context.Context) error {
 	s.runMu.Lock()
 	started, done, scanned := s.started, s.runDone, s.initialScanDone
@@ -28,7 +28,7 @@ func (s *Session) WaitForStartup(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if s.hasPeerRoute() || (scanned == nil && (!s.pendingCandidates || len(s.ReadyCarriers()) > 0)) {
+		if s.hasPeerRoute() || (scanned == nil && !s.pendingCandidates) || len(s.ReadyCarriers()) > 0 {
 			return nil
 		}
 		select {

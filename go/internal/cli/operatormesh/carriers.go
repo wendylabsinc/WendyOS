@@ -42,16 +42,20 @@ func (s *Session) setSourceReady(name string, available func() bool) {
 	}
 }
 
-// ReadyCarriers returns nil until every source finishes its initial attempt.
+// ReadyCarriers can report usable carriers while slower sources keep scanning.
 // A completed scan with no usable carriers returns an empty list.
 func (s *Session) ReadyCarriers() []string {
 	s.runMu.Lock()
-	scanned := s.initialScanDone
+	scanned, partialAt := s.initialScanDone, s.partialReadyAt
+	complete := false
 	s.runMu.Unlock()
 	select {
 	case <-scanned:
+		complete = true
 	default:
-		return nil
+		if partialAt.IsZero() || time.Now().Before(partialAt) {
+			return nil
+		}
 	}
 	names := []string{}
 	s.carrierMu.Lock()
@@ -66,6 +70,9 @@ func (s *Session) ReadyCarriers() []string {
 		if link.ForwardingReady && !link.Retiring && link.Transport != "" {
 			names = append(names, link.Transport)
 		}
+	}
+	if !complete && len(names) == 0 {
+		return nil
 	}
 	slices.Sort(names)
 	return slices.Compact(names)

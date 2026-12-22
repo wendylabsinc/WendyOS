@@ -126,6 +126,10 @@ func TestOperatorPeerAvailableDuringCarrierStartup(t *testing.T) {
 	operatorBrokerNormal(t, "P256-early-peer", false)
 }
 
+func TestOperatorSlowBluetoothDoesNotBlockLAN(t *testing.T) {
+	operatorBrokerNormal(t, "P256-slow-ble", false)
+}
+
 func TestOperatorTimeoutStopsPartialCarrierStartup(t *testing.T) {
 	operatorBrokerNormal(t, "P256-start-timeout", false)
 }
@@ -532,7 +536,7 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		return ctx.Err()
 	}
 
-	if algorithm == "P256-start-timeout" || algorithm == "P256-no-carriers" {
+	if algorithm == "P256-slow-ble" || algorithm == "P256-start-timeout" || algorithm == "P256-no-carriers" {
 		allFailed := algorithm == "P256-no-carriers"
 		stopped := make(chan string, 3)
 		source := func(name string, ready bool) carriers.Source {
@@ -547,6 +551,19 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		}
 		fixtureSource = source(carriers.TCP, true)
 		extraSources = []carriers.Source{source(carriers.BLE, false), source("usb", true)}
+		if algorithm == "P256-slow-ble" {
+			startup, stop := context.WithTimeout(ctx, 6*time.Second)
+			defer stop()
+			client, err := EnableOperatorAutomatic(startup, certificate, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			if !slices.Contains(client.OperatorCarriers, carriers.TCP) || slices.Contains(client.OperatorCarriers, carriers.BLE) {
+				t.Fatalf("unexpected carriers: %v", client.OperatorCarriers)
+			}
+			return
+		}
 		var want error = ErrCarrierStartupTimeout
 		budget := time.Second
 		if allFailed {

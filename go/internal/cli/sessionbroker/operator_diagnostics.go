@@ -52,7 +52,23 @@ type operatorConnectFailure struct {
 	message, advice string
 }
 
-func (e *operatorConnectFailure) Error() string { return e.message + " " + e.step() }
+func (e *operatorConnectFailure) Error() string {
+	// Only render the bounded diagnostic. The underlying probe error may
+	// include local paths or untrusted peer text.
+	var startup *operatorStartupFailure
+	if errors.As(e.cause, &startup) {
+		message := startup.Error() + " " + e.message
+		if e.advice != "" {
+			message += " " + e.advice
+		}
+		return message
+	}
+	if errors.Is(e.cause, ErrCarrierStartupTimeout) {
+		return "The local Wendy Net service did not report a usable connection in time. " + e.message + " " + e.step()
+	}
+	return e.message + " " + e.step()
+}
+
 func (e *operatorConnectFailure) Unwrap() error { return e.cause }
 func (e *operatorConnectFailure) step() string {
 	if e.advice != "" {
@@ -60,6 +76,9 @@ func (e *operatorConnectFailure) step() string {
 	}
 	if errors.Is(e.cause, ErrNoReadyCarrier) {
 		return carrierRecovery
+	}
+	if errors.Is(e.cause, ErrCarrierStartupTimeout) {
+		return "Check Wi-Fi, Ethernet or Bluetooth on this computer. Run 'wendy net connect --json' for a longer startup check."
 	}
 	return "Run 'wendy net connect' to try again."
 }
@@ -81,6 +100,10 @@ func OperatorRecovery(err error) (bool, []string) {
 	if errors.Is(err, errOperatorProfile) {
 		return false, []string{"Run 'wendy auth login' to sign in to your organization again."}
 	}
+	var connect *operatorConnectFailure
+	if errors.As(err, &connect) && connect.advice != "" {
+		return false, []string{connect.advice}
+	}
 	var startup *operatorStartupFailure
 	if errors.As(err, &startup) {
 		switch startup.failure.Kind {
@@ -92,12 +115,14 @@ func OperatorRecovery(err error) (bool, []string) {
 			return false, []string{"Check that you selected the right organization and that the router’s clock is correct. If this continues, ask your administrator to check its certificate."}
 		case "device_pin":
 			return false, []string{"Before reconnecting, ask your administrator to confirm this is the device you expect and why its identity changed."}
-		default:
-			return false, []string{"Check that the router is on and belongs to your organization, then try again."}
+		case "attachment_failed":
+			if startup.failure.Transport != "" {
+				return false, []string{"Check the connection to the device and confirm it belongs to your organization."}
+			}
 		}
+		return false, []string{"Run 'wendy net disconnect', then 'wendy net connect --json' to restart the local service and check startup."}
 	}
-	var connect *operatorConnectFailure
-	if errors.As(err, &connect) {
+	if connect != nil {
 		return true, []string{connect.step()}
 	}
 	if errors.Is(err, ErrCarrierStartupTimeout) {

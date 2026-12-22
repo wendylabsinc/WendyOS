@@ -104,3 +104,23 @@ func TestCarrierReadinessWithoutPeers(t *testing.T) {
 		t.Fatalf("lost LAN still reported after scan: %v", got)
 	}
 }
+
+func TestPartialReadinessTracksLiveSources(t *testing.T) {
+	s := &Session{initialScanDone: make(chan struct{}), partialReadyAt: time.Now().Add(-time.Second)}
+	if got := s.ReadyCarriers(); got != nil {
+		t.Fatalf("unfinished scan reported all carriers failed: %v", got)
+	}
+	s.setSourceReady("tcp", func() bool { return true })
+	if got := s.ReadyCarriers(); !slices.Equal(got, []string{"tcp"}) {
+		t.Fatalf("missing ready carrier: %v", got)
+	}
+	s.setSourceReady("tcp", nil)
+	if got := s.ReadyCarriers(); got != nil {
+		t.Fatalf("lost carrier reported during scan: %v", got)
+	}
+	s.setSourceReady("ble", func() bool { return true })
+	close(s.initialScanDone)
+	if got := s.ReadyCarriers(); !slices.Equal(got, []string{"ble"}) {
+		t.Fatalf("missing late carrier: %v", got)
+	}
+}
