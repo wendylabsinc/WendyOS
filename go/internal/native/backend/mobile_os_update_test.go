@@ -112,7 +112,8 @@ func TestMobileOSUpdateSessionAndConcurrentStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !value.Install.Active || value.Install.Baseline != 12 {
+	id := value.Install.ID
+	if id == "" || !value.Install.Active || value.Install.Baseline != 12 {
 		t.Fatalf("wrong start %+v", value)
 	}
 	if _, err = b.MobileOSUpdate(7, "https://example.test/second.wendy", true); err == nil {
@@ -120,6 +121,17 @@ func TestMobileOSUpdateSessionAndConcurrentStart(t *testing.T) {
 	}
 	if got := <-agent.calls; got != "https://example.test/os.wendy" {
 		t.Fatal(got)
+	}
+	for range 2 {
+		observation, err := b.MobileOSUpdate(7, "", false)
+		if err != nil || !observation.Install.Active || observation.Install.ID != id {
+			t.Fatalf("reattach returned %+v, %v", observation, err)
+		}
+	}
+	select {
+	case <-agent.calls:
+		t.Fatal("status check restarted the installation")
+	default:
 	}
 	close(agent.release)
 	deadline := time.Now().Add(2 * time.Second)
@@ -133,7 +145,7 @@ func TestMobileOSUpdateSessionAndConcurrentStart(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if value.Install.Active || !value.Install.RebootRequired || !strings.Contains(string(value.Status), "ROLLED_BACK") {
+	if value.Install.ID != id || value.Install.Active || !value.Install.RebootRequired || !strings.Contains(string(value.Status), "ROLLED_BACK") {
 		t.Fatalf("lost progress or prior result: %+v", value)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/osupdate"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -25,6 +26,9 @@ type mobileOSRun struct {
 	cancelled       bool
 }
 type OSInstallState struct {
+	// ID identifies this connection's local UpdateOS stream. A later session
+	// can query agent status but cannot resume that stream or recover this ID.
+	ID             string `json:"id,omitempty"`
 	Active         bool   `json:"active"`
 	Phase          string `json:"phase"`
 	Percent        int32  `json:"percent"`
@@ -157,7 +161,7 @@ func (b *Backend) MobileOSUpdate(session uint64, artifact string, start bool) (*
 			stop()
 			return nil, err
 		}
-		state = OSInstallState{Active: true, Phase: "Starting", Percent: -1, Baseline: result.GetCreatedAtUnix()}
+		state = OSInstallState{ID: uuid.NewString(), Active: true, Phase: "Starting", Percent: -1, Baseline: result.GetCreatedAtUnix()}
 		b.osUpdate.mu.Lock()
 		b.osUpdate.session = session
 		b.osUpdate.state = state
