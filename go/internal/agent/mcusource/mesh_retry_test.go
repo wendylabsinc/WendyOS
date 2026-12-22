@@ -217,7 +217,7 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 	retried := []time.Duration{44 * time.Second, 57 * time.Second}
 	for _, tc := range []struct {
 		name               string
-		generic            bool
+		generic, mixed     bool
 		rate               uint32
 		setup, sampleDelay time.Duration
 		change, stop       time.Duration
@@ -234,10 +234,16 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 		{name: "camera delivers during lookup", sampleDelay: 12500 * time.Millisecond, sendOn: 1, want: early},
 		{name: "acknowledged during lookup", setup: 12500 * time.Millisecond, sendOn: 2, want: retried},
 		{name: "acknowledged just after lookup", setup: 13100 * time.Millisecond, sendOn: 2,
-			want: []time.Duration{44 * time.Second, 61100 * time.Millisecond}},
+			want: []time.Duration{44 * time.Second, 73100 * time.Millisecond}},
 		{name: "slow setup then silence refreshes port", setup: 33 * time.Second, change: 79 * time.Second, sendOn: 2,
-			want: []time.Duration{44 * time.Second, 81 * time.Second}},
-		{name: "slow setup then delayed first frame", setup: 33 * time.Second, sampleDelay: 2500 * time.Millisecond, sendOn: 1, want: early},
+			want: []time.Duration{44 * time.Second, 93 * time.Second}},
+		{name: "slow setup then delayed first frame", setup: 33 * time.Second, sampleDelay: 14 * time.Second, sendOn: 1, want: early},
+		{name: "mixed stream closes before lookup", mixed: true, sendOn: 2,
+			want: []time.Duration{44 * time.Second, 44 * time.Second}},
+		{name: "mixed stream closes after lookup", mixed: true, setup: 33 * time.Second, sendOn: 2,
+			want: []time.Duration{44 * time.Second, 77 * time.Second}},
+		{name: "media fallback itself stays silent", mixed: true, setup: 33 * time.Second, sendOn: 3,
+			want: []time.Duration{44 * time.Second, 77 * time.Second, 126 * time.Second}},
 		{name: "canceled while awaiting late sample", setup: 33 * time.Second, stop: 78 * time.Second, want: early},
 		{name: "silent periodic sensor", generic: true, rate: 10, sendOn: 2, want: retried},
 		{name: "quiet event sensor", generic: true, change: 45 * time.Second, want: early},
@@ -254,7 +260,7 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 				}
 				p := SensorPairing{SourcePrincipalURI: meshSourcePrincipal, Transport: "wendycom"}
 				camera := &retryCamera{}
-				sink := &pickySink{accept: map[uint32]bool{1: true}}
+				sink := &pickySink{accept: map[uint32]bool{1: true, 3: true}}
 				var dials []time.Duration
 				var sessions []*fakeWendycomClient
 				sup := NewSupervisor(zap.NewNop(), camera, func(pair SensorPairing, addr string) (SensorTransport, error) {
@@ -273,8 +279,16 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 						ds[0].GetSensor().RateHz = tc.rate
 						ds[1].InputId, ds[1].GetSensor().RateHz = 2, 20
 						client.manifest.Sensors = ds
+					} else if tc.mixed {
+						ch := genericDescriptors(3)[0]
+						ch.InputId = 3
+						client.manifest.Sensors = append(client.manifest.Sensors, ch)
 					}
 					client.onSubscribe = func() {
+						if tc.mixed && len(sessions) == 1 {
+							client.dropOff() // acknowledged, then closed before the first sample
+							return
+						}
 						if len(sessions) != tc.sendOn {
 							return
 						}
@@ -288,11 +302,17 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 					}
 					return &wendycomTransport{logger: zap.NewNop(), sourcePrincipalURI: pair.SourcePrincipalURI,
 						connect: func(ctx context.Context) (wendycomClient, error) {
-							if len(sessions) == 1 && tc.setup > 0 {
+							var setup time.Duration
+							if len(sessions) == 1 {
+								setup = tc.setup
+							} else if tc.mixed && len(sessions) == 2 {
+								setup = 33 * time.Second // fresh media-only handshake
+							}
+							if setup > 0 {
 								select {
 								case <-ctx.Done():
 									return nil, ctx.Err()
-								case <-time.After(tc.setup):
+								case <-time.After(setup):
 								}
 							}
 							return client, nil
@@ -326,10 +346,18 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 				if !slices.Equal(dials, tc.want) || camera.frames+len(sink.frames) != wantSamples || sup.IsPairingConnected(p) {
 					t.Fatalf("dials %v, camera frames %d, generic samples %v", dials, camera.frames, sink.frames)
 				}
-				for _, client := range sessions {
-					if client.closeCount() != 1 || client.listenerCount() != 0 || len(client.unsubscribes()) != 1 {
+				for i, client := range sessions {
+					wantUnsubscribe := 1
+					if tc.mixed && i == 0 {
+						wantUnsubscribe = 0 // the peer already closed
+					}
+					if client.closeCount() != 1 || client.listenerCount() != 0 || len(client.unsubscribes()) != wantUnsubscribe {
 						t.Fatal("subscription not cleaned up")
 					}
+				}
+				if tc.mixed && (!slices.Equal(sessions[0].subscribed[0], []uint32{1, 3}) ||
+					!slices.Equal(sessions[1].subscribed[0], []uint32{1})) {
+					t.Fatal("expected a mixed subscription followed by media only")
 				}
 			})
 		})

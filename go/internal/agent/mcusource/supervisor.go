@@ -422,30 +422,14 @@ type meshRetry struct {
 	replacement []string // nil if the scheduled result is too old to dial
 }
 
-type earlyStream struct {
-	subscribed func() // a continuous subscription was acknowledged
-	keep       func() // disarm the scheduled retry
-}
+// Match the loopback camera startup window in ros2camera.Manager.Acquire.
+// The Subscribe RPC deadline only covers the acknowledgement. Repeating a
+// routed handshake can cost another 30 seconds before a frame can arrive.
+const earlyFirstSampleTimeout = 15 * time.Second
 
-// Keep the full native setup budget. If Subscribe succeeds after discovery,
-// allow one more WendyCom subscribe window for the first sample, so the retry
-// cannot race an immediate frame or leave a silent early stream open forever.
-func silentAfterSetup(attempt, watch context.Context, subscribed <-chan struct{}) bool {
-	select {
-	case <-watch.Done():
-		return false
-	case <-attempt.Done():
-		return false
-	case <-subscribed:
-	}
-	select {
-	case <-watch.Done():
-		return false
-	case <-attempt.Done():
-		return false
-	case <-time.After(wendycomSubscribeTimeout):
-		return true
-	}
+type earlyStream struct {
+	firstSample *time.Timer // armed only while a continuous subscription is open
+	keep        func()      // disarm the scheduled retry
 }
 
 // Keep the scheduled discovery until the early stream delivers a frame
@@ -460,11 +444,11 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 	defer stop()
 	// Either the first sample or the scheduled retry wins, never both.
 	var decide sync.Once
-	subscribed := make(chan struct{})
 	early := &earlyStream{
-		subscribed: sync.OnceFunc(func() { close(subscribed) }),
-		keep:       func() { decide.Do(stop) },
+		firstSample: time.NewTimer(0),
+		keep:        func() { decide.Do(stop) },
 	}
+	early.firstSample.Stop()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -485,14 +469,16 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 		// A missed LAN announcement can make mesh preferred again.
 		// An empty result gives us no better address yet. Keep pending
 		// setup, but resume discovery if the subscription stays silent.
-		if (len(current) == 0 || current[0] == addr) && attempt.Err() == nil {
+		// If Stop succeeds, a subscription was already waiting for data
+		// when discovery finished. Otherwise let setup finish and wait
+		// for a timeout belonging to the actual live subscription.
+		if (len(current) == 0 || current[0] == addr) && attempt.Err() == nil && !early.firstSample.Stop() {
 			select {
-			case <-subscribed:
-				// Already waiting for data when the scheduled lookup finished.
-			default:
-				if !silentAfterSetup(attempt, watch, subscribed) {
-					return
-				}
+			case <-watch.Done():
+				return
+			case <-attempt.Done():
+				return
+			case <-early.firstSample.C:
 				current = nil
 			}
 		}
@@ -739,7 +725,10 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 	defer closeStream()
 	if early != nil {
 		if continuous {
-			early.subscribed()
+			// A mixed stream can close before its first sample. Stop its
+			// timer before starting the separate media-only handshake.
+			early.firstSample.Reset(earlyFirstSampleTimeout)
+			defer early.firstSample.Stop()
 		} else {
 			// A zero-rate event source can legitimately stay quiet.
 			early.keep()
