@@ -397,11 +397,8 @@ func (s *Supervisor) streamAddresses(ctx context.Context, p SensorPairing, addre
 		if delivered || ctx.Err() != nil || errors.Is(err, errNothingToMount) {
 			break
 		}
-		if pending != nil {
-			if pending.replacement != nil {
-				break
-			}
-			pending.tried = append(pending.tried, address)
+		if pending != nil && pending.replacement != nil {
+			break
 		}
 		addresses = addresses[1:]
 		if refreshMesh {
@@ -417,7 +414,6 @@ func (s *Supervisor) streamAddresses(ctx context.Context, p SensorPairing, addre
 type meshRetry struct {
 	at          time.Time
 	known       []string // candidates at the start of this handshake
-	tried       []string // failed earlier in the same attempt
 	replacement []string // scheduled lookup found a new preferred endpoint
 }
 
@@ -437,9 +433,9 @@ func (s *Supervisor) connectCandidate(ctx context.Context, p SensorPairing, pend
 		lookup, stop := context.WithTimeout(setup, 5*time.Second)
 		defer stop()
 		current, _ := s.resolveSource(lookup, p)
-		current = slices.DeleteFunc(current, func(target string) bool { return slices.Contains(pending.tried, target) })
-		// A missed LAN announcement alone must not interrupt a slow
-		// connection. Switch only to a newly preferred endpoint.
+		// An early LAN refusal may have cleared by the scheduled lookup.
+		// Compare only with the candidates for the pending handshake,
+		// so a missed announcement alone doesn't interrupt slow setup.
 		if setup.Err() == nil && len(current) > 0 && !slices.Contains(pending.known, current[0]) {
 			pending.replacement = current
 			cancel()

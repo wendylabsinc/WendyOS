@@ -223,9 +223,12 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 	early := dial{44 * time.Second, original}
 	current := dial{57 * time.Second, replacement}
 	earlyLAN := dial{43 * time.Second, lan}
+	earlyFallback := dial{43 * time.Second, original}
+	scheduledLAN := dial{56 * time.Second, lan}
 	for _, tc := range []struct {
 		name                       string
 		change, lanAt, setup, stop time.Duration
+		refuseLANUntil             time.Duration // LAN keeps advertising while it refuses connections
 		timeout                    bool
 		want                       []dial
 		frame                      time.Duration
@@ -236,6 +239,10 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 			want: []dial{early, current}, frame: 57 * time.Second},
 		{name: "LAN returns during stalled mesh setup", lanAt: 56 * time.Second, setup: 60 * time.Second, timeout: true,
 			want: []dial{early, {56 * time.Second, lan}}, frame: 56 * time.Second},
+		{name: "same LAN address ready after early refusal", lanAt: 43 * time.Second, refuseLANUntil: 45 * time.Second, setup: 80 * time.Second, timeout: true,
+			want: []dial{earlyLAN, earlyFallback, scheduledLAN}, frame: 56 * time.Second},
+		{name: "second LAN refusal still reaches slow mesh", lanAt: 43 * time.Second, refuseLANUntil: time.Hour, setup: 33 * time.Second,
+			want: []dial{earlyLAN, earlyFallback, scheduledLAN, {56 * time.Second, original}}, frame: 89 * time.Second},
 		{name: "port changed during stale LAN attempt", change: 45 * time.Second, lanAt: 43 * time.Second, setup: 15 * time.Second, timeout: true,
 			want: []dial{earlyLAN, current}, frame: 57 * time.Second},
 		{name: "LAN failure before scheduled retry", change: 45 * time.Second, lanAt: 43 * time.Second, setup: 5 * time.Second, timeout: true,
@@ -255,7 +262,8 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 				defer func() { browseContinuousFn = saved }()
 				browseContinuousFn = func(ctx context.Context, serviceType string) (<-chan discovery.MDNSService, error) {
 					var sightings []discovery.MDNSService
-					if tc.lanAt != 0 && time.Since(start) == tc.lanAt {
+					now := time.Since(start)
+					if tc.lanAt != 0 && (now == tc.lanAt || tc.refuseLANUntil > 0 && now > tc.lanAt) {
 						sightings = append(sightings, discovery.MDNSService{IPAddress: "192.0.2.99", Port: 9000, TXTRecords: map[string]string{
 							"principal": p.SourcePrincipalURI, "tenant": "11111111-2222-4333-8444-555555555555", "mtls": "true", "caps": "sensors",
 						}})
@@ -276,6 +284,14 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 							if deadline, ok := ctx.Deadline(); tc.stop == 0 && (!ok || time.Until(deadline) != 75*time.Second) {
 								t.Fatalf("native setup budget changed: deadline %v", deadline)
 							}
+						}
+						if tc.refuseLANUntil > 0 && addr == lan {
+							if time.Since(start) < tc.refuseLANUntil {
+								return nil, errors.New("connection refused")
+							}
+							return client, nil
+						}
+						if len(dials) == 1 || tc.refuseLANUntil > 0 {
 							select {
 							case <-ctx.Done():
 								return nil, ctx.Err()
