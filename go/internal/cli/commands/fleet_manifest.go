@@ -3,7 +3,9 @@ package commands
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -81,6 +83,22 @@ func runFleetManifest(ctx context.Context, opts runOptions, projectCwd string, m
 		}
 	}
 
+	return deployFleetManifest(ctx, opts, projectCwd, manifest, lan, central, timeout, targetsByComp, peersByComp, deployToTarget)
+}
+
+func deployFleetManifest(ctx context.Context, opts runOptions, projectCwd string, manifest *appconfig.FleetManifest, lan bool, central string, timeout time.Duration, targetsByComp map[string][]fleetTarget, peersByComp map[string][]meshPeer, deploy fleetDeployFunc) (err error) {
+	ctx = fleetOutputContext(ctx)
+	progress := runProgressWriter(ctx)
+	results := make([]fleetRunResult, 0)
+	var failures []error
+	// A later setup failure or cancellation must preserve earlier results.
+	defer func() {
+		if jsonOutput {
+			err = errors.Join(err, printJSON(results))
+		}
+		err = errors.Join(append(failures, err)...)
+	}()
+
 	// Producers (no discovers) before consumers (with discovers) so discovered
 	// endpoints are up first.
 	var producers, consumers []string
@@ -95,6 +113,9 @@ func runFleetManifest(ctx context.Context, opts runOptions, projectCwd string, m
 	sort.Strings(consumers)
 
 	for _, name := range append(producers, consumers...) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		comp := manifest.Components[name]
 		appDir := filepath.Join(projectCwd, comp.Path)
 		appCfg, err := loadComponentApp(appDir, opts)
@@ -120,36 +141,39 @@ func runFleetManifest(ctx context.Context, opts runOptions, projectCwd string, m
 		}
 
 		targets := targetsByComp[name]
-		if len(targets) == 0 {
-			// LAN: a component matching no device can run on --central, or (if it
-			// consumes discovery) off-fleet — print how to run it.
-			if lan && central != "" {
-				dev, derr := resolveCentralDevice(ctx, central, timeout)
-				if derr != nil {
-					return derr
-				}
-				fmt.Printf("\n=== component %q (no device matched %v) → --central %s ===\n", name, comp.Tags, deviceShortName(dev))
-				if err := deployToTarget(ctx, targetForDevice(dev), appDir, appCfg, compOpts); err != nil {
-					return fmt.Errorf("component %q on %s: %w", name, deviceShortName(dev), err)
-				}
-				continue
+		switch {
+		case len(targets) > 0:
+			fmt.Fprintf(progress, "\n=== component %q → tags %v (%d device(s)) ===\n", name, comp.Tags, len(targets))
+		case lan && central != "":
+			dev, err := resolveCentralDevice(ctx, central, timeout)
+			if err != nil {
+				return err
 			}
-			if lan && len(comp.Discovers) > 0 {
-				fmt.Printf("\n=== component %q (no device matched %v) ===\n", name, comp.Tags)
-				printCentralInstructions(name, comp, env)
-				continue
-			}
+			fmt.Fprintf(progress, "\n=== component %q (no device matched %v) → --central %s ===\n", name, comp.Tags, deviceShortName(dev))
+			targets = []fleetTarget{targetForDevice(dev)}
+		case lan && len(comp.Discovers) > 0:
+			fmt.Fprintf(progress, "\n=== component %q (no device matched %v) ===\n", name, comp.Tags)
+			printCentralInstructions(progress, name, comp, env)
+			continue
+		default:
 			fmt.Fprintf(os.Stderr, "  warning: no devices carry tags %v for %q; assign with 'wendy fleet group add <tag> <device>' and re-run\n", comp.Tags, name)
 			continue
 		}
-
-		fmt.Printf("\n=== component %q → tags %v (%d device(s)) ===\n", name, comp.Tags, len(targets))
-		if _, failures := deployToTargets(ctx, targets, appDir, appCfg, compOpts); failures > 0 && !opts.keepGoing {
-			return fmt.Errorf("component %q: %d device(s) failed", name, failures)
+		rows, deployErr := deployToTargets(ctx, targets, appDir, appCfg, compOpts, deploy)
+		for _, row := range rows {
+			row.Component = name
+			results = append(results, row)
+		}
+		if deployErr != nil {
+			failures = append(failures, fmt.Errorf("component %q: %w", name, deployErr))
+			if !opts.keepGoing || ctx.Err() != nil {
+				break
+			}
 		}
 	}
-
-	fmt.Println("\nFleet deploy complete.")
+	if len(failures) == 0 && !jsonOutput {
+		fmt.Fprintln(progress, "\nFleet deploy complete.")
+	}
 	return nil
 }
 
@@ -245,13 +269,13 @@ func resolveCentralDevice(ctx context.Context, name string, timeout time.Duratio
 
 // printCentralInstructions tells the operator how to run a component themselves
 // (e.g. on their laptop) when its tags matched no device and no --central given.
-func printCentralInstructions(name string, comp *appconfig.ComponentConfig, env []string) {
-	fmt.Printf("No device matched, so %q was not deployed. To run it yourself\n", name)
-	fmt.Printf("(e.g. on this machine) from %s/, export the discovered peers first:\n\n", comp.Path)
+func printCentralInstructions(progress io.Writer, name string, comp *appconfig.ComponentConfig, env []string) {
+	fmt.Fprintf(progress, "No device matched, so %q was not deployed. To run it yourself\n", name)
+	fmt.Fprintf(progress, "(e.g. on this machine) from %s/, export the discovered peers first:\n\n", comp.Path)
 	for _, e := range env {
-		fmt.Printf("  export %s\n", shellQuoteEnv(e))
+		fmt.Fprintf(progress, "  export %s\n", shellQuoteEnv(e))
 	}
-	fmt.Println("\nthen start the component's server (see its README/Dockerfile).")
+	fmt.Fprintln(progress, "\nthen start the component's server (see its README/Dockerfile).")
 }
 
 // shellQuoteEnv renders a KEY=VALUE entry as a copy-pasteable `KEY='VALUE'`.

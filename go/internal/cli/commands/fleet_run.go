@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -35,7 +36,8 @@ func newFleetRunCmd() *cobra.Command {
 			"the central component is deployed once (use --central <device>, or omit it to\n" +
 			"print the peer snapshot for running central yourself).\n\n" +
 			"Runs detached (it does not stream logs — there are many devices). With\n" +
-			"--keep-going a device that fails to deploy does not abort the rest.",
+			"--keep-going a device that fails to deploy does not abort the rest.\n" +
+			"Any failed deployment still causes a nonzero exit.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// A fleet deploy targets many devices: never prompt, never stream logs.
 			opts.yes = true
@@ -73,9 +75,10 @@ func newFleetRunCmd() *cobra.Command {
 
 // fleetRunResult is the per-device outcome of a fan-out deploy, for --json.
 type fleetRunResult struct {
-	Device string `json:"device"`
-	OK     bool   `json:"ok"`
-	Error  string `json:"error,omitempty"`
+	Component string `json:"component,omitempty"`
+	Device    string `json:"device"`
+	OK        bool   `json:"ok"`
+	Error     string `json:"error,omitempty"`
 }
 
 func runFleetRun(ctx context.Context, opts runOptions, group, cloudGRPC, brokerURL string, lan bool, central string, timeout time.Duration) error {
@@ -164,37 +167,49 @@ func runFleetRun(ctx context.Context, opts runOptions, group, cloudGRPC, brokerU
 		return fmt.Errorf("group %q has no devices; on the LAN check the name pattern, or add cloud devices with 'wendy fleet group add %s <device>...'", group, group)
 	}
 
-	fmt.Printf("Deploying %s to %d device(s) in group %q\n", appCfg.AppID, len(targets), group)
-
-	results, failures := deployToTargets(ctx, targets, cwd, appCfg, opts)
-
-	if jsonOutput {
-		if err := printJSON(results); err != nil {
-			return err
-		}
-	} else {
-		fmt.Printf("\nDeployed to %d/%d device(s) in group %q\n", len(targets)-failures, len(targets), group)
-	}
-	if failures > 0 {
-		return fmt.Errorf("%d of %d device(s) failed", failures, len(targets))
-	}
-	return nil
+	return deployFleetGroup(ctx, opts, group, targets, cwd, appCfg, deployToTarget)
 }
 
-// deployToTargets runs the standard single-device deploy pipeline against each
-// target in turn (sequential keeps build output legible and avoids concurrent
-// builder contention). It honors opts.keepGoing: when false it stops at the
-// first failure. Returns per-device results and a failure count.
-func deployToTargets(ctx context.Context, targets []fleetTarget, cwd string, appCfg *appconfig.AppConfig, opts runOptions) (results []fleetRunResult, failures int) {
+type fleetDeployFunc func(context.Context, fleetTarget, string, *appconfig.AppConfig, runOptions) error
+
+func deployFleetGroup(ctx context.Context, opts runOptions, group string, targets []fleetTarget, cwd string, appCfg *appconfig.AppConfig, deploy fleetDeployFunc) error {
+	ctx = fleetOutputContext(ctx)
+	fmt.Fprintf(runProgressWriter(ctx), "Deploying %s to %d device(s) in group %q\n", appCfg.AppID, len(targets), group)
+	results, err := deployToTargets(ctx, targets, cwd, appCfg, opts, deploy)
+	if jsonOutput {
+		return errors.Join(err, printJSON(results))
+	}
+	deployed := 0
+	for _, result := range results {
+		if result.OK {
+			deployed++
+		}
+	}
+	fmt.Printf("\nDeployed to %d/%d device(s) in group %q\n", deployed, len(targets), group)
+	return err
+}
+
+// Keep progress from both the fleet command and the build off JSON stdout.
+func fleetOutputContext(ctx context.Context) context.Context {
+	if jsonOutput {
+		return context.WithValue(ctx, detachedJSONRunKey{}, true)
+	}
+	return ctx
+}
+
+// Schedule sequentially to avoid builder contention. Only an attempted
+// operation can count as a success or a failure.
+func deployToTargets(ctx context.Context, targets []fleetTarget, cwd string, appCfg *appconfig.AppConfig, opts runOptions, deploy fleetDeployFunc) ([]fleetRunResult, error) {
 	attempts, stopped := rollout.Run(ctx, targets, opts.keepGoing, func(ctx context.Context, target fleetTarget) error {
-		fmt.Printf("\n── %s ──\n", target.Name)
-		err := deployToTarget(ctx, target, cwd, appCfg, opts)
+		fmt.Fprintf(runProgressWriter(ctx), "\n── %s ──\n", target.Name)
+		err := deploy(ctx, target, cwd, appCfg, opts)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "  ✗ %s: %v\n", target.Name, err)
 		}
 		return err
 	})
-	results = make([]fleetRunResult, 0, len(attempts))
+	results := make([]fleetRunResult, 0, len(attempts))
+	failures := 0
 	for _, attempt := range attempts {
 		result := fleetRunResult{Device: attempt.Target.Name, OK: attempt.Err == nil}
 		if attempt.Err != nil {
@@ -203,15 +218,21 @@ func deployToTargets(ctx context.Context, targets []fleetTarget, cwd string, app
 		}
 		results = append(results, result)
 	}
+	// A cancellation inside the failing or final attempt may have left no
+	// next iteration for rollout.Run to observe the canceled context.
+	if stopped == nil {
+		stopped = ctx.Err()
+	}
 	if stopped != nil {
-		// The CLI result schema has only success/error. Explicitly mark targets
-		// skipped by cancellation so the summary cannot count them as deployed.
+		// Preserve the existing cancellation rows without counting skipped work.
 		for _, target := range targets[len(attempts):] {
 			results = append(results, fleetRunResult{Device: target.Name, Error: stopped.Error()})
-			failures++
 		}
 	}
-	return results, failures
+	if failures > 0 {
+		return results, errors.Join(fmt.Errorf("%d of %d attempted device(s) failed", failures, len(attempts)), stopped)
+	}
+	return results, stopped
 }
 
 // deployToTarget connects to one target and runs the standard agent deploy
