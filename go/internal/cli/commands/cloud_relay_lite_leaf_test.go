@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -276,7 +277,7 @@ func liteIssuingSession(t *testing.T, refuse bool) (*config.AuthConfig, func() *
 	if err != nil {
 		t.Fatal(err)
 	}
-	thumbprint, err := operatorJWKThumbprint(key)
+	thumbprint, err := cloudaccess.OperatorJWKThumbprint(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,14 +291,14 @@ func liteIssuingSession(t *testing.T, refuse bool) (*config.AuthConfig, func() *
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			_ = json.NewEncoder(w).Encode(oidcProviderMetadata{Issuer: issuer, AuthorizationEndpoint: issuer + "/authorize", TokenEndpoint: issuer + "/token", JWKSURI: issuer + "/jwks"})
+			_ = json.NewEncoder(w).Encode(cloudaccess.OIDCProviderMetadata{Issuer: issuer, AuthorizationEndpoint: issuer + "/authorize", TokenEndpoint: issuer + "/token", JWKSURI: issuer + "/jwks"})
 		case "/jwks":
-			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []oidcJWK{testES256JWK(authority, "authority")}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []cloudaccess.OIDCJWK{testES256JWK(authority, "authority")}})
 		case "/token":
 			_ = r.ParseForm()
 			next := map[string]string{"refresh-1": "refresh-2", "refresh-2": "refresh-3"}[r.Form.Get("refresh_token")]
 			claims := map[string]any{"iss": issuer, "aud": r.Form.Get("resource"), "sub": testOperatorSubject, "exp": time.Now().Add(time.Hour).Unix(), "cnf": map[string]string{"jkt": thumbprint}}
-			_ = json.NewEncoder(w).Encode(oidcTokenResponse{AccessToken: testES256Token(t, authority, "authority", claims), RefreshToken: next, ExpiresIn: 3600, TokenType: "DPoP"})
+			_ = json.NewEncoder(w).Encode(cloudaccess.OIDCTokenResponse{AccessToken: testES256Token(t, authority, "authority", claims), RefreshToken: next, ExpiresIn: 3600, TokenType: "DPoP"})
 		case "/v1/identity/certificate":
 			if refuse {
 				http.Error(w, "forbidden", http.StatusForbidden)

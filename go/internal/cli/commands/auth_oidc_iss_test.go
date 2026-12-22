@@ -3,6 +3,7 @@ package commands
 import (
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -94,13 +95,13 @@ func TestCanonicalAuthorizationBase(t *testing.T) {
 }
 
 func TestSameIssuerOrigin(t *testing.T) {
-	if !sameIssuerOrigin("https://auth.wendy.sh/realms/a", "https://auth.wendy.sh/realms/b") {
+	if !cloudaccess.SameIssuerOrigin("https://auth.wendy.sh/realms/a", "https://auth.wendy.sh/realms/b") {
 		t.Fatal("same host+scheme, different path should match")
 	}
-	if sameIssuerOrigin("https://auth.wendy.sh/realms/a", "https://other.wendy.sh/realms/a") {
+	if cloudaccess.SameIssuerOrigin("https://auth.wendy.sh/realms/a", "https://other.wendy.sh/realms/a") {
 		t.Fatal("different host must not match")
 	}
-	if sameIssuerOrigin("not a url", "https://auth.wendy.sh") {
+	if cloudaccess.SameIssuerOrigin("not a url", "https://auth.wendy.sh") {
 		t.Fatal("unparseable issuer must not match")
 	}
 }

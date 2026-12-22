@@ -15,10 +15,10 @@ func (e *deviceIdentityRefusalError) RefusedIdentityTarget() string {
 func (e cloudCertError) CloudCertificateUnauthorized() bool {
 	return e.code == cloudpb.CertificateErrorCode_CERTIFICATE_ERROR_UNAUTHORIZED
 }
-func (e renewUnavailableError) NeedsFreshCertificate() bool { return e.needsFreshCert }
-func (orgMismatchDeviceError) OrganizationMismatch()        {}
-func (oidcSignInRefusedError) SignInRefused()               {}
-func (e tlsHandshakeRejectedError) LoginExpired() bool      { return e.expiredLogin != nil }
+
+func (orgMismatchDeviceError) OrganizationMismatch() {}
+
+func (e tlsHandshakeRejectedError) LoginExpired() bool { return e.expiredLogin != nil }
 func (e tlsHandshakeRejectedError) HandshakeFailure() failure.Info {
 	if e.switchStep != "" {
 		return failure.Info{Code: failure.AccountMismatch, Remedy: failure.ChooseAccount}

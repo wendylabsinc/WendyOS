@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -35,11 +36,11 @@ func reissueCurrentCertificate(ctx context.Context, auth *config.AuthConfig) err
 	if err != nil {
 		return err
 	}
-	if current.Name != auth.Name || !sameOAuthSession(current, auth) {
+	if current.Name != auth.Name || !cloudaccess.SameOAuthSession(current, auth) {
 		// A saved selector can use its own still-valid certificate without
 		// spending another context's sign-in or reporting a failed operation.
-		notAfter, expiryErr := leafNotAfterFn(auth.Certificates[0].PemCertificate)
-		if expiryErr == nil && timeNowFn().Before(notAfter) {
+		notAfter, expiryErr := cloudaccess.LeafNotAfterFn(auth.Certificates[0].PemCertificate)
+		if expiryErr == nil && cloudaccess.TimeNowFn().Before(notAfter) {
 			return nil
 		}
 		return fmt.Errorf("certificate belongs to context %q; run 'wendy auth use %s', then 'wendy auth refresh-certs', then retry", auth.Name, auth.Name)
@@ -61,9 +62,9 @@ func reissueCurrentCertificate(ctx context.Context, auth *config.AuthConfig) err
 	err = refreshDefaultCloudCertificateFn(reissueCtx, auth)
 	// Auth may have rotated the handle before issuance or validation failed.
 	// A persistence failure must remain fatal even if the held leaf is valid.
-	// SECURITY: persistOAuthSession uses config.Save's existing platform
+	// SECURITY: cloudaccess.PersistOAuthSession uses config.Save's existing platform
 	// secret store and atomic 0600 config replacement under the auth lock.
-	if saveErr := persistOAuthSession(auth); saveErr != nil {
+	if saveErr := cloudaccess.PersistOAuthSession(auth); saveErr != nil {
 		err = certificatePersistenceError{errors.Join(err, saveErr)}
 	}
 	automaticCertReissue.err = err
@@ -73,16 +74,3 @@ func reissueCurrentCertificate(ctx context.Context, auth *config.AuthConfig) err
 type certificatePersistenceError struct{ error }
 
 func (e certificatePersistenceError) Unwrap() error { return e.error }
-
-func isOIDCSignInRefused(err error) bool {
-	var refusal oidcSignInRefusedError
-	return errors.As(err, &refusal)
-}
-
-type oidcSignInRefusedError struct{ error }
-
-func (e oidcSignInRefusedError) Error() string {
-	return fmt.Sprintf("Auth refused the sign-in session; run 'wendy auth login': %v", e.error)
-}
-
-func (e oidcSignInRefusedError) Unwrap() error { return e.error }

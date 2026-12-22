@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -29,19 +30,19 @@ func TestMeshCertificateRefreshesSelectedSession(t *testing.T) {
 			a := config.AuthConfig{Name: "a", CloudGRPC: "cloud", OAuthIssuer: "https://auth.example", Certificates: []config.CertificateInfo{meshTestCert(tenantA, "operator")}}
 			b := config.AuthConfig{Name: "b", CloudGRPC: "cloud", OAuthIssuer: "https://auth.example", RefreshToken: "original", Certificates: []config.CertificateInfo{meshTestCert(tenantB, "operator")}}
 			setTempConfig(t, &config.Config{CurrentContext: "b", Auth: []config.AuthConfig{a, b}})
-			t.Setenv(renewEndpointEnv, "https://renew.example/v1/renew")
-			oldExpiry, oldRenew, oldRefresh := leafNotAfterFn, renewViaPKICore, refreshDefaultCloudCertificateFn
+			t.Setenv(cloudaccess.RenewEndpointEnv, "https://renew.example/v1/renew")
+			oldExpiry, oldRenew, oldRefresh := cloudaccess.LeafNotAfterFn, cloudaccess.RenewViaPKICore, refreshDefaultCloudCertificateFn
 			t.Cleanup(func() {
-				leafNotAfterFn, renewViaPKICore, refreshDefaultCloudCertificateFn = oldExpiry, oldRenew, oldRefresh
+				cloudaccess.LeafNotAfterFn, cloudaccess.RenewViaPKICore, refreshDefaultCloudCertificateFn = oldExpiry, oldRenew, oldRefresh
 			})
-			leafNotAfterFn = func(leaf string) (time.Time, error) {
+			cloudaccess.LeafNotAfterFn = func(leaf string) (time.Time, error) {
 				if leaf == "fresh-leaf" {
-					return timeNowFn().Add(24 * time.Hour), nil
+					return cloudaccess.TimeNowFn().Add(24 * time.Hour), nil
 				}
-				return timeNowFn().Add(test.lifetime), nil
+				return cloudaccess.TimeNowFn().Add(test.lifetime), nil
 			}
 			renews, refreshes := 0, 0
-			renewViaPKICore = func(_ context.Context, _ string, auth *config.AuthConfig) (string, string, string, error) {
+			cloudaccess.RenewViaPKICore = func(_ context.Context, _ string, auth *config.AuthConfig) (string, string, string, error) {
 				renews++
 				if auth.Name != "b" {
 					t.Fatal("renewed an unselected session")

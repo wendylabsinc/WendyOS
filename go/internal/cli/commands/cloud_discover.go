@@ -11,15 +11,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
+
 	bubbleTable "github.com/charmbracelet/bubbles/table"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
+
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -42,7 +47,7 @@ func newCloudDiscoverCmd() *cobra.Command {
 			}
 			if authCertExpired(auth) {
 				if jsonOutput || !isInteractiveTerminal() {
-					return fmt.Errorf("%w; sign in again to get a new one: wendy auth login", errCertExpired)
+					return fmt.Errorf("%w; sign in again to get a new one: wendy auth login", cloudaccess.ErrCertExpired)
 				}
 				// pickAuthEntry printed the warning and remedy; the view would hide them.
 				return &ReportedExitError{}
@@ -107,8 +112,8 @@ func authCertExpired(auth *config.AuthConfig) bool {
 	if auth == nil || len(auth.Certificates) == 0 {
 		return false
 	}
-	notAfter, err := leafNotAfterFn(auth.Certificates[0].PemCertificate)
-	return err == nil && timeNowFn().After(notAfter)
+	notAfter, err := cloudaccess.LeafNotAfterFn(auth.Certificates[0].PemCertificate)
+	return err == nil && cloudaccess.TimeNowFn().After(notAfter)
 }
 
 func newCloudDiscoverModel(ctx context.Context, auth *config.AuthConfig, brokerURL string, all, pickerMode bool, initialAssets []*cloudpb.Asset) cloudDiscoverModel {
@@ -284,7 +289,7 @@ func (m cloudDiscoverModel) View() string {
 
 	// The view owns the terminal, so the expiry warning has to live in it.
 	if m.certExpired {
-		for _, line := range strings.Split(staleCertificateWarning(errCertExpired), "\n") {
+		for _, line := range strings.Split(staleCertificateWarning(cloudaccess.ErrCertExpired), "\n") {
 			sb.WriteString(m.viewLine(line) + "\n")
 		}
 	}

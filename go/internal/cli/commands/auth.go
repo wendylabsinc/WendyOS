@@ -10,14 +10,17 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 	"io"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
+	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
+
 	qrcode "github.com/skip2/go-qrcode"
 	"github.com/spf13/cobra"
+
 	clitimesync "github.com/wendylabsinc/wendy/go/internal/cli/timesync"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/browseropen"
@@ -454,7 +457,7 @@ func newAuthRefreshCertsCmd() *cobra.Command {
 func refreshCerts(ctx context.Context, all bool) error {
 	// OIDC certificate refresh consumes the same rotating token family as API
 	// refresh. Keep the lock through the final Save, including partial failures.
-	unlock, err := acquireAuthRefreshLock(ctx)
+	unlock, err := cloudaccess.AcquireAuthRefreshLock(ctx)
 	if err != nil {
 		return err
 	}
@@ -599,47 +602,6 @@ func firstAuthEntryForRelogin() *config.AuthConfig {
 	return &cfg.Auth[0]
 }
 
-// certCommonName extracts the Subject CN from a PEM-encoded certificate.
-// It normalizes the input with certs.LeafCertificatePEM first because
-// pki-core certificates can contain trailing ASN.1 bytes that cause
-// x509.ParseCertificate to fail on the raw stored PEM.
-func certCommonName(pemCertificate string) (string, error) {
-	leafPEM, err := certs.LeafCertificatePEM(pemCertificate)
-	if err != nil {
-		return "", fmt.Errorf("normalizing certificate PEM: %w", err)
-	}
-	block, _ := pem.Decode([]byte(leafPEM))
-	if block == nil {
-		return "", fmt.Errorf("decoding certificate PEM")
-	}
-	parsed, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return "", fmt.Errorf("parsing certificate: %w", err)
-	}
-	return parsed.Subject.CommonName, nil
-}
-
-// storedCertIdentityURN builds the authoritative Wendy identity URN from a
-// stored certificate's org/user/asset fields, or "" when there is no positive
-// org id to anchor it (a legacy entry that predates org-scoped identity).
-func storedCertIdentityURN(cert config.CertificateInfo) string {
-	if cert.OrganizationID <= 0 {
-		return ""
-	}
-	if cert.UserID != "" {
-		if strings.Contains(cert.UserID, ":") {
-			// A ':' would make the URN unreadable for every identity parser;
-			// refresh CN-only rather than minting a cert nothing can parse.
-			return ""
-		}
-		return certs.UserURN(int32(cert.OrganizationID), cert.UserID)
-	}
-	if cert.AssetID > 0 {
-		return certs.AssetURN(int32(cert.OrganizationID), int32(cert.AssetID))
-	}
-	return ""
-}
-
 // refreshCertsForAuth renews one auth entry's certificate against pki-core's
 // renew frontend. Cloud is not in this path: it neither mints the certificate
 // nor relays the request. The certificate being replaced is itself the proof of
@@ -662,16 +624,16 @@ func refreshCertsForAuth(ctx context.Context, auth *config.AuthConfig) error {
 	// certificate, and renews only lineages it issued itself. A leaf carrying no
 	// tenant principal is not renewable there by any route, so report that here
 	// rather than spend a round trip to be told the same thing as a bare 403.
-	if _, ok := tenantPrincipalFor(current.PemCertificate); !ok {
-		return errCertNotPKIIssued
+	if _, ok := cloudaccess.TenantPrincipalFor(current.PemCertificate); !ok {
+		return cloudaccess.ErrCertNotPKIIssued
 	}
 
-	endpoint := renewEndpoint(auth)
+	endpoint := cloudaccess.RenewEndpoint(auth)
 	if endpoint == "" {
-		return errNoRenewEndpoint
+		return cloudaccess.ErrNoRenewEndpoint
 	}
 
-	certPEM, chainPEM, keyPEM, err := renewViaPKICore(ctx, endpoint, auth)
+	certPEM, chainPEM, keyPEM, err := cloudaccess.RenewViaPKICore(ctx, endpoint, auth)
 	if err != nil {
 		return err
 	}

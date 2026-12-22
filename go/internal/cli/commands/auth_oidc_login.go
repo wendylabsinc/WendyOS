@@ -1,9 +1,5 @@
 package commands
 
-// The interactive wendy-auth browser round-trip, token persistence, and refresh
-// path. The discovery, PKCE, JWK thumbprint, and DPoP primitives live in
-// auth_oidc.go.
-
 import (
 	"bytes"
 	"context"
@@ -21,8 +17,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/operatormesh"
+
+	// The interactive wendy-auth browser round-trip, token persistence, and refresh
+	// path. The discovery, PKCE, JWK thumbprint, and DPoP primitives live in
+	// auth_oidc.go.
+
 	clitimesync "github.com/wendylabsinc/wendy/go/internal/cli/timesync"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
@@ -113,7 +115,7 @@ func runOIDCLogin(ctx context.Context, opts oidcLoginOptions, hooks oidcLoginHoo
 	// Step 1: explicit realms use discovery immediately. Realm-less login starts
 	// only at the configured authority's fixed global endpoint; discovery waits
 	// until the callback identifies the selected realm.
-	var meta *oidcProviderMetadata
+	var meta *cloudaccess.OIDCProviderMetadata
 	var err error
 	if opts.Issuer != "" {
 		issuer, err := validateRealmIssuer(opts.Issuer, opts.Issuer)
@@ -121,7 +123,7 @@ func runOIDCLogin(ctx context.Context, opts oidcLoginOptions, hooks oidcLoginHoo
 			return fmt.Errorf("realm issuer %q is not a canonical non-system realm issuer", opts.Issuer)
 		}
 		opts.Issuer = issuer
-		meta, err = discoverOIDC(ctx, opts.Issuer)
+		meta, err = cloudaccess.DiscoverOIDC(ctx, opts.Issuer)
 		if err != nil {
 			return err
 		}
@@ -130,7 +132,7 @@ func runOIDCLogin(ctx context.Context, opts oidcLoginOptions, hooks oidcLoginHoo
 		if err != nil {
 			return err
 		}
-		meta = &oidcProviderMetadata{AuthorizationEndpoint: opts.AuthorizationBase + "/authorize"}
+		meta = &cloudaccess.OIDCProviderMetadata{AuthorizationEndpoint: opts.AuthorizationBase + "/authorize"}
 	}
 
 	// Step 2: the key, once the authorization target is settled.
@@ -142,7 +144,7 @@ func runOIDCLogin(ctx context.Context, opts oidcLoginOptions, hooks oidcLoginHoo
 	if err != nil {
 		return fmt.Errorf("parsing generated key: %w", err)
 	}
-	thumbprint, err := operatorJWKThumbprint(key)
+	thumbprint, err := cloudaccess.OperatorJWKThumbprint(key)
 	if err != nil {
 		return fmt.Errorf("computing key thumbprint: %w", err)
 	}
@@ -159,11 +161,11 @@ func runOIDCLogin(ctx context.Context, opts oidcLoginOptions, hooks oidcLoginHoo
 	if err != nil {
 		return err
 	}
-	state, err := randomURLSafe(16)
+	state, err := cloudaccess.RandomURLSafe(16)
 	if err != nil {
 		return fmt.Errorf("generating state: %w", err)
 	}
-	nonce, err := randomURLSafe(16)
+	nonce, err := cloudaccess.RandomURLSafe(16)
 	if err != nil {
 		return fmt.Errorf("generating nonce: %w", err)
 	}
@@ -221,7 +223,7 @@ func runOIDCLogin(ctx context.Context, opts oidcLoginOptions, hooks oidcLoginHoo
 	if opts.Issuer == "" || effectiveIssuer != strings.TrimSuffix(opts.Issuer, "/") {
 		// A realm-less start or browser realm switch discovers only after the
 		// callback issuer passed the authority and canonical-path checks.
-		meta, err = discoverOIDC(ctx, effectiveIssuer)
+		meta, err = cloudaccess.DiscoverOIDC(ctx, effectiveIssuer)
 		if err != nil {
 			return err
 		}
@@ -236,15 +238,15 @@ func runOIDCLogin(ctx context.Context, opts oidcLoginOptions, hooks oidcLoginHoo
 	// Step 7: verify both signed OIDC identity and sender-constrained access.
 	// The nonce binds the ID token to this browser attempt; the access-token
 	// signature makes cnf, audience, issuer, and subject safe to inspect locally.
-	tokenVerifier, err := loadOIDCTokenVerifier(ctx, meta)
+	tokenVerifier, err := cloudaccess.LoadOIDCTokenVerifier(ctx, meta)
 	if err != nil {
 		return err
 	}
-	subject, err := verifyIDToken(tokenVerifier, identityToken, opts.ClientID, nonce)
+	subject, err := cloudaccess.VerifyIDToken(tokenVerifier, identityToken, opts.ClientID, nonce)
 	if err != nil {
 		return err
 	}
-	claims, err := verifyAccessToken(tokenVerifier, identityToken.AccessToken, identityResource, thumbprint)
+	claims, err := cloudaccess.VerifyAccessToken(tokenVerifier, identityToken.AccessToken, identityResource, thumbprint)
 	if err != nil {
 		return fmt.Errorf("verifying pki-core identity access token: %w", err)
 	}
@@ -275,13 +277,13 @@ func runOIDCLogin(ctx context.Context, opts oidcLoginOptions, hooks oidcLoginHoo
 	// Step 9: wendy-auth currently issues one resource audience at a time.
 	// Rotate the same sender-constrained refresh-token family from the PKI
 	// audience to the Cloud API audience, and persist only this API token.
-	cloudToken, err := refreshOIDCToken(
+	cloudToken, err := cloudaccess.RefreshOIDCToken(
 		ctx, key, meta, nil, opts.ClientID, identityToken.RefreshToken, cloudResource,
 	)
 	if err != nil {
 		return fmt.Errorf("obtaining Cloud API token after certificate enrollment: %w", err)
 	}
-	cloudClaims, err := verifyAccessToken(tokenVerifier, cloudToken.AccessToken, cloudResource, thumbprint)
+	cloudClaims, err := cloudaccess.VerifyAccessToken(tokenVerifier, cloudToken.AccessToken, cloudResource, thumbprint)
 	if err != nil {
 		return fmt.Errorf("verifying Cloud API access token: %w", err)
 	}
@@ -352,7 +354,7 @@ func runOIDCLogin(ctx context.Context, opts oidcLoginOptions, hooks oidcLoginHoo
 // same operator on the same session; another principal starts without one.
 func keepRegistryKey(cfg *config.Config, entry *config.AuthConfig) {
 	for _, prior := range cfg.Auth {
-		if sameOAuthSession(&prior, entry) && len(prior.Certificates) > 0 && prior.Certificates[0].PrincipalURI == entry.Certificates[0].PrincipalURI {
+		if cloudaccess.SameOAuthSession(&prior, entry) && len(prior.Certificates) > 0 && prior.Certificates[0].PrincipalURI == entry.Certificates[0].PrincipalURI {
 			entry.RegistryPrivateKey, entry.RegistryKeyID = prior.RegistryPrivateKey, prior.RegistryKeyID
 		}
 	}
@@ -372,7 +374,7 @@ func requestPKIIdentityCertificate(
 	if accessToken == "" {
 		return config.CertificateInfo{}, fmt.Errorf("requesting pki-core identity certificate: access token is empty")
 	}
-	htu, err := canonicalHTU(endpoint)
+	htu, err := cloudaccess.CanonicalHTU(endpoint)
 	if err != nil {
 		return config.CertificateInfo{}, err
 	}
@@ -455,7 +457,7 @@ func requestPKIIdentityCertificate(
 	if expectedTenant != "" && identity.TenantUUID != expectedTenant {
 		return config.CertificateInfo{}, fmt.Errorf("pki-core returned tenant %q while renewing tenant %q", identity.TenantUUID, expectedTenant)
 	}
-	if err := checkIssuedValidity(leaf, timeNowFn()); err != nil {
+	if err := checkIssuedValidity(leaf, cloudaccess.TimeNowFn()); err != nil {
 		return config.CertificateInfo{}, err
 	}
 	return config.CertificateInfo{
@@ -512,7 +514,7 @@ func refreshOIDCCertificate(ctx context.Context, auth *config.AuthConfig, lite b
 		return fmt.Errorf("loading OAuth refresh token: %w", err)
 	}
 	if refreshToken == "" {
-		return oidcSignInRefusedError{errors.New("the saved session has no refresh token")}
+		return cloudaccess.SignInRefused(errors.New("the saved session has no refresh token"))
 	}
 	privateKeyPEM, err := auth.OAuthDPoPKey()
 	if err != nil {
@@ -522,11 +524,11 @@ func refreshOIDCCertificate(ctx context.Context, auth *config.AuthConfig, lite b
 	if err != nil {
 		return fmt.Errorf("parsing OAuth DPoP key: %w", err)
 	}
-	thumbprint, err := operatorJWKThumbprint(key)
+	thumbprint, err := cloudaccess.OperatorJWKThumbprint(key)
 	if err != nil {
 		return fmt.Errorf("computing OAuth DPoP thumbprint: %w", err)
 	}
-	meta, err := discoverOIDC(ctx, auth.OAuthIssuer)
+	meta, err := cloudaccess.DiscoverOIDC(ctx, auth.OAuthIssuer)
 	if err != nil {
 		return err
 	}
@@ -539,7 +541,7 @@ func refreshOIDCCertificate(ctx context.Context, auth *config.AuthConfig, lite b
 		identityEndpoint = defaultDevPKIIdentityEndpoint
 	}
 
-	identityToken, err := refreshOIDCToken(
+	identityToken, err := cloudaccess.RefreshOIDCToken(
 		ctx, key, meta, auth, auth.OAuthClientID, refreshToken, identityResource,
 	)
 	if err != nil {
@@ -553,11 +555,11 @@ func refreshOIDCCertificate(ctx context.Context, auth *config.AuthConfig, lite b
 	if err := persistRotatedOAuthToken(auth, identityToken.RefreshToken); err != nil {
 		return err
 	}
-	tokenVerifier, err := loadOIDCTokenVerifier(ctx, meta)
+	tokenVerifier, err := cloudaccess.LoadOIDCTokenVerifier(ctx, meta)
 	if err != nil {
 		return err
 	}
-	claims, err := verifyAccessToken(tokenVerifier, identityToken.AccessToken, identityResource, thumbprint)
+	claims, err := cloudaccess.VerifyAccessToken(tokenVerifier, identityToken.AccessToken, identityResource, thumbprint)
 	if err != nil {
 		return fmt.Errorf("verifying pki-core identity token: %w", err)
 	}
@@ -592,12 +594,12 @@ func refreshOIDCCertificate(ctx context.Context, auth *config.AuthConfig, lite b
 		if err != nil {
 			return err
 		}
-		margin := certificateRenewalMargin(certInfo.PemCertificate)
-		if leaf.NotAfter.Sub(timeNowFn()) <= margin {
+		margin := cloudaccess.CertificateRenewalMargin(certInfo.PemCertificate)
+		if leaf.NotAfter.Sub(cloudaccess.TimeNowFn()) <= margin {
 			return fmt.Errorf("The replacement certificate is already inside its %s renewal margin. Try again later.", margin)
 		}
 	}
-	cloudToken, err := refreshOIDCToken(
+	cloudToken, err := cloudaccess.RefreshOIDCToken(
 		ctx, key, meta, auth, auth.OAuthClientID, identityToken.RefreshToken, auth.OAuthResource,
 	)
 	if err != nil {
@@ -608,7 +610,7 @@ func refreshOIDCCertificate(ctx context.Context, auth *config.AuthConfig, lite b
 			return err
 		}
 	}
-	cloudClaims, err := verifyAccessToken(tokenVerifier, cloudToken.AccessToken, auth.OAuthResource, thumbprint)
+	cloudClaims, err := cloudaccess.VerifyAccessToken(tokenVerifier, cloudToken.AccessToken, auth.OAuthResource, thumbprint)
 	if err != nil {
 		return fmt.Errorf("verifying refreshed Cloud API token: %w", err)
 	}
@@ -633,100 +635,14 @@ func refreshOIDCCertificate(ctx context.Context, auth *config.AuthConfig, lite b
 // when an older certificate is usable: this handle has already rotated.
 func persistRotatedOAuthToken(auth *config.AuthConfig, token string) error {
 	auth.RefreshToken = token
-	if err := persistOAuthSession(auth); err != nil {
+	if err := cloudaccess.PersistOAuthSession(auth); err != nil {
 		return certificatePersistenceError{err}
 	}
 	return nil
 }
 
-// oauthAccessTokenFreshFor reports whether the stored access token stays valid
-// for longer than d.
-func oauthAccessTokenFreshFor(auth *config.AuthConfig, d time.Duration) bool {
-	expiresAt, err := time.Parse(time.RFC3339, auth.OAuthExpiresAt)
-	return err == nil && time.Until(expiresAt) > d
-}
-
-func ensureOAuthAccessToken(ctx context.Context, auth *config.AuthConfig) error {
-	if oauthAccessTokenFreshFor(auth, 90*time.Second) {
-		return nil
-	}
-	unlock, err := acquireAuthRefreshLock(ctx)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	if err := reloadOAuthSession(auth); err != nil {
-		return err
-	}
-	if err := requireAppTunnelOperator(ctx, auth); err != nil {
-		return err
-	}
-	// The process that held the lock may already have consumed our old token.
-	if oauthAccessTokenFreshFor(auth, 90*time.Second) {
-		return nil
-	}
-	if auth.ServiceAccount != "" {
-		return remintServiceAccountSession(ctx, auth)
-	}
-	refreshToken, err := auth.OAuthRefreshToken()
-	if err != nil {
-		return fmt.Errorf("loading OAuth refresh token: %w", err)
-	}
-	if refreshToken == "" {
-		return oidcSignInRefusedError{errors.New("the saved session has no refresh token")}
-	}
-	keyPEM, err := auth.OAuthDPoPKey()
-	if err != nil {
-		return fmt.Errorf("loading OAuth DPoP key: %w", err)
-	}
-	key, err := certs.ParseSigningPrivateKeyPEM([]byte(keyPEM))
-	if err != nil {
-		return fmt.Errorf("parsing OAuth DPoP key: %w", err)
-	}
-	meta, err := discoverOIDC(ctx, auth.OAuthIssuer)
-	if err != nil {
-		return err
-	}
-	token, err := refreshOIDCToken(ctx, key, meta, auth, auth.OAuthClientID, refreshToken, auth.OAuthResource)
-	if err != nil {
-		return fmt.Errorf("refreshing OAuth session: %w", err)
-	}
-	thumbprint, err := operatorJWKThumbprint(key)
-	if err != nil {
-		return fmt.Errorf("computing OAuth DPoP thumbprint: %w", err)
-	}
-	tokenVerifier, err := loadOIDCTokenVerifier(ctx, meta)
-	if err != nil {
-		return err
-	}
-	if _, err := verifyAccessToken(tokenVerifier, token.AccessToken, auth.OAuthResource, thumbprint); err != nil {
-		return fmt.Errorf("verifying refreshed access token: %w", err)
-	}
-	auth.APIKey = token.AccessToken
-	if token.RefreshToken != "" {
-		auth.RefreshToken = token.RefreshToken
-	}
-	auth.OAuthExpiresAt = time.Now().Add(time.Duration(token.ExpiresIn) * time.Second).UTC().Format(time.RFC3339)
-	return persistOAuthSession(auth)
-}
-
-// Callers hold auth-refresh.lock first. config.Update then takes config.lock
-// only around this load/modify/save, so an unrelated writer cannot restore a
-// pre-rotation snapshot. Never acquire the auth lock from an Update callback.
-func persistOAuthSession(auth *config.AuthConfig) error {
-	return config.Update(func(cfg *config.Config) (bool, error) {
-		for i := range cfg.Auth {
-			if sameOAuthSession(&cfg.Auth[i], auth) {
-				cfg.Auth[i] = *auth
-				return true, nil
-			}
-		}
-		return false, fmt.Errorf("OAuth session is no longer present in config")
-	})
-}
-
 // buildAuthorizeURL assembles the authorization request.
-func buildAuthorizeURL(meta *oidcProviderMetadata, clientID, redirectURI, challenge, state, nonce, resource, loginHint string) (string, error) {
+func buildAuthorizeURL(meta *cloudaccess.OIDCProviderMetadata, clientID, redirectURI, challenge, state, nonce, resource, loginHint string) (string, error) {
 	u, err := url.Parse(meta.AuthorizationEndpoint)
 	if err != nil {
 		return "", fmt.Errorf("parsing authorization_endpoint: %w", err)
@@ -763,23 +679,7 @@ func buildAuthorizeURL(meta *oidcProviderMetadata, clientID, redirectURI, challe
 	return u.String(), nil
 }
 
-// audienceContains reports whether `aud` includes want. RFC 7519 §4.1.3 permits
-// either a bare string or an array.
-func audienceContains(aud any, want string) bool {
-	switch v := aud.(type) {
-	case string:
-		return v == want
-	case []any:
-		for _, item := range v {
-			if s, ok := item.(string); ok && s == want {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func printClaims(claims map[string]any, token *oidcTokenResponse) {
+func printClaims(claims map[string]any, token *cloudaccess.OIDCTokenResponse) {
 	fmt.Println()
 	fmt.Println("Access token claims:")
 	for _, k := range []string{"iss", "sub", "org_id", "tenant_uuid", "aud", "scope", "exp"} {

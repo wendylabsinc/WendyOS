@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -135,7 +136,7 @@ func TestEnrollmentExpiredCredentialsStopBeforeDeviceAccess(t *testing.T) {
 			cmd := newDeviceEnrollCmd()
 			// No device or name is supplied. Auth must fail first.
 			err := cmd.RunE(cmd, nil)
-			if !errors.Is(err, errCertExpired) {
+			if !errors.Is(err, cloudaccess.ErrCertExpired) {
 				t.Fatalf("expected expiry before device access, got %v", err)
 			}
 			for _, want := range []string{"expired on", "wendy auth login --email <your-email>", "no logout is needed"} {
@@ -144,12 +145,12 @@ func TestEnrollmentExpiredCredentialsStopBeforeDeviceAccess(t *testing.T) {
 				}
 			}
 			alias := newCloudEnrollDeviceCmd()
-			if err := alias.RunE(alias, nil); !errors.Is(err, errCertExpired) {
+			if err := alias.RunE(alias, nil); !errors.Is(err, cloudaccess.ErrCertExpired) {
 				t.Fatalf("cloud alias must also check expiry before device access: %v", err)
 			}
 			// Direct callers must also stop before dereferencing the device or
 			// prompting for a name, regardless of enrollment protocol.
-			if err := runEnrollDevice(context.Background(), nil, auth, "", 0); !errors.Is(err, errCertExpired) {
+			if err := runEnrollDevice(context.Background(), nil, auth, "", 0); !errors.Is(err, cloudaccess.ErrCertExpired) {
 				t.Fatalf("direct enrollment: %v", err)
 			}
 		})
@@ -180,7 +181,7 @@ func TestPrepareEnrollmentAuthDoesNotLoginWithoutInteractiveConsent(t *testing.T
 				auth.OAuthIssuer = ""
 			}
 			_, err := prepareEnrollmentAuth(context.Background(), auth)
-			if !errors.Is(err, errCertExpired) {
+			if !errors.Is(err, cloudaccess.ErrCertExpired) {
 				t.Fatalf("expected actionable expiry error, got %v", err)
 			}
 			// Only a person who was asked can decline; an install then goes on
@@ -252,7 +253,7 @@ func TestPrepareEnrollmentAuthOIDCRelogin(t *testing.T) {
 					t.Fatalf("lost login error: %v", err)
 				}
 			case "still expired":
-				if !errors.Is(err, errCertExpired) {
+				if !errors.Is(err, cloudaccess.ErrCertExpired) {
 					t.Fatalf("expired credentials accepted: %v", err)
 				}
 			case "different tenant":

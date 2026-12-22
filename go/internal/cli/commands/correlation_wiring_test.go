@@ -8,13 +8,14 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest/cloudrequesttest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest/cloudrequesttest"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 )
 
@@ -40,23 +41,23 @@ func TestServiceHTTPFailuresCarryTheReceivedCorrelationID(t *testing.T) {
 			return err
 		}},
 		{"OIDC discovery", 500, func(base string) error {
-			_, err := discoverOIDC(ctx, base)
+			_, err := cloudaccess.DiscoverOIDC(ctx, base)
 			return err
 		}},
 		{"token endpoint 400", 400, func(base string) error {
-			_, err := exchangeDPoPToken(ctx, key, base, base+"/token", url.Values{})
+			_, err := cloudaccess.ExchangeDPoPToken(ctx, key, base, base+"/token", url.Values{})
 			return err
 		}},
 		{"token endpoint other status", 401, func(base string) error {
-			_, err := exchangeDPoPToken(ctx, key, base, base+"/token", url.Values{})
+			_, err := cloudaccess.ExchangeDPoPToken(ctx, key, base, base+"/token", url.Values{})
 			return err
 		}},
 		{"service-account token", 500, func(base string) error {
-			_, err := postForToken(ctx, base, base+"/token", "application/json", nil)
+			_, err := cloudaccess.PostForToken(ctx, base, base+"/token", "application/json", nil)
 			return err
 		}},
 		{"issuer JWKS", 500, func(base string) error {
-			_, err := loadOIDCTokenVerifier(ctx, &oidcProviderMetadata{Issuer: base, JWKSURI: base + "/jwks"})
+			_, err := cloudaccess.LoadOIDCTokenVerifier(ctx, &cloudaccess.OIDCProviderMetadata{Issuer: base, JWKSURI: base + "/jwks"})
 			return err
 		}},
 		{"pki-core identity", 500, func(base string) error {
@@ -66,12 +67,12 @@ func TestServiceHTTPFailuresCarryTheReceivedCorrelationID(t *testing.T) {
 		}},
 		{"pki-core renew", 500, func(base string) error {
 			csrPEM, _ := proofTestCSR(t)
-			orig := renewCSRForFn
-			renewCSRForFn = func(config.CertificateInfo) (string, string, error) { return csrPEM, "key-pem", nil }
-			defer func() { renewCSRForFn = orig }()
+			orig := cloudaccess.RenewCSRForFn
+			cloudaccess.RenewCSRForFn = func(config.CertificateInfo) (string, string, error) { return csrPEM, "key-pem", nil }
+			defer func() { cloudaccess.RenewCSRForFn = orig }()
 			renewKey, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 			auth := &config.AuthConfig{Certificates: []config.CertificateInfo{proofTestCert(t, renewKey)}}
-			_, _, _, err := renewViaPKICoreImpl(ctx, base+"/v1/renew", auth)
+			_, _, _, err := cloudaccess.RenewViaPKICoreImpl(ctx, base+"/v1/renew", auth)
 			return err
 		}},
 	} {
@@ -94,11 +95,11 @@ func TestOIDCEndpointOffTheIssuerHostGetsNoCorrelationID(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := cloudrequesttest.HTTP(t, 500)
-	_, err = exchangeDPoPToken(context.Background(), key, "https://auth.example/realms/acme", srv.Addr+"/token", url.Values{})
+	_, err = cloudaccess.ExchangeDPoPToken(context.Background(), key, "https://auth.example/realms/acme", srv.Addr+"/token", url.Values{})
 	if id := cloudrequest.ErrorCorrelationID(err); err == nil || id != "" {
 		t.Fatalf("error %v names correlation id %q, want none", err, id)
 	}
-	_, err = loadOIDCTokenVerifier(context.Background(), &oidcProviderMetadata{Issuer: "https://auth.example/realms/acme", JWKSURI: srv.Addr + "/jwks"})
+	_, err = cloudaccess.LoadOIDCTokenVerifier(context.Background(), &cloudaccess.OIDCProviderMetadata{Issuer: "https://auth.example/realms/acme", JWKSURI: srv.Addr + "/jwks"})
 	if id := cloudrequest.ErrorCorrelationID(err); err == nil || id != "" {
 		t.Fatalf("error %v names correlation id %q, want none", err, id)
 	}

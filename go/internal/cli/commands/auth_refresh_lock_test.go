@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/dialfailure"
 )
@@ -35,7 +36,7 @@ func rotatingOAuthSession(t *testing.T) (*config.AuthConfig, *atomic.Int32) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	thumbprint, err := operatorJWKThumbprint(key)
+	thumbprint, err := cloudaccess.OperatorJWKThumbprint(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,14 +49,14 @@ func rotatingOAuthSession(t *testing.T) (*config.AuthConfig, *atomic.Int32) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/.well-known/openid-configuration" {
-			_ = json.NewEncoder(w).Encode(oidcProviderMetadata{
+			_ = json.NewEncoder(w).Encode(cloudaccess.OIDCProviderMetadata{
 				Issuer: issuer, AuthorizationEndpoint: issuer + "/authorize", TokenEndpoint: issuer + "/token",
 				JWKSURI: issuer + "/jwks",
 			})
 			return
 		}
 		if r.URL.Path == "/jwks" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []oidcJWK{testES256JWK(authority, "authority")}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []cloudaccess.OIDCJWK{testES256JWK(authority, "authority")}})
 			return
 		}
 		if r.URL.Path != "/token" || r.Method != http.MethodPost {
@@ -75,7 +76,7 @@ func rotatingOAuthSession(t *testing.T) (*config.AuthConfig, *atomic.Int32) {
 			"iss": issuer, "aud": "https://cloud.example/api", "sub": "user-1",
 			"exp": time.Now().Add(time.Hour).Unix(), "cnf": map[string]string{"jkt": thumbprint},
 		}
-		_ = json.NewEncoder(w).Encode(oidcTokenResponse{
+		_ = json.NewEncoder(w).Encode(cloudaccess.OIDCTokenResponse{
 			AccessToken: testES256Token(t, authority, "authority", claims), RefreshToken: "refresh-2", ExpiresIn: 3600, TokenType: "DPoP",
 		})
 	}))
@@ -234,14 +235,14 @@ func TestOAuthRefreshAcrossProcesses(t *testing.T) {
 
 func TestOAuthRefreshLockCancellation(t *testing.T) {
 	auth, calls := rotatingOAuthSession(t)
-	unlock, err := acquireAuthRefreshLock(context.Background())
+	unlock, err := cloudaccess.AcquireAuthRefreshLock(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if err := ensureOAuthAccessToken(ctx, auth); !errors.Is(err, context.DeadlineExceeded) {
+	if err := cloudaccess.EnsureCloudAccessToken(ctx, auth); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected cancellable lock wait, got %v", err)
 	}
 	if calls.Load() != 0 {
@@ -259,7 +260,7 @@ func TestOAuthRefreshRejectsRemovedSession(t *testing.T) {
 	if err := config.Save(&config.Config{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureOAuthAccessToken(context.Background(), auth); err == nil || !strings.Contains(err.Error(), "no longer present") {
+	if err := cloudaccess.EnsureCloudAccessToken(context.Background(), auth); err == nil || !strings.Contains(err.Error(), "no longer present") {
 		t.Fatalf("missing session error = %v", err)
 	}
 	if calls.Load() != 0 {
@@ -283,7 +284,7 @@ func TestOAuthRefreshPersistsOnlySelectedSession(t *testing.T) {
 			if err := config.Save(&config.Config{Auth: []config.AuthConfig{other, *auth}}); err != nil {
 				t.Fatal(err)
 			}
-			if err := ensureOAuthAccessToken(context.Background(), auth); err != nil {
+			if err := cloudaccess.EnsureCloudAccessToken(context.Background(), auth); err != nil {
 				t.Fatal(err)
 			}
 			cfg, err := config.Load()
@@ -330,7 +331,7 @@ func TestOAuthCheckpointSerializesWithConfigUpdateAcrossProcesses(t *testing.T) 
 	if !scanner.Scan() || scanner.Text() != "ready" {
 		t.Fatalf("config writer did not reach locked snapshot: %q (%v)", scanner.Text(), scanner.Err())
 	}
-	unlock, err := acquireAuthRefreshLock(ctx)
+	unlock, err := cloudaccess.AcquireAuthRefreshLock(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,22 +392,22 @@ func TestRefusedRefreshTokenIsNeverPresentedAgain(t *testing.T) {
 	ctx := context.Background()
 	for i := range 3 {
 		err := checkRefreshedCloudContext(ctx, auth)
-		if !isOIDCSignInRefused(err) || !strings.Contains(err.Error(), "wendy auth login") {
+		if !cloudaccess.IsOIDCSignInRefused(err) || !strings.Contains(err.Error(), "wendy auth login") {
 			t.Fatalf("attempt %d: err = %v, want a sign-in-again refusal", i, err)
 		}
 	}
 	// A later process has no memory of the refusal; only the saved session does.
-	refreshGate.Lock()
-	clear(refreshGate.refused)
-	clear(refreshGate.retry)
-	refreshGate.Unlock()
-	if err := checkRefreshedCloudContext(ctx, auth); !isOIDCSignInRefused(err) {
+	cloudaccess.RefreshGate.Lock()
+	clear(cloudaccess.RefreshGate.Refused)
+	clear(cloudaccess.RefreshGate.Retry)
+	cloudaccess.RefreshGate.Unlock()
+	if err := checkRefreshedCloudContext(ctx, auth); !cloudaccess.IsOIDCSignInRefused(err) {
 		t.Fatalf("new process: err = %v, want a sign-in-again refusal", err)
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("refused refresh token presented %d times, want 1", calls.Load())
 	}
-	if dialfailure.Describe(errors.New("x")).Remedy == dialfailure.Describe(fmt.Errorf("w: %w", oidcSignInRefusedError{errInvalidGrant})).Remedy {
+	if dialfailure.Describe(errors.New("x")).Remedy == dialfailure.Describe(fmt.Errorf("w: %w", cloudaccess.SignInRefused(cloudaccess.ErrInvalidGrant))).Remedy {
 		t.Fatal("the app is not told to sign in again")
 	}
 }
@@ -420,12 +421,12 @@ func TestRefusedRefreshTokenLeavesNewerSessionAlone(t *testing.T) {
 	newer := *auth
 	newer.RefreshToken, newer.APIKey = "fresh-b", "api-b"
 	seedConfig(t, &config.Config{Auth: []config.AuthConfig{newer}})
-	meta := &oidcProviderMetadata{Issuer: auth.OAuthIssuer, TokenEndpoint: auth.OAuthIssuer + "/token"}
+	meta := &cloudaccess.OIDCProviderMetadata{Issuer: auth.OAuthIssuer, TokenEndpoint: auth.OAuthIssuer + "/token"}
 	key, err := certs.ParseSigningPrivateKeyPEM([]byte(auth.DPoPPrivateKey))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := refreshOIDCToken(context.Background(), key, meta, &stale, "wendy-cli", "refused-1", ""); !isOIDCSignInRefused(err) {
+	if _, err := cloudaccess.RefreshOIDCToken(context.Background(), key, meta, &stale, "wendy-cli", "refused-1", ""); !cloudaccess.IsOIDCSignInRefused(err) {
 		t.Fatalf("err = %v, want a refusal", err)
 	}
 	cfg, err := config.Load()
@@ -465,10 +466,10 @@ func TestRefreshBackoffOnlyWhenAuthIsBusy(t *testing.T) {
 		calls *atomic.Int32
 		want  int32
 	}{{"/token", &busy, 1}, {"/drop", &dropped, 3}} {
-		meta := &oidcProviderMetadata{Issuer: server.URL, TokenEndpoint: server.URL + tc.path}
+		meta := &cloudaccess.OIDCProviderMetadata{Issuer: server.URL, TokenEndpoint: server.URL + tc.path}
 		for range 3 {
-			_, err := refreshOIDCToken(context.Background(), testKey(t), meta, saved, "wendy-cli", "busy-1", "")
-			if err == nil || isOIDCSignInRefused(err) {
+			_, err := cloudaccess.RefreshOIDCToken(context.Background(), testKey(t), meta, saved, "wendy-cli", "busy-1", "")
+			if err == nil || cloudaccess.IsOIDCSignInRefused(err) {
 				t.Fatalf("%s: err = %v, want a retryable failure", tc.path, err)
 			}
 		}
@@ -476,9 +477,9 @@ func TestRefreshBackoffOnlyWhenAuthIsBusy(t *testing.T) {
 			t.Fatalf("%s: Auth contacted %d times, want %d", tc.path, got, tc.want)
 		}
 	}
-	refreshGate.Lock()
-	wait := time.Until(refreshGate.retry[server.URL+"/token busy-1"].at)
-	refreshGate.Unlock()
+	cloudaccess.RefreshGate.Lock()
+	wait := time.Until(cloudaccess.RefreshGate.Retry[server.URL+"/token busy-1"].At)
+	cloudaccess.RefreshGate.Unlock()
 	if wait < 100*time.Second {
 		t.Fatalf("Retry-After: 120 not honoured, waiting %s", wait)
 	}

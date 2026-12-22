@@ -9,13 +9,15 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"google.golang.org/grpc"
-
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"google.golang.org/grpc"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -246,7 +248,7 @@ func (r *deployRelease) outcome(deployErr error) error {
 
 // withCloud is a variable so tests can hand calls to a fake Cloud.
 var withCloud = func(ctx context.Context, auth *config.AuthConfig, call func(context.Context, grpc.ClientConnInterface) error) error {
-	return cloudsession.With(ctx, auth, ensureOAuthAccessToken, call)
+	return cloudsession.With(ctx, auth, cloudaccess.EnsureCloudAccessToken, call)
 }
 
 type deployReleaseKey struct{}

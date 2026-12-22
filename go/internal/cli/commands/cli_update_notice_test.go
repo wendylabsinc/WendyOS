@@ -14,13 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
-	"github.com/wendylabsinc/wendy/go/internal/shared/pluginmode"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cliupdate"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/pluginmode"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 )
 
@@ -401,7 +403,7 @@ func TestCLIUpdateNoticeDoesNotWaitForAuthRefresh(t *testing.T) {
 	previous := confirmCLIUpdate
 	confirmCLIUpdate = func(*cobra.Command, string) (bool, error) { return false, nil }
 	t.Cleanup(func() { confirmCLIUpdate = previous })
-	unlock, err := acquireAuthRefreshLock(context.Background())
+	unlock, err := cloudaccess.AcquireAuthRefreshLock(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

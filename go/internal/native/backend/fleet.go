@@ -2,10 +2,11 @@ package backend
 
 import (
 	"context"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
 
 	"github.com/wendylabsinc/wendy/go/fleet"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
@@ -52,7 +53,7 @@ func fetchFleetAssets(ctx context.Context, fetch func(context.Context, bool) ([]
 // savedAccounts is the existing products' only refresh policy for fleet
 // and campaign access. SDK consumers supply their own session callbacks.
 func savedAccounts() accountops.Services {
-	return accountops.Services{Refresh: commands.EnsureCloudAccessToken}
+	return accountops.Services{Refresh: cloudaccess.EnsureCloudAccessToken}
 }
 
 // SavedFleet binds native fleet requests to their explicit saved accounts.

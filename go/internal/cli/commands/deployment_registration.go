@@ -7,9 +7,10 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
-
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -21,7 +22,7 @@ func registerDeviceApps(ctx context.Context, provisioning deploymentProvisioning
 }
 
 func registerAppsWithCloud(ctx context.Context, auth *config.AuthConfig, device *agentpb.ProvisionedResponse, appIDs []string) error {
-	return (accountops.Services{Refresh: EnsureCloudAccessToken, Report: cliLogln}).RegisterApps(ctx, auth, device, appIDs)
+	return (accountops.Services{Refresh: cloudaccess.EnsureCloudAccessToken, Report: cliLogln}).RegisterApps(ctx, auth, device, appIDs)
 }
 func registerCloudApps(ctx context.Context, conn *grpcclient.AgentConnection, appIDs []string, skip bool) error {
 	if skip {

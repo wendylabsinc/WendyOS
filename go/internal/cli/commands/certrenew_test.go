@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -21,14 +22,14 @@ func TestCertNeedsRenewal(t *testing.T) {
 		want     bool
 	}{
 		{"fresh, hours left", now.Add(4 * time.Hour), false},
-		{"just outside the lead time", now.Add(renewLeadTime + time.Minute), false},
-		{"inside the lead time", now.Add(renewLeadTime - time.Minute), true},
+		{"just outside the lead time", now.Add(cloudaccess.RenewLeadTime + time.Minute), false},
+		{"inside the lead time", now.Add(cloudaccess.RenewLeadTime - time.Minute), true},
 		{"already expired", now.Add(-time.Minute), true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := certNeedsRenewal(tc.notAfter, now, renewLeadTime); got != tc.want {
-				t.Errorf("certNeedsRenewal() = %v, want %v", got, tc.want)
+			if got := cloudaccess.CertNeedsRenewal(tc.notAfter, now, cloudaccess.RenewLeadTime); got != tc.want {
+				t.Errorf("cloudaccess.CertNeedsRenewal() = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -39,9 +40,9 @@ func TestSplitLeafAndChain(t *testing.T) {
 	const inter = "-----BEGIN CERTIFICATE-----\nQkJC\n-----END CERTIFICATE-----\n"
 
 	t.Run("leaf and chain are split", func(t *testing.T) {
-		gotLeaf, gotChain, err := splitLeafAndChain(leaf + inter)
+		gotLeaf, gotChain, err := cloudaccess.SplitLeafAndChain(leaf + inter)
 		if err != nil {
-			t.Fatalf("splitLeafAndChain: %v", err)
+			t.Fatalf("cloudaccess.SplitLeafAndChain: %v", err)
 		}
 		if gotLeaf != leaf {
 			t.Errorf("leaf = %q, want %q", gotLeaf, leaf)
@@ -52,9 +53,9 @@ func TestSplitLeafAndChain(t *testing.T) {
 	})
 
 	t.Run("leaf only yields an empty chain", func(t *testing.T) {
-		gotLeaf, gotChain, err := splitLeafAndChain(leaf)
+		gotLeaf, gotChain, err := cloudaccess.SplitLeafAndChain(leaf)
 		if err != nil {
-			t.Fatalf("splitLeafAndChain: %v", err)
+			t.Fatalf("cloudaccess.SplitLeafAndChain: %v", err)
 		}
 		if gotLeaf != leaf || gotChain != "" {
 			t.Errorf("got (%q, %q), want (leaf, empty)", gotLeaf, gotChain)
@@ -62,7 +63,7 @@ func TestSplitLeafAndChain(t *testing.T) {
 	})
 
 	t.Run("no certificate is an error", func(t *testing.T) {
-		if _, _, err := splitLeafAndChain("not pem at all"); err == nil {
+		if _, _, err := cloudaccess.SplitLeafAndChain("not pem at all"); err == nil {
 			t.Fatal("expected an error for a response carrying no certificate")
 		}
 	})
@@ -72,31 +73,31 @@ func TestSplitLeafAndChain(t *testing.T) {
 // the pre-flight persists.
 func stubPreflight(t *testing.T, now time.Time, endpoint string) *config.CertificateInfo {
 	t.Helper()
-	origNow := timeNowFn
-	timeNowFn = func() time.Time { return now }
-	t.Cleanup(func() { timeNowFn = origNow })
+	origNow := cloudaccess.TimeNowFn
+	cloudaccess.TimeNowFn = func() time.Time { return now }
+	t.Cleanup(func() { cloudaccess.TimeNowFn = origNow })
 
-	t.Setenv(renewEndpointEnv, endpoint)
+	t.Setenv(cloudaccess.RenewEndpointEnv, endpoint)
 
 	saved := new(config.CertificateInfo)
-	origPersist := persistRenewedCertificate
-	persistRenewedCertificate = func(_ *config.AuthConfig, updated config.CertificateInfo) error {
+	origPersist := cloudaccess.PersistRenewedCertificate
+	cloudaccess.PersistRenewedCertificate = func(_ *config.AuthConfig, updated config.CertificateInfo) error {
 		*saved = updated
 		return nil
 	}
-	t.Cleanup(func() { persistRenewedCertificate = origPersist })
+	t.Cleanup(func() { cloudaccess.PersistRenewedCertificate = origPersist })
 	return saved
 }
 
 func stubRenewCall(t *testing.T, certPEM, chainPEM, keyPEM string, err error) *int {
 	t.Helper()
 	calls := new(int)
-	orig := renewViaPKICore
-	renewViaPKICore = func(context.Context, string, *config.AuthConfig) (string, string, string, error) {
+	orig := cloudaccess.RenewViaPKICore
+	cloudaccess.RenewViaPKICore = func(context.Context, string, *config.AuthConfig) (string, string, string, error) {
 		*calls++
 		return certPEM, chainPEM, keyPEM, err
 	}
-	t.Cleanup(func() { renewViaPKICore = orig })
+	t.Cleanup(func() { cloudaccess.RenewViaPKICore = orig })
 	return calls
 }
 
@@ -112,9 +113,9 @@ func TestEnsureFreshCertificate(t *testing.T) {
 
 	stubLeafExpiry := func(t *testing.T, notAfter time.Time, err error) {
 		t.Helper()
-		orig := leafNotAfterFn
-		leafNotAfterFn = func(string) (time.Time, error) { return notAfter, err }
-		t.Cleanup(func() { leafNotAfterFn = orig })
+		orig := cloudaccess.LeafNotAfterFn
+		cloudaccess.LeafNotAfterFn = func(string) (time.Time, error) { return notAfter, err }
+		t.Cleanup(func() { cloudaccess.LeafNotAfterFn = orig })
 	}
 
 	t.Run("fresh certificate is left alone", func(t *testing.T) {
@@ -122,8 +123,8 @@ func TestEnsureFreshCertificate(t *testing.T) {
 		calls := stubRenewCall(t, "", "", "", nil)
 		stubLeafExpiry(t, now.Add(4*time.Hour), nil)
 
-		if err := ensureFreshCertificate(context.Background(), authWithLeaf()); err != nil {
-			t.Fatalf("ensureFreshCertificate() = %v, want nil", err)
+		if err := cloudaccess.EnsureFreshCertificate(context.Background(), authWithLeaf()); err != nil {
+			t.Fatalf("cloudaccess.EnsureFreshCertificate() = %v, want nil", err)
 		}
 		if *calls != 0 {
 			t.Errorf("renew calls = %d, want 0 for a fresh certificate", *calls)
@@ -136,8 +137,8 @@ func TestEnsureFreshCertificate(t *testing.T) {
 		stubLeafExpiry(t, now.Add(time.Minute), nil)
 
 		auth := authWithLeaf()
-		if err := ensureFreshCertificate(context.Background(), auth); err != nil {
-			t.Fatalf("ensureFreshCertificate() = %v, want nil", err)
+		if err := cloudaccess.EnsureFreshCertificate(context.Background(), auth); err != nil {
+			t.Fatalf("cloudaccess.EnsureFreshCertificate() = %v, want nil", err)
 		}
 		if *calls != 1 {
 			t.Fatalf("renew calls = %d, want 1", *calls)
@@ -158,9 +159,9 @@ func TestEnsureFreshCertificate(t *testing.T) {
 		calls := stubRenewCall(t, "", "", "", nil)
 		stubLeafExpiry(t, now.Add(-time.Minute), nil)
 
-		err := ensureFreshCertificate(context.Background(), authWithLeaf())
-		if !errors.Is(err, errCertExpired) {
-			t.Fatalf("ensureFreshCertificate() = %v, want errCertExpired", err)
+		err := cloudaccess.EnsureFreshCertificate(context.Background(), authWithLeaf())
+		if !errors.Is(err, cloudaccess.ErrCertExpired) {
+			t.Fatalf("cloudaccess.EnsureFreshCertificate() = %v, want cloudaccess.ErrCertExpired", err)
 		}
 		if *calls != 0 {
 			t.Errorf("renew calls = %d, want 0: past expiry the renew frontend needs a grant", *calls)
@@ -172,8 +173,8 @@ func TestEnsureFreshCertificate(t *testing.T) {
 		calls := stubRenewCall(t, "", "", "", nil)
 		stubLeafExpiry(t, now.Add(time.Minute), nil)
 
-		if err := ensureFreshCertificate(context.Background(), authWithLeaf()); err != nil {
-			t.Fatalf("ensureFreshCertificate() = %v, want nil when nothing is configured to renew against", err)
+		if err := cloudaccess.EnsureFreshCertificate(context.Background(), authWithLeaf()); err != nil {
+			t.Fatalf("cloudaccess.EnsureFreshCertificate() = %v, want nil when nothing is configured to renew against", err)
 		}
 		if *calls != 0 {
 			t.Errorf("renew calls = %d, want 0", *calls)
@@ -182,17 +183,17 @@ func TestEnsureFreshCertificate(t *testing.T) {
 
 	t.Run("denial is surfaced, not swallowed", func(t *testing.T) {
 		stubPreflight(t, now, "https://renew.example:8451/v1/renew")
-		denial := renewUnavailableError{reason: "this certificate is not renewable, or its renewal budget is used up", detail: "renewal budget exhausted"}
+		denial := cloudaccess.RenewUnavailableError{Reason: "this certificate is not renewable, or its renewal budget is used up", Detail: "renewal budget exhausted"}
 		stubRenewCall(t, "", "", "", denial)
 		stubLeafExpiry(t, now.Add(time.Minute), nil)
 
-		err := ensureFreshCertificate(context.Background(), authWithLeaf())
-		var got renewUnavailableError
+		err := cloudaccess.EnsureFreshCertificate(context.Background(), authWithLeaf())
+		var got cloudaccess.RenewUnavailableError
 		if !errors.As(err, &got) {
-			t.Fatalf("ensureFreshCertificate() = %v, want a renewUnavailableError", err)
+			t.Fatalf("cloudaccess.EnsureFreshCertificate() = %v, want a cloudaccess.RenewUnavailableError", err)
 		}
-		if got.detail != "renewal budget exhausted" {
-			t.Errorf("detail = %q, want the frontend's own detail carried through", got.detail)
+		if got.Detail != "renewal budget exhausted" {
+			t.Errorf("detail = %q, want the frontend's own detail carried through", got.Detail)
 		}
 	})
 
@@ -201,8 +202,8 @@ func TestEnsureFreshCertificate(t *testing.T) {
 		stubRenewCall(t, "", "", "", errors.New("dial tcp: connection refused"))
 		stubLeafExpiry(t, now.Add(time.Minute), nil)
 
-		if err := ensureFreshCertificate(context.Background(), authWithLeaf()); err != nil {
-			t.Fatalf("ensureFreshCertificate() = %v, want nil: the stored cert still has life left", err)
+		if err := cloudaccess.EnsureFreshCertificate(context.Background(), authWithLeaf()); err != nil {
+			t.Fatalf("cloudaccess.EnsureFreshCertificate() = %v, want nil: the stored cert still has life left", err)
 		}
 	})
 
@@ -211,8 +212,8 @@ func TestEnsureFreshCertificate(t *testing.T) {
 		calls := stubRenewCall(t, "", "", "", nil)
 		stubLeafExpiry(t, time.Time{}, errors.New("bad pem"))
 
-		if err := ensureFreshCertificate(context.Background(), authWithLeaf()); err != nil {
-			t.Fatalf("ensureFreshCertificate() = %v, want nil", err)
+		if err := cloudaccess.EnsureFreshCertificate(context.Background(), authWithLeaf()); err != nil {
+			t.Fatalf("cloudaccess.EnsureFreshCertificate() = %v, want nil", err)
 		}
 		if *calls != 0 {
 			t.Errorf("renew calls = %d, want 0", *calls)
@@ -221,11 +222,11 @@ func TestEnsureFreshCertificate(t *testing.T) {
 
 	t.Run("no certificates is a no-op", func(t *testing.T) {
 		stubPreflight(t, now, "https://renew.example:8451/v1/renew")
-		if err := ensureFreshCertificate(context.Background(), &config.AuthConfig{}); err != nil {
-			t.Fatalf("ensureFreshCertificate() = %v, want nil", err)
+		if err := cloudaccess.EnsureFreshCertificate(context.Background(), &config.AuthConfig{}); err != nil {
+			t.Fatalf("cloudaccess.EnsureFreshCertificate() = %v, want nil", err)
 		}
-		if err := ensureFreshCertificate(context.Background(), nil); err != nil {
-			t.Fatalf("ensureFreshCertificate(nil) = %v, want nil", err)
+		if err := cloudaccess.EnsureFreshCertificate(context.Background(), nil); err != nil {
+			t.Fatalf("cloudaccess.EnsureFreshCertificate(nil) = %v, want nil", err)
 		}
 	})
 }
@@ -242,7 +243,7 @@ func TestRenewStatusMapping(t *testing.T) {
 		wantDetail string
 	}{
 		{name: "200 returns the renewed chain", status: http.StatusOK,
-			body: renewSuccessBody{Certificate: "-----BEGIN CERTIFICATE-----\nQUFB\n-----END CERTIFICATE-----\n"}},
+			body: cloudaccess.RenewSuccessBody{Certificate: "-----BEGIN CERTIFICATE-----\nQUFB\n-----END CERTIFICATE-----\n"}},
 		{name: "202 needs a grant", status: http.StatusAccepted,
 			body: map[string]string{"detail": "grant required"}, wantErr: true, wantDetail: "grant required"},
 		{name: "403 not renewable or budget used", status: http.StatusForbidden,
@@ -261,7 +262,7 @@ func TestRenewStatusMapping(t *testing.T) {
 				if r.Method != http.MethodPost {
 					t.Errorf("method = %q, want POST", r.Method)
 				}
-				var got renewRequestBody
+				var got cloudaccess.RenewRequestBody
 				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 					t.Errorf("request body did not decode: %v", err)
 				} else if got.CSR == "" {
@@ -275,37 +276,37 @@ func TestRenewStatusMapping(t *testing.T) {
 
 			// Exercise the status mapping without real mTLS: the handshake is
 			// pki-core's possession proof and is covered there, not here.
-			origClient := renewHTTPClientForFn
-			renewHTTPClientForFn = func(config.CertificateInfo) (*http.Client, error) {
+			origClient := cloudaccess.RenewHTTPClientForFn
+			cloudaccess.RenewHTTPClientForFn = func(config.CertificateInfo) (*http.Client, error) {
 				return srv.Client(), nil
 			}
-			t.Cleanup(func() { renewHTTPClientForFn = origClient })
+			t.Cleanup(func() { cloudaccess.RenewHTTPClientForFn = origClient })
 
 			csrPEM, _ := proofTestCSR(t)
-			origCSR := renewCSRForFn
-			renewCSRForFn = func(config.CertificateInfo) (string, string, error) {
+			origCSR := cloudaccess.RenewCSRForFn
+			cloudaccess.RenewCSRForFn = func(config.CertificateInfo) (string, string, error) {
 				return csrPEM, "key-pem", nil
 			}
-			t.Cleanup(func() { renewCSRForFn = origCSR })
+			t.Cleanup(func() { cloudaccess.RenewCSRForFn = origCSR })
 
 			key, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 			auth := &config.AuthConfig{Certificates: []config.CertificateInfo{proofTestCert(t, key)}}
-			certPEM, _, keyPEM, err := renewViaPKICoreImpl(context.Background(), srv.URL+"/v1/renew", auth)
+			certPEM, _, keyPEM, err := cloudaccess.RenewViaPKICoreImpl(context.Background(), srv.URL+"/v1/renew", auth)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("expected an error for status %d", tc.status)
 				}
-				var ru renewUnavailableError
+				var ru cloudaccess.RenewUnavailableError
 				if !errors.As(err, &ru) {
-					t.Fatalf("err = %v, want a renewUnavailableError", err)
+					t.Fatalf("err = %v, want a cloudaccess.RenewUnavailableError", err)
 				}
-				if tc.wantDetail != "" && ru.detail != tc.wantDetail {
-					t.Errorf("detail = %q, want %q", ru.detail, tc.wantDetail)
+				if tc.wantDetail != "" && ru.Detail != tc.wantDetail {
+					t.Errorf("detail = %q, want %q", ru.Detail, tc.wantDetail)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("renewViaPKICore: %v", err)
+				t.Fatalf("cloudaccess.RenewViaPKICore: %v", err)
 			}
 			if certPEM == "" || keyPEM != "key-pem" {
 				t.Errorf("got cert %q key %q, want the renewed leaf and the new key", certPEM, keyPEM)
@@ -336,8 +337,8 @@ func TestRenewEndpointDerivesTheSessionsOwnPKI(t *testing.T) {
 		{name: "no session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(renewEndpointEnv, tc.override)
-			if got := renewEndpoint(tc.auth); got != tc.want {
+			t.Setenv(cloudaccess.RenewEndpointEnv, tc.override)
+			if got := cloudaccess.RenewEndpoint(tc.auth); got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
@@ -347,19 +348,19 @@ func TestRenewEndpointDerivesTheSessionsOwnPKI(t *testing.T) {
 func TestEnsureFreshCertificateDerivesTheRenewEndpoint(t *testing.T) {
 	now := time.Date(2026, 9, 8, 0, 0, 0, 0, time.UTC)
 	stubPreflight(t, now, "")
-	origLeaf := leafNotAfterFn
-	leafNotAfterFn = func(string) (time.Time, error) { return now.Add(time.Minute), nil }
-	t.Cleanup(func() { leafNotAfterFn = origLeaf })
-	origRenew := renewViaPKICore
+	origLeaf := cloudaccess.LeafNotAfterFn
+	cloudaccess.LeafNotAfterFn = func(string) (time.Time, error) { return now.Add(time.Minute), nil }
+	t.Cleanup(func() { cloudaccess.LeafNotAfterFn = origLeaf })
+	origRenew := cloudaccess.RenewViaPKICore
 	var endpoint string
-	renewViaPKICore = func(_ context.Context, e string, _ *config.AuthConfig) (string, string, string, error) {
+	cloudaccess.RenewViaPKICore = func(_ context.Context, e string, _ *config.AuthConfig) (string, string, string, error) {
 		endpoint = e
 		return "leaf", "chain", "key", nil
 	}
-	t.Cleanup(func() { renewViaPKICore = origRenew })
+	t.Cleanup(func() { cloudaccess.RenewViaPKICore = origRenew })
 	auth := authWithLeaf()
 	auth.PKIEndpoint = "https://identity.dev.pki.wendy.sh/v1/identity/certificate"
-	if err := ensureFreshCertificate(context.Background(), auth); err != nil {
+	if err := cloudaccess.EnsureFreshCertificate(context.Background(), auth); err != nil {
 		t.Fatal(err)
 	}
 	if endpoint != "https://renew.dev.pki.wendy.sh/v1/renew" {
@@ -386,7 +387,7 @@ func TestPersistRenewedCertificateSelectsExactSession(t *testing.T) {
 		selected := entries[len(entries)-1]
 		updated := selected.Certificates[0]
 		updated.PemCertificate = "renewed"
-		if err := persistRenewedCertificate(&selected, updated); err != nil {
+		if err := cloudaccess.PersistRenewedCertificate(&selected, updated); err != nil {
 			t.Fatal(err)
 		}
 		got := load()
@@ -412,18 +413,18 @@ func TestCertificateRenewalMarginScalesWithLifetime(t *testing.T) {
 			keyPEM, key := newP256KeyPEM(t)
 			_ = keyPEM
 			leaf := reissueTestLeaf(t, key, testOperatorTenant, testOperatorSubject, now, now.Add(tc.lifetime))
-			margin := certificateRenewalMargin(leaf)
+			margin := cloudaccess.CertificateRenewalMargin(leaf)
 			if margin != tc.margin {
 				t.Fatalf("margin=%s want %s", margin, tc.margin)
 			}
 			expiry := now.Add(tc.lifetime)
-			if certNeedsRenewal(expiry, expiry.Add(-margin), margin) {
+			if cloudaccess.CertNeedsRenewal(expiry, expiry.Add(-margin), margin) {
 				t.Fatal("renewed at the margin boundary")
 			}
-			if !certNeedsRenewal(expiry, expiry.Add(-margin).Add(time.Nanosecond), margin) {
+			if !cloudaccess.CertNeedsRenewal(expiry, expiry.Add(-margin).Add(time.Nanosecond), margin) {
 				t.Fatal("did not renew inside margin")
 			}
-			if certNeedsRenewal(expiry, now, margin) {
+			if cloudaccess.CertNeedsRenewal(expiry, now, margin) {
 				t.Fatal("fresh short-lived certificate needs renewal")
 			}
 		})
@@ -436,7 +437,7 @@ func TestCertificateRenewalMarginClampsInvalidLifetime(t *testing.T) {
 		t.Run(lifetime.String(), func(t *testing.T) {
 			_, key := newP256KeyPEM(t)
 			leaf := reissueTestLeaf(t, key, testOperatorTenant, testOperatorSubject, now, now.Add(lifetime))
-			if margin := certificateRenewalMargin(leaf); margin != 0 {
+			if margin := cloudaccess.CertificateRenewalMargin(leaf); margin != 0 {
 				t.Fatalf("invalid signed lifetime produced margin %s, want zero", margin)
 			}
 		})

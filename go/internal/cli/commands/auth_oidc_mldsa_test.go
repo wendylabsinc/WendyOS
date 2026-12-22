@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 )
 
 func mldsaOperatorKey(t *testing.T) *mldsa.PrivateKey {
@@ -91,7 +92,7 @@ func TestDPoPProofIsMLDSAAndVerifies(t *testing.T) {
 func TestOperatorJWKThumbprintCanonicalForm(t *testing.T) {
 	key := mldsaOperatorKey(t)
 
-	got, err := operatorJWKThumbprint(key)
+	got, err := cloudaccess.OperatorJWKThumbprint(key)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,12 +15,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
+	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -715,7 +716,7 @@ func TestInstallEnrollmentChecksTheCertificateWhenChosen(t *testing.T) {
 						t.Fatalf("session = %v, error = %v; want the acknowledged install to go on without enrollment", got, err)
 					}
 				case "forced without a terminal":
-					if got != nil || !errors.Is(err, errCertExpired) || !strings.Contains(err.Error(), "--pre-enroll:") {
+					if got != nil || !errors.Is(err, cloudaccess.ErrCertExpired) || !strings.Contains(err.Error(), "--pre-enroll:") {
 						t.Fatalf("session = %v, error = %v; want the expiry before anything is written", got, err)
 					}
 				}

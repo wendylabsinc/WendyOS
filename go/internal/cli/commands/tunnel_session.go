@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"google.golang.org/grpc"
@@ -75,8 +76,8 @@ func (s *TunnelSession) Context(ctx context.Context) context.Context {
 	return context.WithValue(ctx, tunnelContextKey{}, g)
 }
 func carryTunnelSession(ctx, source context.Context) context.Context {
-	if pin, ok := source.Value(appTunnelIdentityKey{}).(appTunnelIdentity); ok {
-		ctx = context.WithValue(ctx, appTunnelIdentityKey{}, pin)
+	if pin, ok := source.Value(cloudaccess.AppTunnelIdentityKey{}).(cloudaccess.AppTunnelIdentity); ok {
+		ctx = context.WithValue(ctx, cloudaccess.AppTunnelIdentityKey{}, pin)
 	}
 	if g, ok := source.Value(tunnelContextKey{}).(*tunnelGeneration); ok {
 		return context.WithValue(ctx, tunnelContextKey{}, g)
@@ -183,8 +184,8 @@ func openAuthorizedTunnel(ctx context.Context, auth *config.AuthConfig, assetID,
 func currentCloudLogin(ctx context.Context, held *config.AuthConfig) (*config.AuthConfig, error) {
 	current := *held
 	if err := prepareDefaultCloudCertificate(ctx, &current); err != nil {
-		if errors.Is(err, errCertExpired) || leafExpired(current.Certificates) {
-			return nil, fmt.Errorf("%w; run 'wendy auth login' to sign in again", errCertExpired)
+		if errors.Is(err, cloudaccess.ErrCertExpired) || leafExpired(current.Certificates) {
+			return nil, fmt.Errorf("%w; run 'wendy auth login' to sign in again", cloudaccess.ErrCertExpired)
 		}
 		return nil, err
 	}
@@ -195,8 +196,8 @@ func leafExpired(certificates []config.CertificateInfo) bool {
 	if len(certificates) == 0 {
 		return false
 	}
-	notAfter, err := leafNotAfterFn(certificates[0].PemCertificate)
-	return err == nil && timeNowFn().After(notAfter)
+	notAfter, err := cloudaccess.LeafNotAfterFn(certificates[0].PemCertificate)
+	return err == nil && cloudaccess.TimeNowFn().After(notAfter)
 }
 
 // errHeldSignInExpired stops a held connection's redial: its device mTLS
