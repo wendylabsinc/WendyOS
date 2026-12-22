@@ -92,7 +92,7 @@ func TestStagefileBackendLLB(t *testing.T) {
 				t.Setenv(imagebuild.StagefileBackendEnvVar, "")
 			}
 
-			got, err := imagebuild.StagefileBackendLLB(tt.flag, tt.builder)
+			got, err := stagefileBackendLLB(tt.flag, tt.builder)
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("stagefileBackendLLB(%q, %q) = nil error, want error", tt.flag, tt.builder)

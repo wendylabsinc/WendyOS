@@ -26,6 +26,9 @@ func NextSteps(err error) []string {
 	steps = append(steps, operatorSteps...)
 	steps = append(steps, ResetCleanupRecovery(err)...)
 	walkErrorChain(err, func(e error) {
+		if e == errBuildxMissing {
+			steps = append(steps, buildxInstallSteps()...)
+		}
 		if carrier, ok := e.(interface{ NextSteps() []string }); ok {
 			steps = append(steps, carrier.NextSteps()...)
 		}

@@ -94,15 +94,7 @@ func TestMatchAuthSelectorAmbiguous(t *testing.T) {
 // for asserting what a command persisted.
 func seedConfig(t *testing.T, cfg *config.Config) func() *config.Config {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	// Organization names live alongside the profile and must not be
-	// inherited from another test that uses the same Cloud endpoint.
-	t.Setenv("WENDY_CONFIG_DIR", "")
-	if err := config.Save(cfg); err != nil {
-		t.Fatalf("seeding config: %v", err)
-	}
+	setTempConfig(t, cfg)
 	return func() *config.Config {
 		c, err := config.Load()
 		if err != nil {

@@ -7,16 +7,9 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
-// RegistryPushWouldUseDocker reports whether the registry-push fallback in
-// runWithAgent would end up building with the Docker builder — mirroring,
-// without any side effects, the precedence buildAndPushImageForAgent applies:
-// an explicit --builder wins outright, otherwise the macOS Apple Container
-// auto-attempt (shouldAutoAttemptAppleContainerBuilder) is tried before
-// Docker. The chunk-diff deploy's reusable OCI layout (ociReuseHint) was only
-// ever built with Docker/buildx (chunkExportPlan), so reusing it for the
-// fallback is only valid when this also resolves to Docker — otherwise the
-// fallback may legitimately want a different builder and reuse must not
-// short-circuit that choice.
+// RegistryPushWouldUseDocker checks whether a registry fallback can reuse
+// an existing Docker export. An explicit builder wins over the automatic
+// Apple Container preference.
 func (builderHost *Builder) RegistryPushWouldUseDocker(builder string) bool {
 	if ImageBuilderWasExplicit(builder) {
 		normalized, err := builderHost.Normalize(builder)
@@ -37,13 +30,13 @@ func (builderHost *Builder) TryPushExistingOCILayout(ctx context.Context, conn *
 	// deployByChunkDiff released the layout lock after its chunk push, so hold
 	// it again for this push and refuse content another run has rebuilt since.
 	lease, err := AcquireOCILayoutLease(ctx, hint.LayoutDir, func() {
-		builderHost.Notice("Waiting for another wendy run of %s to release the build cache…", repo)
+		builderHost.Notice("Waiting for another %s of %s to release the build cache…", builderHost.OperationName, repo)
 	})
 	if err != nil {
 		return err
 	}
 	defer lease.Release()
-	if err := hint.verify(); err != nil {
+	if err := hint.verify(builderHost.OperationName); err != nil {
 		return err
 	}
 
@@ -81,7 +74,7 @@ func (builderHost *Builder) TryPushExistingOCILayout(ctx context.Context, conn *
 //
 // configDigest (ociConfigDigest of the image config read back after the build)
 // pins the hint to THIS run's build: the layout lock is released after the
-// chunk push, so another `wendy run` of the app may rebuild the directory
+// chunk push, so a concurrent build may rebuild the directory
 // before a fallback reuses it.
 type OCIReuseHint struct {
 	LayoutDir    string
@@ -91,13 +84,13 @@ type OCIReuseHint struct {
 
 // verify re-reads the layout and fails when it no longer holds the image this
 // run built. The caller must hold the layout lock.
-func (h *OCIReuseHint) verify() error {
+func (h *OCIReuseHint) verify(operation string) error {
 	_, config, err := ReadOCILayoutDirLayers(h.LayoutDir, h.Platform)
 	if err != nil {
 		return fmt.Errorf("re-reading the built image: %w", err)
 	}
 	if OCIConfigDigest(config) != h.ConfigDigest {
-		return fmt.Errorf("the build cache was rebuilt by another wendy run since this run built it")
+		return fmt.Errorf("the build cache was rebuilt by another %s since this run built it", operation)
 	}
 	return nil
 }

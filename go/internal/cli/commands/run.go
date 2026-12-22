@@ -490,8 +490,6 @@ func resolveStagefileGPUTarget(ctx context.Context, cwd string, target *Selected
 }
 
 type runOptions struct {
-	// issueReceipt receives structured results for an in-process deployment.
-	issueReceipt func(deploy.Receipt)
 	// Managed robot provisioning owns its QMP mapping and HTTP identity check.
 	// The public run command never sets this option.
 	managedRobot     bool
@@ -889,7 +887,7 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 	if err != nil {
 		return err
 	}
-	useLLB, err := imagebuild.StagefileBackendLLB(opts.stagefileBackend, normalizedBuilder)
+	useLLB, err := stagefileBackendLLB(opts.stagefileBackend, normalizedBuilder)
 	if err != nil {
 		return classifyCommandError(errConfigInvalid, err)
 	}
@@ -925,7 +923,7 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 	// deviceFlag is narrowed to the primary so every existing decision in this
 	// function -- GPU architecture, agent OS, build-arg hints -- keeps being made
 	// against exactly one device, as it always has been.
-	if opts.issueReceipt == nil && strings.Contains(deviceFlag, ",") {
+	if strings.Contains(deviceFlag, ",") {
 		primary, extras, splitErr := splitFleetDevices(deviceFlag)
 		if splitErr != nil {
 			return splitErr
@@ -1861,10 +1859,10 @@ func waitForDeviceReady(ctx context.Context, p providers.DeviceProvider, device 
 // runWithAgent is the existing gRPC agent pipeline. It reports each deploy it
 // attempts as one deploy_completed analytics event (WDY-3215).
 func runWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cwd string, appCfg *appconfig.AppConfig, opts runOptions) error {
-	// Embedded callers keep the agent connection alive across deployments.
+	// Managed simulators keep the agent connection alive across deployments.
 	// Release only the RPCs owned by this operation, after readiness and
 	// release reporting finish. The caller retains the parent session.
-	if opts.issueReceipt != nil || opts.managedRobot {
+	if opts.managedRobot {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
@@ -1976,11 +1974,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 		return err
 	}
 	if projectType != "compose" {
-		selector := deviceFlag
-		if opts.issueReceipt != nil {
-			selector = conn.Addr
-		}
-		if err := checkRunNetworkModes(versionResp, selector, appCfg); err != nil {
+		if err := checkRunNetworkModes(versionResp, deviceFlag, appCfg); err != nil {
 			return err
 		}
 	}
@@ -3075,7 +3069,7 @@ func streamRunContainerWithStarted(ctx context.Context, conn *grpcclient.AgentCo
 		},
 		Stdout: func(data []byte) {
 			recent.stdout = appendRunTail(recent.stdout, data)
-			if detachedJSONRun(ctx) || (opts.detach && opts.detachedOutput && (jsonOutput || opts.issueReceipt != nil)) {
+			if detachedJSONRun(ctx) || (opts.detach && opts.detachedOutput && jsonOutput) {
 				// Keep pre-start application logs out of the JSON result.
 				_, _ = os.Stderr.Write(data)
 			} else {

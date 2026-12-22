@@ -634,6 +634,7 @@ func TestSPKIMismatchAbortsLadderAndNamesUnpin(t *testing.T) {
 // must not say the device presented a different identity. A changed identity
 // keeps its wording.
 func TestChangedKeyWarningDoesNotClaimADifferentIdentity(t *testing.T) {
+	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
 	keyChange := agentdial.SpkiRefusal("orin.local", &devicepin.PinMismatchError{
 		Key: "urn:wendy:org:7:asset:42", DisplayName: "orin", Want: "sha256:aaa", Got: "sha256:bbb",
 	})
