@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/audioloop"
@@ -431,7 +430,6 @@ const earlyFirstSampleTimeout = 15 * time.Second
 type earlyStream struct {
 	firstSample *time.Timer     // armed only while a continuous subscription is open
 	waiting     map[uint32]bool // continuous channels still missing a usable sample
-	lookupDone  atomic.Bool     // the scheduled discovery has returned
 	keep        func()          // disarm the scheduled retry
 }
 
@@ -466,7 +464,6 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 		lookup, end := context.WithTimeout(watch, 5*time.Second)
 		current, _ := s.resolveSource(lookup, p)
 		end()
-		early.lookupDone.Store(true)
 		if watch.Err() != nil {
 			return
 		}
@@ -492,7 +489,10 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 			cancel()
 		})
 	}()
-	delivered, err := s.streamCandidate(attempt, p, addr, early)
+	// A temporary refusal or EOF can arrive even after discovery finishes.
+	// Preserve one full subscription attempt before streamOnce can fall
+	// back to media only.
+	delivered, err := s.streamPairing(attempt, p, addr, s.generic, early)
 	// Any sample reports a connected pairing, but a partial stream closing
 	// during discovery must not cancel the retry or reset the backoff.
 	delivered = delivered && len(early.waiting) == 0
@@ -511,22 +511,12 @@ var errMixedSensorStartup = errors.New("combined media and generic sensor stream
 // streamOnce tries the combined subscription, then preserves media on a clean
 // connection if the combined stream fails to start.
 func (s *Supervisor) streamOnce(ctx context.Context, p SensorPairing, addr string) (bool, error) {
-	return s.streamCandidate(ctx, p, addr, nil)
-}
-
-func (s *Supervisor) streamCandidate(ctx context.Context, p SensorPairing, addr string, early *earlyStream) (bool, error) {
-	delivered, err := s.streamPairing(ctx, p, addr, s.generic, early)
+	delivered, err := s.streamPairing(ctx, p, addr, s.generic, nil)
 	if !errors.Is(err, errMixedSensorStartup) || ctx.Err() != nil {
 		return delivered, err
 	}
-	// A recovering source can refuse a busy channel on the early attempt.
-	// Give the scheduled attempt the full subscription before falling back
-	// to media only. A slow setup that outlasted discovery can fall back now.
-	if early != nil && !early.lookupDone.Load() {
-		return false, err
-	}
 	s.logger.Warn("Retrying sensor source with media only", zap.String("source", p.Key()), zap.Error(err))
-	return s.streamPairing(ctx, p, addr, nil, early)
+	return s.streamPairing(ctx, p, addr, nil, nil)
 }
 
 // streamPairing connects, mounts supported channels and copies frames.
@@ -745,8 +735,8 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 	defer closeStream()
 	if early != nil {
 		if len(early.waiting) > 0 {
-			// A mixed stream can close before its first sample. Stop its
-			// timer before starting the separate media-only handshake.
+			// A mixed stream can close before its first sample. Its
+			// timeout belongs only to this subscription.
 			early.firstSample.Reset(earlyFirstSampleTimeout)
 			defer early.firstSample.Stop()
 		} else {
