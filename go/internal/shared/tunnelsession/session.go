@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"google.golang.org/grpc"
@@ -72,8 +73,10 @@ func (s *Session) Context(ctx context.Context) context.Context {
 	return context.WithValue(ctx, tunnelContextKey{}, g)
 }
 
-// Carry propagates a generation, never a newly selected account.
+// Carry copies the captured account generation and any app tunnel identity
+// to a new request without replacing its cancellation or deadline.
 func Carry(ctx, source context.Context) context.Context {
+	ctx = cloudaccess.CarryAppTunnelIdentity(ctx, source)
 	if g, ok := source.Value(tunnelContextKey{}).(*Generation); ok {
 		return context.WithValue(ctx, tunnelContextKey{}, g)
 	}

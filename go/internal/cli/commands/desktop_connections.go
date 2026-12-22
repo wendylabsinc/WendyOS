@@ -100,7 +100,7 @@ func desktopReconnectableCloudConnection(ctx context.Context, auth *config.AuthC
 		return nil, err
 	}
 	conn.Reconnect = func(next context.Context) (*grpcclient.AgentConnection, error) {
-		next = carryTunnelSession(next, ctx)
+		next = tunnelsession.Carry(next, ctx)
 		return desktopSessionFreshConnection(next, auth, cloudDiscoveryIdentity(auth, asset).IdentityKey(), conn, func(ctx context.Context) (*grpcclient.AgentConnection, error) {
 			return desktopReconnectableCloudConnection(ctx, auth, asset, brokerURL)
 		})
@@ -133,7 +133,7 @@ func connectCloudDevicePreferLAN(ctx context.Context, auth *config.AuthConfig, a
 			return cloudTunnelDial()(ctx, auth, asset, brokerURL)
 		}, func(local *grpcclient.AgentConnection) {
 			local.Reconnect = func(next context.Context) (*grpcclient.AgentConnection, error) {
-				return asset.reconnect(carryTunnelSession(next, ctx), auth, brokerURL)
+				return asset.reconnect(tunnelsession.Carry(next, ctx), auth, brokerURL)
 			}
 			cliLogln("Connected to %s via LAN (%s).", asset.GetName(), local.Addr)
 		})

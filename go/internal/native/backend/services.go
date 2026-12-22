@@ -21,5 +21,4 @@ type Services interface {
 	ConnectSecureLAN(ctx context.Context, selector string) (*grpcclient.AgentConnection, error)
 	ConnectTunnel(ctx context.Context, selector string) (*grpcclient.AgentConnection, error)
 	RecordingConnect(ctx context.Context, selector string, secure bool) (*grpcclient.AgentConnection, error)
-	AppTunnelConnector(original *grpcclient.AgentConnection) func(context.Context, string) (*grpcclient.AgentConnection, error)
 }

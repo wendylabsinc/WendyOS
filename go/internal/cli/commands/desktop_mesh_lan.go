@@ -130,7 +130,7 @@ func dialDesktopMeshAgent(ctx context.Context, selector string, device meshid.De
 		return nil, err
 	}
 	result.Reconnect = func(next context.Context) (*grpcclient.AgentConnection, error) {
-		next = carryTunnelSession(next, ctx)
+		next = tunnelsession.Carry(next, ctx)
 		if err := desktopMeshScopeCurrent(next, target, key); err != nil {
 			return nil, err
 		}
