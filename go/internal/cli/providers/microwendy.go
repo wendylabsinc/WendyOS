@@ -555,10 +555,14 @@ func (p *MicroWendyProvider) Build(ctx context.Context, device models.ExternalDe
 	case "swift":
 		return p.buildSwift(ctx, device, projectPath, product, debug)
 	case "esp-idf":
-		return p.buildEspIdf(ctx, device, projectPath, product)
+		return p.buildEspIdf(ctx, device, projectPath, product, nil)
 	default:
 		return nil, fmt.Errorf("wendy-lite provider: unsupported project type %q", projectType)
 	}
+}
+
+func (p *MicroWendyProvider) BuildESPIDF(ctx context.Context, device models.ExternalDevice, projectPath, product string, out espidftoolchain.CommandOutput) (*BuiltApp, error) {
+	return p.buildEspIdf(ctx, device, projectPath, product, out)
 }
 
 // buildSwift compiles a Swift package to WASM for the embedded WASI target.
@@ -769,8 +773,9 @@ func WendyCoreVersionText(version string) string {
 
 // buildEspIdf builds an ESP-IDF project with idf.py (via eim) and picks up
 // the firmware binary from the project's build folder. The binary is named
-// after the CMake project() name, which may differ from the app ID.
-func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.ExternalDevice, projectPath, product string) (*BuiltApp, error) {
+// after the CMake project() name, which may differ from the app ID. The
+// commands run through out; nil is the terminal.
+func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.ExternalDevice, projectPath, product string, out espidftoolchain.CommandOutput) (*BuiltApp, error) {
 	// get device info
 	di, err := p.getDeviceInfo(ctx, device, true)
 	if err != nil {
@@ -795,6 +800,7 @@ func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.Exte
 	if err != nil {
 		return nil, err
 	}
+	toolchain.UseOutput(out)
 	eim := toolchain.Image == ""
 	// EIM installs ESP-IDF, so it comes first. The ESP-IDF version comes
 	// from the build profile, below.
@@ -825,6 +831,9 @@ func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.Exte
 	}
 	if err := checkNativeAppBuildCache(ctx, projectPath, toolchain); err != nil {
 		return nil, err
+	}
+	if out != nil {
+		out.StartStep("Building native app...")
 	}
 
 	configuredTarget := espidftoolchain.ProjectTarget(projectPath)

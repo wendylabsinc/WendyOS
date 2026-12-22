@@ -34,6 +34,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/analytics"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/litebuild"
+	"github.com/wendylabsinc/wendy/go/internal/cli/processoutput"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
@@ -562,6 +563,9 @@ type runOptions struct {
 	// quietBuild suppresses image-build output unless the build fails. Watch
 	// mode enables it unless --verbose is set.
 	quietBuild bool
+	// verbose (--verbose) shows the full output of the ESP-IDF builds, which
+	// otherwise show their progress on one line.
+	verbose bool
 	// watchState tracks the effective per-service state successfully deployed by
 	// this watch session. Multi-service deploys use it to leave unchanged,
 	// already-running containers completely untouched on later cycles. It is
@@ -638,7 +642,6 @@ func newRunCmd() *cobra.Command {
 	var hilDevice string
 	var watch bool
 	var debounceMS int
-	var verbose bool
 
 	cmd := &cobra.Command{
 		Use:   "run",
@@ -677,7 +680,7 @@ func newRunCmd() *cobra.Command {
 					if watch {
 						// In watch mode, hide build output unless a build fails (unless
 						// --verbose); watchCommand enforces non-interactive behavior.
-						opts.quietBuild = !verbose
+						opts.quietBuild = !opts.verbose
 						return watchCommand(runCtx, opts, time.Duration(debounceMS)*time.Millisecond)
 					}
 					opts.detachedOutput = true
@@ -717,7 +720,7 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.chunking, "chunking", chunkingAuto, "Content-defined chunking (CBC) deploy path: auto (try chunk-diff, fall back to registry push where supported), force (chunk-diff only, no fallback), or off (registry push only)")
 	cmd.Flags().BoolVar(&watch, "watch", false, "Watch the project directory and redeploy on every change, streaming logs between deploys (same as 'wendy watch')")
 	cmd.Flags().IntVar(&debounceMS, "debounce", 400, "Watch mode (--watch): quiet period in milliseconds after the last change before redeploying")
-	cmd.Flags().BoolVar(&verbose, "verbose", false, "Watch mode (--watch): always show build output (default: hidden unless the build fails)")
+	cmd.Flags().BoolVar(&opts.verbose, "verbose", false, "Show the full build output of ESP-IDF projects and, in watch mode (--watch), of every project")
 
 	cmd.SetUsageTemplate(strings.ReplaceAll(cmd.UsageTemplate(), ".LocalFlags.FlagUsages |", ".LocalFlags.FlagUsages | optionalRunDeviceUsage |"))
 
@@ -796,6 +799,13 @@ func runWithInterruptChannel(parent context.Context, sigCh <-chan os.Signal, run
 		}
 	}
 	cancel(nil)
+	if terminated.Load() || interrupted.Load() {
+		// Neither error below names the log of the build that was stopped.
+		var build liteBuildInterrupted
+		if errors.As(err, &build) {
+			fmt.Fprintln(terminaloutput.Stderr, build.Error())
+		}
+	}
 	if terminated.Load() {
 		return notes.terminatedError()
 	}
@@ -2003,7 +2013,22 @@ func providerBuild(ctx context.Context, p providers.DeviceProvider, device model
 	if tb, ok := p.(providers.TypedBuilder); ok {
 		return tb.BuildWithType(ctx, device, projectPath, product, projectType, opts.debug)
 	}
-	app, err := p.Build(ctx, device, projectPath, projectType, product, opts.debug)
+	if b, ok := p.(providers.ESPIDFBuilder); ok && projectType == "esp-idf" {
+		return buildLiteApp(ctx, opts.verbose, opts.isWatch(), func(out *processoutput.Capture) (*providers.BuiltApp, error) {
+			return buildWithLiteRepairs(ctx, projectPath, out, opts, func() (*providers.BuiltApp, error) {
+				return b.BuildESPIDF(ctx, device, projectPath, product, out)
+			})
+		})
+	}
+	return buildWithLiteRepairs(ctx, projectPath, os.Stdout, opts, func() (*providers.BuiltApp, error) {
+		return p.Build(ctx, device, projectPath, projectType, product, opts.debug)
+	})
+}
+
+// buildWithLiteRepairs runs build, and runs it again after each accepted
+// repair of what it reports (see liteBuildRepair). out is the build output.
+func buildWithLiteRepairs(ctx context.Context, projectPath string, out io.Writer, opts runOptions, build func() (*providers.BuiltApp, error)) (*providers.BuiltApp, error) {
+	app, err := build()
 	// The repairs need someone to accept them, and none runs while
 	// watching.
 	if opts.isWatch() || (!opts.yes && !isInteractiveTerminal()) {
@@ -2014,11 +2039,14 @@ func providerBuild(ctx context.Context, p providers.DeviceProvider, device model
 	// take effect cannot loop.
 	done := map[string]bool{}
 	for err != nil {
-		kind, repair := liteBuildRepair(err, projectPath, opts.yes)
+		kind, repair := liteBuildRepair(err, projectPath, out, opts.yes)
 		if repair == nil || done[kind] {
 			return app, err
 		}
 		done[kind] = true
+		if capture, ok := out.(*processoutput.Capture); ok {
+			capture.ClearProgress()
+		}
 		retry, repairErr := repair(ctx)
 		if repairErr != nil {
 			return nil, repairErr
@@ -2027,7 +2055,7 @@ func providerBuild(ctx context.Context, p providers.DeviceProvider, device model
 			return app, err
 		}
 		cliLogln("Retrying the build...")
-		app, err = p.Build(ctx, device, projectPath, projectType, product, opts.debug)
+		app, err = build()
 	}
 	return app, err
 }
@@ -2108,11 +2136,13 @@ func offerLiteReinstallAndRebuild(ctx context.Context, p providers.DeviceProvide
 		}
 	}
 
+	liteOpts := liteRunBuildOptions(selectedBoard, unsupported, projectType)
+	liteOpts.verbose = opts.verbose
 	if catalog {
 		if err := installESP32Firmware(ctx, false, "", board, selectedBoard, wifiCLIOptions{}, "", preEnrollOptions{mode: preEnrollAuto}); err != nil {
 			return nil, fmt.Errorf("reinstalling Wendy Lite: %w", err)
 		}
-	} else if err := runLiteBuildFn(ctx, liteRunBuildOptions(selectedBoard, unsupported, projectType)); err != nil {
+	} else if err := runLiteBuildFn(ctx, liteOpts); err != nil {
 		if errors.Is(err, ErrUserCancelled) {
 			return nil, wrapped
 		}

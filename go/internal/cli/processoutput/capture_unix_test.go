@@ -7,8 +7,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -194,6 +197,75 @@ func TestCaptureResetAfterOverflow(t *testing.T) {
 	}
 	if got := stderr.String(); got != "first\nsecond\n\n" {
 		t.Fatalf("unexpected stderr: %.40q", got)
+	}
+}
+
+// cancelOn cancels when text reaches the console.
+type cancelOn struct {
+	text   string
+	cancel context.CancelFunc
+}
+
+func (w cancelOn) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), w.text) {
+		w.cancel()
+	}
+	return len(p), nil
+}
+
+func TestCaptureCancellationCallsCommandCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	capture := New(cancelOn{"ready", cancel}, io.Discard, testLog(t), true, nil)
+	cmd := exec.CommandContext(ctx, "sh", "-c", "echo ready; exec sleep 30")
+	released := false
+	cmd.Cancel = func() error {
+		released = true
+		return nil
+	}
+	if err := capture.Run(ctx, cmd); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+	if !released {
+		t.Fatal("the command's own Cancel was not called")
+	}
+	if cmd.ProcessState == nil || cmd.ProcessState.Success() {
+		t.Fatal("the command was not stopped")
+	}
+}
+
+func TestCaptureCancellationLetsCommandCleanUp(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	lock := filepath.Join(t.TempDir(), "index.lock")
+	capture := New(cancelOn{"ready", cancel}, io.Discard, testLog(t), true, nil)
+	// The process that holds the lock is not the one that Run started.
+	script := `sh -c 'trap "rm \"$1\"; exit 1" TERM; : > "$1"; echo ready; while :; do sleep 0.05; done' sh "$1" & wait`
+	if err := capture.Run(ctx, exec.CommandContext(ctx, "sh", "-c", script, "sh", lock)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+	if _, err := os.Stat(lock); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the command could not remove its lock: %v", err)
+	}
+}
+
+func TestCaptureCancellationKillsStubbornCommand(t *testing.T) {
+	old := stopGrace
+	stopGrace = 100 * time.Millisecond
+	t.Cleanup(func() { stopGrace = old })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	capture := New(cancelOn{"ready", cancel}, io.Discard, testLog(t), true, nil)
+	start := time.Now()
+	cmd := exec.CommandContext(ctx, "sh", "-c", "trap '' TERM; echo ready; sleep 30; sleep 30")
+	if err := capture.Run(ctx, cmd); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("the command ran for %s after its cancellation", elapsed)
+	}
+	if err := syscall.Kill(-cmd.Process.Pid, 0); err == nil {
+		t.Fatal("a process of the command still runs")
 	}
 }
 

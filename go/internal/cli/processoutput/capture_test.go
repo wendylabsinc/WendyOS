@@ -30,6 +30,23 @@ func readLog(t *testing.T, file *os.File) string {
 	return string(data)
 }
 
+func TestCaptureStarted(t *testing.T) {
+	log := testLog(t)
+	capture := New(io.Discard, io.Discard, log, false, nil)
+	if capture.Started() {
+		t.Fatal("started without output")
+	}
+	// The output counts even when the log cannot be written.
+	log.Close()
+	io.WriteString(capture, "compiling\n")
+	if !capture.Started() {
+		t.Fatal("not started after output")
+	}
+	if err := capture.Finish(false); err == nil {
+		t.Fatal("lost the log error")
+	}
+}
+
 func TestCaptureStderrLimit(t *testing.T) {
 	const limit = 512 << 10
 	for _, size := range []int{0, 1, limit - 1, limit, limit + 1} {

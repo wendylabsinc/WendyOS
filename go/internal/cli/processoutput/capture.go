@@ -32,6 +32,7 @@ type Capture struct {
 	stderr        io.Writer
 	log           *os.File
 	logErr        error
+	started       bool
 	verbose       bool
 	tty           *os.File
 	painted       bool
@@ -59,10 +60,19 @@ func New(stdout, stderr io.Writer, log *os.File, verbose bool, styleProgress fun
 	return c
 }
 
-// Run captures both streams and stops the build process tree on cancellation.
+// Run captures both streams and stops the build process tree on cancellation,
+// then calls the Cancel that cmd already had, which can release what the tree
+// does not hold, such as a container.
 // cmd must be created with exec.CommandContext using ctx.
 func (c *Capture) Run(ctx context.Context, cmd *exec.Cmd) error {
+	release := cmd.Cancel
 	configureCancellation(cmd)
+	stopTree := cmd.Cancel
+	cmd.Cancel = func() error {
+		err := stopTree()
+		_ = release()
+		return err
+	}
 	cmd.WaitDelay = 2 * time.Second
 	c.stderrBuf.reset()
 	c.failureShown = false
@@ -82,7 +92,7 @@ func (c *Capture) Run(ctx context.Context, cmd *exec.Cmd) error {
 
 // StartStep prints a heading and starts a fresh live row beneath it.
 func (c *Capture) StartStep(heading string) {
-	c.clearProgress()
+	c.ClearProgress()
 	if c.lineOpen {
 		c.writeLog([]byte("\n"))
 		if c.verbose {
@@ -94,8 +104,13 @@ func (c *Capture) StartStep(heading string) {
 	fmt.Fprint(c.console, line)
 }
 
+// Started reports whether anything was sent to the log, even if writing the
+// log file failed.
+func (c *Capture) Started() bool { return c.started }
+
 func (c *Capture) writeLog(p []byte) {
 	if len(p) > 0 {
+		c.started = true
 		c.lineOpen = p[len(p)-1] != '\n'
 	}
 	if c.logErr == nil {
@@ -278,7 +293,8 @@ func (c *Capture) display(line string) {
 	c.painted = true
 }
 
-func (c *Capture) clearProgress() {
+// ClearProgress removes the live row, so that other output can use the line.
+func (c *Capture) ClearProgress() {
 	c.finishLine()
 	if c.painted {
 		fmt.Fprint(c.console, "\r\x1b[2K")
@@ -292,7 +308,7 @@ func (c *Capture) ShowCommandFailure() {
 	if !c.commandFailed || c.failureShown || c.verbose {
 		return
 	}
-	c.clearProgress()
+	c.ClearProgress()
 	if err := c.showFailure(); err != nil {
 		fmt.Fprintln(c.stderr, err)
 		return
@@ -302,7 +318,7 @@ func (c *Capture) ShowCommandFailure() {
 
 // Finish clears progress and reports a failure before the caller closes the log.
 func (c *Capture) Finish(failed bool) error {
-	c.clearProgress()
+	c.ClearProgress()
 	if failed && !c.failureShown {
 		if err := c.showFailure(); err != nil {
 			return errors.Join(c.logErr, err)

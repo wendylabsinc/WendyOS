@@ -14,6 +14,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/cli/processoutput"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
@@ -52,6 +53,8 @@ type buildOptions struct {
 	// maxConcurrency caps how many service images build at once in a
 	// multi-service project (0 = default limit of 4).
 	maxConcurrency int
+	// verbose shows the full output of an ESP-IDF build.
+	verbose bool
 }
 
 func mustStopBuildAfterTargetError(err error) bool {
@@ -209,6 +212,10 @@ func newBuildCmd() *cobra.Command {
 					app, buildErr = db.BuildWithDockerfile(cmd.Context(), *target.External, cwd, product, opts.buildType, opts.dockerfile, false)
 				} else if tb, ok := target.Provider.(providers.TypedBuilder); ok {
 					app, buildErr = tb.BuildWithType(cmd.Context(), *target.External, cwd, product, opts.buildType, false)
+				} else if b, ok := target.Provider.(providers.ESPIDFBuilder); ok && projectType == "esp-idf" {
+					app, buildErr = buildLiteApp(cmd.Context(), opts.verbose, false, func(out *processoutput.Capture) (*providers.BuiltApp, error) {
+						return b.BuildESPIDF(cmd.Context(), *target.External, cwd, product, out)
+					})
 				} else {
 					app, buildErr = target.Provider.Build(cmd.Context(), *target.External, cwd, projectType, product, false)
 				}
@@ -291,6 +298,7 @@ func newBuildCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.buildHost, "build-host", "", "WendyOS device to build the image on instead of this machine (e.g. a DGX Spark)")
 	cmd.Flags().StringVar(&opts.service, "service", "", "Build only the named service and its dependencies (multi-service projects)")
 	cmd.Flags().IntVar(&opts.maxConcurrency, "max-concurrency", 0, "Multi-service: max service images to build at once (0 = default limit of 4)")
+	cmd.Flags().BoolVar(&opts.verbose, "verbose", false, "Show the full build output of ESP-IDF projects")
 	if err := cmd.Flags().MarkHidden("build-host"); err != nil {
 		panic(err)
 	}

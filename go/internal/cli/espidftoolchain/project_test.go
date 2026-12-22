@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/cli/processoutput"
 )
 
 func TestProjectToolchain(t *testing.T) {
@@ -90,6 +93,107 @@ func TestProjectToolchainCancelRemovesContainer(t *testing.T) {
 	name := (*calls)[0][4]
 	if len(*calls) != 2 || !reflect.DeepEqual((*calls)[1], []string{"docker", "rm", "--force", name}) {
 		t.Fatalf("cancellation left the container running: %v", *calls)
+	}
+}
+
+// cancelOnReady cancels a build when its command prints "ready".
+type cancelOnReady context.CancelFunc
+
+func (cancel cancelOnReady) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "ready") {
+		cancel()
+	}
+	return len(p), nil
+}
+
+func TestProjectToolchainCancelRemovesContainerWithOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	calls := stubExecCommandContext(t, func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		if args[0] == "run" {
+			return exec.CommandContext(ctx, "sh", "-c", "echo ready; exec sleep 30")
+		}
+		return exec.CommandContext(ctx, "true")
+	})
+	log, err := os.Create(filepath.Join(t.TempDir(), "build.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	project := t.TempDir()
+	p := &ProjectToolchain{Image: "test-image", root: project, relative: "."}
+	p.UseOutput(processoutput.New(cancelOnReady(cancel), io.Discard, log, true, nil))
+	if err := p.Run(ctx, project, "build"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v, want a cancellation", err)
+	}
+	name := (*calls)[0][4]
+	if len(*calls) != 2 || !reflect.DeepEqual((*calls)[1], []string{"docker", "rm", "--force", name}) {
+		t.Fatalf("cancellation left the container running: %v", *calls)
+	}
+}
+
+func TestProjectToolchainRunWithOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	for _, tc := range []struct {
+		name, image, environment string
+	}{
+		{"EIM", "", "ESP-IDF v6.1"},
+		{"container", "test-image", "test-image"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := stubExecCommandContext(t, func(ctx context.Context, name string, args ...string) *exec.Cmd {
+				return exec.CommandContext(ctx, "sh", "-c", "echo configuring; echo warning >&2; exit 7")
+			})
+			project := t.TempDir()
+			p := &ProjectToolchain{Image: tc.image, root: project, relative: "."}
+			p.UseIDF("v6.1", false)
+			var out recordedEIMProgress
+			p.UseOutput(&out)
+			err := p.Run(t.Context(), project, "set-target", "esp32c6")
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 7 {
+				t.Fatalf("lost the exit status: %v", err)
+			}
+			heading, rest, _ := strings.Cut(out.String(), "\n")
+			if heading != "Running in "+tc.environment+": idf.py set-target esp32c6" || !strings.Contains(rest, "configuring\n") || !strings.Contains(rest, "warning\n") {
+				t.Fatalf("output = %q", out.String())
+			}
+			// The commands print status lines after it returns.
+			if out.runs != 1 || out.clears != 1 {
+				t.Fatalf("runs = %d, clears = %d", out.runs, out.clears)
+			}
+			if !slices.Contains(out.env, "PYTHONUNBUFFERED=1") {
+				t.Fatal("idf.py buffers its progress")
+			}
+			if tc.image != "" {
+				// The container does not inherit the environment of docker.
+				args := (*calls)[0]
+				i := slices.Index(args, "-e")
+				if i < 0 || args[i+1] != "PYTHONUNBUFFERED=1" || args[i+2] != tc.image {
+					t.Fatalf("idf.py buffers its progress in the container: %q", args)
+				}
+			}
+		})
+	}
+}
+
+func TestProjectToolchainEnsureWithOutput(t *testing.T) {
+	f := newFakeEIMSetup(t)
+	f.hostPython(t, "3.13.18")
+	p := &ProjectToolchain{Target: f.toolchain.Target}
+	p.UseIDF(f.toolchain.Version, f.toolchain.Preview)
+	var out recordedEIMProgress
+	p.UseOutput(&out)
+	if err := p.Ensure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if out.runs != 2 || !strings.HasPrefix(out.String(), "Installing ESP-IDF toolchain...\n") {
+		t.Fatalf("%d commands ran through the output: %q", out.runs, out.String())
 	}
 }
 
