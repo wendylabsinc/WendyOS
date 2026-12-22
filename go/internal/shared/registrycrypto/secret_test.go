@@ -170,6 +170,25 @@ func TestSecretCreateVerify(t *testing.T) {
 	}
 	waitingKey.Approval = nil
 
+	// Own key omitted from the readers: still never wrapped to while it waits
+	// or its user has two roots.
+	ownApproval := mineKey.Approval
+	mineKey.Approval = nil
+	for _, readers := range [][]string{nil, {reader.keyID}, {mine.keyID}} {
+		if made, err := session.Create(users, ref, value, readers); made != nil || !hasCode(err, CodeRecipientNotApproved) {
+			t.Errorf("create, own session waiting, readers %.12s: %v", readers, err)
+		}
+	}
+	mineKey.Approval = ownApproval
+	second, secondKey := p.session(t, alice)
+	approve(t, p.tenant, alice, second, secondKey, second.keyID)
+	twoRoots := &cloudpbv2.GetRecipientKeysResponse{Keys: []*cloudpbv2.RecipientKey{mineKey, secondKey, readerKey}}
+	for _, readers := range [][]string{nil, {reader.keyID}, {mine.keyID}} {
+		if made, err := session.Create(twoRoots, ref, value, readers); made != nil || !hasCode(err, CodeRecipientConflict) {
+			t.Errorf("create, own user has two roots, readers %.12s: %v", readers, err)
+		}
+	}
+
 	// Verify.
 	signed := p.signSecret(t, bob, set, nil)
 	response := func(v *cloudpbv2.SignedSecretVersion, wraps ...*cloudpbv2.KeyWrap) *cloudpbv2.GetMyWrapsResponse {

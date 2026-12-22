@@ -145,8 +145,8 @@ type NewSecret struct {
 // Create seals value as version r under a fresh secret key and wraps that key
 // to this session's own key and to exactly readerKeyIDs, the sessions the
 // operator reviewed. Each must verify in resp (GetRecipientKeys) as an
-// approved user session. Own keys must be in resp too: Cloud would refuse the
-// wrap of an unregistered one after the version exists. There is never a
+// approved user session, and so must this session's own key, listed or not:
+// nothing is wrapped to a waiting or conflicted session. There is never a
 // custodian wrap. The caller clears value.
 func (s SecretSession) Create(resp *cloudpbv2.GetRecipientKeysResponse, r SecretRef, value []byte, readerKeyIDs []string) (*NewSecret, error) {
 	if err := s.check(); err != nil {
@@ -162,15 +162,22 @@ func (s SecretSession) Create(resp *cloudpbv2.GetRecipientKeysResponse, r Secret
 	ownID := KeyID(own)
 	keys, conflicted := VerifyRecipients(resp, s.Anchors, s.OrganizationID)
 	byID := map[string]Recipient{}
-	registered := false
+	var self *Recipient
 	for _, k := range keys {
 		if !k.Device {
 			byID[k.KeyID] = k
-			registered = registered || k.KeyID == ownID && k.Principal == s.Principal
+			if k.KeyID == ownID && k.Principal == s.Principal {
+				self = &k
+			}
 		}
 	}
-	if !registered {
+	switch {
+	case self == nil:
 		return nil, refuse(CodeNotRegistered, "This session's key is not registered for the app or does not verify")
+	case conflicted[self.Principal]:
+		return nil, refuse(CodeRecipientConflict, "Your own sessions chain to two roots")
+	case !self.Approved:
+		return nil, refuse(CodeRecipientNotApproved, "This session is waiting for approval. Approve it from one of your approved sessions first")
 	}
 	key := NewKey()
 	defer clear(key)

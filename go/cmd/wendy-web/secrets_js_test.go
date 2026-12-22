@@ -73,11 +73,21 @@ func TestSecretSetThenVerify(t *testing.T) {
 	}
 
 	priv, _ := registrycrypto.KEM.GenerateKey()
-	registration, _ := proto.Marshal(registrycrypto.Registration(tenant, priv.PublicKey()))
-	recipients, _ := proto.Marshal(&cloudpbv2.GetRecipientKeysResponse{Keys: []*cloudpbv2.RecipientKey{{
+	approval, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	registerRequest := registrycrypto.Registration(tenant, priv.PublicKey())
+	registerRequest.ApprovalPublicKey, registerRequest.MachineName = approval.PublicKey().Bytes(), "browser"
+	registration, _ := proto.Marshal(registerRequest)
+	own := &cloudpbv2.RecipientKey{
 		Principal: principal, ChainDer: [][]byte{caDER},
 		Registration: sign(registrycrypto.BrokerAudience, "wendycloud.v2.KeyDirectoryService/RegisterUserEncryptionKey", "", "wendycloud.v2.RegisterEncryptionKeyRequest", registration),
-	}}})
+	}
+	waiting, _ := proto.Marshal(&cloudpbv2.GetRecipientKeysResponse{Keys: []*cloudpbv2.RecipientKey{own}})
+	// The user's first session approves itself: the root.
+	ownID := registrycrypto.KeyID(priv.PublicKey().Bytes())
+	if own.Approval, err = registrycrypto.SignApproval(approval, &cloudpbv2.SessionApproval{OrganizationId: tenant, User: principal, KeyId: ownID, ApproverKeyId: ownID}); err != nil {
+		t.Fatal(err)
+	}
+	recipients, _ := proto.Marshal(&cloudpbv2.GetRecipientKeysResponse{Keys: []*cloudpbv2.RecipientKey{own}})
 	in := secretParams{AppID: "com.Example.App", Name: "DB_PASSWORD", Version: 1, Value: []byte("synthetic-value")}
 	code := func(err error) string {
 		var r *registrycrypto.Refusal
@@ -90,6 +100,10 @@ func TestSecretSetThenVerify(t *testing.T) {
 		t.Fatalf("own key not registered: %v", err)
 	}
 	in.Value = []byte("synthetic-value") // a refusal clears it too
+	if value, err := secretOp("secret-set", saved, priv, audience, nil, waiting, nil, in); value != nil || code(err) != registrycrypto.CodeRecipientNotApproved {
+		t.Fatalf("own session waiting: %v", err)
+	}
+	in.Value = []byte("synthetic-value")
 	value, err := secretOp("secret-set", saved, priv, audience, nil, recipients, nil, in)
 	if err != nil {
 		t.Fatal(err)
