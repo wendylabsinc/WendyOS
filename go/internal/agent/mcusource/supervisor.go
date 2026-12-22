@@ -268,9 +268,8 @@ func (r *retrySchedule) reset() { *r = retrySchedule{} }
 // During a failed discovery backoff, check only the local mesh projection.
 // A newly usable route gets one early LAN-first lookup. If it disappears
 // during that lookup, keep the original deadline even if it flaps again.
-func (s *Supervisor) retryDiscovery(ctx context.Context, p SensorPairing, delay time.Duration) ([]string, bool) {
+func (s *Supervisor) retryDiscovery(ctx context.Context, p SensorPairing, deadline time.Time) ([]string, bool) {
 	const interval = time.Second
-	deadline := time.Now().Add(delay)
 	for s.meshSources.supports(p) && time.Until(deadline) > interval {
 		select {
 		case <-ctx.Done():
@@ -315,6 +314,7 @@ func (s *Supervisor) runPairing(ctx context.Context, p SensorPairing, addr strin
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		var scheduledRetry time.Time
 		dialAddrs := []string{addr}
 		if !pinned && addr == "" {
 			rctx, rcancel := context.WithTimeout(ctx, 5*time.Second)
@@ -326,7 +326,8 @@ func (s *Supervisor) runPairing(ctx context.Context, p SensorPairing, addr strin
 			rcancel()
 			if !ok {
 				s.logger.Warn("sensor source not currently reachable, retrying", zap.String("source", p.Key()))
-				resolved, ok = s.retryDiscovery(ctx, p, retry.next(false))
+				scheduledRetry = time.Now().Add(retry.next(false))
+				resolved, ok = s.retryDiscovery(ctx, p, scheduledRetry)
 			}
 			if !ok || ctx.Err() != nil {
 				continue
@@ -358,7 +359,14 @@ func (s *Supervisor) runPairing(ctx context.Context, p SensorPairing, addr strin
 			retry.reset()
 		}
 		idle := errors.Is(err, errNothingToMount)
-		delay := retry.next(idle)
+		var delay time.Duration
+		if !scheduledRetry.IsZero() && !delivered && !idle {
+			// A route can return before its service is listening. A failed
+			// early attempt must not consume the scheduled discovery retry.
+			delay = time.Until(scheduledRetry)
+		} else {
+			delay = retry.next(idle)
+		}
 		if idle {
 			s.logger.Info("sensor source offers nothing to mount; checking again later",
 				zap.String("source", p.Key()), zap.Duration("retry_in", delay))

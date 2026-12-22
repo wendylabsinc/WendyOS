@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/ros2camera"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"go.uber.org/zap"
@@ -55,12 +56,12 @@ func TestRunPairingMeshRetry(t *testing.T) {
 		}
 		return []models.LANDevice{source}
 	}
-	t.Run("route during backoff", func(t *testing.T) {
+	t.Run("persistent connection failure", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			lookups, dials := runMeshRetry(t, 60*time.Second, available)
-			// Leave the LAN-first window intact. A failed connection must
-			// still back off, even though its route stays available.
-			if !slices.Equal(lookups, append(slices.Clone(usual[:5]), 43*time.Second)) || !slices.Equal(dials, []time.Duration{44 * time.Second}) {
+			lookups, dials := runMeshRetry(t, 110*time.Second, available)
+			// One early attempt, the scheduled retry, then normal backoff.
+			want := append(slices.Insert(slices.Clone(usual), 5, 43*time.Second), 87*time.Second)
+			if !slices.Equal(lookups, want) || !slices.Equal(dials, []time.Duration{44 * time.Second, 57 * time.Second, 88 * time.Second}) {
 				t.Fatalf("route ready at %s, lookups %v, dials %v", ready, lookups, dials)
 			}
 		})
@@ -127,4 +128,70 @@ func TestRunPairingMeshRetry(t *testing.T) {
 			}
 		})
 	})
+}
+
+// A usable route can precede the service listening on its signed port.
+// Refusal of the early connection must not postpone the scheduled lookup.
+func TestMeshRetryRecoversAfterRefusal(t *testing.T) {
+	const original = "[fd45:b891:567f::5]:5054"
+	for _, tc := range []struct {
+		name                        string
+		route, listening, earlyDial time.Duration
+		target                      string
+	}{
+		{"near deadline", 54250 * time.Millisecond, 56500 * time.Millisecond, 56 * time.Second, original},
+		{"port changed", 42750 * time.Millisecond, 45 * time.Second, 44 * time.Second, "[fd45:b891:567f::5]:5055"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				saved := browseContinuousFn
+				defer func() { browseContinuousFn = saved }()
+				browseContinuousFn = func(ctx context.Context, serviceType string) (<-chan discovery.MDNSService, error) {
+					browse, _ := scriptedBrowse(t)
+					return browse(ctx, serviceType)
+				}
+				p := SensorPairing{SourcePrincipalURI: meshSourcePrincipal, Transport: "wendycom"}
+				client, camera := nativeVideoClient(), &selectionCamera{}
+				var dials []time.Duration
+				var targets []string
+				var previous *wendycomTransport
+				sup := NewSupervisor(zap.NewNop(), camera, func(pair SensorPairing, addr string) (SensorTransport, error) {
+					if previous != nil && !previous.closed {
+						t.Fatal("overlapping connection attempts")
+					}
+					dials = append(dials, time.Since(start))
+					targets = append(targets, addr)
+					previous = &wendycomTransport{logger: zap.NewNop(), sourcePrincipalURI: pair.SourcePrincipalURI, connect: func(context.Context) (wendycomClient, error) {
+						if time.Since(start) < tc.listening {
+							return nil, errors.New("connection refused")
+						}
+						return client, nil
+					}}
+					return previous, nil
+				}, func(string) ros2camera.CameraWriter { return camera }, nil)
+				sup.SetMeshSources(func() []models.LANDevice {
+					if time.Since(start) < tc.route {
+						return nil
+					}
+					port := 5054
+					if tc.target != original && time.Since(start) >= tc.listening {
+						port = 5055
+					}
+					return []models.LANDevice{{PrincipalURI: meshSourcePrincipal, WendyLite: true, Sensorlink: true, IsMTLS: true, IPAddress: "fd45:b891:567f::5", Port: port}}
+				})
+				ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+				defer cancel()
+				if err := sup.RunPairing(ctx, p, ""); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatal(err)
+				}
+				if !slices.Equal(dials, []time.Duration{tc.earlyDial, 57 * time.Second}) || !slices.Equal(targets, []string{original, tc.target}) || camera.frames != 1 {
+					t.Fatalf("dials %v, targets %v, frames %d", dials, targets, camera.frames)
+				}
+				if client.closeCount() != 1 || client.listenerCount() != 0 {
+					t.Fatal("retained connection after cancellation")
+				}
+			})
+		})
+	}
 }
