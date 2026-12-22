@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteconnect"
 	"github.com/wendylabsinc/wendy/go/proto/gen/wcomrelaypb"
 	"google.golang.org/grpc"
 )
@@ -101,7 +102,7 @@ func TestLiteRelayOptionsPreserveProvisionedIdentity(t *testing.T) {
 	provisioned, _ := liteRelayTestPKI(t)
 	identity := provisioned[0]
 	_, keyPath := provisionLiteRelayIdentity(t, identity)
-	options, err := liteRelayOptions(context.Background(), auth, false)
+	options, err := liteconnect.RelayOptions(context.Background(), auth, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +146,7 @@ func TestLiteRelayOptionsRejectMismatchedSelectedPrincipal(t *testing.T) {
 	auth.Certificates, _ = liteRelayTestPKI(t)
 	auth.Certificates[0].PrincipalURI += "-other"
 	provisionLiteRelayIdentity(t, auth.Certificates[0])
-	if _, err := liteRelayOptions(context.Background(), auth, false); err == nil || !strings.Contains(err.Error(), "selected operator") {
+	if _, err := liteconnect.RelayOptions(context.Background(), auth, false); err == nil || !strings.Contains(err.Error(), "selected operator") {
 		t.Fatalf("expected an exact-principal rejection, got %v", err)
 	}
 }

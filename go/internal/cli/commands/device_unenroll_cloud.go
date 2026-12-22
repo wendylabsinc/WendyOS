@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
@@ -128,50 +127,15 @@ func runCloudDeviceUnenrollWithResetForTenant(cmd *cobra.Command, cloudGRPC, dev
 }
 
 func fetchUnenrollAssets(ctx context.Context, client cloudpbv2.AssetServiceClient, tenant string) ([]cloudDiscoveryDevice, error) {
-	var devices []cloudDiscoveryDevice
-	var total int32
-	seen := make(map[string]bool)
-	// Do not filter by compute-device or online status: an incomplete or
-	// disconnected enrollment must still be revoked before resetting the board.
-	for offset := int32(0); ; {
-		stream, err := client.ListAssets(ctx, &cloudpbv2.ListAssetsRequest{
-			OrganizationId: tenant, Offset: int32Ptr(offset), Limit: int32Ptr(200),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("listing cloud enrollments: %w", err)
-		}
-		var count int32
-		for {
-			response, err := stream.Recv()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return nil, fmt.Errorf("listing cloud enrollments: %w", err)
-			}
-			asset := response.GetAsset()
-			if asset == nil || asset.GetOrganizationId() != tenant {
-				return nil, fmt.Errorf("cloud asset inventory contains an asset outside the selected organization")
-			}
-			if asset.GetId() == "" || seen[asset.GetId()] {
-				return nil, fmt.Errorf("cloud asset inventory contains a missing or repeated asset ID; retry unenrollment")
-			}
-			seen[asset.GetId()] = true
-			if len(devices) >= maxCloudAssets {
-				return nil, fmt.Errorf("cloud returned more than %d assets", maxCloudAssets)
-			}
-			devices = append(devices, cloudDiscoveryDevice{cloudAssetMetadata: asset, v2: asset, key: asset.GetId()})
-			count++
-			total = max(total, response.GetTotal())
-		}
-		offset += count
-		if count == 0 && offset < total {
-			return nil, fmt.Errorf("cloud asset inventory ended before all assets were returned; retry unenrollment")
-		}
-		if count == 0 || offset >= total {
-			return devices, nil
-		}
+	assets, err := cloudunenroll.Assets(ctx, client, tenant)
+	if err != nil {
+		return nil, err
 	}
+	var devices []cloudDiscoveryDevice
+	for _, asset := range assets {
+		devices = append(devices, cloudDiscoveryDevice{cloudAssetMetadata: asset, v2: asset, key: asset.GetId()})
+	}
+	return devices, nil
 }
 
 func runCloudDeviceUnenrollAndReset(cmd *cobra.Command, cloudGRPC, selector, deviceID, hardwareID, expectedTenant string, assumeYes bool, reset func() error) error {

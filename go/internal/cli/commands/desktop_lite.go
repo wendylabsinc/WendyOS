@@ -3,9 +3,9 @@ package commands
 import (
 	"context"
 	"errors"
-	"os"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudtransport"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -25,7 +25,7 @@ func Transport() deviceconnect.Transport {
 		DialNamed:     nativeNamed,
 		DialDirect:    nativeDirect,
 		DialEnrolled:  nativeEnrolled,
-		DialRecording: nativeRecording,
+		DialRecording: cloudtransport.Recording,
 		DialLite: func(ctx context.Context, d models.ExternalDevice) (*liteclient.WendyLiteClient, error) {
 			return desktopConnectLite(ctx, &providers.MicroWendyProvider{}, d)
 		},
@@ -63,19 +63,6 @@ func nativeEnrolled(ctx context.Context, selector string, auth *config.AuthConfi
 		conn, _, err := dialAgentLadderWithCerts(ctx, target, auth.Certificates)
 		return conn, err
 	})
-}
-
-func nativeRecording(ctx context.Context, auth *config.AuthConfig, id string) (*grpcclient.AgentConnection, error) {
-	devices, err := listCloudDiscoveryDevices(ctx, auth, true)
-	if err != nil {
-		return nil, err
-	}
-	for _, d := range devices {
-		if d.key == id {
-			return d.connect(ctx, auth, os.Getenv("WENDY_BROKER_URL"))
-		}
-	}
-	return nil, errors.New("this recording device is offline or unavailable")
 }
 
 func DesktopConnectTarget(ctx context.Context, selector string) (*grpcclient.AgentConnection, *liteclient.WendyLiteClient, error) {

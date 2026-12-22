@@ -6,9 +6,8 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/binary"
 	"fmt"
-	"io"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient/litetest"
 	"math/big"
 	"net"
 	"testing"
@@ -17,35 +16,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/litepb"
-	"google.golang.org/protobuf/proto"
 )
-
-func readConsoleTestMessage(conn net.Conn) (*pb.WendyComMessage, error) {
-	var header [8]byte
-	if _, err := io.ReadFull(conn, header[:]); err != nil {
-		return nil, err
-	}
-	if header[0] != 0xa5 || header[1] != 2 {
-		return nil, fmt.Errorf("unexpected WendyCom header: %x", header)
-	}
-	body := make([]byte, binary.BigEndian.Uint16(header[6:]))
-	if _, err := io.ReadFull(conn, body); err != nil {
-		return nil, err
-	}
-	message := new(pb.WendyComMessage)
-	return message, proto.Unmarshal(body, message)
-}
-
-func writeConsoleTestMessage(conn net.Conn, message *pb.WendyComMessage) error {
-	body, err := proto.Marshal(message)
-	if err != nil {
-		return err
-	}
-	header := []byte{0xa5, 2, 0, 0, 0, 0, 0, 0}
-	binary.BigEndian.PutUint16(header[6:], uint16(len(body)))
-	_, err = conn.Write(append(header, body...))
-	return err
-}
 
 func TestStreamConsoleCancelsUnansweredCommands(t *testing.T) {
 	public, private, err := ed25519.GenerateKey(rand.Reader)
@@ -91,18 +62,18 @@ func TestStreamConsoleCancelsUnansweredCommands(t *testing.T) {
 					if err := conn.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
 						return err
 					}
-					handshake, err := readConsoleTestMessage(conn)
+					handshake, err := litetest.Read(conn)
 					if err != nil {
 						return err
 					}
 					if handshake.GetHandshake() == nil {
 						return fmt.Errorf("expected WendyCom handshake")
 					}
-					if err := writeConsoleTestMessage(conn, handshake); err != nil {
+					if err := litetest.Write(conn, handshake); err != nil {
 						return err
 					}
 					for request := 1; request <= stage.request; request++ {
-						message, err := readConsoleTestMessage(conn)
+						message, err := litetest.Read(conn)
 						if err != nil {
 							return err
 						}
@@ -114,7 +85,7 @@ func TestStreamConsoleCancelsUnansweredCommands(t *testing.T) {
 							// Do not answer this attach or renewal. Cancellation
 							// must close the connection and wake its pending waiter.
 							close(reached)
-							_, err = readConsoleTestMessage(conn)
+							_, err = litetest.Read(conn)
 							if err == nil {
 								return fmt.Errorf("received a command before the pending request was interrupted")
 							}
@@ -123,7 +94,7 @@ func TestStreamConsoleCancelsUnansweredCommands(t *testing.T) {
 							}
 							return nil
 						}
-						if err := writeConsoleTestMessage(conn, &pb.WendyComMessage{
+						if err := litetest.Write(conn, &pb.WendyComMessage{
 							Msg: &pb.WendyComMessage_Response{Response: &pb.WendyComResponse{RequestId: command.RequestId}},
 						}); err != nil {
 							return err

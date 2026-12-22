@@ -17,7 +17,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/espidftoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
-	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -235,78 +234,6 @@ func TestSerialExternalDeviceResponsive(t *testing.T) {
 	}
 }
 
-func TestConnectSerialWithRetrySucceedsAfterTransientFailures(t *testing.T) {
-	origFn, origDelay := connectSerialFn, serialConnectRetryDelay
-	defer func() { connectSerialFn, serialConnectRetryDelay = origFn, origDelay }()
-	serialConnectRetryDelay = time.Millisecond
-
-	var attempts int
-	connectSerialFn = func(_ context.Context, _ *liteclient.WendyLiteClient, _ string) error {
-		attempts++
-		if attempts < serialConnectMaxAttempts {
-			return errors.New("reading header: read timeout")
-		}
-		return nil
-	}
-
-	if err := connectSerialWithRetry(context.Background(), nil, "/dev/cu.usbmodem2101"); err != nil {
-		t.Fatalf("connectSerialWithRetry() error = %v, want nil after eventual success", err)
-	}
-	if attempts != serialConnectMaxAttempts {
-		t.Errorf("attempts = %d, want %d", attempts, serialConnectMaxAttempts)
-	}
-}
-
-func TestSerialReservationTimeoutIsReportedOnce(t *testing.T) {
-	previous := connectSerialFn
-	t.Cleanup(func() { connectSerialFn = previous })
-	attempts := 0
-	connectSerialFn = func(context.Context, *liteclient.WendyLiteClient, string) error {
-		attempts++
-		return errors.Join(liteclient.ErrSerialPortUnavailable, serialsession.ErrBusy)
-	}
-	if err := connectSerialWithRetry(t.Context(), nil, "test"); !errors.Is(err, serialsession.ErrBusy) || attempts != 1 {
-		t.Fatalf("busy board: error %v after %d attempts", err, attempts)
-	}
-}
-
-func TestReplacedBoardIsNotRetriedOnAClosedClient(t *testing.T) {
-	previous := connectSerialFn
-	t.Cleanup(func() { connectSerialFn = previous })
-	attempts := 0
-	connectSerialFn = func(context.Context, *liteclient.WendyLiteClient, string) error {
-		attempts++
-		return fmt.Errorf("%w: %w while connecting", liteclient.ErrSerialPortUnavailable, liteclient.ErrSelectedBoardChanged)
-	}
-	if err := connectSerialWithRetry(t.Context(), nil, "test"); !errors.Is(err, liteclient.ErrSelectedBoardChanged) || attempts != 1 {
-		t.Fatalf("replaced board: error %v after %d attempts", err, attempts)
-	}
-}
-
-func TestConnectSerialWithRetryGivesUpAfterMaxAttempts(t *testing.T) {
-	origFn, origDelay := connectSerialFn, serialConnectRetryDelay
-	defer func() { connectSerialFn, serialConnectRetryDelay = origFn, origDelay }()
-	serialConnectRetryDelay = time.Millisecond
-
-	wantErr := errors.New("reading header: read timeout")
-	var attempts int
-	connectSerialFn = func(_ context.Context, _ *liteclient.WendyLiteClient, _ string) error {
-		attempts++
-		return wantErr
-	}
-
-	err := connectSerialWithRetry(context.Background(), nil, "/dev/cu.usbmodem2101")
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("connectSerialWithRetry() error = %v, want it to wrap %v", err, wantErr)
-	}
-	if attempts != serialConnectMaxAttempts {
-		t.Errorf("attempts = %d, want %d", attempts, serialConnectMaxAttempts)
-	}
-	if !strings.Contains(err.Error(), "/dev/cu.usbmodem2101") {
-		t.Errorf("error %q should mention the serial port", err.Error())
-	}
-}
-
 func TestGetDeviceInfoShortCircuitsForNeedsInstall(t *testing.T) {
 	p := &MicroWendyProvider{}
 	device := p.serialExternalDevice(discovery.SerialDevice{Port: "/dev/cu.usbmodem2101", Responsive: false})
@@ -351,42 +278,6 @@ func TestBLEExternalDevice(t *testing.T) {
 	}
 	if !dev.IsWendyDevice {
 		t.Error("expected a Wendy Lite board to be flagged IsWendyDevice")
-	}
-}
-
-func TestBLELiteDisplayName(t *testing.T) {
-	tests := []struct {
-		name string
-		dev  discovery.BLELiteDevice
-		want string
-	}{
-		{
-			name: "display name wins",
-			dev:  discovery.BLELiteDevice{Name: "adv", Info: ble.LiteInfo{DeviceName: "device", DisplayName: "display"}},
-			want: "display",
-		},
-		{
-			name: "falls back to the device name",
-			dev:  discovery.BLELiteDevice{Name: "adv", Info: ble.LiteInfo{DeviceName: "device"}},
-			want: "device",
-		},
-		{
-			name: "falls back to the advertised name",
-			dev:  discovery.BLELiteDevice{Name: "adv"},
-			want: "adv",
-		},
-		{
-			name: "generic label when the board named itself nothing",
-			dev:  discovery.BLELiteDevice{Address: "aa:bb"},
-			want: "Wendy Lite",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := bleLiteDisplayName(tt.dev); got != tt.want {
-				t.Errorf("bleLiteDisplayName(%+v) = %q, want %q", tt.dev, got, tt.want)
-			}
-		})
 	}
 }
 
@@ -577,16 +468,16 @@ func TestConnectClientRejectsBLEWithoutAddress(t *testing.T) {
 // setCloudRelayDialer swaps the Cloud hook for one test.
 func setCloudRelayDialer(t *testing.T, dial func(context.Context, models.ExternalDevice) (*grpc.ClientConn, context.Context, error)) {
 	t.Helper()
-	old := CloudRelayDialer
+	old := LiteTransport.Relay
 	if dial == nil {
-		CloudRelayDialer = nil
+		LiteTransport.Relay = nil
 	} else {
-		CloudRelayDialer = func(ctx context.Context, device models.ExternalDevice, _ bool) (*grpc.ClientConn, context.Context, liteclient.RelayOptions, error) {
+		LiteTransport.Relay = func(ctx context.Context, device models.ExternalDevice, _ bool) (*grpc.ClientConn, context.Context, liteclient.RelayOptions, error) {
 			conn, callCtx, err := dial(ctx, device)
 			return conn, callCtx, liteclient.RelayOptions{}, err
 		}
 	}
-	t.Cleanup(func() { CloudRelayDialer = old })
+	t.Cleanup(func() { LiteTransport.Relay = old })
 }
 
 func TestConnectClientRejectsCloudWithoutAssetID(t *testing.T) {
@@ -640,9 +531,9 @@ func TestConnectClientRenewsLiteLeafOnceWhenCloudRefusesIt(t *testing.T) {
 		"missing tunnel:connect":         {false},
 	} {
 		var renews []bool
-		old := CloudRelayDialer
-		t.Cleanup(func() { CloudRelayDialer = old })
-		CloudRelayDialer = func(_ context.Context, _ models.ExternalDevice, renew bool) (*grpc.ClientConn, context.Context, liteclient.RelayOptions, error) {
+		old := LiteTransport.Relay
+		t.Cleanup(func() { LiteTransport.Relay = old })
+		LiteTransport.Relay = func(_ context.Context, _ models.ExternalDevice, renew bool) (*grpc.ClientConn, context.Context, liteclient.RelayOptions, error) {
 			renews = append(renews, renew)
 			return nil, nil, liteclient.RelayOptions{}, status.Error(codes.PermissionDenied, message)
 		}

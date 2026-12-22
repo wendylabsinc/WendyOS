@@ -8,6 +8,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/pintarget"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
+	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"github.com/wendylabsinc/wendy/go/simulator"
 )
 
@@ -15,12 +16,14 @@ import (
 // Boot returns the forwarded endpoint and whether it started a VM.
 // Agent returns a verified connection to that VM, owned by the service.
 type Adapters struct {
-	Deploy      func(context.Context, *grpcclient.AgentConnection, Project) error
-	Create      func(context.Context, *vm.Store, simulator.CreateOptions) (*simulator.Info, error)
-	Boot        func(context.Context, string) (string, bool, error)
-	Agent       func(context.Context, string, string, bool) (*grpcclient.AgentConnection, error)
-	WaitLite    func(context.Context, string, string) error
-	UpdateAgent func(context.Context, string) (*simulator.AgentUpdate, error)
+	Deploy       func(context.Context, *grpcclient.AgentConnection, Project) error
+	Create       func(context.Context, *vm.Store, simulator.CreateOptions) (*simulator.Info, error)
+	Boot         func(context.Context, string) (string, bool, error)
+	Agent        func(context.Context, string, string, bool) (*grpcclient.AgentConnection, error)
+	WaitLite     func(context.Context, string, string) error
+	ConnectAgent func(context.Context, string, string) (*grpcclient.AgentConnection, *agentpb.GetAgentVersionResponse, error)
+	// InstallAgent returns the final connection to close even if verification failed.
+	InstallAgent func(context.Context, AgentRepair) (*grpcclient.AgentConnection, string, error)
 }
 
 // Service shares the local VM registry across creation, boot, inspection
@@ -49,7 +52,7 @@ func NewService(a Adapters) Service {
 func (s Service) Backend() simulator.Backend {
 	b := simulator.NewBackend(s.Robots.Store, s.adapters.Create)
 	b.Start = s.Start
-	b.UpdateAgent = s.adapters.UpdateAgent
+	b.UpdateAgent = s.UpdateAgent
 	b.Viewer = s.Viewer
 	return b
 }
