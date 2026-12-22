@@ -23,6 +23,8 @@ type syntheticLTEVerifier struct {
 	calls  []string
 }
 
+func (*syntheticLTEVerifier) PrepareLTEApp(context.Context, string) error { return nil }
+
 func (v *syntheticLTEVerifier) VerifyLTEApp(_ context.Context, appID, serviceName, digest string) error {
 	v.calls = append(v.calls, appID+"/"+serviceName+"@"+digest)
 	if v.signed[digest] != "wendy-lte-service" {

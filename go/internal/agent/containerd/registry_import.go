@@ -21,6 +21,7 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"go.uber.org/zap"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/lteverify"
 	"github.com/wendylabsinc/wendy/go/internal/agent/services"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 )
@@ -104,6 +105,16 @@ func (c *Client) importRelease(ctx context.Context, img services.ReleaseImage, m
 		}
 	}
 
+	// The release is online now. Verify its proof and durably cache Wendy's
+	// trust bundle before making the image available to an offline launch.
+	if img.AppID == lteverify.AppID && manifest.Annotations[lteverify.BundleAnnotation] != "" {
+		if c.lteAppVerifier == nil {
+			return errors.New("no LTE app verifier is configured")
+		}
+		if err := c.lteAppVerifier.PrepareLTEApp(ctx, img.ManifestDigest); err != nil {
+			return fmt.Errorf("preparing signed LTE release: %w", err)
+		}
+	}
 	labels := map[string]string{labelKeyAppID: img.AppID}
 	addReleaseIdentity(labels, img.ManifestDigest, &img.ReleaseID)
 	record := images.Image{Name: services.ReleaseImageName(img.AppID, img.ReleaseID), Target: manifestDesc, Labels: labels}

@@ -408,6 +408,15 @@ func main() {
 	// identity, retired by a reset before its file is removed.
 	lteHolder := services.NewLTE(configPath)
 	provisioningSvc.SetLTE(lteHolder)
+	if ctrdErr == nil {
+		ctrdClient.SetLTEAppVerifier(ctrdClient.NewLTEAppVerifier(configPath, func() string {
+			host, _, _, enrolled := provisioningSvc.ProvisioningInfo()
+			if !enrolled {
+				return ""
+			}
+			return host
+		}))
+	}
 
 	// Access shape of a device that is not enrolled: Open (no trusted-keys
 	// file, today's behaviour) or Closed (only trusted keys get in). Enrolled

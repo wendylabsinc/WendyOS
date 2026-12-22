@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/logfields"
+	"github.com/wendylabsinc/wendy/go/internal/agent/lteverify"
 	localoci "github.com/wendylabsinc/wendy/go/internal/agent/oci"
 	"github.com/wendylabsinc/wendy/go/internal/agent/services"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
@@ -25,7 +26,13 @@ import (
 // Wendy-built LTE app (wendy-lte-service). A nil error is that proof;
 // anything else is not.
 type LTEAppVerifier interface {
+	PrepareLTEApp(ctx context.Context, imageDigest string) error
 	VerifyLTEApp(ctx context.Context, appID, serviceName, imageDigest string) error
+}
+
+// NewLTEAppVerifier binds verification to this client's local content store.
+func (c *Client) NewLTEAppVerifier(configPath string, enrolledHost func() string) LTEAppVerifier {
+	return lteverify.NewRuntime(configPath, enrolledHost, c.client.ContentStore())
 }
 
 // labelKeyLTEWithheld marks a container that was refused the lte-modem
@@ -52,7 +59,7 @@ func (c *Client) gateLTE(ctx context.Context, appID, serviceName, createdDigest,
 	case c.lteAppVerifier == nil:
 		err = errors.New("no LTE app verifier is configured")
 	default:
-		err = c.lteAppVerifier.VerifyLTEApp(ctx, appID, serviceName, createdDigest)
+		err = c.lteAppVerifier.VerifyLTEApp(c.withNamespace(ctx), appID, serviceName, createdDigest)
 	}
 	if err == nil {
 		return capabilities
