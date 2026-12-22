@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/cli/assets"
+	"github.com/wendylabsinc/wendy/go/internal/shared/assets"
 )
 
 // docsBaseURL is the public docs site's stable "latest" alias (see
@@ -21,7 +21,7 @@ const docsBaseURL = "https://docs.wendy.dev/latest"
 
 // newDocsCmd builds `wendy docs [topic]`. Before this command, the CLI's
 // embedded documentation (go/internal/cli/assets/docs, wired up in
-// go/internal/cli/assets/assets.go) was reachable only through the MCP
+// go/internal/offline_docs.go) was reachable only through the MCP
 // server's wendy://docs/ resources — nothing surfaced it for a plain
 // terminal, scripted, or headless-agent invocation of `wendy`. This exposes
 // the same embedded content as printable text, with no network access

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the CLI's end-user skill group from its single plugin source."""
+"""Generate the shared end-user skill group from its single plugin source."""
 import argparse
 import json
 from pathlib import Path
@@ -7,12 +7,12 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "plugins/wendy-agentic-coding/skills"
-TARGET = ROOT / "go/internal/cli/assets/skills"
+TARGET = ROOT / "go/internal/shared/assets/skills"
 GROUP = SOURCE.parent / "skill-group.json"
 MCP_TARGETS = [
     ROOT / "plugins/wendy-get-started/skills/wendy",
     ROOT / "plugins/wendyos/skills/wendy",
-    ROOT / "go/internal/cli/assets/mcp-skills/wendy",
+    ROOT / "go/internal/shared/assets/mcp-skills/wendy",
 ]
 # .gitattributes keeps SKILL.md LF on checkout, but an older autocrlf clone, an
 # editor or a copied file can still leave CRLF delimiters in the working tree.
@@ -123,7 +123,7 @@ def main():
     public_skill = Path("skills/wendy/SKILL.md")
     sync_files(
         {public_skill: (plugin_source / public_skill).read_bytes()},
-        ROOT / "go/internal/cli/assets/chatgpt-plugin", args.check, differences,
+        ROOT / "go/internal/shared/assets/chatgpt-plugin", args.check, differences,
     )
     if args.check and differences:
         raise SystemExit("Run python3 scripts/sync-agent-skills.py:\n" + "\n".join(differences))

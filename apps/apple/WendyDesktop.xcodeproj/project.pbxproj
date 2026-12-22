@@ -461,7 +461,7 @@
 		2D87C37A4E1EEEA08AC4E951 /* DeviceSettingsRead.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceSettingsRead.swift; sourceTree = "<group>"; };
 		2DD8002D524E68CA3DE04823 /* CoreFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreFoundation.framework; path = System/Library/Frameworks/CoreFoundation.framework; sourceTree = SDKROOT; };
 		2E1689D6E0F336E711BDEDA8 /* CampaignSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CampaignSettingsView.swift; sourceTree = "<group>"; };
-		3052440D9C7F14C6C27C4A18 /* installation */ = {isa = PBXFileReference; lastKnownFileType = folder; name = installation; path = ../../go/internal/cli/assets/docs/videos/installation; sourceTree = SOURCE_ROOT; };
+		3052440D9C7F14C6C27C4A18 /* installation */ = {isa = PBXFileReference; lastKnownFileType = folder; name = installation; path = ../../docs/videos/installation; sourceTree = SOURCE_ROOT; };
 		3123CE49AF22AD71C953CCE2 /* AppsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppsView.swift; sourceTree = "<group>"; };
 		325187846ED881AA053327DA /* SiteRobotPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiteRobotPanel.swift; sourceTree = "<group>"; };
 		37814D56A945DF55B3199567 /* SiteCameraColorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiteCameraColorTests.swift; sourceTree = "<group>"; };
