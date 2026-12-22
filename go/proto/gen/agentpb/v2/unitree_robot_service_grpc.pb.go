@@ -32,8 +32,8 @@ const (
 // stays in the agent. Registered only on the authenticated agent transport and
 // the private admin socket, with the pairing-owner scope check.
 type WendyUnitreeRobotServiceClient interface {
-	// A MOVE holds for 500 ms; the agent sends StopMove unless another MOVE
-	// refreshes it. Any other command cancels a pending move.
+	// A MOVE expires in 500 ms unless refreshed. The agent rejects postures
+	// during a move and rejects movement during a posture. STOP takes priority.
 	Command(ctx context.Context, in *UnitreeCommandRequest, opts ...grpc.CallOption) (*UnitreeCommandResponse, error)
 	// Streams robot topics and/or camera video while the call is open. The robot
 	// is asked to send each topic, LiDAR and video only while someone streams it.
@@ -88,8 +88,8 @@ type WendyUnitreeRobotService_StreamClient = grpc.ServerStreamingClient[UnitreeS
 // stays in the agent. Registered only on the authenticated agent transport and
 // the private admin socket, with the pairing-owner scope check.
 type WendyUnitreeRobotServiceServer interface {
-	// A MOVE holds for 500 ms; the agent sends StopMove unless another MOVE
-	// refreshes it. Any other command cancels a pending move.
+	// A MOVE expires in 500 ms unless refreshed. The agent rejects postures
+	// during a move and rejects movement during a posture. STOP takes priority.
 	Command(context.Context, *UnitreeCommandRequest) (*UnitreeCommandResponse, error)
 	// Streams robot topics and/or camera video while the call is open. The robot
 	// is asked to send each topic, LiDAR and video only while someone streams it.

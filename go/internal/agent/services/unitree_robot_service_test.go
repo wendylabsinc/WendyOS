@@ -6,6 +6,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
@@ -13,6 +14,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
@@ -20,16 +22,19 @@ import (
 
 type teleopFixtureLink struct {
 	*testUnitreeLink
-	mu         sync.Mutex
-	calls      []string
-	failMove   bool
-	failStop   bool
-	failAvoid  bool
-	helloDelay time.Duration
-	messages   chan unitree.TopicMessage
-	video      chan unitree.VideoFrame
-	subscribed []string
-	cancelled  bool
+	mu           sync.Mutex
+	calls        []string
+	failMove     bool
+	failStop     bool
+	failAvoid    bool
+	moveDelay    time.Duration
+	stopDelay    time.Duration
+	postureDelay time.Duration
+	failPosture  bool
+	messages     chan unitree.TopicMessage
+	video        chan unitree.VideoFrame
+	subscribed   []string
+	cancelled    bool
 }
 
 func (l *teleopFixtureLink) Subscribe(topics []string, video bool) (<-chan unitree.TopicMessage, <-chan unitree.VideoFrame, func(), error) {
@@ -51,10 +56,12 @@ func (l *teleopFixtureLink) Move(ctx context.Context, f, s, y float64) error {
 	if f == 0 && s == 0 && y == 0 {
 		return l.Stop(ctx)
 	}
-	l.record("move")
 	l.mu.Lock()
-	fail := l.failMove
+	fail, delay := l.failMove, l.moveDelay
 	l.mu.Unlock()
+	// Deliberately model a send that can complete despite cancellation.
+	time.Sleep(delay)
+	l.record("move")
 	if fail {
 		return context.DeadlineExceeded
 	}
@@ -63,8 +70,10 @@ func (l *teleopFixtureLink) Move(ctx context.Context, f, s, y float64) error {
 func (l *teleopFixtureLink) Stop(context.Context) error {
 	l.record("stop")
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.failStop {
+	fail, delay := l.failStop, l.stopDelay
+	l.mu.Unlock()
+	time.Sleep(delay)
+	if fail {
 		return context.DeadlineExceeded
 	}
 	return nil
@@ -84,11 +93,20 @@ func (l *teleopFixtureLink) SetObstacleAvoidance(_ context.Context, enabled bool
 }
 func (l *teleopFixtureLink) StandUp(context.Context) error { l.record("stand"); return nil }
 func (l *teleopFixtureLink) LieDown(context.Context) error { l.record("lie"); return nil }
+func (l *teleopFixtureLink) Sit(ctx context.Context) error {
+	return l.posture(ctx, "sit")
+}
 func (l *teleopFixtureLink) Hello(ctx context.Context) error {
-	l.record("hello")
+	return l.posture(ctx, "hello")
+}
+func (l *teleopFixtureLink) posture(ctx context.Context, name string) error {
+	l.record(name)
 	l.mu.Lock()
-	delay := l.helloDelay
+	delay, fail := l.postureDelay, l.failPosture
 	l.mu.Unlock()
+	if fail {
+		return context.DeadlineExceeded
+	}
 	if delay == 0 {
 		return nil
 	}
@@ -105,12 +123,23 @@ func (l *teleopFixtureLink) log() []string {
 	return append([]string(nil), l.calls...)
 }
 
-func teleopFixture(t *testing.T, authenticated bool, lease time.Duration) (pb.WendyUnitreeRobotServiceClient, *teleopFixtureLink, *UnitreeService) {
+type teleopClient struct {
+	pb.WendyUnitreeRobotServiceClient
+	pb.WendyUnitreeServiceClient
+}
+
+func pairedTeleopFixture(t *testing.T) (*teleopFixtureLink, *UnitreeService) {
 	t.Helper()
 	p := testUnitreeService(t)
 	l := &teleopFixtureLink{testUnitreeLink: newTestUnitreeLink(),
 		messages: make(chan unitree.TopicMessage, 4), video: make(chan unitree.VideoFrame, 4)}
 	p.sessions["GO2TEST1"] = &unitreeSession{link: l, cancel: func() {}, done: make(chan struct{})}
+	return l, p
+}
+
+func teleopFixture(t *testing.T, authenticated bool, lease time.Duration) (teleopClient, *teleopFixtureLink, *UnitreeService) {
+	t.Helper()
+	l, p := pairedTeleopFixture(t)
 	listener := bufconn.Listen(1 << 20)
 	withPeer := func(ctx context.Context) context.Context {
 		if authenticated {
@@ -128,13 +157,14 @@ func teleopFixture(t *testing.T, authenticated bool, lease time.Duration) (pb.We
 	svc := NewUnitreeRobotService(p)
 	svc.lease = lease
 	pb.RegisterWendyUnitreeRobotServiceServer(server, svc)
+	pb.RegisterWendyUnitreeServiceServer(server, p)
 	go server.Serve(listener)
 	conn, err := grpc.NewClient("passthrough:///fixture", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close(); server.Stop(); listener.Close() })
-	return pb.NewWendyUnitreeRobotServiceClient(conn), l, p
+	return teleopClient{pb.NewWendyUnitreeRobotServiceClient(conn), pb.NewWendyUnitreeServiceClient(conn)}, l, p
 }
 
 func teleopSend(c pb.WendyUnitreeRobotServiceClient, cmd pb.UnitreeCommand, f, y float64) error {
@@ -156,8 +186,10 @@ func sameCalls(a, b []string) bool {
 
 func TestUnitreeRobotCommandRequiresTransport(t *testing.T) {
 	c, l, _ := teleopFixture(t, false, time.Second)
-	if err := teleopSend(c, pb.UnitreeCommand_UNITREE_COMMAND_HELLO, 0, 0); status.Code(err) != codes.Unauthenticated {
-		t.Fatalf("error %v", err)
+	for _, cmd := range []pb.UnitreeCommand{pb.UnitreeCommand_UNITREE_COMMAND_HELLO, pb.UnitreeCommand_UNITREE_COMMAND_SIT} {
+		if err := teleopSend(c, cmd, 0, 0); status.Code(err) != codes.Unauthenticated {
+			t.Fatalf("%s: %v", cmd, err)
+		}
 	}
 	if len(l.log()) != 0 {
 		t.Fatal("unauthenticated caller sent robot commands")
@@ -169,6 +201,7 @@ func TestUnitreeRobotCommandCommandsMapToRobot(t *testing.T) {
 	for _, cmd := range []pb.UnitreeCommand{
 		pb.UnitreeCommand_UNITREE_COMMAND_STAND_UP,
 		pb.UnitreeCommand_UNITREE_COMMAND_HELLO,
+		pb.UnitreeCommand_UNITREE_COMMAND_SIT,
 		pb.UnitreeCommand_UNITREE_COMMAND_LIE_DOWN,
 		pb.UnitreeCommand_UNITREE_COMMAND_STOP,
 	} {
@@ -176,17 +209,117 @@ func TestUnitreeRobotCommandCommandsMapToRobot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := l.log(); !sameCalls(got, []string{"stand", "hello", "lie", "stop"}) {
+	if got := l.log(); !sameCalls(got, []string{"stand", "hello", "sit", "lie", "stop"}) {
 		t.Fatalf("calls %v", got)
 	}
 }
 
 func TestUnitreeRobotCommandAllowsSlowPostureAcknowledgement(t *testing.T) {
 	c, l, _ := teleopFixture(t, true, time.Second)
-	l.helloDelay = 600 * time.Millisecond
-	if err := teleopSend(c, pb.UnitreeCommand_UNITREE_COMMAND_HELLO, 0, 0); err != nil {
-		t.Fatalf("slow Hello acknowledgement failed: %v", err)
+	l.postureDelay = 600 * time.Millisecond
+	for _, cmd := range []pb.UnitreeCommand{pb.UnitreeCommand_UNITREE_COMMAND_HELLO, pb.UnitreeCommand_UNITREE_COMMAND_SIT} {
+		if err := teleopSend(c, cmd, 0, 0); err != nil {
+			t.Fatalf("slow %s acknowledgement failed: %v", cmd, err)
+		}
 	}
+}
+
+func TestUnitreeListAdvertisesSitWithoutIssuingACommand(t *testing.T) {
+	for _, authenticated := range []bool{false, true} {
+		c, l, _ := teleopFixture(t, authenticated, time.Second)
+		var header metadata.MD
+		_, err := c.ListUnitreePairings(context.Background(), &pb.ListUnitreePairingsRequest{}, grpc.Header(&header))
+		values := header.Get("wendy-unitree-sit-command")
+		if authenticated {
+			if err != nil || len(values) != 1 || values[0] != "9" {
+				t.Fatalf("Sit capability %v, error %v", values, err)
+			}
+		} else if status.Code(err) != codes.Unauthenticated || len(values) != 0 {
+			t.Fatalf("unauthorized list returned capability %v, error %v", values, err)
+		}
+		if got := l.log(); len(got) != 0 {
+			t.Fatalf("listing pairings sent commands: %v", got)
+		}
+	}
+}
+
+func TestUnitreeRobotSitRequiresAcknowledgementWithoutFallback(t *testing.T) {
+	c, l, _ := teleopFixture(t, true, time.Second)
+	l.failPosture = true
+	if err := teleopSend(c, pb.UnitreeCommand_UNITREE_COMMAND_SIT, 0, 0); status.Code(err) != codes.Unavailable {
+		t.Fatalf("unacknowledged Sit: %v", err)
+	}
+	if got := l.log(); !sameCalls(got, []string{"sit"}) {
+		t.Fatalf("expected one dedicated Sit request, got %v", got)
+	}
+}
+
+func TestUnitreeRejectedPosturesAndUnknownCommandsPreserveMoveExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l, p := pairedTeleopFixture(t)
+		svc := NewUnitreeRobotService(p)
+		l.moveDelay = 10 * time.Millisecond
+		move := make(chan error, 1)
+		go func() {
+			_, err := svc.Command(unitreeTestContext(), &pb.UnitreeCommandRequest{
+				Serial: "GO2TEST1", Command: pb.UnitreeCommand_UNITREE_COMMAND_MOVE, Forward: .1,
+			})
+			move <- err
+		}()
+		synctest.Wait()
+		check := func(cmd pb.UnitreeCommand, code codes.Code) {
+			t.Helper()
+			_, err := svc.Command(unitreeTestContext(), &pb.UnitreeCommandRequest{Serial: "GO2TEST1", Command: cmd})
+			if status.Code(err) != code {
+				t.Fatalf("%s: expected %s, got %v", cmd, code, err)
+			}
+		}
+		check(pb.UnitreeCommand_UNITREE_COMMAND_SIT, codes.FailedPrecondition)
+		if err := <-move; err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(teleopMoveLease / 2)
+		check(pb.UnitreeCommand_UNITREE_COMMAND_STAND_UP, codes.FailedPrecondition)
+		check(pb.UnitreeCommand_UNITREE_COMMAND_SIT, codes.FailedPrecondition)
+		check(pb.UnitreeCommand_UNITREE_COMMAND_LIE_DOWN, codes.FailedPrecondition)
+		check(pb.UnitreeCommand_UNITREE_COMMAND_HELLO, codes.FailedPrecondition)
+		check(pb.UnitreeCommand(1009), codes.InvalidArgument)
+		time.Sleep(teleopMoveLease / 2)
+		synctest.Wait()
+		check(pb.UnitreeCommand_UNITREE_COMMAND_SIT, codes.OK)
+		if got := l.log(); !sameCalls(got, []string{"move", "stop", "sit"}) {
+			t.Fatalf("unexpected commands: %v", got)
+		}
+	})
+}
+
+func TestUnitreePendingSitBlocksMovementButAllowsStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l, p := pairedTeleopFixture(t)
+		svc := NewUnitreeRobotService(p)
+		l.postureDelay = time.Second
+		send := func(cmd pb.UnitreeCommand, forward float64) error {
+			_, err := svc.Command(unitreeTestContext(), &pb.UnitreeCommandRequest{
+				Serial: "GO2TEST1", Command: cmd, Forward: forward,
+			})
+			return err
+		}
+		sit := make(chan error, 1)
+		go func() { sit <- send(pb.UnitreeCommand_UNITREE_COMMAND_SIT, 0) }()
+		synctest.Wait()
+		if err := send(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, .1); status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("movement during Sit: %v", err)
+		}
+		if err := send(pb.UnitreeCommand_UNITREE_COMMAND_STOP, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-sit; status.Code(err) != codes.Unavailable {
+			t.Fatalf("interrupted Sit should not report success: %v", err)
+		}
+		if got := l.log(); !sameCalls(got, []string{"sit", "stop"}) {
+			t.Fatalf("unexpected commands: %v", got)
+		}
+	})
 }
 
 func TestUnitreeRobotCommandMoveExpiresUnlessRefreshed(t *testing.T) {
@@ -231,6 +364,11 @@ func TestUnitreeRobotCommandRejectsInvalidInput(t *testing.T) {
 	if err := teleopSend(c, pb.UnitreeCommand_UNITREE_COMMAND_UNSPECIFIED, 0, 0); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("unspecified command accepted: %v", err)
 	}
+	for _, cmd := range []pb.UnitreeCommand{7, 8, 1009} {
+		if err := teleopSend(c, cmd, 0, 0); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("unsupported extension or raw sport API ID %d accepted: %v", cmd, err)
+		}
+	}
 	_, err := c.Command(context.Background(), &pb.UnitreeCommandRequest{Serial: "OTHER123", Command: pb.UnitreeCommand_UNITREE_COMMAND_HELLO})
 	if status.Code(err) != codes.Unavailable {
 		t.Fatalf("unpaired serial accepted: %v", err)
@@ -257,9 +395,11 @@ func TestUnitreeRobotCommandRejectsForeignTLSOwner(t *testing.T) {
 	p.owner = unitree.PairingOwner{OrgID: 42}
 	p.opMu.Unlock()
 	ctx := unitreeTLSContext(t, "urn:wendy:org:43:user:fixture")
-	_, err := NewUnitreeRobotService(p).Command(ctx, &pb.UnitreeCommandRequest{Serial: "GO2TEST1", Command: pb.UnitreeCommand_UNITREE_COMMAND_HELLO})
-	if status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("foreign TLS owner accepted: %v", err)
+	for _, cmd := range []pb.UnitreeCommand{pb.UnitreeCommand_UNITREE_COMMAND_HELLO, pb.UnitreeCommand_UNITREE_COMMAND_SIT} {
+		_, err := NewUnitreeRobotService(p).Command(ctx, &pb.UnitreeCommandRequest{Serial: "GO2TEST1", Command: cmd})
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("foreign TLS owner accepted for %s: %v", cmd, err)
+		}
 	}
 	if len(l.log()) != 0 {
 		t.Fatal("foreign owner sent robot commands")

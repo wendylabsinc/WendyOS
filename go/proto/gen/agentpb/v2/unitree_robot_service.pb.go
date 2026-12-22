@@ -32,6 +32,9 @@ const (
 	UnitreeCommand_UNITREE_COMMAND_HELLO       UnitreeCommand = 5
 	// Stops first, then changes the robot's onboard obstacle-avoidance switch.
 	UnitreeCommand_UNITREE_COMMAND_SET_OBSTACLE_AVOIDANCE UnitreeCommand = 6
+	// Request the seated posture and wait for the robot's acknowledgement.
+	// Values 7 and 8 are in use by existing bark and short-forward extensions.
+	UnitreeCommand_UNITREE_COMMAND_SIT UnitreeCommand = 9
 )
 
 // Enum value maps for UnitreeCommand.
@@ -44,6 +47,7 @@ var (
 		4: "UNITREE_COMMAND_LIE_DOWN",
 		5: "UNITREE_COMMAND_HELLO",
 		6: "UNITREE_COMMAND_SET_OBSTACLE_AVOIDANCE",
+		9: "UNITREE_COMMAND_SIT",
 	}
 	UnitreeCommand_value = map[string]int32{
 		"UNITREE_COMMAND_UNSPECIFIED":            0,
@@ -53,6 +57,7 @@ var (
 		"UNITREE_COMMAND_LIE_DOWN":               4,
 		"UNITREE_COMMAND_HELLO":                  5,
 		"UNITREE_COMMAND_SET_OBSTACLE_AVOIDANCE": 6,
+		"UNITREE_COMMAND_SIT":                    9,
 	}
 )
 
@@ -511,7 +516,7 @@ const file_wendy_agent_services_v2_unitree_robot_service_proto_rawDesc = "" +
 	"\x11UnitreeVideoFrame\x12\x16\n" +
 	"\x06annexb\x18\x01 \x01(\fR\x06annexb\x12#\n" +
 	"\rrtp_timestamp\x18\x02 \x01(\rR\frtpTimestamp\x12.\n" +
-	"\x13received_unix_nanos\x18\x03 \x01(\x03R\x11receivedUnixNanos*\xe8\x01\n" +
+	"\x13received_unix_nanos\x18\x03 \x01(\x03R\x11receivedUnixNanos*\x81\x02\n" +
 	"\x0eUnitreeCommand\x12\x1f\n" +
 	"\x1bUNITREE_COMMAND_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14UNITREE_COMMAND_MOVE\x10\x01\x12\x18\n" +
@@ -519,7 +524,8 @@ const file_wendy_agent_services_v2_unitree_robot_service_proto_rawDesc = "" +
 	"\x18UNITREE_COMMAND_STAND_UP\x10\x03\x12\x1c\n" +
 	"\x18UNITREE_COMMAND_LIE_DOWN\x10\x04\x12\x19\n" +
 	"\x15UNITREE_COMMAND_HELLO\x10\x05\x12*\n" +
-	"&UNITREE_COMMAND_SET_OBSTACLE_AVOIDANCE\x10\x062\xf0\x01\n" +
+	"&UNITREE_COMMAND_SET_OBSTACLE_AVOIDANCE\x10\x06\x12\x17\n" +
+	"\x13UNITREE_COMMAND_SIT\x10\t2\xf0\x01\n" +
 	"\x18WendyUnitreeRobotService\x12j\n" +
 	"\aCommand\x12..wendy.agent.services.v2.UnitreeCommandRequest\x1a/.wendy.agent.services.v2.UnitreeCommandResponse\x12h\n" +
 	"\x06Stream\x12-.wendy.agent.services.v2.UnitreeStreamRequest\x1a-.wendy.agent.services.v2.UnitreeStreamMessage0\x01BAZ?github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2;agentpbv2b\x06proto3"

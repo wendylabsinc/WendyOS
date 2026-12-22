@@ -179,6 +179,7 @@ func TestClosedAuthorizer(t *testing.T) {
 		"/wendy.agent.services.v2.WendyAgentUpdateService/UpdateAgent",
 		"/wendy.agent.services.v2.WendyArduinoMcuService/FlashSketch",
 		"/wendy.agent.services.v2.WendyBuildService/SetBuildHostEnabled",
+		agentpbv2.WendyDriverService_EnableBuiltinDriver_FullMethodName,
 		"/wendy.agent.services.v2.WendyDriverService/InstallDriver",
 		"/wendy.agent.services.v2.WendyOSUpdateService/UpdateOS",
 	} {

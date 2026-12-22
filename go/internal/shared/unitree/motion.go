@@ -66,6 +66,7 @@ func (c *Connection) Stop(ctx context.Context) error { return c.sportRequest(ctx
 // StandUp uses RecoveryStand, which also works from lying down or a fall.
 func (c *Connection) StandUp(ctx context.Context) error { return c.sportRequest(ctx, 1006, "") }
 func (c *Connection) LieDown(ctx context.Context) error { return c.sportRequest(ctx, 1005, "") }
+func (c *Connection) Sit(ctx context.Context) error     { return c.sportRequest(ctx, 1009, "") }
 func (c *Connection) Hello(ctx context.Context) error   { return c.sportRequest(ctx, 1016, "") }
 
 const motionAckTimeout = 200 * time.Millisecond
@@ -77,7 +78,7 @@ var errCommandBacklog = errors.New("Go2 command channel is backlogged")
 // pipeline, including the next message, without accumulating old velocities.
 const maxMotionBufferedBytes = 512
 
-// PostureAckTimeout allows the robot to finish a stand, lie-down or wave before
+// PostureAckTimeout allows the robot to finish a stand, sit, lie-down or wave before
 // acknowledging it; Move and StopMove retain the shorter motionAckTimeout.
 const PostureAckTimeout = 3 * time.Second
 

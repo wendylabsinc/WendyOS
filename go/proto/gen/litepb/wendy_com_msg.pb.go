@@ -3306,9 +3306,9 @@ type WendyComDeviceInfo struct {
 	Target           string `protobuf:"bytes,4,opt,name=target,proto3" json:"target,omitempty"`
 	WasmAppSupport   bool   `protobuf:"varint,5,opt,name=wasm_app_support,json=wasmAppSupport,proto3" json:"wasm_app_support,omitempty"`
 	NativeAppSupport bool   `protobuf:"varint,6,opt,name=native_app_support,json=nativeAppSupport,proto3" json:"native_app_support,omitempty"`
-	// Board identifier, e.g. "esp32c6_generic" or "esp32s3_seeed_xiao_native".
-	// Empty when the board is not known, which is typically the case when
-	// wendy-lite is compiled and flashed manually.
+	// Board identifier, e.g. "seeed_xiao" or "esp32c6_devkit_c_1_n8".
+	// "custom" when the firmware was built for custom hardware, not for a
+	// known board. Empty when the board is not known.
 	Board         string `protobuf:"bytes,7,opt,name=board,proto3" json:"board,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

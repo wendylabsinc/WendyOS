@@ -98,6 +98,9 @@ func TestTeleopWireCommandsWithFixturePeer(t *testing.T) {
 			if d.Header.Identity.API == 1008 && d.Parameter != `{"x":0.1,"y":-0.05,"z":0.2}` {
 				t.Errorf("unexpected parameter %s", d.Parameter)
 			}
+			if d.Header.Identity.API == 1009 && d.Parameter != "" {
+				t.Errorf("Sit should have an empty parameter, got %q", d.Parameter)
+			}
 			commands <- d.Header.Identity.API
 			if d.Header.Identity.API == 1008 {
 				if msg.Type != "msg" {
@@ -114,7 +117,7 @@ func TestTeleopWireCommandsWithFixturePeer(t *testing.T) {
 				return
 			}
 			if d.Header.Policy.NoReply {
-				t.Error("Stop must still request acknowledgement")
+				t.Errorf("API %d must request acknowledgement", d.Header.Identity.API)
 			}
 			_ = ch.SendText(fmt.Sprintf(`{"type":"res","topic":%q,"data":{"header":{"identity":{"id":%d,"api_id":%d},"status":{"code":0}}}}`, sportTopic, d.Header.Identity.ID, d.Header.Identity.API))
 		})
@@ -147,7 +150,10 @@ func TestTeleopWireCommandsWithFixturePeer(t *testing.T) {
 	if err = c.SetObstacleAvoidance(ctx, false); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []uint64{1008, 1003, 1001} {
+	if err = c.Sit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []uint64{1008, 1003, 1001, 1009} {
 		select {
 		case got := <-commands:
 			if got != want {

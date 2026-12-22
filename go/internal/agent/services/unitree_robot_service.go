@@ -23,6 +23,7 @@ type unitreeMotionLink interface {
 	Stop(context.Context) error
 	StandUp(context.Context) error
 	LieDown(context.Context) error
+	Sit(context.Context) error
 	Hello(context.Context) error
 }
 
@@ -35,9 +36,15 @@ type UnitreeRobotService struct {
 	pairing *UnitreeService
 	lease   time.Duration
 	mu      sync.Mutex
-	gen     map[string]uint64
-	timers  map[string]*time.Timer
+	motion  map[string]*unitreeMotionState
 	logger  *zap.Logger
+}
+
+type unitreeMotionState struct {
+	timer        *time.Timer
+	inFlight     int
+	cancel       context.CancelFunc
+	stopRequired bool
 }
 
 func NewUnitreeRobotService(pairing *UnitreeService, loggers ...*zap.Logger) *UnitreeRobotService {
@@ -46,7 +53,7 @@ func NewUnitreeRobotService(pairing *UnitreeService, loggers ...*zap.Logger) *Un
 		logger = loggers[0]
 	}
 	return &UnitreeRobotService{pairing: pairing, lease: teleopMoveLease,
-		gen: make(map[string]uint64), timers: make(map[string]*time.Timer), logger: logger}
+		motion: make(map[string]*unitreeMotionState), logger: logger}
 }
 
 func (s *UnitreeRobotService) Command(ctx context.Context, req *pb.UnitreeCommandRequest) (*pb.UnitreeCommandResponse, error) {
@@ -75,32 +82,54 @@ func (s *UnitreeRobotService) Command(ctx context.Context, req *pb.UnitreeComman
 			zap.Float64("yaw", req.GetYaw()), zap.Duration("duration", time.Since(started)), zap.Error(err))
 	}()
 
-	// Cancel any pending move expiry first, so it cannot fire after this command.
-	gen := s.cancelLease(req.GetSerial())
+	cmd := req.GetCommand()
+	if cmd == pb.UnitreeCommand_UNITREE_COMMAND_MOVE && req.GetForward() == 0 && req.GetLateral() == 0 && req.GetYaw() == 0 {
+		cmd = pb.UnitreeCommand_UNITREE_COMMAND_STOP
+	}
 	timeout := teleopRobotTimeout
-	switch req.GetCommand() {
-	case pb.UnitreeCommand_UNITREE_COMMAND_STAND_UP, pb.UnitreeCommand_UNITREE_COMMAND_LIE_DOWN, pb.UnitreeCommand_UNITREE_COMMAND_HELLO, pb.UnitreeCommand_UNITREE_COMMAND_SET_OBSTACLE_AVOIDANCE:
+	switch cmd {
+	case pb.UnitreeCommand_UNITREE_COMMAND_MOVE, pb.UnitreeCommand_UNITREE_COMMAND_STOP:
+	case pb.UnitreeCommand_UNITREE_COMMAND_SET_OBSTACLE_AVOIDANCE,
+		pb.UnitreeCommand_UNITREE_COMMAND_STAND_UP, pb.UnitreeCommand_UNITREE_COMMAND_LIE_DOWN,
+		pb.UnitreeCommand_UNITREE_COMMAND_SIT, pb.UnitreeCommand_UNITREE_COMMAND_HELLO:
 		timeout = unitree.PostureAckTimeout
+	default:
+		return nil, status.Error(codes.InvalidArgument, "unknown Go2 command")
 	}
 	commandCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	switch req.GetCommand() {
+	state, err := s.beginCommand(req.GetSerial(), cmd, cancel)
+	if err != nil {
+		return nil, err
+	}
+	defer s.endCommand(state)
+	switch cmd {
 	case pb.UnitreeCommand_UNITREE_COMMAND_MOVE:
 		err = link.Move(commandCtx, req.GetForward(), req.GetLateral(), req.GetYaw())
-		if err == nil && (req.GetForward() != 0 || req.GetLateral() != 0 || req.GetYaw() != 0) {
-			s.armLease(req.GetSerial(), gen, link)
+		if err == nil {
+			err = s.armLease(commandCtx, state, link)
+		}
+		if err != nil {
+			// A send may have raced cancellation. Stop even if the request
+			// context has expired, before allowing any further movement.
+			s.stopAfterMove(state, link)
 		}
 	case pb.UnitreeCommand_UNITREE_COMMAND_STOP:
-		err = link.Stop(commandCtx)
+		err = s.stop(commandCtx, state, link)
 	case pb.UnitreeCommand_UNITREE_COMMAND_STAND_UP:
 		err = link.StandUp(commandCtx)
 	case pb.UnitreeCommand_UNITREE_COMMAND_LIE_DOWN:
 		err = link.LieDown(commandCtx)
+	case pb.UnitreeCommand_UNITREE_COMMAND_SIT:
+		err = link.Sit(commandCtx)
 	case pb.UnitreeCommand_UNITREE_COMMAND_HELLO:
 		err = link.Hello(commandCtx)
 	case pb.UnitreeCommand_UNITREE_COMMAND_SET_OBSTACLE_AVOIDANCE:
 		// A failed stop must never be followed by a mode change.
-		err = link.Stop(commandCtx)
+		err = s.stop(commandCtx, state, link)
+		if err == nil {
+			err = commandCtx.Err()
+		}
 		if err == nil {
 			if configurable, ok := link.(interface {
 				SetObstacleAvoidance(context.Context, bool) error
@@ -110,13 +139,8 @@ func (s *UnitreeRobotService) Command(ctx context.Context, req *pb.UnitreeComman
 				return nil, status.Error(codes.Unimplemented, "this robot connection cannot configure obstacle avoidance")
 			}
 		}
-	default:
-		return nil, status.Error(codes.InvalidArgument, "unknown Go2 command")
 	}
 	if err != nil {
-		if req.GetCommand() == pb.UnitreeCommand_UNITREE_COMMAND_MOVE {
-			stopRobot(link)
-		}
 		return nil, status.Error(codes.Unavailable, "robot did not acknowledge the command")
 	}
 	return &pb.UnitreeCommandResponse{}, nil
@@ -208,39 +232,96 @@ func (s *UnitreeRobotService) pairedLink(ctx context.Context, serial string) (un
 	return link, nil
 }
 
-func (s *UnitreeRobotService) cancelLease(serial string) uint64 {
+// Reserve a command before sending it. Stop can interrupt a pending posture
+// or velocity send, but a second move cannot overtake the first one or a stop.
+// The existing expiry remains armed until a confirmed stop or a new lease.
+func (s *UnitreeRobotService) beginCommand(serial string, cmd pb.UnitreeCommand, cancel context.CancelFunc) (*unitreeMotionState, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.gen[serial]++
-	if t := s.timers[serial]; t != nil {
-		t.Stop()
-		delete(s.timers, serial)
+	state := s.motion[serial]
+	if state == nil {
+		state = &unitreeMotionState{}
+		s.motion[serial] = state
 	}
-	return s.gen[serial]
+	switch cmd {
+	case pb.UnitreeCommand_UNITREE_COMMAND_STOP, pb.UnitreeCommand_UNITREE_COMMAND_SET_OBSTACLE_AVOIDANCE:
+		if state.cancel != nil {
+			state.cancel()
+		}
+	default:
+		if state.stopRequired {
+			return nil, status.Error(codes.FailedPrecondition, "confirm a Go2 stop before another motion command")
+		}
+		if state.inFlight > 0 {
+			return nil, status.Error(codes.FailedPrecondition, "wait for the current Go2 command to finish")
+		}
+		if cmd != pb.UnitreeCommand_UNITREE_COMMAND_MOVE && state.timer != nil {
+			return nil, status.Error(codes.FailedPrecondition, "wait for the Go2 to stop before requesting a posture")
+		}
+	}
+	state.inFlight++
+	state.cancel = cancel
+	if cmd == pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+		state.cancel = nil
+	}
+	return state, nil
 }
 
-func (s *UnitreeRobotService) armLease(serial string, gen uint64, link unitreeMotionLink) {
+func (s *UnitreeRobotService) endCommand(state *unitreeMotionState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.gen[serial] != gen {
-		return // a newer command already arrived
+	state.inFlight--
+	if state.inFlight == 0 {
+		state.cancel = nil
 	}
-	s.timers[serial] = time.AfterFunc(s.lease, func() {
+}
+
+func (s *UnitreeRobotService) armLease(ctx context.Context, state *unitreeMotionState, link unitreeMotionLink) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err // Stop interrupted the move before its send completed.
+	}
+	if state.timer != nil {
+		state.timer.Stop()
+	}
+	var expiry *time.Timer
+	expiry = time.AfterFunc(s.lease, func() {
 		s.mu.Lock()
-		current := s.gen[serial] == gen
-		if current {
-			delete(s.timers, serial)
+		if state.timer != expiry {
+			s.mu.Unlock()
+			return
+		}
+		state.timer = nil
+		state.inFlight++
+		if state.cancel != nil {
+			state.cancel()
 		}
 		s.mu.Unlock()
-		if current {
-			stopRobot(link)
-			s.logger.Debug("Go2 move lease expired", zap.Uint64("generation", gen))
-		}
+		defer s.endCommand(state)
+		s.stopAfterMove(state, link)
+		s.logger.Debug("Go2 move lease expired")
 	})
+	state.timer = expiry
+	return nil
 }
 
-func stopRobot(link unitreeMotionLink) {
+func (s *UnitreeRobotService) stopAfterMove(state *unitreeMotionState, link unitreeMotionLink) {
 	ctx, cancel := context.WithTimeout(context.Background(), teleopRobotTimeout)
 	defer cancel()
-	_ = link.Stop(ctx)
+	if err := s.stop(ctx, state, link); err != nil {
+		s.logger.Warn("Go2 did not confirm the stop after movement")
+	}
+}
+
+func (s *UnitreeRobotService) stop(ctx context.Context, state *unitreeMotionState, link unitreeMotionLink) error {
+	err := link.Stop(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state.stopRequired = err != nil
+	if err == nil && state.timer != nil {
+		state.timer.Stop()
+		state.timer = nil
+	}
+	return err
 }
