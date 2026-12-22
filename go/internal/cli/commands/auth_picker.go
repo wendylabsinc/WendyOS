@@ -142,25 +142,24 @@ func authPickerItems(cfg *config.Config, orgNames map[string]string) []tui.Picke
 // context. The picker key collapses a legacy/operator pair into one row, so the
 // context set is the operator-preferred entry for that key — the row shown.
 func persistSessionDefault(key string) error {
-	c, err := config.Load()
-	if err != nil {
-		return err
-	}
-	var chosen *config.AuthConfig
-	for i := range c.Auth {
-		if authSessionKey(&c.Auth[i]) != key {
-			continue
+	return config.Update(func(c *config.Config) (bool, error) {
+		var chosen *config.AuthConfig
+		for i := range c.Auth {
+			if authSessionKey(&c.Auth[i]) != key {
+				continue
+			}
+			cand := &c.Auth[i]
+			if chosen == nil || (chosen.OAuthIssuer == "" && cand.OAuthIssuer != "") {
+				chosen = cand
+			}
 		}
-		cand := &c.Auth[i]
-		if chosen == nil || (chosen.OAuthIssuer == "" && cand.OAuthIssuer != "") {
-			chosen = cand
+		if chosen == nil {
+			return false, fmt.Errorf("selected session no longer exists")
 		}
-	}
-	if chosen == nil {
-		return fmt.Errorf("selected session no longer exists")
-	}
-	c.CurrentContext = chosen.Name
-	return config.Save(c)
+		changed := c.CurrentContext != chosen.Name
+		c.CurrentContext = chosen.Name
+		return changed, nil
+	})
 }
 
 // newAuthSessionPicker loads cached rows and focuses the saved default before
@@ -183,12 +182,11 @@ func newAuthSessionPicker(cfg *config.Config) tui.PickerModel {
 		return fmt.Sprintf("Switched to %s.", item.Name), nil
 	}
 	picker.OnUnsetDefault = func() (string, error) {
-		c, err := config.Load()
-		if err != nil {
-			return "", fmt.Errorf("could not clear context: %w", err)
-		}
-		c.CurrentContext = ""
-		if err := config.Save(c); err != nil {
+		if err := config.Update(func(c *config.Config) (bool, error) {
+			changed := c.CurrentContext != ""
+			c.CurrentContext = ""
+			return changed, nil
+		}); err != nil {
 			return "", fmt.Errorf("could not clear context: %w", err)
 		}
 		return "Current context cleared.", nil

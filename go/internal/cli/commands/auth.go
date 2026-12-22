@@ -1024,8 +1024,9 @@ func newAuthUseCmd() *cobra.Command {
 			if len(chosen.Certificates) == 0 {
 				return fmt.Errorf("auth context %q has no certificates; re-run 'wendy auth login'", chosen.Name)
 			}
-			cfg.CurrentContext = chosen.Name
-			if err := config.Save(cfg); err != nil {
+			// A refresh or logout may have happened while the picker was open.
+			// Select only the context under the shared account lock.
+			if err := savedaccount.SelectCertified(chosen.Name); err != nil {
 				return fmt.Errorf("saving config: %w", err)
 			}
 			fmt.Println(tui.SuccessMessage(fmt.Sprintf("Switched to context %q (%s).", chosen.Name, authSessionLabel(chosen))))
