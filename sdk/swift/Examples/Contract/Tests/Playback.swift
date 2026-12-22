@@ -67,6 +67,27 @@ final class Playback: XCTestCase {
         XCTAssertEqual(playback.state, .idle)
     }
 
+    @MainActor func testCancelBlockedRead() async throws {
+        let bytes = try Data(contentsOf: XCTUnwrap(Bundle.module.url(forResource: "test", withExtension: "h264")))
+        let device = try await Device.connect(tenant: "fixture", asset: "blocked", login: bytes)
+        defer { device.close() }
+        let first = try await device.open("front")
+        let peer = try await device.open("front")
+        defer { first.close(); peer.close() }
+        _ = try await first.next()
+        let pending = Task { try await first.next() }
+        try await Task.sleep(for: .milliseconds(100))
+        let start = ContinuousClock.now
+        pending.cancel()
+        do {
+            _ = try await pending.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+        XCTAssertLessThan(start.duration(to: .now), .seconds(2))
+        let chunk = try await peer.next()
+        XCTAssertEqual(chunk, bytes)
+    }
+
     @MainActor func testSequenceCancellationOnlyClosesOneReader() async throws {
         let bytes = try Data(contentsOf: XCTUnwrap(Bundle.module.url(forResource: "test", withExtension: "h264")))
         let device = try await Device.connect(tenant: "fixture", asset: "test", login: bytes)
