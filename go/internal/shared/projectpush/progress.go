@@ -6,13 +6,13 @@ import (
 )
 
 // Progress aggregates transfer counters across the ≤4 concurrent
-// layer-push goroutines started by pushLayersByChunks (maxConcurrentLayerPush).
+// layer-push goroutines started by Upload (maxConcurrentLayerPush).
 // Every method is nil-safe — a nil *Progress is a valid "no progress
 // tracking" value, so callers never need a separate opt-out check — and every
 // method that touches the counters is guarded by a single mutex. Snapshot
 // takes that lock just long enough to copy the counters into an immutable
 // Snapshot and is the only method safe to call from a renderer
-// goroutine (A4's ticker) while push goroutines are still calling
+// goroutine while push goroutines are still calling
 // LayerPlanned/ChunkSent concurrently.
 type Progress struct {
 	mu sync.Mutex

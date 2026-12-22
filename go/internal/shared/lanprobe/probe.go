@@ -104,15 +104,12 @@ func (p Probe) AgentVersion(ctx context.Context, dev models.LANDevice) (string, 
 		return dev.Hostname, true, version, certs.WendyIdentity{}, nil
 	}
 
-	// connectWithAutoTLSDiagnostics tries every stored org cert in turn, so the
-	// per-address budget must cover all of them — otherwise a device whose org
-	// isn't the user's first cert is cancelled before its cert is reached, even
-	// though `wendy device info` (uncapped context) connects to it fine.
+	// Allow enough time per address to try each stored organization
+	// certificate, even when the matching certificate is last.
 	budget := p.budget()
 	var probeErrors []error
 	for _, address := range AgentAddresses(dev) {
 		attemptCtx, cancel := context.WithTimeout(ctx, budget)
-
 		isMTLS, resp, proved, err := p.address(attemptCtx, address, strings.TrimSpace(dev.Hostname))
 		cancel()
 		if err == nil {

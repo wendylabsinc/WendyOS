@@ -42,7 +42,7 @@ func (s Simulator) Connect(ctx context.Context, name, addr string) (*grpcclient.
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := s.Enforce("vm:"+name, conn); err != nil {
+	if err := s.Enforce(agentdial.VMDeviceIDPrefix+name, conn); err != nil {
 		conn.Close()
 		return nil, nil, err
 	}
@@ -50,10 +50,9 @@ func (s Simulator) Connect(ctx context.Context, name, addr string) (*grpcclient.
 	return conn, resp, nil
 }
 
-// Discovery honors existing pins through the ladder, but does not enroll a
-// merely-listed VM into the user's device-pin config as a side effect of scan.
+// Probe checks saved identities without enrolling a VM during discovery.
 func (s Simulator) Probe(ctx context.Context, name, addr string) (*grpcclient.AgentConnection, *agentpb.GetAgentVersionResponse, error) {
-	key := "vm:" + name
+	key := agentdial.VMDeviceIDPrefix + name
 	conn, _, err := s.Dial(ctx, key, addr)
 	if err != nil {
 		return nil, nil, err

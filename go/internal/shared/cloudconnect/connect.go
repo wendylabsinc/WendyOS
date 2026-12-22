@@ -28,14 +28,22 @@ type Resolver struct {
 	Miss    func(context.Context, *config.AuthConfig, cloudsession.Selector, cloudroster.Roster) error
 }
 
+// Default resolves a Cloud selector without prompts or terminal output.
 func Default() Resolver {
-	return Resolver{Prepare: cloudaccess.PrepareDefaultCloudCertificate, Browse: cloudtransport.StartLANBrowse, Dial: cloudtransport.Connect, Online: func(ctx context.Context, auth *config.AuthConfig) (cloudroster.Roster, error) {
-		r, err := cloudroster.List(ctx, auth, true)
-		if err == nil && len(r.Legacy) > 0 {
-			_ = r.SeedPins(auth)
-		}
-		return r, err
-	}}
+	return Resolver{
+		Prepare: cloudaccess.PrepareDefaultCloudCertificate,
+		Browse:  cloudtransport.StartLANBrowse,
+		Dial:    cloudtransport.Connect,
+		Online: func(ctx context.Context, auth *config.AuthConfig) (cloudroster.Roster, error) {
+			roster, err := cloudroster.List(ctx, auth, true)
+			if err == nil && len(roster.Legacy) > 0 {
+				// Keep seeding the hostname pin cache on legacy roster lookups.
+				// A saved UUID selector already carries the necessary scope.
+				_ = roster.SeedPins(auth)
+			}
+			return roster, err
+		},
+	}
 }
 
 // Connect only opens a connection for the saved account and exact asset.
@@ -43,6 +51,7 @@ func Connect(ctx context.Context, selector cloudsession.Selector) (*agentroute.S
 	return Default().Connect(ctx, selector)
 }
 
+// Connect revalidates the saved operator and target before leasing a channel.
 func (r Resolver) Connect(ctx context.Context, selector cloudsession.Selector) (*agentroute.Selection, error) {
 	cfg, err := config.Load()
 	if err != nil {

@@ -29,10 +29,13 @@ type Options struct {
 	PrepareFor    func(agentpb.WendyContainerServiceClient) PrepareFunc
 	StrictPrepare bool
 	Observe       func(Snapshot)
-	Reconnect     func(context.Context, *grpcclient.AgentConnection) (*grpcclient.AgentConnection, error)
-	Config        *Config
-	Cache         Cache
-	Stalls        StallStore
+	// Reconnect overrides recovery on stalled uploads and on dropped
+	// connections that advertise reconnect support. Return a connection to
+	// the same device, with the selected operator identity.
+	Reconnect func(context.Context, *grpcclient.AgentConnection) (*grpcclient.AgentConnection, error)
+	Config    *Config
+	Cache     Cache
+	Stalls    StallStore
 
 	// These hooks let interactive hosts wrap individual attempts in a renderer,
 	// report retries, and attach host-specific error messages.
@@ -74,7 +77,26 @@ func (o Options) checkSpace(need int64) (string, error) {
 	return "", nil
 }
 
+// prepareFailure distinguishes the prepare RPC from the upload transport.
+type prepareFailure struct{ error }
+
+func (e *prepareFailure) Unwrap() error          { return e.error }
+func (*prepareFailure) ImagePreparationFailure() {}
+
+func retryableDrop(err error) bool {
+	var prep interface{ ImagePreparationFailure() }
+	return !errors.As(err, &prep) && deploy.TransportDrop(err)
+}
+
 func (o Options) attempt(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers []Layer, prepare PrepareFunc, cfg Config, observe func(Snapshot)) ([]*agentpb.RunContainerLayerHeader, error) {
+	if run := prepare; run != nil {
+		prepare = func(ctx context.Context, headers []*agentpb.RunContainerLayerHeader) error {
+			if err := run(ctx, headers); err != nil {
+				return &prepareFailure{err}
+			}
+			return nil
+		}
+	}
 	prog := NewProgress()
 	headers, err := Upload(ctx, cs, layers, prepare, UploadOptions{Config: cfg, Progress: prog, Cache: o.Cache, StrictPrepare: o.StrictPrepare, CheckSpace: o.checkSpace})
 	snap := prog.Snapshot()
@@ -92,13 +114,28 @@ func reconnect(ctx context.Context, cur *grpcclient.AgentConnection) (*grpcclien
 	if cur.IsCloudV2 || cur.Addr == "" || cur.DevicePinKey == "" || cur.NoSavedIdentity || !cur.IsMTLS || cur.CertInfo == nil || cur.SimulatorName != "" {
 		return nil, errors.New("reconnecting this device requires its original dialer")
 	}
+	original, ok := cur.ObservedServerIdentity()
+	if !ok {
+		return nil, errors.New("cannot resume without a verified device identity")
+	}
 	target := agentdial.NewTarget(cur.DevicePinKey, cur.Addr)
-	if target.Expected == nil {
-		return nil, errors.New("cannot resume without the saved device identity")
+	if target.Expected == nil || !target.Expected.SameEntity(original) {
+		return nil, errors.New("cannot resume without the original saved device identity")
 	}
 	target.RequiresMTLS = true
 	next, _, err := agentdial.WithCerts(ctx, target, []config.CertificateInfo{*cur.CertInfo})
-	return next, err
+	if err != nil {
+		return nil, err
+	}
+	if next == nil {
+		return nil, errors.New("device did not reconnect")
+	}
+	peer, verified := next.ObservedServerIdentity()
+	if !next.IsMTLS || !verified || !peer.SameEntity(original) {
+		next.Close()
+		return nil, errors.New("reconnected device identity could not be verified")
+	}
+	return next, nil
 }
 
 // Push uploads only missing chunks and re-queries staged content after a
@@ -122,7 +159,7 @@ func Push(ctx context.Context, conn *grpcclient.AgentConnection, layers []Layer,
 	}
 	retryable := opts.RetryableDrop
 	if retryable == nil {
-		retryable = deploy.TransportDrop
+		retryable = retryableDrop
 	}
 	redial := opts.Reconnect
 	if redial == nil {
@@ -132,6 +169,9 @@ func Push(ctx context.Context, conn *grpcclient.AgentConnection, layers []Layer,
 	var reconnectFailed bool
 	upload := deploy.LayerUpload[*grpcclient.AgentConnection]{
 		Push: func(ctx context.Context, cur *grpcclient.AgentConnection) ([]*agentpb.RunContainerLayerHeader, error) {
+			if cur.ContainerService == nil {
+				return nil, errors.New("missing container service")
+			}
 			var prepare PrepareFunc
 			if opts.PrepareFor != nil {
 				prepare = opts.PrepareFor(cur.ContainerService)
@@ -182,7 +222,7 @@ func Push(ctx context.Context, conn *grpcclient.AgentConnection, layers []Layer,
 					// The reconnect failure must not swallow the stall that
 					// triggered it (M3): callers (and errors.Is(err,
 					// chunkupload.ErrStalled) checks) still need to see it.
-					return nil, fmt.Errorf("chunk upload stalled (%w), and reconnecting failed: %v", chunkupload.ErrStalled, rerr)
+					return nil, fmt.Errorf("chunk upload stalled (%w), and reconnecting failed: %w", chunkupload.ErrStalled, rerr)
 				}
 				return nil, fmt.Errorf("reconnecting to resume the chunk push: %w", rerr)
 			}

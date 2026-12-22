@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
@@ -32,6 +33,9 @@ import (
 // Transport selects exactly one agent or Lite connection. An agent handle must
 // be closed by the caller even when the underlying channel is pooled.
 type Transport struct {
+	// SetupDialer supplies the same pin store and LAN resolver used for normal
+	// connections. If nil, setup uses the standard noninteractive dialer.
+	SetupDialer        *agentdial.Dialer
 	Probes             nearby.Probes
 	Pinned             func(address string) (bool, error)
 	DialEnrolled       func(context.Context, string, *config.AuthConfig) (*grpcclient.AgentConnection, error)
@@ -42,6 +46,7 @@ type Transport struct {
 	PrepareCertificate func(context.Context, *config.AuthConfig) error
 }
 
+// Nearby collects discoverable LAN, USB, mesh and Lite targets.
 func (t Transport) Nearby(ctx context.Context) ([]discovery.Target, error) {
 	return t.Probes.Collect(ctx)
 }
@@ -135,12 +140,13 @@ func (t Transport) connect(ctx context.Context, selector string, allowLite bool)
 	}
 	// An all-digit name can resolve to a different host, e.g. 283 -> 0.0.1.27.
 	if _, numeric := devicename.NumericHost(selector); numeric {
-		return nil, nil, errors.New("choose a hostname, IP address or Cloud selector instead of a numeric asset ID")
+		return nil, nil, ErrNumericDevice
 	}
 	conn, err = t.DialDirect(ctx, address)
 	return conn, nil, err
 }
 
+// ConnectAgent restricts the target to WendyOS without dialing a Lite link.
 func (t Transport) ConnectAgent(ctx context.Context, selector string) (*grpcclient.AgentConnection, error) {
 	conn, _, err := t.connect(ctx, selector, false)
 	return conn, err
