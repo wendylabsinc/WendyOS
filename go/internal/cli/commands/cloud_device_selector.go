@@ -120,7 +120,8 @@ func connectCloudDeviceSelector(ctx context.Context, selector cloudDeviceSelecto
 			if asset.GetId() != selector.AssetUUID {
 				continue
 			}
-			if err := requireAppTunnelDevice(ctx, auth, cloudDiscoveryDevice{v2: asset, key: asset.GetId()}); err != nil {
+			identity := cloudDiscoveryIdentity(auth, cloudDiscoveryDevice{v2: asset, key: asset.GetId()})
+			if err := cloudaccess.RequireAppTunnelDevice(ctx, identity); err != nil {
 				return nil, err
 			}
 			if isLiteCloudAsset(asset) {
@@ -145,7 +146,8 @@ func connectCloudDeviceSelector(ctx context.Context, selector cloudDeviceSelecto
 		if asset.GetId() != selector.AssetID {
 			continue
 		}
-		if err := requireAppTunnelDevice(ctx, auth, cloudDiscoveryDevice{legacy: asset, key: fmt.Sprint(asset.GetId())}); err != nil {
+		identity := cloudDiscoveryIdentity(auth, cloudDiscoveryDevice{legacy: asset, key: fmt.Sprint(asset.GetId())})
+		if err := cloudaccess.RequireAppTunnelDevice(ctx, identity); err != nil {
 			return nil, err
 		}
 		conn, err := connectDefaultCloudAssetFn(ctx, auth, asset, os.Getenv("WENDY_BROKER_URL"))

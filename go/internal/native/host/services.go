@@ -4,9 +4,9 @@ package host
 
 import (
 	"context"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
@@ -45,8 +45,4 @@ func (Services) ConnectTunnel(ctx context.Context, selector string) (*grpcclient
 
 func (Services) RecordingConnect(ctx context.Context, selector string, secure bool) (*grpcclient.AgentConnection, error) {
 	return commands.DesktopRecordingConnect(ctx, selector, secure)
-}
-
-func (Services) AppTunnelConnector(original *grpcclient.AgentConnection) func(context.Context, string) (*grpcclient.AgentConnection, error) {
-	return commands.DesktopAppTunnelConnector(original)
 }

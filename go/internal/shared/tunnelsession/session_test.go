@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 )
@@ -38,5 +40,39 @@ func TestCarriedGenerationCannotAcquireAfterResume(t *testing.T) {
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("old generation: %v", err)
+	}
+}
+
+func TestCarryAppTunnelIdentityPreservesRequestLifetime(t *testing.T) {
+	var session tunnelsession.Session
+	session.SetActive(true)
+	defer session.SetActive(false)
+	device := certs.WendyIdentity{OrgID: 7, EntityType: certs.EntityAsset, EntityID: "42"}
+	pin := cloudaccess.AppTunnelIdentity{Operator: "original", Device: &device}
+	source, endSetup := context.WithCancel(pin.Context(session.Context(t.Context())))
+	endSetup()
+	request, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx := tunnelsession.Carry(request, source)
+	if ctx.Err() != nil {
+		t.Fatal("new request inherited setup cancellation")
+	}
+	if err := cloudaccess.RequireAppTunnelDevice(ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	other := device
+	other.OrgID++
+	if err := cloudaccess.RequireAppTunnelDevice(ctx, other); err == nil {
+		t.Fatal("accepted the same asset ID from another organization")
+	}
+	if err := cloudaccess.RequireAppTunnelDevice(request, other); err != nil {
+		t.Fatal("pin leaked into the parent request")
+	}
+	if err := cloudaccess.RequireAppTunnelOperator(ctx, nil); err == nil {
+		t.Fatal("lost original operator")
+	}
+	cancel()
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatal("ignored request cancellation")
 	}
 }

@@ -328,3 +328,17 @@ func TestAppTunnelRejectsMissingSocket(t *testing.T) {
 		t.Fatalf("dial returned %v, %v for a missing remote socket", conn, err)
 	}
 }
+
+func TestAppTunnelRenewalRequiresAnIdentifiableOperator(t *testing.T) {
+	// This fixture has a valid certificate but no Wendy identity.
+	anonymous := appTunnelTestConnection(t, time.Now().Add(time.Hour))
+	for _, original := range []*grpcclient.AgentConnection{nil, {}, anonymous} {
+		reconnect := PinnedConnector(original, func(context.Context, string) (*grpcclient.AgentConnection, error) {
+			t.Fatal("renewal reached the transport without a known operator")
+			return nil, nil
+		})
+		if _, err := reconnect(t.Context(), "cloud://same-device"); err == nil {
+			t.Fatal("renewal accepted an unknown operator")
+		}
+	}
+}

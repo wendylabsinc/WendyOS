@@ -179,7 +179,7 @@ func connectCloudDiscoveryTransport(ctx context.Context, auth *config.AuthConfig
 		if observed := features.Last.Load(); observed != nil && observed.HalfClose {
 			features.Last.CompareAndSwap(observed, nil)
 		}
-		return asset.openTunnel(carryTunnelSession(tunnelCtx, ctx), brokerConn, auth, defaultAgentPort+1, cloudTCPFlow{})
+		return asset.openTunnel(tunnelsession.Carry(tunnelCtx, ctx), brokerConn, auth, defaultAgentPort+1, cloudTCPFlow{})
 	})
 
 	expectedIdentity := cloudDiscoveryIdentity(auth, asset)
@@ -220,7 +220,7 @@ func connectCloudDiscoveryTransport(ctx context.Context, auth *config.AuthConfig
 		if agentConn.IsCloudV2 && port != defaultAgentPort+1 {
 			flow = features.Flow(registryCtx, agentConn.AgentService)
 		}
-		return asset.openTunnel(carryTunnelSession(registryCtx, ctx), brokerConn, auth, uint32(port), flow)
+		return asset.openTunnel(tunnelsession.Carry(registryCtx, ctx), brokerConn, auth, uint32(port), flow)
 	}
 	// Pin reconnect to this exact asset (by id) so a post-restart reconnect
 	// can't drift to a different cloud device — the asset name may be empty or
@@ -233,7 +233,7 @@ func connectCloudDiscoveryTransport(ctx context.Context, auth *config.AuthConfig
 		if err != nil {
 			return nil, err
 		}
-		return asset.reconnect(carryTunnelSession(rctx, ctx), current, brokerURL)
+		return asset.reconnect(tunnelsession.Carry(rctx, ctx), current, brokerURL)
 	}
 	if brokerConn != nil {
 		agentConn.AddCloser(brokerConn)
