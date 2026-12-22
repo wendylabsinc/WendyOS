@@ -5,3 +5,6 @@ conformance/reqsig/device-signed-request-vectors-v1.json
 Service-protos #246 (merged) f8ad634
 conformance/lte/lte-vectors-v1.json
 conformance/registry/session-vectors-v1.json (unchanged since service-protos 4b1d5de)
+
+Service-protos #247 (not merged yet) 9f4354fd4742d9ebb32662a9fab041ae3079d5c8
+conformance/postbox-entry/postbox-entry-vectors-v1.json: secret_readback_vectors, aud, organization_id and platform_root_cert_der_b64 only, as secret-readback-vectors-v1.json

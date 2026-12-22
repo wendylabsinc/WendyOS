@@ -19,13 +19,16 @@ type Settings struct {
 	CloudResource    string `json:"cloud_resource"`
 	CloudGRPC        string `json:"cloud_grpc"`
 	RelayIssuer      string `json:"relay_issuer"`
+	// BrokerAudience is the audience app secrets are signed for in this
+	// deployment; empty means the shared default.
+	BrokerAudience string `json:"broker_audience,omitempty"`
 }
 
 func (s *Session) settings() Settings {
 	if s.Settings != nil {
 		return *s.Settings
 	}
-	return Settings{AuthBase, ClientID, IdentityResource, IdentityEndpoint, CloudResource, "api.dev.wendy.sh:443", "https://api.dev.wendy.sh"}
+	return Settings{AuthBase, ClientID, IdentityResource, IdentityEndpoint, CloudResource, "api.dev.wendy.sh:443", "https://api.dev.wendy.sh", ""}
 }
 
 func (c Settings) Validate() error {

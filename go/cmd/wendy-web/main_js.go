@@ -174,7 +174,7 @@ func (b *bridge) handle(r request) (any, error) {
 		}
 		return b.credential(ctx, p)
 	}
-	if strings.HasPrefix(r.Method, "registry-") || strings.HasPrefix(r.Method, "lte-") {
+	if strings.HasPrefix(r.Method, "registry-") || strings.HasPrefix(r.Method, "lte-") || strings.HasPrefix(r.Method, "secret-") {
 		return b.registry(r)
 	}
 	// The console's signed-ack staleness alarm (WDY-3999): the page pins the
@@ -927,6 +927,8 @@ func (b *bridge) registry(r request) (any, error) {
 		FactoryPassword string            `json:"factoryPassword"`
 		ReplaceModem    bool              `json:"replaceModem"`
 		ValidUntil      int64             `json:"validUntil"`
+		// App secrets (WDY-4691).
+		secretParams
 	}
 	if len(r.Params) > 0 {
 		if err := json.Unmarshal(r.Params, &p); err != nil {
@@ -943,7 +945,7 @@ func (b *bridge) registry(r request) (any, error) {
 	case "registry-open":
 		key, err := p.Sealed.Open(p.DeploymentKey, p.Nonce, p.Ciphertext)
 		return map[string]any{"key": key}, err
-	case "registry-key", "registry-unwrap", "registry-recipients", "registry-approve", "lte-intent", "lte-report-open":
+	case "registry-key", "registry-unwrap", "registry-recipients", "registry-approve", "lte-intent", "lte-report-open", "secret-set", "secret-verify":
 	default:
 		return nil, fmt.Errorf("Unknown operation %q", r.Method)
 	}
@@ -972,6 +974,12 @@ func (b *bridge) registry(r request) (any, error) {
 		return map[string]any{"key": key}, err
 	case "lte-report-open":
 		return lteReportOpen(saved, priv, p.Device, p.Response)
+	case "secret-set", "secret-verify":
+		audience := registrycrypto.BrokerAudience
+		if b.auth.Settings != nil && b.auth.Settings.BrokerAudience != "" {
+			audience = b.auth.Settings.BrokerAudience
+		}
+		return secretOp(r.Method, saved, priv, audience, p.Response, p.Recipients, p.ReaderKeyIDs, p.secretParams)
 	}
 	// registry-key: the session's approval key goes with its registry key; a
 	// key registered before WDY-4375 gets one once (registry.proto).
@@ -1316,4 +1324,59 @@ func lteReportOpen(saved savedRecord, priv hpke.PrivateKey, device string, respo
 		return nil, err
 	}
 	return out, nil
+}
+
+type secretParams struct {
+	AppID   string `json:"appId"`
+	Name    string `json:"name"`
+	Version int32  `json:"version"`
+	Value   []byte `json:"value"`
+}
+
+// secretOp runs secret-set and secret-verify. The secret key stays in the
+// worker, and no value is ever returned.
+func secretOp(method string, saved savedRecord, priv hpke.PrivateKey, audience string, response, recipients []byte, readerKeyIDs []string, in secretParams) (any, error) {
+	defer clear(in.Value)
+	me, anchors, err := sessionTrust(saved)
+	if err != nil {
+		return nil, err
+	}
+	session := registrycrypto.SecretSession{OrganizationID: saved.Profile.Tenant, Principal: me, Audience: audience, Anchors: anchors, Key: priv}
+	ref := registrycrypto.SecretRef{AppID: in.AppID, Name: in.Name, Version: in.Version}
+	if method == "secret-verify" {
+		var wraps cloudpbv2.GetMyWrapsResponse
+		if err := proto.Unmarshal(response, &wraps); err != nil {
+			return nil, errors.New("Invalid wraps response")
+		}
+		v, err := session.Verify(&wraps, ref)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"secretKeyId": v.KeyID, "setBy": v.SetBy, "signedAt": v.SignedAt.UTC().Format(time.RFC3339)}, nil
+	}
+	var keys cloudpbv2.GetRecipientKeysResponse
+	if err := proto.Unmarshal(recipients, &keys); err != nil {
+		return nil, errors.New("Invalid recipient keys response")
+	}
+	created, err := session.Create(&keys, ref, in.Value, readerKeyIDs)
+	if err != nil {
+		return nil, err
+	}
+	set, err := proto.MarshalOptions{Deterministic: true}.Marshal(created.Set)
+	if err != nil {
+		return nil, err
+	}
+	wraps, err := proto.MarshalOptions{Deterministic: true}.Marshal(created.Wraps)
+	if err != nil {
+		return nil, err
+	}
+	readers := []map[string]any{}
+	for _, r := range created.Readers {
+		readers = append(readers, map[string]any{"principal": r.Principal, "keyId": r.KeyID, "machineName": r.MachineName})
+	}
+	return map[string]any{
+		"payload": set, "resource": registrycrypto.SecretResource(session.OrganizationID, in.AppID),
+		"wrapsPayload": wraps, "wrapsResource": "org/" + session.OrganizationID + "/wraps",
+		"secretKeyId": created.KeyID, "readers": readers,
+	}, nil
 }

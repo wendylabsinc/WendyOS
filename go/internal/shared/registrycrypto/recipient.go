@@ -113,6 +113,11 @@ func verifyRegistration(reg *cloudpbv2.SignedRequest, chainDER [][]byte, root *x
 // for operation, as verifyRegistration describes, and returns its payload and
 // signed iat.
 func verifySigned(reg *cloudpbv2.SignedRequest, chainDER [][]byte, root *x509.Certificate, principal, organizationID, payloadType, operation string, now time.Time) ([]byte, time.Time, error) {
+	return verifySignedFor(brokerAudience, reg, chainDER, root, principal, organizationID, payloadType, operation, now)
+}
+
+// verifySignedFor is verifySigned for a request signed for audience.
+func verifySignedFor(audience string, reg *cloudpbv2.SignedRequest, chainDER [][]byte, root *x509.Certificate, principal, organizationID, payloadType, operation string, now time.Time) ([]byte, time.Time, error) {
 	var zero time.Time
 	if reg == nil || root == nil {
 		return nil, zero, errors.New("no signed request or pinned root")
@@ -180,7 +185,7 @@ func verifySigned(reg *cloudpbv2.SignedRequest, chainDER [][]byte, root *x509.Ce
 	if err != nil {
 		return nil, zero, err
 	}
-	claims, err := parseClaims(rawClaims)
+	claims, err := parseClaims(rawClaims, audience)
 	if err != nil {
 		return nil, zero, err
 	}
@@ -235,12 +240,12 @@ type registrationClaims struct {
 	} `json:"target"`
 }
 
-func parseClaims(raw []byte) (registrationClaims, error) {
+func parseClaims(raw []byte, audience string) (registrationClaims, error) {
 	var claims registrationClaims
 	if err := strictJSON(raw, &claims); err != nil {
 		return claims, err
 	}
-	if claims.Aud != brokerAudience {
+	if audience == "" || claims.Aud != audience {
 		return claims, errors.New("registration is for another audience")
 	}
 	return claims, nil
