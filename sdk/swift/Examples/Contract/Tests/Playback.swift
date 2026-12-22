@@ -39,4 +39,55 @@ final class Playback: XCTestCase {
         let frame = try await reopened.next()
         XCTAssertEqual(frame, bytes)
     }
+
+    @MainActor func testPlaybackCancellationAndRetry() async throws {
+        let bytes = try Data(contentsOf: XCTUnwrap(Bundle.module.url(forResource: "test", withExtension: "h264")))
+        let device = try await Device.connect(tenant: "fixture", asset: "test", login: bytes)
+        defer { device.close() }
+        let playback = CameraPlayback()
+        let layer = AVSampleBufferDisplayLayer()
+        playback.player.attach(layer: layer)
+        let task = Task { await playback.play(device: device, cameraID: "front") }
+        defer { task.cancel() }
+        for _ in 0..<100 {
+            if playback.state == .playing { break }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        XCTAssertEqual(playback.state, .playing)
+        XCTAssertTrue(layer.isReadyForDisplay)
+        task.cancel()
+        await task.value
+        XCTAssertEqual(playback.state, .idle)
+        XCTAssertNil(playback.player.imageSize)
+        await playback.play(device: device, cameraID: "loss")
+        XCTAssertEqual(playback.state, .failed(.disconnected))
+        await playback.play(device: device, cameraID: "auth")
+        XCTAssertEqual(playback.state, .failed(.signIn))
+        playback.stop()
+        XCTAssertEqual(playback.state, .idle)
+    }
+
+    @MainActor func testSequenceCancellationOnlyClosesOneReader() async throws {
+        let bytes = try Data(contentsOf: XCTUnwrap(Bundle.module.url(forResource: "test", withExtension: "h264")))
+        let device = try await Device.connect(tenant: "fixture", asset: "test", login: bytes)
+        defer { device.close() }
+        let first = try await device.open("front")
+        let second = try await device.open("front")
+        defer { first.close(); second.close() }
+        let task = Task {
+            for try await _ in first {}
+        }
+        task.cancel()
+        do {
+            try await task.value
+            XCTFail("Cancelled read should throw")
+        } catch is CancellationError {}
+        do {
+            _ = try await first.next()
+            XCTFail("Cancelled stream should close")
+        } catch CameraError.closed {}
+        var iterator = second.makeAsyncIterator()
+        let chunk = try await iterator.next()
+        XCTAssertEqual(chunk, bytes)
+    }
 }

@@ -1,0 +1,110 @@
+import Foundation
+import Security
+import WendyNative
+
+/// Synchronous storage for one deployment and account. The record contains
+/// credentials. Never log it. Commit writes before returning and throw on
+/// failure. Callbacks run off the main actor and must not re-enter the account.
+public protocol CredentialStore: Sendable {
+    func load() throws -> Data?
+    func save(_ record: Data) throws
+    func clear() throws
+}
+
+/// A device-only Keychain item available while the device is unlocked.
+/// Use a stable, app-chosen slot per person. Each deployment is isolated.
+public struct KeychainStore: CredentialStore {
+    private let service: String
+    private let slot: String
+
+    public init(settings: Account.Settings, slot: String) throws {
+        guard !slot.isEmpty else { throw CameraError.invalid }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let deployment = try encoder.encode(settings).base64EncodedString()
+        service = "dev.wendy.camera.v1." + deployment
+        self.slot = slot
+    }
+
+    private var query: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: slot,
+            kSecUseDataProtectionKeychain as String: true
+        ]
+    }
+
+    public func load() throws -> Data? {
+        var request = query
+        request[kSecReturnData as String] = true
+        var value: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &value)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = value as? Data else { throw CameraError.storage }
+        return data
+    }
+
+    public func save(_ record: Data) throws {
+        let values: [String: Any] = [
+            kSecValueData as String: record,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        ]
+        var status = SecItemUpdate(query as CFDictionary, values as CFDictionary)
+        if status == errSecItemNotFound {
+            let item = query.merging(values) { _, new in new }
+            status = SecItemAdd(item as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { throw CameraError.storage }
+    }
+
+    public func clear() throws {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw CameraError.storage }
+    }
+}
+
+final class StoreBox {
+    let store: any CredentialStore
+    init(_ store: any CredentialStore) { self.store = store }
+
+    private static func value(_ raw: UnsafeMutableRawPointer) -> any CredentialStore {
+        Unmanaged<StoreBox>.fromOpaque(raw).takeUnretainedValue().store
+    }
+
+    // Go owns the retained box until the final in-flight callback has returned.
+    func retainedCallbacks() -> WendyCredentialStore {
+        WendyCredentialStore(
+            context: Unmanaged.passRetained(self).toOpaque(),
+            load: { raw, data, length in
+                guard let raw, let data, let length else { return 1 }
+                data.pointee = nil
+                length.pointee = 0
+                do {
+                    guard let bytes = try StoreBox.value(raw).load() else { return 0 }
+                    guard !bytes.isEmpty, bytes.count <= 1 << 20, let buffer = malloc(bytes.count) else { return 1 }
+                    bytes.copyBytes(to: buffer.assumingMemoryBound(to: UInt8.self), count: bytes.count)
+                    data.pointee = buffer
+                    length.pointee = bytes.count
+                    return 0
+                } catch { return 1 }
+            },
+            save: { raw, data, length in
+                guard let raw, let data, length > 0 else { return 1 }
+                do {
+                    try StoreBox.value(raw).save(Data(bytes: data, count: length))
+                    return 0
+                } catch { return 1 }
+            },
+            clear: { raw in
+                guard let raw else { return 1 }
+                do {
+                    try StoreBox.value(raw).clear()
+                    return 0
+                } catch { return 1 }
+            },
+            release: { raw in
+                if let raw { Unmanaged<StoreBox>.fromOpaque(raw).release() }
+            })
+    }
+}
