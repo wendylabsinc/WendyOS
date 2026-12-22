@@ -2,38 +2,70 @@ import Combine
 import Foundation
 import Observation
 
-/// Observable owner of an account and one selected device. Share the device
-/// between views to give each camera its own independent subscription.
-/// Use Account and Device directly to manage several connections yourself.
-/// Call close() when leaving this scope. One operation runs at a time.
-/// Replacing the account supersedes any pending request except sign-out.
+/// Manages one account and one selected device on the main actor.
+///
+/// Store the session in SwiftUI `@State` and read ``snapshot`` in your view,
+/// or subscribe to ``publisher`` from a Combine client. Each ``CameraView``
+/// can play a different camera on the same connection.
+///
+/// ```swift
+/// try await session.authenticate(settings: settings, store: store) { account in
+///     do { return try await account.restore() }
+///     catch CameraError.signIn {
+///         return try await account.signIn(redirect: redirect, using: browser)
+///     }
+/// }
+/// try await session.refreshAssets(onlineOnly: true)
+/// ```
+///
+/// Await each operation before starting the next. Replacing an account
+/// cancels pending work except sign-out. Call ``close()`` when leaving the
+/// session. Use ``Account`` directly to maintain multiple connections.
 @MainActor
 @Observable
 public final class CameraSession {
+    /// The operation currently in progress, suitable for disabling conflicting controls.
     public enum Activity: Equatable, Sendable {
+        /// Creating an account and restoring or obtaining its login.
         case authenticating
+        /// Fetching the device inventory.
         case refreshingAssets
+        /// Opening the indicated device and fetching its cameras.
         case connecting(assetID: String)
+        /// Refreshing camera inventory on the selected device.
         case refreshingCameras
+        /// Clearing credentials and attempting to revoke the login.
         case signingOut
     }
 
+    /// A session-owned device and its latest successful camera inventory.
     public struct Connection: Sendable {
+        /// The Cloud asset ID used to open this connection.
         public let assetID: String
+        /// Share this device between viewers. Use the session to disconnect it.
         public let device: Device
+        /// The last successful list of eligible cameras, possibly empty.
         public fileprivate(set) var cameras: [Camera]
     }
 
-    /// A consistent view of the session. A nil inventory has not been fetched.
-    /// Refreshes retain the previous inventory until the new request succeeds.
+    /// A consistent view of the account, inventories and pending work.
+    ///
+    /// A refresh retains earlier results until it succeeds. A sign-in requirement
+    /// clears the account. A lost device connection clears the selected device.
     public struct Snapshot: Sendable {
+        /// The signed-in operator, absent for standalone exported logins.
         public fileprivate(set) var profile: Account.Profile?
+        /// The last fetched devices. A value of `nil` means no inventory yet.
         public fileprivate(set) var assets: [Asset]?
+        /// The selected device, available after its first camera listing succeeds.
         public fileprivate(set) var connection: Connection?
+        /// The active request, or `nil` when idle.
         public fileprivate(set) var activity: Activity?
+        /// The last operation failure. Starting a request clears this value.
         public fileprivate(set) var error: CameraError?
     }
 
+    /// The latest state. SwiftUI observes this property directly.
     public private(set) var snapshot = Snapshot() {
         didSet { publish() }
     }
@@ -54,8 +86,10 @@ public final class CameraSession {
         publishing = false
     }
 
-    /// For Combine consumers, replay the current snapshot on subscription.
-    /// Subscribe on the main actor. Cancelling only stops this observation.
+    /// Publishes the current snapshot immediately and subsequent changes on the main actor.
+    ///
+    /// Subscribe on the main actor. Cancelling a subscription stops observation
+    /// only. Use ``cancel()`` to interrupt the active request.
     public var publisher: AnyPublisher<Snapshot, Never> {
         if let subject { return subject.eraseToAnyPublisher() }
         let changes = CurrentValueSubject<Snapshot, Never>(snapshot)
@@ -70,6 +104,7 @@ public final class CameraSession {
     @ObservationIgnored private var cancelWork: (@Sendable () -> Void)?
     @ObservationIgnored private var generation = 0
 
+    /// Creates an idle session with no account or device.
     public init() {}
 
     #if compiler(>=6.2)
@@ -80,9 +115,17 @@ public final class CameraSession {
     }
     #endif
 
-    /// Replace the current account. Inside the closure restore an existing
-    /// login or present a browser with Account.signIn. The session owns the
-    /// account and closes it on replacement, failure or logout.
+    /// Replaces the account and runs the supplied login flow on the main actor.
+    ///
+    /// The session owns the new account. A failed replacement leaves the previous
+    /// account closed. Call ``refreshAssets(onlineOnly:)`` after success.
+    ///
+    /// - Parameters:
+    ///   - settings: Trusted settings for the deployment.
+    ///   - store: A dedicated credential slot, or `nil` for in-memory login.
+    ///   - login: Restore a session or present a browser and return the resulting profile.
+    /// - Throws: ``CameraError/invalid`` during sign-out, a login failure, or
+    ///   `CancellationError` when interrupted or superseded.
     public func authenticate(
         settings: Account.Settings, store: (any CredentialStore)? = nil,
         using login: @escaping @MainActor (Account) async throws -> Account.Profile
@@ -107,6 +150,10 @@ public final class CameraSession {
         }
     }
 
+    /// Updates the current account's device inventory.
+    ///
+    /// - Parameter onlineOnly: Request only devices reported online by Wendy Cloud.
+    /// - Throws: ``CameraError/signIn`` without an active account, or a request error.
     public func refreshAssets(onlineOnly: Bool = false) async throws {
         guard let account else { throw CameraError.signIn }
         try await perform(.refreshingAssets) {
@@ -114,13 +161,27 @@ public final class CameraSession {
         } commit: { $0.assets = $1 }
     }
 
+    /// Selects an asset and loads its cameras before publishing the connection.
+    ///
+    /// - Parameter asset: A device from the active account's inventory.
+    /// - Throws: ``CameraError/signIn`` without an account, ``CameraError/invalid``
+    ///   if already connected or busy, or a discovery or connection failure.
+    ///   Call ``disconnect()`` before switching devices.
     public func connect(to asset: Asset) async throws {
         guard let account else { throw CameraError.signIn }
         try await connect(assetID: asset.id) { try await account.connect(to: asset) }
     }
 
-    /// Open a standalone connection using an exported login. Close any
-    /// authenticated session first to keep credentials and inventories separate.
+    /// Opens a standalone device connection without creating an account.
+    ///
+    /// Call ``close()`` first if the session already owns an account.
+    ///
+    /// - Parameters:
+    ///   - tenant: The tenant ID bound to the exported login.
+    ///   - asset: The device's Cloud inventory identifier.
+    ///   - login: Private exported login JSON.
+    /// - Throws: ``CameraError/invalid`` if busy, signed in or connected, or a
+    ///   credential, connection or inventory error.
     public func connect(tenant: String, asset: String, login: Data) async throws {
         guard account == nil else { throw CameraError.invalid }
         try await connect(assetID: asset) {
@@ -136,6 +197,9 @@ public final class CameraSession {
         } commit: { $0.connection = $1 }
     }
 
+    /// Updates camera inventory without replacing the selected device.
+    ///
+    /// - Throws: ``CameraError/disconnected`` without a connection, or a request error.
     public func refreshCameras() async throws {
         guard let device = snapshot.connection?.device else { throw CameraError.disconnected }
         try await perform(.refreshingCameras) {
@@ -143,10 +207,12 @@ public final class CameraSession {
         } commit: { $0.connection?.cameras = $1 }
     }
 
-    /// Interrupt the active request. Await its completion before retrying.
+    /// Requests cancellation of the active operation. Await its completion before retrying.
     public func cancel() { cancelWork?() }
 
-    /// Close all subscriptions on this device, retaining the signed-in account.
+    /// Cancels device setup or camera discovery and closes all streams on this device.
+    ///
+    /// The signed-in account and its asset inventory remain available.
     public func disconnect() {
         var state = snapshot
         switch state.activity {
@@ -160,8 +226,10 @@ public final class CameraSession {
         snapshot = state
     }
 
-    /// Remove local state immediately, then attempt revocation and credential
-    /// deletion. If sign-out throws, saved credentials may still exist.
+    /// Drops the account and device, then attempts revocation and credential deletion.
+    ///
+    /// - Throws: ``CameraError/signIn`` if no account exists, or a sign-out error.
+    ///   If interrupted or unsuccessful, stored credentials may remain.
     public func signOut() async throws {
         try Task.checkCancellation()
         guard let account else { throw CameraError.signIn }
@@ -173,8 +241,9 @@ public final class CameraSession {
         } commit: { _, _ in }
     }
 
-    /// Cancel outstanding work and drop all account data without deleting
-    /// stored credentials. The same model may be used for another account.
+    /// Cancels work and releases the account and device without deleting saved credentials.
+    ///
+    /// The same session can be used again. To revoke the login, use ``signOut()`` first.
     public func close() {
         reset()
         snapshot = Snapshot()

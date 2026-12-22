@@ -2,15 +2,47 @@ import Foundation
 import AuthenticationServices
 import SwiftUI
 
-/// One operator session. Supply a store to resume it across launches.
-/// Close active streams and devices before signing out or switching accounts.
-/// Finish or cancel each browser flow before starting another on this account.
+/// Owns one operator login and opens independent device connections.
+///
+/// Use ``CameraSession`` for a single observable selection. Use an account
+/// directly when an app needs several devices at once. A credential store
+/// lets the app resume after relaunch.
+///
+/// Finish or cancel each login before beginning another. Close active devices
+/// before switching operators. Closing an account and signing out are distinct
+/// operations. Only ``signOut()`` attempts revocation and credential deletion.
 public final class Account: Sendable {
-    /// Supply trusted deployment settings from the app, never from a callback.
+    /// Trusted service locations and OAuth registration for one deployment.
+    ///
+    /// Bundle these values with the app or obtain them from trusted configuration.
+    /// Never derive them from a browser callback. Validation occurs when creating
+    /// the account.
     public struct Settings: Codable, Sendable {
-        public let authBase, clientID, identityResource, identityEndpoint: String
-        public let cloudResource, cloudGRPC, relayIssuer: String
+        /// HTTPS origin of the authentication service.
+        public let authBase: String
+        /// OAuth client identifier registered for this application.
+        public let clientID: String
+        /// Audience requested for operator certificate issuance.
+        public let identityResource: String
+        /// HTTPS certificate endpoint ending in `/v1/identity/certificate`.
+        public let identityEndpoint: String
+        /// Audience requested for Cloud API access.
+        public let cloudResource: String
+        /// Cloud service authority, including port 443, such as `api.example.com:443`.
+        public let cloudGRPC: String
+        /// Expected HTTPS issuer for relay grants.
+        public let relayIssuer: String
 
+        /// Describes a deployment without contacting its services.
+        ///
+        /// - Parameters:
+        ///   - authBase: HTTPS authentication origin without a path.
+        ///   - clientID: The registered OAuth client ID.
+        ///   - identityResource: Certificate service audience.
+        ///   - identityEndpoint: Certificate issuance URL.
+        ///   - cloudResource: Cloud API audience.
+        ///   - cloudGRPC: Cloud hostname and port.
+        ///   - relayIssuer: HTTPS relay issuer origin.
         public init(authBase: String, clientID: String, identityResource: String,
                     identityEndpoint: String, cloudResource: String, cloudGRPC: String,
                     relayIssuer: String) {
@@ -34,14 +66,34 @@ public final class Account: Sendable {
         }
     }
 
+    /// The identity returned by successful sign-in or restoration.
     public struct Profile: Decodable, Equatable, Sendable {
+        /// The tenant ID associated with this operator login.
         public let tenant: String
-        public let email, name, subject, principal, issuer, organization: String?
+        /// Email supplied by the identity provider.
+        public let email: String?
+        /// Operator display name, when available.
+        public let name: String?
+        /// Subject identifier scoped to the issuer.
+        public let subject: String?
+        /// Operator principal bound to the certificate.
+        public let principal: String?
+        /// Issuer that authenticated the operator.
+        public let issuer: String?
+        /// Organization display name, when available.
+        public let organization: String?
+        /// An advisory about the session, such as a problem saving the login.
         public let profileWarning: String?
     }
 
     private let handle: Int64
 
+    /// Creates a signed-out account. Call ``restore()`` or sign in before listing devices.
+    ///
+    /// - Parameters:
+    ///   - settings: Trusted settings for the intended deployment.
+    ///   - store: A store dedicated to one account. The default keeps the login in memory.
+    /// - Throws: ``CameraError/invalid`` for rejected deployment settings.
     public init(settings: Settings, store: (any CredentialStore)? = nil) async throws {
         guard let h = try await Request(op: "account", settings: settings).run(store: store).handle else {
             throw CameraError.failed
@@ -49,7 +101,11 @@ public final class Account: Sendable {
         handle = h
     }
 
-    /// Load a stored session. A missing or revoked login throws CameraError.signIn.
+    /// Loads a saved session and refreshes credentials when needed.
+    ///
+    /// - Returns: The restored operator profile.
+    /// - Throws: ``CameraError/signIn`` if a new login is needed,
+    ///   ``CameraError/storage`` if the store is unavailable, or a connection error.
     public func restore() async throws -> Profile {
         guard let profile = try await Request(op: "restore", handle: handle).run().profile else {
             throw CameraError.failed
@@ -57,12 +113,26 @@ public final class Account: Sendable {
         return profile
     }
 
+    /// Fetches the account's Cloud device inventory.
+    ///
+    /// - Parameter onlineOnly: Whether to exclude devices reported offline.
+    /// - Returns: The matching assets. Online status can change before connection.
+    /// - Throws: ``CameraError/signIn`` if the session needs a login, or a request error.
     public func assets(onlineOnly: Bool = false) async throws -> [Asset] {
         try await Request(op: "assets", handle: handle, onlineOnly: onlineOnly).run().assets ?? []
     }
 
-    /// Present native authentication with SwiftUI's webAuthenticationSession.
-    /// The host must register the redirect and configure its associated domain.
+    /// Signs in through SwiftUI's `webAuthenticationSession` environment value.
+    ///
+    /// Configure the app's associated domain for the registered HTTPS callback.
+    ///
+    /// - Parameters:
+    ///   - email: Optional hint for account discovery. Empty opens universal login.
+    ///   - redirect: The registered HTTPS URL ending in `/auth/callback`.
+    ///   - browser: The system authentication presenter for the current window.
+    /// - Returns: The authenticated profile.
+    /// - Throws: `CancellationError` on dismissal or task cancellation, or an
+    ///   authentication or browser error.
     @MainActor
     public func signIn(email: String = "", redirect: URL, using browser: WebAuthenticationSession) async throws -> Profile {
         guard let host = redirect.host else { throw CameraError.invalid }
@@ -76,7 +146,16 @@ public final class Account: Sendable {
         }
     }
 
-    /// Use a custom browser presenter. Throw CancellationError on dismissal.
+    /// Presents a single browser login using an app-supplied presenter on the main actor.
+    ///
+    /// - Parameters:
+    ///   - email: Optional hint for account discovery.
+    ///   - redirect: The app's registered HTTPS `/auth/callback` URL.
+    ///   - present: Open the authorization URL and return the full callback URL.
+    ///     Throw `CancellationError` on dismissal. Keep both URLs private.
+    /// - Returns: The authenticated profile.
+    /// - Throws: The presenter's error or an authentication failure. The SDK
+    ///   cancels the pending login if presentation or completion fails.
     @MainActor
     public func signIn(email: String = "", redirect: URL,
                        present: (URL) async throws -> URL) async throws -> Profile {
@@ -92,8 +171,15 @@ public final class Account: Sendable {
         }
     }
 
-    /// Open the returned URL in the system browser. Use an HTTPS redirect
-    /// registered to this app at /auth/callback. Never log either URL.
+    /// Starts a login for an app that handles browser callbacks as events.
+    ///
+    /// Call ``complete(callback:)`` or ``cancelLogin()`` before starting another attempt.
+    ///
+    /// - Parameters:
+    ///   - email: Account discovery hint. Pass an empty string for universal login.
+    ///   - redirect: The app's registered HTTPS `/auth/callback` URL.
+    /// - Returns: A private authorization URL to open in the system browser.
+    /// - Throws: A login setup error or `CancellationError`.
     public func begin(email: String, redirect: URL) async throws -> URL {
         let request = Request(op: "begin", handle: handle, email: email, redirect: redirect)
         guard let url = try await request.run().url, url.scheme == "https", url.host != nil else {
@@ -103,6 +189,12 @@ public final class Account: Sendable {
         return url
     }
 
+    /// Consumes the current login attempt and validates the browser response.
+    ///
+    /// - Parameter callback: The unmodified callback URL. Never log it.
+    /// - Returns: The authenticated profile.
+    /// - Throws: An authentication error for an invalid, rejected or expired attempt.
+    ///   Begin a fresh attempt before retrying.
     public func complete(callback: URL) async throws -> Profile {
         guard let profile = try await Request(op: "complete", handle: handle, callback: callback).run().profile else {
             throw CameraError.failed
@@ -110,12 +202,25 @@ public final class Account: Sendable {
         return profile
     }
 
+    /// Discards the pending login even when the calling task is already cancelled.
+    ///
+    /// - Throws: ``CameraError/closed`` if the account was released.
     public func cancelLogin() async throws {
         try await Request(op: "cancelLogin", handle: handle).cleanUpLogin()
     }
 
+    /// Connects to a device from the current inventory.
+    ///
+    /// - Parameter asset: A result from ``assets(onlineOnly:)``.
+    /// - Returns: A device connection owned by the caller.
+    /// - Throws: A login or connection error.
     public func connect(to asset: Asset) async throws -> Device { try await connect(asset: asset.id) }
 
+    /// Connects directly using a known Cloud asset ID.
+    ///
+    /// - Parameter asset: The inventory identifier for this deployment and tenant.
+    /// - Returns: A new device connection. Close it before signing out.
+    /// - Throws: ``CameraError/signIn`` when login is required, or a connection error.
     public func connect(asset: String) async throws -> Device {
         guard let id = try await Request(op: "connectAccount", handle: handle, asset: asset).run().handle else {
             throw CameraError.failed
@@ -123,10 +228,20 @@ public final class Account: Sendable {
         return Device(id)
     }
 
+    /// Attempts to revoke the login and delete saved credentials.
+    ///
+    /// Close any device connections first. Existing devices use independent
+    /// credentials. The account can sign in again after sign-out.
+    ///
+    /// - Throws: A revocation or storage failure. Saved credentials may remain
+    ///   if deletion fails.
     public func signOut() async throws {
         _ = try await Request(op: "signOut", handle: handle).run()
     }
 
+    /// Releases this account and cancels pending work without deleting saved credentials.
+    ///
+    /// Already-open devices have their own lifetimes. Repeated calls are safe.
     public func close() { Request.close(handle) }
     deinit { close() }
 }

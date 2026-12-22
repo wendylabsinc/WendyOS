@@ -2,9 +2,35 @@ import Foundation
 import WendyPlayback
 import WendyNative
 
+/// A failure that an app can use to choose its next action.
+///
+/// Switch on the case to decide whether to prompt, reconnect, or retry.
+/// Swift task cancellation propagates separately as `CancellationError`.
 public enum CameraError: String, LocalizedError, Sendable {
-    case signIn, disconnected, restart, closed, cameraCredentials, ambiguous, missing, invalid, storage, stalled, failed
+    /// The Wendy account needs a fresh login. Offer interactive sign-in.
+    case signIn
+    /// The connection was lost. Reconnect before opening new streams.
+    case disconnected
+    /// The camera producer restarted. Reopen the stream and reset the decoder.
+    case restart
+    /// An operation was interrupted or its handle has already been closed.
+    case closed
+    /// The camera itself needs credentials. Configure them on the device.
+    case cameraCredentials
+    /// More than one match exists. Refresh the inventory and select a unique ID.
+    case ambiguous
+    /// The selected device or camera could not be found.
+    case missing
+    /// The request, deployment settings, or current session state is invalid.
+    case invalid
+    /// The credential store could not read or commit a session record.
+    case storage
+    /// Automatic recovery timed out before a new picture appeared.
+    case stalled
+    /// The operation failed without a more specific recovery action.
+    case failed
 
+    /// A short message suitable for display to the user.
     public var errorDescription: String? {
         switch self {
         case .signIn: "Sign in again to continue."
@@ -24,62 +50,125 @@ public enum CameraError: String, LocalizedError, Sendable {
 
 /// An enrolled device in the signed-in account.
 public struct Asset: Decodable, Hashable, Identifiable, Sendable {
+    /// The Cloud inventory identifier to use for connections.
     public let id: String
+    /// A display label that may be shared by multiple devices.
     public let name: String
 }
 
-/// A camera's stable identity survives discovery order changes.
+/// An eligible H.264 camera. Match by stable ID when discovery order changes.
 public struct Camera: Decodable, Hashable, Identifiable, Sendable {
+    /// A stable identifier scoped to the device that listed this camera.
     public let id: String
+    /// A display label that may be shared by multiple cameras.
     public let name: String
 }
 
-/// A single device connection. Closing it also closes all of its camera streams.
+/// A shared connection to one enrolled device.
+///
+/// Each call to `open` creates an independent subscription.
+/// Close individual streams as viewers leave and close the device after the
+/// last viewer leaves.
 public final class Device: Sendable {
     private let handle: Int64
     init(_ handle: Int64) { self.handle = handle }
 
-    /// Use a trusted exported session. For interactive sign-in use Account.connect(to:).
+    /// Connects directly with a trusted exported Wendy login.
+    ///
+    /// For a browser session, use ``Account/connect(to:)`` instead.
+    ///
+    /// - Parameters:
+    ///   - tenant: The tenant ID bound to the login.
+    ///   - asset: The enrolled device's Cloud identifier.
+    ///   - login: Exported login JSON containing credentials. Keep it private.
+    /// - Returns: A connection owned by the caller.
+    /// - Throws: ``CameraError/signIn`` if the login needs renewal, or a connection error.
     public static func connect(tenant: String, asset: String, login: Data) async throws -> Device {
         let request = Request(op: "connect", tenant: tenant, asset: asset, login: login)
         guard let id = try await request.run().handle else { throw CameraError.failed }
         return Device(id)
     }
 
+    /// Lists eligible cameras on the connected device.
+    ///
+    /// - Returns: A fresh inventory, possibly empty. Identify cameras by ``Camera/id``.
+    /// - Throws: A ``CameraError`` if the inventory request fails.
     public func cameras() async throws -> [Camera] {
         try await Request(op: "list", handle: handle).run().cameras ?? []
     }
 
+    /// Opens an independent stream by resolving the camera's stable ID again.
+    ///
+    /// - Parameter camera: A camera returned by this device's ``cameras()``.
+    /// - Returns: A subscription the caller must close when finished.
+    /// - Throws: A selection or connection error. The first read can also fail.
     public func open(_ camera: Camera) async throws -> CameraStream { try await open(camera.id) }
 
-    /// With an empty ID, opening succeeds only for a single eligible camera.
+    /// Opens a stream by stable ID, or selects the sole eligible camera.
+    ///
+    /// - Parameter id: A device-scoped stable ID. Leave empty for automatic selection.
+    /// - Returns: An independent stream that retains this device.
+    /// - Throws: ``CameraError/ambiguous`` for multiple matches,
+    ///   ``CameraError/missing`` for no match, or a connection error.
     public func open(_ id: String = "") async throws -> CameraStream {
         guard let h = try await Request(op: "open", handle: handle, id: id).run().handle else { throw CameraError.failed }
         return CameraStream(h, self)
     }
 
+    /// Ends the connection and all of its streams. Repeated calls are safe.
     public func close() { Request.close(handle) }
     deinit { close() }
 }
 
-/// A single-reader, pull-based H.264 sequence. Each element is an Annex B
-/// chunk and can span picture boundaries. Use a separate stream per viewer.
-/// Close the stream on early exit. Cancelling a pending read also closes it.
+/// A pull-based sequence of H.264 bytes for one reader.
+///
+/// A chunk can contain part of a picture or span multiple pictures. Feed chunks
+/// in order. Open another stream for each additional reader.
+///
+/// ```swift
+/// let stream = try await device.open(camera)
+/// defer { stream.close() }
+/// for try await chunk in stream {
+///     player.feed(chunk) // Run on the main actor.
+/// }
+/// ```
+///
+/// Breaking out of the loop does not close the subscription. Cancelling a task
+/// while a read is pending closes this stream and leaves other viewers running.
 public final class CameraStream: AsyncSequence, Sendable {
+    /// One binary chunk of an Annex B byte stream.
     public typealias Element = Data
 
+    /// The single reader used by a `for try await` loop.
     public struct AsyncIterator: AsyncIteratorProtocol {
-        fileprivate let stream: CameraStream
-        public mutating func next() async throws -> Data? { try await stream.next() }
+        fileprivate var stream: CameraStream?
+
+        /// Waits for the next chunk.
+        ///
+        /// - Returns: Bytes in stream order, or `nil` after an earlier read threw.
+        /// - Throws: The stream error or `CancellationError` on task cancellation.
+        public mutating func next() async throws -> Data? {
+            guard let stream else { return nil }
+            do { return try await stream.next() }
+            catch {
+                self.stream = nil
+                throw error
+            }
+        }
     }
 
+    /// Creates an iterator over the existing subscription. Use only one at a time.
     public func makeAsyncIterator() -> AsyncIterator { AsyncIterator(stream: self) }
 
     private let handle: Int64
     private let device: Device
     fileprivate init(_ handle: Int64, _ device: Device) { self.handle = handle; self.device = device }
 
-    /// One reader per subscription. Cancelling a pending read closes this stream.
+    /// Reads one chunk without blocking the calling actor.
+    ///
+    /// - Returns: Owned bytes that remain valid after the stream closes.
+    /// - Throws: `CancellationError` if cancelled, or a ``CameraError`` that ends
+    ///   this subscription. Open a fresh stream to continue.
     public func next() async throws -> Data {
         let result: Result<Data, Error> = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -100,8 +189,10 @@ public final class CameraStream: AsyncSequence, Sendable {
         return try result.get()
     }
 
+    /// Interrupts a pending read and releases only this stream. Repeated calls are safe.
     public func close() { Request.close(handle) }
     deinit { close() }
 }
 
+/// An H.264 decoder for display without a calibration sink. Attach it using ``CameraView/init(player:)``.
 public typealias CameraPlayer = VideoDecoder<DisplayOnly>
