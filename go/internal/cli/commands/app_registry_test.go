@@ -135,6 +135,11 @@ type fakeRegistry struct {
 	keyCalls     []int                   // principals asked for by each GetRecipientKeys
 	rejectAssign string                  // device whose assignment Cloud refuses
 	wrapsErr     error                   // AddWraps fails with it
+	secrets      secretStore
+	correlation  []string // the signed correlation id of each assigned
+	omit         bool     // a change answers without the statements it needs
+	registerErr  error    // RegisterUserEncryptionKey fails with it
+	hold         bool     // AssignDevice holds the statement: the device has not reported support for secrets
 }
 
 func newFakeRegistry(t *testing.T, keys ...*cloudpb.RecipientKey) *fakeRegistry {
@@ -264,13 +269,17 @@ func (f fakeDeployments) AssignDevice(_ context.Context, in *cloudpb.SignedReque
 		return nil, status.Error(codes.FailedPrecondition, "device assignment refused")
 	}
 	d := f.deploys[a.GetDeploymentId()]
-	if d == nil || a.GetRevision() != d.GetRevision() || a.GetAppReleaseId() != d.GetAppReleaseId() || a.GetConfigJson() != d.GetConfigJson() || a.GetDesiredState() != d.GetDesiredState() {
+	if d == nil || a.GetRevision() != d.GetRevision() || a.GetAppReleaseId() != d.GetAppReleaseId() || a.GetConfigJson() != d.GetConfigJson() || a.GetDesiredState() != d.GetDesiredState() || !f.carries(&a, d.GetSecrets()) {
 		return nil, status.Error(codes.FailedPrecondition, "the statement does not match the deployment's current revision")
 	}
 	f.pending[d.GetId()] = slices.DeleteFunc(f.pending[d.GetId()], func(r *cloudpb.PendingDeviceStatement) bool {
 		return r.GetDevice() == a.GetDevice() && r.GetRevision() == a.GetRevision()
 	})
 	f.assigned = append(f.assigned, &a)
+	f.correlation = append(f.correlation, fmt.Sprint(f.calls[len(f.calls)-1].claims["correlation_id"]))
+	if f.hold {
+		return &cloudpb.DeviceStatementResponse{}, nil
+	}
 	return &cloudpb.DeviceStatementResponse{PostboxEntryId: int64(len(f.assigned))}, nil
 }
 
@@ -491,7 +500,7 @@ func (f *fakeRegistry) ListAppReleases(in *cloudpb.ListAppReleasesRequest, strea
 	f.mu.Lock()
 	page := &cloudpb.ListAppReleasesResponse{}
 	for id := range f.releases {
-		page.AppReleases = append(page.AppReleases, &cloudpb.AppRelease{Id: id, AppId: "sh.wendy.example", DefaultConfigJson: f.defaults[id], RequiredConfigNames: f.required[id]})
+		page.AppReleases = append(page.AppReleases, &cloudpb.AppRelease{Id: id, AppId: "sh.wendy.example", DefaultConfigJson: f.defaults[id], RequiredConfigNames: f.required[id], RequiredSecretNames: f.secrets.required[id]})
 	}
 	f.mu.Unlock()
 	page.Total = int32(len(page.AppReleases))
@@ -530,7 +539,7 @@ func (f *fakeRegistry) CreateDeploymentV2(_ context.Context, in *cloudpb.SignedR
 	d := &cloudpb.Deployment{
 		Id: uuid.NewString(), OrganizationId: req.GetOrganizationId(), AppReleaseId: req.GetAppReleaseId(), AppId: "sh.wendy.example",
 		Name: req.GetName(), ConfigJson: req.GetConfigJson(), DesiredState: req.GetRunning(), Revision: 1, TargetDeviceIds: req.GetTargetDeviceIds(),
-		Validity: req.GetValidity(),
+		Validity: req.GetValidity(), Secrets: req.GetSecrets(),
 	}
 	devices := f.resolve(&cloudpb.DeviceSelection{TargetDeviceIds: req.GetTargetDeviceIds(), TargetTags: req.GetTargetTags(), TargetSiteIds: req.GetTargetSiteIds()}) // tags resolve at create
 	rows := f.rows(d, cloudpb.PendingDeviceStatement_KIND_ASSIGN, devices)
@@ -555,7 +564,7 @@ func (f *fakeRegistry) CreateDeploymentV2(_ context.Context, in *cloudpb.SignedR
 func (f *fakeRegistry) record(d *cloudpb.Deployment, devices []string) {
 	f.history[d.GetId()] = append(f.history[d.GetId()], &cloudpb.DeploymentRevision{
 		DeploymentId: d.GetId(), Revision: d.GetRevision(), AppReleaseId: d.GetAppReleaseId(), ConfigJson: d.GetConfigJson(),
-		DesiredState: d.GetDesiredState(), Selection: f.sel[d.GetId()], DeviceCount: int32(len(devices)), Validity: d.GetValidity(),
+		DesiredState: d.GetDesiredState(), Selection: f.sel[d.GetId()], DeviceCount: int32(len(devices)), Validity: d.GetValidity(), Secrets: d.GetSecrets(),
 	})
 	f.revDevices[fmt.Sprint(d.GetId(), "/", d.GetRevision())] = devices
 }
@@ -605,7 +614,7 @@ func (f *fakeRegistry) ListDeployments(in *cloudpb.ListDeploymentsRequest, strea
 func (f *fakeRegistry) next(d *cloudpb.Deployment, sel *cloudpb.DeviceSelection, devices []string) *cloudpb.DeploymentChangeResponse {
 	old := f.deploys[d.GetId()]
 	before := f.revDevices[fmt.Sprint(d.GetId(), "/", old.GetRevision())]
-	content := d.GetAppReleaseId() != old.GetAppReleaseId() || d.GetConfigJson() != old.GetConfigJson() || d.GetDesiredState() != old.GetDesiredState()
+	content := d.GetAppReleaseId() != old.GetAppReleaseId() || d.GetConfigJson() != old.GetConfigJson() || d.GetDesiredState() != old.GetDesiredState() || !sameSecrets(d.GetSecrets(), old.GetSecrets())
 	d.Revision = old.GetRevision() + 1
 	if f.tamper != nil {
 		f.tamper(d)
@@ -614,7 +623,7 @@ func (f *fakeRegistry) next(d *cloudpb.Deployment, sel *cloudpb.DeviceSelection,
 	f.record(d, devices)
 	var gets, drops []string
 	for _, dev := range devices {
-		if content || !slices.Contains(before, dev) {
+		if (content || !slices.Contains(before, dev)) && !f.holds(d, dev) {
 			gets = append(gets, dev)
 		}
 	}
@@ -623,8 +632,22 @@ func (f *fakeRegistry) next(d *cloudpb.Deployment, sel *cloudpb.DeviceSelection,
 			drops = append(drops, dev)
 		}
 	}
+	if f.omit {
+		gets = nil
+	}
 	return &cloudpb.DeploymentChangeResponse{Deployment: d, ToSign: append(append(f.rows(d, cloudpb.PendingDeviceStatement_KIND_ASSIGN, gets),
 		f.rows(d, cloudpb.PendingDeviceStatement_KIND_UNASSIGN, drops)...), f.extraRows(d)...)}
+}
+
+// holds is Cloud's rule for a statement it no longer needs: the device's last
+// one carries the content d has now (pendingStatements).
+func (f *fakeRegistry) holds(d *cloudpb.Deployment, dev string) bool {
+	for _, a := range slices.Backward(f.assigned) {
+		if a.GetDeploymentId() == d.GetId() && a.GetDevice() == certs.DeviceSPIFFEURI(testOperatorTenant, dev) {
+			return a.GetAppReleaseId() == d.GetAppReleaseId() && a.GetConfigJson() == d.GetConfigJson() && a.GetDesiredState() == d.GetDesiredState() && f.carries(a, d.GetSecrets())
+		}
+	}
+	return false
 }
 
 func (f *fakeRegistry) UpdateDeployment(_ context.Context, in *cloudpb.SignedRequest) (*cloudpb.DeploymentChangeResponse, error) {
@@ -651,6 +674,9 @@ func (f *fakeRegistry) UpdateDeployment(_ context.Context, in *cloudpb.SignedReq
 	if req.Validity != nil {
 		d.Validity = req.GetValidity()
 	}
+	if req.Secrets != nil {
+		d.Secrets = req.GetSecrets().GetSecrets()
+	}
 	sel, devices := f.sel[d.Id], f.revDevices[fmt.Sprint(d.Id, "/", old.GetRevision())]
 	if req.GetDevices() != nil {
 		sel, devices = req.GetDevices(), f.resolve(req.GetDevices())
@@ -671,7 +697,7 @@ func (f *fakeRegistry) RollbackDeployment(_ context.Context, in *cloudpb.SignedR
 	}
 	to := f.history[old.Id][req.GetToRevision()-1]
 	d := proto.Clone(old).(*cloudpb.Deployment)
-	d.AppReleaseId, d.ConfigJson, d.DesiredState, d.Validity = to.GetAppReleaseId(), to.GetConfigJson(), to.GetDesiredState(), to.GetValidity()
+	d.AppReleaseId, d.ConfigJson, d.DesiredState, d.Validity, d.Secrets = to.GetAppReleaseId(), to.GetConfigJson(), to.GetDesiredState(), to.GetValidity(), to.GetSecrets()
 	return f.next(d, to.GetSelection(), f.revDevices[fmt.Sprint(old.Id, "/", to.GetRevision())]), nil
 }
 
@@ -774,7 +800,8 @@ func registryFixture(t *testing.T, keys ...*cloudpb.RecipientKey) (*registryOp, 
 	}
 	conn := serve(func(srv *grpc.Server) {
 		cloudpb.RegisterDeploymentServiceServer(srv, fakeDeployments{fake})
-		cloudpb.RegisterKeyDirectoryServiceServer(srv, fake)
+		cloudpb.RegisterKeyDirectoryServiceServer(srv, fakeDirectory{fake})
+		cloudpb.RegisterArtifactRegistryServiceServer(srv, fakeSecrets{reg: fake})
 		cloudpb.RegisterAssetServiceServer(srv, fake)
 		apps := fakeApps{fakeRegistry: fake}
 		cloudpb.RegisterAppServiceServer(srv, apps)

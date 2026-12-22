@@ -31,6 +31,7 @@ type changeFlags struct {
 	config, removeConfig, addDevices, removeDevices  []string
 	addTags, removeTags                              []string
 	addSites, removeSites                            []string
+	secrets, removeSecrets                           []string
 	start, stop, move, yes                           bool
 }
 
@@ -84,6 +85,8 @@ func deploymentChangeCmds() []*cobra.Command {
 			f.StringArrayVar(&c.config, "config", nil, "Set a value: NAME=VALUE (repeatable)")
 			f.StringVar(&c.configFile, "config-file", "", "Set values from a JSON object of named values")
 			f.StringArrayVar(&c.removeConfig, "remove-config", nil, "Remove a setting by name (repeatable)")
+			f.StringArrayVar(&c.secrets, "secret", nil, "Use a secret's current version, or NAME@VERSION (repeatable)")
+			f.StringArrayVar(&c.removeSecrets, "remove-secret", nil, "Remove a secret by name (repeatable)")
 			f.BoolVar(&c.start, "start", false, "Run the app")
 			f.BoolVar(&c.stop, "stop", false, "Stop the app")
 			f.StringArrayVar(&c.addDevices, "add-device", nil, "Add a device by name or id (repeatable)")
@@ -164,6 +167,16 @@ func runUpdate(ctx context.Context, op *registryOp, appID, name string, c change
 		if changed > 0 {
 			req.ConfigJson = proto.String(text)
 			review = append(review, "Configuration: "+plural(changed, "value")+" changed")
+		}
+	}
+	refs := d.GetSecrets()
+	if len(c.secrets)+len(c.removeSecrets) > 0 {
+		if refs, err = op.selectSecrets(ctx, appID, refs, c.secrets, c.removeSecrets); err != nil {
+			return err
+		}
+		if !sameSecrets(refs, d.GetSecrets()) {
+			req.Secrets = &cloudpb.SecretSelection{Secrets: refs}
+			review = append(review, fmt.Sprintf("Secrets: %s → %s", secretNames(d.GetSecrets()), secretNames(refs)))
 		}
 	}
 	if c.start && d.GetDesiredState() != cloudpb.Running_RUNNING {
@@ -272,10 +285,15 @@ func runUpdate(ctx context.Context, op *registryOp, appID, name string, c change
 	if err := checkDeployConfig(orDefault(req.ConfigJson, d.GetConfigJson()), nil, removeConfigFix); err != nil {
 		return err
 	}
-	if len(review) == 0 && req.Validity == nil {
-		return usageErrorf("Nothing to change. Add --release, --config, --remove-config, --start, --stop, --add-device, --remove-device, --add-tag, --remove-tag, --add-site, --remove-site or --keep-trying.")
+	if req.AppReleaseId != nil || req.Secrets != nil {
+		if err := checkRequiredSecrets(release, refs); err != nil {
+			return err
+		}
 	}
-	content := req.AppReleaseId != nil || req.ConfigJson != nil || req.DesiredState != nil
+	if len(review) == 0 && req.Validity == nil {
+		return usageErrorf("Nothing to change. Add --release, --config, --remove-config, --secret, --remove-secret, --start, --stop, --add-device, --remove-device, --add-tag, --remove-tag, --add-site, --remove-site or --keep-trying.")
+	}
+	content := req.AppReleaseId != nil || req.ConfigJson != nil || req.DesiredState != nil || req.Secrets != nil
 	get := next
 	if !content {
 		get = without(next, cur)
@@ -295,17 +313,24 @@ func runUpdate(ctx context.Context, op *registryOp, appID, name string, c change
 	if err != nil {
 		return err
 	}
+	var secrets []deploySecret
+	if len(get) > 0 {
+		if secrets, err = op.openSecrets(ctx, appID, orDefault(req.ConfigJson, d.GetConfigJson()), refs); err != nil {
+			return err
+		}
+	}
 	say("Change %s/%s, revision %d → %d:", appID, name, d.GetRevision(), d.GetRevision()+1)
 	for _, line := range review {
 		say("     %s", line)
 	}
+	op.reviewSecrets(ctx, secrets, say)
 	if err := confirmChange(c, interactive, fmt.Sprintf("Apply this change to %s?", name)); err != nil {
 		return err
 	}
-	return op.change(ctx, d, newRel, get, without(cur, next), moves, true, validity, cloudpb.DeploymentService_UpdateDeployment_FullMethodName, req,
+	return op.change(ctx, d, newRel, get, without(cur, next), moves, secrets, validity, cloudpb.DeploymentService_UpdateDeployment_FullMethodName, req,
 		func(n *cloudpb.Deployment) bool {
 			return n.GetAppReleaseId() == orDefault(req.AppReleaseId, d.GetAppReleaseId()) && n.GetConfigJson() == orDefault(req.ConfigJson, d.GetConfigJson()) &&
-				n.GetDesiredState() == orDefault(req.DesiredState, d.GetDesiredState())
+				n.GetDesiredState() == orDefault(req.DesiredState, d.GetDesiredState()) && sameSecrets(n.GetSecrets(), refs)
 		}, say)
 }
 
@@ -348,6 +373,9 @@ func runRollback(ctx context.Context, op *registryOp, appID, name string, c chan
 			return usageErrorf("Revision %d leaves %s empty, which release %s requires. Choose another revision, or use wendy app deployment update --release %s --config %s=<value>.",
 				c.to, name, rels[i].GetName(), rels[i].GetName(), name)
 		}
+		if err := checkRequiredSecrets(rels[i], target.GetSecrets()); err != nil {
+			return fmt.Errorf("revision %d cannot be restored: %w", c.to, err)
+		}
 	}
 	// And the device's own check, as deploy and update run it.
 	if setting, err := refusedSetting(target.GetConfigJson()); err != nil {
@@ -369,6 +397,12 @@ func runRollback(ctx context.Context, op *registryOp, appID, name string, c chan
 	if err != nil {
 		return err
 	}
+	var secrets []deploySecret
+	if len(next) > 0 {
+		if secrets, err = op.openSecrets(ctx, appID, target.GetConfigJson(), target.GetSecrets()); err != nil {
+			return err
+		}
+	}
 	run := "run it now"
 	if target.GetDesiredState() == cloudpb.Running_STOPPED {
 		run = "install only"
@@ -376,6 +410,10 @@ func runRollback(ctx context.Context, op *registryOp, appID, name string, c chan
 	say("Roll back %s/%s to revision %d, as revision %d:", appID, name, c.to, d.GetRevision()+1)
 	say("     Release: %s", releaseName(rels, target.GetAppReleaseId()))
 	say("     Configuration: %s", target.GetConfigJson())
+	if !sameSecrets(target.GetSecrets(), d.GetSecrets()) {
+		say("     Secrets: %s → %s", secretNames(d.GetSecrets()), secretNames(target.GetSecrets()))
+	}
+	op.reviewSecrets(ctx, secrets, say)
 	say("     Run state: %s", run)
 	say("     Devices: %s", deviceDiff(assets, cur, next))
 	say("     Offline devices keep trying for %s", keepTryingFor(target.GetValidity().AsDuration()))
@@ -383,9 +421,10 @@ func runRollback(ctx context.Context, op *registryOp, appID, name string, c chan
 		return err
 	}
 	req := &cloudpb.RollbackDeploymentRequest{OrganizationId: op.org, DeploymentId: d.GetId(), ExpectedRevision: d.GetRevision(), ToRevision: c.to, Note: c.note, MoveDevices: c.move}
-	return op.change(ctx, d, newRel, next, without(cur, next), moves, false, target.GetValidity().AsDuration(), cloudpb.DeploymentService_RollbackDeployment_FullMethodName, req,
+	return op.change(ctx, d, newRel, next, without(cur, next), moves, secrets, target.GetValidity().AsDuration(), cloudpb.DeploymentService_RollbackDeployment_FullMethodName, req,
 		func(n *cloudpb.Deployment) bool {
-			return n.GetAppReleaseId() == target.GetAppReleaseId() && n.GetConfigJson() == target.GetConfigJson() && n.GetDesiredState() == target.GetDesiredState()
+			return n.GetAppReleaseId() == target.GetAppReleaseId() && n.GetConfigJson() == target.GetConfigJson() && n.GetDesiredState() == target.GetDesiredState() &&
+				sameSecrets(n.GetSecrets(), target.GetSecrets())
 		}, say)
 }
 
@@ -429,7 +468,10 @@ func runResume(ctx context.Context, op *registryOp, appID, name string, c change
 	}
 	name = d.GetName()
 	if len(rows) == 0 {
-		say("Every device of %s has its instruction.", name)
+		say("Nothing left to sign for %s.", name)
+		if len(d.GetSecrets()) > 0 {
+			say("Cloud sends the instruction to a device once the device reports that it supports secrets.")
+		}
 		return nil
 	}
 	assets, _, err := op.devices(ctx)
@@ -483,6 +525,13 @@ func runResume(ctx context.Context, op *registryOp, appID, name string, c change
 			say("     %s: get revision %d", deviceNames(assets, []string{id}), revision)
 		}
 	}
+	var secrets []deploySecret
+	if len(gets) > 0 {
+		if secrets, err = op.openSecrets(ctx, appID, d.GetConfigJson(), d.GetSecrets()); err != nil {
+			return err
+		}
+		op.reviewSecrets(ctx, secrets, say)
+	}
 	if err := confirmChange(c, interactive, fmt.Sprintf("Send %s?", plural(len(rows), "instruction"))); err != nil {
 		return err
 	}
@@ -496,7 +545,7 @@ func runResume(ctx context.Context, op *registryOp, appID, name string, c change
 		if conf.kd, err = op.current(ctx, d.GetId(), true); err != nil {
 			return err
 		}
-		conf.kd.validity = d.GetValidity().AsDuration()
+		conf.kd.validity, conf.kd.secrets = d.GetValidity().AsDuration(), secrets
 	}
 	return op.signPending(ctx, conf, rows, "")
 }
@@ -557,10 +606,9 @@ func (op *registryOp) resumeTarget(ctx context.Context, appID, name string, say 
 // change records one revision (method with req), checks that cloud recorded
 // what was asked (want), and signs the statements: get receives the
 // deployment, drop leaves it. A new release is sealed under a new key.
-// With mustGet, every device in get must be asked for (an update: the
-// changed content reaches each, or each is new).
+// Every device in get must be asked for, unless it already has the content.
 // validity is the keep-trying time shown in the review, 0 for the stated default.
-func (op *registryOp) change(ctx context.Context, d *cloudpb.Deployment, newRel *cloudpb.AppRelease, get, drop []string, moves map[string]string, mustGet bool,
+func (op *registryOp) change(ctx context.Context, d *cloudpb.Deployment, newRel *cloudpb.AppRelease, get, drop []string, moves map[string]string, secrets []deploySecret,
 	validity time.Duration, method string, req proto.Message, want func(*cloudpb.Deployment) bool, say func(string, ...any),
 ) error {
 	conf := confirmed{appID: d.GetAppId(), remove: uris(op.org, drop), moves: map[string]string{}}
@@ -603,12 +651,10 @@ func (op *registryOp) change(ctx context.Context, d *cloudpb.Deployment, newRel 
 		}
 	}
 	if conf.kd != nil {
-		conf.kd.validity = validity
+		conf.kd.validity, conf.kd.secrets = validity, secrets
 	}
 	conf.must = maps.Clone(conf.remove)
-	if mustGet {
-		maps.Copy(conf.must, uris(op.org, get))
-	}
+	maps.Copy(conf.must, uris(op.org, get))
 	if err := op.signPending(ctx, conf, resp.GetToSign(), resp.GetNextPageToken()); err != nil {
 		say("Some devices did not get their instruction: %v", err)
 		say("Send them later with: wendy app deployment resume %s/%s", d.GetAppId(), d.GetName())
