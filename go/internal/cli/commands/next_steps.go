@@ -3,7 +3,7 @@ package commands
 import (
 	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 )
 
 // nextStepsError attaches recovery steps to an error. Error() keeps the

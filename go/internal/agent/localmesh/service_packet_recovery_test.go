@@ -20,7 +20,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshcatalog"
-	"github.com/wendylabsinc/wendy/go/internal/cli/netmesh"
+	"github.com/wendylabsinc/wendy/go/internal/shared/netmesh"
 )
 
 var errServiceSigningUnavailable = errors.New("fixture manifest signer temporarily unavailable")

@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 )
 
 func TestDesktopMeshPreservesBrokerIdentity(t *testing.T) {

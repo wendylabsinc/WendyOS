@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
-	"github.com/wendylabsinc/wendy/go/internal/cli/netmesh"
+	"github.com/wendylabsinc/wendy/go/internal/shared/netmesh"
 )
 
 type clockPacketRuntime struct {

@@ -3,45 +3,27 @@ package meshsharing
 import (
 	"context"
 	"errors"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshwire"
 	"io"
 	"net"
-	"net/netip"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
-// InternetConfig describes addresses assigned by an authenticated gateway.
-// MTU reserves the 40-byte outer IPv6 header within the mesh's 1320-byte MTU.
-type InternetConfig struct {
-	Address4 string `json:"address4"`
-	Address6 string `json:"address6,omitempty"`
-	MTU      int    `json:"mtu"`
-}
-
 // Borrow negotiates on a caller-owned mesh socket. The returned control socket
 // must remain open and run KeepLease for the lifetime of the borrowed routes.
-func Borrow(ctx context.Context, credentials *localmesh.Credentials, gateway meshid.Device, raw net.Conn) (net.Conn, InternetConfig, error) {
+func Borrow(ctx context.Context, credentials *localmesh.Credentials, gateway meshid.Device, raw net.Conn) (net.Conn, meshwire.InternetConfig, error) {
 	conn, lease, err := negotiateGatewayLease(ctx, credentials, gateway, raw)
 	if err != nil {
-		return nil, InternetConfig{}, err
+		return nil, meshwire.InternetConfig{}, err
 	}
-	config := InternetConfig{Address4: lease.address4().String(), MTU: 1280}
+	config := meshwire.InternetConfig{Address4: lease.address4().String(), MTU: 1280}
 	if lease.IPv6 {
 		config.Address6 = lease.address6().String()
 	}
 	return conn, config, nil
-}
-
-func (c InternetConfig) Valid() bool {
-	a, err := netip.ParseAddr(c.Address4)
-	if err != nil || !netip.MustParsePrefix(leaseIPv4Pool).Contains(a) || c.MTU != 1280 {
-		return false
-	}
-	bytes := a.As4()
-	lease := tunnelLease{Slot: uint16(bytes[2])<<8 | uint16(bytes[3])}
-	return lease.valid() && (c.Address6 == "" || c.Address6 == lease.address6().String())
 }
 
 // KeepLease closes control on cancellation, expiry or heartbeat failure. The

@@ -4,7 +4,7 @@ set -euo pipefail
 [[ $# == 1 ]] || { echo 'usage: test-operator-native-restart.sh NEW_OUTPUT_DIRECTORY' >&2; exit 2; }
 mkdir "$1"
 output=$(realpath "$1")
-package=./go/internal/cli/sessionbroker
+package=./go/internal/shared/sessionbroker
 regression=TestOperatorNativeProcessRestartPreservesExplicitDisconnect
 export WENDY_E2E_OPERATOR_RESTART=1
 # Retain production route/disconnect timers. Each fresh process has an 18s
@@ -21,7 +21,7 @@ from pathlib import Path
 import sys
 
 out = Path(sys.argv[1])
-source = Path('go/internal/cli/sessionbroker/operator.go').resolve()
+source = Path('go/internal/shared/sessionbroker/operator.go').resolve()
 original = source.read_text()
 before = '\trecipe.Disconnected = true\n'
 assert original.count(before) == 1, 'explicit disconnect persistence site changed'

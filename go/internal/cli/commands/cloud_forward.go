@@ -17,14 +17,14 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
-	"google.golang.org/grpc"
-
-	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/datagram"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"google.golang.org/grpc"
 )
 
 func newCloudTunnelCmd() *cobra.Command {
@@ -167,17 +167,17 @@ func cloudTunnelCommand(ctx context.Context, auth *config.AuthConfig, deviceName
 		}
 		session, err := asset.openDatagram(ctx, brokerConn, auth, remotePort)
 		if err != nil {
-			return datagramOpenError(err, asset.GetName())
+			return datagram.OpenError(err, asset.GetName())
 		}
-		defer session.close()
+		defer session.Close()
 		cliSuccess("Forwarding udp 127.0.0.1:%d → %s:%d (via cloud)", localPort, asset.GetName(), remotePort)
 		cliLogln("Press Ctrl+C to stop.")
 		go func() { <-ctx.Done(); pc.Close() }()
-		udpErr := serveUDPForward(ctx, pc, session, remotePort, udpFlowIdleTimeout)
+		udpErr := datagram.Forward(ctx, pc, session, remotePort, datagram.IdleTimeout)
 		if ctx.Err() != nil {
 			return nil
 		}
-		return datagramOpenError(udpErr, asset.GetName())
+		return datagram.OpenError(udpErr, asset.GetName())
 	}
 
 	listenAddr := fmt.Sprintf("127.0.0.1:%d", localPort)

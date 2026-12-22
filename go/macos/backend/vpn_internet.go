@@ -6,8 +6,8 @@ import (
 	"net"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
-	"github.com/wendylabsinc/wendy/go/macos/vpn"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/vpn"
 )
 
 func openVPNInternet(ctx context.Context, selector string) (*vpn.Internet, error) {
