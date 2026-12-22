@@ -1,0 +1,479 @@
+package agentupgrade
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+func makeMacAgentZIP(t *testing.T, entries map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, contents := range entries {
+		entry, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip.Create(%q): %v", name, err)
+		}
+		if _, err := entry.Write(contents); err != nil {
+			t.Fatalf("writing %q: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("closing zip: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestIsZipArchive(t *testing.T) {
+	tests := []struct {
+		name string
+		data []byte
+		want bool
+	}{
+		{"zip local-file-header magic", []byte{'P', 'K', 0x03, 0x04, 0x14, 0x00}, true},
+		{"ELF is not a zip", makeELFHeader(183), false},
+		{"empty data", nil, false},
+		{"too short for magic", []byte{'P', 'K'}, false},
+		{"zip central-directory-only magic is not a local-file-header", []byte{'P', 'K', 0x05, 0x06}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isZipArchive(tc.data); got != tc.want {
+				t.Errorf("isZipArchive(%v) = %v, want %v", tc.data, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDarwinAgentExecutableSHA256(t *testing.T) {
+	t.Run("hashes the executable inside the app bundle", func(t *testing.T) {
+		archive := makeMacAgentZIP(t, map[string][]byte{
+			"WendyAgentMac.app/Contents/Info.plist":          []byte("plist"),
+			"WendyAgentMac.app/Contents/MacOS/WendyAgentMac": []byte("hello"),
+		})
+		got, err := DarwinExecutableSHA256(archive)
+		if err != nil {
+			t.Fatalf("DarwinExecutableSHA256() error = %v", err)
+		}
+		const want = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+		if got != want {
+			t.Fatalf("DarwinExecutableSHA256() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("rejects an archive without the agent executable", func(t *testing.T) {
+		archive := makeMacAgentZIP(t, map[string][]byte{
+			"WendyAgentMac.app/Contents/Info.plist": []byte("plist"),
+		})
+		if _, err := DarwinExecutableSHA256(archive); err == nil {
+			t.Fatal("DarwinExecutableSHA256() error = nil, want missing executable error")
+		}
+	})
+
+	t.Run("rejects ambiguous app bundles", func(t *testing.T) {
+		archive := makeMacAgentZIP(t, map[string][]byte{
+			"WendyAgentMac.app/Contents/MacOS/WendyAgentMac": []byte("one"),
+			"Other.app/Contents/MacOS/WendyAgentMac":         []byte("two"),
+		})
+		if _, err := DarwinExecutableSHA256(archive); err == nil {
+			t.Fatal("DarwinExecutableSHA256() error = nil, want ambiguity error")
+		}
+	})
+}
+
+func TestCheckLocalAgentArtifact(t *testing.T) {
+	zipData := []byte{'P', 'K', 0x03, 0x04, 0x14, 0x00, 0x00, 0x00}
+	arm64ELF := makeELFHeader(183)
+	amd64ELF := makeELFHeader(62)
+	macOSArm64MachO := []byte{0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01}
+	macOSUniversalMachO := []byte{0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x02}
+	randomBytes := []byte{0x00, 0x01, 0x02, 0x03, 0x04, 0x05}
+	shellScript := []byte("#!/bin/sh\necho hi\n")
+
+	tests := []struct {
+		name         string
+		data         []byte
+		deviceOS     string
+		deviceArch   string
+		wantErr      bool
+		wantContains []string
+	}{
+		{
+			name:     "zip on darwin is accepted",
+			data:     zipData,
+			deviceOS: "darwin",
+			wantErr:  false,
+		},
+		{
+			name:         "linux ELF on darwin is rejected with build guidance",
+			data:         arm64ELF,
+			deviceOS:     "darwin",
+			deviceArch:   "arm64",
+			wantErr:      true,
+			wantContains: []string{"macOS", "Build.sh"},
+		},
+		{
+			name:         "random bytes on darwin are rejected",
+			data:         randomBytes,
+			deviceOS:     "darwin",
+			wantErr:      true,
+			wantContains: []string{"macOS"},
+		},
+		{
+			name:         "zip on a Linux device names the reported OS",
+			data:         zipData,
+			deviceOS:     "ubuntu",
+			wantErr:      true,
+			wantContains: []string{"macOS agent zip", "ubuntu"},
+		},
+		{
+			name:         "zip on an unknown-OS device falls back to linux",
+			data:         zipData,
+			deviceOS:     "",
+			wantErr:      true,
+			wantContains: []string{"linux"},
+		},
+		{
+			name:       "matching ELF arch on a Linux device is accepted",
+			data:       arm64ELF,
+			deviceOS:   "wendyos",
+			deviceArch: "arm64",
+			wantErr:    false,
+		},
+		{
+			name:         "macOS arm64 CLI executable is rejected on WendyOS",
+			data:         macOSArm64MachO,
+			deviceOS:     "wendyos",
+			deviceArch:   "arm64",
+			wantErr:      true,
+			wantContains: []string{"Mach-O", "wendyos", "Linux ELF"},
+		},
+		{
+			name:         "universal macOS executable is rejected on Linux",
+			data:         macOSUniversalMachO,
+			deviceOS:     "ubuntu",
+			deviceArch:   "arm64",
+			wantErr:      true,
+			wantContains: []string{"Mach-O", "ubuntu", "Linux ELF"},
+		},
+		{
+			name:       "mismatched ELF arch still delegates to checkELFArchitecture",
+			data:       amd64ELF,
+			deviceOS:   "",
+			deviceArch: "arm64",
+			wantErr:    true,
+		},
+		{
+			name:       "non-ELF script is leniently accepted on Linux",
+			data:       shellScript,
+			deviceOS:   "wendyos",
+			deviceArch: "arm64",
+			wantErr:    false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckLocalArtifact(tc.data, tc.deviceOS, tc.deviceArch)
+			if tc.wantErr && err == nil {
+				t.Fatal("CheckLocalArtifact() = nil, want error")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("CheckLocalArtifact() = %v, want nil", err)
+			}
+			for _, want := range tc.wantContains {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("CheckLocalArtifact() error = %v, want substring %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestAgentRestartTimeoutFor(t *testing.T) {
+	tests := []struct {
+		name   string
+		osName string
+		want   time.Duration
+	}{
+		{"darwin gets the extended timeout", "darwin", 60 * time.Second},
+		{"darwin case-insensitive", "Darwin", 60 * time.Second},
+		{"linux gets the default timeout", "linux", DefaultRestartTimeout},
+		{"wendyos os-release id gets the default timeout", "wendyos", DefaultRestartTimeout},
+		{"empty os gets the default timeout", "", DefaultRestartTimeout},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RestartTimeoutFor(tc.osName); got != tc.want {
+				t.Errorf("RestartTimeoutFor(%q) = %v, want %v", tc.osName, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWaitForUpdatedAgentReadyRetriesUntilReachable(t *testing.T) {
+	started := time.Now()
+	attempts := 0
+
+	conn, err := WaitForRestart(context.Background(), func(context.Context) (*grpcclient.AgentConnection, error) {
+		attempts++
+		if elapsed := time.Since(started); elapsed < 15*time.Millisecond {
+			t.Fatalf("reconnect attempted before initial restart delay: %s", elapsed)
+		}
+		if attempts < 3 {
+			return nil, errors.New("agent restarting")
+		}
+		return &grpcclient.AgentConnection{}, nil
+	}, RestartOptions{
+		InitialDelay: 15 * time.Millisecond,
+		Timeout:      200 * time.Millisecond,
+		PollInterval: 5 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("WaitForRestart() error = %v", err)
+	}
+	if conn == nil {
+		t.Fatal("WaitForRestart() returned nil connection")
+	}
+	if attempts != 3 {
+		t.Fatalf("attempts = %d, want 3", attempts)
+	}
+}
+
+func TestWaitForUpdatedAgentReadyReturnsLastReconnectError(t *testing.T) {
+	wantErr := errors.New("connection refused")
+	attempts := 0
+
+	_, err := WaitForRestart(context.Background(), func(context.Context) (*grpcclient.AgentConnection, error) {
+		attempts++
+		return nil, wantErr
+	}, RestartOptions{
+		InitialDelay: time.Millisecond,
+		Timeout:      20 * time.Millisecond,
+		PollInterval: 2 * time.Millisecond,
+	})
+	if err == nil {
+		t.Fatal("WaitForRestart() succeeded, want error")
+	}
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("WaitForRestart() error = %v, want wrapping %v", err, wantErr)
+	}
+	if !strings.Contains(err.Error(), "agent did not become reachable after update") {
+		t.Fatalf("WaitForRestart() error = %q, want restart readiness context", err.Error())
+	}
+	if attempts == 0 {
+		t.Fatal("reconnect was never attempted")
+	}
+}
+
+func TestWaitForUpdatedAgentReadyHonorsCanceledContextDuringInitialDelay(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	attempts := 0
+	_, err := WaitForRestart(ctx, func(context.Context) (*grpcclient.AgentConnection, error) {
+		attempts++
+		return &grpcclient.AgentConnection{}, nil
+	}, RestartOptions{
+		InitialDelay: 50 * time.Millisecond,
+		Timeout:      200 * time.Millisecond,
+		PollInterval: 5 * time.Millisecond,
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitForRestart() error = %v, want context.Canceled", err)
+	}
+	if attempts != 0 {
+		t.Fatalf("reconnect attempts = %d, want 0", attempts)
+	}
+}
+
+// TerminalError turns the update stream's terminal Recv error into
+// what the user is told. A bare io.EOF / dropped transport is NOT a verdict:
+// the agent restarts itself the moment the binary lands, which tears down the
+// stream before the ack arrives, so those map to ErrUnconfirmed for
+// the caller to verify. Real gRPC statuses are surfaced with their message.
+func TestAgentUpdateTerminalError(t *testing.T) {
+	tests := []struct {
+		name            string
+		recvErr         error
+		wantUnconfirmed bool
+		wantSubstr      string
+	}{
+		{
+			name:            "bare EOF is unconfirmed, not a failure",
+			recvErr:         io.EOF,
+			wantUnconfirmed: true,
+		},
+		{
+			name:            "transport closing is unconfirmed",
+			recvErr:         status.Error(codes.Unavailable, "transport is closing"),
+			wantUnconfirmed: true,
+		},
+		{
+			name:            "client cancel is unconfirmed",
+			recvErr:         status.Error(codes.Canceled, "context canceled"),
+			wantUnconfirmed: true,
+		},
+		{
+			name:       "update already in progress points at a running update",
+			recvErr:    status.Error(codes.FailedPrecondition, "an update is already in progress"),
+			wantSubstr: "another OS or agent update may still be running",
+		},
+		{
+			name:       "update already in progress keeps the stale-lock reboot hint",
+			recvErr:    status.Error(codes.FailedPrecondition, "an update is already in progress"),
+			wantSubstr: "reboot the device",
+		},
+		{
+			name:       "sha mismatch is reported verbatim",
+			recvErr:    status.Error(codes.DataLoss, "SHA256 mismatch: expected aa, got bb"),
+			wantSubstr: "SHA256 mismatch",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := TerminalError(tc.recvErr)
+			if err == nil {
+				t.Fatal("TerminalError = nil, want error")
+			}
+			if got := errors.Is(err, ErrUnconfirmed); got != tc.wantUnconfirmed {
+				t.Fatalf("errors.Is(err, ErrUnconfirmed) = %v, want %v (err: %v)", got, tc.wantUnconfirmed, err)
+			}
+			if tc.wantSubstr != "" && !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("error %q should contain %q", err, tc.wantSubstr)
+			}
+		})
+	}
+}
+
+// After an unconfirmed upload the CLI reconnects and checks what the device
+// actually runs: the expected release version (or newer) proves the update
+// landed; anything else means the old agent is still in place.
+func TestAgentUpdateVerified(t *testing.T) {
+	tests := []struct {
+		name     string
+		reported string
+		expected string
+		want     bool
+	}{
+		{"exact match", "2026.07.01-223311", "2026.07.01-223311", true},
+		{"newer than expected", "2026.07.02-000001", "2026.07.01-223311", true},
+		{"older agent still running", "2026.06.30-120000", "2026.07.01-223311", false},
+		{"no expectation (--binary) passes", "dev-abc123", "", true},
+		{"unknown reported version fails", "", "2026.07.01-223311", false},
+		// CompareVersions ranks dev builds newest, but a device still
+		// reporting a dev build after a RELEASE upload means the swap did
+		// not land — the vacuous pass would hide exactly the silent no-op
+		// this verification exists to catch.
+		{"dev reported against a release expectation fails", "dev", "2026.07.01-223311", false},
+		{"-dev suffix against a release expectation fails", "2026.01.01-000000-dev", "2026.07.01-223311", false},
+		// ...but when the EXPECTED version is itself a dev build (a
+		// workflow_dispatch publish can stamp a -dev version into the
+		// manifest), a dev report is exactly what success looks like.
+		{"dev reported against a dev expectation passes", "2026.01.01-000000-dev", "2026.01.01-000000-dev", true},
+		{"plain dev against a dev expectation passes", "dev", "2026.01.01-000000-dev", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := VersionMatches(tc.reported, tc.expected); got != tc.want {
+				t.Fatalf("VersionMatches(%q, %q) = %v, want %v", tc.reported, tc.expected, got, tc.want)
+			}
+		})
+	}
+}
+
+// evaluateAgentUpdateOutcome precedence: a reported binary hash compared to
+// the uploaded one is definitive in both directions (it is what makes dev
+// pushes provable, since dev builds share identical version strings); version
+// comparison is only the fallback for agents that cannot report a hash unless
+// the caller requires hash proof (the macOS restart-verification path).
+func TestEvaluateAgentUpdateOutcome(t *testing.T) {
+	resp := func(ver, hash string) *agentpb.GetAgentVersionResponse {
+		return &agentpb.GetAgentVersionResponse{Version: ver, BinarySha256: hash}
+	}
+	tests := []struct {
+		name        string
+		resp        *agentpb.GetAgentVersionResponse
+		uploaded    string
+		expected    string
+		requireHash bool
+		wantErr     bool
+		wantSubstr  string
+	}{
+		{"hash match verifies", resp("2026.07.01-223311", "aabb01"), "aabb01", "2026.07.01-223311", false, false, ""},
+		{"hash match proves a dev-over-dev push", resp("dev", "cafe02"), "cafe02", "", true, false, ""},
+		{"hash match is definitive even against an older-looking version", resp("2026.06.30-120000", "cafe03"), "cafe03", "2026.07.01-223311", true, false, ""},
+		{"hash comparison ignores case", resp("dev", "CAFE04"), "cafe04", "", true, false, ""},
+		{"hash mismatch fails even when versions agree", resp("2026.07.01-223311", "aaaa05"), "bbbb06", "2026.07.01-223311", true, true, "not running the binary"},
+		{"no reported hash falls back to version pass", resp("2026.07.01-223311", ""), "aabb07", "2026.07.01-223311", false, false, ""},
+		{"required hash rejects the still-running old mac agent", resp("dev", ""), "aabb07", "", true, true, "restart was not verified"},
+		{"no reported hash falls back to version fail", resp("2026.06.30-120000", ""), "aabb08", "2026.07.01-223311", false, true, "2026.06.30-120000"},
+		{"no uploaded hash falls back to version", resp("2026.07.01-223311", "aabb09"), "", "2026.07.01-223311", false, false, ""},
+		{"dev reported against a release expectation fails", resp("dev", ""), "", "2026.07.01-223311", false, true, "dev"},
+		{"nothing to compare accepts a reachable agent", resp("dev", ""), "", "", false, false, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := evaluateAgentUpdateOutcome(tc.resp, tc.uploaded, tc.expected, tc.requireHash)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("evaluateAgentUpdateOutcome() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if tc.wantSubstr != "" && !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("error %q should contain %q", err, tc.wantSubstr)
+			}
+		})
+	}
+}
+
+func makeELFHeader(machine uint16) []byte {
+	hdr := make([]byte, 20)
+	hdr[0], hdr[1], hdr[2], hdr[3] = 0x7f, 'E', 'L', 'F'
+	hdr[4] = 2 // 64-bit
+	hdr[5] = 1 // little-endian
+	hdr[18] = byte(machine)
+	hdr[19] = byte(machine >> 8)
+	return hdr
+}
+
+func TestCheckELFArchitecture(t *testing.T) {
+	amd64ELF := makeELFHeader(62)
+	arm64ELF := makeELFHeader(183)
+	notELF := []byte("#!/bin/sh\necho hi\n")
+
+	cases := []struct {
+		name       string
+		data       []byte
+		deviceArch string
+		wantErr    bool
+	}{
+		{"amd64 binary on amd64 device", amd64ELF, "amd64", false},
+		{"arm64 binary on arm64 device", arm64ELF, "arm64", false},
+		{"amd64 binary on arm64 device", amd64ELF, "arm64", true},
+		{"arm64 binary on amd64 device", arm64ELF, "amd64", true},
+		{"non-ELF accepted on any device", notELF, "arm64", false},
+		{"too short data accepted", []byte{0x7f, 'E'}, "amd64", false},
+		{"unsupported device arch rejected", amd64ELF, "riscv64", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkELFArchitecture(tc.data, tc.deviceArch)
+			if tc.wantErr && err == nil {
+				t.Error("expected error, got nil")
+			}
+			if !tc.wantErr && err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+		})
+	}
+}
