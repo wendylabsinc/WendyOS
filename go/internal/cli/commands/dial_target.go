@@ -3,8 +3,8 @@ package commands
 import (
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/pintarget"
 	"net"
-	"strconv"
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
@@ -12,7 +12,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/enrollflow"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 )
 
 // dialTarget carries what the ladder needs to know about *who* it is dialing,
@@ -188,24 +187,7 @@ func governingPin(pinKey string) (config.DevicePin, string, bool) {
 // typed connection to the VM also records its identity there, as the bare key
 // always did (see typedVMBarePinKey).
 func pinKeyForAddr(addr string) string {
-	// SplitHostPort accepts non-numeric service names, so vm:dev would
-	// otherwise become just "vm" when unpin derives its key.
-	if name, matched, err := simulatorName(addr); err == nil && matched {
-		return vmDeviceIDPrefix + name
-	}
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return strings.TrimSpace(addr)
-	}
-	// Compared as typed: only the literal address reaches the forward.
-	if host == vmForwardHost {
-		if p, convErr := strconv.Atoi(port); convErr == nil {
-			if name, ok := loopbackVMNameFn(p); ok {
-				return vmDeviceIDPrefix + name
-			}
-		}
-	}
-	return host
+	return pintarget.PinKey(addr, loopbackVMNameFn)
 }
 
 // vmForwardHost is the only address a user-mode VM's agent forward listens on:
@@ -228,27 +210,7 @@ var loopbackVMNameFn = runningVMOnLoopbackPort
 // (vm.Store.Status reaps stale ones), and two records claiming one port name no
 // VM: the key then stays the bare host rather than a guess.
 func runningVMOnLoopbackPort(port int) (string, bool) {
-	statuses, err := vmStatusesFn()
-	if err != nil {
-		return "", false
-	}
-	match := ""
-	for _, st := range statuses {
-		if vm.IsLiteProfile(st.Meta.Profile) {
-			continue
-		}
-		if !st.Running || st.State.NetMode != vm.NetUser || st.State.AgentPort == 0 {
-			continue
-		}
-		if port != st.State.AgentPort {
-			continue
-		}
-		if match != "" {
-			return "", false
-		}
-		match = st.Name
-	}
-	return match, match != ""
+	return pintarget.RunningVM(port, vmStatusesFn)
 }
 
 // runningVMAgentPortFn reports the plaintext agent port a running user-mode VM
@@ -258,19 +220,7 @@ var runningVMAgentPortFn = runningVMAgentPort
 // runningVMAgentPort reports name's plaintext agent port while it runs in user
 // mode — the port QEMU forwards on 127.0.0.1, with its mTLS port beside it.
 func runningVMAgentPort(name string) (int, bool) {
-	statuses, err := vmStatusesFn()
-	if err != nil {
-		return 0, false
-	}
-	for _, st := range statuses {
-		if vm.IsLiteProfile(st.Meta.Profile) {
-			continue
-		}
-		if st.Name == name && st.Running && st.State.NetMode == vm.NetUser && st.State.AgentPort != 0 {
-			return st.State.AgentPort, true
-		}
-	}
-	return 0, false
+	return pintarget.RunningPort(name, vmStatusesFn)
 }
 
 // typedVMBarePinKey is the key a connection judged under pinKey, and dialled
@@ -304,19 +254,7 @@ func typedVMBarePinKey(pinKey, dialAddr string) string {
 // forward would also try AgentPort+2, which QEMU does not forward. Any other
 // address, or a VM the store cannot place, is returned unchanged.
 func vmAgentForwardAddr(name, addr string) string {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil || host != vmForwardHost {
-		return addr
-	}
-	p, err := strconv.Atoi(port)
-	if err != nil {
-		return addr
-	}
-	agentPort, ok := runningVMAgentPortFn(name)
-	if !ok || p != agentPort+agentMTLSPortOffset {
-		return addr
-	}
-	return net.JoinHostPort(vmForwardHost, strconv.Itoa(agentPort))
+	return pintarget.AgentForward(name, addr, runningVMAgentPortFn)
 }
 
 // vmForwardDialAddr is vmAgentForwardAddr for a direct dial that does not know
@@ -333,23 +271,7 @@ func vmAgentForwardAddr(name, addr string) string {
 // Every other address is returned unchanged — without reading the VM store
 // unless the host is the literal forward address.
 func vmForwardDialAddr(addr string) string {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil || host != vmForwardHost {
-		return addr
-	}
-	p, err := strconv.Atoi(port)
-	if err != nil || p <= agentMTLSPortOffset {
-		return addr
-	}
-	// A VM's own agent port keys as that VM already.
-	if _, ok := loopbackVMNameFn(p); ok {
-		return addr
-	}
-	name, ok := loopbackVMNameFn(p - agentMTLSPortOffset)
-	if !ok {
-		return addr
-	}
-	return vmAgentForwardAddr(name, addr)
+	return pintarget.ForwardDial(addr, loopbackVMNameFn, vmAgentForwardAddr)
 }
 
 // isLoopbackHost reports whether host names this machine. "localhost" is
@@ -392,27 +314,7 @@ func expectedIdentityForPin(pin config.DevicePin) *certs.WendyIdentity {
 // identity: clearPinsGoverning removes an alias only when its saved binding
 // names the same device as the selected name's own binding.
 func pinCandidateKeys(pinKey string) []string {
-	if pinKey == "" {
-		return nil
-	}
-	candidates := []string{pinKey}
-	// Best effort by construction: cachedDeviceHostEntry reports false for an
-	// unopenable cache, an unreadable one, and a plain miss alike, and every
-	// one of those degrades to exactly the single-key list above.
-	entry, ok := cachedDeviceHostEntry(pinKey)
-	if !ok {
-		return candidates
-	}
-	seen := map[string]bool{normalizeMDNSHost(pinKey): true}
-	for _, alias := range []string{entry.MeshName, entry.DisplayName} {
-		norm := normalizeMDNSHost(alias)
-		if norm == "" || seen[norm] {
-			continue
-		}
-		seen[norm] = true
-		candidates = append(candidates, alias)
-	}
-	return candidates
+	return pintarget.Candidates(pinKey, cachedDeviceHostEntry)
 }
 
 // lookupPin reads the binding for the selected name. Cloud may authenticate its
@@ -420,14 +322,7 @@ func pinCandidateKeys(pinKey string) []string {
 // is an alias for one of them. Verified enrollment saves additional names as
 // explicit bindings instead.
 func lookupPin(cfg *config.Config, pinKey string) (config.DevicePin, string, bool) {
-	if cfg == nil || pinKey == "" {
-		return config.DevicePin{}, "", false
-	}
-	pin, ok := cfg.DevicePinFor(pinKey)
-	if !ok {
-		return config.DevicePin{}, "", false
-	}
-	return pin, pinKey, true
+	return pintarget.LookupPin(cfg, pinKey)
 }
 
 // errDeviceIdentityRefused is what every refusal in this package answers

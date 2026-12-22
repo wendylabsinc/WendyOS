@@ -4,15 +4,16 @@ import (
 	"context"
 	"fmt"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
+	"github.com/wendylabsinc/wendy/go/internal/shared/pintarget"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
-	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 )
 
 // vmDeviceIDPrefix marks a discovery row as a local VM rather than a device on
@@ -27,13 +28,7 @@ const vmProbeBudget = 8 * time.Second
 // vmStatusesFn reports what the local VM store holds. A seam so tests can
 // describe a set of VMs directly, rather than having to hold a real run lock
 // to make one look running.
-var vmStatusesFn = func() ([]vm.Status, error) {
-	store, err := vm.NewStore()
-	if err != nil {
-		return nil, err
-	}
-	return store.Statuses()
-}
+var vmStatusesFn = pintarget.Statuses
 
 // vmRecordHostnameFn remembers the hostname a VM's guest reported. A seam so
 // tests never write to the developer's real VM store.
