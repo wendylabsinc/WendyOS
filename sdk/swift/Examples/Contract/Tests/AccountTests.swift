@@ -1,15 +1,19 @@
 import Foundation
 import XCTest
+import Synchronization
 import WendyCamera
 
 final class AccountTests: XCTestCase {
-    @MainActor func testOfflineLoginLifecycle() async throws {
-        let settings = Account.Settings(
+    private var settings: Account.Settings {
+        Account.Settings(
             authBase: "https://identity.example.invalid", clientID: "orchard",
             identityResource: "https://pki.example.invalid/identity",
             identityEndpoint: "https://identity.example.invalid/v1/identity/certificate",
             cloudResource: "https://cloud.example.invalid/api", cloudGRPC: "api.example.invalid:443",
             relayIssuer: "https://api.example.invalid")
+    }
+
+    @MainActor func testOfflineLoginLifecycle() async throws {
         let account = try await Account(settings: settings)
         defer { account.close() }
         let redirect = try XCTUnwrap(URL(string: "https://orchard.example.invalid/auth/callback"))
@@ -34,4 +38,76 @@ final class AccountTests: XCTestCase {
             XCTFail("Closed account should reject login")
         } catch CameraError.closed {}
     }
+
+    @MainActor func testBrowserDismissalReleasesPendingAttempt() async throws {
+        let account = try await Account(settings: settings)
+        defer { account.close() }
+        let redirect = try XCTUnwrap(URL(string: "https://orchard.example.invalid/auth/callback"))
+        for _ in 0..<2 {
+            do {
+                _ = try await account.signIn(redirect: redirect) { url in
+                    XCTAssertEqual(url.host, "identity.example.invalid")
+                    throw CancellationError()
+                }
+                XCTFail("Browser dismissal should cancel sign-in")
+            } catch is CancellationError {}
+        }
+    }
+
+    private final class Store: CredentialStore {
+        let loads = Mutex(0)
+        let clears = Mutex(0)
+        let unavailable = Mutex(false)
+        func load() throws -> Data? {
+            loads.withLock { $0 += 1 }
+            if unavailable.withLock({ $0 }) { throw CameraError.storage }
+            return nil
+        }
+        func save(_ record: Data) throws { throw CameraError.storage }
+        func clear() throws { clears.withLock { $0 += 1 } }
+    }
+
+    @MainActor func testStoreLifetimeAndErrors() async throws {
+        var store: Store? = Store()
+        weak var retained = store
+        let account = try await Account(settings: settings, store: store)
+        defer { account.close() }
+        store = nil
+        XCTAssertNotNil(retained)
+        do {
+            _ = try await account.restore()
+            XCTFail("No session was saved")
+        } catch CameraError.signIn {}
+        XCTAssertEqual(retained?.loads.withLock { $0 }, 1)
+        do {
+            _ = try await account.assets(onlineOnly: true)
+            XCTFail("Access requires a session")
+        } catch CameraError.signIn {}
+        try await account.signOut()
+        XCTAssertEqual(retained?.clears.withLock { $0 }, 1)
+        retained?.unavailable.withLock { $0 = true }
+        do {
+            _ = try await account.restore()
+            XCTFail("Storage errors should propagate")
+        } catch CameraError.storage {}
+        account.close()
+        XCTAssertNil(retained)
+    }
+
+    #if os(iOS) && !targetEnvironment(simulator)
+    // An on-device test host has a signed keychain access group.
+    func testKeychainRoundTrip() throws {
+        let slot = UUID().uuidString
+        let store = try KeychainStore(settings: settings, slot: slot)
+        defer { try? store.clear() }
+        XCTAssertNil(try store.load())
+        try store.save(Data([1]))
+        try store.save(Data([2]))
+        let sameSlot = try KeychainStore(settings: settings, slot: slot)
+        XCTAssertEqual(try sameSlot.load(), Data([2]))
+        XCTAssertNil(try KeychainStore(settings: settings, slot: slot + "-other").load())
+        try sameSlot.clear()
+        XCTAssertNil(try store.load())
+    }
+    #endif
 }
