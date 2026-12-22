@@ -12,10 +12,10 @@ names its flag.
 ```sh
 wendy app deploy                     # asks each question
 wendy app deploy --app <id> --release <version> --tag <tag> --site <site> --device <name> \
-  --name <deployment> --config NAME=VALUE --run --yes
+  --name <deployment> --config NAME=VALUE --secret NAME --run --yes
 wendy app deployment show <app>/<deployment>
 wendy app deployment update <app>/<deployment> --release <version> --config NAME=VALUE \
-  --remove-config NAME --start|--stop --add-device <name> --remove-device <name> --add-tag <tag> --remove-tag <tag> \
+  --remove-config NAME --secret NAME --remove-secret NAME --start|--stop --add-device <name> --remove-device <name> --add-tag <tag> --remove-tag <tag> \
   --add-site <site> --remove-site <site>
 wendy app deployment rollback <app>/<deployment> --to <revision>
 wendy app deployment remove <app>/<deployment>
@@ -52,8 +52,8 @@ wendy app rotate --deployment <deployment-id> --device <device-uuid> [--device .
   is sent, a refusal names the setting, the rule and a command that works.
   `--remove-config NAME` on deploy leaves a release default out.
 - **deployment rollback** restores an earlier revision's release,
-  configuration, run state and devices as a new revision. It shows the
-  release and configuration it restores before you confirm.
+  configuration, secret versions, run state and devices as a new revision. It
+  shows what it restores before you confirm.
 - **deployment remove** removes the app from every device of the deployment.
   A device that is offline removes it when it next comes online.
 - **deployment resume** sends the instructions devices are still waiting
@@ -74,6 +74,7 @@ the machine that created the deployment.
 | `--move` | 3 Move devices from another deployment of the app |
 | `--config NAME=VALUE`, `--config-file` | 4 What configuration? The release's defaults otherwise |
 | `--remove-config NAME` | 4 Leave a setting out (repeatable) |
+| `--secret NAME` | 4 Which [secrets](./secret.md)? The current version, or `NAME@VERSION` (repeatable) |
 | `--run`, `--install-only` | 5 Should it run now? |
 | `--keep-trying` | 5 How long offline devices keep trying: 7d, 30d, 60d (default) or 1y |
 | `--note` | 6 Note for the history |

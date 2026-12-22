@@ -861,7 +861,8 @@ type keyedDeployment struct {
 	manifestDigest string
 	key            []byte
 	sealed         *cloudpb.SealedContentKey
-	validity       time.Duration // the keep-trying time the operator was shown; 0 = the stated default
+	validity       time.Duration  // the keep-trying time the operator was shown; 0 = the stated default
+	secrets        []deploySecret // the revision's secrets, verified
 }
 
 // newDeploymentKey seals the content key under a fresh deployment key and
@@ -898,6 +899,7 @@ type deployPlan struct {
 	deviceIDs, tags, siteIDs             []string          // the selection as given
 	devices                              []string          // every device it resolved to, as shown
 	moves                                map[string]string // device UUID -> the deployment it moves out of
+	secrets                              []deploySecret
 }
 
 // deploy creates the deployment at revision 1 and signs each device's
@@ -911,19 +913,20 @@ func (op *registryOp) deploy(ctx context.Context, p deployPlan, m *cloudpb.Artif
 	if err := cloudrequest.Invoke(ctx, op.conn, op.auth, cloudpb.DeploymentService_CreateDeploymentV2_FullMethodName, &cloudpb.CreateDeploymentRequest{
 		OrganizationId: op.org, AppReleaseId: p.releaseID, Running: p.desired, TargetDeviceIds: p.deviceIDs, TargetTags: p.tags, TargetSiteIds: p.siteIDs,
 		Name: p.name, ConfigJson: p.config, Note: p.note, MoveDevices: len(moves) > 0, Validity: durationpb.New(p.validity),
+		Secrets: secretRefs(p.secrets),
 	}, resp); err != nil {
 		return nil, fmt.Errorf("creating the deployment: %w", err)
 	}
 	d := resp.GetDeployment()
 	if !canonicalUUID(d.GetId()) || d.GetAppReleaseId() != p.releaseID || d.GetAppId() != p.appID || d.GetName() != p.name || d.GetRevision() != 1 ||
-		d.GetConfigJson() != p.config || d.GetDesiredState() != p.desired {
+		d.GetConfigJson() != p.config || d.GetDesiredState() != p.desired || !sameSecrets(d.GetSecrets(), secretRefs(p.secrets)) {
 		return nil, fmt.Errorf("Cloud created a deployment that differs from the one asked for (%s, revision %d); nothing was sent to devices", d.GetId(), d.GetRevision())
 	}
 	kd, err := op.newDeploymentKey(ctx, d, m, contentKey)
 	if err != nil {
 		return d, fmt.Errorf("deployment %s: %w", d.GetId(), err)
 	}
-	kd.validity = p.validity
+	kd.validity, kd.secrets = p.validity, p.secrets
 	must := uris(op.org, p.devices)
 	return d, op.signPending(ctx, confirmed{d: d, kd: kd, appID: p.appID, revision: 1, assign: keys, moves: moves, must: must}, resp.GetToSign(), resp.GetNextPageToken())
 }
@@ -1109,6 +1112,14 @@ const maxRevision = 2147483647
 // signAssign signs device's statement for revision d at kd's key, carrying
 // the device's own wrap of that key.
 func (op *registryOp) signAssign(ctx context.Context, d *cloudpb.Deployment, kd *keyedDeployment, appID, device string, pub []byte, replaces string, replacesRevision int32) error {
+	// Never a statement without the secrets its revision carries.
+	if !sameSecrets(d.GetSecrets(), secretRefs(kd.secrets)) {
+		return fmt.Errorf("the deployment's secrets (%s) are not the ones confirmed (%s)", secretNames(d.GetSecrets()), secretNames(secretRefs(kd.secrets)))
+	}
+	secrets, err := op.deviceSecrets(kd.secrets, device, pub)
+	if err != nil {
+		return err
+	}
 	keyID := registrycrypto.KeyID(kd.key)
 	w, err := op.wrap(registrycrypto.ScopeDeployment, d.GetId(), keyID, kd.key, cloudpb.RecipientKind_RECIPIENT_KIND_DEVICE, device, pub)
 	if err != nil {
@@ -1123,7 +1134,7 @@ func (op *registryOp) signAssign(ctx context.Context, d *cloudpb.Deployment, kd 
 		OrganizationId: op.org, DeploymentId: d.GetId(), Device: device, AppId: appID, AppReleaseId: d.GetAppReleaseId(),
 		ManifestDigest: kd.manifestDigest, DeploymentKeyId: keyID, DesiredState: d.GetDesiredState(), DeviceWrap: w,
 		ExpiresAt: timestamppb.New(expires), ConfigJson: d.GetConfigJson(), Revision: d.GetRevision(),
-		ReplacesDeploymentId: replaces, ReplacesRevision: replacesRevision,
+		ReplacesDeploymentId: replaces, ReplacesRevision: replacesRevision, Secrets: secrets,
 	}, &resp); err != nil {
 		return err
 	}
@@ -1162,6 +1173,10 @@ func (op *registryOp) rotate(ctx context.Context, deploymentID, appID string, de
 	if err := keys.problems(); err != nil {
 		return err
 	}
+	secrets, err := op.openSecrets(ctx, appID, d.GetConfigJson(), d.GetSecrets())
+	if err != nil {
+		return err
+	}
 	s := old.sealed
 	contentKey, err := registrycrypto.SealedKey{
 		OrganizationID: op.org, DeploymentID: deploymentID, ManifestDigest: s.GetManifestDigest(),
@@ -1176,7 +1191,7 @@ func (op *registryOp) rotate(ctx context.Context, deploymentID, appID string, de
 	if err != nil {
 		return fmt.Errorf("deployment %s: %w", deploymentID, err)
 	}
-	kd.validity = d.GetValidity().AsDuration()
+	kd.validity, kd.secrets = d.GetValidity().AsDuration(), secrets
 	cliLogln("Deployment %s now uses key %s; offline devices keep trying for %s", deploymentID, registrycrypto.KeyID(kd.key), keepTryingFor(kd.validity))
 	var errs []error
 	for _, device := range slices.Sorted(maps.Keys(keys.verified)) {

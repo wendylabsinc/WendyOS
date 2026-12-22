@@ -10,6 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
@@ -31,7 +33,7 @@ import (
 func newRegistryCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "registry",
-		Short: "Manage this machine's encrypted-registry key",
+		Short: "Manage this machine's encrypted-registry key and your approved sessions",
 	}
 	var cloudGRPC string
 	key := &cobra.Command{
@@ -59,7 +61,7 @@ func newRegistryCmd() *cobra.Command {
 			},
 		},
 	)
-	cmd.AddCommand(key)
+	cmd.AddCommand(key, newRegistrySessionCmd())
 	return cmd
 }
 
@@ -164,11 +166,24 @@ func registerRegistryKey(ctx context.Context, auth *config.AuthConfig) error {
 // bindRegistryKey sends the operator-signed RegisterUserEncryptionKey and
 // marks the key bound once Cloud acknowledges this key's id.
 func bindRegistryKey(ctx context.Context, conn grpc.ClientConnInterface, auth *config.AuthConfig, priv hpke.PrivateKey) error {
-	keyID := registrycrypto.KeyID(priv.PublicKey().Bytes())
+	org := auth.Certificates[0].TenantUUID()
+	err := sendRegistryKey(ctx, conn, auth, registrycrypto.Registration(org, priv.PublicKey()))
+	if status.Code(err) == codes.AlreadyExists {
+		// The key has an approval key (wendy registry session approve), and
+		// Cloud takes it again only with that one.
+		req, keyErr := approvableRegistration(org, priv)
+		if keyErr != nil {
+			return keyErr
+		}
+		err = sendRegistryKey(ctx, conn, auth, req)
+	}
+	return err
+}
+
+func sendRegistryKey(ctx context.Context, conn grpc.ClientConnInterface, auth *config.AuthConfig, req *cloudpb.RegisterEncryptionKeyRequest) error {
+	keyID := registrycrypto.KeyID(req.GetPublicKey())
 	var resp cloudpb.RegisterEncryptionKeyResponse
-	err := cloudrequest.Invoke(ctx, conn, auth, cloudpb.KeyDirectoryService_RegisterUserEncryptionKey_FullMethodName,
-		registrycrypto.Registration(auth.Certificates[0].TenantUUID(), priv.PublicKey()), &resp)
-	if err != nil {
+	if err := cloudrequest.Invoke(ctx, conn, auth, cloudpb.KeyDirectoryService_RegisterUserEncryptionKey_FullMethodName, req, &resp); err != nil {
 		return fmt.Errorf("registering the registry key with Cloud: %w", err)
 	}
 	if resp.GetKeyId() != keyID {
