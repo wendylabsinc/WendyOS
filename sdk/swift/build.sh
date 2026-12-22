@@ -54,6 +54,8 @@ done
 xcodebuild -create-xcframework "${args[@]}" -output "$out/WendyNative.xcframework"
 if [[ -n "${SDK_OUTPUT:-}" ]]; then
     cp -R Package.swift Sources "$SDK_OUTPUT/"
+    mkdir "$SDK_OUTPUT/Playback"
+    cp -R Playback/Package.swift Playback/Sources "$SDK_OUTPUT/Playback/"
     cd "$SDK_OUTPUT"
 else
     rm -rf WendyNative.xcframework
