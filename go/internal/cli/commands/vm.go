@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 	"io"
 	"os"
 	"runtime"
@@ -14,6 +13,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
+	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/osimage"
@@ -235,18 +236,18 @@ func createVMContext(ctx context.Context, out io.Writer, name, image, version st
 
 	// Published images and cached copies are compressed; sniff rather than trust
 	// the extension, exactly as os install does for the same artifacts.
-	stream, err := openLocalImageStream(path)
+	stream, err := diskimage.Open(path)
 	if err != nil {
 		return err
 	}
 	defer stream.Close()
-	if err := checkVMImageSpace(store.DiskPath(name), stream.uncompressedSize); err != nil {
+	if err := checkVMImageSpace(store.DiskPath(name), stream.UncompressedSize); err != nil {
 		return err
 	}
 
 	meta := vm.Meta{Arch: arch, ImageVersion: resolvedVersion, ImageSource: vmImageSource(image, nightly, pr)}
-	if err := store.CreateFromContext(ctx, name, stream, stream.uncompressedSize, diskBytes, meta); err != nil {
-		return vmStorageError(err, store.DiskPath(name), stream.uncompressedSize, diskBytes)
+	if err := store.CreateFromContext(ctx, name, stream, stream.UncompressedSize, diskBytes, meta); err != nil {
+		return vmStorageError(err, store.DiskPath(name), stream.UncompressedSize, diskBytes)
 	}
 	fmt.Fprintf(out, "Created VM %q. Start it with 'wendy vm start %s'.\n", name, name)
 	return nil
@@ -315,98 +316,21 @@ func vmStartHostPort(store *vm.Store, name, netMode string) (preferred, port int
 	return preferred, port, err
 }
 
-// resolveVMSpec turns the host's capabilities and the caller's flags into a
-// launchable Spec. Shared by the foreground and detached paths so the two can
-// never diverge on acceleration, firmware or networking.
+func cliVMLauncher() managedvm.Launcher {
+	return managedvm.Launcher{
+		DetachSupported: vmDetachSupportedFn,
+		ESPEmulator:     ensureESPEmulator,
+		QEMU:            ensureQEMUFn,
+		CheckEmulation:  checkEmulatedGuestFn,
+		Firmware:        ensureQEMUFirmwareForHostOS,
+		Socket:          ensureSocketVMNet,
+	}
+}
+
 func resolveVMSpec(name string, o vmStartOptions) (vm.Spec, *vm.Store, error) {
-	if err := vm.ValidName(name); err != nil {
-		return vm.Spec{}, nil, err
-	}
-	netMode, err := vm.ParseNetMode(o.netMode)
-	if err != nil {
-		return vm.Spec{}, nil, err
-	}
-	store, err := vm.NewStore()
-	if err != nil {
-		return vm.Spec{}, nil, err
-	}
-	if _, err := os.Stat(store.DiskPath(name)); err != nil {
-		return vm.Spec{}, nil, fmt.Errorf("no VM named %q; create one with 'wendy vm create %s'", name, name)
-	}
-	meta, metaOK := store.ReadMeta(name)
-	if metaOK && vm.IsLiteProfile(meta.Profile) {
-		emulator, err := ensureESPEmulator(context.Background())
-		if err != nil {
-			return vm.Spec{}, nil, err
-		}
-		spec := vm.Spec{ESPEmulatorPath: emulator, Name: name, DiskPath: store.DiskPath(name), Profile: meta.Profile, Net: vm.NetConfig{Mode: netMode, AgentPort: o.hostPort}}
-		if _, err := spec.Args(); err != nil {
-			return vm.Spec{}, nil, err
-		}
-		if err := vm.CheckHostPort(o.hostPort); err != nil {
-			return vm.Spec{}, nil, err
-		}
-		return spec, store, nil
-	}
-	// A value this CLI does not know (a newer CLI, a hand edit) is never
-	// booted as ARM64: the guest would hang in firmware.
-	if !meta.Arch.Valid() {
-		return vm.Spec{}, nil, fmt.Errorf("VM %q records guest architecture %q, which this version of wendy cannot run; update wendy or recreate the VM", name, meta.Arch)
-	}
-	arch := meta.GuestArch()
-	if err := ensureQEMUFn(context.Background(), arch); err != nil {
-		return vm.Spec{}, nil, err
-	}
-	accel := vm.AccelFor(arch, runtime.GOOS, runtime.GOARCH)
-	if err := checkEmulatedGuestFn(arch, accel, runtime.GOOS); err != nil {
-		return vm.Spec{}, nil, err
-	}
-
-	brew := vm.BrewPrefix()
-	firmware, err := ensureQEMUFirmwareForHostOS(context.Background(), arch, runtime.GOOS, brew)
-	if err != nil {
-		return vm.Spec{}, nil, err
-	}
-
-	mac, err := store.MACAddress(name)
-	if err != nil {
-		return vm.Spec{}, nil, err
-	}
-	net := vm.NetConfig{Mode: netMode, MAC: mac}
-	if net.Mode == vm.NetShared {
-		socket, err := ensureSocketVMNet(context.Background(), runtime.GOOS, brew)
-		if err != nil {
-			return vm.Spec{}, nil, err
-		}
-		net.SocketPath = socket
-	} else {
-		// Only user mode forwards a port. Leaving AgentPort zero in shared mode
-		// keeps a loopback address that nothing listens on out of the run
-		// record, and so out of `vm list`, discovery and the simulator picker.
-		if err := vm.CheckHostPort(o.hostPort); err != nil {
-			return vm.Spec{}, nil, err
-		}
-		net.AgentPort = o.hostPort
-		// Keep the conventional port when available. Deployment resolves the
-		// VM's actual registry forward through QMP and allocates another port
-		// when 5000 belongs to another VM or host process.
-		if err := vm.CheckHostPort(vm.DeviceRegistryPort); err == nil {
-			net.RegistryPort = vm.DeviceRegistryPort
-		}
-	}
-
-	return vm.Spec{
-		Name:                 name,
-		Arch:                 arch,
-		DiskPath:             store.DiskPath(name),
-		FirmwareCode:         firmware.Code,
-		FirmwareVars:         store.VarsPath(name),
-		FirmwareVarsTemplate: firmware.VarsTemplate,
-		MemoryMiB:            o.memoryMiB,
-		CPUs:                 o.cpus,
-		Accel:                accel,
-		Net:                  net,
-	}, store, nil
+	return cliVMLauncher().Resolve(context.Background(), name, managedvm.LaunchOptions{
+		NetMode: o.netMode, HostPort: o.hostPort, CPUs: o.cpus, MemoryMiB: o.memoryMiB,
+	})
 }
 
 // checkEmulatedGuestFn refuses an x86-64 guest that would run emulated on an

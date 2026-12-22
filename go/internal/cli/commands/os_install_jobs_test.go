@@ -41,8 +41,8 @@ func TestInstallJobCompressedImageMeasurement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if s.uncompressedSize != int64(len(payload)) {
-				t.Fatalf("size=%d", s.uncompressedSize)
+			if s.UncompressedSize != int64(len(payload)) {
+				t.Fatalf("size=%d", s.UncompressedSize)
 			}
 			data, err := io.ReadAll(s)
 			s.Close()

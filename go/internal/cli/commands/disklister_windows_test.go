@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 	"github.com/wendylabsinc/wendy/go/internal/shared/env"
 )
 
@@ -71,7 +72,7 @@ func TestHandleWriterAtConcurrentWrites(t *testing.T) {
 	defer func() { bmapChunkSize, bmapWriteConcurrency = oldChunk, oldWorkers }()
 
 	img, b := buildRandomBmapImage()
-	si, err := openSeekableZstdFromReader(bytes.NewReader(encodeSeekable(t, img, int(b.BlockSize))))
+	si, err := diskimage.OpenSeekableZstdFromReader(bytes.NewReader(encodeSeekable(t, img, int(b.BlockSize))))
 	if err != nil {
 		t.Fatalf("open seekable: %v", err)
 	}

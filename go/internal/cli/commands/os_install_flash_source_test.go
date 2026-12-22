@@ -146,8 +146,8 @@ func assertFlashSource(t *testing.T, s *flashSourceServer, src *flashSource, zst
 	if src.seekableZst != "" || src.bmapPath != "" || src.stream == nil {
 		t.Fatalf("want a sequential write, got seekableZst=%q bmapPath=%q stream=%v", src.seekableZst, src.bmapPath, src.stream != nil)
 	}
-	if src.stream.uncompressedSize != int64(len(s.raw)) {
-		t.Errorf("stream size %d, want %d", src.stream.uncompressedSize, len(s.raw))
+	if src.stream.UncompressedSize != int64(len(s.raw)) {
+		t.Errorf("stream size %d, want %d", src.stream.UncompressedSize, len(s.raw))
 	}
 	got, err := io.ReadAll(src.stream)
 	if err != nil {

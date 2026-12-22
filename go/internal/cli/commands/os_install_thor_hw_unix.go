@@ -14,14 +14,12 @@ import (
 	"os"
 	"time"
 
-	"golang.org/x/sys/unix"
-
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/adb"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/bringup"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashengine"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/rcm"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 )
 
 // thorPrepareHost stops a conflicting adb server that would claim the gadget.
@@ -117,24 +115,6 @@ func filterRecoveryDevices(devs []rcm.RecoveryDevice, match func(rcm.RecoveryDev
 // only the recovery PIDs fails here even after a clean stage 1.
 func thorIsUSBAccessErr(err error) bool {
 	return errors.Is(err, rcm.ErrUSBAccess) || errors.Is(err, adb.ErrUSBAccess)
-}
-
-// diskAvailBytes reports the bytes available to the user on the volume holding
-// path. ok=false when statfs fails or reports implausible values (buggy FUSE
-// drivers), in which case the disk-space preflight is skipped.
-func diskAvailBytes(path string) (avail int64, ok bool) {
-	var stat unix.Statfs_t
-	if err := unix.Statfs(path, &stat); err != nil {
-		return 0, false
-	}
-	if stat.Bsize <= 0 {
-		return 0, false // implausible block size: can't size the disk safely
-	}
-	avail = int64(stat.Bavail) * int64(stat.Bsize)
-	if avail < 0 {
-		return 0, false
-	}
-	return avail, true
 }
 
 // thorStageOne performs the stage-1 RCM boot over gousb.

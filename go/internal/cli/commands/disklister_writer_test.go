@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 )
 
 // syncHandleDisk is an in-memory drive behind one shared file pointer, like a
@@ -122,7 +124,7 @@ func TestSeekableBmapWriteNeedsPositionalWrites(t *testing.T) {
 		{"positional write", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			si, err := openSeekableZstdFromReader(bytes.NewReader(comp))
+			si, err := diskimage.OpenSeekableZstdFromReader(bytes.NewReader(comp))
 			if err != nil {
 				t.Fatalf("open seekable: %v", err)
 			}
