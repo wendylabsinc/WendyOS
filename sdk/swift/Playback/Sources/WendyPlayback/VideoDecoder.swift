@@ -61,16 +61,23 @@ import AVFoundation
 import CoreMedia
 import Observation
 
-/// Presentation is independent of transport activity and H.264 headers.
+/// The visible progress of a live stream across the decoder’s attached displays.
 public enum VideoPresentationState: Sendable, Equatable {
-    case idle, opening, playing, stalled
+    /// The decoder is new or has been reset.
+    case idle
+    /// Playback has started and awaits a display or its first picture.
+    case opening
+    /// At least one attached display recently advanced.
+    case playing
+    /// No attached display advanced within the timeout. This can occur before the first picture.
+    case stalled
 }
 
-/// Decodes an Annex-B H.264 stream and renders it to an `AVSampleBufferDisplayLayer`.
+/// Presents one live Annex B H.264 stream on one or more displays.
 ///
-/// Direct port of the iOS companion's `H264Decoder` CoreMedia path, with the
-/// byte-level start-code scanning delegated to `AnnexBParser`. `@MainActor`
-/// because it drives a display layer owned by the view layer.
+/// Retain the decoder on the main actor and pass it to each ``CameraSurface``. Feed chunks in
+/// order. Call ``reset()`` before changing streams or after stopping the network task. The decoder
+/// never opens or retries a connection.
 @available(macOS 15.0, *)
 @MainActor
 @Observable
@@ -90,14 +97,22 @@ public final class VideoDecoder<Sink: Keyframes> {
     private var formatDescription: CMVideoFormatDescription?
     @ObservationIgnored private var currentAU = [Data]()
     @ObservationIgnored private var frameCount = 0
+    /// The retained keyframe consumer supplied at initialization.
     public let calibrationFrames: Sink
+    /// Observable display progress. Incoming bytes alone cannot move this state to playing.
     public private(set) var presentationState = VideoPresentationState.idle
+    /// Local time when the decoder last observed a new picture on any display. Detaching the last
+    /// display or resetting clears this value.
     public private(set) var lastPresentedAt: Date?
     private let stallTimeout: Duration
     @ObservationIgnored private var monitor: Task<Void, Never>?
     @ObservationIgnored private var lastProgress = ContinuousClock.now
     @ObservationIgnored private var onStall: (@MainActor () -> Void)?
 
+    /// Creates a decoder with a keyframe consumer and a display stall timeout.
+    ///
+    /// The timeout starts when playback has begun and a display is attached. It also applies while
+    /// waiting for the first picture. Set it longer than the expected interval between pictures.
     public init(sink: Sink, stallTimeout: Duration = .seconds(5)) {
         self.calibrationFrames = sink
         self.stallTimeout = stallTimeout
@@ -105,19 +120,21 @@ public final class VideoDecoder<Sink: Keyframes> {
 
     deinit { monitor?.cancel() }
 
+    /// Coded dimensions in pixels, available once the stream supplies valid H.264 parameter sets.
     public var imageSize: (width: Int, height: Int)? {
         guard let formatDescription else { return nil }
         let size = CMVideoFormatDescriptionGetDimensions(formatDescription)
         return (Int(size.width), Int(size.height))
     }
 
-    /// A consumer that keeps cameras open offscreen can distinguish an
-    /// absent surface from a visible one waiting for its first picture.
+    /// Whether a live display layer is attached, even if it has yet to show a picture.
     public var hasAttachedDisplay: Bool { layers.contains { $0.value != nil } }
 
     /// True while at least one attached renderer has recent presentation progress.
     public var isDisplaying: Bool { presentationState == .playing }
 
+    /// Adds a display using aspect-fit scaling. The decoder holds a weak reference. Retain the
+    /// layer and call ``detach(layer:)`` when removing it. SwiftUI surfaces handle both operations.
     public func attach(layer: AVSampleBufferDisplayLayer) {
         guard !layers.contains(where: { $0.value === layer }) else { return }
         layer.videoGravity = .resizeAspect
@@ -126,6 +143,8 @@ public final class VideoDecoder<Sink: Keyframes> {
         startMonitorIfNeeded()
     }
 
+    /// Clears this layer’s image and stops sending it frames. With no displays, stall detection
+    /// pauses until the next attachment.
     public func detach(layer: AVSampleBufferDisplayLayer) {
         guard layers.contains(where: { $0.value === layer }) else { return }
         layers.removeAll { $0.value == nil || $0.value === layer }
@@ -133,8 +152,11 @@ public final class VideoDecoder<Sink: Keyframes> {
         if layers.isEmpty { stopMonitor() }
     }
 
-    /// Begin measuring from stream open, even when the first read never completes.
-    /// The optional callback fires once on each transition to stalled.
+    /// Starts monitoring before the first network read.
+    ///
+    /// The main-actor callback fires once on each transition to stalled. Presentation resumes
+    /// automatically if new pictures arrive. The decoder retains the callback until reset or
+    /// replacement, so capture the decoder weakly if needed.
     public func beginPlayback(onStall: (@MainActor () -> Void)? = nil) {
         self.onStall = onStall
         presentationState = .opening
@@ -187,8 +209,8 @@ public final class VideoDecoder<Sink: Keyframes> {
         }
     }
 
-    /// Clears all decode state and flushes the layer. Call when switching cameras
-    /// so the new stream is not decoded against the previous stream's SPS/PPS.
+    /// Returns to idle, discards buffered bytes, resets the keyframe consumer and clears the images
+    /// on all attached displays. The displays stay attached for the next stream.
     public func reset() {
         stopMonitor()
         presentationState = .idle
@@ -204,8 +226,10 @@ public final class VideoDecoder<Sink: Keyframes> {
         displayLayers.forEach { $0.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil) }
     }
 
-    /// Feed raw Annex-B bytes (one network chunk). Complete NALs are routed and,
-    /// as access units close, enqueued on the display layer.
+    /// Appends an ordered chunk of Annex B bytes and begins playback if idle.
+    ///
+    /// Chunks may split start codes or pictures. The decoder buffers partial input until the next
+    /// boundary and drops pictures without a usable format or consumer.
     public func feed(_ chunk: Data) {
         if presentationState == .idle { beginPlayback() }
         for nal in parser.append(chunk) {
@@ -325,20 +349,36 @@ public final class VideoDecoder<Sink: Keyframes> {
     }
 }
 
+/// A synchronous consumer of compressed H.264 keyframes.
+///
+/// The decoder calls these methods on the main actor. Keep them short and retain the sample buffer
+/// if processing continues after the callback returns.
 public protocol Keyframes {
+    /// Whether to build samples even with no attached display. A visible display can still cause
+    /// keyframe callbacks when this is false.
     var isEnabled: Bool { get }
+    /// Discards samples and invalidates any pending work from the previous stream.
     func reset()
+    /// Receives a compressed keyframe, its zero-based sequence among submitted pictures and the
+    /// decoder’s local receipt time. The sequence restarts on reset.
     func accept(_ buffer: CMSampleBuffer, sequence: UInt64, received: Date)
 }
 
+/// A keyframe consumer that performs no work. Use the decoder’s parameterless initializer for
+/// ordinary playback.
 public struct DisplayOnly: Keyframes {
+    /// Creates a consumer that ignores keyframes.
     public init() {}
+    /// Always false so offscreen pictures can be discarded.
     public var isEnabled: Bool { false }
+    /// Has no stored samples to clear.
     public func reset() {}
+    /// Discards the sample without retaining it.
     public func accept(_ buffer: CMSampleBuffer, sequence: UInt64, received: Date) {}
 }
 
 
 public extension VideoDecoder where Sink == DisplayOnly {
+    /// Creates a display-only decoder with a five-second stall timeout.
     convenience init() { self.init(sink: DisplayOnly()) }
 }
