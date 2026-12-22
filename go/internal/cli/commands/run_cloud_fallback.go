@@ -3,7 +3,7 @@ package commands
 import "os"
 
 // runNoCloudFallbackEnv is set to "1" by the MCP run tool
-// (internal/cli/mcp/run_target.go) for the `wendy run` it spawns. That run
+// (internal/shared/mcp/run_target.go) for the `wendy run` it spawns. That run
 // must deploy to the device the MCP session selected: after a transient
 // direct-connect failure it fails instead of reaching a cloud device that
 // merely has the same name.

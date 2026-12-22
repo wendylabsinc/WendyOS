@@ -9,7 +9,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
-// The MCP run tool (internal/cli/mcp) sets WENDY_RUN_NO_CLOUD_FALLBACK=1 for
+// The MCP run tool (internal/shared/mcp) sets WENDY_RUN_NO_CLOUD_FALLBACK=1 for
 // the `wendy run` it spawns so a failed direct connect cannot become a deploy
 // to a same-named cloud device.
 func TestCloudFallbackDisabledOnlyByMCPRunEnvironment(t *testing.T) {
