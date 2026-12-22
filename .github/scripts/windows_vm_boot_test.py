@@ -313,7 +313,7 @@ class WindowsVMBootTests(unittest.TestCase):
                 self.assertEqual(os.environ['WENDY_CONFIG_DIR'],'user')
 
     def test_original_launch_control_preserves_source_and_has_one_changed_site(self):
-        source=VM.ROOT/'go/internal/cli/vm/spec.go';before=source.read_bytes()
+        source=VM.ROOT/'go/internal/shared/vm/spec.go';before=source.read_bytes()
         with tempfile.TemporaryDirectory() as tmp:
             overlay=VM.mutant_overlay(Path(tmp));mapping=json.loads(overlay.read_text())['Replace']
             self.assertEqual(list(mapping),[str(source)])

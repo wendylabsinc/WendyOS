@@ -22,8 +22,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/archive"
-	"github.com/wendylabsinc/wendy/go/internal/cli/qdl"
+	"github.com/wendylabsinc/wendy/go/internal/shared/archive"
+	"github.com/wendylabsinc/wendy/go/internal/shared/qdl"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"

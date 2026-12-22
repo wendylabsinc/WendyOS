@@ -5,8 +5,8 @@ package commands
 import (
 	"fmt"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/qdl"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/rcm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/qdl"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/rcm"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 )
 

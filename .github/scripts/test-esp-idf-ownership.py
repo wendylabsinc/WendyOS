@@ -23,7 +23,7 @@ SPEC = importlib.util.spec_from_file_location("owned_idf_process", Path(__file__
 GUARDIAN = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(GUARDIAN)
 IMAGE = "espressif/idf@sha256:30b42a38415e918b1b14825ccf0e4c40e7910c5132618dcd12e3c45361be0943"
-PACKAGE = "./go/internal/cli/espidftoolchain"
+PACKAGE = "./go/internal/shared/espidftoolchain"
 
 
 def captured(*command, timeout=30):
@@ -114,7 +114,7 @@ def main():
         report["image_inspect"] = json.loads(checked("docker", "image", "inspect", IMAGE))
         if run("compile", ["go", "test", "-c", "-o", str(work / "normal.test"), PACKAGE], 180):
             raise RuntimeError("ESP-IDF fixture compilation failed")
-        source = ROOT / "go/internal/cli/espidftoolchain/project.go"
+        source = ROOT / "go/internal/shared/espidftoolchain/project.go"
         text = source.read_text()
         needle = "p.restoreOutputOwnership(ctx)"
         if text.count(needle) != 1:

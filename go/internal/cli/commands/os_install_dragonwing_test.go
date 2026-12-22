@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/qdl"
+	"github.com/wendylabsinc/wendy/go/internal/shared/qdl"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 )
 

@@ -3,7 +3,7 @@ package commands
 import (
 	"io"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/t234"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/t234"
 )
 
 // A block-map write skips the image's holes, so it leaves whatever the drive

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/flashpack"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
 )
 
 // installsFromFlashpack reports whether `wendy os install` flashes this version

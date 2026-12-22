@@ -30,10 +30,11 @@ on:
       - 'go/internal/shared/sessionbroker/operator_lite*'
       - 'go/internal/shared/browserauth/lite_topology*'
       # Wendy Lite build, provider and simulator
-      - 'go/internal/cli/litebuild/**'
-      - 'go/internal/cli/espidftoolchain/**'
+      - 'go/litebuild/**'
+      - 'go/internal/cli/liteprompt/**'
+      - 'go/internal/shared/espidftoolchain/**'
       - 'go/internal/cli/providers/microwendy*'
-      - 'go/internal/cli/vm/lite*'
+      - 'go/internal/shared/vm/lite*'
       # Wendy Lite commands
       - 'go/internal/cli/commands/*lite*'
       - 'go/internal/cli/commands/espflash*'

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/qdl"
+	"github.com/wendylabsinc/wendy/go/internal/shared/qdl"
 )
 
 func TestArduinoUnoQIsRegistered(t *testing.T) {
