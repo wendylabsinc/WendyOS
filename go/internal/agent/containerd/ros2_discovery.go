@@ -30,10 +30,15 @@ func (c *Client) ros2SidecarDiscoveryEnv(ctx context.Context, labels map[string]
 	if spec.Process == nil {
 		return nil, fmt.Errorf("ROS 2 discovery anchor %q has no process specification", anchorID)
 	}
-	return ros2AppDiscoveryEnv(spec.Process.Env), nil
+	return ros2AppDiscoveryEnv(spec.Process.Env, labels[labelKeyROS2Sidecar]), nil
 }
 
-func ros2AppDiscoveryEnv(env []string) []string {
+// ros2AppDiscoveryEnv derives the sidecar's discovery settings from the app's
+// environment. sidecarDistro is the sidecar's own distribution: a CycloneDDS
+// participant on loopback and one on a network address never discover each
+// other, so a sidecar whose RMW does not select loopback itself names it when
+// its app does (WDY-4495).
+func ros2AppDiscoveryEnv(env []string, sidecarDistro string) []string {
 	var localhost, discoveryRange, cycloneURI string
 	for _, entry := range env {
 		key, value, _ := strings.Cut(entry, "=")
@@ -55,6 +60,9 @@ func ros2AppDiscoveryEnv(env []string) []string {
 	// interfaces; the sidecar uses the same limit so it sees the app's graph.
 	if host && cycloneURI != "" {
 		discovery = append(discovery, "CYCLONEDDS_URI="+cycloneURI)
+	}
+	if !host && cycloneURI == cycloneDDSLoopbackConfig && !ros2DistroPinsLoopbackItself(sidecarDistro) {
+		discovery = append(discovery, "CYCLONEDDS_URI="+cycloneDDSLoopbackConfig)
 	}
 	return discovery
 }
