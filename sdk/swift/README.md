@@ -1,12 +1,42 @@
 # WendyCamera
 
-Use the Swift package on iOS 18+ or macOS 15+. From the repository root, run
-`SDK_OUTPUT=/absolute/path/to/WendyCamera bash sdk/swift/build.sh` with Xcode
-and Go installed. Choose an empty output directory. Add that directory as a
-local Swift package and link the WendyCamera product. The app needs no Go code.
+Display live H.264 video from an enrolled Wendy device in SwiftUI. The
+package includes device discovery within your account, browser sign-in,
+Keychain storage and a player. Requires Swift 6 with iOS 18+ or macOS 15+.
+
+In Xcode, choose **File → Add Package Dependencies**. Use the URL and exact
+version supplied by your SDK distributor, or choose **Add Local** and select
+the staged `WendyCamera` directory. Link the **WendyCamera** product to your
+app target. You can now import a single module. In Xcode, choose
+**Product → Build Documentation** for the API reference and camera wall example.
+
+## Display a camera
+
+Pass a connected device and one of its cameras to a view. Keep the device
+alive for the lifetime of the screen. The view owns its video subscription.
+
+```swift
+import SwiftUI
+import WendyCamera
+
+struct LiveFeed: View {
+    let device: Device
+    let camera: Camera
+
+    var body: some View {
+        CameraView(device: device, camera: camera)
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .accessibilityLabel(camera.name)
+    }
+}
+```
+
+The screen needs network access to the gateway. Viewing a remote camera
+doesn't require access to the phone's camera.
 
 ## Sign in and choose a camera
 
+Import `AuthenticationServices` for browser sign-in.
 Keep one session in the SwiftUI scope that owns the account. A session manages
 one selected device. Multiple views can share it, each with an independent
 camera subscription.
@@ -31,7 +61,7 @@ try await session.authenticate(settings: settings, store: store) { account in
 try await session.refreshAssets(onlineOnly: true)
 ```
 
-Present `session.snapshot.assets` in a picker. After selection call
+Present `session.snapshot.assets` in a picker. When switching devices, call `session.disconnect()` first. After selection call
 `try await session.connect(to: asset)` and render the cameras by stable ID.
 
 ```swift
@@ -80,16 +110,30 @@ To process the H.264 stream directly, call `let stream = try await device.open(c
 use `defer { stream.close() }` and read with `for try await chunk in stream`.
 Each subscription has one reader. Cancelling a pending read closes that subscription.
 
-## Run the example
+## Handle failures
 
-Copy `Examples/Viewer` beside the generated WendyCamera package and run
+| Result | What your app can offer |
+| --- | --- |
+| `.signIn` | Show a sign-in action for the account. |
+| `.cameraCredentials` | Ask the operator to check access to that camera. |
+| `.disconnected` | Reconnect the device and retain the account. |
+| `.restart` | Open a new subscription on the device. |
+| `.storage` | Check access to the saved login and retry without clearing it. |
+| `.ambiguous` or `.missing` | Refresh the camera list and choose a stable ID. |
+
+## Run the example from the source checkout
+
+To build the package from source, run
+`SDK_OUTPUT=/absolute/path/to/WendyCamera bash sdk/swift/build.sh` from the
+repository root with Xcode, Go and an empty destination.
+From `sdk/swift`, copy `Examples/Viewer` beside the generated WendyCamera package and run
 `xcodegen generate` inside Viewer. Open Orchard.xcodeproj, choose Orchard
 or OrchardMac, and configure signing. The example accepts an exported login.
 Treat the file as a credential and keep it outside the app bundle.
 
 For browser sign-in, enable Associated Domains for the callback host, configure
 its Apple app association, register the app's HTTPS `/auth/callback` redirect,
-and include a trusted Deployment.json resource in the app target. It contains
+and place a trusted `Deployment.json` in `Sources/Viewer` before generating the project. It contains
 `redirect` and a nested `settings` object with `auth_base`, `client_id`,
 `identity_resource`, `identity_endpoint`, `cloud_resource`, `cloud_grpc` and
 `relay_issuer`. Never bundle tokens or private credentials.
