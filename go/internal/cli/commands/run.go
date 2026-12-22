@@ -878,7 +878,7 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 	}
 	defer func() { retErr = runPhaseFailure(ctx, retErr) }()
 	ctx = withDevicePickerPurpose(ctx, mainDevicePicker)
-	mark := imagebuild.PhaseTimer()
+	mark := phaseTimer()
 	activationStep(ctx, "project", nil)
 	// Step 1: Load and validate wendy.json.
 	cwd, err := resolveRunWorkingDir(opts)
@@ -1928,7 +1928,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 	// The start sites that receive the agent's Started acknowledgement report
 	// it here, so the event ends with the deploy, not with the log session.
 	opts.onDeployStarted = metrics.markStarted
-	mark := imagebuild.PhaseTimer()
+	mark := phaseTimer()
 	if !opts.managedRobot {
 		var err error
 		appCfg, err = prepareRobotAppConfig(conn, appCfg, opts.env)
@@ -2812,7 +2812,7 @@ func runPostStartIfReady(ctx, hookCtx context.Context, conn *grpcclient.AgentCon
 		}
 	}()
 
-	rp := imagebuild.PhaseTimer()
+	rp := phaseTimer()
 	readiness := effectiveReadiness(appCfg)
 	hooks := synthesizedOpenURLHook(appCfg)
 
@@ -3050,7 +3050,7 @@ func streamRunContainerWithStarted(ctx context.Context, conn *grpcclient.AgentCo
 	// everything up to Started is the agent creating and starting the
 	// container, everything after is the CLI waiting on the app and firing
 	// hooks. They have completely different causes when one is slow.
-	rc := imagebuild.PhaseTimer()
+	rc := phaseTimer()
 	hookCtx, hookCancel := context.WithCancel(ctx)
 	runner := &serviceHookRunner{conn: conn, opts: hookRunnerOptions(opts)}
 	var gate *readinessGate
@@ -3251,7 +3251,7 @@ func formatRegistryFallbackNotice(chunkErr error, imageBytes int64) string {
 // registry-push fallback without re-reading the layers itself, and with the
 // phase timings and push snapshot the deploy_completed event reports.
 func deployByChunkDiff(ctx context.Context, conn *grpcclient.AgentConnection, cwd string, appCfg *appconfig.AppConfig, platform, dockerfile string, buildArgs map[string]string, deployEnv []string, opts runOptions, stats *chunkDeployStats, onStarted func([]string)) ([]string, *imagebuild.OCIReuseHint, error) {
-	mark := imagebuild.PhaseTimer()
+	mark := phaseTimer()
 
 	buildTitle := fmt.Sprintf("Building image (OCI layout) for %s...", tui.Value(platform))
 	runBuild := func(build func(context.Context, io.Writer, io.Writer) error) error {
