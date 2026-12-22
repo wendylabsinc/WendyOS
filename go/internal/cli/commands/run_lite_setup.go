@@ -21,7 +21,7 @@ import (
 // buildLiteApp runs the build of an ESP-IDF app and shows it as the Wendy
 // Lite build of wendy install: one line of progress, or everything when
 // verbose is set, and the errors and the path of the full log when it fails.
-// Nothing is reported or kept when there is no build to look into: no command
+// No log is reported or kept when there is no build to look into: no command
 // ran, the user said no to a project change, or a newer change replaced the
 // build of a watch session.
 func buildLiteApp(ctx context.Context, verbose, watch bool, build func(out *processoutput.Capture) (*providers.BuiltApp, error)) (_ *providers.BuiltApp, retErr error) {
@@ -40,6 +40,8 @@ func buildLiteApp(ctx context.Context, verbose, watch bool, build func(out *proc
 		}
 		retErr = finishLiteBuildLog(ctx, os.Stdout, os.Stderr, capture, file, retErr)
 	}()
+	// Keep preparation out of the log so early checks don't mark it as started.
+	fmt.Println("Preparing native app build...")
 	return build(capture)
 }
 

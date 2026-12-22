@@ -63,9 +63,11 @@ func useLiteBuildLogs(t *testing.T) func() []string {
 }
 
 const (
-	compileScript = "echo '[1/2] Building main.c'"
-	failingScript = compileScript + "; echo 'main.c:1:2: error: boom'; echo 'ninja failed' >&2; exit 1"
-	failureReport = "ninja failed\n\nerrors found in the log:\nmain.c:1:2: error: boom\n\n"
+	prepareHeading = "Preparing native app build...\n"
+	buildHeadings  = prepareHeading + "Building native app...\n"
+	compileScript  = "echo '[1/2] Building main.c'"
+	failingScript  = compileScript + "; echo 'main.c:1:2: error: boom'; echo 'ninja failed' >&2; exit 1"
+	failureReport  = "ninja failed\n\nerrors found in the log:\nmain.c:1:2: error: boom\n\n"
 )
 
 func TestProviderBuildLiteAppOutput(t *testing.T) {
@@ -84,7 +86,7 @@ func TestProviderBuildLiteAppOutput(t *testing.T) {
 			build: func(ctx context.Context, out espidftoolchain.CommandOutput, _ int) error {
 				return runBuildScript(ctx, out, compileScript+"; echo warning >&2")
 			},
-			wantStdout: "Building native app...\n",
+			wantStdout: buildHeadings,
 		},
 		{
 			name: "failure",
@@ -92,7 +94,7 @@ func TestProviderBuildLiteAppOutput(t *testing.T) {
 				return runBuildScript(ctx, out, failingScript)
 			},
 			wantLog:    "main.c:1:2: error: boom\n",
-			wantStdout: "Building native app...\n",
+			wantStdout: buildHeadings,
 			wantStderr: failureReport,
 		},
 		{
@@ -102,7 +104,7 @@ func TestProviderBuildLiteAppOutput(t *testing.T) {
 				return runBuildScript(ctx, out, failingScript)
 			},
 			wantLog:    "main.c:1:2: error: boom\n",
-			wantStdout: "Building native app...\n[1/2] Building main.c\nmain.c:1:2: error: boom\n",
+			wantStdout: buildHeadings + "[1/2] Building main.c\nmain.c:1:2: error: boom\n",
 			wantStderr: "ninja failed\n",
 		},
 		{
@@ -110,7 +112,8 @@ func TestProviderBuildLiteAppOutput(t *testing.T) {
 			build: func(context.Context, espidftoolchain.CommandOutput, int) error {
 				return unsupported
 			},
-			wantErr: unsupported,
+			wantErr:    unsupported,
+			wantStdout: prepareHeading,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -194,7 +197,7 @@ func TestProviderBuildLiteAppRepairSharesLog(t *testing.T) {
 	if err == nil || p.attempts != 2 || len(kept) != 1 {
 		t.Fatalf("error = %v, attempts = %d, logs = %q", err, p.attempts, kept)
 	}
-	if stdout != "Building native app...\n" || !strings.HasSuffix(stderr, failureReport+liteBuildLogHint(kept[0])+"\n") {
+	if stdout != buildHeadings || !strings.HasSuffix(stderr, failureReport+liteBuildLogHint(kept[0])+"\n") {
 		t.Errorf("stdout = %q, stderr = %q", stdout, stderr)
 	}
 	log, err := os.ReadFile(kept[0])
@@ -273,6 +276,25 @@ func TestReplacedWatchLiteAppBuildKeepsNoLog(t *testing.T) {
 	}
 }
 
+func TestWatchLiteAppHeadingsPerBuild(t *testing.T) {
+	useLiteBuildLogs(t)
+	dir := t.TempDir()
+	opts := withWatchInvariants(runOptions{quietBuild: true})
+	p := &espIDFProvider{build: func(ctx context.Context, out espidftoolchain.CommandOutput, _ int) error {
+		return runBuildScript(ctx, out, compileScript)
+	}}
+	stdout, _ := captureBoth(t, func() {
+		for range 2 {
+			if _, err := providerBuild(t.Context(), p, models.ExternalDevice{}, dir, "esp-idf", "test", opts); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if stdout != buildHeadings+buildHeadings {
+		t.Errorf("expected one pair of headings per watch build, got %q", stdout)
+	}
+}
+
 func TestESPIDFCommandsVerbose(t *testing.T) {
 	for _, args := range [][]string{{"build"}, {"run", "--deploy"}} {
 		for _, verbose := range []bool{false, true} {
@@ -297,7 +319,7 @@ func TestESPIDFCommandsVerbose(t *testing.T) {
 				}
 
 				args := append([]string{"--device", "wendy-lite:fixture"}, args...)
-				want := "Building native app...\n"
+				want := buildHeadings
 				if verbose {
 					args = append(args, "--verbose")
 					want += "[1/2] Building main.c\n"
@@ -308,6 +330,9 @@ func TestESPIDFCommandsVerbose(t *testing.T) {
 				stdout, stderr := captureBoth(t, func() { err = cmd.Execute() })
 				if err != nil || p.attempts != 1 {
 					t.Fatalf("builds = %d, error = %v, stderr = %q", p.attempts, err, stderr)
+				}
+				if !strings.Contains(stderr, cliStyle.Render("Building with "+p.DisplayName()+" provider...")) {
+					t.Errorf("missing provider status in stderr: %q", stderr)
 				}
 				if stdout != want || len(logs()) != 0 {
 					t.Fatalf("stdout = %q, want %q; logs = %q", stdout, want, logs())
