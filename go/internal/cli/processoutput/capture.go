@@ -25,6 +25,10 @@ const (
 	maxLineBytes   = 16 * 1024
 )
 
+// waitDelay is how long Run waits, after the build is stopped, for anything the
+// build started to close its output.
+var waitDelay = 2 * time.Second
+
 // Capture writes both subprocess streams to a single log.
 type Capture struct {
 	mu            sync.Mutex
@@ -73,7 +77,7 @@ func (c *Capture) Run(ctx context.Context, cmd *exec.Cmd) error {
 		_ = release()
 		return err
 	}
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = waitDelay
 	c.stderrBuf.reset()
 	c.failureShown = false
 	cmd.Stdout, cmd.Stderr = c, stderrWriter{c}

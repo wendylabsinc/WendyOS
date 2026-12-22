@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -250,9 +249,9 @@ func TestCaptureCancellationLetsCommandCleanUp(t *testing.T) {
 }
 
 func TestCaptureCancellationKillsStubbornCommand(t *testing.T) {
-	old := stopGrace
-	stopGrace = 100 * time.Millisecond
-	t.Cleanup(func() { stopGrace = old })
+	oldGrace, oldDelay := stopGrace, waitDelay
+	stopGrace, waitDelay = 100*time.Millisecond, 30*time.Second
+	t.Cleanup(func() { stopGrace, waitDelay = oldGrace, oldDelay })
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	capture := New(cancelOn{"ready", cancel}, io.Discard, testLog(t), true, nil)
@@ -261,11 +260,10 @@ func TestCaptureCancellationKillsStubbornCommand(t *testing.T) {
 	if err := capture.Run(ctx, cmd); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation, got %v", err)
 	}
+	// Run returns before waitDelay only once every process of the command has
+	// closed its output, which a stopped process does as it dies.
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
-		t.Fatalf("the command ran for %s after its cancellation", elapsed)
-	}
-	if err := syscall.Kill(-cmd.Process.Pid, 0); err == nil {
-		t.Fatal("a process of the command still runs")
+		t.Fatalf("a process of the command ran for %s after its cancellation", elapsed)
 	}
 }
 
