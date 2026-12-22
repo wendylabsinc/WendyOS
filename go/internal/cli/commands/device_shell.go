@@ -3,9 +3,10 @@ package commands
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"sync"
+
+	"github.com/wendylabsinc/wendy/go/remoteshell"
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -20,23 +21,6 @@ import (
 // stderr merged into stdout.
 func shellNeedsTTY(shellCmd []string) bool {
 	return len(shellCmd) == 0
-}
-
-// buildShellStart builds the first HostShell frame. An empty command tells the
-// agent to resolve and run the login shell; a command after `--` runs that argv.
-func buildShellStart(cmd []string, rows, cols uint32) *agentpb.HostShellRequest {
-	return &agentpb.HostShellRequest{RequestType: &agentpb.HostShellRequest_Start_{
-		Start: &agentpb.HostShellRequest_Start{
-			Command:  cmd,
-			TermSize: &agentpb.WindowSize{Rows: rows, Cols: cols},
-		},
-	}}
-}
-
-func shellWinSizeFrame(rows, cols uint32) *agentpb.HostShellRequest {
-	return &agentpb.HostShellRequest{RequestType: &agentpb.HostShellRequest_Resize{
-		Resize: &agentpb.WindowSize{Rows: rows, Cols: cols},
-	}}
 }
 
 // Host shell is deliberately absent from plaintext listeners and from the
@@ -116,7 +100,7 @@ func runDeviceShell(cmd *cobra.Command, shellCmd []string) error {
 	}
 
 	rows, cols := termSize(fd)
-	if err := send(buildShellStart(shellCmd, rows, cols)); err != nil {
+	if err := send(remoteshell.Start(shellCmd, rows, cols)); err != nil {
 		return fmt.Errorf("sending shell start: %w", err)
 	}
 
@@ -134,7 +118,7 @@ func runDeviceShell(cmd *cobra.Command, shellCmd []string) error {
 		go func() {
 			for range winch {
 				r, c := termSize(fd)
-				_ = send(shellWinSizeFrame(r, c))
+				_ = send(remoteshell.Resize(r, c))
 			}
 		}()
 	}
@@ -158,31 +142,5 @@ func runDeviceShell(cmd *cobra.Command, shellCmd []string) error {
 		}
 	}()
 
-	return receiveHostShell(stream.Recv, os.Stdout)
-}
-
-// A clean stream EOF is not a process result: only an explicit exit_code frame
-// proves the remote command completed, including for interactive shells.
-func receiveHostShell(recv func() (*agentpb.HostShellResponse, error), stdout io.Writer) error {
-	for {
-		resp, rerr := recv()
-		if rerr == io.EOF {
-			return fmt.Errorf("remote shell ended without an exit code: %w", io.ErrUnexpectedEOF)
-		}
-		if rerr != nil {
-			return rerr
-		}
-		if len(resp.GetStdoutData()) > 0 {
-			if _, err := stdout.Write(resp.GetStdoutData()); err != nil {
-				return fmt.Errorf("writing remote shell output: %w", err)
-			}
-			continue
-		}
-		if _, ok := resp.GetResponseType().(*agentpb.HostShellResponse_ExitCode); ok {
-			if code := resp.GetExitCode(); code != 0 {
-				return fmt.Errorf("remote shell exited with code %d", code)
-			}
-			return nil
-		}
-	}
+	return remoteshell.Receive(stream.Recv, os.Stdout)
 }

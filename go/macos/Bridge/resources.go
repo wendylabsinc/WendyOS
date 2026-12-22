@@ -6,8 +6,9 @@ package main
 import "C"
 
 import (
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"unsafe"
+
+	"github.com/wendylabsinc/wendy/go/telemetry"
 )
 
 func optional(value *float64) C.WDOptionalDouble {
@@ -16,7 +17,7 @@ func optional(value *float64) C.WDOptionalDouble {
 	}
 	return C.WDOptionalDouble{available: 1, value: C.double(*value)}
 }
-func resourceResult(snapshot *commands.DesktopResourceSnapshot, err error) *C.WDResourcesResult {
+func resourceResult(snapshot *telemetry.Snapshot, err error) *C.WDResourcesResult {
 	p := alloc[C.WDResourcesResult](1)
 	p.status = status(err)
 	if err != nil || snapshot == nil {

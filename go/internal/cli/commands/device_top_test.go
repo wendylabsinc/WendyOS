@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/telemetry"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -172,27 +174,27 @@ func TestRenderTemperatureHeaderShowsCircleOnlyForAlert(t *testing.T) {
 }
 
 func TestHostCPUPercent(t *testing.T) {
-	prev := topSample{host: &agentpb.HostStats{CpuTotalJiffies: 1000, CpuIdleJiffies: 800}}
-	cur := topSample{host: &agentpb.HostStats{CpuTotalJiffies: 1100, CpuIdleJiffies: 850}}
+	prev := telemetry.Sample{Host: &agentpb.HostStats{CpuTotalJiffies: 1000, CpuIdleJiffies: 800}}
+	cur := telemetry.Sample{Host: &agentpb.HostStats{CpuTotalJiffies: 1100, CpuIdleJiffies: 850}}
 	// totalΔ=100, idleΔ=50 → busy = 1 - 50/100 = 50%
-	if got := hostCPUPercent(prev, cur); !approx(got, 50) {
-		t.Errorf("hostCPUPercent = %v, want 50", got)
+	if got := telemetry.HostCPUPercent(prev, cur); !approx(got, 50) {
+		t.Errorf("telemetry.HostCPUPercent = %v, want 50", got)
 	}
 }
 
 func TestHostCPUPercentNoDelta(t *testing.T) {
-	s := topSample{host: &agentpb.HostStats{CpuTotalJiffies: 1000, CpuIdleJiffies: 800}}
-	if got := hostCPUPercent(s, s); got != 0 {
-		t.Errorf("hostCPUPercent = %v, want 0", got)
+	s := telemetry.Sample{Host: &agentpb.HostStats{CpuTotalJiffies: 1000, CpuIdleJiffies: 800}}
+	if got := telemetry.HostCPUPercent(s, s); got != 0 {
+		t.Errorf("telemetry.HostCPUPercent = %v, want 0", got)
 	}
 }
 
 func TestContainerCPUPercent(t *testing.T) {
 	// 1e9 ns of CPU over 1e9 ns of wall time on a 2-core machine = 50% of machine.
-	prev := topSample{containers: map[string]uint64{"a": 0}, takenAtNanos: 0}
-	cur := topSample{containers: map[string]uint64{"a": 1_000_000_000}, takenAtNanos: 1_000_000_000}
-	if got := containerCPUPercent(prev, cur, "a", 2); !approx(got, 50) {
-		t.Errorf("containerCPUPercent = %v, want 50", got)
+	prev := telemetry.Sample{CPUTime: map[string]uint64{"a": 0}, TakenAtNanos: 0}
+	cur := telemetry.Sample{CPUTime: map[string]uint64{"a": 1_000_000_000}, TakenAtNanos: 1_000_000_000}
+	if got := telemetry.ContainerCPUPercent(prev, cur, "a", 2); !approx(got, 50) {
+		t.Errorf("telemetry.ContainerCPUPercent = %v, want 50", got)
 	}
 }
 
@@ -203,12 +205,12 @@ func TestBuildTopRowsSortedByMemoryDesc(t *testing.T) {
 	}
 	mem := map[string]int64{"low": 100, "high": 900}
 	cpu := map[string]float64{"low": 1, "high": 2}
-	rows := buildTopRows(containers, cpu, mem, false /*sortByCPU*/)
+	rows := telemetry.Rows(containers, cpu, mem, false /*sortByCPU*/)
 	if len(rows) != 2 {
 		t.Fatalf("got %d rows, want 2", len(rows))
 	}
-	if rows[0].name != "high" {
-		t.Errorf("first row = %q, want high (mem desc)", rows[0].name)
+	if rows[0].Name != "high" {
+		t.Errorf("first row = %q, want high (mem desc)", rows[0].Name)
 	}
 }
 
@@ -226,20 +228,20 @@ func TestBuildTopRowsMultiServiceGrouping(t *testing.T) {
 	// Per-service stats are keyed appID_serviceName.
 	mem := map[string]int64{"web_api": 100, "web_worker": 200}
 	cpu := map[string]float64{"web_api": 5, "web_worker": 7}
-	rows := buildTopRows(containers, cpu, mem, false)
+	rows := telemetry.Rows(containers, cpu, mem, false)
 	if len(rows) != 3 {
 		t.Fatalf("got %d rows, want 3 (header + 2 services)", len(rows))
 	}
-	if !rows[0].isGroupHeader {
+	if !rows[0].IsGroupHeader {
 		t.Errorf("row 0 should be group header")
 	}
-	if rows[0].memBytes != 300 {
-		t.Errorf("group mem = %d, want 300", rows[0].memBytes)
+	if rows[0].MemoryBytes != 300 {
+		t.Errorf("group mem = %d, want 300", rows[0].MemoryBytes)
 	}
-	if !rows[1].isSubrow || !rows[2].isSubrow {
+	if !rows[1].IsSubrow || !rows[2].IsSubrow {
 		t.Errorf("rows 1,2 should be subrows")
 	}
-	if rows[0].state != agentpb.AppRunningState_RUNNING || rows[1].state != agentpb.AppRunningState_RUNNING {
+	if rows[0].State != agentpb.AppRunningState_RUNNING || rows[1].State != agentpb.AppRunningState_RUNNING {
 		t.Errorf("running states not preserved in rows: %+v", rows)
 	}
 }
@@ -254,17 +256,17 @@ func TestBuildTopJSON(t *testing.T) {
 	containers := []*agentpb.AppContainer{
 		{AppName: "myapp", RunningState: agentpb.AppRunningState_RUNNING},
 	}
-	prev := topSample{
-		host:         &agentpb.HostStats{CpuTotalJiffies: 1000, CpuIdleJiffies: 900, CpuCount: 2, MemTotalBytes: 200, MemAvailableBytes: 150},
-		containers:   map[string]uint64{"myapp": 0},
-		mem:          map[string]int64{"myapp": 50},
-		takenAtNanos: 0,
+	prev := telemetry.Sample{
+		Host:         &agentpb.HostStats{CpuTotalJiffies: 1000, CpuIdleJiffies: 900, CpuCount: 2, MemTotalBytes: 200, MemAvailableBytes: 150},
+		CPUTime:      map[string]uint64{"myapp": 0},
+		Memory:       map[string]int64{"myapp": 50},
+		TakenAtNanos: 0,
 	}
-	cur := topSample{
-		host:         &agentpb.HostStats{CpuTotalJiffies: 1100, CpuIdleJiffies: 950, CpuCount: 2, MemTotalBytes: 200, MemAvailableBytes: 140},
-		containers:   map[string]uint64{"myapp": 500_000_000},
-		mem:          map[string]int64{"myapp": 60},
-		takenAtNanos: 1_000_000_000,
+	cur := telemetry.Sample{
+		Host:         &agentpb.HostStats{CpuTotalJiffies: 1100, CpuIdleJiffies: 950, CpuCount: 2, MemTotalBytes: 200, MemAvailableBytes: 140},
+		CPUTime:      map[string]uint64{"myapp": 500_000_000},
+		Memory:       map[string]int64{"myapp": 60},
+		TakenAtNanos: 1_000_000_000,
 	}
 	out := buildTopJSON(prev, cur, containers)
 	if out.Host.CPUPercent <= 0 {
@@ -286,7 +288,7 @@ func TestBuildTopJSON(t *testing.T) {
 
 func TestBuildTopJSONIncludesMaximumTemperatureAdditively(t *testing.T) {
 	temp := 84.0
-	sample := topSample{host: &agentpb.HostStats{
+	sample := telemetry.Sample{Host: &agentpb.HostStats{
 		ThermalZones: []*agentpb.ThermalZone{{Name: "cpu-thermal", TempC: 72}},
 		Gpus:         []*agentpb.GpuStats{{Index: 0, TempC: &temp}},
 	}}
@@ -313,7 +315,7 @@ func TestBuildTopJSONIncludesMaximumTemperatureAdditively(t *testing.T) {
 }
 
 func TestBuildTopJSONOmitsMaximumTemperatureWithoutReading(t *testing.T) {
-	sample := topSample{host: &agentpb.HostStats{}}
+	sample := telemetry.Sample{Host: &agentpb.HostStats{}}
 	data, err := json.Marshal(buildTopJSON(sample, sample, nil))
 	if err != nil {
 		t.Fatal(err)
@@ -328,17 +330,17 @@ func TestWriteTopPlainSnapshotIncludesStateAndInactiveMetrics(t *testing.T) {
 		{AppName: "active", RunningState: agentpb.AppRunningState_RUNNING},
 		{AppName: "idle", RunningState: agentpb.AppRunningState_STOPPED},
 	}
-	prev := topSample{
-		host:         &agentpb.HostStats{CpuCount: 2},
-		containers:   map[string]uint64{"active": 0},
-		mem:          map[string]int64{"active": 25},
-		takenAtNanos: 0,
+	prev := telemetry.Sample{
+		Host:         &agentpb.HostStats{CpuCount: 2},
+		CPUTime:      map[string]uint64{"active": 0},
+		Memory:       map[string]int64{"active": 25},
+		TakenAtNanos: 0,
 	}
-	cur := topSample{
-		host:         &agentpb.HostStats{CpuCount: 2},
-		containers:   map[string]uint64{"active": 500_000_000},
-		mem:          map[string]int64{"active": 25},
-		takenAtNanos: 1_000_000_000,
+	cur := telemetry.Sample{
+		Host:         &agentpb.HostStats{CpuCount: 2},
+		CPUTime:      map[string]uint64{"active": 500_000_000},
+		Memory:       map[string]int64{"active": 25},
+		TakenAtNanos: 1_000_000_000,
 	}
 
 	var out bytes.Buffer
@@ -365,7 +367,7 @@ func TestWriteTopPlainSnapshotIncludesStateAndInactiveMetrics(t *testing.T) {
 }
 
 func TestWriteTopPlainSnapshotIncludesMaximumTemperature(t *testing.T) {
-	sample := topSample{host: &agentpb.HostStats{
+	sample := telemetry.Sample{Host: &agentpb.HostStats{
 		ThermalZones: []*agentpb.ThermalZone{{Name: "go2/motor/rr-thigh", TempC: 67}},
 	}}
 	var out bytes.Buffer
@@ -383,7 +385,7 @@ func TestTopViewMakesAllAppStatesExplicit(t *testing.T) {
 	m := topModel{
 		width:  100,
 		height: 24,
-		cur: topSample{host: &agentpb.HostStats{MemTotalBytes: 100}, mem: map[string]int64{
+		cur: telemetry.Sample{Host: &agentpb.HostStats{MemTotalBytes: 100}, Memory: map[string]int64{
 			"active": 25,
 		}},
 		havePrev: true,
@@ -413,7 +415,7 @@ func TestTopViewPutsThermalWarningInHeader(t *testing.T) {
 		height:   24,
 		havePrev: true,
 		storage:  &agentpb.DiskPartition{Mountpoint: "/data", TotalBytes: 100, UsedBytes: 20},
-		cur: topSample{host: &agentpb.HostStats{
+		cur: telemetry.Sample{Host: &agentpb.HostStats{
 			MemTotalBytes: 100,
 			ThermalZones: []*agentpb.ThermalZone{
 				{Name: "go2/imu", TempC: 79},
@@ -443,7 +445,7 @@ func TestTopViewKeepsStateVisibleAtSeventyColumns(t *testing.T) {
 		width:            70,
 		height:           18,
 		havePrev:         true,
-		cur:              topSample{host: &agentpb.HostStats{MemTotalBytes: 100}},
+		cur:              telemetry.Sample{Host: &agentpb.HostStats{MemTotalBytes: 100}},
 		cachedContainers: []*agentpb.AppContainer{{AppName: "idle", RunningState: agentpb.AppRunningState_STOPPED}},
 	}
 	m.rebuildRows()
@@ -460,16 +462,16 @@ func TestTopStopKeyStopsParentAppFromServiceRow(t *testing.T) {
 	fake := &topFakeContainerClient{}
 	conn := &grpcclient.AgentConnection{ContainerService: fake}
 	m := newTopModel(context.Background(), conn, 2*time.Second)
-	m.rows = []topRow{
-		{name: "group-app", displayName: "group-app [group]", state: agentpb.AppRunningState_RUNNING},
-		{displayName: "  ↳ worker", state: agentpb.AppRunningState_RUNNING, isSubrow: true},
+	m.rows = []telemetry.Row{
+		{Name: "group-app", IsGroupHeader: true, State: agentpb.AppRunningState_RUNNING},
+		{Service: "worker", State: agentpb.AppRunningState_RUNNING, IsSubrow: true},
 	}
 	m.cursor = 1
 
 	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
 	m = updated.(topModel)
 	if cmd == nil || m.stoppingApp != "group-app" || !strings.Contains(m.actionStatus, "Stopping group-app") {
-		t.Fatalf("stop did not enter pending state: stopping=%q status=%q cmd=%v", m.stoppingApp, m.actionStatus, cmd != nil)
+		t.Fatalf("stop did not enter pending State: stopping=%q status=%q cmd=%v", m.stoppingApp, m.actionStatus, cmd != nil)
 	}
 
 	msg := cmd()
@@ -479,14 +481,14 @@ func TestTopStopKeyStopsParentAppFromServiceRow(t *testing.T) {
 		t.Fatalf("StopContainer calls = %v, want [group-app]", fake.stopCalls)
 	}
 	if m.stoppingApp != "" || m.actionStatus != "Stopped group-app" {
-		t.Fatalf("stop result state: stopping=%q status=%q", m.stoppingApp, m.actionStatus)
+		t.Fatalf("stop result State: stopping=%q status=%q", m.stoppingApp, m.actionStatus)
 	}
 }
 
 func TestTopStopKeyDoesNotCallAlreadyStoppedApp(t *testing.T) {
 	fake := &topFakeContainerClient{}
 	m := newTopModel(context.Background(), &grpcclient.AgentConnection{ContainerService: fake}, 2*time.Second)
-	m.rows = []topRow{{name: "idle", displayName: "idle", state: agentpb.AppRunningState_STOPPED}}
+	m.rows = []telemetry.Row{{Name: "idle", State: agentpb.AppRunningState_STOPPED}}
 
 	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
 	m = updated.(topModel)
@@ -501,7 +503,7 @@ func TestTopStopKeyDoesNotCallAlreadyStoppedApp(t *testing.T) {
 func TestTopSuccessfulPollDoesNotClearStopStatus(t *testing.T) {
 	m := topModel{
 		actionStatus: "Stopping app…",
-		cur:          topSample{host: &agentpb.HostStats{}},
+		cur:          telemetry.Sample{Host: &agentpb.HostStats{}},
 		statsCh:      make(chan topStatsMsg),
 	}
 	updated, _ := m.Update(topStatsMsg{resp: &agentpb.GetResourceStatsResponse{}})
@@ -515,9 +517,9 @@ func TestTopSuccessfulPollDoesNotClearStopStatus(t *testing.T) {
 // nvidia-smi answers "[N/A]". The JSON must omit them and the text renderers
 // must say "shared" instead of "0 B / 0 B" (WDY-1808).
 func TestBuildTopJSON_GPUMemUnsetOmitted(t *testing.T) {
-	mkSample := func() topSample {
-		return topSample{
-			host: &agentpb.HostStats{
+	mkSample := func() telemetry.Sample {
+		return telemetry.Sample{
+			Host: &agentpb.HostStats{
 				CpuCount: 2, MemTotalBytes: 200, MemAvailableBytes: 140,
 				Gpus: []*agentpb.GpuStats{{Name: "NVIDIA Thor", UtilPercent: 85}},
 			},
@@ -559,9 +561,9 @@ func TestFormatGPUMem(t *testing.T) {
 
 // batterySample builds a top sample whose host carries the given battery (nil
 // for a mains-powered device).
-func batterySample(b *agentpb.BatteryStats) topSample {
-	return topSample{
-		host: &agentpb.HostStats{CpuCount: 2, MemTotalBytes: 200, MemAvailableBytes: 140, Battery: b},
+func batterySample(b *agentpb.BatteryStats) telemetry.Sample {
+	return telemetry.Sample{
+		Host: &agentpb.HostStats{CpuCount: 2, MemTotalBytes: 200, MemAvailableBytes: 140, Battery: b},
 	}
 }
 
@@ -686,7 +688,7 @@ func TestTopDiskMountpointSanitizedForTerminal(t *testing.T) {
 	storage := &agentpb.DiskPartition{Mountpoint: "/data\x1b[2J\r\u202e", TotalBytes: 100, UsedBytes: 20}
 	m := topModel{width: 100, height: 24, storage: storage, actionStatus: "Started app\x1b[2J\r\u202e"}
 	var plain bytes.Buffer
-	if err := writeTopPlainSnapshot(&plain, topSample{}, topSample{storage: storage}, nil); err != nil {
+	if err := writeTopPlainSnapshot(&plain, telemetry.Sample{}, telemetry.Sample{Storage: storage}, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, view := range []string{m.View(), plain.String()} {

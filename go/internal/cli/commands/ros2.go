@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"archive/tar"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +14,10 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/ros2"
+
+	rosgraph "github.com/wendylabsinc/wendy/go/ros2/graph"
 
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc/codes"
@@ -173,12 +176,6 @@ func printROS2JSON(v any) error {
 
 // ── inspection commands ─────────────────────────────────────────────
 
-// ros2RMWShort renders an RMW identifier compactly for display, e.g.
-// "rmw_cyclonedds_cpp" -> "cyclonedds".
-func ros2RMWShort(rmw string) string {
-	return strings.TrimSuffix(strings.TrimPrefix(rmw, "rmw_"), "_cpp")
-}
-
 // ros2ShowRMWTags reports whether the results span more than one RMW, so the
 // per-result "[rmw]" tag is shown only on mixed-RMW devices and never clutters
 // the common single-RMW case (WDY-1594).
@@ -235,7 +232,7 @@ func newROS2NodesCmd() *cobra.Command {
 			for _, n := range resp.GetNodes() {
 				line := ros2GraphNodeFQN(n)
 				if showTags && n.GetRmw() != "" {
-					line += "  [" + ros2RMWShort(n.GetRmw()) + "]"
+					line += "  [" + rosgraph.ShortRMW(n.GetRmw()) + "]"
 				}
 				fmt.Println(line)
 			}
@@ -303,7 +300,7 @@ func newROS2TopicsCmd() *cobra.Command {
 			case all && rmwCol:
 				fmt.Fprintln(w, "TOPIC\tTYPE\tPUBS\tSUBS\tRMW")
 				for _, t := range resp.GetTopics() {
-					fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%s\n", t.GetName(), strings.Join(t.GetTypes(), ", "), t.GetPublisherCount(), t.GetSubscriberCount(), ros2RMWShort(t.GetRmw()))
+					fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%s\n", t.GetName(), strings.Join(t.GetTypes(), ", "), t.GetPublisherCount(), t.GetSubscriberCount(), rosgraph.ShortRMW(t.GetRmw()))
 				}
 			case all:
 				fmt.Fprintln(w, "TOPIC\tTYPE\tPUBS\tSUBS")
@@ -313,7 +310,7 @@ func newROS2TopicsCmd() *cobra.Command {
 			case rmwCol:
 				fmt.Fprintln(w, "TOPIC\tTYPE\tRMW")
 				for _, t := range resp.GetTopics() {
-					fmt.Fprintf(w, "%s\t%s\t%s\n", t.GetName(), strings.Join(t.GetTypes(), ", "), ros2RMWShort(t.GetRmw()))
+					fmt.Fprintf(w, "%s\t%s\t%s\n", t.GetName(), strings.Join(t.GetTypes(), ", "), rosgraph.ShortRMW(t.GetRmw()))
 				}
 			default:
 				fmt.Fprintln(w, "TOPIC\tTYPE")
@@ -417,7 +414,7 @@ func newROS2ServicesCmd() *cobra.Command {
 			if rmwCol {
 				fmt.Fprintln(w, "SERVICE\tTYPE\tRMW")
 				for _, s := range resp.GetServices() {
-					fmt.Fprintf(w, "%s\t%s\t%s\n", s.GetName(), strings.Join(s.GetTypes(), ", "), ros2RMWShort(s.GetRmw()))
+					fmt.Fprintf(w, "%s\t%s\t%s\n", s.GetName(), strings.Join(s.GetTypes(), ", "), rosgraph.ShortRMW(s.GetRmw()))
 				}
 			} else {
 				fmt.Fprintln(w, "SERVICE\tTYPE")
@@ -675,7 +672,7 @@ func newROS2ActionCmd() *cobra.Command {
 			if rmwCol {
 				fmt.Fprintln(w, "ACTION\tTYPE\tRMW")
 				for _, a := range resp.GetActions() {
-					fmt.Fprintf(w, "%s\t%s\t%s\n", a.GetName(), strings.Join(a.GetTypes(), ", "), ros2RMWShort(a.GetRmw()))
+					fmt.Fprintf(w, "%s\t%s\t%s\n", a.GetName(), strings.Join(a.GetTypes(), ", "), rosgraph.ShortRMW(a.GetRmw()))
 				}
 			} else {
 				fmt.Fprintln(w, "ACTION\tTYPE")
@@ -749,7 +746,7 @@ func newROS2ActionCmd() *cobra.Command {
 			if err != nil {
 				return ros2RPCError(err)
 			}
-			return drainExecStream(ctx, stream, []string{"action", "send_goal", args[0]}, os.Stdout, os.Stderr)
+			return ros2.DrainExec(ctx, stream, []string{"action", "send_goal", args[0]}, os.Stdout, os.Stderr)
 		},
 	}
 	ros2DomainFlag(sendGoal, &sendDomain)
@@ -791,7 +788,7 @@ goal interactively, ctrl-c its "send_goal" instead.`,
 			if err != nil {
 				return ros2RPCError(err)
 			}
-			return drainExecStream(ctx, stream, fwdArgs, os.Stdout, os.Stderr)
+			return ros2RPCError(ros2.DrainExec(ctx, stream, fwdArgs, os.Stdout, os.Stderr))
 		},
 	}
 	ros2DomainFlag(cancel, &cancelDomain)
@@ -848,7 +845,7 @@ func newROS2LifecycleCmd() *cobra.Command {
 			for _, n := range resp.GetNodes() {
 				line := ros2GraphNodeFQN(n)
 				if showTags && n.GetRmw() != "" {
-					line += "  [" + ros2RMWShort(n.GetRmw()) + "]"
+					line += "  [" + rosgraph.ShortRMW(n.GetRmw()) + "]"
 				}
 				fmt.Println(line)
 			}
@@ -1029,7 +1026,7 @@ func newROS2ComponentCmd() *cobra.Command {
 			for _, c := range resp.GetContainers() {
 				header := c.GetName()
 				if showTags && c.GetRmw() != "" {
-					header += "  [" + ros2RMWShort(c.GetRmw()) + "]"
+					header += "  [" + rosgraph.ShortRMW(c.GetRmw()) + "]"
 				}
 				fmt.Println(header)
 				for _, comp := range c.GetComponents() {
@@ -1441,102 +1438,6 @@ func newROS2BagListCmd() *cobra.Command {
 	}
 }
 
-// bagRecvStream is the minimal interface consumed by downloadAndExtractBag,
-// satisfied by the gRPC grpc.ServerStreamingClient[agentpbv2.ROS2BagChunk]
-// returned by client.DownloadBag.
-type bagRecvStream interface {
-	Recv() (*agentpbv2.ROS2BagChunk, error)
-}
-
-// chunkResult carries the result of a single stream.Recv call.
-type chunkResult struct {
-	chunk *agentpbv2.ROS2BagChunk
-	err   error
-}
-
-// downloadAndExtractBag pumps chunks from stream into a pipe, extracts the
-// resulting tar archive to a temporary directory inside dest, then atomically
-// renames it into place. If extraction fails the pump goroutine is unblocked
-// via pr.CloseWithError and the context cancellation, and the temporary
-// directory is removed.
-func downloadAndExtractBag(ctx context.Context, stream bagRecvStream, dest string) error {
-	// Use a child context so we can signal the pump goroutine on extract error.
-	dlCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	pr, pw := io.Pipe()
-
-	go func() {
-		for {
-			// Run Recv in its own goroutine so we can also select on dlCtx.Done,
-			// allowing the extract-error path to unblock a streaming Recv call that
-			// may not itself inspect the parent context (e.g. in tests or when the
-			// underlying transport is slow to react to cancellation).
-			recv := make(chan chunkResult, 1)
-			go func() {
-				chunk, err := stream.Recv()
-				recv <- chunkResult{chunk, err}
-			}()
-
-			select {
-			case <-dlCtx.Done():
-				pw.CloseWithError(dlCtx.Err())
-				return
-			case r := <-recv:
-				if r.err == io.EOF {
-					pw.Close()
-					return
-				}
-				if r.err != nil {
-					pw.CloseWithError(r.err)
-					return
-				}
-				if _, werr := pw.Write(r.chunk.GetData()); werr != nil {
-					pw.CloseWithError(werr)
-					return
-				}
-			}
-		}
-	}()
-
-	// Extract to a temp directory inside dest so os.Rename is on the same FS.
-	tmpDir, err := os.MkdirTemp(dest, ".bag-download-*")
-	if err != nil {
-		pr.CloseWithError(err)
-		cancel()
-		return err
-	}
-
-	if err := extractROS2BagArchive(pr, tmpDir); err != nil {
-		// Unblock the pump goroutine and clean up the partial temp dir.
-		pr.CloseWithError(err)
-		cancel()
-		_ = os.RemoveAll(tmpDir)
-		return err
-	}
-
-	// Find the single top-level entry (bag directory) written by the extract.
-	entries, err := os.ReadDir(tmpDir)
-	if err != nil {
-		_ = os.RemoveAll(tmpDir)
-		return fmt.Errorf("reading temp extract dir: %w", err)
-	}
-	if len(entries) != 1 {
-		_ = os.RemoveAll(tmpDir)
-		return fmt.Errorf("bag archive must contain exactly one top-level directory, got %d entries", len(entries))
-	}
-	bagName := entries[0].Name()
-	finalPath := filepath.Join(dest, bagName)
-
-	// Atomic rename: tmpDir/bagName → dest/bagName.
-	if err := os.Rename(filepath.Join(tmpDir, bagName), finalPath); err != nil {
-		_ = os.RemoveAll(tmpDir)
-		return fmt.Errorf("renaming bag into place: %w", err)
-	}
-	_ = os.Remove(tmpDir) // remove now-empty temp wrapper dir; ignore error
-	return nil
-}
-
 func newROS2BagDownloadCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "download [name] [dest]",
@@ -1580,7 +1481,7 @@ interactively.`,
 				return ros2RPCError(err)
 			}
 
-			if err := downloadAndExtractBag(dlCtx, stream, dest); err != nil {
+			if err := ros2.DownloadBag(dlCtx, stream, dest); err != nil {
 				return ros2RPCError(err)
 			}
 			cliSuccess("Downloaded bag %q to %s", name, filepath.Join(dest, name))
@@ -1630,51 +1531,6 @@ func pickROS2Bag(ctx context.Context, client *ros2Client) (string, error) {
 	})
 }
 
-// extractROS2BagArchive unpacks the tar stream produced by DownloadBag into
-// dest, rejecting entries that would escape it (SOC2-CC6, NIST-SI-10).
-func extractROS2BagArchive(r io.Reader, dest string) error {
-	tr := tar.NewReader(r)
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("reading bag archive: %w", err)
-		}
-		name := filepath.Clean(hdr.Name)
-		if name == "" || filepath.IsAbs(name) || strings.HasPrefix(name, "..") {
-			return fmt.Errorf("bag archive contains unsafe path %q", hdr.Name)
-		}
-		path := filepath.Join(dest, name)
-		switch hdr.Typeflag {
-		case tar.TypeDir:
-			if err := os.MkdirAll(path, 0o755); err != nil {
-				return err
-			}
-		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				return err
-			}
-			f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
-			if err != nil {
-				return err
-			}
-			if _, err := io.Copy(f, tr); err != nil {
-				if closeErr := f.Close(); closeErr != nil {
-					return errors.Join(err, closeErr)
-				}
-				return err
-			}
-			if err := f.Close(); err != nil {
-				return err
-			}
-		default:
-			// Skip symlinks and special files; bags only contain regular files.
-		}
-	}
-}
-
 // ── escape hatch ────────────────────────────────────────────────────
 
 // stripWendyExecGlobals scans args (the post-positional slice captured by
@@ -1715,57 +1571,6 @@ func stripWendyExecGlobals(args []string) (device string, jsonFlag bool, forward
 		}
 	}
 	return device, jsonFlag, forwarded
-}
-
-// execRecvStream is the minimal interface consumed by drainExecStream, matching
-// grpc.ServerStreamingClient[agentpbv2.ROS2ExecOutput].
-type execRecvStream interface {
-	Recv() (*agentpbv2.ROS2ExecOutput, error)
-}
-
-// drainExecStream reads all messages from stream until io.EOF, forwarding
-// stdout chunks to stdout and stderr chunks to stderr.  It returns an error if:
-//   - the stream closes without a terminal ExitCode frame ("stream ended before
-//     exit status"), which indicates a truncated or aborted stream; or
-//   - the last ExitCode frame reports a non-zero code.
-//
-// It never early-returns on a non-zero code — trailing output is drained first.
-// If ctx is cancelled (e.g. ctrl-c) and Recv returns any error, drainExecStream
-// returns nil — the same clean-stop behaviour as EchoTopic and MonitorHz.
-func drainExecStream(ctx context.Context, stream execRecvStream, args []string, stdout, stderr io.Writer) error {
-	var (
-		sawExitFrame bool
-		lastCode     int32
-	)
-	for {
-		msg, rerr := stream.Recv()
-		if rerr != nil {
-			if ctx.Err() != nil {
-				return nil // user cancelled (ctrl-c) — clean stop, like echo/hz
-			}
-			if rerr == io.EOF {
-				break // normal end — evaluate the exit-frame contract below
-			}
-			return ros2RPCError(rerr)
-		}
-		if len(msg.GetStdout()) > 0 {
-			stdout.Write(msg.GetStdout())
-		}
-		if len(msg.GetStderr()) > 0 {
-			stderr.Write(msg.GetStderr())
-		}
-		if msg.ExitCode != nil {
-			sawExitFrame = true
-			lastCode = *msg.ExitCode
-		}
-	}
-	if !sawExitFrame {
-		return fmt.Errorf("ros2 %s: stream ended before exit status", strings.Join(args, " "))
-	}
-	if lastCode != 0 {
-		return fmt.Errorf("ros2 %s exited with code %d", strings.Join(args, " "), lastCode)
-	}
-	return nil
 }
 
 func newROS2ExecCmd() *cobra.Command {
@@ -1813,7 +1618,7 @@ the ros2 command; use -- to force the rest of the line through unparsed.`,
 			if err != nil {
 				return ros2RPCError(err)
 			}
-			return drainExecStream(ctx, stream, fwdArgs, os.Stdout, os.Stderr)
+			return ros2RPCError(ros2.DrainExec(ctx, stream, fwdArgs, os.Stdout, os.Stderr))
 		},
 	}
 	ros2DomainFlag(cmd, &domain)

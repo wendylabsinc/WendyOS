@@ -2,14 +2,16 @@ package backend
 
 import (
 	"context"
-	logscol "go.opentelemetry.io/proto/otlp/collector/logs/v1"
-	common "go.opentelemetry.io/proto/otlp/common/v1"
-	logsdata "go.opentelemetry.io/proto/otlp/logs/v1"
 	"io"
 	"net"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/telemetry"
+	logscol "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	common "go.opentelemetry.io/proto/otlp/common/v1"
+	logsdata "go.opentelemetry.io/proto/otlp/logs/v1"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -470,7 +472,7 @@ func TestStructuredLogPreservesMetadataAndMultilineBody(t *testing.T) {
 		Body:       &common.AnyValue{Value: &common.AnyValue_StringValue{StringValue: "error\n  stack frame"}},
 		Attributes: []*common.KeyValue{{Key: "service_name", Value: &common.AnyValue{Value: &common.AnyValue_StringValue{StringValue: "api"}}}},
 	}
-	result := desktopLog(record, []*common.KeyValue{{Key: "service.namespace", Value: &common.AnyValue{Value: &common.AnyValue_StringValue{StringValue: "fixture"}}}})
+	result := telemetry.DecodeLog(record, []*common.KeyValue{{Key: "service.namespace", Value: &common.AnyValue{Value: &common.AnyValue_StringValue{StringValue: "fixture"}}}})
 	if result.Timestamp != record.TimeUnixNano || result.Level != LogError || result.Body != "error\n  stack frame" || result.App != "fixture" || result.Service != "api" {
 		t.Fatalf("lost structured log fields: %+v", result)
 	}
