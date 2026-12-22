@@ -20,6 +20,17 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 )
 
+// ErrStorage marks failures from the host credential store. Callers can distinguish
+// an unavailable keychain from an expired login without parsing the host's text.
+var ErrStorage = errors.New("credential store unavailable")
+
+func storageError(err error) error {
+	if err == nil || errors.Is(err, ErrStorage) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrStorage, err)
+}
+
 // CredentialStore is implemented by the browser worker. Credentials are never
 // returned through the UI's request/reply channel.
 type CredentialStore interface {
@@ -61,7 +72,7 @@ func (s *Session) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return s.Store.Save(raw)
+	return storageError(s.Store.Save(raw))
 }
 
 // keyAAD binds a wrapped seed to its tenant and operator, as the console's
@@ -82,7 +93,7 @@ func saveWrapped(store WrappedKeyStore, saved savedSession, key crypto.Signer) e
 	}
 	seed := sk.Bytes()
 	defer clear(seed)
-	return store.SaveWrapped(raw, seed, keyAAD(saved.Profile))
+	return storageError(store.SaveWrapped(raw, seed, keyAAD(saved.Profile)))
 }
 
 // loadWrappedKey unwraps the operator's seed and returns the key as the
@@ -90,7 +101,7 @@ func saveWrapped(store WrappedKeyStore, saved savedSession, key crypto.Signer) e
 func loadWrappedKey(store WrappedKeyStore, p Profile) (string, error) {
 	seed, err := store.LoadKey(keyAAD(p))
 	if err != nil {
-		return "", err
+		return "", storageError(err)
 	}
 	defer clear(seed)
 	sk, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), seed)
@@ -159,7 +170,7 @@ func (s *Session) restore(ctx context.Context, rotate bool) (*Profile, error) {
 	}
 	raw, err := s.Store.Load()
 	if err != nil {
-		return nil, fmt.Errorf("Could not read saved sign-in: %w", err)
+		return nil, fmt.Errorf("Could not read saved sign-in: %w", storageError(err))
 	}
 	if len(raw) == 0 {
 		s.clearLocked()
@@ -175,6 +186,9 @@ func (s *Session) restore(ctx context.Context, rotate bool) (*Profile, error) {
 			return nil, failure.Wrap(errors.New("Saved sign-in is invalid. Sign in again"), failure.AuthenticationRequired, failure.SignIn)
 		}
 		if saved.PrivateKey, err = loadWrappedKey(wrapped, saved.Profile); err != nil {
+			if errors.Is(err, ErrStorage) {
+				return nil, err
+			}
 			return nil, failure.Wrap(errors.New("Saved operator key is invalid. Sign in again"), failure.AuthenticationRequired, failure.SignIn)
 		}
 		saved.Certificate.PemPrivateKey = saved.PrivateKey
@@ -299,7 +313,7 @@ func (s *Session) SignOut(ctx context.Context) error {
 	// may still be another organization's: leave it.
 	if s.Store != nil && s.pendingLocked() == nil {
 		if err := s.Store.Clear(); err != nil {
-			return fmt.Errorf("Could not remove saved sign-in: %w", err)
+			return fmt.Errorf("Could not remove saved sign-in: %w", storageError(err))
 		}
 	}
 	s.clearLocked()
