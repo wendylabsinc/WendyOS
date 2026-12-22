@@ -7,20 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
-	"log"
-	"maps"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
-	"slices"
-	"strconv"
-	"strings"
-
 	"github.com/spf13/cobra"
-
 	liteinstall "github.com/wendylabsinc/wendy/go/installer/lite"
 	"github.com/wendylabsinc/wendy/go/internal/cli/liteprompt"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
@@ -32,6 +19,17 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/processoutput"
 	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"github.com/wendylabsinc/wendy/go/litebuild"
+	"io"
+	"io/fs"
+	"log"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
 )
 
 // liteBuildValue is the install picker value of the entry that builds Wendy

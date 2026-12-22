@@ -3,12 +3,11 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/onboarding"
 	"strings"
 	"testing"
-
-	mcpgo "github.com/mark3labs/mcp-go/mcp"
-	"github.com/wendylabsinc/wendy/go/internal/cli/onboarding"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
 const mcpTestPassword = "hunter2-mcp-secret"

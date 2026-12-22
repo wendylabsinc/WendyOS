@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/wendylabsinc/wendy/go/osimage"
 )
 
 // A cached OS image is used only when it is the image the manifest publishes,
@@ -92,7 +94,7 @@ func cachedImageUsable(path, checksum string) bool {
 		fmt.Printf("Cached image %s is outdated: the published build has changed. Downloading the current build.\n", name)
 	} else {
 		fmt.Printf("Checking cached image %s against the published checksum...\n", name)
-		got, err := sha256File(path)
+		got, err := osimage.SHA256File(path)
 		switch {
 		case err != nil:
 			fmt.Printf("Cached image %s could not be checked (%v). Downloading it again.\n", name, err)
@@ -107,13 +109,12 @@ func cachedImageUsable(path, checksum string) bool {
 	return false
 }
 
-// imageChecksumError reports a finished download that is not the image the
-// manifest describes.
-type imageChecksumError struct{ got, want string }
+type imageChecksumError struct{ cause error }
 
 func (e *imageChecksumError) Error() string {
-	return fmt.Sprintf("the downloaded image does not match the checksum in the manifest (got %s, manifest says %s), so it was not kept; the build may have changed during the download, try again", e.got, e.want)
+	return e.cause.Error() + ", so it was not kept; the build may have changed during the download, try again"
 }
+func (e *imageChecksumError) Unwrap() error { return e.cause }
 
 // verifyDownloadedImage checks the finished download at tmp against the
 // checksum the manifest publishes for it, if any. A file that fails is removed.
@@ -123,14 +124,12 @@ func verifyDownloadedImage(tmp, checksum string) error {
 		return nil
 	}
 	fmt.Println("Verifying the download...")
-	got, err := sha256File(tmp)
-	if err != nil {
+	if err := osimage.Verify(tmp, checksum); err != nil {
 		os.Remove(tmp)
-		return fmt.Errorf("verifying the download: %w", err)
-	}
-	if !strings.EqualFold(got, checksum) {
-		os.Remove(tmp)
-		return &imageChecksumError{got: got, want: checksum}
+		if mismatch, ok := err.(*osimage.ChecksumError); ok {
+			return &imageChecksumError{cause: mismatch}
+		}
+		return err
 	}
 	return nil
 }
@@ -168,7 +167,7 @@ func recheckCachedImage(path, checksum string) error {
 		return nil
 	}
 	fmt.Println("Fast write failed. Checking the cached image before writing all of it...")
-	got, err := sha256File(path)
+	got, err := osimage.SHA256File(path)
 	if err != nil {
 		return fmt.Errorf("checking the cached image: %w", err)
 	}

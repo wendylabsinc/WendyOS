@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/osimage"
 )
 
 // Cached OS images: `wendy os download` writes the cache entry that
@@ -161,7 +163,7 @@ func downloadTestDeviceInfo(seekable bool, checksum string) deviceInfo {
 func installFlashSource(t *testing.T, s *flashSourceServer, dev deviceInfo, noBmap bool) (*flashSource, string) {
 	t.Helper()
 	storage := manifestStorage(dev.Manifest.Versions[downloadTestVersion], StorageUSB, false, "")
-	img, err := getImageInfo(dev.Manifest, downloadTestVersion, storage)
+	img, err := osimage.ResolveImage(dev.Manifest, downloadTestVersion, storage)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +203,7 @@ func TestOSDownloadThenInstallUsesTheCachedImage(t *testing.T) {
 			if tt.zip {
 				published = zipOf(t, s.raw)
 			}
-			// getImageInfo names the public bucket; serve those URLs here.
+			// osimage.ResolveImage names the public bucket; serve those URLs here.
 			downloads := stubImageDownload(t, func() []byte { return published })
 			prompts := stubConfirmRedownload(t, false, nil)
 			checksum := blockChecksum(published)

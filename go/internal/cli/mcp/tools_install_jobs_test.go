@@ -2,10 +2,9 @@ package mcp
 
 import (
 	"context"
-	"testing"
-
-	"github.com/wendylabsinc/wendy/go/internal/cli/onboarding"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/onboarding"
+	"testing"
 )
 
 func TestInstallationJobsUseHostBackendWithoutConnection(t *testing.T) {

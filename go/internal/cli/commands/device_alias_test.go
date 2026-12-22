@@ -5,12 +5,12 @@ package commands
 import (
 	"context"
 	"encoding/json"
+	"github.com/wendylabsinc/wendy/go/onboarding"
+	"github.com/wendylabsinc/wendy/go/osimage"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
-
-	"github.com/wendylabsinc/wendy/go/internal/cli/onboarding"
 )
 
 // masterWithAlias is master.json as the publisher writes it for the AGX eMMC alias.
@@ -44,7 +44,7 @@ func serveManifests(t *testing.T, files map[string]string) {
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 	})
 	fetchInstallMainManifest = func(ctx context.Context, _ int) (*mainManifest, error) {
-		return fetchMainManifestContext(ctx)
+		return osimage.FetchCatalog(ctx)
 	}
 }
 
@@ -62,7 +62,7 @@ func TestApplyDeviceTypeAlias(t *testing.T) {
 		{name: "unknown device passes through", device: "raspberry-pi-5", storage: "sd", wantDevice: "raspberry-pi-5", wantStorage: "sd"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			device, storage, err := applyDeviceTypeAlias(main, tc.device, tc.storage)
+			device, storage, err := osimage.ResolveAlias(main, tc.device, tc.storage)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("error = %v, want %q", err, tc.wantErr)

@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/osimage"
 )
 
 func newTestManifest() *deviceManifest {
@@ -27,9 +29,9 @@ func newTestManifest() *deviceManifest {
 }
 
 func TestGetImageInfoNVMePicksNVMeTriple(t *testing.T) {
-	info, err := getImageInfo(newTestManifest(), "1.0.0", "nvme")
+	info, err := osimage.ResolveImage(newTestManifest(), "1.0.0", "nvme")
 	if err != nil {
-		t.Fatalf("getImageInfo: %v", err)
+		t.Fatalf("osimage.ResolveImage: %v", err)
 	}
 	if info.DownloadURL != gcsBaseURL+"/img/nvme.img.zip" {
 		t.Errorf("DownloadURL = %q", info.DownloadURL)
@@ -43,9 +45,9 @@ func TestGetImageInfoNVMePicksNVMeTriple(t *testing.T) {
 }
 
 func TestGetImageInfoSDPicksSDTriple(t *testing.T) {
-	info, err := getImageInfo(newTestManifest(), "1.0.0", "sd")
+	info, err := osimage.ResolveImage(newTestManifest(), "1.0.0", "sd")
 	if err != nil {
-		t.Fatalf("getImageInfo: %v", err)
+		t.Fatalf("osimage.ResolveImage: %v", err)
 	}
 	if info.ZstURL != gcsBaseURL+"/img/sd.img.zst" || info.BmapURL != gcsBaseURL+"/img/sd.bmap" {
 		t.Errorf("SD triple not selected: %+v", info)
@@ -58,7 +60,7 @@ func TestGetImageInfoRejectsAnUnsupportedInstallMode(t *testing.T) {
 	dm := &deviceManifest{Versions: map[string]deviceVersion{
 		"1.0.0": {InstallMode: "edl", Path: "img/bundle.qcomflash.tar.gz"},
 	}}
-	_, err := getImageInfo(dm, "1.0.0", "sd")
+	_, err := osimage.ResolveImage(dm, "1.0.0", "sd")
 	if err == nil {
 		t.Fatal("an edl-mode version resolved to a writable image")
 	}
@@ -71,9 +73,9 @@ func TestGetImageInfoFallsBackToLegacy(t *testing.T) {
 	dm := &deviceManifest{Versions: map[string]deviceVersion{
 		"1.0.0": {Path: "img/legacy.img.zip", BmapPath: "img/legacy.bmap"},
 	}}
-	info, err := getImageInfo(dm, "1.0.0", "nvme")
+	info, err := osimage.ResolveImage(dm, "1.0.0", "nvme")
 	if err != nil {
-		t.Fatalf("getImageInfo: %v", err)
+		t.Fatalf("osimage.ResolveImage: %v", err)
 	}
 	if info.DownloadURL != gcsBaseURL+"/img/legacy.img.zip" || info.BmapURL != gcsBaseURL+"/img/legacy.bmap" {
 		t.Errorf("legacy fallback not used: %+v", info)

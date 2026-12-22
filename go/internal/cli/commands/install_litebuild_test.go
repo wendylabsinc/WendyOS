@@ -7,6 +7,15 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	tea "github.com/charmbracelet/bubbletea"
+	liteinstall "github.com/wendylabsinc/wendy/go/installer/lite"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/espidftoolchain"
+	"github.com/wendylabsinc/wendy/go/internal/shared/processoutput"
+	"github.com/wendylabsinc/wendy/go/litebuild"
+	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
+	"google.golang.org/protobuf/proto"
 	"io"
 	"os"
 	"os/exec"
@@ -16,17 +25,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	tea "github.com/charmbracelet/bubbletea"
-	"google.golang.org/protobuf/proto"
-
-	liteinstall "github.com/wendylabsinc/wendy/go/installer/lite"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/espidftoolchain"
-	"github.com/wendylabsinc/wendy/go/internal/shared/processoutput"
-	"github.com/wendylabsinc/wendy/go/litebuild"
-	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 )
 
 // TestInstallPickerLiteBuildFirst checks that the configurator entry is the

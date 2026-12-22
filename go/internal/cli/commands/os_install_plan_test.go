@@ -4,10 +4,9 @@ package commands
 
 import (
 	"context"
+	"github.com/wendylabsinc/wendy/go/onboarding"
 	"strings"
 	"testing"
-
-	"github.com/wendylabsinc/wendy/go/internal/cli/onboarding"
 )
 
 func TestInstallPlanRoutesAndValidatesBeforeWriting(t *testing.T) {

@@ -6,12 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/shared/bootcheck"
+	"github.com/wendylabsinc/wendy/go/onboarding"
+	"github.com/wendylabsinc/wendy/go/osimage"
 	"os"
 	"runtime"
 	"time"
-
-	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/cli/onboarding"
 )
 
 func installDrives() ([]onboarding.Drive, error) {
@@ -28,7 +29,7 @@ func installDrives() ([]onboarding.Drive, error) {
 
 func planOSInstall(ctx context.Context, opts onboarding.Options) (*onboarding.Plan, error) {
 	resolve := func(device, version string, nightly bool, pr int) (*deviceManifest, string, error) {
-		return resolveDeviceArtifactContext(ctx, device, version, nightly, pr)
+		return osimage.ResolveVersion(ctx, device, version, nightly, pr)
 	}
 	return buildInstallPlan(ctx, opts, resolve, installDrives)
 }
@@ -103,7 +104,7 @@ func buildInstallPlan(ctx context.Context, o onboarding.Options, resolve func(st
 	if !ok {
 		return nil, fmt.Errorf("version %s not found for %s", ver, o.DeviceType)
 	}
-	if err := checkInstallMode(ver, v.InstallMode); err != nil {
+	if err := osimage.CheckInstallMode(ver, v.InstallMode); err != nil {
 		return nil, err
 	}
 	p.Version, p.Storage = ver, o.Storage
@@ -141,7 +142,7 @@ func buildInstallPlan(ctx context.Context, o onboarding.Options, resolve func(st
 			if p.Storage != "nvme" && !(o.DeviceType == orinDeviceType && p.Storage == "emmc") {
 				return nil, fmt.Errorf("unsupported recovery storage %q for %s", p.Storage, o.DeviceType)
 			}
-			artifact, err := getRecoveryFlashpackInfo(dm, o.DeviceType, ver, p.Storage)
+			artifact, err := osimage.ResolveFlashpack(dm, o.DeviceType, ver, p.Storage)
 			if err != nil {
 				return nil, err
 			}
@@ -168,9 +169,9 @@ func buildInstallPlan(ctx context.Context, o onboarding.Options, resolve func(st
 		p.Command = append(p.Command, "--rootfs-only")
 	}
 	if o.RootfsOnly && v.InstallMode == "recovery" {
-		artifact, err = getRootfsOnlyImageInfo(dm, ver, p.Storage)
+		artifact, err = osimage.ResolveRootfsOnly(dm, ver, p.Storage)
 	} else {
-		artifact, err = getImageInfo(dm, ver, p.Storage)
+		artifact, err = osimage.ResolveImage(dm, ver, p.Storage)
 	}
 	if err != nil {
 		return nil, err
@@ -237,7 +238,7 @@ func newOSInstallVerifyCmd() *cobra.Command {
 			if os.Getenv("WENDY_AGENT_SOCKET") != "" {
 				return fmt.Errorf("run installation verification from the host, without WENDY_AGENT_SOCKET overriding the target")
 			}
-			v, err := onboarding.Verify(cmd.Context(), o, connectMCPDevice)
+			v, err := bootcheck.Verify(cmd.Context(), o, connectMCPDevice)
 			if err != nil {
 				return err
 			}

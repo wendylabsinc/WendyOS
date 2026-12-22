@@ -1,15 +1,17 @@
 package commands
 
+import "github.com/wendylabsinc/wendy/go/osimage"
+
 import "testing"
 
 func TestPRBasePath(t *testing.T) {
-	if got := prBasePath(123); got != "pr/123/" {
-		t.Fatalf("prBasePath(123) = %q", got)
+	if got := osimage.PRBasePath(123); got != "pr/123/" {
+		t.Fatalf("osimage.PRBasePath(123) = %q", got)
 	}
 }
 
 // TestPRDeviceVersion pins the version-resolution rule that getAvailablePRDevices
-// (install path) and getPROTAInfoForDeviceType (update path) must share: prefer
+// (install path) and osimage.PROTA (update path) must share: prefer
 // Latest, falling back to LatestNightly. The publish-pr job always writes PR
 // master manifests with --nightly, so every real PR device entry has
 // Latest == "" and LatestNightly == "pr-N" — hitting the fallback branch is the
@@ -41,8 +43,8 @@ func TestPRDeviceVersion(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := prDeviceVersion(tc.dev); got != tc.want {
-				t.Fatalf("prDeviceVersion(%+v) = %q, want %q", tc.dev, got, tc.want)
+			if got := osimage.PRVersion(tc.dev); got != tc.want {
+				t.Fatalf("osimage.PRVersion(%+v) = %q, want %q", tc.dev, got, tc.want)
 			}
 		})
 	}

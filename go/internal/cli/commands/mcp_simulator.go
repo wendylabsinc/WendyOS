@@ -11,6 +11,7 @@ import (
 	goruntime "runtime"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
+	"github.com/wendylabsinc/wendy/go/osimage"
 	"github.com/wendylabsinc/wendy/go/simulator"
 )
 
@@ -124,7 +125,7 @@ func createMCPSimulator(ctx context.Context, store *vm.Store, opts simulator.Cre
 // The standalone CLI's downloader owns a terminal progress program. MCP uses
 // explicit contexts and file streams so stdout remains the JSON-RPC channel.
 func fetchMCPSimulatorImage(ctx context.Context, arch vm.Arch, version string) (string, string, func(), error) {
-	manifest, err := fetchMainManifestContext(ctx)
+	manifest, err := osimage.FetchCatalog(ctx)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -139,11 +140,11 @@ func fetchMCPSimulatorImage(ctx context.Context, arch vm.Arch, version string) (
 	if version == "" {
 		return "", "", nil, fmt.Errorf("no stable simulator release published; provide a version or local image")
 	}
-	dm, err := fetchDeviceManifestContext(ctx, device.ManifestPath)
+	dm, err := osimage.FetchManifest(ctx, device.ManifestPath)
 	if err != nil {
 		return "", "", nil, err
 	}
-	info, err := getImageInfo(dm, version, vmStorageKey)
+	info, err := osimage.ResolveImage(dm, version, vmStorageKey)
 	if err != nil {
 		return "", "", nil, err
 	}

@@ -13,12 +13,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/arduinotoolchain"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/arduinotoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
+	"github.com/wendylabsinc/wendy/go/osimage"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
@@ -194,7 +195,7 @@ func mcuSourceHash(sketchDir, profile string) (string, error) {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		sum, err := sha256File(path)
+		sum, err := osimage.SHA256File(path)
 		if err != nil {
 			return err
 		}
@@ -285,7 +286,7 @@ func mcuImage(path string) (*agentpbv2.ArduinoImage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("microcontroller image: %w", err)
 	}
-	sum, err := sha256File(path)
+	sum, err := osimage.SHA256File(path)
 	if err != nil {
 		return nil, fmt.Errorf("hashing %s: %w", path, err)
 	}

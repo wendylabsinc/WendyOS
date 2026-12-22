@@ -20,6 +20,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
 	"os"
 	"strings"
 	"sync"
@@ -32,7 +33,7 @@ import (
 )
 
 // FileName is the access file inside the agent's config directory.
-const FileName = "trusted-keys.json"
+const FileName = wendyconf.OwnerKeysFile
 
 // AddedByInstall is the added_by value of a key seeded by the installer.
 const AddedByInstall = "install"

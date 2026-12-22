@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/osupdate"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/protobuf/encoding/protojson"
 )
@@ -39,7 +39,7 @@ type OSUpdateSnapshot struct {
 	RestartSupported bool `json:"restartSupported"`
 }
 
-func (b *Backend) CheckOSRelease(session uint64) (*commands.DesktopOSRelease, error) {
+func (b *Backend) CheckOSRelease(session uint64) (*osupdate.Release, error) {
 	ctx, done := b.begin()
 	if session == 0 {
 		done()
@@ -50,7 +50,7 @@ func (b *Backend) CheckOSRelease(session uint64) (*commands.DesktopOSRelease, er
 		done()
 		return nil, err
 	}
-	info, err := commands.DesktopOSReleaseIdentity(ctx, conn)
+	info, err := osupdate.ReleaseIdentity(ctx, conn.AgentService)
 	// The public catalog can take tens of seconds on a slow network. Fetch it
 	// without the request lock; the lookup still ends with this connection.
 	life := b.life
@@ -58,7 +58,7 @@ func (b *Backend) CheckOSRelease(session uint64) (*commands.DesktopOSRelease, er
 	if err != nil {
 		return nil, err
 	}
-	return commands.DesktopResolveOSRelease(life, info)
+	return osupdate.ResolveRelease(life, info)
 }
 
 // PrepareMobileOSUpdate admits one foreground request before it enters the

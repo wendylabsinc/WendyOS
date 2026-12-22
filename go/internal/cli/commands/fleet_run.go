@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/rollout"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile/gpu"
@@ -185,24 +186,30 @@ func runFleetRun(ctx context.Context, opts runOptions, group, cloudGRPC, brokerU
 // builder contention). It honors opts.keepGoing: when false it stops at the
 // first failure. Returns per-device results and a failure count.
 func deployToTargets(ctx context.Context, targets []fleetTarget, cwd string, appCfg *appconfig.AppConfig, opts runOptions) (results []fleetRunResult, failures int) {
-	results = make([]fleetRunResult, 0, len(targets))
-	for _, target := range targets {
-		res := fleetRunResult{Device: target.Name}
+	attempts, stopped := rollout.Run(ctx, targets, opts.keepGoing, func(ctx context.Context, target fleetTarget) error {
 		fmt.Printf("\n── %s ──\n", target.Name)
-
-		if derr := deployToTarget(ctx, target, cwd, appCfg, opts); derr != nil {
-			res.Error = derr.Error()
-			failures++
-			results = append(results, res)
-			fmt.Fprintf(os.Stderr, "  ✗ %s: %v\n", target.Name, derr)
-			if !opts.keepGoing {
-				// Surface the failure but return what we have so callers can report.
-				return results, failures
-			}
-			continue
+		err := deployToTarget(ctx, target, cwd, appCfg, opts)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "  ✗ %s: %v\n", target.Name, err)
 		}
-		res.OK = true
-		results = append(results, res)
+		return err
+	})
+	results = make([]fleetRunResult, 0, len(attempts))
+	for _, attempt := range attempts {
+		result := fleetRunResult{Device: attempt.Target.Name, OK: attempt.Err == nil}
+		if attempt.Err != nil {
+			result.Error = attempt.Err.Error()
+			failures++
+		}
+		results = append(results, result)
+	}
+	if stopped != nil {
+		// The CLI result schema has only success/error. Explicitly mark targets
+		// skipped by cancellation so the summary cannot count them as deployed.
+		for _, target := range targets[len(attempts):] {
+			results = append(results, fleetRunResult{Device: target.Name, Error: stopped.Error()})
+			failures++
+		}
 	}
 	return results, failures
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/osimage"
 )
 
 // confirmRedownloadFn asks whether to replace a cached download; a seam for tests.
@@ -79,7 +80,7 @@ func downloadOSVersion(selectedKey string, dev deviceInfo, version, flagStorage 
 	storage := defaultManifestStorage(v)
 
 	// Validate version exists in manifest before touching the filesystem.
-	imgInfo, err := getImageInfo(dev.Manifest, version, storage)
+	imgInfo, err := osimage.ResolveImage(dev.Manifest, version, storage)
 	if err != nil {
 		return fmt.Errorf("getting image info: %w", err)
 	}

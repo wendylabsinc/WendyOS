@@ -16,6 +16,7 @@ import (
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
+	"github.com/wendylabsinc/wendy/go/osimage"
 	"github.com/wendylabsinc/wendy/go/simulator"
 )
 
@@ -966,9 +967,9 @@ func fetchPublishedVMImage(arch vm.Arch, version string, nightly bool, pr int) (
 
 func fetchPublishedVMImageContext(ctx context.Context, arch vm.Arch, version string, nightly bool, pr int) (string, string, func(), error) {
 	board := arch.BoardID()
-	fetchMain := func() (*mainManifest, error) { return fetchMainManifestContext(ctx) }
+	fetchMain := func() (*mainManifest, error) { return osimage.FetchCatalog(ctx) }
 	if pr > 0 {
-		fetchMain = func() (*mainManifest, error) { return fetchPRMainManifestContext(ctx, pr) }
+		fetchMain = func() (*mainManifest, error) { return osimage.FetchPRCatalog(ctx, pr) }
 	}
 	mm, err := fetchMain()
 	if err != nil {
@@ -986,7 +987,7 @@ func fetchPublishedVMImageContext(ctx context.Context, arch vm.Arch, version str
 	// LatestNightly.
 	ver := version
 	if pr > 0 {
-		ver = prDeviceVersion(dev)
+		ver = osimage.PRVersion(dev)
 	} else if ver == "" {
 		ver = dev.Latest
 		if nightly && dev.LatestNightly != "" {
@@ -997,11 +998,11 @@ func fetchPublishedVMImageContext(ctx context.Context, arch vm.Arch, version str
 		return "", "", nil, fmt.Errorf("no %s release published yet; retry with --nightly, or build one and pass --image", board)
 	}
 
-	dm, err := fetchDeviceManifestContext(ctx, dev.ManifestPath)
+	dm, err := osimage.FetchManifest(ctx, dev.ManifestPath)
 	if err != nil {
 		return "", "", nil, err
 	}
-	info, err := getImageInfo(dm, ver, vmStorageKey)
+	info, err := osimage.ResolveImage(dm, ver, vmStorageKey)
 	if err != nil {
 		return "", "", nil, err
 	}
