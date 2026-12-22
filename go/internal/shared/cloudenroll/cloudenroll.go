@@ -1,8 +1,7 @@
 // Package cloudenroll holds the operator-signed device enrollment mint shared
 // by the live `wendy device enroll`, the `wendy os install --pre-enroll` bake,
-// and the MCP enroll tool. It lives outside cli/commands because cli/mcp cannot
-// import cli/commands (commands imports mcp), and all three need the same EAB
-// mint against DeviceEnrollmentService.EnrollDevice.
+// and the MCP enroll tool. All three use DeviceEnrollmentService.EnrollDevice
+// to mint the same type of external account binding.
 package cloudenroll
 
 import (

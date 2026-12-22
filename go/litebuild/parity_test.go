@@ -33,7 +33,7 @@ import (
 // It needs git, network and a Python with PyYAML, so it runs only with
 // WENDY_LITE_PARITY=1. Then a missing tool is a failure, not a skip:
 //
-//	WENDY_LITE_PARITY=1 go test ./internal/cli/litebuild -run TestPythonParity
+//	WENDY_LITE_PARITY=1 go test ./litebuild -run TestPythonParity
 //
 // By default it clones the wendy-lite version that the CLI builds by
 // default, the latest release (see ResolveSource), and makes a Python

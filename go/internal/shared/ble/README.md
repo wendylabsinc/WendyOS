@@ -15,15 +15,13 @@ Four subpackages, each free of any Wendy identifier:
 4. [`permission`](permission/) — checks OS Bluetooth permission before a scan or connection touches
    the platform BLE stack for the first time.
 
-Wendy protocol clients live in [`management`](management/), along with their UUIDs, PSMs and framing.
-**Adding a Wendy identifier to `central`,
-`scan` or `bluez` is the change to push back on**; a `shared/models` or `shared/certs` import into
-one of them would be the first sign of it. (`WENDY_BT_ADAPTER`, the controller override `bluez`
-honors, is the single deliberate exception — it has to match the name the agent already reads.)
+The [management clients](management/) own provisioning, agent commands and
+protocol framing. Keep device identifiers, certificates and protocol models
+out of the transport packages. The BlueZ adapter override uses the same
+`WENDY_BT_ADAPTER` environment variable as the agent.
 
-There is one Wendy file at the root of this directory: `lite_info.go`, the Wendy Lite GATT info
-service. `shared/discovery` reads a board's L2CAP PSM from it without importing `management`. It is
-outside `central/` and `scan/` for the reason above, and nothing else should join it.
+Discovery uses [the Lite information service](lite_info.go) to read a board's
+L2CAP PSM before it opens a management session.
 
 **This package must never import `shared/discovery`**, which imports it.
 
@@ -172,7 +170,7 @@ returned conn closes the underlying BLE connection.
 * `LocalAddr`/`RemoteAddr` are placeholders (`"ble-l2cap"` / `"ble"`).
 
 The TLS config that runs over this is the caller's business. Wendy's is
-`ble.NewClientTLSConfig` in [`management`](management/): it sets `InsecureSkipVerify: true`
+`ble.NewClientTLSConfig` in [the management package](management/): it sets `InsecureSkipVerify: true`
 — there is no hostname to verify over L2CAP, and ML-DSA chain certs don't parse in Go's built-in
 verifier — and performs real validation in a `VerifyConnection` callback from `shared/certs`. That
 function depends on the Wendy PKI, which is exactly why it is not here.
