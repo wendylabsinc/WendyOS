@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/containerops"
 	"io"
 	"os"
 	"os/signal"
@@ -23,9 +24,9 @@ import (
 	"google.golang.org/grpc/status"
 	"gopkg.in/yaml.v3"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -1765,15 +1766,7 @@ func composeStartAndStream(runCtx context.Context, runCancel context.CancelFunc,
 
 			var outStream containerOutputStream
 			attached := false
-			attachStream, streamErr := conn.ContainerService.AttachContainer(contextWithPostStartAgentHook(runCtx, svcCfg))
-			if streamErr == nil {
-				streamErr = attachStream.Send(&agentpb.AttachContainerRequest{
-					RequestType: &agentpb.AttachContainerRequest_AppName{AppName: containerID},
-				})
-				// Compose never forwards stdin; half-close the send side so the
-				// container sees stdin EOF instead of hanging on a read.
-				_ = attachStream.CloseSend()
-			}
+			attachStream, streamErr := containerops.AttachOutput(contextWithPostStartAgentHook(runCtx, svcCfg), conn.ContainerService, containerID)
 			if streamErr != nil {
 				s, err := openStart()
 				if err != nil {

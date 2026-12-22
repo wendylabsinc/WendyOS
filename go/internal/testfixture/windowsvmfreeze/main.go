@@ -14,7 +14,7 @@ import (
 	diskfs "github.com/diskfs/go-diskfs"
 	"github.com/diskfs/go-diskfs/filesystem"
 	"github.com/diskfs/go-diskfs/partition/gpt"
-	"github.com/wendylabsinc/wendy/go/internal/cli/vm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 )
 
 // WendyOS-Builder tag 0.21.0: meta-vm-extensions/files/wic/vm-grubAB-aa64.cfg.

@@ -47,7 +47,7 @@ jobs:
         # tests depend on localhost and DNS behaviour that differs on these
         # GitHub-hosted runners, so this job runs only the simulator tests.
         run: |
-          go test ./go/internal/cli/vm ./go/internal/cli/mcp ./go/internal/shared/appconfig ./go/simulator/... -count=1 -timeout=180s
+          go test ./go/internal/shared/vm ./go/internal/cli/mcp ./go/internal/shared/appconfig ./go/simulator/... -count=1 -timeout=180s
           go test ./go/internal/cli/commands -run 'Robot|SO101|Simulator|VMCreate' -count=1 -timeout=180s
       - name: Build the shipped runtime on the native CPU architecture
         run: docker build -t so101-ci go/simulator/so101

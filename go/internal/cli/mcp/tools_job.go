@@ -7,7 +7,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
-	"github.com/wendylabsinc/wendy/go/internal/cli/jobops"
+	"github.com/wendylabsinc/wendy/go/jobops"
 )
 
 func (s *mcpServer) registerJobTools(srv *server.MCPServer) {

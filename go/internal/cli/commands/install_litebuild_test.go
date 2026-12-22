@@ -20,11 +20,12 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/espidftoolchain"
-	"github.com/wendylabsinc/wendy/go/internal/cli/litebuild"
-	"github.com/wendylabsinc/wendy/go/internal/cli/processoutput"
+	liteinstall "github.com/wendylabsinc/wendy/go/installer/lite"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/espidftoolchain"
+	"github.com/wendylabsinc/wendy/go/internal/shared/processoutput"
+	"github.com/wendylabsinc/wendy/go/litebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 )
 
@@ -171,14 +172,14 @@ func TestLiteBuildStepsCompanionErrors(t *testing.T) {
 func TestCheckLiteCompanionHost(t *testing.T) {
 	companion := liteBuild{companionIDF: "v6.0.3"}
 	for _, goos := range []string{"darwin", "linux"} {
-		if err := checkLiteCompanionHost(goos, companion); err != nil {
+		if err := liteinstall.CheckCompanionHost(goos, companion.companionIDF); err != nil {
 			t.Errorf("%s: %v, want nil", goos, err)
 		}
 	}
-	if err := checkLiteCompanionHost("windows", companion); err == nil || !strings.Contains(err.Error(), "only on macOS and Linux") {
+	if err := liteinstall.CheckCompanionHost("windows", companion.companionIDF); err == nil || !strings.Contains(err.Error(), "only on macOS and Linux") {
 		t.Errorf("windows: %v, want the macOS and Linux error", err)
 	}
-	if err := checkLiteCompanionHost("windows", liteBuild{}); err != nil {
+	if err := liteinstall.CheckCompanionHost("windows", ""); err != nil {
 		t.Errorf("windows without companion: %v, want nil", err)
 	}
 }
@@ -836,8 +837,8 @@ func TestLiteBuildEnrollmentCapabilities(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "config", "sdkconfig.json"), []byte(tc.config), 0600); err != nil {
 			t.Fatal(err)
 		}
-		err := checkLiteBuildEnrollment(dir)
-		if (tc.want && err != nil) || (!tc.want && !errors.Is(err, errLiteBuildCannotEnroll)) {
+		err := liteinstall.CheckBuildEnrollment(dir)
+		if (tc.want && err != nil) || (!tc.want && !errors.Is(err, liteinstall.ErrCannotEnroll)) {
 			t.Fatalf("capability for %s: got %v, want enrollment supported = %v", tc.config, err, tc.want)
 		}
 	}
@@ -869,8 +870,8 @@ func TestLiteBuildProvisioningBeforeCompilation(t *testing.T) {
 		{name: "skip", mode: preEnrollSkip},
 		{name: "choose Cloud", mode: preEnrollAuto, accessChoice: accessCloud, wantEnroll: true},
 		{name: "choose open", mode: preEnrollAuto, accessChoice: accessOpen},
-		{name: "Wi-Fi disabled", defaults: []string{"CONFIG_WENDY_WIFI_ENABLED=n"}, mode: preEnrollForced, wantErr: errLiteBuildCannotEnroll},
-		{name: "PKI disabled", defaults: []string{"# CONFIG_WENDY_PKI is not set"}, mode: preEnrollChosen, wantErr: errLiteBuildCannotEnroll},
+		{name: "Wi-Fi disabled", defaults: []string{"CONFIG_WENDY_WIFI_ENABLED=n"}, mode: preEnrollForced, wantErr: liteinstall.ErrCannotEnroll},
+		{name: "PKI disabled", defaults: []string{"# CONFIG_WENDY_PKI is not set"}, mode: preEnrollChosen, wantErr: liteinstall.ErrCannotEnroll},
 		{name: "Cloud disabled", defaults: []string{"CONFIG_WENDY_CLOUD=y", "CONFIG_WENDY_CLOUD=n"}, mode: preEnrollAuto},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

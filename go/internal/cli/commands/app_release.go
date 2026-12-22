@@ -11,7 +11,6 @@ import (
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
@@ -98,27 +97,11 @@ func validateReleaseTag(tag string) error {
 	return nil
 }
 
-// createAppRelease creates release tag of appID; defaults is its default
-// configuration (empty: none) and required the settings a deployment must
-// give a value (wendy.json requiredEnv).
 func createAppRelease(ctx context.Context, conn grpc.ClientConnInterface, auth *config.AuthConfig, tenant, appID, tag, defaults string, required []string) (string, error) {
-	release := new(cloudpb.AppRelease)
-	err := cloudrequest.Invoke(ctx, conn, auth, cloudpb.DeploymentService_CreateAppRelease_FullMethodName,
-		&cloudpb.CreateAppReleaseRequest{AppId: appID, OrganizationId: tenant, Name: tag, ReleaseType: cloudpb.ReleaseType_CONTAINER, DefaultConfigJson: defaults, RequiredConfigNames: required}, release)
-	if err != nil {
-		return "", fmt.Errorf("creating release %s of %s: %w", tag, appID, err)
-	}
-	if release.GetId() == "" {
-		return "", fmt.Errorf("creating release %s of %s: Cloud returned no release id", tag, appID)
-	}
-	return release.GetId(), nil
+	return cloudsession.NewReleaseCatalog(conn, auth, tenant).Create(ctx, appID, tag, defaults, required)
 }
-
-// setAppReleaseDigest records the digest. UpdateAppRelease replaces the name
-// too, so the tag is sent again.
 func setAppReleaseDigest(ctx context.Context, conn grpc.ClientConnInterface, auth *config.AuthConfig, id, tag, digest string) error {
-	return cloudrequest.Invoke(ctx, conn, auth, cloudpb.DeploymentService_UpdateAppRelease_FullMethodName,
-		&cloudpb.UpdateAppReleaseRequest{Id: id, Name: tag, ImageDigest: digest}, new(cloudpb.AppRelease))
+	return cloudsession.NewReleaseCatalog(conn, auth, "").SetDigest(ctx, id, tag, digest)
 }
 
 // errRecordReleaseUnsupported refuses --record-release before anything is

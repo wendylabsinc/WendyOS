@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
-	"github.com/wendylabsinc/wendy/go/internal/cli/vm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 )
 
 func TestVMStorageReportsCapacityAndVolumeBeforeDownload(t *testing.T) {

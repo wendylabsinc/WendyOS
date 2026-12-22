@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/vm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 )
 
 var createTourVMFn = func(ctx context.Context, out io.Writer, name string) error {

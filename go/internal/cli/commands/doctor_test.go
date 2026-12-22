@@ -17,7 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
-	"github.com/wendylabsinc/wendy/go/internal/cli/vm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 )
 
 func doctorTestDeps(t *testing.T) doctorDeps {

@@ -21,15 +21,17 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/buildlog"
-	"github.com/wendylabsinc/wendy/go/internal/cli/espidftoolchain"
-	"github.com/wendylabsinc/wendy/go/internal/cli/litebuild"
-	"github.com/wendylabsinc/wendy/go/internal/cli/processoutput"
+	liteinstall "github.com/wendylabsinc/wendy/go/installer/lite"
+	"github.com/wendylabsinc/wendy/go/internal/cli/liteprompt"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildlog"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/espidftoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
+	"github.com/wendylabsinc/wendy/go/internal/shared/processoutput"
 	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
+	"github.com/wendylabsinc/wendy/go/litebuild"
 )
 
 // liteBuildValue is the install picker value of the entry that builds Wendy
@@ -224,7 +226,7 @@ func liteBuildGiven(m *litebuild.Model, attrs, required map[string]string) (map[
 // noTerminalPrompter answers no question: without a terminal, every
 // question needs a --build-attr flag.
 type noTerminalPrompter struct {
-	litebuild.TUIPrompter // for Info
+	liteprompt.TUIPrompter // for Info
 }
 
 func (p *noTerminalPrompter) Select(q litebuild.Question) (int, error) {
@@ -336,10 +338,10 @@ func runLiteBuild(ctx context.Context, o liteBuildOptions) error {
 	var payload []byte
 	o.beforeBuild = func(defaults []string) (bool, error) {
 		preOpts := o.preOpts
-		if liteDefaultsDisableEnrollment(defaults) {
+		if liteinstall.DefaultsDisableEnrollment(defaults) {
 			switch preOpts.mode {
 			case preEnrollForced, preEnrollChosen:
-				return false, errLiteBuildCannotEnroll
+				return false, liteinstall.ErrCannotEnroll
 			case preEnrollAuto:
 				preOpts.mode = preEnrollSkip
 			}
@@ -388,46 +390,6 @@ type liteFirmware struct {
 	// companion is the firmware of the board's radio chip, which the device
 	// installs; nil when the board has none.
 	companion *liteCompanionDownload
-}
-
-var errLiteBuildCannotEnroll = errors.New("this Wendy Lite build cannot enroll in Wendy Cloud; choose a build with PKI, Cloud and Wi-Fi enabled or install with --pre-enroll=false")
-
-// liteDefaultsDisableEnrollment checks the configurator's explicit choices.
-// Omitted options inherit Kconfig defaults. Check the compiled settings when
-// enrollment was requested, since dependencies can affect the effective values.
-func liteDefaultsDisableEnrollment(defaults []string) bool {
-	for _, key := range []string{"CONFIG_WENDY_PKI", "CONFIG_WENDY_CLOUD", "CONFIG_WENDY_WIFI_ENABLED"} {
-		for _, line := range slices.Backward(defaults) {
-			if line == key+"=n" || line == "# "+key+" is not set" {
-				return true
-			}
-			if strings.HasPrefix(line, key+"=") {
-				break
-			}
-		}
-	}
-	return false
-}
-
-// checkLiteBuildEnrollment mirrors the capability reported by Wendy Lite firmware.
-// ESP-IDF writes the effective Kconfig values after applying all defaults.
-func checkLiteBuildEnrollment(buildDir string) error {
-	data, err := os.ReadFile(filepath.Join(buildDir, "config", "sdkconfig.json"))
-	if err != nil {
-		return fmt.Errorf("reading built firmware enrollment capabilities: %w", err)
-	}
-	var options struct {
-		PKI   bool `json:"WENDY_PKI"`
-		Cloud bool `json:"WENDY_CLOUD"`
-		WiFi  bool `json:"WENDY_WIFI_ENABLED"`
-	}
-	if err := json.Unmarshal(data, &options); err != nil {
-		return fmt.Errorf("reading built firmware enrollment capabilities: %w", err)
-	}
-	if !options.PKI || !options.Cloud || !options.WiFi {
-		return errLiteBuildCannotEnroll
-	}
-	return nil
 }
 
 // buildLiteFirmware returns the merged image and releases the build cache before flashing.
@@ -479,12 +441,12 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (_ *liteFirmware
 	if answersErr == nil && interactive && saveAnswers {
 		configurator.Previous = litebuild.LoadAnswers(model, answersPath)
 	}
-	var prompter litebuild.Prompter = &litebuild.TUIPrompter{In: os.Stdin, Out: os.Stderr}
+	var prompter litebuild.Prompter = &liteprompt.TUIPrompter{In: os.Stdin, Out: os.Stderr}
 	switch {
 	case o.simulator != "":
-		prompter = &liteSimulatorPrompter{TUIPrompter: litebuild.TUIPrompter{Out: os.Stderr}, src: src, profile: o.simulator}
+		prompter = &liteSimulatorPrompter{TUIPrompter: liteprompt.TUIPrompter{Out: os.Stderr}, src: src, profile: o.simulator}
 	case !interactive:
-		prompter = &noTerminalPrompter{litebuild.TUIPrompter{Out: os.Stderr}}
+		prompter = &noTerminalPrompter{liteprompt.TUIPrompter{Out: os.Stderr}}
 	}
 	fmt.Fprintln(out)
 	result, err := configurator.Run(prompter)
@@ -517,7 +479,7 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (_ *liteFirmware
 		return nil, err
 	}
 	// Before the questions of the device configuration and the long build.
-	if err := checkLiteCompanionHost(liteBuildGOOS, build); err != nil {
+	if err := liteinstall.CheckCompanionHost(liteBuildGOOS, build.companionIDF); err != nil {
 		return nil, err
 	}
 	// Before the long build: the simulator emulates one chip, and the
@@ -597,7 +559,7 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (_ *liteFirmware
 		return nil, fmt.Errorf("idf.py build: %w", err)
 	}
 	if enroll {
-		if err := checkLiteBuildEnrollment(filepath.Join(dir, "build")); err != nil {
+		if err := liteinstall.CheckBuildEnrollment(filepath.Join(dir, "build")); err != nil {
 			return nil, err
 		}
 	}
@@ -663,15 +625,6 @@ func (e liteBuildInterrupted) NextSteps() []string { return []string{liteBuildLo
 
 // liteBuildGOOS is the operating system of the build; tests replace it.
 var liteBuildGOOS = runtime.GOOS
-
-// checkLiteCompanionHost refuses a build with an ESP-NOW companion on goos
-// when build.sh cannot run there: it is a bash script.
-func checkLiteCompanionHost(goos string, b liteBuild) error {
-	if b.companionIDF == "" || goos == "darwin" || goos == "linux" {
-		return nil
-	}
-	return errors.New("the ESP-NOW companion firmware of this board can be built only on macOS and Linux for now")
-}
 
 // Where buildLiteCompanion works, in the build folder of a wendy-lite commit.
 const (

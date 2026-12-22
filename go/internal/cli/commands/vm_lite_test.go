@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/cli/liteprompt"
 	"io"
 	"os"
 	"slices"
@@ -13,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/litebuild"
-	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
-	"github.com/wendylabsinc/wendy/go/internal/cli/vm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
+	"github.com/wendylabsinc/wendy/go/litebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"google.golang.org/protobuf/proto"
 )
@@ -246,7 +247,7 @@ func TestLiteSimulatorBuildValues(t *testing.T) {
 		if err != nil {
 			return m, nil, err
 		}
-		res, err := c.Run(&liteSimulatorPrompter{TUIPrompter: litebuild.TUIPrompter{Out: io.Discard}, src: src, profile: profile})
+		res, err := c.Run(&liteSimulatorPrompter{TUIPrompter: liteprompt.TUIPrompter{Out: io.Discard}, src: src, profile: profile})
 		return m, res, err
 	}
 

@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/remotebuild"
 	"io"
 	"net"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -18,13 +18,13 @@ import (
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
@@ -52,10 +52,7 @@ func configBuildHostDefault() (string, error) {
 // default. An empty result means "build locally" and must leave every existing
 // local path untouched.
 func resolveBuildHostName(flagValue string) (string, error) {
-	if v := strings.TrimSpace(flagValue); v != "" {
-		return v, nil
-	}
-	return loadBuildHostDefault()
+	return remotebuild.SelectHost(flagValue, loadBuildHostDefault)
 }
 
 // errBuildHostOnBuildCmd is returned by `wendy build --build-host`. Only
@@ -218,112 +215,18 @@ func buildChunkingMode(mode string) agentpbv2.ChunkingMode {
 	}
 }
 
-// buildkitdInstallHint is the remedy for a Linux build host with no BuildKit
-// daemon. One string, so the run preflight and `build-host status` name the
-// same daemon and the same socket the agent looks for.
-const buildkitdInstallHint = "run `wendy device build-host enable --device <build-host>` to start it on WendyOS, or install buildkitd there and start it on unix:///run/buildkit/buildkitd.sock"
+const buildkitdInstallHint = remotebuild.InstallHint
 
-// buildHostInternetRemedy names the fix for a build host with no internet.
-//
-// device is pasted into a command line, so a display name that is not a
-// selector -- a cloud device shown as "Spark 3 [asset 472]", or none at all --
-// becomes a placeholder rather than a command that would select nothing.
-func buildHostInternetRemedy(device string) string {
-	if device == "" || strings.ContainsAny(device, " []") {
-		device = "<device>"
-	}
-	return fmt.Sprintf("connect it with `wendy device wifi connect --device %s`, or plug in ethernet", device)
-}
-
-// buildHostInternetNotice is the warning for a build host that reports it
-// cannot reach the internet, or "" when it can, or when its agent predates the
-// check and so reported nothing either way.
-//
-// A warning and not a refusal: a build whose layers are all cached, or whose
-// base images come from a registry on the local network, still works. But the
-// usual build pulls a base image, and without this it fails minutes in, on the
-// first layer that is not cached, with an error about DNS that does not say
-// the device is offline.
+func buildHostInternetRemedy(device string) string { return remotebuild.InternetRemedy(device) }
 func buildHostInternetNotice(host string, resp *agentpbv2.GetBuildCapabilitiesResponse) string {
-	if !resp.GetInternetCheckSupported() || resp.GetInternetReachable() {
-		return ""
-	}
-	reason := ""
-	if detail := resp.GetInternetDetail(); detail != "" {
-		reason = " (" + detail + ")"
-	}
-	return fmt.Sprintf("%s reports no internet access%s, so it cannot pull base images; the build will fail unless every layer is already cached there or comes from a local registry. To fix it, %s.",
-		host, reason, buildHostInternetRemedy(host))
+	return remotebuild.InternetNotice(host, resp)
 }
-
-// checkBuildHostCapabilities refuses a build host before any context is
-// transferred. Every failure names the host, and none falls back to a local
-// build: a long build the developer believed was running on the Spark is worse
-// than an error.
+func reportBuildNotice(message string) { cliNotice("%s", message) }
 func checkBuildHostCapabilities(host string, resp *agentpbv2.GetBuildCapabilitiesResponse, platform string) error {
-	if !resp.GetBuilderEnabled() {
-		return fmt.Errorf("%s is not configured as a build host; run `wendy device build-host enable --device <build-host>` to enable it, or omit --build-host to build locally", host)
-	}
-	// Before the refusals below, not after: a host with no internet cannot
-	// install the BuildKit they ask for either, and that is the reason to see.
-	if notice := buildHostInternetNotice(host, resp); notice != "" {
-		cliNotice("%s", notice)
-	}
-	if !resp.GetBuildkitAvailable() {
-		// On darwin this is a design fact, not a misconfiguration: the Mac agent
-		// runs Linux containers through Apple Container, which has no BuildKit
-		// underneath. Saying so stops it reading as a bug to be fixed.
-		if strings.EqualFold(resp.GetOs(), "darwin") {
-			return fmt.Errorf("%s has no BuildKit daemon: macOS hosts run containers through Apple Container, which has no BuildKit underneath, so a Mac cannot be a build host", host)
-		}
-		return fmt.Errorf("%s is enabled as a build host but has no BuildKit daemon; %s, or omit --build-host to build locally", host, buildkitdInstallHint)
-	}
-	if err := checkBuildkitRootSpace(host, resp); err != nil {
-		return err
-	}
-	if slices.Contains(resp.GetNativePlatforms(), platform) {
-		return nil
-	}
-	if slices.Contains(resp.GetEmulatedPlatforms(), platform) {
-		cliNotice("%s builds %s under emulation; expect it to be slower than a native build", host, platform)
-		return nil
-	}
-	return fmt.Errorf("%s cannot build %s: it builds %s natively and emulates %s",
-		host, platform,
-		formatPlatformList(resp.GetNativePlatforms()),
-		formatPlatformList(resp.GetEmulatedPlatforms()))
+	return remotebuild.CheckHost(host, resp, platform, reportBuildNotice)
 }
-
-// prepareBuildHost offers to enable remote builds before validating the host.
-// A nil confirmation function leaves a disabled host unchanged.
 func prepareBuildHost(ctx context.Context, service agentpbv2.WendyBuildServiceClient, host, platform string, confirm func(string) (bool, error)) (*agentpbv2.GetBuildCapabilitiesResponse, error) {
-	caps, err := service.GetBuildCapabilities(ctx, &agentpbv2.GetBuildCapabilitiesRequest{})
-	if err != nil {
-		return nil, fmt.Errorf("querying build host %s: %w", host, err)
-	}
-	if !caps.GetBuilderEnabled() && confirm != nil {
-		accepted, err := confirm(fmt.Sprintf("%s is not configured as a build host. Enable it to accept remote builds?", host))
-		if err != nil {
-			return nil, err
-		}
-		if accepted {
-			resp, err := service.SetBuildHostEnabled(ctx, &agentpbv2.SetBuildHostEnabledRequest{Enabled: true})
-			if err != nil {
-				return nil, fmt.Errorf("enabling build host %s: %w", host, err)
-			}
-			if !resp.GetEnabled() {
-				return nil, fmt.Errorf("%s did not enable the builder role", host)
-			}
-			caps, err = service.GetBuildCapabilities(ctx, &agentpbv2.GetBuildCapabilitiesRequest{})
-			if err != nil {
-				return nil, fmt.Errorf("querying build host %s after enabling it: %w", host, err)
-			}
-		}
-	}
-	if err := checkBuildHostCapabilities(host, caps, platform); err != nil {
-		return nil, err
-	}
-	return caps, nil
+	return remotebuild.Prepare(ctx, service, host, platform, confirm, reportBuildNotice)
 }
 
 // buildHostConfirm returns nil with --yes: the role lets a whole organization
@@ -335,12 +238,7 @@ func buildHostConfirm(yes bool) func(string) (bool, error) {
 	return func(question string) (bool, error) { return tui.Confirm(question) }
 }
 
-func formatPlatformList(platforms []string) string {
-	if len(platforms) == 0 {
-		return "nothing"
-	}
-	return strings.Join(platforms, ", ")
-}
+func formatPlatformList(platforms []string) string { return remotebuild.Platforms(platforms) }
 
 // assertNoLocalBuilderNeeded documents and enforces the neo → spark → robot
 // requirement: with --build-host, nothing on this path may look for a local
@@ -425,7 +323,7 @@ func runRemoteBuild(
 	}
 	resolvedPath := filepath.Join(cwd, resolved)
 
-	tarBytes, err := packBuildContext(cwd, resolvedPath)
+	tarBytes, err := remotebuild.Pack(ctx, cwd, resolvedPath)
 	if err != nil {
 		return err
 	}
@@ -479,7 +377,7 @@ func runRemoteBuild(
 	buildTitle := fmt.Sprintf("Building on %s for %s...", tui.Value(host), tui.Value(platform))
 	var buildResult *agentpbv2.BuildImageResult
 	if err := runBuildWithProgress(ctx, buildTitle, dumpRawAlways, func(buildCtx context.Context, stream, logw io.Writer) error {
-		manifest, err := pushBuildContext(buildCtx, builder.ContainerService, tarBytes)
+		manifest, err := remotebuild.Push(buildCtx, builder.ContainerService, tarBytes)
 		if err != nil {
 			return err
 		}
@@ -513,7 +411,7 @@ func runRemoteBuild(
 		if err := authorizeRemoteBuild(buildCtx, builder, spec, destinations); err != nil {
 			return err
 		}
-		buildResult, err = streamRemoteBuild(buildCtx, builder, spec, stream)
+		buildResult, err = remotebuild.Image(buildCtx, builder.BuildService, spec, stream)
 		return err
 	}); err != nil {
 		return classifyRemoteBuildError(host, err)
@@ -532,7 +430,7 @@ func runRemoteBuild(
 		Env:           deployEnv,
 	}
 	if len(fleetConns) == 0 {
-		if err := reportedDeliveryError(buildResult, pushTargets[0].GetAssetUuid()); err != nil {
+		if err := remotebuild.CheckDelivery(buildResult, pushTargets[0].GetAssetUuid()); err != nil {
 			return fmt.Errorf("image built on %s but could not be delivered to %s: %w", host, deviceFlag, err)
 		}
 		return startAndStreamContainer(ctx, target, appCfg, createReq, opts)
@@ -542,7 +440,7 @@ func runRemoteBuild(
 	// created, and one device failing that must not strand the others -- the
 	// image is already on them.
 	report := make([]*agentpbv2.DeliveryResult, 0, len(pushTargets))
-	primaryErr := startAfterReportedDelivery(buildResult, pushTargets[0].GetAssetUuid(), func() error {
+	primaryErr := remotebuild.StartAfterDelivery(buildResult, pushTargets[0].GetAssetUuid(), func() error {
 		return startAndStreamContainer(ctx, target, appCfg, createReq, opts)
 	})
 	report = append(report, deliveryOutcome(pushTargets[0].GetAssetUuid(), primaryErr))
@@ -558,7 +456,7 @@ func runRemoteBuild(
 			Env:           deployEnv,
 		}
 		assetID := pushTargets[i+1].GetAssetUuid()
-		targetErr := startAfterReportedDelivery(buildResult, assetID, func() error {
+		targetErr := remotebuild.StartAfterDelivery(buildResult, assetID, func() error {
 			return startAndStreamContainer(ctx, conn, appCfg, req, opts)
 		})
 		report = append(report, deliveryOutcome(assetID, targetErr))
@@ -573,32 +471,6 @@ func runRemoteBuild(
 		return &errPartialFleetDeploy{failed: failed, total: len(report)}
 	}
 	return nil
-}
-
-func startAfterReportedDelivery(result *agentpbv2.BuildImageResult, assetID string, start func() error) error {
-	if err := reportedDeliveryError(result, assetID); err != nil {
-		return err
-	}
-	return start()
-}
-
-// reportedDeliveryError requires the build host to confirm delivery to this
-// target before the CLI can launch an image by its mutable tag.
-func reportedDeliveryError(result *agentpbv2.BuildImageResult, assetID string) error {
-	for _, delivery := range result.GetDeliveries() {
-		if delivery.GetAssetUuid() != assetID {
-			continue
-		}
-		if delivery.GetDelivered() {
-			return nil
-		}
-		reason := delivery.GetError()
-		if reason == "" {
-			reason = "delivery failed (no reason reported)"
-		}
-		return errors.New(reason)
-	}
-	return fmt.Errorf("build host returned no delivery result for asset %s", assetID)
 }
 
 // deliveryOutcome records what happened to one device without collapsing a
@@ -816,48 +688,6 @@ func targetAgentOS(ctx context.Context, target *grpcclient.AgentConnection) (str
 	return "linux", nil
 }
 
-// streamRemoteBuild drives one BuildImage stream, forwarding the build host's
-// plain-mode output into the CLI's existing progress renderer.
-func streamRemoteBuild(ctx context.Context, builder *grpcclient.AgentConnection, spec *agentpbv2.BuildSpec, out io.Writer) (*agentpbv2.BuildImageResult, error) {
-	stream, err := builder.BuildService.BuildImage(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if err := stream.Send(&agentpbv2.BuildImageRequest{Spec: spec}); err != nil {
-		return nil, err
-	}
-	if err := stream.CloseSend(); err != nil {
-		return nil, err
-	}
-	return consumeBuildProgress(stream.Recv, out)
-}
-
-// consumeBuildProgress forwards build log lines until the stream ends.
-//
-// Split from streamRemoteBuild so the termination rule can be tested without a
-// gRPC connection: it is the part with a way to go wrong.
-func consumeBuildProgress(recv func() (*agentpbv2.BuildImageProgress, error), out io.Writer) (*agentpbv2.BuildImageResult, error) {
-	for {
-		msg, err := recv()
-		if err == io.EOF {
-			return nil, fmt.Errorf("build host closed the stream before reporting a build result: %w", io.ErrUnexpectedEOF)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if line := msg.GetLogLine(); line != "" {
-			fmt.Fprintln(out, line)
-		}
-		// The result event is terminal by definition. Today the agent returns
-		// right after sending it, so EOF follows immediately — but a client that
-		// stops only on EOF is one trailing event away from waiting forever on a
-		// build that has already finished.
-		if result := msg.GetResult(); result != nil {
-			return result, nil
-		}
-	}
-}
-
 // connectFleetDevice connects to one extra delivery target by name.
 //
 // The name is passed EXPLICITLY, and that is the whole subtlety. The cloud
@@ -913,74 +743,17 @@ func checkFleetTarget(ctx context.Context, name string, conn *grpcclient.AgentCo
 	return checkRunNetworkModes(versionResp, name, cfg)
 }
 
-// Thresholds for the build host's BuildKit cache directory.
-//
-// A cache is not incidental: an edge image that compiles a TensorRT engine
-// writes gigabytes, and the cache is designed to grow rather than to be
-// reclaimed. These numbers are about the FILESYSTEM the cache sits on, not the
-// size of one build.
-const (
-	// Below this, refuse. A build that fills the filesystem it is writing to is
-	// not a failed build -- on an image-based OS that filesystem is the one the
-	// device boots from, so the outcome is a damaged device. Measured case: a
-	// Jetson AGX Thor whose default cache location had 4.6 GB free on the A/B
-	// rootfs, beside a data partition with 862 GB.
-	buildkitRootMinFreeBytes = 8 << 30 // 8 GiB
-	// Between the two, build but say so. Plenty of real images fit; the point is
-	// that the operator finds out before the disk does.
-	buildkitRootWarnFreeBytes = 25 << 30 // 25 GiB
-)
+const buildkitRootMinFreeBytes = remotebuild.MinFreeBytes
+const buildkitRootWarnFreeBytes = remotebuild.WarnFreeBytes
 
-// checkBuildkitRootSpace refuses, or warns about, a build host whose BuildKit
-// cache is on a filesystem too small to hold one.
-//
-// An older agent reports no support bit and preserves the pre-existing behavior.
-// Once an agent advertises support, however, missing data is an inspection
-// failure and cannot be treated as evidence that the cache filesystem is safe.
 func checkBuildkitRootSpace(host string, resp *agentpbv2.GetBuildCapabilitiesResponse) error {
-	warning, err := assessBuildkitRootSpace(host, resp)
-	if err != nil {
-		return err
-	}
+	warning, err := remotebuild.AssessSpace(host, resp)
 	if warning != "" {
-		cliNotice("%s", warning)
+		reportBuildNotice(warning)
 	}
-	return nil
+	return err
 }
-
-// assessBuildkitRootSpace contains the policy separately from terminal output,
-// making the refusal and warning boundaries directly testable.
 func assessBuildkitRootSpace(host string, resp *agentpbv2.GetBuildCapabilitiesResponse) (string, error) {
-	if !resp.GetBuildkitRootInspectionSupported() {
-		// An older agent predates these fields. Preserve the behavior that worked
-		// before this safety check rather than turning a CLI update into an outage.
-		return "", nil
-	}
-	root, free := resp.GetBuildkitRoot(), resp.GetBuildkitRootFreeBytes()
-	if root == "" || resp.GetBuildkitRootTotalBytes() == 0 {
-		return "", fmt.Errorf("%s could not verify where its BuildKit cache is stored or how much space it has; inspect the running buildkitd configuration, restart it, and retry, or build elsewhere", host)
-	}
-	if free < buildkitRootMinFreeBytes {
-		return "", fmt.Errorf(
-			"%s keeps its BuildKit cache in %s, which has only %s free; a build cache there would fill that filesystem. Point buildkitd at a larger partition with --root (or add `root = \"/data/buildkit/root\"` to its active TOML configuration) and restart it, or build elsewhere",
-			host, root, humanBytes(free))
-	}
-	if free < buildkitRootWarnFreeBytes {
-		return fmt.Sprintf("%s keeps its BuildKit cache in %s, with %s free; a large image build may exhaust it",
-			host, root, humanBytes(free)), nil
-	}
-	return "", nil
+	return remotebuild.AssessSpace(host, resp)
 }
-
-// humanBytes renders a byte count at GiB/MiB granularity, which is the scale
-// these messages are about.
-func humanBytes(n uint64) string {
-	switch {
-	case n >= 1<<30:
-		return fmt.Sprintf("%.1f GiB", float64(n)/float64(1<<30))
-	case n >= 1<<20:
-		return fmt.Sprintf("%.0f MiB", float64(n)/float64(1<<20))
-	default:
-		return fmt.Sprintf("%d B", n)
-	}
-}
+func humanBytes(n uint64) string { return remotebuild.FormatBytes(n) }
