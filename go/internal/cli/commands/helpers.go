@@ -29,12 +29,12 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
-	clitimesync "github.com/wendylabsinc/wendy/go/internal/cli/timesync"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	ble "github.com/wendylabsinc/wendy/go/internal/shared/ble/management"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/timeproof"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
@@ -3380,7 +3380,7 @@ func connectBLEAgent(device *models.BluetoothDevice) (*ble.AgentClient, error) {
 	// Best-effort time sync before mTLS handshake — gives the device a chance
 	// to advance its clock before we attempt the TLS handshake.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	clitimesync.BroadcastTime(ctx) //nolint:errcheck
+	timeproof.BroadcastTime(ctx) //nolint:errcheck
 	cancel()
 
 	client, err := attemptBLEConnect(device, cert, pins)
