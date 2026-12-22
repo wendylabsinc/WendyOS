@@ -1,6 +1,7 @@
 package ros2camera
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -111,6 +112,9 @@ type cameraState struct {
 	active      bool
 	viewRefs    int
 	lastFrame   time.Time
+	// One producer per device hub. The hub handles fan-out to viewers.
+	h264Size [2]int
+	h264Feed chan Frame
 }
 
 // Manager owns DDS discovery and the frame pumps feeding ROS 2 loopback nodes.
@@ -465,7 +469,58 @@ func (m *Manager) syncEndpoints(p *participantState) {
 	}
 }
 
+// SubscribeH264 taps the active ROS publisher for the exact loopback node
+// already acquired by the caller. A second V4L2 capture would compete with
+// apps reading that node. The hub owns one subscription for all viewers.
+func (m *Manager) SubscribeH264(path string) (<-chan Frame, func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, cam := range m.cameras {
+		if !cam.active || !cam.readyClosed || cam.h264Size == [2]int{} || cam.h264Feed != nil {
+			continue
+		}
+		if node, ok := m.loopback.NodePath(cam.ID); !ok || node != path {
+			continue
+		}
+		feed := make(chan Frame, 8)
+		cam.h264Feed = feed
+		return feed, func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if cam.h264Feed == feed {
+				cam.closeFeed()
+			}
+		}
+	}
+	return nil, nil
+}
+
+func (cam *cameraState) closeFeed() {
+	if cam.h264Feed != nil {
+		close(cam.h264Feed)
+		cam.h264Feed = nil
+	}
+}
+
+// Caller holds m.mu. Never block the DDS pump on a viewer. A lost H.264
+// reference frame can invalidate the rest of the GOP, so end a stalled
+// capture rather than silently splicing a gap into its decoder's stream.
+func (cam *cameraState) offerH264(frame Frame, now time.Time, sn rtps.SequenceNumber) {
+	if cam.h264Feed == nil {
+		return
+	}
+	frame.Captured, frame.Sequence, frame.Sequenced = now, uint32(sn), sn > 0
+	frame.Data = bytes.Clone(frame.Data)
+	select {
+	case cam.h264Feed <- frame:
+	default:
+		cam.closeFeed()
+	}
+}
+
 func (m *Manager) unsubscribeLocked(cam *cameraState) {
+	cam.closeFeed()
+	cam.h264Size = [2]int{}
 	if cam.subscribed && cam.participant != nil {
 		cam.participant.Unsubscribe(cam.endpoint.GUID)
 	}
@@ -620,6 +675,14 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 	}
 	interval := frameInterval(typeName, len(sample.Payload))
 	if !cam.lastFrame.IsZero() && now.Sub(cam.lastFrame) < interval {
+		// Adjacent DDS packets can arrive in a burst. Preserve every
+		// dependent H.264 picture for the hub without changing the app's
+		// loopback write budget. Only Go2's single-frame layout is H.264.
+		if cam.h264Feed != nil {
+			if frame, ok, err := decodeGo2H264Frame(sample.Payload); ok && err == nil && cam.h264Size == [2]int{frame.Width, frame.Height} {
+				cam.offerH264(frame, now, sample.SN)
+			}
+		}
 		m.mu.Unlock()
 		return
 	}
@@ -641,6 +704,19 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		return
 	}
 	m.mu.Lock()
+	if !cam.active || cam.participant != p || cam.endpoint.GUID != sample.Writer {
+		m.mu.Unlock()
+		return
+	}
+	var size [2]int
+	if frame.Codec == CodecH264 {
+		size = [2]int{frame.Width, frame.Height}
+	}
+	if cam.h264Size != size {
+		cam.closeFeed()
+		cam.h264Size = size
+	}
+	cam.offerH264(frame, now, sample.SN)
 	if !cam.readyClosed {
 		close(cam.ready)
 		cam.readyClosed = true
@@ -843,10 +919,8 @@ func (m *Manager) Shutdown() {
 	for _, cam := range cameras {
 		cam.pumpMu.Lock()
 		m.mu.Lock()
-		if cam.writer != nil {
-			_ = cam.writer.Close()
-			cam.writer = nil
-		}
+		cam.closeFeed()
+		m.closeWriterLocked(cam)
 		m.mu.Unlock()
 		cam.pumpMu.Unlock()
 	}
