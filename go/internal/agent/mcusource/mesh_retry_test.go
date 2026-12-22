@@ -544,10 +544,17 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 		name                          string
 		change, lanAt, setup, stop    time.Duration
 		refuseLANUntil, lanDelay      time.Duration // LAN keeps advertising while it refuses connections
+		cameraBusyUntil               time.Duration
 		timeout, manifestEOF, keepLAN bool
 		want                          []dial
 		frame                         time.Duration
 	}{
+		{name: "camera temporarily busy on confirmed LAN", lanAt: 55 * time.Second, keepLAN: true,
+			cameraBusyUntil: 57500 * time.Millisecond, setup: 33 * time.Second,
+			want: []dial{{55 * time.Second, lan}, {57 * time.Second, lan}}, frame: 59 * time.Second},
+		{name: "camera still busy on confirmed LAN falls back once", lanAt: 55 * time.Second, keepLAN: true,
+			cameraBusyUntil: time.Hour, setup: 33 * time.Second,
+			want: []dial{{55 * time.Second, lan}, {57 * time.Second, lan}, {59 * time.Second, original}}, frame: 92 * time.Second},
 		{name: "signed port changed", change: 45 * time.Second, setup: 60 * time.Second, timeout: true,
 			want: []dial{early, current}, frame: 57 * time.Second},
 		{name: "port changed during scheduled LAN browse", change: 56500 * time.Millisecond, setup: 60 * time.Second, timeout: true,
@@ -628,7 +635,17 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 							}
 							return client, nil
 						}
-						if len(dials) == 1 || tc.refuseLANUntil > 0 {
+						if tc.cameraBusyUntil > 0 && addr == lan {
+							time.Sleep(2 * time.Second)
+							if time.Since(start) < tc.cameraBusyUntil {
+								busy := nativeVideoClient()
+								busy.onSubscribe = nil
+								busy.subscribeErr = errors.New("device returned error: device busy")
+								return busy, nil
+							}
+							return client, nil
+						}
+						if len(dials) == 1 || tc.refuseLANUntil > 0 || tc.cameraBusyUntil > 0 {
 							select {
 							case <-ctx.Done():
 								return nil, ctx.Err()
@@ -651,7 +668,11 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 					return previous, nil
 				}, func(string) ros2camera.CameraWriter { return camera }, nil)
 				sup.SetMeshSources(func() []models.LANDevice {
-					if time.Since(start) < 42750*time.Millisecond {
+					available := 42750 * time.Millisecond
+					if tc.cameraBusyUntil > 0 {
+						available = tc.lanAt
+					}
+					if time.Since(start) < available {
 						return nil
 					}
 					port := 5054

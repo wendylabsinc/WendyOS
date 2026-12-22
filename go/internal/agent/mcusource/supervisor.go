@@ -430,6 +430,7 @@ const earlyFirstSampleTimeout = 15 * time.Second
 type earlyStream struct {
 	firstSample *time.Timer     // armed only while a continuous subscription is open
 	waiting     map[uint32]bool // continuous channels still missing a usable sample
+	refused     bool            // subscription failed before any channel could start
 	keep        func()          // disarm the scheduled retry
 }
 
@@ -509,10 +510,11 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 	}
 	cancel()
 	<-done
-	// A mixed refusal reached the authenticated source. If the scheduled
-	// browse also confirmed that LAN address, retry it once without risking
-	// a missed announcement on a second browse. Refresh any mesh fallback.
-	if confirmedLAN && !pending.retry && ctx.Err() == nil && errors.Is(err, errMixedSensorStartup) {
+	// An authenticated subscription can fail or close before its first
+	// sample, even with just one channel. Use the scheduled LAN result once
+	// before taking the refreshed mesh fallback. A failed dial alone must
+	// not restart a potentially long handshake.
+	if confirmedLAN && !pending.retry && ctx.Err() == nil && (early.refused || len(early.waiting) > 0) {
 		pending.retry = true
 		pending.replacement = append([]string{addr}, s.meshSources.addresses(p)...)
 	}
@@ -739,6 +741,9 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 	}
 	nextFrame, closeStream, err := streamLiveFrames(ctx, tr, subs, latest, genericSamples)
 	if err != nil {
+		if early != nil {
+			early.refused = true
+		}
 		if mixed {
 			return false, fmt.Errorf("%w: %w", errMixedSensorStartup, err)
 		}
