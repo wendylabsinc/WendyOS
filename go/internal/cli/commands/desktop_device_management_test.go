@@ -18,11 +18,11 @@ import (
 
 func TestDesktopManagementRejectsInvalidInputBeforeRPC(t *testing.T) {
 	for _, name := range []string{"", "Uppercase", "-bad", "bad-", "a.local", strings.Repeat("a", 64)} {
-		if err := DesktopManageDevice(context.Background(), nil, "account", "org", "device", name, false); err == nil {
+		if err := testAccountServices().ManageDevice(context.Background(), nil, "account", "org", "device", name, false); err == nil {
 			t.Fatalf("accepted %q", name)
 		}
 	}
-	if err := DesktopManageDevice(context.Background(), nil, "", "org", "device", "", true); err == nil {
+	if err := testAccountServices().ManageDevice(context.Background(), nil, "", "org", "device", "", true); err == nil {
 		t.Fatal("accepted missing operator account")
 	}
 }
@@ -46,7 +46,7 @@ func TestDesktopManagementRejectsChangedIdentityAndCloud(t *testing.T) {
 			}
 			defer conn.Close()
 			for _, remove := range []bool{false, true} {
-				if err := DesktopManageDevice(context.Background(), conn, tc.account, testOperatorTenant, device, "renamed", remove); err == nil {
+				if err := testAccountServices().ManageDevice(context.Background(), conn, tc.account, testOperatorTenant, device, "renamed", remove); err == nil {
 					t.Fatal("unsafe management request accepted")
 				}
 			}
@@ -80,7 +80,7 @@ func TestDesktopManagementRenameSignedCloudFirst(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer conn.Close()
-			err = DesktopManageDevice(context.Background(), conn, account, testOperatorTenant, renameDevice, "living-room", false)
+			err = testAccountServices().ManageDevice(context.Background(), conn, account, testOperatorTenant, renameDevice, "living-room", false)
 			if refused {
 				if err == nil || strings.Contains(log.String(), "SetHostname") {
 					t.Fatalf("Cloud refusal changed hostname: %v, %s", err, log)

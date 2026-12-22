@@ -647,7 +647,7 @@ func TestCloudRosterCannotReplaceClosedKeyBeforeEnrollment(t *testing.T) {
 		t.Fatalf("cloud tunnel fallback ignored the saved local key: %v", err)
 	}
 
-	if err := saveEnrollmentBinding(prior, &config.AuthConfig{CloudGRPC: "cloud.test:443"}, target.Expected, "box"); err != nil {
+	if err := enrollmentBinding().SaveBinding(prior, &config.AuthConfig{CloudGRPC: "cloud.test:443"}, target.Expected, "box"); err != nil {
 		t.Fatal(err)
 	}
 	pins, err := cliDial.OpenLocalPinStore()
