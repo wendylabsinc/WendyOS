@@ -376,11 +376,11 @@ func RemoveSPKIPinsReporting(identityKeys []string) ([]ClearedPin, error) {
 	// concrete store directly.
 	dir, err := config.ConfigDir()
 	if err != nil {
-		return nil, fmt.Errorf("opening the certificate key pin Store: %w", err)
+		return nil, fmt.Errorf("opening the certificate key pin store: %w", err)
 	}
 	store, err := devicepin.Open(dir)
 	if err != nil {
-		return nil, fmt.Errorf("opening the certificate key pin Store: %w", err)
+		return nil, fmt.Errorf("opening the certificate key pin store: %w", err)
 	}
 	var cleared []ClearedPin
 	var errs []error
