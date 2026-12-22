@@ -10,6 +10,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectactivate"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectcheck"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -60,34 +61,11 @@ func singleServiceDesiredHash(cwd, dockerfile, platform, backend string, buildAr
 // the requested lifecycle, including foreground logs. Lifecycle errors are
 // returned with true so they cannot trigger a redundant build and redeploy.
 func tryDeployFastPath(ctx context.Context, conn *grpcclient.AgentConnection, appCfg *appconfig.AppConfig, deviceKey, inputHash string, opts runOptions) (bool, error) {
-	fp, ok := imagebuild.LoadDeployFingerprint(appCfg.AppID, deviceKey)
-	if !ok || fp.InputHash != inputHash {
-		return false, nil
-	}
-
-	// Unchanged inputs are necessary but not sufficient: the device must still
-	// hold the image content we pushed last time. Without this check a skip can
-	// leave the device running a stale/partial image while the CLI reports
-	// success (WDY-1824) — e.g. blobs GC'd, a half-completed push, or a rebuilt
-	// local base image that never changed the input hash.
-	if !deviceHasAllLayers(ctx, conn, fp.LayerDiffIDs) {
-		return false, nil
-	}
-
-	container, err := lookupAppContainer(ctx, conn, appCfg.AppID)
-	if err != nil || container == nil {
-		// Device unreachable for the query or app no longer present — rebuild.
+	container := projectactivate.VerifiedContainer(ctx, conn, appCfg, deviceKey, inputHash)
+	if container == nil {
 		return false, nil
 	}
 	state := container.GetRunningState()
-	if state != agentpb.AppRunningState_RUNNING && container.GetAppVersion() != "" && container.GetAppVersion() != agentAppVersion(appCfg) {
-		// A stopped container of another version is another deployment's,
-		// whatever this machine's fingerprint says. Starting it would make it
-		// this run's app, and its version would then read as a replacement
-		// (startedAppBaseline) — so deploy this project instead.
-		return false, nil
-	}
-
 	if !opts.detach {
 		cliLogln("No changes detected; reusing existing %s.", containerDisplayName(appCfg))
 		if state == agentpb.AppRunningState_RUNNING {
@@ -120,17 +98,11 @@ func tryDeployFastPath(ctx context.Context, conn *grpcclient.AgentConnection, ap
 	// detached deploy path so the fast path stays a transparent optimization:
 	// attach the agent-side postStart hook to the start RPC (via context
 	// metadata). Detached deploys do not fire the host-side postStart hook.
-	stream, err := conn.ContainerService.StartContainer(contextWithPostStartAgentHook(ctx, appCfg), &agentpb.StartContainerRequest{
-		AppName:       appCfg.AppID,
-		RestartPolicy: resolveRestartPolicy(opts),
-	})
+	startCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := projectactivate.Start(startCtx, conn.ContainerService, appCfg, resolveRestartPolicy(opts))
 	if err != nil {
 		return true, deviceRefusalOr(err, "starting existing container")
-	}
-	// Creating the stream does not acknowledge task.Start. Keep the RPC alive
-	// through Started, including any preceding output, before closing the CLI.
-	if err := awaitStarted(stream); err != nil {
-		return true, deviceRefusalOr(err, "waiting for existing container start")
 	}
 	opts.reportDeployStarted()
 	cliLogln("No changes detected; started existing %s.", containerDisplayName(appCfg))
@@ -185,48 +157,10 @@ func warnReadiness(ctx context.Context, conn *grpcclient.AgentConnection, appID 
 	cliLogln("Warning: %s", msg)
 }
 
-// deviceHasAllLayers reports whether the device's content store still holds
-// every one of diffIDs — i.e. the actual image blobs, not just a container
-// record or a registry tag. It is the content check that gates every push-skip
-// (WDY-1824): the local fingerprint only proves the inputs are unchanged since
-// we last pushed, never that the device still has what we pushed.
-//
-// It is deliberately fail-closed: an empty diffID list (we never recorded what
-// was deployed, so we cannot verify it), an agent too old for QueryLayers
-// (Unimplemented), any RPC error, or a single missing layer all return false so
-// the caller falls back to a real build+push. Only a device that confirms every
-// layer is present authorizes a skip.
 func deviceHasAllLayers(ctx context.Context, conn *grpcclient.AgentConnection, diffIDs []string) bool {
-	if len(diffIDs) == 0 {
-		return false
-	}
-	present, ok := devicePresentLayers(ctx, conn, diffIDs)
-	if !ok {
-		return false
-	}
-	for _, id := range diffIDs {
-		if !present[id] {
-			return false
-		}
-	}
-	return true
+	return projectactivate.HasAllLayers(ctx, conn, diffIDs)
 }
 
-// devicePresentLayers performs one fail-closed layer-presence query and returns
-// the confirmed set. Keeping the raw set available lets multi-service planners
-// batch every candidate service into one RPC instead of paying one round trip
-// per service. The bool is false for old agents and all other RPC failures.
 func devicePresentLayers(ctx context.Context, conn *grpcclient.AgentConnection, diffIDs []string) (map[string]bool, bool) {
-	if len(diffIDs) == 0 {
-		return nil, false
-	}
-	resp, err := conn.ContainerService.QueryLayers(ctx, &agentpb.QueryLayersRequest{DiffIds: diffIDs})
-	if err != nil {
-		return nil, false
-	}
-	present := make(map[string]bool, len(resp.GetPresent()))
-	for _, p := range resp.GetPresent() {
-		present[p.GetDiffId()] = true
-	}
-	return present, true
+	return projectactivate.PresentLayers(ctx, conn, diffIDs)
 }

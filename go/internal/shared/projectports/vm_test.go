@@ -1,9 +1,10 @@
 package projectports
 
 import (
-	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"reflect"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 )
 
 func TestVMAppPortsIncludesEveryHTTPAndReadinessPort(t *testing.T) {

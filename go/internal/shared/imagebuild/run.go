@@ -4,11 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"os"
-	"time"
-
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
 )
 
 // RegistryPushWouldUseDocker reports whether the registry-push fallback in
@@ -70,21 +66,6 @@ func (builderHost *Builder) TryPushExistingOCILayout(ctx context.Context, conn *
 		return err
 	}
 	return nil
-}
-
-// PhaseTimer returns a closure that logs the elapsed time since the previous
-// call to stderr, but only when WENDY_TIMING is set. It is a lightweight
-// diagnostic for finding where wall-clock time goes in the deploy path.
-func PhaseTimer() func(label string) {
-	if os.Getenv("WENDY_TIMING") == "" {
-		return func(string) {}
-	}
-	last := time.Now()
-	return func(label string) {
-		now := time.Now()
-		fmt.Fprintf(terminaloutput.Stderr, "[timing] %-26s %s\n", label, now.Sub(last).Round(time.Millisecond))
-		last = now
-	}
 }
 
 // OCIReuseHint carries the on-disk location of the OCI-layout image the

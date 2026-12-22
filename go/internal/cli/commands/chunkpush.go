@@ -119,7 +119,7 @@ func chunkPushLogln(output io.Writer, format string, args ...any) {
 // actually measured instead of assuming the defaults or an out-of-range knob.
 func logChunkUploadTuning(cfg chunkUploadConfig) {
 	streams, batch := chunkUploadTuning()
-	imagebuild.PhaseTimer()(fmt.Sprintf("chunk upload tuning: %d streams x %d chunks/batch, %s", streams, batch, cfg.describe()))
+	phaseTimer()(fmt.Sprintf("chunk upload tuning: %d streams x %d chunks/batch, %s", streams, batch, cfg.describe()))
 }
 
 func pushLayerByChunks(ctx context.Context, cs agentpb.WendyContainerServiceClient, l imagebuild.LocalLayer) (*agentpb.RunContainerLayerHeader, error) {

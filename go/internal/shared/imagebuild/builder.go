@@ -22,6 +22,8 @@ type Builder struct {
 	stagefileHost  *Builder
 	stagefilePlans *sync.Map
 
+	// PhaseTimer optionally supplies a fresh timer for each build operation.
+	PhaseTimer               func() func(label string)
 	Dial                     *agentdial.Dialer
 	Certificate              func() *config.CertificateInfo
 	Log, Notice              func(string, ...any)
@@ -76,4 +78,11 @@ func classify(category, cause error) error {
 }
 func failuref(category error, format string, args ...any) error {
 	return classify(category, fmt.Errorf(format, args...))
+}
+
+func (b *Builder) phaseTimer() func(string) {
+	if b.PhaseTimer != nil {
+		return b.PhaseTimer()
+	}
+	return func(string) {}
 }

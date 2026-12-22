@@ -991,10 +991,10 @@ func runExport(ctx context.Context, cwd string, args, env []string, stdout, stde
 }
 
 func (builderHost *Builder) BuildImageWithBuildxOCIExport(ctx context.Context, cwd, dockerfile, platform string, buildArgs map[string]string, dest string, tarFalse bool, stdout, stderr io.Writer) error {
-	// Sub-phase timing (gated on WENDY_TIMING) to split the "build (oci export)"
+	// The caller can split the "build (oci export)"
 	// phase into lock acquisition, builder verification (the buildx inspect
 	// calls), and the actual buildx solve.
-	submark := PhaseTimer()
+	submark := builderHost.phaseTimer()
 
 	// Serialize only builder discovery/bootstrap. The OCI builder has stable
 	// configuration (it never knows about a deployment's dynamic registry
@@ -1075,7 +1075,7 @@ func (builderHost *Builder) BuildImageWithBuildxOCIExport(ctx context.Context, c
 // export equivalent to buildx's --cache-to; Apple Container reuses its own
 // build cache across runs.
 func (builderHost *Builder) buildImageToOCILayoutWithAppleContainer(ctx context.Context, cwd, dockerfile, platform string, buildArgs map[string]string, dest string, stdout, stderr io.Writer) error {
-	submark := PhaseTimer()
+	submark := builderHost.phaseTimer()
 
 	// Apple Container owns its build scheduler and this path already uses a
 	// unique temporary image tag and destination per invocation. It does not

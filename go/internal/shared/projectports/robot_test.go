@@ -2,10 +2,12 @@ package projectports
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 )
 
 func TestSimulationBackendIsExplicitAndDoesNotChangeHardwareConfig(t *testing.T) {
@@ -126,5 +128,47 @@ func TestRobotROSAutoConfigurationPreservesManifestAndServices(t *testing.T) {
 	}
 	if got.Services["navigator"].Context != "nav" || got.Services["perception"].Context != "vision" || got.Services["navigator"].Env["ROLE"] != "navigation" {
 		t.Fatal("normalization lost service configuration")
+	}
+}
+
+func TestPolicyResolvesRobotAfterServiceOverrides(t *testing.T) {
+	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
+	store, err := vm.NewStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, err := vm.NewGo2RobotProfile("sha256:"+strings.Repeat("a", 64), "policy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateFromWithRobotProfile("robot", strings.NewReader("disk"), 4, 4096, vm.Meta{}, &pin); err != nil {
+		t.Fatal(err)
+	}
+	target := &grpcclient.AgentConnection{SimulatorName: "robot"}
+	service := &appconfig.ServiceConfig{
+		Context:      "control",
+		Frameworks:   &appconfig.FrameworksConfig{ROS2: &appconfig.ROS2Config{Scope: "peripherals"}},
+		Entitlements: []appconfig.Entitlement{{Type: "usb"}},
+		Simulation: &appconfig.SimulationConfig{
+			Profile:      vm.RobotKindGo2,
+			Entitlements: []appconfig.Entitlement{{Type: appconfig.EntitlementNetwork, Mode: "host"}},
+			Env:          map[string]string{"ROS_DOMAIN_ID": "3"},
+		},
+	}
+	manifest := &appconfig.AppConfig{AppID: "robot.control", Services: map[string]*appconfig.ServiceConfig{"control": service}}
+	var p Policy
+	if _, err := p.PrepareRobotAppConfig(target, manifest, nil); err == nil || !strings.Contains(err.Error(), "ROS_DOMAIN_ID") {
+		t.Fatalf("accepted incompatible simulation domain: %v", err)
+	}
+	got, err := p.PrepareRobotAppConfig(target, manifest, []string{"ROS_DOMAIN_ID=0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved := got.Services["control"]
+	if resolved.Simulation != nil || resolved.Frameworks.ROS2.Scope != appconfig.ROS2ScopeDevice || resolved.Entitlements[0].Mode != "host" {
+		t.Fatalf("unresolved robot app: %+v", resolved)
+	}
+	if service.Simulation == nil || service.Frameworks.ROS2.Scope != "peripherals" || service.Entitlements[0].Type != "usb" {
+		t.Fatal("modified the hardware service")
 	}
 }
