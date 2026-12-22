@@ -24,7 +24,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
-	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/relaypb"
 	"google.golang.org/grpc"
 )

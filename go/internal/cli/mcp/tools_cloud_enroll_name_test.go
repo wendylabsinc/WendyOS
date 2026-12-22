@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/cloudenroll"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
 )
 
 func TestCloudEnrollToolTakenName(t *testing.T) {

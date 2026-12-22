@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 const galleryIdleTimeout = 30 * time.Second

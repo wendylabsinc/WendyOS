@@ -1,0 +1,94 @@
+package deviceclient_test
+
+import (
+	"context"
+	"errors"
+	"github.com/wendylabsinc/wendy/go/deviceclient"
+	"net/url"
+	"testing"
+)
+
+const callback = "https://orchard.example/auth/callback"
+
+func deployment() deviceclient.Settings {
+	return deviceclient.Settings{
+		AuthBase: "https://auth.example", ClientID: "orchard", IdentityResource: "https://pki.example/identity", IdentityEndpoint: "https://identity.pki.example/v1/identity/certificate", CloudResource: "https://cloud.example/api", CloudGRPC: "api.example:443", RelayIssuer: "https://api.example"}
+}
+func TestAccountIsolatedSignIn(t *testing.T) {
+	ctx := t.Context()
+	if _, err := deviceclient.NewAccount(deviceclient.Settings{}, nil); err == nil {
+		t.Fatal("accepted unknown deployment")
+	}
+	a, err := deviceclient.NewAccount(deployment(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.Restore(ctx); !errors.Is(err, deviceclient.ErrSignIn) {
+		t.Fatal(err)
+	}
+	if _, err = a.Client(ctx); !errors.Is(err, deviceclient.ErrSignIn) {
+		t.Fatal(err)
+	}
+	if _, err = a.Begin(ctx, "", "http://localhost:5173/auth/callback"); err == nil {
+		t.Fatal("allowed HTTP redirect")
+	}
+	for _, bad := range []string{"https://untrusted.example/auth/callback?state=abc&code=x&iss=y", callback + "?state=abc&code=x&code=y&iss=z", callback + "?state=abc&code=x&iss=y", callback + "?error=denied"} {
+		start, err := a.Begin(ctx, "", callback)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(start)
+		if err != nil || u.Host != "auth.example" || u.Query().Get("client_id") != "orchard" || u.Query().Get("redirect_uri") != callback || u.Query().Get("code_challenge_method") != "S256" {
+			t.Fatal("authorization URL missing configured endpoint or PKCE")
+		}
+		if _, err := a.Begin(ctx, "", callback); err == nil {
+			t.Fatal("allowed overlapping attempts")
+		}
+		if _, err := a.Complete(ctx, bad); err == nil {
+			t.Fatal("accepted invalid callback")
+		}
+		if _, err := a.Complete(ctx, bad); !errors.Is(err, context.Canceled) {
+			t.Fatal("request not consumed")
+		}
+	}
+	if _, err := a.Begin(ctx, "", callback); err != nil {
+		t.Fatal(err)
+	}
+	a.Cancel()
+	if _, err := a.Complete(ctx, callback); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	_, err = a.SignIn(cancelled, "", callback, func(context.Context, string) (string, error) { cancel(); return callback, nil })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if _, err := a.Begin(ctx, "", callback); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SignOut(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Complete(ctx, callback); !errors.Is(err, context.Canceled) {
+		t.Fatal("late callback accepted")
+	}
+}
+
+type failingStore struct{ err error }
+
+func (s failingStore) Load() ([]byte, error) { return nil, s.err }
+func (s failingStore) Save([]byte) error     { return s.err }
+func (s failingStore) Clear() error          { return s.err }
+func TestStorageFailureIsNotSignIn(t *testing.T) {
+	failure := errors.New("vault unavailable")
+	account, err := deviceclient.NewAccount(deployment(), failingStore{failure})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = account.Restore(t.Context()); !errors.Is(err, failure) || errors.Is(err, deviceclient.ErrSignIn) {
+		t.Fatal(err)
+	}
+	if err = account.SignOut(t.Context()); !errors.Is(err, failure) {
+		t.Fatal(err)
+	}
+}

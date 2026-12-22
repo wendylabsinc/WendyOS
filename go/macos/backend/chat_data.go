@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 type dataChatTool struct {

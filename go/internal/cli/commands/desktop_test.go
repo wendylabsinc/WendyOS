@@ -9,11 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
+	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
@@ -22,9 +23,9 @@ import (
 
 func TestDesktopSecureLANRequiresAuthenticationWithoutTryingPlaintext(t *testing.T) {
 	device := models.LANDevice{IPAddress: "127.0.0.1", Port: 50052, IsMTLS: true}
-	secure := desktopNearbyDevice(device)
+	secure := discovery.LANTarget(device)
 	device.IsMTLS = false
-	if !secure.RequiresMTLS || desktopNearbyDevice(device).RequiresMTLS {
+	if !secure.RequiresMTLS || discovery.LANTarget(device).RequiresMTLS {
 		t.Fatal("discovered transport requirement lost")
 	}
 	original := plaintextConnectFn
@@ -174,7 +175,7 @@ func TestDesktopSecureLANReachesMTLSListenerAbovePlaintextPort(t *testing.T) {
 	}
 	t.Cleanup(func() { plaintextConnectFn = original })
 
-	device := desktopNearbyDevice(models.LANDevice{IPAddress: "127.0.0.1", Port: plaintextPort, IsMTLS: true})
+	device := discovery.LANTarget(models.LANDevice{IPAddress: "127.0.0.1", Port: plaintextPort, IsMTLS: true})
 	if !device.RequiresMTLS {
 		t.Fatal("probed mTLS row does not require mTLS")
 	}

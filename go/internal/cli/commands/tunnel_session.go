@@ -10,7 +10,7 @@ import (
 	"os"
 	"sync"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"google.golang.org/grpc"
@@ -26,12 +26,12 @@ type TunnelSession struct {
 	current *tunnelGeneration
 }
 type tunnelGeneration struct {
-	mu            sync.Mutex
-	closed        bool
-	entries       map[[32]byte]*tunnelAuthorization
-	devices       grpcclient.ConnectionPool
-	deviceAliases map[string]string
-	tcpFeatures   map[string]*cloudTCPFeatures
+	mu      sync.Mutex
+	closed  bool
+	entries map[[32]byte]*tunnelAuthorization
+	devices agentroute.Scope
+
+	tcpFeatures map[string]*cloudTCPFeatures
 }
 type tunnelContextKey struct{}
 type tunnelAuthorization struct {

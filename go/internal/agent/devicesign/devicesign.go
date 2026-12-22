@@ -4,7 +4,7 @@
 // device's own leaf, which must also be the connection's mTLS peer
 // (service-protos conformance/reqsig, WDY-3926).
 //
-// The envelope is the operator one (internal/cli/cloudrequest): a SignedRequest
+// The envelope is the operator one (internal/shared/cloudrequest): a SignedRequest
 // whose signature is an ML-DSA-65 JWS over the JCS claims, naming the leaf by
 // x5c only. A device that still holds a P-256 key is refused, never signed
 // with ES256: renewal keeps the key, so it switches to ML-DSA-65 only when
@@ -130,7 +130,7 @@ func (s *Signer) SignPayload(method, payloadType string, payload []byte, correla
 }
 
 // canonicalJSON covers the claims' narrow RFC 8785 subset (string-keyed
-// objects, strings, arrays, integers), as in internal/cli/cloudrequest.
+// objects, strings, arrays, integers), as in internal/shared/cloudrequest.
 func canonicalJSON(value any) ([]byte, error) {
 	var b strings.Builder
 	enc := json.NewEncoder(&b)

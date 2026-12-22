@@ -6,7 +6,7 @@ import (
 	"net"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/clouddefaults"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"

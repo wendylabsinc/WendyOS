@@ -1,0 +1,223 @@
+package deviceclient
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/browserauth"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
+	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
+)
+
+// Settings specifies a trusted deployment and registered OAuth client. Never
+// source these endpoints from a callback or from untrusted user input.
+type Settings = browserauth.Settings
+
+// Profile is safe to display. ProfileWarning includes failures to persist login.
+type Profile = browserauth.Profile
+
+// CredentialStore holds one account in protected storage. Save must commit
+// synchronously. A missing account loads as nil, nil. Supply a separate store
+// for each account and deployment. Implement WrappedKeyStore to wrap the key.
+type CredentialStore = browserauth.CredentialStore
+type WrappedKeyStore = browserauth.WrappedKeyStore
+
+// ErrSignIn means the caller should offer interactive authentication.
+var ErrSignIn = errors.New("a fresh Wendy login is required")
+
+// Account coordinates one login. Its methods serialize token rotation and
+// storage writes. Do not call methods on it from browser or store callbacks.
+// Existing device clients are independent snapshots. Close them before logout.
+type Account struct {
+	settings Settings
+	store    CredentialStore
+	session  *browserauth.Session
+	gate     chan struct{}
+	pending  *attempt
+}
+
+type attempt struct {
+	session  *browserauth.Session
+	redirect string
+}
+
+// NewAccount uses the host's browser through SignIn and the host's protected
+// credential store. Pass nil for memory-only sign-in. No CLI profile is read.
+func NewAccount(settings Settings, store CredentialStore) (*Account, error) {
+	if err := settings.Validate(); err != nil {
+		return nil, err
+	}
+	a := &Account{settings: settings, store: store, gate: make(chan struct{}, 1)}
+	a.session = a.fresh()
+	return a, nil
+}
+
+func (a *Account) fresh() *browserauth.Session {
+	return &browserauth.Session{Settings: &a.settings, Store: a.store, Client: &http.Client{
+		Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+}
+
+func (a *Account) lock(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case a.gate <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			a.unlock()
+			return err
+		}
+		return nil
+	}
+}
+func (a *Account) unlock() { <-a.gate }
+
+func accountError(err error) error {
+	var skew *clockskew.Error
+	if failure.Describe(err).Remedy == failure.SignIn || errors.As(err, &skew) && skew.Expired {
+		return errors.Join(ErrSignIn, err)
+	}
+	return err
+}
+
+// Begin creates a single-use PKCE request. Open the returned URL in the host
+// browser. The callback must be a registered app link at HTTPS /auth/callback.
+// Only one request can be outstanding. Call Cancel on dismissal.
+func (a *Account) Begin(ctx context.Context, email, redirect string) (string, error) {
+	start, _, err := a.begin(ctx, email, redirect)
+	return start, err
+}
+
+func (a *Account) begin(ctx context.Context, email, redirect string) (string, *attempt, error) {
+	if !strings.HasPrefix(redirect, "https://") {
+		return "", nil, errors.New("HTTPS callback required")
+	}
+	if err := a.lock(ctx); err != nil {
+		return "", nil, err
+	}
+	defer a.unlock()
+	if a.pending != nil {
+		return "", nil, errors.New("sign-in already pending")
+	}
+	next := &attempt{session: a.fresh(), redirect: redirect}
+	start, err := next.session.Begin(ctx, email, "", redirect)
+	if err != nil {
+		return "", nil, err
+	}
+	a.pending = next
+	return start, next, nil
+}
+
+// Cancel discards an outstanding browser request. To interrupt a network call
+// already in progress, cancel the context supplied to Begin or Complete.
+func (a *Account) Cancel() { a.cancel(nil) }
+
+func (a *Account) cancel(want *attempt) {
+	a.gate <- struct{}{}
+	defer a.unlock()
+	if want == nil || a.pending == want {
+		a.pending = nil
+	}
+}
+
+// SignIn presents the authorization URL and waits for the full callback URL.
+// The host must stop waiting when ctx is canceled. A failed attempt preserves
+// the active login. Use Begin and Complete instead for event-driven apps.
+func (a *Account) SignIn(ctx context.Context, email, redirect string, present func(context.Context, string) (string, error)) (Profile, error) {
+	if present == nil {
+		return Profile{}, errors.New("browser required")
+	}
+	start, pending, err := a.begin(ctx, email, redirect)
+	if err != nil {
+		return Profile{}, err
+	}
+	defer a.cancel(pending)
+	callback, err := present(ctx, start)
+	if err != nil {
+		return Profile{}, err
+	}
+	return a.complete(ctx, callback, pending)
+}
+
+// Complete consumes the pending request before validating the callback,
+// exchanging tokens, verifying identity, and persisting the new session.
+func (a *Account) Complete(ctx context.Context, callback string) (Profile, error) {
+	return a.complete(ctx, callback, nil)
+}
+
+func (a *Account) complete(ctx context.Context, callback string, want *attempt) (Profile, error) {
+	if err := a.lock(ctx); err != nil {
+		return Profile{}, err
+	}
+	defer a.unlock()
+	pending := a.pending
+	if pending == nil || want != nil && want != pending {
+		return Profile{}, context.Canceled
+	}
+	a.pending = nil
+	base, query, ok := strings.Cut(callback, "?")
+	if !ok || base != pending.redirect || strings.Contains(query, "#") {
+		return Profile{}, errors.New("invalid callback destination")
+	}
+	q, err := url.ParseQuery(query)
+	if err != nil || q.Has("error") || len(q["state"]) != 1 || len(q["code"]) != 1 || len(q["iss"]) != 1 {
+		return Profile{}, errors.New("incomplete or rejected sign-in")
+	}
+	profile, err := pending.session.Complete(ctx, q.Get("code"), q.Get("state"), q.Get("iss"))
+	if err != nil {
+		return Profile{}, accountError(err)
+	}
+	a.session = pending.session
+	return profile, nil
+}
+
+// Restore resumes the saved login, renewing an expired access token. A missing
+// record requires sign-in. Storage and connectivity errors remain distinct.
+func (a *Account) Restore(ctx context.Context) (Profile, error) {
+	if err := a.lock(ctx); err != nil {
+		return Profile{}, err
+	}
+	defer a.unlock()
+	next := a.fresh()
+	p, err := next.Restore(ctx)
+	if err != nil {
+		return Profile{}, accountError(err)
+	}
+	a.pending = nil
+	a.session = next
+	if p == nil {
+		return Profile{}, ErrSignIn
+	}
+	return *p, nil
+}
+
+// Client refreshes a due Cloud token and returns a caller-owned snapshot.
+// Obtain a fresh client on reconnect. No interactive prompt is launched.
+func (a *Account) Client(ctx context.Context) (*Client, error) {
+	if err := a.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer a.unlock()
+	auth, tenant, err := a.session.NativeSnapshot(ctx)
+	if err != nil {
+		return nil, accountError(err)
+	}
+	return newClientWithIssuer(auth, tenant, a.settings.RelayIssuer)
+}
+
+// SignOut attempts refresh-family revocation and clears the local login.
+// Storage failures are returned even though the in-memory session is dropped.
+func (a *Account) SignOut(ctx context.Context) error {
+	if err := a.lock(ctx); err != nil {
+		return err
+	}
+	defer a.unlock()
+	a.pending = nil
+	err := a.session.SignOut(ctx)
+	a.session = a.fresh()
+	return err
+}

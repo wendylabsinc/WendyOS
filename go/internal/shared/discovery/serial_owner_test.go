@@ -2,7 +2,7 @@ package discovery
 
 import (
 	"encoding/json"
-	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"io"
 	"path/filepath"

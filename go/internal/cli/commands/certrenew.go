@@ -23,9 +23,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/wendylabsinc/wendy/go/internal/cli/cloudenroll"
-	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -145,7 +145,7 @@ func renewEndpoint(auth *config.AuthConfig) string {
 	if auth == nil {
 		return ""
 	}
-	if host := cloudenroll.PKISiblingHost(auth.PKIEndpoint, "renew"); host != "" {
+	if host := cloudrequest.PKISiblingHost(auth.PKIEndpoint, "renew"); host != "" {
 		return "https://" + host + "/v1/renew"
 	}
 	return ""

@@ -22,7 +22,7 @@ In `wendy-agent`:
 - CLI command registry: `go/internal/cli/commands/root.go`.
 - `wendy run` flow: `go/internal/cli/commands/run.go`.
 - Device selection, default-device recovery, mTLS fallback, and update prompts: `go/internal/cli/commands/helpers.go`.
-- gRPC client factory: `go/internal/cli/grpcclient/client.go`.
+- gRPC client factory: `go/internal/shared/grpcclient/client.go`.
 - Build/run providers: `go/internal/cli/providers/`.
 - App config and `wendy.json` schema logic: `go/internal/shared/appconfig/`.
 - Discovery transports: `go/internal/shared/discovery/`.

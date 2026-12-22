@@ -6,7 +6,7 @@ answers during `wendy device enroll`. Three tests read it:
 - `go/internal/agent/services/provisioning_contract_test.go`: the Go agent.
 - `swift/WendyAgentCore/Tests/WendyAgentTests/ProvisioningContractTests.swift`:
   the Swift macOS agent.
-- `go/internal/cli/cloudenroll/preflight_contract_test.go`: the CLI's
+- `go/internal/shared/cloudenroll/preflight_contract_test.go`: the CLI's
   `IsProvisioned` preflight verdict on each recorded status.
 
 Enrollment and preflight steps use shared `code`, `message`, and `response`

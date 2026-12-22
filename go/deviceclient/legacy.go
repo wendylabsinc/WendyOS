@@ -7,11 +7,11 @@ import (
 	"net"
 	"strconv"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/clouddefaults"
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"google.golang.org/grpc"
 )
 
@@ -68,7 +68,7 @@ func (l *Legacy) AgentPort(ctx context.Context, asset string, port uint32) (*grp
 		return nil, err
 	}
 	target, options := agentOptions(&identity, func(c context.Context) (net.Conn, error) { return l.openPort(c, asset, port) })
-	conn, err := grpcclient.ConnectWithTLSExpecting(ctx, target, &cert, nil, &identity, options...)
+	conn, err := grpcclient.ConnectIsolated(ctx, target, &cert, &identity, options...)
 	if err != nil {
 		return nil, err
 	}
