@@ -12,7 +12,7 @@ import (
 // Manifest is the persisted chunk manifest for one OCI layer, keyed by
 // the layer's compressed blob digest. Because the compressed digest is stable
 // across builds for an unchanged layer (buildx reuses cached layers), a hit
-// lets the CLI skip decompressing and re-chunking that layer entirely.
+// lets the uploader skip decompressing and re-chunking that layer entirely.
 type Manifest struct {
 	Version int      `json:"version"` // chunk.AlgoVersion the hashes were computed with
 	DiffID  string   `json:"diff_id"` // "sha256:<hex>" of the uncompressed tar

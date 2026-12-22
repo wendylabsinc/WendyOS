@@ -51,7 +51,7 @@ type Config struct {
 	StallKey     string        // the device's stall-memory key; "" records nothing
 }
 
-// gzipConfig is gzip with no watchdog: PR 1's transport, used over
+// gzipConfig selects gzip without a stall watchdog. It is used over
 // cloud tunnels, for old or unknown WendyOS, after a stall, and by callers
 // that do not know their device.
 var gzipConfig = Config{Compressor: chunkupload.Gzip}
@@ -66,7 +66,7 @@ func (c Config) Describe() string {
 
 // Target is what the compression policy knows about a push.
 type Target struct {
-	Tunnel    bool   // a cloud Tunnel: bandwidth-bound, so gzip pays for itself
+	Tunnel    bool   // a Cloud tunnel: bandwidth-bound, so gzip pays for itself
 	OSVersion string // the agent's os_version, "" when unknown
 	DeviceKey string // deviceFingerprintKey, "" when unknown
 	// DirectLink is true only when the device is reached at a link-local
@@ -91,7 +91,7 @@ func (t Target) StallKey() string {
 // that choice; anything else is auto, which sends uncompressed only to a
 // device reached at a link-local address (t.DirectLink — USB-C NCM, or a
 // direct cable with no DHCP) running WendyOS 0.19.0 or later with no recent
-// stall, and picks gzip for everything else: a cloud Tunnel, a routable LAN
+// stall, and picks gzip for everything else: a Cloud tunnel, a routable LAN
 // or Wi-Fi hop the hardware matrix hasn't measured, WendyOS before 0.19.0 or
 // an unknown version, and a device that stalled uncompressed within
 // StallMemory. On a direct USB-C link to an Orin Nano, device-side
@@ -106,7 +106,7 @@ func ChooseConfig(mode string, t Target, stalledRecently func(key string) bool) 
 	case "none":
 		return uncompressed
 	}
-	if t.Tunnel || !t.DirectLink || osNeedsGzipChunks(t.OSVersion) || stalledRecently(t.StallKey()) {
+	if t.Tunnel || !t.DirectLink || osNeedsGzipChunks(t.OSVersion) || (stalledRecently != nil && stalledRecently(t.StallKey())) {
 		return gzipConfig
 	}
 	return uncompressed
@@ -129,6 +129,7 @@ func osNeedsGzipChunks(OSVersion string) bool {
 // StallStore remembers devices that needed gzip fallback. The zero value uses the user cache.
 type StallStore string
 
+// Path returns the stall history file for this store.
 func (store StallStore) Path() (string, error) {
 	dir := string(store)
 	if dir == "" {

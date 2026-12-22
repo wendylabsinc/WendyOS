@@ -26,6 +26,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/enrollflow"
+	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
@@ -531,7 +532,7 @@ func (r Resolver) cloudConnectError(ctx context.Context, auth *config.AuthConfig
 		return err
 	}
 	if r.Offline == nil {
-		return status.Errorf(codes.Unavailable, "cloud asset %s is offline", asset.GetId())
+		return failure.Wrap(status.Errorf(codes.Unavailable, "cloud asset %s is offline", asset.GetId()), failure.NetworkUnavailable, failure.Retry)
 	}
 	target, _, parseErr := cloudsession.ParseSelector(selector)
 	if parseErr != nil {

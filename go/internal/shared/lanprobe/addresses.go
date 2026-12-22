@@ -2,22 +2,22 @@
 package lanprobe
 
 import (
+	"strings"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
-	"strings"
 )
 
 // AgentPort derives the plaintext gRPC port to dial for a LAN device,
 // undoing the mTLS-port offset baked into a provisioned device's advertisement
-// (connectWithAutoTLS adds it back). Shared by AgentAddresses and
-// lanDialCandidates so both agree on the port for every address.
+// before the TLS dialer tries its encrypted port.
 func AgentPort(dev models.LANDevice) int {
 	port := dev.Port
 	if port == 0 {
 		port = agentdial.DefaultPort
 	}
 	if dev.IsMTLS && dev.Port != 0 && port > agentdial.MTLSPortOffset {
-		port -= agentdial.MTLSPortOffset // advertised port is mTLS; connectWithAutoTLS will add the offset back
+		port -= agentdial.MTLSPortOffset
 	}
 	return port
 }

@@ -259,6 +259,9 @@ type UploadOptions struct {
 // Upload resolves manifests, queries existing content, and streams only missing
 // chunks. Prepare runs concurrently with the transfers once manifests are known.
 func Upload(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers []Layer, prepare PrepareFunc, opts UploadOptions) ([]*agentpb.RunContainerLayerHeader, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if cs == nil {
 		return nil, errors.New("missing container service")
 	}
@@ -515,13 +518,8 @@ func Upload(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers 
 				// Older agents use the existing RunContainer assembly/unpack path.
 			default:
 				// Preparation is an optimization. RunContainer repeats all work
-				// idempotently and remains the authoritative error path. Skip the
-				// notice when the interactive progress bar owns the terminal and
-				// no output writer is routing around it (same garbling hazard as
-				// the reused-layer line above).
-				if opts.Logf != nil {
-					opts.logf("Image prewarming unavailable (%v); finishing during start.", err)
-				}
+				// idempotently and remains the authoritative error path.
+				opts.logf("Image prewarming unavailable (%v); finishing during start.", err)
 			}
 		}
 	}
@@ -566,7 +564,7 @@ func (opts UploadOptions) logf(format string, args ...any) {
 	}
 }
 
-// pushLayerByChunks runs the chunk-diff push for a single layer and returns its
+// resolvedChunkLayer retains a single layer and its
 // reassembly header. The uncompressed tar is spilled to a temp file rather than
 // held in RAM; missing chunk bytes are read back from it on demand.
 type resolvedChunkLayer struct {
@@ -758,7 +756,14 @@ func envIntInRange(key string, fallback, lo, hi int) int {
 	return v
 }
 
+// PushLayer uploads one layer using gzip without a layer-presence preflight.
 func (cache Cache) PushLayer(ctx context.Context, cs agentpb.WendyContainerServiceClient, l Layer) (*agentpb.RunContainerLayerHeader, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if cs == nil {
+		return nil, errors.New("missing container service")
+	}
 	m, ok := cache.Load(l.Digest)
 	r, err := resolveChunkLayerWithCache(l, nil, cachedManifestResult{manifest: m, found: ok}, cache)
 	if err != nil {
