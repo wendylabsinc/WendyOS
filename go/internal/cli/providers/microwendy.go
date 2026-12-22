@@ -749,7 +749,7 @@ type IDFVersionChangedError struct {
 }
 
 func (e *IDFVersionChangedError) Error() string {
-	return fmt.Sprintf("the build folder was configured with ESP-IDF %s, but the Wendy Lite build of the device uses ESP-IDF %s; run 'idf.py fullclean', or run 'wendy run' interactively to clean it", e.Configured, e.Version)
+	return fmt.Sprintf("your native app’s build folder was configured with ESP-IDF %s, but your device uses ESP-IDF %s. Run 'idf.py fullclean' in your native app project or run 'wendy run' interactively", e.Configured, e.Version)
 }
 
 // IDFPythonChangedError reports that the active EIM interpreter path differs
@@ -759,7 +759,7 @@ type IDFPythonChangedError struct {
 }
 
 func (e *IDFPythonChangedError) Error() string {
-	return "the ESP-IDF Python interpreter path changed. Run 'wendy run' interactively or with '--yes' to clean the build folder"
+	return "the ESP-IDF Python interpreter path changed. Run 'wendy run' interactively or with '--yes' to clean your native app’s build folder"
 }
 
 // WendyCoreVersionText describes the version of a wendy_core dependency:

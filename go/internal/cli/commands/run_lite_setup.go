@@ -86,7 +86,7 @@ func liteBuildRepair(err error, projectPath string, out io.Writer, assumeYes boo
 		}
 	case errors.As(err, &idfChanged):
 		return "ESP-IDF build cache", func(ctx context.Context) (bool, error) {
-			reason := fmt.Sprintf("The build folder was configured with ESP-IDF %s, but the Wendy Lite build of the device uses ESP-IDF %s.", idfChanged.Configured, idfChanged.Version)
+			reason := fmt.Sprintf("Your native app’s build folder was configured with ESP-IDF %s, but your device uses ESP-IDF %s.", idfChanged.Configured, idfChanged.Version)
 			return true, cleanBuildForIDF(ctx, projectPath, idfChanged.Toolchain, reason, assumeYes)
 		}
 	case errors.As(err, &pythonChanged):
@@ -271,14 +271,15 @@ func setupWendyCoreVersion(projectPath string, e *providers.WendyCoreVersionErro
 // cleanBuildForIDF offers to reset the build folder with the active toolchain.
 func cleanBuildForIDF(ctx context.Context, projectPath string, toolchain *espidftoolchain.ProjectToolchain, reason string, assumeYes bool) error {
 	cliLogln("%s", reason)
-	cliLogln("Wendy will clean it with idf.py fullclean. The build then configures the project again.")
-	if !assumeYes && !confirmFn("Clean the build folder with idf.py fullclean now?") {
+	cliLogln("Wendy will clean your native app’s build folder with idf.py fullclean.")
+	cliLogln("The next build will reconfigure the app.")
+	if !assumeYes && !confirmFn("Clean your native app’s build folder now?") {
 		return ErrUserCancelled
 	}
 	if err := toolchain.Run(ctx, projectPath, "fullclean"); err != nil {
 		return fmt.Errorf("idf.py fullclean: %w", err)
 	}
-	cliLogln("Build folder cleaned.")
+	cliLogln("Native app build folder cleaned.")
 	return nil
 }
 
