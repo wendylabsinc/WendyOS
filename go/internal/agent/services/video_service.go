@@ -1575,8 +1575,8 @@ func NewVideoService(ctx context.Context, logger *zap.Logger, pool *rtps.Pool, r
 	var graphs ros2camera.GraphSource
 	if len(rosRuntime) != 0 && rosRuntime[0] != nil {
 		graphs = ros2GraphSource(rosRuntime[0])
+		svc.ros2Graphs = newROS2GraphSource(rosRuntime[0], false)
 	}
-	svc.ros2Graphs = graphs
 	svc.ros2Cameras = ros2camera.NewManager(svcCtx, logger, svc.loopback, ros2CameraRegistryPath, graphs, pool)
 	return svc
 }
@@ -1585,6 +1585,10 @@ func NewVideoService(ctx context.Context, logger *zap.Logger, pool *rtps.Pool, r
 // ROS 2 participants join: each app's network and domain, and what the app
 // may read there.
 func ros2GraphSource(runtime ROS2Runtime) ros2camera.GraphSource {
+	return newROS2GraphSource(runtime, true)
+}
+
+func newROS2GraphSource(runtime ROS2Runtime, cameras bool) ros2camera.GraphSource {
 	return func(ctx context.Context) ([]ros2camera.Graph, error) {
 		targets, err := runtime.FindROS2Containers(ctx)
 		if err != nil {
@@ -1592,6 +1596,12 @@ func ros2GraphSource(runtime ROS2Runtime) ros2camera.GraphSource {
 		}
 		out := make([]ros2camera.Graph, 0, len(targets))
 		for _, target := range targets {
+			// Only camera discovery can keep existing readers. The sensor
+			// bridge still receives just the running tasks and their grants.
+			if cameras && target.GraphUnresolved {
+				out = append(out, ros2camera.Graph{InstanceKey: target.ContainerID, RetainOnly: true})
+				continue
+			}
 			if target.Running && target.TaskPID != 0 {
 				target := target
 				key := target.AppID
@@ -1608,7 +1618,7 @@ func ros2GraphSource(runtime ROS2Runtime) ros2camera.GraphSource {
 						}
 						for _, candidate := range current {
 							if candidate.ContainerID == target.ContainerID && candidate.Running && candidate.TaskPID == target.TaskPID {
-								return true
+								return !cameras || !candidate.GraphUnresolved
 							}
 						}
 						return false
@@ -2073,6 +2083,13 @@ func (s *VideoService) EnsureCameraNodes(ctx context.Context) error {
 		s.ros2Cameras.EnsureNodes(ctx)
 	}
 	return nil
+}
+
+// RequestROS2CameraRefresh wakes discovery when a new ROS 2 graph may be available.
+func (s *VideoService) RequestROS2CameraRefresh() {
+	if s.ros2Cameras != nil {
+		s.ros2Cameras.RequestRefresh()
+	}
 }
 
 // SetCameraContainerConsumers tells the loopback manager which entitled
@@ -4679,6 +4696,7 @@ func planGStreamerPipelineShaped(shape pipelineShape, gstPath, devicePath string
 	useMJPEG := !strings.HasPrefix(src, "libcamerasrc") && !usingPipeWire &&
 		available["jpegdec"] &&
 		cameraOffersJPEGAt(devicePath, capW, capH)
+	pipeWireJPEG := usingPipeWire && pw.jpeg
 
 	// Raw tap: only a v4l2src pipeline that already captures raw video has frames
 	// worth promising (see video_raw_tap.go). The format is pinned to what the tap
@@ -4736,7 +4754,7 @@ func planGStreamerPipelineShaped(shape pipelineShape, gstPath, devicePath string
 			// branch gets its own leaky queue, as it does after the raw tee.
 			stages = append(stages, "tee name="+rawTeeName, leakyRawQueue)
 		}
-	case usingPipeWire && pw.jpeg:
+	case pipeWireJPEG:
 		// Name the type and decode it: videoconvert cannot take compressed input.
 		stages = append(stages, "image/jpeg", leakyRawQueue, "jpegdec")
 	default:
@@ -4775,6 +4793,7 @@ func planGStreamerPipelineShaped(shape pipelineShape, gstPath, devicePath string
 		if req.GetWidth() != 0 || req.GetHeight() != 0 {
 			shape.v4l2Size = appconfig.CameraSize{Width: req.GetWidth(), Height: req.GetHeight()}
 		}
+		shape.fromJPEG = useMJPEG || pipeWireJPEG
 		stages = append(stages, shape.encoderSegment(encoder, hasH264Parse, gop), "fdsink fd=1")
 		pipeline = strings.Join(stages, " ! ")
 		if plan.raw != nil {
@@ -5036,14 +5055,22 @@ func isValidGSTElementName(name string) bool {
 // enforce a specific H.264 output profile; explicit profile caps are added only where needed
 // (for example, v4l2h264enc is capped to baseline below).
 func encoderSegment(encoder string, hasH264Parse bool, gop int, preset appconfig.EncodePreset) string {
-	return encoderStages(encoder, hasH264Parse, gop, preset, false)
+	return encoderStages(encoder, hasH264Parse, gop, preset, v4l2EncoderInput{})
+}
+
+type v4l2EncoderInput struct {
+	fromJPEG    bool
+	allowResize bool
 }
 
 func (shape pipelineShape) encoderSegment(encoder string, hasH264Parse bool, gop int) string {
-	return encoderStages(encoder, hasH264Parse, gop, shape.preset, shape.v4l2Size == noSize && shape.encodeSize == noSize)
+	return encoderStages(encoder, hasH264Parse, gop, shape.preset, v4l2EncoderInput{
+		fromJPEG:    shape.fromJPEG,
+		allowResize: shape.v4l2Size == noSize && shape.encodeSize == noSize,
+	})
 }
 
-func encoderStages(encoder string, hasH264Parse bool, gop int, preset appconfig.EncodePreset, allowResize bool) string {
+func encoderStages(encoder string, hasH264Parse bool, gop int, preset appconfig.EncodePreset, v4l2 v4l2EncoderInput) string {
 	if encoder == "vp8enc" {
 		// webmmux streamable=true writes headers that matroskademux can parse from a pipe.
 		// keyframe-max-dist caps the GOP so a dropped frame self-heals quickly.
@@ -5071,10 +5098,17 @@ func encoderStages(encoder string, hasH264Parse bool, gop int, preset appconfig.
 		// Small previews may need a larger input at the encoder. Never
 		// renegotiate a size already promised to a camera node.
 		input := "video/x-raw,format={I420,NV12}"
-		if allowResize {
+		if v4l2.allowResize {
 			// Keep the aspect ratio in the dimensions: an encoder may
 			// discard the pixel aspect ratio videoscale would otherwise set.
 			input = "videoscale ! " + input + ",pixel-aspect-ratio=1/1"
+		}
+		if v4l2.fromJPEG {
+			// jpegdec produces full-range YUV. V4L2 encoders can signal
+			// limited range while preserving those samples, clipping shadows
+			// and highlights. A YUV-to-YUV conversion can change just the caps
+			// for the same matrix. Going through RGB forces the range change.
+			input = "video/x-raw,format=RGBx ! videoconvert ! " + input + ",colorimetry=bt601"
 		}
 		enc = "videoconvert ! " + input + " ! v4l2h264enc" + kf + " ! video/x-h264,profile=baseline,level=(string)4"
 	case "x264enc":

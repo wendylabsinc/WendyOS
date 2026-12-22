@@ -118,7 +118,7 @@ actor BuildDeliveryAuthority {
             guard generation == epoch else {
                 throw Failure("delivery identity changed during recovery")
             }
-            if verified.claims.exp <= now() {
+            if verified.claims.exp + BuildDeliveryContract.clockAllowance <= now() {
                 removeUploads(id, record: record)
                 try FileManager.default.removeItem(at: file)
                 continue
@@ -219,8 +219,10 @@ actor BuildDeliveryAuthority {
     private func live(_ id: String, leaf: Certificate) throws -> Session {
         guard ready, let session = sessions[id], now() >= session.verified.admittedAt,
             now() < session.verified.claims.exp,
-            Date(timeIntervalSince1970: Double(now())) >= leaf.notValidBefore,
-            Date(timeIntervalSince1970: Double(now())) < leaf.notValidAfter,
+            Date(timeIntervalSince1970: Double(now() + BuildDeliveryContract.clockAllowance))
+                >= leaf.notValidBefore,
+            Date(timeIntervalSince1970: Double(now() - BuildDeliveryContract.clockAllowance))
+                < leaf.notValidAfter,
             let identity = try OrgIdentity.identity(fromLeaf: leaf), identity.entityType == "asset",
             identity.principal == session.verified.claims.builder,
             try BuildDeliveryContract.fingerprint(leaf)
@@ -246,12 +248,13 @@ actor BuildDeliveryAuthority {
         guard ready, let identity = try OrgIdentity.identity(fromLeaf: leaf),
             identity.entityType == "user",
             let issuer = identity.principal,
-            Date(timeIntervalSince1970: Double(now())) < leaf.notValidAfter
+            Date(timeIntervalSince1970: Double(now() - BuildDeliveryContract.clockAllowance))
+                < leaf.notValidAfter
         else { throw Failure("admission requires the operator's authenticated identity") }
         let id = BuildDeliveryContract.sessionID(compact)
         if let existing = sessions[id] {
             guard existing.record.compact == compact, existing.verified.claims.iss == issuer,
-                now() < existing.verified.claims.exp
+                now() < existing.verified.claims.exp + BuildDeliveryContract.clockAllowance
             else { throw Failure("delivery admission replay mismatch") }
             return id
         }
@@ -266,9 +269,7 @@ actor BuildDeliveryAuthority {
             throw Failure("delivery identity changed or issuer mismatched")
         }
         // Recheck the live clock after asynchronous certificate verification.
-        guard now() >= verified.claims.iat, now() < verified.claims.admit_before,
-            now() < verified.claims.exp
-        else { throw Failure("delivery admission expired") }
+        try BuildDeliveryContract.admissionWindow(verified.claims, at: now())
         if let existing = sessions[id] {
             guard existing.record.compact == compact else {
                 throw Failure("delivery admission replay mismatch")
@@ -278,7 +279,8 @@ actor BuildDeliveryAuthority {
         guard jobs[verified.claims.jti] == nil else {
             throw Failure("job id is already bound to another contract")
         }
-        for (key, session) in sessions where session.verified.claims.exp <= now() {
+        for (key, session) in sessions
+        where session.verified.claims.exp + BuildDeliveryContract.clockAllowance <= now() {
             try FileManager.default.removeItem(at: directory.appendingPathComponent(key + ".json"))
             removeUploads(key, record: session.record)
             jobs.removeValue(forKey: session.verified.claims.jti)
@@ -408,7 +410,10 @@ actor BuildDeliveryAuthority {
                     orgMode: orgMode
                 )
             }
-            if let leaf, Date(timeIntervalSince1970: Double(now())) >= leaf.notValidAfter {
+            if let leaf,
+                Date(timeIntervalSince1970: Double(now() - BuildDeliveryContract.clockAllowance))
+                    >= leaf.notValidAfter
+            {
                 throw Failure("operator certificate expired")
             }
             try images.writeManifest(data, repository: repository, reference: reference)

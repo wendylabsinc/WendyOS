@@ -10,10 +10,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
-// PKI issues NotBefore = now without backdating. This allowance never extends
-// NotAfter and never turns a future certificate into a reason to mint again.
-const certificateIssuanceSkew = time.Minute
-
 const certificateReissueTimeout = 30 * time.Second
 
 // Shared by preflight and connection recovery. Keep the outcome, including a

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/relaypb"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -232,7 +233,7 @@ func (r *offerRelay) nextJoin(t *testing.T, ctx context.Context, done <-chan err
 
 // One offer the agent cannot admit must cost only that offer (tunnel/v2: no
 // decryption and no dial), not the presence stream and its lease (WDY-3939
-// #16). A grant up to cloudClockSkew ahead of the device clock is admitted
+// #16). A grant up to clockskew.Allowance ahead of the device clock is admitted
 // (WDY-3939 #11). A refused offer redelivered on the same stream is ignored.
 func TestRejectedOfferKeepsPresence(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -243,7 +244,7 @@ func TestRejectedOfferKeepsPresence(t *testing.T) {
 	badSignature.SessionGrantJws = badSignature.SessionGrantJws[:len(badSignature.SessionGrantJws)-8] + "AAAAAAAA"
 	unsupported := r.sessionOffer("unsupported-service", &pb.DialInstruction{Transport: pb.DialTransport_DIAL_TRANSPORT_TCP, Host: "127.0.0.1", Port: 5900, ServiceDescriptor: []byte("vnc")}, nil)
 	future := r.sessionOffer("iat-beyond-skew", nil, func(g *claims) {
-		g.Iat += int64(cloudClockSkew/time.Second) + 30
+		g.Iat += int64(clockskew.Allowance/time.Second) + 30
 		g.Exp, g.RelayExp = g.Iat+60, g.Iat+300
 	})
 	skewed := r.sessionOffer("iat-within-skew", nil, func(g *claims) {

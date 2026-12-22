@@ -883,3 +883,19 @@ func (e *Engine) requestKeys() []sourceKey {
 	})
 	return keys
 }
+
+// VisitIngressOrigins enumerates live, policy-authorized advertisements on
+// their receiving links. Feasibility prevents forwarding loops, but a peer
+// can legitimately send via a different path at the same advertised metric.
+// Serialize with Step. The visitor must not mutate e.
+func (e *Engine) VisitIngressOrigins(visit func(RouterID, netip.Prefix, uint16, LinkID)) {
+	if e.stopped || e.pending != 0 {
+		return
+	}
+	for _, r := range e.routes {
+		if _, local := e.local[r.prefix]; local || r.link == 0 || r.expires <= e.now || r.advertised == Infinity || e.metric(r) == Infinity {
+			continue
+		}
+		visit(r.id, r.prefix, r.seq, r.link)
+	}
+}

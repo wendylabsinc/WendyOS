@@ -51,7 +51,7 @@ func TestPeerTrustDuplicateLeafCannotBypassIssuerExpiry(t *testing.T) {
 					t.Fatalf("valid mixed bundle: expiry=%v want=%v err=%v", expires, root.NotAfter, err)
 				}
 			}
-			if _, err := verify(chain, root.NotAfter.Add(time.Second)); err == nil {
+			if _, err := verify(chain, root.NotAfter.Add(90*time.Second)); err == nil {
 				t.Fatal("duplicated leaf bypassed expired selected CA")
 			}
 			// A new verifier must also reject; this is not just cache expiry.
@@ -59,7 +59,7 @@ func TestPeerTrustDuplicateLeafCannotBypassIssuerExpiry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := fresh(chain, root.NotAfter.Add(time.Second)); err == nil {
+			if _, err := fresh(chain, root.NotAfter.Add(90*time.Second)); err == nil {
 				t.Fatal("fresh verifier accepted expired issuer via duplicated leaf")
 			}
 		})

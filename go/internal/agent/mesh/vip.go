@@ -18,13 +18,14 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
 // DefaultServiceCIDR is the mesh service CIDR v1 operates on. The wendy.json
 // schema accepts other CIDRs (the route/ACCEPT plumbing honors them), but DNS
 // answers and VIP→device resolution assume this network.
-const DefaultServiceCIDR = "10.99.0.0/16"
+const DefaultServiceCIDR = appconfig.DefaultVirtualServiceCIDR
 
 var meshPrefix = netip.MustParsePrefix(DefaultServiceCIDR)
 

@@ -24,6 +24,8 @@ type CameraLoopbackProvider interface {
 	// containers entitled to camera access, so the loopback manager can
 	// start or stop its pumps to match.
 	SetCameraContainerConsumers(ctx context.Context, containerIDs []string)
+	// RequestROS2CameraRefresh schedules discovery without waiting for it.
+	RequestROS2CameraRefresh()
 }
 
 var _ CameraLoopbackProvider = (*services.VideoService)(nil)

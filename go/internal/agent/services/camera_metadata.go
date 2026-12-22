@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
 	"google.golang.org/grpc/codes"
@@ -203,13 +204,14 @@ func (s *CalibratedFrameService) SetCameraMetadata(ctx context.Context, req *pb.
 		if err := validateCameraMetadata(next); err != nil {
 			return nil, status.Error(codes.InvalidArgument, err.Error())
 		}
-		now := time.Now().UnixMilli()
-		if next.CalibratedAtUnixMs > now+30_000 {
-			return nil, status.Error(codes.InvalidArgument, "calibration timestamp is in the future")
+		// These times are the caller's clock.
+		now := time.Now()
+		if err := clockskew.NotBefore("calibration timestamp", time.UnixMilli(next.CalibratedAtUnixMs), now); err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
 		}
 		for _, pose := range next.SitePoses {
-			if pose.ObservedAtUnixMs > now+30_000 || pose.ValidUntilUnixMs <= now {
-				return nil, status.Error(codes.InvalidArgument, "pose is expired or observed in the future")
+			if err := clockskew.Window("pose", time.UnixMilli(pose.ObservedAtUnixMs), time.UnixMilli(pose.ValidUntilUnixMs), now); err != nil {
+				return nil, status.Error(codes.InvalidArgument, err.Error())
 			}
 		}
 	}

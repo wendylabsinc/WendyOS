@@ -30,6 +30,9 @@ func meshForwardingCommand(action string) error {
 }
 
 func reclaimMeshForwarding() error {
+	if err := reclaimIngress(); err != nil {
+		return err
+	}
 	// Restore a crashed process's global baseline before removing its grants.
 	// A live sharing owner keeps the common switch and fallback in place.
 	if err := hostnetwork.ReconcileIPv6Forwarding(); err != nil {

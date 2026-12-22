@@ -62,7 +62,7 @@ func TestConfiguredTCPPeerProcess(t *testing.T) {
 		var listener net.Listener
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
-			listener, err = net.Listen("tcp", fmt.Sprintf("[%s]:18080", self.MeshAddress()))
+			listener, err = net.Listen("tcp", fmt.Sprintf("[%s]:5000", self.MeshAddress()))
 			if err == nil {
 				break
 			}
@@ -100,7 +100,7 @@ func TestConfiguredTCPPeerProcess(t *testing.T) {
 		reached := false
 		for time.Now().Before(deadline) {
 			client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 4 * time.Second}
-			response, err := client.Get(fmt.Sprintf("http://[%s]:18080/", peer.MeshAddress()))
+			response, err := client.Get(fmt.Sprintf("http://[%s]:5000/", peer.MeshAddress()))
 			if err == nil {
 				body, readErr := io.ReadAll(response.Body)
 				response.Body.Close()
@@ -168,7 +168,7 @@ func TestConfiguredTCPPairIsolatedNamespaces(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(configDir, CarrierConfigName), tcpData, 0600); err != nil {
 			t.Fatal(err)
 		}
-		processData, _ := json.Marshal(tcpProcessConfig{Identity: TCPIdentity{Name: "test", AgentPort: 50052, Certificate: cert, Chain: chain, Key: key}, Device: device.Principal(), Peer: peer.Principal(), Dir: configDir})
+		processData, _ := json.Marshal(tcpProcessConfig{Identity: TCPIdentity{Name: "test", AgentPort: 50052, RegistryPort: 5000, Certificate: cert, Chain: chain, Key: key}, Device: device.Principal(), Peer: peer.Principal(), Dir: configDir})
 		path := filepath.Join(dir, device.UUID().String()+".json")
 		if err := os.WriteFile(path, processData, 0600); err != nil {
 			t.Fatal(err)

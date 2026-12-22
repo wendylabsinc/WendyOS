@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"math/big"
 	"testing"
 	"time"
@@ -93,7 +94,7 @@ func TestVerifiedPathExpiry(t *testing.T) {
 					if err != nil || !pathExpiry.Equal(issuer.NotAfter) {
 						t.Fatalf("shared path expiry=%v err=%v", pathExpiry, err)
 					}
-					if _, err := verify(raw, issuer.NotAfter.Add(time.Second)); err == nil {
+					if _, err := verify(raw, issuer.NotAfter.Add(90*time.Second)); err == nil { // beyond the clock allowance
 						t.Fatal("selected issuer expiry was ignored")
 					}
 					// Presenting the old root does not replace removed local trust.
@@ -104,5 +105,34 @@ func TestVerifiedPathExpiry(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// Device mTLS with a known clock: the client certificate's dates are
+// pki-core's clock, 30 s off either way is accepted, 90 s off is refused
+// (WDY-4643).
+func TestPeerVerifierClockSkew(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	root, rootKey := expiryTestCertificate(t, "root", now, now.Add(4*time.Hour), nil, nil, true)
+	trust := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}))
+	verify, err := NewPeerCertificateWindowVerifierWithPolicy(trust, nil, certs.CertificateTimePolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// expiryTestCertificate sets NotBefore two hours before its now.
+	for _, c := range []struct {
+		name          string
+		issued, until time.Time
+		ok            bool
+	}{
+		{"pki 30s ahead", now.Add(2*time.Hour + 30*time.Second), now.Add(3 * time.Hour), true},
+		{"pki 90s ahead", now.Add(2*time.Hour + 90*time.Second), now.Add(3 * time.Hour), false},
+		{"expiry 30s ago", now, now.Add(-30 * time.Second), true},
+		{"expiry 90s ago", now, now.Add(-90 * time.Second), false},
+	} {
+		leaf, _ := expiryTestCertificate(t, "leaf", c.issued, c.until, root, rootKey, false)
+		if _, err := verify([][]byte{leaf.Raw}, now); c.ok != (err == nil) {
+			t.Errorf("%s: %v", c.name, err)
+		}
 	}
 }

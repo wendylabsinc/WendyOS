@@ -24,10 +24,10 @@ func TestIssuerFailureClassification(t *testing.T) {
 					c.KeyUsage |= x509.KeyUsageCertSign
 				}
 				if kind == "expired-"+name {
-					c.NotAfter = now.Add(-time.Second)
+					c.NotAfter = now.Add(-90 * time.Second)
 				}
 				if kind == "future-"+name {
-					c.NotBefore = now.Add(time.Second)
+					c.NotBefore = now.Add(90 * time.Second)
 				}
 				if name == "leaf" && kind == "wrong-usage" {
 					c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}

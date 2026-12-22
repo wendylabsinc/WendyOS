@@ -114,12 +114,18 @@ func TestContractOfflineAdmissionAndAuthority(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		at   time.Time
-	}{{"before issuance", f.now.Add(-time.Second)}, {"admission deadline", time.Unix(f.claims.AdmitBefore, 0)}, {"operator gone", f.now.Add(20 * time.Minute)}} {
+	}{{"operator clock 90s ahead", f.now.Add(-90 * time.Second)}, {"admission deadline, operator clock 90s behind", time.Unix(f.claims.AdmitBefore, 0).Add(90 * time.Second)}, {"operator gone", f.now.Add(20 * time.Minute)}} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := Admit(j, f.roots, f.target, tc.at); err == nil {
 				t.Fatal("new admission accepted outside credential/window")
 			}
 		})
+	}
+	// The operator's clock 30 s off either way is admitted (WDY-4643).
+	for _, at := range []time.Time{f.now.Add(-30 * time.Second), time.Unix(f.claims.AdmitBefore, 0).Add(30 * time.Second)} {
+		if _, err := Admit(j, f.roots, f.target, at); err != nil {
+			t.Fatalf("admission at %s: %v", at, err)
+		}
 	}
 	if _, err := Admit(j, nil, f.target, f.now); err == nil {
 		t.Fatal("JWS roots trusted themselves")

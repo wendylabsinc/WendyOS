@@ -109,6 +109,9 @@ func (c *Client) FindROS2Containers(ctx context.Context) ([]services.ROS2Target,
 	for _, ctr := range ctrs {
 		labels, err := ctr.Labels(ctx)
 		if err != nil {
+			if !errdefs.IsNotFound(err) {
+				targets = append(targets, services.ROS2Target{ContainerID: ctr.ID(), GraphUnresolved: true})
+			}
 			continue
 		}
 		distro, domainID, ok := appconfig.ParseROS2Annotation(labels[appconfig.ROS2AnnotationKey])
@@ -130,7 +133,8 @@ func (c *Client) FindROS2Containers(ctx context.Context) ([]services.ROS2Target,
 		// sidecar per RMW (WDY-1593, WDY-1594). Drop an unrecognized value to ""
 		// (the image default) so it can never reach a sidecar environment and so
 		// naming/grouping stays consistent.
-		if spec, serr := ctr.Spec(ctx); serr == nil {
+		spec, specErr := ctr.Spec(ctx)
+		if specErr == nil {
 			target.HostNetwork = ros2UsesHostNetwork(spec)
 			if spec != nil && spec.Process != nil {
 				if rmw := rmwFromEnv(spec.Process.Env); rmw == "" || appconfig.IsValidRMWImplementation(rmw) {
@@ -138,11 +142,23 @@ func (c *Client) FindROS2Containers(ctx context.Context) ([]services.ROS2Target,
 				}
 			}
 		}
-		if task, terr := ctr.Task(ctx, nil); terr == nil {
-			if st, serr := task.Status(ctx); serr == nil && st.Status == containerd.Running {
+		// As in sidecar cleanup, a missing task is a confirmed stop. Other
+		// read failures cannot tell us whether the old reader is still needed.
+		task, err := ctr.Task(ctx, nil)
+		if err == nil {
+			var st containerd.Status
+			st, err = task.Status(ctx)
+			if err == nil && st.Status == containerd.Running {
 				target.Running = true
 				target.TaskPID = task.Pid()
+				// A failed spec read cannot establish host vs private networking.
+				target.GraphUnresolved = specErr != nil || target.TaskPID == 0
+			} else if st.Status == containerd.Unknown {
+				target.GraphUnresolved = true
 			}
+		}
+		if err != nil && !errdefs.IsNotFound(err) {
+			target.GraphUnresolved = true
 		}
 		targets = append(targets, target)
 	}

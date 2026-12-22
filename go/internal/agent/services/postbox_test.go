@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/url"
@@ -33,6 +34,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
@@ -573,7 +575,7 @@ func TestPostboxRefusesNamedAndRunsNothing(t *testing.T) {
 			})
 		}, cloudpbv2.ApplyOutcome_APPLY_OUTCOME_REJECTED_TARGET, true},
 		{"past valid_until", func(f *pbFixture) {
-			f.controlUntil("web", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, timestamppb.New(f.now), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
+			f.controlUntil("web", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, timestamppb.New(f.now.Add(-clockskew.Allowance)), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
 		}, cloudpbv2.ApplyOutcome_APPLY_OUTCOME_REJECTED_STALE, true},
 		{"valid_until missing", func(f *pbFixture) {
 			f.controlUntil("web", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, nil, []*x509.Certificate{f.opLeaf, f.opCA}, nil)
@@ -844,7 +846,7 @@ func TestPostboxNudgeWakesRun(t *testing.T) {
 func TestReportedStateCarriesPostboxOutcomes(t *testing.T) {
 	f := newPBFixture(t)
 	f.control("web", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, nil)
-	f.controlUntil("db", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, timestamppb.New(f.now.Add(-time.Second)), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
+	f.controlUntil("db", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, timestamppb.New(f.now.Add(-clockskew.Allowance-time.Second)), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
 	f.cycle()
 	r := NewReportedState(zap.NewNop(), &fakeAppReporter{apps: []AppReport{{AppID: "web"}}}, nil, "", "", "", "")
 	r.AttachPostbox(f.p)
@@ -996,7 +998,7 @@ func TestPostboxValidityEdges(t *testing.T) {
 		{"above platform cap", "above_platform_cap", func(f *pbFixture) *timestamppb.Timestamp {
 			return timestamppb.New(f.now.Add(postboxPlatformCap + postboxCapTolerance + time.Second))
 		}},
-		{"at trusted now", "stale", func(f *pbFixture) *timestamppb.Timestamp { return timestamppb.New(f.now) }},
+		{"operator clock 90s behind trusted now", "stale", func(f *pbFixture) *timestamppb.Timestamp { return timestamppb.New(f.now.Add(-90 * time.Second)) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPBFixture(t)
@@ -1051,9 +1053,22 @@ func TestPostboxEntryTimestampIsTheSigningTime(t *testing.T) {
 			t.Fatalf("outcome = %+v, refusals %v", f.outcome("web"), f.p.refusals)
 		}
 	})
+	// The operator's clock against pki-core's timestamp and the device's
+	// trusted now: 30 s off either way applies (WDY-4643).
+	for _, off := range []time.Duration{-30 * time.Second, 30 * time.Second} {
+		t.Run(fmt.Sprintf("operator clock %s off applies", off), func(t *testing.T) {
+			f := newPBFixture(t)
+			f.controlUntil("web", stop, timestamppb.New(f.now.Add(off)), []*x509.Certificate{f.opLeaf, f.opCA},
+				func(c map[string]any) { c["iat"] = f.now.Add(off).Unix() })
+			f.cycle()
+			if f.outcome("web").Outcome != cloudpbv2.ApplyOutcome_APPLY_OUTCOME_APPLIED {
+				t.Fatalf("outcome = %+v, refusals %v", f.outcome("web"), f.p.refusals)
+			}
+		})
+	}
 	t.Run("iat after the timestamp refused", func(t *testing.T) {
 		f := newPBFixture(t)
-		f.control("web", stop, func(c map[string]any) { c["iat"] = f.now.Add(postboxCheckpointSkew).Unix() + 1 })
+		f.control("web", stop, func(c map[string]any) { c["iat"] = f.now.Add(90 * time.Second).Unix() })
 		f.cycle()
 		if f.outcome("web").Outcome != cloudpbv2.ApplyOutcome_APPLY_OUTCOME_REJECTED_STALE || f.p.refusals["iat_after_timestamp"] != 1 || f.p.snapshot().HighWater != 1 || len(f.ctr.stopCalls) != 0 {
 			t.Fatalf("outcome = %+v, refusals %v: want iat_after_timestamp, consumed", f.outcome("web"), f.p.refusals)
@@ -1204,6 +1219,31 @@ func TestPostboxClockJumpKeepsLiveNonce(t *testing.T) {
 	}
 }
 
+// The device accepts an entry until valid_until + clockskew.Allowance, so its
+// nonce is kept that long: a replay 30 s past valid_until is refused
+// (WDY-4643).
+func TestPostboxNonceOutlivesClockAllowance(t *testing.T) {
+	f := newPBFixture(t)
+	start := f.now
+	f.cloud.genTime = start
+	stop := cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP
+	first := f.controlUntil("web", stop, timestamppb.New(start.Add(10*time.Second)), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
+	f.cycle()
+
+	later := start.Add(40 * time.Second) // valid_until + 30 s
+	f.now, f.stampAt, f.cloud.genTime = later, later, later
+	f.control("db", stop, nil)
+	f.cycle()
+	if f.p.snapshot().TimeFloor < later.Unix() {
+		t.Fatalf("time floor %d did not reach %d", f.p.snapshot().TimeFloor, later.Unix())
+	}
+	f.cloud.add(first.GetRequestJws(), first.GetRequestPayload(), first.GetPayloadType())
+	f.cycle()
+	if n := len(f.ctr.stopCalls); n != 1 || f.p.refusals["replay"] != 1 {
+		t.Fatalf("stop calls %v, refusals %v: want the replay inside the clock allowance refused", f.ctr.stopCalls, f.p.refusals)
+	}
+}
+
 // A failed post-apply save holds the cycle until it lands: the decision is
 // not reported before it is on disk, and a restart never settles the applied
 // entry as interrupted.
@@ -1245,7 +1285,7 @@ func TestReportedStateOutcomeHygiene(t *testing.T) {
 		"org/"+f.tenant+"/deployment/"+dep+"/device/"+f.uuid, []*x509.Certificate{f.opLeaf, f.opCA}, f.opKey, nil)
 	f.cloud.add(jws, payload, typ)
 	f.control("web", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, nil)
-	f.controlUntil("db", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, timestamppb.New(f.now.Add(-time.Second)), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
+	f.controlUntil("db", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, timestamppb.New(f.now.Add(-clockskew.Allowance-time.Second)), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
 	f.cycle()
 	if _, ok := f.p.Outcomes()["bad app"]; ok || f.p.refusals["app_id"] != 1 {
 		t.Fatalf("outcomes %v, refusals %v: want the invalid app id audited, not reported", f.p.Outcomes(), f.p.refusals)
@@ -1281,7 +1321,7 @@ func TestReportedStateOutcomeHygiene(t *testing.T) {
 // a newer decision starts the count again.
 func TestPostboxReportedDropRule(t *testing.T) {
 	f := newPBFixture(t)
-	f.controlUntil("db", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, timestamppb.New(f.now.Add(-time.Second)), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
+	f.controlUntil("db", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, timestamppb.New(f.now.Add(-clockskew.Allowance-time.Second)), []*x509.Certificate{f.opLeaf, f.opCA}, nil)
 	f.cycle()
 	absent := func() *cloudpbv2.UpdateReportedStateRequest {
 		o := f.p.Outcomes()["db"]

@@ -21,6 +21,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
+
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/relaypb"
@@ -331,10 +333,12 @@ func (v *Verifier) verify(ctx context.Context, compact, typ, audience string, no
 	if c.Iss != v.Issuer || c.Aud != audience || !bounded(audience, 512) {
 		return c, fmt.Errorf("Cloud artifact issuer or audience mismatch")
 	}
-	// iat is Cloud's clock and now is ours, so iat gets cloudClockSkew. exp
-	// stays strict, and exp-iat <= ttl still bounds what the skew can extend.
-	if c.Iat < 0 || c.Exp <= c.Iat || c.Exp-c.Iat > ttl || c.Iat > now.Add(cloudClockSkew).Unix() || c.Exp <= now.Unix() {
+	if c.Iat < 0 || c.Exp <= c.Iat || c.Exp-c.Iat > ttl {
 		return c, fmt.Errorf("Cloud artifact outside validity window")
+	}
+	// iat and exp are Cloud's clock and now is ours.
+	if err := clockskew.Window(artifactName(typ), time.Unix(c.Iat, 0), time.Unix(c.Exp, 0), now); err != nil {
+		return c, fmt.Errorf("Cloud artifact outside validity window: %w", err)
 	}
 	if !bounded(c.JTI, 128) || !bounded(c.Route, 128) || !bounded(c.Correlation, 128) {
 		return c, fmt.Errorf("invalid Cloud artifact identifiers")
@@ -355,20 +359,18 @@ func (v *Verifier) verify(ctx context.Context, compact, typ, audience string, no
 	return c, nil
 }
 
-// cloudClockSkew is the clock-skew allowance applied to both ends of the
-// challenge-expiry window. The broker mints expires_at at most 30s after issue
-// (tunnel/v2 BrokerChallenge), so with a zero-tolerance window any positive
-// broker-ahead skew trips the upper bound and any dialer-ahead skew near expiry
-// trips the lower one -- a legitimate dialer whose clock differs by seconds then
-// sees "expired or excessive broker challenge" (WDY-3117). 5s keeps the check's
-// purpose -- reject genuinely stale or absurd-TTL challenges -- while surviving
-// ordinary skew. Comparison is on absolute instants (google.protobuf.Timestamp
-// -> AsTime()), so it is time-zone independent by construction.
-//
-// The same allowance covers the iat of Cloud leases and grants (WDY-3939 #11):
-// Cloud stamps iat from its own clock, so a device or CLI running a second
-// behind it would otherwise reject every fresh artifact.
-const cloudClockSkew = 5 * time.Second
+// usableUntil is the local instant an artifact Cloud stamped with exp stops
+// being usable: Cloud's clock may be clockskew.Allowance behind ours.
+func usableUntil(exp int64) time.Time { return time.Unix(exp, 0).Add(clockskew.Allowance) }
+
+// expired refuses when either signed lifetime has passed by our clock.
+func expired(lease, grant claims) error {
+	now := time.Now()
+	if err := clockskew.NotAfter("Cloud presence lease expiry", time.Unix(lease.Exp, 0), now); err != nil {
+		return err
+	}
+	return clockskew.NotAfter("Cloud session grant expiry", time.Unix(grant.Exp, 0), now)
+}
 
 func proof(key *ecdsa.PrivateKey, domain, audience, id, jti, artifact, role string, ch *pb.BrokerChallenge) ([]byte, error) {
 	if ch == nil || len(ch.ChallengeId) != 16 || len(ch.Nonce) != 32 || ch.ExpiresAt == nil || ch.ExpiresAt.CheckValid() != nil {
@@ -376,8 +378,13 @@ func proof(key *ecdsa.PrivateKey, domain, audience, id, jti, artifact, role stri
 	}
 	now := time.Now()
 	expiry := ch.ExpiresAt.AsTime()
-	if !expiry.After(now.Add(-cloudClockSkew)) || expiry.After(now.Add(30*time.Second+cloudClockSkew)) {
-		return nil, fmt.Errorf("expired or excessive broker challenge")
+	// The broker mints expires_at at most 30 s after issue on its own clock.
+	err := clockskew.NotAfter("broker challenge expiry", expiry, now)
+	if err == nil {
+		err = clockskew.NotBefore("broker challenge expiry", expiry.Add(-30*time.Second), now)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("expired or excessive broker challenge: %w", err)
 	}
 	input := canonical([]byte("wendycloud.tunnel.v1/"+domain+"-proof/1"), []byte(audience), []byte(id), []byte(jti), digest([]byte(artifact)), []byte(role), ch.ChallengeId, ch.Nonce)
 	r, s, err := ecdsa.Sign(rand.Reader, key, digest(input))
@@ -402,4 +409,11 @@ func (v *Verifier) dialRelay(endpoint string) (*grpc.ClientConn, error) {
 		return v.relayDial(endpoint)
 	}
 	return DialBroker(endpoint)
+}
+
+func artifactName(typ string) string {
+	if typ == leaseType {
+		return "Cloud presence lease"
+	}
+	return "Cloud session grant"
 }

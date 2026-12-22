@@ -157,7 +157,7 @@ func TestMeshNearbyDisplayUsesNextHopName(t *testing.T) {
 		}
 	}
 	// An expired or missing name must not expose the principal as a label.
-	snapshot.Devices[1].Expires = time.Now().Add(-time.Second).UnixMilli()
+	snapshot.Devices[1].Expires = time.Now().Add(-90 * time.Second).UnixMilli() // beyond the clock allowance
 	rows, _ = meshCollection(snapshot)
 	if hint := meshPathHint(&rows[0]); hint != "Wendy Net; route metric 8256" {
 		t.Fatal(hint)

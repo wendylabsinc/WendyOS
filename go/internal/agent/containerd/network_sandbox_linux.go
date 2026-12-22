@@ -71,3 +71,17 @@ func taskUsesNetworkSandbox(path string, pid uint32) bool {
 	task, err := os.Stat(fmt.Sprintf("/proc/%d/ns/net", pid))
 	return err == nil && os.SameFile(sandbox, task)
 }
+
+// sameNetworkNamespace reports whether two tasks share a network namespace.
+// known is false when either task has exited.
+func sameNetworkNamespace(a, b uint32) (same, known bool) {
+	first, err := os.Stat(fmt.Sprintf("/proc/%d/ns/net", a))
+	if err != nil {
+		return false, false
+	}
+	second, err := os.Stat(fmt.Sprintf("/proc/%d/ns/net", b))
+	if err != nil {
+		return false, false
+	}
+	return os.SameFile(first, second), true
+}

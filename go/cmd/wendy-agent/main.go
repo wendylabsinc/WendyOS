@@ -998,6 +998,16 @@ func main() {
 		return snapshot()
 	})
 
+	syncBuildkit := func() error { return services.SyncBuildkit(configPath) }
+	syncBuildkitInBackground := func() {
+		go func() {
+			if err := syncBuildkit(); err != nil {
+				logger.Warn("BuildKit does not match the builder role", zap.Error(err))
+			}
+		}()
+	}
+	syncBuildkitInBackground()
+
 	registerAllServices := func(srv *grpc.Server) {
 		// Each authenticated listener is created with the device's current tenant.
 		// The app RPC independently requires a same-tenant device principal and
@@ -1016,6 +1026,7 @@ func main() {
 			// Reported with the build capabilities, so a device reachable only
 			// over USB says it has no internet before a build fails on it.
 			CheckInternet: services.CheckRegistryReachable,
+			SyncBuildkit:  syncBuildkit,
 			// The Cloud asset UUID is the device UUID. Still require membership
 			// in this tenant's roster before delivery. Read fresh per build:
 			// roster sync and enrollment can change membership while running.
@@ -1242,7 +1253,7 @@ func main() {
 		if !accessPolicy.AllowsNetwork {
 			return
 		}
-		tlsConfig, err := mtls.NewOperatorTLSConfig(certPEM, chainPEM, keyPEM, logger, certNotBeforeFloor(certPEM), orgMode)
+		tlsConfig, err := mtls.NewBLEManagementTLSConfig(certPEM, chainPEM, keyPEM, logger, certNotBeforeFloor(certPEM), orgMode)
 		if err != nil {
 			logger.Error("Failed to build BLE TLS config", zap.Error(err))
 			return
@@ -1324,6 +1335,11 @@ func main() {
 		if runtime.GOOS != "linux" {
 			return
 		}
+		// Bind before installing ingress so a failed or local-only registry
+		// never opens a port for another process.
+		if ctrdErr == nil {
+			startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM), nil)
+		}
 		if meshBootClock == nil {
 			logger.Error("wendy net identity unavailable: local certificate clock unavailable")
 			return
@@ -1340,6 +1356,9 @@ func main() {
 			logger.Error("wendy net identity unavailable", zap.Error(err))
 			return
 		}
+		registrySrvMu.Lock()
+		registryPort := registrySrv.MeshPort(credentials.Device.MeshAddress())
+		registrySrvMu.Unlock()
 		updateIssuers := func() {
 			if bundle := provisioningSvc.LitePeerIssuers(); bundle != "" {
 				if err := credentials.SetLiteIssuerChain(bundle, chainPEM, meshTimePolicy.BaseTime(meshTimePolicy.WallTime())); err != nil {
@@ -1442,7 +1461,7 @@ func main() {
 				runMeshSupervisor(meshCtx, 5*time.Second, func(ctx context.Context) error {
 					cloudName := func() string { return meshRoster.LocalCloudName(credentials.Device) }
 					return runConfiguredNetCarriers(ctx, configPath, localmesh.TCPIdentity{
-						Name: cloudName(), NameSource: cloudName, AgentPort: uint16(mtlsPortNum), TimePolicy: &meshTimePolicy,
+						Name: cloudName(), NameSource: cloudName, AgentPort: uint16(mtlsPortNum), RegistryPort: registryPort, TimePolicy: &meshTimePolicy,
 						Agent:               services.MeshAgentMetadata(),
 						AppEndpoints:        []localmesh.AppEndpoint{{Transport: localmesh.AppQUIC, Port: meshsession.Port}, {Transport: localmesh.AppTLS, Port: meshsession.TLSPort}},
 						PreparedCredentials: credentials,
@@ -1718,12 +1737,9 @@ func main() {
 		services.RunWiredAdvertisement(ctx, logger)
 	}()
 
-	// Start the embedded dev container registry (Linux only, best-effort).
-	// If already provisioned, start immediately with HTTPS; otherwise HTTP until provisioned.
-	if runtime.GOOS == "linux" && ctrdErr == nil {
+	// Enrolled devices start their registry with the mesh services above.
+	if runtime.GOOS == "linux" && ctrdErr == nil && !alreadyProvisioned {
 		switch {
-		case alreadyProvisioned:
-			startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM), nil)
 		case closedAccess:
 			// Trusted uploads keep their role even when keyless HTTP is enabled.
 			cfg, err := mtls.NewTrustedKeyTLSConfig(closedCertPEM, closedKeyPEM, accessKeys, trustedkeys.RoleOperator)
@@ -1915,6 +1931,7 @@ func main() {
 			time.AfterFunc(5*time.Second, cancel)
 			return
 		}
+		syncBuildkitInBackground()
 		startMTLSServer(certPEM, chainPEM, keyPEM)
 		startTunnelBroker()
 		// Refresh the mesh dialer with the fresh identity — like the mTLS
@@ -1957,9 +1974,6 @@ func main() {
 			// inside the drain. Streams opened before enrollment are then
 			// cancelled rather than left running without authentication.
 			go stopGRPCServer(agentServer, grpcDrainTimeout)
-		}
-		if runtime.GOOS == "linux" && ctrdErr == nil {
-			go startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM), nil)
 		}
 	}
 

@@ -9,8 +9,10 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -101,4 +103,28 @@ func TestValidateServicesBeforeReplaceReturnsRequestError(t *testing.T) {
 	if len(client.validated) != 0 {
 		t.Fatal("a request that could not be built was validated")
 	}
+}
+
+// Shared-namespace services join the first service of the deployment, which
+// replaces the running namespace owner before they are created. Validation
+// names that owner so the agent compares against it, not the old one.
+func TestValidateServicesBeforeReplaceNamesTheNamespaceOwner(t *testing.T) {
+	client := &ownerRecordingClient{}
+	if err := validateServicesBeforeReplace(context.Background(), client, []string{"api", "worker"}, requestNamedAfterService); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"app_api", "app_api"}; !reflect.DeepEqual(client.owners, want) {
+		t.Fatalf("namespace owner sent %v, want %v", client.owners, want)
+	}
+}
+
+type ownerRecordingClient struct {
+	validatingContainerClient
+	owners []string
+}
+
+func (f *ownerRecordingClient) ValidateContainer(ctx context.Context, in *agentpb.CreateContainerRequest, opts ...grpc.CallOption) (*agentpb.ValidateContainerResponse, error) {
+	md, _ := metadata.FromOutgoingContext(ctx)
+	f.owners = append(f.owners, md.Get(appconfig.NamespaceOwnerMetadataKey)...)
+	return f.validatingContainerClient.ValidateContainer(ctx, in, opts...)
 }
