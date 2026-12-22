@@ -119,7 +119,7 @@ for captured rooms; point-only robot rooms do not masquerade as USDZ archives.
 ## Verification
 
 ```sh
-go test -race ./go/internal/twin/... ./go/internal/twinrobot/... ./go/macos/backend
+go test -race ./go/internal/twin/... ./go/internal/twinrobot/... ./go/internal/native/backend
 python3 -m unittest discover -s go/apps/digital-twin -p 'test_*.py'
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ./go/cmd/wendy-twin
 ```
