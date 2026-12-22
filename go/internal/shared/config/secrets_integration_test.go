@@ -11,7 +11,7 @@ import (
 // process (new Load, cold memoization cache) gets working credentials while
 // the JSON on disk holds none.
 func TestLoginFlowEndToEnd(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	overrideHome(t)
 	t.Setenv("WENDY_SECRET_STORE", "")
 	store := newFakeStore()
 	useFakeStore(t, store)

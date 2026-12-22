@@ -16,6 +16,7 @@ import (
 
 	"github.com/distribution/reference"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectservices"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -88,7 +89,7 @@ func ComputeDeployDesiredHash(buildInputHash string, appCfg *appconfig.AppConfig
 	runtimeCfg.Xcode = nil
 	runtimeCfg.Run = nil // effective arguments are carried separately below
 	runtimeCfg.Readiness = nil
-	hook := PostStartAgentHook(appCfg)
+	hook := projectservices.AgentHook(appCfg)
 	if hook != "" {
 		runtimeCfg.Hooks = &appconfig.HooksConfig{
 			PostStart: &appconfig.HookCommand{Agent: hook},

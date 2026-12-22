@@ -6,12 +6,14 @@ import (
 	"testing"
 )
 
-// overrideConfigDir overrides the config directory for testing by setting HOME
-// to a temp directory, ensuring ConfigDir returns a path within it.
+// overrideHome exercises the default profile path even when the caller has
+// configured a separate CLI profile for automation.
 func overrideHome(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	t.Setenv("WENDY_CONFIG_DIR", "")
 	return dir
 }
 
@@ -200,7 +202,7 @@ func TestAddAuth_DifferentOrgAppends(t *testing.T) {
 }
 
 func TestCrashReportConfigRoundTrip(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	overrideHome(t)
 	cfg := &Config{CrashReport: &CrashReportConfig{
 		Suppressed:        true,
 		SubscribedReports: []string{"WDY-ABC123"},

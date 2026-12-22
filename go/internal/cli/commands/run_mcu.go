@@ -15,8 +15,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 
-	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
-
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -96,10 +94,6 @@ func deployMCU(ctx context.Context, conn *grpcclient.AgentConnection, plan *mcuP
 
 func rejectMCUForProvider(appCfg *appconfig.AppConfig) error {
 	return mcuError(mcudeploy.RejectForProvider(appCfg))
-}
-
-func mcuSketchOwner(v *agentpb.GetAgentVersionResponse) string {
-	return mcudeploy.SketchOwner(v)
 }
 
 func mcuSummary(c *agentpbv2.FlashSketchResponse_Completed, appID string) string {

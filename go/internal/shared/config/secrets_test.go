@@ -224,7 +224,7 @@ func TestResolveErrorWhenNoBackend(t *testing.T) {
 }
 
 func TestSaveDehydratesAndLoadResolves(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	overrideHome(t)
 	t.Setenv("WENDY_SECRET_STORE", "")
 	store := newFakeStore()
 	useFakeStore(t, store)
@@ -302,7 +302,7 @@ func TestSaveDehydratesAndLoadResolves(t *testing.T) {
 }
 
 func TestSavePutFailureKeepsSecretInline(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	overrideHome(t)
 	t.Setenv("WENDY_SECRET_STORE", "")
 	store := newFakeStore()
 	store.putErr = errors.New("keychain locked")
@@ -322,7 +322,7 @@ func TestSavePutFailureKeepsSecretInline(t *testing.T) {
 }
 
 func TestSaveFileModeSkipsAndDeMigrates(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	overrideHome(t)
 	store := newFakeStore()
 	store.m["token-cafebabe0000dead"] = []byte("tok-999") // seeded ref target
 	useFakeStore(t, store)
@@ -351,7 +351,7 @@ func TestSaveFileModeSkipsAndDeMigrates(t *testing.T) {
 }
 
 func TestSaveFileModeKeepsRefOnFailedRead(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	overrideHome(t)
 	useFakeStore(t, newFakeStore()) // empty store → ref unresolvable
 	origDefault := secretsPlatformDefault
 	secretsPlatformDefault = true
@@ -377,7 +377,7 @@ func TestSaveFileModeKeepsRefOnFailedRead(t *testing.T) {
 // destroying the first org's stored token even though both references
 // still look distinct on disk.
 func TestSaveTokenAccountPerOrgOnSharedEndpoint(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	overrideHome(t)
 	t.Setenv("WENDY_SECRET_STORE", "")
 	store := newFakeStore()
 	useFakeStore(t, store)
@@ -435,7 +435,7 @@ func TestSaveTokenAccountPerOrgOnSharedEndpoint(t *testing.T) {
 // entry's account, destroying the first token even though both references
 // still looked distinct on disk.
 func TestSaveTokenAccountPerDashboardOnSharedEndpoint(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	overrideHome(t)
 	t.Setenv("WENDY_SECRET_STORE", "")
 	store := newFakeStore()
 	useFakeStore(t, store)
@@ -492,7 +492,7 @@ func TestSaveTokenAccountPerDashboardOnSharedEndpoint(t *testing.T) {
 // endpoint+org would dehydrate their private keys to the same Keychain
 // account, and the second Save would destroy the first key.
 func TestSaveKeyAccountPerAssetOnEmptyUserID(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	overrideHome(t)
 	t.Setenv("WENDY_SECRET_STORE", "")
 	store := newFakeStore()
 	useFakeStore(t, store)
@@ -562,7 +562,7 @@ func TestHasInlineSecrets(t *testing.T) {
 }
 
 func TestMigrateSecretsIfNeeded(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	overrideHome(t)
 	t.Setenv("WENDY_SECRET_STORE", "")
 	store := newFakeStore()
 	useFakeStore(t, store)
@@ -599,7 +599,7 @@ func TestMigrateSecretsIfNeeded(t *testing.T) {
 }
 
 func TestMigrateSecretsNoOpOffPlatformAndFileMode(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	overrideHome(t)
 	store := newFakeStore()
 	useFakeStore(t, store)
 	cfg := &Config{Auth: []AuthConfig{{CloudGRPC: "g", APIKey: "tok"}}}
@@ -618,7 +618,7 @@ func TestMigrateSecretsNoOpOffPlatformAndFileMode(t *testing.T) {
 }
 
 func TestMigrateSecretsIfNeededBackToFile(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	overrideHome(t)
 	t.Setenv("WENDY_SECRET_STORE", "file")
 	store := newFakeStore()
 	store.m["token-old"] = []byte("tok-123")
@@ -665,7 +665,7 @@ func TestMigrateSecretsIfNeededBackToFile(t *testing.T) {
 }
 
 func TestMigrateSecretsIfNeededKeepsUnreadableRefs(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	overrideHome(t)
 	t.Setenv("WENDY_SECRET_STORE", "file")
 	useFakeStore(t, newFakeStore())
 
