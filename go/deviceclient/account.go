@@ -87,6 +87,9 @@ func accountError(err error) error {
 	if errors.Is(err, ErrStorage) {
 		return err
 	}
+	if errors.Is(err, browserauth.ErrInvalidCallback) {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
 	var skew *clockskew.Error
 	if failure.Describe(err).Remedy == failure.SignIn || errors.As(err, &skew) && skew.Expired {
 		return errors.Join(ErrSignIn, err)
@@ -122,11 +125,14 @@ func (a *Account) begin(ctx context.Context, email, redirect string) (string, *a
 	}
 	defer a.unlock()
 	if a.pending != nil {
-		return "", nil, errors.New("sign-in already pending")
+		return "", nil, fmt.Errorf("%w: sign-in already pending", ErrInvalid)
 	}
 	next := &attempt{session: a.fresh(), redirect: redirect}
 	start, err := next.session.Begin(ctx, email, "", redirect)
 	if err != nil {
+		return "", nil, accountError(err)
+	}
+	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
 	a.pending = next

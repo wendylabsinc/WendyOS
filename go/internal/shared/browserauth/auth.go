@@ -27,9 +27,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -146,6 +146,11 @@ func (s *Session) discover(ctx context.Context, issuer string) (metadata, error)
 	}
 	return m, nil
 }
+
+// ErrInvalidCallback indicates a malformed redirect or a callback that
+// cannot complete this browser attempt. No tokens have been exchanged.
+var ErrInvalidCallback = errors.New("Invalid browser callback")
+
 func (s *Session) Begin(ctx context.Context, email, issuer, redirect string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -173,7 +178,7 @@ func (s *Session) prepareLogin(ctx context.Context, email, issuer, redirect stri
 	}
 	var e error
 	if !validRedirect(redirect) {
-		return metadata{}, "", redirectTransaction{}, errors.New("Invalid browser callback")
+		return metadata{}, "", redirectTransaction{}, ErrInvalidCallback
 	}
 	// Like `wendy auth login`: with no pinned realm the browser starts at the
 	// realm-less universal page and the realm arrives as the callback issuer.
@@ -298,21 +303,21 @@ func (s *Session) Complete(ctx context.Context, code, state, issuer string) (Pro
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state == "" || subtle.ConstantTimeCompare([]byte(state), []byte(s.state)) != 1 {
-		return Profile{}, errors.New("Login state mismatch; start sign-in again")
+		return Profile{}, fmt.Errorf("%w: login state mismatch. Start sign-in again", ErrInvalidCallback)
 	}
 	if time.Since(s.started) > 10*time.Minute {
 		s.state = ""
-		return Profile{}, errors.New("Login expired; start sign-in again")
+		return Profile{}, fmt.Errorf("%w: login expired. Start sign-in again", ErrInvalidCallback)
 	}
 	s.state = "" // Consume before network access, including failed code exchanges.
 	if s.meta.Issuer != "" && issuer != s.meta.Issuer {
-		return Profile{}, errors.New("Authentication issuer changed; start sign-in again")
+		return Profile{}, fmt.Errorf("%w: authentication issuer changed. Start sign-in again", ErrInvalidCallback)
 	}
 	if s.meta.Issuer == "" && !s.orgIssuer(issuer) {
-		return Profile{}, errors.New("Sign-in did not identify a valid organization realm; start sign-in again")
+		return Profile{}, fmt.Errorf("%w: sign-in did not identify a valid organization realm. Start sign-in again", ErrInvalidCallback)
 	}
 	if code == "" {
-		return Profile{}, errors.New("No authorization code received")
+		return Profile{}, fmt.Errorf("%w: no authorization code received. Start sign-in again", ErrInvalidCallback)
 	}
 	return s.completeLogin(ctx, code, issuer)
 }
