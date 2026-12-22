@@ -641,12 +641,17 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		m.mu.Unlock()
 		return
 	}
-	// Let a working low-rate camera miss a frame before taking over.
-	// With only one frame, its cadence is still unknown.
-	elapsed := time.Since(cam.lastSuccess)
-	cam.grace = max(writerSilence, min(2*elapsed, writerIdleLimit))
+	success := time.Now()
 	if !cam.readyClosed || cam.endpoint.GUID != sample.Writer {
+		// The first frame from a publisher tells us nothing about its rate.
 		cam.grace = firstFrameTimeout / 3
+	} else {
+		// Allow one missed frame. A short gap inside a burst must not
+		// bring the existing deadline forward. Carry only the time left
+		// so an old slow interval expires as regular frames arrive.
+		gap := success.Sub(cam.lastSuccess)
+		remaining := cam.grace - gap
+		cam.grace = max(remaining, writerSilence, min(2*gap, writerIdleLimit))
 	}
 	if cam.endpoint.GUID != sample.Writer {
 		// Promote only after a usable frame reached the existing loopback.
@@ -657,7 +662,7 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		cam.recovery.candidate = nil
 		cam.lastFrame = now
 	}
-	cam.lastSuccess = time.Now()
+	cam.lastSuccess = success
 	m.watchWriterLocked(cam)
 	if !cam.readyClosed {
 		close(cam.ready)

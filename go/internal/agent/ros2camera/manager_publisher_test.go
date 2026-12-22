@@ -368,7 +368,8 @@ func TestManagerRejectsDamagedReplacementJPEG(t *testing.T) {
 					defer f.requireView(t, view)()
 				}
 				f.announce(old, next)
-				time.Sleep(4 * time.Second)
+				// Wait past the startup grace of the original's first burst.
+				time.Sleep(6 * time.Second)
 				f.checkSubscriptions(t, old, next)
 				before := f.writer.frames
 				f.publish(next, sample)
@@ -456,6 +457,78 @@ func TestManagerKeepsLowRatePublisher(t *testing.T) {
 		if f.writer.frames != 4 {
 			t.Fatalf("wrote %d frames, want 4", f.writer.frames)
 		}
+	})
+}
+
+func TestManagerKeepsBurstyPublisherUntilItStops(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, next := imagePublisher(1), imagePublisher(2)
+		f := newPublisherFixture(t, old)
+		backup := compressedSample(testJPEG(t, 16, 12))
+		view := f.open(t.Context())
+		f.publish(old, f.frame)
+		defer f.requireView(t, view)()
+		f.announce(old, next)
+
+		// Two frames 100 ms apart every four seconds. A good backup is
+		// available during each quiet period, including the first one.
+		for i := range 3 {
+			time.Sleep(100 * time.Millisecond)
+			f.publish(old, f.frame)
+			time.Sleep(3400 * time.Millisecond)
+			f.publish(next, backup)
+			f.checkSubscriptions(t, old)
+			time.Sleep(500 * time.Millisecond)
+			f.publish(old, f.frame)
+			if f.writer.frames != 3+2*i || f.writer.width != 8 {
+				t.Fatal("viewer lost the original camera between bursts")
+			}
+		}
+
+		// A longer burst must retain the learned gap even after the
+		// initial five-second allowance would have expired.
+		for range 5 {
+			time.Sleep(100 * time.Millisecond)
+			f.publish(old, f.frame)
+		}
+		time.Sleep(6 * time.Second)
+		f.publish(next, backup)
+		f.checkSubscriptions(t, old)
+		f.publish(old, f.frame)
+
+		// The last six-second gap would double to twelve seconds. If the
+		// original really stops, the idle limit must still allow takeover.
+		time.Sleep(writerIdleLimit)
+		f.checkSubscriptions(t, old, next)
+		f.publish(next, backup)
+		f.checkSubscriptions(t, next)
+		if f.writer.width != 16 {
+			t.Fatal("viewer did not receive the replacement frame")
+		}
+	})
+}
+
+func TestManagerForgetsOldPublisherGaps(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, next := imagePublisher(1), imagePublisher(2)
+		f := newPublisherFixture(t, old)
+		view := f.open(t.Context())
+		f.publish(old, f.frame)
+		defer f.requireView(t, view)()
+		time.Sleep(4 * time.Second)
+		f.publish(old, f.frame)
+		f.announce(old, next)
+
+		// After sustained regular frames, a former long gap must no
+		// longer delay recovery when the publisher stops.
+		for range 10 {
+			time.Sleep(time.Second)
+			f.publish(old, f.frame)
+		}
+		time.Sleep(writerSilence)
+		f.checkSubscriptions(t, old, next)
+		f.publish(next, f.frame)
+		f.checkSubscriptions(t, next)
 	})
 }
 
