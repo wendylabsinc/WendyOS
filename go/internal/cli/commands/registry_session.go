@@ -79,6 +79,20 @@ func newRegistrySessionCmd() *cobra.Command {
 	return cmd
 }
 
+// startOver is how a member without a usable approved session begins again.
+// Cloud never takes a key from before the member was re-added.
+const startOver = "Ask an organization admin to remove and re-add you, then replace the key on each of your computers with: wendy registry key rotate"
+
+// revokedKeyError is Cloud's answer that this computer's key is revoked for
+// good, by its owner or because they were removed from the organization.
+type revokedKeyError struct{ err error }
+
+func (e *revokedKeyError) Error() string {
+	return "Cloud has revoked this computer's registry key, and a revoked key never comes back. Replace it with: wendy registry key rotate\n" +
+		"Warning: this computer then no longer opens what was shared with the old key. Approve it again, and ask someone with access to share secrets with it"
+}
+func (e *revokedKeyError) Unwrap() error { return e.err }
+
 // approvalKey is the session's ML-DSA-65 approval key, derived from its
 // registry key: the two live and end together, and an older CLI that rewrites
 // the saved session cannot drop one of them (Cloud takes an approval key once).
@@ -139,7 +153,7 @@ func (op *registryOp) listSessions(ctx context.Context, out io.Writer) error {
 		_, _ = fmt.Fprintf(out, "%s  %-8s  %s, signed in %s%s\n", k.KeyID, k.Status(conflicted), machineName(k), day(k.RegisteredAt), this)
 	}
 	if conflicted[op.me] {
-		return errors.New("your approved sessions do not agree on one first session, so none can be used. Ask an organization admin to remove and re-add you")
+		return errors.New("your approved sessions do not agree on one first session, so none can be used. " + startOver)
 	}
 	return nil
 }
@@ -160,9 +174,13 @@ func (op *registryOp) approveSession(ctx context.Context, target string, out io.
 	k := find(target)
 	switch {
 	case conflicted[op.me]:
-		return errors.New("your approved sessions do not agree on one first session. Ask an organization admin to remove and re-add you")
+		return errors.New("your approved sessions do not agree on one first session. " + startOver)
 	case k == nil && target == op.keyID:
-		return errors.New("Cloud does not list this computer's key. Register it with: wendy registry key show")
+		// Never registered, or revoked: registering again tells which.
+		if err := bindRegistryKey(ctx, op.conn, op.auth, op.key); err != nil {
+			return err
+		}
+		return errors.New("this computer's key was not registered with Cloud; it is now. Run the command again")
 	case k == nil:
 		return usageErrorf("%s is not a session of yours. See them with: wendy registry session list", target)
 	case k.Approved:
@@ -175,7 +193,7 @@ func (op *registryOp) approveSession(ctx context.Context, target string, out io.
 		ready := hasApprovalKey(resp, op.keyID)
 		if first {
 			say("This becomes your first approved session. Every later one is approved from it.")
-			say("If you sign out here or replace its key before you approve another, an organization admin must remove and re-add you.")
+			say("If you sign out here or replace its key before you approve another, your approvals start over. %s", startOver)
 		}
 		if !ready {
 			say("This computer's name is stored with its key, so you recognize it when you approve it.")
@@ -232,7 +250,7 @@ func (op *registryOp) approveSession(ctx context.Context, target string, out io.
 	if err := cloudrequest.Invoke(ctx, op.conn, op.auth, cloudpb.KeyDirectoryService_ApproveSession_FullMethodName, &req, new(cloudpb.ApproveSessionResponse)); err != nil {
 		return fmt.Errorf("approving the session: %w", err)
 	}
-	say("Approved %s. New secrets can be shared with it; set an existing one again to share it.", tui.StripControl(target))
+	say("Approved %s. New secrets can be shared with it; share an existing one with: wendy app secret share <app>/<NAME>", tui.StripControl(target))
 	return nil
 }
 

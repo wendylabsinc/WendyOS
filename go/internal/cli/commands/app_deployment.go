@@ -327,7 +327,7 @@ func runUpdate(ctx context.Context, op *registryOp, appID, name string, c change
 	if err := confirmChange(c, interactive, fmt.Sprintf("Apply this change to %s?", name)); err != nil {
 		return err
 	}
-	return op.change(ctx, d, newRel, get, without(cur, next), moves, secrets, true, validity, cloudpb.DeploymentService_UpdateDeployment_FullMethodName, req,
+	return op.change(ctx, d, newRel, get, without(cur, next), moves, secrets, validity, cloudpb.DeploymentService_UpdateDeployment_FullMethodName, req,
 		func(n *cloudpb.Deployment) bool {
 			return n.GetAppReleaseId() == orDefault(req.AppReleaseId, d.GetAppReleaseId()) && n.GetConfigJson() == orDefault(req.ConfigJson, d.GetConfigJson()) &&
 				n.GetDesiredState() == orDefault(req.DesiredState, d.GetDesiredState()) && sameSecrets(n.GetSecrets(), refs)
@@ -421,7 +421,7 @@ func runRollback(ctx context.Context, op *registryOp, appID, name string, c chan
 		return err
 	}
 	req := &cloudpb.RollbackDeploymentRequest{OrganizationId: op.org, DeploymentId: d.GetId(), ExpectedRevision: d.GetRevision(), ToRevision: c.to, Note: c.note, MoveDevices: c.move}
-	return op.change(ctx, d, newRel, next, without(cur, next), moves, secrets, false, target.GetValidity().AsDuration(), cloudpb.DeploymentService_RollbackDeployment_FullMethodName, req,
+	return op.change(ctx, d, newRel, next, without(cur, next), moves, secrets, target.GetValidity().AsDuration(), cloudpb.DeploymentService_RollbackDeployment_FullMethodName, req,
 		func(n *cloudpb.Deployment) bool {
 			return n.GetAppReleaseId() == target.GetAppReleaseId() && n.GetConfigJson() == target.GetConfigJson() && n.GetDesiredState() == target.GetDesiredState() &&
 				sameSecrets(n.GetSecrets(), target.GetSecrets())
@@ -468,7 +468,10 @@ func runResume(ctx context.Context, op *registryOp, appID, name string, c change
 	}
 	name = d.GetName()
 	if len(rows) == 0 {
-		say("Every device of %s has its instruction.", name)
+		say("Nothing left to sign for %s.", name)
+		if len(d.GetSecrets()) > 0 {
+			say("A device whose agent is too old for secrets gets its instruction after wendy device update.")
+		}
 		return nil
 	}
 	assets, _, err := op.devices(ctx)
@@ -603,10 +606,9 @@ func (op *registryOp) resumeTarget(ctx context.Context, appID, name string, say 
 // change records one revision (method with req), checks that cloud recorded
 // what was asked (want), and signs the statements: get receives the
 // deployment, drop leaves it. A new release is sealed under a new key.
-// With mustGet, every device in get must be asked for (an update: the
-// changed content reaches each, or each is new).
+// Every device in get must be asked for, unless it already has the content.
 // validity is the keep-trying time shown in the review, 0 for the stated default.
-func (op *registryOp) change(ctx context.Context, d *cloudpb.Deployment, newRel *cloudpb.AppRelease, get, drop []string, moves map[string]string, secrets []deploySecret, mustGet bool,
+func (op *registryOp) change(ctx context.Context, d *cloudpb.Deployment, newRel *cloudpb.AppRelease, get, drop []string, moves map[string]string, secrets []deploySecret,
 	validity time.Duration, method string, req proto.Message, want func(*cloudpb.Deployment) bool, say func(string, ...any),
 ) error {
 	conf := confirmed{appID: d.GetAppId(), remove: uris(op.org, drop), moves: map[string]string{}}
@@ -652,9 +654,7 @@ func (op *registryOp) change(ctx context.Context, d *cloudpb.Deployment, newRel 
 		conf.kd.validity, conf.kd.secrets = validity, secrets
 	}
 	conf.must = maps.Clone(conf.remove)
-	if mustGet {
-		maps.Copy(conf.must, uris(op.org, get))
-	}
+	maps.Copy(conf.must, uris(op.org, get))
 	if err := op.signPending(ctx, conf, resp.GetToSign(), resp.GetNextPageToken()); err != nil {
 		say("Some devices did not get their instruction: %v", err)
 		say("Send them later with: wendy app deployment resume %s/%s", d.GetAppId(), d.GetName())

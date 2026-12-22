@@ -1062,12 +1062,69 @@ func (op *registryOp) signPending(ctx context.Context, c confirmed, rows []*clou
 		}
 		rows, next = page.GetStatements(), page.GetNextPageToken()
 	}
+	var missing []string
 	for _, dev := range slices.Sorted(maps.Keys(c.must)) {
 		if !asked[dev] {
-			errs = append(errs, fmt.Errorf("%s: Cloud did not ask for its instruction", dev))
+			missing = append(missing, dev)
 		}
 	}
+	holds := map[string]bool{}
+	if len(missing) > 0 {
+		var err error
+		if holds, err = op.holding(ctx, c); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, dev := range missing {
+		if holds[dev] {
+			cliLogln("%s already has the instruction for this content", dev)
+			continue
+		}
+		errs = append(errs, fmt.Errorf("%s: Cloud did not ask for its instruction", dev))
+	}
 	return errors.Join(errs...)
+}
+
+// holding is the devices that already have c's content from an earlier
+// revision, so Cloud rightly asks for no statement: one that missed the
+// revision a rollback undoes. Cloud must say it owes the device nothing, and
+// the history must show an earlier revision with the same content that
+// reached for the device. A removal is never excused.
+func (op *registryOp) holding(ctx context.Context, c confirmed) (map[string]bool, error) {
+	rows, err := op.appDeviceStates(ctx, c.appID, c.d.GetId())
+	if err != nil {
+		return nil, err
+	}
+	current := map[string]bool{}
+	for _, r := range rows {
+		uri, s := certs.DeviceSPIFFEURI(op.org, r.GetAssetId()), r.GetState()
+		current[uri] = !c.remove[uri] && !s.GetStatementPending() && !s.GetUnassigned() && s.GetDeploymentId() == c.d.GetId() &&
+			s.GetAppReleaseId() == c.d.GetAppReleaseId() && s.GetDesiredState() == c.d.GetDesiredState()
+	}
+	history, err := pages(func(token string) ([]*cloudpb.DeploymentRevision, string, error) {
+		page, err := cloudpb.NewDeploymentServiceClient(op.conn).ListDeploymentRevisions(ctx, &cloudpb.ListDeploymentRevisionsRequest{DeploymentId: c.d.GetId(), PageSize: 50, PageToken: token})
+		return page.GetRevisions(), page.GetNextPageToken(), err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading the history: %w", err)
+	}
+	out := map[string]bool{}
+	for _, r := range history {
+		if r.GetRevision() >= c.revision || r.GetRemoved() || r.GetAppReleaseId() != c.d.GetAppReleaseId() || r.GetConfigJson() != c.d.GetConfigJson() ||
+			r.GetDesiredState() != c.d.GetDesiredState() || !sameSecrets(r.GetSecrets(), c.d.GetSecrets()) {
+			continue
+		}
+		ids, err := op.revisionDevices(ctx, c.d.GetId(), r.GetRevision())
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			if uri := certs.DeviceSPIFFEURI(op.org, id); current[uri] {
+				out[uri] = true
+			}
+		}
+	}
+	return out, nil
 }
 
 // signRow signs one listed statement if it is one the operator confirmed.
@@ -1142,6 +1199,10 @@ func (op *registryOp) signAssign(ctx context.Context, d *cloudpb.Deployment, kd 
 		op.sent = map[string]int64{}
 	}
 	op.sent[device] = resp.GetPostboxEntryId()
+	if resp.GetPostboxEntryId() == 0 {
+		cliLogln("Signed for %s: deployment %s revision %d. %s", device, d.GetId(), d.GetRevision(), heldDetail)
+		return nil
+	}
 	cliLogln("Sent %s deployment %s revision %d (postbox entry %d)", device, d.GetId(), d.GetRevision(), resp.GetPostboxEntryId())
 	return nil
 }

@@ -45,4 +45,5 @@ wendy registry session approve <key-id>   # on an approved computer
 
 Your first session approves itself; every later one is approved from an
 approved one. If you sign out of your only approved session or rotate its key,
-an organization admin must remove and re-add you.
+an organization admin must remove and re-add you. Then run `wendy registry key
+rotate` on each of your computers: their old keys stay revoked.

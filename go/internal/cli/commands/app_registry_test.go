@@ -136,6 +136,9 @@ type fakeRegistry struct {
 	rejectAssign string                  // device whose assignment Cloud refuses
 	wrapsErr     error                   // AddWraps fails with it
 	secrets      secretStore
+	omit         bool  // a change answers without the statements it needs
+	registerErr  error // RegisterUserEncryptionKey fails with it
+	hold         bool  // AssignDevice holds the statement: the agent is too old for secrets
 }
 
 func newFakeRegistry(t *testing.T, keys ...*cloudpb.RecipientKey) *fakeRegistry {
@@ -272,6 +275,9 @@ func (f fakeDeployments) AssignDevice(_ context.Context, in *cloudpb.SignedReque
 		return r.GetDevice() == a.GetDevice() && r.GetRevision() == a.GetRevision()
 	})
 	f.assigned = append(f.assigned, &a)
+	if f.hold {
+		return &cloudpb.DeviceStatementResponse{}, nil
+	}
 	return &cloudpb.DeviceStatementResponse{PostboxEntryId: int64(len(f.assigned))}, nil
 }
 
@@ -615,7 +621,7 @@ func (f *fakeRegistry) next(d *cloudpb.Deployment, sel *cloudpb.DeviceSelection,
 	f.record(d, devices)
 	var gets, drops []string
 	for _, dev := range devices {
-		if content || !slices.Contains(before, dev) {
+		if (content || !slices.Contains(before, dev)) && !f.holds(d, dev) {
 			gets = append(gets, dev)
 		}
 	}
@@ -624,8 +630,22 @@ func (f *fakeRegistry) next(d *cloudpb.Deployment, sel *cloudpb.DeviceSelection,
 			drops = append(drops, dev)
 		}
 	}
+	if f.omit {
+		gets = nil
+	}
 	return &cloudpb.DeploymentChangeResponse{Deployment: d, ToSign: append(append(f.rows(d, cloudpb.PendingDeviceStatement_KIND_ASSIGN, gets),
 		f.rows(d, cloudpb.PendingDeviceStatement_KIND_UNASSIGN, drops)...), f.extraRows(d)...)}
+}
+
+// holds is Cloud's rule for a statement it no longer needs: the device's last
+// one carries the content d has now (pendingStatements).
+func (f *fakeRegistry) holds(d *cloudpb.Deployment, dev string) bool {
+	for _, a := range slices.Backward(f.assigned) {
+		if a.GetDeploymentId() == d.GetId() && a.GetDevice() == certs.DeviceSPIFFEURI(testOperatorTenant, dev) {
+			return a.GetAppReleaseId() == d.GetAppReleaseId() && a.GetConfigJson() == d.GetConfigJson() && a.GetDesiredState() == d.GetDesiredState() && f.carries(a, d.GetSecrets())
+		}
+	}
+	return false
 }
 
 func (f *fakeRegistry) UpdateDeployment(_ context.Context, in *cloudpb.SignedRequest) (*cloudpb.DeploymentChangeResponse, error) {

@@ -47,7 +47,7 @@ const (
 func newAppSecretCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "secret",
-		Short: "Set and list the secrets of an app",
+		Short: "Set, share and list the secrets of an app",
 	}
 	var cloudGRPC string
 	cmd.PersistentFlags().StringVar(&cloudGRPC, "cloud-grpc", "", "Cloud gRPC endpoint of the session to use")
@@ -75,13 +75,8 @@ func newAppSecretCmd() *cobra.Command {
 			"  wendy app secret set camera-gateway/TLS_KEY --yes < key.pem",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// An app id is free text; a secret name has no slash.
-			i := strings.LastIndex(args[0], "/")
-			if i < 1 || i == len(args[0])-1 {
-				return usageErrorf("Name the secret as <app>/<NAME>, e.g. camera-gateway/DATABASE_PASSWORD.")
-			}
-			s.app, s.name = args[0][:i], args[0][i+1:]
-			if err := checkSecretName(s.name); err != nil {
+			var err error
+			if s.app, s.name, err = parseSecretName(args[0]); err != nil {
 				return err
 			}
 			interactive := isInteractiveTerminal()
@@ -107,7 +102,40 @@ func newAppSecretCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.AddCommand(set, list)
+	var readers []string
+	share := &cobra.Command{
+		Use:   "share <app>/<NAME>[@VERSION]",
+		Short: "Give other approved sessions access to a secret that is already set",
+		Long: "Asks which approved sessions get access and shares only this version, the current one by\n" +
+			"default. The value does not change, and deployments keep the version they have.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var ref registrycrypto.SecretRef
+			var err error
+			name, version, pinned := args[0], "", false
+			if i := strings.LastIndex(name, "/"); i >= 0 { // an app id may hold an @
+				var secret string
+				secret, version, pinned = strings.Cut(name[i+1:], "@")
+				name = name[:i+1] + secret
+			}
+			if ref.AppID, ref.Name, err = parseSecretName(name); err != nil {
+				return err
+			}
+			if pinned {
+				if ref.Version, err = parseSecretVersion(version); err != nil {
+					return err
+				}
+			}
+			if !isInteractiveTerminal() {
+				return usageErrorf("Share a secret in a terminal, so you can check who gets access.")
+			}
+			return withOp(cmd, func(ctx context.Context, op *registryOp) error {
+				return op.shareSecret(ctx, ref, readers, cmd.OutOrStdout())
+			})
+		},
+	}
+	share.Flags().StringArrayVar(&readers, "reader", nil, "Share with this approved session, by key id (repeatable); asks about each one otherwise")
+	cmd.AddCommand(set, share, list)
 	return cmd
 }
 
@@ -116,6 +144,24 @@ type secretInput struct {
 	readers   []string
 	yes       bool
 	read      func() ([]byte, error)
+}
+
+// parseSecretName reads <app>/<NAME>. An app id is free text; a secret name
+// has no slash.
+func parseSecretName(arg string) (app, name string, err error) {
+	i := strings.LastIndex(arg, "/")
+	if i < 1 || i == len(arg)-1 {
+		return "", "", usageErrorf("Name the secret as <app>/<NAME>, e.g. camera-gateway/DATABASE_PASSWORD.")
+	}
+	return arg[:i], arg[i+1:], checkSecretName(arg[i+1:])
+}
+
+func parseSecretVersion(s string) (int32, error) {
+	n, err := strconv.ParseInt(s, 10, 32)
+	if err != nil || n < 1 {
+		return 0, usageErrorf("A secret version is a number from 1: NAME@<version>.")
+	}
+	return int32(n), nil
 }
 
 func checkSecretName(name string) error {
@@ -199,6 +245,164 @@ func (op *registryOp) listSecrets(ctx context.Context, appID string, out io.Writ
 	return nil
 }
 
+// secretReaders returns Cloud's keys for appID with the other sessions a secret
+// may be shared with: verified, approved and without a root conflict. This
+// computer must be approved too; Create and Grant refuse otherwise, but here
+// nobody has typed or confirmed anything yet.
+func (op *registryOp) secretReaders(ctx context.Context, appID string, people memberNames, say func(string, ...any)) (*cloudpb.GetRecipientKeysResponse, []registrycrypto.Recipient, error) {
+	resp, err := cloudpb.NewKeyDirectoryServiceClient(op.conn).GetRecipientKeys(ctx, &cloudpb.GetRecipientKeysRequest{OrganizationId: op.org, AppId: appID})
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading who can read %s: %w", appID, err)
+	}
+	keys, conflicted := registrycrypto.VerifyRecipients(resp, op.roots, op.org)
+	own := slices.IndexFunc(keys, func(k registrycrypto.Recipient) bool { return k.KeyID == op.keyID && k.Principal == op.me })
+	switch {
+	case own < 0:
+		return nil, nil, fmt.Errorf("Cloud does not list this computer among those that can read %s. Check your access to the app, then run: wendy registry key show", appID)
+	case conflicted[op.me]:
+		return nil, nil, errors.New("your approved sessions do not agree on one first session. " + startOver)
+	case !keys[own].Approved:
+		return nil, nil, errors.New("this computer is not approved, so it cannot set or share secrets. Approve it first: wendy registry session approve")
+	}
+	var readers []registrycrypto.Recipient
+	refused := map[string]bool{}
+	for _, k := range keys {
+		switch k.Status(conflicted) {
+		case registrycrypto.StatusConflict:
+			if !refused[k.Principal] {
+				say("Cannot share with %s: their approved sessions do not agree on one first session. Tell an organization admin.", people.name(k.Principal))
+			}
+			refused[k.Principal] = true
+		case registrycrypto.StatusApproved:
+			if k.KeyID != op.keyID {
+				readers = append(readers, k)
+			}
+		}
+	}
+	return resp, readers, nil
+}
+
+// namedReaders is the readers ids name, each of which must be one.
+func namedReaders(readers []registrycrypto.Recipient, ids []string, appID string) ([]registrycrypto.Recipient, error) {
+	for _, id := range ids {
+		if !slices.ContainsFunc(readers, func(k registrycrypto.Recipient) bool { return k.KeyID == id }) {
+			return nil, usageErrorf("--reader %s is not another approved session that can read %s.", id, appID)
+		}
+	}
+	return slices.DeleteFunc(readers, func(k registrycrypto.Recipient) bool { return !slices.Contains(ids, k.KeyID) }), nil
+}
+
+func (m memberNames) reader(k registrycrypto.Recipient) string {
+	return fmt.Sprintf("%s, %s, signed in %s, key %s", m.name(k.Principal), machineName(k), day(k.RegisteredAt), k.KeyID)
+}
+
+// reviewReaders shows each reader and points out a changed first session.
+func (m memberNames) reviewReaders(readers []registrycrypto.Recipient, roots map[string]string, say func(string, ...any)) {
+	for _, k := range readers {
+		say("     Shared with %s", m.reader(k))
+		if known := roots[k.Principal]; known != "" && known != k.RootKeyID {
+			say("     Warning: the first approved session of %s changed since you last shared with them. That happens only when an admin removed and re-added them. Check with them before you go on.", m.name(k.Principal))
+		}
+	}
+}
+
+// rememberRoots records the first session of everyone just shared with.
+func rememberRoots(roots map[string]string, readers []registrycrypto.Recipient, say func(string, ...any)) {
+	for _, k := range readers {
+		roots[k.Principal] = k.RootKeyID
+	}
+	if len(readers) == 0 {
+		return
+	}
+	if err := saveSecretRoots(roots); err != nil {
+		say("Could not remember who this was shared with, so a later change will not be pointed out: %v", err)
+	}
+}
+
+// shareSecret gives sessions the person picks access to a version that
+// exists (WDY-4375). The version and its value stay as they are; nothing is
+// preselected and nothing is sent before the names are confirmed.
+func (op *registryOp) shareSecret(ctx context.Context, ref registrycrypto.SecretRef, ids []string, out io.Writer) error {
+	say := func(format string, args ...any) { _, _ = fmt.Fprintf(out, format+"\n", args...) }
+	if ref.Version == 0 {
+		secrets, _, err := op.appSecrets(ctx, ref.AppID)
+		if err != nil {
+			return err
+		}
+		if secrets[ref.Name] == nil {
+			return usageErrorf("%s has no secret %s. See them with: wendy app secret list %s", ref.AppID, ref.Name, shellQuoteArg(ref.AppID))
+		}
+		ref.Version = secrets[ref.Name].GetVersion()
+	}
+	people := op.people(ctx)
+	keys, readers, err := op.secretReaders(ctx, ref.AppID, people, say)
+	if err != nil {
+		return err
+	}
+	held, v, err := op.heldSecret(ctx, ref)
+	if err != nil {
+		return err
+	}
+	roots, err := loadSecretRoots()
+	if err != nil {
+		return err
+	}
+	say("Secret %s of %s, version %d, set by %s on %s.", ref.Name, ref.AppID, ref.Version, people.name(v.SetBy), day(v.SignedAt))
+	switch {
+	case len(readers) == 0:
+		return fmt.Errorf("no other approved session can read %s", ref.AppID)
+	case len(ids) > 0:
+		if readers, err = namedReaders(readers, ids, ref.AppID); err != nil {
+			return err
+		}
+	default:
+		// ponytail: one question per session; a list to pick from when members have dozens
+		var chosen []registrycrypto.Recipient
+		for _, k := range readers {
+			yes, err := askConfirm("Give access to " + people.reader(k) + "?")
+			if err != nil {
+				return err
+			}
+			if yes {
+				chosen = append(chosen, k)
+			}
+		}
+		if readers = chosen; len(readers) == 0 {
+			return errors.New("nobody was chosen. Nothing was shared")
+		}
+	}
+	people.reviewReaders(readers, roots, say)
+	if err := confirmOrYes(false, true, "Share this version with exactly these sessions?", nil, errors.New("nothing was shared")); err != nil {
+		return err
+	}
+	confirmed := make([]string, 0, len(readers))
+	for _, k := range readers {
+		confirmed = append(confirmed, k.KeyID)
+	}
+	grant, err := op.secretSession().Grant(held, keys, ref, confirmed)
+	if err != nil {
+		return err
+	}
+	// One request per reader: Cloud refuses a whole request when one of them
+	// already holds a copy. Grant's wraps are in the order of its readers.
+	var shared []registrycrypto.Recipient
+	var errs []error
+	for i, k := range grant.Readers {
+		err := op.addSecretWraps(ctx, &cloudpb.AddWrapsRequest{OrganizationId: op.org, Wraps: grant.Wraps.GetWraps()[i : i+1]})
+		switch {
+		case status.Code(err) == codes.AlreadyExists:
+			say("%s already has a copy. If it does not open there, set the secret again.", people.reader(k))
+		case err != nil:
+			errs = append(errs, fmt.Errorf("not shared with %s: %w", people.reader(k), err))
+		default:
+			shared = append(shared, k)
+			say("Shared with %s.", people.reader(k))
+		}
+	}
+	rememberRoots(roots, shared, say)
+	return errors.Join(errs...)
+}
+
 // setSecret creates the next version of one secret: it reviews the approved
 // sessions that will read it, then signs SetSecret and AddWraps.
 func (op *registryOp) setSecret(ctx context.Context, in secretInput, out io.Writer, interactive bool) error {
@@ -210,45 +414,16 @@ func (op *registryOp) setSecret(ctx context.Context, in secretInput, out io.Writ
 	current := secrets[in.name].GetVersion()
 	ref := registrycrypto.SecretRef{AppID: in.app, Name: in.name, Version: current + 1}
 
-	resp, err := cloudpb.NewKeyDirectoryServiceClient(op.conn).GetRecipientKeys(ctx, &cloudpb.GetRecipientKeysRequest{OrganizationId: op.org, AppId: in.app})
-	if err != nil {
-		return fmt.Errorf("reading who can read %s: %w", in.app, err)
-	}
-	keys, conflicted := registrycrypto.VerifyRecipients(resp, op.roots, op.org)
-	// Create refuses these too; here nobody has typed a value yet.
-	own := slices.IndexFunc(keys, func(k registrycrypto.Recipient) bool { return k.KeyID == op.keyID && k.Principal == op.me })
-	switch {
-	case own < 0:
-		return fmt.Errorf("Cloud does not list this computer among those that can read %s. Check your access to the app, then run: wendy registry key show", in.app)
-	case conflicted[op.me]:
-		return errors.New("your approved sessions do not agree on one first session. Ask an organization admin to remove and re-add you")
-	case !keys[own].Approved:
-		return errors.New("this computer is not approved, so it cannot set secrets. Approve it first: wendy registry session approve")
-	}
 	people := op.people(ctx)
-	var readers []registrycrypto.Recipient
-	refused := map[string]bool{}
-	for _, k := range keys {
-		switch k.Status(conflicted) {
-		case registrycrypto.StatusConflict:
-			if !refused[k.Principal] {
-				say("Not shared with %s: their approved sessions do not agree on one first session. Tell an organization admin.", people.name(k.Principal))
-			}
-			refused[k.Principal] = true
-		case registrycrypto.StatusApproved:
-			if k.KeyID != op.keyID {
-				readers = append(readers, k)
-			}
-		}
+	resp, readers, err := op.secretReaders(ctx, in.app, people, say)
+	if err != nil {
+		return err
 	}
 	if len(in.readers) > 0 || !interactive || in.yes {
 		// Without a review only the sessions named are given the secret.
-		for _, id := range in.readers {
-			if id != op.keyID && !slices.ContainsFunc(readers, func(k registrycrypto.Recipient) bool { return k.KeyID == id }) {
-				return usageErrorf("--reader %s is not an approved session that can read %s.", id, in.app)
-			}
+		if readers, err = namedReaders(readers, in.readers, in.app); err != nil {
+			return err
 		}
-		readers = slices.DeleteFunc(readers, func(k registrycrypto.Recipient) bool { return !slices.Contains(in.readers, k.KeyID) })
 	}
 
 	value, err := in.read()
@@ -269,11 +444,8 @@ func (op *registryOp) setSecret(ctx context.Context, in secretInput, out io.Writ
 	ids := make([]string, 0, len(readers))
 	for _, k := range readers {
 		ids = append(ids, k.KeyID)
-		say("     Shared with %s, %s, signed in %s, key %s", people.name(k.Principal), machineName(k), day(k.RegisteredAt), k.KeyID)
-		if known := roots[k.Principal]; known != "" && known != k.RootKeyID {
-			say("     Warning: the first approved session of %s changed since you last shared with them. That happens only when an admin removed and re-added them. Check with them before you go on.", people.name(k.Principal))
-		}
 	}
+	people.reviewReaders(readers, roots, say)
 	if len(readers) == 0 {
 		say("     It is shared with no other session.")
 	}
@@ -298,14 +470,7 @@ func (op *registryOp) setSecret(ctx context.Context, in secretInput, out io.Writ
 	if _, err := op.openSecret(ctx, ref); err != nil {
 		return fmt.Errorf("version %d of %s was recorded but does not verify. Set it again: %w", ref.Version, in.name, err)
 	}
-	for _, k := range made.Readers {
-		roots[k.Principal] = k.RootKeyID
-	}
-	if len(made.Readers) > 0 {
-		if err := saveSecretRoots(roots); err != nil {
-			say("Could not remember who this was shared with, so a later change will not be pointed out: %v", err)
-		}
-	}
+	rememberRoots(roots, made.Readers, say)
 	say("Set %s of %s, version %d.", in.name, in.app, ref.Version)
 	return nil
 }
@@ -323,6 +488,9 @@ func (op *registryOp) addSecretWraps(ctx context.Context, req *cloudpb.AddWrapsR
 		}
 		if err = cloudrequest.Invoke(ctx, op.conn, op.auth, cloudpb.ArtifactRegistryService_AddWraps_FullMethodName, req, new(cloudpb.AddWrapsResponse)); err == nil {
 			return nil
+		}
+		if c := status.Code(err); c == codes.AlreadyExists || c == codes.PermissionDenied {
+			return err
 		}
 	}
 	return err
@@ -345,24 +513,48 @@ func (s deploySecret) scopeID() string {
 	return s.AppID + "/" + s.Name + "/" + strconv.Itoa(int(s.Version))
 }
 
-// openSecret reads one version, runs every check of SignedSecretVersion and
-// keeps the signed value with a wrap this machine opens.
-func (op *registryOp) openSecret(ctx context.Context, ref registrycrypto.SecretRef) (*deploySecret, error) {
-	out := &deploySecret{SecretRef: ref}
+// heldSecret reads one version with this computer's wraps and runs every check
+// of SignedSecretVersion on it.
+func (op *registryOp) heldSecret(ctx context.Context, ref registrycrypto.SecretRef) (*cloudpb.GetMyWrapsResponse, *registrycrypto.VerifiedSecret, error) {
 	resp, err := cloudpb.NewArtifactRegistryServiceClient(op.conn).GetMyWraps(ctx, &cloudpb.GetMyWrapsRequest{
 		OrganizationId: op.org, RecipientKeyId: op.keyID,
-		Scope: &cloudpb.WrapScope{Scope: &cloudpb.WrapScope_SecretVersion{SecretVersion: out.scopeID()}},
+		Scope: &cloudpb.WrapScope{Scope: &cloudpb.WrapScope_SecretVersion{SecretVersion: deploySecret{SecretRef: ref}.scopeID()}},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("reading secret %s version %d: %w", ref.Name, ref.Version, err)
+		return nil, nil, fmt.Errorf("reading secret %s version %d: %w", ref.Name, ref.Version, err)
 	}
 	v, err := op.secretSession().Verify(resp, ref)
 	if r, ok := errors.AsType[*registrycrypto.Refusal](err); ok && r.Code == registrycrypto.CodeNoWrap {
-		return nil, fmt.Errorf("this computer cannot open secret %s version %d. Use a computer or browser it is shared with, or set it again: wendy app secret set %s", ref.Name, ref.Version, shellQuoteArg(ref.AppID+"/"+ref.Name))
+		return nil, nil, lockedSecret(resp.GetMissing(), ref)
 	}
+	return resp, v, err
+}
+
+// lockedSecret says why this session cannot open ref (WDY-4375). Cloud
+// explains only an item the caller may read.
+func lockedSecret(m *cloudpb.MissingAccess, ref registrycrypto.SecretRef) error {
+	item := fmt.Sprintf("secret %s version %d", ref.Name, ref.Version)
+	share := fmt.Sprintf("They run: wendy app secret share %s", shellQuoteArg(fmt.Sprintf("%s/%s@%d", ref.AppID, ref.Name, ref.Version)))
+	switch {
+	case m == nil:
+		return fmt.Errorf("this computer cannot open %s of %s. Check the version and your access to the app", item, ref.AppID)
+	case !m.GetSessionApproved():
+		return fmt.Errorf("you cannot access %s because this session has not been approved from your trusted device. Approve it with: wendy registry session approve", item)
+	case m.GetMemberSince() != nil && m.GetItemCreatedAt().AsTime().Before(m.GetMemberSince().AsTime()):
+		return fmt.Errorf("%s has been created before you joined the organization and is encrypted. Ask someone else with access to it to unlock it for you. %s", item, share)
+	default:
+		return fmt.Errorf("%s is encrypted and has not been unlocked for you. Ask someone with access to it to unlock it for you. %s", item, share)
+	}
+}
+
+// openSecret is heldSecret, keeping the signed value with a wrap this machine
+// opens.
+func (op *registryOp) openSecret(ctx context.Context, ref registrycrypto.SecretRef) (*deploySecret, error) {
+	resp, v, err := op.heldSecret(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
+	out := &deploySecret{SecretRef: ref}
 	// Verify accepted exactly this payload and its key id.
 	var set cloudpb.SetSecretRequest
 	if err := proto.Unmarshal(resp.GetSecretVersions()[0].GetSetRequest().GetPayload(), &set); err != nil {
@@ -441,6 +633,28 @@ func (op *registryOp) deviceSecrets(secrets []deploySecret, device string, pub [
 	return out, nil
 }
 
+// checkSecretArgs refuses --secret arguments that are not NAME or
+// NAME@VERSION, without repeating them: NAME=VALUE typed here holds a value.
+func checkSecretArgs(args []string) error {
+	seen := map[string]bool{}
+	for _, arg := range args {
+		name, version, pinned := strings.Cut(arg, "@")
+		if checkSecretName(name) != nil {
+			return usageErrorf("--secret takes a secret's NAME, or NAME@VERSION, never a value. Set values with wendy app secret set.")
+		}
+		if pinned {
+			if _, err := parseSecretVersion(version); err != nil {
+				return err
+			}
+		}
+		if seen[name] {
+			return usageErrorf("The secret %s is selected twice.", name)
+		}
+		seen[name] = true
+	}
+	return nil
+}
+
 // selectSecrets is current changed by --secret NAME or NAME@VERSION and
 // --remove-secret NAME, sorted by name. NAME alone is its current version.
 func (op *registryOp) selectSecrets(ctx context.Context, appID string, current []*cloudpb.SecretRef, add, remove []string) ([]*cloudpb.SecretRef, error) {
@@ -455,27 +669,19 @@ func (op *registryOp) selectSecrets(ctx context.Context, appID string, current [
 		delete(want, name)
 	}
 	var known map[string]*cloudpb.SecretInfo
-	chosen := map[string]bool{}
+	if err := checkSecretArgs(add); err != nil {
+		return nil, err
+	}
+	var err error
 	for _, arg := range add {
-		name, version, pinned := strings.Cut(arg, "@")
-		// Checked without repeating it: NAME=VALUE typed here holds a value.
-		if checkSecretName(name) != nil {
-			return nil, usageErrorf("--secret takes a secret's NAME, or NAME@VERSION, never a value. Set values with wendy app secret set.")
-		}
-		if chosen[name] {
-			return nil, usageErrorf("The secret %s is selected twice.", name)
-		}
-		chosen[name] = true
-		if pinned {
-			n, err := strconv.ParseInt(version, 10, 32)
-			if err != nil || n < 1 {
-				return nil, usageErrorf("--secret %s@<version> needs a version from 1.", name)
+		name, version, _ := strings.Cut(arg, "@") // checkSecretArgs passed
+		if version != "" {
+			if want[name], err = parseSecretVersion(version); err != nil {
+				return nil, err
 			}
-			want[name] = int32(n)
 			continue
 		}
 		if known == nil {
-			var err error
 			if known, _, err = op.appSecrets(ctx, appID); err != nil {
 				return nil, err
 			}

@@ -24,9 +24,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/services"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
@@ -46,6 +48,7 @@ type secretStore struct {
 	required   map[string][]string // release -> required_secret_names
 	failWraps  int                 // AddWraps calls to fail first
 	setErr     error
+	joined     int64                             // when the caller joined; versions are made at 100
 	substitute func(*cloudpb.GetMyWrapsResponse) // what a dishonest cloud serves
 }
 
@@ -120,6 +123,15 @@ func (f fakeSecrets) AddWraps(_ context.Context, in *cloudpb.SignedRequest) (*cl
 		if w.GetScope().GetSecretVersion() == "" || w.GetRecipientKind() != cloudpb.RecipientKind_RECIPIENT_KIND_USER {
 			return nil, status.Error(codes.InvalidArgument, "secret user wraps only")
 		}
+		var set cloudpb.SetSecretRequest
+		if proto.Unmarshal(r.secrets.versions[w.GetScope().GetSecretVersion()].GetSetRequest().GetPayload(), &set) != nil || set.GetValue().GetSecretKeyId() != w.GetScope().GetKeyId() {
+			return nil, status.Error(codes.NotFound, "no such version of that secret")
+		}
+		if slices.ContainsFunc(r.secrets.wraps, func(old *cloudpb.KeyWrap) bool {
+			return old.GetScope().GetSecretVersion() == w.GetScope().GetSecretVersion() && old.GetRecipientKeyId() == w.GetRecipientKeyId() && !proto.Equal(old, w)
+		}) {
+			return nil, status.Error(codes.AlreadyExists, "a different wrap or sealed key is already stored there")
+		}
 	}
 	r.secrets.wraps = append(r.secrets.wraps, req.GetWraps()...)
 	return &cloudpb.AddWrapsResponse{Stored: uint32(len(req.GetWraps()))}, nil
@@ -141,6 +153,9 @@ func (f fakeSecrets) GetMyWraps(_ context.Context, in *cloudpb.GetMyWrapsRequest
 	}
 	if len(resp.Wraps) > 0 {
 		resp.SecretVersions = []*cloudpb.SignedSecretVersion{proto.Clone(r.secrets.versions[scope]).(*cloudpb.SignedSecretVersion)}
+	} else if r.secrets.versions[scope] != nil {
+		k := fakeDirectory{r}.key(in.GetRecipientKeyId())
+		resp.Missing = &cloudpb.MissingAccess{SessionApproved: k.GetApproval() != nil, ItemCreatedAt: timestamppb.New(time.Unix(100, 0)), MemberSince: timestamppb.New(time.Unix(r.secrets.joined, 0))}
 	}
 	if r.secrets.substitute != nil {
 		r.secrets.substitute(resp)
@@ -189,6 +204,9 @@ func (f fakeDirectory) RegisterUserEncryptionKey(_ context.Context, in *cloudpb.
 	var req cloudpb.RegisterEncryptionKeyRequest
 	if err := f.accept(cloudpb.KeyDirectoryService_RegisterUserEncryptionKey_FullMethodName, in, &req); err != nil {
 		return nil, err
+	}
+	if f.registerErr != nil {
+		return nil, f.registerErr
 	}
 	id := registrycrypto.KeyID(req.GetPublicKey())
 	held := f.key(id)
@@ -539,7 +557,7 @@ func TestSecretIsSharedWithReviewedApprovedSessionsOnly(t *testing.T) {
 			t.Fatalf("%s: %v", op.me, err)
 		}
 	}
-	if _, err := waiting.openSecret(context.Background(), ref); err == nil || !strings.Contains(err.Error(), "this computer cannot open") {
+	if _, err := waiting.openSecret(context.Background(), ref); err == nil || !strings.Contains(err.Error(), "this session has not been approved from your trusted device") {
 		t.Fatalf("a waiting session opened the secret: %v", err)
 	}
 
@@ -558,6 +576,88 @@ func TestSecretIsSharedWithReviewedApprovedSessionsOnly(t *testing.T) {
 	in.readers = []string{waiting.keyID}
 	if err := w.op.setSecret(context.Background(), in, io.Discard, false); err == nil || w.fake.secrets.current["TOKEN"].GetVersion() != 2 {
 		t.Fatalf("a waiting --reader was accepted: %v", err)
+	}
+}
+
+// An existing version is passed on to exactly the sessions confirmed by name,
+// without a new version, and the receiver can deploy it and pass it on.
+func TestShareExistingSecretVersion(t *testing.T) {
+	w := approvedWorld(t)
+	ctx := context.Background()
+	const value = "synthetic-shared"
+	w.set(w.op, "TOKEN", value)
+	browser := w.session(w.op.auth, testOperatorSubject, nil)
+	mate := w.session(w.op.auth, "teammate", nil)
+	ref := registrycrypto.SecretRef{AppID: secretApp, Name: "TOKEN", Version: 1}
+	stored := proto.Clone(w.fake.secrets.versions[secretApp+"/TOKEN/1"])
+	sent := func() int { return len(w.fake.signed(cloudpb.ArtifactRegistryService_AddWraps_FullMethodName)) }
+	refused := func(name, want string, op *registryOp, ids ...string) {
+		t.Helper()
+		n := sent()
+		if err := op.shareSecret(ctx, ref, ids, io.Discard); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if sent() != n {
+			t.Fatalf("%s: a wrap was sent", name)
+		}
+	}
+	w.confirm()
+	refused("no other session", "no other approved session", w.op, browser.keyID)
+	refused("sharer waiting", "this computer is not approved", browser, w.op.keyID)
+	w.approve(browser, browser.keyID)
+	w.approve(w.op, browser.keyID)
+	w.approve(mate, mate.keyID)
+	waiting := w.session(w.op.auth, testOperatorSubject, nil)
+	w.confirm()
+	refused("waiting", "not another approved session", w.op, browser.keyID, waiting.keyID)
+	refused("itself", "not another approved session", w.op, w.op.keyID)
+	w.fake.secrets.joined = 50
+	refused("no copy", "has not been unlocked for you", mate, browser.keyID)
+	w.fake.secrets.joined = 200
+	refused("joined later", "before you joined the organization", mate, browser.keyID)
+	askConfirm = func(string) (bool, error) { return false, nil }
+	refused("nobody chosen", "nobody was chosen", w.op)
+	refused("declined", "nothing was shared", w.op, browser.keyID)
+	w.fake.secrets.substitute = func(r *cloudpb.GetMyWrapsResponse) {
+		r.SecretVersions[0].SetRequest.Payload[len(r.SecretVersions[0].SetRequest.Payload)-1] ^= 1
+	}
+	w.confirm()
+	refused("tampered", "does not verify", w.op, browser.keyID)
+	w.fake.secrets.substitute = nil
+
+	// Asked about each by name; only the one answered yes gets it.
+	var asked []string
+	askConfirm = func(q string) (bool, error) {
+		asked = append(asked, q)
+		return !strings.Contains(q, mate.keyID), nil
+	}
+	var out bytes.Buffer
+	if err := w.op.shareSecret(ctx, ref, nil, &out); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if len(asked) != 3 || !strings.Contains(strings.Join(asked, "\n"), "teammate") || strings.Contains(out.String(), mate.keyID) || strings.Contains(out.String(), value) {
+		t.Fatalf("asked %q\n%s", asked, out.String())
+	}
+	if _, err := mate.openSecret(ctx, ref); err == nil {
+		t.Fatal("shared with a session answered no")
+	}
+
+	// The receiver passes it on; the first one already has it.
+	if _, err := browser.openSecret(ctx, ref); err != nil {
+		t.Fatal(err)
+	}
+	w.confirm()
+	out.Reset()
+	ref.Version = 0 // the current one
+	if err := browser.shareSecret(ctx, ref, []string{w.op.keyID, mate.keyID}, &out); err != nil || !strings.Contains(out.String(), "already has a copy") {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	ref.Version = 1
+	if _, err := mate.openSecret(ctx, ref); err != nil {
+		t.Fatal(err)
+	}
+	if w.fake.secrets.current["TOKEN"].GetVersion() != 1 || !proto.Equal(stored, w.fake.secrets.versions[secretApp+"/TOKEN/1"]) {
+		t.Fatal("sharing changed the version")
 	}
 }
 
@@ -665,6 +765,152 @@ func TestSecretRefusals(t *testing.T) {
 	n := len(w.fake.assigned)
 	if _, err := w.update(w.op, changeFlags{secrets: []string{"B"}}); err == nil || len(w.fake.assigned) != n {
 		t.Fatalf("Cloud dropped the secrets and a device was told: %v", err)
+	}
+}
+
+// A held statement is not sent, and an earlier report of the same release
+// does not end the wait for it.
+func TestHeldSecretInstructionIsNotSentNorDone(t *testing.T) {
+	w := approvedWorld(t)
+	prevPoll := deployPoll
+	deployPoll = time.Millisecond
+	t.Cleanup(func() { deployPoll = prevPoll })
+	w.set(w.op, "A", "synthetic-a")
+	w.fake.hold = true
+	entry := int64(41) // what the device last reported, same release, applied
+	polls := 0
+	w.fake.report = func(s *cloudpb.AssetApp) { polls++; s.PostboxEntryId = entry }
+	deploy := func(name string) (string, error) {
+		a := allFlags(w.releaseID)
+		a.tags, a.devices, a.secrets, a.name, a.move = nil, []string{"packer-01"}, []string{"A"}, name, true
+		a.wait, a.waitTimeout = true, 100*time.Millisecond
+		var out bytes.Buffer
+		err := runDeploy(context.Background(), w.op, a, &out, false)
+		return out.String(), err
+	}
+	var out string
+	var err error
+	logged := captureStderr(t, func() { out, err = deploy("held") })
+	if err == nil || !strings.Contains(err.Error(), "stopped waiting") || strings.Contains(out, "running  ") || !strings.Contains(out, "too old for secrets") {
+		t.Fatalf("held: %v\n%s", err, out)
+	}
+	if strings.Contains(logged, "Sent ") || !strings.Contains(logged, "Signed for ") {
+		t.Fatalf("held, log: %s", logged)
+	}
+	// Relayed while waiting: the first newer report ends it.
+	polls = 0
+	w.fake.report = func(s *cloudpb.AssetApp) {
+		if polls++; polls > 3 {
+			s.PostboxEntryId = entry + 1
+		} else {
+			s.PostboxEntryId = entry
+		}
+	}
+	if out, err := deploy("relayed"); err != nil || polls <= 3 {
+		t.Fatalf("relayed after %d polls: %v\n%s", polls, err, out)
+	}
+	var resumed bytes.Buffer
+	if err := runResume(context.Background(), w.op, secretApp, "held", changeFlags{yes: true}, &resumed, false); err != nil || strings.Contains(resumed.String(), "has its instruction") {
+		t.Fatalf("resume: %v\n%s", err, resumed.String())
+	}
+}
+
+// A device that missed version 2 still has version 1: rolling back to it owes
+// the device nothing. One that lacks the content is still reported.
+func TestRollbackToContentTheDeviceStillHas(t *testing.T) {
+	w := approvedWorld(t)
+	ctx := context.Background()
+	w.set(w.op, "A", "synthetic-1")
+	if _, err := w.deploy(w.op, "A"); err != nil {
+		t.Fatal(err)
+	}
+	w.set(w.op, "A", "synthetic-2")
+	device := certs.DeviceSPIFFEURI(w.op.org, vectorDevice)
+	w.fake.rejectAssign = device
+	if _, err := w.update(w.op, changeFlags{secrets: []string{"A"}}); err == nil {
+		t.Fatal("setup: the device got version 2")
+	}
+	w.fake.rejectAssign = ""
+	var out bytes.Buffer
+	if err := runRollback(ctx, w.op, secretApp, "line-3", changeFlags{to: 1, yes: true}, &out, false); err != nil || strings.Contains(out.String(), "resume") {
+		t.Fatalf("rollback: %v\n%s", err, out.String())
+	}
+	wantValues(t, w.delivered(), map[string]string{"A": "synthetic-1"})
+	// The same by an update that names the version.
+	w.fake.rejectAssign = device
+	if _, err := w.update(w.op, changeFlags{secrets: []string{"A"}}); err == nil {
+		t.Fatal("setup: the device got version 2")
+	}
+	w.fake.rejectAssign = ""
+	if out, err := w.update(w.op, changeFlags{secrets: []string{"A@1"}}); err != nil {
+		t.Fatalf("update back: %v\n%s", err, out)
+	}
+	// Cloud owes the device a statement and leaves it out.
+	w.fake.omit = true
+	if _, err := w.update(w.op, changeFlags{secrets: []string{"A"}}); err == nil || !strings.Contains(err.Error(), "did not ask for its instruction") {
+		t.Fatalf("a missing assignment passed: %v", err)
+	}
+	if err := runRollback(ctx, w.op, secretApp, "line-3", changeFlags{to: 2, yes: true}, io.Discard, false); err == nil || !strings.Contains(err.Error(), "did not ask for its instruction") {
+		t.Fatalf("a missing assignment passed a rollback: %v", err)
+	}
+	// Same content, but Cloud says it still owes the device something.
+	w.fake.report = func(s *cloudpb.AssetApp) { s.StatementPending = true }
+	if err := runRollback(ctx, w.op, secretApp, "line-3", changeFlags{to: 1, yes: true}, io.Discard, false); err == nil || !strings.Contains(err.Error(), "did not ask for its instruction") {
+		t.Fatalf("a pending assignment passed: %v", err)
+	}
+}
+
+// A mistyped --secret holds a value: it stops the command before anything is
+// published and is not repeated, also not in a command to retry.
+func TestSecretFlagSyntaxIsRefusedFirstAndNeverRepeated(t *testing.T) {
+	for _, arg := range []string{"A=hunter2", "A@hunter2", "A@0", "A@", "=hunter2", "hunter-2", ""} {
+		a := deployAnswers{app: "app", secrets: []string{"OK", arg}}
+		if err := a.checkSteps(); err == nil || strings.Contains(err.Error(), "hunter") {
+			t.Errorf("%q: %v", arg, err)
+		}
+	}
+	a := deployAnswers{secrets: []string{"A", "A@1"}}
+	if a.checkSteps() == nil {
+		t.Error("one secret twice was accepted")
+	}
+	a.secrets = []string{"A", "B@2"}
+	if err := a.checkSteps(); err != nil {
+		t.Error(err)
+	}
+	t.Chdir(t.TempDir()) // no wendy.json: the flag is refused before it is read
+	for _, cmd := range []*cobra.Command{newAppPromoteCmd(), newAppDeployCmd()} {
+		var out bytes.Buffer
+		cmd.SetArgs([]string{"--secret", "A=hunter2"})
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "never a value") || strings.Contains(err.Error()+out.String(), "hunter2") {
+			t.Errorf("%s: %v\n%s", cmd.Name(), err, out.String())
+		}
+	}
+}
+
+// A key Cloud revoked for good (removed and re-added member) leads to a new
+// key with a warning, not to registering the old one again.
+func TestRevokedKeyDirections(t *testing.T) {
+	w := newSecretWorld(t)
+	ctx := context.Background()
+	w.fake.keys = slices.DeleteFunc(w.fake.keys, func(k *cloudpb.RecipientKey) bool { return k.GetPrincipal() == w.op.me })
+	w.confirm()
+	w.fake.registerErr = status.Error(codes.FailedPrecondition, "this key was revoked")
+	err := w.op.approveSession(ctx, w.op.keyID, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "wendy registry key rotate") || !strings.Contains(err.Error(), "Warning:") || strings.Contains(err.Error(), "registry key show") {
+		t.Fatalf("revoked: %v", err)
+	}
+	w.fake.registerErr = status.Error(codes.FailedPrecondition, "try later")
+	if err := w.op.approveSession(ctx, w.op.keyID, io.Discard); err == nil || strings.Contains(err.Error(), "rotate") {
+		t.Fatalf("another refusal must not cost the key: %v", err)
+	}
+	w.fake.registerErr = nil
+	if err := w.op.approveSession(ctx, w.op.keyID, io.Discard); err == nil || !strings.Contains(err.Error(), "it is now") {
+		t.Fatalf("not registered: %v", err)
+	}
+	if out := w.approve(w.op, w.op.keyID); !strings.Contains(out, "wendy registry key rotate") {
+		t.Fatalf("the first approval does not say how to start over:\n%s", out)
 	}
 }
 

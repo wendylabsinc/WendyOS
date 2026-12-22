@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -97,6 +98,9 @@ func runRegistryKey(ctx context.Context, cloudGRPC string, rotate bool) error {
 	if err := persistRegistryKey(auth); err != nil {
 		return err
 	}
+	if _, revoked := errors.AsType[*revokedKeyError](regErr); revoked {
+		return regErr
+	}
 	if regErr != nil {
 		cliLogln("Registry key %s: unregistered (cloud refused: %v)", keyID, regErr)
 		return regErr
@@ -130,7 +134,12 @@ func registryKeyListed(ctx context.Context, conn grpc.ClientConnInterface, auth 
 // is reported and leaves the key unbound: the next sign-in, certificate
 // refresh or 'wendy registry key show' retries. The caller persists auth.
 func registerRegistryKeyAfterMint(ctx context.Context, auth *config.AuthConfig) {
-	if err := registerRegistryKey(ctx, auth); err != nil {
+	err := registerRegistryKey(ctx, auth)
+	if revoked, ok := errors.AsType[*revokedKeyError](err); ok {
+		cliLogln("%v", revoked)
+		return
+	}
+	if err != nil {
 		cliLogln("Registry key not registered yet (retried at the next sign-in, certificate refresh or 'wendy registry key show'): %v", err)
 	}
 }
@@ -184,6 +193,11 @@ func sendRegistryKey(ctx context.Context, conn grpc.ClientConnInterface, auth *c
 	keyID := registrycrypto.KeyID(req.GetPublicKey())
 	var resp cloudpb.RegisterEncryptionKeyResponse
 	if err := cloudrequest.Invoke(ctx, conn, auth, cloudpb.KeyDirectoryService_RegisterUserEncryptionKey_FullMethodName, req, &resp); err != nil {
+		// Cloud gives the reason only as text; its other refusals of this kind
+		// can be retried.
+		if s := status.Convert(err); s.Code() == codes.FailedPrecondition && strings.Contains(s.Message(), "key was revoked") {
+			return &revokedKeyError{err}
+		}
 		return fmt.Errorf("registering the registry key with Cloud: %w", err)
 	}
 	if resp.GetKeyId() != keyID {

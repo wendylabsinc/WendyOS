@@ -274,6 +274,7 @@ func TestConfigIsCheckedLikeTheDevice(t *testing.T) {
 	}
 	// A setting a device refuses, signed before this check: update removes it.
 	fake.deploys[depID].ConfigJson = `{"LOG_LEVEL":"info","UPLOAD_INTERVAL_SECONDS":"30","my-var":"1"}`
+	fake.assigned[n-1].ConfigJson = fake.deploys[depID].ConfigJson
 	if err := runUpdate(ctx, op, "sh.wendy.example", "line-3", changeFlags{config: []string{"LOG_LEVEL=debug"}, yes: true}, io.Discard, false); err == nil || !strings.Contains(err.Error(), "--remove-config") {
 		t.Fatalf("a refused setting kept: %v", err)
 	}

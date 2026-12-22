@@ -123,7 +123,8 @@ func (a *deployAnswers) checkSteps() error {
 	if a.wait && a.waitTimeout <= 0 {
 		return usageErrorf("--wait-timeout must be longer than 0, e.g. 30m.")
 	}
-	return nil
+	// Before the retry command repeats them: NAME=VALUE holds a value.
+	return checkSecretArgs(a.secrets)
 }
 
 // missing is the error for an unanswered question without a terminal.
@@ -423,7 +424,13 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 		return sendErr
 	}
 	if sendErr != nil {
-		say("Sent instructions to %d of %s.", len(op.sent), plural(len(plan.devices), "device"))
+		sent := 0
+		for _, entry := range op.sent {
+			if entry > 0 {
+				sent++
+			}
+		}
+		say("Sent instructions to %d of %s.", sent, plural(len(plan.devices), "device"))
 		say("Send them later with: wendy app deployment resume %s/%s", a.app, plan.name)
 		if len(op.sent) == 0 {
 			return &deployedError{a.app, plan.name, sendErr}
@@ -645,6 +652,7 @@ func emptyRequired(config string, required []string) (string, error) {
 // failed; whether that is a command failure is the caller's to say.
 func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, release string, online map[string]bool, sent map[string]int64, follow bool, timeout time.Duration, say func(string, ...any)) (int, error) {
 	shown := map[string]string{}
+	since := maps.Clone(sent) // the first postbox entry whose report counts
 	deadline := time.Now().Add(timeout)
 	left := func(err error) (int, error) {
 		if !interruptedByUser(ctx) {
@@ -668,9 +676,20 @@ func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, relea
 			if sent != nil && !wasSent {
 				continue
 			}
+			if wasSent && entry == 0 {
+				// Held by Cloud: only a report newer than what the device had
+				// before is about this instruction.
+				if since[uri] == 0 {
+					since[uri] = r.GetState().GetPostboxEntryId() + 1
+				}
+				entry = since[uri]
+			}
 			delete(unreported, uri)
 			total++
 			state, detail := deviceState(r.GetState(), online[r.GetAssetId()], entry)
+			if wasSent && sent[uri] == 0 && r.GetState().GetPostboxEntryId() < entry {
+				state, detail = "waiting", heldDetail
+			}
 			counts[state]++
 			if state != "running" && state != "installed" && state != "failed" {
 				notDone = append(notDone, r.GetAssetName())
@@ -753,6 +772,9 @@ func deviceState(s *cloudpb.AssetApp, isOnline bool, sent int64) (string, string
 	}
 	return waitingState(isOnline)
 }
+
+// heldDetail is the next step for an instruction Cloud holds.
+const heldDetail = "Not sent yet: its agent is too old for secrets. It gets the instruction after wendy device update."
 
 func waitingState(isOnline bool) (string, string) {
 	if !isOnline {
