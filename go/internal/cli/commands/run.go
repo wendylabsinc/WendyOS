@@ -2442,225 +2442,225 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 
 	mark("run setup (project, build args)")
 
-	// Fast path: when nothing that affects the image has changed since
-	// the last successful deploy to this device, skip the build entirely and
-	// just ensure the existing container is running. A missing or mismatched
-	// fingerprint or failed device verification falls through to the normal
-	// deploy below. Once verified, lifecycle errors (including start failures)
-	// are returned directly without rebuilding or redeploying.
-	//
-	// The fingerprint feeds only this fast path and the one recorded when the
-	// chunk-diff deploy below starts. Both are off for darwin agents and
-	// --deploy, and both need digest-pinned bases, so the build context is
-	// hashed only when they can use it: an unpinned FROM python:3.12-slim
-	// never reads it (WDY-3216).
 	deviceKey := deviceFingerprintKey(versionResp)
-	// A recorded deploy always creates its container, so it carries the release.
-	fingerprintUsed := !isDarwinAgent && !opts.deploy && opts.release == nil
 	desiredHash, hashErr := "", errBasesNotPinned
-	if fingerprintUsed {
-		desiredHash, hashErr = singleServiceDesiredHash(cwd, opts.dockerfile, platform, resolvedStagefileBackend(ctx), buildArgs, deployEnv, appCfg, opts)
-	}
-	mark("build-input fingerprint")
-	if fingerprintUsed && hashErr == nil {
-		// Started emits its progress event inside the fast path, before it returns.
-		metrics.transport = "fastpath"
-		if done, err := tryDeployFastPath(ctx, conn, appCfg, deviceKey, desiredHash, opts); done {
-			mark("fast-path (skipped build)")
-			return err
-		}
-		metrics.transport = ""
-	}
+	var stats chunkDeployStats
+	var ociHint *ociReuseHint
+	plan := deploy.Delivery{
+		RegistryOnly: isDarwinAgent, CreateOnly: opts.deploy, RecordRelease: opts.release != nil, DisableChunks: opts.chunking == chunkingOff,
+		Reuse: func(ctx context.Context) (bool, error) {
+			// Fast path: when nothing that affects the image has changed since
+			// the last successful deploy to this device, skip the build entirely and
+			// just ensure the existing container is running. A missing or mismatched
+			// fingerprint or failed device verification falls through to the normal
+			// deploy below. Once verified, lifecycle errors (including start failures)
+			// are returned directly without rebuilding or redeploying.
+			//
+			// The fingerprint feeds only this fast path and the one recorded when the
+			// chunk-diff deploy below starts. Both are off for darwin agents and
+			// --deploy, and both need digest-pinned bases, so the build context is
+			// hashed only when they can use it: an unpinned FROM python:3.12-slim
+			// never reads it (WDY-3216).
 
-	// A build will run below (the no-build fast path returned above). Refuse it
-	// now if this computer's disk, or the device's, is too full to hold it.
-	if err := checkRunBuildPrerequisites(ctx, opts.builder, true, versionResp, defaultDoctorDeps()); err != nil {
-		return err
-	}
-	ctx = withDeviceStorage(ctx, versionResp)
+			desiredHash, hashErr = singleServiceDesiredHash(cwd, opts.dockerfile, platform, resolvedStagefileBackend(ctx), buildArgs, deployEnv, appCfg, opts)
+			mark("build-input fingerprint")
+			if hashErr == nil {
+				// Started emits its progress event inside the fast path, before it returns.
+				metrics.transport = "fastpath"
+				if done, err := tryDeployFastPath(ctx, conn, appCfg, deviceKey, desiredHash, opts); done {
+					mark("fast-path (skipped build)")
+					return true, err
+				}
+				metrics.transport = ""
+			}
 
-	// Make sure the Apple Container system is up when --builder apple-container is
-	// explicit. This covers both the chunk-diff and the registry-push build.
-	// The emulation notice goes out now, before the build UI owns the terminal.
-	noteEmulatedBuild(platform, true)
-	if err := ensureAppleContainerSystemForBuilder(ctx, opts.builder, opts.yes); err != nil {
-		return err
-	}
-
-	chunkDiffWillRun := !isDarwinAgent && !opts.deploy && opts.chunking != chunkingOff
-
-	// The daemon check prompts on macOS. Run it here: once the build progress UI
-	// owns the terminal it repaints over any prompt, so the CLI waits on input the
-	// user cannot see.
-	// An unknown builder is left for the build below to report.
-	if chunkDiffWillRun {
-		if b, err := resolveOCIExportBuilder(opts.builder); err == nil && b == imageBuilderDocker {
-			if err := ensureDockerDaemon(ctx); err != nil {
+			return false, nil
+		},
+		Prepare: func(ctx context.Context, chunkDiffWillRun bool) error {
+			// A build will run below (the no-build fast path returned above). Refuse it
+			// now if this computer's disk, or the device's, is too full to hold it.
+			if err := checkRunBuildPrerequisites(ctx, opts.builder, true, versionResp, defaultDoctorDeps()); err != nil {
 				return err
 			}
-		}
-	}
 
-	// The fast chunk-diff (CDC) deploy path handles attached (default) and
-	// detached (--detach) runs. Deploy-only (--deploy) is excluded because it
-	// must create the container WITHOUT starting it, whereas RunContainer always
-	// starts; that mode stays on the registry path via startAndStreamContainer.
-	//
-	// --chunking gates this path: "off" skips it entirely (registry push only),
-	// while "force" uses it with no registry-push fallback on failure.
-	var ociHint *ociReuseHint
-	if chunkDiffWillRun {
-		// stats is filled by deployByChunkDiff as soon as it has read the built
-		// image's layers, even on a later failure, so the fallback branch below
-		// can size the registry push it's about to fall back to (WDY-2432).
-		var stats chunkDeployStats
-		metrics.transport, metrics.chunk = "chunk", &stats
-		deployed := false
-		onStarted := func(diffIDs []string) {
-			deployed = true
-			metrics.markStarted()
-			if hashErr == nil {
-				// Persist at the agent's Started acknowledgement. Log streaming can
-				// last indefinitely or be canceled after a successful deployment.
-				saveDeployFingerprint(appCfg.AppID, deviceKey, deployFingerprint{InputHash: desiredHash, AppVersion: appCfg.Version, LayerDiffIDs: diffIDs})
+			// Make sure the Apple Container system is up when --builder apple-container is
+			// explicit. This covers both the chunk-diff and the registry-push build.
+			// The emulation notice goes out now, before the build UI owns the terminal.
+			noteEmulatedBuild(platform, true)
+			if err := ensureAppleContainerSystemForBuilder(ctx, opts.builder, opts.yes); err != nil {
+				return err
 			}
-		}
-		attemptBegan := time.Now()
-		_, hint, err := deployByChunkDiff(ctx, conn, cwd, appCfg, platform, opts.dockerfile, buildArgs, deployEnv, opts, &stats, onStarted)
-		attempt := time.Since(attemptBegan)
-		ociHint = hint
-		if err == nil || deployed {
-			// Once started, a log-stream failure must not trigger another build
-			// and deployment through the registry fallback.
-			return err
-		} else if isChunkDeployCancellation(ctx, err) {
-			// The deploy was cancelled — either the context (e.g. `wendy watch`
-			// superseded it with a newer change) or the user backing out of the
-			// interactive chunk-push progress bar (ErrUserCancelled; ctx itself
-			// is NOT cancelled there). Don't fall back to a full registry push,
-			// which is often a BIGGER upload than the one just cancelled — just
-			// surface the cancellation.
-			return err
-		} else if conn.IsCloudV2 && (opts.chunking == chunkingForce || !isUnimplementedRPCError(err)) {
-			if stats.pushCompleted && retryableTunnelError(err) {
-				return cloudRunStartConnectionError(conn.Host, err)
-			}
-			return cloudChunkDeployFailure(err)
-		} else if opts.chunking == chunkingForce {
-			// --chunking=force opts out of the registry-push fallback so the
-			// failure is surfaced instead of silently masked by a slower path.
-			return fmt.Errorf("chunk-diff deploy failed and --chunking=force disables the registry-push fallback: %w", err)
-		} else if isImageBuildFailure(err) {
-			// The image build itself failed (e.g. a Dockerfile/build-command
-			// error). The registry-push fallback rebuilds the same image from the
-			// same Dockerfile, so it would fail identically — and can even mask the
-			// real error behind an unrelated builder-setup failure. Surface the
-			// actionable build error directly instead of falling back. (#1166)
-			return err
-		} else if chunkFailureRepeatsOnRegistryPush(err, opts.builder) {
-			// A registry push would stop at the same missing space or plugin.
-			return err
-		} else if shouldUseBuildkitOnDevice() {
-			// On-device (inside the agent container: WENDY_AGENT_SOCKET set, no
-			// Docker), the registry-push fallback below cannot run — it shells out
-			// to the Docker CLI, which is absent. Chunk-diff over the agent socket
-			// is the only supported on-device deploy path, so surface ITS real
-			// error instead of masking it behind a guaranteed "docker CLI is not on
-			// PATH" failure from the fallback.
-			return fmt.Errorf("on-device deploy failed and no Docker fallback is possible inside the container; the chunk-diff error was: %w", err)
-		} else {
-			metrics.fellBack(err, attempt)
-			// Surface the chunk-diff error instead of dropping it — it used to be
-			// silently discarded here, leaving no trail for why a deploy suddenly
-			// fell back to the slower path.
-			cliNotice("%s", formatRegistryFallbackNotice(err, stats.imageBytes))
-			if registryFallbackPlan(stats.imageBytes, isInteractiveTerminal(), opts.yes) == fallbackConfirm {
-				if !confirmFn("Continue with the full registry push?") {
-					return fmt.Errorf("registry-push fallback declined; pass --chunking=off to skip chunk-diff and go straight to a registry push next time, or resolve the chunk-diff failure: %w", err)
+
+			// The daemon check prompts on macOS. Run it here: once the build progress UI
+			// owns the terminal it repaints over any prompt, so the CLI waits on input the
+			// user cannot see.
+			// An unknown builder is left for the build below to report.
+			if chunkDiffWillRun {
+				if b, err := resolveOCIExportBuilder(opts.builder); err == nil && b == imageBuilderDocker {
+					if err := ensureDockerDaemon(ctx); err != nil {
+						return err
+					}
 				}
 			}
-		}
-	}
 
-	if metrics.transport == "" {
-		metrics.transport, metrics.fallback = "registry", chunkSkipReason(isDarwinAgent, opts)
-	}
+			return nil
+		},
+		Chunks: func(ctx context.Context) (bool, error) {
+			// stats is filled by deployByChunkDiff as soon as it has read the built
+			// image's layers, even on a later failure, so the fallback branch below
+			// can size the registry push it's about to fall back to (WDY-2432).
 
-	// Verify auth certs are available if the device's registry requires mTLS.
-	if err := requireRegistryAuth(ctx, conn); err != nil {
-		return err
-	}
+			metrics.transport, metrics.chunk = "chunk", &stats
 
-	// Build and push the Docker image directly to the device's registry.
-	regPort := registryPort(agentOS)
-	repo := strings.ToLower(appCfg.AppID)
+			started := false
+			onStarted := func(diffIDs []string) {
+				started = true
+				metrics.markStarted()
+				if hashErr == nil {
+					// Persist at the agent's Started acknowledgement. Log streaming can
+					// last indefinitely or be canceled after a successful deployment.
+					saveDeployFingerprint(appCfg.AppID, deviceKey, deployFingerprint{InputHash: desiredHash, AppVersion: appCfg.Version, LayerDiffIDs: diffIDs})
+				}
+			}
 
-	// The chunk-diff attempt above may have already built this exact image
-	// (same Dockerfile, build-args, and platform) to a local OCI layout
-	// directory before failing for a reason unrelated to the build itself
-	// (e.g. the device not supporting chunk-diff). Reuse that content — a
-	// direct registry push, no buildx involved — instead of paying for a
-	// second full build of identical content. This is what used to show up
-	// as a second "Building and pushing image..." buildx run that re-did
-	// everything the first build already did, including any non-cacheable
-	// steps (e.g. a Swift compile) that BuildKit's own layer cache can't
-	// carry across the two builds' separate builder instances. Purely an
-	// optimization: any failure here (stale layout, registry unreachable,
-	// unsupported builder combination, ...) falls straight through to the
-	// normal rebuild below exactly as if this block were absent.
-	pushed := false
-	_, directLLBFallback, directLLBErr := directStagefileLLBPlan(ctx, cwd, opts.dockerfile, imageBuilderDocker)
-	if directLLBErr != nil {
-		return directLLBErr
-	}
-	if ociHint != nil && (directLLBFallback || registryPushWouldUseDocker(opts.builder)) {
-		reuseBegan := time.Now()
-		if err := tryPushExistingOCILayout(ctx, conn, regPort, ociHint, repo); err == nil {
-			metrics.buildPushTime = time.Since(reuseBegan)
-			cliSuccess("Reused already-built image for the registry push (skipped a redundant rebuild)")
-			pushed = true
-		} else if opts.debug {
-			cliLogln("Reusing the already-built image failed (%v); rebuilding instead.", err)
-		}
-	}
+			_, hint, err := deployByChunkDiff(ctx, conn, cwd, appCfg, platform, opts.dockerfile, buildArgs, deployEnv, opts, &stats, onStarted)
+			ociHint = hint
+			return started, err
+		},
+		Fallback: func(ctx context.Context, err error, attempt time.Duration) error {
+			if isChunkDeployCancellation(ctx, err) {
+				// The deploy was cancelled — either the context (e.g. `wendy watch`
+				// superseded it with a newer change) or the user backing out of the
+				// interactive chunk-push progress bar (ErrUserCancelled; ctx itself
+				// is NOT cancelled there). Don't fall back to a full registry push,
+				// which is often a BIGGER upload than the one just cancelled — just
+				// surface the cancellation.
+				return err
+			} else if conn.IsCloudV2 && (opts.chunking == chunkingForce || !isUnimplementedRPCError(err)) {
+				if stats.pushCompleted && retryableTunnelError(err) {
+					return cloudRunStartConnectionError(conn.Host, err)
+				}
+				return cloudChunkDeployFailure(err)
+			} else if opts.chunking == chunkingForce {
+				// --chunking=force opts out of the registry-push fallback so the
+				// failure is surfaced instead of silently masked by a slower path.
+				return fmt.Errorf("chunk-diff deploy failed and --chunking=force disables the registry-push fallback: %w", err)
+			} else if isImageBuildFailure(err) {
+				// The image build itself failed (e.g. a Dockerfile/build-command
+				// error). The registry-push fallback rebuilds the same image from the
+				// same Dockerfile, so it would fail identically — and can even mask the
+				// real error behind an unrelated builder-setup failure. Surface the
+				// actionable build error directly instead of falling back. (#1166)
+				return err
+			} else if chunkFailureRepeatsOnRegistryPush(err, opts.builder) {
+				// A registry push would stop at the same missing space or plugin.
+				return err
+			} else if shouldUseBuildkitOnDevice() {
+				// On-device (inside the agent container: WENDY_AGENT_SOCKET set, no
+				// Docker), the registry-push fallback below cannot run — it shells out
+				// to the Docker CLI, which is absent. Chunk-diff over the agent socket
+				// is the only supported on-device deploy path, so surface ITS real
+				// error instead of masking it behind a guaranteed "docker CLI is not on
+				// PATH" failure from the fallback.
+				return fmt.Errorf("on-device deploy failed and no Docker fallback is possible inside the container; the chunk-diff error was: %w", err)
+			} else {
+				metrics.fellBack(err, attempt)
+				// Surface the chunk-diff error instead of dropping it — it used to be
+				// silently discarded here, leaving no trail for why a deploy suddenly
+				// fell back to the slower path.
+				cliNotice("%s", formatRegistryFallbackNotice(err, stats.imageBytes))
+				if registryFallbackPlan(stats.imageBytes, isInteractiveTerminal(), opts.yes) == fallbackConfirm {
+					if !confirmFn("Continue with the full registry push?") {
+						return fmt.Errorf("registry-push fallback declined; pass --chunking=off to skip chunk-diff and go straight to a registry push next time, or resolve the chunk-diff failure: %w", err)
+					}
+				}
+			}
 
-	if !pushed {
-		// Single-service build: no concurrency, so keep the shared local cache dir
-		// (empty cache key) for cross-run cache reuse.
-		buildTitle := fmt.Sprintf("Building and pushing image for %s...", tui.Value(platform))
-		buildBegan := time.Now()
-		if err := runBuildWithProgress(ctx, buildTitle, dumpRawUnlessRegistryUnavailable, func(buildCtx context.Context, stream, logw io.Writer) error {
-			return buildAndPushImageForAgent(buildCtx, conn, regPort, agentOS, opts.builder, cwd, repo, platform, opts.dockerfile, buildArgs, "", stream, logw)
-		}); err != nil {
-			if isRegistryUnavailable(err) {
-				// Return the friendly error bare (matching the Swift path above) —
-				// the "building and pushing image" prefix adds nothing to it.
+			return nil
+		},
+		Registry: func(ctx context.Context) error {
+			if metrics.transport == "" {
+				metrics.transport, metrics.fallback = "registry", chunkSkipReason(isDarwinAgent, opts)
+			}
+
+			// Verify auth certs are available if the device's registry requires mTLS.
+			if err := requireRegistryAuth(ctx, conn); err != nil {
 				return err
 			}
-			return fmt.Errorf("building and pushing image: %w", err)
-		}
-		metrics.buildPushTime = time.Since(buildBegan)
+
+			// Build and push the Docker image directly to the device's registry.
+			regPort := registryPort(agentOS)
+			repo := strings.ToLower(appCfg.AppID)
+
+			// The chunk-diff attempt above may have already built this exact image
+			// (same Dockerfile, build-args, and platform) to a local OCI layout
+			// directory before failing for a reason unrelated to the build itself
+			// (e.g. the device not supporting chunk-diff). Reuse that content — a
+			// direct registry push, no buildx involved — instead of paying for a
+			// second full build of identical content. This is what used to show up
+			// as a second "Building and pushing image..." buildx run that re-did
+			// everything the first build already did, including any non-cacheable
+			// steps (e.g. a Swift compile) that BuildKit's own layer cache can't
+			// carry across the two builds' separate builder instances. Purely an
+			// optimization: any failure here (stale layout, registry unreachable,
+			// unsupported builder combination, ...) falls straight through to the
+			// normal rebuild below exactly as if this block were absent.
+			pushed := false
+			_, directLLBFallback, directLLBErr := directStagefileLLBPlan(ctx, cwd, opts.dockerfile, imageBuilderDocker)
+			if directLLBErr != nil {
+				return directLLBErr
+			}
+			if ociHint != nil && (directLLBFallback || registryPushWouldUseDocker(opts.builder)) {
+				reuseBegan := time.Now()
+				if err := tryPushExistingOCILayout(ctx, conn, regPort, ociHint, repo); err == nil {
+					metrics.buildPushTime = time.Since(reuseBegan)
+					cliSuccess("Reused already-built image for the registry push (skipped a redundant rebuild)")
+					pushed = true
+				} else if opts.debug {
+					cliLogln("Reusing the already-built image failed (%v); rebuilding instead.", err)
+				}
+			}
+
+			if !pushed {
+				// Single-service build: no concurrency, so keep the shared local cache dir
+				// (empty cache key) for cross-run cache reuse.
+				buildTitle := fmt.Sprintf("Building and pushing image for %s...", tui.Value(platform))
+				buildBegan := time.Now()
+				if err := runBuildWithProgress(ctx, buildTitle, dumpRawUnlessRegistryUnavailable, func(buildCtx context.Context, stream, logw io.Writer) error {
+					return buildAndPushImageForAgent(buildCtx, conn, regPort, agentOS, opts.builder, cwd, repo, platform, opts.dockerfile, buildArgs, "", stream, logw)
+				}); err != nil {
+					if isRegistryUnavailable(err) {
+						// Return the friendly error bare (matching the Swift path above) —
+						// the "building and pushing image" prefix adds nothing to it.
+						return err
+					}
+					return fmt.Errorf("building and pushing image: %w", err)
+				}
+				metrics.buildPushTime = time.Since(buildBegan)
+			}
+
+			// The agent pulls from localhost:<regPort>.
+			deviceImage := fmt.Sprintf("localhost:%d/%s:latest", regPort, repo)
+
+			appConfigData, err := json.Marshal(appCfg)
+			if err != nil {
+				return fmt.Errorf("marshaling app config: %w", err)
+			}
+			restartPolicy := resolveRestartPolicy(opts)
+
+			createReq := &agentpb.CreateContainerRequest{
+				ImageName:     deviceImage,
+				AppName:       appCfg.AppID,
+				AppConfig:     appConfigData,
+				RestartPolicy: restartPolicy,
+				UserArgs:      opts.userArgs,
+				Env:           deployEnv,
+			}
+
+			return startAndStreamContainer(ctx, conn, appCfg, createReq, opts)
+		},
 	}
-
-	// The agent pulls from localhost:<regPort>.
-	deviceImage := fmt.Sprintf("localhost:%d/%s:latest", regPort, repo)
-
-	appConfigData, err := json.Marshal(appCfg)
-	if err != nil {
-		return fmt.Errorf("marshaling app config: %w", err)
-	}
-	restartPolicy := resolveRestartPolicy(opts)
-
-	createReq := &agentpb.CreateContainerRequest{
-		ImageName:     deviceImage,
-		AppName:       appCfg.AppID,
-		AppConfig:     appConfigData,
-		RestartPolicy: restartPolicy,
-		UserArgs:      opts.userArgs,
-		Env:           deployEnv,
-	}
-
-	return startAndStreamContainer(ctx, conn, appCfg, createReq, opts)
+	return plan.Deliver(withDeviceStorage(ctx, versionResp))
 }
 
 // registryPushWouldUseDocker reports whether the registry-push fallback in
