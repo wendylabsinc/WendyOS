@@ -238,8 +238,10 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 		{name: "slow setup then silence refreshes port", setup: 33 * time.Second, change: 79 * time.Second, sendOn: 2,
 			want: []time.Duration{44 * time.Second, 93 * time.Second}},
 		{name: "slow setup then delayed first frame", setup: 33 * time.Second, sampleDelay: 14 * time.Second, sendOn: 1, want: early},
-		{name: "mixed stream closes before lookup", mixed: true, sendOn: 2,
-			want: []time.Duration{44 * time.Second, 44 * time.Second}},
+		// A temporary refusal (including an immediate EOF) should give the
+		// complete channel list its ordinary attempt before degrading to media.
+		{name: "mixed stream closes before lookup", mixed: true, sendOn: 2, want: retried},
+		{name: "mixed stream closes during lookup", mixed: true, setup: 12500 * time.Millisecond, sendOn: 2, want: retried},
 		{name: "mixed stream closes after lookup", mixed: true, setup: 33 * time.Second, sendOn: 2,
 			want: []time.Duration{44 * time.Second, 77 * time.Second}},
 		{name: "media fallback itself stays silent", mixed: true, setup: 33 * time.Second, sendOn: 3,
@@ -306,7 +308,7 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 							if len(sessions) == 1 {
 								setup = tc.setup
 							} else if tc.mixed && len(sessions) == 2 {
-								setup = 33 * time.Second // fresh media-only handshake
+								setup = 33 * time.Second // fresh handshake for the second subscription
 							}
 							if setup > 0 {
 								select {
@@ -355,9 +357,14 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 						t.Fatal("subscription not cleaned up")
 					}
 				}
-				if tc.mixed && (!slices.Equal(sessions[0].subscribed[0], []uint32{1, 3}) ||
-					!slices.Equal(sessions[1].subscribed[0], []uint32{1})) {
-					t.Fatal("expected a mixed subscription followed by media only")
+				if tc.mixed {
+					second := []uint32{1}
+					if slices.Equal(tc.want, retried) {
+						second = []uint32{1, 3}
+					}
+					if !slices.Equal(sessions[0].subscribed[0], []uint32{1, 3}) || !slices.Equal(sessions[1].subscribed[0], second) {
+						t.Fatalf("subscriptions %v then %v", sessions[0].subscribed, sessions[1].subscribed)
+					}
 				}
 			})
 		})
@@ -374,16 +381,21 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 		rate            uint32
 		first           []uint32 // camera 1, generic sensor 3
 		drop            bool
+		busyUntil       time.Duration
 		want            []time.Duration
 		frames, samples int
 	}{
-		{"button before camera", 0, []uint32{3}, false, retry, 1, 2},
-		{"button quiet", 0, []uint32{1}, false, early, 1, 0},
-		{"camera before periodic sensor", 10, []uint32{1, 1}, false, retry, 3, 1},
-		{"periodic sensor before camera", 10, []uint32{3}, false, retry, 1, 2},
-		{"both ready", 10, []uint32{1, 3}, false, early, 1, 1},
-		{"partial stream drops during lookup", 0, []uint32{3}, true, retry, 1, 2},
-		{"healthy short stream resets backoff", 10, []uint32{1, 3}, true,
+		{"button before camera", 0, []uint32{3}, false, 0, retry, 1, 2},
+		{"button quiet", 0, []uint32{1}, false, 0, early, 1, 0},
+		{"camera before periodic sensor", 10, []uint32{1, 1}, false, 0, retry, 3, 1},
+		{"periodic sensor before camera", 10, []uint32{3}, false, 0, retry, 1, 2},
+		{"both ready", 10, []uint32{1, 3}, false, 0, early, 1, 1},
+		{"periodic sensor temporarily busy", 10, nil, false, 45 * time.Second, retry, 1, 1},
+		{"button temporarily busy", 0, nil, false, 45 * time.Second, retry, 1, 1},
+		{"permanent refusal falls back to camera", 10, nil, false, time.Hour,
+			[]time.Duration{44 * time.Second, 57 * time.Second, 57 * time.Second}, 1, 0},
+		{"partial stream drops during lookup", 0, []uint32{3}, true, 0, retry, 1, 2},
+		{"healthy short stream resets backoff", 10, []uint32{1, 3}, true, 0,
 			[]time.Duration{44 * time.Second, 58500 * time.Millisecond}, 2, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -400,6 +412,7 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 				sink := &pickySink{accept: map[uint32]bool{3: true}}
 				var dials []time.Duration
 				var sessions []*fakeWendycomClient
+				var busyRequests [][]uint32
 				sup := NewSupervisor(zap.NewNop(), camera, func(pair SensorPairing, addr string) (SensorTransport, error) {
 					if n := len(sessions); n > 0 && sessions[n-1].closeCount() != 1 {
 						t.Fatal("overlapping sessions")
@@ -411,7 +424,7 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 					ch.InputId, ch.GetSensor().RateHz = 3, tc.rate
 					client.manifest.Sensors = append(client.manifest.Sensors, ch)
 					client.onSubscribe = func() {
-						ids := []uint32{1, 3}
+						ids := client.subscribed[0]
 						if len(sessions) == 1 {
 							ids = tc.first
 							if tc.drop {
@@ -425,7 +438,12 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 						}
 					}
 					return &wendycomTransport{logger: zap.NewNop(), sourcePrincipalURI: pair.SourcePrincipalURI,
-						connect: func(context.Context) (wendycomClient, error) { return client, nil }}, nil
+						connect: func(context.Context) (wendycomClient, error) {
+							if time.Since(start) < tc.busyUntil {
+								return mixedSubscriptionClient{client, true, &busyRequests}, nil
+							}
+							return client, nil
+						}}, nil
 				}, func(string) ros2camera.CameraWriter { return camera }, nil)
 				sup.SetGenericSink(sink)
 				sup.SetMeshSources(func() []models.LANDevice {
@@ -435,8 +453,8 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 					return []models.LANDevice{{PrincipalURI: meshSourcePrincipal, WendyLite: true, Sensorlink: true, IsMTLS: true, IPAddress: "fd45:b891:567f::5", Port: 5054}}
 				})
 				time.AfterFunc(45*time.Second, func() {
-					if !sup.IsPairingConnected(p) {
-						t.Error("first valid sample did not mark the pairing connected")
+					if sup.IsPairingConnected(p) != (tc.busyUntil == 0) {
+						t.Error("pairing status did not reflect the early subscription")
 					}
 				})
 				ctx, cancel := context.WithTimeout(context.Background(), 130*time.Second)
@@ -447,7 +465,14 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 				if !slices.Equal(dials, tc.want) || camera.frames != tc.frames || len(sink.frames) != tc.samples {
 					t.Fatalf("dials %v, frames %d, samples %v", dials, camera.frames, sink.frames)
 				}
-				if sup.IsPairingConnected(p) || sink.released != len(sessions) {
+				wantReleases := len(sessions)
+				if tc.busyUntil == time.Hour {
+					wantReleases-- // the final media-only session never mounts the generic channel
+					if !slices.EqualFunc(busyRequests, [][]uint32{{1, 3}, {1, 3}, {1}}, slices.Equal) {
+						t.Fatalf("subscription requests %v", busyRequests)
+					}
+				}
+				if sup.IsPairingConnected(p) || sink.released != wantReleases {
 					t.Fatal("pairing or generic sink retained after cancellation")
 				}
 				for _, client := range sessions {

@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/audioloop"
@@ -402,7 +403,7 @@ func (s *Supervisor) streamAddresses(ctx context.Context, p SensorPairing, addre
 		if delivered || ctx.Err() != nil || errors.Is(err, errNothingToMount) {
 			break
 		}
-		if pending != nil && pending.retry {
+		if pending != nil && (pending.retry || errors.Is(err, errMixedSensorStartup)) {
 			break
 		}
 		addresses = addresses[1:]
@@ -430,6 +431,7 @@ const earlyFirstSampleTimeout = 15 * time.Second
 type earlyStream struct {
 	firstSample *time.Timer     // armed only while a continuous subscription is open
 	waiting     map[uint32]bool // continuous channels still missing a usable sample
+	lookupDone  atomic.Bool     // the scheduled discovery has returned
 	keep        func()          // disarm the scheduled retry
 }
 
@@ -464,6 +466,7 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 		lookup, end := context.WithTimeout(watch, 5*time.Second)
 		current, _ := s.resolveSource(lookup, p)
 		end()
+		early.lookupDone.Store(true)
 		if watch.Err() != nil {
 			return
 		}
@@ -515,6 +518,12 @@ func (s *Supervisor) streamCandidate(ctx context.Context, p SensorPairing, addr 
 	delivered, err := s.streamPairing(ctx, p, addr, s.generic, early)
 	if !errors.Is(err, errMixedSensorStartup) || ctx.Err() != nil {
 		return delivered, err
+	}
+	// A recovering source can refuse a busy channel on the early attempt.
+	// Give the scheduled attempt the full subscription before falling back
+	// to media only. A slow setup that outlasted discovery can fall back now.
+	if early != nil && !early.lookupDone.Load() {
+		return false, err
 	}
 	s.logger.Warn("Retrying sensor source with media only", zap.String("source", p.Key()), zap.Error(err))
 	return s.streamPairing(ctx, p, addr, nil, early)
