@@ -1,18 +1,17 @@
 package ros2camera
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"image/jpeg"
 	"sort"
 	"sync"
 	"time"
 
 	"go.uber.org/zap"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
 	"github.com/wendylabsinc/wendy/go/internal/rtps"
 )
 
@@ -606,7 +605,7 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 	if candidate {
 		lastFrame = &cam.recovery.lastFrame
 	}
-	interval := frameInterval(typeName, len(sample.Payload))
+	interval := frameInterval(typeName, len(sample.Payload), candidate)
 	if !lastFrame.IsZero() && now.Sub(*lastFrame) < interval {
 		m.mu.Unlock()
 		return
@@ -614,14 +613,17 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 	*lastFrame = now
 	m.mu.Unlock()
 	frame, err := DecodeFrame(typeName, sample.Payload)
-	// Compressed JPEGs normally pass through after a bounded header check.
-	// Before a candidate can take over, verify that its pixels decode too.
-	// Raw images were just encoded here, and established feeds stay on the fast path.
-	if err == nil && candidate && frame.Codec == CodecMJPEG && !isRawImageType(typeName) {
-		_, err = jpeg.Decode(bytes.NewReader(frame.Data))
+	// Compressed candidates need a complete scan before takeover. Raw frames
+	// were encoded here, and established streams only need the header check.
+	if candidate && err == nil && frame.Codec == CodecMJPEG && !isRawImageType(typeName) && !camera.HasJPEGScanData(frame.Data) {
+		err = errors.New("incomplete MJPEG scan")
 	}
 	if err != nil {
-		m.logCameraErrorOnce(cam, "decoding ROS 2 camera frame failed", err)
+		if candidate {
+			m.rejectProbeFrame(cam, key, err)
+		} else {
+			m.logCameraErrorOnce(cam, "decoding ROS 2 camera frame failed", err)
+		}
 		return
 	}
 	m.mu.Lock()
@@ -668,13 +670,12 @@ func isRawImageType(typeName string) bool {
 	return typeName == TypeImage || typeName == "sensor_msgs/msg/Image"
 }
 
-func frameInterval(typeName string, payloadBytes int) time.Duration {
-	if !isRawImageType(typeName) {
+func frameInterval(typeName string, payloadBytes int, candidate bool) time.Duration {
+	if !candidate && !isRawImageType(typeName) {
 		return minFrameInterval
 	}
-	// SECURITY: Large raw samples are expensive to convert and encode. Apply a
-	// per-writer byte-size budget while leaving compressed JPEG passthrough at
-	// normal camera frame rates.
+	// Limit work on the shared lease by sample size for both raw encoding
+	// and candidate scan checks. Established compressed feeds pass through.
 	if payloadBytes > largeRawBytes {
 		return largeRawInterval
 	}

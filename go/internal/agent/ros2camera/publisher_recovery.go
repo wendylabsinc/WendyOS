@@ -5,14 +5,17 @@ import (
 	"slices"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/wendylabsinc/wendy/go/internal/rtps"
 )
 
 const (
 	// Allow time for the selected camera to start or resume, then try one
 	// other writer at a time within the original first-frame deadline.
-	writerSilence = 3 * time.Second
-	writerProbe   = 1500 * time.Millisecond
+	writerSilence    = 3 * time.Second
+	writerProbe      = 1500 * time.Millisecond
+	maxProbeFailures = 3
 	// Match the video service's idle window for an established slow camera.
 	writerIdleLimit = 10 * time.Second
 )
@@ -24,6 +27,7 @@ type writerRecovery struct {
 	writers   []rtps.GUID
 	cursor    rtps.GUID
 	attempts  int
+	failures  int
 	timer     *time.Timer
 	lastFrame time.Time
 }
@@ -62,10 +66,39 @@ func (m *Manager) stopProbeLocked(cam *cameraState) {
 		r.timer.Stop()
 		r.timer = nil
 	}
+	m.unsubscribeCandidateLocked(cam)
+}
+
+func (m *Manager) unsubscribeCandidateLocked(cam *cameraState) {
+	r := cam.recovery
 	if ep := r.candidate; ep != nil {
 		delete(m.byWriter, writerKey{cam.participant, ep.GUID})
 		cam.participant.Unsubscribe(ep.GUID)
 		r.candidate = nil
+	}
+}
+
+// A silent backup might just be slow. A repeatedly malformed one consumes
+// the shared lease's work budget, so unsubscribe until the next probe.
+func (m *Manager) rejectProbeFrame(cam *cameraState, key writerKey, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := cam.recovery
+	if m.byWriter[key] != cam || r == nil || r.candidate == nil || r.candidate.GUID != key.guid {
+		return
+	}
+	r.failures++
+	if r.failures < maxProbeFailures {
+		return
+	}
+	m.logger.Debug("pausing malformed ROS 2 camera publisher", zap.String("topic", cam.Topic),
+		zap.Stringer("writer", key.guid), zap.Error(err))
+	m.unsubscribeCandidateLocked(cam)
+	// Multiple backups already have a rotation timer. Give a sole backup
+	// the same bounded backoff without disturbing the original publisher.
+	if r.timer == nil {
+		m.scheduleProbeLocked(cam, r.probeWindow())
+		r.attempts++
 	}
 }
 
@@ -114,6 +147,7 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 		ep := rtps.Endpoint{GUID: guid, Topic: cam.endpoint.Topic, Type: cam.endpoint.Type}
 		if err := cam.participant.Subscribe(ep); err == nil {
 			r.candidate = &ep
+			r.failures = 0
 			r.lastFrame = time.Time{}
 			m.byWriter[writerKey{cam.participant, ep.GUID}] = cam
 		}
@@ -135,7 +169,7 @@ func compareWriters(a, b rtps.GUID) int {
 // Share the first-frame budget across the matching writers, with at most
 // four rotations per second per camera. For sustained silence,
 // widen successive passes to reduce discovery traffic and avoid repeatedly
-// missing the same sparse frames. A single alternate never rotates.
+// missing the same sparse frames. A silent single alternate never rotates.
 func (r *writerRecovery) probeWindow() time.Duration {
 	n := len(r.writers)
 	initial := max(250*time.Millisecond, min(writerProbe, (firstFrameTimeout-writerSilence)/time.Duration(n)))

@@ -50,12 +50,16 @@ func newPublisherFixture(t *testing.T, original rtps.Endpoint) *publisherFixture
 		t.Fatalf("discovered cameras = %v", cameras)
 	}
 	f.camera = cameras[0]
+	f.frame = compressedSample(testJPEG(t, 8, 6))
+	return f
+}
+
+func compressedSample(data []byte) []byte {
 	c := newCDRBuilder()
 	c.header()
 	c.str("jpeg")
-	c.bytes(testJPEG(t, 8, 6))
-	f.frame = c.b
-	return f
+	c.bytes(data)
+	return c.b
 }
 
 func (f *publisherFixture) announce(endpoints ...rtps.Endpoint) {
@@ -221,6 +225,113 @@ func TestManagerKeepsHealthyPublisher(t *testing.T) {
 	})
 }
 
+func TestManagerRecoversTablelessMJPEG(t *testing.T) {
+	// UVC senders can omit the default Huffman tables. Strip the encoder's
+	// DHT segment but leave the scan and the camera's bytes otherwise intact.
+	data := testJPEG(t, 320, 240)
+	dht := bytes.Index(data, []byte{0xff, 0xc4})
+	if dht < 0 {
+		t.Fatal("fixture has no Huffman tables")
+	}
+	end := dht + 2 + int(binary.BigEndian.Uint16(data[dht+2:]))
+	data = append(bytes.Clone(data[:dht]), data[end:]...)
+	if _, err := jpeg.Decode(bytes.NewReader(data)); err == nil {
+		t.Fatal("fixture should require the receiver's default tables")
+	}
+	sample := compressedSample(data)
+	synctest.Test(t, func(t *testing.T) {
+		old, next := imagePublisher(1), imagePublisher(2)
+		f := newPublisherFixture(t, old)
+		view := f.open(t.Context())
+		f.publish(old, sample)
+		defer f.requireView(t, view)()
+		if f.writer.frames != 1 || !bytes.Equal(f.writer.data, data) {
+			t.Fatal("selected publisher did not pass through the original frame")
+		}
+		f.announce(old, next)
+		time.Sleep(6 * time.Second)
+		f.checkSubscriptions(t, old, next)
+		f.publish(next, sample)
+		if f.writer.frames != 2 || !bytes.Equal(f.writer.data, data) {
+			t.Fatal("replacement did not pass through the same MJPEG frame")
+		}
+		f.checkSubscriptions(t, next)
+	})
+}
+
+func TestManagerBacksOffDamagedReplacement(t *testing.T) {
+	// A small truncated sample can still advertise the maximum dimensions.
+	data := testJPEG(t, 8, 6)
+	sof := bytes.Index(data, []byte{0xff, 0xc0})
+	if sof < 0 {
+		t.Fatal("fixture has no baseline frame header")
+	}
+	binary.BigEndian.PutUint16(data[sof+5:], 2160)
+	binary.BigEndian.PutUint16(data[sof+7:], 4096)
+	bad := compressedSample(data[:len(data)-2])
+	if frame, err := DecodeFrame(TypeCompressedImage, bad); err != nil || frame.Width != 4096 || frame.Height != 2160 {
+		t.Fatalf("fixture needs a readable 4K header: %v", err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		old, next, other := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+		other.Topic = "rt/other/compressed"
+		f := newPublisherFixture(t, old)
+		var neighbor fakeWriter
+		f.manager.newWriter = func(path string) cameraWriter {
+			if path == f.camera.Path {
+				return &f.writer
+			}
+			return &neighbor
+		}
+		f.announce(old, next, other)
+		f.manager.SetContainerConsumers([]string{"capture"})
+		defer f.manager.SetContainerConsumers(nil)
+		time.Sleep(4 * time.Second)
+		f.checkSubscriptions(t, old, next, other)
+		for range 3 {
+			f.publish(next, bad)
+			f.publish(other, f.frame)
+			time.Sleep(minFrameInterval)
+		}
+		if f.writer.frames != 0 || neighbor.frames != 3 {
+			t.Fatalf("replacement wrote %d frames, other camera wrote %d", f.writer.frames, neighbor.frames)
+		}
+		f.checkSubscriptions(t, old, other)
+		time.Sleep(writerProbe)
+		f.checkSubscriptions(t, old, next, other)
+		f.publish(next, f.frame)
+		f.checkSubscriptions(t, next, other)
+		if f.writer.frames != 1 {
+			t.Fatal("recovered replacement never reached the viewer")
+		}
+	})
+}
+
+func TestManagerSkipsBrokenPublisherWithoutDelayingNextProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, broken, next := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+		f := newPublisherFixture(t, old)
+		view := f.open(t.Context())
+		f.announce(old, broken, next)
+		time.Sleep(writerSilence)
+		f.checkSubscriptions(t, old, broken)
+		for range 3 {
+			f.publish(broken, []byte("bad CDR"))
+			time.Sleep(minFrameInterval)
+		}
+		f.checkSubscriptions(t, old)
+		// The original rotation deadline still applies. The new candidate
+		// has its own failure budget and can recover from a single bad frame.
+		time.Sleep(writerProbe - 3*minFrameInterval)
+		f.checkSubscriptions(t, old, next)
+		f.publish(next, []byte("bad CDR"))
+		time.Sleep(minFrameInterval)
+		f.publish(next, f.frame)
+		defer f.requireView(t, view)()
+		f.checkSubscriptions(t, next)
+	})
+}
+
 func TestManagerRejectsDamagedReplacementJPEG(t *testing.T) {
 	// Leave the header intact but remove the scan data. Even a JPEG with
 	// the end marker still present can produce a gray picture downstream.
@@ -245,10 +356,7 @@ func TestManagerRejectsDamagedReplacementJPEG(t *testing.T) {
 			if _, err := jpeg.Decode(bytes.NewReader(tc.damaged)); err == nil {
 				t.Fatal("test needs an undecodable JPEG")
 			}
-			c := newCDRBuilder()
-			c.header()
-			c.str("jpeg")
-			c.bytes(tc.damaged)
+			sample := compressedSample(tc.damaged)
 			synctest.Test(t, func(t *testing.T) {
 				old, next := imagePublisher(1), imagePublisher(2)
 				f := newPublisherFixture(t, old)
@@ -263,7 +371,7 @@ func TestManagerRejectsDamagedReplacementJPEG(t *testing.T) {
 				time.Sleep(4 * time.Second)
 				f.checkSubscriptions(t, old, next)
 				before := f.writer.frames
-				f.publish(next, c.b)
+				f.publish(next, sample)
 				if f.writer.frames != before || len(view) != 0 {
 					t.Fatal("damaged replacement reached the loopback or opened a view")
 				}

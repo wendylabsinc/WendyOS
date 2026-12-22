@@ -39,11 +39,13 @@ type fakeWriter struct {
 	width  int
 	height int
 	codec  Codec
+	data   []byte
 }
 
 func (w *fakeWriter) WriteFrame(frame Frame) error {
 	w.frames++
 	w.width, w.height, w.codec = frame.Width, frame.Height, frame.Codec
+	w.data = frame.Data
 	return nil
 }
 func (*fakeWriter) Close() error { return nil }
@@ -164,14 +166,17 @@ func TestManagerSkipsDecodeWhenLoopbackNodeIsMissing(t *testing.T) {
 	}
 }
 
-func TestFrameIntervalBudgetsLargeRawFrames(t *testing.T) {
-	if got := frameInterval(TypeCompressedImage, largeRawBytes+1); got != minFrameInterval {
+func TestFrameIntervalBudgetsLargeFrames(t *testing.T) {
+	if got := frameInterval(TypeCompressedImage, largeRawBytes+1, false); got != minFrameInterval {
 		t.Fatalf("compressed interval = %s; want %s", got, minFrameInterval)
 	}
-	if got := frameInterval(TypeImage, mediumRawBytes+1); got != mediumRawInterval {
+	if got := frameInterval(TypeCompressedImage, largeRawBytes+1, true); got != largeRawInterval {
+		t.Fatalf("large candidate interval = %s; want %s", got, largeRawInterval)
+	}
+	if got := frameInterval(TypeImage, mediumRawBytes+1, false); got != mediumRawInterval {
 		t.Fatalf("medium raw interval = %s; want %s", got, mediumRawInterval)
 	}
-	if got := frameInterval(TypeImage, largeRawBytes+1); got != largeRawInterval {
+	if got := frameInterval(TypeImage, largeRawBytes+1, false); got != largeRawInterval {
 		t.Fatalf("large raw interval = %s; want %s", got, largeRawInterval)
 	}
 }
