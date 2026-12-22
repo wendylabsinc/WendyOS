@@ -418,7 +418,7 @@ type meshRetry struct {
 }
 
 func (s *Supervisor) connectCandidate(ctx context.Context, p SensorPairing, pending *meshRetry, connect func(context.Context) error) error {
-	if pending == nil {
+	if pending == nil || pending.at.IsZero() {
 		return connect(ctx)
 	}
 	setup, cancel := context.WithCancel(ctx)
@@ -429,6 +429,9 @@ func (s *Supervisor) connectCandidate(ctx context.Context, p SensorPairing, pend
 		case <-setup.Done():
 			return
 		case <-time.After(time.Until(pending.at)):
+			// One scheduled lookup covers the whole attempt. If this
+			// candidate fails later, the fallback must not restart it.
+			pending.at = time.Time{}
 		}
 		lookup, stop := context.WithTimeout(setup, 5*time.Second)
 		defer stop()

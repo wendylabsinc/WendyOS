@@ -228,7 +228,7 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 	for _, tc := range []struct {
 		name                       string
 		change, lanAt, setup, stop time.Duration
-		refuseLANUntil             time.Duration // LAN keeps advertising while it refuses connections
+		refuseLANUntil, lanDelay   time.Duration // LAN keeps advertising while it refuses connections
 		timeout                    bool
 		want                       []dial
 		frame                      time.Duration
@@ -243,6 +243,12 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 			want: []dial{earlyLAN, earlyFallback, scheduledLAN}, frame: 56 * time.Second},
 		{name: "second LAN refusal still reaches slow mesh", lanAt: 43 * time.Second, refuseLANUntil: time.Hour, setup: 33 * time.Second,
 			want: []dial{earlyLAN, earlyFallback, scheduledLAN, {56 * time.Second, original}}, frame: 89 * time.Second},
+		{name: "pending LAN times out after the scheduled lookup", lanAt: 43 * time.Second, refuseLANUntil: time.Hour,
+			lanDelay: 18 * time.Second, setup: 33 * time.Second,
+			want: []dial{earlyLAN, {61 * time.Second, original}}, frame: 94 * time.Second},
+		{name: "full LAN setup timeout does not restart the fallback", lanAt: 43 * time.Second, refuseLANUntil: time.Hour,
+			lanDelay: 80 * time.Second, setup: 33 * time.Second, stop: 240 * time.Second,
+			want: []dial{earlyLAN, {118 * time.Second, original}}, frame: 151 * time.Second},
 		{name: "port changed during stale LAN attempt", change: 45 * time.Second, lanAt: 43 * time.Second, setup: 15 * time.Second, timeout: true,
 			want: []dial{earlyLAN, current}, frame: 57 * time.Second},
 		{name: "LAN failure before scheduled retry", change: 45 * time.Second, lanAt: 43 * time.Second, setup: 5 * time.Second, timeout: true,
@@ -287,6 +293,13 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 						}
 						if tc.refuseLANUntil > 0 && addr == lan {
 							if time.Since(start) < tc.refuseLANUntil {
+								if tc.lanDelay > 0 {
+									select {
+									case <-ctx.Done():
+										return nil, ctx.Err()
+									case <-time.After(tc.lanDelay):
+									}
+								}
 								return nil, errors.New("connection refused")
 							}
 							return client, nil
