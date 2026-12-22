@@ -12,13 +12,13 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
-	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/cli/memguard"
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/env"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"google.golang.org/grpc/status"
 )
@@ -265,6 +265,9 @@ func renderError(err error) string {
 	if errors.As(err, &diagnostic) && strings.Contains(err.Error(), diagnostic.Error()) {
 		// Preserve surrounding action context and any joined sibling errors.
 		return strings.Replace(err.Error(), diagnostic.Error(), diagnostic.CLIMessage(), 1)
+	}
+	if message, ok := commands.RenderPinFailure(err); ok {
+		return message
 	}
 	message := formatError(err).Error()
 	_, steps := sessionbroker.OperatorRecovery(err)

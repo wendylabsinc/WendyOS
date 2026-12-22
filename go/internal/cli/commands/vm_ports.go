@@ -12,7 +12,7 @@ import (
 )
 
 func userVMForConnection(conn *grpcclient.AgentConnection) (string, error) {
-	return managedvm.MatchingVM(conn, vmStatusesFn)
+	return managedvm.MatchingVM(conn, cliDial.VMStatuses)
 }
 
 var forwardVMPorts = func(ctx context.Context, name string, ports []int) error {

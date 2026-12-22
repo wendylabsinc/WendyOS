@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
-	"github.com/wendylabsinc/wendy/go/internal/shared/localkey"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/localkey"
+
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -111,7 +113,7 @@ func verifyClosedAfterBoot(ctx context.Context, name string) error {
 // computer holds for the name), which waiting does not change.
 func closedAccessState(ctx context.Context, host string) (seen string, ok bool, refused error) {
 	conn, err := connectInstallDriverDevice(ctx, host)
-	if errors.Is(err, errDeviceIdentityRefused) {
+	if errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		return "", false, err
 	}
 	if err != nil {

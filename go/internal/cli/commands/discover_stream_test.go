@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
@@ -104,7 +106,7 @@ func TestDiscoverStream_CachedDevicesStayHiddenUntilConfirmed(t *testing.T) {
 
 	m := newDiscoverModel(context.Background(), discovery.DiscoveryOptions{Types: []models.InterfaceType{models.InterfaceLAN}}, true)
 	cmd := m.Init()
-	dev := models.LANDevice{ID: "dev-1", DisplayName: "alpha", Hostname: "alpha.local", Port: defaultAgentPort}
+	dev := models.LANDevice{ID: "dev-1", DisplayName: "alpha", Hostname: "alpha.local", Port: agentdial.DefaultPort}
 
 	for _, kind := range []discovery.LANEventKind{discovery.LANCached, discovery.LANOffline} {
 		ch <- discovery.LANEvent{Kind: kind, Device: dev}
@@ -141,7 +143,7 @@ func TestLANPickerCachedDevicesStayHiddenUntilConfirmed(t *testing.T) {
 	picker := tui.NewPicker()
 	picker.MergeItem = mergePickerItem
 	m := newDevicePickerModel(context.Background(), picker, nil, 0, false, devicePickerLocalTab)
-	dev := models.LANDevice{ID: "dev-1", DisplayName: "cached-board", Hostname: "cached-board.local", Port: defaultAgentPort, IsMTLS: true}
+	dev := models.LANDevice{ID: "dev-1", DisplayName: "cached-board", Hostname: "cached-board.local", Port: agentdial.DefaultPort, IsMTLS: true}
 	steps := []struct {
 		ev      discovery.LANEvent
 		visible bool
@@ -228,7 +230,7 @@ func (h *lanPickerHarness) names() []string {
 // change, so the stream reports the same device under a new hostname, and the
 // picker must show it once.
 func TestLANPickerShowsARenamedBoardOnce(t *testing.T) {
-	boot := models.LANDevice{ID: "5f0c2a6e-58a1-4d43-9d0b-7f1f8f6a2c11", DisplayName: "Brave Dolphin", Hostname: "brave-dolphin.local", IPAddress: "fe80::a1b2%en7", Port: defaultAgentPort}
+	boot := models.LANDevice{ID: "5f0c2a6e-58a1-4d43-9d0b-7f1f8f6a2c11", DisplayName: "Brave Dolphin", Hostname: "brave-dolphin.local", IPAddress: "fe80::a1b2%en7", Port: agentdial.DefaultPort}
 	named := boot
 	named.DisplayName, named.Hostname = "Kitchen Pi", "kitchen-pi.local"
 
@@ -246,8 +248,8 @@ func TestLANPickerShowsARenamedBoardOnce(t *testing.T) {
 // The stream names the identity a device replaces (LANEvent.Supersedes). When
 // that identity was listed under another hostname, its row goes.
 func TestLANPickerShowsASupersededBoardOnce(t *testing.T) {
-	boot := models.LANDevice{ID: "5f0c2a6e-58a1-4d43-9d0b-7f1f8f6a2c11", DisplayName: "Brave Dolphin", Hostname: "brave-dolphin.local", Port: defaultAgentPort}
-	enrolled := models.LANDevice{ID: "a37e41d0-0f0e-4b53-8f55-0c1f3c1f9e02", DisplayName: "Kitchen Pi", Hostname: "kitchen-pi.local", Port: defaultAgentPort}
+	boot := models.LANDevice{ID: "5f0c2a6e-58a1-4d43-9d0b-7f1f8f6a2c11", DisplayName: "Brave Dolphin", Hostname: "brave-dolphin.local", Port: agentdial.DefaultPort}
+	enrolled := models.LANDevice{ID: "a37e41d0-0f0e-4b53-8f55-0c1f3c1f9e02", DisplayName: "Kitchen Pi", Hostname: "kitchen-pi.local", Port: agentdial.DefaultPort}
 
 	h := newLANPickerHarness()
 	h.send(
@@ -263,8 +265,8 @@ func TestLANPickerShowsASupersededBoardOnce(t *testing.T) {
 // A highlighted board that renames itself stays highlighted, so Enter does not
 // pick its neighbour.
 func TestLANPickerKeepsTheHighlightOnARenamedBoard(t *testing.T) {
-	other := models.LANDevice{ID: "other", DisplayName: "Alpha", Hostname: "alpha.local", Port: defaultAgentPort}
-	boot := models.LANDevice{ID: "5f0c2a6e-58a1-4d43-9d0b-7f1f8f6a2c11", DisplayName: "Brave Dolphin", Hostname: "brave-dolphin.local", Port: defaultAgentPort}
+	other := models.LANDevice{ID: "other", DisplayName: "Alpha", Hostname: "alpha.local", Port: agentdial.DefaultPort}
+	boot := models.LANDevice{ID: "5f0c2a6e-58a1-4d43-9d0b-7f1f8f6a2c11", DisplayName: "Brave Dolphin", Hostname: "brave-dolphin.local", Port: agentdial.DefaultPort}
 	named := boot
 	named.DisplayName, named.Hostname = "Kitchen Pi", "kitchen-pi.local"
 
@@ -287,8 +289,8 @@ func TestLANPickerKeepsTheHighlightOnARenamedBoard(t *testing.T) {
 // devices stay apart, an unchanged device keeps its row, and a row another
 // device is still listed under is left alone.
 func TestLANPickerKeepsOtherBoardsRows(t *testing.T) {
-	a := models.LANDevice{ID: "id-a", DisplayName: "Alpha", Hostname: "alpha.local", Port: defaultAgentPort}
-	b := models.LANDevice{ID: "id-b", DisplayName: "Beta", Hostname: "beta.local", Port: defaultAgentPort}
+	a := models.LANDevice{ID: "id-a", DisplayName: "Alpha", Hostname: "alpha.local", Port: agentdial.DefaultPort}
+	b := models.LANDevice{ID: "id-b", DisplayName: "Beta", Hostname: "beta.local", Port: agentdial.DefaultPort}
 
 	t.Run("two devices, repeated events", func(t *testing.T) {
 		h := newLANPickerHarness()
@@ -304,7 +306,7 @@ func TestLANPickerKeepsOtherBoardsRows(t *testing.T) {
 	})
 
 	t.Run("a new device with the same display name", func(t *testing.T) {
-		twin := models.LANDevice{ID: "id-c", DisplayName: "Alpha", Hostname: "alpha-2.local", Port: defaultAgentPort}
+		twin := models.LANDevice{ID: "id-c", DisplayName: "Alpha", Hostname: "alpha-2.local", Port: agentdial.DefaultPort}
 		h := newLANPickerHarness()
 		h.send(
 			discovery.LANEvent{Kind: discovery.LANFound, Device: a},
@@ -319,7 +321,7 @@ func TestLANPickerKeepsOtherBoardsRows(t *testing.T) {
 		// Rows merge by hostname, so two devices that announce one hostname
 		// share a row. One of them leaving the name must not take the row from
 		// the other.
-		sharing := models.LANDevice{ID: "id-d", DisplayName: "Alpha", Hostname: "alpha.local", Port: defaultAgentPort}
+		sharing := models.LANDevice{ID: "id-d", DisplayName: "Alpha", Hostname: "alpha.local", Port: agentdial.DefaultPort}
 		renamed := a
 		renamed.DisplayName, renamed.Hostname = "Gamma", "gamma.local"
 		h := newLANPickerHarness()
@@ -352,7 +354,7 @@ func TestLANPickerKeepsOtherBoardsRows(t *testing.T) {
 func TestLANPickerRenamedBoardKeepsItsMeshPath(t *testing.T) {
 	snapshot := nearbyMeshFixture()
 	mesh := snapshot.Devices[0]
-	boot := models.LANDevice{ID: mesh.Device, DisplayName: "Brave Dolphin", Hostname: "brave-dolphin.local", PrincipalURI: mesh.Principal, TenantUUID: mesh.Tenant, IsMTLS: true, Port: defaultAgentPort}
+	boot := models.LANDevice{ID: mesh.Device, DisplayName: "Brave Dolphin", Hostname: "brave-dolphin.local", PrincipalURI: mesh.Principal, TenantUUID: mesh.Tenant, IsMTLS: true, Port: agentdial.DefaultPort}
 	named := boot
 	named.DisplayName, named.Hostname = "Kitchen Pi", "kitchen-pi.local"
 
@@ -377,7 +379,7 @@ func TestLANPickerRenamedBoardKeepsItsMeshPath(t *testing.T) {
 func TestDiscoverStream_UpdatedEventAlsoUpdatesInPlace(t *testing.T) {
 	m := newDiscoverModel(context.Background(), defaultOpts(), true)
 
-	dev := models.LANDevice{ID: "dev-2", DisplayName: "gamma", IPAddress: "10.0.0.5", Port: defaultAgentPort}
+	dev := models.LANDevice{ID: "dev-2", DisplayName: "gamma", IPAddress: "10.0.0.5", Port: agentdial.DefaultPort}
 	updated, _ := m.Update(lanFoundEvent(dev))
 	dm := updated.(discoverModel)
 	if got := len(dm.collection.LANDevices); got != 1 {
@@ -406,7 +408,7 @@ func TestDiscoverStream_UpdatedEventAlsoUpdatesInPlace(t *testing.T) {
 func TestDiscoverStream_UnprobedFoundShowsPending(t *testing.T) {
 	m := newDiscoverModel(context.Background(), defaultOpts(), true)
 
-	dev := models.LANDevice{ID: "dev-3", DisplayName: "delta", IPAddress: "10.0.0.6", Port: defaultAgentPort}
+	dev := models.LANDevice{ID: "dev-3", DisplayName: "delta", IPAddress: "10.0.0.6", Port: agentdial.DefaultPort}
 	updated, _ := m.Update(lanEventMsg{ev: discovery.LANEvent{Kind: discovery.LANFound, Device: dev, Probed: false}})
 	dm := updated.(discoverModel)
 
@@ -426,8 +428,8 @@ func TestDiscoverStream_UnprobedFoundShowsPending(t *testing.T) {
 func TestDiscoverStream_SharedDisplayNameKeepsIndependentProbeStates(t *testing.T) {
 	m := newDiscoverModel(context.Background(), defaultOpts(), true)
 
-	devA := models.LANDevice{ID: "dev-a", DisplayName: "wendy", IPAddress: "10.0.0.10", Port: defaultAgentPort}
-	devB := models.LANDevice{ID: "dev-b", DisplayName: "wendy", IPAddress: "10.0.0.11", Port: defaultAgentPort}
+	devA := models.LANDevice{ID: "dev-a", DisplayName: "wendy", IPAddress: "10.0.0.10", Port: agentdial.DefaultPort}
+	devB := models.LANDevice{ID: "dev-b", DisplayName: "wendy", IPAddress: "10.0.0.11", Port: agentdial.DefaultPort}
 
 	updated, _ := m.Update(lanEventMsg{ev: discovery.LANEvent{Kind: discovery.LANFound, Device: devA, Probed: false}})
 	dm := updated.(discoverModel)
@@ -492,7 +494,7 @@ func TestDiscoverStream_SharedDisplayNameKeepsIndependentProbeStates(t *testing.
 func TestDiscoverStream_ProbeFailedShowsFailedState(t *testing.T) {
 	m := newDiscoverModel(context.Background(), defaultOpts(), true)
 
-	dev := models.LANDevice{ID: "dev-4", DisplayName: "epsilon", IPAddress: "10.0.0.8", Port: defaultAgentPort}
+	dev := models.LANDevice{ID: "dev-4", DisplayName: "epsilon", IPAddress: "10.0.0.8", Port: agentdial.DefaultPort}
 	updated, _ := m.Update(lanEventMsg{ev: discovery.LANEvent{Kind: discovery.LANFound, Device: dev}})
 	dm := updated.(discoverModel)
 	if dm.probe[probeKey(dev)] != tui.ProbePending {
@@ -521,14 +523,14 @@ func TestDiscoverStream_ProbeFailedShowsFailedState(t *testing.T) {
 func TestDiscoverStream_SupersededRowIsDropped(t *testing.T) {
 	m := newDiscoverModel(context.Background(), defaultOpts(), true)
 
-	minted := models.LANDevice{ID: "orin", DisplayName: "orin", Hostname: "orin.local", IPAddress: "10.0.0.5", Port: defaultAgentPort}
+	minted := models.LANDevice{ID: "orin", DisplayName: "orin", Hostname: "orin.local", IPAddress: "10.0.0.5", Port: agentdial.DefaultPort}
 	updated, _ := m.Update(lanFoundEvent(minted))
 	dm := updated.(discoverModel)
 	if got := len(dm.collection.LANDevices); got != 1 {
 		t.Fatalf("LANDevices = %d after the confirmed minted row; want 1", got)
 	}
 
-	real := models.LANDevice{ID: "uuid-1", DisplayName: "orin", Hostname: "orin.local", IPAddress: "10.0.0.5", Port: defaultAgentPort}
+	real := models.LANDevice{ID: "uuid-1", DisplayName: "orin", Hostname: "orin.local", IPAddress: "10.0.0.5", Port: agentdial.DefaultPort}
 	updated, _ = dm.Update(lanEventMsg{ev: discovery.LANEvent{
 		Kind: discovery.LANFound, Device: real, Probed: true, Supersedes: probeKey(minted),
 	}})

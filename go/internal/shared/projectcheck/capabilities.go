@@ -22,6 +22,7 @@ const (
 	RequiresArduinoRouter
 	RequiresWendyOS
 	RequiresVirtualNetworking
+	RequiresDiscoveryRules
 )
 
 // Mismatch reports a project requirement that prevents deployment.
@@ -88,6 +89,7 @@ type NetworkWarnings struct {
 // NetworkModes checks virtual networking independently of entitlement types.
 // Agents supported network entitlements before the virtual mode existed.
 func NetworkModes(resp *agentpb.GetAgentVersionResponse, target string, cfgs ...*appconfig.AppConfig) (NetworkWarnings, error) {
+	discovery := slices.Contains(resp.GetFeatureset(), appconfig.ServiceDiscoveryFeature)
 	capable := slices.Contains(resp.GetFeatureset(), appconfig.VirtualNetworkFeature)
 	if target == "" {
 		target = resp.GetHostname()
@@ -102,6 +104,11 @@ func NetworkModes(resp *agentpb.GetAgentVersionResponse, target string, cfgs ...
 		for _, ent := range cfg.Entitlements {
 			if ent.Type != appconfig.EntitlementNetwork {
 				continue
+			}
+			// An older agent would silently ignore these rules.
+			if ent.UsesDiscoveryRules() && !discovery && (capable || ent.Mode != "virtual") {
+				return NetworkWarnings{}, &Mismatch{Kind: RequiresDiscoveryRules, Target: target,
+					Message: fmt.Sprintf("the device's agent does not support the network publish, browse or host exposure rules requested by %s (device %s, agent version %s). Update the agent on that device before retrying.", cfg.ContainerName(), display, resp.GetVersion())}
 			}
 			switch ent.Mode {
 			case "virtual":

@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/osimage"
 	"io"
 	"net"
 	"net/http"
@@ -20,16 +19,17 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
+	"github.com/wendylabsinc/wendy/go/osimage"
+	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
-
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
-	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
 const (
@@ -374,9 +374,9 @@ func TestPRBuildCheckRetriesAndFailsWhenTheDeviceCannotBeReached(t *testing.T) {
 	})
 
 	t.Run("device identity refused", func(t *testing.T) {
-		refused := fmt.Errorf("%w: another device answered", errDeviceIdentityRefused)
+		refused := fmt.Errorf("%w: another device answered", agentdial.ErrDeviceIdentityRefused)
 		out, err, tries := checkPRBuildAfterReconnects(t, []error{refused}, true)
-		if !errors.Is(err, errDeviceIdentityRefused) || tries != 1 || out != "" {
+		if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) || tries != 1 || out != "" {
 			t.Fatalf("error = %v, tries = %d, want the refusal returned at once without a line\n%s", err, tries, out)
 		}
 	})

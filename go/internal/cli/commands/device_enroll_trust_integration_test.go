@@ -9,22 +9,24 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
 func isolateEnrollmentTrustIntegration(t *testing.T) {
 	t.Helper()
 	oldDevice, oldJSON, oldInteractive := deviceFlag, jsonOutput, isInteractiveTerminalFn
-	oldConfirm, oldPlaintext := confirmEnrollmentTrustFn, plaintextConnectFn
+	oldConfirm, oldPlaintext := confirmEnrollmentTrustFn, cliDial.ConnectPlaintext
 	t.Cleanup(func() {
 		deviceFlag, jsonOutput, isInteractiveTerminalFn = oldDevice, oldJSON, oldInteractive
-		confirmEnrollmentTrustFn, plaintextConnectFn = oldConfirm, oldPlaintext
+		confirmEnrollmentTrustFn, cliDial.ConnectPlaintext = oldConfirm, oldPlaintext
 	})
 	deviceFlag, jsonOutput = "", false
 	isInteractiveTerminalFn = func() bool { return true }
@@ -53,11 +55,11 @@ func TestEnrollmentCommandsTrustSelectedDevice(t *testing.T) {
 				setTempConfig(t, cfg)
 
 				oldPickAuth, oldFresh := pickAuthSessionFn, ensureFreshCertificateFn
-				oldDial, oldBroker, oldDiscover := dialAgentLadderFn, connectSessionBrokerFn, discoverLANDevices
+				oldDial, oldBroker, oldDiscover := cliDial.DialTarget, connectSessionBrokerFn, discoverLANDevices
 				oldWifi, oldEnroll := promptEnrollmentWifiFn, runAgentEnrollmentFn
 				t.Cleanup(func() {
 					pickAuthSessionFn, ensureFreshCertificateFn = oldPickAuth, oldFresh
-					dialAgentLadderFn, connectSessionBrokerFn, discoverLANDevices = oldDial, oldBroker, oldDiscover
+					cliDial.DialTarget, connectSessionBrokerFn, discoverLANDevices = oldDial, oldBroker, oldDiscover
 					promptEnrollmentWifiFn, runAgentEnrollmentFn = oldWifi, oldEnroll
 				})
 				pickAuthSessionFn = func(cfg *config.Config) (*config.AuthConfig, error) { return &cfg.Auth[0], nil }
@@ -67,12 +69,12 @@ func TestEnrollmentCommandsTrustSelectedDevice(t *testing.T) {
 				}
 				discoverLANDevices = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
 				var calls []string
-				dialAgentLadderFn = func(ctx context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+				cliDial.DialTarget = func(ctx context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 					calls = append(calls, "dial")
 					if target.PinKey != host || target.Addr != addr {
 						t.Fatalf("authenticated dial target = %+v", target)
 					}
-					return dialAgentLadderWithCerts(ctx, target, nil)
+					return cliDial.WithCerts(ctx, target, nil)
 				}
 				confirmEnrollmentTrustFn = func() (bool, error) {
 					calls = append(calls, "trust")
@@ -86,7 +88,7 @@ func TestEnrollmentCommandsTrustSelectedDevice(t *testing.T) {
 					return &agentpb.GetAgentVersionResponse{Version: "test"}, nil
 				}}
 				conn := &grpcclient.AgentConnection{Host: host, AgentService: client, ExtraClosers: []io.Closer{closeTracker{closed: &closed}}}
-				plaintextConnectFn = func(_ context.Context, got string) (*grpcclient.AgentConnection, error) {
+				cliDial.ConnectPlaintext = func(_ context.Context, got string) (*grpcclient.AgentConnection, error) {
 					calls = append(calls, "plaintext")
 					if got != addr {
 						t.Fatalf("trusted address = %q, want original target %q", got, addr)
@@ -119,7 +121,7 @@ func TestEnrollmentCommandsTrustSelectedDevice(t *testing.T) {
 					if err != nil || !closed {
 						t.Fatalf("accepted enrollment error = %v, connection closed = %v", err, closed)
 					}
-				} else if !errors.Is(err, errNoAuthenticatedEndpoint) {
+				} else if !errors.Is(err, agentdial.ErrNoAuthenticatedEndpoint) {
 					t.Fatalf("declined enrollment error = %v, want original reachability failure", err)
 				}
 				if !reflect.DeepEqual(calls, wantCalls) {
@@ -158,7 +160,7 @@ func TestPickerEnrollmentTrustKeepsHighlightedDevice(t *testing.T) {
 		if got != item || !suppressUpdate {
 			t.Fatal("picker enrollment lost its highlighted row or update option")
 		}
-		_, _, err := dialAgentLadderWithCerts(ctx, newDialTarget(pinKey, addr), nil)
+		_, _, err := cliDial.WithCerts(ctx, cliDial.NewTarget(pinKey, addr), nil)
 		return nil, err
 	}
 	confirmEnrollmentTrustFn = func() (bool, error) {
@@ -171,7 +173,7 @@ func TestPickerEnrollmentTrustKeepsHighlightedDevice(t *testing.T) {
 	}}
 	closed := false
 	conn := &grpcclient.AgentConnection{Host: item.Address, AgentService: client, ExtraClosers: []io.Closer{closeTracker{closed: &closed}}}
-	plaintextConnectFn = func(_ context.Context, got string) (*grpcclient.AgentConnection, error) {
+	cliDial.ConnectPlaintext = func(_ context.Context, got string) (*grpcclient.AgentConnection, error) {
 		calls = append(calls, "plaintext")
 		if got != addr {
 			t.Fatalf("trusted address = %q, want highlighted address %q", got, addr)
@@ -212,21 +214,21 @@ func TestEnrollmentTrustDialFailureRetainsSelectionAndSavedKey(t *testing.T) {
 	setPinConfig(t, map[string]config.DevicePin{"highlighted": {OrgID: 7, AssetID: "42", Source: config.PinSourceCloud}})
 	candidates := []string{"192.0.2.20:50051", "[2001:db8::20]:50051"}
 	wantCandidates := append([]string(nil), candidates...)
-	target := newDialTargetCandidates(pinKey, candidates)
-	conn, mtlsErr, err := dialAgentLadderWithCerts(context.Background(), target, nil)
-	var failure *noAuthenticatedEndpointError
+	target := cliDial.NewTargetCandidates(pinKey, candidates)
+	conn, mtlsErr, err := cliDial.WithCerts(context.Background(), target, nil)
+	var failure *agentdial.NoAuthenticatedEndpointError
 	if conn != nil || mtlsErr != nil || !errors.As(err, &failure) {
 		t.Fatalf("ladder result = (%v, %v, %v), want structured reachability failure", conn, mtlsErr, err)
 	}
-	if failure.pinKey != pinKey || failure.pinnedKey != pinKey || failure.certSeen {
-		t.Fatalf("failure selection = %q, governing pin = %q, certificate seen = %v", failure.pinKey, failure.pinnedKey, failure.certSeen)
+	if failure.PinKey != pinKey || failure.PinnedKey != pinKey || failure.CertSeen {
+		t.Fatalf("failure selection = %q, governing pin = %q, certificate seen = %v", failure.PinKey, failure.PinnedKey, failure.CertSeen)
 	}
 	candidates[0] = "192.0.2.99:50051"
-	if !reflect.DeepEqual(failure.candidates, wantCandidates) {
-		t.Fatalf("failure candidates were not captured: %v, want %v", failure.candidates, wantCandidates)
+	if !reflect.DeepEqual(failure.Candidates, wantCandidates) {
+		t.Fatalf("failure candidates were not captured: %v, want %v", failure.Candidates, wantCandidates)
 	}
-	seen := pinnedHostNoAuthenticatedEndpointError(alias, wantCandidates, nil, true)
-	if !seen.certSeen {
+	seen := agentdial.PinnedHostNoAuthenticatedEndpointError(alias, wantCandidates, nil, true)
+	if !seen.CertSeen {
 		t.Fatal("a certificate rejection lost its trust-recovery exclusion")
 	}
 }

@@ -8,13 +8,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 )
 
 func TestKnownCloudNameSkipsProviderAndDNSDiscovery(t *testing.T) {
@@ -23,8 +24,8 @@ func TestKnownCloudNameSkipsProviderAndDNSDiscovery(t *testing.T) {
 		Auth:       []config.AuthConfig{{CloudGRPC: "cloud.test:443", Certificates: []config.CertificateInfo{{OrganizationID: 7}}}},
 		DevicePins: map[string]config.DevicePin{"known-camera": {OrgID: 7, CloudGRPC: "cloud.test:443", AssetID: "42", Source: config.PinSourceCloud}},
 	})
-	oldFind, oldLookup, oldMesh := findDeviceByIDFn, osLookupHostFn, meshDirectoryRead
-	t.Cleanup(func() { findDeviceByIDFn, osLookupHostFn, meshDirectoryRead = oldFind, oldLookup, oldMesh })
+	oldFind, oldLookup, oldMesh := findDeviceByIDFn, cliDial.LookupHost, meshDirectoryRead
+	t.Cleanup(func() { findDeviceByIDFn, cliDial.LookupHost, meshDirectoryRead = oldFind, oldLookup, oldMesh })
 	meshDirectoryRead = func(context.Context) (sessionbroker.OperatorDirectory, error) {
 		return sessionbroker.OperatorDirectory{}, nil
 	}
@@ -32,7 +33,7 @@ func TestKnownCloudNameSkipsProviderAndDNSDiscovery(t *testing.T) {
 		t.Error("known Cloud agent scanned external providers")
 		return nil
 	}
-	osLookupHostFn = func(context.Context, string) ([]string, error) {
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) {
 		t.Error("known Cloud agent attempted local DNS")
 		return nil, unresolvedCloudNameError()
 	}
@@ -67,10 +68,10 @@ func stubKnownCloudNameLocalPath(t *testing.T) *int {
 		DevicePins: map[string]config.DevicePin{"known-camera": {OrgID: 7, CloudGRPC: "cloud.test:443", AssetID: "42", Source: config.PinSourceCloud}},
 	})
 	t.Setenv("WENDY_AGENT_SOCKET", "")
-	oldLookup, oldBrowse, oldDiscover := osLookupHostFn, lanBrowseFn, discoverLANDevices
+	oldLookup, oldBrowse, oldDiscover := cliDial.LookupHost, cliDial.BrowseLAN, discoverLANDevices
 	oldUSB, oldFind, oldMesh, oldResolver := usbDirectCandidatesFn, findDeviceByIDFn, meshDirectoryRead, net.DefaultResolver
 	t.Cleanup(func() {
-		osLookupHostFn, lanBrowseFn, discoverLANDevices = oldLookup, oldBrowse, oldDiscover
+		cliDial.LookupHost, cliDial.BrowseLAN, discoverLANDevices = oldLookup, oldBrowse, oldDiscover
 		usbDirectCandidatesFn, findDeviceByIDFn, meshDirectoryRead, net.DefaultResolver = oldUSB, oldFind, oldMesh, oldResolver
 	})
 	meshDirectoryRead = func(context.Context) (sessionbroker.OperatorDirectory, error) {
@@ -84,14 +85,14 @@ func stubKnownCloudNameLocalPath(t *testing.T) *int {
 		},
 	}
 	lookups := 0
-	osLookupHostFn = func(_ context.Context, host string) ([]string, error) {
+	cliDial.LookupHost = func(_ context.Context, host string) ([]string, error) {
 		if host == "known-camera" {
 			lookups++
 		}
 		return nil, unresolvedCloudNameError()
 	}
-	lanBrowseFn = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
-	discoverLANDevices = lanBrowseFn
+	cliDial.BrowseLAN = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
+	discoverLANDevices = cliDial.BrowseLAN
 	usbDirectCandidatesFn = func() []discovery.USBDirectCandidate { return nil }
 	findDeviceByIDFn = func(context.Context, string) *SelectedDevice { return nil }
 	return &lookups
@@ -148,7 +149,7 @@ func TestKnownCloudNameRefusalSkipsLocalPath(t *testing.T) {
 		t.Error("refused Cloud name scanned external providers")
 		return nil
 	}
-	for _, want := range []error{refuseIdentity("saved device identity changed"), context.Canceled} {
+	for _, want := range []error{agentdial.RefuseIdentity("saved device identity changed"), context.Canceled} {
 		connectCloudLookupFn = func(context.Context, *config.AuthConfig, string, string, *certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
 			return nil, want
 		}
@@ -361,7 +362,7 @@ func TestUnresolvedCloudNameRefusesSessionsOutsidePin(t *testing.T) {
 // refusal, and it names the unpin a migrated organization needs.
 func assertNoPinnedCloudLogin(t *testing.T, err error) {
 	t.Helper()
-	if !errors.Is(err, config.ErrNotLoggedIn) || errors.Is(err, errDeviceIdentityRefused) || ErrorClass(err) != "auth_required" {
+	if !errors.Is(err, config.ErrNotLoggedIn) || errors.Is(err, agentdial.ErrDeviceIdentityRefused) || ErrorClass(err) != "auth_required" {
 		t.Fatalf("error = %v (class %q); want an authentication failure, not an identity refusal", err, ErrorClass(err))
 	}
 	if !strings.Contains(err.Error(), "wendy device unpin ci-mesh-2") {
@@ -447,11 +448,11 @@ func TestNamedCloudDeviceResolvesThroughBothAgentEntryPoints(t *testing.T) {
 			t.Setenv("WENDY_AGENT_SOCKET", "")
 			t.Setenv(runNoCloudFallbackEnv, "")
 			deviceFlag = "ci-mesh-2"
-			oldLookup, oldBrowse, oldDiscover := osLookupHostFn, lanBrowseFn, discoverLANDevices
+			oldLookup, oldBrowse, oldDiscover := cliDial.LookupHost, cliDial.BrowseLAN, discoverLANDevices
 			oldUSB, oldFind := usbDirectCandidatesFn, findDeviceByIDFn
 			oldCloud, oldResolver := connectCloudLookupFn, net.DefaultResolver
 			t.Cleanup(func() {
-				osLookupHostFn, lanBrowseFn, discoverLANDevices = oldLookup, oldBrowse, oldDiscover
+				cliDial.LookupHost, cliDial.BrowseLAN, discoverLANDevices = oldLookup, oldBrowse, oldDiscover
 				usbDirectCandidatesFn, findDeviceByIDFn = oldUSB, oldFind
 				connectCloudLookupFn, net.DefaultResolver = oldCloud, oldResolver
 			})
@@ -463,9 +464,9 @@ func TestNamedCloudDeviceResolvesThroughBothAgentEntryPoints(t *testing.T) {
 					return nil, unresolvedCloudNameError()
 				},
 			}
-			osLookupHostFn = func(context.Context, string) ([]string, error) { return nil, unresolvedCloudNameError() }
-			lanBrowseFn = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
-			discoverLANDevices = lanBrowseFn
+			cliDial.LookupHost = func(context.Context, string) ([]string, error) { return nil, unresolvedCloudNameError() }
+			cliDial.BrowseLAN = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
+			discoverLANDevices = cliDial.BrowseLAN
 			usbDirectCandidatesFn = func() []discovery.USBDirectCandidate { return nil }
 			findDeviceByIDFn = func(context.Context, string) *SelectedDevice { return nil }
 			want := &grpcclient.AgentConnection{Host: "ci-mesh-2", IsMTLS: true}
@@ -508,7 +509,7 @@ func TestUnresolvedCloudNamePreservesPinnedIdentityAndCloudErrors(t *testing.T) 
 		&errCloudDeviceNotFound{name: "ci-mesh-2"},
 		commandErrorf(errDeviceAmbiguous, "multiple devices match"),
 		commandErrorf(errDeviceOffline, "device is enrolled but offline"),
-		refuseIdentity("saved device identity changed"),
+		agentdial.RefuseIdentity("saved device identity changed"),
 	} {
 		connectCloudLookupFn = func(_ context.Context, _ *config.AuthConfig, name, _ string, expected *certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
 			if name != "42" || expected == nil || expected.EntityID != "42" || expected.OrgID != 7 {
@@ -537,7 +538,7 @@ func TestUnresolvedCloudNameNeverReinterpretsEndpointsOrRefusals(t *testing.T) {
 			t.Errorf("attempted Cloud lookup for %q", device)
 		}
 	}
-	for _, cause := range []error{context.Canceled, errDeviceIdentityRefused, errProvisionedAgentUnauthorized, errTLSHandshakeRejected} {
+	for _, cause := range []error{context.Canceled, agentdial.ErrDeviceIdentityRefused, agentdial.ErrProvisionedAgentUnauthorized, agentdial.ErrTLSHandshakeRejected} {
 		// Include a resolver miss to prove the refusal wins over that evidence.
 		if _, _, attempted := connectUnresolvedCloudName(context.Background(), "ci-mesh-2", errors.Join(cause, unresolvedCloudNameError())); attempted {
 			t.Errorf("attempted Cloud lookup after %v", cause)

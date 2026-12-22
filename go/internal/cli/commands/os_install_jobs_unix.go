@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/onboarding"
 )
 
@@ -26,7 +27,7 @@ func installJobPrivileges(ctx context.Context, j *onboarding.Job) error {
 	if err != nil {
 		return err
 	}
-	return fmt.Errorf("administrator access is required. In a terminal, run sudo %s install jobs resume --job-root %s --job-id %s --target-id %s --confirm-erase%s; this continues the same job after password entry", shellQuoteArg(self), shellQuoteArg(j.StorePath), j.ID, j.Target.Fingerprint, installJobInternalFlag(j))
+	return fmt.Errorf("administrator access is required. In a terminal, run sudo %s install jobs resume --job-root %s --job-id %s --target-id %s --confirm-erase%s; this continues the same job after password entry", agentdial.ShellQuoteArg(self), agentdial.ShellQuoteArg(j.StorePath), j.ID, j.Target.Fingerprint, installJobInternalFlag(j))
 }
 
 func installJobInternalFlag(j *onboarding.Job) string {

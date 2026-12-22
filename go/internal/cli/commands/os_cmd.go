@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/osupdate"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,18 +16,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/osupdate"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/osimage"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
-
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentupgrade"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/linklocal"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
+	"github.com/wendylabsinc/wendy/go/osimage"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func newOSCmd() *cobra.Command {
@@ -151,7 +153,7 @@ func reportRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection
 	}
 	running, err := readRunningOSBuild(ctx, prior)
 	if err != nil {
-		if errors.Is(err, errDeviceIdentityRefused) || ctx.Err() != nil {
+		if errors.Is(err, agentdial.ErrDeviceIdentityRefused) || ctx.Err() != nil {
 			return err
 		}
 		fmt.Printf("Could not confirm that the device is running build %s: the device could not be reached (%v). "+
@@ -185,7 +187,7 @@ func readRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection) 
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return osBuild{}, ctxErr
 		}
-		if errors.Is(err, errDeviceIdentityRefused) || time.Now().After(deadline) {
+		if errors.Is(err, agentdial.ErrDeviceIdentityRefused) || time.Now().After(deadline) {
 			return osBuild{}, err
 		}
 		select {
@@ -661,9 +663,9 @@ func dialOSUpdateAgent(ctx context.Context, prior *grpcclient.AgentConnection) (
 	}
 	addr := prior.Addr
 	if addr == "" {
-		addr = hostPort(prior.Host, defaultAgentPort)
+		addr = agentdial.HostPort(prior.Host, agentdial.DefaultPort)
 	}
-	conn, _, err := connectWithAutoTLSDiagnosticsKeyed(ctx, addr, prior.DevicePinKey)
+	conn, _, err := cliDial.ConnectKeyed(ctx, addr, prior.DevicePinKey)
 	return conn, err
 }
 
@@ -686,7 +688,7 @@ func pollDeviceOnline(ctx context.Context, prior *grpcclient.AgentConnection) er
 		probeCtx, probeCancel := context.WithTimeout(ctx, attemptTimeout)
 		conn, err := dialOSUpdateAgent(probeCtx, prior)
 		probeCancel()
-		if errors.Is(err, errDeviceIdentityRefused) {
+		if errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 			return err
 		}
 		if err == nil {
@@ -819,7 +821,7 @@ func reportOSUpdateOutcome(ctx context.Context, prior *grpcclient.AgentConnectio
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if errors.Is(rpcErr, errDeviceIdentityRefused) {
+		if errors.Is(rpcErr, agentdial.ErrDeviceIdentityRefused) {
 			return rpcErr
 		}
 
@@ -1290,9 +1292,9 @@ func localIPForHost(ctx context.Context, host string) (string, error) {
 		// for ".local" names. The shipped CGO_ENABLED=0 binary can't resolve
 		// ".local" via the OS resolver, so without this fallback `wendy os`
 		// commands targeting a ".local" host fail on Linux/Windows (issue #1155).
-		ip := resolveHostMDNSFallback(ctx, host)
+		ip := cliDial.ResolveHostMDNSFallback(ctx, host)
 		if ip == "" {
-			return "", fmt.Errorf("resolving %s: no addresses found%s", host, mdnsLocalHint(host))
+			return "", fmt.Errorf("resolving %s: no addresses found%s", host, agentdial.MDNSLocalHint(host))
 		}
 		// An mDNS-discovered IPv6 link-local address carries a zone (e.g.
 		// fe80::1%en0): keep it for dialing but strip it before ParseIP.
@@ -1310,7 +1312,7 @@ func localIPForHost(ctx context.Context, host string) (string, error) {
 	// The routing table may send a link-local address out another device's
 	// link; an enrolled agent serves only its mTLS port.
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	ip, ok := linkLocalSourceIPFn(probeCtx, dialHost, defaultAgentPort, defaultAgentPort+agentMTLSPortOffset)
+	ip, ok := linkLocalSourceIPFn(probeCtx, dialHost, agentdial.DefaultPort, agentdial.DefaultPort+agentdial.MTLSPortOffset)
 	cancel()
 	if ok {
 		return ip, nil
@@ -1320,7 +1322,7 @@ func localIPForHost(ctx context.Context, host string) (string, error) {
 	if parsedIP.To4() == nil {
 		network = "udp6"
 	}
-	dialAddr := net.JoinHostPort(dialHost, fmt.Sprintf("%d", defaultAgentPort))
+	dialAddr := net.JoinHostPort(dialHost, fmt.Sprintf("%d", agentdial.DefaultPort))
 
 	// Use UDP dial to determine which local IP would be used to reach the target.
 	// No actual packets are sent — this just queries the routing table.
@@ -1440,10 +1442,10 @@ func updateAgentTo(ctx context.Context, conn *grpcclient.AgentConnection, versio
 	agentVer := versionResp.GetVersion()
 	fmt.Printf("Updating agent: %s → %s\n", agentVer, latestVer)
 	sha, err := performAgentUpdateFn(ctx, conn, versionResp.GetOs(), versionResp.GetCpuArchitecture(), nightly)
-	unconfirmed := errors.Is(err, errAgentUpdateUnconfirmed)
+	unconfirmed := errors.Is(err, agentupgrade.ErrUnconfirmed)
 	if err != nil && !unconfirmed {
-		var refused *agentCheckRefusedError
-		var paused *agentUpdatesPausedError
+		var refused *agentupgrade.CheckRefusedError
+		var paused *agentupgrade.UpdatesPausedError
 		if errors.As(err, &refused) || errors.As(err, &paused) {
 			fmt.Printf("%v; the device kept agent %s.\n", err, agentVer)
 			return conn, nil
@@ -1461,7 +1463,7 @@ func updateAgentTo(ctx context.Context, conn *grpcclient.AgentConnection, versio
 		// verdict or, on older agents, the running binary before continuing.
 		verdict, next, verifyErr := awaitAgentVerdict(ctx, nil, reconnect, sha, announceAgentCheck(os.Stdout))
 		if verifyErr == nil && !verdict.Supervised {
-			_, verifyErr = verifyAgentAfterUpdate(ctx, next.AgentService, sha, latestVer, agentVerifyWaitOptions{Timeout: agentRestartTimeoutForConn(next, versionResp.GetOs())})
+			_, verifyErr = verifyAgentAfterUpdate(ctx, next.AgentService, sha, latestVer, agentupgrade.VerifyOptions{Timeout: agentRestartTimeoutForConn(next, versionResp.GetOs())})
 		}
 		if verifyErr != nil {
 			if next != nil {
@@ -1479,7 +1481,7 @@ func updateAgentTo(ctx context.Context, conn *grpcclient.AgentConnection, versio
 // update has replaced a nightly or PR image: the device keeps an agent newer than
 // the image's own. The OS update already succeeded, so a failure only warns.
 func takeAgentBackToRelease(ctx context.Context, prior *grpcclient.AgentConnection) {
-	manifest, err := fetchAgentManifest()
+	manifest, err := agentupgrade.FetchAgentManifest(ctx)
 	if err != nil {
 		fmt.Printf("Could not check the agent after the OS update: %v\n", err)
 		return
@@ -1645,7 +1647,7 @@ func validateLocalOSArtifactConnection(ctx context.Context, conn *grpcclient.Age
 	if osUpdateThroughCloud(ctx, conn) {
 		return fmt.Errorf("%s is connected through a cloud tunnel and cannot fetch a locally served artifact; use --artifact-url with a device-accessible URL, or connect directly over LAN or USB", conn.Host)
 	}
-	if isLoopbackHost(conn.Host) {
+	if agentdial.IsLoopbackHost(conn.Host) {
 		return fmt.Errorf("%s reaches this machine over loopback, so it cannot fetch a locally served artifact; "+
 			"pass --pr or --artifact-url and let the device download it directly", conn.Host)
 	}
@@ -1658,7 +1660,7 @@ func validateLocalOSArtifactConnection(ctx context.Context, conn *grpcclient.Age
 // An address does not prove internet access; it is reason to try the URL rather
 // than downloading the image on the CLI based solely on disconnected WiFi.
 func shouldServeOSArtifactLocally(ctx context.Context, conn *grpcclient.AgentConnection, versionResp *agentpb.GetAgentVersionResponse) bool {
-	if osUpdateThroughCloud(ctx, conn) || isLoopbackHost(conn.Host) {
+	if osUpdateThroughCloud(ctx, conn) || agentdial.IsLoopbackHost(conn.Host) {
 		return false
 	}
 	for _, iface := range versionResp.GetNetworkInterfaces() {

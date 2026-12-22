@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudunenroll"
@@ -21,11 +22,14 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/resetcleanup"
 	"github.com/wendylabsinc/wendy/go/internal/shared/unenrollproof"
+
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
+
 	grpcpeer "google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -228,14 +232,14 @@ func v2UnenrollResumeHint(device, assetID string) string {
 	target := v2UnenrollTarget(device)
 	return fmt.Sprintf("the device did not confirm its reset and may still hold its enrollment keys; retry the authenticated reset with: wendy device unenroll%s --asset-id %s --yes; "+
 		"if that keeps failing, Cloud no longer lists this device and 'wendy device unenroll%s --force --yes' clears only its local enrollment",
-		target, shellQuoteArg(assetID), target)
+		target, agentdial.ShellQuoteArg(assetID), target)
 }
 
 func v2UnenrollTarget(device string) string {
 	if device == "" {
 		return ""
 	}
-	return " --device " + shellQuoteArg(device)
+	return " --device " + agentdial.ShellQuoteArg(device)
 }
 
 // v2UnenrollUnfinished is the outcome after Cloud deleted the asset but the
@@ -244,7 +248,7 @@ func v2UnenrollUnfinished(err error, device, assetID string) error {
 	var skew *unenrollproof.ClockSkewError
 	if errors.As(err, &skew) {
 		return fmt.Errorf("%w. Cloud has already removed this device and revoked its certificate; the device itself was not reset. Correct this computer's clock, then run: wendy device unenroll%s --asset-id %s --yes",
-			skew, v2UnenrollTarget(device), shellQuoteArg(assetID))
+			skew, v2UnenrollTarget(device), agentdial.ShellQuoteArg(assetID))
 	}
 	return fmt.Errorf("%w; %s", err, v2UnenrollResumeHint(device, assetID))
 }
@@ -280,8 +284,8 @@ func v2UnenrollErasedUnfinished(err error, device string, identityKeys ...string
 	name, unpin, enroll := "this device", "wendy device unpin <device>", "wendy device enroll"
 	if device != "" {
 		name = device
-		unpin = "wendy device unpin " + shellQuoteArg(device)
-		enroll += " --device " + shellQuoteArg(device)
+		unpin = "wendy device unpin " + agentdial.ShellQuoteArg(device)
+		enroll += " --device " + agentdial.ShellQuoteArg(device)
 	}
 	manual := fmt.Errorf("%w; %s. %s: clear it with '%s', then enroll the device again with '%s' once the cleanup is done",
 		err, state, refused, unpin, enroll)

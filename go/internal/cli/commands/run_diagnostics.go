@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -64,7 +65,7 @@ func diagnoseRunStreamFailure(ctx context.Context, conn *grpcclient.AgentConnect
 				message = "The app output connection ended. Another app version is now deployed."
 			case c.GetRunningState() == agentpb.AppRunningState_RUNNING:
 				message = "The app output connection ended, but the device reports the app is still running."
-				steps = []string{"Reconnect to its output with `wendy device logs --app " + shellQuoteArg(cfg.AppID) + "`. The app was not restarted."}
+				steps = []string{"Reconnect to its output with `wendy device logs --app " + agentdial.ShellQuoteArg(cfg.AppID) + "`. The app was not restarted."}
 			case appExitFailure(cfg.AppID, c) != nil:
 				// A replacement can briefly expose the previous app's exit record.
 				// A lost stream does not prove that the task ended, so confirm the

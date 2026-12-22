@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
@@ -121,7 +121,7 @@ func TestDesktopEnrollmentTransitionsToAuthenticatedConnection(t *testing.T) {
 			if mode == "cli success" {
 				err = runEnrollDevice(ctx, conn, auth, "test-device", 0)
 				if err == nil {
-					expected := expectedIdentityFor("test-device")
+					expected := cliDial.ExpectedIdentityFor("test-device")
 					if expected == nil {
 						t.Fatal("CLI enrollment did not save its trusted expected identity")
 					}

@@ -2,7 +2,6 @@ package commands
 
 import (
 	"context"
-	"github.com/wendylabsinc/wendy/go/osupdate"
 	"net"
 	"os"
 	"path/filepath"
@@ -11,13 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/osupdate"
+	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
-
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
 func TestOSVersionWithBuild(t *testing.T) {
@@ -1325,7 +1325,7 @@ func TestIsLoopbackHostIdentifiesAPortForwardedDevice(t *testing.T) {
 		{"", false},
 	}
 	for _, tc := range cases {
-		if got := isLoopbackHost(tc.host); got != tc.want {
+		if got := agentdial.IsLoopbackHost(tc.host); got != tc.want {
 			t.Errorf("isLoopbackHost(%q) = %v, want %v", tc.host, got, tc.want)
 		}
 	}

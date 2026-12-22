@@ -3,15 +3,19 @@ package commands
 import (
 	"context"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"os"
 	"strings"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
+
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -64,7 +68,7 @@ func newDevicePickerModel(ctx context.Context, local tui.PickerModel, auth *conf
 		purpose: devicePickerPurposeFromContext(ctx), local: local,
 		sim:          newSimulatorPickerModel(ctx),
 		cloudAuth:    auth,
-		cloudOrg:     cachedCloudOrganizationName(auth),
+		cloudOrg:     agentdial.CachedCloudOrganizationName(auth),
 		defaultOrg:   defaultOrg,
 		active:       active,
 		simStarted:   active == devicePickerSimulatorTab,

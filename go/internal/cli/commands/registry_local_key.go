@@ -29,7 +29,7 @@ func registryDialerFor(conn *grpcclient.AgentConnection) (func(context.Context, 
 	var keylessHTTP atomic.Bool
 	return func(ctx context.Context, port int) (net.Conn, error) {
 		dial := func(ctx context.Context) (net.Conn, error) {
-			return deviceLinkDialFn(ctx, net.JoinHostPort(conn.Host, strconv.Itoa(port)))
+			return cliDial.DeviceLinkDial(ctx, net.JoinHostPort(conn.Host, strconv.Itoa(port)))
 		}
 		if keylessHTTP.Load() {
 			return dial(ctx)
@@ -59,7 +59,7 @@ func localRegistryTLSConfig(conn *grpcclient.AgentConnection) (*tls.Config, erro
 	if deviceKey == nil {
 		return nil, commandErrorf(errRegistryAuth, "the device's key was not verified on this connection; cannot authenticate its registry")
 	}
-	key, err := localOperatorKeyFn()
+	key, err := cliDial.LocalOperatorKey()
 	if err != nil {
 		return nil, commandErrorf(errRegistryAuth, "loading this computer's local key: %v", err)
 	}

@@ -13,10 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"google.golang.org/grpc"
 )
@@ -81,8 +82,8 @@ func TestPinnedUnreachableDoesNotBlameThePin(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	target := newDialTarget("orin.local", deadAgentAddr(t))
-	conn, _, err := dialAgentLadderWithCerts(ctx, target, []config.CertificateInfo{selfSignedCLICert(t, 7)})
+	target := cliDial.NewTarget("orin.local", deadAgentAddr(t))
+	conn, _, err := cliDial.WithCerts(ctx, target, []config.CertificateInfo{selfSignedCLICert(t, 7)})
 	if conn != nil {
 		conn.Close()
 	}
@@ -102,16 +103,16 @@ func TestPinnedUnreachableDoesNotBlameThePin(t *testing.T) {
 	}
 
 	// Typed, so the two facts are distinguishable without matching wording.
-	if !errors.Is(err, errNoAuthenticatedEndpoint) {
+	if !errors.Is(err, agentdial.ErrNoAuthenticatedEndpoint) {
 		t.Errorf("err = %v does not read as errNoAuthenticatedEndpoint", err)
 	}
-	if errors.Is(err, errDeviceIdentityRefused) {
+	if errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		t.Errorf("err = %v reads as an identity refusal, but no identity was ever compared", err)
 	}
 	// ...but it must still forbid the unauthenticated Bluetooth fallback: this
 	// host is PINNED, so we know it authenticates, and a BLE peer advertising
 	// its name proves nothing (see blocksUnauthenticatedFallback).
-	if !blocksUnauthenticatedFallback(err) {
+	if !agentdial.BlocksUnauthenticatedFallback(err) {
 		t.Errorf("err = %v would let a pinned device be reached over a transport that enforces nothing", err)
 	}
 }
@@ -126,17 +127,17 @@ func TestPinnedDeviceWithoutALoginIsToldToSignIn(t *testing.T) {
 		"orin": {OrgID: 7, CloudGRPC: "grpc.wendy.dev:443", AssetID: "42", Source: config.PinSourceLAN},
 	}})
 	setPinCache(t)
-	origPlaintext := plaintextConnectFn
-	plaintextConnectFn = func(context.Context, string) (*grpcclient.AgentConnection, error) {
+	origPlaintext := cliDial.ConnectPlaintext
+	cliDial.ConnectPlaintext = func(context.Context, string) (*grpcclient.AgentConnection, error) {
 		t.Error("a pinned host was dialled in plaintext")
 		return nil, errors.New("plaintext forbidden")
 	}
-	t.Cleanup(func() { plaintextConnectFn = origPlaintext })
+	t.Cleanup(func() { cliDial.ConnectPlaintext = origPlaintext })
 
 	addr := deadAgentAddr(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	conn, _, err := dialAgentLadderWithCerts(ctx, newDialTarget("orin.local", addr), nil)
+	conn, _, err := cliDial.WithCerts(ctx, cliDial.NewTarget("orin.local", addr), nil)
 	if conn != nil {
 		conn.Close()
 		t.Fatal("a pinned device was connected to without a certificate")
@@ -163,19 +164,19 @@ func TestPinnedDeviceWithoutALoginIsToldToSignIn(t *testing.T) {
 	}
 
 	// Still the pinned refusal to every caller that branches on it.
-	if !errors.Is(err, errNoAuthenticatedEndpoint) || errors.Is(err, errDeviceIdentityRefused) || !blocksUnauthenticatedFallback(err) {
+	if !errors.Is(err, agentdial.ErrNoAuthenticatedEndpoint) || errors.Is(err, agentdial.ErrDeviceIdentityRefused) || !agentdial.BlocksUnauthenticatedFallback(err) {
 		t.Errorf("err = %v changed type; only its wording and class may change", err)
 	}
-	var failure *noAuthenticatedEndpointError
-	if !errors.As(err, &failure) || failure.certSeen || failure.pinKey != "orin.local" || failure.pinnedKey != "orin.local" ||
-		!reflect.DeepEqual(failure.candidates, []string{addr}) {
+	var failure *agentdial.NoAuthenticatedEndpointError
+	if !errors.As(err, &failure) || failure.CertSeen || failure.PinKey != "orin.local" || failure.PinnedKey != "orin.local" ||
+		!reflect.DeepEqual(failure.Candidates, []string{addr}) {
 		t.Errorf("refusal = %+v; enrollment trust recovery depends on its target", failure)
 	}
 	// The recovery ladder treats it as it did before: no clock proof, no
 	// certificate refresh, no retry, and the same branch as any pinned refusal
 	// in connectToAgentDirect and resolveTargetInner.
-	if stopConnectionRecovery(err) || errors.Is(err, errProvisionedAgentUnauthorized) || isClockSkewSuspectError(err) ||
-		isCertRefreshableError(err) || isReachabilityTimeoutError(err) || isTLSCertificateError(err) {
+	if stopConnectionRecovery(err) || errors.Is(err, agentdial.ErrProvisionedAgentUnauthorized) || agentdial.IsClockSkewSuspectError(err) ||
+		agentdial.IsCertRefreshableError(err) || agentdial.IsReachabilityTimeoutError(err) || agentdial.IsTLSCertificateError(err) {
 		t.Errorf("err = %v would take a different recovery path than the pinned refusal it wraps", err)
 	}
 }
@@ -195,12 +196,12 @@ func TestPinnedUnprovisionedDeviceIsToldHowToUnpin(t *testing.T) {
 		"orin": {OrgID: 7, CloudGRPC: "grpc.wendy.dev:443", AssetID: "42", Source: config.PinSourceLAN},
 	}})
 	setPinCache(t)
-	origPlaintext := plaintextConnectFn
-	plaintextConnectFn = func(context.Context, string) (*grpcclient.AgentConnection, error) {
+	origPlaintext := cliDial.ConnectPlaintext
+	cliDial.ConnectPlaintext = func(context.Context, string) (*grpcclient.AgentConnection, error) {
 		t.Error("a pinned host was dialled in plaintext")
 		return nil, errors.New("plaintext forbidden")
 	}
-	t.Cleanup(func() { plaintextConnectFn = origPlaintext })
+	t.Cleanup(func() { cliDial.ConnectPlaintext = origPlaintext })
 
 	// An unprovisioned agent: plaintext gRPC on the port, nothing on port+1.
 	addr := deadAgentAddr(t)
@@ -216,12 +217,12 @@ func TestPinnedUnprovisionedDeviceIsToldHowToUnpin(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	conn, _, err := dialAgentLadderWithCerts(ctx, newDialTarget("orin.local", addr), []config.CertificateInfo{selfSignedCLICert(t, 7)})
+	conn, _, err := cliDial.WithCerts(ctx, cliDial.NewTarget("orin.local", addr), []config.CertificateInfo{selfSignedCLICert(t, 7)})
 	if conn != nil {
 		conn.Close()
 		t.Fatal("a pinned device that answered unprovisioned was connected to")
 	}
-	var failure *noAuthenticatedEndpointError
+	var failure *agentdial.NoAuthenticatedEndpointError
 	if !errors.As(err, &failure) {
 		t.Fatalf("err = %v, want the pinned-host refusal", err)
 	}
@@ -229,7 +230,7 @@ func TestPinnedUnprovisionedDeviceIsToldHowToUnpin(t *testing.T) {
 	for _, want := range []string{
 		"now answers as a device that is not enrolled",
 		"reinstalled or reset",
-		changedIdentityStep,
+		agentdial.ChangedIdentityStep,
 		addr + " answered without TLS",
 		fmt.Sprintf("%s (port %d: answered without TLS; port %d: connection refused)", host, port, port+1),
 	} {
@@ -245,18 +246,18 @@ func TestPinnedUnprovisionedDeviceIsToldHowToUnpin(t *testing.T) {
 	}
 	var styled interface {
 		error
-		CLIMessage() string
+		PinMessage(*agentdial.PinStyle) string
 	}
-	if !errors.As(err, &styled) || !strings.Contains(styled.CLIMessage(), changedIdentityStep) {
+	if !errors.As(err, &styled) || !strings.Contains(styled.PinMessage(pinStyle), agentdial.ChangedIdentityStep) {
 		t.Errorf("styled rendering lost the recovery command:\n%v", err)
 	}
 	// Still the same refusal to every caller that branches on it: enrollment's
 	// explicit trust prompt, the BLE gate and error classification.
-	if !errors.Is(err, errNoAuthenticatedEndpoint) || errors.Is(err, errDeviceIdentityRefused) || !blocksUnauthenticatedFallback(err) {
+	if !errors.Is(err, agentdial.ErrNoAuthenticatedEndpoint) || errors.Is(err, agentdial.ErrDeviceIdentityRefused) || !agentdial.BlocksUnauthenticatedFallback(err) {
 		t.Errorf("err = %v changed type; only its wording may change", err)
 	}
-	if failure.certSeen || failure.pinnedKey != "orin.local" {
-		t.Errorf("certSeen = %v, pinnedKey = %q; enrollment trust recovery depends on both", failure.certSeen, failure.pinnedKey)
+	if failure.CertSeen || failure.PinnedKey != "orin.local" {
+		t.Errorf("certSeen = %v, pinnedKey = %q; enrollment trust recovery depends on both", failure.CertSeen, failure.PinnedKey)
 	}
 }
 
@@ -271,26 +272,26 @@ func TestPinnedRefusalOffersUnpinOnlyWhenTheDeviceAnsweredWithoutTLS(t *testing.
 	candidates := []string{"169.254.213.32:50051", "[fe80::5741:1%en17]:50051"}
 	// The report's shape: two certificates tried against the plaintext port,
 	// then the mTLS port refuses; the link-local IPv6 address refuses on both.
-	answered := []mtlsAttemptError{
-		{addr: "169.254.213.32:50051", err: errors.New(notTLS)},
-		{addr: "169.254.213.32:50051", err: errors.New(notTLS)},
-		{addr: "169.254.213.32:50052", err: refused("169.254.213.32:50052")},
-		{addr: "[fe80::5741:1%en17]:50051", err: refused("[fe80::5741:1%en17]:50051")},
-		{addr: "[fe80::5741:1%en17]:50052", err: refused("[fe80::5741:1%en17]:50052")},
+	answered := []agentdial.AttemptError{
+		{Addr: "169.254.213.32:50051", Err: errors.New(notTLS)},
+		{Addr: "169.254.213.32:50051", Err: errors.New(notTLS)},
+		{Addr: "169.254.213.32:50052", Err: refused("169.254.213.32:50052")},
+		{Addr: "[fe80::5741:1%en17]:50051", Err: refused("[fe80::5741:1%en17]:50051")},
+		{Addr: "[fe80::5741:1%en17]:50052", Err: refused("[fe80::5741:1%en17]:50052")},
 	}
-	silent := []mtlsAttemptError{
-		{addr: "169.254.213.32:50051", err: refused("169.254.213.32:50051")},
-		{addr: "169.254.213.32:50052", err: refused("169.254.213.32:50052")},
+	silent := []agentdial.AttemptError{
+		{Addr: "169.254.213.32:50051", Err: refused("169.254.213.32:50051")},
+		{Addr: "169.254.213.32:50052", Err: refused("169.254.213.32:50052")},
 	}
-	answeredEverywhere := []mtlsAttemptError{
-		{addr: "169.254.213.32:50051", err: errors.New(notTLS)},
-		{addr: "169.254.213.32:50052", err: refused("169.254.213.32:50052")},
-		{addr: "[fe80::5741:1%en17]:50051", err: errors.New(notTLS)},
-		{addr: "[fe80::5741:1%en17]:50052", err: refused("[fe80::5741:1%en17]:50052")},
+	answeredEverywhere := []agentdial.AttemptError{
+		{Addr: "169.254.213.32:50051", Err: errors.New(notTLS)},
+		{Addr: "169.254.213.32:50052", Err: refused("169.254.213.32:50052")},
+		{Addr: "[fe80::5741:1%en17]:50051", Err: errors.New(notTLS)},
+		{Addr: "[fe80::5741:1%en17]:50052", Err: refused("[fe80::5741:1%en17]:50052")},
 	}
 	for _, tc := range []struct {
 		name      string
-		attempts  []mtlsAttemptError
+		attempts  []agentdial.AttemptError
 		certSeen  bool
 		wantUnpin bool
 		want      []string
@@ -317,9 +318,9 @@ func TestPinnedRefusalOffersUnpinOnlyWhenTheDeviceAnsweredWithoutTLS(t *testing.
 		{name: "no certificate to try", want: []string{"not the fix", "no usable client certificate"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			failure := pinnedHostNoAuthenticatedEndpointError("wendyos-hack-device-7.local", candidates, tc.attempts, tc.certSeen)
+			failure := agentdial.PinnedHostNoAuthenticatedEndpointError("wendyos-hack-device-7.local", candidates, tc.attempts, tc.certSeen)
 			msg := failure.Error()
-			if got := strings.Contains(msg, changedIdentityStep) && failure.accept != nil; got != tc.wantUnpin {
+			if got := strings.Contains(msg, agentdial.ChangedIdentityStep) && failure.Accept != nil; got != tc.wantUnpin {
 				t.Errorf("offers confirmation = %v, want %v:\n%s", got, tc.wantUnpin, msg)
 			}
 			// Only the unprovisioned refusal carries a styled rendering: the CLI
@@ -327,7 +328,7 @@ func TestPinnedRefusalOffersUnpinOnlyWhenTheDeviceAnsweredWithoutTLS(t *testing.
 			// reachability refusal must keep the plain rendering.
 			var styled interface {
 				error
-				CLIMessage() string
+				PinMessage(*agentdial.PinStyle) string
 			}
 			if got := errors.As(error(failure), &styled); got != tc.wantUnpin {
 				t.Errorf("styled rendering = %v, want %v", got, tc.wantUnpin)
@@ -342,7 +343,7 @@ func TestPinnedRefusalOffersUnpinOnlyWhenTheDeviceAnsweredWithoutTLS(t *testing.
 					t.Errorf("message has %q:\n%s", notWant, msg)
 				}
 			}
-			if !errors.Is(failure, errNoAuthenticatedEndpoint) || failure.certSeen != tc.certSeen || !reflect.DeepEqual(failure.candidates, candidates) {
+			if !errors.Is(failure, agentdial.ErrNoAuthenticatedEndpoint) || failure.CertSeen != tc.certSeen || !reflect.DeepEqual(failure.Candidates, candidates) {
 				t.Errorf("refusal lost its type or recovery state: %+v", failure)
 			}
 		})
@@ -372,8 +373,8 @@ func TestLadderWalksEveryCandidateAddress(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	target := newDialTargetCandidates("orin.local", candidates)
-	conn, _, err := dialAgentLadderWithCerts(ctx, target, []config.CertificateInfo{selfSignedCLICert(t, 7)})
+	target := cliDial.NewTargetCandidates("orin.local", candidates)
+	conn, _, err := cliDial.WithCerts(ctx, target, []config.CertificateInfo{selfSignedCLICert(t, 7)})
 	if conn != nil {
 		conn.Close()
 	}
@@ -411,20 +412,20 @@ func TestLadderStopsAtIdentityRefusalWithoutTryingMoreAddresses(t *testing.T) {
 	setPinCache(t)
 
 	var identityChecks atomic.Int32
-	origMismatch := identityMismatchFn
-	identityMismatchFn = func(*grpcclient.AgentConnection) (*certs.IdentityMismatchError, bool) {
+	origMismatch := cliDial.IdentityMismatch
+	cliDial.IdentityMismatch = func(*grpcclient.AgentConnection) (*certs.IdentityMismatchError, bool) {
 		identityChecks.Add(1)
 		return &certs.IdentityMismatchError{WantOrg: 7, WantAsset: "42", GotOrg: 7, GotAsset: "43"}, true
 	}
 	plaintextCalls := 0
-	origPlaintext := plaintextConnectFn
-	plaintextConnectFn = func(context.Context, string) (*grpcclient.AgentConnection, error) {
+	origPlaintext := cliDial.ConnectPlaintext
+	cliDial.ConnectPlaintext = func(context.Context, string) (*grpcclient.AgentConnection, error) {
 		plaintextCalls++
 		return grpcclient.NewFromConn(nil), nil
 	}
 	t.Cleanup(func() {
-		identityMismatchFn = origMismatch
-		plaintextConnectFn = origPlaintext
+		cliDial.IdentityMismatch = origMismatch
+		cliDial.ConnectPlaintext = origPlaintext
 	})
 
 	live := startPlaintextVersionAgent(t)
@@ -439,9 +440,9 @@ func TestLadderStopsAtIdentityRefusalWithoutTryingMoreAddresses(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	target := newDialTargetCandidates("orin.local", candidates)
+	target := cliDial.NewTargetCandidates("orin.local", candidates)
 	target.Expected = &certs.WendyIdentity{OrgID: 7, EntityType: certs.EntityAsset, EntityID: "42"}
-	conn, _, err := dialAgentLadderWithCerts(ctx, target, []config.CertificateInfo{selfSignedCLICert(t, 7)})
+	conn, _, err := cliDial.WithCerts(ctx, target, []config.CertificateInfo{selfSignedCLICert(t, 7)})
 	if conn != nil {
 		conn.Close()
 	}
@@ -449,7 +450,7 @@ func TestLadderStopsAtIdentityRefusalWithoutTryingMoreAddresses(t *testing.T) {
 	if err == nil {
 		t.Fatal("a wrong-device abort produced no error")
 	}
-	if !errors.Is(err, errDeviceIdentityRefused) {
+	if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		t.Fatalf("err = %v, want an identity refusal", err)
 	}
 	if got := identityChecks.Load(); got != 1 {
@@ -467,7 +468,7 @@ func TestLadderStopsAtIdentityRefusalWithoutTryingMoreAddresses(t *testing.T) {
 	}
 	// A genuine mismatch can be confirmed interactively — here the identity
 	// really was compared and really did not match.
-	if !strings.Contains(err.Error(), changedIdentityStep) {
+	if !strings.Contains(err.Error(), agentdial.ChangedIdentityStep) {
 		t.Errorf("a real mismatch must say how to accept the new identity:\n  %s", err.Error())
 	}
 }
@@ -480,18 +481,18 @@ func TestLadderStopsAtIdentityRefusalWithoutTryingMoreAddresses(t *testing.T) {
 // discarded the rest, which is what made one stale record fatal — ordered so the
 // most likely to work is dialled first.
 func TestResolveAddrCandidates_ReturnsEveryAddressIPv4First(t *testing.T) {
-	orig, origBrowse := osLookupHostFn, lanBrowseFn
-	t.Cleanup(func() { osLookupHostFn, lanBrowseFn = orig, origBrowse })
+	orig, origBrowse := cliDial.LookupHost, cliDial.BrowseLAN
+	t.Cleanup(func() { cliDial.LookupHost, cliDial.BrowseLAN = orig, origBrowse })
 	// The user's discovery cache can request an interface browse even after a
 	// successful OS lookup. Keep this unit test independent of live LAN devices.
-	lanBrowseFn = func(context.Context, time.Duration) ([]models.LANDevice, error) {
+	cliDial.BrowseLAN = func(context.Context, time.Duration) ([]models.LANDevice, error) {
 		return nil, nil
 	}
-	osLookupHostFn = func(context.Context, string) ([]string, error) {
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) {
 		return []string{"fdc5:7daa::1", "fdc5:7daa::2", "192.168.0.107"}, nil
 	}
 
-	got := resolveAddrCandidates(context.Background(), "woof.local:50051")
+	got := cliDial.ResolveAddrCandidates(context.Background(), "woof.local:50051")
 	want := []string{"192.168.0.107:50051", "[fdc5:7daa::1]:50051", "[fdc5:7daa::2]:50051"}
 	if len(got) != len(want) {
 		t.Fatalf("resolveAddrCandidates = %v, want all %d addresses %v", got, len(want), want)
@@ -504,7 +505,7 @@ func TestResolveAddrCandidates_ReturnsEveryAddressIPv4First(t *testing.T) {
 
 	// resolveAddrOnce stays the first of the list, so every existing caller
 	// keeps the IPv4-preferred single address it already relied on.
-	if first := resolveAddrOnce(context.Background(), "woof.local:50051"); first != want[0] {
+	if first := cliDial.ResolveAddrOnce(context.Background(), "woof.local:50051"); first != want[0] {
 		t.Fatalf("resolveAddrOnce = %q, want %q", first, want[0])
 	}
 }
@@ -514,13 +515,13 @@ func TestResolveAddrCandidates_ReturnsEveryAddressIPv4First(t *testing.T) {
 // no address preference at all — it returned whichever record the browse
 // surfaced first. It must now yield every match, ordered.
 func TestResolveAddrCandidates_MDNSBrowseYieldsEveryMatchOrdered(t *testing.T) {
-	origLookup, origBrowse := osLookupHostFn, lanBrowseFn
-	t.Cleanup(func() { osLookupHostFn, lanBrowseFn = origLookup, origBrowse })
+	origLookup, origBrowse := cliDial.LookupHost, cliDial.BrowseLAN
+	t.Cleanup(func() { cliDial.LookupHost, cliDial.BrowseLAN = origLookup, origBrowse })
 
-	osLookupHostFn = func(context.Context, string) ([]string, error) {
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) {
 		return nil, errors.New("no such host")
 	}
-	lanBrowseFn = func(context.Context, time.Duration) ([]models.LANDevice, error) {
+	cliDial.BrowseLAN = func(context.Context, time.Duration) ([]models.LANDevice, error) {
 		return []models.LANDevice{
 			{Hostname: "woof.local", IPAddress: "fdc5:7daa::1"},
 			{Hostname: "other.local", IPAddress: "10.9.9.9"},
@@ -528,7 +529,7 @@ func TestResolveAddrCandidates_MDNSBrowseYieldsEveryMatchOrdered(t *testing.T) {
 		}, nil
 	}
 
-	got := resolveAddrCandidates(context.Background(), "woof.local:50051")
+	got := cliDial.ResolveAddrCandidates(context.Background(), "woof.local:50051")
 	want := []string{"192.168.0.107:50051", "[fdc5:7daa::1]:50051"}
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("resolveAddrCandidates via mDNS = %v, want %v (IPv4 first, other.local excluded)", got, want)
@@ -537,7 +538,7 @@ func TestResolveAddrCandidates_MDNSBrowseYieldsEveryMatchOrdered(t *testing.T) {
 
 func TestOrderDialCandidates(t *testing.T) {
 	t.Run("routable IPv6 outranks link-local and ULA", func(t *testing.T) {
-		got := orderDialCandidates([]string{"fe80::1", "fdc5::1", "2606:4700::1"})
+		got := agentdial.OrderDialCandidates([]string{"fe80::1", "fdc5::1", "2606:4700::1"})
 		want := []string{"2606:4700::1", "fe80::1", "fdc5::1"}
 		if len(got) != len(want) {
 			t.Fatalf("orderDialCandidates = %v, want %v", got, want)
@@ -549,25 +550,25 @@ func TestOrderDialCandidates(t *testing.T) {
 		}
 	})
 	t.Run("IPv4 outranks every IPv6", func(t *testing.T) {
-		got := orderDialCandidates([]string{"2606:4700::1", "192.168.0.107", "fdc5::1"})
+		got := agentdial.OrderDialCandidates([]string{"2606:4700::1", "192.168.0.107", "fdc5::1"})
 		if len(got) != 3 || got[0] != "192.168.0.107" {
 			t.Fatalf("orderDialCandidates = %v, want the IPv4 address first", got)
 		}
 	})
 	t.Run("duplicates and unparseable entries are dropped", func(t *testing.T) {
-		got := orderDialCandidates([]string{"10.0.0.1", "10.0.0.1", "", "not-an-ip"})
+		got := agentdial.OrderDialCandidates([]string{"10.0.0.1", "10.0.0.1", "", "not-an-ip"})
 		if len(got) != 1 || got[0] != "10.0.0.1" {
 			t.Fatalf("orderDialCandidates = %v, want exactly one usable address", got)
 		}
 	})
 	t.Run("the walk is bounded", func(t *testing.T) {
 		many := []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5"}
-		if got := orderDialCandidates(many); len(got) != maxDialCandidates {
-			t.Fatalf("orderDialCandidates returned %d addresses, want the walk capped at %d", len(got), maxDialCandidates)
+		if got := agentdial.OrderDialCandidates(many); len(got) != agentdial.MaxDialCandidates {
+			t.Fatalf("orderDialCandidates returned %d addresses, want the walk capped at %d", len(got), agentdial.MaxDialCandidates)
 		}
 	})
 	t.Run("a zoned link-local address survives", func(t *testing.T) {
-		got := orderDialCandidates([]string{"fe80::1%en0"})
+		got := agentdial.OrderDialCandidates([]string{"fe80::1%en0"})
 		if len(got) != 1 || got[0] != "fe80::1%en0" {
 			t.Fatalf("orderDialCandidates = %v, want the zone preserved (USB link-local dials rely on it)", got)
 		}
@@ -575,16 +576,16 @@ func TestOrderDialCandidates(t *testing.T) {
 }
 
 func TestOrderRoutedDialCandidatesPrefersEthernetBeforeCandidateCap(t *testing.T) {
-	original := dialCandidateRoutePreferenceFn
-	dialCandidateRoutePreferenceFn = func(ip string) routePreference {
+	original := cliDial.CandidatePreference
+	cliDial.CandidatePreference = func(ip string) agentdial.RoutePreference {
 		if ip == "10.0.0.4" {
-			return routeWired
+			return agentdial.RouteWired
 		}
-		return routeWireless
+		return agentdial.RouteWireless
 	}
-	t.Cleanup(func() { dialCandidateRoutePreferenceFn = original })
+	t.Cleanup(func() { cliDial.CandidatePreference = original })
 
-	got := orderRoutedDialCandidates([]string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"}, nil)
+	got := cliDial.OrderRoutedDialCandidates([]string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"}, nil)
 	want := []string{"10.0.0.4", "10.0.0.1", "10.0.0.2"}
 	if len(got) != len(want) {
 		t.Fatalf("orderRoutedDialCandidates = %v, want %v", got, want)
@@ -597,34 +598,34 @@ func TestOrderRoutedDialCandidatesPrefersEthernetBeforeCandidateCap(t *testing.T
 }
 
 func TestCachedWiFiAddressDoesNotBypassFreshResolution(t *testing.T) {
-	original := networkInterfaceRoutePreferenceFn
-	originalRoute := routeInterfaceForIPFn
+	original := cliDial.InterfacePreference
+	originalRoute := cliDial.RouteInterface
 	t.Cleanup(func() {
-		networkInterfaceRoutePreferenceFn = original
-		routeInterfaceForIPFn = originalRoute
+		cliDial.InterfacePreference = original
+		cliDial.RouteInterface = originalRoute
 	})
-	routeInterfaceForIPFn = func(string) string { return "en0" }
+	cliDial.RouteInterface = func(string) string { return "en0" }
 
-	networkInterfaceRoutePreferenceFn = func(string) routePreference { return routeWireless }
-	if shouldUseCachedDeviceAddress("en0", "192.168.1.20") {
+	cliDial.InterfacePreference = func(string) agentdial.RoutePreference { return agentdial.RouteWireless }
+	if cliDial.ShouldUseCachedDeviceAddress("en0", "192.168.1.20") {
 		t.Fatal("a cached Wi-Fi route must not suppress fresh multi-address resolution")
 	}
-	networkInterfaceRoutePreferenceFn = func(string) routePreference { return routeWired }
-	if !shouldUseCachedDeviceAddress("en0", "192.168.1.30") {
+	cliDial.InterfacePreference = func(string) agentdial.RoutePreference { return agentdial.RouteWired }
+	if !cliDial.ShouldUseCachedDeviceAddress("en0", "192.168.1.30") {
 		t.Fatal("a cached wired route should retain the last-known-good fast path")
 	}
-	networkInterfaceRoutePreferenceFn = func(string) routePreference { return routeUnknown }
-	if !shouldUseCachedDeviceAddress("", "192.168.1.40") {
+	cliDial.InterfacePreference = func(string) agentdial.RoutePreference { return agentdial.RouteUnknown }
+	if !cliDial.ShouldUseCachedDeviceAddress("", "192.168.1.40") {
 		t.Fatal("a legacy cache row with no interface metadata should retain the fast path")
 	}
 
-	networkInterfaceRoutePreferenceFn = func(name string) routePreference {
+	cliDial.InterfacePreference = func(name string) agentdial.RoutePreference {
 		if name == "en7" {
-			return routeWired
+			return agentdial.RouteWired
 		}
-		return routeWireless
+		return agentdial.RouteWireless
 	}
-	if shouldUseCachedDeviceAddress("en7", "192.168.1.50") {
+	if cliDial.ShouldUseCachedDeviceAddress("en7", "192.168.1.50") {
 		t.Fatal("a cached address routed over en0 must not be trusted merely because its sighting was labelled en7")
 	}
 }
@@ -693,27 +694,27 @@ func unroutableAddr(t *testing.T, host string, port int) string {
 func TestPrimaryRejectedOurCertIgnoresOtherCandidates(t *testing.T) {
 	cases := []struct {
 		name string
-		walk mtlsWalk
+		walk agentdial.Walk
 		want bool
 	}{
-		{"nothing failed", mtlsWalk{}, false},
-		{"primary's own port rejected our cert", mtlsWalk{primaryOwnPortCertReject: true}, true},
-		{"every primary mTLS-port failure was a cert rejection", mtlsWalk{primaryMTLSPortCertFails: 2}, true},
-		{"primary was merely unreachable", mtlsWalk{primaryMTLSPortNonCertFails: 2}, false},
+		{"nothing failed", agentdial.Walk{}, false},
+		{"primary's own port rejected our cert", agentdial.Walk{PrimaryOwnPortCertReject: true}, true},
+		{"every primary mTLS-port failure was a cert rejection", agentdial.Walk{PrimaryMTLSPortCertFails: 2}, true},
+		{"primary was merely unreachable", agentdial.Walk{PrimaryMTLSPortNonCertFails: 2}, false},
 		{
 			"a primary that was partly unreachable is not a rejection",
-			mtlsWalk{primaryMTLSPortCertFails: 1, primaryMTLSPortNonCertFails: 1},
+			agentdial.Walk{PrimaryMTLSPortCertFails: 1, PrimaryMTLSPortNonCertFails: 1},
 			false,
 		},
 		{
 			"another candidate's cert rejection does not suppress the rung",
-			mtlsWalk{anyCertRejection: true},
+			agentdial.Walk{AnyCertRejection: true},
 			false,
 		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := c.walk.primaryRejectedOurCert(); got != c.want {
+			if got := c.walk.PrimaryRejectedOurCert(); got != c.want {
 				t.Fatalf("primaryRejectedOurCert() = %v, want %v", got, c.want)
 			}
 		})
@@ -734,11 +735,11 @@ func TestDialAddrScopesBucketsToThePrimary(t *testing.T) {
 	setPinCache(t)
 
 	dead := deadLoopbackAddr(t, "127.0.0.1")
-	newWalk := func() *mtlsWalk {
-		return &mtlsWalk{
-			target:     dialTarget{Addr: dead, Expected: &certs.WendyIdentity{OrgID: 7, EntityType: certs.EntityAsset, EntityID: "42"}},
-			allCerts:   []config.CertificateInfo{selfSignedCLICert(t, 7)},
-			probeOrder: []int{0},
+	newWalk := func() *agentdial.Walk {
+		return &agentdial.Walk{
+			Target:     agentdial.Target{Addr: dead, Expected: &certs.WendyIdentity{OrgID: 7, EntityType: certs.EntityAsset, EntityID: "42"}},
+			AllCerts:   []config.CertificateInfo{selfSignedCLICert(t, 7)},
+			ProbeOrder: []int{0},
 		}
 	}
 
@@ -746,33 +747,33 @@ func TestDialAddrScopesBucketsToThePrimary(t *testing.T) {
 	defer cancel()
 
 	asPrimary := newWalk()
-	if conn, refusal := asPrimary.dialAddr(ctx, dead, true); conn != nil || refusal != nil {
+	if conn, refusal := asPrimary.DialAddr(ctx, dead, true); conn != nil || refusal != nil {
 		t.Fatalf("dialAddr(primary) = (%v, %v), want nothing answered", conn, refusal)
 	}
 	notPrimary := newWalk()
-	if conn, refusal := notPrimary.dialAddr(ctx, dead, false); conn != nil || refusal != nil {
+	if conn, refusal := notPrimary.DialAddr(ctx, dead, false); conn != nil || refusal != nil {
 		t.Fatalf("dialAddr(non-primary) = (%v, %v), want nothing answered", conn, refusal)
 	}
 
 	// The primary run accounts for its failures and records its own last error.
-	if asPrimary.primaryMTLSPortCertFails+asPrimary.primaryMTLSPortNonCertFails == 0 {
+	if asPrimary.PrimaryMTLSPortCertFails+asPrimary.PrimaryMTLSPortNonCertFails == 0 {
 		t.Error("the primary's failures were not accounted for in its own buckets")
 	}
-	if asPrimary.primaryLastErr == nil {
+	if asPrimary.PrimaryLastErr == nil {
 		t.Error("primaryLastErr = nil, want the primary's failure kept for chooseRejectionError")
 	}
 	// The non-primary run must touch none of it, while still logging the attempt
 	// so the unreachable message can name the address.
-	if notPrimary.primaryOwnPortCertReject ||
-		notPrimary.primaryMTLSPortCertFails != 0 ||
-		notPrimary.primaryMTLSPortNonCertFails != 0 ||
-		notPrimary.primaryLastErr != nil {
+	if notPrimary.PrimaryOwnPortCertReject ||
+		notPrimary.PrimaryMTLSPortCertFails != 0 ||
+		notPrimary.PrimaryMTLSPortNonCertFails != 0 ||
+		notPrimary.PrimaryLastErr != nil {
 		t.Errorf("a non-primary candidate voted on the primary's verdict: %+v", notPrimary)
 	}
-	if len(notPrimary.attempts) == 0 {
+	if len(notPrimary.Attempts) == 0 {
 		t.Error("a non-primary candidate logged no attempt, so the failure could not name it")
 	}
-	if notPrimary.lastMTLSErr == nil {
+	if notPrimary.LastMTLSErr == nil {
 		t.Error("lastMTLSErr = nil, want every candidate's failure kept for diagnostics")
 	}
 }
@@ -788,12 +789,12 @@ func TestExtraDeadCandidateDoesNotEnablePlaintextFallback(t *testing.T) {
 	live := startPlaintextVersionAgent(t)
 
 	plaintextAddrs := []string{}
-	origPlaintext := plaintextConnectFn
-	plaintextConnectFn = func(_ context.Context, address string) (*grpcclient.AgentConnection, error) {
+	origPlaintext := cliDial.ConnectPlaintext
+	cliDial.ConnectPlaintext = func(_ context.Context, address string) (*grpcclient.AgentConnection, error) {
 		plaintextAddrs = append(plaintextAddrs, address)
 		return grpcclient.NewFromConn(nil), nil
 	}
-	t.Cleanup(func() { plaintextConnectFn = origPlaintext })
+	t.Cleanup(func() { cliDial.ConnectPlaintext = origPlaintext })
 
 	candidates := []string{live, deadLoopbackAddr(t, "127.0.0.1")}
 	clientCerts := []config.CertificateInfo{selfSignedCLICert(t, 7)}
@@ -803,15 +804,15 @@ func TestExtraDeadCandidateDoesNotEnablePlaintextFallback(t *testing.T) {
 		wantErr  error
 	}{
 		{"missing identity", nil, nil},
-		{"expected identity", &certs.WendyIdentity{OrgID: 7, EntityType: certs.EntityAsset, EntityID: "42"}, errNoAuthenticatedEndpoint},
+		{"expected identity", &certs.WendyIdentity{OrgID: 7, EntityType: certs.EntityAsset, EntityID: "42"}, agentdial.ErrNoAuthenticatedEndpoint},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plaintextAddrs = nil
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			target := newDialTargetCandidates("orin.local", candidates)
+			target := cliDial.NewTargetCandidates("orin.local", candidates)
 			target.Expected = tc.expected
-			conn, _, err := dialAgentLadderWithCerts(ctx, target, clientCerts)
+			conn, _, err := cliDial.WithCerts(ctx, target, clientCerts)
 			if conn != nil {
 				conn.Close()
 				t.Fatal("connected without an authenticated device identity")
@@ -823,7 +824,7 @@ func TestExtraDeadCandidateDoesNotEnablePlaintextFallback(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, tc.wantErr) || !blocksUnauthenticatedFallback(err) {
+			if !errors.Is(err, tc.wantErr) || !agentdial.BlocksUnauthenticatedFallback(err) {
 				t.Fatalf("err = %v, want %v blocking unauthenticated fallback", err, tc.wantErr)
 			}
 			if len(plaintextAddrs) != 0 {
@@ -867,7 +868,7 @@ func TestAddrFamilyCountsKeepsZonesApartAndFoldsPorts(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			v4, v6 := addrFamilyCounts(c.addrs)
+			v4, v6 := agentdial.AddrFamilyCounts(c.addrs)
 			if v4 != c.v4 || v6 != c.v6 {
 				t.Errorf("addrFamilyCounts(%v) = (%d, %d), want (%d, %d)", c.addrs, v4, v6, c.v4, c.v6)
 			}
@@ -886,7 +887,7 @@ func TestDescribeAddrFamilies(t *testing.T) {
 		{0, 0, "no resolved addresses"},
 	}
 	for _, c := range cases {
-		if got := describeAddrFamilies(c.v4, c.v6); got != c.want {
+		if got := agentdial.DescribeAddrFamilies(c.v4, c.v6); got != c.want {
 			t.Errorf("describeAddrFamilies(%d, %d) = %q, want %q", c.v4, c.v6, got, c.want)
 		}
 	}
@@ -896,12 +897,12 @@ func TestDescribeAddrFamilies(t *testing.T) {
 // them by address, or three addresses read as six places we looked and the tally
 // contradicts the list.
 func TestDescribeDialAttemptsFoldsPortsByAddress(t *testing.T) {
-	attempts := []mtlsAttemptError{
-		{addr: "10.0.0.5:50051", err: errors.New("connection refused")},
-		{addr: "10.0.0.5:50052", err: errors.New("connection refused")},
-		{addr: "[fdc5::1]:50051", err: errors.New("no route to host")},
+	attempts := []agentdial.AttemptError{
+		{Addr: "10.0.0.5:50051", Err: errors.New("connection refused")},
+		{Addr: "10.0.0.5:50052", Err: errors.New("connection refused")},
+		{Addr: "[fdc5::1]:50051", Err: errors.New("no route to host")},
 	}
-	got := describeDialAttempts(attempts)
+	got := agentdial.DescribeDialAttempts(attempts)
 	if len(got) != 2 {
 		t.Fatalf("describeDialAttempts = %v, want one entry per address (2), not per rung", got)
 	}
@@ -918,12 +919,12 @@ func TestDescribeDialAttemptsFoldsPortsByAddress(t *testing.T) {
 // that refused (WDY-3974). Within one port, the last failure still wins.
 func TestDescribeDialAttemptsKeepsEachPortsOutcome(t *testing.T) {
 	notTLS := errors.New(`transport: authentication handshake failed: tls: first record does not look like a TLS handshake`)
-	got := describeDialAttempts([]mtlsAttemptError{
-		{addr: "10.0.0.5:50051", err: errors.New("no route to host")},
-		{addr: "10.0.0.5:50051", err: notTLS},
-		{addr: "10.0.0.5:50052", err: errors.New("connection refused")},
-		{addr: "[fe80::1%en0]:50051", err: errors.New("connection refused")},
-		{addr: "[fe80::1%en0]:50052", err: errors.New("connection refused")},
+	got := agentdial.DescribeDialAttempts([]agentdial.AttemptError{
+		{Addr: "10.0.0.5:50051", Err: errors.New("no route to host")},
+		{Addr: "10.0.0.5:50051", Err: notTLS},
+		{Addr: "10.0.0.5:50052", Err: errors.New("connection refused")},
+		{Addr: "[fe80::1%en0]:50051", Err: errors.New("connection refused")},
+		{Addr: "[fe80::1%en0]:50052", Err: errors.New("connection refused")},
 	})
 	want := []string{
 		"10.0.0.5 (port 50051: answered without TLS; port 50052: connection refused)",
@@ -938,17 +939,17 @@ func TestCondenseDialReasonSurfacesTheTransportCause(t *testing.T) {
 	// The real shape: the two words that matter are at the very end, so a plain
 	// length cap would keep only boilerplate.
 	grpcErr := `rpc error: code = Unavailable desc = connection error: desc = "transport: Error while dialing: dial tcp 10.0.0.5:50051: connect: connection refused"`
-	if got := condenseDialReason(grpcErr); got != "connection refused" {
+	if got := agentdial.CondenseDialReason(grpcErr); got != "connection refused" {
 		t.Errorf("condenseDialReason = %q, want the transport cause", got)
 	}
-	if got := condenseDialReason(`... dial tcp [fdc5::1]:50051: connect: no route to host"`); got != "no route to host" {
+	if got := agentdial.CondenseDialReason(`... dial tcp [fdc5::1]:50051: connect: no route to host"`); got != "no route to host" {
 		t.Errorf("condenseDialReason = %q, want %q", got, "no route to host")
 	}
-	if got := condenseDialReason("connection\n  refused"); got != "connection refused" {
+	if got := agentdial.CondenseDialReason("connection\n  refused"); got != "connection refused" {
 		t.Errorf("condenseDialReason = %q, want the whitespace flattened", got)
 	}
 	// Anything unrecognised still gets flattened and bounded rather than dumped.
-	long := condenseDialReason(strings.Repeat("zq ", 500))
+	long := agentdial.CondenseDialReason(strings.Repeat("zq ", 500))
 	if len([]rune(long)) > 95 {
 		t.Errorf("condenseDialReason returned %d chars, want a bounded clause", len([]rune(long)))
 	}
@@ -960,23 +961,23 @@ func TestDialCandidatesDefaultsToTheSingleAddress(t *testing.T) {
 	setTempConfig(t, &config.Config{})
 	setPinCache(t)
 
-	single := newDialTarget("orin.local", "10.0.0.9:50051")
-	if got := single.dialCandidates(); len(got) != 1 || got[0] != "10.0.0.9:50051" {
+	single := cliDial.NewTarget("orin.local", "10.0.0.9:50051")
+	if got := single.DialCandidates(); len(got) != 1 || got[0] != "10.0.0.9:50051" {
 		t.Fatalf("dialCandidates = %v, want just the single address", got)
 	}
 	if single.Candidates != nil {
 		t.Errorf("Candidates = %v, want nil for a single-address target", single.Candidates)
 	}
 
-	multi := newDialTargetCandidates("orin.local", []string{"10.0.0.9:50051", "10.0.0.8:50051"})
+	multi := cliDial.NewTargetCandidates("orin.local", []string{"10.0.0.9:50051", "10.0.0.8:50051"})
 	if multi.Addr != "10.0.0.9:50051" {
 		t.Errorf("Addr = %q, want the first candidate to stay the primary address", multi.Addr)
 	}
-	if got := multi.dialCandidates(); len(got) != 2 {
+	if got := multi.DialCandidates(); len(got) != 2 {
 		t.Errorf("dialCandidates = %v, want both addresses", got)
 	}
 
-	if got := (dialTarget{}).dialCandidates(); got != nil {
+	if got := (agentdial.Target{}).DialCandidates(); got != nil {
 		t.Errorf("dialCandidates on an empty target = %v, want nil", got)
 	}
 }
@@ -987,28 +988,28 @@ func TestDialCandidatesDefaultsToTheSingleAddress(t *testing.T) {
 func TestConnectWithAutoTLSDiagnostics_PassesAllResolvedCandidatesToLadder(t *testing.T) {
 	setTempConfig(t, &config.Config{})
 
-	origLoad, origLookup, origLadder := deviceCacheLoadFn, osLookupHostFn, dialAgentLadderFn
+	origLoad, origLookup, origLadder := cliDial.LoadCache, cliDial.LookupHost, cliDial.DialTarget
 	t.Cleanup(func() {
-		deviceCacheLoadFn, osLookupHostFn, dialAgentLadderFn = origLoad, origLookup, origLadder
+		cliDial.LoadCache, cliDial.LookupHost, cliDial.DialTarget = origLoad, origLookup, origLadder
 	})
 
 	// Empty cache, so this is the cache-miss resolution path.
 	cachePath := filepath.Join(t.TempDir(), "devices.json")
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
 
-	osLookupHostFn = func(context.Context, string) ([]string, error) {
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) {
 		return []string{"fdc5:7daa::1", "192.168.0.107"}, nil
 	}
 
 	var seen []string
-	dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
-		seen = target.dialCandidates()
+	cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
+		seen = target.DialCandidates()
 		return nil, nil, errors.New("connection refused")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, _, err := connectWithAutoTLSDiagnostics(ctx, "woof.local:50051"); err == nil {
+	if _, _, err := cliDial.Connect(ctx, "woof.local:50051"); err == nil {
 		t.Fatal("expected the dial failure to surface")
 	}
 

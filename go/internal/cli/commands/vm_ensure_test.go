@@ -10,10 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -198,18 +199,18 @@ func TestWaitForSimulatorAgentRetriesPinnedEndpointDuringBoot(t *testing.T) {
 	setTempConfig(t, &config.Config{})
 	cfg := &config.Config{}
 	cfg.SetDevicePin("vm:booting", 1, "cloud", "booting", "")
-	oldLoad, oldDial, oldRecord := loadConfigForPinFn, dialAgentLadderFn, vmRecordHostnameFn
-	t.Cleanup(func() { loadConfigForPinFn, dialAgentLadderFn, vmRecordHostnameFn = oldLoad, oldDial, oldRecord })
-	loadConfigForPinFn = func() (*config.Config, error) { return cfg, nil }
+	oldLoad, oldDial, oldRecord := cliDial.LoadPinConfig, cliDial.DialTarget, vmRecordHostnameFn
+	t.Cleanup(func() { cliDial.LoadPinConfig, cliDial.DialTarget, vmRecordHostnameFn = oldLoad, oldDial, oldRecord })
+	cliDial.LoadPinConfig = func() (*config.Config, error) { return cfg, nil }
 	vmRecordHostnameFn = func(string, string) error { return nil }
 	calls := 0
-	dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		calls++
 		if target.PinKey != "vm:booting" || target.Addr != "127.0.0.1:50103" || target.Expected == nil || target.Expected.EntityID != "booting" {
 			t.Fatalf("boot retry lost pinned target: %+v", target)
 		}
 		if calls == 1 {
-			return nil, nil, fmt.Errorf("booting: %w", errNoAuthenticatedEndpoint)
+			return nil, nil, fmt.Errorf("booting: %w", agentdial.ErrNoAuthenticatedEndpoint)
 		}
 		return &grpcclient.AgentConnection{AgentService: &fakeAgentVersionClient{resp: &agentpb.GetAgentVersionResponse{}}}, nil, nil
 	}
@@ -229,21 +230,21 @@ func TestWaitForSimulatorAgentConnectionFailures(t *testing.T) {
 		failure error
 		timeout bool
 	}{
-		{"unreachable", fmt.Errorf("booting: %w", errNoAuthenticatedEndpoint), true},
-		{"identity mismatch", fmt.Errorf("wrong device: %w", errDeviceIdentityRefused), false},
-		{"TLS rejection", newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate")), false},
-		{"certificate algorithms", newTLSHandshakeRejectedError(errors.New("tls: peer doesn't support any of the certificate's signature algorithms")), false},
-		{"wrong organization", fmt.Errorf("connect: %w", orgMismatchDeviceError{deviceOrg: 42, userOrgs: []int32{1}}), false},
+		{"unreachable", fmt.Errorf("booting: %w", agentdial.ErrNoAuthenticatedEndpoint), true},
+		{"identity mismatch", fmt.Errorf("wrong device: %w", agentdial.ErrDeviceIdentityRefused), false},
+		{"TLS rejection", agentdial.NewTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate")), false},
+		{"certificate algorithms", agentdial.NewTLSHandshakeRejectedError(errors.New("tls: peer doesn't support any of the certificate's signature algorithms")), false},
+		{"wrong organization", fmt.Errorf("connect: %w", agentdial.OrgMismatchDeviceError{DeviceOrg: 42, UserOrgs: []int32{1}}), false},
 		{"unauthenticated", status.Error(codes.Unauthenticated, "certificate expired"), false},
 		{"permission denied", status.Error(codes.PermissionDenied, "access denied"), false},
 		{"agent restarting", status.Error(codes.Unavailable, "connection refused"), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setTempConfig(t, &config.Config{})
-			oldDial := dialAgentLadderFn
-			t.Cleanup(func() { dialAgentLadderFn = oldDial })
+			oldDial := cliDial.DialTarget
+			t.Cleanup(func() { cliDial.DialTarget = oldDial })
 			calls := 0
-			dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+			cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 				calls++
 				return nil, nil, tc.failure
 			}
@@ -280,7 +281,7 @@ func TestAwaitSimulatorKeepsRecoveryErrorWithoutBootLog(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rejection := newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
+	rejection := agentdial.NewTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
 	for _, tc := range []struct {
 		name        string
 		cause       error
@@ -288,8 +289,8 @@ func TestAwaitSimulatorKeepsRecoveryErrorWithoutBootLog(t *testing.T) {
 		unavailable bool
 	}{
 		{"TLS rejection", rejection, false, true},
-		{"identity mismatch", errDeviceIdentityRefused, false, true},
-		{"wrong organization", fmt.Errorf("connect: %w", orgMismatchDeviceError{deviceOrg: 42}), false, true},
+		{"identity mismatch", agentdial.ErrDeviceIdentityRefused, false, true},
+		{"wrong organization", fmt.Errorf("connect: %w", agentdial.OrgMismatchDeviceError{DeviceOrg: 42}), false, true},
 		{"timeout", fmt.Errorf("simulator did not answer: %w", context.DeadlineExceeded), true, true},
 		{"cancelled", context.Canceled, false, false},
 	} {
@@ -302,7 +303,7 @@ func TestAwaitSimulatorKeepsRecoveryErrorWithoutBootLog(t *testing.T) {
 			if got := strings.Contains(err.Error(), "login banner"); got != tc.wantConsole {
 				t.Fatalf("error = %v, want console output %v", err, tc.wantConsole)
 			}
-			if errors.Is(err, errTLSHandshakeRejected) {
+			if errors.Is(err, agentdial.ErrTLSHandshakeRejected) {
 				if !strings.Contains(err.Error(), "wendy device sync-time") || strings.Contains(err.Error(), "wendy auth refresh-certs") {
 					t.Fatalf("TLS rejection missing recovery instructions: %v", err)
 				}

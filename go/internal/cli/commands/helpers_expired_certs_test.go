@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -36,15 +37,15 @@ func certPEM(t *testing.T, until time.Time) string {
 
 func TestCertExpired(t *testing.T) {
 	now := time.Now()
-	if !certExpired(config.CertificateInfo{PemCertificate: certPEM(t, now.Add(-time.Hour))}, now) {
+	if !agentdial.CertExpired(config.CertificateInfo{PemCertificate: certPEM(t, now.Add(-time.Hour))}, now) {
 		t.Error("past NotAfter should be expired")
 	}
-	if certExpired(config.CertificateInfo{PemCertificate: certPEM(t, now.Add(time.Hour))}, now) {
+	if agentdial.CertExpired(config.CertificateInfo{PemCertificate: certPEM(t, now.Add(time.Hour))}, now) {
 		t.Error("future NotAfter should not be expired")
 	}
 	// Unparseable cert is attempted (not treated as expired), so the handshake
 	// can surface the real error.
-	if certExpired(config.CertificateInfo{PemCertificate: "garbage"}, now) {
+	if agentdial.CertExpired(config.CertificateInfo{PemCertificate: "garbage"}, now) {
 		t.Error("unparseable cert should not be reported expired")
 	}
 }
@@ -55,13 +56,13 @@ func TestPreferValidCerts(t *testing.T) {
 	valid := config.CertificateInfo{OrganizationID: 2, PemCertificate: certPEM(t, now.Add(time.Hour))}
 
 	// Drops the expired session when a valid one exists.
-	got := preferValidCerts([]config.CertificateInfo{expired, valid}, now)
+	got := agentdial.PreferValidCerts([]config.CertificateInfo{expired, valid}, now)
 	if len(got) != 1 || got[0].OrganizationID != 2 {
 		t.Fatalf("want only org 2, got %+v", got)
 	}
 
 	// All expired → keep them all so the handshake still errors meaningfully.
-	got = preferValidCerts([]config.CertificateInfo{expired}, now)
+	got = agentdial.PreferValidCerts([]config.CertificateInfo{expired}, now)
 	if len(got) != 1 || got[0].OrganizationID != 1 {
 		t.Fatalf("want fallback to expired cert, got %+v", got)
 	}

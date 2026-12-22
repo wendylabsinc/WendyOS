@@ -1,21 +1,16 @@
 package commands
 
 import (
-	"archive/zip"
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"io"
-	"net/http"
 	"os"
 	"os/signal"
-	"path"
 	"strings"
 	"sync"
 	"syscall"
@@ -27,27 +22,33 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentupgrade"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/enrollflow"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
-	"github.com/wendylabsinc/wendy/go/internal/supervisor"
 	"github.com/wendylabsinc/wendy/go/osimage"
 	"github.com/wendylabsinc/wendy/go/osupdate"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
+
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
+
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	"golang.org/x/term"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
+
 	grpcpeer "google.golang.org/grpc/peer"
-	"google.golang.org/grpc/status"
 )
 
 func newDeviceCmd() *cobra.Command {
@@ -179,7 +180,7 @@ func newDevicePushAgentCmd() *cobra.Command {
 			// binary lands — and the hash check below verifies what runs.
 			unconfirmed := false
 			if err := deviceUpdateUpload(ctx, conn.AgentService, binaryData, sha256Hex); err != nil {
-				if !errors.Is(err, errAgentUpdateUnconfirmed) {
+				if !errors.Is(err, agentupgrade.ErrUnconfirmed) {
 					return fmt.Errorf("uploading agent: %w", err)
 				}
 				unconfirmed = true
@@ -210,7 +211,7 @@ func newDevicePushAgentCmd() *cobra.Command {
 			defer newConn.Close()
 			fmt.Fprintln(os.Stderr, " ready.")
 
-			verified, err := verifyAgentAfterUpdate(ctx, newConn.AgentService, sha256Hex, "", agentVerifyWaitOptions{})
+			verified, err := verifyAgentAfterUpdate(ctx, newConn.AgentService, sha256Hex, "", agentupgrade.VerifyOptions{})
 			if err != nil {
 				return err
 			}
@@ -647,7 +648,7 @@ func newDeviceSetupCmd() *cobra.Command {
 			if provResp.GetProvisioned() != nil {
 				prov := provResp.GetProvisioned()
 				fmt.Printf("Device is already enrolled (org: %s, asset: %d, cloud: %s).\n",
-					orgLabel(prov.GetCloudHost(), prov.GetOrganizationId()), prov.GetAssetId(), prov.GetCloudHost())
+					agentdial.OrgLabel(prov.GetCloudHost(), prov.GetOrganizationId()), prov.GetAssetId(), prov.GetCloudHost())
 			} else {
 				fmt.Println("Device is not enrolled.")
 				if loadCLICert() == nil {
@@ -986,7 +987,7 @@ func runEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConnecti
 
 	identity, name, err := enrollflow.Legacy(ctx, conn, auth, name, orgOverride, cloudaccess.EnsureCloudAccessToken, func() { fmt.Println("Enrolling device...") })
 	if err == nil {
-		fmt.Printf("Device enrolled (org: %s, asset: %s).\n", orgLabel(auth.CloudGRPC, identity.OrgID), identity.EntityID)
+		fmt.Printf("Device enrolled (org: %s, asset: %s).\n", agentdial.OrgLabel(auth.CloudGRPC, identity.OrgID), identity.EntityID)
 	}
 	return identity, name, err
 }
@@ -1182,7 +1183,7 @@ func newDeviceUnenrollCmd() *cobra.Command {
 				if !isInteractiveTerminal() {
 					return fmt.Errorf("unenroll is destructive; pass --yes to confirm when not running interactively")
 				}
-				fmt.Printf("This will unenroll the device (org: %s, asset: %d) and delete its asset in Wendy Cloud.\n", orgLabel(cloudHost, orgID), assetID)
+				fmt.Printf("This will unenroll the device (org: %s, asset: %d) and delete its asset in Wendy Cloud.\n", agentdial.OrgLabel(cloudHost, orgID), assetID)
 				if !confirmDefaultNoFn("Continue?") {
 					fmt.Println("Aborted.")
 					return nil
@@ -1212,7 +1213,7 @@ func newDeviceUnenrollCmd() *cobra.Command {
 				pinErr = fmt.Errorf("device reset, but clearing this CLI's saved identity for it failed: %w; run %s", pinErr, unpinCommandsFor(identityKeys))
 			}
 			retrySelector := (cloudDeviceSelector{Endpoint: cloudConn.Target(), OrgID: orgID, AssetID: assetID}).String()
-			retryCommand := "wendy cloud device unenroll --device " + shellQuoteArg(retrySelector)
+			retryCommand := "wendy cloud device unenroll --device " + agentdial.ShellQuoteArg(retrySelector)
 
 			if jsonOutput {
 				out := map[string]any{
@@ -1244,7 +1245,7 @@ func newDeviceUnenrollCmd() *cobra.Command {
 					// The pins just cleared come back while the asset is listed:
 					// Cloud's roster is authority for seedPinsFromCloudAssets, and
 					// the Cloud-only retry deliberately keeps pins.
-					fmt.Printf("Until then, commands that read Cloud's device list, such as 'wendy cloud discover', pin this device again; if a later connection is refused, run 'wendy device unpin %s'.\n", shellQuoteArg(certs.AssetURN(orgID, assetID)))
+					fmt.Printf("Until then, commands that read Cloud's device list, such as 'wendy cloud discover', pin this device again; if a later connection is refused, run 'wendy device unpin %s'.\n", agentdial.ShellQuoteArg(certs.AssetURN(orgID, assetID)))
 				} else {
 					fmt.Printf("Revoked %d certificate(s) and deleted asset %d from Wendy Cloud.\n", result.CertificatesRevoked, assetID)
 				}
@@ -2102,86 +2103,6 @@ func kvMapFromKeyValues(kvs []*commonpb.KeyValue) map[string]string {
 	return m
 }
 
-type githubReleaseAsset struct {
-	Name               string `json:"name"`
-	BrowserDownloadURL string `json:"browser_download_url"`
-}
-
-type githubReleaseFull struct {
-	TagName    string               `json:"tag_name"`
-	Prerelease bool                 `json:"prerelease"`
-	Assets     []githubReleaseAsset `json:"assets"`
-}
-
-func fetchAgentRelease(nightly bool) (*githubReleaseFull, error) {
-	client := newGitHubAPIClient(30 * time.Second)
-
-	if !nightly {
-		req, err := newGitHubAPIGetRequest(githubReleasesURL)
-		if err != nil {
-			return nil, fmt.Errorf("creating GitHub API request: %w", err)
-		}
-
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("fetching latest release: %w", err)
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("GitHub API returned status %d", resp.StatusCode)
-		}
-
-		var release githubReleaseFull
-		if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-			return nil, fmt.Errorf("decoding release: %w", err)
-		}
-		return &release, nil
-	}
-
-	// For nightly, list releases and find the latest prerelease.
-	req, err := newGitHubAPIGetRequest("https://api.github.com/repos/wendylabsinc/wendy-agent/releases")
-	if err != nil {
-		return nil, fmt.Errorf("creating GitHub API request: %w", err)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetching releases: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API returned status %d", resp.StatusCode)
-	}
-
-	var releases []githubReleaseFull
-	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
-		return nil, fmt.Errorf("decoding releases: %w", err)
-	}
-
-	for _, r := range releases {
-		if r.Prerelease {
-			return &r, nil
-		}
-	}
-
-	return nil, fmt.Errorf("no nightly (prerelease) found")
-}
-
-// downloadReleaseAssetBytes downloads asset and returns its raw bytes,
-// unmodified. Callers that need the extracted linux ELF (rather than the raw
-// tarball) call extractAgentFromTarGz on the result themselves.
-// The transfer has no deadline: it follows imageDownloadPolicy, like an OS
-// image. Every attempt asks GitHub again, so it gets a fresh CDN URL.
-func downloadReleaseAssetBytes(ctx context.Context, asset githubReleaseAsset) ([]byte, error) {
-	var raw downloadBuffer
-	if err := downloadResumable(ctx, asset.BrowserDownloadURL, &raw, 0, nil); err != nil {
-		return nil, fmt.Errorf("downloading asset: %w", err)
-	}
-	return raw, nil
-}
-
 // reconnectAgentAfterRestart re-establishes a connection to the SAME device
 // conn targets, after the agent has restarted. When the connection carries a
 // Reconnect closure (cloud tunnel — pinned to a specific asset id) that is
@@ -2199,7 +2120,7 @@ func reconnectAgentAfterRestart(ctx context.Context, conn *grpcclient.AgentConne
 	}
 	addr := conn.Addr
 	if addr == "" {
-		addr = hostPort(conn.Host, defaultAgentPort)
+		addr = agentdial.HostPort(conn.Host, agentdial.DefaultPort)
 	}
 	return waitForAgentRestartKeyed(ctx, addr, conn.DevicePinKey)
 }
@@ -2440,7 +2361,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 // agent, macOS target), an esc'd picker, or a failed join never blocks the
 // update prompt — a wired device is fine without WiFi.
 func ensureDeviceWiFiForOSUpdate(ctx context.Context, conn *grpcclient.AgentConnection) {
-	if osUpdateThroughCloud(ctx, conn) || isLoopbackHost(conn.Host) {
+	if osUpdateThroughCloud(ctx, conn) || agentdial.IsLoopbackHost(conn.Host) {
 		return
 	}
 	status, err := conn.AgentService.GetWiFiStatus(ctx, &agentpb.GetWiFiStatusRequest{})
@@ -2602,8 +2523,8 @@ func newDeviceUpdateCmd() *cobra.Command {
 					preUpdateVersion = versionResp
 					deviceArch := versionResp.GetCpuArchitecture()
 					if deviceArch != "" {
-						if err := checkLocalAgentArtifact(binaryData, versionResp.GetOs(), deviceArch); err != nil {
-							return err
+						if err := agentupgrade.CheckLocalArtifact(binaryData, versionResp.GetOs(), deviceArch); err != nil {
+							return fmt.Errorf("invalid --binary: %w", err)
 						}
 					}
 				}
@@ -2645,7 +2566,7 @@ func newDeviceUpdateCmd() *cobra.Command {
 				// compares as newest, but an explicit update must overwrite it
 				// with the release, so dev builds never count as current here.
 				agentAlreadyCurrent = !version.IsDev(preUpdateVersion.GetVersion()) &&
-					agentUpdateVerified(preUpdateVersion.GetVersion(), resolvedVer)
+					agentupgrade.VersionMatches(preUpdateVersion.GetVersion(), resolvedVer)
 
 				if !agentAlreadyCurrent {
 					if !jsonOutput {
@@ -2653,14 +2574,14 @@ func newDeviceUpdateCmd() *cobra.Command {
 						if nightly {
 							releaseType = "nightly"
 						}
-						fmt.Println(tui.InfoMessage(fmt.Sprintf("Fetching latest %s agent for %s...", releaseType, agentPlatformLabel(osName, arch))))
+						fmt.Println(tui.InfoMessage(fmt.Sprintf("Fetching latest %s agent for %s...", releaseType, agentupgrade.PlatformLabel(osName, arch))))
 					}
 					var actualAgentVersion string
 					binaryData, actualAgentVersion, _, err = resolveAgentArtifactFn(ctx, osName, arch, nightly)
 					if err != nil {
 						return fmt.Errorf("resolving agent binary: %w", err)
 					}
-					if err := checkDarwinArtifactVersion(osName, resolvedVer, actualAgentVersion); err != nil {
+					if err := agentupgrade.CheckDarwinArtifactVersion(osName, resolvedVer, actualAgentVersion); err != nil {
 						return err
 					}
 				}
@@ -2675,7 +2596,7 @@ func newDeviceUpdateCmd() *cobra.Command {
 				sha256Hash = hex.EncodeToString(h[:])
 				verificationSHA = sha256Hash
 				if strings.EqualFold(preUpdateVersion.GetOs(), "darwin") {
-					verificationSHA, err = darwinAgentExecutableSHA256(binaryData)
+					verificationSHA, err = agentupgrade.DarwinExecutableSHA256(binaryData)
 					if err != nil {
 						return fmt.Errorf("inspecting macOS agent bundle: %w", err)
 					}
@@ -2703,7 +2624,7 @@ func newDeviceUpdateCmd() *cobra.Command {
 				// moment the binary lands, which can drop the stream before its
 				// ack arrives. Reconnect below and verify what the device runs.
 				uploadErr := uploadAgentBinary(ctx, conn.AgentService, binaryData, sha256Hash, jsonOutput)
-				var refused *agentCheckRefusedError
+				var refused *agentupgrade.CheckRefusedError
 				switch {
 				case errors.As(uploadErr, &refused):
 					// Refused before anything switched. The release can wait;
@@ -2716,7 +2637,7 @@ func newDeviceUpdateCmd() *cobra.Command {
 						return uploadErr
 					}
 					fmt.Println(tui.WarningMessage(fmt.Sprintf("%v; the device kept agent %s.", uploadErr, preUpdateVersion.GetVersion())))
-				case uploadErr != nil && !errors.Is(uploadErr, errAgentUpdateUnconfirmed):
+				case uploadErr != nil && !errors.Is(uploadErr, agentupgrade.ErrUnconfirmed):
 					return uploadErr
 				case uploadErr != nil && !jsonOutput:
 					fmt.Println(tui.InfoMessage("The connection dropped before the agent confirmed the update — verifying what the device is running..."))
@@ -2742,7 +2663,7 @@ func newDeviceUpdateCmd() *cobra.Command {
 						if jsonOutput {
 							announce = func() {}
 						}
-						var verdict agentVerdict
+						var verdict agentupgrade.Verdict
 						verdict, conn, err = awaitAgentVerdict(ctx, nil, reconnect, sha256Hash, announce)
 						if err != nil {
 							if jsonOutput {
@@ -2769,7 +2690,7 @@ func newDeviceUpdateCmd() *cobra.Command {
 						// outlast a lingering old agent.
 						requireHash := strings.EqualFold(preUpdateVersion.GetOs(), "darwin")
 						verified, verifyErr := verifyAgentAfterUpdate(ctx, conn.AgentService, verificationSHA, expectedAgentVersion,
-							agentVerifyWaitOptions{
+							agentupgrade.VerifyOptions{
 								Timeout:     restartTimeout,
 								RequireHash: requireHash,
 							})
@@ -2856,202 +2777,14 @@ func newDeviceUpdateCmd() *cobra.Command {
 	return cmd
 }
 
-func checkELFArchitecture(data []byte, deviceArch string) error {
-	// Only amd64 and arm64 are supported targets.
-	switch deviceArch {
-	case "amd64", "arm64":
-		// supported, continue
-	default:
-		return fmt.Errorf("device reports unsupported architecture %q; only amd64 and arm64 are supported", deviceArch)
-	}
-
-	// ELF magic + header fields up to e_machine occupy 20 bytes.
-	if len(data) < 20 {
-		return nil
-	}
-	if data[0] != 0x7f || data[1] != 'E' || data[2] != 'L' || data[3] != 'F' {
-		return nil // not an ELF binary — skip check
-	}
-
-	// Respect EI_DATA (byte 5) when reading the 2-byte e_machine field at offset 18.
-	const (
-		elfDataLittle = 1 // ELFDATA2LSB
-		elfDataBig    = 2 // ELFDATA2MSB
-
-		emX86_64  = 62  // EM_X86_64  → amd64
-		emAArch64 = 183 // EM_AARCH64 → arm64
-	)
-
-	var machine uint16
-	switch data[5] {
-	case elfDataLittle:
-		machine = uint16(data[18]) | uint16(data[19])<<8
-	case elfDataBig:
-		machine = uint16(data[18])<<8 | uint16(data[19])
-	default:
-		return nil // unknown ELF endianness — skip check
-	}
-
-	var binaryArch string
-	switch machine {
-	case emX86_64:
-		binaryArch = "amd64"
-	case emAArch64:
-		binaryArch = "arm64"
-	default:
-		return nil // unrecognised ELF machine type — let the device decide
-	}
-
-	if binaryArch != deviceArch {
-		return fmt.Errorf("binary is %s but device is %s; provide the correct binary with --binary", binaryArch, deviceArch)
-	}
-	return nil
-}
-
-// isZipArchive reports whether data begins with the zip local-file-header
-// magic "PK\x03\x04" (what ditto -c -k produces).
-func isZipArchive(data []byte) bool {
-	return len(data) >= 4 && data[0] == 'P' && data[1] == 'K' && data[2] == 0x03 && data[3] == 0x04
-}
-
-// darwinAgentExecutableSHA256 extracts and hashes the executable the Mac agent
-// will launch from the uploaded app-bundle ZIP. The relaunched agent reports
-// the hash of its mapped executable, making even same-version dev updates
-// distinguishable from the process that performed the on-disk replacement.
-func darwinAgentExecutableSHA256(data []byte) (string, error) {
-	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		return "", fmt.Errorf("opening ZIP: %w", err)
-	}
-
-	var executable *zip.File
-	for _, file := range archive.File {
-		name := path.Clean(strings.TrimPrefix(file.Name, "./"))
-		parts := strings.Split(name, "/")
-		if len(parts) != 4 || !strings.HasSuffix(parts[0], ".app") ||
-			parts[1] != "Contents" || parts[2] != "MacOS" || parts[3] != "WendyAgentMac" {
-			continue
-		}
-		if executable != nil {
-			return "", errors.New("ZIP contains more than one WendyAgentMac executable")
-		}
-		executable = file
-	}
-	if executable == nil {
-		return "", errors.New("ZIP does not contain a top-level WendyAgentMac.app executable")
-	}
-
-	reader, err := executable.Open()
-	if err != nil {
-		return "", fmt.Errorf("opening WendyAgentMac executable: %w", err)
-	}
-	defer reader.Close()
-
-	h := sha256.New()
-	if _, err := io.Copy(h, reader); err != nil {
-		return "", fmt.Errorf("hashing WendyAgentMac executable: %w", err)
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-// isELFBinary reports whether data begins with the ELF magic (0x7f 'E' 'L'
-// 'F'). This only sniffs the container format, not architecture — amd64 and
-// arm64 ELF binaries both match. Architecture is validated separately by
-// checkELFArchitecture.
-func isELFBinary(data []byte) bool {
-	return len(data) >= 4 && data[0] == 0x7f && data[1] == 'E' && data[2] == 'L' && data[3] == 'F'
-}
-
-// isMachOBinary reports the thin and universal Mach-O magic values. A local
-// macOS CLI executable is not a Linux agent binary; accepting it as a generic
-// non-ELF payload would install bytes that systemd cannot execute and strand
-// the device's agent.
-func isMachOBinary(data []byte) bool {
-	if len(data) < 4 {
-		return false
-	}
-	switch string(data[:4]) {
-	case "\xfe\xed\xfa\xce", "\xce\xfa\xed\xfe", // 32-bit thin, big/little endian
-		"\xfe\xed\xfa\xcf", "\xcf\xfa\xed\xfe", // 64-bit thin, big/little endian
-		"\xca\xfe\xba\xbe", "\xbe\xba\xfe\xca", // 32-bit universal, big/little endian
-		"\xca\xfe\xba\xbf", "\xbf\xba\xfe\xca": // 64-bit universal, big/little endian
-		return true
-	default:
-		return false
-	}
-}
-
-// checkLocalAgentArtifact validates a --binary payload against the device OS,
-// so a mismatched artifact (a Linux ELF pushed to a Mac, or a macOS zip pushed
-// to a Linux box) is caught locally instead of failing deep inside the agent's
-// UpdateAgent stream. On darwin only the container format is checked — the
-// Swift agent itself verifies the zip's contents (sha256, codesign) once it
-// lands. On every other OS, architecture validation is delegated unchanged to
-// checkELFArchitecture, which stays lenient toward non-ELF payloads (shell
-// wrapper scripts, etc.).
-func checkLocalAgentArtifact(data []byte, deviceOS, deviceArch string) error {
-	if strings.EqualFold(deviceOS, "darwin") {
-		if isZipArchive(data) {
-			return nil
-		}
-		if isELFBinary(data) {
-			return fmt.Errorf("this device runs macOS; --binary must be the wendy-agent-macos-%s-<version>.zip app bundle "+
-				"(build one with swift/Scripts/Build.sh), not a Linux agent binary", deviceArch)
-		}
-		return errors.New("this device runs macOS; --binary must be a wendy-agent-macos zip app bundle")
-	}
-	if isMachOBinary(data) {
-		osLabel := deviceOS
-		if osLabel == "" {
-			osLabel = "Linux"
-		}
-		return fmt.Errorf("--binary is a macOS Mach-O executable, but this device runs %s; provide the Wendy agent Linux ELF binary", osLabel)
-	}
-
-	if isZipArchive(data) {
-		osLabel := deviceOS
-		if osLabel == "" {
-			osLabel = "linux"
-		}
-		return fmt.Errorf("--binary looks like a macOS agent zip, but this device runs %s; provide the wendy-agent Linux binary", osLabel)
-	}
-	return checkELFArchitecture(data, deviceArch)
-}
-
-type agentRestartWaitOptions struct {
-	InitialDelay time.Duration
-	Timeout      time.Duration
-	PollInterval time.Duration
-}
-
-const (
-	defaultAgentRestartInitialDelay = time.Second
-	defaultAgentRestartTimeout      = 20 * time.Second
-	defaultAgentRestartPollInterval = time.Second
-
-	// darwinAgentRestartTimeout gives the Mac agent longer than a Linux
-	// systemd unit swap: it unzips the app-bundle zip, codesign-verifies it,
-	// atomically swaps it in, and relaunches a GUI app.
-	darwinAgentRestartTimeout = 60 * time.Second
-)
-
-// agentRestartTimeoutFor returns how long awaitAgentRestart should wait for
-// the agent to come back after an upload, based on the device's reported OS.
-func agentRestartTimeoutFor(osName string) time.Duration {
-	if strings.EqualFold(osName, "darwin") {
-		return darwinAgentRestartTimeout
-	}
-	return defaultAgentRestartTimeout
-}
-
-// agentRestartTimeoutForConn is agentRestartTimeoutFor for the device that
+// agentRestartTimeoutForConn is agentupgrade.RestartTimeoutFor for the device that
 // conn reaches. A Cloud tunnel connection (one with a pinned Reconnect) gets at
 // least cloudAgentRestartTimeout, the window its own restart wait
 // (waitForCloudDeviceRestart) is built for. The Linux default is sized for a
 // LAN and would cut that wait short: through Cloud, the new agent must
 // register with the relay again before a tunnel can reach it.
 func agentRestartTimeoutForConn(conn *grpcclient.AgentConnection, osName string) time.Duration {
-	timeout := agentRestartTimeoutFor(osName)
+	timeout := agentupgrade.RestartTimeoutFor(osName)
 	if conn != nil && conn.Reconnect != nil && timeout < cloudAgentRestartTimeout {
 		return cloudAgentRestartTimeout
 	}
@@ -3061,8 +2794,8 @@ func agentRestartTimeoutForConn(conn *grpcclient.AgentConnection, osName string)
 // uploadSpinnerDone keeps "Error:" off the spinner for outcomes the caller
 // goes on from: an unconfirmed upload and a refusal that changed nothing.
 func uploadSpinnerDone(err error) tui.SpinnerDoneMsg {
-	var refused *agentCheckRefusedError
-	if errors.Is(err, errAgentUpdateUnconfirmed) || errors.As(err, &refused) {
+	var refused *agentupgrade.CheckRefusedError
+	if errors.Is(err, agentupgrade.ErrUnconfirmed) || errors.As(err, &refused) {
 		return tui.SpinnerDoneMsg{Result: err}
 	}
 	return tui.SpinnerDoneMsg{Err: err}
@@ -3109,16 +2842,16 @@ func uploadAgentBinary(ctx context.Context, agentService agentpb.WendyAgentServi
 // interactive). Callers pick timeout with agentRestartTimeoutForConn, from the
 // connection the upload went through and the device's reported OS.
 func awaitAgentRestart(ctx context.Context, reconnect func(context.Context) (*grpcclient.AgentConnection, error), timeout time.Duration, jsonOutput bool) (*grpcclient.AgentConnection, error) {
-	opts := agentRestartWaitOptions{Timeout: timeout}
+	opts := agentupgrade.RestartOptions{Timeout: timeout}
 	if isInteractiveTerminal() && !jsonOutput {
 		return runAgentConnectionSpinner(ctx, "Waiting for agent to restart...", func(spinCtx context.Context) (*grpcclient.AgentConnection, error) {
-			return waitForUpdatedAgentReady(spinCtx, reconnect, opts)
+			return agentupgrade.WaitForRestart(spinCtx, reconnect, opts)
 		})
 	}
 	if !jsonOutput {
 		fmt.Println(tui.InfoMessage("Waiting for agent to restart..."))
 	}
-	return waitForUpdatedAgentReady(ctx, reconnect, opts)
+	return agentupgrade.WaitForRestart(ctx, reconnect, opts)
 }
 
 // reapplyBinaryAfterOSUpdate re-uploads the --binary dev agent after an OS
@@ -3132,28 +2865,28 @@ func awaitAgentRestart(ctx context.Context, reconnect func(context.Context) (*gr
 // forwarded to agentRestartTimeoutForConn for the restart-timeout selection; in
 // practice this path is unreachable for darwin (an OS update is refused on
 // Macs before reaching here), so osName is always a Linux-family value.
-func reapplyBinaryAfterOSUpdate(ctx context.Context, priorConn *grpcclient.AgentConnection, osName string, binaryData []byte, sha256Hash string, jsonOutput bool) (agentVerifyResult, error) {
+func reapplyBinaryAfterOSUpdate(ctx context.Context, priorConn *grpcclient.AgentConnection, osName string, binaryData []byte, sha256Hash string, jsonOutput bool) (agentupgrade.VerifyResult, error) {
 	conn, err := awaitAgentRestart(ctx, updatedAgentReconnectFunc(ctx, priorConn), agentRestartTimeoutForConn(priorConn, osName), jsonOutput)
 	if err != nil {
-		return agentVerifyResult{}, err
+		return agentupgrade.VerifyResult{}, err
 	}
 	if conn == nil {
-		return agentVerifyResult{}, errors.New("reconnected to a nil agent connection after the OS update")
+		return agentupgrade.VerifyResult{}, errors.New("reconnected to a nil agent connection after the OS update")
 	}
 	nowSupervised := false
 	if resp, err := conn.AgentService.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{}); err == nil {
 		if note, ok := keptAcrossOSUpdate(resp, sha256Hash); ok {
 			_ = conn.Close()
-			return agentVerifyResult{Version: resp.GetVersion(), Note: note}, nil
+			return agentupgrade.VerifyResult{Version: resp.GetVersion(), Note: note}, nil
 		}
 		nowSupervised = resp.GetSupervision() != nil
 	}
 
 	// An unconfirmed upload is expected here too — the agent restarts as the
 	// binary lands — and the verification below checks what actually runs.
-	if err := uploadAgentBinary(ctx, conn.AgentService, binaryData, sha256Hash, jsonOutput); err != nil && !errors.Is(err, errAgentUpdateUnconfirmed) {
+	if err := uploadAgentBinary(ctx, conn.AgentService, binaryData, sha256Hash, jsonOutput); err != nil && !errors.Is(err, agentupgrade.ErrUnconfirmed) {
 		_ = conn.Close()
-		return agentVerifyResult{}, err
+		return agentupgrade.VerifyResult{}, err
 	}
 
 	reconnectAfter := updatedAgentReconnectFunc(ctx, conn)
@@ -3169,30 +2902,23 @@ func reapplyBinaryAfterOSUpdate(ctx context.Context, priorConn *grpcclient.Agent
 		verdict, verdictConn, err := awaitAgentVerdict(ctx, nil, reconnectAfter, sha256Hash, announce)
 		verdictConn.Close()
 		if err != nil {
-			return agentVerifyResult{}, err
+			return agentupgrade.VerifyResult{}, err
 		}
-		return agentVerifyResult{Version: verdict.Running, HashVerified: true}, nil
+		return agentupgrade.VerifyResult{Version: verdict.Running, HashVerified: true}, nil
 	}
 	readyConn, err := awaitAgentRestart(ctx, reconnectAfter, restartTimeout, jsonOutput)
 	if err != nil {
-		return agentVerifyResult{}, err
+		return agentupgrade.VerifyResult{}, err
 	}
 	if readyConn == nil {
-		return agentVerifyResult{}, errors.New("reconnected to a nil agent connection after the re-apply")
+		return agentupgrade.VerifyResult{}, errors.New("reconnected to a nil agent connection after the re-apply")
 	}
 	defer readyConn.Close()
 
 	// Hash verification catches the failure this path exists for: the updated
 	// image's bundled agent still running instead of the re-applied binary.
-	return verifyAgentAfterUpdate(ctx, readyConn.AgentService, sha256Hash, "", agentVerifyWaitOptions{})
+	return verifyAgentAfterUpdate(ctx, readyConn.AgentService, sha256Hash, "", agentupgrade.VerifyOptions{})
 }
-
-// errAgentUpdateUnconfirmed means the update stream died before the agent
-// reported a verdict. This is NOT a failure signal: the agent restarts itself
-// as soon as the committed binary lands, which can tear down the connection
-// before its ack reaches us (a mid-send io.EOF is the usual symptom). Callers
-// should reconnect and verify what the device now runs instead of aborting.
-var errAgentUpdateUnconfirmed = errors.New("the connection was lost before the agent confirmed the update")
 
 // agentSignaturePathEnv optionally points at a detached signature file for the
 // agent binary being uploaded (e.g. an ML-DSA65 signature over the SHA256 digest
@@ -3211,189 +2937,18 @@ func deviceUpdateUpload(ctx context.Context, agentService agentpb.WendyAgentServ
 		return fmt.Errorf("reading agent signature from %s: %w", agentSignaturePathEnv, err)
 	}
 
-	stream, err := agentService.UpdateAgent(ctx)
-	if err != nil {
-		return fmt.Errorf("starting agent update: %w", err)
-	}
-
-	if err := osupdate.TransferAgent(stream, binaryData, sha256Hash, signature); err != nil {
-		return agentUpdateTerminalError(err)
-	}
-	return nil
+	return agentupgrade.Upload(ctx, agentService, binaryData, sha256Hash, signature)
 }
 
-// agentUpdateTerminalError maps the update stream's terminal Recv error to
-// what the user is told. Transport-level drops (bare io.EOF, Unavailable,
-// Canceled) carry no verdict and map to errAgentUpdateUnconfirmed; a real
-// server status is surfaced with its message, with an actionable hint for the
-// busy-lock FailedPrecondition: usually another OS or agent update is running,
-// but an interrupted update on an older agent can leave the lock held until the
-// device is rebooted.
-func agentUpdateTerminalError(recvErr error) error {
-	if errors.Is(recvErr, io.EOF) {
-		return errAgentUpdateUnconfirmed
+// Keep device-specific recovery advice out of simulator and SDK errors.
+func verifyAgentAfterUpdate(ctx context.Context, service agentpb.WendyAgentServiceClient, hash, expected string, opts agentupgrade.VerifyOptions) (agentupgrade.VerifyResult, error) {
+	result, err := agentupgrade.VerifyAfterUpdate(ctx, service, hash, expected, opts)
+	var mismatch *agentupgrade.VerificationError
+	if errors.As(err, &mismatch) {
+		return result, fmt.Errorf("%w — re-run 'wendy device update'", err)
 	}
-	s, ok := status.FromError(recvErr)
-	if !ok {
-		return fmt.Errorf("receiving update response: %w", recvErr)
-	}
-	switch s.Code() {
-	case codes.Unavailable, codes.Canceled:
-		return fmt.Errorf("%w (%s)", errAgentUpdateUnconfirmed, s.Message())
-	case codes.FailedPrecondition:
-		// The agent names its own cause here, and most have nothing to do with a
-		// half-applied update. Add the reboot hint only where it fits: for the
-		// sysext-overlay refusal a reboot is the one action that makes it worse.
-		if strings.Contains(s.Message(), "update is already in progress") {
-			return fmt.Errorf("%s — another OS or agent update may still be running; wait for it to finish, then retry. "+
-				"If this repeats with nothing running, reboot the device, then retry", s.Message())
-		}
-		switch reason, cause := agentRefusal(s); reason {
-		case supervisor.RefusalCheckFailed:
-			return &agentCheckRefusedError{reason: cause}
-		case supervisor.RefusalUpdatesPaused:
-			return &agentUpdatesPausedError{reason: s.Message()}
-		}
-		// A status that lost its detail on the way still reads as before.
-		if reason, ok := strings.CutPrefix(s.Message(), checkRefusalPrefix); ok {
-			return &agentCheckRefusedError{reason: reason}
-		}
-		for _, p := range agentUpdatesPausedPrefixes {
-			if strings.HasPrefix(s.Message(), p) {
-				return &agentUpdatesPausedError{reason: s.Message()}
-			}
-		}
-		return errors.New(s.Message())
-	default:
-		return fmt.Errorf("agent rejected the update: %s", s.Message())
-	}
+	return result, err
 }
-
-// agentUpdateVerified reports whether the version an agent reports after an
-// update proves the upload landed: the expected release version or anything
-// newer counts. An empty expectation (--binary uploads have no release
-// version) cannot be verified and is accepted.
-func agentUpdateVerified(reported, expected string) bool {
-	if expected == "" {
-		return true
-	}
-	if reported == "" {
-		return false
-	}
-	// CompareVersions ranks dev builds newest, but a device still reporting
-	// a dev build after a RELEASE upload means the swap did not land — the
-	// vacuous pass would hide exactly the silent no-op this check exists
-	// for. A dev expectation (a workflow_dispatch publish can stamp a -dev
-	// version into the manifest) legitimately produces a dev report.
-	if version.IsDev(reported) && !version.IsDev(expected) {
-		return false
-	}
-	return version.CompareVersions(reported, expected) >= 0
-}
-
-// agentVerifyWaitOptions bounds verifyAgentAfterUpdate's retry window for
-// transient RPC errors on a freshly restarted agent. Zero values select the
-// defaults.
-type agentVerifyWaitOptions struct {
-	Timeout      time.Duration
-	PollInterval time.Duration
-	// RequireHash refuses the version-only fallback. macOS uses this because
-	// its executable digest is what proves a new process started, even
-	// when two dev bundles carry the same version string.
-	RequireHash bool
-}
-
-const (
-	defaultAgentVerifyTimeout      = 15 * time.Second
-	defaultAgentVerifyPollInterval = 2 * time.Second
-)
-
-// evaluateAgentUpdateOutcome judges what a freshly restarted agent reports
-// against what the update uploaded. A reported binary hash compared to the
-// uploaded one is definitive in both directions — it is what makes dev pushes
-// provable, since dev builds share identical version strings. Version
-// comparison is only the fallback for agents that cannot report a hash. When
-// requireHash is true (macOS), an empty hash means the old process or a broken
-// replacement answered and is not accepted.
-func evaluateAgentUpdateOutcome(resp *agentpb.GetAgentVersionResponse, uploadedSHA256, expectedVersion string, requireHash bool) error {
-	reportedHash := resp.GetBinarySha256()
-	if reportedHash != "" && uploadedSHA256 != "" {
-		if strings.EqualFold(reportedHash, uploadedSHA256) {
-			return nil
-		}
-		return fmt.Errorf("the device is not running the binary that was uploaded "+
-			"(running sha256 %s, uploaded %s); the update did not apply — re-run 'wendy device update'",
-			reportedHash, uploadedSHA256)
-	}
-	if requireHash {
-		return fmt.Errorf("the updated agent did not report its executable hash; restart was not verified — re-run 'wendy device update'")
-	}
-	if agentUpdateVerified(resp.GetVersion(), expectedVersion) {
-		return nil
-	}
-	return fmt.Errorf("the device still reports agent %s after the update (expected %s); "+
-		"the update did not apply — re-run 'wendy device update'",
-		resp.GetVersion(), expectedVersion)
-}
-
-// agentVerifyResult is what verifyAgentAfterUpdate learned about the agent
-// that answered. HashVerified reports whether the running binary's hash was
-// actually compared and matched — callers must not claim cryptographic proof
-// without it, since a hash-less pre-hash agent can pass the version fallback.
-type agentVerifyResult struct {
-	Version      string
-	HashVerified bool
-	// Note replaces the usual outcome message, e.g. when nothing needed re-applying.
-	Note string
-}
-
-// verifyAgentAfterUpdate polls GetAgentVersion on the freshly restarted agent
-// and returns what it reports, with evaluateAgentUpdateOutcome's verdict as
-// the error. Both RPC errors AND failing verdicts are retried within the
-// window: an agent can accept connections a beat before it serves, and the
-// first reconnect can land on the still-alive OLD agent (it exits ~500ms
-// after committing, longer on darwin), whose response would mis-verdict a
-// successful update. Only the window expiring makes a verdict final.
-// uploadedSHA256 and expectedVersion may each be empty when unknown.
-func verifyAgentAfterUpdate(ctx context.Context, agentService agentpb.WendyAgentServiceClient, uploadedSHA256, expectedVersion string, opts agentVerifyWaitOptions) (agentVerifyResult, error) {
-	if opts.Timeout <= 0 {
-		opts.Timeout = defaultAgentVerifyTimeout
-	}
-	if opts.PollInterval <= 0 {
-		opts.PollInterval = defaultAgentVerifyPollInterval
-	}
-
-	waitCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
-	defer cancel()
-
-	var lastRPCErr, lastVerdictErr error
-	for {
-		resp, err := agentService.GetAgentVersion(waitCtx, &agentpb.GetAgentVersionRequest{})
-		if err == nil {
-			if verdict := evaluateAgentUpdateOutcome(resp, uploadedSHA256, expectedVersion, opts.RequireHash); verdict != nil {
-				lastVerdictErr = verdict
-			} else {
-				return agentVerifyResult{
-					Version:      resp.GetVersion(),
-					HashVerified: uploadedSHA256 != "" && resp.GetBinarySha256() != "",
-				}, nil
-			}
-		} else {
-			lastRPCErr = err
-		}
-		if waitCtx.Err() != nil {
-			break
-		}
-		if err := sleepContext(waitCtx, opts.PollInterval); err != nil {
-			break
-		}
-	}
-	if lastVerdictErr != nil {
-		return agentVerifyResult{}, lastVerdictErr
-	}
-	return agentVerifyResult{}, fmt.Errorf("could not verify the updated agent: %w", lastRPCErr)
-}
-
 func updatedAgentReconnectFunc(ctx context.Context, previous *grpcclient.AgentConnection) func(context.Context) (*grpcclient.AgentConnection, error) {
 	// A connection with a pinned Reconnect (cloud tunnel — bound to the exact
 	// asset id) reconnects through it. Re-running discovery instead would
@@ -3426,7 +2981,7 @@ func updatedAgentReconnectFunc(ctx context.Context, previous *grpcclient.AgentCo
 	if previous != nil && previous.Host != "" {
 		addr := previous.Addr
 		if addr == "" {
-			addr = hostPort(previous.Host, defaultAgentPort)
+			addr = agentdial.HostPort(previous.Host, agentdial.DefaultPort)
 		}
 		return func(waitCtx context.Context) (*grpcclient.AgentConnection, error) {
 			return connectResolvedAgentWithProvisionedHint(waitCtx, previous.Host, addr, func() bool { return false })
@@ -3443,56 +2998,6 @@ func updatedAgentReconnectFunc(ctx context.Context, previous *grpcclient.AgentCo
 	}
 }
 
-func waitForUpdatedAgentReady(ctx context.Context, reconnect func(context.Context) (*grpcclient.AgentConnection, error), opts agentRestartWaitOptions) (*grpcclient.AgentConnection, error) {
-	if opts.InitialDelay <= 0 {
-		opts.InitialDelay = defaultAgentRestartInitialDelay
-	}
-	if opts.Timeout <= 0 {
-		opts.Timeout = defaultAgentRestartTimeout
-	}
-	if opts.PollInterval <= 0 {
-		opts.PollInterval = defaultAgentRestartPollInterval
-	}
-
-	if err := sleepContext(ctx, opts.InitialDelay); err != nil {
-		return nil, err
-	}
-
-	waitCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
-	defer cancel()
-
-	var lastErr error
-	for {
-		conn, err := reconnect(waitCtx)
-		if err == nil {
-			return conn, nil
-		}
-		lastErr = err
-
-		if waitCtx.Err() != nil {
-			break
-		}
-		if err := sleepContext(waitCtx, opts.PollInterval); err != nil {
-			break
-		}
-	}
-
-	if lastErr != nil {
-		return nil, fmt.Errorf("agent did not become reachable after update: %w", lastErr)
-	}
-	return nil, fmt.Errorf("agent did not become reachable after update: %w", waitCtx.Err())
-}
-
 func sleepContext(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return nil
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return agentupgrade.SleepContext(ctx, d)
 }

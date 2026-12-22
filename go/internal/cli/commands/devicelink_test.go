@@ -19,9 +19,9 @@ import (
 
 func stubDeviceLinkDial(t *testing.T, fn func(context.Context, string) (net.Conn, error)) {
 	t.Helper()
-	orig := deviceLinkDialFn
-	t.Cleanup(func() { deviceLinkDialFn = orig })
-	deviceLinkDialFn = fn
+	orig := cliDial.DeviceLinkDial
+	t.Cleanup(func() { cliDial.DeviceLinkDial = orig })
+	cliDial.DeviceLinkDial = fn
 }
 
 // addrConn is a net.Conn reporting a fixed local address.
@@ -158,7 +158,7 @@ func TestLKGPrecheckDialsTheDeviceThroughItsLink(t *testing.T) {
 		return connFrom(t, "169.254.39.227"), nil
 	})
 
-	if !lkgTCPAlive("169.254.198.132:50052") || dialed != "169.254.198.132:50052" {
+	if !cliDial.LkgTCPAlive("169.254.198.132:50052") || dialed != "169.254.198.132:50052" {
 		t.Fatalf("lkgTCPAlive dialed %q; want a live dial of 169.254.198.132:50052", dialed)
 	}
 }

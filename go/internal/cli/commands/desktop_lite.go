@@ -22,8 +22,11 @@ var desktopConnectLite = func(ctx context.Context, provider *providers.MicroWend
 
 func Transport() deviceconnect.Transport {
 	return deviceconnect.Transport{
-		Probes:        NearbyProbes(),
-		Pinned:        func(address string) bool { return newDialTarget(pinKeyForAddr(address), address).pinned() },
+		Probes: NearbyProbes(),
+		Pinned: func(address string) bool {
+			target := cliDial.NewTarget(cliDial.PinKeyForAddr(address), address)
+			return target.Pinned() || target.Err() != nil
+		},
 		DialNamed:     nativeNamed,
 		DialDirect:    nativeDirect,
 		DialEnrolled:  nativeEnrolled,
@@ -64,18 +67,21 @@ func nativeNamed(ctx context.Context, selector string) (*grpcclient.AgentConnect
 }
 
 func nativeEnrolled(ctx context.Context, selector string, auth *config.AuthConfig) (*grpcclient.AgentConnection, error) {
-	target := newDialTarget(pinKeyForAddr(selector), selector)
+	target := cliDial.NewTarget(cliDial.PinKeyForAddr(selector), selector)
+	if target.Err() != nil {
+		return nil, target.Err()
+	}
 	target.RequiresMTLS = true
 	key := "lan:" + selector
 	if target.Expected != nil {
 		key = target.Expected.IdentityKey()
 	}
 	return tunnelsession.Connect(ctx, auth, key, nil, func(ctx context.Context) (*grpcclient.AgentConnection, error) {
-		target.Candidates = resolveAddrCandidates(ctx, selector)
+		target.Candidates = cliDial.ResolveAddrCandidates(ctx, selector)
 		if len(target.Candidates) > 0 {
 			target.Addr = target.Candidates[0]
 		}
-		conn, _, err := dialAgentLadderWithCerts(ctx, target, auth.Certificates)
+		conn, _, err := cliDial.WithCerts(ctx, target, auth.Certificates)
 		return conn, err
 	})
 }

@@ -8,8 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
 
@@ -27,9 +28,9 @@ func seedLKGCache(t *testing.T, e discoverycache.Entry, stale time.Duration) {
 	if err := c.Flush(now); err != nil {
 		t.Fatalf("Flush: %v", err)
 	}
-	orig := deviceCacheLoadFn
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
-	t.Cleanup(func() { deviceCacheLoadFn = orig })
+	orig := cliDial.LoadCache
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
+	t.Cleanup(func() { cliDial.LoadCache = orig })
 }
 
 func TestConnectFastPathStaleEntryZeroResolution(t *testing.T) {
@@ -38,18 +39,18 @@ func TestConnectFastPathStaleEntryZeroResolution(t *testing.T) {
 	}, 3*discoverycache.TTL) // well past the display TTL
 
 	resolverCalls := 0
-	origLookup, origBrowse := osLookupHostFn, lanBrowseFn
-	osLookupHostFn = func(ctx context.Context, host string) ([]string, error) {
+	origLookup, origBrowse := cliDial.LookupHost, cliDial.BrowseLAN
+	cliDial.LookupHost = func(ctx context.Context, host string) ([]string, error) {
 		resolverCalls++
 		return nil, errors.New("resolver must not run on an LKG hit")
 	}
-	lanBrowseFn = func(ctx context.Context, timeout time.Duration) ([]models.LANDevice, error) {
+	cliDial.BrowseLAN = func(ctx context.Context, timeout time.Duration) ([]models.LANDevice, error) {
 		resolverCalls++
 		return nil, errors.New("browse must not run on an LKG hit")
 	}
 	want := &grpcclient.AgentConnection{IsMTLS: true}
-	origLKG := dialAgentLKGFn
-	dialAgentLKGFn = func(ctx context.Context, e discoverycache.Entry, pinKey string) (*grpcclient.AgentConnection, error, lkgOutcome) {
+	origLKG := cliDial.DialCached
+	cliDial.DialCached = func(ctx context.Context, e discoverycache.Entry, pinKey string) (*grpcclient.AgentConnection, error, agentdial.LKGOutcome) {
 		if e.IP != "10.0.0.9" || e.Port != 50052 {
 			t.Errorf("LKG got entry %s:%d, want 10.0.0.9:50052", e.IP, e.Port)
 		}
@@ -58,19 +59,19 @@ func TestConnectFastPathStaleEntryZeroResolution(t *testing.T) {
 		if pinKey != "orin.local" {
 			t.Errorf("LKG pin key = %q, want the requested name %q", pinKey, "orin.local")
 		}
-		return want, nil, lkgConnected
+		return want, nil, agentdial.LkgConnected
 	}
-	origLadder := dialAgentLadderFn
-	dialAgentLadderFn = func(ctx context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	origLadder := cliDial.DialTarget
+	cliDial.DialTarget = func(ctx context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		t.Errorf("general ladder ran despite LKG success (addr %s)", target.Addr)
 		return nil, nil, errors.New("unreachable")
 	}
 	t.Cleanup(func() {
-		osLookupHostFn, lanBrowseFn = origLookup, origBrowse
-		dialAgentLKGFn, dialAgentLadderFn = origLKG, origLadder
+		cliDial.LookupHost, cliDial.BrowseLAN = origLookup, origBrowse
+		cliDial.DialCached, cliDial.DialTarget = origLKG, origLadder
 	})
 
-	conn, _, err := connectWithAutoTLSDiagnostics(context.Background(), "orin.local:50051")
+	conn, _, err := cliDial.Connect(context.Background(), "orin.local:50051")
 	if err != nil || conn != want {
 		t.Fatalf("connect = (%v, %v), want the LKG connection", conn, err)
 	}
@@ -89,24 +90,24 @@ func TestConnectFastPathLKGHandshakeFailedFallsThroughToLadder(t *testing.T) {
 		ID: "dev-1", Hostname: "orin.local", IP: "10.0.0.9", Port: 50052, MTLS: true,
 	}, 0)
 
-	origLKG := dialAgentLKGFn
-	dialAgentLKGFn = func(ctx context.Context, e discoverycache.Entry, pinKey string) (*grpcclient.AgentConnection, error, lkgOutcome) {
-		return nil, nil, lkgHandshakeFailed // host alive, handshake didn't pan out
+	origLKG := cliDial.DialCached
+	cliDial.DialCached = func(ctx context.Context, e discoverycache.Entry, pinKey string) (*grpcclient.AgentConnection, error, agentdial.LKGOutcome) {
+		return nil, nil, agentdial.LkgHandshakeFailed // host alive, handshake didn't pan out
 	}
 	want := &grpcclient.AgentConnection{IsMTLS: true}
 	var ladderAddr string
-	origLadder := dialAgentLadderFn
-	dialAgentLadderFn = func(ctx context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	origLadder := cliDial.DialTarget
+	cliDial.DialTarget = func(ctx context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		ladderAddr = target.Addr
 		return want, nil, nil
 	}
-	origReach := cacheFastPathReachableFn
-	cacheFastPathReachableFn = func(ctx context.Context, conn *grpcclient.AgentConnection, err error) bool { return true }
+	origReach := cliDial.CachedReachable
+	cliDial.CachedReachable = func(ctx context.Context, conn *grpcclient.AgentConnection, err error) bool { return true }
 	t.Cleanup(func() {
-		dialAgentLKGFn, dialAgentLadderFn, cacheFastPathReachableFn = origLKG, origLadder, origReach
+		cliDial.DialCached, cliDial.DialTarget, cliDial.CachedReachable = origLKG, origLadder, origReach
 	})
 
-	conn, _, err := connectWithAutoTLSDiagnostics(context.Background(), "orin.local:50051")
+	conn, _, err := cliDial.Connect(context.Background(), "orin.local:50051")
 	if err != nil || conn != want {
 		t.Fatalf("connect = (%v, %v), want ladder connection after LKG fall-through", conn, err)
 	}
@@ -125,33 +126,33 @@ func TestConnectFastPathLKGDeadTCPFallsThroughToFreshResolution(t *testing.T) {
 		ID: "dev-1", Hostname: "orin.local", IP: "10.0.0.9", Port: 50052, MTLS: true,
 	}, 0)
 
-	origLKG := dialAgentLKGFn
-	dialAgentLKGFn = func(ctx context.Context, e discoverycache.Entry, pinKey string) (*grpcclient.AgentConnection, error, lkgOutcome) {
-		return nil, nil, lkgDeadTCP // cached IP is dead
+	origLKG := cliDial.DialCached
+	cliDial.DialCached = func(ctx context.Context, e discoverycache.Entry, pinKey string) (*grpcclient.AgentConnection, error, agentdial.LKGOutcome) {
+		return nil, nil, agentdial.LkgDeadTCP // cached IP is dead
 	}
-	origLookup, origBrowse := osLookupHostFn, lanBrowseFn
-	osLookupHostFn = func(ctx context.Context, host string) ([]string, error) {
+	origLookup, origBrowse := cliDial.LookupHost, cliDial.BrowseLAN
+	cliDial.LookupHost = func(ctx context.Context, host string) ([]string, error) {
 		return []string{"10.9.9.9"}, nil // fresh resolution finds a new address
 	}
-	lanBrowseFn = func(ctx context.Context, timeout time.Duration) ([]models.LANDevice, error) {
+	cliDial.BrowseLAN = func(ctx context.Context, timeout time.Duration) ([]models.LANDevice, error) {
 		t.Error("mDNS browse ran despite a successful OS resolver hit")
 		return nil, errors.New("must not be reached")
 	}
 	want := &grpcclient.AgentConnection{IsMTLS: true}
 	var ladderAddrs []string
-	origLadder := dialAgentLadderFn
-	dialAgentLadderFn = func(ctx context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	origLadder := cliDial.DialTarget
+	cliDial.DialTarget = func(ctx context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		ladderAddrs = append(ladderAddrs, target.Addr)
 		return want, nil, nil
 	}
-	origReach := cacheFastPathReachableFn
-	cacheFastPathReachableFn = func(ctx context.Context, conn *grpcclient.AgentConnection, err error) bool { return true }
+	origReach := cliDial.CachedReachable
+	cliDial.CachedReachable = func(ctx context.Context, conn *grpcclient.AgentConnection, err error) bool { return true }
 	t.Cleanup(func() {
-		osLookupHostFn, lanBrowseFn = origLookup, origBrowse
-		dialAgentLKGFn, dialAgentLadderFn, cacheFastPathReachableFn = origLKG, origLadder, origReach
+		cliDial.LookupHost, cliDial.BrowseLAN = origLookup, origBrowse
+		cliDial.DialCached, cliDial.DialTarget, cliDial.CachedReachable = origLKG, origLadder, origReach
 	})
 
-	conn, _, err := connectWithAutoTLSDiagnostics(context.Background(), "orin.local:50051")
+	conn, _, err := cliDial.Connect(context.Background(), "orin.local:50051")
 	if err != nil || conn != want {
 		t.Fatalf("connect = (%v, %v), want ladder connection against the resolved address", conn, err)
 	}
@@ -174,39 +175,39 @@ func TestConnectFastPathLKGIneligibleDeadTCPFallsThroughToFreshResolution(t *tes
 	seedLKGCache(t, discoverycache.Entry{
 		ID: "dev-1", Hostname: "pi.local", IP: "10.0.0.7", Port: 50051, MTLS: false,
 	}, 0)
-	origLKG := dialAgentLKGFn
-	dialAgentLKGFn = func(ctx context.Context, e discoverycache.Entry, pinKey string) (*grpcclient.AgentConnection, error, lkgOutcome) {
+	origLKG := cliDial.DialCached
+	cliDial.DialCached = func(ctx context.Context, e discoverycache.Entry, pinKey string) (*grpcclient.AgentConnection, error, agentdial.LKGOutcome) {
 		t.Error("LKG ran for a non-mTLS entry")
-		return nil, nil, lkgDeadTCP
+		return nil, nil, agentdial.LkgDeadTCP
 	}
-	origTCP := tcpDialTimeoutFn
-	tcpDialTimeoutFn = func(network, addr string, timeout time.Duration) (net.Conn, error) {
+	origTCP := cliDial.TCPDial
+	cliDial.TCPDial = func(network, addr string, timeout time.Duration) (net.Conn, error) {
 		return nil, errors.New("no route to host") // pre-check fails: dead
 	}
-	origLookup, origBrowse := osLookupHostFn, lanBrowseFn
-	osLookupHostFn = func(ctx context.Context, host string) ([]string, error) {
+	origLookup, origBrowse := cliDial.LookupHost, cliDial.BrowseLAN
+	cliDial.LookupHost = func(ctx context.Context, host string) ([]string, error) {
 		return []string{"10.9.9.7"}, nil
 	}
-	lanBrowseFn = func(ctx context.Context, timeout time.Duration) ([]models.LANDevice, error) {
+	cliDial.BrowseLAN = func(ctx context.Context, timeout time.Duration) ([]models.LANDevice, error) {
 		t.Error("mDNS browse ran despite a successful OS resolver hit")
 		return nil, errors.New("must not be reached")
 	}
 	want := &grpcclient.AgentConnection{IsMTLS: true}
 	var ladderAddr string
-	origLadder := dialAgentLadderFn
-	dialAgentLadderFn = func(ctx context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	origLadder := cliDial.DialTarget
+	cliDial.DialTarget = func(ctx context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		ladderAddr = target.Addr
 		return want, nil, nil
 	}
-	origReach := cacheFastPathReachableFn
-	cacheFastPathReachableFn = func(ctx context.Context, conn *grpcclient.AgentConnection, err error) bool { return true }
+	origReach := cliDial.CachedReachable
+	cliDial.CachedReachable = func(ctx context.Context, conn *grpcclient.AgentConnection, err error) bool { return true }
 	t.Cleanup(func() {
-		osLookupHostFn, lanBrowseFn = origLookup, origBrowse
-		tcpDialTimeoutFn = origTCP
-		dialAgentLKGFn, dialAgentLadderFn, cacheFastPathReachableFn = origLKG, origLadder, origReach
+		cliDial.LookupHost, cliDial.BrowseLAN = origLookup, origBrowse
+		cliDial.TCPDial = origTCP
+		cliDial.DialCached, cliDial.DialTarget, cliDial.CachedReachable = origLKG, origLadder, origReach
 	})
 
-	conn, _, err := connectWithAutoTLSDiagnostics(context.Background(), "pi.local:50051")
+	conn, _, err := cliDial.Connect(context.Background(), "pi.local:50051")
 	if err != nil || conn != want {
 		t.Fatalf("connect = (%v, %v), want ladder connection against the resolved address", conn, err)
 	}
@@ -223,32 +224,32 @@ func TestConnectFastPathLKGIneligibleLiveTCPUsesCachedIP(t *testing.T) {
 	seedLKGCache(t, discoverycache.Entry{
 		ID: "dev-1", Hostname: "pi.local", IP: "10.0.0.7", Port: 50051, MTLS: false,
 	}, 0)
-	origLKG := dialAgentLKGFn
-	dialAgentLKGFn = func(ctx context.Context, e discoverycache.Entry, pinKey string) (*grpcclient.AgentConnection, error, lkgOutcome) {
+	origLKG := cliDial.DialCached
+	cliDial.DialCached = func(ctx context.Context, e discoverycache.Entry, pinKey string) (*grpcclient.AgentConnection, error, agentdial.LKGOutcome) {
 		t.Error("LKG ran for a non-mTLS entry")
-		return nil, nil, lkgDeadTCP
+		return nil, nil, agentdial.LkgDeadTCP
 	}
-	origTCP := tcpDialTimeoutFn
-	tcpDialTimeoutFn = func(network, addr string, timeout time.Duration) (net.Conn, error) {
+	origTCP := cliDial.TCPDial
+	cliDial.TCPDial = func(network, addr string, timeout time.Duration) (net.Conn, error) {
 		c1, c2 := net.Pipe()
 		go c2.Close()
 		return c1, nil // pre-check succeeds: alive
 	}
 	want := &grpcclient.AgentConnection{IsMTLS: true}
 	var ladderAddr string
-	origLadder := dialAgentLadderFn
-	dialAgentLadderFn = func(ctx context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	origLadder := cliDial.DialTarget
+	cliDial.DialTarget = func(ctx context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		ladderAddr = target.Addr
 		return want, nil, nil
 	}
-	origReach := cacheFastPathReachableFn
-	cacheFastPathReachableFn = func(ctx context.Context, conn *grpcclient.AgentConnection, err error) bool { return true }
+	origReach := cliDial.CachedReachable
+	cliDial.CachedReachable = func(ctx context.Context, conn *grpcclient.AgentConnection, err error) bool { return true }
 	t.Cleanup(func() {
-		tcpDialTimeoutFn = origTCP
-		dialAgentLKGFn, dialAgentLadderFn, cacheFastPathReachableFn = origLKG, origLadder, origReach
+		cliDial.TCPDial = origTCP
+		cliDial.DialCached, cliDial.DialTarget, cliDial.CachedReachable = origLKG, origLadder, origReach
 	})
 
-	conn, _, err := connectWithAutoTLSDiagnostics(context.Background(), "pi.local:50051")
+	conn, _, err := cliDial.Connect(context.Background(), "pi.local:50051")
 	if err != nil || conn != want {
 		t.Fatalf("connect = (%v, %v), want ladder connection", conn, err)
 	}

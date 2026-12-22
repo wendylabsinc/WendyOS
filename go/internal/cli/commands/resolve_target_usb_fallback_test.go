@@ -10,10 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -34,7 +35,7 @@ const (
 // network, the user's config or a real board.
 type usbOnlyDevice struct {
 	// targets is every dial the ladder was handed, in order.
-	targets []dialTarget
+	targets []agentdial.Target
 	// usbLookups counts enumerations of the USB interfaces, which only the
 	// USB-direct fallback makes.
 	usbLookups int
@@ -57,7 +58,7 @@ type usbOnlyDevice struct {
 // stubUSBOnlyDevice installs cfg (given a login for org 7) and a device whose
 // own address fails with primaryErr while a board on USB answers, reporting
 // hostname and proving the identity obs.
-func stubUSBOnlyDevice(t *testing.T, cfg *config.Config, primaryErr error, hostname string, obs observedDeviceIdentity) *usbOnlyDevice {
+func stubUSBOnlyDevice(t *testing.T, cfg *config.Config, primaryErr error, hostname string, obs agentdial.ObservedIdentity) *usbOnlyDevice {
 	t.Helper()
 	restoreDeviceGlobals(t)
 	// Fails the test on a time broadcast, a certificate prompt or a refresh.
@@ -71,12 +72,12 @@ func stubUSBOnlyDevice(t *testing.T, cfg *config.Config, primaryErr error, hostn
 
 	d := &usbOnlyDevice{closed: &recordingCloser{}, brokerSeeds: map[string]*grpcclient.AgentConnection{}}
 	d.conn = &grpcclient.AgentConnection{
-		Host: usbGadgetKey, Addr: usbGadgetMTLSAddr, IsMTLS: obs.mTLS,
+		Host: usbGadgetKey, Addr: usbGadgetMTLSAddr, IsMTLS: obs.MTLS,
 		AgentService: &fakeAgentVersionClient{resp: &agentpb.GetAgentVersionResponse{Hostname: hostname}},
 		ExtraClosers: []io.Closer{d.closed},
 	}
 
-	origLookup, origBrowse, origLadder, origDiscover := osLookupHostFn, lanBrowseFn, dialAgentLadderFn, discoverLANDevices
+	origLookup, origBrowse, origLadder, origDiscover := cliDial.LookupHost, cliDial.BrowseLAN, cliDial.DialTarget, discoverLANDevices
 	origObserve, origFind := observeDeviceIdentityFn, findDeviceByIDFn
 	origCands, origPreDial := usbDirectCandidatesFn, usbDirectPreDialFn
 	origBrokerConnect, origBrokerStart, origUpdate := connectSessionBrokerFn, startSessionBrokerFn, checkAndOfferUpdateFn
@@ -86,7 +87,7 @@ func stubUSBOnlyDevice(t *testing.T, cfg *config.Config, primaryErr error, hostn
 	noticeOut, noSavedIdentityNoticed = &d.notices, map[string]bool{}
 	noSavedIdentityNoticeMu.Unlock()
 	t.Cleanup(func() {
-		osLookupHostFn, lanBrowseFn, dialAgentLadderFn, discoverLANDevices = origLookup, origBrowse, origLadder, origDiscover
+		cliDial.LookupHost, cliDial.BrowseLAN, cliDial.DialTarget, discoverLANDevices = origLookup, origBrowse, origLadder, origDiscover
 		observeDeviceIdentityFn, findDeviceByIDFn = origObserve, origFind
 		usbDirectCandidatesFn, usbDirectPreDialFn = origCands, origPreDial
 		connectSessionBrokerFn, startSessionBrokerFn, checkAndOfferUpdateFn = origBrokerConnect, origBrokerStart, origUpdate
@@ -94,19 +95,19 @@ func stubUSBOnlyDevice(t *testing.T, cfg *config.Config, primaryErr error, hostn
 		noticeOut, noSavedIdentityNoticed = origNotice, origNoticed
 		noSavedIdentityNoticeMu.Unlock()
 	})
-	osLookupHostFn = func(context.Context, string) ([]string, error) { return nil, errors.New("no resolver in test") }
-	lanBrowseFn = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) { return nil, errors.New("no resolver in test") }
+	cliDial.BrowseLAN = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
 	discoverLANDevices = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
 	findDeviceByIDFn = func(context.Context, string) *SelectedDevice { return nil }
 	// The fallback's own connect (connectWithAutoTLS) is the real one, so the
 	// USB connection is keyed exactly as it is outside tests.
-	dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		retry := len(d.targets) > 0
 		d.targets = append(d.targets, target)
 		if target.Addr == usbGadgetAddr || target.Addr == usbGadgetMTLSAddr {
 			// As the ladder of a signed-in CLI marks it: a dial under a key
 			// with no saved identity is a first contact.
-			d.conn.NoSavedIdentity = target.Expected == nil && !target.pinned()
+			d.conn.NoSavedIdentity = target.Expected == nil && !target.Pinned()
 			return d.conn, nil, nil
 		}
 		if d.beforePrimaryFails != nil {
@@ -117,7 +118,7 @@ func stubUSBOnlyDevice(t *testing.T, cfg *config.Config, primaryErr error, hostn
 		}
 		return nil, nil, primaryErr
 	}
-	observeDeviceIdentityFn = func(*grpcclient.AgentConnection) observedDeviceIdentity { return obs }
+	observeDeviceIdentityFn = func(*grpcclient.AgentConnection) agentdial.ObservedIdentity { return obs }
 	usbDirectCandidatesFn = func() []discovery.USBDirectCandidate {
 		d.usbLookups++
 		return []discovery.USBDirectCandidate{{Interface: "gadget", Zone: "gadget"}}
@@ -247,7 +248,7 @@ func TestResolveTargetUSBFallbackNeedsTheRequestedHostname(t *testing.T) {
 func TestResolveTargetDoesNotFallBackToUSB(t *testing.T) {
 	const device, key, addr = "wendy-thor.local", "wendy-thor.local", "wendy-thor.local:50051"
 	offline := errors.New("device offline in test")
-	nothingAnswered := pinnedHostNoAuthenticatedEndpointError(key, []string{addr}, nil, false)
+	nothingAnswered := agentdial.PinnedHostNoAuthenticatedEndpointError(key, []string{addr}, nil, false)
 	saved := map[string]config.DevicePin{"wendy-thor": pinA}
 	for _, tc := range []struct {
 		name    string
@@ -259,14 +260,14 @@ func TestResolveTargetDoesNotFallBackToUSB(t *testing.T) {
 	}{
 		{name: "command cancelled", primary: offline, want: context.Canceled,
 			arrange: func(d *usbOnlyDevice, cancel context.CancelFunc) { d.beforePrimaryFails = cancel }},
-		{name: "another device answered", primary: refuseIdentity("device %q presented another device's identity", key), want: errDeviceIdentityRefused},
+		{name: "another device answered", primary: agentdial.RefuseIdentity("device %q presented another device's identity", key), want: agentdial.ErrDeviceIdentityRefused},
 		{name: "saved binding names no device", primary: certs.ErrExpectedDeviceIdentity, want: certs.ErrExpectedDeviceIdentity},
-		{name: "no login the device accepts", primary: errProvisionedAgentUnauthorized, want: errProvisionedAgentUnauthorized},
-		{name: "enrollment asks to trust the device itself", pins: saved, primary: nothingAnswered, want: errNoAuthenticatedEndpoint,
+		{name: "no login the device accepts", primary: agentdial.ErrProvisionedAgentUnauthorized, want: agentdial.ErrProvisionedAgentUnauthorized},
+		{name: "enrollment asks to trust the device itself", pins: saved, primary: nothingAnswered, want: agentdial.ErrNoAuthenticatedEndpoint,
 			opts: []resolveOption{func(c *resolveConfig) { c.enrollmentTrustRecovery = true }}},
 		// The same answer, reached only once clock recovery dialled again.
-		{name: "enrollment asks to trust the device itself, after a retry", pins: saved, want: errNoAuthenticatedEndpoint,
-			primary: newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate")),
+		{name: "enrollment asks to trust the device itself, after a retry", pins: saved, want: agentdial.ErrNoAuthenticatedEndpoint,
+			primary: agentdial.NewTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate")),
 			opts:    []resolveOption{func(c *resolveConfig) { c.enrollmentTrustRecovery = true }},
 			arrange: func(d *usbOnlyDevice, _ context.CancelFunc) {
 				d.retryErr = nothingAnswered
@@ -368,14 +369,16 @@ func TestResolveTargetReachesTheEnvDeviceOverUSB(t *testing.T) {
 func TestResolveTargetJudgesTheUSBConnectionUnderTheRequestedName(t *testing.T) {
 	const device, addr = "wendy-thor.local", "wendy-thor.local:50051"
 	saved := map[string]config.DevicePin{"wendy-thor": pinA}
-	nothingAnswered := func() error { return pinnedHostNoAuthenticatedEndpointError(device, []string{addr}, nil, false) }
+	nothingAnswered := func() error {
+		return agentdial.PinnedHostNoAuthenticatedEndpointError(device, []string{addr}, nil, false)
+	}
 
 	for _, tc := range []struct {
 		name string
-		obs  observedDeviceIdentity
+		obs  agentdial.ObservedIdentity
 	}{
 		{"another device with the same name", assetObs("99")},
-		{"a board that is no longer enrolled", observedDeviceIdentity{}},
+		{"a board that is no longer enrolled", agentdial.ObservedIdentity{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := stubUSBOnlyDevice(t, &config.Config{DevicePins: saved}, nothingAnswered(), "wendy-thor", tc.obs)
@@ -386,7 +389,7 @@ func TestResolveTargetJudgesTheUSBConnectionUnderTheRequestedName(t *testing.T) 
 				sel.Close()
 				t.Fatal("connected to a board that is not the saved device")
 			}
-			if !errors.Is(err, errDeviceIdentityRefused) {
+			if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 				t.Fatalf("err = %v, want an identity refusal", err)
 			}
 			if d.usbLookups != 1 || !d.closed.closed {
@@ -456,17 +459,17 @@ func TestResolveTargetUSBConnectionIsAFirstContactOnlyForAnUnsavedName(t *testin
 	const device, addr = "wendy-thor.local", "wendy-thor.local:50051"
 	saved := map[string]config.DevicePin{"wendy-thor": pinA}
 	offline := errors.New("device offline in test")
-	nothingAnswered := pinnedHostNoAuthenticatedEndpointError(device, []string{addr}, nil, false)
+	nothingAnswered := agentdial.PinnedHostNoAuthenticatedEndpointError(device, []string{addr}, nil, false)
 	for _, tc := range []struct {
 		name    string
 		pins    map[string]config.DevicePin
 		primary error
-		obs     observedDeviceIdentity
+		obs     agentdial.ObservedIdentity
 		unsaved bool
 	}{
 		{"saved device", saved, nothingAnswered, assetObs("42"), false},
 		{"enrolled board with no saved identity", nil, offline, assetObs("42"), true},
-		{"unenrolled board with no saved identity", nil, offline, observedDeviceIdentity{}, true},
+		{"unenrolled board with no saved identity", nil, offline, agentdial.ObservedIdentity{}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := stubUSBOnlyDevice(t, &config.Config{DevicePins: tc.pins}, tc.primary, "wendy-thor", tc.obs)
@@ -485,13 +488,13 @@ func TestResolveTargetUSBConnectionIsAFirstContactOnlyForAnUnsavedName(t *testin
 			if tc.unsaved {
 				want = 1
 			}
-			if got := d.firstContactNotices(device, tc.obs.mTLS); got != want {
+			if got := d.firstContactNotices(device, tc.obs.MTLS); got != want {
 				t.Errorf("first-contact notices = %d, want %d; printed:\n%s", got, want, d.notices.String())
 			}
 			// Nothing authenticated an unenrolled board, so Wi-Fi credentials
 			// still need the user's consent before they go to it.
-			if got := sel.Agent.UnverifiedPlaintext(); got != !tc.obs.mTLS {
-				t.Errorf("connection treated as unverified plaintext = %v, want %v", got, !tc.obs.mTLS)
+			if got := sel.Agent.UnverifiedPlaintext(); got != !tc.obs.MTLS {
+				t.Errorf("connection treated as unverified plaintext = %v, want %v", got, !tc.obs.MTLS)
 			}
 		})
 	}
@@ -526,7 +529,7 @@ func TestConnectToAgentKeepsAUSBConnectionAsTheRequestedDevice(t *testing.T) {
 
 	t.Run("saved device", func(t *testing.T) {
 		d := stubUSBOnlyDevice(t, &config.Config{DevicePins: saved},
-			pinnedHostNoAuthenticatedEndpointError(device, []string{addr}, nil, false), "wendy-thor", assetObs("42"))
+			agentdial.PinnedHostNoAuthenticatedEndpointError(device, []string{addr}, nil, false), "wendy-thor", assetObs("42"))
 		conn := connect(t, d)
 		if conn.NoSavedIdentity {
 			t.Error("a saved device is marked as having no saved identity")
@@ -614,15 +617,15 @@ func TestKeepAsRequestedDeviceOnlyClearsFirstContactForASavedAuthenticatedDevice
 func TestSignedOutUSBConnectionIsUnverifiedPlaintext(t *testing.T) {
 	setTempConfig(t, &config.Config{})
 	setPinCache(t)
-	origLocal, origPlaintext := dialLocalOperatorFn, plaintextConnectFn
-	t.Cleanup(func() { dialLocalOperatorFn, plaintextConnectFn = origLocal, origPlaintext })
-	dialLocalOperatorFn = func(context.Context, dialTarget, []string) (*grpcclient.AgentConnection, localDialResult, error) {
-		return nil, localDialResult{}, nil
+	origLocal, origPlaintext := cliDial.DialLocal, cliDial.ConnectPlaintext
+	t.Cleanup(func() { cliDial.DialLocal, cliDial.ConnectPlaintext = origLocal, origPlaintext })
+	cliDial.DialLocal = func(context.Context, agentdial.Target, []string) (*grpcclient.AgentConnection, agentdial.LocalDialResult, error) {
+		return nil, agentdial.LocalDialResult{}, nil
 	}
-	plaintextConnectFn = func(_ context.Context, addr string) (*grpcclient.AgentConnection, error) {
+	cliDial.ConnectPlaintext = func(_ context.Context, addr string) (*grpcclient.AgentConnection, error) {
 		return &grpcclient.AgentConnection{Addr: addr}, nil
 	}
-	conn, _, err := dialAgentLadderWithCerts(context.Background(), newDialTarget(usbGadgetKey, usbGadgetAddr), nil)
+	conn, _, err := cliDial.WithCerts(context.Background(), cliDial.NewTarget(usbGadgetKey, usbGadgetAddr), nil)
 	if err != nil || !conn.UnverifiedPlaintext() {
 		t.Fatalf("unverified plaintext = %v, err = %v; want the mark a signed-in CLI leaves", conn.UnverifiedPlaintext(), err)
 	}

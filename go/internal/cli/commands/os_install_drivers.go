@@ -13,9 +13,11 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/osimage"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -144,7 +146,7 @@ var dialInstallDriverDevice = connectWithAutoTLS
 // USB path only returns a device reporting the same hostname.
 func connectInstallDriverDevice(ctx context.Context, host string) (*grpcclient.AgentConnection, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	conn, err := dialInstallDriverDevice(dialCtx, net.JoinHostPort(host+".local", strconv.Itoa(defaultAgentPort)))
+	conn, err := dialInstallDriverDevice(dialCtx, net.JoinHostPort(host+".local", strconv.Itoa(agentdial.DefaultPort)))
 	cancel()
 	if err == nil {
 		return conn, nil
@@ -210,7 +212,7 @@ func (p *osInstallDrivers) checkDevice(ctx context.Context, conn *grpcclient.Age
 	if err != nil {
 		return err
 	}
-	if normalizeMDNSHost(v.GetHostname()) != host || v.GetDeviceType() != p.deviceType {
+	if agentdial.NormalizeMDNSHost(v.GetHostname()) != host || v.GetDeviceType() != p.deviceType {
 		return fmt.Errorf("device identity does not match the requested hostname and board")
 	}
 	dl, err := conn.DriverService.ListDrivers(ctx, &agentpbv2.ListDriversRequest{})

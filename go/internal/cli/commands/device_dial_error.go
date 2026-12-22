@@ -6,6 +6,7 @@ import (
 	"net"
 	"strings"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -82,7 +83,7 @@ func isMDNSAddress(addr string) bool {
 	if h, _, err := net.SplitHostPort(addr); err == nil {
 		host = h
 	}
-	return isMDNSShapedHost(host)
+	return agentdial.IsMDNSShapedHost(host)
 }
 
 // DeviceDialErrorClass classifies an error from a failed device connection,

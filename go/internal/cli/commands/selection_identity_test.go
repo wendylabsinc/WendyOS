@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -83,10 +83,10 @@ func TestEnrollmentSavesOriginalSelectedHostname(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer next.Close()
-	if expectedIdentityFor("cloud-name") == nil {
+	if cliDial.ExpectedIdentityFor("cloud-name") == nil {
 		t.Fatal("verified enrollment did not save its Cloud name")
 	}
-	if expectedIdentityFor("localhost") == nil {
+	if cliDial.ExpectedIdentityFor("localhost") == nil {
 		t.Fatalf("successful enrollment forgot original selected hostname; prior Host=%q Addr=%q", target.Agent.Host, target.Agent.Addr)
 	}
 }

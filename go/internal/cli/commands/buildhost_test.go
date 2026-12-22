@@ -4,17 +4,18 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/wendylabsinc/wendy/go/remotebuild"
 	"io"
 	"os/exec"
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/remotebuild"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -460,7 +461,7 @@ func TestConnectedTargetAgentPortUsesEndpointThatAnswered(t *testing.T) {
 	}{
 		{name: "IPv4 custom port", addr: "192.0.2.10:51002", want: 51002},
 		{name: "IPv6 custom port", addr: "[fe80::1%en0]:52002", want: 52002},
-		{name: "cloud default", addr: "", want: uint32(defaultAgentPort + agentMTLSPortOffset)},
+		{name: "cloud default", addr: "", want: uint32(agentdial.DefaultPort + agentdial.MTLSPortOffset)},
 		{name: "missing port", addr: "192.0.2.10", wantErr: true},
 		{name: "malformed mesh selector", addr: "mesh://invalid/device", wantErr: true},
 		{name: "mesh selector without broker", addr: "mesh://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222", wantErr: true},

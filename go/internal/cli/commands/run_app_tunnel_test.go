@@ -19,8 +19,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -540,9 +540,9 @@ func TestResolveHookRouteLeavesRoutedTargetsAlone(t *testing.T) {
 		}
 	})
 	t.Run("mesh", func(t *testing.T) {
-		originalLookup := osLookupHostFn
-		t.Cleanup(func() { osLookupHostFn = originalLookup })
-		osLookupHostFn = func(context.Context, string) ([]string, error) { return []string{"10.99.0.7"}, nil }
+		originalLookup := cliDial.LookupHost
+		t.Cleanup(func() { cliDial.LookupHost = originalLookup })
+		cliDial.LookupHost = func(context.Context, string) ([]string, error) { return []string{"10.99.0.7"}, nil }
 		conn := &grpcclient.AgentConnection{Host: "Dev Kit", MeshHost: "device-7.mesh.wendy.internal", Reconnect: neverReconnect, AgentService: agent()}
 		var route hookRoute
 		var ok bool

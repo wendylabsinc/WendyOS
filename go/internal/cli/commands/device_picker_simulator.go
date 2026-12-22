@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
@@ -212,7 +214,7 @@ func nextSimulatorName(existing []vm.Status) string {
 // is how the Cloud tab signals its one-time discovery start.
 func (m simulatorPickerModel) refreshCmd() tea.Cmd {
 	return func() tea.Msg {
-		statuses, err := vmStatusesFn()
+		statuses, err := cliDial.VMStatuses()
 		var robots map[string]simulatorRobotInfo
 		if err == nil {
 			robots = readSimulatorRobots(m.ctx, statuses)
@@ -269,7 +271,7 @@ func simulatorRowsWithRobots(statuses []vm.Status, robots map[string]simulatorRo
 		choice.RobotKind, choice.RobotState = robot.Kind, robot.State
 		items = append(items, tui.PickerItem{
 			Name:       st.Name,
-			DedupKey:   vmDeviceIDPrefix + st.Name,
+			DedupKey:   agentdial.VMDeviceIDPrefix + st.Name,
 			Type:       vmStateLabel(st),
 			Address:    choice.Address,
 			OSVersion:  st.Meta.ImageVersion,

@@ -4,8 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -13,7 +14,7 @@ import (
 func TestVMIdentityUsesNameNotLoopbackOrPort(t *testing.T) {
 	stubLoopbackVMs(t, nil)
 	for alias, want := range map[string]string{"vm:one": "vm:one", "vm:two": "vm:two", "sim": "vm:sim", "simulator": "vm:sim", "127.0.0.1:50100": "127.0.0.1"} {
-		if got := pinKeyForAddr(alias); got != want {
+		if got := cliDial.PinKeyForAddr(alias); got != want {
 			t.Fatalf("pin key for %s = %s, want %s", alias, got, want)
 		}
 	}
@@ -21,21 +22,21 @@ func TestVMIdentityUsesNameNotLoopbackOrPort(t *testing.T) {
 	cfg.SetDevicePin("127.0.0.1", 1, "cloud", "old-container", "")
 	cfg.SetDevicePin("vm:one", 1, "cloud", "one", "")
 	cfg.SetDevicePin("vm:two", 1, "cloud", "two", "")
-	oldLoad, oldDial := loadConfigForPinFn, dialAgentLadderFn
-	t.Cleanup(func() { loadConfigForPinFn, dialAgentLadderFn = oldLoad, oldDial })
-	loadConfigForPinFn = func() (*config.Config, error) { return cfg, nil }
+	oldLoad, oldDial := cliDial.LoadPinConfig, cliDial.DialTarget
+	t.Cleanup(func() { cliDial.LoadPinConfig, cliDial.DialTarget = oldLoad, oldDial })
+	cliDial.LoadPinConfig = func() (*config.Config, error) { return cfg, nil }
 	for _, tc := range []struct{ name, addr, asset string }{
 		{"one", "127.0.0.1:50053", "one"},
 		{"one", "127.0.0.1:50100", "one"},
 		{"two", "127.0.0.1:50053", "two"},
 		{"fresh", "127.0.0.1:50051", ""},
 	} {
-		dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+		cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 			if target.PinKey != "vm:"+tc.name || target.Addr != tc.addr {
 				t.Fatalf("wrong target: %+v", target)
 			}
 			if tc.asset == "" {
-				if target.pinned() {
+				if target.Pinned() {
 					t.Fatal("fresh VM inherited localhost pin")
 				}
 			} else if target.Expected == nil || target.Expected.EntityID != tc.asset {
@@ -54,13 +55,13 @@ func TestVMIdentityUsesNameNotLoopbackOrPort(t *testing.T) {
 func TestVMReconnectPreservesAliasAndFullEndpoint(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.SetDevicePin("127.0.0.1", 1, "cloud", "unrelated-container", "")
-	oldLoad, oldDial := loadConfigForPinFn, dialAgentLadderFn
-	t.Cleanup(func() { loadConfigForPinFn, dialAgentLadderFn = oldLoad, oldDial })
-	loadConfigForPinFn = func() (*config.Config, error) { return cfg, nil }
+	oldLoad, oldDial := cliDial.LoadPinConfig, cliDial.DialTarget
+	t.Cleanup(func() { cliDial.LoadPinConfig, cliDial.DialTarget = oldLoad, oldDial })
+	cliDial.LoadPinConfig = func() (*config.Config, error) { return cfg, nil }
 	calls := 0
-	dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		calls++
-		if target.PinKey != "vm:second" || target.Addr != "127.0.0.1:50103" || target.pinned() {
+		if target.PinKey != "vm:second" || target.Addr != "127.0.0.1:50103" || target.Pinned() {
 			t.Fatalf("reconnect lost VM identity: %+v", target)
 		}
 		return &grpcclient.AgentConnection{Host: "127.0.0.1", Addr: target.Addr,
@@ -92,13 +93,13 @@ func TestVMReconnectPreservesAliasAndFullEndpoint(t *testing.T) {
 	// An identity change after an update must fail immediately, not retry via
 	// generic localhost discovery or an unauthenticated connection.
 	cfg.SetDevicePin("vm:second", 1, "cloud", "second", "")
-	dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		if target.Expected == nil || target.Expected.EntityID != "second" {
 			t.Fatalf("lost expected identity: %+v", target)
 		}
-		return nil, nil, &deviceIdentityRefusalError{msg: "changed identity"}
+		return nil, nil, &agentdial.DeviceIdentityRefusalError{Msg: "changed identity"}
 	}
-	if _, err := reconnectAgentAfterRestart(context.Background(), conn); !blocksUnauthenticatedFallback(err) {
+	if _, err := reconnectAgentAfterRestart(context.Background(), conn); !agentdial.BlocksUnauthenticatedFallback(err) {
 		t.Fatalf("did not retain identity refusal: %v", err)
 	}
 }

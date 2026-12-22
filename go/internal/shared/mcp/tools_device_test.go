@@ -259,6 +259,8 @@ func TestDeviceInfo_NPU(t *testing.T) {
 }
 
 func TestDeviceList_LocalOnlyNeedsNoCloudLogin(t *testing.T) {
+	// The local mesh directory can contain observations from earlier runs.
+	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
 	srv := New(&config.Config{}, nil)
 	result, err := srv.callTool(context.Background(), "device_list", nil)
 	if err != nil {

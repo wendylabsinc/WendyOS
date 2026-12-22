@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentupgrade"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -129,7 +130,7 @@ func TestStableUpdateTakesANightlyAgentBackWithTheOS(t *testing.T) {
 			var asked bool
 			performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
 				asked = true
-				return "", agentUpdateTerminalError(status.Error(codes.FailedPrecondition, "an agent update is being verified; retry in a few minutes"))
+				return "", agentupgrade.TerminalError(status.Error(codes.FailedPrecondition, "an agent update is being verified; retry in a few minutes"))
 			}
 			device := &prImageDevice{agentVersion: "2026.12.19-212814", running: channelNightly, image: channelRelease, osVersion: "WendyOS-" + channelRelease}
 			if tc.running != "" {
@@ -264,7 +265,7 @@ func TestReleaseAgentLostAcknowledgement(t *testing.T) {
 					device.agent = "new-sha"
 					device.mu.Unlock()
 				}
-				return "new-sha", errAgentUpdateUnconfirmed
+				return "new-sha", agentupgrade.ErrUnconfirmed
 			}
 			out, err := runPRUpdate(t, device, newOSUpdateCmd)
 			if err != nil || !called || strings.Contains(out, "agent update outcome is unknown") == landed || strings.Contains(out, "kept agent") {

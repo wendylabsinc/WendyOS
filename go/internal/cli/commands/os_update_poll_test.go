@@ -9,7 +9,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -70,9 +72,9 @@ func startOSUpdatePollServer(t *testing.T, server *osUpdatePollServer) func() *g
 		return &grpcclient.AgentConnection{Conn: cc, AgentService: agentpb.NewWendyAgentServiceClient(cc)}
 	}
 	t.Setenv("WENDY_AGENT_SOCKET", "")
-	previous := dialAgentLadderFn
-	t.Cleanup(func() { dialAgentLadderFn = previous })
-	dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+	previous := cliDial.DialTarget
+	t.Cleanup(func() { cliDial.DialTarget = previous })
+	cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		return connect(), nil, nil
 	}
 	return connect

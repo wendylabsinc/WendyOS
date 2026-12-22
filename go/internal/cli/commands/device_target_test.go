@@ -7,8 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 // restoreDeviceGlobals snapshots the package globals device resolution reads,
@@ -211,12 +212,12 @@ func TestConnectToAgentRejectsNumericDeviceBeforeDialling(t *testing.T) {
 	stubNonInteractive(t)
 	setTempConfig(t, &config.Config{})
 	deviceFlag, jsonOutput = "283", false
-	origLadder := dialAgentLadderFn
-	dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+	origLadder := cliDial.DialTarget
+	cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		t.Error("dialled a numeric device name; it must be rejected before any connection attempt")
 		return nil, nil, errors.New("unreachable in test")
 	}
-	t.Cleanup(func() { dialAgentLadderFn = origLadder })
+	t.Cleanup(func() { cliDial.DialTarget = origLadder })
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if _, err := connectToAgent(ctx, NonInteractive()); !errors.Is(err, errInvalidDeviceName) {

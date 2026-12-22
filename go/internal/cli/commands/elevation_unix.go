@@ -256,7 +256,7 @@ func ensureThorRootAccess(mayChoosePrivate bool) error {
 	if mayChoosePrivate {
 		// sudo can read the user's owner key but cannot create it for them.
 		// Only a private install needs the key; choosing it reports any error.
-		_, _ = localOperatorKeyFn()
+		_, _ = cliDial.LocalOperatorKey()
 	}
 	createElevatedRunDirs()
 	argv := append([]string{"sudo"}, buildSudoReexecArgs(self, os.Args[1:])...)

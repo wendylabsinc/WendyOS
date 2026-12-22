@@ -4,16 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/bootwatch"
 	"io"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/bootwatch"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -328,7 +329,7 @@ func (r deviceRebooter) watcher() bootwatch.Watcher {
 		Now: r.now, Wait: r.wait, Interval: rebootProbeInterval,
 		Probe: func(ctx context.Context) (*uint64, bool, error) {
 			up, err := r.uptime(ctx)
-			if errors.Is(err, errDeviceIdentityRefused) {
+			if errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 				return nil, false, err
 			}
 			return up, err == nil, nil
@@ -343,7 +344,7 @@ func awaitShutdown(ctx context.Context, r deviceRebooter, requestedAt time.Time,
 		return fmt.Errorf("%s rebooted back into its OS instead of into forced-recovery mode", r.label)
 	case errors.Is(err, bootwatch.ErrSameBoot):
 		return fmt.Errorf("the reboot was accepted, but %s kept answering from the boot it was already in for %s. The host may have refused the reboot", r.label, timeout)
-	case err != nil && !errors.Is(err, errDeviceIdentityRefused):
+	case err != nil && !errors.Is(err, agentdial.ErrDeviceIdentityRefused):
 		return fmt.Errorf("waiting for %s to go down: %w", r.label, err)
 	default:
 		return err
@@ -357,7 +358,7 @@ func awaitNewBoot(ctx context.Context, r deviceRebooter, requestedAt time.Time, 
 		return nil, fmt.Errorf("%s went down for the reboot but has not come back after %s. Check its power and network, then look for it with 'wendy discover'", r.label, timeout)
 	case errors.Is(err, bootwatch.ErrSameBoot):
 		return nil, fmt.Errorf("the reboot was accepted, but the CLI did not see %s restart within %s: it kept answering from the boot it was already in. The host may have refused the reboot", r.label, timeout)
-	case err != nil && !errors.Is(err, errDeviceIdentityRefused):
+	case err != nil && !errors.Is(err, agentdial.ErrDeviceIdentityRefused):
 		return nil, fmt.Errorf("waiting for %s to come back online: %w", r.label, err)
 	default:
 		return up, err

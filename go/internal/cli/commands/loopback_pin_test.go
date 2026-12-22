@@ -15,12 +15,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -28,12 +29,12 @@ import (
 // port on 127.0.0.1, for both views of the VM store the pin code reads.
 func stubLoopbackVMs(t *testing.T, byPort map[int]string) {
 	t.Helper()
-	origName, origPort := loopbackVMNameFn, runningVMAgentPortFn
-	loopbackVMNameFn = func(port int) (string, bool) {
+	origName, origPort := cliDial.LoopbackVM, cliDial.VMPort
+	cliDial.LoopbackVM = func(port int) (string, bool) {
 		name, ok := byPort[port]
 		return name, ok
 	}
-	runningVMAgentPortFn = func(name string) (int, bool) {
+	cliDial.VMPort = func(name string) (int, bool) {
 		for port, n := range byPort {
 			if n == name {
 				return port, true
@@ -41,13 +42,13 @@ func stubLoopbackVMs(t *testing.T, byPort map[int]string) {
 		}
 		return 0, false
 	}
-	t.Cleanup(func() { loopbackVMNameFn, runningVMAgentPortFn = origName, origPort })
+	t.Cleanup(func() { cliDial.LoopbackVM, cliDial.VMPort = origName, origPort })
 }
 
 var pinA, pinB = config.DevicePin{OrgID: 7, CloudGRPC: "grpc.a.sh:443", AssetID: "42"}, config.DevicePin{OrgID: 7, CloudGRPC: "grpc.a.sh:443", AssetID: "43"}
 
-func assetObs(asset string) observedDeviceIdentity {
-	return observedDeviceIdentity{mTLS: true, orgID: 7, assetID: asset}
+func assetObs(asset string) agentdial.ObservedIdentity {
+	return agentdial.ObservedIdentity{MTLS: true, OrgID: 7, AssetID: asset}
 }
 
 // mainPinKeyForAddr is pinKeyForAddr exactly as origin/main shipped it, before
@@ -55,7 +56,7 @@ func assetObs(asset string) observedDeviceIdentity {
 // held to.
 func mainPinKeyForAddr(addr string) string {
 	if name, matched, err := simulatorName(addr); err == nil && matched {
-		return vmDeviceIDPrefix + name
+		return agentdial.VMDeviceIDPrefix + name
 	}
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -69,15 +70,15 @@ func mainPinKeyForAddr(addr string) string {
 // bare host, exactly as main did.
 func TestPinKeyDerivationKeysOnlyARunningVMsForward(t *testing.T) {
 	calls := 0
-	orig := loopbackVMNameFn
-	loopbackVMNameFn = func(port int) (string, bool) {
+	orig := cliDial.LoopbackVM
+	cliDial.LoopbackVM = func(port int) (string, bool) {
 		calls++
 		if port == 50151 {
 			return "dev", true
 		}
 		return "", false
 	}
-	t.Cleanup(func() { loopbackVMNameFn = orig })
+	t.Cleanup(func() { cliDial.LoopbackVM = orig })
 
 	for addr, want := range map[string]string{
 		"127.0.0.1:50151": "vm:dev",
@@ -105,19 +106,19 @@ func TestPinKeyDerivationKeysOnlyARunningVMsForward(t *testing.T) {
 		"vm:dev":           "vm:dev",
 		"sim":              "vm:sim",
 	} {
-		if got := pinKeyForAddr(addr); got != want {
+		if got := cliDial.PinKeyForAddr(addr); got != want {
 			t.Errorf("pinKeyForAddr(%q) = %q, want %q", addr, got, want)
 		}
 		// Every address but the VM's own forward keys exactly as main keyed it.
 		if addr != "127.0.0.1:50151" {
-			if got, main := pinKeyForAddr(addr), mainPinKeyForAddr(addr); got != main {
+			if got, main := cliDial.PinKeyForAddr(addr), mainPinKeyForAddr(addr); got != main {
 				t.Errorf("pinKeyForAddr(%q) = %q, main keyed it %q", addr, got, main)
 			}
 		}
 	}
 	calls = 0
 	for _, addr := range []string{"localhost:50151", "[::1]:50151", "127.0.0.2:50151", "127.0.0.1.:50151", " 127.0.0.1:50151", "127.0.0.1"} {
-		pinKeyForAddr(addr)
+		cliDial.PinKeyForAddr(addr)
 	}
 	if calls != 0 {
 		t.Errorf("the VM store was consulted %d times for addresses QEMU's forward never answers", calls)
@@ -130,7 +131,7 @@ func TestPinKeyDerivationKeysOnlyARunningVMsForward(t *testing.T) {
 		"[fe80::1%en0]:50051":   "fe80::1%en0",
 		"wendyos-thor.local:99": "wendyos-thor.local",
 	} {
-		if got := pinKeyForAddr(addr); got != want {
+		if got := cliDial.PinKeyForAddr(addr); got != want {
 			t.Errorf("non-loopback pinKeyForAddr(%q) = %q, want %q (must be unchanged)", addr, got, want)
 		}
 	}
@@ -138,16 +139,16 @@ func TestPinKeyDerivationKeysOnlyARunningVMsForward(t *testing.T) {
 		t.Errorf("the VM store was consulted %d times for non-loopback addresses", calls)
 	}
 	for _, addr := range []string{"127.0.0.1:50051", "localhost:50051", "127.0.0.1:50151"} {
-		if pinKeyForAddr(addr) == "" {
+		if cliDial.PinKeyForAddr(addr) == "" {
 			t.Errorf("pinKeyForAddr(%q) is empty; that would disarm the downgrade guard", addr)
 		}
 	}
 }
 
 func TestRunningVMOnLoopbackPort(t *testing.T) {
-	orig := vmStatusesFn
-	t.Cleanup(func() { vmStatusesFn = orig })
-	vmStatusesFn = func() ([]vm.Status, error) {
+	orig := cliDial.VMStatuses
+	t.Cleanup(func() { cliDial.VMStatuses = orig })
+	cliDial.VMStatuses = func() ([]vm.Status, error) {
 		return []vm.Status{
 			{Name: "dev", Exists: true, Running: true, State: vm.State{Name: "dev", AgentPort: 50151, NetMode: vm.NetUser}},
 			{Name: "stopped", Exists: true, Meta: vm.Meta{Name: "stopped", AgentPort: 50051}},
@@ -157,22 +158,22 @@ func TestRunningVMOnLoopbackPort(t *testing.T) {
 	// Only the plaintext agent port names the VM: a dial at AgentPort+1 also
 	// tries AgentPort+2, which QEMU does not forward.
 	for port, want := range map[int]string{50151: "dev", 50152: "", 50051: "", 50061: "", 50153: ""} {
-		got, ok := runningVMOnLoopbackPort(port)
+		got, ok := cliDial.RunningVMOnLoopbackPort(port)
 		if got != want || ok != (want != "") {
 			t.Errorf("runningVMOnLoopbackPort(%d) = (%q, %v), want %q", port, got, ok, want)
 		}
 	}
-	vmStatusesFn = func() ([]vm.Status, error) {
+	cliDial.VMStatuses = func() ([]vm.Status, error) {
 		return []vm.Status{
 			{Name: "a", Exists: true, Running: true, State: vm.State{Name: "a", AgentPort: 50171, NetMode: vm.NetUser}},
 			{Name: "b", Exists: true, Running: true, State: vm.State{Name: "b", AgentPort: 50171, NetMode: vm.NetUser}},
 		}, nil
 	}
-	if name, ok := runningVMOnLoopbackPort(50171); ok {
+	if name, ok := cliDial.RunningVMOnLoopbackPort(50171); ok {
 		t.Errorf("two run records claim port 50171; picked %q instead of trusting neither", name)
 	}
-	vmStatusesFn = func() ([]vm.Status, error) { return nil, errors.New("store unreadable") }
-	if _, ok := runningVMOnLoopbackPort(50151); ok {
+	cliDial.VMStatuses = func() ([]vm.Status, error) { return nil, errors.New("store unreadable") }
+	if _, ok := cliDial.RunningVMOnLoopbackPort(50151); ok {
 		t.Error("an unreadable VM store matched a VM")
 	}
 }
@@ -188,7 +189,7 @@ func TestPinCandidateKeysHasNoLoopbackSpecialCase(t *testing.T) {
 		"vm:dev":     {"vm:dev"},
 		"rpi5.local": {"rpi5.local"},
 	} {
-		if got := pinCandidateKeys(key); !reflect.DeepEqual(got, want) {
+		if got := cliDial.PinCandidateKeys(key); !reflect.DeepEqual(got, want) {
 			t.Errorf("pinCandidateKeys(%q) = %q, want %q", key, got, want)
 		}
 	}
@@ -216,18 +217,18 @@ func TestUnknownLoopbackPortIsGovernedByTheBarePin(t *testing.T) {
 			legacy := map[string]config.DevicePin{tc.bare: pinA}
 			readPins := writePinTestConfig(t, legacy)
 
-			key := pinKeyForAddr(tc.addr)
+			key := cliDial.PinKeyForAddr(tc.addr)
 			if key != tc.bare {
 				t.Fatalf("pinKeyForAddr(%q) = %q, want the bare host %q (as main)", tc.addr, key, tc.bare)
 			}
-			target := newDialTarget(key, tc.addr)
-			if !target.pinned() || target.PinnedKey != tc.bare || target.Expected == nil || target.Expected.EntityID != "42" {
+			target := cliDial.NewTarget(key, tc.addr)
+			if !target.Pinned() || target.PinnedKey != tc.bare || target.Expected == nil || target.Expected.EntityID != "42" {
 				t.Fatalf("dial target %+v, want the bare pin (asset 42) governing it", target)
 			}
 			assertPlaintextRungRefused(t, target)
-			for _, obs := range []observedDeviceIdentity{{}, assetObs("99")} {
+			for _, obs := range []agentdial.ObservedIdentity{{}, assetObs("99")} {
 				err := enforceDeviceIdentity(key, obs)
-				if !errors.Is(err, errDeviceIdentityRefused) {
+				if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 					t.Fatalf("%s answered as %+v: got %v, want a refusal", tc.addr, obs, err)
 				}
 				if !strings.Contains(err.Error(), "wendy device unpin "+tc.bare+"\n") && !strings.Contains(err.Error(), fmt.Sprintf("device %q identity changed", tc.bare)) && !strings.Contains(err.Error(), fmt.Sprintf("device %q now answers", tc.bare)) {
@@ -235,12 +236,12 @@ func TestUnknownLoopbackPortIsGovernedByTheBarePin(t *testing.T) {
 				}
 			}
 			if tc.frontDoor {
-				for _, obs := range []observedDeviceIdentity{{}, assetObs("99")} {
+				for _, obs := range []agentdial.ObservedIdentity{{}, assetObs("99")} {
 					dialled, err := connectTypedLoopback(t, tc.addr, obs)
-					if !errors.Is(err, errDeviceIdentityRefused) {
+					if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 						t.Fatalf("typed %s answered as %+v: got %v, want a refusal", tc.addr, obs, err)
 					}
-					if dialled.PinKey != tc.bare || dialled.Expected == nil || dialled.Expected.EntityID != "42" || !dialled.pinned() {
+					if dialled.PinKey != tc.bare || dialled.Expected == nil || dialled.Expected.EntityID != "42" || !dialled.Pinned() {
 						t.Fatalf("typed %s dial target = %+v, want the bare pin (asset 42) governing it", tc.addr, dialled)
 					}
 				}
@@ -257,30 +258,30 @@ func TestTypedLoopbackAddressOfARunningVMUsesItsVMPin(t *testing.T) {
 	stubLoopbackVMs(t, map[int]string{50151: "dev", 50161: "fresh"})
 	setPinConfig(t, map[string]config.DevicePin{"127.0.0.1": pinA, "vm:dev": pinB})
 
-	key := pinKeyForAddr("127.0.0.1:50151")
-	target := newDialTarget(key, "127.0.0.1:50151")
+	key := cliDial.PinKeyForAddr("127.0.0.1:50151")
+	target := cliDial.NewTarget(key, "127.0.0.1:50151")
 	if key != "vm:dev" || target.PinnedKey != "vm:dev" || target.Expected == nil || target.Expected.EntityID != "43" {
 		t.Fatalf("typed address of VM dev: key %q target %+v, want vm:dev's pin", key, target)
 	}
 	// A VM with no pin of its own does not inherit another VM's localhost pin:
 	// this is the collision that blocked a second VM.
-	fresh := newDialTarget(pinKeyForAddr("127.0.0.1:50161"), "127.0.0.1:50161")
-	if fresh.pinned() {
+	fresh := cliDial.NewTarget(cliDial.PinKeyForAddr("127.0.0.1:50161"), "127.0.0.1:50161")
+	if fresh.Pinned() {
 		t.Fatalf("fresh VM inherited the bare 127.0.0.1 pin: %+v", fresh)
 	}
 }
 
 // connectVMAlias drives connectSimulatorAgent — the vm:<name> alias's path —
 // with the ladder answering as obs where it is dialled.
-func connectVMAlias(t *testing.T, name, addr string, obs observedDeviceIdentity) error {
+func connectVMAlias(t *testing.T, name, addr string, obs agentdial.ObservedIdentity) error {
 	t.Helper()
-	origLadder, origObserve := dialAgentLadderFn, observeDeviceIdentityFn
-	dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	origLadder, origObserve := cliDial.DialTarget, observeDeviceIdentityFn
+	cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		return &grpcclient.AgentConnection{Host: "127.0.0.1", Addr: target.Addr,
 			AgentService: &fakeAgentVersionClient{resp: &agentpb.GetAgentVersionResponse{}}}, nil, nil
 	}
-	observeDeviceIdentityFn = func(*grpcclient.AgentConnection) observedDeviceIdentity { return obs }
-	defer func() { dialAgentLadderFn, observeDeviceIdentityFn = origLadder, origObserve }()
+	observeDeviceIdentityFn = func(*grpcclient.AgentConnection) agentdial.ObservedIdentity { return obs }
+	defer func() { cliDial.DialTarget, observeDeviceIdentityFn = origLadder, origObserve }()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	conn, _, err := connectSimulatorAgent(ctx, name, addr)
@@ -310,7 +311,7 @@ func TestTwoVMsOnDifferentPortsNeverCollide(t *testing.T) {
 				if err != nil {
 					t.Fatalf("typed %s (vm:%s) as asset %s: %v", c.addr, c.name, c.asset, err)
 				}
-				if target.PinKey != vmDeviceIDPrefix+c.name || target.pinned() {
+				if target.PinKey != agentdial.VMDeviceIDPrefix+c.name || target.Pinned() {
 					t.Fatalf("first typed dial of vm:%s = %+v, want it keyed vm:%s and governed by no pin", c.name, target, c.name)
 				}
 			}
@@ -357,14 +358,14 @@ func TestUnpinVMLeavesTheBareLoopbackPinAndOtherVMs(t *testing.T) {
 	}
 
 	const other = "127.0.0.1:50071"
-	key := pinKeyForAddr(other)
+	key := cliDial.PinKeyForAddr(other)
 	if key != "127.0.0.1" {
 		t.Fatalf("pinKeyForAddr(%q) = %q, want the bare host", other, key)
 	}
-	if target := newDialTarget(key, other); !target.pinned() || target.Expected == nil || target.Expected.EntityID != "42" {
+	if target := cliDial.NewTarget(key, other); !target.Pinned() || target.Expected == nil || target.Expected.EntityID != "42" {
 		t.Fatalf("%s after unpin vm:dev: dial target %+v, want the bare pin (asset 42) governing it", other, target)
 	}
-	if err := enforceDeviceIdentity(key, assetObs("99")); !errors.Is(err, errDeviceIdentityRefused) {
+	if err := enforceDeviceIdentity(key, assetObs("99")); !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		t.Fatalf("asset 99 at %s after unpin vm:dev: got %v, want a refusal", other, err)
 	}
 }
@@ -395,16 +396,16 @@ func TestLocalhostOnAVMPortStaysUnderItsBarePin(t *testing.T) {
 	readPins := writePinTestConfig(t, map[string]config.DevicePin{"localhost": pinA, "::1": pinA})
 
 	for _, addr := range []string{"localhost:50151", "[::1]:50151"} {
-		key := pinKeyForAddr(addr)
-		if strings.HasPrefix(key, vmDeviceIDPrefix) {
+		key := cliDial.PinKeyForAddr(addr)
+		if strings.HasPrefix(key, agentdial.VMDeviceIDPrefix) {
 			t.Fatalf("pinKeyForAddr(%q) = %q: only 127.0.0.1 is the VM's forward", addr, key)
 		}
-		target := newDialTarget(key, addr)
-		if !target.pinned() || target.Expected == nil || target.Expected.EntityID != "42" {
+		target := cliDial.NewTarget(key, addr)
+		if !target.Pinned() || target.Expected == nil || target.Expected.EntityID != "42" {
 			t.Fatalf("%s: dial not governed by the bare pin: %+v", addr, target)
 		}
 		err := enforceDeviceIdentity(key, assetObs("99"))
-		if !errors.Is(err, errDeviceIdentityRefused) {
+		if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 			t.Fatalf("%s: asset 99 under a bare pin for 42: got %v, want a refusal", addr, err)
 		}
 	}
@@ -431,7 +432,7 @@ func TestTypedVMConnectionFilesTheBarePinForWhenTheVMStops(t *testing.T) {
 
 	// Only an accepted mTLS judgement records: an unprovisioned VM writes
 	// nothing, under either key (main recorded nothing for it either).
-	if _, err := connectTypedLoopback(t, addr, observedDeviceIdentity{}); err != nil {
+	if _, err := connectTypedLoopback(t, addr, agentdial.ObservedIdentity{}); err != nil {
 		t.Fatalf("an unprovisioned VM on first contact: %v", err)
 	}
 	if pins := readPins(); len(pins) != 0 {
@@ -450,16 +451,16 @@ func TestTypedVMConnectionFilesTheBarePinForWhenTheVMStops(t *testing.T) {
 	}
 
 	stubLoopbackVMs(t, nil) // the VM stops
-	for _, obs := range []observedDeviceIdentity{{}, assetObs("99")} {
+	for _, obs := range []agentdial.ObservedIdentity{{}, assetObs("99")} {
 		target, err := connectTypedLoopback(t, addr, obs)
-		if !errors.Is(err, errDeviceIdentityRefused) {
+		if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 			t.Fatalf("the stopped VM's %s answered as %+v: got %v, want a refusal", addr, obs, err)
 		}
-		if target.PinKey != "127.0.0.1" || target.Expected == nil || target.Expected.EntityID != "42" || !target.pinned() {
+		if target.PinKey != "127.0.0.1" || target.Expected == nil || target.Expected.EntityID != "42" || !target.Pinned() {
 			t.Fatalf("dial target = %+v, want the bare pin (asset 42) governing it", target)
 		}
 	}
-	assertPlaintextRungRefused(t, newDialTarget(pinKeyForAddr(addr), addr))
+	assertPlaintextRungRefused(t, cliDial.NewTarget(cliDial.PinKeyForAddr(addr), addr))
 	if pins := readPins(); len(pins) != 2 || pins["127.0.0.1"].AssetID != "42" {
 		t.Fatalf("pins = %+v, want them unchanged by the refusals", pins)
 	}
@@ -481,7 +482,7 @@ func TestVMAliasNeverFilesTheBarePin(t *testing.T) {
 	}
 
 	restoreDeviceGlobals(t)
-	if _, err := connectTypedLoopback(t, "127.0.0.1:50051", assetObs("99")); !errors.Is(err, errDeviceIdentityRefused) {
+	if _, err := connectTypedLoopback(t, "127.0.0.1:50051", assetObs("99")); !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		t.Fatalf("asset 99 at vm:dev's forward: got %v, want a refusal", err)
 	}
 	if pins := readPins(); len(pins) != 1 || pins["vm:dev"].AssetID != "42" {
@@ -500,7 +501,7 @@ func TestAssetlessTypedVMConnectionFilesAnOrgOnlyBarePin(t *testing.T) {
 	const addr = "127.0.0.1:50051"
 
 	stubLoopbackVMs(t, map[int]string{50051: "dev"})
-	if _, err := connectTypedLoopback(t, addr, observedDeviceIdentity{mTLS: true, orgID: 7}); err != nil {
+	if _, err := connectTypedLoopback(t, addr, agentdial.ObservedIdentity{MTLS: true, OrgID: 7}); err != nil {
 		t.Fatal(err)
 	}
 	orgOnly := config.DevicePin{OrgID: 7, CloudGRPC: "grpc.a.sh:443", Source: config.PinSourceLAN}
@@ -508,10 +509,10 @@ func TestAssetlessTypedVMConnectionFilesAnOrgOnlyBarePin(t *testing.T) {
 		t.Fatalf("pins = %+v, want vm:dev and 127.0.0.1 both org-only %+v", pins, orgOnly)
 	}
 	stubLoopbackVMs(t, nil) // the VM stops
-	if target := newDialTarget(pinKeyForAddr(addr), addr); !target.pinned() {
+	if target := cliDial.NewTarget(cliDial.PinKeyForAddr(addr), addr); !target.Pinned() {
 		t.Fatalf("the stopped VM's address is unpinned: %+v", target)
 	}
-	if _, err := connectTypedLoopback(t, addr, observedDeviceIdentity{}); !errors.Is(err, errDeviceIdentityRefused) {
+	if _, err := connectTypedLoopback(t, addr, agentdial.ObservedIdentity{}); !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		t.Fatalf("an unprovisioned answer at the stopped VM's address: got %v, want a refusal", err)
 	}
 
@@ -525,7 +526,7 @@ func TestAssetlessTypedVMConnectionFilesAnOrgOnlyBarePin(t *testing.T) {
 	}
 	stubLoopbackVMs(t, nil) // and stops
 	target, err := connectTypedLoopback(t, addr, assetObs("99"))
-	if !errors.Is(err, errDeviceIdentityRefused) {
+	if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		t.Fatalf("asset 99 at the stopped VM's address: got %v, want a refusal", err)
 	}
 	if target.Expected == nil || target.Expected.EntityID != "42" {
@@ -557,16 +558,16 @@ func TestTypedVMConnectionAdoptsAnOrgOnlyBarePin(t *testing.T) {
 	}
 	stubLoopbackVMs(t, nil) // the VM stops
 	target, err := connectTypedLoopback(t, addr, assetObs("99"))
-	if !errors.Is(err, errDeviceIdentityRefused) {
+	if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		t.Fatalf("asset 99 at the stopped VM's address: got %v, want a refusal", err)
 	}
-	if target.Expected == nil || target.Expected.EntityID != "42" || !target.pinned() {
+	if target.Expected == nil || target.Expected.EntityID != "42" || !target.Pinned() {
 		t.Fatalf("dial target = %+v, want Expected asset 42 and the plaintext rung blocked", target)
 	}
 
 	readPins = writePinTestConfig(t, map[string]config.DevicePin{"127.0.0.1": orgOnly})
 	stubLoopbackVMs(t, map[int]string{50051: "dev"})
-	if _, err := connectTypedLoopback(t, addr, observedDeviceIdentity{mTLS: true, orgID: 8, assetID: "42"}); err != nil {
+	if _, err := connectTypedLoopback(t, addr, agentdial.ObservedIdentity{MTLS: true, OrgID: 8, AssetID: "42"}); err != nil {
 		t.Fatalf("a VM of organisation 8 was refused under its own key: %v", err)
 	}
 	pins = readPins()
@@ -599,7 +600,7 @@ func TestOnlyATypedVMForwardRecordsTheBarePin(t *testing.T) {
 		{"rpi5.local", "rpi5.local:50051", ""},
 		{"10.0.0.5", "10.0.0.5:50051", ""},
 	} {
-		if got := typedVMBarePinKey(tc.key, tc.dialled); got != tc.want {
+		if got := agentdial.TypedVMBarePinKey(tc.key, tc.dialled); got != tc.want {
 			t.Errorf("typedVMBarePinKey(%q, %q) = %q, want %q", tc.key, tc.dialled, got, tc.want)
 		}
 	}
@@ -644,15 +645,15 @@ func TestTypedFrontDoorsFileTheBarePinTheAliasDoesNot(t *testing.T) {
 			stubLoopbackVMs(t, map[int]string{50151: "dev"})
 			readPins := writePinTestConfig(t, map[string]config.DevicePin{})
 
-			origLadder, origObserve, origDiscover := dialAgentLadderFn, observeDeviceIdentityFn, discoverLANDevices
-			dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+			origLadder, origObserve, origDiscover := cliDial.DialTarget, observeDeviceIdentityFn, discoverLANDevices
+			cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 				return &grpcclient.AgentConnection{Host: "127.0.0.1", Addr: target.Addr,
 					AgentService: &fakeAgentVersionClient{resp: &agentpb.GetAgentVersionResponse{}}}, nil, nil
 			}
-			observeDeviceIdentityFn = func(*grpcclient.AgentConnection) observedDeviceIdentity { return assetObs("42") }
+			observeDeviceIdentityFn = func(*grpcclient.AgentConnection) agentdial.ObservedIdentity { return assetObs("42") }
 			discoverLANDevices = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
 			t.Cleanup(func() {
-				dialAgentLadderFn, observeDeviceIdentityFn, discoverLANDevices = origLadder, origObserve, origDiscover
+				cliDial.DialTarget, observeDeviceIdentityFn, discoverLANDevices = origLadder, origObserve, origDiscover
 			})
 
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -683,10 +684,10 @@ func TestTypedFrontDoorsFileTheBarePinTheAliasDoesNot(t *testing.T) {
 func TestNoUSBFallbackForAVMKey(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		obs  observedDeviceIdentity
+		obs  agentdial.ObservedIdentity
 	}{
 		{"same-org gadget", assetObs("99")},
-		{"unprovisioned gadget", observedDeviceIdentity{}},
+		{"unprovisioned gadget", agentdial.ObservedIdentity{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			restoreDeviceGlobals(t)
@@ -696,12 +697,12 @@ func TestNoUSBFallbackForAVMKey(t *testing.T) {
 			legacy := map[string]config.DevicePin{"127.0.0.1": pinA}
 			readPins := writePinTestConfig(t, legacy)
 
-			origLadder, origObserve, origDiscover := dialAgentLadderFn, observeDeviceIdentityFn, discoverLANDevices
+			origLadder, origObserve, origDiscover := cliDial.DialTarget, observeDeviceIdentityFn, discoverLANDevices
 			origCands, origPreDial, origConnect := usbDirectCandidatesFn, usbDirectPreDialFn, usbDirectConnectFn
-			dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+			cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 				return nil, nil, errors.New("VM agent still booting")
 			}
-			observeDeviceIdentityFn = func(*grpcclient.AgentConnection) observedDeviceIdentity { return tc.obs }
+			observeDeviceIdentityFn = func(*grpcclient.AgentConnection) agentdial.ObservedIdentity { return tc.obs }
 			discoverLANDevices = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
 			usbDirectCandidatesFn = func() []discovery.USBDirectCandidate {
 				t.Error("the USB-direct fallback was consulted for a vm: key")
@@ -713,7 +714,7 @@ func TestNoUSBFallbackForAVMKey(t *testing.T) {
 					resp: &agentpb.GetAgentVersionResponse{Hostname: "vm:dev"}}}, nil
 			}
 			t.Cleanup(func() {
-				dialAgentLadderFn, observeDeviceIdentityFn, discoverLANDevices = origLadder, origObserve, origDiscover
+				cliDial.DialTarget, observeDeviceIdentityFn, discoverLANDevices = origLadder, origObserve, origDiscover
 				usbDirectCandidatesFn, usbDirectPreDialFn, usbDirectConnectFn = origCands, origPreDial, origConnect
 			})
 
@@ -742,11 +743,11 @@ func TestUSBFallbackConnectionIsNotTheDialledEndpoint(t *testing.T) {
 	stubNonInteractive(t)
 	setPinCache(t)
 	writePinTestConfig(t, map[string]config.DevicePin{})
-	origLookup, origBrowse, origLadder, origDiscover := osLookupHostFn, lanBrowseFn, dialAgentLadderFn, discoverLANDevices
+	origLookup, origBrowse, origLadder, origDiscover := cliDial.LookupHost, cliDial.BrowseLAN, cliDial.DialTarget, discoverLANDevices
 	origCands, origPreDial, origConnect := usbDirectCandidatesFn, usbDirectPreDialFn, usbDirectConnectFn
-	osLookupHostFn = func(context.Context, string) ([]string, error) { return nil, errors.New("no resolver in test") }
-	lanBrowseFn = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
-	dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) { return nil, errors.New("no resolver in test") }
+	cliDial.BrowseLAN = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
+	cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		return nil, nil, errors.New("device offline in test")
 	}
 	discoverLANDevices = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
@@ -759,7 +760,7 @@ func TestUSBFallbackConnectionIsNotTheDialledEndpoint(t *testing.T) {
 			resp: &agentpb.GetAgentVersionResponse{Hostname: "wendy-thor.local"}}}, nil
 	}
 	t.Cleanup(func() {
-		osLookupHostFn, lanBrowseFn, dialAgentLadderFn, discoverLANDevices = origLookup, origBrowse, origLadder, origDiscover
+		cliDial.LookupHost, cliDial.BrowseLAN, cliDial.DialTarget, discoverLANDevices = origLookup, origBrowse, origLadder, origDiscover
 		usbDirectCandidatesFn, usbDirectPreDialFn, usbDirectConnectFn = origCands, origPreDial, origConnect
 	})
 
@@ -778,21 +779,21 @@ func TestUSBFallbackConnectionIsNotTheDialledEndpoint(t *testing.T) {
 // connectTypedLoopback drives the real connectToAgent path for a typed
 // --device address, with the ladder answering as obs. It returns the dial
 // target the ladder was handed and the connect error.
-func connectTypedLoopback(t *testing.T, addr string, obs observedDeviceIdentity) (dialTarget, error) {
+func connectTypedLoopback(t *testing.T, addr string, obs agentdial.ObservedIdentity) (agentdial.Target, error) {
 	t.Helper()
-	var dialled dialTarget
-	origLadder, origObserve, origDiscover := dialAgentLadderFn, observeDeviceIdentityFn, discoverLANDevices
+	var dialled agentdial.Target
+	origLadder, origObserve, origDiscover := cliDial.DialTarget, observeDeviceIdentityFn, discoverLANDevices
 	origUSB := usbDirectCandidatesFn
-	dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		dialled = target
 		return &grpcclient.AgentConnection{Host: "127.0.0.1", Addr: target.Addr,
 			AgentService: &fakeAgentVersionClient{resp: &agentpb.GetAgentVersionResponse{}}}, nil, nil
 	}
-	observeDeviceIdentityFn = func(*grpcclient.AgentConnection) observedDeviceIdentity { return obs }
+	observeDeviceIdentityFn = func(*grpcclient.AgentConnection) agentdial.ObservedIdentity { return obs }
 	discoverLANDevices = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
 	usbDirectCandidatesFn = func() []discovery.USBDirectCandidate { return nil }
 	defer func() {
-		dialAgentLadderFn, observeDeviceIdentityFn, discoverLANDevices = origLadder, origObserve, origDiscover
+		cliDial.DialTarget, observeDeviceIdentityFn, discoverLANDevices = origLadder, origObserve, origDiscover
 		usbDirectCandidatesFn = origUSB
 	}()
 	deviceFlag = addr
@@ -814,15 +815,15 @@ func TestVMReconnectAtItsMTLSForwardDialsThePlaintextForward(t *testing.T) {
 	setPinCache(t)
 	stubLoopbackVMs(t, map[int]string{50151: "dev"})
 	readPins := writePinTestConfig(t, map[string]config.DevicePin{})
-	origLadder, origObserve := dialAgentLadderFn, observeDeviceIdentityFn
+	origLadder, origObserve := cliDial.DialTarget, observeDeviceIdentityFn
 	var dialled []string
-	dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		dialled = append(dialled, target.Addr)
 		return &grpcclient.AgentConnection{Host: "127.0.0.1", Addr: target.Addr,
 			AgentService: &fakeAgentVersionClient{resp: &agentpb.GetAgentVersionResponse{}}}, nil, nil
 	}
-	observeDeviceIdentityFn = func(*grpcclient.AgentConnection) observedDeviceIdentity { return assetObs("42") }
-	t.Cleanup(func() { dialAgentLadderFn, observeDeviceIdentityFn = origLadder, origObserve })
+	observeDeviceIdentityFn = func(*grpcclient.AgentConnection) agentdial.ObservedIdentity { return assetObs("42") }
+	t.Cleanup(func() { cliDial.DialTarget, observeDeviceIdentityFn = origLadder, origObserve })
 
 	conn, _, err := connectSimulatorAgent(context.Background(), "dev", "127.0.0.1:50152")
 	if err != nil {
@@ -850,28 +851,28 @@ func mtlsAnswerAddr(t *testing.T, addr string) string {
 	if err != nil {
 		t.Fatalf("mtlsAnswerAddr(%q): %v", addr, err)
 	}
-	return net.JoinHostPort(host, strconv.Itoa(p+agentMTLSPortOffset))
+	return net.JoinHostPort(host, strconv.Itoa(p+agentdial.MTLSPortOffset))
 }
 
 // connectTypedAnsweringAtMTLS drives the real connectToAgent path for a typed
 // --device address with the ladder answering as obs the way a provisioned
 // agent does: on the mTLS port after the one dialled. It returns the
 // connection (the caller closes it) and the dial target the ladder was handed.
-func connectTypedAnsweringAtMTLS(t *testing.T, addr string, obs observedDeviceIdentity) (*grpcclient.AgentConnection, dialTarget, error) {
+func connectTypedAnsweringAtMTLS(t *testing.T, addr string, obs agentdial.ObservedIdentity) (*grpcclient.AgentConnection, agentdial.Target, error) {
 	t.Helper()
-	var dialled dialTarget
-	origLadder, origObserve, origDiscover := dialAgentLadderFn, observeDeviceIdentityFn, discoverLANDevices
+	var dialled agentdial.Target
+	origLadder, origObserve, origDiscover := cliDial.DialTarget, observeDeviceIdentityFn, discoverLANDevices
 	origUSB := usbDirectCandidatesFn
-	dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		dialled = target
-		return &grpcclient.AgentConnection{Host: "127.0.0.1", Addr: mtlsAnswerAddr(t, target.Addr), IsMTLS: obs.mTLS,
+		return &grpcclient.AgentConnection{Host: "127.0.0.1", Addr: mtlsAnswerAddr(t, target.Addr), IsMTLS: obs.MTLS,
 			AgentService: &fakeAgentVersionClient{resp: &agentpb.GetAgentVersionResponse{}}}, nil, nil
 	}
-	observeDeviceIdentityFn = func(*grpcclient.AgentConnection) observedDeviceIdentity { return obs }
+	observeDeviceIdentityFn = func(*grpcclient.AgentConnection) agentdial.ObservedIdentity { return obs }
 	discoverLANDevices = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
 	usbDirectCandidatesFn = func() []discovery.USBDirectCandidate { return nil }
 	defer func() {
-		dialAgentLadderFn, observeDeviceIdentityFn, discoverLANDevices = origLadder, origObserve, origDiscover
+		cliDial.DialTarget, observeDeviceIdentityFn, discoverLANDevices = origLadder, origObserve, origDiscover
 		usbDirectCandidatesFn = origUSB
 	}()
 	deviceFlag = addr
@@ -885,21 +886,21 @@ func connectTypedAnsweringAtMTLS(t *testing.T, addr string, obs observedDeviceId
 // (reconnectAgentAfterRestart), against a ladder that answers every dial as
 // obs, and returns each dial target it handed the ladder plus the VMs whose
 // simulator path it took.
-func reconnectAfterUpdate(t *testing.T, conn *grpcclient.AgentConnection, obs observedDeviceIdentity) (targets []dialTarget, simulatorPath []string, err error) {
+func reconnectAfterUpdate(t *testing.T, conn *grpcclient.AgentConnection, obs agentdial.ObservedIdentity) (targets []agentdial.Target, simulatorPath []string, err error) {
 	t.Helper()
-	origLadder, origObserve, origRecord := dialAgentLadderFn, observeDeviceIdentityFn, vmRecordHostnameFn
-	dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	origLadder, origObserve, origRecord := cliDial.DialTarget, observeDeviceIdentityFn, vmRecordHostnameFn
+	cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		targets = append(targets, target)
-		return &grpcclient.AgentConnection{Host: "127.0.0.1", Addr: mtlsAnswerAddr(t, target.Addr), IsMTLS: obs.mTLS,
+		return &grpcclient.AgentConnection{Host: "127.0.0.1", Addr: mtlsAnswerAddr(t, target.Addr), IsMTLS: obs.MTLS,
 			AgentService: &fakeAgentVersionClient{resp: &agentpb.GetAgentVersionResponse{}}}, nil, nil
 	}
-	observeDeviceIdentityFn = func(*grpcclient.AgentConnection) observedDeviceIdentity { return obs }
+	observeDeviceIdentityFn = func(*grpcclient.AgentConnection) agentdial.ObservedIdentity { return obs }
 	vmRecordHostnameFn = func(name, _ string) error {
 		simulatorPath = append(simulatorPath, name)
 		return nil
 	}
 	defer func() {
-		dialAgentLadderFn, observeDeviceIdentityFn, vmRecordHostnameFn = origLadder, origObserve, origRecord
+		cliDial.DialTarget, observeDeviceIdentityFn, vmRecordHostnameFn = origLadder, origObserve, origRecord
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -913,28 +914,28 @@ func reconnectAfterUpdate(t *testing.T, conn *grpcclient.AgentConnection, obs ob
 // assertPlaintextRungRefused runs the real ladder over target with no CLI
 // certificate, so nothing can authenticate: a pinned target must end in a
 // refusal without ever offering the plaintext rung.
-func assertPlaintextRungRefused(t *testing.T, target dialTarget) {
+func assertPlaintextRungRefused(t *testing.T, target agentdial.Target) {
 	t.Helper()
 	// Counted per address and answered with an error, so a stray probe from
 	// elsewhere in the package can neither skew the count nor get a
 	// half-built connection back.
 	var plaintextCalls atomic.Int32
-	origPlaintext := plaintextConnectFn
-	plaintextConnectFn = func(_ context.Context, address string) (*grpcclient.AgentConnection, error) {
+	origPlaintext := cliDial.ConnectPlaintext
+	cliDial.ConnectPlaintext = func(_ context.Context, address string) (*grpcclient.AgentConnection, error) {
 		if address == target.Addr {
 			plaintextCalls.Add(1)
 		}
 		return nil, errors.New("plaintext rung reached in test")
 	}
-	defer func() { plaintextConnectFn = origPlaintext }()
-	conn, _, err := dialAgentLadderWithCerts(context.Background(), target, nil)
+	defer func() { cliDial.ConnectPlaintext = origPlaintext }()
+	conn, _, err := cliDial.WithCerts(context.Background(), target, nil)
 	if conn != nil {
 		conn.Close()
 	}
 	if n := plaintextCalls.Load(); n != 0 || conn != nil {
 		t.Errorf("%s: the plaintext rung was offered (%d calls) — an unprovisioned listener there would be accepted", target.Addr, n)
 	}
-	if !errors.Is(err, errNoAuthenticatedEndpoint) {
+	if !errors.Is(err, agentdial.ErrNoAuthenticatedEndpoint) {
 		t.Errorf("%s: ladder err = %v, want a pinned-host refusal", target.Addr, err)
 	}
 }
@@ -992,12 +993,12 @@ func TestNonVMLoopbackReconnectStaysUnderTheBarePin(t *testing.T) {
 			if target.Addr != mtls || target.PinKey != "127.0.0.1" || target.PinnedKey != "127.0.0.1" {
 				t.Fatalf("reconnect target = %+v, want %s under the bare 127.0.0.1 pin", target, mtls)
 			}
-			if !target.pinned() || target.Expected == nil || target.Expected.EntityID != "42" {
+			if !target.Pinned() || target.Expected == nil || target.Expected.EntityID != "42" {
 				t.Errorf("reconnect target at %s = %+v: want it pinned to asset 42 (plaintext blocked, another device refused)", mtls, target)
 			}
 			assertPlaintextRungRefused(t, target)
-			for _, obs := range []observedDeviceIdentity{{}, assetObs("99")} {
-				if err := enforceDeviceIdentity(pinKeyForAddr(mtls), obs); !errors.Is(err, errDeviceIdentityRefused) {
+			for _, obs := range []agentdial.ObservedIdentity{{}, assetObs("99")} {
+				if err := enforceDeviceIdentity(cliDial.PinKeyForAddr(mtls), obs); !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 					t.Errorf("%s answered as %+v: got %v, want a refusal", mtls, obs, err)
 				}
 			}
@@ -1032,7 +1033,7 @@ func TestTypedMTLSForwardOfARunningVMConnectsAsTheVM(t *testing.T) {
 				const agent, mtls = "127.0.0.1:50051", "127.0.0.1:50052"
 
 				stubLoopbackVMs(t, map[int]string{50051: "dev"})
-				var target dialTarget
+				var target agentdial.Target
 				var err error
 				if door == "connectToAgent" {
 					var conn *grpcclient.AgentConnection
@@ -1056,15 +1057,15 @@ func TestTypedMTLSForwardOfARunningVMConnectsAsTheVM(t *testing.T) {
 
 				stubLoopbackVMs(t, nil) // the VM stops
 				for _, addr := range []string{agent, mtls} {
-					key := pinKeyForAddr(addr)
+					key := cliDial.PinKeyForAddr(addr)
 					if key != "127.0.0.1" {
 						t.Errorf("stopped VM's %s keys as %q, want the bare host", addr, key)
 					}
-					if target := newDialTarget(key, addr); !target.pinned() || target.Expected == nil || target.Expected.EntityID != "42" {
+					if target := cliDial.NewTarget(key, addr); !target.Pinned() || target.Expected == nil || target.Expected.EntityID != "42" {
 						t.Errorf("stopped VM's %s: dial target %+v, want Expected 42 and the plaintext rung blocked", addr, target)
 					}
-					for _, obs := range []observedDeviceIdentity{{}, assetObs("99")} {
-						if err := enforceDeviceIdentity(key, obs); !errors.Is(err, errDeviceIdentityRefused) {
+					for _, obs := range []agentdial.ObservedIdentity{{}, assetObs("99")} {
+						if err := enforceDeviceIdentity(key, obs); !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 							t.Errorf("stopped VM's %s answered as %+v: got %v, want a refusal", addr, obs, err)
 						}
 					}
@@ -1076,19 +1077,19 @@ func TestTypedMTLSForwardOfARunningVMConnectsAsTheVM(t *testing.T) {
 
 // resolveTypedAnsweringAtMTLS is connectTypedAnsweringAtMTLS through
 // resolveTarget's direct path.
-func resolveTypedAnsweringAtMTLS(t *testing.T, addr string, obs observedDeviceIdentity) (dialTarget, error) {
+func resolveTypedAnsweringAtMTLS(t *testing.T, addr string, obs agentdial.ObservedIdentity) (agentdial.Target, error) {
 	t.Helper()
-	var dialled dialTarget
-	origLadder, origObserve, origDiscover := dialAgentLadderFn, observeDeviceIdentityFn, discoverLANDevices
-	dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	var dialled agentdial.Target
+	origLadder, origObserve, origDiscover := cliDial.DialTarget, observeDeviceIdentityFn, discoverLANDevices
+	cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		dialled = target
-		return &grpcclient.AgentConnection{Host: "127.0.0.1", Addr: mtlsAnswerAddr(t, target.Addr), IsMTLS: obs.mTLS,
+		return &grpcclient.AgentConnection{Host: "127.0.0.1", Addr: mtlsAnswerAddr(t, target.Addr), IsMTLS: obs.MTLS,
 			AgentService: &fakeAgentVersionClient{resp: &agentpb.GetAgentVersionResponse{}}}, nil, nil
 	}
-	observeDeviceIdentityFn = func(*grpcclient.AgentConnection) observedDeviceIdentity { return obs }
+	observeDeviceIdentityFn = func(*grpcclient.AgentConnection) agentdial.ObservedIdentity { return obs }
 	discoverLANDevices = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
 	defer func() {
-		dialAgentLadderFn, observeDeviceIdentityFn, discoverLANDevices = origLadder, origObserve, origDiscover
+		cliDial.DialTarget, observeDeviceIdentityFn, discoverLANDevices = origLadder, origObserve, origDiscover
 	}()
 	deviceFlag = addr
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1108,13 +1109,13 @@ func TestDirectDialOfARunningVMsMTLSForwardIsKeyedAsTheVM(t *testing.T) {
 	setPinCache(t)
 	stubLoopbackVMs(t, map[int]string{50051: "dev"})
 	setPinConfig(t, map[string]config.DevicePin{"vm:dev": pinA, "127.0.0.1": pinB})
-	var targets []dialTarget
-	origLadder := dialAgentLadderFn
-	dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	var targets []agentdial.Target
+	origLadder := cliDial.DialTarget
+	cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		targets = append(targets, target)
 		return nil, nil, errors.New("agent restarting")
 	}
-	t.Cleanup(func() { dialAgentLadderFn = origLadder })
+	t.Cleanup(func() { cliDial.DialTarget = origLadder })
 
 	_, _ = connectWithAutoTLS(context.Background(), "127.0.0.1:50052")
 	if len(targets) != 1 {
@@ -1128,7 +1129,7 @@ func TestDirectDialOfARunningVMsMTLSForwardIsKeyedAsTheVM(t *testing.T) {
 	// Anything else is left alone: a port no VM forwards, the agent port
 	// itself, and spellings other than the literal forward address.
 	for _, addr := range []string{"127.0.0.1:50061", "127.0.0.1:50051", "localhost:50052", "127.0.0.2:50052", "10.0.0.5:50052"} {
-		if got := vmForwardDialAddr(addr); got != addr {
+		if got := cliDial.VMForwardDialAddr(addr); got != addr {
 			t.Errorf("vmForwardDialAddr(%q) = %q, want it unchanged", addr, got)
 		}
 	}
@@ -1140,12 +1141,12 @@ func TestDirectDialOfARunningVMsMTLSForwardIsKeyedAsTheVM(t *testing.T) {
 // and the unpin that resolves it.
 func TestWaitForAgentRestartReturnsAnIdentityRefusalImmediately(t *testing.T) {
 	calls := 0
-	origLadder := dialAgentLadderFn
-	dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+	origLadder := cliDial.DialTarget
+	cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		calls++
-		return nil, nil, refuseDevicePin(devicePinDiagnostic{hostname: "127.0.0.1", heading: "Connection blocked."})
+		return nil, nil, agentdial.RefuseDevicePin(agentdial.PinDiagnostic{Hostname: "127.0.0.1", Heading: "Connection blocked."})
 	}
-	t.Cleanup(func() { dialAgentLadderFn = origLadder })
+	t.Cleanup(func() { cliDial.DialTarget = origLadder })
 	stubLoopbackVMs(t, nil)
 	setPinCache(t)
 	setPinConfig(t, nil)
@@ -1153,7 +1154,7 @@ func TestWaitForAgentRestartReturnsAnIdentityRefusalImmediately(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	_, err := waitForAgentRestart(ctx, "127.0.0.1:50052")
-	if !errors.Is(err, errDeviceIdentityRefused) {
+	if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		t.Fatalf("waitForAgentRestart = %v, want the identity refusal", err)
 	}
 	if calls != 1 {
@@ -1164,16 +1165,16 @@ func TestWaitForAgentRestartReturnsAnIdentityRefusalImmediately(t *testing.T) {
 // R27(1): an agent that is simply not back yet is still waited for.
 func TestWaitForAgentRestartStillRetriesAnAgentThatIsNotBackYet(t *testing.T) {
 	calls := 0
-	origLadder := dialAgentLadderFn
-	dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	origLadder := cliDial.DialTarget
+	cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		calls++
 		if calls == 1 {
-			return nil, nil, &noAuthenticatedEndpointError{msg: "nothing answered"}
+			return nil, nil, &agentdial.NoAuthenticatedEndpointError{Msg: "nothing answered"}
 		}
 		return &grpcclient.AgentConnection{Addr: target.Addr,
 			AgentService: &fakeAgentVersionClient{resp: &agentpb.GetAgentVersionResponse{}}}, nil, nil
 	}
-	t.Cleanup(func() { dialAgentLadderFn = origLadder })
+	t.Cleanup(func() { cliDial.DialTarget = origLadder })
 	stubLoopbackVMs(t, nil)
 	setPinCache(t)
 	setPinConfig(t, nil)
@@ -1233,10 +1234,10 @@ func TestTypedVMConnectionReconnectsThroughTheVM(t *testing.T) {
 // when it is also the port after another VM's.
 func TestVMForwardDialAddrLeavesAnotherVMsAgentPortAlone(t *testing.T) {
 	stubLoopbackVMs(t, map[int]string{50051: "a", 50052: "b"})
-	if got := vmForwardDialAddr("127.0.0.1:50052"); got != "127.0.0.1:50052" {
+	if got := cliDial.VMForwardDialAddr("127.0.0.1:50052"); got != "127.0.0.1:50052" {
 		t.Fatalf("vmForwardDialAddr(127.0.0.1:50052) = %q, want it left as VM b's agent port", got)
 	}
-	if key := pinKeyForAddr(vmForwardDialAddr("127.0.0.1:50052")); key != "vm:b" {
+	if key := cliDial.PinKeyForAddr(cliDial.VMForwardDialAddr("127.0.0.1:50052")); key != "vm:b" {
 		t.Fatalf("key = %q, want vm:b", key)
 	}
 }
@@ -1253,20 +1254,20 @@ func stubFlippingVM(t *testing.T, agentPort int, running bool, after int32) *ato
 		}
 		return running
 	}
-	origName, origPort := loopbackVMNameFn, runningVMAgentPortFn
-	loopbackVMNameFn = func(port int) (string, bool) {
+	origName, origPort := cliDial.LoopbackVM, cliDial.VMPort
+	cliDial.LoopbackVM = func(port int) (string, bool) {
 		if isRunning() && port == agentPort {
 			return "dev", true
 		}
 		return "", false
 	}
-	runningVMAgentPortFn = func(name string) (int, bool) {
+	cliDial.VMPort = func(name string) (int, bool) {
 		if isRunning() && name == "dev" {
 			return agentPort, true
 		}
 		return 0, false
 	}
-	t.Cleanup(func() { loopbackVMNameFn, runningVMAgentPortFn = origName, origPort })
+	t.Cleanup(func() { cliDial.LoopbackVM, cliDial.VMPort = origName, origPort })
 	return &reads
 }
 
@@ -1276,7 +1277,7 @@ func stubFlippingVM(t *testing.T, agentPort int, running bool, after int32) *ato
 func dialKeyReads(t *testing.T, addr string, agentPort int, running bool) (int32, string) {
 	t.Helper()
 	reads := stubFlippingVM(t, agentPort, running, 1<<30)
-	key := pinKeyForAddr(vmForwardDialAddr(addr))
+	key := cliDial.PinKeyForAddr(cliDial.VMForwardDialAddr(addr))
 	return reads.Load(), key
 }
 
@@ -1297,26 +1298,26 @@ func addTestAuthOrg(t *testing.T, org int, cloud string) {
 // dialled as obs. It returns every dial target the ladder was handed, the
 // connection the ladder built (so the caller can see whether it was marked),
 // and the front door's error.
-func connectThroughDoor(t *testing.T, door, addr string, obs observedDeviceIdentity) ([]dialTarget, *grpcclient.AgentConnection, error) {
+func connectThroughDoor(t *testing.T, door, addr string, obs agentdial.ObservedIdentity) ([]agentdial.Target, *grpcclient.AgentConnection, error) {
 	t.Helper()
-	var targets []dialTarget
+	var targets []agentdial.Target
 	var built *grpcclient.AgentConnection
-	origLadder, origObserve, origDiscover := dialAgentLadderFn, observeDeviceIdentityFn, discoverLANDevices
-	origUSB, origLookup, origBrowse := usbDirectCandidatesFn, osLookupHostFn, lanBrowseFn
-	dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	origLadder, origObserve, origDiscover := cliDial.DialTarget, observeDeviceIdentityFn, discoverLANDevices
+	origUSB, origLookup, origBrowse := usbDirectCandidatesFn, cliDial.LookupHost, cliDial.BrowseLAN
+	cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		targets = append(targets, target)
 		built = &grpcclient.AgentConnection{Host: "127.0.0.1", Addr: target.Addr,
 			AgentService: &fakeAgentVersionClient{resp: &agentpb.GetAgentVersionResponse{}}}
 		return built, nil, nil
 	}
-	observeDeviceIdentityFn = func(*grpcclient.AgentConnection) observedDeviceIdentity { return obs }
+	observeDeviceIdentityFn = func(*grpcclient.AgentConnection) agentdial.ObservedIdentity { return obs }
 	discoverLANDevices = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
 	usbDirectCandidatesFn = func() []discovery.USBDirectCandidate { return nil }
-	osLookupHostFn = func(context.Context, string) ([]string, error) { return []string{"192.168.2.10"}, nil }
-	lanBrowseFn = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) { return []string{"192.168.2.10"}, nil }
+	cliDial.BrowseLAN = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
 	defer func() {
-		dialAgentLadderFn, observeDeviceIdentityFn, discoverLANDevices = origLadder, origObserve, origDiscover
-		usbDirectCandidatesFn, osLookupHostFn, lanBrowseFn = origUSB, origLookup, origBrowse
+		cliDial.DialTarget, observeDeviceIdentityFn, discoverLANDevices = origLadder, origObserve, origDiscover
+		usbDirectCandidatesFn, cliDial.LookupHost, cliDial.BrowseLAN = origUSB, origLookup, origBrowse
 	}()
 	deviceFlag = addr
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1351,7 +1352,7 @@ func TestFrontDoorRefusesAConnectionWhoseVMChangedMidConnect(t *testing.T) {
 	orgOnly := config.DevicePin{OrgID: 7, CloudGRPC: "grpc.a.sh:443"}
 	// Another local account's listener, with a certificate from another
 	// organisation the user belongs to.
-	other := observedDeviceIdentity{mTLS: true, orgID: 8, assetID: "99"}
+	other := agentdial.ObservedIdentity{MTLS: true, OrgID: 8, AssetID: "99"}
 	for _, door := range []string{"connectToAgent", "resolveTarget"} {
 		for _, tc := range []struct {
 			name    string
@@ -1379,7 +1380,7 @@ func TestFrontDoorRefusesAConnectionWhoseVMChangedMidConnect(t *testing.T) {
 				stubFlippingVM(t, 50051, tc.running, n)
 
 				targets, built, err := connectThroughDoor(t, door, tc.addr, other)
-				if !errors.Is(err, errVMChangedDuringConnect) {
+				if !errors.Is(err, agentdial.ErrVMChangedDuringConnect) {
 					t.Fatalf("got %v, want the VM-changed-during-connect refusal", err)
 				}
 				for _, want := range []string{strconv.Quote(keyBefore), strconv.Quote(keyAfter), "retry"} {
@@ -1392,8 +1393,8 @@ func TestFrontDoorRefusesAConnectionWhoseVMChangedMidConnect(t *testing.T) {
 				}
 				// The ladder dialled under the key the front door derived first —
 				// the key the check would have used — not a second derivation.
-				want := newDialTarget(keyBefore, targets[0].Addr)
-				if got := targets[0]; got.PinKey != keyBefore || got.PinnedKey != want.PinnedKey || got.pinned() != want.pinned() || (got.Expected == nil) != (want.Expected == nil) {
+				want := cliDial.NewTarget(keyBefore, targets[0].Addr)
+				if got := targets[0]; got.PinKey != keyBefore || got.PinnedKey != want.PinnedKey || got.Pinned() != want.Pinned() || (got.Expected == nil) != (want.Expected == nil) {
 					t.Errorf("ladder target = %+v, want it governed by %q (%+v)", got, keyBefore, want)
 				}
 				if built != nil && built.SimulatorName != "" {
@@ -1451,7 +1452,7 @@ func TestNonLoopbackKeysNeverTripTheVMChangeCheck(t *testing.T) {
 				if err != nil {
 					t.Fatalf("got %v, want the connection", err)
 				}
-				key := pinKeyForAddr(addr)
+				key := cliDial.PinKeyForAddr(addr)
 				if len(targets) != 1 || targets[0].PinKey != key {
 					t.Fatalf("ladder targets = %+v, want one dial under %q", targets, key)
 				}
@@ -1477,7 +1478,7 @@ func TestTypedVMBarePinAdoptWritesWhatMainWrote(t *testing.T) {
 	const oldPrincipal = "spiffe://wendy.sh/tenant/0f8fad5b-d9cb-469f-a165-70867728950e/device/1"
 	const newPrincipal = "spiffe://wendy.sh/tenant/0f8fad5b-d9cb-469f-a165-70867728950e/device/42"
 	start := map[string]config.DevicePin{"127.0.0.1": {OrgID: 7, CloudGRPC: "grpc.a.sh:443", Principal: oldPrincipal}}
-	obs := observedDeviceIdentity{mTLS: true, orgID: 7, assetID: "42", principal: newPrincipal}
+	obs := agentdial.ObservedIdentity{MTLS: true, OrgID: 7, AssetID: "42", Principal: newPrincipal}
 
 	restoreDeviceGlobals(t)
 	stubNonInteractive(t)
@@ -1604,7 +1605,7 @@ func TestSessionBrokerIsConsultedUnderTheDialKey(t *testing.T) {
 			stubFlippingVM(t, 50051, true, n) // the VM stops once the key is derived
 
 			var consulted []string
-			origConnect, origStart, origLadder := connectSessionBrokerFn, startSessionBrokerFn, dialAgentLadderFn
+			origConnect, origStart, origLadder := connectSessionBrokerFn, startSessionBrokerFn, cliDial.DialTarget
 			connectSessionBrokerFn = func(_ context.Context, key string, expected certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
 				consulted = append(consulted, key+" expecting asset "+expected.EntityID)
 				return &grpcclient.AgentConnection{Host: "127.0.0.1", Addr: key,
@@ -1614,12 +1615,12 @@ func TestSessionBrokerIsConsultedUnderTheDialKey(t *testing.T) {
 				t.Error("a broker was seeded for a refused connection")
 				return nil
 			}
-			dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+			cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 				t.Error("the ladder ran despite a broker hit")
 				return nil, nil, errors.New("unreachable")
 			}
 			t.Cleanup(func() {
-				connectSessionBrokerFn, startSessionBrokerFn, dialAgentLadderFn = origConnect, origStart, origLadder
+				connectSessionBrokerFn, startSessionBrokerFn, cliDial.DialTarget = origConnect, origStart, origLadder
 			})
 
 			deviceFlag = "127.0.0.1:50051"
@@ -1643,7 +1644,7 @@ func TestSessionBrokerIsConsultedUnderTheDialKey(t *testing.T) {
 			if want := []string{"127.0.0.1:50051 expecting asset 42"}; !reflect.DeepEqual(consulted, want) {
 				t.Errorf("broker consulted %q, want %q", consulted, want)
 			}
-			if !errors.Is(err, errVMChangedDuringConnect) {
+			if !errors.Is(err, agentdial.ErrVMChangedDuringConnect) {
 				t.Fatalf("got %v, want the VM-changed-during-connect refusal", err)
 			}
 			if pins := readPins(); !reflect.DeepEqual(pins, start) {
