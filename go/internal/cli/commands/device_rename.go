@@ -5,15 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/devicename"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudunenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
@@ -24,7 +25,7 @@ import (
 
 // maxHostnameLen is the RFC 1035 limit for a single DNS label. Kept in sync with
 // the agent-side validHostname rule in internal/agent/services/hostname.go.
-const maxHostnameLen = 63
+const maxHostnameLen = devicename.MaxHostnameLen
 
 func newDeviceRenameCmd() *cobra.Command {
 	var cloudGRPC string
@@ -226,29 +227,4 @@ func cloudRenameAsset(ctx context.Context, cloudGRPC, deviceCloudHost string, as
 	return nil
 }
 
-// validateHostnameArg validates a device name as a DNS label, mirroring the
-// agent-side rule in internal/agent/services/hostname.go.
-func validateHostnameArg(name string) error {
-	if len(name) == 0 {
-		return fmt.Errorf("name must not be empty")
-	}
-	if len(name) > maxHostnameLen {
-		return fmt.Errorf("name must be at most %d characters", maxHostnameLen)
-	}
-	for i, c := range name {
-		switch {
-		case c >= 'a' && c <= 'z':
-			// always ok
-		case (c >= '0' && c <= '9') || c == '-':
-			if i == 0 {
-				return fmt.Errorf("name must start with a lowercase letter")
-			}
-		default:
-			return fmt.Errorf("name may only contain lowercase letters, digits, and hyphens")
-		}
-	}
-	if name[len(name)-1] == '-' {
-		return fmt.Errorf("name must not end with a hyphen")
-	}
-	return nil
-}
+func validateHostnameArg(name string) error { return devicename.ValidateHostname(name) }

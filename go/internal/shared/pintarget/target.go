@@ -3,14 +3,15 @@
 package pintarget
 
 import (
+	"net"
+	"strconv"
+	"strings"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
-	"net"
-	"strconv"
-	"strings"
 )
 
 const vmForwardHost = "127.0.0.1"
@@ -225,4 +226,12 @@ func OpenPinStore() certs.PinChecker {
 		return nil
 	}
 	return store
+}
+
+func OpenLocalPinStore() (*devicepin.Store, error) {
+	dir, err := config.ConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	return devicepin.OpenForLocalKeys(dir)
 }

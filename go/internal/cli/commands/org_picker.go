@@ -5,7 +5,8 @@ package commands
 import (
 	"context"
 	"fmt"
-	"io"
+	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"sort"
 	"strconv"
 
@@ -19,62 +20,11 @@ import (
 // so unit tests can stub it without a live cloud connection.
 var listOrgsFromCloud = listOrgsFromCloudImpl
 
-// orgPageSize is the explicit page size sent to ListOrganizations. The server
-// applies a small default (20) when the request omits a limit, which silently
-// truncated the org picker to the 20 oldest orgs (WDY: orgs past the first page
-// were unreachable — see listOrgsFromCloudImpl).
-const orgPageSize = 200
-
-// orgPageCap bounds the pagination loop so a server that keeps returning full
-// pages cannot spin forever.
-const orgPageCap = 50
+const orgPageSize = accountops.OrgPageSize
+const orgPageCap = accountops.OrgPageCap
 
 func listOrgsFromCloudImpl(ctx context.Context, auth *config.AuthConfig) ([]*cloudpb.Organization, error) {
-	conn, err := dialCloudGRPC(auth)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-
-	client := cloudpb.NewOrganizationServiceClient(conn)
-
-	// The RPC is paginated: it streams one page per call and honours
-	// offset/limit. Keep requesting pages until one comes back short (or empty),
-	// otherwise only the first page of orgs ever reaches the picker.
-	var orgs []*cloudpb.Organization
-	offset := int32(0)
-	limit := int32(orgPageSize)
-	for page := 0; page < orgPageCap; page++ {
-		req := &cloudpb.ListOrganizationsRequest{Offset: &offset, Limit: &limit}
-		cloudCtx, err := cloudContext(ctx, auth)
-		if err != nil {
-			return nil, err
-		}
-		stream, err := client.ListOrganizations(cloudCtx, req)
-		if err != nil {
-			return nil, fmt.Errorf("listing organizations: %w", err)
-		}
-
-		received := int32(0)
-		for {
-			resp, err := stream.Recv()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return nil, fmt.Errorf("receiving organizations: %w", err)
-			}
-			if org := resp.GetOrganization(); org != nil {
-				received++
-				orgs = append(orgs, org)
-			}
-		}
-		if received < limit {
-			break
-		}
-		offset += received
-	}
-	return orgs, nil
+	return (accountops.Services{Refresh: cloudaccess.EnsureCloudAccessToken}).LegacyOrganizations(ctx, auth)
 }
 
 // authOrgIDs builds a set of org IDs for which the user has a stored auth

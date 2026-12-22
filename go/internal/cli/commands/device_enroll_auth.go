@@ -1,6 +1,9 @@
 package commands
 
 import (
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
+	"github.com/wendylabsinc/wendy/go/internal/shared/enrollflow"
+
 	"context"
 	"errors"
 	"fmt"
@@ -8,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -42,20 +44,8 @@ func resolveEnrollmentAuthEntry(cloudGRPC string, orgOverride int32) (*config.Au
 	return pick(cfg)
 }
 
-// Check again at the enrollment boundary: callers other than the command must
-// also stop before prompting for a name or minting a one-use enrollment token.
 func validateEnrollmentCertificate(auth *config.AuthConfig) error {
-	if auth == nil || len(auth.Certificates) == 0 {
-		return fmt.Errorf("selected auth entry has no certificates; run 'wendy auth login --email <your-email>'")
-	}
-	notAfter, err := cloudaccess.LeafNotAfter(auth.Certificates[0].PemCertificate)
-	if err != nil {
-		return fmt.Errorf("cannot read enrollment certificate; sign in again with 'wendy auth login --email <your-email>': %w", err)
-	}
-	if !cloudaccess.TimeNowFn().Before(notAfter) {
-		return fmt.Errorf("cannot enroll with %s: %w (expired on %s); run 'wendy auth login --email <your-email>' and retry enrollment; no logout is needed", auth.CloudGRPC, cloudaccess.ErrCertExpired, notAfter.UTC().Format("2006-01-02 15:04 UTC"))
-	}
-	return nil
+	return enrollflow.ValidateCertificate(auth, cloudaccess.TimeNowFn(), cloudaccess.ErrCertExpired)
 }
 
 func prepareEnrollmentAuth(ctx context.Context, auth *config.AuthConfig) (*config.AuthConfig, error) {
