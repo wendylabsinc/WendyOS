@@ -9,8 +9,10 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudroster"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudtransport"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
@@ -69,81 +71,40 @@ func prepareDefaultCloudCertificate(ctx context.Context, auth *config.AuthConfig
 }
 
 func connectCloudDeviceSelector(ctx context.Context, selector cloudDeviceSelector) (*SelectedDevice, error) {
-	cfg, err := config.Load()
-	if err != nil {
-		return nil, err
+	resolver := cloudconnect.Resolver{
+		Prepare: prepareDefaultCloudCertificate,
+		Browse:  startCloudLANBrowse,
+		Online: func(ctx context.Context, auth *config.AuthConfig) (cloudroster.Roster, error) {
+			if selector.TenantUUID != "" {
+				assets, err := fetchDefaultCloudAssetsV2Fn(ctx, auth, true)
+				return cloudroster.Roster{V2: assets}, err
+			}
+			assets, err := fetchDefaultCloudAssetsFn(ctx, auth)
+			return cloudroster.Roster{Legacy: assets}, err
+		},
+		Dial: func(ctx context.Context, auth *config.AuthConfig, asset cloudtransport.Asset, broker string) (*grpcclient.AgentConnection, error) {
+			if asset.V2 != nil {
+				return connectDefaultCloudAssetV2Fn(ctx, auth, asset.V2, broker)
+			}
+			return connectDefaultCloudAssetFn(ctx, auth, asset.Legacy, broker)
+		},
+		Miss: explainCloudMiss,
 	}
-	auth, err := selector.auth(cfg)
-	if err != nil {
-		return nil, err
-	}
-	if err := prepareDefaultCloudCertificate(ctx, auth); err != nil {
-		return nil, fmt.Errorf("preparing Cloud device certificate: %w", err)
-	}
-	// Certificate preparation reloads and can renew the selected session.
-	if err := cloudaccess.RequireAppTunnelOperator(ctx, auth); err != nil {
-		return nil, err
-	}
-	if !selector.matches(auth) {
-		return nil, cloudsession.Selector(selector).MissingAuth()
-	}
-	if conn, err := desktopExistingCloudConnection(ctx, auth, selector.String()); conn != nil || err != nil {
-		if err != nil {
-			return nil, err
-		}
-		return &SelectedDevice{Agent: conn, Selector: selector.String()}, nil
-	}
-	ctx, cancelBrowse := startCloudLANBrowse(ctx)
-	defer cancelBrowse()
+	route, err := resolver.Connect(ctx, cloudsession.Selector(selector))
+	return fromRoute(route), err
+}
+
+func explainCloudMiss(ctx context.Context, auth *config.AuthConfig, selector cloudsession.Selector, online cloudroster.Roster) error {
 	if selector.TenantUUID != "" {
-		assets, err := fetchDefaultCloudAssetsV2Fn(ctx, auth, true)
-		if err != nil {
-			return nil, err
+		if err := explainCloudSelectorMissV2(ctx, auth, cloudDeviceSelector(selector), online.V2); err != nil {
+			return err
 		}
-		for _, asset := range assets {
-			if asset.GetId() != selector.AssetUUID {
-				continue
-			}
-			identity := cloudDiscoveryIdentity(auth, cloudDiscoveryDevice{v2: asset, key: asset.GetId()})
-			if err := cloudaccess.RequireAppTunnelDevice(ctx, identity); err != nil {
-				return nil, err
-			}
-			if isLiteCloudAsset(asset) {
-				return cloudLiteSelectedDevice(auth, asset, selector.String())
-			}
-			conn, err := connectDefaultCloudAssetV2Fn(ctx, auth, asset, os.Getenv("WENDY_BROKER_URL"))
-			if err != nil {
-				return nil, err
-			}
-			return &SelectedDevice{Agent: conn, Selector: selector.String()}, nil
-		}
-		if err := explainCloudSelectorMissV2(ctx, auth, selector, assets); err != nil {
-			return nil, err
-		}
-		return nil, fmt.Errorf("cloud asset %s in tenant %s is offline or unavailable; choose another device with --device", selector.AssetUUID, config.OrganizationLabel(selector.Endpoint, selector.TenantUUID))
+		return fmt.Errorf("cloud asset %s in tenant %s is offline or unavailable; choose another device with --device", selector.AssetUUID, config.OrganizationLabel(selector.Endpoint, selector.TenantUUID))
 	}
-	assets, err := fetchDefaultCloudAssetsFn(ctx, auth)
-	if err != nil {
-		return nil, err
+	if err := explainCloudSelectorMissLegacy(ctx, auth, cloudDeviceSelector(selector), online.Legacy); err != nil {
+		return err
 	}
-	for _, asset := range assets {
-		if asset.GetId() != selector.AssetID {
-			continue
-		}
-		identity := cloudDiscoveryIdentity(auth, cloudDiscoveryDevice{legacy: asset, key: fmt.Sprint(asset.GetId())})
-		if err := cloudaccess.RequireAppTunnelDevice(ctx, identity); err != nil {
-			return nil, err
-		}
-		conn, err := connectDefaultCloudAssetFn(ctx, auth, asset, os.Getenv("WENDY_BROKER_URL"))
-		if err != nil {
-			return nil, err
-		}
-		return &SelectedDevice{Agent: conn, Selector: selector.String()}, nil
-	}
-	if err := explainCloudSelectorMissLegacy(ctx, auth, selector, assets); err != nil {
-		return nil, err
-	}
-	return nil, fmt.Errorf("cloud asset %d in organization %s is offline or unavailable; choose another device with --device", selector.AssetID, orgLabel(selector.Endpoint, selector.OrgID))
+	return fmt.Errorf("cloud asset %d in organization %s is offline or unavailable; choose another device with --device", selector.AssetID, orgLabel(selector.Endpoint, selector.OrgID))
 }
 
 // Keep a narrow seam for front-door routing tests without starting a real VM

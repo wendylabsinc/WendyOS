@@ -35,7 +35,8 @@ func SimulatorAdapters() managedvm.Adapters {
 			picked.Close()
 			return nil
 		},
-		UpdateAgent: updateMCPSimulatorAgent,
+		ConnectAgent: simulatorUpdateConnect,
+		InstallAgent: installSimulatorAgent,
 		Create: func(ctx context.Context, store *vm.Store, opts simulator.CreateOptions) (*simulator.Info, error) {
 			return createMCPSimulator(ctx, store, opts, fetchMCPSimulatorImage)
 		},
