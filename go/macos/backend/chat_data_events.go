@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
-	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
+	"github.com/wendylabsinc/wendy/go/chat"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 

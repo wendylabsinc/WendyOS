@@ -9,9 +9,9 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/containerops"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"golang.org/x/term"
 	"google.golang.org/grpc/codes"
@@ -564,20 +564,7 @@ func newAppsStartCmd() *cobra.Command {
 // closes before Started arrives — which means the container never started.
 // Interleaved output frames before Started are discarded (detached callers do
 // not stream output).
-func awaitStarted(stream containerOutputStream) error {
-	for {
-		resp, err := stream.Recv()
-		if err == io.EOF {
-			return fmt.Errorf("agent closed the stream before confirming the container started")
-		}
-		if err != nil {
-			return err
-		}
-		if resp.GetStarted() != nil {
-			return nil
-		}
-	}
-}
+func awaitStarted(stream containerOutputStream) error { return containerops.AwaitStarted(stream) }
 
 // reportStartOutcome prints the container's actual post-start state after a
 // non-detached start stream ends, so the message reflects reality rather than

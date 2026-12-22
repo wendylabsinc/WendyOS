@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
+	"github.com/wendylabsinc/wendy/go/chat"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"

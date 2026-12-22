@@ -9,7 +9,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
+	"github.com/wendylabsinc/wendy/go/chat"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 

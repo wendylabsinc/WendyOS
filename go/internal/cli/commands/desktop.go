@@ -16,30 +16,12 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/meshhost"
 )
-
-// DesktopPinRecovery returns the exact target of the CLI's unpin advice. Never
-// infer a trust-reset action from an arbitrary connection error's text.
-func DesktopPinRecovery(err error) string {
-	var refusal *deviceIdentityRefusalError
-	if !errors.As(err, &refusal) {
-		return ""
-	}
-	var mismatch *devicepin.PinMismatchError
-	if errors.As(err, &mismatch) {
-		return mismatch.Key
-	}
-	if refusal.diagnostic != nil {
-		return refusal.diagnostic.hostname
-	}
-	return ""
-}
 
 // DesktopUnpin uses the same store clearing and broker invalidation as the CLI.
 func DesktopUnpin(target string) error {

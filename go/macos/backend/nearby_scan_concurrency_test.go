@@ -6,17 +6,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 )
 
 func TestNearbyScanDoesNotBlockDeviceOperations(t *testing.T) {
 	b := New()
 	started, release := make(chan struct{}), make(chan struct{})
-	b.discoverNearby = func(ctx context.Context) ([]commands.DesktopDevice, error) {
+	b.discoverNearby = func(ctx context.Context) ([]discovery.Target, error) {
 		close(started)
 		select {
 		case <-release:
-			return []commands.DesktopDevice{{Name: "ser9"}}, nil
+			return []discovery.Target{{Name: "ser9"}}, nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -42,10 +42,10 @@ func TestNearbyScanDoesNotBlockDeviceOperations(t *testing.T) {
 func TestNearbyScopeChangeDiscardsLateResults(t *testing.T) {
 	b := New()
 	started, release := make(chan struct{}), make(chan struct{})
-	b.discoverNearby = func(context.Context) ([]commands.DesktopDevice, error) {
+	b.discoverNearby = func(context.Context) ([]discovery.Target, error) {
 		close(started)
 		<-release
-		return []commands.DesktopDevice{{Name: "old-account"}}, nil
+		return []discovery.Target{{Name: "old-account"}}, nil
 	}
 	result := make(chan error, 1)
 	go func() {
@@ -68,7 +68,7 @@ func TestNearbyScopeChangeDiscardsLateResults(t *testing.T) {
 func TestNearbyBackgroundCancelsAndBlocksScans(t *testing.T) {
 	b := New()
 	started := make(chan struct{})
-	b.discoverNearby = func(ctx context.Context) ([]commands.DesktopDevice, error) {
+	b.discoverNearby = func(ctx context.Context) ([]discovery.Target, error) {
 		close(started)
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -91,8 +91,8 @@ func TestNearbyBackgroundCancelsAndBlocksScans(t *testing.T) {
 		t.Fatalf("background scan: %v", err)
 	}
 	b.allowNearbyDiscovery()
-	b.discoverNearby = func(context.Context) ([]commands.DesktopDevice, error) {
-		return []commands.DesktopDevice{{Name: "new-scope"}}, nil
+	b.discoverNearby = func(context.Context) ([]discovery.Target, error) {
+		return []discovery.Target{{Name: "new-scope"}}, nil
 	}
 	devices, err := b.Nearby()
 	if err != nil || len(devices) != 1 || devices[0].Name != "new-scope" {

@@ -3,12 +3,12 @@ package commands
 import (
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"strconv"
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/devicename"
 )
 
 // deviceEnvVar selects a target device for every command run in one shell — or
@@ -121,24 +121,6 @@ func mcpStartupDevice(flag string) string {
 // errInvalidDeviceName marks a device name the direct path cannot dial.
 var errInvalidDeviceName = errors.New("invalid device name")
 
-// allDigitDeviceHost returns device's host part (the port stripped) and
-// whether it is made only of ASCII digits.
-func allDigitDeviceHost(device string) (host string, numeric bool) {
-	host = strings.TrimSpace(device)
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	if host == "" {
-		return "", false
-	}
-	for _, r := range host {
-		if r < '0' || r > '9' {
-			return host, false
-		}
-	}
-	return host, true
-}
-
 // rejectNumericDeviceName refuses an all-digit device on the direct path
 // (WDY-3126). Such a value is almost always a cloud asset ID — the cloud path
 // accepts one — but a direct connection would dial "283:50051", and the macOS
@@ -146,7 +128,7 @@ func allDigitDeviceHost(device string) (host string, numeric bool) {
 // address instead of an error. Callers run it only after the cloud-context
 // branch, so `wendy cloud device … --device 283` is unaffected.
 func rejectNumericDeviceName(device string) error {
-	host, numeric := allDigitDeviceHost(device)
+	host, numeric := devicename.NumericHost(device)
 	if !numeric {
 		return nil
 	}

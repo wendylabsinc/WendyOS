@@ -4,7 +4,9 @@ on:
   pull_request:
     paths:
       - 'evals/agent-experience/**'
-      - 'go/internal/cli/chat/**'
+      - 'go/chat/**'
+      - 'go/internal/cli/chatui/**'
+      - 'go/internal/shared/mcp/**'
       - 'go/internal/cli/mcp/**'
       - 'plugins/wendy-agentic-coding/**'
       - '.github/workflows/agent-evals.yml'

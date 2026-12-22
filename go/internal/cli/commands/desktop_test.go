@@ -12,6 +12,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
+	"github.com/wendylabsinc/wendy/go/internal/shared/dialfailure"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -100,15 +101,15 @@ func TestDesktopSecureLANAuthenticatesSelectedAccountAtAdvertisedPort(t *testing
 
 func TestDesktopPinRecoveryRequiresTypedRefusal(t *testing.T) {
 	refusal := refuseDevicePin(devicePinDiagnostic{hostname: "ci-iq8.local", heading: "identity changed"})
-	if got := DesktopPinRecovery(fmt.Errorf("connect: %w", refusal)); got != "ci-iq8.local" {
+	if got := dialfailure.PinRecovery(fmt.Errorf("connect: %w", refusal)); got != "ci-iq8.local" {
 		t.Fatal(got)
 	}
 	mismatch := spkiRefusal("ci-iq8.local", &devicepin.PinMismatchError{Key: "urn:wendy:org:77:asset:537"})
-	if got := DesktopPinRecovery(mismatch); got != "urn:wendy:org:77:asset:537" {
+	if got := dialfailure.PinRecovery(mismatch); got != "urn:wendy:org:77:asset:537" {
 		t.Fatal(got)
 	}
 	for _, err := range []error{nil, errors.New(refusal.Error()), refuseIdentity("unrelated refusal"), errors.New("no route to host")} {
-		if got := DesktopPinRecovery(err); got != "" {
+		if got := dialfailure.PinRecovery(err); got != "" {
 			t.Fatalf("unexpected recovery: %q", got)
 		}
 	}
@@ -247,7 +248,7 @@ func TestDesktopSecureLANRenewsExpiredSelectedAccount(t *testing.T) {
 				if !errors.Is(err, networkErr) || conn != nil {
 					t.Fatalf("got %v, %v", conn, err)
 				}
-				if DesktopFailure(err).Remedy == failure.SignIn {
+				if dialfailure.Describe(err).Remedy == failure.SignIn {
 					t.Fatal("offline renewal asked for sign-in")
 				}
 				return

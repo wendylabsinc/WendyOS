@@ -10,11 +10,12 @@ import (
 	"errors"
 	"unsafe"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/macos/backend"
-	"github.com/wendylabsinc/wendy/go/vpn"
+	"github.com/wendylabsinc/wendy/go/internal/shared/dialfailure"
+	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"github.com/wendylabsinc/wendy/go/thermal"
+	"github.com/wendylabsinc/wendy/go/vpn"
 )
 
 var desktop = backend.New()
@@ -32,7 +33,7 @@ func status(err error) C.WDStatus {
 	if err == nil {
 		return C.WDStatus{}
 	}
-	info := commands.DesktopFailure(err)
+	info := dialfailure.Describe(err)
 	s := C.WDStatus{message: C.CString(err.Error()), error_code: C.int32_t(info.Code), remedy: C.int32_t(info.Remedy)}
 	var recovery *backend.IdentityRecoveryError
 	if errors.As(err, &recovery) {
@@ -103,7 +104,7 @@ func WDForgetIdentityAndReconnect(selector *C.char, request C.uint64_t, requires
 	return connect(selector, true, request, requiresMTLS)
 }
 
-func devices(items []commands.DesktopDevice, err error) *C.WDDevicesResult {
+func devices(items []discovery.Target, err error) *C.WDDevicesResult {
 	p := alloc[C.WDDevicesResult](1)
 	p.status = status(err)
 	p.items, p.count = alloc[C.WDDevice](len(items)), C.size_t(len(items))
@@ -249,7 +250,7 @@ func events(items []backend.Event) *C.WDEvents {
 			if e.Err != nil {
 				free(out.text)
 				out.text = C.CString(e.Err.Error())
-				info := commands.DesktopFailure(e.Err)
+				info := dialfailure.Describe(e.Err)
 				out.error_code, out.remedy = C.int32_t(info.Code), C.int32_t(info.Remedy)
 			}
 		}

@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	wendymcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
+	"github.com/wendylabsinc/wendy/go/internal/cli/assets"
+	climcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -70,7 +72,7 @@ func newMCPServeCmd() *cobra.Command {
 			if err = srv.SetToolProfile(toolProfile); err != nil {
 				return err
 			}
-			return srv.Start(cmd.Context())
+			return climcp.Start(cmd.Context(), srv)
 		},
 	}
 	cmd.Flags().StringVarP(&deviceFlag, "device", "d", "", "Device name or IP:port to connect on startup")
@@ -82,6 +84,15 @@ func newMCPServeCmd() *cobra.Command {
 // newMCPServer builds the wendy MCP server shared by `wendy mcp serve` and
 // `wendy cloud mcp`.
 func newMCPServer(deviceFlag string, toolGroups []string) (*wendymcp.Server, error) {
+	srv, err := newEmbeddedServer(deviceFlag, toolGroups)
+	if err == nil {
+		srv.SetCommandLauncher(climcp.Launch)
+		srv.SetCLIUpdateChecker(checkCLIUpdateIfDue)
+	}
+	return srv, err
+}
+
+func newEmbeddedServer(deviceFlag string, toolGroups []string) (*wendymcp.Server, error) {
 	// Long-lived: read credentials fresh rather than from the snapshot
 	// loaded below (see wendymcp.EnableConfigReload).
 	wendymcp.EnableConfigReload(config.Load)
@@ -92,11 +103,10 @@ func newMCPServer(deviceFlag string, toolGroups []string) (*wendymcp.Server, err
 	if err != nil {
 		return nil, fmt.Errorf("loading config: %w", err)
 	}
-	srv := wendymcp.New(cfg, connectMCPDevice)
+	srv := wendymcp.NewServer(cfg, connectMCPDevice, assets.FS)
 	srv.SetWiFiSetupConnect(connectMCPWiFiDevice)
 	srv.SetTransientConnectError(isTransientDeviceConnectError)
 	srv.SetLoginRenewer(renewConnectionLogin)
-	srv.SetCLIUpdateChecker(checkCLIUpdateIfDue)
 	if err := srv.SetToolGroups(toolGroups); err != nil {
 		return nil, err
 	}

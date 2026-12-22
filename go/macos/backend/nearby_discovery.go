@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 )
 
 // Discovery never owns the device-operation lock while scanning the network.
@@ -21,11 +22,11 @@ type nearbyDiscoveryFlight struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 	done       chan struct{}
-	devices    []commands.DesktopDevice
+	devices    []discovery.Target
 	err        error
 }
 
-func (b *Backend) Nearby() ([]commands.DesktopDevice, error) {
+func (b *Backend) Nearby() ([]discovery.Target, error) {
 	d := &b.discovery
 	d.mu.Lock()
 	if d.blocked {
@@ -73,7 +74,7 @@ func (b *Backend) Nearby() ([]commands.DesktopDevice, error) {
 	if d.blocked || f.generation != d.generation {
 		return nil, context.Canceled
 	}
-	return append([]commands.DesktopDevice(nil), f.devices...), f.err
+	return append([]discovery.Target(nil), f.devices...), f.err
 }
 
 func (b *Backend) resetNearbyDiscovery(blocked bool) {

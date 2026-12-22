@@ -14,7 +14,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/campaign"
 	"github.com/wendylabsinc/wendy/go/hardware"
-	"github.com/wendylabsinc/wendy/go/internal/cli/modelhub"
+	"github.com/wendylabsinc/wendy/go/modelhub"
 )
 
 func boolInt(v bool) C.int32_t {
