@@ -52,9 +52,14 @@ func retryableTunnelError(err error) bool {
 
 // Keep progress rendering and actionable failure messages in the CLI.
 func pushLayersResumingTunnelDrops(ctx context.Context, conn *grpcclient.AgentConnection, layers []imagebuild.LocalLayer, prepareFor func(agentpb.WendyContainerServiceClient) imagePrepareFunc, cfg chunkUploadConfig, observe func(chunkPushSnapshot)) (*grpcclient.AgentConnection, []*agentpb.RunContainerLayerHeader, error) {
+	options := cliLayerPushOptions(cfg, observe)
+	options.PrepareFor = prepareFor
+	return projectpush.Push(ctx, conn, layers, options)
+}
+func cliLayerPushOptions(cfg chunkUploadConfig, observe func(chunkPushSnapshot)) projectpush.Options {
 	config := cfg.shared()
-	return projectpush.Push(ctx, conn, layers, projectpush.Options{
-		PrepareFor: prepareFor, Config: &config, Stalls: projectpush.StallStore(chunkStallTestDir),
+	return projectpush.Options{
+		Config: &config, Stalls: projectpush.StallStore(chunkStallTestDir),
 		Observe: func(s projectpush.Snapshot) {
 			if observe != nil {
 				observe(chunkPushSnapshot(s))
@@ -75,5 +80,5 @@ func pushLayersResumingTunnelDrops(ctx context.Context, conn *grpcclient.AgentCo
 				cliNotice("Connection dropped mid-transfer (%v); reconnecting to resume — chunks already staged on the device are skipped (attempt %d/%d)...", err, attempt, chunkPushResumeAttempts)
 			}
 		},
-	})
+	}
 }

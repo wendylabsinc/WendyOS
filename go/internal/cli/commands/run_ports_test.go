@@ -5,30 +5,29 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
-	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
 func stubHostPorts(t *testing.T, holder string, answers, checked bool) *int {
 	t.Helper()
-	origHolder, origAnswers, origListens := hostPortHoldersFn, hostPortAnswersFn, appListensOnPortFn
+	origHolder, origAnswers, origListens := hostPortPolicy.Holders, hostPortPolicy.Answers, hostPortPolicy.Listens
 	t.Cleanup(func() {
-		hostPortHoldersFn, hostPortAnswersFn, appListensOnPortFn = origHolder, origAnswers, origListens
+		hostPortPolicy.Holders, hostPortPolicy.Answers, hostPortPolicy.Listens = origHolder, origAnswers, origListens
 	})
-	appListensOnPortFn = func(context.Context, *grpcclient.AgentConnection, string, int) bool { return false }
+	hostPortPolicy.Listens = func(context.Context, *grpcclient.AgentConnection, string, int) bool { return false }
 	lookups := 0
-	hostPortHoldersFn = func(context.Context, *grpcclient.AgentConnection, string, int) []string {
+	hostPortPolicy.Holders = func(context.Context, *grpcclient.AgentConnection, string, int) []string {
 		lookups++
 		if holder == "" {
 			return nil
 		}
 		return strings.Split(holder, ",")
 	}
-	hostPortAnswersFn = func(context.Context, *grpcclient.AgentConnection, *appconfig.AppConfig, int) (bool, bool) {
+	hostPortPolicy.Answers = func(context.Context, *grpcclient.AgentConnection, *appconfig.AppConfig, int) (bool, bool) {
 		return answers, checked
 	}
 	return &lookups
@@ -115,7 +114,7 @@ func TestPreflightHostPortsPassesARedeployOfTheAppServingThePort(t *testing.T) {
 	// Another app listens on the same port number in its own namespace, and
 	// the port answers because this app's running version serves it.
 	stubHostPorts(t, "isolated.app", true, true)
-	appListensOnPortFn = func(_ context.Context, _ *grpcclient.AgentConnection, appID string, _ int) bool {
+	hostPortPolicy.Listens = func(_ context.Context, _ *grpcclient.AgentConnection, appID string, _ int) bool {
 		return appID == "app"
 	}
 	conn, cfg := hostWebApp()

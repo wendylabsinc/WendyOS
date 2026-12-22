@@ -7,17 +7,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
 )
-
-func PostStartAgentHook(appCfg *appconfig.AppConfig) string {
-	if appCfg == nil || appCfg.Hooks == nil || appCfg.Hooks.PostStart == nil {
-		return ""
-	}
-	return appCfg.Hooks.PostStart.Agent
-}
 
 // RegistryPushWouldUseDocker reports whether the registry-push fallback in
 // runWithAgent would end up building with the Docker builder — mirroring,

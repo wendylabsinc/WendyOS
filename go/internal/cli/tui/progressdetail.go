@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprogress"
 )
 
 // maxDetailLen bounds the progress line shown under a running step so a long
@@ -169,35 +171,11 @@ func parseSizeWithUnit(value, unit string) (int64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	mult, ok := byteUnitMultiplier(unit)
+	mult, ok := buildprogress.ByteUnitMultiplier(unit)
 	if !ok {
 		return 0, false
 	}
 	return int64(v * mult), true
-}
-
-func byteUnitMultiplier(unit string) (float64, bool) {
-	switch strings.ToLower(unit) {
-	case "b":
-		return 1, true
-	case "kb":
-		return 1e3, true
-	case "kib":
-		return 1024, true
-	case "mb":
-		return 1e6, true
-	case "mib":
-		return 1024 * 1024, true
-	case "gb":
-		return 1e9, true
-	case "gib":
-		return 1024 * 1024 * 1024, true
-	case "tb":
-		return 1e12, true
-	case "tib":
-		return 1024 * 1024 * 1024 * 1024, true
-	}
-	return 0, false
 }
 
 // compactLogLine is the fallback detail: the line itself, stripped of colors and
