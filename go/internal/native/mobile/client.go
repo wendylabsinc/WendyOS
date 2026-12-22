@@ -17,8 +17,8 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/chat"
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
-
 	"github.com/wendylabsinc/wendy/go/internal/native/backend"
+	"github.com/wendylabsinc/wendy/go/internal/shared/profilevault"
 	"github.com/wendylabsinc/wendy/go/modelhub"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"github.com/wendylabsinc/wendy/go/vpn"
@@ -47,8 +47,7 @@ type Client struct {
 	vpnReachability vpn.ReachabilityState
 
 	backend    *backend.Backend
-	initialize sync.Once
-	initErr    error
+	initialize sync.Mutex
 	ready      bool
 	mu         sync.RWMutex
 	methods    map[string]any
@@ -223,31 +222,40 @@ func cloudContext() (context.Context, context.CancelFunc) {
 }
 
 func (c *Client) Initialize(directory, cache string) error {
-	c.initialize.Do(func() {
-		for _, path := range []string{directory, cache} {
-			if !filepath.IsAbs(path) {
-				c.initErr = errors.New("app directories must be absolute")
-				return
-			}
-			if err := os.MkdirAll(path, 0700); err != nil {
-				c.initErr = err
-				return
-			}
+	// A locked device may become usable after first unlock. Serialize attempts
+	// and cache only success, so a failed open cannot poison the process.
+	c.initialize.Lock()
+	defer c.initialize.Unlock()
+	c.mu.RLock()
+	ready := c.ready
+	c.mu.RUnlock()
+	if ready {
+		return nil
+	}
+	for _, path := range []string{directory, cache} {
+		if !filepath.IsAbs(path) {
+			return errors.New("app directories must be absolute")
 		}
-		if err := os.Setenv("WENDY_CONFIG_DIR", directory); err != nil {
-			c.initErr = err
-			return
+		if err := os.MkdirAll(path, 0700); err != nil {
+			return err
 		}
-		if err := os.Setenv("TMPDIR", cache); err != nil {
-			c.initErr = err
-			return
-		}
-		c.initErr = c.backend.Initialize("")
-		c.mu.Lock()
-		c.ready = c.initErr == nil
-		c.mu.Unlock()
-	})
-	return c.initErr
+	}
+	if err := profilevault.Prepare(directory); err != nil {
+		return err
+	}
+	if err := os.Setenv("WENDY_CONFIG_DIR", directory); err != nil {
+		return err
+	}
+	if err := os.Setenv("TMPDIR", cache); err != nil {
+		return err
+	}
+	if err := c.backend.Initialize(""); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.ready = true
+	c.mu.Unlock()
+	return nil
 }
 
 // Invoke can run concurrently with Poll and lifecycle cancellation. Backend

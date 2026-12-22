@@ -8,7 +8,7 @@ import (
 )
 
 // App Group paths exceed Darwin's sockaddr_un limit. The file instead carries
-// an ephemeral loopback endpoint and mutual TLS identity shared by the app and
+// an encrypted loopback endpoint and mutual TLS identity shared by the app and
 // its extension. Other apps cannot read this private App Group file.
 func Listen(path string) (net.Listener, error) {
 	if inProcess.Load() {
