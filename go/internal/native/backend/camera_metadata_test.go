@@ -46,7 +46,7 @@ func TestSaveAlignmentPreservesOnlyCompatiblePosesAndUsesCAS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := New()
+	b := newTestBackend()
 	b.conn = grpcclient.NewFromConn(conn)
 	b.life, b.stop = context.WithCancel(context.Background())
 	b.session = 7

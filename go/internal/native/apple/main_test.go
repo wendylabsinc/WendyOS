@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"github.com/wendylabsinc/wendy/go/internal/native/host"
 	"testing"
 	"unsafe"
 
@@ -215,7 +216,7 @@ func TestCameraROSIdentitySurvivesBridge(t *testing.T) {
 
 func TestNativeEventReaderCancellation(t *testing.T) {
 	original := desktop
-	desktop = backend.New()
+	desktop = backend.New(host.Services{})
 	defer func() { desktop = original }()
 	reader := WDEventReaderCreate()
 	preview := WDPreviewCreate()

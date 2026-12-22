@@ -25,7 +25,7 @@ func TestVPNDeviceIntegration(t *testing.T) {
 	if selector == "" {
 		t.Skip("set WENDY_TEST_VPN_DEVICE for a live device check")
 	}
-	b := New()
+	b := newTestBackend()
 	defer b.Shutdown()
 	cfg, err := b.StartVPN([]vpn.Route{{Selector: selector, Name: "VPN test"}})
 	if err != nil {

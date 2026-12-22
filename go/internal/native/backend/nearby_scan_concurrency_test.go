@@ -10,7 +10,7 @@ import (
 )
 
 func TestNearbyScanDoesNotBlockDeviceOperations(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	started, release := make(chan struct{}), make(chan struct{})
 	b.discoverNearby = func(ctx context.Context) ([]discovery.Target, error) {
 		close(started)
@@ -40,7 +40,7 @@ func TestNearbyScanDoesNotBlockDeviceOperations(t *testing.T) {
 }
 
 func TestNearbyScopeChangeDiscardsLateResults(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	started, release := make(chan struct{}), make(chan struct{})
 	b.discoverNearby = func(context.Context) ([]discovery.Target, error) {
 		close(started)
@@ -66,7 +66,7 @@ func TestNearbyScopeChangeDiscardsLateResults(t *testing.T) {
 }
 
 func TestNearbyBackgroundCancelsAndBlocksScans(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	started := make(chan struct{})
 	b.discoverNearby = func(ctx context.Context) ([]discovery.Target, error) {
 		close(started)

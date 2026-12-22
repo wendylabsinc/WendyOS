@@ -10,7 +10,6 @@ import (
 	"sync"
 
 	"github.com/wendylabsinc/wendy/go/chat"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/assets"
 )
 
@@ -65,7 +64,7 @@ func (t *embeddedChatTools) Close() error {
 	return err
 }
 
-func bundledChatTools(ctx context.Context, selector string) (desktopChatTools, error) {
+func (b *Backend) bundledChatTools(ctx context.Context, selector string) (desktopChatTools, error) {
 	// Prefer the bundled CLI where present. A standalone native build has the
 	// same in-process implementation as mobile.
 	if runtime.GOOS != "ios" && runtime.GOOS != "android" {
@@ -80,7 +79,7 @@ func bundledChatTools(ctx context.Context, selector string) (desktopChatTools, e
 			return nil, err
 		}
 	}
-	srv, closeServer, err := commands.DesktopEmbeddedMCP(ctx)
+	srv, closeServer, err := b.services.EmbeddedMCP(ctx)
 	if err != nil {
 		return nil, err
 	}

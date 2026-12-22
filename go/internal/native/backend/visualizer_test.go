@@ -179,7 +179,7 @@ func TestVisualEpisodeAlignsCameraAndEventAndRetainsLimits(t *testing.T) {
 }
 
 func TestVisualSessionGuards(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	if _, err := b.VisualEpisode(0, "episode"); err == nil {
 		t.Fatal("accepted a missing session")
 	}
