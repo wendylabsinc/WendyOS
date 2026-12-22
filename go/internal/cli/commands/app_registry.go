@@ -3,9 +3,7 @@ package commands
 import (
 	"bytes"
 	"context"
-	"crypto/hpke"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -32,6 +30,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/cli/registryclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
@@ -394,16 +393,11 @@ func newAppRotateCmd() *cobra.Command {
 
 // registryOp is one operator session's view of the registry.
 type registryOp struct {
-	conn        grpc.ClientConnInterface // cloud
-	reg         grpc.ClientConnInterface // the registry: ArtifactRegistryService
-	auth        *config.AuthConfig
-	org, me     string
-	key         hpke.PrivateKey
-	keyID       string
-	roots       []*x509.Certificate
-	custodian   []byte
-	custodianID string
-	sent        map[string]int64 // device URI -> postbox entry of the statement this run sent it
+	conn grpc.ClientConnInterface // cloud
+	*registryclient.Client
+	auth *config.AuthConfig
+	org  string
+	sent map[string]int64 // device URI -> postbox entry of the statement this run sent it
 }
 
 // newRegistryOp loads this machine's registry key (registering it when Cloud
@@ -413,23 +407,18 @@ func newRegistryOp(ctx context.Context, conn grpc.ClientConnInterface, auth *con
 	if len(auth.Certificates) == 0 || auth.Certificates[0].TenantUUID() == "" {
 		return nil, errors.New("the registry needs an operator session; run 'wendy auth login'")
 	}
-	custodian, custodianID, err := registrycrypto.CustodianKey(auth.CloudGRPC)
+	key, err := sessionRegistryKey(auth)
+	if err != nil {
+		return nil, err
+	}
+	client, err := registryclient.New(auth, key, nil)
 	if errors.Is(err, registrycrypto.ErrNoCustodian) {
 		return nil, fmt.Errorf("this version of wendy cannot use the app registry on %s; update wendy and try again", auth.CloudGRPC)
 	}
 	if err != nil {
 		return nil, err
 	}
-	roots, err := sessionCAs(auth.Certificates[0].PemCertificateChain)
-	if err != nil {
-		return nil, err
-	}
-	key, err := sessionRegistryKey(auth)
-	if err != nil {
-		return nil, err
-	}
-	keyID := registrycrypto.KeyID(key.PublicKey().Bytes())
-	if auth.RegistryKeyID != keyID {
+	if auth.RegistryKeyID != client.KeyID {
 		if err := bindRegistryKey(ctx, conn, auth, key); err != nil {
 			return nil, err
 		}
@@ -437,13 +426,12 @@ func newRegistryOp(ctx context.Context, conn grpc.ClientConnInterface, auth *con
 			return nil, err
 		}
 	}
-	reg, err := dialRegistry(auth)
+	client.Registry, err = dialRegistry(auth)
 	if err != nil {
 		return nil, err
 	}
 	return &registryOp{
-		conn: conn, reg: reg, auth: auth, org: auth.Certificates[0].TenantUUID(), me: auth.Certificates[0].PrincipalURI,
-		key: key, keyID: keyID, roots: roots, custodian: custodian, custodianID: custodianID,
+		conn: conn, auth: auth, org: auth.Certificates[0].TenantUUID(), Client: client,
 	}, nil
 }
 
@@ -476,58 +464,6 @@ var dialRegistry = func(auth *config.AuthConfig) (grpc.ClientConnInterface, erro
 	return conn, nil
 }
 
-// sessionCAs are the CA certificates of the operator's own chain, which
-// pki-core issued at sign-in: the anchors a served key registration must
-// chain to. Cloud never supplies them.
-func sessionCAs(chainPEM string) ([]*x509.Certificate, error) {
-	chain, err := certs.ParseCertsFromPEM([]byte(chainPEM))
-	if err != nil {
-		chain = nil
-	}
-	var cas []*x509.Certificate
-	for _, c := range chain {
-		if c.BasicConstraintsValid && c.IsCA {
-			cas = append(cas, c)
-		}
-	}
-	if len(cas) == 0 {
-		return nil, errors.New("the operator session has no CA chain to verify device keys against; run 'wendy auth login'")
-	}
-	return cas, nil
-}
-
-// verified returns the registered public key of principal from keys, verified
-// against the session's CAs, and refuses a principal with none or several.
-func (op *registryOp) verified(keys []*cloudpb.RecipientKey, principal string) ([]byte, error) {
-	var found [][]byte
-	registered := false
-	for _, k := range keys {
-		if k.GetPrincipal() != principal {
-			continue
-		}
-		registered = true
-		for _, root := range op.roots {
-			pub, err := registrycrypto.VerifyRegistration(k.GetRegistration(), k.GetChainDer(), root, principal, op.org)
-			if err == nil {
-				if !slices.ContainsFunc(found, func(f []byte) bool { return string(f) == string(pub) }) {
-					found = append(found, pub)
-				}
-				break
-			}
-		}
-	}
-	switch len(found) {
-	case 0:
-		if !registered {
-			return nil, errNoRegisteredKey
-		}
-		return nil, errors.New("could not verify the registry key against the organization certificate chain")
-	case 1:
-		return found[0], nil
-	}
-	return nil, fmt.Errorf("found %d verified registry keys and cannot tell which one is in use", len(found))
-}
-
 // recipientKeyBatch is how many principals one GetRecipientKeys call asks
 // for. Cloud takes at most 500, and the reply must fit gRPC's 4 MiB receive
 // limit. A real ML-DSA-65 device key is about 27.7 kB (a 16.5 kB signed
@@ -535,8 +471,6 @@ func (op *registryOp) verified(keys []*cloudpb.RecipientKey, principal string) (
 // 150 devices. The largest key the CLI accepts is about 50 kB (the 32 KiB
 // registration cap and two ML-DSA-87 CAs): 64 of those are 3.2 MB.
 const recipientKeyBatch = 64
-
-var errNoRegisteredKey = errors.New("no registry key registered")
 
 type deviceRecipients struct {
 	verified map[string][]byte
@@ -568,13 +502,13 @@ func (op *registryOp) deviceKeys(ctx context.Context, devices []string, assets [
 	}
 	keys := deviceRecipients{verified: map[string][]byte{}, blocked: map[string]error{}}
 	for i, uri := range principals {
-		pub, err := op.verified(served, uri)
+		pub, err := op.Verified(served, uri)
 		if err == nil {
 			keys.verified[uri] = pub
 			continue
 		}
 		name := deviceNames(assets, []string{devices[i]})
-		if errors.Is(err, errNoRegisteredKey) {
+		if errors.Is(err, registryclient.ErrNoRegisteredKey) {
 			selector := cloudDeviceSelector{Endpoint: op.auth.CloudGRPC, TenantUUID: op.org, AssetUUID: devices[i]}
 			keys.blocked[uri] = fmt.Errorf("Cloud has no registry key for %s. Check that the device is connected to Cloud. If its agent is out of date, run wendy device update --device %s", name, selector)
 		} else {
@@ -582,52 +516,6 @@ func (op *registryOp) deviceKeys(ctx context.Context, devices []string, assets [
 		}
 	}
 	return keys, nil
-}
-
-// wrap seals key (named keyID) for one recipient public key in scope.
-func (op *registryOp) wrap(scope byte, scopeID, keyID string, key []byte, kind cloudpb.RecipientKind, recipient string, pub []byte) (*cloudpb.KeyWrap, error) {
-	w := registrycrypto.Wrap{
-		OrganizationID: op.org, Scope: scope, ScopeID: scopeID, KeyID: keyID,
-		RecipientKind: byte(kind), Recipient: recipient, RecipientKeyID: registrycrypto.KeyID(pub),
-	}
-	enc, ciphertext, err := w.Seal(pub, key)
-	if err != nil {
-		return nil, err
-	}
-	ws := &cloudpb.WrapScope{KeyId: keyID}
-	if scope == registrycrypto.ScopeDeployment {
-		ws.Scope = &cloudpb.WrapScope_DeploymentId{DeploymentId: scopeID}
-	} else {
-		ws.Scope = &cloudpb.WrapScope_AppReleaseId{AppReleaseId: scopeID}
-	}
-	return &cloudpb.KeyWrap{
-		Scope: ws, RecipientKind: kind, Recipient: recipient, RecipientKeyId: w.RecipientKeyID,
-		Suite: cloudpb.KemSuite_KEM_SUITE_MLKEM768_X25519, Enc: enc, Ciphertext: ciphertext,
-	}, nil
-}
-
-// ownWraps wraps key to this machine and to the custodian.
-func (op *registryOp) ownWraps(scope byte, scopeID string, key []byte) ([]*cloudpb.KeyWrap, error) {
-	keyID := registrycrypto.KeyID(key)
-	mine, err := op.wrap(scope, scopeID, keyID, key, cloudpb.RecipientKind_RECIPIENT_KIND_USER, op.me, op.key.PublicKey().Bytes())
-	if err != nil {
-		return nil, err
-	}
-	custodian, err := op.wrap(scope, scopeID, keyID, key, cloudpb.RecipientKind_RECIPIENT_KIND_CUSTODIAN, "", op.custodian)
-	if err != nil {
-		return nil, err
-	}
-	return []*cloudpb.KeyWrap{mine, custodian}, nil
-}
-
-func (op *registryOp) addWraps(ctx context.Context, wraps []*cloudpb.KeyWrap, sealed []*cloudpb.SealedContentKey) error {
-	var resp cloudpb.AddWrapsResponse
-	err := cloudrequest.Invoke(ctx, op.reg, op.auth, cloudpb.ArtifactRegistryService_AddWraps_FullMethodName,
-		&cloudpb.AddWrapsRequest{OrganizationId: op.org, Wraps: wraps, SealedContentKeys: sealed}, &resp)
-	if err != nil {
-		return fmt.Errorf("adding key wraps: %w", err)
-	}
-	return nil
 }
 
 // imageBlob is one OCI blob: the descriptor digest and its plaintext.
@@ -702,7 +590,7 @@ func (op *registryOp) publish(ctx context.Context, releaseID string, img v1.Imag
 	}
 
 	var resp cloudpb.PublishArtifactResponse
-	if err := cloudrequest.Invoke(ctx, op.reg, op.auth, cloudpb.ArtifactRegistryService_PublishArtifact_FullMethodName,
+	if err := cloudrequest.Invoke(ctx, op.Registry, op.auth, cloudpb.ArtifactRegistryService_PublishArtifact_FullMethodName,
 		&cloudpb.PublishArtifactRequest{OrganizationId: op.org, AppReleaseId: releaseID, Manifest: manifest}, &resp); err != nil {
 		return nil, fmt.Errorf("publishing the artifact: %w", err)
 	}
@@ -716,13 +604,13 @@ func (op *registryOp) publish(ctx context.Context, releaseID string, img v1.Imag
 		}
 	}
 
-	wraps, err := op.ownWraps(registrycrypto.ScopeRelease, releaseID, contentKey)
+	wraps, err := op.OwnWraps(registrycrypto.ScopeRelease, releaseID, contentKey)
 	if err != nil {
 		return nil, err
 	}
-	granted := map[string]bool{op.keyID: true}
+	granted := map[string]bool{op.KeyID: true}
 	for _, k := range resp.GetAutoGrantKeys() {
-		pub, err := op.verified([]*cloudpb.RecipientKey{k}, k.GetPrincipal())
+		pub, err := op.Verified([]*cloudpb.RecipientKey{k}, k.GetPrincipal())
 		if err != nil {
 			cliLogln("Not granting %s: %v", k.GetPrincipal(), err)
 			continue
@@ -731,13 +619,13 @@ func (op *registryOp) publish(ctx context.Context, releaseID string, img v1.Imag
 			continue
 		}
 		granted[registrycrypto.KeyID(pub)] = true
-		w, err := op.wrap(registrycrypto.ScopeRelease, releaseID, manifest.ContentKeyId, contentKey, cloudpb.RecipientKind_RECIPIENT_KIND_USER, k.GetPrincipal(), pub)
+		w, err := op.Wrap(registrycrypto.ScopeRelease, releaseID, manifest.ContentKeyId, contentKey, cloudpb.RecipientKind_RECIPIENT_KIND_USER, k.GetPrincipal(), pub)
 		if err != nil {
 			return nil, err
 		}
 		wraps = append(wraps, w)
 	}
-	if err := op.addWraps(ctx, wraps, nil); err != nil {
+	if err := op.AddWraps(ctx, wraps, nil); err != nil {
 		return nil, err
 	}
 	return manifest, nil
@@ -768,7 +656,7 @@ func (op *registryOp) putBlob(ctx context.Context, uploadID string, blob *cloudp
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	stream, err := cloudpb.NewArtifactRegistryServiceClient(op.reg).PutBlob(ctx)
+	stream, err := cloudpb.NewArtifactRegistryServiceClient(op.Registry).PutBlob(ctx)
 	if err != nil {
 		return fmt.Errorf("uploading %s: %w", blob.CiphertextDigest, err)
 	}
@@ -802,59 +690,6 @@ func (op *registryOp) putBlob(ctx context.Context, uploadID string, blob *cloudp
 	return nil
 }
 
-// artifact is the release's manifest, checked against its own digest (the
-// one thing a served manifest can be checked against here) and, when set,
-// against the digest the operator expects.
-func (op *registryOp) artifact(ctx context.Context, releaseID, want string) (*cloudpb.ArtifactManifest, error) {
-	resp, err := cloudpb.NewArtifactRegistryServiceClient(op.reg).GetArtifact(ctx, &cloudpb.GetArtifactRequest{OrganizationId: op.org, AppReleaseId: releaseID})
-	if err != nil {
-		return nil, fmt.Errorf("reading release %s: %w", releaseID, err)
-	}
-	m := resp.GetManifest()
-	sum := sha256.Sum256(m.GetOciManifest())
-	if m.GetManifestDigest() != "sha256:"+hex.EncodeToString(sum[:]) {
-		return nil, fmt.Errorf("release %s: the served manifest does not match its digest", releaseID)
-	}
-	if want != "" && m.GetManifestDigest() != want {
-		return nil, fmt.Errorf("release %s is %s, not %s", releaseID, m.GetManifestDigest(), want)
-	}
-	return m, nil
-}
-
-// openRelease checks the manifest and opens the release key for deployment.
-func (op *registryOp) openRelease(ctx context.Context, id, digest string) (*cloudpb.ArtifactManifest, []byte, error) {
-	m, err := op.artifact(ctx, id, digest)
-	if err != nil {
-		return nil, nil, err
-	}
-	key, err := op.contentKey(ctx, id, m)
-	return m, key, err
-}
-
-// contentKey opens this machine's release-scope wrap of the content key.
-func (op *registryOp) contentKey(ctx context.Context, releaseID string, m *cloudpb.ArtifactManifest) ([]byte, error) {
-	resp, err := cloudpb.NewArtifactRegistryServiceClient(op.reg).GetMyWraps(ctx, &cloudpb.GetMyWrapsRequest{
-		OrganizationId: op.org, Scope: &cloudpb.WrapScope{Scope: &cloudpb.WrapScope_AppReleaseId{AppReleaseId: releaseID}, KeyId: m.GetContentKeyId()},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("reading this machine's wraps of release %s: %w", releaseID, err)
-	}
-	for _, w := range resp.GetWraps() {
-		if w.GetRecipientKeyId() != op.keyID {
-			continue
-		}
-		return op.open(w, registrycrypto.ScopeRelease, releaseID)
-	}
-	return nil, errors.New("this computer does not have the key to open this release. Deploy from the computer or browser that published it.\nTo deploy from here, run wendy app publish in the app's project directory and choose a new tag.")
-}
-
-func (op *registryOp) open(w *cloudpb.KeyWrap, scope byte, scopeID string) ([]byte, error) {
-	return registrycrypto.Wrap{
-		OrganizationID: op.org, Scope: scope, ScopeID: scopeID, KeyID: w.GetScope().GetKeyId(),
-		RecipientKind: byte(cloudpb.RecipientKind_RECIPIENT_KIND_USER), Recipient: op.me, RecipientKeyID: op.keyID,
-	}.Open(op.key, w.GetEnc(), w.GetCiphertext())
-}
-
 // keyedDeployment is a deployment and its deployment key.
 type keyedDeployment struct {
 	deployment     *cloudpb.Deployment
@@ -864,27 +699,9 @@ type keyedDeployment struct {
 	validity       time.Duration // the keep-trying time the operator was shown; 0 = the stated default
 }
 
-// newDeploymentKey seals the content key under a fresh deployment key and
-// wraps that key to this machine and the custodian.
 func (op *registryOp) newDeploymentKey(ctx context.Context, d *cloudpb.Deployment, m *cloudpb.ArtifactManifest, contentKey []byte) (*keyedDeployment, error) {
-	key := registrycrypto.NewKey()
-	sk := registrycrypto.SealedKey{
-		OrganizationID: op.org, DeploymentID: d.GetId(), ManifestDigest: m.GetManifestDigest(),
-		ContentKeyID: m.GetContentKeyId(), DeploymentKeyID: registrycrypto.KeyID(key),
-	}
-	nonce, ciphertext, err := sk.Seal(key, contentKey)
+	key, sealed, err := op.NewDeploymentKey(ctx, d.GetId(), m, contentKey)
 	if err != nil {
-		return nil, err
-	}
-	sealed := &cloudpb.SealedContentKey{
-		DeploymentId: d.GetId(), ManifestDigest: sk.ManifestDigest, ContentKeyId: sk.ContentKeyID,
-		DeploymentKeyId: sk.DeploymentKeyID, Nonce: nonce, Ciphertext: ciphertext,
-	}
-	wraps, err := op.ownWraps(registrycrypto.ScopeDeployment, d.GetId(), key)
-	if err != nil {
-		return nil, err
-	}
-	if err := op.addWraps(ctx, wraps, []*cloudpb.SealedContentKey{sealed}); err != nil {
 		return nil, err
 	}
 	return &keyedDeployment{deployment: d, manifestDigest: m.GetManifestDigest(), key: key, sealed: sealed}, nil
@@ -964,50 +781,24 @@ func (op *registryOp) current(ctx context.Context, deploymentID string, repair b
 	}
 	// The digest signed must be the manifest of the release the deployment
 	// uses now, not only what a key was sealed for.
-	m, err := op.artifact(ctx, d.GetAppReleaseId(), "")
+	m, err := op.Artifact(ctx, d.GetAppReleaseId(), "")
 	if err != nil {
 		return nil, fmt.Errorf("deployment %s: %w", deploymentID, err)
 	}
-	resp, err := cloudpb.NewArtifactRegistryServiceClient(op.reg).GetMyWraps(ctx, &cloudpb.GetMyWrapsRequest{
-		OrganizationId: op.org, Scope: &cloudpb.WrapScope{Scope: &cloudpb.WrapScope_DeploymentId{DeploymentId: deploymentID}},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("reading this machine's wraps of deployment %s: %w", deploymentID, err)
+	key, sealed, err := op.ExistingDeploymentKey(ctx, deploymentID, m, repair)
+	if errors.Is(err, registryclient.ErrDeploymentKeyMismatch) {
+		return nil, fmt.Errorf("deployment %s: its key does not match release %s, so nothing was signed. Make the key for its release with: wendy app deployment resume %s/%s", deploymentID, d.GetAppReleaseId(), d.GetAppId(), d.GetName())
 	}
-	wraps := resp.GetWraps()
-	for i := len(wraps) - 1; i >= 0; i-- { // newest last
-		w := wraps[i]
-		j := slices.IndexFunc(resp.GetSealedContentKeys(), func(s *cloudpb.SealedContentKey) bool { return s.GetDeploymentKeyId() == w.GetScope().GetKeyId() })
-		if w.GetRecipientKeyId() != op.keyID || j < 0 {
-			continue
-		}
-		if resp.GetSealedContentKeys()[j].GetManifestDigest() != m.GetManifestDigest() {
-			if repair {
-				continue
-			}
-			return nil, fmt.Errorf("deployment %s: its key does not match release %s, so nothing was signed. Make the key for its release with: wendy app deployment resume %s/%s", deploymentID, d.GetAppReleaseId(), d.GetAppId(), d.GetName())
-		}
-		key, err := op.open(w, registrycrypto.ScopeDeployment, deploymentID)
-		if err != nil {
-			return nil, fmt.Errorf("deployment %s: %w", deploymentID, err)
-		}
-		// Open the sealed key so the digest signed into assignments is the
-		// one it is bound to, not just what Cloud lists beside it.
-		sealed := resp.GetSealedContentKeys()[j]
-		contentKey, err := registrycrypto.SealedKey{
-			OrganizationID: op.org, DeploymentID: deploymentID, ManifestDigest: sealed.GetManifestDigest(),
-			ContentKeyID: sealed.GetContentKeyId(), DeploymentKeyID: sealed.GetDeploymentKeyId(),
-		}.Open(key, sealed.GetNonce(), sealed.GetCiphertext())
-		if err != nil {
-			return nil, fmt.Errorf("deployment %s: its sealed release key does not open: %w", deploymentID, err)
-		}
-		clear(contentKey)
+	if err != nil {
+		return nil, err
+	}
+	if key != nil {
 		return &keyedDeployment{deployment: d, manifestDigest: sealed.GetManifestDigest(), key: key, sealed: sealed}, nil
 	}
 	if !repair {
 		return nil, fmt.Errorf("this computer does not have the key for %s/%s. Run this command on the computer that created the deployment", d.GetAppId(), d.GetName())
 	}
-	contentKey, err := op.contentKey(ctx, d.GetAppReleaseId(), m)
+	contentKey, err := op.ContentKey(ctx, d.GetAppReleaseId(), m)
 	if err != nil {
 		return nil, fmt.Errorf("deployment %s has no key for its release yet, and making one failed: %w", deploymentID, err)
 	}
@@ -1110,7 +901,7 @@ const maxRevision = 2147483647
 // the device's own wrap of that key.
 func (op *registryOp) signAssign(ctx context.Context, d *cloudpb.Deployment, kd *keyedDeployment, appID, device string, pub []byte, replaces string, replacesRevision int32) error {
 	keyID := registrycrypto.KeyID(kd.key)
-	w, err := op.wrap(registrycrypto.ScopeDeployment, d.GetId(), keyID, kd.key, cloudpb.RecipientKind_RECIPIENT_KIND_DEVICE, device, pub)
+	w, err := op.Wrap(registrycrypto.ScopeDeployment, d.GetId(), keyID, kd.key, cloudpb.RecipientKind_RECIPIENT_KIND_DEVICE, device, pub)
 	if err != nil {
 		return err
 	}

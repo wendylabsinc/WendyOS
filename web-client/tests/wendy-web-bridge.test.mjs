@@ -35,6 +35,9 @@ assert.ok((await worker.next((m)=>m.fatal||m.ready)).ready,'the pinned module st
 const settings={auth_base:'https://auth.example',client_id:'cloud-login',identity_resource:'https://pki.example/identity',identity_endpoint:'https://identity.example/v1/identity/certificate',cloud_resource:'https://cloud.example/api',cloud_grpc:'api.example:443',relay_issuer:'https://api.example'};
 assert.match((await worker.call('init',{...settings,auth_base:'http://auth.example'})).error,/HTTPS/,'init refuses settings that fail Validate');
 assert.equal((await worker.call('init',settings)).result,true);
+assert.equal((await worker.call('registry-deployment-supported',{})).result,false,'an unpinned cloud has no deployment relay');
+assert.match((await worker.call('registry-deployment-prepare',{bytes:new Uint8Array()})).error,/identity/);
+assert.match((await worker.call('registry-deployment-wraps',{})).error,/identity/);
 assert.match((await worker.call('init',settings)).error,/already initialized/,'the services cannot be changed once set');
 assert.equal((await worker.call('credential',{tenant:'tenant-a'})).error,'Sign in with Wendy first');
 assert.equal((await worker.call('sign',{tenant:'tenant-a',bytes:new Uint8Array([1,2,3])})).error,'Sign in with Wendy first');

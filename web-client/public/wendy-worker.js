@@ -86,6 +86,8 @@ self.onmessage = ({ data }) => {
           "credential",
           "sign",
           "registry-key",
+          "registry-deployment-prepare",
+          "registry-deployment-wraps",
           "registry-unwrap",
         ].includes(data.method);
         if (shared && self.navigator?.locks)

@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/cli/registryclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -36,10 +37,11 @@ func newRegistryCmd() *cobra.Command {
 	var cloudGRPC string
 	key := &cobra.Command{
 		Use:   "key",
-		Short: "Show or rotate this machine's registry encryption key",
+		Short: "Manage this machine's registry key and approve a browser for a release",
 	}
 	key.PersistentFlags().StringVar(&cloudGRPC, "cloud-grpc", "", "Cloud gRPC endpoint of the session to use")
 	key.AddCommand(
+		newRegistryKeyApproveCmd(&cloudGRPC),
 		&cobra.Command{
 			Use:   "show",
 			Short: "Show this machine's registry key, registering it if Cloud does not hold it",
@@ -61,6 +63,110 @@ func newRegistryCmd() *cobra.Command {
 	)
 	cmd.AddCommand(key)
 	return cmd
+}
+
+type registryApproval struct {
+	releaseID, digest, keyID string
+}
+
+func newRegistryKeyApproveCmd(cloudGRPC *string) *cobra.Command {
+	var a registryApproval
+	cmd := &cobra.Command{
+		Use:   "approve",
+		Short: "Allow your signed-in browser to open one release",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !registryclient.CanonicalID(a.releaseID) || !imageDigestPattern.MatchString(a.digest) || !validSHA256Hex(a.keyID) {
+				return errors.New("use the full --release UUID, --digest and --key-id shown in the Wendy console")
+			}
+			if !isInteractiveTerminal() {
+				return errors.New("approve the browser from an interactive terminal so you can check its key ID")
+			}
+			auth, err := pickAuthEntry(*cloudGRPC)
+			if err != nil {
+				return err
+			}
+			return withCloud(cmd.Context(), auth, func(ctx context.Context, conn grpc.ClientConnInterface) error {
+				op, err := newRegistryOp(ctx, conn, auth)
+				if err != nil {
+					return err
+				}
+				return op.approveBrowser(ctx, a)
+			})
+		},
+	}
+	cmd.Flags().StringVar(&a.releaseID, "release", "", "Release UUID shown in the console")
+	cmd.Flags().StringVar(&a.digest, "digest", "", "Expected sha256 manifest digest")
+	cmd.Flags().StringVar(&a.keyID, "key-id", "", "Full registry key ID displayed in your browser")
+	return cmd
+}
+
+// approveBrowser grants one release to one verified key of the same operator.
+// Neither the browser nor the directory gets to supply the public key unsigned.
+func (op *registryOp) approveBrowser(ctx context.Context, a registryApproval) error {
+	if a.keyID == op.KeyID {
+		return errors.New("that key belongs to this computer. Use the key ID shown in your browser")
+	}
+	resp, err := cloudpb.NewKeyDirectoryServiceClient(op.conn).GetRecipientKeys(ctx, &cloudpb.GetRecipientKeysRequest{
+		OrganizationId: op.org, Principals: []string{op.Principal},
+	})
+	if err != nil {
+		return fmt.Errorf("looking up the browser key: %w", err)
+	}
+	var pub []byte
+	for _, k := range resp.GetKeys() {
+		verified, err := op.Verified([]*cloudpb.RecipientKey{k}, op.Principal)
+		if err == nil && registrycrypto.KeyID(verified) == a.keyID {
+			pub = verified
+			break
+		}
+	}
+	if pub == nil {
+		return errors.New("could not verify this browser key. Sign in with the same account and organization on both devices")
+	}
+	m, err := op.Artifact(ctx, a.releaseID, a.digest)
+	if err != nil {
+		return err
+	}
+	wraps, err := op.ReleaseWraps(ctx, a.releaseID, m)
+	if err != nil {
+		return err
+	}
+	var mine *cloudpb.KeyWrap
+	for _, w := range wraps {
+		switch w.GetRecipientKeyId() {
+		case a.keyID:
+			cliLogln("This browser already has access to the release.")
+			return nil
+		case op.KeyID:
+			mine = w
+		}
+	}
+	if mine == nil {
+		return registryclient.ErrNoReleaseKey
+	}
+	key, err := op.Open(mine, registrycrypto.ScopeRelease, a.releaseID)
+	if err != nil {
+		return err
+	}
+	defer clear(key)
+	cliLogln("Organization: %s\nRelease: %s\nManifest: %s\nBrowser key ID: %s", op.org, a.releaseID, a.digest, a.keyID)
+	ok, err := askConfirm("Does the full key ID match your browser, and do you want to let it decrypt this release?")
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("browser approval cancelled")
+	}
+	w, err := op.Wrap(registrycrypto.ScopeRelease, a.releaseID, m.GetContentKeyId(), key, cloudpb.RecipientKind_RECIPIENT_KIND_USER, op.Principal, pub)
+	if err != nil {
+		return err
+	}
+	if err := op.AddWraps(ctx, []*cloudpb.KeyWrap{w}, nil); err != nil {
+		return err
+	}
+	cliLogln("Browser approved. Return to the console to deploy this release.")
+	return nil
 }
 
 func runRegistryKey(ctx context.Context, cloudGRPC string, rotate bool) error {

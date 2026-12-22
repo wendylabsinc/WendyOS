@@ -61,6 +61,7 @@ type bridge struct {
 	telemetryCancel context.CancelFunc
 	shellCancel     context.CancelFunc
 	shell           agentpb.WendyShellService_HostShellClient
+	deployment      *browserDeployment
 }
 
 func send(v any) {
@@ -168,6 +169,9 @@ func (b *bridge) handle(r request) (any, error) {
 			return signature(sig), err
 		}
 		return b.credential(ctx, p)
+	}
+	if strings.HasPrefix(r.Method, "registry-deployment-") {
+		return b.deploy(r)
 	}
 	if strings.HasPrefix(r.Method, "registry-") {
 		return b.registry(r)
@@ -312,6 +316,7 @@ func (b *bridge) handle(r request) (any, error) {
 			}
 			return b.auth.Restore(ctx)
 		case "auth-signout":
+			b.discardDeployment("")
 			// With no tenant, every organization signs out.
 			if p.Tenant == "" || p.Tenant == b.auth.Profile().Tenant {
 				if err := b.auth.SignOut(ctx); err != nil {
@@ -934,6 +939,9 @@ func (b *bridge) registry(r request) (any, error) {
 		return nil, err
 	}
 	// Only registry-key rotates: an unwrap needs the registered key.
+	if r.Method == "registry-key" && p.Rotate {
+		b.discardDeployment("")
+	}
 	priv, err := browserRegistryKey(saved.Profile, r.Method == "registry-key", r.Method == "registry-key" && p.Rotate)
 	if err != nil {
 		return nil, err
@@ -992,13 +1000,17 @@ func (b *bridge) browserCloudDial(ctx context.Context, endpoint string) (net.Con
 		if err != nil {
 			return nil, err
 		}
-		ws, _, err := websocket.Dial(ctx, target, nil)
-		if err != nil {
-			return nil, err
-		}
-		return &browserTransportConn{Conn: websocket.NetConn(ctx, ws, websocket.MessageBinary)}, nil
+		return dialBrowserTransport(ctx, target)
 	}
 	return localBrowserCloudDial(ctx, endpoint)
+}
+
+func dialBrowserTransport(ctx context.Context, target string) (net.Conn, error) {
+	ws, _, err := websocket.Dial(ctx, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &browserTransportConn{Conn: websocket.NetConn(ctx, ws, websocket.MessageBinary)}, nil
 }
 
 func localBrowserCloudDial(ctx context.Context, endpoint string) (net.Conn, error) {

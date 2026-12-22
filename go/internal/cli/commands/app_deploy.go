@@ -230,7 +230,7 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 		return usageErrorf("%s has no release %s. Publish it first with wendy app publish.", a.app, a.release)
 	}
 	rel := rels[ri]
-	manifest, contentKey, err := op.openRelease(ctx, rel.GetId(), a.digest)
+	manifest, contentKey, err := op.OpenRelease(ctx, rel.GetId(), a.digest)
 	if err != nil {
 		return fmt.Errorf("%s %s: %w", a.app, cmp.Or(rel.GetName(), a.release), err)
 	}
