@@ -96,6 +96,7 @@ type Backend struct {
 	videoStops          map[uint32]cameraSubscription
 	session             uint64
 	events              chan Event
+	reader              eventReader
 	automaticVPN        *vpn.Automatic
 	relay               *vpn.Relay
 	vpnProbes           *vpnProbes
@@ -129,6 +130,7 @@ func (e *IdentityRecoveryError) Unwrap() error { return e.Err }
 func (b *Backend) emit(ctx context.Context, event Event) {
 	select {
 	case b.events <- event:
+		b.reader.notify()
 	case <-ctx.Done():
 	}
 }
@@ -138,8 +140,18 @@ func (b *Backend) emitError(ctx context.Context, kind EventKind, session, stream
 func (b *Backend) emitText(ctx context.Context, kind EventKind, session, stream uint64, text string) {
 	b.emit(ctx, Event{Kind: kind, Session: session, Stream: stream, Text: text})
 }
+
+// Poll preserves the nonblocking API for hosts without an active reader.
 func (b *Backend) Poll() []Event {
-	out := make([]Event, 0)
+	b.reader.mu.Lock()
+	defer b.reader.mu.Unlock()
+	if b.reader.ready != nil {
+		return []Event{}
+	}
+	return b.drainEvents([]Event{})
+}
+
+func (b *Backend) drainEvents(out []Event) []Event {
 	for len(out) < 32 {
 		select {
 		case e := <-b.events:
@@ -460,6 +472,7 @@ func (b *Backend) StartVPN(routes []vpn.Route, gateway ...string) (vpn.Config, e
 		// A full UI event queue must not stall a failed network flow.
 		select {
 		case b.events <- Event{Kind: EventVPNError, Text: err.Error(), Err: err}:
+			b.reader.notify()
 		default:
 		}
 	})
@@ -506,6 +519,7 @@ func (b *Backend) stopVPN() {
 	}
 }
 func (b *Backend) Shutdown() error {
+	b.reader.shutdown()
 	b.deviceWiFiReset(true)
 	b.previewsReset(true)
 	b.recordings.setActive(false)
