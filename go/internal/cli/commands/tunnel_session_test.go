@@ -404,7 +404,7 @@ func TestHeldCloudConnectionReconnectsWithLoginOnDisk(t *testing.T) {
 	seedConfig(t, &config.Config{Auth: []config.AuthConfig{renewed}})
 	id := "00000000-0000-4000-8000-000000000042"
 	d := cloudDiscoveryDevice{cloudAssetMetadata: &cloudpbv2.Asset{Id: id}, v2: &cloudpbv2.Asset{Id: id}, key: id}
-	ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), cloudTunnelOnlyKey{}, true), 10*time.Second)
+	ctx, cancel := context.WithTimeout(tunnelsession.RequireTunnel(t.Context()), 10*time.Second)
 	defer cancel()
 	conn, err := connectCloudDiscoveryTransport(ctx, &held, d, "")
 	if err != nil {
