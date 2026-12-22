@@ -7,6 +7,8 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+
+	analysis "github.com/wendylabsinc/wendy/go/internal/shared/optimize"
 )
 
 // ReportTarget is the lightweight target view embedded in a report.
@@ -17,12 +19,12 @@ type ReportTarget struct {
 
 // Report is the rendered/serialized output of an optimize run.
 type Report struct {
-	Targets  []ReportTarget `json:"targets"`
-	Findings []Finding      `json:"findings"`
+	Targets  []ReportTarget     `json:"targets"`
+	Findings []analysis.Finding `json:"findings"`
 }
 
 // BuildReport assembles a Report from targets and findings.
-func BuildReport(targets []Target, findings []Finding) Report {
+func BuildReport(targets []analysis.Target, findings []analysis.Finding) Report {
 	rt := make([]ReportTarget, 0, len(targets))
 	for _, t := range targets {
 		rt = append(rt, ReportTarget{Name: t.Name, Kind: t.Kind.String()})
@@ -34,11 +36,11 @@ func BuildReport(targets []Target, findings []Finding) Report {
 func (r Report) Counts() (info, warning, errc, fixable int) {
 	for _, f := range r.Findings {
 		switch f.Severity {
-		case SeverityInfo:
+		case analysis.SeverityInfo:
 			info++
-		case SeverityWarning:
+		case analysis.SeverityWarning:
 			warning++
-		case SeverityError:
+		case analysis.SeverityError:
 			errc++
 		}
 		if f.Fix != nil {
@@ -48,9 +50,9 @@ func (r Report) Counts() (info, warning, errc, fixable int) {
 	return
 }
 
-// MaxSeverity returns the highest severity in the report (SeverityInfo if empty).
-func (r Report) MaxSeverity() Severity {
-	maxSev := SeverityInfo
+// MaxSeverity returns the highest severity in the report (analysis.SeverityInfo if empty).
+func (r Report) MaxSeverity() analysis.Severity {
+	maxSev := analysis.SeverityInfo
 	for _, f := range r.Findings {
 		if f.Severity > maxSev {
 			maxSev = f.Severity
@@ -70,15 +72,15 @@ var (
 	footerStyle  = lipgloss.NewStyle().Foreground(tui.ColorDim)
 	nudgeStyle   = lipgloss.NewStyle().Bold(true).Foreground(tui.ColorAccent)
 
-	severityStyles = map[Severity]lipgloss.Style{
-		SeverityError:   lipgloss.NewStyle().Bold(true).Foreground(tui.ColorError),
-		SeverityWarning: lipgloss.NewStyle().Foreground(tui.ColorNotice),
-		SeverityInfo:    lipgloss.NewStyle().Foreground(tui.ColorInfo),
+	severityStyles = map[analysis.Severity]lipgloss.Style{
+		analysis.SeverityError:   lipgloss.NewStyle().Bold(true).Foreground(tui.ColorError),
+		analysis.SeverityWarning: lipgloss.NewStyle().Foreground(tui.ColorNotice),
+		analysis.SeverityInfo:    lipgloss.NewStyle().Foreground(tui.ColorInfo),
 	}
-	severityGlyphs = map[Severity]string{
-		SeverityError:   "✖",
-		SeverityWarning: "⚠",
-		SeverityInfo:    "ℹ",
+	severityGlyphs = map[analysis.Severity]string{
+		analysis.SeverityError:   "✖",
+		analysis.SeverityWarning: "⚠",
+		analysis.SeverityInfo:    "ℹ",
 	}
 )
 
@@ -125,7 +127,7 @@ func RenderHuman(r Report) string {
 }
 
 // findingRef is the "analyzer:line" (or just "analyzer") reference for a finding.
-func findingRef(f Finding) string {
+func findingRef(f analysis.Finding) string {
 	if f.Location != nil {
 		return fmt.Sprintf("%s:%d", f.Analyzer, f.Location.Line)
 	}
@@ -133,7 +135,7 @@ func findingRef(f Finding) string {
 }
 
 // maxRefWidth returns the widest reference string, for column alignment.
-func maxRefWidth(findings []Finding) int {
+func maxRefWidth(findings []analysis.Finding) int {
 	w := 0
 	for _, f := range findings {
 		if n := len(findingRef(f)); n > w {
@@ -143,7 +145,7 @@ func maxRefWidth(findings []Finding) int {
 	return w
 }
 
-func writeFindingLine(b *strings.Builder, f Finding, refWidth int) {
+func writeFindingLine(b *strings.Builder, f analysis.Finding, refWidth int) {
 	ref := findingRef(f)
 	glyph := severityGlyphs[f.Severity]
 	sevStyle := severityStyles[f.Severity]
