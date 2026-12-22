@@ -12,7 +12,7 @@ import Foundation
 ///
 /// Pure value type with no CoreMedia dependency, so the byte-level logic (where
 /// framing bugs hide) is unit-testable in isolation. NAL-type routing and
-/// decoding live in `H264AnnexBDecoder`.
+/// decoding live in `VideoDecoder`.
 struct AnnexBParser {
     private var buffer: [UInt8] = []
 
@@ -82,7 +82,7 @@ public final class VideoDecoder<Sink: Keyframes> {
     private var formatDescription: CMVideoFormatDescription?
     private var currentAU = [Data]()
     private var frameCount = 0
-    let calibrationFrames: Sink
+    public let calibrationFrames: Sink
     public init(sink: Sink) { self.calibrationFrames = sink }
 
     public var imageSize: (width: Int, height: Int)? {
@@ -90,6 +90,9 @@ public final class VideoDecoder<Sink: Keyframes> {
         let size = CMVideoFormatDescriptionGetDimensions(formatDescription)
         return (Int(size.width), Int(size.height))
     }
+
+    /// At least one attached display layer is ready to present video.
+    public var isDisplaying: Bool { displayLayers.contains { $0.isReadyForDisplay } }
 
     public func attach(layer: AVSampleBufferDisplayLayer) {
         layer.videoGravity = .resizeAspect
@@ -111,7 +114,7 @@ public final class VideoDecoder<Sink: Keyframes> {
         formatDescription = nil
         currentAU.removeAll()
         frameCount = 0
-        displayLayers.forEach { $0.sampleBufferRenderer.flush() }
+        displayLayers.forEach { $0.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil) }
     }
 
     /// Feed raw Annex-B bytes (one network chunk). Complete NALs are routed and,
@@ -239,7 +242,13 @@ public protocol Keyframes {
 }
 
 public struct DisplayOnly: Keyframes {
+    public init() {}
     public var isEnabled: Bool { false }
     public func reset() {}
     public func accept(_ buffer: CMSampleBuffer, sequence: UInt64, received: Date) {}
+}
+
+
+public extension VideoDecoder where Sink == DisplayOnly {
+    convenience init() { self.init(sink: DisplayOnly()) }
 }

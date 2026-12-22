@@ -1,3 +1,4 @@
+import WendyPlayback
 import Foundation
 import WendyNative
 
@@ -91,7 +92,3 @@ public final class CameraStream: Sendable {
 
 @available(macOS 15.0, *)
 public typealias CameraPlayer = VideoDecoder<DisplayOnly>
-@available(macOS 15.0, *)
-public extension VideoDecoder where Sink == DisplayOnly {
-    convenience init() { self.init(sink: DisplayOnly()) }
-}
