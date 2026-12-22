@@ -33,7 +33,7 @@ targets:
     type: application
     platform: macOS
     sources:
-      - path: ../../sdk/swift/Sources/WendyCamera/VideoDecoder.swift
+      - path: ../../sdk/swift/Playback/Sources/WendyPlayback/VideoDecoder.swift
         createIntermediateGroups: false
       - path: Sources/App
       - path: Resources/Go2
@@ -165,7 +165,7 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
     sources:
-      - path: ../../sdk/swift/Sources/WendyCamera/VideoDecoder.swift
+      - path: ../../sdk/swift/Playback/Sources/WendyPlayback/VideoDecoder.swift
         createIntermediateGroups: false
       - path: Sources/App
         excludes:

@@ -27,7 +27,6 @@
 		0EAC09E60BB332D21E0B19E0 /* SiteCameraPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4B8A9451F3CCE3202F92697 /* SiteCameraPicker.swift */; };
 		0FB268A46D421F3FEFBA5210 /* MobileSiteCameras.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29BA95B1DE59D4B908368AB6 /* MobileSiteCameras.swift */; };
 		1002FA87D521363C73B4370A /* SitesLensUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0381D93C4D47333E2963B41D /* SitesLensUITests.swift */; };
-		1058A231658AC1644412BAA9 /* VideoDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F75933ED8BD263FCC1210F3 /* VideoDecoder.swift */; };
 		1088C1EC493B83C2803E7A2A /* SiteAutomaticAlignment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8365356E3DFE9319DA387C60 /* SiteAutomaticAlignment.swift */; };
 		10B131E8F39984EDA6802FF1 /* DeviceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7648529217A2937BE2590CE6 /* DeviceSettingsView.swift */; };
 		11B6ABF533652F56CCB3E079 /* Go2 in Resources */ = {isa = PBXBuildFile; fileRef = F89DC02C7622D70102441A63 /* Go2 */; };
@@ -57,6 +56,7 @@
 		26717A4509B3D56222630879 /* UnitreeClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F64D9550FF2B1B30B931811 /* UnitreeClient.swift */; };
 		283EDB831778E1FAE64ED3FF /* SiteRobotLocalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = 557F8A0DEA867210FC8AADCE /* SiteRobotLocalization.swift */; };
 		289830985E949D7D00203DD0 /* DataVisualizerClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF29F18E69E8D50DFC51DA94 /* DataVisualizerClient.swift */; };
+		28D93F3A338A669047C20DF4 /* VideoDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5200487BE3BD7D9426EC1546 /* VideoDecoder.swift */; };
 		29B3816BB4B229756286EE6C /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1097F49EB713F0CFB90322DB /* WebKit.framework */; };
 		2A7D6511A3DE1DC959ED96CA /* SiteAutomaticAlignmentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29731A268C7EA376952C0151 /* SiteAutomaticAlignmentTests.swift */; };
 		2A9AE663651AA823593B45CC /* InstallSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5EEDDF6B4AA3E5169763239 /* InstallSession.swift */; };
@@ -313,7 +313,6 @@
 		E5D917C5F9CB012DDC2D8F42 /* PlatformServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A7543FFAE45034DB228D85 /* PlatformServices.swift */; };
 		E69CD4973C9D92085016270C /* VPNController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F559A36FB62C81768A4EC94 /* VPNController.swift */; };
 		E7359C63C25197BB2F7EA6FC /* DeviceRecognition.swift in Sources */ = {isa = PBXBuildFile; fileRef = A08F325BB22813193B75ED5F /* DeviceRecognition.swift */; };
-		E7B342EEE5636EF0C198C4E2 /* VideoDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F75933ED8BD263FCC1210F3 /* VideoDecoder.swift */; };
 		E7C1680AEF29B7F9F799B74D /* H264VideoDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C93776C64F09D31D72C65AD /* H264VideoDecoder.swift */; };
 		E830A2AA85FF36F939777BF2 /* DataVisualPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CC8CB61B052F1C86F785BA5 /* DataVisualPlayback.swift */; };
 		E8CDC368ED9EB0B5E8214958 /* SiteScanCoordinates.swift in Sources */ = {isa = PBXBuildFile; fileRef = C38BD757A6ABC31AF0C8562C /* SiteScanCoordinates.swift */; };
@@ -326,6 +325,7 @@
 		EAE7C22DFFF4B0E3A8F9AE2B /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC609FC5E6A530F493D66E7D /* AppModel.swift */; };
 		EBDA62DB23BF39D278567570 /* InstallView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0EBD1A032792BDF75E472D /* InstallView.swift */; };
 		EC3BAA4FC0A41DC9E31F0865 /* SiteAutomaticAlignment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8365356E3DFE9319DA387C60 /* SiteAutomaticAlignment.swift */; };
+		ECDC5E2A1B2402436ADED48C /* VideoDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5200487BE3BD7D9426EC1546 /* VideoDecoder.swift */; };
 		ED3B5B05170B2F25C3B580F8 /* UserNotifications.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 283DE4ACABB5F31B90C062E0 /* UserNotifications.framework */; };
 		ED5C60D0DC443633C03EAAC6 /* DataVisualPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CC8CB61B052F1C86F785BA5 /* DataVisualPlayback.swift */; };
 		EDB5B7F313CEB4E662199D2E /* CameraWallView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C165580EAB422936E3B036B0 /* CameraWallView.swift */; };
@@ -486,6 +486,7 @@
 		4F64D9550FF2B1B30B931811 /* UnitreeClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnitreeClient.swift; sourceTree = "<group>"; };
 		4FD4712852B6F400373343C3 /* PushNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushNotifications.swift; sourceTree = "<group>"; };
 		5053B8DBCF5201A242050865 /* Go2Model.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Go2Model.swift; sourceTree = "<group>"; };
+		5200487BE3BD7D9426EC1546 /* VideoDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoDecoder.swift; sourceTree = "<group>"; };
 		527F884C5D6A85892B2986F9 /* UnitreeMotionDriver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnitreeMotionDriver.swift; sourceTree = "<group>"; };
 		5443734D5C194413C90351C7 /* DiskArbitration.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = DiskArbitration.framework; path = System/Library/Frameworks/DiskArbitration.framework; sourceTree = SDKROOT; };
 		54BEF4540D341CDCAE7286B7 /* MobileHomeWidgetModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileHomeWidgetModel.swift; sourceTree = "<group>"; };
@@ -515,7 +516,6 @@
 		6F4F738C2194C259334DFA81 /* MobileHomeWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileHomeWidgets.swift; sourceTree = "<group>"; };
 		6F559A36FB62C81768A4EC94 /* VPNController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VPNController.swift; sourceTree = "<group>"; };
 		6F723F56E5BD07722817AD88 /* SiteRobotHazardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiteRobotHazardTests.swift; sourceTree = "<group>"; };
-		6F75933ED8BD263FCC1210F3 /* VideoDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoDecoder.swift; sourceTree = "<group>"; };
 		6FA84112CE73CAEC643E214E /* SitePeopleTracking.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SitePeopleTracking.swift; sourceTree = "<group>"; };
 		70C401F859DE05580E5140F4 /* WendyMobileTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = WendyMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		71147C6CE8E18CA4930B9052 /* DeviceManagementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceManagementTests.swift; sourceTree = "<group>"; };
@@ -812,7 +812,7 @@
 				444F0C4441C02DF2AA6E16F1 /* Tests */,
 				4FE7BDE560CB2771FA9DF7F8 /* Tests-iOS */,
 				0ABEDC79CF607FC61800D7A7 /* UITests-iOS */,
-				49259953087200FD9336901C /* WendyCamera */,
+				8A43D0AB189D0665FCC57DAA /* WendyPlayback */,
 				EFDF8EDA35420C85F2E30E12 /* Frameworks */,
 				45F39591A87CEA48A518A2D2 /* Products */,
 			);
@@ -864,15 +864,6 @@
 				06D8E9CB459FB57B0D61D73D /* WendyMobileUITests.xctest */,
 			);
 			name = Products;
-			sourceTree = "<group>";
-		};
-		49259953087200FD9336901C /* WendyCamera */ = {
-			isa = PBXGroup;
-			children = (
-				6F75933ED8BD263FCC1210F3 /* VideoDecoder.swift */,
-			);
-			name = WendyCamera;
-			path = ../../sdk/swift/Sources/WendyCamera;
 			sourceTree = "<group>";
 		};
 		4FE7BDE560CB2771FA9DF7F8 /* Tests-iOS */ = {
@@ -941,6 +932,15 @@
 				10A956DDF27C46E379646AA3 /* SiteWorkspace.swift */,
 			);
 			path = SiteTwin;
+			sourceTree = "<group>";
+		};
+		8A43D0AB189D0665FCC57DAA /* WendyPlayback */ = {
+			isa = PBXGroup;
+			children = (
+				5200487BE3BD7D9426EC1546 /* VideoDecoder.swift */,
+			);
+			name = WendyPlayback;
+			path = ../../sdk/swift/Playback/Sources/WendyPlayback;
 			sourceTree = "<group>";
 		};
 		AEC1C37E77175C7A9763B838 /* iOS */ = {
@@ -1698,7 +1698,7 @@
 				91056C19DDF1F71E9FE5E969 /* VPNConfiguration.swift in Sources */,
 				625FAC9D1D113590D1C9DF43 /* VPNConnectionLifecycle.swift in Sources */,
 				1921AF77AED0B2287A8DF215 /* VPNController.swift in Sources */,
-				E7B342EEE5636EF0C198C4E2 /* VideoDecoder.swift in Sources */,
+				ECDC5E2A1B2402436ADED48C /* VideoDecoder.swift in Sources */,
 				A0816368E809449ABE7348D1 /* VisualRecognition.cpp in Sources */,
 				B47059228CF53913171E4472 /* WendyMobileApp.swift in Sources */,
 			);
@@ -1859,7 +1859,7 @@
 				DF92C5BECB5CFFF3ED02C778 /* VPNConnectionLifecycle.swift in Sources */,
 				E69CD4973C9D92085016270C /* VPNController.swift in Sources */,
 				60B5F00D61E666108B8E604C /* VPNControls.swift in Sources */,
-				1058A231658AC1644412BAA9 /* VideoDecoder.swift in Sources */,
+				28D93F3A338A669047C20DF4 /* VideoDecoder.swift in Sources */,
 				FB48E10CF00E8A52FE5F0EDA /* VisualRecognition.cpp in Sources */,
 				61FF0099ACA858AA71168092 /* WendyDesktopApp.swift in Sources */,
 			);
