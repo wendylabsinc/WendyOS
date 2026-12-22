@@ -195,10 +195,12 @@ func TestBackgroundProcessCleansUpChildrenOnStopAndParentExit(t *testing.T) {
 			if err != nil || job.State != "running" {
 				t.Fatalf("fixture startup: %+v %v", job, err)
 			}
-			childBytes, err := os.ReadFile(pidFile)
-			if err != nil {
-				t.Fatal(err)
-			}
+			// Starting the shell does not guarantee it has written its child's PID yet.
+			var childBytes []byte
+			backgroundTestWait(t, "child PID", func() bool {
+				childBytes, err = os.ReadFile(pidFile)
+				return err == nil && strings.HasSuffix(string(childBytes), "\n")
+			})
 			childPID, err := strconv.Atoi(strings.TrimSpace(string(childBytes)))
 			if err != nil || !backgroundTestProcessAlive(childPID) {
 				t.Fatalf("fixture child not alive: pid=%d err=%v", childPID, err)
