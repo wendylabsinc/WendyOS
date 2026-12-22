@@ -48,10 +48,20 @@ WDVPNResult *WDStartVPN(WDRouteInput *routes, size_t count, char *gateway);
 WDStatus *WDStopVPN(void);
 WDStatus *WDShutdown(void);
 WDEvents *WDPollEvents(void);
+// Only one global reader may dispatch host events. Create returns 0 when
+// unavailable. Wait returns 1 for readiness without consuming events, or 0
+// on cancellation. Cancel releases ownership and wakes the current waiter.
+uint64_t WDEventReaderCreate(void);
+int32_t WDEventReaderWait(uint64_t reader);
+WDEvents *WDEventReaderRead(uint64_t reader);
+void WDEventReaderCancel(uint64_t reader);
 uint64_t WDPreviewCreate(void);
 WDCamerasResult *WDPreviewCameras(uint64_t preview, char *selector, int32_t secure);
 WDStatus *WDPreviewPlay(uint64_t preview, char *stable_id);
 WDEvents *WDPreviewPoll(uint64_t preview);
+// One consumer per preview. Wait returns an empty batch after cancellation
+// or retirement. Like Poll, every returned batch must be freed with WDEventsFree.
+WDEvents *WDPreviewWait(uint64_t preview);
 void WDPreviewCancel(uint64_t preview);
 void WDPreviewClose(uint64_t preview);
 WDAppsResult *WDPreviewApps(uint64_t preview);

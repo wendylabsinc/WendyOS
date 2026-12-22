@@ -258,6 +258,23 @@ func events(items []backend.Event) *C.WDEvents {
 	return p
 }
 
+//export WDEventReaderCreate
+func WDEventReaderCreate() C.uint64_t { return C.uint64_t(desktop.EventReaderCreate()) }
+
+//export WDEventReaderWait
+func WDEventReaderWait(id C.uint64_t) C.int32_t {
+	if desktop.EventReaderWait(uint64(id)) {
+		return 1
+	}
+	return 0
+}
+
+//export WDEventReaderRead
+func WDEventReaderRead(id C.uint64_t) *C.WDEvents { return events(desktop.EventReaderRead(uint64(id))) }
+
+//export WDEventReaderCancel
+func WDEventReaderCancel(id C.uint64_t) { desktop.EventReaderCancel(uint64(id)) }
+
 //export WDPollEvents
 func WDPollEvents() *C.WDEvents { return events(desktop.Poll()) }
 
