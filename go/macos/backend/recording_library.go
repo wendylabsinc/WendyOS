@@ -5,20 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/recordings"
+
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/encoding/gzip"
 	"google.golang.org/grpc/status"
 )
 
@@ -166,25 +165,10 @@ func (b *Backend) ExportRecordings(id uint64, selector string, secure bool, epis
 		return nil, err
 	}
 	defer func() { done(err) }()
-	return exportRecordings(ctx, conn.DataService, episodes)
+	return recordings.ExportBatch(ctx, conn.DataService, episodes)
 }
-func exportRecordings(ctx context.Context, client pb.DataServiceClient, episodes []string) ([]string, error) {
-	var paths []string
-	for _, episode := range episodes {
-		filename, err := exportVisualEpisode(ctx, client, episode)
-		if err != nil {
-			for _, file := range paths {
-				_ = os.Remove(file)
-			}
-			return nil, fmt.Errorf("export %s: %w", episode, err)
-		}
-		paths = append(paths, filename)
-	}
-	return paths, nil
-}
-
 func readRecordingLibrary(ctx context.Context, client pb.DataServiceClient, media ...bool) (RecordingLibrary, error) {
-	list, err := recordingEpisodeIndex(ctx, client, len(media) > 0 && media[0])
+	list, err := recordings.Index(ctx, client, len(media) > 0 && media[0])
 	if err != nil {
 		return RecordingLibrary{}, err
 	}
@@ -205,24 +189,12 @@ func readRecordingLibrary(ctx context.Context, client pb.DataServiceClient, medi
 	return lib, nil
 }
 
-// Large libraries can contain megabytes of names and repeated metadata. Ask
-// gRPC to compress the response, while retaining compatibility with agents
-// that predate compression support. Only callers that filter by media should
-// request the additional file metadata. This is a read-only, idempotent request.
-func recordingEpisodeIndex(ctx context.Context, client pb.DataServiceClient, includeMedia bool) (*pb.DataEpisodesResponse, error) {
-	list, err := client.Episodes(ctx, &pb.DataEpisodesRequest{IncludeMedia: includeMedia}, grpc.MaxCallRecvMsgSize(64<<20), grpc.UseCompressor(gzip.Name))
-	if status.Code(err) == codes.Unimplemented {
-		return client.Episodes(ctx, &pb.DataEpisodesRequest{IncludeMedia: includeMedia}, grpc.MaxCallRecvMsgSize(64<<20))
-	}
-	return list, err
-}
-
-const RecordingDetailBatchLimit = 64
+const RecordingDetailBatchLimit = recordings.DetailBatchLimit
 
 // Each continuation reads only the missing IDs selected from the index. On an
 // older Agent this is a bounded set of Inspect RPCs, with no second Episodes RPC.
 func (b *Backend) RecordingDetails(id uint64, selector string, secure bool, ids []string) (result RecordingLibrary, err error) {
-	if err := validateRecordingBatch(ids); err != nil {
+	if err := recordings.ValidateBatch(ids); err != nil {
 		return RecordingLibrary{}, err
 	}
 	ctx, conn, done, err := b.recordingConnection(id, selector, secure, time.Minute)
@@ -231,19 +203,6 @@ func (b *Backend) RecordingDetails(id uint64, selector string, secure bool, ids 
 	}
 	defer func() { done(err) }()
 	return readRecordingDetails(ctx, conn.DataService, ids)
-}
-func validateRecordingBatch(ids []string) error {
-	if len(ids) == 0 || len(ids) > RecordingDetailBatchLimit {
-		return fmt.Errorf("choose between 1 and %d recordings", RecordingDetailBatchLimit)
-	}
-	seen := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		if id == "" || seen[id] {
-			return errors.New("recording IDs must be nonempty and unique")
-		}
-		seen[id] = true
-	}
-	return nil
 }
 func readRecordingDetails(ctx context.Context, client pb.DataServiceClient, ids []string) (RecordingLibrary, error) {
 	episodes := make([]*pb.DataEpisode, len(ids))
@@ -301,7 +260,7 @@ type savedEpisode[T any] struct {
 }
 
 func inspectSavedEpisodes[T any](ctx context.Context, client pb.DataServiceClient, manifestBudget time.Duration, summarize func(*pb.DataEpisode, *data.Manifest) T) ([]savedEpisode[T], error) {
-	list, err := recordingEpisodeIndex(ctx, client, false)
+	list, err := recordings.Index(ctx, client, false)
 	if err != nil {
 		return nil, err
 	}

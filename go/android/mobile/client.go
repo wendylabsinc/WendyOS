@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/agent/data"
+
 	"github.com/wendylabsinc/wendy/go/internal/cli/modelhub"
 	"github.com/wendylabsinc/wendy/go/macos/backend"
 	"github.com/wendylabsinc/wendy/go/vpn"
@@ -98,7 +98,7 @@ func New() *Client {
 		"Inbox": func(account string) (any, error) {
 			ctx, cancel := cloudContext()
 			defer cancel()
-			return commands.DesktopInbox(ctx, account)
+			return backend.SavedFleet().Inbox(ctx, account)
 		},
 		"StartCamera": func(camera uint32, stream, session uint64, stableID string) error {
 			return b.StartCamera(camera, stream, session, stableID)
@@ -140,57 +140,57 @@ func New() *Client {
 		"Organizations": func(account string) (any, error) {
 			ctx, cancel := cloudContext()
 			defer cancel()
-			return commands.DesktopOrganizations(ctx, account)
+			return backend.SavedFleet().Organizations(ctx, account)
 		},
 		"Organization": func(account, org string) (any, error) {
 			ctx, cancel := cloudContext()
 			defer cancel()
-			return commands.DesktopOrganizationOverview(ctx, account, org)
+			return backend.SavedFleet().OrganizationOverview(ctx, account, org)
 		},
 		"Fleet": func(account, org string) (any, error) {
 			ctx, cancel := cloudContext()
 			defer cancel()
-			return commands.DesktopFleetOverview(ctx, account, org)
+			return backend.SavedFleet().FleetOverview(ctx, account, org)
 		},
 		"AddMember": func(account, org, email, role string) error {
 			ctx, cancel := cloudContext()
 			defer cancel()
-			return commands.DesktopAddMember(ctx, account, org, email, role)
+			return backend.SavedFleet().AddMember(ctx, account, org, email, role)
 		},
 		"SetMemberRole": func(account, org, user, role string) error {
 			ctx, cancel := cloudContext()
 			defer cancel()
-			return commands.DesktopSetMemberRole(ctx, account, org, user, role)
+			return backend.SavedFleet().SetMemberRole(ctx, account, org, user, role)
 		},
 		"RemoveMember": func(account, org, user string) error {
 			ctx, cancel := cloudContext()
 			defer cancel()
-			return commands.DesktopRemoveMember(ctx, account, org, user)
+			return backend.SavedFleet().RemoveMember(ctx, account, org, user)
 		},
 		"CreateInvite": func(account, org, role string, expires int64) (string, error) {
 			ctx, cancel := cloudContext()
 			defer cancel()
-			return commands.DesktopCreateInvite(ctx, account, org, role, expires)
+			return backend.SavedFleet().CreateInvite(ctx, account, org, role, expires)
 		},
 		"RevokeInvite": func(account, org, id string) error {
 			ctx, cancel := cloudContext()
 			defer cancel()
-			return commands.DesktopRevokeInvite(ctx, account, org, id)
+			return backend.SavedFleet().RevokeInvite(ctx, account, org, id)
 		},
 		"CreateAccess": func(account, org, user, target string, effect cloudpb.AccessEffect) error {
 			ctx, cancel := cloudContext()
 			defer cancel()
-			return commands.DesktopCreateAccess(ctx, account, org, user, target, effect)
+			return backend.SavedFleet().CreateAccess(ctx, account, org, user, target, effect)
 		},
 		"DeleteAccess": func(account, org, id string) error {
 			ctx, cancel := cloudContext()
 			defer cancel()
-			return commands.DesktopDeleteAccess(ctx, account, org, id)
+			return backend.SavedFleet().DeleteAccess(ctx, account, org, id)
 		},
 		"DeviceAccess": func(account, org, device string) (any, error) {
 			ctx, cancel := cloudContext()
 			defer cancel()
-			return commands.DesktopDeviceAccess(ctx, account, org, device)
+			return backend.SavedFleet().DeviceAccess(ctx, account, org, device)
 		},
 		// Hugging Face lookups match the iOS bridge's timeouts. They read public
 		// metadata only; nothing is downloaded or executed on the phone.

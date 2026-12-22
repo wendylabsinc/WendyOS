@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
+	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
@@ -34,12 +35,7 @@ func cloudDiscoverySelector(auth *config.AuthConfig, device cloudDiscoveryDevice
 	if device.legacy != nil {
 		return cloudAssetSelector(auth, device.legacy)
 	}
-	if auth == nil || auth.CloudGRPC == "" || len(auth.Certificates) == 0 || auth.Certificates[0].TenantUUID() == "" || device.v2.GetId() == "" {
-		return "", fmt.Errorf("cloud selector requires a cloud endpoint, tenant and asset UUID")
-	}
-	key := (cloudDeviceSelector{Endpoint: auth.CloudGRPC, TenantUUID: auth.Certificates[0].TenantUUID(), AssetUUID: device.v2.GetId()}).String()
-	_, _, err := parseCloudDeviceSelector(key)
-	return key, err
+	return accountops.AssetSelector(auth, device.v2)
 }
 
 func parseCloudDeviceSelector(value string) (cloudDeviceSelector, bool, error) {

@@ -15,9 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	legacyagentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -48,12 +50,12 @@ func TestDeploymentAuthV2ScopesOperatorToDeviceTenantAndHost(t *testing.T) {
 				{PrincipalURI: principal},
 			}},
 		}}
-		auth, err := deploymentAuth(cfg, deploymentV2Device())
+		auth, err := accountops.DeploymentAuth(cfg, deploymentV2Device())
 		if err != nil || auth.CloudGRPC != "cloud.example:443" || len(auth.Certificates) != 1 || auth.Certificates[0].PrincipalURI != principal {
 			t.Fatalf("wrong operator selection: %v, %v", auth, err)
 		}
 		cfg.Auth[1].Certificates = cfg.Auth[1].Certificates[:3]
-		if _, err := deploymentAuth(cfg, deploymentV2Device()); err == nil {
+		if _, err := accountops.DeploymentAuth(cfg, deploymentV2Device()); err == nil {
 			t.Fatal("accepted wrong endpoint, wrong tenant, device, or zero-ID legacy session")
 		}
 	}
@@ -64,7 +66,7 @@ func TestDeploymentAuthV2ScopesOperatorToDeviceTenantAndHost(t *testing.T) {
 	} {
 		device := deploymentV2Device()
 		device.PrincipalUri = principal
-		if _, err := deploymentAuth(registrationConfig(), device); err == nil {
+		if _, err := accountops.DeploymentAuth(registrationConfig(), device); err == nil {
 			t.Fatalf("accepted incomplete or non-device enrollment %q", principal)
 		}
 	}
@@ -72,7 +74,7 @@ func TestDeploymentAuthV2ScopesOperatorToDeviceTenantAndHost(t *testing.T) {
 	key := testKey(t)
 	leaf := liteLeafPEM(t, key, operator, time.Now().Add(time.Hour), false)
 	cfg := &config.Config{Auth: []config.AuthConfig{{CloudGRPC: "cloud.example:443", Certificates: []config.CertificateInfo{{PemCertificate: leaf}}}}}
-	auth, err := deploymentAuth(cfg, deploymentV2Device())
+	auth, err := accountops.DeploymentAuth(cfg, deploymentV2Device())
 	if err != nil || auth.Certificates[0].PrincipalURI != operator {
 		t.Fatalf("failed to recover stored operator principal: %v %v", auth, err)
 	}
@@ -319,7 +321,7 @@ func TestDeploymentProvisioningFallsBackOnlyForUnimplementedV2(t *testing.T) {
 			if code == codes.Unimplemented {
 				conn = deploymentTLSConnection(t, srv, legacy, "urn:wendy:org:42:asset:9")
 			}
-			response, err := (deploymentProvisioningService{conn}).IsProvisioned(context.Background(), &agentpb.IsProvisionedRequest{})
+			response, err := (deploymentProvisioningService{Conn: conn}).IsProvisioned(context.Background(), &agentpb.IsProvisionedRequest{})
 			if code == codes.Unimplemented {
 				if err != nil || legacy.calls != 1 || response.GetProvisioned().GetAssetId() != 9 {
 					t.Fatalf("legacy fallback failed: %v %v", response, err)

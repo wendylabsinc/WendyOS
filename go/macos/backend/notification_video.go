@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/recordings"
+
 	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -89,7 +91,7 @@ func readNotificationVideoNear(ctx context.Context, client pb.DataServiceClient,
 	}
 	if match.episode == nil {
 		stageStart := time.Now()
-		index, err := recordingEpisodeIndex(ctx, client, false)
+		index, err := recordings.Index(ctx, client, false)
 		timings.IndexSeconds = time.Since(stageStart).Seconds()
 		if err != nil {
 			return NotificationVideo{}, err

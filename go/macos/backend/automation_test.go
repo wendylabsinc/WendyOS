@@ -1,7 +1,8 @@
 package backend
 
 import (
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/campaign"
+
 	"testing"
 )
 
@@ -23,7 +24,7 @@ func TestAutomationRejectsMissingAndStaleSessions(t *testing.T) {
 		if _, err := b.CampaignSources(session); err == nil {
 			t.Fatal("sources accepted stale session")
 		}
-		if err := b.DeployCampaign(session, commands.DesktopCampaignInput{}); err == nil {
+		if err := b.DeployCampaign(session, campaign.Input{}); err == nil {
 			t.Fatal("deploy accepted stale session")
 		}
 	}
