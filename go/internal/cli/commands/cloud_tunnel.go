@@ -18,6 +18,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudroster"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -100,19 +101,7 @@ func verifyCloudPinnedIdentity(deviceName string, expected *certs.WendyIdentity,
 }
 
 func cloudDiscoveryIdentity(auth *config.AuthConfig, asset cloudDiscoveryDevice) certs.WendyIdentity {
-	cert := auth.Certificates[0]
-	identity := certs.WendyIdentity{OrgID: int32(cert.OrganizationID), EntityType: certs.EntityAsset, EntityID: asset.key}
-	if asset.v2 != nil {
-		// Cloud routes by asset ID, but enrollment can bind that row to a
-		// different PKI device name. Verify the operator-set binding, never
-		// an identity learned from the peer. Older rows use their asset ID.
-		if deviceName := asset.v2.GetPkiDeviceName(); deviceName != "" {
-			identity.EntityID = deviceName
-		}
-		identity.TenantUUID = cert.TenantUUID()
-		identity.Principal = certs.DeviceSPIFFEURI(identity.TenantUUID, identity.EntityID)
-	}
-	return identity
+	return cloudroster.Identity(auth, asset.key, asset.v2)
 }
 
 func connectCloudAsset(ctx context.Context, auth *config.AuthConfig, asset *cloudpb.Asset, brokerURL string) (*grpcclient.AgentConnection, error) {
