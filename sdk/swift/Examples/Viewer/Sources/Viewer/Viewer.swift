@@ -26,159 +26,148 @@ struct Viewer: View {
         return try? JSONDecoder().decode(Deployment.self, from: data)
     }()
 
-    @State private var account: Account?
-    @State private var assets: [Asset]?
+    private enum Action: Equatable {
+        case restore, signIn, signOut, refreshAssets, refreshCameras
+        case connect(Asset)
+        case imported(URL)
+    }
+
+    @State private var session = CameraSession()
+    @State private var action: Action?
     @State private var tenant = ""
     @State private var assetID = ""
+    @State private var cameraID = ""
     @State private var importing = false
-    @State private var device: Device?
-    @State private var cameras: [Camera] = []
-    @State private var selected = ""
     @State private var message = ""
-    @State private var operation: Task<Void, Never>?
 
     var body: some View {
+        let state = session.snapshot
         VStack(spacing: 16) {
-            if let device {
-                Picker("Camera", selection: $selected) {
-                    ForEach(cameras) { Text($0.name).tag($0.id) }
-                }
-                CameraView(device: device, cameraID: selected) { error in
-                    if error == .signIn { report(error) }
-                }
-                Button("Disconnect") { disconnect() }
-            } else if let account, let assets {
-                if assets.isEmpty {
-                    Text("No devices available.")
+            Group {
+                if let connection = state.connection {
+                    cameraPicker(connection)
+                } else if let profile = state.profile {
+                    if let warning = profile.profileWarning { Text(warning) }
+                    devicePicker(state.assets)
+                    Button("Sign out") { action = .signOut }
                 } else {
-                    Picker("Device", selection: $assetID) {
-                        ForEach(assets) { Text($0.name.isEmpty ? $0.id : $0.name).tag($0.id) }
-                    }
-                    Button("Connect") {
-                        let id = assetID
-                        run { try await show(account.connect(asset: id)) }
-                    }
-                    .disabled(operation != nil || assetID.isEmpty)
+                    signInOptions
                 }
-                Button("Refresh devices") { run { try await refresh(account) } }
-                    .disabled(operation != nil)
-                Button("Sign out") {
-                    run {
-                        defer { clearAccount() }
-                        try await account.signOut()
-                    }
-                }
-                .disabled(operation != nil)
-            } else {
-                if let deployment = Self.deployment {
-                    Button("Sign in with browser") {
-                        run { try await signIn(deployment) }
-                    }
-                    .disabled(operation != nil)
-                }
-                TextField("Tenant ID for exported login", text: $tenant)
-                TextField("Asset ID", text: $assetID)
-                Button("Open exported login") { importing = true }
-                    .disabled(operation != nil || tenant.isEmpty || assetID.isEmpty)
-                    .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
-                        guard case .success(let url) = result else { return }
-                        run {
-                            let scoped = url.startAccessingSecurityScopedResource()
-                            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                            try await show(Device.connect(
-                                tenant: tenant, asset: assetID, login: Data(contentsOf: url)))
-                        }
-                    }
             }
-            if operation != nil {
-                ProgressView()
-                Button("Cancel") { operation?.cancel() }
+            .disabled(action != nil)
+
+            if let activity = state.activity {
+                ProgressView(label(for: activity))
+                if activity != .signingOut {
+                    Button("Cancel") { session.cancel() }
+                }
             }
             if !message.isEmpty { Text(message) }
         }
         .padding()
         .onAppear {
-            if let deployment = Self.deployment {
-                run { try await signIn(deployment, restore: true) }
-            }
+            if Self.deployment != nil { action = .restore }
+        }
+        .task(id: action) {
+            guard let action else { return }
+            await perform(action)
         }
         .onDisappear {
-            operation?.cancel()
-            disconnect()
-            clearAccount()
+            action = nil
+            session.close()
         }
     }
 
-    private func run(_ action: @escaping @MainActor () async throws -> Void) {
-        guard operation == nil else { return }
-        message = ""
-        operation = Task {
-            defer { operation = nil }
-            do { try await action() }
-            catch is CancellationError {}
-            catch { report(error) }
+    private func label(for activity: CameraSession.Activity) -> String {
+        switch activity {
+        case .authenticating: action == .restore ? "Restoring session…" : "Signing in…"
+        case .refreshingAssets: "Loading devices…"
+        case .connecting: "Connecting…"
+        case .refreshingCameras: "Loading cameras…"
+        case .signingOut: "Signing out…"
         }
     }
 
-    private func signIn(_ deployment: Deployment, restore: Bool = false) async throws {
-        let store = try KeychainStore(settings: deployment.settings, slot: "primary")
-        let session = try await Account(settings: deployment.settings, store: store)
-        let profile: Account.Profile
-        if restore {
-            do { profile = try await session.restore() }
-            catch CameraError.signIn { return }
+    @ViewBuilder private func cameraPicker(_ connection: CameraSession.Connection) -> some View {
+        let cameras = connection.cameras
+        if let selected = cameras.first(where: { $0.id == cameraID }) ?? cameras.first {
+            Picker("Camera", selection: Binding(get: { selected.id }, set: { cameraID = $0 })) {
+                ForEach(cameras) { Text($0.name).tag($0.id) }
+            }
+            CameraView(device: connection.device, camera: selected) { error in
+                guard session.snapshot.connection?.device === connection.device, error == .signIn else { return }
+                session.close()
+                message = error.localizedDescription
+            }
         } else {
-            profile = try await session.signIn(redirect: deployment.redirect, using: browser)
+            Text("No compatible cameras.")
         }
-        try Task.checkCancellation()
-        account = session
-        assets = []
-        message = profile.profileWarning ?? ""
-        try await refresh(session)
-    }
-
-    private func refresh(_ account: Account) async throws {
-        let list = try await account.assets()
-        try Task.checkCancellation()
-        assets = list
-        if !list.contains(where: { $0.id == assetID }) { assetID = list.first?.id ?? "" }
-    }
-
-    private func show(_ client: Device) async throws {
-        let list = try await client.cameras()
-        try Task.checkCancellation()
-        guard let first = list.first else {
-            message = "No compatible cameras."
-            return
+        Button("Refresh cameras") { action = .refreshCameras }
+        Button("Disconnect") {
+            session.disconnect()
+            message = ""
+            cameraID = ""
         }
-        cameras = list
-        selected = first.id
-        device = client
     }
 
-    private func disconnect() {
-        device?.close()
-        device = nil
-        cameras = []
-        selected = ""
+    @ViewBuilder private func devicePicker(_ inventory: [Asset]?) -> some View {
+        if let assets = inventory {
+            if let selected = assets.first(where: { $0.id == assetID }) ?? assets.first {
+                Picker("Device", selection: Binding(get: { selected.id }, set: { assetID = $0 })) {
+                    ForEach(assets) { Text($0.name.isEmpty ? $0.id : $0.name).tag($0.id) }
+                }
+                Button("Connect") { action = .connect(selected) }
+            } else {
+                Text("No devices available.")
+            }
+        }
+        Button("Refresh devices") { action = .refreshAssets }
+    }
+
+    @ViewBuilder private var signInOptions: some View {
+        if Self.deployment != nil {
+            Button("Sign in with browser") { action = .signIn }
+        }
+        TextField("Tenant ID for exported login", text: $tenant)
+        TextField("Asset ID", text: $assetID)
+        Button("Open exported login") { importing = true }
+            .disabled(tenant.isEmpty || assetID.isEmpty)
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
+                if case .success(let url) = result { action = .imported(url) }
+            }
+    }
+
+    private func perform(_ request: Action) async {
+        defer { if !Task.isCancelled { action = nil } }
         message = ""
-    }
-
-    private func clearAccount() {
-        account?.close()
-        account = nil
-        assets = nil
-        assetID = ""
-    }
-
-    private func report(_ error: Error) {
-        guard !Task.isCancelled else { return }
-        disconnect()
-        if let cameraError = error as? CameraError {
-            if cameraError == .signIn { clearAccount() }
-            message = cameraError.localizedDescription
-        } else {
-            message = "Could not complete the request."
+        do {
+            switch request {
+            case .restore, .signIn:
+                guard let deployment = Self.deployment else { return }
+                let store = try KeychainStore(settings: deployment.settings, slot: "primary")
+                try await session.authenticate(settings: deployment.settings, store: store) { account in
+                    if request == .restore { return try await account.restore() }
+                    return try await account.signIn(redirect: deployment.redirect, using: browser)
+                }
+                try await session.refreshAssets()
+            case .signOut:
+                try await session.signOut()
+            case .refreshAssets:
+                try await session.refreshAssets()
+            case .connect(let asset):
+                try await session.connect(to: asset)
+            case .refreshCameras:
+                try await session.refreshCameras()
+            case .imported(let url):
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                try await session.connect(tenant: tenant, asset: assetID, login: Data(contentsOf: url))
+            }
+        } catch is CancellationError {
+        } catch CameraError.signIn where request == .restore {
+        } catch {
+            guard !Task.isCancelled else { return }
+            message = (error as? CameraError)?.localizedDescription ?? "Could not complete the request."
         }
     }
 }

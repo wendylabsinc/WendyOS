@@ -7,37 +7,60 @@ local Swift package and link the WendyCamera product. The app needs no Go code.
 
 ## Sign in and choose a camera
 
-In a SwiftUI view, declare `@Environment(\.webAuthenticationSession) private var browser`.
-Use the settings for your deployment, a stable slot for each user, and the
-registered HTTPS redirect for your app. Run the following from an async action.
+Keep one session in the SwiftUI scope that owns the account. A session manages
+one selected device. Multiple views can share it, each with an independent
+camera subscription.
+
+```swift
+@State private var session = CameraSession()
+@Environment(\.webAuthenticationSession) private var browser
+```
+
+Use your deployment settings, a stable Keychain slot for each user, and the
+registered HTTPS redirect. Run this from an async action where the user
+expects to sign in. For silent restore, omit the browser fallback.
 
 ```swift
 let store = try KeychainStore(settings: settings, slot: "primary")
-let account = try await Account(settings: settings, store: store)
-let profile: Account.Profile
-do {
-    profile = try await account.restore()
-} catch CameraError.signIn {
-    profile = try await account.signIn(redirect: redirect, using: browser)
+try await session.authenticate(settings: settings, store: store) { account in
+    do { return try await account.restore() }
+    catch CameraError.signIn {
+        return try await account.signIn(redirect: redirect, using: browser)
+    }
 }
-let devices = try await account.assets(onlineOnly: true)
+try await session.refreshAssets(onlineOnly: true)
 ```
 
-Keep the account alive, surface any `profile.profileWarning`, and present the
-devices in a picker. After selection, call `let device = try await account.connect(to: asset)`
-and `let cameras = try await device.cameras()`. Keep the connected device in
-view state. Both lists have stable IDs for SwiftUI.
+Present `session.snapshot.assets` in a picker. After selection call
+`try await session.connect(to: asset)` and render the cameras by stable ID.
 
 ```swift
-CameraView(device: device, camera: camera)
+if let connection = session.snapshot.connection {
+    ForEach(connection.cameras) { camera in
+        CameraView(device: connection.device, camera: camera)
+    }
+}
 ```
 
-For a device with exactly one eligible camera, use `CameraView(device: device)`.
-The view opens a subscription, closes it when hidden or backgrounded, and
-reopens it when visible. Use the optional failure callback for app-level
-actions like signing back in. Close the device on disconnect. To sign out,
-close all devices, call `try await account.signOut()` and then `account.close()`.
-Closing alone keeps a stored session available for the next launch.
+SwiftUI observes `session.snapshot` directly. UIKit can subscribe to
+`session.publisher` on the main actor to receive the current snapshot and
+subsequent updates. Cancelling a subscription only stops observation.
+The snapshot includes the active operation, typed error, profile and any
+`profileWarning`. Previous inventory stays visible during refresh. Call
+`refreshAssets()` and `refreshCameras()` when new results are needed.
+
+Use `session.cancel()` to interrupt a pending request or cancel its Swift
+task. Await completion before retrying. Call `session.disconnect()` to leave
+the device while retaining the account. Call `try await session.signOut()`
+to clear credentials, or `session.close()` to tear down the session while
+keeping stored credentials. Replacing an account clears its inventory and
+closes its streams before starting the new login.
+
+For several devices use `Account` directly and keep each returned `Device`
+alive until its viewers close. On a device with one eligible camera, use
+`CameraView(device: device)`. The view opens a subscription, closes it when
+hidden or backgrounded, and reopens it when visible. Its optional failure
+callback can prompt the app to request sign-in again.
 
 To observe a managed camera, keep a `@State private var playback = CameraPlayback()`
 and pass it to `CameraView(device: device, camera: camera, playback: playback)`.
