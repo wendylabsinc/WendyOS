@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 )
 
 func TestViewerContract(t *testing.T) {
@@ -46,4 +47,38 @@ func TestViewerContract(t *testing.T) {
 	check(loss, "disconnected")
 	check(open("auth"), "signIn")
 	check(open("front"), "")
+}
+
+func TestCloseDuringBlockedRead(t *testing.T) {
+	ctx := t.Context()
+	device := call(ctx, request{Op: "connect", Tenant: "fixture", Asset: "blocked", Login: []byte{1}}).Handle
+	defer call(ctx, request{Op: "close", Handle: device})
+	open := func() int64 {
+		h := call(ctx, request{Op: "open", Handle: device, ID: "front"}).Handle
+		t.Cleanup(func() { call(context.Background(), request{Op: "close", Handle: h}) })
+		return h
+	}
+	first, peer := open(), open()
+	if _, failure := readChunk(first); failure != "" {
+		t.Fatal(failure)
+	}
+	result := make(chan string, 1)
+	go func() { _, failure := readChunk(first); result <- failure }()
+	select {
+	case code := <-result:
+		t.Fatalf("read returned before cancellation: %q", code)
+	case <-time.After(100 * time.Millisecond):
+	}
+	call(ctx, request{Op: "close", Handle: first})
+	select {
+	case code := <-result:
+		if code != "closed" {
+			t.Fatalf("expected closed, got %q", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("stream close failed to interrupt read")
+	}
+	if data, failure := readChunk(peer); failure != "" || !bytes.Equal(data, []byte{1}) {
+		t.Fatalf("peer read %v %q", data, failure)
+	}
 }
