@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/camera"
 	"io"
 	"reflect"
 	"strings"
@@ -281,7 +282,7 @@ func TestLiteCameraFailuresCloseConnection(t *testing.T) {
 
 func TestLiteCameraStreamDropsIncompleteFrames(t *testing.T) {
 	c := fakeLiteCamera()
-	s, err := subscribeLiteCamera(context.Background(), c, liteVideoChannel(4, sensorlinkpb.VideoFormat_MJPEG))
+	s, err := camera.OpenLite(context.Background(), c, liteVideoChannel(4, sensorlinkpb.VideoFormat_MJPEG))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,14 +294,14 @@ func TestLiteCameraStreamDropsIncompleteFrames(t *testing.T) {
 	if err != nil || string(f.Payload) != "complete" {
 		t.Fatalf("frame = %v, err = %v", f, err)
 	}
-	if len(s.frames) != 0 {
+	if s.Buffered() != 0 {
 		t.Fatal("incomplete frame was queued")
 	}
 }
 
 func TestLiteCameraBackpressureAndH264Recovery(t *testing.T) {
 	c := fakeLiteCamera()
-	s, err := subscribeLiteCamera(context.Background(), c, liteVideoChannel(4, sensorlinkpb.VideoFormat_H264))
+	s, err := camera.OpenLite(context.Background(), c, liteVideoChannel(4, sensorlinkpb.VideoFormat_H264))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,11 +325,11 @@ func TestLiteCameraBackpressureAndH264Recovery(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("full queue blocked WendyCom")
 	}
-	for len(s.frames) > 0 {
-		<-s.frames
+	for s.Buffered() > 0 {
+		_, _ = s.Recv()
 	}
 	send(100, false)
-	if len(s.frames) != 0 {
+	if s.Buffered() != 0 {
 		t.Fatal("dependent H.264 frame queued after overflow")
 	}
 	send(101, true)
@@ -338,7 +339,7 @@ func TestLiteCameraBackpressureAndH264Recovery(t *testing.T) {
 	}
 	// A missing frame must also suppress dependent frames.
 	send(103, false)
-	if len(s.frames) != 0 {
+	if s.Buffered() != 0 {
 		t.Fatal("dependent H.264 frame queued after sequence gap")
 	}
 	send(104, true)
@@ -351,7 +352,7 @@ func TestLiteCameraStreamCancellationDisconnectAndLateDelivery(t *testing.T) {
 	for _, disconnect := range []bool{false, true} {
 		c := fakeLiteCamera()
 		ctx, cancel := context.WithCancel(context.Background())
-		s, err := subscribeLiteCamera(ctx, c, liteVideoChannel(4, sensorlinkpb.VideoFormat_MJPEG))
+		s, err := camera.OpenLite(ctx, c, liteVideoChannel(4, sensorlinkpb.VideoFormat_MJPEG))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -378,7 +379,7 @@ func TestLiteCameraStreamCancellationDisconnectAndLateDelivery(t *testing.T) {
 		s.Close()
 		s.Close()
 		late(&sensorlinkpb.SensorData{ChannelId: 4, Flags: 3, Payload: []byte("late")})
-		if len(s.frames) != 0 {
+		if s.Buffered() != 0 {
 			t.Fatal("late callback queued a frame after close")
 		}
 		cancel()
@@ -504,7 +505,7 @@ func (c *stalledLiteCameraClient) Close() error {
 
 func TestLiteCameraConcurrentDeliveryAndClose(t *testing.T) {
 	c := fakeLiteCamera()
-	s, err := subscribeLiteCamera(context.Background(), c, liteVideoChannel(4, sensorlinkpb.VideoFormat_MJPEG))
+	s, err := camera.OpenLite(context.Background(), c, liteVideoChannel(4, sensorlinkpb.VideoFormat_MJPEG))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -534,7 +535,7 @@ func TestLiteCameraMJPEGPipeline(t *testing.T) {
 
 func TestLiteCameraMJPEGBackpressureKeepsLatestFrame(t *testing.T) {
 	c := fakeLiteCamera()
-	s, err := subscribeLiteCamera(context.Background(), c, liteVideoChannel(4, sensorlinkpb.VideoFormat_MJPEG))
+	s, err := camera.OpenLite(context.Background(), c, liteVideoChannel(4, sensorlinkpb.VideoFormat_MJPEG))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +556,7 @@ func TestLiteCameraMJPEGBackpressureKeepsLatestFrame(t *testing.T) {
 	if err != nil || f.Seq != 100 {
 		t.Fatalf("latest frame = %v, %v", f, err)
 	}
-	if len(s.frames) != 0 {
+	if s.Buffered() != 0 {
 		t.Fatal("stale frames remain queued")
 	}
 }

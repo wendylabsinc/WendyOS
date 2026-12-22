@@ -2,11 +2,10 @@ package commands
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/camera"
 	"sort"
 	"strings"
-	"time"
 
 	bubbleTable "github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -14,21 +13,11 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
-
-type cameraPairClient interface {
-	RefreshCameras(context.Context, *agentpb.RefreshCamerasRequest, ...grpc.CallOption) (*agentpb.RefreshCamerasResponse, error)
-	ListVideoDevices(context.Context, *agentpb.ListVideoDevicesRequest, ...grpc.CallOption) (*agentpb.ListVideoDevicesResponse, error)
-	SetCameraCredentials(context.Context, *agentpb.SetCameraCredentialsRequest, ...grpc.CallOption) (*agentpb.SetCameraCredentialsResponse, error)
-	ForgetCamera(context.Context, *agentpb.ForgetCameraRequest, ...grpc.CallOption) (*agentpb.ForgetCameraResponse, error)
-}
 
 type cameraPairHandler struct {
 	ctx       context.Context
-	client    cameraPairClient
+	client    camera.PairingClient
 	preflight func(context.Context) error
 }
 
@@ -50,41 +39,17 @@ func (h *cameraPairHandler) scan() tea.Cmd {
 				return cameraPairScanMsg{err: err}
 			}
 		}
-		ctx, cancel := context.WithTimeout(h.ctx, 15*time.Second)
-		defer cancel()
-		// Pairing is where a camera without a login gets one. RefreshCameras
-		// always lists those, and the ListVideoDevices fallback asks for them.
-		resp, err := h.client.RefreshCameras(ctx, &agentpb.RefreshCamerasRequest{})
-		if status.Code(err) == codes.Unimplemented {
-			listed, listErr := h.client.ListVideoDevices(ctx, &agentpb.ListVideoDevicesRequest{IncludeUnpaired: true})
-			return cameraPairScanMsg{devices: listed.GetDevices(), err: listErr}
-		}
-		return cameraPairScanMsg{devices: resp.GetDevices(), err: err}
+		devices, err := camera.DiscoverForPairing(h.ctx, h.client)
+		return cameraPairScanMsg{devices: devices, err: err}
 	}
 }
-
 func (h *cameraPairHandler) pair(id uint32, username, password string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(h.ctx, 30*time.Second)
-		defer cancel()
-		_, err := h.client.SetCameraCredentials(ctx, &agentpb.SetCameraCredentialsRequest{
-			DeviceId: id, Username: username, Password: password,
-		})
-		if err != nil {
-			// Remote text may contain encoded or partial credentials.
-			err = errors.New("saving camera login failed")
-		}
-		return cameraPairOpMsg{id: id, err: err}
+		return cameraPairOpMsg{id: id, err: camera.Pair(h.ctx, h.client, id, username, password)}
 	}
 }
-
 func (h *cameraPairHandler) forget(id uint32) tea.Cmd {
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(h.ctx, 30*time.Second)
-		defer cancel()
-		_, err := h.client.ForgetCamera(ctx, &agentpb.ForgetCameraRequest{DeviceId: id})
-		return cameraPairOpMsg{id: id, forgot: true, err: err}
-	}
+	return func() tea.Msg { return cameraPairOpMsg{id: id, forgot: true, err: camera.Forget(h.ctx, h.client, id)} }
 }
 
 type cameraPairModel struct {

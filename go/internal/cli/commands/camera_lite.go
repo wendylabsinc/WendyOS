@@ -4,27 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/camera"
 	"io"
-	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/agent/sensorlink"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	sensorlinkpb "github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
+	"github.com/wendylabsinc/wendy/go/sensorlink"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
-type liteCameraClient interface {
-	GetSensorManifest(time.Duration) (*sensorlinkpb.SensorManifest, error)
-	SensorLinkSubscribe([]uint32, time.Duration) error
-	SensorLinkUnsubscribe([]uint32, time.Duration) error
-	AddSensorDataListener(func(*sensorlinkpb.SensorData)) func()
-	Done() <-chan struct{}
-	Close() error
-}
+type liteCameraClient = camera.LiteClient
 
 var connectLiteCameraFn = func(target *SelectedDevice) (liteCameraClient, error) {
 	p, ok := target.Provider.(*providers.MicroWendyProvider)
@@ -197,7 +190,7 @@ func selectLiteCamera(manifest *sensorlinkpb.SensorManifest, opts liteCameraOpti
 // teardown time to unsubscribe and leave WendyCom mode, but do not keep the
 // CLI alive indefinitely waiting for the USB device. The cleanup goroutine
 // retains ownership of the connection until it finishes or the process exits.
-func closeLiteCameraView(stream *liteCameraStream, closeClient func()) {
+func closeLiteCameraView(stream *camera.LiteStream, closeClient func()) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -228,7 +221,7 @@ func viewLiteCamera(cmd *cobra.Command, target *SelectedDevice, opts liteCameraO
 	if err != nil {
 		return err
 	}
-	var stream *liteCameraStream
+	var stream *camera.LiteStream
 	defer func() { closeLiteCameraView(stream, closeClient) }()
 	manifest, err := client.GetSensorManifest(3 * time.Second)
 	if err != nil {
@@ -242,7 +235,7 @@ func viewLiteCamera(cmd *cobra.Command, target *SelectedDevice, opts liteCameraO
 	if err != nil {
 		return err
 	}
-	stream, err = subscribeLiteCamera(ctx, client, ch)
+	stream, err = camera.OpenLite(ctx, client, ch)
 	if err != nil {
 		return err
 	}
@@ -250,7 +243,7 @@ func viewLiteCamera(cmd *cobra.Command, target *SelectedDevice, opts liteCameraO
 	cliLogln("Streaming SensorLink channel %d (%s, %dx%d, %d fps). Ctrl+C to stop.",
 		ch.GetChannelId(), codec, ch.GetVideo().GetWidth(), ch.GetVideo().GetHeight(), ch.GetVideo().GetFps())
 	if opts.stdout {
-		err = stream.writeTo(cmd.OutOrStdout())
+		err = writeLiteVideo(stream, cmd.OutOrStdout())
 	} else {
 		// Wait for a frame before launching a viewer, so connection failures
 		// are reported even when GStreamer is not installed.
@@ -261,7 +254,7 @@ func viewLiteCamera(cmd *cobra.Command, target *SelectedDevice, opts liteCameraO
 				if _, err := w.Write(first.Payload); err != nil {
 					return err
 				}
-				return stream.writeTo(w)
+				return writeLiteVideo(stream, w)
 			})
 		}
 	}
@@ -284,101 +277,7 @@ func liteCameraPipeline(codec sensorlinkpb.VideoFormat_Codec) []string {
 	}
 }
 
-type liteCameraStream struct {
-	ctx     context.Context
-	client  liteCameraClient
-	channel uint32
-	h264    bool
-	frames  chan *sensorlink.SensorFrame
-	stop    chan struct{}
-	remove  func()
-	once    sync.Once
-	mu      sync.Mutex
-	closed  bool
-	asm     sensorlink.Assembler
-	// H.264 frames after a gap depend on missing data. Resume at a keyframe.
-	waitKeyframe bool
-	haveSeq      bool
-	seq          uint32
-}
-
-func subscribeLiteCamera(ctx context.Context, client liteCameraClient, ch *sensorlinkpb.SensorDescriptor) (*liteCameraStream, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	queueSize := 8
-	if ch.GetVideo().GetCodec() == sensorlinkpb.VideoFormat_MJPEG {
-		queueSize = 1
-	}
-	s := &liteCameraStream{
-		ctx: ctx, client: client, channel: ch.GetChannelId(),
-		h264:   ch.GetVideo().GetCodec() == sensorlinkpb.VideoFormat_H264,
-		frames: make(chan *sensorlink.SensorFrame, queueSize), stop: make(chan struct{}),
-	}
-	s.waitKeyframe = s.h264
-	// The board may send data before acknowledging the subscription.
-	s.remove = client.AddSensorDataListener(s.deliver)
-	if err := client.SensorLinkSubscribe([]uint32{s.channel}, 3*time.Second); err != nil {
-		s.Close()
-		return nil, fmt.Errorf("subscribing to SensorLink camera: %w", err)
-	}
-	return s, nil
-}
-
-func (s *liteCameraStream) deliver(d *sensorlinkpb.SensorData) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || d == nil || d.GetChannelId() != s.channel {
-		return
-	}
-	if len(d.GetPayload()) > sensorlink.MaxFrameBytes {
-		s.asm = sensorlink.Assembler{}
-		s.waitKeyframe = s.h264
-		return
-	}
-	f := s.asm.Add(d)
-	if f == nil {
-		return
-	}
-	if s.h264 && s.haveSeq && f.Seq != s.seq+1 {
-		s.waitKeyframe = true
-	}
-	s.haveSeq, s.seq = true, f.Seq
-	if s.waitKeyframe && f.Flags&sensorlink.FlagKeyframe == 0 {
-		return
-	}
-	// JPEG frames decode independently. Replace the waiting frame so a slow
-	// viewer resumes at the latest image instead of draining stale images.
-	if !s.h264 {
-		select {
-		case <-s.frames:
-		default:
-		}
-	}
-	select {
-	case s.frames <- f:
-		s.waitKeyframe = false
-	default:
-		// Never block WendyCom's read loop, which also receives command
-		// replies. Only complete frames enter this bounded queue.
-		s.waitKeyframe = s.h264
-	}
-}
-
-func (s *liteCameraStream) Recv() (*sensorlink.SensorFrame, error) {
-	select {
-	case <-s.ctx.Done():
-		return nil, s.ctx.Err()
-	case <-s.stop:
-		return nil, io.EOF
-	case <-s.client.Done():
-		return nil, fmt.Errorf("SensorLink camera disconnected: %w", io.ErrUnexpectedEOF)
-	case f := <-s.frames:
-		return f, nil
-	}
-}
-
-func (s *liteCameraStream) writeTo(w io.Writer) error {
+func writeLiteVideo(s *camera.LiteStream, w io.Writer) error {
 	for {
 		f, err := s.Recv()
 		if err != nil {
@@ -388,21 +287,4 @@ func (s *liteCameraStream) writeTo(w io.Writer) error {
 			return fmt.Errorf("writing SensorLink video: %w", err)
 		}
 	}
-}
-
-func (s *liteCameraStream) Close() {
-	s.once.Do(func() {
-		s.remove()
-		s.mu.Lock()
-		s.closed = true
-		s.asm = sensorlink.Assembler{}
-		close(s.stop)
-		s.mu.Unlock()
-		select {
-		case <-s.client.Done():
-		default:
-			// Disconnecting also releases the subscription if this request fails.
-			s.client.SensorLinkUnsubscribe([]uint32{s.channel}, time.Second)
-		}
-	})
 }

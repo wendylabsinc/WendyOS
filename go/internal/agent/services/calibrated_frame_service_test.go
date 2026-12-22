@@ -22,8 +22,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/wendylabsinc/wendy/go/internal/agent/framesource"
-	"github.com/wendylabsinc/wendy/go/internal/agent/framesource/framesourcetest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/framesource"
+	"github.com/wendylabsinc/wendy/go/internal/shared/framesource/framesourcetest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/streamreason"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )

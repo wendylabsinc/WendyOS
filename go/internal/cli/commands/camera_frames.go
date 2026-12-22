@@ -21,22 +21,16 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/camera"
 	"io"
-	"math"
 	"strings"
 
 	"github.com/spf13/cobra"
-	"google.golang.org/grpc"
 
-	"github.com/wendylabsinc/wendy/go/internal/agent/framesource"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/framesource"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
-
-// recvLimitSlack is added to a source's own frame-size estimate when sizing the
-// client's receive limit. The agent's figure is an estimate scaled by pixel
-// count; a frame a few hundred kilobytes over it must still arrive.
-const recvLimitSlack = 512 * 1024
 
 func newCameraFramesCmd() *cobra.Command {
 	var (
@@ -89,19 +83,7 @@ func newCameraFramesCmd() *cobra.Command {
 				return renderCalibratedSources(cmd.OutOrStdout(), listed.GetSources())
 			}
 
-			geometry := framesource.Options{Width: width, Height: height, Framerate: fps}
-			limit := recvLimitFor(listed.GetSources(), source, geometry)
-
-			req := &agentpbv2.StreamCalibratedFramesRequest{
-				Source:        source,
-				Width:         width,
-				Height:        height,
-				Framerate:     fps,
-				Require:       required,
-				MaxFrameBytes: uint64(limit),
-			}
-			stream, err := conn.CalibratedFrameService.StreamCalibratedFrames(ctx, req,
-				grpc.MaxCallRecvMsgSize(limit))
+			stream, err := camera.OpenCalibrated(ctx, conn.CalibratedFrameService, listed.GetSources(), source, width, height, fps, required)
 			if err != nil {
 				return fmt.Errorf("starting calibrated frame stream: %w", cameraStreamDiagnostic(err))
 			}
@@ -153,44 +135,6 @@ func parseRequirements(values []string) ([]agentpbv2.FrameRequirement, error) {
 	}
 	return framesource.Normalise(out), nil
 }
-
-// recvLimitFor sizes this client's per-message receive limit from what the
-// device said its frames cost. One frame is one gRPC message and grpc-go's
-// default limit is 4 MiB, which a 1080p colour plane alone exceeds — so a
-// client that does not raise it cannot receive the stream it just asked for.
-//
-// A request that names no geometry joins whatever the source is already
-// capturing, and a listing cannot say what that is: another consumer may have
-// the camera pinned at a larger mode than its default, and sizing from the
-// default would fail on the first Recv -- the exact failure the limit exists
-// to prevent. The largest frame the agent relays is bounded by
-// framesource.MaxRecordBytes, so a joining request accepts up to that.
-func recvLimitFor(sources []*agentpbv2.CalibratedSource, name string, opts framesource.Options) int {
-	if opts.IsDefault() {
-		return framesource.MaxRecordBytes + recvLimitSlack
-	}
-	largest := uint64(0)
-	for _, s := range sources {
-		if name != "" && s.GetSource() != name {
-			continue
-		}
-		if n := framesource.FrameBytesFor(s, opts); n > largest {
-			largest = n
-		}
-	}
-	if largest > math.MaxInt32-recvLimitSlack {
-		return math.MaxInt32
-	}
-	limit := largest + recvLimitSlack
-	if limit < defaultClientRecvBytes {
-		return defaultClientRecvBytes
-	}
-	return int(limit)
-}
-
-// defaultClientRecvBytes mirrors grpc-go's own default, so a device that
-// reported nothing useful leaves the limit exactly where it was.
-const defaultClientRecvBytes = 4 * 1024 * 1024
 
 // calibratedFrameStream is the receive side of StreamCalibratedFrames.
 type calibratedFrameStream interface {
