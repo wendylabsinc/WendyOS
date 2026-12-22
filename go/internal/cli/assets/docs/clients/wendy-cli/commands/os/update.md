@@ -50,7 +50,7 @@ Hosts that are not WendyOS OTA targets — including macOS, Windows, unknown pla
 4. **Re-query version** — query the agent's version again after the agent update.
 5. **Validate OTA support** — confirm the device advertises the `wendyos-update` featureset.
 6. **Resolve artifact** — if no artifact or URL was provided, look up the latest OTA artifact for the device's reported `device_type`. If the device type is missing or not recognized, shows a warning and prompts the user to select the correct device type.
-7. **Check current version** — if the device is already at the latest version, exits without updating. Without `--nightly` or `--pr`, a nightly or PR build of the latest release (or an older one) is not current: the release replaces it.
+7. **Check current version** — if the device is already at the latest version, exits without updating. Without `--nightly` or `--pr`, a nightly or PR build of the latest release (or an older one) is not current: the release replaces it, and a nightly agent then goes back to the release.
 8. **Stack-mismatch check** — if the resolved artifact is a `.wendy` file and the device does not advertise the `wendyos-update` featureset, exit non-zero with an explanation that a reflash is required. Skipped only when the device was already reported current in step 7.
 9. **Stream update** — instruct the agent to apply the update, which runs `wendyos-update install` and streams progress to the terminal. The agent then reboots into the updated OS.
 10. **Wait for reboot** — poll the device until it is reachable again (up to 10 minutes, enough for a rollback's second reboot).

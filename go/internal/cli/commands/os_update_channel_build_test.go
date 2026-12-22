@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -99,7 +102,68 @@ func TestStableUpdateReplacesANightlyOrPRImage(t *testing.T) {
 	}
 }
 
-// --binary keeps a PR or nightly image on the stable channel.
+// After a plain stable update puts the release OS back, a nightly agent goes
+// back too. A run that leaves the OS as it was keeps the agent.
+func TestStableUpdateTakesANightlyAgentBackWithTheOS(t *testing.T) {
+	url := gcsBaseURL + "/release/update.wendy"
+	for _, tc := range []struct {
+		name    string
+		newCmd  func() *cobra.Command
+		args    []string
+		running string // the build before the update; a nightly when empty
+		want    bool
+	}{
+		{"os update", newOSUpdateCmd, nil, "", true},
+		{"os update to an artifact", newOSUpdateCmd, []string{"--artifact-url", url}, "", false},
+		{"os update from an older release", newOSUpdateCmd, nil, "0.22.0", false},
+		{"device update", newDeviceUpdateCmd, []string{"--yes"}, "", true},
+		{"device update to an artifact", newDeviceUpdateCmd, []string{"--artifact-url", url, "--yes"}, "", false},
+		{"device update from an older release", newDeviceUpdateCmd, []string{"--yes"}, "0.22.0", false},
+		{"device update that only reports", newDeviceUpdateCmd, nil, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			serveChannelManifest(t)
+			perform := performAgentUpdateFn
+			t.Cleanup(func() { performAgentUpdateFn = perform })
+			var asked bool
+			performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
+				asked = true
+				return "", agentUpdateTerminalError(status.Error(codes.FailedPrecondition, "an agent update is being verified; retry in a few minutes"))
+			}
+			device := &prImageDevice{agentVersion: "2026.12.19-212814", running: channelNightly, image: channelRelease, osVersion: "WendyOS-" + channelRelease}
+			if tc.running != "" {
+				device.running, device.osVersion = tc.running, "WendyOS-"+tc.running
+			}
+			out, err := runPRUpdate(t, device, tc.newCmd, tc.args...)
+			if err != nil || asked != tc.want {
+				t.Fatalf("error = %v, agent taken back = %v, want %v\n%s", err, asked, tc.want, out)
+			}
+		})
+	}
+}
+
+// The OS update already succeeded, so failing to take the agent back only warns.
+func TestAFailedAgentTakeBackDoesNotFailTheUpdate(t *testing.T) {
+	for _, cmd := range []struct {
+		newCmd func() *cobra.Command
+		args   []string
+	}{{newOSUpdateCmd, nil}, {newDeviceUpdateCmd, []string{"--yes"}}} {
+		serveChannelManifest(t)
+		perform := performAgentUpdateFn
+		t.Cleanup(func() { performAgentUpdateFn = perform })
+		performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
+			return "", errors.New("upload interrupted")
+		}
+		device := &prImageDevice{agentVersion: "2026.12.19-212814", running: channelNightly, image: channelRelease, osVersion: "WendyOS-" + channelRelease}
+		out, err := runPRUpdate(t, device, cmd.newCmd, cmd.args...)
+		if err != nil || !strings.Contains(out, "kept agent 2026.12.19-212814") {
+			t.Fatalf("error = %v, want success and a warning that the agent stays\n%s", err, out)
+		}
+	}
+}
+
+// --binary keeps a PR or nightly image, and an agent-only JSON run keeps the
+// nightly agent.
 func TestStableUpdateKeepsTheBuildWhenOnlyTheAgentIsAskedFor(t *testing.T) {
 	t.Run("binary", func(t *testing.T) {
 		serveChannelManifest(t)
@@ -111,6 +175,15 @@ func TestStableUpdateKeepsTheBuildWhenOnlyTheAgentIsAskedFor(t *testing.T) {
 		out, err := runPRUpdate(t, device, newDeviceUpdateCmd, "--binary", binary, "--yes")
 		if err != nil || device.updated || len(device.uploads) != 1 {
 			t.Fatalf("error = %v, updated = %v, uploads = %d, want the binary pushed and the PR image kept\n%s", err, device.updated, len(device.uploads), out)
+		}
+	})
+	t.Run("agent only", func(t *testing.T) {
+		serveChannelManifest(t)
+		device := &prImageDevice{agentVersion: "2026.12.19-212814", running: channelNightly, osVersion: "WendyOS-" + channelRelease}
+		agentOnly := func() *cobra.Command { jsonOutput = true; return newDeviceUpdateCmd() }
+		out, err := runPRUpdate(t, device, agentOnly)
+		if err != nil || len(device.uploads) != 0 {
+			t.Fatalf("error = %v, uploads = %d, want the nightly agent kept\n%s", err, len(device.uploads), out)
 		}
 	})
 }

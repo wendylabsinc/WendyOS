@@ -246,6 +246,12 @@ func replacedByRelease(osVersion string, build osBuild, latest string) bool {
 	return build.label != "" && build.label != normalized && version.CompareVersions(latest, normalized) >= 0
 }
 
+// agentAheadOfRelease reports whether reported is a nightly: newer than release
+// and not a dev build.
+func agentAheadOfRelease(reported, release string) bool {
+	return !version.IsDev(reported) && version.CompareVersions(release, reported) < 0
+}
+
 // installedOSBuild is the build label of the image an update installs: "pr-<N>"
 // for a pull request whatever its manifest key, otherwise the manifest key.
 func installedOSBuild(pr int, manifestKey string) string {
@@ -393,6 +399,8 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
+			// Read before the manifest lookup fills in artifactURL.
+			plainStable := !nightly && prNumber == 0 && artifactURL == "" && len(args) == 0
 
 			// Determine the artifact URL: local path, remote URL, or manifest picker.
 			if len(args) > 0 && artifactURL != "" {
@@ -601,7 +609,13 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 				return err
 			}
 			fmt.Println("Device is back online.")
-			return reportOSUpdateOutcome(ctx, conn, preUpdateOSVersion, baseline)
+			if err := reportOSUpdateOutcome(ctx, conn, preUpdateOSVersion, baseline); err != nil {
+				return err
+			}
+			if plainStable && replacedByRelease(preUpdateOSVersion, preUpdateOSBuild, targetVersion) {
+				takeAgentBackToRelease(ctx, conn)
+			}
+			return nil
 		},
 	}
 
@@ -1729,8 +1743,6 @@ func progressLabel(phase string, percent int32) string {
 // non-fatally, the original connection is returned unchanged.
 func ensureAgentUpToDate(ctx context.Context, conn *grpcclient.AgentConnection, versionResp *agentpb.GetAgentVersionResponse, nightly bool) (*grpcclient.AgentConnection, error) {
 	agentVer := versionResp.GetVersion()
-	arch := versionResp.GetCpuArchitecture()
-	osName := versionResp.GetOs()
 
 	fmt.Printf("Agent version: %s — checking for updates...\n", agentVer)
 
@@ -1749,15 +1761,24 @@ func ensureAgentUpToDate(ctx context.Context, conn *grpcclient.AgentConnection, 
 		fmt.Printf("Agent is up to date (%s)\n", agentVer)
 		return conn, nil
 	}
+	next, err := updateAgentTo(ctx, conn, versionResp, latestVer, nightly)
+	if next == conn {
+		fmt.Println("Continuing with the OS update.")
+	}
+	return next, err
+}
 
+// updateAgentTo installs the channel's latest agent (latestVer names it) and
+// returns the connection to it, or conn when the device refuses or pauses.
+func updateAgentTo(ctx context.Context, conn *grpcclient.AgentConnection, versionResp *agentpb.GetAgentVersionResponse, latestVer string, nightly bool) (*grpcclient.AgentConnection, error) {
+	agentVer := versionResp.GetVersion()
 	fmt.Printf("Updating agent: %s → %s\n", agentVer, latestVer)
-	sha, err := performAgentUpdateFn(ctx, conn, osName, arch, nightly)
+	sha, err := performAgentUpdateFn(ctx, conn, versionResp.GetOs(), versionResp.GetCpuArchitecture(), nightly)
 	if err != nil {
 		var refused *agentCheckRefusedError
 		var paused *agentUpdatesPausedError
 		if errors.As(err, &refused) || errors.As(err, &paused) {
-			// Nothing restarted, so the OS update goes on with the agent it has.
-			fmt.Printf("%v; the device kept agent %s. Continuing with the OS update.\n", err, agentVer)
+			fmt.Printf("%v; the device kept agent %s.\n", err, agentVer)
 			return conn, nil
 		}
 		return nil, fmt.Errorf("agent update failed: %w", err)
@@ -1770,6 +1791,39 @@ func ensureAgentUpToDate(ctx context.Context, conn *grpcclient.AgentConnection, 
 	}
 	// The OS update must not start while the new agent is on trial.
 	return confirmAgentAfterRestart(ctx, versionResp.GetSupervision() != nil, reconnect, sha, os.Stdout)
+}
+
+// takeAgentBackToRelease replaces a nightly agent with the release once a stable
+// update has replaced a nightly or PR image: the device keeps an agent newer than
+// the image's own. The OS update already succeeded, so a failure only warns.
+func takeAgentBackToRelease(ctx context.Context, prior *grpcclient.AgentConnection) {
+	release, _, err := resolveAgentVersionFn(false)
+	if err != nil {
+		fmt.Printf("Could not check the agent after the OS update: %v\n", err)
+		return
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	conn, err := dialOSUpdateAgent(probeCtx, prior)
+	var ver *agentpb.GetAgentVersionResponse
+	if err == nil {
+		defer conn.Close()
+		ver, err = conn.AgentService.GetAgentVersion(probeCtx, &agentpb.GetAgentVersionRequest{})
+	}
+	if err != nil {
+		fmt.Printf("Could not check the agent after the OS update: %v\n", err)
+		return
+	}
+	if !agentAheadOfRelease(ver.GetVersion(), release) {
+		return
+	}
+	next, err := updateAgentTo(ctx, conn, ver, release, false)
+	if next != nil {
+		next.Close()
+	}
+	if err != nil {
+		fmt.Printf("The OS is back on the release, but the device kept agent %s: %v\n", ver.GetVersion(), err)
+	}
 }
 
 // Seams over the release lookup and download, the upload and the OS step for tests.

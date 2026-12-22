@@ -2338,6 +2338,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 
 	var otaURL string
 	var wantBuild string
+	var backToRelease bool
 	if artifactURLOverride != "" {
 		// Explicit artifact: apply it as-is, no manifest lookup or version
 		// comparison (mirrors `os update --artifact-url`). Still refuse a
@@ -2404,6 +2405,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 		if reapplyBinary && !nightly {
 			decisionBuild = osBuild{}
 		}
+		backToRelease = !nightly && prNumber == 0 && replacedByRelease(currentOS, decisionBuild, latestVer)
 		decision := decideOSUpdate(prNumber, currentOS, decisionBuild, latestVer, nightly, assumeYes, isInteractiveTerminal())
 
 		// Don't offer an update the device is guaranteed to reject (e.g. a
@@ -2479,6 +2481,9 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	// silently reporting success (mirrors `wendy os update`).
 	if err := reportOSUpdateOutcome(ctx, conn, preUpdateOSVersion, baseline); err != nil {
 		return osUpdateOutcome{applied: true, online: true}, err
+	}
+	if backToRelease {
+		takeAgentBackToRelease(ctx, conn)
 	}
 	return osUpdateOutcome{applied: true, online: true, wantBuild: wantBuild}, nil
 }

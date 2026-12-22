@@ -46,6 +46,8 @@ type prImageDevice struct {
 	image, running string
 	// The OS version both images report; prImageOSVersion when empty.
 	osVersion string
+	// The agent the device runs while no uploaded one does; prImageAgent when empty.
+	agentVersion string
 	// The image's own agent predates the build report.
 	imageAgentSilent bool
 	updated          bool
@@ -58,8 +60,12 @@ func (d *prImageDevice) GetAgentVersion(context.Context, *agentpb.GetAgentVersio
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	osVersion, deviceType := cmp.Or(d.osVersion, prImageOSVersion), "raspberry-pi-5"
+	agent := prImageAgent
+	if d.agent == "" {
+		agent = cmp.Or(d.agentVersion, prImageAgent)
+	}
 	resp := &agentpb.GetAgentVersionResponse{
-		Version: prImageAgent, Os: "wendyos", CpuArchitecture: "arm64",
+		Version: agent, Os: "wendyos", CpuArchitecture: "arm64",
 		OsVersion: &osVersion, DeviceType: &deviceType, Featureset: []string{"wendyos-update"},
 		Supervision: &agentpb.AgentSupervision{Role: agentpb.AgentRole_AGENT_ROLE_APPROVED},
 	}

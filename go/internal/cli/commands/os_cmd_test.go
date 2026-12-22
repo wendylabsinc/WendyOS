@@ -333,6 +333,23 @@ func TestDecideOSUpdate(t *testing.T) {
 	}
 }
 
+func TestAgentAheadOfRelease(t *testing.T) {
+	const release = "2026.12.18-202535"
+	for _, tc := range []struct {
+		reported string
+		want     bool
+	}{
+		{release, false},
+		{"2026.12.10-101010", false},
+		{"2026.12.19-212814", true},
+		{"2026.12.21-wdy3989-dev", false},
+	} {
+		if got := agentAheadOfRelease(tc.reported, release); got != tc.want {
+			t.Errorf("agentAheadOfRelease(%q, %q) = %v, want %v", tc.reported, release, got, tc.want)
+		}
+	}
+}
+
 func TestDecideOSUpdateComparesTheNightlyBuild(t *testing.T) {
 	running := osBuild{label: "nightly-20261218T081500"}
 	if got := decideOSUpdate(0, "WendyOS-0.23.0", running, "nightly-20261218T081500", true, true, false); got != osActionAlreadyCurrent {
