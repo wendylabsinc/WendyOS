@@ -3,9 +3,10 @@ package deviceclient_test
 import (
 	"context"
 	"errors"
-	"github.com/wendylabsinc/wendy/go/deviceclient"
 	"net/url"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/deviceclient"
 )
 
 const callback = "https://orchard.example/auth/callback"
@@ -29,8 +30,10 @@ func TestAccountIsolatedSignIn(t *testing.T) {
 	if _, err = a.Client(ctx); !errors.Is(err, deviceclient.ErrSignIn) {
 		t.Fatal(err)
 	}
-	if _, err = a.Begin(ctx, "", "http://localhost:5173/auth/callback"); err == nil {
-		t.Fatal("allowed HTTP redirect")
+	for _, redirect := range []string{"http://localhost:5173/auth/callback", "https://orchard.example/wrong"} {
+		if _, err = a.Begin(ctx, "", redirect); !errors.Is(err, deviceclient.ErrInvalid) {
+			t.Fatalf("redirect %s: %v", redirect, err)
+		}
 	}
 	for _, bad := range []string{"https://untrusted.example/auth/callback?state=abc&code=x&iss=y", callback + "?state=abc&code=x&code=y&iss=z", callback + "?state=abc&code=x&iss=y", callback + "?error=denied"} {
 		start, err := a.Begin(ctx, "", callback)
@@ -44,8 +47,8 @@ func TestAccountIsolatedSignIn(t *testing.T) {
 		if _, err := a.Begin(ctx, "", callback); err == nil {
 			t.Fatal("allowed overlapping attempts")
 		}
-		if _, err := a.Complete(ctx, bad); err == nil {
-			t.Fatal("accepted invalid callback")
+		if _, err := a.Complete(ctx, bad); !errors.Is(err, deviceclient.ErrInvalid) {
+			t.Fatalf("invalid callback: %v", err)
 		}
 		if _, err := a.Complete(ctx, bad); !errors.Is(err, context.Canceled) {
 			t.Fatal("request not consumed")
