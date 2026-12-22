@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 const swiftStagefileSource = `version: 1
@@ -24,7 +25,7 @@ stages:
 func writeSwiftStagefileProject(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, stagefileSourceName), []byte(swiftStagefileSource), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, imagebuild.StagefileSourceName), []byte(swiftStagefileSource), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -38,14 +39,14 @@ stages:
     from: ros:humble-ros-base
     pin: false
 `
-	if err := os.WriteFile(filepath.Join(dir, stagefileSourceName), []byte(source), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, imagebuild.StagefileSourceName), []byte(source), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	frameworks := &appconfig.FrameworksConfig{ROS2: &appconfig.ROS2Config{
 		Distro: "humble",
 		RMW:    "cyclonedds",
 	}}
-	if _, err := compileStagefile(dir, stagefileSourceName, "", frameworkStagefileOptions(frameworks)...); err != nil {
+	if _, err := cliBuilder.CompileStagefile(dir, imagebuild.StagefileSourceName, "", imagebuild.FrameworkStagefileOptions(frameworks)...); err != nil {
 		t.Fatal(err)
 	}
 	got := generatedDockerfileText(t, dir)
@@ -56,7 +57,7 @@ stages:
 
 func generatedDockerfileText(t *testing.T, dir string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(dir, generatedDockerfileName))
+	b, err := os.ReadFile(filepath.Join(dir, imagebuild.GeneratedDockerfileName))
 	if err != nil {
 		t.Fatalf("reading generated Dockerfile: %v", err)
 	}
@@ -67,7 +68,7 @@ func generatedDockerfileText(t *testing.T, dir string) string {
 // swift-container-plugin paths that already honored it.
 func TestCompileStagefileDebugBuildsSwiftUnoptimized(t *testing.T) {
 	dir := writeSwiftStagefileProject(t)
-	if _, err := compileStagefile(dir, stagefileSourceName, "", debugStagefileOptions(true)...); err != nil {
+	if _, err := cliBuilder.CompileStagefile(dir, imagebuild.StagefileSourceName, "", imagebuild.DebugStagefileOptions(true)...); err != nil {
 		t.Fatalf("compileStagefile: %v", err)
 	}
 	if got := generatedDockerfileText(t, dir); !strings.Contains(got, "-c debug") {
@@ -77,7 +78,7 @@ func TestCompileStagefileDebugBuildsSwiftUnoptimized(t *testing.T) {
 
 func TestCompileStagefileDefaultsToReleaseWithoutDebug(t *testing.T) {
 	dir := writeSwiftStagefileProject(t)
-	if _, err := compileStagefile(dir, stagefileSourceName, "", debugStagefileOptions(false)...); err != nil {
+	if _, err := cliBuilder.CompileStagefile(dir, imagebuild.StagefileSourceName, "", imagebuild.DebugStagefileOptions(false)...); err != nil {
 		t.Fatalf("compileStagefile: %v", err)
 	}
 	if got := generatedDockerfileText(t, dir); !strings.Contains(got, "-c release") {
@@ -86,10 +87,10 @@ func TestCompileStagefileDefaultsToReleaseWithoutDebug(t *testing.T) {
 }
 
 func TestDebugStagefileOptionsIsEmptyWhenNotDebugging(t *testing.T) {
-	if got := debugStagefileOptions(false); len(got) != 0 {
+	if got := imagebuild.DebugStagefileOptions(false); len(got) != 0 {
 		t.Fatalf("want no options, got %d", len(got))
 	}
-	if got := debugStagefileOptions(true); len(got) != 1 {
+	if got := imagebuild.DebugStagefileOptions(true); len(got) != 1 {
 		t.Fatalf("want one option, got %d", len(got))
 	}
 }
@@ -97,12 +98,12 @@ func TestDebugStagefileOptionsIsEmptyWhenNotDebugging(t *testing.T) {
 // resolveDockerfile is the path `wendy run`/`wendy build` actually take.
 func TestResolveDockerfileForwardsDebugProfileToStagefile(t *testing.T) {
 	dir := writeSwiftStagefileProject(t)
-	name, err := resolveDockerfile(dir, "", false, "", debugStagefileOptions(true)...)
+	name, err := cliBuilder.ResolveDockerfile(dir, "", false, "", imagebuild.DebugStagefileOptions(true)...)
 	if err != nil {
 		t.Fatalf("resolveDockerfile: %v", err)
 	}
-	if name != generatedDockerfileName {
-		t.Fatalf("resolved %q, want %q", name, generatedDockerfileName)
+	if name != imagebuild.GeneratedDockerfileName {
+		t.Fatalf("resolved %q, want %q", name, imagebuild.GeneratedDockerfileName)
 	}
 	if got := generatedDockerfileText(t, dir); !strings.Contains(got, "-c debug") {
 		t.Fatalf("want a debug build:\n%s", got)
@@ -118,11 +119,11 @@ func TestResolveDockerfileForwardsDebugProfileToNamedStagefileVariant(t *testing
 	if err := os.WriteFile(filepath.Join(dir, "prod.stagefile.yaml"), []byte(swiftStagefileSource), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	name, err := resolveDockerfile(dir, "prod.stagefile.yaml", false, "", debugStagefileOptions(true)...)
+	name, err := cliBuilder.ResolveDockerfile(dir, "prod.stagefile.yaml", false, "", imagebuild.DebugStagefileOptions(true)...)
 	if err != nil {
 		t.Fatalf("resolveDockerfile: %v", err)
 	}
-	if want := generatedDockerfileName + ".prod"; name != want {
+	if want := imagebuild.GeneratedDockerfileName + ".prod"; name != want {
 		t.Fatalf("resolved %q, want %q", name, want)
 	}
 	b, err := os.ReadFile(filepath.Join(dir, name))
@@ -152,7 +153,7 @@ func TestBuildCmdHasDebugFlag(t *testing.T) {
 func TestBuildxProgressModeHonorsEnvOverride(t *testing.T) {
 	for env, want := range map[string]string{"plain": "plain", "rawjson": "rawjson", "RawJSON": "rawjson"} {
 		t.Setenv("WENDY_BUILD_PROGRESS", env)
-		if got := detectBuildxProgressMode(context.Background()); got != want {
+		if got := imagebuild.DetectBuildxProgressMode(context.Background()); got != want {
 			t.Errorf("WENDY_BUILD_PROGRESS=%q -> %q, want %q", env, got, want)
 		}
 	}
@@ -163,7 +164,7 @@ func TestBuildxProgressModeHonorsEnvOverride(t *testing.T) {
 func TestBuildxProgressModeFallsBackToPlain(t *testing.T) {
 	t.Setenv("WENDY_BUILD_PROGRESS", "")
 	t.Setenv("PATH", t.TempDir())
-	if got := detectBuildxProgressMode(context.Background()); got != "plain" {
+	if got := imagebuild.DetectBuildxProgressMode(context.Background()); got != "plain" {
 		t.Fatalf("got %q, want plain when docker is unavailable", got)
 	}
 }

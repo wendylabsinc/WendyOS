@@ -9,6 +9,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunkupload"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectpush"
 )
 
@@ -117,7 +118,7 @@ func chunkUploadConfigFor(ctx context.Context, conn *grpcclient.AgentConnection)
 	// regardless. Skip it entirely for cloud tunnels.
 	var directLink bool
 	if !isTunnel {
-		directLink = isLinkLocalIP(registryIPResolver(conn.Host))
+		directLink = imagebuild.IsLinkLocalIP(registryIPResolver(conn.Host))
 	}
 	t := chunkUploadTarget{
 		tunnel:     isTunnel,
@@ -135,7 +136,7 @@ func chunkUploadConfigFor(ctx context.Context, conn *grpcclient.AgentConnection)
 // registryIPResolver is the function used to resolve a registry host to an IP.
 // Tests swap it to observe/control resolution behavior. It defaults to
 // resolveRegistryIP.
-var registryIPResolver = resolveRegistryIP
+var registryIPResolver = cliBuilder.ResolveRegistryIP
 
 // chunkStallTestDir, when non-empty, overrides the stall memory's directory.
 var chunkStallTestDir string

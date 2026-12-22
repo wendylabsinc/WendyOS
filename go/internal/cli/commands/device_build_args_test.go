@@ -21,7 +21,7 @@ func TestApplyDeviceBuildArgHints_SkipsUnsafeJetpackVersion(t *testing.T) {
 	}
 
 	buildArgs := map[string]string{}
-	applyDeviceBuildArgHints(buildArgs, resp)
+	cliBuilder.ApplyDeviceBuildArgHints(buildArgs, resp)
 
 	if _, ok := buildArgs["WENDY_JETPACK_VERSION"]; ok {
 		t.Fatalf("expected unsafe WENDY_JETPACK_VERSION to be skipped, got %q", buildArgs["WENDY_JETPACK_VERSION"])
@@ -45,7 +45,7 @@ func TestApplyDeviceBuildArgHints_PassesMappedJetpackVersion(t *testing.T) {
 		JetpackVersion: strptr("6.1"),
 	}
 	buildArgs := map[string]string{}
-	applyDeviceBuildArgHints(buildArgs, resp)
+	cliBuilder.ApplyDeviceBuildArgHints(buildArgs, resp)
 	if got := buildArgs["WENDY_JETPACK_VERSION"]; got != "6.1" {
 		t.Fatalf("WENDY_JETPACK_VERSION = %q, want %q", got, "6.1")
 	}
@@ -56,13 +56,13 @@ func TestApplyDeviceBuildArgHints_PassesMappedJetpackVersion(t *testing.T) {
 // and omitted for an unmapped "L4T ..." fallback.
 func TestApplyDeviceBuildArgHints_DerivesJetpackMajor(t *testing.T) {
 	clean := map[string]string{}
-	applyDeviceBuildArgHints(clean, &agentpb.GetAgentVersionResponse{JetpackVersion: strptr("7.2")})
+	cliBuilder.ApplyDeviceBuildArgHints(clean, &agentpb.GetAgentVersionResponse{JetpackVersion: strptr("7.2")})
 	if got := clean["WENDY_JETPACK_MAJOR"]; got != "7" {
 		t.Fatalf("WENDY_JETPACK_MAJOR = %q, want %q", got, "7")
 	}
 
 	fallback := map[string]string{}
-	applyDeviceBuildArgHints(fallback, &agentpb.GetAgentVersionResponse{JetpackVersion: strptr("L4T 39.2.0")})
+	cliBuilder.ApplyDeviceBuildArgHints(fallback, &agentpb.GetAgentVersionResponse{JetpackVersion: strptr("L4T 39.2.0")})
 	if got, ok := fallback["WENDY_JETPACK_MAJOR"]; ok {
 		t.Fatalf("expected WENDY_JETPACK_MAJOR omitted for L4T fallback, got %q", got)
 	}
@@ -72,7 +72,7 @@ func TestApplyDeviceBuildArgHints_DerivesJetpackMajor(t *testing.T) {
 // do not report a field leave the ARG default untouched (no empty value set).
 func TestApplyDeviceBuildArgHints_OmitsUnreportedHints(t *testing.T) {
 	buildArgs := map[string]string{}
-	applyDeviceBuildArgHints(buildArgs, &agentpb.GetAgentVersionResponse{})
+	cliBuilder.ApplyDeviceBuildArgHints(buildArgs, &agentpb.GetAgentVersionResponse{})
 	if len(buildArgs) != 1 || buildArgs["WENDY_HAS_CUDA"] != "false" {
 		t.Fatalf("expected conservative CUDA hint for empty response, got %v", buildArgs)
 	}
@@ -99,7 +99,7 @@ func TestCUDAHintCapabilitiesAndLegacyFallback(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := map[string]string{}
-			applyDeviceBuildArgHints(args, &agentpb.GetAgentVersionResponse{GpuVendor: &tc.vendor, GpuCapabilities: tc.gpus})
+			cliBuilder.ApplyDeviceBuildArgHints(args, &agentpb.GetAgentVersionResponse{GpuVendor: &tc.vendor, GpuCapabilities: tc.gpus})
 			if args["WENDY_HAS_CUDA"] != tc.want {
 				t.Fatalf("WENDY_HAS_CUDA = %q, want %q (%v)", args["WENDY_HAS_CUDA"], tc.want, args)
 			}

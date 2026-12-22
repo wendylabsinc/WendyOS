@@ -9,11 +9,12 @@ import (
 	"testing"
 	"time"
 
-	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -807,7 +808,7 @@ func TestTryDeployFastPath_FollowIsBaselinedOnTheFastPathLookup(t *testing.T) {
 	shortenReplaceConfirm(t, sigkillTestWindow)
 	isolateFingerprintCache(t)
 	cfg := &appconfig.AppConfig{AppID: "app"}
-	saveDeployFingerprint(cfg.AppID, "device", deployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
+	imagebuild.SaveDeployFingerprint(cfg.AppID, "device", imagebuild.DeployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
 	fake := &scriptedContainerClient{snapshots: []*agentpb.AppContainer{
 		appSnapshot("app", agentpb.AppRunningState_RUNNING, 0, "", 2),          // the fast path's lookup
 		appSnapshot("app", agentpb.AppRunningState_STOPPED, 137, "crashed", 2), // the follow's first poll
@@ -986,7 +987,7 @@ func TestTryDeployFastPath_FollowSeesAReplacementPastAStaleExit(t *testing.T) {
 	shortenReplaceConfirm(t, sigkillTestWindow)
 	isolateFingerprintCache(t)
 	cfg := &appconfig.AppConfig{AppID: "app"}
-	saveDeployFingerprint(cfg.AppID, "device", deployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
+	imagebuild.SaveDeployFingerprint(cfg.AppID, "device", imagebuild.DeployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
 	fake := &scriptedContainerClient{snapshots: replaceSequence(
 		runningSnapshot(1), // the fast path's lookup
 		runningSnapshot(1), // the follow's first poll

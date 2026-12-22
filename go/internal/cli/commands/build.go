@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
@@ -79,10 +81,10 @@ func newBuildCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if _, err := stagefileBackendLLB(opts.stagefileBackend, normalizedBuilder); err != nil {
+			if _, err := imagebuild.StagefileBackendLLB(opts.stagefileBackend, normalizedBuilder); err != nil {
 				return err
 			}
-			cmd.SetContext(withStagefileBackend(cmd.Context(), opts.stagefileBackend))
+			cmd.SetContext(imagebuild.WithStagefileBackend(cmd.Context(), opts.stagefileBackend))
 			if opts.maxConcurrency < 0 {
 				return usageErrorf("--max-concurrency must be >= 0 (0 = default limit of 4)")
 			}
@@ -107,10 +109,10 @@ func newBuildCmd() *cobra.Command {
 			}
 
 			if opts.dockerfile != "" {
-				if err := validateDockerfileName(opts.dockerfile); err != nil {
+				if err := cliBuilder.ValidateDockerfileName(opts.dockerfile); err != nil {
 					return fmt.Errorf("--dockerfile: %w", err)
 				}
-				if _, err := confinedDockerfilePath(cwd, opts.dockerfile); err != nil {
+				if _, err := cliBuilder.ConfinedDockerfilePath(cwd, opts.dockerfile); err != nil {
 					return fmt.Errorf("--dockerfile: %w", err)
 				}
 			}
@@ -190,9 +192,9 @@ func newBuildCmd() *cobra.Command {
 				// calling the provider — shows an interactive picker when multiple
 				// build files exist and no --dockerfile flag was given.
 				if projectType == "docker" && opts.dockerfile == "" {
-					resolved, resolveErr := resolveDockerfile(cwd, "", isInteractiveTerminal(),
-						resolveGPUArch(cmd.Context(), cwd, opts.gpuArch, agentConn(target)),
-						debugStagefileOptions(opts.debug)...)
+					resolved, resolveErr := cliBuilder.ResolveDockerfile(cwd, "", isInteractiveTerminal(),
+						imagebuild.ResolveGPUArch(cmd.Context(), cwd, opts.gpuArch, agentConn(target)),
+						imagebuild.DebugStagefileOptions(opts.debug)...)
 					if resolveErr != nil {
 						return resolveErr
 					}
@@ -273,12 +275,12 @@ func newBuildCmd() *cobra.Command {
 				appID = appCfg.AppID
 			}
 
-			sfOpts := debugStagefileOptions(opts.debug)
+			sfOpts := imagebuild.DebugStagefileOptions(opts.debug)
 			if cfgErr == nil && selected.Type != "compose" {
-				sfOpts = append(sfOpts, frameworkStagefileOptions(appCfg.Frameworks)...)
+				sfOpts = append(sfOpts, imagebuild.FrameworkStagefileOptions(appCfg.Frameworks)...)
 			}
 			return buildProject(cmd.Context(), cwd, selected, appID, platform, opts.builder,
-				resolveGPUArch(cmd.Context(), cwd, opts.gpuArch, agentConn(target)),
+				imagebuild.ResolveGPUArch(cmd.Context(), cwd, opts.gpuArch, agentConn(target)),
 				opts.debug,
 				sfOpts...)
 		},
@@ -351,11 +353,11 @@ func runMultiServiceBuild(ctx context.Context, cwd string, appCfg *appconfig.App
 	for _, svc := range services {
 		dirs = append(dirs, filepath.Join(cwd, svc.Context))
 	}
-	gpuArch := resolveGPUArchForDirs(ctx, dirs, opts.gpuArch, agentConn(target))
+	gpuArch := imagebuild.ResolveGPUArchForDirs(ctx, dirs, opts.gpuArch, agentConn(target))
 
 	// Debug only: this deliberately matches `wendy run`'s multi-service path
 	// (no frameworkStagefileOptions) so both commands build identical images.
-	sfOpts := debugStagefileOptions(opts.debug)
+	sfOpts := imagebuild.DebugStagefileOptions(opts.debug)
 
 	failed, err := buildServicesLocal(ctx, cwd, appCfg.AppID, services, platform, opts.builder, gpuArch, opts.maxConcurrency, false, sfOpts...)
 	if err != nil {
@@ -518,17 +520,17 @@ func buildProject(ctx context.Context, dir string, option *BuildOption, appID, p
 
 	switch option.Type {
 	case "compose":
-		if useLLB, err := stagefileBackendLLB(stagefileBackendFromContext(ctx), normalizedBuilder); err != nil {
+		if useLLB, err := imagebuild.StagefileBackendLLB(imagebuild.StagefileBackendFromContext(ctx), normalizedBuilder); err != nil {
 			return err
 		} else if useLLB {
 			return fmt.Errorf("--stagefile-backend=llb is not supported by `wendy build` for Compose projects; use `wendy run` or build a Stagefile service directly")
 		}
-		if normalizedBuilder == imageBuilderAppleContainer {
+		if normalizedBuilder == imagebuild.ImageBuilderAppleContainer {
 			return fmt.Errorf("Apple Container builder does not support Compose builds; use --builder docker")
 		}
 		return buildComposeProject(dir, gpuArch, sfOpts...)
 	case "docker":
-		resolvedFile, err := prepareDockerBuildFile(dir, option.File, gpuArch, sfOpts...)
+		resolvedFile, err := cliBuilder.PrepareDockerBuildFile(dir, option.File, gpuArch, sfOpts...)
 		if err != nil {
 			return err
 		}
@@ -536,7 +538,7 @@ func buildProject(ctx context.Context, dir string, option *BuildOption, appID, p
 	case "python":
 		return buildPythonProject(ctx, builder, dir, imageName, platform)
 	case "swift":
-		if normalizedBuilder == imageBuilderAppleContainer {
+		if normalizedBuilder == imagebuild.ImageBuilderAppleContainer {
 			return fmt.Errorf("Apple Container builder is only supported for Dockerfile/Containerfile builds; provide a build file or omit --builder")
 		}
 		// Cross-compiling Swift requires a host toolchain; only darwin and linux ship one.
@@ -545,7 +547,7 @@ func buildProject(ctx context.Context, dir string, option *BuildOption, appID, p
 		}
 		return buildSwiftContainerProject(ctx, dir, appID, platform, debug)
 	case "xcode":
-		if normalizedBuilder == imageBuilderAppleContainer {
+		if normalizedBuilder == imagebuild.ImageBuilderAppleContainer {
 			return fmt.Errorf("Apple Container builder is only supported for Dockerfile/Containerfile builds; provide a build file or omit --builder")
 		}
 		return buildXcodeProject(ctx, dir, option.File)
@@ -639,7 +641,7 @@ func buildDockerProjectWithBuilder(ctx context.Context, builder, dir, imageName,
 	if handled {
 		return nil
 	}
-	if !imageBuilderWasExplicit(builder) && shouldAutoAttemptAppleContainerBuilder() {
+	if !imagebuild.ImageBuilderWasExplicit(builder) && imagebuild.ShouldAutoAttemptAppleContainerBuilder() {
 		// The auto-attempt path must not prompt or start services as a side effect:
 		// if Apple Container is not already ready, fall back to Docker. Use
 		// --builder apple-container to require Apple Container and get the startup
@@ -648,16 +650,16 @@ func buildDockerProjectWithBuilder(ctx context.Context, builder, dir, imageName,
 			if err := runAppleContainerBuildWithProgress(ctx, dir, imageName, platform, dockerfile); err == nil {
 				return nil
 			} else {
-				logAppleContainerFallback(os.Stderr, err)
+				imagebuild.LogAppleContainerFallback(os.Stderr, err)
 			}
 		} else {
-			logAppleContainerFallback(os.Stderr, err)
+			imagebuild.LogAppleContainerFallback(os.Stderr, err)
 		}
 	}
 	switch normalized {
-	case imageBuilderDocker:
+	case imagebuild.ImageBuilderDocker:
 		return buildDockerProjectWithDocker(dir, imageName, platform, dockerfile)
-	case imageBuilderBuildkit:
+	case imagebuild.ImageBuilderBuildkit:
 		return runBuildWithProgress(ctx, "Building image into Wendy runtime...", dumpRawAlways, func(buildCtx context.Context, stream, logw io.Writer) error {
 			return buildDockerProjectWithBuildkit(buildCtx, dir, imageName, platform, dockerfile, nil, stream, logw)
 		})
@@ -687,26 +689,26 @@ func buildServiceImageLocally(ctx context.Context, builder, contextDir, imageNam
 	if err != nil {
 		return err
 	}
-	if !imageBuilderWasExplicit(builder) && shouldAutoAttemptAppleContainerBuilder() {
+	if !imagebuild.ImageBuilderWasExplicit(builder) && imagebuild.ShouldAutoAttemptAppleContainerBuilder() {
 		// Same auto-attempt semantics as the single-image path: never prompt or
 		// start services as a side effect, just try and fall back to Docker.
 		if err := checkAppleContainerBuilder(ctx); err == nil {
-			if err := buildImageWithAppleContainer(ctx, contextDir, imageName, platform, dockerfile, nil, buildOut, logOut); err == nil {
+			if err := cliBuilder.BuildImageWithAppleContainer(ctx, contextDir, imageName, platform, dockerfile, nil, buildOut, logOut); err == nil {
 				return nil
 			} else {
-				logAppleContainerFallback(logOut, err)
+				imagebuild.LogAppleContainerFallback(logOut, err)
 			}
 		} else {
-			logAppleContainerFallback(logOut, err)
+			imagebuild.LogAppleContainerFallback(logOut, err)
 		}
 	}
 
-	if normalized == imageBuilderAppleContainer {
+	if normalized == imagebuild.ImageBuilderAppleContainer {
 		// The Apple Container system itself is ensured once by the caller before
 		// the parallel builds start, not per service.
-		return buildImageWithAppleContainer(ctx, contextDir, imageName, platform, dockerfile, nil, buildOut, logOut)
+		return cliBuilder.BuildImageWithAppleContainer(ctx, contextDir, imageName, platform, dockerfile, nil, buildOut, logOut)
 	}
-	if normalized == imageBuilderBuildkit {
+	if normalized == imagebuild.ImageBuilderBuildkit {
 		return buildDockerProjectWithBuildkit(ctx, contextDir, imageName, platform, dockerfile, nil, buildOut, logOut)
 	}
 
@@ -715,7 +717,7 @@ func buildServiceImageLocally(ctx context.Context, builder, contextDir, imageNam
 	// concurrency-safe on its own.
 	args := []string{"buildx", "build", "--platform", platform, "--progress", "plain", "-f", dockerfile, "-t", imageName, "--load", "."}
 	fmt.Fprintf(logOut, "[buildx] starting build: docker %s\n", strings.Join(args, " "))
-	cmd := imageBuilderCommandContext(ctx, "docker", args...)
+	cmd := imagebuild.ImageBuilderCommandContext(ctx, "docker", args...)
 	cmd.Dir = contextDir
 	// --progress plain emits BuildKit's step output on stderr; both streams go
 	// to buildOut so tui.BuildParser (wired in by the core's per-service
@@ -733,7 +735,7 @@ func buildPythonProject(ctx context.Context, builder, dir, imageName, platform s
 	generatedDockerfile := false
 	if _, err := os.Stat(dockerfilePath); os.IsNotExist(err) {
 		cliLogln("No Dockerfile found. Generating one for Python project...")
-		if _, genErr := generatePythonDockerfile(dir, false); genErr != nil {
+		if _, genErr := imagebuild.GeneratePythonDockerfile(dir, false); genErr != nil {
 			return fmt.Errorf("generating Dockerfile: %w", genErr)
 		}
 		generatedDockerfile = true

@@ -3,13 +3,11 @@ package commands
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 
 	"github.com/spf13/cobra"
 	climcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
-	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
@@ -114,19 +112,8 @@ func newMCPServer(deviceFlag string, toolGroups []string) (*wendymcp.Server, err
 	return srv, nil
 }
 
-// isTransientDeviceConnectError reports a device connection that failed
-// because nothing answered, as while the device reboots: a later attempt can
-// succeed without anyone acting. A device that answered and refused this
-// computer's login or the device's identity cannot, and neither can a missing
-// login. ErrorClass checks those verdicts first, so they win.
 func isTransientDeviceConnectError(err error) bool {
-	switch ErrorClass(err) {
-	case "device_unreachable", "device_offline":
-		return true
-	case "":
-		return errors.Is(err, context.DeadlineExceeded) || agentdial.IsConnectionRefusedError(err) || agentdial.IsReachabilityTimeoutError(err)
-	}
-	return false
+	return deviceconnect.TransientClass(err, ErrorClass(err))
 }
 
 // enterLocalMCPChannel refuses a local MCP server when the session's realm

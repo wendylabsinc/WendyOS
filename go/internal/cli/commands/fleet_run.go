@@ -10,11 +10,11 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/rollout"
-
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectload"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile/gpu"
+	"github.com/wendylabsinc/wendy/go/rollout"
 )
 
 func newFleetRunCmd() *cobra.Command {
@@ -87,10 +87,10 @@ func runFleetRun(ctx context.Context, opts runOptions, group, cloudGRPC, brokerU
 	if err != nil {
 		return err
 	}
-	if _, err := stagefileBackendLLB(opts.stagefileBackend, normalizedBuilder); err != nil {
+	if _, err := imagebuild.StagefileBackendLLB(opts.stagefileBackend, normalizedBuilder); err != nil {
 		return err
 	}
-	ctx = withStagefileBackend(ctx, opts.stagefileBackend)
+	ctx = imagebuild.WithStagefileBackend(ctx, opts.stagefileBackend)
 	if err := validateChunkingMode(opts.chunking); err != nil {
 		return err
 	}
@@ -149,8 +149,8 @@ func runFleetRun(ctx context.Context, opts runOptions, group, cloudGRPC, brokerU
 		// A fleet deploys one image to many devices, which may not share a GPU
 		// architecture, so there is no device here to read it from — a cuda:
 		// stage has to be told which board the image is for.
-		resolved, err := resolveDockerfile(cwd, opts.dockerfile, !opts.yes && isInteractiveTerminal(), opts.gpuArch,
-			debugStagefileOptions(opts.debug)...)
+		resolved, err := cliBuilder.ResolveDockerfile(cwd, opts.dockerfile, !opts.yes && isInteractiveTerminal(), opts.gpuArch,
+			imagebuild.DebugStagefileOptions(opts.debug)...)
 		if err != nil {
 			return err
 		}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -79,7 +80,7 @@ func TestRegistryLifetimeTrafficAndLateRegistration(t *testing.T) {
 	}
 	conn := connect()
 	defer conn.Close()
-	address, _, _, err := resolveRegistryForAgent(ctx, conn, 5000)
+	address, _, _, err := cliBuilder.ResolveRegistryForAgent(ctx, conn, 5000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +114,7 @@ func TestRegistryLifetimeTrafficAndLateRegistration(t *testing.T) {
 	if err := get(endpoint + "/v2/"); err != nil {
 		t.Fatal(err)
 	}
-	reused, _, _, err := resolveRegistryForAgent(ctx, conn, 5000)
+	reused, _, _, err := cliBuilder.ResolveRegistryForAgent(ctx, conn, 5000)
 	if err != nil || reused != address {
 		t.Fatalf("live connection did not reuse its registry proxy: %q %v", reused, err)
 	}
@@ -135,7 +136,7 @@ func TestRegistryLifetimeTrafficAndLateRegistration(t *testing.T) {
 	closing, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
 	defer releaseOnce.Do(func() { close(release) })
-	conn.AddCloser(closeFunc(func() { close(closing); <-release }))
+	conn.AddCloser(imagebuild.CloseFunc(func() { close(closing); <-release }))
 	closeResult := make(chan error, 1)
 	go func() { closeResult <- conn.Close() }()
 	select {
@@ -162,7 +163,7 @@ func TestRegistryLifetimeTrafficAndLateRegistration(t *testing.T) {
 	}
 	late := make(chan error, 1)
 	go func() {
-		_, _, _, err := resolveRegistryForAgent(ctx, conn, 5000)
+		_, _, _, err := cliBuilder.ResolveRegistryForAgent(ctx, conn, 5000)
 		late <- err
 	}()
 	select {
@@ -173,9 +174,9 @@ func TestRegistryLifetimeTrafficAndLateRegistration(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("late proxy registration deadlocked against cache eviction")
 	}
-	dockerRegistryProxyCacheMu.Lock()
-	_, retained := dockerRegistryProxyAddrs[conn]
-	dockerRegistryProxyCacheMu.Unlock()
+	imagebuild.DockerRegistryProxyCacheMu.Lock()
+	_, retained := imagebuild.DockerRegistryProxyAddrs[conn]
+	imagebuild.DockerRegistryProxyCacheMu.Unlock()
 	if retained {
 		t.Fatal("closed connection retained a registry cache entry")
 	}
@@ -194,7 +195,7 @@ func TestRegistryLifetimeTrafficAndLateRegistration(t *testing.T) {
 	}
 	fresh := connect()
 	defer fresh.Close()
-	address, _, _, err = resolveRegistryForAgent(ctx, fresh, 5000)
+	address, _, _, err = cliBuilder.ResolveRegistryForAgent(ctx, fresh, 5000)
 	if err != nil {
 		t.Fatal(err)
 	}

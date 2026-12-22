@@ -5,23 +5,24 @@ import (
 	"fmt"
 	"os/exec"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildpreflight"
+	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 var (
-	errBuildFailed           = errors.New("build failed")
-	errBuilderUnavailable    = errors.New("builder unavailable")
+	errBuildFailed           = imagebuild.ErrBuildFailed
+	errBuilderUnavailable    = buildpreflight.ErrBuilderUnavailable
 	errDiskSpaceLow          = errors.New("not enough disk space")
-	errBuildxMissing         = errors.New("Docker Buildx is not installed")
+	errBuildxMissing         = buildpreflight.ErrBuildxMissing
 	errNoDevice              = errors.New("no device")
 	errDeviceOffline         = errors.New("device offline")
-	errDeviceUnreachable     = errors.New("device unreachable")
+	errDeviceUnreachable     = deviceconnect.ErrDeviceUnreachable
 	errDeviceAmbiguous       = errors.New("device selection ambiguous")
 	errProjectTargetMismatch = errors.New("project/target mismatch")
 	errConfigInvalid         = errors.New("invalid configuration")
-	errRegistryAuth          = errors.New("registry authentication required")
-	errTransferFailed        = errors.New("transfer failed")
+	errRegistryAuth          = imagebuild.ErrRegistryAuth
+	errTransferFailed        = imagebuild.ErrTransferFailed
 	errContainerStartFailed  = errors.New("container start failed")
 	errReadinessTimeout      = errors.New("readiness timed out")
 	errAppCrashed            = errors.New("app crashed")
@@ -60,43 +61,15 @@ func ErrorClass(err error) string {
 		return ""
 	}
 	var missing *errCloudDeviceNotFound
-	var orgMismatch agentdial.OrgMismatchDeviceError
-	var agentDown agentdial.AgentNotListeningError
-	var noLogin agentdial.MissingLoginError
 	var certErr cloudCertError
-	switch {
-	// A SIGTERM outranks whatever the interrupted operation reported: the run
-	// ended because a supervisor stopped it, not because that operation failed.
-	case errors.Is(err, errTerminated):
+	// Termination takes priority over the interrupted operation.
+	if errors.Is(err, errTerminated) {
 		return "terminated"
-	case errors.Is(err, agentdial.ErrDeviceIdentityRefused):
-		return "device_identity_mismatch"
-	case errors.As(err, &orgMismatch):
-		return "device_org_mismatch"
-	case agentdial.ExpiredLoginFrom(err) != nil:
-		return "auth_login_expired"
-	case errors.Is(err, agentdial.ErrTLSHandshakeRejected):
-		return "device_tls_rejected"
-	case errors.Is(err, agentdial.ErrProvisionedAgentUnauthorized):
-		if agentdial.IsTLSCertificateError(err) {
-			return "device_tls_rejected"
-		}
-		if agentdial.IsReachabilityTimeoutError(err) {
-			return "device_unreachable"
-		}
-		return "device_auth_required"
-	case errors.Is(err, errDeviceNotResolved):
-		return "device_not_resolved"
-	// No stored login to try a saved device with. Nothing was dialled, so this
-	// is the missing login, not a device that failed to answer.
-	case errors.As(err, &noLogin):
-		return "auth_required"
-	case errors.Is(err, agentdial.ErrNoAuthenticatedEndpoint), errors.Is(err, errDeviceUnreachable), errors.As(err, &agentDown):
-		return "device_unreachable"
-	case errors.Is(err, config.ErrNotLoggedIn):
-		return "auth_required"
-	case errors.Is(err, config.ErrMultipleSessions):
-		return "auth_session_ambiguous"
+	}
+	if class := deviceconnect.ConnectionErrorClass(err); class != "" {
+		return class
+	}
+	switch {
 	case errors.As(err, &certErr):
 		return "auth_certificate_failed"
 	case errors.Is(err, errSimulatorUnavailable):
@@ -111,7 +84,7 @@ func ErrorClass(err error) string {
 		return "project_target_mismatch"
 	case errors.Is(err, errRegistryAuth):
 		return "registry_auth"
-	case isRegistryUnavailable(err):
+	case imagebuild.IsRegistryUnavailable(err):
 		return "registry_unavailable"
 	// Refused before a build for lack of space: the same class as the OS
 	// error the build would otherwise have ended with. Ahead of

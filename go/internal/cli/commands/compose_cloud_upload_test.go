@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -52,7 +53,7 @@ func TestComposeCloudV2DoesNotFallBackToTheRegistry(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := "cloud-prepare-test-" + sha256Hex([]byte(t.TempDir()))[:16]
-			layout := chunkLayoutDir(userCache, repo, "linux/arm64")
+			layout := imagebuild.ChunkLayoutDir(userCache, repo, "linux/arm64")
 			t.Cleanup(func() { os.RemoveAll(layout); os.Remove(layout + ".lock") })
 			cause := status.Error(tc.code, "original chunk or preparation cause")
 			cs := &composePrepareClient{fakeContainerClient: &fakeContainerClient{}, prepareErr: cause, waitForCancellation: tc.drop, dropPrepareCode: tc.dropPrepareCode}
@@ -74,7 +75,7 @@ func TestComposeCloudV2DoesNotFallBackToTheRegistry(t *testing.T) {
 			}
 			conn.CacheAgentVersion(&agentpb.GetAgentVersionResponse{Os: "linux", Version: "test"})
 			var logs bytes.Buffer
-			err := buildAndPrepareComposeImageForAgent(t.Context(), conn, 5000, "linux", imageBuilderDocker, t.TempDir(), repo, "linux/arm64", "", nil, repo, io.Discard, &logs)
+			err := buildAndPrepareComposeImageForAgent(t.Context(), conn, 5000, "linux", imagebuild.ImageBuilderDocker, t.TempDir(), repo, "linux/arm64", "", nil, repo, io.Discard, &logs)
 			if !errors.Is(err, cause) || registryCalls.Load() != 0 {
 				t.Fatalf("cause/fallback: err=%v registry calls=%d", err, registryCalls.Load())
 			}
@@ -104,17 +105,17 @@ func TestComposeCloudV2DoesNotFallBackToTheRegistry(t *testing.T) {
 // Missing credentials must stop Apple Container before a tunnel or build starts.
 func TestComposeCloudV2AppleContainerKeepsRegistryRoute(t *testing.T) {
 	setupCloudRunFixture(t)
-	command := imageBuilderCommandContext
+	command := imagebuild.ImageBuilderCommandContext
 	var statusCalls atomic.Int32
-	imageBuilderCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+	imagebuild.ImageBuilderCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
 		if len(args) >= 2 && args[0] == "system" && args[1] == "status" {
 			statusCalls.Add(1)
 		}
 		return command(ctx, name, args...)
 	}
 	for _, tc := range []struct{ name, mode, builder string }{
-		{"auto with explicit Apple", chunkingAuto, imageBuilderAppleContainer},
-		{"off with explicit Apple", chunkingOff, imageBuilderAppleContainer},
+		{"auto with explicit Apple", chunkingAuto, imagebuild.ImageBuilderAppleContainer},
+		{"off with explicit Apple", chunkingOff, imagebuild.ImageBuilderAppleContainer},
 		{"off with automatic Apple selection", chunkingOff, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -137,7 +138,7 @@ func TestComposeCloudV2AppleContainerKeepsRegistryRoute(t *testing.T) {
 
 func TestComposeCloudV2BuildkitRegistryRemainsUnsupported(t *testing.T) {
 	conn := &grpcclient.AgentConnection{Host: "jetson", IsCloudV2: true}
-	err := buildAndPushImageForAgent(t.Context(), conn, 5000, "linux", imageBuilderBuildkit, t.TempDir(), "app", "linux/arm64", "", nil, "", io.Discard, io.Discard)
+	err := cliBuilder.BuildAndPushImageForAgent(t.Context(), conn, 5000, "linux", imagebuild.ImageBuilderBuildkit, t.TempDir(), "app", "linux/arm64", "", nil, "", io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), `unsupported image builder "buildkit"`) {
 		t.Fatalf("error=%v", err)
 	}
@@ -158,11 +159,11 @@ func TestExplicitDeviceReachabilityOutranksReconnectDeadline(t *testing.T) {
 func setupComposeCloudUploadFixture(t *testing.T) string {
 	t.Helper()
 
-	oldEnsure, oldRun := ensureOCIExportBuilderForBuild, runBuildxOCIExportCommand
-	t.Cleanup(func() { ensureOCIExportBuilderForBuild, runBuildxOCIExportCommand = oldEnsure, oldRun })
-	ensureOCIExportBuilderForBuild = func(context.Context, io.Writer) (string, error) { return "fixture", nil }
+	oldEnsure, oldRun := cliBuilder.ExportBuilder, cliBuilder.Export
+	t.Cleanup(func() { cliBuilder.ExportBuilder, cliBuilder.Export = oldEnsure, oldRun })
+	cliBuilder.ExportBuilder = func(context.Context, io.Writer) (string, error) { return "fixture", nil }
 	layer := variedChunkTestData(200_000)
-	runBuildxOCIExportCommand = func(_ context.Context, _ string, args, _ []string, _, _ io.Writer) error {
+	cliBuilder.Export = func(_ context.Context, _ string, args, _ []string, _, _ io.Writer) error {
 		for i := 0; i+1 < len(args); i++ {
 			if args[i] == "--output" {
 				for _, field := range strings.Split(args[i+1], ",") {
@@ -193,7 +194,7 @@ func TestComposeCloudV2MissingChunkCapabilitiesKeepRegistryAuth(t *testing.T) {
 		for _, force := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/force=%v", stage, force), func(t *testing.T) {
 				repo := "cloud-capability-test-" + sha256Hex([]byte(t.TempDir()))[:16]
-				layout := chunkLayoutDir(userCache, repo, "linux/arm64")
+				layout := imagebuild.ChunkLayoutDir(userCache, repo, "linux/arm64")
 				t.Cleanup(func() { os.RemoveAll(layout); os.Remove(layout + ".lock") })
 				cause := status.Error(codes.Unimplemented, "old Agent capability missing")
 				var cs agentpb.WendyContainerServiceClient = &composePrepareClient{
@@ -209,7 +210,7 @@ func TestComposeCloudV2MissingChunkCapabilitiesKeepRegistryAuth(t *testing.T) {
 				}}
 				conn.CacheAgentVersion(&agentpb.GetAgentVersionResponse{Os: "linux", Version: "test"})
 				var logs bytes.Buffer
-				err := buildAndPrepareComposeImage(t.Context(), conn, 5000, "linux", imageBuilderDocker, t.TempDir(), repo, "linux/arm64", "", nil, repo, io.Discard, &logs, !force)
+				err := buildAndPrepareComposeImage(t.Context(), conn, 5000, "linux", imagebuild.ImageBuilderDocker, t.TempDir(), repo, "linux/arm64", "", nil, repo, io.Discard, &logs, !force)
 				if force {
 					if !errors.Is(err, cause) || errors.Is(err, errRegistryAuth) {
 						t.Fatalf("force error=%v, want missing capability without fallback", err)

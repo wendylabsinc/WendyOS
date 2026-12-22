@@ -7,14 +7,16 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 // settleContextDigestClock makes files the test just wrote count as settled.
 func settleContextDigestClock(t *testing.T) {
 	t.Helper()
-	orig := contextDigestClock
-	contextDigestClock = settledNow
-	t.Cleanup(func() { contextDigestClock = orig })
+	orig := imagebuild.ContextDigestClock
+	imagebuild.ContextDigestClock = settledNow
+	t.Cleanup(func() { imagebuild.ContextDigestClock = orig })
 }
 
 // hashCacheFile is the digest cache file computeBuildInputHash uses for the
@@ -26,7 +28,7 @@ func hashCacheFile(t *testing.T, dir string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, ok := contextDigestCachePath(root, filepath.Join(root, "Dockerfile"))
+	p, ok := imagebuild.ContextDigestCachePath(root, filepath.Join(root, "Dockerfile"))
 	if !ok {
 		t.Fatal("no cache path")
 	}
@@ -61,7 +63,7 @@ func TestComputeBuildInputHashUsesTheDigestCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var f contextDigestFile
+	var f imagebuild.ContextDigestFile
 	if err := json.Unmarshal(data, &f); err != nil {
 		t.Fatal(err)
 	}

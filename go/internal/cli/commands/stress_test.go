@@ -12,8 +12,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 // TestBuildServicesParallelIsolatesCacheDirs is the end-to-end guard for the
@@ -64,13 +65,13 @@ func TestBuildServicesParallelIsolatesCacheDirs(t *testing.T) {
 	}
 
 	const userCache = "/home/u/.cache"
-	sharedBase := buildxLocalCacheDir(userCache, "")
+	sharedBase := imagebuild.BuildxLocalCacheDir(userCache, "")
 	dirs := map[string]string{} // cache dir -> repo that claimed it
 	for repo, key := range keys {
 		if key == "" {
 			t.Fatalf("service %q got an empty cache key: all concurrent builds would share %s", repo, sharedBase)
 		}
-		dir := buildxLocalCacheDir(userCache, key)
+		dir := imagebuild.BuildxLocalCacheDir(userCache, key)
 		if dir == sharedBase {
 			t.Fatalf("service %q cache key %q resolves to the shared base dir %s", repo, key, sharedBase)
 		}

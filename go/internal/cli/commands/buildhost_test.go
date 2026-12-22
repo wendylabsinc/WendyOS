@@ -11,6 +11,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/remotebuild"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -299,9 +300,9 @@ func TestResolveBuildHostName_TrimsWhitespace(t *testing.T) {
 // is a hard requirement, not a happy accident — the local path bootstraps
 // daemons in several places that the remote path must not reach.
 func TestRemoteBuildPath_NeedsNoLocalBuilder(t *testing.T) {
-	origLook := imageBuilderLookPath
-	t.Cleanup(func() { imageBuilderLookPath = origLook })
-	imageBuilderLookPath = func(string) (string, error) {
+	origLook := imagebuild.ImageBuilderLookPath
+	t.Cleanup(func() { imagebuild.ImageBuilderLookPath = origLook })
+	imagebuild.ImageBuilderLookPath = func(string) (string, error) {
 		t.Error("the remote build path must not look for a local container builder")
 		return "", exec.ErrNotFound
 	}

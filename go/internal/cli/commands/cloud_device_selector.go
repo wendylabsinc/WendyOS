@@ -2,8 +2,8 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"os"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
@@ -147,57 +147,40 @@ func connectNamedDeviceSelector(ctx context.Context, device string, suppressUpda
 	return commandRoutes(suppressUpdate).Named(ctx, device)
 }
 
-// Used by the MCP connection adapter, which receives the selected identity as
-// an argument rather than through the command's --device flag. Like the CLI's
-// direct path, it refuses an all-digit device (WDY-3126) before the TLS dial —
-// but, like connectToAgentInner's own numeric check, only when
-// WENDY_AGENT_SOCKET is unset: that variable already routes connectWithAutoTLS
-// straight to the local unix socket regardless of device, so device is
-// vestigial in that mode and must not be validated as a hostname.
-func connectMCPDevice(ctx context.Context, device string) (*grpcclient.AgentConnection, error) {
-	conn, _, err := connectMCPDeviceScoped(ctx, device, false)
-	return conn, err
-}
-
-// connectMCPWiFiDevice opens the per-call connection of the MCP Wi-Fi tools'
-// device argument. Like the CLI's Wi-Fi commands, it also reaches an unbound
-// device that reports NotProvisioned, which it reports as unverified.
-func connectMCPWiFiDevice(ctx context.Context, device string) (*grpcclient.AgentConnection, bool, error) {
-	return connectMCPDeviceScoped(ctx, device, true)
-}
-
-func connectMCPDeviceScoped(ctx context.Context, device string, wifiSetup bool) (*grpcclient.AgentConnection, bool, error) {
-	// A simulator connection can build and deploy its managed robot runtime.
-	// Reserve stdout for JSON-RPC throughout that work, including warm deploys
-	// that skip the build and only emit an upload heartbeat.
-	ctx = context.WithValue(ctx, detachedJSONRunKey{}, true)
-	if os.Getenv("WENDY_AGENT_SOCKET") == "" {
-		selected, matched, err := connectNamedDeviceSelector(robotRuntimePromptContext(ctx, true), device, true)
-		if err != nil {
-			return nil, false, err
-		}
-		if matched {
-			conn, err := selectedAgent(selected)
-			return conn, false, err
-		}
-		if err := rejectNumericDeviceName(device); err != nil {
-			return nil, false, err
-		}
-		if wifiSetup {
-			addr := mcpStartupAddress(device)
-			target, handled, err := connectUnboundSetupTarget(withWiFiSetupSelection(ctx), cliDial.PinKeyForAddr(addr), addr)
-			if handled {
-				if err != nil {
-					return nil, false, err
-				}
-				return target.Agent, target.unverifiedSetup, nil
+// Reserve stdout for JSON-RPC during simulator builds, including warm
+// deployments that only emit an upload heartbeat.
+func mcpDeviceTransport() deviceconnect.Transport {
+	return deviceconnect.Transport{
+		SetupDialer: cliDial,
+		DialDirect:  connectMCPDirectFn,
+		DialNamed: func(ctx context.Context, device string) (*grpcclient.AgentConnection, *models.ExternalDevice, bool, error) {
+			selected, matched, err := connectNamedDeviceSelector(robotRuntimePromptContext(ctx, true), device, true)
+			if err != nil || !matched {
+				return nil, nil, matched, err
 			}
+			conn, err := selectedAgent(selected)
+			return conn, nil, true, err
+		},
+	}
+}
+
+func connectMCPDevice(ctx context.Context, device string) (*grpcclient.AgentConnection, error) {
+	conn, err := mcpDeviceTransport().MCPDevice(context.WithValue(ctx, detachedJSONRunKey{}, true), device)
+	return conn, mcpDeviceError(device, err)
+}
+
+func connectMCPWiFiDevice(ctx context.Context, device string) (*grpcclient.AgentConnection, bool, error) {
+	conn, unverified, err := mcpDeviceTransport().MCPWiFiDevice(context.WithValue(ctx, detachedJSONRunKey{}, true), device)
+	return conn, unverified, mcpDeviceError(device, err)
+}
+
+func mcpDeviceError(device string, err error) error {
+	if errors.Is(err, deviceconnect.ErrNumericDevice) {
+		if hint := rejectNumericDeviceName(device); hint != nil {
+			return hint
 		}
 	}
-	// Dial a bare host as host:port, like the MCP server's startup device: that is
-	// the form an mTLS device accepts here, and the target the run tool replays.
-	conn, err := connectMCPDirectFn(ctx, mcpStartupAddress(device))
-	return conn, false, err
+	return err
 }
 
 var connectMCPDirectFn = connectWithAutoTLS

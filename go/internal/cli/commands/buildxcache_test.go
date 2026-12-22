@@ -7,24 +7,26 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 func TestBuildxLocalCacheDir(t *testing.T) {
 	const userCache = "/home/u/.cache"
 	base := filepath.Join(userCache, "wendy", "buildx")
 
-	if got := buildxLocalCacheDir(userCache, ""); got != base {
+	if got := imagebuild.BuildxLocalCacheDir(userCache, ""); got != base {
 		t.Fatalf("empty cache key = %q, want the shared base dir %q", got, base)
 	}
 
 	// A keyed build lives in its own subdir of the base, named after the key so
 	// the cache stays browsable.
 	for _, key := range []string{"myapp-gpu", "myapp-vui", "My/App:1"} {
-		got := buildxLocalCacheDir(userCache, key)
+		got := imagebuild.BuildxLocalCacheDir(userCache, key)
 		if filepath.Dir(got) != base {
 			t.Errorf("buildxLocalCacheDir(%q) = %q, want a direct child of %q", key, got, base)
 		}
-		if !strings.HasPrefix(filepath.Base(got), sanitizeAppleContainerTag(key)) {
+		if !strings.HasPrefix(filepath.Base(got), imagebuild.SanitizeAppleContainerTag(key)) {
 			t.Errorf("buildxLocalCacheDir(%q) = %q, want the sanitized key as its prefix", key, got)
 		}
 	}
@@ -55,7 +57,7 @@ func TestBuildxLocalCacheDirIsCollisionFree(t *testing.T) {
 	}
 	seen := map[string]string{}
 	for _, key := range keys {
-		dir := buildxLocalCacheDir(userCache, key)
+		dir := imagebuild.BuildxLocalCacheDir(userCache, key)
 		if other, dup := seen[dir]; dup {
 			t.Fatalf("cache keys %q and %q collided on %q", other, key, dir)
 		}
@@ -71,7 +73,7 @@ func TestBuildxLocalCacheDirStaysInsideBase(t *testing.T) {
 	base := filepath.Join(userCache, "wendy", "buildx")
 
 	for _, key := range []string{"..", ".", "../..", "../../etc", "a/../..", ""} {
-		dir := buildxLocalCacheDir(userCache, key)
+		dir := imagebuild.BuildxLocalCacheDir(userCache, key)
 		clean := filepath.Clean(dir)
 		if clean != base && !strings.HasPrefix(clean, base+string(filepath.Separator)) {
 			t.Errorf("cache key %q escaped the cache root: %q", key, clean)
@@ -109,7 +111,7 @@ func TestEnsureCleanDockerConfigIsConcurrentSafe(t *testing.T) {
 				}
 				// A reader may find the file absent (before the first write), but
 				// never half-written.
-				if data, err := os.ReadFile(configFile); err == nil && string(data) != cleanDockerConfigContents {
+				if data, err := os.ReadFile(configFile); err == nil && string(data) != imagebuild.CleanDockerConfigContents {
 					select {
 					case bad <- string(data):
 					default:
@@ -127,7 +129,7 @@ func TestEnsureCleanDockerConfigIsConcurrentSafe(t *testing.T) {
 		writers.Add(1)
 		go func() {
 			defer writers.Done()
-			dirs[i], errs[i] = ensureCleanDockerConfig()
+			dirs[i], errs[i] = imagebuild.EnsureCleanDockerConfig()
 		}()
 	}
 	writers.Wait()
@@ -153,8 +155,8 @@ func TestEnsureCleanDockerConfigIsConcurrentSafe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading final config: %v", err)
 	}
-	if string(data) != cleanDockerConfigContents {
-		t.Fatalf("final config = %q, want %q", data, cleanDockerConfigContents)
+	if string(data) != imagebuild.CleanDockerConfigContents {
+		t.Fatalf("final config = %q, want %q", data, imagebuild.CleanDockerConfigContents)
 	}
 	// No temp files left behind.
 	entries, err := os.ReadDir(filepath.Dir(configFile))
@@ -224,7 +226,7 @@ func TestEnsureCleanDockerConfigNeverLeavesDanglingLinks(t *testing.T) {
 				}
 			}
 
-			dir, err := ensureCleanDockerConfig()
+			dir, err := imagebuild.EnsureCleanDockerConfig()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -273,7 +275,7 @@ func TestEnsureCleanDockerConfigConcurrentBuildsKeepTheLinks(t *testing.T) {
 			builds.Add(1)
 			go func() {
 				defer builds.Done()
-				dir, err := ensureCleanDockerConfig()
+				dir, err := imagebuild.EnsureCleanDockerConfig()
 				if err == nil {
 					err = os.MkdirAll(filepath.Join(dir, "buildx", "instances"), 0o755)
 				}

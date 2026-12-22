@@ -7,7 +7,9 @@ import (
 	"github.com/wendylabsinc/wendy/go/deploy"
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunkupload"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectpush"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -49,7 +51,7 @@ func retryableTunnelError(err error) bool {
 }
 
 // Keep progress rendering and actionable failure messages in the CLI.
-func pushLayersResumingTunnelDrops(ctx context.Context, conn *grpcclient.AgentConnection, layers []localLayer, prepareFor func(agentpb.WendyContainerServiceClient) imagePrepareFunc, cfg chunkUploadConfig, observe func(chunkPushSnapshot)) (*grpcclient.AgentConnection, []*agentpb.RunContainerLayerHeader, error) {
+func pushLayersResumingTunnelDrops(ctx context.Context, conn *grpcclient.AgentConnection, layers []imagebuild.LocalLayer, prepareFor func(agentpb.WendyContainerServiceClient) imagePrepareFunc, cfg chunkUploadConfig, observe func(chunkPushSnapshot)) (*grpcclient.AgentConnection, []*agentpb.RunContainerLayerHeader, error) {
 	config := cfg.shared()
 	return projectpush.Push(ctx, conn, layers, projectpush.Options{
 		PrepareFor: prepareFor, Config: &config, Stalls: projectpush.StallStore(chunkStallTestDir),
@@ -58,7 +60,7 @@ func pushLayersResumingTunnelDrops(ctx context.Context, conn *grpcclient.AgentCo
 				observe(chunkPushSnapshot(s))
 			}
 		},
-		Attempt: func(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers []localLayer, prepare imagePrepareFunc, cfg projectpush.Config, observe func(projectpush.Snapshot)) ([]*agentpb.RunContainerLayerHeader, error) {
+		Attempt: func(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers []imagebuild.LocalLayer, prepare imagePrepareFunc, cfg projectpush.Config, observe func(projectpush.Snapshot)) ([]*agentpb.RunContainerLayerHeader, error) {
 			return pushLayersWithProgress(ctx, cs, layers, prepare, localUploadConfig(cfg), func(s chunkPushSnapshot) { observe(projectpush.Snapshot(s)) })
 		},
 		RetryableDrop: retryableTunnelError,

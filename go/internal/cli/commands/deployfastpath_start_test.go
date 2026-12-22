@@ -11,8 +11,9 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -83,7 +84,7 @@ func TestDetachedRunRequiresStarted(t *testing.T) {
 				opts := runOptions{detach: true, onDeployStarted: func() { starts++ }}
 				var err error
 				if fast {
-					saveDeployFingerprint(appID, deviceKey, deployFingerprint{InputHash: inputHash, LayerDiffIDs: []string{layerID}})
+					imagebuild.SaveDeployFingerprint(appID, deviceKey, imagebuild.DeployFingerprint{InputHash: inputHash, LayerDiffIDs: []string{layerID}})
 					var handled bool
 					handled, err = tryDeployFastPath(context.Background(), conn, cfg, deviceKey, inputHash, opts)
 					if !handled {
@@ -123,7 +124,7 @@ func TestDetachedRunWaitsForDelayedStarted(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			isolateFingerprintCache(t)
 			const appID, deviceKey, inputHash, layerID = "delayed-start-app", "device", "input", "layer"
-			saveDeployFingerprint(appID, deviceKey, deployFingerprint{InputHash: inputHash, LayerDiffIDs: []string{layerID}})
+			imagebuild.SaveDeployFingerprint(appID, deviceKey, imagebuild.DeployFingerprint{InputHash: inputHash, LayerDiffIDs: []string{layerID}})
 			waiting := make(chan struct{})
 			release := make(chan struct{})
 			var starts atomic.Int32
@@ -204,12 +205,12 @@ func TestFastPathStartEventHasTransport(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	version := &agentpb.GetAgentVersionResponse{Os: "linux", CpuArchitecture: "arm64"}
-	inputs, err := singleServiceDesiredHash(dir, "", "linux/arm64", resolvedStagefileBackend(ctx),
+	inputs, err := singleServiceDesiredHash(dir, "", "linux/arm64", imagebuild.ResolvedStagefileBackend(ctx),
 		map[string]string{"WENDY_PLATFORM": "generic", "WENDY_DEBUG": "false", "WENDY_HAS_CUDA": "false"}, mergeEnvEntries(resolveServiceEnv(cfg), opts.env), cfg, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	saveDeployFingerprint(cfg.AppID, deviceFingerprintKey(version), deployFingerprint{InputHash: inputs, LayerDiffIDs: []string{"layer"}})
+	imagebuild.SaveDeployFingerprint(cfg.AppID, deviceFingerprintKey(version), imagebuild.DeployFingerprint{InputHash: inputs, LayerDiffIDs: []string{"layer"}})
 	client := &fastPathContainerClient{appName: cfg.AppID, state: agentpb.AppRunningState_STOPPED, presentLayers: map[string]bool{"layer": true}}
 	conn := &grpcclient.AgentConnection{ContainerService: client}
 	conn.CacheAgentVersion(version)

@@ -6,16 +6,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/layout"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/types"
-
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -62,7 +63,7 @@ func keepRunImageFor(t *testing.T, platform string) v1.Image {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := layout.Write(chunkLayoutDir(cache, "sh.wendy.example", platform), empty.Index)
+	p, err := layout.Write(imagebuild.ChunkLayoutDir(cache, "sh.wendy.example", platform), empty.Index)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 )
 
@@ -64,20 +65,20 @@ func TestStagefileBackendLLB(t *testing.T) {
 		{
 			name:       "llb with apple-container builder is an error, not a fallback",
 			flag:       "llb",
-			builder:    imageBuilderAppleContainer,
+			builder:    imagebuild.ImageBuilderAppleContainer,
 			wantErr:    true,
-			wantErrSub: imageBuilderAppleContainer,
+			wantErrSub: imagebuild.ImageBuilderAppleContainer,
 		},
 		{
 			name:    "dockerfile with apple-container builder is fine",
 			flag:    "dockerfile",
-			builder: imageBuilderAppleContainer,
+			builder: imagebuild.ImageBuilderAppleContainer,
 			wantLLB: false,
 		},
 		{
 			name:    "llb with docker builder is fine",
 			flag:    "llb",
-			builder: imageBuilderDocker,
+			builder: imagebuild.ImageBuilderDocker,
 			wantLLB: true,
 		},
 	}
@@ -85,12 +86,12 @@ func TestStagefileBackendLLB(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.env != "" {
-				t.Setenv(stagefileBackendEnvVar, tt.env)
+				t.Setenv(imagebuild.StagefileBackendEnvVar, tt.env)
 			} else {
-				t.Setenv(stagefileBackendEnvVar, "")
+				t.Setenv(imagebuild.StagefileBackendEnvVar, "")
 			}
 
-			got, err := stagefileBackendLLB(tt.flag, tt.builder)
+			got, err := imagebuild.StagefileBackendLLB(tt.flag, tt.builder)
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("stagefileBackendLLB(%q, %q) = nil error, want error", tt.flag, tt.builder)
@@ -111,33 +112,33 @@ func TestStagefileBackendLLB(t *testing.T) {
 }
 
 func TestDirectStagefileLLBPlanPreservesVariantOptions(t *testing.T) {
-	t.Setenv(stagefileBackendEnvVar, "")
+	t.Setenv(imagebuild.StagefileBackendEnvVar, "")
 	dir := t.TempDir()
-	generated, _ := generatedBuildFileFor("prod.stagefile.yaml")
+	generated, _ := imagebuild.GeneratedBuildFileFor("prod.stagefile.yaml")
 	opts := []stagefile.Option{
 		stagefile.WithSource("prod.stagefile.yaml"),
 		stagefile.WithGPUArch("sm_87"),
 		stagefile.WithBuildProfile(stagefile.BuildProfileDebug),
 		stagefile.WithROS2Runtime("jazzy", "rmw_cyclonedds_cpp"),
 	}
-	rememberStagefileLLBPlan(dir, generated, "prod.stagefile.yaml", opts)
+	imagebuild.RememberStagefileLLBPlan(dir, generated, "prod.stagefile.yaml", opts)
 
-	ctx := withStagefileBackend(context.Background(), stagefileBackendLLBValue)
-	plan, ok, err := directStagefileLLBPlan(ctx, dir, generated, imageBuilderDocker)
+	ctx := imagebuild.WithStagefileBackend(context.Background(), imagebuild.StagefileBackendLLBValue)
+	plan, ok, err := cliBuilder.DirectStagefileLLBPlan(ctx, dir, generated, imagebuild.ImageBuilderDocker)
 	if err != nil {
 		t.Fatalf("directStagefileLLBPlan: %v", err)
 	}
-	if !ok || plan.source != "prod.stagefile.yaml" {
+	if !ok || plan.Source != "prod.stagefile.yaml" {
 		t.Fatalf("plan = %#v, ok = %v", plan, ok)
 	}
-	if len(plan.options) != len(opts) {
-		t.Fatalf("options = %d, want %d", len(plan.options), len(opts))
+	if len(plan.Options) != len(opts) {
+		t.Fatalf("options = %d, want %d", len(plan.Options), len(opts))
 	}
 }
 
 func TestDirectStagefileLLBPlanLeavesDockerfilesAlone(t *testing.T) {
-	ctx := withStagefileBackend(context.Background(), stagefileBackendLLBValue)
-	if _, ok, err := directStagefileLLBPlan(ctx, t.TempDir(), "Dockerfile", imageBuilderDocker); err != nil || ok {
+	ctx := imagebuild.WithStagefileBackend(context.Background(), imagebuild.StagefileBackendLLBValue)
+	if _, ok, err := cliBuilder.DirectStagefileLLBPlan(ctx, t.TempDir(), "Dockerfile", imagebuild.ImageBuilderDocker); err != nil || ok {
 		t.Fatalf("directStagefileLLBPlan(Dockerfile) = ok %v, err %v", ok, err)
 	}
 }

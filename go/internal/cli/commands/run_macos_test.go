@@ -765,7 +765,7 @@ func TestRequireRegistryAuth_EnforcesMTLSWhenProvisionedWithoutCert(t *testing.T
 	conn, cleanup := startFakeProvisioningServer(t, &fakeProvisionedServer{})
 	defer cleanup()
 
-	err := requireRegistryAuth(context.Background(), conn)
+	err := cliBuilder.RequireRegistryAuth(context.Background(), conn)
 	if err == nil {
 		t.Fatal("requireRegistryAuth = nil; want mTLS-required error for a provisioned device with no CLI cert")
 	}
@@ -783,7 +783,7 @@ func TestRequireRegistryAuth_AllowsWhenNotProvisioned(t *testing.T) {
 	conn, cleanup := startFakeProvisioningServer(t, &fakeMacProvisioningServer{})
 	defer cleanup()
 
-	if err := requireRegistryAuth(context.Background(), conn); err != nil {
+	if err := cliBuilder.RequireRegistryAuth(context.Background(), conn); err != nil {
 		t.Fatalf("requireRegistryAuth = %v; want nil for an unprovisioned device", err)
 	}
 }
@@ -799,7 +799,7 @@ func TestRequireRegistryAuthSkipsOverTheAgentSocket(t *testing.T) {
 	defer cleanup()
 	conn.Host = "unix:/run/wendy/agent.sock"
 
-	if err := requireRegistryAuth(context.Background(), conn); err != nil {
+	if err := cliBuilder.RequireRegistryAuth(context.Background(), conn); err != nil {
 		t.Fatalf("requireRegistryAuth = %v; want nil over the agent socket", err)
 	}
 }

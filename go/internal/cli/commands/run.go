@@ -7,10 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
-
-	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
-	"github.com/wendylabsinc/wendy/go/internal/shared/projectcheck"
-
 	"io"
 	"net"
 	"net/netip"
@@ -24,6 +20,10 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectcheck"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -160,15 +160,8 @@ func openContainerStream(ctx context.Context, svc agentpb.WendyContainerServiceC
 	return attachStream, true, nil
 }
 
-func postStartAgentHook(appCfg *appconfig.AppConfig) string {
-	if appCfg == nil || appCfg.Hooks == nil || appCfg.Hooks.PostStart == nil {
-		return ""
-	}
-	return appCfg.Hooks.PostStart.Agent
-}
-
 func contextWithPostStartAgentHook(ctx context.Context, appCfg *appconfig.AppConfig) context.Context {
-	hook := postStartAgentHook(appCfg)
+	hook := imagebuild.PostStartAgentHook(appCfg)
 	if hook == "" {
 		return ctx
 	}
@@ -884,7 +877,7 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 	}
 	defer func() { retErr = runPhaseFailure(ctx, retErr) }()
 	ctx = withDevicePickerPurpose(ctx, mainDevicePicker)
-	mark := phaseTimer()
+	mark := imagebuild.PhaseTimer()
 	activationStep(ctx, "project", nil)
 	// Step 1: Load and validate wendy.json.
 	cwd, err := resolveRunWorkingDir(opts)
@@ -895,14 +888,14 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 	if err != nil {
 		return err
 	}
-	useLLB, err := stagefileBackendLLB(opts.stagefileBackend, normalizedBuilder)
+	useLLB, err := imagebuild.StagefileBackendLLB(opts.stagefileBackend, normalizedBuilder)
 	if err != nil {
 		return classifyCommandError(errConfigInvalid, err)
 	}
 	if useLLB && len(opts.buildArgs) > 0 {
 		return usageErrorf("--build-arg requires --stagefile-backend=dockerfile")
 	}
-	ctx = withStagefileBackend(ctx, opts.stagefileBackend)
+	ctx = imagebuild.WithStagefileBackend(ctx, opts.stagefileBackend)
 	if opts.maxConcurrency < 0 {
 		return markUsage(commandErrorf(errConfigInvalid, "--max-concurrency must be >= 0 (0 = default limit of 4)"))
 	}
@@ -956,11 +949,11 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 		if opts.buildType != "" && projectinput.NormalizeBuildType(opts.buildType) != "docker" {
 			return markUsage(commandErrorf(errConfigInvalid, "--dockerfile cannot be used with --build-type=%s", opts.buildType))
 		}
-		if err := validateDockerfileName(opts.dockerfile); err != nil {
+		if err := cliBuilder.ValidateDockerfileName(opts.dockerfile); err != nil {
 			return commandErrorf(errConfigInvalid, "--dockerfile: %w", err)
 		}
 		opts.dockerfile = filepath.Clean(opts.dockerfile)
-		if _, err := confinedDockerfilePath(cwd, opts.dockerfile); err != nil {
+		if _, err := cliBuilder.ConfinedDockerfilePath(cwd, opts.dockerfile); err != nil {
 			return commandErrorf(errConfigInvalid, "--dockerfile: %w", err)
 		}
 		if opts.buildType == "" {
@@ -1028,9 +1021,9 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 		if err != nil {
 			return err
 		}
-		resolved, err := resolveDockerfile(cwd, opts.dockerfile, !opts.yes && isInteractiveTerminal(),
-			resolveGPUArch(ctx, cwd, opts.gpuArch, agentConn(target)),
-			debugStagefileOptions(opts.debug)...)
+		resolved, err := cliBuilder.ResolveDockerfile(cwd, opts.dockerfile, !opts.yes && isInteractiveTerminal(),
+			imagebuild.ResolveGPUArch(ctx, cwd, opts.gpuArch, agentConn(target)),
+			imagebuild.DebugStagefileOptions(opts.debug)...)
 		if err != nil {
 			return err
 		}
@@ -1113,12 +1106,12 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 	// known, recompile a selected Stagefile with framework-derived runtime
 	// packages. This is idempotent and touches no project source; it only updates
 	// Wendy's generated Dockerfile/lock artifacts.
-	if sfOpts := ros2StagefileOptions(appCfg.ResolveROS2ConfigForService(opts.service)); len(sfOpts) > 0 {
-		if source, ok := stagefileSourceForGenerated(opts.dockerfile); ok {
+	if sfOpts := imagebuild.Ros2StagefileOptions(appCfg.ResolveROS2ConfigForService(opts.service)); len(sfOpts) > 0 {
+		if source, ok := imagebuild.StagefileSourceForGenerated(opts.dockerfile); ok {
 			if _, statErr := os.Stat(filepath.Join(cwd, source)); statErr == nil {
-				sfOpts = append(debugStagefileOptions(opts.debug), sfOpts...)
-				resolved, compileErr := prepareDockerBuildFile(cwd, source,
-					resolveGPUArch(ctx, cwd, opts.gpuArch, agentConn(target)), sfOpts...)
+				sfOpts = append(imagebuild.DebugStagefileOptions(opts.debug), sfOpts...)
+				resolved, compileErr := cliBuilder.PrepareDockerBuildFile(cwd, source,
+					imagebuild.ResolveGPUArch(ctx, cwd, opts.gpuArch, agentConn(target)), sfOpts...)
 				if compileErr != nil {
 					return compileErr
 				}
@@ -1401,7 +1394,7 @@ func macOSNativeCreateContainerError(err error, appCfg *appconfig.AppConfig) err
 func runSwiftWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cwd string, appCfg *appconfig.AppConfig, opts runOptions) error {
 	// Verify auth certs are available if the device's registry requires mTLS.
 	activationStep(ctx, "auth", nil)
-	if err := requireRegistryAuth(ctx, conn); err != nil {
+	if err := cliBuilder.RequireRegistryAuth(ctx, conn); err != nil {
 		return err
 	}
 	activationStep(ctx, "build", nil)
@@ -1437,7 +1430,7 @@ func runSwiftWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cw
 		return err
 	}
 
-	registryAddr, swiftUseMTLS, proxyCleanup, proxyDialErr, err := resolveRegistryForSwiftAgent(ctx, conn, regPort)
+	registryAddr, swiftUseMTLS, proxyCleanup, proxyDialErr, err := cliBuilder.ResolveRegistryForSwiftAgent(ctx, conn, regPort)
 	if err != nil {
 		return err
 	}
@@ -1448,7 +1441,7 @@ func runSwiftWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cw
 	if detachedJSONRun(ctx) {
 		buildOut = runProgressWriter(ctx)
 	}
-	if err := buildSwiftContainerImage(ctx, cwd, product, registryAddr, architecture, swiftUseMTLS, opts.debug, buildOut, runDiagnosticWriter(ctx)); err != nil {
+	if err := imagebuild.BuildSwiftContainerImage(ctx, cwd, product, registryAddr, architecture, swiftUseMTLS, opts.debug, buildOut, os.Stderr); err != nil {
 		// A Mac agent only runs a container registry when it found a Linux
 		// container backend (Docker, OrbStack, or Apple `container`) at startup;
 		// otherwise the registry proxy above never reaches anything and the push
@@ -1457,7 +1450,7 @@ func runSwiftWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cw
 		// OS, so a refused connection there is an actual fault, not a missing
 		// optional dependency — only reinterpret the error for darwin agents.
 		if strings.EqualFold(agentOS, appconfig.PlatformDarwin) {
-			if dialErr := proxyDialErr(); isDialRefused(dialErr) {
+			if dialErr := proxyDialErr(); imagebuild.IsDialRefused(dialErr) {
 				return fmt.Errorf(
 					"the Mac agent at %s isn't running a container registry (%v); "+
 						"install Docker, OrbStack, or Apple's `container` CLI on the agent to run "+
@@ -2067,7 +2060,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 	// The start sites that receive the agent's Started acknowledgement report
 	// it here, so the event ends with the deploy, not with the log session.
 	opts.onDeployStarted = metrics.markStarted
-	mark := phaseTimer()
+	mark := imagebuild.PhaseTimer()
 	if !opts.managedRobot {
 		var err error
 		appCfg, err = prepareRobotAppConfig(conn, appCfg, opts.env)
@@ -2226,7 +2219,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 	case "python":
 		if _, err := os.Stat(filepath.Join(cwd, "Dockerfile")); os.IsNotExist(err) {
 			cliLogln("No Dockerfile found. Generating one for Python project...")
-			if _, genErr := generatePythonDockerfile(cwd, opts.debug); genErr != nil {
+			if _, genErr := imagebuild.GeneratePythonDockerfile(cwd, opts.debug); genErr != nil {
 				return fmt.Errorf("generating Dockerfile: %w", genErr)
 			}
 			cliLogln("Generated Dockerfile.")
@@ -2234,7 +2227,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 			cliLogln("Note: --debug requires debugpy in the container image. Ensure your Dockerfile installs debugpy (e.g. RUN pip install debugpy).")
 		}
 	case "swift":
-		if normalized, _ := normalizeImageBuilder(opts.builder); normalized == imageBuilderAppleContainer {
+		if normalized, _ := normalizeImageBuilder(opts.builder); normalized == imagebuild.ImageBuilderAppleContainer {
 			return commandErrorf(errConfigInvalid, "Apple Container builder is only supported for Dockerfile/Containerfile builds; provide a build file or omit --builder")
 		}
 		// A container build file exists; use the image build path.
@@ -2250,7 +2243,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 	// Only set WENDY_DEVICE_TYPE / GPU args when the agent reports them so
 	// Dockerfiles can apply their own defaults on older agents; device-reported
 	// values that fail build-arg validation are skipped rather than fatal.
-	applyDeviceBuildArgHints(buildArgs, versionResp)
+	cliBuilder.ApplyDeviceBuildArgHints(buildArgs, versionResp)
 	buildArgs, err = mergeBuildArgFlags(buildArgs, opts.buildArgs)
 	if err != nil {
 		return err
@@ -2292,7 +2285,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 	deviceKey := deviceFingerprintKey(versionResp)
 	desiredHash, hashErr := "", errBasesNotPinned
 	var stats chunkDeployStats
-	var ociHint *ociReuseHint
+	var ociHint *imagebuild.OCIReuseHint
 	plan := deploy.Delivery{
 		RegistryOnly: isDarwinAgent, CreateOnly: opts.deploy, RecordRelease: opts.release != nil, DisableChunks: opts.chunking == chunkingOff,
 		Reuse: func(ctx context.Context) (bool, error) {
@@ -2309,7 +2302,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 			// hashed only when they can use it: an unpinned FROM python:3.12-slim
 			// never reads it (WDY-3216).
 
-			desiredHash, hashErr = singleServiceDesiredHash(cwd, opts.dockerfile, platform, resolvedStagefileBackend(ctx), buildArgs, deployEnv, appCfg, opts)
+			desiredHash, hashErr = singleServiceDesiredHash(cwd, opts.dockerfile, platform, imagebuild.ResolvedStagefileBackend(ctx), buildArgs, deployEnv, appCfg, opts)
 			mark("build-input fingerprint")
 			if hashErr == nil {
 				// Started emits its progress event inside the fast path, before it returns.
@@ -2343,7 +2336,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 			// user cannot see.
 			// An unknown builder is left for the build below to report.
 			if chunkDiffWillRun {
-				if b, err := resolveOCIExportBuilder(opts.builder); err == nil && b == imageBuilderDocker {
+				if b, err := resolveOCIExportBuilder(opts.builder); err == nil && b == imagebuild.ImageBuilderDocker {
 					if err := ensureDockerDaemon(ctx); err != nil {
 						return err
 					}
@@ -2366,7 +2359,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 				if hashErr == nil {
 					// Persist at the agent's Started acknowledgement. Log streaming can
 					// last indefinitely or be canceled after a successful deployment.
-					saveDeployFingerprint(appCfg.AppID, deviceKey, deployFingerprint{InputHash: desiredHash, AppVersion: appCfg.Version, LayerDiffIDs: diffIDs})
+					imagebuild.SaveDeployFingerprint(appCfg.AppID, deviceKey, imagebuild.DeployFingerprint{InputHash: desiredHash, AppVersion: appCfg.Version, LayerDiffIDs: diffIDs})
 				}
 			}
 
@@ -2431,7 +2424,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 			}
 
 			// Verify auth certs are available if the device's registry requires mTLS.
-			if err := requireRegistryAuth(ctx, conn); err != nil {
+			if err := cliBuilder.RequireRegistryAuth(ctx, conn); err != nil {
 				return err
 			}
 
@@ -2453,13 +2446,13 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 			// unsupported builder combination, ...) falls straight through to the
 			// normal rebuild below exactly as if this block were absent.
 			pushed := false
-			_, directLLBFallback, directLLBErr := directStagefileLLBPlan(ctx, cwd, opts.dockerfile, imageBuilderDocker)
+			_, directLLBFallback, directLLBErr := cliBuilder.DirectStagefileLLBPlan(ctx, cwd, opts.dockerfile, imagebuild.ImageBuilderDocker)
 			if directLLBErr != nil {
 				return directLLBErr
 			}
-			if ociHint != nil && (directLLBFallback || registryPushWouldUseDocker(opts.builder)) {
+			if ociHint != nil && (directLLBFallback || cliBuilder.RegistryPushWouldUseDocker(opts.builder)) {
 				reuseBegan := time.Now()
-				if err := tryPushExistingOCILayout(ctx, conn, regPort, ociHint, repo); err == nil {
+				if err := cliBuilder.TryPushExistingOCILayout(ctx, conn, regPort, ociHint, repo); err == nil {
 					metrics.buildPushTime = time.Since(reuseBegan)
 					cliSuccess("Reused already-built image for the registry push (skipped a redundant rebuild)")
 					pushed = true
@@ -2474,9 +2467,9 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 				buildTitle := fmt.Sprintf("Building and pushing image for %s...", tui.Value(platform))
 				buildBegan := time.Now()
 				if err := runBuildWithProgress(ctx, buildTitle, dumpRawUnlessRegistryUnavailable, func(buildCtx context.Context, stream, logw io.Writer) error {
-					return buildAndPushImageForAgent(buildCtx, conn, regPort, agentOS, opts.builder, cwd, repo, platform, opts.dockerfile, buildArgs, "", stream, logw)
+					return cliBuilder.BuildAndPushImageForAgent(buildCtx, conn, regPort, agentOS, opts.builder, cwd, repo, platform, opts.dockerfile, buildArgs, "", stream, logw)
 				}); err != nil {
-					if isRegistryUnavailable(err) {
+					if imagebuild.IsRegistryUnavailable(err) {
 						// Return the friendly error bare (matching the Swift path above) —
 						// the "building and pushing image" prefix adds nothing to it.
 						return err
@@ -2508,67 +2501,6 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 		},
 	}
 	return plan.Deliver(withDeviceStorage(ctx, versionResp))
-}
-
-// registryPushWouldUseDocker reports whether the registry-push fallback in
-// runWithAgent would end up building with the Docker builder — mirroring,
-// without any side effects, the precedence buildAndPushImageForAgent applies:
-// an explicit --builder wins outright, otherwise the macOS Apple Container
-// auto-attempt (shouldAutoAttemptAppleContainerBuilder) is tried before
-// Docker. The chunk-diff deploy's reusable OCI layout (ociReuseHint) was only
-// ever built with Docker/buildx (chunkExportPlan), so reusing it for the
-// fallback is only valid when this also resolves to Docker — otherwise the
-// fallback may legitimately want a different builder and reuse must not
-// short-circuit that choice.
-func registryPushWouldUseDocker(builder string) bool {
-	if imageBuilderWasExplicit(builder) {
-		normalized, err := normalizeImageBuilder(builder)
-		return err == nil && normalized == imageBuilderDocker
-	}
-	return !shouldAutoAttemptAppleContainerBuilder()
-}
-
-// tryPushExistingOCILayout pushes the image hint already points at straight
-// to the device's registry, without invoking docker/buildx again. It is the
-// registry-push fallback's fast path when the preceding chunk-diff attempt
-// already built this exact image (see ociReuseHint's doc comment for why the
-// content is guaranteed identical). Any error here should be treated as
-// "reuse didn't work" by the caller, which then falls back to the normal
-// rebuild — this function never leaves the deploy worse off than skipping it
-// entirely would have.
-func tryPushExistingOCILayout(ctx context.Context, conn *grpcclient.AgentConnection, regPort int, hint *ociReuseHint, repo string) error {
-	// deployByChunkDiff released the layout lock after its chunk push, so hold
-	// it again for this push and refuse content another run has rebuilt since.
-	lease, err := acquireOCILayoutLease(ctx, hint.layoutDir, func() {
-		cliNotice("Waiting for another wendy run of %s to release the build cache…", repo)
-	})
-	if err != nil {
-		return err
-	}
-	defer lease.release()
-	if err := hint.verify(); err != nil {
-		return err
-	}
-
-	// The OCI pusher runs on the host, not inside BuildKit's VM. Resolve a
-	// host-reachable address (and terminate device mTLS on a loopback proxy when
-	// required) instead of using host.docker.internal, which is only meaningful
-	// from inside the builder container.
-	registryAddr, useMTLS, cleanup, dialErr, err := resolveRegistryForSwiftAgent(ctx, conn, regPort)
-	if err != nil {
-		return fmt.Errorf("resolving device registry: %w", err)
-	}
-	defer cleanup()
-
-	if err := pushOCILayoutToRegistry(ctx, hint.layoutDir, hint.platform, registryAddr, repo, useMTLS); err != nil {
-		if dialErr != nil {
-			if de := dialErr(); isDialRefused(de) {
-				return fmt.Errorf("device registry unreachable: %w", de)
-			}
-		}
-		return err
-	}
-	return nil
 }
 
 // validateEnvFlag checks --env entries are KEY=VALUE with a POSIX-portable
@@ -2985,7 +2917,7 @@ func reportedReachableIP(ctx context.Context, conn *grpcclient.AgentConnection, 
 		return ""
 	}
 	ip := bestReachableIP(resp.GetNetworkInterfaces())
-	if name, err := userVMForConnection(conn); err == nil && name != "" {
+	if name, err := cliBuilder.UserVMForConnection(conn); err == nil && name != "" {
 		ip = "127.0.0.1"
 	}
 	return ip
@@ -3181,7 +3113,7 @@ func runPostStartIfReady(ctx, hookCtx context.Context, conn *grpcclient.AgentCon
 		}
 	}()
 
-	rp := phaseTimer()
+	rp := imagebuild.PhaseTimer()
 	readiness := effectiveReadiness(appCfg)
 	hooks := synthesizedOpenURLHook(appCfg)
 
@@ -3426,7 +3358,7 @@ func streamRunContainerWithStarted(ctx context.Context, conn *grpcclient.AgentCo
 	// everything up to Started is the agent creating and starting the
 	// container, everything after is the CLI waiting on the app and firing
 	// hooks. They have completely different causes when one is slow.
-	rc := phaseTimer()
+	rc := imagebuild.PhaseTimer()
 	hookCtx, hookCancel := context.WithCancel(ctx)
 	runner := &serviceHookRunner{conn: conn, opts: hookRunnerOptions(opts)}
 	var gate *readinessGate
@@ -3515,21 +3447,6 @@ func streamRunContainerWithStarted(ctx context.Context, conn *grpcclient.AgentCo
 		return err
 	}
 	return attachedExitOutcome(ctx, conn, appCfg)
-}
-
-// phaseTimer returns a closure that logs the elapsed time since the previous
-// call to stderr, but only when WENDY_TIMING is set. It is a lightweight
-// diagnostic for finding where wall-clock time goes in the deploy path.
-func phaseTimer() func(label string) {
-	if os.Getenv("WENDY_TIMING") == "" {
-		return func(string) {}
-	}
-	last := time.Now()
-	return func(label string) {
-		now := time.Now()
-		fmt.Fprintf(terminaloutput.Stderr, "[timing] %-26s %s\n", label, now.Sub(last).Round(time.Millisecond))
-		last = now
-	}
 }
 
 // shouldDumpChunkDiffBuildLog decides whether the chunk-diff build replays its
@@ -3627,40 +3544,6 @@ func formatRegistryFallbackNotice(chunkErr error, imageBytes int64) string {
 	return fmt.Sprintf("Fast deploy unavailable (%v); falling back to registry push.", chunkErr)
 }
 
-// ociReuseHint carries the on-disk location of the OCI-layout image the
-// chunk-diff deploy just built, so a registry-push fallback triggered by a
-// LATER failure (e.g. the device rejecting chunk-diff entirely) can push that
-// exact content straight to the registry via pushOCILayoutToRegistry instead
-// of re-running buildx from scratch — the two builds are otherwise given the
-// same Dockerfile, build-args, and platform, so the content would be
-// identical anyway. Non-nil only when the "dir" export plan was used (see
-// chunkExportPlan) and the build succeeded and was read back successfully:
-// nil for the "tar" export plan (whose temp directory is removed before the
-// caller could reuse it) and whenever the build/read itself failed.
-//
-// configDigest (ociConfigDigest of the image config read back after the build)
-// pins the hint to THIS run's build: the layout lock is released after the
-// chunk push, so another `wendy run` of the app may rebuild the directory
-// before a fallback reuses it.
-type ociReuseHint struct {
-	layoutDir    string
-	platform     string
-	configDigest string
-}
-
-// verify re-reads the layout and fails when it no longer holds the image this
-// run built. The caller must hold the layout lock.
-func (h *ociReuseHint) verify() error {
-	_, config, err := readOCILayoutDirLayers(h.layoutDir, h.platform)
-	if err != nil {
-		return fmt.Errorf("re-reading the built image: %w", err)
-	}
-	if ociConfigDigest(config) != h.configDigest {
-		return fmt.Errorf("the build cache was rebuilt by another wendy run since this run built it")
-	}
-	return nil
-}
-
 // deployByChunkDiff builds the image to a local OCI layout tar, diffs the
 // layers against what the device already has via content-defined chunking, and
 // calls RunContainer with the resulting layer headers. On success it returns the
@@ -3675,9 +3558,9 @@ func (h *ociReuseHint) verify() error {
 // caller whose overall deploy still fails can decide how to handle a
 // registry-push fallback without re-reading the layers itself, and with the
 // phase timings and push snapshot the deploy_completed event reports.
-func deployByChunkDiff(ctx context.Context, conn *grpcclient.AgentConnection, cwd string, appCfg *appconfig.AppConfig, platform, dockerfile string, buildArgs map[string]string, deployEnv []string, opts runOptions, stats *chunkDeployStats, onStarted func([]string)) ([]string, *ociReuseHint, error) {
-	mark := phaseTimer()
-	var hint *ociReuseHint
+func deployByChunkDiff(ctx context.Context, conn *grpcclient.AgentConnection, cwd string, appCfg *appconfig.AppConfig, platform, dockerfile string, buildArgs map[string]string, deployEnv []string, opts runOptions, stats *chunkDeployStats, onStarted func([]string)) ([]string, *imagebuild.OCIReuseHint, error) {
+	mark := imagebuild.PhaseTimer()
+	var hint *imagebuild.OCIReuseHint
 
 	buildTitle := fmt.Sprintf("Building image (OCI layout) for %s...", tui.Value(platform))
 	runBuild := func(build func(context.Context, io.Writer, io.Writer) error) error {
@@ -3702,47 +3585,47 @@ func deployByChunkDiff(ctx context.Context, conn *grpcclient.AgentConnection, cw
 	// Their exporters skip blobs already present there, so a warm rebuild writes
 	// only changed layers instead of re-serializing the whole image. Apple
 	// Container and the WENDY_CHUNK_EXPORT=tar escape hatch keep the legacy tar.
-	exportMode := chunkExportPlan(opts.builder)
+	exportMode := cliBuilder.ChunkExportPlan(opts.builder)
 	var layoutDir string
 	if exportMode == "dir" {
 		if userCache, cacheErr := os.UserCacheDir(); cacheErr == nil {
-			layoutDir = chunkLayoutDir(userCache, appCfg.AppID, platform)
+			layoutDir = imagebuild.ChunkLayoutDir(userCache, appCfg.AppID, platform)
 		} else {
 			exportMode = "tar"
 		}
 	}
 
-	var layers []localLayer
+	var layers []imagebuild.LocalLayer
 	var imageConfig []byte
 	// fillStats snapshots the current layers into the caller's out-param
 	// (A7/WDY-2432). Called after every point below where a layer read just
 	// succeeded, so stats reflects the most recent successful read even if a
 	// later step (another rebuild, the chunk push, RunContainer) fails.
 	fillStats := func() {
-		stats.imageBytes = totalCompressedLayerBytes(layers)
+		stats.imageBytes = imagebuild.TotalCompressedLayerBytes(layers)
 	}
-	var lease *ociLayoutLease
+	var lease *imagebuild.OCILayoutLease
 	if exportMode == "dir" {
-		acquired, err := acquireOCILayoutLease(ctx, layoutDir, func() {
+		acquired, err := imagebuild.AcquireOCILayoutLease(ctx, layoutDir, func() {
 			cliNotice("Waiting for another wendy run of %s to release the build cache…", appCfg.AppID)
 		})
 		if err != nil {
 			return nil, hint, err
 		}
 		lease = acquired
-		defer lease.release()
+		defer lease.Release()
 		build := func(buildCtx context.Context, stream, logw io.Writer) error {
-			return buildImageToOCILayoutDir(buildCtx, cwd, dockerfile, platform, buildArgs, opts.builder, layoutDir, stream, logw)
+			return cliBuilder.BuildImageToOCILayoutDir(buildCtx, cwd, dockerfile, platform, buildArgs, opts.builder, layoutDir, stream, logw)
 		}
 
 		// Native fast path: for a Stagefile project whose deps inputs are
 		// unchanged since the layout dir's last build, rebuild only the app COPY
 		// layer(s) in-process and splice them into the layout — no Docker at
 		// all. Every guard failure silently falls through to buildx.
-		sf, nativeEligible := nativeBuildEligibility(cwd, dockerfile)
+		sf, nativeEligible := imagebuild.NativeBuildEligibility(cwd, dockerfile)
 		var depsHash string
 		if nativeEligible {
-			if h, hashErr := nativeDepsHash(cwd, dockerfile, platform, resolvedStagefileBackend(ctx), buildArgs, sf); hashErr == nil {
+			if h, hashErr := cliBuilder.NativeDepsHash(cwd, dockerfile, platform, imagebuild.ResolvedStagefileBackend(ctx), buildArgs, sf); hashErr == nil {
 				depsHash = h
 			} else {
 				nativeEligible = false
@@ -3750,11 +3633,11 @@ func deployByChunkDiff(ctx context.Context, conn *grpcclient.AgentConnection, cw
 		}
 		nativeDone := false
 		if nativeEligible {
-			if st, ok := loadNativeState(layoutDir); ok && st.DepsHash == depsHash {
+			if st, ok := imagebuild.LoadNativeState(layoutDir); ok && st.DepsHash == depsHash {
 				// The native rebuild is build time too, whether or not it succeeds;
 				// it bypasses runBuild's timer.
 				began := time.Now()
-				done, rebuildErr := tryNativeRebuild(layoutDir, platform, cwd, sf, st)
+				done, rebuildErr := imagebuild.TryNativeRebuild(layoutDir, platform, cwd, sf, st)
 				stats.buildTime += time.Since(began)
 				if rebuildErr == nil && done {
 					nativeDone = true
@@ -3771,7 +3654,7 @@ func deployByChunkDiff(ctx context.Context, conn *grpcclient.AgentConnection, cw
 			}
 			mark("build (oci export)")
 		}
-		layers, imageConfig, err = readOCILayoutDirLayers(layoutDir, platform)
+		layers, imageConfig, err = imagebuild.ReadOCILayoutDirLayers(layoutDir, platform)
 		if err != nil {
 			// Self-heal exactly once: a corrupt or partially-written layout dir is
 			// wiped and rebuilt from scratch, which is precisely the legacy cold
@@ -3785,7 +3668,7 @@ func deployByChunkDiff(ctx context.Context, conn *grpcclient.AgentConnection, cw
 			if err := runBuild(build); err != nil {
 				return nil, hint, err
 			}
-			if layers, imageConfig, err = readOCILayoutDirLayers(layoutDir, platform); err != nil {
+			if layers, imageConfig, err = imagebuild.ReadOCILayoutDirLayers(layoutDir, platform); err != nil {
 				return nil, hint, err
 			}
 		}
@@ -3795,10 +3678,10 @@ func deployByChunkDiff(ctx context.Context, conn *grpcclient.AgentConnection, cw
 			// with deterministic native rebuilds (verified against the buildx
 			// layers' file sets) so every following iteration can skip buildx.
 			began := time.Now()
-			adopted, adoptErr := adoptNativeLayers(layoutDir, platform, cwd, sf, depsHash)
+			adopted, adoptErr := cliBuilder.AdoptNativeLayers(layoutDir, platform, cwd, sf, depsHash)
 			stats.buildTime += time.Since(began)
 			if adoptErr == nil && adopted {
-				if layers, imageConfig, err = readOCILayoutDirLayers(layoutDir, platform); err != nil {
+				if layers, imageConfig, err = imagebuild.ReadOCILayoutDirLayers(layoutDir, platform); err != nil {
 					return nil, hint, err
 				}
 				fillStats()
@@ -3807,8 +3690,8 @@ func deployByChunkDiff(ctx context.Context, conn *grpcclient.AgentConnection, cw
 		// The layout directory now holds a known-good, freshly built image —
 		// record it so a chunk-diff failure below can fall back to reusing it
 		// (see ociReuseHint) instead of a redundant second buildx build.
-		hint = &ociReuseHint{layoutDir: layoutDir, platform: platform, configDigest: ociConfigDigest(imageConfig)}
-		lease.markBuilt()
+		hint = &imagebuild.OCIReuseHint{LayoutDir: layoutDir, Platform: platform, ConfigDigest: imagebuild.OCIConfigDigest(imageConfig)}
+		lease.MarkBuilt()
 		// Cross-app cache maintenance (dedup identical blobs across app layout
 		// dirs, evict least-recently-used caches over the size cap, bound the
 		// daemon store) is unrelated to THIS directory's lock, so it stays on
@@ -3828,7 +3711,7 @@ func deployByChunkDiff(ctx context.Context, conn *grpcclient.AgentConnection, cw
 		if userCache, cacheErr := os.UserCacheDir(); cacheErr == nil {
 			keep := map[string]bool{layoutDir: true}
 			defer func() {
-				lease.release()
+				lease.Release()
 				_, _ = maintainBuildCaches(ctx, userCache, buildCacheMaxBytes(), keep)
 			}()
 		}
@@ -3840,12 +3723,12 @@ func deployByChunkDiff(ctx context.Context, conn *grpcclient.AgentConnection, cw
 		defer os.RemoveAll(tmp)
 		ociTar := filepath.Join(tmp, "image.tar")
 		if err := runBuild(func(buildCtx context.Context, stream, logw io.Writer) error {
-			return buildImageToOCILayout(buildCtx, cwd, dockerfile, platform, buildArgs, opts.builder, ociTar, stream, logw)
+			return cliBuilder.BuildImageToOCILayout(buildCtx, cwd, dockerfile, platform, buildArgs, opts.builder, ociTar, stream, logw)
 		}); err != nil {
 			return nil, hint, err
 		}
 		mark("build (oci export)")
-		layers, imageConfig, err = readOCILayoutLayers(ociTar, platform)
+		layers, imageConfig, err = imagebuild.ReadOCILayoutLayers(ociTar, platform)
 		if err != nil {
 			return nil, hint, err
 		}
@@ -3855,7 +3738,7 @@ func deployByChunkDiff(ctx context.Context, conn *grpcclient.AgentConnection, cw
 	activationStep(ctx, "deploy", nil)
 
 	sizeClause := ""
-	if compressedTotal := totalCompressedLayerBytes(layers); compressedTotal > 0 {
+	if compressedTotal := imagebuild.TotalCompressedLayerBytes(layers); compressedTotal > 0 {
 		sizeClause = fmt.Sprintf(" (%s compressed)", tui.Value(tui.ByteProgress{Current: compressedTotal}.String()))
 	}
 	if !isRobotTour(ctx) {
@@ -3912,7 +3795,7 @@ func deployByChunkDiff(ctx context.Context, conn *grpcclient.AgentConnection, cw
 	// Cache maintenance stays deferred to this function's exit — see the
 	// defer registered where the build succeeded above.
 	if lease != nil {
-		lease.release()
+		lease.Release()
 	}
 	// Carry the post-start agent-hook metadata so the agent runs the device-host
 	// hook on start, matching the registry path's StartContainer call.

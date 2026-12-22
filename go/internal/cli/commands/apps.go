@@ -5,14 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
-	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
-
 	"io"
 	"os"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"

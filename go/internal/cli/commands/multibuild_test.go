@@ -12,8 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -255,7 +256,7 @@ func TestBuildServicesParallelFailureNamesTheStepAndCause(t *testing.T) {
 	isInteractiveTerminalFn = func() bool { return false }
 	persistBuildFailureLog = func(string, string) (string, error) { return "/tmp/wendy-build-svc00-1.log", nil }
 	log := readBuildFailureFixture(t, "go-compile.log")
-	buildErr := &imageBuildFailedError{errors.New("docker buildx build failed: exit status 1")}
+	buildErr := &imagebuild.ImageBuildFailedError{errors.New("docker buildx build failed: exit status 1")}
 	buildServiceImage = func(_ context.Context, _ *grpcclient.AgentConnection, _ int, _, _, _, _ string, _ string, _ string, _ map[string]string, _ string, stream, _ io.Writer) error {
 		_, _ = io.WriteString(stream, log)
 		return buildErr
