@@ -69,7 +69,7 @@ class DependencyGatesTests(unittest.TestCase):
         self.assertIn("publish", callers[("build.yml", "dependency-security")]["if"])
         security = workflow("security.yml")
         paths = security["on"]["pull_request"]["paths"]
-        for path in ("go/**", "go.mod", "go.sum", "web-client/package-lock.json"):
+        for path in ("go/**", "sdk/bridge/**", "go.mod", "go.sum", "web-client/package-lock.json"):
             self.assertIn(path, paths)
         self.assertIn("workflow_call", security["on"])
         self.assertIn("schedule", security["on"])
@@ -127,7 +127,7 @@ class DependencyGatesTests(unittest.TestCase):
         self.assertRegex(install["run"], r"^go install golang.org/x/vuln/cmd/govulncheck@v\d+\.\d+\.\d+$")
         run = next(s for s in scan["steps"] if s.get("name") == "Run govulncheck")
         self.assertEqual(run["working-directory"], "go")
-        self.assertEqual(run["run"], "/usr/bin/time -v govulncheck ./...")
+        self.assertEqual(run["run"], "/usr/bin/time -v govulncheck ./... ../sdk/bridge")
         setup = load_yaml(ROOT / ".github/actions/setup-go-ci/action.yml")["runs"]["steps"][0]
         self.assertEqual(setup["with"]["go-version-file"], "go.mod")
 
