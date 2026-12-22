@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/remotebuild"
 	"io"
 	"net"
@@ -721,7 +722,7 @@ func connectFleetDevice(ctx context.Context, name string) (*grpcclient.AgentConn
 // -- a failure that surfaces long after the deploy reported success, on the
 // device least likely to be watched.
 func checkFleetTarget(ctx context.Context, name string, conn *grpcclient.AgentConnection, platform string, cfg *appconfig.AppConfig) error {
-	// Resolved the SAME way the primary device's platform was, via
+	// Use projectinput.ResolvePlatform for both targets, formerly
 	// resolveAgentPlatform. Comparing the raw agent OS instead looks equivalent
 	// and is not: a WendyOS device reports "wendyos", never "linux", so a check
 	// against the platform string's OS half rejects every device it is asked
@@ -735,7 +736,7 @@ func checkFleetTarget(ctx context.Context, name string, conn *grpcclient.AgentCo
 	if arch == "" {
 		arch = "arm64"
 	}
-	got := resolveAgentPlatform("", versionResp.GetOs(), arch)
+	got := projectinput.ResolvePlatform("", versionResp.GetOs(), arch)
 	if !strings.EqualFold(got, platform) {
 		return fmt.Errorf("%s is %s but this build targets %s; one build makes one image for one platform, so deploy %s separately",
 			name, got, platform, name)

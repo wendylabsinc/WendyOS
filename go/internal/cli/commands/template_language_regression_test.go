@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 )
 
 func installLanguageArchive(t *testing.T, language, name, target string, files map[string]string, alternatives []string) *atomic.Int32 {
@@ -148,7 +149,7 @@ func TestTemplateLanguageLiteNativeProjectsRetainTargetAndEntitlements(t *testin
 				if got, err := os.ReadFile(filepath.Join(dir, "main/main."+language)); err != nil || !strings.Contains(string(got), appID) || strings.Contains(string(got), "{{") {
 					t.Fatalf("native source was not rendered: %q %v", got, err)
 				}
-				if detected, err := detectProjectType(dir); err != nil || detected != "esp-idf" {
+				if detected, err := projectinput.DetectType(dir); err != nil || detected != "esp-idf" {
 					t.Fatalf("generated native project is not discoverable: %q %v", detected, err)
 				}
 				// Exercise the build-time config creation path as well: it must

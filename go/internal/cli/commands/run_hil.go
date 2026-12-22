@@ -20,10 +20,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
-	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 	stagefilelock "github.com/wendylabsinc/wendy/go/internal/stagefile/lock"
 )
@@ -67,7 +68,7 @@ func runHILCommand(ctx context.Context, opts runOptions, peerName string) error 
 	if opts.dockerfile == "" {
 		opts.dockerfile = cfg.HIL.SimulatorBuildFile
 	}
-	if opts.buildType != "" && normalizeBuildType(opts.buildType) != "docker" {
+	if opts.buildType != "" && projectinput.NormalizeBuildType(opts.buildType) != "docker" {
 		return fmt.Errorf("--hil requires a Dockerfile or Stagefile simulator build")
 	}
 	for _, entry := range opts.env {

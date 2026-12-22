@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 )
 
 // Cross-repository acceptance: set WENDY_TEMPLATES_CHECKOUT to the matching
@@ -52,7 +53,7 @@ func TestMacLLMTemplateScaffold(t *testing.T) {
 	if strings.Contains(string(launcher), "{{.") {
 		t.Fatal("launcher retains template tokens")
 	}
-	if _, err := assembleNativeCommandSyncEntries(destination, cfg); err != nil {
+	if _, err := projectinput.NativeCommandFiles(destination, cfg); err != nil {
 		t.Fatal(err)
 	}
 }

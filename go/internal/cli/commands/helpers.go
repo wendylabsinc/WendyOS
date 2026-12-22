@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/wendylabsinc/wendy/go/internal/shared/pintarget"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"io"
 	"io/fs"
 	"net"
@@ -3915,7 +3916,7 @@ func ensureAppConfig(cfgPath string, autoAccept bool) (*appconfig.AppConfig, err
 	// Detect language from the project files on disk.
 	language := ""
 	platform := ""
-	projectType, _ := detectProjectType(dir) // ignore multiple-xcodeproj error for config init
+	projectType, _ := projectinput.DetectType(dir) // ignore multiple-xcodeproj error for config init
 	switch projectType {
 	case "python":
 		language = "python"
@@ -4804,33 +4805,6 @@ func connectLocalPickerChoice(ctx context.Context, sel *tui.PickerItem, suppress
 	}
 
 	return nil, fmt.Errorf("selected device type is not yet supported")
-}
-
-// resolveAgentPlatform determines the target platform string from the user's
-// wendy.json platform field, the agent's OS, and the agent's CPU architecture.
-//
-// Rules:
-//   - If cfgPlatform is a full "os/arch" string, use it as-is.
-//   - If cfgPlatform is OS-only (e.g., "linux" or "darwin"), append the agent arch.
-//   - If cfgPlatform is empty, default to Linux with the agent architecture.
-//   - "wendyos" is a compatibility alias for "linux" and is normalized before
-//     passing the platform to container builders.
-func resolveAgentPlatform(cfgPlatform, agentOS, agentArch string) string {
-	if cfgPlatform == "" {
-		return appconfig.PlatformLinux + "/" + agentArch
-	}
-	if i := strings.IndexByte(cfgPlatform, '/'); i >= 0 {
-		return normalizePlatformOS(cfgPlatform[:i]) + cfgPlatform[i:]
-	}
-	// OS-only: append agent architecture.
-	return normalizePlatformOS(cfgPlatform) + "/" + agentArch
-}
-
-func normalizePlatformOS(os string) string {
-	if strings.EqualFold(os, appconfig.PlatformWendyOS) {
-		return appconfig.PlatformLinux
-	}
-	return os
 }
 
 // agentPlatformOS maps the OS an Agent reports to a platform OS. Linux Agents

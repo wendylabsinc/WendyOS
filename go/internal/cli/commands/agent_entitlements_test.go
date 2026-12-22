@@ -8,8 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -158,7 +159,7 @@ func TestRunNetworkMigrationDiagnostics(t *testing.T) {
 func TestComposeVirtualCompanionOwnsPublication(t *testing.T) {
 	companion := &appconfig.AppConfig{AppID: "app", Entitlements: []appconfig.Entitlement{{Type: "network", Mode: "virtual"}}}
 	for _, svc := range []composeService{{NetworkMode: "bridge"}, {Ports: []string{"8080:80"}}} {
-		cfgs, _, err := buildComposeServiceConfigs("app", &composeConfig{Services: map[string]composeService{"api": svc}}, companion)
+		cfgs, _, err := projectinput.BuildComposeServiceConfigs("app", &composeConfig{Services: map[string]composeService{"api": svc}}, companion)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -167,7 +168,7 @@ func TestComposeVirtualCompanionOwnsPublication(t *testing.T) {
 			t.Fatalf("%+v", ents)
 		}
 	}
-	_, _, err := buildComposeServiceConfigs("app", &composeConfig{Services: map[string]composeService{"api": {NetworkMode: "host"}}}, companion)
+	_, _, err := projectinput.BuildComposeServiceConfigs("app", &composeConfig{Services: map[string]composeService{"api": {NetworkMode: "host"}}}, companion)
 	if err == nil {
 		t.Fatal("conflicting host and virtual accepted")
 	}

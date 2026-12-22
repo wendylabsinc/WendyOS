@@ -3,14 +3,13 @@ package commands
 import (
 	"context"
 	"fmt"
-	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -21,7 +20,7 @@ func runNativeCommandWithAgent(ctx context.Context, conn *grpcclient.AgentConnec
 	// The agent uses platform to select its native runtime, including when the
 	// manifest omitted it and the target supplied the default.
 	cfg.Platform = appconfig.PlatformDarwin
-	entries, err := assembleNativeCommandSyncEntries(cwd, cfg)
+	entries, err := projectinput.NativeCommandFiles(cwd, cfg)
 	if err != nil {
 		return err
 	}
@@ -82,49 +81,4 @@ func validateNativeCommandOptions(cfg *appconfig.AppConfig, opts runOptions, ver
 		return fmt.Errorf("run.command cannot be combined with build selections (--build-type, --dockerfile, --builder, --build-host, --product, --debug, or --gpu-arch)")
 	}
 	return nil
-}
-
-func assembleNativeCommandSyncEntries(cwd string, cfg *appconfig.AppConfig) ([]fileSyncEntry, error) {
-	var entries []fileSyncEntry
-	for _, f := range cfg.Files {
-		remote := effectiveRemotePath(f.Path, f.To)
-		if !appconfig.SafeNativeRelativePath(remote, true) {
-			return nil, fmt.Errorf("synced destination %q must remain inside the app directory", remote)
-		}
-		entries = append(entries, fileSyncEntry{localPath: filepath.Join(cwd, f.Path), remotePath: remote})
-	}
-	// Preserve declared mappings. Only add an implicit support file when the
-	// same destination isn't already supplied by its file/directory entry.
-	add := func(name string, required bool) error {
-		candidate := fileSyncEntry{localPath: filepath.Join(cwd, name), remotePath: path.Clean(name)}
-		for _, e := range entries {
-			coverage, err := syncEntryCoversBrewfile(e, candidate)
-			if err != nil {
-				return err
-			}
-			if coverage.covered {
-				return nil
-			}
-		}
-		if _, err := os.Stat(candidate.localPath); err != nil {
-			if !required && os.IsNotExist(err) {
-				return nil
-			}
-			return err
-		}
-		entries = append(entries, candidate)
-		return nil
-	}
-	if err := add("wendy.json", true); err != nil {
-		return nil, err
-	}
-	if err := add("sandbox.sb", false); err != nil {
-		return nil, err
-	}
-	if !path.IsAbs(cfg.Run.Command) {
-		if err := add(cfg.Run.Command, true); err != nil {
-			return nil, fmt.Errorf("run.command: %w", err)
-		}
-	}
-	return appendNativeBrewfileSyncEntry(entries, cwd, cfg)
 }
