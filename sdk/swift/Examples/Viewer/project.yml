@@ -12,6 +12,7 @@ targets:
       PRODUCT_BUNDLE_IDENTIFIER: example.orchard.viewer
       GENERATE_INFOPLIST_FILE: YES
       INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
       SWIFT_VERSION: "6.0"
     dependencies:
       - package: WendyCamera

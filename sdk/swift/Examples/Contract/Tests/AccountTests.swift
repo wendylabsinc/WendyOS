@@ -69,29 +69,29 @@ final class AccountTests: XCTestCase {
 
     @MainActor func testStoreLifetimeAndErrors() async throws {
         var store: Store? = Store()
-        weak var retained = store
+        let retained = { [weak store] in store }
         let account = try await Account(settings: settings, store: store)
         defer { account.close() }
         store = nil
-        XCTAssertNotNil(retained)
+        XCTAssertNotNil(retained())
         do {
             _ = try await account.restore()
             XCTFail("No session was saved")
         } catch CameraError.signIn {}
-        XCTAssertEqual(retained?.loads.withLock { $0 }, 1)
+        XCTAssertEqual(retained()?.loads.withLock { $0 }, 1)
         do {
             _ = try await account.assets(onlineOnly: true)
             XCTFail("Access requires a session")
         } catch CameraError.signIn {}
         try await account.signOut()
-        XCTAssertEqual(retained?.clears.withLock { $0 }, 1)
-        retained?.unavailable.withLock { $0 = true }
+        XCTAssertEqual(retained()?.clears.withLock { $0 }, 1)
+        retained()?.unavailable.withLock { $0 = true }
         do {
             _ = try await account.restore()
             XCTFail("Storage errors should propagate")
         } catch CameraError.storage {}
         account.close()
-        XCTAssertNil(retained)
+        XCTAssertNil(retained())
     }
 
     #if os(iOS) && !targetEnvironment(simulator)
