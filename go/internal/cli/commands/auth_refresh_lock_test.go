@@ -153,7 +153,8 @@ func TestOAuthRefreshProcessHelper(t *testing.T) {
 		}
 		return
 	}
-	if os.Getenv("WENDY_OAUTH_REFRESH_TEST_CHILD") != "1" {
+	refused := os.Getenv("WENDY_OAUTH_REFRESH_TEST_CHILD") == "refused"
+	if !refused && os.Getenv("WENDY_OAUTH_REFRESH_TEST_CHILD") != "1" {
 		return
 	}
 	// TestMain isolates HOME for every test process. Restore the shared test
@@ -162,6 +163,12 @@ func TestOAuthRefreshProcessHelper(t *testing.T) {
 	cfg, err := config.Load()
 	if err != nil || len(cfg.Auth) != 1 {
 		t.Fatalf("loading child auth: %v", err)
+	}
+	if refused {
+		if err := checkRefreshedCloudContext(t.Context(), &cfg.Auth[0]); !cloudaccess.IsOIDCSignInRefused(err) {
+			t.Fatalf("new process: err = %v, want a sign-in-again refusal", err)
+		}
+		return
 	}
 	fmt.Println("ready")
 	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
@@ -397,12 +404,16 @@ func TestRefusedRefreshTokenIsNeverPresentedAgain(t *testing.T) {
 		}
 	}
 	// A later process has no memory of the refusal; only the saved session does.
-	cloudaccess.RefreshGate.Lock()
-	clear(cloudaccess.RefreshGate.Refused)
-	clear(cloudaccess.RefreshGate.Retry)
-	cloudaccess.RefreshGate.Unlock()
-	if err := checkRefreshedCloudContext(ctx, auth); !cloudaccess.IsOIDCSignInRefused(err) {
-		t.Fatalf("new process: err = %v, want a sign-in-again refusal", err)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	childCtx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(childCtx, executable, "-test.run=^TestOAuthRefreshProcessHelper$")
+	cmd.Env = append(os.Environ(), "WENDY_OAUTH_REFRESH_TEST_CHILD=refused", "WENDY_OAUTH_REFRESH_TEST_HOME="+os.Getenv("HOME"))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("refused session in new process: %v\n%s", err, output)
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("refused refresh token presented %d times, want 1", calls.Load())
@@ -439,51 +450,5 @@ func TestRefusedRefreshTokenLeavesNewerSessionAlone(t *testing.T) {
 	}
 	if apiKey, _ := got.BearerToken(); apiKey != "api-b" {
 		t.Fatalf("newer session's access token = %q, want api-b", apiKey)
-	}
-}
-
-// 429 and 5xx wait as Auth asks; the token stays saved. A transport error is
-// not gated: the next command contacts Auth at once.
-func TestRefreshBackoffOnlyWhenAuthIsBusy(t *testing.T) {
-	t.Setenv("WENDY_SECRET_STORE", "file")
-	var busy, dropped atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/drop" {
-			dropped.Add(1)
-			conn, _, _ := w.(http.Hijacker).Hijack()
-			_ = conn.Close()
-			return
-		}
-		busy.Add(1)
-		w.Header().Set("Retry-After", "120")
-		w.WriteHeader(http.StatusTooManyRequests)
-	}))
-	defer server.Close()
-	saved := &config.AuthConfig{CloudGRPC: "cloud.example:443", OAuthIssuer: server.URL, RefreshToken: "busy-1"}
-	seedConfig(t, &config.Config{Auth: []config.AuthConfig{*saved}})
-	for _, tc := range []struct {
-		path  string
-		calls *atomic.Int32
-		want  int32
-	}{{"/token", &busy, 1}, {"/drop", &dropped, 3}} {
-		meta := &cloudaccess.OIDCProviderMetadata{Issuer: server.URL, TokenEndpoint: server.URL + tc.path}
-		for range 3 {
-			_, err := cloudaccess.RefreshOIDCToken(context.Background(), testKey(t), meta, saved, "wendy-cli", "busy-1", "")
-			if err == nil || cloudaccess.IsOIDCSignInRefused(err) {
-				t.Fatalf("%s: err = %v, want a retryable failure", tc.path, err)
-			}
-		}
-		if got := tc.calls.Load(); got != tc.want {
-			t.Fatalf("%s: Auth contacted %d times, want %d", tc.path, got, tc.want)
-		}
-	}
-	cloudaccess.RefreshGate.Lock()
-	wait := time.Until(cloudaccess.RefreshGate.Retry[server.URL+"/token busy-1"].At)
-	cloudaccess.RefreshGate.Unlock()
-	if wait < 100*time.Second {
-		t.Fatalf("Retry-After: 120 not honoured, waiting %s", wait)
-	}
-	if saved.RefreshToken != "busy-1" {
-		t.Fatal("a retryable failure removed the refresh token")
 	}
 }

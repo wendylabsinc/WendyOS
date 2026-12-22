@@ -181,19 +181,19 @@ const (
 	refreshRetryMax = 5 * time.Minute
 )
 
-// RefreshGate remembers, per token endpoint and refresh token, what this
+// refreshGate remembers, per token endpoint and refresh token, what this
 // process learned from Auth: a refusal (never present the token again) or that
 // Auth is busy (429, 5xx: wait as asked before presenting it again). Transport
 // errors are not gated: the next call, often a user's command, tries at once.
 // ponytail: entries for refused tokens are never removed; a process sees few.
-var RefreshGate = struct {
+var refreshGate = struct {
 	sync.Mutex
-	Refused map[string]error
-	Retry   map[string]refreshRetry
-}{Refused: map[string]error{}, Retry: map[string]refreshRetry{}}
+	refused map[string]error
+	retry   map[string]refreshRetry
+}{refused: map[string]error{}, retry: map[string]refreshRetry{}}
 
 type refreshRetry struct {
-	At    time.Time
+	at    time.Time
 	delay time.Duration
 	err   error
 }
@@ -211,15 +211,15 @@ func RefreshOIDCToken(
 	clientID, refreshToken, resource string,
 ) (*OIDCTokenResponse, error) {
 	gateKey := meta.TokenEndpoint + " " + refreshToken
-	RefreshGate.Lock()
-	refused, isRefused := RefreshGate.Refused[gateKey]
-	retry, waiting := RefreshGate.Retry[gateKey]
-	RefreshGate.Unlock()
+	refreshGate.Lock()
+	refused, isRefused := refreshGate.refused[gateKey]
+	retry, waiting := refreshGate.retry[gateKey]
+	refreshGate.Unlock()
 	if isRefused {
 		return nil, refused
 	}
-	if waiting && time.Now().Before(retry.At) {
-		return nil, fmt.Errorf("%w (next attempt in %s)", retry.err, time.Until(retry.At).Round(time.Second))
+	if waiting && time.Now().Before(retry.at) {
+		return nil, fmt.Errorf("%w (next attempt in %s)", retry.err, time.Until(retry.at).Round(time.Second))
 	}
 
 	form := url.Values{}
@@ -231,16 +231,16 @@ func RefreshOIDCToken(
 	}
 	token, err := ExchangeDPoPToken(ctx, key, meta.Issuer, meta.TokenEndpoint, form)
 
-	RefreshGate.Lock()
-	defer RefreshGate.Unlock()
-	delete(RefreshGate.Retry, gateKey)
+	refreshGate.Lock()
+	defer refreshGate.Unlock()
+	delete(refreshGate.retry, gateKey)
 	switch {
 	case err == nil:
 	case errors.Is(err, ErrInvalidGrant):
 		if !IsOIDCSignInRefused(err) {
 			err = OIDCSignInRefusedError{err}
 		}
-		RefreshGate.Refused[gateKey] = err
+		refreshGate.refused[gateKey] = err
 		if saved != nil {
 			if saveErr := forgetRefusedRefreshToken(saved, refreshToken); saveErr != nil {
 				err = errors.Join(err, fmt.Errorf("removing the refused sign-in: %w", saveErr))
@@ -255,7 +255,7 @@ func RefreshOIDCToken(
 		if busy.retryAfter > 0 {
 			retry.delay = min(busy.retryAfter, refreshRetryMax)
 		}
-		RefreshGate.Retry[gateKey] = refreshRetry{time.Now().Add(retry.delay), retry.delay, err}
+		refreshGate.retry[gateKey] = refreshRetry{time.Now().Add(retry.delay), retry.delay, err}
 	}
 	return token, err
 }
