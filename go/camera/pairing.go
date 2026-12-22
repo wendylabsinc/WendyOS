@@ -12,8 +12,7 @@ import (
 
 // PairingClient supplies camera discovery and saved login management.
 type PairingClient interface {
-	RefreshCameras(context.Context, *agentpb.RefreshCamerasRequest, ...grpc.CallOption) (*agentpb.RefreshCamerasResponse, error)
-	ListVideoDevices(context.Context, *agentpb.ListVideoDevicesRequest, ...grpc.CallOption) (*agentpb.ListVideoDevicesResponse, error)
+	InventoryClient
 	SetCameraCredentials(context.Context, *agentpb.SetCameraCredentialsRequest, ...grpc.CallOption) (*agentpb.SetCameraCredentialsResponse, error)
 	ForgetCamera(context.Context, *agentpb.ForgetCameraRequest, ...grpc.CallOption) (*agentpb.ForgetCameraResponse, error)
 }
@@ -23,12 +22,11 @@ type PairingClient interface {
 func DiscoverForPairing(ctx context.Context, client PairingClient) ([]*agentpb.VideoDevice, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	resp, err := client.RefreshCameras(ctx, &agentpb.RefreshCamerasRequest{})
+	devices, err := List(ctx, client, ListOptions{Refresh: true, IncludeUnpaired: true})
 	if status.Code(err) == codes.Unimplemented {
-		listed, listErr := client.ListVideoDevices(ctx, &agentpb.ListVideoDevicesRequest{IncludeUnpaired: true})
-		return listed.GetDevices(), listErr
+		return List(ctx, client, ListOptions{IncludeUnpaired: true})
 	}
-	return resp.GetDevices(), err
+	return devices, err
 }
 
 // Pair saves a camera login. Remote errors may echo credentials.
