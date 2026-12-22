@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/wcomrelaypb"
 	"google.golang.org/grpc/credentials"
@@ -131,30 +132,11 @@ func isLiteCloudAsset(asset *cloudpbv2.Asset) bool {
 // connects when a command uses the device. selector is the asset's cloud://
 // default.
 func cloudLiteSelectedDevice(auth *config.AuthConfig, asset *cloudpbv2.Asset, selector string) (*SelectedDevice, error) {
-	if auth == nil || auth.CloudGRPC == "" || len(auth.Certificates) == 0 || auth.Certificates[0].TenantUUID() == "" || asset.GetId() == "" {
-		return nil, fmt.Errorf("a Wendy Lite cloud device requires a cloud endpoint, tenant and asset UUID")
+	selection, err := agentroute.CloudLite(auth, asset, selector)
+	if err != nil {
+		return nil, err
 	}
-	provider := &providers.MicroWendyProvider{}
-	return &SelectedDevice{
-		External: &models.ExternalDevice{
-			ID:          "wendy-lite:cloud:" + asset.GetId(),
-			DisplayName: asset.GetName(),
-			ProviderKey: provider.Key(),
-			ConnectionInfo: map[string]string{
-				"type":     "Cloud",
-				"assetId":  asset.GetId(),
-				"cloud":    auth.CloudGRPC,
-				"tenantId": auth.Certificates[0].TenantUUID(),
-				"deviceId": cloudunenroll.DeviceID(asset),
-			},
-			IsWendyDevice:   true,
-			OS:              asset.GetOsType(),
-			OSVersion:       asset.GetOsVersion(),
-			CPUArchitecture: asset.GetArchitecture(),
-		},
-		Provider: provider,
-		Selector: selector,
-	}, nil
+	return fromRoute(selection), nil
 }
 
 // selectedAgent is the agent of a named target, for callers that need one. A

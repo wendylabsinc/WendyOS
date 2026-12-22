@@ -4,18 +4,13 @@ package commands
 // certificate verification and cloud transport identical to the CLI.
 import (
 	"context"
-	"errors"
-	"os"
-	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/browserlogin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudroster"
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 )
 
 type DesktopDevice = discovery.Target
@@ -25,99 +20,22 @@ func DesktopCloud(ctx context.Context) ([]DesktopDevice, error) {
 }
 
 func DesktopConnect(ctx context.Context, selector string) (*grpcclient.AgentConnection, error) {
-	if strings.TrimSpace(selector) == "" {
-		return nil, errors.New("choose a device")
-	}
-	if os.Getenv("WENDY_AGENT_SOCKET") == "" && desktopPinnedLAN(ctx, selector) {
-		return DesktopConnectSecureLAN(ctx, mcpStartupAddress(selector))
-	}
-	return connectMCPDevice(nativeDialContext(ctx), selector)
+	return Transport().ConnectAgent(ctx, selector)
 }
-
-type cloudTunnelOnlyKey struct{}
-
-// DesktopConnectTunnel is DesktopConnect for VPN flows and their probes. A
-// flow needs the device's TCP ports through RegistryDialer, which only the
-// Cloud tunnel provides, so a Cloud device stays on its tunnel even when it
-// is also on the LAN. The connection is the caller's own, never a shared one.
 func DesktopConnectTunnel(ctx context.Context, selector string) (*grpcclient.AgentConnection, error) {
-	return DesktopConnect(context.WithValue(ctx, cloudTunnelOnlyKey{}, true), selector)
+	return Transport().ConnectTunnel(ctx, selector)
 }
-
 func cloudTunnelOnly(ctx context.Context) bool {
-	only, _ := ctx.Value(cloudTunnelOnlyKey{}).(bool)
-	return only
+	return tunnelsession.TunnelOnly(ctx)
 }
-
-// DesktopRecordingConnect uses only the mobile app's current Cloud identity.
-// A background library scan must not select a different saved login or start
-// certificate recovery simply because its selector names the same tenant.
-func DesktopRecordingConnect(ctx context.Context, selector string, secureLAN bool) (*grpcclient.AgentConnection, error) {
-	if _, simulator, _ := simulatorName(selector); simulator {
-		return nil, errors.New("choose a reachable WendyOS device")
-	}
-	if secureLAN {
-		return DesktopConnectSecureLAN(ctx, selector)
-	}
-	target, cloud, err := parseCloudDeviceSelector(selector)
-	if err != nil {
-		return nil, err
-	}
-	if !cloud {
-		return DesktopConnect(ctx, selector)
-	}
-	cfg, err := config.Load()
-	if err != nil {
-		return nil, err
-	}
-	auth, err := config.ResolveAuth(cfg, "", nil)
-	if err != nil {
-		return nil, err
-	}
-	return agentroute.Recording(ctx, auth, cloudsession.Selector(target), desktopExistingCloudConnection, func(ctx context.Context, account *config.AuthConfig, id string) (*grpcclient.AgentConnection, error) {
-		devices, err := listCloudDiscoveryDevices(ctx, account, true)
-		if err != nil {
-			return nil, err
-		}
-		for _, d := range devices {
-			if d.key == id {
-				return d.connect(ctx, account, os.Getenv("WENDY_BROKER_URL"))
-			}
-		}
-		return nil, errors.New("this recording device is offline or unavailable")
-	})
+func DesktopRecordingConnect(ctx context.Context, selector string, secure bool) (*grpcclient.AgentConnection, error) {
+	return Transport().RecordingConnect(ctx, selector, secure)
+}
+func DesktopConnectSecureLAN(ctx context.Context, selector string) (*grpcclient.AgentConnection, error) {
+	return Transport().ConnectSecureLAN(ctx, selector)
 }
 
 // DesktopLogin starts an interactive native sign-in.
 func DesktopLogin(ctx context.Context, development bool, openURL func(string)) error {
 	return browserlogin.Interactive(ctx, development, openURL)
-}
-
-// DesktopConnectSecureLAN dials an advertised enrolled agent using only the
-// current app account. An mDNS advertisement can require stronger transport,
-// but never establishes trust in the peer or overrides the saved pin.
-func DesktopConnectSecureLAN(ctx context.Context, selector string) (*grpcclient.AgentConnection, error) {
-	cfg, err := config.Load()
-	if err != nil {
-		return nil, err
-	}
-	auth, err := agentroute.EnrolledAccount(ctx, cfg, func(auth *config.AuthConfig) bool { return savedaccount.Describe(*auth).State == 1 }, prepareDefaultCloudCertificate)
-	if err != nil {
-		return nil, err
-	}
-	target := newDialTarget(pinKeyForAddr(selector), selector)
-	target.RequiresMTLS = true
-	key := "lan:" + selector
-	if target.Expected != nil {
-		key = target.Expected.IdentityKey()
-	}
-	return desktopSessionConnection(ctx, auth, key, func(ctx context.Context) (*grpcclient.AgentConnection, error) {
-		// A shared channel needs no repeat DNS lookup. Only its creator resolves.
-		target.Candidates = resolveAddrCandidates(ctx, selector)
-		if len(target.Candidates) > 0 {
-			target.Addr = target.Candidates[0]
-		}
-		conn, _, err := dialAgentLadderWithCerts(ctx, target, auth.Certificates)
-		return conn, err
-	})
 }

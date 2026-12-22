@@ -3,15 +3,16 @@ package commands
 import (
 	"context"
 	"errors"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 	"io"
 	"net"
 	"strings"
 	"sync/atomic"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -144,7 +145,7 @@ func TestCloudTunnelOnlyKeepsTunnelForLANDevice(t *testing.T) {
 				defer shared.Close()
 				wantLocal = 1
 			}
-			tunnelCtx := context.WithValue(ctx, cloudTunnelOnlyKey{}, true)
+			tunnelCtx := tunnelsession.RequireTunnel(ctx)
 			selector, err := cloudDiscoverySelector(auth, asset)
 			if err != nil {
 				t.Fatal(err)

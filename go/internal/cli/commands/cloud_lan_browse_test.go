@@ -2,13 +2,14 @@ package commands
 
 import (
 	"context"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 	"reflect"
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
@@ -124,7 +125,7 @@ func TestCloudLANBrowseSkippedForTunnelOnlyConnections(t *testing.T) {
 		close(out)
 		return out
 	}
-	ctx, cancel := startCloudLANBrowse(context.WithValue(context.Background(), cloudTunnelOnlyKey{}, true))
+	ctx, cancel := startCloudLANBrowse(tunnelsession.RequireTunnel(context.Background()))
 	defer cancel()
 	if ctx.Value(cloudLANBrowseKey{}) != nil {
 		t.Fatal("tunnel-only connection carries LAN browse results")

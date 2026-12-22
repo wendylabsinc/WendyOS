@@ -22,23 +22,12 @@ import (
 // snapshot and verified target identity, so LAN and Cloud can share a channel
 // without sharing trust between accounts, renewed credentials, or devices.
 func desktopSessionConnection(ctx context.Context, auth *config.AuthConfig, target string, dial func(context.Context) (*grpcclient.AgentConnection, error)) (*grpcclient.AgentConnection, error) {
-	return desktopSessionConnect(ctx, auth, target, nil, dial)
+	return tunnelsession.Connect(ctx, auth, target, nil, dial)
 }
 
 // desktopSessionFreshConnection replaces stale, the channel being recovered.
 func desktopSessionFreshConnection(ctx context.Context, auth *config.AuthConfig, target string, stale *grpcclient.AgentConnection, dial func(context.Context) (*grpcclient.AgentConnection, error)) (*grpcclient.AgentConnection, error) {
-	return desktopSessionConnect(ctx, auth, target, stale, dial)
-}
-
-func desktopSessionConnect(ctx context.Context, auth *config.AuthConfig, target string, stale *grpcclient.AgentConnection, dial func(context.Context) (*grpcclient.AgentConnection, error)) (*grpcclient.AgentConnection, error) {
-	g, ok := tunnelsession.FromContext(ctx)
-	if !ok {
-		return dial(ctx)
-	}
-	if g.Closed() {
-		return nil, context.Canceled
-	}
-	return g.Devices.Connect(ctx, auth, target, stale, dial)
+	return tunnelsession.Connect(ctx, auth, target, stale, dial)
 }
 
 func desktopRememberCloudTarget(ctx context.Context, auth *config.AuthConfig, asset cloudDiscoveryDevice, identity string) {
@@ -53,32 +42,8 @@ func desktopRememberCloudTarget(ctx context.Context, auth *config.AuthConfig, as
 	g.Devices.Remember(auth, selector, identity)
 }
 
-// A selector resolved in this account generation can reuse its authenticated
-// channel even when Cloud's roster is temporarily unavailable. Never infer its
-// PKI identity from the asset UUID: Cloud can bind it to a different device name.
 func desktopExistingCloudConnection(ctx context.Context, auth *config.AuthConfig, selector string) (*grpcclient.AgentConnection, error) {
-	g, ok := tunnelsession.FromContext(ctx)
-	if !ok || cloudTunnelOnly(ctx) {
-		// A shared channel may be on the LAN, without a TCP tunnel transport.
-		return nil, nil
-	}
-	if g.Closed() {
-		return nil, context.Canceled
-	}
-	return g.Devices.Lookup(ctx, auth, selector)
-}
-
-// Older saved camera rows omitted the advertised mTLS flag. A trusted saved
-// identity still requires mTLS and can use the same native connection pool.
-func desktopPinnedLAN(ctx context.Context, selector string) bool {
-	if _, native := tunnelsession.FromContext(ctx); !native {
-		return false
-	}
-	if strings.Contains(selector, "://") || strings.HasPrefix(selector, "mesh:") || strings.HasPrefix(selector, "vm:") || strings.HasPrefix(selector, "wendy-lite:") {
-		return false
-	}
-	target := newDialTarget(pinKeyForAddr(mcpStartupAddress(selector)), selector)
-	return target.pinned()
+	return tunnelsession.Existing(ctx, auth, selector)
 }
 
 var desktopLocalCandidates = localCloudCandidates
