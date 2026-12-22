@@ -2037,6 +2037,7 @@ func buildWithLiteRepairs(ctx context.Context, projectPath string, out io.Writer
 	// A new project can need several repairs, one per build: see
 	// liteBuildRepair. Each runs at most once, so a repair that does not
 	// take effect cannot loop.
+	capture, _ := out.(*processoutput.Capture)
 	done := map[string]bool{}
 	for err != nil {
 		kind, repair := liteBuildRepair(err, projectPath, out, opts.yes)
@@ -2044,7 +2045,7 @@ func buildWithLiteRepairs(ctx context.Context, projectPath string, out io.Writer
 			return app, err
 		}
 		done[kind] = true
-		if capture, ok := out.(*processoutput.Capture); ok {
+		if capture != nil {
 			capture.ClearProgress()
 		}
 		retry, repairErr := repair(ctx)
@@ -2053,6 +2054,10 @@ func buildWithLiteRepairs(ctx context.Context, projectPath string, out io.Writer
 		}
 		if !retry {
 			return app, err
+		}
+		// A repair can write progress too, such as the ESP-IDF smoke build.
+		if capture != nil {
+			capture.ClearProgress()
 		}
 		cliLogln("Retrying the build...")
 		app, err = build()
