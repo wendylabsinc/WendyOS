@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -41,7 +42,7 @@ func updateMCPSimulatorAgent(ctx context.Context, name string) (*wendymcp.Simula
 	if !exists {
 		return nil, fmt.Errorf("simulator %q has no robot profile", name)
 	}
-	runtime, err := robotRuntimeForKind(profile.Kind)
+	runtime, err := managedvm.RuntimeForKind(profile.Kind)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +79,7 @@ func updateMCPSimulatorAgent(ctx context.Context, name string) (*wendymcp.Simula
 		return nil, err
 	}
 	result := &wendymcp.SimulatorAgentUpdate{Name: name, Device: "vm:" + name, Version: info.GetVersion()}
-	if slices.Contains(info.GetFeatureset(), runtime.agentFeature) {
+	if slices.Contains(info.GetFeatureset(), runtime.AgentFeature) {
 		result.CapabilityVerified = true
 		return result, nil
 	}
@@ -124,7 +125,7 @@ func updateMCPSimulatorAgent(ctx context.Context, name string) (*wendymcp.Simula
 	if _, next, err = awaitAgentVerdict(ctx, next, reconnect, expectedHash, func() {}); err != nil {
 		return nil, fmt.Errorf("verifying agent for vm:%s: %w", name, err)
 	}
-	if err := requireRobotAgentCapability(ctx, next, profile.Kind); err != nil {
+	if err := managedvm.RequireCapability(ctx, next, profile.Kind); err != nil {
 		return nil, fmt.Errorf("official agent %s was installed, but robot support is not available: %w", verified.Version, err)
 	}
 	result.Version, result.Updated, result.CapabilityVerified = verified.Version, true, true
@@ -138,7 +139,7 @@ func verifySimulatorUpdateTarget(conn *grpcclient.AgentConnection, info *agentpb
 	if arch == "" {
 		arch = vm.ArchARM64
 	}
-	if conn == nil || conn.SimulatorName != name || !agentIsWendyOSVM(info) ||
+	if conn == nil || conn.SimulatorName != name || !managedvm.IsVM(info) ||
 		info.GetDeviceType() != arch.BoardID() || info.GetCpuArchitecture() != string(arch) {
 		return fmt.Errorf("agent update requires the verified WendyOS VM %q", name)
 	}

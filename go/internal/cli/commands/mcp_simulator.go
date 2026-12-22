@@ -10,53 +10,39 @@ import (
 	"os"
 	goruntime "runtime"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/osimage"
 	"github.com/wendylabsinc/wendy/go/simulator"
 )
 
 func simulatorBackend() simulator.Backend {
-	b := newSimulatorBackend(vm.NewStore, fetchMCPSimulatorImage)
-	b.Start = func(ctx context.Context, name string) (*simulator.Info, error) {
-		picked, err := connectSimulatorChoice(ctx, &simulatorChoice{Name: name}, true)
-		if err != nil {
-			return nil, err
-		}
-		defer picked.Close()
-		store, err := vm.NewStore()
-		if err != nil {
-			return nil, err
-		}
-		return simulator.Inspect(store, name)
+	return managedvm.NewService(SimulatorAdapters()).Backend()
+}
+
+// SimulatorAdapters supplies platform-dependent boot, firmware, build and
+// update operations without the interactive robot setup prompts.
+func SimulatorAdapters() managedvm.Adapters {
+	return managedvm.Adapters{
+		Deploy: deployManagedRobot,
+		Boot:   ensureSimulatorRunning,
+		Agent:  awaitSimulator,
+		WaitLite: func(ctx context.Context, name, address string) error {
+			picked, err := connectLiteSimulator(ctx, name, address)
+			if err != nil {
+				return err
+			}
+			picked.Close()
+			return nil
+		},
+		UpdateAgent: updateMCPSimulatorAgent,
+		Create: func(ctx context.Context, store *vm.Store, opts simulator.CreateOptions) (*simulator.Info, error) {
+			return createMCPSimulator(ctx, store, opts, fetchMCPSimulatorImage)
+		},
 	}
-	b.UpdateAgent = updateMCPSimulatorAgent
-	b.Viewer = func(ctx context.Context, name string) (*simulator.Viewer, error) {
-		if err := vm.ValidName(name); err != nil {
-			return nil, err
-		}
-		_, profile, port, err := robotEndpoint(ctx, name)
-		if err != nil {
-			return nil, err
-		}
-		state, err := readRobotStatus(ctx, port)
-		if err != nil {
-			return nil, err
-		}
-		if err = state.Matches(name, profile); err != nil {
-			return nil, err
-		}
-		return &simulator.Viewer{Name: name, Profile: profile.Kind, URL: robotURL(port), Ready: state.Ready, Healthy: state.Healthy, Mode: state.Mode}, nil
-	}
-	return b
 }
 
 type simulatorImageResolver func(context.Context, vm.Arch, string) (string, string, func(), error)
-
-func newSimulatorBackend(newStore func() (*vm.Store, error), resolve simulatorImageResolver) simulator.Backend {
-	return simulator.NewBackend(newStore, func(ctx context.Context, store *vm.Store, opts simulator.CreateOptions) (*simulator.Info, error) {
-		return createMCPSimulator(ctx, store, opts, resolve)
-	})
-}
 
 func createMCPSimulator(ctx context.Context, store *vm.Store, opts simulator.CreateOptions, resolve simulatorImageResolver) (*simulator.Info, error) {
 	if err := ctx.Err(); err != nil {
@@ -78,11 +64,11 @@ func createMCPSimulator(ctx context.Context, store *vm.Store, opts simulator.Cre
 	}
 	var profile *vm.RobotProfile
 	if opts.Profile != "generic" {
-		runtime, err := robotRuntimeForKind(opts.Profile)
+		runtime, err := managedvm.RuntimeForKind(opts.Profile)
 		if err != nil {
 			return nil, err
 		}
-		p, err := vm.NewRobotProfile(opts.Profile, runtime.sourceDigest(), runtime.policyBundle)
+		p, err := vm.NewRobotProfile(opts.Profile, runtime.SourceDigest(), runtime.PolicyBundle)
 		if err != nil {
 			return nil, err
 		}

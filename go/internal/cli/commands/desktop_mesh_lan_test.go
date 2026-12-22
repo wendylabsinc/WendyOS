@@ -16,6 +16,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/testutil/deliverypki"
@@ -317,7 +318,7 @@ func TestCachedMeshLANHintsAreBoundedAndIdentityMatched(t *testing.T) {
 	if err := cache.Flush(now); err != nil {
 		t.Fatal(err)
 	}
-	got := cachedMeshLocalCandidates(f.device)
+	got := meshconnect.CachedLocalCandidates(f.device)
 	if len(got) != 2 || got[0] != "192.168.1.20:50052" || got[1] != "192.168.1.20:50053" {
 		t.Fatalf("unsafe hints: %v", got)
 	}
