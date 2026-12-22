@@ -64,7 +64,7 @@ jobs:
           import os
           from pathlib import Path
           paths = Path(os.environ['RUNNER_TEMP'], 'pr-files').read_bytes().split(b'\0')
-          prefixes = (b'go/', b'Proto/', b'.github/actions/setup-go-ci/')
+          prefixes = (b'go/', b'sdk/bridge/', b'Proto/', b'.github/actions/setup-go-ci/')
           files = (b'go.mod', b'go.sum', b'.github/workflows/pr-checks.yml')
           relevant = any(path.startswith(prefixes) or path in files for path in paths)
           print(f'go={str(relevant).lower()}')
@@ -82,6 +82,9 @@ jobs:
         if: steps.scope.outputs.go == 'true'
         working-directory: go
         run: go test -short -vet=off -count=1 -timeout 300s ./...
+      - name: Test the native SDK bridge
+        if: steps.scope.outputs.go == 'true'
+        run: go test -tags viewerfixture ./sdk/bridge
       - name: Run short Babel unit tests
         if: steps.scope.outputs.go == 'true'
         working-directory: go/babel
