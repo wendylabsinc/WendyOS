@@ -40,10 +40,10 @@ Replace `your-device.local` with your device's hostname. The client checks model
 
 Tutorial source:
 
-- [Hello world](../../go/internal/cli/assets/docs/guides/tutorials/mojo/hello-world.mdx)
-- [Web server](../../go/internal/cli/assets/docs/guides/tutorials/mojo/simple-web-server.mdx)
-- [MAX graph](../../go/internal/cli/assets/docs/guides/tutorials/mojo/max-graph.mdx)
-- [MAX embeddings](../../go/internal/cli/assets/docs/guides/tutorials/mojo/max-inference-service.mdx)
+- [Hello world](../../go/internal/shared/assets/docs/guides/tutorials/mojo/hello-world.mdx)
+- [Web server](../../go/internal/shared/assets/docs/guides/tutorials/mojo/simple-web-server.mdx)
+- [MAX graph](../../go/internal/shared/assets/docs/guides/tutorials/mojo/max-graph.mdx)
+- [MAX embeddings](../../go/internal/shared/assets/docs/guides/tutorials/mojo/max-inference-service.mdx)
 
 ## Hardware validation
 

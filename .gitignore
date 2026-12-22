@@ -59,7 +59,7 @@ go/go/bin
 __pycache__/
 *.pyc
 .superpowers
-go/internal/cli/assets/docs/superpowers
+go/internal/shared/assets/docs/superpowers
 .superpowers/
 
 # Stagefile build output — regenerated from <name>.stagefile.yaml on every

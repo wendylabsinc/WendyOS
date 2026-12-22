@@ -87,7 +87,7 @@ class DependencyGatesTests(unittest.TestCase):
     def test_npm_audits_both_shipped_lockfiles_including_tooling(self):
         job = workflow("security.yml")["jobs"]["npm-audit"]
         directories = job["strategy"]["matrix"]["directory"]
-        self.assertEqual(set(directories), {"go/internal/cli/assets/docs", "web-client"})
+        self.assertEqual(set(directories), {"go/internal/shared/assets/docs", "web-client"})
         step = next(s for s in job["steps"] if s.get("name") == "Audit the complete resolved dependency graph")
         self.assertEqual(step["working-directory"], "${{ matrix.directory }}")
         for directory in directories:

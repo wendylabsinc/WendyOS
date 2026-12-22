@@ -31,7 +31,7 @@ wendy discover --type lan --timeout 5s
 ```
 
 Use the selectors returned by discovery for `DEVICE_A` and `DEVICE_B`. For devices
-reachable only through the mesh, first [join Wendy Net from your computer](../../go/internal/cli/assets/docs/development/local-mesh-radio.md)
+reachable only through the mesh, first [join Wendy Net from your computer](../../go/internal/shared/assets/docs/development/local-mesh-radio.md)
 and run `wendy discover --type mesh --timeout 5s`. Use the returned mesh selectors.
 Then run from this directory:
 

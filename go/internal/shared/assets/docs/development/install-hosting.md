@@ -73,9 +73,9 @@ gcloud storage buckets add-iam-policy-binding gs://wendy-install-public \
 
 # 2. Seed the bucket so the LB has objects to serve before DNS cutover.
 #    (CI republishes these on every build; this is just for verification.)
-gcloud storage cp go/internal/cli/assets/docs/agent.sh gs://wendy-install-public/agent.sh \
+gcloud storage cp go/internal/shared/assets/docs/agent.sh gs://wendy-install-public/agent.sh \
   --content-type=text/x-shellscript --cache-control="public, max-age=300"
-gcloud storage cp go/internal/cli/assets/docs/cli.sh gs://wendy-install-public/cli.sh \
+gcloud storage cp go/internal/shared/assets/docs/cli.sh gs://wendy-install-public/cli.sh \
   --content-type=text/x-shellscript --cache-control="public, max-age=300"
 
 # 3. Back the bucket with a backend bucket and add a host rule to the docs LB.

@@ -9,7 +9,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # SCRIPT_DIR is .github/scripts, so go up two levels to reach the repo root.
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-DOCS_DIR="${REPO_ROOT}/go/internal/cli/assets/docs"
+DOCS_DIR="${REPO_ROOT}/go/internal/shared/assets/docs"
 gcloud config set project "$PROJECT" >/dev/null
 
 # 1) Upload both scripts with the correct content-type and a short TTL so

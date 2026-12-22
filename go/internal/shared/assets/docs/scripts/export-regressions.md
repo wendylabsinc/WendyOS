@@ -165,7 +165,7 @@ drains compiler descendants if a build is interrupted:
 
 ```sh
 python3 .github/scripts/run-owned-media-test.py --timeout 300 -- \
-  python3 go/internal/cli/assets/docs/scripts/test-pair-docs.py \
+  python3 go/internal/shared/assets/docs/scripts/test-pair-docs.py \
   --pair-source "$fixtures/pair"
 ```
 

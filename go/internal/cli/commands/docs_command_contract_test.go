@@ -86,7 +86,7 @@ func documentedCommands(raw string) []string {
 
 func TestDocumentationCommandContracts(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "..")
-	docs := "go/internal/cli/assets/docs/"
+	docs := "go/internal/shared/assets/docs/"
 	sources := []struct {
 		path    string
 		minimum int

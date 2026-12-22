@@ -29,7 +29,7 @@ wendy-agent/
     scripts/            Build helpers, proto generation, CI test runner
     Makefile            Build targets (run from go/)
   proto-defs/           Protobuf definitions (shared source of truth)
-  docs/                 Documentation (symlink -> go/internal/cli/assets/docs)
+  docs/                 Documentation (symlink -> go/internal/shared/assets/docs)
   screencast/           Developer-only narrated screencast tooling
   plugins/              Claude Code plugins
   swift/                macOS companion app (WendyAgentMac)

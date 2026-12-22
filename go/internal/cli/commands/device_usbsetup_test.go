@@ -65,7 +65,7 @@ func TestDocsNameNoUSBSetupCommand(t *testing.T) {
 	}
 	check("AGENTS.md", agents)
 	for _, root := range []string{
-		filepath.Join("..", "assets", "docs"),
+		filepath.Join("..", "..", "shared", "assets", "docs"),
 		filepath.Join("..", "..", "shared", "assets", "skills"),
 		filepath.Join(repoRoot, "plugins"),
 	} {
@@ -77,7 +77,7 @@ func TestDocsNameNoUSBSetupCommand(t *testing.T) {
 			if d.IsDir() {
 				// The ignored docs-site content copy can outlive its source
 				// checkout. Scan the canonical embedded docs above instead.
-				if path == filepath.Join("..", "assets", "docs", "content") {
+				if path == filepath.Join("..", "..", "shared", "assets", "docs", "content") {
 					return filepath.SkipDir
 				}
 				// Skip untracked local content: installed packages, build output

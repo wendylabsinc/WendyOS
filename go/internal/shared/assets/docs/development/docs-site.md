@@ -18,7 +18,7 @@ published as a static export to `https://docs.wendy.dev`.
 ## Source Layout
 
 The Fumadocs app is reached through `docs/`, which is a repository-root symlink
-to `go/internal/cli/assets/docs`. Top-level docs content lives as MDX and
+to `go/internal/shared/assets/docs`. Top-level docs content lives as MDX and
 `meta.json` files in that tree. Existing lower-level Markdown reference files
 are still read from the same tree, but the prep script publishes them under the
 `advanced/` section at build time.
@@ -71,7 +71,7 @@ The static export is written to `docs/out/`.
 ## CI And Deploy
 
 The `.github/workflows/fumadocs.yml` workflow runs when `docs`,
-`docs/**`, `go/internal/cli/assets/docs/**`, or the workflow file changes.
+`docs/**`, `go/internal/shared/assets/docs/**`, or the workflow file changes.
 
 | Trigger | Behavior |
 |---|---|

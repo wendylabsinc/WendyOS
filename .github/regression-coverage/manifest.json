@@ -4661,8 +4661,8 @@
       "evidence": [
         {
           "tests": [
-            "go/internal/cli/assets/docs/scripts/crawl-export.py",
-            "go/internal/cli/assets/docs/scripts/crawl-export.test.py"
+            "go/internal/shared/assets/docs/scripts/crawl-export.py",
+            "go/internal/shared/assets/docs/scripts/crawl-export.test.py"
           ],
           "result": "Actual local Next exports for latest and branch prefixes each passed 591 HTML routes, 1128 HTTP destinations and 55 historical aliases. Ten crawler failure tests pass; restoring the original folder exclusion produces missing routes. Found and fixed a separately broken unattended-install link. Hosted workflow registration remains pending."
         },
@@ -4687,13 +4687,13 @@
         {
           "tests": [
             "go/internal/cli/commands/docs_command_contract_test.go",
-            "go/internal/cli/assets/docs/scripts/crawl-export.py"
+            "go/internal/shared/assets/docs/scripts/crawl-export.py"
           ],
           "result": "Local race checks validate73 actual documented argv across7files through Cobra command resolution and typed flags, including hidden aliases, without executing handlers. Local actual export crawl resolves22 source README references. Parser exposed and fixed invalid wendy apps list instruction. These checks do not execute installers, prove PAIR remote semantics, or establish OS/platform prose claims."
         },
         {
           "tests": [
-            "go/internal/cli/assets/docs/scripts/test-pair-docs.py",
+            "go/internal/shared/assets/docs/scripts/test-pair-docs.py",
             ".github/workflows/fumadocs.yml"
           ],
           "result": "Pinned upstream cluster-manager with the example production patch completes a real PIN invitation between two loopback processes, observes paired invitation versus member entries, and retains identity/membership after restart. Both ambiguous and incorrect documentation controls fail against the actual transcript. Local execution passed; required hosted execution pending."
@@ -4721,7 +4721,7 @@
         {
           "tests": [
             "go/internal/cli/commands/docs_command_contract_test.go",
-            "go/internal/cli/assets/docs/scripts/crawl-export.py"
+            "go/internal/shared/assets/docs/scripts/crawl-export.py"
           ],
           "result": "Local race checks validate73 actual documented argv across7files through Cobra command resolution and typed flags, including hidden aliases, without executing handlers. Local actual export crawl resolves22 source README references. Parser exposed and fixed invalid wendy apps list instruction. These checks do not execute installers, prove PAIR remote semantics, or establish OS/platform prose claims."
         },
@@ -4765,8 +4765,8 @@
       "evidence": [
         {
           "tests": [
-            "go/internal/cli/assets/docs/scripts/check-example-contract.py",
-            "go/internal/cli/assets/docs/scripts/test-example-contract.py"
+            "go/internal/shared/assets/docs/scripts/check-example-contract.py",
+            "go/internal/shared/assets/docs/scripts/test-example-contract.py"
           ],
           "result": "Rendered Lite template and native example references resolve against immutable real upstream Git trees. Baseline and controls for old mismatched prose, missing editable source and nonexistent example directory pass. Does not compile or run the examples, or assert moving-main equivalence. Hosted registration remains pending."
         },
@@ -4790,8 +4790,8 @@
       "evidence": [
         {
           "tests": [
-            "go/internal/cli/assets/docs/scripts/check-example-contract.py",
-            "go/internal/cli/assets/docs/scripts/test-example-contract.py"
+            "go/internal/shared/assets/docs/scripts/check-example-contract.py",
+            "go/internal/shared/assets/docs/scripts/test-example-contract.py"
           ],
           "result": "Rendered Lite template and native example references resolve against immutable real upstream Git trees. Baseline and controls for old mismatched prose, missing editable source and nonexistent example directory pass. Does not compile or run the examples, or assert moving-main equivalence. Hosted registration remains pending."
         },
@@ -4816,7 +4816,7 @@
         {
           "tests": [
             "go/internal/cli/commands/docs_command_contract_test.go",
-            "go/internal/cli/assets/docs/scripts/crawl-export.py"
+            "go/internal/shared/assets/docs/scripts/crawl-export.py"
           ],
           "result": "Local race checks validate73 actual documented argv across7files through Cobra command resolution and typed flags, including hidden aliases, without executing handlers. Local actual export crawl resolves22 source README references. Parser exposed and fixed invalid wendy apps list instruction. These checks do not execute installers, prove PAIR remote semantics, or establish OS/platform prose claims."
         },
@@ -4853,16 +4853,16 @@
       "evidence": [
         {
           "tests": [
-            "go/internal/cli/assets/docs/scripts/crawl-export.py",
-            "go/internal/cli/assets/docs/scripts/crawl-export.test.py",
-            "go/internal/cli/assets/docs/scripts/legacy-route-contract.json"
+            "go/internal/shared/assets/docs/scripts/crawl-export.py",
+            "go/internal/shared/assets/docs/scripts/crawl-export.test.py",
+            "go/internal/shared/assets/docs/scripts/legacy-route-contract.json"
           ],
           "result": "Local latest and branch exports each pass full route/anchor and all55 historical alias checks. Removing the preview policy produced1180 robots/analytics failures. Existing deploy HTTP checks cover homepage/Markdown MIME but not all alias/preview headers; public-host evidence remains missing."
         },
         {
           "tests": [
-            "go/internal/cli/assets/docs/scripts/probe-hosted-export.py",
-            "go/internal/cli/assets/docs/scripts/probe-hosted-export.test.py",
+            "go/internal/shared/assets/docs/scripts/probe-hosted-export.py",
+            "go/internal/shared/assets/docs/scripts/probe-hosted-export.test.py",
             ".github/workflows/fumadocs.yml"
           ],
           "result": "All 11 real HTTP failure controls pass locally. Full exported mirror verifies 210 bounded requests across 55 historical aliases and their destinations for each prefix. Current public /latest is checked independently of the preview revision; no public execution claimed yet."
