@@ -21,6 +21,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
+	"github.com/wendylabsinc/wendy/go/internal/shared/unpin"
 	"github.com/wendylabsinc/wendy/go/meshhost"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"github.com/wendylabsinc/wendy/go/telemetry"
@@ -115,7 +116,7 @@ type secureLANConnectionKey struct{}
 func New() *Backend { return NewWithPairingPolicy(pairing.Configured()) }
 
 func NewWithPairingPolicy(policy pairing.Policy) *Backend {
-	b := &Backend{pairingPolicy: policy, events: make(chan Event, 64), cameraFirstFrameTimeout: 15 * time.Second, unpinDevice: commands.DesktopUnpin}
+	b := &Backend{pairingPolicy: policy, events: make(chan Event, 64), cameraFirstFrameTimeout: 15 * time.Second, unpinDevice: unpin.Device}
 	b.tunnelSession.SetActive(true)
 	b.appTunnelContext = b.tunnelSession.Context
 	b.connectTarget = func(ctx context.Context, selector string) (*grpcclient.AgentConnection, liteConnection, error) {
