@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/bootwatch"
 	"io"
 	"time"
 
@@ -11,8 +12,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -322,73 +323,45 @@ func runDeviceRecoveryReboot(ctx context.Context, r deviceRebooter, opts deviceR
 	return err
 }
 
-// awaitShutdown polls until the device stops answering. Going down is the last
-// thing the CLI can see of a device bound for forced-recovery mode: the mode
-// has no network, so whether the device reached it is visible only on the USB
-// side. A device that answers from a new boot booted into its OS instead.
-func awaitShutdown(ctx context.Context, r deviceRebooter, requestedAt time.Time, timeout time.Duration) error {
-	for {
-		if err := r.wait(ctx, rebootProbeInterval); err != nil {
-			return fmt.Errorf("waiting for %s to go down: %w", r.label, err)
-		}
-		elapsed := r.now().Sub(requestedAt)
-		uptime, err := r.uptime(ctx)
-		switch {
-		case errors.Is(err, errDeviceIdentityRefused):
-			return err
-		case err != nil:
-			return nil
-		case uptime != nil && time.Duration(*uptime)*time.Second < elapsed:
-			return fmt.Errorf("%s rebooted back into its OS instead of into forced-recovery mode", r.label)
-		}
-		if elapsed >= timeout {
-			return fmt.Errorf("the reboot was accepted, but %s kept answering from the boot it was already in for %s. The host may have refused the reboot", r.label, timeout)
-		}
-	}
-}
-
-// awaitNewBoot polls until the device answers from a boot that began after
-// requestedAt. Reaching the device is not enough: the agent answers the
-// request before the shutdown starts and keeps answering for a few seconds, so
-// the first replies can come from the boot that is about to end.
-func awaitNewBoot(ctx context.Context, r deviceRebooter, requestedAt time.Time, timeout time.Duration) (*uint64, error) {
-	sawOffline := false
-	for {
-		if err := r.wait(ctx, rebootProbeInterval); err != nil {
-			return nil, fmt.Errorf("waiting for %s to come back online: %w", r.label, err)
-		}
-		// Read the clock before the probe: a slow probe then only makes the
-		// elapsed time, and so the test below, more conservative.
-		elapsed := r.now().Sub(requestedAt)
-		uptime, err := r.uptime(ctx)
-		switch {
-		case errors.Is(err, errDeviceIdentityRefused):
-			// The reconnect reached a device that is not the one this
-			// connection was pinned to. Polling on would only repeat it.
-			return nil, err
-		case err != nil:
-			sawOffline = true
-		case newBootObserved(uptime, elapsed, sawOffline):
-			return uptime, nil
-		}
-		if elapsed >= timeout {
-			if sawOffline {
-				return nil, fmt.Errorf("%s went down for the reboot but has not come back after %s. Check its power and network, then look for it with 'wendy discover'", r.label, timeout)
+func (r deviceRebooter) watcher() bootwatch.Watcher {
+	return bootwatch.Watcher{
+		Now: r.now, Wait: r.wait, Interval: rebootProbeInterval,
+		Probe: func(ctx context.Context) (*uint64, bool, error) {
+			up, err := r.uptime(ctx)
+			if errors.Is(err, errDeviceIdentityRefused) {
+				return nil, false, err
 			}
-			return nil, fmt.Errorf("the reboot was accepted, but the CLI did not see %s restart within %s: it kept answering from the boot it was already in. The host may have refused the reboot", r.label, timeout)
-		}
+			return up, err == nil, nil
+		},
 	}
 }
 
-// newBootObserved reports whether a device that just answered has booted since
-// the reboot was requested. A device that has been up for less time than has
-// passed since the request started after it. One that cannot report its uptime
-// is judged by having been unreachable in between.
-func newBootObserved(uptime *uint64, elapsed time.Duration, sawOffline bool) bool {
-	if uptime != nil {
-		return time.Duration(*uptime)*time.Second < elapsed
+func awaitShutdown(ctx context.Context, r deviceRebooter, requestedAt time.Time, timeout time.Duration) error {
+	err := r.watcher().Shutdown(ctx, requestedAt, timeout)
+	switch {
+	case errors.Is(err, bootwatch.ErrUnexpectedBoot):
+		return fmt.Errorf("%s rebooted back into its OS instead of into forced-recovery mode", r.label)
+	case errors.Is(err, bootwatch.ErrSameBoot):
+		return fmt.Errorf("the reboot was accepted, but %s kept answering from the boot it was already in for %s. The host may have refused the reboot", r.label, timeout)
+	case err != nil && !errors.Is(err, errDeviceIdentityRefused):
+		return fmt.Errorf("waiting for %s to go down: %w", r.label, err)
+	default:
+		return err
 	}
-	return sawOffline
+}
+
+func awaitNewBoot(ctx context.Context, r deviceRebooter, requestedAt time.Time, timeout time.Duration) (*uint64, error) {
+	up, err := r.watcher().NewBoot(ctx, requestedAt, timeout)
+	switch {
+	case errors.Is(err, bootwatch.ErrOffline):
+		return nil, fmt.Errorf("%s went down for the reboot but has not come back after %s. Check its power and network, then look for it with 'wendy discover'", r.label, timeout)
+	case errors.Is(err, bootwatch.ErrSameBoot):
+		return nil, fmt.Errorf("the reboot was accepted, but the CLI did not see %s restart within %s: it kept answering from the boot it was already in. The host may have refused the reboot", r.label, timeout)
+	case err != nil && !errors.Is(err, errDeviceIdentityRefused):
+		return nil, fmt.Errorf("waiting for %s to come back online: %w", r.label, err)
+	default:
+		return up, err
+	}
 }
 
 // rebootRequestError turns the agent's refusal into what the user can do.
