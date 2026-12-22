@@ -25,14 +25,15 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/cli/analytics"
-	"github.com/wendylabsinc/wendy/go/internal/shared/devicename"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/devicename"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
+	"github.com/wendylabsinc/wendy/go/osimage"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 )
 
@@ -243,7 +244,7 @@ or --no-wifi, pick the target with flags, and pass --force to skip confirmations
 			rootfsOnlyExplicit := cmd.Flags().Changed("rootfs-only")
 			// The alias lookup, the driver lookup and the device list all read the
 			// master manifest; they share one download of it.
-			ctx := withMainManifestMemo(cmd.Context())
+			ctx := osimage.WithCatalogCache(cmd.Context())
 			// Map an alias first so driver lookup and the install checks see the device it stands for.
 			// The Wendy Lite build and a desktop target are not manifest devices, so they have no alias to look up.
 			if _, desktop := desktopMachineLabel(deviceType); !desktop && deviceType != liteBuildDeviceType {
@@ -440,7 +441,7 @@ func installedFromFlashBundle(dev deviceInfo) bool {
 			continue
 		}
 		if ver, ok := dev.Manifest.Versions[v]; ok {
-			return !supportedInstallMode(ver.InstallMode)
+			return !osimage.SupportedInstallMode(ver.InstallMode)
 		}
 	}
 	return false
@@ -806,7 +807,7 @@ func runOSInstall(ctx context.Context, cmd *cobra.Command, nightly bool, flagDev
 	}
 	// A flash-bundle board with no registry entry has no install path here, and
 	// falling through would write its bundle to a drive. A version that declares
-	// the same through install_mode is refused by checkInstallMode below.
+	// the same through install_mode is refused by osimage.CheckInstallMode below.
 	if isFlashBundleDeviceType(selected) {
 		return fmt.Errorf("%s installs from a flash bundle this version of wendy cannot write; update wendy", selected)
 	}
@@ -839,7 +840,7 @@ func runOSInstall(ctx context.Context, cmd *cobra.Command, nightly bool, flagDev
 	if !ok {
 		return fmt.Errorf("version %q not found for %s", selectedVersion, device.Name)
 	}
-	if err := checkInstallMode(selectedVersion, ver.InstallMode); err != nil {
+	if err := osimage.CheckInstallMode(selectedVersion, ver.InstallMode); err != nil {
 		return err
 	}
 	if rootfsOnly && !isT234RecoveryDevice(selected) {
@@ -905,7 +906,7 @@ func runOSInstall(ctx context.Context, cmd *cobra.Command, nightly bool, flagDev
 		if err != nil {
 			return err
 		}
-		artifact, err := getRecoveryFlashpackInfo(device.Manifest, selected, selectedVersion, storage)
+		artifact, err := osimage.ResolveFlashpack(device.Manifest, selected, selectedVersion, storage)
 		if err != nil {
 			return err
 		}
@@ -940,7 +941,7 @@ func loadPickedManifest(ctx context.Context, deviceMap map[string]pickerDevice, 
 		return nil
 	}
 	fmt.Printf("Fetching WendyOS versions for %s...\n", device.Name)
-	dm, err := fetchDeviceManifestContext(ctx, device.ManifestPath)
+	dm, err := osimage.FetchManifest(ctx, device.ManifestPath)
 	if err != nil {
 		return err
 	}
@@ -1963,22 +1964,6 @@ func manifestStorage(v deviceVersion, st StorageType, mediaFixed bool, override 
 	default:
 		return "sd"
 	}
-}
-
-// supportedInstallMode reports whether a version's artifact is one this build
-// can write: an unknown mode means it is not a writable disk image.
-func supportedInstallMode(mode string) bool {
-	return mode == "" || mode == "recovery"
-}
-
-// checkInstallMode rejects a version this build cannot install. It runs before
-// anything is elevated, confirmed or enrolled, so nothing is left behind.
-func checkInstallMode(version, mode string) error {
-	if supportedInstallMode(mode) {
-		return nil
-	}
-	return fmt.Errorf("version %s installs in %q mode, which this version of wendy cannot perform; update wendy",
-		version, mode)
 }
 
 // storageChoiceAmbiguous reports whether the image variant for a USB target
@@ -3196,9 +3181,9 @@ func settleDiskInstall(ctx context.Context, deviceKey string, device pickerDevic
 	var imgInfo *imageInfo
 	var err error
 	if rootfsOnly && ver.InstallMode == "recovery" {
-		imgInfo, err = getRootfsOnlyImageInfo(device.Manifest, version, storage)
+		imgInfo, err = osimage.ResolveRootfsOnly(device.Manifest, version, storage)
 	} else {
-		imgInfo, err = getImageInfo(device.Manifest, version, storage)
+		imgInfo, err = osimage.ResolveImage(device.Manifest, version, storage)
 	}
 	if err != nil {
 		return diskInstallSettled{}, fmt.Errorf("getting image info: %w", err)

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
-	"github.com/wendylabsinc/wendy/go/internal/cli/analytics"
 )
 
 const (
@@ -89,7 +88,13 @@ type JobHooks struct {
 	Verify func(context.Context, *Job, ResumeOptions) (*Verification, error)
 }
 
-type JobStore struct{ Root string }
+type JobStore struct {
+	Root string
+	// Optional correlation hooks let a caller carry its own attempt ID
+	// across a durable installation and a later boot verification.
+	AttemptID     func(context.Context) string
+	WithAttemptID func(context.Context, string) context.Context
+}
 
 // Jobs carrying first-boot input get longer IDs, which older wendy builds
 // reject instead of resuming them and dropping the input they do not know.
@@ -246,7 +251,11 @@ func (s JobStore) Start(ctx context.Context, opts StartOptions, h JobHooks) (*Jo
 	now := time.Now().UTC()
 	// Pin the resolved release and storage, not a mutable "latest" request.
 	opts.Options.Version, opts.Options.Storage = p.Version, p.Storage
-	j := &Job{AnalyticsAttemptID: analytics.AttemptID(ctx), ID: hex.EncodeToString(id), State: JobWaitingTarget, Phase: "connect_target", Options: opts.Options, Provisioning: prov.summary(), Plan: p, StorePath: s.Root, CreatedAt: now}
+	var attempt string
+	if s.AttemptID != nil {
+		attempt = s.AttemptID(ctx)
+	}
+	j := &Job{AnalyticsAttemptID: attempt, ID: hex.EncodeToString(id), State: JobWaitingTarget, Phase: "connect_target", Options: opts.Options, Provisioning: prov.summary(), Plan: p, StorePath: s.Root, CreatedAt: now}
 	j.LogPath = filepath.Join(s.Root, j.ID+".log")
 	j.Instructions = targetInstructions(j)
 	log, err := os.OpenFile(j.LogPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -396,7 +405,9 @@ func (s JobStore) Resume(ctx context.Context, opts ResumeOptions, h JobHooks) (*
 		if h.Verify == nil {
 			return nil, fmt.Errorf("installation verification unavailable")
 		}
-		ctx = analytics.WithAttemptID(ctx, j.AnalyticsAttemptID)
+		if s.WithAttemptID != nil {
+			ctx = s.WithAttemptID(ctx, j.AnalyticsAttemptID)
+		}
 		v, err := h.Verify(ctx, j, opts)
 		if err != nil {
 			return nil, err

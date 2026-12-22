@@ -7,21 +7,19 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/wendylabsinc/wendy/go/internal/agent/timesync"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/enrolltoken"
 	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
+	"github.com/wendylabsinc/wendy/go/provision"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 )
@@ -245,31 +243,8 @@ func provisioningRequired(creds []wendyconf.WifiCredential, deviceName string, e
 	return len(creds) > 0 || deviceName != "" || len(enrollmentJSON) > 0
 }
 
-// configTarget receives the config-partition files: a mounted directory (disk
-// installs) or a FAT32 image (Thor).
-type configTarget interface {
-	WriteFile(name string, data []byte, perm os.FileMode) error
-}
-
-// dirTarget writes into a mounted config-partition directory.
-type dirTarget string
-
-// WriteFile syncs each file: on removable media the drive can be pulled the
-// moment the install says it is done.
-func (d dirTarget) WriteFile(name string, data []byte, perm os.FileMode) error {
-	f, err := os.OpenFile(filepath.Join(string(d), name), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	return err
-}
+type configTarget = provision.Target
+type dirTarget = provision.Directory
 
 func writeConfigFiles(mountPoint string, agent configAgent, creds []wendyconf.WifiCredential, deviceName string, enrollmentJSON []byte) error {
 	return writeConfigFilesTo(dirTarget(mountPoint), agent, creds, deviceName, enrollmentJSON)
@@ -288,67 +263,7 @@ type configAgent struct {
 // writeConfigFilesTo writes the config-partition files to any target. The agent
 // is skipped when empty (Thor omits it only if a caller passes none).
 func writeConfigFilesTo(t configTarget, agent configAgent, creds []wendyconf.WifiCredential, deviceName string, enrollmentJSON []byte) error {
-	if len(agent.data) > 0 {
-		if err := t.WriteFile("wendy-agent", agent.data, 0o755); err != nil {
-			return fmt.Errorf("writing wendy-agent to config partition: %w", err)
-		}
-		if agent.local {
-			// Agents without the supervisor ignore it.
-			if err := t.WriteFile("wendy-agent.local", nil, 0o644); err != nil {
-				return fmt.Errorf("writing wendy-agent.local to config partition: %w", err)
-			}
-		}
-	}
-
-	if len(creds) > 0 || deviceName != "" {
-		for _, c := range creds {
-			if strings.ContainsAny(c.SSID, "\n\r") || strings.ContainsAny(c.Password, "\n\r") {
-				return fmt.Errorf("WiFi SSID and password must not contain newline characters")
-			}
-		}
-		if strings.ContainsAny(deviceName, "\n\r") {
-			return fmt.Errorf("device name must not contain newline characters")
-		}
-
-		var conf []byte
-		if len(creds) > 0 {
-			conf = wendyconf.Marshal(creds)
-		}
-		if deviceName != "" {
-			if len(conf) > 0 {
-				conf = append(conf, '\n')
-			}
-			conf = append(conf, []byte(fmt.Sprintf("[device]\nname = %s\n", deviceName))...)
-		}
-
-		if err := t.WriteFile("wendy.conf", conf, 0o644); err != nil {
-			return fmt.Errorf("writing wendy.conf to config partition: %w", err)
-		}
-	}
-
-	// acme-enrollment.json (not provisioning.json): the current agent's
-	// applyPreProvisioning treats a cert-less provisioning.json as incomplete
-	// and deletes it, so the baked EAB rides a distinct file the agent's
-	// first-boot Apply does not yet touch. The device-side reader that runs
-	// ACME from it is tracked separately under WDY-3146.
-	if len(enrollmentJSON) > 0 {
-		if err := t.WriteFile("acme-enrollment.json", enrollmentJSON, 0o600); err != nil {
-			return fmt.Errorf("writing acme-enrollment.json to config partition: %w", err)
-		}
-	}
-
-	if len(agent.ownerKeys) > 0 {
-		if err := t.WriteFile(ownerKeysSeedFile, agent.ownerKeys, 0o600); err != nil {
-			return fmt.Errorf("writing %s to config partition: %w", ownerKeysSeedFile, err)
-		}
-	}
-
-	// Clock floor so the device boots with a sane clock even before NTP/Roughtime sync.
-	if err := t.WriteFile("clock_floor", timesync.FloorBytes(time.Now()), 0o644); err != nil {
-		return fmt.Errorf("writing clock_floor to config partition: %w", err)
-	}
-
-	return nil
+	return provision.Write(context.Background(), t, provision.Config{Agent: agent.data, Local: agent.local, OwnerKeys: agent.ownerKeys, WiFi: creds, Name: deviceName, Enrollment: enrollmentJSON}, time.Now())
 }
 
 func buildWendyConf(creds []wendyconf.WifiCredential, deviceName string, state *PreProvisionedState) (*litepb.WendyConf, error) {

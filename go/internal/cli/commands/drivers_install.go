@@ -2,9 +2,7 @@ package commands
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/osimage"
 
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -70,20 +69,6 @@ func deviceDriverCoords(ctx context.Context, target *SelectedDevice) (string, *a
 	return ver.GetDeviceType(), dl, nil
 }
 
-// sha256File hashes a file without reading it wholly into memory.
-func sha256File(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
 func newDriversInstallCmd() *cobra.Command {
 	var filePath string
 	var signatureB64 string
@@ -138,7 +123,7 @@ func newDriversInstallCmd() *cobra.Command {
 
 			if filePath != "" {
 				// Local .raw: hash it here so the agent can verify what it received.
-				sum, err := sha256File(filePath)
+				sum, err := osimage.SHA256File(filePath)
 				if err != nil {
 					return fmt.Errorf("reading %q: %w", filePath, err)
 				}

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/analytics"
+	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
 )
 
 func TestActivationOperationRecordsCancellationAndFailedStep(t *testing.T) {

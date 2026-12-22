@@ -7,7 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
+	"github.com/wendylabsinc/wendy/go/osupdate"
 	"net"
 	"net/http"
 	"net/url"
@@ -19,13 +19,14 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/osimage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/linklocal"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -45,129 +46,6 @@ func newOSCmd() *cobra.Command {
 	return cmd
 }
 
-const (
-	osUpdateUnsupportedMessage      = "This setup cannot be updated with wendy os update. Use this machine’s normal OS update tools instead. To use WendyOS OTA updates, install WendyOS on supported hardware with wendy os install."
-	linuxOSUpdateUnsupportedMessage = "This Linux host has wendy-agent installed, but it cannot be updated with WendyOS OTA artifacts. Use the Linux distribution’s package manager, such as apt, dnf, or pacman, to update this machine."
-	wendyOSMissingUpdaterMessage    = "This WendyOS image does not support OTA updates because the wendyos-update engine was not found on the device. Reinstall or upgrade to a WendyOS image with OTA support."
-)
-
-// firstWendyOSUpdateVersion is the first WendyOS release whose OTA update system
-// is incompatible with the pre-0.17.0 stack. A device older than this cannot be
-// updated over the air — its update backend does not understand the new
-// artifact format — and must be reflashed with `wendy os install`.
-const firstWendyOSUpdateVersion = "0.17.0"
-
-func validateOSUpdateIdentity(versionResp *agentpb.GetAgentVersionResponse) error {
-	if isWendyOSUpdateTarget(versionResp) {
-		return nil
-	}
-	if osIsLinuxFamily(versionResp.GetOs()) {
-		return errors.New(linuxOSUpdateUnsupportedMessage)
-	}
-	return errors.New(osUpdateUnsupportedMessage)
-}
-
-// osIsLinuxFamily reports whether the agent's reported OS is a Linux
-// distribution. Since #1136 the agent reports the /etc/os-release ID (e.g.
-// "ubuntu", "wendyos") instead of "linux", so equality with "linux" no longer
-// identifies Linux hosts. Only darwin and windows agents are non-Linux; an
-// empty/unknown OS is treated as non-Linux so it gets the generic message.
-func osIsLinuxFamily(agentOS string) bool {
-	switch agentOS {
-	case "", "darwin", "windows":
-		return false
-	default:
-		return true
-	}
-}
-
-func validateOSUpdateTarget(versionResp *agentpb.GetAgentVersionResponse) error {
-	if err := validateOSUpdateIdentity(versionResp); err != nil {
-		return err
-	}
-	if !hasOTABackend(versionResp) {
-		return errors.New(wendyOSMissingUpdaterMessage)
-	}
-	return nil
-}
-
-// requireReflashableOSVersion returns a reflash-guidance error when the device's
-// current WendyOS version predates firstWendyOSUpdateVersion, whose OTA format
-// the older update stack cannot apply. Both `wendy os update` and
-// `wendy device update` call it before attempting any OTA, so a stranded device
-// is refused loudly instead of failing mid-stream.
-//
-// It fails open: the "WendyOS-" display prefix is stripped, and a dev build (see
-// version.IsDev) or an empty/unparseable version is allowed through. Only a
-// version that clearly parses as older than 0.17.0 is blocked, so dev/CI images
-// are never stranded. CompareVersions splits on "."/"-", so "0.16.0-nightly"
-// sorts below 0.17.0 (blocked) while "0.17.0-nightly" sorts at/above it (allowed).
-func requireReflashableOSVersion(osVersion string) error {
-	normalized := strings.TrimPrefix(osVersion, "WendyOS-")
-	if normalized == "" || version.IsDev(normalized) {
-		return nil
-	}
-	if version.CompareVersions(normalized, firstWendyOSUpdateVersion) < 0 {
-		return fmt.Errorf(
-			"this device runs WendyOS %s. WendyOS %s introduces a new update system "+
-				"with no backward compatibility, so it cannot be updated over the air.\n"+
-				"Reflash it with `wendy os install` to continue receiving updates.",
-			normalized, firstWendyOSUpdateVersion)
-	}
-	return nil
-}
-
-// hasOTABackend reports whether the device advertises an OS update backend the
-// agent can drive: the in-house wendyos-update engine. Both `wendy os update`
-// and `wendy device update` gate their OS-update step on this, so the two
-// paths cannot drift on which backends count.
-func hasOTABackend(versionResp *agentpb.GetAgentVersionResponse) bool {
-	return agentVersionHasFeature(versionResp, "wendyos-update")
-}
-
-// requiredOTAFeatureForArtifact maps an artifact URL to the featureset entry of
-// the only backend that can install it: .wendy → "wendyos-update", "" when the
-// extension is unknown. Mirrors the agent's requiredUpdaterForArtifact.
-func requiredOTAFeatureForArtifact(artifactURL string) string {
-	path := artifactURL
-	if u, err := url.Parse(artifactURL); err == nil && u.Path != "" {
-		path = u.Path
-	}
-	if strings.HasSuffix(path, ".wendy") {
-		return "wendyos-update"
-	}
-	return ""
-}
-
-// osUpdateStackMismatch reports whether the artifact's OTA stack is one the
-// device cannot run, so the CLI can explain the situation instead of offering
-// an update that is guaranteed to fail on the device. A device that advertises
-// a featureset without the required backend is on an image that predates the
-// wendyos-update stack: its partition layout is incompatible, so no OTA can
-// cross it and the device must be reflashed. Devices that advertise no
-// featureset at all are left to the agent's own selection error (older agents
-// predate the featureset entries).
-func osUpdateStackMismatch(versionResp *agentpb.GetAgentVersionResponse, artifactURL string) error {
-	required := requiredOTAFeatureForArtifact(artifactURL)
-	if required == "" || len(versionResp.GetFeatureset()) == 0 || agentVersionHasFeature(versionResp, required) {
-		return nil
-	}
-	return errors.New("this OS update uses the wendyos-update stack, which this device does not support " +
-		"(its image predates the wendyos-update stack, and the partition layout is incompatible); " +
-		"reflash the device with a current WendyOS image to continue receiving OS updates")
-}
-
-// isWendyOSUpdateTarget reports whether the device is a WendyOS OTA target. The
-// signals are WendyOS-specific and authoritative on their own: a "WendyOS-" os
-// version (from /etc/wendyos/version.txt) or a device type (from
-// /etc/wendyos/device-type), neither of which is ever present on a non-WendyOS
-// host. It deliberately does NOT gate on the reported OS, which since #1136 is
-// the os-release ID (e.g. "wendyos"), not "linux".
-func isWendyOSUpdateTarget(versionResp *agentpb.GetAgentVersionResponse) bool {
-	return strings.HasPrefix(versionResp.GetOsVersion(), "WendyOS-") ||
-		versionResp.GetDeviceType() != ""
-}
-
 func agentVersionHasFeature(versionResp *agentpb.GetAgentVersionResponse, feature string) bool {
 	for _, f := range versionResp.GetFeatureset() {
 		if f == feature {
@@ -175,27 +53,6 @@ func agentVersionHasFeature(versionResp *agentpb.GetAgentVersionResponse, featur
 		}
 	}
 	return false
-}
-
-// osAlreadyCurrent reports whether the device's current OS version is at or
-// ahead of the latest available version. The "WendyOS-" display prefix is
-// stripped before comparing so that "WendyOS-0.10.4" and "0.12.0-nightly"
-// compare correctly. Returns false when either version is unknown. A nightly or
-// PR image reports its release's version, so its build label decides: --nightly
-// compares it with a nightly key, and stable replaces it (replacedByRelease).
-func osAlreadyCurrent(currentOSVersion string, build osBuild, latestVersion string, nightly bool) bool {
-	if currentOSVersion == "" || latestVersion == "" {
-		return false
-	}
-	switch {
-	case nightly && build.label != "" && strings.HasPrefix(latestVersion, "nightly-"):
-		return build.label == latestVersion
-	case !nightly && replacedByRelease(currentOSVersion, build, latestVersion):
-		return false
-	}
-	normalized := strings.TrimPrefix(currentOSVersion, "WendyOS-")
-	return nightly && latestVersion == normalized ||
-		!nightly && version.CompareVersions(latestVersion, normalized) <= 0
 }
 
 // osBuild is the build stamp a device reports for the WendyOS image it runs.
@@ -218,9 +75,7 @@ func osBuildOf(versionResp *agentpb.GetAgentVersionResponse) osBuild {
 // Only the image's own label and commit can establish update identity.
 func updateBuildOf(resp *agentpb.GetAgentVersionResponse) osBuild {
 	build := osBuildOf(resp)
-	if !agentVersionHasFeature(resp, "wendyos-build-id") {
-		build.label = ""
-	}
+	build.label = osupdate.UpdateLabel(resp)
 	return build
 }
 
@@ -246,14 +101,6 @@ func osVersionWithBuild(osVersion string, build osBuild) string {
 		return osVersion
 	}
 	return osVersion + " (" + strings.Join(parts, ", ") + ")"
-}
-
-// replacedByRelease reports whether the stable channel replaces the device's
-// image with release latest: a nightly or PR image of that release or an older
-// one. A newer image is never taken back to an older release.
-func replacedByRelease(osVersion string, build osBuild, latest string) bool {
-	normalized := strings.TrimPrefix(osVersion, "WendyOS-")
-	return build.label != "" && build.label != normalized && version.CompareVersions(latest, normalized) >= 0
 }
 
 // Version order alone cannot distinguish a nightly from a newer stable release.
@@ -353,11 +200,11 @@ func readRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection) 
 // path should treat the device as already up to date and skip flashing. It
 // never short-circuits for --pr requests (prNumber > 0): a PR's resolved
 // version tag ("pr-N") is constant across rebuilds, so honoring
-// osAlreadyCurrent there would silently no-op a re-test after pushing a new
+// osupdate.AlreadyCurrent there would silently no-op a re-test after pushing a new
 // commit to the same PR and re-running `os update --pr N`. Non-PR behavior is
-// unchanged — it defers entirely to osAlreadyCurrent.
+// unchanged — it defers entirely to osupdate.AlreadyCurrent.
 func osUpdateShouldSkipAlreadyCurrent(prNumber int, currentOSVersion string, build osBuild, latestVersion string, nightly bool) bool {
-	return prNumber == 0 && osAlreadyCurrent(currentOSVersion, build, latestVersion, nightly)
+	return prNumber == 0 && osupdate.AlreadyCurrent(currentOSVersion, build.label, latestVersion, nightly)
 }
 
 // osUpdateAction is the decision for the OS-update step of `device update`.
@@ -445,7 +292,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 			if err != nil {
 				return fmt.Errorf("querying device version: %w", err)
 			}
-			if err := validateOSUpdateIdentity(versionResp); err != nil {
+			if err := osupdate.ValidateIdentity(versionResp); err != nil {
 				return err
 			}
 			// Refuse OTA on a pre-0.17.0 device before touching the agent: its
@@ -453,7 +300,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 			// the only path forward. Checked here (before ensureAgentUpToDate and
 			// any artifact resolution) so it covers auto, --artifact-url, and
 			// local-path updates without wasting an agent update.
-			if err := requireReflashableOSVersion(versionResp.GetOsVersion()); err != nil {
+			if err := osupdate.RequireReflashableVersion(versionResp.GetOsVersion()); err != nil {
 				return err
 			}
 			if len(args) > 0 {
@@ -473,7 +320,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 				return fmt.Errorf("querying device version after agent update: %w", err)
 			}
 
-			if err := validateOSUpdateTarget(versionResp); err != nil {
+			if err := osupdate.ValidateTarget(versionResp); err != nil {
 				return err
 			}
 
@@ -492,7 +339,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 			if len(args) == 0 && artifactURL == "" {
 				deviceType := versionResp.GetDeviceType()
 				storageMedium := versionResp.GetStorageMedium()
-				otaURL, latestVer, commit, autoErr := resolveOTA(prNumber, deviceType, storageMedium, nightly)
+				otaURL, latestVer, commit, autoErr := osimage.ResolveOTA(ctx, prNumber, deviceType, storageMedium, nightly)
 				if autoErr != nil {
 					// A --pr update must resolve to that PR's build or fail outright —
 					// falling back to the interactive (non-PR) device picker below would
@@ -576,7 +423,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 			// Refuse a doomed update before anything streams: a .wendy artifact
 			// cannot be installed by a device whose image predates the
 			// wendyos-update stack.
-			if err := osUpdateStackMismatch(versionResp, artifactURL); err != nil {
+			if err := osupdate.StackMismatch(versionResp, artifactURL); err != nil {
 				return err
 			}
 
@@ -613,7 +460,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 			if err := reportOSUpdateOutcome(ctx, conn, preUpdateOSVersion, baseline); err != nil {
 				return err
 			}
-			if plainStable && replacedByRelease(preUpdateOSVersion, preUpdateOSBuild, targetVersion) {
+			if plainStable && osupdate.ReplacedByRelease(preUpdateOSVersion, preUpdateOSBuild.label, targetVersion) {
 				takeAgentBackToRelease(ctx, conn)
 			}
 			return nil
@@ -751,7 +598,7 @@ func pickDeviceTypeAndGetLatestOTA(storageMedium string, nightly bool) (string, 
 	installNote(os.Stdout, "Fetching available devices...")
 
 	// The list and the chosen device's update read the same master manifest.
-	ctx := withMainManifestMemo(context.Background())
+	ctx := osimage.WithCatalogCache(context.Background())
 	devices, err := getAvailableDevices(ctx)
 	if err != nil {
 		return "", "", fmt.Errorf("fetching device manifest: %w", err)
@@ -785,7 +632,7 @@ func pickDeviceTypeAndGetLatestOTA(storageMedium string, nightly bool) (string, 
 			return "", "", err
 		}
 
-		otaURL, latestVer, err := getLatestOTAInfoForDeviceTypeContext(ctx, key, storageMedium, nightly)
+		otaURL, latestVer, err := osimage.LatestOTA(ctx, key, storageMedium, nightly)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, tui.WarningMessage(fmt.Sprintf("Could not get the update for %s: %v.", names[key], err)))
 			fmt.Fprintln(os.Stderr, "Choose it again to retry, or choose another device type.")
@@ -887,10 +734,6 @@ func waitForDeviceOnline(ctx context.Context, prior *grpcclient.AgentConnection)
 	_, spinErr := finalModel.(tui.SpinnerModel).Result()
 	return spinErr
 }
-
-// osUpdateResultMaxAge guards against mistaking a record left over from a
-// previous update attempt for the one that just completed.
-const osUpdateResultMaxAge = 30 * time.Minute
 
 // applyOSUpdate streams the update to conn's agent. recordCleared reports
 // whether that agent drops its old status record once the update installs,
@@ -1017,95 +860,16 @@ func retryOSUpdateOutcome(resp *agentpb.GetOSUpdateStatusResponse, rpcErr error,
 	return rpcErr != nil || !usableOSUpdateOutcomeSince(resp, now, baseline)
 }
 
+func (b osUpdateBaseline) evidence() osupdate.Baseline {
+	return osupdate.Baseline{RecordCleared: b.recordCleared, PreVersion: b.preVersion, ResultAtUnix: b.resultAtUnix, BootedSlot: b.bootedSlot}
+}
+
 func usableOSUpdateOutcomeSince(resp *agentpb.GetOSUpdateStatusResponse, now time.Time, baseline osUpdateBaseline) bool {
-	// Agents that clear the previous receipt can report a fresh result even
-	// when the device clock is behind the CLI or moved backwards during boot.
-	clearedResult := baseline.recordCleared && baseline.preVersion != "" &&
-		resp.GetOldOsVersion() == baseline.preVersion && resp.GetHasResult() &&
-		resp.GetOutcome() != agentpb.GetOSUpdateStatusResponse_OUTCOME_UNSPECIFIED
-	if (!usableOSUpdateOutcome(resp, now) && !clearedResult) ||
-		(baseline.resultAtUnix != 0 && (resp.GetCreatedAtUnix() == baseline.resultAtUnix ||
-			(!clearedResult && resp.GetCreatedAtUnix() < baseline.resultAtUnix))) {
-		return false
-	}
-	// A/B OTA installs the inactive slot. A still-booted old slot alongside a
-	// committed record is contradictory, even when both images share a version.
-	if resp.GetOutcome() == agentpb.GetOSUpdateStatusResponse_OUTCOME_COMMITTED &&
-		baseline.bootedSlot != "" && resp.GetEngineStatus().GetCurrentSlot() != "" &&
-		resp.GetEngineStatus().GetCurrentSlot() == baseline.bootedSlot {
-		return false
-	}
-	return true
+	return baseline.evidence().Fresh(resp, now)
 }
 
-// A successful A/B install writes the inactive slot, then boots and commits
-// it. Some fielded devices retain an old agent result record even after the
-// updater has committed the new slot. For a same-version image, a changed,
-// booted updater slot with no pending work is sufficient independent evidence
-// that this install succeeded. The U-Boot connector does not report rootfs
-// health, so also require its bootloader to have disarmed the trial and pinned
-// the running slot. The updater can clear pending state after MarkGood fails.
-// Require an unambiguous A/B snapshot;
-// a changed version alone follows the existing fallback below.
 func verifiedSameVersionSlotSwitch(resp *agentpb.GetOSUpdateStatusResponse, rpcErr error, preVersion, postVersion string, baseline osUpdateBaseline) bool {
-	if rpcErr != nil || preVersion == "" || preVersion != postVersion ||
-		(baseline.bootedSlot != "A" && baseline.bootedSlot != "B") {
-		return false
-	}
-	engine := resp.GetEngineStatus()
-	if engine == nil || engine.GetPending() != nil || engine.GetCurrentSlot() == "" ||
-		engine.GetCurrentSlot() == baseline.bootedSlot {
-		return false
-	}
-	if engine.GetConnector() == "ubootenv" && !verifiedUBootCommit(engine) {
-		return false
-	}
-	want := "A"
-	if baseline.bootedSlot == "A" {
-		want = "B"
-	}
-	if engine.GetCurrentSlot() != want {
-		return false
-	}
-	if len(engine.GetSlots()) != 2 {
-		return false
-	}
-	bootedCount := 0
-	targetHealthy := false
-	seen := make(map[string]bool, 2)
-	for _, slot := range engine.GetSlots() {
-		name := slot.GetSlot()
-		if (name != "A" && name != "B") || seen[name] {
-			return false
-		}
-		seen[name] = true
-		if slot.GetBooted() {
-			bootedCount++
-		}
-		if slot.GetSlot() == want && slot.GetBooted() &&
-			(slot.GetRootfsHealth() == "normal" ||
-				(engine.GetConnector() == "ubootenv" && slot.GetRootfsHealth() == "")) {
-			targetHealthy = true
-		}
-	}
-	return seen["A"] && seen["B"] && bootedCount == 1 && targetHealthy
-}
-
-// U-Boot has no per-slot rootfs health field. Its environment must confirm
-// both that the trial is disarmed and that the next boot selects this slot.
-// Missing or unknown diagnostics cannot establish a committed boot.
-func verifiedUBootCommit(engine *agentpb.OSUpdateEngineStatus) bool {
-	var bootSlot string
-	switch engine.GetCurrentSlot() {
-	case "A":
-		bootSlot = "0"
-	case "B":
-		bootSlot = "1"
-	default:
-		return false
-	}
-	diagnostics := engine.GetDiagnostics()
-	return diagnostics["wendyos_upgrade_available"] == "0" && diagnostics["wendyos_boot_slot"] == bootSlot
+	return baseline.evidence().VerifiedSlotSwitch(resp, rpcErr, preVersion, postVersion)
 }
 
 func evaluateOSUpdateOutcomeSince(resp *agentpb.GetOSUpdateStatusResponse, rpcErr error,
@@ -1124,12 +888,6 @@ func evaluateOSUpdateOutcomeSince(resp *agentpb.GetOSUpdateStatusResponse, rpcEr
 	return evaluateOSUpdateOutcome(nil, rpcErr, preVersion, postVersion, postBuild, false, now)
 }
 
-func usableOSUpdateOutcome(resp *agentpb.GetOSUpdateStatusResponse, now time.Time) bool {
-	return resp.GetHasResult() &&
-		resp.GetOutcome() != agentpb.GetOSUpdateStatusResponse_OUTCOME_UNSPECIFIED &&
-		now.Sub(time.Unix(resp.GetCreatedAtUnix(), 0)) <= osUpdateResultMaxAge
-}
-
 // evaluateOSUpdateOutcome turns the device's update-status report (or the
 // failure to obtain one) into a user-facing message and an error when the
 // update failed or a same-version result cannot be verified. postUpdateOSBuild
@@ -1143,13 +901,8 @@ func evaluateOSUpdateOutcome(
 	recordCleared bool,
 	now time.Time,
 ) (string, error) {
-	// Record age uses the device clock, which an offline device cannot sync, so
-	// a cleared record is trusted instead when it starts from this update's
-	// version; one an earlier update left behind starts elsewhere.
-	thisUpdate := recordCleared && preUpdateOSVersion != "" && resp.GetOldOsVersion() == preUpdateOSVersion
-	usable := rpcErr == nil && resp.GetHasResult() &&
-		resp.GetOutcome() != agentpb.GetOSUpdateStatusResponse_OUTCOME_UNSPECIFIED &&
-		(thisUpdate || now.Sub(time.Unix(resp.GetCreatedAtUnix(), 0)) <= osUpdateResultMaxAge)
+	baseline := osupdate.Baseline{RecordCleared: recordCleared, PreVersion: preUpdateOSVersion}
+	usable := rpcErr == nil && baseline.Fresh(resp, now)
 
 	if !usable {
 		// The device cannot report healthcheck results for this update — the
@@ -1184,7 +937,7 @@ func evaluateOSUpdateOutcome(
 				return "Warning: the health gate recorded a commit but the updater still reports a pending update.",
 					errors.New("OS update status still has a pending update")
 			}
-			if engine.GetConnector() == "ubootenv" && !verifiedUBootCommit(engine) {
+			if engine.GetConnector() == "ubootenv" && !osupdate.VerifiedUBootCommit(engine) {
 				return "The health gate recorded a commit, but U-Boot confirmation of the running slot could not be verified; check `wendy os update-status`.",
 					errors.New("OS update outcome unverified; U-Boot slot confirmation is missing or contradictory")
 			}
@@ -1461,74 +1214,16 @@ func sortedKeys(m map[string]string) []string {
 	return keys
 }
 
-// osRollbackReason classifies why an OS update was rolled back. The CLI used to
-// state "critical services failed healthchecks" for every rollback, which is
-// false whenever the update backend runs its own health gate: wendyos-update's
-// boot verifier marks a deployment failed *before* commit when the new slot
-// never booted, so /etc/wendyos-update/health.d never runs at all. Reporting a
-// healthcheck failure then points the reader at the wrong layer entirely
-// (WDY-2200).
-type osRollbackReason int
+type osRollbackReason = osupdate.RollbackReason
 
 const (
-	// rollbackReasonUnknown: the record does not say why. The CLI reports the
-	// rollback and the captured reason without naming a cause of its own.
-	rollbackReasonUnknown osRollbackReason = iota
-	// rollbackReasonHealthchecks: a critical service failed, so the agent's own
-	// CheckAll rejected the update. This is a genuine healthcheck failure.
-	rollbackReasonHealthchecks
-	// rollbackReasonNotBooted: the new OS never produced a healthy boot — the
-	// firmware fell back to the old slot, or the deployment was already marked
-	// failed — so no healthcheck was ever reached.
-	rollbackReasonNotBooted
+	rollbackReasonUnknown      = osupdate.Unknown
+	rollbackReasonHealthchecks = osupdate.Healthchecks
+	rollbackReasonNotBooted    = osupdate.NotBooted
 )
 
-// updaterNeverBootedMarkers are substrings of a wendyos-update commit rejection
-// that mean the new slot never booted. They are matched on the note because the
-// exit code cannot distinguish these cases: the CLI contract's exit 4 covers
-// both platform-verification and health.d failures, while an already-marked-
-// failed deployment exits 1. An unmatched note yields rollbackReasonUnknown,
-// which asserts nothing — the property that matters is that the CLI never claims
-// a healthcheck failure it cannot substantiate.
-//
-// A structured reason field on the agent's status response would remove this
-// matching entirely; until then, matching the note keeps every already-deployed
-// agent honest, because they all report it.
-var updaterNeverBootedMarkers = []string{
-	"is marked failed",  // engine.Commit: pending update <x> is marked failed
-	"firmware fallback", // engine.Commit / VerifyBoot: booted slot != target slot
-	"never swapped",     // engine.Commit: written but never swapped
-}
-
-// updaterHealthcheckMarker matches engine.HookError for the gating health phase,
-// which formats as `health hook "<name>" failed: <err>`. The delegated path
-// reports no per-service results, so without this a genuine
-// /etc/wendyos-update/health.d rejection would fall through to
-// rollbackReasonUnknown and discard the one thing the record does establish.
-const updaterHealthcheckMarker = "health hook"
-
-// classifyOSRollback determines why an update was rolled back. A failed service
-// is decisive: only the agent-run CheckAll path populates service results, and
-// it records only failures it actually observed. The never-booted markers are
-// checked before the health marker because the boot verifier marks a deployment
-// failed before commit ever reaches health.d, so a record carrying both is a
-// never-booted one.
 func classifyOSRollback(services []*agentpb.GetOSUpdateStatusResponse_ServiceResult, note string) osRollbackReason {
-	for _, svc := range services {
-		if svc.GetStatus() == agentpb.GetOSUpdateStatusResponse_ServiceResult_STATUS_FAILED {
-			return rollbackReasonHealthchecks
-		}
-	}
-	lowered := strings.ToLower(note)
-	for _, marker := range updaterNeverBootedMarkers {
-		if strings.Contains(lowered, marker) {
-			return rollbackReasonNotBooted
-		}
-	}
-	if strings.Contains(lowered, updaterHealthcheckMarker) {
-		return rollbackReasonHealthchecks
-	}
-	return rollbackReasonUnknown
+	return osupdate.ClassifyRollback(services, note)
 }
 
 // rolledBackError is the exit error for a rolled-back update, worded to match
@@ -1669,40 +1364,11 @@ func drainOSUpdateStream(stream agentpb.WendyAgentService_UpdateOSClient) error 
 	})
 }
 
-// errOSUpdateLostAfterInstall reports a stream that broke after the device said
-// the install was done: the update is staged and the device is rebooting.
-var errOSUpdateLostAfterInstall = errors.New("OS update stream lost after the install finished")
+var errOSUpdateLostAfterInstall = osupdate.ErrLostAfterInstall
 
-// receiveOSUpdate reads an UpdateOS stream until Completed or Failed, passing
-// each progress frame to onProgress.
-func receiveOSUpdate(stream agentpb.WendyAgentService_UpdateOSClient, onProgress func(phase string, percent int32)) error {
-	installed := false
-	for {
-		resp, err := stream.Recv()
-		if err == io.EOF {
-			return fmt.Errorf("OS update stream ended without completion: %w", io.ErrUnexpectedEOF)
-		}
-		if err != nil {
-			// Agents that reboot straight after the last frames can lose them.
-			if installed && status.Code(err) == codes.Unavailable {
-				return fmt.Errorf("%w: %w", errOSUpdateLostAfterInstall, err)
-			}
-			return err
-		}
-		if progress := resp.GetProgress(); progress != nil {
-			onProgress(progress.GetPhase(), progress.GetPercent())
-			// wendyos-update reports done only after a successful install.
-			if phase := progress.GetPhase(); phase == "done" || phase == "finalizing" {
-				installed = true
-			}
-		}
-		if resp.GetCompleted() != nil {
-			return nil
-		}
-		if failed := resp.GetFailed(); failed != nil {
-			return fmt.Errorf("update failed: %s", failed.GetErrorMessage())
-		}
-	}
+func receiveOSUpdate(stream agentpb.WendyAgentService_UpdateOSClient, onProgress func(string, int32)) error {
+	_, err := osupdate.Receive(stream, onProgress)
+	return err
 }
 
 // phaseLabel converts an update-progress phase string to a user-friendly

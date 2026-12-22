@@ -11,11 +11,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/osimage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -469,7 +470,7 @@ func stageFromDir(ctx context.Context, conn *grpcclient.AgentConnection, install
 // is computed here so the agent can verify what it received, exactly as
 // `drivers install --file` does.
 func stageLocalRebuild(ctx context.Context, conn *grpcclient.AgentConnection, name, path, targetKernel string) error {
-	sum, err := sha256File(path)
+	sum, err := osimage.SHA256File(path)
 	if err != nil {
 		return err
 	}

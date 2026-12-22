@@ -4,11 +4,10 @@ package commands
 
 import (
 	"context"
+	"github.com/wendylabsinc/wendy/go/onboarding"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/wendylabsinc/wendy/go/internal/cli/onboarding"
 )
 
 const orangePi5ProDeviceType = "orange-pi-5-pro"

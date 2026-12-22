@@ -2,13 +2,12 @@ package mcp
 
 import (
 	"context"
-	"testing"
-
 	"github.com/mark3labs/mcp-go/server"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/cli/onboarding"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/onboarding"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"testing"
 )
 
 func TestInstallationToolsWorkBeforeDeviceConnection(t *testing.T) {

@@ -3,14 +3,14 @@ package mcp
 import (
 	"context"
 	"fmt"
-	"io"
+
 	"strings"
 
+	"errors"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/wendylabsinc/wendy/go/osupdate"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 func (s *mcpServer) registerOSTools(srv *server.MCPServer) {
@@ -95,40 +95,25 @@ func (s *mcpServer) handleOSUpdate(ctx context.Context, req mcpgo.CallToolReques
 
 	tok := progressToken(req)
 	var sb strings.Builder
-	installed := false
-	for done := false; !done; {
-		resp, err := stream.Recv()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			// Agents that reboot straight after the last frames can lose them.
-			if installed && status.Code(err) == codes.Unavailable {
-				sb.WriteString("connection lost after the install finished — the device is rebooting; check os_update_status once it is back\n")
-				break
-			}
-			return errResult(codeFromGRPC(err), grpcErrString(err)), nil
-		}
-		switch resp.ResponseType.(type) {
-		case *agentpb.UpdateOSResponse_Progress_:
-			p := resp.GetProgress()
-			sb.WriteString(fmt.Sprintf("[%s] %d%%\n", p.GetPhase(), p.GetPercent()))
-			reportProgress(ctx, tok, float64(p.GetPercent()), 100, fmt.Sprintf("[%s] %d%%", p.GetPhase(), p.GetPercent()))
-			if p.GetPhase() == "done" || p.GetPhase() == "finalizing" {
-				installed = true
-			}
-		case *agentpb.UpdateOSResponse_Completed_:
-			c := resp.GetCompleted()
-			if c.GetRebootRequired() {
-				sb.WriteString("update complete — reboot required\n")
-			} else {
-				sb.WriteString("update complete\n")
-			}
-			// The agent reboots instead of ending the stream.
-			done = true
-		case *agentpb.UpdateOSResponse_Failed_:
-			return errResultf(errCodeInternal, "update failed: %s", resp.GetFailed().GetErrorMessage()), nil
-		}
+	done, err := osupdate.Receive(stream, func(phase string, percent int32) {
+		label := fmt.Sprintf("[%s] %d%%", phase, percent)
+		sb.WriteString(label + "\n")
+		reportProgress(ctx, tok, float64(percent), 100, label)
+	})
+	var failed *osupdate.Failed
+	switch {
+	case errors.Is(err, osupdate.ErrLostAfterInstall):
+		sb.WriteString("connection lost after the install finished — the device is rebooting; check os_update_status once it is back\n")
+	case errors.Is(err, osupdate.ErrMissingCompletion):
+	// Older MCP agents may end the stream without a completion frame.
+	case errors.As(err, &failed):
+		return errResult(errCodeInternal, failed.Error()), nil
+	case err != nil:
+		return errResult(codeFromGRPC(err), grpcErrString(err)), nil
+	case done.GetRebootRequired():
+		sb.WriteString("update complete — reboot required\n")
+	default:
+		sb.WriteString("update complete\n")
 	}
 	out := sb.String()
 	if out == "" {

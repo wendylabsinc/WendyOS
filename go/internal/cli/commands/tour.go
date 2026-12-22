@@ -6,6 +6,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
+	"github.com/wendylabsinc/wendy/go/internal/shared/bootcheck"
+	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/onboarding"
 	"io"
 	"net"
 	"os"
@@ -15,17 +26,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/cli/analytics"
-	"github.com/wendylabsinc/wendy/go/internal/cli/onboarding"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
-	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
 
 // ─── phases ──────────────────────────────────────────────────────────────────
@@ -1887,7 +1887,7 @@ func (m tourWizardModel) cmdDiscoveryCheck() tea.Cmd {
 				opts.OSVersion = m.selected.LatestVersion
 				opts.DeviceType = m.selected.Key
 			}
-			v, err := onboarding.Verify(ctx, opts, connectMCPDevice)
+			v, err := bootcheck.Verify(ctx, opts, connectMCPDevice)
 			if err == nil && v.Verified {
 				return tourDiscoveryFoundMsg{addr: address, name: target}
 			}
@@ -1904,7 +1904,7 @@ func (m tourWizardModel) cmdDiscoveryCheck() tea.Cmd {
 					opts.OSVersion = m.selected.LatestVersion
 					opts.DeviceType = m.selected.Key
 				}
-				v, e := onboarding.Verify(parent, opts, connectMCPDevice)
+				v, e := bootcheck.Verify(parent, opts, connectMCPDevice)
 				if e == nil && v.Verified {
 					return tourDiscoveryFoundMsg{addr: opts.Address, name: d.DisplayName}
 				}
