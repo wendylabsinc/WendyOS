@@ -321,7 +321,7 @@ old token-based metric, and results need not match it.
 Excluded are removed lines, `_test.go`, `testdata`, the repository's
 `go/internal/testfixture/` test helpers, generated files (header or
 `linguist-generated` attribute), nonproduction paths and test-only hooks. The
-Closed-device CLI test helper (`go/internal/cli/closedtest/closedtest.go`) is
+Closed-device test helper (`go/internal/shared/closedtest/closedtest.go`) is
 excluded when absent from the measured binaries. Production `go/` paths such as
 simulator code stay eligible. Changed eligible files absent from the measured
 build are explicitly incomplete. No eligible blocks means **Not applicable**,

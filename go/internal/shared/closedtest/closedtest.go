@@ -1,4 +1,4 @@
-// Package closedtest runs an agent's access surface for CLI tests: the real
+// Package closedtest runs an agent's access surface for client tests: the real
 // trusted-key TLS listener of a Closed device on port+1, its plaintext
 // listener on port, the role check in front of both, and the real access
 // service. Only tests import it.
