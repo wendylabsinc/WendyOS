@@ -4,14 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/wendylabsinc/wendy/go/deploy"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -404,7 +405,11 @@ func waitReadyAfterDetachedStart(ctx context.Context, conn *grpcclient.AgentConn
 		noteInterruptedApp(ctx, appCfg.ContainerName(), interruptedAppLeftRunning, nil)
 		return out.err
 	}
-	reportWaitReadyOutcome(ctx, appCfg, out, true)
+	if opts.issueReceipt != nil {
+		opts.issueReceipt(deploy.Receipt{Status: out.Status, App: out.App, Readiness: out.Readiness, URL: out.URL, ExitCode: out.ExitCode, TerminationReason: out.TerminationReason, Message: out.Message})
+	} else {
+		reportWaitReadyOutcome(ctx, appCfg, out, true)
+	}
 	return out.err
 }
 
@@ -418,13 +423,7 @@ func waitReadyAfterDetachedStart(ctx context.Context, conn *grpcclient.AgentConn
 // the app exits or the process does. A variable so tests can see whether a
 // run drains.
 var drainDetachedStartOutput = func(stream containerOutputStream) {
-	go func() {
-		for {
-			if _, err := stream.Recv(); err != nil {
-				return
-			}
-		}
-	}()
+	go deploy.Drain(stream)
 }
 
 // readinessGate is --wait-ready for an attached run: the check runs beside the

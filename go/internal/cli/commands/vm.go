@@ -16,6 +16,7 @@ import (
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
+	"github.com/wendylabsinc/wendy/go/simulator"
 )
 
 func newVMCmd() *cobra.Command {
@@ -692,27 +693,8 @@ func vmListArch(st vm.Status) string {
 // vmStateLabel distinguishes a VM that is booting from one that is up: the run
 // lock is taken before the emulator has a pid, and a reader must not mistake
 // that window for a stale record.
-func vmStateLabel(st vm.Status) string {
-	switch {
-	case !st.Running:
-		return "stopped"
-	case st.State.PID == 0:
-		return "starting"
-	default:
-		return "running"
-	}
-}
-
-// vmAddress is where the guest agent answers, which only user-mode VMs forward.
-// vmAddress returns the forwarded agent address, or empty when the VM has
-// none. Empty rather than a display dash: both callers that treat it as data
-// had to recognise and undo the dash first.
-func vmAddress(st vm.Status) string {
-	if !st.Running || st.State.AgentPort == 0 {
-		return ""
-	}
-	return fmt.Sprintf("127.0.0.1:%d", st.State.AgentPort)
-}
+func vmStateLabel(st vm.Status) string { return simulator.StateLabel(st) }
+func vmAddress(st vm.Status) string    { return simulator.Address(st) }
 
 type vmListEntry struct {
 	Name    string `json:"name"`

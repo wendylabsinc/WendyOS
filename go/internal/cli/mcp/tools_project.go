@@ -3,6 +3,8 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"github.com/wendylabsinc/wendy/go/deploy"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"path/filepath"
 	"strings"
 	"time"
@@ -55,6 +57,8 @@ type ProjectValidation struct {
 }
 
 type ProjectBackend struct {
+	// Run borrows the selected agent for this call. It may not close it.
+	Run      func(context.Context, *grpcclient.AgentConnection, deploy.Request) (*deploy.Receipt, error)
 	Validate func(context.Context, ProjectValidationOptions) (*ProjectValidation, error)
 	// WaitReadyUnsupported reports why `wendy run --wait-ready` would refuse
 	// the project, or nil when it can wait. run consults it only when the

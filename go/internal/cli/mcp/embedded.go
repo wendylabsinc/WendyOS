@@ -9,6 +9,8 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 )
 
+type embeddedRunKey struct{}
+
 // Embedded starts the same protocol and tool catalog without stdio or a child
 // process. The caller must close it before releasing its device session.
 func (s *mcpServer) Embedded(ctx context.Context) (*server.MCPServer, func(), error) {
@@ -18,7 +20,7 @@ func (s *mcpServer) Embedded(ctx context.Context) (*server.MCPServer, func(), er
 	}
 	srv.Use(func(next server.ToolHandlerFunc) server.ToolHandlerFunc {
 		return func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
-			return next(cloudrequest.WithLocalMCP(ctx), req)
+			return next(context.WithValue(cloudrequest.WithLocalMCP(ctx), embeddedRunKey{}, true), req)
 		}
 	})
 	life, cancel := context.WithCancel(ctx)

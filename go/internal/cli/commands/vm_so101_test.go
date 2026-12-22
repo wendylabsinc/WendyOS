@@ -28,11 +28,11 @@ func TestSO101ConfigureDoesNotBootAndPinsOwnRuntime(t *testing.T) {
 		t.Fatalf("configuration booted VM: %v", err)
 	}
 	state := robotTestStatus("arm", profile)
-	if err := state.matches("arm", profile); err != nil {
+	if err := state.Matches("arm", profile); err != nil {
 		t.Fatal(err)
 	}
 	state.RobotKind = vm.RobotKindGo2
-	if err := state.matches("arm", profile); err == nil {
+	if err := state.Matches("arm", profile); err == nil {
 		t.Fatal("accepted foreign robot")
 	}
 	info := readSimulatorRobots(context.Background(), []vm.Status{{Name: "arm"}})
