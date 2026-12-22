@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/camera"
+	"github.com/wendylabsinc/wendy/go/deviceclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/streamreason"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
@@ -26,6 +28,10 @@ func TestFailures(t *testing.T) {
 		{streamreason.New(codes.Unauthenticated, "IP", streamreason.IPCameraNoCredentials, map[string]string{"device_id": "0"}), "cameraCredentials"},
 		{streamreason.New(codes.Unavailable, "restart", streamreason.CameraProducerRestarted, nil), "restart"},
 		{status.Error(codes.Unavailable, "lost"), "disconnected"}, {io.EOF, "disconnected"},
+		{deviceclient.ErrDeviceAmbiguous, "ambiguous"}, {deviceclient.ErrDeviceMissing, "missing"},
+		{deviceclient.ErrInvalid, "invalid"}, {status.Error(codes.InvalidArgument, "invalid"), "invalid"},
+		{errors.Join(deviceclient.ErrStorage, context.Canceled), "storage"},
+		{syscall.ECONNRESET, "disconnected"}, {context.DeadlineExceeded, "disconnected"},
 		{camera.ErrAmbiguous, "ambiguous"}, {camera.ErrNotFound, "missing"}, {context.Canceled, "closed"},
 	} {
 		if got := Failure(fmt.Errorf("recv: %w", tc.err)); got != tc.want {
@@ -93,5 +99,69 @@ func TestDeviceCloseInterruptsBothReadsOnBorrowedConnection(t *testing.T) {
 	}
 	if _, e = d.Cameras(ctx); !errors.Is(e, context.Canceled) {
 		t.Fatal(e)
+	}
+}
+
+func TestOpenContextDetachesSetup(t *testing.T) {
+	d := New(nil, nil)
+	defer d.Close()
+	d.video = live{started: make(chan struct{})}
+	setup, done := context.WithCancel(t.Context())
+	defer done()
+	lifetime, closeStream := context.WithCancel(t.Context())
+	defer closeStream()
+	s, err := d.OpenContext(setup, lifetime, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	done()
+	if err := s.ctx.Err(); err != nil {
+		t.Fatalf("setup canceled live stream: %v", err)
+	}
+	if _, err := d.OpenContext(setup, lifetime, ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("accepted canceled setup: %v", err)
+	}
+	closeStream()
+	if _, err := s.Next(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("lifetime did not stop stream: %v", err)
+	}
+}
+
+type opening struct{ live }
+
+func (l opening) StreamVideo(ctx context.Context, _ *pb.StreamVideoRequest, _ ...grpc.CallOption) (grpc.ServerStreamingClient[pb.VideoFrame], error) {
+	close(l.started)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestOpenContextInterruptsStreamCreation(t *testing.T) {
+	d := New(nil, nil)
+	defer d.Close()
+	started := make(chan struct{})
+	d.video = opening{live{started: started}}
+	setup, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	lifetime, done := context.WithTimeout(t.Context(), 3*time.Second)
+	defer done()
+	result := make(chan error, 1)
+	go func() {
+		_, err := d.OpenContext(setup, lifetime, "")
+		result <- err
+	}()
+	select {
+	case <-started:
+		cancel()
+	case <-lifetime.Done():
+		t.Fatal("never started")
+	}
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-lifetime.Done():
+		t.Fatal("setup cancellation did not interrupt stream creation")
 	}
 }
