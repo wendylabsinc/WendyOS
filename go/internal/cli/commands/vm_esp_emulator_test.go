@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/litesim"
 )
 
 func TestESPEmulatorInstallation(t *testing.T) {
@@ -33,17 +35,17 @@ func TestESPEmulatorInstallation(t *testing.T) {
 		{name: "missing binary", os: "linux", arch: "amd64", yes: true, missing: true, wantInstall: true, wantError: "not executable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			look, install, dir, interactive, confirm := espEmulatorLookPath, installESPEmulatorFn, espEmulatorDir, isInteractiveTerminalFn, confirmFn
+			look, install, dir, interactive, confirm := emulator.LookPath, emulator.Install, emulator.Dir, isInteractiveTerminalFn, confirmFn
 			yes, json := vmAssumeYes, jsonOutput
 			t.Cleanup(func() {
-				espEmulatorLookPath, installESPEmulatorFn, espEmulatorDir, isInteractiveTerminalFn, confirmFn = look, install, dir, interactive, confirm
+				emulator.LookPath, emulator.Install, emulator.Dir, isInteractiveTerminalFn, confirmFn = look, install, dir, interactive, confirm
 				vmAssumeYes, jsonOutput = yes, json
 			})
 			root := t.TempDir()
 			managed := filepath.Join(root, "esp-emu")
 			installed, prompted := false, false
-			espEmulatorDir = func() (string, error) { return root, nil }
-			espEmulatorLookPath = func(s string) (string, error) {
+			emulator.Dir = func() (string, error) { return root, nil }
+			emulator.LookPath = func(s string) (string, error) {
 				if s == "esp-emu" && tc.existing == "path" {
 					return "/usr/local/bin/esp-emu", nil
 				}
@@ -61,14 +63,14 @@ func TestESPEmulatorInstallation(t *testing.T) {
 				}
 				return tc.accept
 			}
-			installESPEmulatorFn = func(context.Context, string) error {
+			emulator.Install = func(context.Context, string) error {
 				installed = true
 				if tc.fail {
 					return errors.New("download failed")
 				}
 				return nil
 			}
-			path, err := ensureESPEmulatorForHost(context.Background(), tc.os, tc.arch)
+			path, err := emulator.Ensure(context.Background(), tc.os, tc.arch)
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(tc.wantError)) {
 					t.Fatalf("error: %v", err)
@@ -114,7 +116,7 @@ func TestESPEmulatorInstallerRejectsUntrustedScript(t *testing.T) {
 				}
 				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body)), Header: make(http.Header)}, nil
 			})
-			if err := installESPEmulator(context.Background(), filepath.Join(root, "bin")); err == nil || !strings.Contains(err.Error(), tc.wantError) {
+			if err := litesim.InstallESPEmulator(context.Background(), filepath.Join(root, "bin")); err == nil || !strings.Contains(err.Error(), tc.wantError) {
 				t.Fatalf("install error = %v, want %q", err, tc.wantError)
 			}
 			if !requested {

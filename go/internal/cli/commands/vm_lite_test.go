@@ -6,16 +6,16 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/cli/liteprompt"
-	"io"
+	"github.com/wendylabsinc/wendy/go/internal/shared/litefirmware"
+	"github.com/wendylabsinc/wendy/go/internal/shared/litesim"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
+	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/litebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
@@ -26,9 +26,9 @@ func liteTestImage() []byte {
 	b := bytes.Repeat([]byte{0xff}, 0x10000)
 	b[0] = 0xe9
 	binary.LittleEndian.PutUint16(b[12:14], 13)
-	p := b[espPartTableOffset : espPartTableOffset+espPartEntrySize]
+	p := b[litefirmware.TableOffset : litefirmware.TableOffset+litefirmware.EntrySize]
 	clear(p)
-	binary.LittleEndian.PutUint16(p, espPartMagic)
+	binary.LittleEndian.PutUint16(p, litefirmware.EntryMagic)
 	p[2] = 1
 	binary.LittleEndian.PutUint32(p[4:], 0xf000)
 	binary.LittleEndian.PutUint32(p[8:], 0x1000)
@@ -49,9 +49,9 @@ func liteTestNativeImage() []byte {
 		{"ota_0", 0, 0x10, 0x10000, 0x1000},
 		{"ota_1", 0, 0x11, 0x11000, 0x1000},
 	} {
-		p := b[espPartTableOffset+(i+1)*espPartEntrySize : espPartTableOffset+(i+2)*espPartEntrySize]
+		p := b[litefirmware.TableOffset+(i+1)*litefirmware.EntrySize : litefirmware.TableOffset+(i+2)*litefirmware.EntrySize]
 		clear(p)
-		binary.LittleEndian.PutUint16(p, espPartMagic)
+		binary.LittleEndian.PutUint16(p, litefirmware.EntryMagic)
 		p[2], p[3] = part.typ, part.subtype
 		binary.LittleEndian.PutUint32(p[4:], part.offset)
 		binary.LittleEndian.PutUint32(p[8:], part.size)
@@ -239,15 +239,7 @@ func TestLiteSimulatorBuildValues(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c, err := litebuild.NewConfigurator(m, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.Given, err = liteSimulatorGiven(m, src, profile)
-		if err != nil {
-			return m, nil, err
-		}
-		res, err := c.Run(&liteSimulatorPrompter{TUIPrompter: liteprompt.TUIPrompter{Out: io.Discard}, src: src, profile: profile})
+		res, err := litefirmware.ConfigureSimulator(m, src, profile, nil)
 		return m, res, err
 	}
 
@@ -258,19 +250,19 @@ func TestLiteSimulatorBuildValues(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", profile, err)
 		}
-		b, err := liteBuildSteps(m, res)
-		if err != nil || b.chip != vm.LiteChip {
+		b, err := litefirmware.Steps(m, res)
+		if err != nil || b.Chip != vm.LiteChip {
 			t.Fatalf("%s: build: %+v, %v", profile, b, err)
 		}
-		if err := checkLiteSimulatorChip(src, profile, b.chip); err != nil {
+		if err := litefirmware.CheckSimulatorChip(src, profile, b.Chip); err != nil {
 			t.Fatalf("%s: %v", profile, err)
 		}
 		// wendy_net=false is a value of the profile, but the custom board
 		// rule sets it: it is not an input.
 		want := []string{"board=custom", "chip=esp32c6", "flash_size=8MiB", "app_type=" + appType,
 			"sensor_link_av=false", "cloud_tunnel=false", "chain_algorithm=ecdsa_p256"}
-		if !slices.Equal(b.configure, want) {
-			t.Fatalf("%s: configure.py arguments %v, want %v", profile, b.configure, want)
+		if !slices.Equal(b.Configure, want) {
+			t.Fatalf("%s: configure.py arguments %v, want %v", profile, b.Configure, want)
 		}
 		if len(res.Solution.Warnings) != 0 {
 			t.Errorf("%s: the profile gives warning %s", profile, res.Solution.Warnings[0].Warning.ID)
@@ -293,7 +285,7 @@ func TestLiteSimulatorBuildValues(t *testing.T) {
 	}
 
 	// A profile for a chip that esp-emu does not emulate.
-	err = checkLiteSimulatorChip(src, vm.ProfileWendyLiteNative, "esp32s3")
+	err = litefirmware.CheckSimulatorChip(src, vm.ProfileWendyLiteNative, "esp32s3")
 	if err == nil || !strings.Contains(err.Error(), "the profile gives chip esp32s3, but the simulator emulates an esp32c6") {
 		t.Fatalf("got %v", err)
 	}
@@ -302,7 +294,7 @@ func TestLiteSimulatorBuildValues(t *testing.T) {
 func TestLiteFlashPrivateConfiguration(t *testing.T) {
 	input := liteTestImage()
 	original := bytes.Clone(input)
-	b, err := prepareLiteFlash("test-lite", input)
+	b, err := litesim.PrepareFlash("test-lite", input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,11 +318,11 @@ func TestLiteFlashPrivateConfiguration(t *testing.T) {
 	for _, mutate := range []func([]byte){
 		func(b []byte) { b[0] = 0 },
 		func(b []byte) { b[12] = 9 },
-		func(b []byte) { binary.LittleEndian.PutUint32(b[espPartTableOffset+4:], 0xfffffff0) },
+		func(b []byte) { binary.LittleEndian.PutUint32(b[litefirmware.TableOffset+4:], 0xfffffff0) },
 	} {
 		bad := bytes.Clone(input)
 		mutate(bad)
-		if _, err := prepareLiteFlash("test-lite", bad); err == nil {
+		if _, err := litesim.PrepareFlash("test-lite", bad); err == nil {
 			t.Fatal("invalid firmware accepted")
 		}
 	}
@@ -411,11 +403,11 @@ func TestLiteNativeSimulatorFirmware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	slot, err := flash.findPartition("ota_0")
+	slot, err := flash.FindPartition("ota_0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	nextSlot, err := flash.findPartition("ota_1")
+	nextSlot, err := flash.FindPartition("ota_1")
 	if err != nil {
 		t.Fatal(err)
 	}
