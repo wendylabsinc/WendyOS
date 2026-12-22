@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/browserauth"
+	"github.com/wendylabsinc/wendy/go/internal/shared/browserauth"
 )
 
 func TestLocalCLIReporterDoesNotAttemptPrivateIPCInBrowser(t *testing.T) {

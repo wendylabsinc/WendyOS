@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 // App controls, inventory reads and pairing scans use the committed device connection

@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/browserauth"
-	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/browserauth"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 )
 
 type doerFunc func(*http.Request) (*http.Response, error)

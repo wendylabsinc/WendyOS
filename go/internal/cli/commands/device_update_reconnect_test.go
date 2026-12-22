@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 // A cloud-tunnel connection carries a Reconnect closure pinned to the exact

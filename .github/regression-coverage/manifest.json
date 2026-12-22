@@ -1912,7 +1912,7 @@
           "tests": [
             ".github/scripts/test-linklocal-multi-interface.sh",
             ".github/scripts/linklocal_multi_interface_test.py",
-            "go/internal/cli/linklocal/multi_interface_linux_test.go"
+            "go/internal/shared/linklocal/multi_interface_linux_test.go"
           ],
           "result": "Prepared Linux private mount/network/PID namespaces with two real veth peers sharing overlapping 169.254/16 routes. Production Dial, SourceIP and Listen must retain exact device payload/source addresses, callbacks and established sessions through route reversal. Both removed-binding variants compile and require named failures. Two offline admission checks pass. Actual kernel execution is pending on hosted CI; the separate Windows binding requirement remains open. No local privileged or physical USB execution occurred."
         },
@@ -1921,7 +1921,7 @@
             ".github/scripts/test-linklocal-windows.py",
             ".github/scripts/linklocal-windows-network.ps1",
             ".github/scripts/linklocal_windows_test.py",
-            "go/internal/cli/linklocal/multi_interface_windows_test.go"
+            "go/internal/shared/linklocal/multi_interface_windows_test.go"
           ],
           "result": "Prepared hosted-only Windows fixture with two owned Wintun interfaces and real overlapping169.254/16 routes. Production Dial, SourceIP and Listen must return distinct peer data/correct local addresses, including callback and established stream behavior after route reversal. Three controls remove dialing/listening interface binding or restore wrong byte order. Twelve offline admission/lifecycle tests, normal/three-control Windows cross-compiles and PowerShell parsing pass. Guards preserve the preexisting metadata host route and all nonowned routes; refuse preexisting Wintun devices/drivers and overlapping link-local state; drain the exact Windows Job before GUID-specific cleanup. Registered in the existing Windows job. Native execution remains pending; no local driver changes or physical USB execution occurred."
         },

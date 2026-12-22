@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 	"io"
 	"net"
 	"net/http"
@@ -23,7 +24,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -334,19 +335,7 @@ func canonicalHTU(raw string) (string, error) {
 // received and assert the cnf.jkt binding locally. Cloud verifies the token
 // signature, issuer, and audience before authorizing an API request.
 func decodeJWTClaims(token string) (map[string]any, error) {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return nil, fmt.Errorf("not a compact JWS (%d segments)", len(parts))
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return nil, fmt.Errorf("decoding token payload: %w", err)
-	}
-	var claims map[string]any
-	if err := json.Unmarshal(payload, &claims); err != nil {
-		return nil, fmt.Errorf("parsing token claims: %w", err)
-	}
-	return claims, nil
+	return savedaccount.UnverifiedClaims(token)
 }
 
 // confirmationThumbprint extracts cnf.jkt from decoded claims, if present.

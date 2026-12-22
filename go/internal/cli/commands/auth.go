@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 	"io"
 	"strconv"
 	"strings"
@@ -784,10 +785,7 @@ func authStatusCertInfo(pemCert string, now time.Time) *authStatusCert {
 // authStatusEndpoint is the address `auth status` labels "Cloud:" — the
 // dashboard URL when stored, else the gRPC endpoint.
 func authStatusEndpoint(auth config.AuthConfig) string {
-	if auth.CloudDashboard != "" {
-		return auth.CloudDashboard
-	}
-	return auth.CloudGRPC
+	return savedaccount.Endpoint(auth)
 }
 
 func newAuthStatusCmd() *cobra.Command {

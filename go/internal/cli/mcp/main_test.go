@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/clouddefaults"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 )
 
 // TestMain opts the package in to plaintext cloud dials: the fake clouds these

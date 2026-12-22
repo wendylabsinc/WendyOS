@@ -36,23 +36,6 @@ func mobileMeshDiscoveryStream(ctx context.Context) <-chan discovery.LANEvent {
 	return out
 }
 
-// MobileUseAccount selects an exact saved context in the app's own sandbox.
-// Call only after joining the previous embedded broker and device connections.
-func MobileUseAccount(name, organization string) error {
-	return config.Update(func(cfg *config.Config) (bool, error) {
-		selected, ok := cfg.ContextByName(name)
-		if !ok {
-			return false, fmt.Errorf("this saved account is no longer available; sign in again")
-		}
-		if organization != "" && (len(selected.Certificates) == 0 || selected.Certificates[0].TenantUUID() != organization) {
-			return false, fmt.Errorf("sign in to this organization before joining its Wendy Net")
-		}
-		changed := cfg.CurrentContext != name
-		cfg.CurrentContext = name
-		return changed, nil
-	})
-}
-
 // DesktopMeshDevices uses the same fresh, authenticated directory as CLI
 // discovery. In particular, Lite management targets must not be filtered out.
 func DesktopMeshDevices(snapshot sessionbroker.OperatorDirectory) []DesktopDevice {

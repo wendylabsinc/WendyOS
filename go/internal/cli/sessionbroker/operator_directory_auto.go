@@ -3,7 +3,7 @@ package sessionbroker
 import (
 	"context"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 // prepareOperatorDirectory is used only by requested device/mesh discovery.

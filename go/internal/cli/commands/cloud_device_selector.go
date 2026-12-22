@@ -4,39 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
-	"strconv"
 	"strings"
 
-	"github.com/google/uuid"
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
-	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 )
 
-// A cloud selector names an asset in one organization and cloud, never a tunnel
-// address or display name.
-type cloudDeviceSelector struct {
-	Endpoint   string
-	OrgID      int32
-	AssetID    int32
-	TenantUUID string
-	AssetUUID  string
-}
+type cloudDeviceSelector cloudsession.Selector
 
-func (s cloudDeviceSelector) String() string {
-	if s.TenantUUID != "" {
-		return (&url.URL{Scheme: "cloud", Host: s.Endpoint,
-			Path: fmt.Sprintf("/tenant/%s/asset/%s", s.TenantUUID, s.AssetUUID)}).String()
-	}
-	return (&url.URL{Scheme: "cloud", Host: s.Endpoint,
-		Path: fmt.Sprintf("/org/%d/asset/%d", s.OrgID, s.AssetID)}).String()
-}
+func (s cloudDeviceSelector) String() string { return cloudsession.Selector(s).String() }
 
 func cloudAssetSelector(auth *config.AuthConfig, asset *cloudpb.Asset) (string, error) {
 	if auth == nil || auth.CloudGRPC == "" || cloudAuthOrgID(auth) <= 0 || asset.GetId() <= 0 {
@@ -60,53 +43,16 @@ func cloudDiscoverySelector(auth *config.AuthConfig, device cloudDiscoveryDevice
 }
 
 func parseCloudDeviceSelector(value string) (cloudDeviceSelector, bool, error) {
-	var selector cloudDeviceSelector
-	if !strings.HasPrefix(strings.ToLower(value), "cloud:") {
-		return selector, false, nil
-	}
-	u, err := url.Parse(value)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
-		return selector, true, fmt.Errorf("invalid cloud device selector; expected cloud://host:port/org/ID/asset/ID")
-	}
-	parts := strings.Split(u.Path, "/")
-	if len(parts) != 5 || parts[0] != "" || (parts[1] != "org" && parts[1] != "tenant") || parts[3] != "asset" {
-		return selector, true, fmt.Errorf("invalid cloud device selector; expected /org/ID/asset/ID")
-	}
-	if parts[1] == "tenant" {
-		tenant, tenantErr := uuid.Parse(parts[2])
-		asset, assetErr := uuid.Parse(parts[4])
-		if tenantErr != nil || assetErr != nil || tenant == uuid.Nil || asset == uuid.Nil {
-			return selector, true, fmt.Errorf("cloud tenant and asset IDs must be nonzero UUIDs")
-		}
-		return cloudDeviceSelector{Endpoint: u.Host, TenantUUID: tenant.String(), AssetUUID: asset.String()}, true, nil
-	}
-	org, orgErr := strconv.ParseInt(parts[2], 10, 32)
-	asset, assetErr := strconv.ParseInt(parts[4], 10, 32)
-	if orgErr != nil || assetErr != nil || org <= 0 || asset <= 0 {
-		return selector, true, fmt.Errorf("cloud organization and asset IDs must be positive integers")
-	}
-	return cloudDeviceSelector{Endpoint: u.Host, OrgID: int32(org), AssetID: int32(asset)}, true, nil
+	selector, matched, err := cloudsession.ParseSelector(value)
+	return cloudDeviceSelector(selector), matched, err
 }
 
-// cloudAuthInOrganization reports whether auth belongs to a saved device's
-// organization. A tenant UUID identifies one organization on its own. A numeric
-// organization ID is unique only within its Cloud endpoint, and only a legacy
-// session carries one in that namespace. Cloud selectors and device pins both
-// select sessions with it.
 func cloudAuthInOrganization(auth *config.AuthConfig, endpoint string, orgID int32, tenant string) bool {
-	if auth == nil || len(auth.Certificates) == 0 {
-		return false
-	}
-	authTenant := auth.Certificates[0].TenantUUID()
-	if tenant != "" {
-		return authTenant == tenant
-	}
-	return orgID > 0 && authTenant == "" && auth.CloudGRPC == endpoint && cloudAuthOrgID(auth) == orgID
+	return cloudsession.InOrganization(auth, endpoint, orgID, tenant)
 }
 
-// A selector also names its endpoint, which Cloud recorded when it was saved.
 func (s cloudDeviceSelector) matches(auth *config.AuthConfig) bool {
-	return auth != nil && auth.CloudGRPC == s.Endpoint && cloudAuthInOrganization(auth, s.Endpoint, s.OrgID, s.TenantUUID)
+	return cloudsession.Selector(s).Matches(auth)
 }
 
 func (s cloudDeviceSelector) auth(cfg *config.Config) (*config.AuthConfig, error) {
