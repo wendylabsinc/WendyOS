@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/chat"
-	"github.com/wendylabsinc/wendy/go/internal/cli/assets"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/assets"
 )
 
 // Explicit opt-in: this test sends a short inference request to a real device.

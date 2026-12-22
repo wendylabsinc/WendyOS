@@ -31,7 +31,7 @@ val buildGo by tasks.registering(Exec::class) {
     workingDir(rootProject.projectDir)
     commandLine("bash", "scripts/build-go.sh")
     inputs.files(fileTree(rootProject.file("../..")) {
-        include("go/**/*.go", "go/**/*.c", "go/**/*.h", "go/**/*.m", "go.mod", "go.sum", "go/internal/cli/assets/**", "go/internal/native/backend/skills/**")
+        include("go/**/*.go", "go/**/*.c", "go/**/*.h", "go/**/*.m", "go.mod", "go.sum", "go/internal/cli/assets/docs/**", "go/internal/shared/assets/**", "go/internal/native/backend/skills/**")
         exclude("go/android/app/**", "go/macos/Build/**")
     })
     inputs.file(rootProject.file("scripts/build-go.sh"))

@@ -181,7 +181,7 @@ func TestAppsStartCmd_HasDetachFlag(t *testing.T) {
 func TestAppLifecycleSkill_NoStaleClaims(t *testing.T) {
 	copies := []string{
 		filepath.Join("..", "..", "..", "..", "plugins", "wendy-agentic-coding", "skills", "wendy-app-lifecycle", "SKILL.md"),
-		filepath.Join("..", "assets", "skills", "wendy-app-lifecycle", "SKILL.md"),
+		filepath.Join("..", "..", "shared", "assets", "skills", "wendy-app-lifecycle", "SKILL.md"),
 	}
 	checked := 0
 	for _, path := range copies {

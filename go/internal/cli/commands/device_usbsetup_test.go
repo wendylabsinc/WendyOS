@@ -66,7 +66,7 @@ func TestDocsNameNoUSBSetupCommand(t *testing.T) {
 	check("AGENTS.md", agents)
 	for _, root := range []string{
 		filepath.Join("..", "assets", "docs"),
-		filepath.Join("..", "assets", "skills"),
+		filepath.Join("..", "..", "shared", "assets", "skills"),
 		filepath.Join(repoRoot, "plugins"),
 	} {
 		scanned := 0
