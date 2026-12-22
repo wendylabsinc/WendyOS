@@ -4,19 +4,20 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"testing"
 )
 
 func TestViewerContract(t *testing.T) {
 	frame := []byte{0, 0, 0, 1, 0xff, 0, 0x80}
-	device := call(request{Op: "connect", Tenant: "fixture", Login: frame}).Handle
-	defer call(request{Op: "close", Handle: device})
-	if len(call(request{Op: "list", Handle: device}).Cameras) != 3 {
+	device := call(context.Background(), request{Op: "connect", Tenant: "fixture", Login: frame}).Handle
+	defer call(context.Background(), request{Op: "close", Handle: device})
+	if len(call(context.Background(), request{Op: "list", Handle: device}).Cameras) != 3 {
 		t.Fatal("missing inventory")
 	}
 	open := func(id string) int64 {
-		h := call(request{Op: "open", Handle: device, ID: id}).Handle
-		t.Cleanup(func() { call(request{Op: "close", Handle: h}) })
+		h := call(context.Background(), request{Op: "open", Handle: device, ID: id}).Handle
+		t.Cleanup(func() { call(context.Background(), request{Op: "close", Handle: h}) })
 		return h
 	}
 	check := func(h int64, failure string) {
@@ -30,7 +31,7 @@ func TestViewerContract(t *testing.T) {
 	a, b := open("front"), open("front")
 	check(a, "")
 	check(b, "")
-	call(request{Op: "close", Handle: a})
+	call(context.Background(), request{Op: "close", Handle: a})
 	check(a, "closed")
 	check(b, "")
 	loss := open("loss")
