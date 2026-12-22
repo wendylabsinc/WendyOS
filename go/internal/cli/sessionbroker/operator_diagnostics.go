@@ -78,13 +78,15 @@ func (e *operatorConnectFailure) step() string {
 		return carrierRecovery
 	}
 	if errors.Is(e.cause, ErrCarrierStartupTimeout) {
-		return "Check Wi-Fi, Ethernet or Bluetooth on this computer. Run 'wendy net connect --json' for a longer startup check."
+		return timeoutRecovery
 	}
 	return "Run 'wendy net connect' to try again."
 }
 
 // ErrNoReadyCarrier means every initial attempt finished and none succeeded.
 var ErrNoReadyCarrier = errors.New("Wendy Net couldn’t start a network connection on this computer.")
+
+const timeoutRecovery = "Check Wi-Fi, Ethernet or Bluetooth on this computer. Run 'wendy net connect --json' for a longer startup check."
 
 const carrierRecovery = "Connect to Wi-Fi or Ethernet, turn on Bluetooth, or plug in a USB network device. Then run 'wendy net connect' again."
 
@@ -107,6 +109,8 @@ func OperatorRecovery(err error) (bool, []string) {
 	var startup *operatorStartupFailure
 	if errors.As(err, &startup) {
 		switch startup.failure.Kind {
+		case "checking":
+			return true, []string{timeoutRecovery}
 		case "no_local_carrier":
 			return true, []string{carrierRecovery}
 		case "timeout", "connection_closed":

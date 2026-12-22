@@ -66,6 +66,16 @@ const (
 // Overridable in tests to capture output.
 var tlsDebugWriter io.Writer = terminaloutput.Stderr
 
+// OperatorCarrierStatus is a single observation of the local operator router.
+// A nil ready list means the startup decision is pending. An empty list means
+// the scan completed without a usable carrier.
+type OperatorCarrierStatus struct {
+	OperatorCarriers    []string `json:"carriers"`
+	PendingCarriers     []string `json:"pendingCarriers,omitempty"`
+	UnavailableCarriers []string `json:"unavailableCarriers,omitempty"`
+	AuthenticatedPeers  int      `json:"authenticatedPeers"`
+}
+
 type AgentConnection struct {
 	Conn *grpc.ClientConn
 	Host string // hostname or IP of the connected agent
@@ -103,9 +113,8 @@ type AgentConnection struct {
 	// hop and Cloud's reconnect marker. AppDialer reuses its authenticated agent
 	// stream and running-app admission, rather than dialing a reported LAN IP.
 	OperatorMeshTarget meshid.Device
-	// OperatorCarriers is the local broker's carrier snapshot at connection time.
-	OperatorCarriers []string
-	AppDialer        func(context.Context, uint16) (net.Conn, error)
+	OperatorCarrierStatus
+	AppDialer func(context.Context, uint16) (net.Conn, error)
 
 	ExtraClosers []io.Closer
 	extraMu      sync.Mutex

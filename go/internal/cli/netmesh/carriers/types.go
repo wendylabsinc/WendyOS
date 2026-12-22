@@ -87,6 +87,19 @@ func (c Candidate) sameAdvertisement(d Candidate) bool {
 type Source func(context.Context, func([]Candidate)) error
 
 type sourceReadyKey struct{}
+type sourceStartingKey struct{}
+
+// NamedSource identifies a check before the first result, even when adapter
+// setup blocks. A source that exits before reporting readiness is unavailable.
+func NamedSource(name string, source Source) Source {
+	return func(ctx context.Context, emit func([]Candidate)) error {
+		if start, ok := ctx.Value(sourceStartingKey{}).(func(string)); ok {
+			start(name)
+		}
+		defer ReportSourceReady(ctx, name, false)
+		return source(ctx, emit)
+	}
+}
 
 // ReportSourceReady records local setup by the source that owns this name.
 // A scan can start successfully before any device is advertising.
@@ -131,6 +144,8 @@ type Config struct {
 	SupportedTransports []string
 	Limits              Limits
 	Status              func(error)
+	// SourceStarting identifies the local check before it reports readiness.
+	SourceStarting func(name string)
 	// SourceReady registers a current availability check. A nil check withdraws the source.
 	SourceReady func(name string, available func() bool)
 	// InitialScanComplete runs once after every source has reported local readiness,

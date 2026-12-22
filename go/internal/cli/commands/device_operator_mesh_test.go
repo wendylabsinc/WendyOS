@@ -1,12 +1,15 @@
 package commands
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -163,5 +166,80 @@ func TestNetConnectFailureMessage(t *testing.T) {
 		if got := netConnectFailureMessage(tc.reason, 10*time.Second); got != tc.want {
 			t.Errorf("message for %v = %q, want %q", tc.reason, got, tc.want)
 		}
+	}
+}
+
+func TestNetConnectCarrierOutput(t *testing.T) {
+	saved := jsonOutput
+	defer func() { jsonOutput = saved }()
+	jsonOutput = false
+	client := &grpcclient.AgentConnection{OperatorCarrierStatus: grpcclient.OperatorCarrierStatus{OperatorCarriers: []string{"tcp"}}}
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	render := func() string {
+		out.Reset()
+		if err := printOperatorConnect(cmd, client); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	if got := render(); got != "Wendy Net is enabled with TCP.\n" {
+		t.Fatal(got)
+	}
+	client.UnavailableCarriers = []string{"usb"}
+	if got := render(); !strings.Contains(got, "Unavailable carriers: USB.") || strings.Contains(got, "--local-cli") {
+		t.Fatal(got)
+	}
+	client.PendingCarriers = []string{"ble"}
+	got := render()
+	t.Log(got)
+	if !strings.Contains(got, "Carriers still starting in the background: BLE.") || !strings.HasSuffix(got, "Monitor startup with 'wendy net status --local-cli'.\n") {
+		t.Fatal(got)
+	}
+	jsonOutput = true
+	var reply struct {
+		Selector, Transport string
+		grpcclient.OperatorCarrierStatus
+	}
+	if got = render(); json.Unmarshal([]byte(got), &reply) != nil || reply.Transport != "operator-attachment" || strings.Join(reply.OperatorCarriers, ",") != "tcp" || strings.Join(reply.PendingCarriers, ",") != "ble" || strings.Join(reply.UnavailableCarriers, ",") != "usb" {
+		t.Fatal(got)
+	}
+}
+
+func TestNetStatusLocalCLI(t *testing.T) {
+	saved, read := jsonOutput, readLocalOperatorStatus
+	defer func() { jsonOutput, readLocalOperatorStatus = saved, read }()
+	calls := 0
+	readLocalOperatorStatus = func(ctx context.Context) (grpcclient.OperatorCarrierStatus, error) {
+		calls++
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 3*time.Second {
+			t.Fatal("unbounded read")
+		}
+		return grpcclient.OperatorCarrierStatus{OperatorCarriers: []string{"tcp"}, PendingCarriers: []string{"ble"}, UnavailableCarriers: []string{"usb"}, AuthenticatedPeers: 2}, nil
+	}
+	run := func(args ...string) (string, error) {
+		cmd := newNetCmd()
+		cmd.PersistentFlags().String("device", "", "")
+		cmd.SetArgs(append([]string{"status", "--local-cli"}, args...))
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(io.Discard)
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	jsonOutput = false
+	got, err := run()
+	t.Log(got)
+	if err != nil || strings.Join(strings.Fields(got), " ") != "Wendy Net is enabled. Carrier State TCP Ready BLE Starting USB Unavailable Authenticated peers: 2" {
+		t.Fatalf("%q %v", got, err)
+	}
+	jsonOutput = true
+	got, err = run()
+	if err != nil || !json.Valid([]byte(got)) || !strings.Contains(got, `"authenticatedPeers":2`) {
+		t.Fatalf("%q %v", got, err)
+	}
+	if _, err = run("--device", "other"); err == nil || !strings.Contains(err.Error(), "not both") || calls != 2 {
+		t.Fatalf("ambiguous target: %v calls=%d", err, calls)
 	}
 }

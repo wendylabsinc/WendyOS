@@ -33,7 +33,6 @@ func bluetoothSource(self meshid.Device, preflight func(context.Context) error) 
 			return err
 		}
 		ReportSourceReady(ctx, BLE, true)
-		defer ReportSourceReady(ctx, BLE, false)
 		for {
 			select {
 			case <-ctx.Done():

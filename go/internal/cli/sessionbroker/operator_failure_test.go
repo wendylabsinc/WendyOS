@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/operatormesh"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -38,6 +39,33 @@ func operatorDiagnosticsFixture(t *testing.T) (string, Spec) {
 		t.Fatal(err)
 	}
 	return dir, Spec{Key: "operator-context:fixture", CertFingerprint: strings.Repeat("a", 64), DiagnosticGeneration: "11111111-1111-4111-8111-111111111111", Operator: &OperatorSpec{}}
+}
+
+func TestCarrierProgressClearedWhenServiceStarts(t *testing.T) {
+	dir, spec := operatorDiagnosticsFixture(t)
+	d := newOperatorDiagnostics(dir, spec)
+	d.reportStartup(grpcclient.OperatorCarrierStatus{PendingCarriers: []string{"ble"}})
+	d.reportStartup(grpcclient.OperatorCarrierStatus{})
+	if _, err := os.Stat(d.path); !os.IsNotExist(err) {
+		t.Fatalf("startup progress left behind: %v", err)
+	}
+}
+
+func TestCarrierProgressPreservesStartupFailure(t *testing.T) {
+	dir, spec := operatorDiagnosticsFixture(t)
+	d := newOperatorDiagnostics(dir, spec)
+	d.reportStartup(grpcclient.OperatorCarrierStatus{PendingCarriers: []string{"ble", "usb"}})
+	d.record("tcp", io.EOF, false)
+	d.reportStartup(grpcclient.OperatorCarrierStatus{PendingCarriers: []string{"ble"}, UnavailableCarriers: []string{"usb"}})
+	err := operatorStartupError(spec, context.DeadlineExceeded)
+	pending, unavailable := OperatorCarrierChecks(err)
+	if !strings.Contains(err.Error(), "connection to a nearby router closed") || strings.Join(pending, ",") != "ble" || strings.Join(unavailable, ",") != "usb" {
+		t.Fatalf("lost diagnostic or progress: %v %v %v", err, pending, unavailable)
+	}
+	spec.DiagnosticGeneration = "22222222-2222-4222-8222-222222222222"
+	if pending, unavailable := OperatorCarrierChecks(operatorStartupError(spec, context.DeadlineExceeded)); len(pending)+len(unavailable) != 0 {
+		t.Fatal("another attempt consumed stale progress")
+	}
 }
 
 func TestOperatorFailureRecordPrivateBoundedAndGenerationScoped(t *testing.T) {
@@ -101,6 +129,8 @@ func TestOperatorFailureRecordSingleFileAndUnknownPayloadIgnored(t *testing.T) {
 	}
 	for _, mutate := range []func(*operatorFailure){
 		func(f *operatorFailure) { f.Version++ },
+		func(f *operatorFailure) { f.Pending = []string{"private value"} },
+		func(f *operatorFailure) { f.Unavailable = []string{"untrusted transport"} },
 		func(f *operatorFailure) { f.Kind = "future-kind" },
 		func(f *operatorFailure) { f.Transport = "secret transport" },
 		func(f *operatorFailure) { f.ExitReason = "secret exit reason" },

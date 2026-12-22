@@ -28,8 +28,16 @@ func (s *Session) WaitForStartup(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if s.hasPeerRoute() || (scanned == nil && !s.pendingCandidates) || len(s.ReadyCarriers()) > 0 {
+		status := s.CarrierStatus()
+		if s.hasPeerRoute() || (scanned == nil && !s.pendingCandidates) || len(status.OperatorCarriers) > 0 {
+			// Live status will take over from the pre-publication record.
+			if report := s.options.ReportStartup; report != nil {
+				report(grpcclient.OperatorCarrierStatus{})
+			}
 			return nil
+		}
+		if report := s.options.ReportStartup; report != nil {
+			report(status)
 		}
 		select {
 		case <-ctx.Done():

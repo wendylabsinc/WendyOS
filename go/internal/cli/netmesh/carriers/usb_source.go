@@ -30,7 +30,6 @@ func usbSource() Source {
 	return func(ctx context.Context, emit func([]Candidate)) error {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
-		defer ReportSourceReady(ctx, "usb", false)
 		for {
 			items := usbCandidates(discovery.USBDirectCandidates())
 			reportSourceAvailability(ctx, "usb", func() bool {

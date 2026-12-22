@@ -14,6 +14,29 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
+// checkFailure retains the last live observation if the broker responded but
+// couldn't provide a ready carrier. Before publication we use operatorStartupFailure.
+type checkFailure struct {
+	cause  error
+	checks carrierChecks
+}
+
+func (e *checkFailure) Error() string { return e.cause.Error() }
+func (e *checkFailure) Unwrap() error { return e.cause }
+
+// OperatorCarrierChecks exposes only local carrier names from the failed attempt.
+func OperatorCarrierChecks(err error) (pending, unavailable []string) {
+	var live *checkFailure
+	var startup *operatorStartupFailure
+	switch {
+	case errors.As(err, &live):
+		return live.checks.Pending, live.checks.Unavailable
+	case errors.As(err, &startup):
+		return startup.failure.Pending, startup.failure.Unavailable
+	}
+	return nil, nil
+}
+
 // PrepareOperatorAutomatic resumes native neighbour discovery for an enabled profile.
 func PrepareOperatorAutomatic(ctx context.Context, certificate config.CertificateInfo) (*grpcclient.AgentConnection, error) {
 	return prepareOperatorAutomatic(ctx, certificate, nil)
@@ -44,6 +67,9 @@ func EnableOperatorAutomatic(ctx context.Context, certificate config.Certificate
 		err = ErrNoReadyCarrier
 	default:
 		return conn, nil
+	}
+	if attempt.checks != nil && (errors.Is(err, ErrNoReadyCarrier) || errors.Is(err, ErrCarrierStartupTimeout)) {
+		err = &checkFailure{cause: err, checks: *attempt.checks}
 	}
 	if onCleanup != nil {
 		onCleanup(err)
@@ -90,6 +116,9 @@ func prepareOperatorAutomatic(ctx context.Context, certificate config.Certificat
 	}
 	return connectBroker(ctx, attempt.spec, true, func(ctx context.Context, dir string) (*grpcclient.AgentConnection, error) {
 		client, err := connectOperatorProxy(ctx, dir, attempt.spec, &certificate)
+		if err == nil {
+			attempt.checks = &carrierChecks{Pending: client.PendingCarriers, Unavailable: client.UnavailableCarriers}
+		}
 		if err == nil && client.OperatorCarriers == nil {
 			client.Close()
 			return nil, errors.New("Wendy Net is still checking its local connections")
@@ -102,6 +131,7 @@ func prepareOperatorAutomatic(ctx context.Context, certificate config.Certificat
 // share the same enabled broker.
 type operatorConnectAttempt struct {
 	path, socket string
+	checks       *carrierChecks
 	spec         Spec
 }
 

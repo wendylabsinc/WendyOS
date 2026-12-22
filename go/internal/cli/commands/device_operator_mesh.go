@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/operatormesh"
 	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -45,7 +47,7 @@ func newDeviceOperatorMeshConnectCmd() *cobra.Command {
 		client, err := sessionbroker.EnableOperatorAutomatic(ctx, auth.Certificates[0], func(reason error) {
 			failureMessage = netConnectFailureMessage(reason, wait)
 			if !jsonOutput {
-				fmt.Fprintln(cmd.ErrOrStderr(), failureMessage+" Cleaning up...")
+				fmt.Fprintln(cmd.ErrOrStderr(), failureMessage+"\nCleaning up...")
 			}
 		})
 		if err != nil {
@@ -65,28 +67,90 @@ func newDeviceOperatorMeshConnectCmd() *cobra.Command {
 			}
 		}
 		defer client.Close()
-		if jsonOutput {
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
-				Selector  string   `json:"selector"`
-				Transport string   `json:"transport"`
-				Carriers  []string `json:"carriers"`
-			}{client.Host, "operator-attachment", client.OperatorCarriers})
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Wendy Net is enabled with %s.\n", strings.ToUpper(strings.Join(client.OperatorCarriers, ", ")))
-		return err
+		return printOperatorConnect(cmd, client)
 	}}
+}
+
+func carrierNames(names []string) string {
+	return strings.ToUpper(strings.Join(names, ", "))
+}
+
+func printOperatorConnect(cmd *cobra.Command, client *grpcclient.AgentConnection) error {
+	if jsonOutput {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
+			Selector  string `json:"selector"`
+			Transport string `json:"transport"`
+			grpcclient.OperatorCarrierStatus
+		}{client.Host, "operator-attachment", client.OperatorCarrierStatus})
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "Wendy Net is enabled with %s.\n", carrierNames(client.OperatorCarriers))
+	if len(client.PendingCarriers) > 0 {
+		fmt.Fprintf(&out, "Carriers still starting in the background: %s.\n", carrierNames(client.PendingCarriers))
+	}
+	if len(client.UnavailableCarriers) > 0 {
+		fmt.Fprintf(&out, "Unavailable carriers: %s.\n", carrierNames(client.UnavailableCarriers))
+	}
+	if len(client.PendingCarriers) > 0 {
+		out.WriteString("Monitor startup with 'wendy net status --local-cli'.\n")
+	}
+	_, err := fmt.Fprint(cmd.OutOrStdout(), out.String())
+	return err
+}
+
+var readLocalOperatorStatus = sessionbroker.ReadOperatorStatus
+
+func showOperatorStatus(cmd *cobra.Command) error {
+	ctx, cancel := context.WithTimeout(cmd.Context(), 3*time.Second)
+	defer cancel()
+	view, err := readLocalOperatorStatus(ctx)
+	if err != nil {
+		return err
+	}
+	if jsonOutput {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(view)
+	}
+	if view.OperatorCarriers == nil && len(view.PendingCarriers)+len(view.UnavailableCarriers) == 0 {
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), "Wendy Net is enabled. Waiting for carrier status.")
+		return err
+	}
+	out := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 3, ' ', 0)
+	fmt.Fprintln(out, "Wendy Net is enabled.")
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "Carrier\tState")
+	for _, group := range []struct {
+		names []string
+		state string
+	}{
+		{view.OperatorCarriers, "Ready"},
+		{view.PendingCarriers, "Starting"},
+		{view.UnavailableCarriers, "Unavailable"},
+	} {
+		for _, name := range group.names {
+			fmt.Fprintf(out, "%s\t%s\n", strings.ToUpper(name), group.state)
+		}
+	}
+	fmt.Fprintf(out, "\nAuthenticated peers: %d\n", view.AuthenticatedPeers)
+	return out.Flush()
 }
 
 // netConnectFailureMessage explains why connect is withdrawing its attempt.
 func netConnectFailureMessage(reason error, wait time.Duration) string {
+	message := reason.Error()
 	switch {
 	case errors.Is(reason, sessionbroker.ErrCarrierStartupTimeout):
-		return fmt.Sprintf("Failed to start Wendy Net within %.0f seconds.", wait.Seconds())
+		message = fmt.Sprintf("Failed to start Wendy Net within %.0f seconds.", wait.Seconds())
 	case errors.Is(reason, context.Canceled):
 		return "Connecting to Wendy Net was canceled."
-	default:
-		return reason.Error()
 	}
+	pending, unavailable := sessionbroker.OperatorCarrierChecks(reason)
+	if len(pending) > 0 {
+		message += "\nStill waiting for: " + carrierNames(pending) + "."
+	}
+	if len(unavailable) > 0 {
+		message += "\nUnavailable carriers: " + carrierNames(unavailable) + "."
+	}
+	return message
 }
 
 func newDeviceOperatorMeshDisconnectCmd() *cobra.Command {

@@ -76,6 +76,9 @@ func Run(parent context.Context, cfg Config) error {
 	if len(cfg.Seeds) != 0 {
 		events <- sourceUpdate{source: -1, items: append([]Candidate(nil), cfg.Seeds...)}
 	}
+	if cfg.SourceStarting != nil {
+		ctx = context.WithValue(ctx, sourceStartingKey{}, cfg.SourceStarting)
+	}
 	pendingSources := 0
 	for index, source := range sources {
 		if source == nil {

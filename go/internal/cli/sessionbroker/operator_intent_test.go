@@ -65,6 +65,26 @@ func TestOperatorExplicitAutomaticDoesNotReuseSavedPinnedFirstHop(t *testing.T) 
 	}
 }
 
+func TestOperatorStatusNeverStartsBroker(t *testing.T) {
+	certificate, dir, launches, _, _ := operatorIntentFixture(t, false)
+	if _, err := ReadOperatorStatus(t.Context()); !errors.Is(err, errOperatorDisconnected) {
+		t.Fatalf("not disconnected: %v", err)
+	}
+	path := operatorRecipePath(dir, certificate.PrincipalURI)
+	if err := ensurePrivateDir(filepath.Dir(path)); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveOperatorRecipe(path, OperatorSpec{Version: 2, Enabled: true, Principal: certificate.PrincipalURI}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadOperatorStatus(t.Context()); err == nil || !strings.Contains(err.Error(), "not running") {
+		t.Fatalf("missing service: %v", err)
+	}
+	if *launches != 0 {
+		t.Fatal("status launched a broker")
+	}
+}
+
 func TestDiscoveryRequiresExplicitConnect(t *testing.T) {
 	certificate, directory, launches, _, _ := operatorIntentFixture(t, false)
 	operator, err := operatorPrincipal(certificate)

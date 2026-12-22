@@ -29,60 +29,101 @@ type managedCarrier struct {
 	cost uint16
 }
 
-func (s *Session) setSourceReady(name string, available func() bool) {
+type sourceState struct {
+	starting  bool
+	available func() bool
+}
+
+func (s *Session) startSource(name string) {
 	s.carrierMu.Lock()
 	defer s.carrierMu.Unlock()
-	if available != nil {
-		if s.readySources == nil {
-			s.readySources = make(map[string]func() bool)
-		}
-		s.readySources[name] = available
-	} else {
-		delete(s.readySources, name)
+	if s.sources == nil {
+		s.sources = make(map[string]sourceState)
+	}
+	// Retry loops after a failed first check aren't initial startup.
+	if _, known := s.sources[name]; !known {
+		s.sources[name] = sourceState{starting: true}
 	}
 }
 
-// ReadyCarriers can report usable carriers while slower sources keep scanning.
-// A completed scan with no usable carriers returns an empty list.
+func (s *Session) setSourceReady(name string, available func() bool) {
+	s.carrierMu.Lock()
+	defer s.carrierMu.Unlock()
+	if s.sources == nil {
+		s.sources = make(map[string]sourceState)
+	}
+	s.sources[name] = sourceState{available: available}
+}
+
 func (s *Session) ReadyCarriers() []string {
+	return s.CarrierStatus().OperatorCarriers
+}
+
+// CarrierStatus snapshots the live checks together. A forwarding link takes
+// precedence over its discovery source (e.g. BLE may stop advertising).
+func (s *Session) CarrierStatus() grpcclient.OperatorCarrierStatus {
 	s.runMu.Lock()
 	scanned, partialAt := s.initialScanDone, s.partialReadyAt
-	complete := false
 	s.runMu.Unlock()
+	complete := false
 	select {
 	case <-scanned:
 		complete = true
 	default:
-		if partialAt.IsZero() || time.Now().Before(partialAt) {
-			return nil
-		}
 	}
-	names := []string{}
 	s.carrierMu.Lock()
-	sources := maps.Clone(s.readySources)
+	sources := maps.Clone(s.sources)
 	s.carrierMu.Unlock()
-	for name, available := range sources {
-		if available() {
-			names = append(names, name)
+	snapshot := s.Snapshot()
+	peers := make(map[meshid.Device]struct{})
+	ready := make(map[string]bool)
+	for _, link := range snapshot.Links {
+		if link.Retiring {
+			continue
+		}
+		peers[link.Device] = struct{}{}
+		if link.ForwardingReady && link.Transport != "" {
+			ready[link.Transport] = true
 		}
 	}
-	for _, link := range s.Snapshot().Links {
-		if link.ForwardingReady && !link.Retiring && link.Transport != "" {
-			names = append(names, link.Transport)
+	status := grpcclient.OperatorCarrierStatus{AuthenticatedPeers: len(peers)}
+	for name, source := range sources {
+		switch {
+		case ready[name]:
+			continue
+		case source.starting:
+			status.PendingCarriers = append(status.PendingCarriers, name)
+		case source.available != nil && source.available():
+			ready[name] = true
+		default:
+			status.UnavailableCarriers = append(status.UnavailableCarriers, name)
 		}
 	}
-	if !complete && len(names) == 0 {
-		return nil
+	if complete || (len(ready) > 0 && !partialAt.IsZero() && !time.Now().Before(partialAt)) {
+		status.OperatorCarriers = slices.Sorted(maps.Keys(ready))
+		if status.OperatorCarriers == nil {
+			status.OperatorCarriers = []string{}
+		}
 	}
-	slices.Sort(names)
-	return slices.Compact(names)
+	slices.Sort(status.PendingCarriers)
+	slices.Sort(status.UnavailableCarriers)
+	return status
 }
 
 func (s *Session) carrierConfig() carriers.Config {
-	return carriers.Config{InitialScanComplete: func(pendingCandidates bool) {
-		s.pendingCandidates = pendingCandidates
-		close(s.initialScanDone)
-	}, SourceReady: s.setSourceReady, Credentials: s.Node.Credentials, Snapshot: s.Snapshot, Connect: s.connectCandidate, Sources: s.options.CarrierSources, Limits: carriers.Limits{AuthenticatedTTL: 15 * time.Minute}}
+	return carriers.Config{
+		InitialScanComplete: func(pendingCandidates bool) {
+			s.pendingCandidates = pendingCandidates
+			close(s.initialScanDone)
+		},
+		SourceStarting: s.startSource,
+		SourceReady:    s.setSourceReady,
+		Credentials:    s.Node.Credentials,
+		Snapshot:       s.Snapshot,
+		Connect:        s.connectCandidate,
+		Sources:        s.options.CarrierSources,
+		Limits:         carriers.Limits{AuthenticatedTTL: 15 * time.Minute},
+	}
 }
 
 func (s *Session) runCarriers(ctx context.Context) error {
@@ -92,7 +133,27 @@ func (s *Session) runCarriers(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	usbScan := make(chan bool, 1)
-	options := liteusb.Options{ConnectAttempt: s.options.USBConnectAttempt, InitialScan: func(found bool) { usbScan <- found }}
+	s.startSource(localmesh.CarrierLiteUSB)
+	probes := 0
+	options := liteusb.Options{
+		ConnectAttempt: s.options.USBConnectAttempt,
+		InitialScan: func(found bool) {
+			if !found {
+				s.setSourceReady(localmesh.CarrierLiteUSB, nil)
+			}
+			usbScan <- found
+		},
+		ProbeActive: func(active bool) {
+			s.carrierMu.Lock()
+			defer s.carrierMu.Unlock()
+			if active {
+				probes++
+			} else {
+				probes--
+			}
+			s.sources[localmesh.CarrierLiteUSB] = sourceState{starting: probes > 0}
+		},
+	}
 	go func() {
 		defer close(done)
 		liteusb.Run(ctx, s.Node.Credentials.Device, s.connectUSB, options, func(err error) {

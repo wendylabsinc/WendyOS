@@ -28,7 +28,7 @@ func TestMonitorAllPortsAndRetryIndependently(t *testing.T) {
 		var mu sync.Mutex
 		var ports []discovery.SerialPortInfo
 		scans := 0
-		var generation atomic.Int32
+		var generation, active atomic.Int32
 		attempts, stops := map[string]int{}, map[string]int{}
 		setPorts := func(next []discovery.SerialPortInfo) {
 			mu.Lock()
@@ -70,9 +70,18 @@ func TestMonitorAllPortsAndRetryIndependently(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			run(ctx, list, 5*time.Second, 30*time.Second, Options{ConnectAttempt: func() string { return fmt.Sprint(generation.Load()) }}, connect, func(error) {})
+			run(ctx, list, 5*time.Second, 30*time.Second, Options{ProbeActive: func(start bool) {
+				if start {
+					active.Add(1)
+				} else {
+					active.Add(-1)
+				}
+			}, ConnectAttempt: func() string { return fmt.Sprint(generation.Load()) }}, connect, func(error) {})
 		}()
 		_, tried, _ := observe(0)
+		if active.Load() != 78 {
+			t.Fatalf("active probes including live links: %d", active.Load())
+		}
 		if len(tried) != 80 || tried["1"] != 1 || tried["uart"] != 0 {
 			t.Fatalf("initial native ports: %v", tried)
 		}
@@ -112,6 +121,9 @@ func TestMonitorAllPortsAndRetryIndependently(t *testing.T) {
 		}
 		cancel()
 		<-done
+		if active.Load() != 0 {
+			t.Fatalf("active probes after shutdown: %d", active.Load())
+		}
 		_, _, stopped = observe(0)
 		if stopped["1"] != 2 || stopped["2"] != 1 {
 			t.Fatal("workers not joined", stopped)

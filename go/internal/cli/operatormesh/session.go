@@ -49,6 +49,7 @@ type Options struct {
 	// ReportCarrierFailure is an optional local diagnostics sink. It receives
 	// no certificate or request payload and must not change attachment policy.
 	ReportCarrierFailure func(transport string, err error)
+	ReportStartup        func(grpcclient.OperatorCarrierStatus)
 }
 type Info struct {
 	Address  string `json:"address" cbor:"a"`
@@ -57,7 +58,7 @@ type Info struct {
 }
 type Session struct {
 	carrierMu         sync.Mutex
-	readySources      map[string]func() bool
+	sources           map[string]sourceState
 	initialScanDone   chan struct{}
 	partialReadyAt    time.Time
 	pendingCandidates bool // published by closing initialScanDone

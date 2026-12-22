@@ -539,18 +539,24 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 	if algorithm == "P256-slow-ble" || algorithm == "P256-start-timeout" || algorithm == "P256-no-carriers" {
 		allFailed := algorithm == "P256-no-carriers"
 		stopped := make(chan string, 3)
-		source := func(name string, ready bool) carriers.Source {
-			return func(ctx context.Context, _ func([]carriers.Candidate)) error {
-				if ready || allFailed {
-					carriers.ReportSourceReady(ctx, name, !allFailed)
+		bluetooth := make(chan struct{})
+		source := func(name string) carriers.Source {
+			return carriers.NamedSource(name, func(ctx context.Context, _ func([]carriers.Candidate)) error {
+				defer func() { stopped <- name }()
+				if name == carriers.BLE && !allFailed {
+					select {
+					case <-bluetooth:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
 				}
+				carriers.ReportSourceReady(ctx, name, algorithm == "P256-slow-ble" && name != "usb")
 				<-ctx.Done()
-				stopped <- name
 				return ctx.Err()
-			}
+			})
 		}
-		fixtureSource = source(carriers.TCP, true)
-		extraSources = []carriers.Source{source(carriers.BLE, false), source("usb", true)}
+		fixtureSource = source(carriers.TCP)
+		extraSources = []carriers.Source{source(carriers.BLE), source("usb")}
 		if algorithm == "P256-slow-ble" {
 			startup, stop := context.WithTimeout(ctx, 6*time.Second)
 			defer stop()
@@ -559,8 +565,20 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 				t.Fatal(err)
 			}
 			defer client.Close()
-			if !slices.Contains(client.OperatorCarriers, carriers.TCP) || slices.Contains(client.OperatorCarriers, carriers.BLE) {
-				t.Fatalf("unexpected carriers: %v", client.OperatorCarriers)
+			if !slices.Equal(client.OperatorCarriers, []string{"tcp"}) || !slices.Equal(client.PendingCarriers, []string{"ble"}) || !slices.Equal(client.UnavailableCarriers, []string{"usb"}) {
+				t.Fatalf("unexpected carriers: %+v", client.OperatorCarrierStatus)
+			}
+			view, err := ReadOperatorStatus(ctx)
+			if err != nil || !slices.Equal(view.PendingCarriers, []string{"ble"}) || view.AuthenticatedPeers != 0 {
+				t.Fatalf("pending local status: %+v %v", view, err)
+			}
+			close(bluetooth)
+			spareWait(t, ctx, "late Bluetooth visible in local status", func() bool {
+				view, err := ReadOperatorStatus(ctx)
+				return err == nil && slices.Equal(view.OperatorCarriers, []string{"ble", "tcp"}) && len(view.PendingCarriers) == 0 && slices.Equal(view.UnavailableCarriers, []string{"usb"})
+			})
+			if starts.Load() != 1 {
+				t.Fatalf("status relaunched broker: %d", starts.Load())
 			}
 			return
 		}
@@ -575,6 +593,14 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		notified := false
 		_, err := EnableOperatorAutomatic(startup, certificate, func(reason error) {
 			notified = errors.Is(reason, want)
+			pending, unavailable := OperatorCarrierChecks(reason)
+			if allFailed {
+				if len(pending) != 0 || !slices.Equal(unavailable, []string{"ble", "tcp", "usb"}) {
+					t.Errorf("failed checks: %v %v", pending, unavailable)
+				}
+			} else if !slices.Equal(pending, []string{"ble"}) || !slices.Equal(unavailable, []string{"tcp", "usb"}) {
+				t.Errorf("timeout checks: %v %v", pending, unavailable)
+			}
 			if len(stopped) != 0 {
 				t.Error("failure notice followed cleanup")
 			}
@@ -649,7 +675,8 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 			}
 			for _, link := range view.Peers {
 				if link.DeviceId == router.UUID().String() {
-					return true
+					view, err := ReadOperatorStatus(ctx)
+					return err == nil && view.AuthenticatedPeers == 1
 				}
 			}
 			return false
