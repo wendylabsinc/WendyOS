@@ -138,7 +138,8 @@ The token is generated on the cloud side and delivered to the device out-of-band
 Certificates have a fixed validity period. A device must renew its certificate before expiry to maintain uninterrupted access to the cloud.
 
 3.3.1 WendyOS renews automatically with the existing key when less than a third of the certificate lifetime remains.
-3.3.2 Upon renewal, the previous certificate is immediately invalidated.
+
+3.3.2 The previous certificate remains valid for authentication until it expires or is revoked.
 
 ### 3.4 Certificate Expiry
 
@@ -147,7 +148,7 @@ An expired device certificate no longer permits Cloud access. WendyOS automatica
 ### 3.5 Revocation
 
 3.5.1 Admins and owners may revoke a device's certificate at any time.  
-3.5.2 A revoked device is immediately denied access to the cloud. No grace period applies to revocation. To reconnect, the device must re-enroll using a new enrollment token, following the same process described in section 3.4.4.
+3.5.2 Revocation immediately blocks Cloud access. The recovery process in section 3.4 does not apply to revoked certificates. To reconnect, the device must re-enroll with a new enrollment token (sections 3.1 and 3.2).
 
 ---
 
