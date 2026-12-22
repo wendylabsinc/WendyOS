@@ -31,7 +31,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/wendylabsinc/wendy/go/internal/cli/optimize"
 	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
@@ -41,6 +40,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunkupload"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/optimize"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -583,40 +583,12 @@ func compileStagefile(dir, source, gpuArch string, sfOpts ...stagefile.Option) (
 // there's nothing to fix, or on any analysis error — this never blocks a
 // build over a static-analysis problem.
 func applySafeOptimizeFixes(dir, dockerfile string) (string, error) {
-	cfg, _ := loadOptConfig(dir)
-	targets, err := optimize.DiscoverTargets(dir, cfg, "arm64")
-	if err != nil {
+	cfg, _ := optimize.LoadConfig(dir)
+	fixed, ok := optimize.OptimizedDockerfile(dir, dockerfile, cfg)
+	if !ok {
 		return dockerfile, nil
 	}
-	dockerfilePath := filepath.Join(dir, dockerfile)
-	var target *optimize.Target
-	for i := range targets {
-		if targets[i].Dockerfile != nil && targets[i].Dockerfile.Path == dockerfilePath {
-			target = &targets[i]
-			break
-		}
-	}
-	if target == nil {
-		return dockerfile, nil // e.g. a named variant like Dockerfile.prod — optimize doesn't scan those today.
-	}
-
-	findings := optimize.SafeAutoApplyFindings(optimize.Analyze([]optimize.Target{*target}, optimize.DefaultAnalyzers()))
-	if len(findings) == 0 {
-		return dockerfile, nil
-	}
-	fixedLines, applied := optimize.ApplyFixesToLines(target.Dockerfile.Lines, findings)
-	anyApplied := false
-	for _, a := range applied {
-		if a.Applied {
-			anyApplied = true
-			break
-		}
-	}
-	if !anyApplied {
-		return dockerfile, nil
-	}
-	fixedText := strings.Join(fixedLines, "\n") + "\n"
-	if err := writeGeneratedFile(filepath.Join(dir, generatedDockerfileName), []byte(fixedText)); err != nil {
+	if err := writeGeneratedFile(filepath.Join(dir, generatedDockerfileName), fixed); err != nil {
 		return dockerfile, nil
 	}
 	// A leftover Stagefile-derived allowlist (from a since-deleted

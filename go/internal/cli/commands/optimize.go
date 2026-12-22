@@ -4,12 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/spf13/cobra"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/optimize"
-	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	optreport "github.com/wendylabsinc/wendy/go/internal/cli/optimize"
+	"github.com/wendylabsinc/wendy/go/internal/shared/optimize"
 )
 
 type optimizeOptions struct {
@@ -19,31 +18,17 @@ type optimizeOptions struct {
 	Agentic bool
 }
 
-// loadOptConfig loads wendy.json from dir, returning (nil, "") when absent.
-func loadOptConfig(dir string) (*appconfig.AppConfig, string) {
-	p := filepath.Join(dir, "wendy.json")
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return nil, ""
-	}
-	cfg, err := appconfig.LoadFromBytes(data)
-	if err != nil {
-		return nil, string(data)
-	}
-	return cfg, string(data)
-}
-
 // runOptimize is the testable core: no printing, no os.Exit.
-func runOptimize(opts optimizeOptions) (optimize.Report, []optimize.AppliedFix, error) {
+func runOptimize(opts optimizeOptions) (optreport.Report, []optimize.AppliedFix, error) {
 	arch := opts.Arch
 	if arch == "" {
 		arch = "arm64"
 	}
-	cfg, _ := loadOptConfig(opts.Dir)
+	cfg, _ := optimize.LoadConfig(opts.Dir)
 
 	targets, err := optimize.DiscoverTargets(opts.Dir, cfg, arch)
 	if err != nil {
-		return optimize.Report{}, nil, err
+		return optreport.Report{}, nil, err
 	}
 	findings := optimize.Analyze(targets, optimize.DefaultAnalyzers())
 
@@ -51,17 +36,17 @@ func runOptimize(opts optimizeOptions) (optimize.Report, []optimize.AppliedFix, 
 	if opts.Fix {
 		applied, err = optimize.ApplyFixes(findings)
 		if err != nil {
-			return optimize.Report{}, applied, err
+			return optreport.Report{}, applied, err
 		}
 		// Recompute post-fix so callers see the residual state.
 		targets, err = optimize.DiscoverTargets(opts.Dir, cfg, arch)
 		if err != nil {
-			return optimize.Report{}, applied, err
+			return optreport.Report{}, applied, err
 		}
 		findings = optimize.Analyze(targets, optimize.DefaultAnalyzers())
 	}
 
-	return optimize.BuildReport(targets, findings), applied, nil
+	return optreport.BuildReport(targets, findings), applied, nil
 }
 
 func newOptimizeCmd() *cobra.Command {
@@ -98,13 +83,13 @@ func newOptimizeCmd() *cobra.Command {
 				if arch == "" {
 					arch = "arm64"
 				}
-				cfg, raw := loadOptConfig(cwd)
+				cfg, raw := optimize.LoadConfig(cwd)
 				targets, derr := optimize.DiscoverTargets(cwd, cfg, arch)
 				if derr != nil {
 					return fmt.Errorf("analyzing the project: %w", derr)
 				}
 				findings := optimize.Analyze(targets, optimize.DefaultAnalyzers())
-				bundle := optimize.BuildBundle(cwd, raw, targets, findings)
+				bundle := optreport.BuildBundle(cwd, raw, targets, findings)
 				data, merr := json.MarshalIndent(bundle, "", "  ")
 				if merr != nil {
 					return merr
@@ -147,7 +132,7 @@ func newOptimizeCmd() *cobra.Command {
 				}
 				fmt.Println(string(data))
 			} else {
-				fmt.Print(optimize.RenderHuman(rep))
+				fmt.Print(optreport.RenderHuman(rep))
 			}
 
 			if rep.MaxSeverity() >= threshold && len(rep.Findings) > 0 {
