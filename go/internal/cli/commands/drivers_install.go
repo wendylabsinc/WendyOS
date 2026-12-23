@@ -85,6 +85,7 @@ func sha256File(path string) (string, error) {
 }
 
 func newDriversInstallCmd() *cobra.Command {
+	var force bool
 	var filePath string
 	var signatureB64 string
 	var source driverManifestOptions
@@ -97,7 +98,9 @@ func newDriversInstallCmd() *cobra.Command {
 			"<name> for the device's kernel against the manifest for its OS version, or the latest\n" +
 			"nightly with --nightly, or a PR build with --pr. Either way the add-on is verified\n" +
 			"(sha256 + signature) before it is applied. <name> is the extension name and must\n" +
-			"match the .raw's embedded extension-release, or the device refuses to merge it.",
+			"match the .raw's embedded extension-release, or the device refuses to merge it.\n\n" +
+			"If the device's image has <name> built in, a plain install (no --file, --nightly or\n" +
+			"--pr) turns the built-in copy back on with no download and deletes any /data copy.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -164,6 +167,31 @@ func newDriversInstallCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				// A bundled copy is re-enabled in place; a channel flag asks for a download.
+				if !source.nightly && source.pr == 0 && findBuiltinDriver(dl, name) != nil {
+					if !force {
+						for _, d := range dl.GetInstalled() {
+							if d.GetName() != name {
+								continue
+							}
+							if !isInteractiveTerminal() {
+								return fmt.Errorf("switching to built-in %s removes all installed copies; use --force to confirm", name)
+							}
+							ok, err := confirmDriverRemovalFn(fmt.Sprintf("Use built-in %s and remove all installed copies?", name))
+							if err != nil {
+								return err
+							}
+							if !ok {
+								return ErrUserCancelled
+							}
+							break
+						}
+					}
+					err := enableBuiltinDriver(ctx, target.Agent.DriverService, name)
+					if !errors.Is(err, errEnableUnsupported) {
+						return err
+					}
+				}
 				e, err := resolveDriver(ctx, deviceType, dl.GetBaseVersion(), dl.GetKernelVersion(), name, source)
 				if err != nil {
 					return err
@@ -178,11 +206,21 @@ func newDriversInstallCmd() *cobra.Command {
 		},
 	}
 
+	cmd.Flags().BoolVar(&force, "force", false, "Replace installed overrides with the built-in driver without confirmation")
 	cmd.Flags().StringVar(&filePath, "file", "", "Install from a local .raw add-on instead of the registry")
 	cmd.Flags().StringVar(&signatureB64, "signature", "", "Base64 detached signature over the .raw's sha256 (--file only; required once a signing key is embedded)")
 	source.addFlags(cmd)
 	cmd.Flags().StringArrayVar(&modules, "module", nil, "Override the add-on's built-in module list (repeatable; --file only; normally the driver declares its own)")
 	return cmd
+}
+
+func findBuiltinDriver(dl *agentpbv2.ListDriversResponse, name string) *agentpbv2.BuiltinDriver {
+	for _, b := range dl.GetBuiltinDrivers() {
+		if b.GetName() == name {
+			return b
+		}
+	}
+	return nil
 }
 
 func publishedDriverSpec(e extensionEntry) (*agentpbv2.DriverSpec, error) {

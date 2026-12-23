@@ -41,6 +41,11 @@ const (
 	sysextApplyScript = "/usr/sbin/wendyos-sysext-apply.sh"
 	driverSystemPath  = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
+	// Add-ons shipped in the image; outside /usr so a refresh never pins a merge.
+	driverBuiltinDir  = "/opt/wendyos/builtin-drivers"
+	driverDisabledDir = "/data/extensions/disabled"
+	pciDevicesDir     = "/sys/bus/pci/devices"
+
 	// A self-describing add-on bakes its module list into the .raw; systemd-sysext
 	// exposes it here once merged. ListDrivers falls back to this when the /data
 	// override is absent, mirroring wendyos-sysext-apply's precedence.
@@ -68,6 +73,9 @@ type DriverInstallSpec struct {
 	// onlyIfInstalled refuses the place once no copy is installed any more: a
 	// rebuild must not revive an add-on removed while it downloaded.
 	onlyIfInstalled bool
+	// onlyIfBuiltinEnabled is the same guard for a rebuild that stands in for a
+	// bundled copy: it is refused once that copy is removed.
+	onlyIfBuiltinEnabled bool
 }
 
 // DriverService implements WendyDriverService: verify a signed driver add-on
@@ -81,9 +89,13 @@ type DriverService struct {
 	verifier *sigverify.Verifier
 
 	// apply touches the shared /usr sysext overlay; serialize concurrent applies.
-	mu                 sync.Mutex
+	mu sync.Mutex
+	// Block changes to the driver set while the OTA engine is deciding which slot to boot.
 	ota                sync.RWMutex
 	supportsDriverGate func(context.Context) (bool, error)
+
+	// builtinWarned holds the bundled-copy warnings already logged.
+	builtinWarned sync.Map
 
 	// requireSignature makes an install fail closed when no signing key is
 	// embedded. Set for unattended config-partition seeding.
@@ -95,15 +107,19 @@ type DriverService struct {
 	bakedModulesDir   string
 	privatePayloadDir string
 	activeStateDir    string
+	builtinDir        string
+	disabledDir       string
+	pciDevicesDir     string
 	applyScript       string
 	unameR            func() string
 	loadedModules     func() []string
 	mergedExtensions  func(ctx context.Context) ([]string, error)
 	httpGet           func(ctx context.Context, url string) (io.ReadCloser, error)
 
-	// Registry used before boot selection.
-	registryOrigin string
-	deviceType     func() string
+	// Registry and boot support for pre-activation staging.
+	fallbackSupported bool
+	registryOrigin    string
+	deviceType        func() string
 }
 
 // NewDriverService builds the driver service with production defaults. Signature
@@ -119,12 +135,16 @@ func NewDriverService(logger *zap.Logger) *DriverService {
 		bakedModulesDir:    driverBakedModulesDir,
 		privatePayloadDir:  driverPrivatePayloadDir,
 		activeStateDir:     driverActiveStateDir,
+		builtinDir:         driverBuiltinDir,
+		disabledDir:        driverDisabledDir,
+		pciDevicesDir:      pciDevicesDir,
 		applyScript:        sysextApplyScript,
 		unameR:             unameRelease,
 		loadedModules:      loadedKernelModules,
 		mergedExtensions:   mergedSysextNames,
 		httpGet:            httpGetBody,
 		registryOrigin:     agentReleaseOrigin,
+		fallbackSupported:  fileExists("/usr/lib/wendyos/driver-fallback-v1"),
 		deviceType:         readDeviceType,
 	}
 }
@@ -294,7 +314,7 @@ func (s *DriverService) checkKernel(name, kernelVersion string, remote, stageOnl
 // place+apply mutate shared state (/data store and the merged /usr), so they
 // must not interleave with another install or a remove.
 func (s *DriverService) finalize(ctx context.Context, spec DriverInstallSpec, tmpPath string, digest []byte) (bool, error) {
-	if !spec.onlyIfInstalled {
+	if !spec.onlyIfInstalled && !spec.onlyIfBuiltinEnabled {
 		if !s.beginDriverChange() {
 			return false, errors.New("OS update in progress")
 		}
@@ -310,6 +330,14 @@ func (s *DriverService) finalize(ctx context.Context, spec DriverInstallSpec, tm
 		}
 		if !installed {
 			return false, fmt.Errorf("driver %q is no longer installed", spec.Name)
+		}
+	}
+	if spec.onlyIfBuiltinEnabled {
+		if _, bundled := s.findBuiltin(spec.Name); !bundled {
+			return false, fmt.Errorf("the bundled copy of driver %q is gone", spec.Name)
+		}
+		if s.builtinDisabled(spec.Name) {
+			return false, fmt.Errorf("the bundled copy of driver %q is disabled", spec.Name)
 		}
 	}
 	got := hex.EncodeToString(digest)
@@ -379,6 +407,21 @@ func (s *DriverService) finalize(ctx context.Context, spec DriverInstallSpec, tm
 		return false, err
 	}
 
+	// Same-kernel staging must never replace the running slot's selection.
+	if spec.StageOnly && (kernel == s.unameR() || kernel == "") {
+		if b, ok := s.findBuiltin(spec.Name); ok && !s.builtinDisabled(b.name) && !s.shadowedByData(b.name) {
+			if kernel == "" || !s.fallbackSupported {
+				return false, errors.New("running image cannot protect a same-kernel built-in driver during staging")
+			}
+			if len(spec.ModulesLoad) > 0 && len(imageModules(tmpPath, b.name)) == 0 && len(modulesDifference(spec.ModulesLoad, s.declaredModules(b.name))) != 0 {
+				return false, errors.New("fallback requires a self-describing driver")
+			}
+			return false, s.placeFallback(kernel, b.name, tmpPath)
+		}
+		if s.shadowedByData(spec.Name) {
+			return false, errors.New("staging would replace a running driver; use drivers install explicitly")
+		}
+	}
 	// Roll back to the pre-install state on failure: a reinstall/upgrade that
 	// fails must leave the working version in place, not delete it, and must not
 	// leave the rest of the add-ons unmerged (a failed refresh unmerges all).
@@ -386,6 +429,7 @@ func (s *DriverService) finalize(ctx context.Context, spec DriverInstallSpec, tm
 	if err != nil {
 		return false, err
 	}
+	wasDisabled := s.builtinDisabled(spec.Name)
 	if err := s.place(kernel, spec.Name, tmpPath, spec.ModulesLoad); err != nil {
 		s.removePlaced(kernel, spec.Name) // place() may have renamed the .raw before failing
 		snap.restore()
@@ -396,37 +440,49 @@ func (s *DriverService) finalize(ctx context.Context, spec DriverInstallSpec, tm
 		// merging it now would do nothing useful and a failure would be reported
 		// against an OS update the operator has not started yet.
 		snap.commit()
-		if !spec.onlyIfInstalled { // that caller prunes once its whole pass is staged
+		if !spec.onlyIfInstalled && !spec.onlyIfBuiltinEnabled { // that caller prunes once its whole pass is staged
 			s.pruneStore(target)
 		}
 		return false, nil
 	}
 	previousGeneration := s.activationGeneration(spec.Name)
+	if err := s.setBuiltinDisabled(spec.Name, false); err != nil {
+		s.removePlaced(kernel, spec.Name)
+		snap.restore()
+		s.restoreBuiltinMarker(spec.Name, wasDisabled) // the clear may have half-applied
+		return false, err
+	}
 	if err := s.apply(ctx, spec.Name); err != nil {
 		s.removePlaced(kernel, spec.Name)
 		snap.restore()
+		s.restoreBuiltinMarker(spec.Name, wasDisabled)
 		s.reapply(ctx)
 		return false, fmt.Errorf("apply failed: %v", err)
 	}
 	snap.commit()
 
-	// Still resident from before the install: modprobe could not replace it, so
-	// the kernel runs the old code until a reboot.
-	// A fresh runtime receipt proves which resident modules were actually unloaded.
-	// The runtime writes replaced-modules and then generation in one step, after
-	// refresh has discarded the previous state, and a rollback restores both
-	// together. A new generation therefore means the list came from this apply.
-	// Older runtimes have no receipt, so retain the conservative reboot fallback.
-	if generation := s.activationGeneration(spec.Name); generation != "" && generation != previousGeneration {
-		replaced := readModulesConf(filepath.Join(s.activeStateDir, spec.Name, "replaced-modules"))
-		resident = modulesDifference(resident, replaced)
-	}
-	if stuck := s.residentModules(resident); len(stuck) > 0 {
+	if stuck := s.stillResident(spec.Name, resident, previousGeneration); len(stuck) > 0 {
 		s.logger.Info("driver add-on installed but a reboot is needed to load it",
 			zap.String("name", spec.Name), zap.Strings("resident_modules", stuck))
 		return true, nil
 	}
 	return false, nil
+}
+
+// stillResident returns those of resident, sampled before an apply for name,
+// that the apply left loaded: modprobe could not replace them, so the kernel
+// runs the old code until a reboot.
+// A fresh runtime receipt proves which resident modules were actually unloaded.
+// The runtime writes replaced-modules and then generation in one step, after
+// refresh has discarded the previous state, and a rollback restores both
+// together. A new generation therefore means the list came from this apply.
+// Older runtimes have no receipt, so retain the conservative reboot fallback.
+func (s *DriverService) stillResident(name string, resident []string, previousGeneration string) []string {
+	if generation := s.activationGeneration(name); generation != "" && generation != previousGeneration {
+		replaced := readModulesConf(filepath.Join(s.activeStateDir, name, "replaced-modules"))
+		resident = modulesDifference(resident, replaced)
+	}
+	return s.residentModules(resident)
 }
 
 // stagedFile accumulates a .raw to a temp file on the /data store while hashing
@@ -612,11 +668,12 @@ type stashedFile struct{ path, bak string }
 
 // snapshotDriver moves one kernel's copy of a driver aside, for an install.
 func (s *DriverService) snapshotDriver(kernel, name string) (*driverSnapshot, error) {
-	return s.snapshotPaths(s.rawPath(kernel, name), s.confPath(kernel, name))
+	return s.snapshotPaths(s.rawPath(kernel, name), s.confPath(kernel, name), s.rawPath(kernel, name)+".fallback")
 }
 
-// snapshotDriverAllKernels moves every copy of a driver aside, for a remove:
-// leaving a staged rebuild behind would resurrect the add-on at the next OTA.
+// snapshotDriverAllKernels moves every copy of a driver aside, including the
+// legacy flat layout, for a remove or a built-in enable: a copy left behind
+// would resurrect the add-on at the next OTA or keep shadowing the bundled one.
 func (s *DriverService) snapshotDriverAllKernels(name string) (*driverSnapshot, error) {
 	var paths []string
 	kernels, err := s.storedKernels()
@@ -624,8 +681,9 @@ func (s *DriverService) snapshotDriverAllKernels(name string) (*driverSnapshot, 
 		return nil, err
 	}
 	for _, kernel := range kernels {
-		paths = append(paths, s.rawPath(kernel, name), s.confPath(kernel, name))
+		paths = append(paths, s.rawPath(kernel, name), s.confPath(kernel, name), s.rawPath(kernel, name)+".fallback")
 	}
+	paths = append(paths, filepath.Join(s.enabledDir, name+".raw"), filepath.Join(s.modulesDir, name+".conf"))
 	return s.snapshotPaths(paths...)
 }
 
@@ -732,7 +790,10 @@ func (s *DriverService) RemoveDriver(req *agentpbv2.RemoveDriverRequest, stream 
 	if err != nil {
 		return sendDriverFailure(stream, err.Error())
 	}
-	if !installed {
+	b, bundled := s.findBuiltin(name)
+	wasDisabled := s.builtinDisabled(name)
+	bundledOn := bundled && !wasDisabled
+	if !installed && !bundledOn {
 		return sendDriverFailure(stream, fmt.Sprintf("driver %q is not installed", name))
 	}
 
@@ -749,24 +810,37 @@ func (s *DriverService) RemoveDriver(req *agentpbv2.RemoveDriverRequest, stream 
 	if err != nil {
 		return sendDriverFailure(stream, err.Error())
 	}
-	if !snap.installed() {
+	if !snap.installed() && !bundledOn {
 		return sendDriverFailure(stream, fmt.Sprintf("driver %q is not installed", name))
 	}
 
-	sendDriverProgress(stream, "applying", 70)
-	// The snapshot removed every enabled copy of name. A named apply requires
-	// that package to exist, so removal must refresh the remaining set instead.
-	if err := s.apply(stream.Context(), ""); err != nil {
-		// That refresh also reports every other add-on's failures. Once name is out
-		// of the running system, a broken neighbour is no reason to put it back.
-		// A timeout killed the script mid-run, so nothing it left is settled.
-		if errors.Is(err, context.DeadlineExceeded) || !s.removalSettled(stream.Context(), name) {
-			snap.restore()
-			s.reapply(stream.Context())
-			return sendDriverFailure(stream, fmt.Sprintf("apply failed: %v", err))
+	// For every name, so the removal also holds against a later image that
+	// bundles this driver.
+	if err := s.setBuiltinDisabled(name, true); err != nil {
+		snap.restore()
+		s.restoreBuiltinMarker(name, wasDisabled) // the write may have half-applied
+		return sendDriverFailure(stream, err.Error())
+	}
+
+	// A bundled copy is linked only with its card present; without a /data copy
+	// either, nothing merged changes and a refresh would reload every other add-on.
+	if snap.installed() || s.pciPresent(b.pci) {
+		sendDriverProgress(stream, "applying", 70)
+		// The snapshot removed every enabled copy of name. A named apply requires
+		// that package to exist, so removal must refresh the remaining set instead.
+		if err := s.apply(stream.Context(), ""); err != nil {
+			// That refresh also reports every other add-on's failures. Once name is out
+			// of the running system, a broken neighbour is no reason to put it back.
+			// A timeout killed the script mid-run, so nothing it left is settled.
+			if errors.Is(err, context.DeadlineExceeded) || !s.removalSettled(stream.Context(), name) {
+				snap.restore()
+				s.restoreBuiltinMarker(name, wasDisabled)
+				s.reapply(stream.Context())
+				return sendDriverFailure(stream, fmt.Sprintf("apply failed: %v", err))
+			}
+			s.logger.Warn("driver add-on removed, but another add-on failed to apply",
+				zap.String("name", name), zap.Error(err))
 		}
-		s.logger.Warn("driver add-on removed, but another add-on failed to apply",
-			zap.String("name", name), zap.Error(err))
 	}
 	snap.commit()
 
@@ -814,6 +888,19 @@ func (s *DriverService) ListDrivers(ctx context.Context, _ *agentpbv2.ListDriver
 			Unreadable:    !readable,
 			ModulesLoad:   mods,
 			Loaded:        readable && (kernel == "" || kernel == resp.KernelVersion) && s.payloadActive(c.name, c.rawPath) && allModulesLoaded(mods, loaded),
+		})
+	}
+	for _, b := range s.builtinCopies() {
+		kernel, _ := imageKernel(b.rawPath, b.name)
+		enabled := !s.builtinDisabled(b.name)
+		resp.BuiltinDrivers = append(resp.BuiltinDrivers, &agentpbv2.BuiltinDriver{
+			Name:            b.name,
+			Version:         b.version,
+			KernelVersion:   kernel,
+			Enabled:         enabled,
+			HardwarePresent: s.pciPresent(b.pci),
+			Active:          s.builtinActive(b, loaded),
+			Overridden:      s.shadowedByData(b.name),
 		})
 	}
 	return resp, nil
@@ -900,7 +987,7 @@ func (s *DriverService) moveInto(kernel, name, from string) error {
 			return err
 		}
 	}
-	return fsyncDir(filepath.Dir(dst))
+	return syncDriverDirs(dst)
 }
 
 func fileExists(path string) bool {
@@ -976,7 +1063,7 @@ func (s *DriverService) installedCopies() ([]installedCopy, error) {
 				continue
 			}
 			name := strings.TrimSuffix(e.Name(), ".raw")
-			if seen[name] {
+			if seen[name] || s.hiddenFallback(filepath.Join(dir, e.Name()), name) {
 				continue
 			}
 			seen[name] = true
