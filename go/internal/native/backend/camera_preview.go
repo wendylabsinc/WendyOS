@@ -138,7 +138,9 @@ func (b *Backend) PreviewWait(id uint64) []Event {
 	case <-p.ctx.Done():
 		return []Event{}
 	case first := <-p.backend.events:
+		p.backend.reader.mu.Lock()
 		batch := p.backend.drainEvents([]Event{first})
+		p.backend.reader.mu.Unlock()
 		if p.ctx.Err() != nil {
 			return []Event{}
 		}

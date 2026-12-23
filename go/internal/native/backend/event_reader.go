@@ -5,10 +5,13 @@ import "sync"
 // An application has one ordered event queue. Its owner dispatches events by
 // session and stream. Preview handles have separate queues and lifetimes.
 type eventReader struct {
-	mu     sync.Mutex
-	id     uint64
-	ready  chan struct{}
-	closed bool
+	mu      sync.Mutex
+	id      uint64
+	ready   chan struct{}
+	closed  bool
+	done    chan struct{}
+	next    Event
+	hasNext bool
 }
 
 // EventReaderCreate reserves the application queue until cancellation or
@@ -45,12 +48,39 @@ func (b *Backend) EventReaderWait(id uint64) bool {
 		r.mu.Lock()
 		ready := r.ready
 		active := ready != nil && id == r.id
-		available := len(b.events) != 0
+		available := active && b.eventAvailable()
 		r.mu.Unlock()
 		if !active || available {
 			return active
 		}
 		<-ready
+	}
+}
+
+// eventAvailable holds the first readable event across waits and reader
+// replacement. Recheck the login attempt at Read, since it may have changed
+// since Wait. The caller holds reader.mu.
+func (b *Backend) eventAvailable() bool {
+	r := &b.reader
+	for {
+		if !r.hasNext {
+			select {
+			case r.next = <-b.events:
+				r.hasNext = true
+			default:
+				return false
+			}
+		}
+		if r.next.loginAttempt == 0 || r.next.loginAttempt == b.loginAttempt.Load() {
+			return true
+		}
+		// Browser URLs and errors belong to one attempt. A successful save
+		// changes the shared account store even if its browser has retired.
+		if r.next.Kind == EventLoginDone {
+			r.next = Event{Kind: EventAccountChanged}
+			return true
+		}
+		r.next, r.hasNext = Event{}, false
 	}
 }
 
@@ -84,9 +114,24 @@ func (r *eventReader) retire() {
 	}
 }
 
+func (r *eventReader) shutdownSignal() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.done == nil {
+		r.done = make(chan struct{})
+		if r.closed {
+			close(r.done)
+		}
+	}
+	return r.done
+}
+
 func (r *eventReader) shutdown() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.done != nil && !r.closed {
+		close(r.done)
+	}
 	r.closed = true
 	r.retire()
 }
