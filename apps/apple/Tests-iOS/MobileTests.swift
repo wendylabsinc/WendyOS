@@ -213,14 +213,16 @@ final class MobileTests: XCTestCase {
         let fixture = Data("fixture".utf8)
         try fixture.write(to: source)
 
-        XCTAssertThrowsError(try GoClient.prepareMobileProfile(legacy: legacy, directory: shared) { _ in
+        XCTAssertThrowsError(try GoClient.prepareMobileProfile(legacy: legacy, directory: shared) { _, obsolete in
+            XCTAssertFalse(obsolete)
             throw WendyError(message: "Keychain unavailable")
         })
         XCTAssertEqual(try Data(contentsOf: source), fixture)
         XCTAssertFalse(files.fileExists(atPath: shared.path))
 
         let protected = Data("protected".utf8)
-        try GoClient.prepareMobileProfile(legacy: legacy, directory: shared) { url in
+        try GoClient.prepareMobileProfile(legacy: legacy, directory: shared) { url, obsolete in
+            XCTAssertFalse(obsolete)
             XCTAssertEqual(url, legacy)
             try protected.write(to: url.appendingPathComponent("config.json"))
         }
@@ -231,7 +233,8 @@ final class MobileTests: XCTestCase {
         try fixture.write(to: source)
         let newer = Data("newer".utf8)
         try newer.write(to: destination)
-        try GoClient.prepareMobileProfile(legacy: legacy, directory: shared) { url in
+        try GoClient.prepareMobileProfile(legacy: legacy, directory: shared) { url, obsolete in
+            XCTAssertTrue(obsolete)
             try protected.write(to: url.appendingPathComponent("config.json"))
         }
         XCTAssertEqual(try Data(contentsOf: source), protected)
@@ -260,12 +263,17 @@ final class MobileTests: XCTestCase {
         func protect(_ url: URL) throws {
             try GoClient.withCString(url.path) { try GoClient.finish(WDProtectMobileProfile($0)) }
         }
-        try GoClient.prepareMobileProfile(legacy: legacy, directory: shared, protect: protect)
+        try GoClient.prepareMobileProfile(legacy: legacy, directory: shared)
         let blob = try Data(contentsOf: source)
         XCTAssertNil(blob.range(of: Data("synthetic-secret".utf8)))
         _ = try XCTUnwrap(blob.last)
         XCTAssertEqual(try Data(contentsOf: destination), blob)
         try protect(legacy)
+        let staleSecret = Data("old-private-secret".utf8)
+        try (Data("{".utf8) + staleSecret).write(to: source)
+        try GoClient.prepareMobileProfile(legacy: legacy, directory: shared)
+        XCTAssertNil(try Data(contentsOf: source).range(of: staleSecret))
+        XCTAssertEqual(try Data(contentsOf: destination), blob)
         try protect(shared)
         try await GoClient.shared.initializeMobile(directory: shared)
         let list = try await GoClient.shared.accounts()

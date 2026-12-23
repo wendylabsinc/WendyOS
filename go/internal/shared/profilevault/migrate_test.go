@@ -187,3 +187,76 @@ func TestMigrationRejectsSymlinksAndMalformedLegacyFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestRestartWithOrphanedMigrationWrites(t *testing.T) {
+	p := testProvider(t)
+	original := []byte(`{"secret":"saved-login"}`)
+	for _, name := range []string{Config, marker} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFixture(t, dir, Config, original)
+			payload := original
+			if name == marker {
+				payload = []byte(marker)
+			}
+			blob, err := p.protect(name, payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for suffix, data := range map[string][]byte{"123": blob, "456": blob[:len(header)+1]} {
+				writeFixture(t, dir, stagingPrefix+suffix, data)
+				// Older writes shared a namespace with plaintext remnants.
+				writeFixture(t, dir, ".pem-tmp-"+suffix, data)
+			}
+			writeFixture(t, dir, ".pem-tmp-789", original)
+			for range 2 {
+				if err := p.prepare(dir); err != nil {
+					t.Fatal(err)
+				}
+				for path, want := range map[string][]byte{
+					Config: original, marker: []byte(marker), ".pem-tmp-789": original,
+					".pem-tmp-123": blob, ".pem-tmp-456": blob[:len(header)+1],
+				} {
+					got, err := p.reveal(path, readFixture(t, dir, path))
+					if err != nil || !bytes.Equal(got, want) {
+						t.Fatalf("%s lost or unprotected: %v", path, err)
+					}
+				}
+				if matches, err := filepath.Glob(filepath.Join(dir, stagingPrefix+"*")); err != nil || len(matches) != 0 {
+					t.Fatalf("staging files survived: %v, %v", matches, err)
+				}
+			}
+		})
+	}
+}
+
+func TestObsoleteProfileProtection(t *testing.T) {
+	p := testProvider(t)
+	dir := t.TempDir()
+	stale := []byte(`{"secret":"stale-private-secret"`)
+	writeFixture(t, dir, Config, stale)
+	writeFixture(t, dir, LocalKey, []byte("bad private key"))
+	locked := p
+	locked.open = func(string, []byte) ([]byte, error) { return nil, errors.New("locked") }
+	if err := locked.migrate(dir, remnant); !errors.Is(err, ErrUnavailable) || !bytes.Equal(readFixture(t, dir, Config), stale) {
+		t.Fatal("verification failure did not preserve the original")
+	}
+	var first []byte
+	for range 2 {
+		if err := p.migrate(dir, remnant); err != nil {
+			t.Fatal(err)
+		}
+		blob := readFixture(t, dir, Config)
+		got, err := p.reveal("obsolete/"+Config, blob)
+		if err != nil || !bytes.Equal(got, stale) || bytes.Contains(blob, []byte("stale-private-secret")) {
+			t.Fatal("private remnant lost or unprotected")
+		}
+		if first != nil && !bytes.Equal(first, blob) {
+			t.Fatal("rewrote protected remnant")
+		}
+		first = blob
+	}
+	if err := p.prepare(dir); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("obsolete data accepted as an active profile")
+	}
+}

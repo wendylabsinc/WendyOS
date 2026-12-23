@@ -22,6 +22,14 @@ func WDProtectMobileProfile(directory *C.char) *C.WDStatus {
 	return statusResult(mobileprofile.Prepare(C.GoString(directory)))
 }
 
+//export WDProtectObsoleteMobileProfile
+func WDProtectObsoleteMobileProfile(directory *C.char) *C.WDStatus {
+	if runtime.GOOS != "ios" {
+		return statusResult(errors.New("mobile initialization requires iOS"))
+	}
+	return statusResult(mobileprofile.ProtectObsolete(C.GoString(directory)))
+}
+
 //export WDInitializeMobile
 func WDInitializeMobile(directory *C.char) *C.WDStatus {
 	if runtime.GOOS != "ios" {

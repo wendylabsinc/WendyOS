@@ -13,3 +13,11 @@ func Prepare(directory string) error {
 	}
 	return useripc.RetireStaleLoopbackIdentities(directory)
 }
+
+// ProtectObsolete retires the private copy left behind by older iOS apps.
+func ProtectObsolete(directory string) error {
+	if err := profilevault.ProtectObsolete(directory); err != nil {
+		return err
+	}
+	return useripc.RetireStaleLoopbackIdentities(directory)
+}
