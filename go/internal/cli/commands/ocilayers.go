@@ -17,8 +17,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunk"
 	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
 )
@@ -1054,7 +1056,7 @@ func runBuildkitOCIExport(ctx context.Context, cwd, dockerfile, platform string,
 	// "preparing buildx builder" lines.
 	cmd.Stdout = stdout
 	cmd.Stderr = stdout
-	if err := cmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, cmd); err != nil {
 		return &imageBuildFailedError{fmt.Errorf("buildctl build (OCI export) failed: %w", err)}
 	}
 	return nil
@@ -1221,7 +1223,7 @@ var (
 		if env != nil {
 			cmd.Env = env
 		}
-		return cmd.Run()
+		return buildprocess.Run(ctx, cmd)
 	}
 )
 
@@ -1364,14 +1366,16 @@ func buildImageToOCILayoutWithAppleContainer(ctx context.Context, cwd, dockerfil
 	// genuine setup chatter, unaffected by cmd's stdout/stderr wiring).
 	buildCmd.Stdout = stdout
 	buildCmd.Stderr = stdout
-	if err := buildCmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, buildCmd); err != nil {
 		return &imageBuildFailedError{fmt.Errorf("container build (OCI layout) failed: %w", contextMonitor.wrapBuildError(err))}
 	}
 	// The image is in the store now — remove the temporary tag once we are done,
 	// even if the export below is cancelled.
 	defer func() {
-		rm := imageBuilderCommandContext(context.Background(), "container", "image", "rm", imageRef)
-		_ = rm.Run()
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		rm := imageBuilderCommandContext(cleanup, "container", "image", "rm", imageRef)
+		_ = buildprocess.Run(cleanup, rm)
 	}()
 
 	saveArgs := []string{"image", "save", imageRef, "--platform", platform, "-o", dest}
@@ -1382,7 +1386,7 @@ func buildImageToOCILayoutWithAppleContainer(ctx context.Context, cwd, dockerfil
 	// setup-log writer.
 	saveCmd.Stdout = stdout
 	saveCmd.Stderr = stdout
-	if err := saveCmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, saveCmd); err != nil {
 		return fmt.Errorf("container image save (OCI layout) failed: %w", err)
 	}
 	submark("  build: oci save")

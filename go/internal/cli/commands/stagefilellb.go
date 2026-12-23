@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 	stagefilesolve "github.com/wendylabsinc/wendy/go/internal/stagefile/solve"
 )
@@ -171,7 +172,7 @@ func maybeBuildStagefileLLBToDocker(ctx context.Context, dir, dockerfile, imageN
 	load := exec.CommandContext(ctx, "docker", "load", "--input", tarPath)
 	load.Stdout = os.Stdout
 	load.Stderr = os.Stderr
-	if err := load.Run(); err != nil {
+	if err := buildprocess.Run(ctx, load); err != nil {
 		return true, fmt.Errorf("loading direct LLB image into Docker: %w", err)
 	}
 	cliSuccess("Build completed successfully.")

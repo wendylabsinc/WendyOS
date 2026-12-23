@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"strings"
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/deploy"
@@ -36,5 +38,38 @@ func TestRunMCPProjectUsesBorrowedAgent(t *testing.T) {
 	cancel()
 	if _, err := runMCPProject(ctx, conn, req); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+}
+
+func TestRunMCPProjectBuildRenderer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := mcpProjectFixture(t, map[string]string{"wendy.json": `{"appId":"robot"}`, "Dockerfile": "FROM scratch\n"})
+	conn := &grpcclient.AgentConnection{Host: "unix:agent"}
+	orig := runWithAgentRecordedFn
+	t.Cleanup(func() { runWithAgentRecordedFn = orig })
+	for _, fail := range []bool{false, true} {
+		var progress bytes.Buffer
+		runWithAgentRecordedFn = func(ctx context.Context, got *grpcclient.AgentConnection, dir string, cfg *appconfig.AppConfig, opts runOptions, _ *deployMetrics) error {
+			return runBuildWithProgress(ctx, "Building image...", dumpRawAlways, func(_ context.Context, stream, setup io.Writer) error {
+				io.WriteString(stream, "#9 [4/6] RUN compile\n")
+				if fail {
+					io.WriteString(stream, "compiler diagnostic\n")
+					return commandErrorf(errBuildFailed, "build failed")
+				}
+				io.WriteString(stream, "#9 DONE 1.0s\n")
+				return nil
+			})
+		}
+		var err error
+		stdout := captureStdout(t, func() {
+			_, err = runMCPProject(t.Context(), conn, deploy.Request{ProjectPath: root, Start: true, Progress: &progress})
+		})
+		if stdout != "" || (err != nil) != fail || !strings.Contains(progress.String(), "Building image...") || fail && !strings.Contains(progress.String(), "compiler diagnostic") {
+			t.Fatalf("stdout=%q progress=%q error=%v", stdout, progress.String(), err)
+		}
+		var classified interface{ RunErrorClass() string }
+		if fail && (!errors.As(err, &classified) || classified.RunErrorClass() != "build_failed") {
+			t.Fatalf("missing build classification: %v", err)
+		}
 	}
 }

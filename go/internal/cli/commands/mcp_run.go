@@ -10,6 +10,11 @@ import (
 
 type runProgressKey struct{}
 
+type mcpRunError struct{ error }
+
+func (e mcpRunError) Unwrap() error         { return e.error }
+func (e mcpRunError) RunErrorClass() string { return ErrorClass(e.error) }
+
 // runMCPProject borrows the MCP session's authenticated connection. Like a
 // watch cycle it may neither resolve another device nor close this one.
 // Keep stdout reserved for JSON-RPC without swapping process-wide descriptors.
@@ -39,5 +44,8 @@ func runMCPProject(ctx context.Context, conn *grpcclient.AgentConnection, reques
 		ctx = context.WithValue(ctx, runProgressKey{}, request.Progress)
 	}
 	err := runCommand(ctx, opts)
-	return result, err
+	if err != nil {
+		return result, mcpRunError{err}
+	}
+	return result, nil
 }

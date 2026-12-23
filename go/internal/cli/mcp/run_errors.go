@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
@@ -84,6 +85,31 @@ func runRefusal(output string) (message, nextStep string, ok bool) {
 	if !found {
 		return "", "", false
 	}
+	return refusalForClass(code, text)
+}
+
+// In-process progress may include arbitrary compiler output. Only the
+// adapter's typed error can establish a refusal or authentication failure.
+func connectedFailure(err error) (errorCode, string, string, bool) {
+	var classified interface{ RunErrorClass() string }
+	class := ""
+	if errors.As(err, &classified) {
+		class = classified.RunErrorClass()
+	}
+	switch {
+	case class == "auth_session_ambiguous" || errors.Is(err, config.ErrMultipleSessions):
+		return errCodeMultipleSessions, "", "", false
+	case class == "auth_required" || class == "auth_login_expired" || class == "device_auth_required" || errors.Is(err, config.ErrNotLoggedIn):
+		return errCodeAuthRequired, "", "", false
+	}
+	if err == nil {
+		return errCodeInternal, "", "", false
+	}
+	message, next, ok := refusalForClass(class, err.Error())
+	return errCodeInternal, message, next, ok
+}
+
+func refusalForClass(code, text string) (string, string, bool) {
 	for _, r := range runRefusals {
 		if code == r.code && strings.Contains(text, r.phrase) {
 			return r.message, r.nextStep, true

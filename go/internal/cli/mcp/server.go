@@ -14,13 +14,13 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/onboarding"
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshname"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"google.golang.org/grpc/status"
 )
@@ -46,6 +46,7 @@ type mcpServer struct {
 	cliUpdateCheckFn     func(context.Context)
 	conn                 *grpcclient.AgentConnection
 	connRevision         uint64
+	runBorrowers         map[*grpcclient.AgentConnection]int
 	connType             string
 	commandTarget        commandTarget
 	cloudTunnels         map[string]*mcpCloudTunnel
@@ -124,7 +125,7 @@ func (s *mcpServer) setConnection(conn *grpcclient.AgentConnection, connType str
 }
 
 func (s *mcpServer) setConnectionLocked(conn *grpcclient.AgentConnection, connType string, target commandTarget) {
-	if s.conn != nil && s.conn != conn {
+	if s.conn != nil && s.conn != conn && s.runBorrowers[s.conn] == 0 {
 		_ = s.conn.Close()
 	}
 	s.conn = conn

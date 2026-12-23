@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -106,7 +107,7 @@ func buildDockerProjectWithBuildkit(ctx context.Context, dir, imageName, platfor
 	// streams so the progress parser sees one ordered stream.
 	cmd.Stdout = streamOutput
 	cmd.Stderr = streamOutput
-	if err := cmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, cmd); err != nil {
 		return &imageBuildFailedError{fmt.Errorf("buildctl build (containerd image store) failed: %w", err)}
 	}
 	return nil
