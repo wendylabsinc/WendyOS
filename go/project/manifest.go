@@ -4,6 +4,7 @@ package project
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -92,11 +93,18 @@ func Save(path string, doc Object, original []byte, mode os.FileMode, companion 
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	if original == nil {
+		err := atomicfile.Create(path, data, mode.Perm())
+		if errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("%s changed while you were editing; reopen the project and try again: %w", path, os.ErrExist)
+		}
+		return warnings, err
+	}
 	current, err := os.ReadFile(path)
-	if err != nil && !(os.IsNotExist(err) && original == nil) {
+	if err != nil {
 		return nil, err
 	}
-	if (err == nil && original == nil) || !bytes.Equal(current, original) {
+	if !bytes.Equal(current, original) {
 		return nil, fmt.Errorf("%s changed while you were editing; reopen the project and try again", path)
 	}
 	return warnings, atomicfile.Write(path, data, mode.Perm())
