@@ -606,14 +606,18 @@ func TestManagerTriesLateH264WriterWhileTrialWaitsForKeyframe(t *testing.T) {
 	sps, pps, idr, inter := probeH264Stream(t)
 	good := bytes.Join([][]byte{sps, pps, idr}, nil)
 	for _, tc := range []struct {
-		name    string
-		partial []byte
-		running bool
+		name             string
+		partial          []byte
+		running, reverse bool
+		first, interval  uint64
 	}{
-		{"settings during open", sps, false},
-		{"dependent pictures during open", inter, false},
-		{"settings during playback", sps, true},
-		{"dependent pictures during playback", inter, true},
+		{"settings during open", sps, false, false, 1, 1},
+		{"dependent pictures during open", inter, false, false, 1, 1},
+		{"settings during playback", sps, true, false, 1, 1},
+		{"dependent pictures during playback", inter, true, false, 1, 1},
+		{"opening across two second keyframes", sps, false, false, 16, 20},
+		{"current trial with sparse keyframes", sps, false, true, 20, 40},
+		{"current trial during playback", inter, true, true, 20, 20},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -631,9 +635,18 @@ func TestManagerTriesLateH264WriterWhileTrialWaitsForKeyframe(t *testing.T) {
 				start, before := time.Now(), f.writer.frames
 				time.Sleep(delay)
 				f.checkSubscriptions(t, old, waiting)
+				if tc.reverse {
+					live, waiting = waiting, live
+				}
 				for n := uint64(1); time.Since(start) < deadline; n++ {
 					f.publish(waiting, go2video.Payload(tc.partial, n))
-					f.publish(live, go2video.Payload(good, n))
+					// Join partway through a group of pictures. Only a
+					// complete keyframe can start the loopback stream.
+					picture := inter
+					if n >= tc.first && (n-tc.first)%tc.interval == 0 {
+						picture = good
+					}
+					f.publish(live, go2video.Payload(picture, n))
 					if f.writer.frames > before {
 						if !tc.running {
 							defer f.requireView(t, view)()

@@ -656,6 +656,9 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		// separate SPS/PPS can precede its picture by less than a millisecond.
 		frame.Data, err = h264.accessUnit(frame)
 		if err == nil && len(frame.Data) == 0 {
+			if probe != nil && probe.waitingSince.IsZero() {
+				probe.waitingSince = now
+			}
 			return
 		}
 	}

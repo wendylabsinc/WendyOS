@@ -41,8 +41,9 @@ type writerRecovery struct {
 // subscription is removed and recreated with the same writer GUID.
 type publisherTrial struct {
 	rtps.Endpoint
-	lastFrame time.Time
-	h264      h264Probe
+	lastFrame    time.Time
+	waitingSince time.Time
+	h264         h264Probe
 }
 
 func (cam *cameraState) nextGrace(success time.Time, candidate bool) time.Duration {
@@ -211,6 +212,18 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 			active, ok := activeBackup(cam, r.checkedAt)
 			r.checkedAt = time.Now()
 			if ok && active == r.hint && !cam.checkingFrame {
+				// A running H.264 trial can be between keyframes. Give
+				// it startup grace, reserving at least a third of its
+				// remaining turn for the other active writer. Subsequent
+				// setup packets never extend this deadline.
+				if start := r.candidate.waitingSince; !start.IsZero() {
+					grace := min(writerSilence, r.probeDeadline.Sub(start)*2/3)
+					if wait := time.Until(start.Add(grace)); wait > 0 {
+						timer.Reset(wait)
+						return
+					}
+				}
+				r.deferHint(r.candidate.GUID)
 				late = active
 			} else {
 				// Only a new packet may confirm an earlier observation.
