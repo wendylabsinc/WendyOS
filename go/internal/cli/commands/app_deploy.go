@@ -321,8 +321,8 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 	if err != nil {
 		return err
 	}
-	if len(keys.verified) == 0 && len(keys.blocked) > 0 {
-		return fmt.Errorf("None of the selected devices can receive this release yet.\n%w", keys.problems())
+	if len(keys.Verified) == 0 && len(keys.Blocked) > 0 {
+		return fmt.Errorf("None of the selected devices can receive this release yet.\n%w", keys.Problems())
 	}
 	if plan.moves, err = op.confirmMoves(ctx, a.app, "", plan.devices, assets, a.move, interactive); err != nil {
 		return err
@@ -390,7 +390,7 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 	// 6  Review
 	offline := 0
 	for _, id := range plan.devices {
-		if !online[id] && keys.verified[certs.DeviceSPIFFEURI(op.org, id)] != nil {
+		if !online[id] && keys.Verified[certs.DeviceSPIFFEURI(op.org, id)] != nil {
 			offline++
 		}
 	}
@@ -403,9 +403,9 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 	} else {
 		say("     Offline devices keep trying for %s.", keepTryingFor(plan.validity))
 	}
-	if len(keys.blocked) > 0 {
-		say("     Ready to send instructions to %s. %s will need a retry.", plural(len(keys.verified), "device"), plural(len(keys.blocked), "device"))
-		say("     %v", keys.problems())
+	if len(keys.Blocked) > 0 {
+		say("     Ready to send instructions to %s. %s will need a retry.", plural(len(keys.Verified), "device"), plural(len(keys.Blocked), "device"))
+		say("     %v", keys.Problems())
 	}
 	if len(plan.moves) > 0 {
 		say("     %s from another deployment of %s.", plural(len(plan.moves), "device moves", "devices move"), a.app)

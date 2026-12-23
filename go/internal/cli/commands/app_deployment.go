@@ -9,13 +9,10 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/deployment"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -329,11 +326,9 @@ func runUpdate(ctx context.Context, op *registryOp, appID, name string, c change
 	if err := confirmChange(c, interactive, fmt.Sprintf("Apply this change to %s?", name)); err != nil {
 		return err
 	}
-	return op.change(ctx, d, newRel, get, without(cur, next), moves, secrets, validity, cloudpb.DeploymentService_UpdateDeployment_FullMethodName, req,
-		func(n *cloudpb.Deployment) bool {
-			return n.GetAppReleaseId() == orDefault(req.AppReleaseId, d.GetAppReleaseId()) && n.GetConfigJson() == orDefault(req.ConfigJson, d.GetConfigJson()) &&
-				n.GetDesiredState() == orDefault(req.DesiredState, d.GetDesiredState()) && sameSecrets(n.GetSecrets(), refs)
-		}, say)
+	change := op.reviewedChange(d, get, without(cur, next), moves)
+	recorded, err := op.deployments().Update(ctx, change, req)
+	return reportChange(d, recorded, err, say)
 }
 
 func runRollback(ctx context.Context, op *registryOp, appID, name string, c changeFlags, out io.Writer, interactive bool) error {
@@ -356,13 +351,11 @@ func runRollback(ctx context.Context, op *registryOp, appID, name string, c chan
 	if err != nil {
 		return err
 	}
-	var newRel *cloudpb.AppRelease
 	if target.GetAppReleaseId() != d.GetAppReleaseId() {
 		i := slices.IndexFunc(rels, func(r *cloudpb.AppRelease) bool { return r.GetId() == target.GetAppReleaseId() })
 		if i < 0 {
 			return usageErrorf("The release of revision %d was deleted, so it cannot be restored.", c.to)
 		}
-		newRel = rels[i]
 	}
 	// The same rule as deploy and update: the release rolled back to must get
 	// every setting it requires.
@@ -423,11 +416,9 @@ func runRollback(ctx context.Context, op *registryOp, appID, name string, c chan
 		return err
 	}
 	req := &cloudpb.RollbackDeploymentRequest{OrganizationId: op.org, DeploymentId: d.GetId(), ExpectedRevision: d.GetRevision(), ToRevision: c.to, Note: c.note, MoveDevices: c.move}
-	return op.change(ctx, d, newRel, next, without(cur, next), moves, secrets, target.GetValidity().AsDuration(), cloudpb.DeploymentService_RollbackDeployment_FullMethodName, req,
-		func(n *cloudpb.Deployment) bool {
-			return n.GetAppReleaseId() == target.GetAppReleaseId() && n.GetConfigJson() == target.GetConfigJson() && n.GetDesiredState() == target.GetDesiredState() &&
-				sameSecrets(n.GetSecrets(), target.GetSecrets())
-		}, say)
+	change := op.reviewedChange(d, next, without(cur, next), moves)
+	recorded, err := op.deployments().Rollback(ctx, change, req, target)
+	return reportChange(d, recorded, err, say)
 }
 
 func runRemove(ctx context.Context, op *registryOp, appID, name string, c changeFlags, out io.Writer, interactive bool) error {
@@ -449,17 +440,8 @@ func runRemove(ctx context.Context, op *registryOp, appID, name string, c change
 	if err := confirmChange(c, interactive, fmt.Sprintf("Remove %s from %s?", name, plural(len(cur), "device"))); err != nil {
 		return err
 	}
-	resp := new(cloudpb.DeploymentChangeResponse)
-	if err := cloudrequest.Invoke(ctx, op.conn, op.auth, cloudpb.DeploymentService_RemoveDeployment_FullMethodName, &cloudpb.RemoveDeploymentRequest{
-		OrganizationId: op.org, DeploymentId: d.GetId(), ExpectedRevision: d.GetRevision(), Note: c.note,
-	}, resp); err != nil {
-		return fmt.Errorf("removing %s: %w", name, err)
-	}
-	if n := resp.GetDeployment(); n.GetId() != d.GetId() || n.GetRemovedAt() == nil {
-		return fmt.Errorf("Cloud did not record %s as removed; nothing was sent to devices", name)
-	}
-	remove := uris(op.org, cur)
-	return op.deployments().Deliver(ctx, deployment.Approval{Deployment: resp.GetDeployment(), AppID: appID, Revision: maxRevision, Remove: remove, Required: remove}, resp.GetToSign(), resp.GetNextPageToken())
+	_, err = op.deployments().Remove(ctx, d, cur, c.note)
+	return err
 }
 
 func runResume(ctx context.Context, op *registryOp, appID, name string, c changeFlags, out io.Writer, interactive bool) error {
@@ -541,7 +523,7 @@ func runResume(ctx context.Context, op *registryOp, appID, name string, c change
 		if err != nil {
 			return err
 		}
-		conf.Verified, conf.Blocked = keys.verified, keys.blocked
+		conf.Verified, conf.Blocked = keys.Verified, keys.Blocked
 	}
 	if len(conf.Verified) > 0 {
 		kd, err := op.current(ctx, d.GetId(), true)
@@ -554,97 +536,63 @@ func runResume(ctx context.Context, op *registryOp, appID, name string, c change
 	return op.deployments().Deliver(ctx, conf, rows, "")
 }
 
-// change records one revision (method with req), checks that cloud recorded
-// what was asked (want), and signs the statements: get receives the
-// deployment, drop leaves it. A new release is sealed under a new key.
-// validity is the keep-trying time shown in the review, 0 for the stated default.
-func (op *registryOp) change(ctx context.Context, d *cloudpb.Deployment, newRel *cloudpb.AppRelease, get, drop []string, moves map[string]string, secrets []deploySecret,
-	validity time.Duration, method string, req proto.Message, want func(*cloudpb.Deployment) bool, say func(string, ...any),
-) error {
-	var kd *keyedDeployment
-	var assign deviceRecipients
-	conf := deployment.Approval{AppID: d.GetAppId(), Remove: uris(op.org, drop), Moves: map[string]string{}}
-	for dev, from := range moves {
-		conf.Moves[certs.DeviceSPIFFEURI(op.org, dev)] = from
-	}
-	var m *cloudpb.ArtifactManifest
-	var contentKey []byte
-	var err error
-	if len(get) > 0 {
-		if assign, err = op.deviceKeys(ctx, get, nil); err != nil {
-			return err
-		}
-		if len(assign.verified) == 0 && len(drop) == 0 {
-			return assign.problems()
-		}
-		if newRel != nil {
-			if m, contentKey, err = op.openRelease(ctx, newRel.GetId(), ""); err != nil {
-				return err
-			}
-			defer clear(contentKey)
-		} else if kd, err = op.current(ctx, d.GetId(), true); err != nil {
-			return err
-		}
-	}
-	resp := new(cloudpb.DeploymentChangeResponse)
-	if err := cloudrequest.Invoke(ctx, op.conn, op.auth, method, req, resp); err != nil {
-		return fmt.Errorf("changing %s: %w", d.GetName(), err)
-	}
-	conf.Deployment = resp.GetDeployment()
-	if conf.Deployment.GetId() != d.GetId() || conf.Deployment.GetRevision() != d.GetRevision()+1 || !want(conf.Deployment) {
-		return fmt.Errorf("Cloud recorded a change of %s that differs from the one asked for; nothing was sent to devices", d.GetName())
-	}
-	conf.Revision = conf.Deployment.GetRevision()
-	if m != nil {
-		if kd, err = op.newDeploymentKey(ctx, conf.Deployment, m, contentKey); err != nil {
-			say("Revision %d is recorded, but its key was not stored, so no device got it.", conf.Revision)
-			say("Send it later with: wendy app deployment resume %s/%s", d.GetAppId(), d.GetName())
-			return fmt.Errorf("%s: %w", d.GetName(), err)
-		}
-	}
-	if kd != nil {
-		kd.validity = validity
-	}
-	conf.Required = maps.Clone(conf.Remove)
-	if mustGet {
-		maps.Copy(conf.Required, uris(op.org, get))
-	}
-	conf.Grant = op.grant(conf.Deployment, kd)
-	conf.Verified, conf.Blocked = assign.verified, assign.blocked
-	if err := op.deployments().Deliver(ctx, conf, resp.GetToSign(), resp.GetNextPageToken()); err != nil {
-		say("Some devices did not get their instruction: %v", err)
-		say("Send them later with: wendy app deployment resume %s/%s", d.GetAppId(), d.GetName())
-		return err
-	}
-	say("%s is now at revision %d.", d.GetName(), conf.Revision)
-	return nil
+func (op *registryOp) reviewedChange(d *cloudpb.Deployment, get, drop []string, moves map[string]string) deployment.Change {
+	return deployment.Change{Current: d, Assign: get, Remove: drop, Moves: moves, Recipients: op.lookupDevices, Prepare: op.prepareGrant}
 }
 
-// confirmMoves finds the added devices that hold another deployment of the
-// app and gets the operator's consent to move each.
-func (op *registryOp) confirmMoves(ctx context.Context, appID, deploymentID string, added []string, assets []*cloudpb.Asset, move, interactive bool) (map[string]string, error) {
-	moves := map[string]string{}
-	if len(added) == 0 {
-		return moves, nil
+// Keep local key access and persistence behind the deployment callbacks.
+func (op *registryOp) prepareGrant(ctx context.Context, d *cloudpb.Deployment, releaseID string) (deployment.PreparedGrant, error) {
+	if releaseID == d.GetAppReleaseId() {
+		kd, err := op.current(ctx, d.GetId(), true)
+		if err != nil {
+			return deployment.PreparedGrant{}, err
+		}
+		if kd.deployment.GetId() != d.GetId() || kd.deployment.GetAppReleaseId() != releaseID || kd.deployment.GetRevision() != d.GetRevision() {
+			return deployment.PreparedGrant{}, fmt.Errorf("deployment %s changed during review", d.GetId())
+		}
+		return deployment.PreparedGrant{Store: func(_ context.Context, n *cloudpb.Deployment) (*deployment.Grant, error) { return op.grant(n, kd), nil }}, nil
 	}
-	states, err := op.appDeviceStates(ctx, appID, "")
+	m, key, err := op.openRelease(ctx, releaseID, "")
 	if err != nil {
-		return nil, err
+		return deployment.PreparedGrant{}, err
 	}
-	for _, id := range added {
-		held := deployment.OtherDeployment(states, id, appID)
-		if held == nil || held.GetDeploymentId() == deploymentID {
-			continue
-		}
-		dn, other := deviceNames(assets, []string{id}), op.deploymentName(ctx, held.GetDeploymentId())
-		if err := confirmOrYes(move, interactive, fmt.Sprintf("%s already runs %s in the deployment %q. Move it to this one?", dn, appID, other),
+	return deployment.PreparedGrant{
+		Close: func() { clear(key) },
+		Store: func(ctx context.Context, n *cloudpb.Deployment) (*deployment.Grant, error) {
+			kd, err := op.newDeploymentKey(ctx, n, m, key)
+			if err != nil {
+				return nil, err
+			}
+			return op.grant(n, kd), nil
+		},
+	}, nil
+}
+
+func reportChange(d, recorded *cloudpb.Deployment, err error, say func(string, ...any)) error {
+	if recorded == nil {
+		return err
+	}
+	var storage *deployment.GrantError
+	switch {
+	case errors.As(err, &storage):
+		say("Revision %d is recorded, but its key was not stored, so no device got it.", recorded.GetRevision())
+		say("Send it later with: wendy app deployment resume %s/%s", d.GetAppId(), d.GetName())
+	case err != nil:
+		say("Some devices did not get their instruction: %v", err)
+		say("Send them later with: wendy app deployment resume %s/%s", d.GetAppId(), d.GetName())
+	default:
+		say("%s is now at revision %d.", d.GetName(), recorded.GetRevision())
+	}
+	return err
+}
+
+func (op *registryOp) confirmMoves(ctx context.Context, appID, deploymentID string, added []string, assets []*cloudpb.Asset, move, interactive bool) (map[string]string, error) {
+	return op.deployments().ReviewMoves(ctx, appID, deploymentID, added, func(id, from string) error {
+		dn, other := deviceNames(assets, []string{id}), op.deploymentName(ctx, from)
+		return confirmOrYes(move, interactive, fmt.Sprintf("%s already runs %s in the deployment %q. Move it to this one?", dn, appID, other),
 			usageErrorf("%s already runs %s in the deployment %q. Add --move to move it, or leave it out.", dn, appID, other),
-			usageErrorf("Leave %s out, or move it, then try again.", dn)); err != nil {
-			return nil, err
-		}
-		moves[id] = held.GetDeploymentId()
-	}
-	return moves, nil
+			usageErrorf("Leave %s out, or move it, then try again.", dn))
+	})
 }
 
 func (op *registryOp) revision(ctx context.Context, deploymentID string, n int32) (*cloudpb.DeploymentRevision, error) {
@@ -808,14 +756,6 @@ func deviceDiff(assets []*cloudpb.Asset, cur, next []string) string {
 		return "unchanged, " + plural(len(next), "device")
 	}
 	return strings.Join(parts, "; ") + " (" + plural(len(next), "device") + " in all)"
-}
-
-func uris(org string, ids []string) map[string]bool {
-	out := map[string]bool{}
-	for _, id := range ids {
-		out[certs.DeviceSPIFFEURI(org, id)] = true
-	}
-	return out
 }
 
 func releaseName(rels []*cloudpb.AppRelease, id string) string {
