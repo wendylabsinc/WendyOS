@@ -36,7 +36,7 @@ func TestAdmittedCatalogLeaseIgnoresOriginWallSkewAndExpiresProjection(t *testin
 			if !eligibleSnapshot(view, owner, now) {
 				t.Fatal("live admitted manifest rejected")
 			}
-			projected, err := ProjectDNS(records, "com.wendy.browser", func(string, Record) bool { return true }, testVIPs(t), now)
+			projected, err := projectWendyNetDNS(records, "com.wendy.browser", func(string, Record) bool { return true }, testVIPs(t), now)
 			if err != nil || len(projected) != 4 {
 				t.Fatal(projected, err)
 			}
@@ -61,7 +61,7 @@ func TestAdmittedCatalogLeaseIgnoresOriginWallSkewAndExpiresProjection(t *testin
 			}
 			// A previously captured projection must also expire, so one stale record
 			// cannot prevent withdrawal of the bridge's complete previous DNS set.
-			projected, err = ProjectDNS(records, "com.wendy.browser", func(string, Record) bool { return true }, testVIPs(t), expired)
+			projected, err = projectWendyNetDNS(records, "com.wendy.browser", func(string, Record) bool { return true }, testVIPs(t), expired)
 			if err != nil || len(projected) != 0 {
 				t.Fatal(projected, err)
 			}

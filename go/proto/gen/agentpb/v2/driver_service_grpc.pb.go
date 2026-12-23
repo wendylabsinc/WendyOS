@@ -19,9 +19,10 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	WendyDriverService_InstallDriver_FullMethodName = "/wendy.agent.services.v2.WendyDriverService/InstallDriver"
-	WendyDriverService_RemoveDriver_FullMethodName  = "/wendy.agent.services.v2.WendyDriverService/RemoveDriver"
-	WendyDriverService_ListDrivers_FullMethodName   = "/wendy.agent.services.v2.WendyDriverService/ListDrivers"
+	WendyDriverService_InstallDriver_FullMethodName       = "/wendy.agent.services.v2.WendyDriverService/InstallDriver"
+	WendyDriverService_RemoveDriver_FullMethodName        = "/wendy.agent.services.v2.WendyDriverService/RemoveDriver"
+	WendyDriverService_ListDrivers_FullMethodName         = "/wendy.agent.services.v2.WendyDriverService/ListDrivers"
+	WendyDriverService_EnableBuiltinDriver_FullMethodName = "/wendy.agent.services.v2.WendyDriverService/EnableBuiltinDriver"
 )
 
 // WendyDriverServiceClient is the client API for WendyDriverService service.
@@ -37,11 +38,22 @@ type WendyDriverServiceClient interface {
 	// agent a URL to fetch (registry by name), verify signature + sha256, place it
 	// on /data, and apply. Streams Progress, then Completed or Failed.
 	InstallDriver(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[InstallDriverRequest, DriverApplyResponse], error)
-	// Remove a driver add-on and re-apply the remaining set. Streams progress.
+	// Remove a driver add-on and re-apply the remaining set. Also turns off the
+	// image's bundled copy of that name, now and in later images, until
+	// EnableBuiltinDriver or an install (not stage_only) clears it. Succeeds for a
+	// name whose only copy is the bundled one. Streams progress.
 	RemoveDriver(ctx context.Context, in *RemoveDriverRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[DriverApplyResponse], error)
-	// Report installed (declared) drivers plus realized state (merged extensions,
-	// loaded modules) for the running OS/kernel.
+	// Report installed (declared) drivers, the add-ons bundled in the OS image
+	// (builtin_drivers), and realized state (merged extensions, loaded modules)
+	// for the running OS/kernel.
 	ListDrivers(ctx context.Context, in *ListDriversRequest, opts ...grpc.CallOption) (*ListDriversResponse, error)
+	// Turn a bundled add-on back on after RemoveDriver turned it off. No download.
+	// Deletes every /data copy of the name on all kernels, including a rebuild
+	// staged for a pending OS update, so the bundled one wins. Failed if the image
+	// bundles no add-on of that name; with no matching hardware it succeeds and
+	// the add-on stays dormant. Streams Progress, then Completed or Failed.
+	// `drivers install <name>` uses it for a bundled add-on.
+	EnableBuiltinDriver(ctx context.Context, in *EnableBuiltinDriverRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[DriverApplyResponse], error)
 }
 
 type wendyDriverServiceClient struct {
@@ -94,6 +106,25 @@ func (c *wendyDriverServiceClient) ListDrivers(ctx context.Context, in *ListDriv
 	return out, nil
 }
 
+func (c *wendyDriverServiceClient) EnableBuiltinDriver(ctx context.Context, in *EnableBuiltinDriverRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[DriverApplyResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &WendyDriverService_ServiceDesc.Streams[2], WendyDriverService_EnableBuiltinDriver_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[EnableBuiltinDriverRequest, DriverApplyResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type WendyDriverService_EnableBuiltinDriverClient = grpc.ServerStreamingClient[DriverApplyResponse]
+
 // WendyDriverServiceServer is the server API for WendyDriverService service.
 // All implementations must embed UnimplementedWendyDriverServiceServer
 // for forward compatibility.
@@ -107,11 +138,22 @@ type WendyDriverServiceServer interface {
 	// agent a URL to fetch (registry by name), verify signature + sha256, place it
 	// on /data, and apply. Streams Progress, then Completed or Failed.
 	InstallDriver(grpc.BidiStreamingServer[InstallDriverRequest, DriverApplyResponse]) error
-	// Remove a driver add-on and re-apply the remaining set. Streams progress.
+	// Remove a driver add-on and re-apply the remaining set. Also turns off the
+	// image's bundled copy of that name, now and in later images, until
+	// EnableBuiltinDriver or an install (not stage_only) clears it. Succeeds for a
+	// name whose only copy is the bundled one. Streams progress.
 	RemoveDriver(*RemoveDriverRequest, grpc.ServerStreamingServer[DriverApplyResponse]) error
-	// Report installed (declared) drivers plus realized state (merged extensions,
-	// loaded modules) for the running OS/kernel.
+	// Report installed (declared) drivers, the add-ons bundled in the OS image
+	// (builtin_drivers), and realized state (merged extensions, loaded modules)
+	// for the running OS/kernel.
 	ListDrivers(context.Context, *ListDriversRequest) (*ListDriversResponse, error)
+	// Turn a bundled add-on back on after RemoveDriver turned it off. No download.
+	// Deletes every /data copy of the name on all kernels, including a rebuild
+	// staged for a pending OS update, so the bundled one wins. Failed if the image
+	// bundles no add-on of that name; with no matching hardware it succeeds and
+	// the add-on stays dormant. Streams Progress, then Completed or Failed.
+	// `drivers install <name>` uses it for a bundled add-on.
+	EnableBuiltinDriver(*EnableBuiltinDriverRequest, grpc.ServerStreamingServer[DriverApplyResponse]) error
 	mustEmbedUnimplementedWendyDriverServiceServer()
 }
 
@@ -130,6 +172,9 @@ func (UnimplementedWendyDriverServiceServer) RemoveDriver(*RemoveDriverRequest, 
 }
 func (UnimplementedWendyDriverServiceServer) ListDrivers(context.Context, *ListDriversRequest) (*ListDriversResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListDrivers not implemented")
+}
+func (UnimplementedWendyDriverServiceServer) EnableBuiltinDriver(*EnableBuiltinDriverRequest, grpc.ServerStreamingServer[DriverApplyResponse]) error {
+	return status.Error(codes.Unimplemented, "method EnableBuiltinDriver not implemented")
 }
 func (UnimplementedWendyDriverServiceServer) mustEmbedUnimplementedWendyDriverServiceServer() {}
 func (UnimplementedWendyDriverServiceServer) testEmbeddedByValue()                            {}
@@ -188,6 +233,17 @@ func _WendyDriverService_ListDrivers_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _WendyDriverService_EnableBuiltinDriver_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(EnableBuiltinDriverRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(WendyDriverServiceServer).EnableBuiltinDriver(m, &grpc.GenericServerStream[EnableBuiltinDriverRequest, DriverApplyResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type WendyDriverService_EnableBuiltinDriverServer = grpc.ServerStreamingServer[DriverApplyResponse]
+
 // WendyDriverService_ServiceDesc is the grpc.ServiceDesc for WendyDriverService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -210,6 +266,11 @@ var WendyDriverService_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "RemoveDriver",
 			Handler:       _WendyDriverService_RemoveDriver_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "EnableBuiltinDriver",
+			Handler:       _WendyDriverService_EnableBuiltinDriver_Handler,
 			ServerStreams: true,
 		},
 	},

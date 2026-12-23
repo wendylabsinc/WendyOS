@@ -151,7 +151,9 @@ def exercise(binary, root, commands, raw, network, default_port):
         if ipaddress.ip_address(invite_params["address"]) not in ipaddress.ip_network(network["serviceCIDR"]):
             raise ValueError("documented invite address is outside the example mesh service CIDR")
         if invite_params.get("port") != default_port or not any(
-                port["host"] == default_port == port["container"] and port["protocol"] == "tcp"
+                port.get("externalPort", port["containerPort"]) == default_port == port["containerPort"]
+                and port.get("protocol", "tcp") == "tcp"
+                and "wendy-net" in port.get("expose", ["wendy-net", "cloud"])
                 for port in network["ports"]):
             raise ValueError("documented invite port differs from the real manager/default published TCP port")
         invite_params.update(address="127.0.0.1", port=b.port)

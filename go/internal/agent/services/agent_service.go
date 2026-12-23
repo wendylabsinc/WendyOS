@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -87,6 +88,7 @@ type AgentService struct {
 	deviceTypePath string
 	osIssuePath    string
 	osCommitPath   string
+	osReleasePath  string
 	rootMedium     func() (medium, disk string, err error)
 	rootMediumOnce sync.Once
 	rootMediumName string
@@ -151,6 +153,10 @@ func (s *AgentService) GetAgentVersion(ctx context.Context, _ *agentpb.GetAgentV
 	build := s.osBuildStamp()
 	if build.label != "" {
 		resp.OsBuild = &build.label
+		// Older agents and shared /etc/issue labels remain useful for display.
+		if build.fromImage {
+			resp.Featureset = append(resp.Featureset, "wendyos-build-id")
+		}
 	}
 	if build.commit != "" {
 		resp.OsCommit = &build.commit
@@ -623,7 +629,7 @@ func detectFeatureset() []string {
 	features := []string{"data-inference-classification", cloudrelay.TCPHalfCloseFeature, cloudrelay.TCPMuxFeature}
 
 	if runtime.GOOS == "linux" {
-		features = append(features, appconfig.VirtualNetworkFeature)
+		features = append(features, appconfig.VirtualNetworkFeature, appconfig.ServiceDiscoveryFeature)
 	}
 
 	if _, err := os.Stat("/dev/nvidia0"); err == nil {
@@ -1102,6 +1108,7 @@ func readWendyOSVersionFrom(paths ...string) (string, bool) {
 // osBuildStamp is what the WendyOS Builder writes into an image to say which
 // build it is. Either part is empty when the image has none.
 type osBuildStamp struct {
+	fromImage bool
 	// "pr-<N>" for an image built from a Builder pull request,
 	// "nightly-<timestamp>" for a nightly, and the release version for a
 	// release and for an image built outside CI.
@@ -1112,7 +1119,11 @@ type osBuildStamp struct {
 }
 
 const (
-	// The Builder appends "Build: <label>" to the console banner.
+	// The image's own copy, with the Builder's BUILD_ID: /etc is an overlay
+	// both slots share on /data, so a copy there can outlive the image.
+	osReleasePath = "/usr/lib/os-release"
+	// Fallback for images without BUILD_ID: the Builder's "Build: <label>" banner
+	// line, which sits in the shared /etc overlay and can go stale.
 	osIssuePath = "/etc/issue"
 	// The image's own copy. /etc/wendyos/commit is the same file except on a
 	// Jetson, where /etc/wendyos lives on /data and a boot script copies the
@@ -1120,13 +1131,13 @@ const (
 	// image that ran before it.
 	osCommitPath = "/usr/lib/wendyos/commit"
 
-	// Both files are far smaller. A larger one is not what the Builder wrote.
+	// Stamp files are far smaller; a larger one is not what the Builder wrote.
 	osBuildStampMaxBytes = 64 << 10
 	osBuildLabelMaxLen   = 64
 )
 
 // osBuildStamp reads the stamp of the running image. Only WendyOS has one:
-// another distribution's /etc/issue is not ours to interpret.
+// another distribution's os-release and /etc/issue are not ours to interpret.
 func (s *AgentService) osBuildStamp() osBuildStamp {
 	isWendyOS := s.isWendyOSHost
 	if isWendyOS == nil {
@@ -1135,20 +1146,17 @@ func (s *AgentService) osBuildStamp() osBuildStamp {
 	if !isWendyOS() {
 		return osBuildStamp{}
 	}
-	issuePath, commitPath := s.osIssuePath, s.osCommitPath
-	if issuePath == "" {
-		issuePath = osIssuePath
+	release := parseKeyValues(strings.NewReader(readOSBuildStampFile(cmp.Or(s.osReleasePath, osReleasePath))))
+	label := plainOSBuildLabel(release["BUILD_ID"])
+	fromImage := label != ""
+	if !fromImage {
+		label = readOSBuildLabel(cmp.Or(s.osIssuePath, osIssuePath))
 	}
-	if commitPath == "" {
-		commitPath = osCommitPath
-	}
-	return osBuildStamp{label: readOSBuildLabel(issuePath), commit: readOSBuildCommit(commitPath)}
+	return osBuildStamp{fromImage: fromImage, label: label, commit: readOSBuildCommit(cmp.Or(s.osCommitPath, osCommitPath))}
 }
 
 // readOSBuildLabel returns the label on the last "Build:" line of the issue
-// file, or "" when there is none or it is not a plain label. The value goes
-// to terminals and logs, so anything but printable ASCII without spaces is
-// refused rather than cleaned up.
+// file, or "" when there is none or it is not a plain label.
 func readOSBuildLabel(issuePath string) string {
 	var label string
 	for _, line := range strings.Split(readOSBuildStampFile(issuePath), "\n") {
@@ -1156,6 +1164,13 @@ func readOSBuildLabel(issuePath string) string {
 			label = strings.TrimSpace(rest)
 		}
 	}
+	return plainOSBuildLabel(label)
+}
+
+// plainOSBuildLabel returns label, or "" unless it is 1-64 printable ASCII
+// characters without spaces: it goes to terminals and logs, so it is refused,
+// not cleaned up.
+func plainOSBuildLabel(label string) string {
 	if label == "" || len(label) > osBuildLabelMaxLen {
 		return ""
 	}

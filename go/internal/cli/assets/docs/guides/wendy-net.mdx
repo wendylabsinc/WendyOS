@@ -176,15 +176,16 @@ Do not delete mesh identity files or re-enroll to work around a clock error.
 
 ## 5. Connect your applications
 
-Applications opt into Wendy Net in `wendy.json` and explicitly publish the ports
-that other devices may access. See the
+Applications opt into Wendy Net in `wendy.json`. They can grant known-address
+access with `network.ports` or publish live DNS-SD services with
+`network.publish`. See the
 [service sharing guide](/docs/guides/wendy-net-services), then the
 [network configuration reference](/docs/reference/app-configuration#network).
 Device connectivity alone does not publish every app port.
 
 Apps with their own mDNS library keep using it on their private interface.
-The agent carries service records across Wendy Net and projects them for peer
-apps. Applications that depend on Avahi's D-Bus API can request a private
+Publishers and browsers each need a matching `publish` or `browse` rule. The
+agent projects admitted records for peer apps. Applications that depend on Avahi's D-Bus API can request a private
 `avahi` service. For an existing application adapted to mesh discovery, see
 [NVIDIA PAIR](/docs/guides/nvidia-pair).
 

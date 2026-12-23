@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,6 +26,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -34,14 +36,22 @@ const (
 	prImageAgent     = "2026.11.27-164921"
 )
 
-// prImageDevice is a supervised WendyOS device that installs the image of a
-// pull request. The update puts the image's own agent back in place of an
-// uploaded one, as a real OS update does.
+// prImageDevice is a supervised WendyOS device that installs an OS image. The
+// update puts the image's own agent back in place of an uploaded one, as a
+// real OS update does.
 type prImageDevice struct {
 	agentpb.UnimplementedWendyAgentServiceServer
-	mu sync.Mutex
-	// The build label the pull request's image is stamped with.
-	image string
+	mu         sync.Mutex
+	deviceType string
+	// The build label the installed image is stamped with, and the one the
+	// device runs before the update ("" for none).
+	image, running string
+	imageCommit    string
+	bannerOnly     bool
+	// The OS version both images report; prImageOSVersion when empty.
+	osVersion string
+	// The agent the device runs while no uploaded one does; prImageAgent when empty.
+	agentVersion string
 	// The image's own agent predates the build report.
 	imageAgentSilent bool
 	updated          bool
@@ -53,11 +63,21 @@ type prImageDevice struct {
 func (d *prImageDevice) GetAgentVersion(context.Context, *agentpb.GetAgentVersionRequest) (*agentpb.GetAgentVersionResponse, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	osVersion, deviceType := prImageOSVersion, "raspberry-pi-5"
+	osVersion, deviceType := cmp.Or(d.osVersion, prImageOSVersion), cmp.Or(d.deviceType, "raspberry-pi-5")
+	agent := prImageAgent
+	if d.agent == "" {
+		agent = cmp.Or(d.agentVersion, prImageAgent)
+	}
 	resp := &agentpb.GetAgentVersionResponse{
-		Version: prImageAgent, Os: "wendyos", CpuArchitecture: "arm64",
-		OsVersion: &osVersion, DeviceType: &deviceType, Featureset: []string{"wendyos-update"},
+		Version: agent, Os: "wendyos", CpuArchitecture: "arm64",
+		OsVersion: &osVersion, DeviceType: &deviceType, Featureset: []string{"wendyos-update", "wendyos-build-id"},
 		Supervision: &agentpb.AgentSupervision{Role: agentpb.AgentRole_AGENT_ROLE_APPROVED},
+	}
+	if d.bannerOnly {
+		resp.Featureset = []string{"wendyos-update"}
+	}
+	if d.updated && d.imageCommit != "" {
+		resp.OsCommit = &d.imageCommit
 	}
 	if d.agent != "" {
 		resp.BinarySha256 = d.agent
@@ -65,6 +85,8 @@ func (d *prImageDevice) GetAgentVersion(context.Context, *agentpb.GetAgentVersio
 	}
 	if d.updated && (d.agent != "" || !d.imageAgentSilent) {
 		resp.OsBuild = &d.image
+	} else if !d.updated && d.running != "" {
+		resp.OsBuild = &d.running
 	}
 	return resp, nil
 }
@@ -77,7 +99,7 @@ func (d *prImageDevice) GetOSUpdateStatus(context.Context, *agentpb.GetOSUpdateS
 	}
 	return &agentpb.GetOSUpdateStatusResponse{
 		HasResult: true, Outcome: agentpb.GetOSUpdateStatusResponse_OUTCOME_COMMITTED,
-		OldOsVersion: prImageOSVersion, NewOsVersion: prImageOSVersion, CreatedAtUnix: time.Now().Unix(),
+		OldOsVersion: cmp.Or(d.osVersion, prImageOSVersion), NewOsVersion: cmp.Or(d.osVersion, prImageOSVersion), CreatedAtUnix: time.Now().Unix(),
 	}, nil
 }
 
@@ -319,7 +341,7 @@ func checkPRBuildAfterReconnects(t *testing.T, failures []error, stuck bool) (ou
 				}
 				return &grpcclient.AgentConnection{Conn: cc, AgentService: agentpb.NewWendyAgentServiceClient(cc)}, nil
 			}
-			err = reportRunningOSBuild(t.Context(), prior, "pr-4460")
+			err = reportRunningOSBuild(t.Context(), prior, osBuild{label: "pr-4460"})
 		})
 	})
 	return out, err, tries
@@ -357,4 +379,71 @@ func TestPRBuildCheckRetriesAndFailsWhenTheDeviceCannotBeReached(t *testing.T) {
 			t.Fatalf("error = %v, tries = %d, want the refusal returned at once without a line\n%s", err, tries, out)
 		}
 	})
+}
+
+func TestPRUpdateChecksBuilderCommit(t *testing.T) {
+	const want = "1234567890123456789012345678901234567890"
+	for _, cmd := range []struct {
+		name   string
+		newCmd func() *cobra.Command
+		args   []string
+	}{
+		{"os", newOSUpdateCmd, []string{"--pr", "428"}},
+		{"device", newDeviceUpdateCmd, []string{"--pr", "428", "--yes"}},
+	} {
+		for _, running := range []string{want, "1234567aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ""} {
+			t.Run(cmd.name+"/"+running, func(t *testing.T) {
+				serveCountedManifests(t, map[string]string{
+					"pr/428/manifests/master.json": `{"devices":{"raspberry-pi-5":{"latest_nightly":"pr-428","manifest_path":"pr/428/manifests/pi.json"}}}`,
+					"pr/428/manifests/pi.json":     `{"versions":{"pr-428":{"ota_update_path":"pr/428/update.wendy","ota_commit":"` + want + `"}}}`,
+				})
+				device := &prImageDevice{image: "pr-428", imageCommit: running}
+				out, err := runPRUpdate(t, device, cmd.newCmd, cmd.args...)
+				if !device.updated || (err == nil) != (running == want) || (err != nil && !strings.Contains(err.Error(), "OS commit")) {
+					t.Fatalf("running=%q err=%v\n%s", running, err, out)
+				}
+			})
+		}
+	}
+}
+
+func TestSharedBannerCannotDriveUpdates(t *testing.T) {
+	serveChannelManifest(t)
+	device := &prImageDevice{running: "pr-428", bannerOnly: true, osVersion: "WendyOS-" + channelRelease}
+	out, err := runPRUpdate(t, device, newOSUpdateCmd)
+	if err != nil || device.updated {
+		t.Fatalf("stale banner triggered reinstall: %v\n%s", err, out)
+	}
+	device = &prImageDevice{running: channelNightly, image: "pr-428", bannerOnly: true}
+	out, err = runPRUpdate(t, device, newOSUpdateCmd, "--nightly")
+	if err != nil || !device.updated || !strings.Contains(out, "Could not confirm") {
+		t.Fatalf("banner decided nightly selection or verification: %v\n%s", err, out)
+	}
+}
+
+func TestOTARevisionMatchesSelectedStorage(t *testing.T) {
+	dm := &deviceManifest{Versions: map[string]deviceVersion{"pr-42": {OTAUpdatePath: "sd", OTACommit: "first", NVMEOTAUpdatePath: "nvme", NVMEOTACommit: "second"}}}
+	for medium, want := range map[string]string{"nvme": "second", "sd": "first"} {
+		_, got, err := getOTAArtifact(dm, "pr-42", medium)
+		if err != nil || got != want {
+			t.Fatalf("%s got %q, %v", medium, got, err)
+		}
+	}
+}
+
+func TestPickedNightlyUsesImageBuild(t *testing.T) {
+	for _, current := range []bool{true, false} {
+		t.Run(fmt.Sprint(current), func(t *testing.T) {
+			serveChannelManifest(t)
+			calls := stubListedDevicePicker(t, func(_ int, _ []tui.PickerItem) (string, error) { return "raspberry-pi-5", nil })
+			device := &prImageDevice{deviceType: "unknown-board", image: "pr-428", running: channelRelease}
+			if current {
+				device.running = channelNightly
+			}
+			out, err := runPRUpdate(t, device, newOSUpdateCmd, "--nightly")
+			if *calls != 1 || device.updated == current || (current && err != nil) || (!current && (err == nil || !strings.Contains(out, "not running build "+channelNightly))) {
+				t.Fatalf("current=%v calls=%d updated=%v err=%v\n%s", current, *calls, device.updated, err, out)
+			}
+		})
+	}
 }

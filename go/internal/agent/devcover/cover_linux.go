@@ -97,7 +97,10 @@ func Cover(n *Namespace, src, dst string, timeout time.Duration) error {
 	if err := n.live(); err != nil {
 		return fmt.Errorf("cover %s: %w", dst, err)
 	}
-	tfd, err := unix.OpenTree(unix.AT_FDCWD, src, unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC)
+	// AT_SYMLINK_NOFOLLOW: src is resolved in the agent's namespace, as root.
+	// Were a symlink followed, whoever could plant one at src would choose
+	// which host file gets mounted into the container.
+	tfd, err := unix.OpenTree(unix.AT_FDCWD, src, unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|unix.AT_SYMLINK_NOFOLLOW)
 	if err != nil {
 		return fmt.Errorf("open_tree(%s): %w", src, err)
 	}

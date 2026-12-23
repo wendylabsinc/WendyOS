@@ -36,6 +36,7 @@ type wendyOSEngineSlot struct {
 	Booted       bool   `json:"booted"`
 	Partition    string `json:"partition"`
 	Distro       string `json:"distro"`
+	BuildID      string `json:"build_id"`
 	Kernel       string `json:"kernel"`
 	RootfsHealth string `json:"rootfs_health"`
 	Retries      string `json:"retries"`
@@ -71,6 +72,7 @@ func parseWendyOSEngineStatus(out []byte) (*agentpb.OSUpdateEngineStatus, error)
 			Booted:       s.Booted,
 			Partition:    s.Partition,
 			Distro:       s.Distro,
+			BuildId:      plainOSBuildLabel(s.BuildID),
 			Kernel:       s.Kernel,
 			RootfsHealth: s.RootfsHealth,
 			Retries:      s.Retries,
@@ -153,6 +155,7 @@ func engineStatusToProtoV2(v1 *agentpb.OSUpdateEngineStatus) *agentpbv2.OSUpdate
 			Booted:       s.GetBooted(),
 			Partition:    s.GetPartition(),
 			Distro:       s.GetDistro(),
+			BuildId:      s.GetBuildId(),
 			Kernel:       s.GetKernel(),
 			RootfsHealth: s.GetRootfsHealth(),
 			Retries:      s.GetRetries(),

@@ -180,9 +180,17 @@ func agentVersionHasFeature(versionResp *agentpb.GetAgentVersionResponse, featur
 // osAlreadyCurrent reports whether the device's current OS version is at or
 // ahead of the latest available version. The "WendyOS-" display prefix is
 // stripped before comparing so that "WendyOS-0.10.4" and "0.12.0-nightly"
-// compare correctly. Returns false when either version is unknown.
-func osAlreadyCurrent(currentOSVersion, latestVersion string, nightly bool) bool {
+// compare correctly. Returns false when either version is unknown. A nightly or
+// PR image reports its release's version, so its build label decides: --nightly
+// compares it with a nightly key, and stable replaces it (replacedByRelease).
+func osAlreadyCurrent(currentOSVersion string, build osBuild, latestVersion string, nightly bool) bool {
 	if currentOSVersion == "" || latestVersion == "" {
+		return false
+	}
+	switch {
+	case nightly && build.label != "" && strings.HasPrefix(latestVersion, "nightly-"):
+		return build.label == latestVersion
+	case !nightly && replacedByRelease(currentOSVersion, build, latestVersion):
 		return false
 	}
 	normalized := strings.TrimPrefix(currentOSVersion, "WendyOS-")
@@ -204,6 +212,16 @@ type osBuild struct {
 
 func osBuildOf(versionResp *agentpb.GetAgentVersionResponse) osBuild {
 	return osBuild{label: versionResp.GetOsBuild(), commit: versionResp.GetOsCommit()}
+}
+
+// A banner from the shared /etc overlay can describe the other slot.
+// Only the image's own label and commit can establish update identity.
+func updateBuildOf(resp *agentpb.GetAgentVersionResponse) osBuild {
+	build := osBuildOf(resp)
+	if !agentVersionHasFeature(resp, "wendyos-build-id") {
+		build.label = ""
+	}
+	return build
 }
 
 // osVersionWithBuild names the build beside the OS version, as in
@@ -230,29 +248,48 @@ func osVersionWithBuild(osVersion string, build osBuild) string {
 	return osVersion + " (" + strings.Join(parts, ", ") + ")"
 }
 
-// prBuildLabel is the build label of the image built from pull request pr.
-// The Builder makes it from the number alone, so it does not depend on the
-// version the pull request's manifest lists the image under.
-func prBuildLabel(pr int) string {
-	return fmt.Sprintf("pr-%d", pr)
+// replacedByRelease reports whether the stable channel replaces the device's
+// image with release latest: a nightly or PR image of that release or an older
+// one. A newer image is never taken back to an older release.
+func replacedByRelease(osVersion string, build osBuild, latest string) bool {
+	normalized := strings.TrimPrefix(osVersion, "WendyOS-")
+	return build.label != "" && build.label != normalized && version.CompareVersions(latest, normalized) >= 0
+}
+
+// Version order alone cannot distinguish a nightly from a newer stable release.
+func agentAheadOfRelease(reported, release string) bool {
+	return !version.IsDev(reported) && version.CompareVersions(release, reported) < 0
+}
+
+// installedOSBuild is the build label of the image an update installs: "pr-<N>"
+// for a pull request whatever its manifest key, otherwise the manifest key.
+func installedOSBuild(pr int, manifestKey string) string {
+	if pr > 0 {
+		return fmt.Sprintf("pr-%d", pr)
+	}
+	return manifestKey
 }
 
 // checkRequestedOSBuild compares the build a device reports after an update
 // with the build that was asked for. want is empty when no particular build
 // was asked for, and nothing is checked. It returns a line to print, empty
 // when there is nothing to add, and an error when the device runs another
-// build. A device that reports no build is not an error: its agent may
-// predate the report, and the update's own outcome stands.
-func checkRequestedOSBuild(want string, running osBuild) (string, error) {
+// build. An absent label on older agents only warns. A PR manifest that
+// supplies an exact revision requires a matching image commit.
+func checkRequestedOSBuild(want, running osBuild) (string, error) {
 	switch {
-	case want == "" || running.label == want:
+	case want.commit != "" && running.commit == "":
+		return fmt.Sprintf("Could not verify the Builder commit for %s. The agent did not report a commit.", want.label), errors.New("requested OS commit unverified")
+	case want.commit != "" && running.commit != want.commit:
+		return fmt.Sprintf("Expected Builder commit %q for %s, but the device reports %q.", want.commit, want.label, running.commit), errors.New("device is not running the requested OS commit")
+	case want.label == "" || running.label == want.label:
 		return "", nil
 	case running.label == "":
 		return fmt.Sprintf("Could not confirm that the device is running build %s: the device did not report its OS build. "+
-			"Its agent may be too old to report it. The build is on the device's boot screen and in /etc/issue.", want), nil
+			"Its agent may be too old to report it. Check BUILD_ID in /usr/lib/os-release.", want.label), nil
 	default:
 		return fmt.Sprintf("The device is not running build %s: it reports build %s. "+
-				"Check `wendy os update-status` for the slot it booted.", want, running.label),
+				"Check `wendy os update-status` for the slot it booted.", want.label, running.label),
 			errors.New("device is not running the requested OS build")
 	}
 }
@@ -261,8 +298,8 @@ func checkRequestedOSBuild(want string, running osBuild) (string, error) {
 // judges it against want with checkRequestedOSBuild, printing the line that
 // returns. A device that cannot be reached fails the check: the build was asked
 // for and nothing confirms it, unlike an agent that answers without a build.
-func reportRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection, want string) error {
-	if want == "" {
+func reportRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection, want osBuild) error {
+	if want == (osBuild{}) {
 		return nil
 	}
 	running, err := readRunningOSBuild(ctx, prior)
@@ -271,7 +308,7 @@ func reportRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection
 			return err
 		}
 		fmt.Printf("Could not confirm that the device is running build %s: the device could not be reached (%v). "+
-			"Run `wendy device info` once it is back to see its build.\n", want, err)
+			"Run `wendy device info` once it is back to see its build.\n", want.label, err)
 		return errors.New("could not reach the device to confirm the requested OS build")
 	}
 	note, err := checkRequestedOSBuild(want, running)
@@ -296,7 +333,7 @@ func readRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection) 
 		}
 		cancel()
 		if err == nil {
-			return osBuildOf(ver), nil
+			return updateBuildOf(ver), nil
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return osBuild{}, ctxErr
@@ -319,8 +356,8 @@ func readRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection) 
 // osAlreadyCurrent there would silently no-op a re-test after pushing a new
 // commit to the same PR and re-running `os update --pr N`. Non-PR behavior is
 // unchanged — it defers entirely to osAlreadyCurrent.
-func osUpdateShouldSkipAlreadyCurrent(prNumber int, currentOSVersion, latestVersion string, nightly bool) bool {
-	return prNumber == 0 && osAlreadyCurrent(currentOSVersion, latestVersion, nightly)
+func osUpdateShouldSkipAlreadyCurrent(prNumber int, currentOSVersion string, build osBuild, latestVersion string, nightly bool) bool {
+	return prNumber == 0 && osAlreadyCurrent(currentOSVersion, build, latestVersion, nightly)
 }
 
 // osUpdateAction is the decision for the OS-update step of `device update`.
@@ -341,8 +378,8 @@ const (
 // as current would silently no-op a re-test after a new push to the same PR
 // (same rationale as osUpdateShouldSkipAlreadyCurrent, which implements the
 // suppression).
-func decideOSUpdate(prNumber int, currentOSVersion, latestVersion string, nightly, assumeYes, interactive bool) osUpdateAction {
-	if osUpdateShouldSkipAlreadyCurrent(prNumber, currentOSVersion, latestVersion, nightly) {
+func decideOSUpdate(prNumber int, currentOSVersion string, build osBuild, latestVersion string, nightly, assumeYes, interactive bool) osUpdateAction {
+	if osUpdateShouldSkipAlreadyCurrent(prNumber, currentOSVersion, build, latestVersion, nightly) {
 		return osActionAlreadyCurrent
 	}
 	switch {
@@ -375,6 +412,8 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
+			// Read before the manifest lookup fills in artifactURL.
+			plainStable := !nightly && prNumber == 0 && artifactURL == "" && len(args) == 0
 
 			// Determine the artifact URL: local path, remote URL, or manifest picker.
 			if len(args) > 0 && artifactURL != "" {
@@ -440,29 +479,20 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 
 			// Step 3: Show current OS version. It is also the baseline for
 			// detecting a post-reboot rollback.
-			preUpdateOSVersion := versionResp.GetOsVersion()
+			preUpdateOSVersion, preUpdateOSBuild := versionResp.GetOsVersion(), updateBuildOf(versionResp)
 			if preUpdateOSVersion != "" {
-				fmt.Printf("Current OS version: %s\n", osVersionWithBuild(preUpdateOSVersion, osBuildOf(versionResp)))
+				fmt.Printf("Current OS version: %s\n", osVersionWithBuild(preUpdateOSVersion, preUpdateOSBuild))
 			}
 
 			// Only set when the manifest resolved the target; a local artifact or
 			// --artifact-url leaves it empty and limits the pre-flight to a warning.
-			var targetVersion string
+			var targetVersion, targetCommit string
 
 			// No artifact provided — auto-detect from the reported device type.
 			if len(args) == 0 && artifactURL == "" {
 				deviceType := versionResp.GetDeviceType()
 				storageMedium := versionResp.GetStorageMedium()
-				otaURL, latestVer, autoErr := func() (string, string, error) {
-					if deviceType == "" {
-						return "", "", fmt.Errorf("device type not reported")
-					}
-					if prNumber > 0 {
-						return getPROTAInfoForDeviceType(prNumber, deviceType, storageMedium)
-					}
-					return getLatestOTAInfoForDeviceType(deviceType, storageMedium, nightly)
-				}()
-
+				otaURL, latestVer, commit, autoErr := resolveOTA(prNumber, deviceType, storageMedium, nightly)
 				if autoErr != nil {
 					// A --pr update must resolve to that PR's build or fail outright —
 					// falling back to the interactive (non-PR) device picker below would
@@ -482,22 +512,19 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 					}
 					fmt.Println("Please select the correct device type to continue.")
 					fmt.Println()
-					picked, pickErr := pickDeviceTypeAndGetLatestOTA(storageMedium, nightly)
-					if pickErr != nil {
-						return pickErr
+					otaURL, latestVer, autoErr = pickDeviceTypeAndGetLatestOTA(storageMedium, nightly)
+					if autoErr != nil {
+						return autoErr
 					}
-					artifactURL = picked
-				} else {
-					if osVer := versionResp.GetOsVersion(); osVer != "" && latestVer != "" {
-						if osUpdateShouldSkipAlreadyCurrent(prNumber, osVer, latestVer, nightly) {
-							fmt.Printf("OS is already at the latest version (%s).\n", osVer)
-							return nil
-						}
-						fmt.Printf("Latest OS version: %s\n", latestVer)
-					}
-					artifactURL = otaURL
-					targetVersion = latestVer
 				}
+				if osVer := versionResp.GetOsVersion(); osVer != "" && latestVer != "" {
+					if osUpdateShouldSkipAlreadyCurrent(prNumber, osVer, preUpdateOSBuild, latestVer, nightly) {
+						fmt.Printf("OS is already at the latest version (%s).\n", osVersionWithBuild(osVer, preUpdateOSBuild))
+						return nil
+					}
+					fmt.Printf("Latest OS version: %s\n", latestVer)
+				}
+				artifactURL, targetVersion, targetCommit = otaURL, latestVer, commit
 			}
 
 			// If a local path is provided, resolve and serve it.
@@ -571,9 +598,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 
 			baseline := readOSUpdateBaseline(ctx, conn)
 			baseline.preVersion = preUpdateOSVersion
-			if prNumber > 0 {
-				baseline.wantBuild = prBuildLabel(prNumber)
-			}
+			baseline.wantBuild = osBuild{label: installedOSBuild(prNumber, targetVersion), commit: targetCommit}
 			recordCleared, err := applyOSUpdate(ctx, conn, artifactURL)
 			baseline.recordCleared = recordCleared
 			if err != nil {
@@ -585,7 +610,13 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 				return err
 			}
 			fmt.Println("Device is back online.")
-			return reportOSUpdateOutcome(ctx, conn, preUpdateOSVersion, baseline)
+			if err := reportOSUpdateOutcome(ctx, conn, preUpdateOSVersion, baseline); err != nil {
+				return err
+			}
+			if plainStable && replacedByRelease(preUpdateOSVersion, preUpdateOSBuild, targetVersion) {
+				takeAgentBackToRelease(ctx, conn)
+			}
+			return nil
 		},
 	}
 
@@ -713,17 +744,17 @@ func artifactURLPath(filePath string) string {
 var pickListedDeviceFn = pickFromItems
 
 // pickDeviceTypeAndGetLatestOTA shows a device-type picker and returns the OTA
-// artifact URL for the latest stable release (or latest nightly when nightly is
+// artifact URL and manifest key for the latest stable release (or latest nightly when nightly is
 // true). No version picker is shown — the version is chosen automatically.
 // storageMedium is the device's reported medium, which picks the NVMe variant.
-func pickDeviceTypeAndGetLatestOTA(storageMedium string, nightly bool) (string, error) {
+func pickDeviceTypeAndGetLatestOTA(storageMedium string, nightly bool) (string, string, error) {
 	installNote(os.Stdout, "Fetching available devices...")
 
 	// The list and the chosen device's update read the same master manifest.
 	ctx := withMainManifestMemo(context.Background())
 	devices, err := getAvailableDevices(ctx)
 	if err != nil {
-		return "", fmt.Errorf("fetching device manifest: %w", err)
+		return "", "", fmt.Errorf("fetching device manifest: %w", err)
 	}
 
 	var items []tui.PickerItem
@@ -741,7 +772,7 @@ func pickDeviceTypeAndGetLatestOTA(storageMedium string, nightly bool) (string, 
 		})
 	}
 	if len(items) == 0 {
-		return "", fmt.Errorf("no devices found in manifest")
+		return "", "", fmt.Errorf("no devices found in manifest")
 	}
 
 	// The rows came from the master manifest alone. Whether the chosen device
@@ -751,7 +782,7 @@ func pickDeviceTypeAndGetLatestOTA(storageMedium string, nightly bool) (string, 
 		fmt.Println()
 		key, err := pickListedDeviceFn("Select a device type", items)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 
 		otaURL, latestVer, err := getLatestOTAInfoForDeviceTypeContext(ctx, key, storageMedium, nightly)
@@ -760,8 +791,7 @@ func pickDeviceTypeAndGetLatestOTA(storageMedium string, nightly bool) (string, 
 			fmt.Fprintln(os.Stderr, "Choose it again to retry, or choose another device type.")
 			continue
 		}
-		fmt.Printf("Latest OS version: %s\n", latestVer)
-		return otaURL, nil
+		return otaURL, latestVer, nil
 	}
 }
 
@@ -883,12 +913,9 @@ type osUpdateBaseline struct {
 	preVersion    string
 	resultAtUnix  int64
 	bootedSlot    string
-	// The build label of the image a --pr update asked for ("pr-343"). A PR
-	// image has the version of the release it is based on, so only the build
-	// the device reports afterwards shows that it runs. Empty for any other
-	// update: nothing is checked. `device update` leaves it empty too and
-	// checks the build itself, after a --binary agent is put back.
-	wantBuild string
+	// The expected image label and optional Builder commit. Empty
+	// when none is known or `device update` checks it after a --binary re-apply.
+	wantBuild osBuild
 }
 
 // The agent's engine probe can take ten seconds. Leave room for the RPC
@@ -922,6 +949,7 @@ func reportOSUpdateOutcome(ctx context.Context, prior *grpcclient.AgentConnectio
 	var rpcErr error
 	var postUpdateOSVersion string
 	var postUpdateOSBuild osBuild
+	var buildRead bool
 
 	// The agent can answer GetAgentVersion before its boot health gate has
 	// committed and written the update result. Wait for that result, not just
@@ -933,12 +961,12 @@ func reportOSUpdateOutcome(ctx context.Context, prior *grpcclient.AgentConnectio
 		callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		conn, err := dialOSUpdateAgent(callCtx, prior)
 		cancel()
-		postUpdateOSVersion, postUpdateOSBuild = "", osBuild{}
+		postUpdateOSVersion, postUpdateOSBuild, buildRead = "", osBuild{}, false
 		if err == nil {
 			resp, rpcErr = readOSUpdateStatus(ctx, conn)
 			versionCtx, versionCancel := context.WithTimeout(ctx, 5*time.Second)
 			if ver, verErr := conn.AgentService.GetAgentVersion(versionCtx, &agentpb.GetAgentVersionRequest{}); verErr == nil {
-				postUpdateOSVersion, postUpdateOSBuild = ver.GetOsVersion(), osBuildOf(ver)
+				postUpdateOSVersion, postUpdateOSBuild, buildRead = ver.GetOsVersion(), updateBuildOf(ver), true
 			}
 			versionCancel()
 			conn.Close()
@@ -969,7 +997,10 @@ func reportOSUpdateOutcome(ctx context.Context, prior *grpcclient.AgentConnectio
 	msg, outcomeErr := evaluateOSUpdateOutcomeSince(resp, rpcErr, preUpdateOSVersion, postUpdateOSVersion, postUpdateOSBuild, baseline, time.Now())
 	fmt.Println(msg)
 	// A failed update has already said what the device fell back to.
-	if outcomeErr == nil {
+	if outcomeErr == nil && !buildRead {
+		// The version read failed; ask again rather than report no build.
+		outcomeErr = reportRunningOSBuild(ctx, prior, baseline.wantBuild)
+	} else if outcomeErr == nil {
 		var note string
 		if note, outcomeErr = checkRequestedOSBuild(baseline.wantBuild, postUpdateOSBuild); note != "" {
 			fmt.Println(note)
@@ -1386,6 +1417,9 @@ func formatEngineStatus(es *agentpb.OSUpdateEngineStatus) string {
 		if d := s.GetDistro(); d != "" {
 			fmt.Fprintf(&b, " distro=%s", d)
 		}
+		if bl := s.GetBuildId(); bl != "" {
+			fmt.Fprintf(&b, " build=%s", bl)
+		}
 		if r := s.GetRetries(); r != "" {
 			fmt.Fprintf(&b, " retries=%s", r)
 		}
@@ -1709,8 +1743,6 @@ func progressLabel(phase string, percent int32) string {
 // non-fatally, the original connection is returned unchanged.
 func ensureAgentUpToDate(ctx context.Context, conn *grpcclient.AgentConnection, versionResp *agentpb.GetAgentVersionResponse, nightly bool) (*grpcclient.AgentConnection, error) {
 	agentVer := versionResp.GetVersion()
-	arch := versionResp.GetCpuArchitecture()
-	osName := versionResp.GetOs()
 
 	fmt.Printf("Agent version: %s — checking for updates...\n", agentVer)
 
@@ -1729,15 +1761,25 @@ func ensureAgentUpToDate(ctx context.Context, conn *grpcclient.AgentConnection, 
 		fmt.Printf("Agent is up to date (%s)\n", agentVer)
 		return conn, nil
 	}
+	next, err := updateAgentTo(ctx, conn, versionResp, latestVer, nightly)
+	if next == conn {
+		fmt.Println("Continuing with the OS update.")
+	}
+	return next, err
+}
 
+// updateAgentTo installs the channel's latest agent (latestVer names it) and
+// returns the connection to it, or conn when the device refuses or pauses.
+func updateAgentTo(ctx context.Context, conn *grpcclient.AgentConnection, versionResp *agentpb.GetAgentVersionResponse, latestVer string, nightly bool) (*grpcclient.AgentConnection, error) {
+	agentVer := versionResp.GetVersion()
 	fmt.Printf("Updating agent: %s → %s\n", agentVer, latestVer)
-	sha, err := performAgentUpdateFn(ctx, conn, osName, arch, nightly)
-	if err != nil {
+	sha, err := performAgentUpdateFn(ctx, conn, versionResp.GetOs(), versionResp.GetCpuArchitecture(), nightly)
+	unconfirmed := errors.Is(err, errAgentUpdateUnconfirmed)
+	if err != nil && !unconfirmed {
 		var refused *agentCheckRefusedError
 		var paused *agentUpdatesPausedError
 		if errors.As(err, &refused) || errors.As(err, &paused) {
-			// Nothing restarted, so the OS update goes on with the agent it has.
-			fmt.Printf("%v; the device kept agent %s. Continuing with the OS update.\n", err, agentVer)
+			fmt.Printf("%v; the device kept agent %s.\n", err, agentVer)
 			return conn, nil
 		}
 		return nil, fmt.Errorf("agent update failed: %w", err)
@@ -1748,8 +1790,58 @@ func ensureAgentUpToDate(ctx context.Context, conn *grpcclient.AgentConnection, 
 	reconnect := func(ctx context.Context) (*grpcclient.AgentConnection, error) {
 		return reconnectAgentAfterRestart(ctx, conn)
 	}
+	if unconfirmed {
+		// A restart can race the upload acknowledgement. Check the supervisor
+		// verdict or, on older agents, the running binary before continuing.
+		verdict, next, verifyErr := awaitAgentVerdict(ctx, nil, reconnect, sha, announceAgentCheck(os.Stdout))
+		if verifyErr == nil && !verdict.Supervised {
+			_, verifyErr = verifyAgentAfterUpdate(ctx, next.AgentService, sha, latestVer, agentVerifyWaitOptions{Timeout: agentRestartTimeoutForConn(next, versionResp.GetOs())})
+		}
+		if verifyErr != nil {
+			if next != nil {
+				next.Close()
+			}
+			return nil, fmt.Errorf("could not confirm the agent update after losing the upload acknowledgement: %w", verifyErr)
+		}
+		return next, nil
+	}
 	// The OS update must not start while the new agent is on trial.
 	return confirmAgentAfterRestart(ctx, versionResp.GetSupervision() != nil, reconnect, sha, os.Stdout)
+}
+
+// takeAgentBackToRelease replaces a nightly agent with the release once a stable
+// update has replaced a nightly or PR image: the device keeps an agent newer than
+// the image's own. The OS update already succeeded, so a failure only warns.
+func takeAgentBackToRelease(ctx context.Context, prior *grpcclient.AgentConnection) {
+	manifest, err := fetchAgentManifest()
+	if err != nil {
+		fmt.Printf("Could not check the agent after the OS update: %v\n", err)
+		return
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	conn, err := dialOSUpdateAgent(probeCtx, prior)
+	var ver *agentpb.GetAgentVersionResponse
+	if err == nil {
+		defer conn.Close()
+		ver, err = conn.AgentService.GetAgentVersion(probeCtx, &agentpb.GetAgentVersionRequest{})
+	}
+	if err != nil {
+		fmt.Printf("Could not check the agent after the OS update: %v\n", err)
+		return
+	}
+	release := manifest.Latest
+	// Only downgrade a known nightly. A missing entry or flag is inconclusive.
+	if release == "" || !manifest.Versions[ver.GetVersion()].IsNightly || !agentAheadOfRelease(ver.GetVersion(), release) {
+		return
+	}
+	next, err := updateAgentTo(ctx, conn, ver, release, false)
+	if next != nil {
+		next.Close()
+	}
+	if err != nil {
+		fmt.Printf("The OS is back on the release, but the agent update outcome is unknown: %v\n", err)
+	}
 }
 
 // Seams over the release lookup and download, the upload and the OS step for tests.

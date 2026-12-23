@@ -49,7 +49,7 @@ func DesktopResolveOSRelease(ctx context.Context, info *agentpb.GetAgentVersionR
 	}
 	result := &DesktopOSRelease{
 		DeviceType: info.GetDeviceType(), Installed: info.GetOsVersion(), Latest: latest, ArtifactURL: artifact,
-		Current: osAlreadyCurrent(info.GetOsVersion(), latest, false),
+		Current: osAlreadyCurrent(info.GetOsVersion(), updateBuildOf(info), latest, false),
 	}
 	result.Available = result.Installed != "" && !result.Current
 	if result.Installed == "" {

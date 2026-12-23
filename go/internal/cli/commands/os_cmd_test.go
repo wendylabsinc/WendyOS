@@ -51,9 +51,15 @@ type osBuildAgentClient struct {
 	agentpb.WendyAgentServiceClient
 	version *agentpb.GetAgentVersionResponse
 	result  *agentpb.GetOSUpdateStatusResponse
+	// GetAgentVersion fails this many times before it answers.
+	versionFailures int
 }
 
 func (c *osBuildAgentClient) GetAgentVersion(context.Context, *agentpb.GetAgentVersionRequest, ...grpc.CallOption) (*agentpb.GetAgentVersionResponse, error) {
+	if c.versionFailures > 0 {
+		c.versionFailures--
+		return nil, status.Error(codes.Unavailable, "agent restarting")
+	}
 	return c.version, nil
 }
 
@@ -86,14 +92,15 @@ func TestOSUpdateOutcomeNamesTheBuild(t *testing.T) {
 		},
 	}}
 	for _, tc := range []struct {
-		name      string
-		wantBuild string // the build a --pr update asked for; "" otherwise
-		build     osBuild
-		result    *agentpb.GetOSUpdateStatusResponse
-		wantErr   string
-		wantOut   []string
-		notOut    []string
-		exactOut  string
+		name            string
+		wantBuild       string // the build the update installed; "" for none
+		build           osBuild
+		versionFailures int
+		result          *agentpb.GetOSUpdateStatusResponse
+		wantErr         string
+		wantOut         []string
+		notOut          []string
+		exactOut        string
 	}{
 		{
 			name: "requested PR build is running", wantBuild: "pr-375", build: osBuild{"pr-375", sha}, result: committed(),
@@ -119,6 +126,12 @@ func TestOSUpdateOutcomeNamesTheBuild(t *testing.T) {
 				"Could not confirm that the device is running build pr-375: the device did not report its OS build.",
 				"agent may be too old",
 			},
+		},
+		{
+			name: "build is asked again when the first answer fails", wantBuild: "pr-375", build: osBuild{"0.21.0", sha},
+			versionFailures: 1, result: committed(),
+			wantErr: "not running the requested OS build",
+			wantOut: []string{"The device is not running build pr-375: it reports build 0.21.0."},
 		},
 		{
 			name: "PR build verified by slot switch", wantBuild: "pr-375", build: osBuild{"pr-375", sha}, result: slotSwitch,
@@ -147,21 +160,20 @@ func TestOSUpdateOutcomeNamesTheBuild(t *testing.T) {
 			v := osVersion
 			version := &agentpb.GetAgentVersionResponse{OsVersion: &v}
 			if tc.build.label != "" {
+				version.Featureset = []string{"wendyos-build-id"}
 				version.OsBuild = &tc.build.label
 			}
 			if tc.build.commit != "" {
 				version.OsCommit = &tc.build.commit
 			}
+			agent := &osBuildAgentClient{version: version, result: tc.result, versionFailures: tc.versionFailures}
 			prior := &grpcclient.AgentConnection{
 				Host: "device.invalid",
 				Reconnect: func(context.Context) (*grpcclient.AgentConnection, error) {
-					return &grpcclient.AgentConnection{
-						AgentService:  &osBuildAgentClient{version: version, result: tc.result},
-						DriverService: &osReconnectDriverClient{},
-					}, nil
+					return &grpcclient.AgentConnection{AgentService: agent, DriverService: &osReconnectDriverClient{}}, nil
 				},
 			}
-			baseline := osUpdateBaseline{preVersion: osVersion, recordCleared: true, bootedSlot: "A", wantBuild: tc.wantBuild}
+			baseline := osUpdateBaseline{preVersion: osVersion, recordCleared: true, bootedSlot: "A", wantBuild: osBuild{label: tc.wantBuild}}
 			var err error
 			out := captureStdout(t, func() {
 				err = reportOSUpdateOutcome(context.Background(), prior, osVersion, baseline)
@@ -190,25 +202,39 @@ func TestOSUpdateOutcomeNamesTheBuild(t *testing.T) {
 }
 
 func TestOSAlreadyCurrent(t *testing.T) {
+	const latestNightly = "nightly-20261218T081500"
 	tests := []struct {
 		name    string
 		current string
+		build   osBuild
 		latest  string
 		nightly bool
 		want    bool
 	}{
-		{"stable equal is current", "WendyOS-0.10.4", "0.10.4", false, true},
-		{"stable newer available", "WendyOS-0.10.4", "0.12.0", false, false},
-		{"stable device ahead is current", "WendyOS-0.12.0", "0.10.4", false, true},
-		{"nightly equal is current", "WendyOS-0.12.0-nightly", "0.12.0-nightly", true, true},
-		{"nightly different available", "WendyOS-0.12.0-nightly", "0.13.0-nightly", true, false},
-		{"empty current not current", "", "0.10.4", false, false},
-		{"empty latest not current", "WendyOS-0.10.4", "", false, false},
+		{"stable equal is current", "WendyOS-0.10.4", osBuild{}, "0.10.4", false, true},
+		{"stable newer available", "WendyOS-0.10.4", osBuild{}, "0.12.0", false, false},
+		{"stable device ahead is current", "WendyOS-0.12.0", osBuild{}, "0.10.4", false, true},
+		{"stable keeps the release build", "WendyOS-0.23.0", osBuild{label: "0.23.0"}, "0.23.0", false, true},
+		// A nightly or PR image reports the last release's version; the stable
+		// channel puts the release back.
+		{"stable replaces a PR image", "WendyOS-0.23.0", osBuild{label: "pr-411"}, "0.23.0", false, false},
+		{"stable replaces a nightly", "WendyOS-0.23.0", osBuild{label: "nightly-20261221T095359"}, "0.23.0", false, false},
+		{"nightly equal is current", "WendyOS-0.12.0-nightly", osBuild{}, "0.12.0-nightly", true, true},
+		{"nightly different available", "WendyOS-0.12.0-nightly", osBuild{}, "0.13.0-nightly", true, false},
+		{"nightly running the latest nightly is current", "WendyOS-0.23.0", osBuild{label: latestNightly}, latestNightly, true, true},
+		{"nightly running an older nightly is behind", "WendyOS-0.23.0", osBuild{label: "nightly-20261217T081500"}, latestNightly, true, false},
+		{"nightly running the release is behind the nightly", "WendyOS-0.23.0", osBuild{label: "0.23.0"}, latestNightly, true, false},
+		{"nightly running a PR image is behind the nightly", "WendyOS-0.23.0", osBuild{label: "pr-411"}, latestNightly, true, false},
+		{"nightly without nightlies uses the release key", "WendyOS-0.23.0", osBuild{label: "0.23.0"}, "0.23.0", true, true},
+		{"nightly without nightlies keeps a nightly of the release", "WendyOS-0.23.1", osBuild{label: "nightly-20261221T175515"}, "0.23.1", true, true},
+		{"stable keeps a nightly newer than the release", "WendyOS-0.24.0", osBuild{label: "nightly-20261223T010101"}, "0.23.1", false, true},
+		{"empty current not current", "", osBuild{}, "0.10.4", false, false},
+		{"empty latest not current", "WendyOS-0.10.4", osBuild{}, "", false, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := osAlreadyCurrent(tc.current, tc.latest, tc.nightly); got != tc.want {
-				t.Fatalf("osAlreadyCurrent(%q,%q,%v) = %v, want %v", tc.current, tc.latest, tc.nightly, got, tc.want)
+			if got := osAlreadyCurrent(tc.current, tc.build, tc.latest, tc.nightly); got != tc.want {
+				t.Fatalf("osAlreadyCurrent(%q,%+v,%q,%v) = %v, want %v", tc.current, tc.build, tc.latest, tc.nightly, got, tc.want)
 			}
 		})
 	}
@@ -269,7 +295,7 @@ func TestOSUpdateShouldSkipAlreadyCurrent(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := osUpdateShouldSkipAlreadyCurrent(tc.prNumber, tc.current, tc.latest, tc.nightly); got != tc.want {
+			if got := osUpdateShouldSkipAlreadyCurrent(tc.prNumber, tc.current, osBuild{}, tc.latest, tc.nightly); got != tc.want {
 				t.Fatalf("osUpdateShouldSkipAlreadyCurrent(%d,%q,%q,%v) = %v, want %v",
 					tc.prNumber, tc.current, tc.latest, tc.nightly, got, tc.want)
 			}
@@ -299,12 +325,39 @@ func TestDecideOSUpdate(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := decideOSUpdate(tc.prNumber, tc.current, tc.latest, tc.nightly, tc.assumeYes, tc.interactive)
+			got := decideOSUpdate(tc.prNumber, tc.current, osBuild{}, tc.latest, tc.nightly, tc.assumeYes, tc.interactive)
 			if got != tc.want {
 				t.Fatalf("decideOSUpdate(pr=%d,%q,%q,nightly=%v,yes=%v,tty=%v) = %v, want %v",
 					tc.prNumber, tc.current, tc.latest, tc.nightly, tc.assumeYes, tc.interactive, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestAgentAheadOfRelease(t *testing.T) {
+	const release = "2026.12.18-202535"
+	for _, tc := range []struct {
+		reported string
+		want     bool
+	}{
+		{release, false},
+		{"2026.12.10-101010", false},
+		{"2026.12.19-212814", true},
+		{"2026.12.21-wdy3989-dev", false},
+	} {
+		if got := agentAheadOfRelease(tc.reported, release); got != tc.want {
+			t.Errorf("agentAheadOfRelease(%q, %q) = %v, want %v", tc.reported, release, got, tc.want)
+		}
+	}
+}
+
+func TestDecideOSUpdateComparesTheNightlyBuild(t *testing.T) {
+	running := osBuild{label: "nightly-20261218T081500"}
+	if got := decideOSUpdate(0, "WendyOS-0.23.0", running, "nightly-20261218T081500", true, true, false); got != osActionAlreadyCurrent {
+		t.Errorf("same nightly = %v, want already current", got)
+	}
+	if got := decideOSUpdate(0, "WendyOS-0.23.0", running, "nightly-20261219T081500", true, true, false); got != osActionApply {
+		t.Errorf("newer nightly = %v, want apply", got)
 	}
 }
 

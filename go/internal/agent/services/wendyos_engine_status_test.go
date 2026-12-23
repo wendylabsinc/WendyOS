@@ -15,6 +15,7 @@ const sampleEngineStatusJSON = `{
       "booted": true,
       "partition": "/dev/nvme0n1p1",
       "distro": "WendyOS 0.17.0",
+      "build_id": "nightly-20261022T070005",
       "kernel": "5.15.148-tegra",
       "rootfs_health": "normal"
     },
@@ -22,6 +23,7 @@ const sampleEngineStatusJSON = `{
       "slot": "B",
       "booted": false,
       "partition": "/dev/nvme0n1p2",
+      "build_id": "\u001b[2Jpr-411",
       "retries": "2",
       "note": "trial boot pending"
     }
@@ -59,11 +61,13 @@ func TestParseWendyOSEngineStatus(t *testing.T) {
 	}
 	a := st.GetSlots()[0]
 	if !a.GetBooted() || a.GetPartition() != "/dev/nvme0n1p1" || a.GetRootfsHealth() != "normal" ||
-		a.GetDistro() != "WendyOS 0.17.0" || a.GetKernel() != "5.15.148-tegra" {
+		a.GetDistro() != "WendyOS 0.17.0" || a.GetKernel() != "5.15.148-tegra" ||
+		a.GetBuildId() != "nightly-20261022T070005" {
 		t.Errorf("slot A mapped wrong: %+v", a)
 	}
+	// Slot B's build_id carries a terminal escape, so it is dropped.
 	b := st.GetSlots()[1]
-	if b.GetBooted() || b.GetRetries() != "2" || b.GetNote() != "trial boot pending" {
+	if b.GetBooted() || b.GetRetries() != "2" || b.GetNote() != "trial boot pending" || b.GetBuildId() != "" {
 		t.Errorf("slot B mapped wrong: %+v", b)
 	}
 
@@ -111,6 +115,9 @@ func TestEngineStatusToProtoV2RoundTrip(t *testing.T) {
 	}
 	if len(v2.GetSlots()) != len(v1.GetSlots()) || len(v2.GetSystem()) != len(v1.GetSystem()) {
 		t.Errorf("v2 collection sizes mismatch: %+v", v2)
+	}
+	if got := v2.GetSlots()[0].GetBuildId(); got != "nightly-20261022T070005" {
+		t.Errorf("v2 slot A build_id = %q, want nightly-20261022T070005", got)
 	}
 	if v2.GetPending().GetTargetSlot() != "B" {
 		t.Errorf("v2 pending target slot = %q, want B", v2.GetPending().GetTargetSlot())

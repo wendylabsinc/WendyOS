@@ -81,6 +81,7 @@
   "overrides": {
     "picomatch": "npm:@ryotsu/picomatch@4.0.7-a",
     "tar": "8.1.3",
-    "node-gyp": "12.4.0"
+    "node-gyp": "12.4.0",
+    "plist": "5.2.2"
   }
 }

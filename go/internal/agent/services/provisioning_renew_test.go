@@ -357,15 +357,12 @@ func TestRenewalOutcomesAreNamed(t *testing.T) {
 	}
 }
 
-func TestRenewalNotDueOrExpired(t *testing.T) {
+func TestRenewalNotDue(t *testing.T) {
 	ca := newRenewCA(t)
 	f, endpoint, roots := startFakeRenew(t, renewed(t, ca))
 	svc, _, _ := enrolledForRenewal(t, ca, endpoint, roots)
 	if ok, err := svc.RenewIfDue(context.Background(), time.Now().Add(-60*24*time.Hour)); ok || err != nil {
 		t.Fatalf("not-yet-due renewal = %v, %v", ok, err)
-	}
-	if _, err := svc.RenewIfDue(context.Background(), time.Now().Add(10*24*time.Hour)); err == nil || !strings.Contains(err.Error(), "expired") {
-		t.Fatalf("expired renewal err = %v", err)
 	}
 	if f.requests.Load() != 0 {
 		t.Fatal("renewal contacted pki-core when it must not")

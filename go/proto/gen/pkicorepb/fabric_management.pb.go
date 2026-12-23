@@ -292,7 +292,7 @@ const file_pkicore_v1_fabric_management_proto_rawDesc = "" +
 	"\frequest_hash\x18\x03 \x01(\fR\vrequestHash\x126\n" +
 	"\x17device_authorization_id\x18\x04 \x01(\tR\x15deviceAuthorizationId\"V\n" +
 	"\x1cOverDurationApprovalResponse\x126\n" +
-	"\x17device_authorization_id\x18\x01 \x01(\tR\x15deviceAuthorizationId2\x80\x0f\n" +
+	"\x17device_authorization_id\x18\x01 \x01(\tR\x15deviceAuthorizationId2\xc2\x10\n" +
 	"\x17FabricManagementService\x12>\n" +
 	"\aListCAs\x12\x16.wendyauth.v1.Envelope\x1a\x1b.pkicore.v1.ListCAsResponse\x12D\n" +
 	"\n" +
@@ -305,7 +305,9 @@ const file_pkicore_v1_fabric_management_proto_rawDesc = "" +
 	"\bRevokeCA\x12\x16.wendyauth.v1.Envelope\x1a\x1c.pkicore.v1.RevokeCAResponse\x12L\n" +
 	"\fCreateTenant\x12\x16.wendyauth.v1.Envelope\x1a$.pkicore.v1.CreateCustomerCAResponse\x12f\n" +
 	"\x1bValidateOperatorCertificate\x12\x16.wendyauth.v1.Envelope\x1a/.pkicore.v1.ValidateOperatorCertificateResponse\x12n\n" +
-	"\x1fListPendingOverDurationRequests\x12\x16.wendyauth.v1.Envelope\x1a3.pkicore.v1.ListPendingOverDurationRequestsResponse\x12N\n" +
+	"\x1fListPendingOverDurationRequests\x12\x16.wendyauth.v1.Envelope\x1a3.pkicore.v1.ListPendingOverDurationRequestsResponse\x12f\n" +
+	"\x1bListPendingDeviceRecoveries\x12\x16.wendyauth.v1.Envelope\x1a/.pkicore.v1.ListPendingDeviceRecoveriesResponse\x12X\n" +
+	"\x14DecideDeviceRecovery\x12\x16.wendyauth.v1.Envelope\x1a(.pkicore.v1.DecideDeviceRecoveryResponse\x12N\n" +
 	"\x0fSetTenantPolicy\x12\x16.wendyauth.v1.Envelope\x1a#.pkicore.v1.SetTenantPolicyResponse\x12L\n" +
 	"\x0eOffboardTenant\x12\x16.wendyauth.v1.Envelope\x1a\".pkicore.v1.OffboardTenantResponse\x12P\n" +
 	"\x10ListCertMetadata\x12\x16.wendyauth.v1.Envelope\x1a$.pkicore.v1.ListCertMetadataResponse\x12B\n" +
@@ -351,16 +353,18 @@ var file_pkicore_v1_fabric_management_proto_goTypes = []any{
 	(*CreateCustomerCAResponse)(nil),                // 15: pkicore.v1.CreateCustomerCAResponse
 	(*ValidateOperatorCertificateResponse)(nil),     // 16: pkicore.v1.ValidateOperatorCertificateResponse
 	(*ListPendingOverDurationRequestsResponse)(nil), // 17: pkicore.v1.ListPendingOverDurationRequestsResponse
-	(*SetTenantPolicyResponse)(nil),                 // 18: pkicore.v1.SetTenantPolicyResponse
-	(*OffboardTenantResponse)(nil),                  // 19: pkicore.v1.OffboardTenantResponse
-	(*ListCertMetadataResponse)(nil),                // 20: pkicore.v1.ListCertMetadataResponse
-	(*AuditLogEntry)(nil),                           // 21: pkicore.v1.AuditLogEntry
-	(*RotateCAResponse)(nil),                        // 22: pkicore.v1.RotateCAResponse
-	(*MigrateCAResponse)(nil),                       // 23: pkicore.v1.MigrateCAResponse
-	(*RevokeCertificateResponse)(nil),               // 24: pkicore.v1.RevokeCertificateResponse
-	(*RevokeByPrincipalResponse)(nil),               // 25: pkicore.v1.RevokeByPrincipalResponse
-	(*DenyOverDurationIssuanceResponse)(nil),        // 26: pkicore.v1.DenyOverDurationIssuanceResponse
-	(*GetCapabilitiesResponse)(nil),                 // 27: pkicore.v1.GetCapabilitiesResponse
+	(*ListPendingDeviceRecoveriesResponse)(nil),     // 18: pkicore.v1.ListPendingDeviceRecoveriesResponse
+	(*DecideDeviceRecoveryResponse)(nil),            // 19: pkicore.v1.DecideDeviceRecoveryResponse
+	(*SetTenantPolicyResponse)(nil),                 // 20: pkicore.v1.SetTenantPolicyResponse
+	(*OffboardTenantResponse)(nil),                  // 21: pkicore.v1.OffboardTenantResponse
+	(*ListCertMetadataResponse)(nil),                // 22: pkicore.v1.ListCertMetadataResponse
+	(*AuditLogEntry)(nil),                           // 23: pkicore.v1.AuditLogEntry
+	(*RotateCAResponse)(nil),                        // 24: pkicore.v1.RotateCAResponse
+	(*MigrateCAResponse)(nil),                       // 25: pkicore.v1.MigrateCAResponse
+	(*RevokeCertificateResponse)(nil),               // 26: pkicore.v1.RevokeCertificateResponse
+	(*RevokeByPrincipalResponse)(nil),               // 27: pkicore.v1.RevokeByPrincipalResponse
+	(*DenyOverDurationIssuanceResponse)(nil),        // 28: pkicore.v1.DenyOverDurationIssuanceResponse
+	(*GetCapabilitiesResponse)(nil),                 // 29: pkicore.v1.GetCapabilitiesResponse
 }
 var file_pkicore_v1_fabric_management_proto_depIdxs = []int32{
 	4,  // 0: pkicore.v1.OverDurationRequestResponse.outcome:type_name -> pkicore.v1.OverDurationOutcome
@@ -375,43 +379,47 @@ var file_pkicore_v1_fabric_management_proto_depIdxs = []int32{
 	5,  // 9: pkicore.v1.FabricManagementService.CreateTenant:input_type -> wendyauth.v1.Envelope
 	5,  // 10: pkicore.v1.FabricManagementService.ValidateOperatorCertificate:input_type -> wendyauth.v1.Envelope
 	5,  // 11: pkicore.v1.FabricManagementService.ListPendingOverDurationRequests:input_type -> wendyauth.v1.Envelope
-	5,  // 12: pkicore.v1.FabricManagementService.SetTenantPolicy:input_type -> wendyauth.v1.Envelope
-	5,  // 13: pkicore.v1.FabricManagementService.OffboardTenant:input_type -> wendyauth.v1.Envelope
-	5,  // 14: pkicore.v1.FabricManagementService.ListCertMetadata:input_type -> wendyauth.v1.Envelope
-	5,  // 15: pkicore.v1.FabricManagementService.GetAuditLog:input_type -> wendyauth.v1.Envelope
-	5,  // 16: pkicore.v1.FabricManagementService.RotateCA:input_type -> wendyauth.v1.Envelope
-	5,  // 17: pkicore.v1.FabricManagementService.MigrateCA:input_type -> wendyauth.v1.Envelope
-	5,  // 18: pkicore.v1.FabricManagementService.RevokeCertificate:input_type -> wendyauth.v1.Envelope
-	5,  // 19: pkicore.v1.FabricManagementService.RevokeByPrincipal:input_type -> wendyauth.v1.Envelope
-	5,  // 20: pkicore.v1.FabricManagementService.RequestOverDurationIssuance:input_type -> wendyauth.v1.Envelope
-	5,  // 21: pkicore.v1.FabricManagementService.ApproveOverDurationIssuance:input_type -> wendyauth.v1.Envelope
-	5,  // 22: pkicore.v1.FabricManagementService.DenyOverDurationIssuance:input_type -> wendyauth.v1.Envelope
-	6,  // 23: pkicore.v1.FabricManagementService.GetCapabilities:input_type -> pkicore.v1.GetCapabilitiesRequest
-	7,  // 24: pkicore.v1.FabricManagementService.ListCAs:output_type -> pkicore.v1.ListCAsResponse
-	8,  // 25: pkicore.v1.FabricManagementService.GetCAChain:output_type -> pkicore.v1.GetCAChainResponse
-	9,  // 26: pkicore.v1.FabricManagementService.GetTenantPolicy:output_type -> pkicore.v1.GetTenantPolicyResponse
-	10, // 27: pkicore.v1.FabricManagementService.ListEABKeys:output_type -> pkicore.v1.ListEABKeysResponse
-	11, // 28: pkicore.v1.FabricManagementService.ListEnrollmentTokens:output_type -> pkicore.v1.ListEnrollmentTokensResponse
-	12, // 29: pkicore.v1.FabricManagementService.RevokeEABKey:output_type -> pkicore.v1.RevokeEABKeyResponse
-	13, // 30: pkicore.v1.FabricManagementService.RevokeEnrollmentToken:output_type -> pkicore.v1.RevokeEnrollmentTokenResponse
-	14, // 31: pkicore.v1.FabricManagementService.RevokeCA:output_type -> pkicore.v1.RevokeCAResponse
-	15, // 32: pkicore.v1.FabricManagementService.CreateTenant:output_type -> pkicore.v1.CreateCustomerCAResponse
-	16, // 33: pkicore.v1.FabricManagementService.ValidateOperatorCertificate:output_type -> pkicore.v1.ValidateOperatorCertificateResponse
-	17, // 34: pkicore.v1.FabricManagementService.ListPendingOverDurationRequests:output_type -> pkicore.v1.ListPendingOverDurationRequestsResponse
-	18, // 35: pkicore.v1.FabricManagementService.SetTenantPolicy:output_type -> pkicore.v1.SetTenantPolicyResponse
-	19, // 36: pkicore.v1.FabricManagementService.OffboardTenant:output_type -> pkicore.v1.OffboardTenantResponse
-	20, // 37: pkicore.v1.FabricManagementService.ListCertMetadata:output_type -> pkicore.v1.ListCertMetadataResponse
-	21, // 38: pkicore.v1.FabricManagementService.GetAuditLog:output_type -> pkicore.v1.AuditLogEntry
-	22, // 39: pkicore.v1.FabricManagementService.RotateCA:output_type -> pkicore.v1.RotateCAResponse
-	23, // 40: pkicore.v1.FabricManagementService.MigrateCA:output_type -> pkicore.v1.MigrateCAResponse
-	24, // 41: pkicore.v1.FabricManagementService.RevokeCertificate:output_type -> pkicore.v1.RevokeCertificateResponse
-	25, // 42: pkicore.v1.FabricManagementService.RevokeByPrincipal:output_type -> pkicore.v1.RevokeByPrincipalResponse
-	2,  // 43: pkicore.v1.FabricManagementService.RequestOverDurationIssuance:output_type -> pkicore.v1.OverDurationRequestResponse
-	3,  // 44: pkicore.v1.FabricManagementService.ApproveOverDurationIssuance:output_type -> pkicore.v1.OverDurationApprovalResponse
-	26, // 45: pkicore.v1.FabricManagementService.DenyOverDurationIssuance:output_type -> pkicore.v1.DenyOverDurationIssuanceResponse
-	27, // 46: pkicore.v1.FabricManagementService.GetCapabilities:output_type -> pkicore.v1.GetCapabilitiesResponse
-	24, // [24:47] is the sub-list for method output_type
-	1,  // [1:24] is the sub-list for method input_type
+	5,  // 12: pkicore.v1.FabricManagementService.ListPendingDeviceRecoveries:input_type -> wendyauth.v1.Envelope
+	5,  // 13: pkicore.v1.FabricManagementService.DecideDeviceRecovery:input_type -> wendyauth.v1.Envelope
+	5,  // 14: pkicore.v1.FabricManagementService.SetTenantPolicy:input_type -> wendyauth.v1.Envelope
+	5,  // 15: pkicore.v1.FabricManagementService.OffboardTenant:input_type -> wendyauth.v1.Envelope
+	5,  // 16: pkicore.v1.FabricManagementService.ListCertMetadata:input_type -> wendyauth.v1.Envelope
+	5,  // 17: pkicore.v1.FabricManagementService.GetAuditLog:input_type -> wendyauth.v1.Envelope
+	5,  // 18: pkicore.v1.FabricManagementService.RotateCA:input_type -> wendyauth.v1.Envelope
+	5,  // 19: pkicore.v1.FabricManagementService.MigrateCA:input_type -> wendyauth.v1.Envelope
+	5,  // 20: pkicore.v1.FabricManagementService.RevokeCertificate:input_type -> wendyauth.v1.Envelope
+	5,  // 21: pkicore.v1.FabricManagementService.RevokeByPrincipal:input_type -> wendyauth.v1.Envelope
+	5,  // 22: pkicore.v1.FabricManagementService.RequestOverDurationIssuance:input_type -> wendyauth.v1.Envelope
+	5,  // 23: pkicore.v1.FabricManagementService.ApproveOverDurationIssuance:input_type -> wendyauth.v1.Envelope
+	5,  // 24: pkicore.v1.FabricManagementService.DenyOverDurationIssuance:input_type -> wendyauth.v1.Envelope
+	6,  // 25: pkicore.v1.FabricManagementService.GetCapabilities:input_type -> pkicore.v1.GetCapabilitiesRequest
+	7,  // 26: pkicore.v1.FabricManagementService.ListCAs:output_type -> pkicore.v1.ListCAsResponse
+	8,  // 27: pkicore.v1.FabricManagementService.GetCAChain:output_type -> pkicore.v1.GetCAChainResponse
+	9,  // 28: pkicore.v1.FabricManagementService.GetTenantPolicy:output_type -> pkicore.v1.GetTenantPolicyResponse
+	10, // 29: pkicore.v1.FabricManagementService.ListEABKeys:output_type -> pkicore.v1.ListEABKeysResponse
+	11, // 30: pkicore.v1.FabricManagementService.ListEnrollmentTokens:output_type -> pkicore.v1.ListEnrollmentTokensResponse
+	12, // 31: pkicore.v1.FabricManagementService.RevokeEABKey:output_type -> pkicore.v1.RevokeEABKeyResponse
+	13, // 32: pkicore.v1.FabricManagementService.RevokeEnrollmentToken:output_type -> pkicore.v1.RevokeEnrollmentTokenResponse
+	14, // 33: pkicore.v1.FabricManagementService.RevokeCA:output_type -> pkicore.v1.RevokeCAResponse
+	15, // 34: pkicore.v1.FabricManagementService.CreateTenant:output_type -> pkicore.v1.CreateCustomerCAResponse
+	16, // 35: pkicore.v1.FabricManagementService.ValidateOperatorCertificate:output_type -> pkicore.v1.ValidateOperatorCertificateResponse
+	17, // 36: pkicore.v1.FabricManagementService.ListPendingOverDurationRequests:output_type -> pkicore.v1.ListPendingOverDurationRequestsResponse
+	18, // 37: pkicore.v1.FabricManagementService.ListPendingDeviceRecoveries:output_type -> pkicore.v1.ListPendingDeviceRecoveriesResponse
+	19, // 38: pkicore.v1.FabricManagementService.DecideDeviceRecovery:output_type -> pkicore.v1.DecideDeviceRecoveryResponse
+	20, // 39: pkicore.v1.FabricManagementService.SetTenantPolicy:output_type -> pkicore.v1.SetTenantPolicyResponse
+	21, // 40: pkicore.v1.FabricManagementService.OffboardTenant:output_type -> pkicore.v1.OffboardTenantResponse
+	22, // 41: pkicore.v1.FabricManagementService.ListCertMetadata:output_type -> pkicore.v1.ListCertMetadataResponse
+	23, // 42: pkicore.v1.FabricManagementService.GetAuditLog:output_type -> pkicore.v1.AuditLogEntry
+	24, // 43: pkicore.v1.FabricManagementService.RotateCA:output_type -> pkicore.v1.RotateCAResponse
+	25, // 44: pkicore.v1.FabricManagementService.MigrateCA:output_type -> pkicore.v1.MigrateCAResponse
+	26, // 45: pkicore.v1.FabricManagementService.RevokeCertificate:output_type -> pkicore.v1.RevokeCertificateResponse
+	27, // 46: pkicore.v1.FabricManagementService.RevokeByPrincipal:output_type -> pkicore.v1.RevokeByPrincipalResponse
+	2,  // 47: pkicore.v1.FabricManagementService.RequestOverDurationIssuance:output_type -> pkicore.v1.OverDurationRequestResponse
+	3,  // 48: pkicore.v1.FabricManagementService.ApproveOverDurationIssuance:output_type -> pkicore.v1.OverDurationApprovalResponse
+	28, // 49: pkicore.v1.FabricManagementService.DenyOverDurationIssuance:output_type -> pkicore.v1.DenyOverDurationIssuanceResponse
+	29, // 50: pkicore.v1.FabricManagementService.GetCapabilities:output_type -> pkicore.v1.GetCapabilitiesResponse
+	26, // [26:51] is the sub-list for method output_type
+	1,  // [1:26] is the sub-list for method input_type
 	1,  // [1:1] is the sub-list for extension type_name
 	1,  // [1:1] is the sub-list for extension extendee
 	0,  // [0:1] is the sub-list for field type_name
