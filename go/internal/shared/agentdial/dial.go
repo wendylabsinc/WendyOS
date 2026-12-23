@@ -1680,10 +1680,6 @@ func (driver *Dialer) WithCerts(ctx context.Context, target Target, allCerts []c
 	if refusal := localDialRefusal(target, local, len(walk.AllCerts) > 0, nil); refusal != nil {
 		return nil, walk.LastMTLSErr, refusal
 	}
-	if local.keyRefused != "" {
-		conn, err := driver.dialClosedKeyless(ctx, target, local.keyRefused)
-		return conn, walk.LastMTLSErr, err
-	}
 	if target.Pinned() || target.Expected != nil {
 		// A host we have already reached over mTLS must never be reached
 		// unauthenticated. Unlike provisionedAgentAdvertisedMTLS this rests on
@@ -1708,7 +1704,11 @@ func (driver *Dialer) WithCerts(ctx context.Context, target Target, allCerts []c
 	if target.RequiresMTLS {
 		return nil, walk.LastMTLSErr, ProvisionedAgentConnectError(walk.LastMTLSErr)
 	}
-	// The plaintext rung stays on the primary address rather than walking the
+	if local.keyRefused != "" {
+		conn, err := driver.dialClosedKeyless(ctx, target, local)
+		return conn, walk.LastMTLSErr, err
+	}
+	// The ordinary plaintext rung stays on the primary address rather than walking the
 	// candidates. grpc.NewClient is lazy, so a plaintext "success" against a dead
 	// address is indistinguishable from one against a live address until the
 	// first RPC — walking here would spend dials that cannot report which of them

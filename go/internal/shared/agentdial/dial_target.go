@@ -487,32 +487,19 @@ func (e OrgOnlyBindingError) NextSteps() []string { return []string{e.Step()} }
 // fallback and the unauthenticated-transport guard all stop on that sentinel.
 func (e OrgOnlyBindingError) Is(target error) bool { return target == certs.ErrExpectedDeviceIdentity }
 
+// IsProfileReadError reports whether a dial failed to load pins or credentials.
+func IsProfileReadError(err error) bool { return errors.Is(err, errReadProfile) }
+
 // BlocksUnauthenticatedFallback reports whether err forbids reaching this device
 // over a transport that enforces nothing — today the picker's Bluetooth
 // fallback, where attemptBLEConnect sets no ExpectedIdentity and
 // enforceSelectedDevicePin is a no-op.
 //
-// BOTH refusals block it, for two different reasons, and keeping them distinct
-// error types is exactly why this predicate has to exist rather than the gate
-// matching one sentinel:
-//
-//   - errDeviceIdentityRefused: the wrong device answered. Reaching it over a
-//     second transport is the refusal undone.
-//   - errNoAuthenticatedEndpoint: nothing authenticated answered a host we hold
-//     a PIN for — meaning we have reached this device over mTLS before and know
-//     it authenticates. An unauthenticated BLE peer advertising its name is not
-//     evidence of being that device, so accepting one
-//     here would be the downgrade the pin exists to prevent. The error is
-//     raised only under target.pinned(), so an unpinned device that simply did
-//     not answer still gets its fallback — which is what that fallback is for.
-//
-// Splitting the sentinels is about what the user is TOLD (an unreachable device
-// must not be told its identity is suspect, nor handed an `unpin` command — only
-// one that answered without TLS is) and about letting a caller tell the two
-// facts apart. It is not licence to route a pinned device onto an
-// unauthenticated transport.
+// A profile read failure leaves the binding or credentials unknown. Treat it
+// as strictly as a mismatched identity or an unreachable pinned device.
 func BlocksUnauthenticatedFallback(err error) bool {
-	return errors.Is(err, ErrDeviceIdentityRefused) || errors.Is(err, ErrNoAuthenticatedEndpoint) || errors.Is(err, certs.ErrExpectedDeviceIdentity)
+	return IsProfileReadError(err) || errors.Is(err, ErrDeviceIdentityRefused) ||
+		errors.Is(err, ErrNoAuthenticatedEndpoint) || errors.Is(err, certs.ErrExpectedDeviceIdentity)
 }
 
 // PinnedHostNoAuthenticatedEndpointError renders the honest version of what
