@@ -277,7 +277,7 @@ func TestManagerRejectsMissingH264Slice(t *testing.T) {
 
 func TestManagerReopensSplitH264Replacement(t *testing.T) {
 	requireH264Decoder(t)
-	sps, pps, idr, _ := probeH264Stream(t)
+	sps, pps, idr, inter := probeH264Stream(t)
 	synctest.Test(t, func(t *testing.T) {
 		old, next := imagePublisher(1), imagePublisher(2)
 		old.Type, next.Type = TypeGo2FrontVideo, TypeGo2FrontVideo
@@ -307,10 +307,69 @@ func TestManagerReopensSplitH264Replacement(t *testing.T) {
 			t.Fatal("reused settings from before the release")
 		}
 		time.Sleep(100 * time.Millisecond)
+		f.publish(next, go2video.Payload(inter, 5))
+		if reopened.frames != 0 || len(view) != 0 {
+			t.Fatal("a dependent picture opened the stream without a keyframe")
+		}
+		time.Sleep(18 * time.Millisecond)
 		publish()
 		defer f.requireView(t, view)()
 		if reopened.frames != 1 || !bytes.Equal(reopened.data, bytes.Join([][]byte{sps, pps, idr}, nil)) {
 			t.Fatal("missing fresh picture on rejoin")
+		}
+	})
+}
+
+func TestManagerRecoveredH264ToleratesJitter(t *testing.T) {
+	requireH264Decoder(t)
+	sps, pps, idr, inter := probeH264Stream(t)
+	full := bytes.Join([][]byte{sps, pps, idr}, nil)
+	synctest.Test(t, func(t *testing.T) {
+		old, next := imagePublisher(1), imagePublisher(2)
+		old.Type, next.Type = TypeGo2FrontVideo, TypeGo2FrontVideo
+		f := newPublisherFixture(t, old)
+		f.announce(old, next)
+		view := f.open(t.Context())
+		time.Sleep(writerSilence)
+		f.checkSubscriptions(t, old, next)
+		f.publish(next, go2video.Payload(full, 0))
+		defer f.requireView(t, view)()
+		start := time.Now()
+		// 30 fps. A late dependent picture must not suppress the next
+		// independent picture or break every following group.
+		for i := 1; i <= 90; i++ {
+			at := time.Duration(i) * time.Second / 30
+			if i%30 == 29 {
+				at += 5 * time.Millisecond
+			}
+			time.Sleep(at - time.Since(start))
+			data := inter
+			if i%30 == 0 {
+				data = full
+			}
+			f.publish(next, go2video.Payload(data, uint64(i)))
+			if f.writer.frames != i+1 || !bytes.Equal(f.writer.data, data) {
+				t.Fatalf("frame %d lost on a jittery 30 fps stream", i)
+			}
+		}
+		// The allowance is bounded. Once a reference really is dropped,
+		// wait for the next keyframe before forwarding dependent pictures.
+		for i := range 10 {
+			f.publish(next, go2video.Payload(inter, uint64(91+i)))
+		}
+		written := f.writer.frames
+		if written > 92 {
+			t.Fatal("unbounded burst")
+		}
+		time.Sleep(100 * time.Millisecond)
+		f.publish(next, go2video.Payload(inter, 101))
+		if f.writer.frames != written {
+			t.Fatal("forwarded a dependent picture after dropping its reference")
+		}
+		time.Sleep(10 * time.Millisecond)
+		f.publish(next, go2video.Payload(full, 102))
+		if f.writer.frames != written+1 || !bytes.Equal(f.writer.data, full) {
+			t.Fatal("did not resume at the next keyframe")
 		}
 	})
 }

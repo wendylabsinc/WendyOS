@@ -41,6 +41,7 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 		m.mu.Unlock()
 		return
 	}
+	selected := cam.recoveredH264
 	cam.checkingFrame = true
 	m.probeBytes += sampleBytes
 	m.mu.Unlock()
@@ -54,12 +55,20 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 		cam.checkingFrame = false
 		m.probeBytes -= sampleBytes
 		current := cam.recovery != nil && cam.recovery.candidate == probe
+		if probe == nil {
+			// Reopening a recovered stream uses the same first-picture check.
+			current = selected != nil && cam.recoveredH264 == selected
+		}
 		m.mu.Unlock()
 		if !current {
 			return
 		}
 		if err != nil {
-			m.rejectProbeFrame(cam, key, err)
+			if probe != nil {
+				m.rejectProbeFrame(cam, key, err)
+			} else {
+				m.logCameraErrorOnce(cam, "decoding ROS 2 camera keyframe failed", err)
+			}
 			return
 		}
 		m.writeFrame(cam, key, probe, path, frame, now)

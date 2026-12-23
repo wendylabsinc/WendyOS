@@ -17,6 +17,7 @@ var systemH264Decoder = sync.OnceValue(openH264Decoder)
 type h264Probe struct {
 	sps, pps map[int][]byte
 	size     int
+	inSync   bool
 }
 
 // Keep just the latest definition of each ID. DDS buffers can contain much
@@ -39,9 +40,9 @@ func (p *h264Probe) remember(sets *map[int][]byte, id int, nal []byte) bool {
 	return true
 }
 
-// accessUnit groups split settings with their picture. During a trial,
-// wait for an independent picture before forwarding dependent pictures.
-func (p *h264Probe) accessUnit(frame Frame, trial bool) ([]byte, error) {
+// accessUnit groups split settings with their picture. Start each
+// subscription at an independent picture, including after a viewer returns.
+func (p *h264Probe) accessUnit(frame Frame) ([]byte, error) {
 	data := frame.Data
 	// Native V4L2 capture truncates a single buffer above 2 MiB.
 	const maxBytes = 2 << 20
@@ -56,7 +57,7 @@ func (p *h264Probe) accessUnit(frame Frame, trial bool) ([]byte, error) {
 		kind := data[h] & 31
 		switch kind {
 		case 1, 2:
-			if trial {
+			if !p.inSync {
 				return nil, nil
 			}
 			return data, nil

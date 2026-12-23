@@ -625,8 +625,19 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		}
 	}
 	interval := frameInterval(typeName, len(sample.Payload), probe != nil)
-	limited := !lastFrame.IsZero() && now.Sub(*lastFrame) < interval
+	charge := now
+	limited := now.Sub(*lastFrame) < interval
+	if limited && h264 != nil && h264.inSync && !now.Before(*lastFrame) {
+		// A late reference picture can arrive just before every IDR.
+		// Allow one early picture and charge it to the next slot so
+		// small delivery jitter does not break the entire stream.
+		charge = lastFrame.Add(interval)
+		limited = false
+	}
 	if limited && (h264 == nil || len(sample.Payload) > camera.H264ParameterSetCacheBytes) {
+		if h264 != nil {
+			h264.inSync = false
+		}
 		m.mu.Unlock()
 		return
 	}
@@ -639,17 +650,21 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 	if err == nil && h264 != nil && frame.Codec == CodecH264 {
 		// Keep assembling this publisher's settings after promotion. A
 		// separate SPS/PPS can precede its picture by less than a millisecond.
-		frame.Data, err = h264.accessUnit(frame, probe != nil)
+		frame.Data, err = h264.accessUnit(frame)
 		if err == nil && len(frame.Data) == 0 {
 			return
 		}
 	}
 	if h264 != nil {
+		if limited || err != nil {
+			// Later pictures can depend on the missing data.
+			h264.inSync = false
+		}
 		if limited {
 			return
 		}
 		m.mu.Lock()
-		*lastFrame = now
+		*lastFrame = charge
 		m.mu.Unlock()
 	}
 	if err != nil {
@@ -660,7 +675,8 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		}
 		return
 	}
-	if probe != nil && !isRawImageType(typeName) {
+	restarting := frame.Codec == CodecH264 && h264 != nil && !h264.inSync
+	if restarting || (probe != nil && !isRawImageType(typeName)) {
 		if frame.Codec != CodecH264 {
 			// Rule out incomplete scans before attempting the expensive check.
 			if _, whole := camera.JPEGFrameInBuffer(frame.Data); !whole {
@@ -688,8 +704,12 @@ func (m *Manager) writeFrame(cam *cameraState, key writerKey, probe *publisherTr
 		cam.writer = m.newWriter(path)
 	}
 	w := cam.writer
+	selected := cam.recoveredH264
 	m.mu.Unlock()
 	if err := w.WriteFrame(frame); err != nil {
+		if !candidate && selected != nil {
+			selected.inSync = false
+		}
 		if candidate {
 			m.rejectProbeFrame(cam, key, err)
 		} else {
@@ -721,6 +741,9 @@ func (m *Manager) writeFrame(cam *cameraState, key writerKey, probe *publisherTr
 		}
 		cam.recovery.candidate = nil
 		cam.lastFrame = now
+	}
+	if cam.recoveredH264 != nil && frame.Codec == CodecH264 {
+		cam.recoveredH264.inSync = true
 	}
 	cam.lastSuccess = success
 	m.watchWriterLocked(cam)
