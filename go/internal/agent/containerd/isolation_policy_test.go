@@ -104,10 +104,38 @@ func TestRefreshIsolationPolicyLeavesABuildProfileAlone(t *testing.T) {
 	}
 }
 
+// An app made by an earlier agent mounts wpa_supplicant's own control socket,
+// which also terminates and reconfigures the daemon. Its next start mounts the
+// agent's filtered socket at the same place instead.
+func TestRefreshIsolationPolicyReplacesTheSupplicantSocketInASavedSpec(t *testing.T) {
+	spec := &specs.Spec{Mounts: []specs.Mount{
+		{Destination: "/run/wendy/nan/nan0", Type: "bind", Source: "/run/wpa_supplicant/nan0", Options: []string{"bind", "nosuid", "noexec", "ro"}},
+		{Destination: "/var/lib/wendy/nan-clients/wa0123456789ab", Type: "bind", Source: "/var/lib/wendy/nan-clients/wa0123456789ab", Options: []string{"rbind", "nosuid", "noexec", "nodev", "rw"}},
+	}}
+	if !refreshIsolationPolicy(spec, &appconfig.AppConfig{AppID: "com.example.app"}) {
+		t.Fatal("a spec mounting the supplicant's socket was reported unchanged")
+	}
+	for _, m := range spec.Mounts {
+		if m.Source == "/run/wpa_supplicant/nan0" {
+			t.Fatalf("the supplicant's socket is still mounted: %+v", m)
+		}
+	}
+	got := spec.Mounts[0]
+	if got.Destination != "/run/wendy/nan" || got.Source != nanAppSocketDir("com.example.app") || !slices.Contains(got.Options, "ro") {
+		t.Fatalf("control socket mount = %+v; want the app's filtered socket directory, read-only", got)
+	}
+	if spec.Mounts[1].Source != "/var/lib/wendy/nan-clients/wa0123456789ab" {
+		t.Errorf("the client directory mount changed: %+v", spec.Mounts[1])
+	}
+	if refreshIsolationPolicy(spec, &appconfig.AppConfig{AppID: "com.example.app"}) {
+		t.Error("a second pass changed the spec again")
+	}
+}
+
 func TestStartPolicyRequiresIsolationWrite(t *testing.T) {
 	c, ctr, store := loadDeviceSpecContainer(t, []byte("{}"))
 	store.updateErr = errors.New("write failed")
-	for _, source := range []string{"/run/dbus", "/var/run/dbus/system_bus_socket", "/run/user/1000", "/run"} {
+	for _, source := range []string{"/run/dbus", "/var/run/dbus/system_bus_socket", "/run/user/1000", "/run", "/run/wpa_supplicant/nan0"} {
 		spec := &specs.Spec{Mounts: []specs.Mount{{Source: source, Destination: "/vendor", Type: "bind"}}}
 		if err := c.persistStartPolicy(t.Context(), ctr, spec, &appconfig.AppConfig{AppID: "app"}, false, true); err == nil {
 			t.Errorf("%s: expected mandatory write failure, got %v", source, err)

@@ -42,11 +42,27 @@ func refreshIsolationPolicy(spec *specs.Spec, cfg *appconfig.AppConfig) bool {
 	changed := before != len(spec.Mounts)
 	for i := range spec.Mounts {
 		m := &spec.Mounts[i]
-		if m.Type != "bind" || m.Source != m.Destination {
+		if m.Type != "bind" {
+			continue
+		}
+		if m.Source == localoci.NANControlSocketHostPath {
+			// nan: the agent's filtered socket in place of wpa_supplicant's own.
+			// The relay behind it is started before the task, with the rest of
+			// the entitlement.
+			*m = specs.Mount{
+				Destination: localoci.NANSocketContainerDir,
+				Type:        "bind",
+				Source:      nanAppSocketDir(cfg.AppID),
+				Options:     []string{"rbind", "nosuid", "noexec", "nodev", "ro"},
+			}
+			changed = true
+			continue
+		}
+		if m.Source != m.Destination {
 			continue
 		}
 		switch m.Destination {
-		case "/sys": // host networking: leave the host's debugfs, tracefs and configfs behind
+		case "/sys":
 			changed = replaceMountOption(m, "rbind", "bind") || changed
 		case "/dev", "/dev/dri", "/dev/snd", "/dev/bus/usb", "/dev/input": // Each device directory is a separate mount.
 			if replaceMountOption(m, "rw", "ro") {
