@@ -157,9 +157,6 @@ func TestOAuthRefreshProcessHelper(t *testing.T) {
 	if !refused && os.Getenv("WENDY_OAUTH_REFRESH_TEST_CHILD") != "1" {
 		return
 	}
-	// TestMain isolates HOME for every test process. Restore the shared test
-	// config directory explicitly after that initialization.
-	t.Setenv("HOME", os.Getenv("WENDY_OAUTH_REFRESH_TEST_HOME"))
 	cfg, err := config.Load()
 	if err != nil || len(cfg.Auth) != 1 {
 		t.Fatalf("loading child auth: %v", err)
@@ -182,6 +179,7 @@ func TestOAuthRefreshProcessHelper(t *testing.T) {
 }
 
 func TestOAuthRefreshAcrossProcesses(t *testing.T) {
+	t.Setenv("WENDY_CONFIG_DIR", t.TempDir()) // Children inherit this even when TestMain resets their home.
 	_, calls := rotatingOAuthSession(t)
 	executable, err := os.Executable()
 	if err != nil {
@@ -197,7 +195,7 @@ func TestOAuthRefreshAcrossProcesses(t *testing.T) {
 	var children []child
 	for range 2 {
 		cmd := exec.CommandContext(ctx, executable, "-test.run=^TestOAuthRefreshProcessHelper$")
-		cmd.Env = append(os.Environ(), "WENDY_OAUTH_REFRESH_TEST_CHILD=1", "WENDY_OAUTH_REFRESH_TEST_HOME="+os.Getenv("HOME"))
+		cmd.Env = append(os.Environ(), "WENDY_OAUTH_REFRESH_TEST_CHILD=1")
 		cmd.Stderr = os.Stderr
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
@@ -393,6 +391,7 @@ func TestOAuthCheckpointSerializesWithConfigUpdateAcrossProcesses(t *testing.T) 
 // Auth never accepts a refused refresh token again. Presenting it twice, from
 // this process or a later one, is the retry storm wendy-auth saw.
 func TestRefusedRefreshTokenIsNeverPresentedAgain(t *testing.T) {
+	t.Setenv("WENDY_CONFIG_DIR", t.TempDir()) // Children inherit this even when TestMain resets their home.
 	auth, calls := rotatingOAuthSession(t)
 	auth.RefreshToken = "refused-1" // the fake Auth refuses every other token
 	seedConfig(t, &config.Config{Auth: []config.AuthConfig{*auth}})
@@ -411,7 +410,7 @@ func TestRefusedRefreshTokenIsNeverPresentedAgain(t *testing.T) {
 	childCtx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(childCtx, executable, "-test.run=^TestOAuthRefreshProcessHelper$")
-	cmd.Env = append(os.Environ(), "WENDY_OAUTH_REFRESH_TEST_CHILD=refused", "WENDY_OAUTH_REFRESH_TEST_HOME="+os.Getenv("HOME"))
+	cmd.Env = append(os.Environ(), "WENDY_OAUTH_REFRESH_TEST_CHILD=refused")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("refused session in new process: %v\n%s", err, output)
 	}
