@@ -27,7 +27,7 @@ Interactively selects and connects the device to a WiFi network.
 wendy device wifi connect [--ssid <name>]
 ```
 
-Pass `--ssid` to skip the interactive network picker.
+Pass `--ssid` to skip the interactive network picker. If the device changes networks before replying, check `wendy device wifi status` before trying again.
 
 ### Unenrolled devices
 
@@ -56,7 +56,7 @@ Disconnects the device from its current network.
 
 ### `wendy device wifi rank`
 
-Shows or adjusts the device's network priority order.
+Adjusts the device's network priority order. For a single network on a WendyOS agent over gRPC, the CLI reads back the saved priority before reporting success.
 
 ### `wendy device wifi forget`
 

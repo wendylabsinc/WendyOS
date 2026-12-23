@@ -12,10 +12,11 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/ble/management"
+	"github.com/wendylabsinc/wendy/go/hardware"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui/wifitable"
+	"github.com/wendylabsinc/wendy/go/internal/shared/ble/management"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"golang.org/x/term"
@@ -286,19 +287,34 @@ func (c *wifiClient) List(ctx context.Context) ([]*agentpb.ListWiFiNetworksRespo
 	return out, nil
 }
 
+// connectAgentWiFi keeps setup, enrollment and update on the existing agent
+// connection and shares the same consent check as an explicit join.
+func connectAgentWiFi(ctx context.Context, target *SelectedDevice, ssid, password string) error {
+	if password != "" {
+		if err := confirmUnverifiedWiFiCredentials(target); err != nil {
+			return err
+		}
+	}
+	client := wifiClient{target: target, agent: target.Agent.AgentService}
+	return client.Connect(ctx, &agentpb.ConnectToWiFiRequest{Ssid: ssid, Password: password})
+}
+
 func (c *wifiClient) Connect(ctx context.Context, req *agentpb.ConnectToWiFiRequest) error {
 	if c.agent != nil {
 		if c.target != nil && (c.target.unverifiedSetup || c.target.Agent.UnverifiedPlaintext()) && !c.target.unverifiedSetupAccepted && req.GetPassword() != "" {
 			return errUnverifiedWiFiCredentials
 		}
-		resp, err := c.agent.ConnectToWiFi(ctx, req)
-		if err != nil {
+		outcome, err := hardware.JoinWiFiV1(ctx, c.agent, req)
+		switch outcome {
+		case hardware.WiFiJoinAccepted:
+			return nil
+		case hardware.WiFiJoinRejected:
+			return fmt.Errorf("failed to connect: %w", err)
+		case hardware.WiFiJoinNotSent:
 			return fmt.Errorf("connecting to WiFi: %w", err)
+		default:
+			return fmt.Errorf("WiFi connection unconfirmed. Check 'wendy device wifi status' before trying again: %w", err)
 		}
-		if !resp.GetSuccess() {
-			return fmt.Errorf("failed to connect: %s", resp.GetErrorMessage())
-		}
-		return nil
 	}
 	sec := agentpb.WiFiSecurityType_WIFI_SECURITY_TYPE_UNSPECIFIED
 	if req.Security != nil {
@@ -327,12 +343,8 @@ func (c *wifiClient) Reorder(ctx context.Context, order []string) error {
 
 func (c *wifiClient) SetPriority(ctx context.Context, ssid string, priority int32) error {
 	if c.agent != nil {
-		resp, err := c.agent.SetWiFiNetworkPriority(ctx, &agentpb.SetWiFiNetworkPriorityRequest{Ssid: ssid, Priority: priority})
-		if err != nil {
+		if err := hardware.SetWiFiPriorityV1(ctx, c.agent, ssid, priority); err != nil {
 			return fmt.Errorf("setting priority: %w", err)
-		}
-		if !resp.GetSuccess() {
-			return fmt.Errorf("set priority failed: %s", resp.GetErrorMessage())
 		}
 		return nil
 	}
@@ -678,7 +690,7 @@ func newWifiDisconnectCmd() *cobra.Command {
 
 func newWifiRankCmd() *cobra.Command {
 	var ssid string
-	var priority int
+	var priority int32
 	var order string
 
 	cmd := &cobra.Command{
@@ -732,7 +744,7 @@ Examples:
 				return nil
 			}
 
-			if err := client.SetPriority(ctx, ssid, int32(priority)); err != nil {
+			if err := client.SetPriority(ctx, ssid, priority); err != nil {
 				return err
 			}
 			cliSuccess("Set %s priority to %d.", ssid, priority)
@@ -741,7 +753,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&ssid, "ssid", "", "SSID of the known network to rank")
-	cmd.Flags().IntVar(&priority, "priority", 0, "Autoconnect priority (higher = tried first)")
+	cmd.Flags().Int32Var(&priority, "priority", 0, "Autoconnect priority (higher = tried first)")
 	cmd.Flags().StringVar(&order, "order", "", "Comma-separated list of SSIDs in priority order (highest first)")
 	return cmd
 }

@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
-	"google.golang.org/grpc"
 	"strings"
 	"sync"
 	"time"
+
+	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+	"google.golang.org/grpc"
 )
 
 type NetworkSettings struct {
@@ -117,9 +118,28 @@ const (
 	WiFiJoinAccepted
 )
 
+// The agent's two service versions use the same network manager. Select the
+// wire protocol up front so a lost reply never causes another mutation.
+type wifiMutationClient interface {
+	ConnectToWiFi(context.Context, *pb.ConnectToWiFiRequest, ...grpc.CallOption) (*pb.ConnectToWiFiResponse, error)
+	ListKnownWiFiNetworks(context.Context, *pb.ListKnownWiFiNetworksRequest, ...grpc.CallOption) (*pb.ListKnownWiFiNetworksResponse, error)
+	SetWiFiNetworkPriority(context.Context, *pb.SetWiFiNetworkPriorityRequest, ...grpc.CallOption) (*pb.SetWiFiNetworkPriorityResponse, error)
+}
+
 // JoinWiFi submits a single join. A lost response is not a rejection.
 // Reconnect and inspect status before considering another attempt.
 func JoinWiFi(ctx context.Context, conn grpc.ClientConnInterface, ssid, password string, security pb.WiFiSecurityType, hidden bool) (WiFiJoinOutcome, error) {
+	req := &pb.ConnectToWiFiRequest{Ssid: ssid, Password: password, Hidden: &hidden}
+	if security != 0 {
+		req.Security = &security
+	}
+	return joinWiFi(ctx, pb.NewWendyWiFiServiceClient(conn), req)
+}
+
+// req is owned by this operation so saved-profile hints can be cleared
+// without changing the caller's request.
+func joinWiFi(ctx context.Context, wifi wifiMutationClient, req *pb.ConnectToWiFiRequest) (WiFiJoinOutcome, error) {
+	ssid, password, security := req.GetSsid(), req.GetPassword(), req.GetSecurity()
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	if strings.TrimSpace(ssid) == "" || len([]byte(ssid)) > 32 || strings.ContainsRune(ssid, 0) {
@@ -134,11 +154,6 @@ func JoinWiFi(ctx context.Context, conn grpc.ClientConnInterface, ssid, password
 	if err := validateWiFiPassword(password, security); err != nil {
 		return WiFiJoinNotSent, err
 	}
-	req := &pb.ConnectToWiFiRequest{Ssid: ssid, Password: password, Hidden: &hidden}
-	if security != 0 {
-		req.Security = &security
-	}
-	wifi := pb.NewWendyWiFiServiceClient(conn)
 	if password == "" && security > 1 {
 		known, err := wifi.ListKnownWiFiNetworks(ctx, &pb.ListKnownWiFiNetworksRequest{})
 		if err != nil {
@@ -156,6 +171,9 @@ func JoinWiFi(ctx context.Context, conn grpc.ClientConnInterface, ssid, password
 		}
 		// Security hints update saved profiles. Omit them to reuse stored credentials.
 		req.Security, req.Hidden = nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return WiFiJoinNotSent, err
 	}
 	value, err := wifi.ConnectToWiFi(ctx, req)
 	if err != nil {
@@ -190,13 +208,18 @@ func ForgetWiFi(ctx context.Context, conn grpc.ClientConnInterface, ssid string)
 	return wifiActionResult(value.GetSuccess(), value.GetErrorMessage())
 }
 
+// SetWiFiPriority updates a saved network and verifies the priority by
+// reading the saved profiles back. A failed read does not retry the write.
 func SetWiFiPriority(ctx context.Context, conn grpc.ClientConnInterface, ssid string, priority int32) error {
+	return setWiFiPriority(ctx, pb.NewWendyWiFiServiceClient(conn), ssid, priority)
+}
+
+func setWiFiPriority(ctx context.Context, client wifiMutationClient, ssid string, priority int32) error {
 	if strings.TrimSpace(ssid) == "" || len([]byte(ssid)) > 32 || strings.ContainsRune(ssid, 0) {
 		return errors.New("choose a saved Wi-Fi network")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	client := pb.NewWendyWiFiServiceClient(conn)
 	response, err := client.SetWiFiNetworkPriority(ctx, &pb.SetWiFiNetworkPriorityRequest{Ssid: ssid, Priority: priority})
 	if err != nil {
 		return err
@@ -215,6 +238,7 @@ func SetWiFiPriority(ctx context.Context, conn grpc.ClientConnInterface, ssid st
 	}
 	return errors.New("the device has not confirmed the requested priority; refresh before trying again")
 }
+
 func validateWiFiPassword(password string, security pb.WiFiSecurityType) error {
 	if strings.ContainsRune(password, 0) {
 		return errors.New("Wi-Fi passwords cannot contain a null character")
