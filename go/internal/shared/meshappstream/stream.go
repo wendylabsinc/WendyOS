@@ -1,5 +1,5 @@
-// Package meshappstream opens an authorized application TCP stream on an
-// existing authenticated agent connection. It adds no inner TLS connection.
+// Package meshappstream opens authorized application TCP streams and adapts
+// admitted transports to bounded, half-closeable connections. It adds no TLS.
 package meshappstream
 
 import (
@@ -45,15 +45,49 @@ func Dial(ctx context.Context, cc *grpc.ClientConn, port uint16) (net.Conn, erro
 	if !stop() && ctx.Err() != nil {
 		return fail(ctx.Err())
 	}
-	// Independent pipes preserve half-close in either direction and provide
-	// actual per-direction deadlines without an unbounded receive queue.
+	return New(owner, cancel, grpcTransport{stream}, ChunkSize), nil
+}
+
+// Transport is one admitted, ordered application stream. Implementations must
+// unblock Send/Recv when the owner passed to New is canceled. CloseSend ends
+// the transport's send side after the final data/half-close message.
+type Transport interface {
+	Recv() ([]byte, bool, error)
+	Send(payload []byte, halfClose bool) error
+	CloseSend() error
+}
+
+type grpcTransport struct {
+	pb.WendyMeshService_MeshDialClient
+}
+
+func (s grpcTransport) Recv() ([]byte, bool, error) {
+	message, err := s.WendyMeshService_MeshDialClient.Recv()
+	if err != nil {
+		return nil, false, err
+	}
+	return message.Payload, message.HalfClose, nil
+}
+func (s grpcTransport) Send(payload []byte, halfClose bool) error {
+	return s.WendyMeshService_MeshDialClient.Send(&pb.MeshDialMessage{Content: &pb.MeshDialMessage_Data{Data: &pb.MeshDialData{Payload: payload, HalfClose: halfClose}}})
+}
+
+// New adapts an already admitted transport to a bounded, half-closeable
+// net.Conn. Chunk size is a trusted protocol limit, from 1 through ChunkSize.
+// cancel owns only this flow, never its shared physical connection.
+func New(owner context.Context, cancel context.CancelFunc, stream Transport, chunkSize int) *Conn {
+	if chunkSize < 1 || chunkSize > ChunkSize {
+		panic("invalid application stream chunk size")
+	}
+	// Independent pipes preserve half-close and deadlines without an unbounded
+	// receive queue. Both gRPC and Lite forwarding use this lifecycle.
 	read, incoming := net.Pipe()
 	write, outgoing := net.Pipe()
 	conn := &Conn{read: read, incoming: incoming, write: write, outgoing: outgoing, cancel: cancel, writeDone: make(chan struct{}), closed: make(chan struct{}), writeDeadlineChanged: make(chan struct{}, 1)}
 	context.AfterFunc(owner, func() { _ = conn.Close() })
-	go conn.receive(stream)
-	go conn.send(stream)
-	return conn, nil
+	go conn.receive(stream, chunkSize)
+	go conn.send(stream, chunkSize)
+	return conn
 }
 
 type Conn struct {
@@ -72,10 +106,10 @@ type Conn struct {
 	readErr                         error
 }
 
-func (c *Conn) receive(stream pb.WendyMeshService_MeshDialClient) {
+func (c *Conn) receive(stream Transport, chunkSize int) {
 	defer c.incoming.Close()
 	for {
-		message, err := stream.Recv()
+		payload, halfClose, err := stream.Recv()
 		if err != nil {
 			c.readMu.Lock()
 			c.readErr = err
@@ -85,33 +119,33 @@ func (c *Conn) receive(stream pb.WendyMeshService_MeshDialClient) {
 			}
 			return
 		}
-		if len(message.Payload) > ChunkSize {
+		if len(payload) > chunkSize {
 			_ = c.Close()
 			return
 		}
-		if len(message.Payload) > 0 {
-			if _, err := c.incoming.Write(message.Payload); err != nil {
+		if len(payload) > 0 {
+			if _, err := c.incoming.Write(payload); err != nil {
 				return
 			}
 		}
-		if message.HalfClose {
+		if halfClose {
 			return
 		}
 	}
 }
 
-func (c *Conn) send(stream pb.WendyMeshService_MeshDialClient) {
+func (c *Conn) send(stream Transport, chunkSize int) {
 	defer close(c.writeDone)
 	defer func() {
 		if err := stream.CloseSend(); c.writeErr == nil {
 			c.writeErr = err
 		}
 	}()
-	buffer := make([]byte, ChunkSize)
+	buffer := make([]byte, chunkSize)
 	for {
 		n, err := c.outgoing.Read(buffer)
 		if n > 0 {
-			if err := stream.Send(&pb.MeshDialMessage{Content: &pb.MeshDialMessage_Data{Data: &pb.MeshDialData{Payload: append([]byte(nil), buffer[:n]...)}}}); err != nil {
+			if err := stream.Send(append([]byte(nil), buffer[:n]...), false); err != nil {
 				c.writeErr = err
 				_ = c.Close()
 				return
@@ -119,7 +153,7 @@ func (c *Conn) send(stream pb.WendyMeshService_MeshDialClient) {
 		}
 		if err != nil {
 			if c.writeClosed.Load() {
-				c.writeErr = stream.Send(&pb.MeshDialMessage{Content: &pb.MeshDialMessage_Data{Data: &pb.MeshDialData{HalfClose: true}}})
+				c.writeErr = stream.Send(nil, true)
 				if c.writeErr != nil {
 					_ = c.Close()
 				}

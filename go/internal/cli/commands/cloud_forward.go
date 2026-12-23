@@ -36,6 +36,7 @@ func newCloudTunnelCmd() *cobra.Command {
 		Use:   "tunnel [<local-port>:<remote-port>[/udp]]",
 		Short: "Forward a local TCP or UDP port to a port on a cloud-enrolled device",
 		Long: "Listens on <local-port> and forwards each connection through the Wendy Cloud tunnel broker to <remote-port> on the target device.\n\n" +
+			"Wendy Lite supports TCP web servers whose native app has registered the port for forwarding. Compatible Lite firmware is required; this command never updates it.\n\n" +
 			"Without a port mapping, prompts for one interactively. Non-interactive and --json invocations require an explicit port mapping.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -141,6 +142,15 @@ func cloudTunnelCommand(ctx context.Context, auth *config.AuthConfig, deviceName
 	asset, err := pickCloudDiscoveryDevice(ctx, auth, deviceName, brokerURL)
 	if err != nil {
 		return err
+	}
+	if asset.isLite() {
+		if udp {
+			return fmt.Errorf("Wendy Lite Cloud app forwarding supports TCP only")
+		}
+		if brokerURL != "" {
+			return fmt.Errorf("Cloud selects the authorized Lite relay; --broker-url is not supported")
+		}
+		return cloudLiteAppForward(ctx, auth, asset, localPort, remotePort)
 	}
 
 	var brokerConn *grpc.ClientConn
