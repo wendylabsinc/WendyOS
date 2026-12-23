@@ -1,15 +1,15 @@
-package commands
+package cloudtransport
 
 import (
 	"context"
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"io"
 	"net"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -145,13 +145,13 @@ func TestRelayTunnelClosesLocalConnectionWhenTunnelEnds(t *testing.T) {
 // unansweredProbe serves forwarded connections with an unansweredNotice whose
 // clock the test moves, and counts its notices.
 type unansweredProbe struct {
-	clock    fakeClock
+	clock    noticeClock
 	notice   *unansweredNotice
 	notified int // read through notices, once a connection has been served
 }
 
 func newUnansweredProbe() *unansweredProbe {
-	p := &unansweredProbe{clock: fakeClock{t: time.Unix(1_700_000_000, 0)}}
+	p := &unansweredProbe{clock: noticeClock{t: time.Unix(1_700_000_000, 0)}}
 	p.notice = &unansweredNotice{
 		window:   unansweredWindow,
 		interval: unansweredNoticeInterval,
@@ -373,3 +373,7 @@ func TestServeTCPForwardClosedDevicePort(t *testing.T) {
 		t.Fatalf("forwarding ended with %v", err)
 	}
 }
+
+type noticeClock struct{ t time.Time }
+
+func (c *noticeClock) now() time.Time { return c.t }
