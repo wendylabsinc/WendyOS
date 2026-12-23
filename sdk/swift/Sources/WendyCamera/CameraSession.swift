@@ -114,6 +114,15 @@ public final class CameraSession {
         subject?.send(Snapshot())
         subject?.send(completion: .finished)
     }
+    #else
+    deinit {
+        // On older toolchains deinit can run off the main actor. Read only
+        // Sendable stored properties, bypassing Observation and Combine.
+        cancelWork?()
+        protection?.end()
+        _snapshot.connection?.device.close()
+        account?.close()
+    }
     #endif
 
     /// Replaces the account and runs the supplied login flow on the main actor.
@@ -214,7 +223,7 @@ public final class CameraSession {
         }
     }
 
-    private func connect(assetID: String, open: @escaping @MainActor () async throws -> Device) async throws {
+    func connect(assetID: String, open: @escaping @MainActor () async throws -> Device) async throws {
         guard snapshot.connection == nil else { throw CameraError.invalid }
         try await perform(.connecting(assetID: assetID)) {
             let device = try await open()
@@ -252,7 +261,8 @@ public final class CameraSession {
         snapshot = state
     }
 
-    /// Drops the account and device, then attempts revocation and credential deletion.
+    /// Drops the account and device and deletes saved credentials.
+    /// Server revocation is best effort. Success confirms local sign-out only.
     ///
     /// - Throws: ``CameraError/signIn`` if no account exists, or a sign-out error.
     ///   If interrupted or unsuccessful, stored credentials may remain.

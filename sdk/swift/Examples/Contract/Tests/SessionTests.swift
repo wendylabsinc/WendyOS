@@ -2,7 +2,11 @@ import Combine
 import Foundation
 import Observation
 import Synchronization
+#if DEBUG
+@testable import WendyCamera
+#else
 import WendyCamera
+#endif
 import XCTest
 
 final class SessionTests: XCTestCase {
@@ -158,11 +162,27 @@ final class SessionTests: XCTestCase {
         let store = SlowStore()
         let profile = try JSONDecoder().decode(Account.Profile.self, from: Data(#"{"tenant":"test"}"#.utf8))
         try await session.authenticate(settings: settings, store: store) { _ in profile }
+        #if DEBUG
+        try await session.connect(assetID: "blocked") {
+            try await Device.connect(tenant: "fixture", asset: "blocked", login: Data([1]))
+        }
+        let device = try XCTUnwrap(session.snapshot.connection?.device)
+        let stream = try await device.open("front")
+        defer { stream.close() }
+        _ = try await stream.next()
+        #endif
         let signOut = Task {
             defer { store.clearing.continuation.finish() }
             try await session.signOut()
         }
         for await _ in store.clearing.stream {}
+        #if DEBUG
+        XCTAssertNil(session.snapshot.connection)
+        do {
+            _ = try await device.cameras()
+            XCTFail("Sign-out left the previous operator's device open")
+        } catch CameraError.closed {}
+        #endif
         session.close()
         XCTAssertEqual(session.snapshot.activity, .signingOut)
         XCTAssertNil(session.snapshot.profile)
@@ -176,8 +196,9 @@ final class SessionTests: XCTestCase {
             XCTFail("Close requested cancellation")
         } catch is CancellationError {}
         XCTAssertNil(session.snapshot.activity)
-        try await session.authenticate(settings: settings, store: store) { _ in profile }
-        XCTAssertEqual(session.snapshot.profile, profile)
+        let next = try JSONDecoder().decode(Account.Profile.self, from: Data(#"{"tenant":"next"}"#.utf8))
+        try await session.authenticate(settings: settings, store: store) { _ in next }
+        XCTAssertEqual(session.snapshot.profile, next)
     }
 
     @MainActor func testReentrantCleanupOnlyPublishesChanges() async throws {

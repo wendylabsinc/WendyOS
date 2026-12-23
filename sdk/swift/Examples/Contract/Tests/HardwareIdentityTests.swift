@@ -52,8 +52,8 @@ final class HardwareIdentityTests: XCTestCase {
             } catch CameraError.signIn {}
             // Empty email constructs the URL locally. Cancel before opening any browser.
             let redirect = try XCTUnwrap(URL(string: "https://app.example.invalid/auth/callback"))
-            _ = try await account.begin(email: "", redirect: redirect)
-            try await account.cancelLogin()
+            let attempt = try await account.begin(email: "", redirect: redirect)
+            try await account.cancelLogin(attempt)
         } catch CameraError.hardwareUnavailable {
             XCTAssertFalse(supported)
         }

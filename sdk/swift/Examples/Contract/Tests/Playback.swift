@@ -1,8 +1,41 @@
 import AVFoundation
 import XCTest
 import WendyCamera
+#if DEBUG
+@testable import WendyPlayback
+#endif
 
 final class Playback: XCTestCase {
+    #if DEBUG
+    @MainActor func testOversizedPicturesAreDiscardedUntilFirstSlice() async throws {
+        let player = CameraPlayer()
+        let start = Data([0, 0, 1, 0x41, 0x80])
+        let continuation = Data([0, 0, 1, 0x41, 0x40])
+        var batch = Data()
+        for _ in 0..<256 { batch.append(continuation) }
+        player.feed(start)
+        for _ in 0..<64 {
+            player.feed(batch)
+            XCTAssertLessThanOrEqual(player.currentAU.count, 4096)
+        }
+        XCTAssertTrue(player.currentAU.isEmpty)
+        player.feed(start)
+        let large = continuation + Data(repeating: 0x55, count: 256 * 1024)
+        for _ in 0..<70 {
+            player.feed(large)
+            XCTAssertLessThanOrEqual(player.pictureBytes, 16 * 1024 * 1024)
+        }
+        XCTAssertEqual(player.pictureBytes, 0)
+        let layer = AVSampleBufferDisplayLayer()
+        player.attach(layer: layer)
+        let bytes = try Data(contentsOf: XCTUnwrap(Bundle.module.url(forResource: "test", withExtension: "h264")))
+        player.feed(bytes + bytes)
+        try await waitUntil { player.isDisplaying }
+        XCTAssertEqual(player.imageSize?.width, 640)
+        player.reset()
+    }
+    #endif
+
     @MainActor func testViewer() async throws {
         let bytes = try Data(contentsOf: XCTUnwrap(Bundle.module.url(forResource: "test", withExtension: "h264")))
         let device = try await Device.connect(tenant: "fixture", asset: "test", login: bytes)

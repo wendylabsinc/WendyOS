@@ -5,8 +5,16 @@ import WendyCamera
 
 @main
 struct OrchardViewer: App {
+    // Reopening the window must still respect any sign-out in progress.
+    @State private var session = CameraSession()
+
     var body: some Scene {
-        WindowGroup { Viewer() }
+        #if os(macOS)
+        // The deployment's primary Keychain slot must have a single writer.
+        Window("Orchard Viewer", id: "viewer") { Viewer(session: session) }
+        #else
+        WindowGroup { Viewer(session: session) }
+        #endif
     }
 }
 
@@ -32,7 +40,7 @@ struct Viewer: View {
         case imported(URL)
     }
 
-    @State private var session = CameraSession()
+    let session: CameraSession
     @State private var action: Action?
     @State private var tenant = ""
     @State private var assetID = ""

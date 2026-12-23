@@ -3,6 +3,7 @@ import WendyNative
 
 struct Reply: Decodable, Sendable {
     var url: URL?
+    var attempt: String?
     var profile: Account.Profile?
     var handle: Int64?
     var assets: [Asset]?
@@ -21,6 +22,7 @@ struct Request: Encodable, Sendable {
     var email: String?
     var redirect: URL?
     var callback: URL?
+    var attempt: String?
     var onlineOnly: Bool?
 
     private func send(operation: Int64? = nil, store: (any CredentialStore)? = nil, identity: Account.Identity = .software) throws -> Reply {
@@ -64,15 +66,20 @@ struct Request: Encodable, Sendable {
                 }
             }
             if Task.isCancelled {
-                if case .success(let reply) = result {
-                    if let h = reply.handle { Self.close(h) }
-                    if op == "begin" { try? await Request(op: "cancelLogin", handle: handle).cleanUpLogin() }
-                }
+                if case .success(let reply) = result { await discard(reply) }
                 throw CancellationError()
             }
             return try result.get()
         } onCancel: {
             if let operation { WendyCameraCancel(operation) }
+        }
+    }
+
+    // Native work can finish between cancellation and delivery to Swift.
+    func discard(_ reply: Reply) async {
+        if let h = reply.handle { Self.close(h) }
+        if op == "begin", let attempt = reply.attempt {
+            try? await Request(op: "cancelLogin", handle: handle, attempt: attempt).cleanUpLogin()
         }
     }
 
