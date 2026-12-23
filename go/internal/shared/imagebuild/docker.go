@@ -33,6 +33,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildargs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildpreflight"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
@@ -645,7 +646,7 @@ func BuildSwiftContainerImage(ctx context.Context, dir, product, registryAddr, a
 	cmd.Stdout = toolchainStdout
 	cmd.Stderr = toolchainStderr
 
-	if err := cmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, cmd); err != nil {
 		return failuref(ErrBuildFailed, "swift build-container-image failed: %w", err)
 	}
 	return nil
@@ -659,7 +660,7 @@ const containerPluginMinVersion = "1.3.0"
 func ensureContainerPlugin(ctx context.Context, dir string, toolchainStdout, toolchainStderr io.Writer) error {
 	cmd := swifttoolchain.SwiftCommandContext(ctx, "package", "plugin", "--list")
 	cmd.Dir = dir
-	out, err := cmd.Output()
+	out, err := buildprocess.Output(ctx, cmd)
 	if err != nil {
 		return fmt.Errorf("failed to list Swift package plugins: %w", err)
 	}
@@ -676,7 +677,7 @@ func ensureContainerPlugin(ctx context.Context, dir string, toolchainStdout, too
 	add.Dir = dir
 	add.Stdout = toolchainStdout
 	add.Stderr = toolchainStderr
-	if err := add.Run(); err != nil {
+	if err := buildprocess.Run(ctx, add); err != nil {
 		return fmt.Errorf("failed to add swift-container-plugin dependency: %w", err)
 	}
 
@@ -727,7 +728,7 @@ func (builderHost *Builder) ensureBuildxBuilder(ctx context.Context, registryAdd
 		containerName := "buildx_buildkit_" + builderName + "0"
 		hostsCmd := exec.CommandContext(ctx, "docker", "exec", containerName, "sh", "-c",
 			fmt.Sprintf("if grep -q ' wendy-registry' /etc/hosts; then sed -i 's/^[^#]* wendy-registry$/%s wendy-registry/' /etc/hosts; else printf '\\n%s wendy-registry\\n' >> /etc/hosts; fi", ipv6IP, ipv6IP))
-		if out, cmdErr := hostsCmd.CombinedOutput(); cmdErr != nil {
+		if out, cmdErr := buildprocess.CombinedOutput(ctx, hostsCmd); cmdErr != nil {
 			return "", "", fmt.Errorf("adding hosts entry to builder: %s: %w", string(out), cmdErr)
 		}
 	}
@@ -778,7 +779,7 @@ func (builderHost *Builder) EnsureOCIExportBuilder(ctx context.Context, w io.Wri
 		return "", err
 	}
 
-	exists := ImageBuilderCommandContext(ctx, "docker", "buildx", "inspect", builderName).Run() == nil
+	exists := buildprocess.Run(ctx, ImageBuilderCommandContext(ctx, "docker", "buildx", "inspect", builderName)) == nil
 	if !exists {
 		fmt.Fprintf(w, "[buildx] creating OCI-export builder %q\n", builderName)
 		cmd := ImageBuilderCommandContext(ctx, "docker", "buildx", "create",
@@ -786,7 +787,7 @@ func (builderHost *Builder) EnsureOCIExportBuilder(ctx context.Context, w io.Wri
 			"--driver", "docker-container",
 			"--driver-opt", "network=host",
 		)
-		if out, err := cmd.CombinedOutput(); err != nil {
+		if out, err := buildprocess.CombinedOutput(ctx, cmd); err != nil {
 			if missing := buildxMissingError(ctx); missing != nil {
 				return "", missing
 			}
@@ -815,7 +816,7 @@ func OCIBuilderRunningForUser(ctx context.Context, builderName string) bool {
 		return false
 	}
 	containerName := "buildx_buildkit_" + builderName + "0"
-	out, err := ImageBuilderCommandContext(ctx, "docker", "inspect", "-f", "{{.State.Running}}", containerName).Output()
+	out, err := buildprocess.Output(ctx, ImageBuilderCommandContext(ctx, "docker", "inspect", "-f", "{{.State.Running}}", containerName))
 	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
@@ -865,7 +866,7 @@ func BootstrapOCIBuilder(ctx context.Context, builderName string, w io.Writer) e
 	cmd := ImageBuilderCommandContext(bootstrapCtx, "docker", "buildx", "inspect", "--bootstrap", "--builder", builderName)
 	cmd.Stdout = mw
 	cmd.Stderr = mw
-	if err := cmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, cmd); err != nil {
 		// Only claim *our* bootstrap timeout fired if the parent ctx is still
 		// alive: bootstrapCtx also reports DeadlineExceeded when an ancestor
 		// context's own deadline expires first (ctx.Err() != nil in that case),
@@ -905,7 +906,7 @@ func buildkitRegistryConfig(registryAddr string, plainHTTP bool, keypair *[2]str
 // here: callers update the existing container in place so its BuildKit state
 // volume survives dynamic proxy-port and certificate changes.
 func EnsureRegistryBuilderInstance(ctx context.Context, builderName string) (created bool, err error) {
-	if ImageBuilderCommandContext(ctx, "docker", "buildx", "inspect", builderName).Run() == nil {
+	if buildprocess.Run(ctx, ImageBuilderCommandContext(ctx, "docker", "buildx", "inspect", builderName)) == nil {
 		return false, nil
 	}
 	cmd := ImageBuilderCommandContext(ctx, "docker", "buildx", "create",
@@ -913,7 +914,7 @@ func EnsureRegistryBuilderInstance(ctx context.Context, builderName string) (cre
 		"--driver", "docker-container",
 		"--driver-opt", "network=host",
 	)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := buildprocess.CombinedOutput(ctx, cmd); err != nil {
 		if missing := buildxMissingError(ctx); missing != nil {
 			return false, missing
 		}
@@ -926,7 +927,7 @@ func EnsureRegistryBuilderInstance(ctx context.Context, builderName string) (cre
 // Docker has no Buildx plugin, and returns nil for any other cause. It runs
 // only after a buildx command failed, so a working install never pays for it.
 func buildxMissingError(ctx context.Context) error {
-	if ImageBuilderCommandContext(ctx, "docker", "buildx", "version").Run() == nil {
+	if buildprocess.Run(ctx, ImageBuilderCommandContext(ctx, "docker", "buildx", "version")) == nil {
 		return nil
 	}
 	return BuildxNotInstalledError()
@@ -975,8 +976,8 @@ func EnsurePlaintextBuilder(ctx context.Context, configDir, registryAddr string,
 
 	// Read the config currently applied inside the running container (if any).
 	var liveContainerConfig string
-	if out, err := exec.CommandContext(ctx, "docker", "exec", containerName,
-		"cat", "/etc/buildkit/buildkitd.toml").Output(); err == nil {
+	if out, err := buildprocess.Output(ctx, exec.CommandContext(ctx, "docker", "exec", containerName,
+		"cat", "/etc/buildkit/buildkitd.toml")); err == nil {
 		liveContainerConfig = string(out)
 	}
 
@@ -988,7 +989,7 @@ func EnsurePlaintextBuilder(ctx context.Context, configDir, registryAddr string,
 	} else {
 		// Builder exists with correct config — just ensure it's running.
 		bootstrapCmd := exec.CommandContext(ctx, "docker", "buildx", "inspect", "--bootstrap", "--builder", builderName)
-		if out, err := bootstrapCmd.CombinedOutput(); err != nil {
+		if out, err := buildprocess.CombinedOutput(ctx, bootstrapCmd); err != nil {
 			return "", fmt.Errorf("bootstrapping builder: %s: %w", string(out), err)
 		}
 	}
@@ -1087,7 +1088,7 @@ func (builderHost *Builder) EnsureMTLSBuilder(ctx context.Context, configDir, re
 	} else {
 		// Builder exists with correct config — just ensure it's running.
 		bootstrapCmd := exec.CommandContext(ctx, "docker", "buildx", "inspect", "--bootstrap", "--builder", builderName)
-		if out, err := bootstrapCmd.CombinedOutput(); err != nil {
+		if out, err := buildprocess.CombinedOutput(ctx, bootstrapCmd); err != nil {
 			return "", fmt.Errorf("bootstrapping builder: %s: %w", string(out), err)
 		}
 	}
@@ -1101,7 +1102,7 @@ func (builderHost *Builder) EnsureMTLSBuilder(ctx context.Context, configDir, re
 func copyCertsToBuilder(ctx context.Context, builderName, hostCertDir, containerCertDir string) error {
 	// Bootstrap the builder to ensure the container is running.
 	cmd := exec.CommandContext(ctx, "docker", "buildx", "inspect", "--bootstrap", "--builder", builderName)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := buildprocess.CombinedOutput(ctx, cmd); err != nil {
 		return fmt.Errorf("bootstrapping builder: %s: %w", string(out), err)
 	}
 
@@ -1110,7 +1111,7 @@ func copyCertsToBuilder(ctx context.Context, builderName, hostCertDir, container
 
 	// Copy cert files into the running container.
 	cmd = exec.CommandContext(ctx, "docker", "cp", hostCertDir+"/.", containerName+":"+containerCertDir)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := buildprocess.CombinedOutput(ctx, cmd); err != nil {
 		return fmt.Errorf("docker cp certs: %s: %w", string(out), err)
 	}
 
@@ -1123,7 +1124,7 @@ func copyCertsToBuilder(ctx context.Context, builderName, hostCertDir, container
 func updateBuilderConfig(ctx context.Context, builderName, config string, w io.Writer) error {
 	fmt.Fprintf(w, "[buildx] bootstrapping builder %q\n", builderName)
 	bootstrapCmd := exec.CommandContext(ctx, "docker", "buildx", "inspect", "--bootstrap", "--builder", builderName)
-	if out, err := bootstrapCmd.CombinedOutput(); err != nil {
+	if out, err := buildprocess.CombinedOutput(ctx, bootstrapCmd); err != nil {
 		return fmt.Errorf("bootstrapping builder: %s: %w", string(out), err)
 	}
 	fmt.Fprintf(w, "[buildx] bootstrap done\n")
@@ -1146,7 +1147,7 @@ func updateBuilderConfig(ctx context.Context, builderName, config string, w io.W
 
 	fmt.Fprintf(w, "[buildx] copying config into container %q\n", containerName)
 	cmd := exec.CommandContext(ctx, "docker", "cp", tmp.Name(), containerName+":"+containerConfigPath)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := buildprocess.CombinedOutput(ctx, cmd); err != nil {
 		return fmt.Errorf("docker cp config: %s: %w", string(out), err)
 	}
 
@@ -1157,7 +1158,7 @@ func updateBuilderConfig(ctx context.Context, builderName, config string, w io.W
 	fmt.Fprintf(w, "[buildx] injecting clean docker config into container %q\n", containerName)
 	injectCmd := exec.CommandContext(ctx, "docker", "exec", containerName,
 		"sh", "-c", `mkdir -p /root/.docker && printf '{"auths":{}}' > /root/.docker/config.json`)
-	if out, err := injectCmd.CombinedOutput(); err != nil {
+	if out, err := buildprocess.CombinedOutput(ctx, injectCmd); err != nil {
 		// Non-fatal: log the error but proceed. The credential helper may still
 		// fail for private images, but public images will work without credentials.
 		fmt.Fprintf(w, "[buildx] warning: could not inject docker config: %s\n", string(out))
@@ -1167,13 +1168,13 @@ func updateBuilderConfig(ctx context.Context, builderName, config string, w io.W
 
 	fmt.Fprintf(w, "[buildx] restarting container %q\n", containerName)
 	cmd = exec.CommandContext(ctx, "docker", "restart", containerName)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := buildprocess.CombinedOutput(ctx, cmd); err != nil {
 		return fmt.Errorf("restarting builder: %s: %w", string(out), err)
 	}
 	fmt.Fprintf(w, "[buildx] container restarted, waiting for buildkitd\n")
 
 	bootstrapAfterRestart := exec.CommandContext(ctx, "docker", "buildx", "inspect", "--bootstrap", "--builder", builderName)
-	if out, err := bootstrapAfterRestart.CombinedOutput(); err != nil {
+	if out, err := buildprocess.CombinedOutput(ctx, bootstrapAfterRestart); err != nil {
 		return fmt.Errorf("waiting for builder after restart: %s: %w", string(out), err)
 	}
 	fmt.Fprintf(w, "[buildx] builder ready\n")
@@ -1453,7 +1454,7 @@ func (builderHost *Builder) BuildAndPushImage(ctx context.Context, dir, registry
 			cmd.Env = cmdEnv
 		}
 
-		err := cmd.Run()
+		err := buildprocess.Run(ctx, cmd)
 		if err == nil {
 			return nil
 		}
@@ -1727,7 +1728,7 @@ func (builderHost *Builder) buildAndPushImageWithAppleContainer(ctx context.Cont
 	cmd := ImageBuilderCommandContext(ctx, "container", args...)
 	cmd.Stdout = streamOutput
 	cmd.Stderr = streamOutput
-	if err := cmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, cmd); err != nil {
 		return failuref(ErrTransferFailed, "container image push failed: %w", err)
 	}
 	return nil
@@ -1766,7 +1767,7 @@ func (builderHost *Builder) BuildImageWithAppleContainer(ctx context.Context, di
 	cmd.Dir = buildContext
 	cmd.Stdout = streamOutput
 	cmd.Stderr = streamOutput
-	if err := cmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, cmd); err != nil {
 		return failuref(ErrBuildFailed, "container build failed: %w", contextMonitor.wrapBuildError(err))
 	}
 	return nil
@@ -2739,7 +2740,7 @@ func findIPv4NeighborLinux(ctx context.Context, ipv6LinkLocal string) string {
 		targetAddr = targetAddr.WithZone("")
 	}
 
-	neighOut, err := exec.CommandContext(ctx, "ip", "-6", "neigh", "show").Output()
+	neighOut, err := buildprocess.Output(ctx, exec.CommandContext(ctx, "ip", "-6", "neigh", "show"))
 	if err != nil {
 		return ""
 	}
@@ -2794,7 +2795,7 @@ func findIPv4NeighborLinux(ctx context.Context, ipv6LinkLocal string) string {
 
 	// Step 2: Find a non-local IPv4 neighbor on the same interface.
 	// Output: "169.254.189.250 dev usb0 lladdr aa:bb:cc:dd:ee:ff REACHABLE"
-	arpOut, err := exec.CommandContext(ctx, "ip", "-4", "neigh", "show", "dev", iface).Output()
+	arpOut, err := buildprocess.Output(ctx, exec.CommandContext(ctx, "ip", "-4", "neigh", "show", "dev", iface))
 	if err != nil {
 		return ""
 	}

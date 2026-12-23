@@ -14,8 +14,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildpreflight"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectpush"
@@ -823,7 +825,7 @@ func (builderHost *Builder) runBuildkitOCIExport(ctx context.Context, cwd, docke
 	// "preparing buildx builder" lines.
 	cmd.Stdout = stdout
 	cmd.Stderr = stdout
-	if err := cmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, cmd); err != nil {
 		return &ImageBuildFailedError{fmt.Errorf("buildctl build (OCI export) failed: %w", err)}
 	}
 	return nil
@@ -985,7 +987,7 @@ func runExport(ctx context.Context, cwd string, args, env []string, stdout, stde
 	if env != nil {
 		cmd.Env = env
 	}
-	return cmd.Run()
+	return buildprocess.Run(ctx, cmd)
 }
 
 func (builderHost *Builder) BuildImageWithBuildxOCIExport(ctx context.Context, cwd, dockerfile, platform string, buildArgs map[string]string, dest string, tarFalse bool, stdout, stderr io.Writer) error {
@@ -1127,14 +1129,16 @@ func (builderHost *Builder) buildImageToOCILayoutWithAppleContainer(ctx context.
 	// genuine setup chatter, unaffected by cmd's stdout/stderr wiring).
 	buildCmd.Stdout = stdout
 	buildCmd.Stderr = stdout
-	if err := buildCmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, buildCmd); err != nil {
 		return &ImageBuildFailedError{fmt.Errorf("container build (OCI layout) failed: %w", contextMonitor.wrapBuildError(err))}
 	}
 	// The image is in the store now — remove the temporary tag once we are done,
 	// even if the export below is cancelled.
 	defer func() {
-		rm := ImageBuilderCommandContext(context.Background(), "container", "image", "rm", imageRef)
-		_ = rm.Run()
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		rm := ImageBuilderCommandContext(cleanup, "container", "image", "rm", imageRef)
+		_ = buildprocess.Run(cleanup, rm)
 	}()
 
 	saveArgs := []string{"image", "save", imageRef, "--platform", platform, "-o", dest}
@@ -1145,7 +1149,7 @@ func (builderHost *Builder) buildImageToOCILayoutWithAppleContainer(ctx context.
 	// setup-log writer.
 	saveCmd.Stdout = stdout
 	saveCmd.Stderr = stdout
-	if err := saveCmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, saveCmd); err != nil {
 		return fmt.Errorf("container image save (OCI layout) failed: %w", err)
 	}
 	submark("  build: oci save")
