@@ -7,13 +7,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/qdl"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/qdl"
 )
 
 func TestDragonwingBoardForKnownAndUnknown(t *testing.T) {
@@ -911,19 +912,54 @@ func TestCheckDragonwingDiskSpaceReflectsRealExpansion(t *testing.T) {
 }
 
 func TestManifestUnreachableExcludesMissingBuilds(t *testing.T) {
-	// The offline cache fallback is gated on ErrManifestUnreachable, so a
-	// manifest that was fetched fine but has no such build must not carry it —
-	// otherwise a closed PR silently flashes the withdrawn artifact.
 	board, _ := dragonwingBoardFor("dragonwing-iq-8275")
-	_, err := getDragonwingBundleInfo(board, "", false, 999999)
-	if err == nil {
-		t.Skip("PR 999999 unexpectedly exists")
-	}
-	if errors.Is(err, ErrManifestUnreachable) {
-		t.Errorf("a missing build was reported as unreachable: %v", err)
-	}
-	if !strings.Contains(err.Error(), "no build found") {
-		t.Errorf("unexpected error: %v", err)
+	for _, tc := range []struct {
+		name        string
+		pr          int
+		missingPath string
+		status      int
+		wantErr     string
+	}{
+		{"main catalog", 0, "/manifests/master.json", http.StatusNotFound, "manifest returned status 404"},
+		{"PR catalog", 255, "/pr/255/manifests/master.json", http.StatusNotFound, "no build found"},
+		{"withdrawn PR device", 255, "/pr/255/manifests/device.json", http.StatusNotFound, "device manifest returned status 404"},
+		{"unavailable PR device", 255, "/pr/255/manifests/device.json", http.StatusServiceUnavailable, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := t.TempDir()
+			version, requested := "pr-255", ""
+			if tc.pr == 0 {
+				version, requested = "1.0.0", "1.0.0"
+			}
+			dir := filepath.Join(dragonwingVersionCacheDir(cache, board, version), "aaaaaaaaaaaa")
+			if err := os.MkdirAll(filepath.Join(dir, "extracted"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			previous := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = previous })
+			http.DefaultTransport = driverManifestTransport(func(req *http.Request) (*http.Response, error) {
+				path := strings.TrimPrefix(req.URL.String(), gcsBaseURL)
+				status, body := tc.status, ""
+				if path != tc.missingPath {
+					if path != "/pr/255/manifests/master.json" {
+						t.Fatalf("unexpected request %s", path)
+					}
+					status = http.StatusOK
+					body = `{"devices":{"dragonwing-iq-8275":{"latest_nightly":"pr-255","manifest_path":"pr/255/manifests/device.json"}}}`
+				}
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+
+			plan, err := planDragonwingBundle(cache, board, requested, false, tc.pr)
+			if tc.wantErr != "" {
+				if err == nil || errors.Is(err, ErrManifestUnreachable) || !strings.Contains(err.Error(), tc.wantErr) || plan.cached {
+					t.Fatalf("missing build must block cached install, got %+v, %v", plan, err)
+				}
+			} else if err != nil || !plan.cached || !plan.offline || plan.dir != dir {
+				t.Fatalf("expected offline fallback to %s, got %+v, %v", dir, plan, err)
+			}
+		})
 	}
 }
 

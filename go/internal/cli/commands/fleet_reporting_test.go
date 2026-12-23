@@ -12,7 +12,18 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
+
+// Model the layers transport sending application output before Started.
+func streamFleetStart(ctx context.Context, cfg *appconfig.AppConfig, opts runOptions) error {
+	stream := &detachedStartStream{responses: []*agentpb.RunContainerLayersResponse{
+		{ResponseType: &agentpb.RunContainerLayersResponse_StdoutOutput{StdoutOutput: &agentpb.RunContainerLayersResponse_ConsoleOutput{Data: []byte("pre-start log")}}},
+		detachedStarted(),
+	}}
+	return streamRunContainer(ctx, &grpcclient.AgentConnection{}, stream, cfg, opts)
+}
 
 // Exercise fleet scheduling and both renderers without dialing an agent.
 func fleetOutput(t *testing.T, asJSON bool, run func() error) (string, []fleetRunResult, error) {
@@ -20,11 +31,21 @@ func fleetOutput(t *testing.T, asJSON bool, run func() error) (string, []fleetRu
 	old := jsonOutput
 	jsonOutput = asJSON
 	defer func() { jsonOutput = old }()
-	out, err := captureCommandStdout(t, run)
+	var err error
+	out, stderr := captureBoth(t, func() { err = run() })
 	var rows []fleetRunResult
 	if asJSON {
 		if decodeErr := json.Unmarshal([]byte(out), &rows); decodeErr != nil || rows == nil {
 			t.Fatalf("expected one JSON array, got %q (%v)", out, decodeErr)
+		}
+		started := 0
+		for _, row := range rows {
+			if row.OK {
+				started++
+			}
+		}
+		if got := strings.Count(stderr, "pre-start log"); got != started {
+			t.Fatalf("got %d pre-start logs for %d successful deployments: %q", got, started, stderr)
 		}
 	}
 	return out, rows, err
@@ -54,7 +75,7 @@ func TestFleetGroupReporting(t *testing.T) {
 				}
 				targets := []fleetTarget{{Name: "a"}, {Name: "b"}, {Name: "c"}}
 				var calls []string
-				deploy := func(ctx context.Context, target fleetTarget, _ string, _ *appconfig.AppConfig, _ runOptions) error {
+				deploy := func(ctx context.Context, target fleetTarget, _ string, cfg *appconfig.AppConfig, opts runOptions) error {
 					calls = append(calls, target.Name)
 					fmt.Fprintln(runProgressWriter(ctx), "building")
 					if target.Name == tc.cancel {
@@ -63,10 +84,10 @@ func TestFleetGroupReporting(t *testing.T) {
 					if target.Name == tc.fail {
 						return errors.New("unreachable")
 					}
-					return nil
+					return streamFleetStart(ctx, cfg, opts)
 				}
 				out, rows, err := fleetOutput(t, asJSON, func() error {
-					return deployFleetGroup(ctx, runOptions{keepGoing: tc.keep}, "lab", targets, "", &appconfig.AppConfig{AppID: "org.example.demo"}, deploy)
+					return deployFleetGroup(ctx, runOptions{detach: true, keepGoing: tc.keep}, "lab", targets, "", &appconfig.AppConfig{AppID: "org.example.demo"}, deploy)
 				})
 				if !slices.Equal(calls, tc.calls) {
 					t.Fatalf("attempts %v want %v", calls, tc.calls)
@@ -144,7 +165,7 @@ func TestFleetManifestReporting(t *testing.T) {
 					}
 				}
 				var calls []string
-				deploy := func(_ context.Context, _ fleetTarget, path string, _ *appconfig.AppConfig, _ runOptions) error {
+				deploy := func(ctx context.Context, _ fleetTarget, path string, cfg *appconfig.AppConfig, opts runOptions) error {
 					id := filepath.Base(path)
 					calls = append(calls, id)
 					if tc.cancel {
@@ -153,10 +174,10 @@ func TestFleetManifestReporting(t *testing.T) {
 					if strings.Contains(tc.failures, id) {
 						return errors.New("unreachable")
 					}
-					return nil
+					return streamFleetStart(ctx, cfg, opts)
 				}
 				out, rows, err := fleetOutput(t, asJSON, func() error {
-					return deployFleetManifest(ctx, runOptions{keepGoing: tc.keep, yes: true}, dir, manifest, false, "", 0, targets, nil, deploy)
+					return deployFleetManifest(ctx, runOptions{detach: true, keepGoing: tc.keep, yes: true}, dir, manifest, false, "", 0, targets, nil, deploy)
 				})
 				if !slices.Equal(calls, tc.calls) {
 					t.Fatalf("attempts %v want %v, error %v", calls, tc.calls, err)
