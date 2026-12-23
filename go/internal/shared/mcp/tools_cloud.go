@@ -22,6 +22,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/datagram"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -585,6 +586,9 @@ func cloudErrResult(err error) *mcpgo.CallToolResult {
 // specific code; anything else (including real gRPC errors, which may be
 // wrapped with fmt.Errorf %w) falls back to codeFromGRPC.
 func cloudErrDetail(err error) (errorCode, string) {
+	if errors.Is(err, cloudsession.ErrAssetLimit) {
+		return errCodeInvalidArgument, cloudsession.ErrAssetLimit.Error()
+	}
 	var re *cloudResolveErr
 	if errors.As(err, &re) {
 		return re.code, re.msg
@@ -837,55 +841,18 @@ func (s *mcpServer) listCloudAssets(ctx context.Context, auth *config.AuthConfig
 		return nil, err
 	}
 	defer conn.Close()
-	pageSize := int32(200)
-	req := &cloudpb.ListAssetsRequest{
-		OrganizationId:  int32(auth.Certificates[0].OrganizationID),
-		IsComputeDevice: boolPtr(true),
-		Limit:           &pageSize,
+	return cloudAssetQuery(auth, filter, onlineOnly).ListLegacy(ctx, conn, int32(auth.Certificates[0].OrganizationID))
+}
+
+// Keep account selection and authorization with the server. Each page uses
+// that session's credentials on the connection opened by its profile.
+func cloudAssetQuery(auth *config.AuthConfig, filter string, onlineOnly bool) cloudsession.AssetQuery {
+	return cloudsession.AssetQuery{
+		Filter: filter, OnlineOnly: onlineOnly,
+		Authorize: func(ctx context.Context) (context.Context, error) {
+			return mcpCloudContext(ctx, auth)
+		},
 	}
-	if filter != "" {
-		req.Filter = &filter
-	}
-	if onlineOnly {
-		req.OnlineOnly = boolPtr(true)
-	}
-	client := cloudpb.NewAssetServiceClient(conn)
-	cloudCtx, err := mcpCloudContext(ctx, auth)
-	if err != nil {
-		return nil, err
-	}
-	const maxAssets = 10_000
-	var assets []*cloudpb.Asset
-	for offset := int32(0); ; {
-		req.Offset = &offset
-		stream, err := client.ListAssets(cloudCtx, req)
-		if err != nil {
-			return nil, fmt.Errorf("listing devices: %w", err)
-		}
-		var page, total int32
-		for {
-			resp, err := stream.Recv()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return nil, fmt.Errorf("listing devices: %w", err)
-			}
-			if len(assets) >= maxAssets {
-				return nil, &cloudResolveErr{code: errCodeInvalidArgument, msg: fmt.Sprintf("cloud returned more than %d devices", maxAssets)}
-			}
-			assets = append(assets, resp.GetAsset())
-			page++
-			total = resp.GetTotal()
-		}
-		offset += page
-		// Match the CLI's pagination, including its empty-page guard for a
-		// changing roster or an inconsistent server-reported total.
-		if page == 0 || offset >= total {
-			break
-		}
-	}
-	return assets, nil
 }
 
 func mcpCloudContext(ctx context.Context, auth *config.AuthConfig) (context.Context, error) {
@@ -1107,10 +1074,6 @@ func validatePort(port int) error {
 		return fmt.Errorf("must be between 1 and 65535")
 	}
 	return nil
-}
-
-func boolPtr(v bool) *bool {
-	return &v
 }
 
 // mcpCloudAgentTLSConfig is shared by initial connection and reconnect, keeping
