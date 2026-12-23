@@ -100,6 +100,7 @@ public final class CameraSession {
     @ObservationIgnored private var publishing = false
     @ObservationIgnored private var pending = false
     @ObservationIgnored private var subject: CurrentValueSubject<Snapshot, Never>?
+    @ObservationIgnored private var protection: ForegroundUnlock?
     @ObservationIgnored private var account: Account?
     @ObservationIgnored private var cancelWork: (@Sendable () -> Void)?
     @ObservationIgnored private var generation = 0
@@ -149,6 +150,27 @@ public final class CameraSession {
         } commit: { state, result in
             account = result.0
             state.profile = result.1
+        }
+    }
+
+    func unlock(
+        settings: Account.Settings, store: any CredentialStore, access: ForegroundUnlock,
+        using login: @escaping @MainActor (Account) async throws -> Account.Profile
+    ) async throws {
+        do {
+            try await authenticate(settings: settings, store: store) { [self, access] account in
+                try Task.checkCancellation()
+                protection = access
+                try await access.start { [weak self, weak access] in
+                    guard let self, let access, protection === access else { return }
+                    reset()
+                    snapshot = Snapshot(error: .locked)
+                }
+                return try await login(account)
+            }
+        } catch {
+            if protection === access { reset() }
+            throw error
         }
     }
 
@@ -237,8 +259,11 @@ public final class CameraSession {
         try Task.checkCancellation()
         guard let account else { throw CameraError.signIn }
         self.account = nil
+        // Sign-out still needs its noninteractive context to remove the record.
+        let access = protection
+        protection = nil
         reset()
-        defer { account.close() }
+        defer { account.close(); access?.end() }
         try await perform(.signingOut, starting: Snapshot()) {
             try await account.signOut()
         } commit: { _, _ in }
@@ -265,6 +290,8 @@ public final class CameraSession {
 
     private func reset() {
         invalidate()
+        protection?.end()
+        protection = nil
         snapshot.connection?.device.close()
         account?.close()
         account = nil

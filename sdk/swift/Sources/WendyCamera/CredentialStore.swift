@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import LocalAuthentication
 import WendyNative
 
 /// Persists a private login record for a single deployment and account.
@@ -46,16 +47,23 @@ public struct KeychainStore: CredentialStore {
     ///   - slot: A nonempty app-defined identifier for this operator.
     /// - Throws: ``CameraError/invalid`` for an empty slot.
     public init(settings: Account.Settings, slot: String) throws {
+        try self.init(settings: settings, slot: slot, namespace: "v1")
+    }
+
+    init(settings: Account.Settings, slot: String, namespace: String) throws {
         guard !slot.isEmpty else { throw CameraError.invalid }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let deployment = try encoder.encode(settings).base64EncodedString()
-        service = "dev.wendy.camera.v1." + deployment
+        service = "dev.wendy.camera.\(namespace)." + deployment
         self.slot = slot
     }
 
-    private var query: [String: Any] {
-        [
+    var query: [String: Any] {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        return [
+            kSecUseAuthenticationContext as String: context,
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: slot,

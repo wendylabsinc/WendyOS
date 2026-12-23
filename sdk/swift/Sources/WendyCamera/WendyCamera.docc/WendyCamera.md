@@ -103,6 +103,35 @@ record still holds session secrets and a device-bound key reference. Keep
 the record private. Signing does not prompt for biometrics. Configure any
 foreground unlock requirement separately.
 
+### Require local authentication
+
+Call this from an explicit foreground action. Use a localized reason and
+include `NSFaceIDUsageDescription` on iOS. Here the device may accept its
+passcode or password. Choose ``UnlockPolicy/biometryCurrentSet`` to require
+the current biometric enrollment. Each policy starts with its own storage.
+
+```swift
+import AuthenticationServices
+
+@MainActor
+func unlockCameras(session: CameraSession, settings: Account.Settings, slot: String,
+                   redirect: URL, browser: WebAuthenticationSession) async throws {
+    try await session.unlock(settings: settings, slot: slot, policy: .userPresence,
+                             reason: "View your cameras") { account in
+        do { return try await account.restore() }
+        catch CameraError.signIn {
+            return try await account.signIn(redirect: redirect, using: browser)
+        }
+    }
+}
+```
+
+When iOS enters the background or macOS deactivates the app, the session
+closes its streams and reports ``CameraError/locked``. Offer another unlock.
+Dismissal throws `CancellationError`. For ``CameraError/invalidated``, ask
+the person to set up a new protected slot. Avoid automatic retries or a
+fallback to unprotected storage.
+
 ## Topics
 
 ### Account and device selection
@@ -122,6 +151,7 @@ foreground unlock requirement separately.
 
 ### Credentials and errors
 
+- ``UnlockPolicy``
 - ``KeychainStore``
 - ``CredentialStore``
 - ``CameraError``
