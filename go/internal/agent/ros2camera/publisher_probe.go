@@ -31,17 +31,25 @@ var defaultHuffmanTables = sync.OnceValue(func() []byte {
 	return data[i:end]
 })
 
+const maxProbeBytes = 64 << 20 // Match the RTPS fragment budget.
+
 // A complete header is no guarantee of a picture. Check one compressed
-// replacement at a time off the DDS reader, retaining at most one sample
-// per camera up to the manager-wide RTPS fragment budget.
+// replacement at a time off the DDS reader. Each camera can hold one
+// candidate and at most one dependent H.264 picture while waiting.
 func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publisherTrial, path string, frame Frame, now time.Time, sampleBytes int) {
 	m.mu.Lock()
-	const maxPending = 64 << 20
-	if cam.checkingFrame || sampleBytes > maxPending-m.probeBytes || m.ctx.Err() != nil {
+	if cam.checkingFrame || sampleBytes > maxProbeBytes-m.probeBytes || m.ctx.Err() != nil {
 		m.mu.Unlock()
 		return
 	}
-	selected := cam.recoveredH264
+	var stream *h264Probe
+	if frame.Codec == CodecH264 {
+		stream = cam.recoveredH264
+		if probe != nil {
+			stream = &probe.h264
+		}
+		stream.pending = &h264Pending{}
+	}
 	cam.checkingFrame = true
 	m.probeBytes += sampleBytes
 	m.mu.Unlock()
@@ -54,10 +62,15 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 		m.mu.Lock()
 		cam.checkingFrame = false
 		m.probeBytes -= sampleBytes
+		var pending *h264Pending
+		if stream != nil {
+			pending, stream.pending = stream.pending, nil
+			m.probeBytes -= pending.bytes
+		}
 		current := cam.recovery != nil && cam.recovery.candidate == probe
 		if probe == nil {
 			// Reopening a recovered stream uses the same first-picture check.
-			current = selected != nil && cam.recoveredH264 == selected
+			current = stream != nil && cam.recoveredH264 == stream
 		}
 		m.mu.Unlock()
 		if !current {
@@ -72,6 +85,23 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 			return
 		}
 		m.writeFrame(cam, key, probe, path, frame, now)
+		if pending == nil || !stream.inSync {
+			return
+		}
+		if pending.bytes != 0 {
+			m.writeFrame(cam, key, nil, path, pending.next, pending.at)
+			m.mu.Lock()
+			if cam.recoveredH264 == stream {
+				cam.lastFrame = pending.at
+				if pending.at.Sub(now) < minFrameInterval {
+					cam.lastFrame = now.Add(minFrameInterval)
+				}
+			}
+			m.mu.Unlock()
+		}
+		if pending.lost {
+			stream.inSync = false
+		}
 	})
 }
 

@@ -634,7 +634,7 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		charge = lastFrame.Add(interval)
 		limited = false
 	}
-	if limited && (h264 == nil || len(sample.Payload) > camera.H264ParameterSetCacheBytes) {
+	if limited && (h264 == nil || (h264.pending == nil && len(sample.Payload) > camera.H264ParameterSetCacheBytes)) {
 		if h264 != nil {
 			h264.inSync = false
 		}
@@ -656,6 +656,10 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		}
 	}
 	if h264 != nil {
+		if h264.pending != nil {
+			m.holdReference(h264.pending, frame, err, now, max(cap(sample.Payload), cap(frame.Data)))
+			return
+		}
 		if limited || err != nil {
 			// Later pictures can depend on the missing data.
 			h264.inSync = false

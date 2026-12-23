@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
 )
@@ -18,6 +19,7 @@ type h264Probe struct {
 	sps, pps map[int][]byte
 	size     int
 	inSync   bool
+	pending  *h264Pending
 }
 
 // Keep just the latest definition of each ID. DDS buffers can contain much
@@ -57,7 +59,7 @@ func (p *h264Probe) accessUnit(frame Frame) ([]byte, error) {
 		kind := data[h] & 31
 		switch kind {
 		case 1, 2:
-			if !p.inSync {
+			if !p.inSync && p.pending == nil {
 				return nil, nil
 			}
 			return data, nil
@@ -141,4 +143,39 @@ func h264PicturePPS(slice []byte) (int, bool) {
 		return 0, false
 	}
 	return id, true
+}
+
+// A reference picture may be queued directly behind the keyframe on the
+// DDS lease. Retain one until the keyframe has been checked. If more are
+// lost, no further dependent pictures are safe until the next keyframe.
+type h264Pending struct {
+	next  Frame
+	at    time.Time
+	bytes int
+	lost  bool
+}
+
+// Caller holds pumpMu. The reference shares the manager's validation budget.
+func (m *Manager) holdReference(p *h264Pending, frame Frame, err error, now time.Time, size int) {
+	if p.lost {
+		return
+	}
+	if err != nil || p.bytes != 0 || frame.Codec != CodecH264 {
+		p.lost = true
+		return
+	}
+	// Never pass a second keyframe through without its own check.
+	h, ok := camera.H264FirstSlice(frame.Data)
+	if !ok || frame.Data[h]&31 == 5 {
+		p.lost = true
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if size > maxProbeBytes-m.probeBytes {
+		p.lost = true
+		return
+	}
+	m.probeBytes += size
+	p.next, p.at, p.bytes = frame, now, size
 }

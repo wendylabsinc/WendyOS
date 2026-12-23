@@ -9,6 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/rtps"
 	"github.com/wendylabsinc/wendy/go/internal/testfixture/go2video"
 )
 
@@ -373,3 +374,93 @@ func TestManagerRecoveredH264ToleratesJitter(t *testing.T) {
 		}
 	})
 }
+
+// Three 640x360 pictures, red then green twice. The second green picture
+// depends on the first one. Dropping it produces two red pictures without
+// a decoder error. Exclude the encoder metadata from the reference.
+func TestManagerKeepsReferenceDuringH264Validation(t *testing.T) {
+	requireH264Decoder(t)
+	parse := func(s string) []byte {
+		data, err := hex.DecodeString(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	key := parse("000000010910000000016764001eacb405017fcb8088000003000800000301e078b1750000000168ef0f2c8b" +
+		"0000016588840bfffedb5bf32c960a2ab0c9b1c2e6aebf5c3ab2f770a940d19433b4f25ea66000000300000300000a39781f5a640f09a95000000760018109485403e43b03543c050c758a7100204000000300000300000300000300002de1")
+	ref := parse("000000010930000001419a21cf03f008281f808e05601fe857fffe384000000300001b30")
+	dependent := parse("000000010930000001419a46213ffdf10000030000030041c1")
+	for _, tc := range []struct {
+		name             string
+		reopen, overflow bool
+	}{
+		{"initial", false, false},
+		{"returning viewer", true, false},
+		{"bounded overflow", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, next := imagePublisher(1), imagePublisher(2)
+				old.Type, next.Type = TypeGo2FrontVideo, TypeGo2FrontVideo
+				f := newPublisherFixture(t, old)
+				var out h264Recorder
+				f.manager.newWriter = func(string) cameraWriter { return &out }
+				f.announce(old, next)
+				view := f.open(t.Context())
+				time.Sleep(writerSilence)
+				f.checkSubscriptions(t, old, next)
+				if tc.reopen {
+					f.publish(next, go2video.Payload(key, 0))
+					f.requireView(t, view)()
+					f.announce(next)
+					out.Reset()
+					view = f.open(t.Context())
+					f.checkSubscriptions(t, next)
+				}
+				// Pin the ordering even on a machine that decodes the first
+				// picture faster than the discovery loop dequeues the next.
+				resume := make(chan struct{})
+				f.manager.h264Decoder = func() h264Decoder {
+					return func(data []byte) bool { <-resume; return systemH264Decoder()(data) }
+				}
+				send := func(data []byte, n uint64) {
+					f.lease.samples <- rtps.Sample{Writer: next.GUID, Payload: go2video.Payload(data, n)}
+				}
+				send(key, 1)
+				send(ref, 2)
+				if tc.overflow {
+					send(dependent, 3)
+				}
+				synctest.Wait()
+				if len(view) != 0 || out.Len() != 0 {
+					t.Fatal("unverified data reached the viewer")
+				}
+				close(resume)
+				synctest.Wait()
+				defer f.requireView(t, view)()
+				time.Sleep(time.Second / 30)
+				f.publish(next, go2video.Payload(dependent, 4))
+				want := bytes.Join([][]byte{key, ref}, nil)
+				if !tc.overflow {
+					want = append(want, dependent...)
+				}
+				if !bytes.Equal(out.Bytes(), want) || f.manager.probeBytes != 0 {
+					t.Fatalf("wrote %d bytes, want %d in dependency order, reserved %d", out.Len(), len(want), f.manager.probeBytes)
+				}
+				if tc.overflow {
+					time.Sleep(100 * time.Millisecond)
+					f.publish(next, go2video.Payload(key, 5))
+					if !bytes.Equal(out.Bytes(), append(want, key...)) {
+						t.Fatal("failed to resume at a new independent picture")
+					}
+				}
+			})
+		})
+	}
+}
+
+type h264Recorder struct{ bytes.Buffer }
+
+func (w *h264Recorder) WriteFrame(frame Frame) error { _, err := w.Write(frame.Data); return err }
+func (*h264Recorder) Close() error                   { return nil }
