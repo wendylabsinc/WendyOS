@@ -294,7 +294,13 @@ func TestManagerRechecksTrafficBeforeViewerDeadline(t *testing.T) {
 		{"slow sender during playback", true, false, false, 5, 5600 * time.Millisecond, time.Second},
 		{"two pictures before open deadline", false, false, false, 3, 11100 * time.Millisecond, 2 * time.Second},
 		{"two pictures before idle deadline", true, false, false, 3, 6600 * time.Millisecond, 2 * time.Second},
+		{"three backups before open deadline", false, false, false, 4, 11100 * time.Millisecond, 2 * time.Second},
+		{"three backups before idle deadline", true, false, false, 4, 7800 * time.Millisecond, 2 * time.Second},
+		{"several backups before open deadline", false, false, false, 7, 11100 * time.Millisecond, 2 * time.Second},
+		{"several backups before idle deadline", true, false, false, 7, 7800 * time.Millisecond, 2 * time.Second},
+		{"many backups before open deadline", false, false, false, 50, 11100 * time.Millisecond, 2 * time.Second},
 		{"slow stream", false, false, false, 3, 9100 * time.Millisecond, time.Second},
+		{"returning writer leaves third backup eligible", false, true, false, 4, 11100 * time.Millisecond, 100 * time.Millisecond},
 		{"one packet leaves sparse writer subscribed", false, true, false, 3, 9100 * time.Millisecond, 100 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

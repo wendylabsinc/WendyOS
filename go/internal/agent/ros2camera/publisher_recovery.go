@@ -274,14 +274,16 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 		if checkLate && r.candidate != nil {
 			active, ok := activeBackup(cam, r.checkedAt)
 			r.checkedAt = time.Now()
-			// Once both backups have had a turn, use the spare slot
-			// for a returning writer on the first hint. Waiting for
-			// another packet could miss its last picture. Keep the
-			// current reader eligible even if the hint proves stale.
-			if ok && len(r.writers) == 3 && r.attempts >= 2 && r.overlap == nil {
+			// After the initial turn, a first hint can be the only
+			// chance to hear a returning writer. Keep the current reader
+			// and continue the rotation if others still need a turn.
+			if ok && r.attempts > 1 && r.overlap == nil {
 				r.overlap = m.subscribeTrialLocked(cam, active)
 				if r.overlap != nil {
 					r.timer = nil
+					if len(r.writers) > 3 {
+						m.scheduleProbeLocked(cam, max(minProbeWindow, time.Until(r.probeDeadline)))
+					}
 					return
 				}
 			}
