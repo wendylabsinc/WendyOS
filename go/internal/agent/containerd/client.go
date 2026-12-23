@@ -2337,16 +2337,25 @@ func (c *Client) refreshAcceleratorAccessForStart(ctx context.Context, container
 
 	info, err := container.Info(ctx)
 	if err != nil {
+		if camera {
+			return fmt.Errorf("loading camera device policy for %q: %w", appName, err)
+		}
 		c.logger.Warn("Could not load container record to re-resolve accelerator device numbers; starting with the stored spec",
 			zap.String("app_name", appName), zap.Error(err))
 		return nil
 	}
 	if info.Spec == nil {
+		if camera {
+			return fmt.Errorf("missing camera device policy for %q", appName)
+		}
 		return nil
 	}
 
 	var spec localoci.Spec
 	if err := json.Unmarshal(info.Spec.GetValue(), &spec); err != nil {
+		if camera {
+			return fmt.Errorf("decoding camera device policy for %q: %w", appName, err)
+		}
 		c.logger.Warn("Could not decode stored spec to re-resolve accelerator device numbers; starting with the stored spec",
 			zap.String("app_name", appName), zap.Error(err))
 		return nil
@@ -2384,7 +2393,7 @@ func (c *Client) refreshAcceleratorAccessForStart(ctx context.Context, container
 		return nil
 	}
 	if perr := c.persistRefreshedSpec(ctx, container, info, &spec, appName, addedAccess); perr != nil {
-		if refresh.Changed() {
+		if narrowed || refresh.Changed() {
 			return fmt.Errorf("persisting required device repair for %s: %w", appName, perr)
 		}
 		c.logger.Warn("Could not persist refreshed accelerator access; starting with the stored spec",

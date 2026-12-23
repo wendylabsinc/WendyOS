@@ -3,6 +3,7 @@ package containerd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	localoci "github.com/wendylabsinc/wendy/go/internal/agent/oci"
@@ -26,6 +27,13 @@ func TestDeviceRefresh_CameraAppLosesTheWholeMiscMajor(t *testing.T) {
 		t.Run(entitlement, func(t *testing.T) {
 			client, ctr, store := loadDeviceSpecContainer(t, raw)
 			labels := map[string]string{"sh.wendy/entitlement." + entitlement: ""}
+			if wantDropped {
+				store.updateErr = errors.New("write failed")
+				if err := client.refreshAcceleratorAccessForStart(t.Context(), ctr, "app", labels); !errors.Is(err, store.updateErr) {
+					t.Fatalf("expected mandatory camera write failure, got %v", err)
+				}
+				store.updateErr = nil
+			}
 			if err := client.refreshAcceleratorAccessForStart(context.Background(), ctr, "app", labels); err != nil {
 				t.Fatal(err)
 			}
