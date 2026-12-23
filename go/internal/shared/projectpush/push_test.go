@@ -90,3 +90,35 @@ func TestDefaultRecoveryRejectsUnverifiedDirectPeerBeforeDial(t *testing.T) {
 		t.Fatalf("unexpected recovery: %v", err)
 	}
 }
+
+func TestStrictPushRequiresPrepareOnEveryAttempt(t *testing.T) {
+	service := missingClient()
+	next := &grpcclient.AgentConnection{ContainerService: service}
+	layers := []Layer{{MediaType: "application/vnd.oci.image.layer.v1.tar", Blob: []byte("payload")}}
+	opts := Options{StrictPrepare: true, Cache: Cache(t.TempDir()), Attempt: func(context.Context, agentpb.WendyContainerServiceClient, []Layer, PrepareFunc, Config, func(Snapshot)) ([]*agentpb.RunContainerLayerHeader, error) {
+		t.Fatal("started transfer without preparation")
+		return nil, nil
+	}}
+	if _, _, err := Push(t.Context(), next, layers, opts); !errors.Is(err, errMissingPrepare) {
+		t.Fatalf("missing factory: %v", err)
+	}
+	opts.Attempt = nil
+	original := &grpcclient.AgentConnection{ContainerService: &droppedProbe{}, Reconnect: func(context.Context) (*grpcclient.AgentConnection, error) { return next, nil }}
+	opts.PrepareFor = func(cs agentpb.WendyContainerServiceClient) PrepareFunc {
+		if cs == service {
+			return nil
+		}
+		return func(context.Context, []*agentpb.RunContainerLayerHeader) error { return nil }
+	}
+	got, _, err := Push(t.Context(), original, layers, opts)
+	if got != next || !errors.Is(err, errMissingPrepare) || service.chunksWritten.Load() != 0 {
+		t.Fatalf("replacement channel=%v writes=%d err=%v", got == next, service.chunksWritten.Load(), err)
+	}
+	prog := NewProgress()
+	if _, err := Upload(t.Context(), service, layers, nil, UploadOptions{StrictPrepare: true, Progress: prog}); !errors.Is(err, errMissingPrepare) || prog.Snapshot().Prepared || service.chunksWritten.Load() != 0 {
+		t.Fatalf("direct upload: %+v err=%v", prog.Snapshot(), err)
+	}
+	if _, headers, err := Push(t.Context(), next, layers, Options{Cache: opts.Cache}); err != nil || len(headers) != 1 || service.chunksWritten.Load() == 0 {
+		t.Fatalf("ordinary upload: headers=%d err=%v", len(headers), err)
+	}
+}

@@ -176,6 +176,12 @@ func Push(ctx context.Context, conn *grpcclient.AgentConnection, layers []Layer,
 			if opts.PrepareFor != nil {
 				prepare = opts.PrepareFor(cur.ContainerService)
 			}
+			if opts.StrictPrepare && prepare == nil {
+				if opts.Observe != nil {
+					opts.Observe(Snapshot{Compressor: cfg.Compressor})
+				}
+				return nil, errMissingPrepare
+			}
 			var snapshot Snapshot
 			headers, err := attemptPush(ctx, cur.ContainerService, layers, prepare, cfg, func(snap Snapshot) {
 				snapshot = snap

@@ -458,6 +458,7 @@ func (builderHost *Builder) CompileStagefile(dir, source, gpuArch string, sfOpts
 			builderHost.Notice("pinning download %s (first build only; writes its sha256 to %s)", url, stagefile.LockName(source))
 		}),
 	}, sfOpts...)
+	defer lockGeneratedFiles(dir, generatedName)()
 	dockerfileText, dockerignoreText, err := stagefile.CompileFile(dir, "", opts...)
 	if err != nil {
 		return "", fmt.Errorf("compiling %s: %w", source, err)
@@ -482,7 +483,7 @@ func (builderHost *Builder) CompileStagefile(dir, source, gpuArch string, sfOpts
 	} else if err := WriteGeneratedFile(ignorePath, []byte(dockerignoreText)); err != nil {
 		return "", fmt.Errorf("writing %s: %w", generatedIgnoreName, err)
 	}
-	RememberStagefileLLBPlan(dir, generatedName, source, opts)
+	builderHost.RememberStagefileLLBPlan(dir, generatedName, source, opts)
 	return generatedName, nil
 }
 
@@ -500,6 +501,7 @@ func ApplySafeOptimizeFixes(dir, dockerfile string) (string, error) {
 	if !ok {
 		return dockerfile, nil
 	}
+	defer lockGeneratedFiles(dir, GeneratedDockerfileName)()
 	if err := WriteGeneratedFile(filepath.Join(dir, GeneratedDockerfileName), fixed); err != nil {
 		return dockerfile, nil
 	}
