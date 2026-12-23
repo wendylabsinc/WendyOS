@@ -1305,88 +1305,39 @@ func newROS2BagRecordCmd() *cobra.Command {
 			}
 			defer client.Close()
 
-			// Use the parent context for the stream: the bidi session must
-			// outlive ctrl-c so the explicit stop command and the final
-			// STOPPED response can travel after the signal fires.
-			stream, err := client.client.RecordBag(cmd.Context())
-			if err != nil {
-				return ros2RPCError(err)
-			}
-			err = stream.Send(&agentpbv2.RecordROS2BagRequest{
-				Command: &agentpbv2.RecordROS2BagRequest_Start{
-					Start: &agentpbv2.RecordROS2BagRequest_RecordStart{
-						DomainId:   ros2DomainPtr(domain),
-						Topics:     args,
-						OutputName: output,
-					},
-				},
-			})
-			if err != nil {
-				return ros2RPCError(err)
-			}
-
-			first, err := stream.Recv()
-			if err != nil {
-				return ros2RPCError(err)
-			}
-			if first.GetState() == agentpbv2.RecordROS2BagResponse_STATE_ERROR {
-				return fmt.Errorf("recording failed: %s", first.GetMessage())
-			}
-			topicsDesc := "all topics"
-			if len(args) > 0 {
-				topicsDesc = strings.Join(args, ", ")
-			}
-			cliLogln("Recording %s to bag %q on the device. Press ctrl-c to stop.", topicsDesc, first.GetBagName())
-			if m := first.GetMessage(); m != "" {
-				cliLogln("Note: %s", m)
-			}
-
-			// Wait for ctrl-c or an unsolicited terminal message (recorder error).
-			recvCh := make(chan *agentpbv2.RecordROS2BagResponse, 1)
-			recvErr := make(chan error, 1)
-			go func() {
-				msg, rerr := stream.Recv()
-				if rerr != nil {
-					recvErr <- rerr
-					return
-				}
-				recvCh <- msg
-			}()
-
-			select {
-			case <-ctx.Done():
-				if serr := stream.Send(&agentpbv2.RecordROS2BagRequest{
-					Command: &agentpbv2.RecordROS2BagRequest_Stop{Stop: &agentpbv2.RecordROS2BagRequest_RecordStop{}},
-				}); serr != nil {
-					return ros2RPCError(serr)
-				}
-				_ = stream.CloseSend()
-				select {
-				case msg := <-recvCh:
-					if msg.GetState() == agentpbv2.RecordROS2BagResponse_STATE_ERROR {
-						return fmt.Errorf("recording failed: %s", msg.GetMessage())
-					}
-					cliSuccess("Recording stopped. Download it with: wendy device ros2 bag download %s", msg.GetBagName())
-				case rerr := <-recvErr:
-					if rerr != io.EOF {
-						return ros2RPCError(rerr)
-					}
-				}
-				return nil
-			case msg := <-recvCh:
-				if msg.GetState() == agentpbv2.RecordROS2BagResponse_STATE_ERROR {
-					return fmt.Errorf("recording failed: %s", msg.GetMessage())
-				}
-				cliSuccess("Recording finished: %s", msg.GetBagName())
-				return nil
-			case rerr := <-recvErr:
-				return ros2RPCError(rerr)
-			}
+			return recordROS2Bag(ctx, client.client, ros2DomainPtr(domain), args, output)
 		},
 	}
 	ros2DomainFlag(cmd, &domain)
 	cmd.Flags().StringVar(&output, "output", "", "Bag name on the device (default: auto-named with timestamp)")
 	return cmd
+}
+
+func recordROS2Bag(ctx context.Context, client agentpbv2.ROS2ServiceClient, domain *int32, topics []string, output string) error {
+	result, err := ros2.RecordBag(ctx, client, ros2.RecordOptions{
+		DomainID: domain, Topics: topics, OutputName: output,
+		Started: func(name, message string) {
+			topicsDesc := "all topics"
+			if len(topics) > 0 {
+				topicsDesc = strings.Join(topics, ", ")
+			}
+			cliLogln("Recording %s to bag %q on the device. Press ctrl-c to stop.", topicsDesc, name)
+			if message != "" {
+				cliLogln("Note: %s", message)
+			}
+		},
+	})
+	if err != nil {
+		return ros2RPCError(err)
+	}
+	if result.Confirmed {
+		if result.StopRequested {
+			cliSuccess("Recording stopped. Download it with: wendy device ros2 bag download %s", result.BagName)
+		} else {
+			cliSuccess("Recording finished: %s", result.BagName)
+		}
+	}
+	return nil
 }
 
 func newROS2BagListCmd() *cobra.Command {
