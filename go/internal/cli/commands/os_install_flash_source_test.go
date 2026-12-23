@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/mediawrite"
 )
 
 const (
@@ -138,8 +140,8 @@ func assertFlashSource(t *testing.T, s *flashSourceServer, src *flashSource, zst
 		if src.seekableZst != zstPath || src.stream != nil {
 			t.Fatalf("want a block map write from %s, got seekableZst=%q stream=%v", zstPath, src.seekableZst, src.stream != nil)
 		}
-		if src.seekableTotal != mappedBytes(s.bmap) || src.imageSize != s.bmap.ImageSize {
-			t.Errorf("seekableTotal=%d imageSize=%d, want %d and %d", src.seekableTotal, src.imageSize, mappedBytes(s.bmap), s.bmap.ImageSize)
+		if src.seekableTotal != mediawrite.MappedBytes(s.bmap) || src.imageSize != s.bmap.ImageSize {
+			t.Errorf("seekableTotal=%d imageSize=%d, want %d and %d", src.seekableTotal, src.imageSize, mediawrite.MappedBytes(s.bmap), s.bmap.ImageSize)
 		}
 		return
 	}

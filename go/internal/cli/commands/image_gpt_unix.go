@@ -13,17 +13,17 @@ import (
 
 // bmapWriteArgs are the __bmap-write flags that pass the write limit to the
 // helper.
-func (f imageFit) bmapWriteArgs() []string {
-	if f.writeLimit <= 0 {
+func bmapWriteArgs(f imageFit) []string {
+	if f.WriteLimit <= 0 {
 		return nil
 	}
-	return []string{"--write-limit", strconv.FormatInt(f.writeLimit, 10)}
+	return []string{"--write-limit", strconv.FormatInt(f.WriteLimit, 10)}
 }
 
 // finishImageWrite runs after an image write succeeds: it rewrites the GPT
 // for the drive's size when fit asks for it.
 func finishImageWrite(d drive, fit imageFit) error {
-	if !fit.relocateGPT {
+	if !fit.RelocateGPT {
 		return nil
 	}
 	if err := relocateDriveGPT(d); err != nil {

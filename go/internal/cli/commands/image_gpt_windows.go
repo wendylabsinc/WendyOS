@@ -8,7 +8,7 @@ package commands
 // its partitions (openLockedDisk runs Clear-Disk), and Windows rescans the
 // partition table on release, so it should find the final one.
 func finishLockedImageWrite(ld *lockedDisk, d drive, fit imageFit) error {
-	if !fit.relocateGPT {
+	if !fit.RelocateGPT {
 		return nil
 	}
 	if err := relocateGPTOnDevice(ld.diskFile); err != nil {
