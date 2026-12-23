@@ -88,7 +88,8 @@ func TestStoreOutlivesPendingCalls(t *testing.T) {
 }
 
 func TestAccountControl(t *testing.T) {
-	store := loadStore{load: func() ([]byte, error) { return nil, errors.New("store offline") }}
+	storeErr := errors.New("store offline")
+	store := loadStore{load: func() ([]byte, error) { return nil, storeErr }}
 	h := newAccount(deployment, store, func() {}).Handle
 	defer closeHandle(h)
 	control := func(op string) reply {
@@ -100,6 +101,10 @@ func TestAccountControl(t *testing.T) {
 	if code := control("assets").Error; code != "signIn" {
 		t.Fatalf("assets returned %q", code)
 	}
+	if code := control("begin").Error; code != "storage" {
+		t.Fatalf("login without access to the credential slot returned %q", code)
+	}
+	storeErr = nil
 	first := control("begin")
 	first.discard()
 	second := control("begin")

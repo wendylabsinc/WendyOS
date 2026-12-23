@@ -41,6 +41,7 @@ var ErrSignIn = errors.New("a fresh Wendy login is required")
 // storage writes. Do not call methods on it from browser or store callbacks.
 // Existing device clients are independent snapshots. Close them before logout.
 type Account struct {
+	keys     SignerProvider
 	settings Settings
 	store    CredentialStore
 	session  *browserauth.Session
@@ -65,8 +66,29 @@ func NewAccount(settings Settings, store CredentialStore) (*Account, error) {
 	return a, nil
 }
 
+// SignerProvider supplies concurrency-safe ML-DSA-65 signers whose Public
+// method returns *mldsa.PublicKey. Sign signs raw messages with an empty
+// context. The reference must contain no exportable key material.
+type SignerProvider = browserauth.SignerProvider
+
+// NewOpaqueAccount requires platform-managed keys for new and restored logins.
+// Use a dedicated credential slot with a single writer. The provider must
+// remain usable until all derived device clients have closed.
+func NewOpaqueAccount(settings Settings, store CredentialStore, keys SignerProvider) (*Account, error) {
+	if keys == nil {
+		return nil, fmt.Errorf("%w: signer provider required", ErrInvalid)
+	}
+	a, err := NewAccount(settings, store)
+	if err != nil {
+		return nil, err
+	}
+	a.keys = keys
+	a.session.Keys = keys
+	return a, nil
+}
+
 func (a *Account) fresh() *browserauth.Session {
-	return &browserauth.Session{Settings: &a.settings, Store: a.store, Client: &http.Client{
+	return &browserauth.Session{Native: true, Keys: a.keys, Settings: &a.settings, Store: a.store, Client: &http.Client{
 		Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 }
