@@ -22,7 +22,7 @@ func newOSInstallPlanCmd() *cobra.Command {
 		PersistentPreRunE:  func(*cobra.Command, []string) error { return nil },
 		PersistentPostRunE: func(*cobra.Command, []string) error { return nil },
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			p, err := installjobs.Plan(cmd.Context(), o)
+			p, err := installjobs.Plan(installjobs.WithInventoryWarnings(cmd.Context(), cmd.ErrOrStderr()), o)
 			if err != nil {
 				return err
 			}
