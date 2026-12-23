@@ -412,35 +412,6 @@ func (s *LTEStore) Remove(intentID string) error {
 	})
 }
 
-// Attempts is what the LTE service may present, in order, to the modem it
-// found (empty: it cannot identify it): to the learned modem its own
-// generation's rotated and pending passwords, then the factory one; to any
-// other modem only the factory password, and only when learning (none
-// learned) or replacing automatically. Never a managed password of another
-// generation or to another modem.
-func (s *LTEStore) Attempts(found []byte, autoReplace bool) []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c := &s.state
-	if c.IntentID == "" || c.Factory == nil {
-		return nil
-	}
-	if c.Modem == nil || len(found) == 0 || !bytes.Equal(found, c.Modem) {
-		if c.Modem == nil || autoReplace {
-			return []string{"factory"}
-		}
-		return nil
-	}
-	var out []string
-	if c.Rotated != nil && c.RotatedModemGen == c.ModemGen {
-		out = append(out, "rotated")
-	}
-	if c.Pending != nil && c.Pending.ModemGen == c.ModemGen {
-		out = append(out, "pending")
-	}
-	return append(out, "factory")
-}
-
 // LearnModem records that modem accepted the factory password in a fresh
 // login: the only way a modem is learned. Without replace, only when none is
 // learned (generation 0 becomes 1). With replace (automatic replacement),

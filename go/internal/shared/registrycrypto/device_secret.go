@@ -118,6 +118,7 @@ func (s SecretSession) verifyDeviceSet(v *cloudpbv2.SignedSecretVersion, ref Sec
 		delete(readers, wrap.GetRecipientKeyId())
 	}
 	setter.KeyID = value.GetSecretKeyId()
+	setter.grantID = target.GetGrantId()
 	return setter, value, nil
 }
 
@@ -148,31 +149,32 @@ func (s SecretSession) LTERecoveryLookup(resp *cloudpbv2.GetLteModemResponse, de
 	}, nil
 }
 
-// OpenDeviceSecret opens the exact signed device version named by scope.
-func (s SecretSession) OpenDeviceSecret(resp *cloudpbv2.GetMyWrapsResponse, scope *cloudpbv2.WrapScope, device string) ([]byte, error) {
+// openDeviceSecret opens the exact signed device version named by scope.
+func (s SecretSession) openDeviceSecret(resp *cloudpbv2.GetMyWrapsResponse, scope *cloudpbv2.WrapScope, device string) ([]byte, string, error) {
 	path := scope.GetSecretVersion()
 	versionStart := strings.LastIndexByte(path, '/')
 	if versionStart < 0 {
-		return nil, errors.New("invalid recovery secret scope")
+		return nil, "", errors.New("invalid recovery secret scope")
 	}
 	nameStart := strings.LastIndexByte(path[:versionStart], '/')
 	version, err := strconv.ParseInt(path[versionStart+1:], 10, 32)
 	if nameStart < 1 || err != nil {
-		return nil, errors.New("invalid recovery secret scope")
+		return nil, "", errors.New("invalid recovery secret scope")
 	}
 	ref := SecretRef{AppID: path[:nameStart], Name: path[nameStart+1 : versionStart], Version: int32(version)}
 	if ref.scopeID() != path {
-		return nil, errors.New("noncanonical recovery secret scope")
+		return nil, "", errors.New("noncanonical recovery secret scope")
 	}
 	v, key, err := s.open(resp, ref)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer clear(key)
 	if v.SetBy != device || v.KeyID != scope.GetKeyId() {
-		return nil, ref.invalid("recovery version is for another device or key")
+		return nil, "", ref.invalid("recovery version is for another device or key")
 	}
-	return s.unseal(v.Sealed, ref, key)
+	password, err := s.unseal(v.Sealed, ref, key)
+	return password, v.grantID, err
 }
 
 func (s SecretSession) verifySecretStatement(req *cloudpbv2.SignedRequest, chain [][]byte, principal, payloadType, operation string, signedAt *time.Time) ([]byte, error) {

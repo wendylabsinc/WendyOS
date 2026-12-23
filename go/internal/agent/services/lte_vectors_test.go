@@ -31,25 +31,6 @@ type lteVectors struct {
 		Device    string `json:"device"`
 		DeviceIKM string `json:"device_kem_ikm_hex"`
 	} `json:"material"`
-	Factory []struct {
-		Name, Expect, Password string
-		Enc                    string `json:"enc_hex"`
-		WrapCT                 string `json:"wrap_ciphertext_hex"`
-		Nonce                  string `json:"nonce_hex"`
-		CT                     string `json:"ciphertext_hex"`
-		Wrap                   struct {
-			Org        string `json:"organization_id"`
-			ScopeKind  int    `json:"scope_kind"`
-			ScopeID    string `json:"scope_id"`
-			KeyID      string `json:"key_id"`
-			Recipient  string `json:"recipient"`
-			RecipKeyID string `json:"recipient_key_id"`
-		} `json:"wrap_binding"`
-		Seal struct {
-			IntentID string `json:"intent_id"`
-			Counter  int32  `json:"counter"`
-		} `json:"seal_binding"`
-	} `json:"factory_vectors"`
 	Resource []struct {
 		Name, Expect, Operation, Resource, Device string
 		Org                                       string `json:"organization_id"`
@@ -71,14 +52,6 @@ type lteVectors struct {
 		Name  string
 		Steps []map[string]any
 	} `json:"rotation_vectors"`
-	Selection []struct {
-		Name, Learned, Found string
-		Attempts             []string
-		Gen                  uint32 `json:"generation"`
-		RotGen               uint32 `json:"rotated_generation"`
-		PendGen              uint32 `json:"pending_generation"`
-		Auto                 bool   `json:"auto_replace"`
-	} `json:"modem_selection_vectors"`
 }
 
 func loadLTEVectors(t *testing.T) *lteVectors {
@@ -328,33 +301,4 @@ func TestLTEVectorsRotation(t *testing.T) {
 		})
 	}
 	t.Logf("%d rotation vectors, %d steps", len(v.Rotation), steps)
-}
-
-// modem_selection_vectors against the store's attempt order.
-func TestLTEVectorsSelection(t *testing.T) {
-	v := loadLTEVectors(t)
-	if len(v.Selection) == 0 {
-		t.Fatal("no selection vectors")
-	}
-	for _, sv := range v.Selection {
-		s := lteTestStore(t, t.TempDir())
-		s.state = LTEState{IntentID: lteIntent, Revision: 1, Factory: lteFactoryRef, ModemGen: sv.Gen, RotatedModemGen: sv.RotGen}
-		if sv.Learned != "" {
-			s.state.Modem = []byte(sv.Learned)
-		}
-		if sv.RotGen > 0 {
-			s.state.Rotated = []byte("R")
-		}
-		if sv.PendGen > 0 {
-			s.state.Pending = &LTEPending{RotationID: "r", Password: []byte("P"), ModemGen: sv.PendGen}
-		}
-		var found []byte
-		if sv.Found != "" {
-			found = []byte(sv.Found)
-		}
-		got := s.Attempts(found, sv.Auto)
-		if !slices.Equal(got, sv.Attempts) && !(len(got) == 0 && len(sv.Attempts) == 0) {
-			t.Errorf("%s: %v, want %v", sv.Name, got, sv.Attempts)
-		}
-	}
 }

@@ -183,6 +183,7 @@ type LTEStatus struct {
 	ModemGeneration           uint32            `json:"modemGeneration,omitempty"`
 	CredentialModemGeneration uint32            `json:"credentialModemGeneration,omitempty"`
 	Verified                  bool              `json:"verified"`
+	report                    *cloudpbv2.LteModemReport
 }
 
 func ReadLTEStatus(resp *cloudpbv2.GetLteModemResponse, anchors []*x509.Certificate, device, org string, kept map[string]LTEKept) (*LTEStatus, error) {
@@ -208,6 +209,7 @@ func ReadLTEStatus(resp *cloudpbv2.GetLteModemResponse, anchors []*x509.Certific
 			}
 		}
 		out.Verified = true
+		out.report = report
 		out.ModemGeneration = report.GetModemGeneration()
 		out.CredentialModemGeneration = report.GetCredentialModemGeneration()
 		if kept != nil {
@@ -222,6 +224,35 @@ func ReadLTEStatus(resp *cloudpbv2.GetLteModemResponse, anchors []*x509.Certific
 	}
 	if inventory != nil {
 		out.Inventory = map[string]string{"serial": inventory.GetSerial(), "manufacturer": inventory.GetManufacturer(), "model": inventory.GetModel(), "firmwareRevision": inventory.GetFirmwareRevision()}
+	}
+	return out, nil
+}
+
+// LTERecovery describes the retained credential and the report that confirms it.
+type LTERecovery struct {
+	Password       []byte `json:"-"`
+	PreviousModem  bool   `json:"previousModem"`
+	EarlierBinding bool   `json:"earlierBinding"`
+	ObservedAt     string `json:"observedAt,omitempty"`
+}
+
+func (s SecretSession) RecoverLTE(resp *cloudpbv2.GetLteModemResponse, wraps *cloudpbv2.GetMyWrapsResponse, device string, kept map[string]LTEKept) (*LTERecovery, error) {
+	status, err := ReadLTEStatus(resp, s.Anchors, device, s.OrganizationID, kept)
+	if err != nil {
+		return nil, err
+	}
+	scope := resp.GetRecoverySecret()
+	password, grantID, err := s.openDeviceSecret(wraps, scope, device)
+	if err != nil {
+		return nil, err
+	}
+	out := &LTERecovery{Password: password, EarlierBinding: grantID != resp.GetIntentId()}
+	report := status.report
+	if report != nil && proto.Equal(report.GetRotatedSecret(), scope) {
+		out.PreviousModem = !out.EarlierBinding && report.GetCredentialModemGeneration() != report.GetModemGeneration()
+		if observed := report.GetObservedAt(); observed != nil && observed.IsValid() {
+			out.ObservedAt = observed.AsTime().UTC().Format(time.RFC3339)
+		}
 	}
 	return out, nil
 }

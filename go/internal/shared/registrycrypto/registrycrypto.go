@@ -266,10 +266,6 @@ const (
 	ScopeDeployment byte = 1 // WrapScope.deployment_id: the wrap opens a deployment key
 	ScopeRelease    byte = 2 // WrapScope.app_release_id: the wrap opens a content key
 	ScopeSecret     byte = 3 // WrapScope.secret_version
-	// WrapScope.lte_credential: a reported LTE password key, to a USER only.
-	ScopeLTECredential byte = 4
-	// WrapScope.lte_factory: an LTE factory password key, to a DEVICE only.
-	ScopeLTEFactory byte = 5
 )
 
 // Wrap binds one KeyWrap to everything it may open for: tenant, scope, the
@@ -293,14 +289,6 @@ func (w Wrap) info() ([]byte, error) {
 	case ScopeSecret:
 		if w.RecipientKind == RecipientCustodian {
 			return nil, errors.New("custodian wraps are forbidden for app secrets")
-		}
-	case ScopeLTECredential:
-		if w.RecipientKind != RecipientUser {
-			return nil, errors.New("LTE credential wraps are to users only")
-		}
-	case ScopeLTEFactory:
-		if w.RecipientKind != RecipientDevice {
-			return nil, errors.New("LTE factory wraps are to the device only")
 		}
 	default:
 		return nil, fmt.Errorf("unknown wrap scope %d", w.Scope)

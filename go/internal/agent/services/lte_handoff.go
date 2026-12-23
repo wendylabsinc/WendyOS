@@ -142,16 +142,20 @@ func lteAssigned(ctx context.Context, principal string, st LTEState) bool {
 	if !fromSocket {
 		return true // in-process callers
 	}
+	return assignedLTEFactory(a, principal, st) != nil
+}
+
+func assignedLTEFactory(a *cloudpbv2.DeviceAssignment, principal string, st LTEState) *cloudpbv2.DeviceSecret {
 	if st.Factory == nil || st.Grant == nil || a.GetDevice() != principal || a.GetAppId() != st.Grant.GetAppId() {
-		return false
+		return nil
 	}
 	for _, secret := range a.GetSecrets() {
 		v := secret.GetValue()
 		if v.GetAppId() == a.GetAppId() && v.GetName() == st.Factory.GetName() && v.GetVersion() == st.Factory.GetVersion() {
-			return true
+			return secret
 		}
 	}
-	return false
+	return nil
 }
 
 func (l *LTE) write(ctx context.Context, f func(*LTEStore) error) error {
@@ -254,17 +258,21 @@ func (l *LTE) BeginRotation(ctx context.Context, r *ltemodempb.BeginRotationRequ
 	return &ltemodempb.BeginRotationResponse{}, l.write(ctx, func(s *LTEStore) error {
 		var factory []byte
 		if a, fromSocket := ctx.Value(lteAssignmentKey{}).(*cloudpbv2.DeviceAssignment); fromSocket {
-			values, err := openAppSecrets(a, s.key)
+			st := s.State()
+			secret := assignedLTEFactory(a, s.Principal(), st)
+			st.clear()
+			if secret == nil {
+				return ErrLTEPrecondition
+			}
+			value, err := openAssignedSecret(a, secret, s.key)
 			if err != nil {
 				return ErrLTEUnwrap
 			}
-			defer ClearAppSecrets(values)
-			st := s.State()
-			factory = values[st.Factory.GetName()]
-			st.clear()
-			if !registrycrypto.ValidLTEPassword(factory) {
+			defer clear(value)
+			if !registrycrypto.ValidLTEPassword(value) {
 				return ErrLTEUnwrap
 			}
+			factory = value
 		}
 		return s.BeginRotation(r.GetIntentId(), r.GetModemGeneration(), r.GetRotationId(), []byte(r.GetPassword()), factory)
 	})

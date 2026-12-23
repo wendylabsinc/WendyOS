@@ -36,8 +36,29 @@ func (c *lteFakeCloud) ReportLteModem(_ context.Context, in *cloudpbv2.SignedReq
 	return &cloudpbv2.ReportLteModemResponse{}, c.onReport(in)
 }
 
-func (c *lteFakeCloud) GetLteModem(context.Context, *cloudpbv2.GetLteModemRequest, ...grpc.CallOption) (*cloudpbv2.GetLteModemResponse, error) {
-	return nil, errors.New("unused")
+type lteTestRPCs struct {
+	grpc.ClientConnInterface
+	report *lteFakeCloud
+	secret *lteWriteCloud
+}
+
+func (c lteTestRPCs) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	var response proto.Message
+	var err error
+	switch method {
+	case cloudpbv2.DeviceLteService_ReportLteModem_FullMethodName:
+		response, err = c.report.ReportLteModem(ctx, args.(*cloudpbv2.SignedRequest), opts...)
+	case cloudpbv2.DeviceSecretService_GetWriteState_FullMethodName:
+		response, err = c.secret.GetWriteState(ctx, args.(*cloudpbv2.DeviceSecretWriteTarget), opts...)
+	case cloudpbv2.DeviceSecretService_SetSecret_FullMethodName:
+		response, err = c.secret.SetSecret(ctx, args.(*cloudpbv2.SignedRequest), opts...)
+	default:
+		return errors.New("unexpected LTE RPC")
+	}
+	if err == nil {
+		proto.Merge(reply.(proto.Message), response)
+	}
+	return err
 }
 
 type lteNopCloser struct{}
@@ -69,8 +90,8 @@ func lteEnroll(t *testing.T, dir, principal string, lte *LTE, r *LTEReporter) *L
 func lteTestReporter(t *testing.T, dir string, cloud *lteFakeCloud) (*LTE, *LTEReporter) {
 	lte := NewLTE(dir, zap.NewNop())
 	r := NewLTEReporter(zap.NewNop(), lte, nil)
-	r.dial = func(string, string, string, string) (cloudpbv2.DeviceLteServiceClient, io.Closer, error) {
-		return cloud, lteNopCloser{}, nil
+	r.dial = func(string, string, string, string) (grpc.ClientConnInterface, io.Closer, error) {
+		return lteTestRPCs{report: cloud}, lteNopCloser{}, nil
 	}
 	return lte, r
 }
@@ -93,7 +114,7 @@ func TestLTEReportLateAnswerAfterReenrollment(t *testing.T) {
 		bFile, _ = os.ReadFile(filepath.Join(dir, lteCredentialsFile))
 		return nil // A's OK, late
 	}
-	if err := r.step(context.Background(), a); err != nil {
+	if err := r.step(context.Background(), a, &lteReportSession{}); err != nil {
 		t.Fatal(err)
 	}
 	if cloud.calls != 1 {
@@ -118,13 +139,13 @@ func TestLTEReportRemovedWhileDialing(t *testing.T) {
 	lte, r := lteTestReporter(t, dir, cloud)
 	s := lteEnroll(t, dir, lteDeviceA, lte, r)
 	dial := r.dial
-	r.dial = func(a, b, c, d string) (cloudpbv2.DeviceLteServiceClient, io.Closer, error) {
+	r.dial = func(a, b, c, d string) (grpc.ClientConnInterface, io.Closer, error) {
 		if err := s.Remove(lteIntent); err != nil {
 			t.Fatal(err)
 		}
 		return dial(a, b, c, d)
 	}
-	if err := r.step(context.Background(), s); err != nil {
+	if err := r.step(context.Background(), s, &lteReportSession{}); err != nil {
 		t.Fatal(err)
 	}
 	if cloud.calls != 0 {
@@ -142,7 +163,7 @@ func TestLTEReportNeedsTheStoresIdentity(t *testing.T) {
 	r.mu.Lock()
 	r.certPEM, r.keyPEM = leafFor(t, keyPEM, lteDeviceB), keyPEM
 	r.mu.Unlock()
-	if err := r.step(context.Background(), s); err == nil || cloud.calls != 0 {
+	if err := r.step(context.Background(), s, &lteReportSession{}); err == nil || cloud.calls != 0 {
 		t.Fatalf("signed A's report as B: %v, %d calls", err, cloud.calls)
 	}
 }
@@ -242,18 +263,18 @@ func TestLTEWritebackRetriesAndRepublishesAfterReaderRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	cloud := &lteWriteCloud{loseResponse: true}
-	reporter.dialSecret = func(string, string, string, string) (cloudpbv2.DeviceSecretServiceClient, io.Closer, error) {
-		return cloud, lteNopCloser{}, nil
+	reporter.dial = func(string, string, string, string) (grpc.ClientConnInterface, io.Closer, error) {
+		return lteTestRPCs{secret: cloud}, lteNopCloser{}, nil
 	}
 	ctx := context.Background()
-	if err := reporter.writeSecret(ctx, s); status.Code(err) != codes.Unavailable {
+	if err := reporter.writeSecret(ctx, s, &lteReportSession{}); status.Code(err) != codes.Unavailable {
 		t.Fatalf("expected the first response to be lost: %v", err)
 	}
 	s, err = OpenLTEStore(dir, lteDeviceA)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reporter.writeSecret(ctx, s); err != nil {
+	if err := reporter.writeSecret(ctx, s, &lteReportSession{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(cloud.writes) != 2 || !bytes.Equal(cloud.writes[0], cloud.writes[1]) {
@@ -268,11 +289,11 @@ func TestLTEWritebackRetriesAndRepublishesAfterReaderRevision(t *testing.T) {
 		t.Fatal("reader update discarded the last recovery reference or skipped the write")
 	}
 	cloud.beforeResponse = func() { apply(s, 4, thirdReaders) }
-	if err := reporter.writeSecret(ctx, s); !errors.Is(err, ErrLTEPrecondition) {
+	if err := reporter.writeSecret(ctx, s, &lteReportSession{}); !errors.Is(err, ErrLTEPrecondition) {
 		t.Fatalf("stale acknowledgment was not fenced: %v", err)
 	}
 	cloud.beforeResponse = nil
-	if err := reporter.writeSecret(ctx, s); err != nil {
+	if err := reporter.writeSecret(ctx, s, &lteReportSession{}); err != nil {
 		t.Fatal(err)
 	}
 	st := s.State()

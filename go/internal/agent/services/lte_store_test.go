@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -317,45 +316,6 @@ func TestLTEStoreRotationVectors(t *testing.T) {
 				}
 			}
 			assertNoPlaintext(t, dir)
-		})
-	}
-}
-
-// After the draft contract's modem_selection_vectors.
-func TestLTEStoreAttempts(t *testing.T) {
-	for _, v := range []struct {
-		name                        string
-		learned                     string
-		gen, rotatedGen, pendingGen uint32
-		found                       string
-		auto                        bool
-		want                        []string
-	}{
-		{"first-discovery", "", 0, 0, 0, "A", false, []string{"factory"}},
-		{"same-modem-rotated", "A", 1, 1, 0, "A", false, []string{"rotated", "factory"}},
-		{"same-modem-mid-rotation", "A", 1, 1, 1, "A", false, []string{"rotated", "pending", "factory"}},
-		{"different-modem-no-auto", "A", 1, 1, 1, "B", false, nil},
-		{"different-modem-auto", "A", 1, 1, 1, "B", true, []string{"factory"}},
-		{"unidentified-modem-no-auto", "A", 1, 1, 0, "", false, nil},
-		{"unidentified-modem-auto", "A", 1, 1, 0, "", true, []string{"factory"}},
-		{"after-explicit-replacement-old-modem", "", 2, 1, 0, "A", false, []string{"factory"}},
-		{"after-replacement-old-password-withheld", "B", 2, 1, 0, "B", false, []string{"factory"}},
-		{"after-replacement-old-modem-back", "B", 2, 1, 0, "A", false, nil},
-	} {
-		t.Run(v.name, func(t *testing.T) {
-			s := &LTEStore{state: LTEState{IntentID: lteIntent, Factory: lteFactoryRef, ModemGen: v.gen}}
-			if v.learned != "" {
-				s.state.Modem = []byte(v.learned)
-			}
-			if v.rotatedGen != 0 {
-				s.state.Rotated, s.state.RotatedModemGen = []byte("P0"), v.rotatedGen
-			}
-			if v.pendingGen != 0 {
-				s.state.Pending = &LTEPending{RotationID: "r", Password: []byte("P1"), ModemGen: v.pendingGen}
-			}
-			if got := s.Attempts([]byte(v.found), v.auto); !slices.Equal(got, v.want) {
-				t.Fatalf("attempts %v, want %v", got, v.want)
-			}
 		})
 	}
 }

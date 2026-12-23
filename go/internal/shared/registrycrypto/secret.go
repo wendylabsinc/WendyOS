@@ -258,6 +258,7 @@ type VerifiedSecret struct {
 	SignedAt time.Time
 	Sealed   *cloudpbv2.SealedSecret
 	Wrap     *cloudpbv2.KeyWrap
+	grantID  string
 }
 
 // verifySet runs the checks on a SignedSecretVersion that need no key:
@@ -343,10 +344,15 @@ func (s SecretSession) openSealed(v *cloudpbv2.SealedSecret, r SecretRef, key []
 }
 
 func (s SecretSession) unseal(v *cloudpbv2.SealedSecret, r SecretRef, key []byte) ([]byte, error) {
+	return r.OpenValue(s.OrganizationID, v, key)
+}
+
+// OpenValue opens a sealed value after the caller validates its source and wrap.
+func (r SecretRef) OpenValue(organizationID string, v *cloudpbv2.SealedSecret, key []byte) ([]byte, error) {
 	if len(key) != KeySize || KeyID(key) != v.GetSecretKeyId() {
 		return nil, errors.New("the key is not the signed one")
 	}
-	gcm, aad, err := r.gcm(s.OrganizationID, v.GetSecretKeyId(), key)
+	gcm, aad, err := r.gcm(organizationID, v.GetSecretKeyId(), key)
 	if err != nil || len(v.GetNonce()) != nonceSize {
 		return nil, errors.New("the value does not open")
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -27,12 +28,11 @@ import (
 // signed afresh (nonce, iat, expiry) at every send. Offline it keeps the
 // newest unsent report; nothing is lost while it waits.
 type LTEReporter struct {
-	logger     *zap.Logger
-	lte        *LTE
-	retry      time.Duration
-	now        func() time.Time
-	dial       func(cloudURL, certPEM, keyPEM, chainPEM string) (cloudpbv2.DeviceLteServiceClient, io.Closer, error)
-	dialSecret func(cloudURL, certPEM, keyPEM, chainPEM string) (cloudpbv2.DeviceSecretServiceClient, io.Closer, error)
+	logger *zap.Logger
+	lte    *LTE
+	retry  time.Duration
+	now    func() time.Time
+	dial   func(cloudURL, certPEM, keyPEM, chainPEM string) (grpc.ClientConnInterface, io.Closer, error)
 	// pull asks the postbox for a pull: an ABORTED report means a newer
 	// revision is waiting there.
 	pull func()
@@ -45,20 +45,7 @@ type LTEReporter struct {
 func NewLTEReporter(logger *zap.Logger, lte *LTE, pull func()) *LTEReporter {
 	return &LTEReporter{
 		logger: logger, lte: lte, pull: pull, retry: 30 * time.Second, now: time.Now,
-		dial: func(cloudURL, certPEM, keyPEM, chainPEM string) (cloudpbv2.DeviceLteServiceClient, io.Closer, error) {
-			conn, closer, err := dialDeviceCloud(cloudURL, certPEM, keyPEM, chainPEM)
-			if err != nil {
-				return nil, nil, err
-			}
-			return cloudpbv2.NewDeviceLteServiceClient(conn), closer, nil
-		},
-		dialSecret: func(cloudURL, certPEM, keyPEM, chainPEM string) (cloudpbv2.DeviceSecretServiceClient, io.Closer, error) {
-			conn, closer, err := dialDeviceCloud(cloudURL, certPEM, keyPEM, chainPEM)
-			if err != nil {
-				return nil, nil, err
-			}
-			return cloudpbv2.NewDeviceSecretServiceClient(conn), closer, nil
-		},
+		dial:            dialDeviceCloud,
 		identityChanged: make(chan struct{}, 1),
 	}
 }
@@ -103,7 +90,7 @@ func (r *LTEReporter) Run(ctx context.Context) {
 		var retry <-chan time.Time
 		if s != nil {
 			changed = s.Changed()
-			if err := errors.Join(r.step(ctx, s), r.writeSecret(ctx, s)); err != nil && ctx.Err() == nil {
+			if err := r.flush(ctx, s); err != nil && ctx.Err() == nil {
 				failures++
 				wait := min(r.retry<<min(failures-1, 6), 30*time.Minute)
 				wait = wait/2 + rand.N(wait/2+1)
@@ -128,8 +115,70 @@ func (r *LTEReporter) Run(ctx context.Context) {
 	}
 }
 
+type lteReportSession struct {
+	signer *devicesign.Signer
+	conn   grpc.ClientConnInterface
+	closer io.Closer
+}
+
+func (r *LTEReporter) connect(s *LTEStore, session *lteReportSession) error {
+	if session.conn != nil {
+		return nil
+	}
+	r.mu.Lock()
+	cloudURL, certPEM, keyPEM, chainPEM := r.cloudURL, r.certPEM, r.keyPEM, r.chainPEM
+	r.mu.Unlock()
+	if certPEM == "" || keyPEM == "" || lteCertPrincipal(certPEM) != s.Principal() {
+		return errors.New("no device identity for the store's enrollment")
+	}
+	signer, err := devicesign.New(certPEM, keyPEM)
+	if err != nil {
+		return err
+	}
+	conn, closer, err := r.dial(cloudURL, certPEM, keyPEM, chainPEM)
+	if err != nil {
+		return err
+	}
+	session.signer, session.conn, session.closer = signer, conn, closer
+	return nil
+}
+
+func (r *LTEReporter) flush(ctx context.Context, s *LTEStore) error {
+	var session lteReportSession
+	defer func() {
+		if session.closer != nil {
+			_ = session.closer.Close()
+		}
+	}()
+	return errors.Join(r.step(ctx, s, &session), r.writeSecret(ctx, s, &session))
+}
+
+func lteSendContext(ctx context.Context, s *LTEStore, current func() bool) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			changed := s.Changed()
+			if !current() {
+				cancel()
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-changed:
+			}
+		}
+	}()
+	return ctx, func() {
+		cancel()
+		<-done
+	}
+}
+
 // step queues the owed report, then sends the queued one.
-func (r *LTEReporter) step(ctx context.Context, s *LTEStore) error {
+func (r *LTEReporter) step(ctx context.Context, s *LTEStore, session *lteReportSession) error {
 	if basis, st, owed := s.NextReport(); owed {
 		payload, err := r.build(s, basis, st)
 		st.clear()
@@ -144,27 +193,13 @@ func (r *LTEReporter) step(ctx context.Context, s *LTEStore) error {
 	if payload == nil {
 		return nil
 	}
-	r.mu.Lock()
-	cloudURL, certPEM, keyPEM, chainPEM := r.cloudURL, r.certPEM, r.keyPEM, r.chainPEM
-	r.mu.Unlock()
-	if certPEM == "" || keyPEM == "" || lteCertPrincipal(certPEM) != s.Principal() {
-		return errors.New("no device identity for the store's enrollment")
+	if err := r.connect(s, session); err != nil {
+		return err
 	}
-	signer, err := devicesign.New(certPEM, keyPEM)
+	signed, err := session.signer.SignPayload(cloudpbv2.DeviceLteService_ReportLteModem_FullMethodName, "wendycloud.v2.LteModemReport", payload, uuid.NewString())
 	if err != nil {
 		return err
 	}
-	signed, err := signer.SignPayload(cloudpbv2.DeviceLteService_ReportLteModem_FullMethodName, "wendycloud.v2.LteModemReport", payload, uuid.NewString())
-	if err != nil {
-		return err
-	}
-	client, closer, err := r.dial(cloudURL, certPEM, keyPEM, chainPEM)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = closer.Close() }()
-	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	// Sent only while this report is still the store's queued one: a removal,
 	// a newer revision or the enrollment's end while dialing or waiting
 	// cancels it.
@@ -172,24 +207,12 @@ func (r *LTEReporter) step(ctx context.Context, s *LTEStore) error {
 		i, q, p := s.QueuedReport()
 		return r.lte.Store() == s && i == intentID && q == seq && bytes.Equal(p, payload)
 	}
-	go func() {
-		for {
-			changed := s.Changed()
-			if !stillQueued() {
-				cancel()
-				return
-			}
-			select {
-			case <-callCtx.Done():
-				return
-			case <-changed:
-			}
-		}
-	}()
+	callCtx, cancel := lteSendContext(ctx, s, stillQueued)
+	defer cancel()
 	if !stillQueued() {
 		return nil
 	}
-	_, err = client.ReportLteModem(callCtx, signed)
+	_, err = cloudpbv2.NewDeviceLteServiceClient(session.conn).ReportLteModem(callCtx, signed)
 	if !stillQueued() {
 		return nil // nothing more to do for it
 	}

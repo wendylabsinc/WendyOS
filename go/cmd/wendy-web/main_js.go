@@ -1287,29 +1287,41 @@ func browserLTEStatus(saved savedRecord, device string, response []byte) (any, e
 	if err := proto.Unmarshal(response, &resp); err != nil {
 		return nil, errors.New("Invalid LTE modem response")
 	}
+	var out *registrycrypto.LTEStatus
+	err = withBrowserLTEKept(saved, device, func(kept map[string]registrycrypto.LTEKept) error {
+		out, err = registrycrypto.ReadLTEStatus(&resp, anchors, device, saved.Profile.Tenant, kept)
+		return err
+	})
+	return out, err
+}
+
+func withBrowserLTEKept(saved savedRecord, device string, read func(map[string]registrycrypto.LTEKept) error) error {
 	aad := "operator-key:" + saved.Profile.Tenant + ":" + saved.Profile.Subject
 	kept := map[string]registrycrypto.LTEKept{}
-	if value, err := storageCall("loadLteKept", aad, device); err != nil {
-		return nil, err
-	} else if value.Type() == js.TypeString && value.String() != "" {
-		if err := json.Unmarshal([]byte(value.String()), &kept); err != nil {
-			return nil, errors.New("Saved LTE report state is invalid")
-		}
-	}
-	out, err := registrycrypto.ReadLTEStatus(&resp, anchors, device, saved.Profile.Tenant, kept)
+	old, err := storageCall("loadLteKept", aad, device)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if out.Verified {
-		raw, err := json.Marshal(kept)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := storageCall("saveLteKept", aad, device, string(raw)); err != nil {
-			return nil, err
+	if old.Type() == js.TypeString && old.String() != "" {
+		if err := json.Unmarshal([]byte(old.String()), &kept); err != nil || kept == nil {
+			return errors.New("Saved LTE report state is invalid")
 		}
 	}
-	return out, nil
+	if err := read(kept); err != nil {
+		return err
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(kept)
+	if err != nil {
+		return err
+	}
+	if old.Type() == js.TypeString && old.String() == string(raw) {
+		return nil
+	}
+	_, err = storageCall("saveLteKept", aad, device, string(raw))
+	return err
 }
 
 func browserLTERecovery(saved savedRecord, key hpke.PrivateKey, audience, device string, response, wrapsResponse []byte) (any, error) {
@@ -1334,12 +1346,22 @@ func browserLTERecovery(saved savedRecord, key hpke.PrivateKey, audience, device
 	if err := proto.Unmarshal(wrapsResponse, &wraps); err != nil {
 		return nil, errors.New("Invalid wraps response")
 	}
-	password, err := s.OpenDeviceSecret(&wraps, lookup.GetScope(), device)
-	if err != nil {
+	var recovered *registrycrypto.LTERecovery
+	if err := withBrowserLTEKept(saved, device, func(kept map[string]registrycrypto.LTEKept) error {
+		recovered, err = s.RecoverLTE(&resp, &wraps, device, kept)
+		return err
+	}); err != nil {
+		if recovered != nil {
+			clear(recovered.Password)
+		}
 		return nil, err
 	}
-	defer clear(password)
-	return map[string]any{"password": string(password)}, nil
+	defer clear(recovered.Password)
+	out := map[string]any{"password": string(recovered.Password), "previousModem": recovered.PreviousModem, "earlierBinding": recovered.EarlierBinding}
+	if recovered.ObservedAt != "" {
+		out["observedAt"] = recovered.ObservedAt
+	}
+	return out, nil
 }
 
 type secretParams struct {

@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -28,7 +29,7 @@ func lteResource(org, device, intentID string, id *postboxIdentity) (string, err
 	if org != id.tenant || device != id.uri || !lteUUID.MatchString(intentID) || !lteUUID.MatchString(id.uuid) || !lteUUID.MatchString(org) {
 		return "", fmt.Errorf("LTE statement for %q in %q (intent %q) is not this device", device, org, intentID)
 	}
-	return "org/" + org + "/device/" + id.uuid + "/lte/" + intentID, nil
+	return registrycrypto.LTEResource(org, id.uuid, intentID), nil
 }
 
 // lteReaders checks an intent's readers as the device's bounds (lte.proto).

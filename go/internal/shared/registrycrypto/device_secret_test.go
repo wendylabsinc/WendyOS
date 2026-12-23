@@ -6,6 +6,7 @@ import (
 
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func TestDeviceSecretRecoveryVerifiesTheHistoricalGrant(t *testing.T) {
@@ -51,20 +52,42 @@ func TestDeviceSecretRecoveryVerifiesTheHistoricalGrant(t *testing.T) {
 		!proto.Equal(lookup.GetScope(), scope) {
 		t.Fatalf("recovery lookup did not bind the exact retained scope and reader: %v", err)
 	}
-	got, err := s.OpenDeviceSecret(resp, lookup.GetScope(), device)
-	if err != nil || string(got) != "synthetic rotated value" {
+	report := &cloudpbv2.LteModemReport{
+		OrganizationId: p.tenant, Device: device, IntentId: grantID, IntentRevision: 2,
+		Sequence: 4, ModemGeneration: 2, CredentialModemGeneration: 1,
+		RotatedSecret: scope, ObservedAt: timestamppb.Now(),
+	}
+	signedReport := func() *cloudpbv2.SignedRequest {
+		return p.sign(t, device, lteReportOperation, report)
+	}
+	status := &cloudpbv2.GetLteModemResponse{IntentId: grantID, RecoverySecret: scope, Report: signedReport(), ChainDer: p.chain}
+	kept := map[string]LTEKept{}
+	got, err := s.RecoverLTE(status, resp, device, kept)
+	if err != nil || string(got.Password) != "synthetic rotated value" || !got.PreviousModem || got.EarlierBinding || got.ObservedAt == "" {
 		t.Fatalf("recovery failed: %v", err)
 	}
-	if _, err := s.OpenDeviceSecret(resp, scope, strings.Replace(device, "7c1d", "7c1e", 1)); err == nil {
+	clear(got.Password)
+	report.Sequence--
+	status.Report = signedReport()
+	if _, err := s.RecoverLTE(status, resp, device, kept); err == nil {
+		t.Fatal("accepted a recovery response replaying an older report")
+	}
+	status.IntentId, status.Report = "", nil
+	got, err = s.RecoverLTE(status, resp, device, kept)
+	if err != nil || !got.EarlierBinding || got.PreviousModem {
+		t.Fatalf("earlier binding recovery failed: %v", err)
+	}
+	clear(got.Password)
+	if _, _, err := s.openDeviceSecret(resp, scope, strings.Replace(device, "7c1d", "7c1e", 1)); err == nil {
 		t.Fatal("opened another device's recovery secret")
 	}
 	intent.SecretWrite.Name = "ANOTHER_SECRET"
 	version.WriterAuthorization = authorize(intent)
-	if _, err := s.OpenDeviceSecret(resp, scope, device); err == nil {
+	if _, _, err := s.openDeviceSecret(resp, scope, device); err == nil {
 		t.Fatal("accepted a grant for another name")
 	}
 	version.WriterAuthorization = nil
-	if _, err := s.OpenDeviceSecret(resp, scope, device); err == nil {
+	if _, _, err := s.openDeviceSecret(resp, scope, device); err == nil {
 		t.Fatal("accepted an unproven device setter")
 	}
 }

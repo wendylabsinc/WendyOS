@@ -1,13 +1,22 @@
 package commands
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/shared/atomicfile"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
@@ -77,19 +86,65 @@ func showLTE(ctx context.Context, conn grpc.ClientConnInterface, cmd *cobra.Comm
 		if err != nil {
 			return err
 		}
-		password, err := s.OpenDeviceSecret(wraps, lookup.GetScope(), device)
-		if err != nil {
+		var recovered *registrycrypto.LTERecovery
+		if err := withLTEKept(auth, cert.PrincipalURI, device, func(kept map[string]registrycrypto.LTEKept) error {
+			recovered, err = s.RecoverLTE(resp, wraps, device, kept)
+			return err
+		}); err != nil {
+			if recovered != nil {
+				clear(recovered.Password)
+			}
 			return err
 		}
-		defer clear(password)
-		_, err = cmd.OutOrStdout().Write(password)
+		defer clear(recovered.Password)
+		_, err = cmd.OutOrStdout().Write(recovered.Password)
 		return err
 	}
-	status, err := registrycrypto.ReadLTEStatus(resp, anchors, device, org, nil)
-	if err != nil {
+	var status *registrycrypto.LTEStatus
+	if err := withLTEKept(auth, cert.PrincipalURI, device, func(kept map[string]registrycrypto.LTEKept) error {
+		status, err = registrycrypto.ReadLTEStatus(resp, anchors, device, org, kept)
+		return err
+	}); err != nil {
 		return err
 	}
 	out := json.NewEncoder(cmd.OutOrStdout())
 	out.SetIndent("", "  ")
 	return out.Encode(status)
+}
+
+// withLTEKept serializes concurrent CLI reads so an older response cannot
+// replace a newer verified sequence. Only public report identifiers are stored.
+func withLTEKept(auth *config.AuthConfig, principal, device string, read func(map[string]registrycrypto.LTEKept) error) error {
+	dir, err := config.ConfigDir()
+	if err != nil {
+		return err
+	}
+	account := fmt.Sprintf("%q%q%q%q", auth.CloudGRPC, auth.OAuthIssuer, principal, device)
+	path := filepath.Join(dir, fmt.Sprintf("lte-report-%x.json", sha256.Sum256([]byte(account))))
+	release, err := flock.Acquire(path+".lock", 10*time.Second)
+	if err != nil {
+		return err
+	}
+	defer release()
+	raw, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	kept := map[string]registrycrypto.LTEKept{}
+	if err == nil {
+		if err := json.Unmarshal(raw, &kept); err != nil || kept == nil {
+			return errors.New("saved LTE report state is invalid")
+		}
+	}
+	if err := read(kept); err != nil {
+		return err
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	next, err := json.Marshal(kept)
+	if err != nil || bytes.Equal(next, raw) {
+		return err
+	}
+	return atomicfile.WritePreservingOwner(path, next, 0o600)
 }

@@ -5,10 +5,8 @@ import (
 	"context"
 	"errors"
 	"math"
-	"time"
 
 	"github.com/google/uuid"
-	"github.com/wendylabsinc/wendy/go/internal/agent/devicesign"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -17,43 +15,40 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func (r *LTEReporter) writeSecret(ctx context.Context, s *LTEStore) error {
+func (r *LTEReporter) writeSecret(ctx context.Context, s *LTEStore, session *lteReportSession) error {
 	st := s.State()
 	defer st.clear()
 	if st.Grant == nil || len(st.Rotated) == 0 || !st.WriteNeeded {
 		return nil
 	}
-	r.mu.Lock()
-	cloudURL, certPEM, keyPEM, chainPEM := r.cloudURL, r.certPEM, r.keyPEM, r.chainPEM
-	r.mu.Unlock()
 	principal := s.Principal()
-	if lteCertPrincipal(certPEM) != principal {
-		return errors.New("no device identity for the store's enrollment")
-	}
 	id, err := certs.ParseDevicePrincipal(principal)
 	if err != nil {
 		return err
 	}
-	signer, err := devicesign.New(certPEM, keyPEM)
-	if err != nil {
+	if err := r.connect(s, session); err != nil {
 		return err
 	}
 	target := &cloudpbv2.DeviceSecretWriteTarget{
 		OrganizationId: id.TenantUUID, Device: principal, AppId: st.Grant.GetAppId(), Name: st.Grant.GetName(),
 		GrantId: st.IntentID, GrantRevision: st.Revision,
 	}
-	client, closer, err := r.dialSecret(cloudURL, certPEM, keyPEM, chainPEM)
-	if err != nil {
-		return err
+	client := cloudpbv2.NewDeviceSecretServiceClient(session.conn)
+	sameWrite := func(current *LTEState, payload []byte) bool {
+		return current.IntentID == st.IntentID && current.Revision == st.Revision &&
+			current.RotatedModemGen == st.RotatedModemGen && current.LastFinished == st.LastFinished &&
+			bytes.Equal(current.Rotated, st.Rotated) && bytes.Equal(current.WritePayload, payload)
 	}
-	defer func() { _ = closer.Close() }()
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
+	queued := func(payload []byte) func() bool {
+		return func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return sameWrite(&s.state, payload)
+		}
+	}
 	update := func(f func(*LTEState)) error {
 		return s.update(func(current *LTEState) error {
-			if current.IntentID != st.IntentID || current.Revision != st.Revision ||
-				current.RotatedModemGen != st.RotatedModemGen || current.LastFinished != st.LastFinished || !bytes.Equal(current.Rotated, st.Rotated) ||
-				!bytes.Equal(current.WritePayload, st.WritePayload) {
+			if !sameWrite(current, st.WritePayload) {
 				return ErrLTEPrecondition
 			}
 			f(current)
@@ -63,7 +58,9 @@ func (r *LTEReporter) writeSecret(ctx context.Context, s *LTEStore) error {
 	var request *cloudpbv2.SetDeviceSecretRequest
 	payload := st.WritePayload
 	if len(payload) == 0 {
-		state, err := client.GetWriteState(ctx, target)
+		lookupCtx, cancel := lteSendContext(ctx, s, queued(nil))
+		state, err := client.GetWriteState(lookupCtx, target)
+		cancel()
 		if err != nil {
 			return err
 		}
@@ -93,27 +90,10 @@ func (r *LTEReporter) writeSecret(ctx context.Context, s *LTEStore) error {
 			return errors.New("invalid queued device secret write")
 		}
 	}
-	stillQueued := func() bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.state.IntentID == st.IntentID && s.state.Revision == st.Revision &&
-			bytes.Equal(s.state.WritePayload, payload)
-	}
-	go func() {
-		for {
-			changed := s.Changed()
-			if !stillQueued() {
-				cancel()
-				return
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-changed:
-			}
-		}
-	}()
-	signed, err := signer.SignPayload(cloudpbv2.DeviceSecretService_SetSecret_FullMethodName, registrycrypto.DeviceSecretPayloadType, payload, uuid.NewString())
+	stillQueued := queued(payload)
+	ctx, cancel := lteSendContext(ctx, s, stillQueued)
+	defer cancel()
+	signed, err := session.signer.SignPayload(cloudpbv2.DeviceSecretService_SetSecret_FullMethodName, registrycrypto.DeviceSecretPayloadType, payload, uuid.NewString())
 	if err != nil {
 		return err
 	}
