@@ -29,22 +29,7 @@ func decryptInstruction(e *pb.EncryptedDialInstructionEnvelope, c claims, lease 
 	if binding(envelope) != c.Dial || binding(publicDER(key)) != lease.Encryption {
 		return nil, fmt.Errorf("dial envelope binding mismatch")
 	}
-	raw := key.D.FillBytes(make([]byte, 32))
-	sk, err := hpke.KEM_P256_HKDF_SHA256.Scheme().UnmarshalBinaryPrivateKey(raw)
-	clear(raw)
-	if err != nil {
-		return nil, err
-	}
-	suite := hpke.NewSuite(hpke.KEM_P256_HKDF_SHA256, hpke.KDF_HKDF_SHA256, hpke.AEAD_AES128GCM)
-	receiver, err := suite.NewReceiver(sk, info)
-	if err != nil {
-		return nil, err
-	}
-	opener, err := receiver.Setup(e.EncapsulatedKey)
-	if err != nil {
-		return nil, err
-	}
-	plaintext, err := opener.Open(e.Ciphertext, aad)
+	plaintext, err := openTunnelEnvelope(key, info, aad, e.EncapsulatedKey, e.Ciphertext)
 	if err != nil {
 		return nil, fmt.Errorf("decrypting dial instruction: %w", err)
 	}
@@ -92,6 +77,25 @@ func decryptInstruction(e *pb.EncryptedDialInstructionEnvelope, c claims, lease 
 		return nil, fmt.Errorf("unsupported Cloud dial transport")
 	}
 	return &d, nil
+}
+
+func openTunnelEnvelope(key *ecdsa.PrivateKey, info, aad, encapsulated, ciphertext []byte) ([]byte, error) {
+	raw := key.D.FillBytes(make([]byte, 32))
+	sk, err := hpke.KEM_P256_HKDF_SHA256.Scheme().UnmarshalBinaryPrivateKey(raw)
+	clear(raw)
+	if err != nil {
+		return nil, err
+	}
+	suite := hpke.NewSuite(hpke.KEM_P256_HKDF_SHA256, hpke.KDF_HKDF_SHA256, hpke.AEAD_AES128GCM)
+	receiver, err := suite.NewReceiver(sk, info)
+	if err != nil {
+		return nil, err
+	}
+	opener, err := receiver.Setup(encapsulated)
+	if err != nil {
+		return nil, err
+	}
+	return opener.Open(ciphertext, aad)
 }
 
 func validateService(d *pb.DialInstruction) error {

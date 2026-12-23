@@ -35,6 +35,7 @@ import (
 
 type testRelay struct {
 	instruction      *pb.DialInstruction
+	directFallback   bool
 	refusePresence   bool
 	rotateRoute      bool
 	renewLease       <-chan struct{}
@@ -374,6 +375,7 @@ func (r *testRelay) JoinSession(s grpc.BidiStreamingServer[pb.JoinSessionRequest
 		return fmt.Errorf("wrong session grant")
 	}
 	ch := challenge()
+	ch.DirectSetupSupported = r.directFallback
 	if e = s.Send(&pb.JoinSessionResponse{Message: &pb.JoinSessionResponse_Challenge{Challenge: ch}}); e != nil {
 		return e
 	}
@@ -384,6 +386,22 @@ func (r *testRelay) JoinSession(s grpc.BidiStreamingServer[pb.JoinSessionRequest
 	p := m.GetProof()
 	if p == nil || !bytes.Equal(p.ChallengeId, ch.ChallengeId) || !verifyProof(pub, "join", c, artifact, label, ch, p.Signature) {
 		return fmt.Errorf("invalid join holder proof")
+	}
+	accepted := &pb.JoinAccepted{Role: o.Role, RelayExpiresAt: timestamppb.New(time.Unix(c.RelayExp, 0))}
+	if r.directFallback {
+		d := p.GetDirect()
+		spki, _ := x509.MarshalPKIXPublicKey(pub)
+		if d == nil || len(d.Signature) != 64 || bytes.Equal(d.KeyAgreementPublicKeySpkiDer, spki) ||
+			(label == "agent" && !bytes.Equal(d.KeyAgreementPublicKeySpkiDer, r.encryption)) {
+			return fmt.Errorf("invalid direct agreement key")
+		}
+		input := canonical([]byte("wendycloud.tunnel.v2/direct-join-proof/1"), proofInput("join", c.Aud, c.Session, c.JTI, artifact, label, ch), d.KeyAgreementPublicKeySpkiDer)
+		if !ecdsa.Verify(pub, digest(input), new(big.Int).SetBytes(d.Signature[:32]), new(big.Int).SetBytes(d.Signature[32:])) {
+			return fmt.Errorf("invalid direct holder proof")
+		}
+		// A non-public endpoint forces a setup failure without an outgoing probe.
+		accepted.Direct = &pb.DirectSetupStart{AttemptId: []byte("16-byte-attempt!"),
+			StunServer: &pb.DirectUdpEndpoint{Ip: []byte{127, 0, 0, 1}, Port: 3478}}
 	}
 	r.mu.Lock()
 	if r.joined[o.Role] {
@@ -401,8 +419,24 @@ func (r *testRelay) JoinSession(s grpc.BidiStreamingServer[pb.JoinSessionRequest
 	case <-s.Context().Done():
 		return s.Context().Err()
 	}
-	if e = s.Send(&pb.JoinSessionResponse{Message: &pb.JoinSessionResponse_Accepted{Accepted: &pb.JoinAccepted{Role: o.Role, RelayExpiresAt: timestamppb.New(time.Unix(c.RelayExp, 0))}}}); e != nil {
+	if e = s.Send(&pb.JoinSessionResponse{Message: &pb.JoinSessionResponse_Accepted{Accepted: accepted}}); e != nil {
 		return e
+	}
+	if accepted.Direct != nil {
+		msg, err := s.Recv()
+		if err != nil {
+			return err
+		}
+		st := msg.GetDirectStatus()
+		if !st.GetFailed() || !bytes.Equal(st.GetAttemptId(), accepted.Direct.AttemptId) {
+			return fmt.Errorf("expected setup failure before any tunnel frames")
+		}
+		e = s.Send(&pb.JoinSessionResponse{Message: &pb.JoinSessionResponse_DirectRoute{
+			DirectRoute: &pb.DirectRouteSelection{AttemptId: accepted.Direct.AttemptId, Route: pb.DirectRoute_DIRECT_ROUTE_RELAY},
+		}})
+		if e != nil {
+			return e
+		}
 	}
 	incoming, outgoing := r.toAgent, r.toCaller
 	var peerClosed <-chan struct{}
@@ -454,6 +488,12 @@ func TestAuthorizedRelayEndToEnd(t *testing.T) {
 	for _, protocol := range []string{"agent", "tcp", "udp"} {
 		t.Run(protocol, func(t *testing.T) { testAuthorizedRelay(t, protocol, false) })
 	}
+}
+
+func TestAuthorizedRelayAfterDirectSetupFailure(t *testing.T) {
+	testAuthorizedRelay(t, "udp", false, &relayLifecycle{
+		configure: func(r *testRelay, _ *Agent) { r.directFallback = true },
+	})
 }
 
 func TestAgentSessionSurvivesPresenceReconnect(t *testing.T) {
@@ -598,6 +638,9 @@ func testAuthorizedRelay(t *testing.T, protocol string, reconnect bool, lifecycl
 			t.Fatal(err)
 		}
 		defer func() { _ = session.Close() }()
+		if session.Route() != RouteRelay {
+			t.Fatalf("unexpected route %s", session.Route())
+		}
 		for i, payload := range [][]byte{nil, []byte("UDP echo"), bytes.Repeat([]byte("x"), 65507)} {
 			if err := session.Send(uint32(i+1), payload); err != nil {
 				t.Fatal(err)

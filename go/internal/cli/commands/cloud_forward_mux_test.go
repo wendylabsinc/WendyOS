@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,8 @@ import (
 
 	"golang.org/x/net/http2"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
@@ -61,7 +64,7 @@ func fakeMuxTunnel(t *testing.T, expires time.Time) (c *cloudrelay.MuxClient, cl
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err = cloudrelay.NewMuxClient(caller, expires)
+	c, err = cloudrelay.NewMuxClient(caller, expires, cloudrelay.RouteRelay)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +136,47 @@ func TestCloudTunnelForwardCarriesConnectionsInOneTunnel(t *testing.T) {
 		t.Fatalf("5 connections opened %d tunnels, want 1", n)
 	}
 }
+
+func TestCloudTunnelForwardStopsOnMuxDenial(t *testing.T) {
+	m := &forwardMux{
+		open: func() (*cloudrelay.MuxClient, error) {
+			return nil, status.Error(codes.PermissionDenied, "denied")
+		},
+		fallback: func(context.Context) (net.Conn, error) {
+			t.Fatal("attempted fallback on denial")
+			return nil, nil
+		},
+	}
+	if _, err := m.dial(t.Context()); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("want permission denial, got %v", err)
+	}
+}
+
+func TestCloudTunnelReportsRouteAfterPayload(t *testing.T) {
+	ctx := context.WithValue(t.Context(), forwardRoutesKey{}, &forwardRoutes{})
+	direct := &fakeForwardRoute{route: cloudrelay.RouteDirect}
+	report := forwardedVia(ctx, direct)
+	out, stderr := captureBoth(t, func() {
+		w := forwardingWriter{Writer: io.Discard, forwarded: report}
+		_, _ = w.Write(nil)
+	})
+	if out != "" || stderr != "" {
+		t.Fatal("route reported without payload")
+	}
+	out, stderr = captureBoth(t, func() {
+		w := forwardingWriter{Writer: io.Discard, forwarded: report}
+		_, _ = w.Write([]byte("payload"))
+		_, _ = w.Write([]byte("more payload"))
+		forwardedVia(ctx, nil)()
+	})
+	if out != "" || strings.Count(stderr, "Tunnel route: direct") != 1 || strings.Count(stderr, "Tunnel route: relay") != 1 {
+		t.Fatalf("incorrect route output: stdout=%q stderr=%q", out, stderr)
+	}
+}
+
+type fakeForwardRoute struct{ route cloudrelay.Route }
+
+func (r *fakeForwardRoute) Route() cloudrelay.Route { return r.route }
 
 // Near its relay's end the forward opens a new tunnel for new connections; it
 // keeps listening, a connection on the old tunnel keeps working, and the old

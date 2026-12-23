@@ -18,6 +18,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
@@ -35,7 +37,7 @@ func newCloudTunnelCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "tunnel [<local-port>:<remote-port>[/udp]]",
 		Short: "Forward a local TCP or UDP port to a port on a cloud-enrolled device",
-		Long: "Listens on <local-port> and forwards each connection through the Wendy Cloud tunnel broker to <remote-port> on the target device.\n\n" +
+		Long: "Listens on <local-port> and forwards traffic to <remote-port> on the target device using a direct or relayed Cloud tunnel.\n\n" +
 			"Without a port mapping, prompts for one interactively. Non-interactive and --json invocations require an explicit port mapping.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -156,6 +158,7 @@ func cloudTunnelCommand(ctx context.Context, auth *config.AuthConfig, deviceName
 		}
 	}
 
+	ctx = context.WithValue(ctx, forwardRoutesKey{}, &forwardRoutes{})
 	if udp {
 		pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(localPort)})
 		if err != nil {
@@ -170,7 +173,7 @@ func cloudTunnelCommand(ctx context.Context, auth *config.AuthConfig, deviceName
 			return datagramOpenError(err, asset.GetName())
 		}
 		defer session.close()
-		cliSuccess("Forwarding udp 127.0.0.1:%d → %s:%d (via cloud)", localPort, asset.GetName(), remotePort)
+		cliSuccess("Forwarding udp 127.0.0.1:%d → %s:%d", localPort, asset.GetName(), remotePort)
 		cliLogln("Press Ctrl+C to stop.")
 		go func() { <-ctx.Done(); pc.Close() }()
 		udpErr := serveUDPForward(ctx, pc, session, remotePort, udpFlowIdleTimeout)
@@ -187,7 +190,7 @@ func cloudTunnelCommand(ctx context.Context, auth *config.AuthConfig, deviceName
 	}
 	defer ln.Close()
 
-	cliSuccess("Forwarding %s → %s:%d (via cloud)", listenAddr, asset.GetName(), remotePort)
+	cliSuccess("Listening on %s for %s:%d", listenAddr, asset.GetName(), remotePort)
 	cliLogln("Press Ctrl+C to stop.")
 
 	return asset.serveTunnelForward(ctx, ln, brokerConn, auth, remotePort, func(err error) {
@@ -257,7 +260,11 @@ type forwardMux struct {
 }
 
 func (m *forwardMux) dial(ctx context.Context) (net.Conn, error) {
-	if c := m.client(); c != nil {
+	c, err := m.client()
+	if err != nil {
+		return nil, err
+	}
+	if c != nil {
 		conn, err := c.Dial(ctx)
 		if err == nil {
 			return conn, nil
@@ -283,34 +290,40 @@ func (m *forwardMux) replace(c *cloudrelay.MuxClient) {
 // client returns the forward's tunnel, opening a new one when there is none
 // or the current one is closed. Near its relay end the current one keeps
 // serving while renew opens its replacement.
-func (m *forwardMux) client() *cloudrelay.MuxClient {
+func (m *forwardMux) client() (*cloudrelay.MuxClient, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.current
 	if c != nil && c.Usable(muxRenewBefore) {
-		return c
+		return c, nil
 	}
 	if c != nil && c.Usable(0) && (m.renewing || !time.Now().Before(m.retryAt)) {
 		if !m.renewing {
 			m.renewing = true
 			go m.renew()
 		}
-		return c
+		return c, nil
 	}
 	if m.renewing {
-		return nil
+		return nil, nil
 	}
 	m.replace(nil)
 	if time.Now().Before(m.retryAt) {
-		return nil
+		return nil, nil
 	}
 	c, err := m.open()
 	if err != nil {
+		if !errors.Is(err, errMuxProbe) {
+			switch status.Code(err) {
+			case codes.PermissionDenied, codes.Unauthenticated, codes.FailedPrecondition, codes.NotFound:
+				return nil, err
+			}
+		}
 		m.failed(err)
-		return nil
+		return nil, nil
 	}
 	m.current = c
-	return c
+	return c, nil
 }
 
 // failed spaces the next open after err, unless only the support check failed.
@@ -374,7 +387,39 @@ func (d cloudDiscoveryDevice) openForwardMux(ctx context.Context, auth *config.A
 		_ = conn.Close()
 		return nil, err
 	}
-	return cloudrelay.NewMuxClient(secured, expires)
+	return cloudrelay.NewMuxClient(secured, expires, cloudrelay.RouteOf(conn))
+}
+
+type forwardRoutesKey struct{}
+
+type forwardRoutes struct {
+	direct, relay sync.Once
+}
+
+func forwardedVia(ctx context.Context, transport any) func() {
+	routes, _ := ctx.Value(forwardRoutesKey{}).(*forwardRoutes)
+	if routes == nil {
+		return nil
+	}
+	route := cloudrelay.RouteOf(transport)
+	once := &routes.relay
+	if route == cloudrelay.RouteDirect {
+		once = &routes.direct
+	}
+	return func() { once.Do(func() { cliLogln("Tunnel route: %s", route) }) }
+}
+
+type forwardingWriter struct {
+	io.Writer
+	forwarded func()
+}
+
+func (w forwardingWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if n > 0 {
+		w.forwarded()
+	}
+	return n, err
 }
 
 // serveTCPForward accepts connections on ln until ctx ends and relays each one
@@ -484,9 +529,14 @@ func relayTunnel(ctx context.Context, tcpConn, tunnelConn io.ReadWriteCloser) (u
 	defer tcpConn.Close()
 	defer tunnelConn.Close()
 	local := &endNotingReader{Reader: tcpConn}
+	var toDevice, toClient io.Writer = tunnelConn, tcpConn
+	if forwarded := forwardedVia(ctx, tunnelConn); forwarded != nil {
+		toDevice = forwardingWriter{Writer: toDevice, forwarded: forwarded}
+		toClient = forwardingWriter{Writer: toClient, forwarded: forwarded}
+	}
 	clientFailed := make(chan struct{}, 1)
 	go func() {
-		_, err := io.Copy(tunnelConn, local)
+		_, err := io.Copy(toDevice, local)
 		if half, ok := tunnelConn.(interface{ CloseWrite() error }); ok {
 			if err == nil {
 				err = half.CloseWrite()
@@ -504,7 +554,7 @@ func relayTunnel(ctx context.Context, tcpConn, tunnelConn io.ReadWriteCloser) (u
 	}
 	fromTunnel := make(chan copied, 1)
 	go func() {
-		n, err := io.Copy(tcpConn, tunnelConn)
+		n, err := io.Copy(toClient, tunnelConn)
 		fromTunnel <- copied{n, err}
 	}()
 	select {

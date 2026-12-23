@@ -867,7 +867,7 @@ func (a *Agent) admitOffer(ctx context.Context, o *pb.SessionOffer, lease claims
 }
 
 func (a *Agent) serve(ctx context.Context, broker *pb.BrokerInstance, o *pb.SessionOffer, c claims, d *pb.DialInstruction) error {
-	session, err := join(ctx, broker, o.SessionGrantJws, c, a.signing, pb.JoinRole_JOIN_ROLE_AGENT, a.Verifier.dialRelay)
+	session, err := join(ctx, broker, o.SessionGrantJws, c, a.signing, a.encryption, pb.JoinRole_JOIN_ROLE_AGENT, a.Verifier.dialRelay)
 	if err != nil {
 		return err
 	}
@@ -893,7 +893,7 @@ func (a *Agent) serve(ctx context.Context, broker *pb.BrokerInstance, o *pb.Sess
 			return session.ctx.Err()
 		}
 	}
-	local, err := a.dialInstruction(ctx, d)
+	local, err := a.dialInstruction(session.ctx, d)
 	if err != nil {
 		return err
 	}

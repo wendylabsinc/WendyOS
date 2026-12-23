@@ -196,8 +196,15 @@ func OpenTCP(ctx, authCtx context.Context, cloudConn *grpc.ClientConn, verifier 
 	if err != nil {
 		return nil, err
 	}
-	return struct{ net.Conn }{conn}, nil
+	return rawSessionConn{Conn: conn, route: RouteOf(conn)}, nil
 }
+
+type rawSessionConn struct {
+	net.Conn
+	route Route
+}
+
+func (c rawSessionConn) Route() Route { return c.route }
 
 // OpenTCPWithHalfClose also exposes CloseWrite. Use it for a device whose
 // authenticated GetAgentVersion advertises TCPHalfCloseFeature.
@@ -248,7 +255,7 @@ func openPortSession(ctx, authCtx context.Context, cloudConn *grpc.ClientConn, v
 	if c.Request != binding(descriptor) || c.Caller != binding(publicDER(key)) {
 		return nil, fmt.Errorf("Cloud tunnel grant request/key mismatch")
 	}
-	s, err := join(ctx, response.Broker, response.SessionGrantJws, c, key, pb.JoinRole_JOIN_ROLE_CALLER, verifier.dialRelay)
+	s, err := join(ctx, response.Broker, response.SessionGrantJws, c, key, nil, pb.JoinRole_JOIN_ROLE_CALLER, verifier.dialRelay)
 	if err != nil {
 		return nil, err
 	}

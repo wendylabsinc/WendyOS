@@ -173,6 +173,73 @@ func (SessionState) EnumDescriptor() ([]byte, []int) {
 	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{2}
 }
 
+// Why an agent will not serve a session. A value names a condition of the
+// agent and nothing else: it identifies no user, organization, asset, service,
+// host or port, so it may cross the broker boundary. Receivers treat a value
+// they do not know as SESSION_REFUSAL_REASON_UNSPECIFIED.
+type SessionRefusalReason int32
+
+const (
+	// The agent gives no reason.
+	SessionRefusalReason_SESSION_REFUSAL_REASON_UNSPECIFIED SessionRefusalReason = 0
+	// The grant's signature and bindings hold, but its iat/exp window does not
+	// hold on the agent's clock, allowing 60 s either way. The usual cause is a
+	// wrong agent clock.
+	SessionRefusalReason_SESSION_REFUSAL_REASON_CLOCK SessionRefusalReason = 1
+	// The agent is at its limit of retained offers or live sessions.
+	SessionRefusalReason_SESSION_REFUSAL_REASON_BUSY SessionRefusalReason = 2
+	// Nothing accepted the agent's connection to the dial target.
+	SessionRefusalReason_SESSION_REFUSAL_REASON_SERVICE_UNREACHABLE SessionRefusalReason = 3
+	// The agent does not serve the decrypted dial instruction's service or
+	// transport.
+	SessionRefusalReason_SESSION_REFUSAL_REASON_UNSUPPORTED SessionRefusalReason = 4
+)
+
+// Enum value maps for SessionRefusalReason.
+var (
+	SessionRefusalReason_name = map[int32]string{
+		0: "SESSION_REFUSAL_REASON_UNSPECIFIED",
+		1: "SESSION_REFUSAL_REASON_CLOCK",
+		2: "SESSION_REFUSAL_REASON_BUSY",
+		3: "SESSION_REFUSAL_REASON_SERVICE_UNREACHABLE",
+		4: "SESSION_REFUSAL_REASON_UNSUPPORTED",
+	}
+	SessionRefusalReason_value = map[string]int32{
+		"SESSION_REFUSAL_REASON_UNSPECIFIED":         0,
+		"SESSION_REFUSAL_REASON_CLOCK":               1,
+		"SESSION_REFUSAL_REASON_BUSY":                2,
+		"SESSION_REFUSAL_REASON_SERVICE_UNREACHABLE": 3,
+		"SESSION_REFUSAL_REASON_UNSUPPORTED":         4,
+	}
+)
+
+func (x SessionRefusalReason) Enum() *SessionRefusalReason {
+	p := new(SessionRefusalReason)
+	*p = x
+	return p
+}
+
+func (x SessionRefusalReason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SessionRefusalReason) Descriptor() protoreflect.EnumDescriptor {
+	return file_wendycloud_tunnel_v2_tunnel_proto_enumTypes[3].Descriptor()
+}
+
+func (SessionRefusalReason) Type() protoreflect.EnumType {
+	return &file_wendycloud_tunnel_v2_tunnel_proto_enumTypes[3]
+}
+
+func (x SessionRefusalReason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SessionRefusalReason.Descriptor instead.
+func (SessionRefusalReason) EnumDescriptor() ([]byte, []int) {
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{3}
+}
+
 type JoinRole int32
 
 const (
@@ -206,11 +273,11 @@ func (x JoinRole) String() string {
 }
 
 func (JoinRole) Descriptor() protoreflect.EnumDescriptor {
-	return file_wendycloud_tunnel_v2_tunnel_proto_enumTypes[3].Descriptor()
+	return file_wendycloud_tunnel_v2_tunnel_proto_enumTypes[4].Descriptor()
 }
 
 func (JoinRole) Type() protoreflect.EnumType {
-	return &file_wendycloud_tunnel_v2_tunnel_proto_enumTypes[3]
+	return &file_wendycloud_tunnel_v2_tunnel_proto_enumTypes[4]
 }
 
 func (x JoinRole) Number() protoreflect.EnumNumber {
@@ -219,7 +286,56 @@ func (x JoinRole) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use JoinRole.Descriptor instead.
 func (JoinRole) EnumDescriptor() ([]byte, []int) {
-	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{3}
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{4}
+}
+
+type DirectRoute int32
+
+const (
+	DirectRoute_DIRECT_ROUTE_UNSPECIFIED DirectRoute = 0
+	DirectRoute_DIRECT_ROUTE_RELAY       DirectRoute = 1
+	DirectRoute_DIRECT_ROUTE_QUIC        DirectRoute = 2
+)
+
+// Enum value maps for DirectRoute.
+var (
+	DirectRoute_name = map[int32]string{
+		0: "DIRECT_ROUTE_UNSPECIFIED",
+		1: "DIRECT_ROUTE_RELAY",
+		2: "DIRECT_ROUTE_QUIC",
+	}
+	DirectRoute_value = map[string]int32{
+		"DIRECT_ROUTE_UNSPECIFIED": 0,
+		"DIRECT_ROUTE_RELAY":       1,
+		"DIRECT_ROUTE_QUIC":        2,
+	}
+)
+
+func (x DirectRoute) Enum() *DirectRoute {
+	p := new(DirectRoute)
+	*p = x
+	return p
+}
+
+func (x DirectRoute) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (DirectRoute) Descriptor() protoreflect.EnumDescriptor {
+	return file_wendycloud_tunnel_v2_tunnel_proto_enumTypes[5].Descriptor()
+}
+
+func (DirectRoute) Type() protoreflect.EnumType {
+	return &file_wendycloud_tunnel_v2_tunnel_proto_enumTypes[5]
+}
+
+func (x DirectRoute) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use DirectRoute.Descriptor instead.
+func (DirectRoute) EnumDescriptor() ([]byte, []int) {
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{5}
 }
 
 // Exact address and audience of one live broker boot incarnation chosen by
@@ -796,9 +912,14 @@ type AttestTunnelPrincipalResponse struct {
 	// "tunnel-principal-attestation+jwt". Claims are exactly iss, aud, iat, exp,
 	// jti, request_hash, and caller_key_binding; no identity or policy fields.
 	// Pki-core constrains iat/exp to the intersection of its issuance window and
-	// the verified principal request's iat/expiry. Broker requires iat <= now <
-	// exp and 0 < exp - iat <= 60 seconds. Cloud grants MUST satisfy attestation
-	// iat <= grant iat and grant exp <= attestation exp.
+	// the verified principal request's iat/expiry. Broker requires
+	// iat <= now + 60 s and now < exp + 60 s, and 0 < exp - iat <= 60 seconds.
+	// Cloud grants MUST satisfy attestation iat <= grant iat + 60 s and
+	// grant exp <= attestation exp.
+	// Clock rule: a time written by another machine may be up to 60 s off, in
+	// either direction. Every bound here between two machines' clocks allows 60 s:
+	// iat may be 60 s ahead of the checker's now, exp is passed 60 s after it.
+	// exp - iat is one machine's own pair and gets no allowance.
 	PrincipalAttestationJws string `protobuf:"bytes,1,opt,name=principal_attestation_jws,json=principalAttestationJws,proto3" json:"principal_attestation_jws,omitempty"` // 1..16384 ASCII bytes.
 	// The operator or service-account leaf pki-core validated for this request
 	// (x5c[0], chain, revocation, principal), outside the JWS. Set only when the
@@ -1270,16 +1391,22 @@ type CreateSessionRequest struct {
 	// Exact identity-free pki-core JWS. Broker verifies pki-core's dedicated JWKS,
 	// exact typ/iss/aud/freshness, and matches request_hash, caller_key_binding,
 	// and SHA-256(compact JWS) against the independently verified Cloud grant.
-	// It also requires attestation iat <= grant iat and grant exp <= attestation
-	// exp, so admission cannot outlive the cert-bound principal request.
+	// It also requires attestation iat <= grant iat + 60 s (the attestation
+	// carries the caller's clock, the grant Cloud's) and grant exp <=
+	// attestation exp, so admission cannot outlive the cert-bound principal
+	// request.
 	// It never receives the principal reqsig, certificate, body, target, service,
 	// tenant, or principal. Cloud alone therefore cannot fabricate admission.
 	PrincipalAttestationJws string `protobuf:"bytes,3,opt,name=principal_attestation_jws,json=principalAttestationJws,proto3" json:"principal_attestation_jws,omitempty"` // 1..16384 ASCII bytes.
 	// Exact canonical DER SPKI whose hash is bound by both signed artifacts and whose
 	// private key must produce the caller JoinProof. Max 256 bytes.
 	CallerSigningPublicKeySpkiDer []byte `protobuf:"bytes,4,opt,name=caller_signing_public_key_spki_der,json=callerSigningPublicKeySpkiDer,proto3" json:"caller_signing_public_key_spki_der,omitempty"`
-	unknownFields                 protoimpl.UnknownFields
-	sizeCache                     protoimpl.SizeCache
+	// Optional Cloud ML-DSA-65 JWS, typ "tunnel-direct-authorization+jws". It binds
+	// direct permission to SHA-256 of the exact compact session grant. Part of
+	// the exact CreateSession retry identity. See direct-connection.md.
+	DirectSetupAuthorizationJws string `protobuf:"bytes,16,opt,name=direct_setup_authorization_jws,json=directSetupAuthorizationJws,proto3" json:"direct_setup_authorization_jws,omitempty"` // Max 8192 ASCII bytes.
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *CreateSessionRequest) Reset() {
@@ -1338,6 +1465,13 @@ func (x *CreateSessionRequest) GetCallerSigningPublicKeySpkiDer() []byte {
 		return x.CallerSigningPublicKeySpkiDer
 	}
 	return nil
+}
+
+func (x *CreateSessionRequest) GetDirectSetupAuthorizationJws() string {
+	if x != nil {
+		return x.DirectSetupAuthorizationJws
+	}
+	return ""
 }
 
 type CreateSessionResponse struct {
@@ -1611,11 +1745,77 @@ func (x *PresenceOfferAcknowledgement) GetSessionId() string {
 	return ""
 }
 
+// The agent will not serve an offer it received on this stream. It replaces the
+// acknowledgement, or follows it when the agent finds the reason only after
+// acknowledging (a failed dial, a full session limit). The agent has not joined
+// the session and will not.
+type PresenceOfferRefusal struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	OfferId       string                 `protobuf:"bytes,1,opt,name=offer_id,json=offerId,proto3" json:"offer_id,omitempty"`       // Exact opaque offer_id received from broker, 1..128 bytes.
+	SessionId     string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"` // Exact opaque session_id in that offer, 1..128 bytes.
+	Reason        SessionRefusalReason   `protobuf:"varint,3,opt,name=reason,proto3,enum=wendycloud.tunnel.v2.SessionRefusalReason" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PresenceOfferRefusal) Reset() {
+	*x = PresenceOfferRefusal{}
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PresenceOfferRefusal) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PresenceOfferRefusal) ProtoMessage() {}
+
+func (x *PresenceOfferRefusal) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PresenceOfferRefusal.ProtoReflect.Descriptor instead.
+func (*PresenceOfferRefusal) Descriptor() ([]byte, []int) {
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *PresenceOfferRefusal) GetOfferId() string {
+	if x != nil {
+		return x.OfferId
+	}
+	return ""
+}
+
+func (x *PresenceOfferRefusal) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *PresenceOfferRefusal) GetReason() SessionRefusalReason {
+	if x != nil {
+		return x.Reason
+	}
+	return SessionRefusalReason_SESSION_REFUSAL_REASON_UNSPECIFIED
+}
+
 type RegisterPresenceRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// State machine: first open, then exactly one proof, then zero or more
-	// renewals and offer acknowledgements. Traffic in any other order closes the
-	// stream. Acknowledgements are valid only after PresenceAccepted.
+	// renewals, offer acknowledgements and offer refusals. Traffic in any other
+	// order closes the stream. Acknowledgements are valid only after
+	// PresenceAccepted; refusals only after a PresenceAccepted that sets
+	// offer_refusal_supported.
 	//
 	// Types that are valid to be assigned to Message:
 	//
@@ -1623,6 +1823,7 @@ type RegisterPresenceRequest struct {
 	//	*RegisterPresenceRequest_Proof
 	//	*RegisterPresenceRequest_Renewal
 	//	*RegisterPresenceRequest_OfferAcknowledgement
+	//	*RegisterPresenceRequest_OfferRefusal
 	Message       isRegisterPresenceRequest_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1630,7 +1831,7 @@ type RegisterPresenceRequest struct {
 
 func (x *RegisterPresenceRequest) Reset() {
 	*x = RegisterPresenceRequest{}
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[19]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1642,7 +1843,7 @@ func (x *RegisterPresenceRequest) String() string {
 func (*RegisterPresenceRequest) ProtoMessage() {}
 
 func (x *RegisterPresenceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[19]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1655,7 +1856,7 @@ func (x *RegisterPresenceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterPresenceRequest.ProtoReflect.Descriptor instead.
 func (*RegisterPresenceRequest) Descriptor() ([]byte, []int) {
-	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{19}
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *RegisterPresenceRequest) GetMessage() isRegisterPresenceRequest_Message {
@@ -1701,6 +1902,15 @@ func (x *RegisterPresenceRequest) GetOfferAcknowledgement() *PresenceOfferAcknow
 	return nil
 }
 
+func (x *RegisterPresenceRequest) GetOfferRefusal() *PresenceOfferRefusal {
+	if x != nil {
+		if x, ok := x.Message.(*RegisterPresenceRequest_OfferRefusal); ok {
+			return x.OfferRefusal
+		}
+	}
+	return nil
+}
+
 type isRegisterPresenceRequest_Message interface {
 	isRegisterPresenceRequest_Message()
 }
@@ -1721,6 +1931,11 @@ type RegisterPresenceRequest_OfferAcknowledgement struct {
 	OfferAcknowledgement *PresenceOfferAcknowledgement `protobuf:"bytes,4,opt,name=offer_acknowledgement,json=offerAcknowledgement,proto3,oneof"`
 }
 
+type RegisterPresenceRequest_OfferRefusal struct {
+	// Field 16: 5..15 stay reserved (buf breaking forbids un-reserving them).
+	OfferRefusal *PresenceOfferRefusal `protobuf:"bytes,16,opt,name=offer_refusal,json=offerRefusal,proto3,oneof"`
+}
+
 func (*RegisterPresenceRequest_Open) isRegisterPresenceRequest_Message() {}
 
 func (*RegisterPresenceRequest_Proof) isRegisterPresenceRequest_Message() {}
@@ -1729,18 +1944,22 @@ func (*RegisterPresenceRequest_Renewal) isRegisterPresenceRequest_Message() {}
 
 func (*RegisterPresenceRequest_OfferAcknowledgement) isRegisterPresenceRequest_Message() {}
 
+func (*RegisterPresenceRequest_OfferRefusal) isRegisterPresenceRequest_Message() {}
+
 type BrokerChallenge struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ChallengeId   []byte                 `protobuf:"bytes,1,opt,name=challenge_id,json=challengeId,proto3" json:"challenge_id,omitempty"` // Fresh random 16 bytes, unique for this stream.
-	Nonce         []byte                 `protobuf:"bytes,2,opt,name=nonce,proto3" json:"nonce,omitempty"`                                // Fresh random 32 bytes.
-	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`       // At most 30 seconds after issue.
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	ChallengeId []byte                 `protobuf:"bytes,1,opt,name=challenge_id,json=challengeId,proto3" json:"challenge_id,omitempty"` // Fresh random 16 bytes, unique for this stream.
+	Nonce       []byte                 `protobuf:"bytes,2,opt,name=nonce,proto3" json:"nonce,omitempty"`                                // Fresh random 32 bytes.
+	ExpiresAt   *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`       // At most 30 seconds after issue.
+	// JoinSession only. The broker supports direct setup for this reservation.
+	DirectSetupSupported bool `protobuf:"varint,16,opt,name=direct_setup_supported,json=directSetupSupported,proto3" json:"direct_setup_supported,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *BrokerChallenge) Reset() {
 	*x = BrokerChallenge{}
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[20]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1752,7 +1971,7 @@ func (x *BrokerChallenge) String() string {
 func (*BrokerChallenge) ProtoMessage() {}
 
 func (x *BrokerChallenge) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[20]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1765,7 +1984,7 @@ func (x *BrokerChallenge) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BrokerChallenge.ProtoReflect.Descriptor instead.
 func (*BrokerChallenge) Descriptor() ([]byte, []int) {
-	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{20}
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *BrokerChallenge) GetChallengeId() []byte {
@@ -1789,17 +2008,29 @@ func (x *BrokerChallenge) GetExpiresAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *BrokerChallenge) GetDirectSetupSupported() bool {
+	if x != nil {
+		return x.DirectSetupSupported
+	}
+	return false
+}
+
 type PresenceAccepted struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	LeaseExpiresAt *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=lease_expires_at,json=leaseExpiresAt,proto3" json:"lease_expires_at,omitempty"` // Signed lease exp.
 	RenewBy        *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=renew_by,json=renewBy,proto3" json:"renew_by,omitempty"`                        // Advisory; never extends exp.
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// True when this broker accepts PresenceOfferRefusal on this stream. A broker
+	// that predates the message closes the stream on it as invalid message
+	// order, so an agent MUST NOT send a refusal unless this is true.
+	// Field 16: 3..15 stay reserved (buf breaking forbids un-reserving them).
+	OfferRefusalSupported bool `protobuf:"varint,16,opt,name=offer_refusal_supported,json=offerRefusalSupported,proto3" json:"offer_refusal_supported,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *PresenceAccepted) Reset() {
 	*x = PresenceAccepted{}
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[21]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1811,7 +2042,7 @@ func (x *PresenceAccepted) String() string {
 func (*PresenceAccepted) ProtoMessage() {}
 
 func (x *PresenceAccepted) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[21]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1824,7 +2055,7 @@ func (x *PresenceAccepted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PresenceAccepted.ProtoReflect.Descriptor instead.
 func (*PresenceAccepted) Descriptor() ([]byte, []int) {
-	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{21}
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *PresenceAccepted) GetLeaseExpiresAt() *timestamppb.Timestamp {
@@ -1841,6 +2072,13 @@ func (x *PresenceAccepted) GetRenewBy() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *PresenceAccepted) GetOfferRefusalSupported() bool {
+	if x != nil {
+		return x.OfferRefusalSupported
+	}
+	return false
+}
+
 type PresenceRenewed struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	LeaseExpiresAt *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=lease_expires_at,json=leaseExpiresAt,proto3" json:"lease_expires_at,omitempty"`
@@ -1851,7 +2089,7 @@ type PresenceRenewed struct {
 
 func (x *PresenceRenewed) Reset() {
 	*x = PresenceRenewed{}
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[22]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1863,7 +2101,7 @@ func (x *PresenceRenewed) String() string {
 func (*PresenceRenewed) ProtoMessage() {}
 
 func (x *PresenceRenewed) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[22]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1876,7 +2114,7 @@ func (x *PresenceRenewed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PresenceRenewed.ProtoReflect.Descriptor instead.
 func (*PresenceRenewed) Descriptor() ([]byte, []int) {
-	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{22}
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *PresenceRenewed) GetLeaseExpiresAt() *timestamppb.Timestamp {
@@ -1910,7 +2148,7 @@ type SessionOffer struct {
 
 func (x *SessionOffer) Reset() {
 	*x = SessionOffer{}
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[23]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1922,7 +2160,7 @@ func (x *SessionOffer) String() string {
 func (*SessionOffer) ProtoMessage() {}
 
 func (x *SessionOffer) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[23]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1935,7 +2173,7 @@ func (x *SessionOffer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionOffer.ProtoReflect.Descriptor instead.
 func (*SessionOffer) Descriptor() ([]byte, []int) {
-	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{23}
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *SessionOffer) GetSessionGrantJws() string {
@@ -1976,7 +2214,7 @@ type PresenceOfferAcknowledged struct {
 
 func (x *PresenceOfferAcknowledged) Reset() {
 	*x = PresenceOfferAcknowledged{}
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[24]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1988,7 +2226,7 @@ func (x *PresenceOfferAcknowledged) String() string {
 func (*PresenceOfferAcknowledged) ProtoMessage() {}
 
 func (x *PresenceOfferAcknowledged) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[24]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2001,7 +2239,7 @@ func (x *PresenceOfferAcknowledged) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PresenceOfferAcknowledged.ProtoReflect.Descriptor instead.
 func (*PresenceOfferAcknowledged) Descriptor() ([]byte, []int) {
-	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{24}
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *PresenceOfferAcknowledged) GetOfferId() string {
@@ -2037,7 +2275,7 @@ type RegisterPresenceResponse struct {
 
 func (x *RegisterPresenceResponse) Reset() {
 	*x = RegisterPresenceResponse{}
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[25]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2049,7 +2287,7 @@ func (x *RegisterPresenceResponse) String() string {
 func (*RegisterPresenceResponse) ProtoMessage() {}
 
 func (x *RegisterPresenceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[25]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2062,7 +2300,7 @@ func (x *RegisterPresenceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterPresenceResponse.ProtoReflect.Descriptor instead.
 func (*RegisterPresenceResponse) Descriptor() ([]byte, []int) {
-	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{25}
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *RegisterPresenceResponse) GetMessage() isRegisterPresenceResponse_Message {
@@ -2161,7 +2399,7 @@ type JoinOpen struct {
 
 func (x *JoinOpen) Reset() {
 	*x = JoinOpen{}
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[26]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2173,7 +2411,7 @@ func (x *JoinOpen) String() string {
 func (*JoinOpen) ProtoMessage() {}
 
 func (x *JoinOpen) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[26]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2186,7 +2424,7 @@ func (x *JoinOpen) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinOpen.ProtoReflect.Descriptor instead.
 func (*JoinOpen) Descriptor() ([]byte, []int) {
-	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{26}
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *JoinOpen) GetSessionGrantJws() string {
@@ -2204,16 +2442,18 @@ func (x *JoinOpen) GetRole() JoinRole {
 }
 
 type JoinProof struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ChallengeId   []byte                 `protobuf:"bytes,1,opt,name=challenge_id,json=challengeId,proto3" json:"challenge_id,omitempty"` // Exact 16-byte challenge identifier.
-	Signature     []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"`                        // Raw 64-byte P-256 ECDSA r || s.
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	ChallengeId []byte                 `protobuf:"bytes,1,opt,name=challenge_id,json=challengeId,proto3" json:"challenge_id,omitempty"` // Exact 16-byte challenge identifier.
+	Signature   []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"`                        // Raw 64-byte P-256 ECDSA r || s.
+	// Presence signals peer support. Both peers must supply a valid extension.
+	Direct        *DirectJoinProof `protobuf:"bytes,16,opt,name=direct,proto3" json:"direct,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *JoinProof) Reset() {
 	*x = JoinProof{}
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[27]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2225,7 +2465,7 @@ func (x *JoinProof) String() string {
 func (*JoinProof) ProtoMessage() {}
 
 func (x *JoinProof) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[27]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2238,7 +2478,7 @@ func (x *JoinProof) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinProof.ProtoReflect.Descriptor instead.
 func (*JoinProof) Descriptor() ([]byte, []int) {
-	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{27}
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *JoinProof) GetChallengeId() []byte {
@@ -2253,6 +2493,453 @@ func (x *JoinProof) GetSignature() []byte {
 		return x.Signature
 	}
 	return nil
+}
+
+func (x *JoinProof) GetDirect() *DirectJoinProof {
+	if x != nil {
+		return x.Direct
+	}
+	return nil
+}
+
+// Optional JoinProof extension. The ordinary JoinProof is still mandatory.
+// Encoding, state machine and UDP profile are in conformance/tunnel/direct-connection.md.
+type DirectJoinProof struct {
+	state                        protoimpl.MessageState `protogen:"open.v1"`
+	KeyAgreementPublicKeySpkiDer []byte                 `protobuf:"bytes,1,opt,name=key_agreement_public_key_spki_der,json=keyAgreementPublicKeySpkiDer,proto3" json:"key_agreement_public_key_spki_der,omitempty"` // Canonical P-256 DER, max 256 bytes.
+	Signature                    []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"`                                                                                   // Raw 64-byte P-256 ECDSA r || s using the ordinary proof key.
+	unknownFields                protoimpl.UnknownFields
+	sizeCache                    protoimpl.SizeCache
+}
+
+func (x *DirectJoinProof) Reset() {
+	*x = DirectJoinProof{}
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DirectJoinProof) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DirectJoinProof) ProtoMessage() {}
+
+func (x *DirectJoinProof) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DirectJoinProof.ProtoReflect.Descriptor instead.
+func (*DirectJoinProof) Descriptor() ([]byte, []int) {
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *DirectJoinProof) GetKeyAgreementPublicKeySpkiDer() []byte {
+	if x != nil {
+		return x.KeyAgreementPublicKeySpkiDer
+	}
+	return nil
+}
+
+func (x *DirectJoinProof) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+type DirectUdpEndpoint struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Ip            []byte                 `protobuf:"bytes,1,opt,name=ip,proto3" json:"ip,omitempty"`      // Exactly 4 IPv4 or 16 IPv6 network-order bytes.
+	Port          uint32                 `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"` // 1..65535.
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DirectUdpEndpoint) Reset() {
+	*x = DirectUdpEndpoint{}
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DirectUdpEndpoint) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DirectUdpEndpoint) ProtoMessage() {}
+
+func (x *DirectUdpEndpoint) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DirectUdpEndpoint.ProtoReflect.Descriptor instead.
+func (*DirectUdpEndpoint) Descriptor() ([]byte, []int) {
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *DirectUdpEndpoint) GetIp() []byte {
+	if x != nil {
+		return x.Ip
+	}
+	return nil
+}
+
+func (x *DirectUdpEndpoint) GetPort() uint32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+type DirectSetupStart struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AttemptId     []byte                 `protobuf:"bytes,1,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`          // Shared across both roles, exactly 16 random bytes.
+	StunServer    *DirectUdpEndpoint     `protobuf:"bytes,2,opt,name=stun_server,json=stunServer,proto3" json:"stun_server,omitempty"`       // Public STUN service endpoint.
+	StunUsername  []byte                 `protobuf:"bytes,3,opt,name=stun_username,json=stunUsername,proto3" json:"stun_username,omitempty"` // Exactly 16 random bytes, unique per role and attempt.
+	StunPassword  []byte                 `protobuf:"bytes,4,opt,name=stun_password,json=stunPassword,proto3" json:"stun_password,omitempty"` // Exactly 32 random bytes, unique per role and attempt.
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DirectSetupStart) Reset() {
+	*x = DirectSetupStart{}
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DirectSetupStart) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DirectSetupStart) ProtoMessage() {}
+
+func (x *DirectSetupStart) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DirectSetupStart.ProtoReflect.Descriptor instead.
+func (*DirectSetupStart) Descriptor() ([]byte, []int) {
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *DirectSetupStart) GetAttemptId() []byte {
+	if x != nil {
+		return x.AttemptId
+	}
+	return nil
+}
+
+func (x *DirectSetupStart) GetStunServer() *DirectUdpEndpoint {
+	if x != nil {
+		return x.StunServer
+	}
+	return nil
+}
+
+func (x *DirectSetupStart) GetStunUsername() []byte {
+	if x != nil {
+		return x.StunUsername
+	}
+	return nil
+}
+
+func (x *DirectSetupStart) GetStunPassword() []byte {
+	if x != nil {
+		return x.StunPassword
+	}
+	return nil
+}
+
+// Canonically encoded HPKE plaintext. Role order is always caller, agent.
+type DirectPeerEndpoints struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Caller        *DirectUdpEndpoint     `protobuf:"bytes,1,opt,name=caller,proto3" json:"caller,omitempty"`
+	Agent         *DirectUdpEndpoint     `protobuf:"bytes,2,opt,name=agent,proto3" json:"agent,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DirectPeerEndpoints) Reset() {
+	*x = DirectPeerEndpoints{}
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DirectPeerEndpoints) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DirectPeerEndpoints) ProtoMessage() {}
+
+func (x *DirectPeerEndpoints) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DirectPeerEndpoints.ProtoReflect.Descriptor instead.
+func (*DirectPeerEndpoints) Descriptor() ([]byte, []int) {
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *DirectPeerEndpoints) GetCaller() *DirectUdpEndpoint {
+	if x != nil {
+		return x.Caller
+	}
+	return nil
+}
+
+func (x *DirectPeerEndpoints) GetAgent() *DirectUdpEndpoint {
+	if x != nil {
+		return x.Agent
+	}
+	return nil
+}
+
+// An authenticated JoinSession delivers this envelope to its intended role.
+// Info and AAD are reconstructed locally. The original offer is sealed separately.
+type DirectPeerEnvelope struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	AttemptId       []byte                 `protobuf:"bytes,1,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
+	Suite           HpkeSuite              `protobuf:"varint,2,opt,name=suite,proto3,enum=wendycloud.tunnel.v2.HpkeSuite" json:"suite,omitempty"`
+	EncapsulatedKey []byte                 `protobuf:"bytes,3,opt,name=encapsulated_key,json=encapsulatedKey,proto3" json:"encapsulated_key,omitempty"` // 65-byte uncompressed P-256 KEM public key.
+	Ciphertext      []byte                 `protobuf:"bytes,4,opt,name=ciphertext,proto3" json:"ciphertext,omitempty"`                                  // 36..64 bytes including the AES-GCM tag.
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *DirectPeerEnvelope) Reset() {
+	*x = DirectPeerEnvelope{}
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DirectPeerEnvelope) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DirectPeerEnvelope) ProtoMessage() {}
+
+func (x *DirectPeerEnvelope) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DirectPeerEnvelope.ProtoReflect.Descriptor instead.
+func (*DirectPeerEnvelope) Descriptor() ([]byte, []int) {
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *DirectPeerEnvelope) GetAttemptId() []byte {
+	if x != nil {
+		return x.AttemptId
+	}
+	return nil
+}
+
+func (x *DirectPeerEnvelope) GetSuite() HpkeSuite {
+	if x != nil {
+		return x.Suite
+	}
+	return HpkeSuite_HPKE_SUITE_UNSPECIFIED
+}
+
+func (x *DirectPeerEnvelope) GetEncapsulatedKey() []byte {
+	if x != nil {
+		return x.EncapsulatedKey
+	}
+	return nil
+}
+
+func (x *DirectPeerEnvelope) GetCiphertext() []byte {
+	if x != nil {
+		return x.Ciphertext
+	}
+	return nil
+}
+
+type DirectSetupStatus struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	AttemptId []byte                 `protobuf:"bytes,1,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
+	// Types that are valid to be assigned to Result:
+	//
+	//	*DirectSetupStatus_QuicBinding
+	//	*DirectSetupStatus_Failed
+	Result        isDirectSetupStatus_Result `protobuf_oneof:"result"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DirectSetupStatus) Reset() {
+	*x = DirectSetupStatus{}
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DirectSetupStatus) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DirectSetupStatus) ProtoMessage() {}
+
+func (x *DirectSetupStatus) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DirectSetupStatus.ProtoReflect.Descriptor instead.
+func (*DirectSetupStatus) Descriptor() ([]byte, []int) {
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *DirectSetupStatus) GetAttemptId() []byte {
+	if x != nil {
+		return x.AttemptId
+	}
+	return nil
+}
+
+func (x *DirectSetupStatus) GetResult() isDirectSetupStatus_Result {
+	if x != nil {
+		return x.Result
+	}
+	return nil
+}
+
+func (x *DirectSetupStatus) GetQuicBinding() []byte {
+	if x != nil {
+		if x, ok := x.Result.(*DirectSetupStatus_QuicBinding); ok {
+			return x.QuicBinding
+		}
+	}
+	return nil
+}
+
+func (x *DirectSetupStatus) GetFailed() bool {
+	if x != nil {
+		if x, ok := x.Result.(*DirectSetupStatus_Failed); ok {
+			return x.Failed
+		}
+	}
+	return false
+}
+
+type isDirectSetupStatus_Result interface {
+	isDirectSetupStatus_Result()
+}
+
+type DirectSetupStatus_QuicBinding struct {
+	QuicBinding []byte `protobuf:"bytes,2,opt,name=quic_binding,json=quicBinding,proto3,oneof"` // Exactly 32 bytes from the QUIC TLS exporter.
+}
+
+type DirectSetupStatus_Failed struct {
+	Failed bool `protobuf:"varint,3,opt,name=failed,proto3,oneof"` // Must be true.
+}
+
+func (*DirectSetupStatus_QuicBinding) isDirectSetupStatus_Result() {}
+
+func (*DirectSetupStatus_Failed) isDirectSetupStatus_Result() {}
+
+// The broker sends one authoritative decision on both negotiated joins.
+type DirectRouteSelection struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AttemptId     []byte                 `protobuf:"bytes,1,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
+	Route         DirectRoute            `protobuf:"varint,2,opt,name=route,proto3,enum=wendycloud.tunnel.v2.DirectRoute" json:"route,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DirectRouteSelection) Reset() {
+	*x = DirectRouteSelection{}
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DirectRouteSelection) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DirectRouteSelection) ProtoMessage() {}
+
+func (x *DirectRouteSelection) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DirectRouteSelection.ProtoReflect.Descriptor instead.
+func (*DirectRouteSelection) Descriptor() ([]byte, []int) {
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *DirectRouteSelection) GetAttemptId() []byte {
+	if x != nil {
+		return x.AttemptId
+	}
+	return nil
+}
+
+func (x *DirectRouteSelection) GetRoute() DirectRoute {
+	if x != nil {
+		return x.Route
+	}
+	return DirectRoute_DIRECT_ROUTE_UNSPECIFIED
 }
 
 type TunnelFrame struct {
@@ -2271,7 +2958,7 @@ type TunnelFrame struct {
 
 func (x *TunnelFrame) Reset() {
 	*x = TunnelFrame{}
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[28]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2283,7 +2970,7 @@ func (x *TunnelFrame) String() string {
 func (*TunnelFrame) ProtoMessage() {}
 
 func (x *TunnelFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[28]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2296,7 +2983,7 @@ func (x *TunnelFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TunnelFrame.ProtoReflect.Descriptor instead.
 func (*TunnelFrame) Descriptor() ([]byte, []int) {
-	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{28}
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *TunnelFrame) GetFrame() isTunnelFrame_Frame {
@@ -2410,7 +3097,7 @@ type TunnelDatagram struct {
 
 func (x *TunnelDatagram) Reset() {
 	*x = TunnelDatagram{}
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[29]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2422,7 +3109,7 @@ func (x *TunnelDatagram) String() string {
 func (*TunnelDatagram) ProtoMessage() {}
 
 func (x *TunnelDatagram) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[29]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2435,7 +3122,7 @@ func (x *TunnelDatagram) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TunnelDatagram.ProtoReflect.Descriptor instead.
 func (*TunnelDatagram) Descriptor() ([]byte, []int) {
-	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{29}
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *TunnelDatagram) GetFlowId() uint32 {
@@ -2471,7 +3158,7 @@ type IcmpEchoRequest struct {
 
 func (x *IcmpEchoRequest) Reset() {
 	*x = IcmpEchoRequest{}
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[30]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2483,7 +3170,7 @@ func (x *IcmpEchoRequest) String() string {
 func (*IcmpEchoRequest) ProtoMessage() {}
 
 func (x *IcmpEchoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[30]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2496,7 +3183,7 @@ func (x *IcmpEchoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IcmpEchoRequest.ProtoReflect.Descriptor instead.
 func (*IcmpEchoRequest) Descriptor() ([]byte, []int) {
-	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{30}
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *IcmpEchoRequest) GetIdentifier() uint32 {
@@ -2540,7 +3227,7 @@ type IcmpEchoReply struct {
 
 func (x *IcmpEchoReply) Reset() {
 	*x = IcmpEchoReply{}
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[31]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2552,7 +3239,7 @@ func (x *IcmpEchoReply) String() string {
 func (*IcmpEchoReply) ProtoMessage() {}
 
 func (x *IcmpEchoReply) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[31]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2565,7 +3252,7 @@ func (x *IcmpEchoReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IcmpEchoReply.ProtoReflect.Descriptor instead.
 func (*IcmpEchoReply) Descriptor() ([]byte, []int) {
-	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{31}
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *IcmpEchoReply) GetIdentifier() uint32 {
@@ -2605,14 +3292,15 @@ func (x *IcmpEchoReply) GetAgentUnixNs() uint64 {
 
 type JoinSessionRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// State machine: exactly one open, exactly one proof after challenge, then
-	// frames only after JoinAccepted. A proof message carries no frame.
+	// Exactly one open, one proof after challenge, then messages after
+	// JoinAccepted. Negotiated direct setup gates frames on the route decision.
 	//
 	// Types that are valid to be assigned to Message:
 	//
 	//	*JoinSessionRequest_Open
 	//	*JoinSessionRequest_Proof
 	//	*JoinSessionRequest_Frame
+	//	*JoinSessionRequest_DirectStatus
 	Message       isJoinSessionRequest_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2620,7 +3308,7 @@ type JoinSessionRequest struct {
 
 func (x *JoinSessionRequest) Reset() {
 	*x = JoinSessionRequest{}
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[32]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2632,7 +3320,7 @@ func (x *JoinSessionRequest) String() string {
 func (*JoinSessionRequest) ProtoMessage() {}
 
 func (x *JoinSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[32]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2645,7 +3333,7 @@ func (x *JoinSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinSessionRequest.ProtoReflect.Descriptor instead.
 func (*JoinSessionRequest) Descriptor() ([]byte, []int) {
-	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{32}
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *JoinSessionRequest) GetMessage() isJoinSessionRequest_Message {
@@ -2682,6 +3370,15 @@ func (x *JoinSessionRequest) GetFrame() *TunnelFrame {
 	return nil
 }
 
+func (x *JoinSessionRequest) GetDirectStatus() *DirectSetupStatus {
+	if x != nil {
+		if x, ok := x.Message.(*JoinSessionRequest_DirectStatus); ok {
+			return x.DirectStatus
+		}
+	}
+	return nil
+}
+
 type isJoinSessionRequest_Message interface {
 	isJoinSessionRequest_Message()
 }
@@ -2698,23 +3395,30 @@ type JoinSessionRequest_Frame struct {
 	Frame *TunnelFrame `protobuf:"bytes,3,opt,name=frame,proto3,oneof"`
 }
 
+type JoinSessionRequest_DirectStatus struct {
+	DirectStatus *DirectSetupStatus `protobuf:"bytes,16,opt,name=direct_status,json=directStatus,proto3,oneof"`
+}
+
 func (*JoinSessionRequest_Open) isJoinSessionRequest_Message() {}
 
 func (*JoinSessionRequest_Proof) isJoinSessionRequest_Message() {}
 
 func (*JoinSessionRequest_Frame) isJoinSessionRequest_Message() {}
 
+func (*JoinSessionRequest_DirectStatus) isJoinSessionRequest_Message() {}
+
 type JoinAccepted struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Role           JoinRole               `protobuf:"varint,1,opt,name=role,proto3,enum=wendycloud.tunnel.v2.JoinRole" json:"role,omitempty"`
 	RelayExpiresAt *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=relay_expires_at,json=relayExpiresAt,proto3" json:"relay_expires_at,omitempty"` // Exact grant relay_exp.
+	Direct         *DirectSetupStart      `protobuf:"bytes,16,opt,name=direct,proto3" json:"direct,omitempty"`                                        // Present on both joins or neither.
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
 
 func (x *JoinAccepted) Reset() {
 	*x = JoinAccepted{}
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[33]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2726,7 +3430,7 @@ func (x *JoinAccepted) String() string {
 func (*JoinAccepted) ProtoMessage() {}
 
 func (x *JoinAccepted) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[33]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2739,7 +3443,7 @@ func (x *JoinAccepted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinAccepted.ProtoReflect.Descriptor instead.
 func (*JoinAccepted) Descriptor() ([]byte, []int) {
-	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{33}
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *JoinAccepted) GetRole() JoinRole {
@@ -2756,6 +3460,63 @@ func (x *JoinAccepted) GetRelayExpiresAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *JoinAccepted) GetDirect() *DirectSetupStart {
+	if x != nil {
+		return x.Direct
+	}
+	return nil
+}
+
+// Sent to the caller in place of JoinAccepted when the agent refused the
+// session's offer (PresenceOfferRefusal). Broker sends it only after it has
+// verified that stream's caller JoinProof, whether the refusal arrived before
+// or after the caller joined, and then ends the stream with
+// FAILED_PRECONDITION. It is the last message on the stream. A caller that
+// predates this message fails the join on an unknown response.
+type SessionRefused struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Reason        SessionRefusalReason   `protobuf:"varint,1,opt,name=reason,proto3,enum=wendycloud.tunnel.v2.SessionRefusalReason" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionRefused) Reset() {
+	*x = SessionRefused{}
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionRefused) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionRefused) ProtoMessage() {}
+
+func (x *SessionRefused) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionRefused.ProtoReflect.Descriptor instead.
+func (*SessionRefused) Descriptor() ([]byte, []int) {
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *SessionRefused) GetReason() SessionRefusalReason {
+	if x != nil {
+		return x.Reason
+	}
+	return SessionRefusalReason_SESSION_REFUSAL_REASON_UNSPECIFIED
+}
+
 type JoinSessionResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Message:
@@ -2763,6 +3524,9 @@ type JoinSessionResponse struct {
 	//	*JoinSessionResponse_Challenge
 	//	*JoinSessionResponse_Accepted
 	//	*JoinSessionResponse_Frame
+	//	*JoinSessionResponse_Refused
+	//	*JoinSessionResponse_DirectPeer
+	//	*JoinSessionResponse_DirectRoute
 	Message       isJoinSessionResponse_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2770,7 +3534,7 @@ type JoinSessionResponse struct {
 
 func (x *JoinSessionResponse) Reset() {
 	*x = JoinSessionResponse{}
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[34]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2782,7 +3546,7 @@ func (x *JoinSessionResponse) String() string {
 func (*JoinSessionResponse) ProtoMessage() {}
 
 func (x *JoinSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[34]
+	mi := &file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2795,7 +3559,7 @@ func (x *JoinSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinSessionResponse.ProtoReflect.Descriptor instead.
 func (*JoinSessionResponse) Descriptor() ([]byte, []int) {
-	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{34}
+	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *JoinSessionResponse) GetMessage() isJoinSessionResponse_Message {
@@ -2832,6 +3596,33 @@ func (x *JoinSessionResponse) GetFrame() *TunnelFrame {
 	return nil
 }
 
+func (x *JoinSessionResponse) GetRefused() *SessionRefused {
+	if x != nil {
+		if x, ok := x.Message.(*JoinSessionResponse_Refused); ok {
+			return x.Refused
+		}
+	}
+	return nil
+}
+
+func (x *JoinSessionResponse) GetDirectPeer() *DirectPeerEnvelope {
+	if x != nil {
+		if x, ok := x.Message.(*JoinSessionResponse_DirectPeer); ok {
+			return x.DirectPeer
+		}
+	}
+	return nil
+}
+
+func (x *JoinSessionResponse) GetDirectRoute() *DirectRouteSelection {
+	if x != nil {
+		if x, ok := x.Message.(*JoinSessionResponse_DirectRoute); ok {
+			return x.DirectRoute
+		}
+	}
+	return nil
+}
+
 type isJoinSessionResponse_Message interface {
 	isJoinSessionResponse_Message()
 }
@@ -2848,11 +3639,30 @@ type JoinSessionResponse_Frame struct {
 	Frame *TunnelFrame `protobuf:"bytes,3,opt,name=frame,proto3,oneof"`
 }
 
+type JoinSessionResponse_Refused struct {
+	// Field 16: 4..15 stay reserved (buf breaking forbids un-reserving them).
+	Refused *SessionRefused `protobuf:"bytes,16,opt,name=refused,proto3,oneof"`
+}
+
+type JoinSessionResponse_DirectPeer struct {
+	DirectPeer *DirectPeerEnvelope `protobuf:"bytes,17,opt,name=direct_peer,json=directPeer,proto3,oneof"`
+}
+
+type JoinSessionResponse_DirectRoute struct {
+	DirectRoute *DirectRouteSelection `protobuf:"bytes,18,opt,name=direct_route,json=directRoute,proto3,oneof"`
+}
+
 func (*JoinSessionResponse_Challenge) isJoinSessionResponse_Message() {}
 
 func (*JoinSessionResponse_Accepted) isJoinSessionResponse_Message() {}
 
 func (*JoinSessionResponse_Frame) isJoinSessionResponse_Message() {}
+
+func (*JoinSessionResponse_Refused) isJoinSessionResponse_Message() {}
+
+func (*JoinSessionResponse_DirectPeer) isJoinSessionResponse_Message() {}
+
+func (*JoinSessionResponse_DirectRoute) isJoinSessionResponse_Message() {}
 
 var File_wendycloud_tunnel_v2_tunnel_proto protoreflect.FileDescriptor
 
@@ -2946,12 +3756,13 @@ const file_wendycloud_tunnel_v2_tunnel_proto_rawDesc = "" +
 	"\x03aad\x18\x04 \x01(\fR\x03aad\x12\x1e\n" +
 	"\n" +
 	"ciphertext\x18\x05 \x01(\fR\n" +
-	"ciphertextJ\x04\b\x06\x10\x10\"\xc5\x02\n" +
+	"ciphertextJ\x04\b\x06\x10\x10\"\x8a\x03\n" +
 	"\x14CreateSessionRequest\x12*\n" +
 	"\x11session_grant_jws\x18\x01 \x01(\tR\x0fsessionGrantJws\x12t\n" +
 	"\x1aencrypted_dial_instruction\x18\x02 \x01(\v26.wendycloud.tunnel.v2.EncryptedDialInstructionEnvelopeR\x18encryptedDialInstruction\x12:\n" +
 	"\x19principal_attestation_jws\x18\x03 \x01(\tR\x17principalAttestationJws\x12I\n" +
-	"\"caller_signing_public_key_spki_der\x18\x04 \x01(\fR\x1dcallerSigningPublicKeySpkiDerJ\x04\b\x05\x10\x10\"\x97\x01\n" +
+	"\"caller_signing_public_key_spki_der\x18\x04 \x01(\fR\x1dcallerSigningPublicKeySpkiDer\x12C\n" +
+	"\x1edirect_setup_authorization_jws\x18\x10 \x01(\tR\x1bdirectSetupAuthorizationJwsJ\x04\b\x05\x10\x10\"\x97\x01\n" +
 	"\x15CreateSessionResponse\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x128\n" +
@@ -2969,21 +3780,29 @@ const file_wendycloud_tunnel_v2_tunnel_proto_rawDesc = "" +
 	"\x1cPresenceOfferAcknowledgement\x12\x19\n" +
 	"\boffer_id\x18\x01 \x01(\tR\aofferId\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x02 \x01(\tR\tsessionIdJ\x04\b\x03\x10\x10\"\xcf\x02\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionIdJ\x04\b\x03\x10\x10\"\x9a\x01\n" +
+	"\x14PresenceOfferRefusal\x12\x19\n" +
+	"\boffer_id\x18\x01 \x01(\tR\aofferId\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\x12B\n" +
+	"\x06reason\x18\x03 \x01(\x0e2*.wendycloud.tunnel.v2.SessionRefusalReasonR\x06reasonJ\x04\b\x04\x10\x10\"\xa2\x03\n" +
 	"\x17RegisterPresenceRequest\x128\n" +
 	"\x04open\x18\x01 \x01(\v2\".wendycloud.tunnel.v2.PresenceOpenH\x00R\x04open\x12;\n" +
 	"\x05proof\x18\x02 \x01(\v2#.wendycloud.tunnel.v2.PresenceProofH\x00R\x05proof\x12A\n" +
 	"\arenewal\x18\x03 \x01(\v2%.wendycloud.tunnel.v2.PresenceRenewalH\x00R\arenewal\x12i\n" +
-	"\x15offer_acknowledgement\x18\x04 \x01(\v22.wendycloud.tunnel.v2.PresenceOfferAcknowledgementH\x00R\x14offerAcknowledgementB\t\n" +
-	"\amessageJ\x04\b\x05\x10\x10\"\x8b\x01\n" +
+	"\x15offer_acknowledgement\x18\x04 \x01(\v22.wendycloud.tunnel.v2.PresenceOfferAcknowledgementH\x00R\x14offerAcknowledgement\x12Q\n" +
+	"\roffer_refusal\x18\x10 \x01(\v2*.wendycloud.tunnel.v2.PresenceOfferRefusalH\x00R\fofferRefusalB\t\n" +
+	"\amessageJ\x04\b\x05\x10\x10\"\xc1\x01\n" +
 	"\x0fBrokerChallenge\x12!\n" +
 	"\fchallenge_id\x18\x01 \x01(\fR\vchallengeId\x12\x14\n" +
 	"\x05nonce\x18\x02 \x01(\fR\x05nonce\x129\n" +
 	"\n" +
-	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAtJ\x04\b\x04\x10\x10\"\x95\x01\n" +
+	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x124\n" +
+	"\x16direct_setup_supported\x18\x10 \x01(\bR\x14directSetupSupportedJ\x04\b\x04\x10\x10\"\xcd\x01\n" +
 	"\x10PresenceAccepted\x12D\n" +
 	"\x10lease_expires_at\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x0eleaseExpiresAt\x125\n" +
-	"\brenew_by\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\arenewByJ\x04\b\x03\x10\x10\"\x94\x01\n" +
+	"\brenew_by\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\arenewBy\x126\n" +
+	"\x17offer_refusal_supported\x18\x10 \x01(\bR\x15offerRefusalSupportedJ\x04\b\x03\x10\x10\"\x94\x01\n" +
 	"\x0fPresenceRenewed\x12D\n" +
 	"\x10lease_expires_at\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x0eleaseExpiresAt\x125\n" +
 	"\brenew_by\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\arenewByJ\x04\b\x03\x10\x10\"\xf0\x01\n" +
@@ -3006,10 +3825,45 @@ const file_wendycloud_tunnel_v2_tunnel_proto_rawDesc = "" +
 	"\amessageJ\x04\b\x06\x10\x10\"p\n" +
 	"\bJoinOpen\x12*\n" +
 	"\x11session_grant_jws\x18\x01 \x01(\tR\x0fsessionGrantJws\x122\n" +
-	"\x04role\x18\x02 \x01(\x0e2\x1e.wendycloud.tunnel.v2.JoinRoleR\x04roleJ\x04\b\x03\x10\x10\"R\n" +
+	"\x04role\x18\x02 \x01(\x0e2\x1e.wendycloud.tunnel.v2.JoinRoleR\x04roleJ\x04\b\x03\x10\x10\"\x91\x01\n" +
 	"\tJoinProof\x12!\n" +
 	"\fchallenge_id\x18\x01 \x01(\fR\vchallengeId\x12\x1c\n" +
-	"\tsignature\x18\x02 \x01(\fR\tsignatureJ\x04\b\x03\x10\x10\"\xa9\x02\n" +
+	"\tsignature\x18\x02 \x01(\fR\tsignature\x12=\n" +
+	"\x06direct\x18\x10 \x01(\v2%.wendycloud.tunnel.v2.DirectJoinProofR\x06directJ\x04\b\x03\x10\x10\"x\n" +
+	"\x0fDirectJoinProof\x12G\n" +
+	"!key_agreement_public_key_spki_der\x18\x01 \x01(\fR\x1ckeyAgreementPublicKeySpkiDer\x12\x1c\n" +
+	"\tsignature\x18\x02 \x01(\fR\tsignature\"7\n" +
+	"\x11DirectUdpEndpoint\x12\x0e\n" +
+	"\x02ip\x18\x01 \x01(\fR\x02ip\x12\x12\n" +
+	"\x04port\x18\x02 \x01(\rR\x04port\"\xc5\x01\n" +
+	"\x10DirectSetupStart\x12\x1d\n" +
+	"\n" +
+	"attempt_id\x18\x01 \x01(\fR\tattemptId\x12H\n" +
+	"\vstun_server\x18\x02 \x01(\v2'.wendycloud.tunnel.v2.DirectUdpEndpointR\n" +
+	"stunServer\x12#\n" +
+	"\rstun_username\x18\x03 \x01(\fR\fstunUsername\x12#\n" +
+	"\rstun_password\x18\x04 \x01(\fR\fstunPassword\"\x95\x01\n" +
+	"\x13DirectPeerEndpoints\x12?\n" +
+	"\x06caller\x18\x01 \x01(\v2'.wendycloud.tunnel.v2.DirectUdpEndpointR\x06caller\x12=\n" +
+	"\x05agent\x18\x02 \x01(\v2'.wendycloud.tunnel.v2.DirectUdpEndpointR\x05agent\"\xb5\x01\n" +
+	"\x12DirectPeerEnvelope\x12\x1d\n" +
+	"\n" +
+	"attempt_id\x18\x01 \x01(\fR\tattemptId\x125\n" +
+	"\x05suite\x18\x02 \x01(\x0e2\x1f.wendycloud.tunnel.v2.HpkeSuiteR\x05suite\x12)\n" +
+	"\x10encapsulated_key\x18\x03 \x01(\fR\x0fencapsulatedKey\x12\x1e\n" +
+	"\n" +
+	"ciphertext\x18\x04 \x01(\fR\n" +
+	"ciphertext\"{\n" +
+	"\x11DirectSetupStatus\x12\x1d\n" +
+	"\n" +
+	"attempt_id\x18\x01 \x01(\fR\tattemptId\x12#\n" +
+	"\fquic_binding\x18\x02 \x01(\fH\x00R\vquicBinding\x12\x18\n" +
+	"\x06failed\x18\x03 \x01(\bH\x00R\x06failedB\b\n" +
+	"\x06result\"n\n" +
+	"\x14DirectRouteSelection\x12\x1d\n" +
+	"\n" +
+	"attempt_id\x18\x01 \x01(\fR\tattemptId\x127\n" +
+	"\x05route\x18\x02 \x01(\x0e2!.wendycloud.tunnel.v2.DirectRouteR\x05route\"\xa9\x02\n" +
 	"\vTunnelFrame\x12\x14\n" +
 	"\x04data\x18\x01 \x01(\fH\x00R\x04data\x12\x1f\n" +
 	"\n" +
@@ -3037,19 +3891,27 @@ const file_wendycloud_tunnel_v2_tunnel_proto_rawDesc = "" +
 	"\bsequence\x18\x02 \x01(\rR\bsequence\x12\x18\n" +
 	"\apayload\x18\x03 \x01(\fR\apayload\x12*\n" +
 	"\x11originate_unix_ns\x18\x04 \x01(\x04R\x0foriginateUnixNs\x12\"\n" +
-	"\ragent_unix_ns\x18\x05 \x01(\x04R\vagentUnixNsJ\x04\b\x06\x10\x10\"\xcf\x01\n" +
+	"\ragent_unix_ns\x18\x05 \x01(\x04R\vagentUnixNsJ\x04\b\x06\x10\x10\"\x9f\x02\n" +
 	"\x12JoinSessionRequest\x124\n" +
 	"\x04open\x18\x01 \x01(\v2\x1e.wendycloud.tunnel.v2.JoinOpenH\x00R\x04open\x127\n" +
 	"\x05proof\x18\x02 \x01(\v2\x1f.wendycloud.tunnel.v2.JoinProofH\x00R\x05proof\x129\n" +
-	"\x05frame\x18\x03 \x01(\v2!.wendycloud.tunnel.v2.TunnelFrameH\x00R\x05frameB\t\n" +
-	"\amessageJ\x04\b\x04\x10\x10\"\x8e\x01\n" +
+	"\x05frame\x18\x03 \x01(\v2!.wendycloud.tunnel.v2.TunnelFrameH\x00R\x05frame\x12N\n" +
+	"\rdirect_status\x18\x10 \x01(\v2'.wendycloud.tunnel.v2.DirectSetupStatusH\x00R\fdirectStatusB\t\n" +
+	"\amessageJ\x04\b\x04\x10\x10\"\xce\x01\n" +
 	"\fJoinAccepted\x122\n" +
 	"\x04role\x18\x01 \x01(\x0e2\x1e.wendycloud.tunnel.v2.JoinRoleR\x04role\x12D\n" +
-	"\x10relay_expires_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x0erelayExpiresAtJ\x04\b\x03\x10\x10\"\xea\x01\n" +
+	"\x10relay_expires_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x0erelayExpiresAt\x12>\n" +
+	"\x06direct\x18\x10 \x01(\v2&.wendycloud.tunnel.v2.DirectSetupStartR\x06directJ\x04\b\x03\x10\x10\"Z\n" +
+	"\x0eSessionRefused\x12B\n" +
+	"\x06reason\x18\x01 \x01(\x0e2*.wendycloud.tunnel.v2.SessionRefusalReasonR\x06reasonJ\x04\b\x02\x10\x10\"\xca\x03\n" +
 	"\x13JoinSessionResponse\x12E\n" +
 	"\tchallenge\x18\x01 \x01(\v2%.wendycloud.tunnel.v2.BrokerChallengeH\x00R\tchallenge\x12@\n" +
 	"\baccepted\x18\x02 \x01(\v2\".wendycloud.tunnel.v2.JoinAcceptedH\x00R\baccepted\x129\n" +
-	"\x05frame\x18\x03 \x01(\v2!.wendycloud.tunnel.v2.TunnelFrameH\x00R\x05frameB\t\n" +
+	"\x05frame\x18\x03 \x01(\v2!.wendycloud.tunnel.v2.TunnelFrameH\x00R\x05frame\x12@\n" +
+	"\arefused\x18\x10 \x01(\v2$.wendycloud.tunnel.v2.SessionRefusedH\x00R\arefused\x12K\n" +
+	"\vdirect_peer\x18\x11 \x01(\v2(.wendycloud.tunnel.v2.DirectPeerEnvelopeH\x00R\n" +
+	"directPeer\x12O\n" +
+	"\fdirect_route\x18\x12 \x01(\v2*.wendycloud.tunnel.v2.DirectRouteSelectionH\x00R\vdirectRouteB\t\n" +
 	"\amessageJ\x04\b\x04\x10\x10*f\n" +
 	"\tHpkeSuite\x12\x1a\n" +
 	"\x16HPKE_SUITE_UNSPECIFIED\x10\x00\x12=\n" +
@@ -3062,11 +3924,21 @@ const file_wendycloud_tunnel_v2_tunnel_proto_rawDesc = "" +
 	"\x19SESSION_STATE_UNSPECIFIED\x10\x00\x12'\n" +
 	"#SESSION_STATE_WAITING_FOR_ENDPOINTS\x10\x01\x12\x18\n" +
 	"\x14SESSION_STATE_ACTIVE\x10\x02\x12\x1a\n" +
-	"\x16SESSION_STATE_TERMINAL\x10\x03*P\n" +
+	"\x16SESSION_STATE_TERMINAL\x10\x03*\xd9\x01\n" +
+	"\x14SessionRefusalReason\x12&\n" +
+	"\"SESSION_REFUSAL_REASON_UNSPECIFIED\x10\x00\x12 \n" +
+	"\x1cSESSION_REFUSAL_REASON_CLOCK\x10\x01\x12\x1f\n" +
+	"\x1bSESSION_REFUSAL_REASON_BUSY\x10\x02\x12.\n" +
+	"*SESSION_REFUSAL_REASON_SERVICE_UNREACHABLE\x10\x03\x12&\n" +
+	"\"SESSION_REFUSAL_REASON_UNSUPPORTED\x10\x04*P\n" +
 	"\bJoinRole\x12\x19\n" +
 	"\x15JOIN_ROLE_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10JOIN_ROLE_CALLER\x10\x01\x12\x13\n" +
-	"\x0fJOIN_ROLE_AGENT\x10\x022\xff\x01\n" +
+	"\x0fJOIN_ROLE_AGENT\x10\x02*Z\n" +
+	"\vDirectRoute\x12\x1c\n" +
+	"\x18DIRECT_ROUTE_UNSPECIFIED\x10\x00\x12\x16\n" +
+	"\x12DIRECT_ROUTE_RELAY\x10\x01\x12\x15\n" +
+	"\x11DIRECT_ROUTE_QUIC\x10\x022\xff\x01\n" +
 	"\x1aTunnelAuthorizationService\x12w\n" +
 	"\x12IssuePresenceLease\x12/.wendycloud.tunnel.v2.IssuePresenceLeaseRequest\x1a0.wendycloud.tunnel.v2.IssuePresenceLeaseResponse\x12h\n" +
 	"\rRequestTunnel\x12*.wendycloud.tunnel.v2.RequestTunnelRequest\x1a+.wendycloud.tunnel.v2.RequestTunnelResponse2\x89\x01\n" +
@@ -3090,110 +3962,135 @@ func file_wendycloud_tunnel_v2_tunnel_proto_rawDescGZIP() []byte {
 	return file_wendycloud_tunnel_v2_tunnel_proto_rawDescData
 }
 
-var file_wendycloud_tunnel_v2_tunnel_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_wendycloud_tunnel_v2_tunnel_proto_msgTypes = make([]protoimpl.MessageInfo, 35)
+var file_wendycloud_tunnel_v2_tunnel_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
+var file_wendycloud_tunnel_v2_tunnel_proto_msgTypes = make([]protoimpl.MessageInfo, 44)
 var file_wendycloud_tunnel_v2_tunnel_proto_goTypes = []any{
 	(HpkeSuite)(0),                           // 0: wendycloud.tunnel.v2.HpkeSuite
 	(DialTransport)(0),                       // 1: wendycloud.tunnel.v2.DialTransport
 	(SessionState)(0),                        // 2: wendycloud.tunnel.v2.SessionState
-	(JoinRole)(0),                            // 3: wendycloud.tunnel.v2.JoinRole
-	(*BrokerInstance)(nil),                   // 4: wendycloud.tunnel.v2.BrokerInstance
-	(*IssuePresenceLeaseRequest)(nil),        // 5: wendycloud.tunnel.v2.IssuePresenceLeaseRequest
-	(*DeviceHardware)(nil),                   // 6: wendycloud.tunnel.v2.DeviceHardware
-	(*IssuePresenceLeaseResponse)(nil),       // 7: wendycloud.tunnel.v2.IssuePresenceLeaseResponse
-	(*TunnelPrincipalRequestBody)(nil),       // 8: wendycloud.tunnel.v2.TunnelPrincipalRequestBody
-	(*RequestTunnelRequest)(nil),             // 9: wendycloud.tunnel.v2.RequestTunnelRequest
-	(*AttestTunnelPrincipalRequest)(nil),     // 10: wendycloud.tunnel.v2.AttestTunnelPrincipalRequest
-	(*AttestTunnelPrincipalResponse)(nil),    // 11: wendycloud.tunnel.v2.AttestTunnelPrincipalResponse
-	(*RequestTunnelResponse)(nil),            // 12: wendycloud.tunnel.v2.RequestTunnelResponse
-	(*CallerDatagramDestination)(nil),        // 13: wendycloud.tunnel.v2.CallerDatagramDestination
-	(*DialInstruction)(nil),                  // 14: wendycloud.tunnel.v2.DialInstruction
-	(*AuthorizedDatagramDestination)(nil),    // 15: wendycloud.tunnel.v2.AuthorizedDatagramDestination
-	(*EncryptedDialInstructionEnvelope)(nil), // 16: wendycloud.tunnel.v2.EncryptedDialInstructionEnvelope
-	(*CreateSessionRequest)(nil),             // 17: wendycloud.tunnel.v2.CreateSessionRequest
-	(*CreateSessionResponse)(nil),            // 18: wendycloud.tunnel.v2.CreateSessionResponse
-	(*PresenceOpen)(nil),                     // 19: wendycloud.tunnel.v2.PresenceOpen
-	(*PresenceRenewal)(nil),                  // 20: wendycloud.tunnel.v2.PresenceRenewal
-	(*PresenceProof)(nil),                    // 21: wendycloud.tunnel.v2.PresenceProof
-	(*PresenceOfferAcknowledgement)(nil),     // 22: wendycloud.tunnel.v2.PresenceOfferAcknowledgement
-	(*RegisterPresenceRequest)(nil),          // 23: wendycloud.tunnel.v2.RegisterPresenceRequest
-	(*BrokerChallenge)(nil),                  // 24: wendycloud.tunnel.v2.BrokerChallenge
-	(*PresenceAccepted)(nil),                 // 25: wendycloud.tunnel.v2.PresenceAccepted
-	(*PresenceRenewed)(nil),                  // 26: wendycloud.tunnel.v2.PresenceRenewed
-	(*SessionOffer)(nil),                     // 27: wendycloud.tunnel.v2.SessionOffer
-	(*PresenceOfferAcknowledged)(nil),        // 28: wendycloud.tunnel.v2.PresenceOfferAcknowledged
-	(*RegisterPresenceResponse)(nil),         // 29: wendycloud.tunnel.v2.RegisterPresenceResponse
-	(*JoinOpen)(nil),                         // 30: wendycloud.tunnel.v2.JoinOpen
-	(*JoinProof)(nil),                        // 31: wendycloud.tunnel.v2.JoinProof
-	(*TunnelFrame)(nil),                      // 32: wendycloud.tunnel.v2.TunnelFrame
-	(*TunnelDatagram)(nil),                   // 33: wendycloud.tunnel.v2.TunnelDatagram
-	(*IcmpEchoRequest)(nil),                  // 34: wendycloud.tunnel.v2.IcmpEchoRequest
-	(*IcmpEchoReply)(nil),                    // 35: wendycloud.tunnel.v2.IcmpEchoReply
-	(*JoinSessionRequest)(nil),               // 36: wendycloud.tunnel.v2.JoinSessionRequest
-	(*JoinAccepted)(nil),                     // 37: wendycloud.tunnel.v2.JoinAccepted
-	(*JoinSessionResponse)(nil),              // 38: wendycloud.tunnel.v2.JoinSessionResponse
-	(*timestamppb.Timestamp)(nil),            // 39: google.protobuf.Timestamp
-	(*wendyauthpb.SignedArtifact)(nil),       // 40: wendyauth.v1.SignedArtifact
-	(*wendyauthpb.Envelope)(nil),             // 41: wendyauth.v1.Envelope
+	(SessionRefusalReason)(0),                // 3: wendycloud.tunnel.v2.SessionRefusalReason
+	(JoinRole)(0),                            // 4: wendycloud.tunnel.v2.JoinRole
+	(DirectRoute)(0),                         // 5: wendycloud.tunnel.v2.DirectRoute
+	(*BrokerInstance)(nil),                   // 6: wendycloud.tunnel.v2.BrokerInstance
+	(*IssuePresenceLeaseRequest)(nil),        // 7: wendycloud.tunnel.v2.IssuePresenceLeaseRequest
+	(*DeviceHardware)(nil),                   // 8: wendycloud.tunnel.v2.DeviceHardware
+	(*IssuePresenceLeaseResponse)(nil),       // 9: wendycloud.tunnel.v2.IssuePresenceLeaseResponse
+	(*TunnelPrincipalRequestBody)(nil),       // 10: wendycloud.tunnel.v2.TunnelPrincipalRequestBody
+	(*RequestTunnelRequest)(nil),             // 11: wendycloud.tunnel.v2.RequestTunnelRequest
+	(*AttestTunnelPrincipalRequest)(nil),     // 12: wendycloud.tunnel.v2.AttestTunnelPrincipalRequest
+	(*AttestTunnelPrincipalResponse)(nil),    // 13: wendycloud.tunnel.v2.AttestTunnelPrincipalResponse
+	(*RequestTunnelResponse)(nil),            // 14: wendycloud.tunnel.v2.RequestTunnelResponse
+	(*CallerDatagramDestination)(nil),        // 15: wendycloud.tunnel.v2.CallerDatagramDestination
+	(*DialInstruction)(nil),                  // 16: wendycloud.tunnel.v2.DialInstruction
+	(*AuthorizedDatagramDestination)(nil),    // 17: wendycloud.tunnel.v2.AuthorizedDatagramDestination
+	(*EncryptedDialInstructionEnvelope)(nil), // 18: wendycloud.tunnel.v2.EncryptedDialInstructionEnvelope
+	(*CreateSessionRequest)(nil),             // 19: wendycloud.tunnel.v2.CreateSessionRequest
+	(*CreateSessionResponse)(nil),            // 20: wendycloud.tunnel.v2.CreateSessionResponse
+	(*PresenceOpen)(nil),                     // 21: wendycloud.tunnel.v2.PresenceOpen
+	(*PresenceRenewal)(nil),                  // 22: wendycloud.tunnel.v2.PresenceRenewal
+	(*PresenceProof)(nil),                    // 23: wendycloud.tunnel.v2.PresenceProof
+	(*PresenceOfferAcknowledgement)(nil),     // 24: wendycloud.tunnel.v2.PresenceOfferAcknowledgement
+	(*PresenceOfferRefusal)(nil),             // 25: wendycloud.tunnel.v2.PresenceOfferRefusal
+	(*RegisterPresenceRequest)(nil),          // 26: wendycloud.tunnel.v2.RegisterPresenceRequest
+	(*BrokerChallenge)(nil),                  // 27: wendycloud.tunnel.v2.BrokerChallenge
+	(*PresenceAccepted)(nil),                 // 28: wendycloud.tunnel.v2.PresenceAccepted
+	(*PresenceRenewed)(nil),                  // 29: wendycloud.tunnel.v2.PresenceRenewed
+	(*SessionOffer)(nil),                     // 30: wendycloud.tunnel.v2.SessionOffer
+	(*PresenceOfferAcknowledged)(nil),        // 31: wendycloud.tunnel.v2.PresenceOfferAcknowledged
+	(*RegisterPresenceResponse)(nil),         // 32: wendycloud.tunnel.v2.RegisterPresenceResponse
+	(*JoinOpen)(nil),                         // 33: wendycloud.tunnel.v2.JoinOpen
+	(*JoinProof)(nil),                        // 34: wendycloud.tunnel.v2.JoinProof
+	(*DirectJoinProof)(nil),                  // 35: wendycloud.tunnel.v2.DirectJoinProof
+	(*DirectUdpEndpoint)(nil),                // 36: wendycloud.tunnel.v2.DirectUdpEndpoint
+	(*DirectSetupStart)(nil),                 // 37: wendycloud.tunnel.v2.DirectSetupStart
+	(*DirectPeerEndpoints)(nil),              // 38: wendycloud.tunnel.v2.DirectPeerEndpoints
+	(*DirectPeerEnvelope)(nil),               // 39: wendycloud.tunnel.v2.DirectPeerEnvelope
+	(*DirectSetupStatus)(nil),                // 40: wendycloud.tunnel.v2.DirectSetupStatus
+	(*DirectRouteSelection)(nil),             // 41: wendycloud.tunnel.v2.DirectRouteSelection
+	(*TunnelFrame)(nil),                      // 42: wendycloud.tunnel.v2.TunnelFrame
+	(*TunnelDatagram)(nil),                   // 43: wendycloud.tunnel.v2.TunnelDatagram
+	(*IcmpEchoRequest)(nil),                  // 44: wendycloud.tunnel.v2.IcmpEchoRequest
+	(*IcmpEchoReply)(nil),                    // 45: wendycloud.tunnel.v2.IcmpEchoReply
+	(*JoinSessionRequest)(nil),               // 46: wendycloud.tunnel.v2.JoinSessionRequest
+	(*JoinAccepted)(nil),                     // 47: wendycloud.tunnel.v2.JoinAccepted
+	(*SessionRefused)(nil),                   // 48: wendycloud.tunnel.v2.SessionRefused
+	(*JoinSessionResponse)(nil),              // 49: wendycloud.tunnel.v2.JoinSessionResponse
+	(*timestamppb.Timestamp)(nil),            // 50: google.protobuf.Timestamp
+	(*wendyauthpb.SignedArtifact)(nil),       // 51: wendyauth.v1.SignedArtifact
+	(*wendyauthpb.Envelope)(nil),             // 52: wendyauth.v1.Envelope
 }
 var file_wendycloud_tunnel_v2_tunnel_proto_depIdxs = []int32{
-	6,  // 0: wendycloud.tunnel.v2.IssuePresenceLeaseRequest.hardware:type_name -> wendycloud.tunnel.v2.DeviceHardware
-	4,  // 1: wendycloud.tunnel.v2.IssuePresenceLeaseResponse.broker:type_name -> wendycloud.tunnel.v2.BrokerInstance
-	39, // 2: wendycloud.tunnel.v2.IssuePresenceLeaseResponse.renew_after:type_name -> google.protobuf.Timestamp
-	8,  // 3: wendycloud.tunnel.v2.RequestTunnelRequest.request_body:type_name -> wendycloud.tunnel.v2.TunnelPrincipalRequestBody
-	40, // 4: wendycloud.tunnel.v2.RequestTunnelRequest.principal_request:type_name -> wendyauth.v1.SignedArtifact
-	8,  // 5: wendycloud.tunnel.v2.AttestTunnelPrincipalRequest.request_body:type_name -> wendycloud.tunnel.v2.TunnelPrincipalRequestBody
-	4,  // 6: wendycloud.tunnel.v2.RequestTunnelResponse.broker:type_name -> wendycloud.tunnel.v2.BrokerInstance
-	13, // 7: wendycloud.tunnel.v2.RequestTunnelResponse.authorized_datagram_destinations:type_name -> wendycloud.tunnel.v2.CallerDatagramDestination
+	8,  // 0: wendycloud.tunnel.v2.IssuePresenceLeaseRequest.hardware:type_name -> wendycloud.tunnel.v2.DeviceHardware
+	6,  // 1: wendycloud.tunnel.v2.IssuePresenceLeaseResponse.broker:type_name -> wendycloud.tunnel.v2.BrokerInstance
+	50, // 2: wendycloud.tunnel.v2.IssuePresenceLeaseResponse.renew_after:type_name -> google.protobuf.Timestamp
+	10, // 3: wendycloud.tunnel.v2.RequestTunnelRequest.request_body:type_name -> wendycloud.tunnel.v2.TunnelPrincipalRequestBody
+	51, // 4: wendycloud.tunnel.v2.RequestTunnelRequest.principal_request:type_name -> wendyauth.v1.SignedArtifact
+	10, // 5: wendycloud.tunnel.v2.AttestTunnelPrincipalRequest.request_body:type_name -> wendycloud.tunnel.v2.TunnelPrincipalRequestBody
+	6,  // 6: wendycloud.tunnel.v2.RequestTunnelResponse.broker:type_name -> wendycloud.tunnel.v2.BrokerInstance
+	15, // 7: wendycloud.tunnel.v2.RequestTunnelResponse.authorized_datagram_destinations:type_name -> wendycloud.tunnel.v2.CallerDatagramDestination
 	1,  // 8: wendycloud.tunnel.v2.DialInstruction.transport:type_name -> wendycloud.tunnel.v2.DialTransport
-	15, // 9: wendycloud.tunnel.v2.DialInstruction.authorized_datagram_destinations:type_name -> wendycloud.tunnel.v2.AuthorizedDatagramDestination
+	17, // 9: wendycloud.tunnel.v2.DialInstruction.authorized_datagram_destinations:type_name -> wendycloud.tunnel.v2.AuthorizedDatagramDestination
 	0,  // 10: wendycloud.tunnel.v2.EncryptedDialInstructionEnvelope.suite:type_name -> wendycloud.tunnel.v2.HpkeSuite
-	16, // 11: wendycloud.tunnel.v2.CreateSessionRequest.encrypted_dial_instruction:type_name -> wendycloud.tunnel.v2.EncryptedDialInstructionEnvelope
+	18, // 11: wendycloud.tunnel.v2.CreateSessionRequest.encrypted_dial_instruction:type_name -> wendycloud.tunnel.v2.EncryptedDialInstructionEnvelope
 	2,  // 12: wendycloud.tunnel.v2.CreateSessionResponse.state:type_name -> wendycloud.tunnel.v2.SessionState
-	19, // 13: wendycloud.tunnel.v2.RegisterPresenceRequest.open:type_name -> wendycloud.tunnel.v2.PresenceOpen
-	21, // 14: wendycloud.tunnel.v2.RegisterPresenceRequest.proof:type_name -> wendycloud.tunnel.v2.PresenceProof
-	20, // 15: wendycloud.tunnel.v2.RegisterPresenceRequest.renewal:type_name -> wendycloud.tunnel.v2.PresenceRenewal
-	22, // 16: wendycloud.tunnel.v2.RegisterPresenceRequest.offer_acknowledgement:type_name -> wendycloud.tunnel.v2.PresenceOfferAcknowledgement
-	39, // 17: wendycloud.tunnel.v2.BrokerChallenge.expires_at:type_name -> google.protobuf.Timestamp
-	39, // 18: wendycloud.tunnel.v2.PresenceAccepted.lease_expires_at:type_name -> google.protobuf.Timestamp
-	39, // 19: wendycloud.tunnel.v2.PresenceAccepted.renew_by:type_name -> google.protobuf.Timestamp
-	39, // 20: wendycloud.tunnel.v2.PresenceRenewed.lease_expires_at:type_name -> google.protobuf.Timestamp
-	39, // 21: wendycloud.tunnel.v2.PresenceRenewed.renew_by:type_name -> google.protobuf.Timestamp
-	16, // 22: wendycloud.tunnel.v2.SessionOffer.encrypted_dial_instruction:type_name -> wendycloud.tunnel.v2.EncryptedDialInstructionEnvelope
-	24, // 23: wendycloud.tunnel.v2.RegisterPresenceResponse.challenge:type_name -> wendycloud.tunnel.v2.BrokerChallenge
-	25, // 24: wendycloud.tunnel.v2.RegisterPresenceResponse.accepted:type_name -> wendycloud.tunnel.v2.PresenceAccepted
-	26, // 25: wendycloud.tunnel.v2.RegisterPresenceResponse.renewed:type_name -> wendycloud.tunnel.v2.PresenceRenewed
-	27, // 26: wendycloud.tunnel.v2.RegisterPresenceResponse.session_offer:type_name -> wendycloud.tunnel.v2.SessionOffer
-	28, // 27: wendycloud.tunnel.v2.RegisterPresenceResponse.offer_acknowledged:type_name -> wendycloud.tunnel.v2.PresenceOfferAcknowledged
-	3,  // 28: wendycloud.tunnel.v2.JoinOpen.role:type_name -> wendycloud.tunnel.v2.JoinRole
-	33, // 29: wendycloud.tunnel.v2.TunnelFrame.datagram:type_name -> wendycloud.tunnel.v2.TunnelDatagram
-	34, // 30: wendycloud.tunnel.v2.TunnelFrame.icmp_request:type_name -> wendycloud.tunnel.v2.IcmpEchoRequest
-	35, // 31: wendycloud.tunnel.v2.TunnelFrame.icmp_reply:type_name -> wendycloud.tunnel.v2.IcmpEchoReply
-	30, // 32: wendycloud.tunnel.v2.JoinSessionRequest.open:type_name -> wendycloud.tunnel.v2.JoinOpen
-	31, // 33: wendycloud.tunnel.v2.JoinSessionRequest.proof:type_name -> wendycloud.tunnel.v2.JoinProof
-	32, // 34: wendycloud.tunnel.v2.JoinSessionRequest.frame:type_name -> wendycloud.tunnel.v2.TunnelFrame
-	3,  // 35: wendycloud.tunnel.v2.JoinAccepted.role:type_name -> wendycloud.tunnel.v2.JoinRole
-	39, // 36: wendycloud.tunnel.v2.JoinAccepted.relay_expires_at:type_name -> google.protobuf.Timestamp
-	24, // 37: wendycloud.tunnel.v2.JoinSessionResponse.challenge:type_name -> wendycloud.tunnel.v2.BrokerChallenge
-	37, // 38: wendycloud.tunnel.v2.JoinSessionResponse.accepted:type_name -> wendycloud.tunnel.v2.JoinAccepted
-	32, // 39: wendycloud.tunnel.v2.JoinSessionResponse.frame:type_name -> wendycloud.tunnel.v2.TunnelFrame
-	5,  // 40: wendycloud.tunnel.v2.TunnelAuthorizationService.IssuePresenceLease:input_type -> wendycloud.tunnel.v2.IssuePresenceLeaseRequest
-	9,  // 41: wendycloud.tunnel.v2.TunnelAuthorizationService.RequestTunnel:input_type -> wendycloud.tunnel.v2.RequestTunnelRequest
-	41, // 42: wendycloud.tunnel.v2.TunnelPrincipalAttestationService.AttestTunnelPrincipal:input_type -> wendyauth.v1.Envelope
-	17, // 43: wendycloud.tunnel.v2.TunnelBrokerControlService.CreateSession:input_type -> wendycloud.tunnel.v2.CreateSessionRequest
-	23, // 44: wendycloud.tunnel.v2.TunnelBrokerV2Service.RegisterPresence:input_type -> wendycloud.tunnel.v2.RegisterPresenceRequest
-	36, // 45: wendycloud.tunnel.v2.TunnelBrokerV2Service.JoinSession:input_type -> wendycloud.tunnel.v2.JoinSessionRequest
-	7,  // 46: wendycloud.tunnel.v2.TunnelAuthorizationService.IssuePresenceLease:output_type -> wendycloud.tunnel.v2.IssuePresenceLeaseResponse
-	12, // 47: wendycloud.tunnel.v2.TunnelAuthorizationService.RequestTunnel:output_type -> wendycloud.tunnel.v2.RequestTunnelResponse
-	11, // 48: wendycloud.tunnel.v2.TunnelPrincipalAttestationService.AttestTunnelPrincipal:output_type -> wendycloud.tunnel.v2.AttestTunnelPrincipalResponse
-	18, // 49: wendycloud.tunnel.v2.TunnelBrokerControlService.CreateSession:output_type -> wendycloud.tunnel.v2.CreateSessionResponse
-	29, // 50: wendycloud.tunnel.v2.TunnelBrokerV2Service.RegisterPresence:output_type -> wendycloud.tunnel.v2.RegisterPresenceResponse
-	38, // 51: wendycloud.tunnel.v2.TunnelBrokerV2Service.JoinSession:output_type -> wendycloud.tunnel.v2.JoinSessionResponse
-	46, // [46:52] is the sub-list for method output_type
-	40, // [40:46] is the sub-list for method input_type
-	40, // [40:40] is the sub-list for extension type_name
-	40, // [40:40] is the sub-list for extension extendee
-	0,  // [0:40] is the sub-list for field type_name
+	3,  // 13: wendycloud.tunnel.v2.PresenceOfferRefusal.reason:type_name -> wendycloud.tunnel.v2.SessionRefusalReason
+	21, // 14: wendycloud.tunnel.v2.RegisterPresenceRequest.open:type_name -> wendycloud.tunnel.v2.PresenceOpen
+	23, // 15: wendycloud.tunnel.v2.RegisterPresenceRequest.proof:type_name -> wendycloud.tunnel.v2.PresenceProof
+	22, // 16: wendycloud.tunnel.v2.RegisterPresenceRequest.renewal:type_name -> wendycloud.tunnel.v2.PresenceRenewal
+	24, // 17: wendycloud.tunnel.v2.RegisterPresenceRequest.offer_acknowledgement:type_name -> wendycloud.tunnel.v2.PresenceOfferAcknowledgement
+	25, // 18: wendycloud.tunnel.v2.RegisterPresenceRequest.offer_refusal:type_name -> wendycloud.tunnel.v2.PresenceOfferRefusal
+	50, // 19: wendycloud.tunnel.v2.BrokerChallenge.expires_at:type_name -> google.protobuf.Timestamp
+	50, // 20: wendycloud.tunnel.v2.PresenceAccepted.lease_expires_at:type_name -> google.protobuf.Timestamp
+	50, // 21: wendycloud.tunnel.v2.PresenceAccepted.renew_by:type_name -> google.protobuf.Timestamp
+	50, // 22: wendycloud.tunnel.v2.PresenceRenewed.lease_expires_at:type_name -> google.protobuf.Timestamp
+	50, // 23: wendycloud.tunnel.v2.PresenceRenewed.renew_by:type_name -> google.protobuf.Timestamp
+	18, // 24: wendycloud.tunnel.v2.SessionOffer.encrypted_dial_instruction:type_name -> wendycloud.tunnel.v2.EncryptedDialInstructionEnvelope
+	27, // 25: wendycloud.tunnel.v2.RegisterPresenceResponse.challenge:type_name -> wendycloud.tunnel.v2.BrokerChallenge
+	28, // 26: wendycloud.tunnel.v2.RegisterPresenceResponse.accepted:type_name -> wendycloud.tunnel.v2.PresenceAccepted
+	29, // 27: wendycloud.tunnel.v2.RegisterPresenceResponse.renewed:type_name -> wendycloud.tunnel.v2.PresenceRenewed
+	30, // 28: wendycloud.tunnel.v2.RegisterPresenceResponse.session_offer:type_name -> wendycloud.tunnel.v2.SessionOffer
+	31, // 29: wendycloud.tunnel.v2.RegisterPresenceResponse.offer_acknowledged:type_name -> wendycloud.tunnel.v2.PresenceOfferAcknowledged
+	4,  // 30: wendycloud.tunnel.v2.JoinOpen.role:type_name -> wendycloud.tunnel.v2.JoinRole
+	35, // 31: wendycloud.tunnel.v2.JoinProof.direct:type_name -> wendycloud.tunnel.v2.DirectJoinProof
+	36, // 32: wendycloud.tunnel.v2.DirectSetupStart.stun_server:type_name -> wendycloud.tunnel.v2.DirectUdpEndpoint
+	36, // 33: wendycloud.tunnel.v2.DirectPeerEndpoints.caller:type_name -> wendycloud.tunnel.v2.DirectUdpEndpoint
+	36, // 34: wendycloud.tunnel.v2.DirectPeerEndpoints.agent:type_name -> wendycloud.tunnel.v2.DirectUdpEndpoint
+	0,  // 35: wendycloud.tunnel.v2.DirectPeerEnvelope.suite:type_name -> wendycloud.tunnel.v2.HpkeSuite
+	5,  // 36: wendycloud.tunnel.v2.DirectRouteSelection.route:type_name -> wendycloud.tunnel.v2.DirectRoute
+	43, // 37: wendycloud.tunnel.v2.TunnelFrame.datagram:type_name -> wendycloud.tunnel.v2.TunnelDatagram
+	44, // 38: wendycloud.tunnel.v2.TunnelFrame.icmp_request:type_name -> wendycloud.tunnel.v2.IcmpEchoRequest
+	45, // 39: wendycloud.tunnel.v2.TunnelFrame.icmp_reply:type_name -> wendycloud.tunnel.v2.IcmpEchoReply
+	33, // 40: wendycloud.tunnel.v2.JoinSessionRequest.open:type_name -> wendycloud.tunnel.v2.JoinOpen
+	34, // 41: wendycloud.tunnel.v2.JoinSessionRequest.proof:type_name -> wendycloud.tunnel.v2.JoinProof
+	42, // 42: wendycloud.tunnel.v2.JoinSessionRequest.frame:type_name -> wendycloud.tunnel.v2.TunnelFrame
+	40, // 43: wendycloud.tunnel.v2.JoinSessionRequest.direct_status:type_name -> wendycloud.tunnel.v2.DirectSetupStatus
+	4,  // 44: wendycloud.tunnel.v2.JoinAccepted.role:type_name -> wendycloud.tunnel.v2.JoinRole
+	50, // 45: wendycloud.tunnel.v2.JoinAccepted.relay_expires_at:type_name -> google.protobuf.Timestamp
+	37, // 46: wendycloud.tunnel.v2.JoinAccepted.direct:type_name -> wendycloud.tunnel.v2.DirectSetupStart
+	3,  // 47: wendycloud.tunnel.v2.SessionRefused.reason:type_name -> wendycloud.tunnel.v2.SessionRefusalReason
+	27, // 48: wendycloud.tunnel.v2.JoinSessionResponse.challenge:type_name -> wendycloud.tunnel.v2.BrokerChallenge
+	47, // 49: wendycloud.tunnel.v2.JoinSessionResponse.accepted:type_name -> wendycloud.tunnel.v2.JoinAccepted
+	42, // 50: wendycloud.tunnel.v2.JoinSessionResponse.frame:type_name -> wendycloud.tunnel.v2.TunnelFrame
+	48, // 51: wendycloud.tunnel.v2.JoinSessionResponse.refused:type_name -> wendycloud.tunnel.v2.SessionRefused
+	39, // 52: wendycloud.tunnel.v2.JoinSessionResponse.direct_peer:type_name -> wendycloud.tunnel.v2.DirectPeerEnvelope
+	41, // 53: wendycloud.tunnel.v2.JoinSessionResponse.direct_route:type_name -> wendycloud.tunnel.v2.DirectRouteSelection
+	7,  // 54: wendycloud.tunnel.v2.TunnelAuthorizationService.IssuePresenceLease:input_type -> wendycloud.tunnel.v2.IssuePresenceLeaseRequest
+	11, // 55: wendycloud.tunnel.v2.TunnelAuthorizationService.RequestTunnel:input_type -> wendycloud.tunnel.v2.RequestTunnelRequest
+	52, // 56: wendycloud.tunnel.v2.TunnelPrincipalAttestationService.AttestTunnelPrincipal:input_type -> wendyauth.v1.Envelope
+	19, // 57: wendycloud.tunnel.v2.TunnelBrokerControlService.CreateSession:input_type -> wendycloud.tunnel.v2.CreateSessionRequest
+	26, // 58: wendycloud.tunnel.v2.TunnelBrokerV2Service.RegisterPresence:input_type -> wendycloud.tunnel.v2.RegisterPresenceRequest
+	46, // 59: wendycloud.tunnel.v2.TunnelBrokerV2Service.JoinSession:input_type -> wendycloud.tunnel.v2.JoinSessionRequest
+	9,  // 60: wendycloud.tunnel.v2.TunnelAuthorizationService.IssuePresenceLease:output_type -> wendycloud.tunnel.v2.IssuePresenceLeaseResponse
+	14, // 61: wendycloud.tunnel.v2.TunnelAuthorizationService.RequestTunnel:output_type -> wendycloud.tunnel.v2.RequestTunnelResponse
+	13, // 62: wendycloud.tunnel.v2.TunnelPrincipalAttestationService.AttestTunnelPrincipal:output_type -> wendycloud.tunnel.v2.AttestTunnelPrincipalResponse
+	20, // 63: wendycloud.tunnel.v2.TunnelBrokerControlService.CreateSession:output_type -> wendycloud.tunnel.v2.CreateSessionResponse
+	32, // 64: wendycloud.tunnel.v2.TunnelBrokerV2Service.RegisterPresence:output_type -> wendycloud.tunnel.v2.RegisterPresenceResponse
+	49, // 65: wendycloud.tunnel.v2.TunnelBrokerV2Service.JoinSession:output_type -> wendycloud.tunnel.v2.JoinSessionResponse
+	60, // [60:66] is the sub-list for method output_type
+	54, // [54:60] is the sub-list for method input_type
+	54, // [54:54] is the sub-list for extension type_name
+	54, // [54:54] is the sub-list for extension extendee
+	0,  // [0:54] is the sub-list for field type_name
 }
 
 func init() { file_wendycloud_tunnel_v2_tunnel_proto_init() }
@@ -3202,43 +4099,52 @@ func file_wendycloud_tunnel_v2_tunnel_proto_init() {
 		return
 	}
 	file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[2].OneofWrappers = []any{}
-	file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[19].OneofWrappers = []any{
+	file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[20].OneofWrappers = []any{
 		(*RegisterPresenceRequest_Open)(nil),
 		(*RegisterPresenceRequest_Proof)(nil),
 		(*RegisterPresenceRequest_Renewal)(nil),
 		(*RegisterPresenceRequest_OfferAcknowledgement)(nil),
+		(*RegisterPresenceRequest_OfferRefusal)(nil),
 	}
-	file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[25].OneofWrappers = []any{
+	file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[26].OneofWrappers = []any{
 		(*RegisterPresenceResponse_Challenge)(nil),
 		(*RegisterPresenceResponse_Accepted)(nil),
 		(*RegisterPresenceResponse_Renewed)(nil),
 		(*RegisterPresenceResponse_SessionOffer)(nil),
 		(*RegisterPresenceResponse_OfferAcknowledged)(nil),
 	}
-	file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[28].OneofWrappers = []any{
+	file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[34].OneofWrappers = []any{
+		(*DirectSetupStatus_QuicBinding)(nil),
+		(*DirectSetupStatus_Failed)(nil),
+	}
+	file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[36].OneofWrappers = []any{
 		(*TunnelFrame_Data)(nil),
 		(*TunnelFrame_HalfClose)(nil),
 		(*TunnelFrame_Datagram)(nil),
 		(*TunnelFrame_IcmpRequest)(nil),
 		(*TunnelFrame_IcmpReply)(nil),
 	}
-	file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[32].OneofWrappers = []any{
+	file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[40].OneofWrappers = []any{
 		(*JoinSessionRequest_Open)(nil),
 		(*JoinSessionRequest_Proof)(nil),
 		(*JoinSessionRequest_Frame)(nil),
+		(*JoinSessionRequest_DirectStatus)(nil),
 	}
-	file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[34].OneofWrappers = []any{
+	file_wendycloud_tunnel_v2_tunnel_proto_msgTypes[43].OneofWrappers = []any{
 		(*JoinSessionResponse_Challenge)(nil),
 		(*JoinSessionResponse_Accepted)(nil),
 		(*JoinSessionResponse_Frame)(nil),
+		(*JoinSessionResponse_Refused)(nil),
+		(*JoinSessionResponse_DirectPeer)(nil),
+		(*JoinSessionResponse_DirectRoute)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wendycloud_tunnel_v2_tunnel_proto_rawDesc), len(file_wendycloud_tunnel_v2_tunnel_proto_rawDesc)),
-			NumEnums:      4,
-			NumMessages:   35,
+			NumEnums:      6,
+			NumMessages:   44,
 			NumExtensions: 0,
 			NumServices:   4,
 		},

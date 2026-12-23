@@ -73,16 +73,17 @@ func OpenTCPMux(ctx, authCtx context.Context, cloudConn *grpc.ClientConn, verifi
 type MuxClient struct {
 	cc      *http2.ClientConn
 	expires time.Time
+	route   Route
 }
 
 // NewMuxClient starts HTTP/2 over conn, the secured stream of OpenTCPMux.
-func NewMuxClient(conn net.Conn, expires time.Time) (*MuxClient, error) {
+func NewMuxClient(conn net.Conn, expires time.Time, route Route) (*MuxClient, error) {
 	cc, err := new(http2.Transport).NewClientConn(conn)
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
-	return &MuxClient{cc: cc, expires: expires}, nil
+	return &MuxClient{cc: cc, expires: expires, route: route}, nil
 }
 
 // Usable reports whether a new connection may start in this session: it is
@@ -112,7 +113,7 @@ func (m *MuxClient) Dial(ctx context.Context) (net.Conn, error) {
 		cancel()
 		return nil, err
 	}
-	return &muxConn{ReadCloser: resp.Body, toDevice: toDevice, cancel: cancel}, nil
+	return &muxConn{ReadCloser: resp.Body, toDevice: toDevice, cancel: cancel, route: m.route}, nil
 }
 
 // muxConn is one stream. CloseWrite ends the request body: the device sees
@@ -121,10 +122,12 @@ type muxConn struct {
 	io.ReadCloser
 	toDevice *io.PipeWriter
 	cancel   context.CancelFunc
+	route    Route
 }
 
 func (c *muxConn) Write(p []byte) (int, error) { return c.toDevice.Write(p) }
 func (c *muxConn) CloseWrite() error           { return c.toDevice.Close() }
+func (c *muxConn) Route() Route                { return c.route }
 func (c *muxConn) Close() error {
 	c.cancel()
 	_ = c.toDevice.Close()
