@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/containerops"
+	"github.com/muesli/cancelreader"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -26,6 +26,22 @@ func TestAttachCommand(t *testing.T) {
 	explicit := []string{"bash", "-l"}
 	if got := attachCommand(explicit); !slices.Equal(got, explicit) {
 		t.Fatalf("explicit command = %q", got)
+	}
+}
+
+func TestAttachInputFailurePreventsExec(t *testing.T) {
+	in, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	defer writer.Close()
+	failure := errors.New("reader unavailable")
+	openInput := func(*os.File) (cancelreader.CancelReader, error) { return nil, failure }
+	// A nil client makes any attempt to open the exec stream fail the test.
+	err = runAttachTerminal(t.Context(), nil, "app", []string{"sh"}, in, io.Discard, io.Discard, openInput)
+	if !errors.Is(err, failure) {
+		t.Fatalf("expected reader failure, got %v", err)
 	}
 }
 
@@ -60,17 +76,14 @@ func TestAttachTerminalStopsBlockedPipeReader(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	session, err := containerops.OpenTerminal(ctx, client, "app", []string{"sh"}, 24, 80)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer session.Close()
 	if _, err := io.WriteString(writer, "first"); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
 	done := make(chan error, 1)
-	go func() { done <- runAttachTerminal(session, in, &out, io.Discard) }()
+	go func() {
+		done <- runAttachTerminal(ctx, client, "app", []string{"sh"}, in, &out, io.Discard, attachReader)
+	}()
 	select {
 	case err := <-done:
 		if err == nil || err.Error() != "remote process exited with code 4" || out.String() != "done" {

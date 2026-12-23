@@ -133,12 +133,12 @@ func JoinWiFi(ctx context.Context, conn grpc.ClientConnInterface, ssid, password
 	if security != 0 {
 		req.Security = &security
 	}
-	return joinWiFi(ctx, pb.NewWendyWiFiServiceClient(conn), req)
+	return joinWiFi(ctx, pb.NewWendyWiFiServiceClient(conn), req, false)
 }
 
 // req is owned by this operation so saved-profile hints can be cleared
 // without changing the caller's request.
-func joinWiFi(ctx context.Context, wifi wifiMutationClient, req *pb.ConnectToWiFiRequest) (WiFiJoinOutcome, error) {
+func joinWiFi(ctx context.Context, wifi wifiMutationClient, req *pb.ConnectToWiFiRequest, preserveProfileHints bool) (WiFiJoinOutcome, error) {
 	ssid, password, security := req.GetSsid(), req.GetPassword(), req.GetSecurity()
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -148,7 +148,8 @@ func joinWiFi(ctx context.Context, wifi wifiMutationClient, req *pb.ConnectToWiF
 	if security < 0 || security > 6 {
 		return WiFiJoinNotSent, errors.New("unsupported Wi-Fi security")
 	}
-	if security == 6 {
+	enterprise := security == pb.WiFiSecurityType_WIFI_SECURITY_TYPE_WPA2_ENTERPRISE
+	if enterprise && (password != "" || !preserveProfileHints) {
 		return WiFiJoinNotSent, errors.New("enterprise Wi-Fi credentials are not supported by this connection form")
 	}
 	if err := validateWiFiPassword(password, security); err != nil {
@@ -162,15 +163,21 @@ func joinWiFi(ctx context.Context, wifi wifiMutationClient, req *pb.ConnectToWiF
 		found := false
 		for _, network := range known.GetNetworks() {
 			if network.GetSsid() == ssid {
-				found = true
+				found = !enterprise || network.GetSecurity() == security
 				break
 			}
 		}
 		if !found {
+			if enterprise {
+				return WiFiJoinNotSent, errors.New("a saved enterprise Wi-Fi profile is required")
+			}
 			return WiFiJoinNotSent, errors.New("enter the password for this Wi-Fi network")
 		}
-		// Security hints update saved profiles. Omit them to reuse stored credentials.
-		req.Security, req.Hidden = nil, nil
+		// The v1 table uses these fields to activate a profile by UUID even
+		// when absent from the scan. A blank password leaves its key intact.
+		if !preserveProfileHints {
+			req.Security, req.Hidden = nil, nil
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return WiFiJoinNotSent, err

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui/wifitable"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
@@ -78,7 +79,7 @@ func TestWifiMutationSavedAndHiddenJoins(t *testing.T) {
 	if err := client.Connect(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
-	if len(probe.joins) != 1 || probe.joins[0].Security != nil || probe.joins[0].Hidden != nil || req.Security == nil || req.Hidden == nil {
+	if len(probe.joins) != 1 || probe.joins[0].GetSecurity() != security || !probe.joins[0].GetHidden() || probe.joins[0].GetPassword() != "" || req.Security == nil || req.Hidden == nil {
 		t.Fatal("saved credentials or caller's request changed")
 	}
 	req.Ssid = "new"
@@ -95,6 +96,39 @@ func TestWifiMutationSavedAndHiddenJoins(t *testing.T) {
 	}
 	if len(probe.joins) != 2 || !probe.joins[1].GetHidden() || probe.joins[1].GetSecurity() != security || probe.reads != 2 {
 		t.Fatal("incorrect join count, saved lookup count or hidden-network hints")
+	}
+}
+
+func TestWifiMutationEnterpriseActivation(t *testing.T) {
+	enterprise := pb.WiFiSecurityType_WIFI_SECURITY_TYPE_WPA2_ENTERPRISE
+	for _, tc := range []struct {
+		name, savedSSID, password string
+		savedSecurity             pb.WiFiSecurityType
+		activate                  bool
+	}{
+		{"saved row", "office", "", enterprise, true},
+		{"unsaved", "other", "", enterprise, false},
+		{"different profile", "office", "", pb.WiFiSecurityType_WIFI_SECURITY_TYPE_WPA2_PSK, false},
+		{"new credentials", "office", "test-password", enterprise, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := &wifiMutationProbe{saved: []*pb.ListKnownWiFiNetworksResponse_KnownWiFiNetwork{{Ssid: tc.savedSSID, Security: tc.savedSecurity}}}
+			handler := wifiTUIHandler{ctx: t.Context(), client: &wifiClient{agent: probe}}
+			err := handler.Connect("office", tc.password, enterprise, false)().(wifitable.OpResultMsg).Err
+			if !tc.activate {
+				if err == nil || len(probe.joins) != 0 {
+					t.Fatalf("unexpected enterprise provisioning: joins=%d err=%v", len(probe.joins), err)
+				}
+				return
+			}
+			if err != nil || probe.reads != 1 || len(probe.joins) != 1 {
+				t.Fatalf("reads=%d joins=%d err=%v", probe.reads, len(probe.joins), err)
+			}
+			req := probe.joins[0]
+			if req.GetSsid() != "office" || req.GetSecurity() != enterprise || req.GetPassword() != "" || req.Hidden != nil {
+				t.Fatal("saved enterprise row lost its activation hints")
+			}
+		})
 	}
 }
 
