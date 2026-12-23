@@ -2,6 +2,7 @@ package liteclient
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
@@ -72,6 +73,13 @@ const (
 // one.
 const maxTLSRecordSize = 8192
 
+// writeLock allows a queued command to stop waiting without disturbing the
+// frame already on the wire.
+type writeLock chan struct{}
+
+func (m writeLock) Lock()   { m <- struct{}{} }
+func (m writeLock) Unlock() { <-m }
+
 // directLink frames WendyComMessages with the 8-byte link header over a
 // direct connection (TCP-TLS or serial). The header channel byte stays 0:
 // direct links always use the default channel.
@@ -79,7 +87,7 @@ type directLink struct {
 	conn     io.ReadWriteCloser
 	isSerial bool
 	mesh     atomic.Pointer[usbMailbox]
-	writeMu  sync.Mutex // serializes frames across command goroutines
+	writeMu  writeLock // serializes frames across command goroutines
 
 	// keepAliveClaimed is claimed by whichever of startKeepAlive and close
 	// runs first; close waits on keepAliveDone only if startKeepAlive won.
@@ -99,7 +107,7 @@ type directLink struct {
 // newDirectLink frames WendyCom over an established byte stream: TCP-TLS, or
 // TLS over a BLE L2CAP channel.
 func newDirectLink(conn io.ReadWriteCloser) *directLink {
-	return &directLink{conn: conn}
+	return &directLink{conn: conn, writeMu: make(writeLock, 1)}
 }
 
 // newSerialLink frames WendyCom over a serial port, which needs escaping and a
@@ -112,6 +120,7 @@ func newSerialLinkConn(conn io.ReadWriteCloser) *directLink {
 	return &directLink{
 		conn:          conn,
 		isSerial:      true,
+		writeMu:       make(writeLock, 1),
 		keepAliveStop: make(chan struct{}),
 		keepAliveDone: make(chan struct{}),
 	}
@@ -361,14 +370,22 @@ func serialHandshake(port serialHandshakePort) error {
 }
 
 func (l *directLink) send(req *wendypb.WendyComMessage) error {
+	return l.sendContext(context.Background(), req)
+}
+
+func (l *directLink) sendContext(ctx context.Context, req *wendypb.WendyComMessage) error {
 	body, err := proto.Marshal(req)
 	if err != nil {
 		return fmt.Errorf("marshal: %w", err)
 	}
-	return l.sendFrame(0, body)
+	return l.sendFrameContext(ctx, 0, body)
 }
 
 func (l *directLink) sendFrame(category byte, body []byte) error {
+	return l.sendFrameContext(context.Background(), category, body)
+}
+
+func (l *directLink) sendFrameContext(ctx context.Context, category byte, body []byte) error {
 	if len(body) > 0xFFFF {
 		return fmt.Errorf("message too large: %d bytes exceeds 65535", len(body))
 	}
@@ -381,8 +398,51 @@ func (l *directLink) sendFrame(category byte, body []byte) error {
 	if l.isSerial {
 		msg = bytes.ReplaceAll(msg, []byte{escapeChar}, []byte{escapeChar, '_'})
 	}
-	l.writeMu.Lock()
-	defer l.writeMu.Unlock()
+	select {
+	case l.writeMu <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		l.writeMu.Unlock()
+		return err
+	}
+	if ctx.Done() == nil {
+		defer l.writeMu.Unlock()
+		return l.writeFrame(msg)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- l.writeFrame(msg) }()
+	select {
+	case err := <-done:
+		l.writeMu.Unlock()
+		return err
+	case <-ctx.Done():
+		// Prefer a completed write if cancellation raced with delivery.
+		select {
+		case <-done:
+			l.writeMu.Unlock()
+		default:
+			// A network write may have sent only part of the frame. Reject
+			// further writes before closing the transport to unblock it.
+			if !l.isSerial {
+				l.closed.Store(true)
+				go l.close()
+			}
+			// Serial writes cannot reliably be interrupted on Unix. Never
+			// let a second writer interleave with the rest of this frame.
+			go func() {
+				<-done
+				l.writeMu.Unlock()
+			}()
+		}
+		return ctx.Err()
+	}
+}
+
+// writeFrame requires writeMu to remain held for the entire frame.
+func (l *directLink) writeFrame(msg []byte) error {
 	// Once per frame is enough: close takes writeMu before tearing down, so it
 	// cannot run in the middle of this loop.
 	if l.closed.Load() {

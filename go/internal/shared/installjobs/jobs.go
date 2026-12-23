@@ -135,7 +135,7 @@ func Probe(ctx context.Context, j *onboarding.Job) (*onboarding.Target, error) {
 	if j.Plan.Target == nil {
 		return nil, fmt.Errorf("installation plan has no host drive")
 	}
-	drives, err := Drives()
+	drives, err := inventory(ctx)
 	if err != nil {
 		return nil, err
 	}

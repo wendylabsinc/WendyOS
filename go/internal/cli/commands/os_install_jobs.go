@@ -105,7 +105,7 @@ func newOSInstallJobsCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		j, err := s.Start(c.Context(), start, installationJobHooksFn())
+		j, err := s.Start(installjobs.WithInventoryWarnings(c.Context(), c.ErrOrStderr()), start, installationJobHooksFn())
 		if err != nil {
 			return err
 		}
@@ -140,7 +140,7 @@ func newOSInstallJobsCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		j, err := s.Resume(c.Context(), resume, installationJobHooksFn())
+		j, err := s.Resume(installjobs.WithInventoryWarnings(c.Context(), c.ErrOrStderr()), resume, installationJobHooksFn())
 		if err != nil {
 			return err
 		}
@@ -162,7 +162,7 @@ func newOSInstallJobsCmd() *cobra.Command {
 		prevInteractive := isInteractiveTerminalFn
 		isInteractiveTerminalFn = func() bool { return false }
 		defer func() { isInteractiveTerminalFn = prevInteractive }()
-		return s.Run(c.Context(), workerID, func(ctx context.Context, j *onboarding.Job, checkpoint onboarding.Checkpoint) error {
+		return s.Run(installjobs.WithInventoryWarnings(c.Context(), c.ErrOrStderr()), workerID, func(ctx context.Context, j *onboarding.Job, checkpoint onboarding.Checkpoint) error {
 			prov, err := s.ReadProvisioning(j)
 			if err != nil {
 				return err

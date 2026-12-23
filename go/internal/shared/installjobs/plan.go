@@ -13,14 +13,31 @@ import (
 	"github.com/wendylabsinc/wendy/go/osimage"
 )
 
+type inventoryWarningsKey struct{}
+
+// WithInventoryWarnings directs partial inventory diagnostics for plans and
+// probes to the host's error stream. Embedded callers are quiet by default.
+func WithInventoryWarnings(ctx context.Context, w io.Writer) context.Context {
+	return context.WithValue(ctx, inventoryWarningsKey{}, w)
+}
+
+func inventory(ctx context.Context) ([]onboarding.Drive, error) {
+	w, _ := ctx.Value(inventoryWarningsKey{}).(io.Writer)
+	return listDrives(w)
+}
+
 // Drives reports the current host media inventory for planning and target validation.
 func Drives() ([]onboarding.Drive, error) {
+	return listDrives(nil)
+}
+
+func listDrives(warnings io.Writer) ([]onboarding.Drive, error) {
 	// The mobile sandboxes expose no writable host media. Never try to
 	// spawn desktop utilities from an embedded app.
 	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
 		return nil, fmt.Errorf("host drive inventory is unavailable on %s", runtime.GOOS)
 	}
-	drives, err := hostmedia.All(io.Discard)
+	drives, err := hostmedia.All(warnings)
 	if err != nil {
 		return nil, err
 	}
@@ -36,7 +53,7 @@ func Plan(ctx context.Context, opts onboarding.Options) (*onboarding.Plan, error
 	resolve := func(device, version string, nightly bool, pr int) (*osimage.Manifest, string, error) {
 		return osimage.ResolveVersion(ctx, device, version, nightly, pr)
 	}
-	return buildInstallPlan(ctx, opts, resolve, Drives, Catalog)
+	return buildInstallPlan(ctx, opts, resolve, func() ([]onboarding.Drive, error) { return inventory(ctx) }, Catalog)
 }
 
 // diskImagePlanGuides are the raw-media boards installation planning covers, with
