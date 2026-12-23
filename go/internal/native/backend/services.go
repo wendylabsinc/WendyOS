@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/wendylabsinc/wendy/go/internal/shared/browserlogin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
@@ -15,7 +16,7 @@ import (
 type Services interface {
 	Nearby(ctx context.Context) ([]discovery.Target, error)
 	Cloud(ctx context.Context) ([]discovery.Target, error)
-	Login(ctx context.Context, development bool, open func(string)) error
+	Login(ctx context.Context, development bool, open func(string)) (browserlogin.Selection, error)
 	EmbeddedMCP(ctx context.Context) (*server.MCPServer, func(), error)
 	ConnectTarget(ctx context.Context, selector string) (*grpcclient.AgentConnection, *liteclient.WendyLiteClient, error)
 	ConnectSecureLAN(ctx context.Context, selector string) (*grpcclient.AgentConnection, error)

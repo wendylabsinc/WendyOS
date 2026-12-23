@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"runtime"
 	"strings"
 	"time"
 
@@ -58,31 +57,40 @@ func Defaults(development bool) Options {
 	return opts
 }
 
-// Interactive runs a native sign-in. Mobile hosts select the new account in
-// the same update as the credential write. macOS shares the CLI profile and
-// leaves the current context alone, as a normal terminal login does.
-func Interactive(ctx context.Context, development bool, openURL func(string)) error {
-	if openURL == nil {
-		return errors.New("browser sign-in needs a URL handler")
-	}
-	return Run(ctx, Defaults(development), nativeHooks(runtime.GOOS, openURL))
+// Selection identifies a saved sign-in without disclosing credentials.
+// The host chooses when to retire its live session and select this account.
+type Selection struct {
+	Context, Organization string
 }
 
-func nativeHooks(platform string, openURL func(string)) Hooks {
-	hooks := Hooks{Authorize: openURL}
-	if platform == "ios" || platform == "android" {
-		hooks.Saving = selectLogin
-	}
-	return hooks
-}
-
-func selectLogin(cfg *config.Config, added config.AuthConfig) {
+func (s *Selection) capture(cfg *config.Config, added config.AuthConfig) {
 	for i := range cfg.Auth {
-		if cloudaccess.SameOAuthSession(&cfg.Auth[i], &added) {
-			cfg.CurrentContext = cfg.Auth[i].Name
+		saved := &cfg.Auth[i]
+		if cloudaccess.SameOAuthSession(saved, &added) {
+			s.Context = saved.Name
+			if len(saved.Certificates) > 0 {
+				s.Organization = saved.Certificates[0].TenantUUID()
+			}
 			return
 		}
 	}
+}
+
+func Native(ctx context.Context, development bool, openURL func(string)) (Selection, error) {
+	if openURL == nil {
+		return Selection{}, errors.New("browser sign-in needs a URL handler")
+	}
+	var saved Selection
+	if err := Run(ctx, Defaults(development), Hooks{Authorize: openURL, Saving: saved.capture}); err != nil {
+		return Selection{}, err
+	}
+	return saved, nil
+}
+
+// Interactive leaves the current context alone on subsequent desktop logins.
+func Interactive(ctx context.Context, development bool, openURL func(string)) error {
+	_, err := Native(ctx, development, openURL)
+	return err
 }
 
 // Hooks leaves presentation and selection policy with the caller.
@@ -469,8 +477,13 @@ func oidcCallbackHandler(state, signedIn string, resultCh chan<- oidcCallbackRes
 }
 
 func saveSession(ctx context.Context, authEntry config.AuthConfig, saving func(*config.Config, config.AuthConfig)) error {
-	// Update, not Load then Save: auth_login runs this inside the long-lived
-	// MCP server, which may persist a refreshed token while the browser is open.
+	// Join an in-flight renewal before replacing its session. Otherwise its
+	// final token write could restore the old credentials after this login.
+	unlock, err := cloudaccess.AcquireAuthRefreshLock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := config.Update(func(cfg *config.Config) (bool, error) {
 		// Sign-in may have been cancelled or replaced while registering the
 		// key or waiting for another writer to release the config lock.

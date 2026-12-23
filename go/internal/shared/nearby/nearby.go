@@ -42,7 +42,7 @@ func (p Probes) Options(ctx context.Context) discovery.StreamOptions {
 	options.Supplemental = p.meshDiscoveryStream
 	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
 		options.Supplemental = func(ctx context.Context) <-chan discovery.LANEvent {
-			return p.mobileMeshDiscoveryStream(ctx, cloudaccess.PrepareDefaultCloudCertificate)
+			return p.mobileMeshDiscoveryStream(ctx, cloudaccess.PrepareDiscoveryCertificate)
 		}
 	}
 	return options

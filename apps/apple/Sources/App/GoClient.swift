@@ -335,7 +335,7 @@ final class GoClient: Sendable {
             let payload: BridgeEvent.Payload
             switch $0.kind {
             case WD_EVENT_LOGIN_URL: payload = .loginURL(string($0.text))
-            case WD_EVENT_LOGIN_DONE: payload = .loginDone
+            case WD_EVENT_LOGIN_DONE: payload = .loginDone(string($0.text))
             case WD_EVENT_ACCOUNT_CHANGED: payload = .accountChanged
             case WD_EVENT_LOGIN_ERROR: payload = .loginError(WendyError(message: string($0.text), code: $0.error_code, remedy: $0.remedy))
             case WD_EVENT_VPN_ERROR: payload = .vpnError(WendyError(message: string($0.text), code: $0.error_code, remedy: $0.remedy))
@@ -363,7 +363,7 @@ final class GoClient: Sendable {
 
 struct BridgeEvent {
     enum Payload {
-        case loginURL(String), loginDone, accountChanged, loginError(WendyError)
+        case loginURL(String), loginDone(String), accountChanged, loginError(WendyError)
         case log(LogEntry), logsError(WendyError), video(Data), jpeg(Data), cameraError(WendyError)
         case thermal(ThermalCameraFrame)
         case vpnError(WendyError)

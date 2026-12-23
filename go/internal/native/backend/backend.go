@@ -3,6 +3,7 @@ package backend
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	cameraclient "github.com/wendylabsinc/wendy/go/camera"
+	"github.com/wendylabsinc/wendy/go/internal/shared/browserlogin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/dialfailure"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -293,10 +295,10 @@ func (b *Backend) Cloud() ([]discovery.Target, error) {
 	return b.services.Cloud(ctx)
 }
 func (b *Backend) Login(development bool) error {
-	return b.login(development, b.services.Login)
+	return b.loginWithSelection(development, b.services.Login)
 }
 
-func (b *Backend) login(development bool, start func(context.Context, bool, func(string)) error) error {
+func (b *Backend) loginWithSelection(development bool, start func(context.Context, bool, func(string)) (browserlogin.Selection, error)) error {
 	_, done := b.begin()
 	defer done()
 	attempt := b.retireLogin()
@@ -304,14 +306,15 @@ func (b *Backend) login(development bool, start func(context.Context, bool, func
 	b.loginStop = stop
 	go func() {
 		defer stop()
-		err := start(loginCtx, development, func(url string) {
+		saved, err := start(loginCtx, development, func(url string) {
 			b.emit(loginCtx, Event{Kind: EventLoginURL, Text: url, loginAttempt: attempt})
 		})
 		if err == nil {
 			// A saved account must survive cancellation and a full event queue.
 			// Only shutting down the host can abandon its notification.
+			payload, _ := json.Marshal(saved)
 			select {
-			case b.events <- Event{Kind: EventLoginDone, loginAttempt: attempt}:
+			case b.events <- Event{Kind: EventLoginDone, loginAttempt: attempt, Text: string(payload)}:
 				b.reader.notify()
 			case <-b.reader.shutdownSignal():
 			}

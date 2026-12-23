@@ -7,6 +7,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/browserlogin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
@@ -23,8 +24,8 @@ func (Services) Cloud(ctx context.Context) ([]discovery.Target, error) {
 	return commands.DesktopCloud(ctx)
 }
 
-func (Services) Login(ctx context.Context, development bool, open func(string)) error {
-	return commands.DesktopLogin(ctx, development, open)
+func (Services) Login(ctx context.Context, development bool, open func(string)) (browserlogin.Selection, error) {
+	return browserlogin.Native(ctx, development, open)
 }
 
 func (Services) EmbeddedMCP(ctx context.Context) (*server.MCPServer, func(), error) {
