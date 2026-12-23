@@ -64,7 +64,10 @@ func TestJPEGProgressiveChromaBuffers(t *testing.T) {
 			data := []byte{0xff, jpegStartOfImage, 0xff, jpegProgressive, 0, 17, 8,
 				byte(tc.height >> 8), byte(tc.height), byte(tc.width >> 8), byte(tc.width),
 				3, 1, tc.y, 0, 2, tc.cb, 1, 3, tc.cr, 1,
-				0xff, jpegStartOfScan, 0, 2, 0xff, jpegEndOfImage}
+				0xff, jpegStartOfScan, 0, 2}
+			blocks := ((tc.width + 7) / 8) * ((tc.height + 7) / 8)
+			data = append(data, make([]byte, (blocks+7)/8)...)
+			data = append(data, 0xff, jpegEndOfImage)
 			cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
 			if err != nil {
 				t.Fatal(err)

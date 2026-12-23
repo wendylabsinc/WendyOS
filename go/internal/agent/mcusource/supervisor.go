@@ -461,11 +461,46 @@ var largeJPEGDecodes = semaphore.NewWeighted(largeJPEGBufferBytes)
 var errWaitForScheduledRetry = errors.New("camera requires the scheduled subscription")
 
 type earlyStream struct {
-	lookupDone  atomic.Bool     // scheduled discovery finished
-	firstSample *time.Timer     // armed only while a continuous subscription is open
-	waiting     map[uint32]bool // continuous channels still missing a usable sample
-	connected   bool            // transport connected, channel setup may still fail
-	keep        func()          // disarm the scheduled retry
+	lookupDone  atomic.Bool          // scheduled discovery finished
+	firstSample *time.Timer          // armed only while a continuous subscription is open
+	waiting     map[uint32]time.Time // deadlines of pending continuous channels
+	connected   bool                 // transport connected, channel setup may still fail
+	keep        func()               // disarm the scheduled retry
+}
+
+// Only the stream loop touches waiting. A verified delivery clears the
+// channel. A picture too large to decode locally can still be forwarded,
+// but a successful write only extends that camera's silence deadline.
+func (e *earlyStream) wrote(id uint32, unverified bool) {
+	previous, pending := e.waiting[id]
+	if !pending {
+		return
+	}
+	if unverified {
+		now := time.Now()
+		if !now.Before(previous) {
+			return // Don't extend an expired silence deadline.
+		}
+		e.waiting[id] = now.Add(earlyFirstSampleTimeout)
+	} else {
+		delete(e.waiting, id)
+	}
+	if len(e.waiting) == 0 {
+		e.keep()
+		return
+	}
+
+	// Move the single timer only if this was the earliest deadline.
+	var next time.Time
+	for _, deadline := range e.waiting {
+		if !deadline.After(previous) {
+			return
+		}
+		if next.IsZero() || deadline.Before(next) {
+			next = deadline
+		}
+	}
+	e.firstSample.Reset(time.Until(next))
 }
 
 // Keep the scheduled discovery until every continuous channel has delivered
@@ -548,8 +583,8 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 	// or subscription. An interrupted principal handshake gets the same
 	// deadline as the scheduled attempt, even if the early dial was slow.
 	// A timed-out connection goes straight to the fallback.
-	// If setup revealed an oversized camera after the scheduled lookup,
-	// start the ordinary attempt now using the current mesh projection.
+	// A camera deferred before discovery may finish closing after the
+	// scheduled lookup. Fall back using the current mesh projection.
 	if (confirmedLAN || err == errWaitForScheduledRetry) && ctx.Err() == nil {
 		decide.Do(func() {
 			if !early.connected && err != errWaitForScheduledRetry {
@@ -741,9 +776,9 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 	}
 	mediaCount := len(subs)
 	if early != nil {
-		early.waiting = make(map[uint32]bool, mediaCount)
+		early.waiting = make(map[uint32]time.Time, mediaCount)
 		for _, id := range subs {
-			early.waiting[id] = true
+			early.waiting[id] = time.Time{}
 		}
 	}
 	selectedGeneric := make([]*sensorlinkpb.SensorDescriptor, 0, len(generic))
@@ -778,7 +813,7 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			if _, ok := genericSamples[ch.ChannelId]; ok {
 				genericSamples[ch.ChannelId] = ch.GetSensor().GetSampleBytes()
 				if early != nil && ch.GetSensor().GetRateHz() > 0 {
-					early.waiting[ch.ChannelId] = true
+					early.waiting[ch.ChannelId] = time.Time{}
 				}
 			}
 		}
@@ -816,7 +851,11 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 		if len(early.waiting) > 0 {
 			// A mixed stream can close before its first sample. Its
 			// timeout belongs only to this subscription.
-			early.firstSample.Reset(earlyFirstSampleTimeout)
+			deadline := time.Now().Add(earlyFirstSampleTimeout)
+			for id := range early.waiting {
+				early.waiting[id] = deadline
+			}
+			early.firstSample.Reset(time.Until(deadline))
 			defer early.firstSample.Stop()
 		} else {
 			// A zero-rate event source can legitimately stay quiet.
@@ -839,6 +878,7 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 		if !ok {
 			break
 		}
+		unverified := false
 		if w := writers[f.ChannelID]; w != nil {
 			// Read the clock first: the frame is placed by when it arrived.
 			arrival := time.Now()
@@ -846,11 +886,11 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			if !ok {
 				continue
 			}
-			if early != nil && early.waiting[f.ChannelID] && frame.Codec == ros2camera.CodecMJPEG {
-				late := early.lookupDone.Load()
-				usable, overBudget := usableFirstJPEG(ctx, frame.Data, late)
-				if late && overBudget {
-					return delivered, errWaitForScheduledRetry
+			if early != nil && !early.waiting[f.ChannelID].IsZero() && frame.Codec == ros2camera.CodecMJPEG {
+				var usable bool
+				usable, unverified = usableFirstJPEG(ctx, frame.Data, early.lookupDone.Load())
+				if ctx.Err() != nil {
+					return delivered, ctx.Err()
 				}
 				if !usable {
 					// A damaged picture can be followed by good ones on
@@ -880,10 +920,7 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			continue
 		}
 		if early != nil && len(early.waiting) > 0 {
-			delete(early.waiting, f.ChannelID)
-			if len(early.waiting) == 0 {
-				early.keep()
-			}
+			early.wrote(f.ChannelID, unverified)
 		}
 		if !delivered {
 			s.setConnected(p, true)
@@ -944,9 +981,10 @@ func cameraCodec(v *sensorlinkpb.VideoFormat) (ros2camera.Codec, bool) {
 	}
 }
 
-// A camera can close a truncated scan with an end marker. Decode only
-// while the early subscription still needs its first usable picture.
-func usableFirstJPEG(ctx context.Context, data []byte, late bool) (usable, overBudget bool) {
+// A camera can close a truncated scan with an end marker. Decode it
+// before disarming recovery. An unverified picture can be written like
+// ordinary MJPEG, but must keep recovery armed.
+func usableFirstJPEG(ctx context.Context, data []byte, late bool) (usable, unverified bool) {
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
 	if err != nil || cfg.Width == 0 || cfg.Height == 0 {
 		return false, false
@@ -954,7 +992,7 @@ func usableFirstJPEG(ctx context.Context, data []byte, late bool) (usable, overB
 	// The camera may send larger pictures than its manifest advertised.
 	oversized := uint64(cfg.Width)*uint64(cfg.Height) > earlyJPEGPixelBudget
 	if oversized && !late {
-		return false, true
+		return false, false
 	}
 	picture, size := camera.JPEGFrameForDecode(data, cfg)
 	if picture == nil {
@@ -962,8 +1000,15 @@ func usableFirstJPEG(ctx context.Context, data []byte, late bool) (usable, overB
 	}
 	if oversized {
 		// The loopback writer accepts up to 8192 pixels on either axis.
-		if cfg.Width > 8192 || cfg.Height > 8192 || size > largeJPEGBufferBytes || largeJPEGDecodes.Acquire(ctx, size) != nil {
-			return false, true
+		if cfg.Width > 8192 || cfg.Height > 8192 {
+			return false, false
+		}
+		if size > largeJPEGBufferBytes {
+			// A new handshake cannot reduce the cost of this picture.
+			return true, true
+		}
+		if largeJPEGDecodes.Acquire(ctx, size) != nil {
+			return false, false
 		}
 		defer largeJPEGDecodes.Release(size)
 	}

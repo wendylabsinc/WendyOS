@@ -65,7 +65,7 @@ func JPEGFrameInBuffer(buffer []byte) (frame []byte, ok bool) {
 // JPEGFrameForDecode also bounds the image buffers used by image/jpeg for
 // this frame. cfg must come from jpeg.DecodeConfig on the same buffer.
 func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBytes int64) {
-	var frameHeaders int
+	var frameHeaders, scanBytes int
 	var sof []byte
 	var progressive, lateColor bool
 	frame, ok := jpegFrameInBuffer(buffer, func(marker byte, data []byte) {
@@ -74,13 +74,19 @@ func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBy
 			frameHeaders++
 			sof = data
 			progressive = marker == jpegProgressive
+		case jpegStartOfScan:
+			scanBytes += len(data)
 		case jpegFirstApplication, jpegApplication14:
 			// DecodeConfig can return at SOF. A later APP0 or APP14
 			// segment can still trigger conversion to RGB.
 			lateColor = frameHeaders > 0
 		}
 	})
-	if !ok || frameHeaders != 1 {
+	// Even a constant Huffman-coded picture needs at least one DC bit
+	// per full-resolution 8x8 block. Headers and thumbnails do not count.
+	// This rejects impossibly short scans without claiming a full decode.
+	blocks := ((cfg.Width + 7) / 8) * ((cfg.Height + 7) / 8)
+	if !ok || frameHeaders != 1 || scanBytes < (blocks+7)/8 {
 		return nil, 0
 	}
 	// Pad to complete MCUs, at most four 8x8 blocks per axis. The two
@@ -152,13 +158,15 @@ func jpegFrameInBuffer(buffer []byte, segment func(byte, []byte)) (frame []byte,
 			if length < jpegSegmentLengthBytes || at+2+length > len(buffer) {
 				return nil, false
 			}
-			if segment != nil {
-				segment(marker, buffer[at+2+jpegSegmentLengthBytes:at+2+length])
-			}
+			start := at + 2 + jpegSegmentLengthBytes
 			at += 2 + length
 			if marker == jpegStartOfScan {
 				scans++
+				start = at // report the coded data, excluding the scan header
 				at = jpegScanEnd(buffer, at)
+			}
+			if segment != nil {
+				segment(marker, buffer[start:at])
 			}
 		}
 	}

@@ -235,6 +235,27 @@ func retryJPEG(img image.Image) []byte {
 
 var largeRetryJPEG = sync.OnceValue(func() []byte { return grayRetryJPEG(4097, 2160) })
 
+// Keep the encoder's tables and make a flat progressive 4:4:4 picture.
+// In the first DC scan a zero delta costs two zero bits per 8x8 block
+// in each of the three planes. Verify the large fixture only once.
+var overBudgetRetryJPEG = sync.OnceValues(func() ([]byte, error) {
+	const width, height = 5120, 2880
+	data := retryJPEG(image.NewRGBA(image.Rect(0, 0, 8, 8)))
+	sof := bytes.Index(data, []byte{0xff, 0xc0})
+	sos := bytes.Index(data, []byte{0xff, 0xda})
+	if sof < 0 || sos < sof+19 || sos+14 > len(data) {
+		return nil, errors.New("missing color JPEG headers")
+	}
+	data[sof+1], data[sof+11] = 0xc2, 0x11 // progressive, no luma subsampling
+	binary.BigEndian.PutUint16(data[sof+5:], height)
+	binary.BigEndian.PutUint16(data[sof+7:], width)
+	data[sos+8], data[sos+10], data[sos+12] = 0x10, 0x10, 0 // DC only
+	data = append(data[:sos+14], make([]byte, width*height/64*3*2/8)...)
+	data = append(data, 0xff, 0xd9)
+	_, err := jpeg.Decode(bytes.NewReader(data))
+	return data, err
+})
+
 // Waiting for a large decoder must not hold up a different camera or outlive
 // the pairing. No actual large allocation is required to exercise the wait.
 func TestLargeJPEGDecodeCancellation(t *testing.T) {
@@ -786,8 +807,10 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		rate             uint32
-		first            []uint32 // camera 1, generic sensor 3
+		first            []uint32 // camera 1, generic sensor 3, after any over-budget burst
 		largePicture     bool
+		overBudgetFrames int // first subscription, one picture per second
+		shortScan        bool
 		drop             bool
 		busyUntil, setup time.Duration
 		lanAt            time.Duration
@@ -800,6 +823,17 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 		{name: "periodic sensor before camera", rate: 10, first: []uint32{3}, want: retry, frames: 1, samples: 2},
 		{name: "both ready", rate: 10, first: []uint32{1, 3}, want: early, frames: 1, samples: 1},
 		{name: "other sensor cannot confirm an unexpected large picture", rate: 10, first: []uint32{1, 3}, largePicture: true, want: retry, frames: 1, samples: 2},
+		// First frame at 77s. Keep sending through 159s, or go quiet at
+		// 79s. A missing sibling still has its original 92s deadline.
+		{name: "over budget camera keeps streaming", setup: 33 * time.Second, overBudgetFrames: 83, want: early, frames: 83},
+		{name: "over budget short scans cannot keep the connection alive", setup: 33 * time.Second, overBudgetFrames: 14, shortScan: true,
+			want: []time.Duration{44 * time.Second, 93 * time.Second}, frames: 1, samples: 1},
+		{name: "over budget burst then silence", setup: 33 * time.Second, overBudgetFrames: 3,
+			want: []time.Duration{44 * time.Second, 95 * time.Second}, frames: 4, samples: 1},
+		{name: "over budget burst then verified picture and silence", setup: 33 * time.Second, overBudgetFrames: 3,
+			first: []uint32{1}, want: early, frames: 4},
+		{name: "over budget burst with silent sibling", setup: 33 * time.Second, overBudgetFrames: 3, rate: 10,
+			want: []time.Duration{44 * time.Second, 93 * time.Second}, frames: 4, samples: 1},
 		{name: "periodic sensor temporarily busy", rate: 10, busyUntil: 45 * time.Second, want: retry, frames: 1, samples: 1},
 		{name: "button temporarily busy", busyUntil: 45 * time.Second, want: retry, frames: 1, samples: 1},
 		{name: "scheduled LAN confirmation survives refusal", rate: 10, lanAt: 54750 * time.Millisecond,
@@ -818,6 +852,18 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 			want: []time.Duration{44 * time.Second, 58500 * time.Millisecond}, frames: 2, samples: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var progressive []byte
+			if tc.overBudgetFrames > 0 {
+				var err error
+				progressive, err = overBudgetRetryJPEG()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.shortScan {
+					scan := bytes.Index(progressive, []byte{0xff, 0xda})
+					progressive = append(bytes.Clone(progressive[:scan+64]), 0xff, 0xd9)
+				}
+			}
 			synctest.Test(t, func(t *testing.T) {
 				start := time.Now()
 				saved := browseContinuousFn
@@ -857,10 +903,19 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 					ch := genericDescriptors(3)[0]
 					ch.InputId, ch.GetSensor().RateHz = 3, tc.rate
 					client.manifest.Sensors = append(client.manifest.Sensors, ch)
+					if tc.overBudgetFrames > 0 && len(sessions) == 1 {
+						v := client.manifest.Sensors[0].GetVideo()
+						v.Width, v.Height, v.Fps = 5120, 2880, 1
+					}
 					client.onSubscribe = func() {
 						ids := client.subscribed[0]
 						if len(sessions) == 1 {
 							ids = tc.first
+							for i := range tc.overBudgetFrames {
+								frame := wholeFrame(1, uint32(i+1))
+								frame.Payload = progressive
+								time.AfterFunc(time.Duration(i)*time.Second, func() { client.send(frame) })
+							}
 							if tc.drop {
 								time.AfterFunc(12500*time.Millisecond, client.dropOff)
 							}
@@ -873,6 +928,11 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 								if tc.largePicture && len(sessions) == 1 {
 									frame.Payload = largeRetryJPEG()
 								}
+							}
+							if tc.overBudgetFrames > 0 && len(sessions) == 1 {
+								frame.FrameSeq += uint32(tc.overBudgetFrames)
+								time.AfterFunc(time.Duration(tc.overBudgetFrames)*time.Second, func() { client.send(frame) })
+								continue
 							}
 							client.send(frame)
 						}
@@ -900,7 +960,7 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 					return []models.LANDevice{{PrincipalURI: meshSourcePrincipal, WendyLite: true, Sensorlink: true, IsMTLS: true, IPAddress: "fd45:b891:567f::5", Port: 5054}}
 				})
 				time.AfterFunc(45*time.Second, func() {
-					if sup.IsPairingConnected(p) != (tc.busyUntil == 0) {
+					if sup.IsPairingConnected(p) != (tc.busyUntil == 0 && tc.setup == 0) {
 						t.Error("pairing status did not reflect the early subscription")
 					}
 				})
@@ -911,6 +971,9 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 				}
 				if !slices.Equal(dials, tc.want) || camera.frames != tc.frames || len(sink.frames) != tc.samples {
 					t.Fatalf("dials %v, frames %d, samples %v", dials, camera.frames, sink.frames)
+				}
+				if tc.overBudgetFrames > 0 && !tc.shortScan && (camera.first.Sub(start) != 77*time.Second || !bytes.Equal(camera.firstData, progressive)) {
+					t.Fatalf("expected the original progressive JPEG at 77s, got %d bytes at %v", len(camera.firstData), camera.first.Sub(start))
 				}
 				wantReleases := len(sessions)
 				if tc.busyUntil == time.Hour {
