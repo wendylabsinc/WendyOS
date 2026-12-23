@@ -2600,12 +2600,11 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	// network-operation lock above still serializes this container's lifecycle.
 	muHeld = false
 	c.mu.Unlock()
-	entitlements := parseEntitlementsFromAnnotations(containerLabels)
-	startConfig := &appconfig.AppConfig{AppID: appID, Entitlements: entitlements}
-	if err := c.checkHostPorts(ctx, appID, entitlements); err != nil {
+	startConfig := &appconfig.AppConfig{AppID: appID, Entitlements: parseEntitlementsFromAnnotations(containerLabels)}
+	if err := c.checkHostPorts(ctx, appID, startConfig.Entitlements); err != nil {
 		return nil, err
 	}
-	if hasNANEntitlement(entitlements) {
+	if hasNANEntitlement(startConfig.Entitlements) {
 		unlockNAN := c.lockNANOperation(appID)
 		defer unlockNAN()
 	}
@@ -2638,40 +2637,41 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	// starts again. Loading the saved spec is also required to enforce the
 	// current isolation policy before NewTask.
 	storedSpec, storedSpecErr := container.Spec(ctx)
-	if storedSpecErr != nil {
+	if storedSpecErr == nil {
+		// Managed virtual robot VMs may use legacy netfilter kernels. Prepare their
+		// fixed firewall modules on the host before the confined bootstrap;
+		// this path also runs after VM reboot and never holds c.mu.
+		if err := prepareGo2KernelModulesForStart(ctx, containerLabels, storedSpec); err != nil {
+			return nil, fmt.Errorf("preparing managed robot kernel support: %w", err)
+		}
+		c.recreateHostResolvConfForStart(storedSpec.Mounts)
+		c.recreateMeshResolvConfForStart(storedSpec.Mounts)
+
+		started, proxyErr := c.ensureDBusProxyForStart(ctx, dbusProxyContainerName, storedSpec.Mounts)
+		if proxyErr != nil {
+			return nil, proxyErr
+		}
+		dbusProxyStartedForTask = started
+		avahiRestored, avahiErr := c.ensureAvahiForStart(ctx, dbusProxyContainerName, storedSpec.Mounts)
+		if avahiErr != nil {
+			return nil, avahiErr
+		}
+		avahiStartedForTask = avahiRestored
+
+		identities, identityErr := decodeSerialIdentities(containerLabels[labelKeySerialIdentities])
+		if identityErr != nil {
+			return nil, fmt.Errorf("loading serial device identities for %q: %w", appName, identityErr)
+		}
+		changed, serialErr := refreshSerialMountsForStart(storedSpec, identities)
+		if serialErr != nil {
+			return nil, fmt.Errorf("refreshing serial devices for %q: %w", appName, serialErr)
+		}
+		resourceChanged := c.applyAppResourcePolicy(storedSpec, appID, serviceName)
+		if err := c.persistStartPolicy(ctx, container, storedSpec, startConfig, changed, resourceChanged); err != nil {
+			return nil, fmt.Errorf("saving start policy for %q: %w", appName, err)
+		}
+	} else {
 		return nil, fmt.Errorf("loading isolation policy for %q: %w", appName, storedSpecErr)
-	}
-	// Managed virtual robot VMs may use legacy netfilter kernels. Prepare their
-	// fixed firewall modules on the host before the confined bootstrap;
-	// this path also runs after VM reboot and never holds c.mu.
-	if err := prepareGo2KernelModulesForStart(ctx, containerLabels, storedSpec); err != nil {
-		return nil, fmt.Errorf("preparing managed robot kernel support: %w", err)
-	}
-	c.recreateHostResolvConfForStart(storedSpec.Mounts)
-	c.recreateMeshResolvConfForStart(storedSpec.Mounts)
-
-	started, proxyErr := c.ensureDBusProxyForStart(ctx, dbusProxyContainerName, storedSpec.Mounts)
-	if proxyErr != nil {
-		return nil, proxyErr
-	}
-	dbusProxyStartedForTask = started
-	avahiRestored, avahiErr := c.ensureAvahiForStart(ctx, dbusProxyContainerName, storedSpec.Mounts)
-	if avahiErr != nil {
-		return nil, avahiErr
-	}
-	avahiStartedForTask = avahiRestored
-
-	identities, identityErr := decodeSerialIdentities(containerLabels[labelKeySerialIdentities])
-	if identityErr != nil {
-		return nil, fmt.Errorf("loading serial device identities for %q: %w", appName, identityErr)
-	}
-	changed, serialErr := refreshSerialMountsForStart(storedSpec, identities)
-	if serialErr != nil {
-		return nil, fmt.Errorf("refreshing serial devices for %q: %w", appName, serialErr)
-	}
-	resourceChanged := c.applyAppResourcePolicy(storedSpec, appID, serviceName)
-	if err := c.persistStartPolicy(ctx, container, storedSpec, startConfig, changed, resourceChanged); err != nil {
-		return nil, fmt.Errorf("saving start policy for %q: %w", appName, err)
 	}
 
 	// Same class of problem as the resolv.conf hook above, for device numbers:
@@ -2705,7 +2705,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	// both its health/identity checks pass and the stored OCI spec explicitly
 	// joins its bind mount. The second condition prevents skipping CNI for a
 	// legacy/private spec that would start in an unrelated fresh namespace.
-
+	entitlements := parseEntitlementsFromAnnotations(containerLabels)
 	nanTaskAppID := ""
 	if hasNANEntitlement(entitlements) {
 		nanTaskAppID = appID
