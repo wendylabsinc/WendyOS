@@ -158,10 +158,11 @@ accept a local connection before the application answers, so those checks remain
 unknown. Missing declarations and unavailable diagnostics remain explicit.
 
 `device_os_logs` returns a bounded kernel-log tail, with timestamps in microseconds
-since boot. `device_update_agent` is in `setup`: it updates only the agent and
-verifies the result through the existing CLI updater. It preserves the connected
-device selector and reconnects unless another device was selected during the
-update. A timeout is an unconfirmed update, not proof that no change occurred.
+since boot. CLI-hosted MCP servers offer `device_update_agent` in `setup` to
+update and verify the agent. The tool preserves the connected device selector
+and reconnects unless another device was selected during the update. After a
+timeout, check `device_info` before retrying. Embedded servers omit this tool
+because it requires the CLI updater.
 
 `cloud_tunnel_list` shows only forwards owned by this MCP server. Use their IDs
 with `cloud_tunnel_close` to release listeners and active connections. Closing an
