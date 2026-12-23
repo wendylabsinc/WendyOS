@@ -67,15 +67,16 @@ func (r Routes) Wait(ctx context.Context, conn *grpcclient.AgentConnection, appC
 	// there is nothing to probe the app at and no device name to report.
 	agentSocket := strings.HasPrefix(conn.Host, "unix:")
 	var host, url string
+	var probePort int
 	hostOK := false
 	if hasProbe && !agentSocket {
-		host, url, hostOK = r.AppAddress(ctx, conn, appCfg)
+		host, probePort, url, hostOK = r.probeRoute(ctx, conn, appCfg, readiness.TCPSocket.Port)
 	}
 	var address string
 	if hasProbe && hostOK {
 		addr, probeOnce, closeProbe := r.AgentProbe(conn,
 			host,
-			readiness.TCPSocket.Port,
+			probePort,
 			CloudHTTPPort(conn, appCfg, readiness, host) != 0,
 		)
 		defer closeProbe()

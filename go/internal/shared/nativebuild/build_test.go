@@ -24,11 +24,12 @@ import (
 type currentFiles struct {
 	agentpb.WendyFileSyncServiceClient
 	agentpb.WendyFileSyncService_SyncFilesClient
-	start            *agentpb.FileSyncStart
-	closed, complete bool
+	start                    *agentpb.FileSyncStart
+	opened, closed, complete bool
 }
 
 func (f *currentFiles) SyncFiles(context.Context, ...grpc.CallOption) (agentpb.WendyFileSyncService_SyncFilesClient, error) {
+	f.opened = true
 	return f, nil
 }
 func (f *currentFiles) Send(req *agentpb.FileSyncRequest) error {
@@ -110,6 +111,14 @@ fi
 			files := new(currentFiles)
 			conn := &grpcclient.AgentConnection{FileSyncService: files}
 			conn.CacheAgentVersion(&agentpb.GetAgentVersionResponse{Os: "darwin", CpuArchitecture: runtime.GOARCH, Featureset: []string{"native-process"}})
+			if kind == "native-process" {
+				conn.NoSavedIdentity = true
+				_, err := Prepare(t.Context(), conn, cfg, deploy.Request{ProjectPath: dir})
+				if err == nil || !strings.Contains(err.Error(), "authenticated") || files.opened {
+					t.Fatalf("unverified connection: error=%v sync opened=%v", err, files.opened)
+				}
+				conn.NoSavedIdentity = false
+			}
 			var progress bytes.Buffer
 			create, err := Prepare(t.Context(), conn, cfg, deploy.Request{ProjectPath: dir, Progress: &progress})
 			if err != nil {

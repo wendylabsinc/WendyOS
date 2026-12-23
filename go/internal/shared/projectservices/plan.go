@@ -55,12 +55,11 @@ func PlanCompose(dir string, overrides []string) (*Plan, error) {
 		return nil, err
 	}
 	p := &Plan{
-		AppID: projectName, ProjectName: projectName, App: companion, Compose: cfg,
+		AppID: ComposeAppID(projectName, companion, configs), ProjectName: projectName, App: companion, Compose: cfg,
 		Ordered: ordered, Configs: configs, Lifecycle: ComposeServiceLifecycleConfigs(configs, companion),
 		Environment: make(map[string][]string, len(cfg.Services)), Warnings: append(warnings, extra...),
 	}
 	if companion != nil {
-		p.AppID = companion.AppID
 		p.AppLifecycle = AppLifecycleConfig(p.AppID, companion)
 	}
 	global := projectenv.Service(companion, nil)
