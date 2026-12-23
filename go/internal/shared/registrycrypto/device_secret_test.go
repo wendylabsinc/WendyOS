@@ -46,7 +46,12 @@ func TestDeviceSecretRecoveryVerifiesTheHistoricalGrant(t *testing.T) {
 	}
 	resp := &cloudpbv2.GetMyWrapsResponse{Wraps: req.GetWraps(), SecretVersions: []*cloudpbv2.SignedSecretVersion{version}}
 	s := SecretSession{OrganizationID: p.tenant, Principal: operator, Audience: BrokerAudience, Anchors: p.anchors, Key: reader.kem}
-	got, err := s.OpenDeviceSecret(resp, scope, device)
+	lookup, err := s.LTERecoveryLookup(&cloudpbv2.GetLteModemResponse{RecoverySecret: scope}, device)
+	if err != nil || lookup.GetLteRecoveryDevice() != device || lookup.GetRecipientKeyId() != reader.keyID ||
+		!proto.Equal(lookup.GetScope(), scope) {
+		t.Fatalf("recovery lookup did not bind the exact retained scope and reader: %v", err)
+	}
+	got, err := s.OpenDeviceSecret(resp, lookup.GetScope(), device)
 	if err != nil || string(got) != "synthetic rotated value" {
 		t.Fatalf("recovery failed: %v", err)
 	}

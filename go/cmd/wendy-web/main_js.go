@@ -1321,15 +1321,20 @@ func browserLTERecovery(saved savedRecord, key hpke.PrivateKey, audience, device
 	if err := proto.Unmarshal(response, &resp); err != nil {
 		return nil, errors.New("Invalid LTE modem response")
 	}
-	if resp.GetRecoverySecret() == nil {
-		return nil, &registrycrypto.Refusal{Code: registrycrypto.CodeNoWrap, Text: "No LTE recovery secret is available to this session"}
+	s := registrycrypto.SecretSession{OrganizationID: saved.Profile.Tenant, Principal: me, Audience: audience, Anchors: anchors, Key: key}
+	lookup, err := s.LTERecoveryLookup(&resp, device)
+	if err != nil {
+		return nil, err
+	}
+	if wrapsResponse == nil {
+		payload, err := proto.Marshal(lookup)
+		return map[string]any{"wrapsRequest": payload}, err
 	}
 	var wraps cloudpbv2.GetMyWrapsResponse
 	if err := proto.Unmarshal(wrapsResponse, &wraps); err != nil {
 		return nil, errors.New("Invalid wraps response")
 	}
-	s := registrycrypto.SecretSession{OrganizationID: saved.Profile.Tenant, Principal: me, Audience: audience, Anchors: anchors, Key: key}
-	password, err := s.OpenDeviceSecret(&wraps, resp.GetRecoverySecret(), device)
+	password, err := s.OpenDeviceSecret(&wraps, lookup.GetScope(), device)
 	if err != nil {
 		return nil, err
 	}

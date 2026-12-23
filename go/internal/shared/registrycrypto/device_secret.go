@@ -132,6 +132,22 @@ func decodeSecretStatement(payload []byte, dst proto.Message) error {
 	return nil
 }
 
+// LTERecoveryLookup requests only this session's wrap for the retained copy.
+func (s SecretSession) LTERecoveryLookup(resp *cloudpbv2.GetLteModemResponse, device string) (*cloudpbv2.GetMyWrapsRequest, error) {
+	id, err := certs.ParseDevicePrincipal(device)
+	if err != nil || id.TenantUUID != s.OrganizationID || s.Key == nil {
+		return nil, errors.New("invalid device or session for LTE recovery")
+	}
+	scope := resp.GetRecoverySecret()
+	if scope.GetSecretVersion() == "" || scope.GetKeyId() == "" {
+		return nil, refuse(CodeNoWrap, "No LTE recovery secret is available to this session")
+	}
+	return &cloudpbv2.GetMyWrapsRequest{
+		OrganizationId: s.OrganizationID, LteRecoveryDevice: device, Scope: proto.CloneOf(scope),
+		RecipientKeyId: KeyID(s.Key.PublicKey().Bytes()),
+	}, nil
+}
+
 // OpenDeviceSecret opens the exact signed device version named by scope.
 func (s SecretSession) OpenDeviceSecret(resp *cloudpbv2.GetMyWrapsResponse, scope *cloudpbv2.WrapScope, device string) ([]byte, error) {
 	path := scope.GetSecretVersion()

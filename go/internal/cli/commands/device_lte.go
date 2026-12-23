@@ -69,17 +69,15 @@ func showLTE(ctx context.Context, conn grpc.ClientConnInterface, cmd *cobra.Comm
 		return err
 	}
 	if recover {
-		scope := resp.GetRecoverySecret()
-		if scope == nil {
-			return usageErrorf("No LTE recovery secret is available to this session")
-		}
-		wraps, err := cloudpb.NewArtifactRegistryServiceClient(conn).GetMyWraps(ctx, &cloudpb.GetMyWrapsRequest{
-			OrganizationId: org, Scope: scope, RecipientKeyId: req.GetRecipientKeyId(), LteRecoveryDevice: device,
-		})
+		lookup, err := s.LTERecoveryLookup(resp, device)
 		if err != nil {
 			return err
 		}
-		password, err := s.OpenDeviceSecret(wraps, scope, device)
+		wraps, err := cloudpb.NewArtifactRegistryServiceClient(conn).GetMyWraps(ctx, lookup)
+		if err != nil {
+			return err
+		}
+		password, err := s.OpenDeviceSecret(wraps, lookup.GetScope(), device)
 		if err != nil {
 			return err
 		}
