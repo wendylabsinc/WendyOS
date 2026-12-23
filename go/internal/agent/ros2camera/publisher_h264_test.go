@@ -667,32 +667,59 @@ func TestManagerTriesLateH264WriterWhileTrialWaitsForKeyframe(t *testing.T) {
 	}
 }
 
-func TestManagerThirdPublisherGetsFirstPictureWindow(t *testing.T) {
+func TestManagerNewPublisherGetsFirstPictureWindow(t *testing.T) {
 	requireH264Decoder(t)
 	sps, pps, idr, inter := probeH264Stream(t)
 	full := bytes.Join([][]byte{sps, pps, idr}, nil)
-	for _, join := range []int{9500, 10100, 11500, 13600} {
-		arrival := time.Duration(join) * time.Millisecond
-		t.Run(arrival.String(), func(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		joinMS    int
+		single    bool
+		removeOne bool
+	}{
+		{"early", 9500, false, false},
+		{"two active", 10100, false, false},
+		{"short window", 11500, false, false},
+		{"late", 13600, false, false},
+		{"one active", 12400, true, false},
+		{"one disappears", 12400, false, true},
+	} {
+		arrival := time.Duration(tc.joinMS) * time.Millisecond
+		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				old, a, b, live := imagePublisher(1), imagePublisher(2), imagePublisher(3), imagePublisher(4)
 				old.Type, a.Type, b.Type, live.Type = TypeGo2FrontVideo, TypeGo2FrontVideo, TypeGo2FrontVideo, TypeGo2FrontVideo
 				f := newPublisherFixture(t, old)
-				f.announce(old, a, b)
+				if tc.single {
+					f.announce(old, a)
+				} else {
+					f.announce(old, a, b)
+				}
 				view := f.open(t.Context())
 				time.Sleep(writerSilence)
-				// Two backups send dependent pictures at 10 Hz. A third
+				// Backups send dependent pictures at 10 Hz. A new
 				// writer joins with one independent picture per second.
 				for elapsed := writerSilence + 100*time.Millisecond; elapsed < firstFrameTimeout; elapsed += 100 * time.Millisecond {
 					time.Sleep(100 * time.Millisecond)
 					if elapsed == arrival {
-						f.checkSubscriptions(t, old, a, b)
-						// Retain the existing writers' activity timestamps.
-						f.announce(append(f.lease.Endpoints(), live)...)
+						if tc.single {
+							f.checkSubscriptions(t, old, a)
+						} else {
+							f.checkSubscriptions(t, old, a, b)
+						}
+						// Retain activity timestamps even when removal and
+						// discovery arrive together in the same snapshot.
+						eps := f.lease.Endpoints()
+						if tc.removeOne {
+							eps = eps[:2] // old and a
+						}
+						f.announce(append(eps, live)...)
 					}
 					n := uint64(elapsed / time.Millisecond)
 					f.publish(a, go2video.Payload(inter, n))
-					f.publish(b, go2video.Payload(inter, n))
+					if !tc.single && (!tc.removeOne || elapsed < arrival) {
+						f.publish(b, go2video.Payload(inter, n))
+					}
 					if elapsed >= arrival && (elapsed-arrival)%time.Second == 0 {
 						f.publish(live, go2video.Payload(full, n))
 					}

@@ -81,14 +81,21 @@ func (m *Manager) syncRecoveryLocked(cam *cameraState, matches []rtps.GUID) {
 		backingOff := r.candidate == nil && r.attempts > 0
 		r.writers = matches
 		r.resetPass()
-		if r.overlap != nil && len(matches) > 3 {
-			// Both readers have already had a turn. Give the remaining
-			// time to the untried writers and do not let traffic from
-			// either current reader preempt their first pictures.
-			r.firstProbe, r.cursor = r.candidate.GUID, r.overlap.GUID
-			r.attempts = 2
-			r.deferHint(r.firstProbe)
-			r.deferHint(r.cursor)
+		// A snapshot can remove a trial and add a writer at once.
+		// Count the surviving readers as already tried. Their traffic
+		// must not preempt a new writer before its first picture.
+		for _, trial := range []*publisherTrial{r.candidate, r.overlap} {
+			if trial == nil {
+				continue
+			}
+			if r.attempts == 0 {
+				r.firstProbe = trial.GUID
+			}
+			r.cursor = trial.GUID
+			r.attempts++
+			r.deferHint(trial.GUID)
+		}
+		if r.attempts > 0 && r.attempts < len(matches)-1 {
 			if r.timer != nil {
 				if time.Until(r.probeDeadline) <= minProbeWindow {
 					return
@@ -98,11 +105,7 @@ func (m *Manager) syncRecoveryLocked(cam *cameraState, matches []rtps.GUID) {
 			m.scheduleProbeLocked(cam, minProbeWindow)
 			return
 		}
-		// A probe that was last in line may have the whole remaining
-		// window. Share it with new writers, without extending a probe
-		// or shortening the original publisher's silence grace.
-		if r.timer != nil && (backingOff || (r.candidate != nil && len(matches) > 2 &&
-			r.probeWindow(cam) < time.Until(r.probeDeadline))) {
+		if backingOff && r.timer != nil {
 			r.timer.Stop()
 			r.timer = nil
 		}
