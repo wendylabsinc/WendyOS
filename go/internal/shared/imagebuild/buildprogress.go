@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 )
 
 // buildxRawJSONMinor is the buildx minor version that introduced
@@ -46,7 +48,7 @@ func DetectBuildxProgressMode(ctx context.Context) string {
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(probeCtx, "docker", "buildx", "version").Output()
+	out, err := buildprocess.Output(probeCtx, exec.CommandContext(probeCtx, "docker", "buildx", "version"))
 	if err != nil {
 		return "plain"
 	}
