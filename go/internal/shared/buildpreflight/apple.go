@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 )
 
 // Apple holds host probes and optional startup callbacks for Apple Container.
@@ -72,7 +74,7 @@ func (a Apple) checkCLI(ctx context.Context) error {
 	if _, err := a.LookPath("container"); err != nil {
 		return unavailablef("container CLI is not installed or not in PATH")
 	}
-	if err := a.CommandContext(ctx, "container", "--version").Run(); err != nil {
+	if err := buildprocess.Run(ctx, a.CommandContext(ctx, "container", "--version")); err != nil {
 		return unavailablef("container CLI is not usable: %w", err)
 	}
 	return nil
@@ -82,7 +84,7 @@ func (a Apple) checkCLI(ctx context.Context) error {
 // (apiserver) is running, returning a descriptive error when it is not.
 func (a Apple) status(ctx context.Context) error {
 	cmd := a.CommandContext(ctx, "container", "system", "status")
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := buildprocess.CombinedOutput(ctx, cmd); err != nil {
 		msg := safeCommandOutputSummary(out, 256)
 		if msg != "" {
 			msg = ": " + msg
@@ -114,7 +116,7 @@ func (a Apple) Ensure(ctx context.Context) error {
 		a.Starting()
 	}
 	startCmd := a.CommandContext(ctx, "container", "system", "start", "--timeout", "60")
-	startOut, startErr := startCmd.CombinedOutput()
+	startOut, startErr := buildprocess.CombinedOutput(ctx, startCmd)
 
 	deadline := time.Now().Add(a.StartTimeout)
 	for {

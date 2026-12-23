@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"slices"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 )
 
 // Runtime describes a known Docker-compatible app and its bundled CLI.
@@ -85,11 +87,13 @@ type Docker struct {
 // DefaultDocker checks the local daemon without installing or opening apps.
 func DefaultDocker() Docker {
 	return Docker{
-		HostOS:       runtime.GOOS,
-		Runtimes:     Runtimes(runtime.GOOS),
-		LookPath:     exec.LookPath,
-		Stat:         os.Stat,
-		VersionOK:    func(ctx context.Context) bool { return exec.CommandContext(ctx, "docker", "version").Run() == nil },
+		HostOS:   runtime.GOOS,
+		Runtimes: Runtimes(runtime.GOOS),
+		LookPath: exec.LookPath,
+		Stat:     os.Stat,
+		VersionOK: func(ctx context.Context) bool {
+			return buildprocess.Run(ctx, exec.CommandContext(ctx, "docker", "version")) == nil
+		},
 		ProbeTimeout: 10 * time.Second,
 		PollInterval: 2 * time.Second,
 		ReadyWait:    60 * time.Second,

@@ -12,6 +12,8 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 )
 
 const (
@@ -47,7 +49,7 @@ func EnsureSwiftVersion(ctx context.Context, stdout, stderr io.Writer) error {
 	checkCmd := execCommandContext(ctx, "swiftly", "which", DefaultVersion)
 	checkCmd.Stdout = io.Discard
 	checkCmd.Stderr = io.Discard
-	if err := checkCmd.Run(); err == nil {
+	if err := buildprocess.Run(ctx, checkCmd); err == nil {
 		return nil
 	} else if errors.Is(err, exec.ErrNotFound) {
 		return ErrSwiftlyMissing
@@ -62,7 +64,7 @@ func EnsureSwiftVersion(ctx context.Context, stdout, stderr io.Writer) error {
 	cmd := execCommandContext(ctx, "swiftly", "install", DefaultVersion)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	err := cmd.Run()
+	err := buildprocess.Run(ctx, cmd)
 	flushWriter(stdout)
 	flushWriter(stderr)
 	if err != nil {
@@ -142,7 +144,7 @@ func lookupSwiftSDK(ctx context.Context, sdkArch string, isWasm bool) (string, e
 		return "", err
 	}
 
-	out, err := SwiftCommandContext(ctx, "sdk", "list").Output()
+	out, err := buildprocess.Output(ctx, SwiftCommandContext(ctx, "sdk", "list"))
 	if err != nil {
 		return "", fmt.Errorf("running 'swift sdk list': %w (is swiftly installed?)", err)
 	}
@@ -206,7 +208,7 @@ func installWendySwiftSDK(ctx context.Context, sdkArch string, stdout, stderr io
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = io.MultiWriter(stderr, &stderrBuf)
 
-	if err := cmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, cmd); err != nil {
 		flushWriter(stdout)
 		flushWriter(stderr)
 		if out := strings.TrimSpace(stderrBuf.String()); out != "" {
@@ -247,7 +249,7 @@ func installWasmSwiftSDK(ctx context.Context, stdout, stderr io.Writer) error {
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = io.MultiWriter(stderr, &stderrBuf)
 
-	if err := cmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, cmd); err != nil {
 		flushWriter(stdout)
 		flushWriter(stderr)
 		if out := strings.TrimSpace(stderrBuf.String()); out != "" {
@@ -286,7 +288,7 @@ func FindProduct(ctx context.Context, dir, override string, activeSwift bool) (s
 	}
 	cmd.Dir = dir
 	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := buildprocess.Output(ctx, cmd)
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
