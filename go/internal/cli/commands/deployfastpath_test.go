@@ -1,6 +1,8 @@
 package commands
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -429,17 +431,20 @@ func TestBuildInputHashSalt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile("deployfastpath.go")
+	// Verify the serialized identity used by the running builder, including
+	// platform-specific mode bits. A retired salt cannot yield this digest.
+	root, err := os.Stat(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), `"wendy-deploy-fingerprint-v3\n"`) {
-		t.Fatalf("deploy fingerprint salt must be %q; hash was %s", "wendy-deploy-fingerprint-v3", h)
+	file, err := os.Stat(filepath.Join(dir, "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, retired := range []string{`"wendy-deploy-fingerprint\n"`, `"wendy-deploy-fingerprint-v1\n"`, `"wendy-deploy-fingerprint-v2\n"`} {
-		if strings.Contains(string(data), retired) {
-			t.Fatalf("retired salt %s is back in deployfastpath.go", retired)
-		}
+	contents := "FROM scratch\n"
+	expected := fmt.Sprintf("wendy-deploy-fingerprint-v3\nplatform=linux/arm64\nbackend=\ndockerfile %d\n%sdir %q %v\nfile %q %v %x\n", len(contents), contents, ".", root.Mode().Perm(), "Dockerfile", file.Mode().Perm(), sha256.Sum256([]byte(contents)))
+	if want := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(expected))); h != want {
+		t.Fatalf("fingerprint %s did not match the v3 fixture %s", h, want)
 	}
 }
 

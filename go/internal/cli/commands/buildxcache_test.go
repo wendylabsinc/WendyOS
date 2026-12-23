@@ -1,9 +1,11 @@
 package commands
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -171,15 +173,13 @@ func TestEnsureCleanDockerConfigIsConcurrentSafe(t *testing.T) {
 }
 
 func TestBuildxArgsRequestPlainProgress(t *testing.T) {
-	// Both buildx arg builders must request --progress=plain so the CLI can
-	// parse a deterministic format. Guard against accidental removal.
-	for _, f := range []string{"docker.go", "ocilayers.go"} {
-		src, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatalf("read %s: %v", f, err)
-		}
-		if !strings.Contains(string(src), `"--progress", "plain"`) {
-			t.Errorf("%s: expected buildx args to include --progress plain", f)
+	// The OCI export path always emits plain progress. Registry builds
+	// independently negotiate rawjson on newer buildx versions.
+	for _, directory := range []bool{false, true} {
+		args := imagebuild.BuildxOCIExportArgs("builder", "linux/arm64", "Dockerfile", "", "dest", directory, nil)
+		i := slices.Index(args, "--progress")
+		if i < 0 || i+1 >= len(args) || args[i+1] != "plain" {
+			t.Fatalf("expected --progress plain, got %q", args)
 		}
 	}
 }
@@ -311,18 +311,24 @@ func TestEnsureCleanDockerConfigConcurrentBuildsKeepTheLinks(t *testing.T) {
 }
 
 func TestAppleContainerBuildRequestsPlainProgress(t *testing.T) {
-	// Apple Container builds must also request --progress=plain so their output
-	// renders through the shared build progress UI (default --progress auto emits
-	// an interactive [+] Building UI the build parser cannot read). The adjacent
-	// "build", "--progress", "plain" tokens are unique to the apple-container arg
-	// builders (buildx prepends "buildx", "build"). Guard against accidental removal.
-	for _, f := range []string{"docker.go", "ocilayers.go"} {
-		src, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatalf("read %s: %v", f, err)
-		}
-		if !strings.Contains(string(src), `"build", "--progress", "plain"`) {
-			t.Errorf("%s: expected apple container build args to include --progress plain", f)
-		}
+	// Inspect actual invocations for both local and exported images. An
+	// interactive progress display cannot be consumed by the build parser.
+	dir := t.TempDir()
+	log := filepath.Join(dir, "commands.log")
+	prev := imagebuild.ImageBuilderCommandContext
+	t.Cleanup(func() { imagebuild.ImageBuilderCommandContext = prev })
+	imagebuild.ImageBuilderCommandContext = fakeImageBuilderCommandContext(log)
+	if err := cliBuilder.BuildImageWithAppleContainer(t.Context(), dir, "test:latest", "linux/arm64", "", nil, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := cliBuilder.BuildImageToOCILayout(t.Context(), dir, "", "linux/arm64", nil, imagebuild.ImageBuilderAppleContainer, filepath.Join(dir, "image.tar"), io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(data), "container\x00build\x00--progress\x00plain\x00") != 2 {
+		t.Fatalf("expected plain progress on both builds, got %q", data)
 	}
 }
