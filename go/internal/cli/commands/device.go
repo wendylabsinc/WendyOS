@@ -693,14 +693,8 @@ func newDeviceSetupCmd() *cobra.Command {
 				} else {
 					password := strings.TrimSpace(string(passwordBytes))
 					fmt.Printf("Connecting to %s...\n", ssid)
-					wifiConnResp, connectErr := conn.AgentService.ConnectToWiFi(ctx, &agentpb.ConnectToWiFiRequest{
-						Ssid:     ssid,
-						Password: password,
-					})
-					if connectErr != nil {
-						fmt.Printf("Failed to connect to WiFi: %v\n", connectErr)
-					} else if !wifiConnResp.GetSuccess() {
-						fmt.Printf("Failed to connect: %s\n", wifiConnResp.GetErrorMessage())
+					if connectErr := connectAgentWiFi(ctx, target, ssid, password); connectErr != nil {
+						fmt.Println(connectErr)
 					} else {
 						fmt.Printf("Connected to %s.\n", ssid)
 					}
@@ -828,27 +822,21 @@ func configureEnrollmentWifi(ctx context.Context, conn *grpcclient.AgentConnecti
 	if err != nil {
 		return enrollmentWifiError(err)
 	}
-	if selected, _ := ctx.Value(wifiCredentialTargetKey{}).(*SelectedDevice); selected != nil && password != "" {
-		if err := confirmUnverifiedWiFiCredentials(selected); errors.Is(err, errUnverifiedWiFiDeclined) {
-			// Declining Wi-Fi is not declining enrollment, as above.
-			fmt.Println("WiFi credentials were not sent.")
-			return nil
-		} else if err != nil {
-			return enrollmentWifiError(err)
-		}
+	if selected, _ := ctx.Value(wifiCredentialTargetKey{}).(*SelectedDevice); selected != nil && selected.Agent == conn {
+		target = selected
 	}
-
 	fmt.Printf("Connecting to %s...\n", ssid)
-	wifiResp, err := conn.AgentService.ConnectToWiFi(ctx, &agentpb.ConnectToWiFiRequest{
-		Ssid: ssid, Password: password,
-	})
+	err = connectAgentWiFi(ctx, target, ssid, password)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	if errors.Is(err, errUnverifiedWiFiDeclined) {
+		// Declining Wi-Fi is not declining enrollment.
+		fmt.Println("WiFi credentials were not sent.")
+		return nil
+	}
 	if err != nil {
 		return enrollmentWifiError(err)
-	} else if !wifiResp.GetSuccess() {
-		fmt.Printf("WiFi connection failed: %s\n", wifiResp.GetErrorMessage())
 	} else {
 		fmt.Printf("Connected to %s.\n", ssid)
 	}
@@ -2400,13 +2388,9 @@ func ensureDeviceWiFiForOSUpdate(ctx context.Context, conn *grpcclient.AgentConn
 	}
 
 	fmt.Println(tui.InfoMessage(fmt.Sprintf("Connecting the device to %s...", ssid)))
-	resp, err := conn.AgentService.ConnectToWiFi(ctx, &agentpb.ConnectToWiFiRequest{Ssid: ssid, Password: password})
-	switch {
-	case err != nil:
-		fmt.Println(tui.WarningMessage(fmt.Sprintf("Could not connect to %s: %v", ssid, err)))
-	case !resp.GetSuccess():
-		fmt.Println(tui.WarningMessage(fmt.Sprintf("Could not connect to %s: %s", ssid, resp.GetErrorMessage())))
-	default:
+	if err := connectAgentWiFi(ctx, &SelectedDevice{Agent: conn}, ssid, password); err != nil {
+		fmt.Println(tui.WarningMessage(err.Error()))
+	} else {
 		cliSuccess("Device connected to %s.", ssid)
 	}
 }
