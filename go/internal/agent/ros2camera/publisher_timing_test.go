@@ -292,6 +292,8 @@ func TestManagerRechecksTrafficBeforeViewerDeadline(t *testing.T) {
 		{"many silent writers", false, false, false, 50, 7200 * time.Millisecond, 100 * time.Millisecond},
 		{"slow sender between turns", false, false, false, 8, 7400 * time.Millisecond, time.Second},
 		{"slow sender during playback", true, false, false, 5, 5600 * time.Millisecond, time.Second},
+		{"two pictures before open deadline", false, false, false, 3, 11100 * time.Millisecond, 2 * time.Second},
+		{"two pictures before idle deadline", true, false, false, 3, 6600 * time.Millisecond, 2 * time.Second},
 		{"slow stream", false, false, false, 3, 9100 * time.Millisecond, time.Second},
 		{"one packet leaves sparse writer subscribed", false, true, false, 3, 9100 * time.Millisecond, 100 * time.Millisecond},
 	} {
@@ -321,7 +323,9 @@ func TestManagerRechecksTrafficBeforeViewerDeadline(t *testing.T) {
 				if tc.singlePacket {
 					f.publish(first, f.frame)
 					time.Sleep(deadline - time.Since(start) - 100*time.Millisecond)
-					f.checkSubscriptions(t, old, last)
+					// The first reader may return, but must not take
+					// the second reader's slot on a single packet.
+					f.checkSubscriptions(t, old, last, first)
 					live = last
 				}
 				for time.Since(start) < deadline && f.writer.frames == before {
