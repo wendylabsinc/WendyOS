@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/audioloop"
@@ -445,11 +446,13 @@ type sampleWait uint8
 
 const (
 	awaitingFirstSample sampleWait = iota + 1
-	awaitingNextPicture
+	awaitingActivity
 )
 
 type earlyStream struct {
 	firstSample *time.Timer           // armed only while a continuous subscription is open
+	lookupDone  atomic.Bool           // set when the scheduled lookup finishes
+	checkAt     time.Time             // camera activity checkpoint owned by the frame loop
 	waiting     map[uint32]sampleWait // continuous channels still missing a usable sample
 	connected   bool                  // transport connected, channel setup may still fail
 	keep        func()                // disarm the scheduled retry
@@ -469,6 +472,7 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 	var decide sync.Once
 	early := &earlyStream{
 		firstSample: time.NewTimer(0),
+		checkAt:     due,
 		keep:        func() { decide.Do(stop) },
 	}
 	early.firstSample.Stop()
@@ -500,6 +504,7 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 		// A confirmed LAN failure belongs to the pairing loop even if setup
 		// ended mid-browse, so both orderings use the same retry budget.
 		unchanged := len(current) == 0 || current[0] == addr
+		early.lookupDone.Store(true)
 		if unchanged && (confirmedLAN || attempt.Err() == nil) && !early.firstSample.Stop() {
 			select {
 			case <-watch.Done():
@@ -792,6 +797,11 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			// timeout belongs only to this subscription.
 			early.firstSample.Reset(earlyFirstSampleTimeout)
 			defer early.firstSample.Stop()
+			if early.lookupDone.Load() {
+				// Setup outlasted discovery. The existing first-sample
+				// timeout is now the next opportunity for recovery.
+				early.checkAt = time.Now().Add(earlyFirstSampleTimeout)
+			}
 		} else {
 			// A zero-rate event source can legitimately stay quiet.
 			early.keep()
@@ -826,7 +836,7 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 				if !forward {
 					continue
 				}
-				provisional = !verified && early.waiting[f.ChannelID] == awaitingFirstSample
+				provisional = !verified
 			}
 			frame.Captured = arrival
 			if clock := clocks[f.ChannelID]; clock != nil {
@@ -843,10 +853,14 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 				return delivered, err
 			}
 			if provisional {
-				// Forward large pictures immediately, but keep recovery armed
-				// until the same camera sends another complete picture.
-				early.waiting[f.ChannelID] = awaitingNextPicture
-				continue
+				// An early burst of unchecked scans can be followed by silence.
+				// Require activity on this camera near the scheduled decision.
+				// Allow one missed frame, assuming 1 FPS if no rate is declared.
+				grace := 2 * time.Second / time.Duration(max(frame.FrameRate, 1))
+				if early.waiting[f.ChannelID] == awaitingFirstSample || arrival.Add(grace).Before(early.checkAt) {
+					early.waiting[f.ChannelID] = awaitingActivity
+					continue
+				}
 			}
 		} else if aw := audioWriters[f.ChannelID]; aw != nil {
 			if err := aw.WritePCM(f.Payload); err != nil {
