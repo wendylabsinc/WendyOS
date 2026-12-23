@@ -144,3 +144,18 @@ func TestNANTwentyEightSlotsKeepTheDistributedLowBand(t *testing.T) {
 		t.Fatalf("calls %v, want %v", calls, want)
 	}
 }
+
+func TestSharedNANScheduleNeverReplacesActiveMap(t *testing.T) {
+	var defaults *localmesh.NANSchedule
+	s := nanSchedule{settings: defaults.Effective()}
+	s.settings.HighBand.Slots = 12
+	rejected := errors.New("shared schedule unavailable")
+	var calls []string
+	err := s.apply(t.Context(), false, func(_ context.Context, args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		return rejected
+	})
+	if !errors.Is(err, rejected) || !reflect.DeepEqual(calls, []string{"schedule-default"}) {
+		t.Fatalf("shared schedule calls %v, err %v", calls, err)
+	}
+}

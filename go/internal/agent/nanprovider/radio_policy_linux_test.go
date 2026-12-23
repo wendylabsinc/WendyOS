@@ -179,3 +179,17 @@ func TestAuthenticatedRejoinRetriesAreBoundedAndStaggered(t *testing.T) {
 		}
 	}
 }
+
+func TestNDPRequestRequiresExplicitTwoWaySupport(t *testing.T) {
+	const peer = "02:00:00:00:00:01"
+	const base = "NAN_NDP_REQUEST handle=7 ndi=wnanndi0 peer_nmi=" + peer + " peer_id=8 ssi=abcd"
+	for _, tc := range []struct{ status, want string }{
+		{"nan_started=1", base},
+		{"open_response_match=1\nndp_two_way=0", base},
+		{"ndp_two_way=1\nnan_started=1", base + " two_way=1"},
+	} {
+		if got := ndpRequest(fields(tc.status), "7", peer, "8", "abcd"); got != tc.want {
+			t.Errorf("status %q: got %q, want %q", tc.status, got, tc.want)
+		}
+	}
+}

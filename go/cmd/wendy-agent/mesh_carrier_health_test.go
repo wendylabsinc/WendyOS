@@ -344,3 +344,33 @@ func TestCarrierRetryDelayAppliesOnlyToCurrentFailure(t *testing.T) {
 		}
 	})
 }
+
+func TestNANRetriesAfterLateSupplicantRegistration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const interval = 30 * time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), 3*interval)
+		defer cancel()
+		start := time.Now()
+		attempts := 0
+		radios := func() []string { return []string{"phy0", "phy1"} }
+		err := retryOnNewRadio(ctx, radios, interval, func(s localmesh.CarrierStatus) {
+			if !s.NoHardware || s.Err != nil {
+				t.Fatalf("unexpected status while waiting: %+v", s)
+			}
+		}, func(context.Context, func(localmesh.CarrierStatus)) error {
+			attempts++
+			if elapsed := time.Since(start); elapsed != time.Duration(attempts-1)*interval {
+				t.Fatalf("attempt %d at %s", attempts, elapsed)
+			}
+			// The old station lacks NAN. The add-on's PHY exists before
+			// its station registers with the supplicant.
+			if attempts < 3 {
+				return localmesh.ErrNoCarrierHardware
+			}
+			return nil
+		})
+		if err != nil || attempts != 3 {
+			t.Fatalf("attempts = %d, err = %v", attempts, err)
+		}
+	})
+}

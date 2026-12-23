@@ -317,6 +317,15 @@ func waitForNANCluster(ctx context.Context, control radioCommander) (string, err
 	}
 }
 
+func ndpRequest(capabilities map[string]string, sub, nmi, peerID, ssi string) string {
+	request := fmt.Sprintf("NAN_NDP_REQUEST handle=%s ndi=%s peer_nmi=%s peer_id=%s ssi=%s", sub, ndiName, nmi, peerID, ssi)
+	// Older supplicants reject two_way and always require a Confirm.
+	if capabilities["ndp_two_way"] == "1" {
+		request += " two_way=1"
+	}
+	return request
+}
+
 // runRadio runs all NDP responses on a persistent local control socket so it
 // meets the firmware deadline. Discovery claims remain untrusted until QUIC TLS.
 func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPeer, health <-chan radioHealth, selection *localmesh.PeerSelection, sessionRecovery *nanRecovery, logger *zap.Logger, status func(localmesh.CarrierStatus), limits localmesh.CarrierLimits) error {
@@ -332,8 +341,6 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 		return err
 	}
 	capabilities := fields(nanStatus)
-	// Older supplicants reject two_way and always require a Confirm.
-	twoWay := capabilities["ndp_two_way"] == "1"
 	localNMI := strings.ToLower(capabilities["nmi"])
 	if !validMAC(localNMI) {
 		localNMI = ""
@@ -452,10 +459,7 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 			if lease == nil {
 				continue
 			}
-			request := fmt.Sprintf("NAN_NDP_REQUEST handle=%s ndi=%s peer_nmi=%s peer_id=%s ssi=%s", sub, ndiName, nmi, c.handle, ssi)
-			if twoWay {
-				request += " two_way=1"
-			}
+			request := ndpRequest(capabilities, sub, nmi, c.handle, ssi)
 			if _, err := control.command(request); err == nil {
 				active[nmi] = &radioLink{peer: radioPeer{Device: c.device, NMI: nmi, Outgoing: true, Lease: lease}, since: time.Now()}
 			} else {
