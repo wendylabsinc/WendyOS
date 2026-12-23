@@ -114,3 +114,26 @@ func TestVendorMountAllowed(t *testing.T) {
 		}
 	}
 }
+
+func TestCameraWithDeviceDirectoryEntitlements(t *testing.T) {
+	original := usbDeviceDir
+	t.Cleanup(func() { usbDeviceDir = original })
+	usbDeviceDir = t.TempDir()
+	spec := entitledSpec(t,
+		appconfig.Entitlement{Type: appconfig.EntitlementCamera},
+		appconfig.Entitlement{Type: appconfig.EntitlementAudio},
+		appconfig.Entitlement{Type: appconfig.EntitlementInput},
+		appconfig.Entitlement{Type: appconfig.EntitlementUSB},
+	)
+	for _, dir := range []string{"/dev", "/dev/snd", "/dev/input", "/dev/bus/usb"} {
+		mount := bindMountAt(t, spec, dir)
+		if !slices.Contains(mount.Options, "ro") || slices.Contains(mount.Options, "rw") || slices.Contains(mount.Options, "nodev") {
+			t.Errorf("%s options = %v, want a read-only directory with usable device nodes", dir, mount.Options)
+		}
+	}
+	for _, major := range []int64{81, 116, 13, 189} {
+		if access, ok := majorRuleAccess(spec, major); !ok || access != "rw" {
+			t.Errorf("device major %d access = %q, want rw", major, access)
+		}
+	}
+}

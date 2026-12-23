@@ -1,10 +1,13 @@
 package containerd
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 )
 
 // earlierIsolationSpec is the part of a saved spec that an agent before this
@@ -53,7 +56,7 @@ func savedSeccompRule(spec *specs.Spec, syscall string) (specs.LinuxSyscall, boo
 // line at the next start instead of waiting for a redeploy.
 func TestRefreshIsolationPolicyTightensHostBindsInASavedSpec(t *testing.T) {
 	spec := earlierIsolationSpec()
-	if !refreshIsolationPolicy(spec, "com.example.app") {
+	if !refreshIsolationPolicy(spec, &appconfig.AppConfig{AppID: "com.example.app"}) {
 		t.Fatal("a spec from an earlier agent was reported unchanged")
 	}
 	if got, want := savedMountOptions(t, spec, "/sys"), []string{"bind", "nosuid", "noexec", "nodev", "ro"}; !slices.Equal(got, want) {
@@ -65,14 +68,14 @@ func TestRefreshIsolationPolicyTightensHostBindsInASavedSpec(t *testing.T) {
 	if got, want := savedMountOptions(t, spec, "/data"), []string{"rbind", "nosuid", "noexec"}; !slices.Equal(got, want) {
 		t.Errorf("volume options = %v; want them untouched (%v)", got, want)
 	}
-	if refreshIsolationPolicy(spec, "com.example.app") {
+	if refreshIsolationPolicy(spec, &appconfig.AppConfig{AppID: "com.example.app"}) {
 		t.Error("a second pass changed the spec again")
 	}
 }
 
 func TestRefreshIsolationPolicyRefusesClone3InASavedSpec(t *testing.T) {
 	spec := earlierIsolationSpec()
-	refreshIsolationPolicy(spec, "com.example.app")
+	refreshIsolationPolicy(spec, &appconfig.AppConfig{AppID: "com.example.app"})
 	rule, ok := savedSeccompRule(spec, "clone3")
 	if !ok {
 		t.Fatal("clone3 is still allowed")
@@ -80,7 +83,7 @@ func TestRefreshIsolationPolicyRefusesClone3InASavedSpec(t *testing.T) {
 	if rule.Action != specs.ActErrno || len(rule.Args) != 0 || rule.ErrnoRet == nil || *rule.ErrnoRet != 38 {
 		t.Fatalf("clone3 rule = %+v; want an unconditional ENOSYS (38)", rule)
 	}
-	if refreshIsolationPolicy(spec, "com.example.app") {
+	if refreshIsolationPolicy(spec, &appconfig.AppConfig{AppID: "com.example.app"}) {
 		t.Error("a second pass changed the spec again")
 	}
 }
@@ -93,7 +96,7 @@ func TestRefreshIsolationPolicyLeavesABuildProfileAlone(t *testing.T) {
 		DefaultAction: specs.ActAllow,
 		Syscalls:      []specs.LinuxSyscall{{Names: []string{"ptrace"}, Action: specs.ActErrno, ErrnoRet: &eperm}},
 	}}}
-	if refreshIsolationPolicy(spec, "com.example.app") {
+	if refreshIsolationPolicy(spec, &appconfig.AppConfig{AppID: "com.example.app"}) {
 		t.Fatal("a build-entitled spec was changed")
 	}
 	if _, ok := savedSeccompRule(spec, "clone3"); ok {
@@ -109,7 +112,7 @@ func TestRefreshIsolationPolicyReplacesTheSupplicantSocketInASavedSpec(t *testin
 		{Destination: "/run/wendy/nan/nan0", Type: "bind", Source: "/run/wpa_supplicant/nan0", Options: []string{"bind", "nosuid", "noexec", "ro"}},
 		{Destination: "/var/lib/wendy/nan-clients/wa0123456789ab", Type: "bind", Source: "/var/lib/wendy/nan-clients/wa0123456789ab", Options: []string{"rbind", "nosuid", "noexec", "nodev", "rw"}},
 	}}
-	if !refreshIsolationPolicy(spec, "com.example.app") {
+	if !refreshIsolationPolicy(spec, &appconfig.AppConfig{AppID: "com.example.app"}) {
 		t.Fatal("a spec mounting the supplicant's socket was reported unchanged")
 	}
 	for _, m := range spec.Mounts {
@@ -124,7 +127,62 @@ func TestRefreshIsolationPolicyReplacesTheSupplicantSocketInASavedSpec(t *testin
 	if spec.Mounts[1].Source != "/var/lib/wendy/nan-clients/wa0123456789ab" {
 		t.Errorf("the client directory mount changed: %+v", spec.Mounts[1])
 	}
-	if refreshIsolationPolicy(spec, "com.example.app") {
+	if refreshIsolationPolicy(spec, &appconfig.AppConfig{AppID: "com.example.app"}) {
 		t.Error("a second pass changed the spec again")
+	}
+}
+
+func TestStartPolicyRequiresIsolationWrite(t *testing.T) {
+	c, ctr, store := loadDeviceSpecContainer(t, []byte("{}"))
+	store.updateErr = errors.New("write failed")
+	for _, source := range []string{"/run/dbus", "/var/run/dbus/system_bus_socket", "/run/user/1000", "/run", "/run/wpa_supplicant/nan0"} {
+		spec := &specs.Spec{Mounts: []specs.Mount{{Source: source, Destination: "/vendor", Type: "bind"}}}
+		if err := c.persistStartPolicy(t.Context(), ctr, spec, &appconfig.AppConfig{AppID: "app"}, false, true); err == nil {
+			t.Errorf("%s: expected mandatory write failure, got %v", source, err)
+		}
+		for _, m := range spec.Mounts {
+			if m.Source == source {
+				t.Errorf("retained %q", source)
+			}
+		}
+	}
+	if err := c.persistStartPolicy(t.Context(), ctr, &specs.Spec{}, &appconfig.AppConfig{AppID: "app"}, false, true); err != nil {
+		t.Fatalf("resource tuning must remain optional: %v", err)
+	}
+}
+
+func TestStartPolicyPreservesAudioAndProtectsDeviceDirectories(t *testing.T) {
+	cfg := &appconfig.AppConfig{AppID: "app", Entitlements: []appconfig.Entitlement{{Type: appconfig.EntitlementAudio}}}
+	spec := earlierIsolationSpec()
+	audio := []specs.Mount{
+		{Type: "bind", Source: "/run/user/1000/pipewire-0", Destination: "/run/pipewire/pipewire-0"},
+		{Type: "bind", Source: "/run/user/1000/pulse/native", Destination: "/run/pipewire/pulse-native"},
+		{Type: "bind", Source: "/run/wendy/proxy", Destination: "/var/run/dbus"},
+	}
+	spec.Mounts = append(spec.Mounts, audio...)
+	dirs := []string{"/dev/snd", "/dev/input", "/dev/dri", "/dev/bus/usb"}
+	for _, dir := range dirs {
+		spec.Mounts = append(spec.Mounts, specs.Mount{Type: "bind", Source: dir, Destination: dir, Options: []string{"rbind"}})
+	}
+	refreshIsolationPolicy(spec, cfg)
+	for _, m := range audio {
+		savedMountOptions(t, spec, m.Destination)
+	}
+	for _, dir := range dirs {
+		if !slices.Contains(savedMountOptions(t, spec, dir), "ro") {
+			t.Errorf("%s missing ro", dir)
+		}
+	}
+	if refreshIsolationPolicy(spec, cfg) {
+		t.Fatal("second pass changed spec")
+	}
+	cfg.Entitlements = nil
+	if !refreshIsolationPolicy(spec, cfg) {
+		t.Fatal("retained session sockets without audio")
+	}
+	for _, m := range spec.Mounts {
+		if m.Source == audio[0].Source || m.Source == audio[1].Source {
+			t.Fatalf("unexpected audio mount %s", m.Source)
+		}
 	}
 }
