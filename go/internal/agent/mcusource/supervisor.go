@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"image/jpeg"
+	"io"
 	"net"
 	"slices"
 	"sort"
@@ -811,17 +813,8 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			if !ok {
 				continue
 			}
-			// A writer can accept a cut JPEG. Only the first picture of
-			// each early camera must prove readiness. Check the scan and
-			// the header without allocating a pixel buffer.
-			if early != nil && early.waiting[f.ChannelID] && frame.Codec == ros2camera.CodecMJPEG {
-				picture, complete := camera.JPEGFrameInBuffer(frame.Data)
-				if !complete {
-					continue
-				}
-				if cfg, err := jpeg.DecodeConfig(bytes.NewReader(picture)); err != nil || cfg.Width == 0 || cfg.Height == 0 {
-					continue
-				}
+			if early != nil && early.waiting[f.ChannelID] && frame.Codec == ros2camera.CodecMJPEG && !usableFirstJPEG(frame.Data) {
+				continue
 			}
 			frame.Captured = arrival
 			if clock := clocks[f.ChannelID]; clock != nil {
@@ -908,6 +901,43 @@ func cameraCodec(v *sensorlinkpb.VideoFormat) (ros2camera.Codec, bool) {
 		return 0, false
 	}
 }
+
+// A camera can close a truncated scan with an end marker. Decode only
+// while the early subscription still needs its first usable picture.
+func usableFirstJPEG(data []byte) bool {
+	picture, complete := camera.JPEGFrameInBuffer(data)
+	if !complete {
+		return false
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(picture))
+	if err != nil || cfg.Width == 0 || cfg.Height == 0 {
+		return false
+	}
+	// Match the shared camera's decode budget. Larger SensorLink pictures
+	// keep the framing and header checks without allocating a pixel buffer.
+	if cfg.Width > 4096 || cfg.Height > 2160 {
+		return true
+	}
+	// Abbreviated MJPEG can omit the standard Huffman tables. Supply them
+	// just after SOI for this check only. The frame's own tables override them.
+	_, err = jpeg.Decode(io.MultiReader(bytes.NewReader(picture[:2]), bytes.NewReader(mjpegHuffmanTables()), bytes.NewReader(picture[2:])))
+	return err == nil
+}
+
+// The Go JPEG encoder writes the standard Annex K.3 tables for color images.
+var mjpegHuffmanTables = sync.OnceValue(func() []byte {
+	var encoded bytes.Buffer
+	if err := jpeg.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 1, 1)), nil); err != nil {
+		return nil
+	}
+	data := encoded.Bytes()
+	dht := bytes.Index(data, []byte{0xff, 0xc4})
+	sos := bytes.Index(data, []byte{0xff, 0xda})
+	if dht < 0 || sos <= dht {
+		return nil
+	}
+	return data[dht:sos]
+})
 
 func frameToCamera(f *sensorlink.SensorFrame, cams []*sensorlinkpb.SensorDescriptor) (ros2camera.Frame, bool) {
 	for _, c := range cams {

@@ -3,8 +3,10 @@ package mcusource
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
 	"image/jpeg"
 	"io"
 	"slices"
@@ -225,6 +227,20 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 	picture := liteCameraJPEG(t, 1)
 	truncated := picture[:len(picture)-2]
 	scanWithoutHeader := []byte{0xff, 0xd8, 0xff, 0xda, 0, 2, 1, 0xff, 0xd9}
+	dht := bytes.Index(picture, []byte{0xff, 0xc4})
+	sos := bytes.Index(picture, []byte{0xff, 0xda})
+	if dht < 0 || sos <= dht {
+		t.Fatal("expected a Huffman table followed by a scan")
+	}
+	abbreviated := append(bytes.Clone(picture[:dht]), picture[sos:]...)
+	scan := sos + 2 + int(binary.BigEndian.Uint16(picture[sos+2:]))
+	cutScan := func(n int) []byte {
+		return append(bytes.Clone(picture[:scan+n]), 0xff, 0xd9)
+	}
+	var wide bytes.Buffer
+	if err := jpeg.Encode(&wide, image.NewGray(image.Rect(0, 0, 4097, 48)), nil); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := jpeg.DecodeConfig(bytes.NewReader(truncated)); err != nil {
 		t.Fatal("expected a readable header on the incomplete frame", err)
 	}
@@ -236,6 +252,7 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 		change, stop       time.Duration
 		loseRoute          bool
 		brokenPicture      []byte
+		validPicture       []byte
 		sendOn             int // session that supplies a sample, or zero for none
 		want               []time.Duration
 	}{
@@ -243,6 +260,12 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 		{name: "truncated header then silence", brokenPicture: picture[:12], sendOn: 2, want: retried},
 		{name: "complete scan without image dimensions", brokenPicture: scanWithoutHeader, sendOn: 2, want: retried},
 		{name: "truncated scan then silence", brokenPicture: truncated, sendOn: 2, want: retried},
+		{name: "empty scan before end marker", brokenPicture: cutScan(0), sendOn: 2, want: retried},
+		{name: "one scan byte before end marker", brokenPicture: cutScan(1), sendOn: 2, want: retried},
+		{name: "half scan before end marker", brokenPicture: cutScan((len(truncated) - scan) / 2), sendOn: 2, want: retried},
+		{name: "abbreviated MJPEG", validPicture: abbreviated, sendOn: 1, want: early},
+		{name: "padded MJPEG", validPicture: append(bytes.Clone(picture), 0, 0, 0), sendOn: 1, want: early},
+		{name: "wide MJPEG", validPicture: wide.Bytes(), sendOn: 1, want: early},
 		{name: "good picture follows a broken one", brokenPicture: truncated, sampleDelay: 2 * time.Second, sendOn: 1, want: early},
 		{name: "broken picture then both sessions silent", brokenPicture: truncated, want: retried},
 		// The empty lookup ends at 57s. A five-second browse without a
@@ -325,6 +348,9 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 							frame.Payload = []byte{1}
 							if id == 1 && !tc.generic {
 								frame.Payload = picture
+								if tc.validPicture != nil {
+									frame.Payload = tc.validPicture
+								}
 							}
 							if tc.sampleDelay > 0 {
 								time.AfterFunc(tc.sampleDelay, func() { client.send(frame) })
@@ -388,6 +414,9 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 				}
 				if !slices.Equal(dials, tc.want) || camera.frames+len(sink.frames) != wantSamples || sup.IsPairingConnected(p) {
 					t.Fatalf("dials %v, camera frames %d, generic samples %v", dials, camera.frames, sink.frames)
+				}
+				if tc.validPicture != nil && !bytes.Equal(camera.firstData, tc.validPicture) {
+					t.Fatal("readiness check changed the camera payload")
 				}
 				if tc.brokenPicture != nil && tc.sendOn > 0 {
 					got, err := jpeg.Decode(bytes.NewReader(camera.firstData))
