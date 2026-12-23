@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/ros2camera"
+	"github.com/wendylabsinc/wendy/go/internal/agent/sensorlink"
 	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
@@ -221,14 +222,198 @@ func (c *retryCamera) WriteFrame(frame ros2camera.Frame) error {
 }
 
 func grayRetryJPEG(width, height int) []byte {
+	return retryJPEG(image.NewGray(image.Rect(0, 0, width, height)))
+}
+
+func retryJPEG(img image.Image) []byte {
 	var data bytes.Buffer
-	if err := jpeg.Encode(&data, image.NewGray(image.Rect(0, 0, width, height)), nil); err != nil {
+	if err := jpeg.Encode(&data, img, nil); err != nil {
 		panic(err)
 	}
 	return data.Bytes()
 }
 
 var largeRetryJPEG = sync.OnceValue(func() []byte { return grayRetryJPEG(4097, 2160) })
+
+// Waiting for a large decoder must not hold up a different camera or outlive
+// the pairing. No actual large allocation is required to exercise the wait.
+func TestLargeJPEGDecodeCancellation(t *testing.T) {
+	picture := largeRetryJPEG()
+	synctest.Test(t, func(t *testing.T) {
+		if !largeJPEGDecodes.TryAcquire(largeJPEGBufferBytes) {
+			t.Fatal("decode capacity already in use")
+		}
+		defer largeJPEGDecodes.Release(largeJPEGBufferBytes)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan bool, 1)
+		go func() {
+			usable, _ := usableFirstJPEG(ctx, picture, true)
+			done <- usable
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("large picture did not wait for capacity")
+		default:
+		}
+		if ok, _ := usableFirstJPEG(ctx, nativeVideoPicture(), true); !ok {
+			t.Fatal("small camera blocked by large camera")
+		}
+		cancel()
+		if <-done {
+			t.Fatal("canceled picture marked usable")
+		}
+	})
+}
+
+type retrySensor struct {
+	first    time.Time
+	readings []byte
+	released int
+}
+
+func (s *retrySensor) Mount(_ SensorPairing, ds []*sensorpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func()) {
+	return []uint32{ds[0].ChannelId}, func(f *sensorlink.SensorFrame) bool {
+		if s.first.IsZero() {
+			s.first = time.Now()
+		}
+		s.readings = append(s.readings, f.Payload...)
+		return true
+	}, func() { s.released++ }
+}
+
+// The route appears at 42.75s. The early dial starts at 44s and ordinary
+// discovery would dial at 57s. Charge every connection the full setup time.
+func TestMeshRetrySlowStart(t *testing.T) {
+	color := retryJPEG(image.NewYCbCr(image.Rect(0, 0, 4000, 3000), image.YCbCrSubsampleRatio420))
+	wide := grayRetryJPEG(4096, 2304)
+	const ordinary = 57*time.Second + 33*time.Second
+	for _, tc := range []struct {
+		name                           string
+		picture                        []byte
+		understated, damaged, periodic bool
+		setup, by                      time.Duration
+	}{
+		{name: "periodic sensor", periodic: true, setup: 23 * time.Second, by: 67 * time.Second},
+		{name: "small camera", picture: nativeVideoPicture(), setup: 33 * time.Second, by: 77 * time.Second},
+		{name: "4097x2160", picture: largeRetryJPEG(), setup: 33 * time.Second, by: ordinary},
+		{name: "4097x2160 understated", picture: largeRetryJPEG(), understated: true, setup: 33 * time.Second, by: ordinary},
+		{name: "4096x2304", picture: wide, setup: 33 * time.Second, by: ordinary},
+		{name: "4096x2304 understated with sensor", picture: wide, understated: true, periodic: true, setup: 33 * time.Second, by: ordinary},
+		{name: "4000x3000 color with sensor", picture: color, periodic: true, setup: 33 * time.Second, by: ordinary},
+		{name: "4000x3000 color understated", picture: color, understated: true, setup: 33 * time.Second, by: ordinary},
+		{name: "4000x3000 cut scan then silence", picture: color, damaged: true, setup: 33 * time.Second, by: 110 * time.Second},
+		{name: "4096x2304 understated cut scan then silence", picture: wide, understated: true, damaged: true, setup: 33 * time.Second, by: 110 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				saved := browseContinuousFn
+				defer func() { browseContinuousFn = saved }()
+				browseContinuousFn = func(ctx context.Context, serviceType string) (<-chan discovery.MDNSService, error) {
+					browse, _ := scriptedBrowse(t)
+					return browse(ctx, serviceType)
+				}
+				p := SensorPairing{SourcePrincipalURI: meshSourcePrincipal, Transport: "wendycom"}
+				camera, sensor := &retryCamera{}, &retrySensor{}
+				var clients []*fakeWendycomClient
+				var dials []time.Duration
+				sup := NewSupervisor(zap.NewNop(), camera, func(pair SensorPairing, addr string) (SensorTransport, error) {
+					if n := len(clients); n > 0 && clients[n-1].closeCount() != 1 {
+						t.Fatal("overlapping sessions")
+					}
+					dial := time.Since(start)
+					dials = append(dials, dial)
+					client := nativeVideoClient()
+					if tc.picture == nil {
+						client.manifest.Sensors = nil
+					} else {
+						cfg, err := jpeg.DecodeConfig(bytes.NewReader(tc.picture))
+						if err != nil {
+							t.Fatal(err)
+						}
+						v := client.manifest.Sensors[0].GetVideo()
+						v.Width, v.Height, v.Fps = uint32(cfg.Width), uint32(cfg.Height), 1
+						if tc.understated {
+							v.Width, v.Height = 3840, 2160
+						}
+					}
+					if tc.periodic {
+						ch := genericDescriptors(3)[0]
+						ch.InputId, ch.GetSensor().RateHz = 3, 10
+						client.manifest.Sensors = append(client.manifest.Sensors, ch)
+					}
+					client.onSubscribe = func() {
+						if tc.damaged && dial < 57*time.Second {
+							frame := wholeFrame(1, 1)
+							frame.Payload = append(bytes.Clone(tc.picture[:len(tc.picture)/2]), 0xff, 0xd9)
+							client.send(frame)
+							return
+						}
+						for _, id := range client.subscribed[0] {
+							if id == 3 {
+								for i, value := range []byte{71, 72, 73} {
+									frame := wholeFrame(id, uint32(i+1))
+									frame.Payload = []byte{value}
+									client.send(frame)
+								}
+								continue
+							}
+							for i := range 4 {
+								frame := wholeFrame(id, uint32(i+1))
+								frame.Payload = tc.picture
+								time.AfterFunc(time.Duration(i)*time.Second, func() { client.send(frame) })
+							}
+						}
+					}
+					return &wendycomTransport{logger: zap.NewNop(), sourcePrincipalURI: pair.SourcePrincipalURI,
+						connect: func(ctx context.Context) (wendycomClient, error) {
+							select {
+							case <-ctx.Done():
+								return nil, ctx.Err()
+							case <-time.After(tc.setup):
+								clients = append(clients, client)
+								return client, nil
+							}
+						}}, nil
+				}, func(string) ros2camera.CameraWriter { return camera }, nil)
+				sup.SetGenericSink(sensor)
+				sup.SetMeshSources(func() []models.LANDevice {
+					if time.Since(start) < 42750*time.Millisecond {
+						return nil
+					}
+					return []models.LANDevice{{PrincipalURI: p.SourcePrincipalURI, WendyLite: true, Sensorlink: true, IsMTLS: true, IPAddress: "fd45:b891:567f::5", Port: 5054}}
+				})
+				ctx, cancel := context.WithTimeout(context.Background(), 130*time.Second)
+				defer cancel()
+				if err := sup.RunPairing(ctx, p, ""); !errors.Is(err, context.DeadlineExceeded) || sup.IsPairingConnected(p) {
+					t.Fatalf("pairing did not stop cleanly: %v", err)
+				}
+				for _, c := range clients {
+					if c.closeCount() != 1 || c.listenerCount() != 0 || !slices.EqualFunc(c.subscribed, c.unsubscribes(), slices.Equal) {
+						t.Fatal("subscription not cleaned up")
+					}
+				}
+				if tc.periodic {
+					first := sensor.first.Sub(start)
+					t.Logf("dials %v, first reading %v, samples %v", dials, first, sensor.readings)
+					if sensor.first.IsZero() || first > tc.by || !bytes.Equal(sensor.readings, []byte{71, 72, 73}) || sensor.released != 1 {
+						t.Errorf("expected three intact readings starting by %v and one release, got %d releases", tc.by, sensor.released)
+					}
+				}
+				if tc.picture != nil {
+					first := camera.first.Sub(start)
+					_, err := jpeg.Decode(bytes.NewReader(camera.firstData))
+					t.Logf("dials %v, first picture %v, frames %d", dials, first, camera.frames)
+					if camera.first.IsZero() || first > tc.by || camera.frames != 4 || !bytes.Equal(camera.firstData, tc.picture) || err != nil {
+						t.Errorf("expected four intact pictures starting by %v, first decode error %v", tc.by, err)
+					}
+				}
+			})
+		})
+	}
+}
 
 // Subscribe can succeed before a recovering board is ready to send samples.
 // Only the speculative session gets the original scheduled retry.
@@ -269,7 +454,6 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 		rate                 uint32
 		setup, sampleDelay   time.Duration
 		retrySetup           time.Duration
-		morePictures         int
 		change, stop         time.Duration
 		loseRoute            bool
 		firstPicture         []byte // unconfirmed initial picture on the early subscription
@@ -305,9 +489,9 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 		{name: "large mode discarded by input selection", declaredWidth: 4097, alternateMode: true, sendOn: 1, want: early},
 		{name: "large camera setup ends during lookup", declaredWidth: 4097, manifestOnly: true,
 			setup: 12500 * time.Millisecond, validPicture: large, sendOn: 2, want: retried},
-		// Discovery finishes at 57s. An oversized camera discovered after
-		// that point gets one ordinary attempt without the first-sample wait.
-		{name: "slow setup with large cut scan refreshes port", declaredWidth: 4097, manifestOnly: true, change: 57500 * time.Millisecond,
+		// After discovery finishes at 57s, a damaged large picture must
+		// still trigger the ordinary attempt without the first-sample wait.
+		{name: "slow setup with large cut scan refreshes port", declaredWidth: 4097, change: 57500 * time.Millisecond,
 			setup: 14 * time.Second, retrySetup: 14 * time.Second, firstPicture: halfScan(large),
 			validPicture: large, sendOn: 2, want: []time.Duration{44 * time.Second, 58 * time.Second}},
 		{name: "slow setup with unexpected large cut scan", declaredWidth: 4096,
@@ -316,12 +500,6 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 		{name: "slow setup with unexpected large scan after another sensor delivers", periodicSibling: true,
 			setup: 14 * time.Second, retrySetup: 14 * time.Second, firstPicture: halfScan(large),
 			validPicture: large, sendOn: 2, want: []time.Duration{44 * time.Second, 58500 * time.Millisecond}},
-		{name: "continuous large camera after slow setup", declaredWidth: 4097, manifestOnly: true,
-			setup: 33 * time.Second, retrySetup: 33 * time.Second, firstPicture: large, morePictures: 3,
-			validPicture: large, sendOn: 2, want: []time.Duration{44 * time.Second, 77 * time.Second}},
-		{name: "continuous unexpected large camera after slow setup", declaredWidth: 4096,
-			setup: 33 * time.Second, retrySetup: 33 * time.Second, firstPicture: large, morePictures: 3,
-			validPicture: large, sendOn: 2, want: []time.Duration{44 * time.Second, 77 * time.Second}},
 		{name: "slow setup still rejects small half scan", setup: 33 * time.Second,
 			firstPicture: halfScan(picture), sampleDelay: 2 * time.Second, sendOn: 1, want: early},
 		{name: "large camera ordinary launch", declaredWidth: 4097, pinned: true,
@@ -451,13 +629,6 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 							} else {
 								client.send(frame)
 							}
-							if id == 1 {
-								for i := 1; i <= tc.morePictures; i++ {
-									next := wholeFrame(id, uint32(2+i))
-									next.Payload = frame.Payload
-									time.AfterFunc(time.Duration(i)*time.Second, func() { client.send(next) })
-								}
-							}
 						}
 					}
 					return &wendycomTransport{logger: zap.NewNop(), sourcePrincipalURI: pair.SourcePrincipalURI,
@@ -523,7 +694,7 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 				}
 				wantSamples := 0
 				if tc.sendOn > 0 {
-					wantSamples = 1 + tc.morePictures
+					wantSamples = 1
 					if tc.mixed {
 						wantSamples = 2
 					}

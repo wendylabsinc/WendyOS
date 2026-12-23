@@ -25,6 +25,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	sensorlinkpb "github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
 	"go.uber.org/zap"
+	"golang.org/x/sync/semaphore"
 )
 
 // Loopback is the subset of ipcam.Loopback the supervisor needs.
@@ -446,9 +447,16 @@ type meshRetry struct {
 // routed handshake can cost another 30 seconds before a frame can arrive.
 const earlyFirstSampleTimeout = 15 * time.Second
 
-// Use the shared camera's pixel budget in any orientation. This limits
-// speculative decoding only. Ordinary subscriptions forward every size.
+// Use the shared camera's pixel budget in any orientation until discovery
+// finishes. Ordinary subscriptions forward compressed pictures of every size.
 const earlyJPEGPixelBudget = 4096 * 2160
+
+// Restarting a late connection costs another full handshake. Share the
+// buffer space of one worst-case 4K decode across larger first pictures:
+// four planes, four int32 coefficients per pixel and a converted CMYK image.
+const largeJPEGBufferBytes = earlyJPEGPixelBudget * (4 + 4*4 + 4)
+
+var largeJPEGDecodes = semaphore.NewWeighted(largeJPEGBufferBytes)
 
 var errWaitForScheduledRetry = errors.New("camera requires the scheduled subscription")
 
@@ -672,9 +680,10 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			continue
 		}
 		video := ch.GetVideo()
-		// A selected camera outside the decode budget cannot prove early
-		// readiness. Leave the entire subscription to scheduled discovery.
-		if early != nil && video.Codec == sensorlinkpb.VideoFormat_MJPEG &&
+		// Leave large cameras to the scheduled attempt when it can still
+		// start on time. If setup outlasted discovery, check the actual
+		// picture on this connection before paying for another handshake.
+		if early != nil && !early.lookupDone.Load() && video.Codec == sensorlinkpb.VideoFormat_MJPEG &&
 			uint64(video.Width)*uint64(video.Height) > earlyJPEGPixelBudget {
 			return false, errWaitForScheduledRetry
 		}
@@ -838,13 +847,14 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 				continue
 			}
 			if early != nil && early.waiting[f.ChannelID] && frame.Codec == ros2camera.CodecMJPEG {
-				usable, oversized := usableFirstJPEG(frame.Data)
-				// Before discovery finishes a smaller valid picture can still
-				// arrive. Once due, do not spend the sample timeout waiting.
-				if oversized && early.lookupDone.Load() {
-					return delivered, errWaitForScheduledRetry
-				}
+				late := early.lookupDone.Load()
+				usable, oversized := usableFirstJPEG(ctx, frame.Data, late)
 				if !usable {
+					// Give a large camera one bounded check. On failure,
+					// preserve the ordinary attempt without the sample wait.
+					if late && (oversized || uint64(frame.Width)*uint64(frame.Height) > earlyJPEGPixelBudget) {
+						return delivered, errWaitForScheduledRetry
+					}
 					continue
 				}
 			}
@@ -936,23 +946,31 @@ func cameraCodec(v *sensorlinkpb.VideoFormat) (ros2camera.Codec, bool) {
 
 // A camera can close a truncated scan with an end marker. Decode only
 // while the early subscription still needs its first usable picture.
-func usableFirstJPEG(data []byte) (usable, oversized bool) {
-	picture, complete := camera.JPEGFrameInBuffer(data)
-	if !complete {
-		return false, false
-	}
-	cfg, err := jpeg.DecodeConfig(bytes.NewReader(picture))
+func usableFirstJPEG(ctx context.Context, data []byte, late bool) (usable, oversized bool) {
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
 	if err != nil || cfg.Width == 0 || cfg.Height == 0 {
 		return false, false
 	}
 	// The camera may send larger pictures than its manifest advertised.
-	if uint64(cfg.Width)*uint64(cfg.Height) > earlyJPEGPixelBudget {
+	oversized = uint64(cfg.Width)*uint64(cfg.Height) > earlyJPEGPixelBudget
+	if oversized && !late {
 		return false, true
+	}
+	picture, size := camera.JPEGFrameForDecode(data, cfg)
+	if picture == nil {
+		return false, oversized
+	}
+	if oversized {
+		// The loopback writer accepts up to 8192 pixels on either axis.
+		if cfg.Width > 8192 || cfg.Height > 8192 || size > largeJPEGBufferBytes || largeJPEGDecodes.Acquire(ctx, size) != nil {
+			return false, true
+		}
+		defer largeJPEGDecodes.Release(size)
 	}
 	// Abbreviated MJPEG can omit the standard Huffman tables. Supply them
 	// just after SOI for this check only. The frame's own tables override them.
 	_, err = jpeg.Decode(io.MultiReader(bytes.NewReader(picture[:2]), bytes.NewReader(mjpegHuffmanTables()), bytes.NewReader(picture[2:])))
-	return err == nil, false
+	return err == nil, oversized
 }
 
 // The Go JPEG encoder writes the standard Annex K.3 tables for color images.

@@ -1,6 +1,10 @@
 package camera
 
-import "bytes"
+import (
+	"bytes"
+	"image"
+	"image/color"
+)
 
 // What the frame gate tells apart in the byte after an FF: the markers it
 // acts on, and the zero that makes the FF before it a byte of entropy-coded
@@ -9,6 +13,9 @@ const (
 	jpegMarkerPrefix           = 0xFF
 	jpegStuffedFF              = 0x00
 	jpegTemporary              = 0x01
+	jpegBaseline               = 0xC0
+	jpegExtended               = 0xC1
+	jpegProgressive            = 0xC2
 	jpegHuffmanTables          = 0xC4
 	jpegArithmeticConditioning = 0xCC
 	jpegFirstRestart           = 0xD0
@@ -20,6 +27,7 @@ const (
 	jpegNumberOfLines          = 0xDC
 	jpegRestartInterval        = 0xDD
 	jpegFirstApplication       = 0xE0
+	jpegApplication14          = 0xEE
 	jpegLastApplication        = 0xEF
 	jpegComment                = 0xFE
 	jpegSegmentLengthBytes     = 2
@@ -51,6 +59,50 @@ func jpegMarkerEndsScan(marker byte) bool {
 // follows is data. A segment whose length is under two or runs past the
 // buffer is a cut or not an image.
 func JPEGFrameInBuffer(buffer []byte) (frame []byte, ok bool) {
+	return jpegFrameInBuffer(buffer, nil)
+}
+
+// JPEGFrameForDecode also bounds the image buffers used by image/jpeg for
+// this frame. cfg must come from jpeg.DecodeConfig on the same buffer.
+func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBytes int64) {
+	var frameHeaders int
+	var progressive, lateColor bool
+	frame, ok := jpegFrameInBuffer(buffer, func(marker byte) {
+		switch marker {
+		case jpegBaseline, jpegExtended, jpegProgressive:
+			frameHeaders++
+			progressive = marker == jpegProgressive
+		case jpegFirstApplication, jpegApplication14:
+			// DecodeConfig can return at SOF. A later APP0 or APP14
+			// segment can still trigger conversion to RGB.
+			lateColor = frameHeaders > 0
+		}
+	})
+	if !ok || frameHeaders != 1 {
+		return nil, 0
+	}
+	// Each plane can be full resolution. Progressive scans also retain
+	// one int32 coefficient per sample until the image is reconstructed.
+	planes := int64(3)
+	switch cfg.ColorModel {
+	case color.GrayModel:
+		planes = 1
+	case color.CMYKModel:
+		planes = 4
+	}
+	perPixel := planes
+	if progressive {
+		perPixel += 4 * planes
+	}
+	if cfg.ColorModel == color.RGBAModel || cfg.ColorModel == color.CMYKModel || lateColor {
+		perPixel += 4
+	}
+	// The decoder pads to complete MCUs, at most four 8x8 blocks per axis.
+	padded := func(n int) int64 { return int64((n + 31) &^ 31) }
+	return frame, padded(cfg.Width) * padded(cfg.Height) * perPixel
+}
+
+func jpegFrameInBuffer(buffer []byte, segment func(byte)) (frame []byte, ok bool) {
 	if len(buffer) < 2 || buffer[0] != jpegMarkerPrefix || buffer[1] != jpegStartOfImage {
 		return nil, false
 	}
@@ -76,6 +128,9 @@ func JPEGFrameInBuffer(buffer []byte) (frame []byte, ok bool) {
 			length := int(buffer[at+2])<<8 | int(buffer[at+3])
 			if length < jpegSegmentLengthBytes || at+2+length > len(buffer) {
 				return nil, false
+			}
+			if segment != nil {
+				segment(marker)
 			}
 			at += 2 + length
 			if marker == jpegStartOfScan {
