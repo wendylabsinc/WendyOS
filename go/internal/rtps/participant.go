@@ -950,14 +950,15 @@ func (p *Participant) handleDiscoveryGap(prefix GUIDPrefix, gap *GapSubmessage) 
 // A single advertised locator keeps the existing loopback multicast fallback
 // even when the next announcement arrives on a different socket.
 type spdpRetry struct {
-	single    Locator
-	localPort uint32
+	single     Locator
+	sharedPort uint32
+	direct     bool
 }
 
-// Localhost-only Fast DDS nodes can advertise one address per interface for
-// the same listener. Infer its port only from a direct local probe with one
-// standard metatraffic port in our domain (RTPS 9.6.1.1).
-func (p *Participant) spdpRetryFor(meta []Locator, localUnicast bool) spdpRetry {
+// Fast DDS can advertise one address per interface for the same listener.
+// Check the entire list for one standard metatraffic port in our domain
+// (RTPS 9.6.1.1). Never infer a unicast listener from multicast.
+func (p *Participant) spdpRetryFor(meta []Locator, src *net.UDPAddr, multicast bool) spdpRetry {
 	var retry spdpRetry
 	if !p.local.IsLoopback() || len(meta) == 0 {
 		return retry
@@ -965,9 +966,14 @@ func (p *Participant) spdpRetryFor(meta []Locator, localUnicast bool) spdpRetry 
 	if len(meta) == 1 {
 		retry.single = meta[0]
 	}
+	direct := !multicast && src != nil && src.IP.IsLoopback()
+	pinnedGroup := multicast && p.loopbackMulticast && len(meta) > 1
+	if !direct && !pinnedGroup {
+		return retry
+	}
 	port := meta[0].Port
 	offset := int(port) - spdpMulticastPort(p.cfg.DomainID)
-	if !localUnicast || offset < 10 || offset >= domainIDGain || offset%2 != 0 {
+	if offset < 10 || offset >= domainIDGain || offset%2 != 0 {
 		return retry
 	}
 	// A peer may bind its interface address on the same port we use on loopback.
@@ -980,13 +986,21 @@ func (p *Participant) spdpRetryFor(meta []Locator, localUnicast bool) spdpRetry 
 			return retry
 		}
 	}
-	retry.localPort = port
+	retry.sharedPort = port
+	retry.direct = direct
 	return retry
+}
+
+func (p *Participant) loopbackDiscoveryGroup() []Locator {
+	if !p.loopbackMulticast {
+		return nil
+	}
+	return []Locator{udpv4Locator(net.ParseIP(spdpMulticastAddr), spdpMulticastPort(p.cfg.DomainID))}
 }
 
 // Reserve replies under mu because both receive loops can see the same peer.
 // Fast DDS can announce itself before it is listening for our first reply.
-// Allow one retry to the same target before the 30s cooldown expires.
+// Allow one local retry before the 30s cooldown expires.
 func (p *Participant) spdpRepliesLocked(prefix GUIDPrefix, meta []Locator, seen bool, current spdpRetry, now time.Time) []Locator {
 	last := p.lastReply[prefix]
 	if last.IsZero() || now.Sub(last) >= announceInterval {
@@ -1007,11 +1021,9 @@ func (p *Participant) spdpRepliesLocked(prefix GUIDPrefix, meta []Locator, seen 
 		return nil
 	}
 
-	// Require two direct probes to infer a port. Otherwise only retry an
-	// unchanged single locator, as for ordinary multicast discovery.
 	target := pending.single
 	sameSingle := target != (Locator{}) && target == current.single
-	if pending.localPort != 0 && pending.localPort == current.localPort {
+	if pending.sharedPort != 0 && pending.sharedPort == current.sharedPort {
 		// Preserve the cooldown when replacing a pinned multicast retry.
 		// An extra probe must not delay or crowd the next regular round.
 		if sameSingle && p.loopbackMulticast {
@@ -1019,7 +1031,12 @@ func (p *Participant) spdpRepliesLocked(prefix GUIDPrefix, meta []Locator, seen 
 		} else if now.Sub(last) > announceInterval-spdpRetryDelay {
 			return nil
 		}
-		return []Locator{udpv4Locator(p.local, int(pending.localPort))}
+		// Only two direct probes justify inferring a loopback listener.
+		// Subnet discovery can instead hear one reply on the pinned group.
+		if pending.direct && current.direct {
+			return []Locator{udpv4Locator(p.local, int(pending.sharedPort))}
+		}
+		return p.loopbackDiscoveryGroup()
 	}
 	if !sameSingle {
 		return nil
@@ -1032,10 +1049,10 @@ func (p *Participant) spdpRepliesLocked(prefix GUIDPrefix, meta []Locator, seen 
 		return nil
 	}
 	if !addr.IP.IsLoopback() {
-		if !p.loopbackMulticast {
+		meta = p.loopbackDiscoveryGroup()
+		if len(meta) == 0 {
 			return nil
 		}
-		meta = []Locator{udpv4Locator(net.ParseIP(spdpMulticastAddr), spdpMulticastPort(p.cfg.DomainID))}
 	}
 	p.lastReply[prefix] = now
 	return meta
@@ -1168,7 +1185,7 @@ func (p *Participant) handleSPDPFrom(prefix GUIDPrefix, d *DataSubmessage, src *
 		expiry = now.Add(lease)
 	}
 	// Validate the full advertisement before limiting discovery sends.
-	retry := p.spdpRetryFor(metaUnicast, !multicast && src != nil && src.IP.IsLoopback())
+	retry := p.spdpRetryFor(metaUnicast, src, multicast)
 	p.mu.Lock()
 	_, seen := p.peers[prefix]
 	metaUnicast = p.metatrafficWindowLocked(prefix, now, metaUnicast, next, preferred)

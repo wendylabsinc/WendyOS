@@ -8,7 +8,7 @@
 #
 # Needs Docker and Go. The ROS 2 image is the pinned base the other ROS runtime
 # checks use, plus the CycloneDDS middleware. A separate Jazzy pass exercises
-# localhost-only discovery on a host with multiple network interfaces.
+# localhost and subnet discovery on a host with multiple network interfaces.
 #
 #   test-rtps-publisher-ros2.sh                    run everything
 #   test-rtps-publisher-ros2.sh PATTERN [PASS]     run matching tests in one pass
@@ -104,16 +104,15 @@ isolated_app() {
     -e WENDY_ROS2_INTEROP_NETNS=1
 }
 
-# Jazzy Fast DDS advertises its interface addresses even in localhost-only
-# mode. Humble advertises loopback and cannot exercise this retry.
+# The test selects localhost and subnet discovery in turn. Jazzy Fast DDS
+# advertises its interface addresses in both modes.
 multi_interface() (
   local image='ros:jazzy-ros-base@sha256:72ddfbf080e5aa3f12270626523dbfd8f38a2becb494ef19d40850196bf33adb'
   local first second
   first=$(docker network create --internal "rtps-${work##*/}-first")
   trap 'docker network rm "$first" ${second:+"$second"} >/dev/null' EXIT
   second=$(docker network create --internal "rtps-${work##*/}-second")
-  run_pass multi-interface "$1" "$2" --network "$first" --network "$second" \
-    -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+  run_pass multi-interface "$1" "$2" --network "$first" --network "$second"
 )
 
 if [[ $# -gt 0 ]]; then

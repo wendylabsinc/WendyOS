@@ -235,7 +235,8 @@ func TestLocalDiscoveryRetryPreservesRegularRound(t *testing.T) {
 	p.ucast = conn
 	own := conn.LocalAddr().(*net.UDPAddr).Port
 	a := udpv4Locator(net.IPv4(192, 0, 2, 1), own)
-	if p.spdpRetryFor([]Locator{a}, true).localPort != 0 {
+	src := &net.UDPAddr{IP: p.local}
+	if p.spdpRetryFor([]Locator{a}, src, false).sharedPort != 0 {
 		t.Error("inferred a retry to our own socket")
 	}
 	a.Port += 2
@@ -251,7 +252,7 @@ func TestLocalDiscoveryRetryPreservesRegularRound(t *testing.T) {
 		{meta[:1], time.Second, 1}, // No pinned multicast fallback.
 	} {
 		peer := GUIDPrefix{1, 15, byte(i + 1)}
-		retry := p.spdpRetryFor(tc.meta, true)
+		retry := p.spdpRetryFor(tc.meta, src, false)
 		p.spdpRepliesLocked(peer, tc.meta, false, retry, now)
 		if got := p.spdpRepliesLocked(peer, tc.meta, true, retry, now.Add(tc.delay)); len(got) != tc.want {
 			t.Errorf("unexpected retry at %v: %v", tc.delay, got)
@@ -295,7 +296,7 @@ func TestLocalDiscoveryRetryScope(t *testing.T) {
 		{"multicast port", pair(spdpMulticastPort(p.cfg.DomainID)), true, nil},
 	} {
 		prefix := GUIDPrefix{1, 15, byte(i + 1)}
-		retry := p.spdpRetryFor(tc.meta, tc.direct)
+		retry := p.spdpRetryFor(tc.meta, &net.UDPAddr{IP: p.local}, !tc.direct)
 		if got := p.spdpRepliesLocked(prefix, tc.meta, false, retry, now); !slices.Equal(got, tc.meta) {
 			t.Fatalf("%s: first reply changed: %v", tc.name, got)
 		}
@@ -311,35 +312,84 @@ func TestLocalDiscoveryRetryScope(t *testing.T) {
 func TestWiderDiscoveryRetryStaysOnLoopback(t *testing.T) {
 	p := newParticipant(Config{DomainID: 48})
 	p.local = net.IPv4(127, 0, 0, 1)
-	meta := []Locator{udpv4Locator(net.IPv4(192, 0, 2, 1), 19412)}
-	group := udpv4Locator(net.ParseIP(spdpMulticastAddr), spdpMulticastPort(48))
+	meta := []Locator{
+		udpv4Locator(net.IPv4(192, 0, 2, 1), 19412),
+		udpv4Locator(net.IPv4(198, 51, 100, 1), 19412),
+	}
+	group := []Locator{udpv4Locator(net.ParseIP(spdpMulticastAddr), spdpMulticastPort(48))}
+	local := []Locator{udpv4Locator(p.local, 19412)}
+	src := &net.UDPAddr{IP: p.local}
 	now := time.Now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for id, tc := range []struct{ pinned, firstDirect, nextDirect bool }{
-		{false, false, false}, {true, false, false},
-		{false, true, false}, {true, true, false},
-		{false, false, true}, {true, false, true},
+	for id, tc := range []struct {
+		pinned, firstDirect, nextDirect bool
+		want                            []Locator
+	}{
+		{false, false, false, nil}, {true, false, false, group},
+		{false, true, false, nil}, {true, true, false, group},
+		{false, false, true, nil}, {true, false, true, group},
+		{false, true, true, local}, {true, true, true, local},
 	} {
-		first := p.spdpRetryFor(meta, tc.firstDirect)
-		next := p.spdpRetryFor(meta, tc.nextDirect)
 		p.loopbackMulticast = tc.pinned
-		peer := GUIDPrefix{1, 15, byte(id)}
-		if got := p.spdpRepliesLocked(peer, meta, false, first, now); !slices.Equal(got, meta) {
-			t.Fatalf("initial reply lost its discovery address: %v", got)
+		for _, advertised := range [][]Locator{meta[:1], meta} {
+			first := p.spdpRetryFor(advertised, src, !tc.firstDirect)
+			next := p.spdpRetryFor(advertised, src, !tc.nextDirect)
+			peer := GUIDPrefix{1, 15, byte(id), byte(len(advertised))}
+			if got := p.spdpRepliesLocked(peer, advertised, false, first, now); !slices.Equal(got, advertised) {
+				t.Fatalf("initial reply lost its discovery address: %v", got)
+			}
+			if got := p.spdpRepliesLocked(peer, advertised, true, next, now.Add(spdpRetryDelay/2)); len(got) != 0 {
+				t.Fatalf("immediate echo triggered a retry: %v", got)
+			}
+			at := now.Add(spdpRetryDelay)
+			if got := p.spdpRepliesLocked(peer, advertised, true, next, at); !slices.Equal(got, tc.want) {
+				t.Errorf("%d addresses, %+v: got %v", len(advertised), tc, got)
+			}
+			wantLast := now
+			if len(advertised) == 1 && tc.pinned {
+				wantLast = at // Preserve the single-address multicast cooldown.
+			}
+			if got := p.lastReply[peer]; !got.Equal(wantLast) {
+				t.Errorf("%d addresses, %+v: last reply after %v, want %v", len(advertised), tc, got.Sub(now), wantLast.Sub(now))
+			}
+			if got := p.spdpRepliesLocked(peer, advertised, true, next, now.Add(time.Second)); len(got) != 0 {
+				t.Fatalf("extra discovery retry: %v", got)
+			}
 		}
-		if got := p.spdpRepliesLocked(peer, meta, true, next, now.Add(spdpRetryDelay/2)); len(got) != 0 {
-			t.Fatalf("immediate echo triggered a retry: %v", got)
-		}
-		got := p.spdpRepliesLocked(peer, meta, true, next, now.Add(spdpRetryDelay))
-		if tc.pinned && !slices.Equal(got, []Locator{group}) {
-			t.Errorf("first direct=%t, next direct=%t: want pinned discovery group, got %v", tc.firstDirect, tc.nextDirect, got)
-		}
-		if !tc.pinned && len(got) != 0 {
-			t.Fatalf("retry used an unpinned interface: %v", got)
-		}
-		if got := p.spdpRepliesLocked(peer, meta, true, next, now.Add(time.Second)); len(got) != 0 {
-			t.Fatalf("extra discovery retry: %v", got)
+	}
+}
+
+func TestMultiAddressMulticastRetryRequiresStablePort(t *testing.T) {
+	p := newParticipant(Config{DomainID: 48})
+	p.local = net.IPv4(127, 0, 0, 1)
+	p.loopbackMulticast = true
+	a := udpv4Locator(net.IPv4(192, 0, 2, 1), 19412)
+	b := udpv4Locator(net.IPv4(198, 51, 100, 1), 19412)
+	meta := []Locator{a, b}
+	src := &net.UDPAddr{IP: p.local}
+	first := p.spdpRetryFor(meta, src, true)
+	remote := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1)}
+	moved := slices.Clone(meta)
+	for i := range moved {
+		moved[i].Port += 2
+	}
+	now := time.Now()
+	for i, tc := range []struct {
+		name      string
+		meta      []Locator
+		src       *net.UDPAddr
+		multicast bool
+	}{
+		{"different ports", []Locator{a, moved[1]}, src, true},
+		{"changed port", moved, src, true},
+		{"remote unicast", meta, remote, false},
+	} {
+		peer := GUIDPrefix{1, 15, byte(i + 1)}
+		p.spdpRepliesLocked(peer, meta, false, first, now)
+		next := p.spdpRetryFor(tc.meta, tc.src, tc.multicast)
+		if got := p.spdpRepliesLocked(peer, tc.meta, true, next, now.Add(spdpRetryDelay)); len(got) != 0 {
+			t.Errorf("%s: unexpected retry %v", tc.name, got)
 		}
 	}
 }

@@ -126,38 +126,56 @@ func TestROS2NodePublishersAreDiscoveredByALateParticipant(t *testing.T) {
 	}
 }
 
-// A localhost-only Fast DDS node can advertise several interface addresses
-// for one listener. Losing our first reply must not cost an announce interval.
+// Fast DDS can advertise several interface addresses for one listener.
+// Losing our first reply must not cost an announce interval in either mode.
 func TestMultiInterfaceDiscoveryRetry(t *testing.T) {
 	if os.Getenv(interopPublisherEnv) == "" {
 		t.Skip("run .github/scripts/test-rtps-publisher-ros2.sh TestMultiInterfaceDiscoveryRetry multi-interface")
 	}
+	t.Run("localhost", func(t *testing.T) {
+		t.Setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+		t.Setenv("WENDY_ROS2_INTEROP_LOCALHOST_ONLY", "1")
+		testMultiInterfaceDiscoveryRetry(t, false)
+	})
+	t.Run("subnet", func(t *testing.T) {
+		t.Setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "SUBNET")
+		t.Setenv("WENDY_ROS2_INTEROP_LOCALHOST_ONLY", "0")
+		testMultiInterfaceDiscoveryRetry(t, true)
+	})
+}
+
+func testMultiInterfaceDiscoveryRetry(t *testing.T, multicast bool) {
 	const domain, topic = 83, "/wendy_interop/retry"
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
 	p, err := NewParticipant(Config{DomainID: domain, Interface: "lo"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	startInteropPublisher(ctx, t, "rmw_fastrtps_cpp", domain, []string{topic})
+	publisher, stop := context.WithTimeout(t.Context(), time.Minute)
+	defer stop()
+	startInteropPublisher(publisher, t, "rmw_fastrtps_cpp", domain, []string{topic})
 
-	// Handle the first direct probe synchronously with writes disabled. Only
-	// the unicast receive loop runs afterwards, so no startup multicast or
+	// Drop the first reply. Run only the receive loops, so no startup or
 	// periodic announcement can rescue a missing retry.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	first := p.ucast
+	if multicast {
+		first = p.mcast
+	}
 	deadline, _ := ctx.Deadline()
-	if err := p.ucast.SetReadDeadline(deadline); err != nil {
+	if err := first.SetReadDeadline(deadline); err != nil {
 		t.Fatal(err)
 	}
 	buf := make([]byte, 65536)
-	n, src, err := p.ucast.ReadFromUDP(buf)
+	n, src, err := first.ReadFromUDP(buf)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := p.ucast.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	p.handle(buf[:n], src)
+	p.handleDatagram(buf[:n], src, multicast)
 	if err := p.ucast.SetWriteDeadline(time.Time{}); err != nil {
 		t.Fatal(err)
 	}
@@ -170,6 +188,9 @@ func TestMultiInterfaceDiscoveryRetry(t *testing.T) {
 		}
 	}
 	go p.readLoop(ctx, p.ucast, false)
+	if multicast {
+		go p.readLoop(ctx, p.mcast, true)
+	}
 	for {
 		select {
 		case ep := <-p.Discovered():
