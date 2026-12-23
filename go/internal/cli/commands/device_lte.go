@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -88,6 +89,9 @@ func showLTE(ctx context.Context, conn grpc.ClientConnInterface, cmd *cobra.Comm
 	status, err := registrycrypto.ReadLTEStatus(resp, anchors, device, org, nil)
 	if err != nil {
 		return err
+	}
+	if len(status.RevokedReaderKeyIDs) > 0 {
+		fmt.Fprintln(cmd.ErrOrStderr(), "Warning: Some LTE readers have been revoked. Update the reader list so the device can publish new recovery passwords.")
 	}
 	out := json.NewEncoder(cmd.OutOrStdout())
 	out.SetIndent("", "  ")

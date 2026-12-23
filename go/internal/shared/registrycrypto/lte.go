@@ -182,11 +182,16 @@ type LTEStatus struct {
 	Inventory                 map[string]string `json:"inventory,omitempty"`
 	ModemGeneration           uint32            `json:"modemGeneration,omitempty"`
 	CredentialModemGeneration uint32            `json:"credentialModemGeneration,omitempty"`
-	Verified                  bool              `json:"verified"`
+	// Revocations come from Cloud, independently of the signed device report.
+	RevokedReaderKeyIDs []string `json:"revokedReaderKeyIds,omitempty"`
+	Verified            bool     `json:"verified"`
 }
 
 func ReadLTEStatus(resp *cloudpbv2.GetLteModemResponse, anchors []*x509.Certificate, device, org string, kept map[string]LTEKept) (*LTEStatus, error) {
-	out := &LTEStatus{State: resp.GetState().String(), IntentID: resp.GetIntentId(), Revision: resp.GetRevision(), ModemGeneration: resp.GetInventoryModemGeneration()}
+	out := &LTEStatus{
+		State: resp.GetState().String(), IntentID: resp.GetIntentId(), Revision: resp.GetRevision(),
+		ModemGeneration: resp.GetInventoryModemGeneration(), RevokedReaderKeyIDs: resp.GetRevokedReaderKeyIds(),
+	}
 	state, observed, inventory := resp.GetModemState(), resp.GetObservedAt(), resp.GetInventory()
 	if resp.GetReport() == nil && (inventory != nil || observed != nil || state != cloudpbv2.LteModemState_LTE_MODEM_STATE_UNSPECIFIED) {
 		return nil, refuse(CodeReportInvalid, "LTE status was served without its signed report")
