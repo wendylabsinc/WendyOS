@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -35,7 +36,7 @@ func DefaultProbes() Probes {
 		Run: func(ctx context.Context, name string, args ...string) error {
 			cmd := exec.CommandContext(ctx, name, args...)
 			cmd.WaitDelay = 250 * time.Millisecond
-			return cmd.Run()
+			return buildprocess.Run(ctx, cmd)
 		},
 	}
 }

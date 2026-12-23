@@ -132,7 +132,12 @@ func FindSwiftProductWithActiveSwiftOptions(dir, productOverride string, interac
 }
 
 func findSwiftProductWithOptions(dir, productOverride string, interactive, activeSwift bool) (string, error) {
-	product, err := shared.FindProduct(context.Background(), dir, productOverride, activeSwift)
+	return FindRunProduct(context.Background(), dir, productOverride, interactive, activeSwift)
+}
+
+// FindRunProduct keeps manifest inspection in the deployment's cancellation scope.
+func FindRunProduct(ctx context.Context, dir, productOverride string, interactive, activeSwift bool) (string, error) {
+	product, err := shared.FindProduct(ctx, dir, productOverride, activeSwift)
 	var ambiguous *shared.AmbiguousProductError
 	if !errors.As(err, &ambiguous) {
 		return product, err
