@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/klauspost/compress/zstd"
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -244,85 +243,27 @@ func executeInstallJob(ctx context.Context, j *onboarding.Job, fb installJobFirs
 	if fb.requested() {
 		logProvisioningSummary(os.Stdout, fb.name, fb.creds, nil)
 	}
-	if j.Plan.Method != "usb-recovery" {
-		return executeMediaInstallJob(ctx, j, fb, checkpoint)
-	}
-	cacheBase, err := osCacheDir()
-	if err != nil {
-		return err
-	}
-	// A per-job cache cannot reuse an older extracted tree whose checksum was
-	// never recorded. The artifact URL and hash were pinned when the job began.
-	cache := filepath.Join(cacheBase, "install-jobs", j.ID)
-	if err := os.MkdirAll(cache, 0700); err != nil {
-		return err
-	}
 	detail := func(s string) { fmt.Fprintln(os.Stdout, s) }
-	if err := checkpoint("download_and_verify", false); err != nil {
-		return err
+	worker := installjobs.Worker{
+		Download: func(url, version string) (string, error) {
+			return downloadImageInto(&imageInfo{DownloadURL: url, Version: version}, nil)
+		},
+		Verifying: func() { activationStep(ctx, "verify_image", nil) },
+		Drives:    listAllDrives,
+		Write: func(stream *diskimage.Stream, target drive) error {
+			return writeImageToDisk(stream, stream.UncompressedSize, target, imageFit{}, nil)
+		},
+		Provision: func(target drive) error {
+			return provisionInstallJobMedia(ctx, target, fb, checkpoint)
+		},
+		Thor: func(cache string) error {
+			return executeThorInstallJob(ctx, j, fb, cache, detail, checkpoint)
+		},
+		Orin: func(cache string) error {
+			return executeOrinInstallJob(ctx, j, fb, cache, detail, checkpoint)
+		},
 	}
-	if j.Options.DeviceType == thorDeviceType {
-		return executeThorInstallJob(ctx, j, fb, cache, detail, checkpoint)
-	}
-	return executeOrinInstallJob(ctx, j, fb, cache, detail, checkpoint)
-}
-
-func recheckInstallJobTarget(ctx context.Context, j *onboarding.Job) error {
-	t, err := installjobs.Probe(ctx, j)
-	if err != nil {
-		return err
-	}
-	if j.Target == nil || t.Fingerprint != j.Target.Fingerprint {
-		return fmt.Errorf("target identity changed since erase authorization; no write was started")
-	}
-	return nil
-}
-
-func executeMediaInstallJob(ctx context.Context, j *onboarding.Job, fb installJobFirstBoot, checkpoint onboarding.Checkpoint) error {
-	if err := checkpoint("download_and_verify", false); err != nil {
-		return err
-	}
-	path, err := downloadImageInto(&imageInfo{DownloadURL: j.Plan.ArtifactURL, Version: j.Plan.Version}, nil)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(path)
-	activationStep(ctx, "verify_image", nil)
-	if err := verifySHA256(path, j.Plan.ArtifactSHA256); err != nil {
-		return err
-	}
-	stream, err := openMeasuredInstallJobImage(ctx, path, j.Plan.Target.Capacity)
-	if err != nil {
-		return err
-	}
-	defer stream.Close()
-	if err := recheckInstallJobTarget(ctx, j); err != nil {
-		return err
-	}
-	drives, err := listAllDrives()
-	if err != nil {
-		return err
-	}
-	var target *drive
-	for _, d := range drives {
-		if d.DevicePath == j.Target.ID {
-			target = &d
-			break
-		}
-	}
-	if target == nil {
-		return fmt.Errorf("target media disappeared before writing")
-	}
-	if target.SizeBytes <= 0 || stream.UncompressedSize <= 0 || stream.UncompressedSize > target.SizeBytes {
-		return fmt.Errorf("image size is unknown or exceeds the target capacity")
-	}
-	if err := checkpoint("writing_media", true); err != nil {
-		return err
-	}
-	if err := writeImageToDisk(stream, stream.UncompressedSize, *target, imageFit{}, nil); err != nil {
-		return err
-	}
-	return provisionInstallJobMedia(ctx, *target, fb, checkpoint)
+	return worker.Execute(ctx, j, checkpoint)
 }
 
 // provisionInstallJobMedia writes the config partition like the terminal
@@ -374,7 +315,7 @@ func executeOrinInstallJob(ctx context.Context, j *onboarding.Job, fb installJob
 		return err
 	}
 	defer os.RemoveAll(handoff)
-	if err := recheckInstallJobTarget(ctx, j); err != nil {
+	if err := installjobs.RecheckTarget(ctx, j); err != nil {
 		return err
 	}
 	d := rcm.RecoveryDevice{PathKey: j.Target.USBPath, Product: j.Target.USBProduct, Instance: j.Target.USBInstance, ECID: j.Target.USBECID}
@@ -428,81 +369,6 @@ func prepareOrinJobWorkspace(fp *flashpack.Flashpack, fb installJobFirstBoot, de
 	return workspace, layout, nil
 }
 
-// Unknown-size gzip/zstd streams are measured before opening any target. The
-// capacity limit bounds decompression and rejects oversized images after at most
-// one byte beyond the selected media's capacity. Reopen from byte zero to write.
-func openMeasuredInstallJobImage(ctx context.Context, path string, capacity int64) (*imageStream, error) {
-	if capacity <= 0 || capacity == int64(^uint64(0)>>1) {
-		return nil, fmt.Errorf("invalid target capacity")
-	}
-	s, err := openInstallJobImage(path)
-	if err != nil {
-		return nil, err
-	}
-	if s.UncompressedSize > capacity {
-		s.Close()
-		return nil, fmt.Errorf("image exceeds the target capacity")
-	}
-	if s.UncompressedSize > 0 {
-		return s, nil
-	}
-	size, err := io.Copy(io.Discard, io.LimitReader(installJobContextReader{ctx: ctx, reader: s}, capacity+1))
-	closeErr := s.Close()
-	if err != nil {
-		return nil, fmt.Errorf("measuring decompressed image: %w", err)
-	}
-	if closeErr != nil {
-		return nil, closeErr
-	}
-	if size <= 0 || size > capacity {
-		return nil, fmt.Errorf("decompressed image is empty or exceeds the target capacity")
-	}
-	s, err = openInstallJobImage(path)
-	if err != nil {
-		return nil, err
-	}
-	s.UncompressedSize = size
-	return s, nil
-}
-
-type installJobContextReader struct {
-	ctx    context.Context
-	reader io.Reader
-}
-
-func (r installJobContextReader) Read(p []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
-	return r.reader.Read(p)
-}
-
-func openInstallJobImage(path string) (*imageStream, error) {
-	s, err := diskimage.Open(path)
-	if err == nil || !diskimage.IsZstd(path) {
-		return s, err
-	}
-	// Published seekable-zstd images report size through their footer. Also
-	// accept ordinary zstd frames, whose size may need a bounded measuring pass.
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	d, err := zstd.NewReader(f)
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
-	return &imageStream{ReadCloser: &installJobZstdStream{Decoder: d, file: f}}, nil
-}
-
-type installJobZstdStream struct {
-	*zstd.Decoder
-	file *os.File
-}
-
-func (s *installJobZstdStream) Close() error { s.Decoder.Close(); return s.file.Close() }
-
 func executeThorInstallJob(ctx context.Context, j *onboarding.Job, fb installJobFirstBoot, cache string, detail func(string), checkpoint onboarding.Checkpoint) error {
 	// Always use the pinned download rather than resolving the release again.
 	plan := thorFlashPlan{version: j.Plan.Version, info: &thorFlashpackInfo{URL: j.Plan.ArtifactURL, Checksum: j.Plan.ArtifactSHA256, Version: j.Plan.Version}}
@@ -515,7 +381,7 @@ func executeThorInstallJob(ctx context.Context, j *onboarding.Job, fb installJob
 		return err
 	}
 	defer os.RemoveAll(workspace)
-	if err := recheckInstallJobTarget(ctx, j); err != nil {
+	if err := installjobs.RecheckTarget(ctx, j); err != nil {
 		return err
 	}
 	dev := thorDevice{PathKey: j.Target.USBPath, Label: j.Target.Name, Instance: j.Target.USBInstance, ExpectedECID: j.Target.USBECID}

@@ -6,14 +6,11 @@ package commands
 
 import (
 	"bufio"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -21,6 +18,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 )
 
 // Step IDs for the flashing progress list.
@@ -32,22 +30,7 @@ const (
 	stepFlashPartitions
 )
 
-func verifySHA256(path, want string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return fmt.Errorf("hashing %s: %w", filepath.Base(path), err)
-	}
-	got := hex.EncodeToString(h.Sum(nil))
-	if !strings.EqualFold(got, want) {
-		return fmt.Errorf("download checksum mismatch: got %s, manifest says %s", got, want)
-	}
-	return nil
-}
+func verifySHA256(path, want string) error { return diskimage.VerifySHA256(path, want) }
 
 // ---- flashing progress UI (cross-platform) ----
 
