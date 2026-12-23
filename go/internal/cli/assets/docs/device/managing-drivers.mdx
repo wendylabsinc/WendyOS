@@ -110,7 +110,8 @@ place, but the kernel runs the old module until you reboot.
 
 The CLI checks for rebuilds before starting the update. The device checks the
 new slot before selecting it for boot, including updates from MCP and the macOS
-app. If the running updater lacks this check, an update requiring it stops.
+app. Older WendyOS builds warn and continue with preflight checks only. The
+slot check starts with the first update run from a build that supports it.
 
 If an add-on cannot be staged, both commands stop rather than quietly proceeding:
 
