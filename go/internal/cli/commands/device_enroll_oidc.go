@@ -139,11 +139,16 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 		CloudHost: auth.CloudGRPC, DirectoryUrl: cfg.DirectoryURL, DeviceId: cfg.DeviceID,
 		EabKeyId: cfg.EABKeyID, EabHmacKey: cfg.EABHMACKey,
 	})
-	if status.Code(err) == codes.Unimplemented {
-		return nil, "", reservedEnrollmentError(auth, assetID, fmt.Errorf("Cloud registered asset %s, but this agent does not support direct PKI enrollment; update the agent (the device name is now reserved in Cloud)", assetID))
-	}
 	if err != nil {
-		return nil, "", reservedEnrollmentError(auth, assetID, fmt.Errorf("Cloud registered asset %s, but device PKI enrollment failed (the device name is now reserved in Cloud): %w", assetID, err))
+		cause := fmt.Errorf("device PKI enrollment failed: %w", err)
+		if status.Code(err) == codes.Unimplemented {
+			cause = errors.New("this agent does not support direct PKI enrollment; update the agent")
+		}
+		releaseErr := cloudenroll.ReleaseFailedEnrollment(rpcCtx, conn.Conn, tokenCtx, cloudConn, auth, assetID)
+		if releaseErr == nil {
+			return nil, "", fmt.Errorf("%w\n  Cloud's reservation for this device was released, so its name can be used again", cause)
+		}
+		return nil, "", reservedEnrollmentError(auth, assetID, fmt.Errorf("Cloud registered asset %s, but %w\n  The device name is still reserved in Cloud: %v", assetID, cause, releaseErr))
 	}
 	expected, _ := cfg.PrincipalURI()
 	if resp.GetPrincipalUri() != expected {
@@ -159,9 +164,9 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 }
 
 // reservedEnrollmentError attaches the command that removes the asset Cloud
-// reserved for an enrollment the device then failed. The EAB is single-use and
-// gone with this process, so the reservation cannot be resumed, and a retry
-// under the same name is refused as taken until the asset is removed.
+// reserved for an enrollment the device then failed, for a reservation
+// cloudenroll.ReleaseFailedEnrollment could not release. A retry under the same
+// name is refused as taken until the asset is removed.
 func reservedEnrollmentError(auth *config.AuthConfig, assetID string, err error) error {
 	return withNextSteps(err, "Remove the reserved asset before enrolling again: wendy cloud device unenroll --device "+shellQuoteArg(reservedAssetSelector(auth, assetID)))
 }

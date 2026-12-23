@@ -74,10 +74,10 @@ Renaming it does not change that identity.
 - By default, the device needs a route to the certificate service over
   [Wi-Fi](./wifi.md#unenrolled-devices) or Ethernet. For USB-only setup,
   [enroll over USB](#enroll-over-usb).
-- If enrollment fails after Cloud registered the device, its name stays
-  reserved and enrolling again under that name is refused as taken. Run the
-  `wendy cloud device unenroll --device ...` command the error prints to remove
-  the reserved asset, fix what stopped the device, then enroll again.
+- If enrollment fails after Cloud registered the device, the CLI releases the
+  reserved name. If the error says the name is still reserved, run the
+  `wendy cloud device unenroll --device ...` command it prints to remove the
+  reserved asset, fix what stopped the device, then enroll again.
 - A Mac target needs macOS 26 or later for Cloud enrollment. On macOS 15 you can
   still run local apps; update macOS before enrolling.
 - If the device was intentionally reset or reflashed, the CLI may ask whether
