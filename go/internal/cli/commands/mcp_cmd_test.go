@@ -508,3 +508,38 @@ func TestMaybeRefreshMCPSetup_SkippedUnderPlugin(t *testing.T) {
 		t.Errorf("Codex config was written under WENDY_PLUGIN (stat err = %v)", err)
 	}
 }
+
+// WDY-4630 B10: a skill that could not be installed leaves setup incomplete,
+// and a script must see that in the exit status. The user's edited file stays.
+func TestMCPSetupCmd_FailsWhenASkillCannotBeInstalled(t *testing.T) {
+	home := setupMCPRefreshTest(t)
+	edited := filepath.Join(home, ".agents", "skills", "wendy", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(edited), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(edited, []byte("my own notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := newMCPSetupCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs(nil)
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatalf("setup succeeded although a skill was not installed:\n%s", out.String())
+	}
+	if !strings.Contains(err.Error(), "Codex end-user skills") {
+		t.Errorf("error does not name the failed step: %v", err)
+	}
+	for _, want := range []string{"✗ Codex end-user skills", "✓ Codex: configured at"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output missing %q:\n%s", want, out.String())
+		}
+	}
+	if got, readErr := os.ReadFile(edited); readErr != nil || string(got) != "my own notes\n" {
+		t.Errorf("the user's skill file was not preserved: %q, %v", got, readErr)
+	}
+}
