@@ -83,6 +83,9 @@ func Run(ctx context.Context, conn *grpcclient.AgentConnection, app *appconfig.A
 	if app == nil {
 		plan, err = PlanCompose(dir, nil)
 	} else {
+		if err := app.Validate(); err != nil {
+			return nil, err
+		}
 		plan, err = PlanServices(app, req.Service, nil)
 	}
 	if err != nil {

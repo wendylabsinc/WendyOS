@@ -150,6 +150,27 @@ func IsCloud(conn *grpcclient.AgentConnection) bool {
 	return conn != nil && conn.Reconnect != nil && !conn.OperatorMeshTarget.IsValid()
 }
 
+// probeRoute resolves a simulator's live forward before dialing. A stale VM
+// or missing forward permits only the stability check. The browser may use
+// another guest port, so its mapping is independent of the probe.
+func (r Routes) probeRoute(ctx context.Context, conn *grpcclient.AgentConnection, cfg *appconfig.AppConfig, guestPort int) (string, int, string, bool) {
+	name, err := r.VMName(conn)
+	if err != nil {
+		return "", 0, "", false
+	}
+	if name == "" {
+		host, url, ok := r.AppAddress(ctx, conn, cfg)
+		return host, guestPort, url, ok
+	}
+	port, err := r.VMPort(ctx, name, guestPort)
+	if err != nil || port < 1 || port > 65535 {
+		return "", 0, "", false
+	}
+	const host = "127.0.0.1"
+	url, _ := r.mappedVMAppURL(ctx, name, r.URLForHost(cfg, host))
+	return host, port, url, true
+}
+
 // AppAddress selects the host for readiness and an optional URL for
 // presentation. An authenticated userspace stream has no browser URL.
 // Prefer a live VPN name. A cloud device's reported LAN IP is useful only

@@ -3,6 +3,7 @@ package projectservices
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -288,5 +289,72 @@ func TestUnsupportedReadinessAndUnauthenticatedSessionsFailEarly(t *testing.T) {
 	}
 	if len(a.events) != 0 {
 		t.Fatalf("unexpected RPCs %v", a.events)
+	}
+}
+
+func TestRunRejectsInvalidServiceContextsBeforeBuild(t *testing.T) {
+	for _, path := range []string{"", "../sibling", t.TempDir()} {
+		app := &appconfig.AppConfig{AppID: "group", Services: map[string]*appconfig.ServiceConfig{"web": {Context: path}}}
+		a := &testAgent{}
+		opts := testOptions()
+		opts.ResolveDockerfile = func(string, string, bool, string, ...stagefile.Option) (string, error) {
+			t.Error("resolved invalid build context")
+			return "Dockerfile", nil
+		}
+		opts.BuildAndPushImageForAgent = func(context.Context, *grpcclient.AgentConnection, int, string, string, string, string, string, string, map[string]string, string, io.Writer, io.Writer) error {
+			t.Error("built invalid context")
+			return nil
+		}
+		for _, remote := range []bool{false, true} {
+			if remote {
+				opts.OpenRemote = func(context.Context, *grpcclient.AgentConnection, string, map[string]string) (Remote, error) {
+					t.Error("opened remote session for invalid context")
+					return &testRemote{}, nil
+				}
+			}
+			_, err := Run(t.Context(), a.connection(), app, deploy.Request{ProjectPath: t.TempDir()}, opts)
+			if err == nil || !strings.Contains(err.Error(), "context") || len(a.events) > 0 {
+				t.Fatalf("context %q remote=%v: error=%v events=%v", path, remote, err, a.events)
+			}
+		}
+	}
+}
+
+func TestComposeReceiptMatchesCreatedApp(t *testing.T) {
+	for _, kind := range []string{"single", "multiple", "companion"} {
+		t.Run(kind, func(t *testing.T) {
+			manifest := "services:\n  web: {image: nginx}\n"
+			if kind == "multiple" {
+				manifest += "  db: {image: redis}\n"
+			}
+			root := fixture(t, manifest)
+			if kind == "companion" {
+				if err := os.WriteFile(filepath.Join(root, "wendy.json"), []byte(`{"appId":"group"}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, start := range []bool{false, true} {
+				a := &testAgent{}
+				opts := testOptions()
+				var startedID string
+				opts.AfterStart = func(_ context.Context, _ *grpcclient.AgentConnection, _ deploy.Request, id string, _ *pb.AppContainer, _ ...*appconfig.AppConfig) (deploy.Receipt, error) {
+					startedID = id
+					return deploy.Receipt{App: id, Status: "started"}, nil
+				}
+				got, err := Run(t.Context(), a.connection(), nil, deploy.Request{ProjectPath: root, Start: start}, opts)
+				if err != nil || len(a.creates) == 0 {
+					t.Fatalf("start=%v: error=%v events=%v", start, err, a.events)
+				}
+				for _, create := range a.creates {
+					var cfg appconfig.AppConfig
+					if err := json.Unmarshal(create.AppConfig, &cfg); err != nil {
+						t.Fatal(err)
+					}
+					if cfg.AppID == "" || got.App != cfg.AppID || (start && startedID != cfg.AppID) || (!start && startedID != "") {
+						t.Fatalf("start=%v: created=%q receipt=%+v afterStart=%q", start, cfg.AppID, got, startedID)
+					}
+				}
+			}
+		})
 	}
 }

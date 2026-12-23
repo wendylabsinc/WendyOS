@@ -115,3 +115,92 @@ func TestAfterStartConfirmsLoopbackProbe(t *testing.T) {
 		t.Fatalf("ready receipt=%+v error=%v", got, err)
 	}
 }
+
+func TestWaitUsesSimulatorForwards(t *testing.T) {
+	listen := func() *net.TCPAddr {
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { l.Close() })
+		return l.Addr().(*net.TCPAddr)
+	}
+	decoy, forward, web := listen(), listen(), listen()
+	conn := &grpcclient.AgentConnection{Host: "127.0.0.1", SimulatorName: "sim", ContainerService: &containerClient{current: runningSnapshot(0)}}
+	cfg := &appconfig.AppConfig{
+		AppID:        "app",
+		Readiness:    &appconfig.ReadinessConfig{TCPSocket: &appconfig.TCPSocketProbe{Port: decoy.Port}},
+		Entitlements: []appconfig.Entitlement{{Type: appconfig.EntitlementHTTP, Port: 8080}},
+	}
+	for _, kind := range []string{"mapped", "missing probe", "lookup error", "missing URL", "stale VM"} {
+		t.Run(kind, func(t *testing.T) {
+			r := HostRoutes()
+			r.VMName = func(*grpcclient.AgentConnection) (string, error) {
+				if kind == "stale VM" {
+					return "", errors.New("stale simulator")
+				}
+				return "sim", nil
+			}
+			r.VMPort = func(_ context.Context, name string, port int) (int, error) {
+				if name != "sim" || kind == "stale VM" {
+					t.Fatal("unexpected mapping lookup")
+				}
+				switch port {
+				case decoy.Port:
+					if kind == "missing probe" {
+						return 0, nil
+					}
+					if kind == "lookup error" {
+						return 0, errors.New("unavailable")
+					}
+					return forward.Port, nil
+				case 8080:
+					if kind == "missing URL" {
+						return 0, nil
+					}
+					return web.Port, nil
+				}
+				t.Fatalf("unexpected guest port %d", port)
+				return 0, nil
+			}
+			var dialed string
+			r.Dial = func(ctx context.Context, addr string) (net.Conn, error) {
+				dialed = addr
+				return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+			}
+			opts := WaitOptions{Timeout: 20 * time.Millisecond, PollInterval: time.Millisecond}
+			wantURL, wantDial, status, readiness := "", "", StatusRunning, NotChecked
+			if kind == "mapped" || kind == "missing URL" {
+				opts.Timeout = time.Second
+				wantDial, status, readiness = forward.String(), StatusReady, Passed
+				if kind == "mapped" {
+					wantURL = "http://" + web.String()
+				}
+			}
+			got := r.Wait(t.Context(), conn, cfg, opts)
+			if got.Err != nil || got.Status != status || got.Readiness != readiness || got.URL != wantURL || dialed != wantDial {
+				t.Fatalf("outcome=%+v dialed=%q want=%q url=%q", got, dialed, wantDial, wantURL)
+			}
+		})
+	}
+}
+
+func TestAfterStartStaleSimulatorDoesNotProbeLocalListener(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	// The named VM no longer has an agent endpoint. No VM inventory or
+	// device access is needed to reject it.
+	conn := &grpcclient.AgentConnection{
+		Host: "127.0.0.1", SimulatorName: "stale",
+		ContainerService: &containerClient{current: runningSnapshot(0)},
+	}
+	cfg := &appconfig.AppConfig{AppID: "app", Entitlements: []appconfig.Entitlement{{Type: appconfig.EntitlementHTTP, Port: listener.Addr().(*net.TCPAddr).Port}}}
+	req := deploy.Request{Start: true, WaitReady: true, ReadinessTimeout: 1200 * time.Millisecond}
+	got, err := AfterStart(t.Context(), conn, req, "app", nil, cfg)
+	if err != nil || got.Status != StatusRunning || got.Readiness != NotChecked || got.URL != "" {
+		t.Fatalf("stale simulator receipt=%+v error=%v", got, err)
+	}
+}

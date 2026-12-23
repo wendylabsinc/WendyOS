@@ -34,6 +34,9 @@ func Prepare(ctx context.Context, conn *grpcclient.AgentConnection, cfg *appconf
 	if cfg == nil || conn == nil || req.ProjectPath == "" {
 		return nil, errors.New("native deployment requires a project directory, configuration and agent connection")
 	}
+	if conn.UnverifiedPlaintext() {
+		return nil, errors.New("native deployment requires an authenticated device session")
+	}
 	app := *cfg
 	if err := app.Validate(); err != nil {
 		return nil, err
