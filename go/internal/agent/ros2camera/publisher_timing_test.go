@@ -606,6 +606,55 @@ func TestManagerRejectedCompetitorYieldsToLiveCamera(t *testing.T) {
 	}
 }
 
+// If the sole remaining trial is rejected, the normal backoff can
+// extend past the viewer deadline. Exercise both an already active
+// source and one that starts after the next reader is selected.
+func TestManagerLastRejectedTrialLeavesRoomForLiveCamera(t *testing.T) {
+	jpeg := testJPEG(t, 16, 12)
+	good, broken := compressedSample(jpeg), compressedSample(jpeg[:len(jpeg)-2])
+	for _, tc := range []struct {
+		name         string
+		playing      bool
+		first, delay time.Duration
+	}{
+		{"opening", false, 11410 * time.Millisecond, 0},
+		{"opening delayed", false, 11410 * time.Millisecond, 700 * time.Millisecond},
+		{"playing", true, 7770 * time.Millisecond, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, live, damaged := imagePublisher(1), imagePublisher(3), imagePublisher(4)
+				f := newPublisherFixture(t, old)
+				f.announce(old, imagePublisher(2), live, damaged)
+				view := f.open(t.Context())
+				deadline := firstFrameTimeout
+				if tc.playing {
+					defer f.streamBeforeSilence(t, old, view)()
+					deadline = writerIdleLimit
+				}
+				start, before := time.Now(), f.writer.frames
+				next := tc.first + tc.delay
+				for at := tc.first; at < deadline && f.writer.frames == before; at += 100 * time.Millisecond {
+					time.Sleep(at - time.Since(start))
+					f.checkTrialLimit(t)
+					f.publish(damaged, broken)
+					if at == next {
+						f.publish(live, good)
+						next += time.Second
+					}
+				}
+				if !tc.playing {
+					defer f.requireView(t, view)()
+				}
+				if f.writer.frames != before+1 || !bytes.Equal(f.writer.data, jpeg) {
+					t.Fatalf("no live JPEG before %s", deadline)
+				}
+				f.checkSubscriptions(t, live)
+			})
+		})
+	}
+}
+
 func TestManagerBrokenCompetitorsBackOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		old, a, b := imagePublisher(1), imagePublisher(2), imagePublisher(3)

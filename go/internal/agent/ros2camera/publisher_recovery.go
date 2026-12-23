@@ -271,11 +271,14 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 	// across turns so even short probes can observe slow senders.
 	now := time.Now()
 	r.probeDeadline = now.Add(delay)
-	// Two occupied slots can finish a sweep long before the viewer
-	// deadline. Keep checking for traffic on other writers until then.
-	checkLate := r.candidate != nil && len(r.writers) > 2 && r.attempts < len(r.writers)
+	// Rejecting the last trial can put the next reader into backoff
+	// while a viewer is still waiting. Keep checking for traffic on
+	// the spare slot during that first backoff, even with one trial.
+	waiting := now.Before(cam.lastSuccess.Add(cam.viewerTimeout()))
+	firstBackoff := r.attempts == len(r.writers) && waiting
+	checkLate := r.candidate != nil && len(r.writers) > 2 && (r.attempts < len(r.writers) || firstBackoff)
 	if r.overlap != nil {
-		checkLate = len(r.writers) > 3 && !r.overlap.finishing && now.Before(cam.lastSuccess.Add(cam.viewerTimeout()))
+		checkLate = len(r.writers) > 3 && !r.overlap.finishing && waiting
 	}
 	if checkLate {
 		if r.checkedAt.IsZero() {
@@ -467,10 +470,11 @@ func (r *writerRecovery) nextProbe(cam *cameraState, late rtps.GUID) (rtps.GUID,
 		i++
 		guid = r.writers[i%len(r.writers)]
 	}
-	// The topic reader may already see another writer's packets.
-	// Check at startup and once more for a writer that started later.
-	// A stale hint must still yield to the remaining candidates.
-	if len(r.writers) > 2 && r.attempts < 2 {
+	// Prefer recent activity on the first two turns. If the last
+	// trial was rejected and no reader remains, check once more
+	// before starting the longer second pass.
+	restart := r.candidate == nil && r.attempts == len(r.writers)-1
+	if len(r.writers) > 2 && (r.attempts < 2 || restart) {
 		if active, _ := activeBackup(cam, false); active != (rtps.GUID{}) && (r.attempts == 0 || active != r.cursor) {
 			guid = active
 			if r.attempts == 0 {
