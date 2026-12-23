@@ -66,7 +66,14 @@ func editsFor(cdiSpec *CDISpecification, deviceName string) (*CDIContainerEdits,
 			continue
 		}
 		edits.DeviceNodes = append(edits.DeviceNodes, part.DeviceNodes...)
-		edits.Mounts = append(edits.Mounts, part.Mounts...)
+		// Filtered here, where a new container and the refresh of a stored
+		// one both get their edits, so the refresh drops a bus mount an
+		// earlier agent applied.
+		for _, m := range part.Mounts {
+			if oci.VendorMountAllowed(m.HostPath) {
+				edits.Mounts = append(edits.Mounts, m)
+			}
+		}
 		edits.Env = append(edits.Env, part.Env...)
 		edits.Hooks = append(edits.Hooks, part.Hooks...)
 	}

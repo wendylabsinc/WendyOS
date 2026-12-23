@@ -32,3 +32,24 @@ func ValidateMounts(spec *Spec) error {
 	}
 	return nil
 }
+
+// hostBusDirs hold the host's message bus sockets: the system bus, and each
+// user's session bus and PipeWire socket. A container reaches these only
+// through the filtered proxies and sockets its entitlements mount; a root
+// container on the system bus itself can start units as host root.
+var hostBusDirs = []string{"/run/dbus", "/var/run/dbus", "/run/user", "/var/run/user"}
+
+// VendorMountAllowed reports whether a vendor's device list (a CDI spec or an
+// L4T CSV file) may bind hostPath into a container. Those lists exist to name
+// driver files, but they are applied as written, so one that names a bus
+// directory, or a directory holding one, would give every gpu app that bus.
+func VendorMountAllowed(hostPath string) bool {
+	clean := path.Clean(hostPath)
+	for _, dir := range hostBusDirs {
+		holdsDir := strings.HasPrefix(dir, strings.TrimSuffix(clean, "/")+"/")
+		if clean == dir || strings.HasPrefix(clean, dir+"/") || holdsDir {
+			return false
+		}
+	}
+	return true
+}

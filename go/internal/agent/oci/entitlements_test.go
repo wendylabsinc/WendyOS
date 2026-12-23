@@ -935,8 +935,8 @@ func assertCameraEntitlement(t *testing.T, spec *Spec, entType string) {
 	if !slices.Contains(devMount.Options, "rbind") {
 		t.Errorf("%s entitlement /dev mount missing rbind option", entType)
 	}
-	if !slices.Contains(devMount.Options, "rw") {
-		t.Errorf("%s entitlement /dev mount missing rw option", entType)
+	if !slices.Contains(devMount.Options, "ro") {
+		t.Errorf("%s entitlement /dev mount missing ro option", entType)
 	}
 	if !slices.Contains(devMount.Options, "noexec") {
 		t.Errorf("%s entitlement /dev mount missing noexec option", entType)
@@ -1128,8 +1128,8 @@ func TestApplyEntitlements_USB(t *testing.T) {
 						if mount.Source != tc.hostPath || mount.Type != "bind" {
 							t.Errorf("USB mount = %+v, want bind from %q", mount, tc.hostPath)
 						}
-						if !slices.Contains(mount.Options, "rbind") || !slices.Contains(mount.Options, "rw") {
-							t.Errorf("USB mount options = %v, want rbind and rw", mount.Options)
+						if !slices.Contains(mount.Options, "rbind") || !slices.Contains(mount.Options, "ro") {
+							t.Errorf("USB mount options = %v, want rbind and ro", mount.Options)
 						}
 					}
 					if access, ok := majorRuleAccess(spec, 189); !ok || access != "rw" {

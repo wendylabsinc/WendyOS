@@ -2649,10 +2649,11 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	// network-operation lock above still serializes this container's lifecycle.
 	muHeld = false
 	c.mu.Unlock()
-	if err := c.checkHostPorts(ctx, appID, parseEntitlementsFromAnnotations(containerLabels)); err != nil {
+	startConfig := &appconfig.AppConfig{AppID: appID, Entitlements: parseEntitlementsFromAnnotations(containerLabels)}
+	if err := c.checkHostPorts(ctx, appID, startConfig.Entitlements); err != nil {
 		return nil, err
 	}
-	if hasNANEntitlement(parseEntitlementsFromAnnotations(containerLabels)) {
+	if hasNANEntitlement(startConfig.Entitlements) {
 		unlockNAN := c.lockNANOperation(appID)
 		defer unlockNAN()
 	}
@@ -2682,9 +2683,8 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	// CreateContainer) to bring surviving containers back — so the source
 	// must be recreated here, before container.NewTask below processes the
 	// spec's mounts, or the runtime's bind mount fails and the container never
-	// starts again. The gates are the exact persisted resolv.conf mount sources,
-	// Bluetooth mount, and serial device mounts, so a Spec load failure just
-	// skips the recovery hooks (NewTask will report an invalid stored spec).
+	// starts again. Loading the saved spec is also required to enforce the
+	// current isolation policy before NewTask.
 	storedSpec, storedSpecErr := container.Spec(ctx)
 	if containerLabels[labelSharedVirtualNetwork] == "true" {
 		// An explicit group stop/start also gives the owner a new PID.
@@ -2729,20 +2729,12 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		if serialErr != nil {
 			return nil, fmt.Errorf("refreshing serial devices for %q: %w", appName, serialErr)
 		}
-		policyChanged := c.applyAppResourcePolicy(storedSpec, appID, serviceName)
-		if changed || policyChanged {
-			if updateErr := container.Update(ctx, withUpdatedContainerSpec(storedSpec)); updateErr != nil {
-				if changed {
-					return nil, fmt.Errorf("persisting refreshed serial devices for %q: %w", appName, updateErr)
-				}
-				// The task starts from the saved spec, in its old cgroup.
-				c.logger.Warn("could not save the app resource policy",
-					zap.String("app_name", appName), zap.Error(updateErr))
-			}
+		resourceChanged := c.applyAppResourcePolicy(storedSpec, appID, serviceName)
+		if err := c.persistStartPolicy(ctx, container, storedSpec, startConfig, changed, resourceChanged); err != nil {
+			return nil, fmt.Errorf("saving start policy for %q: %w", appName, err)
 		}
 	} else {
-		c.logger.Warn("could not load container spec to recreate managed start resources",
-			zap.String("app_name", appName), zap.Error(storedSpecErr))
+		return nil, fmt.Errorf("loading isolation policy for %q: %w", appName, storedSpecErr)
 	}
 
 	// Same class of problem as the resolv.conf hook above, for device numbers:
@@ -2781,9 +2773,6 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	if hasNANEntitlement(entitlements) {
 		nanTaskAppID = appID
 		nanStartLease.attempted = true
-		if storedSpecErr != nil {
-			return nil, fmt.Errorf("nan entitlement needs a readable container spec: %w", storedSpecErr)
-		}
 		// A restart can win the old exit callback. Retire only an idle app's
 		// previous NDI before preparing the new task's interface.
 		if nanErr := c.releaseNANIfIdleLocked(ctx, appID); nanErr != nil {
