@@ -55,7 +55,7 @@ public enum CameraError: String, LocalizedError, Sendable {
         case .unlockUnavailable: "This device cannot currently use the selected unlock method."
         case .stalled: "No video was displayed after reconnecting. Check the camera and try again."
         case .failed: "The camera request failed."
-        case .hardwareUnavailable: "This device cannot use the required Secure Enclave identity."
+        case .hardwareUnavailable: "This login requires Secure Enclave signing on a compatible device running iOS 26 or macOS 26 or later."
         }
     }
 }

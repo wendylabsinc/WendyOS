@@ -7,13 +7,11 @@ import WendyNative
 // The callbacks contain no borrowed Swift state. A connection may still
 // need the same signing identity after its account handle is released.
 enum EnclaveSigner {
+    // Xcode 16 can still build the SDK for older deployment targets.
+    #if compiler(>=6.2) && !targetEnvironment(simulator)
     static var isAvailable: Bool {
-        #if targetEnvironment(simulator)
-        return false
-        #else
         if #available(macOS 26, iOS 26, *) { return SecureEnclave.isAvailable }
         return false
-        #endif
     }
 
     private static func perform(_ action: () throws -> Int32) -> Int32 {
@@ -94,4 +92,8 @@ enum EnclaveSigner {
                 }
             })
     }
+    #else
+    static var isAvailable: Bool { false }
+    static func callbacks() -> WendySignerProvider { WendySignerProvider() }
+    #endif
 }

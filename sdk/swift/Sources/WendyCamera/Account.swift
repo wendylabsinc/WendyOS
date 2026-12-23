@@ -25,6 +25,12 @@ public final class Account: Sendable {
         /// migration. Protect the session record because it still contains
         /// credentials and a device-bound key reference.
         case secureEnclave
+
+        func checkSupport() throws {
+            if self == .secureEnclave && !EnclaveSigner.isAvailable {
+                throw CameraError.hardwareUnavailable
+            }
+        }
     }
 
     /// Trusted service locations and OAuth registration for one deployment.
@@ -114,9 +120,7 @@ public final class Account: Sendable {
     ///   Actual key creation occurs during enrollment and may still fail.
     public init(settings: Settings, store: (any CredentialStore)? = nil, identity: Identity = .software) async throws {
         try Task.checkCancellation()
-        if identity == .secureEnclave && !EnclaveSigner.isAvailable {
-            throw CameraError.hardwareUnavailable
-        }
+        try identity.checkSupport()
         let request = Request(op: "account", settings: settings)
         guard let h = try await request.run(store: store, identity: identity).handle else {
             throw CameraError.failed

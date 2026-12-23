@@ -93,7 +93,8 @@ func hardwareAccount(settings: Account.Settings, slot: String) async throws -> A
 ```
 
 Call the account's sign-in method from a user action to enroll its public key.
-The SDK requires macOS or iOS 26 or later and compatible hardware. If
+Hardware signing requires Xcode 26 or later to build and compatible hardware
+running macOS or iOS 26 or later. If
 ``CameraError/hardwareUnavailable`` occurs, keep the required policy and
 explain the device requirement. Enrollment and restoration can also fail
 when key access is unavailable.
@@ -101,7 +102,9 @@ when key access is unavailable.
 The Secure Enclave signs without releasing the private key. The credential
 record still holds session secrets and a device-bound key reference. Keep
 the record private. Signing does not prompt for biometrics. Configure any
-foreground unlock requirement separately.
+foreground unlock requirement separately. To require both protections, add
+`identity: .secureEnclave` after `reason` in the unlock example below. Use a
+fresh slot for that login.
 
 ### Require local authentication
 
@@ -112,6 +115,8 @@ the current biometric enrollment. Each policy starts with its own storage.
 
 ```swift
 import AuthenticationServices
+import SwiftUI
+import WendyCamera
 
 @MainActor
 func unlockCameras(session: CameraSession, settings: Account.Settings, slot: String,

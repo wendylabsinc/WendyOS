@@ -155,10 +155,11 @@ public final class CameraSession {
 
     func unlock(
         settings: Account.Settings, store: any CredentialStore, access: ForegroundUnlock,
+        identity: Account.Identity = .software,
         using login: @escaping @MainActor (Account) async throws -> Account.Profile
     ) async throws {
         do {
-            try await authenticate(settings: settings, store: store) { [self, access] account in
+            try await authenticate(settings: settings, store: store, identity: identity) { [self, access] account in
                 try Task.checkCancellation()
                 protection = access
                 try await access.start { [weak self, weak access] in
