@@ -8,16 +8,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
-func TestInteractiveLoginSelectsOnlyOnMobile(t *testing.T) {
-	for _, platform := range []string{"ios", "android", "darwin"} {
-		hooks := nativeHooks(platform, nil)
-		if (hooks.Saving != nil) != (platform != "darwin") {
-			t.Errorf("unexpected account selection policy on %s", platform)
-		}
-	}
-}
-
-func TestInteractiveLoginSelectsSavedTenantWithoutChangingCLIPolicy(t *testing.T) {
+func TestInteractiveLoginReportsTenantWithoutChangingLiveSelection(t *testing.T) {
 	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
 	t.Setenv("WENDY_SECRET_STORE", "file")
 	entry := func(realm string, tenant string) config.AuthConfig {
@@ -56,19 +47,20 @@ func TestInteractiveLoginSelectsSavedTenantWithoutChangingCLIPolicy(t *testing.T
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveSession(t.Context(), second, selectLogin); err != nil {
+	var saved Selection
+	if err := saveSession(t.Context(), second, saved.capture); err != nil {
 		t.Fatal(err)
 	}
-	if got := current(); got != "renamed" {
-		t.Fatalf("expected reauthenticated context, got %q", got)
+	if got := current(); got != "default" || saved.Context != "renamed" || saved.Organization != second.OrganizationKey() {
+		t.Fatalf("current %q, saved %+v", got, saved)
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := saveSession(ctx, first, selectLogin); !errors.Is(err, context.Canceled) {
+	if err := saveSession(ctx, first, saved.capture); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled login: %v", err)
 	}
-	if got := current(); got != "renamed" {
+	if got := current(); got != "default" {
 		t.Fatalf("cancelled login changed context to %q", got)
 	}
 }
