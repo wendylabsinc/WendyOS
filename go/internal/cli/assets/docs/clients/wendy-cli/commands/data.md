@@ -758,6 +758,7 @@ existed keep their revisions and are not re-armed by an agent update. Writing
 |---|---|---|
 | `notify.on` | yes | `episode_committed`, `detection`, or `event`. |
 | `notify.event` | for `event` | Exact named application or inference event to match. |
+| `notify.user_ids` | no | For immediate Cloud notifications, up to 32 distinct user UUIDs in the organization. Replaces the default owner/admin audience; cannot be combined with `webhook`. |
 | `notify.webhook` | no | For `event`/`detection`, an HTTP(S) endpoint without embedded credentials or a URL fragment. Omit it to deliver through Wendy Cloud. |
 
 `episode_committed` is cloud-side intent carried in the committed manifest;
