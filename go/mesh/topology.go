@@ -1,4 +1,5 @@
-// Package mesh reads authenticated device topology on caller-owned channels.
+// Package mesh reads authenticated device topology and configures Wendy Net
+// on caller-owned WendyOS and Wendy Lite connections.
 package mesh
 
 import (
