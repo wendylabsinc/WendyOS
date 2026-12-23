@@ -49,6 +49,10 @@ type Endpoint struct {
 	Locators  []Locator
 	Reliable  bool
 	Multicast []Locator
+	// LastData is a local hint, never a discovery or delivery guarantee.
+	// A reader matches a topic, so traffic from a different writer can
+	// arrive before its GUID is selected for sample delivery.
+	LastData time.Time `json:"-"`
 }
 
 // Sample is one received user-data message.
@@ -1205,7 +1209,11 @@ func (p *Participant) handleSEDPPublication(d *DataSubmessage) {
 		return
 	}
 	p.endpointSN[ep.GUID] = d.WriterSN
-	_, seen := p.endpoints[ep.GUID]
+	previous, seen := p.endpoints[ep.GUID]
+	if seen && previous.Topic == ep.Topic && previous.Type == ep.Type {
+		ep.LastData = previous.LastData
+	}
+	announced := *ep
 	p.endpoints[ep.GUID] = ep
 	p.ensureDiscoveryLeaseLocked(ep.GUID.Prefix)
 	p.discoveryChangedLocked()
@@ -1216,7 +1224,7 @@ func (p *Participant) handleSEDPPublication(d *DataSubmessage) {
 	p.logf("discovered writer %s topic=%s type=%s reliable=%v locators=%d",
 		ep.GUID, ep.Topic, ep.Type, ep.Reliable, len(ep.Locators))
 	select {
-	case p.discov <- *ep:
+	case p.discov <- announced:
 	default:
 	}
 }
@@ -1234,6 +1242,9 @@ func (p *Participant) handleUserData(prefix GUIDPrefix, d *DataSubmessage) {
 
 func (p *Participant) deliverUserData(writer GUID, sn SequenceNumber, payload []byte) {
 	p.mu.Lock()
+	if ep := p.endpoints[writer]; ep != nil {
+		ep.LastData = time.Now()
+	}
 	_, subscribed := p.subWriters[writer]
 	p.mu.Unlock()
 	if !subscribed {
@@ -1276,6 +1287,11 @@ func (p *Participant) handleUserDataFrag(prefix GUIDPrefix, f *DataFragSubmessag
 	}
 	writer := GUID{Prefix: prefix, EntityID: f.WriterID}
 	p.mu.Lock()
+	if f.FragmentStartingNum == 1 {
+		if ep := p.endpoints[writer]; ep != nil {
+			ep.LastData = time.Now()
+		}
+	}
 	if _, subscribed := p.subWriters[writer]; !subscribed {
 		p.mu.Unlock()
 		return

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"maps"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"go.uber.org/zap"
 )
@@ -12,7 +13,7 @@ import (
 // and PPS together are tens to a few hundred bytes; the bound only stops a
 // misbehaving device from making the agent hold, and add to every keyframe,
 // megabytes of something labelled a parameter set.
-const h264ParameterSetCacheBytes = 64 << 10
+const h264ParameterSetCacheBytes = camera.H264ParameterSetCacheBytes
 
 // h264MaxPPSID is the largest pic_parameter_set_id H.264 allows.
 const h264MaxPPSID = 255
@@ -246,84 +247,14 @@ func (p *h264ParameterSets) asAnnexB(ppsID int) []byte {
 	return p.annexB
 }
 
-// h264ExpGolomb reads one unsigned Exp-Golomb code of body, starting at bit,
-// and returns the bit behind it. The bits are read as they lie: the fields read
-// this way sit directly behind a NAL header and are too short to hold an
-// emulation prevention byte, which needs two zero bytes ahead of it.
-func h264ExpGolomb(body []byte, bit int) (value, next int, ok bool) {
-	readBit := func() (int, bool) {
-		if bit >= len(body)*8 {
-			return 0, false
-		}
-		b := int(body[bit/8]>>(7-bit%8)) & 1
-		bit++
-		return b, true
-	}
-	zeros := 0
-	for {
-		b, more := readBit()
-		if !more || zeros > 16 {
-			return 0, 0, false
-		}
-		if b == 1 {
-			break
-		}
-		zeros++
-	}
-	for i := 0; i < zeros; i++ {
-		b, more := readBit()
-		if !more {
-			return 0, 0, false
-		}
-		value = value<<1 | b
-	}
-	return 1<<zeros - 1 + value, bit, true
-}
+func h264PPSID(nal []byte) (int, bool) { return camera.H264PPSID(nal) }
 
-// h264PPSID reads pic_parameter_set_id, the first field of a PPS NAL unit.
-func h264PPSID(nal []byte) (id int, ok bool) {
-	if len(nal) < 2 {
-		return 0, false
-	}
-	id, _, ok = h264ExpGolomb(nal[1:], 0)
-	if !ok || id > h264MaxPPSID {
-		return 0, false
-	}
-	return id, true
-}
+func h264SPSID(nal []byte) (int, bool) { return camera.H264SPSID(nal) }
 
-func h264SPSID(sps []byte) (int, bool) {
-	// Skip the NAL header, profile, constraint flags and level.
-	if len(sps) < 5 {
-		return 0, false
-	}
-	id, _, ok := h264ExpGolomb(sps[4:], 0)
-	return id, ok && id <= 31
-}
+func h264ReferencedSPS(nal []byte) (int, bool) { return camera.H264ReferencedSPS(nal) }
 
-func h264ReferencedSPS(pps []byte) (int, bool) {
-	if len(pps) < 2 {
-		return 0, false
-	}
-	_, bit, ok := h264ExpGolomb(pps[1:], 0)
-	if !ok {
-		return 0, false
-	}
-	ref, _, ok := h264ExpGolomb(pps[1:], bit)
-	return ref, ok && ref <= 31
-}
-
-// h264FirstSlice finds the header byte of an access unit's first coded slice.
-// An access unit without one holds no picture: parameter sets, a delimiter or
-// SEI alone.
 func h264FirstSlice(au []byte) (header int, found bool) {
-	for _, header, ok := h264NextNAL(au, 0); ok; _, header, ok = h264NextNAL(au, header+1) {
-		switch au[header] & 0x1f {
-		case 1, 2, h264NALIDR:
-			return header, true
-		}
-	}
-	return 0, false
+	return camera.H264FirstSlice(au)
 }
 
 func h264HasCodedPicture(au []byte) bool {
@@ -340,11 +271,11 @@ func h264PictureIsBidirectional(au []byte) bool {
 	if !found {
 		return false
 	}
-	_, bit, ok := h264ExpGolomb(au[header+1:], 0)
+	_, bit, ok := camera.H264ExpGolomb(au[header+1:], 0)
 	if !ok {
 		return false
 	}
-	sliceType, _, ok := h264ExpGolomb(au[header+1:], bit)
+	sliceType, _, ok := camera.H264ExpGolomb(au[header+1:], bit)
 	return ok && sliceType%5 == 1
 }
 

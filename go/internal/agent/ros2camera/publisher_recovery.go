@@ -15,6 +15,7 @@ const (
 	// other writer at a time within the original first-frame deadline.
 	writerSilence    = 3 * time.Second
 	writerProbe      = 1500 * time.Millisecond
+	minProbeWindow   = 200 * time.Millisecond
 	maxProbeFailures = 3
 	// Match the video service's idle window for an established slow camera.
 	writerIdleLimit = 10 * time.Second
@@ -23,13 +24,36 @@ const (
 // Only cameras with multiple matching publishers need recovery state. The
 // timer waits for silence or rotates among multiple potential replacements.
 type writerRecovery struct {
-	candidate *rtps.Endpoint
+	candidate *publisherTrial
 	writers   []rtps.GUID
 	cursor    rtps.GUID
 	attempts  int
 	failures  int
 	timer     *time.Timer
+}
+
+// A fresh object separates codec state and in-flight work even if a
+// subscription is removed and recreated with the same writer GUID.
+type publisherTrial struct {
+	rtps.Endpoint
 	lastFrame time.Time
+	h264      h264Probe
+}
+
+func (cam *cameraState) nextGrace(success time.Time, candidate bool) time.Duration {
+	if !cam.readyClosed || candidate {
+		// One picture tells us nothing about cadence. Give the second one
+		// twice the startup grace, leaving four seconds to find a backup.
+		return 2 * writerSilence
+	}
+	gap := success.Sub(cam.lastSuccess)
+	// Allow one missed picture, but usually reserve three seconds for
+	// recovery before native JPEG capture expires. If the measured period
+	// itself is longer, allow it to repeat with a little scheduling slack.
+	limit := min(writerIdleLimit-minProbeWindow, max(writerIdleLimit-writerSilence, gap+minProbeWindow))
+	// A burst cannot bring the existing deadline forward. Carry only the
+	// time left so a previous slow interval expires as fast frames arrive.
+	return max(cam.grace-gap, writerSilence, min(2*gap, limit))
 }
 
 func (m *Manager) syncRecoveryLocked(cam *cameraState, matches []rtps.GUID) {
@@ -52,7 +76,7 @@ func (m *Manager) syncRecoveryLocked(cam *cameraState, matches []rtps.GUID) {
 		if r.candidate == nil {
 			m.watchWriterLocked(cam)
 		} else if len(matches) > 2 {
-			m.scheduleProbeLocked(cam, r.probeWindow())
+			m.scheduleProbeLocked(cam, r.probeWindow(cam))
 		}
 	}
 }
@@ -94,11 +118,14 @@ func (m *Manager) rejectProbeFrame(cam *cameraState, key writerKey, err error) {
 	m.logger.Debug("pausing malformed ROS 2 camera publisher", zap.String("topic", cam.Topic),
 		zap.Stringer("writer", key.guid), zap.Error(err))
 	m.unsubscribeCandidateLocked(cam)
-	// Multiple backups already have a rotation timer. Give a sole backup
-	// the same bounded backoff without disturbing the original publisher.
+	// A rejected candidate no longer needs its full listening window.
+	// Advance promptly on the first pass, then keep the normal backoff.
 	if r.timer == nil {
-		m.scheduleProbeLocked(cam, r.probeWindow())
+		m.scheduleProbeLocked(cam, r.probeWindow(cam))
 		r.attempts++
+	} else if len(r.writers) > 2 && r.attempts < len(r.writers) {
+		r.timer.Stop()
+		m.scheduleProbeLocked(cam, minProbeWindow)
 	}
 }
 
@@ -142,21 +169,56 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 		if guid == cam.endpoint.GUID {
 			guid = r.writers[(i+1)%len(r.writers)]
 		}
+		window := r.probeWindow(cam)
+		// The topic reader may already see another writer's packets.
+		// Check at startup and once more for a writer that started later.
+		// A stale hint must still yield to the remaining candidates.
+		if len(r.writers) > 2 && r.attempts < 2 {
+			if active, ok := activeBackup(cam); ok && (r.attempts == 0 || active != r.cursor) {
+				guid = active
+				if r.attempts == 0 {
+					// Give a sparse source extra time, but leave at least
+					// half a probe for the next writer if available.
+					window += min(writerProbe, max(0, window-writerProbe/2))
+				}
+			}
+		}
 		r.cursor = guid
 		// The reader announcement matches the original DDS topic and type.
 		ep := rtps.Endpoint{GUID: guid, Topic: cam.endpoint.Topic, Type: cam.endpoint.Type}
 		if err := cam.participant.Subscribe(ep); err == nil {
-			r.candidate = &ep
+			r.candidate = &publisherTrial{Endpoint: ep}
 			r.failures = 0
-			r.lastFrame = time.Time{}
 			m.byWriter[writerKey{cam.participant, ep.GUID}] = cam
 		}
 		if r.candidate == nil || len(r.writers) > 2 {
-			m.scheduleProbeLocked(cam, r.probeWindow())
+			m.scheduleProbeLocked(cam, window)
 			r.attempts++
 		}
 	})
 	r.timer = timer
+}
+
+// Only an unambiguous hint changes the normal rotation order. Seeing a
+// packet is never enough to promote a writer or bypass subscription filters.
+func activeBackup(cam *cameraState) (rtps.GUID, bool) {
+	var active rtps.GUID
+	for _, ep := range cam.participant.Endpoints() {
+		if !ep.LastData.After(cam.lastSuccess) || ep.GUID == cam.endpoint.GUID {
+			continue
+		}
+		if ep.Topic != cam.endpoint.Topic || ep.Type != cam.endpoint.Type {
+			continue
+		}
+		if _, ok := slices.BinarySearchFunc(cam.recovery.writers, ep.GUID, compareWriters); !ok {
+			continue
+		}
+		if active != (rtps.GUID{}) {
+			return rtps.GUID{}, false
+		}
+		active = ep.GUID
+	}
+	return active, active != (rtps.GUID{})
 }
 
 func compareWriters(a, b rtps.GUID) int {
@@ -166,14 +228,23 @@ func compareWriters(a, b rtps.GUID) int {
 	return cmp.Compare(a.EntityID, b.EntityID)
 }
 
-// Share the first-frame budget across the matching writers, with at most
-// four rotations per second per camera. For sustained silence,
-// widen successive passes to reduce discovery traffic and avoid repeatedly
-// missing the same sparse frames. A silent single alternate never rotates.
-func (r *writerRecovery) probeWindow() time.Duration {
-	n := len(r.writers)
-	initial := max(250*time.Millisecond, min(writerProbe, (firstFrameTimeout-writerSilence)/time.Duration(n)))
-	// Six doublings take even the shortest window beyond the idle limit.
-	sweeps := r.attempts / (n - 1)
-	return min(writerIdleLimit, initial<<min(sweeps, 6))
+// Give each backup one continuous share of the remaining deadline. Short
+// disjoint probes can miss every sparse frame. A sole backup stays subscribed
+// indefinitely, so only a failed attempt needs a retry timer.
+func (r *writerRecovery) probeWindow(cam *cameraState) time.Duration {
+	backups := len(r.writers) - 1
+	initial := writerProbe
+	if backups > 1 {
+		timeout := firstFrameTimeout
+		if cam.readyClosed {
+			timeout = writerIdleLimit
+		}
+		initial = (timeout - cam.grace) / time.Duration(backups)
+		if left := backups - r.attempts; left > 0 {
+			// Discovery may arrive after the silence timer was due.
+			initial = min(initial, time.Until(cam.lastSuccess.Add(timeout))/time.Duration(left))
+		}
+	}
+	// Rotate at most five times a second and back off on each full pass.
+	return min(writerIdleLimit, max(minProbeWindow, initial)<<min(r.attempts/backups, 6))
 }

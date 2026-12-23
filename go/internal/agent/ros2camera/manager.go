@@ -97,20 +97,21 @@ type participantState struct {
 
 type cameraState struct {
 	Camera
-	pumpMu      sync.Mutex
-	endpoint    rtps.Endpoint
-	participant discoveryLease
-	subscribed  bool
-	ready       chan struct{}
-	readyClosed bool
-	writer      cameraWriter
-	loggedError bool
-	active      bool
-	viewRefs    int
-	lastFrame   time.Time
-	lastSuccess time.Time
-	grace       time.Duration
-	recovery    *writerRecovery
+	pumpMu       sync.Mutex
+	endpoint     rtps.Endpoint
+	participant  discoveryLease
+	subscribed   bool
+	ready        chan struct{}
+	readyClosed  bool
+	writer       cameraWriter
+	loggedError  bool
+	active       bool
+	viewRefs     int
+	lastFrame    time.Time
+	lastSuccess  time.Time
+	grace        time.Duration
+	recovery     *writerRecovery
+	checkingJPEG bool
 }
 
 // Manager owns DDS discovery and the frame pumps feeding ROS 2 loopback nodes.
@@ -135,6 +136,8 @@ type Manager struct {
 	byKey           map[string]*cameraState
 	byWriter        map[writerKey]*cameraState
 	containerUse    bool
+	jpegMu          sync.Mutex
+	jpegBytes       int
 	started         bool
 	wg              sync.WaitGroup
 }
@@ -599,66 +602,99 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		m.mu.Unlock()
 		return
 	}
-	// A broken candidate must not consume the selected writer's decode budget.
-	candidate := cam.endpoint.GUID != sample.Writer
+	// The trial writer has its own rate limit. A malformed backup must
+	// never delay a picture from the returning original.
+	var probe *publisherTrial
 	lastFrame := &cam.lastFrame
-	if candidate {
-		lastFrame = &cam.recovery.lastFrame
+	if cam.endpoint.GUID != sample.Writer {
+		probe = cam.recovery.candidate
+		lastFrame = &probe.lastFrame
 	}
-	interval := frameInterval(typeName, len(sample.Payload), candidate)
+	interval := frameInterval(typeName, len(sample.Payload), probe != nil)
 	if !lastFrame.IsZero() && now.Sub(*lastFrame) < interval {
 		m.mu.Unlock()
 		return
 	}
 	*lastFrame = now
 	m.mu.Unlock()
+
 	frame, err := DecodeFrame(typeName, sample.Payload)
-	// Compressed candidates need a complete scan before takeover. Raw frames
-	// were encoded here, and established streams only need the header check.
-	if candidate && err == nil && frame.Codec == CodecMJPEG && !isRawImageType(typeName) && !camera.HasJPEGScanData(frame.Data) {
-		err = errors.New("incomplete MJPEG scan")
-	}
-	if err != nil {
-		if candidate {
+	if probe != nil {
+		if err != nil {
 			m.rejectProbeFrame(cam, key, err)
-		} else {
-			m.logCameraErrorOnce(cam, "decoding ROS 2 camera frame failed", err)
+			return
 		}
+		switch {
+		case frame.Codec == CodecH264:
+			frame.Data, err = probe.h264.keyframe(frame)
+			if err != nil {
+				m.rejectProbeFrame(cam, key, err)
+				return
+			}
+			if len(frame.Data) == 0 {
+				// Headers and dependent pictures can immediately precede
+				// the first keyframe. Don't throttle that keyframe away.
+				probe.lastFrame = time.Time{}
+				return
+			}
+		case !isRawImageType(typeName):
+			// Raw images were encoded here. For an incoming JPEG, rule
+			// out incomplete scans before attempting the expensive check.
+			if _, whole := camera.JPEGFrameInBuffer(frame.Data); !whole {
+				m.rejectProbeFrame(cam, key, errors.New("incomplete MJPEG scan"))
+				return
+			}
+			m.checkReplacementJPEG(cam, key, probe, path, frame, now, cap(sample.Payload))
+			return
+		}
+	} else if err != nil {
+		m.logCameraErrorOnce(cam, "decoding ROS 2 camera frame failed", err)
 		return
 	}
+	m.writeFrame(cam, key, probe, path, frame, now)
+}
+
+// Caller holds pumpMu. A trial can finish after the old camera resumed,
+// the viewer left or the same GUID was selected for a different attempt.
+func (m *Manager) writeFrame(cam *cameraState, key writerKey, probe *publisherTrial, path string, frame Frame, now time.Time) {
 	m.mu.Lock()
+	candidate := probe != nil
+	if m.ctx.Err() != nil || !cam.active || m.byWriter[key] != cam || (cam.viewRefs == 0 && !m.containerUse) ||
+		(candidate && (cam.recovery == nil || cam.recovery.candidate != probe)) {
+		m.mu.Unlock()
+		return
+	}
 	if cam.writer == nil {
 		cam.writer = m.newWriter(path)
 	}
 	w := cam.writer
 	m.mu.Unlock()
 	if err := w.WriteFrame(frame); err != nil {
-		m.logCameraErrorOnce(cam, "writing ROS 2 camera loopback failed", err)
+		if candidate {
+			m.rejectProbeFrame(cam, key, err)
+		} else {
+			m.logCameraErrorOnce(cam, "writing ROS 2 camera loopback failed", err)
+		}
+		return
+	}
+	if !candidate && frame.Codec == CodecH264 && !h264HasPicture(frame.Data) {
+		// Pass the active encoder's settings through without treating
+		// them as a picture or renewing its silence deadline.
 		return
 	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if !cam.active || m.byWriter[key] != cam {
-		m.mu.Unlock()
 		return
 	}
 	success := time.Now()
-	if !cam.readyClosed || cam.endpoint.GUID != sample.Writer {
-		// The first frame from a publisher tells us nothing about its rate.
-		cam.grace = firstFrameTimeout / 3
-	} else {
-		// Allow one missed frame. A short gap inside a burst must not
-		// bring the existing deadline forward. Carry only the time left
-		// so an old slow interval expires as regular frames arrive.
-		gap := success.Sub(cam.lastSuccess)
-		remaining := cam.grace - gap
-		cam.grace = max(remaining, writerSilence, min(2*gap, writerIdleLimit))
-	}
-	if cam.endpoint.GUID != sample.Writer {
+	cam.grace = cam.nextGrace(success, candidate)
+	if candidate {
 		// Promote only after a usable frame reached the existing loopback.
 		// Keep the camera identity, writer and pending readiness signal.
-		delete(m.byWriter, writerKey{p, cam.endpoint.GUID})
-		p.Unsubscribe(cam.endpoint.GUID)
-		cam.endpoint = *cam.recovery.candidate
+		delete(m.byWriter, writerKey{key.lease, cam.endpoint.GUID})
+		key.lease.Unsubscribe(cam.endpoint.GUID)
+		cam.endpoint = probe.Endpoint
 		cam.recovery.candidate = nil
 		cam.lastFrame = now
 	}
@@ -668,7 +704,6 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		close(cam.ready)
 		cam.readyClosed = true
 	}
-	m.mu.Unlock()
 }
 
 func isRawImageType(typeName string) bool {

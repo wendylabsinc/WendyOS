@@ -17,11 +17,12 @@ import (
 )
 
 type publisherFixture struct {
-	manager *Manager
-	lease   *fakeDiscoveryLease
-	writer  fakeWriter
-	camera  Camera
-	frame   []byte
+	manager      *Manager
+	lease        *fakeDiscoveryLease
+	writer       fakeWriter
+	camera       Camera
+	frame        []byte
+	hideActivity bool
 }
 
 func imagePublisher(prefix byte) rtps.Endpoint {
@@ -73,6 +74,12 @@ func (f *publisherFixture) announce(endpoints ...rtps.Endpoint) {
 // Like the DDS lease, only deliver samples for subscribed writers.
 func (f *publisherFixture) publish(ep rtps.Endpoint, payload []byte) {
 	f.lease.mu.Lock()
+	// A topic reader may see traffic before applying the GUID filter.
+	for i := range f.lease.endpoints {
+		if !f.hideActivity && f.lease.endpoints[i].GUID == ep.GUID {
+			f.lease.endpoints[i].LastData = time.Now()
+		}
+	}
 	if f.lease.subs[ep.GUID] {
 		f.lease.samples <- rtps.Sample{Writer: ep.GUID, Payload: payload}
 	}
@@ -320,8 +327,8 @@ func TestManagerSkipsBrokenPublisherWithoutDelayingNextProbe(t *testing.T) {
 			time.Sleep(minFrameInterval)
 		}
 		f.checkSubscriptions(t, old)
-		// The original rotation deadline still applies. The new candidate
-		// has its own failure budget and can recover from a single bad frame.
+		// A broken publisher should yield early. The next one has its
+		// own failure budget and can recover from a single bad frame.
 		time.Sleep(writerProbe - 3*minFrameInterval)
 		f.checkSubscriptions(t, old, next)
 		f.publish(next, []byte("bad CDR"))
@@ -333,14 +340,20 @@ func TestManagerSkipsBrokenPublisherWithoutDelayingNextProbe(t *testing.T) {
 }
 
 func TestManagerRejectsDamagedReplacementJPEG(t *testing.T) {
-	// Leave the header intact but remove the scan data. Even a JPEG with
-	// the end marker still present can produce a gray picture downstream.
+	// A readable header and end marker can surround a corrupt scan.
 	data := testJPEG(t, 8, 6) // Same dimensions as the healthy publisher.
 	scan := bytes.Index(data, []byte{0xff, 0xda})
 	if scan < 0 {
 		t.Fatal("test JPEG has no start of scan")
 	}
 	header := data[:scan+2+int(binary.BigEndian.Uint16(data[scan+2:]))]
+	unknown := bytes.Clone(data)
+	unknown[scan+5] = 99 // Component absent from the frame header.
+	corrupt := bytes.Clone(data)
+	copy(corrupt[len(header):], []byte{0xff, 0x00, 0xff, 0x00}) // Invalid Huffman code.
+	oneByte := append(bytes.Clone(data[:len(header)+1]), 0xff, 0xd9)
+	large := testJPEG(t, 320, 240)
+	half := append(bytes.Clone(large[:len(header)+(len(large)-len(header))/2]), 0xff, 0xd9)
 	for _, tc := range []struct {
 		name      string
 		damaged   []byte
@@ -348,6 +361,10 @@ func TestManagerRejectsDamagedReplacementJPEG(t *testing.T) {
 	}{
 		{"original resumes", append(bytes.Clone(header), 0xff, 0xd9), true},
 		{"waiting for replacement", header, false},
+		{"unknown scan component", unknown, true},
+		{"corrupt entropy", corrupt, true},
+		{"one byte with end marker", oneByte, false},
+		{"half scan with end marker", half, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := jpeg.DecodeConfig(bytes.NewReader(tc.damaged)); err != nil {
@@ -369,7 +386,7 @@ func TestManagerRejectsDamagedReplacementJPEG(t *testing.T) {
 				}
 				f.announce(old, next)
 				// Wait past the startup grace of the original's first burst.
-				time.Sleep(6 * time.Second)
+				time.Sleep(6100 * time.Millisecond)
 				f.checkSubscriptions(t, old, next)
 				before := f.writer.frames
 				f.publish(next, sample)
@@ -388,6 +405,9 @@ func TestManagerRejectsDamagedReplacementJPEG(t *testing.T) {
 				}
 				if f.writer.frames != before+1 {
 					t.Fatal("the first valid picture did not reach the viewer")
+				}
+				if _, err := jpeg.Decode(bytes.NewReader(f.writer.data)); err != nil {
+					t.Fatalf("loopback output did not decode: %v", err)
 				}
 			})
 		})

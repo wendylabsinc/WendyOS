@@ -1,0 +1,135 @@
+package ros2camera
+
+import (
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/rtps"
+)
+
+func TestManagerOpensSparseBackupBeforeTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		writers, live int
+		phase, period time.Duration
+		activity      bool
+	}{
+		{"single backup just after startup", 2, 2, 3100 * time.Millisecond, 12 * time.Second, false},
+		{"second backup", 3, 3, 100 * time.Millisecond, 4 * time.Second, false},
+		{"second backup different phase", 3, 3, 3750 * time.Millisecond, 4 * time.Second, false},
+		{"first backup", 3, 2, 750 * time.Millisecond, 5 * time.Second, false},
+		{"many silent writers", 50, 50, 100 * time.Millisecond, 100 * time.Millisecond, false},
+		{"traffic before rotation", 5, 2, 2500 * time.Millisecond, 4 * time.Second, true},
+		{"traffic during rotation", 5, 5, 3500 * time.Millisecond, 4 * time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				writers := make([]rtps.Endpoint, tc.writers)
+				for i := range writers {
+					writers[i] = imagePublisher(byte(i + 1))
+				}
+				live := writers[tc.live-1]
+				f := newPublisherFixture(t, writers[0])
+				f.hideActivity = !tc.activity
+				f.announce(writers...)
+				view := f.open(t.Context())
+				start := time.Now()
+				// Short, disjoint probes can miss every frame when traffic
+				// is invisible until the subscription starts.
+				for at := tc.phase; at < firstFrameTimeout; at += tc.period {
+					time.Sleep(at - time.Since(start))
+					f.publish(live, f.frame)
+					if len(view) != 0 {
+						break
+					}
+				}
+				defer f.requireView(t, view)()
+				f.checkSubscriptions(t, live)
+			})
+		})
+	}
+}
+
+func TestManagerRestoresSlowViewBeforeIdleTimeout(t *testing.T) {
+	// Native JPEG capture stops polling after ten seconds without a frame.
+	const idle = 10 * time.Second
+	for _, tc := range []struct {
+		name                  string
+		gap, phase, period    time.Duration
+		extraSilent, activity bool
+	}{
+		{"single backup", 5 * time.Second, 200 * time.Millisecond, 500 * time.Millisecond, false, false},
+		{"silent first backup", 5 * time.Second, 200 * time.Millisecond, 500 * time.Millisecond, true, false},
+		{"late in frame period", 6 * time.Second, 490 * time.Millisecond, 500 * time.Millisecond, true, false},
+		{"very slow original", 8 * time.Second, 350 * time.Millisecond, 500 * time.Millisecond, true, false},
+		{"sparse replacement", 5 * time.Second, time.Second, 4 * time.Second, true, true},
+		{"stale traffic", 5 * time.Second, 7100 * time.Millisecond, 500 * time.Millisecond, true, true},
+		{"stale traffic after long gap", 8 * time.Second, 7020 * time.Millisecond, 500 * time.Millisecond, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, live := imagePublisher(1), imagePublisher(3)
+				f := newPublisherFixture(t, old)
+				f.hideActivity = !tc.activity
+				view := f.open(t.Context())
+				f.publish(old, f.frame)
+				defer f.requireView(t, view)()
+				time.Sleep(tc.gap)
+				f.publish(old, f.frame)
+				start := time.Now()
+				if tc.extraSilent {
+					f.announce(old, imagePublisher(2), live)
+				} else {
+					f.announce(old, live)
+				}
+				if tc.phase > time.Second {
+					// Before the real replacement starts, a single packet
+					// from a stale writer can give it the first turn.
+					time.Sleep(time.Second)
+					f.publish(imagePublisher(2), f.frame)
+				}
+				for at := tc.phase; at < idle; at += tc.period {
+					time.Sleep(at - time.Since(start))
+					f.publish(live, f.frame)
+					if f.writer.frames == 3 {
+						f.checkSubscriptions(t, live)
+						return
+					}
+				}
+				t.Fatal("no replacement frame before JPEG capture expires")
+			})
+		})
+	}
+}
+
+func TestManagerKeepsSlowOriginal(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		measured bool
+		gap      time.Duration
+	}{
+		{"waiting for second frame", false, 6 * time.Second},
+		{"known cadence", true, 8 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, backup := imagePublisher(1), imagePublisher(2)
+				f := newPublisherFixture(t, old)
+				view := f.open(t.Context())
+				f.publish(old, f.frame)
+				defer f.requireView(t, view)()
+				if tc.measured {
+					time.Sleep(tc.gap)
+					f.publish(old, f.frame)
+				}
+				f.announce(old, backup)
+				time.Sleep(tc.gap - 500*time.Millisecond)
+				f.publish(backup, f.frame)
+				time.Sleep(500 * time.Millisecond)
+				f.publish(old, f.frame)
+				f.checkSubscriptions(t, old)
+			})
+		})
+	}
+}

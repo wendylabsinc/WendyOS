@@ -124,7 +124,7 @@ func TestJPEGFrameInBuffer(t *testing.T) {
 	for _, c := range cases {
 		got, ok := camera.JPEGFrameInBuffer(c.data)
 		if ok != (c.want != nil) || !bytes.Equal(got, c.want) {
-			t.Errorf("%s: camera.JPEGFrameInBuffer = %d bytes, %v; want %d bytes, %v", c.name, len(got), ok, len(c.want), c.want != nil)
+			t.Errorf("%s: jpegFrameInBuffer = %d bytes, %v; want %d bytes, %v", c.name, len(got), ok, len(c.want), c.want != nil)
 		}
 	}
 }
