@@ -955,3 +955,16 @@ const (
 	registryImageURL = gcsBaseURL + "/os/rpi5/0.20.0/image.wendy"
 	localImageURL    = "http://192.168.1.5:8123/image.wendy"
 )
+
+func TestDriverSameKernelRejectsMalformedRebuild(t *testing.T) {
+	e := extensionEntry{Name: "intel-be202", KernelVersion: "6.18.33-v8-16k", Path: "driver.raw"}
+	for desc, entries := range map[string][]extensionEntry{"duplicate": {e, e}, "missing path": {{Name: e.Name, KernelVersion: e.KernelVersion}}, "bad encoding": {{Name: e.Name, KernelVersion: e.KernelVersion, Path: e.Path, Signature: "!"}}} {
+		t.Run(desc, func(t *testing.T) {
+			stubDriverExtensionsFor(t, entries, nil)
+			pf := warnDriverAddonsBeforeUpdate(context.Background(), connWithBuiltin(fakeDriverClient{}, e.Name, true), "raspberry-pi-5", "0.20.0", "", 0, true, registryImageURL)
+			if !pf.blocking() {
+				t.Error("update allowed despite unusable rebuild")
+			}
+		})
+	}
+}
