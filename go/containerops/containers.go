@@ -4,8 +4,9 @@ package containerops
 import (
 	"context"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"io"
+
+	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
 func List(ctx context.Context, client agentpb.WendyContainerServiceClient) ([]*agentpb.AppContainer, error) {
@@ -28,13 +29,18 @@ func List(ctx context.Context, client agentpb.WendyContainerServiceClient) ([]*a
 	}
 	return containers, nil
 }
+
 func Start(ctx context.Context, client agentpb.WendyContainerServiceClient, app string) error {
+	// The agent continues streaming output after acknowledging a detached start.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	stream, err := client.StartContainer(ctx, &agentpb.StartContainerRequest{AppName: app, RestartPolicy: &agentpb.RestartPolicy{Mode: agentpb.RestartPolicyMode_UNLESS_STOPPED}})
 	if err != nil {
 		return err
 	}
 	return AwaitStarted(stream)
 }
+
 func AwaitStarted(stream interface {
 	Recv() (*agentpb.RunContainerLayersResponse, error)
 }) error {
