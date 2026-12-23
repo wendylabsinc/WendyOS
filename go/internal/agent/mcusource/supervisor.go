@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image/jpeg"
+	"net"
 	"slices"
 	"sort"
 	"strings"
@@ -13,9 +14,11 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/audioloop"
+	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
 	"github.com/wendylabsinc/wendy/go/internal/agent/ipcam"
 	"github.com/wendylabsinc/wendy/go/internal/agent/ros2camera"
 	"github.com/wendylabsinc/wendy/go/internal/agent/sensorlink"
+	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	sensorlinkpb "github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
 	"go.uber.org/zap"
@@ -507,7 +510,6 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 	// A temporary refusal or EOF can arrive even after discovery finishes.
 	// Preserve one full subscription attempt before streamOnce can fall
 	// back to media only.
-	started := time.Now()
 	delivered, err := s.streamPairing(attempt, attempt, p, addr, s.generic, early)
 	// Any sample reports a connected pairing, but a partial stream closing
 	// during discovery must not cancel the retry or reset the backoff.
@@ -520,14 +522,16 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 	cancel()
 	<-done
 	// A recovering source can drop the handshake as well as the manifest
-	// or subscription. Only repeat an interrupted connection on confirmed
-	// LAN, within one ordinary WendyCom connect budget from the first dial.
-	// Never shorten the original routed setup or restart a long failed dial.
+	// or subscription. An interrupted principal handshake gets the same
+	// deadline as the scheduled attempt, even if the early dial was slow.
+	// A timed-out connection goes straight to the fallback.
 	if confirmedLAN && ctx.Err() == nil {
 		decide.Do(func() {
 			if !early.connected {
-				deadline := started.Add(wendycomConnectTimeout)
-				if !time.Now().Before(deadline) || failure.Describe(err).Remedy != failure.Retry {
+				deadline := due.Add(liteclient.SensorSourceSetupTimeout)
+				var network net.Error
+				if !time.Now().Before(deadline) || failure.Describe(err).Remedy != failure.Retry ||
+					(errors.As(err, &network) && network.Timeout()) {
 					return
 				}
 				pending.connectBy = deadline
@@ -806,6 +810,18 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			frame, ok := frameToCamera(f, cams)
 			if !ok {
 				continue
+			}
+			// A writer can accept a cut JPEG. Only the first picture of
+			// each early camera must prove readiness. Check the scan and
+			// the header without allocating a pixel buffer.
+			if early != nil && early.waiting[f.ChannelID] && frame.Codec == ros2camera.CodecMJPEG {
+				picture, complete := camera.JPEGFrameInBuffer(frame.Data)
+				if !complete {
+					continue
+				}
+				if cfg, err := jpeg.DecodeConfig(bytes.NewReader(picture)); err != nil || cfg.Width == 0 || cfg.Height == 0 {
+					continue
+				}
 			}
 			frame.Captured = arrival
 			if clock := clocks[f.ChannelID]; clock != nil {

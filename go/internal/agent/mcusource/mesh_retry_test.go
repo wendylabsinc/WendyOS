@@ -1,9 +1,11 @@
 package mcusource
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image/jpeg"
 	"io"
 	"slices"
 	"syscall"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/ros2camera"
+	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	sensorpb "github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
@@ -202,12 +205,14 @@ func TestMeshRetryRecoversAfterRefusal(t *testing.T) {
 
 type retryCamera struct {
 	selectionCamera
-	first time.Time
+	first     time.Time
+	firstData []byte
 }
 
 func (c *retryCamera) WriteFrame(frame ros2camera.Frame) error {
 	if c.first.IsZero() {
 		c.first = time.Now()
+		c.firstData = frame.Data
 	}
 	return c.selectionCamera.WriteFrame(frame)
 }
@@ -217,6 +222,12 @@ func (c *retryCamera) WriteFrame(frame ros2camera.Frame) error {
 func TestMeshRetrySilentSubscription(t *testing.T) {
 	early := []time.Duration{44 * time.Second}
 	retried := []time.Duration{44 * time.Second, 57 * time.Second}
+	picture := liteCameraJPEG(t, 1)
+	truncated := picture[:len(picture)-2]
+	scanWithoutHeader := []byte{0xff, 0xd8, 0xff, 0xda, 0, 2, 1, 0xff, 0xd9}
+	if _, err := jpeg.DecodeConfig(bytes.NewReader(truncated)); err != nil {
+		t.Fatal("expected a readable header on the incomplete frame", err)
+	}
 	for _, tc := range []struct {
 		name               string
 		generic, mixed     bool
@@ -224,10 +235,16 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 		setup, sampleDelay time.Duration
 		change, stop       time.Duration
 		loseRoute          bool
+		brokenPicture      []byte
 		sendOn             int // session that supplies a sample, or zero for none
 		want               []time.Duration
 	}{
 		{name: "silent camera", sendOn: 2, want: retried},
+		{name: "truncated header then silence", brokenPicture: picture[:12], sendOn: 2, want: retried},
+		{name: "complete scan without image dimensions", brokenPicture: scanWithoutHeader, sendOn: 2, want: retried},
+		{name: "truncated scan then silence", brokenPicture: truncated, sendOn: 2, want: retried},
+		{name: "good picture follows a broken one", brokenPicture: truncated, sampleDelay: 2 * time.Second, sendOn: 1, want: early},
+		{name: "broken picture then both sessions silent", brokenPicture: truncated, want: retried},
 		// The empty lookup ends at 57s. A five-second browse without a
 		// route, one poll and the LAN preference window finish at 64s.
 		{name: "route withdrawn during scheduled lookup", loseRoute: true, sendOn: 2,
@@ -291,6 +308,11 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 						client.manifest.Sensors = append(client.manifest.Sensors, ch)
 					}
 					client.onSubscribe = func() {
+						if tc.brokenPicture != nil && len(sessions) == 1 {
+							broken := wholeFrame(1, 1)
+							broken.Payload = tc.brokenPicture
+							client.send(broken)
+						}
 						if tc.mixed && len(sessions) == 1 {
 							client.dropOff() // acknowledged, then closed before the first sample
 							return
@@ -299,8 +321,11 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 							return
 						}
 						for _, id := range client.subscribed[0] {
-							frame := wholeFrame(id, 1)
+							frame := wholeFrame(id, 2)
 							frame.Payload = []byte{1}
+							if id == 1 && !tc.generic {
+								frame.Payload = picture
+							}
 							if tc.sampleDelay > 0 {
 								time.AfterFunc(tc.sampleDelay, func() { client.send(frame) })
 							} else {
@@ -338,6 +363,13 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 					}
 					return []models.LANDevice{{PrincipalURI: meshSourcePrincipal, WendyLite: true, Sensorlink: true, IsMTLS: true, IPAddress: "fd45:b891:567f::5", Port: port}}
 				})
+				if tc.brokenPicture != nil {
+					time.AfterFunc(45*time.Second, func() {
+						if sup.IsPairingConnected(p) {
+							t.Error("a truncated JPEG marked the pairing connected")
+						}
+					})
+				}
 				stop := tc.stop
 				if stop == 0 {
 					stop = 130 * time.Second
@@ -356,6 +388,17 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 				}
 				if !slices.Equal(dials, tc.want) || camera.frames+len(sink.frames) != wantSamples || sup.IsPairingConnected(p) {
 					t.Fatalf("dials %v, camera frames %d, generic samples %v", dials, camera.frames, sink.frames)
+				}
+				if tc.brokenPicture != nil && tc.sendOn > 0 {
+					got, err := jpeg.Decode(bytes.NewReader(camera.firstData))
+					if err != nil {
+						t.Fatal("first delivered picture did not decode", err)
+					}
+					_, green, _, _ := got.At(16, 24).RGBA()
+					_, _, blue, _ := got.At(48, 24).RGBA()
+					if green < 200*257 || blue < 200*257 {
+						t.Fatal("first picture is missing the expected green and blue pixels")
+					}
 				}
 				for i, client := range sessions {
 					wantUnsubscribe := 1
@@ -381,6 +424,7 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 func TestMeshRetryPartialSubscription(t *testing.T) {
 	early := []time.Duration{44 * time.Second}
 	retry := []time.Duration{44 * time.Second, 57 * time.Second}
+	picture := liteCameraJPEG(t, 0)
 	for _, tc := range []struct {
 		name             string
 		rate             uint32
@@ -464,6 +508,9 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 						for i, id := range ids {
 							frame := wholeFrame(id, uint32(i+1))
 							frame.Payload = []byte{1}
+							if id == 1 {
+								frame.Payload = picture
+							}
 							client.send(frame)
 						}
 					}
@@ -544,7 +591,7 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 	scheduledLAN := dial{56 * time.Second, lan}
 	lateLAN := dial{55 * time.Second, lan}
 	retryLAN := dial{57 * time.Second, lan}
-	boundedFallback := dial{lateLAN.at + wendycomConnectTimeout, original}
+	boundedFallback := dial{scheduledLAN.at + liteclient.SensorSourceSetupTimeout, original}
 	handshakeEOF := fmt.Errorf("SensorLink handshake: WendyCom protocol exchange: reading header: %w", io.EOF)
 	for _, tc := range []struct {
 		name                          string
@@ -560,6 +607,12 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 		{name: "handshake closes after scheduled LAN confirmation", lanAt: lateLAN.at, keepLAN: true,
 			serviceBusyUntil: 57500 * time.Millisecond, handshakeErr: handshakeEOF, setup: 33 * time.Second,
 			want: []dial{lateLAN, retryLAN}, frame: 59 * time.Second},
+		{name: "brief EOF then a slower LAN handshake with mesh stalled", lanAt: lateLAN.at, keepLAN: true,
+			serviceBusyUntil: 57500 * time.Millisecond, handshakeErr: handshakeEOF, retryDelay: 14 * time.Second, setup: 80 * time.Second,
+			want: []dial{lateLAN, retryLAN}, frame: 71 * time.Second},
+		{name: "two eight second LAN handshakes", lanAt: lateLAN.at, keepLAN: true,
+			serviceBusyUntil: 63500 * time.Millisecond, handshakeErr: handshakeEOF, lanDelay: 8 * time.Second, setup: 33 * time.Second,
+			want: []dial{lateLAN, {63 * time.Second, lan}}, frame: 71 * time.Second},
 		{name: "brief LAN reset", lanAt: lateLAN.at, keepLAN: true,
 			serviceBusyUntil: 57500 * time.Millisecond, handshakeErr: syscall.ECONNRESET, setup: 33 * time.Second,
 			want: []dial{lateLAN, retryLAN}, frame: 59 * time.Second},
@@ -569,7 +622,7 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 			want: []dial{{54 * time.Second, lan}, {55900 * time.Millisecond, original}, scheduledLAN}, frame: 89 * time.Second},
 		{name: "handshake closes while LAN confirmation is in flight", lanAt: lateLAN.at, keepLAN: true, confirmDelay: 500 * time.Millisecond,
 			serviceBusyUntil: 56500 * time.Millisecond, lanDelay: 1250 * time.Millisecond, handshakeErr: io.ErrUnexpectedEOF,
-			retryDelay: 80 * time.Second, setup: 33 * time.Second,
+			retryDelay: 80 * time.Second, setup: 33 * time.Second, stop: 180 * time.Second,
 			want: []dial{lateLAN, {56500 * time.Millisecond, lan}, boundedFallback}, frame: boundedFallback.at + 33*time.Second},
 		{name: "handshake closes without LAN confirmation", lanAt: lateLAN.at,
 			serviceBusyUntil: time.Hour, lanDelay: 1250 * time.Millisecond, handshakeErr: handshakeEOF, setup: 33 * time.Second,
@@ -580,10 +633,16 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 		{name: "canceled during LAN handshake retry", lanAt: lateLAN.at, keepLAN: true, stop: 58 * time.Second,
 			serviceBusyUntil: time.Hour, handshakeErr: handshakeEOF, want: []dial{lateLAN, retryLAN}},
 		{name: "stalled LAN handshake retry preserves mesh setup budget", lanAt: lateLAN.at, keepLAN: true,
-			serviceBusyUntil: 57500 * time.Millisecond, handshakeErr: handshakeEOF, retryDelay: 80 * time.Second, setup: 33 * time.Second,
+			serviceBusyUntil: 57500 * time.Millisecond, handshakeErr: handshakeEOF, retryDelay: 80 * time.Second, setup: 33 * time.Second, stop: 180 * time.Second,
 			want: []dial{lateLAN, retryLAN, boundedFallback}, frame: boundedFallback.at + 33*time.Second},
-		{name: "slow handshake EOF goes straight to mesh", lanAt: lateLAN.at, keepLAN: true,
+		{name: "slow handshake EOF still gets one LAN retry", lanAt: lateLAN.at, keepLAN: true,
+			serviceBusyUntil: 73500 * time.Millisecond, lanDelay: 18 * time.Second, handshakeErr: handshakeEOF, setup: 33 * time.Second,
+			want: []dial{lateLAN, {73 * time.Second, lan}}, frame: 91 * time.Second},
+		{name: "two slow handshake EOFs fall back to mesh", lanAt: lateLAN.at, keepLAN: true,
 			serviceBusyUntil: time.Hour, lanDelay: 18 * time.Second, handshakeErr: handshakeEOF, setup: 33 * time.Second,
+			want: []dial{lateLAN, {73 * time.Second, lan}, {91 * time.Second, original}}, frame: 124 * time.Second},
+		{name: "slow handshake timeout goes straight to mesh", lanAt: lateLAN.at, keepLAN: true,
+			serviceBusyUntil: time.Hour, lanDelay: 18 * time.Second, handshakeErr: fmt.Errorf("handshake: %w", context.DeadlineExceeded), setup: 33 * time.Second,
 			want: []dial{lateLAN, {73 * time.Second, original}}, frame: 106 * time.Second},
 		{name: "rejected certificate goes straight to mesh", lanAt: lateLAN.at, keepLAN: true,
 			serviceBusyUntil: time.Hour, handshakeErr: ErrSourceRejectedCertificate, setup: 33 * time.Second,
