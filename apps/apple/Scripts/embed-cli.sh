@@ -16,10 +16,15 @@ trap 'rm -f "$USB"' EXIT
 install -m 755 "$SRCROOT/Build/libusb-1.0.dylib" "$USB"
 sign_file "$USB"
 mv -f "$USB" "$FRAMEWORKS/libusb-1.0.dylib"
+# Distinguish intentional standalone builds from a broken installer bundle.
+RESOURCES="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+mkdir -p "$RESOURCES"
 if [[ "${WENDY_BUNDLE_CLI:-YES}" == NO ]]; then
+  touch "$RESOURCES/WendyCLI.disabled"
   rm -f "$BIN/wendy"
   exit 0
 fi
+rm -f "$RESOURCES/WendyCLI.disabled"
 CLI="$(mktemp "$BIN/.wendy.XXXXXX")"
 trap 'rm -f "$CLI"' EXIT
 install -m 755 "$SRCROOT/Build/wendy" "$CLI"

@@ -2,6 +2,16 @@ import XCTest
 import ImageIO
 @testable import WendyDesktop
 
+final class DesktopPackagingTests: XCTestCase {
+    @MainActor func testEmbeddedBrokerInitialization() async throws {
+        guard Bundle.main.url(forResource: "WendyCLI", withExtension: "disabled") != nil else {
+            throw XCTSkip("Requires a standalone desktop build")
+        }
+        XCTAssertNil(Bundle.main.url(forAuxiliaryExecutable: "wendy"))
+        try await GoClient.shared.initialize(cliPath: "")
+    }
+}
+
 final class DeviceMeshGraphTests: XCTestCase {
     private func link(_ id: UInt64, _ principal: String, transport: String = "ethernet") -> DeviceMeshPeer {
         DeviceMeshPeer(id: id, principal: principal, deviceID: principal, address: "fd00::2",

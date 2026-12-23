@@ -112,7 +112,7 @@ The setup sheet remains open when advertisements disappear and automatically ope
 ## Site models on macOS and iOS
 
 Sites now use the Linux `dev.wendy.digital-twin` app on the selected gateway.
-Deploy it using [the digital twin service guide](../apps/digital-twin/README.md).
+Deploy it using [the digital twin service guide](../../go/apps/digital-twin/README.md).
 Linux owns persisted room state, robot navigation and rotation searches. Apple
 clients contribute scans and camera measurements, render state and send commands.
 Go2 can start a room without an Apple app; G1 and Go2 ROS nodes can contribute

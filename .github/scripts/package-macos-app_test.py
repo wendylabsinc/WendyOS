@@ -54,8 +54,17 @@ elif name == 'xcrun':
         sys.exit(1)
 elif name == 'spctl' and os.environ.get('MOCK_FAIL') == 'gatekeeper':
     sys.exit(1)
-elif name == 'codesign' and os.environ.get('MOCK_FAIL') == 'codesign':
-    sys.exit(1)
+elif name == 'codesign':
+    if os.environ.get('MOCK_FAIL') == 'codesign':
+        sys.exit(1)
+    target = pathlib.Path(args[-1])
+    assert target.exists()
+    with open(os.environ['SIGN_LOG'], 'a') as log:
+        if '--verify' in args:
+            assert '--deep' in args and '--strict' in args
+            print('verify', target.name, file=log)
+        else:
+            print('sign', target.name, file=log)
 '''
 
 
@@ -69,16 +78,28 @@ class PackageTests(unittest.TestCase):
         driver = binaries / 'driver'
         driver.write_text(FAKE_TOOL)
         driver.chmod(0o755)
-        for name in ('security', 'ditto', 'xcrun', 'spctl', 'codesign'):
+        for name in ('security', 'ditto', 'xcrun', 'spctl', 'codesign', 'otool'):
             (binaries / name).symlink_to(driver)
         self.source = self.work / 'source.app'
         (self.source / 'Contents/Library/SystemExtensions/dev.wendy.desktop.network.systemextension/Contents').mkdir(parents=True)
         (self.source / 'payload').write_text('release build')
         for name in ('app.profile', 'network.profile'):
             (self.work / name).touch()
+        self.log = self.work / 'sign.log'
+        self.build = self.work / 'Build'
+        self.build.mkdir()
+        for name in ('libusb-1.0.dylib', 'wendy'):
+            (self.build / name).touch()
         self.env = {
             **os.environ,
             'PATH': str(binaries) + os.pathsep + os.environ['PATH'],
+            'SIGN_LOG': str(self.log),
+            'SRCROOT': str(self.work),
+            'TARGET_BUILD_DIR': str(self.source),
+            'EXECUTABLE_FOLDER_PATH': 'Contents/MacOS',
+            'FRAMEWORKS_FOLDER_PATH': 'Contents/Frameworks',
+            'UNLOCALIZED_RESOURCES_FOLDER_PATH': 'Contents/Resources',
+            'CODE_SIGNING_ALLOWED': 'NO',
             'RUNNER_TEMP': str(self.work),
             'WENDY_SIGNING_IDENTITY': 'test-identity',
             'KEYCHAIN_PATH': str(self.work / 'keychain'),
@@ -87,7 +108,48 @@ class PackageTests(unittest.TestCase):
             'NET_PROXY_PROVISIONING_PROFILE_PATH': str(self.work / 'network.profile'),
         }
         self.env.pop('WENDY_BUILD_NUMBER', None)
+        self.env.pop('WENDY_BUNDLE_CLI', None)
         self.output = self.work / 'release'
+        self.embed()
+
+    def embed(self, **env):
+        subprocess.run(['bash', str(ROOT / 'apps/apple/Scripts/embed-cli.sh')],
+                       env={**self.env, **env}, check=True)
+        self.log.write_text('')
+
+    def test_switch_modes_in_same_build_directory(self):
+        cli = self.source / 'Contents/MacOS/wendy'
+        marker = self.source / 'Contents/Resources/WendyCLI.disabled'
+        for mode in ('NO', 'YES'):
+            with self.subTest(mode=mode):
+                self.output = self.work / mode
+                self.embed(WENDY_BUNDLE_CLI=mode)
+                self.assertEqual(cli.exists(), mode == 'YES')
+                self.assertEqual(marker.exists(), mode == 'NO')
+                result = self.package()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.log.read_text().splitlines(), [
+                    'sign libusb-1.0.dylib',
+                    *(['sign wendy'] if mode == 'YES' else []),
+                    'sign dev.wendy.desktop.network.systemextension',
+                    'sign WendyDesktop.app',
+                    'verify WendyDesktop.app',
+                    'verify WendyDesktop.app',
+                ])
+
+    def test_missing_required_cli_fails_signing(self):
+        (self.source / 'Contents/MacOS/wendy').unlink()
+        result = self.package()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Missing or invalid bundled CLI', result.stderr)
+        self.assertEqual(list(self.output.glob('*.zip')), [])
+
+    def test_unexpected_standalone_cli_fails_signing(self):
+        self.embed(WENDY_BUNDLE_CLI='NO')
+        (self.source / 'Contents/MacOS/wendy').touch()
+        result = self.package()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Unexpected CLI', result.stderr)
 
     def package(self, **env):
         return subprocess.run(

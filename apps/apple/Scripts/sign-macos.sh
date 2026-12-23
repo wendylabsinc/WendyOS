@@ -50,7 +50,13 @@ fi
 cp "$APP_PROFILE" "$SIGNED_APP/Contents/embedded.provisionprofile"
 cp "$NETWORK_PROFILE" "$NETWORK_APP/Contents/embedded.provisionprofile"
 codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SIGNED_APP/Contents/Frameworks/libusb-1.0.dylib"
-codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SIGNED_APP/Contents/MacOS/wendy"
+CLI="$SIGNED_APP/Contents/MacOS/wendy"
+if [[ -f "$SIGNED_APP/Contents/Resources/WendyCLI.disabled" ]]; then
+  [[ ! -e "$CLI" && ! -L "$CLI" ]] || { echo "Unexpected CLI in standalone build." >&2; exit 1; }
+else
+  [[ -f "$CLI" && -x "$CLI" && ! -L "$CLI" ]] || { echo "Missing or invalid bundled CLI." >&2; exit 1; }
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" "$CLI"
+fi
 codesign --force --options runtime --timestamp --sign "$IDENTITY" --entitlements "$SIGNING_WORK/network.plist" "$NETWORK_APP"
 codesign --force --options runtime --timestamp --sign "$IDENTITY" --entitlements "$SIGNING_WORK/app.plist" "$SIGNED_APP"
 codesign --verify --deep --strict --verbose=2 "$SIGNED_APP"
