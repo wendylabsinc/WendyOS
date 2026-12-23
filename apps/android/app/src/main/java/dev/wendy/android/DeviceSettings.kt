@@ -463,25 +463,6 @@ fun WifiJoinDialog(model: WendyModel, session: Long, deviceName: String, network
     }, dismissButton = { TextButton(onClick = { password = ""; dismiss() }, enabled = !saving) { Text("Cancel") } })
 }
 
-/** A labelled dropdown for a fixed set of choices. */
-@Composable
-fun ChoiceField(label: String, choices: List<Pair<String, String>>, selected: String, enabled: Boolean = true, onSelect: (String) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    Column(Modifier.padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Box {
-            OutlinedButton(onClick = { expanded = true }, enabled = enabled && choices.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
-                Text(choices.firstOrNull { it.first == selected }?.second ?: if (choices.isEmpty()) "No choices available" else "Choose ${label.lowercase()}", Modifier.weight(1f))
-                Icon(Icons.Outlined.ExpandMore, null, Modifier.size(18.dp))
-            }
-            DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-                choices.forEach { (id, title) -> DropdownMenuItem(text = { Text(title) }, onClick = { expanded = false; onSelect(id) },
-                    trailingIcon = if (id == selected) ({ Icon(Icons.Outlined.Check, null) }) else null) }
-            }
-        }
-    }
-}
-
 @Composable
 private fun NetworkTrafficSection(model: WendyModel, session: Long) {
     var snapshot by remember(session) { mutableStateOf<TrafficSnapshot?>(null) }

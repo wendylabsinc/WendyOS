@@ -14,7 +14,7 @@ Raspberry Pi, or an existing Linux device. Bring your Dockerfile or Compose proj
 Use Claude Code, Codex, or another MCP client to deploy changes, inspect logs,
 and debug your app. Local development needs no cloud account.
 
-[Program your first robot](https://docs.wendy.dev/latest/getting-started/robot/) · [Deploy your first app](https://docs.wendy.dev/latest/getting-started/app/) · [Watch the demo](https://wendy.dev/videos/wendy-g1-warehouse-turbopuffer-2026-09-29.mp4) · [Examples](Examples) · [Discord](https://discord.gg/wendylabsinc)
+[Program your first robot](https://docs.wendy.dev/latest/getting-started/robot/) · [Deploy your first app](https://docs.wendy.dev/latest/getting-started/app/) · [Watch the demo](https://wendy.dev/videos/wendy-g1-warehouse-turbopuffer-2026-09-29.mp4) · [Examples](Examples) · [Camera SDKs](sdk) · [Discord](https://discord.gg/wendylabsinc)
 
 ## Install
 

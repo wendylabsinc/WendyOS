@@ -1,5 +1,7 @@
 package dev.wendy.android
 
+import dev.wendy.camera.AnnexBParser
+
 import org.junit.Assert.*
 import org.junit.Test
 

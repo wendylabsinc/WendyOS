@@ -91,7 +91,7 @@ if [[ $1 == android ]]; then
     for arch in arm64 amd64; do
         check_target android "$arch"
         if [[ $arch == arm64 ]]; then target=aarch64; else target=x86_64; fi
-        GOOS=android GOARCH="$arch" CC="$ndk/$target-linux-android29-clang" \
+        GOOS=android GOARCH="$arch" CC="$ndk/$target-linux-android28-clang" \
             go build -ldflags=-checklinkname=0 -buildmode=c-shared -o "$stage/camera-$arch.so" ./go/internal/native/android
     done
     export WENDY_ANDROID_ABIS=arm64-v8a,x86_64
