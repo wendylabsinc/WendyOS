@@ -2,7 +2,11 @@ import CryptoKit
 import Foundation
 import Synchronization
 import XCTest
+#if DEBUG
 @testable import WendyCamera
+#else
+import WendyCamera
+#endif
 
 final class HardwareIdentityTests: XCTestCase {
     private struct UnexpectedWrite: Error {}
@@ -52,6 +56,7 @@ final class HardwareIdentityTests: XCTestCase {
         }
     }
 
+    #if DEBUG
     func testDisposableSignerRoundTrip() throws {
         guard #available(macOS 26, iOS 26, *), EnclaveSigner.isAvailable else {
             throw XCTSkip("Requires Secure Enclave ML-DSA-65 support")
@@ -86,4 +91,5 @@ final class HardwareIdentityTests: XCTestCase {
         }
         XCTAssertNotEqual(callbacks.restore(nil, 0, nil, 0), 0)
     }
+    #endif
 }
