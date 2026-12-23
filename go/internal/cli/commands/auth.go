@@ -404,6 +404,9 @@ func newAuthLogoutCmd() *cobra.Command {
 			// a broker that survives unpublication only lasts until its next
 			// liveness check.
 			_ = sessionbroker.InvalidateAll()
+			if err := clearLTEHistory(); err != nil {
+				return fmt.Errorf("logged out, but could not clear LTE report history: %w", err)
+			}
 
 			fmt.Println(tui.SuccessMessage("Logged out. All authentication credentials removed."))
 			return nil

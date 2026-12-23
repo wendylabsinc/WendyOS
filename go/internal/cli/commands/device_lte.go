@@ -86,7 +86,7 @@ func showLTE(ctx context.Context, conn grpc.ClientConnInterface, cmd *cobra.Comm
 		_, err = cmd.OutOrStdout().Write(password)
 		return err
 	}
-	status, err := registrycrypto.ReadLTEStatus(resp, anchors, device, org, nil)
+	status, err := readLTEStatus(auth, device, anchors, resp)
 	if err != nil {
 		return err
 	}
