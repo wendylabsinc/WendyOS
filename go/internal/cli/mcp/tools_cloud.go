@@ -207,6 +207,7 @@ func (s *mcpServer) handleCloudDiscover(ctx context.Context, req mcpgo.CallToolR
 	filter := stringParam(req, "filter")
 	onlineOnly := req.GetBool("online_only", true)
 	out, err := discoverCloudDevices(ctx, auth, filter, onlineOnly)
+	s.recordCloudOutcome(auth, err)
 	if err != nil {
 		return cloudErrResult(err), nil
 	}
@@ -661,6 +662,9 @@ func (s *mcpServer) connectToCloudAgent(ctx context.Context, cloudGRPC, deviceNa
 		return nil, mcpCloudDevice{}, commandTarget{}, err
 	}
 	device, err := s.resolveCloudDevice(ctx, auth, deviceName)
+	// Only the Cloud lookup is recorded: a failed tunnel can be the device's
+	// refusal rather than Cloud's.
+	s.recordCloudOutcome(auth, err)
 	if err != nil {
 		return nil, mcpCloudDevice{}, commandTarget{}, err
 	}

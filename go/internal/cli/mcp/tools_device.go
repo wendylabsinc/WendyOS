@@ -229,6 +229,7 @@ func (s *mcpServer) listCloudDevices(ctx context.Context, cloudGRPC string) ([]m
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	devices, err := discoverCloudDevices(ctx, auth, "", true)
+	s.recordCloudOutcome(auth, err)
 	if err != nil {
 		return nil, err
 	}
