@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 )
 
@@ -69,7 +70,7 @@ func (x Xcode) run(ctx context.Context, dir string, allowRecovery bool, args ...
 	cmd.Stdout = logFile
 	cmd.Stderr = io.MultiWriter(logFile, &stderrBuf)
 
-	if err := cmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, cmd); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -130,7 +131,7 @@ func (x Xcode) findScheme(ctx context.Context, dir string, allowRecovery bool) (
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, cmd); err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/deploy"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/swifttoolchain"
 )
 
@@ -40,7 +41,7 @@ func (b Builder) buildSwift(ctx context.Context, cfg *appconfig.AppConfig, req d
 	if b.Stderr != nil {
 		cmd.Stderr = b.Stderr
 	}
-	if err := cmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, cmd); err != nil {
 		if ctx.Err() != nil {
 			return "", nil, ctx.Err()
 		}
@@ -62,7 +63,7 @@ func (b Builder) buildSwift(ctx context.Context, cfg *appconfig.AppConfig, req d
 func swiftBuildBinPath(ctx context.Context, cwd, buildConfig string) (string, error) {
 	showBinCmd := exec.CommandContext(ctx, "swift", "build", "-c", buildConfig, "--show-bin-path")
 	showBinCmd.Dir = cwd
-	out, err := showBinCmd.CombinedOutput()
+	out, err := buildprocess.CombinedOutput(ctx, showBinCmd)
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
