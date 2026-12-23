@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,11 +18,12 @@ import (
 )
 
 func TestMeshRetryLargeJPEGIsolation(t *testing.T) {
-	t.Run("release capacity", func(t *testing.T) { checkMeshJPEGIsolation(t, true) })
-	t.Run("cancel while waiting", func(t *testing.T) { checkMeshJPEGIsolation(t, false) })
+	t.Run("release capacity", func(t *testing.T) { checkMeshJPEGIsolation(t, true, false) })
+	t.Run("cancel while waiting", func(t *testing.T) { checkMeshJPEGIsolation(t, false, false) })
+	t.Run("disconnect while waiting", func(t *testing.T) { checkMeshJPEGIsolation(t, false, true) })
 }
 
-func checkMeshJPEGIsolation(t *testing.T, finish bool) {
+func checkMeshJPEGIsolation(t *testing.T, finish, disconnect bool) {
 	picture, err := overBudgetRetryJPEG()
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +62,11 @@ func checkMeshJPEGIsolation(t *testing.T, finish bool) {
 
 		large, small, sensor := &retryCamera{}, &keptFrames{}, &retrySensor{}
 		var writers int
+		var attempts atomic.Int32
 		sup := NewSupervisor(zap.NewNop(), large, func(pair SensorPairing, _ string) (SensorTransport, error) {
+			if attempts.Add(1) > 1 {
+				return nil, errors.New("source offline")
+			}
 			return &wendycomTransport{logger: zap.NewNop(), sourcePrincipalURI: pair.SourcePrincipalURI,
 				connect: func(context.Context) (wendycomClient, error) {
 					time.Sleep(33 * time.Second)
@@ -115,6 +121,18 @@ func checkMeshJPEGIsolation(t *testing.T, finish bool) {
 			if large.frames != 1 || !bytes.Equal(large.firstData, picture) {
 				t.Error("waiting picture did not reach its writer without further arrivals")
 			}
+		} else if disconnect {
+			client.dropOff()
+			synctest.Wait()
+			if sup.IsPairingConnected(p) || client.closeCount() != 1 || client.listenerCount() != 0 {
+				t.Error("disconnected source still waiting for decode capacity")
+			}
+			// Allow one second each for reconnect backoff and LAN discovery.
+			time.Sleep(2 * time.Second)
+			synctest.Wait()
+			if got := attempts.Load(); got != 2 {
+				t.Errorf("dial attempts = %d, want 2 before releasing decode capacity", got)
+			}
 		}
 		cancel()
 		synctest.Wait()
@@ -135,8 +153,12 @@ func checkMeshJPEGIsolation(t *testing.T, finish bool) {
 			t.Fatal("cancellation retained decode capacity")
 		}
 		largeJPEGDecodes.Release(largeJPEGBufferBytes)
+		wantUnsubscribe := client.subscribed
+		if disconnect {
+			wantUnsubscribe = nil // The peer is gone before cleanup.
+		}
 		if sup.IsPairingConnected(p) || sensor.released != 1 || client.closeCount() != 1 || client.listenerCount() != 0 ||
-			len(client.subscribed) != 1 || !slices.EqualFunc(client.subscribed, client.unsubscribes(), slices.Equal) {
+			len(client.subscribed) != 1 || !slices.EqualFunc(wantUnsubscribe, client.unsubscribes(), slices.Equal) {
 			t.Error("cancellation retained the pairing, sensor or subscription")
 		}
 	})

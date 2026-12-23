@@ -42,3 +42,35 @@ func TestFirstJPEGRequiresReferencedQuantizer(t *testing.T) {
 		t.Fatal("a missing luma table cannot establish readiness")
 	}
 }
+
+func TestFirstJPEGGrayscaleSampling(t *testing.T) {
+	// With one component there is exactly one block per MCU, regardless
+	// of the declared sampling factors. The image data stays identical.
+	picture := grayRetryJPEG(150, 103)
+	sof := bytes.Index(picture, []byte{0xff, 0xc0})
+	if sof < 0 {
+		t.Fatal("missing grayscale header")
+	}
+	for _, factors := range []byte{0x22, 0x31, 0x13} {
+		picture[sof+11] = factors
+		if usable, _ := usableFirstJPEG(t.Context(), picture, true); !usable {
+			t.Errorf("rejected grayscale sampling %#x", factors)
+		}
+		cut := append(bytes.Clone(picture[:len(picture)-13]), 0xff, 0xd9)
+		if usable, _ := usableFirstJPEG(t.Context(), cut, true); usable {
+			t.Errorf("accepted a truncated scan at sampling %#x", factors)
+		}
+	}
+}
+
+func TestClosedQueueDrainsAvailableJPEG(t *testing.T) {
+	q := newLiveFrameQueue([]uint32{1}, nil)
+	q.finish()
+	wait := q.untilClosed(t.Context())
+	if wait.Err() == nil {
+		t.Fatal("a closed source can still wait for buffers")
+	}
+	if usable, _ := verifyFirstJPEG(t.Context(), wait, largeRetryJPEG(), true); !usable {
+		t.Error("discarded complete picture with available decode capacity")
+	}
+}

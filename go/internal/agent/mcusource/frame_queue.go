@@ -70,6 +70,7 @@ type liveFrameQueue struct {
 	genericPending []*sensorlink.SensorFrame
 	genericNext    bool
 	closed         bool
+	stopWaiting    context.CancelFunc
 	wake           chan struct{}
 
 	// Only the consumer changes busy. A worker returns exactly one result
@@ -84,9 +85,23 @@ type liveFrame struct {
 	usable, unverified bool
 }
 
+// EOF stops waiting for a decode buffer. Already acquired checks and
+// queued frames that can be handled immediately still drain normally.
+func (q *liveFrameQueue) untilClosed(ctx context.Context) context.Context {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	wait, cancel := context.WithCancel(ctx)
+	if q.closed {
+		cancel()
+	} else {
+		q.stopWaiting = cancel
+	}
+	return wait
+}
+
 // A large JPEG can wait for decode capacity. Leave later pictures from
 // just this camera in their usual bounded run, so other inputs keep moving.
-func (q *liveFrameQueue) checkJPEG(ctx context.Context, frame liveFrame, late bool) {
+func (q *liveFrameQueue) checkJPEG(ctx, wait context.Context, frame liveFrame, late bool) {
 	if q.busy == nil {
 		q.busy = make(map[uint32]bool)
 		q.checked = make(chan liveFrame, len(q.latest))
@@ -94,7 +109,7 @@ func (q *liveFrameQueue) checkJPEG(ctx context.Context, frame liveFrame, late bo
 	q.busy[frame.ChannelID] = true
 	frame.checkStarted = time.Now()
 	go func() {
-		frame.usable, frame.unverified = usableFirstJPEG(ctx, frame.Payload, late)
+		frame.usable, frame.unverified = verifyFirstJPEG(ctx, wait, frame.Payload, late)
 		q.checked <- frame
 	}()
 }
@@ -245,6 +260,9 @@ func (q *liveFrameQueue) next(ctx context.Context) (liveFrame, bool) {
 func (q *liveFrameQueue) finish() {
 	q.mu.Lock()
 	q.closed = true
+	if q.stopWaiting != nil {
+		q.stopWaiting()
+	}
 	q.mu.Unlock()
 	q.notify()
 }

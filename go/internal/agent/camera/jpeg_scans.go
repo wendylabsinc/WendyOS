@@ -14,6 +14,25 @@ func JPEGScanBufferBytes(width, height int) int64 {
 	return 4 * 8 * int64((width+7)/8) * int64((height+7)/8)
 }
 
+// JPEGScanDimensions reads the dimensions of a Huffman-coded frame
+// whose sampling layout image/jpeg does not support. The caller must
+// still check every scan before using the picture.
+func JPEGScanDimensions(data []byte) (width, height int) {
+	var v scanVerifier
+	_, ok := jpegFrameInBuffer(data, func(marker byte, h, _ []byte) {
+		switch marker {
+		case jpegBaseline, jpegExtended, jpegProgressive:
+			if v.frame(marker, h) && (v.count == 1 || v.count == 3) {
+				width, height = v.width, v.height
+			}
+		}
+	})
+	if !ok {
+		return 0, 0
+	}
+	return width, height
+}
+
 // JPEGScansComplete checks a Huffman-coded picture too large to render
 // during startup. An end marker can arrive in the middle of any scan.
 // Walk the coded blocks (JPEG Annexes F and G) without reconstructing

@@ -873,10 +873,11 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 		case <-stop:
 		}
 	}()
-	var checkCtx context.Context
-	if early != nil && queue != nil && len(subs) > 1 {
+	var checkCtx, waitCtx context.Context
+	if early != nil && queue != nil && len(latest) > 0 {
 		var cancel context.CancelFunc
 		checkCtx, cancel = context.WithCancel(ctx)
+		waitCtx = queue.untilClosed(checkCtx)
 		defer queue.finishChecks()
 		defer cancel()
 	}
@@ -901,9 +902,12 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 				usable := item.usable
 				if !item.checkStarted.IsZero() {
 					arrival, unverified = item.checkStarted, item.unverified
-				} else if checkCtx != nil && largeJPEG(frame.Data) {
-					queue.checkJPEG(checkCtx, item, early.lookupDone.Load())
-					continue
+				} else if checkCtx != nil && needsIsolatedJPEGCheck(frame.Data) {
+					if len(subs) > 1 {
+						queue.checkJPEG(checkCtx, waitCtx, item, early.lookupDone.Load())
+						continue
+					}
+					usable, unverified = verifyFirstJPEG(checkCtx, waitCtx, frame.Data, early.lookupDone.Load())
 				} else {
 					usable, unverified = usableFirstJPEG(ctx, frame.Data, early.lookupDone.Load())
 				}
@@ -999,18 +1003,37 @@ func cameraCodec(v *sensorlinkpb.VideoFormat) (ros2camera.Codec, bool) {
 	}
 }
 
-// Read the actual dimensions. They can differ from the manifest.
-func largeJPEG(data []byte) bool {
+// Only large or unrecognized pictures can need the shared allowance.
+// Check the actual dimensions, which can differ from the manifest.
+func needsIsolatedJPEGCheck(data []byte) bool {
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
-	return err == nil && uint64(cfg.Width)*uint64(cfg.Height) > earlyJPEGPixelBudget
+	_, unsupported := err.(jpeg.UnsupportedError)
+	return unsupported || uint64(cfg.Width)*uint64(cfg.Height) > earlyJPEGPixelBudget
 }
 
 // A camera can close a truncated scan with an end marker. Check the
 // coded blocks when a full decode exceeds the buffer allowance or the
 // decoder cannot count the scan's restart intervals correctly.
 func usableFirstJPEG(ctx context.Context, data []byte, late bool) (usable, unverified bool) {
+	return verifyFirstJPEG(ctx, ctx, data, late)
+}
+
+// The stream owns the check. The shorter wait ends on peer disconnect,
+// so draining a closed queue never waits for another stream's buffers.
+func verifyFirstJPEG(ctx, wait context.Context, data []byte, late bool) (usable, unverified bool) {
+	if ctx.Err() != nil {
+		return false, false
+	}
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width == 0 || cfg.Height == 0 {
+	_, unsupported := err.(jpeg.UnsupportedError)
+	if unsupported {
+		// In particular, single-component pictures can use any sampling
+		// factor from one to four without changing the order of blocks.
+		cfg.Width, cfg.Height = camera.JPEGScanDimensions(data)
+	} else if err != nil {
+		return false, false
+	}
+	if cfg.Width == 0 || cfg.Height == 0 {
 		return false, false
 	}
 	// The camera may send larger pictures than its manifest advertised.
@@ -1023,16 +1046,17 @@ func usableFirstJPEG(ctx context.Context, data []byte, late bool) (usable, unver
 		return false, false
 	}
 	overBudget := oversized && size > largeJPEGBufferBytes
-	if overBudget || separateRestarts {
+	scanOnly := overBudget || separateRestarts || unsupported
+	if scanOnly {
 		size = camera.JPEGScanBufferBytes(cfg.Width, cfg.Height)
 	}
 	if oversized {
-		if largeJPEGDecodes.Acquire(ctx, size) != nil {
+		if !largeJPEGDecodes.TryAcquire(size) && largeJPEGDecodes.Acquire(wait, size) != nil {
 			return false, false
 		}
 		defer largeJPEGDecodes.Release(size)
 	}
-	if overBudget || separateRestarts {
+	if scanOnly {
 		complete := camera.JPEGScansComplete(ctx, picture, mjpegHuffmanTables())
 		// Above the decode budget retain the per-camera silence guard.
 		return complete, complete && overBudget
