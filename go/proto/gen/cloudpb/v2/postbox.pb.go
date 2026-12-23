@@ -212,6 +212,8 @@ type PullChangesRequest struct {
 	// (WDY-4374), so no agent runs an app without the secrets its assignment
 	// carries. Advertising this field requires the read-only tmpfs file
 	// delivery defined on DeviceAssignment.secrets, not environment injection.
+	// Also defined: "wendycloud.v2.LteModemIntent.secret_write" (WDY-4690),
+	// for LTE setup using ordinary app secrets and the device write grant.
 	// Until delivery the device keeps what it last applied.
 	AcceptedFields []string `protobuf:"bytes,4,rep,name=accepted_fields,json=acceptedFields,proto3" json:"accepted_fields,omitempty"`
 	unknownFields  protoimpl.UnknownFields
