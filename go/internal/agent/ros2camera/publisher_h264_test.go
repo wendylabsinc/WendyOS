@@ -44,6 +44,10 @@ func TestManagerRejectsH264WithoutPicture(t *testing.T) {
 		{"truncated IDR", [][]byte{sps, pps, idr[:6]}},
 		{"truncated IDR before SEI", [][]byte{sps, pps, idr[:6], sei}},
 		{"incomplete coded data", [][]byte{sps, pps, idr[:9], sei}},
+		{"incomplete SPS", [][]byte{sps[:10], pps, idr}},
+		{"truncated first macroblock", [][]byte{sps, pps, idr[:12]}},
+		{"concealed loss", [][]byte{sps, pps, idr[:17]}},
+		{"partial slice", [][]byte{sps, pps, idr[:30]}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -71,6 +75,7 @@ func TestManagerRejectsH264WithoutPicture(t *testing.T) {
 }
 
 func TestManagerRecoversSplitH264Keyframe(t *testing.T) {
+	requireH264Decoder(t)
 	sps, pps, idr, inter := probeH264Stream(t)
 	aud := []byte{0, 0, 0, 1, 9, 0x10}
 	var output []byte
@@ -110,6 +115,7 @@ func TestManagerRecoversSplitH264Keyframe(t *testing.T) {
 }
 
 func TestManagerForgetsH264SettingsBetweenProbes(t *testing.T) {
+	requireH264Decoder(t)
 	sps, pps, idr, _ := probeH264Stream(t)
 	full := bytes.Join([][]byte{sps, pps, idr}, nil)
 	synctest.Test(t, func(t *testing.T) {
@@ -133,6 +139,105 @@ func TestManagerForgetsH264SettingsBetweenProbes(t *testing.T) {
 		f.checkSubscriptions(t, next)
 		if f.writer.frames != 1 || !bytes.Equal(f.writer.data, full) {
 			t.Fatal("changed the self-contained keyframe")
+		}
+	})
+}
+
+func requireH264Decoder(t *testing.T) {
+	t.Helper()
+	if systemH264Decoder() == nil {
+		if os.Getenv("WENDY_GO2_DECODE_FIXTURE") == "1" {
+			t.Fatal("H.264 fixture requires the system libavcodec decoder")
+		}
+		t.Skip("system libavcodec decoder unavailable")
+	}
+}
+
+func TestManagerContinuesSplitH264AfterRecovery(t *testing.T) {
+	requireH264Decoder(t)
+	sps, pps, idr, inter := probeH264Stream(t)
+	full := bytes.Join([][]byte{sps, pps, idr}, nil)
+	synctest.Test(t, func(t *testing.T) {
+		old, next := imagePublisher(1), imagePublisher(2)
+		old.Type, next.Type = "unitree_go/msg/Go2FrontVideoData", "unitree_go/msg/Go2FrontVideoData"
+		f := newPublisherFixture(t, old)
+		f.announce(old, next)
+		view := f.open(t.Context())
+		time.Sleep(writerSilence)
+		f.checkSubscriptions(t, old, next)
+		for i := range 5 {
+			for j, unit := range [][]byte{sps, pps, idr} {
+				f.publish(next, go2video.Payload(unit, uint64(i*4+j)))
+				time.Sleep(time.Millisecond)
+			}
+			if !bytes.Equal(f.writer.data, full) || f.writer.frames != 2*i+1 {
+				t.Fatalf("split picture %d lost or delivered without its settings (frames=%d)", i, f.writer.frames)
+			}
+			time.Sleep(47 * time.Millisecond)
+			f.publish(next, go2video.Payload(inter, uint64(i*4+3)))
+			if !bytes.Equal(f.writer.data, inter) || f.writer.frames != 2*i+2 {
+				t.Fatalf("lost dependent picture %d", i)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		defer f.requireView(t, view)()
+		f.checkSubscriptions(t, next)
+	})
+}
+
+func TestManagerMovesPastConcealedH264(t *testing.T) {
+	requireH264Decoder(t)
+	sps, pps, idr, _ := probeH264Stream(t)
+	good := bytes.Join([][]byte{sps, pps, idr}, nil)
+	bad := bytes.Join([][]byte{sps, pps, idr[:17]}, nil)
+	synctest.Test(t, func(t *testing.T) {
+		old, next, healthy := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+		old.Type, next.Type, healthy.Type = TypeGo2FrontVideo, TypeGo2FrontVideo, TypeGo2FrontVideo
+		f := newPublisherFixture(t, old)
+		f.announce(old, next, healthy)
+		view := f.open(t.Context())
+		time.Sleep(writerSilence)
+		f.checkSubscriptions(t, old, next)
+		for i := range 10 {
+			f.publish(next, go2video.Payload(bad, uint64(i)))
+			if f.writer.frames != 0 {
+				t.Fatal("concealed picture opened the camera")
+			}
+			f.publish(healthy, go2video.Payload(good, uint64(i)))
+			if f.writer.frames > 0 {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		defer f.requireView(t, view)()
+		f.checkSubscriptions(t, healthy)
+		if !bytes.Equal(f.writer.data, good) {
+			t.Fatal("did not promote the intact picture")
+		}
+	})
+}
+
+func TestManagerNoDecoderKeepsSelectedH264(t *testing.T) {
+	sps, pps, idr, _ := probeH264Stream(t)
+	good := bytes.Join([][]byte{sps, pps, idr}, nil)
+	synctest.Test(t, func(t *testing.T) {
+		old, next := imagePublisher(1), imagePublisher(2)
+		old.Type, next.Type = TypeGo2FrontVideo, TypeGo2FrontVideo
+		f := newPublisherFixture(t, old)
+		f.manager.h264Decoder = func() h264Decoder { return nil }
+		view := f.open(t.Context())
+		f.publish(old, go2video.Payload(good, 1))
+		defer f.requireView(t, view)()
+		f.announce(old, next)
+		time.Sleep(6100 * time.Millisecond)
+		f.publish(next, go2video.Payload(good, 2))
+		if f.writer.frames != 1 {
+			t.Fatal("unverified picture reached the loopback")
+		}
+		f.publish(old, go2video.Payload(good, 3))
+		f.checkSubscriptions(t, old)
+		if f.writer.frames != 2 {
+			t.Fatal("missing decoder blocked ordinary H.264 pass-through")
 		}
 	})
 }

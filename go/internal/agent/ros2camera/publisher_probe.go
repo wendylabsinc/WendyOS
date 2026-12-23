@@ -1,0 +1,88 @@
+package ros2camera
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"image"
+	"image/jpeg"
+	"sync"
+	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
+)
+
+// UVC MJPEG can omit the standard Huffman tables. Obtain their DHT segment
+// once from Go's color JPEG encoder, which emits all four tables together.
+var defaultHuffmanTables = sync.OnceValue(func() []byte {
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1)), nil); err != nil {
+		return nil
+	}
+	data := buf.Bytes()
+	i := bytes.Index(data, []byte{0xff, 0xc4})
+	if i < 0 || i+4 > len(data) {
+		return nil
+	}
+	end := i + 2 + int(binary.BigEndian.Uint16(data[i+2:]))
+	if end > len(data) {
+		return nil
+	}
+	return data[i:end]
+})
+
+// A complete header is no guarantee of a picture. Check one compressed
+// replacement at a time off the DDS reader, retaining at most one sample
+// per camera up to the manager-wide RTPS fragment budget.
+func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publisherTrial, path string, frame Frame, now time.Time, sampleBytes int) {
+	m.mu.Lock()
+	const maxPending = 64 << 20
+	if cam.checkingFrame || sampleBytes > maxPending-m.probeBytes || m.ctx.Err() != nil {
+		m.mu.Unlock()
+		return
+	}
+	cam.checkingFrame = true
+	m.probeBytes += sampleBytes
+	m.mu.Unlock()
+	m.wg.Go(func() {
+		m.probeMu.Lock()
+		err := m.validateReplacement(frame)
+		m.probeMu.Unlock()
+		cam.pumpMu.Lock()
+		defer cam.pumpMu.Unlock()
+		m.mu.Lock()
+		cam.checkingFrame = false
+		m.probeBytes -= sampleBytes
+		current := cam.recovery != nil && cam.recovery.candidate == probe
+		m.mu.Unlock()
+		if !current {
+			return
+		}
+		if err != nil {
+			m.rejectProbeFrame(cam, key, err)
+			return
+		}
+		m.writeFrame(cam, key, probe, path, frame, now)
+	})
+}
+
+func (m *Manager) validateReplacement(frame Frame) error {
+	if err := m.ctx.Err(); err != nil {
+		return err
+	}
+	if frame.Codec == CodecH264 {
+		decode := m.h264Decoder()
+		if decode == nil {
+			m.noH264Warning.Do(func() {
+				m.logger.Warn("cannot verify an H.264 replacement without libavcodec, waiting for normal ROS 2 discovery")
+			})
+			return errors.New("H.264 decoder unavailable")
+		}
+		if !decode(frame.Data) {
+			return errors.New("invalid H.264 keyframe")
+		}
+	} else if !camera.JPEGScansComplete(m.ctx, frame.Data, defaultHuffmanTables()) {
+		return errors.New("invalid MJPEG data")
+	}
+	return nil
+}

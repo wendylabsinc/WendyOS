@@ -97,32 +97,35 @@ type participantState struct {
 
 type cameraState struct {
 	Camera
-	pumpMu       sync.Mutex
-	endpoint     rtps.Endpoint
-	participant  discoveryLease
-	subscribed   bool
-	ready        chan struct{}
-	readyClosed  bool
-	writer       cameraWriter
-	loggedError  bool
-	active       bool
-	viewRefs     int
-	lastFrame    time.Time
-	lastSuccess  time.Time
-	grace        time.Duration
-	recovery     *writerRecovery
-	checkingJPEG bool
+	pumpMu        sync.Mutex
+	endpoint      rtps.Endpoint
+	participant   discoveryLease
+	subscribed    bool
+	ready         chan struct{}
+	readyClosed   bool
+	writer        cameraWriter
+	loggedError   bool
+	active        bool
+	viewRefs      int
+	lastFrame     time.Time
+	lastSuccess   time.Time
+	grace         time.Duration
+	recovery      *writerRecovery
+	checkingFrame bool
+	recoveredH264 *h264Probe
 }
 
 // Manager owns DDS discovery and the frame pumps feeding ROS 2 loopback nodes.
 type Manager struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	logger    *zap.Logger
-	loopback  Loopback
-	graphs    GraphSource
-	registry  *registry
-	newWriter func(string) cameraWriter
+	ctx           context.Context
+	cancel        context.CancelFunc
+	logger        *zap.Logger
+	loopback      Loopback
+	graphs        GraphSource
+	registry      *registry
+	newWriter     func(string) cameraWriter
+	h264Decoder   func() h264Decoder
+	noH264Warning sync.Once
 
 	reconcileMu     sync.Mutex
 	pool            *rtps.Pool
@@ -136,8 +139,8 @@ type Manager struct {
 	byKey           map[string]*cameraState
 	byWriter        map[writerKey]*cameraState
 	containerUse    bool
-	jpegMu          sync.Mutex
-	jpegBytes       int
+	probeMu         sync.Mutex
+	probeBytes      int
 	started         bool
 	wg              sync.WaitGroup
 }
@@ -154,7 +157,7 @@ func NewManager(ctx context.Context, logger *zap.Logger, loopback Loopback, regi
 	}
 	return &Manager{
 		ctx: ctx, cancel: cancel, logger: logger, loopback: loopback, graphs: graphs,
-		registry: r, newWriter: newFrameWriter, pool: pool, ownPool: ownPool,
+		registry: r, newWriter: newFrameWriter, h264Decoder: systemH264Decoder, pool: pool, ownPool: ownPool,
 		hostInterfaces: rtps.HostInterfaces, graphInterfaces: rtps.DiscoveryInterfaces,
 		acquire:      func(ctx context.Context, cfg rtps.Config) (discoveryLease, error) { return pool.Acquire(ctx, cfg) },
 		participants: map[string]*participantState{}, cameras: map[uint32]*cameraState{},
@@ -451,6 +454,7 @@ func (m *Manager) unsubscribeLocked(cam *cameraState) {
 		cam.participant.Unsubscribe(cam.endpoint.GUID)
 	}
 	cam.subscribed = false
+	cam.recoveredH264 = nil
 }
 
 func (m *Manager) closeWriterLocked(cam *cameraState) {
@@ -605,50 +609,59 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 	// The trial writer has its own rate limit. A malformed backup must
 	// never delay a picture from the returning original.
 	var probe *publisherTrial
-	lastFrame := &cam.lastFrame
+	lastFrame, h264 := &cam.lastFrame, cam.recoveredH264
 	if cam.endpoint.GUID != sample.Writer {
 		probe = cam.recovery.candidate
 		lastFrame = &probe.lastFrame
+		if isGo2Video(typeName) {
+			h264 = &probe.h264
+		}
 	}
 	interval := frameInterval(typeName, len(sample.Payload), probe != nil)
-	if !lastFrame.IsZero() && now.Sub(*lastFrame) < interval {
+	limited := !lastFrame.IsZero() && now.Sub(*lastFrame) < interval
+	if limited && (h264 == nil || len(sample.Payload) > camera.H264ParameterSetCacheBytes) {
 		m.mu.Unlock()
 		return
 	}
-	*lastFrame = now
+	if h264 == nil {
+		*lastFrame = now
+	}
 	m.mu.Unlock()
 
 	frame, err := DecodeFrame(typeName, sample.Payload)
-	if probe != nil {
-		if err != nil {
-			m.rejectProbeFrame(cam, key, err)
+	if err == nil && h264 != nil && frame.Codec == CodecH264 {
+		// Keep assembling this publisher's settings after promotion. A
+		// separate SPS/PPS can precede its picture by less than a millisecond.
+		frame.Data, err = h264.accessUnit(frame, probe != nil)
+		if err == nil && len(frame.Data) == 0 {
 			return
 		}
-		switch {
-		case frame.Codec == CodecH264:
-			frame.Data, err = probe.h264.keyframe(frame)
-			if err != nil {
-				m.rejectProbeFrame(cam, key, err)
-				return
-			}
-			if len(frame.Data) == 0 {
-				// Headers and dependent pictures can immediately precede
-				// the first keyframe. Don't throttle that keyframe away.
-				probe.lastFrame = time.Time{}
-				return
-			}
-		case !isRawImageType(typeName):
-			// Raw images were encoded here. For an incoming JPEG, rule
-			// out incomplete scans before attempting the expensive check.
+	}
+	if h264 != nil {
+		if limited {
+			return
+		}
+		m.mu.Lock()
+		*lastFrame = now
+		m.mu.Unlock()
+	}
+	if err != nil {
+		if probe != nil {
+			m.rejectProbeFrame(cam, key, err)
+		} else {
+			m.logCameraErrorOnce(cam, "decoding ROS 2 camera frame failed", err)
+		}
+		return
+	}
+	if probe != nil && !isRawImageType(typeName) {
+		if frame.Codec != CodecH264 {
+			// Rule out incomplete scans before attempting the expensive check.
 			if _, whole := camera.JPEGFrameInBuffer(frame.Data); !whole {
 				m.rejectProbeFrame(cam, key, errors.New("incomplete MJPEG scan"))
 				return
 			}
-			m.checkReplacementJPEG(cam, key, probe, path, frame, now, cap(sample.Payload))
-			return
 		}
-	} else if err != nil {
-		m.logCameraErrorOnce(cam, "decoding ROS 2 camera frame failed", err)
+		m.checkReplacement(cam, key, probe, path, frame, now, max(cap(sample.Payload), cap(frame.Data)))
 		return
 	}
 	m.writeFrame(cam, key, probe, path, frame, now)
@@ -695,6 +708,10 @@ func (m *Manager) writeFrame(cam *cameraState, key writerKey, probe *publisherTr
 		delete(m.byWriter, writerKey{key.lease, cam.endpoint.GUID})
 		key.lease.Unsubscribe(cam.endpoint.GUID)
 		cam.endpoint = probe.Endpoint
+		cam.recoveredH264 = nil
+		if frame.Codec == CodecH264 {
+			cam.recoveredH264 = &probe.h264
+		}
 		cam.recovery.candidate = nil
 		cam.lastFrame = now
 	}
