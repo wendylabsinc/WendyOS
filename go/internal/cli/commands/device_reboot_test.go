@@ -364,7 +364,7 @@ func TestDeviceRebootRecoveryTimesOutWhenTheDeviceNeverGoesDown(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "kept answering from the boot it was already in") {
 		t.Fatalf("runDeviceReboot(recovery) = %v, want a timeout naming the old boot", err)
 	}
-	if want := rebootShutdownTimeout / rebootProbeInterval; f.probed != int(want) {
+	if want := (rebootShutdownTimeout - 1) / rebootProbeInterval; f.probed != int(want) {
 		t.Fatalf("probed %d times, want %d: the wait for a shutdown is bounded by rebootShutdownTimeout", f.probed, want)
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Sample is a normalized snapshot used to compute CPU% from deltas.
@@ -183,8 +185,25 @@ func Containers(ctx context.Context, client agentpb.WendyContainerServiceClient)
 	return out, nil
 }
 
+// ErrResourceStatsUnimplemented identifies an agent without resource sampling.
+var ErrResourceStatsUnimplemented error = unsupportedResourceStats{}
+
+type unsupportedResourceStats struct{}
+
+func (unsupportedResourceStats) Error() string {
+	return "the device's agent does not support resource stats; update it with 'wendy device update'"
+}
+
+func (e unsupportedResourceStats) GRPCStatus() *status.Status {
+	return status.New(codes.Unimplemented, e.Error())
+}
+
 func Resources(ctx context.Context, client agentpb.WendyContainerServiceClient) (*agentpb.GetResourceStatsResponse, error) {
-	return client.GetResourceStats(ctx, &agentpb.GetResourceStatsRequest{})
+	stats, err := client.GetResourceStats(ctx, &agentpb.GetResourceStatsRequest{})
+	if status.Code(err) == codes.Unimplemented {
+		return nil, ErrResourceStatsUnimplemented
+	}
+	return stats, err
 }
 func Storage(ctx context.Context, client agentpb.WendyAgentServiceClient) (*agentpb.DiskPartition, error) {
 	if client == nil {

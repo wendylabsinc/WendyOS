@@ -1,7 +1,15 @@
 package telemetry
 
 import (
+	"context"
+	"errors"
+	"io"
+	"strings"
 	"testing"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -30,5 +38,30 @@ func TestDesktopResourceSamples(t *testing.T) {
 	reset := sample(10, 5, 1, 3_000_000_000)
 	if got := snapshot(&next, reset, apps); got.HasCPU || got.Rows[0].CPUPercent != 0 {
 		t.Fatalf("counter reset produced CPU spike: %+v", got)
+	}
+}
+
+type oldResourceClient struct {
+	pb.WendyContainerServiceClient
+}
+
+type emptyContainerList struct {
+	grpc.ServerStreamingClient[pb.ListContainersResponse]
+}
+
+func (emptyContainerList) Recv() (*pb.ListContainersResponse, error) { return nil, io.EOF }
+
+func (oldResourceClient) ListContainers(context.Context, *pb.ListContainersRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[pb.ListContainersResponse], error) {
+	return emptyContainerList{}, nil
+}
+
+func (oldResourceClient) GetResourceStats(context.Context, *pb.GetResourceStatsRequest, ...grpc.CallOption) (*pb.GetResourceStatsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "unknown method GetResourceStats")
+}
+
+func TestSamplerUnsupportedStats(t *testing.T) {
+	_, err := new(Sampler).Sample(t.Context(), oldResourceClient{}, nil)
+	if !errors.Is(err, ErrResourceStatsUnimplemented) || status.Code(err) != codes.Unimplemented || !strings.Contains(err.Error(), "wendy device update") {
+		t.Fatalf("expected unsupported stats with update guidance, got %v", err)
 	}
 }

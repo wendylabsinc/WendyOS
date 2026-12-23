@@ -431,3 +431,16 @@ func TestROS2CommandTree(t *testing.T) {
 		t.Errorf("action send_goal: missing --feedback flag")
 	}
 }
+
+type unsupportedActionStream struct{}
+
+func (unsupportedActionStream) Recv() (*agentpbv2.ROS2ExecOutput, error) {
+	return nil, status.Error(codes.Unimplemented, "unknown method SendActionGoal")
+}
+
+func TestROS2ActionReceiveUpgradeHint(t *testing.T) {
+	err := drainROS2Exec(t.Context(), unsupportedActionStream{}, []string{"action", "send_goal", "/move"})
+	if err == nil || !strings.Contains(err.Error(), "wendy device update") {
+		t.Fatalf("expected agent update hint, got %v", err)
+	}
+}
