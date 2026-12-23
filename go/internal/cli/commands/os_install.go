@@ -1123,14 +1123,14 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 	// A stream is only opened when the seekable path is not used; for a
 	// compressed stream, measure the size when no bmap is used (a usable bmap's
 	// ImageSize is the exact total).
-	src, err := resolveFlashSource(deviceKey, selectedVersion, storage, imgInfo, noBmap)
+	src, err := resolveFlashSource(ctx, deviceKey, selectedVersion, storage, imgInfo, noBmap)
 	if err != nil {
 		return err
 	}
-	if src.stream != nil {
-		defer src.stream.Close()
-		if src.bmapPath == "" && src.stream.UncompressedSize == 0 && src.stream.SourcePath != "" {
-			if err := measureImageWithProgress(src.stream); err != nil {
+	if src.Stream != nil {
+		defer src.Stream.Close()
+		if src.MapPath == "" && src.Stream.UncompressedSize == 0 && src.Stream.SourcePath != "" {
+			if err := measureImageWithProgress(src.Stream); err != nil {
 				if errors.Is(err, context.Canceled) {
 					return err
 				}
@@ -1150,10 +1150,10 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 			writeStart = time.Now()
 			return nil
 		},
-		Write:  func(a mediawrite.Attempt) error { return writeWithProgress(targetDrive, src.stream, a) },
-		Reopen: func(ctx context.Context) (*imageStream, error) { return src.reopen(deviceKey, imgInfo) },
+		Write:  func(a mediawrite.Attempt) error { return writeWithProgress(targetDrive, src.Stream, a) },
+		Reopen: func(ctx context.Context) (*imageStream, error) { return reopenFlashImage(src, deviceKey, imgInfo) },
 	}
-	writeTotal, err := writer.Install(ctx, src.source())
+	writeTotal, err := writer.Install(ctx, *src)
 	if err != nil {
 		return describeDriveError(targetDrive, err)
 	}
@@ -1224,34 +1224,14 @@ func diskInstallResult(what, where string, provisionErr, ejectErr error) error {
 	return nil
 }
 
-// flashSource is what installLinuxImage writes: the seekable .zst and its
-// block map, or else a sequential stream, written through the block map at
-// bmapPath when one is usable.
-type flashSource struct {
-	seekableZst, seekableBmap string
-	seekableTotal             int64
-	stream                    *imageStream
-	bmapPath                  string
-	// imageSize is the block map's image size when one is used, else 0.
-	imageSize int64
-}
-
-func (src *flashSource) source() mediawrite.Source {
-	path := src.bmapPath
-	if src.seekableZst != "" {
-		path = src.seekableBmap
-	}
-	return mediawrite.Source{Stream: src.stream, SeekablePath: src.seekableZst, MapPath: path, ImageSize: src.imageSize, MappedBytes: src.seekableTotal}
-}
-
 // Ignore the cache stamp after a failed sparse write. A damaged image must
 // never be retried as a full copy just because it passed an earlier check.
-func (src *flashSource) reopen(deviceKey string, img *imageInfo) (*imageStream, error) {
-	if src.seekableZst != "" {
-		if err := recheckCachedImage(src.seekableZst, img.ZstChecksum); err != nil {
+func reopenFlashImage(src *mediawrite.Source, deviceKey string, img *imageInfo) (*imageStream, error) {
+	if src.SeekablePath != "" {
+		if err := recheckCachedImage(src.SeekablePath, img.ZstChecksum); err != nil {
 			return nil, err
 		}
-		s, err := diskimage.OpenSeekableZstd(src.seekableZst)
+		s, err := diskimage.OpenSeekableZstd(src.SeekablePath)
 		if err != nil {
 			return nil, err
 		}
@@ -1317,117 +1297,43 @@ func writeWithProgress(d drive, stream *imageStream, a mediawrite.Attempt) error
 	return primary
 }
 
-// resolveFlashSource resolves the image and block map for img from the cache,
-// downloading what is missing. The caller closes the returned stream.
-func resolveFlashSource(deviceKey, version, storage string, img *imageInfo, noBmap bool) (*flashSource, error) {
-	src := &flashSource{}
-	// localZst is the seekable .zst once it is on disk. It decompresses to the
-	// full image (current manifests publish the same file as the image), so a
-	// full write streams it rather than downloading the image again (WDY-4088).
-	var localZst string
-	// Step 5a: Prefer the seekable-zstd fast path. When the manifest advertises a
-	// .zst for this storage plus a usable bmap (and --no-bmap wasn't passed), we
-	// download only the .zst + bmap and write mapped ranges, skipping holes —
-	// and crucially we do NOT download the full .zip image at all.
-	if !noBmap && img.ZstURL != "" && img.BmapURL != "" {
-		zstPath, zerr := resolveSeekableZst(deviceKey, version, storage, img.ZstURL, img.ZstChecksum)
-		// A download that is not the published image is an error, not a reason
-		// to fetch the full image: current manifests publish the same file as
-		// both, so that download would fail the same way.
-		var mismatch *imageChecksumError
-		if errors.As(zerr, &mismatch) {
-			return nil, zerr
-		}
-		bmapCandidate, berr := osCachedBmapPath(deviceKey, version, storage)
-		if zerr == nil {
-			localZst = zstPath
-		}
-		switch {
-		case zerr != nil:
-			installNote(os.Stdout, "could not fetch seekable image (%v); flashing the full image.", zerr)
-		case berr != nil:
-			installNote(os.Stdout, "cannot resolve block-map cache path (%v); flashing the full image.", berr)
-		default:
-			var parsed *Bmap
-			if derr := downloadBmap(img.BmapURL, bmapCandidate); derr != nil {
-				// A block map an earlier run cached will do if it is for an image
-				// of this size; the write still checks every range's checksum.
-				if parsed = cachedBmapFor(bmapCandidate, zstPath); parsed != nil {
-					installNote(os.Stdout, "could not fetch block map (%v); using the cached copy.", derr)
-				} else {
-					installNote(os.Stdout, "could not fetch block map (%v); flashing the full image.", derr)
-				}
-			} else if b, perr := mediawrite.ParseBmap(readFileOrNil(bmapCandidate)); perr != nil {
-				installNote(os.Stdout, "block map unusable (%v); flashing the full image.", perr)
+// resolveFlashSource binds the installer to the CLI cache and progress output.
+func resolveFlashSource(ctx context.Context, deviceKey, version, storage string, img *imageInfo, noBmap bool) (*mediawrite.Source, error) {
+	resolver := mediawrite.Resolver{
+		Full: func(context.Context) (*imageStream, error) { return openOSImageStream(deviceKey, img) },
+		Notice: func(reason error, cached bool) {
+			if cached {
+				installNote(os.Stdout, "%v; using the cached copy.", reason)
 			} else {
-				parsed = b
+				installNote(os.Stdout, "%v; flashing the full image.", reason)
 			}
-			if parsed != nil {
-				src.seekableZst, src.seekableBmap, src.seekableTotal = zstPath, bmapCandidate, mediawrite.MappedBytes(parsed)
-				src.imageSize = parsed.ImageSize
-			}
-		}
-	} else if img.ZstURL != "" {
-		// --no-bmap, or no block map published: a cached .zst is still the image.
-		if cached, err := osCachedZstPath(deviceKey, version, storage); err == nil && cachedImageUsable(cached, img.ZstChecksum) {
-			installDone(os.Stdout, "Image ready", "(cached)")
-			localZst = cached
-		}
+		},
 	}
-
-	// Step 5b: Fallback path — write the full image, resolving the .zip/.img
-	// stream only when NOT using the seekable path (so the seekable path never
-	// downloads the .zip), and prepare the legacy block map for it.
-	if src.seekableZst != "" {
-		return src, nil
-	}
-	if localZst != "" {
-		stream, err := diskimage.OpenZstd(localZst)
-		if err == nil {
-			src.stream = stream
-			return src, nil
-		}
-		installNote(os.Stdout, "could not open %s (%v); flashing the full image.", localZst, err)
-	}
-	stream, err := openOSImageStream(deviceKey, img)
-	if err != nil {
-		return nil, fmt.Errorf("opening OS image: %w", err)
-	}
-	src.stream = stream
 	if !noBmap && img.BmapURL != "" {
-		candidate, derr := osCachedBmapPath(deviceKey, version, storage)
-		if derr != nil {
-			installNote(os.Stdout, "cannot resolve block-map cache path (%v); flashing the full image.", derr)
-		} else if derr := downloadBmap(img.BmapURL, candidate); derr != nil {
-			installNote(os.Stdout, "could not fetch block map (%v); flashing the full image.", derr)
-		} else if parsed, perr := mediawrite.ParseBmap(readFileOrNil(candidate)); perr != nil {
-			installNote(os.Stdout, "block map unusable (%v); flashing the full image.", perr)
-		} else if stream.UncompressedSize > 0 && parsed.ImageSize != stream.UncompressedSize {
-			installNote(os.Stdout, "block map is for a %d-byte image but this image is %d bytes; flashing the full image.", parsed.ImageSize, stream.UncompressedSize)
-		} else {
-			src.bmapPath = candidate
-			src.imageSize = parsed.ImageSize
+		resolver.BlockMap = func(ctx context.Context) (string, error) {
+			path, err := osCachedBmapPath(deviceKey, version, storage)
+			if err != nil {
+				return "", fmt.Errorf("cannot resolve block-map cache path (%w)", err)
+			}
+			if err := mediawrite.DownloadMap(ctx, img.BmapURL, path); err != nil {
+				return path, fmt.Errorf("could not fetch block map (%w)", err)
+			}
+			return path, nil
 		}
 	}
-	return src, nil
-}
-
-// cachedBmapFor returns the block map cached at bmapPath when it parses and is
-// for an image the size of the seekable image at zstPath, else nil.
-func cachedBmapFor(bmapPath, zstPath string) *Bmap {
-	b, err := mediawrite.ParseBmap(readFileOrNil(bmapPath))
-	if err != nil {
-		return nil
+	if img.ZstURL != "" {
+		resolver.Seekable = func(context.Context) (string, error) {
+			return resolveSeekableZst(deviceKey, version, storage, img.ZstURL, img.ZstChecksum)
+		}
+		resolver.Cached = func() string {
+			if path, err := osCachedZstPath(deviceKey, version, storage); err == nil && cachedImageUsable(path, img.ZstChecksum) {
+				installDone(os.Stdout, "Image ready", "(cached)")
+				return path
+			}
+			return ""
+		}
 	}
-	si, err := diskimage.OpenSeekableZstd(zstPath)
-	if err != nil {
-		return nil
-	}
-	defer si.Close()
-	if si.Size() != b.ImageSize {
-		return nil
-	}
-	return b
+	return resolver.Resolve(ctx)
 }
 
 // pickManifestVersion presents an interactive picker for available versions in a

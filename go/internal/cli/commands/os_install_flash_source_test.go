@@ -134,24 +134,24 @@ func assertNoSecondImageCopy(t *testing.T) {
 // assertFlashSource checks src against the image s serves: a seekable block
 // map write from zstPath when wantBmap, else a sequential write of the whole
 // image streamed from zstPath.
-func assertFlashSource(t *testing.T, s *flashSourceServer, src *flashSource, zstPath string, wantBmap bool) {
+func assertFlashSource(t *testing.T, s *flashSourceServer, src *mediawrite.Source, zstPath string, wantBmap bool) {
 	t.Helper()
 	if wantBmap {
-		if src.seekableZst != zstPath || src.stream != nil {
-			t.Fatalf("want a block map write from %s, got seekableZst=%q stream=%v", zstPath, src.seekableZst, src.stream != nil)
+		if src.SeekablePath != zstPath || src.Stream != nil {
+			t.Fatalf("want a block map write from %s, got seekableZst=%q stream=%v", zstPath, src.SeekablePath, src.Stream != nil)
 		}
-		if src.seekableTotal != mediawrite.MappedBytes(s.bmap) || src.imageSize != s.bmap.ImageSize {
-			t.Errorf("seekableTotal=%d imageSize=%d, want %d and %d", src.seekableTotal, src.imageSize, mediawrite.MappedBytes(s.bmap), s.bmap.ImageSize)
+		if src.MappedBytes != mediawrite.MappedBytes(s.bmap) || src.ImageSize != s.bmap.ImageSize {
+			t.Errorf("seekableTotal=%d imageSize=%d, want %d and %d", src.MappedBytes, src.ImageSize, mediawrite.MappedBytes(s.bmap), s.bmap.ImageSize)
 		}
 		return
 	}
-	if src.seekableZst != "" || src.bmapPath != "" || src.stream == nil {
-		t.Fatalf("want a sequential write, got seekableZst=%q bmapPath=%q stream=%v", src.seekableZst, src.bmapPath, src.stream != nil)
+	if src.SeekablePath != "" || src.MapPath != "" || src.Stream == nil {
+		t.Fatalf("want a sequential write, got seekableZst=%q bmapPath=%q stream=%v", src.SeekablePath, src.MapPath, src.Stream != nil)
 	}
-	if src.stream.UncompressedSize != int64(len(s.raw)) {
-		t.Errorf("stream size %d, want %d", src.stream.UncompressedSize, len(s.raw))
+	if src.Stream.UncompressedSize != int64(len(s.raw)) {
+		t.Errorf("stream size %d, want %d", src.Stream.UncompressedSize, len(s.raw))
 	}
-	got, err := io.ReadAll(src.stream)
+	got, err := io.ReadAll(src.Stream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,12 +194,12 @@ func TestResolveFlashSourceReusesCachedImage(t *testing.T) {
 				img.BmapURL = ""
 			}
 
-			src, err := resolveFlashSource(flashTestDevice, flashTestVersion, flashTestStorage, img, tt.noBmap)
+			src, err := resolveFlashSource(t.Context(), flashTestDevice, flashTestVersion, flashTestStorage, img, tt.noBmap)
 			if err != nil {
 				t.Fatalf("resolveFlashSource: %v", err)
 			}
-			if src.stream != nil {
-				defer src.stream.Close()
+			if src.Stream != nil {
+				defer src.Stream.Close()
 			}
 			if n := s.imageHits.Load(); n != 0 {
 				t.Errorf("requested the cached image %d times", n)
@@ -221,12 +221,12 @@ func TestResolveFlashSourceDownloadsWhenNothingCached(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			s, img := newFlashSourceServer(t, tt.bmapMode)
 
-			src, err := resolveFlashSource(flashTestDevice, flashTestVersion, flashTestStorage, img, false)
+			src, err := resolveFlashSource(t.Context(), flashTestDevice, flashTestVersion, flashTestStorage, img, false)
 			if err != nil {
 				t.Fatalf("resolveFlashSource: %v", err)
 			}
-			if src.stream != nil {
-				defer src.stream.Close()
+			if src.Stream != nil {
+				defer src.Stream.Close()
 			}
 			if n := s.downloads.Load(); n != 1 {
 				t.Errorf("downloaded the image %d times, want once", n)
@@ -245,7 +245,7 @@ func TestResolveFlashSourceReportsCachedImageWithoutPath(t *testing.T) {
 	s, img := newFlashSourceServer(t, bmapServed)
 	zstPath := writeFlashCacheFile(t, ".img.zst", s.zst)
 	out, err := captureCommandStdout(t, func() error {
-		_, err := resolveFlashSource(flashTestDevice, flashTestVersion, flashTestStorage, img, false)
+		_, err := resolveFlashSource(t.Context(), flashTestDevice, flashTestVersion, flashTestStorage, img, false)
 		return err
 	})
 	if err != nil {
@@ -259,7 +259,7 @@ func TestResolveFlashSourceReportsCachedImageWithoutPath(t *testing.T) {
 func TestResolveFlashSourceReportsDownload(t *testing.T) {
 	_, img := newFlashSourceServer(t, bmapServed)
 	out, err := captureCommandStdout(t, func() error {
-		_, err := resolveFlashSource(flashTestDevice, flashTestVersion, flashTestStorage, img, false)
+		_, err := resolveFlashSource(t.Context(), flashTestDevice, flashTestVersion, flashTestStorage, img, false)
 		return err
 	})
 	if err != nil {
@@ -274,9 +274,9 @@ func TestResolveFlashSourceFallbackNotesHaveNoPrefix(t *testing.T) {
 	s, img := newFlashSourceServer(t, bmapDown)
 	writeFlashCacheFile(t, ".img.zst", s.zst)
 	out, err := captureCommandStdout(t, func() error {
-		src, err := resolveFlashSource(flashTestDevice, flashTestVersion, flashTestStorage, img, false)
-		if src != nil && src.stream != nil {
-			src.stream.Close()
+		src, err := resolveFlashSource(t.Context(), flashTestDevice, flashTestVersion, flashTestStorage, img, false)
+		if src != nil && src.Stream != nil {
+			src.Stream.Close()
 		}
 		return err
 	})
