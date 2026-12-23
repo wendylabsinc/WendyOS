@@ -121,7 +121,8 @@ func (i Installer) Install(ctx context.Context, src Source) (int64, error) {
 		return a.Total, nil
 	}
 	var stop *StopError
-	if a.MapPath == "" || i.Reopen == nil || errors.As(primary, &stop) || errors.Is(primary, context.Canceled) || errors.Is(primary, context.DeadlineExceeded) || DeviceFailure(primary) {
+	if a.MapPath == "" || i.Reopen == nil || errors.As(primary, &stop) ||
+		errors.Is(primary, context.Canceled) || errors.Is(primary, context.DeadlineExceeded) || DeviceFailure(primary) {
 		return 0, primary
 	}
 	skipped := func(err error) (int64, error) { return 0, &WriteError{Primary: primary, Fallback: err} }

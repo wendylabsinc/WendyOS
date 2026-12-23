@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/mediawrite"
 	"github.com/wendylabsinc/wendy/go/osimage"
 )
 
@@ -40,19 +41,19 @@ func rebuiltSparseImage() ([]byte, *Bmap) {
 
 // resolveFlash is resolveFlashSource for img on the flash test board, with
 // what it printed. The caller closes the source with closeFlash.
-func resolveFlash(t *testing.T, img *imageInfo, noBmap bool) (*flashSource, string, error) {
+func resolveFlash(t *testing.T, img *imageInfo, noBmap bool) (*mediawrite.Source, string, error) {
 	t.Helper()
-	var src *flashSource
+	var src *mediawrite.Source
 	out, err := captureCommandStdout(t, func() (err error) {
-		src, err = resolveFlashSource(flashTestDevice, img.Version, img.Storage, img, noBmap)
+		src, err = resolveFlashSource(t.Context(), flashTestDevice, img.Version, img.Storage, img, noBmap)
 		return err
 	})
 	return src, out, err
 }
 
-func closeFlash(src *flashSource) {
-	if src != nil && src.stream != nil {
-		src.stream.Close()
+func closeFlash(src *mediawrite.Source) {
+	if src != nil && src.Stream != nil {
+		src.Stream.Close()
 	}
 }
 
@@ -160,7 +161,7 @@ func downloadTestDeviceInfo(seekable bool, checksum string) deviceInfo {
 
 // installFlashSource resolves what `wendy install` would flash from dev to an
 // SD card in a USB reader. The block map comes from s; the image must not.
-func installFlashSource(t *testing.T, s *flashSourceServer, dev deviceInfo, noBmap bool) (*flashSource, string) {
+func installFlashSource(t *testing.T, s *flashSourceServer, dev deviceInfo, noBmap bool) (*mediawrite.Source, string) {
 	t.Helper()
 	storage := manifestStorage(dev.Manifest.Versions[downloadTestVersion], StorageUSB, false, "")
 	img, err := osimage.ResolveImage(dev.Manifest, downloadTestVersion, storage)
@@ -170,7 +171,7 @@ func installFlashSource(t *testing.T, s *flashSourceServer, dev deviceInfo, noBm
 	if img.BmapURL != "" {
 		img.BmapURL = s.URL + "/image.img.bmap"
 	}
-	src, err := resolveFlashSource(downloadTestDevice, downloadTestVersion, storage, img, noBmap)
+	src, err := resolveFlashSource(t.Context(), downloadTestDevice, downloadTestVersion, storage, img, noBmap)
 	if err != nil {
 		t.Fatalf("resolveFlashSource: %v", err)
 	}
@@ -474,7 +475,7 @@ func TestUnstampedCachedImageIsCheckedOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			src, out, err = resolveFlash(t, img, false)
-			if err != nil || src.seekableZst != zstPath || s.downloads.Load() != 0 || strings.Contains(out, "Checking cached image") {
+			if err != nil || src.SeekablePath != zstPath || s.downloads.Load() != 0 || strings.Contains(out, "Checking cached image") {
 				t.Errorf("stamped image was not taken on trust: err=%v, %d downloads, output:\n%s", err, s.downloads.Load(), out)
 			}
 		})
@@ -534,7 +535,7 @@ func TestCachedImageWithoutManifestChecksumIsUsedAsBefore(t *testing.T) {
 		s, img := newFlashSourceServer(t, bmapServed)
 		zstPath := writeFlashCacheFile(t, ".img.zst", []byte("whatever an earlier run left"))
 		src, out, err := resolveFlash(t, img, false)
-		if err != nil || src.seekableZst != zstPath || s.downloads.Load() != 0 {
+		if err != nil || src.SeekablePath != zstPath || s.downloads.Load() != 0 {
 			t.Fatalf("err=%v, source=%+v, %d downloads; want the cached file", err, src, s.downloads.Load())
 		}
 		if strings.Contains(out, "Checking cached image") {
