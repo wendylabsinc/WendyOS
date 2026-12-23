@@ -144,6 +144,36 @@ final class SessionTests: XCTestCase {
         }
     }
 
+    private final class RetryStore: CredentialStore {
+        let attempts = Mutex(0)
+        func load() throws -> Data? { Data([1]) }
+        func save(_ record: Data) throws { XCTFail("Unexpected credential write") }
+        func clear() throws {
+            let count = attempts.withLock { $0 += 1; return $0 }
+            if count == 1 { throw CameraError.storage }
+        }
+    }
+
+    @MainActor func testFailedDeletionCanRetryWithoutRestoringPrivateContent() async throws {
+        let session = CameraSession()
+        defer { session.close() }
+        let store = RetryStore()
+        let profile = try JSONDecoder().decode(Account.Profile.self, from: Data(#"{"tenant":"test"}"#.utf8))
+        try await session.authenticate(settings: settings, store: store) { _ in profile }
+        do { try await session.signOut(); XCTFail("Expected deletion failure") }
+        catch CameraError.storage {}
+        XCTAssertNil(session.snapshot.profile)
+        XCTAssertTrue(session.snapshot.signOutPending)
+        do { try await session.refreshAssets(); XCTFail("Reused the old account") }
+        catch CameraError.signIn {}
+        try await session.signOut()
+        XCTAssertFalse(session.snapshot.signOutPending)
+        XCTAssertNil(session.snapshot.error)
+        XCTAssertEqual(store.attempts.withLock { $0 }, 2)
+        do { try await session.signOut(); XCTFail("Retained deleted login") }
+        catch CameraError.signIn {}
+    }
+
     // Model a store that is still deleting credentials when a view disappears.
     private final class SlowStore: CredentialStore {
         let clearing = AsyncStream.makeStream(of: Void.self)

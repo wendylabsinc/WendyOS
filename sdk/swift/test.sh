@@ -22,6 +22,7 @@ if [[ -n "${SIMULATOR_UDID:-}" ]]; then
 fi
 SDK_OUTPUT="$stage/WendyCamera" VIEWER_TAGS=viewerfixture bash build-contract.sh
 cp -R Examples/Contract "$stage/"
+cp Examples/Viewer/Sources/Viewer/CameraSelection.swift "$stage/Contract/Tests/"
 cp ../testdata/video/multislice-640x480.h264 "$stage/Contract/Tests/test.h264"
 cd "$stage/Contract"
 swift test -j "${GOMAXPROCS:-3}"

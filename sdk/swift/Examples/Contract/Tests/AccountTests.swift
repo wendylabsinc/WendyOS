@@ -152,6 +152,34 @@ final class AccountTests: XCTestCase {
         }
     }
 
+    @MainActor func testOnlyExplicitSignOutClearsReadableDamage() async throws {
+        let store = Store()
+        let account = try await Account(settings: settings, store: store)
+        defer { account.close() }
+        let redirect = try XCTUnwrap(URL(string: "https://orchard.example/auth/callback"))
+        store.record.withLock { $0 = Data([1]) }
+        do { _ = try await account.restore(); XCTFail("Restored a damaged login") }
+        catch CameraError.signIn {}
+        do { _ = try await account.begin(email: "", redirect: redirect); XCTFail("Overwrote damage") }
+        catch CameraError.storage {}
+        XCTAssertEqual(try store.load(), Data([1]))
+        store.unavailable.withLock { $0 = true }
+        do { try await account.signOut(); XCTFail("Cleared while locked") }
+        catch CameraError.storage {}
+        store.unavailable.withLock { $0 = false }
+        XCTAssertEqual(store.clears.withLock { $0 }, 0)
+        try await account.signOut()
+        XCTAssertNil(try store.load())
+        let attempt = try await account.begin(email: "", redirect: redirect)
+        withExtendedLifetime(attempt) {}
+        let foreign = Data(#"{"version":3}"#.utf8)
+        store.record.withLock { $0 = foreign }
+        do { try await account.signOut(); XCTFail("Cleared another key policy") }
+        catch CameraError.storage {}
+        XCTAssertEqual(try store.load(), foreign)
+        XCTAssertEqual(store.clears.withLock { $0 }, 1)
+    }
+
     @MainActor func testStoreLifetimeAndErrors() async throws {
         var store: Store? = Store()
         let retained = { [weak store] in store }
