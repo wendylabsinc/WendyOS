@@ -22,6 +22,10 @@ type accountHandle struct {
 
 func newAccount(settings deviceclient.Settings, store deviceclient.CredentialStore, release func()) reply {
 	account, err := deviceclient.NewAccount(settings, store)
+	return registerAccount(account, err, release)
+}
+
+func registerAccount(account *deviceclient.Account, err error, release func()) reply {
 	if err != nil {
 		release()
 		return reply{Error: "invalid"}
@@ -75,7 +79,7 @@ func (a *accountHandle) call(parent context.Context, r request) (response reply)
 	case "begin":
 		u, id, e := x.BeginLogin(ctx, r.Email, r.Redirect)
 		if e != nil {
-			return reply{Error: viewer.Failure(e)}
+			return reply{Error: bridgeFailure(e)}
 		}
 		return reply{URL: u, Attempt: id, cancelLogin: func() { x.CancelLogin(id) }}
 	case "complete":
@@ -84,7 +88,7 @@ func (a *accountHandle) call(parent context.Context, r request) (response reply)
 		return profileReply(x.Restore(ctx))
 	case "assets":
 		rows, e := x.Assets(ctx, r.OnlineOnly)
-		return reply{Assets: rows, Error: viewer.Failure(e)}
+		return reply{Assets: rows, Error: bridgeFailure(e)}
 	case "cancelLogin":
 		if r.Attempt == "" {
 			return reply{Error: "invalid"}
@@ -92,11 +96,11 @@ func (a *accountHandle) call(parent context.Context, r request) (response reply)
 		x.CancelLogin(r.Attempt)
 		return reply{}
 	case "signOut":
-		return reply{Error: viewer.Failure(x.SignOut(ctx))}
+		return reply{Error: bridgeFailure(x.SignOut(ctx))}
 	case "connectAccount":
 		device, e := viewer.ConnectAccount(ctx, x, r.Asset)
 		if e != nil {
-			return reply{Error: viewer.Failure(e)}
+			return reply{Error: bridgeFailure(e)}
 		}
 		return save(device)
 	}
@@ -105,7 +109,7 @@ func (a *accountHandle) call(parent context.Context, r request) (response reply)
 
 func profileReply(profile deviceclient.Profile, err error) reply {
 	if err != nil {
-		return reply{Error: viewer.Failure(err)}
+		return reply{Error: bridgeFailure(err)}
 	}
 	return reply{Profile: &profile}
 }
