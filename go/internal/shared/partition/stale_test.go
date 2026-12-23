@@ -1,4 +1,4 @@
-package t234
+package partition
 
 import (
 	"bytes"
@@ -8,6 +8,7 @@ import (
 )
 
 const mib = 1 << 20
+const sectorSize = 512
 
 func TestStaleExtents(t *testing.T) {
 	cases := []struct {
