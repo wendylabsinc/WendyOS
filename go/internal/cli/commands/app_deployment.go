@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/deployment"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
@@ -458,12 +459,17 @@ func runRemove(ctx context.Context, op *registryOp, appID, name string, c change
 		return fmt.Errorf("Cloud did not record %s as removed; nothing was sent to devices", name)
 	}
 	remove := uris(op.org, cur)
-	return op.signPending(ctx, confirmed{d: resp.GetDeployment(), appID: appID, revision: maxRevision, remove: remove, must: remove}, resp.GetToSign(), resp.GetNextPageToken())
+	return op.deployments().Deliver(ctx, deployment.Approval{Deployment: resp.GetDeployment(), AppID: appID, Revision: maxRevision, Remove: remove, Required: remove}, resp.GetToSign(), resp.GetNextPageToken())
 }
 
 func runResume(ctx context.Context, op *registryOp, appID, name string, c changeFlags, out io.Writer, interactive bool) error {
 	say := func(format string, args ...any) { _, _ = fmt.Fprintf(out, format+"\n", args...) }
-	d, rows, err := op.resumeTarget(ctx, appID, name, say)
+	d, rows, err := op.deployments().ResumeTarget(ctx, appID, name, func(id string) {
+		say("Deployment %s of the same name (removed) also has devices to be told: wendy app deployment resume %s/%s", id, appID, id)
+	})
+	if errors.Is(err, deployment.ErrNotFound) {
+		return usageErrorf("%s has no deployment %s.", appID, name)
+	}
 	if err != nil {
 		return err
 	}
@@ -496,35 +502,29 @@ func runResume(ctx context.Context, op *registryOp, appID, name string, c change
 		say("%s/%s revision %d: release %s, %s, configuration %s, offline devices keep trying for %s. Devices still to be told:", appID, name, revision,
 			releaseName(rels, d.GetAppReleaseId()), run, d.GetConfigJson(), keepTryingFor(d.GetValidity().AsDuration()))
 	}
-	var gets []string
-	remove, moves := map[string]bool{}, map[string]string{}
-	states, err := op.appDeviceStates(ctx, appID, "")
-	if err != nil {
-		return err
-	}
-	for _, r := range rows {
-		id := strings.TrimPrefix(r.GetDevice(), "spiffe://wendy.sh/tenant/"+op.org+"/device/")
+	conf, gets, err := op.deployments().ReviewResume(ctx, d, rows, func(step deployment.ResumeStep) error {
+		dn := deviceNames(assets, []string{step.DeviceID})
 		switch {
-		case r.GetKind() == cloudpb.PendingDeviceStatement_KIND_UNASSIGN:
-			remove[r.GetDevice()] = true
-			say("     %s: remove the app", deviceNames(assets, []string{id}))
-		case r.GetReplacesDeploymentId() != "":
-			held := otherDeployment(states, id, appID)
-			if held == nil || held.GetDeploymentId() != r.GetReplacesDeploymentId() {
-				return fmt.Errorf("Cloud asked to move %s from a deployment it is not in; nothing was sent", deviceNames(assets, []string{id}))
-			}
-			dn, other := deviceNames(assets, []string{id}), op.deploymentName(ctx, held.GetDeploymentId())
+		case step.Remove:
+			say("     %s: remove the app", dn)
+		case step.MoveFrom != "":
+			other := op.deploymentName(ctx, step.MoveFrom)
 			if err := confirmOrYes(c.move, interactive, fmt.Sprintf("%s moves here from the deployment %q. Move it?", dn, other),
 				usageErrorf("%s moves here from the deployment %q. Add --move to send it.", dn, other), errors.New("nothing was sent")); err != nil {
 				return err
 			}
-			moves[r.GetDevice()] = r.GetReplacesDeploymentId()
-			gets = append(gets, id)
-			say("     %s: move it here", deviceNames(assets, []string{id}))
+			say("     %s: move it here", dn)
 		default:
-			gets = append(gets, id)
-			say("     %s: get revision %d", deviceNames(assets, []string{id}), revision)
+			say("     %s: get revision %d", dn, revision)
 		}
+		return nil
+	})
+	var invalid *deployment.ErrMoveSource
+	if errors.As(err, &invalid) {
+		return fmt.Errorf("Cloud asked to move %s from a deployment it is not in; nothing was sent", deviceNames(assets, []string{invalid.DeviceID}))
+	}
+	if err != nil {
+		return err
 	}
 	var secrets []deploySecret
 	if len(gets) > 0 {
@@ -536,72 +536,22 @@ func runResume(ctx context.Context, op *registryOp, appID, name string, c change
 	if err := confirmChange(c, interactive, fmt.Sprintf("Send %s?", plural(len(rows), "instruction"))); err != nil {
 		return err
 	}
-	conf := confirmed{d: d, appID: appID, revision: revision, remove: remove, moves: moves}
 	if len(gets) > 0 {
-		if conf.assign, err = op.deviceKeys(ctx, gets, assets); err != nil {
+		keys, err := op.deviceKeys(ctx, gets, assets)
+		if err != nil {
 			return err
 		}
+		conf.Verified, conf.Blocked = keys.verified, keys.blocked
 	}
-	if len(conf.assign.verified) > 0 {
-		if conf.kd, err = op.current(ctx, d.GetId(), true); err != nil {
+	if len(conf.Verified) > 0 {
+		kd, err := op.current(ctx, d.GetId(), true)
+		if err != nil {
 			return err
 		}
-		conf.kd.validity, conf.kd.secrets = d.GetValidity().AsDuration(), secrets
+		kd.validity = d.GetValidity().AsDuration()
+		conf.Grant = op.grant(d, kd)
 	}
-	return op.signPending(ctx, conf, rows, "")
-}
-
-// resumeTarget is the deployment resume works on and what it still needs:
-// the one whose id is given, else the one named so. When a removed
-// deployment and a newer one share the name, the newest with devices still
-// to be told is taken, and any other with some is named by its id.
-func (op *registryOp) resumeTarget(ctx context.Context, appID, name string, say func(string, ...any)) (*cloudpb.Deployment, []*cloudpb.PendingDeviceStatement, error) {
-	var named []*cloudpb.Deployment
-	var byID *cloudpb.Deployment
-	if err := op.eachDeployment(ctx, appID, true, func(d *cloudpb.Deployment) bool {
-		if d.GetId() == name {
-			byID = d
-			return true
-		}
-		if d.GetName() == name {
-			named = append(named, d)
-		}
-		return false
-	}); err != nil {
-		return nil, nil, err
-	}
-	if byID != nil {
-		named = []*cloudpb.Deployment{byID}
-	}
-	if len(named) == 0 {
-		return nil, nil, usageErrorf("%s has no deployment %s.", appID, name)
-	}
-	pending := func(d *cloudpb.Deployment) ([]*cloudpb.PendingDeviceStatement, error) {
-		rows, err := pages(func(token string) ([]*cloudpb.PendingDeviceStatement, string, error) {
-			page, err := cloudpb.NewDeploymentServiceClient(op.conn).ListPendingDeviceStatements(ctx, &cloudpb.ListPendingDeviceStatementsRequest{DeploymentId: d.GetId(), PageToken: token})
-			return page.GetStatements(), page.GetNextPageToken(), err
-		})
-		if err != nil {
-			return nil, fmt.Errorf("reading what %s still needs: %w", d.GetName(), err)
-		}
-		return rows, nil
-	}
-	target, rows := named[0], []*cloudpb.PendingDeviceStatement(nil)
-	picked := false
-	for _, d := range named {
-		r, err := pending(d)
-		if err != nil {
-			return nil, nil, err
-		}
-		switch {
-		case len(r) == 0:
-		case !picked:
-			target, rows, picked = d, r, true
-		default:
-			say("Deployment %s of the same name (removed) also has devices to be told: wendy app deployment resume %s/%s", d.GetId(), appID, d.GetId())
-		}
-	}
-	return target, rows, nil
+	return op.deployments().Deliver(ctx, conf, rows, "")
 }
 
 // change records one revision (method with req), checks that cloud recorded
@@ -611,26 +561,28 @@ func (op *registryOp) resumeTarget(ctx context.Context, appID, name string, say 
 func (op *registryOp) change(ctx context.Context, d *cloudpb.Deployment, newRel *cloudpb.AppRelease, get, drop []string, moves map[string]string, secrets []deploySecret,
 	validity time.Duration, method string, req proto.Message, want func(*cloudpb.Deployment) bool, say func(string, ...any),
 ) error {
-	conf := confirmed{appID: d.GetAppId(), remove: uris(op.org, drop), moves: map[string]string{}}
+	var kd *keyedDeployment
+	var assign deviceRecipients
+	conf := deployment.Approval{AppID: d.GetAppId(), Remove: uris(op.org, drop), Moves: map[string]string{}}
 	for dev, from := range moves {
-		conf.moves[certs.DeviceSPIFFEURI(op.org, dev)] = from
+		conf.Moves[certs.DeviceSPIFFEURI(op.org, dev)] = from
 	}
 	var m *cloudpb.ArtifactManifest
 	var contentKey []byte
 	var err error
 	if len(get) > 0 {
-		if conf.assign, err = op.deviceKeys(ctx, get, nil); err != nil {
+		if assign, err = op.deviceKeys(ctx, get, nil); err != nil {
 			return err
 		}
-		if len(conf.assign.verified) == 0 && len(drop) == 0 {
-			return conf.assign.problems()
+		if len(assign.verified) == 0 && len(drop) == 0 {
+			return assign.problems()
 		}
 		if newRel != nil {
 			if m, contentKey, err = op.openRelease(ctx, newRel.GetId(), ""); err != nil {
 				return err
 			}
 			defer clear(contentKey)
-		} else if conf.kd, err = op.current(ctx, d.GetId(), true); err != nil {
+		} else if kd, err = op.current(ctx, d.GetId(), true); err != nil {
 			return err
 		}
 	}
@@ -638,32 +590,33 @@ func (op *registryOp) change(ctx context.Context, d *cloudpb.Deployment, newRel 
 	if err := cloudrequest.Invoke(ctx, op.conn, op.auth, method, req, resp); err != nil {
 		return fmt.Errorf("changing %s: %w", d.GetName(), err)
 	}
-	conf.d = resp.GetDeployment()
-	if conf.d.GetId() != d.GetId() || conf.d.GetRevision() != d.GetRevision()+1 || !want(conf.d) {
+	conf.Deployment = resp.GetDeployment()
+	if conf.Deployment.GetId() != d.GetId() || conf.Deployment.GetRevision() != d.GetRevision()+1 || !want(conf.Deployment) {
 		return fmt.Errorf("Cloud recorded a change of %s that differs from the one asked for; nothing was sent to devices", d.GetName())
 	}
-	conf.revision = conf.d.GetRevision()
+	conf.Revision = conf.Deployment.GetRevision()
 	if m != nil {
-		if conf.kd, err = op.newDeploymentKey(ctx, conf.d, m, contentKey); err != nil {
-			say("Revision %d is recorded, but its key was not stored, so no device got it.", conf.revision)
+		if kd, err = op.newDeploymentKey(ctx, conf.Deployment, m, contentKey); err != nil {
+			say("Revision %d is recorded, but its key was not stored, so no device got it.", conf.Revision)
 			say("Send it later with: wendy app deployment resume %s/%s", d.GetAppId(), d.GetName())
 			return fmt.Errorf("%s: %w", d.GetName(), err)
 		}
 	}
-	if conf.kd != nil {
-		conf.kd.validity, conf.kd.secrets = validity, secrets
+	if kd != nil {
+		kd.validity = validity
 	}
-	conf.must = maps.Clone(conf.remove)
-	// Rollbacks without secrets can reuse instructions even when the caller lacks app:list.
-	if method != cloudpb.DeploymentService_RollbackDeployment_FullMethodName || len(d.GetSecrets())+len(conf.d.GetSecrets()) > 0 {
-		maps.Copy(conf.must, uris(op.org, get))
+	conf.Required = maps.Clone(conf.Remove)
+	if mustGet {
+		maps.Copy(conf.Required, uris(op.org, get))
 	}
-	if err := op.signPending(ctx, conf, resp.GetToSign(), resp.GetNextPageToken()); err != nil {
+	conf.Grant = op.grant(conf.Deployment, kd)
+	conf.Verified, conf.Blocked = assign.verified, assign.blocked
+	if err := op.deployments().Deliver(ctx, conf, resp.GetToSign(), resp.GetNextPageToken()); err != nil {
 		say("Some devices did not get their instruction: %v", err)
 		say("Send them later with: wendy app deployment resume %s/%s", d.GetAppId(), d.GetName())
 		return err
 	}
-	say("%s is now at revision %d.", d.GetName(), conf.revision)
+	say("%s is now at revision %d.", d.GetName(), conf.Revision)
 	return nil
 }
 
@@ -679,7 +632,7 @@ func (op *registryOp) confirmMoves(ctx context.Context, appID, deploymentID stri
 		return nil, err
 	}
 	for _, id := range added {
-		held := otherDeployment(states, id, appID)
+		held := deployment.OtherDeployment(states, id, appID)
 		if held == nil || held.GetDeploymentId() == deploymentID {
 			continue
 		}
