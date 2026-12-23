@@ -1,0 +1,48 @@
+{
+  "description": "Synthetic policy acceptance cases for non-secret temporary gateway assistance only; no real identities, network names or credentials. Eligibility is not a grant or an implementation.",
+  "defaults": {
+    "donor_opted_in": false,
+    "recipient_requested": false,
+    "donor_uplink_approved": false,
+    "recipient_authorized": false,
+    "recipient_identity_verified": false,
+    "same_tenant": false,
+    "authority_and_revocation_current": false,
+    "clock_trusted": false,
+    "request_fresh": false,
+    "platform_supported": false,
+    "healthy_independent_donor_uplink": false,
+    "recipient_has_independent_uplink": false
+  },
+  "positive_fixture": {
+    "donor_opted_in": true,
+    "recipient_requested": true,
+    "donor_uplink_approved": true,
+    "recipient_authorized": true,
+    "recipient_identity_verified": true,
+    "same_tenant": true,
+    "authority_and_revocation_current": true,
+    "clock_trusted": true,
+    "request_fresh": true,
+    "platform_supported": true,
+    "healthy_independent_donor_uplink": true,
+    "recipient_has_independent_uplink": false
+  },
+  "cases": [
+    {"name": "default_disabled", "base": "defaults", "override": {}, "expected": "not_eligible"},
+    {"name": "eligible_nonsecret_fixture", "base": "positive_fixture", "override": {}, "expected": "eligible_for_gateway_review"},
+    {"name": "donor_disabled_or_withdrawn", "base": "positive_fixture", "override": {"donor_opted_in": false}, "expected": "not_eligible"},
+    {"name": "recipient_did_not_request", "base": "positive_fixture", "override": {"recipient_requested": false}, "expected": "not_eligible"},
+    {"name": "donor_uplink_changed", "base": "positive_fixture", "override": {"donor_uplink_approved": false}, "expected": "not_eligible"},
+    {"name": "unapproved_recipient_same_tenant", "base": "positive_fixture", "override": {"recipient_authorized": false}, "expected": "not_eligible"},
+    {"name": "discovery_spoof_or_unenrolled", "base": "positive_fixture", "override": {"recipient_identity_verified": false}, "expected": "not_eligible"},
+    {"name": "cross_tenant", "base": "positive_fixture", "override": {"same_tenant": false}, "expected": "not_eligible"},
+    {"name": "revoked_expired_or_offline_unknown", "base": "positive_fixture", "override": {"authority_and_revocation_current": false}, "expected": "not_eligible"},
+    {"name": "untrusted_clock_or_unknown_time", "base": "positive_fixture", "override": {"clock_trusted": false}, "expected": "not_eligible"},
+    {"name": "stale_or_replayed_request", "base": "positive_fixture", "override": {"request_fresh": false}, "expected": "not_eligible"},
+    {"name": "unsupported_lite_profile", "base": "positive_fixture", "override": {"platform_supported": false}, "expected": "not_eligible"},
+    {"name": "factory_lite_no_enrollment_identity", "base": "positive_fixture", "override": {"recipient_identity_verified": false, "platform_supported": false}, "expected": "not_eligible"},
+    {"name": "donor_borrowed_or_unhealthy_uplink", "base": "positive_fixture", "override": {"healthy_independent_donor_uplink": false}, "expected": "not_eligible"},
+    {"name": "recipient_independent_uplink_restored", "base": "positive_fixture", "override": {"recipient_has_independent_uplink": true}, "expected": "not_eligible"}
+  ]
+}
