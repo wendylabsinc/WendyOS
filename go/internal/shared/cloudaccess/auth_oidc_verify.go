@@ -40,7 +40,7 @@ func LoadOIDCTokenVerifier(ctx context.Context, meta *OIDCProviderMetadata) (*OI
 	}
 	resp, err := oidcHTTPClient(meta.Issuer, meta.JWKSURI).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetching issuer signing Keys: %w", err)
+		return nil, fmt.Errorf("fetching issuer signing keys: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {

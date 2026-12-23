@@ -3,8 +3,11 @@ package cloudaccess
 import (
 	"context"
 	"crypto/mldsa"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -62,5 +65,19 @@ func TestRefreshBackoffOnlyWhenAuthIsBusy(t *testing.T) {
 	}
 	if saved.RefreshToken != "busy-1" {
 		t.Fatal("a retryable failure removed the refresh token")
+	}
+}
+
+func TestLoadOIDCTokenVerifierWrapsFetchFailure(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	meta := &OIDCProviderMetadata{Issuer: server.URL, JWKSURI: server.URL + "/jwks"}
+	_, err := LoadOIDCTokenVerifier(t.Context(), meta)
+	if err == nil || !strings.HasPrefix(err.Error(), "fetching issuer signing keys: ") {
+		t.Fatalf("unexpected JWKS diagnostic: %v", err)
+	}
+	var cause *url.Error
+	if !errors.As(err, &cause) || cause.URL != meta.JWKSURI {
+		t.Fatalf("missing wrapped JWKS request error: %v", err)
 	}
 }
