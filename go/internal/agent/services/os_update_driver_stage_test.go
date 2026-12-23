@@ -140,6 +140,66 @@ echo '{"phase":"done","percent":100}'
 	}
 }
 
+// A cancelled update must let the updater unmount the slot before it exits.
+func TestCancelledDriverGateLetsUpdaterCleanUp(t *testing.T) {
+	dir := t.TempDir()
+	bin, cleaned := filepath.Join(dir, "updater"), filepath.Join(dir, "cleaned")
+	if err := os.WriteFile(bin, []byte(`#!/bin/sh
+trap 'sleep 0.2; touch "`+cleaned+`"; exit 1' TERM
+echo '{"driver_gate":"/test-root"}'
+while :; do sleep 0.05; done
+`), 0755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	gate := func(ctx context.Context, _ string) error {
+		cancel()
+		return ctx.Err()
+	}
+	if _, err := newWendyOSUpdater(zap.NewNop()).runInstall(ctx, bin, "file", gate, func(string, int32) {}); err == nil {
+		t.Fatal("cancelled update succeeded")
+	}
+	if !fileExists(cleaned) {
+		t.Fatal("updater was killed before it could clean up")
+	}
+}
+
+// Outside the gate a cancelled updater must not live on to switch the boot slot.
+func TestCancelledInstallNeverSwitchesSlot(t *testing.T) {
+	for _, gated := range []bool{false, true} {
+		t.Run(map[bool]string{false: "ungated", true: "after approval"}[gated], func(t *testing.T) {
+			dir := t.TempDir()
+			bin, swapped := filepath.Join(dir, "updater"), filepath.Join(dir, "swapped")
+			script := "#!/bin/sh\ntrap : TERM\n"
+			var gate driverGate
+			if gated {
+				script += `echo '{"driver_gate":"/test-root"}'; test "$(head -c 1)" = Y || exit 1` + "\n"
+				gate = func(context.Context, string) error { return nil }
+			}
+			script += `echo '{"phase":"verify","percent":-1}'; sleep 0.3; sleep 0.3; touch "` + swapped + `"` + "\n"
+			if err := os.WriteFile(bin, []byte(script), 0755); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			_, err := newWendyOSUpdater(zap.NewNop()).runInstall(ctx, bin, "file", gate, func(phase string, _ int32) {
+				if phase == "verify" {
+					cancel()
+				}
+			})
+			if err == nil {
+				t.Fatal("cancelled update succeeded")
+			}
+			// Outlive the script, which would otherwise switch after we look.
+			time.Sleep(time.Second)
+			if fileExists(swapped) {
+				t.Fatal("slot switched after the update was reported as failed")
+			}
+		})
+	}
+}
+
 func TestDriverGateInstallCompatibility(t *testing.T) {
 	for _, legacy := range []bool{true, false} {
 		t.Run(map[bool]string{true: "legacy", false: "approval required"}[legacy], func(t *testing.T) {

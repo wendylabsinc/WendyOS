@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"go.uber.org/zap"
@@ -55,6 +57,9 @@ func (w wendyOSUpdater) available() bool {
 
 // wendyOSDetectTimeout bounds the `status` connector probe used by detect().
 const wendyOSDetectTimeout = 10 * time.Second
+
+// updaterStopGrace is how long an updater cancelled at the gate may take to clean up.
+const updaterStopGrace = 10 * time.Second
 
 // detect reports whether wendyos-update can update this device. The binary
 // must be present AND `wendyos-update status` must succeed: status resolves the
@@ -145,6 +150,16 @@ func (w wendyOSUpdater) runInstall(ctx context.Context, binary, artifactURL stri
 		args = append(args, "--driver-gate")
 	}
 	cmd := exec.CommandContext(ctx, binary, args...)
+	// Only an updater waiting for approval may exit on its own, to unmount the
+	// slot. Elsewhere it could ignore SIGTERM and still switch the boot slot.
+	var awaitingApproval atomic.Bool
+	cmd.Cancel = func() error {
+		if awaitingApproval.CompareAndSwap(true, false) {
+			return cmd.Process.Signal(syscall.SIGTERM)
+		}
+		return cmd.Process.Kill()
+	}
+	cmd.WaitDelay = updaterStopGrace
 	var reply io.WriteCloser
 	var gateErr error
 	approved := false
@@ -185,7 +200,12 @@ func (w wendyOSUpdater) runInstall(ctx context.Context, binary, artifactURL stri
 					Root string `json:"driver_gate"`
 				}
 				if json.Unmarshal(scanner.Bytes(), &request) == nil && request.Root != "" {
+					awaitingApproval.Store(true)
 					gateErr = gate(ctx, request.Root)
+					// Losing the swap means cancellation already asked it to stop.
+					if gateErr == nil && !awaitingApproval.CompareAndSwap(true, false) {
+						gateErr = context.Canceled
+					}
 					if gateErr == nil {
 						_, gateErr = reply.Write([]byte("Y"))
 						approved = gateErr == nil

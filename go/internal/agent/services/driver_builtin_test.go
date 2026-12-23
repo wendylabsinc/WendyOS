@@ -943,6 +943,12 @@ func TestListDrivers_WarnsOncePerBrokenBuiltin(t *testing.T) {
 	svc.logger = zap.New(core)
 	writeBuiltin(t, svc, "bad-conf", driverImage(t, "a"), "bogus\n")
 	writeBuiltin(t, svc, "no-raw", nil, "pci 8086:272b\n")
+	// A fallback in use makes the listing consult the broken sidecar again.
+	fallback := svc.rawPath(svc.unameR(), "bad-conf")
+	writeTestFile(t, fallback, string(driverImage(t, "a")))
+	if err := os.Link(fallback, fallback+".fallback"); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if _, err := svc.ListDrivers(context.Background(), &agentpbv2.ListDriversRequest{}); err != nil {
 			t.Fatal(err)

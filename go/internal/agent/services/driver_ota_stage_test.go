@@ -924,12 +924,76 @@ func TestDriverGatePreservesOriginDuringFailedSameKernelUpdate(t *testing.T) {
 	}
 	// The actual image has a broken bundle which would hide the fallback.
 	writeTestFile(t, filepath.Join(reg.root, "usr/lib/wendyos/driver-fallback-v1"), "")
-	writeTestFile(t, filepath.Join(reg.root, driverBuiltinDir, name+".raw"), "")
+	writeBuiltin(t, &DriverService{builtinDir: filepath.Join(reg.root, driverBuiltinDir)}, name, []byte{}, "pci 8086:272b\n")
 	if err := gate(context.Background(), reg.root); err == nil {
 		t.Fatal("accepted unusable target builtin")
 	}
 	if svc.shadowedByData(name) {
 		t.Fatal("failed install displaced active builtin")
+	}
+}
+
+// The manifest promises a bundle, so the fallback is only staged by the gate itself.
+func TestDriverGateChecksFallbackStagedForBrokenBundle(t *testing.T) {
+	const name = "wendyos-hello"
+	for _, tc := range []struct {
+		label, sidecar string
+		raw            []byte
+		approve        bool
+	}{
+		{"malformed sidecar", "garbage\n", driverImage(t, "a"), true},
+		{"other card", "pci ffff:fffe\n", driverImage(t, "a"), false},
+		{"unreadable image", "pci 8086:272b\n", []byte{}, false},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			svc, reg, _ := newStagingDriverService(t, testKernel)
+			svc.unameR = func() string { return testKernel }
+			activeBuiltin(t, svc, name)
+			image := driverImage(t, "private")
+			e := helloRebuild("", "0.23.0", image)
+			reg.publishBundling(t, "", "0.23.0", []string{name}, e)
+			reg.files[stageOrigin+"/"+e.Path] = image
+			writeTestFile(t, filepath.Join(reg.root, "usr/lib/wendyos/driver-fallback-v1"), "")
+			writeBuiltin(t, &DriverService{builtinDir: filepath.Join(reg.root, driverBuiltinDir)}, name, tc.raw, tc.sidecar)
+
+			err := reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(string) {})
+			if (err == nil) != tc.approve {
+				t.Fatalf("approve=%v, got %v", tc.approve, err)
+			}
+			if svc.shadowedByData(name) {
+				t.Fatal("staging displaced the running bundled driver")
+			}
+		})
+	}
+}
+
+// Boot links the fallback when the running image's own bundle is malformed.
+func TestHiddenFallbackFollowsBootScript(t *testing.T) {
+	const name = "wendyos-hello"
+	for _, tc := range []struct {
+		label, sidecar   string
+		disabled, hidden bool
+	}{
+		{"valid", "pci 8086:272b\n", false, true},
+		{"card not enumerated yet", "pci ffff:fffe\n", false, true},
+		{"malformed", "garbage\n", false, false},
+		{"malformed but disabled", "garbage\n", true, true},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			svc, _, _ := newStagingDriverService(t, testKernel)
+			writeBuiltin(t, svc, name, driverImage(t, "a"), tc.sidecar)
+			if tc.disabled {
+				writeMarker(t, svc, name)
+			}
+			path := svc.rawPath(svc.unameR(), name)
+			installRunning(t, svc, name, driverImage(t, "a"))
+			if err := os.Link(path, path+".fallback"); err != nil {
+				t.Fatal(err)
+			}
+			if got := svc.hiddenFallback(path, name); got != tc.hidden {
+				t.Fatalf("hidden = %v, want %v", got, tc.hidden)
+			}
+		})
 	}
 }
 
