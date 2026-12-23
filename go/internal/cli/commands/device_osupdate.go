@@ -83,6 +83,9 @@ func formatOSUpdateSlot(s *agentpb.OSUpdateEngineStatus_Slot) string {
 	if d := s.GetDistro(); d != "" {
 		parts = append(parts, tui.Value(d))
 	}
+	if b := s.GetBuildId(); b != "" {
+		parts = append(parts, tui.Value("build "+b))
+	}
 	if r := s.GetRetries(); r != "" {
 		parts = append(parts, tui.Value("retries "+r))
 	}
@@ -170,6 +173,7 @@ func osUpdateJSON(resp *agentpb.GetOSUpdateStatusResponse) map[string]any {
 					"booted":       s.GetBooted(),
 					"partition":    s.GetPartition(),
 					"distro":       s.GetDistro(),
+					"buildId":      s.GetBuildId(),
 					"kernel":       s.GetKernel(),
 					"rootfsHealth": s.GetRootfsHealth(),
 					"retries":      s.GetRetries(),

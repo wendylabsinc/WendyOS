@@ -18,8 +18,8 @@ func fullOSUpdateStatus() *agentpb.GetOSUpdateStatusResponse {
 			Connector:   "tegrauefi",
 			CurrentSlot: "A",
 			Slots: []*agentpb.OSUpdateEngineStatus_Slot{
-				{Slot: "A", Booted: true, Partition: "/dev/nvme0n1p1", Distro: "WendyOS 0.17.0", RootfsHealth: "normal"},
-				{Slot: "B", Booted: false, Partition: "/dev/nvme0n1p2", Retries: "2", Note: "trial boot pending"},
+				{Slot: "A", Booted: true, Partition: "/dev/nvme0n1p1", Distro: "WendyOS 0.17.0", BuildId: "0.17.0", RootfsHealth: "normal"},
+				{Slot: "B", Booted: false, Partition: "/dev/nvme0n1p2", BuildId: "nightly-20261218T081500", Retries: "2", Note: "trial boot pending"},
 			},
 			System: []*agentpb.OSUpdateEngineStatus_SystemEntry{
 				{Key: "bootloader", Value: "36.3.0"},
@@ -39,8 +39,8 @@ func TestFormatOSUpdateInfo(t *testing.T) {
 
 	for _, want := range []string{
 		"OS Update:\n",
-		"Slot A: booted, rootfs normal, WendyOS 0.17.0",
-		"Slot B: inactive, retries 2 (trial boot pending)",
+		"Slot A: booted, rootfs normal, WendyOS 0.17.0, build 0.17.0\n",
+		"Slot B: inactive, build nightly-20261218T081500, retries 2 (trial boot pending)",
 		"Pending: wendyos-jetson 0.18.0 (installed, target slot B)",
 		"Last update: committed (0.16.0 → 0.17.0)",
 	} {
@@ -123,6 +123,9 @@ func TestOSUpdateJSON(t *testing.T) {
 	if slots[0]["slot"] != "A" || slots[0]["booted"] != true || slots[0]["rootfsHealth"] != "normal" {
 		t.Errorf("slot A mapped wrong: %+v", slots[0])
 	}
+	if slots[1]["buildId"] != "nightly-20261218T081500" {
+		t.Errorf("slot B buildId = %v, want nightly-20261218T081500", slots[1]["buildId"])
+	}
 	pending, ok := engine["pending"].(map[string]any)
 	if !ok {
 		t.Fatalf("pending missing: %+v", engine)
@@ -136,5 +139,19 @@ func TestOSUpdateJSON(t *testing.T) {
 	}
 	if osUpdateJSON(&agentpb.GetOSUpdateStatusResponse{}) != nil {
 		t.Error("osUpdateJSON(empty) should be nil")
+	}
+}
+
+// The engine view names each slot's build: two builds of one release share the
+// distro, so without it a rollback target looks identical to the booted slot.
+func TestFormatEngineStatusShowsEachSlotsBuild(t *testing.T) {
+	got := formatEngineStatus(fullOSUpdateStatus().GetEngineStatus())
+	for _, want := range []string{
+		"* slot A health=normal distro=WendyOS 0.17.0 build=0.17.0\n",
+		"  slot B build=nightly-20261218T081500 retries=2",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("formatEngineStatus() missing %q in:\n%s", want, got)
+		}
 	}
 }

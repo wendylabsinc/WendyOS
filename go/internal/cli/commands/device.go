@@ -2267,10 +2267,9 @@ type osUpdateOutcome struct {
 	// It is only ever set on the LAN path; the cloud path returns without
 	// waiting for the reboot, so the caller cannot re-apply inline there.
 	online bool
-	// wantBuild is the build label of the --pr image that was installed
-	// ("pr-343"). The caller checks it once the agent that stays on the device
-	// is running. Empty when there is no build to check.
-	wantBuild string
+	// wantBuild holds the label and optional commit for the caller to check
+	// once the --binary agent is back. Empty when there is nothing left to check.
+	wantBuild osBuild
 }
 
 // maybeCheckOSUpdate runs the OS-update step for `device update` after the
@@ -2291,7 +2290,9 @@ type osUpdateOutcome struct {
 // the OS install is an error, so the command cannot claim agent-only success
 // when the requested OS artifact was never applied. The returned outcome
 // reports whether an OTA was applied and whether the device came back online.
-func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentVersionResponse, priorConn *grpcclient.AgentConnection, nightly, assumeYes bool, artifactURLOverride string, prNumber int) (osUpdateOutcome, error) {
+// With reapplyBinary the caller checks the installed build once the --binary
+// agent is back, and a nightly or PR image stays on the stable channel.
+func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentVersionResponse, priorConn *grpcclient.AgentConnection, nightly, assumeYes bool, artifactURLOverride string, prNumber int, reapplyBinary bool) (osUpdateOutcome, error) {
 	explicitOS := artifactURLOverride != "" || prNumber > 0
 	if preUpdateVersion == nil {
 		if explicitOS {
@@ -2336,8 +2337,8 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	preUpdateOSVersion := preUpdateVersion.GetOsVersion()
 
 	var otaURL string
-	// The build label of a --pr image, for the caller to check.
-	var wantBuild string
+	var wantBuild osBuild
+	var backToRelease bool
 	if artifactURLOverride != "" {
 		// Explicit artifact: apply it as-is, no manifest lookup or version
 		// comparison (mirrors `os update --artifact-url`). Still refuse a
@@ -2377,12 +2378,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 			return osUpdateOutcome{}, nil
 		}
 
-		u, latestVer, err := func() (string, string, error) {
-			if prNumber > 0 {
-				return getPROTAInfoForDeviceType(prNumber, deviceType, versionResp.GetStorageMedium())
-			}
-			return getLatestOTAInfoForDeviceType(deviceType, versionResp.GetStorageMedium(), nightly)
-		}()
+		u, latestVer, commit, err := resolveOTA(prNumber, deviceType, versionResp.GetStorageMedium(), nightly)
 		if err != nil {
 			// A --pr update must resolve to that PR's build or fail outright.
 			if prNumber > 0 {
@@ -2392,14 +2388,20 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 			return osUpdateOutcome{}, nil
 		}
 
-		currentOS := versionResp.GetOsVersion()
+		currentOS, currentBuild := versionResp.GetOsVersion(), updateBuildOf(versionResp)
 		preUpdateOSVersion = currentOS
-		fromVer := strings.TrimPrefix(currentOS, "WendyOS-")
-		if fromVer == "" {
+		fromVer := strings.TrimPrefix(osVersionWithBuild(currentOS, currentBuild), "WendyOS-")
+		if currentOS == "" {
 			fromVer = "unknown"
 		}
 
-		decision := decideOSUpdate(prNumber, currentOS, latestVer, nightly, assumeYes, isInteractiveTerminal())
+		// --binary keeps a nightly or PR image on the stable channel.
+		decisionBuild := currentBuild
+		if reapplyBinary && !nightly {
+			decisionBuild = osBuild{}
+		}
+		backToRelease = !nightly && prNumber == 0 && replacedByRelease(currentOS, decisionBuild, latestVer)
+		decision := decideOSUpdate(prNumber, currentOS, decisionBuild, latestVer, nightly, assumeYes, isInteractiveTerminal())
 
 		// Don't offer an update the device is guaranteed to reject (e.g. a
 		// wendyos-update release for a device whose image predates the
@@ -2418,7 +2420,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 		case osActionAlreadyCurrent:
 			// Unreachable under --pr: decideOSUpdate never returns AlreadyCurrent
 			// for prNumber > 0, so the plain-channel message is always accurate.
-			fmt.Printf("OS is already at the latest version (%s).\n", currentOS)
+			fmt.Printf("OS is already at the latest version (%s).\n", osVersionWithBuild(currentOS, currentBuild))
 			return osUpdateOutcome{}, nil
 		case osActionReportOnly:
 			if prNumber > 0 {
@@ -2443,9 +2445,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 			}
 		}
 		otaURL = u
-		if prNumber > 0 {
-			wantBuild = prBuildLabel(prNumber)
-		}
+		wantBuild = osBuild{label: installedOSBuild(prNumber, latestVer), commit: commit}
 	}
 
 	if osUpdateThroughCloud(ctx, conn) {
@@ -2457,6 +2457,9 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	}
 	baseline := readOSUpdateBaseline(ctx, conn)
 	baseline.preVersion = preUpdateOSVersion
+	if !reapplyBinary {
+		baseline.wantBuild, wantBuild = wantBuild, osBuild{}
+	}
 	recordCleared, err := applyOSUpdate(ctx, conn, otaURL)
 	baseline.recordCleared = recordCleared
 	if err != nil {
@@ -2473,6 +2476,9 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	// silently reporting success (mirrors `wendy os update`).
 	if err := reportOSUpdateOutcome(ctx, conn, preUpdateOSVersion, baseline); err != nil {
 		return osUpdateOutcome{applied: true, online: true}, err
+	}
+	if backToRelease {
+		takeAgentBackToRelease(ctx, conn)
 	}
 	return osUpdateOutcome{applied: true, online: true, wantBuild: wantBuild}, nil
 }
@@ -2853,7 +2859,7 @@ func newDeviceUpdateCmd() *cobra.Command {
 				// !isWendyOSUpdateTarget gate rejects a non-"WendyOS-" os_version
 				// and empty device_type before any reconnect/network call, so
 				// `device update` on a Mac only ever updates the agent binary.
-				outcome, err = maybeCheckOSUpdateFn(ctx, preUpdateVersion, conn, nightly, assumeYes, artifactURL, prNumber)
+				outcome, err = maybeCheckOSUpdateFn(ctx, preUpdateVersion, conn, nightly, assumeYes, artifactURL, prNumber, binaryPath != "")
 				if err != nil {
 					return err
 				}
@@ -2886,9 +2892,9 @@ func newDeviceUpdateCmd() *cobra.Command {
 							"so the re-apply could not be verified — it may still be the OS image's bundled agent.", reapplied.Version)))
 				}
 			}
-			// The build of a --pr image is checked last, by the agent that stays
-			// on the device: another build must not stop the re-apply above, and
-			// the --binary agent may report a build the image's own agent cannot.
+			// With --binary the build is checked last, by the agent that stays: a wrong
+			// build must not block the re-apply, and the --binary agent may report a
+			// build the image's own agent cannot.
 			return reportRunningOSBuild(ctx, conn, outcome.wantBuild)
 		},
 	}
