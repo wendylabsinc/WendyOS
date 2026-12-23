@@ -279,3 +279,30 @@ func TestNamespace_InodeIdentifiesNamespace(t *testing.T) {
 		t.Fatal("PID() does not return the opened pid")
 	}
 }
+
+// A cover's source is a path in the host's /dev. If a symlink there were
+// followed, the file it points at would be mounted into the container.
+func TestCover_DoesNotFollowASymlinkedSource(t *testing.T) {
+	pid := startNamespace(t)
+	dir := t.TempDir()
+	secret := writeFile(t, dir, "secret", "host only")
+	src := filepath.Join(dir, "src")
+	if err := os.Symlink(secret, src); err != nil {
+		t.Fatal(err)
+	}
+	dst := writeFile(t, dir, "dst", "real")
+
+	// Refusing the link and mounting the link itself are both acceptable; the
+	// file it points at must not become the mount's root.
+	_ = Cover(openNS(t, pid), src, dst, time.Second)
+
+	b, err := os.ReadFile("/proc/" + strconv.FormatUint(uint64(pid), 10) + "/mountinfo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(l); len(f) > 4 && f[4] == dst && strings.HasSuffix(f[3], "/secret") {
+			t.Fatalf("the symlink's target was mounted over %s: %s", dst, l)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package appconfig
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 )
@@ -8,6 +9,10 @@ import (
 // EntitlementAnnotationKeyPrefix is the shared prefix for per-entitlement OCI
 // manifest annotations and containerd container labels.
 const EntitlementAnnotationKeyPrefix = "sh.wendy/entitlement."
+
+// MaxStoredEntitlementBytes is containerd's label limit, key and value
+// together; each entitlement is stored as one container label.
+const MaxStoredEntitlementBytes = 4096
 
 // EntitlementAnnotationValue encodes an entitlement's parameters as a
 // comma-separated key=value string suitable for an OCI manifest annotation
@@ -38,6 +43,10 @@ const EntitlementAnnotationKeyPrefix = "sh.wendy/entitlement."
 //	mcp(port=8080)           → "port=8080"
 //	network(host,[8080:80])  → "mode=host,ports=8080:80"
 func EntitlementAnnotationValue(e Entitlement) string {
+	if e.Type == EntitlementNetwork && e.UsesDiscoveryRules() {
+		raw, _ := json.Marshal(e)
+		return string(raw)
+	}
 	var parts []string
 	if e.Mode != "" {
 		parts = append(parts, "mode="+e.Mode)
@@ -104,6 +113,14 @@ func EntitlementAnnotationValue(e Entitlement) string {
 // produced by EntitlementAnnotationValue) into an Entitlement of the given type.
 func ParseEntitlementAnnotation(entType, value string) Entitlement {
 	ent := Entitlement{Type: entType}
+	if entType == EntitlementNetwork && strings.HasPrefix(value, "{") {
+		var network Entitlement
+		if json.Unmarshal([]byte(value), &network) == nil && network.Type == EntitlementNetwork &&
+			validateEntitlements([]Entitlement{network}, "annotation") == nil {
+			return network
+		}
+		return ent
+	}
 	for _, param := range splitAnnotationParams(value) {
 		eq := strings.IndexByte(param, '=')
 		if eq < 0 {

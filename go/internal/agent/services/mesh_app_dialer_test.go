@@ -12,7 +12,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
-func TestMeshAppDialerNeverUsesLegacyOrCloudFallback(t *testing.T) {
+func TestMeshAppDialerKeepsLocalDenialWithoutCloud(t *testing.T) {
 	d, probes := testDialer()
 	peer := appTestMeshDevice(t)
 	d.SetLocalMeshDialer(func(context.Context, meshid.Device, uint16) (net.Conn, error) {
@@ -132,9 +132,11 @@ func TestMeshAppDialerUsesOnlyExplicitAppCloudCapability(t *testing.T) {
 	}
 	flow.Close()
 	d.SetLocalMeshDialer(func(context.Context, meshid.Device, uint16) (net.Conn, error) { return nil, meshsession.ErrDenied })
-	if _, _, err := NewMeshAppDialer(d).DialDevice(context.Background(), peer, 8080); !errors.Is(err, meshsession.ErrDenied) || called != 1 {
-		t.Fatal("mesh denial triggered Cloud fallback")
+	flow, mode, err = NewMeshAppDialer(d).DialDevice(context.Background(), peer, 8080)
+	if err != nil || mode != "cloud-app" || called != 2 {
+		t.Fatalf("Cloud-only port mode=%q err=%v calls=%d", mode, err, called)
 	}
+	flow.Close()
 }
 
 func TestAppTransportsRetireWhenEnrolledIdentityChanges(t *testing.T) {

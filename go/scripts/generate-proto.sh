@@ -82,6 +82,7 @@ SHARED_GRPC_API_CONTRACTS_CLOUD_PROTOS=(
     "wendycloud/v2/assets.proto"
     "wendycloud/v2/certificates.proto"
     "wendycloud/v2/deployments.proto"
+    "wendycloud/v2/service_discovery.proto"
     "wendycloud/v2/signed_request.proto"
     "wendycloud/v2/relay_mcp.proto"
     "wendycloud/v2/postbox.proto"

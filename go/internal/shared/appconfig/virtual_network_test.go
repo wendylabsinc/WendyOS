@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"strings"
 )
 
 func TestVirtualNetworkManifestAndAnnotation(t *testing.T) {
@@ -107,5 +108,30 @@ func TestVirtualNetworkEquivalentDeclarations(t *testing.T) {
 	two.Ports = append(two.Ports, PortMapping{Host: 80, Container: 90})
 	if err := ValidateVirtualNetwork([]Entitlement{two}); err == nil {
 		t.Fatal("accepted conflicting TCP targets")
+	}
+}
+
+// The agent serves one Wendy Net and Cloud listener per port. Two entries
+// that both reach peers through one port fail there, after the build.
+func TestVirtualNetworkRejectsPortSplitAcrossPeerScopes(t *testing.T) {
+	entry := func(ports ...PortMapping) []Entitlement {
+		return []Entitlement{{Type: EntitlementNetwork, Mode: "virtual", ServiceCIDR: DefaultVirtualServiceCIDR, Ports: ports}}
+	}
+	split := entry(PortMapping{Host: 80, Container: 8080, Expose: []string{"wendy-net"}},
+		PortMapping{Host: 80, Container: 8080, Expose: []string{"cloud"}})
+	if err := ValidateVirtualNetwork(split); err == nil || !strings.Contains(err.Error(), "80/tcp") {
+		t.Fatalf("port split across wendy-net and cloud: %v", err)
+	}
+	implicit := entry(PortMapping{Host: 80, Container: 8080}, PortMapping{Host: 80, Container: 8080, Expose: []string{"cloud", "host"}})
+	if err := ValidateVirtualNetwork(implicit); err == nil {
+		t.Fatal("accepted a port that reaches peers twice, once by default")
+	}
+	// One entry for peers and others for host addresses is what the agent serves.
+	together := entry(PortMapping{Host: 80, Container: 8080, Expose: []string{"wendy-net", "cloud"}},
+		PortMapping{Host: 80, Container: 8080, Expose: []string{"host"}, BindAddress: "127.0.0.1"},
+		PortMapping{Host: 80, Container: 8080, Expose: []string{"host"}, BindAddress: "192.168.1.10"},
+		PortMapping{Host: 80, Container: 8080, Protocol: "udp"})
+	if err := ValidateVirtualNetwork(together); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -24,8 +24,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/estcacerts"
 )
 
-// Pre-expiry device certificate renewal against pki-core's renew frontend
-// (registry plan T10).
+// Device certificate renewal against pki-core's renew frontend.
 //
 // A renewal certifies the key the device already holds, whatever its
 // algorithm; no key is made at renewal, and pki-core refuses a renewal CSR for
@@ -34,16 +33,16 @@ import (
 // (HARD rule 1). The Go agent is never tier C: Wendy Lite is separate firmware.
 //
 // Possession is proven by the mTLS handshake with the current leaf; pki-core
-// needs no body proof for a device lineage. An expired leaf cannot renew here
-// (it takes pki-core's operator-approved recovery path), so the check runs well
-// before expiry.
+// needs no body proof for a device lineage. An expired leaf proves only
+// possession of the old key. PKI requires operator approval before issuance.
 const (
 	// renewEndpointEnv overrides the renew frontend URL, e.g.
 	// "https://renew.pki.example:8451/v1/renew", as it does for the CLI.
 	renewEndpointEnv = "WENDY_PKI_RENEW_ENDPOINT"
 
-	renewCheckInterval  = 6 * time.Hour
-	renewRequestTimeout = 30 * time.Second
+	renewCheckInterval   = 6 * time.Hour
+	renewRequestTimeout  = 30 * time.Second
+	recoveryPollInterval = 30 * time.Second
 
 	// renewClockSkew is how far a renewed leaf's NotBefore may run ahead of the
 	// time read before the request. pki-core stamps NotBefore with its own
@@ -86,16 +85,28 @@ func renewalDue(leaf *x509.Certificate, now time.Time) bool {
 	return leaf.NotAfter.Sub(now) < lifetime/3
 }
 
-// RunRenewal checks the device certificate at start and then every
-// renewCheckInterval until ctx ends. After a successful renewal it calls
+var (
+	errApprovalPending  = errors.New("pki-core requires an operator-approved grant to renew")
+	errRenewalDenied    = errors.New("pki-core denied the renewal")
+	errRecoveryConsumed = errors.New("pki-core recovery request already consumed")
+	errRecoveryRetry    = errors.New("retrying device recovery")
+)
+
+// RunRenewal checks at startup, then every six hours or more often while
+// awaiting a short-lived grant. After a successful renewal it calls
 // onRenewed, which must load the new identity (the agent restarts).
 func (s *ProvisioningService) RunRenewal(ctx context.Context, onRenewed func()) {
-	ticker := time.NewTicker(renewCheckInterval)
-	defer ticker.Stop()
 	for {
 		renewed, err := s.RenewIfDue(ctx, time.Now())
+		delay := renewCheckInterval
 		switch {
+		case errors.Is(err, errApprovalPending):
+			delay = recoveryPollInterval
+			s.logger.Debug("Device certificate recovery awaiting operator approval")
 		case err != nil:
+			if errors.Is(err, errRecoveryRetry) {
+				delay = recoveryPollInterval
+			}
 			s.logger.Error("Device certificate renewal failed; retrying at the next check",
 				zap.String("event", "device_cert_renewal_failed"),
 				zap.Error(err))
@@ -108,7 +119,7 @@ func (s *ProvisioningService) RunRenewal(ctx context.Context, onRenewed func()) 
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-time.After(delay):
 		}
 	}
 }
@@ -117,56 +128,166 @@ func (s *ProvisioningService) RunRenewal(ctx context.Context, onRenewed func()) 
 // device's existing key. It returns false without error when there is nothing to
 // renew: not enrolled, a legacy (non pki-core) enrollment, or not yet due.
 func (s *ProvisioningService) RenewIfDue(ctx context.Context, now time.Time) (bool, error) {
+	renewed, again, err := s.renewOnce(ctx, now)
+	if !again {
+		return renewed, err
+	}
+	// A grant can cap the first leaf at five minutes. It is already
+	// durable. Exchange it now, before restarting the agent.
+	renewed, again, err = s.renewOnce(ctx, time.Now())
+	if again {
+		return false, errRecoveryRetry
+	}
+	return renewed, err
+}
+
+// renewOnce asks for immediate follow-up only after committing a recovery
+// leaf. A restart between the two requests resumes the ordinary renewal.
+func (s *ProvisioningService) renewOnce(ctx context.Context, now time.Time) (renewed, again bool, err error) {
 	s.mu.Lock()
 	enrolled, principal, directory := s.enrolled && s.resetRecoveryErr == nil, s.principalURI, s.acmeDirectoryURL
 	certPEM, chainPEM, keyPEM := s.certPEM, s.chainPEM, string(s.keyPEM)
 	s.mu.Unlock()
 	if !enrolled || principal == "" || directory == "" {
-		return false, nil
+		return false, false, nil
 	}
 	leaf, err := storedDeviceLeaf(certPEM)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	if !renewalDue(leaf, now) {
-		return false, nil
-	}
-	if !now.Before(leaf.NotAfter) {
-		return false, errors.New("device certificate has expired; it needs pki-core's operator-approved recovery, not a renewal")
+	csrPEM, phase, err := s.renewalCSR(leaf, certPEM, keyPEM, now)
+	if err != nil || csrPEM == "" {
+		return false, false, err
 	}
 	endpoint := renewEndpointFor(directory)
 	if endpoint == "" {
-		return false, fmt.Errorf("no pki-core renew endpoint derivable from %q; set %s", directory, renewEndpointEnv)
+		return false, false, fmt.Errorf("no pki-core renew endpoint derivable from %q; set %s", directory, renewEndpointEnv)
 	}
 
-	// Fetch the optional issuer material before asking PKI to issue an
-	// identity. Once the response arrives, only local validation and durable
-	// writes stand between us and a recoverable renewal.
+	// Do not fetch optional issuer material on every poll or spend a
+	// short-lived grant waiting on it. RunLiteIssuerRefresh handles it.
 	tenant, issuerEndpoint := estcacerts.LiteIssuerEndpoint(directory)
 	var liteBundle string
-	if issuerEndpoint != nil {
+	if phase == ordinaryRenewal && issuerEndpoint != nil {
 		liteBundle, _ = fetchLiteIssuers(ctx, issuerEndpoint, nil)
-	}
-	csrPEM, err := certs.GenerateCSR([]byte(keyPEM), leaf.Subject.CommonName, nil,
-		x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth)
-	if err != nil {
-		return false, fmt.Errorf("building renewal CSR: %w", err)
 	}
 	bundle, err := postRenewal(ctx, endpoint, certPEM, chainPEM, keyPEM, csrPEM)
 	if err != nil {
-		return false, err
+		switch {
+		case errors.Is(err, errApprovalPending):
+			// The certificate may have expired while the POST was in flight.
+			if saveErr := s.replaceRecoveryCSR(certPEM, "", csrPEM); saveErr != nil {
+				return false, false, fmt.Errorf("%w: %w", errRecoveryRetry, saveErr)
+			}
+		case phase == awaitingRecovery && errors.Is(err, errRecoveryConsumed):
+			// PKI consumed the grant, but its response never made it to
+			// disk. Only this explicit outcome can start a fresh request.
+			if saveErr := s.replaceRecoveryCSR(certPEM, csrPEM, ""); saveErr != nil {
+				return false, false, fmt.Errorf("%w: %w", errRecoveryRetry, saveErr)
+			}
+			err = fmt.Errorf("%w: %w", errRecoveryRetry, err)
+		case phase != ordinaryRenewal && !errors.Is(err, errRenewalDenied):
+			err = fmt.Errorf("%w: %w", errRecoveryRetry, err)
+		}
+		return false, false, err
 	}
 	newLeaf, newChain, err := checkRenewedIdentity(bundle, keyPEM, principal, chainPEM, now)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if liteBundle != "" {
 		liteBundle, _ = validatedLiteIssuers(liteBundle, newChain, tenant)
 	}
-	if err := s.commitRenewal(certPEM, newLeaf, newChain, liteBundle, []byte(keyPEM)); err != nil {
-		return false, err
+	issued, err := storedDeviceLeaf(newLeaf)
+	if err != nil {
+		return false, false, err
 	}
-	return true, nil
+	again = phase == awaitingRecovery && !issued.NotAfter.After(now.Add(renewCheckInterval))
+	if err := s.commitRenewal(certPEM, newLeaf, newChain, liteBundle, []byte(keyPEM), again); err != nil {
+		return false, false, err
+	}
+	return !again, again, nil
+}
+
+type renewalPhase uint8
+
+const (
+	ordinaryRenewal renewalPhase = iota
+	awaitingRecovery
+	afterRecovery
+)
+
+// renewalCSR saves the signed request before first contact with PKI. A
+// repeated POST with the same expired peer certificate and CSR polls the
+// existing approval, including after a lost response or a restart.
+func (s *ProvisioningService) renewalCSR(leaf *x509.Certificate, certPEM, keyPEM string, now time.Time) (string, renewalPhase, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state, err := s.renewalStateLocked(certPEM)
+	if err != nil {
+		return "", ordinaryRenewal, err
+	}
+	if state.RecoveryCSR != "" {
+		block, rest := pem.Decode([]byte(state.RecoveryCSR))
+		if block == nil || block.Type != "CERTIFICATE REQUEST" || len(rest) != 0 {
+			return "", ordinaryRenewal, errors.New("invalid stored device recovery request")
+		}
+		csr, err := x509.ParseCertificateRequest(block.Bytes)
+		if err != nil || !bytes.Equal(csr.RawSubjectPublicKeyInfo, leaf.RawSubjectPublicKeyInfo) || csr.CheckSignature() != nil {
+			return "", ordinaryRenewal, errors.New("stored recovery request does not match the device key")
+		}
+		return state.RecoveryCSR, awaitingRecovery, nil
+	}
+	if !state.RenewAfterRecovery && !renewalDue(leaf, now) {
+		return "", ordinaryRenewal, nil
+	}
+	csr, err := certs.GenerateCSR([]byte(keyPEM), leaf.Subject.CommonName, nil,
+		x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth)
+	if err != nil {
+		return "", ordinaryRenewal, fmt.Errorf("building renewal CSR: %w", err)
+	}
+	if !now.Add(renewClockSkew).Before(leaf.NotAfter) {
+		state.RecoveryCSR = csr
+		if err := s.saveState(state); err != nil {
+			return "", ordinaryRenewal, fmt.Errorf("persisting recovery request: %w", err)
+		}
+		return csr, awaitingRecovery, nil
+	}
+	if state.RenewAfterRecovery {
+		return csr, afterRecovery, nil
+	}
+	return csr, ordinaryRenewal, nil
+}
+
+func (s *ProvisioningService) replaceRecoveryCSR(certPEM, oldCSR, newCSR string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state, err := s.renewalStateLocked(certPEM)
+	if err != nil {
+		return err
+	}
+	if state.RecoveryCSR == newCSR {
+		return nil
+	}
+	if state.RecoveryCSR != oldCSR {
+		return errors.New("device recovery request changed during renewal")
+	}
+	state.RecoveryCSR = newCSR
+	return s.saveState(state)
+}
+
+func (s *ProvisioningService) renewalStateLocked(certPEM string) (*provisioningState, error) {
+	state, err := s.readProvisioningState()
+	if err != nil {
+		return nil, fmt.Errorf("reading provisioning state: %w", err)
+	}
+	if !s.enrolled || s.certPEM != certPEM || !state.Enrolled || state.CertPEM != certPEM {
+		return nil, errors.New("device identity changed during renewal")
+	}
+	if s.resetRecoveryErr != nil || state.Unenrollment != nil || state.LocalReset != nil {
+		return nil, errors.New("device reset is pending")
+	}
+	return state, nil
 }
 
 func storedDeviceLeaf(certPEM string) (*x509.Certificate, error) {
@@ -228,9 +349,11 @@ func postRenewal(ctx context.Context, endpoint, certPEM, chainPEM, keyPEM, csrPE
 		}
 		return answer.Certificate, nil
 	case http.StatusAccepted:
-		return "", fmt.Errorf("pki-core requires an operator-approved grant to renew: %s", answer.Detail[:min(len(answer.Detail), 512)])
+		return "", fmt.Errorf("%w: %s", errApprovalPending, answer.Detail[:min(len(answer.Detail), 512)])
+	case http.StatusConflict:
+		return "", errRecoveryConsumed
 	case http.StatusForbidden:
-		return "", fmt.Errorf("pki-core denied the renewal: %s", answer.Detail[:min(len(answer.Detail), 512)])
+		return "", fmt.Errorf("%w: %s", errRenewalDenied, answer.Detail[:min(len(answer.Detail), 512)])
 	default:
 		return "", fmt.Errorf("pki-core renew answered HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw[:min(len(raw), 512)])))
 	}
@@ -310,28 +433,20 @@ func checkRenewedIdentity(bundle, keyPEM, principal, currentChainPEM string, now
 // so replacing the leaf in between would strand the reset. Order: certificate
 // first, then device-key.pem, then the pending key goes; a crash in between
 // is finished by finishInterruptedRenewal at the next start.
-func (s *ProvisioningService) commitRenewal(previousCertPEM, certPEM, chainPEM, liteBundle string, keyPEM []byte) error {
+func (s *ProvisioningService) commitRenewal(previousCertPEM, certPEM, chainPEM, liteBundle string, keyPEM []byte, again bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.enrolled || s.certPEM != previousCertPEM {
-		return errors.New("device identity changed during renewal; renewed certificate discarded")
-	}
-	data, err := os.ReadFile(s.statePath())
+	state, err := s.renewalStateLocked(previousCertPEM)
 	if err != nil {
-		return fmt.Errorf("reading provisioning state: %w", err)
+		return err
 	}
-	var state provisioningState
-	if err := json.Unmarshal(data, &state); err != nil {
-		return fmt.Errorf("parsing provisioning state: %w", err)
-	}
-	if state.Unenrollment != nil {
-		return errors.New("device unenrollment is pending; renewed certificate discarded")
-	}
+	state.RecoveryCSR = ""
+	state.RenewAfterRecovery = again
 	state.CertPEM, state.ChainPEM = certPEM, chainPEM
 	if liteBundle != "" {
 		state.LitePeerIssuers = liteBundle
 	}
-	if err := s.saveState(&state); err != nil {
+	if err := s.saveState(state); err != nil {
 		return fmt.Errorf("saving renewed certificate: %w", err)
 	}
 	// The certificate is committed: from here the renewal must complete, so a

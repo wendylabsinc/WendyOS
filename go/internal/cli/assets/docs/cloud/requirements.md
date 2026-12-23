@@ -137,27 +137,18 @@ The token is generated on the cloud side and delivered to the device out-of-band
 
 Certificates have a fixed validity period. A device must renew its certificate before expiry to maintain uninterrupted access to the cloud.
 
-3.3.1 A device may renew its certificate before expiry by presenting its current valid certificate and a new public key.  
-3.3.2 Renewal does not require human intervention.  
-3.3.3 Upon renewal, the previous certificate is immediately invalidated.
+3.3.1 WendyOS renews automatically with the existing key when less than a third of the certificate lifetime remains.
+
+3.3.2 The previous certificate remains valid for authentication until it expires or is revoked.
 
 ### 3.4 Certificate Expiry
 
-A certificate that reaches its expiry date without having been renewed is no longer valid. To reduce the risk of devices becoming unreachable due to expiry, Wendy OS initiates renewal well before the certificate's expiry date.
-
-To handle cases where a device is offline during the normal renewal window — for example, a remote device with intermittent connectivity — a grace period applies after expiry during which the device may still renew without requiring out-of-band intervention.
-
-3.4.1 Wendy OS initiates certificate renewal automatically when the certificate has consumed a configurable percentage of its validity period. The default threshold is 80%.  
-3.4.2 A device whose certificate has expired but is within the grace period may still renew by presenting its expired certificate and a new public key. During the grace period, an expired certificate is accepted exclusively for renewal requests; it cannot be used for any other cloud operation.  
-3.4.3 The grace period after certificate expiry is configurable by owners and admins. The default grace period is 72 hours.  
-3.4.4 A device that has passed the grace period is denied access to the cloud and cannot self-recover. An admin or owner must generate a new enrollment token scoped to the existing device record and deliver it to the device out-of-band.  
-3.4.5 When a device re-enrolls after grace period expiry, the cloud issues a new certificate against the same device record. The device's name, metadata, tags, and historical records are unchanged.  
-3.4.6 Re-enrollment after grace period expiry is identical to initial enrollment from a protocol standpoint. No new device record is created.
+An expired device certificate no longer permits Cloud access. WendyOS automatically requests recovery using the device's existing key. One eligible operator must approve recovery before the device can renew and resume service under the same identity.
 
 ### 3.5 Revocation
 
 3.5.1 Admins and owners may revoke a device's certificate at any time.  
-3.5.2 A revoked device is immediately denied access to the cloud. No grace period applies to revocation. To reconnect, the device must re-enroll using a new enrollment token, following the same process described in section 3.4.4.
+3.5.2 Revocation immediately blocks Cloud access. The recovery process in section 3.4 does not apply to revoked certificates. To reconnect, the device must re-enroll with a new enrollment token (sections 3.1 and 3.2).
 
 ---
 
