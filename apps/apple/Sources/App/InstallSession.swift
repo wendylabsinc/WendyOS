@@ -154,14 +154,27 @@
             if requireEnrollment { arguments += ["--require-enrollment"] }
             launchBundled(arguments: arguments, operation: .verify)
         }
-        private func launchBundled(arguments: [String], operation: Operation) {
-            guard
-                let executable = Bundle.main.executableURL?.deletingLastPathComponent()
-                    .appendingPathComponent("wendy"),
+        var standalone: Bool {
+            Bundle.main.url(forResource: "WendyCLI", withExtension: "disabled") != nil
+        }
+
+        var bundledInstaller: URL? {
+            guard !standalone, let executable = Bundle.main.executableURL?
+                .deletingLastPathComponent().appendingPathComponent("wendy"),
                 FileManager.default.isExecutableFile(atPath: executable.path)
-            else {
-                error =
-                    "The bundled Wendy installer is missing. Rebuild or reinstall the macOS app."
+            else { return nil }
+            return executable
+        }
+
+        var installerUnavailableMessage: String {
+            standalone
+                ? "This build omits the hardware installer. Use the installation guide or a build with the bundled Wendy CLI."
+                : "The bundled Wendy installer is missing. Rebuild or reinstall the macOS app."
+        }
+
+        private func launchBundled(arguments: [String], operation: Operation) {
+            guard let executable = bundledInstaller else {
+                error = installerUnavailableMessage
                 return
             }
             launch(executable: executable.path, arguments: arguments, operation: operation)

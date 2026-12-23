@@ -150,10 +150,12 @@ Network, model, setup, recording and organization screens show selected summarie
 raw metadata is only rendered inside explicit diagnostic expanders. Organization
 forms resolve named people, devices and roles to their underlying IDs.
 
-`mobile/` owns an explicit method allowlist and a bounded JSON request format.
-`bridge/` is the JNI adapter. UTF-8 byte arrays cross JNI, avoiding modified UTF-8
-corruption of Unicode names and chat text. There is no bridge HTTP server and no
-JavaScript interface exposing device operations.
+[`go/internal/native/mobile`](../../go/internal/native/mobile) owns an explicit
+method allowlist and a bounded JSON request format.
+[`go/internal/native/android`](../../go/internal/native/android) is the JNI adapter.
+UTF-8 byte arrays cross JNI, avoiding modified UTF-8 corruption of Unicode names
+and chat text. There is no bridge HTTP server and no JavaScript interface
+exposing device operations.
 
 `PlatformServices.kt` implements Android NSD and Bluetooth. The Android-specific
 Go adapters use these APIs instead of Avahi, BlueZ, libusb or helper processes.

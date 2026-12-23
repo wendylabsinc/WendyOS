@@ -358,9 +358,19 @@ final class InstallTests: XCTestCase {
         XCTAssertNotNil(video.player?.currentItem)
     }
 
-    @MainActor func testBundledInstallerStartsInPTY() async throws {
-        let cli = try XCTUnwrap(Bundle.main.url(forAuxiliaryExecutable: "wendy"))
+    @MainActor func testInstallerMatchesBundleMode() async throws {
         let session = InstallSession()
+        if session.standalone {
+            XCTAssertNil(Bundle.main.url(forAuxiliaryExecutable: "wendy"))
+            XCTAssertNil(session.bundledInstaller)
+            session.install()
+            XCTAssertEqual(session.error, session.installerUnavailableMessage)
+            XCTAssertNil(session.terminal)
+            XCTAssertFalse(session.running)
+            return
+        }
+        let cli = try XCTUnwrap(Bundle.main.url(forAuxiliaryExecutable: "wendy"))
+        XCTAssertEqual(session.bundledInstaller?.path, cli.path)
         session.launch(executable: cli.path, arguments: ["install", "--help"], operation: .install)
         for _ in 0..<200 where session.running { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertFalse(session.running)
