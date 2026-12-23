@@ -133,24 +133,24 @@ func TestJPEGQuantizersPerScan(t *testing.T) {
 	sof := []byte{8, 0, 8, 0, 8, 3, 1, 0x11, 0, 2, 0x11, 1, 3, 0x11, 1}
 	sos := []byte{1, 1, 0, 0, 0, 0}
 	q := jpegQuantizers{true}
-	if !q.permits(sof, sos) {
+	if q.components(sof, sos) != 1 {
 		t.Fatal("luma scan required a chroma table")
 	}
 	for i := range len(sof) {
-		if q.permits(sof[:i], sos) {
+		if q.components(sof[:i], sos) != 0 {
 			t.Fatalf("accepted %d-byte frame header", i)
 		}
 	}
 	for i := range len(sos) {
-		if q.permits(sof, sos[:i]) {
+		if q.components(sof, sos[:i]) != 0 {
 			t.Fatalf("accepted %d-byte scan header", i)
 		}
 	}
 	sos[1] = 2
-	if q.permits(sof, sos) {
+	if q.components(sof, sos) != 0 {
 		t.Fatal("accepted chroma without its table")
 	}
-	if !q.parse(bytes.Repeat([]byte{1}, 65)) || !q.permits(sof, sos) {
+	if !q.parse(bytes.Repeat([]byte{1}, 65)) || q.components(sof, sos) != 2 {
 		t.Fatal("rejected chroma after its table arrived")
 	}
 }

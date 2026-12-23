@@ -70,6 +70,7 @@ func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBy
 	var frameHeaders, scanBytes int
 	var sof []byte
 	var tables jpegQuantizers
+	var initial byte
 	var progressive, lateColor, badScan, restarts bool
 	frame, ok := jpegFrameInBuffer(buffer, func(marker byte, data, coded []byte) {
 		switch marker {
@@ -89,9 +90,19 @@ func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBy
 			restarts = data[0] != 0 || data[1] != 0
 		case jpegStartOfScan:
 			// The decoder can silently use zeros for an undefined table.
-			if !tables.permits(sof, data) {
+			mask := tables.components(sof, data)
+			if mask == 0 {
 				badScan = true
 				return
+			}
+			// A decoder can also silently fill an omitted color plane.
+			// Require initial DC data for each component. Refinements or
+			// AC scans alone do not supply the missing base values.
+			if !progressive || (data[len(data)-3] == 0 && data[len(data)-1]>>4 == 0) {
+				if initial&mask != 0 {
+					badScan = true
+				}
+				initial |= mask
 			}
 			if restarts && data[0] == 1 && sof[5] > 1 {
 				separateRestarts = true
@@ -107,7 +118,7 @@ func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBy
 	// per full-resolution 8x8 block. Headers and thumbnails do not count.
 	// This rejects impossibly short scans without claiming a full decode.
 	blocks := ((cfg.Width + 7) / 8) * ((cfg.Height + 7) / 8)
-	if !ok || frameHeaders != 1 || badScan || scanBytes < (blocks+7)/8 {
+	if !ok || frameHeaders != 1 || badScan || len(sof) < 6 || initial != (1<<sof[5])-1 || scanBytes < (blocks+7)/8 {
 		return nil, 0, false
 	}
 	// Pad to complete MCUs, at most four 8x8 blocks per axis. The two

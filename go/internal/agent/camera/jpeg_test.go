@@ -48,7 +48,11 @@ func TestJPEGFrameForDecode(t *testing.T) {
 				buf = append(buf, i, 0x11, 0)
 			}
 			buf = append(withTestQuantizers(buf), tc.extra...)
-			buf = append(buf, 0xff, jpegStartOfScan, 0, 8, 1, 1, 0, 0, 0, 0, 1, 2, 3, 4, 0xff, 0xd9)
+			buf = append(buf, 0xff, jpegStartOfScan, 0, 6+2*components, components)
+			for i := byte(1); i <= components; i++ {
+				buf = append(buf, i, 0)
+			}
+			buf = append(buf, 0, 0, 0, 1, 2, 3, 4, 0xff, 0xd9)
 			cfg := image.Config{ColorModel: tc.model, Width: 64, Height: 32}
 			frame, size, _ := JPEGFrameForDecode(append(bytes.Clone(buf), 0, 0), cfg)
 			want := 64 * 32 * tc.bytesPerPixel

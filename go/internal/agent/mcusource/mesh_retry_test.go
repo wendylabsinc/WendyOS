@@ -305,6 +305,32 @@ func (s *retrySensor) Mount(_ SensorPairing, ds []*sensorpb.SensorDescriptor) ([
 	}, func() { s.released++ }
 }
 
+// A sequential 4:2:0 JPEG can transmit each component separately.
+// A zero-delta Y block followed by EOB takes six bits (001010).
+// Each chroma block takes four zero bits. Keep the end marker even
+// when the last scan is lost, which a full decoder can silently accept.
+func separateScanRetryJPEG(t *testing.T) (complete, missingCr []byte) {
+	t.Helper()
+	const width, height = 5120, 2880
+	header, _, ok := bytes.Cut(retryJPEG(image.NewRGBA(image.Rect(0, 0, 8, 8))), []byte{0xff, 0xda})
+	sof := bytes.Index(header, []byte{0xff, 0xc0})
+	if !ok || sof < 0 {
+		t.Fatal("missing JPEG header")
+	}
+	binary.BigEndian.PutUint16(header[sof+5:], height)
+	binary.BigEndian.PutUint16(header[sof+7:], width)
+	frame := append(header, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0)
+	frame = append(frame, bytes.Repeat([]byte{0x28, 0xa2, 0x8a}, width*height/64/4)...)
+	for _, id := range []byte{2, 3} {
+		frame = append(frame, 0xff, 0xda, 0, 8, 1, id, 0x11, 0, 63, 0)
+		frame = append(frame, make([]byte, width*height/64/4/2)...)
+		if id == 2 {
+			missingCr = append(bytes.Clone(frame), 0xff, 0xd9)
+		}
+	}
+	return append(frame, 0xff, 0xd9), missingCr
+}
+
 // The route appears at 42.75s. The early dial starts at 44s and ordinary
 // discovery would dial at 57s. Charge every connection the full setup time.
 func TestMeshRetrySlowStart(t *testing.T) {
@@ -319,6 +345,7 @@ func TestMeshRetrySlowStart(t *testing.T) {
 	}
 	// Leave the end marker intact, losing only the last 11 bytes of the scan.
 	cut5K := cut(progressive, len(progressive)-2-11)
+	separate, missingCr := separateScanRetryJPEG(t)
 	retry := []time.Duration{44 * time.Second, 93 * time.Second}
 	const ordinary = 57*time.Second + 33*time.Second
 	for _, tc := range []struct {
@@ -340,6 +367,7 @@ func TestMeshRetrySlowStart(t *testing.T) {
 		{name: "4000x3000 good frame after a cut scan", picture: color, damaged: cut(color, len(color)/2), transient: true, setup: 33 * time.Second, by: ordinary + time.Second},
 		{name: "4000x3000 cut scan then silence", picture: color, damaged: cut(color, len(color)/2), setup: 33 * time.Second, by: 126 * time.Second},
 		{name: "4096x2304 understated cut scan then silence", picture: wide, understated: true, damaged: cut(wide, len(wide)/2), setup: 33 * time.Second, by: 126 * time.Second},
+		{name: "5K missing final color scan", picture: separate, damaged: missingCr, setup: 33 * time.Second, by: 126 * time.Second, wantDials: retry},
 		{name: "5K repeated cut scans", picture: progressive, damaged: cut5K, repeat: true, setup: 33 * time.Second, by: 126 * time.Second, wantDials: retry},
 		{name: "5K understated repeated cut scans", picture: progressive, damaged: cut5K, repeat: true, understated: true,
 			setup: 33 * time.Second, by: 126 * time.Second, wantDials: retry},

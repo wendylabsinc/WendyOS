@@ -148,27 +148,32 @@ func (q *jpegQuantizers) parse(data []byte) bool {
 	return true
 }
 
-// A table may follow the frame header. Only the components selected by
-// this scan need a table now, even when other components share the frame.
-func (q *jpegQuantizers) permits(sof, sos []byte) bool {
+// components returns the set of frame components in a scan, or zero
+// for an invalid header. A table may follow the frame header, so check
+// only the components selected by this scan.
+func (q *jpegQuantizers) components(sof, sos []byte) byte {
 	if len(sof) < 6 || sof[5] > 4 || len(sof) != 6+3*int(sof[5]) ||
 		len(sos) < 6 || sos[0] > sof[5] || len(sos) != 4+2*int(sos[0]) {
-		return false
+		return 0
 	}
+	var mask byte
 	for i := range int(sos[0]) {
-		defined := false
+		var bit byte
 		for j := range int(sof[5]) {
 			if sof[6+3*j] == sos[1+2*i] {
 				id := sof[8+3*j]
-				defined = id < 4 && q[id]
+				if id < 4 && q[id] {
+					bit = 1 << j
+				}
 				break
 			}
 		}
-		if !defined {
-			return false
+		if bit == 0 || mask&bit != 0 {
+			return 0
 		}
+		mask |= bit
 	}
-	return true
+	return mask
 }
 
 // Codes of each length form one contiguous interval. Their values follow
@@ -264,7 +269,7 @@ type scanPart struct {
 }
 
 func (v *scanVerifier) scan(ctx context.Context, h, coded []byte) bool {
-	if !v.quantizers.permits(v.sof, h) {
+	if v.quantizers.components(v.sof, h) == 0 {
 		return false
 	}
 	n := int(h[0])
