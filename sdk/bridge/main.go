@@ -60,7 +60,7 @@ func call(ctx context.Context, r request) reply {
 		return reply{}
 	}
 	if ctx.Err() != nil {
-		return reply{Error: viewer.Failure(ctx.Err())}
+		return reply{Error: bridgeFailure(ctx.Err())}
 	}
 	if r.Op == "account" {
 		return newAccount(r.Settings, nil, func() {})
@@ -68,7 +68,7 @@ func call(ctx context.Context, r request) reply {
 	if r.Op == "connect" {
 		d, e := connect(ctx, r.Login, r.Tenant, r.Asset)
 		if e != nil {
-			return reply{Error: viewer.Failure(e)}
+			return reply{Error: bridgeFailure(e)}
 		}
 		return save(d)
 	}
@@ -83,11 +83,11 @@ func call(ctx context.Context, r request) reply {
 		switch r.Op {
 		case "list":
 			cams, e := x.Cameras(ctx)
-			return reply{Cameras: cams, Error: viewer.Failure(e)}
+			return reply{Cameras: cams, Error: bridgeFailure(e)}
 		case "open":
 			s, e := x.OpenContext(ctx, context.Background(), r.ID)
 			if e != nil {
-				return reply{Error: viewer.Failure(e)}
+				return reply{Error: bridgeFailure(e)}
 			}
 			return save(s)
 		}
@@ -119,7 +119,7 @@ func dispatch(parent context.Context, raw []byte) reply {
 	response := call(ctx, r)
 	if ctx.Err() != nil {
 		response.discard()
-		return reply{Error: viewer.Failure(ctx.Err())}
+		return reply{Error: bridgeFailure(ctx.Err())}
 	}
 	return response
 }
@@ -144,7 +144,7 @@ func readChunk(handle int64) ([]byte, string) {
 		return nil, "invalid"
 	}
 	data, err := stream.Next()
-	return data, viewer.Failure(err)
+	return data, bridgeFailure(err)
 }
 
 //export WendyCameraNext
