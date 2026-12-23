@@ -453,7 +453,7 @@ const earlyJPEGPixelBudget = 4096 * 2160
 var errWaitForScheduledRetry = errors.New("camera requires the scheduled subscription")
 
 type earlyStream struct {
-	lookupDone  atomic.Bool     // scheduled discovery finished while setup was pending
+	lookupDone  atomic.Bool     // scheduled discovery finished
 	firstSample *time.Timer     // armed only while a continuous subscription is open
 	waiting     map[uint32]bool // continuous channels still missing a usable sample
 	connected   bool            // transport connected, channel setup may still fail
@@ -505,8 +505,8 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 		// A confirmed LAN failure belongs to the pairing loop even if setup
 		// ended mid-browse, so both orderings use the same retry budget.
 		unchanged := len(current) == 0 || current[0] == addr
+		early.lookupDone.Store(true)
 		if unchanged && (confirmedLAN || attempt.Err() == nil) && !early.firstSample.Stop() {
-			early.lookupDone.Store(true)
 			select {
 			case <-watch.Done():
 				return
@@ -540,9 +540,11 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 	// or subscription. An interrupted principal handshake gets the same
 	// deadline as the scheduled attempt, even if the early dial was slow.
 	// A timed-out connection goes straight to the fallback.
-	if confirmedLAN && ctx.Err() == nil {
+	// If setup revealed an oversized camera after the scheduled lookup,
+	// start the ordinary attempt now using the current mesh projection.
+	if (confirmedLAN || err == errWaitForScheduledRetry) && ctx.Err() == nil {
 		decide.Do(func() {
-			if !early.connected {
+			if !early.connected && err != errWaitForScheduledRetry {
 				deadline := due.Add(liteclient.SensorSourceSetupTimeout)
 				var network net.Error
 				if !time.Now().Before(deadline) || failure.Describe(err).Remedy != failure.Retry ||
@@ -552,7 +554,10 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 				pending.connectBy = deadline
 			}
 			pending.retry = true
-			pending.replacement = append([]string{addr}, s.meshSources.addresses(p)...)
+			pending.replacement = s.meshSources.addresses(p)
+			if confirmedLAN {
+				pending.replacement = append([]string{addr}, pending.replacement...)
+			}
 		})
 	}
 	return delivered, err
@@ -669,9 +674,8 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 		video := ch.GetVideo()
 		// A selected camera outside the decode budget cannot prove early
 		// readiness. Leave the entire subscription to scheduled discovery.
-		// If setup already outlasted that lookup, keep the slow connection.
 		if early != nil && video.Codec == sensorlinkpb.VideoFormat_MJPEG &&
-			uint64(video.Width)*uint64(video.Height) > earlyJPEGPixelBudget && !early.lookupDone.Load() {
+			uint64(video.Width)*uint64(video.Height) > earlyJPEGPixelBudget {
 			return false, errWaitForScheduledRetry
 		}
 		path, _ := s.lb.NodePath(id)
@@ -790,9 +794,6 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			latest = append(latest, ch.ChannelId)
 		}
 	}
-	// A subscription already open during discovery remains speculative
-	// even if its first picture arrives after discovery finishes.
-	startedAfterLookup := early != nil && early.lookupDone.Load()
 	nextFrame, closeStream, err := streamLiveFrames(ctx, tr, subs, latest, genericSamples)
 	if err != nil {
 		if mixed {
@@ -837,9 +838,13 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 				continue
 			}
 			if early != nil && early.waiting[f.ChannelID] && frame.Codec == ros2camera.CodecMJPEG {
-				// Only a subscription started after the lookup can have a
-				// declared large mode. Preserve ordinary delivery for it.
-				if uint64(frame.Width)*uint64(frame.Height) <= earlyJPEGPixelBudget && !usableFirstJPEG(frame.Data, startedAfterLookup) {
+				usable, oversized := usableFirstJPEG(frame.Data)
+				// Before discovery finishes a smaller valid picture can still
+				// arrive. Once due, do not spend the sample timeout waiting.
+				if oversized && early.lookupDone.Load() {
+					return delivered, errWaitForScheduledRetry
+				}
+				if !usable {
 					continue
 				}
 			}
@@ -931,24 +936,23 @@ func cameraCodec(v *sensorlinkpb.VideoFormat) (ros2camera.Codec, bool) {
 
 // A camera can close a truncated scan with an end marker. Decode only
 // while the early subscription still needs its first usable picture.
-func usableFirstJPEG(data []byte, startedAfterLookup bool) bool {
+func usableFirstJPEG(data []byte) (usable, oversized bool) {
 	picture, complete := camera.JPEGFrameInBuffer(data)
 	if !complete {
-		return false
+		return false, false
 	}
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(picture))
 	if err != nil || cfg.Width == 0 || cfg.Height == 0 {
-		return false
+		return false, false
 	}
-	// A larger picture than advertised gets ordinary pass-through only
-	// when setup outlasted the scheduled lookup.
+	// The camera may send larger pictures than its manifest advertised.
 	if uint64(cfg.Width)*uint64(cfg.Height) > earlyJPEGPixelBudget {
-		return startedAfterLookup
+		return false, true
 	}
 	// Abbreviated MJPEG can omit the standard Huffman tables. Supply them
 	// just after SOI for this check only. The frame's own tables override them.
 	_, err = jpeg.Decode(io.MultiReader(bytes.NewReader(picture[:2]), bytes.NewReader(mjpegHuffmanTables()), bytes.NewReader(picture[2:])))
-	return err == nil
+	return err == nil, false
 }
 
 // The Go JPEG encoder writes the standard Annex K.3 tables for color images.

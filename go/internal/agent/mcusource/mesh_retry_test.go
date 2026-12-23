@@ -260,20 +260,23 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 		t.Fatal("expected a readable header on the incomplete frame", err)
 	}
 	for _, tc := range []struct {
-		name                     string
-		generic, mixed           bool
-		periodicSibling          bool
-		largeMode, alternateMode bool
-		manifestOnly, pinned     bool
-		rate                     uint32
-		setup, sampleDelay       time.Duration
-		change, stop             time.Duration
-		loseRoute                bool
-		firstPicture             []byte // unconfirmed initial picture on the early subscription
-		crossing                 bool   // offer the first picture just before and after the scheduled lookup ends
-		validPicture             []byte
-		sendOn                   int // session that supplies a sample, or zero for none
-		want                     []time.Duration
+		name                 string
+		generic, mixed       bool
+		periodicSibling      bool
+		declaredWidth        uint32 // nonzero selects a 2160-line camera mode
+		alternateMode        bool
+		manifestOnly, pinned bool
+		rate                 uint32
+		setup, sampleDelay   time.Duration
+		retrySetup           time.Duration
+		morePictures         int
+		change, stop         time.Duration
+		loseRoute            bool
+		firstPicture         []byte // unconfirmed initial picture on the early subscription
+		crossing             bool   // offer the first picture just before and after the scheduled lookup ends
+		validPicture         []byte
+		sendOn               int // session that supplies a sample, or zero for none
+		want                 []time.Duration
 	}{
 		{name: "silent camera", sendOn: 2, want: retried},
 		{name: "truncated header then silence", firstPicture: picture[:12], sendOn: 2, want: retried},
@@ -290,26 +293,40 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 		{name: "portrait half scan then silence", firstPicture: halfScan(portrait), sendOn: 2, want: retried},
 		// In the ordinary path the first picture arrives at 57s. An early
 		// manifest must not start a temporary stream that delays or interrupts it.
-		{name: "large healthy camera waits for ordinary subscription", largeMode: true, manifestOnly: true, crossing: true,
+		{name: "large healthy camera waits for ordinary subscription", declaredWidth: 4097, manifestOnly: true, crossing: true,
 			firstPicture: large, validPicture: large, sendOn: 2, want: retried},
-		{name: "large cut scans crossing the retry", largeMode: true, manifestOnly: true, crossing: true,
+		{name: "large cut scans crossing the retry", declaredWidth: 4097, manifestOnly: true, crossing: true,
 			firstPicture: halfScan(large), validPicture: large, sendOn: 2, want: retried},
-		{name: "large camera with periodic sibling", largeMode: true, manifestOnly: true, periodicSibling: true,
+		{name: "large camera with periodic sibling", declaredWidth: 4097, manifestOnly: true, periodicSibling: true,
 			validPicture: large, sendOn: 2, want: retried},
-		{name: "large camera follows changed port", largeMode: true, manifestOnly: true, change: 55 * time.Second,
+		{name: "large camera follows changed port", declaredWidth: 4097, manifestOnly: true, change: 55 * time.Second,
 			validPicture: large, sendOn: 2, want: retried},
-		{name: "cancel after large camera manifest", largeMode: true, manifestOnly: true, stop: 50 * time.Second, want: early},
-		{name: "large mode discarded by input selection", largeMode: true, alternateMode: true, sendOn: 1, want: early},
-		{name: "large camera setup ends during lookup", largeMode: true, manifestOnly: true,
+		{name: "cancel after large camera manifest", declaredWidth: 4097, manifestOnly: true, stop: 50 * time.Second, want: early},
+		{name: "large mode discarded by input selection", declaredWidth: 4097, alternateMode: true, sendOn: 1, want: early},
+		{name: "large camera setup ends during lookup", declaredWidth: 4097, manifestOnly: true,
 			setup: 12500 * time.Millisecond, validPicture: large, sendOn: 2, want: retried},
-		{name: "large camera slow setup keeps original connection", largeMode: true,
-			setup: 33 * time.Second, validPicture: large, sendOn: 1, want: early},
-		{name: "slow setup keeps unexpected large picture", setup: 33 * time.Second, validPicture: large, sendOn: 1, want: early},
+		// Discovery finishes at 57s. An oversized camera discovered after
+		// that point gets one ordinary attempt without the first-sample wait.
+		{name: "slow setup with large cut scan refreshes port", declaredWidth: 4097, manifestOnly: true, change: 57500 * time.Millisecond,
+			setup: 14 * time.Second, retrySetup: 14 * time.Second, firstPicture: halfScan(large),
+			validPicture: large, sendOn: 2, want: []time.Duration{44 * time.Second, 58 * time.Second}},
+		{name: "slow setup with unexpected large cut scan", declaredWidth: 4096,
+			setup: 14 * time.Second, retrySetup: 14 * time.Second, firstPicture: halfScan(large),
+			validPicture: large, sendOn: 2, want: []time.Duration{44 * time.Second, 58 * time.Second}},
+		{name: "slow setup with unexpected large scan after another sensor delivers", periodicSibling: true,
+			setup: 14 * time.Second, retrySetup: 14 * time.Second, firstPicture: halfScan(large),
+			validPicture: large, sendOn: 2, want: []time.Duration{44 * time.Second, 58500 * time.Millisecond}},
+		{name: "continuous large camera after slow setup", declaredWidth: 4097, manifestOnly: true,
+			setup: 33 * time.Second, retrySetup: 33 * time.Second, firstPicture: large, morePictures: 3,
+			validPicture: large, sendOn: 2, want: []time.Duration{44 * time.Second, 77 * time.Second}},
+		{name: "continuous unexpected large camera after slow setup", declaredWidth: 4096,
+			setup: 33 * time.Second, retrySetup: 33 * time.Second, firstPicture: large, morePictures: 3,
+			validPicture: large, sendOn: 2, want: []time.Duration{44 * time.Second, 77 * time.Second}},
 		{name: "slow setup still rejects small half scan", setup: 33 * time.Second,
 			firstPicture: halfScan(picture), sampleDelay: 2 * time.Second, sendOn: 1, want: early},
-		{name: "large camera ordinary launch", largeMode: true, pinned: true,
+		{name: "large camera ordinary launch", declaredWidth: 4097, pinned: true,
 			validPicture: large, sendOn: 1, want: []time.Duration{0}},
-		{name: "large camera ordinary launch passes through bytes", largeMode: true, pinned: true,
+		{name: "large camera ordinary launch passes through bytes", declaredWidth: 4097, pinned: true,
 			validPicture: halfScan(large), sendOn: 1, want: []time.Duration{0}},
 		{name: "unexpected large picture crossing the retry", firstPicture: large, crossing: true,
 			validPicture: large, sendOn: 2, want: retried},
@@ -370,7 +387,7 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 					dials = append(dials, time.Since(start))
 					client := nativeVideoClient()
 					sessions = append(sessions, client)
-					if tc.largeMode {
+					if tc.declaredWidth != 0 {
 						camera := client.manifest.Sensors[0]
 						if tc.alternateMode {
 							// Same input, so the lower channel takes precedence.
@@ -379,7 +396,7 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 							client.manifest.Sensors = append(client.manifest.Sensors, camera)
 						}
 						v := camera.GetVideo()
-						v.Width, v.Height = 4097, 2160
+						v.Width, v.Height = tc.declaredWidth, 2160
 					}
 					if tc.generic {
 						// An unaccepted periodic channel must not change the event-only case.
@@ -399,7 +416,12 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 						if tc.firstPicture != nil && len(sessions) == 1 {
 							first := wholeFrame(1, 1)
 							first.Payload = tc.firstPicture
-							if tc.crossing {
+							if tc.periodicSibling {
+								sibling := wholeFrame(3, 1)
+								sibling.Payload = []byte{1}
+								client.send(sibling)
+								time.AfterFunc(500*time.Millisecond, func() { client.send(first) })
+							} else if tc.crossing {
 								second := wholeFrame(1, 2)
 								second.Payload = tc.firstPicture
 								time.AfterFunc(12500*time.Millisecond, func() { client.send(first) })
@@ -429,11 +451,18 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 							} else {
 								client.send(frame)
 							}
+							if id == 1 {
+								for i := 1; i <= tc.morePictures; i++ {
+									next := wholeFrame(id, uint32(2+i))
+									next.Payload = frame.Payload
+									time.AfterFunc(time.Duration(i)*time.Second, func() { client.send(next) })
+								}
+							}
 						}
 					}
 					return &wendycomTransport{logger: zap.NewNop(), sourcePrincipalURI: pair.SourcePrincipalURI,
 						connect: func(ctx context.Context) (wendycomClient, error) {
-							var setup time.Duration
+							setup := tc.retrySetup
 							if len(sessions) == 1 {
 								setup = tc.setup
 							} else if tc.mixed && len(sessions) == 2 {
@@ -494,25 +523,34 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 				}
 				wantSamples := 0
 				if tc.sendOn > 0 {
-					wantSamples = 1
-					if tc.mixed || tc.periodicSibling {
+					wantSamples = 1 + tc.morePictures
+					if tc.mixed {
 						wantSamples = 2
 					}
 				}
 				if tc.manifestOnly && opened != len(sessions)-1 {
 					t.Errorf("opened %d camera writers for %d sessions including the early manifest", opened, len(sessions))
 				}
-				if (tc.largeMode || tc.validPicture != nil) && tc.sendOn > 0 {
+				if (tc.declaredWidth != 0 || tc.validPicture != nil) && tc.sendOn > 0 {
 					wantFirst := tc.want[tc.sendOn-1]
 					if tc.sendOn == 1 {
 						wantFirst += tc.setup
+					} else {
+						wantFirst += tc.retrySetup
 					}
 					if got := camera.first.Sub(start); got != wantFirst {
 						t.Errorf("first picture at %v, want %v", got, wantFirst)
 					}
 				}
-				if tc.periodicSibling && (len(sink.frames) != 1 || sink.released != 1) {
-					t.Error("generic sibling mounted outside the ordinary subscription")
+				if tc.periodicSibling {
+					wantMounts := len(sessions)
+					if tc.manifestOnly {
+						wantMounts--
+					}
+					if len(sink.frames) != wantMounts || sink.released != wantMounts {
+						t.Errorf("generic sibling frames %v, releases %d, want %d", sink.frames, sink.released, wantMounts)
+					}
+					wantSamples += wantMounts
 				}
 				if !slices.Equal(dials, tc.want) || camera.frames+len(sink.frames) != wantSamples || sup.IsPairingConnected(p) {
 					t.Fatalf("dials %v, camera frames %d, generic samples %v", dials, camera.frames, sink.frames)
