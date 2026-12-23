@@ -1030,7 +1030,7 @@ func connectPickedLANDevice(ctx context.Context, d *models.DiscoveredDevice, add
 		return connectAgentAtAddressKeyed(ctx, addr, pinKey, func() bool { return mtls }, candidates...)
 	}
 	conn, err := dial()
-	if err != nil && monitoringPickerTimeout(ctx) == 0 {
+	if err != nil && monitoringPickerTimeout(ctx) == 0 && !stopConnectionRecovery(err) {
 		// A picked device that rejects our certificate gets the same clock
 		// recovery as a named one: before this, a device chosen in the picker
 		// went straight to "TLS authentication failed" with no time proof.
@@ -1042,7 +1042,7 @@ func connectPickedLANDevice(ctx context.Context, d *models.DiscoveredDevice, add
 		conn, err = recoverRejectedHandshake(ctx, recoveryDeviceName(pinKey, addr), err, dial)
 	}
 	if err != nil {
-		// An authentication refusal must not retry a discovery-selected peer
+		// A profile read failure or authentication refusal must not retry a peer
 		// over a different transport. BLE independently requires its saved
 		// selected-name binding too.
 		if agentdial.BlocksUnauthenticatedFallback(err) {

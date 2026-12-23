@@ -630,3 +630,47 @@ func TestSignedOutUSBConnectionIsUnverifiedPlaintext(t *testing.T) {
 		t.Fatalf("unverified plaintext = %v, err = %v; want the mark a signed-in CLI leaves", conn.UnverifiedPlaintext(), err)
 	}
 }
+
+func TestProfileReadFailureStopsTransportFallback(t *testing.T) {
+	locked := errors.New("profile locked")
+	for _, tc := range []struct {
+		name            string
+		pinErr, certErr error
+	}{
+		{"saved identity", locked, nil},
+		{"credentials", nil, locked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := stubUSBOnlyDevice(t, &config.Config{}, errors.New("offline"), "board", assetObs("42"))
+			// Keep the fixture's discovery and USB spies, but exercise the real
+			// dialer so both profile reads produce their normal wrapped errors.
+			cliDial.DialTarget = cliDial.Dial
+			oldLoad, oldCerts := cliDial.LoadPinConfig, cliDial.StoredCertificates
+			t.Cleanup(func() {
+				cliDial.LoadPinConfig, cliDial.StoredCertificates = oldLoad, oldCerts
+			})
+			cliDial.LoadPinConfig = func() (*config.Config, error) { return &config.Config{}, tc.pinErr }
+			cliDial.StoredCertificates = func() ([]config.CertificateInfo, error) { return nil, tc.certErr }
+
+			deviceFlag = "board.local"
+			lan := &models.LANDevice{Hostname: deviceFlag, IPAddress: "192.0.2.1", Port: 50051}
+			row := &models.DiscoveredDevice{LAN: lan, Bluetooth: &models.BluetoothDevice{DisplayName: "board"}}
+			sel, err := connectPickedLANDevice(t.Context(), row, preferredLANAddress(*lan), true)
+			if sel != nil || !errors.Is(err, locked) {
+				t.Fatalf("picker returned %+v, %v, want no selection and profile error", sel, err)
+			}
+
+			sel, err = resolveUSBOnlyDevice()
+			if sel != nil || !errors.Is(err, locked) {
+				t.Fatalf("resolveTarget returned %+v, %v, want no selection and profile error", sel, err)
+			}
+			conn, err := connectToAgent(t.Context(), NonInteractive())
+			if conn != nil || !errors.Is(err, locked) {
+				t.Fatalf("connectToAgent returned %v, %v, want no connection and profile error", conn, err)
+			}
+			if d.usbLookups != 0 {
+				t.Errorf("USB fallback consulted %d times after profile failure", d.usbLookups)
+			}
+		})
+	}
+}

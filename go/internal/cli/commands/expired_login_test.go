@@ -427,3 +427,27 @@ func TestRenewExpiredLoginRefusesASessionWithoutRefreshToken(t *testing.T) {
 		t.Fatal("renewal of a non-OAuth login succeeded")
 	}
 }
+
+func TestRenewExpiredLoginRejectsReplacedIssuer(t *testing.T) {
+	cfg, _ := meshReportConfig(t, "default")
+	login := agentdial.ExpiredLoginForTenant(meshTenant, storedCerts(cfg), time.Now())
+	if login == nil || !login.Renewable {
+		t.Fatalf("expected a renewable expired login, got %+v", login)
+	}
+
+	// Another process replaced the login under the same name and tenant
+	// between the failed handshake and the CLI's renewal attempt.
+	cfg.Auth[0].OAuthIssuer = "https://other.example/issuer"
+	if err := config.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	oldRefresh := refreshCertsForAuthFn
+	t.Cleanup(func() { refreshCertsForAuthFn = oldRefresh })
+	refreshCertsForAuthFn = func(context.Context, *config.AuthConfig) error {
+		t.Fatal("refreshed the replacement login")
+		return nil
+	}
+	if err := renewExpiredLogin(t.Context(), login); err == nil {
+		t.Fatal("accepted a replacement login under the original name")
+	}
+}
