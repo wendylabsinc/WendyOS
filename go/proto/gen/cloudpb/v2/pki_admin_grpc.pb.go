@@ -20,6 +20,8 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
+	PKIAdminService_ListPendingDeviceRecoveries_FullMethodName = "/wendycloud.v2.PKIAdminService/ListPendingDeviceRecoveries"
+	PKIAdminService_DecideDeviceRecovery_FullMethodName        = "/wendycloud.v2.PKIAdminService/DecideDeviceRecovery"
 	PKIAdminService_ListIssuedCertificates_FullMethodName      = "/wendycloud.v2.PKIAdminService/ListIssuedCertificates"
 	PKIAdminService_GetIssuedCertificate_FullMethodName        = "/wendycloud.v2.PKIAdminService/GetIssuedCertificate"
 	PKIAdminService_RevokeIssuedCertificate_FullMethodName     = "/wendycloud.v2.PKIAdminService/RevokeIssuedCertificate"
@@ -72,6 +74,13 @@ const (
 // and the operator's own pki-core artifact (enrollment request, over-duration
 // request/approval/pickup JWS) stays a field of the signed payload.
 type PKIAdminServiceClient interface {
+	// D14. Gate: device:enroll for an existing device. No grant material or
+	// public key returned to the console.
+	ListPendingDeviceRecoveries(ctx context.Context, in *ListPendingDeviceRecoveriesRequest, opts ...grpc.CallOption) (*ListPendingDeviceRecoveriesResponse, error)
+	// Signed, op approve_device_recovery or deny_device_recovery. The management
+	// request binds the device principal and pending_request_id. Gate: device:enroll.
+	// Signed; payload_type "wendycloud.v2.DecideDeviceRecoveryRequest".
+	DecideDeviceRecovery(ctx context.Context, in *SignedRequest, opts ...grpc.CallOption) (*pkicorepb.DecideDeviceRecoveryResponse, error)
 	// Tenant-wide certificate inventory. Gate: `pki:cert-list`. Signed, op
 	// "list_cert_metadata".
 	// Signed; payload_type "wendycloud.v2.ListIssuedCertificatesRequest".
@@ -152,6 +161,26 @@ type pKIAdminServiceClient struct {
 
 func NewPKIAdminServiceClient(cc grpc.ClientConnInterface) PKIAdminServiceClient {
 	return &pKIAdminServiceClient{cc}
+}
+
+func (c *pKIAdminServiceClient) ListPendingDeviceRecoveries(ctx context.Context, in *ListPendingDeviceRecoveriesRequest, opts ...grpc.CallOption) (*ListPendingDeviceRecoveriesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListPendingDeviceRecoveriesResponse)
+	err := c.cc.Invoke(ctx, PKIAdminService_ListPendingDeviceRecoveries_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pKIAdminServiceClient) DecideDeviceRecovery(ctx context.Context, in *SignedRequest, opts ...grpc.CallOption) (*pkicorepb.DecideDeviceRecoveryResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(pkicorepb.DecideDeviceRecoveryResponse)
+	err := c.cc.Invoke(ctx, PKIAdminService_DecideDeviceRecovery_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *pKIAdminServiceClient) ListIssuedCertificates(ctx context.Context, in *SignedRequest, opts ...grpc.CallOption) (*pkicorepb.ListCertMetadataResponse, error) {
@@ -402,6 +431,13 @@ func (c *pKIAdminServiceClient) OffboardTenant(ctx context.Context, in *SignedRe
 // and the operator's own pki-core artifact (enrollment request, over-duration
 // request/approval/pickup JWS) stays a field of the signed payload.
 type PKIAdminServiceServer interface {
+	// D14. Gate: device:enroll for an existing device. No grant material or
+	// public key returned to the console.
+	ListPendingDeviceRecoveries(context.Context, *ListPendingDeviceRecoveriesRequest) (*ListPendingDeviceRecoveriesResponse, error)
+	// Signed, op approve_device_recovery or deny_device_recovery. The management
+	// request binds the device principal and pending_request_id. Gate: device:enroll.
+	// Signed; payload_type "wendycloud.v2.DecideDeviceRecoveryRequest".
+	DecideDeviceRecovery(context.Context, *SignedRequest) (*pkicorepb.DecideDeviceRecoveryResponse, error)
 	// Tenant-wide certificate inventory. Gate: `pki:cert-list`. Signed, op
 	// "list_cert_metadata".
 	// Signed; payload_type "wendycloud.v2.ListIssuedCertificatesRequest".
@@ -484,6 +520,12 @@ type PKIAdminServiceServer interface {
 // pointer dereference when methods are called.
 type UnimplementedPKIAdminServiceServer struct{}
 
+func (UnimplementedPKIAdminServiceServer) ListPendingDeviceRecoveries(context.Context, *ListPendingDeviceRecoveriesRequest) (*ListPendingDeviceRecoveriesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListPendingDeviceRecoveries not implemented")
+}
+func (UnimplementedPKIAdminServiceServer) DecideDeviceRecovery(context.Context, *SignedRequest) (*pkicorepb.DecideDeviceRecoveryResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DecideDeviceRecovery not implemented")
+}
 func (UnimplementedPKIAdminServiceServer) ListIssuedCertificates(context.Context, *SignedRequest) (*pkicorepb.ListCertMetadataResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListIssuedCertificates not implemented")
 }
@@ -566,6 +608,42 @@ func RegisterPKIAdminServiceServer(s grpc.ServiceRegistrar, srv PKIAdminServiceS
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&PKIAdminService_ServiceDesc, srv)
+}
+
+func _PKIAdminService_ListPendingDeviceRecoveries_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListPendingDeviceRecoveriesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PKIAdminServiceServer).ListPendingDeviceRecoveries(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PKIAdminService_ListPendingDeviceRecoveries_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PKIAdminServiceServer).ListPendingDeviceRecoveries(ctx, req.(*ListPendingDeviceRecoveriesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PKIAdminService_DecideDeviceRecovery_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SignedRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PKIAdminServiceServer).DecideDeviceRecovery(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PKIAdminService_DecideDeviceRecovery_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PKIAdminServiceServer).DecideDeviceRecovery(ctx, req.(*SignedRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _PKIAdminService_ListIssuedCertificates_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -946,6 +1024,14 @@ var PKIAdminService_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "wendycloud.v2.PKIAdminService",
 	HandlerType: (*PKIAdminServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "ListPendingDeviceRecoveries",
+			Handler:    _PKIAdminService_ListPendingDeviceRecoveries_Handler,
+		},
+		{
+			MethodName: "DecideDeviceRecovery",
+			Handler:    _PKIAdminService_DecideDeviceRecovery_Handler,
+		},
 		{
 			MethodName: "ListIssuedCertificates",
 			Handler:    _PKIAdminService_ListIssuedCertificates_Handler,

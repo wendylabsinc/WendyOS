@@ -403,9 +403,12 @@ func TestOSUpdateDeviceTypePickerReadsOnlyTheChosenBoardsManifest(t *testing.T) 
 		return "raspberry-pi-5", nil
 	})
 
-	var url string
+	var url, key string
 	var err error
-	warning := captureStderr(t, func() { url, err = pickDeviceTypeAndGetLatestOTA("", false) })
+	warning := captureStderr(t, func() { url, key, err = pickDeviceTypeAndGetLatestOTA("", false) })
+	if key != "1.0.0" {
+		t.Fatalf("picked manifest key = %q", key)
+	}
 	if err != nil || url != gcsBaseURL+"/pi5/1.0.0.wendy" {
 		t.Fatalf("got %q, %v; want the Raspberry Pi 5 update", url, err)
 	}

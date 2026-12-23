@@ -48,6 +48,8 @@ type deviceVersion struct {
 	Checksum               string `json:"checksum"`
 	IsLatest               bool   `json:"is_latest"`
 	IsNightly              bool   `json:"is_nightly"`
+	OTACommit              string `json:"ota_commit"`
+	NVMEOTACommit          string `json:"nvme_ota_commit"`
 	OTAUpdatePath          string `json:"ota_update_path"`
 	OTAUpdateChecksum      string `json:"ota_update_checksum"`
 	OTAUpdateSizeBytes     int64  `json:"ota_update_size_bytes"`
@@ -583,18 +585,23 @@ func resolveTriple(v deviceVersion, storage string) imageTriple {
 	return imageTriple{v.Path, v.SizeBytes, v.BmapPath, v.ZstPath}
 }
 
-func getOTAUpdateURL(dm *deviceManifest, ver string, storageMedium string) (string, error) {
+func getOTAUpdateURL(dm *deviceManifest, ver, storageMedium string) (string, error) {
+	url, _, err := getOTAArtifact(dm, ver, storageMedium)
+	return url, err
+}
+
+func getOTAArtifact(dm *deviceManifest, ver string, storageMedium string) (url, commit string, err error) {
 	v, ok := dm.Versions[ver]
 	if !ok {
-		return "", fmt.Errorf("version %s not found in device manifest", ver)
+		return "", "", fmt.Errorf("version %s not found in device manifest", ver)
 	}
 	if storageMedium == "nvme" && v.NVMEOTAUpdatePath != "" {
-		return gcsBaseURL + "/" + v.NVMEOTAUpdatePath, nil
+		return gcsBaseURL + "/" + v.NVMEOTAUpdatePath, v.NVMEOTACommit, nil
 	}
 	if v.OTAUpdatePath == "" {
-		return "", fmt.Errorf("version %s has no OTA update artifact", ver)
+		return "", "", fmt.Errorf("version %s has no OTA update artifact", ver)
 	}
-	return gcsBaseURL + "/" + v.OTAUpdatePath, nil
+	return gcsBaseURL + "/" + v.OTAUpdatePath, v.OTACommit, nil
 }
 
 // getLatestOTAInfoForDeviceType fetches the manifest and returns the OTA artifact
@@ -639,32 +646,45 @@ func getLatestOTAInfoForDeviceTypeContext(ctx context.Context, deviceType string
 	return u, latest, nil
 }
 
+// resolveOTA selects the artifact and expected revision in one lookup.
+// A PR can reuse the same label across multiple revisions.
+func resolveOTA(pr int, deviceType, storageMedium string, nightly bool) (url, key, commit string, err error) {
+	if deviceType == "" {
+		return "", "", "", fmt.Errorf("device type not reported")
+	}
+	if pr > 0 {
+		return getPROTAInfoForDeviceType(pr, deviceType, storageMedium)
+	}
+	url, key, err = getLatestOTAInfoForDeviceType(deviceType, storageMedium, nightly)
+	return url, key, "", err
+}
+
 // getPROTAInfoForDeviceType mirrors getLatestOTAInfoForDeviceType but resolves
 // against a PR build's manifest (fetchPRMainManifest) instead of the master
 // manifest. It selects the PR device's Latest version, falling back to
 // LatestNightly when the PR only published a nightly-style build.
-func getPROTAInfoForDeviceType(pr int, deviceType, storageMedium string) (artifactURL, version string, err error) {
+func getPROTAInfoForDeviceType(pr int, deviceType, storageMedium string) (artifactURL, version, commit string, err error) {
 	main, err := fetchPRMainManifest(pr)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	dev, ok := main.Devices[deviceType]
 	if !ok || dev.ManifestPath == "" {
-		return "", "", fmt.Errorf("device type %q not built by PR %d", deviceType, pr)
+		return "", "", "", fmt.Errorf("device type %q not built by PR %d", deviceType, pr)
 	}
 	dm, err := fetchDeviceManifest(dev.ManifestPath)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	ver := prDeviceVersion(dev)
 	if ver == "" {
-		return "", "", fmt.Errorf("no version for %q in PR %d", deviceType, pr)
+		return "", "", "", fmt.Errorf("no version for %q in PR %d", deviceType, pr)
 	}
-	u, err := getOTAUpdateURL(dm, ver, storageMedium)
+	u, commit, err := getOTAArtifact(dm, ver, storageMedium)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	return u, ver, nil
+	return u, ver, commit, nil
 }
 
 // thorDeviceType is the manifest key / --device-type for the AGX Thor.

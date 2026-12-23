@@ -50,11 +50,11 @@ Hosts that are not WendyOS OTA targets — including macOS, Windows, unknown pla
 4. **Re-query version** — query the agent's version again after the agent update.
 5. **Validate OTA support** — confirm the device advertises the `wendyos-update` featureset.
 6. **Resolve artifact** — if no artifact or URL was provided, look up the latest OTA artifact for the device's reported `device_type`. If the device type is missing or not recognized, shows a warning and prompts the user to select the correct device type.
-7. **Check current version** — if the device is already at the latest version, exits without updating.
+7. **Check current version** — if the device is already at the latest version, exits without updating. Without `--nightly` or `--pr`, a nightly or PR build of the latest release (or an older one) is not current: the release replaces it, and a nightly agent then goes back to the release.
 8. **Stack-mismatch check** — if the resolved artifact is a `.wendy` file and the device does not advertise the `wendyos-update` featureset, exit non-zero with an explanation that a reflash is required. Skipped only when the device was already reported current in step 7.
 9. **Stream update** — instruct the agent to apply the update, which runs `wendyos-update install` and streams progress to the terminal. The agent then reboots into the updated OS.
 10. **Wait for reboot** — poll the device until it is reachable again (up to 10 minutes, enough for a rollback's second reboot).
-11. **Report the outcome** — query the device for the post-update commit/rollback verdict and print it. The command exits non-zero when the update was rolled back.
+11. **Report the outcome** — query the device for the post-update commit/rollback verdict and print it. The command exits non-zero when the update was rolled back or the device reports another build than the one installed.
 
 ---
 
@@ -142,8 +142,8 @@ Reason: wendyos-update commit failed: exit status 4 (platform verify: ESRT statu
 Engine status (wendyos-update):
   Connector:    tegrauefi
   Booted slot:  A
-* slot A health=good distro=WendyOS-x.y.z
-  slot B health=trial distro=WendyOS-x.y.z retries=0
+* slot A health=good distro=WendyOS-x.y.z build=x.y.z
+  slot B health=trial distro=WendyOS-x.y.z build=nightly-<timestamp> retries=0
   Diagnostics (raw):
     RootfsStatusSlotA = 0x01
     RootfsStatusSlotB = 0x00
@@ -197,6 +197,8 @@ PR #123. PR images are **debug builds**: SSH is enabled, root login is
 passwordless, and the serial console is active. They are for testing the PR on
 hardware — **never install a PR image on a production device.** Artifacts are
 deleted when the PR is closed.
+
+When the CLI waits for reboot, it checks the running image against the full Builder commit if the PR manifest supplies one. A missing or different commit fails verification. Older manifests only support a build label check. The CLI uses labels from the image’s `BUILD_ID` for update decisions because the shared `/etc/issue` banner can describe a previous image. Older agents that cannot identify the label source fall back to OS version comparisons.
 
 `--pr` is supported for Linux disk-image devices (Raspberry Pi, Jetson Orin
 Nano, Jetson AGX Orin) with OTA support. It is not supported for Jetson AGX
