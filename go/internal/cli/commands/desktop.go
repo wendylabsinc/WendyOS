@@ -83,7 +83,7 @@ func DesktopConnect(ctx context.Context, selector string) (*grpcclient.AgentConn
 	if os.Getenv("WENDY_AGENT_SOCKET") == "" && desktopPinnedLAN(ctx, selector) {
 		return DesktopConnectSecureLAN(ctx, mcpStartupAddress(selector))
 	}
-	return connectMCPDevice(ctx, selector)
+	return connectMCPDevice(nativeDialContext(ctx), selector)
 }
 
 type cloudTunnelOnlyKey struct{}

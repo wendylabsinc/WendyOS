@@ -2825,7 +2825,7 @@ func dialAgentLadderWithCerts(ctx context.Context, target dialTarget, allCerts [
 	// first RPC — walking here would spend dials that cannot report which of them
 	// actually worked. The authenticated walk above is where reachability gets
 	// established; cacheFastPathReachable is what proves a plaintext one.
-	if local.keyErr != nil && !errors.Is(local.keyErr, fs.ErrNotExist) && !jsonOutput {
+	if local.keyErr != nil && !errors.Is(local.keyErr, fs.ErrNotExist) && !isNativeDial(ctx) && !jsonOutput {
 		fmt.Fprintf(os.Stderr, "Warning: this computer's local key was not used: %v\n", local.keyErr)
 	}
 	conn, err := plaintextConnectFn(ctx, target.Addr)
