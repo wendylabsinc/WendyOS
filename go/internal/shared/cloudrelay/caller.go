@@ -196,15 +196,22 @@ func OpenTCP(ctx, authCtx context.Context, cloudConn *grpc.ClientConn, verifier 
 	if err != nil {
 		return nil, err
 	}
-	return rawSessionConn{Conn: conn, route: RouteOf(conn)}, nil
+	if RouteOf(conn) == RouteDirect {
+		return conn, nil
+	}
+	return rawSessionConn{conn.(*tcpSessionConn)}, nil
 }
 
-type rawSessionConn struct {
+// Preserve the historical write-side behavior for peers with unknown relay support.
+type rawSessionConn struct{ rawTCPConn }
+
+type rawTCPConn interface {
 	net.Conn
-	route Route
+	Route() Route
+	Done() <-chan struct{}
+	ObservePayloadSent(func())
+	cleanReadEnd() bool
 }
-
-func (c rawSessionConn) Route() Route { return c.route }
 
 // OpenTCPWithHalfClose also exposes CloseWrite. Use it for a device whose
 // authenticated GetAgentVersion advertises TCPHalfCloseFeature.

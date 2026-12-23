@@ -135,6 +135,32 @@ func TestDirectQUICFrames(t *testing.T) {
 			t.Fatalf("response after FIN: %q, %v", data, err)
 		}
 	})
+	t.Run("device half-closes before caller sends", func(t *testing.T) {
+		caller, agent, path := sessions(t)
+		joined := make(chan struct{})
+		defer close(joined)
+		attachDirectTestJoin(t, caller, path, time.Now().Add(time.Minute), joined)
+		conn := caller.Conn().(*tcpSessionConn)
+		defer conn.Close()
+		if err := agent.Send([]byte("device first"), true); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := io.ReadAll(conn); err != nil || string(got) != "device first" {
+			t.Fatalf("caller read %q, %v", got, err)
+		}
+		if _, err := io.WriteString(conn, "caller after FIN"); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+		if data, half, err := agent.Recv(); string(data) != "caller after FIN" || half || err != nil {
+			t.Fatalf("agent read %q, half=%t, err=%v", data, half, err)
+		}
+		if _, half, err := agent.Recv(); !half || err != nil {
+			t.Fatalf("agent half-close: half=%t, err=%v", half, err)
+		}
+	})
 	t.Run("datagram", func(t *testing.T) {
 		caller, agent, _ := sessions(t)
 		send, recv := &DatagramSession{session: caller}, &DatagramSession{session: agent}

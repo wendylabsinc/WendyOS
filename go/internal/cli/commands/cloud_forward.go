@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -409,19 +408,6 @@ func forwardedVia(ctx context.Context, transport any) func() {
 	return func() { once.Do(func() { cliLogln("Tunnel route: %s", route) }) }
 }
 
-type forwardingWriter struct {
-	io.Writer
-	forwarded func()
-}
-
-func (w forwardingWriter) Write(p []byte) (int, error) {
-	n, err := w.Writer.Write(p)
-	if n > 0 {
-		w.forwarded()
-	}
-	return n, err
-}
-
 // serveTCPForward accepts connections on ln until ctx ends and relays each one
 // through its own tunnel connection from dial. It closes ln when ctx ends and
 // then returns nil; any other accept failure is returned. A failed dial drops
@@ -515,69 +501,7 @@ func serveTunnelConn(ctx context.Context, tcpConn net.Conn, brokerConn *grpc.Cli
 	relayTunnel(ctx, tcpConn, tunnelConn)
 }
 
-// relayTunnel copies between a forwarded local connection and its tunnel
-// until the tunnel's side ends or ctx does. Forward local EOF as a half-close
-// when the tunnel supports it, keeping the response path open. The tunnel
-// ending does: nothing more can come back, and a tunnel whose device side has
-// ended takes nothing more either, so the local connection is closed at once
-// rather than left open until its client gives up waiting.
-//
-// It reports whether the relay ended the way it does when nothing answers on
-// the device: the tunnel ended cleanly, without a byte from the device, while
-// the local client was still connected.
-func relayTunnel(ctx context.Context, tcpConn, tunnelConn io.ReadWriteCloser) (unanswered bool) {
-	defer tcpConn.Close()
-	defer tunnelConn.Close()
-	local := &endNotingReader{Reader: tcpConn}
-	var toDevice, toClient io.Writer = tunnelConn, tcpConn
-	if forwarded := forwardedVia(ctx, tunnelConn); forwarded != nil {
-		toDevice = forwardingWriter{Writer: toDevice, forwarded: forwarded}
-		toClient = forwardingWriter{Writer: toClient, forwarded: forwarded}
-	}
-	clientFailed := make(chan struct{}, 1)
-	go func() {
-		_, err := io.Copy(toDevice, local)
-		if half, ok := tunnelConn.(interface{ CloseWrite() error }); ok {
-			if err == nil {
-				err = half.CloseWrite()
-			}
-			// Let the return path report tunnel write failures. A device
-			// closing its port can also make the uplink write fail.
-			if err != nil && local.ended.Load() {
-				clientFailed <- struct{}{}
-			}
-		}
-	}()
-	type copied struct {
-		n   int64
-		err error
-	}
-	fromTunnel := make(chan copied, 1)
-	go func() {
-		n, err := io.Copy(toClient, tunnelConn)
-		fromTunnel <- copied{n, err}
-	}()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-clientFailed:
-		return false
-	case c := <-fromTunnel:
-		// A tunnel that ctx ended also reads as a clean end.
-		return c.n == 0 && c.err == nil && !local.ended.Load() && ctx.Err() == nil
-	}
-}
-
-// endNotingReader notes when its source has ended, by EOF or by an error.
-type endNotingReader struct {
-	io.Reader
-	ended atomic.Bool
-}
-
-func (r *endNotingReader) Read(p []byte) (int, error) {
-	n, err := r.Reader.Read(p)
-	if err != nil {
-		r.ended.Store(true)
-	}
-	return n, err
+// relayTunnel preserves directional EOF and reports an unanswered device close.
+func relayTunnel(ctx context.Context, tcpConn, tunnelConn io.ReadWriteCloser) bool {
+	return cloudrelay.ForwardTCP(ctx, tcpConn, tunnelConn, forwardedVia(ctx, tunnelConn))
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/relaypb"
@@ -210,28 +211,36 @@ func (s *Session) Recv() ([]byte, bool, error) {
 	return nil, false, fmt.Errorf("invalid TCP relay frame")
 }
 
-// Conn adapts the admitted byte stream to net.Conn. CloseWrite sends a relay
-// half-close while keeping the response path open. A full close or the device
-// ending its response closes the owned gRPC connection.
+// Conn adapts the admitted byte stream to net.Conn with independent EOFs.
 func (s *Session) Conn() net.Conn {
 	reader, toLocal := net.Pipe()
 	writer, fromLocal := net.Pipe()
+	conn := &tcpSessionConn{Conn: reader, writer: writer, done: make(chan struct{}), writeDone: make(chan struct{}), route: s.route()}
 	var once sync.Once
-	closeSession := func() {
+	conn.closeSession = func() {
 		once.Do(func() {
+			close(conn.done)
 			_ = toLocal.Close()
 			_ = fromLocal.Close()
 			_ = s.Close()
 		})
 	}
-	stop := context.AfterFunc(s.ctx, closeSession)
+	stop := context.AfterFunc(s.ctx, conn.closeSession)
 	go func() {
-		defer closeSession()
+		defer conn.closeSession()
 		defer stop()
 		for {
 			b, half, err := s.Recv()
-			if err != nil || half {
+			if err != nil {
+				if err == io.EOF && s.ctx.Err() == nil {
+					conn.cleanEnd.Store(true)
+				}
 				return
+			}
+			if half {
+				_ = toLocal.Close()
+				// Keep watching for the join to end while the caller can still write.
+				continue
 			}
 			if _, err = toLocal.Write(b); err != nil {
 				return
@@ -239,35 +248,67 @@ func (s *Session) Conn() net.Conn {
 		}
 	}()
 	go func() {
+		defer close(conn.writeDone)
 		buf := make([]byte, 65536)
 		for {
 			n, err := fromLocal.Read(buf)
 			if err == io.EOF {
-				if err := s.Send(nil, true); err != nil {
-					closeSession()
+				conn.writeErr = s.Send(nil, true)
+				if conn.writeErr != nil {
+					conn.closeSession()
 				}
 				return
 			}
-			if err != nil || s.Send(buf[:n], false) != nil {
-				closeSession()
+			if err == nil {
+				err = s.Send(buf[:n], false)
+			}
+			if err != nil {
+				conn.writeErr = err
+				conn.closeSession()
 				return
+			}
+			if observe := conn.onPayloadSent.Load(); observe != nil {
+				(*observe)()
 			}
 		}
 	}()
-	return &tcpSessionConn{Conn: reader, writer: writer, closeSession: closeSession, route: s.route()}
+	return conn
 }
 
 // Separate pipes allow one direction to reach EOF without closing the other.
 type tcpSessionConn struct {
 	net.Conn
-	writer       net.Conn
-	closeSession func()
-	route        Route
+	writer        net.Conn
+	closeSession  func()
+	route         Route
+	done          chan struct{}
+	writeDone     chan struct{}
+	writeErr      error
+	onPayloadSent atomic.Pointer[func()]
+	cleanEnd      atomic.Bool
 }
 
 func (c *tcpSessionConn) Write(p []byte) (int, error) { return c.writer.Write(p) }
-func (c *tcpSessionConn) CloseWrite() error           { return c.writer.Close() }
-func (c *tcpSessionConn) Route() Route                { return c.route }
+func (c *tcpSessionConn) CloseWrite() error {
+	_ = c.writer.Close()
+	<-c.writeDone
+	return c.writeErr
+}
+func (c *tcpSessionConn) Route() Route                 { return c.route }
+func (c *tcpSessionConn) Done() <-chan struct{}        { return c.done }
+func (c *tcpSessionConn) ObservePayloadSent(fn func()) { c.onPayloadSent.Store(&fn) }
+func (c *tcpSessionConn) cleanReadEnd() bool           { return c.cleanEnd.Load() }
+
+func (c *tcpSessionConn) waitForForwardEnd(ctx context.Context, deviceFirst bool) {
+	if deviceFirst {
+		// In the reverse direction, closing the join would discard the final
+		// frames still queued for the device. Let the join's lifetime end them.
+		select {
+		case <-ctx.Done():
+		case <-c.done:
+		}
+	}
+}
 func (c *tcpSessionConn) SetWriteDeadline(t time.Time) error {
 	return c.writer.SetWriteDeadline(t)
 }

@@ -215,3 +215,34 @@ func TestRelayTunnelForwardsClientEOF(t *testing.T) {
 		})
 	}
 }
+
+func TestRelayTunnelForwardsDeviceEOF(t *testing.T) {
+	client, local := loopbackConn(t)
+	tunnel, device := loopbackConn(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	_ = client.SetDeadline(deadline)
+	_ = device.SetDeadline(deadline)
+	done := make(chan struct{})
+	go func() { defer close(done); relayTunnel(ctx, local, tunnel) }()
+	if _, err := io.WriteString(device, "device first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := device.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(client); err != nil || string(got) != "device first" {
+		t.Fatalf("client read %q, %v", got, err)
+	}
+	if _, err := io.WriteString(client, "client after EOF"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(device); err != nil || string(got) != "client after EOF" {
+		t.Fatalf("device read %q, %v", got, err)
+	}
+	<-done
+}

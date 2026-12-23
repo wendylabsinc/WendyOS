@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -153,30 +154,60 @@ func TestCloudTunnelForwardStopsOnMuxDenial(t *testing.T) {
 }
 
 func TestCloudTunnelReportsRouteAfterPayload(t *testing.T) {
-	ctx := context.WithValue(t.Context(), forwardRoutesKey{}, &forwardRoutes{})
-	direct := &fakeForwardRoute{route: cloudrelay.RouteDirect}
-	report := forwardedVia(ctx, direct)
-	out, stderr := captureBoth(t, func() {
-		w := forwardingWriter{Writer: io.Discard, forwarded: report}
-		_, _ = w.Write(nil)
-	})
-	if out != "" || stderr != "" {
-		t.Fatal("route reported without payload")
-	}
-	out, stderr = captureBoth(t, func() {
-		w := forwardingWriter{Writer: io.Discard, forwarded: report}
-		_, _ = w.Write([]byte("payload"))
-		_, _ = w.Write([]byte("more payload"))
-		forwardedVia(ctx, nil)()
-	})
-	if out != "" || strings.Count(stderr, "Tunnel route: direct") != 1 || strings.Count(stderr, "Tunnel route: relay") != 1 {
-		t.Fatalf("incorrect route output: stdout=%q stderr=%q", out, stderr)
+	for _, fail := range []bool{false, true} {
+		name := "sent"
+		if fail {
+			name = "first send failed"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			ctx = context.WithValue(ctx, forwardRoutesKey{}, &forwardRoutes{})
+			client, local := net.Pipe()
+			defer client.Close()
+			ended := make(chan struct{})
+			uplinkDone := make(chan struct{})
+			sent := make(chan string, 2)
+			tunnel := clouddefaults.PipeBrokerTunnel(
+				func() ([]byte, bool, error) { <-ended; return nil, false, io.EOF },
+				func(data []byte, _ bool) error {
+					sent <- string(data)
+					if fail {
+						return io.ErrClosedPipe
+					}
+					return nil
+				}, func() error { close(uplinkDone); return nil },
+			)
+			out, stderr := captureBoth(t, func() {
+				// Opening a tunnel and selecting its route produces no line.
+				_ = forwardedVia(ctx, tunnel)
+				done := make(chan struct{})
+				go func() { relayTunnel(ctx, local, tunnel); close(done) }()
+				if _, err := io.WriteString(client, "payload"); err != nil {
+					t.Error(err)
+				}
+				select {
+				case got := <-sent:
+					if got != "payload" {
+						t.Errorf("sent %q", got)
+					}
+				case <-ctx.Done():
+					t.Error("TCP send did not run")
+				}
+				close(ended)
+				<-done
+				<-uplinkDone
+			})
+			want := 1
+			if fail {
+				want = 0
+			}
+			if out != "" || strings.Count(stderr, "Tunnel route: relay") != want {
+				t.Fatalf("incorrect route output: stdout=%q stderr=%q", out, stderr)
+			}
+		})
 	}
 }
-
-type fakeForwardRoute struct{ route cloudrelay.Route }
-
-func (r *fakeForwardRoute) Route() cloudrelay.Route { return r.route }
 
 // Near its relay's end the forward opens a new tunnel for new connections; it
 // keeps listening, a connection on the old tunnel keeps working, and the old

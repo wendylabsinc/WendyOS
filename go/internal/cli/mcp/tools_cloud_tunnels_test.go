@@ -105,3 +105,60 @@ func TestTunnelCleanupDoesNotRemoveReplacement(t *testing.T) {
 		t.Fatal("in-flight creation leaked a tunnel after shutdown")
 	}
 }
+
+func TestMCPTunnelPreservesDirectionalEOF(t *testing.T) {
+	for _, deviceFirst := range []bool{false, true} {
+		name := "client first"
+		if deviceFirst {
+			name = "device first"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			pair := func() (*net.TCPConn, net.Conn) {
+				t.Helper()
+				peer, err := net.Dial("tcp", ln.Addr().String())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = peer.Close() })
+				deadline, _ := ctx.Deadline()
+				_ = peer.SetDeadline(deadline)
+				accepted, err := ln.Accept()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return peer.(*net.TCPConn), accepted
+			}
+			client, local := pair()
+			device, tunnel := pair()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				mcpServeTunnelConn(ctx, local, func(context.Context) (net.Conn, error) { return tunnel, nil })
+			}()
+			first, second := client, device
+			if deviceFirst {
+				first, second = second, first
+			}
+			for _, msg := range []string{"first payload", "after the opposite EOF"} {
+				if _, err := io.WriteString(first, msg); err != nil {
+					t.Fatal(err)
+				}
+				if err := first.CloseWrite(); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := io.ReadAll(second); err != nil || string(got) != msg {
+					t.Fatalf("read %q, %v; want %q and EOF", got, err, msg)
+				}
+				first, second = second, first
+			}
+			<-done
+		})
+	}
+}
