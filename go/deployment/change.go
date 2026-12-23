@@ -42,6 +42,7 @@ func (e *GrantError) Error() string { return fmt.Sprintf("%s: %v", e.Name, e.Err
 func (e *GrantError) Unwrap() error { return e.Err }
 
 type revision struct {
+	secrets         []*pb.SecretRef
 	release, config string
 	state           pb.Running
 	validity        time.Duration
@@ -67,7 +68,14 @@ func (op Client) Update(ctx context.Context, c Change, r *pb.UpdateDeploymentReq
 	if r == nil || r.GetOrganizationId() != op.OrganizationID || r.GetDeploymentId() != d.GetId() || r.GetExpectedRevision() != d.GetRevision() {
 		return nil, errors.New("update does not match the reviewed deployment revision")
 	}
-	want := revision{d.GetAppReleaseId(), d.GetConfigJson(), d.GetDesiredState(), d.GetValidity().AsDuration()}
+	secrets := d.GetSecrets()
+	if r.Secrets != nil {
+		secrets = r.GetSecrets().GetSecrets()
+	}
+	if len(secrets) != 0 && op.WrapSecrets == nil {
+		return nil, errSecrets
+	}
+	want := revision{secrets, d.GetAppReleaseId(), d.GetConfigJson(), d.GetDesiredState(), d.GetValidity().AsDuration()}
 	if r.AppReleaseId != nil {
 		want.release = r.GetAppReleaseId()
 	}
@@ -91,11 +99,14 @@ func (op Client) Rollback(ctx context.Context, c Change, r *pb.RollbackDeploymen
 		target.GetDeploymentId() != d.GetId() || r.GetToRevision() != target.GetRevision() || r.GetToRevision() < 1 || r.GetToRevision() >= d.GetRevision() || target.GetAppReleaseId() == "" {
 		return nil, errors.New("rollback does not match the reviewed deployment revisions")
 	}
-	want := revision{target.GetAppReleaseId(), target.GetConfigJson(), target.GetDesiredState(), target.GetValidity().AsDuration()}
+	if len(target.GetSecrets()) != 0 && op.WrapSecrets == nil {
+		return nil, errSecrets
+	}
+	want := revision{target.GetSecrets(), target.GetAppReleaseId(), target.GetConfigJson(), target.GetDesiredState(), target.GetValidity().AsDuration()}
 	if r.Validity != nil {
 		want.validity = r.GetValidity().AsDuration()
 	}
-	return op.change(ctx, c, pb.DeploymentService_RollbackDeployment_FullMethodName, r, want, false)
+	return op.change(ctx, c, pb.DeploymentService_RollbackDeployment_FullMethodName, r, want, len(d.GetSecrets())+len(target.GetSecrets()) > 0)
 }
 
 func (op Client) change(ctx context.Context, c Change, method string, req proto.Message, want revision, mustAssign bool) (*pb.Deployment, error) {
@@ -104,7 +115,7 @@ func (op Client) change(ctx context.Context, c Change, method string, req proto.
 		return nil, err
 	}
 	remove := op.uris(c.Remove)
-	approval := Approval{AppID: d.GetAppId(), Remove: remove, Required: maps.Clone(remove), Moves: map[string]string{}}
+	approval := Approval{AppID: d.GetAppId(), Assign: op.uris(c.Assign), Remove: remove, Required: maps.Clone(remove), Moves: map[string]string{}}
 	var prepared PreparedGrant
 	if len(c.Assign) > 0 {
 		if c.Prepare == nil {
@@ -146,6 +157,9 @@ func (op Client) change(ctx context.Context, c Change, method string, req proto.
 	n := resp.GetDeployment()
 	if !op.next(d, n) || n.GetRemovedAt() != nil || n.GetAppReleaseId() != want.release || n.GetConfigJson() != want.config || n.GetDesiredState() != want.state {
 		return nil, fmt.Errorf("Cloud recorded a change of %s that differs from the one asked for; nothing was sent to devices", d.GetName())
+	}
+	if !sameSecrets(n.GetSecrets(), want.secrets) {
+		return n, errors.New("Cloud recorded different deployment secrets")
 	}
 	approval.Deployment, approval.Revision = n, n.GetRevision()
 	if prepared.Store != nil {
@@ -217,6 +231,9 @@ func (op Client) Rotate(ctx context.Context, d *pb.Deployment, r Rotation) error
 	}
 	if d.GetId() != r.DeploymentID || d.GetAppId() != r.AppID || len(r.Devices) == 0 || r.Replace == nil {
 		return errors.New("rotation requires a matching deployment, named devices and key replacement policy")
+	}
+	if len(d.GetSecrets()) != 0 && op.WrapSecrets == nil {
+		return errSecrets
 	}
 	keys, err := op.recipients(ctx, r.Devices, r.Recipients)
 	if err != nil {

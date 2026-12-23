@@ -34,6 +34,7 @@ const (
 	Rejected
 	Offline
 	AwaitingInstruction
+	HeldForSecrets
 )
 
 // DeviceState ignores reports of earlier postbox entries and releases.
@@ -84,11 +85,18 @@ type Progress struct {
 	Reason   Reason
 }
 
+// Statement identifies an accepted instruction. Until Cloud delivers it,
+// only the signed correlation ID identifies a matching device report.
+type Statement struct {
+	Entry         int64
+	CorrelationID string
+}
+
 // WatchOptions.Sent limits progress to the given device URIs and postbox
 // entries. A nil map includes the whole deployment. Online is keyed by ID.
 type WatchOptions struct {
 	Online            map[string]bool
-	Sent              map[string]int64
+	Sent              map[string]Statement
 	Follow            bool
 	Timeout, Interval time.Duration
 	Changed           func(Progress)
@@ -128,7 +136,10 @@ func (op Client) Watch(ctx context.Context, d *cloudpb.Deployment, o WatchOption
 			}
 			delete(unreported, uri)
 			out.Total++
-			state, reason := DeviceState(r.GetState(), o.Online[id], entry)
+			state, reason := DeviceState(r.GetState(), o.Online[id], entry.Entry)
+			if wasSent && entry.Entry == 0 && (entry.CorrelationID == "" || r.GetState().GetCorrelationId() != entry.CorrelationID) {
+				state, reason = Waiting, HeldForSecrets
+			}
 			out.Counts[state]++
 			if state != Running && state != Installed && state != Failed {
 				out.Pending = append(out.Pending, r.GetAssetName())

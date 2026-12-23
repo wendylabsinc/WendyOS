@@ -17,6 +17,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/deploy"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectcheck"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
@@ -231,6 +232,17 @@ func (r *testRemote) Build(_ context.Context, dir, repo, file string, _, _ io.Wr
 func (r *testRemote) Close() error { r.closed = true; return nil }
 
 func TestRemoteSubsetCreateOnly(t *testing.T) {
+	cache := t.TempDir()
+	for _, env := range []string{"HOME", "XDG_CACHE_HOME", "LocalAppData"} {
+		t.Setenv(env, cache)
+	}
+	path := func(service, device string) string {
+		path, err := projectcheck.DeployFingerprintPath("group/svc/"+service, device)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
 	app := &appconfig.AppConfig{
 		AppID: "group", RestartPolicy: "unless-stopped", Env: map[string]string{"A": "app"},
 		Services: map[string]*appconfig.ServiceConfig{
@@ -241,6 +253,15 @@ func TestRemoteSubsetCreateOnly(t *testing.T) {
 	}
 	for _, fail := range []bool{false, true} {
 		a := &testAgent{}
+		// The old local layers remain on the device even after the remote
+		// builder replaces the tag. A later local build must ignore their record.
+		for name := range app.Services {
+			for _, device := range []string{"default", "other-device"} {
+				if err := os.WriteFile(path(name, device), []byte(`{"inputHash":"local","layerDiffIds":["sha256:old"]}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 		remote := &testRemote{failed: fail}
 		opts := testOptions()
 		opens := 0
@@ -252,6 +273,18 @@ func TestRemoteSubsetCreateOnly(t *testing.T) {
 			return remote, nil
 		}
 		result, err := Run(t.Context(), a.connection(), app, deploy.Request{ProjectPath: t.TempDir(), Service: "web"}, opts)
+		for name := range app.Services {
+			for _, device := range []string{"default", "other-device"} {
+				_, err := os.Stat(path(name, device))
+				if device == "default" && name != "other" {
+					if !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("stale fingerprint for %s after remote attempt (failed=%v): %v", name, fail, err)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 		slices.Sort(remote.repos)
 		if opens != 1 || !remote.closed || !slices.Equal(remote.repos, []string{"group-db", "group-web"}) {
 			t.Fatalf("remote session %+v", remote)

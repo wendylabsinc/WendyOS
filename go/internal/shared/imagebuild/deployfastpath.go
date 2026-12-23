@@ -16,6 +16,7 @@ import (
 
 	"github.com/distribution/reference"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectcheck"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectservices"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -121,41 +122,8 @@ func ComputeDeployDesiredHash(buildInputHash string, appCfg *appconfig.AppConfig
 	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// DeployFingerprintPath returns the on-disk location for an app+device
-// fingerprint. deviceKey identifies the target device (see deviceFingerprintKey).
-func DeployFingerprintPath(appID, deviceKey string) (string, error) {
-	cacheDir, err := os.UserCacheDir()
-	if err != nil {
-		return "", err
-	}
-	dir := filepath.Join(cacheDir, "wendy", "deploy")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	name := sanitizeCacheKey(appID) + "_" + sanitizeCacheKey(deviceKey) + ".json"
-	return filepath.Join(dir, name), nil
-}
-
-// sanitizeCacheKey makes a string safe to use as a filename component.
-func sanitizeCacheKey(s string) string {
-	s = strings.ToLower(s)
-	var b strings.Builder
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '.':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('_')
-		}
-	}
-	if b.Len() == 0 {
-		return "_"
-	}
-	return b.String()
-}
-
 func LoadDeployFingerprint(appID, deviceKey string) (*DeployFingerprint, bool) {
-	p, err := DeployFingerprintPath(appID, deviceKey)
+	p, err := projectcheck.DeployFingerprintPath(appID, deviceKey)
 	if err != nil {
 		return nil, false
 	}
@@ -174,7 +142,7 @@ func LoadDeployFingerprint(appID, deviceKey string) (*DeployFingerprint, bool) {
 }
 
 func SaveDeployFingerprint(appID, deviceKey string, fp DeployFingerprint) {
-	p, err := DeployFingerprintPath(appID, deviceKey)
+	p, err := projectcheck.DeployFingerprintPath(appID, deviceKey)
 	if err != nil {
 		return
 	}

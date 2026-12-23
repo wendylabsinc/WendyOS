@@ -3,7 +3,6 @@ package commands
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"time"
 
@@ -21,20 +20,6 @@ import (
 // without public keys share a fingerprint slot and occasionally rebuild).
 func deviceFingerprintKey(v *agentpb.GetAgentVersionResponse) string {
 	return projectcheck.DeviceFingerprintKey(v)
-}
-
-// removeDeployFingerprint forgets a previously verified deployment. Paths that
-// cannot report the content they delivered use this after a successful push so
-// a later run cannot authorize a skip from layer identities that describe the
-// image which preceded it.
-func removeDeployFingerprint(appID, deviceKey string) {
-	p, err := imagebuild.DeployFingerprintPath(appID, deviceKey)
-	if err != nil {
-		return
-	}
-	// Best-effort: failure to remove an optimization hint must not turn a
-	// successful deployment into a failed one.
-	_ = os.Remove(p)
 }
 
 // errBasesNotPinned means the Dockerfile builds FROM a mutable tag, so no

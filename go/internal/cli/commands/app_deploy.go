@@ -420,7 +420,7 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 		usageErrorf("Not confirmed. Add --yes to deploy without a terminal."), errors.New("nothing was deployed")); err != nil {
 		return err
 	}
-	op.sent = make(map[string]sentStatement) // Follow only the instructions sent by this deploy.
+	op.sent = make(map[string]deployment.Statement) // Follow only the instructions sent by this deploy.
 	d, sendErr := op.deploy(ctx, plan, manifest, contentKey, keys)
 	if d == nil {
 		return sendErr
@@ -428,7 +428,7 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 	if sendErr != nil {
 		sent := 0
 		for _, st := range op.sent {
-			if st.entry > 0 {
+			if st.Entry > 0 {
 				sent++
 			}
 		}
@@ -652,7 +652,7 @@ func emptyRequired(config string, required []string) (string, error) {
 // (above 0) has passed, which is an error naming the devices not done.
 // Ctrl-C leaves it: the deployment goes on. It returns how many devices
 // failed; whether that is a command failure is the caller's to say.
-func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, release string, online map[string]bool, sent map[string]int64, follow bool, timeout time.Duration, say func(string, ...any)) (int, error) {
+func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, release string, online map[string]bool, sent map[string]deployment.Statement, follow bool, timeout time.Duration, say func(string, ...any)) (int, error) {
 	summary, err := op.deployments().Watch(ctx, d, deployment.WatchOptions{
 		Online: online, Sent: sent, Follow: follow, Timeout: timeout, Interval: deployPoll,
 		Changed: func(p deployment.Progress) {
@@ -702,6 +702,8 @@ func deviceDetail(reason deployment.Reason) string {
 		return "The device refused this deployment. Check the device's log, then deploy again."
 	case deployment.Offline:
 		return "Offline. It installs the app when it comes back online."
+	case deployment.HeldForSecrets:
+		return heldDetail
 	case deployment.AwaitingInstruction:
 		return "Waiting for its instruction."
 	}
@@ -915,3 +917,5 @@ func (op *registryOp) showDeployment(ctx context.Context, appID, name string, ou
 	_, err = op.progress(ctx, d, release, online, nil, false, 0, say)
 	return err
 }
+
+const heldDetail = "Not sent yet: Cloud is waiting for the device to report that it supports secrets."
