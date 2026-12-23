@@ -1,7 +1,11 @@
 import Foundation
 import XCTest
 import Synchronization
+#if DEBUG
+@testable import WendyCamera
+#else
 import WendyCamera
+#endif
 
 final class AccountTests: XCTestCase {
     private var settings: Account.Settings {
@@ -17,16 +21,24 @@ final class AccountTests: XCTestCase {
         let account = try await Account(settings: settings)
         defer { account.close() }
         let redirect = try XCTUnwrap(URL(string: "https://orchard.example.invalid/auth/callback"))
-        let url = try await account.begin(email: "", redirect: redirect)
-        XCTAssertEqual(url.host, "identity.example.invalid")
-        XCTAssertEqual(url.path, "/authorize")
-        try await account.cancelLogin()
+        let first = try await account.begin(email: "", redirect: redirect)
+        XCTAssertEqual(first.url.host, "identity.example.invalid")
+        XCTAssertEqual(first.url.path, "/authorize")
+        try await account.cancelLogin(first)
         do {
-            _ = try await account.complete(callback: redirect)
+            _ = try await account.complete(first, callback: redirect)
             XCTFail("Cancelled login should reject completion")
         } catch is CameraError {}
-        _ = try await account.begin(email: "", redirect: redirect)
-        try await account.cancelLogin()
+        let second = try await account.begin(email: "", redirect: redirect)
+        try await account.cancelLogin(first)
+        do {
+            _ = try await account.complete(first, callback: redirect)
+            XCTFail("A stale callback must leave the current attempt intact")
+        } catch CameraError.closed {}
+        do {
+            _ = try await account.complete(second, callback: redirect)
+            XCTFail("Expected callback validation for the current attempt")
+        } catch CameraError.invalid {}
         try await account.signOut()
         do {
             _ = try await account.connect(asset: "camera")
@@ -38,6 +50,30 @@ final class AccountTests: XCTestCase {
             XCTFail("Closed account should reject login")
         } catch CameraError.closed {}
     }
+
+    #if DEBUG
+    @MainActor func testDroppedBeginOnlyDiscardsItsOwnAttempt() async throws {
+        let reply = try await Request(op: "account", settings: settings).run()
+        let handle = try XCTUnwrap(reply.handle)
+        defer { Request.close(handle) }
+        let redirect = try XCTUnwrap(URL(string: "https://orchard.example.invalid/auth/callback"))
+        let begin = Request(op: "begin", handle: handle, email: "", redirect: redirect)
+        let first = try await begin.run()
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await begin.discard(first)
+        }
+        await cancelled.value
+        let second = try await begin.run()
+        XCTAssertNotEqual(first.attempt, second.attempt)
+        await begin.discard(first)
+        do {
+            _ = try await begin.run()
+            XCTFail("Late cleanup discarded the newer login")
+        } catch CameraError.invalid {}
+        await begin.discard(second)
+    }
+    #endif
 
     @MainActor func testBrowserDismissalReleasesPendingAttempt() async throws {
         let account = try await Account(settings: settings)
@@ -63,8 +99,8 @@ final class AccountTests: XCTestCase {
             return try XCTUnwrap(query?.first { $0.name == "state" }?.value)
         }
         let first = try await account.begin(email: "", redirect: redirect)
-        let stale = try state(first)
-        try await account.cancelLogin()
+        let stale = try state(first.url)
+        try await account.cancelLogin(first)
         let base = redirect.absoluteString
         let reply = "code=unused&iss=https://identity.example.invalid/realms/test"
         let callbacks: [(String) -> String] = [
@@ -83,21 +119,37 @@ final class AccountTests: XCTestCase {
                 XCTFail("Accepted a rejected callback")
             } catch CameraError.invalid {}
         }
-        _ = try await account.begin(email: "", redirect: redirect)
-        try await account.cancelLogin()
+        let second = try await account.begin(email: "", redirect: redirect)
+        try await account.cancelLogin(second)
+    }
+
+    @MainActor func testSignOutDeletesLocalRecordEvenIfIssuerIsUnavailable() async throws {
+        let store = Store()
+        // A synthetic saved slot for a reserved, unreachable issuer.
+        let record = #"{"version":1,"issuer":"https://identity.example.invalid/realms/test","tokens":{"refresh_token":"unused"}}"#
+        store.record.withLock { $0 = Data(record.utf8) }
+        let account = try await Account(settings: settings, store: store)
+        defer { account.close() }
+        try await account.signOut()
+        XCTAssertNil(try store.load())
+        XCTAssertEqual(store.clears.withLock { $0 }, 1)
     }
 
     private final class Store: CredentialStore {
+        let record = Mutex<Data?>(nil)
         let loads = Mutex(0)
         let clears = Mutex(0)
         let unavailable = Mutex(false)
         func load() throws -> Data? {
             loads.withLock { $0 += 1 }
             if unavailable.withLock({ $0 }) { throw CameraError.storage }
-            return nil
+            return record.withLock { $0 }
         }
         func save(_ record: Data) throws { throw CameraError.storage }
-        func clear() throws { clears.withLock { $0 += 1 } }
+        func clear() throws {
+            clears.withLock { $0 += 1 }
+            record.withLock { $0 = nil }
+        }
     }
 
     @MainActor func testStoreLifetimeAndErrors() async throws {

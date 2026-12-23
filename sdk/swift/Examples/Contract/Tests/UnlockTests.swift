@@ -105,6 +105,45 @@ final class UnlockTests: XCTestCase {
         session.close()
     }
 
+    @MainActor func testSessionReleaseRetiresProtectedDeviceAndBlockedReader() async throws {
+        var session: CameraSession? = CameraSession()
+        let store = try ProtectedKeychain(settings: settings, slot: "test", policy: .userPresence)
+        let invalidated = Mutex(false)
+        let access = ForegroundUnlock(center: NotificationCenter(), active: { true }, authorize: {},
+                                      invalidate: { invalidated.withLock { $0 = true } })
+        let profile = try profile()
+        var retained: Account?
+        try await session?.unlock(settings: settings, store: store, access: access) { account in
+            retained = account
+            return profile
+        }
+        try await session?.connect(assetID: "blocked") {
+            try await Device.connect(tenant: "fixture", asset: "blocked", login: Data([1]))
+        }
+        let device = try XCTUnwrap(session?.snapshot.connection?.device)
+        let stream = try await device.open("front")
+        defer { stream.close() }
+        _ = try await stream.next()
+        let pending = Task { try await stream.next() }
+        try await Task.sleep(for: .milliseconds(100))
+        let start = ContinuousClock.now
+        session = nil
+        do {
+            _ = try await pending.value
+            XCTFail("A blocked read survived session teardown")
+        } catch is CameraError {}
+        XCTAssertLessThan(start.duration(to: .now), .seconds(2))
+        XCTAssertTrue(invalidated.withLock { $0 })
+        do {
+            _ = try await device.cameras()
+            XCTFail("A retained device survived session teardown")
+        } catch CameraError.closed {}
+        do {
+            _ = try await XCTUnwrap(retained).restore()
+            XCTFail("A retained account survived session teardown")
+        } catch CameraError.closed {}
+    }
+
     @MainActor func testBackgroundDuringUnlockRejectsLateSuccess() async throws {
         let session = CameraSession()
         let center = NotificationCenter()

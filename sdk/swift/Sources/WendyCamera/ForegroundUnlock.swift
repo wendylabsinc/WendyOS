@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 #if os(iOS)
 import UIKit
 #elseif os(macOS)
@@ -74,7 +75,7 @@ extension CameraSession {
     private let authorize: @MainActor () async throws -> Void
     private let invalidate: @Sendable () -> Void
     private let center: NotificationCenter
-    private var observer: (any NSObjectProtocol)?
+    private nonisolated let observer = Mutex<(any NSObjectProtocol)?>(nil)
 
     init(
         center: NotificationCenter = .default, active: @escaping () -> Bool,
@@ -89,8 +90,11 @@ extension CameraSession {
     func start(onBackground: @escaping @MainActor @Sendable () -> Void) async throws {
         try Task.checkCancellation()
         guard active() else { throw CameraError.locked }
-        observer = center.addObserver(forName: Self.background, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { onBackground() }
+        let name = Self.background
+        observer.withLock { token in
+            token = center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { onBackground() }
+            }
         }
         try await withTaskCancellationHandler {
             try await authorize()
@@ -99,9 +103,11 @@ extension CameraSession {
         } onCancel: { [invalidate] in invalidate() }
     }
 
-    func end() {
-        if let observer { center.removeObserver(observer) }
-        observer = nil
+    nonisolated func end() {
+        observer.withLock { token in
+            if let token { center.removeObserver(token) }
+            token = nil
+        }
         invalidate()
     }
 }

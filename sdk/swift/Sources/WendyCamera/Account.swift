@@ -186,54 +186,65 @@ public final class Account: Sendable {
     @MainActor
     public func signIn(email: String = "", redirect: URL,
                        present: (URL) async throws -> URL) async throws -> Profile {
-        let url = try await begin(email: email, redirect: redirect)
+        let attempt = try await begin(email: email, redirect: redirect)
         do {
             try Task.checkCancellation()
-            let callback = try await present(url)
+            let callback = try await present(attempt.url)
             try Task.checkCancellation()
-            return try await complete(callback: callback)
+            return try await complete(attempt, callback: callback)
         } catch {
-            try? await cancelLogin()
+            try? await cancelLogin(attempt)
             throw error
         }
     }
 
+    /// A browser login bound to the account that started it.
+    public struct LoginAttempt: Sendable {
+        /// Private authorization URL to open in the system browser.
+        public let url: URL
+        fileprivate let id: String
+    }
+
     /// Starts a login for an app that handles browser callbacks as events.
     ///
-    /// Call ``complete(callback:)`` or ``cancelLogin()`` before starting another attempt.
+    /// Call ``complete(_:callback:)`` or ``cancelLogin(_:)`` before starting another attempt.
     ///
     /// - Parameters:
     ///   - email: Account discovery hint. Pass an empty string for universal login.
     ///   - redirect: The app's registered HTTPS `/auth/callback` URL.
-    /// - Returns: A private authorization URL to open in the system browser.
+    /// - Returns: An attempt to keep alongside the browser presentation.
     /// - Throws: A login setup error or `CancellationError`.
-    public func begin(email: String, redirect: URL) async throws -> URL {
+    public func begin(email: String, redirect: URL) async throws -> LoginAttempt {
         let request = Request(op: "begin", handle: handle, email: email, redirect: redirect)
-        guard let url = try await request.run().url, url.scheme == "https", url.host != nil else {
-            try? await cancelLogin()
+        let reply = try await request.run()
+        guard let id = reply.attempt, !id.isEmpty else { throw CameraError.failed }
+        guard let url = reply.url, url.scheme == "https", url.host != nil else {
+            try? await Request(op: "cancelLogin", handle: handle, attempt: id).cleanUpLogin()
             throw CameraError.failed
         }
-        return url
+        return LoginAttempt(url: url, id: id)
     }
 
     /// Consumes the current login attempt and validates the browser response.
     ///
-    /// - Parameter callback: The unmodified callback URL. Never log it.
+    /// - Parameters:
+    ///   - attempt: The attempt that opened this browser.
+    ///   - callback: The unmodified callback URL. Never log it.
     /// - Returns: The authenticated profile.
     /// - Throws: An authentication error for an invalid, rejected or expired attempt.
     ///   Begin a fresh attempt before retrying.
-    public func complete(callback: URL) async throws -> Profile {
-        guard let profile = try await Request(op: "complete", handle: handle, callback: callback).run().profile else {
+    public func complete(_ attempt: LoginAttempt, callback: URL) async throws -> Profile {
+        guard let profile = try await Request(op: "complete", handle: handle, callback: callback, attempt: attempt.id).run().profile else {
             throw CameraError.failed
         }
         return profile
     }
 
-    /// Discards the pending login even when the calling task is already cancelled.
+    /// Discards this login even when the calling task is already cancelled.
     ///
     /// - Throws: ``CameraError/closed`` if the account was released.
-    public func cancelLogin() async throws {
-        try await Request(op: "cancelLogin", handle: handle).cleanUpLogin()
+    public func cancelLogin(_ attempt: LoginAttempt) async throws {
+        try await Request(op: "cancelLogin", handle: handle, attempt: attempt.id).cleanUpLogin()
     }
 
     /// Connects to a device from the current inventory.
@@ -260,8 +271,10 @@ public final class Account: Sendable {
     /// Close any device connections first. Existing devices use independent
     /// credentials. The account can sign in again after sign-out.
     ///
-    /// - Throws: A revocation or storage failure. Saved credentials may remain
-    ///   if deletion fails.
+    /// Server revocation is best effort. Success confirms local sign-out only.
+    ///
+    /// - Throws: A local sign-out error, including a failure to delete saved
+    ///   credentials. Interrupted or failed deletion can leave credentials in storage.
     public func signOut() async throws {
         _ = try await Request(op: "signOut", handle: handle).run()
     }

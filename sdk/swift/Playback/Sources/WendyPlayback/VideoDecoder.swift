@@ -95,7 +95,8 @@ public final class VideoDecoder<Sink: Keyframes> {
     @ObservationIgnored private var sps: Data?
     @ObservationIgnored private var pps: Data?
     private var formatDescription: CMVideoFormatDescription?
-    @ObservationIgnored private var currentAU = [Data]()
+    @ObservationIgnored private(set) var currentAU = [Data]()
+    @ObservationIgnored private(set) var pictureBytes = 0
     @ObservationIgnored private var frameCount = 0
     /// The retained keyframe consumer supplied at initialization.
     public let calibrationFrames: Sink
@@ -221,7 +222,7 @@ public final class VideoDecoder<Sink: Keyframes> {
         sps = nil
         pps = nil
         formatDescription = nil
-        currentAU.removeAll()
+        discardPicture()
         frameCount = 0
         displayLayers.forEach { $0.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil) }
     }
@@ -253,11 +254,20 @@ public final class VideoDecoder<Sink: Keyframes> {
             pps = nal
             rebuildFormatDescription()
         case 1, 5: // Coded slice / IDR slice
-            // Bit 7 of the second byte marks the first slice of a picture.
-            if nal.count >= 2, (nal[nal.startIndex + 1] & 0x80) != 0, !currentAU.isEmpty {
+            // A first_mb_in_slice of zero starts a picture. Never accept a
+            // continuation after joining mid-picture or discarding an overflow.
+            guard nal.count >= 2 else { discardPicture(); return }
+            if nal[nal.startIndex + 1] & 0x80 != 0 {
                 flushAccessUnit()
+            } else if currentAU.isEmpty {
+                return
+            }
+            guard currentAU.count < 4096, pictureBytes + nal.count <= 16 * 1024 * 1024 else {
+                discardPicture()
+                return
             }
             currentAU.append(nal)
+            pictureBytes += nal.count
         default:
             break
         }
@@ -265,9 +275,14 @@ public final class VideoDecoder<Sink: Keyframes> {
 
     // MARK: - Access unit -> display layer
 
+    private func discardPicture() {
+        currentAU.removeAll()
+        pictureBytes = 0
+    }
+
     private func flushAccessUnit() {
         guard !currentAU.isEmpty, let formatDescription, (!displayLayers.isEmpty || calibrationFrames.isEnabled) else {
-            currentAU.removeAll()
+            discardPicture()
             return
         }
 
@@ -280,7 +295,7 @@ public final class VideoDecoder<Sink: Keyframes> {
             withUnsafeBytes(of: length) { avcc.append(contentsOf: $0) }
             avcc.append(nal)
         }
-        currentAU.removeAll()
+        discardPicture()
 
         var blockBuffer: CMBlockBuffer?
         guard CMBlockBufferCreateWithMemoryBlock(
