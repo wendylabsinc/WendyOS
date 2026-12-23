@@ -19,9 +19,56 @@ type stagefileLLBPlan struct {
 	Options []stagefile.Option
 }
 
-var stagefileLLBPlans sync.Map
+type stagefileBuildKey struct{}
 
-func stagefileLLBPlanKey(dir, generated string) string {
+// WithStagefileBuild starts an independent invocation on a long-lived host.
+// Pass this context through preparation, fallback checks and the final solve.
+func WithStagefileBuild(ctx context.Context) context.Context {
+	return context.WithValue(ctx, stagefileBuildKey{}, new(sync.Map))
+}
+
+// ForBuild scopes filename-only preparation methods to the same invocation
+// that DirectStagefileLLBPlan will use. Each host has its own set of plans.
+func (b *Builder) ForBuild(ctx context.Context) *Builder {
+	if ctx == nil {
+		return b
+	}
+	scope, _ := ctx.Value(stagefileBuildKey{}).(*sync.Map)
+	if scope == nil || b.stagefilePlans == scope {
+		return b
+	}
+	scoped := *b
+	scoped.stagefilePlans = scope
+	return &scoped
+}
+
+type stagefilePlanKey struct {
+	host *Builder
+	path string
+}
+
+func (b *Builder) planKey(dir, generated string) stagefilePlanKey {
+	return stagefilePlanKey{b.stagefileHost, generatedPathKey(dir, generated)}
+}
+
+// The canonical Dockerfile, its allowlist and the source lockfile share a
+// publication path. Serialize writers to that path without retaining any
+// project state or blocking unrelated projects during a download.
+var stagefileWriters sync.Map
+
+func lockGeneratedFiles(dir, generated string) func() {
+	key := generatedPathKey(dir, generated)
+	done := make(chan struct{})
+	for {
+		active, loaded := stagefileWriters.LoadOrStore(key, done)
+		if !loaded {
+			return func() { stagefileWriters.Delete(key); close(done) }
+		}
+		<-active.(chan struct{})
+	}
+}
+
+func generatedPathKey(dir, generated string) string {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		abs = filepath.Clean(dir)
@@ -33,8 +80,8 @@ func stagefileLLBPlanKey(dir, generated string) string {
 // generated Dockerfile. The lower build layers historically receive only that
 // filename; retaining the plan lets the direct backend honor variants, GPU
 // targets, --debug, ROS 2 framework options, and download progress unchanged.
-func RememberStagefileLLBPlan(dir, generated, source string, opts []stagefile.Option) {
-	stagefileLLBPlans.Store(stagefileLLBPlanKey(dir, generated), stagefileLLBPlan{
+func (b *Builder) RememberStagefileLLBPlan(dir, generated, source string, opts []stagefile.Option) {
+	b.stagefilePlans.Store(b.planKey(dir, generated), stagefileLLBPlan{
 		Source: source, Options: append([]stagefile.Option(nil), opts...),
 	})
 }
@@ -52,11 +99,13 @@ func (builderHost *Builder) DirectStagefileLLBPlan(ctx context.Context, dir, doc
 	if err != nil || !useLLB {
 		return stagefileLLBPlan{}, false, err
 	}
-	if value, ok := stagefileLLBPlans.Load(stagefileLLBPlanKey(dir, dockerfile)); ok {
-		return value.(stagefileLLBPlan), true, nil
+	if value, ok := builderHost.ForBuild(ctx).stagefilePlans.Load(builderHost.planKey(dir, dockerfile)); ok {
+		plan := value.(stagefileLLBPlan)
+		plan.Options = append([]stagefile.Option(nil), plan.Options...)
+		return plan, true, nil
 	}
 	// No plan was recorded for this generated file. A remembered plan is the
-	// only reliable signal that a Stagefile was compiled in this process:
+	// only reliable signal that a Stagefile was compiled for this invocation:
 	// stagefileSourceForGenerated maps any Dockerfile.generated name to a
 	// Stagefile name, but a hand-written Dockerfile that received a safe optimize
 	// fix is also written to Dockerfile.generated and has no such source. If the
@@ -110,8 +159,14 @@ func (builderHost *Builder) directStagefileLLBAddress(ctx context.Context, build
 	return stagefilesolve.AddressForBuildxBuilder(ctx, builderName)
 }
 
+func (plan stagefileLLBPlan) compile(dir, platform string) (*stagefile.LLBBuild, error) {
+	generated, _ := GeneratedBuildFileFor(plan.Source)
+	defer lockGeneratedFiles(dir, generated)()
+	return stagefile.CompileToLLB(dir, platform, plan.Options...)
+}
+
 func (builderHost *Builder) SolveStagefileLLB(ctx context.Context, dir, platform, builder string, plan stagefileLLBPlan, output stagefilesolve.Output, progress io.Writer) error {
-	compiled, err := stagefile.CompileToLLB(dir, platform, plan.Options...)
+	compiled, err := plan.compile(dir, platform)
 	if err != nil {
 		return fmt.Errorf("compiling %s to LLB: %w", plan.Source, err)
 	}

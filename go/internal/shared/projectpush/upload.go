@@ -218,6 +218,8 @@ func (p *chunkTransferProgress) reportLocked(now time.Time, force bool) {
 	p.reporter.ReportChunkTransfer(p.current, p.total, rate)
 }
 
+var errMissingPrepare = errors.New("strict image preparation requires a prepare operation")
+
 // PrepareFunc starts an authenticated device-side preparation using the
 // complete ordered layer manifests. It is invoked after manifest resolution
 // but before any missing chunk upload, and is expected to block until the
@@ -264,6 +266,9 @@ func Upload(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers 
 	}
 	if cs == nil {
 		return nil, errors.New("missing container service")
+	}
+	if opts.StrictPrepare && prepare == nil {
+		return nil, errMissingPrepare
 	}
 	output, strictPrepare, prog, cfg := opts.Output, opts.StrictPrepare, opts.Progress, opts.Config
 	loadCache := opts.LoadCache

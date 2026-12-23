@@ -162,3 +162,47 @@ func TestTransientConnectErrorRequiresSilence(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPRequiresSelectorExceptForAdminSocket(t *testing.T) {
+	driver := agentdial.New()
+	driver.LoadPinConfig = func() (*config.Config, error) { t.Fatal("unexpected setup probe"); return nil, nil }
+	transport := Transport{
+		SetupDialer: driver,
+		DialNamed: func(context.Context, string) (*grpcclient.AgentConnection, *models.ExternalDevice, bool, error) {
+			t.Fatal("unexpected named lookup")
+			return nil, nil, false, nil
+		},
+		DialDirect: func(context.Context, string) (*grpcclient.AgentConnection, error) {
+			t.Fatal("unexpected direct dial")
+			return nil, nil
+		},
+	}
+	for _, socket := range []string{"", t.TempDir() + "/agent.sock"} {
+		t.Setenv("WENDY_AGENT_SOCKET", socket)
+		for _, target := range []string{"", " \t\n"} {
+			for _, wifi := range []bool{false, true} {
+				var conn *grpcclient.AgentConnection
+				var err error
+				var setup bool
+				if wifi {
+					conn, setup, err = transport.MCPWiFiDevice(t.Context(), target)
+				} else {
+					conn, err = transport.MCPDevice(t.Context(), target)
+				}
+				if setup {
+					t.Fatal("blank target enabled first-boot setup")
+				}
+				if socket == "" {
+					if conn != nil || err == nil {
+						t.Fatalf("wifi=%v target=%q: expected rejection, got %v, %v", wifi, target, conn, err)
+					}
+				} else {
+					if err != nil || conn == nil || conn.Host != "unix:"+socket {
+						t.Fatalf("wifi=%v target=%q: expected socket, got %v, %v", wifi, target, conn, err)
+					}
+					conn.Close()
+				}
+			}
+		}
+	}
+}

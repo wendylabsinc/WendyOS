@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildpreflight"
@@ -15,7 +16,12 @@ import (
 
 // Builder supplies host policy for a build. Use New and configure the hooks
 // before starting any concurrent builds. The host owns credentials and output.
+// Use one Builder per invocation, or WithStagefileBuild and ForBuild when
+// reusing a configured host across independent builds.
 type Builder struct {
+	stagefileHost  *Builder
+	stagefilePlans *sync.Map
+
 	Dial                     *agentdial.Dialer
 	Certificate              func() *config.CertificateInfo
 	Log, Notice              func(string, ...any)
@@ -34,7 +40,8 @@ type Builder struct {
 func New() *Builder {
 	discard := func(string, ...any) {}
 	b := &Builder{
-		Dial: agentdial.New(), Certificate: func() *config.CertificateInfo { return nil },
+		stagefilePlans: new(sync.Map),
+		Dial:           agentdial.New(), Certificate: func() *config.CertificateInfo { return nil },
 		Log: discard, Notice: discard, Interactive: func() bool { return false },
 		Select: func([]projectinput.BuildOption, string) (*projectinput.BuildOption, error) {
 			return nil, errors.New("a build file must be selected")
@@ -44,6 +51,7 @@ func New() *Builder {
 		InputError: func(e error) error { return e },
 		Export:     runExport,
 	}
+	b.stagefileHost = b
 	b.Hash = b.ComputeBuildInputHash
 	b.ExportBuilder = b.EnsureOCIExportBuilder
 	return b

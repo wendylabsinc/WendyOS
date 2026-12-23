@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicename"
@@ -35,6 +36,9 @@ func (t Transport) mcpDevice(ctx context.Context, device string, wifi bool) (*gr
 	// is supplied. Never validate a vestigial device name or probe it for setup.
 	if conn, ok, err := Socket(ctx); ok {
 		return conn, false, err
+	}
+	if strings.TrimSpace(device) == "" {
+		return nil, false, errors.New("choose a device")
 	}
 	conn, external, matched, err := t.DialNamed(ctx, device)
 	if err != nil {
