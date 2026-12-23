@@ -163,9 +163,9 @@ func selectedAgent(picked *SelectedDevice) (*grpcclient.AgentConnection, error) 
 		return picked.Agent, nil
 	}
 	if picked.External != nil {
-		return nil, fmt.Errorf("%s is a Wendy Lite device; this command needs a WendyOS agent", picked.External.DisplayName)
+		return nil, grpcclient.NoAgentError("%s is a Wendy Lite device; this command needs a WendyOS agent", picked.External.DisplayName)
 	}
-	return nil, fmt.Errorf("selected device has no WendyOS agent")
+	return nil, grpcclient.NoAgentError("selected device has no WendyOS agent")
 }
 
 // dialLiteCloudRelay is the Lite provider's providers.CloudRelayDialer. It
