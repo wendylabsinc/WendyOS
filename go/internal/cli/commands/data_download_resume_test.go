@@ -3,36 +3,44 @@ package commands
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc"
 )
 
 type resumeDataClient struct {
 	pb.DataServiceClient
-	replies []*pb.DataDownloadChunk
-	offset  int64
-	ctx     context.Context
+	beforeLast func()
+	replies    []*pb.DataDownloadChunk
+	offset     int64
+	ctx        context.Context
 }
 
 func (c *resumeDataClient) Download(ctx context.Context, req *pb.DataDownloadRequest, _ ...grpc.CallOption) (grpc.ServerStreamingClient[pb.DataDownloadChunk], error) {
 	c.ctx, c.offset = ctx, req.Offset
-	return &resumeDownloadStream{replies: c.replies}, nil
+	return &resumeDownloadStream{replies: c.replies, beforeLast: c.beforeLast}, nil
 }
 
 type resumeDownloadStream struct {
 	grpc.ServerStreamingClient[pb.DataDownloadChunk]
-	replies []*pb.DataDownloadChunk
+	beforeLast func()
+	replies    []*pb.DataDownloadChunk
 }
 
 func (s *resumeDownloadStream) Recv() (*pb.DataDownloadChunk, error) {
 	if len(s.replies) == 0 {
 		return nil, io.EOF
+	}
+	if len(s.replies) == 1 && s.beforeLast != nil {
+		s.beforeLast()
 	}
 	c := s.replies[0]
 	s.replies = s.replies[1:]
@@ -108,4 +116,52 @@ func TestDownloadOneDiscardsCorruptPrefixAfterResume(t *testing.T) {
 	if got, err := os.ReadFile(path); err != nil || len(got) != 0 {
 		t.Fatalf("corrupt staged file was retained: %q, %v", got, err)
 	}
+}
+
+func TestDownloadEpisodeExcludesCompetingResume(t *testing.T) {
+	destination := filepath.Join(t.TempDir(), "nested", "episode")
+	stage := destination + ".partial"
+	const payload = "abcdef"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+	manifest := func(data string) []byte {
+		return []byte(fmt.Sprintf(`{"files":[{"path":"sample.bin","size":%d,"sha256":"%x"}]}`, len(data), sha256.Sum256([]byte(data))))
+	}
+	assertContents := func(dir, name, want string) {
+		t.Helper()
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(got) != want {
+			t.Fatalf("%s: got %q, want %q, err=%v", name, got, want, err)
+		}
+	}
+	compete := func() error {
+		_, err := downloadEpisode(t.Context(), &resumeDataClient{}, "short", destination, stage, manifest("x"))
+		return err
+	}
+	contended := false
+	client := &resumeDataClient{
+		replies: []*pb.DataDownloadChunk{
+			{Path: "sample.bin", Size: 6, Sha256: digest, Data: []byte("abc")},
+			{Path: "sample.bin", Size: 6, Sha256: digest, Offset: 3, Data: []byte("def"), Eof: true},
+		},
+		beforeLast: func() {
+			// The shorter transfer would discard the first transfer's prefix.
+			assertContents(stage, "sample.bin", "abc")
+			if err := compete(); !errors.Is(err, flock.ErrTimeout) {
+				t.Fatalf("competing download: %v", err)
+			}
+			assertContents(stage, "sample.bin", "abc")
+			contended = true
+		},
+	}
+	if _, err := downloadEpisode(t.Context(), client, "long", destination, stage, manifest(payload)); err != nil {
+		t.Fatal(err)
+	}
+	if !contended {
+		t.Fatal("second transfer never attempted")
+	}
+	if err := compete(); err == nil || !strings.Contains(err.Error(), "destination already exists") {
+		t.Fatalf("destination not rechecked after lock release: %v", err)
+	}
+	assertContents(destination, "sample.bin", payload)
+	assertContents(destination, "manifest.json", string(manifest(payload)))
 }
