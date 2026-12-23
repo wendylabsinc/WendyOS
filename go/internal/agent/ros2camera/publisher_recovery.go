@@ -311,6 +311,35 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 	r.timer = timer
 }
 
+// Keep the newer reader by default. If only one of the two has
+// shown recent activity, let it wait for its next picture and rotate
+// the quiet slot instead. Traffic is a hint, never a promotion.
+func (r *writerRecovery) continuingTrial(cam *cameraState, next *publisherTrial) *publisherTrial {
+	if next == r.overlap {
+		return r.candidate
+	}
+	if next == r.candidate {
+		return r.overlap
+	}
+	since := time.Now().Add(-writerSilence)
+	active := false
+	for _, ep := range cam.participant.Endpoints() {
+		if !ep.LastData.After(since) || !ep.LastData.After(cam.lastSuccess) {
+			continue
+		}
+		switch ep.GUID {
+		case r.overlap.GUID:
+			return r.overlap
+		case r.candidate.GUID:
+			active = true
+		}
+	}
+	if active {
+		return r.candidate
+	}
+	return r.overlap
+}
+
 func (m *Manager) startNextProbeLocked(cam *cameraState, late rtps.GUID) {
 	r := cam.recovery
 	// A picture received before rotation may still be in the decoder.
@@ -340,10 +369,7 @@ func (m *Manager) startNextProbeLocked(cam *cameraState, late rtps.GUID) {
 	if share {
 		window = min(window, writerProbe/2)
 		if keep == nil || keep == next {
-			keep = r.overlap
-			if keep == next {
-				keep = r.candidate
-			}
+			keep = r.continuingTrial(cam, next)
 		}
 	}
 	if next != nil {

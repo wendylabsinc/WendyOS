@@ -8,6 +8,55 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/rtps"
 )
 
+func TestManagerSparseBackupWithTwoSilentArrivals(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		running bool
+		phase   time.Duration
+	}{
+		{"opening", false, 1250 * time.Millisecond},
+		{"playing", true, 1250 * time.Millisecond},
+		{"earlier", false, time.Second},
+		{"later", true, 1400 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, live, b, c := imagePublisher(1), imagePublisher(2), imagePublisher(3), imagePublisher(4)
+				f := newPublisherFixture(t, old)
+				f.frame = compressedSample(testJPEG(t, 640, 480))
+				f.announce(old, live)
+				view := f.open(t.Context())
+				join := 10 * time.Second
+				if tc.running {
+					defer f.streamBeforeSilence(t, old, view)()
+					join = 6 * time.Second
+				}
+				before := f.writer.frames
+				time.Sleep(join - time.Second)
+				f.announce(old, live, b)
+				time.Sleep(time.Second)
+				f.announce(old, live, b, c)
+				// The first packet can arrive while the writer is not
+				// subscribed. Its activity should keep the next turn open
+				// long enough for the next picture two seconds later.
+				time.Sleep(tc.phase)
+				f.publish(live, f.frame)
+				if f.writer.frames == before {
+					time.Sleep(2 * time.Second)
+					f.publish(live, f.frame)
+				}
+				if !tc.running {
+					defer f.requireView(t, view)()
+				}
+				f.checkSubscriptions(t, live)
+				if f.writer.frames != before+1 {
+					t.Fatal("missed both pictures from the only active backup")
+				}
+			})
+		})
+	}
+}
+
 func TestManagerOpensSparseBackupBeforeTimeout(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
