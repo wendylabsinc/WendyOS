@@ -38,6 +38,8 @@ func JPEGScansComplete(ctx context.Context, frame, defaultHuffman []byte) bool {
 		switch marker {
 		case jpegBaseline, jpegExtended, jpegProgressive:
 			valid = v.frame(marker, header)
+		case jpegQuantizationTables:
+			valid = v.quantizers.parse(header)
 		case jpegHuffmanTables:
 			valid = v.tables(header)
 		case jpegRestartInterval:
@@ -64,7 +66,9 @@ type scanVerifier struct {
 	width, height, maxH, maxV int
 	count, interval           int
 	mode                      byte
+	sof                       []byte
 	planes                    [4]scanPlane
+	quantizers                jpegQuantizers
 	huffman                   [2][4]scanTable
 }
 
@@ -79,7 +83,7 @@ func (v *scanVerifier) frame(mode byte, h []byte) bool {
 	if v.count != 0 || len(h) < 6 || h[0] != 8 || len(h) != 6+3*int(h[5]) || h[5] == 0 || h[5] > 4 {
 		return false
 	}
-	v.count, v.mode = int(h[5]), mode
+	v.count, v.mode, v.sof = int(h[5]), mode, h
 	v.width, v.height = int(binary.BigEndian.Uint16(h[3:])), int(binary.BigEndian.Uint16(h[1:]))
 	if v.width == 0 || v.height == 0 || v.width > 8192 || v.height > 8192 {
 		return false
@@ -96,6 +100,54 @@ func (v *scanVerifier) frame(mode byte, h []byte) bool {
 		}
 		v.maxH = max(v.maxH, p.h)
 		v.maxV = max(v.maxV, p.v)
+	}
+	return true
+}
+
+type jpegQuantizers [4]bool
+
+// A DQT segment defines one or more tables of 64 nonzero entries.
+func (q *jpegQuantizers) parse(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	for len(data) > 0 {
+		precision, id := data[0]>>4, data[0]&15
+		step := 1 + int(precision)
+		end := 1 + 64*step
+		if precision > 1 || id > 3 || len(data) < end {
+			return false
+		}
+		for i := 1; i < end; i += step {
+			if data[i] == 0 && (step == 1 || data[i+1] == 0) {
+				return false
+			}
+		}
+		q[id] = true
+		data = data[end:]
+	}
+	return true
+}
+
+// A table may follow the frame header. Only the components selected by
+// this scan need a table now, even when other components share the frame.
+func (q *jpegQuantizers) permits(sof, sos []byte) bool {
+	if len(sof) < 6 || sof[5] > 4 || len(sof) != 6+3*int(sof[5]) ||
+		len(sos) < 6 || sos[0] > sof[5] || len(sos) != 4+2*int(sos[0]) {
+		return false
+	}
+	for i := range int(sos[0]) {
+		defined := false
+		for j := range int(sof[5]) {
+			if sof[6+3*j] == sos[1+2*i] {
+				id := sof[8+3*j]
+				defined = id < 4 && q[id]
+				break
+			}
+		}
+		if !defined {
+			return false
+		}
 	}
 	return true
 }
@@ -193,7 +245,7 @@ type scanPart struct {
 }
 
 func (v *scanVerifier) scan(ctx context.Context, h, coded []byte) bool {
-	if len(h) < 6 || int(h[0]) > v.count || len(h) != 4+2*int(h[0]) {
+	if !v.quantizers.permits(v.sof, h) {
 		return false
 	}
 	n := int(h[0])

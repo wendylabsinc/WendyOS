@@ -64,21 +64,37 @@ func JPEGFrameInBuffer(buffer []byte) (frame []byte, ok bool) {
 
 // JPEGFrameForDecode also bounds the image buffers used by image/jpeg for
 // this frame. cfg must come from jpeg.DecodeConfig on the same buffer.
-func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBytes int64) {
+// Separate component scans with restart intervals need a block-based
+// check because image/jpeg counts restarts in interleaved MCU units.
+func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBytes int64, separateRestarts bool) {
 	var frameHeaders, scanBytes int
 	var sof []byte
-	var progressive, lateColor, badScan bool
+	var tables jpegQuantizers
+	var progressive, lateColor, badScan, restarts bool
 	frame, ok := jpegFrameInBuffer(buffer, func(marker byte, data, coded []byte) {
 		switch marker {
 		case jpegBaseline, jpegExtended, jpegProgressive:
 			frameHeaders++
 			sof = data
 			progressive = marker == jpegProgressive
-		case jpegStartOfScan:
-			// A scan selects at least one of the frame's components.
-			// Its header has four fixed bytes and two per component.
-			if len(sof) < 6 || len(data) < 6 || data[0] > sof[5] || len(data) != 4+2*int(data[0]) {
+		case jpegQuantizationTables:
+			if !tables.parse(data) {
 				badScan = true
+			}
+		case jpegRestartInterval:
+			if len(data) != 2 {
+				badScan = true
+				return
+			}
+			restarts = data[0] != 0 || data[1] != 0
+		case jpegStartOfScan:
+			// The decoder can silently use zeros for an undefined table.
+			if !tables.permits(sof, data) {
+				badScan = true
+				return
+			}
+			if restarts && data[0] == 1 && sof[5] > 1 {
+				separateRestarts = true
 			}
 			scanBytes += len(coded)
 		case jpegFirstApplication, jpegApplication14:
@@ -92,7 +108,7 @@ func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBy
 	// This rejects impossibly short scans without claiming a full decode.
 	blocks := ((cfg.Width + 7) / 8) * ((cfg.Height + 7) / 8)
 	if !ok || frameHeaders != 1 || badScan || scanBytes < (blocks+7)/8 {
-		return nil, 0
+		return nil, 0, false
 	}
 	// Pad to complete MCUs, at most four 8x8 blocks per axis. The two
 	// chroma planes may each have fewer samples than the luma plane.
@@ -114,7 +130,7 @@ func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBy
 	if cfg.ColorModel == color.RGBAModel || cfg.ColorModel == color.CMYKModel || lateColor {
 		decodeBytes += 4 * pixels
 	}
-	return frame, decodeBytes
+	return frame, decodeBytes, separateRestarts
 }
 
 // image/jpeg stores nonstandard layouts in full-resolution planes. Only

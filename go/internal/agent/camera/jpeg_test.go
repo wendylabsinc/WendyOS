@@ -8,6 +8,14 @@ import (
 	"testing"
 )
 
+func withTestQuantizers(data []byte) []byte {
+	for id := range byte(2) {
+		data = append(data, 0xff, jpegQuantizationTables, 0, 67, id)
+		data = append(data, bytes.Repeat([]byte{1}, 64)...)
+	}
+	return data
+}
+
 // Only the framing and the storage estimate are under test here. The
 // embedded thumbnail must not set the coding mode of the outer picture.
 func TestJPEGFrameForDecode(t *testing.T) {
@@ -39,10 +47,10 @@ func TestJPEGFrameForDecode(t *testing.T) {
 			for i := byte(1); i <= components; i++ {
 				buf = append(buf, i, 0x11, 0)
 			}
-			buf = append(buf, tc.extra...)
+			buf = append(withTestQuantizers(buf), tc.extra...)
 			buf = append(buf, 0xff, jpegStartOfScan, 0, 8, 1, 1, 0, 0, 0, 0, 1, 2, 3, 4, 0xff, 0xd9)
 			cfg := image.Config{ColorModel: tc.model, Width: 64, Height: 32}
-			frame, size := JPEGFrameForDecode(append(bytes.Clone(buf), 0, 0), cfg)
+			frame, size, _ := JPEGFrameForDecode(append(bytes.Clone(buf), 0, 0), cfg)
 			want := 64 * 32 * tc.bytesPerPixel
 			if size != want || (want == 0 && frame != nil) || (want > 0 && !bytes.Equal(frame, buf)) {
 				t.Fatalf("got %d frame bytes, %d buffer bytes, want buffer estimate %d", len(frame), size, want)
@@ -69,7 +77,7 @@ func TestJPEGScanHeaderForDecode(t *testing.T) {
 		{"invalid second scan", 12, 3, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			buf := append(bytes.Clone(frame), 0xff, jpegStartOfScan, 0, tc.length,
+			buf := append(withTestQuantizers(bytes.Clone(frame)), 0xff, jpegStartOfScan, 0, tc.length,
 				tc.dc, 1, 0, 2, 0x10, 3, 0x10, 0, 0, 0, 1, 2, 3,
 				0xff, jpegStartOfScan, 0, 8, tc.ac, 1, 0, 1, 63, 0, 2,
 				0xff, jpegEndOfImage)
@@ -80,7 +88,7 @@ func TestJPEGScanHeaderForDecode(t *testing.T) {
 			if raw, ok := JPEGFrameInBuffer(buf); !ok || !bytes.Equal(raw, buf) {
 				t.Fatal("ordinary framing changed")
 			}
-			got, _ := JPEGFrameForDecode(buf, cfg)
+			got, _, _ := JPEGFrameForDecode(buf, cfg)
 			if (got != nil) != tc.want {
 				t.Fatalf("unexpected scan acceptance: %t", got != nil)
 			}
@@ -111,8 +119,8 @@ func TestJPEGProgressiveChromaBuffers(t *testing.T) {
 			// A real frame header is sufficient to estimate storage before decoding.
 			data := []byte{0xff, jpegStartOfImage, 0xff, jpegProgressive, 0, 17, 8,
 				byte(tc.height >> 8), byte(tc.height), byte(tc.width >> 8), byte(tc.width),
-				3, 1, tc.y, 0, 2, tc.cb, 1, 3, tc.cr, 1,
-				0xff, jpegStartOfScan, 0, 12, 3, 1, 0, 2, 0x10, 3, 0x10, 0, 0, 0}
+				3, 1, tc.y, 0, 2, tc.cb, 1, 3, tc.cr, 1}
+			data = append(withTestQuantizers(data), 0xff, jpegStartOfScan, 0, 12, 3, 1, 0, 2, 0x10, 3, 0x10, 0, 0, 0)
 			blocks := ((tc.width + 7) / 8) * ((tc.height + 7) / 8)
 			data = append(data, make([]byte, (blocks+7)/8)...)
 			data = append(data, 0xff, jpegEndOfImage)
@@ -120,7 +128,7 @@ func TestJPEGProgressiveChromaBuffers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, got := JPEGFrameForDecode(data, cfg); got != tc.samples*5 {
+			if _, got, _ := JPEGFrameForDecode(data, cfg); got != tc.samples*5 {
 				t.Fatalf("got %d buffer bytes, want %d", got, tc.samples*5)
 			}
 		})

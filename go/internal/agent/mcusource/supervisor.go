@@ -842,7 +842,7 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			latest = append(latest, ch.ChannelId)
 		}
 	}
-	nextFrame, closeStream, err := streamLiveFrames(ctx, tr, subs, latest, genericSamples)
+	nextFrame, queue, closeStream, err := streamLiveFrames(ctx, tr, subs, latest, genericSamples)
 	if err != nil {
 		if mixed {
 			return false, fmt.Errorf("%w: %w", errMixedSensorStartup, err)
@@ -873,11 +873,19 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 		case <-stop:
 		}
 	}()
+	var checkCtx context.Context
+	if early != nil && queue != nil && len(subs) > 1 {
+		var cancel context.CancelFunc
+		checkCtx, cancel = context.WithCancel(ctx)
+		defer queue.finishChecks()
+		defer cancel()
+	}
 	for {
-		f, ok := nextFrame()
+		item, ok := nextFrame()
 		if !ok {
 			break
 		}
+		f := item.SensorFrame
 		var pending, unverified bool
 		if early != nil {
 			_, pending = early.waiting[f.ChannelID]
@@ -890,8 +898,15 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 				continue
 			}
 			if pending && frame.Codec == ros2camera.CodecMJPEG {
-				var usable bool
-				usable, unverified = usableFirstJPEG(ctx, frame.Data, early.lookupDone.Load())
+				usable := item.usable
+				if !item.checkStarted.IsZero() {
+					arrival, unverified = item.checkStarted, item.unverified
+				} else if checkCtx != nil && largeJPEG(frame.Data) {
+					queue.checkJPEG(checkCtx, item, early.lookupDone.Load())
+					continue
+				} else {
+					usable, unverified = usableFirstJPEG(ctx, frame.Data, early.lookupDone.Load())
+				}
 				if ctx.Err() != nil {
 					return delivered, ctx.Err()
 				}
@@ -984,9 +999,15 @@ func cameraCodec(v *sensorlinkpb.VideoFormat) (ros2camera.Codec, bool) {
 	}
 }
 
-// A camera can close a truncated scan with an end marker. Only a
-// full decode clears the startup guard. A compressed-only check must
-// consume every coded block before the picture can renew the deadline.
+// Read the actual dimensions. They can differ from the manifest.
+func largeJPEG(data []byte) bool {
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
+	return err == nil && uint64(cfg.Width)*uint64(cfg.Height) > earlyJPEGPixelBudget
+}
+
+// A camera can close a truncated scan with an end marker. Check the
+// coded blocks when a full decode exceeds the buffer allowance or the
+// decoder cannot count the scan's restart intervals correctly.
 func usableFirstJPEG(ctx context.Context, data []byte, late bool) (usable, unverified bool) {
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
 	if err != nil || cfg.Width == 0 || cfg.Height == 0 {
@@ -994,32 +1015,27 @@ func usableFirstJPEG(ctx context.Context, data []byte, late bool) (usable, unver
 	}
 	// The camera may send larger pictures than its manifest advertised.
 	oversized := uint64(cfg.Width)*uint64(cfg.Height) > earlyJPEGPixelBudget
-	if oversized && !late {
+	if oversized && (!late || cfg.Width > 8192 || cfg.Height > 8192) {
 		return false, false
 	}
-	picture, size := camera.JPEGFrameForDecode(data, cfg)
+	picture, size, separateRestarts := camera.JPEGFrameForDecode(data, cfg)
 	if picture == nil {
 		return false, false
 	}
+	overBudget := oversized && size > largeJPEGBufferBytes
+	if overBudget || separateRestarts {
+		size = camera.JPEGScanBufferBytes(cfg.Width, cfg.Height)
+	}
 	if oversized {
-		// The loopback writer accepts up to 8192 pixels on either axis.
-		if cfg.Width > 8192 || cfg.Height > 8192 {
-			return false, false
-		}
-		scanOnly := size > largeJPEGBufferBytes
-		if scanOnly {
-			size = camera.JPEGScanBufferBytes(cfg.Width, cfg.Height)
-		}
 		if largeJPEGDecodes.Acquire(ctx, size) != nil {
 			return false, false
 		}
 		defer largeJPEGDecodes.Release(size)
-		if scanOnly {
-			// A complete scan permits forwarding. Keep the per-camera
-			// silence guard until a picture can be fully decoded.
-			complete := camera.JPEGScansComplete(ctx, picture, mjpegHuffmanTables())
-			return complete, complete
-		}
+	}
+	if overBudget || separateRestarts {
+		complete := camera.JPEGScansComplete(ctx, picture, mjpegHuffmanTables())
+		// Above the decode budget retain the per-camera silence guard.
+		return complete, complete && overBudget
 	}
 	// Abbreviated MJPEG can omit the standard Huffman tables. Supply them
 	// just after SOI for this check only. The frame's own tables override them.

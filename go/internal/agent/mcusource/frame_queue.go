@@ -71,6 +71,38 @@ type liveFrameQueue struct {
 	genericNext    bool
 	closed         bool
 	wake           chan struct{}
+
+	// Only the consumer changes busy. A worker returns exactly one result
+	// per busy camera, including on cancellation.
+	busy    map[uint32]bool
+	checked chan liveFrame
+}
+
+type liveFrame struct {
+	*sensorlink.SensorFrame
+	checkStarted       time.Time
+	usable, unverified bool
+}
+
+// A large JPEG can wait for decode capacity. Leave later pictures from
+// just this camera in their usual bounded run, so other inputs keep moving.
+func (q *liveFrameQueue) checkJPEG(ctx context.Context, frame liveFrame, late bool) {
+	if q.busy == nil {
+		q.busy = make(map[uint32]bool)
+		q.checked = make(chan liveFrame, len(q.latest))
+	}
+	q.busy[frame.ChannelID] = true
+	frame.checkStarted = time.Now()
+	go func() {
+		frame.usable, frame.unverified = usableFirstJPEG(ctx, frame.Payload, late)
+		q.checked <- frame
+	}()
+}
+
+func (q *liveFrameQueue) finishChecks() {
+	for len(q.busy) > 0 {
+		delete(q.busy, (<-q.checked).ChannelID)
+	}
 }
 
 // frameRun is one channel's turn in the queue: a single FIFO frame, or the
@@ -156,24 +188,34 @@ func (q *liveFrameQueue) offer(frame *sensorlink.SensorFrame) int {
 	return 0
 }
 
-func (q *liveFrameQueue) next(ctx context.Context) (*sensorlink.SensorFrame, bool) {
+func (q *liveFrameQueue) next(ctx context.Context) (liveFrame, bool) {
 	for {
 		if ctx.Err() != nil {
-			return nil, false
+			return liveFrame{}, false
+		}
+		select {
+		case f := <-q.checked:
+			delete(q.busy, f.ChannelID)
+			return f, true
+		default:
 		}
 		q.mu.Lock()
-		if len(q.genericPending) > 0 && (q.genericNext || len(q.mediaPending) == 0) {
+		i := 0
+		for i < len(q.mediaPending) && q.busy[q.mediaPending[i].channel] {
+			i++
+		}
+		if len(q.genericPending) > 0 && (q.genericNext || i == len(q.mediaPending)) {
 			frame := q.genericPending[0]
 			q.genericPending = slices.Delete(q.genericPending, 0, 1)
 			q.genericNext = false
 			q.mu.Unlock()
-			return frame, true
+			return liveFrame{SensorFrame: frame}, true
 		}
-		if len(q.mediaPending) > 0 {
-			run := q.mediaPending[0]
+		if i < len(q.mediaPending) {
+			run := q.mediaPending[i]
 			frame := run.frames[0].frame
 			run.frames = slices.Delete(run.frames, 0, 1)
-			q.mediaPending = slices.Delete(q.mediaPending, 0, 1)
+			q.mediaPending = slices.Delete(q.mediaPending, i, i+1)
 			if !q.latest[run.channel] {
 				q.mediaFIFO--
 			} else if len(run.frames) > 0 {
@@ -182,17 +224,20 @@ func (q *liveFrameQueue) next(ctx context.Context) (*sensorlink.SensorFrame, boo
 			}
 			q.genericNext = true
 			q.mu.Unlock()
-			return frame, true
+			return liveFrame{SensorFrame: frame}, true
 		}
 		closed := q.closed
 		q.mu.Unlock()
-		if closed {
-			return nil, false
+		if closed && len(q.busy) == 0 {
+			return liveFrame{}, false
 		}
 		select {
+		case f := <-q.checked:
+			delete(q.busy, f.ChannelID)
+			return f, true
 		case <-q.wake:
 		case <-ctx.Done():
-			return nil, false
+			return liveFrame{}, false
 		}
 	}
 }
@@ -206,15 +251,15 @@ func (q *liveFrameQueue) finish() {
 
 // streamLiveFrames uses the pairing queue for MJPEG freshness or generic
 // sensor isolation. Ordinary Stream callers keep their original FIFO.
-func streamLiveFrames(ctx context.Context, tr SensorTransport, channels, latest []uint32, genericSamples map[uint32]uint32) (func() (*sensorlink.SensorFrame, bool), func() error, error) {
+func streamLiveFrames(ctx context.Context, tr SensorTransport, channels, latest []uint32, genericSamples map[uint32]uint32) (func() (liveFrame, bool), *liveFrameQueue, func() error, error) {
 	if live, ok := tr.(liveFrameTransport); ok && (len(latest) > 0 || len(genericSamples) > 0) {
 		queue := newLiveFrameQueue(latest, genericSamples)
 		closeStream, err := live.streamFrames(ctx, channels, queue)
-		return func() (*sensorlink.SensorFrame, bool) { return queue.next(ctx) }, closeStream, err
+		return func() (liveFrame, bool) { return queue.next(ctx) }, queue, closeStream, err
 	}
 	frames, closeStream, err := tr.Stream(ctx, channels)
-	return func() (*sensorlink.SensorFrame, bool) {
+	return func() (liveFrame, bool) {
 		frame, ok := <-frames
-		return frame, ok
-	}, closeStream, err
+		return liveFrame{SensorFrame: frame}, ok
+	}, nil, closeStream, err
 }
