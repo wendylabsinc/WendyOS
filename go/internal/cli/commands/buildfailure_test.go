@@ -255,7 +255,7 @@ func TestBuildFailureErrorNamesTheStepAndCause(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			buildErr := &imagebuild.ImageBuildFailedError{errors.New(builderErr)}
+			buildErr := &imagebuild.ImageBuildFailedError{Err: errors.New(builderErr)}
 			err := buildFailureError(summarizeBuildFailure(tc.log, buildErr), buildErr)
 			if err.Error() != tc.want {
 				t.Fatalf("error = %q\nwant    %q", err, tc.want)
@@ -284,7 +284,7 @@ func TestBuildFailureErrorKeepsTheChain(t *testing.T) {
 	if err := buildFailureError(summarizeBuildFailure(log, classified), classified); err.Error() != want || !errors.Is(err, errBuildFailed) || ErrorClass(err) != "build_failed" {
 		t.Fatalf("classified: err = %q (class %q)", err, ErrorClass(err))
 	}
-	missingTool := &imagebuild.ImageBuildFailedError{fmt.Errorf("docker buildx build (OCI export) failed: %w", exec.ErrNotFound)}
+	missingTool := &imagebuild.ImageBuildFailedError{Err: fmt.Errorf("docker buildx build (OCI export) failed: %w", exec.ErrNotFound)}
 	if err := buildFailureError(summarizeBuildFailure(log, missingTool), missingTool); err.Error() != want || ErrorClass(err) != "tool_not_found" {
 		t.Fatalf("missing tool: err = %q (class %q), want tool_not_found kept", err, ErrorClass(err))
 	}
@@ -305,7 +305,7 @@ func TestRenderBuildFailureReturnsTheStepAndCause(t *testing.T) {
 	persistBuildFailureLog = func(string, string) (string, error) { return "/tmp/wendy-build-image-1.log", nil }
 
 	var out strings.Builder
-	buildErr := &imagebuild.ImageBuildFailedError{errors.New("docker buildx build (OCI export) failed: exit status 1")}
+	buildErr := &imagebuild.ImageBuildFailedError{Err: errors.New("docker buildx build (OCI export) failed: exit status 1")}
 	err := renderBuildFailure(&out, "", readBuildFailureFixture(t, "go-compile.log"), buildErr)
 	if err.Error() != "build failed at [build 4/4] RUN go build -o /out/app .: ./main.go:6:14: undefined: foo" || !errors.Is(err, buildErr) {
 		t.Fatalf("err = %q", err)
@@ -465,7 +465,7 @@ func TestBuildFailureErrorSkipsGenericTrailers(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			buildErr := &imagebuild.ImageBuildFailedError{errors.New("docker buildx build (OCI export) failed: exit status 1")}
+			buildErr := &imagebuild.ImageBuildFailedError{Err: errors.New("docker buildx build (OCI export) failed: exit status 1")}
 			if err := buildFailureError(summarizeBuildFailure(tc.log, buildErr), buildErr); err.Error() != tc.want {
 				t.Fatalf("error = %q\nwant    %q", err, tc.want)
 			}

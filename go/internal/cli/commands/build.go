@@ -84,6 +84,7 @@ func newBuildCmd() *cobra.Command {
 			if _, err := imagebuild.StagefileBackendLLB(opts.stagefileBackend, normalizedBuilder); err != nil {
 				return err
 			}
+			cmd.SetContext(imagebuild.WithStagefileBuild(cmd.Context()))
 			cmd.SetContext(imagebuild.WithStagefileBackend(cmd.Context(), opts.stagefileBackend))
 			if opts.maxConcurrency < 0 {
 				return usageErrorf("--max-concurrency must be >= 0 (0 = default limit of 4)")
@@ -192,7 +193,7 @@ func newBuildCmd() *cobra.Command {
 				// calling the provider — shows an interactive picker when multiple
 				// build files exist and no --dockerfile flag was given.
 				if projectType == "docker" && opts.dockerfile == "" {
-					resolved, resolveErr := cliBuilder.ResolveDockerfile(cwd, "", isInteractiveTerminal(),
+					resolved, resolveErr := cliBuilder.ForBuild(cmd.Context()).ResolveDockerfile(cwd, "", isInteractiveTerminal(),
 						imagebuild.ResolveGPUArch(cmd.Context(), cwd, opts.gpuArch, agentConn(target)),
 						imagebuild.DebugStagefileOptions(opts.debug)...)
 					if resolveErr != nil {
@@ -530,7 +531,7 @@ func buildProject(ctx context.Context, dir string, option *BuildOption, appID, p
 		}
 		return buildComposeProject(dir, gpuArch, sfOpts...)
 	case "docker":
-		resolvedFile, err := cliBuilder.PrepareDockerBuildFile(dir, option.File, gpuArch, sfOpts...)
+		resolvedFile, err := cliBuilder.ForBuild(ctx).PrepareDockerBuildFile(dir, option.File, gpuArch, sfOpts...)
 		if err != nil {
 			return err
 		}

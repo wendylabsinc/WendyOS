@@ -382,7 +382,7 @@ func TestBuildCmd_MultiService_StagefileContextsResolveThroughPlanner(t *testing
 
 	origPlan := planResolveDockerfile
 	t.Cleanup(func() { planResolveDockerfile = origPlan })
-	planResolveDockerfile = func(string, string, bool, string, ...stagefile.Option) (string, error) {
+	planResolveDockerfile = func(*imagebuild.Builder, string, string, bool, string, ...stagefile.Option) (string, error) {
 		return "Dockerfile.generated", nil
 	}
 

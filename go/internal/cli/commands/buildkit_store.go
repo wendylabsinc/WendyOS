@@ -54,7 +54,7 @@ func buildDockerProjectWithBuildkit(ctx context.Context, dir, imageName, platfor
 	cmd.Stdout = streamOutput
 	cmd.Stderr = streamOutput
 	if err := cmd.Run(); err != nil {
-		return &imagebuild.ImageBuildFailedError{fmt.Errorf("buildctl build (containerd image store) failed: %w", err)}
+		return &imagebuild.ImageBuildFailedError{Err: fmt.Errorf("buildctl build (containerd image store) failed: %w", err)}
 	}
 	return nil
 }

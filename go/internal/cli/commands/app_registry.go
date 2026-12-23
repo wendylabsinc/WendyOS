@@ -212,11 +212,12 @@ func publishProject(cmd *cobra.Command, p publishArgs) (*publishedRelease, error
 
 // A container build file takes precedence over a bare Swift package, as in wendy run.
 func buildPublishImage(cmd *cobra.Command, dir, work string, cfg *appconfig.AppConfig, p publishArgs) error {
-	file, err := cliBuilder.ResolveDockerfile(dir, p.dockerfile, false, p.gpuArch, imagebuild.FrameworkStagefileOptions(cfg.Frameworks)...)
+	ctx := imagebuild.WithStagefileBuild(cmd.Context())
+	file, err := cliBuilder.ForBuild(ctx).ResolveDockerfile(dir, p.dockerfile, false, p.gpuArch, imagebuild.FrameworkStagefileOptions(cfg.Frameworks)...)
 	if err != nil {
 		return err
 	}
-	ctx, stdout, stderr := cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr()
+	stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	if file == "" {
 		if _, err := os.Stat(filepath.Join(dir, "Package.swift")); err != nil {
 			if !os.IsNotExist(err) {
