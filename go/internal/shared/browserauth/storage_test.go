@@ -310,3 +310,35 @@ func TestSignOutRevokesRefreshFamilyAndKeepsIDTokenHint(t *testing.T) {
 		t.Fatal("a failed revocation kept the slot")
 	}
 }
+
+func TestFailedRestoreDropsActiveSpentToken(t *testing.T) {
+	s, calls := setup(t, nil)
+	s.Store = &memoryStore{}
+	if _, err := s.Complete(t.Context(), "valid-code", s.state, testIssuer); err != nil {
+		t.Fatal(err)
+	}
+	s.profile.Expires = ""
+	if err := s.saveLocked(); err != nil {
+		t.Fatal(err)
+	}
+	client, before := s.Client, *calls
+	outage := errors.New("JWKS unavailable")
+	s.Client = doerFunc(func(r *http.Request) (*http.Response, error) {
+		if *calls > before && r.URL.String() == testIssuer+"/.well-known/jwks.json" {
+			return nil, outage
+		}
+		return client.Do(r)
+	})
+	if _, err := s.Restore(t.Context()); err == nil || *calls != before+1 {
+		t.Fatalf("expected failed restore after exchange: %v", err)
+	}
+	s.Client = client
+	// Account.Client obtains its credentials from NativeSnapshot. The issuer
+	// rejects a second use of the spent token, even after the outage ends.
+	if _, _, err := s.NativeSnapshot(t.Context()); err == nil || *calls != before+1 {
+		t.Fatalf("snapshot reused a spent login: %v", err)
+	}
+	if p, err := s.Restore(t.Context()); err != nil || p == nil || *calls != before+2 {
+		t.Fatalf("could not recover with rotated credentials: %v", err)
+	}
+}

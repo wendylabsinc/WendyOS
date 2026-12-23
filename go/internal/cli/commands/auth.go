@@ -1026,10 +1026,11 @@ func newAuthUseCmd() *cobra.Command {
 			}
 			// A refresh or logout may have happened while the picker was open.
 			// Select only the context under the shared account lock.
-			if err := savedaccount.SelectCertified(chosen.Name); err != nil {
+			committed, err := savedaccount.SelectPicked(*chosen)
+			if err != nil {
 				return fmt.Errorf("saving config: %w", err)
 			}
-			fmt.Println(tui.SuccessMessage(fmt.Sprintf("Switched to context %q (%s).", chosen.Name, authSessionLabel(chosen))))
+			fmt.Println(tui.SuccessMessage(fmt.Sprintf("Switched to context %q (%s).", committed.Name, authSessionLabel(committed))))
 			return nil
 		},
 	}

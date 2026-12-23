@@ -170,8 +170,8 @@ func (a *Account) SignIn(ctx context.Context, email, redirect string, present fu
 	return a.complete(ctx, callback, pending)
 }
 
-// Complete consumes the pending request before validating the callback,
-// exchanging tokens, verifying identity, and persisting the new session.
+// Complete consumes only a callback for the pending state, even if its
+// exchange fails. Cancel on dismissal or a callback without usable state.
 func (a *Account) Complete(ctx context.Context, callback string) (Profile, error) {
 	return a.complete(ctx, callback, nil)
 }
@@ -185,13 +185,16 @@ func (a *Account) complete(ctx context.Context, callback string, want *attempt) 
 	if pending == nil || want != nil && want != pending {
 		return Profile{}, context.Canceled
 	}
-	a.pending = nil
 	base, query, ok := strings.Cut(callback, "?")
+	q, err := url.ParseQuery(query)
+	if err != nil || len(q["state"]) != 1 || !pending.session.MatchesState(q.Get("state")) {
+		return Profile{}, fmt.Errorf("%w: invalid callback state", ErrInvalid)
+	}
+	a.pending = nil
 	if !ok || base != pending.redirect || strings.Contains(query, "#") {
 		return Profile{}, fmt.Errorf("%w: invalid callback destination", ErrInvalid)
 	}
-	q, err := url.ParseQuery(query)
-	if err != nil || q.Has("error") || len(q["state"]) != 1 || len(q["code"]) != 1 || len(q["iss"]) != 1 {
+	if q.Has("error") || len(q["code"]) != 1 || len(q["iss"]) != 1 {
 		return Profile{}, fmt.Errorf("%w: incomplete or rejected sign-in", ErrInvalid)
 	}
 	profile, err := pending.session.Complete(ctx, q.Get("code"), q.Get("state"), q.Get("iss"))
@@ -209,14 +212,15 @@ func (a *Account) Restore(ctx context.Context) (Profile, error) {
 		return Profile{}, err
 	}
 	defer a.unlock()
-	next := a.fresh()
-	p, err := next.Restore(ctx)
+	// Restore validates a temporary session and can invalidate a spent
+	// refresh token on the active session even when verification fails.
+	p, err := a.session.Restore(ctx)
 	if err != nil {
 		return Profile{}, accountError(err)
 	}
 	a.pending = nil
-	a.session = next
 	if p == nil {
+		a.session = a.fresh()
 		return Profile{}, ErrSignIn
 	}
 	return *p, nil

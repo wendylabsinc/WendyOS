@@ -112,7 +112,35 @@ func choices(tenantOnly bool) ([]Choice, error) {
 // Select an exact saved context, with the same certificate requirement as auth
 // use. Updating under the configuration lock preserves concurrent token refreshes.
 func SelectCertified(name string) error {
-	return config.Update(func(cfg *config.Config) (bool, error) {
+	_, err := selectCertified(name, nil)
+	return err
+}
+
+// SelectPicked checks that a name still identifies the account shown in the
+// picker and returns the record selected under the configuration lock.
+func SelectPicked(chosen config.AuthConfig) (*config.AuthConfig, error) {
+	return selectCertified(chosen.Name, &chosen)
+}
+
+func sameIdentity(a, b config.AuthConfig) bool {
+	if len(a.Certificates) == 0 || len(b.Certificates) == 0 ||
+		a.CloudGRPC != b.CloudGRPC || a.CloudDashboard != b.CloudDashboard ||
+		a.OAuthIssuer != b.OAuthIssuer || a.OrganizationKey() != b.OrganizationKey() ||
+		a.ServiceAccount != b.ServiceAccount {
+		return false
+	}
+	x, y := a.Certificates[0], b.Certificates[0]
+	if x.PrincipalURI != y.PrincipalURI || x.UserID != y.UserID {
+		return false
+	}
+	// For legacy accounts without a stable principal, fail closed if the
+	// certificate changed while the picker was open.
+	return x.PrincipalURI != "" || x.UserID != "" || a.ServiceAccount != "" || x.PemCertificate == y.PemCertificate
+}
+
+func selectCertified(name string, chosen *config.AuthConfig) (*config.AuthConfig, error) {
+	var committed *config.AuthConfig
+	err := config.Update(func(cfg *config.Config) (bool, error) {
 		selected, ok := cfg.ContextByName(name)
 		if !ok {
 			return false, failure.Wrap(fmt.Errorf("this saved account is no longer available; sign in again"), failure.AuthenticationRequired, failure.SignIn)
@@ -120,10 +148,18 @@ func SelectCertified(name string) error {
 		if len(selected.Certificates) == 0 {
 			return false, failure.Wrap(fmt.Errorf("this account needs to sign in again before it can be selected"), failure.AuthenticationRequired, failure.SignIn)
 		}
+		if chosen != nil && !sameIdentity(*chosen, *selected) {
+			return false, fmt.Errorf("auth context %q changed; select the account again", name)
+		}
+		committed = selected
 		changed := cfg.CurrentContext != selected.Name
 		cfg.CurrentContext = selected.Name
 		return changed, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return committed, nil
 }
 
 // UnverifiedClaims is for display only and must never authorize access.

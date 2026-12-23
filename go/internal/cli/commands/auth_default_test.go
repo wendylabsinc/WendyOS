@@ -191,19 +191,31 @@ func TestPersistSessionDefaultSetsContext(t *testing.T) {
 
 // A picker may stay open across a session refresh or logout in another process.
 func TestAuthUseRechecksSavedAccount(t *testing.T) {
-	for _, logout := range []bool{false, true} {
-		t.Run(map[bool]string{false: "refreshed", true: "removed"}[logout], func(t *testing.T) {
+	for _, change := range []string{"refreshed", "removed", "organization", "endpoint", "principal", "service"} {
+		t.Run(change, func(t *testing.T) {
 			t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
 			t.Setenv("WENDY_SECRET_STORE", "file")
 			stubInteractive(t)
-			load := seedConfig(t, sharedEndpointConfig())
+			seed := sharedEndpointConfig()
+			seed.CurrentContext = "org-9"
+			load := seedConfig(t, seed)
+			initial := load().CurrentContext
 			previous := pickAuthSessionFn
 			t.Cleanup(func() { pickAuthSessionFn = previous })
 			pickAuthSessionFn = func(stale *config.Config) (*config.AuthConfig, error) {
 				err := config.Update(func(current *config.Config) (bool, error) {
-					if logout {
+					switch change {
+					case "removed":
 						current.Auth = current.Auth[:1]
-					} else {
+					case "organization":
+						current.Auth[1].Certificates[0].OrganizationID = 76
+					case "endpoint":
+						current.Auth[1].CloudGRPC = "other.example:443"
+					case "principal":
+						current.Auth[1].Certificates[0].UserID = "other"
+					case "service":
+						current.Auth[1].ServiceAccount = "other"
+					case "refreshed":
 						current.Auth[1].OAuthExpiresAt = "2036-01-01T00:00:00Z"
 					}
 					return true, nil
@@ -214,9 +226,9 @@ func TestAuthUseRechecksSavedAccount(t *testing.T) {
 			cmd.SetArgs([]string{})
 			err := cmd.Execute()
 			cfg := load()
-			if logout {
-				if err == nil || len(cfg.Auth) != 1 || cfg.CurrentContext == "org-75" {
-					t.Fatalf("removed session reselected: err=%v, accounts=%d, current=%q", err, len(cfg.Auth), cfg.CurrentContext)
+			if change != "refreshed" {
+				if err == nil || cfg.CurrentContext != initial {
+					t.Fatalf("stale session selected: err=%v, accounts=%d, current=%q", err, len(cfg.Auth), cfg.CurrentContext)
 				}
 			} else if err != nil || cfg.CurrentContext != "org-75" || cfg.Auth[1].OAuthExpiresAt != "2036-01-01T00:00:00Z" {
 				t.Fatalf("selection lost concurrent refresh: err=%v, current=%q", err, cfg.CurrentContext)

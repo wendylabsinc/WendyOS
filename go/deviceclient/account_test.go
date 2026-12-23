@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/deviceclient"
@@ -35,7 +36,7 @@ func TestAccountIsolatedSignIn(t *testing.T) {
 			t.Fatalf("redirect %s: %v", redirect, err)
 		}
 	}
-	for _, bad := range []string{"https://untrusted.example/auth/callback?state=abc&code=x&iss=y", callback + "?state=abc&code=x&code=y&iss=z", callback + "?state=abc&code=x&iss=y", callback + "?error=denied"} {
+	for _, bad := range []string{"https://untrusted.example/auth/callback?state=abc&code=x&iss=y", callback + "?state=abc&code=x&code=y&iss=z", callback + "?state=abc&code=x&iss=y", callback + "?state=abc&error=denied"} {
 		start, err := a.Begin(ctx, "", callback)
 		if err != nil {
 			t.Fatal(err)
@@ -47,6 +48,7 @@ func TestAccountIsolatedSignIn(t *testing.T) {
 		if _, err := a.Begin(ctx, "", callback); err == nil {
 			t.Fatal("allowed overlapping attempts")
 		}
+		bad = strings.Replace(bad, "state=abc", "state="+url.QueryEscape(u.Query().Get("state")), 1)
 		if _, err := a.Complete(ctx, bad); !errors.Is(err, deviceclient.ErrInvalid) {
 			t.Fatalf("invalid callback: %v", err)
 		}
@@ -134,4 +136,37 @@ func TestDelayedBrowserCancelDoesNotDiscardNewAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Cancel()
+}
+
+func TestDelayedBrowserCallbackDoesNotDiscardNewAttempt(t *testing.T) {
+	a, err := deviceclient.NewAccount(deployment(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	begin := func() (string, func()) {
+		t.Helper()
+		start, cancel, err := a.BeginAttempt(t.Context(), "", callback)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A matching state reaches issuer validation without making a network call.
+		return callback + "?code=x&iss=invalid&state=" + url.QueryEscape(u.Query().Get("state")), cancel
+	}
+	old, cancel := begin()
+	cancel()
+	current, stop := begin()
+	defer stop()
+	if _, err := a.Complete(t.Context(), old); !errors.Is(err, deviceclient.ErrInvalid) {
+		t.Fatalf("stale callback: %v", err)
+	}
+	if _, err := a.Complete(t.Context(), current); !errors.Is(err, deviceclient.ErrInvalid) || !strings.Contains(err.Error(), "realm") {
+		t.Fatalf("current callback failed to reach issuer validation: %v", err)
+	}
+	if _, err := a.Complete(t.Context(), current); !errors.Is(err, context.Canceled) {
+		t.Fatalf("current callback replay: %v", err)
+	}
 }
