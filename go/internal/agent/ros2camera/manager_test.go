@@ -237,6 +237,8 @@ type fakeDiscoveryLease struct {
 	done      chan struct{}
 	subs      map[rtps.GUID]bool
 	once      sync.Once
+
+	afterSnapshot func()
 }
 
 func newFakeLease(iface string) *fakeDiscoveryLease {
@@ -245,8 +247,14 @@ func newFakeLease(iface string) *fakeDiscoveryLease {
 func (l *fakeDiscoveryLease) Interface() string { return l.iface }
 func (l *fakeDiscoveryLease) Endpoints() []rtps.Endpoint {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	return append([]rtps.Endpoint(nil), l.endpoints...)
+	endpoints := append([]rtps.Endpoint(nil), l.endpoints...)
+	after := l.afterSnapshot
+	l.afterSnapshot = nil
+	l.mu.Unlock()
+	if after != nil {
+		after()
+	}
+	return endpoints
 }
 func (l *fakeDiscoveryLease) Changed() <-chan struct{}    { return l.changed }
 func (l *fakeDiscoveryLease) Samples() <-chan rtps.Sample { return l.samples }

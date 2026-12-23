@@ -31,6 +31,7 @@ type writerRecovery struct {
 	firstProbe    rtps.GUID
 	deferred      map[rtps.GUID]bool
 	hint          rtps.GUID
+	hintAt        time.Time
 	checkedAt     time.Time
 	attempts      int
 	timer         *time.Timer
@@ -230,6 +231,7 @@ func (r *writerRecovery) resetPass() {
 	r.attempts = 0
 	r.deferred = nil
 	r.hint = rtps.GUID{}
+	r.hintAt = time.Time{}
 	r.checkedAt = time.Time{}
 }
 
@@ -277,8 +279,8 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 		}
 		var late rtps.GUID
 		if checkLate && r.candidate != nil {
-			active, ok := activeBackup(cam, r.checkedAt)
-			r.checkedAt = time.Now()
+			active, at := activeBackup(cam, true)
+			ok := !at.IsZero()
 			// After the initial turn, a first hint can be the only
 			// chance to hear a returning writer. Keep the current reader
 			// and continue the rotation if others still need a turn.
@@ -309,7 +311,7 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 				left := time.Until(r.probeDeadline)
 				next := nextActivityCheck(left)
 				if ok {
-					r.hint = active
+					r.hint, r.hintAt = active, at
 					next = min(left, minProbeWindow)
 				}
 				if left > 0 {
@@ -455,7 +457,7 @@ func (r *writerRecovery) nextProbe(cam *cameraState, late rtps.GUID) (rtps.GUID,
 	// Check at startup and once more for a writer that started later.
 	// A stale hint must still yield to the remaining candidates.
 	if len(r.writers) > 2 && r.attempts < 2 {
-		if active, ok := activeBackup(cam, cam.lastSuccess); ok && (r.attempts == 0 || active != r.cursor) {
+		if active, at := activeBackup(cam, false); !at.IsZero() && (r.attempts == 0 || active != r.cursor) {
 			guid = active
 			if r.attempts == 0 {
 				// Give a sparse source extra time, but leave at least
@@ -474,39 +476,54 @@ func (r *writerRecovery) nextProbe(cam *cameraState, late rtps.GUID) (rtps.GUID,
 // Look for other active writers in stable order. The current trial may
 // receive only setup or dependent pictures while another has usable video.
 // Traffic only guides scheduling. A valid picture is still required.
-func activeBackup(cam *cameraState, since time.Time) (rtps.GUID, bool) {
+func activeBackup(cam *cameraState, recheck bool) (rtps.GUID, time.Time) {
 	var active rtps.GUID
+	var at time.Time
+	r := cam.recovery
+	// A packet can arrive after the endpoint copy but before Endpoints
+	// returns. Start the next interval before the read, including the
+	// first lookup. A rotation must not discard an interval in progress.
+	since, now := r.checkedAt, time.Now()
+	if recheck || since.IsZero() {
+		r.checkedAt = now
+	}
 	// Only bring a turn forward if a slot is quiet. When both trials
 	// have traffic, shortening either turn can lose its next keyframe.
 	busy := 0
-	recent := time.Now().Add(-writerSilence)
+	recent := now.Add(-writerSilence)
 	for _, ep := range cam.participant.Endpoints() {
-		if cam.recovery.trial(ep.GUID) != nil {
+		if r.trial(ep.GUID) != nil {
 			if ep.LastData.After(recent) && ep.LastData.After(cam.lastSuccess) {
 				busy++
 				if busy == 2 {
-					return rtps.GUID{}, false
+					return rtps.GUID{}, time.Time{}
 				}
 			}
 			continue
 		}
-		if !ep.LastData.After(since) || ep.GUID == cam.endpoint.GUID {
+		if !ep.LastData.After(cam.lastSuccess) || ep.GUID == cam.endpoint.GUID {
+			continue
+		}
+		// Include the boundary, but a hint needs a newer packet from
+		// that same writer to confirm it.
+		if recheck && (ep.LastData.Before(since) ||
+			(ep.GUID == r.hint && !ep.LastData.After(r.hintAt))) {
 			continue
 		}
 		if ep.Topic != cam.endpoint.Topic || ep.Type != cam.endpoint.Type {
 			continue
 		}
-		if _, ok := slices.BinarySearchFunc(cam.recovery.writers, ep.GUID, compareWriters); !ok {
+		if _, ok := slices.BinarySearchFunc(r.writers, ep.GUID, compareWriters); !ok {
 			continue
 		}
-		if cam.recovery.deferred[ep.GUID] {
+		if r.deferred[ep.GUID] {
 			continue
 		}
 		if active == (rtps.GUID{}) || compareWriters(ep.GUID, active) < 0 {
-			active = ep.GUID
+			active, at = ep.GUID, ep.LastData
 		}
 	}
-	return active, active != (rtps.GUID{})
+	return active, at
 }
 
 func compareWriters(a, b rtps.GUID) int {

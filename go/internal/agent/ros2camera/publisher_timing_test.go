@@ -294,6 +294,8 @@ func TestManagerRechecksTrafficBeforeViewerDeadline(t *testing.T) {
 		{"slow sender during playback", true, false, false, 5, 5600 * time.Millisecond, time.Second},
 		{"two pictures before open deadline", false, false, false, 3, 11100 * time.Millisecond, 2 * time.Second},
 		{"two pictures before idle deadline", true, false, false, 3, 6600 * time.Millisecond, 2 * time.Second},
+		{"packet on activity check while opening", false, false, false, 3, 13500 * time.Millisecond, time.Second},
+		{"packet on rotation during playback", true, false, false, 3, 6500 * time.Millisecond, 2 * time.Second},
 		{"three backups before open deadline", false, false, false, 4, 11100 * time.Millisecond, 2 * time.Second},
 		{"three backups before idle deadline", true, false, false, 4, 7800 * time.Millisecond, 2 * time.Second},
 		{"several backups before open deadline", false, false, false, 7, 11100 * time.Millisecond, 2 * time.Second},
@@ -323,6 +325,8 @@ func TestManagerRechecksTrafficBeforeViewerDeadline(t *testing.T) {
 				start, before := time.Now(), f.writer.frames
 				time.Sleep(tc.start)
 				if tc.writers <= 4 {
+					// Drain any timer first. A packet arriving just after the
+					// check can still have exactly the same timestamp.
 					f.checkSubscriptions(t, old, last)
 				}
 				live := first
@@ -353,6 +357,76 @@ func TestManagerRechecksTrafficBeforeViewerDeadline(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestManagerSeesPacketWhileSnapshotReturns(t *testing.T) {
+	for _, initial := range []bool{true, false} {
+		name := "recheck"
+		if initial {
+			name = "initial"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, first, last := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+				f := newPublisherFixture(t, old)
+				f.announce(old, first, last)
+				view := f.open(t.Context())
+				live := first
+				if initial {
+					live = last
+				} else {
+					time.Sleep(13 * time.Second)
+					f.checkSubscriptions(t, old, last)
+				}
+				// A picture arrives after the endpoint copy, before the
+				// caller resumes. The backup is not subscribed yet.
+				f.lease.mu.Lock()
+				f.lease.afterSnapshot = func() {
+					time.Sleep(time.Millisecond)
+					f.publish(live, f.frame)
+					time.Sleep(time.Millisecond)
+				}
+				f.lease.mu.Unlock()
+				if initial {
+					// The first trial requires a second packet for confirmation.
+					time.Sleep(4600 * time.Millisecond)
+					f.publish(live, f.frame)
+					time.Sleep(400 * time.Millisecond)
+				} else {
+					time.Sleep(1500 * time.Millisecond)
+				}
+				f.publish(live, f.frame)
+				defer f.requireView(t, view)()
+				f.checkSubscriptions(t, live)
+			})
+		})
+	}
+}
+
+func TestManagerDoesNotCountOnePacketTwice(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, live, stale := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+		f := newPublisherFixture(t, old)
+		f.announce(old, live, stale)
+		view := f.open(t.Context())
+		time.Sleep(writerSilence + writerProbe - time.Nanosecond)
+		f.checkSubscriptions(t, old, live)
+
+		// Hold the snapshot lock for the final tick to put a packet from
+		// the stale writer just before the check at the same instant.
+		f.lease.mu.Lock()
+		time.Sleep(time.Nanosecond)
+		f.lease.endpoints[2].LastData = time.Now()
+		f.lease.mu.Unlock()
+		synctest.Wait()
+
+		// The next check must not confirm activity from the same packet
+		// and cut short the only chance to receive this picture.
+		time.Sleep(500 * time.Millisecond)
+		f.publish(live, f.frame)
+		defer f.requireView(t, view)()
+		f.checkSubscriptions(t, live)
+	})
 }
 
 func TestManagerRejectedTrafficCannotCutShortAnotherProbe(t *testing.T) {
