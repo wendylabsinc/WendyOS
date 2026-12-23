@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
@@ -73,11 +74,52 @@ func (s *Session) checkSlot() error {
 	if len(raw) == 0 {
 		return nil
 	}
-	var header struct {
-		Version int `json:"version"`
+	return storageError(s.checkRecord(raw))
+}
+
+var errCorruptRecord = errors.New("saved sign-in is damaged. Sign out to clear it, then sign in again")
+
+// Read top-level fields in order so a truncated record cannot hide an
+// already recognizable signing policy. Never clear another policy's slot,
+// including one written by a newer SDK.
+func (s *Session) checkRecord(raw []byte) error {
+	incompatible := errors.New("incompatible credential slot for operator signing policy")
+	if len(raw) > 1<<20 {
+		return storageError(incompatible)
 	}
-	if len(raw) > 1<<20 || json.Unmarshal(raw, &header) != nil || header.Version < 1 || header.Version > 3 || (header.Version == 3) != (s.Keys != nil) {
-		return storageError(errors.New("incompatible credential slot for operator signing policy"))
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := decoder.Token(); err != nil || tok != json.Delim('{') {
+		return errCorruptRecord
+	}
+	version := 0
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return errCorruptRecord
+		}
+		field, ok := name.(string)
+		if !ok {
+			return errCorruptRecord
+		}
+		switch {
+		case strings.EqualFold(field, "version"):
+			if err := decoder.Decode(&version); err != nil {
+				return errCorruptRecord
+			}
+			if version > 3 || (version > 0 && (version == 3) != (s.Keys != nil)) {
+				return storageError(incompatible)
+			}
+		case strings.EqualFold(field, "keyReference") && s.Keys == nil:
+			return storageError(incompatible)
+		default:
+			var ignored json.RawMessage
+			if err := decoder.Decode(&ignored); err != nil {
+				return errCorruptRecord
+			}
+		}
+	}
+	if version < 1 || !json.Valid(raw) {
+		return errCorruptRecord
 	}
 	return nil
 }
@@ -206,6 +248,14 @@ func (s *Session) restore(ctx context.Context, rotate bool) (*Profile, error) {
 	if len(raw) == 0 {
 		s.clearLocked()
 		return nil, nil
+	}
+	if s.Native || s.Keys != nil {
+		if err := s.checkRecord(raw); err != nil {
+			if err == errCorruptRecord {
+				return nil, failure.Wrap(err, failure.AuthenticationRequired, failure.SignIn)
+			}
+			return nil, err
+		}
 	}
 	var saved savedSession
 	if len(raw) > 1<<20 || json.Unmarshal(raw, &saved) != nil || saved.Version < 1 || saved.Version > 3 || !s.validIssuer(saved.Issuer) || saved.Tokens.Refresh == "" || saved.Tokens.Access == "" || !canonicalUUID(saved.Profile.Tenant) || saved.Profile.Subject == "" {
@@ -358,7 +408,8 @@ func (s *Session) slotTokensLocked() (string, token) {
 func (s *Session) SignOut(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.checkSlot(); err != nil {
+	// Only explicit sign-out may discard a readable but corrupt record.
+	if err := s.checkSlot(); err != nil && !errors.Is(err, errCorruptRecord) {
 		return err
 	}
 	if issuer, t := s.slotTokensLocked(); issuer != "" && t.Refresh != "" {

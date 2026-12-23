@@ -296,6 +296,8 @@ func (a *Account) Client(ctx context.Context) (*Client, error) {
 }
 
 // SignOut attempts refresh-family revocation and clears the local login.
+// Use explicit sign-out to clear a damaged record before signing in again.
+// Unreadable stores and incompatible signing policies leave the slot intact.
 // Storage failures are returned even though the in-memory session is dropped.
 func (a *Account) SignOut(ctx context.Context) error {
 	if err := a.lock(ctx); err != nil {

@@ -104,9 +104,7 @@ final class GoClient: Sendable {
                         forSecurityApplicationGroupIdentifier: "group.dev.wendy.WendyCompanion"
                     ) else { throw WendyError(message: "Wendy requires access to the shared app profile.") }
                     directory = shared.appendingPathComponent("Wendy", isDirectory: true)
-                    try Self.prepareMobileProfile(legacy: legacy, directory: directory) { url in
-                        try Self.withCString(url.path) { try Self.finish(WDProtectMobileProfile($0)) }
-                    }
+                    try Self.prepareMobileProfile(legacy: legacy, directory: directory)
                 }
                 try Self.withCString(directory.path) { try Self.finish(WDInitializeMobile($0)) }
             }
@@ -114,7 +112,14 @@ final class GoClient: Sendable {
 
         // Older versions copied the profile to the App Group and kept the
         // original. Protect both copies without replacing newer shared data.
-        static func prepareMobileProfile(legacy: URL, directory: URL, protect: (URL) throws -> Void) throws {
+        static func prepareMobileProfile(
+            legacy: URL, directory: URL,
+            protect: (URL, Bool) throws -> Void = { url, obsolete in
+                try GoClient.withCString(url.path) {
+                    try GoClient.finish(obsolete ? WDProtectObsoleteMobileProfile($0) : WDProtectMobileProfile($0))
+                }
+            }
+        ) throws {
             let files = FileManager.default
             func excludeFromBackup(_ path: URL) throws {
                 var url = path
@@ -124,8 +129,9 @@ final class GoClient: Sendable {
             }
             if files.fileExists(atPath: legacy.path) {
                 try excludeFromBackup(legacy)
-                try protect(legacy)
-                if !files.fileExists(atPath: directory.path) {
+                let sharedExists = files.fileExists(atPath: directory.path)
+                try protect(legacy, sharedExists)
+                if !sharedExists {
                     // Publish the entire protected directory at once. A failed
                     // copy must not look like a completed migration on retry.
                     let staging = directory.deletingLastPathComponent()
