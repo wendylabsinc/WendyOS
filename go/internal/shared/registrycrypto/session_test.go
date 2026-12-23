@@ -19,6 +19,7 @@ import (
 
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // Session approval vectors: service-protos conformance/registry
@@ -275,6 +276,58 @@ func TestLTESignedStatus(t *testing.T) {
 		t.Error("cloud inventory differing from the signed one accepted")
 	}
 
+}
+
+func TestLTEStatusPreservesCloudProjectionDuringPendingCorrection(t *testing.T) {
+	p := newTestPKI(t)
+	device := "spiffe://wendy.sh/tenant/" + p.tenant + "/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f"
+	report := &cloudpbv2.LteModemReport{
+		OrganizationId: p.tenant, Device: device, IntentId: "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f", IntentRevision: 2, Sequence: 7,
+		State: cloudpbv2.LteModemState_LTE_MODEM_STATE_ROTATED, ObservedAt: timestamppb.New(time.Unix(100, 0)),
+		Inventory: &cloudpbv2.LteModemInventory{Serial: "123"}, ModemGeneration: 1,
+	}
+	signed := p.sign(t, device, lteReportOperation, report)
+	for _, tt := range []struct {
+		name        string
+		revision    int32
+		showStatus  bool
+		wantInvalid bool
+	}{
+		{name: "correction pending for manager", revision: 3},
+		{name: "correction pending for viewer"},
+		{name: "current status for manager", revision: 2, showStatus: true},
+		{name: "current status for viewer", showStatus: true},
+		{name: "earlier revision served as current", revision: 3, showStatus: true, wantInvalid: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := &cloudpbv2.GetLteModemResponse{
+				State: cloudpbv2.LteBindingState_LTE_BINDING_STATE_CURRENT, Report: signed, ChainDer: p.chain,
+				Inventory: report.GetInventory(), InventoryModemGeneration: report.GetModemGeneration(),
+			}
+			if tt.revision != 0 {
+				resp.IntentId, resp.Revision = report.GetIntentId(), tt.revision
+			}
+			if tt.showStatus {
+				resp.ModemState, resp.ObservedAt = report.GetState(), report.GetObservedAt()
+			}
+			got, err := ReadLTEStatus(resp, p.anchors, device, p.tenant, nil)
+			if tt.wantInvalid {
+				if err == nil {
+					t.Fatal("accepted a status projection from an earlier revision")
+				}
+				return
+			}
+			if err != nil || !got.Verified || got.Inventory["serial"] != "123" || got.ModemGeneration != 1 {
+				t.Fatalf("signed inventory unavailable: %v, %v", got, err)
+			}
+			if !tt.showStatus && (got.ModemState != "" || got.ObservedAt != "") {
+				t.Fatalf("restored withheld status: %v", got)
+			}
+			if tt.showStatus && (got.ModemState != report.GetState().String() || got.ObservedAt != report.GetObservedAt().AsTime().Format(time.RFC3339)) {
+				t.Fatalf("lost current status: %v", got)
+			}
+		})
+	}
 }
 
 func TestApproveSessionAndLTEIntent(t *testing.T) {

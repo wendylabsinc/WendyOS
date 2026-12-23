@@ -199,14 +199,13 @@ func ReadLTEStatus(resp *cloudpbv2.GetLteModemResponse, anchors []*x509.Certific
 		if !proto.Equal(inventory, report.GetInventory()) || (out.ModemGeneration != 0 && out.ModemGeneration != report.GetModemGeneration()) {
 			return nil, refuse(CodeReportInvalid, "LTE inventory differs from the signed report")
 		}
+		// Cloud withholds status while the signed inventory is from an earlier revision.
 		if state != cloudpbv2.LteModemState_LTE_MODEM_STATE_UNSPECIFIED || observed != nil {
 			if state != report.GetState() || !proto.Equal(observed, report.GetObservedAt()) ||
-				(out.IntentID != "" && out.IntentID != report.GetIntentId()) {
+				(out.IntentID != "" && out.IntentID != report.GetIntentId()) ||
+				(out.Revision != 0 && out.Revision != report.GetIntentRevision()) {
 				return nil, refuse(CodeReportInvalid, "LTE status differs from the signed report")
 			}
-		}
-		if out.State == cloudpbv2.LteBindingState_LTE_BINDING_STATE_CURRENT.String() && out.IntentID == report.GetIntentId() {
-			state, observed = report.GetState(), report.GetObservedAt()
 		}
 		out.Verified = true
 		out.ModemGeneration = report.GetModemGeneration()
