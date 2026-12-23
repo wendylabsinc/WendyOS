@@ -56,6 +56,8 @@ type LocalDialResult struct {
 	// keyRefused is this computer's key fingerprint when a Closed device
 	// proved itself and refused that key: only its keyless set is left.
 	keyRefused string
+	// keylessAddr is the original candidate whose key port refused us.
+	keylessAddr string
 }
 
 // localKeyRefusedError is a Closed device refusing this computer's local
@@ -104,7 +106,8 @@ func (driver *Dialer) dialLocalOperator(ctx context.Context, target Target, cand
 		pins = store
 		res.pinned = pins.Has(devicepin.LocalPinKey(target.PinKey))
 	}
-	var addrs []string
+	type endpoint struct{ addr, candidate string }
+	var addrs []endpoint
 	for _, cand := range candidates {
 		host, portStr, err := net.SplitHostPort(cand)
 		if err != nil {
@@ -114,7 +117,7 @@ func (driver *Dialer) dialLocalOperator(ctx context.Context, target Target, cand
 		if err != nil {
 			continue
 		}
-		addrs = append(addrs, cand, HostPort(host, port+1))
+		addrs = append(addrs, endpoint{cand, cand}, endpoint{HostPort(host, port+1), cand})
 	}
 	if len(addrs) == 0 || ctx.Err() != nil {
 		return nil, res, ctx.Err()
@@ -127,11 +130,11 @@ func (driver *Dialer) dialLocalOperator(ctx context.Context, target Target, cand
 		res.keyErr = err
 		return nil, res, nil
 	}
-	// A device pinned to a cloud identity answering as a Closed one
-	// is refused below, so its key must not be recorded either. The store is
+	// A Cloud target cannot accept a Closed device or save its key. The store is
 	// not safe for concurrent use; the handshakes below run in parallel.
 	var check func(*x509.Certificate) error
-	if pins != nil && !target.Pinned() {
+	cloudOnly := target.Pinned() || target.Expected != nil
+	if pins != nil && !cloudOnly {
 		var mu sync.Mutex
 		check = func(leaf *x509.Certificate) error {
 			mu.Lock()
@@ -146,11 +149,11 @@ func (driver *Dialer) dialLocalOperator(ctx context.Context, target Target, cand
 	}
 	attempts := make([]attempt, len(addrs))
 	var wg sync.WaitGroup
-	for i, addr := range addrs {
+	for i, ep := range addrs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			conn, err := grpcclient.ConnectWithLocalKey(ctx, addr, key, check)
+			conn, err := grpcclient.ConnectWithLocalKey(ctx, ep.addr, key, check)
 			if err != nil {
 				attempts[i].err = err
 				return
@@ -165,7 +168,7 @@ func (driver *Dialer) dialLocalOperator(ctx context.Context, target Target, cand
 
 	var winner *grpcclient.AgentConnection
 	var refusal error
-	keyRefused := false
+
 	for i, a := range attempts {
 		conn := a.conn
 		if conn == nil {
@@ -200,9 +203,11 @@ func (driver *Dialer) dialLocalOperator(ctx context.Context, target Target, cand
 		if conn.LocalDeviceVerified() {
 			switch {
 			case conn.DeviceRefusedKey():
-				keyRefused = true
+				if res.keylessAddr == "" {
+					res.keylessAddr = addrs[i].candidate
+				}
 			case res.verifiedProbeErr == nil:
-				res.verifiedProbeErr = AttemptError{Addr: addrs[i], Err: a.err}
+				res.verifiedProbeErr = AttemptError{Addr: addrs[i].addr, Err: a.err}
 			}
 		}
 	}
@@ -212,34 +217,36 @@ func (driver *Dialer) dialLocalOperator(ctx context.Context, target Target, cand
 		}
 		return nil, res, refusal
 	}
-	if winner != nil {
-		if target.Pinned() {
+	if cloudOnly && (winner != nil || res.keylessAddr != "") {
+		if winner != nil {
 			winner.Close()
-			return nil, res, RefuseIdentity(
-				"device %q is pinned to a cloud-enrolled identity but now answers as a Closed device; refusing to connect — if it was unenrolled or reinstalled, run 'wendy device unpin %s'",
-				target.RefusalKey(), target.RefusalKey())
 		}
+		if !target.Pinned() {
+			return nil, res, RefuseIdentity("device %q answered as a Closed device instead of the requested Cloud asset", targetName(target))
+		}
+		return nil, res, RefuseIdentity(
+			"device %q is pinned to a cloud-enrolled identity but now answers as a Closed device; refusing to connect — if it was unenrolled or reinstalled, run 'wendy device unpin %s'",
+			target.RefusalKey(), target.RefusalKey())
+	}
+	if winner != nil {
 		return winner, res, nil
 	}
-	if keyRefused {
-		if target.Pinned() || target.Expected != nil {
-			// Reached over cloud mTLS before: never plaintext now.
-			return nil, res, RefuseIdentity(
-				"device %q is pinned to a cloud-enrolled identity but now answers as a Closed device that does not trust this computer's key; refusing to connect — if it was unenrolled or reinstalled, run 'wendy device unpin %s'",
-				target.RefusalKey(), target.RefusalKey())
-		}
+	if res.keylessAddr != "" {
 		// Plaintext is this device's keyless set, if its owner opened it.
-		res.keyRefused, _ = localkey.Fingerprint(key)
+		res.keyRefused, err = localkey.Fingerprint(key)
+		if err != nil {
+			return nil, res, RefuseIdentity("cannot fingerprint the refused local key: %v", err)
+		}
 		return nil, res, nil
 	}
 	return nil, res, ctx.Err()
 }
 
 // dialClosedKeyless is the plaintext rung of a Closed device that refused
-// this computer's key (fp): it answers only when its owner opened the keyless
+// this computer's key: it answers only when its owner opened the keyless
 // apps set, and otherwise says how to get a key added.
-func (driver *Dialer) dialClosedKeyless(ctx context.Context, target Target, fp string) (*grpcclient.AgentConnection, error) {
-	conn, err := driver.ConnectPlaintext(ctx, target.Addr)
+func (driver *Dialer) dialClosedKeyless(ctx context.Context, target Target, local LocalDialResult) (*grpcclient.AgentConnection, error) {
+	conn, err := driver.ConnectPlaintext(ctx, local.keylessAddr)
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +255,7 @@ func (driver *Dialer) dialClosedKeyless(ctx context.Context, target Target, fp s
 	resp, err := conn.AgentService.GetAgentVersion(probeCtx, &agentpb.GetAgentVersionRequest{})
 	if status.Code(err) == codes.PermissionDenied {
 		conn.Close()
-		return nil, &localKeyRefusedError{msg: closedKeyRefusedMessage(targetName(target), fp)}
+		return nil, &localKeyRefusedError{msg: closedKeyRefusedMessage(targetName(target), local.keyRefused)}
 	}
 	if err != nil {
 		conn.Close()
