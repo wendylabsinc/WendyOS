@@ -1,7 +1,7 @@
-# `internal/cli/ble` — Wendy protocol clients over BLE
+# `internal/shared/ble/management` — Wendy protocol clients over BLE
 
 The Wendy-specific layer on top of the generic BLE central in
-[`internal/shared/ble`](../../shared/ble/). Everything here knows about Wendy: service UUIDs, L2CAP
+[`internal/shared/ble`](../). Everything here knows about Wendy: service UUIDs, L2CAP
 PSMs, command and status bytes, protobuf framing, the Wendy PKI. Nothing in `shared/ble/central` or
 `shared/ble/scan` does, and keeping it that way is the point of the split — see that package's
 README.
@@ -16,8 +16,8 @@ README.
 
 `lite_info.go` — the Wendy Lite GATT info service, carrying the board's L2CAP PSM and the identity it
 advertises for itself — belongs with these but lives in
-[`internal/shared/ble`](../../shared/ble/lite_info.go). `shared/discovery` reads it to decide whether
-a board is worth listing, and a `shared/` package importing a `cli/` one would be an upward edge.
+[`internal/shared/ble`](../lite_info.go). `shared/discovery` reads it to decide whether
+a board is worth listing without importing the protocol clients.
 That package is *also* named `ble`; no file currently needs both, and a future one must alias.
 
 ## Two independent PSMs, both 128
