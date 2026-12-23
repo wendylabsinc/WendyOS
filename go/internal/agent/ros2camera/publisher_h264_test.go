@@ -544,12 +544,14 @@ func TestManagerAcceptsIndependentH264AfterReordering(t *testing.T) {
 	requireH264Decoder(t)
 	key, ref, dep := colorSequence(t)
 	for _, tc := range []struct {
-		name        string
-		late, empty bool
+		name string
+		late bool
+		cut  int
 	}{
-		{"late independent picture", true, false},
-		{"missing slice body", false, true},
-		{"gap just before keyframe", false, false},
+		{"late independent picture", true, 0},
+		{"missing slice body", false, 10},
+		{"incomplete slice header", false, 11},
+		{"gap just before keyframe", false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -573,15 +575,15 @@ func TestManagerAcceptsIndependentH264AfterReordering(t *testing.T) {
 				send(10, key)
 				defer f.requireView(t, view)()
 				time.Sleep(33 * time.Millisecond)
-				if tc.empty {
-					send(11, ref[:10])
+				if tc.cut > 0 {
+					send(11, ref[:tc.cut])
 				} else if !tc.late {
 					send(11, ref)
 				}
 				time.Sleep(39 * time.Millisecond)
 				send(12, dep)
 				want := key
-				if !tc.late && !tc.empty {
+				if !tc.late && tc.cut == 0 {
 					want = bytes.Join([][]byte{key, ref, dep}, nil)
 				}
 				if !bytes.Equal(out.Bytes(), want) {

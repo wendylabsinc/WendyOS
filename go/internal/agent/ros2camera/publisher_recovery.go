@@ -24,12 +24,13 @@ const (
 // Only cameras with multiple matching publishers need recovery state. The
 // timer waits for silence or rotates among multiple potential replacements.
 type writerRecovery struct {
-	candidate *publisherTrial
-	writers   []rtps.GUID
-	cursor    rtps.GUID
-	attempts  int
-	failures  int
-	timer     *time.Timer
+	candidate     *publisherTrial
+	writers       []rtps.GUID
+	cursor        rtps.GUID
+	attempts      int
+	failures      int
+	timer         *time.Timer
+	probeDeadline time.Time
 }
 
 // A fresh object separates codec state and in-flight work even if a
@@ -69,9 +70,18 @@ func (m *Manager) syncRecoveryLocked(cam *cameraState, matches []rtps.GUID) {
 	// Snapshot order is arbitrary. Keep a stable order across replays.
 	slices.SortFunc(matches, compareWriters)
 	if !slices.Equal(r.writers, matches) {
+		backingOff := r.candidate == nil && r.attempts > 0
+		r.writers = matches
 		r.attempts = 0
+		// A probe that was last in line may have the whole remaining
+		// window. Share it with new writers, without extending a probe
+		// or shortening the original publisher's silence grace.
+		if r.timer != nil && (backingOff || (r.candidate != nil && len(matches) > 2 &&
+			r.probeWindow(cam) < time.Until(r.probeDeadline))) {
+			r.timer.Stop()
+			r.timer = nil
+		}
 	}
-	r.writers = matches
 	if r.timer == nil {
 		if r.candidate == nil {
 			m.watchWriterLocked(cam)
@@ -197,6 +207,7 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 		}
 	})
 	r.timer = timer
+	r.probeDeadline = time.Now().Add(delay)
 }
 
 // Only an unambiguous hint changes the normal rotation order. Seeing a

@@ -133,3 +133,27 @@ func TestManagerKeepsSlowOriginal(t *testing.T) {
 		})
 	}
 }
+
+func TestManagerShortensProbeWhenNewWriterAppears(t *testing.T) {
+	for _, at := range []time.Duration{8 * time.Second, 9100 * time.Millisecond, 13 * time.Second} {
+		t.Run(at.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, a, b, live := imagePublisher(1), imagePublisher(2), imagePublisher(3), imagePublisher(4)
+				f := newPublisherFixture(t, old)
+				f.announce(old, a, b)
+				start := time.Now()
+				view := f.open(t.Context())
+				// The second silent writer originally owns the entire
+				// remainder of the opening window, from 9 to 15 seconds.
+				time.Sleep(at)
+				f.announce(old, a, b, live)
+				for time.Since(start) < firstFrameTimeout && len(view) == 0 {
+					f.publish(live, f.frame)
+					time.Sleep(100 * time.Millisecond)
+				}
+				defer f.requireView(t, view)()
+				f.checkSubscriptions(t, live)
+			})
+		})
+	}
+}

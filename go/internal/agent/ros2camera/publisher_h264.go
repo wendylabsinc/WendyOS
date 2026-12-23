@@ -165,8 +165,10 @@ func h264PicturePPS(slice []byte) (int, bool) {
 	if end, _, ok := camera.H264NextStartCode(body, 0); ok {
 		body = body[:end]
 	}
-	kind, id, _, ok := camera.H264SliceHeader(body)
-	if !ok || slice[0]&0x80 != 0 {
+	kind, id, bit, ok := camera.H264SliceHeader(body)
+	// Even the shortest slice still needs frame_num (at least four
+	// bits), slice_qp_delta, coded data and the RBSP stop bit.
+	if !ok || slice[0]&0x80 != 0 || len(body)*8-bit < 4+1+1+1 {
 		return 0, false
 	}
 	if slice[0]&31 == 5 && (slice[0]&0x60 == 0 || kind%5 != 2 && kind%5 != 4) {
