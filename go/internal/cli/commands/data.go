@@ -3,8 +3,6 @@ package commands
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +16,8 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/datadoc"
+	"github.com/wendylabsinc/wendy/go/recordings"
+
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -625,68 +625,23 @@ func downloadOne(ctx context.Context, c agentpbv2.DataServiceClient, id, root, r
 		return e
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
-	st, e := f.Stat()
-	if e != nil {
-		return e
-	}
-	offset := st.Size()
-	if offset > size {
+	meta := recordings.File{Path: rel, Size: size, SHA256: wantHash}
+	offset, e := recordings.ResumeDownload(ctx, c, id, meta, size, f)
+	switch {
+	case errors.Is(e, recordings.ErrStagedFileTooLarge):
 		return discardStagedFile(f, p, fmt.Errorf("staged file for %s holds %d bytes but the manifest declares %d", rel, offset, size))
-	}
-	if _, e = f.Seek(offset, io.SeekStart); e != nil {
-		return e
-	}
-	stream, e := c.Download(ctx, &agentpbv2.DataDownloadRequest{Episode: id, Path: rel, Offset: offset})
-	if e != nil {
-		return e
-	}
-	for {
-		chunk, e := stream.Recv()
-		if e == io.EOF {
-			break
+	case errors.Is(e, recordings.ErrChecksumMismatch):
+		return discardStagedFile(f, p, e)
+	case errors.Is(e, recordings.ErrIncompleteDownload):
+		if err := f.Sync(); err != nil {
+			return err
 		}
-		if e != nil {
-			return e
-		}
-		if chunk.GetOffset() != offset {
-			return fmt.Errorf("non-contiguous chunk for %s", rel)
-		}
-		if len(chunk.GetData()) > 0 {
-			n, e := f.Write(chunk.GetData())
-			if e != nil {
-				return e
-			}
-			offset += int64(n)
-		}
-		if chunk.GetEof() {
-			break
-		}
-	}
-	if e = f.Sync(); e != nil {
-		return e
-	}
-	if offset > size {
-		// The device sent past the declared end. Nothing about the file can be
-		// trusted, and the surplus would wedge the next run's resume, so drop it.
-		return discardStagedFile(f, p, fmt.Errorf("device sent %d bytes for %s but the manifest declares %d", offset, rel, size))
-	}
-	if offset != size {
-		// Short of the declared size but consistent with it: the stream ended
-		// early. Those bytes are good, and the next run resumes from them, so
-		// they are kept deliberately.
 		return fmt.Errorf("download of %s ended at %d of %d bytes; re-run to resume from the staged file %s", rel, offset, size, p)
+	case e != nil:
+		return fmt.Errorf("downloading %s: %w", rel, e)
+	default:
+		return f.Sync()
 	}
-	if _, e = f.Seek(0, io.SeekStart); e != nil {
-		return e
-	}
-	h := sha256.New()
-	if _, e = io.Copy(h, f); e != nil {
-		return e
-	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != wantHash {
-		return discardStagedFile(f, p, fmt.Errorf("checksum mismatch for %s: got %s, manifest declares %s", rel, got, wantHash))
-	}
-	return nil
 }
 
 // discardStagedFile truncates a staged file that cannot be resumed and returns
