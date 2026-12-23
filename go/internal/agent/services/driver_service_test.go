@@ -1481,3 +1481,21 @@ func TestRemoveDriver_EmptyOverrideDoesNotHideResidentModules(t *testing.T) {
 			stream.completed, stream.rebootRequired)
 	}
 }
+
+func TestDriverPlaceConfigFailureDoesNotPublishImage(t *testing.T) {
+	s, _, _ := newStagingDriverService(t, testKernel)
+	const name = "wendyos-hello"
+	tmp := filepath.Join(t.TempDir(), "incoming")
+	if err := os.WriteFile(tmp, driverImage(t, "a"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(s.confPath(testKernel, name), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.place(testKernel, name, tmp, []string{"wendyos_hello"}); err == nil {
+		t.Fatal("expected module config failure")
+	}
+	if _, err := os.Stat(s.rawPath(testKernel, name)); !os.IsNotExist(err) {
+		t.Fatalf("raw visible to a retry despite failed config: %v", err)
+	}
+}

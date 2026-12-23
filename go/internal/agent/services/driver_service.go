@@ -548,9 +548,6 @@ func (s *DriverService) place(kernel, name, tmpPath string, modules []string) er
 	if err := os.Chmod(tmpPath, 0o644); err != nil {
 		return fmt.Errorf("setting driver image permissions: %w", err)
 	}
-	if err := os.Rename(tmpPath, dst); err != nil {
-		return fmt.Errorf("placing driver image: %w", err)
-	}
 	conf := s.confPath(kernel, name)
 	if err := os.MkdirAll(filepath.Dir(conf), 0o755); err != nil {
 		return fmt.Errorf("preparing modules-load dir: %w", err)
@@ -559,12 +556,18 @@ func (s *DriverService) place(kernel, name, tmpPath string, modules []string) er
 		if err := os.Remove(conf); err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		return syncDriverDirs(dst, conf)
-	}
-	if err := writeDriverConf(conf, []byte(strings.Join(modules, "\n")+"\n")); err != nil {
+	} else if err := writeDriverConf(conf, []byte(strings.Join(modules, "\n")+"\n")); err != nil {
 		return fmt.Errorf("writing modules-load config: %w", err)
 	}
-	return syncDriverDirs(dst, conf)
+	// A retry treats a valid raw as fully staged. Persist its module list
+	// (or removal) before publishing that completion signal.
+	if err := syncDriverDirs(conf); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return fmt.Errorf("placing driver image: %w", err)
+	}
+	return syncDriverDirs(dst)
 }
 
 // fsyncDir persists a directory entry created by rename or write. /data is the
