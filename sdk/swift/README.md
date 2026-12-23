@@ -146,12 +146,13 @@ From `sdk/swift`, copy `Examples/Viewer` beside the generated WendyCamera packag
 or OrchardMac, and configure signing. The example accepts an exported login.
 Treat the file as a credential and keep it outside the app bundle.
 
-For browser sign-in, enable Associated Domains for the callback host, configure
-its Apple app association, register the app's HTTPS `/auth/callback` redirect,
-and place a trusted `Deployment.json` in `Sources/Viewer` before generating the project. It contains
-`redirect` and a nested `settings` object with `auth_base`, `client_id`,
-`identity_resource`, `identity_endpoint`, `cloud_resource`, `cloud_grpc` and
-`relay_issuer`. Never bundle tokens or private credentials.
+For browser sign-in, register the exact HTTPS `/auth/callback` URL for your
+public OAuth client. Enable Associated Domains for your signed app ID and
+list that ID under `webcredentials.apps` in the host's Apple app association.
+In Viewer, copy `Deployment.example.json` to `Sources/Viewer/Deployment.json`
+and replace the sample values with your trusted deployment settings. Run
+`bash generate.sh` after changing the callback to generate the entitlement
+for both targets. Never bundle tokens or private credentials.
 
 Run `bash sdk/swift/test.sh` for offline contract tests. Set `SIMULATOR_UDID`
 to include an iOS simulator. These builds use a local video fixture and are
