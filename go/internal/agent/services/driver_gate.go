@@ -85,22 +85,20 @@ func (s *DriverService) beginDriverUpdate(ctx context.Context, url string, repor
 			return err
 		}
 		bundled := func(name string) bool { return s.targetBuiltin(root, target, name) }
-		// The target boot helper hides an OTA fallback whenever its own raw
-		// exists. Never count the hidden file as coverage for a broken bundle.
-		if fileExists(filepath.Join(root, "usr/lib/wendyos/driver-fallback-v1")) {
-			for _, name := range append(slices.Clone(names), builtins...) {
-				if err := validateDriverName(name); err != nil {
-					return err
-				}
-				path := s.rawPath(target, name)
-				if sameFile(path, path+".fallback") && fileExists(filepath.Join(root, driverBuiltinDir, name+".raw")) && !bundled(name) {
-					return fmt.Errorf("target hides the fallback for %s but its built-in driver is unusable", name)
-				}
-			}
-		}
 		err = s.ensureDrivers(ctx, url, target, names, builtins, bundled, nil, true, report)
 		if err != nil {
 			return err
+		}
+		// A fallback the target hides is no coverage for a broken bundle. Check
+		// after staging, which may have just placed one.
+		if fileExists(filepath.Join(root, "usr/lib/wendyos/driver-fallback-v1")) {
+			image := &DriverService{logger: s.logger, builtinDir: filepath.Join(root, driverBuiltinDir)}
+			for _, name := range append(slices.Clone(names), builtins...) {
+				path := s.rawPath(target, name)
+				if sameFile(path, path+".fallback") && s.hidesFallback(image, name) && !bundled(name) {
+					return fmt.Errorf("target hides the fallback for %s but its built-in driver is unusable (use --no-drivers to accept driver loss)", name)
+				}
+			}
 		}
 		// Never prune a bucket until every driver in this update has been checked.
 		s.mu.Lock()
@@ -371,7 +369,20 @@ func (s *DriverService) hiddenFallback(path, name string) bool {
 	if !s.fallbackSupported || path != s.rawPath(s.unameR(), name) || !sameFile(path, path+".fallback") {
 		return false
 	}
-	return fileExists(filepath.Join(s.builtinDir, name+".raw"))
+	return s.hidesFallback(s, name)
+}
+
+// hidesFallback mirrors the boot script's builtin_hides_fallback for the image
+// whose bundled drivers image describes.
+func (s *DriverService) hidesFallback(image *DriverService, name string) bool {
+	if !fileExists(filepath.Join(image.builtinDir, name+".raw")) {
+		return false
+	}
+	if s.builtinDisabled(name) {
+		return true
+	}
+	_, sound := image.findBuiltin(name)
+	return sound
 }
 
 func writeDriverConf(path string, data []byte) error {
