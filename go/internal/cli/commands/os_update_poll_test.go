@@ -11,6 +11,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/osupdate"
 
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
@@ -99,8 +100,8 @@ func TestReportOSUpdateOutcomeWithSlowEngineStatus(t *testing.T) {
 				startOSUpdatePollServer(t, server)
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 				defer cancel()
-				baseline := osUpdateBaseline{preVersion: "WendyOS-0.19.3", recordCleared: true, bootedSlot: "A"}
-				err := reportOSUpdateOutcome(ctx, &grpcclient.AgentConnection{Host: "127.0.0.1"}, baseline.preVersion, baseline)
+				baseline := osupdate.Baseline{PreVersion: "WendyOS-0.19.3", RecordCleared: true, BootedSlot: "A"}
+				err := reportOSUpdateOutcome(ctx, &grpcclient.AgentConnection{Host: "127.0.0.1"}, baseline, osBuild{})
 				if tc.wantErr == "" {
 					if err != nil {
 						t.Fatal(err)
@@ -119,8 +120,11 @@ func TestReportOSUpdateOutcomeWithSlowEngineStatus(t *testing.T) {
 func TestReadOSUpdateBaselineWithSlowEngineStatus(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		connect := startOSUpdatePollServer(t, &osUpdatePollServer{statusDelay: 6 * time.Second, outcome: agentpb.GetOSUpdateStatusResponse_OUTCOME_COMMITTED})
-		baseline := readOSUpdateBaseline(context.Background(), connect())
-		if baseline.bootedSlot != "B" || baseline.resultAtUnix == 0 {
+		baseline, err := osupdate.ReadBaseline(context.Background(), connect().AgentService, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if baseline.BootedSlot != "B" || baseline.ResultAtUnix == 0 {
 			t.Fatalf("slow engine probe lost the pre-update baseline: %+v", baseline)
 		}
 	})

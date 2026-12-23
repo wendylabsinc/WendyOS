@@ -2306,13 +2306,9 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 		fmt.Println("OS update applied; the device is rebooting. Reconnect once it is back online.")
 		return osUpdateOutcome{applied: true}, nil
 	}
-	baseline := readOSUpdateBaseline(ctx, conn)
-	baseline.preVersion = preUpdateOSVersion
-	if !reapplyBinary {
-		baseline.wantBuild, wantBuild = wantBuild, osBuild{}
-	}
+	baseline, _ := osupdate.ReadBaseline(ctx, conn.AgentService, preUpdateOSVersion)
 	recordCleared, err := applyOSUpdate(ctx, conn, otaURL)
-	baseline.recordCleared = recordCleared
+	baseline.RecordCleared = recordCleared
 	if err != nil {
 		return osUpdateOutcome{}, err
 	}
@@ -2325,7 +2321,11 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	// also reboots and reconnects. Query the recorded outcome and surface a
 	// rollback as an error so `wendy device update` exits non-zero instead of
 	// silently reporting success (mirrors `wendy os update`).
-	if err := reportOSUpdateOutcome(ctx, conn, preUpdateOSVersion, baseline); err != nil {
+	var checkNow osBuild
+	if !reapplyBinary {
+		checkNow, wantBuild = wantBuild, osBuild{}
+	}
+	if err := reportOSUpdateOutcome(ctx, conn, baseline, checkNow); err != nil {
 		return osUpdateOutcome{applied: true, online: true}, err
 	}
 	if backToRelease {

@@ -3,12 +3,14 @@
 package osupdate
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
+
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"io"
 )
 
 // ErrLostAfterInstall is a possible reboot, not proof of a successful update.
@@ -20,6 +22,22 @@ var ErrMissingCompletion = fmt.Errorf("OS update stream ended without completion
 type Failed struct{ Message string }
 
 func (f *Failed) Error() string { return fmt.Sprintf("update failed: %s", f.Message) }
+
+// Start opens an OS update stream on an already selected agent. Always defer
+// the returned release function on success. Calling it after Receive returns
+// lets the agent reboot without cancelling the caller's parent context.
+func Start(ctx context.Context, client agentpb.WendyAgentServiceClient, req *agentpb.UpdateOSRequest) (agentpb.WendyAgentService_UpdateOSClient, context.CancelFunc, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	streamCtx, release := context.WithCancel(ctx)
+	stream, err := client.UpdateOS(streamCtx, req)
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return stream, release, nil
+}
 
 // Receive stops immediately on completion so the caller can cancel the RPC
 // and release the rebooting agent. A nil callback suppresses progress.

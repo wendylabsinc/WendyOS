@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/osupdate"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -25,13 +26,14 @@ func TestOSUpdateBaselinePreservesClearedReceiptWithSkewedClock(t *testing.T) {
 		{"old agent cannot establish freshness", false, version, 50, 100, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			baseline := osUpdateBaseline{recordCleared: tc.cleared, preVersion: version, resultAtUnix: tc.previous}
+			baseline := osupdate.Baseline{RecordCleared: tc.cleared, PreVersion: version, ResultAtUnix: tc.previous}
 			resp := &agentpb.GetOSUpdateStatusResponse{HasResult: true, Outcome: agentpb.GetOSUpdateStatusResponse_OUTCOME_COMMITTED,
 				OldOsVersion: tc.oldVersion, NewOsVersion: version, CreatedAtUnix: tc.result}
-			if got := usableOSUpdateOutcomeSince(resp, now, baseline); got != tc.want {
+			if got := baseline.Fresh(resp, now); got != tc.want {
 				t.Fatalf("usable = %v, want %v", got, tc.want)
 			}
-			_, err := evaluateOSUpdateOutcomeSince(resp, nil, version, version, osBuild{}, baseline, now)
+			current := version
+			_, err := formatOSUpdateOutcome(baseline.Assess(resp, nil, &agentpb.GetAgentVersionResponse{OsVersion: &current}, now))
 			if (err == nil) != tc.want {
 				t.Fatalf("evaluation error = %v; want verified=%v", err, tc.want)
 			}

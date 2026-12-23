@@ -7,10 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/osupdate"
 	"google.golang.org/grpc"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
@@ -105,7 +106,7 @@ func TestOSUpdateReconnectCancellation(t *testing.T) {
 	if err := pollDeviceOnline(ctx, prior); !errors.Is(err, context.Canceled) {
 		t.Fatalf("poll cancellation = %v", err)
 	}
-	if err := reportOSUpdateOutcome(ctx, prior, "WendyOS-0.19.5", osUpdateBaseline{preVersion: "WendyOS-0.19.5", recordCleared: true}); !errors.Is(err, context.Canceled) {
+	if err := reportOSUpdateOutcome(ctx, prior, osupdate.Baseline{PreVersion: "WendyOS-0.19.5", RecordCleared: true}, osBuild{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("status cancellation = %v", err)
 	}
 }
@@ -143,7 +144,7 @@ func TestOSUpdateOutcomeUsesPinnedCloudConnection(t *testing.T) {
 			}
 			var err error
 			out := captureStdout(t, func() {
-				err = reportOSUpdateOutcome(context.Background(), prior, "WendyOS-0.19.5", osUpdateBaseline{preVersion: "WendyOS-0.19.5", recordCleared: true})
+				err = reportOSUpdateOutcome(context.Background(), prior, osupdate.Baseline{PreVersion: "WendyOS-0.19.5", RecordCleared: true}, osBuild{})
 			})
 			if (err != nil) != tc.wantErr || !strings.Contains(out, tc.message) {
 				t.Fatalf("outcome err=%v, output=%q", err, out)
