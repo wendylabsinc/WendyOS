@@ -125,7 +125,7 @@ func accountError(err error) error {
 // browser. The callback must be a registered app link at HTTPS /auth/callback.
 // Only one request can be outstanding. Call Cancel on dismissal.
 func (a *Account) Begin(ctx context.Context, email, redirect string) (string, error) {
-	start, _, err := a.begin(ctx, email, redirect)
+	start, _, err := a.begin(ctx, email, redirect, false)
 	return start, err
 }
 
@@ -133,7 +133,7 @@ func (a *Account) Begin(ctx context.Context, email, redirect string) (string, er
 // this browser round trip. Call it if the host dismisses sign-in or drops
 // the result. A delayed cancellation will not discard a newer request.
 func (a *Account) BeginAttempt(ctx context.Context, email, redirect string) (string, func(), error) {
-	start, pending, err := a.begin(ctx, email, redirect)
+	start, pending, err := a.begin(ctx, email, redirect, false)
 	if err != nil {
 		return "", nil, err
 	}
@@ -143,7 +143,18 @@ func (a *Account) BeginAttempt(ctx context.Context, email, redirect string) (str
 // BeginLogin returns an opaque attempt ID for event-driven hosts to pass
 // back with the browser result or dismissal, independently of request IDs.
 func (a *Account) BeginLogin(ctx context.Context, email, redirect string) (url, id string, err error) {
-	url, pending, err := a.begin(ctx, email, redirect)
+	return a.beginLogin(ctx, email, redirect, false)
+}
+
+// BeginLoginBeforeUnlock starts a browser attempt with the credential store
+// locked. Unlock the store before CompleteLogin. The callback is single-use
+// even if storage is unavailable. Platform signers still require prior access.
+func (a *Account) BeginLoginBeforeUnlock(ctx context.Context, email, redirect string) (url, id string, err error) {
+	return a.beginLogin(ctx, email, redirect, true)
+}
+
+func (a *Account) beginLogin(ctx context.Context, email, redirect string, deferUnlock bool) (url, id string, err error) {
+	url, pending, err := a.begin(ctx, email, redirect, deferUnlock)
 	if err != nil {
 		return "", "", err
 	}
@@ -166,7 +177,7 @@ func (a *Account) CompleteLogin(ctx context.Context, id, callback string) (Profi
 	return a.complete(ctx, callback, id)
 }
 
-func (a *Account) begin(ctx context.Context, email, redirect string) (string, *attempt, error) {
+func (a *Account) begin(ctx context.Context, email, redirect string, deferUnlock bool) (string, *attempt, error) {
 	if !strings.HasPrefix(redirect, "https://") {
 		return "", nil, fmt.Errorf("%w: HTTPS callback required", ErrInvalid)
 	}
@@ -178,6 +189,7 @@ func (a *Account) begin(ctx context.Context, email, redirect string) (string, *a
 		return "", nil, fmt.Errorf("%w: sign-in already pending", ErrInvalid)
 	}
 	next := &attempt{id: rand.Text(), session: a.fresh(), redirect: redirect}
+	next.session.UnlockAfterRedirect = deferUnlock
 	start, err := next.session.Begin(ctx, email, "", redirect)
 	if err != nil {
 		return "", nil, accountError(err)
@@ -208,7 +220,7 @@ func (a *Account) SignIn(ctx context.Context, email, redirect string, present fu
 	if present == nil {
 		return Profile{}, fmt.Errorf("%w: browser required", ErrInvalid)
 	}
-	start, pending, err := a.begin(ctx, email, redirect)
+	start, pending, err := a.begin(ctx, email, redirect, false)
 	if err != nil {
 		return Profile{}, err
 	}

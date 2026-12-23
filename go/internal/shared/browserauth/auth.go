@@ -72,12 +72,15 @@ type Profile struct {
 	Expires        string `json:"expires"`
 }
 type Session struct {
-	Native       bool // Enforce dedicated credential slots on native accounts.
-	Keys         SignerProvider
-	keyReference []byte
-	Settings     *Settings
-	Store        CredentialStore
-	Pending      PendingStore
+	// UnlockAfterRedirect defers the native slot read until the host receives
+	// the callback. Only in-memory software keys can start before unlock.
+	UnlockAfterRedirect bool
+	Native              bool // Enforce dedicated credential slots on native accounts.
+	Keys                SignerProvider
+	keyReference        []byte
+	Settings            *Settings
+	Store               CredentialStore
+	Pending             PendingStore
 	// RequireHostedMCPPolicy is set by the hosted gateway, never from saved
 	// credentials. Its verified user tokens must permit both MCP channels.
 	RequireHostedMCPPolicy                bool
@@ -157,8 +160,10 @@ var ErrInvalidCallback = errors.New("Invalid browser callback")
 func (s *Session) Begin(ctx context.Context, email, issuer, redirect string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.checkSlot(); err != nil {
-		return "", err
+	if !s.UnlockAfterRedirect || s.Keys != nil {
+		if err := s.checkSlot(); err != nil {
+			return "", err
+		}
 	}
 	m, authorize, pending, err := s.prepareLogin(ctx, email, issuer, redirect)
 	if err != nil {
@@ -314,6 +319,7 @@ func (s *Session) exchange(ctx context.Context, form url.Values) (token, error) 
 	}
 	return token{}, errors.New("DPoP nonce retry failed")
 }
+
 // MatchesState routes a browser callback without consuming the request.
 // Complete checks the state again before exchanging the authorization code.
 func (s *Session) MatchesState(state string) bool {
@@ -341,6 +347,13 @@ func (s *Session) Complete(ctx context.Context, code, state, issuer string) (Pro
 	}
 	if code == "" {
 		return Profile{}, fmt.Errorf("%w: no authorization code received. Start sign-in again", ErrInvalidCallback)
+	}
+	// Never redeem a code against locked, damaged or incompatible storage.
+	// The final write independently checks the slot again.
+	if s.UnlockAfterRedirect {
+		if err := s.checkSlot(); err != nil {
+			return Profile{}, err
+		}
 	}
 	return s.completeLogin(ctx, code, issuer)
 }
