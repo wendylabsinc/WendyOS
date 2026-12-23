@@ -29,6 +29,13 @@ func Check(ctx context.Context, opts Options) (*Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if opts.ProjectPath != "" {
+		dir, err := filepath.Abs(opts.ProjectPath)
+		if err != nil {
+			return nil, fmt.Errorf("resolve project directory: %w", err)
+		}
+		opts.ProjectPath = dir
+	}
 	result := &Result{ProjectPath: opts.ProjectPath, Valid: true, Diagnostics: []Diagnostic{}, Builds: []Build{}}
 	v := projectValidator{result: result}
 	info, err := os.Stat(opts.ProjectPath)
@@ -42,7 +49,7 @@ func Check(ctx context.Context, opts Options) (*Result, error) {
 	if readErr == nil {
 		cfg, err = appconfig.LoadFromBytes(data)
 	}
-	projectType, detectErr := projectinput.ResolveBuildType(opts.ProjectPath, opts.BuildType, cfg)
+	projectType, detectErr := projectinput.ResolveBuildTypeWithReader(opts.ProjectPath, opts.BuildType, cfg, readProjectInput)
 	if detectErr != nil {
 		v.add("error", "build_type", detectErr.Error(), "Choose an available build type or add its project files.")
 	}

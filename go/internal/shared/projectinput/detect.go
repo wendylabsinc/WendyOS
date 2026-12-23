@@ -53,8 +53,11 @@ func FindXcodeProject(dir string) (string, error) {
 // DetectType determines the project type from the directory contents.
 //
 // Precedence: compose > Stagefile/Dockerfile/Containerfile > Package.swift > *.xcodeproj > Python markers > ESP-IDF markers.
-// Returns an error only when multiple .xcodeproj directories are found.
 func DetectType(dir string) (string, error) {
+	return detectType(dir, nil)
+}
+
+func detectType(dir string, read func(string) ([]byte, error)) (string, error) {
 	for _, name := range composeFileNames {
 		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
 			return "compose", nil
@@ -99,7 +102,11 @@ func DetectType(dir string) (string, error) {
 	if _, err := os.Stat(filepath.Join(dir, "pyproject.toml")); err == nil {
 		return "python", nil
 	}
-	if isESPIDFProject(dir) {
+	idf, err := isESPIDFProject(dir, read)
+	if err != nil {
+		return "", err
+	}
+	if idf {
 		return "esp-idf", nil
 	}
 	return "unknown", nil
@@ -197,6 +204,12 @@ func BuildOptions(dir string) []BuildOption {
 // ResolveBuildType checks project markers and the supplied manifest. A nil
 // manifest permits detection in Compose projects without a companion file.
 func ResolveBuildType(dir, requestedType string, cfg *appconfig.AppConfig) (string, error) {
+	return ResolveBuildTypeWithReader(dir, requestedType, cfg, nil)
+}
+
+// ResolveBuildTypeWithReader lets validation bound the CMake probe. A nil
+// reader keeps the usual best-effort detection for build callers.
+func ResolveBuildTypeWithReader(dir, requestedType string, cfg *appconfig.AppConfig, read func(string) ([]byte, error)) (string, error) {
 	if cfg != nil && cfg.Run != nil && cfg.Run.Command != "" {
 		if requestedType != "" {
 			return "", invalidf("run.command cannot be combined with --build-type")
@@ -204,7 +217,7 @@ func ResolveBuildType(dir, requestedType string, cfg *appconfig.AppConfig) (stri
 		return "native-process", nil
 	}
 	if strings.TrimSpace(requestedType) == "" {
-		return DetectType(dir)
+		return detectType(dir, read)
 	}
 
 	buildType := NormalizeBuildType(requestedType)
@@ -300,27 +313,35 @@ func normalizePlatformOS(os string) string {
 // the IDF build system entry point (project.cmake resolved via IDF_PATH or
 // an esp-idf directory). A plain CMakeLists.txt without such an include is
 // not enough, so generic CMake projects are not misclassified.
-func isESPIDFProject(dir string) bool {
+func isESPIDFProject(dir string, read func(string) ([]byte, error)) (bool, error) {
 	for _, name := range []string{"sdkconfig", "sdkconfig.defaults"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
-			return true
+			return true, nil
 		}
 	}
 	cmake := filepath.Join(dir, "CMakeLists.txt")
 	info, err := os.Stat(cmake)
 	if err != nil || !info.Mode().IsRegular() {
-		return false
+		return false, nil
 	}
-	content, err := os.ReadFile(cmake)
-	if err != nil {
-		return false
+	var content []byte
+	if read == nil {
+		content, err = os.ReadFile(cmake)
+		if err != nil {
+			return false, nil
+		}
+	} else {
+		content, err = read(cmake)
+		if err != nil {
+			return false, err
+		}
 	}
 	if !bytes.Contains(content, []byte("project.cmake")) {
-		return false
+		return false, nil
 	}
 	// Require the include path to reference an IDF install, e.g.
 	// include($ENV{IDF_PATH}/tools/cmake/project.cmake) or a path
 	// containing an esp-idf directory.
 	return bytes.Contains(content, []byte("IDF_PATH")) ||
-		bytes.Contains(content, []byte("esp-idf"))
+		bytes.Contains(content, []byte("esp-idf")), nil
 }
