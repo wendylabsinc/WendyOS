@@ -413,7 +413,8 @@ func (s *DriverService) finalize(ctx context.Context, spec DriverInstallSpec, tm
 			if kernel == "" || !s.fallbackSupported {
 				return false, errors.New("running image cannot protect a same-kernel built-in driver during staging")
 			}
-			if len(spec.ModulesLoad) > 0 && len(imageModules(tmpPath, b.name)) == 0 && len(modulesDifference(spec.ModulesLoad, s.declaredModules(b.name))) != 0 {
+			// The running slot’s module list disappears when booting a target without the bundle.
+			if len(modulesDifference(spec.ModulesLoad, imageModules(tmpPath, b.name))) != 0 {
 				return false, errors.New("fallback requires a self-describing driver")
 			}
 			return false, s.placeFallback(kernel, b.name, tmpPath)

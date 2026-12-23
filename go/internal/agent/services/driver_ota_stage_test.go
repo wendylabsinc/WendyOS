@@ -679,7 +679,7 @@ func TestStageForNewSlot_BuiltinDisabledMeanwhileIsNotStaged(t *testing.T) {
 // Kernel strings often survive a release, so a downgrade to an image without
 // the bundled copy can keep the running kernel and still lose the driver.
 func TestStageForNewSlot_StagesInUseBuiltinOnSameKernel(t *testing.T) {
-	image := driverImage(t, "a") // pins testKernel
+	image := driverImage(t, "private") // pins testKernel
 	svc, reg, _ := newStagingDriverService(t, testKernel)
 	svc.unameR = func() string { return testKernel }
 	activeBuiltin(t, svc, "wendyos-hello")
@@ -733,7 +733,7 @@ func TestStageForNewSlot_StaleDataCopyBeatsInUseBuiltin(t *testing.T) {
 // A copy left in an old kernel's bucket does not load on this kernel, so on a
 // same-kernel update the bundled copy in use still needs its rebuild.
 func TestStageForNewSlot_StaleDataCopyOnSameKernelKeepsInUseBuiltin(t *testing.T) {
-	image := driverImage(t, "a") // pins testKernel
+	image := driverImage(t, "private") // pins testKernel
 	svc, reg, _ := newStagingDriverService(t, testKernel)
 	svc.unameR = func() string { return testKernel }
 	activeBuiltin(t, svc, "wendyos-hello")
@@ -910,7 +910,7 @@ func TestDriverGatePreservesOriginDuringFailedSameKernelUpdate(t *testing.T) {
 	svc, reg, _ := newStagingDriverService(t, testKernel)
 	svc.unameR = func() string { return testKernel }
 	activeBuiltin(t, svc, name)
-	image := driverImage(t, "a")
+	image := driverImage(t, "private")
 	e := helloRebuild("", "0.23.0", image)
 	reg.publish(t, "", "0.23.0", e)
 	reg.files[stageOrigin+"/"+e.Path] = image
@@ -930,5 +930,20 @@ func TestDriverGatePreservesOriginDuringFailedSameKernelUpdate(t *testing.T) {
 	}
 	if svc.shadowedByData(name) {
 		t.Fatal("failed install displaced active builtin")
+	}
+}
+
+func TestDriverGateFallbackRequiresOwnModuleList(t *testing.T) {
+	const name = "wendyos-hello"
+	svc, reg, _ := newStagingDriverService(t, testKernel)
+	svc.unameR = func() string { return testKernel }
+	activeBuiltin(t, svc, name)
+	image := driverImage(t, "private")
+	e := helloRebuild("", "0.23.0", image)
+	e.ModulesLoad = append(e.ModulesLoad, "extra")
+	writeTestFile(t, filepath.Join(svc.bakedModulesDir, name+".conf"), "wendyos_hello\nextra\n")
+	reg.files[stageOrigin+"/"+e.Path] = image
+	if err := svc.stageRebuild(context.Background(), e, true); err == nil || !strings.Contains(err.Error(), "self-describing") {
+		t.Fatalf("fallback relied on the running slot's module list: %v", err)
 	}
 }
