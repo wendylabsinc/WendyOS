@@ -1045,7 +1045,7 @@ func TestDeployResumesOneFailedAssignmentOfFive(t *testing.T) {
 		recipients.Verified[certs.DeviceSPIFFEURI(op.org, id)] = deviceKey.PublicKey().Bytes()
 	}
 	plan := deployPlan{appID: "sh.wendy.example", releaseID: releaseID, name: "line-3",
-		desired: cloudpb.Running_RUNNING, deviceIDs: devices, devices: devices, config: "{}"}
+		desired: cloudpb.Running_RUNNING, validity: 60 * 24 * time.Hour, deviceIDs: devices, devices: devices, config: "{}"}
 	fake.rejectAssign = certs.DeviceSPIFFEURI(op.org, vectorDevice)
 	d, err := op.deploy(ctx, plan, m, key, recipients)
 	if err == nil || !strings.Contains(err.Error(), "device assignment refused") || len(fake.assigned) != 4 {
