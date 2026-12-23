@@ -37,7 +37,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/release"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -354,13 +353,6 @@ func newAppRotateCmd() *cobra.Command {
 	return cmd
 }
 
-// sentStatement is an assignment Cloud accepted: its postbox entry, 0 while
-// Cloud holds it, and its signed correlation id.
-type sentStatement struct {
-	entry         int64
-	correlationID string
-}
-
 // registryOp is one operator session's view of the registry.
 type registryOp struct {
 	conn        grpc.ClientConnInterface // cloud
@@ -372,7 +364,7 @@ type registryOp struct {
 	roots       []*x509.Certificate
 	custodian   []byte
 	custodianID string
-	sent        map[string]sentStatement // device URI -> the statement this run signed for it
+	sent        map[string]deployment.Statement // device URI -> the statement this run signed for it
 }
 
 // newRegistryOp loads this machine's registry key (registering it when Cloud
@@ -665,8 +657,7 @@ type keyedDeployment struct {
 	manifestDigest string
 	key            []byte
 	sealed         *cloudpb.SealedContentKey
-	validity       time.Duration  // the keep-trying time the operator was shown; 0 = the stated default
-	secrets        []deploySecret // the revision's secrets, verified
+	validity       time.Duration // the keep-trying time the operator was shown; 0 = the stated default
 }
 
 // newDeploymentKey seals the content key under a fresh deployment key and
@@ -709,10 +700,10 @@ type deployPlan struct {
 func (op *registryOp) deploy(ctx context.Context, p deployPlan, m *cloudpb.ArtifactManifest, contentKey []byte, keys deployment.Recipients) (*cloudpb.Deployment, error) {
 	req := &cloudpb.CreateDeploymentRequest{
 		OrganizationId: op.org, AppReleaseId: p.releaseID, Running: p.desired, TargetDeviceIds: p.deviceIDs, TargetTags: p.tags, TargetSiteIds: p.siteIDs,
-		Name: p.name, ConfigJson: p.config, Note: p.note, MoveDevices: len(p.moves) > 0, Validity: durationpb.New(p.validity),
+		Secrets: secretRefs(p.secrets), Name: p.name, ConfigJson: p.config, Note: p.note, MoveDevices: len(p.moves) > 0, Validity: durationpb.New(p.validity),
 	}
 	plan := deployment.Plan{AppID: p.appID, Request: req, Devices: p.devices, Moves: p.moves, Verified: keys.Verified, Blocked: keys.Blocked}
-	return op.deployments().Create(ctx, plan, func(ctx context.Context, d *cloudpb.Deployment) (*deployment.Grant, error) {
+	return op.withSecrets(p.secrets).Create(ctx, plan, func(ctx context.Context, d *cloudpb.Deployment) (*deployment.Grant, error) {
 		kd, err := op.newDeploymentKey(ctx, d, m, contentKey)
 		if err != nil {
 			return nil, err
@@ -821,15 +812,20 @@ func (op *registryOp) deployments() deployment.Client {
 		Invoke: func(ctx context.Context, method string, req, resp proto.Message) error {
 			return cloudrequest.Invoke(ctx, op.conn, op.auth, method, req, resp)
 		},
-		Sent: func(device string, d *cloudpb.Deployment, removal bool, entry int64) {
+		Sent: func(device string, d *cloudpb.Deployment, removal bool, statement deployment.Statement) {
+			entry := statement.Entry
 			if removal {
 				cliLogln("Sent %s its removal from deployment %s (postbox entry %d)", device, d.GetId(), entry)
 				return
 			}
 			if op.sent == nil {
-				op.sent = map[string]int64{}
+				op.sent = map[string]deployment.Statement{}
 			}
-			op.sent[device] = entry
+			op.sent[device] = statement
+			if entry == 0 {
+				cliLogln("Signed for %s: deployment %s revision %d. %s", device, d.GetId(), d.GetRevision(), heldDetail)
+				return
+			}
 			cliLogln("Sent %s deployment %s revision %d (postbox entry %d)", device, d.GetId(), d.GetRevision(), entry)
 		},
 	}
@@ -863,7 +859,11 @@ func (op *registryOp) rotate(ctx context.Context, deploymentID, appID string, de
 	if d.GetAppId() != appID {
 		return fmt.Errorf("deployment %s is of app %s, not %s (wendy.json)", deploymentID, d.GetAppId(), appID)
 	}
-	return op.deployments().Rotate(ctx, d, deployment.Rotation{
+	secrets, err := op.openSecrets(ctx, appID, d.GetConfigJson(), d.GetSecrets())
+	if err != nil {
+		return err
+	}
+	return op.withSecrets(secrets).Rotate(ctx, d, deployment.Rotation{
 		DeploymentID: deploymentID, AppID: appID, Devices: devices, Recipients: op.lookupDevices,
 		Failed:  func(device string, err error) { cliLogln("Not sent to %s: %v", device, err) },
 		Replace: func(ctx context.Context) (*deployment.Grant, error) { return op.replaceGrant(ctx, old) },
@@ -887,7 +887,7 @@ func (op *registryOp) replaceGrant(ctx context.Context, old *keyedDeployment) (*
 	if err != nil {
 		return nil, fmt.Errorf("deployment %s: %w", deploymentID, err)
 	}
-	kd.validity, kd.secrets = d.GetValidity().AsDuration(), secrets
+	kd.validity = d.GetValidity().AsDuration()
 	cliLogln("Deployment %s now uses key %s; offline devices keep trying for %s", deploymentID, registrycrypto.KeyID(kd.key), keepTryingFor(kd.validity))
 	return op.grant(d, kd), nil
 }
@@ -895,4 +895,12 @@ func (op *registryOp) replaceGrant(ctx context.Context, old *keyedDeployment) (*
 func canonicalUUID(id string) bool {
 	parsed, err := uuid.Parse(id)
 	return err == nil && parsed.String() == id
+}
+
+func (op *registryOp) withSecrets(secrets []deploySecret) deployment.Client {
+	client := op.deployments()
+	client.WrapSecrets = func(device string, public []byte) ([]*cloudpb.DeviceSecret, error) {
+		return op.deviceSecrets(secrets, device, public)
+	}
+	return client
 }

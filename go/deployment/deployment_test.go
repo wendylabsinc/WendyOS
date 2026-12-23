@@ -24,6 +24,9 @@ func (s service) ListPendingDeviceStatements(_ context.Context, in *pb.ListPendi
 	return s.pending(in.GetPageToken()), nil
 }
 func (s service) ListAppDeviceStates(context.Context, *pb.ListAppDeviceStatesRequest, ...grpc.CallOption) (*pb.ListAppDeviceStatesResponse, error) {
+	if s.states == nil {
+		return &pb.ListAppDeviceStatesResponse{}, nil
+	}
 	return s.states(), nil
 }
 
@@ -48,8 +51,8 @@ func TestDeliverChecksEveryPageAgainstApproval(t *testing.T) {
 		}
 		reply.(*pb.DeviceStatementResponse).PostboxEntryId = 5
 		return nil
-	}, Sent: func(device string, _ *pb.Deployment, removal bool, entry int64) {
-		if entry != 5 || removal {
+	}, Sent: func(device string, _ *pb.Deployment, removal bool, entry deployment.Statement) {
+		if entry.Entry != 5 || removal {
 			t.Fatal("wrong receipt")
 		}
 		sent = append(sent, device)
@@ -61,6 +64,7 @@ func TestDeliverChecksEveryPageAgainstApproval(t *testing.T) {
 			}
 			return &pb.KeyWrap{}, nil
 		}},
+		Assign:   map[string]bool{prefix + "allowed": true, prefix + "blocked": true},
 		Verified: map[string][]byte{prefix + "allowed": []byte("public")},
 		Blocked:  map[string]error{prefix + "blocked": failed},
 		Required: map[string]bool{prefix + "missing": true}}
@@ -104,7 +108,7 @@ func TestWatchFiltersOlderReportsAndUnsentDevices(t *testing.T) {
 	}}}
 	var changes []deployment.State
 	result, err := op.Watch(t.Context(), &pb.Deployment{Id: "current"}, deployment.WatchOptions{
-		Sent: map[string]int64{prefix + "test": 2}, Follow: true, Interval: time.Millisecond, Timeout: time.Second,
+		Sent: map[string]deployment.Statement{prefix + "test": {Entry: 2}}, Follow: true, Interval: time.Millisecond, Timeout: time.Second,
 		Changed: func(p deployment.Progress) { changes = append(changes, p.State) },
 	})
 	if err != nil || result.TimedOut || result.Total != 1 || !slices.Equal(changes, []deployment.State{deployment.Waiting, deployment.Running}) {
@@ -114,7 +118,7 @@ func TestWatchFiltersOlderReportsAndUnsentDevices(t *testing.T) {
 
 func TestWatchMissingReceiptAndCancellation(t *testing.T) {
 	op := deployment.Client{OrganizationID: "example", Service: service{states: func() *pb.ListAppDeviceStatesResponse { return &pb.ListAppDeviceStatesResponse{} }}}
-	opts := deployment.WatchOptions{Sent: map[string]int64{prefix + "unknown": 2}, Follow: true, Timeout: time.Nanosecond}
+	opts := deployment.WatchOptions{Sent: map[string]deployment.Statement{prefix + "unknown": {Entry: 2}}, Follow: true, Timeout: time.Nanosecond}
 	result, err := op.Watch(t.Context(), &pb.Deployment{}, opts)
 	if err != nil || !result.TimedOut || !slices.Equal(result.Pending, []string{"unknown"}) {
 		t.Fatalf("%v %v", result, err)
@@ -128,18 +132,18 @@ func TestWatchMissingReceiptAndCancellation(t *testing.T) {
 
 func TestCreateScopesVerifiedDirectoryToReviewedDevices(t *testing.T) {
 	const id = "00000000-0000-4000-8000-000000000001"
-	plan := deployment.Plan{AppID: "test", Request: &pb.CreateDeploymentRequest{OrganizationId: "example"}, Devices: []string{"reviewed"}, Verified: map[string][]byte{prefix + "extra": []byte("public")}}
+	plan := deployment.Plan{AppID: "test", Request: &pb.CreateDeploymentRequest{OrganizationId: "example", ConfigJson: "{}"}, Devices: []string{"reviewed"}, Verified: map[string][]byte{prefix + "extra": []byte("public")}}
 	op := deployment.Client{OrganizationID: "example", Service: service{}, Invoke: func(_ context.Context, method string, req, reply proto.Message) error {
 		if method != pb.DeploymentService_CreateDeploymentV2_FullMethodName {
 			t.Fatal("unexpected mutation")
 		}
 		resp := reply.(*pb.DeploymentChangeResponse)
-		resp.Deployment = &pb.Deployment{Id: id, AppId: "test", Revision: 1}
+		resp.Deployment = &pb.Deployment{Id: id, AppId: "test", Revision: 1, ConfigJson: "{}"}
 		resp.ToSign = []*pb.PendingDeviceStatement{{Device: prefix + "extra", DeploymentId: id, Revision: 1, Kind: pb.PendingDeviceStatement_KIND_ASSIGN}}
 		return nil
 	}}
 	created, err := op.Create(t.Context(), plan, func(context.Context, *pb.Deployment) (*deployment.Grant, error) {
-		return &deployment.Grant{Wrap: func(string, []byte) (*pb.KeyWrap, error) { t.Fatal("unreviewed device"); return nil, nil }}, nil
+		return &deployment.Grant{KeyID: "key", ManifestDigest: "digest", Wrap: func(string, []byte) (*pb.KeyWrap, error) { t.Fatal("unreviewed device"); return nil, nil }}, nil
 	})
 	if created.GetId() != id || err == nil || !strings.Contains(err.Error(), "which was not asked for") || !strings.Contains(err.Error(), "reviewed: Cloud did not ask") {
 		t.Fatalf("expected resumable delivery failure, got %v", err)

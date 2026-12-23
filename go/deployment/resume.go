@@ -177,7 +177,7 @@ func (op Client) ReviewResume(ctx context.Context, d *cloudpb.Deployment, rows [
 	if err != nil {
 		return Approval{}, nil, err
 	}
-	c := Approval{Deployment: d, AppID: d.GetAppId(), Revision: d.GetRevision(), Remove: map[string]bool{}, Moves: map[string]string{}}
+	c := Approval{Deployment: d, AppID: d.GetAppId(), Revision: d.GetRevision(), Assign: map[string]bool{}, Remove: map[string]bool{}, Moves: map[string]string{}}
 	if d.GetRemovedAt() != nil {
 		c.Revision = TerminalRevision
 	}
@@ -188,10 +188,12 @@ func (op Client) ReviewResume(ctx context.Context, d *cloudpb.Deployment, rows [
 		}
 		id := strings.TrimPrefix(r.GetDevice(), certs.DeviceSPIFFEURI(op.OrganizationID, ""))
 		step := ResumeStep{DeviceID: id}
-		if r.GetKind() == cloudpb.PendingDeviceStatement_KIND_UNASSIGN {
+		switch r.GetKind() {
+		case cloudpb.PendingDeviceStatement_KIND_UNASSIGN:
 			c.Remove[r.GetDevice()] = true
 			step.Remove = true
-		} else {
+		case cloudpb.PendingDeviceStatement_KIND_ASSIGN:
+			c.Assign[r.GetDevice()] = true
 			if from := r.GetReplacesDeploymentId(); from != "" {
 				held := OtherDeployment(states, id, d.GetAppId())
 				if held == nil || held.GetDeploymentId() != from {
@@ -201,6 +203,8 @@ func (op Client) ReviewResume(ctx context.Context, d *cloudpb.Deployment, rows [
 				step.MoveFrom = from
 			}
 			gets = append(gets, id)
+		default:
+			return Approval{}, nil, fmt.Errorf("unsupported pending statement kind %s", r.GetKind())
 		}
 		if err := review(step); err != nil {
 			return Approval{}, nil, err

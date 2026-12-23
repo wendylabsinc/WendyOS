@@ -140,7 +140,7 @@ func serviceImageRepo(appID, service string) string {
 // serviceFingerprintKey namespaces a deploy fingerprint per service within an
 // app group, so each service's build inputs are tracked independently.
 func serviceFingerprintKey(appID, service string) string {
-	return appID + "/svc/" + service
+	return projectcheck.ServiceFingerprintKey(appID, service)
 }
 
 func multiServiceWatchHash(buildHash string, cfg *appconfig.AppConfig, env []string, restartPolicy *agentpb.RestartPolicy) (string, error) {
@@ -605,7 +605,7 @@ func invalidateRemoteServiceDeployFingerprints(appID, deviceKey string, services
 		if skip[name] {
 			continue
 		}
-		removeDeployFingerprint(serviceFingerprintKey(appID, name), deviceKey)
+		projectcheck.InvalidateServiceFingerprint(appID, name, deviceKey)
 	}
 }
 

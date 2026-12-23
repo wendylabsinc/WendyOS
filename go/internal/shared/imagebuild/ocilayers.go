@@ -20,6 +20,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectcheck"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectpush"
 )
 
@@ -929,7 +930,7 @@ func (builderHost *Builder) BuildImageToOCILayoutDir(ctx context.Context, cwd, d
 // device-architecture switch never GC-thrashes the other platform's blobs.
 func ChunkLayoutDir(userCacheDir, appID, platform string) string {
 	return filepath.Join(userCacheDir, "wendy", "ocilayout",
-		sanitizeCacheKey(appID)+"-"+sanitizeCacheKey(platform))
+		projectcheck.SanitizeCacheKey(appID)+"-"+projectcheck.SanitizeCacheKey(platform))
 }
 
 // BuildxOCIExportArgs assembles the `docker buildx build` argument vector for

@@ -327,7 +327,7 @@ func runUpdate(ctx context.Context, op *registryOp, appID, name string, c change
 		return err
 	}
 	change := op.reviewedChange(d, get, without(cur, next), moves)
-	recorded, err := op.deployments().Update(ctx, change, req)
+	recorded, err := op.withSecrets(secrets).Update(ctx, change, req)
 	return reportChange(d, recorded, err, say)
 }
 
@@ -417,7 +417,7 @@ func runRollback(ctx context.Context, op *registryOp, appID, name string, c chan
 	}
 	req := &cloudpb.RollbackDeploymentRequest{OrganizationId: op.org, DeploymentId: d.GetId(), ExpectedRevision: d.GetRevision(), ToRevision: c.to, Note: c.note, MoveDevices: c.move}
 	change := op.reviewedChange(d, next, without(cur, next), moves)
-	recorded, err := op.deployments().Rollback(ctx, change, req, target)
+	recorded, err := op.withSecrets(secrets).Rollback(ctx, change, req, target)
 	return reportChange(d, recorded, err, say)
 }
 
@@ -533,7 +533,7 @@ func runResume(ctx context.Context, op *registryOp, appID, name string, c change
 		kd.validity = d.GetValidity().AsDuration()
 		conf.Grant = op.grant(d, kd)
 	}
-	return op.deployments().Deliver(ctx, conf, rows, "")
+	return op.withSecrets(secrets).Deliver(ctx, conf, rows, "")
 }
 
 func (op *registryOp) reviewedChange(d *cloudpb.Deployment, get, drop []string, moves map[string]string) deployment.Change {
