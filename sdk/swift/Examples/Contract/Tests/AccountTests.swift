@@ -54,6 +54,39 @@ final class AccountTests: XCTestCase {
         }
     }
 
+    @MainActor func testRejectedAndReplayedCallbacksAllowRetry() async throws {
+        let account = try await Account(settings: settings)
+        defer { account.close() }
+        let redirect = try XCTUnwrap(URL(string: "https://orchard.example.invalid/auth/callback"))
+        func state(_ url: URL) throws -> String {
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            return try XCTUnwrap(query?.first { $0.name == "state" }?.value)
+        }
+        let first = try await account.begin(email: "", redirect: redirect)
+        let stale = try state(first)
+        try await account.cancelLogin()
+        let base = redirect.absoluteString
+        let reply = "code=unused&iss=https://identity.example.invalid/realms/test"
+        let callbacks: [(String) -> String] = [
+            { "\(base)?state=\($0)&error=access_denied" },
+            { "https://other.example.invalid/auth/callback?state=\($0)&\(reply)" },
+            { _ in "\(base)?state=\(stale)&\(reply)" },
+            { "\(base)?state=\($0)&%73tate=again&\(reply)" },
+        ]
+        for callback in callbacks {
+            do {
+                _ = try await account.signIn(redirect: redirect) { authorization in
+                    let current = try state(authorization)
+                    XCTAssertNotEqual(current, stale)
+                    return try XCTUnwrap(URL(string: callback(current)))
+                }
+                XCTFail("Accepted a rejected callback")
+            } catch CameraError.invalid {}
+        }
+        _ = try await account.begin(email: "", redirect: redirect)
+        try await account.cancelLogin()
+    }
+
     private final class Store: CredentialStore {
         let loads = Mutex(0)
         let clears = Mutex(0)

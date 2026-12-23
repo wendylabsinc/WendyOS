@@ -37,6 +37,7 @@ struct Viewer: View {
     @State private var tenant = ""
     @State private var assetID = ""
     @State private var cameraID = ""
+    @State private var retryRestore = false
     @State private var importing = false
     @State private var message = ""
 
@@ -50,6 +51,8 @@ struct Viewer: View {
                     if let warning = profile.profileWarning { Text(warning) }
                     devicePicker(state.assets)
                     Button("Sign out") { action = .signOut }
+                } else if retryRestore {
+                    Button("Retry restore") { action = .restore }
                 } else {
                     signInOptions
                 }
@@ -140,6 +143,7 @@ struct Viewer: View {
     private func perform(_ request: Action) async {
         defer { if !Task.isCancelled { action = nil } }
         message = ""
+        retryRestore = false
         do {
             switch request {
             case .restore, .signIn:
@@ -167,6 +171,8 @@ struct Viewer: View {
         } catch CameraError.signIn where request == .restore {
         } catch {
             guard !Task.isCancelled else { return }
+            // Keep the saved session when the keychain or network is unavailable.
+            retryRestore = request == .restore && session.snapshot.profile == nil
             message = (error as? CameraError)?.localizedDescription ?? "Could not complete the request."
         }
     }
