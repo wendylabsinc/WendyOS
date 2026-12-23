@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/protobuf/proto"
 )
@@ -177,8 +178,8 @@ func verifyRegistration(reg *cloudpbv2.SignedRequest, chainDER [][]byte, root *x
 	if id.EntityType == certs.EntityAsset && claims.Target.Resource != principal {
 		return nil, errors.New("device registration names another device")
 	}
-	if claims.Iat > now.Add(time.Minute).Unix() {
-		return nil, errors.New("registration is signed in the future")
+	if err := clockskew.NotBefore("registration iat", time.Unix(claims.Iat, 0), now); err != nil {
+		return nil, fmt.Errorf("registration is signed in the future: %w", err)
 	}
 
 	// The issuing CA must be the ML-DSA Device Identity CA (or operator CA):

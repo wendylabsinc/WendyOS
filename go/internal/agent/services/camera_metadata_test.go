@@ -124,10 +124,31 @@ func TestCameraMetadataFailedSaveDoesNotPublishAndExpiryRejected(t *testing.T) {
 		t.Fatal("failed disk write published in-memory data")
 	}
 	m.SitePoses[0].ObservedAtUnixMs = time.Now().Add(-time.Hour).UnixMilli()
-	m.SitePoses[0].ValidUntilUnixMs = time.Now().Add(-time.Minute).UnixMilli()
+	m.SitePoses[0].ValidUntilUnixMs = time.Now().Add(-90 * time.Second).UnixMilli()
 	_, err = svc.SetCameraMetadata(context.Background(), &pb.SetCameraMetadataRequest{StableId: m.StableId, Metadata: m})
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatal("expired pose accepted")
+	}
+}
+
+// The caller's clock 30 s off either way is accepted, 90 s off refused (WDY-4643).
+func TestCameraMetadataCallerClockSkew(t *testing.T) {
+	for _, c := range []struct {
+		off time.Duration
+		ok  bool
+	}{{30 * time.Second, true}, {-30 * time.Second, true}, {90 * time.Second, false}, {-150 * time.Second, false}} {
+		store, err := OpenCameraMetadataStore(filepath.Join(t.TempDir(), "metadata.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := metadataFixture()
+		m.CalibratedAtUnixMs += c.off.Milliseconds()
+		m.SitePoses[0].ObservedAtUnixMs += c.off.Milliseconds()
+		m.SitePoses[0].ValidUntilUnixMs += c.off.Milliseconds()
+		_, err = (&CalibratedFrameService{metadata: store}).SetCameraMetadata(context.Background(), &pb.SetCameraMetadataRequest{StableId: m.StableId, Metadata: m})
+		if c.ok != (err == nil) || !c.ok && !strings.Contains(err.Error(), "clock") {
+			t.Errorf("caller clock %s off: %v", c.off, err)
+		}
 	}
 }
 

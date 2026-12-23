@@ -389,6 +389,9 @@ func (s *ProvisioningService) persistProvisioning(state *provisioningState, keyP
 	if err := WriteDeviceKey(s.configPath, keyPEM); err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to save device key: %v", err)
 	}
+	if err := ResetBuildHost(s.configPath); err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to reset the build host: %v", err)
+	}
 	if err := s.saveState(state); err != nil {
 		s.logger.Error("Failed to persist provisioning state", zap.Error(err))
 		return nil, status.Errorf(codes.Internal, "failed to save provisioning state: %v", err)
@@ -550,6 +553,10 @@ func (s *ProvisioningService) unprovision(expectedPrincipal, expectedFingerprint
 // the device private key, and legacy certificate copies and enrollment marker.
 // A missing file is not treated as an error.
 func (s *ProvisioningService) clearStateFiles() error {
+	// First: without the state file, nothing resumes an interrupted unenroll.
+	if err := ResetBuildHost(s.configPath); err != nil {
+		return fmt.Errorf("resetting the build host: %w", err)
+	}
 	if err := os.Remove(s.statePath()); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("removing provisioning state: %w", err)
 	}
@@ -559,6 +566,9 @@ func (s *ProvisioningService) clearStateFiles() error {
 // PKI reset keeps provisioning.json as its durable recovery record while
 // removing the same credentials and markers as the numeric legacy path.
 func (s *ProvisioningService) clearCredentialFiles() error {
+	if err := ResetBuildHost(s.configPath); err != nil {
+		return fmt.Errorf("resetting the build host: %w", err)
+	}
 	files := []string{
 		filepath.Join(s.configPath, "device-key.pem"),
 		filepath.Join(s.configPath, pendingDeviceKeyFile),

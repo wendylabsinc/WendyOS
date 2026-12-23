@@ -69,6 +69,10 @@ func newDiscoverCmd() *cobra.Command {
 				_ = maybeOfferUSBSetup(cmd.Context())
 			}
 
+			if err := prepareDiscoveryCertificate(cmd.Context(), opts); err != nil {
+				return err
+			}
+
 			timeoutSet := cmd.Flags().Changed("timeout")
 
 			// Only the JSON and one-shot paths read opts.LAN; the continuous
@@ -100,6 +104,39 @@ func newDiscoverCmd() *cobra.Command {
 	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Second, "Scan once for this duration then exit")
 
 	return cmd
+}
+
+// Prepare once before the first LAN probe, mesh read or TUI auth snapshot.
+// Only the selected sign-in can authorize renewal, never a discovered device.
+func prepareDiscoveryCertificate(ctx context.Context, opts discovery.DiscoveryOptions) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !shouldProbeUSBDirect(opts) && !includeMeshDiscovery(opts) {
+		return nil
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return nil
+	}
+	auth, err := config.ResolveAuth(cfg, "", nil)
+	if err != nil || auth.OAuthIssuer == "" || auth.ServiceAccount != "" || auth.RefreshToken == "" {
+		return nil
+	}
+	if !authCertExpired(auth) || auth.Certificates[0].TenantUUID() == "" {
+		return nil
+	}
+
+	// Keep local discovery available offline. A failed save after token
+	// rotation must still stop the command, as must caller cancellation.
+	refresh, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err = prepareDefaultCloudCertificate(refresh, auth)
+	var persistence certificatePersistenceError
+	if errors.As(err, &persistence) {
+		return err
+	}
+	return ctx.Err()
 }
 
 // externalProvidersFn is a seam over providers.AllProviders so tests can supply

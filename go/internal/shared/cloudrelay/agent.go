@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
+
 	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/asyncdiag"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/relaypb"
@@ -238,9 +240,9 @@ func (a *Agent) remember(c claims) {
 	if a.leases == nil {
 		a.leases = map[string]claims{}
 	}
-	now := time.Now().Unix()
+	now := time.Now()
 	for id, l := range a.leases {
-		if l.Exp <= now {
+		if !now.Before(usableUntil(l.Exp)) {
 			delete(a.leases, id)
 		}
 	}
@@ -475,6 +477,8 @@ func (a *Agent) runOnce(parent context.Context) error {
 	}(lease.Broker.Endpoint)
 	renewal := time.NewTimer(renewalDelay(lease, c))
 	defer renewal.Stop()
+	// The presence ends at the lease's signed exp by this clock; renewal comes
+	// first. Offers and grants Cloud sends are judged with clockskew.Allowance.
 	expiry := time.NewTimer(time.Until(time.Unix(c.Exp, 0)))
 	defer expiry.Stop()
 	type received struct {
@@ -526,13 +530,13 @@ func (a *Agent) runOnce(parent context.Context) error {
 		}
 		now := time.Now()
 		for id, s := range pending {
-			if s.c.Exp <= now.Unix() {
+			if !now.Before(usableUntil(s.c.Exp)) {
 				delete(pending, id)
 				_ = os.Remove(filepath.Join(a.StateDir, "offer-"+binding([]byte(id))+".pb"))
 			}
 		}
 		for id, l := range a.leases {
-			if l.Exp <= now.Unix() {
+			if !now.Before(usableUntil(l.Exp)) {
 				delete(a.leases, id)
 			}
 		}
@@ -577,7 +581,7 @@ func (a *Agent) runOnce(parent context.Context) error {
 				// such offers that long so a redelivery is skipped.
 				asyncdiag.Log(a.Logger, zap.WarnLevel, "refused cloud relay offer", zap.String("offer_id", o.OfferId), zap.String("error", e.Error()))
 				if len(rejected) < 64 {
-					rejected[o.OfferId] = now.Add(time.Minute + cloudClockSkew).Unix()
+					rejected[o.OfferId] = now.Add(time.Minute + clockskew.Allowance).Unix()
 				}
 				return nil
 			}
@@ -809,8 +813,8 @@ func (a *Agent) admitOffer(ctx context.Context, o *pb.SessionOffer, lease claims
 	}
 	// Verification may have waited for a key refresh: recheck both signed
 	// lifetimes before decrypting or retaining this offer.
-	if now := time.Now().Unix(); lease.Exp <= now || g.Exp <= now {
-		return nil, fmt.Errorf("relay offer or presence expired")
+	if err := expired(lease, g); err != nil {
+		return nil, fmt.Errorf("relay offer or presence expired: %w", err)
 	}
 	if g.Route != lease.Route || g.Session != o.SessionId || g.Agent != binding(publicDER(a.signing)) {
 		return nil, fmt.Errorf("relay offer presence binding mismatch")
@@ -853,8 +857,8 @@ func (a *Agent) admitOffer(ctx context.Context, o *pb.SessionOffer, lease claims
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if now := time.Now().Unix(); lease.Exp <= now || g.Exp <= now {
-		return nil, fmt.Errorf("relay offer or presence expired")
+	if err := expired(lease, g); err != nil {
+		return nil, fmt.Errorf("relay offer or presence expired: %w", err)
 	}
 	if err = writeState(path, raw); err != nil {
 		return nil, err

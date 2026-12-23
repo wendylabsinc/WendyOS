@@ -7,6 +7,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshalpn"
 	"go.uber.org/zap"
 )
 
@@ -34,5 +35,22 @@ func NewOperatorTLSConfig(certPEM, chainPEM, keyPEM string, logger *zap.Logger, 
 		}
 		return interceptor.CheckOperatorCertificate(state.PeerCertificates[0], expected, mode)
 	}
+	return config, nil
+}
+
+// NewBLEManagementTLSConfig matches the issuer offers made by the BLE client.
+// The h2 label is shared with the client, but L2CAP still carries framed commands.
+// Keep this separate from the operator config used by Cloud forwards.
+func NewBLEManagementTLSConfig(certPEM, chainPEM, keyPEM string, logger *zap.Logger, floor time.Time, mode interceptor.OrgMode) (*tls.Config, error) {
+	config, err := NewOperatorTLSConfig(certPEM, chainPEM, keyPEM, logger, floor, mode)
+	if err != nil {
+		return nil, err
+	}
+	known, err := parseCertsFromPEM([]byte(chainPEM))
+	if err != nil {
+		return nil, err
+	}
+	config.NextProtos = []string{"h2"}
+	meshalpn.NewCertificates(config.Certificates[0], known).ConfigureServer(config)
 	return config, nil
 }

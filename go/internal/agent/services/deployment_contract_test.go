@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -583,7 +584,7 @@ func TestPostboxRefusedRemovalKeepsTheHeldOutcome(t *testing.T) {
 	before := f.outcome("web")
 	dep := assign.GetDeploymentId()
 	expired := &cloudpbv2.UnassignDeviceRequest{OrganizationId: f.tenant, DeploymentId: dep, Device: f.uri,
-		ValidUntil: timestamppb.New(f.now.Add(-time.Second)), Revision: 2}
+		ValidUntil: timestamppb.New(f.now.Add(-clockskew.Allowance - time.Second)), Revision: 2}
 	jws, payload, typ := f.sign(unassignNew, expired, "org/"+f.tenant+"/deployment/"+dep+"/device/"+f.uuid, []*x509.Certificate{f.opLeaf, f.opCA}, f.opKey, nil)
 	f.cloud.add(jws, payload, typ)
 	f.cycle()
@@ -635,7 +636,7 @@ func TestPostboxRefusalReporting(t *testing.T) {
 	}{
 		"expired copy (verification)": {func(f *pbFixture, dep string) (string, *cloudpbv2.DeviceAssignment) {
 			a := f.assignment(dep, "web", 3)
-			a.ExpiresAt = timestamppb.New(f.now.Add(-time.Second))
+			a.ExpiresAt = timestamppb.New(f.now.Add(-clockskew.Allowance - time.Second))
 			return dep, a
 		}, cloudpbv2.ApplyOutcome_APPLY_OUTCOME_UNSPECIFIED},
 		"below the mark": {func(f *pbFixture, dep string) (string, *cloudpbv2.DeviceAssignment) {

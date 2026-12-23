@@ -97,7 +97,7 @@ To enter bootloader mode: hold the BOOT button, press RESET, then release BOOT.
 
 ### 2. Firmware build
 
-Wendy Lite is built from its sources: the latest release by default, the nightly build with `--nightly`, or the version, branch or commit given with `--version`. The build questions choose the board and its options; the answers of the last run are the defaults. The sources and the build stay in the CLI cache, so the next build of the same version is incremental.
+The CLI builds Wendy Lite from the latest stable release by default. Use `--nightly` for the latest nightly tag or `--version` for a specific version, tag, branch or commit. The build questions choose the board and its options. The answers from the last run are the defaults. The sources and the build stay in the CLI cache, so the next build of the same version is incremental.
 
 Immediately before any chip-specific initialization or flash erase, the ROM bootloader's detected chip model is checked against the chip of the selected board; a mismatch is rejected before firmware is written. Wendy Lite currently supports ESP32-C5, C6, C61, P4, S3 and S31 targets.
 
@@ -277,6 +277,7 @@ Without a terminal, run `wendy auth login` before using `--pre-enroll`. WendyOS 
 | `--pr` | — | Install from wendyos-builder PR #N (mutually exclusive with `--nightly`, `--version`, positional path; not supported for ESP32 targets) |
 | `--device-type` | — | Device type from manifest (e.g. `raspberry-pi-5`), or `esp32` to build Wendy Lite for an ESP32 board and flash it |
 | `--build-attr` | — | Repeatable `NAME=VALUE`: a build attribute of Wendy Lite (`--device-type esp32`), which answers that build question |
+| `--verbose` | — | Show the full Wendy Lite build output. |
 | `--version` | latest | WendyOS or Wendy Lite version to install |
 | `--drive` | interactive | Target drive path (e.g. `/dev/disk4`) |
 | `--rootfs-only` | false | Explicitly write only an Orin SD/NVMe image; QSPI is not updated |

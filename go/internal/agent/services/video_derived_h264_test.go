@@ -95,7 +95,7 @@ func feedInto(t *testing.T, layer *derivedLayer, frames ...*videoFrame) (fed []f
 	r, w := derivedOutputPipe(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- layer.feedChild(ctx, w) }()
+	go func() { done <- layer.feedChild(ctx, w, layer.framerate) }()
 	read := make(chan []fedBuffer, 1)
 	go func() {
 		var buffers []fedBuffer

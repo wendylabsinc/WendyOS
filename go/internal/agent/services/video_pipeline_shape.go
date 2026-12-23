@@ -18,6 +18,9 @@ type pipelineShape struct {
 	// pixels adds a branch of decoded pictures. Only a derived layer's pipeline
 	// reads it: a camera pipeline tees its tap whenever it has one.
 	pixels bool
+	// fromJPEG describes the input to the encoder, set on the planner's
+	// local copy only. It never changes subscriber demand.
+	fromJPEG bool
 	// preset is what the encode branch's encoder runs at. Unset without that
 	// branch and for an encoder that takes none, so that a preset never tells
 	// two shapes apart unless both run an encoder it changes.

@@ -10,6 +10,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
@@ -38,13 +39,13 @@ func meshCollection(snapshot sessionbroker.OperatorDirectory) ([]models.MeshDevi
 	}
 	names := make(map[string]string, len(snapshot.Devices))
 	for _, d := range snapshot.Devices {
-		if d.Expires > time.Now().UnixMilli() {
+		if !clockskew.Passed(time.UnixMilli(d.Expires), time.Now()) {
 			names[d.Principal] = discovery.SanitiseDisplayName(d.Name)
 		}
 	}
 	rows := make([]models.MeshDevice, 0, len(snapshot.Devices))
 	for _, d := range snapshot.Devices {
-		if d.Expires <= time.Now().UnixMilli() {
+		if clockskew.Passed(time.UnixMilli(d.Expires), time.Now()) {
 			continue
 		}
 		rows = append(rows, models.MeshDevice{Selector: d.Selector, Principal: d.Principal, Tenant: d.Tenant, Device: d.Device, Name: d.Name, Platform: d.Platform, Transport: d.Transport, Address: d.Address, Caps: append([]string(nil), d.Caps...), Expires: d.Expires, Revision: d.Revision, Metric: d.Metric, NextHop: d.NextHop, NextHopName: names[d.NextHop]})
@@ -132,7 +133,7 @@ func connectMeshName(ctx context.Context, name string, suppress bool) (*Selected
 	snapshot := readMeshDiscovery(ctx)
 	var matches []sessionbroker.OperatorTargetInfo
 	for _, d := range snapshot.Devices {
-		if snapshot.State != "ready" || d.Expires <= time.Now().UnixMilli() {
+		if snapshot.State != "ready" || clockskew.Passed(time.UnixMilli(d.Expires), time.Now()) {
 			continue
 		}
 		if d.Device == name || strings.EqualFold(d.Name, name) {

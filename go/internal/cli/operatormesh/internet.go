@@ -11,6 +11,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshcatalog"
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshsharing"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
@@ -21,7 +22,7 @@ func InternetGateway(view localmesh.NodeSnapshot, gateway meshid.Device, now tim
 		return false
 	}
 	for _, manifest := range view.Devices {
-		if manifest.Owner != nil || manifest.Device != gateway.UUID() || manifest.Withdraw || manifest.Expires <= now.UnixMilli() || manifest.Route == nil || !view.RouteAuthorizations[*manifest.Route] {
+		if manifest.Owner != nil || manifest.Device != gateway.UUID() || manifest.Withdraw || clockskew.Passed(time.UnixMilli(manifest.Expires), now) || manifest.Route == nil || !view.RouteAuthorizations[*manifest.Route] {
 			continue
 		}
 		routed := false

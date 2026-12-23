@@ -411,7 +411,8 @@ func main() {
 	add("target-mismatch-invalid", "checkpoint scoped to another device of the same tenant", artifact(db, dj, dt), refuse("target_mismatch"))
 
 	add("rollback-invalid", "max_id below the device's high-water mark", artifact(vb, vj, vt), with(func(o *opts) { o.hwm = maxID + 1; o.refusal = "rollback" }))
-	add("stale-invalid", "verify_at one second after expires_at", artifact(vb, vj, vt), with(func(o *opts) { o.at = expiresAt + 1; o.refusal = "stale" }))
+	add("stale-within-allowance-valid", "verify_at 59 s after expires_at: expires_at is pki-core's clock, the device may be up to 60 s off", artifact(vb, vj, vt), with(func(o *opts) { o.at = expiresAt + 59 }))
+	add("stale-invalid", "verify_at 61 s after expires_at, past the 60 s clock allowance", artifact(vb, vj, vt), with(func(o *opts) { o.at = expiresAt + 61; o.refusal = "stale" }))
 
 	doc := map[string]any{
 		"version":                       1,

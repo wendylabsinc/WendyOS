@@ -108,17 +108,17 @@ func TestCertificatePolicyUsesBaseTimeAndSelectedWindow(t *testing.T) {
 						issuerNB = wall.Add(-time.Minute)
 					}
 					if mode == "future-issuer" {
-						issuerNB = floor.Add(time.Second)
+						issuerNB = floor.Add(90 * time.Second) // beyond the clock allowance
 					}
 					if mode == "issuer-after-wall" {
 						issuerNB = wall.Add(time.Second)
 					}
 					if mode == "expired-issuer" {
-						issuerNA = floor.Add(-time.Second)
+						issuerNA = floor.Add(-90 * time.Second)
 					}
 					if mode == "expired-leaf" {
 						leafNB = wall.Add(-time.Hour)
-						leafNA = floor.Add(-time.Second)
+						leafNA = floor.Add(-90 * time.Second)
 					}
 					if mode == "future-leaf" || mode == "certainty-off" {
 						leafNB = floor.Add(12 * time.Hour)

@@ -11,3 +11,9 @@
 # udev drops a whole rule line that names a missing group. Users outside a
 # desktop login join plugdev once: sudo usermod -aG plugdev $USER
 SUBSYSTEM=="usb", ATTRS{idVendor}=="05c6", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
+# Linux binds a board in EDL to its qcserial driver as a serial port. Chrome
+# leaves kernel drivers attached, so the browser installer's claim then fails
+# as busy. Release the interface as soon as qcserial binds it. This is scoped
+# to the EDL id: Qualcomm modems (other 05c6 products) keep their serial ports.
+ACTION=="bind", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", DRIVER=="qcserial", ATTRS{idVendor}=="05c6", ATTRS{idProduct}=="9008", RUN+="/bin/sh -c 'echo %k > /sys/bus/usb/drivers/qcserial/unbind'"
