@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import RealityKit
 
@@ -13,7 +14,6 @@ struct MobileSiteRealityView: View {
     @State private var scene = MobileSiteRealityScene()
     @State private var error: String?
     @State private var loaded = false
-    @State private var projectionToken = UUID()
     @State private var yaw = 0.5
     @State private var pitch = 0.8
     @State private var zoom = 1.0
@@ -63,41 +63,82 @@ struct MobileSiteRealityView: View {
         }
         .accessibilityIdentifier("sites.reality.viewer")
         .onChange(of: saved.site) { _, site in scene.updateCameras(site, geometry: cameraGeometry, coverage: showCoverage) }
-        .onChange(of: geometrySignature + "-\(showCoverage)") { _, _ in
+        .onChange(of: cameraGeometry.mapValues(MobileRealityProjection.GeometryKey.init)) { _, _ in
             scene.updateCameras(saved.site, geometry: cameraGeometry, coverage: showCoverage)
         }
-        .task(id: "\(loaded)-\(projectionSignature)") {
-            guard loaded, let id = colorSources.keys.first, let source = colorSources[id],
-                  let geometry = cameraGeometry[id], let entity = scene.modelEntity else { colorStatus([:]); return }
-            let token = UUID(); projectionToken = token
-            let lease = source.acquire()
-            var renderer: MobileRealityProjection?
-            defer {
-                source.release(lease)
-                if projectionToken == token { renderer?.restore() }
-            }
-            do {
-                scene.projection?.restore()
-                let value = try MobileRealityProjection(model: entity); renderer = value; scene.projection = value
-                while !Task.isCancelled, projectionToken == token {
-                    let status = try value.update(geometry: geometry, source: source, revision: saved.site.modelRevision, now: Date())
-                    colorStatus([id: status])
-                    try await Task.sleep(for: .milliseconds(250))
-                }
-            } catch is CancellationError { }
-            catch { renderer?.restore(); colorStatus([id: "Projection unavailable: " + error.localizedDescription]) }
+        .onChange(of: showCoverage) { _, _ in
+            scene.updateCameras(saved.site, geometry: cameraGeometry, coverage: showCoverage)
+        }
+        .onAppear(perform: startProjection)
+        .onChange(of: projectionSignature) { _, _ in startProjection() }
+        .onDisappear { scene.stopProjection() }
+    }
+
+    private func startProjection() {
+        scene.stopProjection()
+        guard loaded, let (id, source) = colorSources.first,
+              let geometry = cameraGeometry[id], let entity = scene.modelEntity else { colorStatus([:]); return }
+        scene.project(model: entity, source: source, geometry: geometry, revision: saved.site.modelRevision) { [colorStatus] status in
+            colorStatus([id: status])
         }
     }
-    private var geometrySignature: String {
-        cameraGeometry.keys.sorted { $0.uuidString < $1.uuidString }.map { "\($0):\(MobileRealityProjection.key(cameraGeometry[$0]!))" }.joined(separator: ";")
+
+    private struct ProjectionSignature: Equatable {
+        let revision: UUID
+        let camera: UUID
+        let source: UUID
+        let geometry: MobileRealityProjection.GeometryKey
     }
-    private var projectionSignature: String {
-        geometrySignature + colorSources.keys.sorted { $0.uuidString < $1.uuidString }.map { "\($0):\(colorSources[$0]!.id)" }.joined(separator: ";")
+
+    // An unrelated camera changing alignment must not restart the live feed.
+    private var projectionSignature: ProjectionSignature? {
+        guard loaded, let (id, source) = colorSources.first, let geometry = cameraGeometry[id] else { return nil }
+        return ProjectionSignature(revision: saved.site.modelRevision, camera: id, source: source.id,
+                                   geometry: .init(geometry))
     }
 }
 
 @MainActor final class MobileSiteRealityScene {
-    var projection: MobileRealityProjection?
+    private var ticks: AnyCancellable?
+    private var releaseProjection: (() -> Void)?
+
+    func stopProjection() {
+        ticks?.cancel()
+        ticks = nil
+        let release = releaseProjection
+        releaseProjection = nil
+        release?()
+    }
+
+    func project(model: Entity, source: SiteCameraColorSource, geometry: SiteCameraGeometry,
+                 revision: UUID, report: @escaping (String) -> Void) {
+        let renderer: MobileRealityProjection
+        do {
+            renderer = try MobileRealityProjection(model: model)
+        } catch {
+            report("Projection unavailable: " + error.localizedDescription)
+            return
+        }
+        let lease = source.acquire()
+        releaseProjection = {
+            renderer.restore()
+            source.release(lease)
+        }
+        // A sleeping Swift task can stop resuming on older iPads while
+        // RealityKit is rendering. Sample on the UI run loop, including
+        // during gestures. Missed ticks never queue stale frames.
+        let sample = { [weak self] in
+            do {
+                report(try renderer.update(geometry: geometry, source: source, revision: revision, now: Date()))
+            } catch {
+                self?.stopProjection()
+                report("Projection unavailable: " + error.localizedDescription)
+            }
+        }
+        ticks = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect().sink { _ in sample() }
+        sample()
+    }
+
     let root = Entity()
     let camera = PerspectiveCamera()
     private(set) var modelEntity: Entity?
