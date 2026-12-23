@@ -39,7 +39,12 @@ func (p *h264Probe) acceptSequence(sn rtps.SequenceNumber) bool {
 			}
 		}
 	}
-	p.lastSN = sn
+	// While looking for a keyframe, a small dependent picture can
+	// finish before that earlier fragmented keyframe. Discarding the
+	// dependent picture must not make the keyframe look stale.
+	if p.inSync || p.pending != nil {
+		p.lastSN = sn
+	}
 	return true
 }
 
@@ -82,6 +87,10 @@ func (p *h264Probe) accessUnit(frame Frame) ([]byte, error) {
 		case 1, 2:
 			if !p.inSync && p.pending == nil {
 				return nil, nil
+			}
+			id, valid := h264PicturePPS(data[h:])
+			if !valid || p.pps[id] == nil {
+				return nil, errors.New("invalid dependent H.264 slice")
 			}
 			return data, nil
 		case 5:

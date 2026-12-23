@@ -624,10 +624,6 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 			h264 = &probe.h264
 		}
 	}
-	if h264 != nil && !h264.acceptSequence(sample.SN) {
-		m.mu.Unlock()
-		return
-	}
 	interval := frameInterval(typeName, len(sample.Payload), probe != nil)
 	charge := now
 	limited := now.Sub(*lastFrame) < interval
@@ -637,6 +633,10 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		// small delivery jitter does not break the entire stream.
 		charge = lastFrame.Add(interval)
 		limited = false
+	}
+	if h264 != nil && !h264.acceptSequence(sample.SN) {
+		m.mu.Unlock()
+		return
 	}
 	if limited && (h264 == nil || (h264.pending == nil && len(sample.Payload) > camera.H264ParameterSetCacheBytes)) {
 		if h264 != nil {
@@ -691,6 +691,9 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 				m.rejectProbeFrame(cam, key, errors.New("incomplete MJPEG scan"))
 				return
 			}
+		}
+		if restarting {
+			h264.lastSN = sample.SN
 		}
 		m.checkReplacement(cam, key, probe, path, frame, now, max(cap(sample.Payload), cap(frame.Data)))
 		return

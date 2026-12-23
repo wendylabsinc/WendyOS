@@ -539,3 +539,62 @@ func TestManagerRejectsH264ReferenceGap(t *testing.T) {
 		})
 	}
 }
+
+func TestManagerAcceptsIndependentH264AfterReordering(t *testing.T) {
+	requireH264Decoder(t)
+	key, ref, dep := colorSequence(t)
+	for _, tc := range []struct {
+		name        string
+		late, empty bool
+	}{
+		{"late independent picture", true, false},
+		{"missing slice body", false, true},
+		{"gap just before keyframe", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, next := imagePublisher(1), imagePublisher(2)
+				old.Type, next.Type = TypeGo2FrontVideo, TypeGo2FrontVideo
+				f := newPublisherFixture(t, old)
+				var out h264Recorder
+				f.manager.newWriter = func(string) cameraWriter { return &out }
+				f.announce(old, next)
+				view := f.open(t.Context())
+				time.Sleep(writerSilence)
+				f.checkSubscriptions(t, old, next)
+				send := func(sn rtps.SequenceNumber, data []byte) {
+					f.lease.samples <- rtps.Sample{Writer: next.GUID, SN: sn, Payload: go2video.Payload(data, uint64(sn))}
+					synctest.Wait()
+				}
+				if tc.late {
+					send(11, ref)
+					time.Sleep(time.Millisecond)
+				}
+				send(10, key)
+				defer f.requireView(t, view)()
+				time.Sleep(33 * time.Millisecond)
+				if tc.empty {
+					send(11, ref[:10])
+				} else if !tc.late {
+					send(11, ref)
+				}
+				time.Sleep(39 * time.Millisecond)
+				send(12, dep)
+				want := key
+				if !tc.late && !tc.empty {
+					want = bytes.Join([][]byte{key, ref, dep}, nil)
+				}
+				if !bytes.Equal(out.Bytes(), want) {
+					t.Fatalf("incorrect pictures before gap, wrote %d bytes", out.Len())
+				}
+				// The interval after the late picture is only 28 ms. A
+				// missing sample does not make the next IDR dependent.
+				time.Sleep(28 * time.Millisecond)
+				send(14, key)
+				if !bytes.Equal(out.Bytes(), bytes.Join([][]byte{want, key}, nil)) {
+					t.Fatal("lost a complete keyframe after a sequence gap")
+				}
+			})
+		})
+	}
+}
