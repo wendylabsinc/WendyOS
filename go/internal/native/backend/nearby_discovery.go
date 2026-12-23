@@ -73,7 +73,8 @@ func (b *Backend) Nearby() ([]discovery.Target, error) {
 	if d.blocked || f.generation != d.generation {
 		return nil, context.Canceled
 	}
-	return append([]discovery.Target(nil), f.devices...), f.err
+	// A successful empty scan must cross the mobile JSON bridge as [] instead of null.
+	return append([]discovery.Target{}, f.devices...), f.err
 }
 
 func (b *Backend) resetNearbyDiscovery(blocked bool) {
