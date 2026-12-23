@@ -7,18 +7,11 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
-	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
+	"github.com/wendylabsinc/wendy/go/appregistry"
 )
 
 // Deleting an app (spec 4.4, the canvas "Delete app", DeleteAppRequest):
@@ -26,9 +19,6 @@ import (
 // default or a detach the operator chose; a device the operator cannot reach
 // can only be detached. The delete is resumable: running it again sends what
 // is still uncovered.
-
-// deleteBatch is how many devices one DeleteApp call carries.
-const deleteBatch = 200
 
 func newAppDeleteCmd() *cobra.Command {
 	var detach []string
@@ -63,51 +53,28 @@ func newAppDeleteCmd() *cobra.Command {
 
 func runAppDelete(ctx context.Context, op *registryOp, appID string, detachFlags []string, yes bool, out io.Writer, interactive bool) error {
 	say := func(format string, args ...any) { _, _ = fmt.Fprintf(out, format+"\n", args...) }
-	app, err := cloudpb.NewAppServiceClient(op.conn).GetApp(ctx, &cloudpb.GetAppRequest{Id: appID, OrganizationId: op.org})
+	plan, err := appRegistryClient(op.conn, op.auth, op.org).PrepareDelete(ctx, appID)
 	if err != nil {
-		return fmt.Errorf("reading %s: %w", appID, err)
+		return err
 	}
-	rows, err := pages(func(token string) ([]*cloudpb.PendingDeviceStatement, string, error) {
-		page, err := cloudpb.NewDeploymentServiceClient(op.conn).ListPendingDeviceStatements(ctx, &cloudpb.ListPendingDeviceStatementsRequest{AppId: appID, PageToken: token})
-		return page.GetStatements(), page.GetNextPageToken(), err
-	})
+	rows := plan.Targets()
+	detach, err := plan.DetachIDs(detachFlags)
 	if err != nil {
-		return fmt.Errorf("reading the devices of %s: %w", appID, err)
-	}
-	name := func(r *cloudpb.PendingDeviceStatement) string {
-		if r.GetDeviceDisplayName() != "" {
-			return r.GetDeviceDisplayName()
+		var unknown *appregistry.UnknownDevice
+		if errors.As(err, &unknown) {
+			return usageErrorf("%s does not run %s. Name only devices that run it with --detach.", unknown.Name, appID)
 		}
-		return strings.TrimPrefix(r.GetDevice(), "spiffe://wendy.sh/tenant/"+op.org+"/device/")
-	}
-	detach := map[string]bool{} // device URI -> detached
-	for _, d := range detachFlags {
-		found := false
-		for _, r := range rows {
-			if d == name(r) || certs.DeviceSPIFFEURI(op.org, d) == r.GetDevice() {
-				detach[r.GetDevice()], found = true, true
-			}
-		}
-		if !found {
-			return usageErrorf("%s does not run %s. Name only devices that run it with --detach.", d, appID)
-		}
+		return err
 	}
 	if !interactive {
-		unreachable := 0
-		for _, r := range rows {
-			if r.GetKind() == cloudpb.PendingDeviceStatement_KIND_DETACH && !detach[r.GetDevice()] {
-				unreachable++
-			}
-		}
-		if unreachable > 0 {
-			return onlyDetach(unreachable)
+		if missing := plan.NeedsDetach(detach); len(missing) > 0 {
+			return onlyDetach(len(missing))
 		}
 	}
 
-	started := app.GetDeletionStartedAt() != nil
 	// A resumed delete shows and asks exactly like a first run: it signs only
 	// for devices the operator saw and confirmed.
-	if started {
+	if plan.Started() {
 		say("%s is being deleted: %s a removal or a detach. Finishing.", appID, plural(len(rows), "device still needs", "devices still need"))
 	}
 	{
@@ -124,10 +91,10 @@ func runAppDelete(ctx context.Context, op *registryOp, appID string, detachFlags
 			var order []string
 			byDeployment := map[string][]string{}
 			for _, r := range rows {
-				if byDeployment[r.GetDeploymentId()] == nil {
-					order = append(order, r.GetDeploymentId())
+				if byDeployment[r.DeploymentID] == nil {
+					order = append(order, r.DeploymentID)
 				}
-				byDeployment[r.GetDeploymentId()] = append(byDeployment[r.GetDeploymentId()], name(r))
+				byDeployment[r.DeploymentID] = append(byDeployment[r.DeploymentID], r.Name)
 			}
 			for _, id := range order {
 				say("Deployment %q: %s: %s", op.deploymentName(ctx, id), plural(len(byDeployment[id]), "device"), strings.Join(byDeployment[id], ", "))
@@ -145,24 +112,24 @@ func runAppDelete(ctx context.Context, op *registryOp, appID string, detachFlags
 	}
 
 	for _, r := range rows {
-		if detach[r.GetDevice()] || !interactive {
+		if detach[r.DeviceID] || !interactive {
 			continue
 		}
-		if r.GetKind() == cloudpb.PendingDeviceStatement_KIND_DETACH {
-			if err := askUnreachable(name(r), say); err != nil {
+		if r.DetachOnly {
+			if err := askUnreachable(r.Name, say); err != nil {
 				return err
 			}
-			detach[r.GetDevice()] = true
+			detach[r.DeviceID] = true
 			continue
 		}
-		ok, err := askConfirm(fmt.Sprintf("Detach %s instead? The app keeps running there as a direct run.", name(r)))
+		ok, err := askConfirm(fmt.Sprintf("Detach %s instead? The app keeps running there as a direct run.", r.Name))
 		if err != nil {
 			return err
 		}
-		detach[r.GetDevice()] = ok
+		detach[r.DeviceID] = ok
 	}
 	for _, r := range rows {
-		if detach[r.GetDevice()] {
+		if detach[r.DeviceID] {
 			say("Detached devices keep the app, its image and its configuration, which may hold secrets. The app keeps running and restarts with the device. It stays until it is removed there or the device is reflashed.")
 			break
 		}
@@ -177,13 +144,25 @@ func runAppDelete(ctx context.Context, op *registryOp, appID string, detachFlags
 		}
 	}
 
-	if err := op.sendDelete(ctx, appID, rows, detach, started, interactive, name, say); err != nil {
+	var approve func(context.Context, appregistry.Target) error
+	if interactive {
+		approve = func(_ context.Context, target appregistry.Target) error { return askUnreachable(target.Name, say) }
+	}
+	result, err := plan.Delete(ctx, detach, approve)
+	if err != nil {
+		var required *appregistry.DetachRequired
+		switch {
+		case errors.As(err, &required):
+			err = onlyDetach(len(required.Targets))
+		case errors.Is(err, appregistry.ErrDuplicateDevice):
+			err = errors.New("cloud refused the delete: one call named a device twice. This is a wendy CLI bug: update the CLI, then run it again")
+		}
 		return fmt.Errorf("%w\nFinish it later with: wendy app delete %s", err, appID)
 	}
 	say("%s is deleted.", appID)
 	for _, r := range rows {
-		if detach[r.GetDevice()] {
-			say("%s keeps running %s as a direct run.", name(r), appID)
+		if result.Detach[r.DeviceID] {
+			say("%s keeps running %s as a direct run.", r.Name, appID)
 		}
 	}
 	return nil
@@ -207,93 +186,4 @@ func askUnreachable(device string, say func(string, ...any)) error {
 		return errors.New("Nothing was deleted. A device you can't reach can only be detached.")
 	}
 	return nil
-}
-
-// sendDelete sends DeleteApp in batches, each entry signed fresh, until
-// cloud deletes the app.
-func (op *registryOp) sendDelete(ctx context.Context, appID string, rows []*cloudpb.PendingDeviceStatement, detach map[string]bool, started, interactive bool,
-	name func(*cloudpb.PendingDeviceStatement) string, say func(string, ...any),
-) error {
-	// One entry per (deployment, device) overall, and cloud takes one entry per
-	// device per call: a device in two deployments of the app gets its second
-	// entry in the next call.
-	seen := map[[2]string]bool{}
-	var queue []*cloudpb.PendingDeviceStatement
-	for _, r := range rows {
-		if k := [2]string{r.GetDeploymentId(), r.GetDevice()}; !seen[k] {
-			seen[k] = true
-			queue = append(queue, r)
-		}
-	}
-	var batch []*cloudpb.PendingDeviceStatement
-	for sent := false; ; {
-		if batch == nil {
-			inCall := map[string]bool{}
-			var next []*cloudpb.PendingDeviceStatement
-			for _, r := range queue {
-				if len(batch) < deleteBatch && !inCall[r.GetDevice()] {
-					inCall[r.GetDevice()] = true
-					batch = append(batch, r)
-				} else {
-					next = append(next, r)
-				}
-			}
-			queue = next
-		}
-		req := &cloudpb.DeleteAppRequest{Id: appID, OrganizationId: op.org}
-		until, _ := cloudrequest.ValidUntil(time.Now(), cloudrequest.MaxValidity) // removals and detaches: the platform cap
-		valid := timestamppb.New(until)
-		for _, r := range batch {
-			method := cloudpb.DeploymentService_UnassignDevice_FullMethodName
-			var stmt proto.Message = &cloudpb.UnassignDeviceRequest{OrganizationId: op.org, DeploymentId: r.GetDeploymentId(), Device: r.GetDevice(), Revision: maxRevision, ValidUntil: valid}
-			if detach[r.GetDevice()] {
-				method = cloudpb.DeploymentService_DetachDevice_FullMethodName
-				stmt = &cloudpb.DetachDeviceRequest{OrganizationId: op.org, DeploymentId: r.GetDeploymentId(), Device: r.GetDevice(), AppId: appID, ValidUntil: valid}
-			}
-			signed, err := cloudrequest.Sign(ctx, op.auth, method, stmt)
-			if err != nil {
-				return err
-			}
-			if detach[r.GetDevice()] {
-				req.DeviceDetachments = append(req.DeviceDetachments, signed)
-			} else {
-				req.DeviceRemovals = append(req.DeviceRemovals, signed)
-			}
-		}
-		err := cloudrequest.Invoke(ctx, op.conn, op.auth, cloudpb.AppService_DeleteApp_FullMethodName, req, new(cloudpb.DeleteAppResponse))
-		st := status.Convert(err)
-		switch {
-		case err == nil:
-			return nil
-		case st.Code() == codes.NotFound && (started || sent): // a call already completed it
-			return nil
-		case st.Code() == codes.FailedPrecondition && strings.Contains(st.Message(), "still need") && len(queue) > 0:
-			batch, sent = nil, true
-			continue
-		case st.Code() == codes.InvalidArgument && strings.Contains(st.Message(), "already has an entry in this call"):
-			return errors.New("cloud refused the delete: one call named a device twice. This is a wendy CLI bug: update the CLI, then run it again")
-		case strings.Contains(st.Message(), "can't reach this device"):
-			// The named device's row became detach-only since it was read:
-			// ask again, then resend the batch signed fresh.
-			for _, r := range batch {
-				id := strings.TrimPrefix(r.GetDevice(), "spiffe://wendy.sh/tenant/"+op.org+"/device/")
-				if detach[r.GetDevice()] || !strings.Contains(st.Message(), id) {
-					continue
-				}
-				if !interactive {
-					return onlyDetach(1)
-				}
-				if err := askUnreachable(name(r), say); err != nil {
-					return err
-				}
-				detach[r.GetDevice()] = true
-				err = nil
-				break
-			}
-			if err == nil {
-				continue
-			}
-		}
-		return err
-	}
 }
