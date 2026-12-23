@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildpreflight"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
 
@@ -45,8 +46,7 @@ func (p *DockerProvider) Key() string         { return ProviderKeyDocker }
 func (p *DockerProvider) DisplayName() string { return "Docker" }
 
 func (p *DockerProvider) IsAvailable(ctx context.Context) bool {
-	cmd := exec.CommandContext(ctx, "docker", "--version")
-	return cmd.Run() == nil
+	return buildpreflight.DockerCLIAvailable(ctx)
 }
 
 func (p *DockerProvider) CheckRequirements(ctx context.Context) error {

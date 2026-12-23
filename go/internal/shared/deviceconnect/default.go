@@ -3,9 +3,12 @@ package deviceconnect
 import (
 	"context"
 	"errors"
+	"sync"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildpreflight"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudtransport"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -20,16 +23,50 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 )
 
+// Mirror the CLI registry's bounded, once-per-process availability checks.
+// Only probe the specific optional provider whose key was requested.
+func availability(check func(context.Context) bool) func() bool {
+	return sync.OnceValue(func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return check(ctx)
+	})
+}
+
+var dockerAvailable = availability(buildpreflight.DockerCLIAvailable)
+var appleAvailable = availability(buildpreflight.DefaultApple().CLIAvailable)
+
+func nativeProvider(name string) bool {
+	switch name {
+	case buildpreflight.DockerBuilder:
+		return dockerAvailable()
+	case buildpreflight.AppleBuilder:
+		return appleAvailable()
+	}
+	return false
+}
+
 // New builds a noninteractive transport. Platforms without a local VM launcher
 // pass nil. Named simulator requests then fail before any network fallback.
 func New(simulator func(context.Context, string) (*agentroute.Selection, error)) Transport {
+	return newTransport(simulator, sessionbroker.ReadOperatorDirectoryAutomatic, meshconnect.Target)
+}
+
+func newTransport(simulator func(context.Context, string) (*agentroute.Selection, error),
+	directory func(context.Context) (sessionbroker.OperatorDirectory, error),
+	mesh func(context.Context, string) (*agentroute.Selection, error),
+) Transport {
 	routes := Routes[*agentroute.Selection]{
-		Private: privateconnect.Connect, BLE: liteconnect.ResolveLiteBLESelector,
+		Private: privateconnect.Connect,
+		BLE:     liteconnect.ResolveLiteBLESelector,
 		Lite: func(selector string, external models.ExternalDevice) *agentroute.Selection {
 			return &agentroute.Selection{Lite: &external, Selector: selector, PinKey: selector}
 		},
-		Mesh: meshconnect.Target, Cloud: cloudconnect.Connect, Simulator: simulator,
-		Directory: sessionbroker.ReadOperatorDirectoryAutomatic,
+		Mesh:      mesh,
+		Cloud:     cloudconnect.Connect,
+		Simulator: simulator,
+		Directory: directory,
+		Reserved:  nativeProvider,
 	}
 	return Transport{
 		Probes: nearby.Probes{Agent: lanprobe.Probe{}.Resolve, SimulatorHostname: lanprobe.NewSimulator().Hostname},
@@ -51,7 +88,9 @@ func New(simulator func(context.Context, string) (*agentroute.Selection, error))
 			conn, _, err := agentdial.ConnectKeyed(ctx, address, "")
 			return conn, err
 		},
-		DialEnrolled: enrolled, DialRecording: cloudtransport.Recording, DialLite: liteconnect.ConnectSensorLinkContext,
+		DialEnrolled:  enrolled,
+		DialRecording: cloudtransport.Recording,
+		DialLite:      liteconnect.ConnectSensorLinkContext,
 	}
 }
 

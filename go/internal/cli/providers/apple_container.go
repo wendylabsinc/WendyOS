@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildpreflight"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
 
@@ -52,13 +53,11 @@ func (p *AppleContainerProvider) Key() string         { return ProviderKeyAppleC
 func (p *AppleContainerProvider) DisplayName() string { return "Apple Container" }
 
 func (p *AppleContainerProvider) IsAvailable(ctx context.Context) bool {
-	if !appleContainerSupportedHost(appleContainerHostGOOS(), appleContainerHostGOARCH()) {
-		return false
+	probe := buildpreflight.Apple{
+		GOOS: appleContainerHostGOOS(), GOARCH: appleContainerHostGOARCH(),
+		LookPath: appleContainerLookPath, CommandContext: appleContainerCommandContext,
 	}
-	if _, err := appleContainerLookPath("container"); err != nil {
-		return false
-	}
-	return appleContainerCommandContext(ctx, "container", "--version").Run() == nil
+	return probe.CLIAvailable(ctx)
 }
 
 func appleContainerSupportedHost(goos, goarch string) bool {

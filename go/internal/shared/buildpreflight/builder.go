@@ -32,6 +32,11 @@ func (e unavailable) Unwrap() error                 { return e.error }
 func (e unavailable) Is(target error) bool          { return target == ErrBuilderUnavailable }
 func unavailablef(format string, args ...any) error { return unavailable{fmt.Errorf(format, args...)} }
 
+// DockerCLIAvailable checks the client without requiring a running daemon.
+func DockerCLIAvailable(ctx context.Context) bool {
+	return exec.CommandContext(ctx, "docker", "--version").Run() == nil
+}
+
 // NormalizeBuilder validates an explicit selection and defaults to Docker.
 func NormalizeBuilder(builder string) (string, error) {
 	switch name := strings.ToLower(strings.TrimSpace(builder)); name {

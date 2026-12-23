@@ -52,6 +52,9 @@ func safeCommandOutputSummary(out []byte, max int) string {
 	return s
 }
 
+// CLIAvailable checks only the tool, without contacting or starting its service.
+func (a Apple) CLIAvailable(ctx context.Context) bool { return a.checkCLI(ctx) == nil }
+
 // Check verifies the CLI and the running system without starting anything.
 func (a Apple) Check(ctx context.Context) error {
 	if err := a.checkCLI(ctx); err != nil {

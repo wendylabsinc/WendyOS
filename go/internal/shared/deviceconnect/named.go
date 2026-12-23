@@ -31,7 +31,9 @@ type Routes[T any] struct {
 // entry must never fall back to a different device via DNS.
 func (r Routes[T]) MeshName(ctx context.Context, name string) (T, bool, error) {
 	var zero T
-	if r.Reserved != nil && r.Reserved(name) {
+	// Built-in providers are always available. Hosts with a provider registry
+	// supply its availability check for optional providers.
+	if name == "local" || name == "wendy-lite" || (r.Reserved != nil && r.Reserved(name)) {
 		return zero, false, nil
 	}
 	selector, matched, err := meshconnect.ResolveName(ctx, name, r.Directory)
