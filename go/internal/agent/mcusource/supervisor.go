@@ -855,8 +855,9 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			if provisional {
 				// An early burst of unchecked scans can be followed by silence.
 				// Require activity on this camera near the scheduled decision.
-				// Allow one missed frame, assuming 1 FPS if no rate is declared.
-				grace := 2 * time.Second / time.Duration(max(frame.FrameRate, 1))
+				// Even a camera advertising 30 FPS may deliver only 1 FPS.
+				// Allow one missed frame at that rate.
+				const grace = 2 * time.Second
 				if early.waiting[f.ChannelID] == awaitingFirstSample || arrival.Add(grace).Before(early.checkAt) {
 					early.waiting[f.ChannelID] = awaitingActivity
 					continue

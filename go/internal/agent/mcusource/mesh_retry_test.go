@@ -275,6 +275,7 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 		setup, sampleDelay time.Duration
 		change, stop       time.Duration
 		loseRoute          bool
+		firstDelay         time.Duration
 		firstPicture       []byte          // unconfirmed initial picture on the early subscription
 		provisional        bool            // forwarded while the scheduled retry stays armed
 		repeats            []time.Duration // further arrivals relative to the first picture
@@ -307,6 +308,8 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 			rate: 1, repeats: oncePerSecond(5), sendOn: 2, want: []time.Duration{44 * time.Second, 93 * time.Second}},
 		{name: "slow setup then continuous large MJPEG", setup: 33 * time.Second, firstPicture: large, provisional: true,
 			rate: 1, repeats: oncePerSecond(17), want: early},
+		{name: "slow setup then 1 FPS large MJPEG advertised as 30 FPS", setup: 33 * time.Second, firstPicture: large, provisional: true,
+			firstDelay: 500 * time.Millisecond, rate: 30, repeats: oncePerSecond(17), want: early},
 		{name: "verified picture after a large one", firstPicture: large, provisional: true, sampleDelay: 2 * time.Second, sendOn: 1, want: early},
 		{name: "good picture follows a broken one", firstPicture: truncated, sampleDelay: 2 * time.Second, sendOn: 1, want: early},
 		{name: "broken picture then both sessions silent", firstPicture: truncated, want: retried},
@@ -377,11 +380,15 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 						if tc.firstPicture != nil && len(sessions) == 1 {
 							first := wholeFrame(1, 1)
 							first.Payload = tc.firstPicture
-							client.send(first)
+							if tc.firstDelay > 0 {
+								time.AfterFunc(tc.firstDelay, func() { client.send(first) })
+							} else {
+								client.send(first)
+							}
 							for i, delay := range tc.repeats {
 								frame := wholeFrame(1, uint32(i+2))
 								frame.Payload = tc.firstPicture
-								time.AfterFunc(delay, func() { client.send(frame) })
+								time.AfterFunc(tc.firstDelay+delay, func() { client.send(frame) })
 							}
 						}
 						if tc.mixed && len(sessions) == 1 {
@@ -476,7 +483,7 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 				}
 				if tc.provisional {
 					wantSamples += 1 + len(tc.repeats)
-					if !bytes.Equal(camera.firstData, tc.firstPicture) || camera.first.Sub(start) != early[0]+tc.setup {
+					if !bytes.Equal(camera.firstData, tc.firstPicture) || camera.first.Sub(start) != early[0]+tc.setup+tc.firstDelay {
 						t.Error("large first picture was changed or delayed")
 					}
 				}
