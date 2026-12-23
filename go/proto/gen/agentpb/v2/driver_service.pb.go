@@ -418,8 +418,11 @@ type ListDriversResponse struct {
 	// Realized state, read live from the device.
 	MergedExtensions []string `protobuf:"bytes,4,rep,name=merged_extensions,json=mergedExtensions,proto3" json:"merged_extensions,omitempty"` // `systemd-sysext list`
 	LoadedModules    []string `protobuf:"bytes,5,rep,name=loaded_modules,json=loadedModules,proto3" json:"loaded_modules,omitempty"`          // /proc/modules
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Add-ons shipped in the OS image. Never listed in installed; a /data copy of
+	// the same name is listed there and takes precedence.
+	BuiltinDrivers []*BuiltinDriver `protobuf:"bytes,6,rep,name=builtin_drivers,json=builtinDrivers,proto3" json:"builtin_drivers,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ListDriversResponse) Reset() {
@@ -487,6 +490,161 @@ func (x *ListDriversResponse) GetLoadedModules() []string {
 	return nil
 }
 
+func (x *ListDriversResponse) GetBuiltinDrivers() []*BuiltinDriver {
+	if x != nil {
+		return x.BuiltinDrivers
+	}
+	return nil
+}
+
+// A driver add-on bundled in the OS image; dormant until hardware it targets is
+// present.
+type BuiltinDriver struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Version       string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
+	KernelVersion string                 `protobuf:"bytes,3,opt,name=kernel_version,json=kernelVersion,proto3" json:"kernel_version,omitempty"`
+	// False after RemoveDriver turned it off, until EnableBuiltinDriver or an
+	// InstallDriver of the same name (not stage_only) clears that.
+	Enabled bool `protobuf:"varint,4,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	// A device this add-on targets is present (today a PCI ID from the image's
+	// sidecar).
+	HardwarePresent bool `protobuf:"varint,5,opt,name=hardware_present,json=hardwarePresent,proto3" json:"hardware_present,omitempty"`
+	// This bundled copy is the one loaded: enabled, not shadowed by a /data copy
+	// of the same name, payload active and its modules loaded.
+	Active bool `protobuf:"varint,6,opt,name=active,proto3" json:"active,omitempty"`
+	// A /data copy of the same name shadows the bundled one (any kernel bucket the
+	// boot script prefers: running kernel, any, or the legacy flat layout), so the
+	// /data copy is used instead.
+	Overridden    bool `protobuf:"varint,7,opt,name=overridden,proto3" json:"overridden,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BuiltinDriver) Reset() {
+	*x = BuiltinDriver{}
+	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BuiltinDriver) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BuiltinDriver) ProtoMessage() {}
+
+func (x *BuiltinDriver) ProtoReflect() protoreflect.Message {
+	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BuiltinDriver.ProtoReflect.Descriptor instead.
+func (*BuiltinDriver) Descriptor() ([]byte, []int) {
+	return file_wendy_agent_services_v2_driver_service_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *BuiltinDriver) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *BuiltinDriver) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
+func (x *BuiltinDriver) GetKernelVersion() string {
+	if x != nil {
+		return x.KernelVersion
+	}
+	return ""
+}
+
+func (x *BuiltinDriver) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
+func (x *BuiltinDriver) GetHardwarePresent() bool {
+	if x != nil {
+		return x.HardwarePresent
+	}
+	return false
+}
+
+func (x *BuiltinDriver) GetActive() bool {
+	if x != nil {
+		return x.Active
+	}
+	return false
+}
+
+func (x *BuiltinDriver) GetOverridden() bool {
+	if x != nil {
+		return x.Overridden
+	}
+	return false
+}
+
+type EnableBuiltinDriverRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// EXTENSION_NAME, same rules as DriverSpec.name.
+	Name          string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EnableBuiltinDriverRequest) Reset() {
+	*x = EnableBuiltinDriverRequest{}
+	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EnableBuiltinDriverRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EnableBuiltinDriverRequest) ProtoMessage() {}
+
+func (x *EnableBuiltinDriverRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EnableBuiltinDriverRequest.ProtoReflect.Descriptor instead.
+func (*EnableBuiltinDriverRequest) Descriptor() ([]byte, []int) {
+	return file_wendy_agent_services_v2_driver_service_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *EnableBuiltinDriverRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
 type InstalledDriver struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -505,7 +663,7 @@ type InstalledDriver struct {
 
 func (x *InstalledDriver) Reset() {
 	*x = InstalledDriver{}
-	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[6]
+	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -517,7 +675,7 @@ func (x *InstalledDriver) String() string {
 func (*InstalledDriver) ProtoMessage() {}
 
 func (x *InstalledDriver) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[6]
+	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -530,7 +688,7 @@ func (x *InstalledDriver) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InstalledDriver.ProtoReflect.Descriptor instead.
 func (*InstalledDriver) Descriptor() ([]byte, []int) {
-	return file_wendy_agent_services_v2_driver_service_proto_rawDescGZIP(), []int{6}
+	return file_wendy_agent_services_v2_driver_service_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *InstalledDriver) GetName() string {
@@ -591,7 +749,7 @@ type InstallDriverRequest_Chunk struct {
 
 func (x *InstallDriverRequest_Chunk) Reset() {
 	*x = InstallDriverRequest_Chunk{}
-	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[7]
+	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -603,7 +761,7 @@ func (x *InstallDriverRequest_Chunk) String() string {
 func (*InstallDriverRequest_Chunk) ProtoMessage() {}
 
 func (x *InstallDriverRequest_Chunk) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[7]
+	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -636,7 +794,7 @@ type DriverApplyResponse_Progress struct {
 
 func (x *DriverApplyResponse_Progress) Reset() {
 	*x = DriverApplyResponse_Progress{}
-	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[8]
+	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -648,7 +806,7 @@ func (x *DriverApplyResponse_Progress) String() string {
 func (*DriverApplyResponse_Progress) ProtoMessage() {}
 
 func (x *DriverApplyResponse_Progress) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[8]
+	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -689,7 +847,7 @@ type DriverApplyResponse_Completed struct {
 
 func (x *DriverApplyResponse_Completed) Reset() {
 	*x = DriverApplyResponse_Completed{}
-	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[9]
+	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -701,7 +859,7 @@ func (x *DriverApplyResponse_Completed) String() string {
 func (*DriverApplyResponse_Completed) ProtoMessage() {}
 
 func (x *DriverApplyResponse_Completed) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[9]
+	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -740,7 +898,7 @@ type DriverApplyResponse_Failed struct {
 
 func (x *DriverApplyResponse_Failed) Reset() {
 	*x = DriverApplyResponse_Failed{}
-	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[10]
+	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -752,7 +910,7 @@ func (x *DriverApplyResponse_Failed) String() string {
 func (*DriverApplyResponse_Failed) ProtoMessage() {}
 
 func (x *DriverApplyResponse_Failed) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[10]
+	mi := &file_wendy_agent_services_v2_driver_service_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -813,13 +971,26 @@ const file_wendy_agent_services_v2_driver_service_proto_rawDesc = "" +
 	"\x13RemoveDriverRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\x05purge\x18\x02 \x01(\bB\x02\x18\x01R\x05purge\"\x14\n" +
-	"\x12ListDriversRequest\"\xfb\x01\n" +
+	"\x12ListDriversRequest\"\xcc\x02\n" +
 	"\x13ListDriversResponse\x12!\n" +
 	"\fbase_version\x18\x01 \x01(\tR\vbaseVersion\x12%\n" +
 	"\x0ekernel_version\x18\x02 \x01(\tR\rkernelVersion\x12F\n" +
 	"\tinstalled\x18\x03 \x03(\v2(.wendy.agent.services.v2.InstalledDriverR\tinstalled\x12+\n" +
 	"\x11merged_extensions\x18\x04 \x03(\tR\x10mergedExtensions\x12%\n" +
-	"\x0eloaded_modules\x18\x05 \x03(\tR\rloadedModules\"\xd9\x01\n" +
+	"\x0eloaded_modules\x18\x05 \x03(\tR\rloadedModules\x12O\n" +
+	"\x0fbuiltin_drivers\x18\x06 \x03(\v2&.wendy.agent.services.v2.BuiltinDriverR\x0ebuiltinDrivers\"\xe1\x01\n" +
+	"\rBuiltinDriver\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\tR\aversion\x12%\n" +
+	"\x0ekernel_version\x18\x03 \x01(\tR\rkernelVersion\x12\x18\n" +
+	"\aenabled\x18\x04 \x01(\bR\aenabled\x12)\n" +
+	"\x10hardware_present\x18\x05 \x01(\bR\x0fhardwarePresent\x12\x16\n" +
+	"\x06active\x18\x06 \x01(\bR\x06active\x12\x1e\n" +
+	"\n" +
+	"overridden\x18\a \x01(\bR\n" +
+	"overridden\"0\n" +
+	"\x1aEnableBuiltinDriverRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\"\xd9\x01\n" +
 	"\x0fInstalledDriver\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12%\n" +
@@ -829,11 +1000,12 @@ const file_wendy_agent_services_v2_driver_service_proto_rawDesc = "" +
 	"\x06loaded\x18\x06 \x01(\bR\x06loaded\x12\x1e\n" +
 	"\n" +
 	"unreadable\x18\a \x01(\bR\n" +
-	"unreadable2\xde\x02\n" +
+	"unreadable2\xda\x03\n" +
 	"\x12WendyDriverService\x12p\n" +
 	"\rInstallDriver\x12-.wendy.agent.services.v2.InstallDriverRequest\x1a,.wendy.agent.services.v2.DriverApplyResponse(\x010\x01\x12l\n" +
 	"\fRemoveDriver\x12,.wendy.agent.services.v2.RemoveDriverRequest\x1a,.wendy.agent.services.v2.DriverApplyResponse0\x01\x12h\n" +
-	"\vListDrivers\x12+.wendy.agent.services.v2.ListDriversRequest\x1a,.wendy.agent.services.v2.ListDriversResponseB>Z<github.com/wendylabsinc/wendy/proto/gen/agentpb/v2;agentpbv2b\x06proto3"
+	"\vListDrivers\x12+.wendy.agent.services.v2.ListDriversRequest\x1a,.wendy.agent.services.v2.ListDriversResponse\x12z\n" +
+	"\x13EnableBuiltinDriver\x123.wendy.agent.services.v2.EnableBuiltinDriverRequest\x1a,.wendy.agent.services.v2.DriverApplyResponse0\x01B>Z<github.com/wendylabsinc/wendy/proto/gen/agentpb/v2;agentpbv2b\x06proto3"
 
 var (
 	file_wendy_agent_services_v2_driver_service_proto_rawDescOnce sync.Once
@@ -847,7 +1019,7 @@ func file_wendy_agent_services_v2_driver_service_proto_rawDescGZIP() []byte {
 	return file_wendy_agent_services_v2_driver_service_proto_rawDescData
 }
 
-var file_wendy_agent_services_v2_driver_service_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_wendy_agent_services_v2_driver_service_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_wendy_agent_services_v2_driver_service_proto_goTypes = []any{
 	(*InstallDriverRequest)(nil),          // 0: wendy.agent.services.v2.InstallDriverRequest
 	(*DriverSpec)(nil),                    // 1: wendy.agent.services.v2.DriverSpec
@@ -855,30 +1027,35 @@ var file_wendy_agent_services_v2_driver_service_proto_goTypes = []any{
 	(*RemoveDriverRequest)(nil),           // 3: wendy.agent.services.v2.RemoveDriverRequest
 	(*ListDriversRequest)(nil),            // 4: wendy.agent.services.v2.ListDriversRequest
 	(*ListDriversResponse)(nil),           // 5: wendy.agent.services.v2.ListDriversResponse
-	(*InstalledDriver)(nil),               // 6: wendy.agent.services.v2.InstalledDriver
-	(*InstallDriverRequest_Chunk)(nil),    // 7: wendy.agent.services.v2.InstallDriverRequest.Chunk
-	(*DriverApplyResponse_Progress)(nil),  // 8: wendy.agent.services.v2.DriverApplyResponse.Progress
-	(*DriverApplyResponse_Completed)(nil), // 9: wendy.agent.services.v2.DriverApplyResponse.Completed
-	(*DriverApplyResponse_Failed)(nil),    // 10: wendy.agent.services.v2.DriverApplyResponse.Failed
+	(*BuiltinDriver)(nil),                 // 6: wendy.agent.services.v2.BuiltinDriver
+	(*EnableBuiltinDriverRequest)(nil),    // 7: wendy.agent.services.v2.EnableBuiltinDriverRequest
+	(*InstalledDriver)(nil),               // 8: wendy.agent.services.v2.InstalledDriver
+	(*InstallDriverRequest_Chunk)(nil),    // 9: wendy.agent.services.v2.InstallDriverRequest.Chunk
+	(*DriverApplyResponse_Progress)(nil),  // 10: wendy.agent.services.v2.DriverApplyResponse.Progress
+	(*DriverApplyResponse_Completed)(nil), // 11: wendy.agent.services.v2.DriverApplyResponse.Completed
+	(*DriverApplyResponse_Failed)(nil),    // 12: wendy.agent.services.v2.DriverApplyResponse.Failed
 }
 var file_wendy_agent_services_v2_driver_service_proto_depIdxs = []int32{
 	1,  // 0: wendy.agent.services.v2.InstallDriverRequest.spec:type_name -> wendy.agent.services.v2.DriverSpec
-	7,  // 1: wendy.agent.services.v2.InstallDriverRequest.chunk:type_name -> wendy.agent.services.v2.InstallDriverRequest.Chunk
-	8,  // 2: wendy.agent.services.v2.DriverApplyResponse.progress:type_name -> wendy.agent.services.v2.DriverApplyResponse.Progress
-	9,  // 3: wendy.agent.services.v2.DriverApplyResponse.completed:type_name -> wendy.agent.services.v2.DriverApplyResponse.Completed
-	10, // 4: wendy.agent.services.v2.DriverApplyResponse.failed:type_name -> wendy.agent.services.v2.DriverApplyResponse.Failed
-	6,  // 5: wendy.agent.services.v2.ListDriversResponse.installed:type_name -> wendy.agent.services.v2.InstalledDriver
-	0,  // 6: wendy.agent.services.v2.WendyDriverService.InstallDriver:input_type -> wendy.agent.services.v2.InstallDriverRequest
-	3,  // 7: wendy.agent.services.v2.WendyDriverService.RemoveDriver:input_type -> wendy.agent.services.v2.RemoveDriverRequest
-	4,  // 8: wendy.agent.services.v2.WendyDriverService.ListDrivers:input_type -> wendy.agent.services.v2.ListDriversRequest
-	2,  // 9: wendy.agent.services.v2.WendyDriverService.InstallDriver:output_type -> wendy.agent.services.v2.DriverApplyResponse
-	2,  // 10: wendy.agent.services.v2.WendyDriverService.RemoveDriver:output_type -> wendy.agent.services.v2.DriverApplyResponse
-	5,  // 11: wendy.agent.services.v2.WendyDriverService.ListDrivers:output_type -> wendy.agent.services.v2.ListDriversResponse
-	9,  // [9:12] is the sub-list for method output_type
-	6,  // [6:9] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	9,  // 1: wendy.agent.services.v2.InstallDriverRequest.chunk:type_name -> wendy.agent.services.v2.InstallDriverRequest.Chunk
+	10, // 2: wendy.agent.services.v2.DriverApplyResponse.progress:type_name -> wendy.agent.services.v2.DriverApplyResponse.Progress
+	11, // 3: wendy.agent.services.v2.DriverApplyResponse.completed:type_name -> wendy.agent.services.v2.DriverApplyResponse.Completed
+	12, // 4: wendy.agent.services.v2.DriverApplyResponse.failed:type_name -> wendy.agent.services.v2.DriverApplyResponse.Failed
+	8,  // 5: wendy.agent.services.v2.ListDriversResponse.installed:type_name -> wendy.agent.services.v2.InstalledDriver
+	6,  // 6: wendy.agent.services.v2.ListDriversResponse.builtin_drivers:type_name -> wendy.agent.services.v2.BuiltinDriver
+	0,  // 7: wendy.agent.services.v2.WendyDriverService.InstallDriver:input_type -> wendy.agent.services.v2.InstallDriverRequest
+	3,  // 8: wendy.agent.services.v2.WendyDriverService.RemoveDriver:input_type -> wendy.agent.services.v2.RemoveDriverRequest
+	4,  // 9: wendy.agent.services.v2.WendyDriverService.ListDrivers:input_type -> wendy.agent.services.v2.ListDriversRequest
+	7,  // 10: wendy.agent.services.v2.WendyDriverService.EnableBuiltinDriver:input_type -> wendy.agent.services.v2.EnableBuiltinDriverRequest
+	2,  // 11: wendy.agent.services.v2.WendyDriverService.InstallDriver:output_type -> wendy.agent.services.v2.DriverApplyResponse
+	2,  // 12: wendy.agent.services.v2.WendyDriverService.RemoveDriver:output_type -> wendy.agent.services.v2.DriverApplyResponse
+	5,  // 13: wendy.agent.services.v2.WendyDriverService.ListDrivers:output_type -> wendy.agent.services.v2.ListDriversResponse
+	2,  // 14: wendy.agent.services.v2.WendyDriverService.EnableBuiltinDriver:output_type -> wendy.agent.services.v2.DriverApplyResponse
+	11, // [11:15] is the sub-list for method output_type
+	7,  // [7:11] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_wendy_agent_services_v2_driver_service_proto_init() }
@@ -901,7 +1078,7 @@ func file_wendy_agent_services_v2_driver_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wendy_agent_services_v2_driver_service_proto_rawDesc), len(file_wendy_agent_services_v2_driver_service_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   11,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

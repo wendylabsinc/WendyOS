@@ -10,44 +10,60 @@
       "serviceCIDR": "10.99.0.0/16",
       "ports": [
         {
-          "host": 11434,
-          "container": 11434,
-          "protocol": "tcp"
+          "protocol": "tcp",
+          "containerPort": 11434,
+          "externalPort": 11434
         },
         {
-          "host": 1234,
-          "container": 1234,
-          "protocol": "tcp"
+          "protocol": "tcp",
+          "containerPort": 1234,
+          "externalPort": 1234
         },
         {
-          "host": 14318,
-          "container": 14318,
-          "protocol": "tcp"
+          "protocol": "tcp",
+          "containerPort": 14318,
+          "externalPort": 14318
         },
         {
-          "host": 14319,
-          "container": 14319,
-          "protocol": "tcp"
+          "protocol": "tcp",
+          "containerPort": 14319,
+          "externalPort": 14319
         },
         {
-          "host": 14320,
-          "container": 14320,
-          "protocol": "tcp"
+          "protocol": "tcp",
+          "containerPort": 14320,
+          "externalPort": 14320
         },
         {
-          "host": 14321,
-          "container": 14321,
-          "protocol": "tcp"
+          "protocol": "tcp",
+          "containerPort": 14321,
+          "externalPort": 14321
         },
         {
-          "host": 14322,
-          "container": 14322,
-          "protocol": "tcp"
+          "protocol": "tcp",
+          "containerPort": 14322,
+          "externalPort": 14322
         },
         {
-          "host": 14323,
-          "container": 14323,
-          "protocol": "tcp"
+          "protocol": "tcp",
+          "containerPort": 14323,
+          "externalPort": 14323
+        }
+      ],
+      "browse": [
+        {
+          "service": "_nvpair-node._tcp",
+          "sources": [
+            "wendy-net"
+          ]
+        }
+      ],
+      "publish": [
+        {
+          "service": "_nvpair-node._tcp",
+          "expose": [
+            "wendy-net"
+          ]
         }
       ]
     },

@@ -172,3 +172,38 @@ func TestComposeVirtualCompanionOwnsPublication(t *testing.T) {
 		t.Fatal("conflicting host and virtual accepted")
 	}
 }
+
+// An agent that supports virtual networks but not publish, browse or host
+// exposure would ignore those rules; the CLI refuses before building.
+func TestRunNetworkRulesNeedServiceDiscoveryAgent(t *testing.T) {
+	ruled := func(network appconfig.Entitlement) *appconfig.AppConfig {
+		network.Type, network.Mode = "network", "virtual"
+		return &appconfig.AppConfig{AppID: "app", Entitlements: []appconfig.Entitlement{network}}
+	}
+	browse := appconfig.Entitlement{}
+	browse.Browse = []appconfig.BrowseRule{{Service: "_http._tcp"}}
+	publish := appconfig.Entitlement{}
+	publish.Publish = []appconfig.PublishRule{{Service: "_http._tcp"}}
+	exposed := appconfig.Entitlement{Ports: []appconfig.PortMapping{{Host: 18080, Container: 8080, Expose: []string{"host"}}}}
+	bound := appconfig.Entitlement{Ports: []appconfig.PortMapping{{Host: 18080, Container: 8080, BindAddress: "0.0.0.0", Expose: []string{"host"}}}}
+	plain := appconfig.Entitlement{Ports: []appconfig.PortMapping{{Host: 18080, Container: 8080}}}
+
+	virtualOnly := agentKnowing("network")
+	virtualOnly.Featureset = []string{appconfig.VirtualNetworkFeature}
+	for name, network := range map[string]appconfig.Entitlement{"browse": browse, "publish": publish, "expose": exposed, "bindAddress": bound} {
+		err := checkRunNetworkModes(virtualOnly, "test-target", ruled(network))
+		if ErrorClass(err) != "project_target_mismatch" || !strings.Contains(strings.Join(NextSteps(err), " "), "wendy --device test-target device update") {
+			t.Errorf("%s on an agent without service discovery: %v %v", name, err, NextSteps(err))
+		}
+	}
+	if err := checkRunNetworkModes(virtualOnly, "", ruled(plain)); err != nil {
+		t.Fatalf("plain virtual ports refused: %v", err)
+	}
+	full := agentKnowing("network")
+	full.Featureset = []string{appconfig.VirtualNetworkFeature, appconfig.ServiceDiscoveryFeature}
+	for name, network := range map[string]appconfig.Entitlement{"browse": browse, "publish": publish, "expose": exposed} {
+		if err := checkRunNetworkModes(full, "", ruled(network)); err != nil {
+			t.Errorf("%s refused on a capable agent: %v", name, err)
+		}
+	}
+}

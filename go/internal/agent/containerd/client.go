@@ -1880,6 +1880,9 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 			}
 		}
 	}
+	if err := checkContainerLabels(labels); err != nil {
+		return err
+	}
 	if validateOnly {
 		return nil
 	}
@@ -3024,7 +3027,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		}
 		if needsPeerNetwork(isolation, entitlements) {
 			if ent, ok := findMeshEntitlement(entitlements); ok {
-				if err := c.applyMeshIngressPorts(appName, appID, reusedNetworkSandbox.path, reusedNetworkSandbox.ip, ent.Ports); err != nil {
+				if err := c.applyMeshIngressPorts(appName, appID, reusedNetworkSandbox.path, reusedNetworkSandbox.ip, ent); err != nil {
 					return nil, failPreparedTask(fmt.Errorf("wendy net ingress setup failed for reused sandbox %q: %w", appName, err))
 				}
 				if err := hostnetwork.AddMeshUDPIntercept(reusedNetworkSandbox.ip, ent.ServiceCIDR, appName, mesh.UDPProxyPort); err != nil {
@@ -3065,7 +3068,8 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		}
 		cniDeleteDuration = time.Since(phaseStarted)
 		phaseStarted = time.Now()
-		ip, cniResult, cniErr := c.CNIAdd(ctx, appID, appName, netnsPath, needsInternetDefaultRoute(entitlements))
+		_, virtual := appconfig.VirtualNetwork(entitlements)
+		ip, cniResult, cniErr := c.CNIAdd(ctx, appID, appName, netnsPath, needsInternetDefaultRoute(entitlements), virtual)
 		cniAddDuration = time.Since(phaseStarted)
 		if cniErr != nil {
 			// Roll back any partial state the failed ADD left behind (e.g. a
@@ -5702,7 +5706,8 @@ func (c *Client) rehydrateRunningMeshIngressAttempt(ctx context.Context, ctr con
 			zap.String("container_id", ctr.ID()), zap.Error(err))
 		return
 	}
-	if err := c.CNICheck(ctx, appID, ctr.ID(), path, checkResult, needsInternetDefaultRoute(entitlements)); err != nil {
+	_, virtual := appconfig.VirtualNetwork(entitlements)
+	if err := c.CNICheck(ctx, appID, ctr.ID(), path, checkResult, needsInternetDefaultRoute(entitlements), virtual); err != nil {
 		c.logger.Warn("wendy net ingress: inherited task failed CNI CHECK; ports remain denied",
 			zap.String("container_id", ctr.ID()), zap.Error(err))
 		return
@@ -5761,7 +5766,7 @@ func (c *Client) rehydrateRunningMeshIngressAttempt(ctx context.Context, ctr con
 		go watchExit()
 		return
 	}
-	if err := c.applyMeshIngressPorts(ctr.ID(), appID, path, ip, ent.Ports); err != nil {
+	if err := c.applyMeshIngressPorts(ctr.ID(), appID, path, ip, ent); err != nil {
 		cancelWait()
 		c.releaseMeshIngressRun(ctr.ID(), run)
 		scheduleRetry("port setup", err)
@@ -5787,6 +5792,9 @@ func (c *Client) rehydrateRunningMeshIngressAttempt(ctx context.Context, ctr con
 		return
 	}
 	for _, pm := range ent.Ports {
+		if pm.Scope()&appconfig.DiscoveryPeers == 0 {
+			continue
+		}
 		owned := c.meshIngress.OwnedBy(ctr.ID(), pm.Host)
 		if pm.Protocol == "udp" {
 			owned = c.meshIngress.OwnedUDPBy(ctr.ID(), pm.Host)

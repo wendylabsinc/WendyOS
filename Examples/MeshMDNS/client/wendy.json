@@ -4,7 +4,12 @@
   "entitlements": [
     {
       "type": "network",
-      "mode": "virtual"
+      "mode": "virtual",
+      "browse": [
+        {
+          "service": "_http._tcp"
+        }
+      ]
     }
   ],
   "restartPolicy": "no"
