@@ -35,13 +35,20 @@ typedef struct {
 // on the returned account to resume the stored session.
 char *WendyCameraAccount(char *request, WendyCredentialStore store);
 
+// Status codes returned by WendySignerProvider callbacks.
+#define WENDY_SIGNER_SUCCESS 0
+#define WENDY_SIGNER_FAILED 1
+#define WENDY_SIGNER_UNSUPPORTED 2
+#define WENDY_SIGNER_LOCKED 3
+#define WENDY_SIGNER_CANCELLED 4
+#define WENDY_SIGNER_INVALIDATED 5
+
 // Static callbacks for a hardware-backed ML-DSA-65 identity. They may run
 // concurrently and outlive the account while a connected device is in use.
-// Return 0 on success, 1 for storage errors, 2 for unsupported hardware,
-// 3 when locked, 4 for cancellation, or 5 for an invalidated key.
+// Return one of the WENDY_SIGNER_* codes above. Unknown failures map to storage.
 //
-// create transfers a nonempty malloc-owned opaque reference, never a private
-// key. The bridge frees it even on failure. All other pointers are borrowed
+// create transfers a malloc-owned opaque reference (1 to 131072 bytes), never
+// a private key. The bridge frees it even on failure. Other pointers are borrowed
 // only for the call. Fill publicKey and signature in full. sign receives the
 // original message (possibly empty) with no prehash or signature context.
 typedef struct {
