@@ -667,11 +667,54 @@ func TestManagerTriesLateH264WriterWhileTrialWaitsForKeyframe(t *testing.T) {
 	}
 }
 
+func TestManagerThirdPublisherGetsFirstPictureWindow(t *testing.T) {
+	requireH264Decoder(t)
+	sps, pps, idr, inter := probeH264Stream(t)
+	full := bytes.Join([][]byte{sps, pps, idr}, nil)
+	for _, join := range []int{9500, 10100, 11500, 13600} {
+		arrival := time.Duration(join) * time.Millisecond
+		t.Run(arrival.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, a, b, live := imagePublisher(1), imagePublisher(2), imagePublisher(3), imagePublisher(4)
+				old.Type, a.Type, b.Type, live.Type = TypeGo2FrontVideo, TypeGo2FrontVideo, TypeGo2FrontVideo, TypeGo2FrontVideo
+				f := newPublisherFixture(t, old)
+				f.announce(old, a, b)
+				view := f.open(t.Context())
+				time.Sleep(writerSilence)
+				// Two backups send dependent pictures at 10 Hz. A third
+				// writer joins with one independent picture per second.
+				for elapsed := writerSilence + 100*time.Millisecond; elapsed < firstFrameTimeout; elapsed += 100 * time.Millisecond {
+					time.Sleep(100 * time.Millisecond)
+					if elapsed == arrival {
+						f.checkSubscriptions(t, old, a, b)
+						// Retain the existing writers' activity timestamps.
+						f.announce(append(f.lease.Endpoints(), live)...)
+					}
+					n := uint64(elapsed / time.Millisecond)
+					f.publish(a, go2video.Payload(inter, n))
+					f.publish(b, go2video.Payload(inter, n))
+					if elapsed >= arrival && (elapsed-arrival)%time.Second == 0 {
+						f.publish(live, go2video.Payload(full, n))
+					}
+					if f.writer.frames != 0 {
+						break
+					}
+				}
+				defer f.requireView(t, view)()
+				f.checkSubscriptions(t, live)
+				if !bytes.Equal(f.writer.data, full) || f.manager.probeBytes != 0 {
+					t.Fatalf("wrong replacement picture or outstanding bytes: %d", f.manager.probeBytes)
+				}
+			})
+		})
+	}
+}
+
 func TestManagerOverlappingH264TrialsReleaseReaders(t *testing.T) {
 	requireH264Decoder(t)
 	sps, pps, idr, _ := probeH264Stream(t)
 	good := go2video.Payload(bytes.Join([][]byte{sps, pps, idr}, nil), 100)
-	for _, action := range []string{"original resumes", "first writer resumes", "first writer resumes after rotation", "another writer joins", "other writer disappears", "first writer rejected", "damaged then intact", "intact then damaged", "cancel", "timeout"} {
+	for _, action := range []string{"original resumes", "first writer resumes", "first writer resumes after rotation", "other writer disappears", "first writer rejected", "damaged then intact", "intact then damaged", "cancel", "timeout"} {
 		t.Run(action, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				old, a, b := imagePublisher(1), imagePublisher(2), imagePublisher(3)
@@ -701,22 +744,6 @@ func TestManagerOverlappingH264TrialsReleaseReaders(t *testing.T) {
 					winner = old
 				case "first writer resumes after rotation":
 					time.Sleep(2500 * time.Millisecond)
-				case "another writer joins":
-					time.Sleep(3500 * time.Millisecond)
-					f.checkSubscriptions(t, old, a, b)
-					c := imagePublisher(4)
-					c.Type = TypeGo2FrontVideo
-					f.announce(old, a, b, c)
-					for n := uint64(1); n <= 50; n++ {
-						time.Sleep(100 * time.Millisecond)
-						f.publish(c, good)
-						if f.writer.frames != 0 {
-							defer f.requireView(t, view)()
-							f.checkSubscriptions(t, c)
-							return
-						}
-					}
-					t.Fatal("late backup missed the first-frame deadline")
 				case "other writer disappears":
 					f.announce(old, a)
 					f.checkSubscriptions(t, old, a)
