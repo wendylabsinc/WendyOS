@@ -226,7 +226,7 @@ func warnDriverAddonsBeforeUpdate(ctx context.Context, conn *grpcclient.AgentCon
 					continue
 				}
 				// The agent has the registry URL and can prepare the fallback itself.
-				cliLogln("  %s: rebuild published for kernel %s — the device stages it once the update is written", name, targetKernel)
+				cliLogln("  %s: rebuild published for kernel %s — the device can stage it if the running OS supports a standby copy", name, targetKernel)
 			case stageDrivers:
 				if reason := stageRebuild(ctx, conn, name, targetKernel, byName[name], bundledOnly[name] && targetKernel == dl.GetKernelVersion()); reason != "" {
 					pf.unstaged = append(pf.unstaged, unstagedAddon{name, reason})

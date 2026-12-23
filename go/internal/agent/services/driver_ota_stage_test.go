@@ -947,3 +947,29 @@ func TestDriverGateFallbackRequiresOwnModuleList(t *testing.T) {
 		t.Fatalf("fallback relied on the running slot's module list: %v", err)
 	}
 }
+
+func TestLegacyUpdaterPreservesRunningBundle(t *testing.T) {
+	const name = "wendyos-hello"
+	s, reg, _ := newStagingDriverService(t, testKernel)
+	s.unameR = func() string { return testKernel }
+	s.supportsDriverGate = func(context.Context) (bool, error) { return false, nil }
+	s.fallbackSupported = false
+	activeBuiltin(t, s, name)
+	image := driverImage(t, "private")
+	e := helloRebuild("", "0.23.0", image)
+	reg.publish(t, "", "0.23.0", e)
+	reg.files[stageOrigin+"/"+e.Path] = image
+	const url = stageOrigin + "/images/0.23.0/os.wendy"
+	var lines []string
+	if err := reg.run(s, context.Background(), url, collect(&lines)); err != nil {
+		t.Fatal(err)
+	}
+	if reg.probes != 0 || s.shadowedByData(name) || !strings.Contains(strings.Join(lines, " "), "cannot safely stage") {
+		t.Fatalf("unexpected legacy staging result: %v", lines)
+	}
+	// An image advertising approval must never retry on the legacy path.
+	s.supportsDriverGate = func(context.Context) (bool, error) { return true, nil }
+	if err := reg.run(s, context.Background(), url, collect(&lines)); err == nil {
+		t.Fatal("ignored missing boot helper on a gated build")
+	}
+}

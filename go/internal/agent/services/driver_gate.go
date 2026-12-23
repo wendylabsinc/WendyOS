@@ -66,7 +66,7 @@ func (s *DriverService) beginDriverUpdate(ctx context.Context, url string, repor
 	// For a published artifact, fail known-bad rebuilds before writing the
 	// inactive slot. Missing or ambiguous metadata defers to the mounted image.
 	if path := releaseregistry.ArtifactPath(s.registryOrigin, url); path != "" {
-		if err := s.preflightDrivers(ctx, url, path, names, builtins, report); err != nil {
+		if err := s.preflightDrivers(ctx, url, path, names, builtins, supported, report); err != nil {
 			s.ota.Unlock()
 			return nil, nil, err
 		}
@@ -98,7 +98,7 @@ func (s *DriverService) beginDriverUpdate(ctx context.Context, url string, repor
 				}
 			}
 		}
-		err = s.ensureDrivers(ctx, url, target, names, builtins, bundled, nil, report)
+		err = s.ensureDrivers(ctx, url, target, names, builtins, bundled, nil, true, report)
 		if err != nil {
 			return err
 		}
@@ -110,7 +110,7 @@ func (s *DriverService) beginDriverUpdate(ctx context.Context, url string, repor
 	}, s.ota.Unlock, nil
 }
 
-func (s *DriverService) preflightDrivers(ctx context.Context, url, path string, names, builtins []string, report func(string)) error {
+func (s *DriverService) preflightDrivers(ctx context.Context, url, path string, names, builtins []string, supported bool, report func(string)) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	dm, err := s.fetchRegistryDevice(ctx, path)
@@ -151,7 +151,7 @@ func (s *DriverService) preflightDrivers(ctx context.Context, url, path string, 
 	if err := validateKernelDir(kernel); err != nil {
 		return err
 	}
-	return s.ensureDrivers(ctx, url, kernel, names, builtins, func(name string) bool { return slices.Contains(v.BuiltinDrivers, name) }, dm, report)
+	return s.ensureDrivers(ctx, url, kernel, names, builtins, func(name string) bool { return slices.Contains(v.BuiltinDrivers, name) }, dm, supported, report)
 }
 
 // WendyOS uses a merged /usr. Never follow an absolute /lib symlink into
@@ -231,7 +231,7 @@ func (s *DriverService) targetCopy(kernel, name string) (string, error) {
 	return "", nil
 }
 
-func (s *DriverService) ensureDrivers(ctx context.Context, url, target string, names, builtins []string, bundles func(string) bool, dm *registryDevice, report func(string)) error {
+func (s *DriverService) ensureDrivers(ctx context.Context, url, target string, names, builtins []string, bundles func(string) bool, dm *registryDevice, supported bool, report func(string)) error {
 	path := releaseregistry.ArtifactPath(s.registryOrigin, url)
 
 	var fetchErr error
@@ -293,6 +293,12 @@ func (s *DriverService) ensureDrivers(ctx context.Context, url, target string, n
 			continue
 		case n == 0:
 			fail(name, fmt.Errorf("no rebuild published for kernel %s", target))
+			continue
+		}
+		if !supported && !s.fallbackSupported && builtin && target == s.unameR() {
+			// Publishing a replacement would shadow the running bundle even
+			// if installation fails. Older images cannot keep it dormant.
+			report(fmt.Sprintf("Warning: this WendyOS build cannot safely stage %s alongside the running built-in. The driver may be unavailable after reboot.", name))
 			continue
 		}
 		if err := s.stageRebuild(ctx, e, builtin); err != nil {
