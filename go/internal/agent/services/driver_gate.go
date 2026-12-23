@@ -65,6 +65,12 @@ func (s *DriverService) beginDriverUpdate(ctx context.Context, url string, repor
 			return nil, nil, err
 		}
 	}
+	if s.legacyUpdater {
+		const warning = "Warning: this WendyOS build cannot verify drivers in the new slot before reboot. Continuing with preflight checks only."
+		s.logger.Warn(warning)
+		report(warning)
+		return nil, s.ota.Unlock, nil
+	}
 	return func(ctx context.Context, root string) error {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()

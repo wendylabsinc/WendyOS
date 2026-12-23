@@ -571,3 +571,25 @@ func TestDriverGateRepairCorruptTarget(t *testing.T) {
 		t.Fatal("invalid target was skipped")
 	}
 }
+
+func TestLegacyUpdaterKeepsPreflightWithoutGate(t *testing.T) {
+	s, reg, _ := newStagingDriverService(t, testKernel)
+	s.legacyUpdater = true
+	const name = "wendyos-hello"
+	image := driverImage(t, "a")
+	installRunning(t, s, name, image)
+	e := helloRebuild("", "0.23.0", image)
+	reg.publish(t, "", "0.23.0", e)
+	const url = stageOrigin + "/images/0.23.0/os.wendy"
+	var lines []string
+	if err := reg.run(s, context.Background(), url, collect(&lines)); err == nil {
+		t.Fatal("legacy updater ignored a failed driver download")
+	}
+	reg.files[stageOrigin+"/"+e.Path] = image
+	if err := reg.run(s, context.Background(), url, collect(&lines)); err != nil {
+		t.Fatal(err)
+	}
+	if reg.probes != 0 || !fileExists(s.rawPath(testKernel, name)) || !strings.Contains(strings.Join(lines, " "), "preflight checks only") {
+		t.Fatalf("expected staging and warning without slot inspection, probes=%d report=%v", reg.probes, lines)
+	}
+}

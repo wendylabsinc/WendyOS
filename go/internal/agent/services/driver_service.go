@@ -81,8 +81,9 @@ type DriverService struct {
 	verifier *sigverify.Verifier
 
 	// apply touches the shared /usr sysext overlay; serialize concurrent applies.
-	mu  sync.Mutex
-	ota sync.RWMutex
+	mu            sync.Mutex
+	ota           sync.RWMutex
+	legacyUpdater bool
 
 	// requireSignature makes an install fail closed when no signing key is
 	// embedded. Set for unattended config-partition seeding.
@@ -109,7 +110,11 @@ type DriverService struct {
 // verification uses the shared pinned-key verifier (a fail-safe no-op until a
 // driver-signing key is embedded, matching the agent-update/container paths).
 func NewDriverService(logger *zap.Logger) *DriverService {
+	// Only a missing capability marker allows the legacy install protocol.
+	// A probe error or a failed gated install must never cause a downgrade.
+	_, markerErr := os.Stat("/usr/lib/wendyos/driver-gate-v1")
 	return &DriverService{
+		legacyUpdater:     os.IsNotExist(markerErr),
 		logger:            logger,
 		verifier:          sigverify.DefaultVerifier,
 		enabledDir:        driverEnabledDir,
