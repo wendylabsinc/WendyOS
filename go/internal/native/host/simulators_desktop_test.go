@@ -15,7 +15,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/simulator"
 )
 
-// Prove host, embedded MCP and named selectors share the same registry and
+// Prove host helpers and named selectors share the same registry and
 // recovery policy. The stale profile stops verification before any emulator
 // or network service may be contacted.
 func TestSimulatorHostSharesRegistryAndRejectsStaleNamedTarget(t *testing.T) {

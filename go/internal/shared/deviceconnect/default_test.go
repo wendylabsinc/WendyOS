@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 )
 
@@ -78,5 +80,46 @@ func TestNativeTunnelSuppressesLANShortcut(t *testing.T) {
 	}}
 	if conn, err := tr.ConnectTunnel(context.Background(), "some-device"); err != nil || conn != expected {
 		t.Fatalf("tunnel: %v", err)
+	}
+}
+
+func TestNativeProviderNamePrecedesMesh(t *testing.T) {
+	t.Setenv("WENDY_AGENT_SOCKET", "")
+	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
+	const key = "mesh://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002"
+	direct, mesh := &grpcclient.AgentConnection{}, &grpcclient.AgentConnection{}
+	oldDocker, oldApple := dockerAvailable, appleAvailable
+	t.Cleanup(func() { dockerAvailable, appleAvailable = oldDocker, oldApple })
+	dockerAvailable = func() bool { return true }
+	appleAvailable = func() bool { return false }
+	for _, tc := range []struct {
+		name string
+		want *grpcclient.AgentConnection
+	}{
+		{"local", direct}, {"wendy-lite", direct}, {"docker", direct}, {"apple-container", mesh}, {"robot", mesh}, {key, mesh},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dials := 0
+			tr := newTransport(nil, func(context.Context) (sessionbroker.OperatorDirectory, error) {
+				entry := sessionbroker.OperatorTargetInfo{Name: tc.name, Selector: key, Expires: time.Now().Add(time.Hour).UnixMilli()}
+				return sessionbroker.OperatorDirectory{State: "ready", Devices: []sessionbroker.OperatorTargetInfo{entry}}, nil
+			}, func(_ context.Context, selector string) (*agentroute.Selection, error) {
+				dials++
+				if selector != key {
+					t.Fatal(selector)
+				}
+				return &agentroute.Selection{Agent: mesh}, nil
+			})
+			tr.DialDirect = func(_ context.Context, addr string) (*grpcclient.AgentConnection, error) {
+				dials++
+				if addr != tc.name+":50051" {
+					t.Fatal(addr)
+				}
+				return direct, nil
+			}
+			if got, err := tr.ConnectAgent(t.Context(), tc.name); err != nil || got != tc.want || dials != 1 {
+				t.Fatalf("got %p, want %p, dials=%d err=%v", got, tc.want, dials, err)
+			}
+		})
 	}
 }
