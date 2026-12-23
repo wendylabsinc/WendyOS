@@ -5,6 +5,8 @@ import (
 	"errors"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudconnect"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudtransport"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
@@ -32,7 +34,20 @@ func Transport() deviceconnect.Transport {
 	}
 }
 
+var nativeCloudConnect = cloudconnect.Connect
+
 func nativeNamed(ctx context.Context, selector string) (*grpcclient.AgentConnection, *models.ExternalDevice, bool, error) {
+	// Native Cloud routes have their own renewal budget and no CLI callbacks.
+	if target, matched, err := cloudsession.ParseSelector(selector); matched {
+		if err != nil {
+			return nil, nil, true, err
+		}
+		route, err := nativeCloudConnect(ctx, target)
+		if err != nil {
+			return nil, nil, true, err
+		}
+		return route.Agent, route.Lite, true, nil
+	}
 	ctx = context.WithValue(nativeDialContext(ctx), detachedJSONRunKey{}, true)
 	picked, matched, err := connectNamedDeviceSelector(robotRuntimePromptContext(ctx, true), selector, true)
 	if err != nil || !matched {

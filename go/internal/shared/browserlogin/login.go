@@ -93,8 +93,6 @@ func Interactive(ctx context.Context, development bool, openURL func(string)) er
 	return err
 }
 
-// Hooks leaves presentation and selection policy with the caller.
-// Authorize receives the browser URL once the loopback listener is ready.
 // SelectLogin selects the account just saved by Run. Use it as a Saving hook
 // to resolve the account's final context name inside the same config update.
 func SelectLogin(cfg *config.Config, added config.AuthConfig) {

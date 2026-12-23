@@ -10,25 +10,32 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
-// AuthHoldingCertificate finds the stored session the dial took cert from: the
-// same certificate, or failing that (another process renewed it meanwhile) the
-// session for the same tenant.
+// AuthHoldingCertificate accepts a rotated certificate only with a captured
+// login binding. Older callers need a unique, exact certificate match.
 func AuthHoldingCertificate(cfg *config.Config, cert config.CertificateInfo) *config.AuthConfig {
-	var sameTenant *config.AuthConfig
-	tenant := cert.TenantUUID()
+	if cert.LoginIdentity != nil {
+		return storedLogin(cfg, *cert.LoginIdentity)
+	}
+	var match *config.AuthConfig
 	for i := range cfg.Auth {
 		auth := &cfg.Auth[i]
-		if len(auth.Certificates) == 0 {
+		if cert.PemCertificate == "" || len(auth.Certificates) == 0 || auth.Certificates[0].PemCertificate != cert.PemCertificate {
 			continue
 		}
-		if auth.Certificates[0].PemCertificate == cert.PemCertificate {
-			return auth
+		if match != nil {
+			return nil
 		}
-		if sameTenant == nil && tenant != "" && auth.Certificates[0].TenantUUID() == tenant {
-			sameTenant = auth
-		}
+		match = auth
 	}
-	return sameTenant
+	return match
+}
+
+func storedLogin(cfg *config.Config, id config.LoginIdentity) *config.AuthConfig {
+	auth, ok := cfg.ContextByName(id.Name)
+	if !ok || len(auth.Certificates) == 0 || *auth.ConnectionCertificate().LoginIdentity != id {
+		return nil
+	}
+	return auth
 }
 
 // CertificateNotAfter reports the expiration time of the leaf certificate.
@@ -41,10 +48,10 @@ func CertificateNotAfter(c config.CertificateInfo) (time.Time, bool) {
 }
 
 // RenewExpiredLogin reloads the session under the auth refresh lock, verifies
-// it still belongs to the requested tenant and renews its operator certificate
+// the original login identity and renews its operator certificate
 // if necessary. The session is saved even if refresh fails after token rotation.
 // The refresh callback must not acquire the lock itself.
-func RenewExpiredLogin(ctx context.Context, account, tenant string, refresh func(context.Context, *config.AuthConfig) error) error {
+func RenewExpiredLogin(ctx context.Context, id config.LoginIdentity, refresh func(context.Context, *config.AuthConfig) error) error {
 	unlock, err := AcquireAuthRefreshLock(ctx)
 	if err != nil {
 		return err
@@ -54,9 +61,9 @@ func RenewExpiredLogin(ctx context.Context, account, tenant string, refresh func
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
-	auth, ok := cfg.ContextByName(account)
-	if !ok || len(auth.Certificates) == 0 || auth.Certificates[0].TenantUUID() != tenant {
-		return fmt.Errorf("auth context %q no longer holds this login", account)
+	auth := storedLogin(cfg, id)
+	if auth == nil {
+		return fmt.Errorf("auth context %q no longer holds this login", id.Name)
 	}
 	auth.InvalidateCachedSecrets()
 	if notAfter, ok := CertificateNotAfter(auth.Certificates[0]); ok && time.Now().Before(notAfter) {
@@ -76,6 +83,9 @@ func RenewExpiredLogin(ctx context.Context, account, tenant string, refresh func
 // of current context never redirects renewal to a different tenant. The
 // refresh callback runs under the auth refresh lock, as in RenewExpiredLogin.
 func RenewConnectionLogin(ctx context.Context, cert config.CertificateInfo, refresh func(context.Context, *config.AuthConfig) error) error {
+	if cert.LoginIdentity != nil {
+		return RenewExpiredLogin(ctx, *cert.LoginIdentity, refresh)
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
@@ -85,5 +95,5 @@ func RenewConnectionLogin(ctx context.Context, cert config.CertificateInfo, refr
 		return errors.New("no stored login holds this connection's certificate")
 	}
 
-	return RenewExpiredLogin(ctx, auth.Name, auth.Certificates[0].TenantUUID(), refresh)
+	return RenewExpiredLogin(ctx, *auth.ConnectionCertificate().LoginIdentity, refresh)
 }
