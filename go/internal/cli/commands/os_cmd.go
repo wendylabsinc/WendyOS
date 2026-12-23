@@ -246,8 +246,7 @@ func replacedByRelease(osVersion string, build osBuild, latest string) bool {
 	return build.label != "" && build.label != normalized && version.CompareVersions(latest, normalized) >= 0
 }
 
-// agentAheadOfRelease reports whether reported is a nightly: newer than release
-// and not a dev build.
+// Version order alone cannot distinguish a nightly from a newer stable release.
 func agentAheadOfRelease(reported, release string) bool {
 	return !version.IsDev(reported) && version.CompareVersions(release, reported) < 0
 }
@@ -1793,7 +1792,7 @@ func updateAgentTo(ctx context.Context, conn *grpcclient.AgentConnection, versio
 // update has replaced a nightly or PR image: the device keeps an agent newer than
 // the image's own. The OS update already succeeded, so a failure only warns.
 func takeAgentBackToRelease(ctx context.Context, prior *grpcclient.AgentConnection) {
-	release, _, err := resolveAgentVersionFn(false)
+	manifest, err := fetchAgentManifest()
 	if err != nil {
 		fmt.Printf("Could not check the agent after the OS update: %v\n", err)
 		return
@@ -1810,7 +1809,9 @@ func takeAgentBackToRelease(ctx context.Context, prior *grpcclient.AgentConnecti
 		fmt.Printf("Could not check the agent after the OS update: %v\n", err)
 		return
 	}
-	if !agentAheadOfRelease(ver.GetVersion(), release) {
+	release := manifest.Latest
+	// Only downgrade a known nightly. A missing entry or flag is inconclusive.
+	if release == "" || !manifest.Versions[ver.GetVersion()].IsNightly || !agentAheadOfRelease(ver.GetVersion(), release) {
 		return
 	}
 	next, err := updateAgentTo(ctx, conn, ver, release, false)

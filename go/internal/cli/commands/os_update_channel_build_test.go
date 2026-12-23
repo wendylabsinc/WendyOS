@@ -28,6 +28,7 @@ const (
 func serveChannelManifest(t *testing.T) {
 	t.Helper()
 	serveCountedManifests(t, map[string]string{
+		"agent/manifest.json": `{"latest":"2026.11.27-164921","versions":{"2026.12.19-212814":{"is_nightly":true},"2026.12.20-111111":{"is_nightly":false}}}`,
 		"manifests/master.json": fmt.Sprintf(
 			`{"devices":{"raspberry-pi-5":{"latest":%q,"latest_nightly":%q,"manifest_path":"manifests/raspberry-pi-5.json"}}}`,
 			channelRelease, channelNightly),
@@ -223,6 +224,26 @@ func TestArtifactURLUpdateChecksNoBuild(t *testing.T) {
 			out, err := runPRUpdate(t, device, tc.newCmd, tc.args...)
 			if err != nil || !device.updated || strings.Contains(out, "is not running build") || strings.Contains(out, "Could not confirm") {
 				t.Fatalf("error = %v, updated = %v, want the update accepted unjudged\n%s", err, device.updated, out)
+			}
+		})
+	}
+}
+
+func TestReturnToReleasePreservesStableAndUnknownAgents(t *testing.T) {
+	for _, v := range []string{"2026.12.20-111111", "2026.12.21-111111"} {
+		t.Run(v, func(t *testing.T) {
+			serveChannelManifest(t)
+			old := performAgentUpdateFn
+			t.Cleanup(func() { performAgentUpdateFn = old })
+			called := false
+			performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
+				called = true
+				return "", errors.New("unexpected downgrade")
+			}
+			device := &prImageDevice{agentVersion: v, running: channelNightly, image: channelRelease, osVersion: "WendyOS-" + channelRelease}
+			out, err := runPRUpdate(t, device, newOSUpdateCmd)
+			if err != nil || !device.updated || called {
+				t.Fatalf("err=%v updated=%v downgrade=%v\n%s", err, device.updated, called, out)
 			}
 		})
 	}
