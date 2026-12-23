@@ -574,7 +574,7 @@ func TestDriverGateRepairCorruptTarget(t *testing.T) {
 
 func TestLegacyUpdaterKeepsPreflightWithoutGate(t *testing.T) {
 	s, reg, _ := newStagingDriverService(t, testKernel)
-	s.legacyUpdater = true
+	s.supportsDriverGate = func(context.Context) (bool, error) { return false, nil }
 	const name = "wendyos-hello"
 	image := driverImage(t, "a")
 	installRunning(t, s, name, image)

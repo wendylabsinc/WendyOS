@@ -57,6 +57,11 @@ func (s *DriverService) beginDriverUpdate(ctx context.Context, url string, repor
 	if len(names) == 0 {
 		return nil, s.ota.Unlock, nil
 	}
+	supported, err := s.supportsDriverGate(ctx)
+	if err != nil {
+		s.ota.Unlock()
+		return nil, nil, fmt.Errorf("checking updater driver support: %w", err)
+	}
 	// For a published artifact, fail known-bad rebuilds before writing the
 	// inactive slot. Missing or ambiguous metadata defers to the mounted image.
 	if path := releaseregistry.ArtifactPath(s.registryOrigin, url); path != "" {
@@ -65,7 +70,7 @@ func (s *DriverService) beginDriverUpdate(ctx context.Context, url string, repor
 			return nil, nil, err
 		}
 	}
-	if s.legacyUpdater {
+	if !supported {
 		const warning = "Warning: this WendyOS build cannot verify drivers in the new slot before reboot. Continuing with preflight checks only."
 		s.logger.Warn(warning)
 		report(warning)

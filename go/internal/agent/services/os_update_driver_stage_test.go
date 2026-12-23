@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -143,16 +144,24 @@ func TestDriverGateInstallCompatibility(t *testing.T) {
 	for _, legacy := range []bool{true, false} {
 		t.Run(map[bool]string{true: "legacy", false: "approval required"}[legacy], func(t *testing.T) {
 			s, _, _ := newStagingDriverService(t, testKernel)
-			// Simulate an old binary on both builds. A marked build with
-			// the wrong binary must fail without an unprotected retry.
+			// An advertised gate that fails must never trigger a legacy retry.
+			s.supportsDriverGate = updaterSupportsDriverGate
+			extra := ""
+			if !legacy {
+				extra = `,"capabilities":{"driver_gate":true}`
+			}
 			trace := stubWendyOSPreflightBinary(t, `
+if [ "$1" = check ]; then
+  test "$2" = --json
+  echo '{"ok":true,"checks":[{"name":"no update pending","ok":true}]`+extra+`}'
+  exit 0
+fi
 if [ "$#" = 3 ] && [ "$3" = --driver-gate ]; then
   echo gated >> "$WENDY_TEST_UPDATE_TRACE"
   exit 1
 fi
 test "$#" = 2
 `)
-			s.legacyUpdater = legacy
 			installRunning(t, s, "wendyos-hello", driverImage(t, "a"))
 			const url = "https://example.invalid/os.wendy"
 			ctx := context.Background()
@@ -167,11 +176,47 @@ test "$#" = 2
 			if (err == nil) != legacy {
 				t.Fatalf("legacy=%v: %v", legacy, err)
 			}
-			want := "install\n"
+			want := "check\ninstall\n"
 			if !legacy {
 				want += "gated\n"
 			}
 			assertWendyOSPreflightCalls(t, trace, want)
+		})
+	}
+}
+
+func TestDriverGateCapabilityProbe(t *testing.T) {
+	const ready = `{"ok":true,"checks":[{"name":"no update pending","ok":true}]`
+	const pending = `{"ok":false,"checks":[{"name":"no update pending","ok":false}]`
+	const enabled = `,"capabilities":{"driver_gate":true}}`
+	for _, tc := range []struct {
+		name, output string
+		exit         int
+		want, fail   bool
+	}{
+		{"ready", ready + enabled, 0, true, false},
+		{"pending", pending + enabled, 5, true, false},
+		{"legacy pending", pending + "}", 5, false, false},
+		{"unknown capability", ready + `,"capabilities":{"future":true}}`, 0, false, false},
+		{"disabled", ready + `,"capabilities":{"driver_gate":false}}`, 0, false, false},
+		{"null", ready + `,"capabilities":null}`, 0, false, true},
+		{"string", ready + `,"capabilities":{"driver_gate":"false"}}`, 0, false, true},
+		{"duplicate", ready + `,"capabilities":{"driver_gate":true,"driver_gate":false}}`, 0, false, true},
+		{"malformed", "{", 0, false, true},
+		{"broken command", "", 1, false, true},
+		{"wrong exit", ready + "}", 5, false, true},
+		{"old usage", "usage:\n  wendyos-update install <url|path>   install a .wendy artifact (no reboot)", 1, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			redirect := ""
+			if tc.exit == 1 {
+				redirect = " >&2"
+			}
+			stubWendyOSPreflightBinary(t, fmt.Sprintf("echo '%s'%s\nexit %d\n", tc.output, redirect, tc.exit))
+			got, err := updaterSupportsDriverGate(context.Background())
+			if got != tc.want || (err != nil) != tc.fail {
+				t.Fatalf("supported=%v err=%v", got, err)
+			}
 		})
 	}
 }

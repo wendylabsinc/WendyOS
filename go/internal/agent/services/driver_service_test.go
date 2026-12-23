@@ -34,15 +34,16 @@ func newTestDriverService(t *testing.T, payload []byte) *DriverService {
 	t.Helper()
 	tmp := t.TempDir()
 	return &DriverService{
-		logger:            zap.NewNop(),
-		verifier:          sigverify.DefaultVerifier,
-		enabledDir:        filepath.Join(tmp, "enabled"),
-		modulesDir:        filepath.Join(tmp, "modules-load.d"),
-		bakedModulesDir:   filepath.Join(tmp, "baked-modules-load.d"),
-		privatePayloadDir: filepath.Join(tmp, "private-payloads"),
-		activeStateDir:    filepath.Join(tmp, "active-state"),
-		applyScript:       testExecutable(t, "true"),
-		unameR:            func() string { return "6.6.0-test" },
+		supportsDriverGate: func(context.Context) (bool, error) { return true, nil },
+		logger:             zap.NewNop(),
+		verifier:           sigverify.DefaultVerifier,
+		enabledDir:         filepath.Join(tmp, "enabled"),
+		modulesDir:         filepath.Join(tmp, "modules-load.d"),
+		bakedModulesDir:    filepath.Join(tmp, "baked-modules-load.d"),
+		privatePayloadDir:  filepath.Join(tmp, "private-payloads"),
+		activeStateDir:     filepath.Join(tmp, "active-state"),
+		applyScript:        testExecutable(t, "true"),
+		unameR:             func() string { return "6.6.0-test" },
 		// Nothing resident by default, so a test never inherits the host's modules.
 		loadedModules: func() []string { return nil },
 		// Nor the host's merged extensions.
