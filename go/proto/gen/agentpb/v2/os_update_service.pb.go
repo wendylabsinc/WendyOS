@@ -714,7 +714,11 @@ type OSUpdateEngineStatus_Slot struct {
 	// Remaining boot-trial retries, when the platform tracks them.
 	Retries string `protobuf:"bytes,7,opt,name=retries,proto3" json:"retries,omitempty"`
 	// Free-form platform note about the slot.
-	Note          string `protobuf:"bytes,8,opt,name=note,proto3" json:"note,omitempty"`
+	Note string `protobuf:"bytes,8,opt,name=note,proto3" json:"note,omitempty"`
+	// The slot image's os-release BUILD_ID, in the format of
+	// wendy.agent.services.v1.GetAgentVersionResponse.os_build; it tells
+	// apart builds that share distro. Empty when unknown.
+	BuildId       string `protobuf:"bytes,9,opt,name=build_id,json=buildId,proto3" json:"build_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -801,6 +805,13 @@ func (x *OSUpdateEngineStatus_Slot) GetRetries() string {
 func (x *OSUpdateEngineStatus_Slot) GetNote() string {
 	if x != nil {
 		return x.Note
+	}
+	return ""
+}
+
+func (x *OSUpdateEngineStatus_Slot) GetBuildId() string {
+	if x != nil {
+		return x.BuildId
 	}
 	return ""
 }
@@ -1013,14 +1024,14 @@ const file_wendy_agent_services_v2_os_update_service_proto_rawDesc = "" +
 	"\rerror_message\x18\x01 \x01(\tR\ferrorMessageB\x0f\n" +
 	"\rresponse_type\"N\n" +
 	"\x18GetOSUpdateStatusRequest\x122\n" +
-	"\x15include_engine_status\x18\x01 \x01(\bR\x13includeEngineStatus\"\x93\a\n" +
+	"\x15include_engine_status\x18\x01 \x01(\bR\x13includeEngineStatus\"\xae\a\n" +
 	"\x14OSUpdateEngineStatus\x12\x1c\n" +
 	"\tconnector\x18\x01 \x01(\tR\tconnector\x12!\n" +
 	"\fcurrent_slot\x18\x02 \x01(\tR\vcurrentSlot\x12H\n" +
 	"\x05slots\x18\x03 \x03(\v22.wendy.agent.services.v2.OSUpdateEngineStatus.SlotR\x05slots\x12Q\n" +
 	"\x06system\x18\x04 \x03(\v29.wendy.agent.services.v2.OSUpdateEngineStatus.SystemEntryR\x06system\x12U\n" +
 	"\apending\x18\x05 \x01(\v2;.wendy.agent.services.v2.OSUpdateEngineStatus.PendingUpdateR\apending\x12`\n" +
-	"\vdiagnostics\x18\x06 \x03(\v2>.wendy.agent.services.v2.OSUpdateEngineStatus.DiagnosticsEntryR\vdiagnostics\x1a\xd3\x01\n" +
+	"\vdiagnostics\x18\x06 \x03(\v2>.wendy.agent.services.v2.OSUpdateEngineStatus.DiagnosticsEntryR\vdiagnostics\x1a\xee\x01\n" +
 	"\x04Slot\x12\x12\n" +
 	"\x04slot\x18\x01 \x01(\tR\x04slot\x12\x16\n" +
 	"\x06booted\x18\x02 \x01(\bR\x06booted\x12\x1c\n" +
@@ -1029,7 +1040,8 @@ const file_wendy_agent_services_v2_os_update_service_proto_rawDesc = "" +
 	"\x06kernel\x18\x05 \x01(\tR\x06kernel\x12#\n" +
 	"\rrootfs_health\x18\x06 \x01(\tR\frootfsHealth\x12\x18\n" +
 	"\aretries\x18\a \x01(\tR\aretries\x12\x12\n" +
-	"\x04note\x18\b \x01(\tR\x04note\x1a5\n" +
+	"\x04note\x18\b \x01(\tR\x04note\x12\x19\n" +
+	"\bbuild_id\x18\t \x01(\tR\abuildId\x1a5\n" +
 	"\vSystemEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value\x1a\x96\x01\n" +

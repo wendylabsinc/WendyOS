@@ -183,7 +183,8 @@ const (
 	// The agent gives no reason.
 	SessionRefusalReason_SESSION_REFUSAL_REASON_UNSPECIFIED SessionRefusalReason = 0
 	// The grant's signature and bindings hold, but its iat/exp window does not
-	// hold on the agent's clock. The usual cause is a wrong agent clock.
+	// hold on the agent's clock, allowing 60 s either way. The usual cause is a
+	// wrong agent clock.
 	SessionRefusalReason_SESSION_REFUSAL_REASON_CLOCK SessionRefusalReason = 1
 	// The agent is at its limit of retained offers or live sessions.
 	SessionRefusalReason_SESSION_REFUSAL_REASON_BUSY SessionRefusalReason = 2
@@ -862,9 +863,14 @@ type AttestTunnelPrincipalResponse struct {
 	// "tunnel-principal-attestation+jwt". Claims are exactly iss, aud, iat, exp,
 	// jti, request_hash, and caller_key_binding; no identity or policy fields.
 	// Pki-core constrains iat/exp to the intersection of its issuance window and
-	// the verified principal request's iat/expiry. Broker requires iat <= now <
-	// exp and 0 < exp - iat <= 60 seconds. Cloud grants MUST satisfy attestation
-	// iat <= grant iat and grant exp <= attestation exp.
+	// the verified principal request's iat/expiry. Broker requires
+	// iat <= now + 60 s and now < exp + 60 s, and 0 < exp - iat <= 60 seconds.
+	// Cloud grants MUST satisfy attestation iat <= grant iat + 60 s and
+	// grant exp <= attestation exp.
+	// Clock rule: a time written by another machine may be up to 60 s off, in
+	// either direction. Every bound here between two machines' clocks allows 60 s:
+	// iat may be 60 s ahead of the checker's now, exp is passed 60 s after it.
+	// exp - iat is one machine's own pair and gets no allowance.
 	PrincipalAttestationJws string `protobuf:"bytes,1,opt,name=principal_attestation_jws,json=principalAttestationJws,proto3" json:"principal_attestation_jws,omitempty"` // 1..16384 ASCII bytes.
 	// The operator or service-account leaf pki-core validated for this request
 	// (x5c[0], chain, revocation, principal), outside the JWS. Set only when the
@@ -1336,8 +1342,10 @@ type CreateSessionRequest struct {
 	// Exact identity-free pki-core JWS. Broker verifies pki-core's dedicated JWKS,
 	// exact typ/iss/aud/freshness, and matches request_hash, caller_key_binding,
 	// and SHA-256(compact JWS) against the independently verified Cloud grant.
-	// It also requires attestation iat <= grant iat and grant exp <= attestation
-	// exp, so admission cannot outlive the cert-bound principal request.
+	// It also requires attestation iat <= grant iat + 60 s (the attestation
+	// carries the caller's clock, the grant Cloud's) and grant exp <=
+	// attestation exp, so admission cannot outlive the cert-bound principal
+	// request.
 	// It never receives the principal reqsig, certificate, body, target, service,
 	// tenant, or principal. Cloud alone therefore cannot fabricate admission.
 	PrincipalAttestationJws string `protobuf:"bytes,3,opt,name=principal_attestation_jws,json=principalAttestationJws,proto3" json:"principal_attestation_jws,omitempty"` // 1..16384 ASCII bytes.

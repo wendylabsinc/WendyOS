@@ -892,16 +892,15 @@ public nonisolated struct Wendy_Agent_Services_V1_GetAgentVersionResponse: @unch
   /// Clears the value of `supervision`. Subsequent reads from it will return its default value.
   public mutating func clearSupervision() {_uniqueStorage()._supervision = nil}
 
-  /// Build label the WendyOS Builder stamped into the running image, from the
-  /// "Build:" line of /etc/issue. os_version names only the release an image
-  /// is based on, which a release, a nightly and a pull-request image share;
-  /// this tells them apart: "pr-<N>" for an image built from Builder pull
-  /// request N (e.g. "pr-343"), "nightly-<YYYYMMDD>T<HHMMSS>" (UTC) for a
-  /// nightly, and the release version itself (e.g. "0.21.0") for a release
-  /// and for an image built outside CI. At most 64 printable ASCII
-  /// characters, without spaces. Absent on hosts that are not WendyOS, on
-  /// images without a readable stamp (WendyOS before 0.17.0), and on agents
-  /// predating this field.
+  /// Build label the WendyOS Builder stamped into the running image.
+  /// os_version names only the release an image is based on, which a release,
+  /// a nightly and a pull-request image share; this tells them apart: "pr-<N>"
+  /// for an image built from Builder pull request N (e.g. "pr-343"),
+  /// "nightly-<YYYYMMDD>T<HHMMSS>" (UTC) for a nightly, and the release version
+  /// itself (e.g. "0.21.0") for a release and for an image built outside CI.
+  /// At most 64 printable ASCII characters, without spaces. Absent on hosts
+  /// that are not WendyOS, on images without a readable stamp (WendyOS before
+  /// 0.17.0), and on agents predating this field.
   public var osBuild: String {
     get {_storage._osBuild ?? String()}
     set {_uniqueStorage()._osBuild = newValue}
@@ -1857,6 +1856,11 @@ public nonisolated struct Wendy_Agent_Services_V1_OSUpdateEngineStatus: Sendable
 
     /// Free-form platform note about the slot.
     public var note: String = String()
+
+    /// The slot image's os-release BUILD_ID, in the format of
+    /// GetAgentVersionResponse.os_build; it tells apart builds that share
+    /// distro. Empty when unknown.
+    public var buildID: String = String()
 
     public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -4863,7 +4867,7 @@ nonisolated extension Wendy_Agent_Services_V1_OSUpdateEngineStatus: SwiftProtobu
 
 nonisolated extension Wendy_Agent_Services_V1_OSUpdateEngineStatus.Slot: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = Wendy_Agent_Services_V1_OSUpdateEngineStatus.protoMessageName + ".Slot"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}slot\0\u{1}booted\0\u{1}partition\0\u{1}distro\0\u{1}kernel\0\u{3}rootfs_health\0\u{1}retries\0\u{1}note\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}slot\0\u{1}booted\0\u{1}partition\0\u{1}distro\0\u{1}kernel\0\u{3}rootfs_health\0\u{1}retries\0\u{1}note\0\u{3}build_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4879,6 +4883,7 @@ nonisolated extension Wendy_Agent_Services_V1_OSUpdateEngineStatus.Slot: SwiftPr
       case 6: try { try decoder.decodeSingularStringField(value: &self.rootfsHealth) }()
       case 7: try { try decoder.decodeSingularStringField(value: &self.retries) }()
       case 8: try { try decoder.decodeSingularStringField(value: &self.note) }()
+      case 9: try { try decoder.decodeSingularStringField(value: &self.buildID) }()
       default: break
       }
     }
@@ -4909,6 +4914,9 @@ nonisolated extension Wendy_Agent_Services_V1_OSUpdateEngineStatus.Slot: SwiftPr
     if !self.note.isEmpty {
       try visitor.visitSingularStringField(value: self.note, fieldNumber: 8)
     }
+    if !self.buildID.isEmpty {
+      try visitor.visitSingularStringField(value: self.buildID, fieldNumber: 9)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -4921,6 +4929,7 @@ nonisolated extension Wendy_Agent_Services_V1_OSUpdateEngineStatus.Slot: SwiftPr
     if lhs.rootfsHealth != rhs.rootfsHealth {return false}
     if lhs.retries != rhs.retries {return false}
     if lhs.note != rhs.note {return false}
+    if lhs.buildID != rhs.buildID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

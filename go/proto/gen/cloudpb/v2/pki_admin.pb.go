@@ -22,6 +22,55 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type DeviceRecoveryDecision int32
+
+const (
+	DeviceRecoveryDecision_DEVICE_RECOVERY_DECISION_UNSPECIFIED DeviceRecoveryDecision = 0
+	DeviceRecoveryDecision_DEVICE_RECOVERY_DECISION_APPROVE     DeviceRecoveryDecision = 1
+	DeviceRecoveryDecision_DEVICE_RECOVERY_DECISION_DENY        DeviceRecoveryDecision = 2
+)
+
+// Enum value maps for DeviceRecoveryDecision.
+var (
+	DeviceRecoveryDecision_name = map[int32]string{
+		0: "DEVICE_RECOVERY_DECISION_UNSPECIFIED",
+		1: "DEVICE_RECOVERY_DECISION_APPROVE",
+		2: "DEVICE_RECOVERY_DECISION_DENY",
+	}
+	DeviceRecoveryDecision_value = map[string]int32{
+		"DEVICE_RECOVERY_DECISION_UNSPECIFIED": 0,
+		"DEVICE_RECOVERY_DECISION_APPROVE":     1,
+		"DEVICE_RECOVERY_DECISION_DENY":        2,
+	}
+)
+
+func (x DeviceRecoveryDecision) Enum() *DeviceRecoveryDecision {
+	p := new(DeviceRecoveryDecision)
+	*p = x
+	return p
+}
+
+func (x DeviceRecoveryDecision) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (DeviceRecoveryDecision) Descriptor() protoreflect.EnumDescriptor {
+	return file_wendycloud_v2_pki_admin_proto_enumTypes[0].Descriptor()
+}
+
+func (DeviceRecoveryDecision) Type() protoreflect.EnumType {
+	return &file_wendycloud_v2_pki_admin_proto_enumTypes[0]
+}
+
+func (x DeviceRecoveryDecision) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use DeviceRecoveryDecision.Descriptor instead.
+func (DeviceRecoveryDecision) EnumDescriptor() ([]byte, []int) {
+	return file_wendycloud_v2_pki_admin_proto_rawDescGZIP(), []int{0}
+}
+
 type ListIssuedCertificatesRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	OrganizationId string                 `protobuf:"bytes,1,opt,name=organization_id,json=organizationId,proto3" json:"organization_id,omitempty"`
@@ -1090,6 +1139,246 @@ func (x *OffboardTenantRequest) GetOrganizationId() string {
 	return ""
 }
 
+type ListPendingDeviceRecoveriesRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	OrganizationId string                 `protobuf:"bytes,1,opt,name=organization_id,json=organizationId,proto3" json:"organization_id,omitempty"`
+	DeviceId       string                 `protobuf:"bytes,2,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ListPendingDeviceRecoveriesRequest) Reset() {
+	*x = ListPendingDeviceRecoveriesRequest{}
+	mi := &file_wendycloud_v2_pki_admin_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListPendingDeviceRecoveriesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListPendingDeviceRecoveriesRequest) ProtoMessage() {}
+
+func (x *ListPendingDeviceRecoveriesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_v2_pki_admin_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListPendingDeviceRecoveriesRequest.ProtoReflect.Descriptor instead.
+func (*ListPendingDeviceRecoveriesRequest) Descriptor() ([]byte, []int) {
+	return file_wendycloud_v2_pki_admin_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *ListPendingDeviceRecoveriesRequest) GetOrganizationId() string {
+	if x != nil {
+		return x.OrganizationId
+	}
+	return ""
+}
+
+func (x *ListPendingDeviceRecoveriesRequest) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
+type PendingDeviceRecovery struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Serial        string                 `protobuf:"bytes,2,opt,name=serial,proto3" json:"serial,omitempty"`
+	CsrSha256     []byte                 `protobuf:"bytes,3,opt,name=csr_sha256,json=csrSha256,proto3" json:"csr_sha256,omitempty"`
+	CreatedAtUnix int64                  `protobuf:"varint,4,opt,name=created_at_unix,json=createdAtUnix,proto3" json:"created_at_unix,omitempty"`
+	ExpiredAtUnix int64                  `protobuf:"varint,5,opt,name=expired_at_unix,json=expiredAtUnix,proto3" json:"expired_at_unix,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PendingDeviceRecovery) Reset() {
+	*x = PendingDeviceRecovery{}
+	mi := &file_wendycloud_v2_pki_admin_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PendingDeviceRecovery) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PendingDeviceRecovery) ProtoMessage() {}
+
+func (x *PendingDeviceRecovery) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_v2_pki_admin_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PendingDeviceRecovery.ProtoReflect.Descriptor instead.
+func (*PendingDeviceRecovery) Descriptor() ([]byte, []int) {
+	return file_wendycloud_v2_pki_admin_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *PendingDeviceRecovery) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *PendingDeviceRecovery) GetSerial() string {
+	if x != nil {
+		return x.Serial
+	}
+	return ""
+}
+
+func (x *PendingDeviceRecovery) GetCsrSha256() []byte {
+	if x != nil {
+		return x.CsrSha256
+	}
+	return nil
+}
+
+func (x *PendingDeviceRecovery) GetCreatedAtUnix() int64 {
+	if x != nil {
+		return x.CreatedAtUnix
+	}
+	return 0
+}
+
+func (x *PendingDeviceRecovery) GetExpiredAtUnix() int64 {
+	if x != nil {
+		return x.ExpiredAtUnix
+	}
+	return 0
+}
+
+type ListPendingDeviceRecoveriesResponse struct {
+	state         protoimpl.MessageState   `protogen:"open.v1"`
+	Requests      []*PendingDeviceRecovery `protobuf:"bytes,1,rep,name=requests,proto3" json:"requests,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListPendingDeviceRecoveriesResponse) Reset() {
+	*x = ListPendingDeviceRecoveriesResponse{}
+	mi := &file_wendycloud_v2_pki_admin_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListPendingDeviceRecoveriesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListPendingDeviceRecoveriesResponse) ProtoMessage() {}
+
+func (x *ListPendingDeviceRecoveriesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_v2_pki_admin_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListPendingDeviceRecoveriesResponse.ProtoReflect.Descriptor instead.
+func (*ListPendingDeviceRecoveriesResponse) Descriptor() ([]byte, []int) {
+	return file_wendycloud_v2_pki_admin_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *ListPendingDeviceRecoveriesResponse) GetRequests() []*PendingDeviceRecovery {
+	if x != nil {
+		return x.Requests
+	}
+	return nil
+}
+
+type DecideDeviceRecoveryRequest struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	OrganizationId   string                 `protobuf:"bytes,1,opt,name=organization_id,json=organizationId,proto3" json:"organization_id,omitempty"`
+	DeviceId         string                 `protobuf:"bytes,2,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	PendingRequestId string                 `protobuf:"bytes,3,opt,name=pending_request_id,json=pendingRequestId,proto3" json:"pending_request_id,omitempty"`
+	Decision         DeviceRecoveryDecision `protobuf:"varint,4,opt,name=decision,proto3,enum=wendycloud.v2.DeviceRecoveryDecision" json:"decision,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *DecideDeviceRecoveryRequest) Reset() {
+	*x = DecideDeviceRecoveryRequest{}
+	mi := &file_wendycloud_v2_pki_admin_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DecideDeviceRecoveryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DecideDeviceRecoveryRequest) ProtoMessage() {}
+
+func (x *DecideDeviceRecoveryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_v2_pki_admin_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DecideDeviceRecoveryRequest.ProtoReflect.Descriptor instead.
+func (*DecideDeviceRecoveryRequest) Descriptor() ([]byte, []int) {
+	return file_wendycloud_v2_pki_admin_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *DecideDeviceRecoveryRequest) GetOrganizationId() string {
+	if x != nil {
+		return x.OrganizationId
+	}
+	return ""
+}
+
+func (x *DecideDeviceRecoveryRequest) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
+func (x *DecideDeviceRecoveryRequest) GetPendingRequestId() string {
+	if x != nil {
+		return x.PendingRequestId
+	}
+	return ""
+}
+
+func (x *DecideDeviceRecoveryRequest) GetDecision() DeviceRecoveryDecision {
+	if x != nil {
+		return x.Decision
+	}
+	return DeviceRecoveryDecision_DEVICE_RECOVERY_DECISION_UNSPECIFIED
+}
+
 var File_wendycloud_v2_pki_admin_proto protoreflect.FileDescriptor
 
 const file_wendycloud_v2_pki_admin_proto_rawDesc = "" +
@@ -1155,8 +1444,31 @@ const file_wendycloud_v2_pki_admin_proto_rawDesc = "" +
 	"\x13ListAuditLogRequest\x12'\n" +
 	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\"@\n" +
 	"\x15OffboardTenantRequest\x12'\n" +
-	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId2\xac\x10\n" +
-	"\x0fPKIAdminService\x12b\n" +
+	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\"j\n" +
+	"\"ListPendingDeviceRecoveriesRequest\x12'\n" +
+	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\x12\x1b\n" +
+	"\tdevice_id\x18\x02 \x01(\tR\bdeviceId\"\xae\x01\n" +
+	"\x15PendingDeviceRecovery\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
+	"\x06serial\x18\x02 \x01(\tR\x06serial\x12\x1d\n" +
+	"\n" +
+	"csr_sha256\x18\x03 \x01(\fR\tcsrSha256\x12&\n" +
+	"\x0fcreated_at_unix\x18\x04 \x01(\x03R\rcreatedAtUnix\x12&\n" +
+	"\x0fexpired_at_unix\x18\x05 \x01(\x03R\rexpiredAtUnix\"g\n" +
+	"#ListPendingDeviceRecoveriesResponse\x12@\n" +
+	"\brequests\x18\x01 \x03(\v2$.wendycloud.v2.PendingDeviceRecoveryR\brequests\"\xd4\x01\n" +
+	"\x1bDecideDeviceRecoveryRequest\x12'\n" +
+	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\x12\x1b\n" +
+	"\tdevice_id\x18\x02 \x01(\tR\bdeviceId\x12,\n" +
+	"\x12pending_request_id\x18\x03 \x01(\tR\x10pendingRequestId\x12A\n" +
+	"\bdecision\x18\x04 \x01(\x0e2%.wendycloud.v2.DeviceRecoveryDecisionR\bdecision*\x8b\x01\n" +
+	"\x16DeviceRecoveryDecision\x12(\n" +
+	"$DEVICE_RECOVERY_DECISION_UNSPECIFIED\x10\x00\x12$\n" +
+	" DEVICE_RECOVERY_DECISION_APPROVE\x10\x01\x12!\n" +
+	"\x1dDEVICE_RECOVERY_DECISION_DENY\x10\x022\x99\x12\n" +
+	"\x0fPKIAdminService\x12\x84\x01\n" +
+	"\x1bListPendingDeviceRecoveries\x121.wendycloud.v2.ListPendingDeviceRecoveriesRequest\x1a2.wendycloud.v2.ListPendingDeviceRecoveriesResponse\x12d\n" +
+	"\x14DecideDeviceRecovery\x12\x1c.wendycloud.v2.SignedRequest\x1a(.pkicore.v1.DecideDeviceRecoveryResponse\"\x04\x88\xb5\x18\x01\x12b\n" +
 	"\x16ListIssuedCertificates\x12\x1c.wendycloud.v2.SignedRequest\x1a$.pkicore.v1.ListCertMetadataResponse\"\x04\x88\xb5\x18\x01\x12T\n" +
 	"\x14GetIssuedCertificate\x12\x1c.wendycloud.v2.SignedRequest\x1a\x18.pkicore.v1.CertMetadata\"\x04\x88\xb5\x18\x01\x12d\n" +
 	"\x17RevokeIssuedCertificate\x12\x1c.wendycloud.v2.SignedRequest\x1a%.pkicore.v1.RevokeCertificateResponse\"\x04\x88\xb5\x18\x01\x12h\n" +
@@ -1191,100 +1503,113 @@ func file_wendycloud_v2_pki_admin_proto_rawDescGZIP() []byte {
 	return file_wendycloud_v2_pki_admin_proto_rawDescData
 }
 
-var file_wendycloud_v2_pki_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
+var file_wendycloud_v2_pki_admin_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_wendycloud_v2_pki_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
 var file_wendycloud_v2_pki_admin_proto_goTypes = []any{
-	(*ListIssuedCertificatesRequest)(nil),                     // 0: wendycloud.v2.ListIssuedCertificatesRequest
-	(*GetIssuedCertificateRequest)(nil),                       // 1: wendycloud.v2.GetIssuedCertificateRequest
-	(*RevokeIssuedCertificateRequest)(nil),                    // 2: wendycloud.v2.RevokeIssuedCertificateRequest
-	(*RevokePrincipalCertificatesRequest)(nil),                // 3: wendycloud.v2.RevokePrincipalCertificatesRequest
-	(*ListCertificateAuthoritiesRequest)(nil),                 // 4: wendycloud.v2.ListCertificateAuthoritiesRequest
-	(*RotateCertificateAuthorityRequest)(nil),                 // 5: wendycloud.v2.RotateCertificateAuthorityRequest
-	(*MigrateCertificateAuthorityRequest)(nil),                // 6: wendycloud.v2.MigrateCertificateAuthorityRequest
-	(*ListEnrollmentTokensRequest)(nil),                       // 7: wendycloud.v2.ListEnrollmentTokensRequest
-	(*ListEABKeysRequest)(nil),                                // 8: wendycloud.v2.ListEABKeysRequest
-	(*CreateEnrollmentCredentialRequest)(nil),                 // 9: wendycloud.v2.CreateEnrollmentCredentialRequest
-	(*RevokeEnrollmentTokenRequest)(nil),                      // 10: wendycloud.v2.RevokeEnrollmentTokenRequest
-	(*RevokeEABKeyRequest)(nil),                               // 11: wendycloud.v2.RevokeEABKeyRequest
-	(*GetTenantPolicyRequest)(nil),                            // 12: wendycloud.v2.GetTenantPolicyRequest
-	(*SetTenantPolicyRequest)(nil),                            // 13: wendycloud.v2.SetTenantPolicyRequest
-	(*RequestOverDurationRequest)(nil),                        // 14: wendycloud.v2.RequestOverDurationRequest
-	(*ListPendingOverDurationRequest)(nil),                    // 15: wendycloud.v2.ListPendingOverDurationRequest
-	(*ApproveOverDurationRequest)(nil),                        // 16: wendycloud.v2.ApproveOverDurationRequest
-	(*DenyOverDurationRequest)(nil),                           // 17: wendycloud.v2.DenyOverDurationRequest
-	(*CollectOverDurationRequest)(nil),                        // 18: wendycloud.v2.CollectOverDurationRequest
-	(*ListAuditLogRequest)(nil),                               // 19: wendycloud.v2.ListAuditLogRequest
-	(*OffboardTenantRequest)(nil),                             // 20: wendycloud.v2.OffboardTenantRequest
-	(*SignedRequest)(nil),                                     // 21: wendycloud.v2.SignedRequest
-	(*pkicorepb.ListCertMetadataResponse)(nil),                // 22: pkicore.v1.ListCertMetadataResponse
-	(*pkicorepb.CertMetadata)(nil),                            // 23: pkicore.v1.CertMetadata
-	(*pkicorepb.RevokeCertificateResponse)(nil),               // 24: pkicore.v1.RevokeCertificateResponse
-	(*pkicorepb.RevokeByPrincipalResponse)(nil),               // 25: pkicore.v1.RevokeByPrincipalResponse
-	(*pkicorepb.ListCAsResponse)(nil),                         // 26: pkicore.v1.ListCAsResponse
-	(*pkicorepb.RotateCAResponse)(nil),                        // 27: pkicore.v1.RotateCAResponse
-	(*pkicorepb.MigrateCAResponse)(nil),                       // 28: pkicore.v1.MigrateCAResponse
-	(*pkicorepb.ListEnrollmentTokensResponse)(nil),            // 29: pkicore.v1.ListEnrollmentTokensResponse
-	(*pkicorepb.ListEABKeysResponse)(nil),                     // 30: pkicore.v1.ListEABKeysResponse
-	(*pkicorepb.RelayEnrollmentResponse)(nil),                 // 31: pkicore.v1.RelayEnrollmentResponse
-	(*pkicorepb.RevokeEnrollmentTokenResponse)(nil),           // 32: pkicore.v1.RevokeEnrollmentTokenResponse
-	(*pkicorepb.RevokeEABKeyResponse)(nil),                    // 33: pkicore.v1.RevokeEABKeyResponse
-	(*pkicorepb.GetTenantPolicyResponse)(nil),                 // 34: pkicore.v1.GetTenantPolicyResponse
-	(*pkicorepb.SetTenantPolicyResponse)(nil),                 // 35: pkicore.v1.SetTenantPolicyResponse
-	(*pkicorepb.OverDurationRequestResponse)(nil),             // 36: pkicore.v1.OverDurationRequestResponse
-	(*pkicorepb.ListPendingOverDurationRequestsResponse)(nil), // 37: pkicore.v1.ListPendingOverDurationRequestsResponse
-	(*pkicorepb.OverDurationApprovalResponse)(nil),            // 38: pkicore.v1.OverDurationApprovalResponse
-	(*pkicorepb.DenyOverDurationIssuanceResponse)(nil),        // 39: pkicore.v1.DenyOverDurationIssuanceResponse
-	(*pkicorepb.RelayOverDurationPickupResponse)(nil),         // 40: pkicore.v1.RelayOverDurationPickupResponse
-	(*pkicorepb.AuditLogEntry)(nil),                           // 41: pkicore.v1.AuditLogEntry
-	(*pkicorepb.OffboardTenantResponse)(nil),                  // 42: pkicore.v1.OffboardTenantResponse
+	(DeviceRecoveryDecision)(0),                               // 0: wendycloud.v2.DeviceRecoveryDecision
+	(*ListIssuedCertificatesRequest)(nil),                     // 1: wendycloud.v2.ListIssuedCertificatesRequest
+	(*GetIssuedCertificateRequest)(nil),                       // 2: wendycloud.v2.GetIssuedCertificateRequest
+	(*RevokeIssuedCertificateRequest)(nil),                    // 3: wendycloud.v2.RevokeIssuedCertificateRequest
+	(*RevokePrincipalCertificatesRequest)(nil),                // 4: wendycloud.v2.RevokePrincipalCertificatesRequest
+	(*ListCertificateAuthoritiesRequest)(nil),                 // 5: wendycloud.v2.ListCertificateAuthoritiesRequest
+	(*RotateCertificateAuthorityRequest)(nil),                 // 6: wendycloud.v2.RotateCertificateAuthorityRequest
+	(*MigrateCertificateAuthorityRequest)(nil),                // 7: wendycloud.v2.MigrateCertificateAuthorityRequest
+	(*ListEnrollmentTokensRequest)(nil),                       // 8: wendycloud.v2.ListEnrollmentTokensRequest
+	(*ListEABKeysRequest)(nil),                                // 9: wendycloud.v2.ListEABKeysRequest
+	(*CreateEnrollmentCredentialRequest)(nil),                 // 10: wendycloud.v2.CreateEnrollmentCredentialRequest
+	(*RevokeEnrollmentTokenRequest)(nil),                      // 11: wendycloud.v2.RevokeEnrollmentTokenRequest
+	(*RevokeEABKeyRequest)(nil),                               // 12: wendycloud.v2.RevokeEABKeyRequest
+	(*GetTenantPolicyRequest)(nil),                            // 13: wendycloud.v2.GetTenantPolicyRequest
+	(*SetTenantPolicyRequest)(nil),                            // 14: wendycloud.v2.SetTenantPolicyRequest
+	(*RequestOverDurationRequest)(nil),                        // 15: wendycloud.v2.RequestOverDurationRequest
+	(*ListPendingOverDurationRequest)(nil),                    // 16: wendycloud.v2.ListPendingOverDurationRequest
+	(*ApproveOverDurationRequest)(nil),                        // 17: wendycloud.v2.ApproveOverDurationRequest
+	(*DenyOverDurationRequest)(nil),                           // 18: wendycloud.v2.DenyOverDurationRequest
+	(*CollectOverDurationRequest)(nil),                        // 19: wendycloud.v2.CollectOverDurationRequest
+	(*ListAuditLogRequest)(nil),                               // 20: wendycloud.v2.ListAuditLogRequest
+	(*OffboardTenantRequest)(nil),                             // 21: wendycloud.v2.OffboardTenantRequest
+	(*ListPendingDeviceRecoveriesRequest)(nil),                // 22: wendycloud.v2.ListPendingDeviceRecoveriesRequest
+	(*PendingDeviceRecovery)(nil),                             // 23: wendycloud.v2.PendingDeviceRecovery
+	(*ListPendingDeviceRecoveriesResponse)(nil),               // 24: wendycloud.v2.ListPendingDeviceRecoveriesResponse
+	(*DecideDeviceRecoveryRequest)(nil),                       // 25: wendycloud.v2.DecideDeviceRecoveryRequest
+	(*SignedRequest)(nil),                                     // 26: wendycloud.v2.SignedRequest
+	(*pkicorepb.DecideDeviceRecoveryResponse)(nil),            // 27: pkicore.v1.DecideDeviceRecoveryResponse
+	(*pkicorepb.ListCertMetadataResponse)(nil),                // 28: pkicore.v1.ListCertMetadataResponse
+	(*pkicorepb.CertMetadata)(nil),                            // 29: pkicore.v1.CertMetadata
+	(*pkicorepb.RevokeCertificateResponse)(nil),               // 30: pkicore.v1.RevokeCertificateResponse
+	(*pkicorepb.RevokeByPrincipalResponse)(nil),               // 31: pkicore.v1.RevokeByPrincipalResponse
+	(*pkicorepb.ListCAsResponse)(nil),                         // 32: pkicore.v1.ListCAsResponse
+	(*pkicorepb.RotateCAResponse)(nil),                        // 33: pkicore.v1.RotateCAResponse
+	(*pkicorepb.MigrateCAResponse)(nil),                       // 34: pkicore.v1.MigrateCAResponse
+	(*pkicorepb.ListEnrollmentTokensResponse)(nil),            // 35: pkicore.v1.ListEnrollmentTokensResponse
+	(*pkicorepb.ListEABKeysResponse)(nil),                     // 36: pkicore.v1.ListEABKeysResponse
+	(*pkicorepb.RelayEnrollmentResponse)(nil),                 // 37: pkicore.v1.RelayEnrollmentResponse
+	(*pkicorepb.RevokeEnrollmentTokenResponse)(nil),           // 38: pkicore.v1.RevokeEnrollmentTokenResponse
+	(*pkicorepb.RevokeEABKeyResponse)(nil),                    // 39: pkicore.v1.RevokeEABKeyResponse
+	(*pkicorepb.GetTenantPolicyResponse)(nil),                 // 40: pkicore.v1.GetTenantPolicyResponse
+	(*pkicorepb.SetTenantPolicyResponse)(nil),                 // 41: pkicore.v1.SetTenantPolicyResponse
+	(*pkicorepb.OverDurationRequestResponse)(nil),             // 42: pkicore.v1.OverDurationRequestResponse
+	(*pkicorepb.ListPendingOverDurationRequestsResponse)(nil), // 43: pkicore.v1.ListPendingOverDurationRequestsResponse
+	(*pkicorepb.OverDurationApprovalResponse)(nil),            // 44: pkicore.v1.OverDurationApprovalResponse
+	(*pkicorepb.DenyOverDurationIssuanceResponse)(nil),        // 45: pkicore.v1.DenyOverDurationIssuanceResponse
+	(*pkicorepb.RelayOverDurationPickupResponse)(nil),         // 46: pkicore.v1.RelayOverDurationPickupResponse
+	(*pkicorepb.AuditLogEntry)(nil),                           // 47: pkicore.v1.AuditLogEntry
+	(*pkicorepb.OffboardTenantResponse)(nil),                  // 48: pkicore.v1.OffboardTenantResponse
 }
 var file_wendycloud_v2_pki_admin_proto_depIdxs = []int32{
-	21, // 0: wendycloud.v2.PKIAdminService.ListIssuedCertificates:input_type -> wendycloud.v2.SignedRequest
-	21, // 1: wendycloud.v2.PKIAdminService.GetIssuedCertificate:input_type -> wendycloud.v2.SignedRequest
-	21, // 2: wendycloud.v2.PKIAdminService.RevokeIssuedCertificate:input_type -> wendycloud.v2.SignedRequest
-	21, // 3: wendycloud.v2.PKIAdminService.RevokePrincipalCertificates:input_type -> wendycloud.v2.SignedRequest
-	4,  // 4: wendycloud.v2.PKIAdminService.ListCertificateAuthorities:input_type -> wendycloud.v2.ListCertificateAuthoritiesRequest
-	21, // 5: wendycloud.v2.PKIAdminService.RotateCertificateAuthority:input_type -> wendycloud.v2.SignedRequest
-	21, // 6: wendycloud.v2.PKIAdminService.MigrateCertificateAuthority:input_type -> wendycloud.v2.SignedRequest
-	7,  // 7: wendycloud.v2.PKIAdminService.ListEnrollmentTokens:input_type -> wendycloud.v2.ListEnrollmentTokensRequest
-	8,  // 8: wendycloud.v2.PKIAdminService.ListEABKeys:input_type -> wendycloud.v2.ListEABKeysRequest
-	21, // 9: wendycloud.v2.PKIAdminService.CreateEnrollmentCredential:input_type -> wendycloud.v2.SignedRequest
-	21, // 10: wendycloud.v2.PKIAdminService.RevokeEnrollmentToken:input_type -> wendycloud.v2.SignedRequest
-	21, // 11: wendycloud.v2.PKIAdminService.RevokeEABKey:input_type -> wendycloud.v2.SignedRequest
-	12, // 12: wendycloud.v2.PKIAdminService.GetTenantPolicy:input_type -> wendycloud.v2.GetTenantPolicyRequest
-	21, // 13: wendycloud.v2.PKIAdminService.SetTenantPolicy:input_type -> wendycloud.v2.SignedRequest
-	21, // 14: wendycloud.v2.PKIAdminService.RequestOverDuration:input_type -> wendycloud.v2.SignedRequest
-	15, // 15: wendycloud.v2.PKIAdminService.ListPendingOverDuration:input_type -> wendycloud.v2.ListPendingOverDurationRequest
-	21, // 16: wendycloud.v2.PKIAdminService.ApproveOverDuration:input_type -> wendycloud.v2.SignedRequest
-	21, // 17: wendycloud.v2.PKIAdminService.DenyOverDuration:input_type -> wendycloud.v2.SignedRequest
-	21, // 18: wendycloud.v2.PKIAdminService.CollectOverDuration:input_type -> wendycloud.v2.SignedRequest
-	21, // 19: wendycloud.v2.PKIAdminService.ListAuditLog:input_type -> wendycloud.v2.SignedRequest
-	21, // 20: wendycloud.v2.PKIAdminService.OffboardTenant:input_type -> wendycloud.v2.SignedRequest
-	22, // 21: wendycloud.v2.PKIAdminService.ListIssuedCertificates:output_type -> pkicore.v1.ListCertMetadataResponse
-	23, // 22: wendycloud.v2.PKIAdminService.GetIssuedCertificate:output_type -> pkicore.v1.CertMetadata
-	24, // 23: wendycloud.v2.PKIAdminService.RevokeIssuedCertificate:output_type -> pkicore.v1.RevokeCertificateResponse
-	25, // 24: wendycloud.v2.PKIAdminService.RevokePrincipalCertificates:output_type -> pkicore.v1.RevokeByPrincipalResponse
-	26, // 25: wendycloud.v2.PKIAdminService.ListCertificateAuthorities:output_type -> pkicore.v1.ListCAsResponse
-	27, // 26: wendycloud.v2.PKIAdminService.RotateCertificateAuthority:output_type -> pkicore.v1.RotateCAResponse
-	28, // 27: wendycloud.v2.PKIAdminService.MigrateCertificateAuthority:output_type -> pkicore.v1.MigrateCAResponse
-	29, // 28: wendycloud.v2.PKIAdminService.ListEnrollmentTokens:output_type -> pkicore.v1.ListEnrollmentTokensResponse
-	30, // 29: wendycloud.v2.PKIAdminService.ListEABKeys:output_type -> pkicore.v1.ListEABKeysResponse
-	31, // 30: wendycloud.v2.PKIAdminService.CreateEnrollmentCredential:output_type -> pkicore.v1.RelayEnrollmentResponse
-	32, // 31: wendycloud.v2.PKIAdminService.RevokeEnrollmentToken:output_type -> pkicore.v1.RevokeEnrollmentTokenResponse
-	33, // 32: wendycloud.v2.PKIAdminService.RevokeEABKey:output_type -> pkicore.v1.RevokeEABKeyResponse
-	34, // 33: wendycloud.v2.PKIAdminService.GetTenantPolicy:output_type -> pkicore.v1.GetTenantPolicyResponse
-	35, // 34: wendycloud.v2.PKIAdminService.SetTenantPolicy:output_type -> pkicore.v1.SetTenantPolicyResponse
-	36, // 35: wendycloud.v2.PKIAdminService.RequestOverDuration:output_type -> pkicore.v1.OverDurationRequestResponse
-	37, // 36: wendycloud.v2.PKIAdminService.ListPendingOverDuration:output_type -> pkicore.v1.ListPendingOverDurationRequestsResponse
-	38, // 37: wendycloud.v2.PKIAdminService.ApproveOverDuration:output_type -> pkicore.v1.OverDurationApprovalResponse
-	39, // 38: wendycloud.v2.PKIAdminService.DenyOverDuration:output_type -> pkicore.v1.DenyOverDurationIssuanceResponse
-	40, // 39: wendycloud.v2.PKIAdminService.CollectOverDuration:output_type -> pkicore.v1.RelayOverDurationPickupResponse
-	41, // 40: wendycloud.v2.PKIAdminService.ListAuditLog:output_type -> pkicore.v1.AuditLogEntry
-	42, // 41: wendycloud.v2.PKIAdminService.OffboardTenant:output_type -> pkicore.v1.OffboardTenantResponse
-	21, // [21:42] is the sub-list for method output_type
-	0,  // [0:21] is the sub-list for method input_type
-	0,  // [0:0] is the sub-list for extension type_name
-	0,  // [0:0] is the sub-list for extension extendee
-	0,  // [0:0] is the sub-list for field type_name
+	23, // 0: wendycloud.v2.ListPendingDeviceRecoveriesResponse.requests:type_name -> wendycloud.v2.PendingDeviceRecovery
+	0,  // 1: wendycloud.v2.DecideDeviceRecoveryRequest.decision:type_name -> wendycloud.v2.DeviceRecoveryDecision
+	22, // 2: wendycloud.v2.PKIAdminService.ListPendingDeviceRecoveries:input_type -> wendycloud.v2.ListPendingDeviceRecoveriesRequest
+	26, // 3: wendycloud.v2.PKIAdminService.DecideDeviceRecovery:input_type -> wendycloud.v2.SignedRequest
+	26, // 4: wendycloud.v2.PKIAdminService.ListIssuedCertificates:input_type -> wendycloud.v2.SignedRequest
+	26, // 5: wendycloud.v2.PKIAdminService.GetIssuedCertificate:input_type -> wendycloud.v2.SignedRequest
+	26, // 6: wendycloud.v2.PKIAdminService.RevokeIssuedCertificate:input_type -> wendycloud.v2.SignedRequest
+	26, // 7: wendycloud.v2.PKIAdminService.RevokePrincipalCertificates:input_type -> wendycloud.v2.SignedRequest
+	5,  // 8: wendycloud.v2.PKIAdminService.ListCertificateAuthorities:input_type -> wendycloud.v2.ListCertificateAuthoritiesRequest
+	26, // 9: wendycloud.v2.PKIAdminService.RotateCertificateAuthority:input_type -> wendycloud.v2.SignedRequest
+	26, // 10: wendycloud.v2.PKIAdminService.MigrateCertificateAuthority:input_type -> wendycloud.v2.SignedRequest
+	8,  // 11: wendycloud.v2.PKIAdminService.ListEnrollmentTokens:input_type -> wendycloud.v2.ListEnrollmentTokensRequest
+	9,  // 12: wendycloud.v2.PKIAdminService.ListEABKeys:input_type -> wendycloud.v2.ListEABKeysRequest
+	26, // 13: wendycloud.v2.PKIAdminService.CreateEnrollmentCredential:input_type -> wendycloud.v2.SignedRequest
+	26, // 14: wendycloud.v2.PKIAdminService.RevokeEnrollmentToken:input_type -> wendycloud.v2.SignedRequest
+	26, // 15: wendycloud.v2.PKIAdminService.RevokeEABKey:input_type -> wendycloud.v2.SignedRequest
+	13, // 16: wendycloud.v2.PKIAdminService.GetTenantPolicy:input_type -> wendycloud.v2.GetTenantPolicyRequest
+	26, // 17: wendycloud.v2.PKIAdminService.SetTenantPolicy:input_type -> wendycloud.v2.SignedRequest
+	26, // 18: wendycloud.v2.PKIAdminService.RequestOverDuration:input_type -> wendycloud.v2.SignedRequest
+	16, // 19: wendycloud.v2.PKIAdminService.ListPendingOverDuration:input_type -> wendycloud.v2.ListPendingOverDurationRequest
+	26, // 20: wendycloud.v2.PKIAdminService.ApproveOverDuration:input_type -> wendycloud.v2.SignedRequest
+	26, // 21: wendycloud.v2.PKIAdminService.DenyOverDuration:input_type -> wendycloud.v2.SignedRequest
+	26, // 22: wendycloud.v2.PKIAdminService.CollectOverDuration:input_type -> wendycloud.v2.SignedRequest
+	26, // 23: wendycloud.v2.PKIAdminService.ListAuditLog:input_type -> wendycloud.v2.SignedRequest
+	26, // 24: wendycloud.v2.PKIAdminService.OffboardTenant:input_type -> wendycloud.v2.SignedRequest
+	24, // 25: wendycloud.v2.PKIAdminService.ListPendingDeviceRecoveries:output_type -> wendycloud.v2.ListPendingDeviceRecoveriesResponse
+	27, // 26: wendycloud.v2.PKIAdminService.DecideDeviceRecovery:output_type -> pkicore.v1.DecideDeviceRecoveryResponse
+	28, // 27: wendycloud.v2.PKIAdminService.ListIssuedCertificates:output_type -> pkicore.v1.ListCertMetadataResponse
+	29, // 28: wendycloud.v2.PKIAdminService.GetIssuedCertificate:output_type -> pkicore.v1.CertMetadata
+	30, // 29: wendycloud.v2.PKIAdminService.RevokeIssuedCertificate:output_type -> pkicore.v1.RevokeCertificateResponse
+	31, // 30: wendycloud.v2.PKIAdminService.RevokePrincipalCertificates:output_type -> pkicore.v1.RevokeByPrincipalResponse
+	32, // 31: wendycloud.v2.PKIAdminService.ListCertificateAuthorities:output_type -> pkicore.v1.ListCAsResponse
+	33, // 32: wendycloud.v2.PKIAdminService.RotateCertificateAuthority:output_type -> pkicore.v1.RotateCAResponse
+	34, // 33: wendycloud.v2.PKIAdminService.MigrateCertificateAuthority:output_type -> pkicore.v1.MigrateCAResponse
+	35, // 34: wendycloud.v2.PKIAdminService.ListEnrollmentTokens:output_type -> pkicore.v1.ListEnrollmentTokensResponse
+	36, // 35: wendycloud.v2.PKIAdminService.ListEABKeys:output_type -> pkicore.v1.ListEABKeysResponse
+	37, // 36: wendycloud.v2.PKIAdminService.CreateEnrollmentCredential:output_type -> pkicore.v1.RelayEnrollmentResponse
+	38, // 37: wendycloud.v2.PKIAdminService.RevokeEnrollmentToken:output_type -> pkicore.v1.RevokeEnrollmentTokenResponse
+	39, // 38: wendycloud.v2.PKIAdminService.RevokeEABKey:output_type -> pkicore.v1.RevokeEABKeyResponse
+	40, // 39: wendycloud.v2.PKIAdminService.GetTenantPolicy:output_type -> pkicore.v1.GetTenantPolicyResponse
+	41, // 40: wendycloud.v2.PKIAdminService.SetTenantPolicy:output_type -> pkicore.v1.SetTenantPolicyResponse
+	42, // 41: wendycloud.v2.PKIAdminService.RequestOverDuration:output_type -> pkicore.v1.OverDurationRequestResponse
+	43, // 42: wendycloud.v2.PKIAdminService.ListPendingOverDuration:output_type -> pkicore.v1.ListPendingOverDurationRequestsResponse
+	44, // 43: wendycloud.v2.PKIAdminService.ApproveOverDuration:output_type -> pkicore.v1.OverDurationApprovalResponse
+	45, // 44: wendycloud.v2.PKIAdminService.DenyOverDuration:output_type -> pkicore.v1.DenyOverDurationIssuanceResponse
+	46, // 45: wendycloud.v2.PKIAdminService.CollectOverDuration:output_type -> pkicore.v1.RelayOverDurationPickupResponse
+	47, // 46: wendycloud.v2.PKIAdminService.ListAuditLog:output_type -> pkicore.v1.AuditLogEntry
+	48, // 47: wendycloud.v2.PKIAdminService.OffboardTenant:output_type -> pkicore.v1.OffboardTenantResponse
+	25, // [25:48] is the sub-list for method output_type
+	2,  // [2:25] is the sub-list for method input_type
+	2,  // [2:2] is the sub-list for extension type_name
+	2,  // [2:2] is the sub-list for extension extendee
+	0,  // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_wendycloud_v2_pki_admin_proto_init() }
@@ -1299,13 +1624,14 @@ func file_wendycloud_v2_pki_admin_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wendycloud_v2_pki_admin_proto_rawDesc), len(file_wendycloud_v2_pki_admin_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   21,
+			NumEnums:      1,
+			NumMessages:   25,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_wendycloud_v2_pki_admin_proto_goTypes,
 		DependencyIndexes: file_wendycloud_v2_pki_admin_proto_depIdxs,
+		EnumInfos:         file_wendycloud_v2_pki_admin_proto_enumTypes,
 		MessageInfos:      file_wendycloud_v2_pki_admin_proto_msgTypes,
 	}.Build()
 	File_wendycloud_v2_pki_admin_proto = out.File
