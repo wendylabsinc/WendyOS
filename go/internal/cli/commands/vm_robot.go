@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -638,6 +637,13 @@ func runVMRobot(cmd *cobra.Command, action, name string) error {
 	if err != nil {
 		return err
 	}
+	if action == "reset" {
+		if err := simulator.ResetRuntime(ctx, robotHTTPClient, name, port, profile); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "Reset %s; previous command owners are revoked.\n", name)
+		return nil
+	}
 	state, err := readRobotStatus(ctx, port)
 	if err != nil {
 		return err
@@ -656,24 +662,6 @@ func runVMRobot(cmd *cobra.Command, action, name string) error {
 		fmt.Fprintf(cmd.OutOrStdout(), "%s: %s, %s, healthy=%t, ready=%t, epoch=%d\nSandbox: %s\n", name, runtime.name, state.Mode, state.Healthy, state.Ready, state.Epoch, robotURL(port))
 	case "open":
 		return browserOpen(robotURL(port))
-	case "reset":
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, robotURL(port)+"/api/reset", strings.NewReader("{}"))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := robotHTTPClient.Do(req)
-		if err != nil {
-			return err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("robot reset returned HTTP %d", resp.StatusCode)
-		}
-		if err := waitForRobot(ctx, name, port, profile); err != nil {
-			return err
-		}
-		fmt.Fprintf(cmd.OutOrStdout(), "Reset %s; previous command owners are revoked.\n", name)
 	}
 	return nil
 }
