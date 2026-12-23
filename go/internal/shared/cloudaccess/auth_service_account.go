@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -16,6 +17,52 @@ import (
 )
 
 const jwtBearerGrantType = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+
+// ServiceAccountIdentity identifies a registered key within its issuer's realm.
+type ServiceAccountIdentity struct {
+	Issuer  string
+	Subject string
+}
+
+// RegisterServiceAccount spends a one-time enrollment secret to register the
+// caller's ML-DSA key. The caller owns key generation and storage and should
+// reserve its destination before enrollment. The enrollment token is discarded.
+func RegisterServiceAccount(ctx context.Context, signer crypto.Signer, issuer, secret string) (*ServiceAccountIdentity, error) {
+	if signer == nil {
+		return nil, fmt.Errorf("missing service-account signing key")
+	}
+	issuer = strings.TrimSuffix(issuer, "/")
+	jwk, _, err := OperatorPublicJWK(signer)
+	if err != nil {
+		return nil, err
+	}
+	kid, err := OperatorJWKThumbprint(signer)
+	if err != nil {
+		return nil, err
+	}
+	enrollURL := issuer + "/service-accounts/enroll"
+	pop, err := NewDPoPProof(signer, http.MethodPost, enrollURL, "")
+	if err != nil {
+		return nil, fmt.Errorf("building enrollment proof: %w", err)
+	}
+	body, err := json.Marshal(map[string]any{"enrollment_secret": secret, "public_jwk": jwk, "pop": pop})
+	if err != nil {
+		return nil, err
+	}
+	token, err := PostForToken(ctx, issuer, enrollURL, "application/json", body)
+	if err != nil {
+		return nil, fmt.Errorf("enrolling service account: %w", err)
+	}
+	claims, err := serviceAccountClaims(token, kid, issuer, "")
+	if err != nil {
+		return nil, err
+	}
+	subject, _ := claims["sub"].(string)
+	if subject == "" {
+		return nil, fmt.Errorf("enrollment access token carries no sub claim")
+	}
+	return &ServiceAccountIdentity{Issuer: issuer, Subject: subject}, nil
+}
 
 // MintServiceAccountToken exchanges a fresh assertion for an access token at
 // the realm's token endpoint. The assertion signature is the proof of
@@ -59,7 +106,7 @@ func MintServiceAccountToken(ctx context.Context, key crypto.Signer, issuer, sub
 	if err != nil {
 		return nil, fmt.Errorf("minting service-account token: %w", err)
 	}
-	if err := CheckServiceAccountToken(token, kid, issuer, resource); err != nil {
+	if _, err := serviceAccountClaims(token, kid, issuer, resource); err != nil {
 		return nil, err
 	}
 	return token, nil
@@ -79,23 +126,23 @@ func PostForToken(ctx context.Context, issuer, endpoint, contentType string, bod
 	return parseTokenResponse(resp)
 }
 
-// CheckServiceAccountToken refuses a token not bound to our key, from another
+// serviceAccountClaims refuses a token not bound to our key, from another
 // realm, or for another audience, before it is stored.
-func CheckServiceAccountToken(token *OIDCTokenResponse, kid, issuer, resource string) error {
+func serviceAccountClaims(token *OIDCTokenResponse, kid, issuer, resource string) (map[string]any, error) {
 	claims, err := DecodeJWTClaims(token.AccessToken)
 	if err != nil {
-		return fmt.Errorf("inspecting service-account access token: %w", err)
+		return nil, fmt.Errorf("inspecting service-account access token: %w", err)
 	}
 	if ConfirmationThumbprint(claims) != kid {
-		return fmt.Errorf("service-account access token is not bound to this key")
+		return nil, fmt.Errorf("service-account access token is not bound to this key")
 	}
 	if iss, _ := claims["iss"].(string); iss != issuer {
-		return fmt.Errorf("service-account access token issuer %q does not match %q", iss, issuer)
+		return nil, fmt.Errorf("service-account access token issuer %q does not match %q", iss, issuer)
 	}
 	if resource != "" && !AudienceContains(claims["aud"], resource) {
-		return fmt.Errorf("service-account access token audience does not include %s", resource)
+		return nil, fmt.Errorf("service-account access token audience does not include %s", resource)
 	}
-	return nil
+	return claims, nil
 }
 
 func TokenExpiry(token *OIDCTokenResponse) string {
