@@ -34,6 +34,8 @@ type response struct {
 	Value            any    `json:"value,omitempty"`
 	Error            string `json:"error,omitempty"`
 	IdentityRecovery bool   `json:"identityRecovery,omitempty"`
+	Code             int32  `json:"code,omitempty"`
+	Remedy           int32  `json:"remedy,omitempty"`
 }
 
 type Client struct {
@@ -86,10 +88,16 @@ func New() *Client {
 		},
 		"Disconnect": b.Disconnect, "Shutdown": b.Shutdown, "Poll": b.Poll,
 		"Apps": b.Apps, "StartApp": b.StartApp, "StopApp": b.StopApp, "DeleteApp": b.DeleteApp, "OpenApp": b.OpenApp, "Ports": b.Ports,
+		"DeviceWiFiCreate": b.DeviceWiFiCreate, "DeviceWiFiRead": b.DeviceWiFiRead,
+		"DeviceWiFiCancel": b.DeviceWiFiCancel, "DeviceWiFiClose": b.DeviceWiFiClose,
+		"DeviceWiFiJoin": func(id uint64, ssid, password string, security int32, hidden bool) deviceWiFiJoinResult {
+			outcome, err := b.DeviceWiFiJoin(id, ssid, password, security, hidden)
+			return newDeviceWiFiJoinResult(outcome, err)
+		},
 		"DeviceInfo": b.DeviceInfo, "Resources": b.Resources, "NetworkTraffic": b.NetworkTraffic, "SensorTemperature": b.SensorTemperature,
 		"Cameras": b.Cameras, "CameraMetadata": b.CameraMetadata,
 		"PreviewCreate": b.PreviewCreate, "PreviewCameras": b.PreviewCameras,
-		"PreviewPlay": b.PreviewPlay, "PreviewPoll": b.PreviewPoll,
+		"PreviewPlay": b.PreviewPlay, "PreviewPoll": func(id uint64) []previewEvent { return previewEvents(b.PreviewPoll(id)) },
 		"PreviewCancel": b.PreviewCancel, "PreviewClose": b.PreviewClose,
 		"PreviewApps": b.PreviewApps, "ThermalFrames": b.PreviewThermalFrames,
 		"PreviewSensorPairings": b.PreviewSensorPairings,
@@ -258,6 +266,8 @@ func (c *Client) Invoke(input []byte) []byte {
 		r.Error = err.Error()
 		var recovery *backend.IdentityRecoveryError
 		r.IdentityRecovery = errors.As(err, &recovery)
+		info := commands.DesktopFailure(err)
+		r.Code, r.Remedy = int32(info.Code), int32(info.Remedy)
 	}
 	output, err := json.Marshal(r)
 	if err != nil {
@@ -504,6 +514,41 @@ func newNearbySetupResult(state backend.NearbySetupState, err error) nearbySetup
 	result := nearbySetupResult{State: state}
 	if err != nil {
 		result.Error = err.Error()
+	}
+	return result
+}
+
+// A lost join reply must not discard the outcome and invite an automatic replay.
+type deviceWiFiJoinResult struct {
+	Outcome backend.WiFiJoinOutcome
+	Error   string
+}
+
+func newDeviceWiFiJoinResult(outcome backend.WiFiJoinOutcome, err error) deviceWiFiJoinResult {
+	result := deviceWiFiJoinResult{Outcome: outcome}
+	if err != nil {
+		result.Error = err.Error()
+	}
+	return result
+}
+
+type previewEvent struct {
+	backend.Event
+	Code   int32 `json:"Code,omitempty"`
+	Remedy int32 `json:"Remedy,omitempty"`
+}
+
+func previewEvents(events []backend.Event) []previewEvent {
+	if events == nil {
+		return nil
+	}
+	result := make([]previewEvent, len(events))
+	for i, event := range events {
+		result[i].Event = event
+		if event.Err != nil {
+			info := commands.DesktopFailure(event.Err)
+			result[i].Code, result[i].Remedy = int32(info.Code), int32(info.Remedy)
+		}
 	}
 	return result
 }
