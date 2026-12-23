@@ -10,9 +10,8 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-// Use the software decoder from the system media stack. Bind only opaque
-// handles and public functions: AVCodecContext, AVPacket and AVFrame layouts
-// vary across releases. No native headers or codec executable are required.
+// Use the software decoder from the system media stack. No native headers
+// or codec executable are required on the device.
 func openH264Decoder() h264Decoder {
 	names := []string{"libavcodec.so", "libavcodec.so.63", "libavcodec.so.62", "libavcodec.so.61",
 		"libavcodec.so.60", "libavcodec.so.59", "libavcodec.so.58"}
@@ -34,21 +33,26 @@ func openH264Decoder() h264Decoder {
 
 func bindH264Decoder(lib uintptr) h264Decoder {
 	var (
-		find                               func(string) uintptr
-		newContext                         func(uintptr) uintptr
-		freeContext, freeFrame, freePacket func(*uintptr)
-		set                                func(uintptr, string, string, int32) int32
-		open                               func(uintptr, uintptr, uintptr) int32
-		newFrame, newPacket                func() uintptr
-		mallocZero                         func(uintptr) unsafe.Pointer
-		free                               func(unsafe.Pointer)
-		takeData                           func(uintptr, unsafe.Pointer, int32) int32
-		send, receive                      func(uintptr, uintptr) int32
+		find                    func(string) uintptr
+		newContext              func(uintptr) uintptr
+		freeContext, freePacket func(*uintptr)
+		newFrame                func() unsafe.Pointer
+		freeFrame               func(*unsafe.Pointer)
+		utilVersion             func() uint32
+		set                     func(uintptr, string, string, int32) int32
+		open                    func(uintptr, uintptr, uintptr) int32
+		newPacket               func() uintptr
+		mallocZero              func(uintptr) unsafe.Pointer
+		free                    func(unsafe.Pointer)
+		takeData                func(uintptr, unsafe.Pointer, int32) int32
+		send                    func(uintptr, uintptr) int32
+		receive                 func(uintptr, unsafe.Pointer) int32
 	)
 	// Resolve libavutil through the codec's own dependencies to avoid
 	// mixing incompatible versions when several are installed.
 	for name, fn := range map[string]any{
 		"avcodec_find_decoder_by_name": &find,
+		"avutil_version":               &utilVersion,
 		"avcodec_alloc_context3":       &newContext, "avcodec_free_context": &freeContext,
 		"av_opt_set": &set, "avcodec_open2": &open,
 		"av_frame_alloc": &newFrame, "av_frame_free": &freeFrame,
@@ -61,6 +65,10 @@ func bindH264Decoder(lib uintptr) h264Decoder {
 			return nil
 		}
 		purego.RegisterFunc(fn, addr)
+	}
+	status, ok := frameStatusForABI(utilVersion() >> 16)
+	if !ok {
+		return nil
 	}
 	codec := find("h264")
 	if codec == 0 {
@@ -82,7 +90,7 @@ func bindH264Decoder(lib uintptr) h264Decoder {
 		frame, packet := newFrame(), newPacket()
 		defer freeFrame(&frame)
 		defer freePacket(&packet)
-		if frame == 0 || packet == 0 {
+		if frame == nil || packet == 0 {
 			return false
 		}
 		// av_packet_from_data takes ownership of native storage on success.
@@ -102,8 +110,40 @@ func bindH264Decoder(lib uintptr) h264Decoder {
 		rc := receive(ctx, frame)
 		if rc == -int32(syscall.EAGAIN) {
 			// A stream with frame reordering can delay even its first IDR.
-			return send(ctx, 0) == 0 && receive(ctx, frame) == 0
+			if send(ctx, 0) != 0 {
+				return false
+			}
+			rc = receive(ctx, frame)
 		}
-		return rc == 0
+		return rc == 0 && status.clean(frame)
 	}
+}
+
+// A missing slice can give a successful receive even with strict error
+// detection. The public AVFrame fields below record concealed damage.
+// There is no accessor in current libavutil. Only use verified 64-bit ABIs.
+// Reproduce with offsetof(AVFrame, flags) and offsetof(AVFrame,
+// decode_error_flags) from libavutil/frame.h for each major version.
+type frameStatusOffsets struct{ flags, decodeErrors uintptr }
+
+func frameStatusForABI(major uint32) (frameStatusOffsets, bool) {
+	if unsafe.Sizeof(uintptr(0)) == 8 {
+		switch major {
+		case 56:
+			return frameStatusOffsets{380, 440}, true
+		case 57, 58:
+			return frameStatusOffsets{316, 376}, true
+		case 59:
+			return frameStatusOffsets{292, 344}, true
+		case 60, 61:
+			return frameStatusOffsets{276, 320}, true
+		}
+	}
+	return frameStatusOffsets{}, false
+}
+
+func (s frameStatusOffsets) clean(frame unsafe.Pointer) bool {
+	const corrupt = 1 // AV_FRAME_FLAG_CORRUPT
+	return *(*int32)(unsafe.Add(frame, s.flags))&corrupt == 0 &&
+		*(*int32)(unsafe.Add(frame, s.decodeErrors)) == 0
 }

@@ -241,3 +241,76 @@ func TestManagerNoDecoderKeepsSelectedH264(t *testing.T) {
 		}
 	})
 }
+
+func TestManagerRejectsMissingH264Slice(t *testing.T) {
+	requireH264Decoder(t)
+	// Red 640x360 IDR with two complete slices. Omitting the second
+	// can produce a frame with no error from the receive call.
+	full, err := hex.DecodeString(
+		"0000000167641016acb81405ff2e022000000300200000030280800000000168ee0f2c8b" +
+			"00000165888404bffee8c9fccb2b2fe3d437b34629b349a71cc23d1d30eaf51ca3e4368c45e5110c00000300000300000300c003a02c69759100dd780000064800d784b426a1d41701a81de2823a8b09" +
+			"0000016500f0888404bffee8c9fccb2b2fe3d437b34629b349a71cc23d1d30eaf51ca3e4368c45e5110c00000300000300000300c003a02c69759100dd780000064800d784b426a1d41701a81de2827141")
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		old, next := imagePublisher(1), imagePublisher(2)
+		old.Type, next.Type = TypeGo2FrontVideo, TypeGo2FrontVideo
+		f := newPublisherFixture(t, old)
+		f.announce(old, next)
+		view := f.open(t.Context())
+		time.Sleep(writerSilence)
+		f.checkSubscriptions(t, old, next)
+		f.publish(next, go2video.Payload(full[:116], 1))
+		if f.writer.frames != 0 || len(view) != 0 {
+			t.Fatal("an incomplete two-slice picture displaced the original")
+		}
+		time.Sleep(minFrameInterval)
+		f.publish(next, go2video.Payload(full, 2))
+		defer f.requireView(t, view)()
+		f.checkSubscriptions(t, next)
+		if !bytes.Equal(f.writer.data, full) {
+			t.Fatal("did not preserve the complete two-slice picture")
+		}
+	})
+}
+
+func TestManagerReopensSplitH264Replacement(t *testing.T) {
+	requireH264Decoder(t)
+	sps, pps, idr, _ := probeH264Stream(t)
+	synctest.Test(t, func(t *testing.T) {
+		old, next := imagePublisher(1), imagePublisher(2)
+		old.Type, next.Type = TypeGo2FrontVideo, TypeGo2FrontVideo
+		f := newPublisherFixture(t, old)
+		f.announce(old, next)
+		view := f.open(t.Context())
+		time.Sleep(writerSilence)
+		f.checkSubscriptions(t, old, next)
+		publish := func() {
+			for i, unit := range [][]byte{sps, pps, idr} {
+				f.publish(next, go2video.Payload(unit, uint64(i)))
+				time.Sleep(time.Millisecond)
+			}
+		}
+		publish()
+		release := f.requireView(t, view)
+		release()
+		f.checkSubscriptions(t)
+		f.announce(next)
+		var reopened fakeWriter
+		f.manager.newWriter = func(string) cameraWriter { return &reopened }
+		view = f.open(t.Context())
+		f.checkSubscriptions(t, next)
+		time.Sleep(100 * time.Millisecond)
+		f.publish(next, go2video.Payload(idr, 4))
+		if reopened.frames != 0 || len(view) != 0 {
+			t.Fatal("reused settings from before the release")
+		}
+		time.Sleep(100 * time.Millisecond)
+		publish()
+		defer f.requireView(t, view)()
+		if reopened.frames != 1 || !bytes.Equal(reopened.data, bytes.Join([][]byte{sps, pps, idr}, nil)) {
+			t.Fatal("missing fresh picture on rejoin")
+		}
+	})
+}

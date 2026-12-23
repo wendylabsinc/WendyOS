@@ -74,7 +74,7 @@ func (m *Manager) validateReplacement(frame Frame) error {
 		decode := m.h264Decoder()
 		if decode == nil {
 			m.noH264Warning.Do(func() {
-				m.logger.Warn("cannot verify an H.264 replacement without libavcodec, waiting for normal ROS 2 discovery")
+				m.logger.Warn("cannot verify an H.264 replacement without a supported libavcodec decoder, waiting for normal ROS 2 discovery")
 			})
 			return errors.New("H.264 decoder unavailable")
 		}

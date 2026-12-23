@@ -455,7 +455,12 @@ func (m *Manager) unsubscribeLocked(cam *cameraState) {
 		cam.participant.Unsubscribe(cam.endpoint.GUID)
 	}
 	cam.subscribed = false
-	cam.recoveredH264 = nil
+	if cam.recoveredH264 != nil {
+		// Reopening this publisher still needs split packet assembly.
+		// Never carry encoder settings across subscriptions.
+		cam.recoveredH264 = &h264Probe{}
+		cam.lastFrame = time.Time{}
+	}
 }
 
 func (m *Manager) closeWriterLocked(cam *cameraState) {
@@ -518,6 +523,7 @@ func (m *Manager) registerEndpoint(p *participantState, endpoint rtps.Endpoint) 
 	}
 	m.unsubscribeLocked(cam)
 	cam.recovery = nil
+	cam.recoveredH264 = nil
 	cam.lastFrame = time.Time{}
 	cam.endpoint, cam.participant = endpoint, p.participant
 	cam.Type, cam.Interface = endpoint.Type, p.iface
