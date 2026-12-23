@@ -49,6 +49,22 @@ final class DeviceExperienceTests: XCTestCase {
         XCTAssertFalse(model.signingIn)
     }
 
+    @MainActor
+    func testAccountRefreshKeepsReplacementLoginPending() async {
+        let model = AppModel { _, _, _ in throw CancellationError() }
+        let refreshes = AsyncStream<Void>.makeStream()
+        model.signingIn = true
+        let url = URL(string: "https://example.org/login")
+        model.loginURL = url
+        model.receive(.init(session: 0, stream: 0, payload: .accountChanged), refreshes: refreshes.continuation)
+        refreshes.continuation.finish()
+        var count = 0
+        for await _ in refreshes.stream { count += 1 }
+        XCTAssertEqual(count, 1)
+        XCTAssertTrue(model.signingIn)
+        XCTAssertEqual(model.loginURL, url)
+    }
+
     func testFailureABIValuesMatchC() {
         let codes: [(FailureCode, Int)] = [
             (.unknown, WD_ERROR_UNKNOWN), (.authenticationRequired, WD_ERROR_AUTHENTICATION_REQUIRED),

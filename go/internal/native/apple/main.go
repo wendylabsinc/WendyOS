@@ -245,7 +245,7 @@ func events(items []backend.Event) *C.WDEvents {
 				out.bytes = (*C.uint8_t)(C.CBytes(e.Bytes))
 				out.byte_count = C.size_t(len(e.Bytes))
 			}
-		} else if e.Kind != backend.EventLoginDone {
+		} else if e.Kind != backend.EventLoginDone && e.Kind != backend.EventAccountChanged {
 			out.text = C.CString(e.Text)
 			if e.Err != nil {
 				free(out.text)

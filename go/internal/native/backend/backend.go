@@ -36,6 +36,7 @@ const (
 	EventJPEG
 	EventThermal
 	EventVPNError
+	EventAccountChanged // A retired sign-in saved credentials. Refresh without closing the current browser.
 )
 
 type Event struct {
@@ -154,18 +155,9 @@ func (b *Backend) Poll() []Event {
 }
 
 func (b *Backend) drainEvents(out []Event) []Event {
-	for len(out) < 32 {
-		select {
-		case e := <-b.events:
-			// A browser can return after the user cancels or starts over.
-			// Discard queued events as well as late callbacks.
-			if e.loginAttempt != 0 && e.loginAttempt != b.loginAttempt.Load() {
-				continue
-			}
-			out = append(out, e)
-		default:
-			return out
-		}
+	for len(out) < 32 && b.eventAvailable() {
+		out = append(out, b.reader.next)
+		b.reader.next, b.reader.hasNext = Event{}, false
 	}
 	return out
 }
@@ -290,16 +282,22 @@ func (b *Backend) login(development bool, start func(context.Context, bool, func
 		err := start(loginCtx, development, func(url string) {
 			b.emit(loginCtx, Event{Kind: EventLoginURL, Text: url, loginAttempt: attempt})
 		})
+		if err == nil {
+			// A saved account must survive cancellation and a full event queue.
+			// Only shutting down the host can abandon its notification.
+			select {
+			case b.events <- Event{Kind: EventLoginDone, loginAttempt: attempt}:
+				b.reader.notify()
+			case <-b.reader.shutdownSignal():
+			}
+			return
+		}
 		if errors.Is(err, context.Canceled) || attempt != b.loginAttempt.Load() {
 			return
 		}
 		delivery, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		event := Event{Kind: EventLoginDone, loginAttempt: attempt}
-		if err != nil {
-			event.Kind, event.Text, event.Err = EventLoginError, err.Error(), err
-		}
-		b.emit(delivery, event)
+		b.emit(delivery, Event{Kind: EventLoginError, loginAttempt: attempt, Text: err.Error(), Err: err})
 	}()
 	return nil
 }
