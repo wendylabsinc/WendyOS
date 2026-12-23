@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -101,9 +103,15 @@ func testPreviewThermalFrames(t *testing.T, transport string, denied error) {
 	}
 	// The last response closed the connection. Preserve the dialer's refusal
 	// on reconnect so the UI can explain what the user needs to do.
-	if _, err := b.PreviewThermalFrames(id); !errors.Is(err, denied) {
-		t.Fatalf("reconnect returned %v, want %v", err, denied)
+	checkRefusal := func(err error) {
+		t.Helper()
+		want := "cannot open dev.wendy.thermal-viewer on the selected device's port 8080: " + denied.Error()
+		if !errors.Is(err, denied) || status.Code(err) != status.Code(denied) || err.Error() != want {
+			t.Errorf("got %v, want %q with the original refusal", err, want)
+		}
 	}
+	_, err := b.PreviewThermalFrames(id)
+	checkRefusal(err)
 	refuse.Store(false)
 	assertThermalFrame(t, b, id, polls+1)
 
@@ -113,17 +121,56 @@ func testPreviewThermalFrames(t *testing.T, transport string, denied error) {
 		t.Fatalf("first browser open returned %q, %v", address, err)
 	}
 	refuse.Store(true)
-	if address, err := b.PreviewOpenApp(id, app); address != "" || !errors.Is(err, denied) {
-		t.Fatalf("repeated browser open returned %q, %v, want %v", address, err, denied)
+	address, err := b.PreviewOpenApp(id, app)
+	if address != "" {
+		t.Fatalf("refused browser open returned %q", address)
 	}
+	checkRefusal(err)
 	assertThermalFrame(t, b, id, polls+2)
 
 	// Another device advertising the same port needs its own connection.
 	if _, err := b.PreviewCameras(id, transport+"://preview.test/other", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.PreviewThermalFrames(id); !errors.Is(err, denied) {
-		t.Fatalf("first read on another device returned %v, want %v", err, denied)
+	_, err = b.PreviewThermalFrames(id)
+	checkRefusal(err)
+}
+
+type thermalResponse struct{ body io.ReadCloser }
+
+func (r thermalResponse) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: r.body}, nil
+}
+
+func TestPreviewThermalReaderCompletionAtCancellation(t *testing.T) {
+	const frame = `{"seq":1}`
+	for _, tt := range []struct {
+		name           string
+		cause, readErr error
+	}{
+		{"complete at deadline", context.DeadlineExceeded, nil},
+		{"complete at cancellation", context.Canceled, nil},
+		{"interrupted at deadline", context.DeadlineExceeded, io.ErrUnexpectedEOF},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(t.Context())
+			reader, writer := io.Pipe()
+			go func() {
+				// Write blocks until ReadAll receives every byte. Cancel
+				// before it sees the final EOF or a real read failure.
+				_, _ = io.WriteString(writer, frame)
+				cancel(tt.cause)
+				_ = writer.CloseWithError(tt.readErr)
+			}()
+			got, err := readPreviewThermal(ctx, "http://preview.test/api/frames", thermalResponse{reader})
+			if tt.readErr != nil {
+				if got != nil || !errors.Is(err, tt.cause) {
+					t.Fatalf("interrupted read returned %q, %v, want %v", got, err, tt.cause)
+				}
+			} else if err != nil || string(got) != frame {
+				t.Fatalf("complete read returned %q, %v, want %s", got, err, frame)
+			}
+		})
 	}
 }
 
@@ -166,7 +213,9 @@ func TestPreviewThermalReaderCancellation(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := readPreviewThermal(ctx, server.URL, nil); err == nil {
-		t.Fatal("cancelled read succeeded")
+	_, err := readPreviewThermal(ctx, server.URL, nil)
+	var requestErr *url.Error
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &requestErr) || requestErr.URL != server.URL {
+		t.Fatalf("direct LAN timeout lost the device address or deadline: %v", err)
 	}
 }

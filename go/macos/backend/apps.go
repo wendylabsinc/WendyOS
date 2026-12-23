@@ -121,6 +121,10 @@ func (b *Backend) openApp(app string, session uint64, access appAccess) (appEndp
 	return endpoint, nil
 }
 
+func appOpenError(app, port string, err error) error {
+	return fmt.Errorf("cannot open %s on the selected device's port %s: %w", app, port, err)
+}
+
 func (f *appForward) openBrowser(ctx context.Context, conn *grpcclient.AgentConnection, app string, port uint32) (string, error) {
 	if f.dial != nil {
 		// Binding a local listener does not prove the remote app is reachable.
@@ -133,7 +137,7 @@ func (f *appForward) openBrowser(ctx context.Context, conn *grpcclient.AgentConn
 		}
 		cancel()
 		if err != nil {
-			return "", fmt.Errorf("cannot open %s on the selected device's port %d: %w", app, port, err)
+			return "", appOpenError(app, strconv.Itoa(int(port)), err)
 		}
 	}
 	if f.listener != nil {
