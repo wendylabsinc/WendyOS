@@ -3,11 +3,12 @@ package camera
 import (
 	"context"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
-	"github.com/wendylabsinc/wendy/go/sensorlink"
 	"io"
 	"sync"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
+	"github.com/wendylabsinc/wendy/go/sensorlink"
 )
 
 type LiteClient interface {
@@ -15,22 +16,32 @@ type LiteClient interface {
 	SensorLinkSubscribe([]uint32, time.Duration) error
 	SensorLinkUnsubscribe([]uint32, time.Duration) error
 	AddSensorDataListener(func(*sensorlinkpb.SensorData)) func()
+	// Done returns a stable, non-nil channel unique to this connection.
 	Done() <-chan struct{}
 	Close() error
 }
 
-type LiteStream struct {
-	ctx     context.Context
-	client  LiteClient
+// WendyCom unsubscribes by channel ID. Reserve the channel until the
+// unsubscribe finishes, including cleanup after a failed subscription.
+type liteChannel struct {
+	done    <-chan struct{}
 	channel uint32
-	h264    bool
-	frames  chan *sensorlink.SensorFrame
-	stop    chan struct{}
-	remove  func()
-	once    sync.Once
-	mu      sync.Mutex
-	closed  bool
-	asm     sensorlink.Assembler
+}
+
+var activeLiteChannels sync.Map // liteChannel -> struct{}
+
+type LiteStream struct {
+	liteChannel
+	ctx    context.Context
+	client LiteClient
+	h264   bool
+	frames chan *sensorlink.SensorFrame
+	stop   chan struct{}
+	remove func()
+	once   sync.Once
+	mu     sync.Mutex
+	closed bool
+	asm    sensorlink.Assembler
 	// H.264 frames after a gap depend on missing data. Resume at a keyframe.
 	waitKeyframe bool
 	haveSeq      bool
@@ -38,6 +49,7 @@ type LiteStream struct {
 }
 
 // OpenLite starts a bounded subscription on an existing WendyCom connection.
+// Only one stream may use a given channel on a connection at a time.
 // Close the stream when done. Caller owns the underlying client.
 func OpenLite(ctx context.Context, client LiteClient, ch *sensorlinkpb.SensorDescriptor) (*LiteStream, error) {
 	if err := ctx.Err(); err != nil {
@@ -52,8 +64,15 @@ func OpenLite(ctx context.Context, client LiteClient, ch *sensorlinkpb.SensorDes
 	if ch.GetVideo().GetCodec() == sensorlinkpb.VideoFormat_MJPEG {
 		queueSize = 1
 	}
+	key := liteChannel{done: client.Done(), channel: ch.GetChannelId()}
+	if key.done == nil {
+		return nil, fmt.Errorf("SensorLink client requires a connection lifetime channel")
+	}
+	if _, loaded := activeLiteChannels.LoadOrStore(key, struct{}{}); loaded {
+		return nil, fmt.Errorf("SensorLink camera channel %d is already open", key.channel)
+	}
 	s := &LiteStream{
-		ctx: ctx, client: client, channel: ch.GetChannelId(),
+		ctx: ctx, client: client, liteChannel: key,
 		h264:   ch.GetVideo().GetCodec() == sensorlinkpb.VideoFormat_H264,
 		frames: make(chan *sensorlink.SensorFrame, queueSize), stop: make(chan struct{}),
 	}
@@ -113,7 +132,7 @@ func (s *LiteStream) Recv() (*sensorlink.SensorFrame, error) {
 		return nil, s.ctx.Err()
 	case <-s.stop:
 		return nil, io.EOF
-	case <-s.client.Done():
+	case <-s.done:
 		return nil, fmt.Errorf("SensorLink camera disconnected: %w", io.ErrUnexpectedEOF)
 	case f := <-s.frames:
 		return f, nil
@@ -122,6 +141,7 @@ func (s *LiteStream) Recv() (*sensorlink.SensorFrame, error) {
 
 func (s *LiteStream) Close() {
 	s.once.Do(func() {
+		defer activeLiteChannels.Delete(s.liteChannel)
 		s.remove()
 		s.mu.Lock()
 		s.closed = true
@@ -129,7 +149,7 @@ func (s *LiteStream) Close() {
 		close(s.stop)
 		s.mu.Unlock()
 		select {
-		case <-s.client.Done():
+		case <-s.done:
 		default:
 			// Disconnecting also releases the subscription if this request fails.
 			s.client.SensorLinkUnsubscribe([]uint32{s.channel}, time.Second)

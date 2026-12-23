@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/streamreason"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -151,5 +152,29 @@ func TestCameraPlaybackNonInteractiveNeverInstalls(t *testing.T) {
 	err := playVideoWithGStreamer(context.Background(), stream, false)
 	if err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("error = %v, want missing GStreamer", err)
+	}
+}
+
+func TestCameraViewUnattendedCredentialReason(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("WENDY_CAMERA_PASSWORD", "")
+	client := &cameraViewCommandClient{err: streamreason.New(codes.Unauthenticated, "remote credential detail",
+		streamreason.IPCameraNoCredentials, map[string]string{"device_id": "7"})}
+	previous, previousJSON := resolveCameraTargetFn, jsonOutput
+	t.Cleanup(func() { resolveCameraTargetFn, jsonOutput = previous, previousJSON })
+	resolveCameraTargetFn = func(context.Context, ...resolveOption) (*SelectedDevice, error) {
+		return &SelectedDevice{Agent: &grpcclient.AgentConnection{VideoService: client}}, nil
+	}
+	cmd := newCameraViewCmd()
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output in JSON format")
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--id", "7", "--stdout", "--non-interactive", "--json"})
+	err := cmd.ExecuteContext(t.Context())
+	if !errors.Is(err, errNoCameraCredentials) || CameraErrorReason(err) != streamreason.IPCameraNoCredentials {
+		t.Fatalf("missing credential reason after resolution: %v", err)
+	}
+	if !strings.Contains(err.Error(), "wendy device camera login 7") || strings.Contains(err.Error(), "remote credential detail") {
+		t.Fatalf("unexpected guidance: %v", err)
 	}
 }

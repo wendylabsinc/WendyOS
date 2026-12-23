@@ -654,6 +654,8 @@ func (e *cameraDiagnosticError) Unwrap() error { return e.cause }
 // clients. Do not copy arbitrary status details or metadata into the envelope.
 func CameraErrorReason(err error) string {
 	switch {
+	case errors.Is(err, errNoCameraCredentials):
+		return streamreason.IPCameraNoCredentials
 	case errors.Is(err, camera.ErrNotFound):
 		return "CAMERA_NOT_FOUND"
 	case errors.Is(err, camera.ErrAmbiguous):

@@ -169,3 +169,43 @@ func TestOpenContextInterruptsStreamCreation(t *testing.T) {
 		t.Fatal("setup cancellation did not interrupt stream creation")
 	}
 }
+
+type streamingCamera struct{ live }
+
+func (streamingCamera) StreamVideo(ctx context.Context, req *pb.StreamVideoRequest, _ ...grpc.CallOption) (grpc.ServerStreamingClient[pb.VideoFrame], error) {
+	if req.GetStableId() != "front" || req.GetCodec() != pb.VideoCodec_VIDEO_CODEC_H264 {
+		return nil, errors.New("wrong camera or codec")
+	}
+	return &h264Stream{ctx: ctx}, nil
+}
+
+type h264Stream struct {
+	grpc.ServerStreamingClient[pb.VideoFrame]
+	ctx context.Context
+}
+
+func (s *h264Stream) Recv() (*pb.VideoFrame, error) {
+	return &pb.VideoFrame{Codec: pb.VideoCodec_VIDEO_CODEC_H264, Data: []byte{0, 0, 1, 0x65}}, s.ctx.Err()
+}
+
+func TestClosingOneSubscriptionKeepsSameCameraStreaming(t *testing.T) {
+	d := New(nil, nil)
+	defer d.Close()
+	d.video = streamingCamera{}
+	first, err := d.Open(t.Context(), "front")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := d.Open(t.Context(), "front")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	first.Close()
+	if _, err := first.Next(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("closed subscription: %v", err)
+	}
+	if chunk, err := second.Next(); err != nil || string(chunk) != "\x00\x00\x01\x65" {
+		t.Fatalf("surviving subscription: %x, %v", chunk, err)
+	}
+}

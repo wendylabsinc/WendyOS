@@ -315,12 +315,12 @@ func TestJoinedHTTPAndGRPCFailure_GRPCErrorKeepsItsRole(t *testing.T) {
 }
 
 func TestCameraReasonInJSONEnvelope(t *testing.T) {
-	for _, reason := range []string{streamreason.CameraInUse, "arbitrary agent text"} {
+	for _, reason := range []string{streamreason.CameraInUse, streamreason.IPCameraNoCredentials, "arbitrary agent text"} {
 		var out strings.Builder
 		err := streamreason.New(codes.FailedPrecondition, "busy", reason, nil)
 		reportFailure(&out, err, nil, []string{"--json"})
 		body := decodeEnvelope(t, out.String())
-		if reason == streamreason.CameraInUse {
+		if reason == streamreason.CameraInUse || reason == streamreason.IPCameraNoCredentials {
 			if body.CameraReason != reason {
 				t.Fatal(out.String())
 			}
