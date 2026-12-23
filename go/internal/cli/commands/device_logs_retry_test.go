@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/telemetry"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -27,7 +28,7 @@ func (s *recoveryLogStream) Recv() (*agentpb.StreamLogsResponse, error) {
 }
 func TestLogRecoveryIsBoundedAndSkipsDuplicateHistory(t *testing.T) {
 	calls, frames, notices := 0, 0, 0
-	open := func(context.Context) (logStreamReceiver, error) {
+	open := func(context.Context) (telemetry.LogStream, error) {
 		calls++
 		if calls == 1 {
 			return &recoveryLogStream{frames: []*agentpb.StreamLogsResponse{{IsHistory: true}, {}}, err: status.Error(codes.Unavailable, "connection lost")}, nil
@@ -47,7 +48,7 @@ func TestLogRecoveryIsBoundedAndSkipsDuplicateHistory(t *testing.T) {
 
 func TestLogRecoveryRetainsInitialHistoryAfterOpenFailure(t *testing.T) {
 	calls, frames := 0, 0
-	_, err := consumeLogStreamWithRetry(context.Background(), func(context.Context) (logStreamReceiver, error) {
+	_, err := consumeLogStreamWithRetry(context.Background(), func(context.Context) (telemetry.LogStream, error) {
 		calls++
 		if calls == 1 {
 			return nil, status.Error(codes.Unavailable, "not connected yet")
@@ -67,7 +68,7 @@ func TestLogRecoveryDoesNotRetrySecurityErrorsOrFiniteReads(t *testing.T) {
 		{codes.Unavailable, true, 3}, {codes.Unavailable, false, 1}, {codes.PermissionDenied, true, 1}, {codes.Unauthenticated, true, 1}, {codes.Internal, true, 1},
 	} {
 		calls := 0
-		_, err := consumeLogStreamWithRetry(context.Background(), func(context.Context) (logStreamReceiver, error) {
+		_, err := consumeLogStreamWithRetry(context.Background(), func(context.Context) (telemetry.LogStream, error) {
 			calls++
 			return nil, status.Error(tc.code, "failure")
 		}, tc.follow, func(*agentpb.StreamLogsResponse) {}, nil, []time.Duration{0, 0})
@@ -80,7 +81,7 @@ func TestLogRecoveryCancellationInterruptsBackoff(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	calls := 0
-	_, err := consumeLogStreamWithRetry(ctx, func(context.Context) (logStreamReceiver, error) {
+	_, err := consumeLogStreamWithRetry(ctx, func(context.Context) (telemetry.LogStream, error) {
 		calls++
 		return nil, status.Error(codes.Unavailable, "lost")
 	}, true, func(*agentpb.StreamLogsResponse) {}, func(string) { cancel() }, []time.Duration{time.Hour})
@@ -94,7 +95,7 @@ func TestLogRecoveryCancellationInterruptsBackoff(t *testing.T) {
 func TestLogRecoveryBudgetResetsAfterRestoredStream(t *testing.T) {
 	calls := 0
 	var notices []string
-	open := func(context.Context) (logStreamReceiver, error) {
+	open := func(context.Context) (telemetry.LogStream, error) {
 		calls++
 		end := status.Error(codes.Unavailable, "blip")
 		if calls == 5 {
@@ -121,7 +122,7 @@ func TestLogRecoveryBudgetResetsAfterStableQuietStream(t *testing.T) {
 	logRetryStableAfter = time.Millisecond
 	t.Cleanup(func() { logRetryStableAfter = old })
 	calls := 0
-	open := func(context.Context) (logStreamReceiver, error) {
+	open := func(context.Context) (telemetry.LogStream, error) {
 		calls++
 		end := status.Error(codes.Unavailable, "blip")
 		if calls == 5 {
@@ -149,12 +150,12 @@ func (s *slowLogStream) Recv() (*agentpb.StreamLogsResponse, error) {
 // --no-follow must not print the "No log history received" hint for it.
 func TestLogRecoveryReportsCancellationDuringOpen(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	res, err := consumeLogStreamWithRetry(ctx, func(context.Context) (logStreamReceiver, error) {
+	res, err := consumeLogStreamWithRetry(ctx, func(context.Context) (telemetry.LogStream, error) {
 		cancel()
 		return nil, status.Error(codes.Canceled, "context canceled")
 	}, false, func(*agentpb.StreamLogsResponse) {}, nil, nil)
-	if err != nil || res.end != replayEndedCancelled {
-		t.Fatalf("end=%d err=%v", res.end, err)
+	if err != nil || res.End != telemetry.LogCanceled {
+		t.Fatalf("end=%d err=%v", res.End, err)
 	}
 	if hint := noFollowHint(res, 50); hint != "" {
 		t.Fatalf("cancelled run printed a hint: %q", hint)
@@ -162,7 +163,7 @@ func TestLogRecoveryReportsCancellationDuringOpen(t *testing.T) {
 }
 
 func TestLogRecoveryNamesAFailedOpen(t *testing.T) {
-	_, err := consumeLogStreamWithRetry(context.Background(), func(context.Context) (logStreamReceiver, error) {
+	_, err := consumeLogStreamWithRetry(context.Background(), func(context.Context) (telemetry.LogStream, error) {
 		return nil, status.Error(codes.PermissionDenied, "not allowed")
 	}, true, func(*agentpb.StreamLogsResponse) {}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "starting log stream") || status.Code(err) != codes.PermissionDenied {

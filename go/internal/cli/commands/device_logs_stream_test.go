@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/telemetry"
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
@@ -98,6 +99,10 @@ func setNoFollowTimings(t *testing.T, firstFrame, idleGap time.Duration) {
 	t.Cleanup(func() { noFollowFirstFrameWait, noFollowIdleGap = prevFirst, prevIdle })
 }
 
+func consumeLogStream(ctx context.Context, stream telemetry.LogStream, follow bool, handle func(*agentpb.StreamLogsResponse)) (telemetry.LogResult, error) {
+	return consumeLogStreamWithRetry(ctx, func(context.Context) (telemetry.LogStream, error) { return stream, nil }, follow, handle, nil, nil)
+}
+
 // runNoFollow runs consumeLogStream without follow and cancels the stream
 // context afterwards, as the command does.
 func runNoFollow(t *testing.T, frames ...*agentpb.StreamLogsResponse) (string, time.Duration, error) {
@@ -107,7 +112,7 @@ func runNoFollow(t *testing.T, frames ...*agentpb.StreamLogsResponse) (string, t
 }
 
 // runNoFollowResult is runNoFollow that also returns how the replay ended.
-func runNoFollowResult(t *testing.T, frames ...*agentpb.StreamLogsResponse) (string, time.Duration, logReplayResult, error) {
+func runNoFollowResult(t *testing.T, frames ...*agentpb.StreamLogsResponse) (string, time.Duration, telemetry.LogResult, error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -235,12 +240,12 @@ func TestConsumeLogStream_NoFollowReportsHowItEnded(t *testing.T) {
 		name        string
 		firstFrame  time.Duration
 		frames      []*agentpb.StreamLogsResponse
-		wantEnd     logReplayEnd
+		wantEnd     telemetry.LogEnd
 		wantHistory int
 	}{
-		{"replay then live frame", time.Minute, []*agentpb.StreamLogsResponse{historyFrame("h1"), historyFrame("h2"), liveFrame("l")}, replayEndedLive, 2},
-		{"old agent: only unflagged frames", time.Minute, []*agentpb.StreamLogsResponse{liveFrame("cached"), liveFrame("cached2")}, replayEndedLive, 0},
-		{"nothing within the first-frame wait", 50 * time.Millisecond, nil, replayEndedNoFrames, 0},
+		{"replay then live frame", time.Minute, []*agentpb.StreamLogsResponse{historyFrame("h1"), historyFrame("h2"), liveFrame("l")}, telemetry.LogLive, 2},
+		{"old agent: only unflagged frames", time.Minute, []*agentpb.StreamLogsResponse{liveFrame("cached"), liveFrame("cached2")}, telemetry.LogLive, 0},
+		{"nothing within the first-frame wait", 50 * time.Millisecond, nil, telemetry.LogNoFrames, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -249,7 +254,7 @@ func TestConsumeLogStream_NoFollowReportsHowItEnded(t *testing.T) {
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
-			if res.end != tc.wantEnd || res.history != tc.wantHistory {
+			if res.End != tc.wantEnd || res.History != tc.wantHistory {
 				t.Fatalf("result = %+v, want end %v with %d replayed frames", res, tc.wantEnd, tc.wantHistory)
 			}
 		})
@@ -257,19 +262,19 @@ func TestConsumeLogStream_NoFollowReportsHowItEnded(t *testing.T) {
 }
 
 func TestNoFollowHint(t *testing.T) {
-	if hint := noFollowHint(logReplayResult{end: replayEndedLive, history: 3}, 20); hint != "" {
+	if hint := noFollowHint(telemetry.LogResult{End: telemetry.LogLive, History: 3}, 20); hint != "" {
 		t.Fatalf("a replay that printed logs needs no hint, got %q", hint)
 	}
-	if hint := noFollowHint(logReplayResult{end: replayEndedCancelled}, 0); hint != "" {
+	if hint := noFollowHint(telemetry.LogResult{End: telemetry.LogCanceled}, 0); hint != "" {
 		t.Fatalf("Ctrl-C needs no hint, got %q", hint)
 	}
-	noTail := noFollowHint(logReplayResult{end: replayEndedLive}, 0)
+	noTail := noFollowHint(telemetry.LogResult{End: telemetry.LogLive}, 0)
 	for _, want := range []string{"No log history received", "--tail", "2026-08-19"} {
 		if !strings.Contains(noTail, want) {
 			t.Errorf("hint without --tail %q does not mention %q", noTail, want)
 		}
 	}
-	withTail := noFollowHint(logReplayResult{end: replayEndedNoFrames}, 20)
+	withTail := noFollowHint(telemetry.LogResult{End: telemetry.LogNoFrames}, 20)
 	for _, want := range []string{"No log history received", "10s", "2026-05-22"} {
 		if !strings.Contains(withTail, want) {
 			t.Errorf("hint with --tail %q does not mention %q", withTail, want)
@@ -327,22 +332,8 @@ func TestConsumeLogStream_NoFollowIdleGapAdaptsToSlowReplay(t *testing.T) {
 	if got := rec.got(); got != "h1,h2,h3" {
 		t.Fatalf("handled %q, want the whole slow replay h1,h2,h3", got)
 	}
-	if res.end != replayEndedIdle || res.idleGap < time.Second {
+	if res.End != telemetry.LogIdle || res.IdleGap < time.Second {
 		t.Fatalf("result = %+v, want an idle end with a gap stretched past 1s by the 550ms pause", res)
-	}
-}
-
-func TestAdaptiveIdleGap(t *testing.T) {
-	cases := []struct{ longest, want time.Duration }{
-		{0, 1500 * time.Millisecond},                      // a fast burst: the floor
-		{400 * time.Millisecond, 1500 * time.Millisecond}, // 3x is still under the floor
-		{time.Second, 3 * time.Second},                    // a slow link: 3x its longest pause
-		{5 * time.Second, 10 * time.Second},               // capped
-	}
-	for _, tc := range cases {
-		if got := adaptiveIdleGap(tc.longest); got != tc.want {
-			t.Errorf("adaptiveIdleGap(%s) = %s, want %s", tc.longest, got, tc.want)
-		}
 	}
 }
 
@@ -351,12 +342,12 @@ func TestAdaptiveIdleGap(t *testing.T) {
 // 20 cached batches without it). A quiet app always ends on the gap, and a
 // full replay is not worth a caveat on every run.
 func TestNoFollowHint_IdleEndIsNoted(t *testing.T) {
-	idle := func(history int) logReplayResult {
-		return logReplayResult{end: replayEndedIdle, history: history, idleGap: 1500 * time.Millisecond}
+	idle := func(history int) telemetry.LogResult {
+		return telemetry.LogResult{End: telemetry.LogIdle, History: history, IdleGap: 1500 * time.Millisecond}
 	}
 	cases := []struct {
 		name     string
-		res      logReplayResult
+		res      telemetry.LogResult
 		tail     int32
 		wantNote bool
 	}{
@@ -365,7 +356,7 @@ func TestNoFollowHint_IdleEndIsNoted(t *testing.T) {
 		{"--tail 5, more than 5 replayed", idle(7), 5, false},
 		{"no --tail, 5 replayed", idle(5), 0, true},
 		{"no --tail, the agent's full 20-batch cache", idle(agentRecentLogBatches), 0, false},
-		{"ended by a live frame", logReplayResult{end: replayEndedLive, history: 4}, 20, false},
+		{"ended by a live frame", telemetry.LogResult{End: telemetry.LogLive, History: 4}, 20, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
