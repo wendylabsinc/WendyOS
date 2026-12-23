@@ -37,6 +37,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+	"github.com/wendylabsinc/wendy/go/telemetry"
 
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 
@@ -1443,11 +1444,8 @@ func newDeviceLogsCmd() *cobra.Command {
 			liveSeparatorPrinted := tail == 0 || noFollow
 			seenHistory := false
 
-			res, err := consumeLogStreamWithRetry(ctx, func(streamCtx context.Context) (logStreamReceiver, error) {
-				return conn.TelemetryService.StreamLogs(streamCtx, req)
-			}, !noFollow, func(resp *agentpb.StreamLogsResponse) {
-				logs := resp.GetLogs()
-				if logs == nil {
+			res, err := consumeLogStreamWithRetry(ctx, telemetry.AgentLogs(conn.TelemetryService, req), !noFollow, func(resp *agentpb.StreamLogsResponse) {
+				if resp.GetLogs() == nil {
 					return
 				}
 
@@ -1464,18 +1462,14 @@ func newDeviceLogsCmd() *cobra.Command {
 					}
 				}
 
-				for _, rl := range logs.GetResourceLogs() {
-					svcName := resourceServiceName(rl.GetResource())
-					for _, sl := range rl.GetScopeLogs() {
-						for _, lr := range sl.GetLogRecords() {
-							if jsonOutput {
-								printLogRecordJSON(svcName, lr)
-							} else {
-								printLogRecord(svcName, lr)
-							}
-						}
+				telemetry.VisitRawLogs(resp, func(resource *resourcepb.Resource, record *logspb.LogRecord) {
+					svcName := resourceServiceName(resource)
+					if jsonOutput {
+						printLogRecordJSON(svcName, record)
+					} else {
+						printLogRecord(svcName, record)
 					}
-				}
+				})
 			}, func(message string) { cliLogln("%s", message) }, []time.Duration{time.Second, 2 * time.Second})
 			if err != nil {
 				return err
