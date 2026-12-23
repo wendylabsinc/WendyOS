@@ -141,6 +141,21 @@ func TestRollbackShowsAndSignsTheRestoredRevision(t *testing.T) {
 	}
 }
 
+func TestRollbackWithoutSecretsReusesInstructionsWithoutReadingStatus(t *testing.T) {
+	op, fake, _, _ := deployedFixture(t)
+	ctx := context.Background()
+	if err := runUpdate(ctx, op, "sh.wendy.example", "line-3", changeFlags{keepTrying: "7d", yes: true}, io.Discard, false); err != nil {
+		t.Fatal(err)
+	}
+	fake.report = func(*cloudpb.AssetApp) { t.Error("rollback requested device status") }
+	if err := runRollback(ctx, op, "sh.wendy.example", "line-3", changeFlags{to: 1, yes: true}, io.Discard, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.assigned) != 1 {
+		t.Fatalf("expected only the original instruction, got %d", len(fake.assigned))
+	}
+}
+
 // Remove sends each device a terminal removal at the maximum revision.
 func TestRemoveSignsTerminalRemovals(t *testing.T) {
 	op, fake, _, depID := deployedFixture(t)

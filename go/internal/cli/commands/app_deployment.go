@@ -606,7 +606,6 @@ func (op *registryOp) resumeTarget(ctx context.Context, appID, name string, say 
 // change records one revision (method with req), checks that cloud recorded
 // what was asked (want), and signs the statements: get receives the
 // deployment, drop leaves it. A new release is sealed under a new key.
-// Every device in get must be asked for, unless it already has the content.
 // validity is the keep-trying time shown in the review, 0 for the stated default.
 func (op *registryOp) change(ctx context.Context, d *cloudpb.Deployment, newRel *cloudpb.AppRelease, get, drop []string, moves map[string]string, secrets []deploySecret,
 	validity time.Duration, method string, req proto.Message, want func(*cloudpb.Deployment) bool, say func(string, ...any),
@@ -654,7 +653,10 @@ func (op *registryOp) change(ctx context.Context, d *cloudpb.Deployment, newRel 
 		conf.kd.validity, conf.kd.secrets = validity, secrets
 	}
 	conf.must = maps.Clone(conf.remove)
-	maps.Copy(conf.must, uris(op.org, get))
+	// Rollbacks without secrets can reuse instructions even when the caller lacks app:list.
+	if method != cloudpb.DeploymentService_RollbackDeployment_FullMethodName || len(d.GetSecrets())+len(conf.d.GetSecrets()) > 0 {
+		maps.Copy(conf.must, uris(op.org, get))
+	}
 	if err := op.signPending(ctx, conf, resp.GetToSign(), resp.GetNextPageToken()); err != nil {
 		say("Some devices did not get their instruction: %v", err)
 		say("Send them later with: wendy app deployment resume %s/%s", d.GetAppId(), d.GetName())
