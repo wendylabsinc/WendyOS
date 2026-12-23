@@ -10,14 +10,16 @@ import (
 
 func TestManagerSparseBackupWithTwoSilentArrivals(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		running bool
-		phase   time.Duration
+		name              string
+		running, together bool
+		phase             time.Duration
 	}{
-		{"opening", false, 1250 * time.Millisecond},
-		{"playing", true, 1250 * time.Millisecond},
-		{"earlier", false, time.Second},
-		{"later", true, 1400 * time.Millisecond},
+		{"opening", false, false, 1250 * time.Millisecond},
+		{"playing", true, false, 1250 * time.Millisecond},
+		{"earlier", false, false, time.Second},
+		{"later", true, false, 1400 * time.Millisecond},
+		{"announced together", false, true, 1450 * time.Millisecond},
+		{"announced together while playing", true, true, 1450 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -27,13 +29,18 @@ func TestManagerSparseBackupWithTwoSilentArrivals(t *testing.T) {
 				f.announce(old, live)
 				view := f.open(t.Context())
 				join := 10 * time.Second
+				if tc.together {
+					join = 11 * time.Second
+				}
 				if tc.running {
 					defer f.streamBeforeSilence(t, old, view)()
 					join = 6 * time.Second
 				}
 				before := f.writer.frames
 				time.Sleep(join - time.Second)
-				f.announce(old, live, b)
+				if !tc.together {
+					f.announce(old, live, b)
+				}
 				time.Sleep(time.Second)
 				f.announce(old, live, b, c)
 				// The first packet can arrive while the writer is not

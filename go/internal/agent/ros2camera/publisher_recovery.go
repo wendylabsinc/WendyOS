@@ -81,22 +81,24 @@ func (m *Manager) syncRecoveryLocked(cam *cameraState, matches []rtps.GUID) {
 		backingOff := r.candidate == nil && r.attempts > 0
 		r.writers = matches
 		r.resetPass()
-		// If discovery adds one alternative while another is already
-		// listening, either may provide the next usable picture. Keep
-		// both within the existing two-reader limit. On subscribe
-		// failure preserve the normal retry and rotation path below.
-		if len(matches) == 3 && r.candidate != nil && r.overlap == nil {
+		// When the sole backup is listening, new writers can be
+		// announced together or in separate snapshots. Fill the second
+		// slot in either case. Preserve an existing rotation unless all
+		// backups now fit in the two slots.
+		if r.candidate != nil && r.overlap == nil && len(matches) > 2 &&
+			(r.timer == nil || len(matches) == 3) {
 			for _, guid := range matches {
-				if guid == cam.endpoint.GUID || guid == r.candidate.GUID {
-					continue
+				if guid != cam.endpoint.GUID && guid != r.candidate.GUID {
+					r.overlap = m.subscribeTrialLocked(cam, guid)
+					break
 				}
-				if r.overlap = m.subscribeTrialLocked(cam, guid); r.overlap != nil {
-					if r.timer != nil {
-						r.timer.Stop()
-						r.timer = nil
-					}
-					return
+			}
+			if r.overlap != nil && len(matches) == 3 {
+				if r.timer != nil {
+					r.timer.Stop()
+					r.timer = nil
 				}
+				return
 			}
 		}
 		if r.overlap != nil && len(matches) > 3 {
