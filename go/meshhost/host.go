@@ -35,8 +35,11 @@ func SetActive(ctx context.Context, active bool) error {
 	return sessionbroker.SetEmbeddedActive(ctx, active)
 }
 
-// SetVPNOwned retains the embedded broker for an active VPN when its
-// containing app is suspended.
+// SetVPNOwned(ctx, true) drains the app's embedded broker. Wait for it to
+// return successfully before starting a separate VPN owner. The app cannot
+// start sessions while the VPN owns the broker, even in the foreground.
+// After the VPN stops, SetVPNOwned(ctx, false) allows new sessions only
+// when the app is active.
 func SetVPNOwned(ctx context.Context, owned bool) error {
 	return sessionbroker.SetEmbeddedVPNOwned(ctx, owned)
 }

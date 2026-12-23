@@ -6,6 +6,11 @@ on:
     paths:
       - 'go/android/**'
       - 'go/macos/backend/**'
+      - 'go/enrollment/**'
+      - 'go/mesh/**'
+      - 'go/meshappstream/**'
+      - 'go/meshhost/**'
+      - 'go/nearbysetup/**'
       - 'go/vpn/**'
       - 'go/internal/agent/acmeenroll/**'
       - 'go/internal/agent/bleprovider/**'
@@ -52,6 +57,11 @@ on:
     paths:
       - 'go/android/**'
       - 'go/macos/backend/**'
+      - 'go/enrollment/**'
+      - 'go/mesh/**'
+      - 'go/meshappstream/**'
+      - 'go/meshhost/**'
+      - 'go/nearbysetup/**'
       - 'go/vpn/**'
       - 'go/internal/agent/acmeenroll/**'
       - 'go/internal/agent/bleprovider/**'

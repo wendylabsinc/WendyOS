@@ -100,7 +100,7 @@ hidden helper's existing base64 process-launch recipe is non-secret local proces
 metadata, not a mesh packet.
 
 For commands, device selection and supported operations, see the
-[CLI mesh guide](../assets/docs/development/local-mesh-radio.md).
+[CLI mesh guide](../../cli/assets/docs/development/local-mesh-radio.md).
 Tests in this package cover ownership, reconnect, forwarding, bounded inventories
 and stream lifecycle; hardware-specific behavior still depends on the host and
 selected radio. Windows TCP and named-pipe support builds, but this does not

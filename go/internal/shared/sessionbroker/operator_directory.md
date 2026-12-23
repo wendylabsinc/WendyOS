@@ -51,4 +51,4 @@ applying the public inventory budget, so unrelated services cannot hide a
 retained target's declared port.
 
 For user commands, see the
-[CLI mesh guide](../assets/docs/development/local-mesh-radio.md).
+[CLI mesh guide](../../cli/assets/docs/development/local-mesh-radio.md).
