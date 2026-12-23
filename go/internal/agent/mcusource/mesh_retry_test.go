@@ -346,6 +346,12 @@ func TestMeshRetrySlowStart(t *testing.T) {
 	// Leave the end marker intact, losing only the last 11 bytes of the scan.
 	cut5K := cut(progressive, len(progressive)-2-11)
 	separate, missingCr := separateScanRetryJPEG(t)
+	// The native feed needs DecodeConfig. Conditioning tables between
+	// scans are harmless, but before SOF they hide the dimensions from it.
+	unreadable := slices.Concat(separate[:2], []byte{0xff, 0xcc, 0, 6, 0, 0x10, 0x10, 5}, separate[2:])
+	if _, err := jpeg.DecodeConfig(bytes.NewReader(unreadable)); err == nil {
+		t.Fatal("expected a header the native feed cannot read")
+	}
 	// A damaged JFIF marker can look like an unsupported frame header.
 	// All of the original scans and the end marker are still intact.
 	badHeader := slices.Concat(progressive[:2], []byte{0xff, 0xc3, 0, 16, 'J', 'F', 'I', 'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0}, progressive[2:])
@@ -370,6 +376,7 @@ func TestMeshRetrySlowStart(t *testing.T) {
 		{name: "4000x3000 good frame after a cut scan", picture: color, damaged: cut(color, len(color)/2), transient: true, setup: 33 * time.Second, by: ordinary + time.Second},
 		{name: "4000x3000 cut scan then silence", picture: color, damaged: cut(color, len(color)/2), setup: 33 * time.Second, by: 126 * time.Second},
 		{name: "4096x2304 understated cut scan then silence", picture: wide, understated: true, damaged: cut(wide, len(wide)/2), setup: 33 * time.Second, by: 126 * time.Second},
+		{name: "5K unreadable dimensions", picture: separate, damaged: unreadable, setup: 33 * time.Second, by: 126 * time.Second, wantDials: retry},
 		{name: "5K repeated corrupt headers", picture: progressive, damaged: badHeader, repeat: true, setup: 33 * time.Second, by: 126 * time.Second, wantDials: retry},
 		{name: "5K missing final color scan", picture: separate, damaged: missingCr, setup: 33 * time.Second, by: 126 * time.Second, wantDials: retry},
 		{name: "5K repeated cut scans", picture: progressive, damaged: cut5K, repeat: true, setup: 33 * time.Second, by: 126 * time.Second, wantDials: retry},

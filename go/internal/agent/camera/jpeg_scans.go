@@ -19,15 +19,25 @@ func JPEGScanBufferBytes(width, height int) int64 {
 // still check every scan before using the picture.
 func JPEGScanDimensions(data []byte) (width, height int) {
 	var v scanVerifier
+	var sawScan, unsupportedHeader bool
 	_, ok := jpegFrameInBuffer(data, func(marker byte, h, _ []byte) {
 		switch marker {
+		case jpegStartOfScan:
+			sawScan = true
+		case jpegArithmeticConditioning, jpegNumberOfLines:
+			// This fallback is for sampling layouts only. If DecodeConfig
+			// failed on an optional header, the native feed cannot read the
+			// dimensions either. Later segments do not affect that check.
+			if !sawScan {
+				unsupportedHeader = true
+			}
 		case jpegBaseline, jpegExtended, jpegProgressive:
 			if v.frame(marker, h) && (v.count == 1 || v.count == 3) {
 				width, height = v.width, v.height
 			}
 		}
 	})
-	if !ok {
+	if !ok || unsupportedHeader {
 		return 0, 0
 	}
 	return width, height
