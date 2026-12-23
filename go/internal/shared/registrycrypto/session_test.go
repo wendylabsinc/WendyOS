@@ -473,3 +473,15 @@ func hasCode(err error, code string) bool {
 	var r *Refusal
 	return errors.As(err, &r) && r.Code == code
 }
+
+func TestLTEStatusIncludesRevokedReadersBeforeFirstReport(t *testing.T) {
+	resp := &cloudpbv2.GetLteModemResponse{RevokedReaderKeyIds: []string{"revoked"}}
+	got, err := ReadLTEStatus(resp, nil, "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(got)
+	if err != nil || got.Verified || !strings.Contains(string(raw), `"revokedReaderKeyIds":["revoked"]`) {
+		t.Fatalf("pending status: %s, %v", raw, err)
+	}
+}

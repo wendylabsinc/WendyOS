@@ -246,17 +246,17 @@ func TestLTEVectorsRotation(t *testing.T) {
 					revision++
 					_, err = s.ApplyIntent(lteIntent, revision, nil, lteGrant, []byte("readers"), true)
 				case "learn":
-					_, err = s.LearnModem(lteIntent, gen(st, "generation"), []byte(str(st, "modem")), st["replace"].(bool), nil)
+					_, err = s.LearnModem(t.Context(), lteIntent, gen(st, "generation"), []byte(str(st, "modem")), st["replace"].(bool), nil)
 				case "begin":
-					err = s.BeginRotation(lteIntent, gen(st, "generation"), str(st, "rotation_id"), []byte(str(st, "password")), []byte("FACTORY"))
+					err = s.BeginRotation(t.Context(), lteIntent, gen(st, "generation"), str(st, "rotation_id"), []byte(str(st, "password")), []byte("FACTORY"))
 				case "finish":
-					err = s.FinishRotation(lteIntent, gen(st, "generation"), str(st, "rotation_id"), str(st, "outcome") == "committed", []byte(str(st, "logged_in_modem")))
+					err = s.FinishRotation(t.Context(), lteIntent, gen(st, "generation"), str(st, "rotation_id"), str(st, "outcome") == "committed", []byte(str(st, "logged_in_modem")))
 				case "report_state":
 					state := states[str(st, "state")]
 					if state == 0 {
 						t.Fatalf("step %d: state %v", i, st["state"])
 					}
-					err = s.ReportState(lteIntent, gen(st, "generation"), state, []byte(str(st, "logged_in_modem")))
+					err = s.ReportState(t.Context(), lteIntent, gen(st, "generation"), state, []byte(str(st, "logged_in_modem")))
 				default:
 					t.Fatalf("step %d: op %v", i, st["op"])
 				}

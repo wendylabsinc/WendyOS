@@ -277,19 +277,19 @@ func TestLTEStoreRotationVectors(t *testing.T) {
 				var err error
 				switch step.op {
 				case "learn":
-					_, err = s.LearnModem(lteIntent, step.gen, []byte(step.modem), step.replace, nil)
+					_, err = s.LearnModem(t.Context(), lteIntent, step.gen, []byte(step.modem), step.replace, nil)
 				case "begin":
-					err = s.BeginRotation(lteIntent, step.gen, step.id, []byte(step.pw), []byte(lteFactory))
+					err = s.BeginRotation(t.Context(), lteIntent, step.gen, step.id, []byte(step.pw), []byte(lteFactory))
 				case "commit", "abandon":
 					login := []byte(step.login)
 					if step.login == "" {
 						login = s.State().Modem
 					}
-					err = s.FinishRotation(lteIntent, step.gen, step.id, step.op == "commit", login)
+					err = s.FinishRotation(t.Context(), lteIntent, step.gen, step.id, step.op == "commit", login)
 				case "factory":
-					err = s.ReportState(lteIntent, step.gen, LTEModemFactory, nil)
+					err = s.ReportState(t.Context(), lteIntent, step.gen, LTEModemFactory, nil)
 				case "mismatch":
-					err = s.ReportState(lteIntent, step.gen, LTEModemMismatch, nil)
+					err = s.ReportState(t.Context(), lteIntent, step.gen, LTEModemMismatch, nil)
 				case "replace":
 					_, err = s.ApplyIntent(lteIntent, s.State().Revision+1, nil, lteGrant, []byte("readers-1"), true)
 				case "remove":
@@ -422,7 +422,7 @@ func TestLTEStoreReportQueue(t *testing.T) {
 
 	// Newer work while report 1 is in flight: report 1's answer clears only
 	// report 1, never the newer work or its report.
-	if _, err := s.LearnModem(lteIntent, 0, []byte("A"), false, nil); err != nil {
+	if _, err := s.LearnModem(t.Context(), lteIntent, 0, []byte("A"), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	b2, st, owed := s.NextReport()
@@ -446,14 +446,14 @@ func TestLTEStoreReportQueue(t *testing.T) {
 	}
 	// A basis the state moved past is refused.
 	b3, _, _ := s.NextReport()
-	if err := s.ReportState(lteIntent, 1, LTEModemMismatch, nil); err != nil {
+	if err := s.ReportState(t.Context(), lteIntent, 1, LTEModemMismatch, nil); err != nil {
 		t.Fatal(err)
 	}
 	if b3.IntentID != "" {
 		t.Fatal("no work was owed")
 	}
 	b3, _, _ = s.NextReport()
-	if err := s.ReportState(lteIntent, 1, LTEModemNotFound, nil); err != nil {
+	if err := s.ReportState(t.Context(), lteIntent, 1, LTEModemNotFound, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.QueueReport(b3, []byte("sealed-3")); !errors.Is(err, ErrLTEPrecondition) {
@@ -483,7 +483,7 @@ func TestLTEStoreReportQueue(t *testing.T) {
 func TestLTEStoreRemovalFencesReports(t *testing.T) {
 	dir := t.TempDir()
 	s := lteBound(t, dir)
-	if _, err := s.LearnModem(lteIntent, 0, []byte("A"), false, nil); err != nil {
+	if _, err := s.LearnModem(t.Context(), lteIntent, 0, []byte("A"), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	old := lteQueue(t, s, "sealed-1")
@@ -539,7 +539,7 @@ func TestLTEStoreProcessCrash(t *testing.T) {
 	for _, phase := range []string{"before:1", "after:1", "before:2", "after:2"} {
 		t.Run(phase, func(t *testing.T) {
 			dir := t.TempDir()
-			if _, err := lteBound(t, dir).LearnModem(lteIntent, 0, []byte("A"), false, nil); err != nil {
+			if _, err := lteBound(t, dir).LearnModem(t.Context(), lteIntent, 0, []byte("A"), false, nil); err != nil {
 				t.Fatal(err)
 			}
 			for _, action := range []string{"crash", "verify"} {
@@ -570,7 +570,7 @@ func runLTECrashChild(t *testing.T, dir, phase, action string) {
 		s := lteReopen(t, dir)
 		if p := s.State().Pending; p != nil {
 			// The LTE service logs in afresh to modem A and finishes.
-			if err := s.FinishRotation(lteIntent, 1, p.RotationID, modemTookNext, []byte("A")); err != nil {
+			if err := s.FinishRotation(t.Context(), lteIntent, 1, p.RotationID, modemTookNext, []byte("A")); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -602,10 +602,10 @@ func runLTECrashChild(t *testing.T, dir, phase, action string) {
 		return nil
 	}
 	s := lteReopen(t, dir)
-	if err := s.BeginRotation(lteIntent, 1, "r1", []byte(lteNext), nil); err != nil {
+	if err := s.BeginRotation(t.Context(), lteIntent, 1, "r1", []byte(lteNext), nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.FinishRotation(lteIntent, 1, "r1", true, []byte("A")); err != nil {
+	if err := s.FinishRotation(t.Context(), lteIntent, 1, "r1", true, []byte("A")); err != nil {
 		t.Fatal(err)
 	}
 	t.Fatal("child did not crash")
@@ -614,40 +614,40 @@ func runLTECrashChild(t *testing.T, dir, phase, action string) {
 func TestLTEStoreFinishedRotationsClearWithTheGeneration(t *testing.T) {
 	dir := t.TempDir()
 	s := lteBound(t, dir)
-	if _, err := s.LearnModem(lteIntent, 0, []byte("A"), false, nil); err != nil {
+	if _, err := s.LearnModem(t.Context(), lteIntent, 0, []byte("A"), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 3 {
 		id := fmt.Sprintf("r%d", i)
-		if err := s.BeginRotation(lteIntent, 1, id, []byte("P"+id), nil); err != nil {
+		if err := s.BeginRotation(t.Context(), lteIntent, 1, id, []byte("P"+id), nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.FinishRotation(lteIntent, 1, id, i%2 == 0, []byte("A")); err != nil {
+		if err := s.FinishRotation(t.Context(), lteIntent, 1, id, i%2 == 0, []byte("A")); err != nil {
 			t.Fatal(err)
 		}
 	}
 	s = lteReopen(t, dir)
 	// Only the last finished rotation is a retry; an older one is refused.
-	if err := s.FinishRotation(lteIntent, 1, "r2", true, []byte("A")); err != nil {
+	if err := s.FinishRotation(t.Context(), lteIntent, 1, "r2", true, []byte("A")); err != nil {
 		t.Fatalf("retry of the last finish: %v", err)
 	}
-	if err := s.FinishRotation(lteIntent, 1, "r0", true, []byte("A")); !errors.Is(err, ErrLTEPrecondition) {
+	if err := s.FinishRotation(t.Context(), lteIntent, 1, "r0", true, []byte("A")); !errors.Is(err, ErrLTEPrecondition) {
 		t.Fatalf("finish of an older finished rotation: %v", err)
 	}
-	if err := s.BeginRotation(lteIntent, 1, "r0", []byte("Pnew"), nil); !errors.Is(err, ErrLTEInvalid) {
+	if err := s.BeginRotation(t.Context(), lteIntent, 1, "r0", []byte("Pnew"), nil); !errors.Is(err, ErrLTEInvalid) {
 		t.Fatalf("finished r0 reopened: %v", err)
 	}
-	gen, err := s.LearnModem(lteIntent, 1, []byte("B"), true, nil)
+	gen, err := s.LearnModem(t.Context(), lteIntent, 1, []byte("B"), true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.BeginRotation(lteIntent, 1, "r0", []byte("Pnew"), nil); !errors.Is(err, ErrLTEPrecondition) {
+	if err := s.BeginRotation(t.Context(), lteIntent, 1, "r0", []byte("Pnew"), nil); !errors.Is(err, ErrLTEPrecondition) {
 		t.Fatalf("old generation's begin accepted: %v", err)
 	}
 	if c := lteReopen(t, dir).State(); len(c.Finished) != 0 || c.LastFinished != "" {
 		t.Fatalf("new generation remembers %d rotations, last %q", len(c.Finished), c.LastFinished)
 	}
-	if err := s.BeginRotation(lteIntent, gen, "r-new", []byte("Pnew"), nil); err != nil {
+	if err := s.BeginRotation(t.Context(), lteIntent, gen, "r-new", []byte("Pnew"), nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -656,7 +656,7 @@ func TestLTEFactoryStatusPreservesReplacementUntilConfirmedRotation(t *testing.T
 	s := lteBound(t, t.TempDir())
 	learn := func(generation uint32, modem string) uint32 {
 		t.Helper()
-		gen, err := s.LearnModem(lteIntent, generation, []byte(modem), false, nil)
+		gen, err := s.LearnModem(t.Context(), lteIntent, generation, []byte(modem), false, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -664,10 +664,10 @@ func TestLTEFactoryStatusPreservesReplacementUntilConfirmedRotation(t *testing.T
 	}
 	rotate := func(gen uint32, modem, password string) {
 		t.Helper()
-		if err := s.BeginRotation(lteIntent, gen, "rotation", []byte(password), nil); err != nil {
+		if err := s.BeginRotation(t.Context(), lteIntent, gen, "rotation", []byte(password), nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.FinishRotation(lteIntent, gen, "rotation", true, []byte(modem)); err != nil {
+		if err := s.FinishRotation(t.Context(), lteIntent, gen, "rotation", true, []byte(modem)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -677,14 +677,14 @@ func TestLTEFactoryStatusPreservesReplacementUntilConfirmedRotation(t *testing.T
 		t.Fatal(err)
 	}
 	gen = learn(gen+1, "B")
-	if err := s.ReportState(lteIntent, gen, LTEModemFactory, nil); err != nil {
+	if err := s.ReportState(t.Context(), lteIntent, gen, LTEModemFactory, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.State().ModemState; got != LTEModemReplaced {
 		t.Fatalf("factory login after replacement reported %v", got)
 	}
 	rotate(gen, "B", "second")
-	if err := s.ReportState(lteIntent, gen, LTEModemFactory, nil); err != nil {
+	if err := s.ReportState(t.Context(), lteIntent, gen, LTEModemFactory, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.State().ModemState; got != LTEModemFactory {

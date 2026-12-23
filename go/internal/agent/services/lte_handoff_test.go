@@ -159,7 +159,7 @@ func TestLTEHandoffIdleWatcherDoesNotBlockSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A 12 KB identity, then changes nobody reads: the window fills.
-	if _, err := s.LearnModem(lteIntent, 0, bytes.Repeat([]byte("X"), 12000), false, nil); err != nil {
+	if _, err := s.LearnModem(t.Context(), lteIntent, 0, bytes.Repeat([]byte("X"), 12000), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 32 {
@@ -167,7 +167,7 @@ func TestLTEHandoffIdleWatcherDoesNotBlockSwitch(t *testing.T) {
 		if i%2 == 1 {
 			state = LTEModemFactory
 		}
-		if err := s.ReportState(lteIntent, 1, state, nil); err != nil {
+		if err := s.ReportState(t.Context(), lteIntent, 1, state, nil); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(3 * time.Millisecond)
@@ -230,16 +230,16 @@ func TestLTEHandoffReconnect(t *testing.T) {
 	lte, r := lteTestReporter(t, dir, &lteFakeCloud{})
 	s := lteEnroll(t, dir, lteDeviceA, lte, r)
 	modem := []byte("A")
-	if _, err := s.LearnModem(lteIntent, 0, modem, false, nil); err != nil {
+	if _, err := s.LearnModem(t.Context(), lteIntent, 0, modem, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.BeginRotation(lteIntent, 1, "r1", []byte("P1"), nil); err != nil {
+	if err := s.BeginRotation(t.Context(), lteIntent, 1, "r1", []byte("P1"), nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.FinishRotation(lteIntent, 1, "r1", true, modem); err != nil {
+	if err := s.FinishRotation(t.Context(), lteIntent, 1, "r1", true, modem); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ReportState(lteIntent, 1, LTEModemNotFound, nil); err != nil {
+	if err := s.ReportState(t.Context(), lteIntent, 1, LTEModemNotFound, nil); err != nil {
 		t.Fatal(err)
 	}
 	lteQueue(t, s, "missing")
