@@ -1769,7 +1769,8 @@ func updateAgentTo(ctx context.Context, conn *grpcclient.AgentConnection, versio
 	agentVer := versionResp.GetVersion()
 	fmt.Printf("Updating agent: %s → %s\n", agentVer, latestVer)
 	sha, err := performAgentUpdateFn(ctx, conn, versionResp.GetOs(), versionResp.GetCpuArchitecture(), nightly)
-	if err != nil {
+	unconfirmed := errors.Is(err, errAgentUpdateUnconfirmed)
+	if err != nil && !unconfirmed {
 		var refused *agentCheckRefusedError
 		var paused *agentUpdatesPausedError
 		if errors.As(err, &refused) || errors.As(err, &paused) {
@@ -1783,6 +1784,21 @@ func updateAgentTo(ctx context.Context, conn *grpcclient.AgentConnection, versio
 	fmt.Println("Waiting for agent to restart...")
 	reconnect := func(ctx context.Context) (*grpcclient.AgentConnection, error) {
 		return reconnectAgentAfterRestart(ctx, conn)
+	}
+	if unconfirmed {
+		// A restart can race the upload acknowledgement. Check the supervisor
+		// verdict or, on older agents, the running binary before continuing.
+		verdict, next, verifyErr := awaitAgentVerdict(ctx, nil, reconnect, sha, announceAgentCheck(os.Stdout))
+		if verifyErr == nil && !verdict.Supervised {
+			_, verifyErr = verifyAgentAfterUpdate(ctx, next.AgentService, sha, latestVer, agentVerifyWaitOptions{Timeout: agentRestartTimeoutForConn(next, versionResp.GetOs())})
+		}
+		if verifyErr != nil {
+			if next != nil {
+				next.Close()
+			}
+			return nil, fmt.Errorf("could not confirm the agent update after losing the upload acknowledgement: %w", verifyErr)
+		}
+		return next, nil
 	}
 	// The OS update must not start while the new agent is on trial.
 	return confirmAgentAfterRestart(ctx, versionResp.GetSupervision() != nil, reconnect, sha, os.Stdout)
@@ -1819,7 +1835,7 @@ func takeAgentBackToRelease(ctx context.Context, prior *grpcclient.AgentConnecti
 		next.Close()
 	}
 	if err != nil {
-		fmt.Printf("The OS is back on the release, but the device kept agent %s: %v\n", ver.GetVersion(), err)
+		fmt.Printf("The OS is back on the release, but the agent update outcome is unknown: %v\n", err)
 	}
 }
 

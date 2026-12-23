@@ -157,8 +157,8 @@ func TestAFailedAgentTakeBackDoesNotFailTheUpdate(t *testing.T) {
 		}
 		device := &prImageDevice{agentVersion: "2026.12.19-212814", running: channelNightly, image: channelRelease, osVersion: "WendyOS-" + channelRelease}
 		out, err := runPRUpdate(t, device, cmd.newCmd, cmd.args...)
-		if err != nil || !strings.Contains(out, "kept agent 2026.12.19-212814") {
-			t.Fatalf("error = %v, want success and a warning that the agent stays\n%s", err, out)
+		if err != nil || !strings.Contains(out, "agent update outcome is unknown") {
+			t.Fatalf("error = %v, want success and a warning that the agent outcome is unknown\n%s", err, out)
 		}
 	}
 }
@@ -244,6 +244,31 @@ func TestReturnToReleasePreservesStableAndUnknownAgents(t *testing.T) {
 			out, err := runPRUpdate(t, device, newOSUpdateCmd)
 			if err != nil || !device.updated || called {
 				t.Fatalf("err=%v updated=%v downgrade=%v\n%s", err, device.updated, called, out)
+			}
+		})
+	}
+}
+
+func TestReleaseAgentLostAcknowledgement(t *testing.T) {
+	for _, landed := range []bool{false, true} {
+		t.Run(fmt.Sprint(landed), func(t *testing.T) {
+			serveChannelManifest(t)
+			device := &prImageDevice{agentVersion: "2026.12.19-212814", running: channelNightly, image: channelRelease, osVersion: "WendyOS-" + channelRelease}
+			old := performAgentUpdateFn
+			t.Cleanup(func() { performAgentUpdateFn = old })
+			called := false
+			performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
+				called = true
+				if landed {
+					device.mu.Lock()
+					device.agent = "new-sha"
+					device.mu.Unlock()
+				}
+				return "new-sha", errAgentUpdateUnconfirmed
+			}
+			out, err := runPRUpdate(t, device, newOSUpdateCmd)
+			if err != nil || !called || strings.Contains(out, "agent update outcome is unknown") == landed || strings.Contains(out, "kept agent") {
+				t.Fatalf("err=%v landed=%v\n%s", err, landed, out)
 			}
 		})
 	}
