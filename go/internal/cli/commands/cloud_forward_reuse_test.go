@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudtransport"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/relaypb"
@@ -45,21 +46,31 @@ func TestCloudTunnelForwardReusesAuthorizationConnection(t *testing.T) {
 	asset := &cloudpbv2.Asset{Id: id}
 	d := cloudDiscoveryDevice{cloudAssetMetadata: asset, v2: asset, key: id}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	ready := make(chan net.Addr, 1)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	failures := make(chan error, 2)
 	served := make(chan error, 1)
 	go func() {
-		served <- d.serveTunnelForward(ctx, ln, nil, auth, 3000, func(err error) { failures <- err }, nil)
+		served <- cliCloudTransport().Forward(ctx, auth, d.transportAsset(), cloudtransport.ForwardOptions{
+			RemotePort: 3000,
+			Ready:      func(addr net.Addr) { ready <- addr },
+			DialFailed: func(err error) { failures <- err },
+		})
 	}()
 
+	var listenAddr string
+	select {
+	case addr := <-ready:
+		listenAddr = addr.String()
+	case err := <-served:
+		t.Fatalf("forwarding failed before listening: %v", err)
+	case <-ctx.Done():
+		t.Fatal("forwarding did not start")
+	}
 	var address string
 	for i := range 2 {
-		local, err := net.Dial("tcp", ln.Addr().String())
+		local, err := net.Dial("tcp", listenAddr)
 		if err != nil {
 			t.Fatal(err)
 		}

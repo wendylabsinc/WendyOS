@@ -1,4 +1,4 @@
-package commands
+package cloudtransport
 
 import (
 	"context"
@@ -12,14 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/net/http2"
-	"google.golang.org/grpc"
-
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
+	"golang.org/x/net/http2"
+	"google.golang.org/grpc"
 )
 
 // fakeMuxTunnel is one multiplexed tunnel served as the agent serves it after
@@ -79,7 +78,9 @@ func startForward(t *testing.T, dial func(context.Context) (net.Conn, error)) st
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	served := make(chan error, 1)
-	go func() { served <- serveTCPForward(ctx, ln, dial, func(err error) { t.Errorf("forwarded connection failed: %v", err) }, nil) }()
+	go func() {
+		served <- serveTCPForward(ctx, ln, dial, func(err error) { t.Errorf("forwarded connection failed: %v", err) }, nil)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-served; err != nil {
@@ -214,7 +215,9 @@ func TestCloudTunnelForwardRenewsInBackground(t *testing.T) {
 }
 
 // oldAgent answers GetAgentVersion without TCPMuxFeature.
-type oldAgent struct{ agentpb.WendyAgentServiceClient }
+type oldAgent struct {
+	agentpb.WendyAgentServiceClient
+}
 
 func (oldAgent) GetAgentVersion(context.Context, *agentpb.GetAgentVersionRequest, ...grpc.CallOption) (*agentpb.GetAgentVersionResponse, error) {
 	return &agentpb.GetAgentVersionResponse{Featureset: []string{cloudrelay.TCPHalfCloseFeature}}, nil
@@ -237,15 +240,15 @@ func TestCloudTunnelForwardFallsBackForOldAgent(t *testing.T) {
 			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
 		}
 	}()
-	id := "00000000-0000-4000-8000-000000000042"
+	id := "00000000-0000-4000-8000-000000000001"
 	asset := &cloudpbv2.Asset{Id: id}
-	d := cloudDiscoveryDevice{cloudAssetMetadata: asset, v2: asset, key: id}
+	d := Asset{V2: asset}
 	agent := &grpcclient.AgentConnection{AgentService: oldAgent{}}
 	var openErr error
 	var fallbacks atomic.Int32
 	mux := &forwardMux{
 		open: func() (*cloudrelay.MuxClient, error) {
-			c, err := d.openForwardMux(t.Context(), &config.AuthConfig{}, agent, 3000)
+			c, err := (Client{}).openForwardMux(t.Context(), d, &config.AuthConfig{}, agent, 3000)
 			openErr = err
 			return c, err
 		},
@@ -270,7 +273,9 @@ func TestCloudTunnelForwardFallsBackForOldAgent(t *testing.T) {
 
 // slowAgent's support check times out, as it can while the management channel
 // is still opening.
-type slowAgent struct{ agentpb.WendyAgentServiceClient }
+type slowAgent struct {
+	agentpb.WendyAgentServiceClient
+}
 
 func (slowAgent) GetAgentVersion(context.Context, *agentpb.GetAgentVersionRequest, ...grpc.CallOption) (*agentpb.GetAgentVersionResponse, error) {
 	return nil, context.DeadlineExceeded
@@ -279,15 +284,15 @@ func (slowAgent) GetAgentVersion(context.Context, *agentpb.GetAgentVersionReques
 // A support check that times out falls back for that connection only; the
 // next connection checks again instead of falling back for a minute.
 func TestCloudTunnelForwardRechecksAfterProbeTimeout(t *testing.T) {
-	id := "00000000-0000-4000-8000-000000000042"
+	id := "00000000-0000-4000-8000-000000000001"
 	asset := &cloudpbv2.Asset{Id: id}
-	d := cloudDiscoveryDevice{cloudAssetMetadata: asset, v2: asset, key: id}
+	d := Asset{V2: asset}
 	agent := &grpcclient.AgentConnection{AgentService: slowAgent{}}
 	var opens atomic.Int32
 	mux := &forwardMux{
 		open: func() (*cloudrelay.MuxClient, error) {
 			opens.Add(1)
-			return d.openForwardMux(t.Context(), &config.AuthConfig{}, agent, 3000)
+			return (Client{}).openForwardMux(t.Context(), d, &config.AuthConfig{}, agent, 3000)
 		},
 		fallback: func(context.Context) (net.Conn, error) {
 			caller, device := net.Pipe()
