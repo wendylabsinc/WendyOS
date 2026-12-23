@@ -28,6 +28,7 @@ type writerRecovery struct {
 	writers       []rtps.GUID
 	cursor        rtps.GUID
 	firstProbe    rtps.GUID
+	rejected      map[rtps.GUID]bool
 	attempts      int
 	failures      int
 	timer         *time.Timer
@@ -73,6 +74,7 @@ func (m *Manager) syncRecoveryLocked(cam *cameraState, matches []rtps.GUID) {
 	if !slices.Equal(r.writers, matches) {
 		backingOff := r.candidate == nil && r.attempts > 0
 		r.writers = matches
+		r.rejected = nil
 		r.attempts = 0
 		// A probe that was last in line may have the whole remaining
 		// window. Share it with new writers, without extending a probe
@@ -128,6 +130,14 @@ func (m *Manager) rejectProbeFrame(cam *cameraState, key writerKey, err error) {
 	}
 	m.logger.Debug("pausing malformed ROS 2 camera publisher", zap.String("topic", cam.Topic),
 		zap.Stringer("writer", key.guid), zap.Error(err))
+	// Bad traffic must not win another early turn. The ordinary
+	// rotation can still retry after the first pass.
+	if len(r.writers) > 2 && r.attempts < len(r.writers)-1 {
+		if r.rejected == nil {
+			r.rejected = make(map[rtps.GUID]bool)
+		}
+		r.rejected[key.guid] = true
+	}
 	m.unsubscribeCandidateLocked(cam)
 	// A rejected candidate no longer needs its full listening window.
 	// Advance promptly on the first pass, then keep the normal backoff.
@@ -146,6 +156,7 @@ func (m *Manager) watchWriterLocked(cam *cameraState) {
 		return
 	}
 	r.attempts = 0
+	r.rejected = nil
 	if r.candidate == nil && r.timer != nil && r.timer.Stop() {
 		r.timer.Reset(cam.grace)
 		return
@@ -156,6 +167,16 @@ func (m *Manager) watchWriterLocked(cam *cameraState) {
 
 func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 	r := cam.recovery
+	// A writer can start after its turn with no discovery change. During
+	// the last turn of the first pass, use the same timer to check for
+	// sustained new traffic without interrupting a sparse subscription.
+	since := time.Now()
+	r.probeDeadline = since.Add(delay)
+	checkLate := r.candidate != nil && len(r.writers) > 2 && r.attempts == len(r.writers)-1
+	var hint rtps.GUID
+	if checkLate {
+		delay = min(writerProbe, max(minProbeWindow, delay/2))
+	}
 	var timer *time.Timer
 	timer = time.AfterFunc(delay, func() {
 		cam.pumpMu.Lock()
@@ -166,65 +187,90 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 		if cam.recovery != r || r.timer != timer || m.ctx.Err() != nil {
 			return
 		}
+		var late rtps.GUID
+		if left := time.Until(r.probeDeadline); checkLate && left > 0 && r.candidate != nil {
+			active, ok := activeBackup(cam, since)
+			since = time.Now()
+			if !ok || active == r.cursor || active != hint || cam.checkingFrame {
+				// Remember a slow sender between packets. A single stale
+				// packet cannot count twice because since advances.
+				next := min(writerProbe, max(minProbeWindow, left/2))
+				if ok {
+					hint = active
+					if active != r.cursor {
+						next = minProbeWindow
+					}
+				}
+				timer.Reset(min(left, next))
+				return
+			}
+			late = active
+		}
 		r.timer = nil
 		if r.candidate != nil && len(r.writers) == 2 {
 			return // Keep the sole backup listening, even for sparse frames.
 		}
-		m.stopProbeLocked(cam)
-		// Keep our place even if the discovery snapshot changed size.
-		i, found := slices.BinarySearchFunc(r.writers, r.cursor, compareWriters)
-		if found {
-			i++
-		}
-		guid := r.writers[i%len(r.writers)]
-		// Only the first two turns can follow a traffic hint. If the
-		// second jumps ahead, the rotation may wrap past the first
-		// writer before we have tried all the others. Skip it once.
-		firstPass := r.attempts > 0 && r.attempts < len(r.writers)-1
-		for guid == cam.endpoint.GUID || (firstPass && guid == r.firstProbe) {
-			i++
-			guid = r.writers[i%len(r.writers)]
-		}
-		window := r.probeWindow(cam)
-		// The topic reader may already see another writer's packets.
-		// Check at startup and once more for a writer that started later.
-		// A stale hint must still yield to the remaining candidates.
-		if len(r.writers) > 2 && r.attempts < 2 {
-			if active, ok := activeBackup(cam); ok && (r.attempts == 0 || active != r.cursor) {
-				guid = active
-				if r.attempts == 0 {
-					// Give a sparse source extra time, but leave at least
-					// half a probe for the next writer if available.
-					window += min(writerProbe, max(0, window-writerProbe/2))
-				}
-			}
-		}
-		if r.attempts == 0 {
-			r.firstProbe = guid
-		}
-		r.cursor = guid
-		// The reader announcement matches the original DDS topic and type.
-		ep := rtps.Endpoint{GUID: guid, Topic: cam.endpoint.Topic, Type: cam.endpoint.Type}
-		if err := cam.participant.Subscribe(ep); err == nil {
-			r.candidate = &publisherTrial{Endpoint: ep}
-			r.failures = 0
-			m.byWriter[writerKey{cam.participant, ep.GUID}] = cam
-		}
-		if r.candidate == nil || len(r.writers) > 2 {
-			m.scheduleProbeLocked(cam, window)
-			r.attempts++
-		}
+		m.startNextProbeLocked(cam, late)
 	})
 	r.timer = timer
-	r.probeDeadline = time.Now().Add(delay)
+}
+
+func (m *Manager) startNextProbeLocked(cam *cameraState, late rtps.GUID) {
+	r := cam.recovery
+	m.stopProbeLocked(cam)
+	// Keep our place even if the discovery snapshot changed size.
+	i, found := slices.BinarySearchFunc(r.writers, r.cursor, compareWriters)
+	if found {
+		i++
+	}
+	guid := r.writers[i%len(r.writers)]
+	// Only the first two turns can jump during the first pass. If the
+	// second jumps ahead, the rotation may wrap past the first
+	// writer before we have tried all the others. Skip it once.
+	firstPass := r.attempts > 0 && r.attempts < len(r.writers)-1
+	for guid == cam.endpoint.GUID || (firstPass && guid == r.firstProbe) {
+		i++
+		guid = r.writers[i%len(r.writers)]
+	}
+	window := r.probeWindow(cam)
+	// The topic reader may already see another writer's packets.
+	// Check at startup and once more for a writer that started later.
+	// A stale hint must still yield to the remaining candidates.
+	if late != (rtps.GUID{}) {
+		guid = late
+	} else if len(r.writers) > 2 && r.attempts < 2 {
+		if active, ok := activeBackup(cam, cam.lastSuccess); ok && (r.attempts == 0 || active != r.cursor) {
+			guid = active
+			if r.attempts == 0 {
+				// Give a sparse source extra time, but leave at least
+				// half a probe for the next writer if available.
+				window += min(writerProbe, max(0, window-writerProbe/2))
+			}
+		}
+	}
+	if r.attempts == 0 {
+		r.firstProbe = guid
+	}
+	r.cursor = guid
+	// The reader announcement matches the original DDS topic and type.
+	ep := rtps.Endpoint{GUID: guid, Topic: cam.endpoint.Topic, Type: cam.endpoint.Type}
+	if err := cam.participant.Subscribe(ep); err == nil {
+		r.candidate = &publisherTrial{Endpoint: ep}
+		r.failures = 0
+		m.byWriter[writerKey{cam.participant, ep.GUID}] = cam
+	}
+	if r.candidate == nil || len(r.writers) > 2 {
+		r.attempts++
+		m.scheduleProbeLocked(cam, window)
+	}
 }
 
 // Only an unambiguous hint changes the normal rotation order. Seeing a
 // packet is never enough to promote a writer or bypass subscription filters.
-func activeBackup(cam *cameraState) (rtps.GUID, bool) {
+func activeBackup(cam *cameraState, since time.Time) (rtps.GUID, bool) {
 	var active rtps.GUID
 	for _, ep := range cam.participant.Endpoints() {
-		if !ep.LastData.After(cam.lastSuccess) || ep.GUID == cam.endpoint.GUID {
+		if !ep.LastData.After(since) || ep.GUID == cam.endpoint.GUID || cam.recovery.rejected[ep.GUID] {
 			continue
 		}
 		if ep.Topic != cam.endpoint.Topic || ep.Type != cam.endpoint.Type {

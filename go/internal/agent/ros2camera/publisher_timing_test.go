@@ -158,6 +158,17 @@ func TestManagerShortensProbeWhenNewWriterAppears(t *testing.T) {
 	}
 }
 
+func (f *publisherFixture) streamBeforeSilence(t *testing.T, old rtps.Endpoint, view <-chan publisherView) func() {
+	t.Helper()
+	f.publish(old, f.frame)
+	release := f.requireView(t, view)
+	for range 40 {
+		time.Sleep(100 * time.Millisecond)
+		f.publish(old, f.frame)
+	}
+	return release
+}
+
 func TestManagerTriesEveryBackupDespiteStaleTraffic(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
@@ -175,12 +186,7 @@ func TestManagerTriesEveryBackupDespiteStaleTraffic(t *testing.T) {
 				view := f.open(t.Context())
 				deadline := firstFrameTimeout
 				if tc.running {
-					f.publish(old, f.frame)
-					defer f.requireView(t, view)()
-					for range 40 {
-						time.Sleep(100 * time.Millisecond)
-						f.publish(old, f.frame)
-					}
+					defer f.streamBeforeSilence(t, old, view)()
 					deadline = writerIdleLimit
 				}
 				if tc.late {
@@ -212,4 +218,73 @@ func TestManagerTriesEveryBackupDespiteStaleTraffic(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A writer can begin sending after its listening window without a new
+// discovery announcement. Keep a sparse last writer's turn on a lone hint.
+func TestManagerRechecksTrafficBeforeViewerDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		running, singlePacket bool
+		start, interval       time.Duration
+	}{
+		{"opens", false, false, 9100 * time.Millisecond, 100 * time.Millisecond},
+		{"resumes", true, false, 6600 * time.Millisecond, 100 * time.Millisecond},
+		{"slow stream", false, false, 9100 * time.Millisecond, time.Second},
+		{"one packet leaves sparse writer subscribed", false, true, 9100 * time.Millisecond, 100 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, first, last := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+				f := newPublisherFixture(t, old)
+				f.announce(old, first, last)
+				view := f.open(t.Context())
+				deadline := firstFrameTimeout
+				if tc.running {
+					defer f.streamBeforeSilence(t, old, view)()
+					deadline = writerIdleLimit
+				}
+				start, before := time.Now(), f.writer.frames
+				time.Sleep(tc.start)
+				f.checkSubscriptions(t, old, last)
+				live := first
+				if tc.singlePacket {
+					f.publish(first, f.frame)
+					time.Sleep(deadline - time.Since(start) - 100*time.Millisecond)
+					f.checkSubscriptions(t, old, last)
+					live = last
+				}
+				for time.Since(start) < deadline && f.writer.frames == before {
+					f.publish(live, f.frame)
+					if f.writer.frames == before {
+						time.Sleep(tc.interval)
+					}
+				}
+				if f.writer.frames == before {
+					t.Fatalf("no frame by %s", deadline)
+				}
+				if !tc.running {
+					defer f.requireView(t, view)()
+				}
+				f.checkSubscriptions(t, live)
+			})
+		})
+	}
+}
+
+func TestManagerRejectedTrafficCannotCutShortAnotherProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, broken, live := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+		f := newPublisherFixture(t, old)
+		f.announce(old, broken, live)
+		view := f.open(t.Context())
+		for range 74 {
+			time.Sleep(100 * time.Millisecond)
+			f.publish(broken, []byte("bad CDR"))
+		}
+		f.checkSubscriptions(t, old, live)
+		f.publish(live, f.frame)
+		defer f.requireView(t, view)()
+		f.checkSubscriptions(t, live)
+	})
 }
