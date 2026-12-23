@@ -10,7 +10,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 	"github.com/wendylabsinc/wendy/go/internal/shared/mediawrite"
-	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/t234"
+	"github.com/wendylabsinc/wendy/go/internal/shared/partition"
 )
 
 // A Jetson-like image whose `data` partition ships empty, as the WendyOS
@@ -81,7 +81,7 @@ func newStaleTestDrive(t *testing.T, size int64) string {
 // partitions.
 func requireStaleDataCleared(t *testing.T, disk []byte) {
 	t.Helper()
-	headEnd, tailStart := int64(staleDataStart+t234.StaleHeadBytes), int64(staleDataEnd-t234.StaleTailBytes)
+	headEnd, tailStart := int64(staleDataStart+partition.StaleHeadBytes), int64(staleDataEnd-partition.StaleTailBytes)
 	if !isAll(disk[staleDataStart:headEnd], 0) {
 		t.Error("the start of the data partition still holds the old filesystem")
 	}

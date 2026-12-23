@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/t234"
+	diskpart "github.com/wendylabsinc/wendy/go/internal/shared/partition"
 )
 
 // The fixtures are the FileToFlash.txt and the primary GPT image of the
@@ -44,7 +44,7 @@ const (
 // thorStale is what a flash of the 0.20.2 layout must clear whatever the
 // disk's size: the first 8 MiB and the last 2 MiB of each partition
 // FileToFlash.txt has no row for, neighbours merged.
-var thorStale = []t234.Extent{
+var thorStale = []diskpart.Extent{
 	{Start: 20480, End: 8409088},             // recovery, start
 	{Start: 81809408, End: 84692992},         // recovery, end; recovery-dtb, whole
 	{Start: 621563904, End: 629952512},       // A_reserved_on_user, start
@@ -61,9 +61,9 @@ var thorStale = []t234.Extent{
 // thorStaleOn adds what depends on the disk: the last 2 MiB below the backup
 // GPT, where data ends once first boot has grown it, and where the previous
 // installation's data ended too.
-func thorStaleOn(disk int64) []t234.Extent {
+func thorStaleOn(disk int64) []diskpart.Extent {
 	end := disk - thorBackupGPT
-	return append(slices.Clone(thorStale), t234.Extent{Start: end - t234.StaleTailBytes, End: end})
+	return append(slices.Clone(thorStale), diskpart.Extent{Start: end - diskpart.StaleTailBytes, End: end})
 }
 
 // fakeThor stands in for a Thor in its flashing initrd. It keeps what is
@@ -81,13 +81,13 @@ type fakeThor struct {
 	cmds   []string
 	writes []fakeWrite
 	// readZero holds the ranges an md5 check found to read back as zeros.
-	readZero []t234.Extent
+	readZero []diskpart.Extent
 }
 
 type fakeWrite struct {
 	seq    int // index of the command in cmds
 	device string
-	t234.Extent
+	diskpart.Extent
 	zeros bool // every byte written was zero
 }
 
@@ -139,11 +139,11 @@ func (f *fakeThor) Shell(cmd string) (string, error) {
 			f.writes = append(f.writes, fakeWrite{
 				seq:    len(f.cmds) - 1,
 				device: flags["device"],
-				Extent: t234.Extent{Start: start, End: start + int64(len(data))},
+				Extent: diskpart.Extent{Start: start, End: start + int64(len(data))},
 				zeros:  bytes.Count(data, []byte{0}) == len(data),
 			})
 		} else if sum := flags["md5sum"]; sum != "" && sum == zeroSum(size) {
-			f.readZero = append(f.readZero, t234.Extent{Start: start, End: start + size})
+			f.readZero = append(f.readZero, diskpart.Extent{Start: start, End: start + size})
 		}
 	}
 	return "", nil
@@ -155,8 +155,8 @@ func zeroSum(n int64) string {
 }
 
 // cleared returns the ranges of dev that were overwritten with zeros, merged.
-func (f *fakeThor) cleared(dev string) []t234.Extent {
-	var xs []t234.Extent
+func (f *fakeThor) cleared(dev string) []diskpart.Extent {
+	var xs []diskpart.Extent
 	for _, w := range f.writes {
 		if w.zeros && w.device == dev {
 			xs = append(xs, w.Extent)
@@ -165,9 +165,9 @@ func (f *fakeThor) cleared(dev string) []t234.Extent {
 	return mergeTestExtents(xs)
 }
 
-func mergeTestExtents(xs []t234.Extent) []t234.Extent {
-	slices.SortFunc(xs, func(a, b t234.Extent) int { return cmp.Compare(a.Start, b.Start) })
-	var out []t234.Extent
+func mergeTestExtents(xs []diskpart.Extent) []diskpart.Extent {
+	slices.SortFunc(xs, func(a, b diskpart.Extent) int { return cmp.Compare(a.Start, b.Start) })
+	var out []diskpart.Extent
 	for _, x := range xs {
 		if n := len(out); n > 0 && x.Start <= out[n-1].End {
 			out[n-1].End = max(out[n-1].End, x.End)
@@ -223,22 +223,22 @@ func thorWorkspace(t *testing.T) Options {
 
 // thorRows returns the fixture's rows for dev as byte ranges: what the flash
 // writes there.
-func thorRows(t *testing.T, opts Options, dev string) []t234.Extent {
+func thorRows(t *testing.T, opts Options, dev string) []diskpart.Extent {
 	t.Helper()
 	rows, err := parseFileToFlash(filepath.Join(opts.FlashImagesDir, "FileToFlash.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var xs []t234.Extent
+	var xs []diskpart.Extent
 	for _, r := range rows {
 		if r.Device == dev {
-			xs = append(xs, t234.Extent{Start: r.Start, End: r.Start + r.Size})
+			xs = append(xs, diskpart.Extent{Start: r.Start, End: r.Start + r.Size})
 		}
 	}
 	return xs
 }
 
-func extentsString(xs []t234.Extent) string {
+func extentsString(xs []diskpart.Extent) string {
 	var b strings.Builder
 	for _, x := range xs {
 		fmt.Fprintf(&b, "\n  [%d, %d)", x.Start, x.End)
@@ -578,22 +578,22 @@ func TestStaleExtentsFollowTheDisk(t *testing.T) {
 		{"APP", 1 * mib, 65 * mib},
 		{"data", 65 * mib, 129 * mib},
 	}}
-	target := staleTarget{device: thorNVMe, layout: layout, written: []t234.Extent{{Start: 0, End: 65 * mib}}}
-	head := t234.Extent{Start: 65 * mib, End: 73 * mib}
+	target := staleTarget{device: thorNVMe, layout: layout, written: []diskpart.Extent{{Start: 0, End: 65 * mib}}}
+	head := diskpart.Extent{Start: 65 * mib, End: 73 * mib}
 	for _, tc := range []struct {
 		name string
 		disk int64
-		want []t234.Extent
+		want []diskpart.Extent
 	}{
 		{"unknown size: the layout's own start and end", 0,
-			[]t234.Extent{head, {Start: 127 * mib, End: 129 * mib}}},
+			[]diskpart.Extent{head, {Start: 127 * mib, End: 129 * mib}}},
 		{"larger disk: also the end of the disk, below the backup GPT", 1024 * mib,
-			[]t234.Extent{head, {Start: 127 * mib, End: 129 * mib}, {Start: 1022*mib - 33*512, End: 1024*mib - 33*512}}},
+			[]diskpart.Extent{head, {Start: 127 * mib, End: 129 * mib}, {Start: 1022*mib - 33*512, End: 1024*mib - 33*512}}},
 		{"disk that ends inside data: nothing at or past the backup GPT", 100 * mib,
-			[]t234.Extent{head, {Start: 98*mib - 33*512, End: 100*mib - 33*512}}},
+			[]diskpart.Extent{head, {Start: 98*mib - 33*512, End: 100*mib - 33*512}}},
 		{"disk that ends before data: nothing", 64 * mib, nil},
 		{"size that is not whole sectors: whole sectors only", 1024*mib + 100,
-			[]t234.Extent{head, {Start: 127 * mib, End: 129 * mib}, {Start: 1022*mib - 33*512, End: 1024*mib - 33*512}}},
+			[]diskpart.Extent{head, {Start: 127 * mib, End: 129 * mib}, {Start: 1022*mib - 33*512, End: 1024*mib - 33*512}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := target.extents(tc.disk); !slices.Equal(got, tc.want) {
@@ -610,7 +610,7 @@ func TestStaleExtentsDoNotExtendFixedFinalPartition(t *testing.T) {
 			{"config", 65 * mib, 129 * mib},
 			{"data", 1 * mib, 65 * mib},
 		}},
-		written: []t234.Extent{{Start: mib, End: 129 * mib}},
+		written: []diskpart.Extent{{Start: mib, End: 129 * mib}},
 	}
 	if got := target.extents(1024 * mib); len(got) != 0 {
 		t.Fatalf("fully imaged layout should not need clearing; got:%s", extentsString(got))

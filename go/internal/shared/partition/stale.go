@@ -1,4 +1,6 @@
-package t234
+// Package partition computes and clears stale filesystem signature ranges
+// shared by sparse disk image writers and board recovery writers.
+package partition
 
 import (
 	"cmp"
@@ -20,9 +22,8 @@ import (
 //
 // Clearing whole partitions would cost as much as writing them. The
 // signatures blkid probes to name what a partition holds sit within a few MiB
-// of its start or end, so only those windows are cleared. The CLI's
-// disk-image writer uses the same windows, so both writers agree on what a
-// reflash erases.
+// of its start or end, so only those windows are cleared. Both writers use the same
+// windows so they agree on what a reflash erases.
 const (
 	// StaleHeadBytes reaches past every start-of-partition signature blkid
 	// probes. The deepest is LUKS2's secondary header, which sits at the end

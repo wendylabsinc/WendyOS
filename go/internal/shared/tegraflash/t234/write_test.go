@@ -10,7 +10,11 @@ import (
 	"strconv"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/partition"
 )
+
+const mib = 1 << 20
 
 func TestClampLabel(t *testing.T) {
 	cases := []struct {
@@ -140,9 +144,9 @@ func TestRunWriterClearsStalePartitions(t *testing.T) {
 		wantClear bool
 	}{
 		{"the rest of APP, which the image leaves empty", app + sectorSize, data, true},
-		{"the start of data, with the old superblock", data, data + StaleHeadBytes, true},
-		{"the middle of data", data + StaleHeadBytes, uda - StaleTailBytes, false},
-		{"the end of data", uda - StaleTailBytes, uda, true},
+		{"the start of data, with the old superblock", data, data + partition.StaleHeadBytes, true},
+		{"the middle of data", data + partition.StaleHeadBytes, uda - partition.StaleTailBytes, false},
+		{"the end of data", uda - partition.StaleTailBytes, uda, true},
 		{"UDA, smaller than the two windows", uda, uda + 1*mib, true},
 		{"the gap between the primary GPT and APP", 34 * sectorSize, app, false},
 		{"the free space after the last partition", uda + 1*mib, diskSize - 33*sectorSize, false},
@@ -246,9 +250,9 @@ func TestRunWriterReflashOntoAlignBoundary(t *testing.T) {
 	}{
 		{"the rest of APP, which the image leaves empty", app + sectorSize, app + 1*mib, true},
 		{"the padding before config, outside every partition", app + 1*mib, config, false},
-		{"the start of data", data, data + StaleHeadBytes, true},
-		{"the middle of data", data + StaleHeadBytes, end - StaleTailBytes, false},
-		{"the end of data", end - StaleTailBytes, end, true},
+		{"the start of data", data, data + partition.StaleHeadBytes, true},
+		{"the middle of data", data + partition.StaleHeadBytes, end - partition.StaleTailBytes, false},
+		{"the end of data", end - partition.StaleTailBytes, end, true},
 		{"the free space after the last partition", end, diskSize - gptBackupSectors*sectorSize, false},
 	} {
 		region := got[c.from:c.to]
