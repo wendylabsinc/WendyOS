@@ -8,9 +8,9 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	"google.golang.org/grpc"
@@ -126,6 +126,9 @@ func TokenProvider(auth *config.AuthConfig, refresh RefreshAccessToken) cloudreq
 		local.Certificates = append([]config.CertificateInfo(nil), auth.Certificates...)
 		if err := refresh(ctx, &local); err != nil {
 			return "", nil, err
+		}
+		if len(local.Certificates) > 0 && local.Certificates[0].OpaqueSigner != nil {
+			return local.APIKey, local.Certificates[0].OpaqueSigner, nil
 		}
 		keyPEM, err := local.OAuthDPoPKey()
 		if err != nil {

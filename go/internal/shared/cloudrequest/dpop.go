@@ -61,7 +61,7 @@ func mldsaPublicJWK(pub *mldsa.PublicKey) (map[string]string, error) {
 // ECDSA key is refused here rather than signed with.
 func OperatorPublicJWK(signer crypto.Signer) (map[string]string, string, error) {
 	pub, ok := signer.Public().(*mldsa.PublicKey)
-	if !ok {
+	if !ok || pub == nil || pub.Parameters() != mldsa.MLDSA65() {
 		return nil, "", errOperatorKeyNotMLDSA(signer.Public())
 	}
 	jwk, err := mldsaPublicJWK(pub)
@@ -86,11 +86,11 @@ func OperatorJWKThumbprint(signer crypto.Signer) (string, error) {
 // signs the input bytes directly with empty Options, matching how pki-core
 // verifies; the signature is the raw FIPS-204 value.
 func signOperatorJWS(signer crypto.Signer, signingInput string) (string, error) {
-	key, ok := signer.(*mldsa.PrivateKey)
-	if !ok {
+	pub, ok := signer.Public().(*mldsa.PublicKey)
+	if !ok || pub == nil || pub.Parameters() != mldsa.MLDSA65() {
 		return "", errOperatorKeyNotMLDSA(signer.Public())
 	}
-	sig, err := key.Sign(rand.Reader, []byte(signingInput), &mldsa.Options{})
+	sig, err := signer.Sign(rand.Reader, []byte(signingInput), &mldsa.Options{})
 	if err != nil {
 		return "", fmt.Errorf("signing: %w", err)
 	}
@@ -170,7 +170,7 @@ func CanonicalHTU(raw string) (string, error) {
 // be presented as DPoP with a per-call proof, never as Bearer (RFC 9449 §7.2).
 // A self-hosted API-key session or a legacy token session is not bound.
 func IsDPoPBound(auth *config.AuthConfig) bool {
-	return auth != nil && auth.OAuthIssuer != "" && auth.DPoPPrivateKey != ""
+	return auth != nil && auth.OAuthIssuer != "" && (auth.DPoPPrivateKey != "" || len(auth.Certificates) > 0 && auth.Certificates[0].OpaqueSigner != nil)
 }
 
 // DPoPTokenProvider returns the current access token and its bound signing key

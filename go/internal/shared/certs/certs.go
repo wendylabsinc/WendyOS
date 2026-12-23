@@ -97,6 +97,11 @@ func GenerateCSR(privateKeyPEM []byte, commonName string, identityURIs []string,
 		return "", err
 	}
 
+	return GenerateCSRWithSigner(key, commonName, identityURIs, extKeyUsages...)
+}
+
+// GenerateCSRWithSigner creates the same request for a non-exportable key.
+func GenerateCSRWithSigner(key crypto.Signer, commonName string, identityURIs []string, extKeyUsages ...x509.ExtKeyUsage) (csrPEM string, err error) {
 	if len(extKeyUsages) == 0 {
 		extKeyUsages = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 	}

@@ -2,6 +2,8 @@
 package config
 
 import (
+	"crypto"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -143,13 +145,29 @@ type AuthConfig struct {
 
 // CertificateInfo holds certificate material for mTLS authentication.
 type CertificateInfo struct {
-	PemCertificate      string `json:"pemCertificate,omitempty"`
-	PemCertificateChain string `json:"pemCertificateChain,omitempty"`
-	PemPrivateKey       string `json:"pemPrivateKey,omitempty"`
-	OrganizationID      int    `json:"organizationId"`
-	UserID              string `json:"userId,omitempty"`
-	AssetID             int    `json:"assetId,omitempty"`
-	PrincipalURI        string `json:"principalUri,omitempty"`
+	OpaqueSigner        crypto.Signer `json:"-"` // Runtime only. Never persist a platform signer.
+	PemCertificate      string        `json:"pemCertificate,omitempty"`
+	PemCertificateChain string        `json:"pemCertificateChain,omitempty"`
+	PemPrivateKey       string        `json:"pemPrivateKey,omitempty"`
+	OrganizationID      int           `json:"organizationId"`
+	UserID              string        `json:"userId,omitempty"`
+	AssetID             int           `json:"assetId,omitempty"`
+	PrincipalURI        string        `json:"principalUri,omitempty"`
+}
+
+// TLSKeyPair resolves the certificate key without exporting a platform key.
+func (c CertificateInfo) TLSKeyPair() (tls.Certificate, error) {
+	if c.OpaqueSigner != nil {
+		if c.PemPrivateKey != "" {
+			return tls.Certificate{}, fmt.Errorf("conflicting operator keys")
+		}
+		return certs.TLSKeyPairWithSigner(c.PemCertificate, c.PemCertificateChain, c.OpaqueSigner)
+	}
+	key, err := c.PrivateKeyPEM()
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("loading client key: %w", err)
+	}
+	return certs.TLSKeyPair(c.PemCertificate, c.PemCertificateChain, key)
 }
 
 // AnalyticsConfig holds analytics preferences.

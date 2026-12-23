@@ -454,11 +454,7 @@ func agentTLSConfig(
 ) (*tls.Config, error) {
 	// Present normalized issuers so the agent can validate an operator signed
 	// by a sibling authority under its trusted tenant CA.
-	keyPEM, err := certInfo.PrivateKeyPEM()
-	if err != nil {
-		return nil, fmt.Errorf("loading client key: %w", err)
-	}
-	cert, err := certs.TLSKeyPair(certInfo.PemCertificate, certInfo.PemCertificateChain, keyPEM)
+	cert, err := certInfo.TLSKeyPair()
 	if err != nil {
 		return nil, fmt.Errorf("loading TLS cert: %w", err)
 	}

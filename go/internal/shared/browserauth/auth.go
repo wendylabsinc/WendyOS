@@ -72,9 +72,12 @@ type Profile struct {
 	Expires        string `json:"expires"`
 }
 type Session struct {
-	Settings *Settings
-	Store    CredentialStore
-	Pending  PendingStore
+	Native       bool // Enforce dedicated credential slots on native accounts.
+	Keys         SignerProvider
+	keyReference []byte
+	Settings     *Settings
+	Store        CredentialStore
+	Pending      PendingStore
 	// RequireHostedMCPPolicy is set by the hosted gateway, never from saved
 	// credentials. Its verified user tokens must permit both MCP channels.
 	RequireHostedMCPPolicy                bool
@@ -154,6 +157,9 @@ var ErrInvalidCallback = errors.New("Invalid browser callback")
 func (s *Session) Begin(ctx context.Context, email, issuer, redirect string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.checkSlot(); err != nil {
+		return "", err
+	}
 	m, authorize, pending, err := s.prepareLogin(ctx, email, issuer, redirect)
 	if err != nil {
 		return "", err
@@ -249,6 +255,15 @@ func (s *Session) useSeed(seed []byte) error {
 	return nil
 }
 func (s *Session) generateKey() error {
+	if s.Keys != nil {
+		signer, ref, err := s.Keys.CreateSigner()
+		key, err := checkedSigner(signer, ref, err)
+		if err != nil {
+			return err
+		}
+		s.key, s.keyReference, s.privatePEM = key, bytes.Clone(ref), ""
+		return nil
+	}
 	private, err := certs.GenerateMLDSAKeyPair()
 	if err != nil {
 		return err
@@ -347,6 +362,9 @@ func (s *Session) completeLogin(ctx context.Context, code, issuer string) (Profi
 	s.certificate, s.tokens, s.profile, s.verifier = r.certificate, cloud, profile, ""
 	s.profile.Principal = r.certificate.PrincipalURI
 	if err := s.saveLocked(); err != nil {
+		if s.Keys != nil {
+			return Profile{}, err
+		}
 		s.profile.ProfileWarning = "Could not remember this sign-in: " + err.Error()
 	}
 	return s.profile, nil
@@ -603,7 +621,14 @@ func requestPKIIdentityCertificate(
 		u.User != nil || u.Fragment != "" || u.Path != "/v1/identity/certificate" {
 		return config.CertificateInfo{}, fmt.Errorf("invalid pki-core identity endpoint %q: want HTTPS (or loopback HTTP) with path /v1/identity/certificate", endpoint)
 	}
-	csrPEM, err := certs.GenerateCSR([]byte(privateKeyPEM), subject, nil)
+	csrKey := key
+	if privateKeyPEM != "" {
+		csrKey, err = certs.ParseSigningPrivateKeyPEM([]byte(privateKeyPEM))
+		if err != nil {
+			return config.CertificateInfo{}, err
+		}
+	}
+	csrPEM, err := certs.GenerateCSRWithSigner(csrKey, subject, nil)
 	if err != nil {
 		return config.CertificateInfo{}, fmt.Errorf("generating operator CSR: %w", err)
 	}
@@ -642,10 +667,6 @@ func requestPKIIdentityCertificate(
 	leafPEM, chainPEM, leaf, err := splitCertificateChainPEM(body)
 	if err != nil {
 		return config.CertificateInfo{}, fmt.Errorf("parsing pki-core certificate chain: %w", err)
-	}
-	csrKey, err := certs.ParseSigningPrivateKeyPEM([]byte(privateKeyPEM))
-	if err != nil {
-		return config.CertificateInfo{}, err
 	}
 	wantPublicKey, err := x509.MarshalPKIXPublicKey(csrKey.Public())
 	if err != nil {

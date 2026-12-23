@@ -37,6 +37,13 @@ func CloudTransportCredentials(addr string, cert *config.CertificateInfo) (crede
 	if cert == nil {
 		return credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12}), nil
 	}
+	if cert.OpaqueSigner != nil {
+		pair, err := cert.TLSKeyPair()
+		if err != nil {
+			return nil, fmt.Errorf("loading TLS config: %w", err)
+		}
+		return credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}), nil
+	}
 	keyPEM, err := cert.PrivateKeyPEM()
 	if err != nil {
 		return nil, fmt.Errorf("loading client key: %w", err)
