@@ -368,13 +368,6 @@ private fun AddSiteModelPage(store: SitesStore, siteID: String) {
     }
 }
 
-internal fun readBounded(input: java.io.InputStream, limit: Long): ByteArray {
-    val out = java.io.ByteArrayOutputStream()
-    val buffer = ByteArray(256 * 1024)
-    while (true) { val n = input.read(buffer); if (n < 0) break; out.write(buffer, 0, n); if (out.size() > limit) throw SiteException("This model is too large. Export a USDZ model smaller than 128 MB.") }
-    return out.toByteArray()
-}
-
 /** Loads one saved model's geometry for the viewer and placement pages. */
 @Composable
 internal fun rememberSiteModel(store: SiteModelStore, modelID: String, refresh: Int = 0): Triple<StoredSite?, SiteGeometry?, String?> {

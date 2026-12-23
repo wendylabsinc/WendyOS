@@ -1,5 +1,7 @@
 package dev.wendy.android
 
+import dev.wendy.camera.CameraPlayer
+
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Handler
