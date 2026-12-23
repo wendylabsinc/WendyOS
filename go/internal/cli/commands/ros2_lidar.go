@@ -2,16 +2,13 @@ package commands
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/shared/ros2inspection"
-	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/metadata"
 )
 
 func newROS2LidarCmd() *cobra.Command {
@@ -47,14 +44,7 @@ The default scope follows the running app; --scope host requires --domain.`,
 				return err
 			}
 			defer client.Close()
-			encoded, _ := json.Marshal(opts)
-			ctx = metadata.AppendToOutgoingContext(ctx,
-				ros2inspection.ScopeMetadata, scope,
-				ros2inspection.LidarMetadata, ros2inspection.LidarVersion,
-				ros2inspection.LidarOptionsMetadata, string(encoded))
-			stream, err := client.client.EchoTopic(ctx, &agentpbv2.EchoROS2TopicRequest{
-				Topic: opts.Topic, Count: int32(opts.Count), DomainId: ros2DomainPtr(domain),
-			}, grpc.MaxCallRecvMsgSize(ros2inspection.LidarMaxSummaryBytes+1024))
+			stream, err := ros2inspection.OpenLidar(ctx, client.client, scope, ros2DomainPtr(domain), opts)
 			if err != nil {
 				return ros2RPCError(err)
 			}
@@ -79,53 +69,27 @@ The default scope follows the running app; --scope host requires --domain.`,
 	return group
 }
 
-type lidarSampleStream interface {
-	Header() (metadata.MD, error)
-	Recv() (*agentpbv2.ROS2Message, error)
-}
-
-func drainLidarSamples(stream lidarSampleStream, scope string, opts ros2inspection.LidarOptions, out io.Writer) error {
-	headers, err := stream.Header()
+func drainLidarSamples(stream ros2inspection.LidarStream, scope string, opts ros2inspection.LidarOptions, out io.Writer) error {
+	reader, err := ros2inspection.NewLidarReader(stream, scope, opts)
 	if err != nil {
+		var ack *ros2inspection.LidarAcknowledgementError
+		if errors.As(err, &ack) && ack.Cause != nil {
+			return ros2RPCError(ack.Cause)
+		}
 		return ros2RPCError(err)
 	}
-	versions := headers.Get(ros2inspection.LidarMetadata)
-	if len(versions) != 1 || versions[0] != ros2inspection.LidarVersion {
-		if _, err := stream.Recv(); err != nil && err != io.EOF {
-			return ros2RPCError(err)
-		}
-		return fmt.Errorf("agent did not acknowledge LiDAR sampling; update the device agent")
-	}
-	if scope == ros2inspection.HostScope {
-		scopes := headers.Get(ros2inspection.ScopeMetadata)
-		if len(scopes) != 1 || scopes[0] != scope {
-			return fmt.Errorf("agent did not acknowledge host inspection")
-		}
-	}
 	for i := 0; i < opts.Count; i++ {
-		msg, err := stream.Recv()
+		sample, err := reader.Next()
 		if err == io.EOF {
 			return fmt.Errorf("LiDAR stream ended after %d/%d summaries", i, opts.Count)
 		}
 		if err != nil {
 			return ros2RPCError(err)
 		}
-		var envelope struct {
-			SchemaVersion int    `json:"schema_version"`
-			Topic         string `json:"topic"`
-			MessageType   string `json:"message_type"`
-			Status        string `json:"status"`
-		}
-		payload := msg.GetYaml()
-		if len(payload) > ros2inspection.LidarMaxSummaryBytes || json.Unmarshal([]byte(payload), &envelope) != nil ||
-			envelope.SchemaVersion != 1 || envelope.Topic != opts.Topic || envelope.MessageType != opts.MessageType ||
-			(envelope.Status != "observed" && envelope.Status != "unknown") {
-			return fmt.Errorf("agent returned an invalid LiDAR summary")
-		}
-		if _, err := fmt.Fprintln(out, payload); err != nil {
+		if _, err := fmt.Fprintln(out, sample.Payload); err != nil {
 			return err
 		}
-		if envelope.Status == "unknown" {
+		if sample.Fields["status"] == "unknown" {
 			return fmt.Errorf("LiDAR observation is unknown; see the summary for details")
 		}
 	}
