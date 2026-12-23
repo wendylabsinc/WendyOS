@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -192,6 +194,123 @@ func TestMissingCarrierHardwareIsTerminalAndNeutral(t *testing.T) {
 	}
 }
 
+func TestNANWaitsForANewRadioAfterMissingHardware(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mu sync.Mutex
+	radios := []string{}
+	setRadios := func(names ...string) {
+		mu.Lock()
+		radios = names
+		mu.Unlock()
+	}
+	current := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(radios)
+	}
+	runs := make(chan int, 4)
+	statuses := make(chan localmesh.CarrierStatus, 8)
+	done := make(chan error, 1)
+	attempt := 0
+	go func() {
+		done <- retryOnNewRadio(ctx, current, time.Millisecond, func(v localmesh.CarrierStatus) { statuses <- v }, func(ctx context.Context, _ func(localmesh.CarrierStatus)) error {
+			attempt++
+			runs <- attempt
+			if attempt == 1 {
+				return fmt.Errorf("%w: no radio", localmesh.ErrNoCarrierHardware)
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	}()
+	if got := <-runs; got != 1 {
+		t.Fatalf("first attempt = %d", got)
+	}
+	if v := <-statuses; !v.NoHardware || v.Detail != "no radio" {
+		t.Fatalf("missing hardware was not reported: %+v", v)
+	}
+	select {
+	case got := <-runs:
+		t.Fatalf("retried attempt %d without a new radio", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+	setRadios("phy0")
+	select {
+	case got := <-runs:
+		if got != 2 {
+			t.Fatalf("second attempt = %d", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a new radio did not restart the carrier")
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("stop error = %v", err)
+	}
+}
+
+func TestNANWaitForRadioStopsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	statuses := make(chan localmesh.CarrierStatus, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- retryOnNewRadio(ctx, func() []string { return nil }, time.Millisecond, func(v localmesh.CarrierStatus) { statuses <- v }, func(context.Context, func(localmesh.CarrierStatus)) error {
+			return localmesh.ErrNoCarrierHardware
+		})
+	}()
+	if v := <-statuses; !v.NoHardware {
+		t.Fatalf("missing hardware was not reported: %+v", v)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("stop error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiting for a radio ignored cancellation")
+	}
+}
+
+func TestNANRunsAgainWhenARadioAppearedDuringTheAttempt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mu sync.Mutex
+	radios := []string{}
+	current := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(radios)
+	}
+	runs := make(chan int, 4)
+	attempt := 0
+	go func() {
+		_ = retryOnNewRadio(ctx, current, time.Hour, func(localmesh.CarrierStatus) {}, func(ctx context.Context, _ func(localmesh.CarrierStatus)) error {
+			attempt++
+			runs <- attempt
+			if attempt == 1 {
+				// The add-on loads while the helper is still deciding.
+				mu.Lock()
+				radios = []string{"phy0"}
+				mu.Unlock()
+				return localmesh.ErrNoCarrierHardware
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	}()
+	<-runs
+	select {
+	case got := <-runs:
+		if got != 2 {
+			t.Fatalf("second attempt = %d", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a radio that appeared during the attempt was missed")
+	}
+}
+
 type delayedCarrierError struct{ error }
 
 func (delayedCarrierError) CarrierRetryDelay() time.Duration { return time.Minute }
@@ -222,6 +341,36 @@ func TestCarrierRetryDelayAppliesOnlyToCurrentFailure(t *testing.T) {
 		})
 		if attempt != 3 {
 			t.Fatalf("%d attempts", attempt)
+		}
+	})
+}
+
+func TestNANRetriesAfterLateSupplicantRegistration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const interval = 30 * time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), 3*interval)
+		defer cancel()
+		start := time.Now()
+		attempts := 0
+		radios := func() []string { return []string{"phy0", "phy1"} }
+		err := retryOnNewRadio(ctx, radios, interval, func(s localmesh.CarrierStatus) {
+			if !s.NoHardware || s.Err != nil {
+				t.Fatalf("unexpected status while waiting: %+v", s)
+			}
+		}, func(context.Context, func(localmesh.CarrierStatus)) error {
+			attempts++
+			if elapsed := time.Since(start); elapsed != time.Duration(attempts-1)*interval {
+				t.Fatalf("attempt %d at %s", attempts, elapsed)
+			}
+			// The old station lacks NAN. The add-on's PHY exists before
+			// its station registers with the supplicant.
+			if attempts < 3 {
+				return localmesh.ErrNoCarrierHardware
+			}
+			return nil
+		})
+		if err != nil || attempts != 3 {
+			t.Fatalf("attempts = %d, err = %v", attempts, err)
 		}
 	})
 }

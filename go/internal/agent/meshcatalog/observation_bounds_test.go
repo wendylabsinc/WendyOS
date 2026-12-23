@@ -14,7 +14,7 @@ func TestCollectorBoundsUntrustedObservationState(t *testing.T) {
 	f := newFixture(t)
 	catalog, _ := f.newCatalog(t, p535, "default", nil, nil)
 	source := net.ParseIP("10.79.99.162")
-	c, err := NewCollector(AppScope{AppID: "com.wendy.test", AppIP: source, BridgeIndex: 7}, catalog)
+	c, err := newCatalogCollector(AppScope{AppID: "com.wendy.test", AppIP: source, BridgeIndex: 7}, catalog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestCollectorBoundsObservationBytesAndReleasesState(t *testing.T) {
 	f := newFixture(t)
 	catalog, _ := f.newCatalog(t, p535, "default", nil, nil)
 	source := net.ParseIP("10.79.99.162")
-	c, err := NewCollector(AppScope{AppID: "com.wendy.test", AppIP: source, BridgeIndex: 7}, catalog)
+	c, err := newCatalogCollector(AppScope{AppID: "com.wendy.test", AppIP: source, BridgeIndex: 7}, catalog)
 	if err != nil {
 		t.Fatal(err)
 	}

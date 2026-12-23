@@ -21,18 +21,22 @@ import (
 // publisher's service type authorization is a separate admission check.
 type BrowsePolicy func(requesterAppID string, record Record) bool
 
-// ProjectDNS renders a complete DNS-SD set for one isolated app bridge. It
-// never copies a source container IP: SRV points to the origin's Wendy VIP,
-// whose port must already be authorized by the destination agent. Every DNS
-// TTL is bounded by the receiver's remaining admitted lease. A projected record is never
-// converted into a new local publication.
-func ProjectDNS(records []Record, requesterAppID string, policy BrowsePolicy, vips *mesh.VIPTable, now time.Time) ([]dns.RR, error) {
+type projectedService struct {
+	record Record
+	source string
+}
+
+// projectDNS renders DNS-SD for an isolated app bridge. SRV points to the
+// origin's Wendy VIP. The destination agent authorizes the port, and the TTL
+// is bounded by the receiver's remaining admitted lease.
+func projectDNS(services []projectedService, requesterAppID string, policy BrowsePolicy, vips *mesh.VIPTable, now time.Time) ([]dns.RR, error) {
 	if appconfig.ValidateAppID(requesterAppID) != nil || policy == nil || vips == nil {
 		return nil, errors.New("invalid DNS-SD projection scope")
 	}
-	out := make([]dns.RR, 0, len(records)*4)
+	out := make([]dns.RR, 0, len(services)*4)
 	hostAddresses := make(map[string]*dns.A)
-	for _, r := range records {
+	for _, service := range services {
+		r := service.record
 		if r.Withdraw || IsGatewayOffer(r) || !policy(requesterAppID, r) {
 			continue
 		}
@@ -73,7 +77,7 @@ func ProjectDNS(records []Record, requesterAppID string, policy BrowsePolicy, vi
 			&dns.PTR{Hdr: header(serviceName, dns.TypePTR), Ptr: instanceName},
 			&dns.SRV{Hdr: header(instanceName, dns.TypeSRV), Priority: 0, Weight: 0,
 				Port: r.HostPort, Target: hostName},
-			&dns.TXT{Hdr: header(instanceName, dns.TypeTXT), Txt: append([]string(nil), r.TXT...)},
+			&dns.TXT{Hdr: header(instanceName, dns.TypeTXT), Txt: projectedTXT(service)},
 		)
 		// Several services on one origin share one VIP. Emit a single address
 		// record with the longest still-valid lease, so removing one service
@@ -91,6 +95,42 @@ func ProjectDNS(records []Record, requesterAppID string, policy BrowsePolicy, vi
 	return out, nil
 }
 
+const discoverySourceTXTKey = "wendy-source"
+
+func projectedTXT(service projectedService) []string {
+	text := make([]string, 0, len(service.record.TXT)+1)
+	text = append(text, discoverySourceTXTKey+"="+service.source)
+	for _, entry := range service.record.TXT {
+		if !isDiscoverySourceTXT(entry) {
+			text = append(text, entry)
+		}
+	}
+	return text
+}
+
+func isDiscoverySourceTXT(entry string) bool {
+	key, _, _ := strings.Cut(entry, "=")
+	if strings.ContainsRune(key, '\\') {
+		// miekg/dns interprets escapes when packing TXT. Compare the key
+		// the receiver will see, including escaped spelling or separators.
+		rr := &dns.TXT{
+			Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeTXT, Class: dns.ClassINET},
+			Txt: []string{entry},
+		}
+		var wire [512]byte
+		n, err := dns.PackRR(rr, wire[:], 0, nil, false)
+		if err != nil {
+			return false
+		}
+		decoded, _, err := dns.UnpackRR(wire[:n], 0)
+		if err != nil {
+			return false
+		}
+		key, _, _ = strings.Cut(decoded.(*dns.TXT).Txt[0], "=")
+	}
+	return strings.EqualFold(key, discoverySourceTXTKey)
+}
+
 func projectedInstanceName(r Record) string {
 	return escapeDNSLabel(projectedInstance(r)) + "." + r.Type + ".local."
 }
@@ -106,14 +146,17 @@ func projectedInstance(r Record) string {
 	// suffix to the complete stable owner key, not a truncated UUID prefix.
 	h := sha256.Sum256([]byte(r.Key.Mesh + "\x00" + r.Key.Device + "\x00" + r.Key.AppID + "\x00" + r.Key.ServiceID))
 	suffix := "-" + hex.EncodeToString(h[:16])
-	name := strings.TrimSpace(r.Instance)
-	if len(name) > 63-len(suffix) {
-		name = name[:63-len(suffix)]
+	return truncateLabel(strings.TrimSpace(r.Instance), 63-len(suffix)) + suffix
+}
+
+func truncateLabel(name string, maxBytes int) string {
+	if len(name) > maxBytes {
+		name = name[:maxBytes]
 		for !utf8.ValidString(name) {
 			name = name[:len(name)-1]
 		}
 	}
-	return name + suffix
+	return name
 }
 
 func escapeDNSLabel(label string) string {

@@ -40,9 +40,10 @@ func declaredHostPorts(ents []appconfig.Entitlement) []int {
 	return ports
 }
 
-// checkHostPorts refuses an app whose declared port another app or process
-// already holds: it would start, fail to bind and crash-loop. The app's own
-// listeners don't count, so a redeploy over a running version passes.
+// checkHostPorts refuses an app whose declared or host-exposed port another
+// app or process already holds: it would start, fail to bind and crash-loop.
+// The app's own listeners don't count, so a redeploy over a running version
+// passes.
 func (c *Client) checkHostPorts(ctx context.Context, appID string, ents []appconfig.Entitlement) error {
 	for _, port := range declaredHostPorts(ents) {
 		if !hostPortBusy(port) {
@@ -58,6 +59,17 @@ func (c *Client) checkHostPorts(ctx context.Context, appID string, ents []appcon
 		}
 		return status.Error(codes.FailedPrecondition,
 			fmt.Sprintf("port %d is already used by %s; stop it or change this app's port in wendy.json", port, who))
+	}
+	if c.meshMDNS == nil {
+		return nil
+	}
+	for _, e := range ents {
+		if e.Type != appconfig.EntitlementNetwork || len(e.Ports) == 0 {
+			continue
+		}
+		if err := c.meshMDNS.CheckHostPorts(appID, e.Ports); err != nil {
+			return status.Error(codes.FailedPrecondition, err.Error()+"; stop it or change this app's port in wendy.json")
+		}
 	}
 	return nil
 }

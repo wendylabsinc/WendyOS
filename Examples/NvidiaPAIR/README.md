@@ -1,7 +1,7 @@
 # NVIDIA PAIR over Wendy Net
 
 Run NVIDIA Personal AI Router 0.1.1 as a headless Wendy container. PAIR keeps
-its normal `_nvpair-node._tcp.local.` mDNS advertisement and browser. Wendy Net
+its normal `_nvpair-node._tcp.local.` mDNS advertisement and browser. The manifest grants publish and browse for this type on Wendy Net. Wendy Net
 carries the service records between enrolled devices and projects them onto each
 app's private network.
 
