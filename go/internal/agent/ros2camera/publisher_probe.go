@@ -38,11 +38,18 @@ const maxProbeBytes = 64 << 20 // Match the RTPS fragment budget.
 // H.264 trial must not discard the only keyframe on the other one.
 func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publisherTrial, path string, frame Frame, now time.Time, sampleBytes int) {
 	m.mu.Lock()
+	// Only H.264 can have multiple independent keyframes to check.
+	// Each writer holds its own following samples behind stream.pending.
+	// Count the selected writer too when it has to regain sync on reopen.
+	// All checks share the byte limit and the serial decoder.
 	limit := 1
-	if probe != nil && frame.Codec == CodecH264 && cam.recovery != nil && cam.recovery.overlap != nil {
-		// Each stream already holds later samples behind its own pending
-		// keyframe. Both share the byte limit and the serial decoder.
-		limit = 2
+	if r := cam.recovery; frame.Codec == CodecH264 && r != nil && r.candidate != nil {
+		if cam.recoveredH264 != nil {
+			limit++
+		}
+		if r.overlap != nil {
+			limit++
+		}
 	}
 	if cam.pendingChecks >= limit || sampleBytes > maxProbeBytes-m.probeBytes || m.ctx.Err() != nil {
 		m.mu.Unlock()
@@ -60,9 +67,16 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 	m.probeBytes += sampleBytes
 	m.mu.Unlock()
 	m.wg.Go(func() {
-		m.probeMu.Lock()
-		err := m.validateReplacement(frame)
-		m.probeMu.Unlock()
+		// Queued checks can release their buffers on shutdown without
+		// waiting for a native decoder call on another camera to return.
+		var err error
+		select {
+		case m.probeSlot <- struct{}{}:
+			err = m.validateReplacement(frame)
+			<-m.probeSlot
+		case <-m.ctx.Done():
+			err = m.ctx.Err()
+		}
 		cam.pumpMu.Lock()
 		defer cam.pumpMu.Unlock()
 		m.mu.Lock()

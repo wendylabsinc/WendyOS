@@ -139,7 +139,7 @@ type Manager struct {
 	byKey           map[string]*cameraState
 	byWriter        map[writerKey]*cameraState
 	containerUse    bool
-	probeMu         sync.Mutex
+	probeSlot       chan struct{}
 	probeBytes      int
 	started         bool
 	wg              sync.WaitGroup
@@ -162,7 +162,7 @@ func NewManager(ctx context.Context, logger *zap.Logger, loopback Loopback, regi
 		acquire:      func(ctx context.Context, cfg rtps.Config) (discoveryLease, error) { return pool.Acquire(ctx, cfg) },
 		participants: map[string]*participantState{}, cameras: map[uint32]*cameraState{},
 		byKey: map[string]*cameraState{}, byWriter: map[writerKey]*cameraState{},
-		h264Decoder: systemH264Decoder,
+		h264Decoder: systemH264Decoder, probeSlot: make(chan struct{}, 1),
 	}
 }
 

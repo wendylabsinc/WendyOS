@@ -749,3 +749,58 @@ func TestManagerOverlappingH264TrialsReleaseReaders(t *testing.T) {
 		})
 	}
 }
+
+func TestManagerReopenedH264ChecksEachWriter(t *testing.T) {
+	requireH264Decoder(t)
+	sps, pps, idr, _ := probeH264Stream(t)
+	full := bytes.Join([][]byte{sps, pps, idr}, nil)
+	bad := bytes.Join([][]byte{sps, pps, idr[:30]}, nil)
+	for _, order := range []string{"selected first", "alternate first", "selected wins"} {
+		t.Run(order, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, selected, alternate := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+				old.Type, selected.Type, alternate.Type = TypeGo2FrontVideo, TypeGo2FrontVideo, TypeGo2FrontVideo
+				f := newPublisherFixture(t, old)
+				f.announce(old, selected)
+				view := f.open(t.Context())
+				time.Sleep(writerSilence)
+				f.checkSubscriptions(t, old, selected)
+				f.publish(selected, go2video.Payload(full, 1))
+				f.requireView(t, view)()
+				f.announce(selected, alternate)
+				var out fakeWriter
+				f.manager.newWriter = func(string) cameraWriter { return &out }
+				// Hold the decoder long enough for both samples to arrive
+				// before the result of the first validation is known.
+				f.manager.h264Decoder = func() h264Decoder {
+					return func(frame []byte) bool {
+						time.Sleep(2 * time.Millisecond)
+						return systemH264Decoder()(frame)
+					}
+				}
+				reopen := f.open(t.Context())
+				time.Sleep(writerSilence)
+				f.checkSubscriptions(t, selected, alternate)
+				first, second := selected, alternate
+				if order == "selected wins" {
+					first, second = alternate, selected
+				}
+				a := rtps.Sample{Writer: first.GUID, SN: 2, Payload: go2video.Payload(bad, 2)}
+				b := rtps.Sample{Writer: second.GUID, SN: 2, Payload: go2video.Payload(full, 2)}
+				if order == "alternate first" {
+					a, b = b, a
+				}
+				f.lease.samples <- a
+				f.lease.samples <- b
+				defer f.requireView(t, reopen)()
+				// The winner may be ready while the losing sample is
+				// still in its two-millisecond decoder call.
+				time.Sleep(2 * time.Millisecond)
+				f.checkSubscriptions(t, second)
+				if out.frames != 1 || !bytes.Equal(out.data, full) || f.manager.probeBytes != 0 {
+					t.Fatalf("reopened frames=%d reserved=%d", out.frames, f.manager.probeBytes)
+				}
+			})
+		})
+	}
+}
