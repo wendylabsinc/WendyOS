@@ -34,6 +34,9 @@ func TestUpdateStagesDriverAddonsBeforeTheOSUpdate(t *testing.T) {
 			if err != nil || !device.updated {
 				t.Fatalf("error = %v, updated = %v, want the update to succeed\n%s", err, device.updated, out)
 			}
+			if device.allowLoss {
+				t.Fatal("normal update bypassed driver check")
+			}
 			if stagedBeforeUpdate != 1 {
 				t.Errorf("%d rebuilds staged when the OS update started, want 1", stagedBeforeUpdate)
 			}
@@ -60,7 +63,7 @@ func TestDeviceUpdateStopsBeforeLosingAnAddon(t *testing.T) {
 	}
 
 	out, err = runPRUpdate(t, device, newDeviceUpdateCmd, "--pr", "4471", "--yes", "--no-drivers")
-	if err != nil || !device.updated {
+	if err != nil || !device.updated || !device.allowLoss {
 		t.Fatalf("error = %v, updated = %v, want --no-drivers to update anyway\n%s", err, device.updated, out)
 	}
 }

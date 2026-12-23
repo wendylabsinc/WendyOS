@@ -2479,7 +2479,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	}
 
 	if osUpdateThroughCloud(ctx, conn) {
-		if err := streamOSUpdate(ctx, conn, otaURL, ""); err != nil {
+		if err := streamOSUpdate(ctx, conn, otaURL, "", noDrivers || pf.blocking()); err != nil {
 			return osUpdateOutcome{}, err
 		}
 		fmt.Println("OS update applied; the device is rebooting. Reconnect once it is back online.")
@@ -2490,7 +2490,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	if !reapplyBinary {
 		baseline.wantBuild, wantBuild = wantBuild, osBuild{}
 	}
-	recordCleared, err := applyOSUpdate(ctx, conn, otaURL)
+	recordCleared, err := applyOSUpdate(ctx, conn, otaURL, noDrivers || pf.blocking())
 	baseline.recordCleared = recordCleared
 	if err != nil {
 		return osUpdateOutcome{}, err

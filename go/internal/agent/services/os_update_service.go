@@ -83,12 +83,16 @@ func (s *OSUpdateService) UpdateOS(req *agentpbv2.UpdateOSRequest, stream grpc.S
 		})
 	}
 
-	if err := updater.install(stream.Context(), req.GetArtifactUrl(), sendProgress); err != nil {
+	gate, release, err := prepareDriverGate(stream.Context(), s.driverStager, req.GetArtifactUrl(), req.GetAllowDriverLoss(), sendProgress)
+	if err == nil {
+		defer release()
+		err = updater.install(stream.Context(), req.GetArtifactUrl(), gate, sendProgress)
+	}
+	if err != nil {
 		return sendOSUpdateFailureV2(stream, err.Error())
 	}
 
 	recordPendingOSUpdate(s.logger, s.stateDir, req.GetArtifactUrl(), updater.name())
-	stageDriversForNewSlot(s.driverStager, req.GetArtifactUrl(), sendProgress)
 
 	return stream.Send(&agentpbv2.UpdateOSResponse{
 		ResponseType: &agentpbv2.UpdateOSResponse_Completed_{
