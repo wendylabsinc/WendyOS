@@ -445,9 +445,14 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 				fmt.Printf("Current OS version: %s\n", osVersionWithBuild(preUpdateOSVersion, osBuildOf(versionResp)))
 			}
 
-			// Only set when the manifest resolved the target; a local artifact or
-			// --artifact-url leaves it empty and limits the pre-flight to a warning.
+			// Only set when the manifest resolved the target; a local artifact or an
+			// unpublished --artifact-url leaves it empty and limits the pre-flight.
 			var targetVersion string
+			driverPR := prNumber
+			if len(args) == 0 && artifactURL != "" && !noDrivers {
+				// Before the URL can be swapped for a locally served copy.
+				targetVersion, driverPR = releaseOfArtifact(ctx, versionResp.GetDeviceType(), artifactURL)
+			}
 
 			// No artifact provided — auto-detect from the reported device type.
 			if len(args) == 0 && artifactURL == "" {
@@ -562,9 +567,9 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 			// Last point before anything transfers. Staging a rebuild that fails is
 			// the case where the device loses a driver it has today, so the operator
 			// decides rather than finding out after the reboot.
-			pf := warnDriverAddonsBeforeUpdate(ctx, conn, versionResp.GetDeviceType(), targetVersion, driversDir, prNumber, !noDrivers)
+			pf := warnDriverAddonsBeforeUpdate(ctx, conn, versionResp.GetDeviceType(), targetVersion, driversDir, driverPR, !noDrivers)
 			if !noDrivers && pf.blocking() {
-				if err := confirmDriverPreflight(pf); err != nil {
+				if err := confirmDriverPreflight(pf, isInteractiveTerminal()); err != nil {
 					return err
 				}
 			}
@@ -574,7 +579,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 			if prNumber > 0 {
 				baseline.wantBuild = prBuildLabel(prNumber)
 			}
-			recordCleared, err := applyOSUpdate(ctx, conn, artifactURL)
+			recordCleared, err := applyOSUpdate(ctx, conn, artifactURL, noDrivers || pf.blocking())
 			baseline.recordCleared = recordCleared
 			if err != nil {
 				return err
@@ -594,7 +599,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 	cmd.Flags().StringVar(&driversDir, "drivers-dir", "",
 		"Stage driver add-ons for the target kernel from local .raw files in this directory, instead of the registry (for networks with no internet access)")
 	cmd.Flags().BoolVar(&noDrivers, "no-drivers", false,
-		"Update even though driver add-ons will not be staged for the target kernel; skips staging and the confirmation")
+		"Update even if driver add-ons cannot be staged for the target kernel; skips this command's staging and its confirmation")
 	cmd.Flags().IntVar(&prNumber, "pr", 0, "OTA-update to the image built by wendyos-builder PR #N (debug build; mutually exclusive with a positional artifact path and --artifact-url)")
 
 	return cmd
@@ -603,13 +608,14 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 // streamOSUpdate starts an UpdateOS stream for artifactURL on conn and reports
 // progress: a spinner when interactive, a silent drain otherwise. It does not
 // wait for the post-update reboot.
-func streamOSUpdate(ctx context.Context, conn *grpcclient.AgentConnection, artifactURL, updaterBackend string) error {
+func streamOSUpdate(ctx context.Context, conn *grpcclient.AgentConnection, artifactURL, updaterBackend string, allowDriverLoss bool) error {
 	// Cancelling the stream once Completed arrives tells the agent it can reboot.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream, err := conn.AgentService.UpdateOS(ctx, &agentpb.UpdateOSRequest{
-		ArtifactUrl:    artifactURL,
-		UpdaterBackend: updaterBackend,
+		ArtifactUrl:     artifactURL,
+		UpdaterBackend:  updaterBackend,
+		AllowDriverLoss: allowDriverLoss,
 	})
 	if err != nil {
 		return fmt.Errorf("starting OS update: %w", err)
@@ -865,14 +871,14 @@ const osUpdateResultMaxAge = 30 * time.Minute
 // applyOSUpdate streams the update to conn's agent. recordCleared reports
 // whether that agent drops its old status record once the update installs,
 // which every agent with the status RPC does; it is asked before the reboot.
-func applyOSUpdate(ctx context.Context, conn *grpcclient.AgentConnection, artifactURL string) (recordCleared bool, err error) {
+func applyOSUpdate(ctx context.Context, conn *grpcclient.AgentConnection, artifactURL string, allowDriverLoss bool) (recordCleared bool, err error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	_, probeErr := conn.AgentService.GetOSUpdateStatus(probeCtx, &agentpb.GetOSUpdateStatusRequest{})
 	cancel()
 	// A transport failure cannot establish support for clearing old receipts.
 	// Without a successful probe, require independent freshness/slot evidence.
 	recordCleared = probeErr == nil
-	return recordCleared, streamOSUpdate(ctx, conn, artifactURL, "")
+	return recordCleared, streamOSUpdate(ctx, conn, artifactURL, "", allowDriverLoss)
 }
 
 // A prior committed update can have the same version and still be within the

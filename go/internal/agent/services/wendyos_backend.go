@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,7 +78,7 @@ func (w wendyOSUpdater) detect() bool {
 	return true
 }
 
-func (w wendyOSUpdater) install(ctx context.Context, artifactURL string, onProgress func(string, int32)) error {
+func (w wendyOSUpdater) install(ctx context.Context, artifactURL string, gate driverGate, onProgress func(string, int32)) error {
 	binary, found := resolveWendyOSBinary()
 	if !found {
 		return errors.New("wendyos-update binary not found")
@@ -111,7 +112,7 @@ func (w wendyOSUpdater) install(ctx context.Context, artifactURL string, onProgr
 		return err
 	}
 
-	stale, err := w.runInstall(ctx, binary, artifactURL, onProgress)
+	stale, err := w.runInstall(ctx, binary, artifactURL, gate, onProgress)
 	if err == nil || !stale {
 		return err
 	}
@@ -129,7 +130,7 @@ func (w wendyOSUpdater) install(ctx context.Context, artifactURL string, onProgr
 			zap.String("output", res.Output), zap.Error(res.Err))
 		return err
 	}
-	_, retryErr := w.runInstall(ctx, binary, artifactURL, onProgress)
+	_, retryErr := w.runInstall(ctx, binary, artifactURL, gate, onProgress)
 	return retryErr
 }
 
@@ -137,9 +138,23 @@ func (w wendyOSUpdater) install(ctx context.Context, artifactURL string, onProgr
 // and returning a user-facing error on failure. stale is true only when the
 // failure was wendyos-update refusing because a prior deployment is stuck in
 // flight — the one case install() clears with a rollback and retries.
-func (w wendyOSUpdater) runInstall(ctx context.Context, binary, artifactURL string, onProgress func(string, int32)) (stale bool, err error) {
+func (w wendyOSUpdater) runInstall(ctx context.Context, binary, artifactURL string, gate driverGate, onProgress func(string, int32)) (stale bool, err error) {
 	onProgress("downloading", 0)
-	cmd := exec.CommandContext(ctx, binary, "install", artifactURL)
+	args := []string{"install", artifactURL}
+	if gate != nil {
+		args = append(args, "--driver-gate")
+	}
+	cmd := exec.CommandContext(ctx, binary, args...)
+	var reply io.WriteCloser
+	var gateErr error
+	approved := false
+	if gate != nil {
+		reply, err = cmd.StdinPipe()
+		if err != nil {
+			return false, err
+		}
+		defer reply.Close()
+	}
 	cmd.Env = envWithPath("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
 
 	// stdout carries machine-readable JSON-lines progress; stderr carries
@@ -165,9 +180,26 @@ func (w wendyOSUpdater) runInstall(ctx context.Context, binary, artifactURL stri
 		scanner := bufio.NewScanner(stdout)
 		scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
 		for scanner.Scan() {
+			if gate != nil && !approved && gateErr == nil {
+				var request struct {
+					Root string `json:"driver_gate"`
+				}
+				if json.Unmarshal(scanner.Bytes(), &request) == nil && request.Root != "" {
+					gateErr = gate(ctx, request.Root)
+					if gateErr == nil {
+						_, gateErr = reply.Write([]byte("Y"))
+						approved = gateErr == nil
+					}
+					reply.Close()
+					continue
+				}
+			}
 			if phase, percent, ok := parseWendyOSProgress(scanner.Text()); ok {
 				onProgress(phase, percent)
 			}
+		}
+		if reply != nil {
+			reply.Close()
 		}
 		if err := scanner.Err(); err != nil {
 			w.logger.Warn("wendyos-update progress scan error", zap.Error(err))
@@ -188,13 +220,23 @@ func (w wendyOSUpdater) runInstall(ctx context.Context, binary, artifactURL stri
 	}()
 	wg.Wait()
 
-	if err := cmd.Wait(); err != nil {
+	waitErr := cmd.Wait()
+	if gateErr != nil {
+		return false, fmt.Errorf("driver check refused OS update: %w", gateErr)
+	}
+	if err := waitErr; err != nil {
 		code := exitCodeOf(err)
 		tail := outputTail.tail()
 		msg := wendyOSInstallErrorMessage(code, tail)
+		if gate != nil && strings.Contains(strings.Join(tail, " "), "usage: wendyos-update install") {
+			msg = "this updater cannot verify drivers before boot selection; install a compatible updater or explicitly accept driver loss with --no-drivers"
+		}
 		w.logger.Error("wendyos-update install failed",
 			zap.Int("exit_code", code), zap.Error(err), zap.Strings("output_tail", tail))
 		return isStaleDeploymentError(tail), errors.New(msg)
+	}
+	if gate != nil && !approved {
+		return false, errors.New("updater exited without the required driver check")
 	}
 	return false, nil
 }
