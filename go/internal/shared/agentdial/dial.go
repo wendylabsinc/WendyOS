@@ -1866,7 +1866,7 @@ func storedCerts() ([]config.CertificateInfo, error) {
 	var all []config.CertificateInfo
 	for _, auth := range cfg.Auth {
 		if len(auth.Certificates) > 0 {
-			all = append(all, auth.Certificates[0])
+			all = append(all, auth.ConnectionCertificate())
 		}
 	}
 	return all, nil
