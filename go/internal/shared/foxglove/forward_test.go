@@ -1,4 +1,4 @@
-package commands
+package foxglove
 
 import (
 	"bufio"
@@ -63,7 +63,7 @@ func receiveFoxgloveExecStart(stream agentpb.WendyContainerService_ExecContainer
 	if start == nil {
 		return fmt.Errorf("first request is not an exec start: %v", req)
 	}
-	if start.GetAppName() != foxgloveAppID {
+	if start.GetAppName() != AppID {
 		return fmt.Errorf("exec container = %q", start.GetAppName())
 	}
 	if start.GetTty() || start.GetTermSize() != nil {
@@ -108,7 +108,7 @@ func TestOpenFoxgloveConnectionBinaryRoundTrip(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	conn, err := openFoxgloveConnection(ctx, client)
+	conn, err := openConnection(ctx, client)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestOpenFoxgloveConnectionReportsExecFailure(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	conn, err := openFoxgloveConnection(ctx, client)
+	conn, err := openConnection(ctx, client)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestServeFoxgloveForwardCancellationClosesClientsAndExecStreams(t *testing.
 	listener := bufconn.Listen(1 << 20)
 	defer listener.Close()
 	served := make(chan error, 1)
-	go func() { served <- serveFoxgloveForward(ctx, listener, client) }()
+	go func() { served <- serveForward(ctx, listener, client, nil) }()
 	conns := make([]net.Conn, 0, connections)
 	for i := 0; i < connections; i++ {
 		conn, err := listener.DialContext(ctx)
@@ -269,7 +269,7 @@ func TestWaitForFoxgloveBridgeAcceptsCurrentAndLegacySubprotocols(t *testing.T) 
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if err := waitForFoxgloveBridge(ctx, client); err != nil {
+			if err := waitForBridge(ctx, client); err != nil {
 				t.Fatalf("bridge never became ready: %v", err)
 			}
 			if got := attempts.Load(); got != 2 {

@@ -5,7 +5,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/foxglove"
 )
+
+const foxgloveAppID = foxglove.AppID
+
+func writeFoxgloveApp(dir string, opts foxgloveServeOpts) error {
+	return foxglove.WriteApp(dir, opts.options())
+}
 
 func TestWriteFoxgloveApp(t *testing.T) {
 	dir := t.TempDir()
